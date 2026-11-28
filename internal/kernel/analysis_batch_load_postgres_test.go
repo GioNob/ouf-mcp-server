@@ -5,6 +5,7 @@ package kernel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -12,7 +13,49 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/postgres"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
+
+type fullLoadGuard struct {
+	start, end time.Time
+	cloneID    string
+}
+
+func newFullLoadGuard(now, deadline time.Time, start, end, cloneID string) (fullLoadGuard, error) {
+	from, startErr := time.Parse(time.RFC3339, start)
+	until, endErr := time.Parse(time.RFC3339, end)
+	if startErr != nil || endErr != nil || !from.Before(until) {
+		return fullLoadGuard{}, errors.New("full qualification requires an ordered RFC3339 window")
+	}
+	if now.Before(from) || !now.Before(until) {
+		return fullLoadGuard{}, errors.New("full qualification is outside its approved window")
+	}
+	if !deadline.After(now) || deadline.After(until) {
+		return fullLoadGuard{}, errors.New("full qualification requires a test timeout that ends within its approved window")
+	}
+	token, err := uuid.Parse(cloneID)
+	if err != nil || token == uuid.Nil || token.String() != cloneID {
+		return fullLoadGuard{}, errors.New("full qualification requires a canonical OUF_BATCH_LOAD_CLONE_ID UUID")
+	}
+	return fullLoadGuard{start: from, end: until, cloneID: cloneID}, nil
+}
+
+func (g fullLoadGuard) verifyClone(ctx context.Context, conn *pgx.Conn) error {
+	if now := time.Now(); now.Before(g.start) || !now.Before(g.end) {
+		return errors.New("full qualification is outside its approved window")
+	}
+	ctx, cancel := context.WithDeadline(ctx, g.end)
+	defer cancel()
+	var valid bool
+	err := conn.QueryRow(ctx, `select coalesce(shobj_description(oid, 'pg_database') = $1, false)
+		and not pg_is_in_recovery() and current_setting('transaction_read_only') = 'off'
+		from pg_database where datname = current_database()`, "ouf-batch-load-clone:"+g.cloneID).Scan(&valid)
+	if err != nil || !valid {
+		return errors.New("full qualification requires a writable database with the matching clone marker")
+	}
+	return nil
+}
 
 type loadQueueSample struct {
 	Phase   string          `json:"phase"`

@@ -4,7 +4,9 @@ package kernel
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"sync"
@@ -179,6 +181,63 @@ func sameLoadCheckpoint(a, b loadCheckpoint) bool {
 		a.Due != nil && b.Due != nil && a.Due.Equal(*b.Due)
 }
 
+type loadPausedStore struct {
+	analysis.BatchWorkerStore
+	idle chan<- struct{}
+}
+
+func (s loadPausedStore) ClaimBatchWork(ctx context.Context, scope analysis.Scope, id, checksum, authority string, now time.Time, limit int) (analysis.BatchWork, error) {
+	work, err := s.BatchWorkerStore.ClaimBatchWork(ctx, scope, id, checksum, authority, now, limit)
+	if err == nil && len(work.Columns) == 0 {
+		select {
+		case s.idle <- struct{}{}:
+		default:
+		}
+	}
+	return work, err
+}
+
+func cancelPausedLoadWorker(t *testing.T, worker analysis.BatchWorker, id string, identity orchestration.Identity) {
+	t.Helper()
+	worker.Authorities = &analysis.BatchAuthorities{}
+	// Use the wall clock for the polling worker's short-lived proof. The retry
+	// recorded by the recovery scenario is still hours away on that clock.
+	worker.Now = time.Now
+	claims := fmt.Sprintf(`{"v":1,"exp":%d,"purpose":"mcp-execute"}`, time.Now().Add(45*time.Second).Unix())
+	identity.Delegation = base64.RawURLEncoding.EncodeToString([]byte(claims)) + ".fixture"
+	worker.Authorities.Observe(id, identity)
+
+	idle := make(chan struct{}, 4)
+	worker.Store = loadPausedStore{worker.Store, idle}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		worker.Run(ctx, slog.New(slog.DiscardHandler))
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("paused worker did not stop after cancellation")
+		}
+	}()
+	// Two runtime pollers claim immediately. A third empty claim demonstrates
+	// that at least one poller has already waited and returned to the paused queue.
+	wait, stop := context.WithTimeout(t.Context(), 3*time.Second)
+	defer stop()
+	for range 3 {
+		select {
+		case <-idle:
+		case <-done:
+			t.Fatal("worker stopped before cancellation")
+		case <-wait.Done():
+			t.Fatal("worker did not observe the paused queue")
+		}
+	}
+}
+
 func verifyLoadRecovery(t *testing.T, db *postgres.Store, worker analysis.BatchWorker, report *loadReport, metrics *loadMeasurements, sum string) {
 	t.Helper()
 	const outageDuration = 3 * time.Hour
@@ -248,13 +307,13 @@ func verifyLoadRecovery(t *testing.T, db *postgres.Store, worker analysis.BatchW
 	report.Recovery["first_checkpoint"] = first
 	control(id)
 	calls := owner.stats()[loadDiscovery].Calls
-	cancelled, cancel := context.WithCancel(t.Context())
-	cancel()
-	if worked, _ := worker.RunOnce(cancelled, id, identity, clock().Add(time.Hour)); worked ||
-		!sameLoadCheckpoint(first, loadCheckpointFor(t, db, id)) || owner.stats()[loadDiscovery].Calls != calls {
-		t.Fatal("cancelling the worker while paused changed its checkpoint or dispatched work")
-	}
-	report.Recovery["cancelled_worker_preserved_checkpoint"] = true
+	t.Run("cancel_paused_worker", func(t *testing.T) {
+		cancelPausedLoadWorker(t, worker, id, identity)
+		if !sameLoadCheckpoint(first, loadCheckpointFor(t, db, id)) || owner.stats()[loadDiscovery].Calls != calls {
+			t.Fatal("cancelling the worker while paused changed its checkpoint or dispatched work")
+		}
+		report.Recovery["cancelled_worker_preserved_checkpoint"] = !t.Failed()
+	})
 	restart()
 	if !sameLoadCheckpoint(first, loadCheckpointFor(t, db, id)) {
 		t.Fatal("worker restart changed the retry clock or consumed attempts")

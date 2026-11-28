@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strings"
@@ -20,6 +21,8 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sync/errgroup"
 )
@@ -91,9 +94,20 @@ func readLoadConfig(t *testing.T) loadConfig {
 
 func TestBatchLoadQualification(t *testing.T) {
 	config := readLoadConfig(t)
-	dsn := os.Getenv("OUF_BATCH_LOAD_DATABASE_URL")
-	if dsn == "" && os.Getenv("MCP_TEST_DATABASE_URL") == "" {
-		t.Fatal("set OUF_BATCH_LOAD_DATABASE_URL or MCP_TEST_DATABASE_URL")
+	dsn := os.Getenv("MCP_TEST_DATABASE_URL")
+	var verifyClone func(context.Context, *pgx.Conn) error
+	if config.Profile == "full" {
+		dsn = os.Getenv("OUF_BATCH_LOAD_DATABASE_URL")
+		deadline, _ := t.Deadline()
+		guard, err := newFullLoadGuard(time.Now(), deadline, os.Getenv("OUF_BATCH_LOAD_WINDOW_START"),
+			os.Getenv("OUF_BATCH_LOAD_WINDOW_END"), os.Getenv("OUF_BATCH_LOAD_CLONE_ID"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		verifyClone = guard.verifyClone
+	}
+	if dsn == "" {
+		t.Fatal("set MCP_TEST_DATABASE_URL for small or OUF_BATCH_LOAD_DATABASE_URL for full")
 	}
 	dir, err := newLoadReportDir(os.Getenv("OUF_BATCH_LOAD_REPORT_DIR"))
 	if err != nil {
@@ -117,12 +131,18 @@ func TestBatchLoadQualification(t *testing.T) {
 		}
 		t.Logf("qualification reports: %s", dir)
 	})
-	if dsn == "" {
+	if config.Profile == "small" {
 		dsn = isolatedSummaryTestDSN(t)
 	}
-	base, manifest := summaryTestStore(t, dsn)
-	cfg := base.Pool().Config()
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal("invalid qualification database configuration")
+	}
 	cfg.MaxConns = config.Connections
+	cfg.MaxConnIdleTime = 5 * time.Minute
+	cfg.MaxConnLifetime = 30 * time.Minute
+	cfg.ConnConfig.ConnectTimeout = 500 * time.Millisecond
+	cfg.AfterConnect = verifyClone
 	cfg.ConnConfig.Tracer = loadTracer{}
 	dial := cfg.ConnConfig.DialFunc
 	cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
@@ -137,6 +157,13 @@ func TestBatchLoadQualification(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(store.Close)
+	checkCtx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	err = store.Pool().Ping(checkCtx)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := initializeSummaryTestStore(t, t.Context(), store)
 	if err := store.Pool().QueryRow(t.Context(), "show server_version").Scan(&report.PostgreSQL); err != nil {
 		t.Fatal(err)
 	}
@@ -207,11 +234,10 @@ func TestBatchLoadQualification(t *testing.T) {
 				case <-ctx.Done():
 					return ctx.Err()
 				}
-				sample, started := &loadSample{}, time.Now()
-				workerCtx := context.WithValue(ctx, loadSampleKey{}, sample)
-				_, err := worker.RunOnce(workerCtx, id, u.identity, started.Add(time.Hour))
+				err := runLoadQueue(ctx, &metrics, func(ctx context.Context) (bool, error) {
+					return worker.RunOnce(ctx, id, u.identity, time.Now().Add(time.Hour))
+				})
 				<-workerSlots
-				metrics.record("WORKER_RUN_ONCE", sample, started)
 				if err != nil {
 					return fmt.Errorf("run batch worker: %w", err)
 				}
@@ -235,11 +261,18 @@ func TestBatchLoadQualification(t *testing.T) {
 	}
 	report.Queue = append(report.Queue, q)
 	measurements := metrics.summarize()
-	for _, name := range []string{"STATUS", "BATCH", "RECEIPT_COMMIT", "RECEIPT_REPLAY", "WORKER_RUN_ONCE"} {
+	for _, name := range []string{"STATUS", "BATCH", "RECEIPT_COMMIT", "RECEIPT_REPLAY"} {
 		p := measurements[name]
 		if p["db_rows"].Samples != config.Processes || p["db_rows"].P50 == 0 || p["db_received_bytes"].P50 == 0 || p["db_sent_bytes"].P50 == 0 {
 			t.Fatalf("incomplete database measurements for %s: %+v", name, p)
 		}
+	}
+	if worker := measurements["WORKER_RUN_ONCE"]; worker["db_rows"].Samples < len(loadRoutes) ||
+		worker["db_rows"].P50 == 0 || worker["db_received_bytes"].P50 == 0 || worker["db_sent_bytes"].P50 == 0 {
+		t.Fatalf("incomplete measurements for productive worker steps: %+v", worker)
+	}
+	if idle := measurements["WORKER_IDLE"]["db_rows"].Samples; idle != config.Processes {
+		t.Fatalf("worker reached idle for %d analyses, want %d", idle, config.Processes)
 	}
 	for route, stats := range owner.stats() {
 		if stats.Forwarded == 0 {
@@ -247,6 +280,22 @@ func TestBatchLoadQualification(t *testing.T) {
 		}
 	}
 	t.Run("recovery", func(t *testing.T) { verifyLoadRecovery(t, store, worker, &report, &metrics, sum) })
+}
+
+func runLoadQueue(ctx context.Context, metrics *loadMeasurements, runOnce func(context.Context) (bool, error)) error {
+	for ctx.Err() == nil {
+		sample, started := &loadSample{}, time.Now()
+		worked, err := runOnce(context.WithValue(ctx, loadSampleKey{}, sample))
+		if err != nil {
+			return err
+		}
+		if !worked {
+			metrics.record("WORKER_IDLE", sample, started)
+			return nil
+		}
+		metrics.record("WORKER_RUN_ONCE", sample, started)
+	}
+	return ctx.Err()
 }
 
 func loadIdentity(tenant, user string) orchestration.Identity {
@@ -358,7 +407,8 @@ func newLoadClient(t *testing.T, service *orchestration.Service, i orchestration
 		}
 		handler.ServeHTTP(w, r)
 	})
-	c.session = connectRevisionSession(t, "http://fixture.invalid", &http.Client{Transport: inProcessMCPTransport{wrapper}})
+	server := httptest.NewTestServer(t, wrapper)
+	c.session = connectRevisionSession(t, server.URL, server.Client())
 	return c
 }
 
