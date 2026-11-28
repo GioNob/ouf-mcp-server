@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/postgres"
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -149,18 +150,25 @@ func checkLoadPlan(root loadPlanNode, relation string, want, width int) error {
 	return nil
 }
 
-func loadExplainPages(t *testing.T, store *postgres.Store, report *loadReport, firstID, lastID string, lastStart, width int) {
+type loadPlanPage struct {
+	name, id string
+	scope    analysis.Scope
+	first    int
+}
+
+func loadExplainPages(t *testing.T, store *postgres.Store, report *loadReport, checksum string, first, last loadPlanPage, width int) {
 	t.Helper()
 	ctx := t.Context()
 	if _, err := store.Pool().Exec(ctx, `analyze ouf_mcp.analysis_batch_column,ouf_mcp.analysis_column,
 		ouf_mcp.analysis_column_version,ouf_mcp.profile_analysis,ouf_mcp.analysis_counts`); err != nil {
 		t.Fatal(err)
 	}
-	offerSQL, summarySQL := postgres.BatchQualificationPageSQL()
-	for _, page := range []struct {
-		name, id string
-		first    int
-	}{{"first", firstID, 0}, {"last", lastID, lastStart}} {
+	for _, page := range []loadPlanPage{first, last} {
+		start, err := store.ReadBatchStart(ctx, page.scope, page.id, checksum)
+		if err != nil {
+			t.Fatal(err)
+		}
+		offerSQL, offerArgs, summarySQL := postgres.BatchQualificationPageSQL(page.scope, start)
 		var seq int64
 		if err := store.Pool().QueryRow(ctx, `select max(seq) from ouf_mcp.analysis_counts where analysis_id=$1`, page.id).Scan(&seq); err != nil {
 			t.Fatal(err)
@@ -170,7 +178,7 @@ func loadExplainPages(t *testing.T, store *postgres.Store, report *loadReport, f
 			kind, relation, sql string
 			args                []any
 		}{
-			{"offer", "analysis_batch_column", offerSQL, []any{page.id}},
+			{"offer", "analysis_batch_column", offerSQL, offerArgs},
 			{"summary", "analysis_column_version", summarySQL, []any{page.id, page.first - 1, width, loadPageWidth, seq}},
 		} {
 			var raw []byte

@@ -180,17 +180,18 @@ func TestBatchLoadQualification(t *testing.T) {
 		users[n].identity = loadIdentity(tenant, fmt.Sprintf("user-%03d", n))
 		users[n].client = newLoadClient(t, service, users[n].identity, &metrics)
 	}
-	var firstID, lastID string
+	var firstPage, lastPage loadPlanPage
 	lastStart := ((config.Columns - 1) / loadPageWidth) * loadPageWidth
 	for n := range config.Processes {
 		u := &users[n%len(users)]
 		id := seedLoadStart(t, store, u.identity, sum, config.Columns, false)
 		start := 0
 		if n == 0 {
-			firstID = id
+			firstPage = loadPlanPage{name: "first", id: id, scope: analysis.IdentityScope(u.identity)}
 		}
 		if n == config.Processes-1 {
-			lastID, start = id, lastStart
+			start = lastStart
+			lastPage = loadPlanPage{name: "last", id: id, scope: analysis.IdentityScope(u.identity), first: start}
 		}
 		seedLoadOffer(t, store, id, start, min(loadPageWidth, config.Columns-start))
 		if stage := []string{"", analysis.BatchRequest, analysis.BatchStatus, analysis.BatchCandidates}[n%4]; stage != "" {
@@ -203,7 +204,7 @@ func TestBatchLoadQualification(t *testing.T) {
 		u.jobs = append(u.jobs, id)
 	}
 	// Run the plans on the populated data with the server's normal planner settings.
-	loadExplainPages(t, store, &report, firstID, lastID, lastStart, config.Columns)
+	loadExplainPages(t, store, &report, sum, firstPage, lastPage, config.Columns)
 	q, err := readLoadQueue(t.Context(), store, tenant, "before", time.Now())
 	if err != nil {
 		t.Fatal(err)

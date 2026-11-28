@@ -5,6 +5,7 @@ package postgres
 import (
 	"context"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -17,7 +18,7 @@ func BatchQualificationStore(ctx context.Context, cfg *pgxpool.Config) (*Store, 
 	return &Store{pool: pool}, nil
 }
 
-// BatchQualificationPageSQL returns the statements used by the offer and SUMMARY readers.
-func BatchQualificationPageSQL() (offer, summary string) {
-	return batchReadyColumnsSQL, batchSummaryPageSQL
+// BatchQualificationPageSQL returns the offer statement with its arguments and the SUMMARY statement.
+func BatchQualificationPageSQL(scope analysis.Scope, start analysis.BatchStart) (offer string, offerArgs []any, summary string) {
+	return batchReadyColumnsSQL, batchReadyColumnsArgs(scope, start), batchSummaryPageSQL
 }
