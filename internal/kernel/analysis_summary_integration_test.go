@@ -314,7 +314,12 @@ func summaryTestStore(t *testing.T, dsn string) (*postgres.Store, *manifest.Snap
 		t.Fatal(err)
 	}
 	t.Cleanup(store.Close)
-	if err = postgres.Migrate(ctx, store.Pool()); err != nil {
+	return store, initializeSummaryTestStore(t, ctx, store)
+}
+
+func initializeSummaryTestStore(t *testing.T, ctx context.Context, store *postgres.Store) *manifest.Snapshot {
+	t.Helper()
+	if err := postgres.Migrate(ctx, store.Pool()); err != nil {
 		t.Fatal(err)
 	}
 	m, err := manifest.Load()
@@ -326,7 +331,7 @@ func summaryTestStore(t *testing.T, dsn string) (*postgres.Store, *manifest.Snap
 	if err = store.EnsureManifest(ctx, sum, m.Version, "mcp-manifest-v1", raw); err != nil {
 		t.Fatal(err)
 	}
-	return store, m
+	return m
 }
 
 type interruptedDiscovery struct {

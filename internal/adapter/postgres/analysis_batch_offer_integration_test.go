@@ -50,7 +50,7 @@ func TestProfileAnalysisBatchPostgresOfferQueryPlan(t *testing.T) {
 		if _, err = store.pool.Exec(ctx, `analyze ouf_mcp.analysis_batch_column,ouf_mcp.analysis_column`); err != nil {
 			t.Fatal(err)
 		}
-		plan := explainBatchQuery(t, ctx, store, batchReadyColumnsSQL, id)
+		plan := explainBatchQuery(t, ctx, store, batchReadyColumnsSQL, batchReadyColumnsArgs(scope, start)...)
 		indexes := checkBatchPlan(t, plan, 8)
 		if !slices.Contains(indexes, "analysis_batch_column_offer") || !slices.Contains(indexes, "analysis_column_pkey") ||
 			!slices.Contains(indexes, "analysis_reformulation_budget_pkey") {
@@ -99,7 +99,7 @@ type batchQueryPlan struct {
 	Plans    []batchQueryPlan `json:"Plans"`
 }
 
-func explainBatchQuery(t *testing.T, ctx context.Context, store *Store, query, id string) batchQueryPlan {
+func explainBatchQuery(t *testing.T, ctx context.Context, store *Store, query string, args ...any) batchQueryPlan {
 	t.Helper()
 	// Prefer the indexes even on small fixtures. The plan assertions still
 	// require the expected indexes and reject any sequential scans.
@@ -112,7 +112,7 @@ func explainBatchQuery(t *testing.T, ctx context.Context, store *Store, query, i
 		t.Fatal(err)
 	}
 	var raw []byte
-	err = tx.QueryRow(ctx, "explain (analyze,buffers,format json) "+query, id).Scan(&raw)
+	err = tx.QueryRow(ctx, "explain (analyze,buffers,format json) "+query, args...).Scan(&raw)
 	var plans []struct{ Plan batchQueryPlan }
 	if err != nil || json.Unmarshal(raw, &plans) != nil || len(plans) != 1 {
 		t.Fatalf("EXPLAIN failed: %s (%v)", raw, err)

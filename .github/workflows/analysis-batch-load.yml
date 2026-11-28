@@ -1,0 +1,49 @@
+name: Analysis batch load smoke
+
+on:
+  push:
+    paths: ['internal/**', 'go.mod', 'go.sum', 'docs/ANALYSIS_BATCH_LOAD.md', '.github/workflows/analysis-batch-load.yml']
+  pull_request:
+    paths: ['internal/**', 'go.mod', 'go.sum', 'docs/ANALYSIS_BATCH_LOAD.md', '.github/workflows/analysis-batch-load.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  reduced:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      OUF_BATCH_LOAD_PROFILE: small
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v6
+        with: {go-version: '1.27.4', cache: true}
+      - name: Compile the tagged test
+        run: go test -c -tags=batchload -o "$RUNNER_TEMP/batch-load.test" ./internal/kernel
+      - name: Run 30 analyses with 5 users and 100 columns
+        working-directory: internal/kernel
+        env:
+          OUF_BATCH_LOAD_REPORT_DIR: ${{ runner.temp }}
+          POSTGRES_SERVICE_ID: ${{ job.services.postgres.id }}
+        run: |
+          host=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$POSTGRES_SERVICE_ID")
+          test -n "$host"
+          export MCP_TEST_DATABASE_URL="host=$host dbname=postgres user=postgres sslmode=disable"
+          timeout 115s "$RUNNER_TEMP/batch-load.test" -test.run '^TestBatchLoad' -test.timeout=105s -test.v
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: d103-batch-load-small
+          path: |
+            ${{ runner.temp }}/ouf-batch-load-*/report.json
+            ${{ runner.temp }}/ouf-batch-load-*/report.md
+          if-no-files-found: error

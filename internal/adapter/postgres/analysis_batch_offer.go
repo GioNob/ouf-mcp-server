@@ -37,11 +37,10 @@ const batchReadyColumnsSQL = `select b.ordinal,c.header,b.metadata,b.attempt,b.i
 		where analysis_id=$1 and ordinal=b.ordinal limit 1
 	) c
 	` + batchAvailableCandidates + `
-	join ouf_mcp.profile_analysis p on p.analysis_id=$1
 	left join lateral (
 		select used from ouf_mcp.analysis_reformulation_budget
 		where (service_principal_id,principal_id,tenant_id,asset_id,profile_id,ordinal)=
-			(p.service_principal_id,p.principal_id,p.tenant_id,(p.profile->>'assetId')::uuid,(p.profile->>'profileId')::uuid,b.ordinal)
+			($2,$3,$4,$5::uuid,$6::uuid,b.ordinal)
 		limit 1
 	) budget on true
 	order by b.round,b.ordinal`
@@ -95,7 +94,7 @@ func readBatch(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksu
 		return out, nil
 	}
 	if pack != nil {
-		if err = readOrCreateBatchOffer(ctx, tx, &out.Offer, start.Revision, pack); err != nil {
+		if err = readOrCreateBatchOffer(ctx, tx, &out.Offer, scope, start, pack); err != nil {
 			return out, err
 		}
 	}
@@ -188,7 +187,7 @@ func readBatch(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksu
 	return out, err
 }
 
-func readOrCreateBatchOffer(ctx context.Context, tx pgx.Tx, offer *analysis.BatchOffer, revision int64, pack func(analysis.BatchOffer) ([]analysis.BatchOfferItem, error)) error {
+func readOrCreateBatchOffer(ctx context.Context, tx pgx.Tx, offer *analysis.BatchOffer, scope analysis.Scope, start analysis.BatchStart, pack func(analysis.BatchOffer) ([]analysis.BatchOfferItem, error)) error {
 	var raw []byte
 	id := offer.AnalysisID
 	err := tx.QueryRow(ctx, batchActiveOfferSQL, id).Scan(&offer.ID, &offer.Revision, &raw)
@@ -201,11 +200,11 @@ func readOrCreateBatchOffer(ctx context.Context, tx pgx.Tx, offer *analysis.Batc
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	items, err := batchReadyColumns(ctx, tx, id)
+	items, err := batchReadyColumns(ctx, tx, scope, start)
 	if len(items) == 0 || err != nil {
 		return err
 	}
-	offer.ID, offer.Revision, offer.Items = uuid.NewString(), revision, items
+	offer.ID, offer.Revision, offer.Items = uuid.NewString(), start.Revision, items
 	offer.Items, err = pack(*offer)
 	if err != nil {
 		return err
@@ -236,8 +235,13 @@ func readOrCreateBatchOffer(ctx context.Context, tx pgx.Tx, offer *analysis.Batc
 	return err
 }
 
-func batchReadyColumns(ctx context.Context, tx pgx.Tx, id string) ([]analysis.BatchOfferItem, error) {
-	rows, err := tx.Query(ctx, batchReadyColumnsSQL, id)
+func batchReadyColumnsArgs(scope analysis.Scope, start analysis.BatchStart) []any {
+	// readBatchStart has already validated the pinned profile against this scope.
+	return []any{start.ID, scope.Service, scope.Principal, scope.Tenant, start.Profile.AssetID, start.Profile.ProfileID}
+}
+
+func batchReadyColumns(ctx context.Context, tx pgx.Tx, scope analysis.Scope, start analysis.BatchStart) ([]analysis.BatchOfferItem, error) {
+	rows, err := tx.Query(ctx, batchReadyColumnsSQL, batchReadyColumnsArgs(scope, start)...)
 	if err != nil {
 		return nil, err
 	}
