@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"testing"
 	"time"
 
@@ -107,14 +106,30 @@ func checkLoadPlan(root loadPlanNode, relation string, want, width int) error {
 	if int(root.Rows) != want || root.Loops != 1 {
 		return fmt.Errorf("returned %.0f rows in %.0f loops, want %d rows", root.Rows, root.Loops, want)
 	}
+	expectedIndexes := map[string]string{
+		"analysis_batch_column":   "analysis_batch_column_offer",
+		"analysis_column":         "analysis_column_pkey",
+		"analysis_column_version": "analysis_column_version_pkey",
+	}
 	found := false
 	var visit func(loadPlanNode) error
 	visit = func(node loadPlanNode) error {
-		if node.Relation == relation || node.Relation == "analysis_column" {
+		if node.Relation != "" || node.NodeType == "Seq Scan" {
+			var index string
+			switch node.NodeType {
+			case "Index Scan", "Index Only Scan":
+				index = node.Index
+			case "Bitmap Heap Scan":
+				if len(node.Children) == 1 && node.Children[0].NodeType == "Bitmap Index Scan" {
+					index = node.Children[0].Index
+				}
+			}
+			expectedIndex := expectedIndexes[node.Relation]
+			pageAccess := node.Relation == relation || node.Relation == "analysis_column"
 			visited := int(math.Ceil((node.Rows + node.Filtered + node.Rechecked) * node.Loops))
-			indexed := node.Index != "" && strings.Contains(node.NodeType, "Index")
-			if !indexed || visited > loadPageWidth || visited >= width {
-				return fmt.Errorf("unbounded page access to %s: %s (%s), %d rows", node.Relation, node.NodeType, node.Index, visited)
+			if index == "" || (expectedIndex != "" && index != expectedIndex) ||
+				(pageAccess && (visited > loadPageWidth || visited >= width)) {
+				return fmt.Errorf("unbounded page access to %s: %s (%s), %d rows", node.Relation, node.NodeType, index, visited)
 			}
 			found = found || node.Relation == relation
 		}

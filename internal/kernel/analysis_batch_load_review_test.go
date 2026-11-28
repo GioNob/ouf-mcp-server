@@ -62,6 +62,49 @@ func TestBatchLoadFixtureConfiguration(t *testing.T) {
 	}
 }
 
+func TestBatchLoadCheckPlan(t *testing.T) {
+	const relation = "analysis_batch_column"
+	const index = "analysis_batch_column_offer"
+	const rows = 4
+	indexScan := loadPlanNode{NodeType: "Index Scan", Relation: relation, Index: index, Rows: rows, Loops: 1}
+	bitmapScan := loadPlanNode{NodeType: "Bitmap Heap Scan", Relation: relation, Rows: rows, Loops: 1,
+		Children: []loadPlanNode{{NodeType: "Bitmap Index Scan", Index: index}}}
+	for _, tc := range []struct {
+		name    string
+		plan    loadPlanNode
+		wantErr bool
+	}{
+		{name: "index scan", plan: indexScan},
+		{name: "index only scan", plan: loadPlanNode{NodeType: "Index Only Scan", Relation: relation, Index: index, Rows: rows, Loops: 1}},
+		{name: "bitmap pair", plan: bitmapScan},
+		{name: "wrong index", wantErr: true, plan: loadPlanNode{
+			NodeType: "Index Scan", Relation: relation, Index: "analysis_batch_column_due", Rows: rows, Loops: 1}},
+		{name: "bitmap without index child", wantErr: true, plan: loadPlanNode{
+			NodeType: "Bitmap Heap Scan", Relation: relation, Rows: rows, Loops: 1}},
+		{name: "bitmap on wrong index", wantErr: true, plan: loadPlanNode{
+			NodeType: "Bitmap Heap Scan", Relation: relation, Rows: rows, Loops: 1,
+			Children: []loadPlanNode{{NodeType: "Bitmap Index Scan", Index: "analysis_batch_column_due"}}}},
+		{name: "bitmap exceeds page bound", wantErr: true, plan: loadPlanNode{
+			NodeType: "Bitmap Heap Scan", Relation: relation, Rows: rows, Loops: 1, Filtered: 3, Rechecked: 2,
+			Children: bitmapScan.Children}},
+		{name: "sequential scan", wantErr: true, plan: loadPlanNode{
+			NodeType: "Seq Scan", Relation: relation, Rows: rows, Loops: 1}},
+		{name: "sequential scan elsewhere", wantErr: true, plan: loadPlanNode{
+			NodeType: "Nested Loop", Rows: rows, Loops: 1, Children: []loadPlanNode{
+				bitmapScan, {NodeType: "Seq Scan", Relation: "profile_analysis", Rows: 1, Loops: 1}}}},
+		{name: "scan without index elsewhere", wantErr: true, plan: loadPlanNode{
+			NodeType: "Nested Loop", Rows: rows, Loops: 1, Children: []loadPlanNode{
+				indexScan, {NodeType: "Index Scan", Relation: "profile_analysis", Rows: 1, Loops: 1}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkLoadPlan(tc.plan, relation, rows, 100)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("checkLoadPlan error = %v, want error = %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestBatchLoadFullWindow(t *testing.T) {
 	now := time.Date(2026, 11, 28, 20, 0, 0, 0, time.UTC)
 	start, end, deadline := now.Add(-time.Minute), now.Add(2*time.Hour), now.Add(time.Hour)
