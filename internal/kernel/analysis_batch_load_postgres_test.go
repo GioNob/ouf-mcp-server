@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"testing"
 	"time"
 
@@ -15,11 +16,14 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const fullLoadDisconnectGrace = time.Second
+
 type fullLoadGuard struct {
-	start, end time.Time
-	cloneID    string
+	start, cutoff time.Time
+	cloneID       string
 }
 
 func newFullLoadGuard(now, deadline time.Time, start, end, cloneID string) (fullLoadGuard, error) {
@@ -31,21 +35,64 @@ func newFullLoadGuard(now, deadline time.Time, start, end, cloneID string) (full
 	if now.Before(from) || !now.Before(until) {
 		return fullLoadGuard{}, errors.New("full qualification is outside its approved window")
 	}
-	if !deadline.After(now) || deadline.After(until) {
-		return fullLoadGuard{}, errors.New("full qualification requires a test timeout that ends within its approved window")
+	cutoff := deadline.Add(-fullLoadDisconnectGrace)
+	if !cutoff.After(now) || deadline.After(until) {
+		return fullLoadGuard{}, errors.New("full qualification requires a test timeout within its approved window with time for PostgreSQL to detect disconnection")
 	}
 	token, err := uuid.Parse(cloneID)
 	if err != nil || token == uuid.Nil || token.String() != cloneID {
 		return fullLoadGuard{}, errors.New("full qualification requires a canonical OUF_BATCH_LOAD_CLONE_ID UUID")
 	}
-	return fullLoadGuard{start: from, end: until, cloneID: cloneID}, nil
+	return fullLoadGuard{start: from, cutoff: cutoff, cloneID: cloneID}, nil
+}
+
+func (g fullLoadGuard) configurePool(cfg *pgxpool.Config) {
+	// PostgreSQL checks for a closed socket even while a migration is running.
+	const checkInterval = "100ms"
+	cfg.ConnConfig.RuntimeParams["client_connection_check_interval"] = checkInterval
+	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		if err := g.verifyClone(ctx, conn); err != nil {
+			return err
+		}
+		var interval string
+		if err := conn.QueryRow(ctx, "show client_connection_check_interval").Scan(&interval); err != nil || interval != checkInterval {
+			return errors.New("full qualification requires PostgreSQL client disconnection checks")
+		}
+		return nil
+	}
+	dial := cfg.ConnConfig.DialFunc
+	cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		ctx, cancel := context.WithDeadline(ctx, g.cutoff)
+		defer cancel()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		conn, err := dial(ctx, network, addr)
+		if err != nil {
+			return nil, err
+		}
+		// Close the underlying socket before the Go test timeout, even when pgx
+		// is blocked awaiting a result or using a context without cancellation.
+		timer := time.AfterFunc(time.Until(g.cutoff), func() { _ = conn.Close() })
+		return &fullLoadConn{Conn: conn, timer: timer}, nil
+	}
+}
+
+type fullLoadConn struct {
+	net.Conn
+	timer *time.Timer
+}
+
+func (conn *fullLoadConn) Close() error {
+	conn.timer.Stop()
+	return conn.Conn.Close()
 }
 
 func (g fullLoadGuard) verifyClone(ctx context.Context, conn *pgx.Conn) error {
-	if now := time.Now(); now.Before(g.start) || !now.Before(g.end) {
+	if now := time.Now(); now.Before(g.start) || !now.Before(g.cutoff) {
 		return errors.New("full qualification is outside its approved window")
 	}
-	ctx, cancel := context.WithDeadline(ctx, g.end)
+	ctx, cancel := context.WithDeadline(ctx, g.cutoff)
 	defer cancel()
 	var valid bool
 	err := conn.QueryRow(ctx, `select coalesce(shobj_description(oid, 'pg_database') = $1, false)

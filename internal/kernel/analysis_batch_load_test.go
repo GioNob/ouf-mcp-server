@@ -21,7 +21,6 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sync/errgroup"
@@ -95,16 +94,16 @@ func readLoadConfig(t *testing.T) loadConfig {
 func TestBatchLoadQualification(t *testing.T) {
 	config := readLoadConfig(t)
 	dsn := os.Getenv("MCP_TEST_DATABASE_URL")
-	var verifyClone func(context.Context, *pgx.Conn) error
+	var guard fullLoadGuard
 	if config.Profile == "full" {
 		dsn = os.Getenv("OUF_BATCH_LOAD_DATABASE_URL")
 		deadline, _ := t.Deadline()
-		guard, err := newFullLoadGuard(time.Now(), deadline, os.Getenv("OUF_BATCH_LOAD_WINDOW_START"),
+		var err error
+		guard, err = newFullLoadGuard(time.Now(), deadline, os.Getenv("OUF_BATCH_LOAD_WINDOW_START"),
 			os.Getenv("OUF_BATCH_LOAD_WINDOW_END"), os.Getenv("OUF_BATCH_LOAD_CLONE_ID"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		verifyClone = guard.verifyClone
 	}
 	if dsn == "" {
 		t.Fatal("set MCP_TEST_DATABASE_URL for small or OUF_BATCH_LOAD_DATABASE_URL for full")
@@ -142,7 +141,9 @@ func TestBatchLoadQualification(t *testing.T) {
 	cfg.MaxConnIdleTime = 5 * time.Minute
 	cfg.MaxConnLifetime = 30 * time.Minute
 	cfg.ConnConfig.ConnectTimeout = 500 * time.Millisecond
-	cfg.AfterConnect = verifyClone
+	if config.Profile == "full" {
+		guard.configurePool(cfg)
+	}
 	cfg.ConnConfig.Tracer = loadTracer{}
 	dial := cfg.ConnConfig.DialFunc
 	cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {

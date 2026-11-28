@@ -5,6 +5,8 @@ package kernel
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"regexp"
 	"strconv"
@@ -17,6 +19,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const loadWorkflow = "../../.github/workflows/analysis-batch-load.yml"
@@ -119,6 +122,7 @@ func TestBatchLoadFullWindow(t *testing.T) {
 		{"at end", start.Format(time.RFC3339), now.Format(time.RFC3339), validID, deadline, false},
 		{"no window", "", "", validID, deadline, false},
 		{"no timeout", start.Format(time.RFC3339), end.Format(time.RFC3339), validID, time.Time{}, false},
+		{"no time for disconnect", start.Format(time.RFC3339), end.Format(time.RFC3339), validID, now.Add(fullLoadDisconnectGrace), false},
 		{"timeout past end", start.Format(time.RFC3339), end.Format(time.RFC3339), validID, end.Add(time.Second), false},
 		{"no clone ID", start.Format(time.RFC3339), end.Format(time.RFC3339), "", deadline, false},
 	} {
@@ -142,7 +146,7 @@ func TestBatchLoadFullClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Release()
-	guard := fullLoadGuard{start: time.Now().Add(-time.Minute), end: time.Now().Add(time.Minute), cloneID: uuid.NewString()}
+	guard := fullLoadGuard{start: time.Now().Add(-time.Minute), cutoff: time.Now().Add(time.Minute), cloneID: uuid.NewString()}
 	check := func(want bool) {
 		t.Helper()
 		err := guard.verifyClone(t.Context(), conn.Conn())
@@ -160,6 +164,119 @@ func TestBatchLoadFullClone(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(false)
+}
+
+func TestBatchLoadFullClosesSocketAtCutoff(t *testing.T) {
+	cfg, err := pgxpool.ParseConfig("")
+	if err != nil {
+		t.Fatal("parse pool fixture configuration")
+	}
+	client, server := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+	cfg.ConnConfig.DialFunc = func(context.Context, string, string) (net.Conn, error) { return client, nil }
+	guard := fullLoadGuard{cutoff: time.Now().Add(300 * time.Millisecond)}
+	guard.configurePool(cfg)
+	conn, err := cfg.ConnConfig.DialFunc(t.Context(), "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := server.SetReadDeadline(guard.cutoff.Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
+		t.Fatalf("socket read after cutoff = %v, want EOF", err)
+	}
+	if _, err := cfg.ConnConfig.DialFunc(t.Context(), "", ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("dial after cutoff = %v, want deadline exceeded", err)
+	}
+}
+
+func TestBatchLoadFullStopsRunningMigration(t *testing.T) {
+	dsn := isolatedSummaryTestDSN(t)
+	observer, err := pgx.Connect(t.Context(), dsn)
+	if err != nil {
+		t.Fatal("connect to isolated migration fixture")
+	}
+	defer observer.Close(context.Background())
+	cloneID := uuid.NewString()
+	if _, err = observer.Exec(t.Context(), "comment on database "+pgx.Identifier{observer.Config().Database}.Sanitize()+
+		" is 'ouf-batch-load-clone:"+cloneID+"'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = observer.Exec(t.Context(), `create schema ouf_mcp;
+		create table ouf_mcp.manifest_snapshot (manifest_checksum char(64) primary key)`); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := observer.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(context.Background())
+	if _, err = lock.Exec(t.Context(), "lock table ouf_mcp.manifest_snapshot in access exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal("parse isolated migration fixture configuration")
+	}
+	cfg.MaxConns = 1
+	now := time.Now()
+	deadline := now.Add(4 * time.Second)
+	guard, err := newFullLoadGuard(now, deadline, now.Add(-time.Minute).Format(time.RFC3339), deadline.Format(time.RFC3339Nano), cloneID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guard.configurePool(cfg)
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	conn, err := pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid := conn.Conn().PgConn().PID()
+	conn.Release()
+	migrationCtx, cancelMigration := context.WithCancel(t.Context())
+	defer cancelMigration()
+	migrated := make(chan error, 1)
+	go func() { migrated <- postgres.Migrate(migrationCtx, pool) }()
+
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	waitFor := func(query, description string) {
+		t.Helper()
+		poll := time.NewTicker(10 * time.Millisecond)
+		defer poll.Stop()
+		for {
+			var ready bool
+			if err := lock.QueryRow(ctx, query, pid).Scan(&ready); err != nil {
+				t.Fatalf("%s: %v", description, err)
+			}
+			if ready {
+				return
+			}
+			select {
+			case <-poll.C:
+			case <-ctx.Done():
+				t.Fatal(description)
+			}
+		}
+	}
+	waitFor(`select exists (select 1 from pg_locks where pid=$1 and not granted
+		and relation='ouf_mcp.manifest_snapshot'::regclass)`, "migration never reached the blocked DDL")
+	waitFor(`select not exists (select 1 from pg_locks where pid=$1)`, "PostgreSQL retained migration locks at the deadline")
+	select {
+	case err := <-migrated:
+		if err == nil {
+			t.Fatal("the interrupted migration reported success")
+		}
+	case <-ctx.Done():
+		t.Fatal("migration did not return by the deadline")
+	}
 }
 
 func TestBatchLoadCountsOnlyProductiveWorkerSteps(t *testing.T) {
