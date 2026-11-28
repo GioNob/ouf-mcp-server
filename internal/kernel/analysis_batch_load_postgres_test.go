@@ -50,6 +50,7 @@ func (g fullLoadGuard) configurePool(cfg *pgxpool.Config) {
 	// PostgreSQL checks for a closed socket even while a migration is running.
 	const checkInterval = "100ms"
 	cfg.ConnConfig.RuntimeParams["client_connection_check_interval"] = checkInterval
+	cfg.ConnConfig.Tracer = fullLoadTracer{guard: g}
 	cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		if err := g.verifyClone(ctx, conn); err != nil {
 			return err
@@ -76,6 +77,50 @@ func (g fullLoadGuard) configurePool(cfg *pgxpool.Config) {
 		timer := time.AfterFunc(time.Until(g.cutoff), func() { _ = conn.Close() })
 		return &fullLoadConn{Conn: conn, timer: timer}, nil
 	}
+}
+
+type fullLoadTracer struct {
+	loadTracer
+	guard fullLoadGuard
+}
+
+func (tr fullLoadTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if err := tr.guard.beforeQuery(ctx, conn); err != nil {
+		// pgx checks the returned context before sending the query, including COMMIT.
+		blocked, cancel := context.WithCancelCause(ctx)
+		cancel(err)
+		return blocked
+	}
+	return tr.loadTracer.TraceQueryStart(ctx, conn, data)
+}
+
+func (g fullLoadGuard) beforeQuery(ctx context.Context, conn *pgx.Conn) error {
+	now := time.Now()
+	// Leave room for the setup round trip, then bound both the time waiting for the
+	// next command to arrive and its execution if the network stops carrying traffic.
+	ms := min((g.cutoff.Sub(now) / 3).Milliseconds(), math.MaxInt32)
+	if now.Before(g.start) || ms < 1 {
+		return context.DeadlineExceeded
+	}
+	if conn.PgConn().TxStatus() == 'E' {
+		// PostgreSQL rejects work in an aborted transaction. Let its rollback run
+		// under the timeout already installed for the transaction.
+		return ctx.Err()
+	}
+	setupCtx, cancel := context.WithDeadline(ctx, g.cutoff)
+	defer cancel()
+	// The transaction limit also bounds migrations sent as multi-statement SQL.
+	_, err := conn.PgConn().Exec(setupCtx, fmt.Sprintf(`set statement_timeout = %[1]d;
+		set idle_session_timeout = %[1]d;
+		set idle_in_transaction_session_timeout = %[1]d;
+		set transaction_timeout = %[1]d`, ms)).ReadAll()
+	if err != nil {
+		return err
+	}
+	if time.Until(g.cutoff) < 2*time.Duration(ms)*time.Millisecond {
+		return context.DeadlineExceeded
+	}
+	return ctx.Err()
 }
 
 type fullLoadConn struct {

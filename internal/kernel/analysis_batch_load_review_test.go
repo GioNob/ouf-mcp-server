@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -191,9 +193,54 @@ func TestBatchLoadFullClosesSocketAtCutoff(t *testing.T) {
 	if _, err := cfg.ConnConfig.DialFunc(t.Context(), "", ""); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("dial after cutoff = %v, want deadline exceeded", err)
 	}
+	ctx := cfg.ConnConfig.Tracer.TraceQueryStart(t.Context(), nil, pgx.TraceQueryStartData{SQL: "commit"})
+	if !errors.Is(context.Cause(ctx), context.DeadlineExceeded) {
+		t.Fatalf("commit after cutoff = %v, want deadline exceeded", context.Cause(ctx))
+	}
 }
 
 func TestBatchLoadFullStopsRunningMigration(t *testing.T) {
+	testBatchLoadRunningMigration(t, false)
+}
+
+func TestBatchLoadFullStopsMigrationDuringNetworkPartition(t *testing.T) {
+	testBatchLoadRunningMigration(t, true)
+}
+
+type partitionedLoadConn struct {
+	net.Conn
+	partitioned *atomic.Bool
+	closed      chan struct{}
+	closeOnce   sync.Once
+}
+
+func (c *partitionedLoadConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if c.partitioned.Load() {
+		<-c.closed
+		return 0, net.ErrClosed
+	}
+	return n, err
+}
+
+func (c *partitionedLoadConn) Write(p []byte) (int, error) {
+	if c.partitioned.Load() {
+		return len(p), nil
+	}
+	return c.Conn.Write(p)
+}
+
+func (c *partitionedLoadConn) Close() error {
+	if !c.partitioned.Load() {
+		return c.Conn.Close()
+	}
+	// Simulate a lost FIN while allowing the local pgx client to shut down.
+	c.closeOnce.Do(func() { close(c.closed) })
+	return c.Conn.SetReadDeadline(time.Now())
+}
+
+func testBatchLoadRunningMigration(t *testing.T, simulatePartition bool) {
+	t.Helper()
 	dsn := isolatedSummaryTestDSN(t)
 	observer, err := pgx.Connect(t.Context(), dsn)
 	if err != nil {
@@ -222,6 +269,18 @@ func TestBatchLoadFullStopsRunningMigration(t *testing.T) {
 		t.Fatal("parse isolated migration fixture configuration")
 	}
 	cfg.MaxConns = 1
+	var partitioned atomic.Bool
+	if simulatePartition {
+		dial := cfg.ConnConfig.DialFunc
+		cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dial(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			return &partitionedLoadConn{Conn: conn, partitioned: &partitioned, closed: make(chan struct{})}, nil
+		}
+	}
 	now := time.Now()
 	deadline := now.Add(4 * time.Second)
 	guard, err := newFullLoadGuard(now, deadline, now.Add(-time.Minute).Format(time.RFC3339), deadline.Format(time.RFC3339Nano), cloneID)
@@ -247,7 +306,7 @@ func TestBatchLoadFullStopsRunningMigration(t *testing.T) {
 
 	ctx, cancel := context.WithDeadline(t.Context(), deadline)
 	defer cancel()
-	waitFor := func(query, description string) {
+	waitFor := func(ctx context.Context, query, description string) {
 		t.Helper()
 		poll := time.NewTicker(10 * time.Millisecond)
 		defer poll.Stop()
@@ -266,9 +325,16 @@ func TestBatchLoadFullStopsRunningMigration(t *testing.T) {
 			}
 		}
 	}
-	waitFor(`select exists (select 1 from pg_locks where pid=$1 and not granted
+	waitFor(ctx, `select exists (select 1 from pg_locks where pid=$1 and not granted
 		and relation='ouf_mcp.manifest_snapshot'::regclass)`, "migration never reached the blocked DDL")
-	waitFor(`select not exists (select 1 from pg_locks where pid=$1)`, "PostgreSQL retained migration locks at the deadline")
+	lockCtx := ctx
+	if simulatePartition {
+		partitioned.Store(true)
+		var cancelLockCheck context.CancelFunc
+		lockCtx, cancelLockCheck = context.WithDeadline(ctx, guard.cutoff)
+		defer cancelLockCheck()
+	}
+	waitFor(lockCtx, `select not exists (select 1 from pg_locks where pid=$1)`, "PostgreSQL retained migration locks at the deadline")
 	select {
 	case err := <-migrated:
 		if err == nil {
@@ -276,6 +342,13 @@ func TestBatchLoadFullStopsRunningMigration(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("migration did not return by the deadline")
+	}
+	if err := lock.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var applied bool
+	if err := observer.QueryRow(ctx, `select exists (select 1 from ouf_mcp.schema_migration)`).Scan(&applied); err != nil || applied {
+		t.Fatalf("interrupted migration recorded changes: applied=%v, err=%v", applied, err)
 	}
 }
 

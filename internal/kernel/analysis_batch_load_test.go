@@ -141,10 +141,10 @@ func TestBatchLoadQualification(t *testing.T) {
 	cfg.MaxConnIdleTime = 5 * time.Minute
 	cfg.MaxConnLifetime = 30 * time.Minute
 	cfg.ConnConfig.ConnectTimeout = 500 * time.Millisecond
+	cfg.ConnConfig.Tracer = loadTracer{}
 	if config.Profile == "full" {
 		guard.configurePool(cfg)
 	}
-	cfg.ConnConfig.Tracer = loadTracer{}
 	dial := cfg.ConnConfig.DialFunc
 	cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := dial(ctx, network, addr)
