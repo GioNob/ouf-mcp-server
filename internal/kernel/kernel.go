@@ -51,16 +51,18 @@ type relatedSearchInput struct {
 }
 
 type operationalInput struct {
-	Coverage      bool   `json:"coverage,omitempty"`
-	ResumeFrom    string `json:"resumeFrom,omitempty"`
-	Snapshot      bool   `json:"snapshot,omitempty"`
-	Cursor        string `json:"cursor,omitempty"`
-	IncidentID    string `json:"incidentId,omitempty"`
-	SourceID      string `json:"sourceId,omitempty"`
-	PublicationID string `json:"publicationId,omitempty"`
-	State         string `json:"state,omitempty"`
-	Since         string `json:"since,omitempty"`
-	Limit         int    `json:"limit,omitempty"`
+	Coverage       bool   `json:"coverage,omitempty"`
+	ResumeFrom     string `json:"resumeFrom,omitempty"`
+	Snapshot       bool   `json:"snapshot,omitempty"`
+	Cursor         string `json:"cursor,omitempty"`
+	IncidentID     string `json:"incidentId,omitempty"`
+	SourceID       string `json:"sourceId,omitempty"`
+	PublicationID  string `json:"publicationId,omitempty"`
+	PublicationRef string `json:"publicationRef,omitempty"`
+	RunID          string `json:"runId,omitempty"`
+	State          string `json:"state,omitempty"`
+	Since          string `json:"since,omitempty"`
+	Limit          int    `json:"limit,omitempty"`
 }
 
 func NewHTTPHandler(logger *slog.Logger) (http.Handler, error) {
@@ -478,7 +480,7 @@ func registerOperationalTool(server *workflowServer, c manifest.Capability, snap
 		if out["schema"] != sourceAPIConversation {
 			out = nativeAPIIngestion(c.ToolName, selectors, out, time.Now(), server.waits.maxSeconds)
 		}
-		if out == nil && selectors["runId"] == nil && selectors["publicationId"] == nil {
+		if out == nil && selectors["runId"] == nil && selectors["publicationRef"] == nil && selectors["publicationId"] == nil {
 			return result, structured, err
 		}
 		if out == nil || !apiConversationMatches(selectors, out) {

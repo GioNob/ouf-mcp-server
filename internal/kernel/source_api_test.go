@@ -581,6 +581,16 @@ func TestSourceAPICollectionPlanPostgres(t *testing.T) { // MCP-61K-05
 	if err != nil || v.Profile.AssetID != "" || v.Profile.UnitRef != ref.UnitRef || v.Profile.SchemaHash != ref.SchemaHash {
 		t.Fatal("collection plan", v, err)
 	}
+	t.Run("predecessor reads new collection plan", func(t *testing.T) {
+		previous := manifest.AnalysisPredecessor(sum)
+		if previous == "" {
+			t.Fatal("missing predecessor for the active API manifest")
+		}
+		saved, err := db.ReadAnalysis(ctx, analysis.IdentityScope(i), v.ID, previous, 0, 1)
+		if err != nil || saved.Profile != v.Profile || saved.Revision != v.Revision {
+			t.Fatal("predecessor cannot read the collection plan", saved, err)
+		}
+	})
 	other, err := postgres.Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)

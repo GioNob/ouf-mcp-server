@@ -192,3 +192,70 @@ func TestD109TwoCollections(t *testing.T) {
 	step(owner("POSITION_LOST", delta), "BLOCKED", "POSITION_LOST", "")
 	step(owner("DELTA_COMPLETE", delta), "DONE", "SOURCE_API_DELTA_COMPLETE", "")
 }
+
+func TestD109PollKeepsEarlierDeadline(t *testing.T) {
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	e := Engine{Now: func() time.Time { return now }, Valid: func(string, Object) bool { return true }}
+	const status = "ouf.ingestion.status"
+	for _, tc := range []struct {
+		name, tool, state string
+		ownerDelay        time.Duration
+		previousDelay     time.Duration
+		wantDelay         time.Duration
+	}{
+		{"time zero retains deadline", status, "TIME_ZERO_RUNNING", time.Minute, 30 * time.Second, 30 * time.Second},
+		{"delta retains deadline", apiDelta, "RESUME_RUNNING", time.Minute, 30 * time.Second, 30 * time.Second},
+		{"shorter owner deadline", status, "TIME_ZERO_RUNNING", 20 * time.Second, time.Minute, 20 * time.Second},
+		{"retry does not fit", status, "TIME_ZERO_RUNNING", time.Minute, 5 * time.Second, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := Object{"pollDeadline": now.Add(tc.previousDelay).Format(time.RFC3339Nano)}
+			obs := Object{"schema": apiConversation, "state": tc.state, "sourceId": "fixture", "runId": "run-a", "publicationRef": "publication-a",
+				"deadline": now.Add(tc.ownerDelay).Format(time.RFC3339Nano), "pollAfterSeconds": 5}
+			next := e.apiConversationResult(tc.tool, input, obs)
+			if tc.wantDelay == 0 {
+				if next["action"] != "BLOCKED" || next["reasonCode"] != "RETRY_WINDOW_UNAVAILABLE" {
+					t.Fatal(next)
+				}
+				return
+			}
+			want := now.Add(tc.wantDelay).Format(time.RFC3339Nano)
+			args, _ := next["arguments"].(Object)
+			if next["action"] != "POLL" || next["deadline"] != want || args["pollDeadline"] != want {
+				t.Fatal(next)
+			}
+		})
+	}
+}
+
+func TestD109LastPracticePageOffersRegistration(t *testing.T) {
+	e := Engine{
+		Valid: func(tool string, args Object) bool {
+			return tool == apiRead && args["view"] == "OPEN" && args["practiceRef"] != nil
+		},
+		Available: func(tool string) bool { return tool == apiRegistration },
+	}
+	practices := []any{Object{"practiceRef": "one"}, Object{"practiceRef": "two"}, Object{"practiceRef": "three"}, Object{"practiceRef": "four"}}
+	next := e.apiConversationResult(apiRead, Object{"view": "OPEN", "after": "page-cursor"}, Object{
+		"schema": apiConversation, "state": "PRACTICE_SELECTION_REQUIRED", "hasMore": false, "practices": practices,
+	})
+	contract, err := contracts.NextStepSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, _ := json.Marshal(next)
+	var decoded Object
+	_ = json.Unmarshal(wire, &decoded)
+	if err := contract.Validate(decoded); err != nil {
+		t.Fatal(err)
+	}
+	options, _ := next["alternatives"].([]Object)
+	if next["action"] != "BLOCKED" || len(options) != 5 || options[4]["tool"] != apiRegistration || options[4]["arguments"] != nil {
+		t.Fatal(next)
+	}
+	for i, practice := range practices {
+		if options[i]["tool"] != apiRead || !reflect.DeepEqual(options[i]["arguments"], apiPracticeRead(practice.(Object))) {
+			t.Fatal(next)
+		}
+	}
+}

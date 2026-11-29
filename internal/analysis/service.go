@@ -153,7 +153,13 @@ func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, 
 	// plans. Keep its storage fence for rollback of new file plans. Owner
 	// calls and admission always use the actual running manifest checksum.
 	planManifest := checksum
-	if old := manifest.AnalysisPredecessor(manifest.AnalysisStorageBaseline(checksum)); manifest.AnalysisPredecessor(old) != "" && (unit == nil || unit.UnitRef != "collection:0") {
+	storageBaseline := manifest.AnalysisStorageBaseline(checksum)
+	if unit != nil && unit.UnitRef == "collection:0" {
+		if storageBaseline != checksum {
+			// Use the predecessor with the same API publication state.
+			planManifest = manifest.AnalysisPredecessor(checksum)
+		}
+	} else if old := manifest.AnalysisPredecessor(storageBaseline); manifest.AnalysisPredecessor(old) != "" {
 		planManifest = old
 		if priorCSV := manifest.AnalysisPredecessor(old); manifest.AnalysisPredecessor(priorCSV) != "" && (unit == nil || unit.UnitRef == "table:0") {
 			// Keep the same CSV storage generation selected by 62e.

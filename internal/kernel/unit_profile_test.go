@@ -182,3 +182,35 @@ func TestUnitPlansUseVerifiedPagesAndResume(t *testing.T) { // MCP-62E-04
 		})
 	}
 }
+
+func TestCollectionPlanUsesPredecessorChecksum(t *testing.T) {
+	m, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, cap := range m.Capabilities {
+		if cap.NextPolicy == "sourceAPI" {
+			m.Capabilities[i].PublicationState = "ACTIVE"
+		}
+	}
+	checksum, err := m.Checksum()
+	if err != nil {
+		t.Fatal(err)
+	}
+	predecessor := manifest.AnalysisPredecessor(checksum)
+	if predecessor == "" {
+		t.Fatal("missing predecessor for the active API manifest")
+	}
+	store := &unitPlanStore{}
+	c := analysis.Coordinator{Manifest: m, Store: store, PreviewPageSize: 1, Service: &orchestration.Service{
+		Auth: analysisSDKAuth{}, Admission: store, Gateway: &unitPageOwner{}, FingerprintKey: make([]byte, 32),
+	}}
+	i := orchestration.Identity{ServicePrincipalID: "mcp", PrincipalID: "reader", TenantID: "tenant", ActorType: "HUMAN", Delegation: "fixture"}
+	work := []analysis.Work{{Tool: "semantic.search", Arguments: json.RawMessage(`{"q":"column_0"}`), Columns: []int{0}}}
+	if _, err := c.PlanUnit(t.Context(), i, fixtureUnit("collection:0"), 0, work); err != nil {
+		t.Fatal(err)
+	}
+	if store.saved.Manifest != predecessor {
+		t.Fatalf("collection plan stored with %s, predecessor reads %s", store.saved.Manifest, predecessor)
+	}
+}

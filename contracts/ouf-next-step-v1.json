@@ -159,8 +159,21 @@
           "action": {"const":"BLOCKED"},
           "actor": {"const":"AGENT"},
           "reasonCode": {"enum":["SOURCE_API_BINDING_SELECTION_REQUIRED","SOURCE_API_COLLECTION_SELECTION_REQUIRED","SOURCE_API_ALL_BOUND","SOURCE_API_PRACTICE_SELECTION_REQUIRED"]},
-          "alternatives": {"prefixItems":[{},{},{},{},{"required":["tool","arguments"],"properties":{"action":{"const":"CALL_TOOL"},"tool":{"enum":["source.api.bindings.read","source.api.collections.read","source.api.read"]},"arguments":{"required":["after"]}}}]}
-        }
+          "alternatives": {"prefixItems":[{},{},{},{},{"required":["tool"],"properties":{"action":{"const":"CALL_TOOL"}}}]}
+        },
+        "anyOf": [
+          {
+            "properties": {
+              "alternatives": {"prefixItems":[{},{},{},{},{"required":["arguments"],"properties":{"tool":{"enum":["source.api.bindings.read","source.api.collections.read","source.api.read"]},"arguments":{"required":["after"]}}}]}
+            }
+          },
+          {
+            "properties": {
+              "reasonCode": {"const":"SOURCE_API_PRACTICE_SELECTION_REQUIRED"},
+              "alternatives": {"prefixItems":[{},{},{},{},{"not":{"required":["arguments"]},"properties":{"tool":{"const":"source.api.registration.prepare"},"reasonCode":{"const":"SOURCE_API_PRACTICE_SELECTION_REQUIRED"}}}]}
+            }
+          }
+        ]
       }
     },
     {

@@ -53,6 +53,11 @@ func projectAPIConversation(raw nextstep.Object) nextstep.Object {
 		switch key {
 		case "expectedVersion", "selectionCount", "pollAfterSeconds", "retryAfterSeconds":
 			n, ok := value.(float64)
+			if number, isNumber := value.(json.Number); isNumber {
+				var err error
+				n, err = number.Float64()
+				ok = err == nil
+			}
 			if !ok || n < 0 || n > 9007199254740991 || n != float64(int64(n)) {
 				return nil
 			}
@@ -264,7 +269,8 @@ func isSourceAPITransitionTool(tool string) bool {
 func projectAPITransition(tool string, request, body []byte) ([]byte, error) {
 	var args, out nextstep.Object
 	_ = json.Unmarshal(request, &args)
-	exact := tool == "ouf.ingestion.status" && args["runId"] != nil || tool == "source.onboarding.revision.prepare" && args["incidentKey"] != nil
+	// The status handler also accepts native Ingestion rows and checks their selectors after projection.
+	exact := tool == "source.onboarding.revision.prepare" && args["incidentKey"] != nil
 	if json.Unmarshal(body, &out) != nil {
 		if exact {
 			return nil, errors.New("invalid source API observation")

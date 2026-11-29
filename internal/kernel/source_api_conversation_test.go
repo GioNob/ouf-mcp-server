@@ -173,3 +173,66 @@ func TestD109NativeIngestionProjection(t *testing.T) {
 		t.Fatal(obs)
 	}
 }
+
+func TestD109TimeZeroStatusDispatchesExactSelectors(t *testing.T) {
+	const tool, source, publication, run = "ouf.ingestion.status", "fixture-source", "publication-a", "run-a"
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req orchestration.GatewayRequest
+		var selectors railObject
+		if json.NewDecoder(r.Body).Decode(&req) != nil || json.Unmarshal(req.Arguments, &selectors) != nil {
+			t.Error("invalid status request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if req.CapabilityID != tool || selectors["sourceId"] != source || selectors["publicationRef"] != publication || selectors["runId"] != run && selectors["runId"] != "run-b" {
+			t.Errorf("unexpected status selectors: %v", selectors)
+		}
+		// A source-only read returns another run. The second case also
+		// exercises rejection when the owner returns a mismatched run.
+		selected := run
+		if selectors["publicationRef"] != publication || selectors["runId"] == nil {
+			selected = "other-run"
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(railObject{"items": []any{railObject{
+			"sourceId": source, "publicationRef": publication, "runId": selected,
+			"reasonCode": "SOURCE_API_TIME_ZERO_RUNNING", "nextAction": "POLL", "pollAfterSeconds": 17,
+		}}, "partial": false})
+	}))
+	defer upstream.Close()
+	gateway, err := httpclient.NewGateway(upstream.URL, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway.Client = upstream.Client()
+	service := &orchestration.Service{Admission: &statusAdmission{}, Auth: analysisSDKAuth{}, Gateway: gateway, FingerprintKey: make([]byte, 32)}
+	handler, err := NewGovernedHTTPHandler(slog.Default(), service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := governedTestSession(t, handler, "ingestion.operations.read")
+	contract := nextContract(t)
+	for _, requested := range []string{run, "run-b"} {
+		t.Run(requested, func(t *testing.T) {
+			args := railObject{"sourceId": source, "publicationRef": publication, "runId": requested}
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := ownerObject(result)
+			if requested != run {
+				if !result.IsError || out["code"] != "OWNER_RESULT_INVALID" {
+					t.Fatal(out)
+				}
+				return
+			}
+			if result.IsError || out["runId"] != run || out["publicationRef"] != publication {
+				t.Fatal(out)
+			}
+			next := checkNext(t, contract, result)
+			if next["action"] != "POLL" || next["tool"] != tool || next["pollAfterSeconds"] != 17.0 {
+				t.Fatal(next)
+			}
+		})
+	}
+}

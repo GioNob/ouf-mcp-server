@@ -63,8 +63,16 @@ func apiDone(reason, message, outcome string) Object {
 	return next
 }
 
-func (e Engine) apiPoll(reason, tool string, args, obs Object, terminal ...string) Object {
+func (e Engine) apiPoll(reason, tool string, args, obs Object, previousDeadline any, terminal ...string) Object {
 	end, ok := e.machineDeadline(obs)
+	if previousDeadline != nil {
+		raw, _ := previousDeadline.(string)
+		previous, err := time.Parse(time.RFC3339Nano, raw)
+		ok = ok && err == nil
+		if previous.Before(end) {
+			end = previous
+		}
+	}
 	now := e.Now()
 	delay, delayOK := retryDelay(obs, now)
 	delay = max(delay, e.PollIntervalSeconds, 1)
@@ -108,7 +116,7 @@ func (e Engine) apiPractices(input, obs Object) Object {
 			return invalidAPIResult()
 		}
 		options = append(options, alternative(apiRead, args, reason, "Leggi altre pratiche."))
-	} else if len(options) < 4 && e.Available != nil && e.Available(apiRegistration) {
+	} else if e.Available != nil && e.Available(apiRegistration) {
 		options = append(options, Object{"action": "CALL_TOOL", "tool": apiRegistration, "reasonCode": reason, "userMessage": "Chiedi l’endpoint pubblico per una nuova pratica."})
 	}
 	next["alternatives"] = options
@@ -188,7 +196,7 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 		}
 	case "TIME_ZERO_RUNNING":
 		if run["sourceId"] != nil && run["publicationRef"] != nil && run["runId"] != nil {
-			return e.apiPoll("SOURCE_API_TIME_ZERO_RUNNING", status, run, obs, "TIME_ZERO_COMPLETE", "FAILED", "BLOCKED", "ABORTED", "SCHEMA_CHANGED", "POSITION_LOST")
+			return e.apiPoll("SOURCE_API_TIME_ZERO_RUNNING", status, run, obs, input["pollDeadline"], "TIME_ZERO_COMPLETE", "FAILED", "BLOCKED", "ABORTED", "SCHEMA_CHANGED", "POSITION_LOST")
 		}
 	case "TIME_ZERO_COMPLETE":
 		if obs["positionConfirmed"] == true && obs["udpHandoffConfirmed"] == true && run["sourceId"] != nil && run["publicationRef"] != nil && run["runId"] != nil {
@@ -199,7 +207,7 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 		return apiDone("SOURCE_API_SELECTION_COMPLETE", "La lettura delle collezioni selezionate è completata.", "SUCCEEDED")
 	case "DELTA_RUNNING":
 		args := selectFields(obs, "sourceId", "runId")
-		return e.apiPoll("SOURCE_API_DELTA_RUNNING", status, args, obs, "DELTA_COMPLETE", "FAILED", "BLOCKED", "ABORTED", "SCHEMA_CHANGED", "POSITION_LOST")
+		return e.apiPoll("SOURCE_API_DELTA_RUNNING", status, args, obs, input["pollDeadline"], "DELTA_COMPLETE", "FAILED", "BLOCKED", "ABORTED", "SCHEMA_CHANGED", "POSITION_LOST")
 	case "DELTA_COMPLETE":
 		if obs["definitive"] == true {
 			return apiDone("SOURCE_API_DELTA_COMPLETE", "L’acquisizione periodica ha un esito definitivo.", "SUCCEEDED")
@@ -219,7 +227,7 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 			return e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: "SOURCE_REVIEW", Decision: "APPROVE_OR_REJECT", Actor: "HUMAN_THS", Tool: apiDelta}, args, obs)
 		}
 	case "RESUME_RUNNING":
-		return e.apiPoll("SCHEMA_CHANGED", apiDelta, apiDeltaArgs(obs), obs, "DELTA_COMPLETE", "SCHEMA_CHANGED", "POSITION_LOST", "BLOCKED")
+		return e.apiPoll("SCHEMA_CHANGED", apiDelta, apiDeltaArgs(obs), obs, input["pollDeadline"], "DELTA_COMPLETE", "SCHEMA_CHANGED", "POSITION_LOST", "BLOCKED")
 	case "POSITION_LOST":
 		return ManualBlock("POSITION_LOST", "La posizione è scaduta e c’è una lacuna nei dati. Esamina il recupero governato nella THS.", "HUMAN_THS")
 	case "REJECTED":
@@ -266,7 +274,7 @@ func (e Engine) apiSearchNext(input, obs, next Object) Object {
 			return invalidAPIResult()
 		}
 		if next["action"] == "POLL" {
-			return e.apiPoll("MATERIALIZATION_PENDING", "urban.object.search", args, obs, "COMPLETE", "INCOMPLETE", "NO_OBJECTS", "PARTIAL")
+			return e.apiPoll("MATERIALIZATION_PENDING", "urban.object.search", args, obs, nil, "COMPLETE", "INCOMPLETE", "NO_OBJECTS", "PARTIAL")
 		}
 	}
 	return next
