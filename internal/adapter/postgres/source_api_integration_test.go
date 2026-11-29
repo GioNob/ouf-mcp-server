@@ -194,6 +194,7 @@ func TestSourceAPIReadResumesAfterEvidenceRecovery(t *testing.T) {
 		Authenticated: true, ServicePrincipalID: "fixture-owner", BackendOwner: req.Owner,
 	}, evidence.Input{
 		BackendRequestID: backendID, Kind: "OWNER_RESULT", TerminalState: "SUCCEEDED", OutcomeCode: "SUCCEEDED",
+		ResultRef:             "result://gateway/source-api-read",
 		ActualDistinctObjects: 1, ObjectHashes: []string{"v1:hmac-sha256:" + strings.Repeat("a", 64)},
 	})
 	if err != nil {
