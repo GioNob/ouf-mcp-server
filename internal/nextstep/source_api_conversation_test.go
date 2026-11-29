@@ -228,6 +228,59 @@ func TestD109PollKeepsEarlierDeadline(t *testing.T) {
 	}
 }
 
+func TestD109IngestionStatusRetryKeepsPollDeadline(t *testing.T) {
+	const status = "ouf.ingestion.status"
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var capability manifest.Capability
+	for _, c := range snapshot.Capabilities {
+		if c.ToolName == status {
+			capability = c
+			break
+		}
+	}
+	if capability.ToolName == "" {
+		t.Fatal("missing ingestion status capability")
+	}
+	now := time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC)
+	e := Engine{Now: func() time.Time { return now }, Errors: snapshot.NextErrors, Valid: func(string, Object) bool { return true }}
+	for _, tc := range []struct {
+		name             string
+		previousDeadline time.Duration
+		ownerDeadline    time.Duration
+		wantDeadline     time.Duration
+	}{
+		{"later owner deadline", 30 * time.Second, time.Minute, 30 * time.Second},
+		{"no owner deadline", 30 * time.Second, 0, 30 * time.Second},
+		{"earlier owner deadline", time.Minute, 30 * time.Second, 30 * time.Second},
+		{"retry after reaches deadline", 12 * time.Second, time.Minute, 0},
+		{"expired deadline", -time.Second, time.Minute, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := now.Add(tc.previousDeadline).Format(time.RFC3339Nano)
+			input := Object{"sourceId": "fixture", "pollDeadline": previous}
+			failure := Object{"Status": 503, "RetryAfter": "12"}
+			if tc.ownerDeadline != 0 {
+				failure["deadline"] = now.Add(tc.ownerDeadline).Format(time.RFC3339Nano)
+			}
+			next := e.Evaluate(capability, snapshot.NextPolicies[capability.NextPolicy], input, failure, true)
+			if tc.wantDeadline == 0 {
+				if next["action"] != "BLOCKED" || next["reasonCode"] != "RETRY_WINDOW_UNAVAILABLE" {
+					t.Fatal(next)
+				}
+				return
+			}
+			want := now.Add(tc.wantDeadline).Format(time.RFC3339Nano)
+			args, _ := next["arguments"].(Object)
+			if next["action"] != "POLL" || next["tool"] != status || next["pollAfterSeconds"] != 12 || next["deadline"] != want || args["pollDeadline"] != want || args["sourceId"] != input["sourceId"] || input["pollDeadline"] != previous {
+				t.Fatal(next, input)
+			}
+		})
+	}
+}
+
 func TestD109LastPracticePageOffersRegistration(t *testing.T) {
 	e := Engine{
 		Valid: func(tool string, args Object) bool {

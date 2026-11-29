@@ -792,6 +792,14 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 			}
 		}
 		if r.Action == "POLL" {
+			if previous := projected["pollDeadline"]; target == "ouf.ingestion.status" && previous != nil {
+				// A transient response may omit the deadline for the current poll.
+				if obs["deadline"] == nil {
+					obs = maps.Clone(obs)
+					obs["deadline"] = previous
+				}
+				return e.apiPoll(code, target, maps.Clone(projected), obs, previous, r.Terminal...)
+			}
 			return e.machinePoll(s, p.Read, obs, projected, r.Terminal)
 		}
 		return s
