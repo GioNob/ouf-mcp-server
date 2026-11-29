@@ -61,6 +61,9 @@ func (e Engine) SummaryNext(id, view, cursor string, s analysis.Summary) Object 
 			{"source.file.preview", Object{"assetId": h.AssetID, "profileId": h.ProfileID}},
 		} {
 			if option.tool == "source.file.preview" && h.UnitProfileRef != nil {
+				if h.UnitProfileRef.UnitRef == "collection:0" {
+					option.tool = apiRead
+				}
 				option.args = Object{"view": "UNIT", "profileId": h.ProfileID, "unitRef": h.UnitProfileRef.UnitRef}
 			}
 			if e.Valid(option.tool, option.args) {

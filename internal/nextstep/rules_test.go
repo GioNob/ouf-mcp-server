@@ -17,7 +17,10 @@ func TestEveryAutomaticRuleHasSchemaValidArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	schemas := map[string]*jsonschema.Resolved{}
-	for _, c := range s.ToolEligible() {
+	for _, c := range s.Capabilities {
+		if !c.ToolEligible || (c.PublicationState != "ACTIVE" && c.NextPolicy != "sourceAPI") {
+			continue
+		}
 		schemas[c.ToolName] = resolve(t, c.InputSchema)
 		if c.ToolName == "source.file.upload" {
 			schemas["source.file.upload.status"] = resolve(t, c.HandoffInputSchema)

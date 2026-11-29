@@ -154,6 +154,11 @@ func revisionSession(t *testing.T, service *orchestration.Service, scope string)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return governedTestSession(t, handler, scope)
+}
+
+func governedTestSession(t *testing.T, handler http.Handler, scope string) *mcp.ClientSession {
+	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		for k, v := range map[string]string{"X-OUF-Gateway-Verified": "true", "X-OUF-Delegation": "human-proof", "X-OUF-Service-Principal": "ouf-chatgpt", "X-OUF-Principal-ID": "user-a", "X-OUF-Tenant-ID": "tenant-a", "X-OUF-Actor-Type": "HUMAN", "X-OUF-Authentication-Context-Ref": "1", "X-OUF-Token-Issuer": "issuer", "X-OUF-Token-Audience": "gateway", "X-OUF-Granted-Scopes": scope} {
 			r.Header.Set(k, v)

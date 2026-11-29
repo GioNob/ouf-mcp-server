@@ -113,7 +113,11 @@ func newHTTPHandlerMode(logger *slog.Logger, service *orchestration.Service, fet
 	if err != nil {
 		return nil, fmt.Errorf("load capability manifest: %w", err)
 	}
-	sdk := mcp.NewServer(&mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, Instructions: "Governed OUF capabilities only. No SQL or arbitrary network access. Operational awareness exposes bounded semantic state, never raw logs. " + manifest.FollowNext, Logger: logger})
+	return handlerWithManifest(logger, service, fetcher, originProbe, pickerURL, snapshot)
+}
+
+func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fetcher *hostfiles.Fetcher, originProbe bool, pickerURL string, snapshot *manifest.Snapshot) (http.Handler, error) {
+	sdk := mcp.NewServer(&mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, Instructions: "For acquisition from a vertical API, begin with source.api.bindings.read. Governed OUF capabilities only. No SQL or arbitrary network access. Operational awareness exposes bounded semantic state, never raw logs. " + manifest.FollowNext, Logger: logger})
 	var installationKey []byte
 	if service != nil {
 		installationKey = service.FingerprintKey
@@ -361,6 +365,10 @@ type requestIdentity struct {
 }
 
 func registerGovernedTool(server *workflowServer, c manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
+	if strings.HasPrefix(c.ToolName, "source.api.") {
+		registerSourceAPI(server, c, snapshot, service)
+		return
+	}
 	if strings.HasPrefix(c.ToolName, "source.analysis.") {
 		registerAnalysisTool(server, c, snapshot, service)
 		return
@@ -462,7 +470,8 @@ func registerOperationalTool(server *workflowServer, c manifest.Capability, snap
 // serialized arguments sent to the Gateway, which may contain JSON escapes.
 func exceedsOnboardingArgumentLimit(c manifest.Capability, size int) bool {
 	switch c.CapabilityID {
-	case "ouf.managed-source.onboarding.create", "ouf.managed-source.onboarding.review.prepare":
+	case "ouf.source.api.bindings.read", "ouf.source.api.collections.read", "ouf.source.api.prepare", "ouf.source.api.read",
+		"ouf.managed-source.onboarding.create", "ouf.managed-source.onboarding.review.prepare":
 		var limits struct{ MaxArgumentsBytes int }
 		return json.Unmarshal(c.OperationalLimits, &limits) != nil || size > limits.MaxArgumentsBytes
 	}

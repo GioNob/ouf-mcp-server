@@ -45,8 +45,15 @@ func (c Coordinator) authorization(ctx context.Context, i orchestration.Identity
 	}
 	return d.DecisionRef, nil
 }
-func (c Coordinator) check(ctx context.Context, i orchestration.Identity) (string, error) {
-	preview, ok := Find(c.Manifest, "source.file.preview")
+func previewTool(unitRef string) string {
+	if unitRef == "collection:0" {
+		return "source.api.read"
+	}
+	return "source.file.preview"
+}
+
+func (c Coordinator) check(ctx context.Context, i orchestration.Identity, tool string) (string, error) {
+	preview, ok := Find(c.Manifest, tool)
 	if !ok || preview.PublicationState != "ACTIVE" {
 		return "", ErrUnavailable
 	}
@@ -60,7 +67,11 @@ func (c Coordinator) Plan(ctx context.Context, i orchestration.Identity, asset, 
 }
 
 func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, profile string, unit *UnitProfileRef, expected int64, work []Work) (View, error) {
-	checksum, e := c.check(ctx, i)
+	tool := previewTool("")
+	if unit != nil {
+		tool = previewTool(unit.UnitRef)
+	}
+	checksum, e := c.check(ctx, i, tool)
 	if e != nil {
 		return View{}, e
 	}
@@ -72,7 +83,7 @@ func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, 
 	// Otherwise eight batches for 1024 columns repeat the same preview query and
 	// hit its equivalent-query guard even though they describe different work.
 	scope := IdentityScope(i)
-	preview, _ := Find(c.Manifest, "source.file.preview")
+	preview, _ := Find(c.Manifest, tool)
 	limits, e := SummaryLimits(c.Manifest)
 	if e != nil {
 		return View{}, e
@@ -138,26 +149,44 @@ func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, 
 	}
 	var profilePin Profile
 	var headers []string
-	// Only an exactly admitted 1.18/1.17 pair shares CSV storage. The
-	// predecessor can read the same five-field plan after rollback. Owner
+	// The predecessor already supports file units, including five-field CSV
+	// plans. Keep its storage fence for rollback of new file plans. Owner
 	// calls and admission always use the actual running manifest checksum.
 	planManifest := checksum
-	if old := manifest.AnalysisPredecessor(checksum); manifest.AnalysisPredecessor(old) != "" && (unit == nil || unit.UnitRef == "table:0") {
+	if old := manifest.AnalysisPredecessor(checksum); manifest.AnalysisPredecessor(old) != "" && (unit == nil || unit.UnitRef != "collection:0") {
 		planManifest = old
+		if priorCSV := manifest.AnalysisPredecessor(old); manifest.AnalysisPredecessor(priorCSV) != "" && (unit == nil || unit.UnitRef == "table:0") {
+			// Keep the same CSV storage generation selected by 62e.
+			planManifest = priorCSV
+		}
 	}
 	progressManifest := checksum
 	checkpoints, durable := c.Store.(PreviewStore)
 	if durable {
 		profilePin, headers, e = checkpoints.PreviewProgress(ctx, scope, logicalID, progressManifest)
-		if e == nil && len(headers) == 0 && planManifest != checksum {
-			progressManifest = planManifest
-			profilePin, headers, e = checkpoints.PreviewProgress(ctx, scope, logicalID, progressManifest)
+		if planManifest != checksum {
+			for old := manifest.AnalysisPredecessor(checksum); old != "" && e == nil && len(headers) == 0; old = manifest.AnalysisPredecessor(old) {
+				profilePin, headers, e = checkpoints.PreviewProgress(ctx, scope, logicalID, old)
+				if len(headers) != 0 {
+					progressManifest = old
+				}
+			}
+			if len(headers) == 0 {
+				progressManifest = planManifest
+			}
 		}
 		if e != nil {
 			return View{}, e
 		}
 	}
 	if len(headers) > 0 && unit != nil {
+		// Even a fully checkpointed collection must still be visible to its owner.
+		if unit.UnitRef == "collection:0" && len(headers) == profilePin.ColumnCount {
+			first, firstHeaders, e = c.readProfilePage(ctx, i, preview, checksum, "", profile, unit, Profile{}, 0, limits.PreviewPageSize)
+			if e != nil {
+				return View{}, e
+			}
+		}
 		if firstHeaders != nil && first != profilePin {
 			return View{}, ErrProfile
 		}
@@ -223,7 +252,7 @@ func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, 
 	return c.Store.PlanAnalysis(ctx, plan)
 }
 func (c Coordinator) Read(ctx context.Context, i orchestration.Identity, id string, offset, limit int) (View, error) {
-	checksum, e := c.check(ctx, i)
+	checksum, _, e := c.SummaryAccess(ctx, i, id)
 	if e != nil {
 		return View{}, e
 	}
@@ -236,7 +265,7 @@ func (c Coordinator) Read(ctx context.Context, i orchestration.Identity, id stri
 	return v, err
 }
 func (c Coordinator) Step(ctx context.Context, i orchestration.Identity, id, taskID string) (Task, error) {
-	checksum, e := c.check(ctx, i)
+	checksum, _, e := c.SummaryAccess(ctx, i, id)
 	if e != nil {
 		return Task{}, e
 	}

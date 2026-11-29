@@ -76,7 +76,9 @@ func newWorkflowServer(sdk *mcp.Server, snapshot *manifest.Snapshot, installatio
 func (s *workflowServer) commandKey(ctx context.Context, tool string, args, obs, input nextstep.Object) string {
 	mac := hmac.New(sha256.New, s.key)
 	seed := []any{"ouf.next-step.v1/command-key", waitBinding(ctx), tool, args}
-	if tool != "source.analysis.plan" && tool != "source.analysis.step" {
+	if tool == "source.api.prepare" {
+		seed = append(seed, obs["profileId"], obs["profileVersion"], obs["schemaHash"], obs["schemaVersion"], obs["fieldsSha256"], obs["epoch"])
+	} else if tool != "source.analysis.plan" && tool != "source.analysis.step" {
 		seed = append(seed, nextstep.Version(obs), obs["challengeId"], input["commandKey"])
 	}
 	_ = json.NewEncoder(mac).Encode(seed)
@@ -340,6 +342,9 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 	if result.IsError && obs["code"] == "INVALID_TOOL_ARGUMENTS" {
 		structured["allowedForms"] = t.forms
 	}
+	if !result.IsError && c.NextPolicy == "sourceAPI" {
+		obs = s.sourceAPIPlanObservation(ctx, obs)
+	}
 	next := s.engine(ctx).Evaluate(c, p, args, obs, result.IsError)
 	if !result.IsError {
 		next = s.publishedNext(ctx, c.ToolName, args, obs, next)
@@ -363,15 +368,20 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 		message["next"] = structured["next"]
 		wire, _ := json.Marshal(message)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
-	} else if pickerIssued {
+	} else if pickerIssued || c.NextPolicy == "sourceAPI" {
 		body, _ := json.Marshal(structured)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(body)}}
 	}
 	out := s.boundedResult(result, t)
-	if out != result && pickerIssued && !result.IsError {
+	if out != result && (pickerIssued || c.NextPolicy == "sourceAPI") && !result.IsError {
 		compact := *result
 		compact.Content = []mcp.Content{&mcp.TextContent{Text: "Il risultato e il passo successivo sono in structuredContent."}}
-		return s.boundedResult(&compact, t)
+		bounded := s.boundedResult(&compact, t)
+		if bounded.IsError && c.ToolName == "source.api.prepare" {
+			next := s.engine(ctx).Evaluate(c, p, args, nextstep.Object{"code": "SOURCE_API_RECEIPT_REQUIRED"}, true)
+			return workflowError(nextstep.Object{"code": "TOOL_RESULT_LIMIT", "next": next})
+		}
+		return bounded
 	}
 	if out != result && !result.IsError && c.ToolName == "source.file.preview" {
 		// A wave-2 column page can occupy 768 KiB on its own. Keep the

@@ -1,5 +1,5 @@
 {
-  "version": "1.18.0-extraction-unit-v1",
+  "version": "1.19.0-source-api-v1",
   "nextErrors": [
     {"when":{"code":"ONB_UNIT_SCHEMA_CHANGED"},"action":"CALL_TOOL","reason":"ONB_UNIT_SCHEMA_CHANGED","tool":"source.file.preview","args":{"view":"=UNIT","profileId":"@unitProfileRef.profileId|@profileId","unitRef":"@unitProfileRef.unitRef|@unitRef"}},
     {"when":{"code":"ONB_UNIT_PROFILE_CHANGED"},"action":"CALL_TOOL","reason":"ONB_UNIT_PROFILE_CHANGED","tool":"source.file.preview","args":{"view":"=UNIT","profileId":"@unitProfileRef.profileId|@profileId","unitRef":"@unitProfileRef.unitRef|@unitRef"}},
@@ -32,6 +32,7 @@
     {"when": {}, "action": "BLOCKED", "reason": "$code", "tool": "$read", "message": "Consulta lo stato e verifica il motivo del rifiuto."}
   ],
   "nextPolicies": {
+    "sourceAPI": {"read":"source.api.read","rules":[{"action":"BLOCKED","reason":"OWNER_RESULT_INVALID","actor":"OPERATOR","message":"Verifica la risposta della fonte API."}]},
     "upload": {
       "read": "source.file.preview",
       "vocabulary": {"workflowState": ["PENDING", "STAGED", "PROFILED", "QUARANTINED", "REJECTED", "ERROR"], "workflowState|status": ["PENDING", "STAGED", "PROFILED", "QUARANTINED", "REJECTED", "ERROR", "AWAITING_FILE_SELECTION"]},
@@ -8171,6 +8172,418 @@
             "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
           }
         }
+      }
+    },
+    {
+      "toolName": "source.api.bindings.read",
+      "nextPolicy": "sourceAPI",
+      "capabilityId": "ouf.source.api.bindings.read",
+      "purpose": "Start here to acquire data from a vertical API. List the bindings available to the current subject.",
+      "useWhen": [
+        "the user asks to acquire data from a vertical"
+      ],
+      "doNotUseWhen": [
+        "the user requests source records or connection configuration"
+      ],
+      "preferredAlternatives": [
+        "source.file.upload"
+      ],
+      "operationalLimits": {
+        "maxArgumentsBytes": 1024,
+        "maxResultBytes": 65536
+      },
+      "resultSemantics": "Start here to acquire data from a vertical API. List the bindings available to the current subject.",
+      "securityNotes": [
+        "Requires current HUMAN delegation and owner authorization."
+      ],
+      "mcpClass": "MCP_TOOL",
+      "owner": "gateway",
+      "operationClass": "READ",
+      "publicationState": "INACTIVE",
+      "requiredAuthorizationCapability": "ouf.source.api.bindings.read",
+      "gatewayBindingRef": "capability://ouf.source.api.bindings.read",
+      "baseCostEnvelope": {
+        "hardMaxToolCalls": 1,
+        "hardMaxGraphCalls": 0,
+        "hardMaxDistinctObjects": 4,
+        "hardMaxResultBytes": 65536,
+        "hardMaxElapsedMs": 10000
+      },
+      "conditionalOutcomeCost": {
+        "mismatchCalls": 0,
+        "equivalentRetryCalls": 1
+      },
+      "toolEligible": true,
+      "allowedActors": [
+        "HUMAN"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "after": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      }
+    },
+    {
+      "toolName": "source.api.collections.read",
+      "nextPolicy": "sourceAPI",
+      "capabilityId": "ouf.source.api.collections.read",
+      "purpose": "List authorized collections and the complete preparation arguments supplied by their owner.",
+      "useWhen": [
+        "a binding was selected"
+      ],
+      "doNotUseWhen": [
+        "the user requests source records or connection configuration"
+      ],
+      "preferredAlternatives": [
+        "source.api.bindings.read"
+      ],
+      "operationalLimits": {
+        "maxArgumentsBytes": 1024,
+        "maxResultBytes": 65536
+      },
+      "resultSemantics": "List authorized collections and the complete preparation arguments supplied by their owner.",
+      "securityNotes": [
+        "Requires current HUMAN delegation and owner authorization."
+      ],
+      "mcpClass": "MCP_TOOL",
+      "owner": "onboarding",
+      "operationClass": "READ",
+      "publicationState": "INACTIVE",
+      "requiredAuthorizationCapability": "ouf.source.api.collections.read",
+      "gatewayBindingRef": "capability://ouf.source.api.collections.read",
+      "baseCostEnvelope": {
+        "hardMaxToolCalls": 1,
+        "hardMaxGraphCalls": 0,
+        "hardMaxDistinctObjects": 4,
+        "hardMaxResultBytes": 65536,
+        "hardMaxElapsedMs": 10000
+      },
+      "conditionalOutcomeCost": {
+        "mismatchCalls": 0,
+        "equivalentRetryCalls": 1
+      },
+      "toolEligible": true,
+      "allowedActors": [
+        "HUMAN"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "bindingRef": {
+            "type": "string",
+            "pattern": "^gateway://sources/[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "after": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "required": [
+          "bindingRef"
+        ]
+      }
+    },
+    {
+      "toolName": "source.api.prepare",
+      "nextPolicy": "sourceAPI",
+      "capabilityId": "ouf.source.api.prepare",
+      "purpose": "Prepare an immutable schema-only snapshot for one collection.",
+      "useWhen": [
+        "an unbound collection was selected"
+      ],
+      "doNotUseWhen": [
+        "the user requests source records or connection configuration"
+      ],
+      "preferredAlternatives": [
+        "source.api.collections.read"
+      ],
+      "operationalLimits": {
+        "maxArgumentsBytes": 8192,
+        "maxResultBytes": 65536
+      },
+      "resultSemantics": "Prepare an immutable schema-only snapshot for one collection.",
+      "securityNotes": [
+        "Requires current HUMAN delegation and owner authorization."
+      ],
+      "mcpClass": "MCP_TOOL",
+      "owner": "onboarding",
+      "operationClass": "COMMAND",
+      "publicationState": "INACTIVE",
+      "requiredAuthorizationCapability": "ouf.source.api.prepare",
+      "gatewayBindingRef": "capability://ouf.source.api.prepare",
+      "baseCostEnvelope": {
+        "hardMaxToolCalls": 1,
+        "hardMaxGraphCalls": 0,
+        "hardMaxDistinctObjects": 1,
+        "hardMaxResultBytes": 65536,
+        "hardMaxElapsedMs": 10000
+      },
+      "conditionalOutcomeCost": {
+        "mismatchCalls": 0,
+        "equivalentRetryCalls": 1
+      },
+      "toolEligible": true,
+      "allowedActors": [
+        "HUMAN"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "bindingRef": {
+            "type": "string",
+            "pattern": "^gateway://sources/[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "collection": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+          },
+          "sourceId": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,159}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "owner": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "extraction": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "enum": [
+                  "CURSOR",
+                  "WATERMARK",
+                  "SNAPSHOT"
+                ]
+              },
+              "pageSize": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              },
+              "pollInterval": {
+                "type": "string",
+                "format": "duration"
+              },
+              "lookback": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "clockMargin": {
+                "type": "string",
+                "format": "duration"
+              },
+              "revisionFrom": {
+                "enum": [
+                  "REVISION",
+                  "CHANGED_AT"
+                ]
+              },
+              "maxInFlightPages": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 16
+              },
+              "massDeletionGuard": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              },
+              "reconcileEvery": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "commandKey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          }
+        },
+        "required": [
+          "bindingRef",
+          "collection",
+          "sourceId",
+          "name",
+          "owner",
+          "commandKey"
+        ]
+      }
+    },
+    {
+      "toolName": "source.api.read",
+      "nextPolicy": "sourceAPI",
+      "capabilityId": "ouf.source.api.read",
+      "purpose": "Read a registration by source or command key, or a page of an exact collection profile.",
+      "useWhen": [
+        "recovering a command or reading schema metadata"
+      ],
+      "doNotUseWhen": [
+        "the user requests source records or connection configuration"
+      ],
+      "preferredAlternatives": [
+        "source.api.bindings.read"
+      ],
+      "operationalLimits": {
+        "maxArgumentsBytes": 1024,
+        "maxResultBytes": 1048576
+      },
+      "resultSemantics": "Read a registration by source or command key, or a page of an exact collection profile.",
+      "securityNotes": [
+        "Requires current HUMAN delegation and owner authorization."
+      ],
+      "mcpClass": "MCP_TOOL",
+      "owner": "onboarding",
+      "operationClass": "READ",
+      "publicationState": "INACTIVE",
+      "requiredAuthorizationCapability": "ouf.source.api.read",
+      "gatewayBindingRef": "capability://ouf.source.api.read",
+      "baseCostEnvelope": {
+        "hardMaxToolCalls": 1,
+        "hardMaxGraphCalls": 0,
+        "hardMaxDistinctObjects": 1,
+        "hardMaxResultBytes": 1048576,
+        "hardMaxElapsedMs": 10000
+      },
+      "conditionalOutcomeCost": {
+        "mismatchCalls": 0,
+        "equivalentRetryCalls": 1
+      },
+      "toolEligible": true,
+      "allowedActors": [
+        "HUMAN"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sourceId": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,159}$"
+          },
+          "commandKey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "view": {
+            "const": "UNIT"
+          },
+          "profileId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "unitRef": {
+            "const": "collection:0"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1023
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128
+          }
+        },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "sourceId": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,159}$"
+              }
+            },
+            "required": [
+              "sourceId"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "commandKey": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              }
+            },
+            "required": [
+              "commandKey"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "view": {
+                "const": "UNIT"
+              },
+              "profileId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "unitRef": {
+                "const": "collection:0"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1023
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 128
+              }
+            },
+            "required": [
+              "view",
+              "profileId",
+              "unitRef"
+            ]
+          }
+        ]
       }
     }
   ]

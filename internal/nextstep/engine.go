@@ -483,6 +483,9 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 	if failed {
 		return e.failure(c, policy, input, owner)
 	}
+	if next := e.apiResult(c.ToolName, input, owner); next != nil {
+		return next
+	}
 	obs := Observation(c.ToolName, input, owner)
 	if c.ToolName == onboardingRead && input["view"] == "LATEST" {
 		if next := e.afterDraftRecoveryRead(input, obs); next != nil {
@@ -697,6 +700,9 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 		code = "OWNER_REQUEST_FAILED"
 	}
 	status := fmt.Sprint(get(obs, nil, "Status|status"))
+	if next := e.apiFailure(c, code, args, obs); next != nil {
+		return next
+	}
 	if next := e.draftFailure(c.ToolName, code, status, args, obs); next != nil {
 		return next
 	}

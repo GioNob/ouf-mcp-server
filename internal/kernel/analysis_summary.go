@@ -58,7 +58,7 @@ func summaryFailure(err error, id string) *mcp.CallToolResult {
 func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, input nextstep.Object) (response *mcp.CallToolResult) {
 	id, _ := input["analysisId"].(string)
 	view, _ := input["view"].(string)
-	checksum, decision, err := c.SummaryAccess(ctx, i)
+	checksum, decision, err := c.SummaryAccess(ctx, i, id)
 	if err != nil {
 		return summaryFailure(err, id)
 	}
@@ -115,7 +115,7 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 	if err = c.EvidenceAccess(ctx, i, result); err != nil {
 		return summaryFailure(err, id)
 	}
-	if result.Hint.AssetID != "" && result.Hint.ProfileID != "" && (result.Hint.Tool == "source.analysis.plan" || result.Onboarding && result.State() == "COMPLETE") {
+	if result.Hint.ProfileID != "" && (result.Hint.Tool == "source.analysis.plan" || result.Onboarding && result.State() == "COMPLETE") {
 		if err := bindSummaryUnit(ctx, c, scope, id, storedManifest, &result.Hint); err != nil {
 			return summaryFailure(err, id)
 		}
@@ -238,8 +238,9 @@ func recordAnalysisRead(ctx context.Context, service *orchestration.Service, sna
 		return nil
 	}
 	identity, _ := ctx.Value(identityKey{}).(requestIdentity)
-	c := analysis.Coordinator{Service: service, Manifest: snapshot}
-	checksum, _, err := c.SummaryAccess(ctx, identity.Identity)
+	plans, _ := service.Admission.(analysis.Store)
+	c := analysis.Coordinator{Store: plans, Service: service, Manifest: snapshot}
+	checksum, _, err := c.SummaryAccess(ctx, identity.Identity, id)
 	if err != nil {
 		return err
 	}
@@ -251,14 +252,16 @@ func recordAnalysisRead(ctx context.Context, service *orchestration.Service, sna
 	}
 	// A scope miss commits no observation. Check the earlier plan binding
 	// before recording this same immutable receipt against that generation.
-	plans, ok := service.Admission.(analysis.Store)
-	if !ok {
+	if plans == nil {
 		return err
 	}
-	if _, readErr := plans.ReadAnalysis(ctx, scope, id, old, 0, 1); readErr != nil {
+	_, generation, readErr := analysis.ReadCompatible(old, func(sum string) (analysis.View, error) {
+		return plans.ReadAnalysis(ctx, scope, id, sum, 0, 1)
+	})
+	if readErr != nil {
 		return readErr
 	}
-	return store.ObserveDiscovery(ctx, scope, id, old, tool, request, []byte(body.Text))
+	return store.ObserveDiscovery(ctx, scope, id, generation, tool, request, []byte(body.Text))
 }
 
 func summaryInput(tool string, args map[string]any) bool {

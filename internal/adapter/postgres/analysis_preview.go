@@ -58,3 +58,17 @@ func (s *Store) SavePreviewPage(ctx context.Context, scope analysis.Scope, id, m
 	}
 	return nil
 }
+
+func (s *Store) AnalysisProfile(ctx context.Context, scope analysis.Scope, id string) (analysis.Profile, error) {
+	var profile analysis.Profile
+	err := s.pool.QueryRow(ctx, `select profile from ouf_mcp.profile_analysis
+		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4`,
+		id, scope.Service, scope.Principal, scope.Tenant).Scan(&profile)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return profile, nil
+	}
+	if err == nil && profile.UnitRef == "collection:0" && (!profile.Valid() || analysis.AnalysisID(scope, profile) != id) {
+		return analysis.Profile{}, analysis.ErrProfile
+	}
+	return profile, err
+}

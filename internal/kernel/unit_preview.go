@@ -47,6 +47,10 @@ func unitProblem(p *orchestration.Problem, body []byte) *mcp.CallToolResult {
 // A schema view may contain bounded distinct values. Row samples and owner
 // extensions have no place in the projection, including inside column metadata.
 func projectUnitPreview(args, body []byte) ([]byte, error) {
+	return projectSchemaPreview(args, body, false)
+}
+
+func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	var q struct {
 		View, ProfileID, AssetID, UnitRef, DistinctValuesCursor string
 		Limit, Offset                                           int
@@ -72,7 +76,17 @@ func projectUnitPreview(args, body []byte) ([]byte, error) {
 	}
 	origin := unitFields(obj["origin"], "assetId mediaType")
 	asset, _ := origin["assetId"].(string)
-	if obj["profileId"] != q.ProfileID || !analysis.CanonicalUUID(asset) || q.AssetID != "" && asset != q.AssetID || obj["sourceKind"] != "FILE" {
+	if obj["profileId"] != q.ProfileID {
+		return nil, analysis.ErrProfile
+	}
+	if api {
+		origin = unitFields(obj["origin"], "bindingRef collection")
+		binding, _ := origin["bindingRef"].(string)
+		collection, _ := origin["collection"].(string)
+		if !analysis.ValidCollectionOrigin(binding, collection) || asset != "" || obj["unitKind"] != "COLLECTION" || q.UnitRef != "collection:0" || obj["sourceKind"] != "API" {
+			return nil, analysis.ErrProfile
+		}
+	} else if !analysis.CanonicalUUID(asset) || q.AssetID != "" && asset != q.AssetID || obj["sourceKind"] != "FILE" {
 		return nil, analysis.ErrProfile
 	}
 	out := unitFields(obj, "schema sourceKind profileId profileVersion nextOffset hasMore")
@@ -90,7 +104,7 @@ func projectUnitPreview(args, body []byte) ([]byte, error) {
 			q.Limit = 64
 		}
 	case "UNIT":
-		if obj["schema"] != "ouf.source-unit-profile.v1" || obj["view"] != "UNIT" || obj["unitRef"] != q.UnitRef || obj["status"] != "READY" {
+		if obj["schema"] != "ouf.source-unit-profile.v1" || obj["view"] != "UNIT" || obj["unitRef"] != q.UnitRef || (obj["status"] != "READY" && !(api && obj["status"] == "REJECTED")) {
 			return nil, analysis.ErrProfile
 		}
 		for k, v := range unitFields(obj, "view unitRef unitKind unitName status recordModel schemaHash columnsHash limitsProfile recordCount columnCount offset") {
@@ -112,8 +126,15 @@ func projectUnitPreview(args, body []byte) ([]byte, error) {
 				params[format] = unitFields(source[format], fields)
 			}
 		}
+		if api {
+			params = map[string]any{"api": unitFields(source["api"], "collection schemaVersion fieldsSha256 deltaMode pageSize")}
+		}
 		out["readParameters"] = params
 		field, keys = "columns", "ordinal name nativeType dataType baseType nullable distinctCount distinctValues distinctValuesComplete distinctValuesCursor role"
+		if api {
+			keys = "ordinal name nativeType dataType baseType nullable role"
+			out["recordCount"] = nil
+		}
 		if q.Limit == 0 {
 			q.Limit = 128
 		}
@@ -141,6 +162,9 @@ func projectUnitPreview(args, body []byte) ([]byte, error) {
 		}
 		if field == "units" && row["status"] == "REJECTED" {
 			row["rejection"] = unitFields(item.(map[string]any)["rejection"], "code at")
+		}
+		if api {
+			row["distinctCount"] = nil
 		}
 		rows[i] = row
 	}

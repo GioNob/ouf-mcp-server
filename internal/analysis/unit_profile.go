@@ -17,6 +17,13 @@ import (
 var unitPattern = regexp.MustCompile(`^(table|sheet|layer|collection):(0|[1-9][0-9]{0,3})$`)
 var unitHash = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
+var bindingPattern = regexp.MustCompile(`^gateway://sources/[a-z0-9][a-z0-9-]{0,62}$`)
+var collectionPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
+
+func ValidCollectionOrigin(binding, collection string) bool {
+	return bindingPattern.MatchString(binding) && collectionPattern.MatchString(collection)
+}
+
 type UnitProfileRef struct {
 	ProfileID  string `json:"profileId"`
 	Version    int    `json:"profileVersion"`
@@ -46,7 +53,7 @@ func OwnerUnitError(code string) error {
 }
 
 func (c Coordinator) PlanUnit(ctx context.Context, i orchestration.Identity, unit UnitProfileRef, expected int64, work []Work) (View, error) {
-	if !unit.Valid() || strings.HasPrefix(unit.UnitRef, "collection:") {
+	if !unit.Valid() || (strings.HasPrefix(unit.UnitRef, "collection:") && unit.UnitRef != "collection:0") {
 		return View{}, ErrInvalid
 	}
 	return c.plan(ctx, i, "", unit.ProfileID, &unit, expected, work)
@@ -85,8 +92,7 @@ func (c Coordinator) readProfilePage(ctx context.Context, i orchestration.Identi
 // preserve the historical plans that the deployed predecessor could resume.
 func ReadCompatible[T any](checksum string, read func(string) (T, error)) (T, string, error) {
 	v, err := read(checksum)
-	old := manifest.AnalysisPredecessor(checksum)
-	if errors.Is(err, ErrScope) && manifest.AnalysisPredecessor(old) != "" {
+	for old := manifest.AnalysisPredecessor(checksum); errors.Is(err, ErrScope) && manifest.AnalysisPredecessor(old) != ""; old = manifest.AnalysisPredecessor(old) {
 		v, err = read(old)
 		if err == nil {
 			return v, old, nil
@@ -98,7 +104,8 @@ func ReadCompatible[T any](checksum string, read func(string) (T, error)) (T, st
 type profilePage struct {
 	Profile
 	Schema, Status, SourceKind, ColumnsHash string
-	Origin                                  struct{ AssetID string }
+	Origin                                  struct{ AssetID, BindingRef, Collection string }
+	UnitKind                                string
 	View                                    string
 	Offset, NextOffset                      *int
 	HasMore                                 *bool
@@ -112,7 +119,14 @@ func (page *profilePage) normalize(unit *UnitProfileRef) (string, error) {
 		}
 		return "COLUMNS", nil
 	}
-	if page.Schema != "ouf.source-unit-profile.v1" || page.SourceKind != "FILE" || page.UnitRef != unit.UnitRef || !CanonicalUUID(page.Origin.AssetID) {
+	if page.Schema != "ouf.source-unit-profile.v1" || page.UnitRef != unit.UnitRef {
+		return "", ErrProfile
+	}
+	if unit.UnitRef == "collection:0" {
+		if page.SourceKind != "API" || page.UnitKind != "COLLECTION" || page.AssetID != "" || page.Origin.AssetID != "" || !ValidCollectionOrigin(page.Origin.BindingRef, page.Origin.Collection) {
+			return "", ErrProfile
+		}
+	} else if page.SourceKind != "FILE" || !CanonicalUUID(page.Origin.AssetID) {
 		return "", ErrProfile
 	}
 	if page.Version != unit.Version {

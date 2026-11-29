@@ -52,7 +52,7 @@ func parseProfilePage(body []byte, asset, profile string, unit *UnitProfileRef, 
 	if err != nil {
 		return Profile{}, nil, err
 	}
-	if !page.Profile.Valid() || !CanonicalUUID(page.AssetID) || !CanonicalUUID(page.ProfileID) || page.SchemaHash != strings.ToLower(page.SchemaHash) || (asset != "" && page.AssetID != asset) || page.ProfileID != profile ||
+	if !page.Profile.Valid() || (page.UnitRef != "collection:0" && !CanonicalUUID(page.AssetID)) || !CanonicalUUID(page.ProfileID) || page.SchemaHash != strings.ToLower(page.SchemaHash) || (asset != "" && page.AssetID != asset) || page.ProfileID != profile ||
 		page.View != view || page.Offset == nil || *page.Offset != offset || (offset > 0 && page.Profile != pin) ||
 		len(page.Columns) == 0 || len(page.Columns) > limit {
 		return Profile{}, nil, ErrProfile
@@ -320,8 +320,15 @@ type SummaryStore interface {
 	ObserveDiscovery(context.Context, Scope, string, string, string, string, []byte) error
 }
 
-func (c Coordinator) SummaryAccess(ctx context.Context, i orchestration.Identity) (string, string, error) {
-	cap, ok := Find(c.Manifest, "source.file.preview")
+func (c Coordinator) SummaryAccess(ctx context.Context, i orchestration.Identity, id string) (string, string, error) {
+	if c.Store == nil {
+		return "", "", ErrUnavailable
+	}
+	p, err := c.Store.AnalysisProfile(ctx, IdentityScope(i), id)
+	if err != nil {
+		return "", "", err
+	}
+	cap, ok := Find(c.Manifest, previewTool(p.UnitRef))
 	if !ok || cap.PublicationState != "ACTIVE" {
 		return "", "", ErrUnavailable
 	}
@@ -330,7 +337,20 @@ func (c Coordinator) SummaryAccess(ctx context.Context, i orchestration.Identity
 		return "", "", err
 	}
 	checksum, err := c.Manifest.Checksum()
-	return checksum, decision, err
+	if err != nil {
+		return "", "", err
+	}
+	if p.UnitRef == "collection:0" {
+		ref := UnitProfileRef{ProfileID: p.ProfileID, Version: p.Version, SchemaHash: p.SchemaHash, UnitRef: p.UnitRef}
+		current, _, err := c.readProfilePage(ctx, i, cap, checksum, "", p.ProfileID, &ref, p, 0, 1)
+		if err != nil {
+			return "", "", err
+		}
+		if current != p {
+			return "", "", ErrProfile
+		}
+	}
+	return checksum, decision, nil
 }
 
 // Check evidence permissions again before releasing either live counts or

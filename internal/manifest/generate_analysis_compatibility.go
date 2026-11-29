@@ -69,7 +69,27 @@ package manifest
 func AnalysisPredecessor(current string) string {
 	switch current {
 `)
-	for i, sum := range states(current, "1.18.0-extraction-unit-v1") {
+	units := states(at("04c50ab047f4fb53eeebc274c65ba2fa497b563a"), "1.18.0-extraction-unit-v1")
+	for i, cap := range current.Capabilities {
+		if cap.NextPolicy == "sourceAPI" {
+			current.Capabilities[i].PublicationState = "INACTIVE"
+		}
+	}
+	inactive := states(current, "1.19.0-source-api-v1")
+	released, err := manifest.Load()
+	if err != nil {
+		panic(err)
+	}
+	for i, cap := range released.Capabilities {
+		if cap.NextPolicy == "sourceAPI" {
+			released.Capabilities[i].PublicationState = "ACTIVE"
+		}
+	}
+	active := states(released, "1.19.0-source-api-v1")
+	for i, sum := range inactive {
+		fmt.Fprintf(&out, "\tcase %q,\n\t\t%q:\n\t\treturn %q\n", sum, active[i], units[i])
+	}
+	for i, sum := range units {
 		fmt.Fprintf(&out, "\tcase %q:\n\t\treturn %q\n", sum, prior[i])
 	}
 	fmt.Fprintf(&out, "\tcase %q,\n\t\t%q,\n\t\t%q:\n\t\treturn %q\n", prior[0], prior[1], prior[2], legacy)

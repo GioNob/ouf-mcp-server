@@ -59,15 +59,18 @@ func (s *workflowServer) publishedHint(ctx context.Context, id, request string, 
 	}
 	scope := analysis.IdentityScope(i.Identity)
 	summary, ok, err := store.PublishedHint(ctx, scope, id, checksum, request)
-	if old := manifest.AnalysisPredecessor(checksum); !ok && err == nil && old != "" {
+	for old := manifest.AnalysisPredecessor(checksum); !ok && err == nil && old != ""; old = manifest.AnalysisPredecessor(old) {
 		summary, ok, err = store.PublishedHint(ctx, scope, id, old, request)
+		if ok {
+			checksum = old
+		}
 	}
 	if !ok || err != nil {
 		return summary, ok, err
 	}
 	storeForPlan, _ := s.analysisService.Admission.(analysis.Store)
 	c := analysis.Coordinator{Store: storeForPlan, Service: s.analysisService, Manifest: s.manifest}
-	if _, _, err = c.SummaryAccess(ctx, i.Identity); err == nil {
+	if _, _, err = c.SummaryAccess(ctx, i.Identity, id); err == nil {
 		if step {
 			err = c.CheckStepScope(ctx, i.Identity, id, checksum, summary.Visibility)
 		} else {
@@ -83,8 +86,9 @@ func (s *workflowServer) admitPublishedStep(ctx context.Context, cap manifest.Ca
 		return nil, err
 	}
 	identity, _ := ctx.Value(identityKey{}).(requestIdentity)
-	c := analysis.Coordinator{Service: s.analysisService, Manifest: s.manifest}
-	checksum, decision, err := c.SummaryAccess(ctx, identity.Identity)
+	plans, _ := s.analysisService.Admission.(analysis.Store)
+	c := analysis.Coordinator{Store: plans, Service: s.analysisService, Manifest: s.manifest}
+	checksum, decision, err := c.SummaryAccess(ctx, identity.Identity, id)
 	if err != nil {
 		return nil, err
 	}

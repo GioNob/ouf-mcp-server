@@ -24,9 +24,9 @@ func analysisHeader(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, ma
 	if err != nil {
 		return p, 0, err
 	}
-	if stored != manifest {
-		old := manifestpkg.AnalysisPredecessor(manifest)
-		if old == "" || stored != old {
+	for stored != manifest {
+		manifest = manifestpkg.AnalysisPredecessor(manifest)
+		if manifest == "" {
 			return p, 0, analysis.ErrScope
 		}
 	}

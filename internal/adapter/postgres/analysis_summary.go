@@ -268,7 +268,7 @@ func (s *Store) ReadSummary(ctx context.Context, scope analysis.Scope, id, manif
 	c := &out.Counts
 	err = scanSummaryRow(ctx, tx, &out, `select h.seq,h.total,h.matched,h.ready,h.zero_count,h.blocked,h.pending,h.onboarding,h.stopped,
 		case when h.integrity_hold then 'ANALYSIS_PROFILE_CHANGED' else '' end,
-		p.profile->>'assetId',p.profile->>'profileId',p.revision,coalesce(pub.visibility_digest::text,'')
+		coalesce(p.profile->>'assetId',''),p.profile->>'profileId',p.revision,coalesce(pub.visibility_digest::text,'')
 		from ouf_mcp.profile_analysis p left join ouf_mcp.analysis_published_plan pub using(analysis_id) cross join lateral
 		(select * from ouf_mcp.analysis_counts where analysis_id=p.analysis_id and seq <= $6 order by seq desc limit 1) h
 		where p.analysis_id=$1 and p.service_principal_id=$2 and p.principal_id=$3 and p.tenant_id=$4 and p.manifest_checksum in ($5,nullif($7,'')::char(64))`,

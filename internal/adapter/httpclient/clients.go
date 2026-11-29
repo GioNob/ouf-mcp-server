@@ -195,6 +195,14 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/urban.object.search"
 	case "ouf.managed-source.file.profile":
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/managed.file/profile"
+	case "ouf.source.api.bindings.read":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/bindings"
+	case "ouf.source.api.collections.read":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/collections"
+	case "ouf.source.api.prepare":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/prepare"
+	case "ouf.source.api.read":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/read"
 	case "ouf.managed-source.preview":
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/managed.file/preview"
 	case "ouf.onboarding.ths-links.ingestion-run-recovery", "ouf.onboarding.ths-links.semantic-review":
