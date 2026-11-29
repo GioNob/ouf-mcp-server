@@ -266,6 +266,28 @@ func TestSchemaChangeDeltaContinuation(t *testing.T) {
 	}
 }
 
+func TestSchemaChangeDeltaOpenNoticeWithoutIncidentKey(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Arguments railObject }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Arguments) != 1 || req.Arguments["sourceId"] != "edicole" {
+			t.Error("expected only the sourceId selector", req.Arguments, err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(railObject{
+			"schema": sourceAPIConversation, "state": "DELTA_COMPLETE", "sourceId": "edicole", "collection": "edicole",
+			"noticeStatus": "OPEN", "definitive": true, "confirmedCheckpointRef": testFrozenCheckpoint,
+		})
+	}))
+	defer upstream.Close()
+
+	client := schemaChangeSession(t, upstream)
+	body, next := callSchemaChangeTool(t, client, "ouf.ingestion.delta.read", railObject{"sourceId": "edicole"})
+	if body["state"] != "RESUME_RUNNING" || body["definitive"] != false || next["action"] != "POLL" || next["deadline"] == nil {
+		t.Fatal("expected a bounded poll while the notice is open", body)
+	}
+}
+
 func schemaChangeSession(t *testing.T, upstream *httptest.Server) *mcp.ClientSession {
 	t.Helper()
 	gateway, err := httpclient.NewGateway(upstream.URL, "fixture")

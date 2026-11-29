@@ -294,8 +294,9 @@ func nativeAPIIngestion(tool string, args, body nextstep.Object, now time.Time, 
 
 func projectDeltaConversation(args, raw nextstep.Object, now time.Time, maximum int) nextstep.Object {
 	out := projectAPIConversation(raw)
-	if out["incidentKey"] != nil && (out["state"] == "RESUME_RUNNING" || out["state"] == "DELTA_COMPLETE") {
-		if out["noticeStatus"] == "RESOLVED" && out["definitive"] == true && out["confirmedCheckpointRef"] != nil {
+	noticeStatus := out["noticeStatus"]
+	if (out["incidentKey"] != nil || noticeStatus == "OPEN") && (out["state"] == "RESUME_RUNNING" || out["state"] == "DELTA_COMPLETE") {
+		if noticeStatus == "RESOLVED" && out["definitive"] == true && out["confirmedCheckpointRef"] != nil {
 			out["state"] = "DELTA_COMPLETE"
 		} else {
 			out["state"], out["definitive"] = "RESUME_RUNNING", false
