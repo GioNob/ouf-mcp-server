@@ -67,10 +67,14 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 		switch c.ToolName {
 		case "source.analysis.plan":
 			if input["mode"] == analysis.BatchMode {
-				asset, _ := input["assetId"].(string)
-				profile, _ := input["profileId"].(string)
-				hash, _ := input["schemaHash"].(string)
-				start, startErr := coordinator.StartBatch(ctx, i.Identity, asset, profile, hash, key, i.BatchStartProof)
+				var args struct {
+					AssetID, ProfileID, SchemaHash string
+					UnitProfileRef                 *analysis.UnitProfileRef
+				}
+				if json.Unmarshal(raw, &args) != nil {
+					return errorResult("ANALYSIS_INPUT_INVALID", false), nil, nil
+				}
+				start, startErr := coordinator.StartBatch(ctx, i.Identity, args.AssetID, args.ProfileID, args.SchemaHash, key, i.BatchStartProof, args.UnitProfileRef)
 				if startErr == nil {
 					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, ""), nil, nil
 				}

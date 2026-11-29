@@ -42,6 +42,7 @@ const batchReadyColumnsSQL = `select b.ordinal,c.header,b.metadata,b.attempt,b.i
 		select used from ouf_mcp.analysis_reformulation_budget
 		where (service_principal_id,principal_id,tenant_id,asset_id,profile_id,ordinal)=
 			(p.service_principal_id,p.principal_id,p.tenant_id,(p.profile->>'assetId')::uuid,(p.profile->>'profileId')::uuid,b.ordinal)
+		and coalesce(p.profile->>'unitRef','')=''
 		limit 1
 	) budget on true
 	order by b.round,b.ordinal`

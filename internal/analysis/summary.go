@@ -64,10 +64,6 @@ type previewColumn struct {
 	Raw  json.RawMessage
 }
 
-func verifiedPreviewPage(body []byte, asset, profile string, pin Profile, offset, limit int) (Profile, []previewColumn, error) {
-	return verifiedProfilePage(body, asset, profile, nil, pin, offset, limit)
-}
-
 func verifiedProfilePage(body []byte, asset, profile string, unit *UnitProfileRef, pin Profile, offset, limit int) (Profile, []previewColumn, error) {
 	var page profilePage
 	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &page) != nil {

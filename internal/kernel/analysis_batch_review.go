@@ -59,7 +59,12 @@ func (s *workflowServer) callBatchReview(ctx context.Context, c manifest.Capabil
 		return batchReadFailure(id, analysis.ErrProfile)
 	}
 	body["analysisId"], body["collectionClosed"] = id, closed
-	body["assetId"], body["profileId"] = start.Profile.AssetID, start.Profile.ProfileID
+	if pin := start.Profile; pin.UnitRef != "" {
+		body["unitProfileRef"] = nextstep.Object{"profileId": pin.ProfileID, "profileVersion": pin.Version,
+			"unitRef": pin.UnitRef, "schemaHash": pin.SchemaHash}
+	} else {
+		body["assetId"], body["profileId"] = pin.AssetID, pin.ProfileID
+	}
 	if !result.IsError && body["kind"] == "REVIEW_BATCH" && body["changed"] != false {
 		if body["reviewContextRef"] != id || c.OperationClass == "READ" && input["reviewBatchId"] != nil && body["reviewBatchId"] != input["reviewBatchId"] {
 			return batchReadFailure(id, analysis.ErrScope)

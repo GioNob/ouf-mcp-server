@@ -50,7 +50,15 @@ type BatchStore interface {
 }
 
 func BatchAnalysisID(scope Scope, profile Profile, epoch string) string {
-	return Digest([]any{ProfileVersion, BatchMode, scope, profile.AssetID, profile.ProfileID, epoch})
+	identity := []any{ProfileVersion, BatchMode, scope, profile.AssetID, profile.ProfileID, epoch}
+	if profile.UnitRef != "" {
+		identity = append(identity, profile.UnitRef)
+	}
+	return Digest(identity)
+}
+
+func ValidBatchProfile(p Profile) bool {
+	return p.Valid() && (p.UnitRef == "" || strings.HasPrefix(p.UnitRef, "sheet:"))
 }
 
 // BatchPreviewProfile pins the first owner page for the public preview entry.
@@ -59,7 +67,7 @@ func BatchPreviewProfile(body []byte, asset, profile string, limit int) (Profile
 	return pin, err
 }
 
-func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, asset, profile, hash, key, proof string) (BatchStart, error) {
+func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, asset, profile, hash, key, proof string, unit *UnitProfileRef) (BatchStart, error) {
 	store, ok := c.Store.(BatchStore)
 	mandates, configured := c.Store.(BatchMandateStartStore)
 	gateway, _ := ctx.Value(batchMandateContextKey{}).(BatchMandateGateway)
@@ -74,6 +82,15 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		command.Variant() != uuid.RFC4122 || !ValidBatchHash(hash) {
 		return BatchStart{}, ErrInvalid
 	}
+	requested := Profile{AssetID: asset, ProfileID: profile, SchemaHash: "sha256:" + hash}
+	intentParts := []any{BatchMode, asset, profile, requested.SchemaHash}
+	if unit != nil {
+		if !unit.Valid() || !strings.HasPrefix(unit.UnitRef, "sheet:") || unit.ProfileID != profile || unit.SchemaHash != requested.SchemaHash {
+			return BatchStart{}, ErrInvalid
+		}
+		requested.UnitRef, requested.Version = unit.UnitRef, unit.Version
+		intentParts = append(intentParts, unit)
+	}
 	epoch, err := c.Epoch(ctx, i)
 	if err != nil {
 		return BatchStart{}, err
@@ -84,14 +101,16 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	}
 	scope := IdentityScope(i)
 	authority := BatchAuthorityBinding(i)
-	profileHash := "sha256:" + hash
-	intent := Digest([]string{BatchMode, asset, profile, profileHash})
+	intent := Digest(intentParts)
 	if start, found, err := store.LookupBatchStartCommand(ctx, scope, checksum, key, intent); found || err != nil {
 		if err == nil && start.Epoch != epoch {
 			err = ErrEpochChanged
 		}
 		if err == nil && start.Authority != "" && start.Authority != authority {
 			err = ErrScope
+		}
+		if err == nil && !matchesBatchProfile(start.Profile, requested) {
+			err = ErrProfile
 		}
 		if err != nil {
 			return start, err
@@ -100,13 +119,13 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 			return c.issueBatchMandate(ctx, mandates, gateway, start, proof)
 		}
 	}
-	id := BatchAnalysisID(scope, Profile{AssetID: asset, ProfileID: profile}, epoch)
+	id := BatchAnalysisID(scope, requested, epoch)
 	start, err := store.ReadBatchStart(ctx, scope, id, checksum)
 	if err != nil && !errors.Is(err, ErrScope) {
 		return BatchStart{}, err
 	}
 	if start.Mandate.StartRef != "" {
-		if start.Mandate.CommandKey == key && start.Authority == authority && start.Profile.SchemaHash == profileHash {
+		if start.Mandate.CommandKey == key && start.Authority == authority && matchesBatchProfile(start.Profile, requested) {
 			return c.issueBatchMandate(ctx, mandates, gateway, start, proof)
 		}
 		return BatchStart{}, ErrConflict
@@ -115,6 +134,7 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if err != nil {
 		return BatchStart{}, err
 	}
+	// The owner structural hash covers the worksheet read parameters, including its index.
 	binding, valid := DecodeBatchStartBinding(prepared.StartBinding)
 	if !ValidBatchHash(epoch) || !ValidBatchAttempt(prepared.Ref) || prepared.Generation != 1 || prepared.Version != 0 ||
 		prepared.State != "PENDING" || prepared.AnalysisID != "" || prepared.ExpiresAtMs <= 0 ||
@@ -122,13 +142,13 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		return BatchStart{}, ErrUnavailable
 	}
 	if !start.Seeded {
-		pin, err := c.prepareBatchProfile(ctx, i, store, checksum, id, epoch, asset, profile, profileHash, start.Profile)
+		pin, err := c.prepareBatchProfile(ctx, i, store, checksum, id, epoch, requested, unit, start.Profile)
 		if err != nil {
 			return BatchStart{}, err
 		}
 		start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority}
 	}
-	if start.Profile.SchemaHash != profileHash {
+	if !matchesBatchProfile(start.Profile, requested) {
 		return BatchStart{}, ErrProfile
 	}
 	pending := BatchMandate{StartRef: prepared.Ref, StartBinding: prepared.StartBinding, CommandKey: key, Generation: prepared.Generation}
@@ -145,7 +165,12 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	return c.issueBatchMandate(ctx, mandates, gateway, saved, proof)
 }
 
-func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Identity, store BatchStore, checksum, id, epoch, asset, profile, hash string, retained Profile) (Profile, error) {
+func matchesBatchProfile(pin, requested Profile) bool {
+	return pin.AssetID == requested.AssetID && pin.ProfileID == requested.ProfileID && pin.SchemaHash == requested.SchemaHash &&
+		pin.UnitRef == requested.UnitRef && (requested.Version == 0 || pin.Version == requested.Version)
+}
+
+func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Identity, store BatchStore, checksum, id, epoch string, requested Profile, unit *UnitProfileRef, retained Profile) (Profile, error) {
 	pageSize := c.PreviewPageSize
 	if pageSize == 0 {
 		limits, err := SummaryLimits(c.Manifest)
@@ -157,7 +182,7 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 	if pageSize < 1 || pageSize > 128 {
 		return Profile{}, ErrInvalid
 	}
-	if retained.Valid() && retained.SchemaHash != hash {
+	if retained.Valid() && !matchesBatchProfile(retained, requested) {
 		return Profile{}, ErrProfile
 	}
 	scope := IdentityScope(i)
@@ -166,12 +191,15 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 		return Profile{}, err
 	}
 	for offset == 0 || offset < pin.ColumnCount {
-		body, err := c.readPreviewPage(ctx, i, checksum, asset, profile, offset, pageSize)
+		body, err := c.readOwnedProfilePage(ctx, i, checksum, requested.AssetID, requested.ProfileID, unit, offset, pageSize)
 		if err != nil {
 			return Profile{}, err
 		}
-		page, cols, err := verifiedPreviewPage(body, asset, profile, pin, offset, pageSize)
-		if err != nil || page.SchemaHash != hash || (retained.Valid() && page != retained) {
+		page, cols, err := verifiedProfilePage(body, requested.AssetID, requested.ProfileID, unit, pin, offset, pageSize)
+		if err != nil {
+			return Profile{}, err
+		}
+		if !matchesBatchProfile(page, requested) || (retained.Valid() && page != retained) {
 			return Profile{}, ErrProfile
 		}
 		pageObject := previewObject(body)
@@ -194,7 +222,7 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 		}
 		pin, offset = page, offset+len(columns)
 	}
-	if pin.SchemaHash != hash || (retained.Valid() && pin != retained) {
+	if !matchesBatchProfile(pin, requested) || (retained.Valid() && pin != retained) {
 		return Profile{}, ErrProfile
 	}
 	current, err := c.Epoch(ctx, i)
@@ -202,10 +230,6 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 		err = ErrEpochChanged
 	}
 	return pin, err
-}
-
-func (c Coordinator) readPreviewPage(ctx context.Context, i orchestration.Identity, checksum, asset, profile string, offset, limit int) ([]byte, error) {
-	return c.readOwnedProfilePage(ctx, i, checksum, asset, profile, nil, offset, limit)
 }
 
 func (c Coordinator) readOwnedProfilePage(ctx context.Context, i orchestration.Identity, checksum, asset, profile string, unit *UnitProfileRef, offset, limit int) ([]byte, error) {

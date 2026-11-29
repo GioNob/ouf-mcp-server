@@ -341,6 +341,10 @@ func (e Engine) project(r manifest.Rule, obs, input Object) Object {
 			value = 0
 		case "#unitProfileRef":
 			value = profileRef(obs)
+		case "#batchSchemaHash":
+			if hash, ok := obs["schemaHash"].(string); ok {
+				value = strings.TrimPrefix(hash, "sha256:")
+			}
 		case "#discovery":
 			value = e.discoveryWork(obs)
 		}

@@ -43,7 +43,7 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 	}
 	var pin batchProfile
 	if !slices.Contains(manifest.AnalysisManifests(checksum), stored) || json.Unmarshal(raw, &pin) != nil ||
-		!pin.Profile.Valid() || pin.UnitRef != "" || id != analysis.BatchAnalysisID(scope, pin.Profile, pin.Epoch) {
+		!analysis.ValidBatchProfile(pin.Profile) || id != analysis.BatchAnalysisID(scope, pin.Profile, pin.Epoch) {
 		return analysis.BatchStart{}, analysis.ErrProfile
 	}
 	if m.State == "ACTIVE" {
@@ -82,7 +82,7 @@ func (s *Store) SaveBatchMandateStart(ctx context.Context, scope analysis.Scope,
 }
 
 func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checksum, key, intent string, start analysis.BatchStart, mandate analysis.BatchMandate) (analysis.BatchStart, error) {
-	if !scope.Valid() || !start.Profile.Valid() || start.Profile.UnitRef != "" || start.ID != analysis.BatchAnalysisID(scope, start.Profile, start.Epoch) {
+	if !scope.Valid() || !analysis.ValidBatchProfile(start.Profile) || start.ID != analysis.BatchAnalysisID(scope, start.Profile, start.Epoch) {
 		return analysis.BatchStart{}, analysis.ErrInvalid
 	}
 	seedBatch := func(tx pgx.Tx) (analysis.View, error) {
@@ -215,14 +215,14 @@ func (s *Store) BatchPreviewProgress(ctx context.Context, scope analysis.Scope, 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pin, 0, nil
 	}
-	if err == nil && (json.Unmarshal(raw, &pin) != nil || !pin.Valid() || pin.UnitRef != "" || id != analysis.BatchAnalysisID(scope, pin, epoch) || offset > pin.ColumnCount) {
+	if err == nil && (json.Unmarshal(raw, &pin) != nil || !analysis.ValidBatchProfile(pin) || id != analysis.BatchAnalysisID(scope, pin, epoch) || offset > pin.ColumnCount) {
 		err = analysis.ErrProfile
 	}
 	return pin, offset, err
 }
 
 func (s *Store) SaveBatchPreviewPage(ctx context.Context, scope analysis.Scope, id, checksum, epoch string, pin analysis.Profile, offset int, columns []analysis.BatchPreviewColumn) error {
-	if !scope.Valid() || !pin.Valid() || pin.UnitRef != "" || id != analysis.BatchAnalysisID(scope, pin, epoch) ||
+	if !scope.Valid() || !analysis.ValidBatchProfile(pin) || id != analysis.BatchAnalysisID(scope, pin, epoch) ||
 		offset < 0 || len(columns) == 0 || len(columns) > 128 || offset+len(columns) > pin.ColumnCount {
 		return analysis.ErrProfile
 	}

@@ -81,7 +81,7 @@ func TestExtractionUnitArgumentFragments(t *testing.T) { // MCP-62E-03
 				if v, ok := delta["oneOf"]; ok {
 					forms := s["oneOf"].([]any)
 					want := v.([]any)
-					for i, form := range forms[1:3] {
+					for i, form := range forms[2:4] {
 						var required []any
 						for _, key := range form.(map[string]any)["required"].([]any) {
 							if key != "expectedRevision" && key != "work" {

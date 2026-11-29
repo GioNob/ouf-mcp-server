@@ -16,7 +16,7 @@ func TestInputConstraintMatchesPublishedOneOfBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"source.analysis.plan":              {"(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash)", "(assetId, expectedRevision, profileId, work)", "(expectedRevision, unitProfileRef, work)", "(commandKey, replanOf)", "(column, commandKey, intent, replanOf, requestId)"},
+		"source.analysis.plan":              {"(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash)", "(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash, unitProfileRef)", "(assetId, expectedRevision, profileId, work)", "(expectedRevision, unitProfileRef, work)", "(commandKey, replanOf)", "(column, commandKey, intent, replanOf, requestId)"},
 		"source.analysis.read":              {"(analysisId)", "(analysisId, view=STATUS)", "(analysisId, view=SUMMARY)", "(analysisId, cursor, view=SUMMARY)", "(analysisId, view=BATCH)", "(analysisId, batchId, cursor, ordinal, view=CANDIDATES)"},
 		"ouf.operations.incidents":          {"()", "(snapshot=true)", "(cursor)", "(coverage=true, snapshot=true)", "(coverage=true, cursor)", "(resumeFrom)"},
 		"authorization.permissions.read":    {"(view=ROLES)", "(view=CAPABILITIES)", "(subjectId)", "(externalRoleRef)"},
@@ -117,6 +117,7 @@ func TestAnalysisPlanInputFormsAreExclusive(t *testing.T) {
 		hash := "sha256:" + id
 		work := []any{map[string]any{"tool": "semantic.search", "columns": []any{0}, "arguments": map[string]any{"q": "name"}}}
 		unit := map[string]any{"profileId": key, "profileVersion": 2, "unitRef": "sheet:1", "schemaHash": hash}
+		csvUnit := map[string]any{"profileId": key, "profileVersion": 2, "unitRef": "table:0", "schemaHash": hash}
 		for _, tc := range []struct {
 			args map[string]any
 			want bool
@@ -125,7 +126,9 @@ func TestAnalysisPlanInputFormsAreExclusive(t *testing.T) {
 			{map[string]any{"unitProfileRef": unit, "expectedRevision": 0, "work": work}, true},
 			{map[string]any{"unitProfileRef": unit, "assetId": key, "profileId": key, "expectedRevision": 0, "work": work}, false},
 			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key}, true},
-			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": unit}, false},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": unit}, true},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": csvUnit}, false},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": unit, "work": work}, false},
 			{map[string]any{"unitProfileRef": unit, "expectedRevision": 0, "work": work, "replanOf": id, "commandKey": key}, false},
 			{map[string]any{"replanOf": id, "commandKey": key}, true},
 			{map[string]any{"replanOf": id, "commandKey": key, "column": 0, "requestId": key, "intent": strings.Repeat("è", 2000)}, true},

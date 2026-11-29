@@ -35,7 +35,8 @@ const reformulationHistory = `, discovery as (
 	select c.ordinal as column_number,count(*) as uses
 	from budget_profile b join ouf_mcp.profile_analysis p using(service_principal_id,principal_id,tenant_id)
 	join ouf_mcp.analysis_batch_choice c using(analysis_id)
-	where p.profile->>'assetId'=b.asset and p.profile->>'profileId'=b.profile_id and b.unit_ref='' and c.action='REFORMULATE'
+	where p.profile->>'assetId'=b.asset and p.profile->>'profileId'=b.profile_id
+	 and coalesce(p.profile->>'unitRef','')=b.unit_ref and c.action='REFORMULATE'
 	group by c.ordinal
 ) select column_number,sum(uses)::int as used from (
 	select column_number,uses from retained union all select column_number,uses from batch

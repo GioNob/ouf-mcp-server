@@ -114,9 +114,13 @@ func (e Engine) BatchReviewNext(tool string, input, obs Object, failed bool) Obj
 		return option("source.analysis.read", readAnalysis, reason, "Riprendi dalle colonne dell’analisi.")
 	}
 	mappingArgs := Object{"analysisId": id}
-	for _, field := range []string{"assetId", "profileId"} {
-		if obs[field] != nil {
-			mappingArgs[field] = obs[field]
+	if ref, ok := obs["unitProfileRef"].(Object); ok {
+		mappingArgs["unitProfileRef"] = ref
+	} else {
+		for _, field := range []string{"assetId", "profileId"} {
+			if obs[field] != nil {
+				mappingArgs[field] = obs[field]
+			}
 		}
 	}
 	if e.CommandKey != nil {

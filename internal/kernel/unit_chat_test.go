@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,12 +22,23 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Supply completed semantic evidence at the store boundary. Planning and all
 // file/onboarding requests go through the coordinator and Gateway client.
-type completedUnitAnalysis struct{ analysisSDKStore }
+type completedUnitAnalysis struct {
+	batchSDKStore
+	previewColumns []analysis.BatchPreviewColumn
+}
+
+func (s *completedUnitAnalysis) SaveBatchPreviewPage(_ context.Context, _ analysis.Scope, _, _, _ string, _ analysis.Profile, _ int, columns []analysis.BatchPreviewColumn) error {
+	s.previewColumns = append(s.previewColumns, columns...)
+	return nil
+}
+
+var _ analysis.BatchStore = (*completedUnitAnalysis)(nil)
 
 func (s *completedUnitAnalysis) PlanAnalysis(ctx context.Context, p analysis.Plan) (analysis.View, error) {
 	for i := range p.Tasks {
@@ -127,8 +139,10 @@ func TestXLSXUploadToReview(t *testing.T) { // MCP-62E-05
 		t.Fatal("upload", err, staged.Status)
 	}
 	store := &completedUnitAnalysis{}
-	service := &orchestration.Service{Auth: analysisSDKAuth{}, Admission: store, Gateway: client, RequireDelegation: true, FingerprintKey: make([]byte, 32)}
-	session := revisionSession(t, service, "ouf.managed-source.preview ouf.managed-source.onboarding.review.prepare ouf.onboarding.revision.prepare")
+	service := &orchestration.Service{Auth: mandateTestAuth{analysisSDKAuth{}}, Admission: store, Gateway: client, RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
+	const granted = "ouf.managed-source.preview ouf.managed-source.onboarding.review.prepare ouf.onboarding.revision.prepare"
+	session := revisionSessionForScope(t, service, scope, granted, mandateTestIngress(t, &mandateTestIssuer{}, scope, granted))
 	call := func(name string, args railObject) railObject {
 		t.Helper()
 		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
@@ -180,14 +194,48 @@ func TestXLSXUploadToReview(t *testing.T) { // MCP-62E-05
 	}
 	inventory := follow("source.file.preview", next)
 	sheet := follow("source.file.preview", choose(inventory["next"].(railObject), "source.file.preview", 1))
-	view := follow("source.analysis.plan", sheet["next"].(railObject))
-	changed := fixtureUnit("sheet:1")
+	batchNext := sheet["next"].(railObject)
+	batchArgs := batchNext["arguments"].(railObject)
+	if batchArgs["mode"] != analysis.BatchMode || batchArgs["work"] != nil || batchArgs["assetId"] != unitAsset ||
+		batchArgs["schemaHash"] != strings.TrimPrefix(ref.SchemaHash, "sha256:") {
+		t.Fatal("invalid worksheet batch continuation", batchNext)
+	}
+	rawRef, _ := json.Marshal(batchArgs["unitProfileRef"])
+	var selected analysis.UnitProfileRef
+	if json.Unmarshal(rawRef, &selected) != nil || selected != ref {
+		t.Fatal("batch continuation lost the chosen worksheet", batchNext)
+	}
+
+	changed := ref
 	changed.Version++
-	wrong := railObject{"unitProfileRef": changed, "expectedRevision": 0, "work": sheet["next"].(railObject)["arguments"].(railObject)["work"]}
+	wrong := maps.Clone(batchArgs)
+	wrong["unitProfileRef"], wrong["commandKey"] = changed, uuid.NewString()
 	rejected, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "source.analysis.plan", Arguments: wrong})
-	if err != nil || !rejected.IsError || ownerObject(rejected)["code"] != "ONB_UNIT_PROFILE_CHANGED" || store.plans != 1 {
+	if err != nil || !rejected.IsError || ownerObject(rejected)["code"] != "ONB_UNIT_PROFILE_CHANGED" || len(store.previewColumns) != 0 {
 		t.Fatal("stale unit reference accepted", rejected, err)
 	}
+
+	batch := follow("source.analysis.plan", batchNext)
+	pin := analysis.Profile{AssetID: unitAsset, ProfileID: ref.ProfileID, UnitRef: ref.UnitRef, Version: ref.Version,
+		SchemaHash: ref.SchemaHash, ColumnCount: 1}
+	id := analysis.BatchAnalysisID(scope, pin, mandateTestEpoch)
+	if batch["mode"] != analysis.BatchMode || batch["analysisId"] != id || batch["phase"] != "RUNNING" ||
+		store.start.Profile != pin || len(store.previewColumns) != 1 || store.previewColumns[0].Name != "name" || store.plans != 0 {
+		t.Fatal("selected worksheet did not start a batch", batch, store.start.Profile, store.previewColumns)
+	}
+	other := pin
+	other.UnitRef = "sheet:0"
+	if id == analysis.BatchAnalysisID(scope, other, mandateTestEpoch) {
+		t.Fatal("worksheets in the same workbook must have distinct analyses")
+	}
+
+	// Exercise the existing explicit unit plan through onboarding review.
+	view := call("source.analysis.plan", railObject{
+		"unitProfileRef": ref, "expectedRevision": 0, "commandKey": uuid.NewString(),
+		"work": []railObject{{"tool": "semantic.discovery.request", "columns": []int{0},
+			"intentHint": railObject{"originalName": "name"},
+			"arguments":  railObject{"intent": "name", "preferredLanguages": []string{"it"}, "requestedArtifactType": "PROPERTY"}}},
+	})
 	create := choose(view["next"].(railObject), "source.onboarding.create", 0)
 	fields := create["arguments"].(railObject)
 	fields["sourceId"], fields["name"], fields["owner"], fields["targetClassIri"] = "theatres", "Theatres", "Fixture", "urn:test:theatres"

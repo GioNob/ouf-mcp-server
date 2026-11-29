@@ -301,8 +301,11 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 	switch job.Stage {
 	case BatchRequest, BatchReformulate:
 		tool = "semantic.discovery.request"
-		key := Digest([]any{BatchMode, IdentityScope(i), job.Profile.AssetID, job.Profile.ProfileID, col.Ordinal, 1})
-		ownerKey := "batch:" + key
+		discovery := []any{BatchMode, IdentityScope(i), job.Profile.AssetID, job.Profile.ProfileID, col.Ordinal, 1}
+		if job.Profile.UnitRef != "" {
+			discovery = append(discovery, job.Profile.UnitRef)
+		}
+		ownerKey := "batch:" + Digest(discovery)
 		if job.Stage == BatchReformulate {
 			if !CanonicalUUID(col.EffectKey) {
 				return batchBlock(job, InvalidOwner), time.Time{}, nil
