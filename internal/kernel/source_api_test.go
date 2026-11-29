@@ -183,7 +183,11 @@ func (f *apiFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		for _, name := range names {
 			rows = append(rows, railObject{"bindingRef": prefix + name, "title": name, "contract": "ouf.vertical-source.v1", "status": "ACTIVE", "origin": "discard-fixture"})
 		}
-		send(200, railObject{"bindings": rows, "hasMore": more, "nextCursor": "last"})
+		page := railObject{"bindings": rows, "hasMore": more, "nextCursor": "last"}
+		if args["after"] == "malformed-root" {
+			page["bindingRef"] = railObject{"ownerOnly": "discard-fixture"}
+		}
+		send(200, page)
 	case "/source.api/collections":
 		if request.CapabilityID != "ouf.source.api.collections.read" || args["limit"] != float64(4) {
 			f.t.Error("wrong collections envelope", request.CapabilityID, args)
@@ -356,6 +360,24 @@ func TestSourceAPIRail(t *testing.T) {
 		return a
 	}
 	const bindings, collections, prepare, read, plan = "source.api.bindings.read", "source.api.collections.read", "source.api.prepare", "source.api.read", "source.analysis.plan"
+	t.Run("binding reference is scoped to each row", func(t *testing.T) {
+		r, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: bindings, Arguments: railObject{"after": "malformed-root"}})
+		if err != nil || r.IsError {
+			t.Fatalf("bindings call: %v %v", r, err)
+		}
+		for channel, body := range map[string]railObject{
+			"structuredContent": ownerObject(r),
+			"text":              ownerObject(&mcp.CallToolResult{Content: r.Content}),
+		} {
+			if _, exists := body["bindingRef"]; exists {
+				t.Errorf("%s exposes an out-of-contract root bindingRef", channel)
+			}
+			rows, _ := body["bindings"].([]any)
+			if len(rows) != 4 || rows[0].(railObject)["bindingRef"] != "gateway://sources/single" {
+				t.Errorf("%s lost the binding rows: %v", channel, rows)
+			}
+		}
+	})
 	empty := run(bindings, railObject{"after": "empty"}, false)
 	if empty["reasonCode"] != "SOURCE_API_NO_BINDING" || empty["actor"] != "OPERATOR" {
 		t.Fatal(empty)

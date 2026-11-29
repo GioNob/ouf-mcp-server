@@ -61,10 +61,12 @@ func apiPrepareFields(value any) nextstep.Object {
 func projectSourceAPI(tool string, owner nextstep.Object) nextstep.Object {
 	if tool == "source.api.bindings.read" || tool == "source.api.collections.read" {
 		field, keys := "bindings", "bindingRef title contract status"
+		rootFields := "schema hasMore nextCursor"
 		if tool == "source.api.collections.read" {
 			field, keys = "collections", "collection title schemaVersion fieldsSha256 deltaModes defaultMode deletions maxLateness retention retainedFrom epoch bound boundSourceId"
+			rootFields += " bindingRef"
 		}
-		out := unitFields(owner, "schema bindingRef hasMore nextCursor")
+		out := unitFields(owner, rootFields)
 		if counts := unitFields(owner["catalogue"], "total unbound"); counts != nil {
 			out["catalogue"] = counts
 		}

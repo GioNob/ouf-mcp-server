@@ -97,11 +97,15 @@ stop
 migrate "$NEW_IMAGE"
 after=$(schema)
 echo "Candidate schema $after"
+if [[ "$after" != 19 ]]; then
+  echo "::error::The candidate must migrate to schema 19"
+  exit 1
+fi
 if [[ "${PREDECESSOR:-}" == 092bcdc2f5cc7e20a41c6c419e3e5466da822448 ]]; then
-  [[ "$before" == 15 && ( "$after" == 16 || "$after" == 17 ) ]]
+  [[ "$before" == 15 ]]
 fi
 if [[ "${PREDECESSOR:-}" == ea4033ef04579e5bbd59b897133bffa09bc0a803 ]]; then
-  [[ "$before" == 16 && "$after" == 17 ]]
+  [[ "$before" == 16 ]]
 fi
 start "$NEW_IMAGE" candidate
 if [[ "${PREDECESSOR:-}" == ea4033ef04579e5bbd59b897133bffa09bc0a803 ]]; then

@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/evidence"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/recovery"
 	"github.com/google/uuid"
 )
 
@@ -145,5 +149,72 @@ func TestSourceAPITransientReadBudget(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkBlocked(true)
+	}
+}
+
+func TestSourceAPIReadResumesAfterEvidenceRecovery(t *testing.T) {
+	ctx, store, manifest := controlStore(t)
+	req := controlRequest(manifest, uuid.NewString())
+	req.BudgetProfile, req.CapabilityID = "", "ouf.source.api.bindings.read"
+	req.SourceAPIReadKey, req.AttemptTimeout = hash64("catalogue"), 10*time.Second
+	req.Maximum.DistinctObjects = 4
+	admission, err := store.Reserve(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backendID := uuid.NewString()
+	if err := store.Dispatch(ctx, admission.AttemptID, backendID, req.AttemptTimeout, admission.LockVersion); err != nil {
+		t.Fatal(err)
+	}
+	other, err := Open(ctx, os.Getenv("MCP_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	worker := uuid.NewString()
+	afterLease := time.Now().Add(time.Minute)
+	claimed, err := other.MarkStaleAndClaim(ctx, afterLease, afterLease.Add(-time.Hour), worker, time.Minute, 100)
+	if err != nil || !slices.ContainsFunc(claimed, func(c recovery.Candidate) bool { return c.AttemptID == admission.AttemptID }) {
+		t.Fatalf("expired dispatch was not claimed: %v %v", claimed, err)
+	}
+	req.IdempotencyKey, req.AttemptID = uuid.NewString(), uuid.New()
+	if _, err := other.Reserve(ctx, req); !errors.Is(err, orchestration.ErrSourceAPIBudget) {
+		t.Fatalf("admission while the original outcome was unknown: %v", err)
+	}
+	if err := other.ApplyOwnerEvidence(ctx, admission.AttemptID, worker, recovery.OwnerEvidence{BackendRequestID: backendID, Outcome: "UNKNOWN"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.pool.Exec(ctx, "update ouf_mcp.tool_attempt set unknown_since=transaction_timestamp()-interval '2 days' where attempt_id=$1", admission.AttemptID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.ExpireUnknown(ctx, afterLease, afterLease.Add(-36*time.Hour), 100); err != nil {
+		t.Fatal(err)
+	}
+	ingested, err := (evidence.Service{Store: other}).Ingest(ctx, evidence.TrustedIdentity{
+		Authenticated: true, ServicePrincipalID: "fixture-owner", BackendOwner: req.Owner,
+	}, evidence.Input{
+		BackendRequestID: backendID, Kind: "OWNER_RESULT", TerminalState: "SUCCEEDED", OutcomeCode: "SUCCEEDED",
+		ActualDistinctObjects: 1, ObjectHashes: []string{"v1:hmac-sha256:" + strings.Repeat("a", 64)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	comp := evidence.CompensationService{Store: other}
+	settled, err := comp.Apply(ctx, admission.AttemptID, ingested.EvidenceRef, 0)
+	if err != nil || settled.Disposition != "COMPENSATED" || settled.AttemptState != "SUCCEEDED" {
+		t.Fatalf("evidence recovery: %+v %v", settled, err)
+	}
+	resumed, err := other.Reserve(ctx, req)
+	if err != nil || resumed.AttemptID != req.AttemptID || resumed.SourceAPIRead == nil || resumed.SourceAPIRead.Attempts != 1 {
+		t.Fatalf("same logical read did not get a new budget after success: %+v %v", resumed, err)
+	}
+	if _, err := comp.Apply(ctx, admission.AttemptID, ingested.EvidenceRef, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Dispatch(ctx, resumed.AttemptID, uuid.NewString(), req.AttemptTimeout, resumed.LockVersion); err != nil {
+		t.Fatalf("replayed evidence invalidated the new active attempt: %v", err)
+	}
+	if err := other.Reconcile(ctx, resumed.AttemptID, orchestration.Cost{ToolCalls: 1}, orchestration.AttemptOutcome{Success: true, Code: "SUCCEEDED"}); err != nil {
+		t.Fatal(err)
 	}
 }
