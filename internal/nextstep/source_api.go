@@ -201,6 +201,17 @@ func (e Engine) apiResult(tool string, input, obs Object) Object {
 }
 
 func (e Engine) apiFailure(c manifest.Capability, code string, args, obs Object) Object {
+	if c.ToolName == "source.onboarding.revision.prepare" && args["incidentKey"] != nil {
+		switch code {
+		case "ONB_API_SCHEMA_OBSERVATION_CHANGED", "ONB_REVISION_PARENT_DRIFT", "ONB_SCHEMA_ISSUE_NOT_OPEN":
+			return e.apiCall(code, apiDelta, apiDeltaArgs(args))
+		case "POSITION_LOST":
+			return apiPositionLost(obs)
+		}
+	}
+	if c.ToolName == apiNotices && code == "INVALID_TOOL_ARGUMENTS" {
+		return e.apiCall(code, apiNotices, Object{})
+	}
 	if lookup(args, "unitProfileRef.unitRef") == "collection:0" && c.ToolName == "source.analysis.plan" {
 		switch code {
 		case "ONB_UNIT_SCHEMA_CHANGED", "ONB_UNIT_PROFILE_CHANGED":
@@ -226,7 +237,8 @@ func (e Engine) apiFailure(c manifest.Capability, code string, args, obs Object)
 	case "SOURCE_BINDING_NOT_ALLOWED":
 		return ManualBlock(code, "L’operatore deve verificare e approvare l’origine nella configurazione governata del tenant.", "OPERATOR")
 	case "POSITION_LOST":
-		return ManualBlock(code, "La posizione è scaduta. Esamina il recupero governato nella THS.", "HUMAN_THS")
+		position, _ := obs["sourceAPI"].(Object)
+		return apiPositionLost(position)
 	case "SOURCE_API_RECEIPT_REQUIRED":
 		return e.apiCall(code, apiRead, Object{"commandKey": args["commandKey"]})
 	case "ONB_API_COMMAND_NOT_FOUND":

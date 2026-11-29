@@ -75,19 +75,33 @@ func AnalysisPredecessor(current string) string {
 	predecessor := at(sourceCommit)
 	sourceInactive := states(predecessor, sourceVersion)
 	predecessor = at(sourceCommit)
-	activateSourceAPI(predecessor)
+	activateSourceAPI(predecessor, false)
 	sourceActive := states(predecessor, sourceVersion)
 	const conversationVersion = "1.20.0-source-api-conversation-v1"
-	inactive := states(current, conversationVersion)
+	const conversationCommit = "c94c6e88db0a66183e180ea9ec101b5dda746e54"
+	conversationInactive := states(at(conversationCommit), conversationVersion)
+	conversation := at(conversationCommit)
+	activateSourceAPI(conversation, false)
+	conversationActive := states(conversation, conversationVersion)
+	const schemaChangeVersion = "1.21.0-schema-change-v1"
+	inactive := states(current, schemaChangeVersion)
+	staged, err := manifest.Load()
+	if err != nil {
+		panic(err)
+	}
+	activateSourceAPI(staged, false)
+	stagedStates := states(staged, schemaChangeVersion)
 	released, err := manifest.Load()
 	if err != nil {
 		panic(err)
 	}
-	activateSourceAPI(released)
-	active := states(released, conversationVersion)
+	activateSourceAPI(released, true)
+	active := states(released, schemaChangeVersion)
 	for i, sum := range inactive {
-		fmt.Fprintf(&out, "\tcase %q:\n\t\treturn %q\n", sum, sourceInactive[i])
-		fmt.Fprintf(&out, "\tcase %q:\n\t\treturn %q\n", active[i], sourceActive[i])
+		fmt.Fprintf(&out, "\tcase %q:\n\t\treturn %q\n", sum, conversationInactive[i])
+		fmt.Fprintf(&out, "\tcase %q,\n\t\t%q:\n\t\treturn %q\n", stagedStates[i], active[i], conversationActive[i])
+		fmt.Fprintf(&out, "\tcase %q:\n\t\treturn %q\n", conversationInactive[i], sourceInactive[i])
+		fmt.Fprintf(&out, "\tcase %q:\n\t\treturn %q\n", conversationActive[i], sourceActive[i])
 	}
 	for i, sum := range sourceInactive {
 		fmt.Fprintf(&out, "\tcase %q,\n\t\t%q:\n\t\treturn %q\n", sum, sourceActive[i], units[i])
@@ -97,9 +111,9 @@ func AnalysisPredecessor(current string) string {
 	}
 	fmt.Fprintf(&out, "\tcase %q,\n\t\t%q,\n\t\t%q:\n\t\treturn %q\n", prior[0], prior[1], prior[2], legacy)
 	out.WriteString("\t}\n\treturn \"\"\n}\n")
-	out.WriteString("\n// AnalysisStorageBaseline keeps the existing file-plan write fence across the conversation upgrade.\nfunc AnalysisStorageBaseline(current string) string {\n\tswitch current {\n")
+	out.WriteString("\n// AnalysisStorageBaseline preserves the file-plan write fence across source API upgrades.\nfunc AnalysisStorageBaseline(current string) string {\n\tswitch current {\n")
 	for i, sum := range inactive {
-		fmt.Fprintf(&out, "\tcase %q,\n\t\t%q:\n\t\treturn %q\n", sum, active[i], sourceInactive[i])
+		fmt.Fprintf(&out, "\tcase %q,\n\t\t%q,\n\t\t%q,\n\t\t%q,\n\t\t%q:\n\t\treturn %q\n", sum, stagedStates[i], active[i], conversationInactive[i], conversationActive[i], sourceInactive[i])
 	}
 	out.WriteString("\t}\n\treturn current\n}\n")
 	data, err := format.Source([]byte(out.String()))
@@ -111,9 +125,9 @@ func AnalysisPredecessor(current string) string {
 	}
 }
 
-func activateSourceAPI(m *manifest.Snapshot) {
+func activateSourceAPI(m *manifest.Snapshot, withSchemaNotices bool) {
 	for i, cap := range m.Capabilities {
-		if cap.NextPolicy == "sourceAPI" {
+		if cap.NextPolicy == "sourceAPI" && (withSchemaNotices || cap.CapabilityID != "ouf.onboarding.schema-notices.read") {
 			m.Capabilities[i].PublicationState = "ACTIVE"
 		}
 	}

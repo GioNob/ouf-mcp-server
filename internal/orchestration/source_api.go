@@ -99,7 +99,11 @@ func SourceAPITransient(p *Problem) bool {
 }
 
 func IsSourceAPIRead(capability string) bool {
-	return capability == "ouf.source.api.read" || capability == "ouf.source.api.bindings.read" || capability == "ouf.source.api.collections.read" || capability == "ouf.ingestion.delta.read"
+	switch capability {
+	case "ouf.source.api.read", "ouf.source.api.bindings.read", "ouf.source.api.collections.read", "ouf.ingestion.delta.read", "ouf.onboarding.schema-notices.read":
+		return true
+	}
+	return false
 }
 
 // Page size is a response bound. The selector and page position identify

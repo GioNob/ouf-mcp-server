@@ -18,18 +18,20 @@ import (
 )
 
 type WaitRef struct {
-	Read      string `json:"r"`
-	Args      Object `json:"a"`
-	State     string `json:"s,omitempty"`
-	Version   string `json:"v"`
-	Resource  string `json:"i,omitempty"`
-	Deadline  string `json:"d"`
-	URL       string `json:"u"`
-	Decision  string `json:"k"`
-	Reason    string `json:"c"`
-	LinkEnd   string `json:"e,omitempty"`
-	LinkOwner string `json:"o,omitempty"`
-	Incident  string `json:"n,omitempty"`
+	Read           string `json:"r"`
+	Args           Object `json:"a"`
+	State          string `json:"s,omitempty"`
+	Version        string `json:"v"`
+	Resource       string `json:"i,omitempty"`
+	Deadline       string `json:"d"`
+	URL            string `json:"u"`
+	Decision       string `json:"k"`
+	Reason         string `json:"c"`
+	LinkEnd        string `json:"e,omitempty"`
+	LinkOwner      string `json:"o,omitempty"`
+	Incident       string `json:"n,omitempty"`
+	ObservedSchema string `json:"os,omitempty"`
+	RevisionParent string `json:"rp,omitempty"`
 }
 
 type Signer struct{ cipher cipher.AEAD }
@@ -50,6 +52,13 @@ func NewSigner(key []byte) (*Signer, error) {
 }
 
 func Version(obs Object) string {
+	if obs["state"] == "REVISION_PENDING" {
+		if fingerprint, ok := obs["comparisonFingerprint"].(string); ok && fingerprint != "" {
+			raw, _ := json.Marshal([]any{fingerprint, obs["observationVersion"]})
+			sum := sha256.Sum256(raw)
+			return base64.RawURLEncoding.EncodeToString(sum[:])
+		}
+	}
 	// Both owner validators cover the complete authorized decision projection.
 	if v, ok := get(obs, nil, "observationVersion|version").(string); ok && v != "" {
 		return v
@@ -251,6 +260,8 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 	}
 	if r.Tool == apiDelta {
 		ref.Incident, _ = obs["incidentKey"].(string)
+		ref.ObservedSchema, _ = obs["observedSchemaRef"].(string)
+		ref.RevisionParent, _ = obs["parentVersionId"].(string)
 	}
 	ref.State = ObservedState(obs)
 	if semantic {

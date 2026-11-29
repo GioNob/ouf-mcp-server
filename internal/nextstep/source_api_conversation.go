@@ -12,6 +12,7 @@ const (
 	apiSelect       = "source.api.collections.select"
 	apiCadence      = "source.api.cadence.set"
 	apiDelta        = "ouf.ingestion.delta.read"
+	apiNotices      = "source.onboarding.notices.read"
 	apiConversation = "ouf.source-api-conversation.v1"
 )
 
@@ -209,6 +210,9 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 		args := selectFields(obs, "sourceId", "runId")
 		return e.apiPoll("SOURCE_API_DELTA_RUNNING", status, args, obs, input["pollDeadline"], "DELTA_COMPLETE", "FAILED", "BLOCKED", "ABORTED", "SCHEMA_CHANGED", "POSITION_LOST")
 	case "DELTA_COMPLETE":
+		if tool != apiDelta && obs["incidentKey"] != nil {
+			return e.apiCall("SCHEMA_CHANGED", apiDelta, apiDeltaArgs(obs))
+		}
 		if obs["definitive"] == true {
 			return apiDone("SOURCE_API_DELTA_COMPLETE", "L’acquisizione periodica ha un esito definitivo.", "SUCCEEDED")
 		}
@@ -227,9 +231,12 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 			return e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: "SOURCE_REVIEW", Decision: "APPROVE_OR_REJECT", Actor: "HUMAN_THS", Tool: apiDelta}, args, obs)
 		}
 	case "RESUME_RUNNING":
-		return e.apiPoll("SCHEMA_CHANGED", apiDelta, apiDeltaArgs(obs), obs, input["pollDeadline"], "DELTA_COMPLETE", "SCHEMA_CHANGED", "POSITION_LOST", "BLOCKED")
+		if tool != apiDelta && obs["deadline"] == nil {
+			return e.apiCall("SCHEMA_CHANGED", apiDelta, apiDeltaArgs(obs))
+		}
+		return e.apiResumePoll(input, obs)
 	case "POSITION_LOST":
-		return ManualBlock("POSITION_LOST", "La posizione è scaduta e c’è una lacuna nei dati. Esamina il recupero governato nella THS.", "HUMAN_THS")
+		return apiPositionLost(obs)
 	case "REJECTED":
 		return apiDone("SOURCE_REJECTED", "La proposta è stata respinta. La collezione resta ferma.", "REJECTED_BY_HUMAN")
 	case "BLOCKED", "FAILED", "ABORTED":
@@ -239,7 +246,53 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 }
 
 func apiDeltaArgs(obs Object) Object {
-	return selectFields(obs, "sourceId", "collection")
+	return selectFields(obs, "sourceId", "collection", "incidentKey")
+}
+
+func apiPositionLost(obs Object) Object {
+	if obs["positionState"] == "EPOCH_CHANGED" {
+		return ManualBlock("POSITION_LOST", "L’epoca della fonte è cambiata. Decidi la continuità della storia nella THS prima del recupero.", "HUMAN_THS")
+	}
+	return ManualBlock("POSITION_LOST", "La posizione è scaduta e c’è una lacuna nei dati. Esamina il recupero governato nella THS.", "HUMAN_THS")
+}
+
+func (e Engine) apiResumePoll(input, obs Object) Object {
+	return e.apiPoll("SCHEMA_CHANGED", apiDelta, apiDeltaArgs(obs), obs, input["pollDeadline"], "DELTA_COMPLETE", "SCHEMA_CHANGED", "REVISION_PENDING", "POSITION_LOST", "BLOCKED")
+}
+
+func (e Engine) apiNoticePage(input, obs Object) Object {
+	rows, ok := obs["notices"].([]any)
+	more, paged := obs["hasMore"].(bool)
+	if !ok || !paged {
+		return invalidAPIResult()
+	}
+	choices := make([]Object, 0, len(rows)+1)
+	for _, row := range rows {
+		notice, _ := row.(Object)
+		args := apiDeltaArgs(notice)
+		if !e.Valid(apiDelta, args) {
+			return invalidAPIResult()
+		}
+		if notice["noticeStatus"] == "POSITION_LOST" {
+			choices = append(choices, alternative(apiDelta, args, "POSITION_LOST", "Esamina il recupero governato."))
+		} else {
+			choices = append(choices, alternative(apiDelta, args, "SCHEMA_CHANGED", "Rivedi onboarding."))
+		}
+	}
+	if more {
+		args := selectFields(input, "limit")
+		args["after"] = obs["nextCursor"]
+		if args["after"] == nil || !e.Valid(apiNotices, args) {
+			return invalidAPIResult()
+		}
+		choices = append(choices, alternative(apiNotices, args, "SCHEMA_NOTICE_PAGE", "Leggi gli altri avvisi."))
+	}
+	if len(choices) == 0 {
+		return apiDone("SCHEMA_NOTICES_READ", "Non ci sono avvisi di schema visibili.", "SUCCEEDED")
+	}
+	next := Block("SCHEMA_NOTICE_SELECTION_REQUIRED", "", "Scegli l’avviso da esaminare.")
+	next["alternatives"] = choices
+	return next
 }
 
 func apiConversationObservation(tool string, input, body Object) Object {

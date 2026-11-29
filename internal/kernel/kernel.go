@@ -121,7 +121,14 @@ func newHTTPHandlerMode(logger *slog.Logger, service *orchestration.Service, fet
 }
 
 func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fetcher *hostfiles.Fetcher, originProbe bool, pickerURL string, snapshot *manifest.Snapshot) (http.Handler, error) {
-	sdk := mcp.NewServer(&mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, Instructions: "For acquisition from a vertical API, begin with source.api.read and view OPEN when available. Ask only for the public endpoint. Tell the user never to paste credentials in chat and to enter them exclusively in the authenticated THS form. Governed OUF capabilities only. No SQL or arbitrary network access. Operational awareness exposes bounded semantic state, never raw logs. " + manifest.FollowNext, Logger: logger})
+	instructions := "For acquisition from a vertical API, begin with source.api.read and view OPEN when available. Ask only for the public endpoint. Tell the user never to paste credentials in chat and to enter them exclusively in the authenticated THS form. Governed OUF capabilities only. No SQL or arbitrary network access. Operational awareness exposes bounded semantic state, never raw logs. "
+	for _, capability := range snapshot.ToolEligible() {
+		if capability.ToolName == sourceNoticesTool {
+			instructions = "At the start of a conversation and before working on a source, call source.onboarding.notices.read. Show the user any open notices and their available next steps. " + instructions
+			break
+		}
+	}
+	sdk := mcp.NewServer(&mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, Instructions: instructions + manifest.FollowNext, Logger: logger})
 	var installationKey []byte
 	if service != nil {
 		installationKey = service.FingerprintKey

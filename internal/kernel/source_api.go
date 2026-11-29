@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -27,6 +28,9 @@ func registerSourceAPI(s *workflowServer, c manifest.Capability, snapshot *manif
 		identity, ok := ctx.Value(identityKey{}).(requestIdentity)
 		if !ok || identity.ActorType != "HUMAN" || identity.Delegation == "" {
 			return actorOrDelegationDenial(identity, ok), nil, nil
+		}
+		if c.RequiredScope != "" && !slices.Contains(identity.Scopes, c.RequiredScope) {
+			return errorResult("NOT_AUTHORIZED", false), nil, nil
 		}
 		return callSourceAPI(ctx, c, sum, identity, args, service), nil, nil
 	})
@@ -51,10 +55,21 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 		}
 	}
 	ownerArgs := args
-	if c.ToolName == "ouf.ingestion.delta.read" {
-		// OperationalAwarenessApi selects by source. MCP verifies the exact
-		// collection and publication selectors against the authorized row.
+	switch c.ToolName {
+	case "ouf.ingestion.delta.read":
+		// The predecessor dispatch schema accepts these selectors. The MCP
+		// incident selector and poll deadline are local to the continuation.
 		ownerArgs = nextstep.Object{"sourceId": args["sourceId"]}
+		for _, field := range []string{"collection", "publicationRef"} {
+			if args[field] != nil {
+				ownerArgs[field] = args[field]
+			}
+		}
+	case sourceNoticesTool:
+		ownerArgs = nextstep.Object{"state": "OPEN", "limit": sourceNoticePageSize(args)}
+		if args["after"] != nil {
+			ownerArgs["after"] = args["after"]
+		}
 	}
 	body, _ := json.Marshal(ownerArgs)
 	if exceedsOnboardingArgumentLimit(c, len(body)) {
@@ -112,6 +127,12 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 		return errorResult("SOURCE_API_RECEIPT_REQUIRED", false)
 	}
 	if err != nil {
+		if c.ToolName == sourceNoticesTool {
+			var denied *orchestration.AuthorizationDeniedError
+			if errors.As(err, &denied) && denied.ReasonCode == "NO_APPLICABLE_GRANT" {
+				return sourceAPIResult(nextstep.Object{"notices": []any{}, "hasMore": false})
+			}
+		}
 		if errors.Is(err, orchestration.ErrUnauthorized) {
 			return governedCallErrorResult(err)
 		}
@@ -172,6 +193,13 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 			return errorResult("SOURCE_API_RECEIPT_REQUIRED", false)
 		}
 		return errorResult("OWNER_RESULT_INVALID", false)
+	}
+	if c.ToolName == sourceNoticesTool {
+		out = projectSourceNotices(out, args, time.Now())
+		if out == nil {
+			return errorResult("OWNER_RESULT_INVALID", false)
+		}
+		return sourceAPIResult(out)
 	}
 	if c.ToolName == "ouf.ingestion.delta.read" && out["schema"] != sourceAPIConversation {
 		out = nativeAPIIngestion(c.ToolName, args, out, time.Now(), nextstep.DefaultWaitMaxSeconds)

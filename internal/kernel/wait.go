@@ -365,6 +365,12 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			}
 			last = obs
 			state := nextstep.ObservedState(obs)
+			// Ingestion can still report the frozen block while the THS
+			// reviews the same observed schema and parent.
+			if ref.Read == "ouf.ingestion.delta.read" && ref.State == "REVISION_PENDING" && state == "SCHEMA_CHANGED" &&
+				ref.ObservedSchema != "" && obs["observedSchemaRef"] == ref.ObservedSchema && obs["parentVersionId"] == ref.RevisionParent {
+				continue
+			}
 			stateChanged := obs["unchanged"] != true && obs["changed"] != false && ref.State != "" && state != "" && ref.State != state
 			invalidHandoff := ref.Decision == "CHOOSE_FILE" && (obs["legacy"] == true || obs["waitUntil"] == nil)
 			changed := nextstep.Version(obs) != ref.Version || stateChanged || invalidHandoff
@@ -376,6 +382,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 					// The read contract omits pickerUrl. Reuse only the URL authenticated for this handoff.
 					body = maps.Clone(body)
 					body["pickerUrl"] = ref.URL
+				}
+				if ref.Read == "ouf.ingestion.delta.read" {
+					body = s.sourceAPIRevisionParent(ctx, body)
 				}
 				next := s.engine(ctx).Evaluate(t.capability, s.manifest.NextPolicies[t.capability.NextPolicy], args, body, false)
 				if obs["schema"] == sourceAPIConversation {

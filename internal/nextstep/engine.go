@@ -489,6 +489,9 @@ func (e Engine) blockedRule(r manifest.Rule, obs, input Object) Object {
 }
 
 func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, owner Object, failed bool) Object {
+	if c.ToolName == apiNotices && !failed {
+		return e.apiNoticePage(input, owner)
+	}
 	if conversation := apiConversationObservation(c.ToolName, input, owner); conversation != nil {
 		next := e.apiConversationResult(c.ToolName, input, conversation)
 		if failed && owner["code"] == "ONB_API_PLAINTEXT_FORBIDDEN" && next["action"] == "WAIT_FOR_HUMAN" {

@@ -78,7 +78,8 @@ func (s *workflowServer) commandKey(ctx context.Context, tool string, args, obs,
 	seed := []any{"ouf.next-step.v1/command-key", waitBinding(ctx), tool, args}
 	if tool == "source.api.prepare" {
 		seed = append(seed, obs["profileId"], obs["profileVersion"], obs["schemaHash"], obs["schemaVersion"], obs["fieldsSha256"], obs["epoch"])
-	} else if tool != "source.analysis.plan" && tool != "source.analysis.step" {
+	} else if tool != "source.analysis.plan" && tool != "source.analysis.step" &&
+		!(tool == "source.onboarding.revision.prepare" && args["incidentKey"] != nil) {
 		seed = append(seed, nextstep.Version(obs), obs["challengeId"], input["commandKey"])
 	}
 	_ = json.NewEncoder(mac).Encode(seed)
@@ -368,7 +369,7 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 	if result.IsError && obs["code"] == "INVALID_TOOL_ARGUMENTS" {
 		structured["allowedForms"] = t.forms
 	}
-	if !result.IsError && c.NextPolicy == "sourceAPI" && args["practiceRef"] == nil {
+	if !result.IsError && c.NextPolicy == "sourceAPI" && c.ToolName != sourceNoticesTool && args["practiceRef"] == nil {
 		obs = s.sourceAPIPlanObservation(ctx, obs)
 	}
 	if !result.IsError && c.ToolName == "ouf.ingestion.delta.read" {

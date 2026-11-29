@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"reflect"
 	"regexp"
 	"slices"
 	"time"
@@ -45,20 +46,17 @@ func projectAPIConversation(raw nextstep.Object) nextstep.Object {
 	if raw["schema"] != sourceAPIConversation || !sourceAPIIdentifier(raw["state"], onboardingReaderCode) {
 		return nil
 	}
-	out := unitFields(raw, "schema state practiceRef bindingRef collection currentCollection sourceId onboardingVersionId parentVersionId publicationId publicationRef runId commandKey expectedVersion configurationHash analysisId incidentKey observedSchemaRef noticeStatus positionExpiresAt confirmedCheckpointRef positionConfirmed udpHandoffConfirmed definitive canonicalType boundSourceId observationVersion expiresAt deadline retryAfterSeconds pollAfterSeconds hasMore nextCursor selectionCount")
+	out := unitFields(raw, "schema state practiceRef bindingRef collection currentCollection sourceId onboardingVersionId parentVersionId publicationId publicationRef runId commandKey expectedVersion configurationHash analysisId incidentKey observedSchemaRef noticeStatus resolutionReason positionState blockCode positionExpiresAt confirmedCheckpointRef frozenCheckpointRef gapFromCheckpointRef gapToCheckpointRef positionConfirmed udpHandoffConfirmed definitive canonicalType boundSourceId observationVersion comparisonFingerprint expiresAt deadline retryAfterSeconds pollAfterSeconds hasMore nextCursor selectionCount observationPolls")
+	if out["frozenCheckpointRef"] == nil && raw["previousCheckpointRef"] != nil {
+		out["frozenCheckpointRef"] = raw["previousCheckpointRef"]
+	}
 	for key, value := range out {
 		if value == nil {
 			continue
 		}
 		switch key {
-		case "expectedVersion", "selectionCount", "pollAfterSeconds", "retryAfterSeconds":
-			n, ok := value.(float64)
-			if number, isNumber := value.(json.Number); isNumber {
-				var err error
-				n, err = number.Float64()
-				ok = err == nil
-			}
-			if !ok || n < 0 || n > 9007199254740991 || n != float64(int64(n)) {
+		case "expectedVersion", "selectionCount", "pollAfterSeconds", "retryAfterSeconds", "observationPolls":
+			if !safeOwnerInteger(value) {
 				return nil
 			}
 		case "hasMore", "positionConfirmed", "udpHandoffConfirmed", "definitive":
@@ -71,7 +69,7 @@ func projectAPIConversation(raw nextstep.Object) nextstep.Object {
 			}
 		}
 	}
-	for _, key := range []string{"practiceRef", "publicationRef", "incidentKey", "observedSchemaRef", "onboardingVersionId", "parentVersionId", "runId"} {
+	for _, key := range []string{"practiceRef", "publicationRef", "incidentKey", "observedSchemaRef", "onboardingVersionId", "parentVersionId", "runId", "comparisonFingerprint"} {
 		if v := out[key]; v != nil && !sourceAPIIdentifier(v, sourceAPIRef) {
 			return nil
 		}
@@ -80,6 +78,31 @@ func projectAPIConversation(raw nextstep.Object) nextstep.Object {
 		if v := out[key]; v != nil && !sourceAPIIdentifier(v, sourceAPICollection) {
 			return nil
 		}
+	}
+	for _, key := range []string{"frozenCheckpointRef", "gapFromCheckpointRef", "gapToCheckpointRef"} {
+		if v := out[key]; v != nil && !safeCheckpointRef(v) {
+			return nil
+		}
+	}
+	if v := out["confirmedCheckpointRef"]; v != nil && !safeCheckpointRef(v) {
+		return nil
+	}
+	if v := out["positionExpiresAt"]; v != nil {
+		if _, err := time.Parse(time.RFC3339Nano, v.(string)); err != nil {
+			return nil
+		}
+	}
+	for _, key := range []string{"noticeStatus", "resolutionReason", "positionState", "blockCode"} {
+		if v := out[key]; v != nil && !sourceAPIIdentifier(v, onboardingReaderCode) {
+			return nil
+		}
+	}
+	if raw["differences"] != nil {
+		differences, ok := projectSchemaDifferences(raw["differences"])
+		if !ok {
+			return nil
+		}
+		out["differences"] = differences
 	}
 	for _, key := range []string{"selection", "practices"} {
 		if raw[key] == nil {
@@ -126,6 +149,21 @@ func projectAPIConversation(raw nextstep.Object) nextstep.Object {
 			}
 		}
 	}
+	if difference, _ := out["schemaDifference"].(nextstep.Object); difference != nil {
+		for field, value := range difference {
+			switch field {
+			case "addedFields", "changedFields", "removedFields":
+				rows, ok := value.([]any)
+				if !ok || len(rows) > 1024 || slices.ContainsFunc(rows, func(v any) bool { return !safeSchemaText(v, 256) }) {
+					return nil
+				}
+			default:
+				if !safeSchemaText(value, 256) {
+					return nil
+				}
+			}
+		}
+	}
 	if raw["prepareArguments"] != nil {
 		args := apiPrepareFields(raw["prepareArguments"])
 		if args == nil {
@@ -145,6 +183,16 @@ func projectAPIConversation(raw nextstep.Object) nextstep.Object {
 		return nil
 	}
 	return out
+}
+
+func safeOwnerInteger(value any) bool {
+	n, ok := value.(float64)
+	if number, isNumber := value.(json.Number); isNumber {
+		var err error
+		n, err = number.Float64()
+		ok = err == nil
+	}
+	return ok && n >= 0 && n <= 9007199254740991 && n == float64(int64(n))
 }
 
 func apiConversationState(tool string, args, out nextstep.Object) bool {
@@ -170,7 +218,7 @@ func apiConversationState(tool string, args, out nextstep.Object) bool {
 }
 
 func apiConversationMatches(args, out nextstep.Object) bool {
-	for _, key := range []string{"practiceRef", "sourceId", "bindingRef", "collection", "publicationRef", "publicationId", "onboardingVersionId", "parentVersionId", "incidentKey", "runId"} {
+	for _, key := range []string{"practiceRef", "sourceId", "bindingRef", "collection", "publicationRef", "publicationId", "onboardingVersionId", "parentVersionId", "incidentKey", "observedSchemaRef", "runId"} {
 		if args[key] != nil && args[key] != out[key] {
 			return false
 		}
@@ -183,12 +231,19 @@ func apiConversationMatches(args, out nextstep.Object) bool {
 func nativeAPIIngestion(tool string, args, body nextstep.Object, now time.Time, maximum int) nextstep.Object {
 	row := nextstep.Observation(tool, args, body)
 	if tool == "ouf.ingestion.delta.read" {
-		row = nextstep.Observation("ouf.ingestion.status", args, body)
+		row = deltaObservation(args, body)
+		if row["schema"] == sourceAPIConversation {
+			return projectDeltaConversation(args, row, now, maximum)
+		}
+		if conversation, _ := row["sourceAPI"].(nextstep.Object); conversation != nil {
+			return projectDeltaConversation(args, conversation, now, maximum)
+		}
 	}
 	state := map[string]string{
 		"SOURCE_API_TIME_ZERO_RUNNING": "TIME_ZERO_RUNNING", "SOURCE_API_TIME_ZERO_COMPLETE": "TIME_ZERO_COMPLETE",
 		"SOURCE_API_DELTA_RUNNING": "DELTA_RUNNING", "SOURCE_API_DELTA_COMPLETE": "DELTA_COMPLETE",
 		"SCHEMA_CHANGED": "SCHEMA_CHANGED", "NEW_PUBLICATION_REQUIRED": "SCHEMA_CHANGED", "POSITION_LOST": "POSITION_LOST",
+		"EPOCH_CHANGED": "POSITION_LOST", "REVISION_PENDING": "REVISION_PENDING", "RESUME_RUNNING": "RESUME_RUNNING",
 		"SOURCE_API_TIME_ZERO_CONFIRMATION_REQUIRED": "BLOCKED", "PUBLICATION_NOT_ENABLED": "BLOCKED", "RUN_REVIEW_REQUIRED": "BLOCKED",
 	}[stringField(row, "reasonCode")]
 	if state == "" || row["sourceId"] == nil || row["sourceId"] != args["sourceId"] {
@@ -207,29 +262,88 @@ func nativeAPIIngestion(tool string, args, body nextstep.Object, now time.Time, 
 	if state == "TIME_ZERO_COMPLETE" {
 		out["positionConfirmed"] = sourceAPIIdentifier(out["confirmedCheckpointRef"], checkpointReference)
 	}
-	if state == "DELTA_COMPLETE" {
-		out["definitive"] = out["confirmedCheckpointRef"] != nil
+	if state == "DELTA_COMPLETE" && out["definitive"] == nil {
+		out["definitive"] = safeCheckpointRef(out["confirmedCheckpointRef"])
+	}
+	if out["frozenCheckpointRef"] == nil {
+		switch state {
+		case "SCHEMA_CHANGED":
+			out["frozenCheckpointRef"] = row["confirmedCheckpointRef"]
+		case "POSITION_LOST":
+			out["frozenCheckpointRef"] = row["gapFromCheckpointRef"]
+		}
+	}
+	if row["reasonCode"] == "EPOCH_CHANGED" {
+		out["positionState"] = "EPOCH_CHANGED"
 	}
 	if tool == "ouf.ingestion.delta.read" && state == "DELTA_RUNNING" {
 		out["state"] = "RESUME_RUNNING"
 	}
-	if row["nextAction"] == "POLL" && out["deadline"] == nil {
-		if maximum <= 0 {
-			maximum = nextstep.DefaultWaitMaxSeconds
-		}
-		deadline := now.Add(time.Duration(maximum) * time.Second)
-		if args["pollDeadline"] != nil {
-			end, err := time.Parse(time.RFC3339Nano, stringField(args, "pollDeadline"))
-			if err != nil {
-				return nil
-			}
-			if end.Before(deadline) {
-				deadline = end
-			}
-		}
-		out["deadline"] = deadline.UTC().Format(time.RFC3339Nano)
+	if tool == "ouf.ingestion.delta.read" {
+		return projectDeltaConversation(args, out, now, maximum)
+	}
+	if row["nextAction"] == "POLL" && !setSourceAPIPollDeadline(args, out, now, maximum) {
+		return nil
 	}
 	return projectAPIConversation(out)
+}
+
+func projectDeltaConversation(args, raw nextstep.Object, now time.Time, maximum int) nextstep.Object {
+	out := projectAPIConversation(raw)
+	if out["incidentKey"] != nil && (out["state"] == "RESUME_RUNNING" || out["state"] == "DELTA_COMPLETE") {
+		if out["noticeStatus"] == "RESOLVED" && out["definitive"] == true && out["confirmedCheckpointRef"] != nil {
+			out["state"] = "DELTA_COMPLETE"
+		} else {
+			out["state"], out["definitive"] = "RESUME_RUNNING", false
+		}
+	}
+	if out["state"] == "RESUME_RUNNING" && !setSourceAPIPollDeadline(args, out, now, maximum) {
+		return nil
+	}
+	return out
+}
+
+func setSourceAPIPollDeadline(args, out nextstep.Object, now time.Time, maximum int) bool {
+	if out["deadline"] != nil {
+		return true
+	}
+	if maximum <= 0 {
+		maximum = nextstep.DefaultWaitMaxSeconds
+	}
+	deadline := now.Add(time.Duration(maximum) * time.Second)
+	if args["pollDeadline"] != nil {
+		end, err := time.Parse(time.RFC3339Nano, stringField(args, "pollDeadline"))
+		if err != nil {
+			return false
+		}
+		if end.Before(deadline) {
+			deadline = end
+		}
+	}
+	out["deadline"] = deadline.UTC().Format(time.RFC3339Nano)
+	return true
+}
+
+func deltaObservation(args, body nextstep.Object) nextstep.Object {
+	if body["items"] == nil {
+		return body
+	}
+	rows, ok := body["items"].([]any)
+	if !ok || body["partial"] == true {
+		return nil
+	}
+	var selected nextstep.Object
+	for _, item := range rows {
+		row, _ := item.(nextstep.Object)
+		if row["sourceId"] != args["sourceId"] || !apiConversationMatches(args, row) {
+			continue
+		}
+		if selected != nil {
+			return nil
+		}
+		selected = row
+	}
+	return selected
 }
 
 var checkpointReference = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$`)
@@ -250,6 +364,9 @@ func apiConversationProblem(p *orchestration.Problem, raw []byte, args nextstep.
 	var body nextstep.Object
 	if json.Unmarshal(raw, &body) == nil {
 		practice, _ := body["sourceAPI"].(nextstep.Object)
+		if state == "POSITION_LOST" && practice == nil {
+			practice = body
+		}
 		out := projectAPIConversation(practice)
 		if out["state"] == state && apiConversationMatches(args, out) {
 			return workflowError(nextstep.Object{"code": p.Code, "sourceAPI": out})
@@ -279,6 +396,9 @@ func projectAPITransition(tool string, request, body []byte) ([]byte, error) {
 	}
 	selected := nextstep.Observation(tool, args, out)
 	raw, hasConversation := selected["sourceAPI"]
+	if exact && selected["schema"] == sourceAPIConversation {
+		raw, hasConversation = selected, true
+	}
 	if !hasConversation {
 		if exact {
 			return nil, errors.New("missing source API observation")
@@ -302,7 +422,9 @@ func projectAPITransition(tool string, request, body []byte) ([]byte, error) {
 	}
 	conversation, _ := raw.(nextstep.Object)
 	conversation = projectAPIConversation(conversation)
-	if conversation == nil || !apiConversationMatches(args, conversation) {
+	if conversation == nil || !apiConversationMatches(args, conversation) || exact &&
+		(!reflect.DeepEqual(args["unitProfileRef"], conversation["unitProfileRef"]) ||
+			(conversation["state"] != "REVISION_PENDING" && conversation["state"] != "RESUME_RUNNING" && conversation["state"] != "POSITION_LOST")) {
 		return nil, errors.New("invalid source API observation")
 	}
 	return json.Marshal(conversation)

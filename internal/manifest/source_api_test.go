@@ -89,3 +89,36 @@ func TestSourceAPIContract(t *testing.T) { // MCP-61K-04
 		t.Fatal("missing API descriptors", valid)
 	}
 }
+
+func TestSchemaChangeManifestPredecessor(t *testing.T) {
+	const predecessorInactive = "964038ada11175f3b44a15c6c4be7c1bca03a3b8a1836a05d8807316fc862d36"
+	const predecessorActive = "65dbfeb6dfa62e69b7d55cf031ced75e4d3e3f37210d56c41149adfe35e9fb5c"
+	for _, tc := range []struct {
+		name                  string
+		conversation, notices bool
+		predecessor           string
+	}{
+		{"source API inactive", false, false, predecessorInactive},
+		{"source API active", true, false, predecessorActive},
+		{"schema notices active", true, true, predecessorActive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, err := Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, c := range s.Capabilities {
+				if tc.conversation && c.NextPolicy == "sourceAPI" && (tc.notices || c.ToolName != "source.onboarding.notices.read") {
+					s.Capabilities[i].PublicationState = "ACTIVE"
+				}
+			}
+			sum, err := s.Checksum()
+			if err != nil || AnalysisPredecessor(sum) != tc.predecessor {
+				t.Fatalf("wrong predecessor for %s: %s (%v)", sum, AnalysisPredecessor(sum), err)
+			}
+			if AnalysisStorageBaseline(sum) != AnalysisStorageBaseline(tc.predecessor) {
+				t.Fatal("file-plan storage fence changed")
+			}
+		})
+	}
+}

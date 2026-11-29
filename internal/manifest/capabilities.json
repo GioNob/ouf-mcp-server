@@ -1,5 +1,5 @@
 {
-  "version": "1.20.0-source-api-conversation-v1",
+  "version": "1.21.0-schema-change-v1",
   "nextErrors": [
     {"when":{"code":"ONB_UNIT_SCHEMA_CHANGED"},"action":"CALL_TOOL","reason":"ONB_UNIT_SCHEMA_CHANGED","tool":"source.file.preview","args":{"view":"=UNIT","profileId":"@unitProfileRef.profileId|@profileId","unitRef":"@unitProfileRef.unitRef|@unitRef"}},
     {"when":{"code":"ONB_UNIT_PROFILE_CHANGED"},"action":"CALL_TOOL","reason":"ONB_UNIT_PROFILE_CHANGED","tool":"source.file.preview","args":{"view":"=UNIT","profileId":"@unitProfileRef.profileId|@profileId","unitRef":"@unitProfileRef.unitRef|@unitRef"}},
@@ -8945,6 +8945,7 @@
         "additionalProperties": false,
         "properties": {
           "pollDeadline": {"type":"string","format":"date-time","maxLength":40},
+          "incidentKey": {"type":"string","maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
           "sourceId": {
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9-]{0,159}$"
@@ -8963,6 +8964,67 @@
         "required": [
           "sourceId"
         ]
+      }
+    },
+    {
+      "toolName": "source.onboarding.notices.read",
+      "nextPolicy": "sourceAPI",
+      "capabilityId": "ouf.onboarding.schema-notices.read",
+      "purpose": "Show open source schema notices at the start of a conversation and before working on a source.",
+      "useWhen": [
+        "At the start of a conversation and before working on a source, show any visible schema notices and their next steps."
+      ],
+      "doNotUseWhen": [
+        "the user requests approval, acknowledgement or closure of an incident"
+      ],
+      "preferredAlternatives": [
+        "ouf.ingestion.delta.read"
+      ],
+      "operationalLimits": {
+        "maxArgumentsBytes": 8192,
+        "maxResultBytes": 65536
+      },
+      "resultSemantics": "Returns a bounded page of open notices filtered by the owner using current grants, with a governed next step.",
+      "securityNotes": [
+        "Requires current HUMAN delegation. The owner checks the current revision grant on each source before pagination."
+      ],
+      "mcpClass": "MCP_TOOL",
+      "owner": "onboarding",
+      "operationClass": "READ",
+      "publicationState": "INACTIVE",
+      "requiredAuthorizationCapability": "ouf.onboarding.schema-notices.read",
+      "requiredScope": "ouf.onboarding.schema-notices.read",
+      "gatewayBindingRef": "capability://ouf.onboarding.schema-notices.read",
+      "baseCostEnvelope": {
+        "hardMaxToolCalls": 1,
+        "hardMaxGraphCalls": 0,
+        "hardMaxDistinctObjects": 3,
+        "hardMaxResultBytes": 65536,
+        "hardMaxElapsedMs": 3000
+      },
+      "conditionalOutcomeCost": {
+        "mismatchCalls": 0,
+        "equivalentRetryCalls": 1
+      },
+      "toolEligible": true,
+      "allowedActors": [
+        "HUMAN"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": {"const":"OPEN"},
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3
+          },
+          "after": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._~-]{1,512}$"
+          }
+        }
       }
     }
   ]
