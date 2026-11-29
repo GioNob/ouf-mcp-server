@@ -137,7 +137,8 @@ func TestUnitPlansUseVerifiedPagesAndResume(t *testing.T) { // MCP-62E-04
 				}
 				legacy = s.saved
 				sum, _ := m.Checksum()
-				if legacy.Manifest != manifest.AnalysisPredecessor(manifest.AnalysisPredecessor(sum)) {
+				baseline := manifest.AnalysisStorageBaseline(sum)
+				if legacy.Manifest != manifest.AnalysisPredecessor(manifest.AnalysisPredecessor(baseline)) {
 					t.Fatal("new CSV plan cannot be read after rollback", legacy.Manifest)
 				}
 			} else {

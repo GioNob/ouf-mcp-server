@@ -72,7 +72,16 @@ func (e Engine) SummaryNext(id, view, cursor string, s analysis.Summary) Object 
 		}
 		if h.UnitProfileRef != nil {
 			create := Object{"analysisId": id, "unitProfileRef": h.UnitProfileRef, "commandKey": uuid.NewString()}
-			alts = append(alts, alternative("source.onboarding.create", create, "MAPPING_DECISION_REQUIRED", "Completa il mapping del foglio con i riferimenti verificati."))
+			message := "Completa il mapping del foglio con i riferimenti verificati."
+			if h.UnitProfileRef.UnitRef == "collection:0" {
+				message = "Componi una sola proposta per la collezione usando gli esiti delle pagine del riepilogo e il profilo immutabile. Completa i campi richiesti per creare la bozza da sottoporre alla revisione THS."
+				next["userMessage"] = message
+				if e.Available == nil || !e.Available("source.onboarding.create") {
+					next["alternatives"] = alts
+					return next
+				}
+			}
+			alts = append(alts, alternative("source.onboarding.create", create, "MAPPING_DECISION_REQUIRED", message))
 		}
 		next["alternatives"] = alts
 		return next

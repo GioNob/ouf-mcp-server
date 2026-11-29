@@ -489,6 +489,12 @@ func TestSourceAPIRail(t *testing.T) {
 		bad := apiArguments("gateway://sources/schema", "schema")
 		bad["commandKey"], bad["extraction"] = uuid.NewString(), railObject{field: "forbidden"}
 		next := run(prepare, bad, true)
+		if credentialField(field) {
+			if next["reasonCode"] != sourceAPIPlaintext || next["actor"] != "HUMAN_THS" {
+				t.Fatalf("credential field %s: %v", field, next)
+			}
+			continue
+		}
 		if next["reasonCode"] != "INVALID_TOOL_ARGUMENTS" {
 			t.Fatalf("accepted %s: %v", field, next)
 		}

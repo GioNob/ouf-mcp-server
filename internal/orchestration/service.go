@@ -437,11 +437,12 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		Upload: in.Upload,
 	}, in.Timeout)
 	uncertainCommand := in.CapabilityID == "ouf.semantic.discovery.adopt" || in.CapabilityID == HandoffIssueCapability
+	conversationCommand := sourceAPIConversationCommand(in.CapabilityID)
 	if uncertainCommand && callErr == nil && response.Status >= 500 {
 		// A Gateway failure after forwarding cannot establish whether the owner committed.
 		callErr = ErrIdempotencyOutcomeUnknown
 	}
-	if in.CapabilityID == "ouf.source.api.prepare" && sourceAPIReceiptUncertain(response) {
+	if (in.CapabilityID == "ouf.source.api.prepare" || conversationCommand) && sourceAPIReceiptUncertain(response) {
 		callErr = ErrIdempotencyOutcomeUnknown
 	}
 	if in.CapabilityID == "ouf.source.api.prepare" && callErr != nil {
@@ -453,7 +454,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		}
 		return Result{AttemptID: admitted.AttemptID}, ErrIdempotencyOutcomeUnknown
 	}
-	if (permit != nil || uncertainCommand) && callErr != nil {
+	if (permit != nil || uncertainCommand || conversationCommand) && callErr != nil {
 		// Dispatch may have reached the owner. Preserve the finite lease and
 		// reservation for native UNKNOWN recovery; never infer a known failure
 		// or make this one-use session available for another dispatch.
@@ -468,6 +469,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	if response.Problem != nil && response.Problem.Code != "" {
 		outcome.Code = response.Problem.Code
+		if (IsSourceAPIRead(in.CapabilityID) || conversationCommand || in.CapabilityID == "ouf.source.api.prepare") && !typedSourceAPIProblem(outcome.Code) {
+			outcome.Code = "SOURCE_API_OWNER_ERROR"
+		}
 	}
 	if in.CapabilityID == "ouf.semantic.discovery.adopt" && response.Problem != nil {
 		outcome.Code = adoptionProblemCode(response.Problem.Code)

@@ -76,7 +76,9 @@
             "RESUME_OR_ABORT",
             "GRANT_PERMISSION",
             "RECHECK",
-            "CHOOSE_FILE"
+            "CHOOSE_FILE",
+            "ENTER_SOURCE_CREDENTIAL",
+            "CONFIRM_SOURCE_TIME_ZERO"
           ]
         },
         "expiresAt": {
@@ -156,8 +158,8 @@
         "properties": {
           "action": {"const":"BLOCKED"},
           "actor": {"const":"AGENT"},
-          "reasonCode": {"enum":["SOURCE_API_BINDING_SELECTION_REQUIRED","SOURCE_API_COLLECTION_SELECTION_REQUIRED","SOURCE_API_ALL_BOUND"]},
-          "alternatives": {"prefixItems":[{},{},{},{},{"required":["tool","arguments"],"properties":{"action":{"const":"CALL_TOOL"},"tool":{"enum":["source.api.bindings.read","source.api.collections.read"]},"arguments":{"required":["after"]}}}]}
+          "reasonCode": {"enum":["SOURCE_API_BINDING_SELECTION_REQUIRED","SOURCE_API_COLLECTION_SELECTION_REQUIRED","SOURCE_API_ALL_BOUND","SOURCE_API_PRACTICE_SELECTION_REQUIRED"]},
+          "alternatives": {"prefixItems":[{},{},{},{},{"required":["tool","arguments"],"properties":{"action":{"const":"CALL_TOOL"},"tool":{"enum":["source.api.bindings.read","source.api.collections.read","source.api.read"]},"arguments":{"required":["after"]}}}]}
         }
       }
     },

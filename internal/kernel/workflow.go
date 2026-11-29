@@ -169,7 +169,26 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		if len(req.Params.Arguments) == 0 {
 			req.Params.Arguments = json.RawMessage("{}")
 		}
-		if exceedsOnboardingArgumentLimit(c, len(req.Params.Arguments)) || json.Unmarshal(req.Params.Arguments, &args) != nil || args == nil || input.Validate(args) != nil {
+		parsed := !exceedsOnboardingArgumentLimit(c, len(req.Params.Arguments)) && json.Unmarshal(req.Params.Arguments, &args) == nil && args != nil
+		safeArguments := parsed
+		if parsed {
+			code := ""
+			if c.NextPolicy == "sourceAPI" {
+				code = sourceAPIArgumentCode(name, args)
+			} else if sourceAPIContinuationInput(name, args) && containsCredential(args) {
+				code = sourceAPIPlaintext
+			}
+			if code != "" {
+				safeArguments = false
+				result = errorResult(code, false)
+				if code == sourceAPIPlaintext {
+					result = s.sourceAPICredentialRefusal(ctx, args)
+				}
+			}
+		}
+		if result != nil {
+			args = nil
+		} else if !safeArguments || input.Validate(args) != nil || c.NextPolicy == "sourceAPI" && !validJCSInput(req.Params.Arguments) {
 			result = errorResult("INVALID_TOOL_ARGUMENTS", false)
 			if summaryInput(name, args) {
 				inputErr := analysis.ErrInvalid
@@ -278,13 +297,20 @@ func ownerObject(result *mcp.CallToolResult) nextstep.Object {
 }
 
 func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
-	return nextstep.Engine{PublishedLanguages: s.publishedLanguages, WaitMaxSeconds: s.waits.maxSeconds, PollIntervalSeconds: int(s.waits.interval / time.Second), Errors: s.manifest.NextErrors, Valid: s.valid, Now: time.Now, Issue: func(r manifest.Rule, args, obs nextstep.Object) nextstep.Object {
+	return nextstep.Engine{PublishedLanguages: s.publishedLanguages, BatchActive: len(s.publishedLanguages) > 0, WaitMaxSeconds: s.waits.maxSeconds, PollIntervalSeconds: int(s.waits.interval / time.Second), Errors: s.manifest.NextErrors, Valid: s.valid, Available: func(tool string) bool {
+		_, ok := s.tools[tool]
+		return ok
+	}, Now: time.Now, Issue: func(r manifest.Rule, args, obs nextstep.Object) nextstep.Object {
 		t, ok := s.tools[r.Tool]
 		if !ok || t.capability.OperationClass != "READ" || r.Tool == "ouf.wait" {
 			return nextstep.Block("WAIT_READ_REQUIRED", r.Tool, "Controlla la lettura associata alla decisione.")
 		}
 		var link nextstep.LinkResult
 		switch r.Tool {
+		case "source.api.read", "ouf.ingestion.delta.read":
+			if _, ok := s.tools["ouf.wait"]; !ok {
+				return nextstep.ManualBlock("WAIT_UNAVAILABLE", "Consulta la decisione nella THS.", "HUMAN_THS")
+			}
 		case "ouf.ingestion.status":
 			if fetch := s.thsLinks[recoveryLinkID]; fetch != nil {
 				version := obs["expectedVersion"]
@@ -342,13 +368,17 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 	if result.IsError && obs["code"] == "INVALID_TOOL_ARGUMENTS" {
 		structured["allowedForms"] = t.forms
 	}
-	if !result.IsError && c.NextPolicy == "sourceAPI" {
+	if !result.IsError && c.NextPolicy == "sourceAPI" && args["practiceRef"] == nil {
 		obs = s.sourceAPIPlanObservation(ctx, obs)
+	}
+	if !result.IsError && c.ToolName == "ouf.ingestion.delta.read" {
+		obs = s.sourceAPIRevisionParent(ctx, obs)
 	}
 	next := s.engine(ctx).Evaluate(c, p, args, obs, result.IsError)
 	if !result.IsError {
 		next = s.publishedNext(ctx, c.ToolName, args, obs, next)
 	}
+	issueSourceAPICommandKey(structured, next)
 	structured["next"] = next
 	if result.IsError && structured["code"] == nil {
 		structured["code"] = structured["next"].(nextstep.Object)["reasonCode"]
@@ -358,6 +388,7 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 	}
 	result.StructuredContent = structured
 	pickerIssued := c.ToolName == "source.file.upload" && obs["pickerUrl"] != nil
+	conversation := c.NextPolicy == "sourceAPI" || obs["schema"] == sourceAPIConversation || c.ToolName == "urban.object.search" && args["practiceRef"] != nil
 	if result.IsError {
 		// Keep the original public text projection. Only the validated
 		// continuation is needed by clients that omit structured content.
@@ -366,14 +397,17 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 			message = nextstep.Object{"code": structured["code"]}
 		}
 		message["next"] = structured["next"]
+		if key := structured["nextCommandKey"]; key != nil {
+			message["nextCommandKey"] = key
+		}
 		wire, _ := json.Marshal(message)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
-	} else if pickerIssued || c.NextPolicy == "sourceAPI" {
+	} else if pickerIssued || conversation {
 		body, _ := json.Marshal(structured)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(body)}}
 	}
 	out := s.boundedResult(result, t)
-	if out != result && (pickerIssued || c.NextPolicy == "sourceAPI") && !result.IsError {
+	if out != result && (pickerIssued || conversation) && !result.IsError {
 		compact := *result
 		compact.Content = []mcp.Content{&mcp.TextContent{Text: "Il risultato e il passo successivo sono in structuredContent."}}
 		bounded := s.boundedResult(&compact, t)

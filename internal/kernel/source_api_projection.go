@@ -74,7 +74,7 @@ func projectSourceAPI(tool string, owner nextstep.Object) nextstep.Object {
 		if !ok || len(rows) > 4 {
 			return nil
 		}
-		items := make([]nextstep.Object, 0, len(rows))
+		items := make([]any, 0, len(rows))
 		for _, item := range rows {
 			row := unitFields(item, keys)
 			if row == nil {

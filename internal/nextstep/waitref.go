@@ -29,6 +29,7 @@ type WaitRef struct {
 	Reason    string `json:"c"`
 	LinkEnd   string `json:"e,omitempty"`
 	LinkOwner string `json:"o,omitempty"`
+	Incident  string `json:"n,omitempty"`
 }
 
 type Signer struct{ cipher cipher.AEAD }
@@ -84,7 +85,10 @@ func (r WaitRef) MatchesResource(obs Object) bool {
 	if obs == nil {
 		return false
 	}
-	for _, field := range []string{"handoffId", "sourceId", "onboardingVersionId", "commandKey", "proposalId"} {
+	if r.Incident != "" && obs["incidentKey"] != r.Incident {
+		return false
+	}
+	for _, field := range []string{"handoffId", "sourceId", "onboardingVersionId", "commandKey", "proposalId", "practiceRef", "collection", "publicationRef", "incidentKey"} {
 		if expected, bound := r.Args[field]; bound {
 			if current, present := obs[field]; present {
 				s, ok := current.(string)
@@ -240,6 +244,14 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 		Deadline: deadline.UTC().Format(time.RFC3339Nano), URL: link,
 		Decision: r.Decision, Reason: r.Reason, LinkEnd: linkEnd,
 	}
+	if r.Tool == apiDelta || r.Tool == apiRead {
+		// These read selectors identify the practice or incident. The run can
+		// legitimately change when the human decision is applied.
+		ref.Resource = ""
+	}
+	if r.Tool == apiDelta {
+		ref.Incident, _ = obs["incidentKey"].(string)
+	}
 	ref.State = ObservedState(obs)
 	if semantic {
 		ref.LinkOwner = "onboarding"
@@ -291,6 +303,12 @@ func (r WaitRef) Next(token string) Object {
 	s["userMessage"] = "Apri il collegamento di revisione. La chat attenderà la decisione."
 	if r.Decision == "CHOOSE_FILE" {
 		s["userMessage"] = "Apri il selettore OUF e scegli il file. La chat attende l’esito."
+	}
+	if r.Decision == "ENTER_SOURCE_CREDENTIAL" {
+		s["userMessage"] = "Apri il form autenticato della THS e inserisci lì la credenziale. Non incollarla in chat."
+	}
+	if r.Decision == "CONFIRM_SOURCE_TIME_ZERO" {
+		s["userMessage"] = "Apri la THS e conferma se vuoi avviare ora la prima acquisizione della collezione."
 	}
 	if r.Reason == "HUMAN_ACTIVATION_REQUIRED" {
 		s["userMessage"] = "Apri la revisione della fonte nella THS e conferma l’attivazione. La chat attenderà il nuovo stato."

@@ -203,6 +203,14 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/prepare"
 	case "ouf.source.api.read":
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/read"
+	case "ouf.source.api.registration.prepare":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/registration/prepare"
+	case "ouf.source.api.collections.select":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/collections/select"
+	case "ouf.source.api.cadence.set":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/cadence/set"
+	case "ouf.ingestion.delta.read":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/ouf.ingestion.delta.read"
 	case "ouf.managed-source.preview":
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/managed.file/preview"
 	case "ouf.onboarding.ths-links.ingestion-run-recovery", "ouf.onboarding.ths-links.semantic-review":

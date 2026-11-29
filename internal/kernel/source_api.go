@@ -33,6 +33,9 @@ func registerSourceAPI(s *workflowServer, c manifest.Capability, snapshot *manif
 }
 
 func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i requestIdentity, args nextstep.Object, service *orchestration.Service) *mcp.CallToolResult {
+	if code := sourceAPIArgumentCode(c.ToolName, args); code != "" {
+		return errorResult(code, false)
+	}
 	var cost struct {
 		HardMaxResultBytes, HardMaxDistinctObjects int64
 		HardMaxElapsedMs                           int
@@ -42,12 +45,18 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 	}
 	// Cursors are opaque. Request at most the number of rows the rail can
 	// offer, so the owner's cursor always follows the last offered row.
-	if c.ToolName == "source.api.bindings.read" || c.ToolName == "source.api.collections.read" {
+	if c.ToolName == "source.api.bindings.read" || c.ToolName == "source.api.collections.read" || args["view"] == "OPEN" && args["practiceRef"] == nil {
 		if n, ok := args["limit"].(float64); !ok || n > 4 {
 			args["limit"] = 4
 		}
 	}
-	body, _ := json.Marshal(args)
+	ownerArgs := args
+	if c.ToolName == "ouf.ingestion.delta.read" {
+		// OperationalAwarenessApi selects by source. MCP verifies the exact
+		// collection and publication selectors against the authorized row.
+		ownerArgs = nextstep.Object{"sourceId": args["sourceId"]}
+	}
+	body, _ := json.Marshal(ownerArgs)
 	if exceedsOnboardingArgumentLimit(c, len(body)) {
 		return errorResult("INVALID_TOOL_ARGUMENTS", false)
 	}
@@ -62,12 +71,21 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 	if args["view"] == "UNIT" {
 		in.BudgetProfile = orchestration.ManagedSchemaBudgetProfile
 	}
+	if c.ToolName == "ouf.ingestion.delta.read" {
+		source, _ := args["sourceId"].(string)
+		in.Resource = orchestration.ResourceContext{ResourceType: "operational", TenantID: i.TenantID,
+			Attributes: map[string]string{"module": "INGESTION", "detailLevel": "TENANT_OPERATIONAL", "sourceRef": source}}
+	}
+	in.InternalWaitRead, _ = ctx.Value(internalWaitReadKey{}).(bool)
 	var intent orchestration.SourceAPIIntent
 	key, _ := args["commandKey"].(string)
 	intents, _ := service.Admission.(orchestration.SourceAPIIntents)
 	prepare := c.ToolName == "source.api.prepare"
+	command := c.OperationClass == "COMMAND"
 	if prepare {
 		in.IdempotencyKey, in.SourceAPIIntent = key, &intent
+	} else if command {
+		in.IdempotencyKey = key
 	} else if key != "" && intents != nil {
 		in.CheckDecision = func(orchestration.AuthorizationDecision) error {
 			var err error
@@ -90,7 +108,7 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 		}
 		return errorResult("SOURCE_API_RECOVERY_PAUSED", false)
 	}
-	if prepare && (r.Replay || errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) || err != nil && r.AttemptID != uuid.Nil) {
+	if command && (r.Replay || errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) || err != nil && r.AttemptID != uuid.Nil) {
 		return errorResult("SOURCE_API_RECEIPT_REQUIRED", false)
 	}
 	if err != nil {
@@ -102,12 +120,21 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 		}
 		return errorResult("SOURCE_API_UNAVAILABLE", false)
 	}
+	if r.Problem != nil && r.Problem.Code == "SOURCE_BINDING_NOT_ALLOWED" {
+		return errorResult(r.Problem.Code, false)
+	}
 	if denial := ownerDenialResult(r.Problem, c.RequiredAuthorization); denial != nil {
 		return denial
 	}
 	if p := r.Problem; p != nil {
+		if projected := apiConversationProblem(p, r.Body, args); projected != nil {
+			return projected
+		}
 		if orchestration.SourceAPITransient(p) {
 			if !prepare {
+				if command {
+					return errorResult("SOURCE_API_RECEIPT_REQUIRED", false)
+				}
 				return errorResult("SOURCE_API_RECOVERY_PAUSED", false)
 			}
 			b := orchestration.SourceAPIReadBudget{Attempts: intent.Generation, Deadline: intent.Deadline}
@@ -137,24 +164,45 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 			}
 			return workflowError(nextstep.Object{"code": p.Code, "prepareArguments": intent.Arguments})
 		}
-		if !onboardingReaderCode.MatchString(p.Code) {
-			return errorResult("OWNER_REQUEST_FAILED", false)
-		}
-		return errorResult(p.Code, false)
+		return errorResult(orchestration.SafeSourceAPIProblem(p.Code), false)
 	}
 	var out nextstep.Object
 	if !analysis.ValidEvidenceJSON(r.Body) || json.Unmarshal(r.Body, &out) != nil || out == nil {
-		if prepare {
+		if command {
 			return errorResult("SOURCE_API_RECEIPT_REQUIRED", false)
 		}
 		return errorResult("OWNER_RESULT_INVALID", false)
+	}
+	if c.ToolName == "ouf.ingestion.delta.read" && out["schema"] != sourceAPIConversation {
+		out = nativeAPIIngestion(c.ToolName, args, out, time.Now(), nextstep.DefaultWaitMaxSeconds)
+		if out == nil || !apiConversationMatches(args, out) || !apiConversationState(c.ToolName, args, out) {
+			return errorResult("OWNER_RESULT_INVALID", false)
+		}
+		return sourceAPIResult(out)
+	}
+	if out["schema"] == sourceAPIConversation || args["view"] == "OPEN" || c.ToolName == "ouf.ingestion.delta.read" || command && !prepare {
+		out = projectAPIConversation(out)
+		if out == nil || !apiConversationMatches(args, out) || !apiConversationState(c.ToolName, args, out) {
+			if command {
+				return errorResult("SOURCE_API_RECEIPT_REQUIRED", false)
+			}
+			return errorResult("OWNER_RESULT_INVALID", false)
+		}
+		return sourceAPIResult(out)
 	}
 	if !validSourceAPIOutput(c.ToolName, args["view"] == "UNIT", out) {
 		return errorResult("OWNER_RESULT_INVALID", false)
 	}
 	if args["view"] == "UNIT" {
+		if args["practiceRef"] != nil && args["practiceRef"] != out["practiceRef"] || out["profileId"] != args["profileId"] || out["unitRef"] != args["unitRef"] {
+			return errorResult("OWNER_RESULT_INVALID", false)
+		}
 		projected, err := projectSchemaPreview(body, r.Body, true)
 		if err != nil {
+			return errorResult("OWNER_RESULT_INVALID", false)
+		}
+		var unit nextstep.Object
+		if json.Unmarshal(projected, &unit) != nil || containsCredential(unit) {
 			return errorResult("OWNER_RESULT_INVALID", false)
 		}
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(projected)}}}
@@ -171,10 +219,27 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 	if args["sourceId"] != nil && out["sourceId"] != args["sourceId"] || prepare && (out["bindingRef"] != args["bindingRef"] || out["collection"] != args["collection"]) {
 		return errorResult("OWNER_RESULT_INVALID", false)
 	}
-	out = projectSourceAPI(c.ToolName, out)
-	if out == nil {
+	if c.ToolName == "source.api.collections.read" && args["practiceRef"] != nil {
+		conversation, _ := out["sourceAPI"].(nextstep.Object)
+		practice := projectAPIConversation(conversation)
+		if practice["state"] != "COLLECTION_SELECTION_REQUIRED" || !apiConversationMatches(args, practice) {
+			return errorResult("OWNER_RESULT_INVALID", false)
+		}
+		out = projectSourceAPI(c.ToolName, out)
+		if out != nil {
+			practice["hasMore"], practice["nextCursor"] = out["hasMore"], out["nextCursor"]
+			out["sourceAPI"] = practice
+		}
+	} else {
+		out = projectSourceAPI(c.ToolName, out)
+	}
+	if out == nil || containsCredential(out) {
 		return errorResult("OWNER_RESULT_INVALID", false)
 	}
+	return sourceAPIResult(out)
+}
+
+func sourceAPIResult(out nextstep.Object) *mcp.CallToolResult {
 	projected, _ := json.Marshal(out)
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(projected)}}}
 }

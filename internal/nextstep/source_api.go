@@ -149,19 +149,33 @@ func (e Engine) apiResult(tool string, input, obs Object) Object {
 	switch status {
 	case "READY":
 		if obs["columns"] == nil {
-			return e.apiCall("SOURCE_API_UNIT_REQUIRED", apiRead, Object{"view": "UNIT", "profileId": ref["profileId"], "unitRef": ref["unitRef"]})
+			args := Object{"view": "UNIT", "profileId": ref["profileId"], "unitRef": ref["unitRef"]}
+			if input["practiceRef"] != nil {
+				args["practiceRef"] = input["practiceRef"]
+			}
+			return e.apiCall("SOURCE_API_UNIT_REQUIRED", apiRead, args)
+		}
+		reason := "PLAN_UNIT_DISCOVERY"
+		if input["practiceRef"] != nil {
+			if !e.BatchActive {
+				return ManualBlock("PUBLISHED_BATCH_UNAVAILABLE", "Chiedi all’operatore di verificare la disponibilità dell’analisi a lotti.", "OPERATOR")
+			}
+			reason = "PLAN_COLUMN_DISCOVERY"
 		}
 		args := Object{"unitProfileRef": ref, "expectedRevision": 0, "work": e.discoveryWork(obs)}
 		if e.CommandKey != nil {
 			args["commandKey"] = e.CommandKey("source.analysis.plan", args, obs, input)
 		}
-		return e.apiCall("PLAN_UNIT_DISCOVERY", "source.analysis.plan", args)
+		return e.apiCall(reason, "source.analysis.plan", args)
 	case "REJECTED":
 		corrected, ok := lookup(obs, "readiness.correctedArguments").(Object)
 		if lookup(obs, "readiness.rejectionScope") != "EXTRACTION" || !ok {
 			return apiBlock("SOURCE_API_REJECTED", "Chiedi all’operatore di verificare lo schema e le garanzie della fonte.", "OPERATOR")
 		}
 		args := maps.Clone(corrected)
+		if input["practiceRef"] != nil {
+			args["practiceRef"] = input["practiceRef"]
+		}
 		if e.CommandKey == nil {
 			return invalidAPIResult()
 		}
@@ -195,10 +209,24 @@ func (e Engine) apiFailure(c manifest.Capability, code string, args, obs Object)
 			return apiBlock(code, "Verifica la disponibilità del profilo della collezione.", "OPERATOR")
 		}
 	}
-	if c.NextPolicy != "sourceAPI" || code == "NO_APPLICABLE_GRANT" || AdmissionWindowCode(code) {
+	if code != "ONB_API_PLAINTEXT_FORBIDDEN" && (c.NextPolicy != "sourceAPI" || code == "NO_APPLICABLE_GRANT" || AdmissionWindowCode(code)) {
 		return nil
 	}
 	switch code {
+	case "ONB_API_PLAINTEXT_FORBIDDEN", "SOURCE_CREDENTIAL_REJECTED", "ONB_API_SOURCE_CREDENTIAL_REJECTED":
+		message := "Inserisci la credenziale nel form autenticato della THS. Non incollarla in chat."
+		if read := e.apiCall(code, apiRead, Object{"view": "OPEN"}); read["action"] == "CALL_TOOL" {
+			next := apiBlock(code, message, "HUMAN_THS")
+			next["alternatives"] = []Object{alternative(apiRead, Object{"view": "OPEN"}, code, "Leggi la pratica per ritrovare il form THS.")}
+			return next
+		}
+		return ManualBlock(code, message, "HUMAN_THS")
+	case "SOURCE_API_ENDPOINT_INVALID":
+		return e.apiInput(code, apiRegistration, "Indica l’origine HTTPS pubblica della fonte, usando solo il nome host e l’eventuale porta.")
+	case "SOURCE_BINDING_NOT_ALLOWED":
+		return ManualBlock(code, "L’operatore deve verificare e approvare l’origine nella configurazione governata del tenant.", "OPERATOR")
+	case "POSITION_LOST":
+		return ManualBlock(code, "La posizione è scaduta. Esamina il recupero governato nella THS.", "HUMAN_THS")
 	case "SOURCE_API_RECEIPT_REQUIRED":
 		return e.apiCall(code, apiRead, Object{"commandKey": args["commandKey"]})
 	case "ONB_API_COMMAND_NOT_FOUND":
@@ -218,6 +246,9 @@ func (e Engine) apiFailure(c manifest.Capability, code string, args, obs Object)
 			}
 		}
 	case "INVALID_TOOL_ARGUMENTS":
+		if c.ToolName != apiBindings && !(c.ToolName == apiPrepare && args["practiceRef"] == nil) {
+			return e.apiCall(code, apiRead, Object{"view": "OPEN"})
+		}
 		return e.apiCall(code, apiBindings, Object{})
 	}
 	return apiBlock(code, "Chiedi all’operatore di verificare il collegamento e lo stato della richiesta.", "OPERATOR")

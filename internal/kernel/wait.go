@@ -378,6 +378,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 					body["pickerUrl"] = ref.URL
 				}
 				next := s.engine(ctx).Evaluate(t.capability, s.manifest.NextPolicies[t.capability.NextPolicy], args, body, false)
+				if obs["schema"] == sourceAPIConversation {
+					issueSourceAPICommandKey(obs, next)
+				}
 				return waitResult(changed, obs, next)
 			}
 		}

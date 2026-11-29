@@ -32,6 +32,8 @@ type Engine struct {
 	PollIntervalSeconds int
 	Errors              []manifest.Rule
 	Valid               func(string, Object) bool
+	Available           func(string) bool
+	BatchActive         bool
 	Issue               func(manifest.Rule, Object, Object) Object
 	Now                 func() time.Time
 	AnalysisID          func(string, string) string
@@ -321,7 +323,11 @@ func call(action, reason, tool string, args Object) Object {
 }
 
 func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, owner Object, failed bool) Object {
-	return ensureProgress(c.ToolName, input, e.evaluate(c, policy, input, owner, failed))
+	next := e.evaluate(c, policy, input, owner, failed)
+	if !failed && c.ToolName == "urban.object.search" {
+		next = e.apiSearchNext(input, owner, next)
+	}
+	return ensureProgress(c.ToolName, input, next)
 }
 
 // Compare decoded JSON numbers by value, including 1, 1.0 and 1e0.
@@ -377,6 +383,9 @@ func ensureProgress(tool string, input, next Object) Object {
 			return false
 		}
 		if target["arguments"] == nil {
+			if next["action"] == "BLOCKED" && next["actor"] == "AGENT" && apiInteractiveRetry(next["reasonCode"], tool) {
+				return false
+			}
 			return true
 		}
 		return wireArgumentsEqual(input, target["arguments"])
@@ -480,6 +489,13 @@ func (e Engine) blockedRule(r manifest.Rule, obs, input Object) Object {
 }
 
 func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, owner Object, failed bool) Object {
+	if conversation := apiConversationObservation(c.ToolName, input, owner); conversation != nil {
+		next := e.apiConversationResult(c.ToolName, input, conversation)
+		if failed && owner["code"] == "ONB_API_PLAINTEXT_FORBIDDEN" && next["action"] == "WAIT_FOR_HUMAN" {
+			next["reasonCode"] = owner["code"]
+		}
+		return next
+	}
 	if failed {
 		return e.failure(c, policy, input, owner)
 	}

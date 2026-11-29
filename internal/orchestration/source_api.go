@@ -50,6 +50,8 @@ func sourceAPIReceiptUncertain(response GatewayResponse) bool {
 func typedSourceAPIProblem(code string) bool {
 	switch code {
 	case "SOURCE_CURSOR_EXPIRED", "SOURCE_CREDENTIAL_REJECTED", "SOURCE_RESPONSE_TOO_LARGE",
+		"SOURCE_API_QUOTA_EXCEEDED", "SOURCE_API_TIME_ZERO_CONFIRMATION_REQUIRED", "POSITION_LOST",
+		"SOURCE_API_ENDPOINT_INVALID", "SOURCE_API_PRACTICE_NOT_FOUND", "SOURCE_API_VERSION_CONFLICT", "SOURCE_API_SELECTION_INVALID",
 		"SOURCE_RESPONSE_INVALID", "SOURCE_REQUEST_REJECTED", "SOURCE_BINDING_NOT_ALLOWED",
 		"SOURCE_ADMISSION_DENIED", "SOURCE_REQUEST_INVALID", "SOURCE_RATE_LIMITED", "SOURCE_UNAVAILABLE",
 		"OWNER_AUTHORIZATION_DENIED", "NO_APPLICABLE_GRANT", "ONB_API_SOURCE_UNAVAILABLE",
@@ -70,6 +72,21 @@ func typedSourceAPIProblem(code string) bool {
 	return false
 }
 
+func sourceAPIConversationCommand(capability string) bool {
+	switch capability {
+	case "ouf.source.api.registration.prepare", "ouf.source.api.collections.select", "ouf.source.api.cadence.set":
+		return true
+	}
+	return false
+}
+
+func SafeSourceAPIProblem(code string) string {
+	if typedSourceAPIProblem(code) {
+		return code
+	}
+	return "OWNER_REQUEST_FAILED"
+}
+
 func SourceAPITransient(p *Problem) bool {
 	if p == nil {
 		return false
@@ -82,7 +99,7 @@ func SourceAPITransient(p *Problem) bool {
 }
 
 func IsSourceAPIRead(capability string) bool {
-	return capability == "ouf.source.api.read" || capability == "ouf.source.api.bindings.read" || capability == "ouf.source.api.collections.read"
+	return capability == "ouf.source.api.read" || capability == "ouf.source.api.bindings.read" || capability == "ouf.source.api.collections.read" || capability == "ouf.ingestion.delta.read"
 }
 
 // Page size is a response bound. The selector and page position identify
