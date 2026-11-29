@@ -185,7 +185,7 @@ func registerPickerUploadTool(server *workflowServer, capability manifest.Capabi
 	}
 	addWorkflowTool(server, &mcp.Tool{
 		Name:        "source.file.upload",
-		Description: "Open the governed OUF file picker for an authenticated human. The user chooses a local file; OUF checks its format and reports unsupported formats. The handoffId identifies the status read while the user chooses a file.",
+		Description: "Open the governed OUF file picker for an authenticated human. Choose a CSV table or XLSX workbook. Each worksheet becomes a separate source. The handoffId identifies the status read while the user chooses a file.",
 		InputSchema: &schema,
 		Meta:        mcp.Meta{"ui": map[string]any{"resourceUri": pickerHandoffURI, "visibility": []string{"model", "app"}}, "openai/widgetAccessible": true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {
@@ -294,7 +294,12 @@ func registerUploadTool(server *workflowServer, c manifest.Capability, service *
 				return errorResult(hostfiles.FailureCode(err), false), nil, nil
 			}
 			defer staged.CloseAndRemove()
-			args, _ := json.Marshal(map[string]any{"fileId": descriptor.FileID, "contentHash": staged.SHA256, "sizeBytes": staged.Size})
+			descriptorArgs := map[string]any{"fileId": descriptor.FileID, "contentHash": staged.SHA256, "sizeBytes": staged.Size}
+			// CSV already has a deployed idempotency fingerprint.
+			if mediaType := descriptor.MediaType(); mediaType != "text/csv" {
+				descriptorArgs["mediaType"] = mediaType
+			}
+			args, _ := json.Marshal(descriptorArgs)
 			if identity.CorrelationID == "" {
 				identity.CorrelationID = uuid.NewString()
 			}
@@ -625,6 +630,13 @@ func invoke(ctx context.Context, c manifest.Capability, checksum string, args []
 		}
 		return ownerProblemAt(problem, result.Body, result.Observation.At), nil, nil
 	}
+	if c.ToolName == "source.file.preview" {
+		body, err := projectUnitPreview(args, result.Body)
+		if err != nil {
+			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+		}
+		result.Body = body
+	}
 	content := ownerContent(result.Body, result.RetryAfter)
 	if content.IsError {
 		return content, nil, nil
@@ -886,6 +898,9 @@ func ownerProblemResult(problem *orchestration.Problem, body []byte) *mcp.CallTo
 }
 
 func ownerProblemAt(problem *orchestration.Problem, body []byte, now time.Time) *mcp.CallToolResult {
+	if projected := unitProblem(problem, body); projected != nil {
+		return projected
+	}
 	// Only typed timing fields may accompany an owner problem on the retry rail.
 	type timing struct {
 		Retryable         *bool      `json:"retryable,omitempty"`

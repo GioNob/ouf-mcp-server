@@ -43,7 +43,7 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 	}
 	var pin batchProfile
 	if !slices.Contains(manifest.AnalysisManifests(checksum), stored) || json.Unmarshal(raw, &pin) != nil ||
-		!pin.Profile.Valid() || id != analysis.BatchAnalysisID(scope, pin.Profile, pin.Epoch) {
+		!pin.Profile.Valid() || pin.UnitRef != "" || id != analysis.BatchAnalysisID(scope, pin.Profile, pin.Epoch) {
 		return analysis.BatchStart{}, analysis.ErrProfile
 	}
 	if m.State == "ACTIVE" {
@@ -82,7 +82,7 @@ func (s *Store) SaveBatchMandateStart(ctx context.Context, scope analysis.Scope,
 }
 
 func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checksum, key, intent string, start analysis.BatchStart, mandate analysis.BatchMandate) (analysis.BatchStart, error) {
-	if !scope.Valid() || !start.Profile.Valid() || start.ID != analysis.BatchAnalysisID(scope, start.Profile, start.Epoch) {
+	if !scope.Valid() || !start.Profile.Valid() || start.Profile.UnitRef != "" || start.ID != analysis.BatchAnalysisID(scope, start.Profile, start.Epoch) {
 		return analysis.BatchStart{}, analysis.ErrInvalid
 	}
 	seedBatch := func(tx pgx.Tx) (analysis.View, error) {
@@ -181,7 +181,7 @@ func seedBatchColumns(ctx context.Context, tx pgx.Tx, scope analysis.Scope, chec
 		select (h.n-1)::int as ordinal,h.name,p.batch_columns->((h.n-1)::int) as col
 		from ouf_mcp.analysis_preview_progress p cross join lateral unnest(p.headers) with ordinality as h(name,n)
 		where p.analysis_id=$1 and p.service_principal_id=$2 and p.principal_id=$3 and p.tenant_id=$4
-		and p.manifest_checksum=$5 and p.profile=$6 and cardinality(p.headers)=$7 and p.batch_columns is not null
+		and p.manifest_checksum=any($5::char(64)[]) and p.profile=$6 and cardinality(p.headers)=$7 and p.batch_columns is not null
 	), initial as (
 		insert into ouf_mcp.analysis_column(analysis_id,ordinal,header,next_tool,outcome)
 		select $1,ordinal,name,'',case when col->>'intent'='' then
@@ -197,7 +197,7 @@ func seedBatchColumns(ctx context.Context, tx pgx.Tx, scope analysis.Scope, chec
 	)
 	insert into ouf_mcp.analysis_counts(analysis_id,seq,total,blocked,pending,onboarding)
 	select $1,1,count(*),count(*) filter(where state='CLOSED'),count(*) filter(where state='PENDING'),true
-	from states having count(*)=$7`, start.ID, scope.Service, scope.Principal, scope.Tenant, checksum, pin, start.Profile.ColumnCount)
+	from states having count(*)=$7`, start.ID, scope.Service, scope.Principal, scope.Tenant, manifest.AnalysisManifests(checksum), pin, start.Profile.ColumnCount)
 	if err == nil && tag.RowsAffected() != 1 {
 		err = analysis.ErrProfile
 	}
@@ -210,18 +210,19 @@ func (s *Store) BatchPreviewProgress(ctx context.Context, scope analysis.Scope, 
 	var offset int
 	err := s.pool.QueryRow(ctx, `select profile,cardinality(headers) from ouf_mcp.analysis_preview_progress
 		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4
-		and manifest_checksum=$5 and batch_columns is not null`, id, scope.Service, scope.Principal, scope.Tenant, checksum).Scan(&raw, &offset)
+		and manifest_checksum=any($5::char(64)[]) and batch_columns is not null`,
+		id, scope.Service, scope.Principal, scope.Tenant, manifest.AnalysisManifests(checksum)).Scan(&raw, &offset)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pin, 0, nil
 	}
-	if err == nil && (json.Unmarshal(raw, &pin) != nil || !pin.Valid() || id != analysis.BatchAnalysisID(scope, pin, epoch) || offset > pin.ColumnCount) {
+	if err == nil && (json.Unmarshal(raw, &pin) != nil || !pin.Valid() || pin.UnitRef != "" || id != analysis.BatchAnalysisID(scope, pin, epoch) || offset > pin.ColumnCount) {
 		err = analysis.ErrProfile
 	}
 	return pin, offset, err
 }
 
 func (s *Store) SaveBatchPreviewPage(ctx context.Context, scope analysis.Scope, id, checksum, epoch string, pin analysis.Profile, offset int, columns []analysis.BatchPreviewColumn) error {
-	if !scope.Valid() || !pin.Valid() || id != analysis.BatchAnalysisID(scope, pin, epoch) ||
+	if !scope.Valid() || !pin.Valid() || pin.UnitRef != "" || id != analysis.BatchAnalysisID(scope, pin, epoch) ||
 		offset < 0 || len(columns) == 0 || len(columns) > 128 || offset+len(columns) > pin.ColumnCount {
 		return analysis.ErrProfile
 	}
@@ -245,18 +246,19 @@ func (s *Store) SaveBatchPreviewPage(ctx context.Context, scope analysis.Scope, 
 			return err
 		}
 	}
+	allowed := manifest.AnalysisManifests(checksum)
 	tag, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_preview_progress set headers=headers || $7::text[],batch_columns=batch_columns || $8::jsonb
-		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4 and manifest_checksum=$5
-		and profile=$6 and batch_columns is not null and cardinality(headers)=$9`, id, scope.Service, scope.Principal, scope.Tenant, checksum, profile, names, data, offset)
+		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4 and manifest_checksum=any($5::char(64)[])
+		and profile=$6 and batch_columns is not null and cardinality(headers)=$9`, id, scope.Service, scope.Principal, scope.Tenant, allowed, profile, names, data, offset)
 	if err != nil || tag.RowsAffected() == 1 {
 		return err
 	}
 	var samePage bool
 	err = s.pool.QueryRow(ctx, `select exists(select from ouf_mcp.analysis_preview_progress p
-		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4 and manifest_checksum=$5
+		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4 and manifest_checksum=any($5::char(64)[])
 		and profile=$6 and headers[$9+1:$9+cardinality($7::text[])]=$7
 		and (select jsonb_agg(value order by n) from jsonb_array_elements(p.batch_columns) with ordinality as b(value,n)
-		     where n>$9 and n<=$9+cardinality($7::text[]))=$8)`, id, scope.Service, scope.Principal, scope.Tenant, checksum, profile, names, data, offset).Scan(&samePage)
+		     where n>$9 and n<=$9+cardinality($7::text[]))=$8)`, id, scope.Service, scope.Principal, scope.Tenant, allowed, profile, names, data, offset).Scan(&samePage)
 	if err == nil && !samePage {
 		err = analysis.ErrProfile
 	}

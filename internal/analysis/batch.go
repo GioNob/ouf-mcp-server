@@ -205,9 +205,19 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 }
 
 func (c Coordinator) readPreviewPage(ctx context.Context, i orchestration.Identity, checksum, asset, profile string, offset, limit int) ([]byte, error) {
+	return c.readOwnedProfilePage(ctx, i, checksum, asset, profile, nil, offset, limit)
+}
+
+func (c Coordinator) readOwnedProfilePage(ctx context.Context, i orchestration.Identity, checksum, asset, profile string, unit *UnitProfileRef, offset, limit int) ([]byte, error) {
 	preview, _ := Find(c.Manifest, "source.file.preview")
-	args, _ := json.Marshal(map[string]any{"assetId": asset, "profileId": profile, "view": "COLUMNS", "offset": offset, "limit": limit})
-	r, err := c.Service.Call(ctx, orchestration.Invocation{Identity: i, CapabilityID: preview.CapabilityID, Owner: preview.Owner, OperationClass: "READ", GatewayBindingRef: preview.GatewayBindingRef, ManifestChecksum: checksum, Arguments: args, IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, Timeout: 10 * time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 1 << 20}})
+	args := map[string]any{"profileId": profile, "offset": offset, "limit": limit}
+	if unit == nil {
+		args["view"], args["assetId"] = "COLUMNS", asset
+	} else {
+		args["view"], args["unitRef"] = "UNIT", unit.UnitRef
+	}
+	raw, _ := json.Marshal(args)
+	r, err := c.Service.Call(ctx, orchestration.Invocation{Identity: i, CapabilityID: preview.CapabilityID, Owner: preview.Owner, OperationClass: "READ", GatewayBindingRef: preview.GatewayBindingRef, ManifestChecksum: checksum, Arguments: raw, IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, Timeout: 10 * time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 1 << 20}})
 	if err != nil {
 		return nil, err
 	}
@@ -217,6 +227,11 @@ func (c Coordinator) readPreviewPage(ctx context.Context, i orchestration.Identi
 			return nil, &OwnerDenial{ReasonCode: r.Problem.Code, CapabilityID: preview.CapabilityID, PolicyVersion: r.Problem.PolicyVersion}
 		case http.StatusTooManyRequests, http.StatusServiceUnavailable:
 			return nil, ErrUnavailable
+		}
+		if unit != nil {
+			if err := OwnerUnitError(r.Problem.Code); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if r.Replay || r.Problem != nil {

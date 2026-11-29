@@ -134,6 +134,10 @@ func (e *PlanEpochError) Error() string { return ErrEpochChanged.Error() }
 func (e *PlanEpochError) Unwrap() error { return ErrEpochChanged }
 
 func (c Coordinator) Plan(ctx context.Context, i orchestration.Identity, asset, profile string, expected int64, work []Work) (View, error) {
+	return c.plan(ctx, i, asset, profile, nil, expected, work)
+}
+
+func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, profile string, unit *UnitProfileRef, expected int64, work []Work) (View, error) {
 	ctx = c.withOwnerObservationKey(ctx)
 	epoch, e := c.Epoch(ctx, i)
 	if e != nil {
@@ -143,7 +147,18 @@ func (c Coordinator) Plan(ctx context.Context, i orchestration.Identity, asset, 
 	if e != nil {
 		return View{}, e
 	}
-	if uuid.Validate(asset) != nil || uuid.Validate(profile) != nil || len(work) < 1 || len(work) > MaxPlanBatch {
+	if (unit == nil && uuid.Validate(asset) != nil) || uuid.Validate(profile) != nil || len(work) < 1 || len(work) > MaxPlanBatch {
+		return View{}, ErrInvalid
+	}
+	pageSize := c.PreviewPageSize
+	if pageSize == 0 {
+		limits, err := SummaryLimits(c.Manifest)
+		if err != nil {
+			return View{}, err
+		}
+		pageSize = limits.PreviewPageSize
+	}
+	if pageSize < 1 || pageSize > 128 {
 		return View{}, ErrInvalid
 	}
 	for _, w := range work {
@@ -157,7 +172,35 @@ func (c Coordinator) Plan(ctx context.Context, i orchestration.Identity, asset, 
 	// hit its equivalent-query guard even though they describe different work.
 	scope := IdentityScope(i)
 	pin := Profile{AssetID: asset, ProfileID: profile}
+	var first Profile
+	var firstHeaders []string
+	if unit != nil {
+		pin.UnitRef = unit.UnitRef
+		if unit.UnitRef == "table:0" {
+			// The owner-resolved asset preserves the original CSV plan ID.
+			first, firstHeaders, e = c.readProfilePage(ctx, i, checksum, "", profile, unit, Profile{}, 0, pageSize)
+			if e != nil {
+				return View{}, e
+			}
+			asset, pin.AssetID, pin.UnitRef = first.AssetID, first.AssetID, ""
+		}
+	}
 	logicalID := AnalysisID(scope, pin, epoch)
+	verifyRetained := func(v View) error {
+		if unit == nil {
+			return nil
+		}
+		if firstHeaders == nil {
+			first, firstHeaders, e = c.readProfilePage(ctx, i, checksum, asset, profile, unit, Profile{}, 0, pageSize)
+			if e != nil {
+				return e
+			}
+		}
+		if first != v.Profile {
+			return ErrProfile
+		}
+		return nil
+	}
 	checkReceipt := func(v View) (View, error) {
 		err := c.CheckPublishedScope(ctx, i, v.Visibility)
 		if (err == nil || errors.Is(err, ErrScope)) && v.Epoch != "" && v.Epoch != epoch {
@@ -169,6 +212,9 @@ func (c Coordinator) Plan(ctx context.Context, i orchestration.Identity, asset, 
 	if c.CommandKey != "" {
 		// Existing receipts hash the submitted work, including UUID spelling.
 		intent = Digest([]any{asset, profile, expected, work})
+		if unit != nil {
+			intent = Digest([]any{*unit, expected, work})
+		}
 		if receipts, ok := c.Store.(interface {
 			LookupPlanCommand(context.Context, Scope, string, string, string) (View, bool, error)
 		}); ok {
@@ -177,6 +223,9 @@ func (c Coordinator) Plan(ctx context.Context, i orchestration.Identity, asset, 
 				return view, err
 			}
 			if found {
+				if err := verifyRetained(view); err != nil {
+					return View{}, err
+				}
 				return checkReceipt(view)
 			}
 		}
@@ -216,6 +265,9 @@ func (c Coordinator) Plan(ctx context.Context, i orchestration.Identity, asset, 
 		}
 	}
 	if readErr == nil {
+		if err := verifyRetained(retained); err != nil {
+			return View{}, err
+		}
 		if retained.Seed != "" {
 			if err := c.CheckPublishedScope(ctx, i, retained.Visibility); err != nil {
 				return View{}, err
@@ -250,16 +302,6 @@ func (c Coordinator) Plan(ctx context.Context, i orchestration.Identity, asset, 
 	if !errors.Is(readErr, ErrScope) || expected != 0 {
 		return View{}, readErr
 	}
-	limits, e := SummaryLimits(c.Manifest)
-	if e != nil {
-		return View{}, e
-	}
-	if c.PreviewPageSize != 0 {
-		if c.PreviewPageSize < 1 || c.PreviewPageSize > 128 {
-			return View{}, ErrInvalid
-		}
-		limits.PreviewPageSize = c.PreviewPageSize
-	}
 	var profilePin Profile
 	var headers []string
 	checkpoints, durable := c.Store.(PreviewStore)
@@ -269,13 +311,29 @@ func (c Coordinator) Plan(ctx context.Context, i orchestration.Identity, asset, 
 			return View{}, e
 		}
 	}
+	if len(headers) > 0 && unit != nil {
+		if firstHeaders != nil && first != profilePin {
+			return View{}, ErrProfile
+		}
+		if unit.UnitRef != "table:0" {
+			if profilePin.UnitRef != unit.UnitRef {
+				return View{}, ErrProfile
+			}
+			if profilePin.Version != unit.Version {
+				return View{}, UnitError("ONB_UNIT_PROFILE_CHANGED")
+			}
+			if profilePin.SchemaHash != unit.SchemaHash {
+				return View{}, UnitError("ONB_UNIT_SCHEMA_CHANGED")
+			}
+		}
+	}
 	for len(headers) == 0 || len(headers) < profilePin.ColumnCount {
 		offset := len(headers)
-		body, e := c.readPreviewPage(ctx, i, checksum, asset, profile, offset, limits.PreviewPageSize)
-		if e != nil {
-			return View{}, e
+		page, names := first, firstHeaders
+		var err error
+		if offset != 0 || names == nil {
+			page, names, err = c.readProfilePage(ctx, i, checksum, asset, profile, unit, profilePin, offset, pageSize)
 		}
-		page, names, err := previewPage(body, asset, profile, profilePin, offset, limits.PreviewPageSize)
 		if err != nil {
 			return View{}, err
 		}

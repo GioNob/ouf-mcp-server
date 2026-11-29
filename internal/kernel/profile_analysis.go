@@ -90,10 +90,11 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				break
 			}
 			var args struct {
-				AssetID          string          `json:"assetId"`
-				ProfileID        string          `json:"profileId"`
-				ExpectedRevision int64           `json:"expectedRevision"`
-				Work             []planWorkInput `json:"work"`
+				UnitProfileRef   *analysis.UnitProfileRef `json:"unitProfileRef"`
+				AssetID          string                   `json:"assetId"`
+				ProfileID        string                   `json:"profileId"`
+				ExpectedRevision int64                    `json:"expectedRevision"`
+				Work             []planWorkInput          `json:"work"`
 			}
 			if json.Unmarshal(raw, &args) != nil {
 				return errorResult("ANALYSIS_INPUT_INVALID", false), nil, nil
@@ -104,7 +105,11 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				work[n].PreviewName = item.Hint.OriginalName
 			}
 			coordinator.CommandKey = key
-			out, err = coordinator.Plan(ctx, i.Identity, args.AssetID, args.ProfileID, args.ExpectedRevision, work)
+			if args.UnitProfileRef != nil {
+				out, err = coordinator.PlanUnit(ctx, i.Identity, *args.UnitProfileRef, args.ExpectedRevision, work)
+			} else {
+				out, err = coordinator.Plan(ctx, i.Identity, args.AssetID, args.ProfileID, args.ExpectedRevision, work)
+			}
 		case "source.analysis.read":
 			id, _ := input["analysisId"].(string)
 			start, batch, batchErr := batchStartForRead(ctx, coordinator, i.Identity, id)

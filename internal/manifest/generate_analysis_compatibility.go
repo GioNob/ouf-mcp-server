@@ -58,10 +58,11 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	if m.Version != "1.20.0-analysis-batch-v1" {
+	if m.Version != "1.21.0-extraction-unit-batch-v1" {
 		panic("unexpected analysis baseline")
 	}
 	current := batchChecksums(m)
+	batchMandate := batchChecksums(historical("d3c08695f387e77b70e88f81b9bd017632dba331", "1.20.0-analysis-batch-v1"))
 	batchDecide := batchChecksums(historical("85a61d53efcd05780479fa009cae9078d51952c5", "1.20.0-analysis-batch-v1"))
 	discovery := batchChecksums(historical("753d99fddaf635234d1752fe2ec89922a1cb6f37", "1.19.1-next-discovery-v1"))
 	service := batchChecksums(historical("de648f1300b39f3339413f88f55ad4854b4f4d52", "1.19.0-next-discovery-v1"))
@@ -87,17 +88,17 @@ func AnalysisPredecessor(current string) string {
 func AnalysisManifests(current string) []string {
 	switch current {
 	case %q:
-		return []string{current, %q, %q, %q, %q, %q, %q}
+		return []string{current, %q, %q, %q, %q, %q, %q, %q}
 	case %q:
-		return []string{current, %q, %q, %q, %q, %q, %q}
+		return []string{current, %q, %q, %q, %q, %q, %q, %q}
 	case %q:
-		return []string{current, %q, %q, %q, %q, %q, %q}
+		return []string{current, %q, %q, %q, %q, %q, %q, %q}
 	}
 	return []string{current}
 }
-`, m.Version, current[0], service[0], batchDecide[0], discovery[0], history[0], previous[0], legacy,
-		current[1], service[1], batchDecide[1], discovery[1], history[1], previous[1], legacy,
-		current[2], service[2], batchDecide[2], discovery[2], history[2], previous[2], legacy)
+`, m.Version, current[0], service[0], batchMandate[0], batchDecide[0], discovery[0], history[0], previous[0], legacy,
+		current[1], service[1], batchMandate[1], batchDecide[1], discovery[1], history[1], previous[1], legacy,
+		current[2], service[2], batchMandate[2], batchDecide[2], discovery[2], history[2], previous[2], legacy)
 	sourceBytes, err := format.Source([]byte(source))
 	if err != nil {
 		panic(err)

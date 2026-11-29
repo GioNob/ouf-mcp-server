@@ -16,7 +16,15 @@ func isManagedSchemaPage(in Invocation) bool {
 	var args struct {
 		View string `json:"view"`
 	}
-	return json.Unmarshal(in.Arguments, &args) == nil && args.View == "COLUMNS"
+	if json.Unmarshal(in.Arguments, &args) != nil {
+		return false
+	}
+	switch args.View {
+	case "COLUMNS", "UNITS", "UNIT":
+		return true
+	default:
+		return false
+	}
 }
 
 func managedSchemaWindowBudget(in AdmissionRequest) (string, Cost, error) {

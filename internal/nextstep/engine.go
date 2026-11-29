@@ -339,11 +339,20 @@ func (e Engine) project(r manifest.Rule, obs, input Object) Object {
 			value = uuid.NewString()
 		case "#zero":
 			value = 0
+		case "#unitProfileRef":
+			value = profileRef(obs)
 		case "#discovery":
 			value = e.discoveryWork(obs)
 		}
 		if value != nil {
 			args[k] = value
+		}
+	}
+	if r.Tool == "source.onboarding.create" {
+		if p, ok := obs["profile"].(Object); ok && p["unitRef"] != nil {
+			args["unitProfileRef"] = profileRef(p)
+			delete(args, "assetId")
+			delete(args, "profileId")
 		}
 	}
 	if r.Args["commandKey"] == "#uuid" {
@@ -686,6 +695,9 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 	for _, r := range policy.Rules {
 		if !matches(r.When, obs, input) {
 			continue
+		}
+		if r.Reason == "SOURCE_UNIT_SELECTION_REQUIRED" {
+			return e.unitSelection(input, obs, r)
 		}
 		switch r.Action {
 		case "BLOCKED":
@@ -1083,6 +1095,12 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 			target = c.ToolName
 		}
 		if r.Action == "BLOCKED" {
+			if target == "source.file.upload" && analysis.OwnerUnitError(code) != nil {
+				if c.ToolName == target {
+					return ManualBlock(code, r.Message, "AGENT")
+				}
+				return Block(code, target, r.Message)
+			}
 			if c.ToolName == "authorization.permissions.propose" && target == "authorization.proposal.read" {
 				return ManualBlock(code, "Verifica nella THS l’esito della proposta prima di inviare altri comandi.", "HUMAN_THS")
 			}
@@ -1110,6 +1128,12 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 			return ManualBlock(code, "Verifica i riferimenti necessari per proseguire.", "OPERATOR")
 		}
 		s := call(r.Action, code, target, projected)
+		if code == "ONB_UNIT_REJECTED" {
+			rejection, _ := lookup(obs, "rejection.code").(string)
+			if message := UnitRejectionMessage(rejection); message != "" {
+				s["userMessage"] = message
+			}
+		}
 		if r.Action == "POLL" {
 			s["terminalStates"] = r.Terminal
 		}

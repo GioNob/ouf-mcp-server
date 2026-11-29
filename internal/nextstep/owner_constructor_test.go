@@ -117,6 +117,17 @@ func init() {
 	registerOwnerProducer(Engine.PreviewColumn, ownerProducerCase{target: "source.file.preview", run: func(e Engine) Object {
 		return e.PreviewColumn(analysis.Hint{Ordinal: 2})
 	}})
+	registerOwnerProducer(Engine.unitSelection,
+		ownerProducerCase{target: "source.file.preview", run: func(e Engine) Object {
+			return e.unitSelection(nil, Object{"profileId": "profile", "units": []any{Object{"unitRef": "sheet:1", "status": "READY"}}},
+				manifest.Rule{Reason: "SOURCE_UNIT_SELECTION_REQUIRED"})
+		}},
+		ownerProducerCase{target: "source.file.preview", run: func(e Engine) Object {
+			return e.unitSelection(nil, Object{"profileId": "profile", "hasMore": true, "nextOffset": 1}, manifest.Rule{})
+		}},
+		ownerProducerCase{target: "source.file.preview", run: func(e Engine) Object {
+			return e.unitSelection(Object{"offset": 1}, Object{"profileId": "profile", "unitSummary": Object{"readyUnits": 1}}, manifest.Rule{})
+		}})
 	registerOwnerProducer(WaitRef.Refresh, ownerProducerCase{target: "semantic.proposal.read", run: func(e Engine) Object {
 		return (WaitRef{Read: "semantic.proposal.read", Args: Object{"commandKey": "key"}}).Refresh(e, nil)
 	}})
