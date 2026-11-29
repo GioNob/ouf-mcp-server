@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -52,14 +54,7 @@ func TestSummarySDKPostgresV1EvidenceAndRevocation(t *testing.T) {
 	}
 	t.Setenv("OUF_ANALYSIS_SUMMARY_PAGE_BYTES", "4096")
 	ctx := context.Background()
-	store, err := postgres.Open(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	if err = postgres.Migrate(ctx, store.Pool()); err != nil {
-		t.Fatal(err)
-	}
+	store := openSummaryTestStore(t, ctx, dsn)
 	m, err := manifest.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -103,7 +98,10 @@ func TestSummarySDKPostgresV1EvidenceAndRevocation(t *testing.T) {
 		}
 		return ownerObject(r)
 	}
-	call("source.analysis.step", nextstep.Object{"analysisId": plan.ID, "taskId": plan.Tasks[0].ID}, false)
+	step := call("source.analysis.step", nextstep.Object{"analysisId": plan.ID, "taskId": plan.Tasks[0].ID}, false)
+	if step["state"] != "SUCCEEDED" {
+		t.Fatalf("discovery step state=%v code=%v", step["state"], step["code"])
+	}
 	status := nextstep.Object{"analysisId": plan.ID, "view": "STATUS"}
 	if got := call("source.analysis.read", status, false); got["state"] != "RUNNING" || got["items"] != nil || len(got) != 6 {
 		t.Fatal(got)
@@ -146,4 +144,50 @@ func TestSummarySDKPostgresV1EvidenceAndRevocation(t *testing.T) {
 	if second["changeSeq"] != first["changeSeq"] || second["items"].([]any)[0].(nextstep.Object)["ordinal"] != json.Number(fmt.Sprint(len(items))) {
 		t.Fatal(second)
 	}
+}
+
+func openSummaryTestStore(t *testing.T, ctx context.Context, dsn string) *postgres.Store {
+	t.Helper()
+	admin, err := postgres.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(admin.Close)
+	// Initialize cluster-wide OUF roles under the shared migration lock first.
+	if err := postgres.Migrate(ctx, admin.Pool()); err != nil {
+		t.Fatal(err)
+	}
+	// Other packages exercise serializable admission and database-wide recovery
+	// concurrently. This fixture needs its own live admission and recovery state.
+	name := "mcp_summary_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	database := pgx.Identifier{name}.Sanitize()
+	if _, err := admin.Pool().Exec(ctx, "create database "+database); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Pool().Exec(context.Background(), "drop database "+database); err != nil {
+			t.Error(err)
+		}
+	})
+	isolatedDSN := dsn + " dbname=" + name
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal("invalid PostgreSQL URL")
+		}
+		q := u.Query()
+		q.Del("database")
+		q.Set("dbname", name)
+		u.RawQuery = q.Encode()
+		isolatedDSN = u.String()
+	}
+	store, err := postgres.Open(ctx, isolatedDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	if err := postgres.Migrate(ctx, store.Pool()); err != nil {
+		t.Fatal(err)
+	}
+	return store
 }
