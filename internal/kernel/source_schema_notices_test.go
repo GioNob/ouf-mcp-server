@@ -83,6 +83,53 @@ func TestSchemaNoticesAtFirstInteractionAndAfterRevocation(t *testing.T) {
 	}
 }
 
+func TestSchemaNoticeWithLongIncidentKey(t *testing.T) {
+	sourceID := strings.Repeat("s", 160)
+	incidentKey := "ingestion:" + strings.Repeat("t", 128) + ":" + sourceID + ":" + strings.Repeat("i", 128)
+	const schemaHash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var out railObject
+		switch r.URL.Path {
+		case "/source.onboarding/notices/read":
+			out = railObject{"hasMore": false, "notices": []railObject{
+				{"noticeId": "notice-long", "sourceId": sourceID, "collection": "edicole", "incidentKey": incidentKey, "frozenCheckpointRef": testFrozenCheckpoint},
+				{"noticeId": "notice-other", "sourceId": "edicole", "collection": "edicole", "incidentKey": testSchemaIncident, "frozenCheckpointRef": testFrozenCheckpoint},
+			}}
+		case "/ouf.ingestion.delta.read":
+			out = railObject{
+				"schema": sourceAPIConversation, "state": "SCHEMA_CHANGED", "sourceId": sourceID, "collection": "edicole",
+				"incidentKey": incidentKey, "observedSchemaRef": "schema:observed", "frozenCheckpointRef": testFrozenCheckpoint,
+				"parentVersionId": "00000000-0000-4000-8000-000000000001", "expectedVersion": 7, "configurationHash": schemaHash,
+				"unitProfileRef": railObject{"profileId": "00000000-0000-4000-8000-000000000002", "profileVersion": 1, "unitRef": "collection:0", "schemaHash": schemaHash},
+			}
+		default:
+			t.Error("unexpected dispatch", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer upstream.Close()
+	client := schemaChangeSession(t, upstream)
+
+	body, next := callSchemaChangeTool(t, client, sourceNoticesTool, railObject{})
+	rows, _ := body["notices"].([]any)
+	choices, _ := next["alternatives"].([]any)
+	if len(rows) != 2 || len(choices) != 2 || rows[0].(railObject)["incidentKey"] != incidentKey {
+		t.Fatal("expected both notices and their continuations", body)
+	}
+	choice := choices[0].(railObject)
+	args := choice["arguments"].(railObject)
+	if choice["tool"] != "ouf.ingestion.delta.read" || args["incidentKey"] != incidentKey {
+		t.Fatal("expected the full incident key in the delta continuation", choice)
+	}
+	_, next = callSchemaChangeTool(t, client, "ouf.ingestion.delta.read", args)
+	revision, _ := next["arguments"].(railObject)
+	if next["action"] != "CALL_TOOL" || next["tool"] != "source.onboarding.revision.prepare" || revision["incidentKey"] != incidentKey {
+		t.Fatal("expected the full incident key in the revision continuation", next)
+	}
+}
+
 func TestSchemaChangeDeltaContinuation(t *testing.T) {
 	const parentID = "00000000-0000-4000-8000-000000000001"
 	const profileID = "00000000-0000-4000-8000-000000000002"
@@ -123,9 +170,9 @@ func TestSchemaChangeDeltaContinuation(t *testing.T) {
 				if mode.Load() == 8 {
 					mode.Store(2)
 				}
-			case 2:
+			case 2, 9:
 				out["reasonCode"], out["publicationRef"], out["definitive"] = "SOURCE_API_DELTA_COMPLETE", "bundle:approved", true
-			case 3, 4:
+			case 3, 4, 10:
 				out["reasonCode"], out["noticeStatus"], out["definitive"] = "SOURCE_API_DELTA_COMPLETE", "RESOLVED", true
 				out["publicationRef"], out["resolutionReason"] = "bundle:approved", "REVISION_ACTIVATED"
 				if mode.Load() == 4 {
@@ -139,7 +186,11 @@ func TestSchemaChangeDeltaContinuation(t *testing.T) {
 					out["reasonCode"] = "EPOCH_CHANGED"
 				}
 			}
-			out = railObject{"items": []railObject{out, {"sourceId": "edicole", "collection": "cantieri", "incidentKey": "other"}}}
+			if mode.Load() == 9 || mode.Load() == 10 {
+				out["schema"], out["state"] = sourceAPIConversation, "DELTA_COMPLETE"
+			} else {
+				out = railObject{"items": []railObject{out, {"sourceId": "edicole", "collection": "cantieri", "incidentKey": "other"}}}
+			}
 		case "/source.revision/prepare":
 			revisionCalls.Add(1)
 			if args["parentVersionId"] != parentID || args["observedSchemaRef"] != observedRef || args["incidentKey"] != testSchemaIncident ||
@@ -194,6 +245,8 @@ func TestSchemaChangeDeltaContinuation(t *testing.T) {
 		{"replay or ACK before page confirmation", 2, "RESUME_RUNNING", "POLL", "bundle:approved"},
 		{"confirmed page after revision", 3, "DELTA_COMPLETE", "DONE", "bundle:approved"},
 		{"confirmed page after schema returned", 4, "DELTA_COMPLETE", "DONE", "bundle:original"},
+		{"conversation response with notice still open", 9, "RESUME_RUNNING", "POLL", "bundle:approved"},
+		{"conversation response after durable page confirmation", 10, "DELTA_COMPLETE", "DONE", "bundle:approved"},
 		{"retention expired", 5, "POSITION_LOST", "BLOCKED", ""},
 		{"epoch changed", 6, "POSITION_LOST", "BLOCKED", ""},
 	} {

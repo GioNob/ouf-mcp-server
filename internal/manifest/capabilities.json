@@ -6681,7 +6681,7 @@
         "then": {"required":["observedSchemaRef","unitProfileRef"],"properties":{"unitProfileRef":{"properties":{"unitRef":{"const":"collection:0"}}}},"not":{"anyOf":[{"required":["assetRef"]},{"required":["newColumns"]},{"required":["changes"]},{"required":["compositions"]}]}},
         "else": {"not":{"required":["observedSchemaRef"]},"if":{"anyOf":[{"required":["assetRef"]},{"required":["unitProfileRef"]}]},"then":{"not":{"anyOf":[{"required":["changes"]},{"required":["assetRef","unitProfileRef"]}]}},"else":{"anyOf":[{"required":["changes"]},{"required":["compositions"]}],"not":{"required":["newColumns"]}}},
         "properties": {
-          "incidentKey": {"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
+          "incidentKey": {"type":"string","minLength":1,"maxLength":428,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
           "observedSchemaRef": {"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
           "compositions": { "$ref": "#/$defs/compositions" },
           "sourceId": {
@@ -8945,7 +8945,7 @@
         "additionalProperties": false,
         "properties": {
           "pollDeadline": {"type":"string","format":"date-time","maxLength":40},
-          "incidentKey": {"type":"string","maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
+          "incidentKey": {"type":"string","maxLength":428,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
           "sourceId": {
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9-]{0,159}$"

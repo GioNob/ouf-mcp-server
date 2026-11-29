@@ -16,6 +16,7 @@ const sourceNoticePageLimit = 3
 
 var deltaSourceID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,159}$`)
 var schemaNoticeCursor = regexp.MustCompile(`^[A-Za-z0-9._~-]{1,512}$`)
+var schemaIncidentKey = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,427}$`)
 
 func sourceNoticePageSize(args nextstep.Object) int {
 	if n, ok := args["limit"].(float64); ok && n >= 1 && n < sourceNoticePageLimit {
@@ -80,10 +81,11 @@ func projectSourceNotice(raw any, now time.Time) nextstep.Object {
 	}
 	out := unitFields(row, "noticeId sourceId sourceName collection incidentKey observedSchemaRef since lastObservedAt positionExpiresAt observationPolls blockedSeconds noticeStatus")
 	out["frozenCheckpointRef"] = frozen
-	for _, field := range []string{"incidentKey", "observedSchemaRef"} {
-		if out[field] != nil && !sourceAPIIdentifier(out[field], sourceAPIRef) {
-			return nil
-		}
+	if key := out["incidentKey"]; key != nil && !sourceAPIIdentifier(key, schemaIncidentKey) {
+		return nil
+	}
+	if ref := out["observedSchemaRef"]; ref != nil && !sourceAPIIdentifier(ref, sourceAPIRef) {
+		return nil
 	}
 	if name := out["sourceName"]; name != nil && !safeSchemaText(name, 256) {
 		delete(out, "sourceName")

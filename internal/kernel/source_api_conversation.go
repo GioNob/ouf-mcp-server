@@ -63,13 +63,17 @@ func projectAPIConversation(raw nextstep.Object) nextstep.Object {
 			if _, ok := value.(bool); !ok {
 				return nil
 			}
+		case "incidentKey":
+			if !sourceAPIIdentifier(value, schemaIncidentKey) {
+				return nil
+			}
 		default:
 			if v, ok := value.(string); !ok || len(v) == 0 || len(v) > 256 {
 				return nil
 			}
 		}
 	}
-	for _, key := range []string{"practiceRef", "publicationRef", "incidentKey", "observedSchemaRef", "onboardingVersionId", "parentVersionId", "runId", "comparisonFingerprint"} {
+	for _, key := range []string{"practiceRef", "publicationRef", "observedSchemaRef", "onboardingVersionId", "parentVersionId", "runId", "comparisonFingerprint"} {
 		if v := out[key]; v != nil && !sourceAPIIdentifier(v, sourceAPIRef) {
 			return nil
 		}
@@ -325,7 +329,7 @@ func setSourceAPIPollDeadline(args, out nextstep.Object, now time.Time, maximum 
 }
 
 func deltaObservation(args, body nextstep.Object) nextstep.Object {
-	if body["items"] == nil {
+	if body["schema"] == sourceAPIConversation || body["items"] == nil {
 		return body
 	}
 	rows, ok := body["items"].([]any)

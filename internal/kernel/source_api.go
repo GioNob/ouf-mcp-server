@@ -201,14 +201,14 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 		}
 		return sourceAPIResult(out)
 	}
-	if c.ToolName == "ouf.ingestion.delta.read" && out["schema"] != sourceAPIConversation {
+	if c.ToolName == "ouf.ingestion.delta.read" {
 		out = nativeAPIIngestion(c.ToolName, args, out, time.Now(), nextstep.DefaultWaitMaxSeconds)
 		if out == nil || !apiConversationMatches(args, out) || !apiConversationState(c.ToolName, args, out) {
 			return errorResult("OWNER_RESULT_INVALID", false)
 		}
 		return sourceAPIResult(out)
 	}
-	if out["schema"] == sourceAPIConversation || args["view"] == "OPEN" || c.ToolName == "ouf.ingestion.delta.read" || command && !prepare {
+	if out["schema"] == sourceAPIConversation || args["view"] == "OPEN" || command && !prepare {
 		out = projectAPIConversation(out)
 		if out == nil || !apiConversationMatches(args, out) || !apiConversationState(c.ToolName, args, out) {
 			if command {
