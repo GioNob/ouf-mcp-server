@@ -13,17 +13,19 @@ jobs:
       contents: read
       actions: read
     env:
-      PREDECESSOR_COMMIT: 'de648f1300b39f3339413f88f55ad4854b4f4d52'
-      PREDECESSOR_TESTED_COMMIT: 'de648f1300b39f3339413f88f55ad4854b4f4d52'
-      PREDECESSOR_RUN: '45987586412'
-      PREDECESSOR_ARTIFACT_ID: '15192711603'
-      PREDECESSOR_ZIP_SHA256: '6c8b9c0c2460e7231bf2bedc344f2a1874ca32c72b03ece7d9d2cc6bffd75681'
-      PREDECESSOR_IMAGE_ID: 'sha256:ea1c94237d83b1e4480522c352bf5a32a130eaf4cad3c4d154534248cb4808b2'
+      PREDECESSOR_COMMIT: ${{ vars.MCP_PREDECESSOR_COMMIT || 'de648f1300b39f3339413f88f55ad4854b4f4d52' }}
+      PREDECESSOR_TESTED_COMMIT: ${{ vars.MCP_PREDECESSOR_TESTED_COMMIT || 'de648f1300b39f3339413f88f55ad4854b4f4d52' }}
+      PREDECESSOR_RUN: ${{ vars.MCP_PREDECESSOR_RUN || '45987586412' }}
+      PREDECESSOR_ARTIFACT_ID: ${{ vars.MCP_PREDECESSOR_ARTIFACT_ID || '15192711603' }}
+      PREDECESSOR_ZIP_SHA256: ${{ vars.MCP_PREDECESSOR_ZIP_SHA256 || '6c8b9c0c2460e7231bf2bedc344f2a1874ca32c72b03ece7d9d2cc6bffd75681' }}
+      PREDECESSOR_IMAGE_ID: ${{ vars.MCP_PREDECESSOR_IMAGE_ID || 'sha256:ea1c94237d83b1e4480522c352bf5a32a130eaf4cad3c4d154534248cb4808b2' }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Test predecessor pin configuration
+        run: node --test scripts/predecessor_return/test_pins.mjs
       - name: Download and verify the governed predecessor
         env:
           GH_TOKEN: ${{ github.token }}
