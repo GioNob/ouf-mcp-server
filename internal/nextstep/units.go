@@ -75,8 +75,10 @@ func (e Engine) unitSelection(input, obs Object, rule manifest.Rule) Object {
 			positions = append(positions, offset+i)
 		}
 	}
+	readyCount, _ := strconv.Atoi(fmt.Sprint(lookup(obs, "unitSummary.readyUnits")))
+	singleReady := readyCount == 1 && len(options) == 1
 	more := obs["hasMore"] == true
-	if len(options) > 4 || more {
+	if len(options) > 4 || (more && !singleReady) {
 		var next any = obs["nextOffset"]
 		if len(options) > 3 {
 			next, options = positions[3], options[:3]
@@ -107,7 +109,7 @@ func (e Engine) unitSelection(input, obs Object, rule manifest.Rule) Object {
 		}
 		return Block("SOURCE_UNITS_NONE_READY", "source.file.upload", message)
 	case 1:
-		if ready, _ := strconv.Atoi(fmt.Sprint(lookup(obs, "unitSummary.readyUnits"))); ready > 1 && options[0].reason == rule.Reason {
+		if readyCount > 1 && options[0].reason == rule.Reason {
 			return Block(rule.Reason, "", rule.Message, options...)
 		}
 		return e.ownerCall(options[0].reason, preview, options[0].args, obs)

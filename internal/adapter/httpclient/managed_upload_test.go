@@ -3,6 +3,8 @@ package httpclient
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -42,5 +44,38 @@ func TestManagedUploadStreamsExactBytesWithDelegationAndNoURL(t *testing.T) {
 	in.Upload = nil
 	if _, err := client.Execute(context.Background(), in, time.Second); err == nil || called != 1 {
 		t.Fatal("upload without verified stream reached Gateway")
+	}
+}
+
+func TestManagedUploadStreamsGeoPackage(t *testing.T) {
+	const data = "SQLite format 3\x00\x01\x02\x00"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Content-Type"); got != "application/geopackage+sqlite3" {
+			t.Errorf("Content-Type = %q", got)
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil || string(body) != data {
+			t.Errorf("GeoPackage body = %q, err = %v", body, err)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+
+	endpoint, _ := url.Parse(server.URL + "/internal/capabilities/v1/execute")
+	client := &GatewayClient{Endpoint: endpoint, Client: server.Client(), TokenSource: StaticTokenSource("workload")}
+	request := orchestration.GatewayRequest{
+		CapabilityID: "ouf.managed-source.file.upload",
+		Identity:     orchestration.Identity{Delegation: "signed-human"},
+		Arguments:    []byte(`{"mediaType":"application/geopackage+sqlite3"}`),
+		Upload: &orchestration.UploadStream{
+			Reader: bytes.NewBufferString(data),
+			Size:   int64(len(data)),
+			SHA256: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(data))),
+			FileID: "file_123",
+		},
+	}
+	response, err := client.Execute(context.Background(), request, 30*time.Second)
+	if err != nil || response.Status != http.StatusAccepted {
+		t.Fatalf("GeoPackage upload failed: status=%d err=%v", response.Status, err)
 	}
 }

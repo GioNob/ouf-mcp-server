@@ -157,6 +157,17 @@ func TestGeoPackageReadySelection(t *testing.T) {
 			t.Fatal(next)
 		}
 	})
+	t.Run("unico layer pronto con altre pagine", func(t *testing.T) {
+		next := e.Evaluate(cap, m.NextPolicies["preview"], input, Object{
+			"profileId": profile, "units": []any{ready, rejected}, "hasMore": true, "nextOffset": 2,
+			"unitSummary": Object{"readyUnits": 1},
+		}, false)
+		args, _ := next["arguments"].(Object)
+		if next["action"] != "CALL_TOOL" || next["tool"] != cap.ToolName ||
+			args["view"] != "UNIT" || args["profileId"] != profile || args["unitRef"] != "layer:0" {
+			t.Fatal(next)
+		}
+	})
 	for _, code := range []string{
 		"GPKG_METADATA_MISSING", "GPKG_MULTIPLE_GEOMETRY_COLUMNS", "GPKG_GEOMETRY_3D", "GPKG_PRIMARY_KEY_INVALID", "GPKG_CRS_UNDECLARED",
 	} {
@@ -176,4 +187,33 @@ func TestGeoPackageReadySelection(t *testing.T) {
 			t.Fatal(next)
 		}
 	})
+}
+
+func TestGeoPackageProfileWithoutReadyUnitsReadsInventory(t *testing.T) {
+	m, e := unitRail(t)
+	const profile = "11111111-1111-4111-8111-111111111111"
+	for _, policy := range []string{"profile", "preview"} {
+		t.Run(policy, func(t *testing.T) {
+			cap := manifest.Capability{ToolName: "source.file." + policy}
+			summary := Object{"readyUnits": 0}
+			next := e.Evaluate(cap, m.NextPolicies[policy], Object{}, Object{
+				"workflowState": "SUCCEEDED", "resultRef": profile, "unitSummary": summary,
+			}, false)
+			args, _ := next["arguments"].(Object)
+			if next["action"] != "CALL_TOOL" || next["tool"] != "source.file.preview" ||
+				args["view"] != "UNITS" || args["profileId"] != profile {
+				t.Fatalf("expected inventory from %s summary, got %v", policy, next)
+			}
+
+			next = e.Evaluate(manifest.Capability{ToolName: "source.file.preview"}, m.NextPolicies["preview"], args, Object{
+				"profileId": profile, "unitSummary": summary, "hasMore": false,
+				"units": []any{Object{"unitRef": "layer:0", "unitKind": "LAYER", "status": "REJECTED",
+					"rejection": Object{"code": "GPKG_GEOMETRY_3D"}}},
+			}, false)
+			if next["reasonCode"] != "SOURCE_UNITS_NONE_READY" ||
+				!strings.Contains(fmt.Sprint(next), "Il layer contiene coordinate Z o M.") {
+				t.Fatalf("expected rejection detail in Italian, got %v", next)
+			}
+		})
+	}
 }
