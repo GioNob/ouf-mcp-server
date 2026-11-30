@@ -22,6 +22,39 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func TestBatchReviewProblemProjectsOnlyValidatedOwnerItems(t *testing.T) {
+	const private = "private owner diagnostic"
+	const revision = "bfecfe10-bd2a-4da6-9f26-d732e1b54923"
+	problem := &orchestration.Problem{Status: http.StatusConflict, Code: "SEM_REVIEW_BATCH_ITEMS_NOT_READY"}
+	for _, tc := range []struct {
+		name, item, want string
+	}{
+		{"invalid revision", `{"revisionId":"` + private + `","reason":"NOT_DRAFT","rowVersion":3}`, "null"},
+		{"untrusted fields", `{"revisionId":"` + revision + `","rowVersion":{"detail":"` + private +
+			`"},"expectedRowVersion":3.1,"reason":"` + private + `","notReadyReason":["` + private + `"]}`,
+			`[{"revisionId":"` + revision + `"}]`},
+		{"out-of-range versions", `{"revisionId":"` + revision + `","rowVersion":-1,"expectedRowVersion":9007199254740992}`,
+			`[{"revisionId":"` + revision + `"}]`},
+		{"recognized reasons and versions", `{"revisionId":"` + revision + `","rowVersion":3,"expectedRowVersion":4,
+			"reason":"ROW_VERSION_CHANGED","notReadyReason":"VALIDATION_NOT_CURRENT","detail":"` + private + `"}`,
+			`[{"expectedRowVersion":4,"notReadyReason":"VALIDATION_NOT_CURRENT","reason":"ROW_VERSION_CHANGED","revisionId":"` + revision + `","rowVersion":3}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := []byte(`{"items":[` + tc.item + `]}`)
+			result := batchReviewProblem(problem, raw, time.Now())
+			wire, err := json.Marshal(result)
+			if err != nil || !result.IsError || strings.Contains(string(wire), private) {
+				t.Fatalf("unexpected owner error projection: %s (%v)", wire, err)
+			}
+			body := ownerObject(result)
+			items, err := json.Marshal(body["items"])
+			if err != nil || string(items) != tc.want {
+				t.Fatalf("items = %s, want %s (%v)", items, tc.want, err)
+			}
+		})
+	}
+}
+
 func TestBatchSummaryPackingCoversThousandOrdinals(t *testing.T) {
 	snapshot, err := manifest.Load()
 	if err != nil {

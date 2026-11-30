@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"maps"
@@ -151,26 +152,53 @@ func batchReviewProblem(problem *orchestration.Problem, raw []byte, now time.Tim
 	result := ownerProblemAt(problem, raw, now)
 	body := ownerObject(result)
 	var detail nextstep.Object
-	if json.Unmarshal(raw, &detail) == nil && detail != nil {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if json.Valid(raw) && decoder.Decode(&detail) == nil {
 		for _, key := range []string{"revisionId", "validationRunId", "reviewBatchId", "reviewContextRef", "successorBatchId"} {
 			if value, _ := detail[key].(string); analysis.CanonicalUUID(value) || key == "reviewContextRef" && analysis.ValidateID(value) == nil {
 				body[key] = value
 			}
 		}
-		if version, ok := detail["expectedRowVersion"].(float64); ok {
-			body["expectedRowVersion"] = version
+		if number, ok := detail["expectedRowVersion"].(json.Number); ok {
+			if version, err := number.Float64(); err == nil {
+				body["expectedRowVersion"] = version
+			}
 		}
 		if reason, _ := detail["reason"].(string); slices.Contains([]string{"ARTIFACT_TYPE", "SEMANTIC_ID_TOO_LONG", "SEMANTIC_VERSION_TOO_LONG", "CARD_ROW_TOO_LARGE"}, reason) {
 			body["reason"] = reason
 		}
 		if items, _ := detail["items"].([]any); len(items) > 0 {
 			if first, ok := items[0].(nextstep.Object); ok {
-				body["items"] = []any{retainBatchFields(first, "revisionId", "rowVersion", "expectedRowVersion", "reason", "notReadyReason")}
+				if revision, _ := first["revisionId"].(string); analysis.CanonicalUUID(revision) {
+					item := nextstep.Object{"revisionId": revision}
+					for _, key := range []string{"rowVersion", "expectedRowVersion"} {
+						if version, ok := batchProblemRowVersion(first[key]); ok {
+							item[key] = version
+						}
+					}
+					for _, key := range []string{"reason", "notReadyReason"} {
+						switch reason, _ := first[key].(string); reason {
+						case "ROW_VERSION_CHANGED", "VALIDATION_NOT_CURRENT", "NOT_DRAFT", "UNRESOLVED_DEPENDENCY":
+							item[key] = reason
+						}
+					}
+					body["items"] = []any{item}
+				}
 			}
 		}
 	}
 	result.StructuredContent = body
 	return result
+}
+
+func batchProblemRowVersion(value any) (json.Number, bool) {
+	number, ok := value.(json.Number)
+	if !ok {
+		return "", false
+	}
+	version, err := number.Int64()
+	return number, err == nil && version >= 0 && version <= 1<<53-1
 }
 
 func recordBatchReview(ctx context.Context, service *orchestration.Service, scope analysis.Scope, id string, body, input nextstep.Object) error {

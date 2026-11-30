@@ -56,6 +56,19 @@ start() {
 }
 stop() { docker stop "$app" >/dev/null && docker rm "$app" >/dev/null; }
 
+batch_checkpoint() {
+  sql -v id="$batch_id" <<'SQL'
+select to_jsonb(p) from ouf_mcp.profile_analysis p where analysis_id=:'id';
+select to_jsonb(t) from ouf_mcp.profile_analysis_task t where analysis_id=:'id' order by ordinal;
+select to_jsonb(c) from ouf_mcp.analysis_column c where analysis_id=:'id' order by ordinal;
+select to_jsonb(c) from ouf_mcp.analysis_counts c where analysis_id=:'id' order by seq;
+select to_jsonb(b) from ouf_mcp.analysis_batch_column b where analysis_id=:'id' order by ordinal;
+select to_jsonb(o) from ouf_mcp.analysis_batch_offer o where analysis_id=:'id' order by batch_id;
+select to_jsonb(r) from ouf_mcp.analysis_batch_receipt r where analysis_id=:'id' order by command_key;
+select to_jsonb(c) from ouf_mcp.analysis_batch_choice c where analysis_id=:'id' order by command_key,ordinal;
+SQL
+}
+
 # Join each phase's actual command to its audit, reconciled budget and claim.
 # Keep stable IDs as witnesses across migrations and the final retry.
 witness() {
@@ -124,12 +137,46 @@ else
 fi
 probe seed candidate
 new_witness=$(witness candidate)
-stop
+candidate_manifest=$(sql -c "select manifest_checksum from ouf_mcp.tool_attempt
+  where idempotency_key='d080-discovery-key-candidate' and capability_id='ouf.semantic.discovery'")
+[[ "$candidate_manifest" =~ ^[0-9a-f]{64}$ ]]
+batch_id=$(sql -v manifest="$candidate_manifest" < "$dir/seed_batch.sql")
+[[ "$batch_id" =~ ^[0-9a-f]{64}$ ]]
+probe seed-batch "$batch_id"
+docker kill "$app" >/dev/null
+docker rm "$app" >/dev/null
+effect_key=$(sql -v id="$batch_id" <<'SQL'
+select c.effect_key from ouf_mcp.analysis_batch_choice c
+join ouf_mcp.analysis_batch_column b using(analysis_id,ordinal)
+where c.analysis_id=:'id' and c.ordinal=0 and c.effect_state='PENDING'
+  and b.state='RUNNING' and b.work_stage='PROPOSE' and b.transport_fence=b.fence;
+SQL
+)
+[[ "$effect_key" =~ ^[0-9a-f-]{36}$ ]]
+checkpoint=$(batch_checkpoint)
 
 start "$OLD_IMAGE" predecessor-return
 probe return
 [[ "$(witness predecessor)" == "$old_witness" ]]
 [[ "$(witness candidate)" == "$new_witness" ]]
 witness return >/dev/null
-echo "PASS predecessor-return (schema $before -> $after): reads, writes and deduplicated retries" \
+probe batch-isolated
+[[ "$(batch_checkpoint)" == "$checkpoint" ]]
+stop
+
+start "$NEW_IMAGE" candidate-resume
+probe resume-batch
+owner_ref=
+for ((i=0; i<75; i++)); do
+  owner_ref=$(sql -v id="$batch_id" -v key="$effect_key" <<'SQL'
+select owner_ref from ouf_mcp.analysis_batch_choice
+where analysis_id=:'id' and ordinal=0 and effect_key=:'key'
+  and effect_state='REFUSED' and effect_code='SEMANTIC_VALIDATION_FAILED';
+SQL
+  )
+  if [[ -n "$owner_ref" ]]; then break; fi
+  sleep 1
+done
+[[ -n "$owner_ref" && "$owner_ref" == "$(probe batch-reconciled)" ]]
+echo "PASS predecessor-return (schema $before -> $after): legacy compatibility, batch isolation and reconciliation" \
   | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
