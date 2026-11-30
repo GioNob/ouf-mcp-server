@@ -116,3 +116,64 @@ func TestCSVUnitRailCallCount(t *testing.T) { // MCP-62E-02
 		t.Fatalf("calls to first plan: historical %d, unit %d", legacy, unit)
 	}
 }
+
+func TestGeoPackageReadySelection(t *testing.T) {
+	m, e := unitRail(t)
+	const profile = "11111111-1111-4111-8111-111111111111"
+	cap := manifest.Capability{ToolName: "source.file.preview"}
+	input := Object{"view": "UNITS", "profileId": profile}
+	ready := Object{"unitRef": "layer:0", "unitKind": "LAYER", "status": "READY"}
+	rejected := Object{"unitRef": "layer:1", "unitKind": "LAYER", "status": "REJECTED", "rejection": Object{"code": "GPKG_GEOMETRY_3D"}}
+	evaluate := func(rows []any, readyCount int) Object {
+		return e.Evaluate(cap, m.NextPolicies["preview"], input, Object{"profileId": profile, "units": rows, "hasMore": false,
+			"unitSummary": Object{"readyUnits": readyCount}}, false)
+	}
+	t.Run("un layer pronto in entrambi gli ordini", func(t *testing.T) {
+		readySecond := Object{"unitRef": "layer:1", "unitKind": "LAYER", "status": "READY"}
+		rejectedFirst := Object{"unitRef": "layer:0", "unitKind": "LAYER", "status": "REJECTED", "rejection": rejected["rejection"]}
+		for _, tc := range []struct {
+			rows     []any
+			selected string
+		}{
+			{[]any{ready, rejected}, "layer:0"},
+			{[]any{rejectedFirst, readySecond}, "layer:1"},
+		} {
+			next := evaluate(tc.rows, 1)
+			if next["action"] != "CALL_TOOL" || next["arguments"].(Object)["unitRef"] != tc.selected {
+				t.Fatal(next)
+			}
+		}
+	})
+	t.Run("selezione manuale tra più layer pronti", func(t *testing.T) {
+		next := evaluate([]any{ready, rejected, Object{"unitRef": "layer:2", "unitKind": "LAYER", "status": "READY"}}, 2)
+		choices := next["alternatives"].([]Object)
+		if next["action"] != "BLOCKED" || len(choices) != 2 ||
+			choices[0]["arguments"].(Object)["unitRef"] != "layer:0" || choices[1]["arguments"].(Object)["unitRef"] != "layer:2" {
+			t.Fatal(next)
+		}
+	})
+	t.Run("ultima pagina con altri layer pronti", func(t *testing.T) {
+		if next := evaluate([]any{ready}, 2); next["action"] != "BLOCKED" {
+			t.Fatal(next)
+		}
+	})
+	for _, code := range []string{
+		"GPKG_METADATA_MISSING", "GPKG_MULTIPLE_GEOMETRY_COLUMNS", "GPKG_GEOMETRY_3D", "GPKG_PRIMARY_KEY_INVALID", "GPKG_CRS_UNDECLARED",
+	} {
+		t.Run(code, func(t *testing.T) {
+			rejected["rejection"] = Object{"code": code}
+			next := evaluate([]any{rejected}, 0)
+			detail := UnitRejectionMessage(code)
+			if next["reasonCode"] != "SOURCE_UNITS_NONE_READY" || detail == "" || !strings.Contains(fmt.Sprint(next), detail) {
+				t.Fatal(next)
+			}
+		})
+	}
+	t.Run("anteprima geometrica richiesta esplicitamente", func(t *testing.T) {
+		next := e.Evaluate(cap, m.NextPolicies["preview"], Object{"view": "GEOMETRY", "profileId": profile, "unitRef": "layer:0"},
+			Object{"profileId": profile, "samples": []any{}}, false)
+		if next["action"] != "DONE" || next["outcome"] != "SUCCEEDED" || next["tool"] != nil {
+			t.Fatal(next)
+		}
+	})
+}

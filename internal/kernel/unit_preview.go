@@ -3,6 +3,7 @@ package kernel
 import (
 	"bytes"
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -33,6 +34,9 @@ func projectUnitPreview(args, body []byte) ([]byte, error) {
 	}
 	if json.Unmarshal(args, &q) != nil {
 		return nil, analysis.ErrInvalid
+	}
+	if q.View == "GEOMETRY" {
+		return projectGeometryPreview(body, q.ProfileID, q.UnitRef, q.Limit)
 	}
 	if q.View != "UNIT" && q.View != "UNITS" {
 		return body, nil
@@ -81,7 +85,9 @@ func projectUnitPreview(args, body []byte) ([]byte, error) {
 		if obj["geometry"] != nil {
 			g := unitFields(obj["geometry"], "column geometryType dimensions srsId sourceCrs")
 			if geometry, ok := obj["geometry"].(map[string]any); ok && geometry["extent"] != nil {
-				g["extent"] = unitFields(geometry["extent"], "minX minY maxX maxY")
+				if extent := projectExtent(geometry["extent"]); extent != nil {
+					g["extent"] = extent
+				}
 			}
 			out["geometry"] = g
 		}
@@ -120,12 +126,34 @@ func projectUnitPreview(args, body []byte) ([]byte, error) {
 			return nil, analysis.ErrProfile
 		}
 		if field == "units" && row["status"] == "REJECTED" {
-			row["rejection"] = unitFields(item.(map[string]any)["rejection"], "code at")
+			rejection := unitFields(item.(map[string]any)["rejection"], "code at")
+			if row["unitKind"] == "LAYER" {
+				delete(rejection, "at")
+				code, _ := rejection["code"].(string)
+				if message := nextstep.UnitRejectionMessage(code); message != "" {
+					rejection["message"] = message
+				}
+			}
+			row["rejection"] = rejection
 		}
 		rows[i] = row
 	}
 	out[field] = rows
 	return json.Marshal(out)
+}
+
+func projectExtent(value any) map[string]any {
+	extent := unitFields(value, "minX minY maxX maxY")
+	for _, key := range []string{"minX", "minY", "maxX", "maxY"} {
+		n, ok := extent[key].(json.Number)
+		if !ok {
+			return nil
+		}
+		if _, err := strconv.ParseFloat(n.String(), 64); err != nil {
+			return nil
+		}
+	}
+	return extent
 }
 
 func unitFields(value any, fields string) map[string]any {

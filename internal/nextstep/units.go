@@ -10,6 +10,16 @@ import (
 // Rejection codes are owner data. Only these fixed messages enter the rail.
 func UnitRejectionMessage(code string) string {
 	switch code {
+	case "GPKG_METADATA_MISSING":
+		return "Mancano la tabella o i metadati della geometria. Esporta di nuovo il layer dal SIT."
+	case "GPKG_MULTIPLE_GEOMETRY_COLUMNS":
+		return "Il layer dichiara più colonne geometriche. Esporta il layer con una sola colonna geometrica."
+	case "GPKG_GEOMETRY_3D":
+		return "Il layer contiene coordinate Z o M. Esporta geometrie bidimensionali."
+	case "GPKG_PRIMARY_KEY_INVALID":
+		return "Il layer deve avere una chiave primaria su una sola colonna INTEGER."
+	case "GPKG_CRS_UNDECLARED":
+		return "Il layer deve dichiarare un sistema di riferimento EPSG valido e coerente."
 	case "XLSX_HEADER_INVALID":
 		return "Correggi le intestazioni del foglio e ricarica il file."
 	case "XLSX_MERGED_CELLS":
@@ -61,7 +71,7 @@ func (e Engine) unitSelection(input, obs Object, rule manifest.Rule) Object {
 			if !e.Valid(preview, args) {
 				return ManualBlock("OWNER_RESULT_INVALID", "Verifica il riferimento dell’unità.", "OPERATOR")
 			}
-			options = append(options, manualOption{tool: preview, args: args, reason: rule.Reason, message: "Leggi il profilo dell?unit? scelta."})
+			options = append(options, manualOption{tool: preview, args: args, reason: rule.Reason, message: "Leggi il profilo dell’unità scelta."})
 			positions = append(positions, offset+i)
 		}
 	}
@@ -75,7 +85,7 @@ func (e Engine) unitSelection(input, obs Object, rule manifest.Rule) Object {
 		if !e.Valid(preview, args) {
 			return ManualBlock("OWNER_RESULT_INVALID", "Verifica la continuazione dell’inventario.", "OPERATOR")
 		}
-		options = append(options, manualOption{tool: preview, args: args, reason: "SOURCE_UNIT_INVENTORY", message: "Leggi altre unit? del profilo."})
+		options = append(options, manualOption{tool: preview, args: args, reason: "SOURCE_UNIT_INVENTORY", message: "Leggi altre unità del profilo."})
 	}
 	switch len(options) {
 	case 0:
@@ -97,6 +107,9 @@ func (e Engine) unitSelection(input, obs Object, rule manifest.Rule) Object {
 		}
 		return Block("SOURCE_UNITS_NONE_READY", "source.file.upload", message)
 	case 1:
+		if ready, _ := strconv.Atoi(fmt.Sprint(lookup(obs, "unitSummary.readyUnits"))); ready > 1 && options[0].reason == rule.Reason {
+			return Block(rule.Reason, "", rule.Message, options...)
+		}
 		return e.ownerCall(options[0].reason, preview, options[0].args, obs)
 	}
 	return Block(rule.Reason, "", rule.Message, options...)
