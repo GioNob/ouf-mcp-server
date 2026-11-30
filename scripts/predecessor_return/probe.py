@@ -176,7 +176,7 @@ def resume_batch():
     saved = json.loads(Path("/tmp/batch.json").read_text())
     command = saved["command"]
     analysis_id = command["analysisId"]
-    head = batch_tool("source.analysis.read", analysisId=analysis_id)
+    head = batch_tool("source.analysis.read", analysisId=analysis_id, view="STATUS")
     assert head["mode"] == "BATCH_V1" and head["revision"] == saved["receipt"]["revision"]
     offer = batch_tool("source.analysis.read", analysisId=analysis_id, view="BATCH")
     assert offer["batchId"] != command["batchId"]
