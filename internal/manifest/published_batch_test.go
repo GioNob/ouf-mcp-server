@@ -56,13 +56,13 @@ func TestAnalysisManifestCompatibilityIsPinnedPerPublicationState(t *testing.T) 
 		if c.ToolName != "semantic.search.batch" {
 			continue
 		}
-		for _, tc := range []struct{ state, current, mandate, batch, service, discovery, history, predecessor string }{
-			{"ACTIVE", "68b5fec2c6ad378e12282c25b4ab4b33d3565808f2080894f5b16e691f1b6d7f", "03c63fd829636f176eef2b796a9812db9cdcd1e27157a930cecf29e92422e435", "e7e6f5813ddaa6093f7ca632c8747b5721cf666ceae70ee08870fba02a944cd8", servicePredecessorActive,
-				"3be35916aed3ecbd914764ccc0650a17d718c49f810e2c4818ac6cf2428c981a", "7172623aaf380a14a7833b0ca57e814534afe6a427674f34955f2be606066b19", "0c624454825ebc571690961be309c38d27d78e96ab64e7903ea99c359c4f8daa"},
-			{"INACTIVE", "f5ded88a3b47f7c0b0ee15b60a66c1c5b297cf7da30de8031a7329d952716139", "3f05576e964f3b0701205957e3fd0afaf912ac56737fb96f2e1b9b5c0755b249", "69068a4131dbbbf64547992769c0dc7459150644da5b159a3dc71b425b711acb", "c7fb1fb1603afce39efab853676e831870792d78fea4f7507a28aa17177ea8e6",
-				"1df860e9f539a0ca13b21c700cca7b30c9fd2bd2019808d4a6cd9bbe332f6de5", "6148bea615ac223c448c17930a181ca8ea7b93a124d55bcbcc4331712ee4a8cb", "42cdc29936d851ef039488b4ba3488be3aadcb4e03b45906e4de9ae22b424e2f"},
-			{"ABSENT", "4e1e15e10948a2e4e61f62d540f81fe0856b1ae8db91d746739aeed0aeb17267", "0238f978c6184b9703417c567bfc3fb722ffa8eeafa7b1a81c164d39f33e2cdb", "af7ac12ca605d6668a9ec81e83bd693be7d03ee4c4e2c974e23c3426596f44b9", "30e36b213832149b121d7e490e8b412e18cd6abb3626ef7ce9dd361596e01618",
-				"3e41958b9fabcfbc02d640d82de5fb4211db56931ab6cb36fb31ac9f2ae0ad1b", "5350664e3cca34f63afe279ff1d3a1e4a0ed25025886b5e428bd651bed35474e", "e7ee7a2c2ed3030133a96f20a7c416bd158c38cc9775cb1b59503842c2f008ab"},
+		for _, tc := range []struct{ state, current, mandate, batch, service, discovery, history, onboarding, predecessor string }{
+			{"ACTIVE", "7fb977dc7761545a0377bae5758a222f797a09a621116e64a262e88af9e55780", "03c63fd829636f176eef2b796a9812db9cdcd1e27157a930cecf29e92422e435", "e7e6f5813ddaa6093f7ca632c8747b5721cf666ceae70ee08870fba02a944cd8", servicePredecessorActive,
+				"3be35916aed3ecbd914764ccc0650a17d718c49f810e2c4818ac6cf2428c981a", "7172623aaf380a14a7833b0ca57e814534afe6a427674f34955f2be606066b19", "08862439ab1b90c615bbaa8bad44e9bf4ebcdfbbdd650a8c6cc5abc60a75c984", "0c624454825ebc571690961be309c38d27d78e96ab64e7903ea99c359c4f8daa"},
+			{"INACTIVE", "19e472ca950cc2715fd66abc5f05455c0afa4014d88453a6e3c8d5fd192740a2", "3f05576e964f3b0701205957e3fd0afaf912ac56737fb96f2e1b9b5c0755b249", "69068a4131dbbbf64547992769c0dc7459150644da5b159a3dc71b425b711acb", "c7fb1fb1603afce39efab853676e831870792d78fea4f7507a28aa17177ea8e6",
+				"1df860e9f539a0ca13b21c700cca7b30c9fd2bd2019808d4a6cd9bbe332f6de5", "6148bea615ac223c448c17930a181ca8ea7b93a124d55bcbcc4331712ee4a8cb", "3af54401e8228fec468659aee03591e45183c1e3d54f7ab52d973b94f442fb0e", "42cdc29936d851ef039488b4ba3488be3aadcb4e03b45906e4de9ae22b424e2f"},
+			{"ABSENT", "c57655b10075c4833d89acea63003f967c313e38b4193bca760b43fabbda25e8", "0238f978c6184b9703417c567bfc3fb722ffa8eeafa7b1a81c164d39f33e2cdb", "af7ac12ca605d6668a9ec81e83bd693be7d03ee4c4e2c974e23c3426596f44b9", "30e36b213832149b121d7e490e8b412e18cd6abb3626ef7ce9dd361596e01618",
+				"3e41958b9fabcfbc02d640d82de5fb4211db56931ab6cb36fb31ac9f2ae0ad1b", "5350664e3cca34f63afe279ff1d3a1e4a0ed25025886b5e428bd651bed35474e", "8b12709d6a4bcac49a53c5bb53cb8f9b668529d48a9ae61bd8da35d1bc295c45", "e7ee7a2c2ed3030133a96f20a7c416bd158c38cc9775cb1b59503842c2f008ab"},
 		} {
 			if tc.state == "ABSENT" {
 				m.Capabilities = append(m.Capabilities[:i], m.Capabilities[i+1:]...)
@@ -70,7 +70,7 @@ func TestAnalysisManifestCompatibilityIsPinnedPerPublicationState(t *testing.T) 
 				m.Capabilities[i].PublicationState = tc.state
 			}
 			sum, err := m.Checksum()
-			want := []string{tc.current, tc.service, tc.mandate, tc.batch, tc.discovery, tc.history, tc.predecessor, "01d00a53be5614115924b4775e0d098938ebae2e8e713ef8dd5b4c772e520c24"}
+			want := []string{tc.current, tc.service, tc.mandate, tc.batch, tc.discovery, tc.history, tc.onboarding, tc.predecessor, "01d00a53be5614115924b4775e0d098938ebae2e8e713ef8dd5b4c772e520c24"}
 			if err != nil || sum != tc.current || AnalysisPredecessor(sum) != tc.service || !reflect.DeepEqual(AnalysisManifests(sum), want) {
 				t.Fatal(tc.state, sum, err)
 			}

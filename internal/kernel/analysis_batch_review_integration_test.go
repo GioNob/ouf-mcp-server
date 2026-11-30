@@ -302,6 +302,12 @@ func TestBatchReviewPostgresRemoveThenAddSameRevision(t *testing.T) {
 	if reopened["batchId"] == nil {
 		t.Fatal("REMOVE did not reopen the decision", reopened)
 	}
+	blocked := callBatchDecisionFixture(t, client, "semantic.approval.request", nextstep.Object{
+		"batchAction": "SUBMIT", "reviewContextRef": f.id, "reviewBatchId": batch, "commandKey": uuid.NewString(),
+	}, true)
+	if blocked["code"] != "ANALYSIS_COLLECTION_OPEN" {
+		t.Fatal("the review context must keep the collection gate without an explicit projection", blocked)
+	}
 	added := command("ADD", nextstep.Object{"revisionId": revision, "expectedRowVersion": item["rowVersion"], "validationRunId": item["currentValidationRunId"]})
 	if added["reviewBatchId"] != batch || f.offer(t, client)["batchId"] != nil {
 		t.Fatal("the same lot did not regain the revision and close the reopened decision", added)

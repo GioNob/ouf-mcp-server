@@ -386,7 +386,8 @@ func ownerObject(result *mcp.CallToolResult) nextstep.Object {
 }
 
 func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
-	return nextstep.Engine{SavedObservation: func(tool string, args nextstep.Object) (orchestration.OwnerObservation, error) {
+	waitRead, _ := ctx.Value(internalWaitReadKey{}).(bool)
+	return nextstep.Engine{WaitRead: waitRead, SavedObservation: func(tool string, args nextstep.Object) (orchestration.OwnerObservation, error) {
 		if s.analysisService == nil {
 			return orchestration.OwnerObservation{}, nil
 		}
@@ -615,6 +616,23 @@ func hasPagedValues(obs nextstep.Object) bool {
 func (s *workflowServer) boundedResult(result *mcp.CallToolResult, t registeredTool) *mcp.CallToolResult {
 	if body, err := json.Marshal(result); err == nil && len(body) <= t.limit {
 		return result
+	}
+	if !result.IsError {
+		structured, _ := result.StructuredContent.(nextstep.Object)
+		var batch nextstep.Object
+		switch t.capability.ToolName {
+		case "semantic.approval.request", "semantic.proposal.read":
+			batch = structured
+		case "ouf.wait":
+			batch, _ = structured["observation"].(nextstep.Object)
+		}
+		if nextstep.IsReviewBatch(batch) {
+			compact := *result
+			compact.Content = []mcp.Content{&mcp.TextContent{Text: nextstep.ReviewBatchText}}
+			if wire, err := json.Marshal(&compact); err == nil && len(wire) <= t.limit {
+				return &compact
+			}
+		}
 	}
 	const message = "Consulta la risorsa con una lettura circoscritta."
 	read := s.manifest.NextPolicies[t.capability.NextPolicy].Read

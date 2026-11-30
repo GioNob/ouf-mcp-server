@@ -26,11 +26,11 @@ func (e Engine) BatchReviewExpiredRead(input Object, batch string) Object {
 func (e Engine) BatchReviewRead(id, batch, reason string) Object {
 	args := batchReviewArgs(id)
 	args["reviewBatchId"] = batch
-	return e.batchCall(reason, reviewRead, args)
+	return e.batchCall(reason, reviewRead, args, nil)
 }
 
 func (e Engine) BatchReviewReceipt(args Object) Object {
-	return e.batchCall("SEMANTIC_RECEIPT_READ_REQUIRED", reviewRead, args)
+	return e.batchCall("SEMANTIC_RECEIPT_READ_REQUIRED", reviewRead, args, nil)
 }
 
 func (e Engine) BatchValidationNext(id string, input, obs Object) Object {
@@ -50,21 +50,21 @@ func (e Engine) BatchValidationNext(id string, input, obs Object) Object {
 	if e.CommandKey != nil {
 		args["commandKey"] = e.CommandKey(reviewCommand, args, nil, nil)
 	}
-	return e.batchCall("SEMANTIC_REVIEW_BATCH_ADD", reviewCommand, args)
+	return e.batchCall("SEMANTIC_REVIEW_BATCH_ADD", reviewCommand, args, nil)
 }
 
 func (e Engine) BatchReviewContext(id string) Object {
 	args := batchReviewArgs(id)
 	args["reviewContextRef"] = id
-	return e.batchCall("ANALYSIS_REVIEW_CONTEXT", reviewRead, args)
+	return e.batchCall("ANALYSIS_REVIEW_CONTEXT", reviewRead, args, nil)
 }
 
-func (e Engine) batchCall(reason, tool string, args Object) Object {
+func (e Engine) batchCall(reason, tool string, args, obs Object) Object {
 	if e.Valid != nil && e.Valid(tool, args) {
 		if reason == "SEMANTIC_PUBLICATION_PENDING" {
-			return e.ownerPoll(reason, tool, args, nil, []string{"ACTIVE", "RETIRED", "DEPRECATED"})
+			return e.ownerPoll(reason, tool, args, obs, []string{"ACTIVE", "RETIRED", "DEPRECATED"})
 		}
-		return e.ownerCall(reason, tool, args, nil)
+		return e.ownerCall(reason, tool, args, obs)
 	}
 	return BatchBlock(BatchUnavailable)
 }
@@ -131,7 +131,7 @@ func (e Engine) BatchReviewNext(tool string, input, obs Object, failed bool) Obj
 		args := batchReviewArgs(id)
 		args["commandKey"] = input["commandKey"]
 		if e.Valid != nil && e.Valid(reviewRead, args) {
-			return e.batchCall("SEMANTIC_RECEIPT_READ_REQUIRED", reviewRead, args)
+			return e.batchCall("SEMANTIC_RECEIPT_READ_REQUIRED", reviewRead, args, nil)
 		}
 	}
 	if failed {
@@ -154,7 +154,7 @@ func (e Engine) BatchReviewNext(tool string, input, obs Object, failed bool) Obj
 			if successor, _ := obs["successorBatchId"].(string); successor != "" {
 				batch = successor
 			}
-			return e.batchCall(code, reviewRead, read(batch))
+			return e.batchCall(code, reviewRead, read(batch), nil)
 		case "SEM_REVIEW_BATCH_COLLECTING_LIMIT":
 			return block(ReviewBatchCollecting, "Il lotto ha raggiunto il limite di raccolta.",
 				option(reviewCommand, command("SUBMIT", batch, nil), code, "Chiedi la revisione del lotto."))
@@ -176,7 +176,7 @@ func (e Engine) BatchReviewNext(tool string, input, obs Object, failed bool) Obj
 		if tool == reviewCommand && input["batchAction"] == nil || tool == reviewRead && input["commandKey"] != nil {
 			challenge, _ := obs["currentChallenge"].(Object)
 			if batchID, _ := challenge["reviewBatchId"].(string); analysis.CanonicalUUID(batchID) {
-				return e.batchCall(ReviewBatch, reviewRead, read(batchID))
+				return e.batchCall(ReviewBatch, reviewRead, read(batchID), nil)
 			}
 			if e.Issue != nil && (state == "UNDER_REVIEW" || challenge["challengeStatus"] == "OPEN") {
 				args := batchReviewArgs(id)
@@ -191,7 +191,7 @@ func (e Engine) BatchReviewNext(tool string, input, obs Object, failed bool) Obj
 			if state == "APPROVED" {
 				args := batchReviewArgs(id)
 				args["commandKey"] = input["commandKey"]
-				return e.batchCall("SEMANTIC_PUBLICATION_PENDING", reviewRead, args)
+				return e.batchCall("SEMANTIC_PUBLICATION_PENDING", reviewRead, args, nil)
 			}
 			if state == "REJECTED" || state == "EXPIRED" {
 				reason := ReviewBatchExpired
@@ -256,7 +256,7 @@ func (e Engine) BatchReviewNext(tool string, input, obs Object, failed bool) Obj
 			return BatchBlock("OWNER_STATE_UNKNOWN")
 		}
 		if end, err := time.Parse(time.RFC3339Nano, fmt.Sprint(challenge["expiresAt"])); err == nil && !e.clock().Before(end) {
-			return e.batchCall(ReviewBatchExpired, reviewRead, read(batch))
+			return e.batchCall(ReviewBatchExpired, reviewRead, read(batch), nil)
 		}
 		args := read(batch)
 		if input["commandKey"] != nil && input["reviewBatchId"] == nil || tool == reviewCommand && input["commandKey"] != nil {

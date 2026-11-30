@@ -34,6 +34,7 @@ type Engine struct {
 	CanPropose          func() bool
 	DecisionKeys        func(string, string) (string, string, error)
 	ReformulationColumn func(string, string) (int, bool)
+	WaitRead            bool // Evaluating the result of a signed internal wait read.
 	PublishedLanguages  []string
 	WaitMaxSeconds      int
 	PollIntervalSeconds int
@@ -329,6 +330,8 @@ func (e Engine) project(r manifest.Rule, obs, input Object) Object {
 					value = ref
 				}
 			}
+		case "#batchItem":
+			value = batchItem(obs, input)
 		case "#true":
 			value = true
 		case "#uuid":
@@ -681,6 +684,18 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			return call("CALL_TOOL", "READ_ORIGINAL_RECEIPT", tool, args)
 		}
 		return ManualBlock("READ_ORIGINAL_RECEIPT", "Verifica la ricevuta del comando originale.", "OPERATOR")
+	}
+	if batchTool(c.ToolName) {
+		if IsReviewBatch(obs) {
+			return e.reviewBatch(c.ToolName, input, obs)
+		}
+		if input["reviewBatchId"] != nil || input["reviewContextRef"] != nil || input["batchAction"] != nil ||
+			(obs["reviewBatchId"] != nil && obs["items"] != nil) {
+			if c.ToolName == proposalRead && obs["changed"] == false && input["expectedVersion"] != nil {
+				return e.batchUnchanged(input, obs)
+			}
+			return unknownBatch()
+		}
 	}
 	for path, allowed := range policy.Vocabulary {
 		if path == "activationProgress.readiness_phase" && obs["allowedActions"] != nil {
@@ -1047,6 +1062,9 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 				return call("CALL_TOOL", code, p.Read, read)
 			}
 		}
+	}
+	if next := e.reviewBatchFailure(c.ToolName, code, args, obs); next != nil {
+		return next
 	}
 	if next := e.draftFailure(c.ToolName, code, status, args, obs); next != nil {
 		return next
