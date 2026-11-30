@@ -2,6 +2,8 @@
 
 Il check GitHub Actions `predecessor-return` prova il ritorno su un solo PostgreSQL 17 effimero. Per qualificare una coppia di immagini serve una run verde riferita al commit candidato e all'immagine effettivamente in esercizio. Il riepilogo registra i commit, la run e l'ID dell'artefatto, lo SHA-256 dello ZIP, gli ID Docker e le versioni dello schema.
 
+La prova D-080 con l'immagine esatta del predecessore in esercizio, APISIX con la configurazione reale e PostgreSQL popolato si esegue sul sito al rilascio, come previsto da `piano-rilascio-catena.md` §2. Si rinvia al rilascio perché richiede gli artefatti e i dati d'esercizio. In CI resta obbligatorio il check [`predecessor-return`](../.github/workflows/predecessor-return.yml) per verificare il ritorno dopo le migrazioni.
+
 ## Identità delle immagini
 
 Il predecessore predefinito usa lo schema 15. Il workflow registra il commit sorgente della run e il commit testato da cui è stata costruita l'immagine. Usa queste variabili di repository.
