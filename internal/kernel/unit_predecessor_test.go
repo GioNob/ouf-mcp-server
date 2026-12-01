@@ -34,7 +34,7 @@ func TestUnitPredecessorPlan(t *testing.T) { // MCP-62E-07
 		t.Fatal(err)
 	}
 	checksum, err := m.Checksum()
-	if err != nil || manifest.AnalysisPredecessor(checksum) != saved.ManifestChecksum ||
+	if err != nil || manifest.AnalysisCSVWriteManifest(checksum) != saved.ManifestChecksum ||
 		analysis.AnalysisID(saved.Scope, saved.Profile) != saved.AnalysisID || saved.Profile.UnitRef != "" {
 		t.Fatal("de648f13 plan incompatible", checksum, err)
 	}

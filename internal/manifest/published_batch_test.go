@@ -73,8 +73,8 @@ func TestAnalysisManifestCompatibilityIsPinnedPerPublicationState(t *testing.T) 
 				m.Capabilities[i].PublicationState = tc.state
 			}
 			sum, err := m.Checksum()
-			want := []string{tc.current, tc.service, tc.f2, tc.mandate, tc.batch, tc.discovery, tc.history, tc.onboarding, tc.predecessor, "01d00a53be5614115924b4775e0d098938ebae2e8e713ef8dd5b4c772e520c24"}
-			if err != nil || sum != tc.current || AnalysisPredecessor(sum) != tc.service || !reflect.DeepEqual(AnalysisManifests(sum), want) {
+			want := []string{sum, tc.f2, tc.current, tc.service, tc.mandate, tc.batch, tc.discovery, tc.history, tc.onboarding, tc.predecessor, "01d00a53be5614115924b4775e0d098938ebae2e8e713ef8dd5b4c772e520c24"}
+			if err != nil || AnalysisPredecessor(sum) != tc.f2 || AnalysisCSVWriteManifest(sum) != tc.service || !reflect.DeepEqual(AnalysisManifests(sum), want) {
 				t.Fatal(tc.state, sum, err)
 			}
 		}

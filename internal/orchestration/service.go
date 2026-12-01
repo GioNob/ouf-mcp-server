@@ -99,6 +99,7 @@ type Cost struct{ ToolCalls, DistinctObjects, ResultBytes int64 }
 type AdmissionRequest struct {
 	BatchDiscovery                                                                  bool
 	ColumnDecision                                                                  *ColumnDecision
+	SourceAPIReadKey                                                                string
 	CallsPerMinute                                                                  int
 	StatusRead                                                                      bool
 	InternalWaitRead                                                                bool
@@ -115,6 +116,7 @@ type AdmissionRequest struct {
 	Maximum                                                                         Cost
 }
 type AdmissionDecision struct {
+	SourceAPIRead       *SourceAPIReadBudget
 	Observation         OwnerObservation
 	AdoptionRefusalCode string
 	AttemptState        string
@@ -124,6 +126,7 @@ type AdmissionDecision struct {
 	Replay              bool
 }
 type AttemptOutcome struct {
+	SourceAPIRead       *SourceAPIReadBudget
 	Observation         OwnerObservation
 	BatchRoute          string
 	Uncertain           bool
@@ -207,6 +210,7 @@ func ValidHandoffIssue(identity Identity, operation, key string, raw json.RawMes
 }
 
 type Invocation struct {
+	SourceAPIIntent  *SourceAPIIntent
 	MaxRequestBytes  int
 	CheckDecision    func(AuthorizationDecision) error
 	InternalWaitRead bool
@@ -401,6 +405,30 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			return Result{}, err
 		}
 	}
+	admissionKey := in.IdempotencyKey
+	if in.CapabilityID == "ouf.source.api.prepare" {
+		intents, ok := s.Admission.(SourceAPIIntents)
+		if !ok || in.SourceAPIIntent == nil {
+			return Result{}, errors.New("source API intent store unavailable")
+		}
+		// A crash before Reserve leaves the original payload and key recoverable.
+		intent, err := intents.SourceAPIIntent(ctx, in.Identity, in.IdempotencyKey, in.Arguments)
+		if err != nil {
+			return Result{}, err
+		}
+		*in.SourceAPIIntent = intent
+		if !time.Now().Add(in.Timeout).Before(intent.Deadline) || time.Now().Before(intent.NotBefore) {
+			return Result{}, ErrSourceAPIBudget
+		}
+		admissionKey = intent.AdmissionKey
+	}
+	var readKey string
+	if IsSourceAPIRead(in.CapabilityID) {
+		readKey, err = sourceAPIReadKey(in.Arguments)
+		if err != nil {
+			return Result{}, err
+		}
+	}
 	statusRead := isPollRead(in)
 	// The outer wait already paid the ordinary call charge. Dedicated owner
 	// budgets still apply independently, including the discovery window.
@@ -411,7 +439,6 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		return Result{}, errors.New("invalid internal wait read")
 	}
 	choice := columnDecision(in)
-	admissionKey := in.IdempotencyKey
 	if in.DiscoveryAdmissionKey != "" {
 		admissionKey = "analysis-batch:" + in.DiscoveryAdmissionKey
 	}
@@ -419,8 +446,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		admissionKey = "analysis-batch-effect:" + in.BatchEffectFence
 	}
 	admitted, err := s.Admission.Reserve(ctx, AdmissionRequest{
-		BatchDiscovery: in.DiscoveryAdmissionKey != "",
-		CallsPerMinute: s.AdmissionCallsPerMinute, StatusRead: statusRead, InternalWaitRead: in.InternalWaitRead,
+		SourceAPIReadKey: readKey,
+		BatchDiscovery:   in.DiscoveryAdmissionKey != "",
+		CallsPerMinute:   s.AdmissionCallsPerMinute, StatusRead: statusRead, InternalWaitRead: in.InternalWaitRead,
 		Reprocessing: permit, AttemptTimeout: in.Timeout, ColumnDecision: choice,
 		BudgetProfile: in.BudgetProfile,
 		AttemptID:     uuid.New(), Identity: in.Identity, CapabilityID: in.CapabilityID, Owner: in.Owner,
@@ -434,6 +462,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if admitted.Replay {
 		return Result{Observation: admitted.Observation, AttemptID: admitted.AttemptID, Replay: true, AttemptState: admitted.AttemptState, ResultID: admitted.ResultID, AdoptionRefusalCode: admitted.AdoptionRefusalCode}, nil
 	}
+	if readKey != "" && admitted.SourceAPIRead == nil {
+		return Result{}, ErrSourceAPIBudget
+	}
 	if permit != nil {
 		if err := s.ReprocessingGuard(); err != nil {
 			return Result{}, err
@@ -443,11 +474,19 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		}
 	}
 	backendRequestID := uuid.NewString()
+	dispatchCtx := ctx
+	if in.CapabilityID == "ouf.source.api.prepare" || admitted.SourceAPIRead != nil {
+		// A worker suspended after claiming dispatch cannot start a request
+		// after the store's lease or the operation deadline has passed.
+		var cancel context.CancelFunc
+		dispatchCtx, cancel = context.WithTimeout(ctx, in.Timeout)
+		defer cancel()
+	}
 	err = s.Admission.Dispatch(ctx, admitted.AttemptID, backendRequestID, in.Timeout+time.Second, admitted.LockVersion)
 	if err != nil {
 		return Result{}, err
 	}
-	response, callErr := s.Gateway.Execute(ctx, GatewayRequest{
+	response, callErr := s.Gateway.Execute(dispatchCtx, GatewayRequest{
 		GatewayBindingRef: in.GatewayBindingRef, CapabilityID: in.CapabilityID, Owner: in.Owner, OperationClass: in.OperationClass,
 		Arguments: in.Arguments, Identity: in.Identity, AuthorizationDecisionRef: decision.DecisionRef,
 		CorrelationID: in.CorrelationID, IdempotencyKey: in.IdempotencyKey, AttemptID: admitted.AttemptID.String(), RequestHash: hex.EncodeToString(requestHash[:]),
@@ -459,11 +498,24 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	uncertainCommand := in.CapabilityID == "ouf.semantic.discovery.adopt" || in.CapabilityID == HandoffIssueCapability || in.BatchEffectFence != ""
+	conversationCommand := sourceAPIConversationCommand(in.CapabilityID)
 	if uncertainCommand && callErr == nil && response.Status >= 500 {
 		// A Gateway failure after forwarding cannot establish whether the owner committed.
 		callErr = ErrIdempotencyOutcomeUnknown
 	}
-	if (permit != nil || uncertainCommand) && callErr != nil {
+	if (in.CapabilityID == "ouf.source.api.prepare" || conversationCommand) && sourceAPIReceiptUncertain(response) {
+		callErr = ErrIdempotencyOutcomeUnknown
+	}
+	if in.CapabilityID == "ouf.source.api.prepare" && callErr != nil {
+		// Keep the lease and reservation for native recovery. A later receipt
+		// lookup can now distinguish this returned call from an active worker.
+		err := s.Admission.(SourceAPIIntents).SourceAPIDispatchReturned(finishCtx, admitted.AttemptID)
+		if err != nil {
+			return Result{AttemptID: admitted.AttemptID}, err
+		}
+		return Result{AttemptID: admitted.AttemptID}, ErrIdempotencyOutcomeUnknown
+	}
+	if (permit != nil || uncertainCommand || conversationCommand) && callErr != nil {
 		// Dispatch may have reached the owner. Preserve the finite lease and
 		// reservation for native UNKNOWN recovery; never infer a known failure
 		// or make this one-use session available for another dispatch.
@@ -483,6 +535,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	if response.Problem != nil && response.Problem.Code != "" {
 		outcome.Code = response.Problem.Code
+		if (IsSourceAPIRead(in.CapabilityID) || conversationCommand || in.CapabilityID == "ouf.source.api.prepare") && !typedSourceAPIProblem(outcome.Code) {
+			outcome.Code = "SOURCE_API_OWNER_ERROR"
+		}
 	}
 	if in.CapabilityID == "ouf.semantic.discovery.adopt" && response.Problem != nil {
 		outcome.Code = adoptionProblemCode(response.Problem.Code)
@@ -533,6 +588,11 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if in.CapabilityID == "ouf.semantic.discovery.adopt" && callErr == nil && response.Problem != nil && response.Status != http.StatusForbidden && AdoptionRefusal(response.Status, outcome.Code) != "" {
 		outcome.AdoptionRefusalCode = outcome.Code
 	}
+	if b := admitted.SourceAPIRead; b != nil && callErr == nil && SourceAPITransient(response.Problem) {
+		b.Schedule(time.Now(), in.Timeout, response.Problem, response.Body)
+		outcome.SourceAPIRead = b
+		outcome.Code = b.Code
+	}
 	if outcome.Success {
 		outcome.ColumnDecision = choice
 		outcome.ResultID = replayResultID(in, response.Body)
@@ -547,6 +607,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	if callErr != nil {
 		return Result{Observation: observation, AttemptID: admitted.AttemptID}, callErr
+	}
+	if outcome.SourceAPIRead != nil {
+		return Result{AttemptID: admitted.AttemptID}, outcome.SourceAPIRead
 	}
 	return Result{Observation: observation, Body: response.Body, RetryAfter: response.RetryAfter, Problem: response.Problem, AttemptID: admitted.AttemptID}, nil
 }

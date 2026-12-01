@@ -166,6 +166,17 @@ func revisionHandlerForScope(t *testing.T, service *orchestration.Service, ident
 	if err != nil {
 		t.Fatal(err)
 	}
+	return governedTestHandler(handler, identity, grantedScopes, wrap...)
+}
+
+func governedTestSession(t *testing.T, handler http.Handler, grantedScopes string) *mcp.ClientSession {
+	t.Helper()
+	identity := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
+	server := httptest.NewTestServer(t, governedTestHandler(handler, identity, grantedScopes))
+	return connectRevisionSession(t, server.URL, server.Client())
+}
+
+func governedTestHandler(handler http.Handler, identity analysis.Scope, grantedScopes string, wrap ...func(http.Handler) http.Handler) http.Handler {
 	for _, middleware := range wrap {
 		handler = middleware(handler)
 	}

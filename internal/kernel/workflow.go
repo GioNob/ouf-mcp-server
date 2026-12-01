@@ -93,7 +93,10 @@ func (s *workflowServer) commandKey(ctx context.Context, tool string, args, obs,
 			seed = append(seed, epoch)
 		}
 	}
-	if tool != "source.analysis.plan" && tool != "source.analysis.step" {
+	if tool == "source.api.prepare" {
+		seed = append(seed, obs["profileId"], obs["profileVersion"], obs["schemaHash"], obs["schemaVersion"], obs["fieldsSha256"], obs["epoch"])
+	} else if tool != "source.analysis.plan" && tool != "source.analysis.step" &&
+		!(tool == "source.onboarding.revision.prepare" && args["incidentKey"] != nil) {
 		seed = append(seed, nextstep.Version(obs), obs["challengeId"], input["commandKey"])
 	}
 	_ = json.NewEncoder(mac).Encode(seed)
@@ -204,7 +207,23 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 				validArgs = t.input.Validate(args) == nil
 			}
 		}
-		if !validArgs {
+		if args != nil {
+			code := ""
+			if c.NextPolicy == "sourceAPI" {
+				code = sourceAPIArgumentCode(name, args)
+			} else if sourceAPIContinuationInput(name, args) && containsCredential(args) {
+				code = sourceAPIPlaintext
+			}
+			if code != "" {
+				result = errorResult(code, false)
+				if code == sourceAPIPlaintext {
+					result = s.sourceAPICredentialRefusal(ctx, args)
+				}
+			}
+		}
+		if result != nil {
+			args = nil
+		} else if !validArgs || c.NextPolicy == "sourceAPI" && !validJCSInput(req.Params.Arguments) {
 			result = errorResult("INVALID_TOOL_ARGUMENTS", false)
 			if s.batchReadSelector(ctx, name, args) {
 				result = markBatchResult(result)
@@ -422,13 +441,20 @@ func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
 		}
 		column, available, err := store.ReformulationColumn(ctx, analysis.IdentityScope(identity.Identity), id, checksum, request, s.summaryLimits.MaxColumnReformulations)
 		return column, available && err == nil
-	}, PublishedLanguages: s.publishedLanguages, WaitMaxSeconds: s.waits.maxSeconds, PollIntervalSeconds: int(s.waits.interval / time.Second), Errors: s.manifest.NextErrors, Valid: s.valid, Now: time.Now, Issue: func(r manifest.Rule, args, obs nextstep.Object) nextstep.Object {
+	}, Available: func(tool string) bool {
+		_, ok := s.tools[tool]
+		return ok
+	}, PublishedLanguages: s.publishedLanguages, BatchActive: len(s.publishedLanguages) > 0, WaitMaxSeconds: s.waits.maxSeconds, PollIntervalSeconds: int(s.waits.interval / time.Second), Errors: s.manifest.NextErrors, Valid: s.valid, Now: time.Now, Issue: func(r manifest.Rule, args, obs nextstep.Object) nextstep.Object {
 		t, ok := s.tools[r.Tool]
 		if !ok || t.capability.OperationClass != "READ" || r.Tool == "ouf.wait" {
 			return nextstep.Block("WAIT_READ_REQUIRED", r.Tool, "Controlla la lettura associata alla decisione.")
 		}
 		var link nextstep.LinkResult
 		switch r.Tool {
+		case "source.api.read", "ouf.ingestion.delta.read":
+			if _, ok := s.tools["ouf.wait"]; !ok {
+				return nextstep.ManualBlock("WAIT_UNAVAILABLE", "Consulta la decisione nella THS.", "HUMAN_THS")
+			}
 		case "ouf.ingestion.status":
 			if fetch := s.thsLinks[recoveryLinkID]; fetch != nil {
 				version := obs["expectedVersion"]
@@ -527,6 +553,12 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		}
 		structured["allowedForms"] = forms
 	}
+	if !result.IsError && c.NextPolicy == "sourceAPI" && c.ToolName != sourceNoticesTool && args["practiceRef"] == nil {
+		obs = s.sourceAPIPlanObservation(ctx, obs)
+	}
+	if !result.IsError && c.ToolName == "ouf.ingestion.delta.read" {
+		obs = s.sourceAPIRevisionParent(ctx, obs)
+	}
 	var next nextstep.Object
 	localBatchNext, _ := result.Meta[batchNextMeta].(nextstep.Object)
 	delete(result.Meta, batchNextMeta)
@@ -541,6 +573,7 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 			next = s.publishedNext(ctx, c.ToolName, args, obs, next)
 		}
 	}
+	issueSourceAPICommandKey(structured, next)
 	structured["next"] = next
 	if batch && structured["analysisId"] == nil {
 		if id, _ := args["analysisId"].(string); analysis.ValidateID(id) == nil {
@@ -558,6 +591,7 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		return result
 	}
 	pickerIssued := c.ToolName == "source.file.upload" && obs["pickerUrl"] != nil
+	conversation := c.NextPolicy == "sourceAPI" || obs["schema"] == sourceAPIConversation || c.ToolName == "urban.object.search" && args["practiceRef"] != nil
 	if result.IsError {
 		// Keep the original public text projection. Only the validated
 		// continuation is needed by clients that omit structured content.
@@ -566,17 +600,25 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 			message = nextstep.Object{"code": structured["code"]}
 		}
 		message["next"] = structured["next"]
+		if key := structured["nextCommandKey"]; key != nil {
+			message["nextCommandKey"] = key
+		}
 		wire, _ := json.Marshal(message)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
-	} else if pickerIssued {
+	} else if pickerIssued || conversation {
 		body, _ := json.Marshal(structured)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(body)}}
 	}
 	out := s.boundedResult(result, t)
-	if out != result && pickerIssued && !result.IsError {
+	if out != result && (pickerIssued || conversation) && !result.IsError {
 		compact := *result
 		compact.Content = []mcp.Content{&mcp.TextContent{Text: "Il risultato e il passo successivo sono in structuredContent."}}
-		return s.boundedResult(&compact, t)
+		bounded := s.boundedResult(&compact, t)
+		if bounded.IsError && c.ToolName == "source.api.prepare" {
+			next := s.evaluateNext(engine, c, args, nextstep.Object{"code": "SOURCE_API_RECEIPT_REQUIRED"}, true, false)
+			return workflowError(nextstep.Object{"code": "TOOL_RESULT_LIMIT", "next": next})
+		}
+		return bounded
 	}
 	if out != result && !result.IsError && c.ToolName == "source.file.preview" {
 		// A wave-2 column page can occupy 768 KiB on its own. Keep the

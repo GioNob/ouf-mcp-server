@@ -2,22 +2,22 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-test('D-080 pins the qualified main build of deployed PR #123', () => {
+test('D-080 pins the qualified PR build of deployed PR #135', () => {
   const workflow = readFileSync(new URL('../../.github/workflows/predecessor-return.yml', import.meta.url), 'utf8');
   const job = workflow.split(/^  predecessor-return:\r?$/m)[1];
   const env = job?.split(/^    env:\r?$/m)[1]?.split(/^    steps:\r?$/m)[0];
   assert.ok(env, 'missing predecessor-return job environment');
 
   const pins = {
-    PREDECESSOR_COMMIT: '753d99fddaf635234d1752fe2ec89922a1cb6f37',
-    PREDECESSOR_TESTED_COMMIT: '753d99fddaf635234d1752fe2ec89922a1cb6f37',
-    PREDECESSOR_RUN: '46001859430',
-    PREDECESSOR_ARTIFACT_ID: '15199002957',
-    PREDECESSOR_ZIP_SHA256: '27e3e0df3f0837b81dc2bc262f4482a83b45535e749ff6fcea2b39b6c8e2b61c',
-    PREDECESSOR_IMAGE_ID: 'sha256:c6ef9f9e168653d37165a1472209050733af123180315489fd7f700e08c4e2ad',
+    PREDECESSOR_COMMIT: '362ad6a86dd9004768fbdf81b323768221d91f9e',
+    PREDECESSOR_TESTED_COMMIT: '2a23bd2f97304d58062fdfa991bc872519557846',
+    PREDECESSOR_RUN: '46641408954',
+    PREDECESSOR_ARTIFACT_ID: '15486371407',
+    PREDECESSOR_ZIP_SHA256: 'c64ee60b8bd6c1ef8ab1d0193c9d72d3c94f6f95d48ab736e07350644db201c5',
+    PREDECESSOR_IMAGE_ID: 'sha256:728b5e6291efbd6f20b7cfa69afe071a4f0468a0b3ae40c0b09439ad43222f92',
   };
   for (const [pin, value] of Object.entries(pins)) {
     const bindings = env.split(/\r?\n/).filter(line => line.startsWith(`      ${pin}:`));
-    assert.deepEqual(bindings, [`      ${pin}: '${value}'`], `${pin} must pin the #123 artifact`);
+    assert.deepEqual(bindings, [`      ${pin}: '${value}'`], `${pin} must pin the #135 artifact`);
   }
 });

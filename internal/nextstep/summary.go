@@ -21,10 +21,14 @@ func (e Engine) PreviewColumn(h analysis.Hint) Object {
 		args["view"] = "COLUMNS"
 	}
 	args["offset"], args["limit"] = h.Ordinal, 1
-	if !e.Valid("source.file.preview", args) {
+	tool := "source.file.preview"
+	if h.UnitProfileRef != nil && h.UnitProfileRef.UnitRef == "collection:0" {
+		tool = apiRead
+	}
+	if !e.Valid(tool, args) {
 		return nil
 	}
-	next := e.ownerCall("ANALYSIS_COLUMN_PREVIEW", "source.file.preview", args, h.Timing())
+	next := e.ownerCall("ANALYSIS_COLUMN_PREVIEW", tool, args, h.Timing())
 	if next["action"] == "CALL_TOOL" {
 		next["userMessage"] = "Leggi i metadati della colonna da pianificare."
 	}
@@ -118,10 +122,23 @@ func (e Engine) SummaryNext(id, view, cursor string, s analysis.Summary) Object 
 		if h.RequestID != "" {
 			add("semantic.discovery.candidates", Object{"analysisId": id, "requestId": h.RequestID, "includeState": true}, "Consulta i candidati della richiesta indicata")
 		}
-		add("source.file.preview", summaryPreview(h), "Verifica il significato delle colonne sui valori del file")
+		if h.UnitProfileRef != nil && h.UnitProfileRef.UnitRef == "collection:0" {
+			add(apiRead, summaryPreview(h), "Verifica le colonne sul profilo della collezione")
+		} else {
+			add("source.file.preview", summaryPreview(h), "Verifica il significato delle colonne sui valori del file")
+		}
 		if h.UnitProfileRef != nil {
 			create := Object{"analysisId": id, "unitProfileRef": h.UnitProfileRef, "commandKey": uuid.NewString()}
-			alts = append(alts, alternative("source.onboarding.create", create, reason, "Completa il mapping del foglio con i riferimenti verificati."))
+			message := "Completa il mapping del foglio con i riferimenti verificati."
+			if h.UnitProfileRef.UnitRef == "collection:0" {
+				message = "Componi una sola proposta per la collezione usando gli esiti delle pagine del riepilogo e il profilo immutabile. Completa i campi richiesti per creare la bozza da sottoporre alla revisione THS."
+				next["userMessage"] = message
+				if e.Available == nil || !e.Available("source.onboarding.create") {
+					next["alternatives"] = alts
+					return next
+				}
+			}
+			alts = append(alts, alternative("source.onboarding.create", create, "MAPPING_DECISION_REQUIRED", message))
 		}
 		next["alternatives"] = alts
 		return next

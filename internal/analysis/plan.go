@@ -206,6 +206,7 @@ type ScopeStopStore interface {
 }
 
 type Store interface {
+	AnalysisProfile(context.Context, Scope, string, string) (Profile, error)
 	PlanAnalysis(context.Context, Plan) (View, error)
 	ReadAnalysis(context.Context, Scope, string, string, int, int) (View, error)
 	ReadAnalysisTask(context.Context, Scope, string, string, string) (Task, error)

@@ -55,11 +55,11 @@ func (s *Store) Close()              { s.pool.Close() }
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 func (s *Store) Ready(ctx context.Context) error {
 	var ready bool
-	if err := s.pool.QueryRow(ctx, "select exists(select from ouf_mcp.schema_migration where version=25)").Scan(&ready); err != nil {
+	if err := s.pool.QueryRow(ctx, "select count(*)=29 from ouf_mcp.schema_migration where version between 1 and 29").Scan(&ready); err != nil {
 		return err
 	}
 	if !ready {
-		return errors.New("batch worker migration 025 is required")
+		return errors.New("batch and source API migrations through 029 are required")
 	}
 	return nil
 }
@@ -178,6 +178,19 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 		return orchestration.AdmissionDecision{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if in.CapabilityID == "ouf.source.api.prepare" {
+		var current bool
+		err := tx.QueryRow(ctx, `select not_before<=clock_timestamp() and clock_timestamp()+$5::interval<deadline
+			from ouf_mcp.source_api_intent where service_principal_id=$1 and principal_id=$2 and tenant_id=$3
+			and admission_key=$4 for update`, in.Identity.ServicePrincipalID, in.Identity.PrincipalID, in.Identity.TenantID,
+			in.IdempotencyKey, (in.AttemptTimeout + time.Second).String()).Scan(&current)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !current {
+			return orchestration.AdmissionDecision{}, orchestration.ErrSourceAPIBudget
+		}
+		if err != nil {
+			return orchestration.AdmissionDecision{}, err
+		}
+	}
 	var existingID uuid.UUID
 	var existingHash string
 	err = tx.QueryRow(ctx, `select attempt_id,request_hash from ouf_mcp.idempotency_claim where service_principal_id=$1 and principal_id=$2 and tenant_id=$3 and owner=$4 and capability_id=$5 and operation_class=$6 and idempotency_key=$7 for update`, in.Identity.ServicePrincipalID, in.Identity.PrincipalID, in.Identity.TenantID, in.Owner, in.CapabilityID, in.OperationClass, in.IdempotencyKey).Scan(&existingID, &existingHash)
@@ -241,6 +254,23 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 		}
 		if saved.Due.After(now) {
 			return orchestration.AdmissionDecision{Observation: saved}, analysis.ErrObservationInterval
+		}
+	}
+	if in.AttemptID == uuid.Nil {
+		in.AttemptID = uuid.New()
+	}
+	var readBudget *orchestration.SourceAPIReadBudget
+	if orchestration.IsSourceAPIRead(in.CapabilityID) {
+		readBudget, err = reserveSourceAPIRead(ctx, tx, in)
+		if err != nil {
+			var paused *orchestration.SourceAPIReadBudget
+			if errors.As(err, &paused) && paused.Exhausted {
+				// Only the durable stop was written. No attempt or cost was reserved.
+				if commitErr := tx.Commit(ctx); commitErr != nil {
+					return orchestration.AdmissionDecision{}, commitErr
+				}
+			}
+			return orchestration.AdmissionDecision{}, err
 		}
 	}
 	windowStart := now.Truncate(in.Window)
@@ -310,9 +340,6 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 	if blocked || (!in.StatusRead && attempts >= in.RetryThreshold) {
 		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "TOOL_SELECTION_STALL", "EQUIVALENT_ATTEMPTS", now, windowEnd)
 	}
-	if in.AttemptID == uuid.Nil {
-		in.AttemptID = uuid.New()
-	}
 	// Send the ordered writes together while the serializable transaction holds the window lock.
 	var writes pgx.Batch
 	writes.Queue(`insert into ouf_mcp.tool_attempt(attempt_id,service_principal_id,principal_id,tenant_id,capability_id,operation_class,manifest_checksum,idempotency_key,request_hash,correlation_id,state,dispatch_state) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'ADMITTED','NOT_DISPATCHED')`, in.AttemptID, in.Identity.ServicePrincipalID, in.Identity.PrincipalID, in.Identity.TenantID, in.CapabilityID, in.OperationClass, in.ManifestChecksum, in.IdempotencyKey, in.RequestHash, in.CorrelationID)
@@ -327,7 +354,7 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 	if err = tx.Commit(ctx); err != nil {
 		return orchestration.AdmissionDecision{}, err
 	}
-	return orchestration.AdmissionDecision{AttemptID: in.AttemptID}, nil
+	return orchestration.AdmissionDecision{AttemptID: in.AttemptID, SourceAPIRead: readBudget}, nil
 }
 
 func (s *Store) Reconcile(ctx context.Context, id uuid.UUID, actual orchestration.Cost, outcome orchestration.AttemptOutcome) error {
@@ -338,12 +365,17 @@ func (s *Store) Reconcile(ctx context.Context, id uuid.UUID, actual orchestratio
 	defer func() { _ = tx.Rollback(ctx) }()
 	var windowID uuid.UUID
 	var calls, bytes, objects int64
-	var state string
-	if err = tx.QueryRow(ctx, `select budget_window_id,reserved_tool_calls,reserved_result_bytes,reserved_distinct_objects_max,state from ouf_mcp.budget_reservation where attempt_id=$1 for update`, id).Scan(&windowID, &calls, &bytes, &objects, &state); err != nil {
+	var state, capability string
+	if err = tx.QueryRow(ctx, `select r.budget_window_id,r.reserved_tool_calls,r.reserved_result_bytes,r.reserved_distinct_objects_max,r.state,a.capability_id
+		from ouf_mcp.budget_reservation r join ouf_mcp.tool_attempt a using(attempt_id) where r.attempt_id=$1 for update of r`, id).Scan(&windowID, &calls, &bytes, &objects, &state, &capability); err != nil {
 		return err
 	}
 	if state == "RECONCILED" {
 		return tx.Commit(ctx)
+	}
+	sourceAPIRead := orchestration.IsSourceAPIRead(capability)
+	if (sourceAPIRead || capability == "ouf.source.api.prepare") && state != "RESERVED" {
+		return errors.New("source API attempt already in recovery")
 	}
 	if obs := outcome.Observation; obs.Reason != "" {
 		var due *time.Time
@@ -377,7 +409,22 @@ func (s *Store) Reconcile(ctx context.Context, id uuid.UUID, actual orchestratio
 		_, err = tx.Exec(ctx, `update ouf_mcp.budget_reservation set state='RECONCILED',actual_tool_calls=$2,actual_result_bytes=$3,actual_distinct_objects=$4,reconciled_at=transaction_timestamp() where attempt_id=$1`, id, actual.ToolCalls, actual.ResultBytes, actual.DistinctObjects)
 	}
 	if err == nil {
-		_, err = tx.Exec(ctx, `update ouf_mcp.tool_attempt set state=$2,dispatch_state='ACKNOWLEDGED',backend_request_id=coalesce(backend_request_id,$3),replay_result_id=$4,outcome_code=coalesce(nullif($5,''),outcome_code),lease_until=null,completed_at=transaction_timestamp(),lock_version=lock_version+1 where attempt_id=$1`, id, final, outcome.BackendRequestID, outcome.ResultID, outcome.AdoptionRefusalCode)
+		_, err = tx.Exec(ctx, `update ouf_mcp.tool_attempt set state=$2,dispatch_state='ACKNOWLEDGED',backend_request_id=coalesce(backend_request_id,$3),replay_result_id=$4,
+			outcome_code=case when capability_id like 'ouf.source.api.%' then
+				case when $5::text in ('ONB_API_SOURCE_UNAVAILABLE','SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED','SOURCE_API_RECEIPT_ABSENT','SUCCEEDED')
+					then $5 else 'OWNER_REQUEST_REJECTED' end
+				else coalesce(nullif($6, ''),outcome_code) end,
+			lease_until=null,completed_at=transaction_timestamp(),lock_version=lock_version+1 where attempt_id=$1`, id, final, outcome.BackendRequestID, outcome.ResultID, outcome.Code, outcome.AdoptionRefusalCode)
+	}
+	if err != nil {
+		return err
+	}
+	if b := outcome.SourceAPIRead; b != nil {
+		err = execOne(ctx, tx, `update ouf_mcp.source_api_read_budget set active_attempt=null,
+			not_before=$2,deadline=least(deadline,$3),exhausted=$4,outcome_code=$5 where active_attempt=$1`,
+			id, b.NotBefore, b.Deadline, b.Exhausted, b.Code)
+	} else if sourceAPIRead {
+		_, err = tx.Exec(ctx, `delete from ouf_mcp.source_api_read_budget where active_attempt=$1`, id)
 	}
 	if err != nil {
 		return err
@@ -485,6 +532,13 @@ func (s *Store) Dispatch(ctx context.Context, id uuid.UUID, backendRequestID str
 const markRunningSQL = `update ouf_mcp.tool_attempt set state='RUNNING',dispatch_state='DISPATCHED',backend_request_id=$2,
 	started_at=transaction_timestamp(),lease_until=transaction_timestamp()+$3::interval,lock_version=lock_version+1
 	where attempt_id=$1 and state='ADMITTED' and dispatch_state='NOT_DISPATCHED' and lock_version=$4
+	and (capability_id not in ('ouf.source.api.read','ouf.source.api.bindings.read','ouf.source.api.collections.read')
+	 or exists (select from ouf_mcp.source_api_read_budget b where b.active_attempt=tool_attempt.attempt_id
+	 and not b.exhausted and b.not_before<=clock_timestamp() and clock_timestamp()+$3::interval<b.deadline))
+	and (capability_id <> 'ouf.source.api.prepare' or exists (select from ouf_mcp.source_api_intent i
+	 where i.service_principal_id=tool_attempt.service_principal_id and i.principal_id=tool_attempt.principal_id
+	 and i.tenant_id=tool_attempt.tenant_id and i.admission_key::text=tool_attempt.idempotency_key
+	 and i.not_before<=clock_timestamp() and clock_timestamp()+$3::interval<=i.deadline))
 	returning attempt_id,state,dispatch_state,request_hash,lock_version`
 
 func (s *Store) MarkRunning(ctx context.Context, id uuid.UUID, backendRequestID string, lease time.Duration, expected int64) (Attempt, error) {

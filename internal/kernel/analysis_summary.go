@@ -78,7 +78,7 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 			}
 		}()
 	}
-	checksum, decision, err := c.SummaryAccess(ctx, i)
+	checksum, decision, err := c.SummaryAccess(ctx, i, id)
 	if err != nil {
 		return s.summaryFailure(ctx, err, id)
 	}
@@ -404,10 +404,11 @@ func recordAnalysisRead(ctx context.Context, service *orchestration.Service, sna
 		return nil
 	}
 	identity, _ := ctx.Value(identityKey{}).(requestIdentity)
-	c := analysis.Coordinator{Service: service, Manifest: snapshot}
+	plans, _ := service.Admission.(analysis.Store)
+	c := analysis.Coordinator{Store: plans, Service: service, Manifest: snapshot}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	checksum, _, err := c.SummaryAccess(ctx, identity.Identity)
+	checksum, _, err := c.SummaryAccess(ctx, identity.Identity, id)
 	if err != nil {
 		return err
 	}

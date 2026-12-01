@@ -14,12 +14,12 @@ jobs:
       actions: read
     env:
       # Advance these pins together when the deployed predecessor changes.
-      PREDECESSOR_COMMIT: '753d99fddaf635234d1752fe2ec89922a1cb6f37'
-      PREDECESSOR_TESTED_COMMIT: '753d99fddaf635234d1752fe2ec89922a1cb6f37'
-      PREDECESSOR_RUN: '46001859430'
-      PREDECESSOR_ARTIFACT_ID: '15199002957'
-      PREDECESSOR_ZIP_SHA256: '27e3e0df3f0837b81dc2bc262f4482a83b45535e749ff6fcea2b39b6c8e2b61c'
-      PREDECESSOR_IMAGE_ID: 'sha256:c6ef9f9e168653d37165a1472209050733af123180315489fd7f700e08c4e2ad'
+      PREDECESSOR_COMMIT: '362ad6a86dd9004768fbdf81b323768221d91f9e'
+      PREDECESSOR_TESTED_COMMIT: '2a23bd2f97304d58062fdfa991bc872519557846'
+      PREDECESSOR_RUN: '46641408954'
+      PREDECESSOR_ARTIFACT_ID: '15486371407'
+      PREDECESSOR_ZIP_SHA256: 'c64ee60b8bd6c1ef8ab1d0193c9d72d3c94f6f95d48ab736e07350644db201c5'
+      PREDECESSOR_IMAGE_ID: 'sha256:728b5e6291efbd6f20b7cfa69afe071a4f0468a0b3ae40c0b09439ad43222f92'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,11 +48,20 @@ jobs:
             curl --fail --silent --show-error --connect-timeout 10 --retry 3 --retry-max-time 90 \
               --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' "$@"
           }
+          github_api --max-time 30 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$PREDECESSOR_RUN" --output "$work/run.json"
+          if ! jq -e --arg source "$PREDECESSOR_COMMIT" --arg tested "$PREDECESSOR_TESTED_COMMIT" '
+                .event == "pull_request" and .conclusion == "success" and
+                (.head_sha == $source or .head_sha == $tested) and
+                any(.pull_requests[]; .number == 135 and .head.sha == $source)
+              ' "$work/run.json" >/dev/null; then
+            echo "::error::The predecessor must be the successful CI run of deployed MCP #135."
+            exit 1
+          fi
           github_api --max-time 30 "$artifact" --output "$work/metadata.json"
           if ! jq -e --arg id "$PREDECESSOR_ARTIFACT_ID" --arg run "$PREDECESSOR_RUN" \
-              --arg commit "$PREDECESSOR_COMMIT" '
+              --arg head "$(jq -r '.head_sha' "$work/run.json")" '
                 (.id | tostring) == $id and (.workflow_run.id | tostring) == $run and
-                .workflow_run.head_sha == $commit and .expired == false and
+                .workflow_run.head_sha == $head and .expired == false and
                 .name == ("acquisition-mcp-image-" + $run)
               ' "$work/metadata.json" >/dev/null; then
             echo "::error::The artifact must be the unexpired acquisition image of the pinned run and commit."
@@ -73,7 +82,7 @@ jobs:
             echo "::error::Loaded Docker image ID does not match the pinned predecessor."
             exit 1
           fi
-          printf 'OLD_IMAGE=%s\nPREDECESSOR=%s\n' "$PREDECESSOR_IMAGE_ID" "$PREDECESSOR_COMMIT" >> "$GITHUB_ENV"
+          printf 'OLD_IMAGE=%s\n' "$PREDECESSOR_IMAGE_ID" >> "$GITHUB_ENV"
           printf 'Predecessor source `%s` · tested commit `%s` · run `%s` · artifact `%s` · ZIP SHA-256 `%s` · image `%s`\n\n' \
             "$PREDECESSOR_COMMIT" "$PREDECESSOR_TESTED_COMMIT" "$PREDECESSOR_RUN" "$PREDECESSOR_ARTIFACT_ID" \
             "$PREDECESSOR_ZIP_SHA256" "$PREDECESSOR_IMAGE_ID" >> "$GITHUB_STEP_SUMMARY"

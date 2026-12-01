@@ -195,6 +195,24 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/" + in.CapabilityID
 	case "ouf.managed-source.file.profile":
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/managed.file/profile"
+	case "ouf.source.api.bindings.read":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/bindings"
+	case "ouf.source.api.collections.read":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/collections"
+	case "ouf.source.api.prepare":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/prepare"
+	case "ouf.source.api.read":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/read"
+	case "ouf.source.api.registration.prepare":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/registration/prepare"
+	case "ouf.source.api.collections.select":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/collections/select"
+	case "ouf.source.api.cadence.set":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/cadence/set"
+	case "ouf.ingestion.delta.read":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/ouf.ingestion.delta.read"
+	case "ouf.onboarding.schema-notices.read":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.onboarding/notices/read"
 	case "ouf.managed-source.preview":
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/managed.file/preview"
 	case "ouf.onboarding.ths-links.ingestion-run-recovery", "ouf.onboarding.ths-links.semantic-review":

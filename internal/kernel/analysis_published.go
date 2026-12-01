@@ -68,8 +68,8 @@ func (s *workflowServer) publishedHint(ctx context.Context, id, request string, 
 	}
 	storeForPlan, _ := s.analysisService.Admission.(analysis.Store)
 	c := analysis.Coordinator{Store: storeForPlan, Service: s.analysisService, Manifest: s.manifest}
-	if _, _, err = c.SummaryAccess(ctx, i.Identity); err == nil {
-		if err = c.CheckEpoch(ctx, i.Identity, summary.Epoch); err != nil {
+	if _, _, err = c.SummaryAccess(ctx, i.Identity, id); err == nil {
+		if err = c.CheckAnalysisEpoch(ctx, i.Identity, id, checksum, summary.Epoch); err != nil {
 			return summary, true, err
 		}
 		if step {
@@ -87,8 +87,9 @@ func (s *workflowServer) admitPublishedStep(ctx context.Context, cap manifest.Ca
 		return nil, err
 	}
 	identity, _ := ctx.Value(identityKey{}).(requestIdentity)
-	c := analysis.Coordinator{Service: s.analysisService, Manifest: s.manifest}
-	checksum, decision, err := c.SummaryAccess(ctx, identity.Identity)
+	plans, _ := s.analysisService.Admission.(analysis.Store)
+	c := analysis.Coordinator{Store: plans, Service: s.analysisService, Manifest: s.manifest}
+	checksum, decision, err := c.SummaryAccess(ctx, identity.Identity, id)
 	if err != nil {
 		return nil, err
 	}
