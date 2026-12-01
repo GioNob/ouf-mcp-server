@@ -15,7 +15,7 @@ Il workflow fissa i riferimenti dell'immagine MCP #135 in esercizio, che applica
 | `PREDECESSOR_RUN` | `46641408954` |
 | `PREDECESSOR_ARTIFACT_ID` | `15486371407` |
 | `PREDECESSOR_ZIP_SHA256` | `c64ee60b8bd6c1ef8ab1d0193c9d72d3c94f6f95d48ab736e07350644db201c5` |
-| `PREDECESSOR_IMAGE_ID` | `sha256:728b5e6291efbd6f20b7cfa69afe071a4f0468a0b3ae40c0b09439ad43222f92` |
+| `PREDECESSOR_IMAGE_ID` | `sha256:9786e868c225b48a7f98abdf128e83eac26889aec2842fa773b14924014a2b0f` |
 
 Il passo **Retain qualified MCP image without target activation** di [`ci.yml`](../.github/workflows/ci.yml) salva `GITHUB_SHA` in `source-commit.txt`. Nelle run su `pull_request`, è il commit di merge testato da GitHub Actions. Lo stesso passo scrive `build/acquisition-release/image-id.txt` con `docker image inspect --format '{{.Id}}' ouf-mcp:ci`. Lo stesso ID compare in `image-config.json` nel campo `.[0].Id`. L'ID da impostare è quello dell'immagine Docker attestata per il rilascio.
 
