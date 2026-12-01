@@ -55,10 +55,13 @@ jobs:
               --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' "$@"
           }
           github_api --max-time 30 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$PREDECESSOR_RUN" --output "$work/run.json"
-          if ! jq -e --arg source "$PREDECESSOR_COMMIT" --arg tested "$PREDECESSOR_TESTED_COMMIT" '
+          # GitHub empties run.pull_requests once the PR is merged: bind the run to PR #135 from the PR side.
+          github_api --max-time 30 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls/135" --output "$work/pr.json"
+          if ! jq -e --arg source "$PREDECESSOR_COMMIT" --arg tested "$PREDECESSOR_TESTED_COMMIT"               --slurpfile pr "$work/pr.json" '
                 .event == "pull_request" and .conclusion == "success" and
                 (.head_sha == $source or .head_sha == $tested) and
-                any(.pull_requests[]; .number == 135 and .head.sha == $source)
+                $pr[0].number == 135 and $pr[0].head.sha == $source and $pr[0].merged == true and
+                .head_repository.full_name == $pr[0].head.repo.full_name
               ' "$work/run.json" >/dev/null; then
             echo "::error::The predecessor must be the successful CI run of deployed MCP #135."
             exit 1
