@@ -55,11 +55,11 @@ func (s *Store) Close()              { s.pool.Close() }
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 func (s *Store) Ready(ctx context.Context) error {
 	var ready bool
-	if err := s.pool.QueryRow(ctx, "select exists(select from ouf_mcp.schema_migration where version=29)").Scan(&ready); err != nil {
+	if err := s.pool.QueryRow(ctx, "select exists(select from ouf_mcp.schema_migration where version=25)").Scan(&ready); err != nil {
 		return err
 	}
 	if !ready {
-		return errors.New("batch worker migration 029 is required")
+		return errors.New("batch worker migration 025 is required")
 	}
 	return nil
 }

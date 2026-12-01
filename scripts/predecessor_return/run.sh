@@ -35,6 +35,7 @@ migrate() {
     -e 'MCP_DATABASE_URL=postgres://postgres@127.0.0.1/mcp_test?sslmode=disable' "$1" migrate
 }
 schema() { sql -c 'select max(version) from ouf_mcp.schema_migration'; }
+schema_history() { sql -c 'select version,checksum from ouf_mcp.schema_migration order by version'; }
 start() {
   local image=$1 phase=$2
   docker run "${shared[@]}" -d --name "$app" \
@@ -110,6 +111,9 @@ stop
 migrate "$NEW_IMAGE"
 after=$(schema)
 echo "Candidate schema $after"
+if [[ "${PREDECESSOR:-}" == 753d99fddaf635234d1752fe2ec89922a1cb6f37 ]]; then
+  [[ "$before" == 22 && "$after" == 27 ]]
+fi
 if [[ "${PREDECESSOR:-}" == 092bcdc2f5cc7e20a41c6c419e3e5466da822448 ]]; then
   [[ "$before" == 15 && ( "$after" == 16 || "$after" == 17 ) ]]
 fi
@@ -128,6 +132,7 @@ if [[ "${PREDECESSOR:-}" == 2a25eb48566d06ae2952e2feb9fc619592fc7570 ]]; then
   sql < "$dir/../../internal/adapter/postgres/migrations/022_expired_candidate_decision.sql"
   [[ "$(schema)" == 22 ]]
 fi
+candidate_history=$(schema_history)
 start "$NEW_IMAGE" candidate
 if [[ "${PREDECESSOR:-}" == ea4033ef04579e5bbd59b897133bffa09bc0a803 ]]; then
   # MCP-50T-09: candidate must execute the exact ea4033e plan before return.
@@ -157,6 +162,8 @@ checkpoint=$(batch_checkpoint)
 
 start "$OLD_IMAGE" predecessor-return
 probe return
+returned_history=$(schema_history)
+[[ "$returned_history" == "$candidate_history" ]]
 [[ "$(witness predecessor)" == "$old_witness" ]]
 [[ "$(witness candidate)" == "$new_witness" ]]
 witness return >/dev/null

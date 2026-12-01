@@ -89,6 +89,6 @@ Il profilo è facoltativo. Configurare tutte le variabili del profilo per abilit
 
 Il profilo Gateway `mcpState.url` indica l'URL HTTPS del listener MCP con path `/internal/analysis-batch/v1/state`. Il listener richiede la verifica della catena e del certificato client configurato. Su Linux la prova richiede un orologio sincronizzato e la lettura dello stato del kernel tramite `adjtimex`.
 
-La migrazione 030 conserva i binding del Gateway e i checkpoint MCP. Il Gateway autentica il comando interattivo iniziale con `X-OUF-Analysis-Batch-Start`. La prova di avvio resta nella richiesta. Il campo `schemaHash` di `source.analysis.plan(BATCH_V1)` usa 64 caratteri esadecimali minuscoli. Il profilo verificato Onboarding conserva il prefisso `sha256:`.
+La migrazione 026 conserva i binding del Gateway e i checkpoint MCP. Il Gateway autentica il comando interattivo iniziale con `X-OUF-Analysis-Batch-Start`. La prova di avvio resta nella richiesta. Il campo `schemaHash` di `source.analysis.plan(BATCH_V1)` usa 64 caratteri esadecimali minuscoli. Il profilo verificato Onboarding conserva il prefisso `sha256:`.
 
 Il mandato abilita la ricerca pubblicata e la prima discovery, incluse le due letture di discovery. La riformulazione richiede una nuova autorizzazione di lavoro. Le decisioni esplicite di adozione, proposta ed esclusione restano sul percorso HUMAN.
