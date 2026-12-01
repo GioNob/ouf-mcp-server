@@ -38,6 +38,7 @@ type workflowServer struct {
 	manifest         *manifest.Snapshot
 	manifestChecksum string
 	nextSchema       *jsonschema.Resolved
+	toolInputs       *toolInputCache
 	tools            map[string]registeredTool
 	waits            *waitService
 	summaryLimits    analysis.Limits
@@ -170,16 +171,11 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			break
 		}
 	}
-	schema := tool.InputSchema.(*jsonschema.Schema)
-	input, err := schema.Resolve(nil)
-	if err != nil {
-		panic(err)
-	}
+	compiled := s.toolInputs.compile(tool.InputSchema.(*jsonschema.Schema))
 	var budget struct{ HardMaxResultBytes int }
 	if json.Unmarshal(c.BaseCostEnvelope, &budget) != nil || budget.HardMaxResultBytes < 1024 {
 		panic("missing result budget: " + name)
 	}
-	raw, _ := json.Marshal(schema)
 	if !strings.HasSuffix(tool.Description, manifest.FollowNext) {
 		tool.Description += " " + manifest.FollowNext
 	}
@@ -188,11 +184,7 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		// The predecessor Gateway route uses the upload envelope. Its bound handoff operation is read-only.
 		c.OperationClass = "READ"
 	}
-	decision, err := nextstep.DecisionSchema(raw)
-	if err != nil {
-		panic(err)
-	}
-	t := registeredTool{c, input, decision, manifest.InputForms(raw), budget.HardMaxResultBytes, run}
+	t := registeredTool{c, compiled.input, compiled.decision, compiled.forms, budget.HardMaxResultBytes, run}
 	s.tools[name] = t
 	s.Server.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var args map[string]any
@@ -209,7 +201,7 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			if decide {
 				validArgs = validBatchDecisionEnvelope(args, req.Params.Arguments)
 			} else {
-				validArgs = input.Validate(args) == nil
+				validArgs = t.input.Validate(args) == nil
 			}
 		}
 		if !validArgs {

@@ -124,6 +124,7 @@ func newHTTPHandlerMode(logger *slog.Logger, service *orchestration.Service, fet
 	if err != nil {
 		return nil, err
 	}
+	server.toolInputs = &handlerToolInputs
 	if service != nil {
 		server.analysisService = service
 		service.AdmissionCallsPerMinute = server.waits.callsPerMinute

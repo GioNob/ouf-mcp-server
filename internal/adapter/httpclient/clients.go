@@ -264,7 +264,7 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		switch metadata.MediaType {
 		case "", "text/csv":
 			req.Header.Set("Content-Type", "text/csv")
-		case hostfiles.XLSXMediaType:
+		case hostfiles.XLSXMediaType, hostfiles.GeoPackageMediaType:
 			req.Header.Set("Content-Type", metadata.MediaType)
 		default:
 			return orchestration.GatewayResponse{}, errors.New("unsupported upload media type")

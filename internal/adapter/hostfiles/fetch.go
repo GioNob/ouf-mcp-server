@@ -43,16 +43,23 @@ type Input struct {
 	FileName    string `json:"file_name,omitempty"`
 }
 
-const XLSXMediaType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+const (
+	XLSXMediaType       = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+	GeoPackageMediaType = "application/geopackage+sqlite3"
+)
 
 func (input Input) MediaType() string {
 	if input.MimeType != "" {
 		return input.MimeType
 	}
-	if strings.HasSuffix(strings.ToLower(input.FileName), ".xlsx") {
+	switch {
+	case strings.HasSuffix(strings.ToLower(input.FileName), ".xlsx"):
 		return XLSXMediaType
+	case strings.HasSuffix(strings.ToLower(input.FileName), ".gpkg"):
+		return GeoPackageMediaType
+	default:
+		return "text/csv"
 	}
-	return "text/csv"
 }
 
 type Fetcher struct {
@@ -69,7 +76,12 @@ type Staged struct {
 // never fetches the URL or treats its origin as approved for future requests.
 func DescriptorOrigin(input Input) (string, error) {
 	u, err := url.Parse(input.DownloadURL)
-	if err != nil || !fileID.MatchString(input.FileID) || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Hostname() == "" || (u.Port() != "" && u.Port() != "443") || u.Fragment != "" || u.Opaque != "" || (input.MediaType() != "text/csv" && input.MediaType() != XLSXMediaType) {
+	if err != nil || !fileID.MatchString(input.FileID) || u.Scheme != "https" || u.User != nil || u.Host == "" || u.Hostname() == "" || (u.Port() != "" && u.Port() != "443") || u.Fragment != "" || u.Opaque != "" {
+		return "", Failure("ATTACHMENT_DESCRIPTOR_INVALID")
+	}
+	switch input.MediaType() {
+	case "text/csv", XLSXMediaType, GeoPackageMediaType:
+	default:
 		return "", Failure("ATTACHMENT_DESCRIPTOR_INVALID")
 	}
 	return u.Scheme + "://" + u.Host, nil

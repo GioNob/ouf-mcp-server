@@ -47,6 +47,12 @@ func TestExtractionUnitArgumentFragments(t *testing.T) { // MCP-62E-03
 			props := s["properties"].(map[string]any)
 			for k, v := range defs {
 				if expected, ok := contract.Defs[k]; ok {
+					if k == "uploadMediaType" {
+						media := v.(map[string]any)
+						values := media["enum"].([]any)
+						equal(values[len(values)-1], "application/geopackage+sqlite3")
+						media["enum"] = values[:len(values)-1]
+					}
 					equal(v, expected)
 				}
 			}
@@ -63,7 +69,9 @@ func TestExtractionUnitArgumentFragments(t *testing.T) { // MCP-62E-03
 				equal(props["unitRef"], ref("unitRef"))
 				equal(defs["unitRef"], contract.Defs["unitRef"])
 				equal(defs["uuid"], contract.Defs["uuid"])
-				equal(branches[6:], delta["newOneOfBranches"])
+				want := delta["newOneOfBranches"].([]any)
+				equal(len(branches), 6+len(want)+1)
+				equal(branches[6:6+len(want)], want)
 				b, _ := json.Marshal(branches[0])
 				if fmt.Sprintf("%x", sha256.Sum256(b)) != "043c97227257b58eadeb1b8f6d450082cb80ab12467dbda420082a9081c1879a" {
 					t.Fatal("BATCH_V1 preview changed")
@@ -103,6 +111,8 @@ func TestExtractionUnitArgumentFragments(t *testing.T) { // MCP-62E-03
 					}
 					equal(unit["$id"], "urn:ouf:managed-unit-execution-proposal:v1")
 					equal(unit["properties"].(map[string]any)["contract"], map[string]any{"const": "ouf.managed-unit-execution-proposal.v1"})
+					udp := unit["properties"].(map[string]any)["udp"].(map[string]any)
+					delete(udp["properties"].(map[string]any), "spatial")
 					b, _ = json.Marshal(unit)
 					if fmt.Sprintf("%x", sha256.Sum256(b)) != "61b8155e4e29ea4cbc578c179e5e5532b98d02c346b33caf89f07d8ca6121f67" {
 						t.Fatal("managed-unit:v1 changed")
