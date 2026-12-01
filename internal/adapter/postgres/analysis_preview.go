@@ -38,7 +38,7 @@ func (s *Store) SavePreviewPage(ctx context.Context, scope analysis.Scope, id, m
 		return err
 	}
 	storedManifest := manifest
-	if old := manifestpkg.AnalysisPredecessor(manifest); profile.UnitRef == "" && old != "" {
+	if old := manifestpkg.AnalysisCSVWriteManifest(manifest); profile.UnitRef == "" && old != "" {
 		storedManifest = old
 	}
 	tag, err := s.pool.Exec(ctx, `insert into ouf_mcp.analysis_preview_progress as p
@@ -64,4 +64,19 @@ func (s *Store) SavePreviewPage(ctx context.Context, scope analysis.Scope, id, m
 		return analysis.ErrProfile
 	}
 	return nil
+}
+
+func (s *Store) AnalysisProfile(ctx context.Context, scope analysis.Scope, id, manifest string) (analysis.Profile, error) {
+	var profile analysis.Profile
+	var epoch string
+	err := s.pool.QueryRow(ctx, `select profile,coalesce(profile->>'policyEpoch','') from ouf_mcp.profile_analysis
+		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4 and manifest_checksum=any($5::char(64)[])`,
+		id, scope.Service, scope.Principal, scope.Tenant, manifestpkg.AnalysisManifests(manifest)).Scan(&profile, &epoch)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return profile, nil
+	}
+	if err == nil && profile.UnitRef == "collection:0" && (!profile.Valid() || analysis.AnalysisID(scope, profile, epoch) != id) {
+		return analysis.Profile{}, analysis.ErrProfile
+	}
+	return profile, err
 }

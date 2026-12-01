@@ -2,28 +2,30 @@
 
 Il check GitHub Actions `predecessor-return` prova il ritorno su un solo PostgreSQL 17 effimero. Per qualificare una coppia di immagini serve una run verde riferita al commit candidato e all'immagine effettivamente in esercizio. Il riepilogo registra i commit, la run e l'ID dell'artefatto, lo SHA-256 dello ZIP, gli ID Docker e le versioni dello schema.
 
+La prova D-080 con l'immagine esatta del predecessore in esercizio, APISIX con la configurazione reale e PostgreSQL popolato si esegue sul sito al rilascio, come previsto da `piano-rilascio-catena.md` §2. Si rinvia al rilascio perché richiede gli artefatti e i dati d'esercizio. In CI resta obbligatorio il check [`predecessor-return`](../.github/workflows/predecessor-return.yml) per verificare il ritorno dopo le migrazioni.
+
 ## Identità delle immagini
 
-Il predecessore predefinito usa lo schema 15. Il workflow registra il commit sorgente della run e il commit testato da cui è stata costruita l'immagine. Usa queste variabili di repository.
+Il workflow fissa i riferimenti dell'immagine MCP #135 in esercizio, che applica le migrazioni da 001 a 027.
 
-| Variabile | Valore predefinito o fonte |
+| Riferimento | Valore |
 |---|---|
-| `MCP_PREDECESSOR_COMMIT` | `843d22059e03bcd58569fff9960bb46ae552b2b2`, commit sorgente in `workflow_run.head_sha`. |
-| `MCP_PREDECESSOR_TESTED_COMMIT` | `b3d48e541f688378a3dd2ce7e0839e4607748fac`, commit testato in `source-commit.txt` e `publisherCommit` del profilo di rilascio. |
-| `MCP_PREDECESSOR_RUN` | `44904141061` |
-| `MCP_PREDECESSOR_ARTIFACT_ID` | `14707905199` |
-| `MCP_PREDECESSOR_ZIP_SHA256` | `bcb6002c844e2e6e3c997f5e3bb10b79f63231ca49d3c1a66de952254b15a3ae` |
-| `MCP_PREDECESSOR_IMAGE_ID` | Obbligatorio. Usare la riga `sha256:…` in `image-id.txt` alla radice dello ZIP verificato di `acquisition-mcp-image-44904141061`. |
+| `PREDECESSOR_COMMIT` | `362ad6a86dd9004768fbdf81b323768221d91f9e` |
+| `PREDECESSOR_TESTED_COMMIT` | `2a23bd2f97304d58062fdfa991bc872519557846` |
+| `PREDECESSOR_RUN` | `46641408954` |
+| `PREDECESSOR_ARTIFACT_ID` | `15486371407` |
+| `PREDECESSOR_ZIP_SHA256` | `c64ee60b8bd6c1ef8ab1d0193c9d72d3c94f6f95d48ab736e07350644db201c5` |
+| `PREDECESSOR_IMAGE_ID` | `sha256:9786e868c225b48a7f98abdf128e83eac26889aec2842fa773b14924014a2b0f` |
 
 Il passo **Retain qualified MCP image without target activation** di [`ci.yml`](../.github/workflows/ci.yml) salva `GITHUB_SHA` in `source-commit.txt`. Nelle run su `pull_request`, è il commit di merge testato da GitHub Actions. Lo stesso passo scrive `build/acquisition-release/image-id.txt` con `docker image inspect --format '{{.Id}}' ouf-mcp:ci`. Lo stesso ID compare in `image-config.json` nel campo `.[0].Id`. L'ID da impostare è quello dell'immagine Docker attestata per il rilascio.
 
-Il job verifica i metadati dell'artefatto tramite l'API GitHub con `actions: read`, confrontando `workflow_run.head_sha` con `MCP_PREDECESSOR_COMMIT`. Scarica lo ZIP per ID e ne confronta lo SHA-256 prima di estrarre i file. Confronta `source-commit.txt` con `MCP_PREDECESSOR_TESTED_COMMIT` e `image-id.txt` con `MCP_PREDECESSOR_IMAGE_ID`, carica `image.tar.gz` e controlla l'ID Docker. Entrambe le istanze del predecessore vengono avviate tramite quell'ID.
+Il job verifica che la run sia quella riuscita della PR #135 e che lo ZIP appartenga a quella run. Scarica lo ZIP per ID e verifica lo SHA-256 prima di leggere `source-commit.txt` e `image-id.txt`. Carica `image.tar.gz` e verifica l'ID Docker prima di avviare entrambe le istanze del predecessore.
 
-Il workflow parte su push, pull request o avvio manuale. Per cambiare predecessore, aggiornare insieme le sei variabili con i riferimenti del rilascio attestato. Il candidato è costruito con il Dockerfile del commit selezionato, cioè la testa della PR nel caso di `pull_request`.
+Il workflow parte su push, pull request o avvio manuale. Per cambiare predecessore, aggiornare insieme i sei riferimenti e il numero della PR attestata. Il candidato è costruito con il Dockerfile del commit selezionato, cioè la testa della PR nel caso di `pull_request`.
 
 ## Sequenza e condizioni di successo
 
-Per il treno #135, il check parte dal predecessore #123 con le migrazioni 001–022 e applica il batch 023–027. Al ritorno verifica che versioni e checksum della storia siano intatti. T2 parte da 028. I commenti SQL che citano la numerazione precedente o la vecchia riserva T2 sono storici e fanno parte dei byte coperti dai checksum.
+Il treno V parte dallo schema 027 in esercizio e applica `028_source_api_intent.sql` e `029_source_api_read_recovery.sql`. Il check verifica la storia contigua da 001 a 029 e confronta i checksum delle prime 27 migrazioni prima e dopo l'upgrade. Al ritorno verifica l'intera storia fino a 029. T2 verrà rinumerata dopo il treno V.
 
 | Fase | Operazioni e verifiche |
 |---|---|
@@ -32,7 +34,9 @@ Per il treno #135, il check parte dal predecessore #123 con le migrazioni 001–
 | Ritorno | Dopo lo stop del candidato, riparte l'immagine iniziale direttamente in modalità `server`. Superata la readiness, `tools/list` deve esporre gli strumenti attesi e il POST operativo a `/api/internal/v1/mcp/operations/status` deve restituire lo stato MCP atteso. Il predecessore rilegge la propria analisi, identica; quella del candidato deve essere identica oppure rifiutata con lo stesso codice stabile, senza modifiche. Poi ripete entrambi i comandi con le chiavi originali. |
 | Nuova scrittura | Il predecessore esegue un terzo comando e lo ripete. Ogni retry deve riferirsi al risultato originale e a un tentativo riuscito. Il contatore indipendente dell'owner deve riportare una sola esecuzione per chiave. Le righe di audit, budget, idempotenza e tentativo delle prime due fasi devono conservare i riferimenti osservati prima dello stop. |
 
-L'owner di prova serve soltanto bundle di autorizzazione, anteprime sintetiche e ricevute di discovery. Le scritture in PostgreSQL passano dai binari MCP. Dopo la preparazione delle immagini, i container condividono il loopback di un namespace Docker con `--network none`, senza porte pubblicate. I valori di identità sono fixture pubbliche del test. Il database usa ruoli distinti per migrazione e servizio e viene rimosso a fine job.
+L'owner di prova serve soltanto bundle di autorizzazione, anteprime sintetiche e ricevute di discovery. Prima e dopo il ritorno il job esegue anche una lettura `source.api.read` tramite SDK con il codice del candidato e il ruolo `mcp_app`. Il manifest di test abilita il solo descrittore letto. Il probe verifica su PostgreSQL il tentativo riuscito, la prenotazione riconciliata e la cancellazione del budget della lettura, che richiede `DELETE`. Per avviare lo script direttamente, `SOURCE_API_PROBE` indica il binario Linux prodotto con `CGO_ENABLED=0 go test -c ./internal/kernel`.
+
+Le scritture in PostgreSQL passano dal codice MCP. Dopo la preparazione delle immagini, i container condividono il loopback di un namespace Docker con `--network none`, senza porte pubblicate. I valori di identità sono fixture pubbliche del test. Il database usa ruoli distinti per migrazione e servizio e viene rimosso a fine job.
 
 ## Domande aperte
 

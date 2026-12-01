@@ -76,6 +76,10 @@ func init() {
 		return e.Evaluate(manifest.Capability{ToolName: "source.analysis.step"}, manifest.Policy{},
 			Object{"analysisId": "analysis", "taskId": "predecessor"}, Object{"state": "SUCCEEDED"}, false)
 	}})
+	registerOwnerProducer(Engine.Evaluate, ownerProducerCase{target: apiCollections, run: func(e Engine) Object {
+		return e.Evaluate(manifest.Capability{ToolName: apiRead}, manifest.Policy{}, Object{"view": "OPEN"},
+			Object{"schema": apiConversation, "state": "BINDING_AVAILABLE", "practiceRef": "practice", "bindingRef": "gateway://sources/fixture"}, false)
+	}})
 	registerOwnerProducer(Engine.BatchNext, ownerProducerCase{target: "source.analysis.plan", run: func(e Engine) Object {
 		e.CommandKey = func(string, Object, Object, Object) string { return "key" }
 		return e.BatchNext("source.file.preview", Object{"mode": analysis.BatchMode},
@@ -262,7 +266,9 @@ func bypassesOwnerTiming(site string, n ast.Node) bool {
 				switch site {
 				case "batch.go/BatchDecisionNext", "discovery.go/discoveryDecisions", "discovery.go/reformulationOption", "draft.go/draftCreateDecision", "draft.go/draftFailure",
 					"draft.go/afterDraftRecoveryRead", "draft.go/installationLimitDecision", "engine.go/failure",
-					"summary.go/SummaryNext", "summary.go/ReplanNext", "summary.go/permissionHold":
+					"summary.go/SummaryNext", "summary.go/ReplanNext", "summary.go/permissionHold",
+					"source_api.go/apiFailure", "source_api_conversation.go/apiPractices",
+					"source_api_conversation.go/apiConversationResult", "source_api_conversation.go/apiNoticePage":
 					return false
 				}
 				return true
@@ -272,7 +278,8 @@ func bypassesOwnerTiming(site string, n ast.Node) bool {
 			}
 			switch site {
 			case "engine.go/evaluate", "engine.go/failure", "engine.go/ownerCall", "engine.go/ownerPoll", "engine.go/call",
-				"waitref.go/Issue", "waitref.go/pollNext", "waitref.go/Next":
+				"waitref.go/Issue", "waitref.go/pollNext", "waitref.go/Next",
+				"source_api.go/apiCall", "source_api_conversation.go/apiPoll":
 				return false
 			}
 			action, _ := v.Args[0].(*ast.BasicLit)

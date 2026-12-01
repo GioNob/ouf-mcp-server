@@ -474,7 +474,7 @@ func (s *Store) readSummary(ctx context.Context, scope analysis.Scope, id, manif
 	var profileVersion int
 	err = scanSummaryRow(ctx, tx, &out, `select h.seq,h.total,h.matched,h.ready,h.zero_count,h.blocked,h.pending,h.onboarding,h.stopped,
 		case when h.integrity_hold then 'ANALYSIS_PROFILE_CHANGED' else coalesce(pub.stop_reason,'') end,
-		p.profile->>'assetId',p.profile->>'profileId',p.revision,coalesce(pub.visibility_digest::text,''),coalesce(p.profile->>'policyEpoch',''),
+		coalesce(p.profile->>'assetId',''),p.profile->>'profileId',p.revision,coalesce(pub.visibility_digest::text,''),coalesce(p.profile->>'policyEpoch',''),
 		coalesce(p.profile->>'unitRef',''),coalesce(p.profile->>'schemaHash',''),
 		case when p.profile ? 'unitRef' then coalesce((p.profile->>'profileVersion')::bigint,0) else 0 end
 		from ouf_mcp.profile_analysis p left join ouf_mcp.analysis_published_plan pub using(analysis_id) cross join lateral

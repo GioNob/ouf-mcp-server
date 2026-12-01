@@ -168,7 +168,12 @@ def seed_batch(analysis_id):
 def verify_batch_isolation():
     saved = json.loads(Path("/tmp/batch.json").read_text())
     refused, view = read_analysis(saved["command"]["analysisId"], "predecessor-return")
-    assert refused and view["code"] == "ANALYSIS_NOT_FOUND_OR_SCOPE_CHANGED" and view["retryable"] is False
+    # MCP #135 finds the batch in the caller's scope and rejects its newer manifest as ErrProfile.
+    expected = {"code": "ANALYSIS_PROFILE_CHANGED", "retryable": False}
+    assert refused and view == expected and view["retryable"] is False, (
+        f"predecessor batch read: expected isError=True and view={expected!r}, "
+        f"got isError={refused!r} and view={view!r}"
+    )
     assert batch_owner_state() == saved["effect"], "predecessor touched the in-flight effect"
 
 

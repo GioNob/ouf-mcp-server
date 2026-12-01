@@ -36,9 +36,10 @@ type unavailableResult struct {
 }
 
 type objectSearchInput struct {
-	Type     string `json:"type"`
-	PageSize *int   `json:"pageSize,omitempty"`
-	Cursor   string `json:"cursor,omitempty"`
+	Type           string `json:"type"`
+	PageSize       *int   `json:"pageSize,omitempty"`
+	Cursor         string `json:"cursor,omitempty"`
+	PublicationRef string `json:"publicationRef,omitempty"`
 }
 
 type relatedSearchInput struct {
@@ -52,15 +53,18 @@ type relatedSearchInput struct {
 }
 
 type operationalInput struct {
-	Coverage   bool   `json:"coverage,omitempty"`
-	ResumeFrom string `json:"resumeFrom,omitempty"`
-	Snapshot   bool   `json:"snapshot,omitempty"`
-	Cursor     string `json:"cursor,omitempty"`
-	IncidentID string `json:"incidentId,omitempty"`
-	SourceID   string `json:"sourceId,omitempty"`
-	State      string `json:"state,omitempty"`
-	Since      string `json:"since,omitempty"`
-	Limit      int    `json:"limit,omitempty"`
+	Coverage       bool   `json:"coverage,omitempty"`
+	ResumeFrom     string `json:"resumeFrom,omitempty"`
+	Snapshot       bool   `json:"snapshot,omitempty"`
+	Cursor         string `json:"cursor,omitempty"`
+	IncidentID     string `json:"incidentId,omitempty"`
+	SourceID       string `json:"sourceId,omitempty"`
+	PublicationID  string `json:"publicationId,omitempty"`
+	PublicationRef string `json:"publicationRef,omitempty"`
+	RunID          string `json:"runId,omitempty"`
+	State          string `json:"state,omitempty"`
+	Since          string `json:"since,omitempty"`
+	Limit          int    `json:"limit,omitempty"`
 }
 
 func NewHTTPHandler(logger *slog.Logger) (http.Handler, error) {
@@ -115,7 +119,18 @@ func newHTTPHandlerMode(logger *slog.Logger, service *orchestration.Service, fet
 	if err != nil {
 		return nil, fmt.Errorf("load capability manifest: %w", err)
 	}
-	sdk := mcp.NewServer(&mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, Instructions: "Governed OUF capabilities only. No SQL or arbitrary network access. Operational awareness exposes bounded semantic state, never raw logs. " + manifest.FollowNext, Logger: logger})
+	return handlerWithManifest(logger, service, fetcher, originProbe, pickerURL, snapshot)
+}
+
+func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fetcher *hostfiles.Fetcher, originProbe bool, pickerURL string, snapshot *manifest.Snapshot) (http.Handler, error) {
+	instructions := "For acquisition from a vertical API, begin with source.api.read and view OPEN when available. Ask only for the public endpoint. Tell the user never to paste credentials in chat and to enter them exclusively in the authenticated THS form. Governed OUF capabilities only. No SQL or arbitrary network access. Operational awareness exposes bounded semantic state, never raw logs. "
+	for _, capability := range snapshot.ToolEligible() {
+		if capability.ToolName == sourceNoticesTool {
+			instructions = "At the start of a conversation and before working on a source, call source.onboarding.notices.read. Show the user any open notices and their available next steps. " + instructions
+			break
+		}
+	}
+	sdk := mcp.NewServer(&mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, Instructions: instructions + manifest.FollowNext, Logger: logger})
 	var installationKey []byte
 	if service != nil {
 		installationKey = service.FingerprintKey
@@ -359,6 +374,10 @@ type requestIdentity struct {
 }
 
 func registerGovernedTool(server *workflowServer, c manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
+	if c.NextPolicy == "sourceAPI" {
+		registerSourceAPI(server, c, snapshot, service)
+		return
+	}
 	if strings.HasPrefix(c.ToolName, "source.analysis.") {
 		registerAnalysisTool(server, c, snapshot, service)
 		return
@@ -488,7 +507,11 @@ func registerObjectSearchTool(server *workflowServer, c manifest.Capability, ser
 	}
 	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, _ *mcp.CallToolRequest, input objectSearchInput) (*mcp.CallToolResult, any, error) {
 		args, _ := json.Marshal(input)
-		return invoke(ctx, c, server.manifestChecksum, args, service, 100, 262144)
+		result, structured, err := invoke(ctx, c, server.manifestChecksum, args, service, 100, 262144)
+		if input.PublicationRef != "" && err == nil && result != nil && !result.IsError && ownerObject(result)["publicationRef"] != input.PublicationRef {
+			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+		}
+		return result, structured, err
 	})
 }
 
@@ -497,18 +520,38 @@ func registerOperationalTool(server *workflowServer, c manifest.Capability, serv
 	if err := json.Unmarshal(c.InputSchema, &inputSchema); err != nil {
 		panic(err)
 	}
-	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema}, func(ctx context.Context, _ *mcp.CallToolRequest, input operationalInput) (*mcp.CallToolResult, any, error) {
+	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema}, func(ctx context.Context, req *mcp.CallToolRequest, input operationalInput) (*mcp.CallToolResult, any, error) {
 		args, _ := json.Marshal(input)
 		if c.CapabilityID == "ouf.operations.explain" {
 			return invoke(ctx, c, server.manifestChecksum, args, service, 1, 128<<10)
 		}
-		return invoke(ctx, c, server.manifestChecksum, args, service, 200, 512<<10)
+		result, structured, err := invoke(ctx, c, server.manifestChecksum, args, service, 200, 512<<10)
+		if c.ToolName != "ouf.ingestion.status" || err != nil || result == nil || result.IsError {
+			return result, structured, err
+		}
+		var selectors nextstep.Object
+		_ = json.Unmarshal(req.Params.Arguments, &selectors)
+		out := ownerObject(result)
+		if out["schema"] != sourceAPIConversation {
+			out = nativeAPIIngestion(c.ToolName, selectors, out, time.Now(), server.waits.maxSeconds)
+		}
+		if out == nil && selectors["runId"] == nil && selectors["publicationRef"] == nil && selectors["publicationId"] == nil {
+			return result, structured, err
+		}
+		if out == nil || !apiConversationMatches(selectors, out) {
+			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+		}
+		return sourceAPIResult(out), nil, nil
 	})
 }
 
 // Measure both the incoming arguments (before schema validation) and the
 // serialized arguments sent to the Gateway, which may contain JSON escapes.
 func exceedsOnboardingArgumentLimit(c manifest.Capability, size int) bool {
+	if c.NextPolicy == "sourceAPI" {
+		var limits struct{ MaxArgumentsBytes int }
+		return json.Unmarshal(c.OperationalLimits, &limits) != nil || size > limits.MaxArgumentsBytes
+	}
 	switch c.CapabilityID {
 	case "ouf.managed-source.onboarding.create", "ouf.managed-source.onboarding.review.prepare":
 		var limits struct{ MaxArgumentsBytes int }
@@ -660,6 +703,13 @@ func invoke(ctx context.Context, c manifest.Capability, checksum string, args []
 			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
 		}
 		result.Body = body
+	}
+	if isSourceAPITransitionTool(c.ToolName) {
+		var err error
+		result.Body, err = projectAPITransition(c.ToolName, args, result.Body)
+		if err != nil {
+			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+		}
 	}
 	content := ownerContent(result.Body, result.RetryAfter)
 	if content.IsError {

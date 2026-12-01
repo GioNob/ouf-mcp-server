@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-: "${OLD_IMAGE:?deployed image ID required}" "${NEW_IMAGE:?candidate image ID required}"
+: "${OLD_IMAGE:?deployed image ID required}" "${NEW_IMAGE:?candidate image ID required}" "${SOURCE_API_PROBE:?candidate Source API test binary required}"
 dir=$(cd "$(dirname "$0")" && pwd)
 scope="d080-${GITHUB_RUN_ID:-local}-$$"
 db="$scope-db"
@@ -22,20 +22,30 @@ for ((i=0; i<30; i++)); do
 done
 sql <<'SQL'
 create role mcp_app login;
-alter default privileges for role postgres grant select,insert,update on tables to mcp_app;
+alter default privileges for role postgres grant select,insert,update,delete on tables to mcp_app;
 alter default privileges for role postgres grant usage on sequences to mcp_app;
 SQL
 docker run "${shared[@]}" -d --name "$fixture" -v "$dir:/test:ro" \
   python:3.12-alpine python -B /test/owner.py >/dev/null
 probe() { docker exec "$fixture" python -B /test/probe.py "$@"; }
 probe wait-owner
+source_api_probe() {
+  docker run "${shared[@]}" --rm --entrypoint /app/source-api.test \
+    -v "$SOURCE_API_PROBE:/app/source-api.test:ro" \
+    -e 'MCP_PREDECESSOR_SOURCE_API_DATABASE_URL=postgres://mcp_app@127.0.0.1/mcp_test?sslmode=disable' \
+    "$NEW_IMAGE" -test.run '^TestPredecessorReturnSourceAPIRead$' -test.v
+}
 
 migrate() {
   docker run "${shared[@]}" --rm \
     -e 'MCP_DATABASE_URL=postgres://postgres@127.0.0.1/mcp_test?sslmode=disable' "$1" migrate
 }
 schema() { sql -c 'select max(version) from ouf_mcp.schema_migration'; }
-schema_history() { sql -c 'select version,checksum from ouf_mcp.schema_migration order by version'; }
+schema_history() {
+  sql -v through="$1" <<'SQL'
+select version,checksum from ouf_mcp.schema_migration where version <= :'through' order by version;
+SQL
+}
 start() {
   local image=$1 phase=$2
   docker run "${shared[@]}" -d --name "$app" \
@@ -99,10 +109,9 @@ migrate "$OLD_IMAGE"
 sql -c 'grant usage on schema ouf_mcp to mcp_app'
 before=$(schema)
 echo "Predecessor schema $before"
-if [[ "${PREDECESSOR:-}" == 843d22059e03bcd58569fff9960bb46ae552b2b2 && "$before" != 15 ]]; then
-  echo "::error::The deployed 843d2205 artifact must initialize schema 15"
-  exit 1
-fi
+[[ "$before" == 27 ]]
+predecessor_history=$(schema_history "$before")
+[[ "$(cut -d'|' -f1 <<< "$predecessor_history")" == "$(seq 1 27)" ]]
 start "$OLD_IMAGE" predecessor
 probe seed predecessor
 old_witness=$(witness predecessor)
@@ -111,35 +120,16 @@ stop
 migrate "$NEW_IMAGE"
 after=$(schema)
 echo "Candidate schema $after"
-if [[ "${PREDECESSOR:-}" == 753d99fddaf635234d1752fe2ec89922a1cb6f37 ]]; then
-  [[ "$before" == 22 && "$after" == 27 ]]
+if [[ "$before" != 27 || "$after" != 29 ]]; then
+  echo "::error::MCP #135 must start at schema 27 and the candidate must migrate to schema 29"
+  exit 1
 fi
-if [[ "${PREDECESSOR:-}" == 092bcdc2f5cc7e20a41c6c419e3e5466da822448 ]]; then
-  [[ "$before" == 15 && ( "$after" == 16 || "$after" == 17 ) ]]
-fi
-if [[ "${PREDECESSOR:-}" == ea4033ef04579e5bbd59b897133bffa09bc0a803 ]]; then
-  [[ "$before" == 16 && "$after" == 17 ]]
-fi
-if [[ "${PREDECESSOR:-}" == 2a25eb48566d06ae2952e2feb9fc619592fc7570 ]]; then
-  [[ "$before" == 17 && "$after" == 22 ]]
-  # #120 seeded these rows before the new evidence flag existed.
-  [[ "$(sql -c 'select count(*) > 0 and bool_and(not empty_candidate_page) from ouf_mcp.analysis_column')" == t ]]
-  migrate "$NEW_IMAGE"
-  sql < "$dir/../../internal/adapter/postgres/migrations/018_analysis_reformulation.sql"
-  sql < "$dir/../../internal/adapter/postgres/migrations/019_analysis_owner_due.sql"
-  sql < "$dir/../../internal/adapter/postgres/migrations/020_owner_observation.sql"
-  sql < "$dir/../../internal/adapter/postgres/migrations/021_empty_candidate_resume.sql"
-  sql < "$dir/../../internal/adapter/postgres/migrations/022_expired_candidate_decision.sql"
-  [[ "$(schema)" == 22 ]]
-fi
-candidate_history=$(schema_history)
+candidate_history=$(schema_history "$after")
+[[ "$(cut -d'|' -f1 <<< "$candidate_history")" == "$(seq 1 29)" ]]
+[[ "$(schema_history "$before")" == "$predecessor_history" ]]
 start "$NEW_IMAGE" candidate
-if [[ "${PREDECESSOR:-}" == ea4033ef04579e5bbd59b897133bffa09bc0a803 ]]; then
-  # MCP-50T-09: candidate must execute the exact ea4033e plan before return.
-  probe execute-predecessor
-else
-  probe read-predecessor
-fi
+source_api_probe
+probe read-predecessor
 probe seed candidate
 new_witness=$(witness candidate)
 candidate_manifest=$(sql -c "select manifest_checksum from ouf_mcp.tool_attempt
@@ -162,7 +152,8 @@ checkpoint=$(batch_checkpoint)
 
 start "$OLD_IMAGE" predecessor-return
 probe return
-returned_history=$(schema_history)
+[[ "$(schema)" == "$after" ]]
+returned_history=$(schema_history "$after")
 [[ "$returned_history" == "$candidate_history" ]]
 [[ "$(witness predecessor)" == "$old_witness" ]]
 [[ "$(witness candidate)" == "$new_witness" ]]
@@ -172,6 +163,7 @@ probe batch-isolated
 stop
 
 start "$NEW_IMAGE" candidate-resume
+source_api_probe
 probe resume-batch
 owner_ref=
 for ((i=0; i<75; i++)); do
@@ -185,5 +177,5 @@ SQL
   sleep 1
 done
 [[ -n "$owner_ref" && "$owner_ref" == "$(probe batch-reconciled)" ]]
-echo "PASS predecessor-return (schema $before -> $after): legacy compatibility, batch isolation and reconciliation" \
+echo "PASS predecessor-return (schema $before -> $after): legacy compatibility, batch isolation and Source API reconciliation" \
   | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

@@ -101,6 +101,9 @@ func mandateTestIngress(t *testing.T, issuer analysis.BatchMandateGateway, ident
 			}
 			if json.Unmarshal(raw, &call) == nil && call.Params.Name == "source.analysis.plan" && call.Params.Arguments.Mode == analysis.BatchMode {
 				b := call.Params.Arguments
+				if b.UnitProfileRef != nil && b.UnitProfileRef.UnitRef == "collection:0" {
+					b.ProfileID, b.SchemaHash = b.UnitProfileRef.ProfileID, strings.TrimPrefix(b.UnitProfileRef.SchemaHash, "sha256:")
+				}
 				b.Installation, b.Workload, b.Issuer, b.Audience = "fixture", "mcp-workload", "issuer", "gateway"
 				b.Client, b.Subject, b.Tenant = identity.Service, identity.Principal, identity.Tenant
 				b.Scope = strings.Fields(granted)

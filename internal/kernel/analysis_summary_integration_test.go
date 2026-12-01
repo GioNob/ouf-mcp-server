@@ -218,7 +218,10 @@ func TestSummarySDKPostgresV1EvidenceAndRevocation(t *testing.T) {
 		}
 		return ownerObject(r)
 	}
-	call("source.analysis.step", nextstep.Object{"analysisId": plan.ID, "taskId": plan.Tasks[0].ID}, false)
+	step := call("source.analysis.step", nextstep.Object{"analysisId": plan.ID, "taskId": plan.Tasks[0].ID}, false)
+	if step["state"] != "SUCCEEDED" {
+		t.Fatalf("discovery step state=%v code=%v", step["state"], step["code"])
+	}
 	status := nextstep.Object{"analysisId": plan.ID, "view": "STATUS"}
 	if got := call("source.analysis.read", status, false); got["state"] != "RUNNING" || got["items"] != nil || len(got) != 6 {
 		t.Fatal(got)

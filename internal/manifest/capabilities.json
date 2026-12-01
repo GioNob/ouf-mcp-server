@@ -1,5 +1,5 @@
 {
-  "version": "1.22.0-geopackage-v1",
+  "version": "1.23.0-source-api-schema-change-v1",
   "predecessorVersion": "1.21.0-extraction-unit-batch-v1",
   "nextErrors": [
     {"when": {"code": "SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED", "tool": "semantic.approval.request|semantic.proposal.read"}, "action": "BLOCKED", "reason": "SEMANTIC_REVIEW_SINGLE_REQUIRED", "message": "Questo tipo di proposta si approva da solo. Se dipende da termini del lotto, proponilo dopo la loro pubblicazione.", "actor": "AGENT"},
@@ -52,6 +52,7 @@
     {"when": {}, "action": "BLOCKED", "reason": "$code", "tool": "$read", "message": "Consulta lo stato e verifica il motivo del rifiuto."}
   ],
   "nextPolicies": {
+    "sourceAPI": {"read":"source.api.read","rules":[{"action":"BLOCKED","reason":"OWNER_RESULT_INVALID","actor":"OPERATOR","message":"Verifica la risposta della fonte API."}]},
     "upload": {
       "read": "source.file.preview",
       "vocabulary": {"workflowState": ["PENDING", "STAGED", "PROFILED", "QUARANTINED", "REJECTED", "ERROR"], "workflowState|status": ["PENDING", "STAGED", "PROFILED", "QUARANTINED", "REJECTED", "ERROR", "AWAITING_FILE_SELECTION"]},
@@ -678,7 +679,14 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "additionalProperties": false,
+        "dependentRequired": {"runId":["sourceId"],"publicationRef":["sourceId"],"publicationId":["sourceId"],"practiceRef":["sourceId"]},
         "properties": {
+          "publicationId": {"type":"string","format":"uuid"},
+          "pollDeadline": {"type":"string","format":"date-time","maxLength":40},
+          "practiceRef": {"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
+          "canonicalType": {"type":"string","minLength":1,"maxLength":128},
+          "publicationRef": {"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
+          "runId": {"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
           "sourceId": {
             "type": "string",
             "minLength": 1,
@@ -3853,10 +3861,13 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "additionalProperties": false,
+        "dependentRequired": {"practiceRef":["publicationRef"],"publicationRef":["practiceRef"]},
         "required": [
           "type"
         ],
         "properties": {
+          "publicationRef": {"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
+          "practiceRef": {"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
           "type": {
             "type": "string",
             "minLength": 1,
@@ -6942,7 +6953,10 @@
             }
           }
         },
-        "then": { "not": {"anyOf":[{"required":["changes"]},{"required":["assetRef","unitProfileRef"]}]} },
+        "then": {
+          "properties": {"unitProfileRef":{"properties":{"unitRef":{"not":{"pattern":"^collection:"}}}}},
+          "not": {"anyOf":[{"required":["changes"]},{"required":["assetRef","unitProfileRef"]}]}
+        },
         "else": {
           "anyOf": [{ "required": ["changes"] }, { "required": ["compositions"] }],
           "not": { "required": ["newColumns"] }
@@ -7646,7 +7660,8 @@
           {"required":["assetId","profileId","expectedRevision","work"],"not":{"anyOf":[{"required":["mode"]},{"required":["schemaHash"]},{"required":["replanOf"]},{"required":["column"]},{"required":["requestId"]},{"required":["intent"]},{"required":["unitProfileRef"]}]}},
           {"required":["unitProfileRef","expectedRevision","work"],"not":{"anyOf":[{"required":["mode"]},{"required":["schemaHash"]},{"required":["replanOf"]},{"required":["column"]},{"required":["requestId"]},{"required":["intent"]},{"required":["assetId"]},{"required":["profileId"]}]}},
           {"required": ["replanOf", "commandKey"], "maxProperties": 2},
-          {"required": ["replanOf", "commandKey", "requestId", "column", "intent"], "maxProperties": 5}
+          {"required": ["replanOf", "commandKey", "requestId", "column", "intent"], "maxProperties": 5},
+          {"properties":{"mode":{"const":"BATCH_V1"},"unitProfileRef":{"properties":{"unitRef":{"const":"collection:0"}}}},"required":["mode","unitProfileRef","commandKey"],"maxProperties":3}
         ],
         "$defs": {"uuid":{"type":"string","format":"uuid","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"},"unitRef":{"type":"string","maxLength":16,"pattern":"^(table|sheet|layer|collection):(0|[1-9][0-9]{0,3})$"},"unitProfileRef":{"type":"object","additionalProperties":false,"required":["profileId","profileVersion","unitRef","schemaHash"],"properties":{"profileId":{"$ref":"#/$defs/uuid"},"profileVersion":{"type":"integer","minimum":1,"maximum":2147483647},"unitRef":{"$ref":"#/$defs/unitRef"},"schemaHash":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"}}}},
         "properties": {
@@ -9006,6 +9021,850 @@
             "type": "string",
             "format": "uuid",
             "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+          }
+        }
+      }
+    },
+    {
+      "toolName": "source.api.bindings.read",
+      "nextPolicy": "sourceAPI",
+      "capabilityId": "ouf.source.api.bindings.read",
+      "purpose": "List existing governed bindings available to the current subject. For a new or open practice start with source.api.read OPEN.",
+      "useWhen": [
+        "the user asks to acquire data from a vertical"
+      ],
+      "doNotUseWhen": [
+        "the user requests source records or connection configuration"
+      ],
+      "preferredAlternatives": [
+        "source.file.upload"
+      ],
+      "operationalLimits": {
+        "maxArgumentsBytes": 1024,
+        "maxResultBytes": 65536
+      },
+      "resultSemantics": "List existing governed bindings available to the current subject. For a new or open practice start with source.api.read OPEN.",
+      "securityNotes": [
+        "Requires current HUMAN delegation and owner authorization."
+      ],
+      "mcpClass": "MCP_TOOL",
+      "owner": "gateway",
+      "operationClass": "READ",
+      "publicationState": "INACTIVE",
+      "requiredAuthorizationCapability": "ouf.source.api.bindings.read",
+      "gatewayBindingRef": "capability://ouf.source.api.bindings.read",
+      "baseCostEnvelope": {
+        "hardMaxToolCalls": 1,
+        "hardMaxGraphCalls": 0,
+        "hardMaxDistinctObjects": 4,
+        "hardMaxResultBytes": 65536,
+        "hardMaxElapsedMs": 10000
+      },
+      "conditionalOutcomeCost": {
+        "mismatchCalls": 0,
+        "equivalentRetryCalls": 1
+      },
+      "toolEligible": true,
+      "allowedActors": [
+        "HUMAN"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "after": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      }
+    },
+    {
+      "toolName": "source.api.collections.read",
+      "nextPolicy": "sourceAPI",
+      "capabilityId": "ouf.source.api.collections.read",
+      "purpose": "Read the authorized catalog and page cursor. For an open practice, use the exact practiceRef from the owner and collect an ordered selection.",
+      "useWhen": [
+        "a binding was selected"
+      ],
+      "doNotUseWhen": [
+        "the user requests source records or connection configuration"
+      ],
+      "preferredAlternatives": [
+        "source.api.bindings.read"
+      ],
+      "operationalLimits": {
+        "maxArgumentsBytes": 1024,
+        "maxResultBytes": 65536
+      },
+      "resultSemantics": "List authorized collections and the complete preparation arguments supplied by their owner.",
+      "securityNotes": [
+        "Requires current HUMAN delegation and owner authorization."
+      ],
+      "mcpClass": "MCP_TOOL",
+      "owner": "onboarding",
+      "operationClass": "READ",
+      "publicationState": "INACTIVE",
+      "requiredAuthorizationCapability": "ouf.source.api.collections.read",
+      "gatewayBindingRef": "capability://ouf.source.api.collections.read",
+      "baseCostEnvelope": {
+        "hardMaxToolCalls": 1,
+        "hardMaxGraphCalls": 0,
+        "hardMaxDistinctObjects": 4,
+        "hardMaxResultBytes": 65536,
+        "hardMaxElapsedMs": 10000
+      },
+      "conditionalOutcomeCost": {
+        "mismatchCalls": 0,
+        "equivalentRetryCalls": 1
+      },
+      "toolEligible": true,
+      "allowedActors": [
+        "HUMAN"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "bindingRef": {
+            "type": "string",
+            "pattern": "^gateway://sources/[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "after": {
+            "type": "string",
+            "maxLength": 256
+          },
+          "practiceRef": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+          }
+        },
+        "required": [
+          "bindingRef"
+        ]
+      }
+    },
+    {
+      "toolName": "source.api.prepare",
+      "nextPolicy": "sourceAPI",
+      "capabilityId": "ouf.source.api.prepare",
+      "purpose": "Prepare an immutable schema-only snapshot for one collection.",
+      "useWhen": [
+        "an unbound collection was selected"
+      ],
+      "doNotUseWhen": [
+        "the user requests source records or connection configuration"
+      ],
+      "preferredAlternatives": [
+        "source.api.collections.read"
+      ],
+      "operationalLimits": {
+        "maxArgumentsBytes": 8192,
+        "maxResultBytes": 65536
+      },
+      "resultSemantics": "Prepare an immutable schema-only snapshot for one collection.",
+      "securityNotes": [
+        "Requires current HUMAN delegation and owner authorization."
+      ],
+      "mcpClass": "MCP_TOOL",
+      "owner": "onboarding",
+      "operationClass": "COMMAND",
+      "publicationState": "INACTIVE",
+      "requiredAuthorizationCapability": "ouf.source.api.prepare",
+      "gatewayBindingRef": "capability://ouf.source.api.prepare",
+      "baseCostEnvelope": {
+        "hardMaxToolCalls": 1,
+        "hardMaxGraphCalls": 0,
+        "hardMaxDistinctObjects": 1,
+        "hardMaxResultBytes": 65536,
+        "hardMaxElapsedMs": 10000
+      },
+      "conditionalOutcomeCost": {
+        "mismatchCalls": 0,
+        "equivalentRetryCalls": 1
+      },
+      "toolEligible": true,
+      "allowedActors": [
+        "HUMAN"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "practiceRef": {"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
+          "bindingRef": {
+            "type": "string",
+            "pattern": "^gateway://sources/[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "collection": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+          },
+          "sourceId": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,159}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "owner": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "extraction": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "mode": {
+                "enum": [
+                  "CURSOR",
+                  "WATERMARK",
+                  "SNAPSHOT"
+                ]
+              },
+              "pageSize": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1000
+              },
+              "pollInterval": {
+                "type": "string",
+                "format": "duration"
+              },
+              "lookback": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "clockMargin": {
+                "type": "string",
+                "format": "duration"
+              },
+              "revisionFrom": {
+                "enum": [
+                  "REVISION",
+                  "CHANGED_AT"
+                ]
+              },
+              "maxInFlightPages": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 16
+              },
+              "massDeletionGuard": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              },
+              "reconcileEvery": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "commandKey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          }
+        },
+        "required": [
+          "bindingRef",
+          "collection",
+          "sourceId",
+          "name",
+          "owner",
+          "commandKey"
+        ]
+      }
+    },
+    {
+      "toolName": "source.api.read",
+      "nextPolicy": "sourceAPI",
+      "capabilityId": "ouf.source.api.read",
+      "purpose": "Start here for a vertical API. OPEN lists the current principal?s authorized practices or reads one practice. Other selectors read an exact receipt or schema page.",
+      "useWhen": [
+        "registering or resuming a vertical API source in a new chat",
+        "recovering a command or reading schema metadata"
+      ],
+      "doNotUseWhen": [
+        "the user requests source records or connection configuration"
+      ],
+      "preferredAlternatives": [
+        "source.api.bindings.read"
+      ],
+      "operationalLimits": {
+        "maxArgumentsBytes": 1024,
+        "maxResultBytes": 1048576
+      },
+      "resultSemantics": "Start here for a vertical API. OPEN lists the current principal?s authorized practices or reads one practice. Other selectors read an exact receipt or schema page.",
+      "securityNotes": [
+        "Requires current HUMAN delegation and owner authorization.",
+        "Tell the user to enter credentials exclusively in the authenticated THS form. Share no credential in chat."
+      ],
+      "mcpClass": "MCP_TOOL",
+      "owner": "onboarding",
+      "operationClass": "READ",
+      "publicationState": "INACTIVE",
+      "requiredAuthorizationCapability": "ouf.source.api.read",
+      "gatewayBindingRef": "capability://ouf.source.api.read",
+      "baseCostEnvelope": {
+        "hardMaxToolCalls": 1,
+        "hardMaxGraphCalls": 0,
+        "hardMaxDistinctObjects": 4,
+        "hardMaxResultBytes": 1048576,
+        "hardMaxElapsedMs": 10000
+      },
+      "conditionalOutcomeCost": {
+        "mismatchCalls": 0,
+        "equivalentRetryCalls": 1
+      },
+      "toolEligible": true,
+      "allowedActors": [
+        "HUMAN"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "sourceId": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,159}$"
+          },
+          "commandKey": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "view": {
+            "enum": [
+              "UNIT",
+              "OPEN"
+            ]
+          },
+          "profileId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+          },
+          "unitRef": {
+            "const": "collection:0"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1023
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 128
+          },
+          "practiceRef": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+          },
+          "after": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "sourceId": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,159}$"
+              }
+            },
+            "required": [
+              "sourceId"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "commandKey": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+              }
+            },
+            "required": [
+              "commandKey"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "view": {
+                "const": "UNIT"
+              },
+              "practiceRef": {"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
+              "profileId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+              },
+              "unitRef": {
+                "const": "collection:0"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 1023
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 128
+              }
+            },
+            "required": [
+              "view",
+              "profileId",
+              "unitRef"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "view": {
+                "const": "OPEN"
+              },
+              "practiceRef": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+              },
+              "after": {
+                "type": "string",
+                "maxLength": 256
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50
+              }
+            },
+            "required": [
+              "view"
+            ],
+            "not": {
+              "required": [
+                "practiceRef",
+                "after"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "toolName": "source.api.registration.prepare",
+      "nextPolicy": "sourceAPI",
+      "capabilityId": "ouf.source.api.registration.prepare",
+      "purpose": "Open a practice for a public HTTPS endpoint approved by the Gateway. Ask for the endpoint only. Direct the user to the authenticated THS form and explicitly tell them never to paste credentials in chat.",
+      "useWhen": [
+        "Open a practice for a public HTTPS endpoint approved by the Gateway. Ask for the endpoint only. Direct the user to the authenticated THS form and explicitly tell them never to paste credentials in chat."
+      ],
+      "doNotUseWhen": [
+        "the user asks to submit credentials or approve a human decision in chat"
+      ],
+      "preferredAlternatives": [
+        "source.api.read"
+      ],
+      "operationalLimits": {
+        "maxArgumentsBytes": 8192,
+        "maxResultBytes": 65536
+      },
+      "resultSemantics": "Open a practice for a public HTTPS endpoint approved by the Gateway. Ask for the endpoint only. Direct the user to the authenticated THS form and explicitly tell them never to paste credentials in chat.",
+      "securityNotes": [
+        "Requires current HUMAN delegation and owner authorization."
+      ],
+      "mcpClass": "MCP_TOOL",
+      "owner": "onboarding",
+      "operationClass": "COMMAND",
+      "publicationState": "INACTIVE",
+      "requiredAuthorizationCapability": "ouf.source.api.registration.prepare",
+      "gatewayBindingRef": "capability://ouf.source.api.registration.prepare",
+      "baseCostEnvelope": {
+        "hardMaxToolCalls": 1,
+        "hardMaxGraphCalls": 0,
+        "hardMaxDistinctObjects": 1,
+        "hardMaxResultBytes": 65536,
+        "hardMaxElapsedMs": 10000
+      },
+      "conditionalOutcomeCost": {
+        "mismatchCalls": 0,
+        "equivalentRetryCalls": 1
+      },
+      "toolEligible": true,
+      "allowedActors": [
+        "HUMAN"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "endpoint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^https://"
+          },
+          "commandKey": {
+            "type": "string",
+            "description": "Use nextCommandKey from the result offering this user choice. Keep it for retries of the same arguments.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          }
+        },
+        "required": [
+          "endpoint",
+          "commandKey"
+        ]
+      }
+    },
+    {
+      "toolName": "source.api.collections.select",
+      "nextPolicy": "sourceAPI",
+      "capabilityId": "ouf.source.api.collections.select",
+      "purpose": "Save the ordered collection selection for this practice. Keep the user?s order across catalog pages.",
+      "useWhen": [
+        "Save the ordered collection selection for this practice. Keep the user?s order across catalog pages."
+      ],
+      "doNotUseWhen": [
+        "the user asks to submit credentials or approve a human decision in chat"
+      ],
+      "preferredAlternatives": [
+        "source.api.read"
+      ],
+      "operationalLimits": {
+        "maxArgumentsBytes": 8192,
+        "maxResultBytes": 65536
+      },
+      "resultSemantics": "Save the ordered collection selection for this practice. Keep the user?s order across catalog pages.",
+      "securityNotes": [
+        "Requires current HUMAN delegation and owner authorization."
+      ],
+      "mcpClass": "MCP_TOOL",
+      "owner": "onboarding",
+      "operationClass": "COMMAND",
+      "publicationState": "INACTIVE",
+      "requiredAuthorizationCapability": "ouf.source.api.collections.select",
+      "gatewayBindingRef": "capability://ouf.source.api.collections.select",
+      "baseCostEnvelope": {
+        "hardMaxToolCalls": 1,
+        "hardMaxGraphCalls": 0,
+        "hardMaxDistinctObjects": 1,
+        "hardMaxResultBytes": 65536,
+        "hardMaxElapsedMs": 10000
+      },
+      "conditionalOutcomeCost": {
+        "mismatchCalls": 0,
+        "equivalentRetryCalls": 1
+      },
+      "toolEligible": true,
+      "allowedActors": [
+        "HUMAN"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "practiceRef": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+          },
+          "bindingRef": {
+            "type": "string",
+            "pattern": "^gateway://sources/[a-z0-9][a-z0-9-]{0,62}$"
+          },
+          "collections": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 128,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+            }
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "commandKey": {
+            "type": "string",
+            "description": "Use nextCommandKey from the result offering this user choice. Keep it for retries of the same arguments.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          }
+        },
+        "required": [
+          "practiceRef",
+          "bindingRef",
+          "collections",
+          "expectedVersion",
+          "commandKey"
+        ]
+      }
+    },
+    {
+      "toolName": "source.api.cadence.set",
+      "nextPolicy": "sourceAPI",
+      "capabilityId": "ouf.source.api.cadence.set",
+      "purpose": "Set this collection?s cadence after mapping acceptance, subject to the owner?s shared quota check. The first acquisition requires separate confirmation in THS.",
+      "useWhen": [
+        "Set this collection?s cadence after mapping acceptance, subject to the owner?s shared quota check. The first acquisition requires separate confirmation in THS."
+      ],
+      "doNotUseWhen": [
+        "the user asks to submit credentials or approve a human decision in chat"
+      ],
+      "preferredAlternatives": [
+        "source.api.read"
+      ],
+      "operationalLimits": {
+        "maxArgumentsBytes": 8192,
+        "maxResultBytes": 65536
+      },
+      "resultSemantics": "Set this collection?s cadence after mapping acceptance, subject to the owner?s shared quota check. The first acquisition requires separate confirmation in THS.",
+      "securityNotes": [
+        "Requires current HUMAN delegation and owner authorization."
+      ],
+      "mcpClass": "MCP_TOOL",
+      "owner": "onboarding",
+      "operationClass": "COMMAND",
+      "publicationState": "INACTIVE",
+      "requiredAuthorizationCapability": "ouf.source.api.cadence.set",
+      "gatewayBindingRef": "capability://ouf.source.api.cadence.set",
+      "baseCostEnvelope": {
+        "hardMaxToolCalls": 1,
+        "hardMaxGraphCalls": 0,
+        "hardMaxDistinctObjects": 1,
+        "hardMaxResultBytes": 65536,
+        "hardMaxElapsedMs": 10000
+      },
+      "conditionalOutcomeCost": {
+        "mismatchCalls": 0,
+        "equivalentRetryCalls": 1
+      },
+      "toolEligible": true,
+      "allowedActors": [
+        "HUMAN"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "practiceRef": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+          },
+          "collection": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+          },
+          "sourceId": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,159}$"
+          },
+          "onboardingVersionId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "pollInterval": {
+            "type": "string",
+            "maxLength": 32,
+            "format": "duration"
+          },
+          "commandKey": {
+            "type": "string",
+            "description": "Use nextCommandKey from the result offering this user choice. Keep it for retries of the same arguments.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          }
+        },
+        "required": [
+          "practiceRef",
+          "collection",
+          "sourceId",
+          "onboardingVersionId",
+          "expectedVersion",
+          "pollInterval",
+          "commandKey"
+        ]
+      }
+    },
+    {
+      "toolName": "ouf.ingestion.delta.read",
+      "nextPolicy": "sourceAPI",
+      "capabilityId": "ouf.ingestion.delta.read",
+      "purpose": "Read the authorized collection?s confirmed position, schema incident and revision or resume status.",
+      "useWhen": [
+        "Read the authorized collection?s confirmed position, schema incident and revision or resume status."
+      ],
+      "doNotUseWhen": [
+        "the user asks to submit credentials or approve a human decision in chat"
+      ],
+      "preferredAlternatives": [
+        "source.api.read"
+      ],
+      "operationalLimits": {
+        "maxArgumentsBytes": 8192,
+        "maxResultBytes": 65536
+      },
+      "resultSemantics": "Read the authorized collection?s confirmed position, schema incident and revision or resume status.",
+      "securityNotes": [
+        "Requires current HUMAN delegation and owner authorization."
+      ],
+      "mcpClass": "MCP_TOOL",
+      "owner": "ingestion",
+      "operationClass": "READ",
+      "publicationState": "INACTIVE",
+      "requiredAuthorizationCapability": "ingestion.operations.read",
+      "gatewayBindingRef": "capability://ouf.ingestion.delta.read",
+      "baseCostEnvelope": {
+        "hardMaxToolCalls": 1,
+        "hardMaxGraphCalls": 0,
+        "hardMaxDistinctObjects": 1,
+        "hardMaxResultBytes": 65536,
+        "hardMaxElapsedMs": 10000
+      },
+      "conditionalOutcomeCost": {
+        "mismatchCalls": 0,
+        "equivalentRetryCalls": 1
+      },
+      "toolEligible": true,
+      "allowedActors": [
+        "HUMAN"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "pollDeadline": {"type":"string","format":"date-time","maxLength":40},
+          "incidentKey": {"type":"string","maxLength":428,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
+          "sourceId": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,159}$"
+          },
+          "collection": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+          },
+          "publicationRef": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"
+          }
+        },
+        "required": [
+          "sourceId"
+        ]
+      }
+    },
+    {
+      "toolName": "source.onboarding.notices.read",
+      "nextPolicy": "sourceAPI",
+      "capabilityId": "ouf.onboarding.schema-notices.read",
+      "purpose": "Show open source schema notices at the start of a conversation and before working on a source.",
+      "useWhen": [
+        "At the start of a conversation and before working on a source, show any visible schema notices and their next steps."
+      ],
+      "doNotUseWhen": [
+        "the user requests approval, acknowledgement or closure of an incident"
+      ],
+      "preferredAlternatives": [
+        "ouf.ingestion.delta.read"
+      ],
+      "operationalLimits": {
+        "maxArgumentsBytes": 8192,
+        "maxResultBytes": 65536
+      },
+      "resultSemantics": "Returns a bounded page of open notices filtered by the owner using current grants, with a governed next step.",
+      "securityNotes": [
+        "Requires current HUMAN delegation. The owner checks the current revision grant on each source before pagination."
+      ],
+      "mcpClass": "MCP_TOOL",
+      "owner": "onboarding",
+      "operationClass": "READ",
+      "publicationState": "INACTIVE",
+      "requiredAuthorizationCapability": "ouf.onboarding.schema-notices.read",
+      "requiredScope": "ouf.onboarding.schema-notices.read",
+      "gatewayBindingRef": "capability://ouf.onboarding.schema-notices.read",
+      "baseCostEnvelope": {
+        "hardMaxToolCalls": 1,
+        "hardMaxGraphCalls": 0,
+        "hardMaxDistinctObjects": 3,
+        "hardMaxResultBytes": 65536,
+        "hardMaxElapsedMs": 3000
+      },
+      "conditionalOutcomeCost": {
+        "mismatchCalls": 0,
+        "equivalentRetryCalls": 1
+      },
+      "toolEligible": true,
+      "allowedActors": [
+        "HUMAN"
+      ],
+      "inputSchema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "state": {"const":"OPEN"},
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3
+          },
+          "after": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9._~-]{1,512}$"
           }
         }
       }

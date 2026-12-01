@@ -475,6 +475,12 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			}
 			last = obs
 			state := nextstep.ObservedState(obs)
+			// Ingestion can still report the frozen block while the THS
+			// reviews the same observed schema and parent.
+			if ref.Read == "ouf.ingestion.delta.read" && ref.State == "REVISION_PENDING" && state == "SCHEMA_CHANGED" &&
+				ref.ObservedSchema != "" && obs["observedSchemaRef"] == ref.ObservedSchema && obs["parentVersionId"] == ref.RevisionParent {
+				continue
+			}
 			stateChanged := obs["unchanged"] != true && obs["changed"] != false && ref.State != "" && state != "" && ref.State != state
 			invalidHandoff := ref.Decision == "CHOOSE_FILE" && (obs["legacy"] == true || obs["waitUntil"] == nil)
 			version := nextstep.Version(obs)
@@ -500,12 +506,18 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 					body = maps.Clone(body)
 					body["pickerUrl"] = ref.URL
 				}
+				if ref.Read == "ouf.ingestion.delta.read" {
+					body = s.sourceAPIRevisionParent(ctx, body)
+				}
 				if projected, ok := result.Meta[batchNextMeta].(nextstep.Object); batchReview && ok {
 					return waitResult(changed, obs, projected)
 				}
 				next := s.evaluateNext(s.observedEngine(ctx, result), t.capability, args, body, false, batch)
 				if !batch {
 					next = s.publishedNext(ctx, ref.Read, args, body, next)
+				}
+				if obs["schema"] == sourceAPIConversation {
+					issueSourceAPICommandKey(obs, next)
 				}
 				return waitResult(changed, obs, next)
 			}

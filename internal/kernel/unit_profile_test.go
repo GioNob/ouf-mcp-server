@@ -72,7 +72,14 @@ func (o *unitPageOwner) Execute(_ context.Context, r orchestration.GatewayReques
 		View, ProfileID, AssetID, UnitRef string
 		Limit, Offset                     int
 	}
-	if json.Unmarshal(r.Arguments, &q) != nil || r.CapabilityID != "ouf.managed-source.preview" || q.ProfileID != unitProfile || q.Limit != 1 {
+	if json.Unmarshal(r.Arguments, &q) != nil {
+		return orchestration.GatewayResponse{}, errors.New("invalid selector")
+	}
+	capability := "ouf.managed-source.preview"
+	if q.UnitRef == "collection:0" {
+		capability = "ouf.source.api.read"
+	}
+	if r.CapabilityID != capability || q.ProfileID != unitProfile || q.Limit != 1 {
 		return orchestration.GatewayResponse{}, errors.New("unexpected preview")
 	}
 	o.offsets = append(o.offsets, q.Offset)
@@ -89,6 +96,9 @@ func (o *unitPageOwner) Execute(_ context.Context, r orchestration.GatewayReques
 			return orchestration.GatewayResponse{}, errors.New("client supplied an asset")
 		}
 		page["origin"], page["sourceKind"], page["schema"] = railObject{"assetId": unitAsset}, "FILE", "ouf.source-unit-profile.v1"
+		if q.UnitRef == "collection:0" {
+			page["origin"], page["sourceKind"], page["unitKind"] = railObject{"bindingRef": "gateway://sources/fixture", "collection": "fixture"}, "API", "COLLECTION"
+		}
 		page["schemaHash"], page["columnsHash"], page["unitRef"], page["status"] = structuralHash, columnsHash, q.UnitRef, "READY"
 	default:
 		return orchestration.GatewayResponse{}, errors.New("wrong view")
@@ -106,9 +116,16 @@ func TestUnitPlansUseVerifiedPagesAndResume(t *testing.T) { // MCP-62E-04
 	i := orchestration.Identity{ServicePrincipalID: "mcp", PrincipalID: "reader", TenantID: "tenant", ActorType: "HUMAN", Delegation: "fixture"}
 	work := []analysis.Work{{Tool: "semantic.search", Arguments: json.RawMessage(`{"q":"column_2"}`), Columns: []int{2}}}
 	var legacy analysis.Plan
-	for _, name := range []string{"COLUMNS", "table:0", "sheet:1"} {
+	for _, name := range []string{"COLUMNS", "table:0", "sheet:1", "collection:0"} {
 		t.Run(name, func(t *testing.T) {
-			s := &unitPlanStore{stop: name == "sheet:1"}
+			if name == "collection:0" {
+				for i, c := range m.Capabilities {
+					if c.ToolName == "source.api.read" {
+						m.Capabilities[i].PublicationState = "ACTIVE"
+					}
+				}
+			}
+			s := &unitPlanStore{stop: name == "sheet:1" || name == "collection:0"}
 			owner := &unitPageOwner{}
 			c := analysis.Coordinator{Store: s, Manifest: m, PreviewPageSize: 1,
 				Service: &orchestration.Service{Auth: analysisSDKAuth{}, Admission: s, Gateway: owner, FingerprintKey: make([]byte, 32)}}
@@ -143,7 +160,7 @@ func TestUnitPlansUseVerifiedPagesAndResume(t *testing.T) { // MCP-62E-04
 				t.Fatal("missing verified headers", s.saved)
 			}
 			want := []int{0, 1, 2}
-			if name == "sheet:1" {
+			if name == "sheet:1" || name == "collection:0" {
 				want = []int{1, 2}
 				id := analysis.Digest([]any{analysis.ProfileVersion, analysis.IdentityScope(i), "unit", unitProfile, name})
 				if s.saved.Profile.UnitRef != name || s.saved.Profile.SchemaHash != structuralHash || s.saved.ID != id {
@@ -162,5 +179,37 @@ func TestUnitPlansUseVerifiedPagesAndResume(t *testing.T) { // MCP-62E-04
 				}
 			}
 		})
+	}
+}
+
+func TestCollectionPlanUsesCurrentChecksum(t *testing.T) {
+	m, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, cap := range m.Capabilities {
+		if cap.NextPolicy == "sourceAPI" {
+			m.Capabilities[i].PublicationState = "ACTIVE"
+		}
+	}
+	checksum, err := m.Checksum()
+	if err != nil {
+		t.Fatal(err)
+	}
+	predecessor := manifest.AnalysisPredecessor(checksum)
+	if predecessor == "" {
+		t.Fatal("missing predecessor for the active API manifest")
+	}
+	store := &unitPlanStore{}
+	c := analysis.Coordinator{Manifest: m, Store: store, PreviewPageSize: 1, Service: &orchestration.Service{
+		Auth: analysisSDKAuth{}, Admission: store, Gateway: &unitPageOwner{}, FingerprintKey: make([]byte, 32),
+	}}
+	i := orchestration.Identity{ServicePrincipalID: "mcp", PrincipalID: "reader", TenantID: "tenant", ActorType: "HUMAN", Delegation: "fixture"}
+	work := []analysis.Work{{Tool: "semantic.search", Arguments: json.RawMessage(`{"q":"column_0"}`), Columns: []int{0}}}
+	if _, err := c.PlanUnit(t.Context(), i, fixtureUnit("collection:0"), 0, work); err != nil {
+		t.Fatal(err)
+	}
+	if store.saved.Manifest != checksum {
+		t.Fatalf("collection plan stored with %s, want running manifest %s", store.saved.Manifest, checksum)
 	}
 }
