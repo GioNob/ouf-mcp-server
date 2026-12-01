@@ -3,6 +3,7 @@ package nextstep
 import (
 	"maps"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
@@ -82,7 +83,9 @@ func (e Engine) apiCatalog(tool string, input, obs Object) Object {
 		available = append(available, option)
 	}
 	if len(available) == 0 && !more && bindings {
-		return apiBlock("SOURCE_API_NO_BINDING", "Non c'è ancora un collegamento a un verticale per il tuo ente: lo deve configurare l'amministratore dell'installazione.", "OPERATOR")
+		next := Block("SOURCE_API_NO_BINDING", "", "Non c'è ancora un collegamento a un verticale per il tuo ente: lo deve configurare l'amministratore dell'installazione.")
+		next["actor"] = "OPERATOR"
+		return next
 	}
 	allBound := !bindings && len(available) == 0 && (!more || matches(map[string]string{"catalogue.unbound": "0"}, obs, nil))
 	if allBound {
@@ -154,18 +157,23 @@ func (e Engine) apiResult(tool string, input, obs Object) Object {
 			}
 			return e.apiCall("SOURCE_API_UNIT_REQUIRED", apiRead, args)
 		}
-		reason := "PLAN_UNIT_DISCOVERY"
 		if input["practiceRef"] != nil {
 			if !e.BatchActive {
 				return ManualBlock("PUBLISHED_BATCH_UNAVAILABLE", "Chiedi all’operatore di verificare la disponibilità dell’analisi a lotti.", "OPERATOR")
 			}
-			reason = "PLAN_COLUMN_DISCOVERY"
+			const plan = "source.analysis.plan"
+			args := Object{"mode": analysis.BatchMode, "unitProfileRef": ref}
+			if e.CommandKey == nil {
+				return invalidAPIResult()
+			}
+			args["commandKey"] = e.CommandKey(plan, args, obs, input)
+			return e.apiCall("PLAN_COLUMN_DISCOVERY", plan, args)
 		}
 		args := Object{"unitProfileRef": ref, "expectedRevision": 0, "work": e.discoveryWork(obs)}
 		if e.CommandKey != nil {
 			args["commandKey"] = e.CommandKey("source.analysis.plan", args, obs, input)
 		}
-		return e.apiCall(reason, "source.analysis.plan", args)
+		return e.apiCall("PLAN_UNIT_DISCOVERY", "source.analysis.plan", args)
 	case "REJECTED":
 		corrected, ok := lookup(obs, "readiness.correctedArguments").(Object)
 		if lookup(obs, "readiness.rejectionScope") != "EXTRACTION" || !ok {

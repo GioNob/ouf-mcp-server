@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-: "${OLD_IMAGE:?deployed image ID required}" "${NEW_IMAGE:?candidate image ID required}"
+: "${OLD_IMAGE:?deployed image ID required}" "${NEW_IMAGE:?candidate image ID required}" "${SOURCE_API_PROBE:?candidate Source API test binary required}"
 dir=$(cd "$(dirname "$0")" && pwd)
 scope="d080-${GITHUB_RUN_ID:-local}-$$"
 db="$scope-db"
@@ -22,13 +22,19 @@ for ((i=0; i<30; i++)); do
 done
 sql <<'SQL'
 create role mcp_app login;
-alter default privileges for role postgres grant select,insert,update on tables to mcp_app;
+alter default privileges for role postgres grant select,insert,update,delete on tables to mcp_app;
 alter default privileges for role postgres grant usage on sequences to mcp_app;
 SQL
 docker run "${shared[@]}" -d --name "$fixture" -v "$dir:/test:ro" \
   python:3.12-alpine python -B /test/owner.py >/dev/null
 probe() { docker exec "$fixture" python -B /test/probe.py "$@"; }
 probe wait-owner
+source_api_probe() {
+  docker run "${shared[@]}" --rm --entrypoint /app/source-api.test \
+    -v "$SOURCE_API_PROBE:/app/source-api.test:ro" \
+    -e 'MCP_PREDECESSOR_SOURCE_API_DATABASE_URL=postgres://mcp_app@127.0.0.1/mcp_test?sslmode=disable' \
+    "$NEW_IMAGE" -test.run '^TestPredecessorReturnSourceAPIRead$' -test.v
+}
 
 migrate() {
   docker run "${shared[@]}" --rm \
@@ -122,6 +128,7 @@ candidate_history=$(schema_history "$after")
 [[ "$(cut -d'|' -f1 <<< "$candidate_history")" == "$(seq 1 29)" ]]
 [[ "$(schema_history "$before")" == "$predecessor_history" ]]
 start "$NEW_IMAGE" candidate
+source_api_probe
 probe read-predecessor
 probe seed candidate
 new_witness=$(witness candidate)
@@ -156,6 +163,7 @@ probe batch-isolated
 stop
 
 start "$NEW_IMAGE" candidate-resume
+source_api_probe
 probe resume-batch
 owner_ref=
 for ((i=0; i<75; i++)); do
@@ -169,5 +177,5 @@ SQL
   sleep 1
 done
 [[ -n "$owner_ref" && "$owner_ref" == "$(probe batch-reconciled)" ]]
-echo "PASS predecessor-return (schema $before -> $after): legacy compatibility, batch isolation and reconciliation" \
+echo "PASS predecessor-return (schema $before -> $after): legacy compatibility, batch isolation and Source API reconciliation" \
   | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

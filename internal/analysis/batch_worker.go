@@ -266,7 +266,7 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 			return results, pause, err
 		}
 	} else {
-		epoch, err := c.Epoch(ctx, i)
+		epoch, err := c.Epoch(ctx, i, job.Profile.UnitRef)
 		if err != nil || epoch != job.Epoch {
 			code := "ANALYSIS_AUTHORITY_UNAVAILABLE"
 			if errors.Is(err, orchestration.ErrUnauthorized) {

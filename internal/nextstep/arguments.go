@@ -105,13 +105,18 @@ func CheckTargets(next Object, valid func(string, Object, bool) bool) Object {
 		return ManualBlock(reason, "Verifica i riferimenti necessari per proseguire.", "OPERATOR")
 	}
 	options, ok := next["alternatives"].([]Object)
+	empty := ok && len(options) == 0
 	if !ok {
-		items, _ := next["alternatives"].([]any)
+		items, isList := next["alternatives"].([]any)
+		empty = isList && len(items) == 0
 		for _, item := range items {
 			if option, ok := item.(Object); ok {
 				options = append(options, option)
 			}
 		}
+	}
+	if empty && next["actor"] == "OPERATOR" {
+		return next
 	}
 	kept := make([]Object, 0, len(options))
 	for _, option := range options {

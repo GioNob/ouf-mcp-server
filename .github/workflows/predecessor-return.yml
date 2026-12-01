@@ -27,6 +27,12 @@ jobs:
           persist-credentials: false
       - name: Test predecessor pin configuration
         run: node --test scripts/predecessor_return/test_pins.mjs
+      - uses: actions/setup-go@v6
+        with: {go-version: '1.27.4', cache: true}
+      - name: Build candidate Source API probe
+        run: |
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/predecessor-source-api.test" ./internal/kernel
+          printf 'SOURCE_API_PROBE=%s\n' "$RUNNER_TEMP/predecessor-source-api.test" >> "$GITHUB_ENV"
       - name: Download and verify the governed predecessor
         env:
           GH_TOKEN: ${{ github.token }}

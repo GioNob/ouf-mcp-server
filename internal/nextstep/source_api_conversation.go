@@ -221,28 +221,29 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 		return e.apiPoll("SOURCE_API_DELTA_RUNNING", status, args, obs, input["pollDeadline"], "DELTA_COMPLETE", "FAILED", "BLOCKED", "ABORTED", "SCHEMA_CHANGED", "POSITION_LOST")
 	case "DELTA_COMPLETE":
 		if tool != apiDelta && obs["incidentKey"] != nil {
-			return e.apiCall("SCHEMA_CHANGED", apiDelta, apiDeltaArgs(obs))
+			return e.apiReadSchemaIncident(obs)
 		}
 		if obs["definitive"] == true {
 			return apiDone("SOURCE_API_DELTA_COMPLETE", "L’acquisizione periodica ha un esito definitivo.", "SUCCEEDED")
 		}
 	case "SCHEMA_NOTICE_AVAILABLE":
-		return e.apiCall("SCHEMA_CHANGED", apiDelta, apiDeltaArgs(obs))
+		return e.apiReadSchemaIncident(obs)
 	case "SCHEMA_CHANGED":
 		if tool != apiDelta {
-			return e.apiCall("SCHEMA_CHANGED", apiDelta, apiDeltaArgs(obs))
+			return e.apiReadSchemaIncident(obs)
 		}
-		args := selectFields(obs, "sourceId", "parentVersionId", "expectedVersion", "configurationHash", "incidentKey", "observedSchemaRef", "unitProfileRef")
-		args["publicationEffect"] = "NEW_PUBLICATION_MAY_START_ACQUISITION"
-		return e.apiOwnerCommand("NEW_PUBLICATION_REQUIRED", "source.onboarding.revision.prepare", args, obs)
+		return ManualBlock("NEW_PUBLICATION_REQUIRED", "Chiedi all’operatore di esaminare la revisione dello schema nella THS.", "OPERATOR")
 	case "REVISION_PENDING":
 		args := apiDeltaArgs(obs)
 		if e.Issue != nil && e.Valid(apiDelta, args) {
 			return e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: "SOURCE_REVIEW", Decision: "APPROVE_OR_REJECT", Actor: "HUMAN_THS", Tool: apiDelta}, args, obs)
 		}
+		if e.Available != nil && !e.Available(apiDelta) {
+			return ManualBlock("SOURCE_REVIEW", "Riprendi la revisione in attesa nella THS.", "HUMAN_THS")
+		}
 	case "RESUME_RUNNING":
-		if tool != apiDelta && obs["deadline"] == nil {
-			return e.apiCall("SCHEMA_CHANGED", apiDelta, apiDeltaArgs(obs))
+		if tool != apiDelta && (obs["deadline"] == nil || e.Available != nil && !e.Available(apiDelta)) {
+			return e.apiReadSchemaIncident(obs)
 		}
 		return e.apiResumePoll(input, obs)
 	case "POSITION_LOST":
@@ -257,6 +258,13 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 
 func apiDeltaArgs(obs Object) Object {
 	return selectFields(obs, "sourceId", "collection", "incidentKey")
+}
+
+func (e Engine) apiReadSchemaIncident(obs Object) Object {
+	if e.Available != nil && !e.Available(apiDelta) {
+		return ManualBlock("SCHEMA_CHANGED", "Chiedi all’operatore di esaminare l’avviso di schema nella THS.", "OPERATOR")
+	}
+	return e.apiCall("SCHEMA_CHANGED", apiDelta, apiDeltaArgs(obs))
 }
 
 func apiPositionLost(obs Object) Object {

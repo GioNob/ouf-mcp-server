@@ -175,7 +175,7 @@ func batchStartForRead(ctx context.Context, c analysis.Coordinator, i orchestrat
 	if err != nil {
 		return analysis.BatchStart{}, false, err
 	}
-	epoch, err := c.Epoch(ctx, i)
+	epoch, err := c.Epoch(ctx, i, start.Profile.UnitRef)
 	if err == nil && epoch != start.Epoch {
 		err = analysis.ErrEpochChanged
 	}

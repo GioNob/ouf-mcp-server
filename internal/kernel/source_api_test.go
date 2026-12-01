@@ -273,10 +273,14 @@ func (f *apiFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if f.origins[profile] == nil || args["unitRef"] != "collection:0" {
 				f.t.Error("wrong pin", args)
 			}
-			send(200, railObject{"schema": "ouf.source-unit-profile.v1", "sourceKind": "API", "unitKind": "COLLECTION", "view": "UNIT", "status": "READY",
+			out := railObject{"schema": "ouf.source-unit-profile.v1", "sourceKind": "API", "unitKind": "COLLECTION", "view": "UNIT", "status": "READY",
 				"origin": f.origins[profile], "unitRef": "collection:0", "profileId": profile,
 				"profileVersion": 2, "schemaHash": structuralHash, "columnCount": 1, "hasMore": false, "offset": 0,
-				"columns": []railObject{{"ordinal": 0, "name": "id", "sample": "discard-fixture"}}})
+				"columns": []railObject{{"ordinal": 0, "name": "id", "sample": "discard-fixture"}}}
+			if args["practiceRef"] != nil {
+				out["practiceRef"] = args["practiceRef"]
+			}
+			send(200, out)
 		} else if source, ok := args["sourceId"].(string); ok {
 			for _, receipt := range f.receipts {
 				if receipt["sourceId"] == source {
@@ -431,10 +435,14 @@ func TestSourceAPIRail(t *testing.T) {
 		args := railObject{"bindingRef": "gateway://sources/" + name}
 		next := run(collections, args, name == "temporary")
 		if name == "temporary" {
-			if next["action"] != "POLL" || next["pollAfterSeconds"].(float64) < 23 || next["deadline"] == nil {
+			wait, _ := next["arguments"].(railObject)
+			if next["action"] != "POLL" || next["tool"] != "ouf.wait" || wait["waitRef"] == nil ||
+				next["pollAfterSeconds"].(float64) < 23 || next["deadline"] == nil {
 				t.Fatal(next)
 			}
-			early := follow(next, collections, true)
+			// A repeated direct call still hits the durable budget while the
+			// signed wait is pending. Advance the fixture past Retry-After.
+			early := run(collections, args, true)
 			smaller := run(collections, railObject{"bindingRef": args["bindingRef"], "limit": 1}, true)
 			polls, _, _ := fixture.counts()
 			if smaller["action"] != "POLL" || early["action"] != "POLL" || polls != 1 {
@@ -445,7 +453,7 @@ func TestSourceAPIRail(t *testing.T) {
 				budget.NotBefore = time.Now().Add(-time.Second)
 			}
 			store.mu.Unlock()
-			next = follow(next, collections, false)
+			next = run(collections, args, false)
 		}
 		prepared := follow(next, prepare, name == "lost-committed")
 		switch name {
@@ -518,6 +526,62 @@ type apiOnlyAuth struct{}
 
 func (apiOnlyAuth) Authorize(_ context.Context, req orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
 	return orchestration.AuthorizationDecision{Allowed: req.CapabilityID == "ouf.source.api.read", DecisionRef: "fixture"}, nil
+}
+
+func TestSourceAPIPracticeStartsGovernedBatch(t *testing.T) {
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const read, plan, granted = "source.api.read", "source.analysis.plan", "ouf.source.api.read"
+	for i, c := range snapshot.Capabilities {
+		if c.ToolName == read {
+			snapshot.Capabilities[i].PublicationState = "ACTIVE"
+		}
+	}
+	profile := uuid.NewString()
+	fixture := &apiFixture{t: t, origins: map[string]railObject{profile: {"bindingRef": "gateway://sources/fixture", "collection": "fixture"}}}
+	upstream := httptest.NewTLSServer(fixture)
+	defer upstream.Close()
+	gateway, err := httpclient.NewGateway(upstream.URL, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gateway.Client = upstream.Client()
+	store := &batchSDKStore{}
+	service := &orchestration.Service{Admission: store, Auth: mandateTestAuth{apiOnlyAuth{}}, Gateway: gateway, FingerprintKey: make([]byte, 32)}
+	handler, err := handlerWithManifest(slog.Default(), service, nil, false, "", snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
+	server := httptest.NewTestServer(t, governedTestHandler(handler, scope, granted, mandateTestIngress(t, &mandateTestIssuer{}, scope, granted)))
+	session := connectRevisionSession(t, server.URL, server.Client())
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: read, Arguments: railObject{
+		"view": "UNIT", "practiceRef": "practice-a", "profileId": profile, "unitRef": "collection:0",
+	}})
+	if err != nil || result.IsError {
+		t.Fatalf("read: %v %v", result, err)
+	}
+	next := checkNext(t, nextContract(t), result)
+	args, _ := next["arguments"].(railObject)
+	if next["tool"] != plan || next["reasonCode"] != "PLAN_COLUMN_DISCOVERY" || args["mode"] != analysis.BatchMode || len(args) != 3 {
+		t.Fatal("expected a batch continuation without caller-authored work", next)
+	}
+	result, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: plan, Arguments: args})
+	if err != nil || result.IsError {
+		t.Fatalf("plan: %v %v", result, err)
+	}
+	if body := ownerObject(result); body["mode"] != analysis.BatchMode || body["phase"] != "RUNNING" {
+		t.Fatal("expected a governed batch", body)
+	}
+	store.mu.Lock()
+	start := store.start
+	store.mu.Unlock()
+	if start.Mandate.State != "ACTIVE" || start.Profile.ProfileID != profile ||
+		start.Profile.UnitRef != "collection:0" || start.Profile.AssetID != "" || store.plans != 0 {
+		t.Fatal("collection did not start a batch pinned to the owner profile", start)
+	}
 }
 
 // Pause the first worker on each side of its committed dispatch transition.

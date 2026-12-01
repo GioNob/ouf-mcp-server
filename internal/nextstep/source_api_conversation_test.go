@@ -141,6 +141,9 @@ func TestD109TwoCollections(t *testing.T) {
 		ref := Object{"profileId": profile, "profileVersion": 1, "unitRef": "collection:0", "schemaHash": hash}
 		step(owner("UNIT_REQUIRED", Object{"unitProfileRef": ref}), "CALL_TOOL", "SOURCE_API_UNIT_REQUIRED", apiRead)
 		step(Object{"status": "READY", "profileId": profile, "profileVersion": 1, "unitRef": "collection:0", "schemaHash": hash, "columns": []any{Object{"name": "id"}}}, "CALL_TOOL", "PLAN_COLUMN_DISCOVERY", "source.analysis.plan")
+		if input["mode"] != "BATCH_V1" || !reflect.DeepEqual(input["unitProfileRef"], ref) || len(input) != 3 {
+			t.Fatalf("expected a batch start bound to the collection profile: %v", input)
+		}
 		// Analysis results and the draft are owner attestations. Their existing
 		// machinery is exercised by the published-batch and onboarding suites.
 		tool, input = "source.onboarding.create", Object{"sourceId": collection}
@@ -190,11 +193,21 @@ func TestD109TwoCollections(t *testing.T) {
 	maps.Copy(delta, Object{"incidentKey": "incident-a", "observedSchemaRef": "schema-a", "parentVersionId": uuid.NewString(), "expectedVersion": 3,
 		"configurationHash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		"unitProfileRef":    Object{"profileId": uuid.NewString(), "profileVersion": 2, "unitRef": "collection:0", "schemaHash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}})
-	step(owner("SCHEMA_CHANGED", delta), "CALL_TOOL", "NEW_PUBLICATION_REQUIRED", "source.onboarding.revision.prepare")
+	step(owner("SCHEMA_CHANGED", delta), "BLOCKED", "NEW_PUBLICATION_REQUIRED", "")
 	wait(owner("REVISION_PENDING", delta), "SOURCE_REVIEW", "APPROVE_OR_REJECT", apiDelta)
 	step(owner("RESUME_RUNNING", delta), "POLL", "SCHEMA_CHANGED", apiDelta)
 	step(owner("POSITION_LOST", delta), "BLOCKED", "POSITION_LOST", "")
 	step(owner("DELTA_COMPLETE", delta), "DONE", "SOURCE_API_DELTA_COMPLETE", "")
+
+	// With the deployed capability inactive, a pending review still directs
+	// the user to the THS without issuing a token for an inaccessible read.
+	delete(inputs, apiDelta)
+	tool, input = apiRead, Object{"view": "OPEN"}
+	blocked := step(owner("REVISION_PENDING", delta), "BLOCKED", "SOURCE_REVIEW", "")
+	if blocked["actor"] != "HUMAN_THS" || blocked["tool"] != nil {
+		t.Fatal(blocked)
+	}
+	step(owner("SCHEMA_NOTICE_AVAILABLE", delta), "BLOCKED", "SCHEMA_CHANGED", "")
 }
 
 func TestD109PollKeepsEarlierDeadline(t *testing.T) {

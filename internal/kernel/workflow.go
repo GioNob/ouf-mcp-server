@@ -89,7 +89,9 @@ func (s *workflowServer) commandKey(ctx context.Context, tool string, args, obs,
 	if tool == "source.analysis.plan" && s.analysisService != nil {
 		i, _ := ctx.Value(identityKey{}).(requestIdentity)
 		c := analysis.Coordinator{Service: s.analysisService, Manifest: s.manifest}
-		if epoch, err := c.Epoch(ctx, i.Identity); err == nil && epoch != "" {
+		unit, _ := args["unitProfileRef"].(nextstep.Object)
+		unitRef, _ := unit["unitRef"].(string)
+		if epoch, err := c.Epoch(ctx, i.Identity, unitRef); err == nil && epoch != "" {
 			seed = append(seed, epoch)
 		}
 	}

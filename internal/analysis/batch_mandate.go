@@ -74,6 +74,7 @@ type BatchStartBinding struct {
 	Installation, Issuer, Audience, Workload, Tenant, Subject, Client string
 	StartRef, Mode, AssetID, ProfileID, SchemaHash, CommandKey        string
 	Scope                                                             []string
+	UnitProfileRef                                                    *UnitProfileRef `json:"unitProfileRef,omitempty"`
 }
 
 // The signature is verified by the Gateway. MCP compares the authenticated
