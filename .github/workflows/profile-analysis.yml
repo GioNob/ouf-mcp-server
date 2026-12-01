@@ -25,7 +25,7 @@ jobs:
       - run: go mod download
       - name: Verify native formatting
         run: |
-          unformatted=$(gofmt -l internal/analysis +            internal/adapter/postgres/profile_analysis.go internal/adapter/postgres/profile_analysis_integration_test.go +            internal/kernel/profile_analysis.go internal/kernel/profile_analysis_test.go internal/orchestration/window_budget_wait.go)
+          unformatted=$(gofmt -l internal/analysis internal/adapter/postgres/profile_analysis.go internal/adapter/postgres/profile_analysis_integration_test.go internal/kernel/profile_analysis.go internal/kernel/profile_analysis_test.go internal/orchestration/window_budget_wait.go)
           if [[ -n "$unformatted" ]]; then
             printf '%s\n' "$unformatted"
             exit 1

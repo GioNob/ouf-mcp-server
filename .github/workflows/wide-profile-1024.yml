@@ -15,7 +15,7 @@ jobs:
         with: {go-version: '1.27.4', cache: true}
       - name: Verify native formatting
         run: |
-          unformatted=$(gofmt -l internal/orchestration/managed_schema_budget{,_test}.go +            internal/orchestration/service.go internal/orchestration/operational_budget.go +            internal/kernel/kernel.go internal/kernel/managed_file_test.go cmd/ouf-mcp/main.go)
+          unformatted=$(gofmt -l internal/orchestration/managed_schema_budget{,_test}.go internal/orchestration/service.go internal/orchestration/operational_budget.go internal/kernel/kernel.go internal/kernel/managed_file_test.go cmd/ouf-mcp/main.go)
           if [[ -n "$unformatted" ]]; then
             printf '%s\n' "$unformatted"
             exit 1
