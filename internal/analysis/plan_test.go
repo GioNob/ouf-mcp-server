@@ -17,7 +17,7 @@ func fixture(t *testing.T, n int) (Scope, Profile, *manifest.Snapshot) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	return Scope{"mcp", "actor", "tenant"}, Profile{uuid.NewString(), uuid.NewString(), 1, "sha256:" + strings.Repeat("a", 64), n}, m
+	return Scope{"mcp", "actor", "tenant"}, Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), Version: 1, SchemaHash: "sha256:" + strings.Repeat("a", 64), ColumnCount: n}, m
 }
 func TestReadRetryTimeUsesLatestBound(t *testing.T) {
 	now := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)

@@ -21,7 +21,8 @@ const reformulationHistory = `, discovery as (
 	from budget_profile b join ouf_mcp.profile_analysis p using(service_principal_id,principal_id,tenant_id)
 	join ouf_mcp.profile_analysis_task t using(analysis_id)
 	cross join lateral jsonb_array_elements_text(t.task->'columns') col(n)
-	where p.profile->>'assetId'=b.asset and p.profile->>'profileId'=b.profile_id and t.task->>'tool'='semantic.discovery.request'
+	where p.profile->>'assetId'=b.asset and p.profile->>'profileId'=b.profile_id
+	 and coalesce(p.profile->>'unitRef','')=b.unit_ref and t.task->>'tool'='semantic.discovery.request'
 ), numbered as (
 	select *,row_number() over(partition by analysis_id,column_number order by position) as task_number
 	from discovery
@@ -30,11 +31,24 @@ const reformulationHistory = `, discovery as (
 	group by column_number,intent,analysis_id
 ), retained as (
 	select column_number,max(copies) as uses from copies group by column_number,intent
-) select column_number,sum(uses)::int as used from retained group by column_number`
+), batch as (
+	select c.ordinal as column_number,count(*) as uses
+	from budget_profile b join ouf_mcp.profile_analysis p using(service_principal_id,principal_id,tenant_id)
+	join ouf_mcp.analysis_batch_choice c using(analysis_id)
+	where p.profile->>'assetId'=b.asset and p.profile->>'profileId'=b.profile_id
+	 and coalesce(p.profile->>'unitRef','')=b.unit_ref and c.action='REFORMULATE'
+	group by c.ordinal
+) select column_number,sum(uses)::int as used from (
+	select column_number,uses from retained union all select column_number,uses from batch
+) totals group by column_number`
 
 func lockProfileBudget(ctx context.Context, tx pgx.Tx, p analysis.Plan) error {
+	key := []any{"column-reformulations", p.Scope, p.Profile.AssetID, p.Profile.ProfileID}
+	if p.Profile.UnitRef != "" {
+		key = append(key, p.Profile.UnitRef)
+	}
 	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtextextended($1,0))`,
-		analysis.Digest([]any{"column-reformulations", p.Scope, p.Profile.AssetID, p.Profile.ProfileID}))
+		analysis.Digest(key))
 	return err
 }
 
@@ -44,7 +58,7 @@ const reformulationColumns = `select c.ordinal,c.task_id,coalesce(history.used,0
 	join ouf_mcp.profile_analysis p0 using(analysis_id)
 	left join ouf_mcp.analysis_published_plan pub using(analysis_id)
 	left join lateral (with budget_profile as (select p0.service_principal_id,p0.principal_id,p0.tenant_id,
-	 p0.profile->>'assetId' as asset,p0.profile->>'profileId' as profile_id)` + reformulationHistory + `) history on history.column_number=c.ordinal
+	 p0.profile->>'assetId' as asset,p0.profile->>'profileId' as profile_id,coalesce(p0.profile->>'unitRef','') as unit_ref)` + reformulationHistory + `) history on history.column_number=c.ordinal
 	where p0.analysis_id=$1 and p0.service_principal_id=$2 and p0.principal_id=$3 and p0.tenant_id=$4
 	 and p0.manifest_checksum=any($5::char(64)[]) and c.request_id=$6 and c.task_id is not null
 	 and c.empty_candidate_page and c.outcome->>'reasonCode' in ('DISCOVERY_DECISION_REQUIRED','DISCOVERY_EVIDENCE_UNAVAILABLE')
@@ -132,8 +146,8 @@ func profileUsage(ctx context.Context, tx pgx.Tx, p analysis.Plan) (map[int]int,
 		return nil, err
 	}
 	const query = `with budget_profile as (select $1::text as service_principal_id,$2::text as principal_id,
-		$3::text as tenant_id,$4::text as asset,$5::text as profile_id)` + reformulationHistory
-	rows, err := tx.Query(ctx, query, p.Scope.Service, p.Scope.Principal, p.Scope.Tenant, p.Profile.AssetID, p.Profile.ProfileID)
+		$3::text as tenant_id,$4::text as asset,$5::text as profile_id,$6::text as unit_ref)` + reformulationHistory
+	rows, err := tx.Query(ctx, query, p.Scope.Service, p.Scope.Principal, p.Scope.Tenant, p.Profile.AssetID, p.Profile.ProfileID, p.Profile.UnitRef)
 	if err != nil {
 		return nil, err
 	}
@@ -152,6 +166,11 @@ func profileUsage(ctx context.Context, tx pgx.Tx, p analysis.Plan) (map[int]int,
 func takeReformulation(ctx context.Context, tx pgx.Tx, p analysis.Plan, ordinal, previouslyUsed, limit int) (bool, error) {
 	if previouslyUsed >= limit || limit > analysis.MaxColumnReformulations {
 		return false, nil
+	}
+	if p.Profile.UnitRef != "" {
+		// Unit attempts are counted from the tasks committed in this
+		// transaction. The asset/profile cache serves only the batch rail.
+		return true, nil
 	}
 	tag, err := tx.Exec(ctx, `insert into ouf_mcp.analysis_reformulation_budget as b
 		(service_principal_id,principal_id,tenant_id,asset_id,profile_id,ordinal,used)

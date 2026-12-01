@@ -39,8 +39,11 @@ func finishColumnDecision(ctx context.Context, tx pgx.Tx, attempt uuid.UUID, d o
 		using(service_principal_id,principal_id,tenant_id) where a.attempt_id=$1 and c.`+key+`=$2 and c.decision_attempt is null
 		and a.state='SUCCEEDED' and a.idempotency_key=c.`+key+`::text
 		and a.capability_id=case when $3 then 'ouf.semantic.propose' else 'ouf.managed-source.onboarding.create' end
-		and ($3 or (p.profile->>'assetId'=$4 and p.profile->>'profileId'=$5 and c.header=any($6::text[])))
-		for update of p`, attempt, d.Key, d.Proposal, d.Asset, d.Profile, d.Excluded).Scan(&id)
+		and ($3 or (p.profile->>'profileId'=$5 and c.header=any($6::text[]) and
+		    case when $7='' then p.profile->>'assetId'=$4 and p.profile->>'unitRef' is null
+		         when $7='table:0' then p.profile->>'unitRef' is null and p.profile->>'mode' is null and (p.profile->>'profileVersion')::bigint=$9
+		         else p.profile->>'unitRef'=$7 and p.profile->>'schemaHash'=$8 and (p.profile->>'profileVersion')::bigint=$9 end))
+		for update of p`, attempt, d.Key, d.Proposal, d.Asset, d.Profile, d.Excluded, d.UnitRef, d.UnitSchemaHash, d.UnitVersion).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

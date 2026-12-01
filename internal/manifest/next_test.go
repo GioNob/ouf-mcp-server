@@ -16,8 +16,8 @@ func TestInputConstraintMatchesPublishedOneOfBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"source.analysis.plan":              {"(assetId, expectedRevision, profileId, work)", "(commandKey, replanOf)", "(column, commandKey, intent, replanOf, requestId)"},
-		"source.analysis.read":              {"(analysisId)", "(analysisId, view=STATUS)", "(analysisId, view=SUMMARY)", "(analysisId, cursor, view=SUMMARY)"},
+		"source.analysis.plan":              {"(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash)", "(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash, unitProfileRef)", "(assetId, expectedRevision, profileId, work)", "(expectedRevision, unitProfileRef, work)", "(commandKey, replanOf)", "(column, commandKey, intent, replanOf, requestId)"},
+		"source.analysis.read":              {"(analysisId)", "(analysisId, view=STATUS)", "(analysisId, view=SUMMARY)", "(analysisId, cursor, view=SUMMARY)", "(analysisId, view=BATCH)", "(analysisId, batchId, cursor, ordinal, view=CANDIDATES)"},
 		"ouf.operations.incidents":          {"()", "(snapshot=true)", "(cursor)", "(coverage=true, snapshot=true)", "(coverage=true, cursor)", "(resumeFrom)"},
 		"authorization.permissions.read":    {"(view=ROLES)", "(view=CAPABILITIES)", "(subjectId)", "(externalRoleRef)"},
 		"authorization.permissions.propose": {"(grantId, operation, reason)", "(operation=REPLACE_ROLES, reason, roleCatalogue)"},
@@ -25,7 +25,20 @@ func TestInputConstraintMatchesPublishedOneOfBranches(t *testing.T) {
 			"(artifactType, authorityRef, commandKey, definition, labels, localName, namespace, ownerRef, semanticId, semanticVersion)",
 			"(artifactType=ONTOLOGY, authorityRef, commandKey, labels, localName, mediaType=text/turtle, namespace, ownerRef, rdfTurtle, semanticId, semanticVersion)",
 		},
-		"source.file.preview":             {"(assetId, profileId)", "(assetId, jobId)", "(view=ASSETS)", "(assetId, profileId, view=COLUMNS)", "(assetId, distinctValuesCursor, profileId, view=COLUMNS)"},
+		"semantic.approval.request": {
+			"(commandKey, expectedRowVersion, revisionId, validationRunId)",
+			"(analysisId, commandKey, expectedRowVersion, projection=BATCH_V1, revisionId, validationRunId)",
+			"(analysisId, batchAction=ADD, commandKey, item, projection=BATCH_V1, reviewContextRef)",
+			"(analysisId, batchAction=REMOVE, commandKey, item, projection=BATCH_V1, reviewContextRef)",
+			"(analysisId, batchAction=SUBMIT, commandKey, projection=BATCH_V1, reviewBatchId, reviewContextRef)",
+			"(analysisId, batchAction=RESUBMIT, commandKey, projection=BATCH_V1, reviewBatchId, reviewContextRef)",
+			"(batchAction=ADD, commandKey, item, reviewContextRef)",
+			"(batchAction=REMOVE, commandKey, item, reviewContextRef)",
+			"(batchAction=SUBMIT, commandKey, reviewBatchId, reviewContextRef)",
+			"(batchAction=RESUBMIT, commandKey, reviewBatchId, reviewContextRef)",
+		},
+		"semantic.proposal.read":          {"(commandKey)", "(analysisId, commandKey, projection=BATCH_V1)", "(analysisId, projection=BATCH_V1, reviewContextRef)", "(analysisId, projection=BATCH_V1, reviewBatchId)", "(reviewContextRef)", "(reviewBatchId)"},
+		"source.file.preview":             {"(assetId, mode=BATCH_V1, profileId)", "(assetId, profileId)", "(assetId, jobId)", "(view=ASSETS)", "(assetId, profileId, view=COLUMNS)", "(assetId, distinctValuesCursor, profileId, view=COLUMNS)", "(profileId, view=UNITS)", "(profileId, unitRef, view=UNIT)", "(distinctValuesCursor, profileId, unitRef, view=UNIT)"},
 		"source.onboarding.read":          {"(onboardingVersionId, sourceId)", "(sourceId, view=LATEST)"},
 		"source.onboarding.revision.read": {"(onboardingVersionId, sourceId)", "(commandKey, parentVersionId, sourceId)"},
 	}
@@ -105,10 +118,22 @@ func TestAnalysisPlanInputFormsAreExclusive(t *testing.T) {
 		}
 		id := strings.Repeat("b", 64)
 		key := "00000000-0000-4000-8000-000000000001"
+		hash := "sha256:" + id
+		work := []any{map[string]any{"tool": "semantic.search", "columns": []any{0}, "arguments": map[string]any{"q": "name"}}}
+		unit := map[string]any{"profileId": key, "profileVersion": 2, "unitRef": "sheet:1", "schemaHash": hash}
+		csvUnit := map[string]any{"profileId": key, "profileVersion": 2, "unitRef": "table:0", "schemaHash": hash}
 		for _, tc := range []struct {
 			args map[string]any
 			want bool
 		}{
+			{map[string]any{"assetId": key, "profileId": key, "expectedRevision": 0, "work": work}, true},
+			{map[string]any{"unitProfileRef": unit, "expectedRevision": 0, "work": work}, true},
+			{map[string]any{"unitProfileRef": unit, "assetId": key, "profileId": key, "expectedRevision": 0, "work": work}, false},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key}, true},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": unit}, true},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": csvUnit}, false},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": unit, "work": work}, false},
+			{map[string]any{"unitProfileRef": unit, "expectedRevision": 0, "work": work, "replanOf": id, "commandKey": key}, false},
 			{map[string]any{"replanOf": id, "commandKey": key}, true},
 			{map[string]any{"replanOf": id, "commandKey": key, "column": 0, "requestId": key, "intent": strings.Repeat("è", 2000)}, true},
 			{map[string]any{"replanOf": id, "commandKey": key, "column": 0, "requestId": key, "intent": strings.Repeat("è", 2001)}, false},

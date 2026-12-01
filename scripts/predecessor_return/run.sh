@@ -35,6 +35,7 @@ migrate() {
     -e 'MCP_DATABASE_URL=postgres://postgres@127.0.0.1/mcp_test?sslmode=disable' "$1" migrate
 }
 schema() { sql -c 'select max(version) from ouf_mcp.schema_migration'; }
+schema_history() { sql -c 'select version,checksum from ouf_mcp.schema_migration order by version'; }
 start() {
   local image=$1 phase=$2
   docker run "${shared[@]}" -d --name "$app" \
@@ -55,6 +56,19 @@ start() {
   fi
 }
 stop() { docker stop "$app" >/dev/null && docker rm "$app" >/dev/null; }
+
+batch_checkpoint() {
+  sql -v id="$batch_id" <<'SQL'
+select to_jsonb(p) from ouf_mcp.profile_analysis p where analysis_id=:'id';
+select to_jsonb(t) from ouf_mcp.profile_analysis_task t where analysis_id=:'id' order by ordinal;
+select to_jsonb(c) from ouf_mcp.analysis_column c where analysis_id=:'id' order by ordinal;
+select to_jsonb(c) from ouf_mcp.analysis_counts c where analysis_id=:'id' order by seq;
+select to_jsonb(b) from ouf_mcp.analysis_batch_column b where analysis_id=:'id' order by ordinal;
+select to_jsonb(o) from ouf_mcp.analysis_batch_offer o where analysis_id=:'id' order by batch_id;
+select to_jsonb(r) from ouf_mcp.analysis_batch_receipt r where analysis_id=:'id' order by command_key;
+select to_jsonb(c) from ouf_mcp.analysis_batch_choice c where analysis_id=:'id' order by command_key,ordinal;
+SQL
+}
 
 # Join each phase's actual command to its audit, reconciled budget and claim.
 # Keep stable IDs as witnesses across migrations and the final retry.
@@ -97,6 +111,9 @@ stop
 migrate "$NEW_IMAGE"
 after=$(schema)
 echo "Candidate schema $after"
+if [[ "${PREDECESSOR:-}" == 753d99fddaf635234d1752fe2ec89922a1cb6f37 ]]; then
+  [[ "$before" == 22 && "$after" == 27 ]]
+fi
 if [[ "${PREDECESSOR:-}" == 092bcdc2f5cc7e20a41c6c419e3e5466da822448 ]]; then
   [[ "$before" == 15 && ( "$after" == 16 || "$after" == 17 ) ]]
 fi
@@ -115,6 +132,7 @@ if [[ "${PREDECESSOR:-}" == 2a25eb48566d06ae2952e2feb9fc619592fc7570 ]]; then
   sql < "$dir/../../internal/adapter/postgres/migrations/022_expired_candidate_decision.sql"
   [[ "$(schema)" == 22 ]]
 fi
+candidate_history=$(schema_history)
 start "$NEW_IMAGE" candidate
 if [[ "${PREDECESSOR:-}" == ea4033ef04579e5bbd59b897133bffa09bc0a803 ]]; then
   # MCP-50T-09: candidate must execute the exact ea4033e plan before return.
@@ -124,12 +142,48 @@ else
 fi
 probe seed candidate
 new_witness=$(witness candidate)
-stop
+candidate_manifest=$(sql -c "select manifest_checksum from ouf_mcp.tool_attempt
+  where idempotency_key='d080-discovery-key-candidate' and capability_id='ouf.semantic.discovery'")
+[[ "$candidate_manifest" =~ ^[0-9a-f]{64}$ ]]
+batch_id=$(sql -v manifest="$candidate_manifest" < "$dir/seed_batch.sql")
+[[ "$batch_id" =~ ^[0-9a-f]{64}$ ]]
+probe seed-batch "$batch_id"
+docker kill "$app" >/dev/null
+docker rm "$app" >/dev/null
+effect_key=$(sql -v id="$batch_id" <<'SQL'
+select c.effect_key from ouf_mcp.analysis_batch_choice c
+join ouf_mcp.analysis_batch_column b using(analysis_id,ordinal)
+where c.analysis_id=:'id' and c.ordinal=0 and c.effect_state='PENDING'
+  and b.state='RUNNING' and b.work_stage='PROPOSE' and b.transport_fence=b.fence;
+SQL
+)
+[[ "$effect_key" =~ ^[0-9a-f-]{36}$ ]]
+checkpoint=$(batch_checkpoint)
 
 start "$OLD_IMAGE" predecessor-return
 probe return
+returned_history=$(schema_history)
+[[ "$returned_history" == "$candidate_history" ]]
 [[ "$(witness predecessor)" == "$old_witness" ]]
 [[ "$(witness candidate)" == "$new_witness" ]]
 witness return >/dev/null
-echo "PASS predecessor-return (schema $before -> $after): reads, writes and deduplicated retries" \
+probe batch-isolated
+[[ "$(batch_checkpoint)" == "$checkpoint" ]]
+stop
+
+start "$NEW_IMAGE" candidate-resume
+probe resume-batch
+owner_ref=
+for ((i=0; i<75; i++)); do
+  owner_ref=$(sql -v id="$batch_id" -v key="$effect_key" <<'SQL'
+select owner_ref from ouf_mcp.analysis_batch_choice
+where analysis_id=:'id' and ordinal=0 and effect_key=:'key'
+  and effect_state='REFUSED' and effect_code='SEMANTIC_VALIDATION_FAILED';
+SQL
+  )
+  if [[ -n "$owner_ref" ]]; then break; fi
+  sleep 1
+done
+[[ -n "$owner_ref" && "$owner_ref" == "$(probe batch-reconciled)" ]]
+echo "PASS predecessor-return (schema $before -> $after): legacy compatibility, batch isolation and reconciliation" \
   | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

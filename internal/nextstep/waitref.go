@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
@@ -36,7 +39,10 @@ type WaitRef struct {
 	LinkOwner string   `json:"o,omitempty"`
 }
 
-type Signer struct{ cipher cipher.AEAD }
+type Signer struct {
+	cipher            cipher.AEAD
+	batchPollNonceKey []byte
+}
 
 func NewSigner(key []byte) (*Signer, error) {
 	if len(key) != 32 {
@@ -50,7 +56,9 @@ func NewSigner(key []byte) (*Signer, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Signer{aead}, nil
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte("ouf.next-step.v1/batch-poll/nonce"))
+	return &Signer{cipher: aead, batchPollNonceKey: mac.Sum(nil)}, nil
 }
 
 func Version(obs Object) string {
@@ -89,7 +97,7 @@ func (r WaitRef) MatchesResource(obs Object) bool {
 	if obs == nil {
 		return false
 	}
-	for _, field := range []string{"requestId", "jobId", "analysisId", "handoffId", "sourceId", "onboardingVersionId", "commandKey", "proposalId"} {
+	for _, field := range []string{"requestId", "jobId", "analysisId", "handoffId", "sourceId", "onboardingVersionId", "commandKey", "proposalId", "reviewBatchId"} {
 		if expected, bound := r.Args[field]; bound {
 			if current, present := obs[field]; present {
 				s, ok := current.(string)
@@ -98,6 +106,12 @@ func (r WaitRef) MatchesResource(obs Object) bool {
 				}
 			}
 		}
+	}
+	if r.Reason == ReviewBatch {
+		if obs["changed"] == false && Version(obs) == r.Version && obs["reviewBatchId"] == nil {
+			return true
+		}
+		return r.Resource != "" && obs["reviewBatchId"] == r.Resource
 	}
 	return r.Resource == "" || Resource(obs) == r.Resource
 }
@@ -245,6 +259,9 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 		Decision: r.Decision, Reason: r.Reason, LinkEnd: linkEnd,
 	}
 	ref.State = ObservedState(obs)
+	if r.Reason == ReviewBatch {
+		ref.Resource, _ = obs["reviewBatchId"].(string)
+	}
 	if semantic {
 		ref.LinkOwner = "onboarding"
 	}
@@ -258,7 +275,11 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 	} else if at.After(now) {
 		ref.NotBefore = at.UTC().Format(time.RFC3339Nano)
 	}
-	token, err := s.seal(ref, binding)
+	tokenRef := ref
+	if args["projection"] == analysis.BatchMode {
+		tokenRef.URL = ""
+	}
+	token, err := s.seal(tokenRef, binding)
 	if err != nil {
 		return manual("WAIT_REFERENCE_LIMIT", "Consulta lo stato della decisione.")
 	}
@@ -266,6 +287,10 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 }
 
 func (s *Signer) seal(ref WaitRef, binding []byte) (string, error) {
+	return s.sealWait(ref, binding, false)
+}
+
+func (s *Signer) sealWait(ref WaitRef, binding []byte, stable bool) (string, error) {
 	if s == nil || len(binding) == 0 {
 		return "", errors.New("missing wait configuration")
 	}
@@ -274,7 +299,15 @@ func (s *Signer) seal(ref WaitRef, binding []byte) (string, error) {
 		return "", err
 	}
 	nonce := make([]byte, s.cipher.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
+	if stable {
+		// Stable batch polls repeat the ciphertext only for identical data and
+		// identity binding. Derive the nonce using a separate key.
+		mac := hmac.New(sha256.New, s.batchPollNonceKey)
+		mac.Write(binary.BigEndian.AppendUint64(nil, uint64(len(binding))))
+		mac.Write(binding)
+		mac.Write(body)
+		copy(nonce, mac.Sum(nil))
+	} else if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
 	token := base64.RawURLEncoding.EncodeToString(s.cipher.Seal(nonce, nonce, body, binding))
@@ -319,16 +352,17 @@ func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time)
 	}
 	args := next["arguments"].(Object)
 	reason := next["reasonCode"].(string)
+	stable := read == "source.analysis.read" && args["view"] == "STATUS" && IsBatchStatusPoll(reason)
 	deadline, _ := next["deadline"].(string)
 	ref := WaitRef{Read: read, Args: args, Reason: reason, Terminal: next["terminalStates"].([]string),
 		NotBefore: due.UTC().Format(time.RFC3339Nano), Deadline: deadline, State: ObservedState(obs), Version: PollVersion(obs)}
 	if read == "ouf.ingestion.status" {
 		ref.Resource = Resource(obs)
 	}
-	token, err := s.seal(ref, binding)
+	token, err := s.sealWait(ref, binding, stable)
 	if err != nil && s != nil && len(binding) != 0 {
 		ref.ArgsHash, ref.Args = argumentDigest(args), nil
-		token, err = s.seal(ref, binding)
+		token, err = s.sealWait(ref, binding, stable)
 		ref.Args = args
 	}
 	if err != nil {
@@ -342,6 +376,9 @@ func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time)
 func (s *Signer) Postpone(binding []byte, ref WaitRef, due, expiry time.Time) Object {
 	if previous, err := time.Parse(time.RFC3339Nano, ref.NotBefore); err == nil && previous.After(due) {
 		due = previous
+	}
+	if (IsBatchStatusPoll(ref.Reason) || ref.Args["projection"] == analysis.BatchMode) && !due.Before(expiry) {
+		return ref.Block("WAIT_DEADLINE_EXPIRED", "Rileggi lo stato dell’analisi alla scadenza della finestra.")
 	}
 	ref.NotBefore = due.UTC().Format(time.RFC3339Nano)
 	ref.Deadline = expiry.UTC().Format(time.RFC3339Nano)
@@ -396,6 +433,10 @@ func (r WaitRef) ReadArgs() Object {
 
 func (r WaitRef) Next(token string) Object {
 	if len(r.Terminal) != 0 {
+		return r.pollNext(token, time.Now())
+	}
+	if r.Args["projection"] == analysis.BatchMode && r.URL == "" {
+		r.Terminal = []string{"DECIDED", "EXPIRED", "ACTIVE", "BLOCKED"}
 		return r.pollNext(token, time.Now())
 	}
 	s := call("WAIT_FOR_HUMAN", r.Reason, "ouf.wait", Object{"waitRef": token})

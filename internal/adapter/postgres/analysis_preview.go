@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	manifestpkg "github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -15,8 +16,9 @@ func (s *Store) PreviewProgress(ctx context.Context, scope analysis.Scope, id, m
 	var raw []byte
 	var headers []string
 	err := s.pool.QueryRow(ctx, `select profile,headers from ouf_mcp.analysis_preview_progress
-		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4 and manifest_checksum=$5`,
-		id, scope.Service, scope.Principal, scope.Tenant, manifest).Scan(&raw, &headers)
+		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4
+		  and manifest_checksum=any($5::char(64)[]) and batch_columns is null`,
+		id, scope.Service, scope.Principal, scope.Tenant, manifestpkg.AnalysisManifests(manifest)).Scan(&raw, &headers)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return profile, nil, nil
 	}
@@ -35,16 +37,21 @@ func (s *Store) SavePreviewPage(ctx context.Context, scope analysis.Scope, id, m
 	if err != nil {
 		return err
 	}
+	storedManifest := manifest
+	if old := manifestpkg.AnalysisPredecessor(manifest); profile.UnitRef == "" && old != "" {
+		storedManifest = old
+	}
 	tag, err := s.pool.Exec(ctx, `insert into ouf_mcp.analysis_preview_progress as p
 		(analysis_id,service_principal_id,principal_id,tenant_id,manifest_checksum,profile,headers)
 		select $1,$2,$3,$4,$5,$6,$7 where $8::int=0
-		on conflict do nothing`, id, scope.Service, scope.Principal, scope.Tenant, manifest, pin, page, offset)
+		on conflict do nothing`, id, scope.Service, scope.Principal, scope.Tenant, storedManifest, pin, page, offset)
 	if err != nil || tag.RowsAffected() == 1 {
 		return err
 	}
 	tag, err = s.pool.Exec(ctx, `update ouf_mcp.analysis_preview_progress set headers=headers || $7::text[]
-		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4 and manifest_checksum=$5
-		  and profile=$6 and cardinality(headers)=$8`, id, scope.Service, scope.Principal, scope.Tenant, manifest, pin, page, offset)
+		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4
+		  and manifest_checksum=any($5::char(64)[]) and batch_columns is null
+		  and profile=$6 and cardinality(headers)=$8`, id, scope.Service, scope.Principal, scope.Tenant, manifestpkg.AnalysisManifests(manifest), pin, page, offset)
 	if err != nil || tag.RowsAffected() == 1 {
 		return err
 	}

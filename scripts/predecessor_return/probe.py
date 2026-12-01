@@ -1,5 +1,6 @@
 """Exercise the unmodified MCP server over its production HTTP routes."""
 
+from base64 import urlsafe_b64encode
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -15,7 +16,9 @@ IDENTITY = {
     "X-OUF-Tenant-ID": "ci", "X-OUF-Actor-Type": "HUMAN",
     "X-OUF-Authentication-Context-Ref": "1", "X-OUF-Token-Issuer": "fixture",
     "X-OUF-Token-Audience": "gateway",
-    "X-OUF-Granted-Scopes": "ouf.managed-source.preview ouf.semantic.discovery ouf.system.status ouf.semantic.search",
+    "X-OUF-Granted-Scopes": "ouf.managed-source.preview ouf.semantic.discovery ouf.system.status ouf.semantic.search "
+                          "ouf.semantic.discovery.status ouf.semantic.discovery.candidates ouf.semantic.propose "
+                          "ouf.semantic.proposal.read ouf.semantic.review.prepare",
 }
 
 
@@ -47,12 +50,14 @@ def wait_ready(owner):
             time.sleep(1)
 
 
-def rpc(method, **params):
+def rpc(method, *, delegation=None, **params):
     params["_meta"] = {"io.modelcontextprotocol/protocolVersion": PROTOCOL,
                        "io.modelcontextprotocol/clientCapabilities": {},
                        "io.modelcontextprotocol/clientInfo": {"name": "predecessor-return", "version": "1"}}
     headers = {**IDENTITY, "Accept": "application/json, text/event-stream",
                "Mcp-Protocol-Version": PROTOCOL, "Mcp-Method": method}
+    if delegation:
+        headers["X-OUF-Delegation"] = delegation
     if "name" in params:
         headers["Mcp-Name"] = params["name"]
     rpc_id = str(uuid4())
@@ -93,12 +98,6 @@ def replay(phase, original):
     assert result["readArguments"] == {"requestId": original}
 
 
-# An analysis is bound to the capability manifest that planned it (manifest checksum fence).
-# A version reading an analysis planned under a different manifest must refuse it with this
-# stable, non-retryable code and leave it untouched; it never returns a changed view.
-FENCED = {"code": "ANALYSIS_NOT_FOUND_OR_SCOPE_CHANGED", "retryable": False}
-
-
 def read_analysis(analysis_id, read_by):
     result = rpc("tools/call", name="source.analysis.read", arguments={"analysisId": analysis_id})
     payload = json.loads(result["content"][0]["text"])
@@ -114,18 +113,88 @@ def read_analysis(analysis_id, read_by):
     return bool(result.get("isError")), payload
 
 
-def verify_analysis(written_by, read_by, own):
+def verify_analysis(written_by, read_by):
     saved = json.loads(Path(f"/tmp/{written_by}.json").read_text())
     refused, view = read_analysis(saved["view"]["analysisId"], read_by)
-    if not refused:
-        assert view == saved["view"], f"changed {written_by} analysis on {read_by}"
-        outcome = "identical"
-    else:
-        assert not own, f"{read_by} refused its own analysis: {view}"
-        assert view == FENCED, f"unexpected refusal of {written_by} analysis on {read_by}: {view}"
-        outcome = "fenced (planned under another manifest)"
-    print(f"Analysis written by {written_by}, read by {read_by}: {outcome}", flush=True)
+    assert not refused, f"{read_by} refused {written_by} legacy analysis: {view}"
+    assert view == saved["view"], f"changed {written_by} legacy analysis on {read_by}"
     return saved
+
+
+def batch_tool(name, **arguments):
+    claims = json.dumps({"v": 1, "purpose": "mcp-execute", "exp": int(time.time()) + 59}).encode()
+    proof = urlsafe_b64encode(claims).decode().rstrip("=") + ".d080-fixture"
+    result = rpc("tools/call", name=name, arguments=arguments, delegation=proof)
+    assert not result.get("isError"), (name, result)
+    body = result["structuredContent"]
+    assert body["next"]["contract"] == "ouf.next-step.v1"
+    return body
+
+
+def batch_owner_state():
+    return request(8081, "/batch-effect")
+
+
+def seed_batch(analysis_id):
+    offer = batch_tool("source.analysis.read", analysisId=analysis_id, view="BATCH")
+    assert [item["ordinal"] for item in offer["items"]] == [0, 1]
+    command = {
+        "analysisId": analysis_id, "batchId": offer["batchId"],
+        "expectedRevision": offer["expectedRevision"], "commandKey": str(uuid4()),
+        "decisions": [{"ordinal": 0, "action": "PROPOSE", "proposal": {
+            "commandKey": "chat-key", "semanticId": "urn:fixture:NewProperty", "artifactType": "PROPERTY",
+            "namespace": "ouf", "localName": "NewProperty", "ownerRef": "owner", "authorityRef": "authority",
+            "semanticVersion": "1.0.0", "labels": {"it": "Proprieta"}, "definition": {},
+        }}],
+    }
+    receipt = batch_tool("source.analysis.decide", **command)
+    assert receipt["decisions"] == [{"ordinal": 0, "action": "PROPOSE", "status": "RECORDED"}]
+    assert receipt["revision"] == offer["expectedRevision"] + 1
+    del receipt["next"]
+    saved = {"command": command, "receipt": receipt}
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        effect = batch_owner_state()
+        if effect["dispatches"]:
+            assert effect["dispatches"] == 1 and effect["reads"] == 0
+            assert UUID(effect["commandKey"]).int and UUID(effect["revisionId"]).int
+            saved["effect"] = effect
+            Path("/tmp/batch.json").write_text(json.dumps(saved))
+            return
+        time.sleep(0.05)
+    raise AssertionError("candidate did not dispatch the recorded proposal")
+
+
+def verify_batch_isolation():
+    saved = json.loads(Path("/tmp/batch.json").read_text())
+    refused, view = read_analysis(saved["command"]["analysisId"], "predecessor-return")
+    assert refused and view["code"] == "ANALYSIS_NOT_FOUND_OR_SCOPE_CHANGED" and view["retryable"] is False
+    assert batch_owner_state() == saved["effect"], "predecessor touched the in-flight effect"
+
+
+def resume_batch():
+    saved = json.loads(Path("/tmp/batch.json").read_text())
+    command = saved["command"]
+    analysis_id = command["analysisId"]
+    head = batch_tool("source.analysis.read", analysisId=analysis_id, view="STATUS")
+    assert head["mode"] == "BATCH_V1" and head["revision"] == saved["receipt"]["revision"]
+    offer = batch_tool("source.analysis.read", analysisId=analysis_id, view="BATCH")
+    assert offer["batchId"] != command["batchId"]
+    items = offer["items"]
+    if items and items[0]["ordinal"] == 0:
+        # Reconciliation may already have reopened the chosen column after validation.
+        assert items[0]["reasonCode"] == "SEMANTIC_VALIDATION_FAILED"
+        items = items[1:]
+    assert [item["ordinal"] for item in items] == [1]
+    receipt = batch_tool("source.analysis.decide", **command)
+    del receipt["next"]
+    assert receipt == saved["receipt"], "candidate changed the durable decision receipt"
+
+
+def verify_batch_reconciliation():
+    saved = json.loads(Path("/tmp/batch.json").read_text())
+    assert batch_owner_state() == {**saved["effect"], "reads": 1}, "expected one receipt read and one mutation"
+    print(saved["effect"]["revisionId"])
 
 
 def verify_return():
@@ -135,7 +204,7 @@ def verify_return():
                      {**IDENTITY, "X-OUF-Authorization-Decision-Ref": "d080:1:ouf.system.status"})
     assert status["module"] == "MCP" and status["status"] == "HEALTHY" and status["partial"] is False
     for phase in ("predecessor", "candidate"):
-        saved = verify_analysis(phase, "predecessor-return", own=phase == "predecessor")
+        saved = verify_analysis(phase, "predecessor-return")
         replay(phase, saved["requestId"])
     original = json.loads(Path("/tmp/predecessor.json").read_text())["view"]
     extension = tool("source.analysis.plan", assetId=original["profile"]["assetId"],
@@ -159,7 +228,7 @@ if __name__ == "__main__":
         case ["seed", phase] if phase in ("predecessor", "candidate"):
             seed(phase)
         case ["execute-predecessor"]:
-            saved = verify_analysis("predecessor", "candidate", own=True)
+            saved = verify_analysis("predecessor", "candidate")
             view = saved["view"]
             task = tool("source.analysis.step", analysisId=view["analysisId"], taskId=view["tasks"][0]["taskId"])
             assert task["state"] == "SUCCEEDED" and task["result"] == {"items": []}
@@ -168,8 +237,16 @@ if __name__ == "__main__":
             assert saved["view"]["tasks"][0]["state"] == "SUCCEEDED"
             Path("/tmp/predecessor.json").write_text(json.dumps(saved))
         case ["read-predecessor"]:
-            verify_analysis("predecessor", "candidate", own=False)
+            verify_analysis("predecessor", "candidate")
         case ["return"]:
             verify_return()
+        case ["seed-batch", analysis_id]:
+            seed_batch(analysis_id)
+        case ["batch-isolated"]:
+            verify_batch_isolation()
+        case ["resume-batch"]:
+            resume_batch()
+        case ["batch-reconciled"]:
+            verify_batch_reconciliation()
         case _:
             sys.exit("unknown probe")

@@ -44,15 +44,38 @@ func SummaryLimits(m *manifest.Snapshot) (Limits, error) {
 }
 
 func previewPage(body []byte, asset, profile string, pin Profile, offset, limit int) (Profile, []string, error) {
-	var page struct {
-		Profile
-		View               string
-		Offset, NextOffset *int
-		HasMore            *bool
-		Columns            []json.RawMessage
+	return parseProfilePage(body, asset, profile, nil, pin, offset, limit)
+}
+
+func parseProfilePage(body []byte, asset, profile string, unit *UnitProfileRef, pin Profile, offset, limit int) (Profile, []string, error) {
+	page, columns, err := verifiedProfilePage(body, asset, profile, unit, pin, offset, limit)
+	if err != nil {
+		return Profile{}, nil, err
 	}
-	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &page) != nil || !page.Profile.Valid() || !CanonicalUUID(page.AssetID) || !CanonicalUUID(page.ProfileID) || page.SchemaHash != strings.ToLower(page.SchemaHash) || page.AssetID != asset || page.ProfileID != profile ||
-		page.View != "COLUMNS" || page.Offset == nil || *page.Offset != offset || (offset > 0 && page.Profile != pin) ||
+	names := make([]string, len(columns))
+	for i, col := range columns {
+		names[i] = col.Name
+	}
+	return page, names, nil
+}
+
+type previewColumn struct {
+	Name string
+	Raw  json.RawMessage
+}
+
+func verifiedProfilePage(body []byte, asset, profile string, unit *UnitProfileRef, pin Profile, offset, limit int) (Profile, []previewColumn, error) {
+	var page profilePage
+	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &page) != nil {
+		return Profile{}, nil, ErrProfile
+	}
+	view, err := page.normalize(unit)
+	if err != nil {
+		return Profile{}, nil, err
+	}
+	if !page.Profile.Valid() || !CanonicalUUID(page.AssetID) || !CanonicalUUID(page.ProfileID) || page.SchemaHash != strings.ToLower(page.SchemaHash) ||
+		((unit == nil || asset != "") && page.AssetID != asset) || page.ProfileID != profile ||
+		page.View != view || page.Offset == nil || *page.Offset != offset || (offset > 0 && page.Profile != pin) ||
 		len(page.Columns) == 0 || len(page.Columns) > limit {
 		return Profile{}, nil, ErrProfile
 	}
@@ -61,21 +84,22 @@ func previewPage(body []byte, asset, profile string, pin Profile, offset, limit 
 		(*page.HasMore && (page.NextOffset == nil || *page.NextOffset != end)) || (page.NextOffset != nil && *page.NextOffset != end) {
 		return Profile{}, nil, ErrProfile
 	}
-	names := make([]string, len(page.Columns))
+	columns := make([]previewColumn, len(page.Columns))
 	for i, raw := range page.Columns {
 		var col struct {
 			Ordinal *int
 			Name    json.RawMessage
 		}
-		if json.Unmarshal(raw, &col) != nil || (col.Ordinal != nil && *col.Ordinal != offset+i) {
+		if json.Unmarshal(raw, &col) != nil || (unit != nil && col.Ordinal == nil) || (col.Ordinal != nil && *col.Ordinal != offset+i) {
 			return Profile{}, nil, ErrProfile
 		}
 		var name string
 		if json.Unmarshal(col.Name, &name) == nil && UsableColumnName(name) {
-			names[i] = name
+			columns[i].Name = name
 		}
+		columns[i].Raw = raw
 	}
-	return page.Profile, names, nil
+	return page.Profile, columns, nil
 }
 
 func UsableColumnName(name string) bool {
@@ -332,9 +356,10 @@ func OpenPosition(token string, key []byte, scope Scope, id string, now time.Tim
 }
 
 type Hint struct {
-	DecisionRequired                                            bool   `json:",omitempty"`
-	OwnerReason                                                 string `json:",omitempty"`
-	NotBefore                                                   string `json:",omitempty"`
+	UnitProfileRef                                              *UnitProfileRef `json:"unitProfileRef,omitempty"`
+	DecisionRequired                                            bool            `json:",omitempty"`
+	OwnerReason                                                 string          `json:",omitempty"`
+	NotBefore                                                   string          `json:",omitempty"`
 	Tool, TaskID, RequestID, AssetID, ProfileID, Header, Reason string
 	Ordinal                                                     int
 	Revision                                                    int64

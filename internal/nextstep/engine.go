@@ -34,6 +34,7 @@ type Engine struct {
 	CanPropose          func() bool
 	DecisionKeys        func(string, string) (string, string, error)
 	ReformulationColumn func(string, string) (int, bool)
+	WaitRead            bool // Evaluating the result of a signed internal wait read.
 	PublishedLanguages  []string
 	WaitMaxSeconds      int
 	PollIntervalSeconds int
@@ -43,17 +44,28 @@ type Engine struct {
 	Now                 func() time.Time
 	AnalysisID          func(string, string) string
 	CommandKey          func(string, Object, Object, Object) string
+	batchPollStart      time.Time
 }
 
 func step(action, reason, message string) Object {
 	return Object{"contract": Contract, "action": action, "reasonCode": reason, "userMessage": message}
 }
 
-func Block(reason, tool, message string) Object {
+type manualOption struct {
+	tool, reason, message string
+	args                  Object
+}
+
+func Block(reason, tool, message string, options ...manualOption) Object {
 	s := step("BLOCKED", reason, message)
 	alts := []Object{}
 	if tool != "" {
 		alts = append(alts, Object{"action": "CALL_TOOL", "reasonCode": reason, "tool": tool, "userMessage": message})
+	}
+	for _, option := range options {
+		if option.tool != "" {
+			alts = append(alts, Object{"action": "CALL_TOOL", "reasonCode": option.reason, "tool": option.tool, "userMessage": option.message, "arguments": option.args})
+		}
 	}
 	s["actor"], s["alternatives"] = "AGENT", alts
 	return s
@@ -318,6 +330,8 @@ func (e Engine) project(r manifest.Rule, obs, input Object) Object {
 					value = ref
 				}
 			}
+		case "#batchItem":
+			value = batchItem(obs, input)
 		case "#true":
 			value = true
 		case "#uuid":
@@ -328,11 +342,24 @@ func (e Engine) project(r manifest.Rule, obs, input Object) Object {
 			value = uuid.NewString()
 		case "#zero":
 			value = 0
+		case "#unitProfileRef":
+			value = profileRef(obs)
+		case "#batchSchemaHash":
+			if hash, ok := obs["schemaHash"].(string); ok {
+				value = strings.TrimPrefix(hash, "sha256:")
+			}
 		case "#discovery":
 			value = e.discoveryWork(obs)
 		}
 		if value != nil {
 			args[k] = value
+		}
+	}
+	if r.Tool == "source.onboarding.create" {
+		if p, ok := obs["profile"].(Object); ok && p["unitRef"] != nil {
+			args["unitProfileRef"] = profileRef(p)
+			delete(args, "assetId")
+			delete(args, "profileId")
 		}
 	}
 	if r.Args["commandKey"] == "#uuid" {
@@ -658,6 +685,18 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		}
 		return ManualBlock("READ_ORIGINAL_RECEIPT", "Verifica la ricevuta del comando originale.", "OPERATOR")
 	}
+	if batchTool(c.ToolName) {
+		if IsReviewBatch(obs) {
+			return e.reviewBatch(c.ToolName, input, obs)
+		}
+		if input["reviewBatchId"] != nil || input["reviewContextRef"] != nil || input["batchAction"] != nil ||
+			(obs["reviewBatchId"] != nil && obs["items"] != nil) {
+			if c.ToolName == proposalRead && obs["changed"] == false && input["expectedVersion"] != nil {
+				return e.batchUnchanged(input, obs)
+			}
+			return unknownBatch()
+		}
+	}
 	for path, allowed := range policy.Vocabulary {
 		if path == "activationProgress.readiness_phase" && obs["allowedActions"] != nil {
 			continue
@@ -675,6 +714,9 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 	for _, r := range policy.Rules {
 		if !matches(r.When, obs, input) {
 			continue
+		}
+		if r.Reason == "SOURCE_UNIT_SELECTION_REQUIRED" {
+			return e.unitSelection(input, obs, r)
 		}
 		switch r.Action {
 		case "BLOCKED":
@@ -756,6 +798,12 @@ func (e Engine) ownerCall(reason, tool string, args, obs Object) Object {
 	return e.ownerNext(call("CALL_TOOL", reason, tool, args), tool, obs)
 }
 
+func (e Engine) ownerPoll(reason, tool string, args, obs Object, terminal []string) Object {
+	next := call("POLL", reason, tool, args)
+	next["terminalStates"] = terminal
+	return e.ownerNext(next, tool, obs)
+}
+
 // ownerNext is the emission boundary for automatic continuations. POLL
 // supplies a local floor. A CALL_TOOL needs a wait only for a future bound.
 func (e Engine) ownerNext(next Object, read string, obs Object) Object {
@@ -764,9 +812,21 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 		return next
 	}
 	now := e.clock()
+	pollStart := now
+	if !e.batchPollStart.IsZero() {
+		pollStart = e.batchPollStart
+	}
 	var floor time.Time
 	if action == "POLL" {
-		floor = now.Add(time.Duration(max(orchestration.PollIntervalSeconds, e.PollIntervalSeconds)) * time.Second)
+		interval := time.Duration(max(orchestration.PollIntervalSeconds, e.PollIntervalSeconds)) * time.Second
+		if !e.batchPollStart.IsZero() && e.WaitMaxSeconds > 0 {
+			window := time.Duration(e.WaitMaxSeconds) * time.Second
+			if interval >= window {
+				// Leave time to read STATUS before the signed window expires.
+				interval = window / 2
+			}
+		}
+		floor = pollStart.Add(interval)
 	}
 	reason, _ := next["reasonCode"].(string)
 	admission := AdmissionWindowCode(reason) && next["deadline"] != nil
@@ -820,7 +880,8 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 		next["contract"] = checkedOwnerCall{tool: tool, arguments: argumentDigest(args)}
 		return next
 	}
-	if (ownerReason == "OWNER_TIMEOUT" || ownerReason == "TRANSIENT_OWNER_WAIT") && due.After(now) && !admission {
+	// The signed batch reason selects the durable STATUS observation in ouf.wait.
+	if reason != AnalysisRunning && (ownerReason == "OWNER_TIMEOUT" || ownerReason == "TRANSIENT_OWNER_WAIT") && due.After(now) && !admission {
 		next["reasonCode"] = ownerReason
 	}
 	if next["terminalStates"] == nil {
@@ -831,7 +892,7 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 		return ManualBlock("RETRY_WINDOW_UNAVAILABLE", "Verifica la scadenza del lavoro con l’owner.", "OPERATOR")
 	}
 	if !end.IsZero() && !admission {
-		if !now.Before(end) {
+		if !now.Before(end) || (reason == AnalysisRunning && !due.Before(end)) {
 			if next["tool"] == read {
 				return (WaitRef{Read: read, Args: args}).Block("WAIT_DEADLINE_EXPIRED", "L’attesa è scaduta. Rileggi l’esito registrato su richiesta dell’utente.")
 			}
@@ -839,7 +900,7 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 		}
 		next["deadline"] = end.UTC().Format(time.RFC3339Nano)
 	}
-	return e.Signer.issuePoll(e.Binding, next, obs, now, due)
+	return e.Signer.issuePoll(e.Binding, next, obs, pollStart, due)
 }
 
 func (e Engine) machineDeadline(obs Object) (time.Time, bool) {
@@ -1002,6 +1063,9 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 			}
 		}
 	}
+	if next := e.reviewBatchFailure(c.ToolName, code, args, obs); next != nil {
+		return next
+	}
 	if next := e.draftFailure(c.ToolName, code, status, args, obs); next != nil {
 		return next
 	}
@@ -1053,6 +1117,12 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 			target = c.ToolName
 		}
 		if r.Action == "BLOCKED" {
+			if target == "source.file.upload" && analysis.OwnerUnitError(code) != nil {
+				if c.ToolName == target {
+					return ManualBlock(code, r.Message, "AGENT")
+				}
+				return Block(code, target, r.Message)
+			}
 			if c.ToolName == "authorization.permissions.propose" && target == "authorization.proposal.read" {
 				return ManualBlock(code, "Verifica nella THS l’esito della proposta prima di inviare altri comandi.", "HUMAN_THS")
 			}
@@ -1080,6 +1150,12 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 			return ManualBlock(code, "Verifica i riferimenti necessari per proseguire.", "OPERATOR")
 		}
 		s := call(r.Action, code, target, projected)
+		if code == "ONB_UNIT_REJECTED" {
+			rejection, _ := lookup(obs, "rejection.code").(string)
+			if message := UnitRejectionMessage(rejection); message != "" {
+				s["userMessage"] = message
+			}
+		}
 		if r.Action == "POLL" {
 			s["terminalStates"] = r.Terminal
 		}

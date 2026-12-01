@@ -23,6 +23,8 @@ Il workflow parte su push, pull request o avvio manuale. Per cambiare predecesso
 
 ## Sequenza e condizioni di successo
 
+Per il treno #135, il check parte dal predecessore #123 con le migrazioni 001–022 e applica il batch 023–027. Al ritorno verifica che versioni e checksum della storia siano intatti. T2 parte da 028. I commenti SQL che citano la numerazione precedente o la vecchia riserva T2 sono storici e fanno parte dei byte coperti dai checksum.
+
 | Fase | Operazioni e verifiche |
 |---|---|
 | Predecessore | Esegue `ouf-mcp migrate` sul database vuoto. Il server deve dare 204 a `/health/ready`. Tramite MCP crea un'analisi con una task e avvia una `semantic.discovery.request`. Una query collega il tentativo riuscito al claim, all'evento di audit, alla prenotazione riconciliata e alla finestra con consumo registrato. |

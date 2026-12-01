@@ -200,7 +200,7 @@ func (s *workflowServer) registerWait(c manifest.Capability) {
 		})
 }
 
-func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, token string) *mcp.CallToolResult {
+func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, token string) (response *mcp.CallToolResult) {
 	w := s.waits
 	binding := waitBinding(ctx)
 	ref, err := w.signer.Open(token, binding)
@@ -215,6 +215,18 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	if !ok || (!machine && t.capability.OperationClass != "READ") || ref.Read == "ouf.wait" || !s.valid(ref.Read, ref.Args) {
 		return errorResult("WAIT_REFERENCE_INVALID", false)
 	}
+	batchStatus := machine && nextstep.IsBatchStatusPoll(ref.Reason) && ref.Read == "source.analysis.read" && ref.Args["view"] == "STATUS"
+	batchReview := ref.Read == "semantic.proposal.read" && ref.Args["projection"] == analysis.BatchMode
+	batch := batchStatus || s.batchReadSelector(ctx, ref.Read, ref.Args)
+	defer func() {
+		if batch {
+			markBatchResult(response)
+			id, _ := ref.Args["analysisId"].(string)
+			if body, ok := response.StructuredContent.(nextstep.Object); ok && analysis.ValidateID(id) == nil {
+				body["analysisId"] = id
+			}
+		}
+	}()
 	stop := func(code string) *mcp.CallToolResult {
 		next := ref.Block(code, "Consulta lo stato aggiornato della decisione.")
 		if machine {
@@ -224,6 +236,13 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		result.IsError = true
 		return result
 	}
+	requestCtx := ctx
+	expired := func(last nextstep.Object) *mcp.CallToolResult {
+		if batchReview && ref.Resource != "" {
+			return waitResult(true, last, s.engine(requestCtx).BatchReviewExpiredRead(ref.Args, ref.Resource))
+		}
+		return stop("WAIT_DEADLINE_EXPIRED")
+	}
 	due, _ := time.Parse(time.RFC3339Nano, ref.NotBefore)
 	exp, err := time.Parse(time.RFC3339Nano, ref.Deadline)
 	if machine && ref.Deadline == "" && !due.IsZero() {
@@ -231,7 +250,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		exp, err = due.Add(time.Duration(w.maxSeconds)*time.Second), nil
 	}
 	if err != nil || !time.Now().Before(exp) {
-		return stop("WAIT_DEADLINE_EXPIRED")
+		return expired(nil)
 	}
 	linkEnd, _ := time.Parse(time.RFC3339Nano, ref.LinkEnd)
 	// Refresh from a complete authorized observation before exposing a new
@@ -286,7 +305,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			}
 		}
 		if !time.Now().Before(exp) {
-			return stop("WAIT_DEADLINE_EXPIRED")
+			return expired(nil)
 		}
 		next := w.signer.Postpone(binding, ref, end, exp)
 		return waitError(result, next)
@@ -331,13 +350,16 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	var last nextstep.Object
 	finish := func() *mcp.CallToolResult {
 		if !time.Now().Before(exp) {
-			return stop("WAIT_DEADLINE_EXPIRED")
+			return expired(last)
 		}
 		if ctx.Err() == context.Canceled || time.Now().Before(until) {
 			return stop("WAIT_OBSERVATION_UNAVAILABLE")
 		}
 		if refreshLink() && !time.Now().Before(due) {
 			return waitResult(false, last, ref.Refresh(s.engine(ctx), nextstep.Object{"notBefore": due.UTC().Format(time.RFC3339Nano)}))
+		}
+		if batchStatus {
+			return waitResult(false, last, w.signer.Postpone(binding, ref, time.Now().Add(w.interval), exp))
 		}
 		return waitResult(false, last, ref.Next(token))
 	}
@@ -392,7 +414,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			return finish()
 		case response := <-ch:
 			if !time.Now().Before(exp) {
-				return stop("WAIT_DEADLINE_EXPIRED")
+				return expired(last)
 			}
 			if response.Val == nil && response.Err == nil {
 				// Another replica already owns this tick of the signed wait.
@@ -402,8 +424,23 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			if response.Err != nil || !ok || result == nil {
 				return finish()
 			}
+			batch = batch || result.Meta[batchResultMeta] == true
 			body := ownerObject(result)
 			obs := nextstep.Observation(ref.Read, ref.Args, body)
+			if batchStatus {
+				projected, _ := result.Meta[batchNextMeta].(nextstep.Object)
+				if result.IsError {
+					return waitError(result, s.engine(ctx).BatchNext(ref.Read, args, body, true))
+				}
+				if body["mode"] != analysis.BatchMode || body["analysisId"] != ref.Args["analysisId"] || projected == nil {
+					return stop("WAIT_RESOURCE_CHANGED")
+				}
+				last = nextstep.Object{"analysisId": body["analysisId"], "phase": body["phase"], "revision": body["revision"], "counts": body["counts"]}
+				if projected["action"] == "POLL" {
+					continue
+				}
+				return waitResult(true, last, projected)
+			}
 			if result.IsError {
 				if code, ok := body["code"].(string); ok && nextstep.AdmissionWindowCode(code) {
 					return windowRefusal(result)
@@ -415,10 +452,13 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 						return waitError(result, projected)
 					}
 				}
-				next := s.observedEngine(ctx, result).Evaluate(t.capability, s.manifest.NextPolicies[t.capability.NextPolicy], args, body, true)
+				if projected, ok := result.Meta[batchNextMeta].(nextstep.Object); batchReview && ok {
+					return waitError(result, projected)
+				}
+				next := s.evaluateNext(s.observedEngine(ctx, result), t.capability, args, body, true, batch)
 				return waitError(result, next)
 			}
-			if machine && body["next"] != nil && summaryInput(ref.Read, ref.Args) {
+			if machine && body["next"] != nil && (summaryInput(ref.Read, ref.Args) || batch) {
 				structured, _ := result.StructuredContent.(nextstep.Object)
 				if projected, ok := structured["next"].(nextstep.Object); ok {
 					return waitResult(true, obs, projected)
@@ -460,8 +500,13 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 					body = maps.Clone(body)
 					body["pickerUrl"] = ref.URL
 				}
-				next := s.observedEngine(ctx, result).Evaluate(t.capability, s.manifest.NextPolicies[t.capability.NextPolicy], args, body, false)
-				next = s.publishedNext(ctx, ref.Read, args, body, next)
+				if projected, ok := result.Meta[batchNextMeta].(nextstep.Object); batchReview && ok {
+					return waitResult(changed, obs, projected)
+				}
+				next := s.evaluateNext(s.observedEngine(ctx, result), t.capability, args, body, false, batch)
+				if !batch {
+					next = s.publishedNext(ctx, ref.Read, args, body, next)
+				}
 				return waitResult(changed, obs, next)
 			}
 		}

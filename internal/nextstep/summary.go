@@ -16,7 +16,11 @@ func (e Engine) ExpiredSummary(id string) Object {
 }
 
 func (e Engine) PreviewColumn(h analysis.Hint) Object {
-	args := Object{"assetId": h.AssetID, "profileId": h.ProfileID, "view": "COLUMNS", "offset": h.Ordinal, "limit": 1}
+	args := summaryPreview(h)
+	if h.UnitProfileRef == nil {
+		args["view"] = "COLUMNS"
+	}
+	args["offset"], args["limit"] = h.Ordinal, 1
 	if !e.Valid("source.file.preview", args) {
 		return nil
 	}
@@ -25,6 +29,13 @@ func (e Engine) PreviewColumn(h analysis.Hint) Object {
 		next["userMessage"] = "Leggi i metadati della colonna da pianificare."
 	}
 	return next
+}
+
+func summaryPreview(h analysis.Hint) Object {
+	if ref := h.UnitProfileRef; ref != nil {
+		return Object{"view": "UNIT", "profileId": ref.ProfileID, "unitRef": ref.UnitRef}
+	}
+	return Object{"assetId": h.AssetID, "profileId": h.ProfileID}
 }
 
 func (e Engine) SummaryNext(id, view, cursor string, s analysis.Summary) Object {
@@ -52,6 +63,11 @@ func (e Engine) SummaryNext(id, view, cursor string, s analysis.Summary) Object 
 				"work": []Object{{"tool": "semantic.discovery.request", "columns": []int{h.Ordinal},
 					"intentHint": Object{"originalName": h.Header},
 					"arguments":  Object{"intent": analysis.ColumnIntent(h.Header), "preferredLanguages": []string{"it"}, "requestedArtifactType": "PROPERTY"}}}}
+			if ref := h.UnitProfileRef; ref != nil {
+				delete(args, "assetId")
+				delete(args, "profileId")
+				args["unitProfileRef"] = Object{"profileId": ref.ProfileID, "profileVersion": ref.Version, "unitRef": ref.UnitRef, "schemaHash": ref.SchemaHash}
+			}
 		case "semantic.discovery.status", "semantic.discovery.candidates":
 			args = Object{"analysisId": id, "requestId": h.RequestID}
 			if h.Tool == "semantic.discovery.candidates" {
@@ -98,10 +114,15 @@ func (e Engine) SummaryNext(id, view, cursor string, s analysis.Summary) Object 
 			}
 		}
 		add("source.analysis.read", Object{"analysisId": id}, "Scegli il mapping con le evidenze già lette")
+		add(proposalRead, Object{"analysisId": id, "reviewContextRef": id}, "Controlla le proposte semantiche già preparate per questo file")
 		if h.RequestID != "" {
 			add("semantic.discovery.candidates", Object{"analysisId": id, "requestId": h.RequestID, "includeState": true}, "Consulta i candidati della richiesta indicata")
 		}
-		add("source.file.preview", Object{"assetId": h.AssetID, "profileId": h.ProfileID}, "Verifica il significato delle colonne sui valori del file")
+		add("source.file.preview", summaryPreview(h), "Verifica il significato delle colonne sui valori del file")
+		if h.UnitProfileRef != nil {
+			create := Object{"analysisId": id, "unitProfileRef": h.UnitProfileRef, "commandKey": uuid.NewString()}
+			alts = append(alts, alternative("source.onboarding.create", create, reason, "Completa il mapping del foglio con i riferimenti verificati."))
+		}
 		next["alternatives"] = alts
 		return next
 	case "PARTIAL":

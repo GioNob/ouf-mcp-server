@@ -50,16 +50,21 @@ func IdentityScope(i orchestration.Identity) Scope {
 func (s Scope) Valid() bool { return s.Service != "" && s.Principal != "" && s.Tenant != "" }
 
 type Profile struct {
-	AssetID     string `json:"assetId"`
+	AssetID     string `json:"assetId,omitempty"`
 	ProfileID   string `json:"profileId"`
 	Version     int    `json:"profileVersion"`
 	SchemaHash  string `json:"schemaHash"`
 	ColumnCount int    `json:"columnCount"`
+	UnitRef     string `json:"unitRef,omitempty"`
 }
 
 func (p Profile) Valid() bool {
 	b, e := hex.DecodeString(strings.TrimPrefix(p.SchemaHash, "sha256:"))
-	return uuid.Validate(p.AssetID) == nil && uuid.Validate(p.ProfileID) == nil && p.Version > 0 && strings.HasPrefix(p.SchemaHash, "sha256:") && e == nil && len(b) == 32 && p.ColumnCount >= 1 && p.ColumnCount <= 1024
+	validOrigin := uuid.Validate(p.AssetID) == nil
+	if strings.HasPrefix(p.UnitRef, "collection:") {
+		validOrigin = p.UnitRef == "collection:0" && p.AssetID == ""
+	}
+	return validOrigin && (p.UnitRef == "" || (p.UnitRef != "table:0" && unitPattern.MatchString(p.UnitRef))) && uuid.Validate(p.ProfileID) == nil && p.Version > 0 && strings.HasPrefix(p.SchemaHash, "sha256:") && e == nil && len(b) == 32 && p.ColumnCount >= 1 && p.ColumnCount <= 1024
 }
 
 type Work struct {
@@ -215,6 +220,13 @@ func Digest(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 func AnalysisID(s Scope, p Profile, epoch ...string) string {
+	if p.UnitRef != "" && p.UnitRef != "table:0" {
+		key := []any{ProfileVersion, s, "unit", p.ProfileID, p.UnitRef}
+		if len(epoch) != 0 && epoch[0] != "" {
+			key = append(key, epoch[0])
+		}
+		return Digest(key)
+	}
 	if len(epoch) != 0 && epoch[0] != "" {
 		return Digest([]any{ProfileVersion, s, p.AssetID, p.ProfileID, epoch[0]})
 	}
@@ -409,6 +421,10 @@ func ValidateID(id string) error {
 	return nil
 }
 func SafeError(err error) string {
+	var unit UnitError
+	if errors.As(err, &unit) && OwnerUnitError(string(unit)) != nil {
+		return string(unit)
+	}
 	for _, e := range []error{ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
 		if errors.Is(err, e) {
 			return e.Error()

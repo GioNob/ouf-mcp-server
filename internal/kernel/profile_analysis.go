@@ -31,10 +31,10 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 		}
 		tool.OutputSchema = &output
 	}
-	addWorkflowTool(server, tool, func(ctx context.Context, _ *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {
+	addWorkflowTool(server, tool, func(ctx context.Context, req *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {
 		i, ok := ctx.Value(identityKey{}).(requestIdentity)
 		if !ok || i.Delegation == "" || i.ActorType != "HUMAN" {
-			if summaryInput(c.ToolName, input) {
+			if summaryInput(c.ToolName, input) && !batchInput(c.ToolName, input) {
 				return server.summaryFailure(ctx, orchestration.ErrUnauthorized, ""), nil, nil
 			}
 			return actorOrDelegationDenial(i, ok), nil, nil
@@ -42,9 +42,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 		_, railCommand := input["commandKey"]
 		key, _ := input["commandKey"].(string)
 		replan, _ := input["replanOf"].(string)
-		if railCommand {
+		if railCommand && c.ToolName != "source.analysis.decide" {
 			delete(input, "commandKey")
-			if c.ToolName != "source.analysis.plan" && key != server.commandKey(ctx, c.ToolName, input, nil, nil) {
+			if c.ToolName == "source.analysis.step" && key != server.commandKey(ctx, c.ToolName, input, nil, nil) {
 				return errorResult("IDEMPOTENCY_KEY_REUSE", false), nil, nil
 			}
 		}
@@ -56,6 +56,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 			return errorResult("ANALYSIS_STORE_NOT_BOUND", false), nil, nil
 		}
 		coordinator := analysis.Coordinator{Store: store, Service: service, Manifest: snapshot, Onboarding: railCommand, PreviewPageSize: server.summaryLimits.PreviewPageSize, MaxColumnReformulations: &server.summaryLimits.MaxColumnReformulations}
+		if c.ToolName == "source.analysis.decide" {
+			return server.decideAnalysisBatch(ctx, coordinator, i.Identity, input, req.Params.Arguments), nil, nil
+		}
 		raw, _ := json.Marshal(input)
 		var out any
 		var err error
@@ -63,6 +66,21 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 		var successorUnavailable bool
 		switch c.ToolName {
 		case "source.analysis.plan":
+			if input["mode"] == analysis.BatchMode {
+				var args struct {
+					AssetID, ProfileID, SchemaHash string
+					UnitProfileRef                 *analysis.UnitProfileRef
+				}
+				if json.Unmarshal(raw, &args) != nil {
+					return errorResult("ANALYSIS_INPUT_INVALID", false), nil, nil
+				}
+				start, startErr := coordinator.StartBatch(ctx, i.Identity, args.AssetID, args.ProfileID, args.SchemaHash, key, i.BatchStartProof, args.UnitProfileRef)
+				if startErr == nil {
+					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, ""), nil, nil
+				}
+				err = startErr
+				break
+			}
 			if _, retry := input["requestId"]; retry && replan != "" {
 				var r analysis.Reformulation
 				if json.Unmarshal(raw, &r) != nil {
@@ -76,10 +94,11 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				break
 			}
 			var args struct {
-				AssetID          string          `json:"assetId"`
-				ProfileID        string          `json:"profileId"`
-				ExpectedRevision int64           `json:"expectedRevision"`
-				Work             []planWorkInput `json:"work"`
+				UnitProfileRef   *analysis.UnitProfileRef `json:"unitProfileRef"`
+				AssetID          string                   `json:"assetId"`
+				ProfileID        string                   `json:"profileId"`
+				ExpectedRevision int64                    `json:"expectedRevision"`
+				Work             []planWorkInput          `json:"work"`
 			}
 			if json.Unmarshal(raw, &args) != nil {
 				return errorResult("ANALYSIS_INPUT_INVALID", false), nil, nil
@@ -90,8 +109,43 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				work[n].PreviewName = item.Hint.OriginalName
 			}
 			coordinator.CommandKey = key
-			out, err = coordinator.Plan(ctx, i.Identity, args.AssetID, args.ProfileID, args.ExpectedRevision, work)
+			if args.UnitProfileRef != nil {
+				out, err = coordinator.PlanUnit(ctx, i.Identity, *args.UnitProfileRef, args.ExpectedRevision, work)
+			} else {
+				out, err = coordinator.Plan(ctx, i.Identity, args.AssetID, args.ProfileID, args.ExpectedRevision, work)
+			}
 		case "source.analysis.read":
+			id, _ := input["analysisId"].(string)
+			start, batch, batchErr := batchStartForRead(ctx, coordinator, i.Identity, id)
+			if batch || batchInput(c.ToolName, input) {
+				if batchErr != nil {
+					return batchReadFailure(id, batchErr), nil, nil
+				}
+				if !batch {
+					return batchReadFailure(id, analysis.ErrScope), nil, nil
+				}
+				if input["offset"] != nil || input["limit"] != nil {
+					return markBatchResult(analysisReadError(analysis.ErrInvalid)), nil, nil
+				}
+				switch input["view"] {
+				case nil, "BATCH":
+					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "BATCH"), nil, nil
+				case "STATUS":
+					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "STATUS"), nil, nil
+				case "SUMMARY":
+					return server.analysisSummary(ctx, coordinator, i.Identity, input, true), nil, nil
+				case "CANDIDATES":
+					return server.readBatchCandidates(ctx, coordinator, i.Identity, start, input), nil, nil
+				}
+				return batchUnavailable(start.ID), nil, nil
+			}
+			if batchErr != nil {
+				if summaryInput(c.ToolName, input) {
+					return server.summaryFailure(ctx, batchErr, id), nil, nil
+				}
+				err = batchErr
+				break
+			}
 			if input["view"] != nil {
 				return server.analysisSummary(ctx, coordinator, i.Identity, input), nil, nil
 			}
