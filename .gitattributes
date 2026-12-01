@@ -1,2 +1,3 @@
 /contracts/ouf-value-types-v1.json -text
 /contracts/ouf-value-maps-v1.json -text
+/internal/adapter/postgres/migrations/031_analysis_run_hardening.sql text eol=lf

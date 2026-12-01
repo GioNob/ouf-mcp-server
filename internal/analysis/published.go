@@ -161,7 +161,7 @@ func (i *Intent) identify() error {
 	return nil
 }
 
-func batchTask(list []Intent, limit int, columns map[string][]int, responseBytes int64) Task {
+func batchTask(list []Intent, limit int, columns map[string][]int, discoveryText map[int]string, responseBytes int64) Task {
 	args, _ := json.Marshal(Batch{BatchContract, limit, list})
 	groups := make(map[string][]int, len(list))
 	var ordinals []int
@@ -170,13 +170,19 @@ func batchTask(list []Intent, limit int, columns map[string][]int, responseBytes
 		ordinals = append(ordinals, columns[v.ID]...)
 	}
 	sort.Ints(ordinals)
-	return Task{ID: Digest([]any{BatchTool, args}), Work: Work{Tool: BatchTool, Arguments: args, Columns: ordinals}, Groups: groups,
+	texts := map[int]string{}
+	for _, n := range ordinals {
+		if text, ok := discoveryText[n]; ok {
+			texts[n] = text
+		}
+	}
+	return Task{DiscoveryText: texts, ID: Digest([]any{BatchTool, args}), Work: Work{Tool: BatchTool, Arguments: args, Columns: ordinals}, Groups: groups,
 		State: "READY", MaxBytes: responseBytes, MaxTimeMS: 3000, MaxObjects: int64(len(list) * limit)}
 }
 
 // The caller supplies a verified, contiguous profile. Work overrides are
 // scoped to named ordinals. Unmentioned columns use the plan's defaults.
-func BuildPublished(scope Scope, profile Profile, snapshot *manifest.Snapshot, headers []string, work []Work, visibility string, envelopeBytes int) (Plan, error) {
+func BuildPublished(scope Scope, profile Profile, snapshot *manifest.Snapshot, headers []string, work []Work, visibility string, envelopeBytes int, epoch ...string) (Plan, error) {
 	if len(headers) != profile.ColumnCount || !profile.Valid() || !scope.Valid() || visibility == "" {
 		return Plan{}, ErrInvalid
 	}
@@ -192,9 +198,21 @@ func BuildPublished(scope Scope, profile Profile, snapshot *manifest.Snapshot, h
 	if err != nil {
 		return Plan{}, err
 	}
-	p := Plan{ID: AnalysisID(scope, profile), Scope: scope, Profile: profile, Manifest: checksum, Headers: slices.Clone(headers), Visibility: visibility, Seed: Digest(work)}
+	p := Plan{ID: AnalysisID(scope, profile, epoch...), Scope: scope, Profile: profile, Manifest: checksum, Headers: slices.Clone(headers), Visibility: visibility, Seed: Digest(work)}
+	if len(epoch) != 0 {
+		p.Epoch = epoch[0]
+	}
 	var ordered []Intent
 	columns := map[string][]int{}
+	discoveryText := map[int]string{}
+	previewNames := map[int]string{}
+	for _, w := range work {
+		if w.PreviewName != "" {
+			for _, n := range w.Columns {
+				previewNames[n] = w.PreviewName
+			}
+		}
+	}
 	overrides, err := intentOverrides(work, len(headers))
 	if err != nil {
 		return Plan{}, err
@@ -205,10 +223,12 @@ func BuildPublished(scope Scope, profile Profile, snapshot *manifest.Snapshot, h
 		}
 		i, ok := overrides[n]
 		if !ok {
+			// Without a client-supplied intent, look up the original label.
+			// Word splitting here changes exact matches and the norm-v1 group.
 			i = Intent{Text: name, Languages: l.Languages, Type: "PROPERTY"}
 		}
 		if err := i.identify(); err != nil {
-			if ok && i.Text != name {
+			if ok && i.Text != name && i.Text != ColumnIntent(name) {
 				return Plan{}, err
 			}
 			// Only an unusable profile term is isolated. Invalid options are input errors.
@@ -220,6 +240,17 @@ func BuildPublished(scope Scope, profile Profile, snapshot *manifest.Snapshot, h
 			p.Headers[n] = ""
 			continue
 		}
+		// Keep preview wording for review. The verified header drives both
+		// the published lookup and the initial residual discovery.
+		if ok && usesVerifiedHeader(i.Text, previewNames[n], name) {
+			description := i.Text
+			i.Text = name
+			if i.identify() != nil {
+				p.Headers[n] = ""
+				continue
+			}
+			discoveryText[n] = description
+		}
 		if _, seen := columns[i.ID]; !seen {
 			ordered = append(ordered, i)
 		}
@@ -228,7 +259,7 @@ func BuildPublished(scope Scope, profile Profile, snapshot *manifest.Snapshot, h
 	var chunk []Intent
 	flush := func() {
 		if len(chunk) > 0 {
-			p.Tasks = append(p.Tasks, batchTask(chunk, l.Hits, columns, l.ResponseBytes))
+			p.Tasks = append(p.Tasks, batchTask(chunk, l.Hits, columns, discoveryText, l.ResponseBytes))
 			chunk = nil
 		}
 	}
@@ -239,7 +270,7 @@ func BuildPublished(scope Scope, profile Profile, snapshot *manifest.Snapshot, h
 			flush()
 			body, _ = json.Marshal(Batch{BatchContract, l.Hits, []Intent{i}})
 			if len(body)+envelopeBytes > l.RequestBytes {
-				t := batchTask([]Intent{i}, l.Hits, columns, l.ResponseBytes)
+				t := batchTask([]Intent{i}, l.Hits, columns, discoveryText, l.ResponseBytes)
 				t.State, t.Code = "HELD", "SEM_BATCH_REQUEST_TOO_LARGE"
 				p.Tasks = append(p.Tasks, t)
 				continue
@@ -251,6 +282,22 @@ func BuildPublished(scope Scope, profile Profile, snapshot *manifest.Snapshot, h
 	return p, nil
 }
 
+// ResidualTasks uses the published intent for the initial discovery.
+func (t Task) ResidualTasks(planID string, i Intent, fallback bool) []Task {
+	columns := t.Groups[i.ID]
+	if len(columns) == 0 {
+		return nil
+	}
+	if !fallback {
+		return []Task{ResidualTask(planID, i, slices.Clone(columns), MaxResultBytes, false)}
+	}
+	tasks := make([]Task, 0, len(columns))
+	for _, n := range columns {
+		tasks = append(tasks, ResidualTask(planID, i, []int{n}, MaxResultBytes, true))
+	}
+	return tasks
+}
+
 func ResidualTask(planID string, i Intent, columns []int, maxBytes int64, fallback bool) Task {
 	key := Digest([]string{planID, i.ID})
 	code := "PUBLISHED_RESIDUAL"
@@ -259,7 +306,7 @@ func ResidualTask(planID string, i Intent, columns []int, maxBytes int64, fallba
 		code = "PUBLISHED_BATCH_UNAVAILABLE"
 	}
 	args, _ := json.Marshal(map[string]any{"intent": i.Text, "preferredLanguages": i.Languages, "requestedArtifactType": i.Type, "idempotencyKey": "analysis:" + key})
-	t := Task{ID: Digest([]any{"semantic.discovery.request", key}), Work: Work{Tool: "semantic.discovery.request", Arguments: args, Columns: columns}, State: "READY", Code: code, MaxBytes: maxBytes, MaxTimeMS: 3000, MaxObjects: 100, OwnerKey: "analysis:" + key}
+	t := Task{ID: Digest([]any{"semantic.discovery.request", key}), Work: Work{Tool: "semantic.discovery.request", Arguments: args, Columns: columns}, State: "READY", Code: code, MaxBytes: maxBytes, MaxTimeMS: 3000, MaxObjects: 100, OwnerIntent: i.ID, OwnerKey: "analysis:" + key}
 	if i.Type == "DATATYPE" {
 		t.State, t.Code = "HELD", "DISCOVERY_TYPE_UNSUPPORTED"
 	}
@@ -297,22 +344,38 @@ func intentOverrides(work []Work, width int) (map[int]Intent, error) {
 
 // Preserve v1 discovery inputs (including their wider intent and type
 // ranges). Contextual T1 inputs still need distinct persisted owner keys.
-func buildWithoutBatch(scope Scope, profile Profile, m *manifest.Snapshot, expected int64, work []Work) (Plan, error) {
+func buildWithoutBatch(scope Scope, profile Profile, m *manifest.Snapshot, headers []string, expected int64, work []Work, epoch ...string) (Plan, error) {
+	if !scope.Valid() || !profile.Valid() || expected < 0 || len(work) < 1 || len(work) > MaxPlanBatch ||
+		(len(headers) != 0 && len(headers) != profile.ColumnCount) {
+		return Plan{}, ErrInvalid
+	}
 	checksum, err := m.Checksum()
 	if err != nil {
 		return Plan{}, err
 	}
-	p := Plan{ID: AnalysisID(scope, profile), Scope: scope, Profile: profile, Manifest: checksum, ExpectedRevision: expected}
+	p := Plan{ID: AnalysisID(scope, profile, epoch...), Scope: scope, Profile: profile, Manifest: checksum, ExpectedRevision: expected, Headers: headers}
+	if len(epoch) != 0 {
+		p.Epoch = epoch[0]
+	}
 	var legacy, contextual []Work
+	previewNames := make(map[int]string)
 	for _, w := range work {
 		var i Intent
 		if err := json.Unmarshal(w.Arguments, &i); err != nil {
 			return Plan{}, ErrInvalid
 		}
 		if i.Context == nil && i.Type != "DATATYPE" {
-			legacy = append(legacy, w)
+			if len(w.Arguments) > 8192 || len(w.Columns) < 1 || len(w.Columns) > 1024 {
+				return Plan{}, ErrInvalid
+			}
+			legacy = append(legacy, initialLegacyDiscovery(p.Headers, w, i.Text)...)
 		} else {
 			contextual = append(contextual, w)
+			if w.PreviewName != "" {
+				for _, n := range w.Columns {
+					previewNames[n] = w.PreviewName
+				}
+			}
 		}
 	}
 	overrides, err := intentOverrides(contextual, profile.ColumnCount)
@@ -324,17 +387,24 @@ func buildWithoutBatch(scope Scope, profile Profile, m *manifest.Snapshot, expec
 		if !ok {
 			continue
 		}
+		var description string
+		if n < len(p.Headers) && usesVerifiedHeader(i.Text, previewNames[n], p.Headers[n]) {
+			description, i.Text = i.Text, p.Headers[n]
+		}
 		if err = i.identify(); err != nil {
 			return Plan{}, err
 		}
-		p.Tasks = append(p.Tasks, ResidualTask(p.ID, i, []int{n}, MaxResultBytes, true))
+		task := ResidualTask(p.ID, i, []int{n}, MaxResultBytes, true)
+		if description != "" {
+			task.DiscoveryText = map[int]string{n: description}
+		}
+		p.Tasks = append(p.Tasks, task)
 	}
 	if len(legacy) > 0 {
-		v, err := Build(scope, profile, m, expected, legacy)
+		p, err = buildWork(p, m, legacy)
 		if err != nil {
 			return Plan{}, err
 		}
-		p.Tasks = append(p.Tasks, v.Tasks...)
 	}
 	for n := range p.Tasks {
 		p.Tasks[n].Compatibility = "PUBLISHED_BATCH_UNAVAILABLE"
@@ -343,4 +413,46 @@ func buildWithoutBatch(scope Scope, profile Profile, m *manifest.Snapshot, expec
 		}
 	}
 	return p, nil
+}
+
+func usesVerifiedHeader(intent, previewName, header string) bool {
+	return header != "" && intent != "" && intent != header && (intent == ColumnIntent(header) || previewName == header)
+}
+
+func initialLegacyDiscovery(headers []string, w Work, intent string) []Work {
+	if len(headers) == 0 {
+		return []Work{w}
+	}
+	var rewritten []Work
+	var unchanged []int
+	var args map[string]json.RawMessage
+	byHeader := make(map[string]int)
+	for _, n := range w.Columns {
+		if n < 0 || n >= len(headers) || !usesVerifiedHeader(intent, w.PreviewName, headers[n]) {
+			unchanged = append(unchanged, n)
+			continue
+		}
+		header := headers[n]
+		if index, ok := byHeader[header]; ok {
+			rewritten[index].Columns = append(rewritten[index].Columns, n)
+			continue
+		}
+		if args == nil {
+			_ = json.Unmarshal(w.Arguments, &args)
+		}
+		args["intent"], _ = json.Marshal(header)
+		task := w
+		task.Arguments, _ = json.Marshal(args)
+		task.Columns, task.discoveryText = []int{n}, intent
+		byHeader[header] = len(rewritten)
+		rewritten = append(rewritten, task)
+	}
+	if len(rewritten) == 0 {
+		return []Work{w}
+	}
+	if len(unchanged) > 0 {
+		w.Columns = unchanged
+		rewritten = append(rewritten, w)
+	}
+	return rewritten
 }

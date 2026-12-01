@@ -23,7 +23,7 @@
         "DONE",
         "BLOCKED"
       ],
-      "description": "CALL_TOOL: chiama subito `tool` con `arguments`. POLL: richiama `tool` con `arguments` dopo `pollAfterSeconds`, fino a uno stato in `terminalStates` o a `deadline`. WAIT_FOR_HUMAN: dai all'utente `human.reviewUrl` e `userMessage`, poi chiama subito il tool di attesa (`tool` = ouf.wait) con `arguments`; non chiedere all'utente di tornare in chat. DONE: obiettivo della catena raggiunto, riferisci `userMessage`. BLOCKED: nessuna azione automatica sicura; proponi all'utente solo le `alternatives`, nell'ordine dato."
+      "description": "CALL_TOOL: chiama `tool` con `arguments`. Quando il piano propone intentHint, descrivi prima in italiano il significato della colonna in intent. POLL: chiama subito ouf.wait con gli argomenti ricevuti. Il server gestisce il tempo di attesa e restituisce il prossimo passo. WAIT_FOR_HUMAN: dai all'utente `human.reviewUrl` e `userMessage`, poi chiama subito il tool di attesa (`tool` = ouf.wait) con `arguments`; non chiedere all'utente di tornare in chat. DONE: obiettivo della catena raggiunto, riferisci `userMessage`. BLOCKED: nessuna azione automatica sicura; proponi all'utente solo le `alternatives`, nell'ordine dato."
     },
     "reasonCode": {
       "type": "string",
@@ -73,6 +73,7 @@
         "decisionKind": {
           "enum": [
             "APPROVE_OR_REJECT",
+            "APPROVE_EACH_ROW",
             "RESUME_OR_ABORT",
             "REVIEW_ANALYSIS_RENEWAL",
             "GRANT_PERMISSION",
@@ -115,6 +116,12 @@
           },
           "arguments": {
             "type": "object"
+          },
+          "intentHint": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 400,
+            "description": "Indicazione per scegliere il termine da inserire in intent quando si riformula una ricerca."
           },
           "human": {
             "$ref": "#/properties/human"
@@ -182,7 +189,11 @@
         "required": [
           "pollAfterSeconds",
           "terminalStates"
-        ]
+        ],
+        "properties": {
+          "tool": {"const": "ouf.wait"},
+          "arguments": {"required": ["waitRef"], "properties": {"waitRef": {"type": "string", "minLength": 32, "maxLength": 1024, "pattern": "^[A-Za-z0-9_-]+$"}}}
+        }
       }
     },
     {
@@ -249,6 +260,50 @@
       }
     }
   ],
+  "x-ouf-analysis-batch-reason-codes": [
+    "PLAN_COLUMN_DISCOVERY",
+    "ANALYSIS_CONTINUE",
+    "DISCOVERY_DECISION_REQUIRED",
+    "DISCOVERY_NO_CANDIDATES",
+    "REFORMULATION_TERM_TOO_LONG",
+    "REFORMULATION_BUDGET_EXHAUSTED",
+    "ANALYSIS_REVISION_CONFLICT",
+    "IDEMPOTENCY_KEY_REUSE",
+    "ANALYSIS_NEXT_PAGE",
+    "ANALYSIS_CURSOR_EXPIRED",
+    "ANALYSIS_RUNNING",
+    "SEM_DISCOVERY_RATE_LIMITED",
+    "ANALYSIS_SUMMARY",
+    "SEMANTIC_REVIEW_BATCH_COLLECTING",
+    "SEMANTIC_REVIEW_BATCH_EMPTY",
+    "SEMANTIC_REVIEW_SINGLE_REQUIRED",
+    "SEMANTIC_REVIEW_BATCH_ITEMS_NOT_READY",
+    "SEMANTIC_REVIEW_BATCH",
+    "SEMANTIC_REVIEW_BATCH_CHANGES_REQUESTED",
+    "SEMANTIC_REVIEW_BATCH_EXPIRED",
+    "SEMANTIC_REVIEW_BATCH_PUBLISHED",
+    "SOURCE_MAPPING_REQUIRED",
+    "ANALYSIS_COMPLETE",
+    "OWNER_STATE_UNKNOWN",
+    "ANALYSIS_BATCH_NOT_AVAILABLE",
+    "ANALYSIS_BATCH_RESULT_LIMIT"
+  ],
+  "x-ouf-semantic-review-batch-owner-codes": [
+    "SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED",
+    "SEM_REVIEW_BATCH_ITEM_NOT_OWNED",
+    "SEM_REVIEW_BATCH_ITEM_DUPLICATE_ARTIFACT",
+    "SEM_REVIEW_BATCH_ITEM_UNDER_REVIEW",
+    "SEM_REVIEW_BATCH_COLLECTING_LIMIT",
+    "SEM_REVIEW_BATCH_NOT_COLLECTING",
+    "SEM_REVIEW_BATCH_EMPTY",
+    "SEM_REVIEW_BATCH_ITEMS_NOT_READY",
+    "SEM_REVIEW_BATCH_ALREADY_RESUBMITTED",
+    "SEM_REVIEW_BATCH_NOT_FOUND",
+    "SEM_REVIEW_BATCH_DECISION_REQUIRED",
+    "SEM_REVIEW_BATCH_DEPENDENCY_NOT_APPROVED",
+    "SEM_REVIEW_BATCH_STALE_CARD",
+    "SEM_REVIEW_BATCH_ALREADY_DECIDED"
+  ],
   "x-ouf-wait-tool": {
     "toolName": "ouf.wait",
     "inputSchema": {
@@ -258,12 +313,13 @@
         "waitRef"
       ],
       "properties": {
+        "resumeArguments": {"type": "object"},
         "waitRef": {
           "type": "string",
           "minLength": 32, "maxLength": 1024, "pattern": "^[A-Za-z0-9_-]+$"
         }
       }
     },
-    "semantics": "waitRef è opaco, emesso dall'MCP dentro `next`, firmato e legato a principal, tenant, capability di lettura, risorsa, versione osservata (lockVersion/stateVersion) e deadline. L'MCP rilegge la capability di lettura legata ogni >= 5 s (lettura condizionale sulla versione quando l'owner la offre) per al massimo 45 s per chiamata. Risultato: {changed, observation, next}. Se nulla cambia entro 45 s: next = WAIT_FOR_HUMAN con lo stesso waitRef (il chatbot richiama subito). Dopo `deadline`: next = BLOCKED con le alternative dell'owner. Nessuna logica di business nel waitRef: lo stato viene sempre riletto dall'owner."
+    "semantics": "waitRef è opaco, emesso dall'MCP dentro `next`, firmato e legato a principal, tenant, capability di lettura, risorsa, versione osservata (lockVersion/stateVersion) e deadline. L'MCP rilegge la capability di lettura legata ogni >= 5 s (lettura condizionale sulla versione quando l'owner la offre) per al massimo 45 s per chiamata. Risultato: {changed, observation, next}. Se nulla cambia entro 45 s: next = WAIT_FOR_HUMAN con lo stesso waitRef (il chatbot richiama subito). Dopo `deadline`: next = BLOCKED con le alternative dell'owner. Per POLL il riferimento lega anche il primo istante consentito. Ogni tranche prematura restituisce ouf.wait. Alla scadenza il server rilegge lo stato oppure restituisce il comando da riprendere con gli argomenti originali. Gli eventuali resumeArguments sono vincolati al riferimento."
   }
 }

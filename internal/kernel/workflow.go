@@ -25,6 +25,7 @@ type rawTool func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, e
 type registeredTool struct {
 	capability manifest.Capability
 	input      *jsonschema.Resolved
+	decision   *jsonschema.Resolved
 	forms      []string
 	limit      int
 	run        rawTool
@@ -34,14 +35,16 @@ type workflowServer struct {
 	analysisService    *orchestration.Service
 	publishedLanguages []string
 	*mcp.Server
-	manifest      *manifest.Snapshot
-	nextSchema    *jsonschema.Resolved
-	tools         map[string]registeredTool
-	waits         *waitService
-	runConfig     analysis.RunInstallation
-	summaryLimits analysis.Limits
-	thsLinks      map[string]linkLookup
-	key           []byte
+	manifest         *manifest.Snapshot
+	manifestChecksum string
+	nextSchema       *jsonschema.Resolved
+	toolInputs       *toolInputCache
+	tools            map[string]registeredTool
+	runConfig        analysis.RunInstallation
+	waits            *waitService
+	summaryLimits    analysis.Limits
+	thsLinks         map[string]linkLookup
+	key              []byte
 }
 
 func newWorkflowServer(sdk *mcp.Server, snapshot *manifest.Snapshot, installationKey []byte) (*workflowServer, error) {
@@ -61,6 +64,10 @@ func newWorkflowServer(sdk *mcp.Server, snapshot *manifest.Snapshot, installatio
 	if err != nil {
 		return nil, err
 	}
+	checksum, err := snapshot.Checksum()
+	if err != nil {
+		return nil, err
+	}
 	var langs []string
 	if cap, ok := analysis.Find(snapshot, analysis.BatchTool); ok && cap.PublicationState == "ACTIVE" {
 		policy, err := analysis.PublishedLimits(cap)
@@ -73,7 +80,10 @@ func newWorkflowServer(sdk *mcp.Server, snapshot *manifest.Snapshot, installatio
 	if err != nil {
 		return nil, err
 	}
-	return &workflowServer{runConfig: runConfig, publishedLanguages: langs, summaryLimits: limits, Server: sdk, nextSchema: schema, manifest: snapshot, tools: map[string]registeredTool{}, waits: waits, key: installationKey}, nil
+	if sdk != nil {
+		sdk.AddReceivingMiddleware(workflowResultWire)
+	}
+	return &workflowServer{runConfig: runConfig, publishedLanguages: langs, summaryLimits: limits, Server: sdk, nextSchema: schema, manifest: snapshot, manifestChecksum: checksum, tools: map[string]registeredTool{}, waits: waits, key: installationKey}, nil
 }
 
 // A pseudorandom UUIDv4 for this intent. Reprojecting the same observation
@@ -81,6 +91,13 @@ func newWorkflowServer(sdk *mcp.Server, snapshot *manifest.Snapshot, installatio
 func (s *workflowServer) commandKey(ctx context.Context, tool string, args, obs, input nextstep.Object) string {
 	mac := hmac.New(sha256.New, s.key)
 	seed := []any{"ouf.next-step.v1/command-key", waitBinding(ctx), tool, args}
+	if tool == "source.analysis.plan" && s.analysisService != nil {
+		i, _ := ctx.Value(identityKey{}).(requestIdentity)
+		c := analysis.Coordinator{Service: s.analysisService, Manifest: s.manifest}
+		if epoch, err := c.Epoch(ctx, i.Identity); err == nil && epoch != "" {
+			seed = append(seed, epoch)
+		}
+	}
 	if tool != "source.analysis.plan" && tool != "source.analysis.step" {
 		seed = append(seed, nextstep.Version(obs), obs["challengeId"], input["commandKey"])
 	}
@@ -100,7 +117,8 @@ func (s *workflowServer) valid(name string, args nextstep.Object) bool {
 	// Validate JSON values, including nested typed slices built by the planner.
 	raw, err := json.Marshal(args)
 	var v map[string]any
-	return err == nil && !exceedsOnboardingArgumentLimit(t.capability, len(raw)) && json.Unmarshal(raw, &v) == nil && t.input.Validate(v) == nil
+	return err == nil && !exceedsOnboardingArgumentLimit(t.capability, len(raw)) && json.Unmarshal(raw, &v) == nil && t.input.Validate(v) == nil &&
+		(name != "source.analysis.decide" || validBatchDecisionEnvelope(v, raw))
 }
 
 // Keep argument diagnostics inside the tool result. Typed SDK registration
@@ -119,7 +137,20 @@ func addWorkflowTool[T any](s *workflowServer, tool *mcp.Tool, handle func(conte
 		if err := json.Unmarshal(req.Params.Arguments, &input); err != nil {
 			return errorResult("INVALID_TOOL_ARGUMENTS", false), nil
 		}
+		publicDiscovery := s.analysisService != nil && (tool.Name == "semantic.discovery.status" || tool.Name == "semantic.discovery.candidates")
+		if publicDiscovery {
+			args, _ := any(input).(nextstep.Object)
+			if request, ok := args["requestId"].(string); ok {
+				selector, legacySelector := orchestration.DiscoveryObservationSelectors(s.analysisService.FingerprintKey, request)
+				ctx = analysis.WithPublicObservation(ctx, selector, legacySelector, request)
+			}
+		}
 		result, structured, err := handle(ctx, req, input)
+		if publicDiscovery && result != nil && result.IsError && ownerObject(result)["code"] == analysis.ErrObservationInterval.Error() {
+			// Keep the saved transport clock attached by invoke. The normal
+			// error policy signs the wait for this retryable pre-dispatch refusal.
+			result.Content = errorResult(analysis.ErrObservationInterval.Error(), true).Content
+		}
 		if structured != nil && err == nil {
 			body, e := json.Marshal(structured)
 			var v map[string]any
@@ -145,16 +176,11 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			break
 		}
 	}
-	schema := tool.InputSchema.(*jsonschema.Schema)
-	input, err := schema.Resolve(nil)
-	if err != nil {
-		panic(err)
-	}
+	compiled := s.toolInputs.compile(tool.InputSchema.(*jsonschema.Schema))
 	var budget struct{ HardMaxResultBytes int }
 	if json.Unmarshal(c.BaseCostEnvelope, &budget) != nil || budget.HardMaxResultBytes < 1024 {
 		panic("missing result budget: " + name)
 	}
-	raw, _ := json.Marshal(schema)
 	if !strings.HasSuffix(tool.Description, manifest.FollowNext) {
 		tool.Description += " " + manifest.FollowNext
 	}
@@ -163,7 +189,7 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		// The predecessor Gateway route uses the upload envelope. Its bound handoff operation is read-only.
 		c.OperationClass = "READ"
 	}
-	t := registeredTool{c, input, manifest.InputForms(raw), budget.HardMaxResultBytes, run}
+	t := registeredTool{c, compiled.input, compiled.decision, compiled.forms, budget.HardMaxResultBytes, run}
 	s.tools[name] = t
 	s.Server.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var args map[string]any
@@ -172,22 +198,39 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		if len(req.Params.Arguments) == 0 {
 			req.Params.Arguments = json.RawMessage("{}")
 		}
-		if exceedsOnboardingArgumentLimit(c, len(req.Params.Arguments)) || json.Unmarshal(req.Params.Arguments, &args) != nil || args == nil || input.Validate(args) != nil {
+		decide := name == "source.analysis.decide"
+		validArgs := !exceedsOnboardingArgumentLimit(c, len(req.Params.Arguments)) &&
+			(!decide || len(req.Params.Arguments) <= maxBatchDecisionArgumentsBytes) &&
+			json.Unmarshal(req.Params.Arguments, &args) == nil && args != nil
+		if validArgs {
+			if decide {
+				validArgs = validBatchDecisionEnvelope(args, req.Params.Arguments)
+			} else {
+				validArgs = t.input.Validate(args) == nil
+			}
+		}
+		if !validArgs {
 			result = errorResult("INVALID_TOOL_ARGUMENTS", false)
-			if name == "source.analysis.plan" && args["mode"] != nil {
+			if name == "source.analysis.plan" && args["mode"] == "ALL_COLUMNS" {
 				result = runFailure("ANALYSIS_INPUT_INVALID", 400)
 			}
-			if summaryInput(name, args) {
+			if s.batchReadSelector(ctx, name, args) {
+				result = markBatchResult(result)
+			} else if summaryInput(name, args) {
 				inputErr := analysis.ErrInvalid
 				id, _ := args["analysisId"].(string)
 				if token, ok := args["cursor"].(string); ok && args["view"] == "SUMMARY" && len(args) == 3 &&
 					analysis.ValidateID(id) == nil && (len(token) < 32 || len(token) > 1024) {
 					inputErr = analysis.ErrCursor
 				}
-				result = summaryFailure(inputErr, id)
+				result = s.summaryFailure(ctx, inputErr, id)
 			}
-		} else if (summaryInput(name, args) || name == "source.analysis.plan" || name == analysis.RenewalTool) && !validJCSInput(req.Params.Arguments) {
-			result = summaryFailure(analysis.ErrInvalid, "")
+		} else if (summaryInput(name, args) || name == "source.analysis.plan" || name == "source.analysis.decide" || name == analysis.RenewalTool) && !validJCSInput(req.Params.Arguments) {
+			if s.batchReadSelector(ctx, name, args) {
+				result = markBatchResult(errorResult("ANALYSIS_INPUT_INVALID", false))
+			} else {
+				result = s.summaryFailure(ctx, analysis.ErrInvalid, "")
+			}
 		} else {
 			var err error
 			if name == "source.analysis.step" && s.analysisService != nil {
@@ -214,7 +257,15 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			decoder.UseNumber()
 			_ = decoder.Decode(&args)
 		}
-		if (name == "ouf.wait" || name == analysis.RenewalTool || summaryInput(name, args) || (name == "source.analysis.plan" && args["mode"] != nil)) && result.StructuredContent != nil {
+		batch := batchInput(name, args) || result.Meta[batchResultMeta] == true
+		delete(result.Meta, batchResultMeta)
+		if batch {
+			if name != "ouf.wait" || result.StructuredContent == nil {
+				result = s.decorateResult(ctx, t, args, result, true)
+			}
+			return markBatchResult(s.finalizeBatch(name, result)), nil
+		}
+		if (name == "ouf.wait" || name == analysis.RenewalTool || summaryInput(name, args) || (name == "source.analysis.plan" && args["mode"] == "ALL_COLUMNS")) && result.StructuredContent != nil {
 			result = s.boundedResult(result, t)
 		} else {
 			result = s.decorate(ctx, t, args, result)
@@ -237,6 +288,38 @@ func (s *workflowServer) validateNext(name string, result *mcp.CallToolResult) *
 	raw, err := json.Marshal(body["next"])
 	var next nextstep.Object
 	if err == nil && json.Unmarshal(raw, &next) == nil && next != nil && s.nextSchema.Validate(next) == nil {
+		if next["action"] == "CALL_TOOL" {
+			original, _ := body["next"].(nextstep.Object)
+			if !nextstep.CheckedOwnerCall(original) {
+				return workflowError(nextstep.Object{"code": "OWNER_CLOCK_UNCHECKED", "next": nextstep.ManualBlock("OWNER_CLOCK_UNCHECKED", "Verifica il percorso di osservazione.", "OPERATOR")})
+			}
+		}
+		// Preserve exact integers in any retained command arguments.
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber()
+		_ = decoder.Decode(&next)
+		checked := nextstep.CheckTargets(next, func(tool string, args nextstep.Object, decision bool) bool {
+			t, ok := s.tools[tool]
+			if !ok {
+				return false
+			}
+			if decision && t.decision != nil {
+				encoded, err := json.Marshal(args)
+				var value nextstep.Object
+				return err == nil && !exceedsOnboardingArgumentLimit(t.capability, len(encoded)) && json.Unmarshal(encoded, &value) == nil && t.decision.Validate(value) == nil
+			}
+			return s.valid(tool, args)
+		})
+		updated, _ := json.Marshal(checked)
+		if !bytes.Equal(raw, updated) {
+			body["next"] = checked
+			// Text-only clients must see the same checked alternatives.
+			if original := ownerObject(&mcp.CallToolResult{Content: result.Content}); original["next"] != nil {
+				original["next"] = checked
+				wire, _ := json.Marshal(original)
+				result.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
+			}
+		}
 		return result
 	}
 	const code = "NEXT_CONTRACT_INVALID"
@@ -251,6 +334,22 @@ func (s *workflowServer) validateNext(name string, result *mcp.CallToolResult) *
 func workflowError(body nextstep.Object) *mcp.CallToolResult {
 	wire, _ := json.Marshal(body)
 	return &mcp.CallToolResult{IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: string(wire)}}}
+}
+
+func attachObservation(out *mcp.CallToolResult, obs orchestration.OwnerObservation) {
+	if out == nil || obs.Reason == "" {
+		return
+	}
+	if out.Meta == nil {
+		out.Meta = mcp.Meta{}
+	}
+	if previous, ok := out.Meta["ouf/ownerObservation"].(orchestration.OwnerObservation); ok && previous.Due.After(obs.Due) {
+		return
+	}
+	out.Meta["ouf/ownerObservation"] = obs
+	if !obs.Due.IsZero() {
+		out.Meta["ouf/ownerNotBefore"] = obs.Due.UTC().Format(time.RFC3339Nano)
+	}
 }
 
 func ownerObject(result *mcp.CallToolResult) nextstep.Object {
@@ -278,13 +377,60 @@ func ownerObject(result *mcp.CallToolResult) nextstep.Object {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if decoder.Decode(&obj) == nil {
+		if at, ok := result.Meta["ouf/ownerNotBefore"].(string); ok && obj != nil {
+			obj["transportNotBefore"] = at
+		}
 		return obj
 	}
 	return nil
 }
 
 func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
-	return nextstep.Engine{PublishedLanguages: s.publishedLanguages, WaitMaxSeconds: s.waits.maxSeconds, PollIntervalSeconds: int(s.waits.interval / time.Second), Errors: s.manifest.NextErrors, Valid: s.valid, Now: time.Now, Issue: func(r manifest.Rule, args, obs nextstep.Object) nextstep.Object {
+	waitRead, _ := ctx.Value(internalWaitReadKey{}).(bool)
+	return nextstep.Engine{WaitRead: waitRead, SavedObservation: func(tool string, args nextstep.Object) (orchestration.OwnerObservation, error) {
+		if s.analysisService == nil {
+			return orchestration.OwnerObservation{}, nil
+		}
+		c := s.tools[tool].capability
+		if c.OperationClass != "READ" && c.OperationClass != "SEARCH" {
+			return orchestration.OwnerObservation{}, nil
+		}
+		identity, _ := ctx.Value(identityKey{}).(requestIdentity)
+		raw, err := json.Marshal(args)
+		if err != nil {
+			return orchestration.OwnerObservation{}, err
+		}
+		return s.analysisService.SavedObservation(ctx, identity.Identity, c.CapabilityID, c.OperationClass, raw)
+	}, Signer: s.waits.signer, Binding: waitBinding(ctx), CanPropose: func() bool {
+		return s.canProposeSemantic(ctx)
+	}, DecisionKeys: func(id, request string) (string, string, error) {
+		if s.analysisService != nil {
+			if store, ok := s.analysisService.Admission.(analysis.DecisionKeyStore); ok {
+				identity, _ := ctx.Value(identityKey{}).(requestIdentity)
+				checksum, err := s.manifest.Checksum()
+				if err != nil {
+					return "", "", err
+				}
+				return store.DecisionKeys(ctx, analysis.IdentityScope(identity.Identity), id, checksum, request)
+			}
+		}
+		return uuid.NewString(), uuid.NewString(), nil
+	}, ReformulationColumn: func(id, request string) (int, bool) {
+		if s.analysisService == nil {
+			return 0, false
+		}
+		store, ok := s.analysisService.Admission.(analysis.ReformulationStore)
+		if !ok {
+			return 0, false
+		}
+		identity, _ := ctx.Value(identityKey{}).(requestIdentity)
+		checksum, err := s.manifest.Checksum()
+		if err != nil {
+			return 0, false
+		}
+		column, available, err := store.ReformulationColumn(ctx, analysis.IdentityScope(identity.Identity), id, checksum, request, s.summaryLimits.MaxColumnReformulations)
+		return column, available && err == nil
+	}, PublishedLanguages: s.publishedLanguages, WaitMaxSeconds: s.waits.maxSeconds, PollIntervalSeconds: int(s.waits.interval / time.Second), Errors: s.manifest.NextErrors, Valid: s.valid, Now: time.Now, Issue: func(r manifest.Rule, args, obs nextstep.Object) nextstep.Object {
 		t, ok := s.tools[r.Tool]
 		if !ok || t.capability.OperationClass != "READ" || r.Tool == "ouf.wait" {
 			return nextstep.Block("WAIT_READ_REQUIRED", r.Tool, "Controlla la lettura associata alla decisione.")
@@ -308,6 +454,9 @@ func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
 				link = fetch(ctx, nextstep.Object{"challengeId": challenge["challengeId"]})
 			}
 		}
+		if args["projection"] == analysis.BatchMode {
+			link = compactReviewLink(link)
+		}
 		return s.waits.signer.Issue(waitBinding(ctx), r, args, obs, link, time.Now())
 	}, CommandKey: func(tool string, args, obs, input nextstep.Object) string {
 		return s.commandKey(ctx, tool, args, obs, input)
@@ -317,17 +466,51 @@ func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
 		if !scope.Valid() {
 			return ""
 		}
-		return analysis.AnalysisID(scope, analysis.Profile{AssetID: asset, ProfileID: profile})
+		if s.analysisService == nil {
+			return analysis.AnalysisID(scope, analysis.Profile{AssetID: asset, ProfileID: profile})
+		}
+		c := analysis.Coordinator{Service: s.analysisService, Manifest: s.manifest}
+		epoch, err := c.Epoch(ctx, identity.Identity)
+		if err != nil {
+			return ""
+		}
+		return analysis.AnalysisID(scope, analysis.Profile{AssetID: asset, ProfileID: profile}, epoch)
 	}}
 }
 
+func (s *workflowServer) observedEngine(ctx context.Context, result *mcp.CallToolResult) nextstep.Engine {
+	engine := s.engine(ctx)
+	engine.Observed, _ = result.Meta["ouf/ownerObservation"].(orchestration.OwnerObservation)
+	return engine
+}
+
+func (s *workflowServer) evaluateNext(engine nextstep.Engine, c manifest.Capability, args, obs nextstep.Object, failed, batch bool) nextstep.Object {
+	if batch {
+		return engine.BatchNext(c.ToolName, args, obs, failed)
+	}
+	return engine.Evaluate(c, s.manifest.NextPolicies[c.NextPolicy], args, obs, failed)
+}
+
 func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args map[string]any, result *mcp.CallToolResult) *mcp.CallToolResult {
+	return s.decorateResult(ctx, t, args, result, false)
+}
+
+func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, args map[string]any, result *mcp.CallToolResult, batch bool) *mcp.CallToolResult {
 	c := t.capability
-	p := s.manifest.NextPolicies[c.NextPolicy]
 	obs := ownerObject(result)
 	structured := map[string]any{}
 	for k, v := range obs {
 		structured[k] = v
+	}
+	// The transport clock guides next without changing the owner output schema.
+	engine := s.observedEngine(ctx, result)
+	engine.AnalysisSuccessor, _ = result.Meta["ouf/analysisSuccessor"].(*analysis.TaskResume)
+	successorUnavailable, _ := result.Meta["ouf/analysisSuccessorUnavailable"].(bool)
+	delete(result.Meta, "ouf/analysisSuccessor")
+	delete(result.Meta, "ouf/analysisSuccessorUnavailable")
+	delete(result.Meta, "ouf/ownerObservation")
+	if result.Meta["ouf/ownerNotBefore"] != nil {
+		delete(structured, "transportNotBefore")
 	}
 	if result.IsError && obs["reasonCode"] == "NO_APPLICABLE_GRANT" {
 		if structured["requiredCapability"] == nil {
@@ -346,16 +529,35 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 		}
 	}
 	if result.IsError && obs["code"] == "INVALID_TOOL_ARGUMENTS" {
-		structured["allowedForms"] = t.forms
+		forms := t.forms
+		if !batch {
+			forms = legacyInputForms(forms)
+		}
+		structured["allowedForms"] = forms
 	}
-	next := s.engine(ctx).Evaluate(c, p, args, obs, result.IsError)
-	if !result.IsError {
-		next = s.publishedNext(ctx, c.ToolName, args, obs, next)
-		if c.ToolName == "source.file.preview" {
-			next = s.previewRun(ctx, args, obs, next)
+	var next nextstep.Object
+	localBatchNext, _ := result.Meta[batchNextMeta].(nextstep.Object)
+	delete(result.Meta, batchNextMeta)
+	if batch && localBatchNext != nil {
+		next = localBatchNext
+	} else if !result.IsError && successorUnavailable {
+		id, _ := args["analysisId"].(string)
+		next = engine.AnalysisSuccessorFallback(id)
+	} else {
+		next = s.evaluateNext(engine, c, args, obs, result.IsError, batch)
+		if !result.IsError && !batch {
+			next = s.publishedNext(ctx, c.ToolName, args, obs, next)
+			if c.ToolName == "source.file.preview" {
+				next = s.previewRun(ctx, args, obs, next)
+			}
 		}
 	}
 	structured["next"] = next
+	if batch && structured["analysisId"] == nil {
+		if id, _ := args["analysisId"].(string); analysis.ValidateID(id) == nil {
+			structured["analysisId"] = id
+		}
+	}
 	if result.IsError && structured["code"] == nil {
 		structured["code"] = structured["next"].(nextstep.Object)["reasonCode"]
 	}
@@ -363,6 +565,9 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 		structured["changed"], structured["observation"] = false, nil
 	}
 	result.StructuredContent = structured
+	if batch {
+		return result
+	}
 	pickerIssued := c.ToolName == "source.file.upload" && obs["pickerUrl"] != nil
 	if result.IsError {
 		// Keep the original public text projection. Only the validated
@@ -389,7 +594,7 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 		// complete structured page when duplicating it as text exceeds the
 		// wire limit. Older, unpaged owner receipts keep their text form.
 		next := structured["next"].(nextstep.Object)
-		if args["distinctValuesCursor"] != nil || next["reasonCode"] == "DISTINCT_VALUES_PAGE" || hasPagedValues(obs) {
+		if args["view"] == "UNIT" || args["view"] == "UNITS" || args["distinctValuesCursor"] != nil || next["reasonCode"] == "DISTINCT_VALUES_PAGE" || hasPagedValues(obs) {
 			page := *result
 			page.Content = []mcp.Content{&mcp.TextContent{Text: "La pagina completa dei valori e il passo successivo sono in structuredContent."}}
 			return s.boundedResult(&page, t)
@@ -414,6 +619,23 @@ func hasPagedValues(obs nextstep.Object) bool {
 func (s *workflowServer) boundedResult(result *mcp.CallToolResult, t registeredTool) *mcp.CallToolResult {
 	if body, err := json.Marshal(result); err == nil && len(body) <= t.limit {
 		return result
+	}
+	if !result.IsError {
+		structured, _ := result.StructuredContent.(nextstep.Object)
+		var batch nextstep.Object
+		switch t.capability.ToolName {
+		case "semantic.approval.request", "semantic.proposal.read":
+			batch = structured
+		case "ouf.wait":
+			batch, _ = structured["observation"].(nextstep.Object)
+		}
+		if nextstep.IsReviewBatch(batch) {
+			compact := *result
+			compact.Content = []mcp.Content{&mcp.TextContent{Text: nextstep.ReviewBatchText}}
+			if wire, err := json.Marshal(&compact); err == nil && len(wire) <= t.limit {
+				return &compact
+			}
+		}
 	}
 	const message = "Consulta la risorsa con una lettura circoscritta."
 	read := s.manifest.NextPolicies[t.capability.NextPolicy].Read

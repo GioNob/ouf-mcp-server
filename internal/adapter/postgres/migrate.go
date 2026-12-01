@@ -19,10 +19,10 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
-var runMigrationChecksum = migrationChecksum("migrations/018_analysis_run.sql")
-var hardeningMigrationChecksum = migrationChecksum("migrations/019_analysis_run_hardening.sql")
-var proposalMigrationChecksum = migrationChecksum("migrations/021_analysis_renewal_proposal.sql")
-var renewalMigrationChecksum = migrationChecksum("migrations/020_analysis_renewal_once.sql")
+var runMigrationChecksum = migrationChecksum("migrations/030_analysis_run.sql")
+var hardeningMigrationChecksum = migrationChecksum("migrations/031_analysis_run_hardening.sql")
+var proposalMigrationChecksum = migrationChecksum("migrations/034_analysis_renewal_proposal.sql")
+var renewalMigrationChecksum = migrationChecksum("migrations/033_analysis_renewal_once.sql")
 
 func migrationChecksum(path string) string {
 	b, err := migrationFiles.ReadFile(path)

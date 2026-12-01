@@ -41,7 +41,7 @@ func executeRetention(ctx context.Context, args []string, dsn string, result *re
 	limit := maintenance.MaxBatch
 	var err error
 	switch args[0] {
-	case "migrate-analysis-retention-019":
+	case "migrate-analysis-retention-032":
 		appRole = os.Getenv("MCP_MIGRATION_APPLICATION_ROLE")
 		databaseOID, err = strconv.ParseUint(os.Getenv("MCP_MIGRATION_DATABASE_OID"), 10, 32)
 		if err != nil || databaseOID == 0 || appRole == "" {
@@ -69,7 +69,7 @@ func executeRetention(ctx context.Context, args []string, dsn string, result *re
 	defer store.Close()
 	var acl string
 	var counts maintenance.Counts
-	if args[0] == "migrate-analysis-retention-019" {
+	if args[0] == "migrate-analysis-retention-032" {
 		if store.Ready(ctx) != nil {
 			return 1
 		}

@@ -17,6 +17,8 @@ import (
 	"github.com/google/uuid"
 )
 
+const DiscoveryDecisionRequired = "DISCOVERY_DECISION_REQUIRED"
+
 const SummaryContract = "ouf.analysis.summary.v2"
 
 var ErrProfile = errors.New("ANALYSIS_PROFILE_CHANGED")
@@ -24,15 +26,17 @@ var ErrCursor = errors.New("ANALYSIS_CURSOR_INVALID")
 var ErrExpired = errors.New("ANALYSIS_CURSOR_EXPIRED")
 
 type Limits struct {
-	PreviewPageSize      int
-	SummaryPageBytes     int
-	SummaryCursorSeconds int
+	MaxColumnReformulations int
+	PreviewPageSize         int
+	SummaryPageBytes        int
+	SummaryCursorSeconds    int
 }
 
 func SummaryLimits(m *manifest.Snapshot) (Limits, error) {
 	c, ok := Find(m, "source.analysis.read")
 	var l Limits
-	if !ok || json.Unmarshal(c.OperationalLimits, &l) != nil || l.PreviewPageSize < 1 || l.PreviewPageSize > 128 ||
+	if !ok || json.Unmarshal(c.OperationalLimits, &l) != nil || l.MaxColumnReformulations < 0 || l.MaxColumnReformulations > MaxColumnReformulations ||
+		l.PreviewPageSize < 1 || l.PreviewPageSize > 128 ||
 		l.SummaryPageBytes < 4096 || l.SummaryPageBytes > 1<<20 || l.SummaryCursorSeconds < 1 || l.SummaryCursorSeconds > 86400 {
 		return Limits{}, ErrInvalid
 	}
@@ -40,15 +44,38 @@ func SummaryLimits(m *manifest.Snapshot) (Limits, error) {
 }
 
 func previewPage(body []byte, asset, profile string, pin Profile, offset, limit int) (Profile, []string, error) {
-	var page struct {
-		Profile
-		View               string
-		Offset, NextOffset *int
-		HasMore            *bool
-		Columns            []json.RawMessage
+	return parseProfilePage(body, asset, profile, nil, pin, offset, limit)
+}
+
+func parseProfilePage(body []byte, asset, profile string, unit *UnitProfileRef, pin Profile, offset, limit int) (Profile, []string, error) {
+	page, columns, err := verifiedProfilePage(body, asset, profile, unit, pin, offset, limit)
+	if err != nil {
+		return Profile{}, nil, err
 	}
-	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &page) != nil || !page.Profile.Valid() || !CanonicalUUID(page.AssetID) || !CanonicalUUID(page.ProfileID) || page.SchemaHash != strings.ToLower(page.SchemaHash) || page.AssetID != asset || page.ProfileID != profile ||
-		page.View != "COLUMNS" || page.Offset == nil || *page.Offset != offset || (offset > 0 && page.Profile != pin) ||
+	names := make([]string, len(columns))
+	for i, col := range columns {
+		names[i] = col.Name
+	}
+	return page, names, nil
+}
+
+type previewColumn struct {
+	Name string
+	Raw  json.RawMessage
+}
+
+func verifiedProfilePage(body []byte, asset, profile string, unit *UnitProfileRef, pin Profile, offset, limit int) (Profile, []previewColumn, error) {
+	var page profilePage
+	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &page) != nil {
+		return Profile{}, nil, ErrProfile
+	}
+	view, err := page.normalize(unit)
+	if err != nil {
+		return Profile{}, nil, err
+	}
+	if !page.Profile.Valid() || !CanonicalUUID(page.AssetID) || !CanonicalUUID(page.ProfileID) || page.SchemaHash != strings.ToLower(page.SchemaHash) ||
+		((unit == nil || asset != "") && page.AssetID != asset) || page.ProfileID != profile ||
+		page.View != view || page.Offset == nil || *page.Offset != offset || (offset > 0 && page.Profile != pin) ||
 		len(page.Columns) == 0 || len(page.Columns) > limit {
 		return Profile{}, nil, ErrProfile
 	}
@@ -57,21 +84,22 @@ func previewPage(body []byte, asset, profile string, pin Profile, offset, limit 
 		(*page.HasMore && (page.NextOffset == nil || *page.NextOffset != end)) || (page.NextOffset != nil && *page.NextOffset != end) {
 		return Profile{}, nil, ErrProfile
 	}
-	names := make([]string, len(page.Columns))
+	columns := make([]previewColumn, len(page.Columns))
 	for i, raw := range page.Columns {
 		var col struct {
 			Ordinal *int
 			Name    json.RawMessage
 		}
-		if json.Unmarshal(raw, &col) != nil || (col.Ordinal != nil && *col.Ordinal != offset+i) {
+		if json.Unmarshal(raw, &col) != nil || (unit != nil && col.Ordinal == nil) || (col.Ordinal != nil && *col.Ordinal != offset+i) {
 			return Profile{}, nil, ErrProfile
 		}
 		var name string
 		if json.Unmarshal(col.Name, &name) == nil && UsableColumnName(name) {
-			names[i] = name
+			columns[i].Name = name
 		}
+		columns[i].Raw = raw
 	}
-	return page.Profile, names, nil
+	return page.Profile, columns, nil
 }
 
 func UsableColumnName(name string) bool {
@@ -111,17 +139,31 @@ type PublishedMatch struct {
 
 // Ordinal and changedSeq are supplied by the immutable version key.
 type Outcome struct {
-	Match      *PublishedMatch `json:"match,omitempty"`
-	State      string          `json:"state"`
-	RequestID  string          `json:"requestId,omitempty"`
-	Reason     string          `json:"reasonCode,omitempty"`
-	Count      *int            `json:"candidateCount,omitempty"`
-	ObservedAt string          `json:"observedAt,omitempty"`
+	NotBefore     time.Time       `json:"-"`
+	PolicyVersion *int64          `json:"policyVersion,omitempty"`
+	Match         *PublishedMatch `json:"match,omitempty"`
+	State         string          `json:"state"`
+	RequestID     string          `json:"requestId,omitempty"`
+	Reason        string          `json:"reasonCode,omitempty"`
+	Count         *int            `json:"candidateCount,omitempty"`
+	ObservedAt    string          `json:"observedAt,omitempty"`
 }
 
 func CanonicalUUID(s string) bool {
 	id, err := uuid.Parse(s)
 	return err == nil && id.String() == s
+}
+
+func sameDiscoveryRequest(request, other string) bool {
+	if len(other) != 36 {
+		return false
+	}
+	id, err := uuid.Parse(request)
+	if err != nil {
+		return false
+	}
+	otherID, err := uuid.Parse(other)
+	return err == nil && id == otherID
 }
 
 func discoveryEnvelope(request string, raw []byte) (map[string]json.RawMessage, bool) {
@@ -138,11 +180,27 @@ func discoveryEnvelope(request string, raw []byte) (map[string]json.RawMessage, 
 	}
 	if rawID, ok := fields["requestId"]; ok {
 		var ownerID string
-		if json.Unmarshal(rawID, &ownerID) != nil || ownerID != request {
+		if json.Unmarshal(rawID, &ownerID) != nil || !sameDiscoveryRequest(request, ownerID) {
 			return nil, false
 		}
 	}
 	return fields, true
+}
+
+// EmptyCandidatePage describes a live owner list, independently of completion evidence.
+func EmptyCandidatePage(request string, raw []byte) bool {
+	fields, ok := discoveryEnvelope(request, raw)
+	var state string
+	var items []json.RawMessage
+	if !ok || json.Unmarshal(fields["state"], &state) != nil || state != "SUCCEEDED" ||
+		json.Unmarshal(fields["candidates"], &items) != nil || items == nil || len(items) != 0 {
+		return false
+	}
+	if count, present := fields["candidateCount"]; present {
+		var n int
+		return json.Unmarshal(count, &n) == nil && n == 0
+	}
+	return true
 }
 
 func CompletedCount(request string, raw []byte) *int {
@@ -160,15 +218,29 @@ func CompletedCount(request string, raw []byte) *int {
 	return &count
 }
 
+// DiscoveryContinuation freezes a relative owner delay at observation time.
+func DiscoveryContinuation(request string, raw []byte, now, floor time.Time, next string) (Outcome, string) {
+	var obs map[string]any
+	if json.Unmarshal(raw, &obs) == nil {
+		if due, ok := orchestration.OwnerDue(obs, now, floor, ""); ok {
+			pending := Outcome{State: "PENDING", RequestID: request}
+			if due.After(now) {
+				pending.NotBefore = due
+			}
+			return pending, next
+		}
+	}
+	return Outcome{State: "BLOCKED", RequestID: request, Reason: "RETRY_WINDOW_UNAVAILABLE"}, ""
+}
+
 // DiscoveryEvidence consumes an authorized owner read of exactly requestID.
-// A status with positive live candidates still needs the candidate list.
+// A live count alone still needs the candidate list, including a live zero.
 func DiscoveryEvidence(tool, requestID string, raw []byte, now time.Time) (Outcome, string) {
-	return DiscoveryEvidenceWithCompletion(tool, requestID, raw, nil, now)
+	return DiscoveryEvidenceWithCompletion(tool, requestID, raw, nil, now, time.Time{})
 }
 
 // Completion is immutable owner evidence from an earlier read of this same job.
-func DiscoveryEvidenceWithCompletion(tool, requestID string, raw []byte, completion *int, now time.Time) (Outcome, string) {
-	pending := Outcome{State: "PENDING", RequestID: requestID}
+func DiscoveryEvidenceWithCompletion(tool, requestID string, raw []byte, completion *int, now, floor time.Time) (Outcome, string) {
 	unavailable := Outcome{State: "BLOCKED", RequestID: requestID, Reason: "DISCOVERY_EVIDENCE_UNAVAILABLE"}
 	var r struct {
 		RequestID                               string
@@ -193,7 +265,7 @@ func DiscoveryEvidenceWithCompletion(tool, requestID string, raw []byte, complet
 		if r.RecoveryState == "BLOCKED" || r.RecoveryState == "PAUSED_EXHAUSTED" || r.RecoveryState == "CANCELLED" {
 			return Outcome{State: "BLOCKED", RequestID: requestID, Reason: "DISCOVERY_STOPPED"}, ""
 		}
-		return pending, "semantic.discovery.status"
+		return DiscoveryContinuation(requestID, raw, now, floor, "semantic.discovery.status")
 	case "SUCCEEDED":
 		if r.CompletedCandidateCount == nil {
 			r.CompletedCandidateCount = completion
@@ -207,14 +279,17 @@ func DiscoveryEvidenceWithCompletion(tool, requestID string, raw []byte, complet
 	evidence := func(state string, n int) Outcome {
 		return Outcome{State: state, RequestID: requestID, Count: &n, ObservedAt: now.UTC().Format(time.RFC3339Nano)}
 	}
-	if r.CompletedCandidateCount != nil && *r.CompletedCandidateCount == 0 {
-		if len(r.Candidates) != 0 || (r.CandidateCount != nil && *r.CandidateCount != 0) {
-			return unavailable, ""
-		}
-		return evidence("NO_CANDIDATES", 0), ""
+	if tool == "semantic.discovery.candidates" && EmptyCandidatePage(requestID, raw) {
+		return Outcome{State: "BLOCKED", RequestID: requestID, Reason: DiscoveryDecisionRequired}, "semantic.discovery.candidates"
 	}
-	if tool == "semantic.discovery.status" && (r.CandidateCount == nil || *r.CandidateCount > 0) {
-		return pending, "semantic.discovery.candidates"
+	if r.CompletedCandidateCount != nil && *r.CompletedCandidateCount == 0 {
+		if tool == "semantic.discovery.status" && len(r.Candidates) == 0 && (r.CandidateCount == nil || *r.CandidateCount == 0) {
+			return Outcome{State: "BLOCKED", RequestID: requestID, Reason: DiscoveryDecisionRequired}, "semantic.discovery.candidates"
+		}
+		return unavailable, ""
+	}
+	if tool == "semantic.discovery.status" {
+		return DiscoveryContinuation(requestID, raw, now, floor, "semantic.discovery.candidates")
 	}
 	if tool != "semantic.discovery.candidates" || len(r.Candidates) == 0 ||
 		r.CompletedCandidateCount == nil || *r.CompletedCandidateCount != len(r.Candidates) ||
@@ -227,7 +302,7 @@ func DiscoveryEvidenceWithCompletion(tool, requestID string, raw []byte, complet
 		if id == "" {
 			id = candidate.CandidateID
 		}
-		if !CanonicalUUID(id) || seen[id] || (candidate.RequestID != "" && candidate.RequestID != requestID) ||
+		if !CanonicalUUID(id) || seen[id] || (candidate.RequestID != "" && !sameDiscoveryRequest(requestID, candidate.RequestID)) ||
 			(candidate.ExpiresAt != nil && !candidate.ExpiresAt.After(now)) {
 			return unavailable, ""
 		}
@@ -281,11 +356,24 @@ func OpenPosition(token string, key []byte, scope Scope, id string, now time.Tim
 }
 
 type Hint struct {
+	UnitProfileRef                                              *UnitProfileRef `json:"unitProfileRef,omitempty"`
+	DecisionRequired                                            bool            `json:",omitempty"`
+	OwnerReason                                                 string          `json:",omitempty"`
+	NotBefore                                                   string          `json:",omitempty"`
 	Tool, TaskID, RequestID, AssetID, ProfileID, Header, Reason string
 	Ordinal                                                     int
 	Revision                                                    int64
 }
+
+func (h Hint) Timing() map[string]any {
+	if h.NotBefore == "" {
+		return nil
+	}
+	return map[string]any{"notBefore": h.NotBefore, "ownerDueReason": h.OwnerReason}
+}
+
 type Summary struct {
+	Epoch               string
 	Renewal             *RenewalProposal
 	Run                 *RunRecord
 	Visibility          string
@@ -302,18 +390,21 @@ func (s Summary) State() string {
 	if s.Stopped {
 		return "BLOCKED"
 	}
+	if s.Hint.DecisionRequired && s.Hint.Tool == "semantic.discovery.candidates" {
+		return "RUNNING"
+	}
 	return s.Counts.State()
 }
 
 type PreviewStore interface {
-	PreviewProgress(context.Context, Scope, string, string) (Profile, []string, error)
-	SavePreviewPage(context.Context, Scope, string, string, Profile, int, []string) error
+	PreviewProgress(context.Context, Scope, string, string, ...string) (Profile, []string, error)
+	SavePreviewPage(context.Context, Scope, string, string, Profile, int, []string, ...string) error
 }
 
 type SummaryStore interface {
 	ReadSummary(context.Context, Scope, string, string, Position, bool) (Summary, error)
 	AuditSummary(context.Context, Scope, string, string, int64, int, int, uuid.UUID, *Hint) error
-	ObserveDiscovery(context.Context, Scope, string, string, string, string, []byte) error
+	RecordDiscovery(context.Context, Scope, string, string, string, string, []byte, orchestration.OwnerObservation) (orchestration.OwnerObservation, error)
 }
 
 func (c Coordinator) SummaryAccess(ctx context.Context, i orchestration.Identity) (string, string, error) {
@@ -332,6 +423,9 @@ func (c Coordinator) SummaryAccess(ctx context.Context, i orchestration.Identity
 // Check evidence permissions again before releasing either live counts or
 // retained job references from an older snapshot.
 func (c Coordinator) EvidenceAccess(ctx context.Context, i orchestration.Identity, s Summary) error {
+	if err := c.CheckEpoch(ctx, i, s.Epoch); err != nil {
+		return err
+	}
 	if err := c.CheckPublishedScope(ctx, i, s.Visibility); err != nil {
 		return err
 	}

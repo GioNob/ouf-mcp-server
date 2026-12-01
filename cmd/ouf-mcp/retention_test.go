@@ -12,7 +12,7 @@ import (
 // MCP-55I-01. Rejected invocations produce one closed record before connecting.
 func TestRetentionCommandsRejectInvalidInput(t *testing.T) {
 	t.Setenv("OUF_ANALYSIS_WORKLOAD", "fixture")
-	for _, command := range []string{"migrate-analysis-retention-019", "analysis-retention-once"} {
+	for _, command := range []string{"migrate-analysis-retention-032", "analysis-retention-once"} {
 		for _, extra := range []string{"--help", "private-fixture"} {
 			assertRetentionRejected(t, []string{command, extra}, "private-dsn")
 		}

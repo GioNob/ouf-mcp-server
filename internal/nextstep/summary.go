@@ -1,18 +1,57 @@
 package nextstep
 
-import "github.com/GioNob/ouf-mcp-server/internal/analysis"
+import (
+	"fmt"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/google/uuid"
+)
+
+func (e Engine) ExpiredSummary(id string) Object {
+	next := e.ownerCall(analysis.ErrExpired.Error(), "source.analysis.read", Object{"analysisId": id, "view": "SUMMARY"}, nil)
+	if next["action"] == "CALL_TOOL" {
+		next["userMessage"] = "Il cursore è scaduto. Leggi il riepilogo corrente dalla prima pagina."
+	}
+	return next
+}
+
+func (e Engine) PreviewColumn(h analysis.Hint) Object {
+	args := summaryPreview(h)
+	if h.UnitProfileRef == nil {
+		args["view"] = "COLUMNS"
+	}
+	args["offset"], args["limit"] = h.Ordinal, 1
+	if !e.Valid("source.file.preview", args) {
+		return nil
+	}
+	next := e.ownerCall("ANALYSIS_COLUMN_PREVIEW", "source.file.preview", args, h.Timing())
+	if next["action"] == "CALL_TOOL" {
+		next["userMessage"] = "Leggi i metadati della colonna da pianificare."
+	}
+	return next
+}
+
+func summaryPreview(h analysis.Hint) Object {
+	if ref := h.UnitProfileRef; ref != nil {
+		return Object{"view": "UNIT", "profileId": ref.ProfileID, "unitRef": ref.UnitRef}
+	}
+	return Object{"assetId": h.AssetID, "profileId": h.ProfileID}
+}
 
 func (e Engine) SummaryNext(id, view, cursor string, s analysis.Summary) Object {
 	read := Object{"analysisId": id, "view": "SUMMARY"}
 	if cursor != "" {
 		read["cursor"] = cursor
-		return call("CALL_TOOL", "ANALYSIS_NEXT_PAGE", "source.analysis.read", read)
+		return e.ownerCall("ANALYSIS_NEXT_PAGE", "source.analysis.read", read, nil)
 	}
 	state := s.State()
-	if view == "STATUS" && state != "RUNNING" {
-		return call("CALL_TOOL", "ANALYSIS_SUMMARY", "source.analysis.read", read)
+	if view == "STATUS" && state != "RUNNING" && !analysis.PermissionHold(s.Hint.Reason) {
+		return e.ownerCall("ANALYSIS_SUMMARY", "source.analysis.read", read, nil)
 	}
 	h := s.Hint
+	if state == "PARTIAL" && h.Reason != "" {
+		state = "BLOCKED"
+	}
 	switch state {
 	case "RUNNING":
 		var args Object
@@ -22,7 +61,13 @@ func (e Engine) SummaryNext(id, view, cursor string, s analysis.Summary) Object 
 		case "source.analysis.plan":
 			args = Object{"assetId": h.AssetID, "profileId": h.ProfileID, "expectedRevision": h.Revision,
 				"work": []Object{{"tool": "semantic.discovery.request", "columns": []int{h.Ordinal},
-					"arguments": Object{"intent": h.Header, "preferredLanguages": []string{"it"}, "requestedArtifactType": "PROPERTY"}}}}
+					"intentHint": Object{"originalName": h.Header},
+					"arguments":  Object{"intent": analysis.ColumnIntent(h.Header), "preferredLanguages": []string{"it"}, "requestedArtifactType": "PROPERTY"}}}}
+			if ref := h.UnitProfileRef; ref != nil {
+				delete(args, "assetId")
+				delete(args, "profileId")
+				args["unitProfileRef"] = Object{"profileId": ref.ProfileID, "profileVersion": ref.Version, "unitRef": ref.UnitRef, "schemaHash": ref.SchemaHash}
+			}
 		case "semantic.discovery.status", "semantic.discovery.candidates":
 			args = Object{"analysisId": id, "requestId": h.RequestID}
 			if h.Tool == "semantic.discovery.candidates" {
@@ -33,7 +78,18 @@ func (e Engine) SummaryNext(id, view, cursor string, s analysis.Summary) Object 
 			args["commandKey"] = e.CommandKey(h.Tool, args, nil, nil)
 		}
 		if e.Valid(h.Tool, args) {
-			return call("CALL_TOOL", "ANALYSIS_CONTINUE", h.Tool, args)
+			reason := "ANALYSIS_CONTINUE"
+			if h.DecisionRequired {
+				reason = analysis.DiscoveryDecisionRequired
+			}
+			next := e.ownerCall(reason, h.Tool, args, h.Timing())
+			if h.DecisionRequired && next["action"] == "CALL_TOOL" {
+				next["userMessage"] = fmt.Sprintf("Decisione richiesta per la colonna di ordinale %d. Leggi la pagina dei candidati per scegliere come proseguire.", h.Ordinal)
+			}
+			if h.Tool == "source.analysis.plan" && next["action"] == "CALL_TOOL" {
+				next["userMessage"] = planIntentMessage
+			}
+			return next
 		}
 		return ManualBlock("ANALYSIS_HELD", "Verifica la prosecuzione autorizzata dell’analisi.", "OPERATOR")
 	case "COMPLETE":
@@ -42,18 +98,30 @@ func (e Engine) SummaryNext(id, view, cursor string, s analysis.Summary) Object 
 			next["outcome"] = "SUCCEEDED"
 			return next
 		}
-		next := Block("MAPPING_DECISION_REQUIRED", "", "Scegli il mapping usando gli esiti delle colonne e i riferimenti verificati.")
+		const reason = "MAPPING_DECISION_REQUIRED"
+		message := fmt.Sprintf("Con termine pubblicato: %d. Con candidati: %d. Senza candidati: %d. ", s.Counts.Matched, s.Counts.Ready, s.Counts.Zero)
+		if s.Counts.Ready > 0 {
+			message += "Confronta ogni colonna informativa con i candidati del suo requestId. Se uno la rappresenta usa semantic.discovery.adopt con la coppia letta. "
+		} else {
+			message += "Scegli i termini pubblicati che rappresentano le colonne informative. "
+		}
+		message += "Se manca un termine valuta semantic.propose. Escludi solo per provenienza o assenza di termini adatti e motiva la scelta all’utente. Prepara la fonte solo a termini pubblicati."
+		next := Block(reason, "", message)
 		alts := []Object{}
-		for _, option := range []struct {
-			tool string
-			args Object
-		}{
-			{"semantic.discovery.candidates", Object{"analysisId": id, "requestId": h.RequestID, "includeState": true}},
-			{"source.file.preview", Object{"assetId": h.AssetID, "profileId": h.ProfileID}},
-		} {
-			if e.Valid(option.tool, option.args) {
-				alts = append(alts, Object{"action": "CALL_TOOL", "tool": option.tool, "arguments": option.args, "reasonCode": "MAPPING_DECISION_REQUIRED", "userMessage": "Consulta l’evidenza per scegliere il mapping."})
+		add := func(tool string, args Object, label string) {
+			if e.Valid(tool, args) {
+				alts = append(alts, alternative(tool, args, reason, label))
 			}
+		}
+		add("source.analysis.read", Object{"analysisId": id}, "Scegli il mapping con le evidenze già lette")
+		add(proposalRead, Object{"analysisId": id, "reviewContextRef": id}, "Controlla le proposte semantiche già preparate per questo file")
+		if h.RequestID != "" {
+			add("semantic.discovery.candidates", Object{"analysisId": id, "requestId": h.RequestID, "includeState": true}, "Consulta i candidati della richiesta indicata")
+		}
+		add("source.file.preview", summaryPreview(h), "Verifica il significato delle colonne sui valori del file")
+		if h.UnitProfileRef != nil {
+			create := Object{"analysisId": id, "unitProfileRef": h.UnitProfileRef, "commandKey": uuid.NewString()}
+			alts = append(alts, alternative("source.onboarding.create", create, reason, "Completa il mapping del foglio con i riferimenti verificati."))
 		}
 		next["alternatives"] = alts
 		return next
@@ -64,9 +132,32 @@ func (e Engine) SummaryNext(id, view, cursor string, s analysis.Summary) Object 
 		if reason == "" {
 			reason = "ANALYSIS_HELD"
 		}
-		if reason == "OWNER_AUTHORIZATION_DENIED" || reason == "AUTHORIZATION_DENIED" {
-			return ManualBlock(reason, "Verifica il permesso per riprendere l’analisi.", "HUMAN_THS")
+		if analysis.PermissionHold(reason) || reason == analysis.ErrEpochChanged.Error() {
+			return e.ReplanNext(id, reason)
+		}
+		if reason == "AUTHORIZATION_DENIED" {
+			return permissionHold(reason, "Verifica i permessi del ruolo nella THS.")
+		}
+		switch reason {
+		case "SEM_READ_RECEIPT_INVALID", "SEM_DISCOVERY_RECEIPT_INVALID":
+			return ManualBlock(reason, "La ricevuta di lettura è invalida. Chiedi all’operatore di verificare la piattaforma.", "OPERATOR")
 		}
 		return ManualBlock(reason, "Verifica il motivo che impedisce di proseguire.", "OPERATOR")
 	}
+}
+
+func (e Engine) ReplanNext(id, reason string) Object {
+	const message = "Dopo la conferma della correzione dei permessi nella THS, ripianifica l'analisi da qui"
+	next := permissionHold(reason, message)
+	args := Object{"replanOf": id, "commandKey": uuid.NewString()}
+	if analysis.ValidateID(id) == nil && (e.Valid == nil || e.Valid("source.analysis.plan", args)) {
+		next["alternatives"] = append(next["alternatives"].([]Object), alternative("source.analysis.plan", args, reason, message))
+	}
+	return next
+}
+
+func permissionHold(reason, message string) Object {
+	next := ManualBlock(reason, message, "HUMAN_THS")
+	next["alternatives"] = append(next["alternatives"].([]Object), alternative("authorization.permissions.read", Object{"view": "ROLES"}, reason, "Rileggi il catalogo dei ruoli."))
+	return next
 }

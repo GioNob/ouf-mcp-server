@@ -17,6 +17,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/hostfiles"
 	httpadapter "github.com/GioNob/ouf-mcp-server/internal/adapter/httpclient"
 	pg "github.com/GioNob/ouf-mcp-server/internal/adapter/postgres"
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/authorization"
 	"github.com/GioNob/ouf-mcp-server/internal/kernel"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -37,7 +38,7 @@ func main() {
 	}
 	databaseURL := os.Getenv("MCP_DATABASE_URL")
 	switch os.Args[1] {
-	case "migrate-analysis-retention-019", "analysis-retention-once":
+	case "migrate-analysis-retention-032", "analysis-retention-once":
 		os.Exit(runRetentionCommand(ctx, os.Stdout, os.Args[1:], databaseURL))
 	}
 	if databaseURL == "" {
@@ -330,12 +331,19 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 		os.Exit(1)
 	}
 	routedGateway := operational.RoutingGateway{Remote: gatewayClient}
-	mandates, err := ordinaryMandateGateway(os.Getenv("MCP_GATEWAY_ENDPOINT"))
+	runMandates, err := ordinaryMandateGateway(os.Getenv("MCP_GATEWAY_ENDPOINT"))
 	if err != nil {
 		logger.Error("analysis mandate client initialization failed", "error", err)
 		os.Exit(1)
 	}
-	service := &orchestration.Service{AnalysisMandates: mandates, RequireDelegation: true, Auth: authCache, Admission: store, Gateway: routedGateway, Audit: store, FingerprintKey: fingerprintKey}
+	service := &orchestration.Service{AnalysisMandates: runMandates, RequireDelegation: true, Auth: authCache, Admission: store, Gateway: routedGateway, Audit: store, FingerprintKey: fingerprintKey}
+	mandates, err := configureBatchMandates(ctx, logger, store, checksum)
+	if err != nil {
+		logger.Error("batch mandate installation failed", "error", err)
+		os.Exit(1)
+	}
+	authorities := new(analysis.BatchDecisionAuthorities)
+	service.ObserveBatchDecision = authorities.Observe
 	if err := configureReprocessing(service, checksum); err != nil {
 		logger.Error("invalid semantic reprocessing configuration")
 		os.Exit(1)
@@ -371,6 +379,16 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 		logger.Error("kernel initialization failed", "error", err)
 		os.Exit(1)
 	}
+	worker := analysis.BatchWorker{Store: store, Service: service, Manifest: snapshot}
+	if mandates != nil {
+		worker.Mandates = mandates
+		next := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			next.ServeHTTP(w, r.WithContext(analysis.WithBatchMandateGateway(r.Context(), mandates)))
+		})
+		go worker.Run(ctx, logger)
+	}
+	go worker.RunDecisionEffects(ctx, logger, authorities)
 	metrics := observability.NewRegistry()
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", metrics.Instrument("mcp", handler))

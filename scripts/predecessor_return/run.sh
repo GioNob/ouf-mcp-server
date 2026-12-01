@@ -35,6 +35,7 @@ migrate() {
     -e 'MCP_DATABASE_URL=postgres://postgres@127.0.0.1/mcp_test?sslmode=disable' "$1" migrate
 }
 schema() { sql -c 'select max(version) from ouf_mcp.schema_migration'; }
+schema_history() { sql -c 'select version,checksum from ouf_mcp.schema_migration order by version'; }
 start() {
   local image=$1 phase=$2
   local run_env=()
@@ -62,6 +63,19 @@ start() {
   fi
 }
 stop() { docker stop "$app" >/dev/null && docker rm "$app" >/dev/null; }
+
+batch_checkpoint() {
+  sql -v id="$batch_id" <<'SQL'
+select to_jsonb(p) from ouf_mcp.profile_analysis p where analysis_id=:'id';
+select to_jsonb(t) from ouf_mcp.profile_analysis_task t where analysis_id=:'id' order by ordinal;
+select to_jsonb(c) from ouf_mcp.analysis_column c where analysis_id=:'id' order by ordinal;
+select to_jsonb(c) from ouf_mcp.analysis_counts c where analysis_id=:'id' order by seq;
+select to_jsonb(b) from ouf_mcp.analysis_batch_column b where analysis_id=:'id' order by ordinal;
+select to_jsonb(o) from ouf_mcp.analysis_batch_offer o where analysis_id=:'id' order by batch_id;
+select to_jsonb(r) from ouf_mcp.analysis_batch_receipt r where analysis_id=:'id' order by command_key;
+select to_jsonb(c) from ouf_mcp.analysis_batch_choice c where analysis_id=:'id' order by command_key,ordinal;
+SQL
+}
 
 # Join each phase's actual command to its audit, reconciled budget and claim.
 # Keep stable IDs as witnesses across migrations and the final retry.
@@ -91,6 +105,7 @@ SQL
 migrate "$OLD_IMAGE"
 sql -c 'grant usage on schema ouf_mcp to mcp_app'
 before=$(schema)
+predecessor_history=$(schema_history)
 echo "Predecessor schema $before"
 if [[ "${PREDECESSOR:-}" == 843d22059e03bcd58569fff9960bb46ae552b2b2 && "$before" != 15 ]]; then
   echo "::error::The deployed 843d2205 artifact must initialize schema 15"
@@ -104,121 +119,123 @@ stop
 migrate "$NEW_IMAGE"
 after=$(schema)
 echo "Candidate schema $after"
-if [[ "${PREDECESSOR:-}" == 092bcdc2f5cc7e20a41c6c419e3e5466da822448 ]]; then
-  [[ "$before" == 15 && ( "$after" == 16 || "$after" == 17 ) ]]
+t1=4b395686ab1dccb80e37e63d26a8228b472d05ac
+[[ "$after" == 34 ]]
+case "${PREDECESSOR:-}" in
+  753d99fddaf635234d1752fe2ec89922a1cb6f37) [[ "$before" == 22 ]] ;;
+  "$t1") [[ "$before" == 17 ]] ;;
+  092bcdc2f5cc7e20a41c6c419e3e5466da822448|843d22059e03bcd58569fff9960bb46ae552b2b2) [[ "$before" == 15 ]] ;;
+  ea4033ef04579e5bbd59b897133bffa09bc0a803) [[ "$before" == 16 ]] ;;
+  2a25eb48566d06ae2952e2feb9fc619592fc7570) [[ "$before" == 17 ]] ;;
+esac
+[[ "$(sql -c "select version,checksum from ouf_mcp.schema_migration where version <= $before order by version")" == "$predecessor_history" ]]
+[[ "$(sql -c 'select version from ouf_mcp.schema_migration order by version')" == "$(seq 1 31)"$'\n33\n34' ]]
+if [[ "${PREDECESSOR:-}" == 2a25eb48566d06ae2952e2feb9fc619592fc7570 ]]; then
+  # #120 seeded these rows before the new evidence flag existed.
+  [[ "$(sql -c 'select count(*) > 0 and bool_and(not empty_candidate_page) from ouf_mcp.analysis_column')" == t ]]
+  migrate "$NEW_IMAGE"
+  sql < "$dir/../../internal/adapter/postgres/migrations/018_analysis_reformulation.sql"
+  sql < "$dir/../../internal/adapter/postgres/migrations/019_analysis_owner_due.sql"
+  sql < "$dir/../../internal/adapter/postgres/migrations/020_owner_observation.sql"
+  sql < "$dir/../../internal/adapter/postgres/migrations/021_empty_candidate_resume.sql"
+  sql < "$dir/../../internal/adapter/postgres/migrations/022_expired_candidate_decision.sql"
+  [[ "$(schema)" == "$after" ]]
 fi
-if [[ "${PREDECESSOR:-}" == ea4033ef04579e5bbd59b897133bffa09bc0a803 ]]; then
-  [[ "$before" == 16 && "$after" == 17 ]]
-fi
-base50t=9be4dd80e1e7c6a0d1b3f86eda8fb02c4909fc91
-base50u=fbeb46eeb9e9499a544e34220505b1c2a711581e
-if [[ "${PREDECESSOR:-}" == "$base50u" ]]; then
-  [[ "$before" == 18 && "$after" == 19 ]]
-  # MCP-50V-10: ordinary readiness precedes the separately authorized purge.
-  purge='ouf_mcp.purge_analysis_run_history(text,timestamptz,timestamptz,timestamptz)'
-  [[ "$(sql -c "select to_regprocedure('$purge') is null")" == t ]]
-fi
-if (( after >= 19 )); then
-  source "$dir/retention_019.sh"
-  retention_smoke
-fi
-if [[ "${PREDECESSOR:-}" == "$base50u" ]]; then
-  [[ "$(sql -c "select has_function_privilege('ouf_mcp_maintenance_role','$purge','EXECUTE')
-    and not has_function_privilege('mcp_app','$purge','EXECUTE')
-    and not exists(select 1 from pg_class where oid in ('ouf_mcp.analysis_run_read'::regclass,
-      'ouf_mcp.analysis_run_snapshot'::regclass,'ouf_mcp.analysis_run_attempt'::regclass)
-      and has_table_privilege('mcp_app',oid,'DELETE'))")" == t ]]
-fi
-if [[ "${PREDECESSOR:-}" == "$base50t" ]]; then
-  [[ "$before" == 17 && "$after" == 18 ]]
-fi
-# MCP-58A-02: the T1 release in esercizio (release/d090-t1-mcp 4b39568, PR #107)
-# contains 50t and 50s. It takes the 50t plan probes against the full T2 schema.
-deployedT1=4b395686ab1dccb80e37e63d26a8228b472d05ac
-if [[ "${PREDECESSOR:-}" == "$deployedT1" ]]; then
-  [[ "$before" == 17 && "$after" == 21 ]]
-  base50t=$deployedT1
+candidate_history=$(schema_history)
+source "$dir/retention_032.sh"
+# Ordinary readiness must precede the separately authorized installer.
+purge='ouf_mcp.purge_analysis_run_history(text,timestamptz,timestamptz,timestamptz)'
+[[ "$(sql -c "select to_regprocedure('$purge') is null")" == t ]]
+retention_smoke
+[[ "$(schema_history)" == "$candidate_history" ]]
+[[ "$(sql -c "select has_function_privilege('ouf_mcp_maintenance_role','$purge','EXECUTE')
+  and not has_function_privilege('mcp_app','$purge','EXECUTE')
+  and not exists(select 1 from pg_class where oid in ('ouf_mcp.analysis_run_read'::regclass,
+    'ouf_mcp.analysis_run_snapshot'::regclass,'ouf_mcp.analysis_run_attempt'::regclass)
+    and has_table_privilege('mcp_app',oid,'DELETE'))")" == t ]]
+
+# MCP-50U-10. Capture a real candidate checkpoint between admission and issue.
+# The synthetic execute origin uses HTTP. The mandate client requires HTTPS,
+# so issue fails before transmission and no worker runs in this probe.
+run_witness() {
+  sql -c "select r.analysis_id,r.state,c.command_key,r.seq,r.fence,r.issue_attempts,r.deadline,md5(r.checkpoint::text),
+    (select count(*) from ouf_mcp.analysis_run_attempt where analysis_id=r.analysis_id)
+    from ouf_mcp.analysis_run r join ouf_mcp.analysis_run_command c using(analysis_id)
+    where r.state='BLOCKED' and r.reason='ANALYSIS_AUTHORITY_UNAVAILABLE' and r.mandate is null"
+}
+if [[ "${PREDECESSOR:-}" == "$t1" ]]; then
+  start "$NEW_IMAGE" issuing
+  probe issue-checkpoint
+  run_checkpoint=$(run_witness)
+  [[ -n "$run_checkpoint" && "$run_checkpoint" != *$'\n'* ]]
+  stop
 fi
 start "$NEW_IMAGE" candidate
-if [[ "${PREDECESSOR:-}" == ea4033ef04579e5bbd59b897133bffa09bc0a803 || "${PREDECESSOR:-}" == "$base50t" || "${PREDECESSOR:-}" == "$base50u" ]]; then
-  # MCP-50T-09: candidate must execute the exact ea4033e plan before return.
+if [[ "${PREDECESSOR:-}" == ea4033ef04579e5bbd59b897133bffa09bc0a803 || "${PREDECESSOR:-}" == "$t1" ]]; then
+  # MCP-50T-09: execute the legacy plan with the candidate before return.
   probe execute-predecessor
 else
   probe read-predecessor
 fi
 probe seed candidate
 new_witness=$(witness candidate)
-stop
-
-# MCP-50U-10. Capture a real candidate checkpoint between admission and issue.
-# The synthetic execute origin uses HTTP. The mandate client requires HTTPS,
-# so issue fails before transmission and no worker runs in this probe.
-run_witness() {
-  local selection=""
-  if [[ "${PREDECESSOR:-}" == "$base50u" && -n "${returned_writes:-}" ]]; then
-    selection="order by r.started,r.analysis_id limit 1"
-  fi
-  sql -c "select r.analysis_id,r.state,c.command_key,r.seq,r.fence,r.issue_attempts,r.deadline,md5(r.checkpoint::text),
-    (select count(*) from ouf_mcp.analysis_run_attempt where analysis_id=r.analysis_id)
-    from ouf_mcp.analysis_run r join ouf_mcp.analysis_run_command c using(analysis_id)
-    where r.state='BLOCKED' and r.reason='ANALYSIS_AUTHORITY_UNAVAILABLE' and r.mandate is null
-    $selection"
-}
-hardening_witness() {
-  sql -c "select r.analysis_id,r.seq,r.fence,r.issue_attempts,c.command_key,
-    md5(r.checkpoint::text),s.seq,s.captured_at,s.state,s.reason
-    from ouf_mcp.analysis_run r join ouf_mcp.analysis_run_command c using(analysis_id)
-    join ouf_mcp.analysis_run_snapshot s using(analysis_id)
-    order by r.analysis_id,c.command_key,s.seq"
-}
-if [[ "${PREDECESSOR:-}" == "$base50t" || "${PREDECESSOR:-}" == "$base50u" ]]; then
-  start "$NEW_IMAGE" issuing
-  probe issue-checkpoint
-  checkpoint=$(run_witness)
-  [[ -n "$checkpoint" && "$checkpoint" != *$'\n'* ]]
-  stop
-fi
+candidate_manifest=$(sql -c "select manifest_checksum from ouf_mcp.tool_attempt
+  where idempotency_key='d080-discovery-key-candidate' and capability_id='ouf.semantic.discovery'")
+[[ "$candidate_manifest" =~ ^[0-9a-f]{64}$ ]]
+batch_id=$(sql -v manifest="$candidate_manifest" < "$dir/seed_batch.sql")
+[[ "$batch_id" =~ ^[0-9a-f]{64}$ ]]
+probe seed-batch "$batch_id"
+docker kill "$app" >/dev/null
+docker rm "$app" >/dev/null
+effect_key=$(sql -v id="$batch_id" <<'SQL'
+select c.effect_key from ouf_mcp.analysis_batch_choice c
+join ouf_mcp.analysis_batch_column b using(analysis_id,ordinal)
+where c.analysis_id=:'id' and c.ordinal=0 and c.effect_state='PENDING'
+  and b.state='RUNNING' and b.work_stage='PROPOSE' and b.transport_fence=b.fence;
+SQL
+)
+[[ "$effect_key" =~ ^[0-9a-f-]{36}$ ]]
+checkpoint=$(batch_checkpoint)
 
 start "$OLD_IMAGE" predecessor-return
-probe return
+if [[ "${PREDECESSOR:-}" == "$t1" ]]; then
+  probe return t1
+  [[ "$(run_witness)" == "$run_checkpoint" ]]
+else
+  probe return
+fi
+returned_history=$(schema_history)
+[[ "$returned_history" == "$candidate_history" ]]
 [[ "$(witness predecessor)" == "$old_witness" ]]
 [[ "$(witness candidate)" == "$new_witness" ]]
 witness return >/dev/null
-if [[ "${PREDECESSOR:-}" == "$base50t" || "${PREDECESSOR:-}" == "$base50u" ]]; then
-  [[ "$(run_witness)" == "$checkpoint" ]]
+probe batch-isolated
+[[ "$(batch_checkpoint)" == "$checkpoint" ]]
+stop
+
+start "$NEW_IMAGE" candidate-resume
+probe resume-batch
+owner_ref=
+for ((i=0; i<75; i++)); do
+  owner_ref=$(sql -v id="$batch_id" -v key="$effect_key" <<'SQL'
+select owner_ref from ouf_mcp.analysis_batch_choice
+where analysis_id=:'id' and ordinal=0 and effect_key=:'key'
+  and effect_state='REFUSED' and effect_code='SEMANTIC_VALIDATION_FAILED';
+SQL
+  )
+  if [[ -n "$owner_ref" ]]; then break; fi
+  sleep 1
+done
+[[ -n "$owner_ref" && "$owner_ref" == "$(probe batch-reconciled)" ]]
+[[ "$(retention_remaining)" == $'f|2|3|2|0\nt|258|259|258|1' ]]
+retention_record "$(retention_batch -e OUF_ANALYSIS_RETENTION_BATCH=1)" 1
+[[ "$(retention_remaining)" == $'f|1|2|1|0\nt|258|259|258|1' ]]
+probe resume-after-retention
+if [[ "${PREDECESSOR:-}" == "$t1" ]]; then
   stop
-  # MCP-50V-08: 50u can replay its T2 issue command against schema 019.
-  if [[ "${PREDECESSOR:-}" == "$base50u" ]]; then
-    start "$OLD_IMAGE" issuing-return
-    probe issue-checkpoint
-    returned_writes=1
-    probe issue-checkpoint return
-    probe issue-checkpoint return
-    [[ "$(sql -c "select count(*) from ouf_mcp.analysis_run r join ouf_mcp.analysis_run_snapshot s using(analysis_id,seq) where r.reason='ANALYSIS_AUTHORITY_UNAVAILABLE' and s.captured_at is not null")" == 2 ]]
-    [[ "$(run_witness)" == "$checkpoint" ]]
-    returned_witness=$(hardening_witness)
-    stop
-    migrate "$NEW_IMAGE"
-  fi
   start "$NEW_IMAGE" issuing-resume
   probe issue-checkpoint
-  [[ "$(run_witness)" == "$checkpoint" ]]
-  if [[ "${PREDECESSOR:-}" == "$base50u" ]]; then
-    probe issue-checkpoint return
-    [[ "$(hardening_witness)" == "$returned_witness" ]]
-  fi
+  [[ "$(run_witness)" == "$run_checkpoint" ]]
 fi
-# MCP-55I-03: the pinned predecessor has just read, written and replayed
-# commands on the expanded database. Resume on the same candidate image.
-if (( after >= 19 )); then
-  if [[ "${PREDECESSOR:-}" != "$base50u" && "${PREDECESSOR:-}" != "$base50t" ]]; then
-    stop
-    start "$NEW_IMAGE" candidate-resume
-  fi
-  [[ "$(retention_remaining)" == $'f|2|3|2|0\nt|258|259|258|1' ]]
-  retention_record "$(retention_batch -e OUF_ANALYSIS_RETENTION_BATCH=1)" 1
-  [[ "$(retention_remaining)" == $'f|1|2|1|0\nt|258|259|258|1' ]]
-  probe resume-after-retention
-fi
-echo "PASS predecessor-return (schema $before -> $after): reads, writes and deduplicated retries" \
+echo "PASS predecessor-return (schema $before -> $after): legacy compatibility, batch isolation and reconciliation" \
   | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

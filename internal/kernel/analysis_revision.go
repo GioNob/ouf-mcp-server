@@ -24,34 +24,33 @@ func (s *workflowServer) reviseAnalysis(ctx context.Context, svc *orchestration.
 	c := analysis.Coordinator{Service: svc, Manifest: s.manifest}
 	checksum, decision, err := c.SummaryAccess(ctx, i)
 	if err != nil {
-		return summaryFailure(err, "")
+		return s.summaryFailure(ctx, err, "")
 	}
 	raw, err := json.Marshal(args)
 	var v analysis.RenewalRevision
 	if err != nil || json.Unmarshal(raw, &v) != nil {
-		return summaryFailure(analysis.ErrInvalid, "")
+		return s.summaryFailure(ctx, analysis.ErrInvalid, "")
 	}
 	r, err := runs.ReadRun(ctx, analysis.IdentityScope(i), i.Issuer, v.AnalysisID)
 	if err != nil {
-		return summaryFailure(err, v.AnalysisID)
+		return s.summaryFailure(ctx, err, v.AnalysisID)
 	}
 	if err = c.CheckPublishedScope(ctx, i, r.Policy); err != nil {
-		return summaryFailure(err, v.AnalysisID)
+		return s.summaryFailure(ctx, err, v.AnalysisID)
 	}
-	finish, err := admitAnalysisCall(ctx, svc, i, checksum, decision, args, analysis.RenewalBodyMax, "ouf.source.analysis.renewal.propose", "COMMAND")
+	finish, err := admitAnalysisCall(ctx, svc, i, checksum, decision, args, "ouf.source.analysis.renewal.propose", "COMMAND", "",
+		orchestration.Cost{ToolCalls: 1, DistinctObjects: 128, ResultBytes: analysis.RenewalBodyMax})
 	if err != nil {
-		return summaryFailure(err, v.AnalysisID)
+		return s.summaryFailure(ctx, err, v.AnalysisID)
 	}
 	p, err := store.ReviseRenewal(ctx, i, v)
 	if errors.Is(err, analysis.ErrFenced) || errors.Is(err, analysis.ErrCommandConflict) {
 		result = runFailure(analysis.SafeError(err), 409)
 	} else if err != nil {
-		result = summaryFailure(err, v.AnalysisID)
+		result = s.summaryFailure(ctx, err, v.AnalysisID)
 	} else {
 		// A historical command receipt never advertises a superseded URL.
-		next := nextstep.Object{"contract": nextstep.Contract, "action": "CALL_TOOL", "reasonCode": "ANALYSIS_OBSERVATION",
-			"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": p.AnalysisID, "view": "STATUS"},
-			"userMessage": "Leggi lo stato della proposta aggiornata."}
+		next := s.engine(ctx).RenewalStatusNext(p.AnalysisID)
 		diff := map[string]any{}
 		if p.Previous != nil {
 			if !p.Expires.Equal(p.Previous.Expires) {
@@ -74,7 +73,7 @@ func (s *workflowServer) reviseAnalysis(ctx context.Context, svc *orchestration.
 	end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	if err = finish(end, len(wire), 1, !result.IsError); err != nil {
-		return summaryFailure(err, v.AnalysisID)
+		return s.summaryFailure(ctx, err, v.AnalysisID)
 	}
 	return result
 }

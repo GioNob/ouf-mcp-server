@@ -1,4 +1,4 @@
-// Package maintenance exposes the two closed operations for administrative 019.
+// Package maintenance exposes the two closed operations for administrative 032.
 package maintenance
 
 import (
@@ -14,10 +14,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-//go:embed 019_analysis_run_retention.sql
+//go:embed 032_analysis_run_retention.sql
 var packagedSQL string
 
-const pinnedSHA256 = "7c7d26ece7fad21ab79cb59a5fdf740dc1a49a38026ff10f20255180472a3b0d"
+const pinnedSHA256 = "7ef3bbfcd5d80122ff718e01c9003be368eba522a526c6c7adf78c194ab2d67d"
 
 func SQLDigest() string { return fmt.Sprintf("%x", sha256.Sum256([]byte(packagedSQL))) }
 

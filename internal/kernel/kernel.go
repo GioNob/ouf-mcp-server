@@ -11,9 +11,11 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/hostfiles"
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -122,13 +124,10 @@ func newHTTPHandlerMode(logger *slog.Logger, service *orchestration.Service, fet
 	if err != nil {
 		return nil, err
 	}
+	server.toolInputs = &handlerToolInputs
 	if service != nil {
 		server.analysisService = service
 		service.AdmissionCallsPerMinute = server.waits.callsPerMinute
-		checksum, err := snapshot.Checksum()
-		if err != nil {
-			return nil, err
-		}
 		admission, hasWaitAdmission := service.Admission.(waitAdmission)
 		if hasWaitAdmission {
 			server.waits.claimRead = admission.ClaimWaitRead
@@ -137,7 +136,7 @@ func newHTTPHandlerMode(logger *slog.Logger, service *orchestration.Service, fet
 			if !hasWaitAdmission {
 				return fmt.Errorf("WAIT_ADMISSION_UNAVAILABLE")
 			}
-			return admission.ChargeWait(ctx, identity, checksum, server.waits.callsPerMinute)
+			return admission.ChargeWait(ctx, identity, server.manifestChecksum, server.waits.callsPerMinute)
 		}
 		if err := server.bindTHSLinks(service); err != nil {
 			return nil, err
@@ -157,12 +156,12 @@ func newHTTPHandlerMode(logger *slog.Logger, service *orchestration.Service, fet
 				if index < 0 {
 					return nil, fmt.Errorf("missing governed handoff emission")
 				}
-				registerPickerUploadTool(server, snapshot.Capabilities[index], snapshot, service)
-				registerPickerHandoffStatusTool(server, capability, snapshot, service)
+				registerPickerUploadTool(server, snapshot.Capabilities[index], service)
+				registerPickerHandoffStatusTool(server, capability, service)
 			} else if service != nil && originProbe {
 				registerHostOriginProbe(server, capability.InputSchema)
 			} else if service != nil && fetcher != nil {
-				registerUploadTool(server, capability, snapshot, service, fetcher)
+				registerUploadTool(server, capability, service, fetcher)
 			}
 			continue
 		}
@@ -180,15 +179,14 @@ func newHTTPHandlerMode(logger *slog.Logger, service *orchestration.Service, fet
 	return modernOnly(streamable), nil
 }
 
-func registerPickerUploadTool(server *workflowServer, capability manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
-	checksum, _ := snapshot.Checksum()
+func registerPickerUploadTool(server *workflowServer, capability manifest.Capability, service *orchestration.Service) {
 	var schema jsonschema.Schema
 	if err := json.Unmarshal([]byte(`{"type":"object","additionalProperties":false,"properties":{}}`), &schema); err != nil {
 		panic(err)
 	}
 	addWorkflowTool(server, &mcp.Tool{
 		Name:        "source.file.upload",
-		Description: "Open the governed OUF file picker for an authenticated human. The user chooses a local file; OUF checks its format and reports unsupported formats. The handoffId identifies the status read while the user chooses a file.",
+		Description: "Open the governed OUF file picker for an authenticated human. Choose a CSV table or XLSX workbook. Each worksheet becomes a separate source. The handoffId identifies the status read while the user chooses a file.",
 		InputSchema: &schema,
 		Meta:        mcp.Meta{"ui": map[string]any{"resourceUri": pickerHandoffURI, "visibility": []string{"model", "app"}}, "openai/widgetAccessible": true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {
@@ -203,7 +201,7 @@ func registerPickerUploadTool(server *workflowServer, capability manifest.Capabi
 		identity.IdempotencyKey = key
 		ctx = context.WithValue(ctx, identityKey{}, identity)
 		args, _ := json.Marshal(map[string]string{"commandKey": key})
-		result, _, err := invoke(ctx, capability, checksum, args, service, 1, 4096)
+		result, _, err := invoke(ctx, capability, server.manifestChecksum, args, service, 1, 4096)
 		if err == nil && result != nil && !result.IsError {
 			owner := ownerObject(result)
 			if waitUntil, _ := owner["waitUntil"].(string); waitUntil == "" && owner["replay"] != true {
@@ -216,8 +214,7 @@ func registerPickerUploadTool(server *workflowServer, capability manifest.Capabi
 
 // This result read uses the upload capability's existing governed execution.
 // It has no widget template, so calling it cannot launch a second picker.
-func registerPickerHandoffStatusTool(server *workflowServer, capability manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
-	checksum, _ := snapshot.Checksum()
+func registerPickerHandoffStatusTool(server *workflowServer, capability manifest.Capability, service *orchestration.Service) {
 	var schema jsonschema.Schema
 	if err := json.Unmarshal(capability.HandoffInputSchema, &schema); err != nil {
 		panic(err)
@@ -238,7 +235,7 @@ func registerPickerHandoffStatusTool(server *workflowServer, capability manifest
 			return errorResult("HANDOFF_ID_INVALID", false), nil, nil
 		}
 		args, _ := json.Marshal(map[string]string{"handoffId": value})
-		return invoke(ctx, capability, checksum, args, service, 1, 4096)
+		return invoke(ctx, capability, server.manifestChecksum, args, service, 1, 4096)
 	})
 }
 
@@ -276,15 +273,14 @@ func registerHostOriginProbe(server *workflowServer, inputSchema json.RawMessage
 	})
 }
 
-func registerUploadTool(server *workflowServer, c manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service, fetcher *hostfiles.Fetcher) {
+func registerUploadTool(server *workflowServer, c manifest.Capability, service *orchestration.Service, fetcher *hostfiles.Fetcher) {
 	var schema jsonschema.Schema
 	if err := json.Unmarshal(c.InputSchema, &schema); err != nil {
 		panic(err)
 	}
-	checksum, _ := snapshot.Checksum()
 	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &schema,
 		Meta: mcp.Meta{"openai/fileParams": []string{"file"}}},
-		func(ctx context.Context, _ *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {
+		func(ctx context.Context, _ *mcp.CallToolRequest, input map[string]any) (out *mcp.CallToolResult, structured any, outErr error) {
 			identity, ok := ctx.Value(identityKey{}).(requestIdentity)
 			if !ok || identity.Delegation == "" || identity.ActorType != "HUMAN" {
 				return actorOrDelegationDenial(identity, ok), nil, nil
@@ -299,17 +295,23 @@ func registerUploadTool(server *workflowServer, c manifest.Capability, snapshot 
 				return errorResult(hostfiles.FailureCode(err), false), nil, nil
 			}
 			defer staged.CloseAndRemove()
-			args, _ := json.Marshal(map[string]any{"fileId": descriptor.FileID, "contentHash": staged.SHA256, "sizeBytes": staged.Size})
+			descriptorArgs := map[string]any{"fileId": descriptor.FileID, "contentHash": staged.SHA256, "sizeBytes": staged.Size}
+			// CSV already has a deployed idempotency fingerprint.
+			if mediaType := descriptor.MediaType(); mediaType != "text/csv" {
+				descriptorArgs["mediaType"] = mediaType
+			}
+			args, _ := json.Marshal(descriptorArgs)
 			if identity.CorrelationID == "" {
 				identity.CorrelationID = uuid.NewString()
 			}
 			identity.IdempotencyKey = "upload:" + descriptor.FileID
 			result, err := service.Call(ctx, orchestration.Invocation{Identity: identity.Identity, CapabilityID: c.CapabilityID,
 				Owner: c.Owner, OperationClass: c.OperationClass, GatewayBindingRef: c.GatewayBindingRef,
-				ManifestChecksum: checksum, Arguments: args, IdempotencyKey: identity.IdempotencyKey,
+				ManifestChecksum: server.manifestChecksum, Arguments: args, IdempotencyKey: identity.IdempotencyKey,
 				CorrelationID: identity.CorrelationID, Window: orchestration.AdmissionWindow, Timeout: 30 * time.Second,
 				RetryThreshold: orchestration.AdmissionRetryThreshold, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 4096},
 				Upload: &orchestration.UploadStream{Reader: staged.File, Size: staged.Size, SHA256: staged.SHA256, FileID: descriptor.FileID}})
+			defer func() { attachObservation(out, result.Observation) }()
 			if err != nil {
 				return governedCallErrorResult(err), nil, nil
 			}
@@ -326,7 +328,7 @@ func registerUploadTool(server *workflowServer, c manifest.Capability, snapshot 
 			if !ok {
 				return errorResult("UPLOAD_OWNER_RESPONSE_INVALID", false), nil, nil
 			}
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(safe)}}}, nil, nil
+			return ownerContent(safe, result.RetryAfter), nil, nil
 		})
 }
 
@@ -353,6 +355,7 @@ type identityKey struct{}
 type requestIdentity struct {
 	orchestration.Identity
 	CorrelationID, IdempotencyKey string
+	BatchStartProof               string
 }
 
 func registerGovernedTool(server *workflowServer, c manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
@@ -361,7 +364,7 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 		return
 	}
 	if isAcquisitionRead(c.CapabilityID) {
-		registerAcquisitionReadTool(server, c, snapshot, service)
+		registerAcquisitionReadTool(server, c, service)
 		return
 	}
 	if strings.HasPrefix(c.ToolName, "semantic.") || strings.HasPrefix(c.ToolName, "authorization.") || strings.HasPrefix(c.ToolName, "source.file.") || c.ToolName == "source.onboarding.review.prepare" || c.ToolName == "source.onboarding.read" {
@@ -369,9 +372,59 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 		if err := json.Unmarshal(c.InputSchema, &inputSchema); err != nil {
 			panic(err)
 		}
-		checksum, _ := snapshot.Checksum()
 		addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: c.OperationClass == "READ"}}, func(ctx context.Context, _ *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {
 			analysisID, _ := input["analysisId"].(string)
+			projectedBatch := batchInput(c.ToolName, input)
+			reviewContext, _ := input["reviewContextRef"].(string)
+			contextReview := reviewContext != "" && (c.ToolName == "semantic.approval.request" || c.ToolName == "semantic.proposal.read")
+			if projectedBatch || contextReview {
+				if c.ToolName == "source.file.preview" {
+					return server.batchPreview(ctx, c, server.manifestChecksum, input, service)
+				}
+				i, ok := ctx.Value(identityKey{}).(requestIdentity)
+				if !ok || i.Delegation == "" || i.ActorType != "HUMAN" {
+					return actorOrDelegationDenial(i, ok), nil, nil
+				}
+				store, _ := service.Admission.(analysis.Store)
+				coordinator := analysis.Coordinator{Store: store, Service: service, Manifest: snapshot}
+				id := analysisID
+				if !projectedBatch {
+					id = reviewContext
+				}
+				start, batch, err := batchStartForRead(ctx, coordinator, i.Identity, id)
+				if err != nil {
+					return batchReadFailure(id, err), nil, nil
+				}
+				if projectedBatch || batch {
+					if !batch || !start.Seeded {
+						return batchReadFailure(id, analysis.ErrScope), nil, nil
+					}
+					if !projectedBatch {
+						if analysisID == "" {
+							input["analysisId"] = id
+						}
+						input["projection"] = analysis.BatchMode
+						if !server.valid(c.ToolName, input) {
+							return batchReadFailure(id, analysis.ErrInvalid), nil, nil
+						}
+					}
+					return server.callBatchReview(ctx, c, server.manifestChecksum, input, service, i, start), nil, nil
+				}
+			}
+			if analysisID != "" && c.ToolName == "semantic.review.prepare" {
+				i, ok := ctx.Value(identityKey{}).(requestIdentity)
+				store, _ := service.Admission.(analysis.Store)
+				coordinator := analysis.Coordinator{Store: store, Service: service, Manifest: snapshot}
+				if ok && store != nil {
+					start, batch, err := batchStartForRead(ctx, coordinator, i.Identity, analysisID)
+					if batch && err != nil {
+						return batchReadFailure(analysisID, err), nil, nil
+					}
+					if batch && start.Seeded && i.ActorType == "HUMAN" && i.Delegation != "" {
+						return server.prepareBatchReview(ctx, c, server.manifestChecksum, input, service), nil, nil
+					}
+				}
+			}
 			if analysisID != "" && (c.ToolName == "semantic.discovery.status" || c.ToolName == "semantic.discovery.candidates") {
 				request, _ := input["requestId"].(string)
 				if _, _, err := server.publishedHint(ctx, analysisID, request, false); err != nil {
@@ -381,7 +434,7 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 			if inputSchema.Properties["analysisId"] != nil {
 				delete(input, "analysisId")
 			}
-			if key, ok := input["commandKey"].(string); ok && c.ToolName == "source.file.profile" {
+			if key, ok := input["commandKey"].(string); ok && (c.ToolName == "source.file.profile" || c.ToolName == "authorization.permissions.propose") {
 				if identity, present := ctx.Value(identityKey{}).(requestIdentity); present {
 					identity.IdempotencyKey = key
 					ctx = context.WithValue(ctx, identityKey{}, identity)
@@ -399,7 +452,7 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 			if c.ToolName == "source.onboarding.review.prepare" || c.ToolName == "source.onboarding.read" {
 				maxObjects, maxBytes = 1, 65536
 			}
-			result, structured, err := invoke(ctx, c, checksum, args, service, maxObjects, maxBytes)
+			result, structured, err := invoke(ctx, c, server.manifestChecksum, args, service, maxObjects, maxBytes)
 			if err == nil && analysisID != "" && (c.ToolName == "semantic.discovery.status" || c.ToolName == "semantic.discovery.candidates") {
 				request, _ := input["requestId"].(string)
 				if e := recordAnalysisRead(ctx, service, snapshot, analysisID, c.ToolName, request, result); e != nil {
@@ -411,45 +464,45 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 		return
 	}
 	if strings.HasPrefix(c.ToolName, "ouf.") {
-		registerOperationalTool(server, c, snapshot, service)
+		registerOperationalTool(server, c, service)
 		return
 	}
 	if c.CapabilityID == "urban.object.search" {
-		registerObjectSearchTool(server, c, snapshot, service)
+		registerObjectSearchTool(server, c, service)
 		return
 	}
 	var inputSchema jsonschema.Schema
 	if err := json.Unmarshal(c.InputSchema, &inputSchema); err != nil {
 		panic(err)
 	}
-	checksum, _ := snapshot.Checksum()
 	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema}, func(ctx context.Context, _ *mcp.CallToolRequest, input relatedSearchInput) (*mcp.CallToolResult, any, error) {
 		args, _ := json.Marshal(input)
-		return invoke(ctx, c, checksum, args, service, 200, 1<<20)
+		return invoke(ctx, c, server.manifestChecksum, args, service, 200, 1<<20)
 	})
 }
 
-func registerObjectSearchTool(server *workflowServer, c manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
+func registerObjectSearchTool(server *workflowServer, c manifest.Capability, service *orchestration.Service) {
 	var inputSchema jsonschema.Schema
 	if err := json.Unmarshal(c.InputSchema, &inputSchema); err != nil {
 		panic(err)
 	}
-	checksum, _ := snapshot.Checksum()
 	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, _ *mcp.CallToolRequest, input objectSearchInput) (*mcp.CallToolResult, any, error) {
 		args, _ := json.Marshal(input)
-		return invoke(ctx, c, checksum, args, service, 100, 262144)
+		return invoke(ctx, c, server.manifestChecksum, args, service, 100, 262144)
 	})
 }
 
-func registerOperationalTool(server *workflowServer, c manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
+func registerOperationalTool(server *workflowServer, c manifest.Capability, service *orchestration.Service) {
 	var inputSchema jsonschema.Schema
 	if err := json.Unmarshal(c.InputSchema, &inputSchema); err != nil {
 		panic(err)
 	}
-	checksum, _ := snapshot.Checksum()
 	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema}, func(ctx context.Context, _ *mcp.CallToolRequest, input operationalInput) (*mcp.CallToolResult, any, error) {
 		args, _ := json.Marshal(input)
-		return invoke(ctx, c, checksum, args, service, 200, 512<<10)
+		if c.CapabilityID == "ouf.operations.explain" {
+			return invoke(ctx, c, server.manifestChecksum, args, service, 1, 128<<10)
+		}
+		return invoke(ctx, c, server.manifestChecksum, args, service, 200, 512<<10)
 	})
 }
 
@@ -464,7 +517,7 @@ func exceedsOnboardingArgumentLimit(c manifest.Capability, size int) bool {
 	return false
 }
 
-func invoke(ctx context.Context, c manifest.Capability, checksum string, args []byte, service *orchestration.Service, maxObjects, maxBytes int) (*mcp.CallToolResult, any, error) {
+func invoke(ctx context.Context, c manifest.Capability, checksum string, args []byte, service *orchestration.Service, maxObjects, maxBytes int) (out *mcp.CallToolResult, structured any, outErr error) {
 	identity, ok := ctx.Value(identityKey{}).(requestIdentity)
 	if !ok {
 		return errorResult("UNAUTHENTICATED", false), nil, nil
@@ -552,11 +605,19 @@ func invoke(ctx context.Context, c manifest.Capability, checksum string, args []
 		timeout = 10 * time.Second
 	}
 	internalRead, _ := ctx.Value(internalWaitReadKey{}).(bool)
-	in := orchestration.Invocation{InternalWaitRead: internalRead, AuthorizationCapabilityID: authorizationCapability, Resource: resource, Identity: identity.Identity, CapabilityID: c.CapabilityID, Owner: c.Owner, OperationClass: c.OperationClass, GatewayBindingRef: c.GatewayBindingRef, ManifestChecksum: checksum, Arguments: args, IdempotencyKey: identity.IdempotencyKey, CorrelationID: identity.CorrelationID, Window: orchestration.AdmissionWindow, Timeout: timeout, RetryThreshold: orchestration.AdmissionRetryThreshold, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: int64(maxObjects), ResultBytes: int64(maxBytes)}}
+	machineRead, _ := ctx.Value(machineWaitReadKey{}).(bool)
+	batchReview, _ := ctx.Value(batchReviewCallKey{}).(bool)
+	in := orchestration.Invocation{MachineWaitRead: machineRead, InternalWaitRead: internalRead, AuthorizationCapabilityID: authorizationCapability, Resource: resource, Identity: identity.Identity, CapabilityID: c.CapabilityID, Owner: c.Owner, OperationClass: c.OperationClass, GatewayBindingRef: c.GatewayBindingRef, ManifestChecksum: checksum, Arguments: args, IdempotencyKey: identity.IdempotencyKey, CorrelationID: identity.CorrelationID, Window: orchestration.AdmissionWindow, Timeout: timeout, RetryThreshold: orchestration.AdmissionRetryThreshold, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: int64(maxObjects), ResultBytes: int64(maxBytes)}}
+	if c.ToolName == "semantic.proposal.read" && c.OperationClass == "READ" &&
+		(batchReview || internalRead && analysis.CanonicalUUID(resource.ResourceID)) {
+		in.BudgetProfile = orchestration.ReviewBatchReadBudgetProfile
+		in.Maximum.DistinctObjects = orchestration.ReviewBatchPageSize
+	}
 	if c.ToolName == "semantic.discovery.adopt" {
 		return callDiscoveryAdoption(ctx, service, in), nil, nil
 	}
 	result, err := service.Call(ctx, in)
+	defer func() { attachObservation(out, result.Observation) }()
 	if err != nil {
 		return governedCallErrorResult(err), nil, nil
 	}
@@ -574,6 +635,12 @@ func invoke(ctx context.Context, c manifest.Capability, checksum string, args []
 			return revisionCSVError(result.Body), nil, nil
 		}
 		problem := result.Problem
+		if batchReview {
+			return batchReviewProblem(problem, result.Body, result.Observation.At), nil, nil
+		}
+		if projected := reviewBatchProblem(c.ToolName, problem, result.Body); projected != nil {
+			return projected, nil, nil
+		}
 		if projected := onboardingProblem(c.ToolName, problem, result.Body); projected != nil {
 			return projected, nil, nil
 		}
@@ -585,9 +652,19 @@ func invoke(ctx context.Context, c manifest.Capability, checksum string, args []
 				problem.Code = "OWNER_ARGUMENTS_REJECTED"
 			}
 		}
-		return ownerProblemResult(problem, result.Body), nil, nil
+		return ownerProblemAt(problem, result.Body, result.Observation.At), nil, nil
 	}
-	content := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(result.Body)}}}
+	if c.ToolName == "source.file.preview" {
+		body, err := projectUnitPreview(args, result.Body)
+		if err != nil {
+			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+		}
+		result.Body = body
+	}
+	content := ownerContent(result.Body, result.RetryAfter)
+	if content.IsError {
+		return content, nil, nil
+	}
 	if isSourceRevisionCapability(c.CapabilityID) {
 		return content, json.RawMessage(result.Body), nil
 	}
@@ -603,8 +680,194 @@ type readerDiagnostic struct {
 	AllowedTransforms []string `json:"allowedTransforms"`
 }
 
+// Only schema names and array indices can be returned in a diagnostic pointer.
+var identityPath = regexp.MustCompile(`^/executionProposal(/(udp|resolution|strategyId|strategyVersion|policyRef|governedIdentity|ref|version|tenantId|canonicalClass|sourceId|maxCandidates|allowAutoNew|signals|sufficientRules|distinctRules|category|id|semanticRef|comparator|excludesOnDisagreement|uniqueWithinScope|assertionRef|signalIds|semanticPublicationSetRef|materialization|properties|propertyIri|0|[1-9][0-9]*))*$`)
+
+func propertyIRI(value string) bool {
+	if utf8.RuneCountInString(value) > 2048 || strings.ContainsAny(value, "<>\"{}|\\^`") || strings.IndexFunc(value, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.IsSpace(r)
+	}) >= 0 {
+		return false
+	}
+	if _, err := url.PathUnescape(value); err != nil {
+		return false
+	}
+	iri, err := url.Parse(value)
+	return err == nil && iri.IsAbs() && len(value) > len(iri.Scheme)+1
+}
+
+func projectIdentityProblem(body []byte, out map[string]any) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil || fields == nil {
+		return false
+	}
+	if _, typed := fields["constraint"]; !typed {
+		return true // Pre-59b owner.
+	}
+	var constraint, path string
+	if json.Unmarshal(fields["constraint"], &constraint) != nil || json.Unmarshal(fields["path"], &path) != nil ||
+		len(path) > 512 || !identityPath.MatchString(path) {
+		return false
+	}
+	if _, known := nextstep.IdentityConstraintMessage(constraint); !known {
+		return false
+	}
+	out["constraint"], out["path"] = constraint, path
+
+	needsProperties := slices.Contains([]string{"SIGNAL_NOT_MAPPED", "SIGNAL_DUPLICATE", "SIGNAL_FLAGS", "SIGNAL_COMPARATOR", "SIGNAL_SEMANTIC_REF", "SIGNALS_INCOMPLETE"}, constraint)
+	if needsProperties || fields["propertyIris"] != nil || fields["propertyCount"] != nil {
+		var iris []string
+		var count *int
+		if json.Unmarshal(fields["propertyIris"], &iris) != nil || iris == nil || len(iris) > 64 ||
+			json.Unmarshal(fields["propertyCount"], &count) != nil || count == nil || *count < len(iris) {
+			return false
+		}
+		for _, iri := range iris {
+			if !propertyIRI(iri) {
+				return false
+			}
+		}
+		out["propertyIris"], out["propertyCount"] = iris, *count
+	}
+	if fields["expectedSignals"] != nil || constraint == "SIGNALS_INCOMPLETE" || constraint == "SIGNAL_COMPARATOR" || constraint == "SIGNAL_SEMANTIC_REF" {
+		var signals []map[string]string
+		if json.Unmarshal(fields["expectedSignals"], &signals) != nil || signals == nil || len(signals) > 64 {
+			return false
+		}
+		for _, signal := range signals {
+			id := signal["id"]
+			set, ok := strings.CutPrefix(signal["semanticRef"], id+"@")
+			if len(signal) != 3 || !ok || !propertyIRI(id) || len(set) != 36 || uuid.Validate(set) != nil ||
+				!slices.Contains([]string{"CONCEPT", "TEXT_V1", "DECIMAL_V1", "JSON_V1"}, signal["comparator"]) {
+				return false
+			}
+		}
+		out["expectedSignals"] = signals
+	}
+	if fields["ruleIds"] != nil || constraint == "RULE_DUPLICATE" || constraint == "RULE_MEMBERS" || constraint == "DISTINCT_RULE_MEMBERS" {
+		var ids []string
+		if json.Unmarshal(fields["ruleIds"], &ids) != nil || ids == nil || len(ids) > 32 {
+			return false
+		}
+		for _, id := range ids {
+			if strings.TrimSpace(id) == "" || utf8.RuneCountInString(id) > 2048 || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+				return false
+			}
+		}
+		out["ruleIds"] = ids
+	}
+	return true
+}
+
+func projectAcquisitionLimit(body []byte, out map[string]any, code string) bool {
+	var problem struct {
+		Limit               string `json:"limit"`
+		Observed            *int64 `json:"observed"`
+		Ceiling             *int64 `json:"ceiling"`
+		InstallationMaximum *int64 `json:"installationMaximum"`
+	}
+	if json.Unmarshal(body, &problem) != nil || !nextstep.AcquisitionLimit(problem.Limit) || problem.Observed == nil || *problem.Observed < 0 {
+		return false
+	}
+	out["limit"], out["observed"] = problem.Limit, *problem.Observed
+	if code == "ONB_ACQUISITION_LIMIT_BELOW_PROFILE" {
+		if problem.Ceiling == nil || *problem.Ceiling < 1 || *problem.Ceiling < *problem.Observed {
+			return false
+		}
+		out["ceiling"] = *problem.Ceiling
+	} else {
+		if problem.InstallationMaximum == nil || *problem.InstallationMaximum < 1 || *problem.Observed <= *problem.InstallationMaximum {
+			return false
+		}
+		out["installationMaximum"] = *problem.InstallationMaximum
+	}
+	return true
+}
+
+var batchContextRef = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+// Decode fields independently. Neither public representation may contain raw
+// owner text, even if one of the typed fields is malformed.
+func reviewBatchProblem(tool string, p *orchestration.Problem, body []byte) *mcp.CallToolResult {
+	if p == nil || (tool != "semantic.approval.request" && tool != "semantic.proposal.read") || !strings.HasPrefix(p.Code, "SEM_REVIEW_BATCH_") {
+		return nil
+	}
+	if !onboardingReaderCode.MatchString(p.Code) {
+		return errorResult("OWNER_PROBLEM_INVALID", false)
+	}
+	out := map[string]any{"code": p.Code, "status": p.Status}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(body, &fields) != nil {
+		return workflowError(out)
+	}
+	readString := func(raw json.RawMessage) string {
+		var value string
+		if json.Unmarshal(raw, &value) != nil {
+			return ""
+		}
+		return value
+	}
+	isID := func(id string) bool { return len(id) == 36 && uuid.Validate(id) == nil }
+	version := func(raw json.RawMessage) (int64, bool) {
+		var n *int64
+		if json.Unmarshal(raw, &n) != nil || n == nil || *n < 0 || *n > 1<<53-1 {
+			return 0, false
+		}
+		return *n, true
+	}
+	for _, key := range []string{"reviewBatchId", "successorBatchId", "revisionId", "validationRunId"} {
+		if id := readString(fields[key]); isID(id) {
+			out[key] = id
+		}
+	}
+	if ref := readString(fields["reviewContextRef"]); batchContextRef.MatchString(ref) {
+		out["reviewContextRef"] = ref
+	}
+	if n, ok := version(fields["expectedRowVersion"]); ok {
+		out["expectedRowVersion"] = n
+	}
+	switch typ := readString(fields["artifactType"]); typ {
+	case "CLASS", "PROPERTY", "RELATIONSHIP", "CONCEPT", "VOCABULARY", "DATATYPE", "VALUE_MAP", "ONTOLOGY":
+		out["artifactType"] = typ
+	}
+	switch state := readString(fields["state"]); state {
+	case "COLLECTING", "UNDER_REVIEW", "DECIDED", "EXPIRED", "DISCARDED", "NONE":
+		out["state"] = state
+	}
+	var rows []json.RawMessage
+	if json.Unmarshal(fields["items"], &rows) == nil && rows != nil && len(rows) <= 100 {
+		items := make([]map[string]any, 0, len(rows))
+		for _, raw := range rows {
+			var row map[string]json.RawMessage
+			if json.Unmarshal(raw, &row) != nil {
+				continue
+			}
+			id := readString(row["revisionId"])
+			n, ok := version(row["rowVersion"])
+			if !isID(id) || !ok {
+				continue
+			}
+			switch reason := readString(row["reason"]); reason {
+			case "ROW_VERSION_CHANGED", "VALIDATION_NOT_CURRENT", "NOT_DRAFT", "UNRESOLVED_DEPENDENCY":
+				items = append(items, map[string]any{"revisionId": id, "reason": reason, "rowVersion": n})
+			}
+		}
+		out["items"] = items
+	}
+	return workflowError(out)
+}
+
 // Each Onboarding refusal has its own public diagnostic. Never include the
 // owner's free-form problem detail, even on an internal review failure.
+func permissionApplicationRejection(problem *orchestration.Problem) bool {
+	switch problem.Status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+		return false
+	}
+	return problem.Status == http.StatusBadRequest || problem.Status == http.StatusUnprocessableEntity ||
+		(problem.Status >= 400 && problem.Status < 500 && (strings.HasPrefix(problem.Code, "AUTH_") || strings.HasPrefix(problem.Code, "ONB_")))
+}
+
 func onboardingProblem(tool string, p *orchestration.Problem, body []byte) *mcp.CallToolResult {
 	out := map[string]any{"code": p.Code, "Status": p.Status}
 	var fields struct {
@@ -613,6 +876,45 @@ func onboardingProblem(tool string, p *orchestration.Problem, body []byte) *mcp.
 		SemanticRef     string `json:"semanticRef"`
 	}
 	switch {
+	case tool == "authorization.permissions.propose" && permissionApplicationRejection(p):
+		var rejection struct {
+			ProposalID   string
+			State        string
+			Status       json.RawMessage
+			ApprovalPath string
+			ReviewURL    string
+			ExpiresAt    string
+			Violations   []struct {
+				Role                     string `json:"role,omitempty"`
+				GrantID                  string `json:"grantId,omitempty"`
+				CapabilityID             string `json:"capabilityId,omitempty"`
+				Field                    string `json:"field,omitempty"`
+				MissingResourceAttribute string `json:"missingResourceAttribute,omitempty"`
+			} `json:"violations"`
+		}
+		out["applicationRejection"] = true
+		if json.Unmarshal(body, &rejection) == nil {
+			if rejection.ProposalID != "" {
+				out["proposalId"] = rejection.ProposalID
+				state := rejection.State
+				if state == "" {
+					_ = json.Unmarshal(rejection.Status, &state)
+				}
+				out["state"], out["approvalPath"] = state, rejection.ApprovalPath
+				out["reviewUrl"], out["expiresAt"] = rejection.ReviewURL, rejection.ExpiresAt
+			}
+			if p.Code == "AUTH_GRANT_CONSTRAINTS_INAPPLICABLE" && rejection.Violations != nil {
+				out["violations"] = rejection.Violations
+			}
+		}
+	case tool == "source.onboarding.review.prepare" && p.Status == 422 && p.Code == "ONB_GOVERNED_IDENTITY_INVALID":
+		if !projectIdentityProblem(body, out) {
+			return errorResult("OWNER_PROBLEM_INVALID", false)
+		}
+	case tool == "source.onboarding.review.prepare" && p.Status == 422 && (p.Code == "ONB_ACQUISITION_LIMIT_BELOW_PROFILE" || p.Code == "ONB_ACQUISITION_LIMIT_INSTALLATION_EXCEEDED"):
+		if !projectAcquisitionLimit(body, out, p.Code) {
+			return errorResult("OWNER_PROBLEM_INVALID", false)
+		}
 	case tool == "source.onboarding.review.prepare" && p.Status == 422 && p.Code == "ONB_EXECUTION_PROPOSAL_REQUIRED":
 		if json.Unmarshal(body, &fields) != nil {
 			return errorResult("OWNER_PROBLEM_INVALID", false)
@@ -675,12 +977,34 @@ func onboardingProblem(tool string, p *orchestration.Problem, body []byte) *mcp.
 	return workflowError(out)
 }
 
+// Keep successful response bytes intact for receipt validation and evidence.
+func ownerContent(body []byte, header string) *mcp.CallToolResult {
+	content := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}}
+	if header != "" {
+		due, valid := orchestration.OwnerDue(nil, time.Now(), time.Time{}, header)
+		if !valid {
+			return errorResult("OWNER_PROBLEM_INVALID", false)
+		}
+		content.Meta = mcp.Meta{"ouf/ownerNotBefore": due.UTC().Format(time.RFC3339Nano)}
+	}
+	return content
+}
+
 func ownerProblemResult(problem *orchestration.Problem, body []byte) *mcp.CallToolResult {
+	return ownerProblemAt(problem, body, time.Now())
+}
+
+func ownerProblemAt(problem *orchestration.Problem, body []byte, now time.Time) *mcp.CallToolResult {
+	if projected := unitProblem(problem, body); projected != nil {
+		return projected
+	}
 	// Only typed timing fields may accompany an owner problem on the retry rail.
 	type timing struct {
 		Retryable         *bool      `json:"retryable,omitempty"`
 		PollAfterSeconds  *int       `json:"pollAfterSeconds,omitempty"`
 		RetryAfterSeconds *int       `json:"retryAfterSeconds,omitempty"`
+		NotBefore         *time.Time `json:"notBefore,omitempty"`
+		NextAttemptAt     *time.Time `json:"nextAttemptAt,omitempty"`
 		WaitUntil         *time.Time `json:"waitUntil,omitempty"`
 		Deadline          *time.Time `json:"deadline,omitempty"`
 		ExpiresAt         *time.Time `json:"expiresAt,omitempty"`
@@ -691,6 +1015,20 @@ func ownerProblemResult(problem *orchestration.Problem, body []byte) *mcp.CallTo
 	var flags timing
 	if json.Valid(body) && json.Unmarshal(body, &flags) != nil {
 		return errorResult("OWNER_PROBLEM_INVALID", false)
+	}
+	// Preserve the lower bound of the whole error (including a nested receipt)
+	// while exposing only typed fields from the owner's body.
+	if json.Valid(body) {
+		var obs map[string]any
+		if json.Unmarshal(body, &obs) == nil {
+			at, valid := orchestration.OwnerDue(obs, now, time.Time{}, problem.RetryAfter)
+			if !valid {
+				return errorResult("OWNER_PROBLEM_INVALID", false)
+			}
+			if at.After(now) {
+				flags.NotBefore = &at
+			}
+		}
 	}
 	projected := struct {
 		orchestration.Problem
@@ -776,6 +1114,11 @@ func modernOnly(next http.Handler) http.Handler {
 			http.Error(w, "invalid delegation context", http.StatusBadRequest)
 			return
 		}
+		startProof := r.Header.Values(analysis.BatchStartHeader)
+		if len(startProof) > 1 || len(r.Header.Get(analysis.BatchStartHeader)) > 16384 {
+			http.Error(w, "invalid batch start context", http.StatusBadRequest)
+			return
+		}
 		identity := requestIdentity{
 			Identity: orchestration.Identity{
 				Delegation:               delegation,
@@ -788,8 +1131,9 @@ func modernOnly(next http.Handler) http.Handler {
 				Audience:                 r.Header.Get("X-OUF-Token-Audience"),
 				Scopes:                   strings.Fields(r.Header.Get("X-OUF-Granted-Scopes")),
 			},
-			CorrelationID:  r.Header.Get("X-Correlation-ID"),
-			IdempotencyKey: r.Header.Get("Idempotency-Key"),
+			CorrelationID:   r.Header.Get("X-Correlation-ID"),
+			IdempotencyKey:  r.Header.Get("Idempotency-Key"),
+			BatchStartProof: r.Header.Get(analysis.BatchStartHeader),
 		}
 		claims, err := trustedclaims.Read(r)
 		if err != nil {

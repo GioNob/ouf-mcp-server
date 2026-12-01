@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -30,6 +32,11 @@ const MaxRetryAttempts = 128
 
 var ErrInvalid = errors.New("ANALYSIS_INPUT_INVALID")
 var ErrScope = errors.New("ANALYSIS_NOT_FOUND_OR_SCOPE_CHANGED")
+var ErrPolicyUnchanged = errors.New("POLICY_UNCHANGED")
+var ErrEpochChanged = errors.New("ANALYSIS_POLICY_EPOCH_CHANGED")
+var ErrNotFound = errors.New("ANALYSIS_NOT_FOUND")
+var ErrReplanState = errors.New("ANALYSIS_REPLAN_NOT_ALLOWED")
+var ErrKeyReuse = errors.New("IDEMPOTENCY_KEY_REUSE")
 var ErrConflict = errors.New("ANALYSIS_REVISION_CONFLICT")
 var ErrCapacity = errors.New("ANALYSIS_CAPACITY_HELD")
 var ErrUnavailable = errors.New("ANALYSIS_CAPABILITY_INACTIVE")
@@ -43,36 +50,57 @@ func IdentityScope(i orchestration.Identity) Scope {
 func (s Scope) Valid() bool { return s.Service != "" && s.Principal != "" && s.Tenant != "" }
 
 type Profile struct {
-	AssetID     string `json:"assetId"`
+	AssetID     string `json:"assetId,omitempty"`
 	ProfileID   string `json:"profileId"`
 	Version     int    `json:"profileVersion"`
 	SchemaHash  string `json:"schemaHash"`
 	ColumnCount int    `json:"columnCount"`
+	UnitRef     string `json:"unitRef,omitempty"`
 }
 
 func (p Profile) Valid() bool {
 	b, e := hex.DecodeString(strings.TrimPrefix(p.SchemaHash, "sha256:"))
-	return uuid.Validate(p.AssetID) == nil && uuid.Validate(p.ProfileID) == nil && p.Version > 0 && strings.HasPrefix(p.SchemaHash, "sha256:") && e == nil && len(b) == 32 && p.ColumnCount >= 1 && p.ColumnCount <= 1024
+	validOrigin := uuid.Validate(p.AssetID) == nil
+	if strings.HasPrefix(p.UnitRef, "collection:") {
+		validOrigin = p.UnitRef == "collection:0" && p.AssetID == ""
+	}
+	return validOrigin && (p.UnitRef == "" || (p.UnitRef != "table:0" && unitPattern.MatchString(p.UnitRef))) && uuid.Validate(p.ProfileID) == nil && p.Version > 0 && strings.HasPrefix(p.SchemaHash, "sha256:") && e == nil && len(b) == 32 && p.ColumnCount >= 1 && p.ColumnCount <= 1024
 }
 
 type Work struct {
-	Tool      string          `json:"tool"`
-	Arguments json.RawMessage `json:"arguments"`
-	Columns   []int           `json:"columns"`
+	// An advisory name from preview. Only the verified header can select a published lookup.
+	PreviewName string          `json:"-"`
+	Tool        string          `json:"tool"`
+	Arguments   json.RawMessage `json:"arguments"`
+	Columns     []int           `json:"columns"`
 	// Only status observations have a sequence. Each is useful planned work,
 	// never an automatic retry or a way to reset the underlying retry guard.
 	Observation int `json:"observation,omitempty"`
+
+	discoveryText string
 }
 type Task struct {
-	Compatibility string `json:"compatibilityReason,omitempty"`
+	DiscoveryText map[int]string `json:"discoveryText,omitempty"`
+	Reformulated  bool           `json:"reformulated,omitempty"`
+	Compatibility string         `json:"compatibilityReason,omitempty"`
 	// Internal plan metadata is omitted from legacy task projections.
-	Groups     map[string][]int `json:"intentOrdinals,omitempty"`
-	OwnerKey   string           `json:"ownerKey,omitempty"`
-	Visibility string           `json:"visibilityDigest,omitempty"`
-	ID         string           `json:"taskId"`
+	AwaitParent bool             `json:"awaitParent,omitempty"`
+	Epoch       string           `json:"policyEpoch,omitempty"`
+	OwnerIntent string           `json:"ownerIntent,omitempty"`
+	Groups      map[string][]int `json:"intentOrdinals,omitempty"`
+	OwnerKey    string           `json:"ownerKey,omitempty"`
+	Visibility  string           `json:"visibilityDigest,omitempty"`
+	ID          string           `json:"taskId"`
 	Work
+	// Set only on a plan page. An empty projection marks a missing predecessor.
+	Predecessor *TaskResume `json:"-"`
+	// Set only on a successful step to construct its continuation.
+	Successor            *TaskResume `json:"-"`
+	SuccessorUnavailable bool        `json:"-"`
+
 	State          string          `json:"state"`
 	Code           string          `json:"code,omitempty"`
+	PolicyVersion  *int64          `json:"policyVersion,omitempty"`
 	Attempts       int             `json:"attempts"`
 	Calls          int64           `json:"calls"`
 	ResultBytes    int64           `json:"resultBytes"`
@@ -101,7 +129,17 @@ type Budget struct {
 	Waiting              int   `json:"waitingTasks"`
 	Held                 int   `json:"heldTasks"`
 }
+
+// TaskResume projects the next eligible time of a related task.
+type TaskResume struct {
+	ID        string    `json:"taskId"`
+	State     string    `json:"state"`
+	NotBefore time.Time `json:"notBefore"`
+}
+
 type View struct {
+	Epoch         string  `json:"-"`
+	StopReason    string  `json:"-"`
 	Visibility    string  `json:"-"`
 	Seed          string  `json:"-"`
 	Compatibility string  `json:"compatibilityReason,omitempty"`
@@ -116,8 +154,31 @@ type View struct {
 	CoveredColumns  int `json:"columnsWithPlannedWork"`
 	EvidenceColumns int `json:"columnsWithCompletedPlannedWork"`
 }
+
+func (v View) MarshalJSON() ([]byte, error) {
+	type plainView View
+	if !slices.ContainsFunc(v.Tasks, func(t Task) bool { return t.Predecessor != nil }) {
+		return json.Marshal(plainView(v))
+	}
+	type pageTask struct {
+		Task
+		Predecessor *TaskResume `json:"predecessor,omitempty"`
+	}
+	tasks := make([]pageTask, len(v.Tasks))
+	for n, task := range v.Tasks {
+		tasks[n] = pageTask{Task: task, Predecessor: task.Predecessor}
+	}
+	return json.Marshal(struct {
+		plainView
+		Tasks []pageTask `json:"tasks"`
+	}{plainView(v), tasks})
+}
+
 type Plan struct {
-	Visibility, Seed string
+	MaxColumnReformulations   int
+	Epoch, Visibility, Seed   string
+	CommandKey, CommandDigest string
+	Replan                    bool
 	// Headers are owner-verified in ordinal order, only during initial planning.
 	Headers          []string
 	Onboarding       bool
@@ -129,6 +190,8 @@ type Plan struct {
 	Tasks            []Task
 }
 type Finish struct {
+	Observation            orchestration.OwnerObservation
+	PolicyVersion          *int64
 	Children               []Task
 	StopScope              bool
 	State, Code, AttemptID string
@@ -148,6 +211,7 @@ type Store interface {
 	ReadAnalysisTask(context.Context, Scope, string, string, string) (Task, error)
 	ClaimAnalysisTask(context.Context, Scope, string, string, string) (Task, error)
 	FinishAnalysisTask(context.Context, Scope, string, string, string, Finish) (Task, error)
+	ReadAnalysisSuccessor(context.Context, Scope, string, string, Task) (*TaskResume, error)
 }
 
 func Digest(v any) string {
@@ -155,7 +219,17 @@ func Digest(v any) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
-func AnalysisID(s Scope, p Profile) string {
+func AnalysisID(s Scope, p Profile, epoch ...string) string {
+	if p.UnitRef != "" && p.UnitRef != "table:0" {
+		key := []any{ProfileVersion, s, "unit", p.ProfileID, p.UnitRef}
+		if len(epoch) != 0 && epoch[0] != "" {
+			key = append(key, epoch[0])
+		}
+		return Digest(key)
+	}
+	if len(epoch) != 0 && epoch[0] != "" {
+		return Digest([]any{ProfileVersion, s, p.AssetID, p.ProfileID, epoch[0]})
+	}
 	// Manifest/conversation/correlation never create a fresh logical analysis.
 	return Digest([]any{ProfileVersion, s, p.AssetID, p.ProfileID})
 }
@@ -174,7 +248,7 @@ func Find(snapshot *manifest.Snapshot, tool string) (manifest.Capability, bool) 
 	}
 	return manifest.Capability{}, false
 }
-func Build(scope Scope, profile Profile, snapshot *manifest.Snapshot, expected int64, work []Work) (Plan, error) {
+func Build(scope Scope, profile Profile, snapshot *manifest.Snapshot, expected int64, work []Work, epoch ...string) (Plan, error) {
 	if !scope.Valid() || !profile.Valid() || expected < 0 || len(work) < 1 || len(work) > MaxPlanBatch {
 		return Plan{}, ErrInvalid
 	}
@@ -182,7 +256,27 @@ func Build(scope Scope, profile Profile, snapshot *manifest.Snapshot, expected i
 	if err != nil {
 		return Plan{}, err
 	}
-	p := Plan{ID: AnalysisID(scope, profile), Scope: scope, Profile: profile, Manifest: checksum, ExpectedRevision: expected}
+	p := Plan{ID: AnalysisID(scope, profile, epoch...), Scope: scope, Profile: profile, Manifest: checksum, ExpectedRevision: expected}
+	if len(epoch) != 0 {
+		p.Epoch = epoch[0]
+	}
+	return buildWork(p, snapshot, work)
+}
+
+func validateDiscoveryArguments(w Work) error {
+	if w.Tool != "semantic.discovery.status" && w.Tool != "semantic.discovery.candidates" {
+		return nil
+	}
+	var fields map[string]json.RawMessage
+	var request string
+	if len(w.Arguments) > 8192 || json.Unmarshal(w.Arguments, &fields) != nil ||
+		json.Unmarshal(fields["requestId"], &request) != nil || len(request) != 36 || uuid.Validate(request) != nil {
+		return ErrInvalid
+	}
+	return nil
+}
+
+func buildWork(p Plan, snapshot *manifest.Snapshot, work []Work) (Plan, error) {
 	unique := map[string]int{}
 	for _, w := range work {
 		c, ok := Find(snapshot, w.Tool)
@@ -199,6 +293,9 @@ func Build(scope Scope, profile Profile, snapshot *manifest.Snapshot, expected i
 		} else if w.Observation != 0 {
 			return Plan{}, ErrInvalid
 		}
+		if err := validateDiscoveryArguments(w); err != nil {
+			return Plan{}, err
+		}
 		var value map[string]any
 		if json.Unmarshal(w.Arguments, &value) != nil || value == nil {
 			return Plan{}, ErrInvalid
@@ -209,7 +306,12 @@ func Build(scope Scope, profile Profile, snapshot *manifest.Snapshot, expected i
 			if _, exists := value["idempotencyKey"]; exists {
 				return Plan{}, ErrInvalid
 			}
-			value["idempotencyKey"] = "analysis:" + Digest([]any{p.ID, w.Tool, value})
+			intent := value
+			if p.Epoch != "" {
+				intent = maps.Clone(value)
+				delete(intent, "analysisId")
+			}
+			value["idempotencyKey"] = "analysis:" + Digest([]any{p.ID, w.Tool, intent})
 		}
 		var schema jsonschema.Schema
 		if json.Unmarshal(c.InputSchema, &schema) != nil {
@@ -227,7 +329,7 @@ func Build(scope Scope, profile Profile, snapshot *manifest.Snapshot, expected i
 		sort.Ints(w.Columns)
 		columns := w.Columns[:0]
 		for _, n := range w.Columns {
-			if n < 0 || n >= profile.ColumnCount {
+			if n < 0 || n >= p.Profile.ColumnCount {
 				return Plan{}, ErrInvalid
 			}
 			if len(columns) == 0 || columns[len(columns)-1] != n {
@@ -245,12 +347,23 @@ func Build(scope Scope, profile Profile, snapshot *manifest.Snapshot, expected i
 			return Plan{}, ErrInvalid
 		}
 		id := Digest([]any{w.Tool, json.RawMessage(w.Arguments), w.Observation})
-		if n, found := unique[id]; found {
+		n, found := unique[id]
+		if found {
 			p.Tasks[n].Columns = Union(p.Tasks[n].Columns, w.Columns)
-			continue
+		} else {
+			n = len(p.Tasks)
+			unique[id] = n
+			p.Tasks = append(p.Tasks, Task{ID: id, Work: w, State: "READY", MaxBytes: cap.Bytes, MaxTimeMS: cap.MS, MaxObjects: cap.Objects})
 		}
-		unique[id] = len(p.Tasks)
-		p.Tasks = append(p.Tasks, Task{ID: id, Work: w, State: "READY", MaxBytes: cap.Bytes, MaxTimeMS: cap.MS, MaxObjects: cap.Objects})
+		if w.discoveryText != "" {
+			task := &p.Tasks[n]
+			if task.DiscoveryText == nil {
+				task.DiscoveryText = make(map[int]string)
+			}
+			for _, column := range w.Columns {
+				task.DiscoveryText[column] = w.discoveryText
+			}
+		}
 	}
 	return p, nil
 }
@@ -308,7 +421,11 @@ func ValidateID(id string) error {
 	return nil
 }
 func SafeError(err error) string {
-	for _, e := range []error{ErrInvalid, ErrScope, ErrConflict, ErrCapacity, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
+	var unit UnitError
+	if errors.As(err, &unit) && OwnerUnitError(string(unit)) != nil {
+		return string(unit)
+	}
+	for _, e := range []error{ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
 		if errors.Is(err, e) {
 			return e.Error()
 		}

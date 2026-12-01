@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -16,16 +17,17 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func summaryFailure(err error, id string) *mcp.CallToolResult {
+func (s *workflowServer) summaryFailure(ctx context.Context, err error, id string) *mcp.CallToolResult {
 	code := analysis.SafeError(err)
 	if code == "ANALYSIS_OPERATION_HELD" {
 		code = "ANALYSIS_STORE_UNAVAILABLE"
 	}
 	next := nextstep.ManualBlock(code, "Verifica il riferimento e le condizioni di lettura dell’analisi.", "OPERATOR")
+	if errors.Is(err, analysis.ErrEpochChanged) {
+		next = (nextstep.Engine{}).ReplanNext(id, code)
+	}
 	if errors.Is(err, analysis.ErrExpired) {
-		next = nextstep.Object{"contract": nextstep.Contract, "action": "CALL_TOOL", "reasonCode": code,
-			"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": id, "view": "SUMMARY"},
-			"userMessage": "Il cursore è scaduto. Leggi il riepilogo corrente dalla prima pagina."}
+		next = s.engine(ctx).ExpiredSummary(id)
 	}
 	if errors.Is(err, orchestration.ErrUnauthorized) {
 		code = "AUTHORIZATION_DENIED"
@@ -44,7 +46,7 @@ func summaryFailure(err error, id string) *mcp.CallToolResult {
 		status = 400
 	case errors.Is(err, analysis.ErrScope):
 		status = 404
-	case errors.Is(err, analysis.ErrProfile), errors.Is(err, analysis.ErrConflict):
+	case errors.Is(err, analysis.ErrProfile), errors.Is(err, analysis.ErrConflict), errors.Is(err, analysis.ErrEpochChanged):
 		status = 409
 	case errors.Is(err, analysis.ErrExpired):
 		status = 410
@@ -55,16 +57,37 @@ func summaryFailure(err error, id string) *mcp.CallToolResult {
 	return result
 }
 
-func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, input nextstep.Object) (response *mcp.CallToolResult) {
+func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, input nextstep.Object, batchMode ...bool) (response *mcp.CallToolResult) {
+	batch := len(batchMode) > 0 && batchMode[0]
 	id, _ := input["analysisId"].(string)
 	view, _ := input["view"].(string)
+	if batch {
+		defer func() {
+			if response == nil {
+				return
+			}
+			markBatchResult(response)
+			// Keep the in-process owner clock proof on next until validation.
+			body := response.StructuredContent.(nextstep.Object)
+			body["analysisId"] = id
+			if next, ok := body["next"].(nextstep.Object); ok {
+				response.Meta[batchNextMeta] = next
+			}
+			if body["code"] == analysis.ErrEpochChanged.Error() {
+				response.Meta[batchNextMeta] = s.engine(ctx).BatchStatusNext(id, analysis.ErrEpochChanged.Error(), time.Time{})
+			}
+		}()
+	}
 	checksum, decision, err := c.SummaryAccess(ctx, i)
 	if err != nil {
-		return summaryFailure(err, id)
+		return s.summaryFailure(ctx, err, id)
 	}
 	store, ok := c.Store.(analysis.SummaryStore)
 	if !ok {
-		return summaryFailure(errors.New("missing summary store"), id)
+		if batch {
+			return batchUnavailable(id)
+		}
+		return s.summaryFailure(ctx, errors.New("missing summary store"), id)
 	}
 	limits := s.summaryLimits
 	now := time.Now()
@@ -73,35 +96,42 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 	if n, ok := input["limit"].(float64); ok {
 		pos.Limit = int(n)
 	}
+	cursorBinding := id
+	if batch {
+		pos.Limit = analysis.BatchMaxItems
+		cursorBinding = batchSummaryBinding(id)
+		limits.SummaryPageBytes = analysis.BatchMaxResultBytes
+	}
 	if token, ok := input["cursor"].(string); ok {
-		pos, err = analysis.OpenPosition(token, s.key, scope, id, now)
+		pos, err = analysis.OpenPosition(token, s.key, scope, cursorBinding, now)
 		if err != nil {
-			return summaryFailure(err, id)
+			return s.summaryFailure(ctx, err, id)
 		}
 	}
-	finish, err := admitSummary(ctx, c.Service, i, checksum, decision, input, limits.SummaryPageBytes)
+	finish, err := admitSummary(ctx, c.Service, i, checksum, decision, input, limits.SummaryPageBytes, batch)
 	if err != nil {
 		if wait := windowAdmissionErrorResult(err); wait != nil {
 			cap := s.tools["source.analysis.read"].capability
 			obs := ownerObject(wait)
 			next := s.engine(ctx).Evaluate(cap, s.manifest.NextPolicies[cap.NextPolicy], input, obs, true)
-			if runs, ok := c.Store.(analysis.RunStore); ok && view == "STATUS" {
+			if runs, ok := c.Store.(analysis.RunStore); !batch && ok && view == "STATUS" {
 				r, e := runs.ReadRun(ctx, scope, i.Issuer, id)
 				if e == nil && r.State == "RUNNING" {
 					if e = c.CheckPublishedScope(ctx, i, r.Policy); e != nil {
-						return summaryFailure(e, id)
+						return s.summaryFailure(ctx, e, id)
 					}
 					var window *orchestration.WindowBudgetExhaustedError
 					if errors.As(err, &window) && window.BudgetWindowEnd().After(r.NotBefore) {
 						r.NotBefore = window.BudgetWindowEnd()
 					}
 					r.Reason = "ANALYSIS_BACKOFF"
-					next = nextstep.RunNext(r, now, s.waits.interval)
+					next = s.engine(ctx).RunNext(r)
 				}
 			}
-			return workflowError(nextstep.Object{"code": obs["code"], "next": next})
+			obs["next"] = next
+			return workflowError(obs)
 		}
-		return summaryFailure(err, id)
+		return s.summaryFailure(ctx, err, id)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -116,7 +146,7 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 			objects = max(1, len(items))
 		}
 		if err := finish(end, len(wire), objects, response != nil && !response.IsError); err != nil {
-			response = summaryFailure(err, id)
+			response = s.summaryFailure(ctx, err, id)
 		}
 	}()
 	page := view == "SUMMARY"
@@ -126,23 +156,47 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 		AuditRunSummary(context.Context, analysis.RunRecord, string, int, int) error
 		ClaimRunPoll(context.Context, analysis.RunRecord, time.Duration) (time.Time, bool, error)
 	})
-	if hasRun {
-		result, err = runStore.RunSummary(ctx, scope, i.Issuer, id, pos, page)
-	}
-	if !hasRun || errors.Is(err, analysis.ErrScope) {
-		result, err = store.ReadSummary(ctx, scope, id, checksum, pos, page)
+	var batchHead *analysis.BatchRead
+	if batch {
+		bs, ok := store.(interface {
+			analysis.BatchOfferStore
+			ReadBatchSummary(context.Context, analysis.Scope, string, string, analysis.Position) (analysis.Summary, error)
+		})
+		if !ok {
+			return batchUnavailable(id)
+		}
+		query := pos
+		if query.Limit >= batchSummaryDetailLimit {
+			query.Last--
+			query.Limit = 1
+		}
+		result, err = bs.ReadBatchSummary(ctx, scope, id, checksum, query)
+		if err == nil {
+			head, e := bs.ReadBatch(ctx, scope, id, checksum, nil)
+			err, batchHead = e, &head
+		}
+		if err == nil {
+			err = compactBatchSummary(result.Items)
+		}
+	} else {
+		if hasRun {
+			result, err = runStore.RunSummary(ctx, scope, i.Issuer, id, pos, page)
+		}
+		if !hasRun || errors.Is(err, analysis.ErrScope) {
+			result, err = store.ReadSummary(analysis.WithOwnerObservationKey(ctx, c.Service.FingerprintKey), scope, id, checksum, pos, page)
+		}
 	}
 	if err != nil {
-		return summaryFailure(err, id)
+		return s.summaryFailure(ctx, err, id)
 	}
 	if err = c.EvidenceAccess(ctx, i, result); err != nil {
-		return summaryFailure(err, id)
+		return s.summaryFailure(ctx, c.ScopeError(ctx, i, id, checksum, err), id)
 	}
 	if result.Run != nil && result.Run.State == "BLOCKED" && result.Run.Reason == analysis.ErrRunExhausted.Error() && pos.Last < 0 {
 		if planner, ok := c.Store.(analysis.RenewalPlanner); ok {
 			p, e := planner.CurrentRenewal(ctx, *result.Run)
 			if e != nil && !errors.Is(e, analysis.ErrScope) {
-				return summaryFailure(e, id)
+				return s.summaryFailure(ctx, e, id)
 			}
 			if e == nil {
 				result.Renewal = &p
@@ -152,7 +206,7 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 	if !page && result.Run != nil && result.Run.State == "RUNNING" {
 		at, allowed, err := runStore.ClaimRunPoll(ctx, *result.Run, s.waits.interval)
 		if err != nil {
-			return summaryFailure(err, id)
+			return s.summaryFailure(ctx, err, id)
 		}
 		if !allowed {
 			r := *result.Run
@@ -160,25 +214,29 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 				r.NotBefore = at
 			}
 			r.Reason = "ANALYSIS_BACKOFF"
-			next := nextstep.RunNext(r, time.Now(), s.waits.interval)
+			next := s.engine(ctx).RunNext(r)
 			out := workflowError(nextstep.Object{"code": "ANALYSIS_BACKOFF", "next": next})
 			out.Meta = mcp.Meta{"ouf/httpStatus": 429}
 			return out
 		}
 	}
-	if page && pos.Last < 0 {
+	newSnapshot := page && pos.Snapshot == uuid.Nil
+	if newSnapshot {
 		pos.Snapshot = uuid.New()
 	}
-	out, last, err := s.summaryPage(ctx, id, view, scope, pos, result, limits.SummaryPageBytes)
+	out, last, err := s.summaryPage(ctx, id, view, scope, pos, result, limits.SummaryPageBytes, batchHead)
 	if err != nil {
-		return summaryFailure(err, id)
+		return s.summaryFailure(ctx, err, id)
 	}
 	first := -1
 	if page {
 		first = pos.Last + 1
+		if batch && pos.Limit >= batchSummaryDetailLimit {
+			first--
+		}
 	}
 	var frozen *analysis.Hint
-	if page && pos.Last < 0 && last+1 < result.Counts.Total {
+	if newSnapshot && (batch || last+1 < result.Counts.Total) {
 		frozen = &result.Hint
 	}
 	if result.Run != nil {
@@ -187,7 +245,7 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 		err = store.AuditSummary(ctx, scope, id, decision, result.Seq, first, last, pos.Snapshot, frozen)
 	}
 	if err != nil {
-		return summaryFailure(err, id)
+		return s.summaryFailure(ctx, err, id)
 	}
 	return out
 }
@@ -198,10 +256,20 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 // returns (_meta.serverInfo, resultType). The configured limit applies to the bytes on the wire.
 const summaryEnvelopeReserve = 512
 
-func (s *workflowServer) summaryPage(ctx context.Context, id, view string, scope analysis.Scope, pos analysis.Position, result analysis.Summary, maximum int) (*mcp.CallToolResult, int, error) {
+func (s *workflowServer) summaryPage(ctx context.Context, id, view string, scope analysis.Scope, pos analysis.Position, result analysis.Summary, maximum int, options ...*analysis.BatchRead) (*mcp.CallToolResult, int, error) {
+	var batch *analysis.BatchRead
+	if len(options) != 0 {
+		batch = options[0]
+	}
 	maximum -= summaryEnvelopeReserve
 	engine := s.engine(ctx)
 	pos.Seq = result.Seq
+	if batch != nil {
+		if pos.Limit >= batchSummaryDetailLimit {
+			return s.batchSummaryDetail(ctx, id, scope, pos, result, *batch)
+		}
+		result.Items = s.batchSummaryItems(id, scope, pos, result.Items)
+	}
 	build := func(n int) (*mcp.CallToolResult, int, error) {
 		cursor := ""
 		body := nextstep.Object{"analysisId": id, "contract": analysis.SummaryContract, "counts": result.Counts,
@@ -211,27 +279,48 @@ func (s *workflowServer) summaryPage(ctx context.Context, id, view string, scope
 			p := pos
 			p.Last += n
 			if p.Last+1 < result.Counts.Total {
-				cursor = p.Token(s.key, scope, id)
+				binding := id
+				if batch != nil {
+					binding = batchSummaryBinding(id)
+				}
+				cursor = p.Token(s.key, scope, binding)
 				body["nextCursor"] = cursor
 			}
 		}
-		body["next"] = engine.SummaryNext(id, view, cursor, result)
-		if r := result.Run; r != nil && cursor == "" && r.State == "BLOCKED" && r.Reason == analysis.ErrRunExhausted.Error() {
-			if result.Renewal != nil && result.Renewal.State != "CLOSED_PARTIAL" {
-				body["next"] = nextstep.RunNext(*r, time.Now(), s.waits.interval)
+		var wire []byte
+		var err error
+		if batch != nil {
+			delete(body, "contract")
+			delete(body, "state")
+			body["mode"], body["view"], body["phase"], body["revision"] = analysis.BatchMode, "SUMMARY", batch.Phase, batch.Revision
+			switch {
+			case cursor != "":
+				body["next"] = engine.BatchPageNext(nextstep.Object{"analysisId": id, "view": "SUMMARY", "cursor": cursor}, false)
+			case !result.Onboarding && batch.Phase == "COMPLETE":
+				body["next"] = nextstep.BatchAnalysisDone()
+			default:
+				body["next"] = batchHeadNext(engine, id, *batch, true)
 			}
-			if result.Renewal != nil && result.Renewal.State != "CLOSED_PARTIAL" && s.runConfig.Renewal.Configured() {
-				body["next"] = engine.RenewalNext(*result.Renewal, s.runConfig.Renewal.ReviewBase)
+			wire = []byte(batchResultText)
+		} else {
+			body["next"] = engine.SummaryNext(id, view, cursor, result)
+			if r := result.Run; r != nil && cursor == "" && r.State == "BLOCKED" && r.Reason == analysis.ErrRunExhausted.Error() {
+				if result.Renewal != nil && result.Renewal.State != "CLOSED_PARTIAL" {
+					body["next"] = engine.RunNext(*r)
+				}
+				if result.Renewal != nil && result.Renewal.State != "CLOSED_PARTIAL" && s.runConfig.Renewal.Configured() {
+					body["next"] = engine.RenewalNext(*result.Renewal, s.runConfig.Renewal.ReviewBase)
+				}
 			}
+			if r := result.Run; r != nil && cursor == "" && r.State == "RUNNING" {
+				now := time.Now()
+				body["next"] = engine.RunNext(*r)
+				if !now.Before(r.Deadline) {
+					body["state"] = "BLOCKED"
+				}
+			}
+			wire, err = json.Marshal(body)
 		}
-		if r := result.Run; r != nil && cursor == "" && r.State == "RUNNING" {
-			now := time.Now()
-			body["next"] = nextstep.RunNext(*r, now, s.waits.interval)
-			if !now.Before(r.Deadline) {
-				body["state"] = "BLOCKED"
-			}
-		}
-		wire, err := json.Marshal(body)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -265,11 +354,9 @@ func (s *workflowServer) summaryPage(ctx context.Context, id, view string, scope
 	// A long but valid header can dominate the final next command.
 	// Deliver a compact authorized owner read for that column instead.
 	if result.Hint.Tool == "source.analysis.plan" && result.State() == "RUNNING" {
-		args := nextstep.Object{"assetId": result.Hint.AssetID, "profileId": result.Hint.ProfileID, "view": "COLUMNS", "offset": result.Hint.Ordinal, "limit": 1}
-		if s.valid("source.file.preview", args) {
+		if next := engine.PreviewColumn(result.Hint); next != nil {
 			body := out.StructuredContent.(nextstep.Object)
-			body["next"] = nextstep.Object{"contract": nextstep.Contract, "action": "CALL_TOOL", "tool": "source.file.preview", "arguments": args,
-				"reasonCode": "ANALYSIS_COLUMN_PREVIEW", "userMessage": "Leggi i metadati della colonna da pianificare."}
+			body["next"] = next
 			wire, _ := json.Marshal(body)
 			out.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
 			if raw, _ := json.Marshal(out); len(raw) <= maximum {
@@ -280,6 +367,96 @@ func (s *workflowServer) summaryPage(ctx context.Context, id, view string, scope
 	return nil, -1, analysis.ErrCapacity
 }
 
+// Limit values above the normal page size encode an identity detail offset.
+const batchSummaryDetailLimit = analysis.BatchMaxItems + 1
+
+func batchSummaryBinding(id string) string {
+	return analysis.Digest([]any{analysis.BatchMode, "SUMMARY", id})
+}
+
+func (s *workflowServer) batchSummaryItems(id string, scope analysis.Scope, pos analysis.Position, items []json.RawMessage) []json.RawMessage {
+	out := make([]json.RawMessage, len(items))
+	copy(out, items)
+	for n, raw := range items {
+		var row nextstep.Object
+		if json.Unmarshal(raw, &row) != nil {
+			continue
+		}
+		value, _ := row["semanticId"].(string)
+		wire, _ := json.Marshal(value)
+		if len(wire) <= 3000 {
+			continue
+		}
+		detail := pos
+		detail.Last += n + 1
+		detail.Limit = batchSummaryDetailLimit
+		row["semanticIdRef"] = detail.Token(s.key, scope, batchSummaryBinding(id))
+		delete(row, "semanticId")
+		out[n], _ = json.Marshal(row)
+	}
+	return out
+}
+
+func (s *workflowServer) batchSummaryDetail(ctx context.Context, id string, scope analysis.Scope, pos analysis.Position, summary analysis.Summary, head analysis.BatchRead) (*mcp.CallToolResult, int, error) {
+	if len(summary.Items) != 1 {
+		return nil, -1, analysis.ErrCursor
+	}
+	var row nextstep.Object
+	if json.Unmarshal(summary.Items[0], &row) != nil {
+		return nil, -1, analysis.ErrProfile
+	}
+	value, _ := row["semanticId"].(string)
+	runes := []rune(value)
+	offset := pos.Limit - batchSummaryDetailLimit
+	if offset >= len(runes) || len(runes) > 2048 {
+		return nil, -1, analysis.ErrCursor
+	}
+	part := batchTextPrefix(string(runes[offset:]), 3000)
+	delete(row, "semanticId")
+	row["semanticIdPart"], row["semanticIdOffset"] = part, offset
+	body := nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "view": "SUMMARY", "phase": head.Phase, "revision": head.Revision,
+		"changeSeq": strconv.FormatInt(summary.Seq, 10), "counts": summary.Counts, "items": []any{row}}
+	last := pos.Last
+	pos.Limit += utf8.RuneCountInString(part)
+	more := pos.Limit-batchSummaryDetailLimit < len(runes)
+	if !more {
+		pos.Last, pos.Limit = last, analysis.BatchMaxItems
+	}
+	engine := s.engine(ctx)
+	next := batchHeadNext(engine, id, head, true)
+	if !summary.Onboarding && head.Phase == "COMPLETE" {
+		next = nextstep.BatchAnalysisDone()
+	}
+	if more || last+1 < summary.Counts.Total {
+		cursor := pos.Token(s.key, scope, batchSummaryBinding(id))
+		body["nextCursor"] = cursor
+		next = engine.BatchPageNext(nextstep.Object{"analysisId": id, "view": "SUMMARY", "cursor": cursor}, false)
+	}
+	if !batchFits(body, next) {
+		return nil, -1, analysis.ErrCapacity
+	}
+	body["next"] = next
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: batchResultText}}, StructuredContent: body}, last, nil
+}
+
+func compactBatchSummary(items []json.RawMessage) error {
+	for index, raw := range items {
+		var row nextstep.Object
+		if json.Unmarshal(raw, &row) != nil || row == nil {
+			return analysis.ErrProfile
+		}
+		if match, ok := row["match"].(nextstep.Object); ok {
+			row["revisionId"], row["publicationSetId"], row["publicationState"] = match["revisionId"], match["publicationSetId"], "PUBLISHED"
+			row["semanticId"] = match["semanticId"]
+		}
+		for _, field := range []string{"match", "policyVersion", "observedAt", "candidateCount"} {
+			delete(row, field)
+		}
+		items[index], _ = json.Marshal(row)
+	}
+	return nil
+}
+
 func analysisReadError(err error) *mcp.CallToolResult {
 	if errors.Is(err, orchestration.ErrUnauthorized) {
 		return governedCallErrorResult(err)
@@ -288,12 +465,12 @@ func analysisReadError(err error) *mcp.CallToolResult {
 }
 
 func recordAnalysisRead(ctx context.Context, service *orchestration.Service, snapshot *manifest.Snapshot, id, tool, request string, result *mcp.CallToolResult) error {
-	if result == nil || result.IsError || len(result.Content) != 1 {
+	if result == nil || ownerObject(result)["replay"] == true {
 		return nil
 	}
-	body, ok := result.Content[0].(*mcp.TextContent)
-	if !ok || ownerObject(result)["replay"] == true {
-		return nil
+	obs, observed := result.Meta["ouf/ownerObservation"].(orchestration.OwnerObservation)
+	if !observed || obs.At.IsZero() {
+		return nil // An admission refusal can carry an existing clock without new evidence.
 	}
 	store, ok := service.Admission.(analysis.SummaryStore)
 	if !ok {
@@ -301,11 +478,28 @@ func recordAnalysisRead(ctx context.Context, service *orchestration.Service, sna
 	}
 	identity, _ := ctx.Value(identityKey{}).(requestIdentity)
 	c := analysis.Coordinator{Service: service, Manifest: snapshot}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
 	checksum, _, err := c.SummaryAccess(ctx, identity.Identity)
 	if err != nil {
 		return err
 	}
-	return store.ObserveDiscovery(ctx, analysis.IdentityScope(identity.Identity), id, checksum, tool, request, []byte(body.Text))
+	var evidence []byte
+	if !result.IsError {
+		if len(result.Content) != 1 {
+			return analysis.ErrInvalid
+		}
+		body, ok := result.Content[0].(*mcp.TextContent)
+		if !ok {
+			return analysis.ErrInvalid
+		}
+		evidence = []byte(body.Text)
+	}
+	saved, err := store.RecordDiscovery(ctx, analysis.IdentityScope(identity.Identity), id, checksum, tool, request, evidence, obs)
+	if err == nil {
+		attachObservation(result, saved)
+	}
+	return err
 }
 
 func summaryInput(tool string, args map[string]any) bool {
@@ -323,5 +517,7 @@ func configuredSummary(snapshot *manifest.Snapshot) (analysis.Limits, error) {
 	l.PreviewPageSize, preview = setting("OUF_ANALYSIS_PREVIEW_PAGE_SIZE", l.PreviewPageSize, 1, 128)
 	l.SummaryPageBytes, bytes = setting("OUF_ANALYSIS_SUMMARY_PAGE_BYTES", l.SummaryPageBytes, 4096, 1<<20)
 	l.SummaryCursorSeconds, ttl = setting("OUF_ANALYSIS_CURSOR_SECONDS", l.SummaryCursorSeconds, 1, 86400)
-	return l, errors.Join(preview, bytes, ttl)
+	limit, err := setting("OUF_ANALYSIS_MAX_COLUMN_REFORMULATIONS", l.MaxColumnReformulations, 0, analysis.MaxColumnReformulations)
+	l.MaxColumnReformulations = limit
+	return l, errors.Join(preview, bytes, ttl, err)
 }

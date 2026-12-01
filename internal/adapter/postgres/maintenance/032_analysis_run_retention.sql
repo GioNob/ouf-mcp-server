@@ -1,5 +1,5 @@
 begin;
--- Also usable directly by the administrative installer after ordinary 019.
+-- Also usable directly by the administrative installer after ordinary 031.
 set local lock_timeout='3s';
 set local statement_timeout='10s';
 set local search_path=pg_catalog,pg_temp;
@@ -7,8 +7,8 @@ select pg_advisory_xact_lock(73012026);
 
 do $install$
 begin
- if not exists(select 1 from ouf_mcp.schema_migration where version=19) then
-  raise exception 'analysis migration 019 required';
+ if not exists(select 1 from ouf_mcp.schema_migration where version=31 and checksum='eb1b417b71d970758666621496a1dc14d3d365b5df9ba537dbbbdc9fb74e81d0') then
+  raise exception 'analysis migration 031 required';
  end if;
  if not exists(select 1 from pg_roles where rolname='ouf_mcp_retention_owner'
                and not rolcanlogin and not rolsuper and not rolcreaterole)

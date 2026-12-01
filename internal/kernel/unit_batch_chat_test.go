@@ -1,0 +1,171 @@
+package kernel
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type worksheetBatchStore struct {
+	completedUnitAnalysis
+	complete atomic.Bool
+}
+
+func (s *worksheetBatchStore) ReadBatch(ctx context.Context, scope analysis.Scope, id, checksum string, pack func(analysis.BatchOffer) ([]analysis.BatchOfferItem, error)) (analysis.BatchRead, error) {
+	head, err := s.batchSDKStore.ReadBatch(ctx, scope, id, checksum, pack)
+	if err == nil && s.complete.Load() {
+		head.Phase, head.Reason = "COMPLETE", "ANALYSIS_SUMMARY"
+		head.Counts.Matched, head.Counts.Pending = head.Counts.Total, 0
+	}
+	return head, err
+}
+
+func (s *worksheetBatchStore) ReadBatchSummary(ctx context.Context, scope analysis.Scope, id, checksum string, _ analysis.Position) (analysis.Summary, error) {
+	head, err := s.ReadBatch(ctx, scope, id, checksum, nil)
+	return analysis.Summary{Seq: 1, Epoch: head.Epoch, Counts: head.Counts, Onboarding: true,
+		Items: []json.RawMessage{json.RawMessage(`{"ordinal":0,"state":"MATCHED","changedSeq":"1",` +
+			`"match":{"semanticId":"urn:test:name","revisionId":"11111111-1111-4111-8111-111111111111",` +
+			`"publicationSetId":"22222222-2222-4222-8222-222222222222"}}`)}}, err
+}
+
+func (*worksheetBatchStore) ReadSummary(context.Context, analysis.Scope, string, string, analysis.Position, bool) (analysis.Summary, error) {
+	return analysis.Summary{}, analysis.ErrScope
+}
+
+func (*worksheetBatchStore) AuditSummary(context.Context, analysis.Scope, string, string, int64, int, int, uuid.UUID, *analysis.Hint) error {
+	return nil
+}
+
+func (*worksheetBatchStore) RecordDiscovery(context.Context, analysis.Scope, string, string, string, string, []byte, orchestration.OwnerObservation) (orchestration.OwnerObservation, error) {
+	return orchestration.OwnerObservation{}, analysis.ErrScope
+}
+
+type worksheetBatchGateway func(orchestration.GatewayRequest) (orchestration.GatewayResponse, error)
+
+func (g worksheetBatchGateway) Execute(_ context.Context, in orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
+	return g(in)
+}
+
+func TestXLSXWorksheetBatchToReview(t *testing.T) {
+	ref := fixtureUnit("sheet:1")
+	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
+	pin := analysis.Profile{AssetID: unitAsset, ProfileID: ref.ProfileID, UnitRef: ref.UnitRef, Version: ref.Version,
+		SchemaHash: ref.SchemaHash, ColumnCount: 1}
+	id := analysis.BatchAnalysisID(scope, pin, mandateTestEpoch)
+	store := &worksheetBatchStore{}
+	gateway := worksheetBatchGateway(func(in orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		var args struct {
+			View, ProfileID, AssetID, UnitRef, ReviewContextRef, AnalysisID, Projection string
+			UnitProfileRef                                                              analysis.UnitProfileRef
+		}
+		if err := json.Unmarshal(in.Arguments, &args); err != nil {
+			return orchestration.GatewayResponse{}, err
+		}
+		var body railObject
+		switch in.CapabilityID {
+		case "ouf.managed-source.preview":
+			if args.View != "UNIT" || args.ProfileID != ref.ProfileID || args.AssetID != "" || args.UnitRef != ref.UnitRef {
+				t.Errorf("unexpected worksheet preview arguments: %+v", args)
+			}
+			body = railObject{"schema": "ouf.source-unit-profile.v1", "view": "UNIT", "sourceKind": "FILE", "status": "READY",
+				"unitKind": "SHEET", "unitRef": ref.UnitRef, "profileId": ref.ProfileID, "profileVersion": ref.Version,
+				"schemaHash": ref.SchemaHash, "origin": railObject{"assetId": unitAsset}, "columnCount": 1,
+				"offset": 0, "hasMore": false, "columns": []railObject{{"ordinal": 0, "name": "name"}}}
+		case "ouf.semantic.proposal.read":
+			if args.ReviewContextRef != id || args.AnalysisID != "" || args.Projection != "" {
+				t.Errorf("unexpected owner review arguments: %+v", args)
+			}
+			body = railObject{"kind": "REVIEW_BATCH", "reviewContextRef": id, "state": "NONE", "itemCount": 0}
+		case "ouf.managed-source.onboarding.create", "ouf.managed-source.onboarding.review.prepare":
+			if args.UnitProfileRef != ref || args.AssetID != "" || args.ProfileID != "" {
+				t.Errorf("onboarding lost worksheet selection: %+v", args)
+			}
+			body = railObject{"sourceId": "theatres", "onboardingVersionId": unitProfile, "lockVersion": 1, "workflowState": "IN_REVIEW"}
+			if in.CapabilityID == "ouf.managed-source.onboarding.create" {
+				body["workflowState"], body["allowedActions"], body["reasonCode"] = "DRAFT", []string{"PREPARE_REVIEW"}, "EXECUTION_PROPOSAL_REQUIRED"
+			}
+		default:
+			t.Errorf("unexpected capability: %s", in.CapabilityID)
+			return orchestration.GatewayResponse{}, analysis.ErrScope
+		}
+		raw, err := json.Marshal(body)
+		return orchestration.GatewayResponse{Status: http.StatusOK, Body: raw}, err
+	})
+	service := &orchestration.Service{Auth: mandateTestAuth{analysisSDKAuth{}}, Admission: store, Gateway: gateway,
+		RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+	const granted = "ouf.managed-source.preview ouf.semantic.search ouf.semantic.proposal.read ouf.managed-source.onboarding.create ouf.managed-source.onboarding.review.prepare"
+	session := revisionSessionForScope(t, service, scope, granted, mandateTestIngress(t, &mandateTestIssuer{}, scope, granted))
+	call := func(tool string, args railObject) railObject {
+		t.Helper()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil || result.IsError {
+			t.Fatalf("%s: %v %v", tool, result, err)
+		}
+		return ownerObject(result)
+	}
+	follow := func(body railObject, tool string, complete func(railObject)) railObject {
+		t.Helper()
+		next, _ := body["next"].(railObject)
+		if next["tool"] != tool {
+			alternatives, _ := next["alternatives"].([]any)
+			for _, entry := range alternatives {
+				if option := entry.(railObject); option["tool"] == tool {
+					next = option
+					break
+				}
+			}
+		}
+		if next["tool"] != tool {
+			t.Fatalf("missing continuation for %s: %v", tool, body)
+		}
+		args := next["arguments"].(railObject)
+		if complete != nil {
+			if args["analysisId"] != id {
+				t.Fatalf("%s lost the batch analysis ID: %v", tool, args)
+			}
+			complete(args)
+		}
+		return call(tool, args)
+	}
+
+	sheet := call("source.file.preview", railObject{"view": "UNIT", "profileId": ref.ProfileID, "unitRef": ref.UnitRef})
+	batch := follow(sheet, "source.analysis.plan", nil)
+	if batch["analysisId"] != id || batch["mode"] != analysis.BatchMode || batch["phase"] != "RUNNING" {
+		t.Fatal("worksheet did not start a batch", batch)
+	}
+
+	// Supply completed semantic evidence for the same batch at the store boundary.
+	store.complete.Store(true)
+	status := call("source.analysis.read", railObject{"analysisId": id, "view": "STATUS"})
+	summary := follow(status, "source.analysis.read", nil)
+	items, _ := summary["items"].([]any)
+	if summary["analysisId"] != id || summary["mode"] != analysis.BatchMode || summary["view"] != "SUMMARY" ||
+		len(items) != 1 || items[0].(railObject)["semanticId"] != "urn:test:name" {
+		t.Fatal("missing published worksheet mapping", summary)
+	}
+	review := follow(summary, "semantic.proposal.read", nil)
+	draft := follow(review, "source.onboarding.create", func(args railObject) {
+		args["sourceId"], args["name"], args["owner"], args["targetClassIri"] = "theatres", "Theatres", "Fixture", "urn:test:theatres"
+		args["semanticRefs"], args["sourceObjectKeyFields"] = []string{"urn:test:theatres@1.0.0"}, []string{"name"}
+		args["fields"] = []railObject{{"fieldName": "name", "extractionDecision": "INCLUDE", "dataAccessLabel": "RESTRICTED", "targetPropertyIri": "urn:test:name"}}
+	})
+	prepared := follow(draft, "source.onboarding.review.prepare", func(args railObject) {
+		var proposal railObject
+		if err := json.Unmarshal([]byte(reviewExecutionJSON), &proposal); err != nil {
+			t.Fatal(err)
+		}
+		proposal["contract"] = "ouf.managed-unit-execution-proposal.v1"
+		args["executionProposal"] = proposal
+	})
+	if prepared["workflowState"] != "IN_REVIEW" || store.plans != 0 {
+		t.Fatal("batch did not reach onboarding review", prepared, store.plans)
+	}
+}

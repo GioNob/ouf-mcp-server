@@ -4,31 +4,44 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/GioNob/ouf-mcp-server/internal/manifest"
-
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
-func RunNext(r analysis.RunRecord, now time.Time, interval time.Duration) Object {
-	read := Object{"analysisId": r.ID(), "view": "SUMMARY"}
+const analysisRunRunning = "ANALYSIS_RUN_RUNNING"
+
+func (e Engine) RunNext(r analysis.RunRecord) Object {
+	const read = "source.analysis.read"
 	switch r.State {
 	case "COMPLETE", "PARTIAL":
-		return call("CALL_TOOL", "ANALYSIS_SUMMARY", "source.analysis.read", read)
+		return e.ownerCall("ANALYSIS_SUMMARY", read, Object{"analysisId": r.ID(), "view": "SUMMARY"}, nil)
 	case "BLOCKED":
 		return ManualBlock(r.Reason, "Verifica il motivo di arresto del piano.", "OPERATOR")
 	}
-	if !now.Before(r.Deadline) {
-		return ManualBlock("WAIT_DEADLINE_EXPIRED", "Il tempo di attesa del piano è terminato.", "OPERATOR")
+	if !e.clock().Before(r.Deadline) {
+		return ManualBlock("WAIT_DEADLINE_EXPIRED", "Il tempo di attesa del piano ? terminato.", "OPERATOR")
 	}
-	delay := min(max(interval, r.NotBefore.Sub(now)), r.Deadline.Sub(now))
 	reason := r.Reason
-	if reason == "" {
-		reason = "ANALYSIS_RUNNING"
+	if reason == "" || reason == AnalysisRunning {
+		reason = analysisRunRunning
 	}
-	return Object{"contract": Contract, "action": "POLL", "reasonCode": reason, "tool": "source.analysis.read",
-		"arguments": Object{"analysisId": r.ID(), "view": "STATUS"}, "pollAfterSeconds": int((delay + time.Second - 1) / time.Second),
-		"terminalStates": []string{"COMPLETE", "PARTIAL", "BLOCKED"}, "deadline": r.Deadline.UTC().Format(time.RFC3339Nano),
-		"userMessage": "L’analisi è in corso. Attendi il riepilogo del profilo."}
+	obs := Object{"state": r.State, "version": strconv.FormatInt(r.Seq, 10), "deadline": r.Deadline.UTC().Format(time.RFC3339Nano)}
+	if !r.NotBefore.IsZero() {
+		obs["notBefore"] = r.NotBefore.UTC().Format(time.RFC3339Nano)
+	}
+	return e.ownerPoll(reason, read, Object{"analysisId": r.ID(), "view": "STATUS"}, obs, []string{"COMPLETE", "PARTIAL", "BLOCKED"})
+}
+
+func (e Engine) RunPlanNext(args Object, due time.Time) Object {
+	const plan = "source.analysis.plan"
+	if due.IsZero() {
+		return e.ownerCall("ANALYSIS_ALL_COLUMNS", plan, args, nil)
+	}
+	return e.ownerCall("ANALYSIS_BACKOFF", plan, args, Object{"notBefore": due.UTC().Format(time.RFC3339Nano)})
+}
+
+func (e Engine) RenewalStatusNext(id string) Object {
+	return e.ownerCall("ANALYSIS_OBSERVATION", "source.analysis.read", Object{"analysisId": id, "view": "STATUS"}, nil)
 }
 
 func (e Engine) RenewalNext(p analysis.RenewalProposal, reviewBase string) Object {
@@ -42,7 +55,7 @@ func (e Engine) RenewalNext(p analysis.RenewalProposal, reviewBase string) Objec
 		revise := Object{"analysisId": p.AnalysisID, "incidentId": p.IncidentID, "proposalVersion": p.Version, "requestedChanges": p.RequestedChanges}
 		revise["commandKey"] = e.CommandKey(analysis.RenewalTool, revise, nil, nil)
 		if e.Valid(analysis.RenewalTool, revise) {
-			return call("CALL_TOOL", "ANALYSIS_CHANGES_REQUESTED", analysis.RenewalTool, revise)
+			return e.ownerCall("ANALYSIS_CHANGES_REQUESTED", analysis.RenewalTool, revise, nil)
 		}
 	}
 	if p.State == "OPEN" && reviewBase != "" {

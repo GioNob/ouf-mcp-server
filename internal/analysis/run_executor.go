@@ -133,10 +133,30 @@ func (c *RunCheckpoint) Advance(r RunRecord, m *manifest.Snapshot, body []byte, 
 		if json.Unmarshal(t.Arguments, &args) != nil || !CanonicalUUID(args.RequestID) {
 			return "", ErrInvalid
 		}
-		out, next := DiscoveryEvidenceWithCompletion(t.Tool, args.RequestID, body, item.Completion, now)
+		out, next := DiscoveryEvidenceWithCompletion(t.Tool, args.RequestID, body, item.Completion, now, time.Time{})
+		completion := CompletedCount(args.RequestID, body)
+		if item.Completion != nil {
+			if completion != nil && *completion != *item.Completion {
+				return "", ErrInvalid
+			}
+			completion = item.Completion
+		}
+		if t.Tool == "semantic.discovery.candidates" && out.Reason == DiscoveryDecisionRequired {
+			// A durable run has no interactive decision queue. A verified
+			// empty page closes this read instead of enqueuing it again.
+			next = ""
+			if completion != nil && *completion == 0 {
+				out = Outcome{State: "NO_CANDIDATES", RequestID: args.RequestID, Count: completion, ObservedAt: now.UTC().Format(time.RFC3339Nano)}
+			}
+		}
 		set(t.Columns, out)
 		if next != "" {
-			return "", c.enqueueObservation(item, next, args.RequestID, CompletedCount(args.RequestID, body), body, now)
+			if err := c.enqueueObservation(item, next, args.RequestID, completion, body, now); err != nil {
+				return "", err
+			}
+			if out.NotBefore.After(c.Queue[0].Task.NotBefore) {
+				c.Queue[0].Task.NotBefore = out.NotBefore
+			}
 		}
 	default:
 		return "", ErrInvalid

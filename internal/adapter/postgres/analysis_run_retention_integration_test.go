@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-//go:embed maintenance/019_analysis_run_retention.sql
+//go:embed maintenance/032_analysis_run_retention.sql
 var installAnalysisRetentionSQL string
 
 // MCP-50V-10. Install twice through the administrative connection, then give

@@ -13,7 +13,7 @@ retention_command() {
 }
 
 retention_install() {
-  retention_command postgres migrate-analysis-retention-019 \
+  retention_command postgres migrate-analysis-retention-032 \
     -e MCP_MIGRATION_APPLICATION_ROLE=mcp_app -e "MCP_MIGRATION_DATABASE_OID=$retention_oid"
 }
 
@@ -46,7 +46,7 @@ retention_smoke() {
   # MCP-55I-01: same candidate entry point, real catalog, repeatable admin phase.
   retention_oid=$(sql -c 'select oid from pg_database where datname=current_database()')
   [[ "$OLD_IMAGE" =~ ^sha256:[0-9a-f]{64}$ && "$NEW_IMAGE" =~ ^sha256:[0-9a-f]{64}$ && "$OLD_IMAGE" != "$NEW_IMAGE" ]]
-  retention_sql=$(sha256sum "$dir/../../internal/adapter/postgres/maintenance/019_analysis_run_retention.sql" | cut -d' ' -f1)
+  retention_sql=$(sha256sum "$dir/../../internal/adapter/postgres/maintenance/032_analysis_run_retention.sql" | cut -d' ' -f1)
   local first failed
   first=$(retention_install)
   retention_acl=$(jq -er '.ownerAclSha256' <<<"$first")

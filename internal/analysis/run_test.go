@@ -55,7 +55,7 @@ func TestRetentionRunbook(t *testing.T) { // MCP-58E-06
 		t.Fatal(err)
 	}
 	doc := string(raw)
-	for _, required := range []string{"ouf-mcp migrate-analysis-retention-019", "ouf-mcp analysis-retention-once",
+	for _, required := range []string{"ouf-mcp migrate-analysis-retention-032", "ouf-mcp analysis-retention-once",
 		"MCP_DATABASE_URL", "MCP_MIGRATION_DATABASE_OID", "MCP_MIGRATION_APPLICATION_ROLE", "OUF_ANALYSIS_WORKLOAD",
 		"OUF_ANALYSIS_RETENTION_BATCH", "default 256", "1–256", "sqlSha256", "ownerAclSha256", "counts", "UNVERIFIED"} {
 		if !strings.Contains(doc, required) {

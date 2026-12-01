@@ -8,6 +8,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	manifestpkg "github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -67,7 +68,10 @@ func inheritRequests(ctx context.Context, tx pgx.Tx, id string, tasks []string) 
 	if len(tasks) == 0 {
 		return nil
 	}
-	return updateOutcomes(ctx, tx, id, `select c.ordinal,c.outcome as old,prior.outcome,prior.request_id,prior.next_tool
+	return updateOutcomes(ctx, tx, id, `select c.ordinal,c.outcome as old,case when prior.outcome->>'state'='NO_CANDIDATES'
+		then jsonb_build_object('state','BLOCKED','reasonCode','DISCOVERY_DECISION_REQUIRED','requestId',prior.request_id)
+		else prior.outcome end as outcome,prior.request_id,case when prior.outcome->>'state'='NO_CANDIDATES'
+		then 'semantic.discovery.candidates' else prior.next_tool end as next_tool
 		from ouf_mcp.analysis_column c cross join lateral (
 		  select x.outcome,x.request_id,x.next_tool from ouf_mcp.analysis_column x
 		  where x.analysis_id=c.analysis_id and x.task_id=c.task_id and x.request_id is not null
@@ -81,8 +85,10 @@ func updateOutcomes(ctx context.Context, tx pgx.Tx, id, proposalSQL string, para
 	), proposed as materialized (`+proposalSQL+`), changed as (
 		update ouf_mcp.analysis_column c set outcome=p.outcome,request_id=p.request_id,next_tool=p.next_tool
 		from proposed p where c.analysis_id=$1 and c.ordinal=p.ordinal and not (select integrity_hold from head)
-		  and (p.old->>'state'='PENDING' or (p.old->>'reasonCode'='DISCOVERY_EVIDENCE_UNAVAILABLE'
-		     and p.outcome->>'state' in ('NO_CANDIDATES','CANDIDATES_READY')))
+		  and (p.old->>'state'='PENDING' or (p.old->>'state'='CANDIDATES_READY' and p.outcome->>'reasonCode'='DISCOVERY_DECISION_REQUIRED')
+		    or (p.old->>'reasonCode'='DISCOVERY_DECISION_REQUIRED' and p.outcome->>'state'='NO_CANDIDATES')
+		    or (p.old->>'reasonCode'='DISCOVERY_EVIDENCE_UNAVAILABLE'
+		     and (p.outcome->>'state' in ('NO_CANDIDATES','CANDIDATES_READY') or p.outcome->>'reasonCode'='DISCOVERY_DECISION_REQUIRED')))
 		  and (p.old is distinct from p.outcome or c.next_tool<>p.next_tool)
 		returning c.ordinal,p.old,c.outcome
 	), versions as (
@@ -96,7 +102,7 @@ func updateOutcomes(ctx context.Context, tx pgx.Tx, id, proposalSQL string, para
 		  count(*) filter(where outcome->>'state'='BLOCKED') as nb,
 		  count(*) filter(where outcome->>'state'='MATCHED_PUBLISHED') as nm,
 		  count(*) filter(where outcome->>'state'='NO_CANDIDATES') as nz,
-		  count(*) filter(where outcome->>'state'='CANDIDATES_READY') as nr
+		  count(*) filter(where outcome->>'state'='CANDIDATES_READY') - count(*) filter(where old->>'state'='CANDIDATES_READY') as nr
 		from changed where old<>outcome
 	), stop as (
 		select not exists(select from changed c join proposed p using(ordinal) where p.next_tool<>'')
@@ -112,12 +118,37 @@ func updateOutcomes(ctx context.Context, tx pgx.Tx, id, proposalSQL string, para
 	return err
 }
 
-func finishSummary(ctx context.Context, tx pgx.Tx, id string, t analysis.Task, now time.Time) error {
+func finishSummary(ctx context.Context, tx pgx.Tx, id string, t analysis.Task, now time.Time, obs orchestration.OwnerObservation) error {
 	if t.Tool == analysis.BatchTool {
 		return savePublished(ctx, tx, id, t, analysis.Finish{})
 	}
+	if (t.Tool == "semantic.discovery.status" || t.Tool == "semantic.discovery.candidates") &&
+		(t.State == "SUCCEEDED" || !obs.At.IsZero()) {
+		var ref struct{ RequestID string }
+		if json.Unmarshal(t.Arguments, &ref) != nil {
+			return analysis.ErrInvalid
+		}
+		requestID, err := uuid.Parse(ref.RequestID)
+		if err != nil {
+			return analysis.ErrInvalid
+		}
+		request := requestID.String()
+		if obs.At.IsZero() {
+			obs = orchestration.ObserveOwner(orchestration.GatewayResponse{Body: t.Result}, nil, now)
+		}
+		if t.NotBefore.After(obs.Due) {
+			obs.Due = t.NotBefore
+		}
+		saved, err := saveDiscoveryClock(ctx, tx, id, request, obs)
+		if err != nil {
+			return err
+		}
+		if t.State == "SUCCEEDED" {
+			return projectDiscovery(ctx, tx, id, t.Tool, request, t.Result, obs.At, saved.Due)
+		}
+	}
 	if t.State == "HELD" {
-		if t.Code == "OWNER_AUTHORIZATION_DENIED" || t.Code == "OWNER_REQUEST_REJECTED" || t.Code == "RETRY_BUDGET_EXHAUSTED" || t.Code == "AUTHORIZATION_DENIED" {
+		if orchestration.SafeDenialReason(t.Code, "") != "" || t.Code == "OWNER_AUTHORIZATION_DENIED" || t.Code == "OWNER_REQUEST_REJECTED" || t.Code == "RETRY_BUDGET_EXHAUSTED" || t.Code == "AUTHORIZATION_DENIED" {
 			return projectOutcome(ctx, tx, id, t.Columns, "", analysis.Outcome{State: "BLOCKED", Reason: t.Code}, "")
 		}
 		return projectOutcome(ctx, tx, id, t.Columns, "", analysis.Outcome{State: "PENDING"}, "")
@@ -131,12 +162,12 @@ func finishSummary(ctx context.Context, tx pgx.Tx, id string, t analysis.Task, n
 		if !analysis.ValidEvidenceJSON(t.Result) || json.Unmarshal(t.Result, &ref) != nil || !analysis.CanonicalUUID(ref.RequestID) {
 			return projectOutcome(ctx, tx, id, t.Columns, "", analysis.Outcome{State: "BLOCKED", Reason: "DISCOVERY_EVIDENCE_UNAVAILABLE"}, "")
 		}
-		return projectOutcome(ctx, tx, id, t.Columns, ref.RequestID, analysis.Outcome{State: "PENDING", RequestID: ref.RequestID}, "semantic.discovery.status")
-	case "semantic.discovery.status", "semantic.discovery.candidates":
-		if json.Unmarshal(t.Arguments, &ref) != nil || !analysis.CanonicalUUID(ref.RequestID) {
-			return analysis.ErrInvalid
+		outcome, next := analysis.DiscoveryContinuation(ref.RequestID, t.Result, now, t.NotBefore, "semantic.discovery.status")
+		obs := orchestration.OwnerObservation{Due: outcome.NotBefore, Reason: "OWNER_OBSERVATION", Code: t.Code}
+		if _, err := saveDiscoveryClock(ctx, tx, id, ref.RequestID, obs); err != nil {
+			return err
 		}
-		return projectDiscovery(ctx, tx, id, t.Tool, ref.RequestID, t.Result, now)
+		return projectOutcome(ctx, tx, id, t.Columns, ref.RequestID, outcome, next)
 	default:
 		_, err := tx.Exec(ctx, `update ouf_mcp.analysis_column set next_tool='source.analysis.plan',task_id=null
 			where analysis_id=$1 and task_id=$2 and next_tool='source.analysis.step'`, id, t.ID)
@@ -144,32 +175,60 @@ func finishSummary(ctx context.Context, tx pgx.Tx, id string, t analysis.Task, n
 	}
 }
 
-func (s *Store) ObserveDiscovery(ctx context.Context, scope analysis.Scope, id, manifest, tool, request string, raw []byte) error {
-	if !analysis.CanonicalUUID(request) {
-		return analysis.ErrInvalid
+func saveDiscoveryClock(ctx context.Context, tx pgx.Tx, id, request string, obs orchestration.OwnerObservation) (orchestration.OwnerObservation, error) {
+	// 019 requires a timestamp. The observation time is an immediately elapsed
+	// floor for a response without a future due date.
+	if obs.Due.IsZero() {
+		obs.Due = time.Now().UTC().Truncate(time.Microsecond)
+	} else if us := obs.Due.Truncate(time.Microsecond); us.Before(obs.Due) {
+		obs.Due = us.Add(time.Microsecond)
 	}
+	err := tx.QueryRow(ctx, `insert into ouf_mcp.analysis_owner_due as w
+		(analysis_id,request_id,not_before,reason,observation_code,observation_status)
+		values ($1,$2,$3,$4,$5,$6) on conflict (analysis_id,request_id) do update set
+		not_before=greatest(w.not_before,excluded.not_before),
+		reason=case when excluded.not_before >= w.not_before then excluded.reason else w.reason end,
+		observation_code=excluded.observation_code,observation_status=excluded.observation_status
+		returning not_before,reason`, id, request, obs.Due, obs.Reason, obs.Code, obs.Status).Scan(&obs.Due, &obs.Reason)
+	return obs, err
+}
+
+// A nil evidence payload is an error observation. It can postpone the
+// request without replacing verified column evidence or storing an error body.
+func (s *Store) RecordDiscovery(ctx context.Context, scope analysis.Scope, id, manifest, tool, request string, raw []byte, obs orchestration.OwnerObservation) (orchestration.OwnerObservation, error) {
+	requestID, err := uuid.Parse(request)
+	if err != nil {
+		return obs, analysis.ErrInvalid
+	}
+	request = requestID.String()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return err
+		return obs, err
 	}
 	defer tx.Rollback(ctx)
 	if _, _, err = analysisHeader(ctx, tx, scope, id, manifest); err != nil {
-		return err
+		return obs, err
 	}
 	var bound bool
 	if err = tx.QueryRow(ctx, `select exists(select from ouf_mcp.analysis_column where analysis_id=$1 and request_id=$2)`, id, request).Scan(&bound); err != nil {
-		return err
+		return obs, err
 	}
 	if !bound {
-		return analysis.ErrScope
+		return obs, analysis.ErrScope
 	}
-	if err = projectDiscovery(ctx, tx, id, tool, request, raw, time.Now()); err != nil {
-		if errors.Is(err, analysis.ErrProfile) {
-			return holdAnalysis(ctx, tx, id)
+	obs, err = saveDiscoveryClock(ctx, tx, id, request, obs)
+	if err != nil {
+		return obs, err
+	}
+	if raw != nil {
+		if err = projectDiscovery(ctx, tx, id, tool, request, raw, time.Now(), obs.Due); err != nil {
+			if errors.Is(err, analysis.ErrProfile) {
+				return obs, holdAnalysis(ctx, tx, id)
+			}
+			return obs, err
 		}
-		return err
 	}
-	return tx.Commit(ctx)
+	return obs, tx.Commit(ctx)
 }
 
 // Commit the hold under the already locked plan row. Conflicting owner
@@ -202,7 +261,7 @@ func checkAnalysisHold(ctx context.Context, tx pgx.Tx, id string) error {
 	return nil
 }
 
-func projectDiscovery(ctx context.Context, tx pgx.Tx, id, tool, request string, raw []byte, now time.Time) error {
+func projectDiscovery(ctx context.Context, tx pgx.Tx, id, tool, request string, raw []byte, now, floor time.Time) error {
 	var completion *int
 	err := tx.QueryRow(ctx, `select completed_count from ouf_mcp.analysis_job_completion
 		where analysis_id=$1 and request_id=$2`, id, request).Scan(&completion)
@@ -223,13 +282,147 @@ func projectDiscovery(ctx context.Context, tx pgx.Tx, id, tool, request string, 
 			completion = count
 		}
 	}
-	o, next := analysis.DiscoveryEvidenceWithCompletion(tool, request, raw, completion, now)
+	if tool == "semantic.discovery.candidates" {
+		empty := analysis.EmptyCandidatePage(request, raw)
+		if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_column set empty_candidate_page=$3,
+			proposal_choice=case when $3 then coalesce(proposal_choice,gen_random_uuid()) end,
+			exclusion_choice=case when $3 then coalesce(exclusion_choice,gen_random_uuid()) end
+			where analysis_id=$1 and request_id=$2 and (empty_candidate_page<>$3 or ($3 and proposal_choice is null))`, id, request, empty); err != nil {
+			return err
+		}
+	}
+	o, next := analysis.DiscoveryEvidenceWithCompletion(tool, request, raw, completion, now, floor)
 	return projectOutcome(ctx, tx, id, nil, request, o, next)
 }
 
-const summaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',v.seq::text)||v.outcome
+// Prepare the selected request's keys once, then follow its dependency chain.
+// Its observation decreases at each link. A missing link yields an empty ID.
+const summaryStepJoin = ` left join lateral (
+	with recursive seed as (
+		select t.analysis_id,t.task_id,` + plannedReadTaskKeys + ` where t.task_id is not null
+	), ` + plannedReadPredecessors + `(select analysis_id from seed)
+		and ` + plannedReadRequest + `=(select request_id from seed where observation>1)` + plannedReadPredecessorOrder + `,
+	chain as (
+		select seed.*,0 as depth from seed
+		union all
+		select t.analysis_id,prior.task_id,prior.request_id,prior.observation,prior.state,prior.not_before,t.depth+1
+		from chain t ` + plannedReadPredecessorJoin + ` where ` + blockedPredecessor + `
+	)
+	select coalesce(case when t.state in ('READY','WAITING','RUNNING','SUCCEEDED') then t.task_id::text end,'') as task_id,
+		greatest(t.not_before,` + plannedReadDue + `) as not_before,t.request_id::text as request_id
+	from chain t ` + plannedReadClockJoins + ` order by t.depth desc limit 1
+) step on `
+
+const summaryResumableState = `t.state in ('READY','WAITING','RUNNING')`
+
+// Resolve each needed status predecessor once before choosing a column. Start
+// at runnable roots and pass their continuation down blocked links. The plan
+// page uses the same predecessor keys, ordering and blocked-link predicate.
+const liveSummaryColumnSQL = `with recursive step_candidates as materialized (
+	select c.ordinal,t.task_id,` + plannedReadTaskKeys + `
+	from ouf_mcp.analysis_column c join ouf_mcp.profile_analysis_task t using(analysis_id,task_id)
+	where c.analysis_id=$1 and c.next_tool='source.analysis.step' and t.task->>'awaitParent' is distinct from 'true'
+), ` + plannedReadPredecessors + `$1
+	and ` + plannedReadRequest + ` in (select request_id from step_candidates where observation>1)` + plannedReadPredecessorOrder + `,
+status_resumes as (
+	select t.request_id,t.observation,t.state,t.task_id,
+		greatest(t.not_before,prior.successor_not_before) as not_before
+	from status_predecessors t ` + plannedReadPredecessorJoin + `
+	where ` + summaryResumableState + ` and (` + blockedPredecessor + `) is not true
+	union all
+	select t.request_id,t.observation,t.state,prior.task_id,prior.not_before
+	from status_predecessors t join status_resumes prior on prior.request_id=t.request_id
+		and prior.observation=t.observation-1
+	where ` + blockedPredecessor + `
+), resolved_steps as (
+	select t.ordinal,t.request_id,
+		case when ` + blockedPredecessor + ` then root.task_id else t.task_id end::text as task_id,
+		case when ` + blockedPredecessor + ` then root.not_before
+			else greatest(t.not_before,prior.successor_not_before) end as not_before
+	from step_candidates t ` + plannedReadPredecessorJoin + `
+	left join status_resumes root on root.request_id=t.request_id and root.observation=t.observation-1
+	where ` + summaryResumableState + `
+)
+select c.*,r.task_id as step_id,r.request_id as step_request,r.not_before as step_due
+from ouf_mcp.analysis_column c left join resolved_steps r using(ordinal)
+where c.analysis_id=$1 and c.next_tool<>'' and (c.next_tool<>'source.analysis.step' or r.task_id is not null)
+order by c.published_first desc,c.ordinal limit 1`
+
+const liveSummaryTimingJoins = ` left join ouf_mcp.profile_analysis_task t on t.analysis_id=c.analysis_id and t.task_id=c.task_id
+	left join ouf_mcp.analysis_owner_due w on w.analysis_id=c.analysis_id and w.request_id=c.request_id
+	left join ouf_mcp.analysis_owner_due step_clock on step_clock.analysis_id=c.analysis_id and step_clock.request_id=c.step_request
+	left join lateral (select c.step_id as task_id,c.step_request::text as request_id,
+		greatest(c.step_due,step_clock.not_before) as not_before) step on true`
+
+const liveSummaryHintSQL = `select c.next_tool,coalesce(step.task_id,c.task_id::text,''),coalesce(c.request_id::text,''),c.ordinal,
+	case when c.next_tool='source.analysis.plan' then c.header else '' end,step.request_id,` + summaryTimingSQL + `
+	from (` + liveSummaryColumnSQL + `) c ` + liveSummaryTimingJoins + `
+	where not (select integrity_hold from ouf_mcp.analysis_counts where analysis_id=$1 order by seq desc limit 1)`
+
+// Older rows may have the owner's delay only in the original discovery receipt.
+const summaryTimingSQL = `jsonb_build_object(
+	'notBefore',w.not_before,'ownerDueReason',w.reason,
+	'decisionRequired',c.outcome->>'reasonCode'='DISCOVERY_DECISION_REQUIRED',
+	'nextAttemptAt',step.not_before,
+	'completedAt',case when step.task_id is null then t.task->'completedAt' end,
+	'result',case when step.task_id is null and c.request_id=case
+		when pg_input_is_valid(t.task->'result'->>'requestId','uuid') then (t.task->'result'->>'requestId')::uuid end
+		then t.task->'result' end)`
+
+func mergeSummaryTiming(ctx context.Context, q ownerObservationQueryer, scope analysis.Scope, h *analysis.Hint, raw []byte, stepRequest *string) error {
+	var obs map[string]any
+	if err := json.Unmarshal(raw, &obs); err != nil {
+		return err
+	}
+	if reason, ok := obs["ownerDueReason"].(string); ok {
+		h.OwnerReason = reason
+	}
+	if decision, ok := obs["decisionRequired"].(bool); ok {
+		h.DecisionRequired = decision
+	}
+	var floor time.Time
+	if h.NotBefore != "" {
+		var err error
+		floor, err = time.Parse(time.RFC3339Nano, h.NotBefore)
+		if err != nil {
+			return analysis.ErrProfile
+		}
+	}
+	due, valid := orchestration.OwnerDue(obs, time.Now(), floor, "")
+	if !valid {
+		return analysis.ErrProfile
+	}
+	if stepRequest != nil {
+		if selector := analysis.DiscoveryObservationSelector(ctx, *stepRequest); selector != "" {
+			saved, err := readDiscoveryObservation(ctx, q, scope, selector, "", *stepRequest)
+			if err != nil {
+				return err
+			}
+			if saved.Due.After(due) || (saved.Due.Equal(due) && h.OwnerReason == "") {
+				due, h.OwnerReason = saved.Due, saved.Reason
+			}
+		}
+	}
+	if !due.IsZero() {
+		h.NotBefore = due.UTC().Format(time.RFC3339Nano)
+	}
+	return nil
+}
+
+const summaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',v.seq::text)||v.outcome` + summaryVersionsSQL
+
+const batchSummaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',v.seq::text)||coalesce(v.batch_outcome,v.outcome)` + summaryVersionsSQL
+
+const deniedSummaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',v.seq::text)||v.outcome
+	|| case when v.outcome->>'state'='BLOCKED' then jsonb_strip_nulls(jsonb_build_object('policyVersion',
+	coalesce((select t.task->'policyVersion' from ouf_mcp.analysis_column c join ouf_mcp.profile_analysis_task t using(analysis_id,task_id)
+	where c.analysis_id=$1 and c.ordinal=n and t.task->>'code'=v.outcome->>'reasonCode'),
+	(select t.task->'policyVersion' from ouf_mcp.analysis_published_plan p join ouf_mcp.profile_analysis_task t using(analysis_id)
+	where p.analysis_id=$1 and p.stop_reason=v.outcome->>'reasonCode' and t.task->>'code'=p.stop_reason order by t.ordinal limit 1)))) else '{}'::jsonb end` + summaryVersionsSQL
+
+const summaryVersionsSQL = `
 	from generate_series($2::int+1,least($3::int-1,$2::int+$4::int)) n
-	cross join lateral (select seq,outcome from ouf_mcp.analysis_column_version
+	cross join lateral (select seq,outcome,batch_outcome from ouf_mcp.analysis_column_version
 	where analysis_id=$1 and ordinal=n and seq<=$5 order by seq desc limit 1) v order by n`
 
 func measureSummaryRow(s *analysis.Summary, rows pgx.Rows) {
@@ -256,6 +449,17 @@ func scanSummaryRow(ctx context.Context, tx pgx.Tx, result *analysis.Summary, qu
 }
 
 func (s *Store) ReadSummary(ctx context.Context, scope analysis.Scope, id, manifest string, pos analysis.Position, page bool) (analysis.Summary, error) {
+	return s.readSummary(ctx, scope, id, manifest, pos, page, false)
+}
+
+func (s *Store) ReadBatchSummary(ctx context.Context, scope analysis.Scope, id, manifest string, pos analysis.Position) (analysis.Summary, error) {
+	if pos.Limit > analysis.BatchMaxItems {
+		return analysis.Summary{}, analysis.ErrInvalid
+	}
+	return s.readSummary(ctx, scope, id, manifest, pos, true, true)
+}
+
+func (s *Store) readSummary(ctx context.Context, scope analysis.Scope, id, manifest string, pos analysis.Position, page, batch bool) (analysis.Summary, error) {
 	var out analysis.Summary
 	if pos.Limit < 1 || pos.Limit > 128 || pos.Last < -1 || pos.Last >= 1024 {
 		return out, analysis.ErrInvalid
@@ -266,13 +470,24 @@ func (s *Store) ReadSummary(ctx context.Context, scope analysis.Scope, id, manif
 	}
 	defer tx.Rollback(ctx)
 	c := &out.Counts
+	var unitRef, schemaHash string
+	var profileVersion int
 	err = scanSummaryRow(ctx, tx, &out, `select h.seq,h.total,h.matched,h.ready,h.zero_count,h.blocked,h.pending,h.onboarding,h.stopped,
-		case when h.integrity_hold then 'ANALYSIS_PROFILE_CHANGED' else '' end,
-		p.profile->>'assetId',p.profile->>'profileId',p.revision,coalesce(pub.visibility_digest::text,'')
+		case when h.integrity_hold then 'ANALYSIS_PROFILE_CHANGED' else coalesce(pub.stop_reason,'') end,
+		p.profile->>'assetId',p.profile->>'profileId',p.revision,coalesce(pub.visibility_digest::text,''),coalesce(p.profile->>'policyEpoch',''),
+		coalesce(p.profile->>'unitRef',''),coalesce(p.profile->>'schemaHash',''),
+		case when p.profile ? 'unitRef' then coalesce((p.profile->>'profileVersion')::bigint,0) else 0 end
 		from ouf_mcp.profile_analysis p left join ouf_mcp.analysis_published_plan pub using(analysis_id) cross join lateral
 		(select * from ouf_mcp.analysis_counts where analysis_id=p.analysis_id and seq <= $6 order by seq desc limit 1) h
-		where p.analysis_id=$1 and p.service_principal_id=$2 and p.principal_id=$3 and p.tenant_id=$4 and p.manifest_checksum =any($5::char(64)[])`,
-		[]any{id, scope.Service, scope.Principal, scope.Tenant, manifestpkg.AnalysisPredecessors(manifest), pos.Seq}, &out.Seq, &c.Total, &c.Matched, &c.Ready, &c.Zero, &c.Blocked, &c.Pending, &out.Onboarding, &out.Stopped, &out.Hint.Reason, &out.Hint.AssetID, &out.Hint.ProfileID, &out.Hint.Revision, &out.Visibility)
+		where p.analysis_id=$1 and p.service_principal_id=$2 and p.principal_id=$3 and p.tenant_id=$4 and p.manifest_checksum=any($5::char(64)[]) and case when $7 then p.profile->>'mode'='BATCH_V1' else p.profile->>'mode' is null end`,
+		[]any{id, scope.Service, scope.Principal, scope.Tenant, manifestpkg.AnalysisManifests(manifest), pos.Seq, batch}, &out.Seq, &c.Total, &c.Matched, &c.Ready, &c.Zero, &c.Blocked, &c.Pending, &out.Onboarding, &out.Stopped, &out.Hint.Reason, &out.Hint.AssetID, &out.Hint.ProfileID, &out.Hint.Revision, &out.Visibility, &out.Epoch, &unitRef, &schemaHash, &profileVersion)
+	if err == nil && unitRef != "" {
+		ref := analysis.UnitProfileRef{ProfileID: out.Hint.ProfileID, Version: profileVersion, UnitRef: unitRef, SchemaHash: schemaHash}
+		if !ref.Valid() {
+			return out, analysis.ErrProfile
+		}
+		out.Hint.UnitProfileRef = &ref
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, analysis.ErrScope
 	}
@@ -282,12 +497,34 @@ func (s *Store) ReadSummary(ctx context.Context, scope analysis.Scope, id, manif
 	if pos.Last >= 0 && out.Seq != pos.Seq {
 		return out, analysis.ErrProfile
 	}
-	if pos.Snapshot != uuid.Nil {
+	var timing []byte
+	var stepRequest *string
+	liveHint := out.Hint
+	readLiveHint := false
+	if batch {
+		if pos.Snapshot != uuid.Nil {
+			var found bool
+			err = tx.QueryRow(ctx, `select exists(select 1 from ouf_mcp.analysis_summary_read
+				where analysis_id=$1 and snapshot_id=$2 and seq=$3 and frozen_hint is not null)`, id, pos.Snapshot, out.Seq).Scan(&found)
+			if err != nil {
+				return out, err
+			}
+			if !found {
+				return out, analysis.ErrExpired
+			}
+		}
+	} else if pos.Snapshot != uuid.Nil {
 		var raw []byte
 		var header string
-		err = scanSummaryRow(ctx, tx, &out, `select a.frozen_hint,coalesce(c.header,'') from ouf_mcp.analysis_summary_read a
-		 left join ouf_mcp.analysis_column c on a.frozen_hint->>'Tool'='source.analysis.plan' and c.analysis_id=a.analysis_id and c.ordinal=(a.frozen_hint->>'Ordinal')::int
-		 where a.analysis_id=$1 and a.snapshot_id=$2 and a.seq=$3 and a.frozen_hint is not null`, []any{id, pos.Snapshot, out.Seq}, &raw, &header)
+		var taskID *string
+		err = scanSummaryRow(ctx, tx, &out, `select a.frozen_hint,case when a.frozen_hint->>'Tool'='source.analysis.plan' then coalesce(c.header,'') else '' end,
+		 step.task_id,step.request_id,`+summaryTimingSQL+` from ouf_mcp.analysis_summary_read a
+		 left join ouf_mcp.analysis_column c on c.analysis_id=a.analysis_id and c.ordinal=(a.frozen_hint->>'Ordinal')::int
+		 and coalesce(c.task_id,'')=a.frozen_hint->>'TaskID' and c.request_id is not distinct from nullif(a.frozen_hint->>'RequestID','')::uuid
+		 left join ouf_mcp.profile_analysis_task t on t.analysis_id=a.analysis_id and t.task_id=a.frozen_hint->>'TaskID'
+		 left join ouf_mcp.analysis_owner_due w on w.analysis_id=a.analysis_id and w.request_id=nullif(a.frozen_hint->>'RequestID','')::uuid
+		 `+summaryStepJoin+`a.frozen_hint->>'Tool'='source.analysis.step'
+		 where a.analysis_id=$1 and a.snapshot_id=$2 and a.seq=$3 and a.frozen_hint is not null`, []any{id, pos.Snapshot, out.Seq}, &raw, &header, &taskID, &stepRequest, &timing)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return out, analysis.ErrExpired
 		}
@@ -297,24 +534,52 @@ func (s *Store) ReadSummary(ctx context.Context, scope analysis.Scope, id, manif
 		if json.Unmarshal(raw, &out.Hint) != nil {
 			return out, analysis.ErrProfile
 		}
-		out.Hint.Header = header
-	} else if out.Stopped {
+		if out.Hint.Tool == "source.analysis.step" && (taskID == nil || *taskID == "") {
+			// Keep the snapshot's counts and items, but renew a hint whose
+			// task or predecessor can no longer run.
+			out.Hint, timing, stepRequest = liveHint, nil, nil
+			readLiveHint = !out.Stopped && liveHint.Reason == ""
+		} else {
+			if taskID != nil && *taskID != out.Hint.TaskID {
+				out.Hint.TaskID, out.Hint.NotBefore, out.Hint.OwnerReason = *taskID, "", ""
+			}
+			out.Hint.Header = header
+		}
+	} else if out.Stopped || out.Hint.Reason != "" {
 		if out.Hint.Reason == "" {
 			out.Hint.Reason = "OUTCOME_REQUIRES_RECONCILIATION"
 		}
-	} else if c.Pending > 0 {
-		err = scanSummaryRow(ctx, tx, &out, `select next_tool,coalesce(task_id,''),coalesce(request_id::text,''),ordinal,case when next_tool='source.analysis.plan' then header else '' end
-			from ouf_mcp.analysis_column where analysis_id=$1 and next_tool<>'' order by published_first desc,ordinal limit 1`, []any{id}, &out.Hint.Tool, &out.Hint.TaskID, &out.Hint.RequestID, &out.Hint.Ordinal, &out.Hint.Header)
-	} else if c.Blocked == c.Total {
+	} else if c.Pending > 0 || c.Blocked > 0 {
+		readLiveHint = true
+	}
+	if readLiveHint {
+		err = scanSummaryRow(ctx, tx, &out, liveSummaryHintSQL, []any{id}, &out.Hint.Tool, &out.Hint.TaskID, &out.Hint.RequestID, &out.Hint.Ordinal, &out.Hint.Header, &stepRequest, &timing)
+	}
+	if errors.Is(err, pgx.ErrNoRows) && c.Blocked == c.Total {
 		err = scanSummaryRow(ctx, tx, &out, `select outcome->>'reasonCode' from ouf_mcp.analysis_column where analysis_id=$1 and outcome->>'state'='BLOCKED' order by ordinal limit 1`, []any{id}, &out.Hint.Reason)
-	} else if out.Onboarding && c.Ready > 0 {
+	} else if !batch && pos.Snapshot == uuid.Nil && !out.Stopped && out.Hint.Reason == "" && c.Pending == 0 && c.Ready > 0 && out.Onboarding && out.Hint.Tool == "" {
 		err = scanSummaryRow(ctx, tx, &out, `select request_id::text from ouf_mcp.analysis_column where analysis_id=$1 and outcome->>'state'='CANDIDATES_READY' order by ordinal limit 1`, []any{id}, &out.Hint.RequestID)
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return out, err
 	}
+	if len(timing) > 0 {
+		decision := out.Hint.DecisionRequired
+		if err := mergeSummaryTiming(ctx, tx, scope, &out.Hint, timing, stepRequest); err != nil {
+			return out, err
+		}
+		if pos.Snapshot != uuid.Nil && !readLiveHint {
+			out.Hint.DecisionRequired = decision
+		}
+	}
 	if page {
-		rows, err := tx.Query(ctx, summaryPageSQL, id, pos.Last, c.Total, pos.Limit, out.Seq)
+		query := summaryPageSQL
+		if batch {
+			query = batchSummaryPageSQL
+		} else if c.Blocked > 0 {
+			query = deniedSummaryPageSQL
+		}
+		rows, err := tx.Query(ctx, query, id, pos.Last, c.Total, pos.Limit, out.Seq)
 		if err != nil {
 			return out, err
 		}

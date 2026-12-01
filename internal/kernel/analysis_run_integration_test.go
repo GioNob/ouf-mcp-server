@@ -142,6 +142,16 @@ func runRailFixture(t *testing.T) (context.Context, *postgres.Store, *mcp.Client
 	return ctx, db, session, worker, gateway, owner
 }
 
+func observedRunStatus(t *testing.T, result nextstep.Object) nextstep.Object {
+	t.Helper()
+	status, ok := result["observation"].(nextstep.Object)
+	if !ok || status["analysisId"] == nil {
+		t.Fatal("signed poll did not observe the selected analysis", result)
+	}
+	status["next"] = result["next"]
+	return status
+}
+
 func TestRun18StartPollSummary(t *testing.T) { // MCP-50U-06
 	ctx, db, session, worker, gateway, owner := runRailFixture(t)
 	calls := 0
@@ -188,7 +198,7 @@ func TestRun18StartPollSummary(t *testing.T) { // MCP-50U-06
 	if err := db.Pool().QueryRow(ctx, "select count(*) from ouf_mcp.analysis_run_attempt where analysis_id=$1", out["analysisId"]).Scan(&internalCalls); err != nil || internalCalls != 4+1+3*15 {
 		t.Fatal(internalCalls, err)
 	}
-	out = call(next["tool"].(string), next["arguments"].(nextstep.Object))
+	out = observedRunStatus(t, call(next["tool"].(string), next["arguments"].(nextstep.Object)))
 	next = out["next"].(nextstep.Object)
 	if out["state"] != "COMPLETE" || next["action"] != "CALL_TOOL" || next["arguments"].(nextstep.Object)["view"] != "SUMMARY" {
 		t.Fatal(out)
@@ -226,7 +236,11 @@ func TestRenewalNextAgainstLiveCatalog(t *testing.T) { // MCP-55B-01, PET-mcp-05
 	}
 	follow := func(next nextstep.Object) nextstep.Object {
 		t.Helper()
-		return call(next["tool"].(string), next["arguments"].(nextstep.Object))
+		out := call(next["tool"].(string), next["arguments"].(nextstep.Object))
+		if next["action"] == "POLL" && next["tool"] == "ouf.wait" {
+			return observedRunStatus(t, out)
+		}
+		return out
 	}
 	start := call("source.analysis.plan", nextstep.Object{"mode": "ALL_COLUMNS", "assetId": uuid.NewString(), "profileId": uuid.NewString(), "commandKey": uuid.NewString()})
 	id := start["analysisId"].(string)
@@ -299,7 +313,7 @@ func TestRenewalNextAgainstLiveCatalog(t *testing.T) { // MCP-55B-01, PET-mcp-05
 	decide("APPROVE")
 	approved := follow(pending)
 	poll := approved["next"].(nextstep.Object)
-	if poll["action"] != "POLL" || poll["reasonCode"] != "ANALYSIS_RUNNING" {
+	if poll["action"] != "POLL" || poll["reasonCode"] != "ANALYSIS_RUN_RUNNING" {
 		t.Fatal(poll)
 	}
 	exhaust()

@@ -19,11 +19,11 @@ func TestManagedSchemaPagesHaveSeparateFiniteBudget(t *testing.T) {
 			t.Fatal("page budget leaked into other capability")
 		}
 	}
-	for _, view := range []string{"ASSETS", "", "COLUMNS"} {
+	for view, want := range map[string]bool{"ASSETS": false, "": false, "COLUMNS": true, "UNITS": true, "UNIT": true} {
 		args, _ := json.Marshal(map[string]string{"view": view})
 		matched := isManagedSchemaPage(Invocation{CapabilityID: in.CapabilityID, OperationClass: "READ", Arguments: args})
-		if matched != (view == "COLUMNS") {
-			t.Fatal("budget selection changed")
+		if matched != want {
+			t.Fatalf("budget selection for %q: %t", view, matched)
 		}
 	}
 }

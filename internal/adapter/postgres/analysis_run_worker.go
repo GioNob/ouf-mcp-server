@@ -158,7 +158,7 @@ func (s *Store) FinishRunWork(ctx context.Context, c analysis.ReservationCheck, 
 	}
 	if c.RequestID != "" && receipt.Code == "" {
 		o := cp.Outcomes[item.Task.Columns[0]]
-		if (work.Operation == "semantic.discovery.status" && len(cp.Queue) > 0 && cp.Queue[0].Intent == item.Intent && cp.Queue[0].Task.Tool == "semantic.discovery.candidates") || o.State == "CANDIDATES_READY" || o.State == "NO_CANDIDATES" || o.Reason == "DISCOVERY_FAILED" || o.Reason == "DISCOVERY_CANCELLED" {
+		if (work.Operation == "semantic.discovery.status" && len(cp.Queue) > 0 && cp.Queue[0].Intent == item.Intent && cp.Queue[0].Task.Tool == "semantic.discovery.candidates") || o.State == "CANDIDATES_READY" || o.State == "NO_CANDIDATES" || o.Reason == analysis.DiscoveryDecisionRequired || o.Reason == "DISCOVERY_FAILED" || o.Reason == "DISCOVERY_CANCELLED" {
 			_, err = tx.Exec(ctx, "update ouf_mcp.analysis_run_request set finished_at=$4 where analysis_id=$1 and request_id=$2 and intent_key=$3", r.ID(), c.RequestID, c.IntentKey, now)
 			if err != nil {
 				return err

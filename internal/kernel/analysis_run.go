@@ -37,11 +37,7 @@ func (s *workflowServer) startBackoff(ctx context.Context, args nextstep.Object,
 	if delay > time.Hour {
 		return nil
 	}
-	delay = max(delay, time.Second)
-	next := nextstep.Object{"contract": nextstep.Contract, "action": "POLL", "reasonCode": "ANALYSIS_BACKOFF", "tool": "source.analysis.plan",
-		"arguments": args, "pollAfterSeconds": int((delay + time.Second - 1) / time.Second),
-		"terminalStates": []string{"RUNNING", "COMPLETE", "PARTIAL", "BLOCKED"},
-		"userMessage":    "La capacità di analisi è occupata: ripeti la stessa richiesta dopo l’attesa indicata."}
+	next := s.engine(ctx).RunPlanNext(args, wait.NotBefore)
 	out := workflowError(nextstep.Object{"code": "ANALYSIS_BACKOFF", "notBefore": wait.NotBefore.UTC().Format(time.RFC3339Nano), "next": next})
 	out.Meta = mcp.Meta{"ouf/httpStatus": 429}
 	return out
@@ -52,7 +48,7 @@ func (s *workflowServer) startRun(ctx context.Context, svc *orchestration.Servic
 	c := analysis.Coordinator{Service: svc, Store: store, Manifest: s.manifest}
 	sum, decision, err := c.SummaryAccess(ctx, i)
 	if err != nil {
-		return summaryFailure(err, "")
+		return s.summaryFailure(ctx, err, "")
 	}
 	if !s.runConfig.Enabled {
 		return runFailure("ANALYSIS_EXECUTOR_DISABLED", 503)
@@ -67,13 +63,14 @@ func (s *workflowServer) startRun(ctx context.Context, svc *orchestration.Servic
 	profile, _ := args["profileId"].(string)
 	key, _ := args["commandKey"].(string)
 	c.Onboarding = key == s.commandKey(ctx, "source.analysis.plan", nextstep.Object{"mode": "ALL_COLUMNS", "assetId": asset, "profileId": profile}, nil, nil)
-	finish, err := admitAnalysisCall(ctx, svc, i, sum, decision, nextstep.Object{"mode": "ALL_COLUMNS", "assetId": asset, "profileId": profile}, 8192, "ouf.source.analysis.plan", "COMMAND")
+	finish, err := admitAnalysisCall(ctx, svc, i, sum, decision, nextstep.Object{"mode": "ALL_COLUMNS", "assetId": asset, "profileId": profile}, "ouf.source.analysis.plan", "COMMAND", "",
+		orchestration.Cost{ToolCalls: 1, DistinctObjects: 128, ResultBytes: 8192})
 	if err != nil {
 		if wait := windowAdmissionErrorResult(err); wait != nil {
 			t := s.tools["source.analysis.plan"]
 			return s.decorate(ctx, t, args, wait)
 		}
-		return summaryFailure(err, "")
+		return s.summaryFailure(ctx, err, "")
 	}
 	defer func() {
 		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -100,15 +97,15 @@ func (s *workflowServer) startRun(ctx context.Context, svc *orchestration.Servic
 		case errors.Is(err, analysis.ErrMandateExpired):
 			return runFailure(err.Error(), 410)
 		default:
-			return summaryFailure(err, "")
+			return s.summaryFailure(ctx, err, "")
 		}
 	}
-	next := nextstep.RunNext(r, time.Now(), s.waits.interval)
+	next := s.engine(ctx).RunNext(r)
 	if r.State == "BLOCKED" && r.Reason == analysis.ErrRunExhausted.Error() && s.runConfig.Renewal.Configured() {
 		if planner, ok := store.(analysis.RenewalPlanner); ok {
 			p, e := planner.CurrentRenewal(ctx, r)
 			if e != nil && !errors.Is(e, analysis.ErrScope) {
-				return summaryFailure(e, r.ID())
+				return s.summaryFailure(ctx, e, r.ID())
 			}
 			if e == nil {
 				next = s.engine(ctx).RenewalNext(p, s.runConfig.Renewal.ReviewBase)
@@ -150,6 +147,5 @@ func (s *workflowServer) previewRun(ctx context.Context, args, obs, previous nex
 	if !s.valid("source.analysis.plan", input) {
 		return previous
 	}
-	return nextstep.Object{"contract": nextstep.Contract, "action": "CALL_TOOL", "tool": "source.analysis.plan", "arguments": input,
-		"reasonCode": "ANALYSIS_ALL_COLUMNS", "userMessage": "Avvia l’analisi delle colonne del profilo."}
+	return s.engine(ctx).RunPlanNext(input, time.Time{})
 }
