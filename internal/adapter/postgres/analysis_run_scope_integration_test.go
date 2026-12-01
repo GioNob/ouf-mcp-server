@@ -42,6 +42,23 @@ func noPublishedMatches(t *testing.T, w analysis.RunWork) RunReceipt {
 	return RunReceipt{Decision: "fixture", Correlation: "fixture", Body: raw}
 }
 
+func finishEmptyDiscovery(t *testing.T, ctx context.Context, s *Store, r analysis.RunRecord, job string) {
+	t.Helper()
+	// The completed count from STATUS needs a live empty candidates page.
+	for _, observation := range []struct{ operation, body string }{
+		{"semantic.discovery.status", `{"state":"SUCCEEDED","requestId":"` + job + `","completedCandidateCount":0}`},
+		{"semantic.discovery.candidates", `{"state":"SUCCEEDED","requestId":"` + job + `","candidates":[]}`},
+	} {
+		w, c := claimFixture(t, ctx, s, r)
+		if w.Operation != observation.operation || c.RequestID != job {
+			t.Fatal("unexpected discovery observation", w.Operation, c.RequestID)
+		}
+		if err := s.FinishRunWork(ctx, c, w.Worker, nil, RunReceipt{Decision: "fixture", Correlation: "fixture", Body: []byte(observation.body)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestRunIndependentIntentFinishesAfterGroupStop(t *testing.T) { // MCP-50V-04, MCP-50V-05
 	for _, budget := range []bool{false, true} {
 		name := "permanent"
@@ -111,11 +128,7 @@ func TestRunIndependentIntentFinishesAfterGroupStop(t *testing.T) { // MCP-50V-0
 			}
 			now = now.Add(5 * time.Second)
 			verifyPausedRun(t, ctx, s, r)
-			w, c = claimFixture(t, ctx, s, r)
-			receipt.Body = []byte(`{"state":"SUCCEEDED","completedCandidateCount":0,"requestId":"` + job + `"}`)
-			if err := s.FinishRunWork(ctx, c, w.Worker, nil, receipt); err != nil {
-				t.Fatal(err)
-			}
+			finishEmptyDiscovery(t, ctx, s, r, job)
 			r, err := s.ReadRun(ctx, r.Scope, r.Issuer, r.ID())
 			if err != nil || r.State != "PARTIAL" {
 				t.Fatal(r.State, err)

@@ -7,6 +7,8 @@ import json
 from threading import Event, Lock
 from uuid import uuid4
 
+from probe import ISSUE_SUBJECT
+
 
 def encode(value):
     return json.dumps(value, separators=(",", ":")).encode()
@@ -35,6 +37,10 @@ def policy():
             {"grantId": cap, "capabilityId": cap, "tenantId": "ci", "subjectId": "analyst",
              "validFrom": now.isoformat(), "validUntil": (now + timedelta(hours=1)).isoformat()}
             for cap in capabilities
+        ] + [
+            {"grantId": f"{cap}-issue", "capabilityId": cap, "tenantId": "ci", "subjectId": ISSUE_SUBJECT,
+             "validFrom": now.isoformat(), "validUntil": (now + timedelta(hours=1)).isoformat()}
+            for cap in ("ouf.managed-source.preview", "ouf.semantic.search")
         ],
     }
     return {"bundleId": "d080", "bundleVersion": 1, "activatedAt": now.isoformat(),

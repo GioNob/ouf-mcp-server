@@ -500,7 +500,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				return waitResult(changed, obs, ref.Refresh(s.engine(ctx), obs))
 			}
 			if changed && !batch && ref.Read == "source.analysis.read" && obs["changeSeq"] != nil {
-				if next, ok := body["next"].(nextstep.Object); ok {
+				// The structured continuation retains the owner-clock witness for final validation.
+				structured, _ := result.StructuredContent.(nextstep.Object)
+				if next, ok := structured["next"].(nextstep.Object); ok {
 					return waitResult(true, obs, next)
 				}
 				return stop("WAIT_OBSERVATION_REQUIRED")

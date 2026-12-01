@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 
 PROTOCOL = "2026-07-28"
+ISSUE_SUBJECT = "analysis-issuer"
 IDENTITY = {
     "X-OUF-Gateway-Verified": "true", "X-OUF-Delegation": "d080-fixture",
     "X-OUF-Service-Principal": "mcp", "X-OUF-Principal-ID": "analyst",
@@ -50,7 +51,7 @@ def wait_ready(owner):
             time.sleep(1)
 
 
-def rpc(method, *, delegation=None, **params):
+def rpc(method, *, delegation=None, principal=None, **params):
     params["_meta"] = {"io.modelcontextprotocol/protocolVersion": PROTOCOL,
                        "io.modelcontextprotocol/clientCapabilities": {},
                        "io.modelcontextprotocol/clientInfo": {"name": "predecessor-return", "version": "1"}}
@@ -58,6 +59,8 @@ def rpc(method, *, delegation=None, **params):
                "Mcp-Protocol-Version": PROTOCOL, "Mcp-Method": method}
     if delegation:
         headers["X-OUF-Delegation"] = delegation
+    if principal:
+        headers["X-OUF-Principal-ID"] = principal
     if "name" in params:
         headers["Mcp-Name"] = params["name"]
     rpc_id = str(uuid4())
@@ -236,7 +239,10 @@ if __name__ == "__main__":
             if not path.exists():
                 path.write_text(json.dumps({"mode": "ALL_COLUMNS", "commandKey": str(uuid4()),
                                             "assetId": str(uuid4()), "profileId": str(uuid4())}))
-            result = rpc("tools/call", name="source.analysis.plan", arguments=json.loads(path.read_text()))
+            # Keep both issue probes in the same scope, separate from the
+            # ordinary result-byte window used by the legacy and batch probes.
+            result = rpc("tools/call", principal=ISSUE_SUBJECT, name="source.analysis.plan",
+                         arguments=json.loads(path.read_text()))
             assert result["isError"] and result["structuredContent"]["code"] == "ANALYSIS_AUTHORITY_UNAVAILABLE", result
         case ["execute-predecessor"]:
             saved = verify_analysis("predecessor", "candidate")
