@@ -19,14 +19,17 @@ jobs:
       PREDECESSOR_RUN: '46766848852'
       PREDECESSOR_ARTIFACT_ID: '15549979226'
       PREDECESSOR_ZIP_SHA256: '673ec8e98db3a8555a6de402f80f2e1cc5abefaebbbb6b6ff8ae6d06b5a1e9ad'
-      PREDECESSOR_IMAGE_ID: 'sha256:c60777244351ad3c17702e4290a29c90edb068613ed8966059d05a75de030ca3'
+      PREDECESSOR_IMAGE_ID: 'sha256:016f00ddb01c55d0b41b697f52a451b8498ed0622f77610ea70b28968c90092a'
+      PREDECESSOR_DEPLOYED_IMAGE_ID: 'sha256:c60777244351ad3c17702e4290a29c90edb068613ed8966059d05a75de030ca3'
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Test predecessor pin configuration
-        run: node --test scripts/predecessor_return/test_pins.mjs
+      - name: Test predecessor pin configuration and probe
+        run: |
+          node --test scripts/predecessor_return/test_pins.mjs
+          python3 -B -m unittest discover -s scripts/predecessor_return
       - uses: actions/setup-go@v6
         with: {go-version: '1.27.4', cache: true}
       - name: Build candidate Source API probe
@@ -43,8 +46,9 @@ jobs:
                   "$PREDECESSOR_RUN" =~ ^[1-9][0-9]*$ &&
                   "$PREDECESSOR_ARTIFACT_ID" =~ ^[1-9][0-9]*$ &&
                   "$PREDECESSOR_ZIP_SHA256" =~ ^[0-9a-f]{64}$ &&
-                  "$PREDECESSOR_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::D-080 requires the complete deployed MCP #138 pins, including PREDECESSOR_IMAGE_ID from image-id.txt."
+                  "$PREDECESSOR_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ &&
+                  "$PREDECESSOR_DEPLOYED_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::D-080 requires the complete MCP #138 pins, including the Docker config ID and deployed OCI manifest digest."
             exit 1
           fi
           artifact="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$PREDECESSOR_ARTIFACT_ID"
@@ -87,15 +91,23 @@ jobs:
             echo "::error::Predecessor artifact manifest does not match the pinned tested commit and image ID."
             exit 1
           fi
-          unzip -p "$work/predecessor.zip" image.tar.gz | docker load
+          unzip -p "$work/predecessor.zip" image.tar.gz > "$work/image.tar.gz"
+          if ! tar -xOzf "$work/image.tar.gz" index.json | jq -es --arg digest "$PREDECESSOR_DEPLOYED_IMAGE_ID" '
+                length == 1 and
+                (.[0].manifests | type == "array" and length == 1 and .[0].digest == $digest)
+              ' >/dev/null; then
+            echo "::error::Predecessor OCI index must contain exactly one manifest with the pinned deployed image digest."
+            exit 1
+          fi
+          docker load < "$work/image.tar.gz"
           if [[ "$(docker image inspect --format '{{.Id}}' "$PREDECESSOR_IMAGE_ID")" != "$PREDECESSOR_IMAGE_ID" ]]; then
             echo "::error::Loaded Docker image ID does not match the pinned predecessor."
             exit 1
           fi
           printf 'OLD_IMAGE=%s\n' "$PREDECESSOR_IMAGE_ID" >> "$GITHUB_ENV"
-          printf 'Predecessor source `%s` · tested commit `%s` · run `%s` · artifact `%s` · ZIP SHA-256 `%s` · image `%s`\n\n' \
+          printf 'Predecessor source `%s` · tested commit `%s` · run `%s` · artifact `%s` · ZIP SHA-256 `%s` · Docker config `%s` · deployed OCI manifest `%s`\n\n' \
             "$PREDECESSOR_COMMIT" "$PREDECESSOR_TESTED_COMMIT" "$PREDECESSOR_RUN" "$PREDECESSOR_ARTIFACT_ID" \
-            "$PREDECESSOR_ZIP_SHA256" "$PREDECESSOR_IMAGE_ID" >> "$GITHUB_STEP_SUMMARY"
+            "$PREDECESSOR_ZIP_SHA256" "$PREDECESSOR_IMAGE_ID" "$PREDECESSOR_DEPLOYED_IMAGE_ID" >> "$GITHUB_STEP_SUMMARY"
       - name: Build candidate HEAD
         run: |
           set -euo pipefail

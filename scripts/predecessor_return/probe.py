@@ -116,13 +116,11 @@ def read_analysis(analysis_id, read_by):
     return bool(result.get("isError")), payload
 
 
-def verify_analysis(written_by, read_by, *, allow_fenced=False):
+def verify_analysis(written_by, read_by):
     saved = json.loads(Path(f"/tmp/{written_by}.json").read_text())
     refused, view = read_analysis(saved["view"]["analysisId"], read_by)
-    if refused:
-        assert allow_fenced and view == {"code": "ANALYSIS_NOT_FOUND_OR_SCOPE_CHANGED", "retryable": False}, view
-    else:
-        assert view == saved["view"], f"changed {written_by} legacy analysis on {read_by}"
+    assert not refused, f"{read_by} refused {written_by} legacy analysis: {view!r}"
+    assert view == saved["view"], f"changed {written_by} legacy analysis on {read_by}"
     return saved
 
 
@@ -214,7 +212,7 @@ def verify_return():
                      {**IDENTITY, "X-OUF-Authorization-Decision-Ref": "d080:1:ouf.system.status"})
     assert status["module"] == "MCP" and status["status"] == "HEALTHY" and status["partial"] is False
     for phase in ("predecessor", "candidate"):
-        saved = verify_analysis(phase, "predecessor-return", allow_fenced=phase == "candidate")
+        saved = verify_analysis(phase, "predecessor-return")
         replay(phase, saved["requestId"])
     original = json.loads(Path("/tmp/predecessor.json").read_text())["view"]
     extension = tool("source.analysis.plan", assetId=original["profile"]["assetId"],
