@@ -48,13 +48,7 @@ func TestPublishedBatchGatewaySnapshot(t *testing.T) { // MCP-50T-01
 }
 
 func TestAnalysisManifestCompatibilityIsPinnedPerPublicationState(t *testing.T) {
-	m, err := Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if m.PredecessorVersion != "1.23.0-source-api-schema-change-v1" {
-		t.Fatal("invalid integration manifest predecessor", m.PredecessorVersion)
-	}
+	m := sourceAPIPreActivationSnapshot(t)
 	for i, c := range m.Capabilities {
 		if c.ToolName != "semantic.search.batch" {
 			continue

@@ -58,29 +58,27 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	if m.Version != "1.24.0-analysis-renewal-v1" || m.PredecessorVersion != "1.23.0-source-api-schema-change-v1" {
+	if m.Version != "1.25.0-source-api-activation-v1" || m.PredecessorVersion != "1.24.0-analysis-renewal-v1" {
 		panic("unexpected analysis baseline")
 	}
-	current := batchChecksums(m)
-	staged, err := manifest.Load()
-	if err != nil {
-		panic(err)
-	}
+	activation := batchChecksums(m)
+	const t2ReleaseCommit = "d5534285d88868d13753b8312de296193e79349b"
+	predecessor := historical(t2ReleaseCommit, m.PredecessorVersion)
+	trainVVersion := predecessor.PredecessorVersion
+	current := batchChecksums(predecessor)
+	staged := historical(t2ReleaseCommit, m.PredecessorVersion)
 	activateSourceAPI(staged, false)
 	conversation := batchChecksums(staged)
-	active, err := manifest.Load()
-	if err != nil {
-		panic(err)
-	}
+	active := historical(t2ReleaseCommit, m.PredecessorVersion)
 	activateSourceAPI(active, true)
 	released := batchChecksums(active)
 	// The source predecessor differs from the deployed CSV write anchor.
 	const trainVCommit = "90bc82cb828e1af6f84c5f15a706f37a429709e7"
-	trainV := batchChecksums(historical(trainVCommit, m.PredecessorVersion))
-	trainVStaged := historical(trainVCommit, m.PredecessorVersion)
+	trainV := batchChecksums(historical(trainVCommit, trainVVersion))
+	trainVStaged := historical(trainVCommit, trainVVersion)
 	activateSourceAPI(trainVStaged, false)
 	trainVConversation := batchChecksums(trainVStaged)
-	trainVActive := historical(trainVCommit, m.PredecessorVersion)
+	trainVActive := historical(trainVCommit, trainVVersion)
 	activateSourceAPI(trainVActive, true)
 	trainVReleased := batchChecksums(trainVActive)
 	t2 := batchChecksums(historical("f3fb04f5d5d34b3c87b32696f37f3f0928c6c2d8", "1.19.0-analysis-renewal-v1"))
@@ -133,6 +131,7 @@ func AnalysisManifests(current string) []string {
 		older := []string{service[i], batchMandate[i], batchDecide[i], discovery[i], history[i], onboarding[i], previous[i], legacy}
 		vAncestors := append([]string{extractionUnit[i], geo}, older...)
 		t2Ancestors := append(append([]string{}, vAncestors[:len(vAncestors)-1]...), t2[i], run[i], legacy)
+		add(activation[i], append([]string{current[i], trainV[i]}, t2Ancestors...))
 		add(current[i], append([]string{trainV[i]}, t2Ancestors...))
 		add(conversation[i], append([]string{trainVConversation[i]}, t2Ancestors...))
 		add(released[i], append([]string{trainVReleased[i], trainVConversation[i], conversation[i]}, t2Ancestors...))
@@ -149,7 +148,7 @@ func AnalysisCSVWriteManifest(current string) string {
 	switch AnalysisPredecessor(current) {
 `
 	for i, sum := range extractionUnit {
-		source += fmt.Sprintf("\tcase %q, %q, %q, %q:\n\t\treturn %q\n", sum, trainV[i], trainVConversation[i], trainVReleased[i], service[i])
+		source += fmt.Sprintf("\tcase %q, %q, %q, %q, %q:\n\t\treturn %q\n", sum, trainV[i], trainVConversation[i], trainVReleased[i], current[i], service[i])
 	}
 	source += "\t}\n\treturn AnalysisPredecessor(current)\n}\n"
 	sourceBytes, err := format.Source([]byte(source))

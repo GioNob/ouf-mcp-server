@@ -19,6 +19,24 @@ Durante il recupero di un run, MCP chiede il link a Onboarding tramite la capabi
 
 Per le pagine di valori distinti, `structuredContent` contiene la pagina dell’owner e `next`. Quando la copia testuale integrale farebbe superare il tetto di 1 MiB, `content` indica dove leggere la pagina completa.
 
+## Manifest MCP 1.25.0, linea V
+
+Il manifest `1.25.0-source-api-activation-v1` pubblica i nove tool della linea V. Il
+catalogo è comune ai principal. L’esecuzione richiede un attore `HUMAN` delegato
+dal Gateway e un grant applicabile. Per `ouf.ingestion.delta.read` il grant è
+`ingestion.operations.read`. Alla prima interazione le istruzioni MCP indicano
+`source.onboarding.notices.read`, che mostra solo gli avvisi autorizzati.
+
+Il rilascio segue T2 e richiede le famiglie `source-api` e
+`source-api-conversation` nel bundle Gateway. La readiness MCP verifica
+PostgreSQL. La disponibilità delle rotte Gateway va qualificata prima del rilascio.
+La compatibilità con `1.24.0-analysis-renewal-v1` conserva la catena delle analisi
+e il checksum di scrittura CSV. Questa attivazione non richiede una migrazione.
+
+Per gli incidenti di schema, `ouf.ingestion.delta.read` porta all’attesa THS
+firmata quando l’owner restituisce `REVISION_PENDING`. Lo schema pubblico di
+`source.onboarding.revision.prepare` accetta le revisioni di file e proprietà.
+
 ## Installazione e collaudo del collegamento ChatGPT
 
 La [guida Keycloak, ChatGPT e policy MCP](docs/INSTALLAZIONE_KEYCLOAK_CHATGPT.md)

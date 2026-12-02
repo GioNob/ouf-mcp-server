@@ -1,6 +1,6 @@
 {
-  "version": "1.24.0-analysis-renewal-v1",
-  "predecessorVersion": "1.23.0-source-api-schema-change-v1",
+  "version": "1.25.0-source-api-activation-v1",
+  "predecessorVersion": "1.24.0-analysis-renewal-v1",
   "nextErrors": [
     {"when": {"code": "SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED", "tool": "semantic.approval.request|semantic.proposal.read"}, "action": "BLOCKED", "reason": "SEMANTIC_REVIEW_SINGLE_REQUIRED", "message": "Questo tipo di proposta si approva da solo. Se dipende da termini del lotto, proponilo dopo la loro pubblicazione.", "actor": "AGENT"},
     {"when": {"code": "SEM_REVIEW_BATCH_ITEM_NOT_OWNED", "tool": "semantic.approval.request|semantic.proposal.read"}, "action": "BLOCKED", "reason": "SEM_REVIEW_BATCH_ITEM_NOT_OWNED", "message": "La proposta non è stata preparata da questo utente e non entra nel lotto del file. Prosegui con le altre colonne.", "actor": "AGENT"},
@@ -9277,7 +9277,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "gateway",
       "operationClass": "READ",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.source.api.bindings.read",
       "gatewayBindingRef": "capability://ouf.source.api.bindings.read",
       "baseCostEnvelope": {
@@ -9336,7 +9336,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "onboarding",
       "operationClass": "READ",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.source.api.collections.read",
       "gatewayBindingRef": "capability://ouf.source.api.collections.read",
       "baseCostEnvelope": {
@@ -9408,7 +9408,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "onboarding",
       "operationClass": "COMMAND",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.source.api.prepare",
       "gatewayBindingRef": "capability://ouf.source.api.prepare",
       "baseCostEnvelope": {
@@ -9559,7 +9559,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "onboarding",
       "operationClass": "READ",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.source.api.read",
       "gatewayBindingRef": "capability://ouf.source.api.read",
       "baseCostEnvelope": {
@@ -9745,7 +9745,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "onboarding",
       "operationClass": "COMMAND",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.source.api.registration.prepare",
       "gatewayBindingRef": "capability://ouf.source.api.registration.prepare",
       "baseCostEnvelope": {
@@ -9810,7 +9810,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "onboarding",
       "operationClass": "COMMAND",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.source.api.collections.select",
       "gatewayBindingRef": "capability://ouf.source.api.collections.select",
       "baseCostEnvelope": {
@@ -9897,7 +9897,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "onboarding",
       "operationClass": "COMMAND",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.source.api.cadence.set",
       "gatewayBindingRef": "capability://ouf.source.api.cadence.set",
       "baseCostEnvelope": {
@@ -9991,7 +9991,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "ingestion",
       "operationClass": "READ",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ingestion.operations.read",
       "gatewayBindingRef": "capability://ouf.ingestion.delta.read",
       "baseCostEnvelope": {
@@ -10060,7 +10060,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "onboarding",
       "operationClass": "READ",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.onboarding.schema-notices.read",
       "requiredScope": "ouf.onboarding.schema-notices.read",
       "gatewayBindingRef": "capability://ouf.onboarding.schema-notices.read",

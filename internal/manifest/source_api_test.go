@@ -3,11 +3,68 @@ package manifest
 import (
 	"encoding/json"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/jsonschema-go/jsonschema"
 )
+
+var sourceAPIActivationIDs = []string{
+	"ouf.source.api.bindings.read",
+	"ouf.source.api.collections.read",
+	"ouf.source.api.prepare",
+	"ouf.source.api.read",
+	"ouf.source.api.registration.prepare",
+	"ouf.source.api.collections.select",
+	"ouf.source.api.cadence.set",
+	"ouf.ingestion.delta.read",
+	"ouf.onboarding.schema-notices.read",
+}
+
+func TestSourceAPIActivationToolEligible(t *testing.T) {
+	s, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Version != "1.25.0-source-api-activation-v1" || s.PredecessorVersion != "1.24.0-analysis-renewal-v1" {
+		t.Fatalf("unexpected manifest lineage: %s <- %s", s.Version, s.PredecessorVersion)
+	}
+	eligible := make(map[string]Capability)
+	for _, c := range s.ToolEligible() {
+		eligible[c.CapabilityID] = c
+	}
+	for _, id := range sourceAPIActivationIDs {
+		c, ok := eligible[id]
+		if !ok || c.PublicationState != "ACTIVE" {
+			t.Errorf("%s is missing from the active tools", id)
+			continue
+		}
+		wantGrant := id
+		if id == "ouf.ingestion.delta.read" {
+			wantGrant = "ingestion.operations.read"
+		}
+		if c.RequiredAuthorization != wantGrant || c.GatewayBindingRef != "capability://"+id || !slices.Equal(c.AllowedActors, []string{"HUMAN"}) {
+			t.Errorf("%s has unexpected authorization or binding", id)
+		}
+	}
+}
+
+func sourceAPIPreActivationSnapshot(t *testing.T) *Snapshot {
+	t.Helper()
+	s, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Version = "1.24.0-analysis-renewal-v1"
+	s.PredecessorVersion = "1.23.0-source-api-schema-change-v1"
+	for i, c := range s.Capabilities {
+		if slices.Contains(sourceAPIActivationIDs, c.CapabilityID) {
+			s.Capabilities[i].PublicationState = "INACTIVE"
+		}
+	}
+	return s
+}
 
 func TestSourceAPIContract(t *testing.T) { // MCP-61K-04
 	s, err := Load()
@@ -29,7 +86,7 @@ func TestSourceAPIContract(t *testing.T) { // MCP-61K-04
 			continue
 		}
 		delete(valid, c.ToolName)
-		if c.PublicationState != "INACTIVE" || c.RequiredAuthorization != "ouf."+c.ToolName || c.CapabilityID != c.RequiredAuthorization ||
+		if c.PublicationState != "ACTIVE" || c.RequiredAuthorization != "ouf."+c.ToolName || c.CapabilityID != c.RequiredAuthorization ||
 			c.GatewayBindingRef != "capability://"+c.CapabilityID || len(c.AllowedActors) != 1 || c.AllowedActors[0] != "HUMAN" {
 			t.Fatal("descriptor drift", c.ToolName)
 		}
@@ -100,10 +157,7 @@ func TestSchemaChangeManifestPredecessor(t *testing.T) {
 		{"schema notices active", "13c69877bdf06835e221dd5ef6771d27d9ebcd1202d54b96862b980d65c5354d", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, err := Load()
-			if err != nil {
-				t.Fatal(err)
-			}
+			s := sourceAPIPreActivationSnapshot(t)
 			for i, c := range s.Capabilities {
 				if tc.conversation && c.NextPolicy == "sourceAPI" && (tc.notices || c.ToolName != "source.onboarding.notices.read") {
 					s.Capabilities[i].PublicationState = "ACTIVE"

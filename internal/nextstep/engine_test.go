@@ -336,14 +336,21 @@ func TestUnknownOwnerState(t *testing.T) {
 	}
 	for _, c := range s.ToolEligible() {
 		p := s.NextPolicies[c.NextPolicy]
-		next := (Engine{}).Evaluate(c, p, nil, Object{"state": "FUTURE_STATE"}, false)
+		observation := Object{"state": "FUTURE_STATE"}
+		reason := "OWNER_STATE_UNKNOWN"
+		api := c.NextPolicy == "sourceAPI"
+		if api {
+			observation["schema"] = apiConversation
+			reason = "OWNER_RESULT_INVALID"
+		}
+		next := (Engine{}).Evaluate(c, p, nil, observation, false)
 		if c.ToolName == "authorization.permissions.read" {
 			if next["action"] != "DONE" || next["outcome"] != "SUCCEEDED" {
 				t.Fatalf("%s: %v", c.ToolName, next)
 			}
 			continue
 		}
-		if next["action"] != "BLOCKED" || next["reasonCode"] != "OWNER_STATE_UNKNOWN" || len(next["alternatives"].([]Object)) == 0 {
+		if next["action"] != "BLOCKED" || next["reasonCode"] != reason || !api && len(next["alternatives"].([]Object)) == 0 {
 			t.Fatalf("%s: %v", c.ToolName, next)
 		}
 	}

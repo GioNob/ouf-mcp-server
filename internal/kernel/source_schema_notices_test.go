@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/httpclient"
-	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -218,12 +217,16 @@ func TestSchemaChangeDeltaContinuation(t *testing.T) {
 		t.Fatalf("schema incident entered the file revision command: %v %v", result, err)
 	}
 	mode.Store(11)
-	_, next = callSchemaChangeTool(t, client, "ouf.ingestion.delta.read", delta)
-	if next["action"] != "WAIT_FOR_HUMAN" || next["tool"] != "ouf.wait" {
-		t.Fatal("expected native THS wait", next)
+	body, next = callSchemaChangeTool(t, client, "ouf.ingestion.delta.read", delta)
+	human, _ := next["human"].(railObject)
+	waitArgs, _ := next["arguments"].(railObject)
+	waitRef, _ := waitArgs["waitRef"].(string)
+	if body["noticeStatus"] != "OPEN" || next["action"] != "WAIT_FOR_HUMAN" || next["tool"] != "ouf.wait" ||
+		human["decisionKind"] != "APPROVE_OR_REJECT" || human["reviewUrl"] != body["reviewUrl"] || waitRef == "" {
+		t.Fatalf("expected a signed THS wait for the open notice, got %v/%v", next["action"], next["reasonCode"])
 	}
 	mode.Store(8)
-	_, next = callSchemaChangeTool(t, client, "ouf.wait", next["arguments"].(railObject))
+	_, next = callSchemaChangeTool(t, client, "ouf.wait", waitArgs)
 	if next["action"] != "POLL" || next["tool"] != "ouf.wait" {
 		t.Fatal("wait failed to continue with the delta poll", next)
 	}
@@ -285,18 +288,9 @@ func schemaChangeSession(t *testing.T, upstream *httptest.Server) *mcp.ClientSes
 		t.Fatal(err)
 	}
 	gateway.Client = upstream.Client()
-	snapshot, err := manifest.Load()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, c := range snapshot.Capabilities {
-		if c.ToolName == sourceNoticesTool || c.ToolName == "ouf.ingestion.delta.read" {
-			snapshot.Capabilities[i].PublicationState = "ACTIVE"
-		}
-	}
 	store := &apiRailStore{attemptKeys: map[uuid.UUID]string{}, intents: map[string]orchestration.SourceAPIIntent{}, reads: map[string]*orchestration.SourceAPIReadBudget{}}
 	service := &orchestration.Service{Admission: store, Auth: analysisSDKAuth{}, Gateway: gateway, FingerprintKey: make([]byte, 32)}
-	handler, err := handlerWithManifest(slog.Default(), service, nil, false, "", snapshot)
+	handler, err := NewGovernedHTTPHandler(slog.Default(), service)
 	if err != nil {
 		t.Fatal(err)
 	}

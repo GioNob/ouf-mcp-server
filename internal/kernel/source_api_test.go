@@ -12,12 +12,14 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/httpclient"
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/postgres"
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/authorization"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
@@ -307,19 +309,119 @@ func (f *apiFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // MCP-61K-01/02. Activate descriptors only in the injected test manifest.
 // Exercise emitted calls unchanged through the SDK, admission and HTTP gateway.
-func TestSourceAPIRail(t *testing.T) {
-	m, err := manifest.Load()
+func TestSourceAPIActivationAuthorization(t *testing.T) {
+	const commandKey = "00000000-0000-4000-8000-000000000001"
+	const binding = "gateway://sources/fixture"
+	prepare := apiArguments(binding, "fixture")
+	prepare["commandKey"] = commandKey
+	cases := []struct {
+		tool, grant, operation string
+		args                   railObject
+	}{
+		{"source.api.bindings.read", "ouf.source.api.bindings.read", "READ", railObject{}},
+		{"source.api.collections.read", "ouf.source.api.collections.read", "READ", railObject{"bindingRef": binding}},
+		{"source.api.prepare", "ouf.source.api.prepare", "COMMAND", prepare},
+		{"source.api.read", "ouf.source.api.read", "READ", railObject{"view": "OPEN"}},
+		{"source.api.registration.prepare", "ouf.source.api.registration.prepare", "COMMAND", railObject{"endpoint": "https://source.example", "commandKey": commandKey}},
+		{"source.api.collections.select", "ouf.source.api.collections.select", "COMMAND", railObject{
+			"practiceRef": "fixture", "bindingRef": binding, "collections": []string{"fixture"}, "expectedVersion": 1, "commandKey": commandKey,
+		}},
+		{"source.api.cadence.set", "ouf.source.api.cadence.set", "COMMAND", railObject{
+			"practiceRef": "fixture", "collection": "fixture", "sourceId": "fixture", "onboardingVersionId": commandKey,
+			"expectedVersion": 1, "pollInterval": "PT1H", "commandKey": commandKey,
+		}},
+		{"ouf.ingestion.delta.read", "ingestion.operations.read", "READ", railObject{"sourceId": "fixture"}},
+		{sourceNoticesTool, "ouf.onboarding.schema-notices.read", "READ", railObject{}},
+	}
+	now := time.Now().UTC()
+	bundle := authorization.PolicyBundle{BundleID: "source-api-activation", Version: 1, PublishedAt: now}
+	scopes := []string{"mcp.connect"}
+	for _, tc := range cases {
+		scopes = append(scopes, tc.grant)
+		bundle.Capabilities = append(bundle.Capabilities, authorization.CapabilityDescriptor{
+			CapabilityID: tc.grant, Operation: tc.operation, RequiredScope: tc.grant, AllowedActors: []string{"HUMAN"},
+		})
+		bundle.Grants = append(bundle.Grants, authorization.Grant{
+			GrantID: tc.grant, CapabilityID: tc.grant, TenantID: "tenant-a", SubjectID: "another-user",
+			ValidFrom: now.Add(-time.Minute), ValidUntil: now.Add(time.Hour),
+		})
+	}
+	cache := authorization.NewCache(statusBundle{authorization.ActivePolicyBundle{
+		BundleID: bundle.BundleID, BundleVersion: bundle.Version, ActivatedAt: now, Bundle: bundle,
+	}})
+	if err := cache.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var dispatches atomic.Int32
+	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		dispatches.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	defer upstream.Close()
+	gateway, err := httpclient.NewGateway(upstream.URL, "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, c := range m.Capabilities {
-		if c.NextPolicy == "sourceAPI" {
-			if c.PublicationState != "INACTIVE" {
-				t.Fatal("unreleased tool is active", c.ToolName)
-			}
-			m.Capabilities[i].PublicationState = "ACTIVE"
+	gateway.Client = upstream.Client()
+	store := &apiRailStore{intents: make(map[string]orchestration.SourceAPIIntent)}
+	service := &orchestration.Service{RequireDelegation: true, Auth: cache, Admission: store, Gateway: gateway, FingerprintKey: make([]byte, 32)}
+	handler, err := NewGovernedHTTPHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	human := governedTestSession(t, handler, strings.Join(scopes, " "))
+	catalogue, err := human.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := make(map[string]bool)
+	for _, tool := range catalogue.Tools {
+		listed[tool.Name] = true
+	}
+	identity := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
+	serviceActor := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.Header.Set("X-OUF-Actor-Type", "SERVICE")
+			next.ServeHTTP(w, r)
+		})
+	}
+	server := httptest.NewTestServer(t, governedTestHandler(handler, identity, strings.Join(scopes, " "), serviceActor))
+	serviceSession := connectRevisionSession(t, server.URL, server.Client())
+	expectDenial := func(t *testing.T, session *mcp.ClientSession, tool string, args railObject, reason, grant string) {
+		t.Helper()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil || !result.IsError {
+			t.Fatalf("expected typed denial, got %v %v", result, err)
+		}
+		var denial acquisitionDenial
+		if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &denial); err != nil ||
+			denial.Code != orchestration.ErrUnauthorized.Error() || denial.Retryable ||
+			denial.AuthorizationPhase != "MCP_PRE_ADMISSION" || denial.ReasonCode != reason || denial.RequiredCapability != grant {
+			t.Fatalf("unexpected denial: %+v (%v)", denial, err)
 		}
 	}
+	for _, tc := range cases {
+		t.Run(tc.tool, func(t *testing.T) {
+			if !listed[tc.tool] {
+				t.Fatal("published tool missing from the catalogue of a principal without the grant")
+			}
+			if tc.tool == sourceNoticesTool {
+				body, _ := callSchemaChangeTool(t, human, tc.tool, tc.args)
+				if notices, ok := body["notices"].([]any); !ok || len(notices) != 0 {
+					t.Fatal("notices must remain invisible without an applicable grant", body)
+				}
+			} else {
+				expectDenial(t, human, tc.tool, tc.args, "NO_APPLICABLE_GRANT", tc.grant)
+			}
+			expectDenial(t, serviceSession, tc.tool, tc.args, "ACTOR_NOT_ALLOWED", "")
+		})
+	}
+	if dispatches.Load() != 0 || store.calls.Load() != 0 || len(store.intents) != 0 {
+		t.Fatal("denied calls accessed the Gateway or changed admission state")
+	}
+}
+
+func TestSourceAPIRail(t *testing.T) {
 	fixture := &apiFixture{t: t, receipts: map[string]railObject{}, lost: map[string]int{}, origins: map[string]railObject{}}
 	upstream := httptest.NewTLSServer(fixture)
 	defer upstream.Close()
@@ -330,7 +432,7 @@ func TestSourceAPIRail(t *testing.T) {
 	gateway.Client = upstream.Client()
 	store := &apiRailStore{attemptKeys: map[uuid.UUID]string{}, intents: map[string]orchestration.SourceAPIIntent{}, reads: map[string]*orchestration.SourceAPIReadBudget{}}
 	service := &orchestration.Service{Admission: store, Auth: analysisSDKAuth{}, Gateway: gateway, FingerprintKey: make([]byte, 32)}
-	handler, err := handlerWithManifest(slog.New(slog.NewTextHandler(io.Discard, nil)), service, nil, false, "", m)
+	handler, err := NewGovernedHTTPHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), service)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,11 +718,6 @@ func TestSourceAPICollectionPlanPostgres(t *testing.T) { // MCP-61K-05
 	m, err := manifest.Load()
 	if err != nil {
 		t.Fatal(err)
-	}
-	for i, c := range m.Capabilities {
-		if c.NextPolicy == "sourceAPI" {
-			m.Capabilities[i].PublicationState = "ACTIVE"
-		}
 	}
 	sum, _ := m.Checksum()
 	payload, _ := m.CanonicalPayload()
