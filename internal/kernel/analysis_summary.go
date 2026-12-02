@@ -78,7 +78,18 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 			}
 		}()
 	}
-	checksum, decision, err := c.SummaryAccess(ctx, i)
+	scope := analysis.IdentityScope(i)
+	checksum, decision, err := c.SummaryAccess(ctx, i, id)
+	if !batch && errors.Is(err, analysis.ErrScope) {
+		if runs, ok := c.Store.(analysis.RunStore); ok {
+			// ALL_COLUMNS runs have their own storage and issuer fence.
+			if _, runErr := runs.ReadRun(ctx, scope, i.Issuer, id); runErr == nil {
+				checksum, decision, err = c.FilePreviewAccess(ctx, i)
+			} else if !errors.Is(runErr, analysis.ErrScope) {
+				err = runErr
+			}
+		}
+	}
 	if err != nil {
 		return s.summaryFailure(ctx, err, id)
 	}
@@ -91,7 +102,6 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 	}
 	limits := s.summaryLimits
 	now := time.Now()
-	scope := analysis.IdentityScope(i)
 	pos := analysis.Position{Seq: math.MaxInt64, Last: -1, Limit: 32, Expires: now.Add(time.Duration(limits.SummaryCursorSeconds) * time.Second).Unix()}
 	if n, ok := input["limit"].(float64); ok {
 		pos.Limit = int(n)
@@ -477,10 +487,11 @@ func recordAnalysisRead(ctx context.Context, service *orchestration.Service, sna
 		return nil
 	}
 	identity, _ := ctx.Value(identityKey{}).(requestIdentity)
-	c := analysis.Coordinator{Service: service, Manifest: snapshot}
+	plans, _ := service.Admission.(analysis.Store)
+	c := analysis.Coordinator{Store: plans, Service: service, Manifest: snapshot}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	checksum, _, err := c.SummaryAccess(ctx, identity.Identity)
+	checksum, _, err := c.SummaryAccess(ctx, identity.Identity, id)
 	if err != nil {
 		return err
 	}

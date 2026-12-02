@@ -16,7 +16,7 @@ func TestInputConstraintMatchesPublishedOneOfBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"source.analysis.plan":              {"(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash)", "(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash, unitProfileRef)", "(assetId, expectedRevision, profileId, work)", "(expectedRevision, unitProfileRef, work)", "(commandKey, replanOf)", "(column, commandKey, intent, replanOf, requestId)", "(assetId, commandKey, mode=ALL_COLUMNS, profileId)"},
+		"source.analysis.plan":              {"(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash)", "(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash, unitProfileRef)", "(assetId, expectedRevision, profileId, work)", "(expectedRevision, unitProfileRef, work)", "(commandKey, replanOf)", "(column, commandKey, intent, replanOf, requestId)", "(commandKey, mode=BATCH_V1, unitProfileRef)", "(assetId, commandKey, mode=ALL_COLUMNS, profileId)"},
 		"source.analysis.read":              {"(analysisId)", "(analysisId, view=STATUS)", "(analysisId, view=SUMMARY)", "(analysisId, cursor, view=SUMMARY)", "(analysisId, view=BATCH)", "(analysisId, batchId, cursor, ordinal, view=CANDIDATES)"},
 		"ouf.operations.incidents":          {"()", "(snapshot=true)", "(cursor)", "(coverage=true, snapshot=true)", "(coverage=true, cursor)", "(resumeFrom)"},
 		"authorization.permissions.read":    {"(view=ROLES)", "(view=CAPABILITIES)", "(subjectId)", "(externalRoleRef)"},

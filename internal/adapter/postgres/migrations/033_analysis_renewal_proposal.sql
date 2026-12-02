@@ -13,10 +13,3 @@ create unique index analysis_renewal_current on ouf_mcp.analysis_renewal_proposa
     where state in ('OPEN','CHANGES_REQUESTED');
 create index analysis_renewal_expiry on ouf_mcp.analysis_renewal_proposal(expires_at,review_ref)
     where state in ('OPEN','CHANGES_REQUESTED');
-create table ouf_mcp.analysis_renewal_receipt (
-    issuer text not null, workload text not null, tenant text not null, subject text not null,
-    command_key uuid not null, fingerprint text not null,
-    review_ref text not null references ouf_mcp.analysis_renewal_proposal,
-    receipt bytea not null, authority jsonb,
-    primary key (issuer,workload,tenant,subject,command_key)
-);

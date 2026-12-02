@@ -78,7 +78,9 @@
             "REVIEW_ANALYSIS_RENEWAL",
             "GRANT_PERMISSION",
             "RECHECK",
-            "CHOOSE_FILE"
+            "CHOOSE_FILE",
+            "ENTER_SOURCE_CREDENTIAL",
+            "CONFIRM_SOURCE_TIME_ZERO"
           ]
         },
         "expiresAt": {
@@ -89,7 +91,7 @@
     },
     "alternatives": {
       "type": "array",
-      "maxItems": 4,
+      "maxItems": 5,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -158,6 +160,30 @@
     }
   },
   "allOf": [
+    {
+      "if": {"required":["alternatives"],"properties":{"alternatives":{"minItems":5}}},
+      "then": {
+        "properties": {
+          "action": {"const":"BLOCKED"},
+          "actor": {"const":"AGENT"},
+          "reasonCode": {"enum":["SOURCE_API_BINDING_SELECTION_REQUIRED","SOURCE_API_COLLECTION_SELECTION_REQUIRED","SOURCE_API_ALL_BOUND","SOURCE_API_PRACTICE_SELECTION_REQUIRED"]},
+          "alternatives": {"prefixItems":[{},{},{},{},{"required":["tool"],"properties":{"action":{"const":"CALL_TOOL"}}}]}
+        },
+        "anyOf": [
+          {
+            "properties": {
+              "alternatives": {"prefixItems":[{},{},{},{},{"required":["arguments"],"properties":{"tool":{"enum":["source.api.bindings.read","source.api.collections.read","source.api.read"]},"arguments":{"required":["after"]}}}]}
+            }
+          },
+          {
+            "properties": {
+              "reasonCode": {"const":"SOURCE_API_PRACTICE_SELECTION_REQUIRED"},
+              "alternatives": {"prefixItems":[{},{},{},{},{"not":{"required":["arguments"]},"properties":{"tool":{"const":"source.api.registration.prepare"},"reasonCode":{"const":"SOURCE_API_PRACTICE_SELECTION_REQUIRED"}}}]}
+            }
+          }
+        ]
+      }
+    },
     {
       "if": {
         "properties": {

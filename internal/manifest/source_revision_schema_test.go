@@ -60,6 +60,8 @@ func TestSourceRevisionPrepareRequiresOneIntent(t *testing.T) {
 		{"both", asset + changes, false},
 		{"incoming sheet", unit, true},
 		{"incoming sheet with decisions", unit + `,"newColumns":[]`, true},
+		{"unreleased schema incident", strings.Replace(unit, "sheet:1", "collection:0", 1) + `,"incidentKey":"incident-1","observedSchemaRef":"schema:observed"`, false},
+		{"unreleased collection revision", strings.Replace(unit, "sheet:1", "collection:0", 1), false},
 		{"two incoming selectors", asset + unit, false},
 		{"sheet and changes", unit + changes, false},
 		{"neither", "", false},

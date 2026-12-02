@@ -11,7 +11,7 @@ import (
 )
 
 func TestMigrationHistory(t *testing.T) {
-	wantChecksums := [33]string{
+	wantChecksums := [34]string{
 		// 001–022: SQL blobs from predecessor #123 (753d99fddaf635234d1752fe2ec89922a1cb6f37).
 		"a70a2389352f5f8387f96b6051becf97f64f1e922aba9c353545449e0fa0b225",
 		"138614ca67d9365e7525c0d56313ab1514e3ea9f1fe32b5095a3d85e3ecbb74d",
@@ -41,13 +41,15 @@ func TestMigrationHistory(t *testing.T) {
 		"2c61cc76b9bede1f330264b9cf3413c923a2b104296cac04ba9e5a2ee2c115ed",
 		"634f9cfd3c53e41eb211821173db8bf288be85a7d42a2dda0b5653640af71100",
 		"595f4e00f67b33fbd471f52eba13093aff23d46b4fa8dbeab027d5227bd1c256",
-		// 028?029: reserved for train V (#138). 032 is a separately authorized maintenance asset.
+		// 028 and 029: Source API intent and read recovery for train V.
 		"c3eb55749c18c136f25847fa236e2be791d571ece04137625e021d5ad308e445",
 		"a765b932f84126be1040bd72b3d913daba70a8d3fe30821010b3776c84a5b76f",
+		// 030-034: D-091 migrations, with retention installed by a separate command.
 		"1f54d7306bd28614d1cadb812600380c2ae102c9ce807bff63746e2024e38480",
 		"eb1b417b71d970758666621496a1dc14d3d365b5df9ba537dbbbdc9fb74e81d0",
 		"ac69cb674ce963d1b60842102d57bd82386b868a6ae908b83a5540223151a01d",
-		"5b489eb6f0c68b0ce548d9be70d057af87f107ef760045e7d4b9094d2387afc4",
+		"58e42b2fe62ded8aa389d2372cb7dfad073c95a46024c825e43f554e81e3d86b",
+		"b0abf8655334b9d38c6409f57d47af75943495f97a3e3fc24a05334bc8e31bca",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")
@@ -60,9 +62,6 @@ func TestMigrationHistory(t *testing.T) {
 	for i, entry := range entries {
 		name := entry.Name()
 		version := i + 1
-		if version >= 32 {
-			version++ // Administrative 032 does not write to the ordinary migration ledger.
-		}
 		if !strings.HasPrefix(name, fmt.Sprintf("%03d_", version)) {
 			t.Fatalf("migration %d is %q, want version %03d", i+1, name, version)
 		}

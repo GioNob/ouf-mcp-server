@@ -22,7 +22,7 @@ func (s *workflowServer) reviseAnalysis(ctx context.Context, svc *orchestration.
 		return runFailure(analysis.ErrIssueUnavailable.Error(), 503)
 	}
 	c := analysis.Coordinator{Service: svc, Manifest: s.manifest}
-	checksum, decision, err := c.SummaryAccess(ctx, i)
+	checksum, decision, err := c.FilePreviewAccess(ctx, i)
 	if err != nil {
 		return s.summaryFailure(ctx, err, "")
 	}

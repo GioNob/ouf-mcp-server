@@ -37,7 +37,7 @@ func exhaustFixture(t *testing.T, ctx context.Context, s *Store, r analysis.RunR
 
 func TestRenewalMigrationPreserves031Sessions(t *testing.T) { // MCP-55A-02, D-080
 	ctx := context.Background()
-	f := migrationFixtureBefore(t, "033_")
+	f := migrationFixtureBefore(t, "032_")
 	s := Store{pool: f.pool}
 	// Both plans are written using the predecessor's column lists. Only
 	// the first already has session history at the time of migration.

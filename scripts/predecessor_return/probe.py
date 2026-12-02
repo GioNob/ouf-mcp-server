@@ -173,7 +173,12 @@ def seed_batch(analysis_id):
 def verify_batch_isolation():
     saved = json.loads(Path("/tmp/batch.json").read_text())
     refused, view = read_analysis(saved["command"]["analysisId"], "predecessor-return")
-    assert refused and view["code"] == "ANALYSIS_NOT_FOUND_OR_SCOPE_CHANGED" and view["retryable"] is False
+    # MCP #138 finds the batch in the caller's scope and rejects its newer manifest as ErrProfile.
+    expected = {"code": "ANALYSIS_PROFILE_CHANGED", "retryable": False}
+    assert refused and view == expected and view["retryable"] is False, (
+        f"predecessor batch read: expected isError=True and view={expected!r}, "
+        f"got isError={refused!r} and view={view!r}"
+    )
     assert batch_owner_state() == saved["effect"], "predecessor touched the in-flight effect"
 
 
@@ -202,14 +207,14 @@ def verify_batch_reconciliation():
     print(saved["effect"]["revisionId"])
 
 
-def verify_return(t1=False):
+def verify_return():
     names = {entry["name"] for entry in rpc("tools/list")["tools"]}
     assert {"source.analysis.read", "semantic.discovery.request"} <= names
     status = request(8080, "/api/internal/v1/mcp/operations/status", {},
                      {**IDENTITY, "X-OUF-Authorization-Decision-Ref": "d080:1:ouf.system.status"})
     assert status["module"] == "MCP" and status["status"] == "HEALTHY" and status["partial"] is False
     for phase in ("predecessor", "candidate"):
-        saved = verify_analysis(phase, "predecessor-return", allow_fenced=t1 and phase == "candidate")
+        saved = verify_analysis(phase, "predecessor-return", allow_fenced=phase == "candidate")
         replay(phase, saved["requestId"])
     original = json.loads(Path("/tmp/predecessor.json").read_text())["view"]
     extension = tool("source.analysis.plan", assetId=original["profile"]["assetId"],
@@ -258,8 +263,8 @@ if __name__ == "__main__":
         case ["resume-after-retention"]:
             verify_analysis("candidate", "candidate")
             verify_analysis("return", "candidate")
-        case ["return"] | ["return", "t1"]:
-            verify_return(t1=len(sys.argv) == 3)
+        case ["return"]:
+            verify_return()
         case ["seed-batch", analysis_id]:
             seed_batch(analysis_id)
         case ["batch-isolated"]:

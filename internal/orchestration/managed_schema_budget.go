@@ -28,7 +28,7 @@ func isManagedSchemaPage(in Invocation) bool {
 }
 
 func managedSchemaWindowBudget(in AdmissionRequest) (string, Cost, error) {
-	if in.CapabilityID != "ouf.managed-source.preview" || in.OperationClass != "READ" ||
+	if (in.CapabilityID != "ouf.managed-source.preview" && in.CapabilityID != "ouf.source.api.read") || in.OperationClass != "READ" ||
 		in.ManifestChecksum == "" || in.Window != AdmissionWindow || in.RetryThreshold != AdmissionRetryThreshold ||
 		in.Maximum.ToolCalls != 1 || in.Maximum.ResultBytes < 1 || in.Maximum.ResultBytes > 1<<20 ||
 		in.Maximum.DistinctObjects < 0 || in.Maximum.DistinctObjects > 200 {

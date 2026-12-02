@@ -58,7 +58,11 @@ func BatchAnalysisID(scope Scope, profile Profile, epoch string) string {
 }
 
 func ValidBatchProfile(p Profile) bool {
-	return p.Valid() && (p.UnitRef == "" || strings.HasPrefix(p.UnitRef, "sheet:"))
+	return p.Valid() && (p.UnitRef == "" || batchUnitSupported(p.UnitRef))
+}
+
+func batchUnitSupported(unitRef string) bool {
+	return strings.HasPrefix(unitRef, "sheet:") || unitRef == "collection:0"
 }
 
 // BatchPreviewProfile pins the first owner page for the public preview entry.
@@ -77,21 +81,28 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if i.ActorType != "HUMAN" || i.Delegation == "" || proof == "" {
 		return BatchStart{}, orchestration.ErrUnauthorized
 	}
+	collection := unit != nil && unit.UnitRef == "collection:0"
+	if collection {
+		if !unit.Valid() || asset != "" || profile != "" || hash != "" {
+			return BatchStart{}, ErrInvalid
+		}
+		profile, hash = unit.ProfileID, strings.TrimPrefix(unit.SchemaHash, "sha256:")
+	}
 	command, err := uuid.Parse(key)
-	if !CanonicalUUID(asset) || !CanonicalUUID(profile) || err != nil || command.String() != key || command.Version() != 4 ||
+	if (!collection && !CanonicalUUID(asset)) || !CanonicalUUID(profile) || err != nil || command.String() != key || command.Version() != 4 ||
 		command.Variant() != uuid.RFC4122 || !ValidBatchHash(hash) {
 		return BatchStart{}, ErrInvalid
 	}
 	requested := Profile{AssetID: asset, ProfileID: profile, SchemaHash: "sha256:" + hash}
 	intentParts := []any{BatchMode, asset, profile, requested.SchemaHash}
 	if unit != nil {
-		if !unit.Valid() || !strings.HasPrefix(unit.UnitRef, "sheet:") || unit.ProfileID != profile || unit.SchemaHash != requested.SchemaHash {
+		if !unit.Valid() || !batchUnitSupported(unit.UnitRef) || unit.ProfileID != profile || unit.SchemaHash != requested.SchemaHash {
 			return BatchStart{}, ErrInvalid
 		}
 		requested.UnitRef, requested.Version = unit.UnitRef, unit.Version
 		intentParts = append(intentParts, unit)
 	}
-	epoch, err := c.Epoch(ctx, i)
+	epoch, err := c.Epoch(ctx, i, requested.UnitRef)
 	if err != nil {
 		return BatchStart{}, err
 	}
@@ -134,11 +145,11 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if err != nil {
 		return BatchStart{}, err
 	}
-	// The owner structural hash covers the worksheet read parameters, including its index.
 	binding, valid := DecodeBatchStartBinding(prepared.StartBinding)
 	if !ValidBatchHash(epoch) || !ValidBatchAttempt(prepared.Ref) || prepared.Generation != 1 || prepared.Version != 0 ||
 		prepared.State != "PENDING" || prepared.AnalysisID != "" || prepared.ExpiresAtMs <= 0 ||
-		!valid || !binding.matches(i, prepared.Ref, asset, profile, hash, key) {
+		!valid || !binding.matches(i, prepared.Ref, asset, profile, hash, key) ||
+		(collection && (binding.UnitProfileRef == nil || *binding.UnitProfileRef != *unit)) {
 		return BatchStart{}, ErrUnavailable
 	}
 	if !start.Seeded {
@@ -225,7 +236,7 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 	if !matchesBatchProfile(pin, requested) || (retained.Valid() && pin != retained) {
 		return Profile{}, ErrProfile
 	}
-	current, err := c.Epoch(ctx, i)
+	current, err := c.Epoch(ctx, i, requested.UnitRef)
 	if err == nil && current != epoch {
 		err = ErrEpochChanged
 	}
@@ -233,7 +244,14 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 }
 
 func (c Coordinator) readOwnedProfilePage(ctx context.Context, i orchestration.Identity, checksum, asset, profile string, unit *UnitProfileRef, offset, limit int) ([]byte, error) {
-	preview, _ := Find(c.Manifest, "source.file.preview")
+	tool := previewTool("")
+	if unit != nil {
+		tool = previewTool(unit.UnitRef)
+	}
+	preview, ok := Find(c.Manifest, tool)
+	if !ok || preview.PublicationState != "ACTIVE" {
+		return nil, ErrUnavailable
+	}
 	args := map[string]any{"profileId": profile, "offset": offset, "limit": limit}
 	if unit == nil {
 		args["view"], args["assetId"] = "COLUMNS", asset
@@ -241,7 +259,11 @@ func (c Coordinator) readOwnedProfilePage(ctx context.Context, i orchestration.I
 		args["view"], args["unitRef"] = "UNIT", unit.UnitRef
 	}
 	raw, _ := json.Marshal(args)
-	r, err := c.Service.Call(ctx, orchestration.Invocation{Identity: i, CapabilityID: preview.CapabilityID, Owner: preview.Owner, OperationClass: "READ", GatewayBindingRef: preview.GatewayBindingRef, ManifestChecksum: checksum, Arguments: raw, IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, Timeout: 10 * time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 1 << 20}})
+	var budget string
+	if unit != nil && unit.UnitRef == "collection:0" {
+		budget = orchestration.ManagedSchemaBudgetProfile
+	}
+	r, err := c.Service.Call(ctx, orchestration.Invocation{BudgetProfile: budget, Identity: i, CapabilityID: preview.CapabilityID, Owner: preview.Owner, OperationClass: "READ", GatewayBindingRef: preview.GatewayBindingRef, ManifestChecksum: checksum, Arguments: raw, IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, Timeout: 10 * time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 1 << 20}})
 	if err != nil {
 		return nil, err
 	}

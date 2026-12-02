@@ -30,11 +30,20 @@ func (c Coordinator) Replan(ctx context.Context, i orchestration.Identity, sourc
 		return View{}, ErrInvalid
 	}
 	scope := IdentityScope(i)
-	epoch, err := c.Epoch(ctx, i)
+	checksum, err := c.Manifest.Checksum()
 	if err != nil {
 		return View{}, err
 	}
-	checksum, err := c.Manifest.Checksum()
+	profile, err := c.Store.AnalysisProfile(ctx, scope, source, checksum)
+	if err != nil {
+		return View{}, err
+	}
+	if profile.UnitRef == "collection:0" {
+		if _, _, err := c.SummaryAccess(ctx, i, source); err != nil {
+			return View{}, err
+		}
+	}
+	epoch, err := c.Epoch(ctx, i, profile.UnitRef)
 	if err != nil {
 		return View{}, err
 	}

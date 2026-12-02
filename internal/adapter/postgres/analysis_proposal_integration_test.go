@@ -246,7 +246,7 @@ func TestPartialCloseKeepsQuarantineScope(t *testing.T) { // MCP-55B-05
 
 func TestRenewal021PredecessorIncident(t *testing.T) { // MCP-55B-02, D-080
 	ctx, _, seed := fixtureRun(t)
-	old := migrationFixtureBefore(t, "034_")
+	old := migrationFixtureBefore(t, "033_")
 	s := &Store{pool: old.pool}
 	r, err := s.BeginRun(ctx, seed.RunSpec)
 	if err != nil {

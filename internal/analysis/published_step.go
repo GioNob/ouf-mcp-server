@@ -68,7 +68,7 @@ func (c Coordinator) ScopeError(ctx context.Context, i orchestration.Identity, i
 	if readErr != nil {
 		return readErr
 	}
-	if epochErr := c.CheckEpoch(ctx, i, view.Epoch); epochErr != nil {
+	if epochErr := c.CheckEpoch(ctx, i, view.Epoch, view.Profile.UnitRef); epochErr != nil {
 		return epochErr
 	}
 	return err

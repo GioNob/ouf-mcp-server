@@ -73,7 +73,7 @@ func verifiedProfilePage(body []byte, asset, profile string, unit *UnitProfileRe
 	if err != nil {
 		return Profile{}, nil, err
 	}
-	if !page.Profile.Valid() || !CanonicalUUID(page.AssetID) || !CanonicalUUID(page.ProfileID) || page.SchemaHash != strings.ToLower(page.SchemaHash) ||
+	if !page.Profile.Valid() || (page.UnitRef != "collection:0" && !CanonicalUUID(page.AssetID)) || !CanonicalUUID(page.ProfileID) || page.SchemaHash != strings.ToLower(page.SchemaHash) ||
 		((unit == nil || asset != "") && page.AssetID != asset) || page.ProfileID != profile ||
 		page.View != view || page.Offset == nil || *page.Offset != offset || (offset > 0 && page.Profile != pin) ||
 		len(page.Columns) == 0 || len(page.Columns) > limit {
@@ -407,12 +407,9 @@ type SummaryStore interface {
 	RecordDiscovery(context.Context, Scope, string, string, string, string, []byte, orchestration.OwnerObservation) (orchestration.OwnerObservation, error)
 }
 
-func (c Coordinator) SummaryAccess(ctx context.Context, i orchestration.Identity) (string, string, error) {
-	cap, ok := Find(c.Manifest, "source.file.preview")
-	if !ok || cap.PublicationState != "ACTIVE" {
-		return "", "", ErrUnavailable
-	}
-	decision, err := c.authorization(ctx, i, cap)
+// FilePreviewAccess authorizes a file-backed analysis command without loading a legacy plan.
+func (c Coordinator) FilePreviewAccess(ctx context.Context, i orchestration.Identity) (string, string, error) {
+	decision, err := c.previewAccess(ctx, i, "")
 	if err != nil {
 		return "", "", err
 	}
@@ -420,10 +417,50 @@ func (c Coordinator) SummaryAccess(ctx context.Context, i orchestration.Identity
 	return checksum, decision, err
 }
 
+func (c Coordinator) previewAccess(ctx context.Context, i orchestration.Identity, unitRef string) (string, error) {
+	cap, ok := Find(c.Manifest, previewTool(unitRef))
+	if !ok || cap.PublicationState != "ACTIVE" {
+		return "", ErrUnavailable
+	}
+	return c.authorization(ctx, i, cap)
+}
+
+func (c Coordinator) SummaryAccess(ctx context.Context, i orchestration.Identity, id string) (string, string, error) {
+	if c.Store == nil {
+		return "", "", ErrUnavailable
+	}
+	checksum, err := c.Manifest.Checksum()
+	if err != nil {
+		return "", "", err
+	}
+	p, err := c.Store.AnalysisProfile(ctx, IdentityScope(i), id, checksum)
+	if err != nil {
+		return "", "", err
+	}
+	decision, err := c.previewAccess(ctx, i, p.UnitRef)
+	if err != nil {
+		return "", "", err
+	}
+	if p.UnitRef == "collection:0" {
+		current, _, err := c.readProfilePage(ctx, i, checksum, "", p.ProfileID, p.unitProfileRef(), p, 0, 1)
+		if err != nil {
+			return "", "", err
+		}
+		if current != p {
+			return "", "", ErrProfile
+		}
+	}
+	return checksum, decision, nil
+}
+
 // Check evidence permissions again before releasing either live counts or
 // retained job references from an older snapshot.
 func (c Coordinator) EvidenceAccess(ctx context.Context, i orchestration.Identity, s Summary) error {
-	if err := c.CheckEpoch(ctx, i, s.Epoch); err != nil {
+	var unitRef string
+	if s.Hint.UnitProfileRef != nil {
+		unitRef = s.Hint.UnitProfileRef.UnitRef
+	}
+	if err := c.CheckEpoch(ctx, i, s.Epoch, unitRef); err != nil {
 		return err
 	}
 	if err := c.CheckPublishedScope(ctx, i, s.Visibility); err != nil {

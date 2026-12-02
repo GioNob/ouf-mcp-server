@@ -46,7 +46,7 @@ func (s *workflowServer) startBackoff(ctx context.Context, args nextstep.Object,
 func (s *workflowServer) startRun(ctx context.Context, svc *orchestration.Service, i orchestration.Identity, args nextstep.Object) (result *mcp.CallToolResult) {
 	store, _ := svc.Admission.(analysis.Store)
 	c := analysis.Coordinator{Service: svc, Store: store, Manifest: s.manifest}
-	sum, decision, err := c.SummaryAccess(ctx, i)
+	sum, decision, err := c.FilePreviewAccess(ctx, i)
 	if err != nil {
 		return s.summaryFailure(ctx, err, "")
 	}

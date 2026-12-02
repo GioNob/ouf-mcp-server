@@ -1,0 +1,346 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "bindings": { "$ref": "#/$defs/bindings" },
+    "collections": { "$ref": "#/$defs/collections" },
+    "registration": { "$ref": "#/$defs/registration" },
+    "unit": { "$ref": "#/$defs/unit" }
+  },
+  "$defs": {
+    "prepare": {
+      "type": "object",
+      "properties": {
+        "bindingRef": {
+          "type": "string",
+          "pattern": "^gateway://sources/[a-z0-9][a-z0-9-]{0,62}$"
+        },
+        "collection": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+        },
+        "sourceId": { "type": "string" },
+        "name": { "type": "string" },
+        "owner": { "type": "string" },
+        "extraction": {
+          "type": "object",
+          "properties": {
+            "mode": { "type": "string" },
+            "pollInterval": { "type": "string" },
+            "clockMargin": { "type": "string" },
+            "revisionFrom": { "type": "string" },
+            "lookback": {
+              "type": ["string", "null"]
+            },
+            "reconcileEvery": {
+              "type": ["string", "null"]
+            },
+            "pageSize": { "type": "integer" },
+            "maxInFlightPages": { "type": "integer" },
+            "massDeletionGuard": { "type": "integer" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": ["bindingRef", "collection", "sourceId", "name", "owner"],
+      "additionalProperties": false
+    },
+    "bindings": {
+      "type": "object",
+      "properties": {
+        "schema": { "type": "string" },
+        "hasMore": { "type": "boolean" },
+        "nextCursor": {
+          "type": ["string", "null"]
+        },
+        "catalogue": {
+          "type": "object",
+          "properties": {
+            "total": { "type": "integer" },
+            "unbound": { "type": "integer" }
+          }
+        },
+        "bindings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "bindingRef": {
+                "type": "string",
+                "pattern": "^gateway://sources/[a-z0-9][a-z0-9-]{0,62}$"
+              },
+              "title": { "type": "string" },
+              "contract": { "type": "string" },
+              "status": { "type": "string" }
+            },
+            "required": ["bindingRef"]
+          }
+        }
+      },
+      "required": ["bindings", "hasMore"]
+    },
+    "collections": {
+      "type": "object",
+      "properties": {
+        "schema": { "type": "string" },
+        "hasMore": { "type": "boolean" },
+        "nextCursor": {
+          "type": ["string", "null"]
+        },
+        "catalogue": {
+          "type": "object",
+          "properties": {
+            "total": { "type": "integer" },
+            "unbound": { "type": "integer" }
+          }
+        },
+        "bindingRef": {
+          "type": "string",
+          "pattern": "^gateway://sources/[a-z0-9][a-z0-9-]{0,62}$"
+        },
+        "collections": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "collection": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+              },
+              "title": { "type": "string" },
+              "schemaVersion": { "type": "string" },
+              "fieldsSha256": { "type": "string" },
+              "defaultMode": {
+                "type": ["string", "null"]
+              },
+              "deletions": {
+                "type": ["string", "null"]
+              },
+              "maxLateness": {
+                "type": ["string", "null"]
+              },
+              "retention": {
+                "type": ["string", "null"]
+              },
+              "retainedFrom": {
+                "type": ["string", "null"]
+              },
+              "epoch": {
+                "type": ["string", "null"]
+              },
+              "boundSourceId": {
+                "type": ["string", "null"]
+              },
+              "deltaModes": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "bound": { "type": "boolean" },
+              "prepareArguments": { "$ref": "#/$defs/prepare" }
+            },
+            "required": ["collection"]
+          }
+        }
+      },
+      "required": ["collections", "bindingRef", "hasMore"]
+    },
+    "registration": {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "const": "ouf.source-api-registration.v1"
+        },
+        "bindingRef": {
+          "type": "string",
+          "pattern": "^gateway://sources/[a-z0-9][a-z0-9-]{0,62}$"
+        },
+        "collection": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+        },
+        "sourceId": { "type": "string" },
+        "schemaVersion": { "type": "string" },
+        "fieldsSha256": { "type": "string" },
+        "epoch": {
+          "type": ["string", "null"]
+        },
+        "columnCount": { "type": "integer" },
+        "unitProfileRef": {
+          "type": "object",
+          "properties": {
+            "profileId": { "type": "string" },
+            "unitRef": { "type": "string" },
+            "schemaHash": { "type": "string" },
+            "profileVersion": { "type": "integer" }
+          },
+          "required": ["profileId", "unitRef", "schemaHash", "profileVersion"]
+        },
+        "extraction": {
+          "type": "object",
+          "properties": {
+            "mode": { "type": "string" },
+            "pollInterval": { "type": "string" },
+            "clockMargin": { "type": "string" },
+            "revisionFrom": { "type": "string" },
+            "lookback": {
+              "type": ["string", "null"]
+            },
+            "reconcileEvery": {
+              "type": ["string", "null"]
+            },
+            "pageSize": { "type": "integer" },
+            "maxInFlightPages": { "type": "integer" },
+            "massDeletionGuard": { "type": "integer" },
+            "deletions": { "type": "string" },
+            "bootstrap": { "type": "string" }
+          }
+        },
+        "readiness": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": ["READY", "REJECTED"]
+            },
+            "recoveryWindow": {
+              "type": ["string", "null"]
+            },
+            "rejectionScope": { "type": "string" },
+            "findings": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "severity": { "type": "string" },
+                  "code": { "type": "string" },
+                  "path": { "type": "string" }
+                },
+                "required": ["code"]
+              }
+            },
+            "correctedArguments": { "$ref": "#/$defs/prepare" }
+          },
+          "required": ["status"]
+        }
+      },
+      "required": ["schema", "bindingRef", "collection", "sourceId", "unitProfileRef", "readiness"]
+    },
+    "unit": {
+      "type": "object",
+      "properties": {
+        "schema": { "type": "string" },
+        "sourceKind": { "type": "string" },
+        "view": { "type": "string" },
+        "unitKind": { "type": "string" },
+        "unitName": { "type": "string" },
+        "status": { "type": "string" },
+        "recordModel": { "type": "string" },
+        "columnsHash": { "type": "string" },
+        "limitsProfile": { "type": "string" },
+        "profileId": { "type": "string" },
+        "unitRef": { "type": "string" },
+        "schemaHash": { "type": "string" },
+        "profileVersion": { "type": "integer" },
+        "offset": { "type": "integer" },
+        "columnCount": { "type": "integer" },
+        "nextOffset": {
+          "type": ["integer", "null"]
+        },
+        "hasMore": { "type": "boolean" },
+        "recordCount": { "type": "null" },
+        "origin": {
+          "type": "object",
+          "properties": {
+            "bindingRef": {
+              "type": "string",
+              "pattern": "^gateway://sources/[a-z0-9][a-z0-9-]{0,62}$"
+            },
+            "collection": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,62}$"
+            }
+          },
+          "required": ["bindingRef", "collection"]
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "ordinal": { "type": "integer" },
+              "name": { "type": "string" },
+              "nativeType": { "type": "string" },
+              "dataType": { "type": "string" },
+              "role": { "type": "string" },
+              "baseType": {
+                "type": ["string", "null"]
+              },
+              "nullable": { "type": "boolean" },
+              "distinctCount": { "type": "null" }
+            },
+            "required": ["ordinal", "name"]
+          }
+        },
+        "keys": {
+          "type": "object",
+          "properties": {
+            "declared": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            },
+            "candidates": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": { "type": "string" }
+              }
+            }
+          }
+        },
+        "geometry": {
+          "type": ["object", "null"],
+          "properties": {
+            "column": { "type": "string" },
+            "geometryType": {
+              "type": ["string", "null"]
+            },
+            "dimensions": { "type": "integer" },
+            "srsId": {
+              "type": ["integer", "null"]
+            },
+            "sourceCrs": {
+              "type": ["string", "null"]
+            },
+            "extent": {
+              "type": "object",
+              "properties": {
+                "minX": { "type": "number" },
+                "minY": { "type": "number" },
+                "maxX": { "type": "number" },
+                "maxY": { "type": "number" }
+              }
+            }
+          }
+        },
+        "readParameters": {
+          "type": "object",
+          "properties": {
+            "api": {
+              "type": "object",
+              "properties": {
+                "collection": { "type": "string" },
+                "schemaVersion": { "type": "string" },
+                "fieldsSha256": { "type": "string" },
+                "deltaMode": { "type": "string" },
+                "pageSize": { "type": "integer" }
+              }
+            }
+          }
+        }
+      },
+      "required": ["origin", "columns", "profileId", "unitRef", "hasMore"]
+    }
+  }
+}

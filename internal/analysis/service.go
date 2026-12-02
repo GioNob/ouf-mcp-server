@@ -91,16 +91,13 @@ func (c Coordinator) decision(ctx context.Context, i orchestration.Identity, cap
 	}
 	return d, nil
 }
-func (c Coordinator) check(ctx context.Context, i orchestration.Identity) (string, error) {
-	preview, ok := Find(c.Manifest, "source.file.preview")
-	if !ok || preview.PublicationState != "ACTIVE" {
-		return "", ErrUnavailable
+func previewTool(unitRef string) string {
+	if unitRef == "collection:0" {
+		return "source.api.read"
 	}
-	if e := c.authorize(ctx, i, preview); e != nil {
-		return "", e
-	}
-	return c.Manifest.Checksum()
+	return "source.file.preview"
 }
+
 func decisionEpoch(d orchestration.AuthorizationDecision) string {
 	if d.BundleID == "" && d.BundleVersion == 0 {
 		return ""
@@ -108,8 +105,16 @@ func decisionEpoch(d orchestration.AuthorizationDecision) string {
 	return Digest([]any{d.BundleID, d.BundleVersion})
 }
 
-func (c Coordinator) Epoch(ctx context.Context, i orchestration.Identity) (string, error) {
-	preview, ok := Find(c.Manifest, "source.file.preview")
+func (c Coordinator) Epoch(ctx context.Context, i orchestration.Identity, unitRefs ...string) (string, error) {
+	var unitRef string
+	if len(unitRefs) != 0 {
+		unitRef = unitRefs[0]
+	}
+	return c.epochFor(ctx, i, previewTool(unitRef))
+}
+
+func (c Coordinator) epochFor(ctx context.Context, i orchestration.Identity, tool string) (string, error) {
+	preview, ok := Find(c.Manifest, tool)
 	if !ok || preview.PublicationState != "ACTIVE" {
 		return "", ErrUnavailable
 	}
@@ -117,15 +122,26 @@ func (c Coordinator) Epoch(ctx context.Context, i orchestration.Identity) (strin
 	return decisionEpoch(d), err
 }
 
-func (c Coordinator) CheckEpoch(ctx context.Context, i orchestration.Identity, stored string) error {
+func (c Coordinator) CheckEpoch(ctx context.Context, i orchestration.Identity, stored string, unitRefs ...string) error {
 	if stored == "" {
 		return nil
 	}
-	current, err := c.Epoch(ctx, i)
+	current, err := c.Epoch(ctx, i, unitRefs...)
 	if err == nil && current != stored {
 		return ErrEpochChanged
 	}
 	return err
+}
+
+func (c Coordinator) CheckAnalysisEpoch(ctx context.Context, i orchestration.Identity, id, checksum, epoch string) error {
+	if epoch == "" {
+		return nil
+	}
+	profile, err := c.Store.AnalysisProfile(ctx, IdentityScope(i), id, checksum)
+	if err != nil {
+		return err
+	}
+	return c.CheckEpoch(ctx, i, epoch, profile.UnitRef)
 }
 
 // PlanEpochError identifies the owned analysis recorded by a successful plan command.
@@ -140,7 +156,11 @@ func (c Coordinator) Plan(ctx context.Context, i orchestration.Identity, asset, 
 
 func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, profile string, unit *UnitProfileRef, expected int64, work []Work) (View, error) {
 	ctx = c.withOwnerObservationKey(ctx)
-	epoch, e := c.Epoch(ctx, i)
+	tool := previewTool("")
+	if unit != nil {
+		tool = previewTool(unit.UnitRef)
+	}
+	epoch, e := c.epochFor(ctx, i, tool)
 	if e != nil {
 		return View{}, e
 	}
@@ -313,6 +333,13 @@ func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, 
 		}
 	}
 	if len(headers) > 0 && unit != nil {
+		// Even a fully checkpointed collection must still be visible to its owner.
+		if unit.UnitRef == "collection:0" && len(headers) == profilePin.ColumnCount {
+			first, firstHeaders, e = c.readProfilePage(ctx, i, checksum, "", profile, unit, Profile{}, 0, pageSize)
+			if e != nil {
+				return View{}, e
+			}
+		}
 		if firstHeaders != nil && first != profilePin {
 			return View{}, ErrProfile
 		}
@@ -383,14 +410,14 @@ func (c Coordinator) plan(ctx context.Context, i orchestration.Identity, asset, 
 	return save(plan)
 }
 func (c Coordinator) Read(ctx context.Context, i orchestration.Identity, id string, offset, limit int) (View, error) {
-	checksum, e := c.check(ctx, i)
+	checksum, _, e := c.SummaryAccess(ctx, i, id)
 	if e != nil {
 		return View{}, e
 	}
 	v, err := c.Store.ReadAnalysis(c.withOwnerObservationKey(ctx), IdentityScope(i), id, checksum, offset, limit)
 	if err == nil {
 		err = c.CheckPublishedScope(ctx, i, v.Visibility)
-		if errors.Is(err, ErrScope) && errors.Is(c.CheckEpoch(ctx, i, v.Epoch), ErrEpochChanged) {
+		if errors.Is(err, ErrScope) && errors.Is(c.CheckEpoch(ctx, i, v.Epoch, v.Profile.UnitRef), ErrEpochChanged) {
 			// ReadAnalysis projects metadata only. Evidence and execution
 			// remain subject to their original visibility fence.
 			err = nil
@@ -399,7 +426,7 @@ func (c Coordinator) Read(ctx context.Context, i orchestration.Identity, id stri
 	return v, err
 }
 func (c Coordinator) Step(ctx context.Context, i orchestration.Identity, id, taskID string) (Task, error) {
-	checksum, e := c.check(ctx, i)
+	checksum, _, e := c.SummaryAccess(ctx, i, id)
 	if e != nil {
 		return Task{}, e
 	}
@@ -417,7 +444,7 @@ func (c Coordinator) Step(ctx context.Context, i orchestration.Identity, id, tas
 	}
 	// A previously saved result is historical evidence. Even its reread requires
 	// current authorization for the underlying semantic capability.
-	if e = c.CheckEpoch(ctx, i, metadata.Epoch); e != nil {
+	if e = c.CheckAnalysisEpoch(ctx, i, id, checksum, metadata.Epoch); e != nil {
 		return Task{}, e
 	}
 	if e = c.CheckStepScope(ctx, i, id, checksum, metadata.Visibility); e != nil {

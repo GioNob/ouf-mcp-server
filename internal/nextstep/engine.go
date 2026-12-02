@@ -40,6 +40,8 @@ type Engine struct {
 	PollIntervalSeconds int
 	Errors              []manifest.Rule
 	Valid               func(string, Object) bool
+	Available           func(string) bool
+	BatchActive         bool
 	Issue               func(manifest.Rule, Object, Object) Object
 	Now                 func() time.Time
 	AnalysisID          func(string, string) string
@@ -387,6 +389,16 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		}
 	}
 	next := e.evaluate(c, policy, input, obs, failed)
+	if !failed && c.ToolName == "urban.object.search" {
+		next = e.apiSearchNext(input, owner, next)
+	}
+	if !failed && obs["schema"] == apiConversation && obs["state"] == "TIME_ZERO_COMPLETE" &&
+		next["action"] == "CALL_TOOL" && next["tool"] == "urban.object.search" {
+		// A confirmed UDP handoff ends the acquisition poll. Its last retry
+		// timing does not govern the independent read of published objects.
+		obs = nil
+		e.Observed = orchestration.OwnerObservation{}
+	}
 	return ensureProgress(c.ToolName, input, e.ownerNext(next, policy.Read, obs))
 }
 
@@ -452,6 +464,9 @@ func ensureProgress(tool string, input, next Object) Object {
 			return false
 		}
 		if target["arguments"] == nil {
+			if next["action"] == "BLOCKED" && next["actor"] == "AGENT" && apiInteractiveRetry(next["reasonCode"], tool) {
+				return false
+			}
 			return true
 		}
 		return wireArgumentsEqual(input, target["arguments"])
@@ -634,6 +649,16 @@ func (e Engine) blockedRule(r manifest.Rule, obs, input Object) Object {
 }
 
 func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, obs Object, failed bool) Object {
+	if c.ToolName == apiNotices && !failed {
+		return e.apiNoticePage(input, obs)
+	}
+	if conversation := apiConversationObservation(c.ToolName, input, obs); conversation != nil {
+		next := e.apiConversationResult(c.ToolName, input, conversation)
+		if failed && obs["code"] == "ONB_API_PLAINTEXT_FORBIDDEN" && next["action"] == "WAIT_FOR_HUMAN" {
+			next["reasonCode"] = obs["code"]
+		}
+		return next
+	}
 	if failed {
 		return e.failure(c, policy, input, obs)
 	}
@@ -644,6 +669,9 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			return ManualBlock("PLANNED_STEP", "Verifica i riferimenti del prossimo compito nel piano.", "OPERATOR")
 		}
 		return call("CALL_TOOL", "PLANNED_STEP", c.ToolName, args)
+	}
+	if next := e.apiResult(c.ToolName, input, obs); next != nil {
+		return next
 	}
 	if c.ToolName == onboardingRead && input["view"] == "LATEST" {
 		if next := e.afterDraftRecoveryRead(input, obs); next != nil {
@@ -827,6 +855,12 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 			}
 		}
 		floor = pollStart.Add(interval)
+		if seconds, ok := next["pollAfterSeconds"].(int); ok {
+			explicit := now.Add(time.Duration(seconds) * time.Second)
+			if explicit.After(floor) {
+				floor = explicit
+			}
+		}
 	}
 	reason, _ := next["reasonCode"].(string)
 	admission := AdmissionWindowCode(reason) && next["deadline"] != nil
@@ -888,11 +922,19 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 		next["terminalStates"] = []string{"SUCCEEDED", "FAILED", "CANCELLED"}
 	}
 	end, valid := e.machineDeadline(obs)
+	explicitPoll := action == "POLL" && !admission && next["deadline"] != nil
+	if explicitPoll {
+		explicit, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["deadline"]))
+		valid = valid && err == nil
+		if end.IsZero() || explicit.Before(end) {
+			end = explicit
+		}
+	}
 	if !valid {
 		return ManualBlock("RETRY_WINDOW_UNAVAILABLE", "Verifica la scadenza del lavoro con l’owner.", "OPERATOR")
 	}
 	if !end.IsZero() && !admission {
-		if !now.Before(end) || ((reason == AnalysisRunning || reason == analysisRunRunning) && !due.Before(end)) {
+		if !now.Before(end) || ((reason == AnalysisRunning || reason == analysisRunRunning || explicitPoll) && !due.Before(end)) {
 			if next["tool"] == read {
 				return (WaitRef{Read: read, Args: args}).Block("WAIT_DEADLINE_EXPIRED", "L’attesa è scaduta. Rileggi l’esito registrato su richiesta dell’utente.")
 			}
@@ -991,6 +1033,9 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 		code = "OWNER_REQUEST_FAILED"
 	}
 	status := fmt.Sprint(get(obs, nil, "Status|status"))
+	if next := e.apiFailure(c, code, args, obs); next != nil {
+		return next
+	}
 	if c.ToolName == "source.analysis.plan" {
 		switch code {
 		case analysis.ErrEpochChanged.Error():
@@ -1157,6 +1202,14 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 			}
 		}
 		if r.Action == "POLL" {
+			if previous := projected["pollDeadline"]; target == "ouf.ingestion.status" && previous != nil {
+				// A transient response may omit the deadline for the current poll.
+				if obs["deadline"] == nil {
+					obs = maps.Clone(obs)
+					obs["deadline"] = previous
+				}
+				return e.apiPoll(code, target, maps.Clone(projected), obs, previous, r.Terminal...)
+			}
 			s["terminalStates"] = r.Terminal
 		}
 		return s

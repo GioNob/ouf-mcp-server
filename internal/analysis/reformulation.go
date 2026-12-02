@@ -57,7 +57,7 @@ func (c Coordinator) Reformulate(ctx context.Context, i orchestration.Identity, 
 		r.Column < 0 || r.Column >= 1024 || !UsableColumnName(r.Intent) || limit < 0 || limit > MaxColumnReformulations {
 		return View{}, ErrInvalid
 	}
-	checksum, _, err := c.SummaryAccess(ctx, i)
+	checksum, _, err := c.SummaryAccess(ctx, i, source)
 	if err != nil {
 		return View{}, err
 	}
@@ -66,7 +66,7 @@ func (c Coordinator) Reformulate(ctx context.Context, i orchestration.Identity, 
 	if err != nil {
 		return View{}, err
 	}
-	if err = c.EvidenceAccess(ctx, i, Summary{Epoch: old.Epoch, Visibility: old.Visibility, Hint: Hint{Tool: "semantic.discovery.candidates"}}); err != nil {
+	if err = c.EvidenceAccess(ctx, i, Summary{Epoch: old.Epoch, Visibility: old.Visibility, Hint: Hint{Tool: "semantic.discovery.candidates", UnitProfileRef: old.Profile.unitProfileRef()}}); err != nil {
 		return View{}, err
 	}
 	store, ok := c.Store.(ReformulationStore)

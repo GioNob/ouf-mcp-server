@@ -43,10 +43,10 @@ func TestR4aObjectSearchIsClosedAndAdvertisedWhenActive(t *testing.T) {
 		t.Fatal(err)
 	}
 	if schema.AdditionalProperties || len(schema.Required) != 1 || schema.Required[0] != "type" ||
-		len(schema.Properties) != 3 {
-		t.Fatal("object search schema is not bounded to type, pageSize and cursor")
+		len(schema.Properties) != 5 {
+		t.Fatal("unexpected object search selectors")
 	}
-	for _, key := range []string{"type", "pageSize", "cursor"} {
+	for _, key := range []string{"type", "pageSize", "cursor", "publicationRef", "practiceRef"} {
 		if _, ok := schema.Properties[key]; !ok {
 			t.Fatalf("missing %s", key)
 		}

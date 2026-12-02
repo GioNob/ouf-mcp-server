@@ -170,7 +170,7 @@ Le prove richiamano `PET-mcp-068` e `PET-mcp-115`.
 
 ### Rinnovo del budget di piano · D-091 / 55a
 
-Il profilo iniziale del piano fissa due campi opzionali di `OUF_ANALYSIS_RUN_LIMITS`. I profili creati prima della 033 usano i default. Un valore esplicito deve essere un intero.
+Il profilo iniziale del piano fissa due campi opzionali di `OUF_ANALYSIS_RUN_LIMITS`. I profili creati prima della 032 usano i default. Un valore esplicito deve essere un intero.
 
 | Campo | Default | Intervallo e unità |
 |---|---:|---|
@@ -181,7 +181,7 @@ Per ogni voce di `increment` il massimo è `floor(initialMaximum × RenewalPerce
 
 La transazione confronta `expectedSeq`, consuma il diritto per `(analysisId, incidentId)` e registra sessione e ripresa insieme. Un secondo esaurimento riapre lo stesso incidente. Un’ulteriore approvazione autorizzata riceve `ANALYSIS_RENEWAL_USED`. Il verificatore attesta la decisione del titolare per `renew-budget`. Il ledger conserva `requestHash, decisionRef, grantRef` e i riferimenti alla proposta. Prima del dispatch riparte il controllo del mandato.
 
-La migrazione additiva 033 riconosce il primo rinnovo già presente nella 031 e conserva anche le eventuali sessioni successive. Il predecessore esatto è `563acd3e506230e205eeb0ae9a858d52bbaf6ac8`. Per il ritorno si usa il suo profilo di configurazione e la procedura di arresto del dispatch descritta sopra. Il predecessore può leggere nelle colonne originarie la fence e il residuo spendibile, limitato al massimo di sessione che la 031 sa rappresentare. Le sue scritture di prima sessione consumano il diritto anche sulla 033.
+La migrazione additiva 032 riconosce il primo rinnovo già presente nella 031 e conserva anche le eventuali sessioni successive. Il predecessore esatto è `563acd3e506230e205eeb0ae9a858d52bbaf6ac8`. Per il ritorno si usa il suo profilo di configurazione e la procedura di arresto del dispatch descritta sopra. Il predecessore può leggere nelle colonne originarie la fence e il residuo spendibile, limitato al massimo di sessione che la 031 sa rappresentare. Le sue scritture di prima sessione consumano il diritto anche sulla 032.
 
 | PET PostgreSQL | Verifica |
 |---|---|
@@ -226,7 +226,7 @@ Prima di avviare la retention, impostare `MCP_DATABASE_URL` sulla connessione am
 ouf-mcp migrate-analysis-retention-032
 ```
 
-Il binario include l’SQL della 031. La transazione verifica il database, il ruolo applicativo e il ruolo NOLOGIN, prende lo stesso lock delle migrazioni, installa le funzioni e ne trasferisce la proprietà a `ouf_mcp_retention_owner`. Solo questo ruolo riceve i privilegi di tabella necessari alla pulizia. Il ruolo di manutenzione riceve `EXECUTE`. L’amministratore effettua il trasferimento direttamente. La fase può essere ripetuta. Se manca o fallisce alla prima installazione, il piano resta leggibile e il job di pulizia fallisce conservando i dati. La readiness dello schema certifica solo la fase ordinaria.
+Il binario include l’SQL del comando amministrativo. La transazione verifica il checksum della migrazione ordinaria 031, il database, il ruolo applicativo e il ruolo NOLOGIN, prende lo stesso lock delle migrazioni, installa le funzioni e ne trasferisce la proprietà a `ouf_mcp_retention_owner`. Solo questo ruolo riceve i privilegi di tabella necessari alla pulizia. Il ruolo di manutenzione riceve `EXECUTE`. L’amministratore effettua il trasferimento direttamente. La fase può essere ripetuta. Se manca o fallisce alla prima installazione, il piano resta leggibile e il job di pulizia fallisce conservando i dati. La readiness dello schema certifica solo la fase ordinaria.
 
 **Retention.** Il job monouso `ouf-mcp analysis-retention-once` usa `MCP_DATABASE_URL` con il ruolo di manutenzione e `OUF_ANALYSIS_WORKLOAD` per selezionare il workload. `OUF_ANALYSIS_RETENTION_BATCH` limita le righe per tabella e invocazione (default 256, intervallo 1–256). Lo scheduler d’installazione ne stabilisce la frequenza in base ai volumi. Per la riga condivisa prenotazione/tentativo vale il maggiore dei due TTL. Devono essere abbastanza vecchi sia l’ultimo snapshot del piano sia la riga candidata. I piani RUNNING e ISSUING, i BLOCKED con coda o ordinali pendenti e quelli con lavori owner aperti, effetti da riconciliare o quarantene conservano il grafo. Le letture hanno precedenza nella pulizia. L’ultimo snapshot e quelli con letture ancora in retention restano consultabili. Gli esiti ordinali, le sessioni e le chiavi di deduplicazione restano persistiti.
 
@@ -242,7 +242,7 @@ Esempio di uscita di `analysis-retention-once` con digest segnaposto.
 
 **PET e ritorno.** `MCP-50V-01` verifica il client fittizio. `02–03` coprono osservatori concorrenti, esiti terminali, indisponibilità e deadline. `04–06` coprono indipendenza, quarantena e correlazione fra piani. `07` verifica i TTL e gli snapshot referenziati. `08` estende la prova D-080 in `scripts/predecessor_return/run.sh` con i predecessori esatti qualificati e le rispettive immagini. `09` verifica i limiti d’installazione. `MCP-50V-10` verifica la seconda installazione amministrativa, il proprietario, i privilegi e la pulizia effettiva come ruolo di manutenzione. Il ciclo D-080 controlla anche i privilegi del ruolo applicativo di runtime. Per il ritorno si fermano worker, dispatch e job di pulizia secondo la procedura 50u. Lo schema 031 e gli archivi restano installati. Il predecessore T1 riprende il percorso ordinario con i propri gate.
 
-### Rinnovo tramite THS (034)
+### Rinnovo tramite THS (033-034)
 
 Il processo `analysis-reservations` serve anche le due POST `/internal/analysis/v1/renewals/read` e `/internal/analysis/v1/renewals/decide`. Usa la CA e il SAN URI Gateway già richiesti dal listener TLS. Il Gateway attesta i byte inoltrati su quel canale. MCP controlla emittente, destinatario, client, soggetto, tenant, scopo, scadenza e SHA-256 del corpo. La chiave HMAC resta al Gateway, che verifica nuovamente la firma su `renewal-check`.
 
@@ -259,7 +259,7 @@ Configurare gli stessi parametri di canale nel processo MCP e nel listener. Con 
 
 Per ogni lettura della scheda, il listener risolve `reviewRef` nello scope del titolare e interroga `mandates/status` presso lo stesso Gateway con il client SERVICE ordinario. Un mandato attivo, corrente e della generazione della proposta autorizza la risposta. Se il diritto è decaduto, la rotta restituisce `404 ANALYSIS_MANDATE_UNKNOWN`. Se IAM è indisponibile, restituisce `503 ANALYSIS_AUTHORITY_UNAVAILABLE`.
 
-La 034 aggiunge lo storico delle proposte e delle ricevute. Un incidente aperto dal predecessore può materializzare la propria prima proposta alla lettura autorizzata dello stato. Il materiale di revisione conserva basename e numero di colonne quando la preview owner espone `fileName`. Per i profili privi di questo metadato usa il numero di colonne. Un esaurimento precedente all'emissione del mandato o con tutte le dimensioni di incremento a zero mantiene l'incidente aperto.
+La 033 aggiunge lo storico delle proposte e la 034 aggiunge le ricevute. Un incidente aperto dal predecessore può materializzare la propria prima proposta alla lettura autorizzata dello stato. Il materiale di revisione conserva basename e numero di colonne quando la preview owner espone `fileName`. Per i profili privi di questo metadato usa il numero di colonne. Un esaurimento precedente all'emissione del mandato o con tutte le dimensioni di incremento a zero mantiene l'incidente aperto.
 
 Il rinnovo acquisisce fuori transazione la prova legata al comando. Al rientro ricontrolla ricevuta, versione, mandato, fence, budget e scadenza. Le tre decisioni persistono la prova e la ricevuta con i loro effetti. La chiusura conserva la quarantena per intento e le prenotazioni da riconciliare. Lo store controlla la scadenza a ogni accesso. Un turno libero del worker di controllo materializza anche la scadenza di una proposta senza richieste THS.
 
