@@ -13,14 +13,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v6
         with: {go-version: '1.27.4', cache: true}
-      - name: Format changed source and report exact bytes
+      - name: Verify native formatting
         run: |
-          python3 - <<'PY'
-          import json,pathlib,subprocess
-          paths=["internal/orchestration/managed_schema_budget.go","internal/orchestration/managed_schema_budget_test.go","internal/orchestration/service.go","internal/orchestration/operational_budget.go","internal/kernel/kernel.go","internal/kernel/managed_file_test.go","cmd/ouf-mcp/main.go"]
-          subprocess.run(["gofmt","-w",*paths],check=True)
-          for path in paths:
-              print("OUF_WIDE_FORMAT="+json.dumps({"path":path,"content":pathlib.Path(path).read_text()},separators=(",",":")))
-          PY
+          unformatted=$(gofmt -l internal/orchestration/managed_schema_budget{,_test}.go internal/orchestration/service.go internal/orchestration/operational_budget.go internal/kernel/kernel.go internal/kernel/managed_file_test.go cmd/ouf-mcp/main.go)
+          if [[ -n "$unformatted" ]]; then
+            printf '%s\n' "$unformatted"
+            exit 1
+          fi
       - run: go test -race ./internal/orchestration ./internal/kernel ./internal/manifest ./internal/adapter/httpclient -count=1
       - run: go build ./cmd/ouf-mcp

@@ -2,10 +2,12 @@ package kernel
 
 import (
 	"context"
+	"errors"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 // Read a small, current continuation inside the already authorized public
@@ -30,6 +32,9 @@ func (s *workflowServer) publishedNext(ctx context.Context, tool string, args, o
 		return original
 	}
 	summary, ok, err := s.publishedHint(ctx, id, "", false)
+	if errors.Is(err, analysis.ErrEpochChanged) {
+		return s.engine(ctx).ReplanNext(id, analysis.ErrEpochChanged.Error())
+	}
 	if err != nil {
 		return nextstep.ManualBlock(analysis.SafeError(err), "Verifica lo scope corrente del piano.", "OPERATOR")
 	}
@@ -57,17 +62,20 @@ func (s *workflowServer) publishedHint(ctx context.Context, id, request string, 
 	if err != nil {
 		return empty, false, err
 	}
-	summary, ok, err := store.PublishedHint(ctx, analysis.IdentityScope(i.Identity), id, checksum, request)
+	summary, ok, err := store.PublishedHint(analysis.WithOwnerObservationKey(ctx, s.analysisService.FingerprintKey), analysis.IdentityScope(i.Identity), id, checksum, request)
 	if !ok || err != nil {
 		return summary, ok, err
 	}
 	storeForPlan, _ := s.analysisService.Admission.(analysis.Store)
 	c := analysis.Coordinator{Store: storeForPlan, Service: s.analysisService, Manifest: s.manifest}
-	if _, _, err = c.SummaryAccess(ctx, i.Identity); err == nil {
+	if _, _, err = c.SummaryAccess(ctx, i.Identity, id); err == nil {
+		if err = c.CheckAnalysisEpoch(ctx, i.Identity, id, checksum, summary.Epoch); err != nil {
+			return summary, true, err
+		}
 		if step {
 			err = c.CheckStepScope(ctx, i.Identity, id, checksum, summary.Visibility)
 		} else {
-			err = c.CheckPublishedScope(ctx, i.Identity, summary.Visibility)
+			err = c.ScopeError(ctx, i.Identity, id, checksum, c.CheckPublishedScope(ctx, i.Identity, summary.Visibility))
 		}
 	}
 	return summary, true, err
@@ -79,10 +87,12 @@ func (s *workflowServer) admitPublishedStep(ctx context.Context, cap manifest.Ca
 		return nil, err
 	}
 	identity, _ := ctx.Value(identityKey{}).(requestIdentity)
-	c := analysis.Coordinator{Service: s.analysisService, Manifest: s.manifest}
-	checksum, decision, err := c.SummaryAccess(ctx, identity.Identity)
+	plans, _ := s.analysisService.Admission.(analysis.Store)
+	c := analysis.Coordinator{Store: plans, Service: s.analysisService, Manifest: s.manifest}
+	checksum, decision, err := c.SummaryAccess(ctx, identity.Identity, id)
 	if err != nil {
 		return nil, err
 	}
-	return admitAnalysisCall(ctx, s.analysisService, identity.Identity, checksum, decision, args, maximum, cap.CapabilityID, cap.OperationClass)
+	cost := orchestration.Cost{ToolCalls: 1, DistinctObjects: 128, ResultBytes: int64(maximum)}
+	return admitAnalysisCall(ctx, s.analysisService, identity.Identity, checksum, decision, args, cap.CapabilityID, cap.OperationClass, "", cost)
 }

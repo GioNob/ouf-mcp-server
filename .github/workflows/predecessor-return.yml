@@ -13,17 +13,29 @@ jobs:
       contents: read
       actions: read
     env:
-      PREDECESSOR_COMMIT: ${{ vars.MCP_PREDECESSOR_COMMIT || '843d22059e03bcd58569fff9960bb46ae552b2b2' }}
-      PREDECESSOR_TESTED_COMMIT: ${{ vars.MCP_PREDECESSOR_TESTED_COMMIT || 'b3d48e541f688378a3dd2ce7e0839e4607748fac' }}
-      PREDECESSOR_RUN: ${{ vars.MCP_PREDECESSOR_RUN || '44904141061' }}
-      PREDECESSOR_ARTIFACT_ID: ${{ vars.MCP_PREDECESSOR_ARTIFACT_ID || '14707905199' }}
-      PREDECESSOR_ZIP_SHA256: ${{ vars.MCP_PREDECESSOR_ZIP_SHA256 || 'bcb6002c844e2e6e3c997f5e3bb10b79f63231ca49d3c1a66de952254b15a3ae' }}
-      PREDECESSOR_IMAGE_ID: ${{ vars.MCP_PREDECESSOR_IMAGE_ID }}
+      # Advance these pins together when the deployed predecessor changes.
+      PREDECESSOR_COMMIT: '90bc82cb828e1af6f84c5f15a706f37a429709e7'
+      PREDECESSOR_TESTED_COMMIT: '707b2909315fa9f1bce8e176aae6ac0ec5d05c11'
+      PREDECESSOR_RUN: '46766848852'
+      PREDECESSOR_ARTIFACT_ID: '15549979226'
+      PREDECESSOR_ZIP_SHA256: '673ec8e98db3a8555a6de402f80f2e1cc5abefaebbbb6b6ff8ae6d06b5a1e9ad'
+      PREDECESSOR_IMAGE_ID: 'sha256:016f00ddb01c55d0b41b697f52a451b8498ed0622f77610ea70b28968c90092a'
+      PREDECESSOR_DEPLOYED_IMAGE_ID: 'sha256:c60777244351ad3c17702e4290a29c90edb068613ed8966059d05a75de030ca3'
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - name: Test predecessor pin configuration and probe
+        run: |
+          node --test scripts/predecessor_return/test_pins.mjs
+          python3 -B -m unittest discover -s scripts/predecessor_return
+      - uses: actions/setup-go@v6
+        with: {go-version: '1.27.4', cache: true}
+      - name: Build candidate Source API probe
+        run: |
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/predecessor-source-api.test" ./internal/kernel
+          printf 'SOURCE_API_PROBE=%s\n' "$RUNNER_TEMP/predecessor-source-api.test" >> "$GITHUB_ENV"
       - name: Download and verify the governed predecessor
         env:
           GH_TOKEN: ${{ github.token }}
@@ -34,8 +46,9 @@ jobs:
                   "$PREDECESSOR_RUN" =~ ^[1-9][0-9]*$ &&
                   "$PREDECESSOR_ARTIFACT_ID" =~ ^[1-9][0-9]*$ &&
                   "$PREDECESSOR_ZIP_SHA256" =~ ^[0-9a-f]{64}$ &&
-                  "$PREDECESSOR_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::D-080 requires the MCP_PREDECESSOR_* pins, including MCP_PREDECESSOR_IMAGE_ID from image-id.txt."
+                  "$PREDECESSOR_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ &&
+                  "$PREDECESSOR_DEPLOYED_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::D-080 requires the complete MCP #138 pins, including the Docker config ID and deployed OCI manifest digest."
             exit 1
           fi
           artifact="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$PREDECESSOR_ARTIFACT_ID"
@@ -45,11 +58,24 @@ jobs:
             curl --fail --silent --show-error --connect-timeout 10 --retry 3 --retry-max-time 90 \
               --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' "$@"
           }
+          github_api --max-time 30 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$PREDECESSOR_RUN" --output "$work/run.json"
+          # GitHub empties run.pull_requests once the PR is merged: bind the run to PR #138 from the PR side.
+          github_api --max-time 30 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls/138" --output "$work/pr.json"
+          if ! jq -e --arg source "$PREDECESSOR_COMMIT" --arg tested "$PREDECESSOR_TESTED_COMMIT" \
+              --slurpfile pr "$work/pr.json" '
+                .event == "pull_request" and .conclusion == "success" and
+                (.head_sha == $source or .head_sha == $tested) and
+                $pr[0].number == 138 and $pr[0].head.sha == $source and $pr[0].merged == true and
+                .head_repository.full_name == $pr[0].head.repo.full_name
+              ' "$work/run.json" >/dev/null; then
+            echo "::error::The predecessor must be the successful CI run of deployed MCP #138."
+            exit 1
+          fi
           github_api --max-time 30 "$artifact" --output "$work/metadata.json"
           if ! jq -e --arg id "$PREDECESSOR_ARTIFACT_ID" --arg run "$PREDECESSOR_RUN" \
-              --arg commit "$PREDECESSOR_COMMIT" '
+              --arg head "$(jq -r '.head_sha' "$work/run.json")" '
                 (.id | tostring) == $id and (.workflow_run.id | tostring) == $run and
-                .workflow_run.head_sha == $commit and .expired == false and
+                .workflow_run.head_sha == $head and .expired == false and
                 .name == ("acquisition-mcp-image-" + $run)
               ' "$work/metadata.json" >/dev/null; then
             echo "::error::The artifact must be the unexpired acquisition image of the pinned run and commit."
@@ -65,15 +91,23 @@ jobs:
             echo "::error::Predecessor artifact manifest does not match the pinned tested commit and image ID."
             exit 1
           fi
-          unzip -p "$work/predecessor.zip" image.tar.gz | docker load
+          unzip -p "$work/predecessor.zip" image.tar.gz > "$work/image.tar.gz"
+          if ! tar -xOzf "$work/image.tar.gz" index.json | jq -es --arg digest "$PREDECESSOR_DEPLOYED_IMAGE_ID" '
+                length == 1 and
+                (.[0].manifests | type == "array" and length == 1 and .[0].digest == $digest)
+              ' >/dev/null; then
+            echo "::error::Predecessor OCI index must contain exactly one manifest with the pinned deployed image digest."
+            exit 1
+          fi
+          docker load < "$work/image.tar.gz"
           if [[ "$(docker image inspect --format '{{.Id}}' "$PREDECESSOR_IMAGE_ID")" != "$PREDECESSOR_IMAGE_ID" ]]; then
             echo "::error::Loaded Docker image ID does not match the pinned predecessor."
             exit 1
           fi
-          printf 'OLD_IMAGE=%s\nPREDECESSOR=%s\n' "$PREDECESSOR_IMAGE_ID" "$PREDECESSOR_COMMIT" >> "$GITHUB_ENV"
-          printf 'Predecessor source `%s` · tested commit `%s` · run `%s` · artifact `%s` · ZIP SHA-256 `%s` · image `%s`\n\n' \
+          printf 'OLD_IMAGE=%s\n' "$PREDECESSOR_IMAGE_ID" >> "$GITHUB_ENV"
+          printf 'Predecessor source `%s` · tested commit `%s` · run `%s` · artifact `%s` · ZIP SHA-256 `%s` · Docker config `%s` · deployed OCI manifest `%s`\n\n' \
             "$PREDECESSOR_COMMIT" "$PREDECESSOR_TESTED_COMMIT" "$PREDECESSOR_RUN" "$PREDECESSOR_ARTIFACT_ID" \
-            "$PREDECESSOR_ZIP_SHA256" "$PREDECESSOR_IMAGE_ID" >> "$GITHUB_STEP_SUMMARY"
+            "$PREDECESSOR_ZIP_SHA256" "$PREDECESSOR_IMAGE_ID" "$PREDECESSOR_DEPLOYED_IMAGE_ID" >> "$GITHUB_STEP_SUMMARY"
       - name: Build candidate HEAD
         run: |
           set -euo pipefail

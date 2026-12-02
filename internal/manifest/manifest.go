@@ -14,6 +14,8 @@ import (
 var files embed.FS
 
 type Snapshot struct {
+	PredecessorVersion string `json:"predecessorVersion,omitempty"`
+
 	Version      string            `json:"version"`
 	NextErrors   []Rule            `json:"nextErrors"`
 	NextPolicies map[string]Policy `json:"nextPolicies"`
@@ -46,6 +48,9 @@ type Capability struct {
 	InputSchema           json.RawMessage `json:"inputSchema"`
 	OutputSchema          json.RawMessage `json:"outputSchema,omitempty"`
 }
+
+// FilePayload returns the installation snapshot as checked into this build.
+func FilePayload() ([]byte, error) { return files.ReadFile("capabilities.json") }
 
 func Load() (*Snapshot, error) {
 	b, err := files.ReadFile("capabilities.json")
@@ -102,6 +107,10 @@ func (s *Snapshot) Validate() error {
 			return fmt.Errorf("%s: inputSchema must be a closed object schema", prefix)
 		}
 		lower := strings.ToLower(string(c.InputSchema))
+		if c.ToolName == "source.file.upload" {
+			// This exact MIME literal identifies the attachment format.
+			lower = strings.ReplaceAll(lower, `"application/geopackage+sqlite3"`, "")
+		}
 		for _, forbidden := range []string{"sql", "jpql", "cypher", "sparql", "querylanguage", "query_language", "hostname", "baseurl"} {
 			if strings.Contains(lower, forbidden) {
 				return fmt.Errorf("%s: forbidden input surface %q", prefix, forbidden)

@@ -19,6 +19,20 @@ import (
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 
+var runMigrationChecksum = migrationChecksum("migrations/030_analysis_run.sql")
+var hardeningMigrationChecksum = migrationChecksum("migrations/031_analysis_run_hardening.sql")
+var renewalMigrationChecksum = migrationChecksum("migrations/032_analysis_renewal_once.sql")
+var proposalMigrationChecksum = migrationChecksum("migrations/033_analysis_renewal_proposal.sql")
+var receiptMigrationChecksum = migrationChecksum("migrations/034_analysis_renewal_receipt.sql")
+
+func migrationChecksum(path string) string {
+	b, err := migrationFiles.ReadFile(path)
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(b))
+}
+
 func Migrate(ctx context.Context, pool *pgxpool.Pool) error {
 	conn, err := pool.Acquire(ctx)
 	if err != nil {

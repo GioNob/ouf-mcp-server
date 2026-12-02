@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"sort"
 	"time"
 
@@ -45,7 +46,8 @@ func SafeDenialReason(code, fallback string) string {
 	switch code {
 	case "DELEGATION_REQUIRED", "TENANT_MISMATCH", "CAPABILITY_NOT_DECLARED",
 		"ACTOR_NOT_ALLOWED", "SCOPE_MISSING", "DATA_LABEL_REQUIRED", "HUMAN_REQUIRED",
-		"EXPLICIT_DENY", "NO_APPLICABLE_GRANT":
+		"EXPLICIT_DENY", "NO_APPLICABLE_GRANT", "SEM_READ_RECEIPT_INVALID", "SEM_DISCOVERY_RECEIPT_INVALID",
+		"SEM_READ_POLICY_DENIED", "SEM_DISCOVERY_POLICY_DENIED", "STALE_POLICY_BUNDLE", "NO_POLICY_BUNDLE":
 		return code
 	}
 	return fallback
@@ -59,7 +61,7 @@ type IdentityClaims struct {
 }
 
 type Identity struct {
-	// Opaque Gateway-signed delegation, request memory only: never serialized/persisted.
+	// Opaque Gateway-signed delegation, kept only in memory until its signed expiry.
 	Delegation                                                                     string          `json:"-"`
 	Claims                                                                         *IdentityClaims `json:"-"`
 	ServicePrincipalID, PrincipalID, TenantID, ActorType, AuthenticationContextRef string
@@ -95,6 +97,9 @@ type AuthorizationPort interface {
 
 type Cost struct{ ToolCalls, DistinctObjects, ResultBytes int64 }
 type AdmissionRequest struct {
+	BatchDiscovery                                                                  bool
+	ColumnDecision                                                                  *ColumnDecision
+	SourceAPIReadKey                                                                string
 	CallsPerMinute                                                                  int
 	StatusRead                                                                      bool
 	InternalWaitRead                                                                bool
@@ -111,17 +116,27 @@ type AdmissionRequest struct {
 	Maximum                                                                         Cost
 }
 type AdmissionDecision struct {
-	AttemptState string
-	ResultID     *uuid.UUID
-	AttemptID    uuid.UUID
-	LockVersion  int64
-	Replay       bool
+	SourceAPIRead       *SourceAPIReadBudget
+	Observation         OwnerObservation
+	AdoptionRefusalCode string
+	AttemptState        string
+	ResultID            *uuid.UUID
+	AttemptID           uuid.UUID
+	LockVersion         int64
+	Replay              bool
 }
 type AttemptOutcome struct {
-	ResultID         *uuid.UUID
-	Code             string
-	Success          bool
-	BackendRequestID string
+	SourceAPIRead       *SourceAPIReadBudget
+	Observation         OwnerObservation
+	BatchRoute          string
+	Uncertain           bool
+	ObservationSelector string
+	ColumnDecision      *ColumnDecision
+	AdoptionRefusalCode string
+	ResultID            *uuid.UUID
+	Code                string
+	Success             bool
+	BackendRequestID    string
 }
 type AdmissionPort interface {
 	Reserve(context.Context, AdmissionRequest) (AdmissionDecision, error)
@@ -161,8 +176,10 @@ type Problem struct {
 	Type, Title, Code, Detail string
 	Status                    int
 	RetryAfter                string
+	PolicyVersion             *int64 `json:"policyVersion,omitempty"`
 }
 type GatewayResponse struct {
+	RetryAfter       string
 	Status           int
 	Body             []byte
 	BackendRequestID string
@@ -193,9 +210,21 @@ func ValidHandoffIssue(identity Identity, operation, key string, raw json.RawMes
 }
 
 type Invocation struct {
+	SourceAPIIntent  *SourceAPIIntent
 	MaxRequestBytes  int
 	CheckDecision    func(AuthorizationDecision) error
 	InternalWaitRead bool
+	MachineWaitRead  bool
+
+	// DiscoveryAdmissionKey identifies one fenced worker attempt at MCP.
+	// Semantic still receives the stable key carried by the discovery command.
+	DiscoveryAdmissionKey string
+	// BatchEffectFence reserves one MCP attempt for the worker. Semantic
+	// receives the stable effect identity in IdempotencyKey and commandKey.
+	BatchEffectFence string
+	// BatchRoute identifies the worker route sharing the owner retry clock.
+	BatchRoute string
+
 	// Trusted manifest binding, never taken from tool arguments. Transport,
 	// fingerprints and budget identity continue to use CapabilityID.
 	AuthorizationCapabilityID                                                string
@@ -212,15 +241,20 @@ type Invocation struct {
 	Upload                                                                   *UploadStream
 }
 type Result struct {
-	AttemptState string
-	ResultID     *uuid.UUID
-	Body         []byte
-	Problem      *Problem
-	AttemptID    uuid.UUID
-	Replay       bool
+	Observation         OwnerObservation
+	RetryAfter          string
+	AdoptionRefusalCode string
+	AttemptState        string
+	ResultID            *uuid.UUID
+	Body                []byte
+	Problem             *Problem
+	AttemptID           uuid.UUID
+	Replay              bool
 }
 
 type Service struct {
+	ObserveBatchDecision    func(string, Identity)
+	AnalysisMandates        AnalysisMandatePort
 	AdmissionCallsPerMinute int
 	ReprocessingGuard       func() error
 	Reprocessing            *reprocessing.VerifiedPermit
@@ -309,7 +343,21 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if publicStatus && (decision.PermittedDetailLevel != statusview.Public || decision.ResourceScope["tenantId"] != in.Identity.TenantID || decision.ResourceScope["resourceType"] != "capability") {
 		return Result{}, ErrUnauthorized
 	}
-	if in.CapabilityID == "ouf.semantic.discovery" && in.OperationClass == "COMMAND" {
+	discoveryCommand := in.CapabilityID == "ouf.semantic.discovery" && in.OperationClass == "COMMAND"
+	if in.DiscoveryAdmissionKey != "" && (!discoveryCommand || in.Owner != "semantic" || in.Identity.ActorType != "HUMAN" || uuid.Validate(in.DiscoveryAdmissionKey) != nil) {
+		return Result{}, errors.New("INVALID_DISCOVERY_ADMISSION_KEY")
+	}
+	if in.BatchEffectFence != "" {
+		var command struct{ CommandKey string }
+		if in.Owner != "semantic" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" ||
+			(in.CapabilityID != "ouf.semantic.discovery.adopt" && in.CapabilityID != "ouf.semantic.propose" &&
+				in.CapabilityID != "ouf.semantic.review.prepare" && in.CapabilityID != "ouf.semantic.approval.request") ||
+			uuid.Validate(in.BatchEffectFence) != nil || uuid.Validate(in.IdempotencyKey) != nil ||
+			json.Unmarshal(in.Arguments, &command) != nil || command.CommandKey != in.IdempotencyKey {
+			return Result{}, errors.New("INVALID_BATCH_EFFECT_BINDING")
+		}
+	}
+	if discoveryCommand {
 		var command struct {
 			IdempotencyKey string `json:"idempotencyKey"`
 		}
@@ -358,24 +406,65 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			return Result{}, err
 		}
 	}
+	admissionKey := in.IdempotencyKey
+	if in.CapabilityID == "ouf.source.api.prepare" {
+		intents, ok := s.Admission.(SourceAPIIntents)
+		if !ok || in.SourceAPIIntent == nil {
+			return Result{}, errors.New("source API intent store unavailable")
+		}
+		// A crash before Reserve leaves the original payload and key recoverable.
+		intent, err := intents.SourceAPIIntent(ctx, in.Identity, in.IdempotencyKey, in.Arguments)
+		if err != nil {
+			return Result{}, err
+		}
+		*in.SourceAPIIntent = intent
+		if !time.Now().Add(in.Timeout).Before(intent.Deadline) || time.Now().Before(intent.NotBefore) {
+			return Result{}, ErrSourceAPIBudget
+		}
+		admissionKey = intent.AdmissionKey
+	}
+	var readKey string
+	if IsSourceAPIRead(in.CapabilityID) {
+		readKey, err = sourceAPIReadKey(in.Arguments)
+		if err != nil {
+			return Result{}, err
+		}
+	}
 	statusRead := isPollRead(in)
+	// The outer wait already paid the ordinary call charge. Dedicated owner
+	// budgets still apply independently, including the discovery window.
+	if in.MachineWaitRead && statusRead && in.BudgetProfile == "" {
+		in.InternalWaitRead = true
+	}
 	if in.InternalWaitRead && !statusRead {
 		return Result{}, errors.New("invalid internal wait read")
 	}
+	choice := columnDecision(in)
+	if in.DiscoveryAdmissionKey != "" {
+		admissionKey = "analysis-batch:" + in.DiscoveryAdmissionKey
+	}
+	if in.BatchEffectFence != "" {
+		admissionKey = "analysis-batch-effect:" + in.BatchEffectFence
+	}
 	admitted, err := s.Admission.Reserve(ctx, AdmissionRequest{
-		CallsPerMinute: s.AdmissionCallsPerMinute, StatusRead: statusRead, InternalWaitRead: in.InternalWaitRead,
-		Reprocessing: permit, AttemptTimeout: in.Timeout,
+		SourceAPIReadKey: readKey,
+		BatchDiscovery:   in.DiscoveryAdmissionKey != "",
+		CallsPerMinute:   s.AdmissionCallsPerMinute, StatusRead: statusRead, InternalWaitRead: in.InternalWaitRead,
+		Reprocessing: permit, AttemptTimeout: in.Timeout, ColumnDecision: choice,
 		BudgetProfile: in.BudgetProfile,
 		AttemptID:     uuid.New(), Identity: in.Identity, CapabilityID: in.CapabilityID, Owner: in.Owner,
 		OperationClass: in.OperationClass, ManifestChecksum: in.ManifestChecksum, AuthorizationDecisionRef: decision.DecisionRef,
-		IdempotencyKey: in.IdempotencyKey, RequestHash: hex.EncodeToString(requestHash[:]), SemanticFingerprint: fingerprint,
+		IdempotencyKey: admissionKey, RequestHash: hex.EncodeToString(requestHash[:]), SemanticFingerprint: fingerprint,
 		FingerprintVersion: "v1", CorrelationID: in.CorrelationID, Window: in.Window, RetryThreshold: in.RetryThreshold, Maximum: in.Maximum,
 	})
 	if err != nil {
-		return Result{}, err
+		return Result{Observation: admitted.Observation, AttemptID: admitted.AttemptID}, err
 	}
 	if admitted.Replay {
-		return Result{AttemptID: admitted.AttemptID, Replay: true, AttemptState: admitted.AttemptState, ResultID: admitted.ResultID}, nil
+		return Result{Observation: admitted.Observation, AttemptID: admitted.AttemptID, Replay: true, AttemptState: admitted.AttemptState, ResultID: admitted.ResultID, AdoptionRefusalCode: admitted.AdoptionRefusalCode}, nil
+	}
+	if readKey != "" && admitted.SourceAPIRead == nil {
+		return Result{}, ErrSourceAPIBudget
 	}
 	if permit != nil {
 		if err := s.ReprocessingGuard(); err != nil {
@@ -386,37 +475,70 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		}
 	}
 	backendRequestID := uuid.NewString()
+	dispatchCtx := ctx
+	if in.CapabilityID == "ouf.source.api.prepare" || admitted.SourceAPIRead != nil {
+		// A worker suspended after claiming dispatch cannot start a request
+		// after the store's lease or the operation deadline has passed.
+		var cancel context.CancelFunc
+		dispatchCtx, cancel = context.WithTimeout(ctx, in.Timeout)
+		defer cancel()
+	}
 	err = s.Admission.Dispatch(ctx, admitted.AttemptID, backendRequestID, in.Timeout+time.Second, admitted.LockVersion)
 	if err != nil {
 		return Result{}, err
 	}
-	response, callErr := s.Gateway.Execute(ctx, GatewayRequest{
+	response, callErr := s.Gateway.Execute(dispatchCtx, GatewayRequest{
 		GatewayBindingRef: in.GatewayBindingRef, CapabilityID: in.CapabilityID, Owner: in.Owner, OperationClass: in.OperationClass,
 		Arguments: in.Arguments, Identity: in.Identity, AuthorizationDecisionRef: decision.DecisionRef,
 		CorrelationID: in.CorrelationID, IdempotencyKey: in.IdempotencyKey, AttemptID: admitted.AttemptID.String(), RequestHash: hex.EncodeToString(requestHash[:]),
 		MaxResultBytes: in.Maximum.ResultBytes, MaxRequestBytes: in.MaxRequestBytes,
 		Upload: in.Upload,
 	}, in.Timeout)
-	uncertainCommand := in.CapabilityID == "ouf.semantic.discovery.adopt" || in.CapabilityID == HandoffIssueCapability
+	observation := ObserveOwner(response, callErr, time.Now())
+	selector := observationSelector(s.FingerprintKey, in.CapabilityID, in.OperationClass, in.Arguments)
+	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	uncertainCommand := in.CapabilityID == "ouf.semantic.discovery.adopt" || in.CapabilityID == HandoffIssueCapability || in.BatchEffectFence != ""
+	conversationCommand := sourceAPIConversationCommand(in.CapabilityID)
 	if uncertainCommand && callErr == nil && response.Status >= 500 {
 		// A Gateway failure after forwarding cannot establish whether the owner committed.
 		callErr = ErrIdempotencyOutcomeUnknown
 	}
-	if (permit != nil || uncertainCommand) && callErr != nil {
+	if (in.CapabilityID == "ouf.source.api.prepare" || conversationCommand) && sourceAPIReceiptUncertain(response) {
+		callErr = ErrIdempotencyOutcomeUnknown
+	}
+	if in.CapabilityID == "ouf.source.api.prepare" && callErr != nil {
+		// Keep the lease and reservation for native recovery. A later receipt
+		// lookup can now distinguish this returned call from an active worker.
+		err := s.Admission.(SourceAPIIntents).SourceAPIDispatchReturned(finishCtx, admitted.AttemptID)
+		if err != nil {
+			return Result{AttemptID: admitted.AttemptID}, err
+		}
+		return Result{AttemptID: admitted.AttemptID}, ErrIdempotencyOutcomeUnknown
+	}
+	if (permit != nil || uncertainCommand || conversationCommand) && callErr != nil {
 		// Dispatch may have reached the owner. Preserve the finite lease and
 		// reservation for native UNKNOWN recovery; never infer a known failure
 		// or make this one-use session available for another dispatch.
 		if permit != nil && s.Audit != nil {
 			_ = s.Audit.Audit(ctx, AuditEvent{EventType: "SEMANTIC_REPROCESSING_OUTCOME_UNCERTAIN", Identity: in.Identity, AttemptID: admitted.AttemptID, ManifestChecksum: in.ManifestChecksum, OutcomeCode: "OWNER_OUTCOME_UNCERTAIN", AuthorizationDecisionRef: decision.DecisionRef, PermittedDetailLevel: decision.PermittedDetailLevel})
 		}
-		return Result{AttemptID: admitted.AttemptID}, callErr
+		if in.CapabilityID == "ouf.semantic.discovery.adopt" || in.BatchEffectFence != "" {
+			if err := s.Admission.Reconcile(finishCtx, admitted.AttemptID, Cost{}, AttemptOutcome{Uncertain: true, Observation: observation, ObservationSelector: selector, BatchRoute: in.BatchRoute}); err != nil {
+				return Result{Observation: observation, AttemptID: admitted.AttemptID}, err
+			}
+		}
+		return Result{Observation: observation, AttemptID: admitted.AttemptID}, callErr
 	}
-	outcome := AttemptOutcome{Code: "UPSTREAM_ERROR", BackendRequestID: response.BackendRequestID}
+	outcome := AttemptOutcome{Observation: observation, BatchRoute: in.BatchRoute, ObservationSelector: selector, Code: "UPSTREAM_ERROR", BackendRequestID: response.BackendRequestID}
 	if response.BackendRequestID == "" {
 		outcome.BackendRequestID = backendRequestID
 	}
 	if response.Problem != nil && response.Problem.Code != "" {
 		outcome.Code = response.Problem.Code
+		if (IsSourceAPIRead(in.CapabilityID) || conversationCommand || in.CapabilityID == "ouf.source.api.prepare") && !typedSourceAPIProblem(outcome.Code) {
+			outcome.Code = "SOURCE_API_OWNER_ERROR"
+		}
 	}
 	if in.CapabilityID == "ouf.semantic.discovery.adopt" && response.Problem != nil {
 		outcome.Code = adoptionProblemCode(response.Problem.Code)
@@ -455,7 +577,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			}
 		}
 		response.Body = nil
-		response.Problem = &Problem{Status: response.Status, Code: code, Title: code}
+		response.Problem = &Problem{Status: response.Status, Code: code, Title: code, RetryAfter: response.RetryAfter}
 	}
 	if callErr == nil && response.Problem == nil && response.Status >= 200 && response.Status < 300 {
 		outcome.Success, outcome.Code = true, "SUCCEEDED"
@@ -464,30 +586,68 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		callErr, outcome.Code = ErrResultLimit, "RESULT_LIMIT_EXCEEDED"
 		outcome.Success = false
 	}
+	if in.CapabilityID == "ouf.semantic.discovery.adopt" && callErr == nil && response.Problem != nil && response.Status != http.StatusForbidden && AdoptionRefusal(response.Status, outcome.Code) != "" {
+		outcome.AdoptionRefusalCode = outcome.Code
+	}
+	if b := admitted.SourceAPIRead; b != nil && callErr == nil && SourceAPITransient(response.Problem) {
+		b.Schedule(time.Now(), in.Timeout, response.Problem, response.Body)
+		outcome.SourceAPIRead = b
+		outcome.Code = b.Code
+	}
 	if outcome.Success {
+		outcome.ColumnDecision = choice
 		outcome.ResultID = replayResultID(in, response.Body)
 	}
-	if err := s.Admission.Reconcile(ctx, admitted.AttemptID, actual, outcome); err != nil {
-		return Result{}, err
+	if err := s.Admission.Reconcile(finishCtx, admitted.AttemptID, actual, outcome); err != nil {
+		return Result{Observation: observation, AttemptID: admitted.AttemptID}, err
 	}
 	if s.Audit != nil {
-		if err := s.Audit.Audit(ctx, AuditEvent{EventType: "TOOL_ATTEMPT_RECONCILED", Identity: in.Identity, AttemptID: admitted.AttemptID, ManifestChecksum: in.ManifestChecksum, OutcomeCode: outcome.Code, AuthorizationDecisionRef: decision.DecisionRef, PermittedDetailLevel: decision.PermittedDetailLevel, Redacted: redacted}); err != nil {
-			return Result{}, err
+		if err := s.Audit.Audit(finishCtx, AuditEvent{EventType: "TOOL_ATTEMPT_RECONCILED", Identity: in.Identity, AttemptID: admitted.AttemptID, ManifestChecksum: in.ManifestChecksum, OutcomeCode: outcome.Code, AuthorizationDecisionRef: decision.DecisionRef, PermittedDetailLevel: decision.PermittedDetailLevel, Redacted: redacted}); err != nil {
+			return Result{Observation: observation, AttemptID: admitted.AttemptID}, err
 		}
 	}
 	if callErr != nil {
-		return Result{AttemptID: admitted.AttemptID}, callErr
+		return Result{Observation: observation, AttemptID: admitted.AttemptID}, callErr
 	}
-	return Result{Body: response.Body, Problem: response.Problem, AttemptID: admitted.AttemptID}, nil
+	if outcome.SourceAPIRead != nil {
+		return Result{AttemptID: admitted.AttemptID}, outcome.SourceAPIRead
+	}
+	return Result{Observation: observation, Body: response.Body, RetryAfter: response.RetryAfter, Problem: response.Problem, AttemptID: admitted.AttemptID}, nil
 }
 
+// AdoptionRefusal lists definitive candidate rejections for an owner 4xx.
+// Timeout, transport failure, 5xx and every unlisted code require receipt reconciliation.
+var adoptionRefusals = map[string]string{
+	"IDEMPOTENCY_KEY_REUSE":           "La chiave di adozione è già associata a una richiesta diversa.",
+	"CANDIDATE_PUBLISHER_MISSING":     "Nel candidato manca l’indicazione dell’editore.",
+	"CANDIDATE_RDF_INVALID":           "Il documento RDF del candidato non è valido.",
+	"CANDIDATE_RDF_BOUND":             "Il documento RDF supera i limiti ammessi.",
+	"CANDIDATE_EXPIRED":               "Il candidato è scaduto.",
+	"SEMANTIC_CANDIDATE_NOT_FOUND":    "Il candidato non è disponibile per questa richiesta.",
+	"CANDIDATE_ALREADY_ADOPTED":       "Il candidato è già stato adottato.",
+	"SEMANTIC_ID_CONFLICT":            "L’identificatore semantico è già in uso.",
+	"CANDIDATE_METADATA_AMBIGUOUS":    "I metadati del candidato sono ambigui.",
+	"CANDIDATE_METADATA_UNRESOLVED":   "I metadati del candidato sono incompleti.",
+	"CANDIDATE_REFERENCE_UNRESOLVED":  "Il riferimento del candidato non è risolvibile.",
+	"CANDIDATE_VOCABULARY_UNRESOLVED": "Il vocabolario del candidato non è risolvibile.",
+}
+
+func AdoptionRefusal(status int, code string) string {
+	if status >= 400 && status < 500 && status != 408 && status != 429 {
+		return adoptionRefusals[code]
+	}
+	return ""
+}
+
+// RecordedAdoptionRefusal returns the approved message for a durable candidate refusal.
+func RecordedAdoptionRefusal(code string) string { return adoptionRefusals[code] }
+
 func adoptionProblemCode(code string) string {
+	if _, known := adoptionRefusals[code]; known {
+		return code
+	}
 	switch code {
-	case "SEM_PROPOSAL_RECEIPT_INVALID", "SEM_CAPABILITY_REQUIRED:ouf.semantic.discovery.adopt",
-		"SEMANTIC_CANDIDATE_NOT_FOUND", "CANDIDATE_EXPIRED", "IDEMPOTENCY_KEY_REUSE",
-		"CANDIDATE_ALREADY_ADOPTED", "SEMANTIC_ID_CONFLICT", "CANDIDATE_PUBLISHER_MISSING",
-		"CANDIDATE_METADATA_AMBIGUOUS", "CANDIDATE_METADATA_UNRESOLVED",
-		"CANDIDATE_REFERENCE_UNRESOLVED", "CANDIDATE_VOCABULARY_UNRESOLVED":
+	case "SEM_PROPOSAL_RECEIPT_INVALID", "SEM_CAPABILITY_REQUIRED:ouf.semantic.discovery.adopt":
 		return code
 	}
 	return "SEMANTIC_ADOPTION_REJECTED"

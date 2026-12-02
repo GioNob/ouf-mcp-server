@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/httpclient"
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/authorization"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -150,24 +151,69 @@ func revisionService(t *testing.T, gateway *httptest.Server, admission *statusAd
 
 func revisionSession(t *testing.T, service *orchestration.Service, scope string) *mcp.ClientSession {
 	t.Helper()
+	return revisionSessionForScope(t, service, analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}, scope)
+}
+
+func revisionSessionForScope(t *testing.T, service *orchestration.Service, identity analysis.Scope, grantedScopes string, wrap ...func(http.Handler) http.Handler) *mcp.ClientSession {
+	t.Helper()
+	server := httptest.NewTestServer(t, revisionHandlerForScope(t, service, identity, grantedScopes, wrap...))
+	return connectRevisionSession(t, server.URL, server.Client())
+}
+
+func revisionHandlerForScope(t *testing.T, service *orchestration.Service, identity analysis.Scope, grantedScopes string, wrap ...func(http.Handler) http.Handler) http.Handler {
+	t.Helper()
 	handler, err := NewGovernedHTTPHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), service)
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for k, v := range map[string]string{"X-OUF-Gateway-Verified": "true", "X-OUF-Delegation": "human-proof", "X-OUF-Service-Principal": "ouf-chatgpt", "X-OUF-Principal-ID": "user-a", "X-OUF-Tenant-ID": "tenant-a", "X-OUF-Actor-Type": "HUMAN", "X-OUF-Authentication-Context-Ref": "1", "X-OUF-Token-Issuer": "issuer", "X-OUF-Token-Audience": "gateway", "X-OUF-Granted-Scopes": scope} {
+	return governedTestHandler(handler, identity, grantedScopes, wrap...)
+}
+
+func governedTestSession(t *testing.T, handler http.Handler, grantedScopes string) *mcp.ClientSession {
+	t.Helper()
+	identity := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
+	server := httptest.NewTestServer(t, governedTestHandler(handler, identity, grantedScopes))
+	return connectRevisionSession(t, server.URL, server.Client())
+}
+
+func governedTestHandler(handler http.Handler, identity analysis.Scope, grantedScopes string, wrap ...func(http.Handler) http.Handler) http.Handler {
+	for _, middleware := range wrap {
+		handler = middleware(handler)
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for k, v := range map[string]string{"X-OUF-Gateway-Verified": "true", "X-OUF-Delegation": "human-proof", "X-OUF-Service-Principal": identity.Service, "X-OUF-Principal-ID": identity.Principal, "X-OUF-Tenant-ID": identity.Tenant, "X-OUF-Actor-Type": "HUMAN", "X-OUF-Authentication-Context-Ref": "1", "X-OUF-Token-Issuer": "issuer", "X-OUF-Token-Audience": "gateway", "X-OUF-Granted-Scopes": grantedScopes} {
 			r.Header.Set(k, v)
 		}
 		handler.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
+	})
+}
+
+func connectRevisionSession(t *testing.T, endpoint string, httpClient *http.Client) *mcp.ClientSession {
+	t.Helper()
 	client := mcp.NewClient(&mcp.Implementation{Name: "source-revision", Version: "1"}, nil)
-	session, err := client.Connect(context.Background(), &mcp.StreamableClientTransport{Endpoint: server.URL}, nil)
+	session, err := client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: endpoint, HTTPClient: httpClient}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { session.Close() })
 	return session
+}
+
+type inProcessMCPTransport struct{ http.Handler }
+
+func (tr inProcessMCPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	recorder := httptest.NewRecorder()
+	tr.ServeHTTP(recorder, req)
+	return recorder.Result(), nil
+}
+
+// Keep MCP request handling inside the synctest bubble. A loopback socket
+// would leave the client blocked on network I/O and stop the fake clock.
+func revisionSessionInProcess(t *testing.T, service *orchestration.Service, identity analysis.Scope, scopes string) *mcp.ClientSession {
+	t.Helper()
+	handler := revisionHandlerForScope(t, service, identity, scopes)
+	return connectRevisionSession(t, "http://fixture.invalid", &http.Client{Transport: inProcessMCPTransport{handler}})
 }
 
 func TestSourceRevisionReceiptSchemas(t *testing.T) {

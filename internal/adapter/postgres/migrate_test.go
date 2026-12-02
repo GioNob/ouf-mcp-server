@@ -1,0 +1,80 @@
+package postgres
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"fmt"
+	"io/fs"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+func TestMigrationHistory(t *testing.T) {
+	wantChecksums := [34]string{
+		// 001–022: SQL blobs from predecessor #123 (753d99fddaf635234d1752fe2ec89922a1cb6f37).
+		"a70a2389352f5f8387f96b6051becf97f64f1e922aba9c353545449e0fa0b225",
+		"138614ca67d9365e7525c0d56313ab1514e3ea9f1fe32b5095a3d85e3ecbb74d",
+		"044d5d6fe3fdd5f77179a4f677885aa3ca4f72ca1bc52f6f10c44b57306bfb3e",
+		"9bae68eb83dabf8bd80fcfdf38189c54cced1228b3b22a7128c4c5cda3b7c72c",
+		"3dc65eeee6668444e77e3a08982a71a1412fda53c3e8b90cbddd7d6959e5ad54",
+		"8973286df97ef30dd7281dfaf5bfb251ca078d4a2862de235b6988bc5e5eb375",
+		"ad1e6b93b10ae2b6e407015f4bfb5026f2cd633a8565d30584fddd98e274f174",
+		"2e279669f11a1b4949c93e17522d127003aa7c3f54cd2af0461500676f2bef28",
+		"798ec17290d8952a6824871739d4b352bc3984f4e600fda9c704d6784d704dd2",
+		"64b586222b534976c379dbec667e4bcb3f7c58087b436b02f79f588e3bb9b0a5",
+		"d6393214c1b83da875015018e5e50833fe6fe4ea0571adf98d5f34fbe390995e",
+		"de64bdcfa45b1e373807d07e603cd1940defe056cec4a21e0db4c7667330cc68",
+		"fe9ab352cbf649efecc708b08a9f61ff3c9aadb358211ebd763011ee9fd695b5",
+		"0c15ba1e335c721b8b7cdc5534910a60716033c12259c1909e8b6bd587cc9d24",
+		"a53d0152187ec7472e757e38c1298c3da9243b1de99bcc358c9a0e4e727db98b",
+		"0b54cd276a3af622ecd18aca240b3b3494812eb542200f53eb81efd1308e7243",
+		"c9f162d8fd8dedb7288d20699aefc23d8d2441bc68874206394da320d1873ab9",
+		"184a2fe8145435bceefc8fab9828ca6bca69e91ca024984be45607f2a8e6a70a",
+		"63c3972d464c653636d44373d5d06ab62427059094d2d6122b9dd2fb745cdee5",
+		"f398be5f101d988f4ce7a9fdaa79bdd8d621f3363bfac11491c863ac3b9d323c",
+		"904feb93a9b7fbb40ad40a0eb4927997c1b5c47ef46a3b402363b2d9fd3838a1",
+		"e2c609cca18cc7568d6564584a6dfd98abf483fb56638ea37b7f6878d5244635",
+		// 023–027: SQL blobs numbered 027–031 in the train before task-84a (1a58096).
+		"2ac05ec536fdc664058248fbfb137925062ce0c9fcbfeb215f63b7e78a9c510f",
+		"f25ecc26da23be58227fc6b444e4c691c55b05a46eabc4f856e9760427227bbf",
+		"2c61cc76b9bede1f330264b9cf3413c923a2b104296cac04ba9e5a2ee2c115ed",
+		"634f9cfd3c53e41eb211821173db8bf288be85a7d42a2dda0b5653640af71100",
+		"595f4e00f67b33fbd471f52eba13093aff23d46b4fa8dbeab027d5227bd1c256",
+		// 028 and 029: Source API intent and read recovery for train V.
+		"c3eb55749c18c136f25847fa236e2be791d571ece04137625e021d5ad308e445",
+		"a765b932f84126be1040bd72b3d913daba70a8d3fe30821010b3776c84a5b76f",
+		// 030-034: D-091 migrations, with retention installed by a separate command.
+		"1f54d7306bd28614d1cadb812600380c2ae102c9ce807bff63746e2024e38480",
+		"eb1b417b71d970758666621496a1dc14d3d365b5df9ba537dbbbdc9fb74e81d0",
+		"ac69cb674ce963d1b60842102d57bd82386b868a6ae908b83a5540223151a01d",
+		"58e42b2fe62ded8aa389d2372cb7dfad073c95a46024c825e43f554e81e3d86b",
+		"b0abf8655334b9d38c6409f57d47af75943495f97a3e3fc24a05334bc8e31bca",
+	}
+
+	entries, err := fs.ReadDir(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != len(wantChecksums) {
+		t.Fatalf("found %d migrations, want %d", len(entries), len(wantChecksums))
+	}
+	for i, entry := range entries {
+		name := entry.Name()
+		version := i + 1
+		if !strings.HasPrefix(name, fmt.Sprintf("%03d_", version)) {
+			t.Fatalf("migration %d is %q, want version %03d", i+1, name, version)
+		}
+		body, err := migrationFiles.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS == "windows" {
+			// Compare Git blob bytes when core.autocrlf uses CRLF in the checkout.
+			body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
+		}
+		if got, want := fmt.Sprintf("%x", sha256.Sum256(body)), wantChecksums[i]; got != want {
+			t.Errorf("%s checksum = %s, want %s", name, got, want)
+		}
+	}
+}

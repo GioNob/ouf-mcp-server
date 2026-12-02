@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ func TestSummaryLimitsAndErrors(t *testing.T) {
 		{"OUF_ANALYSIS_PREVIEW_PAGE_SIZE", "0"}, {"OUF_ANALYSIS_PREVIEW_PAGE_SIZE", "129"},
 		{"OUF_ANALYSIS_SUMMARY_PAGE_BYTES", "4095"}, {"OUF_ANALYSIS_SUMMARY_PAGE_BYTES", "1048577"},
 		{"OUF_ANALYSIS_CURSOR_SECONDS", "0"}, {"OUF_ANALYSIS_CURSOR_SECONDS", "86401"},
+		{"OUF_ANALYSIS_MAX_COLUMN_REFORMULATIONS", "8"},
 	} {
 		t.Run(test.key+test.value, func(t *testing.T) {
 			t.Setenv(test.key, test.value)
@@ -26,6 +28,10 @@ func TestSummaryLimitsAndErrors(t *testing.T) {
 				t.Fatal("invalid installation limit accepted")
 			}
 		})
+	}
+	s, err := newWorkflowServer(nil, m, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, test := range []struct {
 		err    error
@@ -41,7 +47,7 @@ func TestSummaryLimitsAndErrors(t *testing.T) {
 		{errors.New("private database detail"), "ANALYSIS_STORE_UNAVAILABLE", 503},
 	} {
 		id := strings.Repeat("b", 64)
-		r := summaryFailure(test.err, id)
+		r := s.summaryFailure(context.Background(), test.err, id)
 		body := ownerObject(r)
 		if !r.IsError || len(body) != 2 || body["code"] != test.code || r.Meta["ouf/httpStatus"] != test.status {
 			t.Fatal(body, r.Meta)

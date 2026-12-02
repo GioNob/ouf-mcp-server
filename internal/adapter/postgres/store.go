@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/GioNob/ouf-mcp-server/internal/recovery"
 	"github.com/GioNob/ouf-mcp-server/internal/reprocessing"
@@ -24,7 +25,13 @@ var ErrBudgetExhausted = errors.New("orchestration budget exhausted")
 var ErrIdempotencyOutcomeUnknown = orchestration.ErrIdempotencyOutcomeUnknown
 var ErrGroupLocked = errors.New("equivalence group locked by uncertain attempt")
 
-type Store struct{ pool *pgxpool.Pool }
+type Store struct {
+	pool        *pgxpool.Pool
+	statusTasks statusTaskCache
+	// A fixture may advance the reservation clock without editing evidence.
+	// Live processes always use the database clock.
+	analysisClock func() time.Time
+}
 
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
@@ -50,8 +57,23 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 func (s *Store) Close()              { s.pool.Close() }
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 func (s *Store) Ready(ctx context.Context) error {
-	var version int
-	return s.pool.QueryRow(ctx, "select max(version) from ouf_mcp.schema_migration").Scan(&version)
+	var ready bool
+	if err := s.pool.QueryRow(ctx, "select count(*)=29 from ouf_mcp.schema_migration where version between 1 and 29").Scan(&ready); err != nil {
+		return err
+	}
+	if !ready {
+		return errors.New("batch and source API migrations through 029 are required")
+	}
+	var installed, hardening, renewal, proposal, receipt string
+	if err := s.pool.QueryRow(ctx, `select a.checksum,b.checksum,c.checksum,d.checksum,e.checksum from ouf_mcp.schema_migration a
+		join ouf_mcp.schema_migration b on b.version=31 join ouf_mcp.schema_migration c on c.version=32
+		join ouf_mcp.schema_migration d on d.version=33 join ouf_mcp.schema_migration e on e.version=34 where a.version=30`).Scan(&installed, &hardening, &renewal, &proposal, &receipt); err != nil {
+		return err
+	}
+	if installed != runMigrationChecksum || hardening != hardeningMigrationChecksum || renewal != renewalMigrationChecksum || proposal != proposalMigrationChecksum || receipt != receiptMigrationChecksum {
+		return errors.New("analysis migration checksum mismatch")
+	}
+	return nil
 }
 
 func (s *Store) EnsureManifest(ctx context.Context, checksum, version, schemaVersion string, payload []byte) error {
@@ -168,32 +190,63 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 		return orchestration.AdmissionDecision{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if in.CapabilityID == "ouf.source.api.prepare" {
+		var current bool
+		err := tx.QueryRow(ctx, `select not_before<=clock_timestamp() and clock_timestamp()+$5::interval<deadline
+			from ouf_mcp.source_api_intent where service_principal_id=$1 and principal_id=$2 and tenant_id=$3
+			and admission_key=$4 for update`, in.Identity.ServicePrincipalID, in.Identity.PrincipalID, in.Identity.TenantID,
+			in.IdempotencyKey, (in.AttemptTimeout + time.Second).String()).Scan(&current)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && !current {
+			return orchestration.AdmissionDecision{}, orchestration.ErrSourceAPIBudget
+		}
+		if err != nil {
+			return orchestration.AdmissionDecision{}, err
+		}
+	}
 	var existingID uuid.UUID
 	var existingHash string
 	err = tx.QueryRow(ctx, `select attempt_id,request_hash from ouf_mcp.idempotency_claim where service_principal_id=$1 and principal_id=$2 and tenant_id=$3 and owner=$4 and capability_id=$5 and operation_class=$6 and idempotency_key=$7 for update`, in.Identity.ServicePrincipalID, in.Identity.PrincipalID, in.Identity.TenantID, in.Owner, in.CapabilityID, in.OperationClass, in.IdempotencyKey).Scan(&existingID, &existingHash)
-	if errors.Is(err, pgx.ErrNoRows) && in.CapabilityID == "ouf.semantic.discovery" && in.OperationClass == "COMMAND" {
+	if errors.Is(err, pgx.ErrNoRows) && in.CapabilityID == "ouf.semantic.discovery" && in.OperationClass == "COMMAND" && !in.BatchDiscovery {
 		existingID, existingHash, err = existingDiscoveryClaim(ctx, tx, in)
 	}
 	if err == nil {
 		if existingHash != in.RequestHash {
 			return orchestration.AdmissionDecision{}, ErrIdempotencyConflict
 		}
-		var state string
+		var state, outcomeCode string
 		var resultID *uuid.UUID
-		if err = tx.QueryRow(ctx, `select state,replay_result_id from ouf_mcp.tool_attempt where attempt_id=$1`, existingID).Scan(&state, &resultID); err != nil {
+		var obs orchestration.OwnerObservation
+		var due *time.Time
+		if err = tx.QueryRow(ctx, `select state,replay_result_id,coalesce(outcome_code,''),owner_due,owner_due_reason,owner_code,owner_status
+			from ouf_mcp.tool_attempt where attempt_id=$1`, existingID).Scan(&state, &resultID, &outcomeCode, &due, &obs.Reason, &obs.Code, &obs.Status); err != nil {
 			return orchestration.AdmissionDecision{}, err
+		}
+		if due != nil {
+			obs.Due = *due
 		}
 		if state == "UNKNOWN" || state == "UNRESOLVED" {
 			// Keep a proven legacy alias even when the outcome is uncertain.
 			if err := tx.Commit(ctx); err != nil {
 				return orchestration.AdmissionDecision{}, err
 			}
-			return orchestration.AdmissionDecision{}, ErrIdempotencyOutcomeUnknown
+			return orchestration.AdmissionDecision{AttemptID: existingID, Observation: obs}, ErrIdempotencyOutcomeUnknown
 		}
 		if in.Reprocessing != nil {
 			return s.reserveSemanticReprocessing(ctx, tx, in, existingID)
 		}
-		return orchestration.AdmissionDecision{AttemptID: existingID, Replay: true, AttemptState: state, ResultID: resultID}, tx.Commit(ctx)
+		replay := orchestration.AdmissionDecision{Observation: obs, AttemptID: existingID, Replay: true, AttemptState: state, ResultID: resultID}
+		// A predecessor could save the successful command while its column
+		// was still blocked on the empty page. The matching request hash
+		// above proves the replay carries the original mapping fields.
+		if state == "SUCCEEDED" && in.ColumnDecision != nil {
+			if err := finishColumnDecision(ctx, tx, existingID, *in.ColumnDecision); err != nil {
+				return orchestration.AdmissionDecision{}, err
+			}
+		}
+		if in.CapabilityID == "ouf.semantic.discovery.adopt" && state == "FAILED" && orchestration.RecordedAdoptionRefusal(outcomeCode) != "" {
+			replay.AdoptionRefusalCode = outcomeCode
+		}
+		return replay, tx.Commit(ctx)
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return orchestration.AdmissionDecision{}, err
@@ -205,22 +258,55 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 	if err = tx.QueryRow(ctx, "select transaction_timestamp()").Scan(&now); err != nil {
 		return orchestration.AdmissionDecision{}, err
 	}
+	if selector, legacySelector, request := analysis.PublicObservation(ctx); selector != "" && in.OperationClass == "READ" &&
+		(in.CapabilityID == "ouf.semantic.discovery.status" || in.CapabilityID == "ouf.semantic.discovery.candidates") {
+		saved, err := readDiscoveryObservation(ctx, tx, analysis.IdentityScope(in.Identity), selector, legacySelector, request)
+		if err != nil {
+			return orchestration.AdmissionDecision{}, errors.New("OWNER_CLOCK_UNAVAILABLE")
+		}
+		if saved.Due.After(now) {
+			return orchestration.AdmissionDecision{Observation: saved}, analysis.ErrObservationInterval
+		}
+	}
+	if in.AttemptID == uuid.Nil {
+		in.AttemptID = uuid.New()
+	}
+	var readBudget *orchestration.SourceAPIReadBudget
+	if orchestration.IsSourceAPIRead(in.CapabilityID) {
+		readBudget, err = reserveSourceAPIRead(ctx, tx, in)
+		if err != nil {
+			var paused *orchestration.SourceAPIReadBudget
+			if errors.As(err, &paused) && paused.Exhausted {
+				// Only the durable stop was written. No attempt or cost was reserved.
+				if commitErr := tx.Commit(ctx); commitErr != nil {
+					return orchestration.AdmissionDecision{}, commitErr
+				}
+			}
+			return orchestration.AdmissionDecision{}, err
+		}
+	}
 	windowStart := now.Truncate(in.Window)
 	windowEnd := windowStart.Add(in.Window)
 	windowID := uuid.New()
-	err = tx.QueryRow(ctx, `insert into ouf_mcp.budget_window(budget_window_id,service_principal_id,principal_id,tenant_id,policy_ref,window_start,window_end) values($1,$2,$3,$4,$5,$6,$7) on conflict(service_principal_id,principal_id,tenant_id,policy_ref,window_start) do update set policy_ref=excluded.policy_ref returning budget_window_id`, windowID, in.Identity.ServicePrincipalID, in.Identity.PrincipalID, in.Identity.TenantID, policyKey, windowStart, windowEnd).Scan(&windowID)
+	// The upsert locks the window and returns the counters used for admission.
+	var reservedCalls, consumedCalls, reservedBytes, consumedBytes, reservedObjects, consumedObjects int64
+	err = tx.QueryRow(ctx, `insert into ouf_mcp.budget_window(budget_window_id,service_principal_id,principal_id,tenant_id,policy_ref,window_start,window_end)
+		values($1,$2,$3,$4,$5,$6,$7) on conflict(service_principal_id,principal_id,tenant_id,policy_ref,window_start)
+		do update set policy_ref=excluded.policy_ref
+		returning budget_window_id,reserved_tool_calls,consumed_tool_calls,reserved_result_bytes,consumed_result_bytes,reserved_distinct_objects,consumed_distinct_objects`,
+		windowID, in.Identity.ServicePrincipalID, in.Identity.PrincipalID, in.Identity.TenantID, policyKey, windowStart, windowEnd).
+		Scan(&windowID, &reservedCalls, &consumedCalls, &reservedBytes, &consumedBytes, &reservedObjects, &consumedObjects)
 	if err != nil {
 		return orchestration.AdmissionDecision{}, err
 	}
-	var reservedCalls, consumedCalls, reservedBytes, consumedBytes, reservedObjects, consumedObjects int64
-	if err = tx.QueryRow(ctx, `select reserved_tool_calls,consumed_tool_calls,reserved_result_bytes,consumed_result_bytes,reserved_distinct_objects,consumed_distinct_objects from ouf_mcp.budget_window where budget_window_id=$1 for update`, windowID).Scan(&reservedCalls, &consumedCalls, &reservedBytes, &consumedBytes, &reservedObjects, &consumedObjects); err != nil {
-		return orchestration.AdmissionDecision{}, err
+	var objectBudgetExceeded bool
+	if in.Maximum.DistinctObjects > 0 {
+		var objectDebt int64
+		if err := tx.QueryRow(ctx, `select coalesce(sum(debt_amount),0) from ouf_mcp.budget_object_debt where budget_window_id=$1 and debt_state='ACTIVE'`, windowID).Scan(&objectDebt); err != nil {
+			return orchestration.AdmissionDecision{}, err
+		}
+		objectBudgetExceeded = reservedObjects+consumedObjects+objectDebt+in.Maximum.DistinctObjects > windowMaximum.DistinctObjects
 	}
-	var objectDebt int64
-	if err = tx.QueryRow(ctx, `select coalesce(sum(debt_amount),0) from ouf_mcp.budget_object_debt where budget_window_id=$1 and debt_state='ACTIVE'`, windowID).Scan(&objectDebt); err != nil {
-		return orchestration.AdmissionDecision{}, err
-	}
-	objectBudgetExceeded := in.Maximum.DistinctObjects > 0 && reservedObjects+consumedObjects+objectDebt+in.Maximum.DistinctObjects > windowMaximum.DistinctObjects
 	calls := in.Maximum.ToolCalls
 	if in.InternalWaitRead {
 		calls = 0
@@ -241,47 +327,46 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(ErrBudgetExhausted, code, dimension, now, windowEnd)
 	}
 	groupID := uuid.New()
-	err = tx.QueryRow(ctx, `insert into ouf_mcp.retry_equivalence_group(equivalence_group_id,budget_window_id,capability_id,fingerprint_version,semantic_fingerprint) values($1,$2,$3,$4,$5) on conflict(budget_window_id,capability_id,fingerprint_version,semantic_fingerprint) do update set semantic_fingerprint=excluded.semantic_fingerprint returning equivalence_group_id`, groupID, windowID, in.CapabilityID, in.FingerprintVersion, in.SemanticFingerprint).Scan(&groupID)
-	if err != nil {
-		return orchestration.AdmissionDecision{}, err
-	}
 	var attempts, blocking int
 	var blocked bool
-	err = tx.QueryRow(ctx, `insert into ouf_mcp.retry_guard(equivalence_group_id,equivalent_attempts) values($1,1) on conflict(equivalence_group_id) do update set equivalent_attempts=ouf_mcp.retry_guard.equivalent_attempts+1,updated_at=transaction_timestamp() returning equivalent_attempts,blocked,blocking_attempts`, groupID).Scan(&attempts, &blocked, &blocking)
+	err = tx.QueryRow(ctx, `with retry_group as (
+		insert into ouf_mcp.retry_equivalence_group(equivalence_group_id,budget_window_id,capability_id,fingerprint_version,semantic_fingerprint)
+		values($1,$2,$3,$4,$5) on conflict(budget_window_id,capability_id,fingerprint_version,semantic_fingerprint)
+		do update set semantic_fingerprint=excluded.semantic_fingerprint returning equivalence_group_id
+	)
+	insert into ouf_mcp.retry_guard(equivalence_group_id,equivalent_attempts)
+	select equivalence_group_id,1 from retry_group where true
+	on conflict(equivalence_group_id) do update set equivalent_attempts=ouf_mcp.retry_guard.equivalent_attempts+1,updated_at=transaction_timestamp()
+	returning equivalence_group_id,equivalent_attempts,blocked,blocking_attempts`,
+		groupID, windowID, in.CapabilityID, in.FingerprintVersion, in.SemanticFingerprint).Scan(&groupID, &attempts, &blocked, &blocking)
 	if err != nil {
 		return orchestration.AdmissionDecision{}, err
 	}
 	if blocking > 0 {
+		if in.BatchDiscovery {
+			return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(ErrGroupLocked,
+				"ADMISSION_WINDOW_WAIT", "EQUIVALENT_ATTEMPTS", now, windowEnd)
+		}
 		return orchestration.AdmissionDecision{}, ErrGroupLocked
 	}
 	if blocked || (!in.StatusRead && attempts >= in.RetryThreshold) {
 		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "TOOL_SELECTION_STALL", "EQUIVALENT_ATTEMPTS", now, windowEnd)
 	}
-	if in.AttemptID == uuid.Nil {
-		in.AttemptID = uuid.New()
-	}
-	_, err = tx.Exec(ctx, `insert into ouf_mcp.tool_attempt(attempt_id,service_principal_id,principal_id,tenant_id,capability_id,operation_class,manifest_checksum,idempotency_key,request_hash,correlation_id,state,dispatch_state) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'ADMITTED','NOT_DISPATCHED')`, in.AttemptID, in.Identity.ServicePrincipalID, in.Identity.PrincipalID, in.Identity.TenantID, in.CapabilityID, in.OperationClass, in.ManifestChecksum, in.IdempotencyKey, in.RequestHash, in.CorrelationID)
-	if err != nil {
-		return orchestration.AdmissionDecision{}, err
-	}
-	_, err = tx.Exec(ctx, `insert into ouf_mcp.idempotency_claim(service_principal_id,principal_id,tenant_id,owner,capability_id,operation_class,idempotency_key,request_hash,attempt_id,discovery_owner_key)
-		values($1,$2,$3,$4,$5,$6,$7,$8,$9,case when $5='ouf.semantic.discovery' and $6='COMMAND' then $7 end)`, in.Identity.ServicePrincipalID, in.Identity.PrincipalID, in.Identity.TenantID, in.Owner, in.CapabilityID, in.OperationClass, in.IdempotencyKey, in.RequestHash, in.AttemptID)
-	if err == nil {
-		_, err = tx.Exec(ctx, `insert into ouf_mcp.attempt_admission_context values($1,$2,$3,$4,$5,$6,$7,$8,$9)`, in.AttemptID, windowID, groupID, in.Owner, in.Identity.ActorType, in.Identity.AuthenticationContextRef, in.AuthorizationDecisionRef, in.SemanticFingerprint, in.FingerprintVersion)
-	}
-	if err == nil {
-		_, err = tx.Exec(ctx, `insert into ouf_mcp.budget_reservation(reservation_id,attempt_id,budget_window_id,reserved_tool_calls,reserved_result_bytes,state,created_at,reserved_distinct_objects_max) values($1,$2,$3,$4,$5,'RESERVED',transaction_timestamp(),$6)`, uuid.New(), in.AttemptID, windowID, calls, in.Maximum.ResultBytes, in.Maximum.DistinctObjects)
-	}
-	if err == nil {
-		_, err = tx.Exec(ctx, `update ouf_mcp.budget_window set reserved_tool_calls=reserved_tool_calls+$2,reserved_result_bytes=reserved_result_bytes+$3,reserved_distinct_objects=reserved_distinct_objects+$4 where budget_window_id=$1`, windowID, calls, in.Maximum.ResultBytes, in.Maximum.DistinctObjects)
-	}
-	if err != nil {
+	// Send the ordered writes together while the serializable transaction holds the window lock.
+	var writes pgx.Batch
+	writes.Queue(`insert into ouf_mcp.tool_attempt(attempt_id,service_principal_id,principal_id,tenant_id,capability_id,operation_class,manifest_checksum,idempotency_key,request_hash,correlation_id,state,dispatch_state) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'ADMITTED','NOT_DISPATCHED')`, in.AttemptID, in.Identity.ServicePrincipalID, in.Identity.PrincipalID, in.Identity.TenantID, in.CapabilityID, in.OperationClass, in.ManifestChecksum, in.IdempotencyKey, in.RequestHash, in.CorrelationID)
+	writes.Queue(`insert into ouf_mcp.idempotency_claim(service_principal_id,principal_id,tenant_id,owner,capability_id,operation_class,idempotency_key,request_hash,attempt_id,discovery_owner_key,batch_discovery_worker)
+		values($1,$2,$3,$4,$5,$6,$7,$8,$9,case when $5='ouf.semantic.discovery' and $6='COMMAND' and not $10::boolean then $7 end,$10)`, in.Identity.ServicePrincipalID, in.Identity.PrincipalID, in.Identity.TenantID, in.Owner, in.CapabilityID, in.OperationClass, in.IdempotencyKey, in.RequestHash, in.AttemptID, in.BatchDiscovery)
+	writes.Queue(`insert into ouf_mcp.attempt_admission_context values($1,$2,$3,$4,$5,$6,$7,$8,$9)`, in.AttemptID, windowID, groupID, in.Owner, in.Identity.ActorType, in.Identity.AuthenticationContextRef, in.AuthorizationDecisionRef, in.SemanticFingerprint, in.FingerprintVersion)
+	writes.Queue(`insert into ouf_mcp.budget_reservation(reservation_id,attempt_id,budget_window_id,reserved_tool_calls,reserved_result_bytes,state,created_at,reserved_distinct_objects_max) values($1,$2,$3,$4,$5,'RESERVED',transaction_timestamp(),$6)`, uuid.New(), in.AttemptID, windowID, calls, in.Maximum.ResultBytes, in.Maximum.DistinctObjects)
+	writes.Queue(`update ouf_mcp.budget_window set reserved_tool_calls=reserved_tool_calls+$2,reserved_result_bytes=reserved_result_bytes+$3,reserved_distinct_objects=reserved_distinct_objects+$4 where budget_window_id=$1`, windowID, calls, in.Maximum.ResultBytes, in.Maximum.DistinctObjects)
+	if err := tx.SendBatch(ctx, &writes).Close(); err != nil {
 		return orchestration.AdmissionDecision{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return orchestration.AdmissionDecision{}, err
 	}
-	return orchestration.AdmissionDecision{AttemptID: in.AttemptID}, nil
+	return orchestration.AdmissionDecision{AttemptID: in.AttemptID, SourceAPIRead: readBudget}, nil
 }
 
 func (s *Store) Reconcile(ctx context.Context, id uuid.UUID, actual orchestration.Cost, outcome orchestration.AttemptOutcome) error {
@@ -292,11 +377,36 @@ func (s *Store) Reconcile(ctx context.Context, id uuid.UUID, actual orchestratio
 	defer func() { _ = tx.Rollback(ctx) }()
 	var windowID uuid.UUID
 	var calls, bytes, objects int64
-	var state string
-	if err = tx.QueryRow(ctx, `select budget_window_id,reserved_tool_calls,reserved_result_bytes,reserved_distinct_objects_max,state from ouf_mcp.budget_reservation where attempt_id=$1 for update`, id).Scan(&windowID, &calls, &bytes, &objects, &state); err != nil {
+	var state, capability string
+	if err = tx.QueryRow(ctx, `select r.budget_window_id,r.reserved_tool_calls,r.reserved_result_bytes,r.reserved_distinct_objects_max,r.state,a.capability_id
+		from ouf_mcp.budget_reservation r join ouf_mcp.tool_attempt a using(attempt_id) where r.attempt_id=$1 for update of r`, id).Scan(&windowID, &calls, &bytes, &objects, &state, &capability); err != nil {
 		return err
 	}
 	if state == "RECONCILED" {
+		return tx.Commit(ctx)
+	}
+	sourceAPIRead := orchestration.IsSourceAPIRead(capability)
+	if (sourceAPIRead || capability == "ouf.source.api.prepare") && state != "RESERVED" {
+		return errors.New("source API attempt already in recovery")
+	}
+	if obs := outcome.Observation; obs.Reason != "" {
+		var due *time.Time
+		if !obs.Due.IsZero() {
+			due = &obs.Due
+		}
+		if err = execOne(ctx, tx, `update ouf_mcp.tool_attempt set owner_due=$2,owner_due_reason=$3,owner_code=$4,owner_status=$5,owner_selector=nullif($6,'')
+			where attempt_id=$1`, id, due, obs.Reason, obs.Code, obs.Status, outcome.ObservationSelector); err != nil {
+			return err
+		}
+		// Retain the owner's route clock even if the column checkpoint is interrupted.
+		if outcome.BatchRoute != "" && due != nil && (obs.Status == 429 || obs.Status == 503) {
+			if _, err = tx.Exec(ctx, extendBatchRoutePause, outcome.BatchRoute, *due); err != nil {
+				return err
+			}
+		}
+	}
+	if outcome.Uncertain {
+		// Keep the dispatch lease and all reservations for UNKNOWN recovery.
 		return tx.Commit(ctx)
 	}
 	final := "FAILED"
@@ -311,21 +421,141 @@ func (s *Store) Reconcile(ctx context.Context, id uuid.UUID, actual orchestratio
 		_, err = tx.Exec(ctx, `update ouf_mcp.budget_reservation set state='RECONCILED',actual_tool_calls=$2,actual_result_bytes=$3,actual_distinct_objects=$4,reconciled_at=transaction_timestamp() where attempt_id=$1`, id, actual.ToolCalls, actual.ResultBytes, actual.DistinctObjects)
 	}
 	if err == nil {
-		_, err = tx.Exec(ctx, `update ouf_mcp.tool_attempt set state=$2,dispatch_state='ACKNOWLEDGED',backend_request_id=coalesce(backend_request_id,$3),replay_result_id=$4,lease_until=null,completed_at=transaction_timestamp(),lock_version=lock_version+1 where attempt_id=$1`, id, final, outcome.BackendRequestID, outcome.ResultID)
+		_, err = tx.Exec(ctx, `update ouf_mcp.tool_attempt set state=$2,dispatch_state='ACKNOWLEDGED',backend_request_id=coalesce(backend_request_id,$3),replay_result_id=$4,
+			outcome_code=case when capability_id like 'ouf.source.api.%' then
+				case when $5::text in ('ONB_API_SOURCE_UNAVAILABLE','SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED','SOURCE_API_RECEIPT_ABSENT','SUCCEEDED')
+					then $5 else 'OWNER_REQUEST_REJECTED' end
+				else coalesce(nullif($6, ''),outcome_code) end,
+			lease_until=null,completed_at=transaction_timestamp(),lock_version=lock_version+1 where attempt_id=$1`, id, final, outcome.BackendRequestID, outcome.ResultID, outcome.Code, outcome.AdoptionRefusalCode)
 	}
 	if err != nil {
 		return err
 	}
+	if b := outcome.SourceAPIRead; b != nil {
+		err = execOne(ctx, tx, `update ouf_mcp.source_api_read_budget set active_attempt=null,
+			not_before=$2,deadline=least(deadline,$3),exhausted=$4,outcome_code=$5 where active_attempt=$1`,
+			id, b.NotBefore, b.Deadline, b.Exhausted, b.Code)
+	} else if sourceAPIRead {
+		_, err = tx.Exec(ctx, `delete from ouf_mcp.source_api_read_budget where active_attempt=$1`, id)
+	}
+	if err != nil {
+		return err
+	}
+	if outcome.Success && outcome.ColumnDecision != nil {
+		if err = finishColumnDecision(ctx, tx, id, *outcome.ColumnDecision); err != nil {
+			return err
+		}
+	}
 	return tx.Commit(ctx)
 }
 
+const ownerObservationScope = ` from ouf_mcp.tool_attempt
+	where service_principal_id=$1 and principal_id=$2 and tenant_id=$3 and owner_selector=`
+const latestOwnerDue = ` and owner_selector is not null and owner_due is not null order by owner_due desc,attempt_id limit 1`
+const ownerObservationColumns = `owner_due,owner_due_reason,owner_code,owner_status`
+
+// Both branches are identity-scoped. The plan branch can look up each clock
+// by its primary key from the analyses found by profile_analysis_actor.
+func discoveryObservationQuery(selector, legacySelector, request string) string {
+	return `select ` + ownerObservationColumns + ` from (
+		select attempt.*,k.source from unnest(array[` + selector + `,` + legacySelector + `]::text[]) with ordinality as k(selector,source)
+		cross join lateral (select ` + ownerObservationColumns + ownerObservationScope + `k.selector` + latestOwnerDue + `) attempt
+		where k.selector is not null
+		union all
+		(select w.not_before,w.reason,w.observation_code,w.observation_status,3
+		from ouf_mcp.profile_analysis p join ouf_mcp.analysis_owner_due w on w.analysis_id=p.analysis_id
+		where p.service_principal_id=$1 and p.principal_id=$2 and p.tenant_id=$3 and w.request_id=` + request + `
+		order by w.not_before desc,p.analysis_id limit 1)
+	) observations order by owner_due desc,source limit 1`
+}
+
+type ownerObservationQueryer interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+func (s *Store) ReadOwnerObservation(ctx context.Context, identity orchestration.Identity, selector string) (orchestration.OwnerObservation, error) {
+	return readOwnerObservation(ctx, s.pool, analysis.IdentityScope(identity), selector)
+}
+
+func (s *Store) ReadDiscoveryObservation(ctx context.Context, identity orchestration.Identity, selector, legacySelector, request string) (orchestration.OwnerObservation, error) {
+	return readDiscoveryObservation(ctx, s.pool, analysis.IdentityScope(identity), selector, legacySelector, request)
+}
+
+func readDiscoveryObservation(ctx context.Context, q ownerObservationQueryer, scope analysis.Scope, selector, legacySelector, request string) (orchestration.OwnerObservation, error) {
+	id, err := uuid.Parse(request)
+	if err != nil {
+		return readOwnerObservation(ctx, q, scope, selector)
+	}
+	return scanOwnerObservation(q.QueryRow(ctx, discoveryObservationQuery("$4", "nullif($5,'')", "$6"),
+		scope.Service, scope.Principal, scope.Tenant, selector, legacySelector, id))
+}
+
+func readOwnerObservation(ctx context.Context, q ownerObservationQueryer, scope analysis.Scope, selector string) (orchestration.OwnerObservation, error) {
+	return scanOwnerObservation(q.QueryRow(ctx, `select `+ownerObservationColumns+ownerObservationScope+`$4`+latestOwnerDue,
+		scope.Service, scope.Principal, scope.Tenant, selector))
+}
+
+func scanOwnerObservation(row pgx.Row) (orchestration.OwnerObservation, error) {
+	var obs orchestration.OwnerObservation
+	err := row.Scan(&obs.Due, &obs.Reason, &obs.Code, &obs.Status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return obs, nil
+	}
+	return obs, err
+}
+
+func readOwnerDues(ctx context.Context, tx pgx.Tx, scope analysis.Scope, selectors map[string]string) (map[string]time.Time, error) {
+	if len(selectors) == 0 {
+		return nil, nil
+	}
+	keys, requests := make([]string, 0, len(selectors)), make([]string, 0, len(selectors))
+	for request, selector := range selectors {
+		keys, requests = append(keys, selector), append(requests, request)
+	}
+	// One statement for the page, using the same lookup as public reads.
+	rows, err := tx.Query(ctx, `select ref.request,observation.owner_due
+		from unnest($4::text[],$5::text[]) as ref(key,request) cross join lateral
+		(`+discoveryObservationQuery("ref.key", "null::text", "ref.request::uuid")+`) observation`,
+		scope.Service, scope.Principal, scope.Tenant, keys, requests)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	dues := make(map[string]time.Time, len(selectors))
+	for rows.Next() {
+		var request string
+		var due time.Time
+		if err := rows.Scan(&request, &due); err != nil {
+			return nil, err
+		}
+		dues[request] = due
+	}
+	return dues, rows.Err()
+}
+
 func (s *Store) Dispatch(ctx context.Context, id uuid.UUID, backendRequestID string, lease time.Duration, expected int64) error {
+	if batch, ok := analysis.BatchDispatchFromContext(ctx); ok {
+		return s.dispatchBatchAttempt(ctx, batch, id, backendRequestID, lease, expected)
+	}
 	_, err := s.MarkRunning(ctx, id, backendRequestID, lease, expected)
 	return err
 }
+
+const markRunningSQL = `update ouf_mcp.tool_attempt set state='RUNNING',dispatch_state='DISPATCHED',backend_request_id=$2,
+	started_at=transaction_timestamp(),lease_until=transaction_timestamp()+$3::interval,lock_version=lock_version+1
+	where attempt_id=$1 and state='ADMITTED' and dispatch_state='NOT_DISPATCHED' and lock_version=$4
+	and (capability_id not in ('ouf.source.api.read','ouf.source.api.bindings.read','ouf.source.api.collections.read')
+	 or exists (select from ouf_mcp.source_api_read_budget b where b.active_attempt=tool_attempt.attempt_id
+	 and not b.exhausted and b.not_before<=clock_timestamp() and clock_timestamp()+$3::interval<b.deadline))
+	and (capability_id <> 'ouf.source.api.prepare' or exists (select from ouf_mcp.source_api_intent i
+	 where i.service_principal_id=tool_attempt.service_principal_id and i.principal_id=tool_attempt.principal_id
+	 and i.tenant_id=tool_attempt.tenant_id and i.admission_key::text=tool_attempt.idempotency_key
+	 and i.not_before<=clock_timestamp() and clock_timestamp()+$3::interval<=i.deadline))
+	returning attempt_id,state,dispatch_state,request_hash,lock_version`
+
 func (s *Store) MarkRunning(ctx context.Context, id uuid.UUID, backendRequestID string, lease time.Duration, expected int64) (Attempt, error) {
 	var out Attempt
-	err := s.pool.QueryRow(ctx, `update ouf_mcp.tool_attempt set state='RUNNING',dispatch_state='DISPATCHED',backend_request_id=$2,started_at=transaction_timestamp(),lease_until=transaction_timestamp()+$3::interval,lock_version=lock_version+1 where attempt_id=$1 and state='ADMITTED' and dispatch_state='NOT_DISPATCHED' and lock_version=$4 returning attempt_id,state,dispatch_state,request_hash,lock_version`, id, backendRequestID, lease.String(), expected).Scan(&out.ID, &out.State, &out.DispatchState, &out.RequestHash, &out.LockVersion)
+	err := s.pool.QueryRow(ctx, markRunningSQL, id, backendRequestID, lease.String(), expected).Scan(&out.ID, &out.State, &out.DispatchState, &out.RequestHash, &out.LockVersion)
 	return out, err
 }
 func (s *Store) AppendAudit(ctx context.Context, eventType, actorType, servicePrincipal string, attemptID *uuid.UUID, manifestChecksum string, safeDetail []byte) error {

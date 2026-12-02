@@ -1,0 +1,338 @@
+package analysis
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
+)
+
+const BatchMode = "BATCH_V1"
+const BatchMaxResultBytes = 8192
+const BatchMaxItems = 8
+
+type BatchStart struct {
+	ID        string
+	Profile   Profile
+	CreatedAt time.Time `json:"-"`
+	Epoch     string
+	Authority string
+	Mandate   BatchMandate `json:"-"`
+	Revision  int64
+	Seeded    bool
+}
+
+type BatchPreviewColumn struct {
+	Name string `json:"-"`
+	BatchColumnMetadata
+	Intent string `json:"intent"`
+}
+
+type BatchColumnMetadata struct {
+	DataType string            `json:"dataType"`
+	Examples []json.RawMessage `json:"examples"`
+}
+
+type BatchStore interface {
+	ReadBatchStart(context.Context, Scope, string, string) (BatchStart, error)
+	LookupBatchStartCommand(context.Context, Scope, string, string, string) (BatchStart, bool, error)
+	SaveBatchStart(context.Context, Scope, string, string, string, BatchStart) (BatchStart, error)
+	BatchPreviewProgress(context.Context, Scope, string, string, string) (Profile, int, error)
+	SaveBatchPreviewPage(context.Context, Scope, string, string, string, Profile, int, []BatchPreviewColumn) error
+}
+
+func BatchAnalysisID(scope Scope, profile Profile, epoch string) string {
+	identity := []any{ProfileVersion, BatchMode, scope, profile.AssetID, profile.ProfileID, epoch}
+	if profile.UnitRef != "" {
+		identity = append(identity, profile.UnitRef)
+	}
+	return Digest(identity)
+}
+
+func ValidBatchProfile(p Profile) bool {
+	return p.Valid() && (p.UnitRef == "" || batchUnitSupported(p.UnitRef))
+}
+
+func batchUnitSupported(unitRef string) bool {
+	return strings.HasPrefix(unitRef, "sheet:") || unitRef == "collection:0"
+}
+
+// BatchPreviewProfile pins the first owner page for the public preview entry.
+func BatchPreviewProfile(body []byte, asset, profile string, limit int) (Profile, error) {
+	pin, _, err := previewPage(body, asset, profile, Profile{}, 0, limit)
+	return pin, err
+}
+
+func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, asset, profile, hash, key, proof string, unit *UnitProfileRef) (BatchStart, error) {
+	store, ok := c.Store.(BatchStore)
+	mandates, configured := c.Store.(BatchMandateStartStore)
+	gateway, _ := ctx.Value(batchMandateContextKey{}).(BatchMandateGateway)
+	if !ok || !configured || gateway == nil {
+		return BatchStart{}, ErrUnavailable
+	}
+	if i.ActorType != "HUMAN" || i.Delegation == "" || proof == "" {
+		return BatchStart{}, orchestration.ErrUnauthorized
+	}
+	collection := unit != nil && unit.UnitRef == "collection:0"
+	if collection {
+		if !unit.Valid() || asset != "" || profile != "" || hash != "" {
+			return BatchStart{}, ErrInvalid
+		}
+		profile, hash = unit.ProfileID, strings.TrimPrefix(unit.SchemaHash, "sha256:")
+	}
+	command, err := uuid.Parse(key)
+	if (!collection && !CanonicalUUID(asset)) || !CanonicalUUID(profile) || err != nil || command.String() != key || command.Version() != 4 ||
+		command.Variant() != uuid.RFC4122 || !ValidBatchHash(hash) {
+		return BatchStart{}, ErrInvalid
+	}
+	requested := Profile{AssetID: asset, ProfileID: profile, SchemaHash: "sha256:" + hash}
+	intentParts := []any{BatchMode, asset, profile, requested.SchemaHash}
+	if unit != nil {
+		if !unit.Valid() || !batchUnitSupported(unit.UnitRef) || unit.ProfileID != profile || unit.SchemaHash != requested.SchemaHash {
+			return BatchStart{}, ErrInvalid
+		}
+		requested.UnitRef, requested.Version = unit.UnitRef, unit.Version
+		intentParts = append(intentParts, unit)
+	}
+	epoch, err := c.Epoch(ctx, i, requested.UnitRef)
+	if err != nil {
+		return BatchStart{}, err
+	}
+	checksum, err := c.Manifest.Checksum()
+	if err != nil {
+		return BatchStart{}, err
+	}
+	scope := IdentityScope(i)
+	authority := BatchAuthorityBinding(i)
+	intent := Digest(intentParts)
+	if start, found, err := store.LookupBatchStartCommand(ctx, scope, checksum, key, intent); found || err != nil {
+		if err == nil && start.Epoch != epoch {
+			err = ErrEpochChanged
+		}
+		if err == nil && start.Authority != "" && start.Authority != authority {
+			err = ErrScope
+		}
+		if err == nil && !matchesBatchProfile(start.Profile, requested) {
+			err = ErrProfile
+		}
+		if err != nil {
+			return start, err
+		}
+		if start.Seeded && start.Mandate.StartRef != "" {
+			return c.issueBatchMandate(ctx, mandates, gateway, start, proof)
+		}
+	}
+	id := BatchAnalysisID(scope, requested, epoch)
+	start, err := store.ReadBatchStart(ctx, scope, id, checksum)
+	if err != nil && !errors.Is(err, ErrScope) {
+		return BatchStart{}, err
+	}
+	if start.Mandate.StartRef != "" {
+		if start.Mandate.CommandKey == key && start.Authority == authority && matchesBatchProfile(start.Profile, requested) {
+			return c.issueBatchMandate(ctx, mandates, gateway, start, proof)
+		}
+		return BatchStart{}, ErrConflict
+	}
+	prepared, err := gateway.Prepare(ctx, proof)
+	if err != nil {
+		return BatchStart{}, err
+	}
+	binding, valid := DecodeBatchStartBinding(prepared.StartBinding)
+	if !ValidBatchHash(epoch) || !ValidBatchAttempt(prepared.Ref) || prepared.Generation != 1 || prepared.Version != 0 ||
+		prepared.State != "PENDING" || prepared.AnalysisID != "" || prepared.ExpiresAtMs <= 0 ||
+		!valid || !binding.matches(i, prepared.Ref, asset, profile, hash, key) ||
+		(collection && (binding.UnitProfileRef == nil || *binding.UnitProfileRef != *unit)) {
+		return BatchStart{}, ErrUnavailable
+	}
+	if !start.Seeded {
+		pin, err := c.prepareBatchProfile(ctx, i, store, checksum, id, epoch, requested, unit, start.Profile)
+		if err != nil {
+			return BatchStart{}, err
+		}
+		start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority}
+	}
+	if !matchesBatchProfile(start.Profile, requested) {
+		return BatchStart{}, ErrProfile
+	}
+	pending := BatchMandate{StartRef: prepared.Ref, StartBinding: prepared.StartBinding, CommandKey: key, Generation: prepared.Generation}
+	saved, err := mandates.SaveBatchMandateStart(ctx, scope, checksum, key, intent, start, pending)
+	if err == nil && saved.Epoch != epoch {
+		err = ErrEpochChanged
+	}
+	if err == nil && saved.Authority != "" && saved.Authority != authority {
+		err = ErrScope
+	}
+	if err != nil {
+		return saved, err
+	}
+	return c.issueBatchMandate(ctx, mandates, gateway, saved, proof)
+}
+
+func matchesBatchProfile(pin, requested Profile) bool {
+	return pin.AssetID == requested.AssetID && pin.ProfileID == requested.ProfileID && pin.SchemaHash == requested.SchemaHash &&
+		pin.UnitRef == requested.UnitRef && (requested.Version == 0 || pin.Version == requested.Version)
+}
+
+func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Identity, store BatchStore, checksum, id, epoch string, requested Profile, unit *UnitProfileRef, retained Profile) (Profile, error) {
+	pageSize := c.PreviewPageSize
+	if pageSize == 0 {
+		limits, err := SummaryLimits(c.Manifest)
+		if err != nil {
+			return Profile{}, err
+		}
+		pageSize = limits.PreviewPageSize
+	}
+	if pageSize < 1 || pageSize > 128 {
+		return Profile{}, ErrInvalid
+	}
+	if retained.Valid() && !matchesBatchProfile(retained, requested) {
+		return Profile{}, ErrProfile
+	}
+	scope := IdentityScope(i)
+	pin, offset, err := store.BatchPreviewProgress(ctx, scope, id, checksum, epoch)
+	if err != nil {
+		return Profile{}, err
+	}
+	for offset == 0 || offset < pin.ColumnCount {
+		body, err := c.readOwnedProfilePage(ctx, i, checksum, requested.AssetID, requested.ProfileID, unit, offset, pageSize)
+		if err != nil {
+			return Profile{}, err
+		}
+		page, cols, err := verifiedProfilePage(body, requested.AssetID, requested.ProfileID, unit, pin, offset, pageSize)
+		if err != nil {
+			return Profile{}, err
+		}
+		if !matchesBatchProfile(page, requested) || (retained.Valid() && page != retained) {
+			return Profile{}, ErrProfile
+		}
+		pageObject := previewObject(body)
+		columns := make([]BatchPreviewColumn, len(cols))
+		for n, col := range cols {
+			metadata := previewObject(col.Raw)
+			dataType := "unknown"
+			for _, key := range []string{"dataType", "inferredType", "inferredDataType", "type"} {
+				if value, ok := metadata[key].(string); ok && value != "" && utf8.RuneCountInString(value) <= 80 && !strings.ContainsRune(value, 0) {
+					dataType = value
+					break
+				}
+			}
+			columns[n] = BatchPreviewColumn{Name: col.Name, Intent: ColumnIntent(col.Name), BatchColumnMetadata: BatchColumnMetadata{
+				DataType: dataType, Examples: previewExamples(pageObject, metadata, 2),
+			}}
+		}
+		if err = store.SaveBatchPreviewPage(ctx, scope, id, checksum, epoch, page, offset, columns); err != nil {
+			return Profile{}, err
+		}
+		pin, offset = page, offset+len(columns)
+	}
+	if !matchesBatchProfile(pin, requested) || (retained.Valid() && pin != retained) {
+		return Profile{}, ErrProfile
+	}
+	current, err := c.Epoch(ctx, i, requested.UnitRef)
+	if err == nil && current != epoch {
+		err = ErrEpochChanged
+	}
+	return pin, err
+}
+
+func (c Coordinator) readOwnedProfilePage(ctx context.Context, i orchestration.Identity, checksum, asset, profile string, unit *UnitProfileRef, offset, limit int) ([]byte, error) {
+	tool := previewTool("")
+	if unit != nil {
+		tool = previewTool(unit.UnitRef)
+	}
+	preview, ok := Find(c.Manifest, tool)
+	if !ok || preview.PublicationState != "ACTIVE" {
+		return nil, ErrUnavailable
+	}
+	args := map[string]any{"profileId": profile, "offset": offset, "limit": limit}
+	if unit == nil {
+		args["view"], args["assetId"] = "COLUMNS", asset
+	} else {
+		args["view"], args["unitRef"] = "UNIT", unit.UnitRef
+	}
+	raw, _ := json.Marshal(args)
+	var budget string
+	if unit != nil && unit.UnitRef == "collection:0" {
+		budget = orchestration.ManagedSchemaBudgetProfile
+	}
+	r, err := c.Service.Call(ctx, orchestration.Invocation{BudgetProfile: budget, Identity: i, CapabilityID: preview.CapabilityID, Owner: preview.Owner, OperationClass: "READ", GatewayBindingRef: preview.GatewayBindingRef, ManifestChecksum: checksum, Arguments: raw, IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, Timeout: 10 * time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 1 << 20}})
+	if err != nil {
+		return nil, err
+	}
+	if r.Problem != nil {
+		switch r.Problem.Status {
+		case http.StatusForbidden:
+			return nil, &OwnerDenial{ReasonCode: r.Problem.Code, CapabilityID: preview.CapabilityID, PolicyVersion: r.Problem.PolicyVersion}
+		case http.StatusTooManyRequests, http.StatusServiceUnavailable:
+			return nil, ErrUnavailable
+		}
+		if unit != nil {
+			if err := OwnerUnitError(r.Problem.Code); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if r.Replay || r.Problem != nil {
+		return nil, ErrProfile
+	}
+	return r.Body, nil
+}
+
+func previewObject(raw []byte) map[string]any {
+	var out map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	_ = decoder.Decode(&out)
+	return out
+}
+
+func PreviewAllowsExamples(metadata map[string]any) bool {
+	for _, key := range []string{"redacted", "valuesRedacted", "distinctValuesRedacted"} {
+		if flag, present := metadata[key]; present && flag != false {
+			return false
+		}
+	}
+	for _, key := range []string{"dataAccessLabel", "accessLabel"} {
+		if label, present := metadata[key]; present && label != "OPEN" && label != "PUBLIC" {
+			return false
+		}
+	}
+	return true
+}
+
+// Retain only scalars from the owner's filtered distinct list.
+func previewExamples(page, column map[string]any, limit int) []json.RawMessage {
+	examples := make([]json.RawMessage, 0, limit)
+	if !PreviewAllowsExamples(page) || !PreviewAllowsExamples(column) {
+		return examples
+	}
+	values, _ := column["distinctValues"].([]any)
+	for _, value := range values {
+		switch v := value.(type) {
+		case string:
+			marker := strings.ToUpper(strings.Trim(v, " []<>*"))
+			if marker == "" || marker == "REDACTED" || marker == "MASKED" || utf8.RuneCountInString(v) > 256 || strings.ContainsRune(v, 0) {
+				continue
+			}
+		case bool, json.Number, float64, int:
+		default:
+			continue
+		}
+		raw, err := json.Marshal(value)
+		if err == nil && !slices.ContainsFunc(examples, func(other json.RawMessage) bool { return bytes.Equal(raw, other) }) {
+			examples = append(examples, raw)
+			if len(examples) == limit {
+				break
+			}
+		}
+	}
+	return examples
+}

@@ -46,3 +46,42 @@ func TestPublishedBatchGatewaySnapshot(t *testing.T) { // MCP-50T-01
 	}
 	t.Fatal("missing published batch")
 }
+
+func TestAnalysisManifestCompatibilityIsPinnedPerPublicationState(t *testing.T) {
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.PredecessorVersion != "1.23.0-source-api-schema-change-v1" {
+		t.Fatal("invalid integration manifest predecessor", m.PredecessorVersion)
+	}
+	for i, c := range m.Capabilities {
+		if c.ToolName != "semantic.search.batch" {
+			continue
+		}
+		for _, tc := range []struct{ state, current, trainV, geo, f2, mandate, batch, service, discovery, history, onboarding, predecessor, t2, run string }{
+			{"ACTIVE", "a92704287569c8ba60a935efdcec01214d2fc8c55062ebfd0c8a4f35bdb32dc4", "a921e8f8d33eefa0dc9a370f3282729fce2e8b98383c240fb9b108fca2aee895", "a63b9b76e4df9324c7a00e292406d0ceed76a2b92a56da683e51d9180d43cea6", "7fb977dc7761545a0377bae5758a222f797a09a621116e64a262e88af9e55780", "03c63fd829636f176eef2b796a9812db9cdcd1e27157a930cecf29e92422e435", "e7e6f5813ddaa6093f7ca632c8747b5721cf666ceae70ee08870fba02a944cd8", servicePredecessorActive,
+				"3be35916aed3ecbd914764ccc0650a17d718c49f810e2c4818ac6cf2428c981a", "7172623aaf380a14a7833b0ca57e814534afe6a427674f34955f2be606066b19", "08862439ab1b90c615bbaa8bad44e9bf4ebcdfbbdd650a8c6cc5abc60a75c984", "0c624454825ebc571690961be309c38d27d78e96ab64e7903ea99c359c4f8daa", "9f6230a41e495fb5e77b2a34a685871c6bab3994454cac4ea2e0e5045cce2b99", "acbf092d960182a1d9c68118f93a3b7b30093aee91f816191a429d1d79ff2026"},
+			{"INACTIVE", "f5092a1ea3977882c947db4b22323f737007003c3ad63bc658243e4cb9ac6c86", "e3c15a19bd43021d814389e0de0237f0c4f6aaf3f969144739f02e113359b12f", "75ebc69d25ed8792006f7dc9d50b9a26cabfd24150e8af1880540f25594ac960", "19e472ca950cc2715fd66abc5f05455c0afa4014d88453a6e3c8d5fd192740a2", "3f05576e964f3b0701205957e3fd0afaf912ac56737fb96f2e1b9b5c0755b249", "69068a4131dbbbf64547992769c0dc7459150644da5b159a3dc71b425b711acb", "c7fb1fb1603afce39efab853676e831870792d78fea4f7507a28aa17177ea8e6",
+				"1df860e9f539a0ca13b21c700cca7b30c9fd2bd2019808d4a6cd9bbe332f6de5", "6148bea615ac223c448c17930a181ca8ea7b93a124d55bcbcc4331712ee4a8cb", "3af54401e8228fec468659aee03591e45183c1e3d54f7ab52d973b94f442fb0e", "42cdc29936d851ef039488b4ba3488be3aadcb4e03b45906e4de9ae22b424e2f", "0cd5c077c0861eb7320424d775360318a2ad5ec30fcdcb27dba3820ccaf63355", "a1e3520a37b6ff92d5e8e69e9336162fdebba4f5ee39dd30c6d4c4c831b89cc7"},
+			{"ABSENT", "5e5aaa06268da02db8a5c69b6865950efdce02be39efd76df4f6076800885cdf", "1e8282cd25f55e5d0f0eba517b533c6d95c46bd3bf969f8ee410cf47b8c202f4", "624a87cb7c37d65dac42f3b86702fc7e76db2a7b170355c2326c67bd34b46848", "c57655b10075c4833d89acea63003f967c313e38b4193bca760b43fabbda25e8", "0238f978c6184b9703417c567bfc3fb722ffa8eeafa7b1a81c164d39f33e2cdb", "af7ac12ca605d6668a9ec81e83bd693be7d03ee4c4e2c974e23c3426596f44b9", "30e36b213832149b121d7e490e8b412e18cd6abb3626ef7ce9dd361596e01618",
+				"3e41958b9fabcfbc02d640d82de5fb4211db56931ab6cb36fb31ac9f2ae0ad1b", "5350664e3cca34f63afe279ff1d3a1e4a0ed25025886b5e428bd651bed35474e", "8b12709d6a4bcac49a53c5bb53cb8f9b668529d48a9ae61bd8da35d1bc295c45", "e7ee7a2c2ed3030133a96f20a7c416bd158c38cc9775cb1b59503842c2f008ab", "3e4f2d93f5f152e2bbc26ff06735fd71bb9d280c1358393ca6aa9d4c7663e5d4", "b077b45a44f3dff8b2084f551b7cca6a7b8a846a11701627636e05d96b169d7a"},
+		} {
+			if tc.state == "ABSENT" {
+				m.Capabilities = append(m.Capabilities[:i], m.Capabilities[i+1:]...)
+			} else {
+				m.Capabilities[i].PublicationState = tc.state
+			}
+			sum, err := m.Checksum()
+			want := []string{tc.current, tc.trainV, tc.f2, tc.geo, tc.service, tc.mandate, tc.batch, tc.discovery, tc.history, tc.onboarding, tc.predecessor, tc.t2, tc.run, "01d00a53be5614115924b4775e0d098938ebae2e8e713ef8dd5b4c772e520c24"}
+			if err != nil || sum != tc.current || AnalysisPredecessor(sum) != tc.trainV || AnalysisCSVWriteManifest(sum) != tc.service || !reflect.DeepEqual(AnalysisManifests(sum), want) {
+				t.Fatal(tc.state, sum, err)
+			}
+		}
+		if got := AnalysisManifests("unknown"); !reflect.DeepEqual(got, []string{"unknown"}) {
+			t.Fatal(got)
+		}
+		return
+	}
+	t.Fatal("batch descriptor missing")
+}

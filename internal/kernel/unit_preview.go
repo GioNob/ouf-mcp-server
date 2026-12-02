@@ -1,0 +1,195 @@
+package kernel
+
+import (
+	"bytes"
+	"encoding/json"
+	"strconv"
+	"strings"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func unitProblem(p *orchestration.Problem, body []byte) *mcp.CallToolResult {
+	if p == nil || analysis.OwnerUnitError(p.Code) == nil {
+		return nil
+	}
+	if p.Code == "ONB_UNIT_REJECTED" {
+		var problem struct{ Rejection struct{ Code string } }
+		if json.Unmarshal(body, &problem) == nil && nextstep.UnitRejectionMessage(problem.Rejection.Code) != "" {
+			return workflowError(nextstep.Object{"code": p.Code, "retryable": false, "rejection": nextstep.Object{"code": problem.Rejection.Code}})
+		}
+	}
+	return errorResult(p.Code, false)
+}
+
+// A schema view may contain bounded distinct values. Row samples and owner
+// extensions have no place in the projection, including inside column metadata.
+func projectUnitPreview(args, body []byte) ([]byte, error) {
+	return projectSchemaPreview(args, body, false)
+}
+
+func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
+	var q struct {
+		View, ProfileID, AssetID, UnitRef, DistinctValuesCursor string
+		Limit, Offset                                           int
+	}
+	if json.Unmarshal(args, &q) != nil {
+		return nil, analysis.ErrInvalid
+	}
+	if q.View == "GEOMETRY" {
+		return projectGeometryPreview(body, q.ProfileID, q.UnitRef, q.Limit)
+	}
+	if q.View != "UNIT" && q.View != "UNITS" {
+		return body, nil
+	}
+	var meta struct {
+		ProfileVersion int
+		HasMore        *bool
+		NextOffset     *int
+		ColumnCount    int
+		Offset         *int
+	}
+	var obj map[string]any
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.UseNumber()
+	if !analysis.ValidEvidenceJSON(body) || json.Unmarshal(body, &meta) != nil || meta.ProfileVersion < 1 || meta.HasMore == nil || d.Decode(&obj) != nil {
+		return nil, analysis.ErrProfile
+	}
+	origin := unitFields(obj["origin"], "assetId mediaType")
+	asset, _ := origin["assetId"].(string)
+	if obj["profileId"] != q.ProfileID {
+		return nil, analysis.ErrProfile
+	}
+	if api {
+		origin = unitFields(obj["origin"], "bindingRef collection")
+		binding, _ := origin["bindingRef"].(string)
+		collection, _ := origin["collection"].(string)
+		if !analysis.ValidCollectionOrigin(binding, collection) || asset != "" || obj["unitKind"] != "COLLECTION" || q.UnitRef != "collection:0" || obj["sourceKind"] != "API" {
+			return nil, analysis.ErrProfile
+		}
+	} else if !analysis.CanonicalUUID(asset) || q.AssetID != "" && asset != q.AssetID || obj["sourceKind"] != "FILE" {
+		return nil, analysis.ErrProfile
+	}
+	out := unitFields(obj, "schema sourceKind profileId profileVersion nextOffset hasMore")
+	out["origin"] = origin
+	var field, keys string
+	switch q.View {
+	case "UNITS":
+		if obj["schema"] != "ouf.source-unit-inventory.v1" {
+			return nil, analysis.ErrProfile
+		}
+		out["readerVersion"], out["inventoryComplete"] = obj["readerVersion"], obj["inventoryComplete"]
+		out["unitSummary"] = unitFields(obj["unitSummary"], "unitCount readyUnits singleReadyUnitRef")
+		field, keys = "units", "unitRef unitKind name hidden status recordCount columnCount hasGeometry"
+		if q.Limit == 0 {
+			q.Limit = 64
+		}
+	case "UNIT":
+		if obj["schema"] != "ouf.source-unit-profile.v1" || obj["view"] != "UNIT" || obj["unitRef"] != q.UnitRef || (obj["status"] != "READY" && !(api && obj["status"] == "REJECTED")) {
+			return nil, analysis.ErrProfile
+		}
+		for k, v := range unitFields(obj, "view unitRef unitKind unitName status recordModel schemaHash columnsHash limitsProfile recordCount columnCount offset") {
+			out[k] = v
+		}
+		out["keys"] = unitFields(obj["keys"], "declared candidates")
+		out["geometry"] = nil
+		if obj["geometry"] != nil {
+			g := unitFields(obj["geometry"], "column geometryType dimensions srsId sourceCrs")
+			if geometry, ok := obj["geometry"].(map[string]any); ok && geometry["extent"] != nil {
+				if extent := projectExtent(geometry["extent"]); extent != nil {
+					g["extent"] = extent
+				}
+			}
+			out["geometry"] = g
+		}
+		params := map[string]any{}
+		source, _ := obj["readParameters"].(map[string]any)
+		for format, fields := range map[string]string{"csv": "delimiter encoding headerRow", "xlsx": "sheet sheetIndex headerRow dateSystem timeZone cellText", "geopackage": "layer geometryColumn sourceCrs"} {
+			if source[format] != nil {
+				params[format] = unitFields(source[format], fields)
+			}
+		}
+		if api {
+			params = map[string]any{"api": unitFields(source["api"], "collection schemaVersion fieldsSha256 deltaMode pageSize")}
+		}
+		out["readParameters"] = params
+		field, keys = "columns", "ordinal name nativeType dataType baseType nullable distinctCount distinctValues distinctValuesComplete distinctValuesCursor role"
+		if api {
+			keys = "ordinal name nativeType dataType baseType nullable role"
+			out["recordCount"] = nil
+		}
+		if q.Limit == 0 {
+			q.Limit = 128
+		}
+	}
+	rows, ok := obj[field].([]any)
+	if !ok || len(rows) > q.Limit {
+		return nil, analysis.ErrProfile
+	}
+	end := q.Offset + len(rows)
+	if *meta.HasMore && (len(rows) == 0 || meta.NextOffset == nil || *meta.NextOffset != end) {
+		return nil, analysis.ErrProfile
+	}
+	if field == "columns" && q.DistinctValuesCursor == "" {
+		if meta.Offset == nil || *meta.Offset != q.Offset || len(rows) == 0 || end > meta.ColumnCount || meta.ColumnCount > 1024 || *meta.HasMore != (end < meta.ColumnCount) {
+			return nil, analysis.ErrProfile
+		}
+	}
+	for i, item := range rows {
+		row := unitFields(item, keys)
+		if row == nil {
+			return nil, analysis.ErrProfile
+		}
+		if field == "units" && row["status"] != "READY" && row["status"] != "REJECTED" {
+			return nil, analysis.ErrProfile
+		}
+		if field == "units" && row["status"] == "REJECTED" {
+			rejection := unitFields(item.(map[string]any)["rejection"], "code at")
+			if row["unitKind"] == "LAYER" {
+				delete(rejection, "at")
+				code, _ := rejection["code"].(string)
+				if message := nextstep.UnitRejectionMessage(code); message != "" {
+					rejection["message"] = message
+				}
+			}
+			row["rejection"] = rejection
+		}
+		if api {
+			row["distinctCount"] = nil
+		}
+		rows[i] = row
+	}
+	out[field] = rows
+	return json.Marshal(out)
+}
+
+func projectExtent(value any) map[string]any {
+	extent := unitFields(value, "minX minY maxX maxY")
+	for _, key := range []string{"minX", "minY", "maxX", "maxY"} {
+		n, ok := extent[key].(json.Number)
+		if !ok {
+			return nil
+		}
+		if _, err := strconv.ParseFloat(n.String(), 64); err != nil {
+			return nil
+		}
+	}
+	return extent
+}
+
+func unitFields(value any, fields string) map[string]any {
+	obj, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := map[string]any{}
+	for _, key := range strings.Fields(fields) {
+		if v, exists := obj[key]; exists {
+			out[key] = v
+		}
+	}
+	return out
+}
