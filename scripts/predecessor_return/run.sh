@@ -1,5 +1,18 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
+
+report_error() {
+  local status=$1 file=$2 line=$3 command=$4
+  command=${command//%/%25}
+  command=${command//$'\r'/%0D}
+  command=${command//$'\n'/%0A}
+  printf '::error::%s:%s: exit %s: %s\n' "$file" "$line" "$status" "$command" >&2
+  if [[ -n "${app:-}" ]] && docker container inspect "$app" >/dev/null 2>&1; then
+    docker logs "$app" >&2 || true
+  fi
+}
+trap 'report_error "$?" "${BASH_SOURCE[0]}" "$LINENO" "$BASH_COMMAND"' ERR
+
 : "${OLD_IMAGE:?deployed image ID required}" "${NEW_IMAGE:?candidate image ID required}" "${SOURCE_API_PROBE:?candidate Source API test binary required}"
 dir=$(cd "$(dirname "$0")" && pwd)
 scope="d080-${GITHUB_RUN_ID:-local}-$$"
@@ -72,7 +85,10 @@ start() {
     exit 1
   fi
 }
-stop() { docker stop "$app" >/dev/null && docker rm "$app" >/dev/null; }
+stop() {
+  docker stop "$app" >/dev/null
+  docker rm "$app" >/dev/null
+}
 
 batch_checkpoint() {
   sql -v id="$batch_id" <<'SQL'
@@ -137,6 +153,11 @@ fi
 candidate_history=$(schema_history "$after")
 [[ "$(cut -d'|' -f1 <<< "$candidate_history")" == "$(seq 1 "$after")" ]]
 [[ "$(schema_history "$before")" == "$predecessor_history" ]]
+# The fixture's default table grants include DELETE. Retention uses a separate role.
+sql <<'SQL'
+revoke delete on ouf_mcp.analysis_run_read, ouf_mcp.analysis_run_snapshot,
+ ouf_mcp.analysis_run_attempt from mcp_app;
+SQL
 # MCP-50U-10. Capture a real candidate checkpoint between admission and issue.
 # The synthetic execute origin uses HTTP. The mandate client requires HTTPS,
 # so issue fails before transmission and no worker runs in this probe.
