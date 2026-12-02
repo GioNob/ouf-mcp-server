@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/httpclient"
@@ -47,7 +48,7 @@ func TestSchemaNoticesAtFirstInteractionAndAfterRevocation(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(railObject{"notices": notices, "hasMore": false, "next": nil})
 	}))
 	defer upstream.Close()
-	client := schemaChangeSession(t, upstream)
+	client := schemaChangeSession(t, upstream.URL, upstream.Client())
 	if !strings.Contains(client.InitializeResult().Instructions, sourceNoticesTool) {
 		t.Fatal("missing first-interaction instruction")
 	}
@@ -109,7 +110,7 @@ func TestSchemaNoticeWithLongIncidentKey(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(out)
 	}))
 	defer upstream.Close()
-	client := schemaChangeSession(t, upstream)
+	client := schemaChangeSession(t, upstream.URL, upstream.Client())
 
 	body, next := callSchemaChangeTool(t, client, sourceNoticesTool, railObject{})
 	rows, _ := body["notices"].([]any)
@@ -129,6 +130,11 @@ func TestSchemaNoticeWithLongIncidentKey(t *testing.T) {
 }
 
 func TestSchemaChangeDeltaContinuation(t *testing.T) {
+	// Keep both HTTP servers in memory so the polling clock can advance.
+	synctest.Test(t, testSchemaChangeDeltaContinuation)
+}
+
+func testSchemaChangeDeltaContinuation(t *testing.T) {
 	const parentID = "00000000-0000-4000-8000-000000000001"
 	const profileID = "00000000-0000-4000-8000-000000000002"
 	const observedRef = "schema:observed"
@@ -136,7 +142,7 @@ func TestSchemaChangeDeltaContinuation(t *testing.T) {
 	var mode atomic.Int32
 	var revisionCalls atomic.Int32
 	profile := railObject{"profileId": profileID, "profileVersion": 1, "unitRef": "collection:0", "schemaHash": configurationHash}
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Arguments railObject }
 		if json.NewDecoder(r.Body).Decode(&req) != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -201,8 +207,8 @@ func TestSchemaChangeDeltaContinuation(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	}))
-	defer upstream.Close()
-	client := schemaChangeSession(t, upstream)
+	// The in-memory transport routes this permitted HTTP endpoint to the fake.
+	client := schemaChangeSession(t, "http://127.0.0.1", upstream.Client())
 	delta := railObject{"sourceId": "edicole", "collection": "edicole", "incidentKey": testSchemaIncident}
 	body, next := callSchemaChangeTool(t, client, "ouf.ingestion.delta.read", delta)
 	if body["blockCode"] != "SCHEMA_CHANGED" || body["frozenCheckpointRef"] != testFrozenCheckpoint || body["positionExpiresAt"] == nil ||
@@ -226,9 +232,10 @@ func TestSchemaChangeDeltaContinuation(t *testing.T) {
 		t.Fatalf("expected a signed THS wait for the open notice, got %v/%v", next["action"], next["reasonCode"])
 	}
 	mode.Store(8)
-	_, next = callSchemaChangeTool(t, client, "ouf.wait", waitArgs)
-	if next["action"] != "POLL" || next["tool"] != "ouf.wait" {
-		t.Fatal("wait failed to continue with the delta poll", next)
+	body, next = callSchemaChangeTool(t, client, "ouf.wait", waitArgs)
+	observation, _ := body["observation"].(railObject)
+	if body["changed"] != true || observation["state"] != "RESUME_RUNNING" || next["action"] != "POLL" || next["tool"] != "ouf.wait" {
+		t.Fatal("wait failed to observe resumed ingestion and continue with the delta poll", body)
 	}
 	for _, tc := range []struct {
 		name                       string
@@ -243,19 +250,18 @@ func TestSchemaChangeDeltaContinuation(t *testing.T) {
 		{"retention expired", 5, "POSITION_LOST", "BLOCKED", ""},
 		{"epoch changed", 6, "POSITION_LOST", "BLOCKED", ""},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			mode.Store(tc.mode)
-			body, next := callSchemaChangeTool(t, client, "ouf.ingestion.delta.read", delta)
-			if body["state"] != tc.state || next["action"] != tc.action || tc.publication != "" && body["publicationRef"] != tc.publication {
-				t.Fatal("unexpected delta result", body)
-			}
-			if tc.action == "POLL" && (next["tool"] != "ouf.wait" || next["arguments"].(railObject)["waitRef"] == nil || next["deadline"] == nil || body["definitive"] != false) {
-				t.Fatal("unbound or unbounded resume poll", body)
-			}
-			if tc.action == "BLOCKED" && (next["actor"] != "HUMAN_THS" || body["noticeStatus"] != "OPEN" || body["gapToCheckpointRef"] == nil) {
-				t.Fatal("missing governed recovery", body)
-			}
-		})
+		mode.Store(tc.mode)
+		body, next := callSchemaChangeTool(t, client, "ouf.ingestion.delta.read", delta)
+		if body["state"] != tc.state || next["action"] != tc.action || tc.publication != "" && body["publicationRef"] != tc.publication {
+			t.Errorf("%s: unexpected delta result %v", tc.name, body)
+			continue
+		}
+		if tc.action == "POLL" && (next["tool"] != "ouf.wait" || next["arguments"].(railObject)["waitRef"] == nil || next["deadline"] == nil || body["definitive"] != false) {
+			t.Errorf("%s: unbound or unbounded resume poll %v", tc.name, body)
+		}
+		if tc.action == "BLOCKED" && (next["actor"] != "HUMAN_THS" || body["noticeStatus"] != "OPEN" || body["gapToCheckpointRef"] == nil) {
+			t.Errorf("%s: missing governed recovery %v", tc.name, body)
+		}
 	}
 }
 
@@ -274,20 +280,20 @@ func TestSchemaChangeDeltaOpenNoticeWithoutIncidentKey(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	client := schemaChangeSession(t, upstream)
+	client := schemaChangeSession(t, upstream.URL, upstream.Client())
 	body, next := callSchemaChangeTool(t, client, "ouf.ingestion.delta.read", railObject{"sourceId": "edicole"})
 	if body["state"] != "RESUME_RUNNING" || body["definitive"] != false || next["action"] != "POLL" || next["deadline"] == nil {
 		t.Fatal("expected a bounded poll while the notice is open", body)
 	}
 }
 
-func schemaChangeSession(t *testing.T, upstream *httptest.Server) *mcp.ClientSession {
+func schemaChangeSession(t *testing.T, gatewayURL string, httpClient *http.Client) *mcp.ClientSession {
 	t.Helper()
-	gateway, err := httpclient.NewGateway(upstream.URL, "fixture")
+	gateway, err := httpclient.NewGateway(gatewayURL, "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
-	gateway.Client = upstream.Client()
+	gateway.Client = httpClient
 	store := &apiRailStore{attemptKeys: map[uuid.UUID]string{}, intents: map[string]orchestration.SourceAPIIntent{}, reads: map[string]*orchestration.SourceAPIReadBudget{}}
 	service := &orchestration.Service{Admission: store, Auth: analysisSDKAuth{}, Gateway: gateway, FingerprintKey: make([]byte, 32)}
 	handler, err := NewGovernedHTTPHandler(slog.Default(), service)
@@ -299,7 +305,9 @@ func schemaChangeSession(t *testing.T, upstream *httptest.Server) *mcp.ClientSes
 
 func callSchemaChangeTool(t *testing.T, session *mcp.ClientSession, tool string, args railObject) (railObject, railObject) {
 	t.Helper()
-	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
 	if err != nil || result.IsError {
 		t.Fatalf("%s: %v %v", tool, result, err)
 	}
