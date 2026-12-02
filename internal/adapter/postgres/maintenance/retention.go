@@ -77,9 +77,23 @@ func Install(ctx context.Context, pool *pgxpool.Pool, databaseOID uint32, appRol
 		if _, err := tx.Exec(ctx, body); err != nil {
 			return err
 		}
+		var revokeSQL string
+		if err := tx.QueryRow(ctx, `select format('revoke delete, truncate on
+			ouf_mcp.analysis_run_read, ouf_mcp.analysis_run_snapshot, ouf_mcp.analysis_run_attempt from %I',
+			$1::text)`, appRole).Scan(&revokeSQL); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, revokeSQL); err != nil {
+			return err
+		}
+		// A privilege list matches any listed privilege, including effective grants
+		// inherited through membership or PUBLIC.
 		var appExcluded bool
 		err = tx.QueryRow(ctx, `select not has_function_privilege($1::name,
-			'ouf_mcp.purge_analysis_run_history(text,timestamptz,timestamptz,timestamptz,integer)','EXECUTE')`,
+			'ouf_mcp.purge_analysis_run_history(text,timestamptz,timestamptz,timestamptz,integer)','EXECUTE')
+			and not has_table_privilege($1::name,'ouf_mcp.analysis_run_read','DELETE, TRUNCATE')
+			and not has_table_privilege($1::name,'ouf_mcp.analysis_run_snapshot','DELETE, TRUNCATE')
+			and not has_table_privilege($1::name,'ouf_mcp.analysis_run_attempt','DELETE, TRUNCATE')`,
 			appRole).Scan(&appExcluded)
 		if err != nil || !appExcluded {
 			return errUnverified

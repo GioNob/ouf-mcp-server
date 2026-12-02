@@ -153,11 +153,6 @@ fi
 candidate_history=$(schema_history "$after")
 [[ "$(cut -d'|' -f1 <<< "$candidate_history")" == "$(seq 1 "$after")" ]]
 [[ "$(schema_history "$before")" == "$predecessor_history" ]]
-# The fixture's default table grants include DELETE. Retention uses a separate role.
-sql <<'SQL'
-revoke delete on ouf_mcp.analysis_run_read, ouf_mcp.analysis_run_snapshot,
- ouf_mcp.analysis_run_attempt from mcp_app;
-SQL
 # MCP-50U-10. Capture a real candidate checkpoint between admission and issue.
 # The synthetic execute origin uses HTTP. The mandate client requires HTTPS,
 # so issue fails before transmission and no worker runs in this probe.
@@ -172,6 +167,9 @@ source "$dir/retention_032.sh"
 # Ordinary readiness must precede the separately authorized installer.
 purge='ouf_mcp.purge_analysis_run_history(text,timestamptz,timestamptz,timestamptz,integer)'
 [[ "$(sql -c "select to_regprocedure('$purge') is null")" == t ]]
+[[ "$(sql -c "select bool_and(has_table_privilege('mcp_app',oid,'DELETE'))
+  from pg_class where oid in ('ouf_mcp.analysis_run_read'::regclass,
+    'ouf_mcp.analysis_run_snapshot'::regclass,'ouf_mcp.analysis_run_attempt'::regclass)")" == t ]]
 retention_smoke
 [[ "$(schema)" == "$after" && "$(schema_history "$after")" == "$candidate_history" ]]
 [[ "$(sql -c "select has_function_privilege('ouf_mcp_maintenance_role','$purge','EXECUTE')
