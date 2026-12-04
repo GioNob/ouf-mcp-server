@@ -6973,7 +6973,7 @@
         },
         "properties": {
           "incidentKey": {"type":"string","maxLength":428,"pattern":"^ingestion:[A-Za-z0-9._:-]{1,419}$"},
-          "observedSchemaRef": {"type":"string","maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9_.:-]*$"},
+          "observedSchemaRef": {"type":"string","maxLength":128,"pattern":"^(?:[A-Za-z0-9][A-Za-z0-9_.:-]*|api-schema:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/[a-f0-9]{64})$"},
           "compositions": { "$ref": "#/$defs/compositions" },
           "sourceId": {
             "type": "string",

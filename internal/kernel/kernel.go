@@ -375,7 +375,7 @@ type requestIdentity struct {
 
 func registerGovernedTool(server *workflowServer, c manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
 	if c.NextPolicy == "sourceAPI" {
-		registerSourceAPI(server, c, snapshot, service)
+		registerSourceAPI(server, c, service)
 		return
 	}
 	if strings.HasPrefix(c.ToolName, "source.analysis.") {

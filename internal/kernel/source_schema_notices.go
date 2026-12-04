@@ -84,7 +84,7 @@ func projectSourceNotice(raw any, now time.Time) nextstep.Object {
 	if key := out["incidentKey"]; key != nil && !sourceAPIIdentifier(key, schemaIncidentKey) {
 		return nil
 	}
-	if ref := out["observedSchemaRef"]; ref != nil && !sourceAPIIdentifier(ref, sourceAPIRef) {
+	if ref := out["observedSchemaRef"]; ref != nil && !safeObservedSchemaRef(ref) {
 		return nil
 	}
 	if name := out["sourceName"]; name != nil && !safeSchemaText(name, 256) {

@@ -44,6 +44,7 @@ func TestSourceRevisionPrepareRequiresOneIntent(t *testing.T) {
 	collection := strings.Replace(unit, "sheet:1", "collection:0", 1)
 	const incident = `,"incidentKey":"ingestion:tenant-fixture:source-example:observation-1"`
 	const observed = `,"observedSchemaRef":"schema:observed"`
+	ingestionObserved := `,"observedSchemaRef":"api-schema:00000000-0000-4000-8000-000000000003/` + strings.Repeat("b", 64) + `"`
 	const changes = `,"changes":[{"propertyIri":"urn:name","sourceField":"name","reconciliation":{"policyRef":"urn:ouf:policy:linked-object-property-reconciliation:v1","cardinality":"SINGLE","normalizerRef":"EXACT_TYPED","normalizerVersion":1,"validity":"SOURCE_INTERVAL"}}]`
 	const reconciliation = `{"policyRef":"urn:ouf:policy:linked-object-property-reconciliation:v1","cardinality":"SINGLE","normalizerRef":"EXACT_TYPED","normalizerVersion":1,"validity":"UNBOUNDED"}`
 	const exclude = `{"column":"note","decision":"EXCLUDE"}`
@@ -64,6 +65,9 @@ func TestSourceRevisionPrepareRequiresOneIntent(t *testing.T) {
 		{"incoming sheet", unit, true},
 		{"incoming sheet with decisions", unit + `,"newColumns":[]`, true},
 		{"schema incident", collection + incident + observed, true},
+		{"schema incident with Ingestion reference", collection + incident + ingestionObserved, true},
+		{"schema incident with URL", collection + incident + `,"observedSchemaRef":"https://owner.invalid/schema"`, false},
+		{"schema incident with extra path segment", collection + incident + strings.Replace(ingestionObserved, "/", "/extra/", 1), false},
 		{"collection without incident", collection + observed, false},
 		{"incident without observed schema", collection + incident, false},
 		{"incident without collection profile", incident + observed, false},
