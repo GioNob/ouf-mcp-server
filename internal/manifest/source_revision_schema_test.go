@@ -41,6 +41,9 @@ func TestSourceRevisionPrepareRequiresOneIntent(t *testing.T) {
 	const base = `{"sourceId":"source-example","parentVersionId":"00000000-0000-4000-8000-000000000001","expectedVersion":7,"configurationHash":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","commandKey":"second-upload-1","publicationEffect":"NEW_PUBLICATION_MAY_START_ACQUISITION"`
 	const asset = `,"assetRef":{"assetId":"00000000-0000-4000-8000-000000000002","profileId":"00000000-0000-4000-8000-000000000003"}`
 	const unit = `,"unitProfileRef":{"profileId":"00000000-0000-4000-8000-000000000003","unitRef":"sheet:1","profileVersion":1,"schemaHash":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}`
+	collection := strings.Replace(unit, "sheet:1", "collection:0", 1)
+	const incident = `,"incidentKey":"ingestion:tenant-fixture:source-example:observation-1"`
+	const observed = `,"observedSchemaRef":"schema:observed"`
 	const changes = `,"changes":[{"propertyIri":"urn:name","sourceField":"name","reconciliation":{"policyRef":"urn:ouf:policy:linked-object-property-reconciliation:v1","cardinality":"SINGLE","normalizerRef":"EXACT_TYPED","normalizerVersion":1,"validity":"SOURCE_INTERVAL"}}]`
 	const reconciliation = `{"policyRef":"urn:ouf:policy:linked-object-property-reconciliation:v1","cardinality":"SINGLE","normalizerRef":"EXACT_TYPED","normalizerVersion":1,"validity":"UNBOUNDED"}`
 	const exclude = `{"column":"note","decision":"EXCLUDE"}`
@@ -60,8 +63,15 @@ func TestSourceRevisionPrepareRequiresOneIntent(t *testing.T) {
 		{"both", asset + changes, false},
 		{"incoming sheet", unit, true},
 		{"incoming sheet with decisions", unit + `,"newColumns":[]`, true},
-		{"unreleased schema incident", strings.Replace(unit, "sheet:1", "collection:0", 1) + `,"incidentKey":"incident-1","observedSchemaRef":"schema:observed"`, false},
-		{"unreleased collection revision", strings.Replace(unit, "sheet:1", "collection:0", 1), false},
+		{"schema incident", collection + incident + observed, true},
+		{"collection without incident", collection + observed, false},
+		{"incident without observed schema", collection + incident, false},
+		{"incident without collection profile", incident + observed, false},
+		{"incident with sheet", unit + incident + observed, false},
+		{"incident with file", asset + collection + incident + observed, false},
+		{"incident with edits", collection + incident + observed + changes, false},
+		{"incident with new columns", collection + incident + observed + `,"newColumns":[]`, false},
+		{"collection without schema evidence", collection, false},
 		{"two incoming selectors", asset + unit, false},
 		{"sheet and changes", unit + changes, false},
 		{"neither", "", false},

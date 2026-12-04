@@ -127,12 +127,6 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 		return errorResult("SOURCE_API_RECEIPT_REQUIRED", false)
 	}
 	if err != nil {
-		if c.ToolName == sourceNoticesTool {
-			var denied *orchestration.AuthorizationDeniedError
-			if errors.As(err, &denied) && denied.ReasonCode == "NO_APPLICABLE_GRANT" {
-				return sourceAPIResult(nextstep.Object{"notices": []any{}, "hasMore": false})
-			}
-		}
 		if errors.Is(err, orchestration.ErrUnauthorized) {
 			return governedCallErrorResult(err)
 		}

@@ -307,11 +307,19 @@ func (f *apiFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// MCP-61K-01/02. Activate descriptors only in the injected test manifest.
-// Exercise emitted calls unchanged through the SDK, admission and HTTP gateway.
+// Exercise the published descriptors through the SDK with a policy bundle
+// that declares their scopes but grants none of them to the principal.
 func TestSourceAPIActivationAuthorization(t *testing.T) {
 	const commandKey = "00000000-0000-4000-8000-000000000001"
 	const binding = "gateway://sources/fixture"
+	const privateValue = "private-owner-fixture"
+	var dispatches atomic.Int32
+	upstream := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		dispatches.Add(1)
+		_ = json.NewEncoder(w).Encode(railObject{"notices": []any{railObject{"sourceId": privateValue}}})
+	}))
+	httpClient := upstream.Client()
+	endpoint := "https:" + strings.TrimPrefix(upstream.URL, "http:")
 	prepare := apiArguments(binding, "fixture")
 	prepare["commandKey"] = commandKey
 	cases := []struct {
@@ -322,7 +330,7 @@ func TestSourceAPIActivationAuthorization(t *testing.T) {
 		{"source.api.collections.read", "ouf.source.api.collections.read", "READ", railObject{"bindingRef": binding}},
 		{"source.api.prepare", "ouf.source.api.prepare", "COMMAND", prepare},
 		{"source.api.read", "ouf.source.api.read", "READ", railObject{"view": "OPEN"}},
-		{"source.api.registration.prepare", "ouf.source.api.registration.prepare", "COMMAND", railObject{"endpoint": "https://source.example", "commandKey": commandKey}},
+		{"source.api.registration.prepare", "ouf.source.api.registration.prepare", "COMMAND", railObject{"endpoint": endpoint, "commandKey": commandKey}},
 		{"source.api.collections.select", "ouf.source.api.collections.select", "COMMAND", railObject{
 			"practiceRef": "fixture", "bindingRef": binding, "collections": []string{"fixture"}, "expectedVersion": 1, "commandKey": commandKey,
 		}},
@@ -352,17 +360,11 @@ func TestSourceAPIActivationAuthorization(t *testing.T) {
 	if err := cache.Refresh(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	var dispatches atomic.Int32
-	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		dispatches.Add(1)
-		w.WriteHeader(http.StatusBadRequest)
-	}))
-	defer upstream.Close()
-	gateway, err := httpclient.NewGateway(upstream.URL, "fixture")
+	gateway, err := httpclient.NewGateway(endpoint, "fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
-	gateway.Client = upstream.Client()
+	gateway.Client = httpClient
 	store := &apiRailStore{intents: make(map[string]orchestration.SourceAPIIntent)}
 	service := &orchestration.Service{RequireDelegation: true, Auth: cache, Admission: store, Gateway: gateway, FingerprintKey: make([]byte, 32)}
 	handler, err := NewGovernedHTTPHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), service)
@@ -393,6 +395,10 @@ func TestSourceAPIActivationAuthorization(t *testing.T) {
 		if err != nil || !result.IsError {
 			t.Fatalf("expected typed denial, got %v %v", result, err)
 		}
+		wire, err := json.Marshal(result)
+		if err != nil || strings.Contains(string(wire), privateValue) || strings.Contains(string(wire), `"notices"`) {
+			t.Fatal("authorization denial exposes owner data", err)
+		}
 		var denial acquisitionDenial
 		if err := json.Unmarshal([]byte(result.Content[0].(*mcp.TextContent).Text), &denial); err != nil ||
 			denial.Code != orchestration.ErrUnauthorized.Error() || denial.Retryable ||
@@ -405,14 +411,7 @@ func TestSourceAPIActivationAuthorization(t *testing.T) {
 			if !listed[tc.tool] {
 				t.Fatal("published tool missing from the catalogue of a principal without the grant")
 			}
-			if tc.tool == sourceNoticesTool {
-				body, _ := callSchemaChangeTool(t, human, tc.tool, tc.args)
-				if notices, ok := body["notices"].([]any); !ok || len(notices) != 0 {
-					t.Fatal("notices must remain invisible without an applicable grant", body)
-				}
-			} else {
-				expectDenial(t, human, tc.tool, tc.args, "NO_APPLICABLE_GRANT", tc.grant)
-			}
+			expectDenial(t, human, tc.tool, tc.args, "NO_APPLICABLE_GRANT", tc.grant)
 			expectDenial(t, serviceSession, tc.tool, tc.args, "ACTOR_NOT_ALLOWED", "")
 		})
 	}
