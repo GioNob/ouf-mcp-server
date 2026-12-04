@@ -190,10 +190,11 @@ func TestD109TwoCollections(t *testing.T) {
 	step(owner("DELTA_COMPLETE", delta), "DONE", "SOURCE_API_DELTA_COMPLETE", "")
 	tool, input = apiRead, Object{"view": "OPEN"}
 	step(owner("SCHEMA_NOTICE_AVAILABLE", delta), "CALL_TOOL", "SCHEMA_CHANGED", apiDelta)
-	maps.Copy(delta, Object{"incidentKey": "incident-a", "observedSchemaRef": "schema-a", "parentVersionId": uuid.NewString(), "expectedVersion": 3,
+	step(owner("SCHEMA_CHANGED", delta), "BLOCKED", "NEW_PUBLICATION_REQUIRED", "")
+	maps.Copy(delta, Object{"incidentKey": "ingestion:tenant-fixture:edicole:incident-a", "observedSchemaRef": "schema-a", "parentVersionId": uuid.NewString(), "expectedVersion": 3,
 		"configurationHash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 		"unitProfileRef":    Object{"profileId": uuid.NewString(), "profileVersion": 2, "unitRef": "collection:0", "schemaHash": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}})
-	step(owner("SCHEMA_CHANGED", delta), "BLOCKED", "NEW_PUBLICATION_REQUIRED", "")
+	step(owner("SCHEMA_CHANGED", delta), "CALL_TOOL", "NEW_PUBLICATION_REQUIRED", "source.onboarding.revision.prepare")
 	wait(owner("REVISION_PENDING", delta), "SOURCE_REVIEW", "APPROVE_OR_REJECT", apiDelta)
 	step(owner("RESUME_RUNNING", delta), "POLL", "SCHEMA_CHANGED", apiDelta)
 	step(owner("POSITION_LOST", delta), "BLOCKED", "POSITION_LOST", "")

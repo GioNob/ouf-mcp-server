@@ -23,10 +23,7 @@ func TestEveryAutomaticRuleHasSchemaValidArguments(t *testing.T) {
 	}
 	schemas := map[string]*jsonschema.Resolved{}
 	decisions := map[string]*jsonschema.Resolved{}
-	for _, c := range s.Capabilities {
-		if !c.ToolEligible || (c.PublicationState != "ACTIVE" && c.NextPolicy != "sourceAPI") {
-			continue
-		}
+	for _, c := range s.ToolEligible() {
 		schemas[c.ToolName] = resolve(t, c.InputSchema)
 		decisions[c.ToolName], err = DecisionSchema(c.InputSchema)
 		if err != nil {

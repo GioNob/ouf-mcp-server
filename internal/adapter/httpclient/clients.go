@@ -136,6 +136,13 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 			return orchestration.GatewayResponse{}, errors.New("managed upload requires a verified stream or exact handoff")
 		}
 	}
+	if in.CapabilityID == "ouf.onboarding.revision.prepare" {
+		args, err := sourceRevisionWireArguments(in.Arguments)
+		if err != nil {
+			return orchestration.GatewayResponse{}, err
+		}
+		in.Arguments = args
+	}
 	var body []byte
 	if orchestration.IsValueMapProposal(in.CapabilityID, in.Arguments) {
 		// Encode the metadata separately so a second JSON encoding cannot
@@ -324,6 +331,30 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		out.Problem = &p
 	}
 	return out, nil
+}
+
+// The Gateway incident branch takes the digest without its algorithm prefix.
+// The public MCP argument and the Onboarding receipt keep the typed hash.
+func sourceRevisionWireArguments(raw json.RawMessage) (json.RawMessage, error) {
+	var args map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, errors.New("invalid revision arguments")
+	}
+	if args["incidentKey"] == nil {
+		return raw, nil
+	}
+	var pin map[string]json.RawMessage
+	var hash string
+	if err := json.Unmarshal(args["unitProfileRef"], &pin); err != nil || json.Unmarshal(pin["schemaHash"], &hash) != nil {
+		return nil, errors.New("invalid incident revision profile")
+	}
+	digest, ok := strings.CutPrefix(hash, "sha256:")
+	if !ok || len(digest) != 64 {
+		return nil, errors.New("invalid incident revision profile hash")
+	}
+	pin["schemaHash"], _ = json.Marshal(digest)
+	args["unitProfileRef"], _ = json.Marshal(pin)
+	return json.Marshal(args)
 }
 
 func decodeOwnerProblem(payload []byte, status int) orchestration.Problem {

@@ -1,6 +1,6 @@
 {
-  "version": "1.24.0-analysis-renewal-v1",
-  "predecessorVersion": "1.23.0-source-api-schema-change-v1",
+  "version": "1.25.0-source-api-activation-v1",
+  "predecessorVersion": "1.24.0-analysis-renewal-v1",
   "nextErrors": [
     {"when": {"code": "SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED", "tool": "semantic.approval.request|semantic.proposal.read"}, "action": "BLOCKED", "reason": "SEMANTIC_REVIEW_SINGLE_REQUIRED", "message": "Questo tipo di proposta si approva da solo. Se dipende da termini del lotto, proponilo dopo la loro pubblicazione.", "actor": "AGENT"},
     {"when": {"code": "SEM_REVIEW_BATCH_ITEM_NOT_OWNED", "tool": "semantic.approval.request|semantic.proposal.read"}, "action": "BLOCKED", "reason": "SEM_REVIEW_BATCH_ITEM_NOT_OWNED", "message": "La proposta non è stata preparata da questo utente e non entra nel lotto del file. Prosegui con le altre colonne.", "actor": "AGENT"},
@@ -6330,6 +6330,7 @@
       "capabilityId": "ouf.onboarding.revision.prepare",
       "purpose": "Prepare a revision of an ACTIVE source for native human review",
       "useWhen": [
+        "ouf.ingestion.delta.read offers a schema-incident revision for a collection. Use the incident, observed schema and collection profile from its continuation",
         "the user wants to revise property policies on the current file using changes",
         "the user wants to revise compositions on the active file",
         "the user wants to replace the CSV of the same active source using assetRef. Supply the already uploaded managed asset and its immutable profile. Read the active parent first for its configurationHash and lockVersion",
@@ -6384,7 +6385,7 @@
           "commandKey",
           "publicationEffect"
         ],
-        "if": {"anyOf":[{"required":["assetRef"]},{"required":["unitProfileRef"]}]},
+        "if": {"required":["incidentKey"]},
         "$defs": {
           "reader": {
             "enum": [
@@ -6954,14 +6955,25 @@
           }
         },
         "then": {
-          "properties": {"unitProfileRef":{"properties":{"unitRef":{"not":{"pattern":"^collection:"}}}}},
-          "not": {"anyOf":[{"required":["changes"]},{"required":["assetRef","unitProfileRef"]}]}
+          "required": ["observedSchemaRef", "unitProfileRef"],
+          "properties": {"unitProfileRef":{"properties":{"unitRef":{"const":"collection:0"}}}},
+          "not": {"anyOf":[{"required":["assetRef"]},{"required":["newColumns"]},{"required":["changes"]},{"required":["compositions"]}]}
         },
         "else": {
-          "anyOf": [{ "required": ["changes"] }, { "required": ["compositions"] }],
-          "not": { "required": ["newColumns"] }
+          "not": {"required":["observedSchemaRef"]},
+          "if": {"anyOf":[{"required":["assetRef"]},{"required":["unitProfileRef"]}]},
+          "then": {
+            "properties": {"unitProfileRef":{"properties":{"unitRef":{"not":{"pattern":"^collection:"}}}}},
+            "not": {"anyOf":[{"required":["changes"]},{"required":["assetRef","unitProfileRef"]}]}
+          },
+          "else": {
+            "anyOf": [{ "required": ["changes"] }, { "required": ["compositions"] }],
+            "not": { "required": ["newColumns"] }
+          }
         },
         "properties": {
+          "incidentKey": {"type":"string","maxLength":428,"pattern":"^ingestion:[A-Za-z0-9._:-]{1,419}$"},
+          "observedSchemaRef": {"type":"string","maxLength":128,"pattern":"^(?:[A-Za-z0-9][A-Za-z0-9_.:-]*|api-schema:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/[a-f0-9]{64})$"},
           "compositions": { "$ref": "#/$defs/compositions" },
           "sourceId": {
             "type": "string",
@@ -9277,7 +9289,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "gateway",
       "operationClass": "READ",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.source.api.bindings.read",
       "gatewayBindingRef": "capability://ouf.source.api.bindings.read",
       "baseCostEnvelope": {
@@ -9336,7 +9348,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "onboarding",
       "operationClass": "READ",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.source.api.collections.read",
       "gatewayBindingRef": "capability://ouf.source.api.collections.read",
       "baseCostEnvelope": {
@@ -9408,7 +9420,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "onboarding",
       "operationClass": "COMMAND",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.source.api.prepare",
       "gatewayBindingRef": "capability://ouf.source.api.prepare",
       "baseCostEnvelope": {
@@ -9559,7 +9571,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "onboarding",
       "operationClass": "READ",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.source.api.read",
       "gatewayBindingRef": "capability://ouf.source.api.read",
       "baseCostEnvelope": {
@@ -9745,7 +9757,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "onboarding",
       "operationClass": "COMMAND",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.source.api.registration.prepare",
       "gatewayBindingRef": "capability://ouf.source.api.registration.prepare",
       "baseCostEnvelope": {
@@ -9810,7 +9822,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "onboarding",
       "operationClass": "COMMAND",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.source.api.collections.select",
       "gatewayBindingRef": "capability://ouf.source.api.collections.select",
       "baseCostEnvelope": {
@@ -9897,7 +9909,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "onboarding",
       "operationClass": "COMMAND",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.source.api.cadence.set",
       "gatewayBindingRef": "capability://ouf.source.api.cadence.set",
       "baseCostEnvelope": {
@@ -9991,7 +10003,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "ingestion",
       "operationClass": "READ",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ingestion.operations.read",
       "gatewayBindingRef": "capability://ouf.ingestion.delta.read",
       "baseCostEnvelope": {
@@ -10060,7 +10072,7 @@
       "mcpClass": "MCP_TOOL",
       "owner": "onboarding",
       "operationClass": "READ",
-      "publicationState": "INACTIVE",
+      "publicationState": "ACTIVE",
       "requiredAuthorizationCapability": "ouf.onboarding.schema-notices.read",
       "requiredScope": "ouf.onboarding.schema-notices.read",
       "gatewayBindingRef": "capability://ouf.onboarding.schema-notices.read",

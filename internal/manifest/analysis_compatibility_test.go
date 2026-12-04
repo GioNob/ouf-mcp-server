@@ -30,8 +30,12 @@ func TestAnalysisPredecessorResumesPlansOfTheManifestInService(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := AnalysisPredecessor(sum); got != tc.trainV || AnalysisPredecessor(got) != tc.f2 || AnalysisCSVWriteManifest(got) != tc.csvAnchor || AnalysisCSVWriteManifest(sum) != tc.csvAnchor {
-			t.Fatalf("%s: manifest %s selects predecessor %q, want %q", tc.state, sum, got, tc.trainV)
+		lineage := AnalysisManifests(sum)
+		t2 := AnalysisPredecessor(sum)
+		if t2 == "" || AnalysisPredecessor(t2) != tc.trainV || AnalysisPredecessor(tc.trainV) != tc.f2 ||
+			AnalysisCSVWriteManifest(t2) != tc.csvAnchor || AnalysisCSVWriteManifest(sum) != tc.csvAnchor ||
+			!slices.Equal(lineage[1:], AnalysisManifests(t2)) {
+			t.Fatalf("%s: manifest %s has unexpected lineage or CSV anchor: %v", tc.state, sum, lineage)
 		}
 		if !slices.Contains(AnalysisManifests(sum), tc.onboarding) || AnalysisPredecessor(tc.onboarding) != "" {
 			t.Fatalf("%s: manifest %s must resume 1.18.0 plans without chaining", tc.state, sum)
