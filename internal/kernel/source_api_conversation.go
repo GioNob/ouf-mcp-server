@@ -20,10 +20,15 @@ const sourceAPIConversation = "ouf.source-api-conversation.v1"
 
 var sourceAPIRef = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
 var sourceAPICollection = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,62}$`)
+var ingestionSchemaRef = regexp.MustCompile(`^api-schema:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/[a-f0-9]{64}$`)
 
 func sourceAPIIdentifier(value any, pattern *regexp.Regexp) bool {
 	str, ok := value.(string)
 	return ok && pattern.MatchString(str) && !credentialText(str)
+}
+
+func safeObservedSchemaRef(value any) bool {
+	return sourceAPIIdentifier(value, sourceAPIRef) || sourceAPIIdentifier(value, ingestionSchemaRef)
 }
 
 func issueSourceAPICommandKey(body, next nextstep.Object) {
@@ -73,10 +78,13 @@ func projectAPIConversation(raw nextstep.Object) nextstep.Object {
 			}
 		}
 	}
-	for _, key := range []string{"practiceRef", "publicationRef", "observedSchemaRef", "onboardingVersionId", "parentVersionId", "runId", "comparisonFingerprint"} {
+	for _, key := range []string{"practiceRef", "publicationRef", "onboardingVersionId", "parentVersionId", "runId", "comparisonFingerprint"} {
 		if v := out[key]; v != nil && !sourceAPIIdentifier(v, sourceAPIRef) {
 			return nil
 		}
+	}
+	if ref := out["observedSchemaRef"]; ref != nil && !safeObservedSchemaRef(ref) {
+		return nil
 	}
 	for _, key := range []string{"collection", "currentCollection"} {
 		if v := out[key]; v != nil && !sourceAPIIdentifier(v, sourceAPICollection) {
@@ -441,11 +449,7 @@ func (s *workflowServer) sourceAPICredentialRefusal(ctx context.Context, args ne
 	if !ok || i.ActorType != "HUMAN" || i.Delegation == "" || s.analysisService == nil || !s.valid("source.api.read", read) || !sourceAPIIdentifier(read["practiceRef"], sourceAPIRef) {
 		return errorResult(sourceAPIPlaintext, false)
 	}
-	sum, err := s.manifest.Checksum()
-	if err != nil {
-		return errorResult(sourceAPIPlaintext, false)
-	}
-	result := callSourceAPI(ctx, s.tools["source.api.read"].capability, sum, i, read, s.analysisService)
+	result := callSourceAPI(ctx, s.tools["source.api.read"].capability, s.manifestChecksum, i, read, s.analysisService)
 	out := ownerObject(result)
 	if !result.IsError && (out["state"] == "CREDENTIAL_REQUIRED" || out["state"] == "CREDENTIAL_REJECTED") {
 		return workflowError(nextstep.Object{"code": sourceAPIPlaintext, "sourceAPI": out})
@@ -463,11 +467,7 @@ func (s *workflowServer) sourceAPIRevisionParent(ctx context.Context, obs nextst
 		return obs
 	}
 	raw, _ := json.Marshal(args)
-	sum, err := s.manifest.Checksum()
-	if err != nil {
-		return obs
-	}
-	result, _, err := invoke(ctx, s.tools[read].capability, sum, raw, s.analysisService, 1, 65536)
+	result, _, err := invoke(ctx, s.tools[read].capability, s.manifestChecksum, raw, s.analysisService, 1, 65536)
 	if err != nil || result == nil || result.IsError {
 		return obs
 	}

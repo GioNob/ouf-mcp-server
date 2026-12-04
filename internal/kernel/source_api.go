@@ -17,12 +17,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func registerSourceAPI(s *workflowServer, c manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
+func registerSourceAPI(s *workflowServer, c manifest.Capability, service *orchestration.Service) {
 	var schema jsonschema.Schema
 	if err := json.Unmarshal(c.InputSchema, &schema); err != nil {
 		panic(err)
 	}
-	sum, _ := snapshot.Checksum()
 	tool := &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: c.OperationClass == "READ"}}
 	addWorkflowTool(s, tool, func(ctx context.Context, _ *mcp.CallToolRequest, args nextstep.Object) (*mcp.CallToolResult, any, error) {
 		identity, ok := ctx.Value(identityKey{}).(requestIdentity)
@@ -32,7 +31,7 @@ func registerSourceAPI(s *workflowServer, c manifest.Capability, snapshot *manif
 		if c.RequiredScope != "" && !slices.Contains(identity.Scopes, c.RequiredScope) {
 			return errorResult("NOT_AUTHORIZED", false), nil, nil
 		}
-		return callSourceAPI(ctx, c, sum, identity, args, service), nil, nil
+		return callSourceAPI(ctx, c, s.manifestChecksum, identity, args, service), nil, nil
 	})
 }
 
@@ -127,12 +126,6 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 		return errorResult("SOURCE_API_RECEIPT_REQUIRED", false)
 	}
 	if err != nil {
-		if c.ToolName == sourceNoticesTool {
-			var denied *orchestration.AuthorizationDeniedError
-			if errors.As(err, &denied) && denied.ReasonCode == "NO_APPLICABLE_GRANT" {
-				return sourceAPIResult(nextstep.Object{"notices": []any{}, "hasMore": false})
-			}
-		}
 		if errors.Is(err, orchestration.ErrUnauthorized) {
 			return governedCallErrorResult(err)
 		}
@@ -298,11 +291,7 @@ func (s *workflowServer) sourceAPIPlanObservation(ctx context.Context, obs nexts
 	if !ok || identity.ActorType != "HUMAN" || identity.Delegation == "" || s.analysisService == nil {
 		return obs
 	}
-	sum, err := s.manifest.Checksum()
-	if err != nil {
-		return obs
-	}
-	page := callSourceAPI(ctx, s.tools["source.api.read"].capability, sum, identity, args, s.analysisService)
+	page := callSourceAPI(ctx, s.tools["source.api.read"].capability, s.manifestChecksum, identity, args, s.analysisService)
 	if page.IsError {
 		return obs
 	}

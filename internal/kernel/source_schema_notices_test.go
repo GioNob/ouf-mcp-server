@@ -19,7 +19,11 @@ import (
 )
 
 const testSchemaIncident = "ingestion:tenant-a:edicole:issue-one"
-const testFrozenCheckpoint = "api-position:scope/7"
+const testSchemaScope = "00000000-0000-4000-8000-000000000003"
+const testFrozenCheckpoint = "api-position:" + testSchemaScope + "/7"
+const testObservedSchemaScope = "api-schema:" + testSchemaScope + "/"
+const testObservedSchema = testObservedSchemaScope + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const testChangedSchema = testObservedSchemaScope + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 func TestSchemaNoticesAtFirstInteractionAndAfterRevocation(t *testing.T) {
 	var revoked atomic.Bool
@@ -39,7 +43,7 @@ func TestSchemaNoticesAtFirstInteractionAndAfterRevocation(t *testing.T) {
 		if !revoked.Load() {
 			notices = append(notices, railObject{
 				"noticeId": "notice-one", "sourceId": "edicole", "sourceName": "Edicole", "collection": "edicole",
-				"incidentKey": testSchemaIncident, "previousCheckpointRef": testFrozenCheckpoint,
+				"incidentKey": testSchemaIncident, "observedSchemaRef": testObservedSchema, "previousCheckpointRef": testFrozenCheckpoint,
 				"since": "2026-11-20T08:00:00Z", "positionExpiresAt": "2026-11-30T08:00:00Z",
 				"noticeStatus": "OPEN", "observationPolls": 2, "endpoint": "foreign-owner-payload",
 				"differences": []railObject{{"field": "categoria", "change": "NULLABILITY_CHANGED", "detail": "foreign-owner-payload"}},
@@ -48,7 +52,7 @@ func TestSchemaNoticesAtFirstInteractionAndAfterRevocation(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(railObject{"notices": notices, "hasMore": false, "next": nil})
 	}))
 	defer upstream.Close()
-	client := schemaChangeSession(t, upstream.URL, upstream.Client())
+	client := schemaChangeSession(t, upstream.URL, upstream.Client(), analysisSDKAuth{})
 	if !strings.Contains(client.InitializeResult().Instructions, sourceNoticesTool) {
 		t.Fatal("missing first-interaction instruction")
 	}
@@ -66,7 +70,7 @@ func TestSchemaNoticesAtFirstInteractionAndAfterRevocation(t *testing.T) {
 		notice := rows[0].(railObject)
 		choice := choices[0].(railObject)
 		args := choice["arguments"].(railObject)
-		if len(rows) != 1 || notice["noticeStatus"] != "OPEN" || notice["frozenCheckpointRef"] != testFrozenCheckpoint ||
+		if notice["noticeStatus"] != "OPEN" || notice["frozenCheckpointRef"] != testFrozenCheckpoint || notice["observedSchemaRef"] != testObservedSchema ||
 			notice["blockedSeconds"] == nil || notice["positionExpiresAt"] == nil || len(notice["differences"].([]any)) != 1 ||
 			next["action"] != "BLOCKED" || choice["tool"] != "ouf.ingestion.delta.read" || args["incidentKey"] != testSchemaIncident || args["collection"] != "edicole" {
 			t.Fatal("invalid notice or continuation", body)
@@ -110,7 +114,7 @@ func TestSchemaNoticeWithLongIncidentKey(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(out)
 	}))
 	defer upstream.Close()
-	client := schemaChangeSession(t, upstream.URL, upstream.Client())
+	client := schemaChangeSession(t, upstream.URL, upstream.Client(), analysisSDKAuth{})
 
 	body, next := callSchemaChangeTool(t, client, sourceNoticesTool, railObject{})
 	rows, _ := body["notices"].([]any)
@@ -124,8 +128,9 @@ func TestSchemaNoticeWithLongIncidentKey(t *testing.T) {
 		t.Fatal("expected the full incident key in the delta continuation", choice)
 	}
 	_, next = callSchemaChangeTool(t, client, "ouf.ingestion.delta.read", args)
-	if next["action"] != "BLOCKED" || next["reasonCode"] != "NEW_PUBLICATION_REQUIRED" || next["tool"] != nil {
-		t.Fatal("the shipped revision command must not be offered for a schema incident", next)
+	if next["action"] != "CALL_TOOL" || next["reasonCode"] != "NEW_PUBLICATION_REQUIRED" ||
+		next["tool"] != "source.onboarding.revision.prepare" || next["arguments"].(railObject)["incidentKey"] != incidentKey {
+		t.Fatal("the revision command must retain the full incident key", next)
 	}
 }
 
@@ -137,13 +142,35 @@ func TestSchemaChangeDeltaContinuation(t *testing.T) {
 func testSchemaChangeDeltaContinuation(t *testing.T) {
 	const parentID = "00000000-0000-4000-8000-000000000001"
 	const profileID = "00000000-0000-4000-8000-000000000002"
-	const observedRef = "schema:observed"
-	const configurationHash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const configurationHash = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	const schemaHash = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const parentCapability = "ouf.managed-source.onboarding.read"
 	var mode atomic.Int32
+	var denyParent atomic.Bool
+	var parentGrantChecks atomic.Int32
+	var parentReads atomic.Int32
 	var revisionCalls atomic.Int32
-	profile := railObject{"profileId": profileID, "profileVersion": 1, "unitRef": "collection:0", "schemaHash": configurationHash}
+	auth := schemaChangeAuth(func(ctx context.Context, req orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
+		if req.CapabilityID == parentCapability {
+			parentGrantChecks.Add(1)
+			if req.Owner != "onboarding" || req.OperationClass != "READ" || req.Identity.Delegation != "human-proof" ||
+				req.Resource.TenantID != "tenant-a" || req.Resource.ResourceType != "source" || req.Resource.ResourceID != "edicole" ||
+				req.Resource.Attributes["onboardingVersionId"] != parentID {
+				t.Error("parent read did not request authorization for the exact resource", req.Resource)
+				return orchestration.AuthorizationDecision{DecisionCode: "NO_APPLICABLE_GRANT"}, nil
+			}
+			if denyParent.Load() {
+				return orchestration.AuthorizationDecision{DecisionCode: "NO_APPLICABLE_GRANT"}, nil
+			}
+		}
+		return (analysisSDKAuth{}).Authorize(ctx, req)
+	})
+	profile := railObject{"profileId": profileID, "profileVersion": 1, "unitRef": "collection:0", "schemaHash": schemaHash}
 	upstream := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct{ Arguments railObject }
+		var req struct {
+			CapabilityID, Owner, OperationClass string
+			Arguments                           railObject
+		}
 		if json.NewDecoder(r.Body).Decode(&req) != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -151,6 +178,12 @@ func testSchemaChangeDeltaContinuation(t *testing.T) {
 		args := req.Arguments
 		out := railObject{"sourceId": "edicole", "collection": "edicole", "incidentKey": testSchemaIncident, "frozenCheckpointRef": testFrozenCheckpoint}
 		switch r.URL.Path {
+		case "/source.onboarding/notices/read":
+			out = railObject{"notices": []railObject{{
+				"noticeId": "notice-one", "sourceId": "edicole", "collection": "edicole",
+				"incidentKey": testSchemaIncident, "observedSchemaRef": testObservedSchema,
+				"frozenCheckpointRef": testFrozenCheckpoint, "noticeStatus": "OPEN",
+			}}, "hasMore": false}
 		case "/ouf.ingestion.delta.read":
 			if args["sourceId"] != "edicole" || args["collection"] != "edicole" || len(args) != 2 {
 				t.Error("unexpected delta selectors", args)
@@ -159,18 +192,19 @@ func testSchemaChangeDeltaContinuation(t *testing.T) {
 			out["noticeStatus"] = "OPEN"
 			out["positionExpiresAt"] = "2026-11-30T08:00:00Z"
 			switch mode.Load() {
-			case 0, 8, 11:
+			case 0, 1, 7, 8:
 				out["reasonCode"] = "NEW_PUBLICATION_REQUIRED"
 				out["blockCode"] = "SCHEMA_CHANGED"
-				out["parentVersionId"], out["observedSchemaRef"], out["unitProfileRef"] = parentID, observedRef, profile
-				out["configurationHash"], out["expectedVersion"] = configurationHash, 7
+				out["parentVersionId"], out["observedSchemaRef"], out["unitProfileRef"] = parentID, testObservedSchema, profile
+				out["configurationHash"] = configurationHash
 				out["observationVersion"] = "poll-1"
 				switch mode.Load() {
+				case 1:
+					out["observationVersion"] = "poll-2"
+				case 7:
+					out["observedSchemaRef"] = testChangedSchema
 				case 8:
 					mode.Store(2)
-				case 11:
-					out["schema"], out["state"] = sourceAPIConversation, "REVISION_PENDING"
-					out["reviewUrl"], out["expiresAt"] = "https://"+r.Host+"/review/fixture", time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 				}
 			case 2, 9:
 				out["reasonCode"], out["publicationRef"], out["definitive"] = "SOURCE_API_DELTA_COMPLETE", "bundle:approved", true
@@ -191,15 +225,34 @@ func testSchemaChangeDeltaContinuation(t *testing.T) {
 			switch mode.Load() {
 			case 9, 10:
 				out["schema"], out["state"] = sourceAPIConversation, "DELTA_COMPLETE"
-			case 11:
 			default:
 				out = railObject{"items": []railObject{out, {"sourceId": "edicole", "collection": "cantieri", "incidentKey": "other"}}}
 			}
+		case "/managed.file/review-read":
+			parentReads.Add(1)
+			if req.CapabilityID != parentCapability || req.Owner != "onboarding" || req.OperationClass != "READ" ||
+				r.Header.Get("X-OUF-Delegation") != "human-proof" || len(args) != 2 || args["sourceId"] != "edicole" || args["onboardingVersionId"] != parentID {
+				t.Error("expected a governed read of the exact parent", req)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			out = railObject{"sourceId": "edicole", "onboardingVersionId": parentID, "workflowState": "ACTIVE",
+				"configurationHash": configurationHash, "lockVersion": 7}
 		case "/source.revision/prepare":
 			revisionCalls.Add(1)
-			t.Error("the file revision command dispatched an incident")
-			w.WriteHeader(http.StatusBadRequest)
-			return
+			pin, _ := args["unitProfileRef"].(railObject)
+			if args["sourceId"] != "edicole" || args["parentVersionId"] != parentID || args["incidentKey"] != testSchemaIncident ||
+				args["observedSchemaRef"] != testObservedSchema || args["configurationHash"] != configurationHash ||
+				args["expectedVersion"] != float64(7) || args["publicationEffect"] != "NEW_PUBLICATION_MAY_START_ACQUISITION" ||
+				pin["profileId"] != profileID || pin["unitRef"] != "collection:0" ||
+				pin["schemaHash"] != strings.TrimPrefix(schemaHash, "sha256:") || r.Header.Get("If-Match") != `W/"ov:7"` {
+				t.Error("revision did not preserve the owner selectors and precondition", args)
+			}
+			out["schema"], out["state"], out["noticeStatus"] = sourceAPIConversation, "REVISION_PENDING", "OPEN"
+			out["parentVersionId"], out["observedSchemaRef"], out["unitProfileRef"] = parentID, testObservedSchema, profile
+			out["reviewUrl"], out["expiresAt"] = "https://"+r.Host+"/review/fixture", time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+			out["observationVersion"] = "review-one"
+			out = railObject{"sourceAPI": out}
 		default:
 			t.Error("unexpected dispatch", r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
@@ -207,27 +260,54 @@ func testSchemaChangeDeltaContinuation(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	}))
-	// The in-memory transport routes this permitted HTTP endpoint to the fake.
-	client := schemaChangeSession(t, "http://127.0.0.1", upstream.Client())
-	delta := railObject{"sourceId": "edicole", "collection": "edicole", "incidentKey": testSchemaIncident}
+	httpClient := upstream.Client()
+	// The fake transport serves both schemes in memory. Use TLS for Gateway.
+	gatewayURL := "https:" + strings.TrimPrefix(upstream.URL, "http:")
+	client := schemaChangeSession(t, gatewayURL, httpClient, auth)
+	_, next := callSchemaChangeTool(t, client, sourceNoticesTool, railObject{})
+	choices := next["alternatives"].([]any)
+	if len(choices) != 1 || choices[0].(railObject)["tool"] != "ouf.ingestion.delta.read" {
+		t.Fatal("notice did not offer the affected delta", next)
+	}
+	delta := choices[0].(railObject)["arguments"].(railObject)
 	body, next := callSchemaChangeTool(t, client, "ouf.ingestion.delta.read", delta)
-	if body["blockCode"] != "SCHEMA_CHANGED" || body["frozenCheckpointRef"] != testFrozenCheckpoint || body["positionExpiresAt"] == nil ||
-		next["action"] != "BLOCKED" || next["reasonCode"] != "NEW_PUBLICATION_REQUIRED" || next["tool"] != nil {
+	if body["blockCode"] != "SCHEMA_CHANGED" || body["observedSchemaRef"] != testObservedSchema ||
+		body["frozenCheckpointRef"] != testFrozenCheckpoint || body["positionExpiresAt"] == nil ||
+		next["action"] != "CALL_TOOL" || next["reasonCode"] != "NEW_PUBLICATION_REQUIRED" || next["tool"] != "source.onboarding.revision.prepare" {
 		t.Fatal("incomplete delta block", body)
 	}
-	revision := railObject{"sourceId": "edicole", "parentVersionId": parentID, "expectedVersion": 7, "configurationHash": configurationHash,
-		"incidentKey": testSchemaIncident, "observedSchemaRef": observedRef, "unitProfileRef": profile, "commandKey": uuid.NewString(),
-		"publicationEffect": "NEW_PUBLICATION_MAY_START_ACQUISITION"}
-	result, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.onboarding.revision.prepare", Arguments: revision})
-	if err != nil || !result.IsError || revisionCalls.Load() != 0 {
-		t.Fatalf("schema incident entered the file revision command: %v %v", result, err)
+	revision := next["arguments"].(railObject)
+	if parentGrantChecks.Load() != 1 || parentReads.Load() != 1 || revision["observedSchemaRef"] != testObservedSchema ||
+		revision["expectedVersion"] != float64(7) || revision["configurationHash"] != configurationHash {
+		t.Fatal("revision must use the exact parent read and its preconditions", parentReads.Load(), revision)
 	}
-	mode.Store(11)
+	if key, _ := revision["commandKey"].(string); key == "" {
+		t.Fatal("revision has no command key")
+	}
+	denyParent.Store(true)
 	body, next = callSchemaChangeTool(t, client, "ouf.ingestion.delta.read", delta)
+	if parentGrantChecks.Load() != 2 || parentReads.Load() != 1 || body["state"] != "SCHEMA_CHANGED" ||
+		next["action"] != "BLOCKED" || next["reasonCode"] != "NEW_PUBLICATION_REQUIRED" || next["arguments"] != nil {
+		t.Fatal("a denied parent read must block the revision without dispatching the read", body)
+	}
+	denyParent.Store(false)
+	mode.Store(1)
+	_, next = callSchemaChangeTool(t, client, "ouf.ingestion.delta.read", delta)
+	if revision["commandKey"] != next["arguments"].(railObject)["commandKey"] {
+		t.Fatal("the same observed schema received a different command key")
+	}
+	mode.Store(7)
+	_, next = callSchemaChangeTool(t, client, "ouf.ingestion.delta.read", delta)
+	updated := next["arguments"].(railObject)
+	if updated["observedSchemaRef"] != testChangedSchema || updated["commandKey"] == revision["commandKey"] {
+		t.Fatal("a changed schema reused the original command key", updated)
+	}
+	mode.Store(0)
+	body, next = callSchemaChangeTool(t, client, "source.onboarding.revision.prepare", revision)
 	human, _ := next["human"].(railObject)
 	waitArgs, _ := next["arguments"].(railObject)
 	waitRef, _ := waitArgs["waitRef"].(string)
-	if body["noticeStatus"] != "OPEN" || next["action"] != "WAIT_FOR_HUMAN" || next["tool"] != "ouf.wait" ||
+	if revisionCalls.Load() != 1 || body["noticeStatus"] != "OPEN" || next["action"] != "WAIT_FOR_HUMAN" || next["tool"] != "ouf.wait" ||
 		human["decisionKind"] != "APPROVE_OR_REJECT" || human["reviewUrl"] != body["reviewUrl"] || waitRef == "" {
 		t.Fatalf("expected a signed THS wait for the open notice, got %v/%v", next["action"], next["reasonCode"])
 	}
@@ -280,14 +360,20 @@ func TestSchemaChangeDeltaOpenNoticeWithoutIncidentKey(t *testing.T) {
 	}))
 	defer upstream.Close()
 
-	client := schemaChangeSession(t, upstream.URL, upstream.Client())
+	client := schemaChangeSession(t, upstream.URL, upstream.Client(), analysisSDKAuth{})
 	body, next := callSchemaChangeTool(t, client, "ouf.ingestion.delta.read", railObject{"sourceId": "edicole"})
 	if body["state"] != "RESUME_RUNNING" || body["definitive"] != false || next["action"] != "POLL" || next["deadline"] == nil {
 		t.Fatal("expected a bounded poll while the notice is open", body)
 	}
 }
 
-func schemaChangeSession(t *testing.T, gatewayURL string, httpClient *http.Client) *mcp.ClientSession {
+type schemaChangeAuth func(context.Context, orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error)
+
+func (auth schemaChangeAuth) Authorize(ctx context.Context, req orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
+	return auth(ctx, req)
+}
+
+func schemaChangeSession(t *testing.T, gatewayURL string, httpClient *http.Client, auth orchestration.AuthorizationPort) *mcp.ClientSession {
 	t.Helper()
 	gateway, err := httpclient.NewGateway(gatewayURL, "fixture")
 	if err != nil {
@@ -295,12 +381,12 @@ func schemaChangeSession(t *testing.T, gatewayURL string, httpClient *http.Clien
 	}
 	gateway.Client = httpClient
 	store := &apiRailStore{attemptKeys: map[uuid.UUID]string{}, intents: map[string]orchestration.SourceAPIIntent{}, reads: map[string]*orchestration.SourceAPIReadBudget{}}
-	service := &orchestration.Service{Admission: store, Auth: analysisSDKAuth{}, Gateway: gateway, FingerprintKey: make([]byte, 32)}
+	service := &orchestration.Service{Admission: store, Auth: auth, Gateway: gateway, FingerprintKey: make([]byte, 32)}
 	handler, err := NewGovernedHTTPHandler(slog.Default(), service)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return governedTestSession(t, handler, "ouf.onboarding.schema-notices.read ingestion.operations.read ouf.onboarding.revision.prepare")
+	return governedTestSession(t, handler, "ouf.onboarding.schema-notices.read ingestion.operations.read ouf.managed-source.onboarding.read ouf.onboarding.revision.prepare")
 }
 
 func callSchemaChangeTool(t *testing.T, session *mcp.ClientSession, tool string, args railObject) (railObject, railObject) {

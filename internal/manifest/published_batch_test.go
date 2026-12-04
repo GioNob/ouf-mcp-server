@@ -48,7 +48,10 @@ func TestPublishedBatchGatewaySnapshot(t *testing.T) { // MCP-50T-01
 }
 
 func TestAnalysisManifestCompatibilityIsPinnedPerPublicationState(t *testing.T) {
-	m := sourceAPIPreActivationSnapshot(t)
+	m, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i, c := range m.Capabilities {
 		if c.ToolName != "semantic.search.batch" {
 			continue
@@ -68,7 +71,9 @@ func TestAnalysisManifestCompatibilityIsPinnedPerPublicationState(t *testing.T) 
 			}
 			sum, err := m.Checksum()
 			want := []string{tc.current, tc.trainV, tc.f2, tc.geo, tc.service, tc.mandate, tc.batch, tc.discovery, tc.history, tc.onboarding, tc.predecessor, tc.t2, tc.run, "01d00a53be5614115924b4775e0d098938ebae2e8e713ef8dd5b4c772e520c24"}
-			if err != nil || sum != tc.current || AnalysisPredecessor(sum) != tc.trainV || AnalysisCSVWriteManifest(sum) != tc.service || !reflect.DeepEqual(AnalysisManifests(sum), want) {
+			if err != nil || AnalysisPredecessor(sum) != tc.current || AnalysisCSVWriteManifest(sum) != tc.service ||
+				!reflect.DeepEqual(AnalysisManifests(sum), append([]string{sum}, want...)) ||
+				!reflect.DeepEqual(AnalysisManifests(tc.current), want) {
 				t.Fatal(tc.state, sum, err)
 			}
 		}

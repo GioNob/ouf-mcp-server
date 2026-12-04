@@ -232,6 +232,12 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 		if tool != apiDelta {
 			return e.apiReadSchemaIncident(obs)
 		}
+		selectors := []string{"sourceId", "parentVersionId", "expectedVersion", "configurationHash", "incidentKey", "observedSchemaRef", "unitProfileRef"}
+		args := selectFields(obs, selectors...)
+		if len(args) == len(selectors) {
+			args["publicationEffect"] = "NEW_PUBLICATION_MAY_START_ACQUISITION"
+			return e.apiOwnerCommand("NEW_PUBLICATION_REQUIRED", "source.onboarding.revision.prepare", args, obs)
+		}
 		return ManualBlock("NEW_PUBLICATION_REQUIRED", "Chiedi all’operatore di esaminare la revisione dello schema nella THS.", "OPERATOR")
 	case "REVISION_PENDING":
 		args := apiDeltaArgs(obs)

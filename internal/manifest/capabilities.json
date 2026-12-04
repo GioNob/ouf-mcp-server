@@ -6330,6 +6330,7 @@
       "capabilityId": "ouf.onboarding.revision.prepare",
       "purpose": "Prepare a revision of an ACTIVE source for native human review",
       "useWhen": [
+        "ouf.ingestion.delta.read offers a schema-incident revision for a collection. Use the incident, observed schema and collection profile from its continuation",
         "the user wants to revise property policies on the current file using changes",
         "the user wants to revise compositions on the active file",
         "the user wants to replace the CSV of the same active source using assetRef. Supply the already uploaded managed asset and its immutable profile. Read the active parent first for its configurationHash and lockVersion",
@@ -6384,7 +6385,7 @@
           "commandKey",
           "publicationEffect"
         ],
-        "if": {"anyOf":[{"required":["assetRef"]},{"required":["unitProfileRef"]}]},
+        "if": {"required":["incidentKey"]},
         "$defs": {
           "reader": {
             "enum": [
@@ -6954,14 +6955,25 @@
           }
         },
         "then": {
-          "properties": {"unitProfileRef":{"properties":{"unitRef":{"not":{"pattern":"^collection:"}}}}},
-          "not": {"anyOf":[{"required":["changes"]},{"required":["assetRef","unitProfileRef"]}]}
+          "required": ["observedSchemaRef", "unitProfileRef"],
+          "properties": {"unitProfileRef":{"properties":{"unitRef":{"const":"collection:0"}}}},
+          "not": {"anyOf":[{"required":["assetRef"]},{"required":["newColumns"]},{"required":["changes"]},{"required":["compositions"]}]}
         },
         "else": {
-          "anyOf": [{ "required": ["changes"] }, { "required": ["compositions"] }],
-          "not": { "required": ["newColumns"] }
+          "not": {"required":["observedSchemaRef"]},
+          "if": {"anyOf":[{"required":["assetRef"]},{"required":["unitProfileRef"]}]},
+          "then": {
+            "properties": {"unitProfileRef":{"properties":{"unitRef":{"not":{"pattern":"^collection:"}}}}},
+            "not": {"anyOf":[{"required":["changes"]},{"required":["assetRef","unitProfileRef"]}]}
+          },
+          "else": {
+            "anyOf": [{ "required": ["changes"] }, { "required": ["compositions"] }],
+            "not": { "required": ["newColumns"] }
+          }
         },
         "properties": {
+          "incidentKey": {"type":"string","maxLength":428,"pattern":"^ingestion:[A-Za-z0-9._:-]{1,419}$"},
+          "observedSchemaRef": {"type":"string","maxLength":128,"pattern":"^(?:[A-Za-z0-9][A-Za-z0-9_.:-]*|api-schema:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/[a-f0-9]{64})$"},
           "compositions": { "$ref": "#/$defs/compositions" },
           "sourceId": {
             "type": "string",
