@@ -201,7 +201,7 @@ func runNextCSV(t *testing.T, injectRefusals bool) {
 			}
 		}
 	}
-	call := func(tool string, owner any, failed bool) railObject {
+	call := func(tool string, owner any, failed bool, projected ...railObject) railObject {
 		t.Helper()
 		for next["action"] == "POLL" {
 			if next["tool"] != "ouf.wait" {
@@ -255,7 +255,14 @@ func runNextCSV(t *testing.T, injectRefusals bool) {
 		if out["legacyList"] == true {
 			got, _ = json.Marshal(out["items"])
 		}
-		if string(got) != string(wire) {
+		want := wire
+		if len(projected) != 0 {
+			want, err = json.Marshal(projected[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if string(got) != string(want) {
 			t.Fatalf("%s changed owner body", tool)
 		}
 		if failed {
@@ -425,10 +432,12 @@ func runNextCSV(t *testing.T, injectRefusals bool) {
 		}
 		tasks = append(tasks, railObject{"taskId": id, "state": "READY", "tool": job["tool"], "columns": job["columns"]})
 	}
-	view := railObject{"analysisId": aid, "revision": 1, "tasks": tasks, "profile": real[2].Input, "hasMore": false}
+	view := railObject{"analysisId": aid, "revision": 1, "tasks": tasks, "profile": real[2].Input, "offset": 0, "hasMore": false}
 	budget := railObject{"plannedCalls": len(tasks), "completedTasks": 0}
 	view["budget"] = budget
-	call("source.analysis.plan", view, false)
+	page := maps.Clone(view)
+	page["tasks"], page["hasMore"] = tasks[:8], true
+	call("source.analysis.plan", view, false, page)
 	var adoptions []railObject
 	var correctedPair railObject
 	var firstAddressURI any

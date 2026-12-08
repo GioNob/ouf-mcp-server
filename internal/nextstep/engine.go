@@ -380,6 +380,9 @@ func call(action, reason, tool string, args Object) Object {
 	return s
 }
 
+// AnalysisPlanPageSize bounds the first public task page of source.analysis.plan.
+const AnalysisPlanPageSize = 8
+
 func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, owner Object, failed bool) Object {
 	obs := owner
 	if !failed {
@@ -768,6 +771,14 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			return s
 		}
 		args := e.project(r, obs, input)
+		if c.ToolName == "source.analysis.plan" && r.Reason == "ANALYSIS_NEXT_PAGE" {
+			tasks, _ := obs["tasks"].([]any)
+			if len(tasks) > AnalysisPlanPageSize {
+				// Plan starts at offset zero. Bind the read (or its wait)
+				// to the first task outside the public page.
+				args["offset"] = AnalysisPlanPageSize
+			}
+		}
 		if r.Tool == "source.analysis.read" && args["analysisId"] == nil && e.AnalysisID != nil {
 			for _, pair := range []any{obs["nextAction"], obs["assetRef"], obs, input["assetRef"], input} {
 				source, _ := pair.(Object)

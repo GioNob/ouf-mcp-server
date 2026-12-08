@@ -157,6 +157,8 @@ type View struct {
 
 func (v View) MarshalJSON() ([]byte, error) {
 	type plainView View
+	// The store omits task arguments and owner keys from views. Keep the
+	// legacy arguments:null field when serializing those projected tasks.
 	if !slices.ContainsFunc(v.Tasks, func(t Task) bool { return t.Predecessor != nil }) {
 		return json.Marshal(plainView(v))
 	}
