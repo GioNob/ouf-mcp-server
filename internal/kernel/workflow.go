@@ -575,6 +575,15 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 			next = s.publishedNext(ctx, c.ToolName, args, obs, next)
 		}
 	}
+	if !result.IsError && !batch && c.ToolName == "source.analysis.plan" {
+		if tasks, _ := structured["tasks"].([]any); len(tasks) > nextstep.AnalysisPlanPageSize {
+			// Use the full predecessor-sized page for task selection. Publish
+			// its first tasks in the same order and projection as read.
+			structured["tasks"], structured["hasMore"] = tasks[:nextstep.AnalysisPlanPageSize], true
+			wire, _ := json.Marshal(structured)
+			result.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
+		}
+	}
 	issueSourceAPICommandKey(structured, next)
 	structured["next"] = next
 	if batch && structured["analysisId"] == nil {

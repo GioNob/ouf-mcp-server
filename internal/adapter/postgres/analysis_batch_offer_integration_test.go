@@ -8,8 +8,34 @@ import (
 	"testing"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/google/uuid"
 )
+
+func TestAnalysisBatchPredecessorReturn(t *testing.T) {
+	// Canonical manifest checksum shared by main 4ff0dda and 90bc82cb.
+	const predecessorChecksum = "a921e8f8d33eefa0dc9a370f3282729fce2e8b98383c240fb9b108fca2aee895"
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checksum, err := snapshot.Checksum()
+	if err != nil || checksum != predecessorChecksum {
+		t.Fatalf("manifest checksum %s, want %s: %v", checksum, predecessorChecksum, err)
+	}
+	t.Run("read-candidate-batch", func(t *testing.T) {
+		ctx, store, scope, profile, _ := analysisFixture(t, 32)
+		start := analysis.BatchStart{ID: analysis.BatchAnalysisID(scope, profile, ""), Profile: profile}
+		saveBatchFixturePreview(t, ctx, store, scope, checksum, start)
+		if _, err := store.SaveBatchStart(ctx, scope, checksum, uuid.NewString(), analysis.Digest(profile), start); err != nil {
+			t.Fatal(err)
+		}
+		read, err := store.ReadBatch(ctx, scope, start.ID, predecessorChecksum, nil)
+		if err != nil || !read.Seeded || read.Profile != profile || read.Counts.Total != 32 {
+			t.Fatalf("read with predecessor checksum: %+v, %v", read, err)
+		}
+	})
+}
 
 func saveBatchFixturePreview(t *testing.T, ctx context.Context, s *Store, scope analysis.Scope, checksum string, start analysis.BatchStart) {
 	t.Helper()

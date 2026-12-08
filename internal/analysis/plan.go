@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -157,16 +156,19 @@ type View struct {
 
 func (v View) MarshalJSON() ([]byte, error) {
 	type plainView View
-	if !slices.ContainsFunc(v.Tasks, func(t Task) bool { return t.Predecessor != nil }) {
-		return json.Marshal(plainView(v))
-	}
 	type pageTask struct {
 		Task
-		Predecessor *TaskResume `json:"predecessor,omitempty"`
+		// Shadow internal fields in both plan and read pages.
+		Arguments   json.RawMessage `json:"arguments,omitempty"`
+		OwnerKey    string          `json:"ownerKey,omitempty"`
+		Predecessor *TaskResume     `json:"predecessor,omitempty"`
 	}
-	tasks := make([]pageTask, len(v.Tasks))
-	for n, task := range v.Tasks {
-		tasks[n] = pageTask{Task: task, Predecessor: task.Predecessor}
+	var tasks []pageTask
+	if v.Tasks != nil {
+		tasks = make([]pageTask, len(v.Tasks))
+		for n, task := range v.Tasks {
+			tasks[n] = pageTask{Task: task, Predecessor: task.Predecessor}
+		}
 	}
 	return json.Marshal(struct {
 		plainView
