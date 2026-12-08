@@ -23,17 +23,15 @@ const batchAvailableCandidates = `cross join lateral (
 	) end as items
 ) available`
 
-const batchReadyColumnsSQL = `select b.ordinal,c.header,b.metadata,b.attempt,b.intent,c.request_id::text,c.outcome->>'requestId',
+const batchReadyOfferFields = `ordinal,metadata,attempt,intent,candidates,evidence_version,round,decision_reason,refused_candidates`
+
+const batchReadyOfferSelect = `select b.ordinal,c.header,b.metadata,b.attempt,b.intent,c.request_id::text,c.outcome->>'requestId',
 	(c.outcome->>'candidateCount')::int,c.outcome->>'state',
 	jsonb_path_query_array(available.items,'$[0 to 7]'),jsonb_array_length(b.candidates),
 	jsonb_array_length(available.items),b.evidence_version,b.round,coalesce(b.decision_reason,''),coalesce(budget.used,0)
-	from (
-		select ordinal,metadata,attempt,intent,candidates,evidence_version,round,decision_reason,refused_candidates
-		from ouf_mcp.analysis_batch_column
-		where analysis_id=$1 and state='READY_FOR_DECISION' and offered_batch_id is null
-		and ordinal between $2 and $3
-		order by round,ordinal limit 8
-	) b cross join lateral (
+	from (`
+
+const batchReadyOfferJoins = `) b cross join lateral (
 		select header,request_id,outcome from ouf_mcp.analysis_column
 		where analysis_id=$1 and ordinal=b.ordinal limit 1
 	) c
@@ -47,6 +45,25 @@ const batchReadyColumnsSQL = `select b.ordinal,c.header,b.metadata,b.attempt,b.i
 		limit 1
 	) budget on true
 	order by b.round,b.ordinal`
+
+const batchReadyColumnsSQL = batchReadyOfferSelect + `
+		select ` + batchReadyOfferFields + `
+		from ouf_mcp.analysis_batch_column
+		where analysis_id=$1 and state='READY_FOR_DECISION' and offered_batch_id is null
+		order by round,ordinal limit 8
+	` + batchReadyOfferJoins
+
+// Probe the page's ordinals by primary key before fetching offer details.
+const batchReadyPageColumnsSQL = batchReadyOfferSelect + `
+		select ready.* from generate_series($2::int,least($3::int,$2::int+7)) as page(column_ordinal)
+		cross join lateral (
+			select ` + batchReadyOfferFields + `
+			from ouf_mcp.analysis_batch_column
+			where analysis_id=$1 and ordinal=page.column_ordinal
+				and state='READY_FOR_DECISION' and offered_batch_id is null
+			limit 1
+		) ready
+	` + batchReadyOfferJoins
 
 const batchCountsSQL = `select total,matched,ready,zero_count,blocked,pending,stopped,integrity_hold,seq
 	from ouf_mcp.analysis_counts where analysis_id=$1 order by seq desc limit 1`
@@ -273,11 +290,7 @@ func readOrCreateBatchOffer(ctx context.Context, tx pgx.Tx, offer *analysis.Batc
 	if !create {
 		return nil
 	}
-	first, last := 0, 1023
-	if page != nil {
-		first, last = page.First, page.Last
-	}
-	items, err := batchReadyColumns(ctx, tx, id, mandated, first, last)
+	items, err := batchReadyColumns(ctx, tx, id, mandated, page)
 	if len(items) == 0 || err != nil {
 		return err
 	}
@@ -312,8 +325,12 @@ func readOrCreateBatchOffer(ctx context.Context, tx pgx.Tx, offer *analysis.Batc
 	return err
 }
 
-func batchReadyColumns(ctx context.Context, tx pgx.Tx, id string, mandated bool, first, last int) ([]analysis.BatchOfferItem, error) {
-	rows, err := tx.Query(ctx, batchReadyColumnsSQL, id, first, last)
+func batchReadyColumns(ctx context.Context, tx pgx.Tx, id string, mandated bool, page *analysis.BatchOfferPage) ([]analysis.BatchOfferItem, error) {
+	query, args := batchReadyColumnsSQL, []any{id}
+	if page != nil {
+		query, args = batchReadyPageColumnsSQL, append(args, page.First, page.Last)
+	}
+	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -121,13 +121,19 @@ func TestProfileAnalysisBatchPostgresOfferQueryPlan(t *testing.T) {
 		if _, err = store.pool.Exec(ctx, `analyze ouf_mcp.analysis_batch_column,ouf_mcp.analysis_column`); err != nil {
 			t.Fatal(err)
 		}
-		plan := explainBatchQuery(t, ctx, store, batchReadyColumnsSQL, id, 0, 1023)
+		plan := explainBatchQuery(t, ctx, store, batchReadyColumnsSQL, id)
 		indexes := checkBatchPlan(t, plan, 8)
 		if !slices.Contains(indexes, "analysis_batch_column_offer") || !slices.Contains(indexes, "analysis_column_pkey") ||
 			!slices.Contains(indexes, "analysis_reformulation_budget_pkey") {
 			t.Fatalf("ordinal %d used %v", first, indexes)
 		}
 		t.Logf("ordinal %d: %d rows, %v, %d shared hit blocks", first, plan.Rows, indexes, plan.Hits)
+		pagePlan := explainBatchQuery(t, ctx, store, batchReadyPageColumnsSQL, id, first+2, first+9)
+		pageIndexes := checkBatchPlan(t, pagePlan, 8)
+		if !slices.Contains(pageIndexes, "analysis_batch_column_pkey") || !slices.Contains(pageIndexes, "analysis_column_pkey") ||
+			!slices.Contains(pageIndexes, "analysis_reformulation_budget_pkey") {
+			t.Fatalf("page starting at ordinal %d used %v", first+2, pageIndexes)
+		}
 	}
 	checkReady(0)
 	checkReady(990)
