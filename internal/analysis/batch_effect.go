@@ -48,6 +48,11 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 			return nil, time.Time{}, err
 		}
 		if dispatched {
+			if job.Stage == BatchReviewAdd && prior.AttemptState == "FAILED" &&
+				prior.Observation.Status == http.StatusForbidden && prior.Observation.Code == "SEM_REVIEW_BATCH_DISABLED" {
+				// The recorded refusal has no ADD receipt to reconcile.
+				return []BatchWorkResult{batchEffectResult(col, "APPLIED", prior.Observation.Code, col.EffectRevision)}, time.Time{}, nil
+			}
 			if code := prior.AdoptionRefusalCode; code != "" && code != ErrKeyReuse.Error() {
 				return []BatchWorkResult{batchEffectResult(col, "REFUSED", code, "")}, time.Time{}, nil
 			}

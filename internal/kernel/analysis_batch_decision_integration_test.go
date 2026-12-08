@@ -601,33 +601,66 @@ func TestBatchDecidePostgresRefusalAndAmbiguousDispatch(t *testing.T) {
 }
 
 func TestBatchDecidePostgresSummaryOffersRemainingCandidatesAfterAdoptRefusal(t *testing.T) {
-	db, dsn, worker, search, identity, id := batchWorkerFixtureForUnit(t, 2, decisionScopes, "sheet:1")
+	t.Setenv("OUF_ADMISSION_CALLS_PER_MINUTE", "64")
+	const width = analysis.BatchMaxItems + 1
+	db, dsn, worker, search, identity, id := batchWorkerFixtureForUnit(t, width, decisionScopes, "sheet:1", width)
 	search.candidatesPerRequest = 5
 	owner := &batchDecisionOwner{GatewayPort: search, receipts: make(map[string]nextstep.Object),
 		revisionStates: make(map[string]string), calls: make(map[string]int)}
 	worker.Service.Gateway = owner
 	f := batchDecisionFixture{db: db, dsn: dsn, id: id, worker: worker, identity: identity, owner: owner, search: search}
-	batchWorkerDrain(t, f.worker, f.identity, f.id)
 	client := f.session(t)
+	batchWorkerDrain(t, f.worker, f.identity, f.id)
 	read := func(args nextstep.Object) nextstep.Object {
 		t.Helper()
 		return callBatchDecisionFixture(t, client, "source.analysis.read", args, false)
 	}
-	initialOffer := read(nextstep.Object{"analysisId": id, "view": "BATCH"})
-	adopt := batchDecisionAdopt(initialOffer, 1)
-	previous := initialOffer["items"].([]any)[1].(nextstep.Object)["candidates"].([]any)
+	tailArgs := func() nextstep.Object {
+		t.Helper()
+		args := nextstep.Object{"analysisId": id, "view": "SUMMARY"}
+		for range width {
+			page := read(args)
+			cursor, _ := page["nextCursor"].(string)
+			if cursor == "" {
+				if args["cursor"] == nil {
+					t.Fatal("missing cursor for the last column", page)
+				}
+				return args
+			}
+			args["cursor"] = cursor
+		}
+		t.Fatal("summary did not reach the last column")
+		return nil
+	}
+	lastColumn := func(page nextstep.Object) nextstep.Object {
+		t.Helper()
+		rows := page["items"].([]any)
+		if len(rows) == 0 || fmt.Sprint(rows[len(rows)-1].(nextstep.Object)["ordinal"]) != fmt.Sprint(width-1) {
+			t.Fatal("expected the last column on the last page", page)
+		}
+		return rows[len(rows)-1].(nextstep.Object)
+	}
+	choice := func(page nextstep.Object) nextstep.Object {
+		t.Helper()
+		next := page["next"].(nextstep.Object)
+		if next["reasonCode"] != "MAPPING_DECISION_REQUIRED" {
+			t.Fatal("missing mapping continuation", next)
+		}
+		options := next["alternatives"].([]any)
+		return options[len(options)-1].(nextstep.Object)
+	}
+	initialOffer := read(choice(read(tailArgs()))["arguments"].(nextstep.Object))
+	offered := initialOffer["items"].([]any)
+	adopt := batchDecisionAdopt(initialOffer, len(offered)-1)
+	previous := offered[len(offered)-1].(nextstep.Object)["candidates"].([]any)
 	remaining := previous[1].(nextstep.Object)["candidateId"].(string)
 	owner.refuse = adopt["candidateId"].(string)
-	f.decide(t, client, batchDecisionCommand(initialOffer, adopt,
-		nextstep.Object{"ordinal": 0, "action": "EXCLUDE", "reason": "Colonna tecnica"}), false)
+	f.decide(t, client, batchDecisionCommand(initialOffer, adopt), false)
 	batchWorkerDrain(t, f.worker, f.identity, f.id)
 
-	summary := read(nextstep.Object{"analysisId": id, "view": "SUMMARY"})
-	rows := summary["items"].([]any)
-	if len(rows) != 2 {
-		t.Fatal("unexpected summary page", summary)
-	}
-	row := rows[1].(nextstep.Object)
+	firstRefusalPage := tailArgs()
+	summary := read(firstRefusalPage)
+	row := lastColumn(summary)
 	candidates, _ := row["candidates"].([]any)
 	if row["state"] != "CANDIDATES_READY" || row["reasonCode"] != "CANDIDATE_EXPIRED" || row["requestId"] != adopt["requestId"] || len(candidates) != 3 ||
 		candidates[0].(nextstep.Object)["candidateId"] != remaining || slices.ContainsFunc(candidates, func(raw any) bool {
@@ -635,19 +668,40 @@ func TestBatchDecidePostgresSummaryOffersRemainingCandidatesAfterAdoptRefusal(t 
 	}) {
 		t.Fatal("summary did not reopen the column with three selectable candidates", row)
 	}
-	next := summary["next"].(nextstep.Object)
-	if next["reasonCode"] != "MAPPING_DECISION_REQUIRED" {
-		t.Fatal("missing mapping continuation", next)
-	}
-	option := next["alternatives"].([]any)[0].(nextstep.Object)
+	option := choice(summary)
 	pair := adopt["requestId"].(string) + "/" + remaining
 	if option["tool"] != "source.analysis.read" || !strings.Contains(fmt.Sprint(option["userMessage"]), pair) {
 		t.Fatal("mapping continuation lost the selectable pair", option)
 	}
 	reopened := read(option["arguments"].(nextstep.Object))
-	selected := batchDecisionAdopt(reopened, 0)
-	if fmt.Sprint(selected["ordinal"]) != "1" || selected["requestId"] != adopt["requestId"] || selected["candidateId"] != remaining {
+	selected := batchDecisionAdopt(reopened, len(reopened["items"].([]any))-1)
+	if fmt.Sprint(selected["ordinal"]) != fmt.Sprint(width-1) || selected["requestId"] != adopt["requestId"] || selected["candidateId"] != remaining {
 		t.Fatal("continuation did not open the advertised selection", reopened)
+	}
+
+	owner.refuse = remaining
+	f.decide(t, client, batchDecisionCommand(reopened, selected), false)
+	batchWorkerDrain(t, f.worker, f.identity, f.id)
+	latest := lastColumn(read(tailArgs()))
+	latestCandidates, _ := latest["candidates"].([]any)
+	if latest["state"] != "CANDIDATES_READY" || latest["receiptRef"] == row["receiptRef"] || len(latestCandidates) != 3 ||
+		latestCandidates[0].(nextstep.Object)["candidateId"] != candidates[1].(nextstep.Object)["candidateId"] {
+		t.Fatal("the second refusal did not advance the available candidates", latest)
+	}
+	historical := read(firstRefusalPage)
+	if got := lastColumn(historical); !reflect.DeepEqual(got, row) || !strings.Contains(fmt.Sprint(choice(historical)["userMessage"]), pair) {
+		t.Fatal("the original cursor lost the first refusal's pairs", got)
+	}
+
+	// Simulate a refusal version written before it stored its compact snapshot.
+	if tag, err := db.Pool().Exec(t.Context(), `update ouf_mcp.analysis_column_version set batch_outcome=batch_outcome-'candidates'
+		where analysis_id=$1 and ordinal=$2 and seq=($3::text)::bigint`, id, width-1, row["changedSeq"]); err != nil || tag.RowsAffected() != 1 {
+		t.Fatal("failed to prepare the older refusal version", tag, err)
+	}
+	legacy := lastColumn(read(firstRefusalPage))
+	legacyCandidates, _ := legacy["candidates"].([]any)
+	if legacy["requestId"] != row["requestId"] || !reflect.DeepEqual(legacyCandidates, previous[1:]) {
+		t.Fatal("the older version did not recover its own offer's remaining pairs", legacy)
 	}
 }
 

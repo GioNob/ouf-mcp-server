@@ -411,23 +411,34 @@ func mergeSummaryTiming(ctx context.Context, q ownerObservationQueryer, scope an
 
 const summaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',v.seq::text)||v.outcome` + summaryVersionsSQL
 
-// Reopened choice versions can use the live candidates for the same receipt.
+// Reopened versions store the candidates in batch_outcome. Older versions
+// can recover only the candidates preserved in the offer linked to the receipt.
 const batchSummaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',v.seq::text,'name',c.header)
 	||coalesce(v.batch_outcome,v.outcome)
 	||case when available.items is not null then jsonb_build_object('candidates',available.items) else '{}'::jsonb end
 	from generate_series($2::int+1,least($3::int-1,$2::int+$4::int)) n
 	join ouf_mcp.analysis_column c on c.analysis_id=$1 and c.ordinal=n
-	left join ouf_mcp.analysis_batch_column b on b.analysis_id=c.analysis_id and b.ordinal=c.ordinal
 	cross join lateral (select seq,outcome,batch_outcome from ouf_mcp.analysis_column_version
 	where analysis_id=$1 and ordinal=n and seq<=$5 order by seq desc limit 1) v
 	left join lateral (
-		select coalesce(jsonb_agg(candidate order by n),'[]') as items from (
-			select candidate,n from jsonb_array_elements(b.candidates) with ordinality as i(candidate,n)
-			where not ((candidate->>'candidateId')=any(b.refused_candidates)) order by n limit 3
-		) top_candidates
-	) available on v.outcome->>'state'='CANDIDATES_READY' and c.outcome=v.outcome and b.state='READY_FOR_DECISION'
-		and (v.batch_outcome is null or (v.batch_outcome->>'state'='CANDIDATES_READY' and not (v.batch_outcome ? 'candidates')
-			and v.batch_outcome->>'receiptRef'=b.choice_key::text))
+		select (
+			select coalesce(jsonb_agg(candidate order by idx),'[]') from (
+				select candidate,idx
+				from jsonb_array_elements(item->'Item'->'candidates') with ordinality as i(candidate,idx)
+				where (candidate->>'candidateId') is distinct from d.candidate_id::text order by idx limit 3
+			) top_candidates
+		) as items
+		from ouf_mcp.analysis_batch_choice d join ouf_mcp.analysis_batch_receipt r using(analysis_id,command_key)
+		join ouf_mcp.analysis_batch_offer o using(analysis_id,batch_id)
+		cross join lateral (
+			select item from jsonb_array_elements(o.items) i(item)
+			where item->'Item'->>'ordinal'=n::text and item->'Item'->>'requestId'=d.request_id::text limit 1
+		) offered
+		where v.batch_outcome->>'state'='CANDIDATES_READY' and not (v.batch_outcome ? 'candidates')
+			and d.analysis_id=$1 and d.ordinal=n and d.command_key=case
+				when pg_input_is_valid(v.batch_outcome->>'receiptRef','uuid') then (v.batch_outcome->>'receiptRef')::uuid end
+		limit 1
+	) available on true
 	order by n`
 
 const deniedSummaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',v.seq::text)||v.outcome

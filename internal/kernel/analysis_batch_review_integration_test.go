@@ -26,6 +26,7 @@ type batchFixtureReview struct {
 	expiry                 time.Time
 	decided                bool
 	deniedAdd              nextstep.Object
+	deniedAdds             int
 }
 
 func (o *batchFixtureReview) execute(r orchestration.GatewayRequest) (bool, orchestration.GatewayResponse, error) {
@@ -61,6 +62,7 @@ func (o *batchFixtureReview) execute(r orchestration.GatewayRequest) (bool, orch
 				return fail("invalid ADD item")
 			}
 			if o.deniedAdd != nil {
+				o.deniedAdds++
 				o.deniedAdd["commandKey"], o.deniedAdd["item"] = args.CommandKey, args.Item
 				return true, orchestration.GatewayResponse{Status: http.StatusForbidden,
 					Problem: &orchestration.Problem{Status: http.StatusForbidden, Code: "SEM_REVIEW_BATCH_DISABLED"}}, nil
@@ -133,14 +135,44 @@ func (o *batchFixtureReview) observation() nextstep.Object {
 }
 
 func TestBatchReviewPostgresWorkerOffersSingleReviewWhenBatchDisabled(t *testing.T) {
+	assertBatchDisabledSingleReview(t, false)
+}
+
+func TestBatchReviewPostgresWorkerResumesSingleReviewWhenBatchDisabled(t *testing.T) {
+	assertBatchDisabledSingleReview(t, true)
+}
+
+func assertBatchDisabledSingleReview(t *testing.T, restart bool) {
+	t.Helper()
+	const reason = "SEM_REVIEW_BATCH_DISABLED"
 	f := newBatchDecisionFixture(t, 1)
 	f.owner.review.deniedAdd = nextstep.Object{}
 	client := f.session(t)
 	offer := f.offer(t, client)
 	f.decide(t, client, batchDecisionCommand(offer, batchDecisionProposal(0)), false)
+	if restart {
+		for range 2 { // Create and validate before attempting ADD.
+			if !batchWorkerStep(t, f.worker, f.identity, f.id) {
+				t.Fatal("worker stopped before ADD")
+			}
+		}
+		crashed := &failBatchCheckpoint{Store: f.db, stage: analysis.BatchReviewAdd}
+		f.worker.Store = crashed
+		worked, err := f.worker.RunOnce(t.Context(), f.id, f.identity, time.Now().Add(time.Hour))
+		if !worked || err == nil || crashed.claimed.Fence == "" {
+			t.Fatal("failed to interrupt the worker before the ADD checkpoint", worked, err)
+		}
+		prior, dispatched, err := f.db.BatchDecisionAttempt(t.Context(), analysis.IdentityScope(f.identity),
+			crashed.claimed.Fence, analysis.BatchReviewAdd, crashed.claimed.Columns[0].EffectArguments)
+		if err != nil || !dispatched || prior.AttemptState != "FAILED" || prior.Observation.Status != http.StatusForbidden || prior.Observation.Code != reason {
+			t.Fatal("the owner denial was not durable before restart", prior, dispatched, err)
+		}
+		f.restart(t)
+		f.worker.Now = func() time.Time { return crashed.claimed.LeaseUntil.Add(time.Second) }
+		client = f.session(t)
+	}
 	batchWorkerDrain(t, f.worker, f.identity, f.id)
 
-	const reason = "SEM_REVIEW_BATCH_DISABLED"
 	var state, code string
 	if err := f.db.Pool().QueryRow(t.Context(), `select effect_state,effect_code from ouf_mcp.analysis_batch_choice
 		where analysis_id=$1 and ordinal=0`, f.id).Scan(&state, &code); err != nil || state != "APPLIED" || code != reason {
@@ -166,6 +198,9 @@ func TestBatchReviewPostgresWorkerOffersSingleReviewWhenBatchDisabled(t *testing
 		fmt.Sprint(args["expectedRowVersion"]) != fmt.Sprint(item.ExpectedRowVersion) ||
 		!analysis.CanonicalUUID(key) || key == f.owner.review.deniedAdd["commandKey"] || f.owner.calls["ouf.semantic.proposal.read"] != 0 {
 		t.Fatal("retry did not use the validated item and a new single-review command", option)
+	}
+	if f.owner.review.deniedAdds != 1 {
+		t.Fatal("expected exactly one denied ADD", f.owner.review.deniedAdds)
 	}
 }
 
