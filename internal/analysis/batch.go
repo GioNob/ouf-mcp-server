@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -18,28 +20,69 @@ import (
 const BatchMode = "BATCH_V1"
 const BatchMaxResultBytes = 8192
 const BatchMaxItems = 8
+const DefaultBatchProviderDispatches = 8192
+
+var ErrBatchDispatchBudget = errors.New("ANALYSIS_PROVIDER_BUDGET_EXHAUSTED")
+
+type BatchUsage struct {
+	ChatbotCalls          int64 `json:"chatbotCalls"`
+	Preview               int64 `json:"preview"`
+	Plan                  int64 `json:"plan"`
+	Wait                  int64 `json:"wait"`
+	Read                  int64 `json:"read"`
+	Step                  int64 `json:"step"`
+	ProviderDispatches    int64 `json:"providerDispatches"`
+	ProviderDispatchLimit int   `json:"providerDispatchLimit"`
+}
+
+type BatchUsageStore interface {
+	RecordBatchChatCall(context.Context, Scope, string, string, int) error
+	RecordBatchPreviewCall(context.Context, Scope, Profile) error
+}
+
+func BatchPreviewUsageKey(scope Scope, p Profile) string {
+	return Digest([]any{scope, p.AssetID, p.ProfileID, p.UnitRef, p.Version, p.SchemaHash})
+}
 
 type BatchStart struct {
-	ID        string
-	Profile   Profile
-	CreatedAt time.Time `json:"-"`
-	Epoch     string
-	Authority string
-	Mandate   BatchMandate `json:"-"`
-	Revision  int64
-	Seeded    bool
+	ID                    string
+	Profile               Profile
+	CreatedAt             time.Time `json:"-"`
+	Epoch                 string
+	Authority             string
+	Mandate               BatchMandate `json:"-"`
+	Revision              int64
+	Seeded                bool
+	ProviderDispatchLimit int
 }
 
 type BatchPreviewColumn struct {
 	Name string `json:"-"`
 	BatchColumnMetadata
-	Intent string `json:"intent"`
+	Intent      string              `json:"intent"`
+	ContextHash string              `json:"contextHash,omitempty"`
+	Discovery   BatchDiscoveryInput `json:"discovery,omitzero"`
 }
 
 type BatchColumnMetadata struct {
 	DataType string            `json:"dataType"`
 	Examples []json.RawMessage `json:"examples"`
 }
+
+type BatchDiscoveryContext struct {
+	RowClass     string            `json:"rowClass,omitempty"`
+	Descriptions map[string]string `json:"descriptions,omitempty"`
+}
+
+type BatchDiscoveryInput struct {
+	Description  string   `json:"description,omitempty"`
+	SampleValues []string `json:"sampleValues,omitempty"`
+	RowClass     string   `json:"rowClass,omitempty"`
+}
+
+// BatchDescriptionEnabled is read at plan time. Resumed dispatches use the
+// stored arguments, including the setting in effect when the plan was pinned.
+const BatchDescriptionSetting = "OUF_ANALYSIS_DISCOVERY_DESCRIPTION"
 
 type BatchStore interface {
 	ReadBatchStart(context.Context, Scope, string, string) (BatchStart, error)
@@ -62,8 +105,10 @@ func ValidBatchProfile(p Profile) bool {
 }
 
 func batchUnitSupported(unitRef string) bool {
-	return strings.HasPrefix(unitRef, "sheet:") || unitRef == "collection:0"
+	return FileBatchUnit(unitRef) || unitRef == "collection:0"
 }
+
+func FileBatchUnit(ref string) bool { return ref == "table:0" || strings.HasPrefix(ref, "sheet:") }
 
 // BatchPreviewProfile pins the first owner page for the public preview entry.
 func BatchPreviewProfile(body []byte, asset, profile string, limit int) (Profile, error) {
@@ -71,7 +116,7 @@ func BatchPreviewProfile(body []byte, asset, profile string, limit int) (Profile
 	return pin, err
 }
 
-func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, asset, profile, hash, key, proof string, unit *UnitProfileRef) (BatchStart, error) {
+func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, asset, profile, hash, key, proof string, unit *UnitProfileRef, contexts ...BatchDiscoveryContext) (BatchStart, error) {
 	store, ok := c.Store.(BatchStore)
 	mandates, configured := c.Store.(BatchMandateStartStore)
 	gateway, _ := ctx.Value(batchMandateContextKey{}).(BatchMandateGateway)
@@ -94,6 +139,11 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		return BatchStart{}, ErrInvalid
 	}
 	requested := Profile{AssetID: asset, ProfileID: profile, SchemaHash: "sha256:" + hash}
+	var discovery BatchDiscoveryContext
+	if len(contexts) > 0 {
+		discovery = contexts[0]
+	}
+	sendDescription := !strings.EqualFold(os.Getenv(BatchDescriptionSetting), "false")
 	intentParts := []any{BatchMode, asset, profile, requested.SchemaHash}
 	if unit != nil {
 		if !unit.Valid() || !batchUnitSupported(unit.UnitRef) || unit.ProfileID != profile || unit.SchemaHash != requested.SchemaHash {
@@ -101,6 +151,9 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		}
 		requested.UnitRef, requested.Version = unit.UnitRef, unit.Version
 		intentParts = append(intentParts, unit)
+	}
+	if discovery.RowClass != "" || len(discovery.Descriptions) != 0 {
+		intentParts = append(intentParts, discovery)
 	}
 	epoch, err := c.Epoch(ctx, i, requested.UnitRef)
 	if err != nil {
@@ -136,9 +189,6 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		return BatchStart{}, err
 	}
 	if start.Mandate.StartRef != "" {
-		if start.Mandate.CommandKey == key && start.Authority == authority && matchesBatchProfile(start.Profile, requested) {
-			return c.issueBatchMandate(ctx, mandates, gateway, start, proof)
-		}
 		return BatchStart{}, ErrConflict
 	}
 	prepared, err := gateway.Prepare(ctx, proof)
@@ -149,15 +199,16 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if !ValidBatchHash(epoch) || !ValidBatchAttempt(prepared.Ref) || prepared.Generation != 1 || prepared.Version != 0 ||
 		prepared.State != "PENDING" || prepared.AnalysisID != "" || prepared.ExpiresAtMs <= 0 ||
 		!valid || !binding.matches(i, prepared.Ref, asset, profile, hash, key) ||
-		(collection && (binding.UnitProfileRef == nil || *binding.UnitProfileRef != *unit)) {
+		((collection || requested.UnitRef == "table:0" || binding.UnitProfileRef != nil) &&
+			(unit == nil || binding.UnitProfileRef == nil || *binding.UnitProfileRef != *unit)) {
 		return BatchStart{}, ErrUnavailable
 	}
 	if !start.Seeded {
-		pin, err := c.prepareBatchProfile(ctx, i, store, checksum, id, epoch, requested, unit, start.Profile)
+		pin, err := c.prepareBatchProfile(ctx, i, store, checksum, id, epoch, requested, unit, start.Profile, discovery, sendDescription)
 		if err != nil {
 			return BatchStart{}, err
 		}
-		start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority}
+		start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority, ProviderDispatchLimit: c.BatchProviderDispatchLimit}
 	}
 	if !matchesBatchProfile(start.Profile, requested) {
 		return BatchStart{}, ErrProfile
@@ -181,7 +232,7 @@ func matchesBatchProfile(pin, requested Profile) bool {
 		pin.UnitRef == requested.UnitRef && (requested.Version == 0 || pin.Version == requested.Version)
 }
 
-func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Identity, store BatchStore, checksum, id, epoch string, requested Profile, unit *UnitProfileRef, retained Profile) (Profile, error) {
+func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Identity, store BatchStore, checksum, id, epoch string, requested Profile, unit *UnitProfileRef, retained Profile, discovery BatchDiscoveryContext, sendDescription bool) (Profile, error) {
 	pageSize := c.PreviewPageSize
 	if pageSize == 0 {
 		limits, err := SummaryLimits(c.Manifest)
@@ -201,17 +252,37 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 	if err != nil {
 		return Profile{}, err
 	}
+	contextHash := ""
+	if FileBatchUnit(requested.UnitRef) || discovery.RowClass != "" || len(discovery.Descriptions) != 0 {
+		contextHash = Digest([]any{discovery, sendDescription})
+		if offset > 0 {
+			checkpoint, ok := store.(interface {
+				CheckBatchPreviewContext(context.Context, Scope, string, string) error
+			})
+			if ok {
+				if err := checkpoint.CheckBatchPreviewContext(ctx, scope, id, contextHash); err != nil {
+					return Profile{}, err
+				}
+			}
+		}
+	}
 	for offset == 0 || offset < pin.ColumnCount {
 		body, err := c.readOwnedProfilePage(ctx, i, checksum, requested.AssetID, requested.ProfileID, unit, offset, pageSize)
 		if err != nil {
 			return Profile{}, err
 		}
-		page, cols, err := verifiedProfilePage(body, requested.AssetID, requested.ProfileID, unit, pin, offset, pageSize)
+		page, cols, err := verifiedProfilePage(body, requested.AssetID, requested.ProfileID, unit, pin, offset, pageSize, true)
 		if err != nil {
 			return Profile{}, err
 		}
 		if !matchesBatchProfile(page, requested) || (retained.Valid() && page != retained) {
 			return Profile{}, ErrProfile
+		}
+		for ordinal := range discovery.Descriptions {
+			n, err := strconv.Atoi(ordinal)
+			if err != nil || n < 0 || n >= page.ColumnCount || strconv.Itoa(n) != ordinal {
+				return Profile{}, ErrInvalid
+			}
 		}
 		pageObject := previewObject(body)
 		columns := make([]BatchPreviewColumn, len(cols))
@@ -224,9 +295,22 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 					break
 				}
 			}
-			columns[n] = BatchPreviewColumn{Name: col.Name, Intent: ColumnIntent(col.Name), BatchColumnMetadata: BatchColumnMetadata{
-				DataType: dataType, Examples: previewExamples(pageObject, metadata, 2),
+			columns[n] = BatchPreviewColumn{Name: col.Name, Intent: ColumnIntent(col.Name), ContextHash: contextHash, BatchColumnMetadata: BatchColumnMetadata{
+				DataType: dataType, Examples: PreviewExamples(pageObject, metadata, 2),
 			}}
+			if contextHash != "" {
+				columns[n].Discovery = BatchDiscoveryInput{RowClass: discovery.RowClass}
+				if sendDescription {
+					columns[n].Discovery.Description = strings.TrimSpace(discovery.Descriptions[strconv.Itoa(offset+n)])
+				}
+				for _, value := range PreviewExamples(pageObject, metadata, 5) {
+					var sample string
+					if json.Unmarshal(value, &sample) != nil {
+						sample = string(value)
+					}
+					columns[n].Discovery.SampleValues = append(columns[n].Discovery.SampleValues, sample)
+				}
+			}
 		}
 		if err = store.SaveBatchPreviewPage(ctx, scope, id, checksum, epoch, page, offset, columns); err != nil {
 			return Profile{}, err
@@ -309,7 +393,7 @@ func PreviewAllowsExamples(metadata map[string]any) bool {
 }
 
 // Retain only scalars from the owner's filtered distinct list.
-func previewExamples(page, column map[string]any, limit int) []json.RawMessage {
+func PreviewExamples(page, column map[string]any, limit int) []json.RawMessage {
 	examples := make([]json.RawMessage, 0, limit)
 	if !PreviewAllowsExamples(page) || !PreviewAllowsExamples(column) {
 		return examples

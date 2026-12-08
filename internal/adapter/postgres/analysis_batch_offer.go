@@ -91,11 +91,18 @@ func readBatch(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksu
 	if counts.Total != start.Profile.ColumnCount {
 		return out, analysis.ErrProfile
 	}
+	fileBatch := analysis.FileBatchUnit(start.Profile.UnitRef)
+	if fileBatch {
+		out.Usage, err = readBatchUsage(ctx, tx, id)
+		if err != nil {
+			return out, err
+		}
+	}
 	if stopped || integrity {
 		out.Phase, out.Reason = "BLOCKED", "ANALYSIS_HELD"
 		return out, nil
 	}
-	if pack != nil {
+	if pack != nil && (!fileBatch || counts.Pending == 0) {
 		if err = readOrCreateBatchOffer(ctx, tx, &out.Offer, start.Revision, start.Mandate.StartRef != "", pack); err != nil {
 			return out, err
 		}
@@ -124,7 +131,10 @@ func readBatch(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksu
 		err = nil
 	}
 	switch {
-	case ready:
+	case fileBatch && ready && !working:
+		out.Phase, out.Reason = counts.State(), "ANALYSIS_SUMMARY"
+		return out, nil
+	case ready && !fileBatch:
 		out.Phase, out.Reason = "RUNNING", "ANALYSIS_CONTINUE"
 	case working:
 		out.Phase, out.Reason = "RUNNING", "ANALYSIS_RUNNING"
@@ -163,7 +173,8 @@ func readBatch(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksu
 		var hold string
 		err = tx.QueryRow(ctx, `select reason_code from ouf_mcp.analysis_batch_hold
 			where analysis_id=$1 and reason_code in ('RETRY_BUDGET_EXHAUSTED','OUTCOME_REQUIRES_RECONCILIATION',
-			'AUTHORIZATION_DENIED','ANALYSIS_AUTHORITY_UNAVAILABLE','ANALYSIS_POLICY_EPOCH_CHANGED','RETRY_WINDOW_UNAVAILABLE')
+			'AUTHORIZATION_DENIED','ANALYSIS_AUTHORITY_UNAVAILABLE','ANALYSIS_POLICY_EPOCH_CHANGED','RETRY_WINDOW_UNAVAILABLE',
+			'ANALYSIS_PROVIDER_BUDGET_EXHAUSTED')
 			order by reason_code,ordinal limit 1`, id).Scan(&hold)
 		if err == nil {
 			out.Phase, out.Reason = "BLOCKED", hold
@@ -181,12 +192,43 @@ func readBatch(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksu
 				where terminal.analysis_id=r.analysis_id and terminal.review_batch_id=r.review_batch_id
 				and terminal.state in ('PUBLISHED','CHANGES_REQUESTED','REJECTED','EXPIRED'))
 			order by r.review_batch_id limit 1),''),
-			(select d.review_arguments from ouf_mcp.analysis_batch_column b join ouf_mcp.analysis_batch_choice d
+			single.review_arguments,coalesce(single.effect_code,'')
+			from (select 1) base left join lateral (
+			select d.review_arguments,d.effect_code from ouf_mcp.analysis_batch_column b join ouf_mcp.analysis_batch_choice d
 			on d.analysis_id=b.analysis_id and d.command_key=b.choice_key and d.ordinal=b.ordinal
-			where b.analysis_id=$1 and d.effect_code='SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED' order by b.ordinal limit 1)`, id).
-			Scan(&out.OpenReviewID, &out.SingleReview)
+			where b.analysis_id=$1 and d.effect_code in ('SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED','SEM_REVIEW_BATCH_DISABLED')
+			order by b.ordinal limit 1) single on true`, id).
+			Scan(&out.OpenReviewID, &out.SingleReview, &out.SingleReviewReason)
 	}
 	return out, err
+}
+
+func readBatchUsage(ctx context.Context, tx pgx.Tx, id string) (*analysis.BatchUsage, error) {
+	var out analysis.BatchUsage
+	err := tx.QueryRow(ctx, `select preview_calls,plan_calls,read_calls,wait_calls,step_calls,provider_dispatches,coalesce(provider_limit,$2)
+		from ouf_mcp.analysis_batch_usage where analysis_id=$1`, id, analysis.DefaultBatchProviderDispatches).
+		Scan(&out.Preview, &out.Plan, &out.Read, &out.Wait, &out.Step, &out.ProviderDispatches, &out.ProviderDispatchLimit)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	out.ChatbotCalls = out.Preview + out.Plan + out.Read + out.Wait + out.Step
+	return &out, err
+}
+
+func (s *Store) RecordBatchChatCall(ctx context.Context, scope analysis.Scope, id, operation string, limit int) error {
+	tag, err := s.pool.Exec(ctx, `insert into ouf_mcp.analysis_batch_usage(analysis_id,plan_calls,read_calls,wait_calls,step_calls,provider_limit)
+		select p.analysis_id,($5='plan')::int,($5='read')::int,($5='wait')::int,($5='step')::int,$6
+		from ouf_mcp.profile_analysis p where p.analysis_id=$1 and p.service_principal_id=$2 and p.principal_id=$3 and p.tenant_id=$4
+		and p.profile->>'mode'='BATCH_V1' and $5 in ('plan','read','wait','step')
+		on conflict(analysis_id) do update set
+		plan_calls=analysis_batch_usage.plan_calls+excluded.plan_calls,
+		read_calls=analysis_batch_usage.read_calls+excluded.read_calls,
+		wait_calls=analysis_batch_usage.wait_calls+excluded.wait_calls,
+		step_calls=analysis_batch_usage.step_calls+excluded.step_calls`, id, scope.Service, scope.Principal, scope.Tenant, operation, limit)
+	if err == nil && tag.RowsAffected() != 1 {
+		err = analysis.ErrScope
+	}
+	return err
 }
 
 func readOrCreateBatchOffer(ctx context.Context, tx pgx.Tx, offer *analysis.BatchOffer, revision int64, mandated bool, pack func(analysis.BatchOffer) ([]analysis.BatchOfferItem, error)) error {

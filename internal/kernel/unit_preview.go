@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"strconv"
 	"strings"
@@ -11,6 +12,28 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func recordBatchUnitPreview(ctx context.Context, admission orchestration.AdmissionPort, args, raw []byte) error {
+	store, ok := admission.(analysis.BatchUsageStore)
+	if !ok {
+		return nil
+	}
+	var selector struct{ View, UnitRef string }
+	if json.Unmarshal(args, &selector) != nil || selector.View != "UNIT" || !analysis.FileBatchUnit(selector.UnitRef) {
+		return nil
+	}
+	var result struct {
+		analysis.Profile
+		View, Status string
+		Origin       struct{ AssetID string }
+	}
+	if json.Unmarshal(raw, &result) != nil || result.View != "UNIT" || result.Status != "READY" || result.UnitRef != selector.UnitRef {
+		return nil
+	}
+	result.AssetID = result.Origin.AssetID
+	identity, _ := ctx.Value(identityKey{}).(requestIdentity)
+	return store.RecordBatchPreviewCall(ctx, analysis.IdentityScope(identity.Identity), result.Profile)
+}
 
 func unitProblem(p *orchestration.Problem, body []byte) *mcp.CallToolResult {
 	if p == nil || analysis.OwnerUnitError(p.Code) == nil {
@@ -25,8 +48,8 @@ func unitProblem(p *orchestration.Problem, body []byte) *mcp.CallToolResult {
 	return errorResult(p.Code, false)
 }
 
-// A schema view may contain bounded distinct values. Row samples and owner
-// extensions have no place in the projection, including inside column metadata.
+// The tabular UNIT view shows a compact profile. An explicit distinct-values
+// continuation retains its existing owner contract.
 func projectUnitPreview(args, body []byte) ([]byte, error) {
 	return projectSchemaPreview(args, body, false)
 }
@@ -138,6 +161,11 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 			return nil, analysis.ErrProfile
 		}
 	}
+	compact := !api && q.View == "UNIT" && analysis.FileBatchUnit(q.UnitRef) && q.DistinctValuesCursor == ""
+	if compact {
+		rows = rows[:min(len(rows), analysis.BatchMaxItems)]
+		keys = "ordinal name nativeType dataType baseType nullable distinctCount role"
+	}
 	for i, item := range rows {
 		row := unitFields(item, keys)
 		if row == nil {
@@ -160,7 +188,54 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 		if api {
 			row["distinctCount"] = nil
 		}
+		if compact {
+			// A maliciously long display field must still leave space for
+			// the profile reference, continuation and envelope.
+			for _, key := range []string{"name", "nativeType", "dataType", "baseType", "role"} {
+				if value, ok := row[key].(string); ok {
+					row[key] = batchTextPrefix(value, 160)
+				}
+			}
+			examples := analysis.PreviewExamples(obj, item.(map[string]any), 5)
+			if len(examples) != 0 {
+				row["examples"] = examples
+			}
+		}
 		rows[i] = row
+	}
+	if compact {
+		limit, err := setting("OUF_ANALYSIS_BATCH_PAGE_BYTES", analysis.BatchMaxResultBytes, 4096, analysis.BatchMaxResultBytes)
+		if err != nil {
+			return nil, err
+		}
+		if name, ok := out["unitName"].(string); ok {
+			out["unitName"] = batchTextPrefix(name, 160)
+		}
+		for len(rows) > 0 {
+			end := q.Offset + len(rows)
+			out[field], out["hasMore"] = rows, end < meta.ColumnCount
+			delete(out, "nextOffset")
+			if end < meta.ColumnCount {
+				out["nextOffset"] = end
+			}
+			raw, err := json.Marshal(out)
+			escaped, _ := json.Marshal(string(raw))
+			if err != nil || len(raw)+len(escaped)+1536 <= limit {
+				return raw, err
+			}
+			if len(rows) == 1 {
+				row := rows[0].(map[string]any)
+				_, examples := row["examples"]
+				_, keyDetails := out["keys"]
+				if examples || keyDetails {
+					delete(row, "examples")
+					delete(out, "keys")
+					continue
+				}
+			}
+			rows = rows[:len(rows)-1]
+		}
+		return nil, analysis.ErrCapacity
 	}
 	out[field] = rows
 	return json.Marshal(out)

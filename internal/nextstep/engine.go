@@ -1044,6 +1044,9 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 		code = "OWNER_REQUEST_FAILED"
 	}
 	status := fmt.Sprint(get(obs, nil, "Status|status"))
+	if next := e.semanticDenial(c.ToolName, code, args, obs); next != nil {
+		return next
+	}
 	if next := e.apiFailure(c, code, args, obs); next != nil {
 		return next
 	}

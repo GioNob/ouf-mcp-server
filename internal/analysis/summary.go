@@ -30,6 +30,8 @@ type Limits struct {
 	PreviewPageSize         int
 	SummaryPageBytes        int
 	SummaryCursorSeconds    int
+	BatchMaxResultBytes     int
+	BatchProviderDispatches int
 }
 
 func SummaryLimits(m *manifest.Snapshot) (Limits, error) {
@@ -40,6 +42,10 @@ func SummaryLimits(m *manifest.Snapshot) (Limits, error) {
 		l.SummaryPageBytes < 4096 || l.SummaryPageBytes > 1<<20 || l.SummaryCursorSeconds < 1 || l.SummaryCursorSeconds > 86400 {
 		return Limits{}, ErrInvalid
 	}
+	if l.BatchMaxResultBytes == 0 {
+		l.BatchMaxResultBytes = BatchMaxResultBytes
+	}
+	l.BatchProviderDispatches = DefaultBatchProviderDispatches
 	return l, nil
 }
 
@@ -64,12 +70,12 @@ type previewColumn struct {
 	Raw  json.RawMessage
 }
 
-func verifiedProfilePage(body []byte, asset, profile string, unit *UnitProfileRef, pin Profile, offset, limit int) (Profile, []previewColumn, error) {
+func verifiedProfilePage(body []byte, asset, profile string, unit *UnitProfileRef, pin Profile, offset, limit int, batch ...bool) (Profile, []previewColumn, error) {
 	var page profilePage
 	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &page) != nil {
 		return Profile{}, nil, ErrProfile
 	}
-	view, err := page.normalize(unit)
+	view, err := page.normalize(unit, len(batch) > 0 && batch[0])
 	if err != nil {
 		return Profile{}, nil, err
 	}

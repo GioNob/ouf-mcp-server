@@ -356,6 +356,27 @@ type mandatePostgresFixture struct {
 
 func newMandatePostgresFixture(t *testing.T, width int, loseIssue bool) *mandatePostgresFixture {
 	t.Helper()
+	f := openMandatePostgresFixture(t, loseIssue)
+	pin := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), SchemaHash: "sha256:" + strings.Repeat("a", 64), Version: 1, ColumnCount: width}
+	profile := &mandateProfileFixture{pin}
+	service := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{&batchProfileAuth{}},
+		Admission: f.store, Gateway: profile, FingerprintKey: make([]byte, 32)}
+	session := revisionSessionForScope(t, service, f.scope, batchWorkerScopes, mandateTestIngress(t, f.client, f.scope, batchWorkerScopes))
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.plan", Arguments: map[string]string{
+		"mode": analysis.BatchMode, "assetId": pin.AssetID, "profileId": pin.ProfileID, "schemaHash": strings.TrimPrefix(pin.SchemaHash, "sha256:"), "commandKey": uuid.NewString(),
+	}})
+	if err != nil || result == nil || result.IsError != loseIssue {
+		t.Fatalf("plan: %+v %v", result, err)
+	}
+	_ = session.Close()
+	f.id = analysis.BatchAnalysisID(f.scope, pin, mandateTestEpoch)
+	f.now = time.Now().UTC()
+	f.evidenceTime.Store(f.now.UnixNano())
+	return f
+}
+
+func openMandatePostgresFixture(t *testing.T, loseIssue bool) *mandatePostgresFixture {
+	t.Helper()
 	dsn := isolatedSummaryTestDSN(t)
 	store, snapshot := summaryTestStore(t, dsn)
 	at := time.Now().UTC()
@@ -389,21 +410,6 @@ func newMandatePostgresFixture(t *testing.T, width int, loseIssue bool) *mandate
 	if err != nil {
 		t.Fatal(err)
 	}
-	pin := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), SchemaHash: "sha256:" + strings.Repeat("a", 64), Version: 1, ColumnCount: width}
-	profile := &mandateProfileFixture{pin}
-	service := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{&batchProfileAuth{}},
-		Admission: store, Gateway: profile, FingerprintKey: make([]byte, 32)}
-	session := revisionSessionForScope(t, service, f.scope, batchWorkerScopes, mandateTestIngress(t, f.client, f.scope, batchWorkerScopes))
-	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.plan", Arguments: map[string]string{
-		"mode": analysis.BatchMode, "assetId": pin.AssetID, "profileId": pin.ProfileID, "schemaHash": strings.TrimPrefix(pin.SchemaHash, "sha256:"), "commandKey": uuid.NewString(),
-	}})
-	if err != nil || result == nil || result.IsError != loseIssue {
-		t.Fatalf("plan: %+v %v", result, err)
-	}
-	_ = session.Close()
-	f.id = analysis.BatchAnalysisID(f.scope, pin, mandateTestEpoch)
-	f.now = time.Now().UTC()
-	f.evidenceTime.Store(f.now.UnixNano())
 	return f
 }
 

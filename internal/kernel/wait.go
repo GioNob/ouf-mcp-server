@@ -319,6 +319,21 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			return windowRefusal(governedCallErrorResult(err))
 		}
 	}
+	if batchStatus && s.analysisService != nil {
+		store, _ := s.analysisService.Admission.(analysis.BatchStore)
+		id, _ := ref.Args["analysisId"].(string)
+		if store != nil {
+			start, err := store.ReadBatchStart(ctx, analysis.IdentityScope(identity.Identity), id, s.manifestChecksum)
+			if err != nil {
+				return stop("WAIT_OBSERVATION_UNAVAILABLE")
+			}
+			if analysis.FileBatchUnit(start.Profile.UnitRef) {
+				if err := s.recordBatchChatCall(ctx, identity.Identity, id, "wait"); err != nil {
+					return stop("WAIT_ADMISSION_UNAVAILABLE")
+				}
+			}
+		}
+	}
 	args := ref.ReadArgs()
 	if refreshLink() {
 		args = ref.Args
@@ -436,6 +451,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 					return stop("WAIT_RESOURCE_CHANGED")
 				}
 				last = nextstep.Object{"analysisId": body["analysisId"], "phase": body["phase"], "revision": body["revision"], "counts": body["counts"]}
+				if body["budget"] != nil {
+					last["budget"] = body["budget"]
+				}
 				if projected["action"] == "POLL" {
 					continue
 				}

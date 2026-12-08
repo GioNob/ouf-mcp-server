@@ -5,18 +5,69 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestSemanticOwner403SingleReviewContinuation(t *testing.T) {
+	const command = "semantic.approval.request"
+	for _, tc := range []struct {
+		code, want string
+	}{
+		{"SEM_REVIEW_BATCH_DISABLED", "SEM_REVIEW_BATCH_DISABLED"},
+		{"SEM_REVIEW_BATCH_POLICY_REJECTED", "SEM_REVIEW_BATCH_POLICY_REJECTED"},
+		{"SEM_PROPOSAL_PERMISSION_REQUIRED", "SEM_PROPOSAL_PERMISSION_REQUIRED"},
+		{"PDP_ACCESS_DENIED", "OWNER_AUTHORIZATION_DENIED"},
+		{"SEM_PROPOSAL_private/unsafe", "OWNER_AUTHORIZATION_DENIED"},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			revision, validation, key := uuid.NewString(), uuid.NewString(), uuid.NewString()
+			id := strings.Repeat("a", 64)
+			gateway := worksheetBatchGateway(func(in orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				if in.CapabilityID != "ouf."+command {
+					t.Fatalf("unexpected owner call: %s", in.CapabilityID)
+				}
+				return orchestration.GatewayResponse{Status: http.StatusForbidden,
+					Problem: &orchestration.Problem{Status: http.StatusForbidden, Code: tc.code}}, nil
+			})
+			service := &orchestration.Service{Auth: analysisSDKAuth{}, Admission: &analysisSDKStore{},
+				Gateway: gateway, RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+			scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "test-subject", Tenant: "test-tenant"}
+			session := revisionSessionInProcess(t, service, scope, "ouf.semantic.approval.request")
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: command, Arguments: railObject{
+				"analysisId": id, "reviewContextRef": id, "batchAction": "ADD", "commandKey": key,
+				"item": railObject{"revisionId": revision, "expectedRowVersion": 8, "validationRunId": validation},
+			}})
+			if err != nil || res == nil || !res.IsError || ownerObject(res)["reasonCode"] != tc.want {
+				t.Fatalf("wrong semantic denial: %v %v", res, err)
+			}
+			next := checkNext(t, nextContract(t), res)
+			if next["reasonCode"] != tc.want || strings.Contains(fmt.Sprint(next), "semantic.proposal.read") {
+				t.Fatal("denial did not provide a receipt-safe continuation", next)
+			}
+			if tc.code == "SEM_REVIEW_BATCH_DISABLED" {
+				alt := next["alternatives"].([]any)[0].(railObject)
+				args := alt["arguments"].(railObject)
+				if alt["tool"] != command || args["revisionId"] != revision || args["validationRunId"] != validation ||
+					fmt.Sprint(args["expectedRowVersion"]) != "8" || args["batchAction"] != nil || args["reviewContextRef"] != nil ||
+					args["commandKey"] == key || !analysis.CanonicalUUID(fmt.Sprint(args["commandKey"])) {
+					t.Fatal("single review did not use the validated row and a new command key", alt)
+				}
+			}
+		})
+	}
+}
 
 func TestReviewBatchProblemThroughDecoration(t *testing.T) {
 	s := newRailTestServer(t)

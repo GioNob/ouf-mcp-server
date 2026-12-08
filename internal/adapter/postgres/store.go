@@ -55,11 +55,11 @@ func (s *Store) Close()              { s.pool.Close() }
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 func (s *Store) Ready(ctx context.Context) error {
 	var ready bool
-	if err := s.pool.QueryRow(ctx, "select count(*)=29 from ouf_mcp.schema_migration where version between 1 and 29").Scan(&ready); err != nil {
+	if err := s.pool.QueryRow(ctx, "select count(*)=30 from ouf_mcp.schema_migration where version between 1 and 30").Scan(&ready); err != nil {
 		return err
 	}
 	if !ready {
-		return errors.New("batch and source API migrations through 029 are required")
+		return errors.New("batch and source API migrations through 030 are required")
 	}
 	return nil
 }

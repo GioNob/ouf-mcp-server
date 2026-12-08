@@ -144,7 +144,8 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 			effect.State, effect.ReviewBlockedBy = "DECIDED", problem.ReviewBatchID
 			return []BatchWorkResult{effect}, time.Time{}, nil
 		}
-		if job.Stage == BatchReviewAdd && r.Problem.Code == "SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED" {
+		if job.Stage == BatchReviewAdd &&
+			(r.Problem.Code == "SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED" || r.Problem.Code == "SEM_REVIEW_BATCH_DISABLED") {
 			effect := batchEffectResult(col, "APPLIED", r.Problem.Code, col.EffectRevision)
 			return []BatchWorkResult{effect}, time.Time{}, nil
 		}
@@ -153,6 +154,9 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 		}
 		if r.Problem.Code == ErrKeyReuse.Error() {
 			return hold(InvalidOwner)
+		}
+		if r.Problem.Status == http.StatusForbidden {
+			return hold(orchestration.SafeDenialReason(r.Problem.Code, "OWNER_AUTHORIZATION_DENIED"))
 		}
 		if r.Problem.Status != http.StatusRequestTimeout {
 			return hold("OWNER_REQUEST_REJECTED")

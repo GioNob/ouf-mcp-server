@@ -15,13 +15,15 @@ type BatchOfferStore interface {
 
 type BatchRead struct {
 	BatchStart
-	Counts        Counts
-	Phase, Reason string
-	Offer         BatchOffer
-	SingleReview  json.RawMessage
-	OpenReviewID  string
-	FullReviewID  string
-	NotBefore     time.Time
+	Counts             Counts
+	Phase, Reason      string
+	Offer              BatchOffer
+	SingleReview       json.RawMessage
+	SingleReviewReason string
+	OpenReviewID       string
+	FullReviewID       string
+	NotBefore          time.Time
+	Usage              *BatchUsage
 }
 
 type BatchOffer struct {
@@ -58,6 +60,8 @@ type BatchCandidate struct {
 	Label           string   `json:"label"`
 	Term            string   `json:"term"`
 	Score           float64  `json:"score"`
+	Reason          string   `json:"reason,omitempty"`
+	Gaps            []string `json:"gaps,omitempty"`
 	TruncatedFields []string `json:"truncatedFields,omitempty"`
 }
 

@@ -74,6 +74,14 @@ func main() {
 	}
 	activateSourceAPI(active, true)
 	released := batchChecksums(active)
+	beforeFileBatch := func(activation int) [3]string {
+		prior := historical("e916e52917192b1bfb3c96d29cef9444ebdf7998", m.Version)
+		if activation > 0 {
+			activateSourceAPI(prior, activation == 2)
+		}
+		return batchChecksums(prior)
+	}
+	prior, priorConversation, priorReleased := beforeFileBatch(0), beforeFileBatch(1), beforeFileBatch(2)
 	// The source predecessor differs from the deployed CSV write anchor.
 	extractionUnit := batchChecksums(historical("362ad6a86dd9004768fbdf81b323768221d91f9e", m.PredecessorVersion))
 	geoPackage := batchChecksums(historical("b67df23ff8d1c242af9f002b1fafc3ccad2d0425", "1.22.0-geopackage-v1"))
@@ -113,9 +121,12 @@ func AnalysisManifests(current string) []string {
 	}
 	for i, geo := range geoPackage {
 		older := []string{service[i], batchMandate[i], batchDecide[i], discovery[i], history[i], onboarding[i], previous[i], legacy}
-		add(current[i], append([]string{extractionUnit[i], geo}, older...))
-		add(conversation[i], append([]string{extractionUnit[i], geo}, older...))
-		add(released[i], append([]string{extractionUnit[i], geo, conversation[i]}, older...))
+		add(current[i], append([]string{extractionUnit[i], prior[i], geo}, older...))
+		add(conversation[i], append([]string{extractionUnit[i], priorConversation[i], geo}, older...))
+		add(released[i], append([]string{extractionUnit[i], priorReleased[i], geo, conversation[i], priorConversation[i]}, older...))
+		add(prior[i], append([]string{extractionUnit[i], geo}, older...))
+		add(priorConversation[i], append([]string{extractionUnit[i], geo}, older...))
+		add(priorReleased[i], append([]string{extractionUnit[i], geo, priorConversation[i]}, older...))
 		add(geo, append([]string{service[i], extractionUnit[i]}, older[1:]...))
 		add(extractionUnit[i], older)
 	}

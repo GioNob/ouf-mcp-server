@@ -16,13 +16,14 @@ import (
 )
 
 type Coordinator struct {
-	MaxColumnReformulations *int
-	CommandKey              string
-	Store                   Store
-	Service                 *orchestration.Service
-	Manifest                *manifest.Snapshot
-	Onboarding              bool
-	PreviewPageSize         int
+	MaxColumnReformulations    *int
+	CommandKey                 string
+	Store                      Store
+	Service                    *orchestration.Service
+	Manifest                   *manifest.Snapshot
+	Onboarding                 bool
+	PreviewPageSize            int
+	BatchProviderDispatchLimit int
 }
 
 type ownerObservationKeyContext struct{}

@@ -411,7 +411,24 @@ func mergeSummaryTiming(ctx context.Context, q ownerObservationQueryer, scope an
 
 const summaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',v.seq::text)||v.outcome` + summaryVersionsSQL
 
-const batchSummaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',v.seq::text)||coalesce(v.batch_outcome,v.outcome)` + summaryVersionsSQL
+const batchSummaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',v.seq::text,'name',c.header)
+	||coalesce(v.batch_outcome,v.outcome)
+	||case when v.batch_outcome is null and v.outcome->>'state'='CANDIDATES_READY'
+		and c.outcome=v.outcome and b.state='READY_FOR_DECISION' then jsonb_build_object('candidates',legacy.items)
+		else '{}'::jsonb end
+	from generate_series($2::int+1,least($3::int-1,$2::int+$4::int)) n
+	join ouf_mcp.analysis_column c on c.analysis_id=$1 and c.ordinal=n
+	left join ouf_mcp.analysis_batch_column b on b.analysis_id=c.analysis_id and b.ordinal=c.ordinal
+	cross join lateral (select seq,outcome,batch_outcome from ouf_mcp.analysis_column_version
+	where analysis_id=$1 and ordinal=n and seq<=$5 order by seq desc limit 1) v
+	left join lateral (
+		select coalesce(jsonb_agg(candidate order by n),'[]') as items from (
+			select candidate,n from jsonb_array_elements(b.candidates) with ordinality as i(candidate,n)
+			where not ((candidate->>'candidateId')=any(b.refused_candidates)) order by n limit 3
+		) top_candidates
+	) legacy on v.batch_outcome is null and v.outcome->>'state'='CANDIDATES_READY'
+		and c.outcome=v.outcome and b.state='READY_FOR_DECISION'
+	order by n`
 
 const deniedSummaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',v.seq::text)||v.outcome
 	|| case when v.outcome->>'state'='BLOCKED' then jsonb_strip_nulls(jsonb_build_object('policyVersion',

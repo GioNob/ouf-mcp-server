@@ -55,7 +55,8 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 			}
 			return errorResult("ANALYSIS_STORE_NOT_BOUND", false), nil, nil
 		}
-		coordinator := analysis.Coordinator{Store: store, Service: service, Manifest: snapshot, Onboarding: railCommand, PreviewPageSize: server.summaryLimits.PreviewPageSize, MaxColumnReformulations: &server.summaryLimits.MaxColumnReformulations}
+		coordinator := analysis.Coordinator{Store: store, Service: service, Manifest: snapshot, Onboarding: railCommand, PreviewPageSize: server.summaryLimits.PreviewPageSize, MaxColumnReformulations: &server.summaryLimits.MaxColumnReformulations,
+			BatchProviderDispatchLimit: server.summaryLimits.BatchProviderDispatches}
 		if c.ToolName == "source.analysis.decide" {
 			return server.decideAnalysisBatch(ctx, coordinator, i.Identity, input, req.Params.Arguments), nil, nil
 		}
@@ -70,11 +71,15 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				var args struct {
 					AssetID, ProfileID, SchemaHash string
 					UnitProfileRef                 *analysis.UnitProfileRef
+					analysis.BatchDiscoveryContext
 				}
 				if json.Unmarshal(raw, &args) != nil {
 					return errorResult("ANALYSIS_INPUT_INVALID", false), nil, nil
 				}
-				start, startErr := coordinator.StartBatch(ctx, i.Identity, args.AssetID, args.ProfileID, args.SchemaHash, key, i.BatchStartProof, args.UnitProfileRef)
+				start, startErr := coordinator.StartBatch(ctx, i.Identity, args.AssetID, args.ProfileID, args.SchemaHash, key, i.BatchStartProof, args.UnitProfileRef, args.BatchDiscoveryContext)
+				if startErr == nil && analysis.FileBatchUnit(start.Profile.UnitRef) {
+					startErr = server.recordBatchChatCall(ctx, i.Identity, start.ID, "plan")
+				}
 				if startErr == nil {
 					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, ""), nil, nil
 				}
@@ -127,6 +132,20 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				if input["offset"] != nil || input["limit"] != nil {
 					return markBatchResult(analysisReadError(analysis.ErrInvalid)), nil, nil
 				}
+				if analysis.FileBatchUnit(start.Profile.UnitRef) {
+					internal, _ := ctx.Value(internalWaitReadKey{}).(bool)
+					machine, _ := ctx.Value(machineWaitReadKey{}).(bool)
+					if !internal && !machine {
+						if err := server.recordBatchChatCall(ctx, i.Identity, id, "read"); err != nil {
+							return batchReadFailure(id, err), nil, nil
+						}
+					}
+					if input["view"] == nil {
+						input["view"] = "SUMMARY"
+					}
+				} else if input["view"] == nil && input["cursor"] != nil {
+					return batchReadFailure(id, analysis.ErrCursor), nil, nil
+				}
 				switch input["view"] {
 				case nil, "BATCH":
 					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "BATCH"), nil, nil
@@ -145,6 +164,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				}
 				err = batchErr
 				break
+			}
+			if input["view"] == nil && input["cursor"] != nil {
+				return server.summaryFailure(ctx, analysis.ErrCursor, id), nil, nil
 			}
 			if input["view"] != nil {
 				return server.analysisSummary(ctx, coordinator, i.Identity, input), nil, nil
@@ -168,6 +190,16 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 			}
 			if json.Unmarshal(raw, &args) != nil {
 				return errorResult("ANALYSIS_INPUT_INVALID", false), nil, nil
+			}
+			start, batch, batchErr := batchStartForRead(ctx, coordinator, i.Identity, args.AnalysisID)
+			if batch && analysis.FileBatchUnit(start.Profile.UnitRef) {
+				if batchErr == nil {
+					batchErr = server.recordBatchChatCall(ctx, i.Identity, start.ID, "step")
+				}
+				if batchErr != nil {
+					return batchReadFailure(start.ID, batchErr), nil, nil
+				}
+				return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "STATUS"), nil, nil
 			}
 			var task analysis.Task
 			task, err = coordinator.Step(ctx, i.Identity, args.AnalysisID, args.TaskID)

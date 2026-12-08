@@ -23,22 +23,24 @@ import (
 )
 
 type batchWorkerOwner struct {
-	mu                sync.Mutex
-	residuals         int
-	throttle          bool
-	publishedThrottle bool
-	publishedDeadline time.Time
-	loseResponse      bool
-	rejectZero        bool
-	statusNotBefore   time.Time
-	publishedCalls    int
-	commandCalls      int
-	statusCalls       int
-	candidateCalls    int
-	requests          map[string]string
-	intents           map[string]string
-	entered           chan struct{}
-	release           chan struct{}
+	mu                   sync.Mutex
+	residuals            int
+	throttle             bool
+	publishedThrottle    bool
+	publishedDeadline    time.Time
+	loseResponse         bool
+	rejectZero           bool
+	statusNotBefore      time.Time
+	publishedCalls       int
+	commandCalls         int
+	statusCalls          int
+	candidateCalls       int
+	candidatesPerRequest int
+	discoveryContext     map[string]analysis.BatchDiscoveryInput
+	requests             map[string]string
+	intents              map[string]string
+	entered              chan struct{}
+	release              chan struct{}
 }
 
 func (o *batchWorkerOwner) Execute(ctx context.Context, in orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
@@ -80,12 +82,18 @@ func (o *batchWorkerOwner) Execute(ctx context.Context, in orchestration.Gateway
 		body = map[string]any{"contract": analysis.BatchContract, "results": rows}
 	case "ouf.semantic.discovery":
 		o.commandCalls++
-		var command struct{ Intent, IdempotencyKey string }
+		var command struct {
+			Intent, IdempotencyKey string
+			analysis.BatchDiscoveryInput
+		}
 		if err := json.Unmarshal(in.Arguments, &command); err != nil {
 			return orchestration.GatewayResponse{}, err
 		}
 		if !strings.HasPrefix(command.Intent, "residual ") || command.IdempotencyKey != in.IdempotencyKey {
 			return orchestration.GatewayResponse{}, errors.New("unexpected discovery arguments")
+		}
+		if o.discoveryContext != nil {
+			o.discoveryContext[command.Intent] = command.BatchDiscoveryInput
 		}
 		if o.throttle {
 			o.throttle = false
@@ -131,8 +139,10 @@ func (o *batchWorkerOwner) Execute(ctx context.Context, in orchestration.Gateway
 				return orchestration.GatewayResponse{}, errors.New("owner completion required")
 			}
 			list := make([]map[string]any, 0, count)
-			if count > 0 {
-				list = append(list, map[string]any{"candidate_id": uuid.NewString(), "canonical_uri": "urn:provider:property", "provider_id": "fixture", "score": 0.8})
+			for index := range count {
+				list = append(list, map[string]any{"candidate_id": uuid.NewString(), "canonical_uri": fmt.Sprintf("urn:provider:property:%d", index),
+					"label": fmt.Sprintf("Proprietà sintetica %d", index), "provider_id": "fixture", "score": 0.8,
+					"match_reason": "Corrispondenza lessicale", "gaps": []string{"ONTOLOGY_PROVENANCE_UNAVAILABLE"}})
 			}
 			observation["candidates"] = list
 		}
@@ -148,7 +158,7 @@ func (o *batchWorkerOwner) total(request string) int {
 	if o.intents[request] == "residual 0" {
 		return 0
 	}
-	return 1
+	return max(1, o.candidatesPerRequest)
 }
 
 const batchWorkerScopes = "ouf.managed-source.preview ouf.semantic.search ouf.semantic.discovery ouf.semantic.discovery.status ouf.semantic.discovery.candidates"

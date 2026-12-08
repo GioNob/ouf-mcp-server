@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/google/uuid"
 )
@@ -494,6 +495,44 @@ func (e Engine) batchUnchanged(input, obs Object) Object {
 func bodyString(obs Object, key string) string {
 	s, _ := obs[key].(string)
 	return s
+}
+
+func (e Engine) semanticDenial(tool, code string, input, obs Object) Object {
+	if !strings.HasPrefix(tool, "semantic.") {
+		return nil
+	}
+	if tool == approvalRequest && code == "SEM_REVIEW_BATCH_DISABLED" {
+		if input["batchAction"] == "ADD" {
+			item, _ := input["item"].(Object)
+			args := selectFields(item, "revisionId", "expectedRowVersion", "validationRunId")
+			if id := input["analysisId"]; id != nil {
+				args["analysisId"] = id
+			}
+			if input["projection"] == analysis.BatchMode {
+				args["projection"] = analysis.BatchMode
+			}
+			key := ""
+			if e.CommandKey != nil {
+				key = e.CommandKey(approvalRequest, args, obs, input)
+			}
+			if key == "" || key == input["commandKey"] {
+				key = uuid.NewString()
+			}
+			args["commandKey"] = key
+			if e.Valid != nil && e.Valid(approvalRequest, args) {
+				return Block(code, "", "La revisione a lotti è disabilitata.", manualOption{
+					tool: approvalRequest, args: args, reason: code, message: "Chiedi la revisione della singola proposta.",
+				})
+			}
+		}
+		return ManualBlock(code, "La revisione a lotti è disabilitata. Verifica la configurazione con l’operatore.", "OPERATOR")
+	}
+	if obs["authorizationPhase"] == "OWNER" &&
+		(strings.HasPrefix(code, "SEM_REVIEW_BATCH_") || strings.HasPrefix(code, "SEM_PROPOSAL_") ||
+			code == "OWNER_AUTHORIZATION_DENIED") {
+		return ManualBlock(code, "Verifica con l’operatore il diniego di Semantic.", "OPERATOR")
+	}
+	return nil
 }
 
 // Typed owner errors of the batch forms (contract §9). Arguments come only

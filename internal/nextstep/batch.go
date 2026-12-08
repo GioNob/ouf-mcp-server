@@ -1,6 +1,8 @@
 package nextstep
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -29,7 +31,7 @@ func BatchBlock(code string) Object {
 	case BatchUnavailable:
 		message = "Questa operazione dell’analisi a lotti non è ancora disponibile."
 	case BatchResultLimit:
-		message = "La risposta dell’analisi a lotti supera il limite di 8 KiB."
+		message = "La risposta dell’analisi a lotti supera il limite configurato."
 	}
 	return ManualBlock(code, message, "OPERATOR")
 }
@@ -145,6 +147,38 @@ func BatchAnalysisDone() Object {
 	next := step("DONE", "ANALYSIS_COMPLETE", "Ogni colonna ha un esito verificato.")
 	next["outcome"] = "SUCCEEDED"
 	return next
+}
+
+// BatchMappingNext uses only receipt identifiers. Selection and application
+// still run through the existing revision-bound batch offer and decision.
+func (e Engine) BatchMappingNext(id string, items []json.RawMessage) Object {
+	const read, reason = "source.analysis.read", "MAPPING_DECISION_REQUIRED"
+	args := Object{"analysisId": id, "view": "BATCH"}
+	if e.Valid == nil || !e.Valid(read, args) {
+		return BatchBlock(BatchUnavailable)
+	}
+	var pairs []string
+	for _, raw := range items[:min(len(items), analysis.BatchMaxItems)] {
+		var row struct {
+			Ordinal    int
+			RequestID  string
+			Candidates []analysis.BatchCandidate
+		}
+		if json.Unmarshal(raw, &row) == nil && analysis.CanonicalUUID(row.RequestID) &&
+			len(row.Candidates) > 0 && analysis.CanonicalUUID(row.Candidates[0].ID) {
+			pairs = append(pairs, fmt.Sprintf("%d: %s/%s", row.Ordinal, row.RequestID, row.Candidates[0].ID))
+		}
+	}
+	options := make([]manualOption, 0, 2)
+	for start := 0; start < len(pairs); start += 4 {
+		message := "Apri le decisioni. Ordinale e coppia requestId/candidateId: " +
+			strings.Join(pairs[start:min(start+4, len(pairs))], ", ")
+		options = append(options, manualOption{tool: read, reason: reason, args: args, message: message})
+	}
+	if len(options) == 0 {
+		options = append(options, manualOption{tool: read, reason: reason, args: args, message: "Apri le decisioni sulle colonne dell’analisi."})
+	}
+	return Block(reason, "", "Confronta le evidenze e scegli come proseguire per ogni colonna.", options...)
 }
 
 func (e Engine) BatchDecisionReadNext(id, reason string) Object {

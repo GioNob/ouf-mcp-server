@@ -79,7 +79,7 @@ func batchSinglePublication(ctx context.Context, tx pgx.Tx, id string, item anal
 		set effect_code='SEMANTIC_SINGLE_REVIEW_PUBLISHED'
 		from ouf_mcp.analysis_batch_column b
 		where b.analysis_id=$1 and b.ordinal=d.ordinal and b.choice_key=d.command_key and d.analysis_id=b.analysis_id
-		and d.owner_ref=$2 and d.effect_code='SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED' and b.state='CLOSED'
+		and d.owner_ref=$2 and d.effect_code in ('SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED','SEM_REVIEW_BATCH_DISABLED') and b.state='CLOSED'
 		returning d.ordinal,d.action,d.request_id::text,d.command_key::text,coalesce(d.semantic_id,'')`, id, item.RevisionID)
 	if err != nil {
 		return nil, err

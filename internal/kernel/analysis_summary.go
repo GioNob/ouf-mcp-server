@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 	"unicode/utf8"
@@ -100,7 +101,7 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 	if batch {
 		pos.Limit = analysis.BatchMaxItems
 		cursorBinding = batchSummaryBinding(id)
-		limits.SummaryPageBytes = analysis.BatchMaxResultBytes
+		limits.SummaryPageBytes = s.batchPageBytes()
 	}
 	if token, ok := input["cursor"].(string); ok {
 		pos, err = analysis.OpenPosition(token, s.key, scope, cursorBinding, now)
@@ -235,11 +236,22 @@ func (s *workflowServer) summaryPage(ctx context.Context, id, view string, scope
 			delete(body, "contract")
 			delete(body, "state")
 			body["mode"], body["view"], body["phase"], body["revision"] = analysis.BatchMode, "SUMMARY", batch.Phase, batch.Revision
+			if batch.Usage != nil {
+				body["budget"] = batch.Usage
+			}
+			mapping := analysis.FileBatchUnit(batch.Profile.UnitRef) && batch.Reason == "ANALYSIS_SUMMARY" &&
+				(batch.Counts.Ready > 0 || batch.Counts.Zero > 0)
 			switch {
 			case cursor != "":
-				body["next"] = engine.BatchPageNext(nextstep.Object{"analysisId": id, "view": "SUMMARY", "cursor": cursor}, false)
+				next := engine.BatchPageNext(nextstep.Object{"analysisId": id, "view": "SUMMARY", "cursor": cursor}, false)
+				if mapping {
+					next["alternatives"] = engine.BatchMappingNext(id, result.Items[:n])["alternatives"]
+				}
+				body["next"] = next
 			case !result.Onboarding && batch.Phase == "COMPLETE":
 				body["next"] = nextstep.BatchAnalysisDone()
+			case mapping:
+				body["next"] = engine.BatchMappingNext(id, result.Items[:n])
 			default:
 				body["next"] = batchHeadNext(engine, id, *batch, true)
 			}
@@ -338,11 +350,14 @@ func (s *workflowServer) batchSummaryDetail(ctx context.Context, id string, scop
 	if offset >= len(runes) || len(runes) > 2048 {
 		return nil, -1, analysis.ErrCursor
 	}
-	part := batchTextPrefix(string(runes[offset:]), 3000)
+	part := batchTextPrefix(string(runes[offset:]), min(3000, s.batchPageBytes()-2300))
 	delete(row, "semanticId")
 	row["semanticIdPart"], row["semanticIdOffset"] = part, offset
 	body := nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "view": "SUMMARY", "phase": head.Phase, "revision": head.Revision,
 		"changeSeq": strconv.FormatInt(summary.Seq, 10), "counts": summary.Counts, "items": []any{row}}
+	if head.Usage != nil {
+		body["budget"] = head.Usage
+	}
 	last := pos.Last
 	pos.Limit += utf8.RuneCountInString(part)
 	more := pos.Limit-batchSummaryDetailLimit < len(runes)
@@ -375,6 +390,50 @@ func compactBatchSummary(items []json.RawMessage) error {
 		if match, ok := row["match"].(nextstep.Object); ok {
 			row["revisionId"], row["publicationSetId"], row["publicationState"] = match["revisionId"], match["publicationSetId"], "PUBLISHED"
 			row["semanticId"] = match["semanticId"]
+			if match["score"] != nil {
+				row["matchScore"] = match["score"]
+			}
+			if reasons, ok := match["reasons"].([]any); ok {
+				row["matchReasons"] = reasons[:min(3, len(reasons))]
+			}
+		}
+		if name, ok := row["name"].(string); ok {
+			row["name"] = batchTextPrefix(name, 200)
+		}
+		gaps := make([]string, 0, 3)
+		if reason, ok := row["reasonCode"].(string); ok {
+			gaps = append(gaps, reason)
+		}
+		if candidates, ok := row["candidates"].([]any); ok {
+			candidates = candidates[:min(3, len(candidates))]
+			for _, value := range candidates {
+				candidate, ok := value.(nextstep.Object)
+				if !ok {
+					return analysis.ErrProfile
+				}
+				var fields []string
+				for _, field := range []string{"term", "label"} {
+					if text, ok := candidate[field].(string); ok {
+						candidate[field] = batchTextPrefix(text, 220)
+						if candidate[field] != text {
+							fields = append(fields, field)
+						}
+					}
+				}
+				if len(fields) > 0 {
+					candidate["truncatedFields"] = fields
+				}
+				if reason, ok := candidate["reason"].(string); ok {
+					candidate["reason"] = batchTextPrefix(reason, 120)
+				}
+				if candidate["reason"] == nil && !slices.Contains(gaps, "CANDIDATE_REASON_UNAVAILABLE") && len(gaps) < 3 {
+					gaps = append(gaps, "CANDIDATE_REASON_UNAVAILABLE")
+				}
+			}
+			row["candidates"] = candidates
+		}
+		if len(gaps) > 0 {
+			row["gaps"] = gaps
 		}
 		for _, field := range []string{"match", "policyVersion", "observedAt", "candidateCount"} {
 			delete(row, field)
@@ -441,11 +500,13 @@ func configuredSummary(snapshot *manifest.Snapshot) (analysis.Limits, error) {
 	if err != nil {
 		return l, err
 	}
-	var preview, bytes, ttl error
+	var preview, bytes, ttl, batchBytes, dispatches error
 	l.PreviewPageSize, preview = setting("OUF_ANALYSIS_PREVIEW_PAGE_SIZE", l.PreviewPageSize, 1, 128)
 	l.SummaryPageBytes, bytes = setting("OUF_ANALYSIS_SUMMARY_PAGE_BYTES", l.SummaryPageBytes, 4096, 1<<20)
 	l.SummaryCursorSeconds, ttl = setting("OUF_ANALYSIS_CURSOR_SECONDS", l.SummaryCursorSeconds, 1, 86400)
+	l.BatchMaxResultBytes, batchBytes = setting("OUF_ANALYSIS_BATCH_PAGE_BYTES", l.BatchMaxResultBytes, 4096, analysis.BatchMaxResultBytes)
+	l.BatchProviderDispatches, dispatches = setting("OUF_ANALYSIS_BATCH_PROVIDER_DISPATCHES", l.BatchProviderDispatches, 1, 131072)
 	limit, err := setting("OUF_ANALYSIS_MAX_COLUMN_REFORMULATIONS", l.MaxColumnReformulations, 0, analysis.MaxColumnReformulations)
 	l.MaxColumnReformulations = limit
-	return l, errors.Join(preview, bytes, ttl, err)
+	return l, errors.Join(preview, bytes, ttl, batchBytes, dispatches, err)
 }

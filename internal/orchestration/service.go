@@ -50,6 +50,17 @@ func SafeDenialReason(code, fallback string) string {
 		"SEM_READ_POLICY_DENIED", "SEM_DISCOVERY_POLICY_DENIED", "STALE_POLICY_BUNDLE", "NO_POLICY_BUNDLE":
 		return code
 	}
+	for _, prefix := range []string{"SEM_REVIEW_BATCH_", "SEM_PROPOSAL_"} {
+		if len(code) <= len(prefix) || len(code) > 80 || code[:len(prefix)] != prefix {
+			continue
+		}
+		for _, c := range code[len(prefix):] {
+			if (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '_' {
+				return fallback
+			}
+		}
+		return code
+	}
 	return fallback
 }
 

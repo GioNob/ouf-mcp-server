@@ -131,11 +131,11 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 	rows, err := tx.Query(ctx, `with claimed as (
 		update ouf_mcp.analysis_batch_column set state='RUNNING',due_at=$3,fence=$4
 		where analysis_id=$1 and ordinal=any($2::int[])
-		returning ordinal,intent,retry_attempts,retry_started_at,owner_deadline,completed_count,choice_key,discovery_arguments_hash
+		returning ordinal,intent,retry_attempts,retry_started_at,owner_deadline,completed_count,choice_key,discovery_arguments_hash,metadata
 	) select b.ordinal,b.intent,b.retry_attempts,b.retry_started_at,b.owner_deadline,b.completed_count,coalesce(b.discovery_arguments_hash::text,''),
 		coalesce(c.request_id::text,''),coalesce(d.effect_key::text,''),case when $5 in ('VALIDATE','REVIEW_ADD') then d.review_arguments else d.effect_arguments end,
 		coalesce(case when $5 in ('VALIDATE','REVIEW_ADD') then d.owner_ref else d.requested_revision_id end::text,''),
-		coalesce(d.action,'')
+		coalesce(d.action,''),coalesce(b.metadata->'discovery','{}'::jsonb)
 		from claimed b join ouf_mcp.analysis_column c on c.analysis_id=$1 and c.ordinal=b.ordinal
 		left join ouf_mcp.analysis_batch_choice d on d.analysis_id=$1 and d.ordinal=b.ordinal and d.command_key=b.choice_key
 		order by b.ordinal`, id, ordinals, work.LeaseUntil, work.Fence, work.Stage)
@@ -146,7 +146,7 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 		var col analysis.BatchWorkColumn
 		var retryStarted, ownerEnd *time.Time
 		err := row.Scan(&col.Ordinal, &col.Intent, &col.RetryAttempts, &retryStarted, &ownerEnd, &col.CompletedCount, &col.DiscoveryHash,
-			&col.RequestID, &col.EffectKey, &col.EffectArguments, &col.EffectRevision, &col.OriginalAction)
+			&col.RequestID, &col.EffectKey, &col.EffectArguments, &col.EffectRevision, &col.OriginalAction, &col.Discovery)
 		if retryStarted != nil {
 			col.RetryStarted = *retryStarted
 		}
@@ -227,6 +227,22 @@ func (s *Store) BeginBatchDispatch(ctx context.Context, job analysis.BatchWork, 
 	}
 	if tag.RowsAffected() != int64(len(ordinals)) {
 		return analysis.ErrConflict
+	}
+	if job.DispatchHash != "" && analysis.FileBatchUnit(job.Profile.UnitRef) {
+		// Commit the dispatch slot with the transport fence. A process loss at
+		// the boundary conservatively consumes the slot, never refunds it.
+		tag, err = tx.Exec(ctx, `insert into ouf_mcp.analysis_batch_usage(analysis_id,provider_dispatches,provider_limit)
+			values($1,1,$3) on conflict(analysis_id) do update
+			set provider_dispatches=analysis_batch_usage.provider_dispatches+1
+			where analysis_batch_usage.provider_dispatches<coalesce(analysis_batch_usage.provider_limit,$3)
+			and exists(select from ouf_mcp.analysis_batch_column where analysis_id=$1 and transport_fence=$2)`,
+			job.AnalysisID, job.Fence, analysis.DefaultBatchProviderDispatches)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return analysis.ErrBatchDispatchBudget
+		}
 	}
 	return tx.Commit(ctx)
 }
@@ -403,28 +419,30 @@ const finishBatchWorkSQL = `with head as materialized (
 		published_solo=b.published_solo or v.published_solo
 	from input v where b.analysis_id=$1 and b.ordinal=v.ordinal and b.state='RUNNING' and b.fence=$2 and b.due_at>$3
 		and not (select stopped or integrity_hold from head)
-	returning b.ordinal,b.work_stage,b.retry_started_at,b.retry_attempts,v.outcome,v.completed_count
+	returning b.ordinal,b.work_stage,b.retry_started_at,b.retry_attempts,v.outcome,v.completed_count,b.candidates
 ), holds as (
 	insert into ouf_mcp.analysis_batch_hold(analysis_id,ordinal,work_stage,fence,reason_code,retry_started_at,retry_attempts,opened_at)
 	select $1,ordinal,work_stage,$2,outcome->>'reasonCode',retry_started_at,retry_attempts,$3 from finished
 	where outcome->>'state'='BLOCKED' and outcome->>'reasonCode'<>'ANALYSIS_COLUMN_INVALID'
 	on conflict do nothing
 ), projected as (
-	select c.ordinal,c.outcome old,f.outcome,nullif(f.outcome->>'requestId','')::uuid request_id,f.completed_count
+	select c.ordinal,c.outcome old,f.outcome,nullif(f.outcome->>'requestId','')::uuid request_id,f.completed_count,f.candidates
 	from finished f join ouf_mcp.analysis_column c on c.analysis_id=$1 and c.ordinal=f.ordinal
 	where c.outcome is distinct from f.outcome
 ), changed as (
 	update ouf_mcp.analysis_column c set outcome=p.outcome,request_id=p.request_id
 	from projected p where c.analysis_id=$1 and c.ordinal=p.ordinal
-	returning c.ordinal,p.old,c.outcome
+	returning c.ordinal,p.old,c.outcome,p.candidates
 ), completion as (
 	insert into ouf_mcp.analysis_job_completion(analysis_id,request_id,completed_count)
 	select $1,(outcome->>'requestId')::uuid,completed_count from finished
 	where outcome ? 'requestId' and completed_count is not null
 	on conflict do nothing
 ), versions as (
-	insert into ouf_mcp.analysis_column_version(analysis_id,ordinal,seq,outcome)
-	select $1,c.ordinal,h.seq+1,c.outcome from changed c cross join head h
+	insert into ouf_mcp.analysis_column_version(analysis_id,ordinal,seq,outcome,batch_outcome)
+	select $1,c.ordinal,h.seq+1,c.outcome,case when c.outcome->>'state'='CANDIDATES_READY'
+		then c.outcome||jsonb_build_object('candidates',jsonb_path_query_array(c.candidates,'$[0 to 2]')) end
+	from changed c cross join head h
 ), delta as (
 	select count(*) n,count(*) filter(where old->>'state'='PENDING' and outcome->>'state'<>'PENDING') resolved,
 		count(*) filter(where outcome->>'state'='MATCHED_PUBLISHED') matched,

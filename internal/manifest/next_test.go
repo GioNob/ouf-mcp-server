@@ -17,7 +17,7 @@ func TestInputConstraintMatchesPublishedOneOfBranches(t *testing.T) {
 	}
 	want := map[string][]string{
 		"source.analysis.plan":              {"(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash)", "(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash, unitProfileRef)", "(assetId, expectedRevision, profileId, work)", "(expectedRevision, unitProfileRef, work)", "(commandKey, replanOf)", "(column, commandKey, intent, replanOf, requestId)", "(commandKey, mode=BATCH_V1, unitProfileRef)"},
-		"source.analysis.read":              {"(analysisId)", "(analysisId, view=STATUS)", "(analysisId, view=SUMMARY)", "(analysisId, cursor, view=SUMMARY)", "(analysisId, view=BATCH)", "(analysisId, batchId, cursor, ordinal, view=CANDIDATES)"},
+		"source.analysis.read":              {"(analysisId)", "(analysisId, view=STATUS)", "(analysisId, view=SUMMARY)", "(analysisId, cursor, view=SUMMARY)", "(analysisId, cursor)", "(analysisId, view=BATCH)", "(analysisId, batchId, cursor, ordinal, view=CANDIDATES)"},
 		"ouf.operations.incidents":          {"()", "(snapshot=true)", "(cursor)", "(coverage=true, snapshot=true)", "(coverage=true, cursor)", "(resumeFrom)"},
 		"authorization.permissions.read":    {"(view=ROLES)", "(view=CAPABILITIES)", "(subjectId)", "(externalRoleRef)"},
 		"authorization.permissions.propose": {"(grantId, operation, reason)", "(operation=REPLACE_ROLES, reason, roleCatalogue)"},
@@ -131,7 +131,11 @@ func TestAnalysisPlanInputFormsAreExclusive(t *testing.T) {
 			{map[string]any{"unitProfileRef": unit, "assetId": key, "profileId": key, "expectedRevision": 0, "work": work}, false},
 			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key}, true},
 			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": unit}, true},
-			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": csvUnit}, false},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": csvUnit}, true},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": csvUnit,
+				"descriptions": map[string]any{"0": "Codice univoco della scuola"}, "rowClass": "urn:fixture:school"}, true},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": csvUnit,
+				"descriptions": map[string]any{"0": strings.Repeat("a", 501)}}, false},
 			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": unit, "work": work}, false},
 			{map[string]any{"unitProfileRef": unit, "expectedRevision": 0, "work": work, "replanOf": id, "commandKey": key}, false},
 			{map[string]any{"replanOf": id, "commandKey": key}, true},

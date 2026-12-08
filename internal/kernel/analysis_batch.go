@@ -15,16 +15,22 @@ import (
 
 const batchResultMeta = "ouf/internalBatchResult"
 const batchNextMeta = "ouf/internalBatchNext"
+const batchLimitMeta = "ouf/internalBatchLimit"
 const batchResultText = "Il risultato dell’analisi a lotti è in structuredContent."
 
 type boundedBatchWire struct {
 	*mcp.CallToolResult
-	tool string
+	tool    string
+	maximum int
 }
 
 // The SDK adds response metadata after receiving middleware returns.
 func (r boundedBatchWire) MarshalJSON() ([]byte, error) {
-	if wire, err := r.CallToolResult.MarshalJSON(); err == nil && len(wire) <= analysis.BatchMaxResultBytes {
+	maximum := r.maximum
+	if maximum == 0 {
+		maximum = analysis.BatchMaxResultBytes
+	}
+	if wire, err := r.CallToolResult.MarshalJSON(); err == nil && len(wire) <= maximum {
 		return wire, nil
 	}
 	fallback := batchLimitResult(r.tool, r.CallToolResult)
@@ -35,7 +41,7 @@ func (r boundedBatchWire) MarshalJSON() ([]byte, error) {
 	if info, ok := r.Meta[mcp.MetaKeyServerInfo]; ok {
 		framed.Meta = mcp.Meta{mcp.MetaKeyServerInfo: info}
 	}
-	if wire, err := framed.MarshalJSON(); err == nil && len(wire) <= analysis.BatchMaxResultBytes {
+	if wire, err := framed.MarshalJSON(); err == nil && len(wire) <= maximum {
 		return wire, nil
 	}
 	return fallback.MarshalJSON()
@@ -49,8 +55,10 @@ func workflowResultWire(next mcp.MethodHandler) mcp.MethodHandler {
 			return result, err
 		}
 		if call, ok := req.(*mcp.CallToolRequest); ok && out.Meta[batchResultMeta] == true {
+			maximum, _ := out.Meta[batchLimitMeta].(int)
+			delete(out.Meta, batchLimitMeta)
 			delete(out.Meta, batchResultMeta)
-			return boundedBatchWire{CallToolResult: out, tool: call.Params.Name}, nil
+			return boundedBatchWire{CallToolResult: out, tool: call.Params.Name, maximum: maximum}, nil
 		}
 		return result, err
 	}
@@ -105,10 +113,31 @@ func (s *workflowServer) finalizeBatch(tool string, result *mcp.CallToolResult) 
 		result.Meta = nil
 	}
 	result.Content = []mcp.Content{&mcp.TextContent{Text: batchResultText}}
-	if wire, err := json.Marshal(result); err == nil && len(wire) <= analysis.BatchMaxResultBytes {
+	if wire, err := json.Marshal(result); err == nil && len(wire) <= s.batchPageBytes() {
+		if result.Meta != nil {
+			result.Meta[batchLimitMeta] = s.batchPageBytes()
+		}
 		return result
 	}
 	return batchLimitResult(tool, result)
+}
+
+func (s *workflowServer) batchPageBytes() int {
+	if limit := s.summaryLimits.BatchMaxResultBytes; limit != 0 {
+		return limit
+	}
+	return analysis.BatchMaxResultBytes
+}
+
+func (s *workflowServer) recordBatchChatCall(ctx context.Context, i orchestration.Identity, id, operation string) error {
+	if store, ok := s.analysisService.Admission.(analysis.BatchUsageStore); ok {
+		limit := s.summaryLimits.BatchProviderDispatches
+		if limit == 0 {
+			limit = analysis.DefaultBatchProviderDispatches
+		}
+		return store.RecordBatchChatCall(ctx, analysis.IdentityScope(i), id, operation, limit)
+	}
+	return nil
 }
 
 func batchLimitResult(tool string, result *mcp.CallToolResult) *mcp.CallToolResult {

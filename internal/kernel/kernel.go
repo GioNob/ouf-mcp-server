@@ -702,6 +702,9 @@ func invoke(ctx context.Context, c manifest.Capability, checksum string, args []
 		if err != nil {
 			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
 		}
+		if err := recordBatchUnitPreview(ctx, service.Admission, args, body); err != nil {
+			return analysisReadError(err), nil, nil
+		}
 		result.Body = body
 	}
 	if isSourceAPITransitionTool(c.ToolName) {

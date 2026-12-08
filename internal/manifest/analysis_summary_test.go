@@ -49,7 +49,7 @@ func TestAnalysisSummaryClosedSchemas(t *testing.T) {
 		{map[string]any{"view": "STATUS"}, true}, {map[string]any{"view": "STATUS", "limit": 1}, false},
 		{map[string]any{"view": "SUMMARY", "limit": 32}, true}, {map[string]any{"view": "SUMMARY", "cursor": id}, true},
 		{map[string]any{"view": "SUMMARY", "cursor": id, "limit": 1}, false}, {map[string]any{"view": "SUMMARY", "offset": 0}, false},
-		{map[string]any{"cursor": id}, false}, {map[string]any{"view": nil}, false}, {map[string]any{"view": "SUMMARY", "limit": 129}, false},
+		{map[string]any{"cursor": id}, true}, {map[string]any{"view": nil}, false}, {map[string]any{"view": "SUMMARY", "limit": 129}, false},
 	} {
 		tc.fields["analysisId"] = id
 		if (validate(in, tc.fields) == nil) != tc.valid {

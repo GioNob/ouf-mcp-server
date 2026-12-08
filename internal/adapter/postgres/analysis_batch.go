@@ -116,6 +116,20 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 				return analysis.View{}, err
 			}
 		}
+		if !retained.Seeded && analysis.FileBatchUnit(start.Profile.UnitRef) {
+			limit := start.ProviderDispatchLimit
+			if limit == 0 {
+				limit = analysis.DefaultBatchProviderDispatches
+			}
+			if _, err := tx.Exec(ctx, `with claimed as (
+				delete from ouf_mcp.analysis_batch_preview_usage where profile_key=$3
+				returning case when seen_at>=statement_timestamp()-interval '24 hours' then preview_calls else 0 end as preview_calls
+			) insert into ouf_mcp.analysis_batch_usage(analysis_id,provider_limit,preview_calls)
+			values($1,$2,coalesce((select preview_calls from claimed),0))`,
+				start.ID, limit, analysis.BatchPreviewUsageKey(scope, start.Profile)); err != nil {
+				return analysis.View{}, err
+			}
+		}
 		if mandate.StartRef != "" {
 			if retained.Mandate.StartRef != "" {
 				if retained.Mandate.StartRef != mandate.StartRef || retained.Mandate.CommandKey != key ||
@@ -161,6 +175,23 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 	return s.ReadBatchStart(ctx, scope, v.ID, checksum)
 }
 
+func (s *Store) RecordBatchPreviewCall(ctx context.Context, scope analysis.Scope, profile analysis.Profile) error {
+	if !scope.Valid() || !analysis.ValidBatchProfile(profile) || !analysis.FileBatchUnit(profile.UnitRef) {
+		return analysis.ErrInvalid
+	}
+	_, err := s.pool.Exec(ctx, `with stale as (
+		select profile_key from ouf_mcp.analysis_batch_preview_usage
+		where seen_at < statement_timestamp()-interval '24 hours' and profile_key<>$1
+		order by seen_at limit 32 for update skip locked
+	), expired as (
+		delete from ouf_mcp.analysis_batch_preview_usage using stale where analysis_batch_preview_usage.profile_key=stale.profile_key
+	) insert into ouf_mcp.analysis_batch_preview_usage(profile_key,preview_calls) values($1,1)
+		on conflict (profile_key) do update set seen_at=excluded.seen_at,
+		preview_calls=case when analysis_batch_preview_usage.seen_at < excluded.seen_at-interval '24 hours' then 1
+			else analysis_batch_preview_usage.preview_calls+1 end`, analysis.BatchPreviewUsageKey(scope, profile))
+	return err
+}
+
 func lockBatchAnalysis(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id string) error {
 	var found bool
 	err := tx.QueryRow(ctx, `select true from ouf_mcp.profile_analysis
@@ -192,7 +223,7 @@ func seedBatchColumns(ctx context.Context, tx pgx.Tx, scope analysis.Scope, chec
 	), states as (
 		insert into ouf_mcp.analysis_batch_column(analysis_id,ordinal,state,due_at,intent,metadata)
 		select i.analysis_id,i.ordinal,case when v.col->>'intent'='' then 'CLOSED' else 'PENDING' end,
-			case when v.col->>'intent'<>'' then transaction_timestamp() end,v.col->>'intent',v.col-'intent'
+			case when v.col->>'intent'<>'' then transaction_timestamp() end,v.col->>'intent',v.col-'intent'-'contextHash'
 		from initial i join verified v using(ordinal) returning state
 	)
 	insert into ouf_mcp.analysis_counts(analysis_id,seq,total,blocked,pending,onboarding)
@@ -219,6 +250,17 @@ func (s *Store) BatchPreviewProgress(ctx context.Context, scope analysis.Scope, 
 		err = analysis.ErrProfile
 	}
 	return pin, offset, err
+}
+
+func (s *Store) CheckBatchPreviewContext(ctx context.Context, scope analysis.Scope, id, hash string) error {
+	var stored string
+	err := s.pool.QueryRow(ctx, `select coalesce(batch_columns->0->>'contextHash','') from ouf_mcp.analysis_preview_progress
+		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4`,
+		id, scope.Service, scope.Principal, scope.Tenant).Scan(&stored)
+	if err == nil && hash != stored && stored != "" {
+		return analysis.ErrConflict
+	}
+	return err
 }
 
 func (s *Store) SaveBatchPreviewPage(ctx context.Context, scope analysis.Scope, id, checksum, epoch string, pin analysis.Profile, offset int, columns []analysis.BatchPreviewColumn) error {
@@ -249,7 +291,8 @@ func (s *Store) SaveBatchPreviewPage(ctx context.Context, scope analysis.Scope, 
 	allowed := manifest.AnalysisManifests(checksum)
 	tag, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_preview_progress set headers=headers || $7::text[],batch_columns=batch_columns || $8::jsonb
 		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4 and manifest_checksum=any($5::char(64)[])
-		and profile=$6 and batch_columns is not null and cardinality(headers)=$9`, id, scope.Service, scope.Principal, scope.Tenant, allowed, profile, names, data, offset)
+		and profile=$6 and batch_columns is not null and cardinality(headers)=$9
+		and coalesce(batch_columns->0->>'contextHash','') in ('',coalesce($8::jsonb->0->>'contextHash',''))`, id, scope.Service, scope.Principal, scope.Tenant, allowed, profile, names, data, offset)
 	if err != nil || tag.RowsAffected() == 1 {
 		return err
 	}

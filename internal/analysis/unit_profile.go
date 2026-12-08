@@ -80,7 +80,7 @@ type profilePage struct {
 	Columns                                 []json.RawMessage
 }
 
-func (page *profilePage) normalize(unit *UnitProfileRef) (string, error) {
+func (page *profilePage) normalize(unit *UnitProfileRef, batch bool) (string, error) {
 	if unit == nil {
 		if page.UnitRef != "" {
 			return "", ErrProfile
@@ -110,7 +110,7 @@ func (page *profilePage) normalize(unit *UnitProfileRef) (string, error) {
 		return "", UnitError("ONB_UNIT_SCHEMA_CHANGED")
 	}
 	page.AssetID = page.Origin.AssetID
-	if unit.UnitRef == "table:0" {
+	if unit.UnitRef == "table:0" && !batch {
 		page.UnitRef, page.SchemaHash = "", page.ColumnsHash
 	}
 	return "UNIT", nil
