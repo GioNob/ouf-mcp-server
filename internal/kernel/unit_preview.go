@@ -161,12 +161,9 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 			return nil, analysis.ErrProfile
 		}
 	}
-	fileUnit := !api && q.View == "UNIT" && analysis.FileBatchUnit(q.UnitRef) && q.DistinctValuesCursor == ""
-	compact := fileUnit && analysis.FileUnitBatchEnabled()
-	if fileUnit {
-		keys = "ordinal name nativeType dataType baseType nullable distinctCount role"
-	}
+	compact := !api && q.View == "UNIT" && analysis.FileBatchUnit(q.UnitRef) && q.DistinctValuesCursor == "" && analysis.FileUnitBatchEnabled()
 	if compact {
+		keys = "ordinal name nativeType dataType baseType nullable distinctCount role"
 		rows = rows[:min(len(rows), analysis.BatchMaxItems)]
 	}
 	for i, item := range rows {

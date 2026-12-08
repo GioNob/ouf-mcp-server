@@ -8,6 +8,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -596,6 +597,57 @@ func TestBatchDecidePostgresRefusalAndAmbiguousDispatch(t *testing.T) {
 	held := f.offer(t, session)
 	if held["phase"] != "BLOCKED" || held["next"].(nextstep.Object)["reasonCode"] != "OUTCOME_REQUIRES_RECONCILIATION" {
 		t.Fatal("ambiguous owner effect was hidden", held)
+	}
+}
+
+func TestBatchDecidePostgresSummaryOffersRemainingCandidatesAfterAdoptRefusal(t *testing.T) {
+	db, dsn, worker, search, identity, id := batchWorkerFixtureForUnit(t, 2, decisionScopes, "sheet:1")
+	search.candidatesPerRequest = 5
+	owner := &batchDecisionOwner{GatewayPort: search, receipts: make(map[string]nextstep.Object),
+		revisionStates: make(map[string]string), calls: make(map[string]int)}
+	worker.Service.Gateway = owner
+	f := batchDecisionFixture{db: db, dsn: dsn, id: id, worker: worker, identity: identity, owner: owner, search: search}
+	batchWorkerDrain(t, f.worker, f.identity, f.id)
+	client := f.session(t)
+	read := func(args nextstep.Object) nextstep.Object {
+		t.Helper()
+		return callBatchDecisionFixture(t, client, "source.analysis.read", args, false)
+	}
+	initialOffer := read(nextstep.Object{"analysisId": id, "view": "BATCH"})
+	adopt := batchDecisionAdopt(initialOffer, 1)
+	previous := initialOffer["items"].([]any)[1].(nextstep.Object)["candidates"].([]any)
+	remaining := previous[1].(nextstep.Object)["candidateId"].(string)
+	owner.refuse = adopt["candidateId"].(string)
+	f.decide(t, client, batchDecisionCommand(initialOffer, adopt,
+		nextstep.Object{"ordinal": 0, "action": "EXCLUDE", "reason": "Colonna tecnica"}), false)
+	batchWorkerDrain(t, f.worker, f.identity, f.id)
+
+	summary := read(nextstep.Object{"analysisId": id, "view": "SUMMARY"})
+	rows := summary["items"].([]any)
+	if len(rows) != 2 {
+		t.Fatal("unexpected summary page", summary)
+	}
+	row := rows[1].(nextstep.Object)
+	candidates, _ := row["candidates"].([]any)
+	if row["state"] != "CANDIDATES_READY" || row["reasonCode"] != "CANDIDATE_EXPIRED" || row["requestId"] != adopt["requestId"] || len(candidates) != 3 ||
+		candidates[0].(nextstep.Object)["candidateId"] != remaining || slices.ContainsFunc(candidates, func(raw any) bool {
+		return raw.(nextstep.Object)["candidateId"] == owner.refuse
+	}) {
+		t.Fatal("summary did not reopen the column with three selectable candidates", row)
+	}
+	next := summary["next"].(nextstep.Object)
+	if next["reasonCode"] != "MAPPING_DECISION_REQUIRED" {
+		t.Fatal("missing mapping continuation", next)
+	}
+	option := next["alternatives"].([]any)[0].(nextstep.Object)
+	pair := adopt["requestId"].(string) + "/" + remaining
+	if option["tool"] != "source.analysis.read" || !strings.Contains(fmt.Sprint(option["userMessage"]), pair) {
+		t.Fatal("mapping continuation lost the selectable pair", option)
+	}
+	reopened := read(option["arguments"].(nextstep.Object))
+	selected := batchDecisionAdopt(reopened, 0)
+	if fmt.Sprint(selected["ordinal"]) != "1" || selected["requestId"] != adopt["requestId"] || selected["candidateId"] != remaining {
+		t.Fatal("continuation did not open the advertised selection", reopened)
 	}
 }
 

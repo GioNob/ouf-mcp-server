@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -52,6 +53,42 @@ type worksheetBatchGateway func(orchestration.GatewayRequest) (orchestration.Gat
 
 func (g worksheetBatchGateway) Execute(_ context.Context, in orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
 	return g(in)
+}
+
+func TestFileUnitPreviewKeepsLegacyDistinctValuesWithBatchDisabled(t *testing.T) {
+	t.Setenv(analysis.FileUnitBatchSetting, "false")
+	for unit, kind := range map[string]string{"table:0": "TABLE", "sheet:1": "SHEET"} {
+		t.Run(unit, func(t *testing.T) {
+			ref := fixtureUnit(unit)
+			const cursor = "opaque-distinct-values-page"
+			gateway := worksheetBatchGateway(func(in orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "view": "UNIT",
+					"sourceKind": "FILE", "status": "READY", "origin": nextstep.Object{"assetId": unitAsset},
+					"unitRef": unit, "unitKind": kind, "profileId": ref.ProfileID, "profileVersion": ref.Version,
+					"schemaHash": ref.SchemaHash, "columnCount": 1, "offset": 0, "hasMore": false,
+					"columns": []nextstep.Object{{"ordinal": 0, "name": "category", "distinctCount": 2,
+						"distinctValues": []string{"A"}, "distinctValuesComplete": false, "distinctValuesCursor": cursor}}})
+			})
+			service := &orchestration.Service{Auth: analysisSDKAuth{}, Admission: &analysisSDKStore{}, Gateway: gateway,
+				RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+			session := revisionSession(t, service, "ouf.managed-source.preview")
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.file.preview",
+				Arguments: nextstep.Object{"view": "UNIT", "unitRef": unit, "profileId": ref.ProfileID}})
+			if err != nil || result == nil || result.IsError {
+				t.Fatal(result, err)
+			}
+			next := checkNext(t, nextContract(t), result)
+			if next["reasonCode"] != "PLAN_UNIT_DISCOVERY" || next["arguments"].(nextstep.Object)["work"] == nil {
+				t.Fatal("missing legacy unit plan", next)
+			}
+			columns := ownerObject(result)["columns"].([]any)
+			column := columns[0].(nextstep.Object)
+			values, _ := column["distinctValues"].([]any)
+			if column["distinctValuesCursor"] != cursor || column["distinctValuesComplete"] != false || len(values) != 1 || values[0] != "A" {
+				t.Fatal("legacy UNIT projection lost the distinct-values page", column)
+			}
+		})
+	}
 }
 
 func TestXLSXWorksheetBatchToReview(t *testing.T) {

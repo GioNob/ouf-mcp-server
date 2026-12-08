@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ type batchFixtureReview struct {
 	submits                int
 	expiry                 time.Time
 	decided                bool
+	deniedAdd              nextstep.Object
 }
 
 func (o *batchFixtureReview) execute(r orchestration.GatewayRequest) (bool, orchestration.GatewayResponse, error) {
@@ -57,6 +59,11 @@ func (o *batchFixtureReview) execute(r orchestration.GatewayRequest) (bool, orch
 		case "ADD":
 			if !analysis.CanonicalUUID(args.Item.RevisionID) || !analysis.CanonicalUUID(args.Item.ValidationRunID) || args.Item.ExpectedRowVersion != 0 {
 				return fail("invalid ADD item")
+			}
+			if o.deniedAdd != nil {
+				o.deniedAdd["commandKey"], o.deniedAdd["item"] = args.CommandKey, args.Item
+				return true, orchestration.GatewayResponse{Status: http.StatusForbidden,
+					Problem: &orchestration.Problem{Status: http.StatusForbidden, Code: "SEM_REVIEW_BATCH_DISABLED"}}, nil
 			}
 			if o.id == "" {
 				o.id, o.context, o.adds = uuid.NewString(), args.ReviewContextRef, make(map[string]nextstep.Object)
@@ -123,6 +130,43 @@ func (o *batchFixtureReview) observation() nextstep.Object {
 		obs["currentChallenge"] = nextstep.Object{"challengeId": o.id, "challengeStatus": "OPEN", "expiresAt": o.expiry}
 	}
 	return obs
+}
+
+func TestBatchReviewPostgresWorkerOffersSingleReviewWhenBatchDisabled(t *testing.T) {
+	f := newBatchDecisionFixture(t, 1)
+	f.owner.review.deniedAdd = nextstep.Object{}
+	client := f.session(t)
+	offer := f.offer(t, client)
+	f.decide(t, client, batchDecisionCommand(offer, batchDecisionProposal(0)), false)
+	batchWorkerDrain(t, f.worker, f.identity, f.id)
+
+	const reason = "SEM_REVIEW_BATCH_DISABLED"
+	var state, code string
+	if err := f.db.Pool().QueryRow(t.Context(), `select effect_state,effect_code from ouf_mcp.analysis_batch_choice
+		where analysis_id=$1 and ordinal=0`, f.id).Scan(&state, &code); err != nil || state != "APPLIED" || code != reason {
+		t.Fatal("worker lost the owner denial", state, code, err)
+	}
+	head := f.offer(t, client)
+	continuation := head["next"].(nextstep.Object)
+	if continuation["tool"] != "source.analysis.read" || continuation["reasonCode"] != "ANALYSIS_SUMMARY" {
+		t.Fatal("missing summary continuation", continuation)
+	}
+	summary := callBatchDecisionFixture(t, client, "source.analysis.read", continuation["arguments"].(nextstep.Object), false)
+	next := summary["next"].(nextstep.Object)
+	alternatives, _ := next["alternatives"].([]any)
+	if next["reasonCode"] != reason || len(alternatives) != 1 {
+		t.Fatal("missing single-review continuation", next)
+	}
+	option := alternatives[0].(nextstep.Object)
+	args := option["arguments"].(nextstep.Object)
+	item, _ := f.owner.review.deniedAdd["item"].(analysis.BatchReviewInput)
+	key, _ := args["commandKey"].(string)
+	if option["tool"] != "semantic.approval.request" || args["batchAction"] != nil || args["item"] != nil ||
+		args["revisionId"] != item.RevisionID || args["validationRunId"] != item.ValidationRunID ||
+		fmt.Sprint(args["expectedRowVersion"]) != fmt.Sprint(item.ExpectedRowVersion) ||
+		!analysis.CanonicalUUID(key) || key == f.owner.review.deniedAdd["commandKey"] || f.owner.calls["ouf.semantic.proposal.read"] != 0 {
+		t.Fatal("retry did not use the validated item and a new single-review command", option)
+	}
 }
 
 func TestBatchReviewPostgresNextOnlyPET(t *testing.T) {

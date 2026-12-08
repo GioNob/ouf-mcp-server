@@ -411,11 +411,10 @@ func mergeSummaryTiming(ctx context.Context, q ownerObservationQueryer, scope an
 
 const summaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',v.seq::text)||v.outcome` + summaryVersionsSQL
 
+// Reopened choice versions can use the live candidates for the same receipt.
 const batchSummaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',v.seq::text,'name',c.header)
 	||coalesce(v.batch_outcome,v.outcome)
-	||case when v.batch_outcome is null and v.outcome->>'state'='CANDIDATES_READY'
-		and c.outcome=v.outcome and b.state='READY_FOR_DECISION' then jsonb_build_object('candidates',legacy.items)
-		else '{}'::jsonb end
+	||case when available.items is not null then jsonb_build_object('candidates',available.items) else '{}'::jsonb end
 	from generate_series($2::int+1,least($3::int-1,$2::int+$4::int)) n
 	join ouf_mcp.analysis_column c on c.analysis_id=$1 and c.ordinal=n
 	left join ouf_mcp.analysis_batch_column b on b.analysis_id=c.analysis_id and b.ordinal=c.ordinal
@@ -426,8 +425,9 @@ const batchSummaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',
 			select candidate,n from jsonb_array_elements(b.candidates) with ordinality as i(candidate,n)
 			where not ((candidate->>'candidateId')=any(b.refused_candidates)) order by n limit 3
 		) top_candidates
-	) legacy on v.batch_outcome is null and v.outcome->>'state'='CANDIDATES_READY'
-		and c.outcome=v.outcome and b.state='READY_FOR_DECISION'
+	) available on v.outcome->>'state'='CANDIDATES_READY' and c.outcome=v.outcome and b.state='READY_FOR_DECISION'
+		and (v.batch_outcome is null or (v.batch_outcome->>'state'='CANDIDATES_READY' and not (v.batch_outcome ? 'candidates')
+			and v.batch_outcome->>'receiptRef'=b.choice_key::text))
 	order by n`
 
 const deniedSummaryPageSQL = `select jsonb_build_object('ordinal',n,'changedSeq',v.seq::text)||v.outcome

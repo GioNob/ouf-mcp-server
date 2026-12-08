@@ -171,6 +171,11 @@ func batchWorkerFixture(t *testing.T, width int) (*postgres.Store, string, analy
 
 func batchWorkerFixtureWithScopes(t *testing.T, width int, scopes string, options ...int) (*postgres.Store, string, analysis.BatchWorker, *batchWorkerOwner, orchestration.Identity, string) {
 	t.Helper()
+	return batchWorkerFixtureForUnit(t, width, scopes, "", options...)
+}
+
+func batchWorkerFixtureForUnit(t *testing.T, width int, scopes, unit string, options ...int) (*postgres.Store, string, analysis.BatchWorker, *batchWorkerOwner, orchestration.Identity, string) {
+	t.Helper()
 	dsn := isolatedSummaryTestDSN(t)
 	store, snapshot := summaryTestStore(t, dsn)
 	residuals := 2
@@ -185,7 +190,7 @@ func batchWorkerFixtureWithScopes(t *testing.T, width int, scopes string, option
 		// Match the trusted HTTP claims in revisionSessionForScope.
 		Claims: &orchestration.IdentityClaims{ExternalRoleRefs: []string{}, Acr: "1"}}
 	scope := analysis.IdentityScope(i)
-	pin := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), SchemaHash: "sha256:" + strings.Repeat("a", 64), Version: 1, ColumnCount: width}
+	pin := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), SchemaHash: "sha256:" + strings.Repeat("a", 64), Version: 1, ColumnCount: width, UnitRef: unit}
 	id := analysis.BatchAnalysisID(scope, pin, "")
 	sum, _ := snapshot.Checksum()
 	for offset := 0; offset < width; offset += 128 {
@@ -203,7 +208,7 @@ func batchWorkerFixtureWithScopes(t *testing.T, width int, scopes string, option
 			t.Fatal(err)
 		}
 	}
-	start := analysis.BatchStart{ID: id, Profile: pin, Authority: analysis.BatchAuthorityBinding(i)}
+	start := analysis.BatchStart{ID: id, Profile: pin, Authority: analysis.BatchAuthorityBinding(i), CompactSummary: analysis.FileBatchUnit(unit)}
 	if _, err := store.SaveBatchStart(t.Context(), scope, sum, uuid.NewString(), analysis.Digest(start), start); err != nil {
 		t.Fatal(err)
 	}

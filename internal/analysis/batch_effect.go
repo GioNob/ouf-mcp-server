@@ -89,6 +89,11 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 	if ctx.Err() != nil && r.Observation.At.IsZero() {
 		return nil, time.Time{}, ctx.Err()
 	}
+	if !read && job.Stage == BatchReviewAdd && r.Observation.Status == http.StatusForbidden &&
+		r.Problem != nil && r.Problem.Code == "SEM_REVIEW_BATCH_DISABLED" {
+		// The owner refused ADD before collection; retain the validated item for single review.
+		return []BatchWorkResult{batchEffectResult(col, "APPLIED", r.Problem.Code, col.EffectRevision)}, time.Time{}, nil
+	}
 	if errors.Is(err, orchestration.ErrUnauthorized) || errors.Is(err, ErrEpochChanged) ||
 		r.Observation.Status == http.StatusUnauthorized || r.Observation.Status == http.StatusForbidden {
 		return hold(batchOwnerFailure(r.Observation, err))
