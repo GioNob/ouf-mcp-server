@@ -1,9 +1,12 @@
 package kernel
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
@@ -81,6 +85,28 @@ func TestFileBatchPostgresResumesExistingWorksheetOffer(t *testing.T) {
 		{Name: "second", Intent: "second", BatchColumnMetadata: analysis.BatchColumnMetadata{DataType: "string", Examples: []json.RawMessage{}}},
 	}
 	ctx := t.Context()
+	// Canonical payload from e916e52917192b1bfb3c96d29cef9444ebdf7998.
+	f, err := os.Open("testdata/worksheet-predecessor-manifest.json.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	r, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	payload, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var predecessor manifest.Snapshot
+	if err := json.Unmarshal(payload, &predecessor); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureManifest(ctx, beforeFileBatch, predecessor.Version, "mcp-manifest-v1", payload); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.SaveBatchPreviewPage(ctx, scope, start.ID, beforeFileBatch, start.Epoch, profile, 0, columns); err != nil {
 		t.Fatal(err)
 	}

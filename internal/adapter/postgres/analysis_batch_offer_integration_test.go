@@ -1,10 +1,13 @@
 package postgres
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"slices"
 	"testing"
 
@@ -26,6 +29,28 @@ func TestAnalysisBatchPredecessorReturn(t *testing.T) {
 	}
 	t.Run("candidate-reads-predecessor", func(t *testing.T) {
 		ctx, store, scope, profile, _ := analysisFixture(t, 32)
+		// Canonical payload from 362ad6a86dd9004768fbdf81b323768221d91f9e.
+		f, err := os.Open("testdata/analysis-batch-predecessor-manifest.json.gz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		r, err := gzip.NewReader(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		payload, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var predecessor manifest.Snapshot
+		if err := json.Unmarshal(payload, &predecessor); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.EnsureManifest(ctx, predecessorChecksum, predecessor.Version, "mcp-manifest-v1", payload); err != nil {
+			t.Fatal(err)
+		}
 		start := analysis.BatchStart{ID: analysis.BatchAnalysisID(scope, profile, ""), Profile: profile}
 		saveBatchFixturePreview(t, ctx, store, scope, predecessorChecksum, start)
 		if _, err := store.SaveBatchStart(ctx, scope, predecessorChecksum, uuid.NewString(), analysis.Digest(profile), start); err != nil {
