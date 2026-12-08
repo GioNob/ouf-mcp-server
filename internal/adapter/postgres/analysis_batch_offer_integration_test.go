@@ -188,6 +188,9 @@ func explainBatchQuery(t *testing.T, ctx context.Context, store *Store, query st
 	if _, err := tx.Exec(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := tx.Exec(ctx, "SET LOCAL enable_bitmapscan = off"); err != nil {
+		t.Fatal(err)
+	}
 	var raw []byte
 	err = tx.QueryRow(ctx, "explain (analyze,buffers,format json) "+query, args...).Scan(&raw)
 	var plans []struct{ Plan batchQueryPlan }
