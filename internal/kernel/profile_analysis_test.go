@@ -149,13 +149,13 @@ func TestAnalysisReplanFirstPage(t *testing.T) {
 	profile := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), Version: 1,
 		SchemaHash: "sha256:" + strings.Repeat("a", 64), ColumnCount: 32}
 	id := analysis.AnalysisID(scope, profile)
-	for _, tc := range []struct{ total, completed int }{{64, 0}, {64, 60}, {136, 128}} {
+	for _, tc := range []struct{ total, completed int }{{1, 0}, {64, 0}, {64, 60}, {136, 128}} {
 		t.Run(fmt.Sprintf("%d-of-%d-completed", tc.completed, tc.total), func(t *testing.T) {
 			tasks := make([]analysis.Task, tc.total)
 			for n := range tasks {
-				tasks[n] = analysis.Task{ID: analysis.Digest(n), State: "READY", OwnerKey: "fixture-owner-key",
-					Work: analysis.Work{Tool: "semantic.discovery.request", Columns: []int{n % profile.ColumnCount},
-						Arguments: json.RawMessage(`{"intent":"fixture"}`)}}
+				// Store view queries omit the persisted arguments and owner key.
+				tasks[n] = analysis.Task{ID: analysis.Digest(n), State: "READY",
+					Work: analysis.Work{Tool: "semantic.discovery.request", Columns: []int{n % profile.ColumnCount}}}
 				if n < tc.completed {
 					tasks[n].State = "SUCCEEDED"
 				}
@@ -183,7 +183,7 @@ func TestAnalysisReplanFirstPage(t *testing.T) {
 			first := ownerObject(result)
 			page := first["tasks"].([]any)
 			legacy := ownerObject(&mcp.CallToolResult{Content: result.Content})
-			if first["offset"] != json.Number("0") || first["hasMore"] != true || len(page) != 8 ||
+			if first["offset"] != json.Number("0") || first["hasMore"] != (tc.total > 8) || len(page) != min(8, tc.total) ||
 				!reflect.DeepEqual(legacy["tasks"], page) || legacy["hasMore"] != first["hasMore"] ||
 				legacy["offset"] != first["offset"] || first["budget"].(map[string]any)["completedTasks"] != json.Number(fmt.Sprint(tc.completed)) {
 				t.Fatal("incorrect first page", first)
@@ -201,14 +201,26 @@ func TestAnalysisReplanFirstPage(t *testing.T) {
 				t.Helper()
 				for n, item := range items {
 					task := item.(map[string]any)
-					_, arguments := task["arguments"]
+					arguments, hasArguments := task["arguments"]
 					_, ownerKey := task["ownerKey"]
-					if task["taskId"] != tasks[offset+n].ID || arguments || ownerKey {
+					if task["taskId"] != tasks[offset+n].ID || !hasArguments || arguments != nil || ownerKey {
 						t.Fatalf("incorrect public task at %d: %v", offset+n, task)
 					}
 				}
 			}
 			checkTasks(0, page)
+			defaultRead := call(read, map[string]any{"analysisId": id})
+			readText := ownerObject(&mcp.CallToolResult{Content: defaultRead.Content})
+			readStructured := ownerObject(defaultRead)
+			delete(readStructured, "next")
+			defaultItems := readText["tasks"].([]any)
+			if len(defaultItems) != min(128, tc.total) || !reflect.DeepEqual(readText, readStructured) {
+				t.Fatal("incorrect default read page")
+			}
+			checkTasks(0, defaultItems)
+			if tc.total <= 8 && !reflect.DeepEqual(readText, legacy) {
+				t.Fatal("default read changed the legacy plan view")
+			}
 			readPage := func(offset int) map[string]any {
 				return ownerObject(call(read, map[string]any{"analysisId": id, "offset": offset, "limit": 8}))
 			}
@@ -216,7 +228,7 @@ func TestAnalysisReplanFirstPage(t *testing.T) {
 				t.Fatal("plan and read project different tasks")
 			}
 			offset := len(page)
-			for more := true; more; {
+			for more := first["hasMore"] == true; more; {
 				body := readPage(offset)
 				items := body["tasks"].([]any)
 				if body["offset"] != json.Number(fmt.Sprint(offset)) || len(items) != min(8, tc.total-offset) ||
