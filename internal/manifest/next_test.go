@@ -17,7 +17,7 @@ func TestInputConstraintMatchesPublishedOneOfBranches(t *testing.T) {
 	}
 	want := map[string][]string{
 		"source.analysis.plan":              {"(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash)", "(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash, unitProfileRef)", "(assetId, expectedRevision, profileId, work)", "(expectedRevision, unitProfileRef, work)", "(commandKey, replanOf)", "(column, commandKey, intent, replanOf, requestId)", "(commandKey, mode=BATCH_V1, unitProfileRef)"},
-		"source.analysis.read":              {"(analysisId)", "(analysisId, view=STATUS)", "(analysisId, view=SUMMARY)", "(analysisId, cursor, view=SUMMARY)", "(analysisId, cursor)", "(analysisId, view=BATCH)", "(analysisId, batchId, cursor, ordinal, view=CANDIDATES)"},
+		"source.analysis.read":              {"(analysisId)", "(analysisId, view=STATUS)", "(analysisId, view=SUMMARY)", "(analysisId, cursor, view=SUMMARY)", "(analysisId, cursor)", "(analysisId, view=BATCH)", "(analysisId, cursor, view=BATCH)", "(analysisId, batchId, cursor, ordinal, view=CANDIDATES)"},
 		"ouf.operations.incidents":          {"()", "(snapshot=true)", "(cursor)", "(coverage=true, snapshot=true)", "(coverage=true, cursor)", "(resumeFrom)"},
 		"authorization.permissions.read":    {"(view=ROLES)", "(view=CAPABILITIES)", "(subjectId)", "(externalRoleRef)"},
 		"authorization.permissions.propose": {"(grantId, operation, reason)", "(operation=REPLACE_ROLES, reason, roleCatalogue)"},

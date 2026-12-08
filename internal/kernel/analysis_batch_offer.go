@@ -28,7 +28,11 @@ func batchReadFailure(id string, err error) *mcp.CallToolResult {
 	return markBatchResult(result)
 }
 
-func (s *workflowServer) readAnalysisBatch(ctx context.Context, c analysis.Coordinator, identity orchestration.Identity, id, view string) *mcp.CallToolResult {
+func batchOfferPageBinding(id string) string {
+	return analysis.Digest([]any{"ouf.analysis.batch.offer-page.v1", id})
+}
+
+func (s *workflowServer) readAnalysisBatch(ctx context.Context, c analysis.Coordinator, identity orchestration.Identity, id, view, cursor string) *mcp.CallToolResult {
 	store, ok := c.Store.(analysis.BatchOfferStore)
 	if !ok {
 		return batchUnavailable(id)
@@ -48,8 +52,31 @@ func (s *workflowServer) readAnalysisBatch(ctx context.Context, c analysis.Coord
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	read, err := store.ReadBatch(ctx, scope, id, checksum, pack)
+	var read analysis.BatchRead
+	if cursor == "" {
+		read, err = store.ReadBatch(ctx, scope, id, checksum, pack)
+	} else {
+		pages, ok := store.(analysis.BatchPageOfferStore)
+		if !ok {
+			return batchUnavailable(id)
+		}
+		pos, openErr := analysis.OpenPosition(cursor, s.key, scope, batchOfferPageBinding(id), time.Now())
+		if openErr == nil {
+			page := analysis.BatchOfferPage{First: pos.Last, Last: pos.Last + pos.Limit - 1, ChangeSequence: pos.Seq}
+			read, openErr = pages.ReadBatchPage(ctx, scope, id, checksum, page, pack)
+		}
+		err = openErr
+	}
 	if err != nil {
+		if errors.Is(err, analysis.ErrBatchOfferInProgress) || errors.Is(err, analysis.ErrExpired) {
+			next := engine.BatchStatusNext(id, err.Error(), time.Time{})
+			if errors.Is(err, analysis.ErrExpired) {
+				next = engine.BatchPageNext(nextstep.Object{"analysisId": id, "view": "SUMMARY"}, true)
+			}
+			result := localBatchResult(nextstep.Object{"code": err.Error(), "analysisId": id}, next)
+			result.IsError = true
+			return result
+		}
 		return batchReadFailure(id, err)
 	}
 	if read.BatchStart.Seeded && c.Service.ObserveBatchDecision != nil {

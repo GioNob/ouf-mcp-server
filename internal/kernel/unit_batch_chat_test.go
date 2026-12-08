@@ -55,6 +55,7 @@ func (g worksheetBatchGateway) Execute(_ context.Context, in orchestration.Gatew
 }
 
 func TestXLSXWorksheetBatchToReview(t *testing.T) {
+	t.Setenv(analysis.FileUnitBatchSetting, "true")
 	ref := fixtureUnit("sheet:1")
 	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
 	pin := analysis.Profile{AssetID: unitAsset, ProfileID: ref.ProfileID, UnitRef: ref.UnitRef, Version: ref.Version,
@@ -102,7 +103,7 @@ func TestXLSXWorksheetBatchToReview(t *testing.T) {
 	service := &orchestration.Service{Auth: mandateTestAuth{analysisSDKAuth{}}, Admission: store, Gateway: gateway,
 		RequireDelegation: true, FingerprintKey: make([]byte, 32)}
 	const granted = "ouf.managed-source.preview ouf.semantic.search ouf.semantic.proposal.read ouf.managed-source.onboarding.create ouf.managed-source.onboarding.review.prepare"
-	session := revisionSessionForScope(t, service, scope, granted, mandateTestIngress(t, &mandateTestIssuer{}, scope, granted))
+	session := revisionSessionForScope(t, service, scope, granted, mandateTestIngress(t, &mandateTestIssuer{}, scope, granted, true))
 	call := func(tool string, args railObject) railObject {
 		t.Helper()
 		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
@@ -146,6 +147,10 @@ func TestXLSXWorksheetBatchToReview(t *testing.T) {
 	store.complete.Store(true)
 	status := call("source.analysis.read", railObject{"analysisId": id, "view": "STATUS"})
 	summary := follow(status, "source.analysis.read", nil)
+	full := call("source.analysis.read", railObject{"analysisId": id})
+	if full["view"] != "SUMMARY" || full["next"].(railObject)["tool"] != summary["next"].(railObject)["tool"] {
+		t.Fatal("new worksheets did not retain the compact continuation", full)
+	}
 	items, _ := summary["items"].([]any)
 	if summary["analysisId"] != id || summary["mode"] != analysis.BatchMode || summary["view"] != "SUMMARY" ||
 		len(items) != 1 || items[0].(railObject)["semanticId"] != "urn:test:name" {

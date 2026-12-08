@@ -135,7 +135,8 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 	) select b.ordinal,b.intent,b.retry_attempts,b.retry_started_at,b.owner_deadline,b.completed_count,coalesce(b.discovery_arguments_hash::text,''),
 		coalesce(c.request_id::text,''),coalesce(d.effect_key::text,''),case when $5 in ('VALIDATE','REVIEW_ADD') then d.review_arguments else d.effect_arguments end,
 		coalesce(case when $5 in ('VALIDATE','REVIEW_ADD') then d.owner_ref else d.requested_revision_id end::text,''),
-		coalesce(d.action,''),coalesce(b.metadata->'discovery','{}'::jsonb)
+		coalesce(d.action,''),coalesce(case when b.metadata->'samplesApproved'='true'::jsonb
+			then b.metadata->'discovery' else (b.metadata->'discovery')-'sampleValues' end,'{}'::jsonb)
 		from claimed b join ouf_mcp.analysis_column c on c.analysis_id=$1 and c.ordinal=b.ordinal
 		left join ouf_mcp.analysis_batch_choice d on d.analysis_id=$1 and d.ordinal=b.ordinal and d.command_key=b.choice_key
 		order by b.ordinal`, id, ordinals, work.LeaseUntil, work.Fence, work.Stage)

@@ -77,6 +77,7 @@ select to_jsonb(b) from ouf_mcp.analysis_batch_column b where analysis_id=:'id' 
 select to_jsonb(o) from ouf_mcp.analysis_batch_offer o where analysis_id=:'id' order by batch_id;
 select to_jsonb(r) from ouf_mcp.analysis_batch_receipt r where analysis_id=:'id' order by command_key;
 select to_jsonb(c) from ouf_mcp.analysis_batch_choice c where analysis_id=:'id' order by command_key,ordinal;
+select to_jsonb(u) from ouf_mcp.analysis_batch_usage u where analysis_id=:'id';
 SQL
 }
 
@@ -120,12 +121,12 @@ stop
 migrate "$NEW_IMAGE"
 after=$(schema)
 echo "Candidate schema $after"
-if [[ "$before" != 27 || "$after" != 29 ]]; then
-  echo "::error::MCP #135 must start at schema 27 and the candidate must migrate to schema 29"
+if [[ "$before" != 27 || "$after" != 30 ]]; then
+  echo "::error::MCP #135 must start at schema 27 and the candidate must migrate to schema 30"
   exit 1
 fi
 candidate_history=$(schema_history "$after")
-[[ "$(cut -d'|' -f1 <<< "$candidate_history")" == "$(seq 1 29)" ]]
+[[ "$(cut -d'|' -f1 <<< "$candidate_history")" == "$(seq 1 30)" ]]
 [[ "$(schema_history "$before")" == "$predecessor_history" ]]
 start "$NEW_IMAGE" candidate
 source_api_probe
@@ -137,6 +138,10 @@ candidate_manifest=$(sql -c "select manifest_checksum from ouf_mcp.tool_attempt
 [[ "$candidate_manifest" =~ ^[0-9a-f]{64}$ ]]
 batch_id=$(sql -v manifest="$candidate_manifest" < "$dir/seed_batch.sql")
 [[ "$batch_id" =~ ^[0-9a-f]{64}$ ]]
+sql -v id="$batch_id" <<'SQL'
+insert into ouf_mcp.analysis_batch_usage(analysis_id,preview_calls,plan_calls,provider_dispatches,provider_limit)
+values (:'id',1,1,3,128);
+SQL
 probe seed-batch "$batch_id"
 docker kill "$app" >/dev/null
 docker rm "$app" >/dev/null

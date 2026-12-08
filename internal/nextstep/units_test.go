@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
@@ -85,6 +86,7 @@ func TestUnitInventoryReachability(t *testing.T) { // MCP-62E-01
 }
 
 func TestCSVUnitRailCallCount(t *testing.T) { // MCP-62E-02
+	t.Setenv(analysis.FileUnitBatchSetting, "true")
 	m, e := unitRail(t)
 	const id = "11111111-1111-4111-8111-111111111111"
 	c := manifest.Capability{ToolName: "source.file.preview"}

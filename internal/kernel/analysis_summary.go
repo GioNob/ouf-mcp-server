@@ -241,17 +241,23 @@ func (s *workflowServer) summaryPage(ctx context.Context, id, view string, scope
 			}
 			mapping := analysis.FileBatchUnit(batch.Profile.UnitRef) && batch.Reason == "ANALYSIS_SUMMARY" &&
 				(batch.Counts.Ready > 0 || batch.Counts.Zero > 0)
+			mappingNext := func() nextstep.Object {
+				return engine.BatchMappingNext(id, result.Items[:n], func(first, last int) string {
+					page := analysis.Position{Seq: result.Seq, Last: first, Limit: last - first + 1, Expires: pos.Expires}
+					return page.Token(s.key, scope, batchOfferPageBinding(id))
+				})
+			}
 			switch {
 			case cursor != "":
 				next := engine.BatchPageNext(nextstep.Object{"analysisId": id, "view": "SUMMARY", "cursor": cursor}, false)
 				if mapping {
-					next["alternatives"] = engine.BatchMappingNext(id, result.Items[:n])["alternatives"]
+					next["alternatives"] = mappingNext()["alternatives"]
 				}
 				body["next"] = next
+			case mapping:
+				body["next"] = mappingNext()
 			case !result.Onboarding && batch.Phase == "COMPLETE":
 				body["next"] = nextstep.BatchAnalysisDone()
-			case mapping:
-				body["next"] = engine.BatchMappingNext(id, result.Items[:n])
 			default:
 				body["next"] = batchHeadNext(engine, id, *batch, true)
 			}

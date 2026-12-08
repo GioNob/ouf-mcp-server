@@ -17,7 +17,120 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func TestFileBatchCSVHonorsGatewayStartContract(t *testing.T) {
+	t.Setenv(analysis.FileUnitBatchSetting, "")
+	ref := fixtureUnit("table:0")
+	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "fixture", Tenant: "fixture"}
+	store := &completedUnitAnalysis{}
+	service := &orchestration.Service{Auth: mandateTestAuth{analysisSDKAuth{}}, Admission: store,
+		RequireDelegation: true, FingerprintKey: make([]byte, 32),
+		Gateway: worksheetBatchGateway(func(_ orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "view": "UNIT", "sourceKind": "FILE",
+				"status": "READY", "unitKind": "TABLE", "unitRef": ref.UnitRef, "profileId": ref.ProfileID, "profileVersion": ref.Version,
+				"schemaHash": ref.SchemaHash, "columnsHash": ref.SchemaHash, "origin": nextstep.Object{"assetId": unitAsset},
+				"columnCount": 1, "offset": 0, "hasMore": false, "columns": []nextstep.Object{{"ordinal": 0, "name": "code"}}})
+		}),
+	}
+	previewArgs := nextstep.Object{"view": "UNIT", "profileId": ref.ProfileID, "unitRef": ref.UnitRef}
+	call := func(s *mcp.ClientSession, tool string, args nextstep.Object) (*mcp.CallToolResult, error) {
+		t.Helper()
+		return s.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+	}
+	issuer := &mandateTestIssuer{}
+	withFileMandate := revisionSessionForScope(t, service, scope, batchWorkerScopes, mandateTestIngress(t, issuer, scope, batchWorkerScopes, true))
+	preview, err := call(withFileMandate, "source.file.preview", previewArgs)
+	if err != nil || preview == nil || preview.IsError {
+		t.Fatal(preview, err)
+	}
+	legacy := checkNext(t, nextContract(t), preview)
+	if legacy["tool"] != "source.analysis.plan" || legacy["arguments"].(nextstep.Object)["work"] == nil {
+		t.Fatal("disabled batch preview lost the legacy unit plan", legacy)
+	}
+	fileStart := nextstep.Object{"mode": analysis.BatchMode, "assetId": unitAsset, "profileId": ref.ProfileID,
+		"schemaHash": strings.TrimPrefix(ref.SchemaHash, "sha256:"), "commandKey": uuid.NewString(), "unitProfileRef": ref}
+	blocked, err := call(withFileMandate, "source.analysis.plan", fileStart)
+	if err != nil || blocked == nil || !blocked.IsError || ownerObject(blocked)["code"] != nextstep.BatchUnavailable || len(store.previewColumns) != 0 {
+		t.Fatal("disabled MCP accepted a signed file unit start", blocked, err)
+	}
+	t.Setenv(analysis.FileUnitBatchSetting, "true")
+	currentGateway := revisionSessionForScope(t, service, scope, batchWorkerScopes, mandateTestIngress(t, issuer, scope, batchWorkerScopes))
+	preview, err = call(currentGateway, "source.file.preview", previewArgs)
+	if err != nil || preview == nil || preview.IsError {
+		t.Fatal(preview, err)
+	}
+	next := checkNext(t, nextContract(t), preview)
+	if next["tool"] != "source.analysis.plan" || next["arguments"].(nextstep.Object)["mode"] != analysis.BatchMode {
+		t.Fatal("enabled preview lost the batch start", next)
+	}
+	blocked, err = call(currentGateway, "source.analysis.plan", next["arguments"].(nextstep.Object))
+	if err == nil || blocked != nil && !blocked.IsError || len(store.previewColumns) != 0 {
+		t.Fatal("current Gateway must refuse the file unit start before issuing a mandate", blocked, err)
+	}
+}
+
+func TestFileBatchPostgresResumesExistingWorksheetOffer(t *testing.T) {
+	t.Setenv(analysis.FileUnitBatchSetting, "")
+	db, _ := summaryTestStore(t, isolatedSummaryTestDSN(t))
+	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "fixture", Tenant: "fixture"}
+	profile := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), Version: 1,
+		SchemaHash: "sha256:" + strings.Repeat("a", 64), UnitRef: "sheet:1", ColumnCount: 2}
+	start := analysis.BatchStart{Profile: profile, ID: analysis.BatchAnalysisID(scope, profile, mandateTestEpoch), Epoch: mandateTestEpoch}
+	const beforeFileBatch = "a921e8f8d33eefa0dc9a370f3282729fce2e8b98383c240fb9b108fca2aee895"
+	columns := []analysis.BatchPreviewColumn{
+		{Name: "first", Intent: "first", BatchColumnMetadata: analysis.BatchColumnMetadata{DataType: "string", Examples: []json.RawMessage{}}},
+		{Name: "second", Intent: "second", BatchColumnMetadata: analysis.BatchColumnMetadata{DataType: "string", Examples: []json.RawMessage{}}},
+	}
+	ctx := t.Context()
+	if err := db.SaveBatchPreviewPage(ctx, scope, start.ID, beforeFileBatch, start.Epoch, profile, 0, columns); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SaveBatchStart(ctx, scope, beforeFileBatch, uuid.NewString(), analysis.Digest(start), start); err != nil {
+		t.Fatal(err)
+	}
+	seedBatchDecisionEvidence(t, db, start.ID, 2)
+	old, err := db.ReadBatch(ctx, scope, start.ID, beforeFileBatch, func(offer analysis.BatchOffer) ([]analysis.BatchOfferItem, error) {
+		return offer.Items[:1], nil
+	})
+	if err != nil || old.Offer.ID == "" {
+		t.Fatalf("seed predecessor offer: %+v (%v)", old.Offer, err)
+	}
+	if _, err := db.Pool().Exec(ctx, `with reset as (
+		update ouf_mcp.analysis_batch_column set state='PENDING',due_at=clock_timestamp(),work_stage='PUBLISHED'
+		where analysis_id=$1 and ordinal=1 returning ordinal
+	) update ouf_mcp.analysis_counts set ready=1,pending=1 where analysis_id=$1 and exists(select from reset)`, start.ID); err != nil {
+		t.Fatal(err)
+	}
+	service := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{&batchProfileAuth{}},
+		Admission: db, FingerprintKey: make([]byte, 32), Gateway: worksheetBatchGateway(func(_ orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			return orchestration.GatewayResponse{}, fmt.Errorf("reading the decision offer must use persisted evidence")
+		})}
+	session := revisionSessionForScope(t, service, scope, batchWorkerScopes)
+	readOffer := func(args nextstep.Object) {
+		t.Helper()
+		body := callBatchDecisionFixture(t, session, "source.analysis.read", args, false)
+		next := body["next"].(nextstep.Object)
+		if body["view"] != "BATCH" || body["batchId"] != old.Offer.ID || fmt.Sprint(body["expectedRevision"]) != fmt.Sprint(old.Offer.Revision) ||
+			next["reasonCode"] != analysis.DiscoveryDecisionRequired || !strings.Contains(fmt.Sprint(next["alternatives"]), "source.analysis.decide") {
+			t.Fatal("worksheet did not resume the predecessor offer", body)
+		}
+	}
+	readOffer(nextstep.Object{"analysisId": start.ID})
+	// The compact workflow also preserves an already active decision offer.
+	if _, err := db.Pool().Exec(ctx, `update ouf_mcp.profile_analysis
+		set profile=profile||'{"compactSummary":true}'::jsonb where analysis_id=$1`, start.ID); err != nil {
+		t.Fatal(err)
+	}
+	readOffer(nextstep.Object{"analysisId": start.ID, "view": "BATCH"})
+}
+
 func TestFileBatchPostgresSchoolsPreviewToSummary(t *testing.T) {
+	t.Run("unlabeled-owner-profile", func(t *testing.T) { testFileBatchSchools(t, false) })
+	t.Run("explicitly-approved-samples", func(t *testing.T) { testFileBatchSchools(t, true) })
+}
+
+func testFileBatchSchools(t *testing.T, labeled bool) {
+	t.Helper()
+	t.Setenv(analysis.FileUnitBatchSetting, "true")
 	t.Setenv("OUF_ANALYSIS_BATCH_PAGE_BYTES", "8192")
 	t.Setenv("OUF_ANALYSIS_BATCH_PROVIDER_DISPATCHES", "128")
 	t.Setenv(analysis.BatchDescriptionSetting, "true")
@@ -36,7 +149,11 @@ func TestFileBatchPostgresSchoolsPreviewToSummary(t *testing.T) {
 		}
 		columns[ordinal] = nextstep.Object{"ordinal": ordinal, "name": header, "dataType": "string", "distinctValues": values}
 	}
-	columns[16]["dataAccessLabel"] = "RESTRICTED"
+	if labeled {
+		columns[0]["dataAccessLabel"] = "OPEN"
+		columns[1]["accessLabel"] = "ANONYMOUS"
+		columns[16]["dataAccessLabel"] = "RESTRICTED"
+	}
 	profile := worksheetBatchGateway(func(in orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		var args struct {
 			View, ProfileID, UnitRef string
@@ -62,7 +179,8 @@ func TestFileBatchPostgresSchoolsPreviewToSummary(t *testing.T) {
 	f.gateway.owner.throttle = true
 	service := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{&batchProfileAuth{}},
 		Admission: f.store, Gateway: profile, FingerprintKey: make([]byte, 32)}
-	session := revisionSessionForScope(t, service, f.scope, batchWorkerScopes, mandateTestIngress(t, f.client, f.scope, batchWorkerScopes))
+	// This fixture covers MCP against the proposed file unit mandate contract.
+	session := revisionSessionForScope(t, service, f.scope, batchWorkerScopes, mandateTestIngress(t, f.client, f.scope, batchWorkerScopes, true))
 	contract := nextContract(t)
 	calls, maxBytes := 0, 0
 	call := func(t *testing.T, session *mcp.ClientSession, tool string, args nextstep.Object) nextstep.Object {
@@ -102,13 +220,33 @@ func TestFileBatchPostgresSchoolsPreviewToSummary(t *testing.T) {
 	if wait["tool"] != "ouf.wait" {
 		t.Fatal("expected a signed batch wait", wait)
 	}
-	f.dbAdvance(t, time.Second)
+	// Seeding uses the database clock. Anchor the worker after the plan commits,
+	// independently of the time the TLS and SDK fixtures took to start.
+	var planCommitted time.Time
+	if err := f.store.Pool().QueryRow(t.Context(), "select clock_timestamp()").Scan(&planCommitted); err != nil {
+		t.Fatal(err)
+	}
+	f.dbAdvance(t, planCommitted.Sub(f.now)+time.Second)
 	f.drain(t)
 	requests, _, _ := f.calls("semantic.discovery.request")
 	if requests != 1 {
 		t.Fatalf("shared route did not pause after HTTP 429: %d requests", requests)
 	}
-	f.dbAdvance(t, 89*time.Second)
+	firstIntent := analysis.ColumnIntent(columns[0]["name"].(string))
+	first, found := f.gateway.owner.discoveryContext[firstIntent]
+	if !found || first.Description != description || first.RowClass != "urn:fixture:site" {
+		t.Fatal("first discovery did not pair the verified header with the supplied context", first)
+	}
+	var resumeAt time.Time
+	if err := f.store.Pool().QueryRow(t.Context(), `select due_at from ouf_mcp.analysis_batch_route_pause where work_stage='REQUEST'`).Scan(&resumeAt); err != nil ||
+		resumeAt.Before(f.now.Add(90*time.Second)) {
+		t.Fatalf("shared Retry-After checkpoint: %v (%v)", resumeAt, err)
+	}
+	f.restart(t)
+	service = &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{&batchProfileAuth{}},
+		Admission: f.store, Gateway: profile, FingerprintKey: make([]byte, 32)}
+	session = revisionSessionForScope(t, service, f.scope, batchWorkerScopes)
+	f.dbAdvance(t, resumeAt.Sub(f.now)-time.Second)
 	f.drain(t)
 	if advanced, _, _ := f.calls("semantic.discovery.request"); advanced != requests {
 		t.Fatal("worker ignored Retry-After")
@@ -120,13 +258,22 @@ func TestFileBatchPostgresSchoolsPreviewToSummary(t *testing.T) {
 		n, _, _ := f.calls(tool)
 		providerCalls += n
 	}
-	ctx := f.gateway.owner.discoveryContext[analysis.ColumnIntent("residual_codice_meccanografico")]
-	if ctx.Description != description || ctx.RowClass != "urn:fixture:site" ||
-		!reflect.DeepEqual(ctx.SampleValues, []string{"esempio_0", "esempio_1", "esempio_2", "esempio_3", "esempio_4"}) {
-		t.Fatal("verified header and discovery context were not received together", ctx)
-	}
-	if got := f.gateway.owner.discoveryContext[analysis.ColumnIntent("residual_email")]; len(got.SampleValues) != 0 {
-		t.Fatal("restricted examples were forwarded", got)
+	for ordinal, column := range columns {
+		if ordinal == 11 || ordinal == 12 {
+			continue
+		}
+		intent := analysis.ColumnIntent(column["name"].(string))
+		got, found := f.gateway.owner.discoveryContext[intent]
+		if !found {
+			t.Fatalf("verified header missing for column %d", ordinal)
+		}
+		var want []string
+		if labeled && ordinal < 2 {
+			want = []string{"esempio_0", "esempio_1", "esempio_2", "esempio_3", "esempio_4"}
+		}
+		if !reflect.DeepEqual(got.SampleValues, want) {
+			t.Fatalf("unexpected samples for column %d: %v", ordinal, got.SampleValues)
+		}
 	}
 	var next nextstep.Object
 	at := time.Now()
@@ -173,13 +320,35 @@ func TestFileBatchPostgresSchoolsPreviewToSummary(t *testing.T) {
 		}
 		last := items[len(items)-1].(nextstep.Object)
 		pair := fmt.Sprint(last["requestId"]) + "/" + fmt.Sprint(last["candidates"].([]any)[0].(nextstep.Object)["candidateId"])
-		if !strings.Contains(fmt.Sprint(next["alternatives"]), pair) {
-			t.Fatal("the last page did not identify its candidate pairs", next)
-		}
 		budget := reread["budget"].(nextstep.Object)
 		if fmt.Sprint(budget["chatbotCalls"]) != fmt.Sprint(calls) ||
 			fmt.Sprint(budget["providerDispatches"]) != fmt.Sprint(providerCalls) || fmt.Sprint(budget["providerDispatchLimit"]) != "128" {
 			t.Fatal("chatbot calls and provider dispatches do not match the two budgets", budget, calls, providerCalls)
+		}
+		var alternative nextstep.Object
+		for _, raw := range next["alternatives"].([]any) {
+			entry := raw.(nextstep.Object)
+			if strings.Contains(fmt.Sprint(entry["userMessage"]), pair) {
+				alternative = entry
+				break
+			}
+		}
+		if alternative == nil {
+			t.Fatal("the last page did not identify its candidate pairs", next)
+		}
+		offer := call(t, session, alternative["tool"].(string), alternative["arguments"].(nextstep.Object))
+		if offer["view"] != "BATCH" || offer["batchId"] == nil {
+			t.Fatal("continuation did not open a decision offer", offer)
+		}
+		reached := false
+		for _, row := range offer["items"].([]any) {
+			item := row.(nextstep.Object)
+			if item["ordinal"] == last["ordinal"] {
+				reached = fmt.Sprint(item["requestId"])+"/"+fmt.Sprint(item["candidates"].([]any)[0].(nextstep.Object)["candidateId"]) == pair
+			}
+		}
+		if !reached {
+			t.Fatal("continuation did not return the indicated column and candidate", offer)
 		}
 		break
 	}

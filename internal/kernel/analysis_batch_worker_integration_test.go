@@ -142,7 +142,8 @@ func (o *batchWorkerOwner) Execute(ctx context.Context, in orchestration.Gateway
 			for index := range count {
 				list = append(list, map[string]any{"candidate_id": uuid.NewString(), "canonical_uri": fmt.Sprintf("urn:provider:property:%d", index),
 					"label": fmt.Sprintf("Proprietà sintetica %d", index), "provider_id": "fixture", "score": 0.8,
-					"match_reason": "Corrispondenza lessicale", "gaps": []string{"ONTOLOGY_PROVENANCE_UNAVAILABLE"}})
+					"match_reasons": []string{"Corrispondenza lessicale", "Definizione di catalogo"},
+					"gaps":          []string{"ONTOLOGY_PROVENANCE_UNAVAILABLE"}})
 			}
 			observation["candidates"] = list
 		}

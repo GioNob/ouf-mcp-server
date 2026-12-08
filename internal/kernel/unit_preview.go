@@ -15,7 +15,7 @@ import (
 
 func recordBatchUnitPreview(ctx context.Context, admission orchestration.AdmissionPort, args, raw []byte) error {
 	store, ok := admission.(analysis.BatchUsageStore)
-	if !ok {
+	if !ok || !analysis.FileUnitBatchEnabled() {
 		return nil
 	}
 	var selector struct{ View, UnitRef string }
@@ -161,10 +161,13 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 			return nil, analysis.ErrProfile
 		}
 	}
-	compact := !api && q.View == "UNIT" && analysis.FileBatchUnit(q.UnitRef) && q.DistinctValuesCursor == ""
+	fileUnit := !api && q.View == "UNIT" && analysis.FileBatchUnit(q.UnitRef) && q.DistinctValuesCursor == ""
+	compact := fileUnit && analysis.FileUnitBatchEnabled()
+	if fileUnit {
+		keys = "ordinal name nativeType dataType baseType nullable distinctCount role"
+	}
 	if compact {
 		rows = rows[:min(len(rows), analysis.BatchMaxItems)]
-		keys = "ordinal name nativeType dataType baseType nullable distinctCount role"
 	}
 	for i, item := range rows {
 		row := unitFields(item, keys)

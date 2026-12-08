@@ -14,9 +14,10 @@ import (
 
 type batchProfile struct {
 	analysis.Profile
-	Mode      string `json:"mode"`
-	Epoch     string `json:"policyEpoch,omitempty"`
-	Authority string `json:"authorityBinding,omitempty"`
+	Mode           string `json:"mode"`
+	Epoch          string `json:"policyEpoch,omitempty"`
+	Authority      string `json:"authorityBinding,omitempty"`
+	CompactSummary bool   `json:"compactSummary,omitempty"`
 }
 
 func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Scope, id, checksum string) (analysis.BatchStart, error) {
@@ -53,7 +54,8 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 		}
 		m.Version = view.Version
 	}
-	return analysis.BatchStart{ID: id, Profile: pin.Profile, CreatedAt: createdAt, Epoch: pin.Epoch, Authority: pin.Authority, Revision: revision, Seeded: seeded, Mandate: m}, nil
+	return analysis.BatchStart{ID: id, Profile: pin.Profile, CreatedAt: createdAt, Epoch: pin.Epoch, Authority: pin.Authority,
+		Revision: revision, Seeded: seeded, Mandate: m, CompactSummary: pin.CompactSummary || pin.UnitRef == "table:0"}, nil
 }
 
 func (s *Store) ReadBatchStart(ctx context.Context, scope analysis.Scope, id, checksum string) (analysis.BatchStart, error) {
@@ -86,7 +88,8 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		return analysis.BatchStart{}, analysis.ErrInvalid
 	}
 	seedBatch := func(tx pgx.Tx) (analysis.View, error) {
-		raw, err := json.Marshal(batchProfile{Profile: start.Profile, Mode: analysis.BatchMode, Epoch: start.Epoch, Authority: start.Authority})
+		raw, err := json.Marshal(batchProfile{Profile: start.Profile, Mode: analysis.BatchMode, Epoch: start.Epoch,
+			Authority: start.Authority, CompactSummary: start.CompactSummary})
 		if err != nil {
 			return analysis.View{}, err
 		}

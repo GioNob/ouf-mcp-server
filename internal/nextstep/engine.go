@@ -145,6 +145,8 @@ func get(obs, input Object, paths string) any {
 		return err == nil && analysis.EmptyCandidatePage(request, raw)
 	case "#incompleteColumn":
 		return incompleteColumn(obs) != nil
+	case "#fileUnitBatchEnabled":
+		return analysis.FileUnitBatchEnabled()
 	case "#distinctCursor":
 		// An absent continuation must fail the cursor branch even though
 		// a fresh COLUMNS request would otherwise validate without it.

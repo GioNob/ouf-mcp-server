@@ -53,15 +53,17 @@ type BatchStart struct {
 	Mandate               BatchMandate `json:"-"`
 	Revision              int64
 	Seeded                bool
+	CompactSummary        bool `json:"-"`
 	ProviderDispatchLimit int
 }
 
 type BatchPreviewColumn struct {
 	Name string `json:"-"`
 	BatchColumnMetadata
-	Intent      string              `json:"intent"`
-	ContextHash string              `json:"contextHash,omitempty"`
-	Discovery   BatchDiscoveryInput `json:"discovery,omitzero"`
+	Intent          string              `json:"intent"`
+	ContextHash     string              `json:"contextHash,omitempty"`
+	Discovery       BatchDiscoveryInput `json:"discovery,omitzero"`
+	SamplesApproved bool                `json:"samplesApproved,omitempty"`
 }
 
 type BatchColumnMetadata struct {
@@ -83,6 +85,12 @@ type BatchDiscoveryInput struct {
 // BatchDescriptionEnabled is read at plan time. Resumed dispatches use the
 // stored arguments, including the setting in effect when the plan was pinned.
 const BatchDescriptionSetting = "OUF_ANALYSIS_DISCOVERY_DESCRIPTION"
+
+const FileUnitBatchSetting = "OUF_ANALYSIS_FILE_UNIT_BATCH_ENABLED"
+
+func FileUnitBatchEnabled() bool {
+	return strings.EqualFold(os.Getenv(FileUnitBatchSetting), "true")
+}
 
 type BatchStore interface {
 	ReadBatchStart(context.Context, Scope, string, string) (BatchStart, error)
@@ -199,8 +207,8 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if !ValidBatchHash(epoch) || !ValidBatchAttempt(prepared.Ref) || prepared.Generation != 1 || prepared.Version != 0 ||
 		prepared.State != "PENDING" || prepared.AnalysisID != "" || prepared.ExpiresAtMs <= 0 ||
 		!valid || !binding.matches(i, prepared.Ref, asset, profile, hash, key) ||
-		((collection || requested.UnitRef == "table:0" || binding.UnitProfileRef != nil) &&
-			(unit == nil || binding.UnitProfileRef == nil || *binding.UnitProfileRef != *unit)) {
+		((unit == nil) != (binding.UnitProfileRef == nil)) ||
+		(unit != nil && *binding.UnitProfileRef != *unit) {
 		return BatchStart{}, ErrUnavailable
 	}
 	if !start.Seeded {
@@ -208,7 +216,8 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		if err != nil {
 			return BatchStart{}, err
 		}
-		start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority, ProviderDispatchLimit: c.BatchProviderDispatchLimit}
+		start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority,
+			CompactSummary: FileBatchUnit(pin.UnitRef), ProviderDispatchLimit: c.BatchProviderDispatchLimit}
 	}
 	if !matchesBatchProfile(start.Profile, requested) {
 		return BatchStart{}, ErrProfile
@@ -300,6 +309,7 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 			}}
 			if contextHash != "" {
 				columns[n].Discovery = BatchDiscoveryInput{RowClass: discovery.RowClass}
+				columns[n].SamplesApproved = PreviewAllowsExamples(pageObject, metadata)
 				if sendDescription {
 					columns[n].Discovery.Description = strings.TrimSpace(discovery.Descriptions[strconv.Itoa(offset+n)])
 				}
@@ -378,24 +388,33 @@ func previewObject(raw []byte) map[string]any {
 	return out
 }
 
-func PreviewAllowsExamples(metadata map[string]any) bool {
+func previewExamplePolicy(metadata map[string]any) (allowed, labeled bool) {
 	for _, key := range []string{"redacted", "valuesRedacted", "distinctValuesRedacted"} {
 		if flag, present := metadata[key]; present && flag != false {
-			return false
+			return false, false
 		}
 	}
 	for _, key := range []string{"dataAccessLabel", "accessLabel"} {
-		if label, present := metadata[key]; present && label != "OPEN" && label != "PUBLIC" {
-			return false
+		if label, present := metadata[key]; present {
+			if label != "OPEN" && label != "ANONYMOUS" {
+				return false, false
+			}
+			labeled = true
 		}
 	}
-	return true
+	return true, labeled
+}
+
+func PreviewAllowsExamples(page, column map[string]any) bool {
+	pageAllowed, _ := previewExamplePolicy(page)
+	columnAllowed, columnLabeled := previewExamplePolicy(column)
+	return pageAllowed && columnAllowed && columnLabeled
 }
 
 // Retain only scalars from the owner's filtered distinct list.
 func PreviewExamples(page, column map[string]any, limit int) []json.RawMessage {
 	examples := make([]json.RawMessage, 0, limit)
-	if !PreviewAllowsExamples(page) || !PreviewAllowsExamples(column) {
+	if !PreviewAllowsExamples(page, column) {
 		return examples
 	}
 	values, _ := column["distinctValues"].([]any)

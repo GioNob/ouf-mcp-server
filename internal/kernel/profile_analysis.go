@@ -76,12 +76,15 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				if json.Unmarshal(raw, &args) != nil {
 					return errorResult("ANALYSIS_INPUT_INVALID", false), nil, nil
 				}
+				if args.UnitProfileRef != nil && analysis.FileBatchUnit(args.UnitProfileRef.UnitRef) && !analysis.FileUnitBatchEnabled() {
+					return batchUnavailable(""), nil, nil
+				}
 				start, startErr := coordinator.StartBatch(ctx, i.Identity, args.AssetID, args.ProfileID, args.SchemaHash, key, i.BatchStartProof, args.UnitProfileRef, args.BatchDiscoveryContext)
 				if startErr == nil && analysis.FileBatchUnit(start.Profile.UnitRef) {
 					startErr = server.recordBatchChatCall(ctx, i.Identity, start.ID, "plan")
 				}
 				if startErr == nil {
-					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, ""), nil, nil
+					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "", ""), nil, nil
 				}
 				err = startErr
 				break
@@ -140,7 +143,7 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 							return batchReadFailure(id, err), nil, nil
 						}
 					}
-					if input["view"] == nil {
+					if input["view"] == nil && (start.CompactSummary || input["cursor"] != nil) {
 						input["view"] = "SUMMARY"
 					}
 				} else if input["view"] == nil && input["cursor"] != nil {
@@ -148,9 +151,10 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				}
 				switch input["view"] {
 				case nil, "BATCH":
-					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "BATCH"), nil, nil
+					cursor, _ := input["cursor"].(string)
+					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "BATCH", cursor), nil, nil
 				case "STATUS":
-					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "STATUS"), nil, nil
+					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil
 				case "SUMMARY":
 					return server.analysisSummary(ctx, coordinator, i.Identity, input, true), nil, nil
 				case "CANDIDATES":
@@ -199,7 +203,7 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				if batchErr != nil {
 					return batchReadFailure(start.ID, batchErr), nil, nil
 				}
-				return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "STATUS"), nil, nil
+				return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil
 			}
 			var task analysis.Task
 			task, err = coordinator.Step(ctx, i.Identity, args.AnalysisID, args.TaskID)

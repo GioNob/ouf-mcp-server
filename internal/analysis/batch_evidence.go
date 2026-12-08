@@ -18,6 +18,7 @@ type batchOwnerCandidate struct {
 	Score             *float64        `json:"score"`
 	Reason            json.RawMessage `json:"reason"`
 	MatchReason       json.RawMessage `json:"match_reason"`
+	MatchReasons      []string        `json:"match_reasons"`
 	ScoreReason       json.RawMessage `json:"scoreReason"`
 	LegacyScoreReason json.RawMessage `json:"score_reason"`
 	Gaps              json.RawMessage `json:"gaps"`
@@ -75,12 +76,21 @@ func batchCandidateResult(col BatchWorkColumn, raw []byte, now time.Time) BatchW
 			return blocked
 		}
 		var reason string
-		for _, raw := range []json.RawMessage{row.ScoreReason, row.LegacyScoreReason, row.MatchReason, row.Reason} {
-			if json.Unmarshal(raw, &reason) == nil && reason != "" {
+		for _, value := range row.MatchReasons {
+			if reason = strings.Join(strings.Fields(value), " "); reason != "" {
 				break
 			}
 		}
-		reason = strings.Join(strings.Fields(reason), " ")
+		if reason == "" {
+			for _, raw := range []json.RawMessage{row.ScoreReason, row.LegacyScoreReason, row.MatchReason, row.Reason} {
+				if json.Unmarshal(raw, &reason) == nil {
+					reason = strings.Join(strings.Fields(reason), " ")
+					if reason != "" {
+						break
+					}
+				}
+			}
+		}
 		runes := []rune(reason)
 		reason = string(runes[:min(120, len(runes))])
 		var ownerGaps, gaps []string

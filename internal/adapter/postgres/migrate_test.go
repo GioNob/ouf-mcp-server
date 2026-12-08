@@ -11,7 +11,7 @@ import (
 )
 
 func TestMigrationHistory(t *testing.T) {
-	wantChecksums := [29]string{
+	wantChecksums := [...]string{
 		// 001–022: SQL blobs from predecessor #123 (753d99fddaf635234d1752fe2ec89922a1cb6f37).
 		"a70a2389352f5f8387f96b6051becf97f64f1e922aba9c353545449e0fa0b225",
 		"138614ca67d9365e7525c0d56313ab1514e3ea9f1fe32b5095a3d85e3ecbb74d",
@@ -44,6 +44,8 @@ func TestMigrationHistory(t *testing.T) {
 		// 028 and 029: Source API intent and read recovery for train V.
 		"c3eb55749c18c136f25847fa236e2be791d571ece04137625e021d5ad308e445",
 		"a765b932f84126be1040bd72b3d913daba70a8d3fe30821010b3776c84a5b76f",
+		// 030: file batch usage.
+		"1967fcda39e506d09fac3d3b78565a1daf6eb39d512642541c4a63c182535ccc",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")

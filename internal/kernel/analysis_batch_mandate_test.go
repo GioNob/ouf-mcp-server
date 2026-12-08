@@ -82,7 +82,7 @@ func (*mandateTestIssuer) Dispatch(context.Context, analysis.BatchMandateDispatc
 	return orchestration.GatewayResponse{}, "", analysis.ErrUnavailable
 }
 
-func mandateTestIngress(t *testing.T, issuer analysis.BatchMandateGateway, identity analysis.Scope, granted string) func(http.Handler) http.Handler {
+func mandateTestIngress(t *testing.T, issuer analysis.BatchMandateGateway, identity analysis.Scope, granted string, fileUnits ...bool) func(http.Handler) http.Handler {
 	t.Helper()
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -96,11 +96,16 @@ func mandateTestIngress(t *testing.T, issuer analysis.BatchMandateGateway, ident
 			var call struct {
 				Params struct {
 					Name      string
-					Arguments analysis.BatchStartBinding
+					Arguments json.RawMessage
 				}
 			}
-			if json.Unmarshal(raw, &call) == nil && call.Params.Name == "source.analysis.plan" && call.Params.Arguments.Mode == analysis.BatchMode {
-				b := call.Params.Arguments
+			var b analysis.BatchStartBinding
+			if json.Unmarshal(raw, &call) == nil && call.Params.Name == "source.analysis.plan" &&
+				json.Unmarshal(call.Params.Arguments, &b) == nil && b.Mode == analysis.BatchMode {
+				if !validFixtureStart(call.Params.Arguments, b, len(fileUnits) != 0 && fileUnits[0]) {
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
 				if b.UnitProfileRef != nil && b.UnitProfileRef.UnitRef == "collection:0" {
 					b.ProfileID, b.SchemaHash = b.UnitProfileRef.ProfileID, strings.TrimPrefix(b.UnitProfileRef.SchemaHash, "sha256:")
 				}
@@ -114,4 +119,45 @@ func mandateTestIngress(t *testing.T, issuer analysis.BatchMandateGateway, ident
 			next.ServeHTTP(w, r.WithContext(analysis.WithBatchMandateGateway(r.Context(), issuer)))
 		})
 	}
+}
+
+// Model both the current Gateway start rules and the proposed file unit form.
+// The file form is opt-in and still goes through signed binding and issue.
+func validFixtureStart(raw json.RawMessage, b analysis.BatchStartBinding, fileUnits bool) bool {
+	var args map[string]json.RawMessage
+	if json.Unmarshal(raw, &args) != nil || !analysis.ValidBatchAttempt(b.CommandKey) {
+		return false
+	}
+	exact := func(required, optional string) bool {
+		fields := strings.Fields(required)
+		for _, field := range fields {
+			if args[field] == nil {
+				return false
+			}
+		}
+		fields = append(fields, strings.Fields(optional)...)
+		for field := range args {
+			if !slices.Contains(fields, field) {
+				return false
+			}
+		}
+		return true
+	}
+	legacy := analysis.CanonicalUUID(b.AssetID) && analysis.CanonicalUUID(b.ProfileID) && analysis.ValidBatchHash(b.SchemaHash)
+	if args["unitProfileRef"] == nil {
+		return legacy && exact("mode assetId profileId schemaHash commandKey", "")
+	}
+	ref := b.UnitProfileRef
+	var unitFields map[string]json.RawMessage
+	if ref == nil || !ref.Valid() || json.Unmarshal(args["unitProfileRef"], &unitFields) != nil ||
+		len(unitFields) != 4 || unitFields["profileId"] == nil || unitFields["profileVersion"] == nil ||
+		unitFields["unitRef"] == nil || unitFields["schemaHash"] == nil {
+		return false
+	}
+	if ref.UnitRef == "collection:0" {
+		return exact("mode unitProfileRef commandKey", "")
+	}
+	return fileUnits && analysis.FileBatchUnit(ref.UnitRef) && legacy && b.ProfileID == ref.ProfileID &&
+		"sha256:"+b.SchemaHash == ref.SchemaHash &&
+		exact("mode assetId profileId schemaHash commandKey unitProfileRef", "descriptions rowClass")
 }

@@ -63,7 +63,7 @@ func (e Engine) BatchStatusNext(id, reason string, createdAt time.Time, observat
 	const read = "source.analysis.read"
 	args := Object{"analysisId": id}
 	switch reason {
-	case "ANALYSIS_CONTINUE":
+	case "ANALYSIS_CONTINUE", analysis.ErrBatchOfferInProgress.Error():
 		args["view"] = "BATCH"
 	case "ANALYSIS_SUMMARY":
 		args["view"] = "SUMMARY"
@@ -151,29 +151,53 @@ func BatchAnalysisDone() Object {
 
 // BatchMappingNext uses only receipt identifiers. Selection and application
 // still run through the existing revision-bound batch offer and decision.
-func (e Engine) BatchMappingNext(id string, items []json.RawMessage) Object {
+func (e Engine) BatchMappingNext(id string, items []json.RawMessage, pageCursor func(first, last int) string) Object {
 	const read, reason = "source.analysis.read", "MAPPING_DECISION_REQUIRED"
 	args := Object{"analysisId": id, "view": "BATCH"}
 	if e.Valid == nil || !e.Valid(read, args) {
 		return BatchBlock(BatchUnavailable)
 	}
-	var pairs []string
+	type column struct {
+		ordinal int
+		pair    string
+	}
+	var columns []column
 	for _, raw := range items[:min(len(items), analysis.BatchMaxItems)] {
 		var row struct {
 			Ordinal    int
 			RequestID  string
+			State      string
 			Candidates []analysis.BatchCandidate
 		}
-		if json.Unmarshal(raw, &row) == nil && analysis.CanonicalUUID(row.RequestID) &&
-			len(row.Candidates) > 0 && analysis.CanonicalUUID(row.Candidates[0].ID) {
-			pairs = append(pairs, fmt.Sprintf("%d: %s/%s", row.Ordinal, row.RequestID, row.Candidates[0].ID))
+		if json.Unmarshal(raw, &row) != nil || !analysis.CanonicalUUID(row.RequestID) ||
+			(row.State != "CANDIDATES_READY" && row.State != "NO_CANDIDATES") {
+			continue
 		}
+		entry := column{ordinal: row.Ordinal}
+		if len(row.Candidates) > 0 && analysis.CanonicalUUID(row.Candidates[0].ID) {
+			entry.pair = fmt.Sprintf("%d: %s/%s", row.Ordinal, row.RequestID, row.Candidates[0].ID)
+		}
+		columns = append(columns, entry)
 	}
 	options := make([]manualOption, 0, 2)
-	for start := 0; start < len(pairs); start += 4 {
-		message := "Apri le decisioni. Ordinale e coppia requestId/candidateId: " +
-			strings.Join(pairs[start:min(start+4, len(pairs))], ", ")
-		options = append(options, manualOption{tool: read, reason: reason, args: args, message: message})
+	for start := 0; start < len(columns); start += 4 {
+		group := columns[start:min(start+4, len(columns))]
+		first, last := group[0].ordinal, group[len(group)-1].ordinal
+		target := Object{"analysisId": id, "view": "BATCH", "cursor": pageCursor(first, last)}
+		if !e.Valid(read, target) {
+			return BatchBlock(BatchUnavailable)
+		}
+		message := fmt.Sprintf("Colonne %d–%d.", first, last)
+		var pairs []string
+		for _, col := range group {
+			if col.pair != "" {
+				pairs = append(pairs, col.pair)
+			}
+		}
+		if len(pairs) > 0 {
+			message += " Ordinale e coppia requestId/candidateId: " + strings.Join(pairs, ", ")
+		}
+		options = append(options, manualOption{tool: read, reason: reason, args: target, message: message})
 	}
 	if len(options) == 0 {
 		options = append(options, manualOption{tool: read, reason: reason, args: args, message: "Apri le decisioni sulle colonne dell’analisi."})

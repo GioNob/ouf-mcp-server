@@ -31,6 +31,7 @@ const batchReadyColumnsSQL = `select b.ordinal,c.header,b.metadata,b.attempt,b.i
 		select ordinal,metadata,attempt,intent,candidates,evidence_version,round,decision_reason,refused_candidates
 		from ouf_mcp.analysis_batch_column
 		where analysis_id=$1 and state='READY_FOR_DECISION' and offered_batch_id is null
+		and ordinal between $2 and $3
 		order by round,ordinal limit 8
 	) b cross join lateral (
 		select header,request_id,outcome from ouf_mcp.analysis_column
@@ -47,10 +48,21 @@ const batchReadyColumnsSQL = `select b.ordinal,c.header,b.metadata,b.attempt,b.i
 	) budget on true
 	order by b.round,b.ordinal`
 
-const batchCountsSQL = `select total,matched,ready,zero_count,blocked,pending,stopped,integrity_hold
+const batchCountsSQL = `select total,matched,ready,zero_count,blocked,pending,stopped,integrity_hold,seq
 	from ouf_mcp.analysis_counts where analysis_id=$1 order by seq desc limit 1`
 
 func (s *Store) ReadBatch(ctx context.Context, scope analysis.Scope, id, checksum string, pack func(analysis.BatchOffer) ([]analysis.BatchOfferItem, error)) (analysis.BatchRead, error) {
+	return s.readBatch(ctx, scope, id, checksum, nil, pack)
+}
+
+func (s *Store) ReadBatchPage(ctx context.Context, scope analysis.Scope, id, checksum string, page analysis.BatchOfferPage, pack func(analysis.BatchOffer) ([]analysis.BatchOfferItem, error)) (analysis.BatchRead, error) {
+	if pack == nil || page.First < 0 || page.Last < page.First || page.Last-page.First >= analysis.BatchMaxItems {
+		return analysis.BatchRead{}, analysis.ErrCursor
+	}
+	return s.readBatch(ctx, scope, id, checksum, &page, pack)
+}
+
+func (s *Store) readBatch(ctx context.Context, scope analysis.Scope, id, checksum string, page *analysis.BatchOfferPage, pack func(analysis.BatchOffer) ([]analysis.BatchOfferItem, error)) (analysis.BatchRead, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return analysis.BatchRead{}, err
@@ -63,14 +75,14 @@ func (s *Store) ReadBatch(ctx context.Context, scope analysis.Scope, id, checksu
 			return analysis.BatchRead{}, err
 		}
 	}
-	out, err := readBatch(ctx, tx, scope, id, checksum, pack)
+	out, err := readBatch(ctx, tx, scope, id, checksum, page, pack)
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
 	return out, err
 }
 
-func readBatch(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksum string, pack func(analysis.BatchOffer) ([]analysis.BatchOfferItem, error)) (analysis.BatchRead, error) {
+func readBatch(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksum string, page *analysis.BatchOfferPage, pack func(analysis.BatchOffer) ([]analysis.BatchOfferItem, error)) (analysis.BatchRead, error) {
 	start, err := readBatchStart(ctx, tx, scope, id, checksum)
 	if err != nil {
 		return analysis.BatchRead{}, err
@@ -82,9 +94,10 @@ func readBatch(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksu
 		return out, nil
 	}
 	var stopped, integrity bool
+	var sequence int64
 	counts := &out.Counts
 	err = tx.QueryRow(ctx, batchCountsSQL, id).
-		Scan(&counts.Total, &counts.Matched, &counts.Ready, &counts.Zero, &counts.Blocked, &counts.Pending, &stopped, &integrity)
+		Scan(&counts.Total, &counts.Matched, &counts.Ready, &counts.Zero, &counts.Blocked, &counts.Pending, &stopped, &integrity, &sequence)
 	if err != nil {
 		return out, err
 	}
@@ -92,6 +105,9 @@ func readBatch(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksu
 		return out, analysis.ErrProfile
 	}
 	fileBatch := analysis.FileBatchUnit(start.Profile.UnitRef)
+	if page != nil && (!fileBatch || page.Last >= counts.Total || page.ChangeSequence != sequence) {
+		return out, analysis.ErrExpired
+	}
 	if fileBatch {
 		out.Usage, err = readBatchUsage(ctx, tx, id)
 		if err != nil {
@@ -102,14 +118,19 @@ func readBatch(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksu
 		out.Phase, out.Reason = "BLOCKED", "ANALYSIS_HELD"
 		return out, nil
 	}
-	if pack != nil && (!fileBatch || counts.Pending == 0) {
-		if err = readOrCreateBatchOffer(ctx, tx, &out.Offer, start.Revision, start.Mandate.StartRef != "", pack); err != nil {
+	// A persisted offer remains readable while other columns are pending.
+	grouped := start.CompactSummary
+	if pack != nil {
+		if err = readOrCreateBatchOffer(ctx, tx, &out.Offer, start.Revision, start.Mandate.StartRef != "", page, !grouped || counts.Pending == 0, pack); err != nil {
 			return out, err
 		}
 	}
 	if out.Offer.ID != "" {
 		out.Phase, out.Reason = "RUNNING", analysis.DiscoveryDecisionRequired
 		return out, nil
+	}
+	if page != nil {
+		return out, analysis.ErrExpired
 	}
 	var ready, working bool
 	err = tx.QueryRow(ctx, `select exists(select from ouf_mcp.analysis_batch_column
@@ -131,10 +152,10 @@ func readBatch(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksu
 		err = nil
 	}
 	switch {
-	case fileBatch && ready && !working:
+	case grouped && ready && !working:
 		out.Phase, out.Reason = counts.State(), "ANALYSIS_SUMMARY"
 		return out, nil
-	case ready && !fileBatch:
+	case ready && !grouped:
 		out.Phase, out.Reason = "RUNNING", "ANALYSIS_CONTINUE"
 	case working:
 		out.Phase, out.Reason = "RUNNING", "ANALYSIS_RUNNING"
@@ -231,7 +252,7 @@ func (s *Store) RecordBatchChatCall(ctx context.Context, scope analysis.Scope, i
 	return err
 }
 
-func readOrCreateBatchOffer(ctx context.Context, tx pgx.Tx, offer *analysis.BatchOffer, revision int64, mandated bool, pack func(analysis.BatchOffer) ([]analysis.BatchOfferItem, error)) error {
+func readOrCreateBatchOffer(ctx context.Context, tx pgx.Tx, offer *analysis.BatchOffer, revision int64, mandated bool, page *analysis.BatchOfferPage, create bool, pack func(analysis.BatchOffer) ([]analysis.BatchOfferItem, error)) error {
 	var raw []byte
 	id := offer.AnalysisID
 	err := tx.QueryRow(ctx, batchActiveOfferSQL, id).Scan(&offer.ID, &offer.Revision, &raw)
@@ -239,12 +260,24 @@ func readOrCreateBatchOffer(ctx context.Context, tx pgx.Tx, offer *analysis.Batc
 		if json.Unmarshal(raw, &offer.Items) != nil || len(offer.Items) == 0 || len(offer.Items) > analysis.BatchMaxItems {
 			return analysis.ErrProfile
 		}
+		if page != nil && slices.ContainsFunc(offer.Items, func(item analysis.BatchOfferItem) bool {
+			return item.Item.Ordinal < page.First || item.Item.Ordinal > page.Last
+		}) {
+			return analysis.ErrBatchOfferInProgress
+		}
 		return nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	items, err := batchReadyColumns(ctx, tx, id, mandated)
+	if !create {
+		return nil
+	}
+	first, last := 0, 1023
+	if page != nil {
+		first, last = page.First, page.Last
+	}
+	items, err := batchReadyColumns(ctx, tx, id, mandated, first, last)
 	if len(items) == 0 || err != nil {
 		return err
 	}
@@ -279,8 +312,8 @@ func readOrCreateBatchOffer(ctx context.Context, tx pgx.Tx, offer *analysis.Batc
 	return err
 }
 
-func batchReadyColumns(ctx context.Context, tx pgx.Tx, id string, mandated bool) ([]analysis.BatchOfferItem, error) {
-	rows, err := tx.Query(ctx, batchReadyColumnsSQL, id)
+func batchReadyColumns(ctx context.Context, tx pgx.Tx, id string, mandated bool, first, last int) ([]analysis.BatchOfferItem, error) {
+	rows, err := tx.Query(ctx, batchReadyColumnsSQL, id, first, last)
 	if err != nil {
 		return nil, err
 	}
