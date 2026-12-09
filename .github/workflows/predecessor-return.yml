@@ -11,13 +11,15 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      actions: read
     env:
       # Advance these pins together when the deployed predecessor changes.
       PREDECESSOR_COMMIT: '362ad6a86dd9004768fbdf81b323768221d91f9e'
       PREDECESSOR_TESTED_COMMIT: '2a23bd2f97304d58062fdfa991bc872519557846'
+      # Original Actions provenance for the D-130 release asset.
       PREDECESSOR_RUN: '46641408954'
       PREDECESSOR_ARTIFACT_ID: '15486371407'
+      PREDECESSOR_RELEASE_TAG: 'predecessor/mcp-362ad6a'
+      PREDECESSOR_RELEASE_ASSET: 'acquisition-mcp-image-46641408954.zip'
       PREDECESSOR_ZIP_SHA256: 'c64ee60b8bd6c1ef8ab1d0193c9d72d3c94f6f95d48ab736e07350644db201c5'
       PREDECESSOR_IMAGE_ID: 'sha256:9786e868c225b48a7f98abdf128e83eac26889aec2842fa773b14924014a2b0f'
     steps:
@@ -42,43 +44,20 @@ jobs:
                   "$PREDECESSOR_TESTED_COMMIT" =~ ^[0-9a-f]{40}$ &&
                   "$PREDECESSOR_RUN" =~ ^[1-9][0-9]*$ &&
                   "$PREDECESSOR_ARTIFACT_ID" =~ ^[1-9][0-9]*$ &&
+                  "$PREDECESSOR_RELEASE_TAG" == "predecessor/mcp-${PREDECESSOR_COMMIT:0:7}" &&
+                  "$PREDECESSOR_RELEASE_ASSET" == "acquisition-mcp-image-$PREDECESSOR_RUN.zip" &&
                   "$PREDECESSOR_ZIP_SHA256" =~ ^[0-9a-f]{64}$ &&
                   "$PREDECESSOR_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]; then
             echo "::error::D-080 requires the PREDECESSOR_* pins, including PREDECESSOR_IMAGE_ID from image-id.txt."
             exit 1
           fi
-          artifact="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$PREDECESSOR_ARTIFACT_ID"
           work=$(mktemp -d "$RUNNER_TEMP/mcp-predecessor.XXXXXX")
           trap 'rm -rf -- "$work"' EXIT
-          github_api() {
-            curl --fail --silent --show-error --connect-timeout 10 --retry 3 --retry-max-time 90 \
-              --header "Authorization: Bearer $GH_TOKEN" --header 'Accept: application/vnd.github+json' "$@"
-          }
-          github_api --max-time 30 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$PREDECESSOR_RUN" --output "$work/run.json"
-          # GitHub empties run.pull_requests once the PR is merged: bind the run to PR #135 from the PR side.
-          github_api --max-time 30 "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/pulls/135" --output "$work/pr.json"
-          if ! jq -e --arg source "$PREDECESSOR_COMMIT" --arg tested "$PREDECESSOR_TESTED_COMMIT"               --slurpfile pr "$work/pr.json" '
-                .event == "pull_request" and .conclusion == "success" and
-                (.head_sha == $source or .head_sha == $tested) and
-                $pr[0].number == 135 and $pr[0].head.sha == $source and $pr[0].merged == true and
-                .head_repository.full_name == $pr[0].head.repo.full_name
-              ' "$work/run.json" >/dev/null; then
-            echo "::error::The predecessor must be the successful CI run of deployed MCP #135."
-            exit 1
-          fi
-          github_api --max-time 30 "$artifact" --output "$work/metadata.json"
-          if ! jq -e --arg id "$PREDECESSOR_ARTIFACT_ID" --arg run "$PREDECESSOR_RUN" \
-              --arg head "$(jq -r '.head_sha' "$work/run.json")" '
-                (.id | tostring) == $id and (.workflow_run.id | tostring) == $run and
-                .workflow_run.head_sha == $head and .expired == false and
-                .name == ("acquisition-mcp-image-" + $run)
-              ' "$work/metadata.json" >/dev/null; then
-            echo "::error::The artifact must be the unexpired acquisition image of the pinned run and commit."
-            exit 1
-          fi
-          github_api --location --max-time 180 "$artifact/zip" --output "$work/predecessor.zip"
+          gh release download "$PREDECESSOR_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$PREDECESSOR_RELEASE_ASSET" --output "$work/predecessor.zip"
+          # D-130 preserves the qualified PR #135 ZIP byte for byte.
           printf '%s  %s\n' "$PREDECESSOR_ZIP_SHA256" "$work/predecessor.zip" | sha256sum --check --status || {
-            echo "::error::Predecessor artifact ZIP SHA-256 mismatch."
+            echo "::error::Predecessor release asset ZIP SHA-256 mismatch."
             exit 1
           }
           if [[ "$(unzip -p "$work/predecessor.zip" source-commit.txt)" != "$PREDECESSOR_TESTED_COMMIT" ||
@@ -92,8 +71,9 @@ jobs:
             exit 1
           fi
           printf 'OLD_IMAGE=%s\n' "$PREDECESSOR_IMAGE_ID" >> "$GITHUB_ENV"
-          printf 'Predecessor source `%s` · tested commit `%s` · run `%s` · artifact `%s` · ZIP SHA-256 `%s` · image `%s`\n\n' \
+          printf 'Predecessor source `%s` · tested commit `%s` · run `%s` · artifact `%s` · release `%s` · asset `%s` · ZIP SHA-256 `%s` · image `%s`\n\n' \
             "$PREDECESSOR_COMMIT" "$PREDECESSOR_TESTED_COMMIT" "$PREDECESSOR_RUN" "$PREDECESSOR_ARTIFACT_ID" \
+            "$PREDECESSOR_RELEASE_TAG" "$PREDECESSOR_RELEASE_ASSET" \
             "$PREDECESSOR_ZIP_SHA256" "$PREDECESSOR_IMAGE_ID" >> "$GITHUB_STEP_SUMMARY"
       - name: Build candidate HEAD
         run: |
