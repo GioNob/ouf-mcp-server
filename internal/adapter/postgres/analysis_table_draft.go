@@ -276,8 +276,9 @@ func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id,
 	if tag.RowsAffected() != 1 {
 		return receipt, analysis.ErrKeyReuse
 	}
+	// In SUBMITTED, draft.Due reflects semantic_due, which the review effects update.
 	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase=$2,revision=revision+1,row_class=$3,pending=$4,
- due_at=$5,mapping_hash=$6,semantic_required=(select count(*) from ouf_mcp.analysis_table_item
+ due_at=case when $2='DISCOVERY' then $5::timestamptz end,mapping_hash=$6,semantic_required=(select count(*) from ouf_mcp.analysis_table_item
  where analysis_id=$1 and disposition->>'kind' in ('CANDIDATE','PROPOSE'))
  where analysis_id=$1 and revision=$7`, draft.AnalysisID, draft.Phase, draft.RowClass, draft.Counts.Pending, batchTimestamp(draft.Due), draft.MappingHash, draft.Revision)
 	if err == nil {

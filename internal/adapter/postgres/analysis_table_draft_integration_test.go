@@ -12,36 +12,62 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestTableDraftPostgresCASReplayAndCrash(t *testing.T) {
-	ctx, store, scope, profile, snapshot := analysisFixture(t, 32)
+	ctx, admin, scope, profile, snapshot := analysisFixture(t, 32)
 	checksum, err := snapshot.Checksum()
 	if err != nil {
 		t.Fatal(err)
 	}
+	store, config := isolatedTableDraftStore(t, ctx, admin, snapshot, checksum)
+	priorProfile := profile
+	priorProfile.AssetID, priorProfile.ProfileID = uuid.NewString(), uuid.NewString()
+	prior, revoked := seedActiveTableDraft(t, ctx, store, scope, priorProfile, checksum)
+	priorStart, err := store.ReadBatchStart(ctx, scope, prior.ID, checksum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked.State = "REVOKED"
+	revoked.Version++
+	if err = store.CommitBatchMandate(ctx, prior.ID, priorStart.Mandate, revoked, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// Recreate a submitted draft left by an earlier binary with a stray discovery deadline.
+	if _, err = store.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft
+ set phase='SUBMITTED',due_at=clock_timestamp()-interval '1 minute' where analysis_id=$1`, prior.ID); err != nil {
+		t.Fatal(err)
+	}
 	start, m := seedActiveTableDraft(t, ctx, store, scope, profile, checksum)
-	t0 := time.Now().UTC().Add(time.Second)
+	t0 := time.Now().UTC().Add(time.Second).Truncate(time.Microsecond)
 	claimed, err := store.ClaimTableWork(ctx, checksum, t0, 8)
-	if err != nil || claimed.Fence == "" {
-		t.Fatal(claimed, err)
+	if err != nil || claimed.Start.ID != start.ID || claimed.Fence == "" || len(claimed.Columns) != 1 {
+		t.Fatalf("initial claim: analysis=%q phase=%q fenced=%t items=%d err=%v",
+			claimed.Start.ID, claimed.Phase, claimed.Fence != "", len(claimed.Columns), err)
 	}
 	claimed.Columns[0].State.Attempts = 1
 	claimed.Columns[0].State.Started = t0
 	if err = store.BeginTableDispatch(ctx, claimed, strings.Repeat("c", 64), t0); err != nil {
 		t.Fatal(err)
 	}
-	reopened, err := Open(ctx, os.Getenv("MCP_TEST_DATABASE_URL"))
+	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		t.Fatal(err)
 	}
+	reopened := &Store{pool: pool}
 	defer reopened.Close()
 	recoveredAt := claimed.Lease.Add(time.Second)
 	recovered, err := reopened.ClaimTableWork(ctx, checksum, recoveredAt, 8)
-	if err != nil || recovered.Fence == claimed.Fence || recovered.Columns[0].State.Attempts != 1 ||
-		!recovered.Columns[0].State.Started.Equal(t0.Truncate(time.Microsecond)) && !recovered.Columns[0].State.Started.Equal(t0) {
-		t.Fatal(recovered, err)
+	if err != nil || recovered.Start.ID != start.ID || recovered.Fence == "" || recovered.Fence == claimed.Fence || len(recovered.Columns) != 1 {
+		t.Fatalf("recovered claim: analysis=%q phase=%q newFence=%t items=%d err=%v",
+			recovered.Start.ID, recovered.Phase, recovered.Fence != "" && recovered.Fence != claimed.Fence, len(recovered.Columns), err)
+	}
+	if state := recovered.Columns[0].State; state.Attempts != 1 || !state.Started.Equal(t0) {
+		t.Fatalf("recovered dispatch: attempts=%d started=%s, want 1 and %s", state.Attempts, state.Started, t0)
 	}
 	result := []analysis.TableWorkResult{{Ordinal: -1, RowClass: &analysis.TableRowClass{
 		Candidates: []analysis.TableClassCandidate{{ClassRef: "urn:school", Definition: json.RawMessage(`"Scuola"`)}},
@@ -110,8 +136,9 @@ func TestTableDraftPostgresCASReplayAndCrash(t *testing.T) {
 	if err != nil || replay.Revision != receipt.Revision {
 		t.Fatal(replay, err)
 	}
-	choice.Choice.Reason = "Contenuto diverso"
-	if _, err = reopened.ApplyTableCommand(ctx, scope, start.ID, "", checksum, choice, time.Now()); !errors.Is(err, analysis.ErrKeyReuse) {
+	changed := choice
+	changed.Choice = &analysis.TableClassChoice{Action: "ABSTAIN", Reason: "Contenuto diverso"}
+	if _, err = reopened.ApplyTableCommand(ctx, scope, start.ID, "", checksum, changed, time.Now()); !errors.Is(err, analysis.ErrKeyReuse) {
 		t.Fatal(err)
 	}
 	if _, err = reopened.ReadTableDraft(ctx, scope, start.ID, "", checksum, 7, 8, receipt.Revision); !errors.Is(err, analysis.ErrExpired) {
@@ -130,6 +157,41 @@ func TestTableDraftPostgresCASReplayAndCrash(t *testing.T) {
 	if _, err = reopened.ApplyTableCommand(ctx, scope, start.ID, "", checksum, choice, time.Now()); !errors.Is(err, analysis.ErrScope) {
 		t.Fatal("revoked replay", err)
 	}
+}
+
+func isolatedTableDraftStore(t *testing.T, ctx context.Context, admin *Store, snapshot *manifest.Snapshot, checksum string) (*Store, *pgxpool.Config) {
+	t.Helper()
+	// ClaimTableWork uses a database-wide queue and lease. Isolate it from other test runs and workers.
+	config := admin.pool.Config()
+	config.ConnConfig.Database = "mcp_table_draft_" + uuid.NewString()
+	database := pgx.Identifier{config.ConnConfig.Database}.Sanitize()
+	if _, err := admin.pool.Exec(ctx, "create database "+database); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := admin.pool.Exec(cleanup, "drop database "+database); err != nil {
+			t.Errorf("drop isolated table draft database: %v", err)
+		}
+	})
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	if err = Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := snapshot.CanonicalPayload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := &Store{pool: pool}
+	if err = store.EnsureManifest(ctx, checksum, snapshot.Version, "mcp-manifest-v1", payload); err != nil {
+		t.Fatal(err)
+	}
+	return store, config
 }
 
 func seedActiveTableDraft(t *testing.T, ctx context.Context, store *Store, scope analysis.Scope, profile analysis.Profile, checksum string) (analysis.BatchStart, analysis.BatchMandateView) {
@@ -274,8 +336,9 @@ func testTableReviewResubmit(t *testing.T, ctx context.Context, store *Store, sc
 	t.Helper()
 	first, successor := uuid.NewString(), uuid.NewString()
 	effect := analysis.TableReviewEffect{Stage: "DONE", BatchID: first, Attempts: 5, Started: now.Add(-time.Hour)}
+	// Retain a prior review deadline to check that resubmission keeps it out of discovery.
 	_, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='SUBMITTED', semantic_required=1,
- semantic_work=$2, review_actor_service=$3 where analysis_id=$1`, id, effect, scope.Service)
+ semantic_work=$2, review_actor_service=$3,semantic_due=$4 where analysis_id=$1`, id, effect, scope.Service, now.Add(-time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,6 +350,12 @@ func testTableReviewResubmit(t *testing.T, ctx context.Context, store *Store, sc
 	receipt, err := store.ApplyTableCommand(ctx, scope, "", review, checksum, command, now)
 	if err != nil || receipt.PreviousSemanticBatchID != first || receipt.Revision != draft.Revision+1 {
 		t.Fatal(receipt, err)
+	}
+	var discoveryDue, reviewDue *time.Time
+	err = store.pool.QueryRow(ctx, `select due_at,semantic_due from ouf_mcp.analysis_table_draft where analysis_id=$1`, id).Scan(&discoveryDue, &reviewDue)
+	if err != nil || discoveryDue != nil || reviewDue == nil || !reviewDue.Equal(now.Truncate(time.Microsecond)) {
+		t.Fatalf("resubmission schedule: discovery=%v review=%v, want no discovery and review at %s, err=%v",
+			discoveryDue, reviewDue, now, err)
 	}
 	competitor := command
 	competitor.Key = uuid.NewString()

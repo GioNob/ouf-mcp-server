@@ -31,7 +31,8 @@ func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Ti
  from ouf_mcp.analysis_table_draft d
  join ouf_mcp.profile_analysis p using(analysis_id)
  join ouf_mcp.analysis_batch_mandate m using(analysis_id)
- where d.due_at<=$1 and (d.lease_until is null or d.lease_until<=$1) and m.state<>'PENDING'
+ where d.phase in ('ROW_CLASSES','DISCOVERY') and d.due_at<=$1
+ and (d.lease_until is null or d.lease_until<=$1) and m.state<>'PENDING'
  and not exists(select from ouf_mcp.analysis_table_draft live where live.lease_until>$1 and live.phase<>'DRAFT')
  order by d.due_at,d.analysis_id limit 1 for update of d skip locked`, now).Scan(
 		&id, &job.Scope.Service, &job.Scope.Principal, &job.Scope.Tenant, &job.Revision, &job.Phase, &job.CatalogHash, &job.ClassRef, &rowWork)
