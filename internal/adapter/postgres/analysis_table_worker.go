@@ -1,0 +1,279 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+)
+
+func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Time, limit int) (analysis.TableWork, error) {
+	var job analysis.TableWork
+	if limit < 1 || limit > analysis.BatchMaxItems {
+		return job, analysis.ErrInvalid
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return job, err
+	}
+	defer tx.Rollback(ctx)
+	var locked bool
+	if err = tx.QueryRow(ctx, `select pg_try_advisory_xact_lock($1)`, batchWorkerAdmissionLock).Scan(&locked); err != nil || !locked {
+		return job, err
+	}
+	var id string
+	var rowWork analysis.TableWorkState
+	err = tx.QueryRow(ctx, `select d.analysis_id,p.service_principal_id,p.principal_id,p.tenant_id,
+   d.revision,d.phase,d.catalog_hash,coalesce(d.row_class->>'classRef',''),d.row_work
+ from ouf_mcp.analysis_table_draft d
+ join ouf_mcp.profile_analysis p using(analysis_id)
+ join ouf_mcp.analysis_batch_mandate m using(analysis_id)
+ where d.due_at<=$1 and (d.lease_until is null or d.lease_until<=$1) and m.state<>'PENDING'
+ and not exists(select from ouf_mcp.analysis_table_draft live where live.lease_until>$1)
+ order by d.due_at,d.analysis_id limit 1 for update of d skip locked`, now).Scan(
+		&id, &job.Scope.Service, &job.Scope.Principal, &job.Scope.Tenant, &job.Revision, &job.Phase, &job.CatalogHash, &job.ClassRef, &rowWork)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return job, nil
+	}
+	if err != nil {
+		return job, err
+	}
+	job.Start, err = readBatchStart(ctx, tx, job.Scope, id, checksum)
+	if err != nil {
+		return job, err
+	}
+	switch job.Phase {
+	case "ROW_CLASSES":
+		rowWork.Stage = analysis.TableRowClasses
+		job.Columns = []analysis.TableWorkItem{{Ordinal: -1, State: rowWork}}
+	case "DISCOVERY":
+		rows, e := tx.Query(ctx, `select ordinal,name,metadata,work
+   from ouf_mcp.analysis_table_item where analysis_id=$1 and due_at<=$2 order by due_at,ordinal limit $3`, id, now, limit)
+		if e != nil {
+			return job, e
+		}
+		job.Columns, e = pgx.CollectRows(rows, scanTableWorkItem)
+		if e != nil {
+			return job, e
+		}
+		n := 1
+		for n < len(job.Columns) && job.Columns[0].State.Stage == analysis.BatchPublished &&
+			job.Columns[n].State.Stage == analysis.BatchPublished {
+			n++
+		}
+		if len(job.Columns) > 0 {
+			job.Columns = job.Columns[:n]
+		}
+	}
+	if len(job.Columns) == 0 {
+		return job, analysis.ErrConflict
+	}
+	job.Fence, job.Lease = uuid.NewString(), now.Add(analysis.BatchLease)
+	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set fence=$2,lease_until=$3,arguments_hash=null,current_ordinals=null
+ where analysis_id=$1`, id, job.Fence, job.Lease)
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	return job, err
+}
+
+func scanTableWorkItem(row pgx.CollectableRow) (analysis.TableWorkItem, error) {
+	var item analysis.TableWorkItem
+	err := row.Scan(&item.Ordinal, &item.Name, &item.Metadata, &item.State)
+	return item, err
+}
+
+func (s *Store) TableProfileSummary(ctx context.Context, job analysis.TableWork) ([]analysis.TableWorkItem, error) {
+	rows, err := s.pool.Query(ctx, `select ordinal,name,metadata,'{}'::jsonb from ouf_mcp.analysis_table_item
+ where analysis_id=$1 order by ordinal limit 1024`, job.Start.ID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, scanTableWorkItem)
+}
+
+func tableFence(ctx context.Context, tx pgx.Tx, job analysis.TableWork, now time.Time, active bool) error {
+	var found bool
+	err := tx.QueryRow(ctx, `select m.state='ACTIVE' and m.generation=$5 and m.mandate_ref::text=$6
+  from ouf_mcp.analysis_table_draft d join ouf_mcp.analysis_batch_mandate m using(analysis_id)
+  where d.analysis_id=$1 and d.fence=$2 and d.lease_until>greatest($3,clock_timestamp()) and d.revision=$4 for update of d,m`,
+		job.Start.ID, job.Fence, now, job.Revision, job.Start.Mandate.Generation, job.Start.Mandate.Ref).Scan(&found)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && active && !found) {
+		return analysis.ErrFenced
+	}
+	return err
+}
+
+func (s *Store) BeginTableDispatch(ctx context.Context, job analysis.TableWork, hash string, now time.Time) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err = tableFence(ctx, tx, job, now, true); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_batch_usage set provider_dispatches=provider_dispatches+1
+ where analysis_id=$1 and provider_dispatches<provider_limit`, job.Start.ID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return analysis.ErrBatchDispatchBudget
+	}
+	ordinals := make([]int, 0, len(job.Columns))
+	for _, col := range job.Columns {
+		ordinals = append(ordinals, col.Ordinal)
+		query := `update ouf_mcp.analysis_table_item set work=$2 where analysis_id=$1 and ordinal=$3`
+		args := []any{job.Start.ID, col.State, col.Ordinal}
+		if col.Ordinal < 0 {
+			query = `update ouf_mcp.analysis_table_draft set row_work=$2 where analysis_id=$1`
+			args = args[:2]
+		}
+		if _, err = tx.Exec(ctx, query, args...); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set arguments_hash=$2,current_ordinals=$3 where analysis_id=$1`,
+		job.Start.ID, hash, ordinals)
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	return err
+}
+
+func (s *Store) FinishTableWork(ctx context.Context, job analysis.TableWork, results []analysis.TableWorkResult, now time.Time) error {
+	if len(results) != len(job.Columns) || len(results) == 0 {
+		return analysis.ErrInvalid
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	for i, r := range results {
+		if r.Ordinal != job.Columns[i].Ordinal {
+			return analysis.ErrInvalid
+		}
+	}
+	var block string
+	for _, r := range results {
+		if r.BlockCode != "" {
+			block = r.BlockCode
+			break
+		}
+	}
+	if err = tableFence(ctx, tx, job, now, block == ""); err != nil {
+		return err
+	}
+	id := job.Start.ID
+	if block != "" {
+		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='BLOCKED',reason_code=$2,revision=revision+1,
+   fence=null,lease_until=null,due_at=null,arguments_hash=null,current_ordinals=null where analysis_id=$1`, id, block)
+	} else if job.Phase == "ROW_CLASSES" {
+		result := results[0]
+		if result.RowClass != nil {
+			phase := "CLASS_CHOICE"
+			if len(result.RowClass.Candidates) == 0 {
+				phase = "DRAFT"
+			}
+			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase=$2,catalog_hash=$3,row_class=$4,
+   pending=case when $2='DRAFT' then 0 else pending end,revision=revision+1,row_work=$5,
+   fence=null,lease_until=null,due_at=null,arguments_hash=null,current_ordinals=null where analysis_id=$1`,
+				id, phase, result.CatalogHash, result.RowClass, result.State)
+			if err == nil && phase == "DRAFT" {
+				_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition='{"kind":"OPEN","reasonCode":"ROW_CLASS_REQUIRED"}'
+     where analysis_id=$1`, id)
+			}
+		} else {
+			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=$2,due_at=$3,revision=revision+1,
+   fence=null,lease_until=null,arguments_hash=null,current_ordinals=null where analysis_id=$1`, id, result.State, result.Due)
+		}
+	} else {
+		resolved, semantic := 0, 0
+		for _, r := range results {
+			if r.Due.IsZero() {
+				resolved++
+			}
+			if r.Disposition.Kind == "CANDIDATE" || r.Disposition.Kind == "PROPOSE" {
+				semantic++
+			}
+			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set work=$3,due_at=$4,
+    disposition=coalesce($5::jsonb,disposition) where analysis_id=$1 and ordinal=$2`,
+				id, r.Ordinal, r.State, batchTimestamp(r.Due), tableDispositionOrNil(r.Disposition))
+			if err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set pending=pending-$2,semantic_required=semantic_required+$3,
+    phase=case when pending=$2 then 'DRAFT' else phase end,revision=revision+1,fence=null,lease_until=null,
+    arguments_hash=null,current_ordinals=null,due_at=(select due_at from ouf_mcp.analysis_table_item
+    where analysis_id=$1 and due_at is not null order by due_at,ordinal limit 1) where analysis_id=$1`, id, resolved, semantic)
+	}
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	return err
+}
+
+func tableDispositionOrNil(d analysis.TableDisposition) any {
+	if d.Kind == "" {
+		return nil
+	}
+	return d
+}
+
+func tableDispatchEvidence(ctx context.Context, tx pgx.Tx, q analysis.BatchEvidenceRequest, proof analysis.BatchEvidence, now time.Time) (analysis.BatchEvidence, error) {
+	var ordinals []int
+	var phase, classRef string
+	err := tx.QueryRow(ctx, `select phase,current_ordinals,lease_until,coalesce(row_class->>'classRef','') from ouf_mcp.analysis_table_draft
+ where analysis_id=$1 and fence=$2 and arguments_hash=$3 and lease_until>greatest($4,clock_timestamp())`,
+		q.AnalysisID, q.AttemptID, q.ArgumentsHash, now).Scan(&phase, &ordinals, &proof.LeaseUntil, &classRef)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return proof, nil
+	}
+	if err != nil {
+		return proof, err
+	}
+	stage := analysis.BatchStageForOperation(q.Operation)
+	if phase == "ROW_CLASSES" {
+		proof.Bound = stage == analysis.TableRowClasses && len(ordinals) == 1 && ordinals[0] == -1
+		return proof, nil
+	}
+	if phase != "DISCOVERY" || len(ordinals) == 0 || (len(ordinals) > 1 && stage != analysis.BatchPublished) {
+		return proof, nil
+	}
+	rows, err := tx.Query(ctx, `select ordinal,work from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal=any($2::int[])`, q.AnalysisID, ordinals)
+	if err != nil {
+		return proof, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var ordinal int
+		var state analysis.TableWorkState
+		if err = rows.Scan(&ordinal, &state); err != nil {
+			return proof, err
+		}
+		if stage != state.Stage {
+			return proof, nil
+		}
+		switch stage {
+		case analysis.BatchRequest:
+			proof.WorkRef = analysis.Digest([]any{"table.v1", q.AnalysisID, classRef, ordinal, state.Reformulations})
+			proof.DiscoveryArgumentsHash = q.ArgumentsHash
+		case analysis.BatchStatus, analysis.BatchCandidates:
+			if q.RequestID != state.RequestID || !analysis.ValidBatchHash(state.RequestHash) || state.DiscoveryBinding == "" {
+				return proof, nil
+			}
+			proof.WorkRef = analysis.Digest([]any{"table.v1", q.AnalysisID, classRef, ordinal, state.Reformulations})
+			proof.DiscoveryArgumentsHash, proof.DiscoveryBinding = state.RequestHash, state.DiscoveryBinding
+		}
+		count++
+	}
+	proof.Bound = count == len(ordinals)
+	return proof, rows.Err()
+}

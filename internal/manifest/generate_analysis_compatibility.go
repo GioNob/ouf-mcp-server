@@ -81,6 +81,8 @@ func main() {
 		}
 		return batchChecksums(prior)
 	}
+	const beforeTableDraft = "4478e5b79a835d9e6dc21dc4d0805e0805725029"
+	dt2, dt2Conversation, dt2Released := previousBatch(beforeTableDraft, 0), previousBatch(beforeTableDraft, 1), previousBatch(beforeTableDraft, 2)
 	const beforeFileBatch = "e916e52917192b1bfb3c96d29cef9444ebdf7998"
 	prior, priorConversation, priorReleased := previousBatch(beforeFileBatch, 0), previousBatch(beforeFileBatch, 1), previousBatch(beforeFileBatch, 2)
 	const beforeReview = "0a4a6324309b2d98921c22fe5c4391fbfd6431d4"
@@ -124,9 +126,12 @@ func AnalysisManifests(current string) []string {
 	}
 	for i, geo := range geoPackage {
 		older := []string{service[i], batchMandate[i], batchDecide[i], discovery[i], history[i], onboarding[i], previous[i], legacy}
-		add(current[i], append([]string{extractionUnit[i], fileBatch[i], prior[i], geo}, older...))
-		add(conversation[i], append([]string{extractionUnit[i], fileBatchConversation[i], priorConversation[i], geo}, older...))
-		add(released[i], append([]string{extractionUnit[i], fileBatchReleased[i], priorReleased[i], geo, conversation[i], fileBatchConversation[i], priorConversation[i]}, older...))
+		add(current[i], append([]string{extractionUnit[i], dt2[i], fileBatch[i], prior[i], geo}, older...))
+		add(conversation[i], append([]string{extractionUnit[i], dt2Conversation[i], fileBatchConversation[i], priorConversation[i], geo}, older...))
+		add(released[i], append([]string{extractionUnit[i], dt2Released[i], fileBatchReleased[i], priorReleased[i], geo, conversation[i], dt2Conversation[i], fileBatchConversation[i], priorConversation[i]}, older...))
+		add(dt2[i], append([]string{extractionUnit[i], fileBatch[i], prior[i], geo}, older...))
+		add(dt2Conversation[i], append([]string{extractionUnit[i], fileBatchConversation[i], priorConversation[i], geo}, older...))
+		add(dt2Released[i], append([]string{extractionUnit[i], fileBatchReleased[i], priorReleased[i], geo, dt2Conversation[i], fileBatchConversation[i], priorConversation[i]}, older...))
 		add(fileBatch[i], append([]string{extractionUnit[i], prior[i], geo}, older...))
 		add(fileBatchConversation[i], append([]string{extractionUnit[i], priorConversation[i], geo}, older...))
 		add(fileBatchReleased[i], append([]string{extractionUnit[i], priorReleased[i], geo, fileBatchConversation[i], priorConversation[i]}, older...))

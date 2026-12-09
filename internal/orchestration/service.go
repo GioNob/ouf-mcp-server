@@ -265,6 +265,7 @@ type Result struct {
 
 type Service struct {
 	ObserveBatchDecision    func(string, Identity)
+	ObserveTableReview      func(string, Identity)
 	AdmissionCallsPerMinute int
 	ReprocessingGuard       func() error
 	Reprocessing            *reprocessing.VerifiedPermit

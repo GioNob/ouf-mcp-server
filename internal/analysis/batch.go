@@ -45,6 +45,9 @@ func BatchPreviewUsageKey(scope Scope, p Profile) string {
 }
 
 type BatchStart struct {
+	TableDiscoveryVersion int
+	TableReviewOrigin     string
+	TableCatalogHash      string
 	ID                    string
 	Profile               Profile
 	CreatedAt             time.Time `json:"-"`
@@ -60,6 +63,8 @@ type BatchStart struct {
 type BatchPreviewColumn struct {
 	Name string `json:"-"`
 	BatchColumnMetadata
+	AccessLabel     string              `json:"accessLabel,omitempty"`
+	KeyEvidence     *TableKeyEvidence   `json:"keyEvidence,omitempty"`
 	Intent          string              `json:"intent"`
 	ContextHash     string              `json:"contextHash,omitempty"`
 	Discovery       BatchDiscoveryInput `json:"discovery,omitzero"`
@@ -72,8 +77,9 @@ type BatchColumnMetadata struct {
 }
 
 type BatchDiscoveryContext struct {
-	RowClass     string            `json:"rowClass,omitempty"`
-	Descriptions map[string]string `json:"descriptions,omitempty"`
+	TableDiscoveryVersion int               `json:"tableDiscoveryVersion,omitempty"`
+	RowClass              string            `json:"rowClass,omitempty"`
+	Descriptions          map[string]string `json:"descriptions,omitempty"`
 }
 
 type BatchDiscoveryInput struct {
@@ -108,6 +114,14 @@ func BatchAnalysisID(scope Scope, profile Profile, epoch string) string {
 	return Digest(identity)
 }
 
+func BatchIDForVersion(scope Scope, p Profile, epoch string, version int) string {
+	id := BatchAnalysisID(scope, p, epoch)
+	if version == 1 {
+		return Digest([]any{id, "TABLE_DISCOVERY_V1"})
+	}
+	return id
+}
+
 func ValidBatchProfile(p Profile) bool {
 	return p.Valid() && (p.UnitRef == "" || batchUnitSupported(p.UnitRef))
 }
@@ -134,6 +148,28 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if i.ActorType != "HUMAN" || i.Delegation == "" || proof == "" {
 		return BatchStart{}, orchestration.ErrUnauthorized
 	}
+	var discovery BatchDiscoveryContext
+	if len(contexts) > 0 {
+		discovery = contexts[0]
+	}
+	if discovery.TableDiscoveryVersion != 0 && (discovery.TableDiscoveryVersion != 1 || unit == nil || !unit.Valid() || !FileBatchUnit(unit.UnitRef) || discovery.RowClass != "") {
+		return BatchStart{}, ErrInvalid
+	}
+	if discovery.TableDiscoveryVersion == 1 && asset == "" && profile == "" && hash == "" {
+		sum, err := c.Manifest.Checksum()
+		if err != nil {
+			return BatchStart{}, err
+		}
+		body, err := c.readOwnedProfilePage(ctx, i, sum, "", unit.ProfileID, unit, 0, 1)
+		if err != nil {
+			return BatchStart{}, err
+		}
+		pin, _, err := verifiedProfilePage(body, "", unit.ProfileID, unit, Profile{}, 0, 1, true)
+		if err != nil {
+			return BatchStart{}, err
+		}
+		asset, profile, hash = pin.AssetID, unit.ProfileID, strings.TrimPrefix(unit.SchemaHash, "sha256:")
+	}
 	collection := unit != nil && unit.UnitRef == "collection:0"
 	if collection {
 		if !unit.Valid() || asset != "" || profile != "" || hash != "" {
@@ -147,10 +183,6 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		return BatchStart{}, ErrInvalid
 	}
 	requested := Profile{AssetID: asset, ProfileID: profile, SchemaHash: "sha256:" + hash}
-	var discovery BatchDiscoveryContext
-	if len(contexts) > 0 {
-		discovery = contexts[0]
-	}
 	sendDescription := !strings.EqualFold(os.Getenv(BatchDescriptionSetting), "false")
 	intentParts := []any{BatchMode, asset, profile, requested.SchemaHash}
 	if unit != nil {
@@ -160,7 +192,7 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		requested.UnitRef, requested.Version = unit.UnitRef, unit.Version
 		intentParts = append(intentParts, unit)
 	}
-	if discovery.RowClass != "" || len(discovery.Descriptions) != 0 {
+	if discovery.TableDiscoveryVersion != 0 || discovery.RowClass != "" || len(discovery.Descriptions) != 0 {
 		intentParts = append(intentParts, discovery)
 	}
 	epoch, err := c.Epoch(ctx, i, requested.UnitRef)
@@ -191,13 +223,23 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 			return c.issueBatchMandate(ctx, mandates, gateway, start, proof)
 		}
 	}
-	id := BatchAnalysisID(scope, requested, epoch)
+	id := BatchIDForVersion(scope, requested, epoch, discovery.TableDiscoveryVersion)
 	start, err := store.ReadBatchStart(ctx, scope, id, checksum)
 	if err != nil && !errors.Is(err, ErrScope) {
 		return BatchStart{}, err
 	}
 	if start.Mandate.StartRef != "" {
 		return BatchStart{}, ErrConflict
+	}
+	catalogHash, reviewOrigin := "", ""
+	if discovery.TableDiscoveryVersion == 1 {
+		catalogHash, reviewOrigin = TableCatalogHash(), TableReviewOrigin()
+		if reviewOrigin == "" {
+			return BatchStart{}, ErrUnavailable
+		}
+		if !unitHash.MatchString(catalogHash) && !ValidBatchHash(catalogHash) {
+			return BatchStart{}, ErrUnavailable
+		}
 	}
 	prepared, err := gateway.Prepare(ctx, proof)
 	if err != nil {
@@ -217,6 +259,7 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 			return BatchStart{}, err
 		}
 		start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority,
+			TableDiscoveryVersion: discovery.TableDiscoveryVersion, TableCatalogHash: catalogHash, TableReviewOrigin: reviewOrigin,
 			CompactSummary: FileBatchUnit(pin.UnitRef), ProviderDispatchLimit: c.BatchProviderDispatchLimit}
 	}
 	if !matchesBatchProfile(start.Profile, requested) {
@@ -307,6 +350,15 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 			columns[n] = BatchPreviewColumn{Name: col.Name, Intent: ColumnIntent(col.Name), ContextHash: contextHash, BatchColumnMetadata: BatchColumnMetadata{
 				DataType: dataType, Examples: PreviewExamples(pageObject, metadata, 2),
 			}}
+			if discovery.TableDiscoveryVersion == 1 {
+				columns[n].AccessLabel, _ = metadata["dataAccessLabel"].(string)
+				if evidence, err := json.Marshal(metadata["keyEvidence"]); err == nil {
+					var k TableKeyEvidence
+					if json.Unmarshal(evidence, &k) == nil && k.FullUnique() {
+						columns[n].KeyEvidence = &k
+					}
+				}
+			}
 			if contextHash != "" {
 				columns[n].Discovery = BatchDiscoveryInput{RowClass: discovery.RowClass}
 				columns[n].SamplesApproved = PreviewAllowsExamples(pageObject, metadata)

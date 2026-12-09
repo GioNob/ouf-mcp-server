@@ -131,6 +131,7 @@ func (w BatchWorker) now() time.Time {
 // Run serves the queue independently of MCP request lifetimes. DB leases
 // enforce the same limits across replicas. An idle worker polls locally.
 func (w BatchWorker) Run(ctx context.Context, logger *slog.Logger) {
+	go w.runLoop(ctx, logger, w.RunTableDue, 1)
 	w.runLoop(ctx, logger, w.RunDue, 2)
 }
 

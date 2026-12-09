@@ -100,7 +100,11 @@ func TestExtractionUnitArgumentFragments(t *testing.T) { // MCP-62E-03
 					}
 				}
 				if v, ok := delta["anyOf"]; ok {
-					equal(s["anyOf"], v)
+					forms := s["anyOf"]
+					if c.ToolName == "source.onboarding.create" {
+						forms = s["then"].(map[string]any)["anyOf"]
+					}
+					equal(forms, v)
 				}
 				if c.ToolName == "source.onboarding.review.prepare" {
 					arms := props["executionProposal"].(map[string]any)["oneOf"].([]any)

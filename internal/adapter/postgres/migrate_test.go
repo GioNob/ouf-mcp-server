@@ -46,6 +46,8 @@ func TestMigrationHistory(t *testing.T) {
 		"a765b932f84126be1040bd72b3d913daba70a8d3fe30821010b3776c84a5b76f",
 		// 030: file batch usage.
 		"1967fcda39e506d09fac3d3b78565a1daf6eb39d512642541c4a63c182535ccc",
+		// 031: D-129 table discovery draft and review effects.
+		"be8660f6f526943ed6c5bbe0ec718477ad30e5e6945195c6a1c3553efac71319",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")

@@ -74,7 +74,7 @@ func batchInput(tool string, args nextstep.Object) bool {
 		id, _ := args["analysisId"].(string)
 		return analysis.ValidateID(id) == nil
 	case "source.analysis.read":
-		return args["view"] == "BATCH" || args["view"] == "CANDIDATES"
+		return args["view"] == "BATCH" || args["view"] == "CANDIDATES" || args["view"] == tableDraftView || args["view"] == "TABLE_DETAIL"
 	case "semantic.approval.request", "semantic.proposal.read":
 		return args["projection"] == analysis.BatchMode
 	default:

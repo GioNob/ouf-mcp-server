@@ -71,6 +71,12 @@ func TestSemanticAdoptionDescriptorMatchesOwnerPR49(t *testing.T) {
 			t.Fatal("invalid local analysis context")
 		}
 		delete(props, "analysisId")
+		if props["assessRef"] == nil || len(got["oneOf"].([]any)) != 2 {
+			t.Fatal("missing exclusive target-bound adoption")
+		}
+		delete(props, "assessRef")
+		delete(got, "oneOf")
+		got["required"] = []any{"requestId", "candidateId", "commandKey"}
 		if !reflect.DeepEqual(want, got) ||
 			c.CapabilityID != "ouf.semantic.discovery.adopt" || c.RequiredAuthorization != c.CapabilityID ||
 			c.GatewayBindingRef != "capability://"+c.CapabilityID || c.OperationClass != "COMMAND" || c.Owner != "semantic" ||

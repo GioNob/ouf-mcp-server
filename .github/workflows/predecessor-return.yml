@@ -20,11 +20,13 @@ jobs:
       PREDECESSOR_ARTIFACT_ID: '15486371407'
       PREDECESSOR_ZIP_SHA256: 'c64ee60b8bd6c1ef8ab1d0193c9d72d3c94f6f95d48ab736e07350644db201c5'
       PREDECESSOR_IMAGE_ID: 'sha256:9786e868c225b48a7f98abdf128e83eac26889aec2842fa773b14924014a2b0f'
+      DT2_PREDECESSOR_COMMIT: '4478e5b79a835d9e6dc21dc4d0805e0805725029'
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - name: Test predecessor pin configuration
         run: node --test scripts/predecessor_return/test_pins.mjs
       - uses: actions/setup-go@v6
@@ -106,3 +108,15 @@ jobs:
           docker pull python:3.12-alpine
       - name: Restart the exact predecessor on candidate writes
         run: bash scripts/predecessor_return/run.sh
+      - name: Restart the dt2 source predecessor on durable table drafts
+        run: |
+          set -euo pipefail
+          dt2_archive="$RUNNER_TEMP/d080-dt2.tar"
+          dt2_context=$(mktemp -d "$RUNNER_TEMP/d080-dt2.XXXXXX")
+          git archive --format=tar --output="$dt2_archive" "$DT2_PREDECESSOR_COMMIT"
+          tar -xf "$dt2_archive" -C "$dt2_context"
+          docker build -t d080-dt2 "$dt2_context"
+          dt2_image=$(docker image inspect --format '{{.Id}}' d080-dt2)
+          printf 'dt2 source `%s` · image `%s`\n\n' "$DT2_PREDECESSOR_COMMIT" "$dt2_image" >> "$GITHUB_STEP_SUMMARY"
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/table-draft.test" ./internal/adapter/postgres
+          OLD_IMAGE="$dt2_image" TABLE_DRAFT_PROBE="$RUNNER_TEMP/table-draft.test" bash scripts/predecessor_return/run.sh

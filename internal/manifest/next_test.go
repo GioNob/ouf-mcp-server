@@ -16,8 +16,9 @@ func TestInputConstraintMatchesPublishedOneOfBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"source.analysis.plan":              {"(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash)", "(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash, unitProfileRef)", "(assetId, expectedRevision, profileId, work)", "(expectedRevision, unitProfileRef, work)", "(commandKey, replanOf)", "(column, commandKey, intent, replanOf, requestId)", "(commandKey, mode=BATCH_V1, unitProfileRef)"},
-		"source.analysis.read":              {"(analysisId)", "(analysisId, view=STATUS)", "(analysisId, view=SUMMARY)", "(analysisId, cursor, view=SUMMARY)", "(analysisId, cursor)", "(analysisId, view=BATCH)", "(analysisId, cursor, view=BATCH)", "(analysisId, batchId, cursor, ordinal, view=CANDIDATES)"},
+		"source.analysis.plan":              {"(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash)", "(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash, unitProfileRef)", "(assetId, expectedRevision, profileId, work)", "(expectedRevision, unitProfileRef, work)", "(commandKey, replanOf)", "(column, commandKey, intent, replanOf, requestId)", "(commandKey, mode=BATCH_V1, unitProfileRef)", "(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash, tableDiscoveryVersion=1, unitProfileRef)", "(commandKey, mode=BATCH_V1, tableDiscoveryVersion=1, unitProfileRef)"},
+		"source.analysis.read":              {"(analysisId)", "(analysisId, view=STATUS)", "(analysisId, view=SUMMARY)", "(analysisId, cursor, view=SUMMARY)", "(analysisId, cursor)", "(analysisId, view=BATCH)", "(analysisId, cursor, view=BATCH)", "(analysisId, batchId, cursor, ordinal, view=CANDIDATES)", "(analysisId, view=TABLE_DRAFT)", "(analysisId, ordinal, view=TABLE_DETAIL)"},
+		"source.analysis.decide":            {"(analysisId, batchId, commandKey, decisions, expectedRevision)", "(analysisId, batchId, commandKey, expectedRevision, rowClassChoice)"},
 		"ouf.operations.incidents":          {"()", "(snapshot=true)", "(cursor)", "(coverage=true, snapshot=true)", "(coverage=true, cursor)", "(resumeFrom)"},
 		"authorization.permissions.read":    {"(view=ROLES)", "(view=CAPABILITIES)", "(subjectId)", "(externalRoleRef)"},
 		"authorization.permissions.propose": {"(grantId, operation, reason)", "(operation=REPLACE_ROLES, reason, roleCatalogue)"},
@@ -25,6 +26,7 @@ func TestInputConstraintMatchesPublishedOneOfBranches(t *testing.T) {
 			"(artifactType, authorityRef, commandKey, definition, labels, localName, namespace, ownerRef, semanticId, semanticVersion)",
 			"(artifactType=ONTOLOGY, authorityRef, commandKey, labels, localName, mediaType=text/turtle, namespace, ownerRef, rdfTurtle, semanticId, semanticVersion)",
 		},
+		"semantic.discovery.adopt": {"(candidateId, commandKey, requestId)", "(analysisId, assessRef, commandKey)"},
 		"semantic.approval.request": {
 			"(commandKey, expectedRowVersion, revisionId, validationRunId)",
 			"(analysisId, commandKey, expectedRowVersion, projection=BATCH_V1, revisionId, validationRunId)",

@@ -27,8 +27,8 @@ func TestDiscoveryPublicationKeepsOwnerAndOperationContracts(t *testing.T) {
 			t.Fatal("discovery result read mislabelled")
 		}
 	}
-	if count != 4 {
-		t.Fatalf("expected four discovery candidates, got %d", count)
+	if count != 6 {
+		t.Fatalf("expected six discovery capabilities, got %d", count)
 	}
 	eligible := 0
 	for _, capability := range snapshot.ToolEligible() {
@@ -36,7 +36,7 @@ func TestDiscoveryPublicationKeepsOwnerAndOperationContracts(t *testing.T) {
 			eligible++
 		}
 	}
-	if eligible != 4 {
-		t.Fatalf("expected four published discovery tools, got %d", eligible)
+	if eligible != 5 {
+		t.Fatalf("expected five published discovery tools, got %d", eligible)
 	}
 }

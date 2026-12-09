@@ -1,0 +1,187 @@
+package analysis
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
+)
+
+type tableAdoptionBridge struct {
+	decision orchestration.AuthorizationDecision
+	reply    orchestration.GatewayResponse
+	calls    []orchestration.GatewayRequest
+}
+
+func (b *tableAdoptionBridge) Authorize(context.Context, orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
+	return b.decision, nil
+}
+
+func (b *tableAdoptionBridge) Reserve(_ context.Context, req orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
+	return orchestration.AdmissionDecision{AttemptID: req.AttemptID}, nil
+}
+
+func (b *tableAdoptionBridge) Dispatch(context.Context, uuid.UUID, string, time.Duration, int64) error {
+	return nil
+}
+
+func (b *tableAdoptionBridge) Reconcile(context.Context, uuid.UUID, orchestration.Cost, orchestration.AttemptOutcome) error {
+	return nil
+}
+
+func (b *tableAdoptionBridge) Execute(_ context.Context, req orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
+	b.calls = append(b.calls, req)
+	return b.reply, nil
+}
+
+func TestTableAdoptionBridgePreservesBindingStaleWithoutReceiptRead(t *testing.T) {
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum, err := snapshot.Checksum()
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := strings.Repeat("c", 64)
+	t.Setenv(TableCatalogSetting, catalog)
+	bridge := &tableAdoptionBridge{
+		decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified", BundleID: "bundle", BundleVersion: 4},
+		reply: orchestration.GatewayResponse{Status: http.StatusConflict,
+			Problem: &orchestration.Problem{Status: http.StatusConflict, Code: TableAssessBindingStale}},
+	}
+	draft := TableDraft{AnalysisID: strings.Repeat("a", 64), CatalogHash: catalog, RowClass: TableRowClass{ClassRef: "urn:class"},
+		Start: BatchStart{Epoch: decisionEpoch(bridge.decision),
+			Profile: Profile{UnitRef: "table:0", Version: 1}, Mandate: BatchMandate{Generation: 3}}}
+	candidate := TableCandidate{TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:13",
+		BindingHash: strings.Repeat("b", 64), ExpiresAt: time.Now().Add(time.Hour)},
+		Origin: TableCandidateRef{TermRef: "urn:coord"}, AssessmentBinding: tableAssessmentBinding(draft.Start, draft.RowClass.ClassRef, catalog)}
+	w := BatchWorker{Manifest: snapshot, Service: &orchestration.Service{Auth: bridge, Gateway: bridge, Admission: bridge,
+		FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+	i := orchestration.Identity{ServicePrincipalID: "service", PrincipalID: "human", TenantID: "tenant", ActorType: "HUMAN", Delegation: "fixture"}
+	key := uuid.NewString()
+	if _, err := w.AdoptTableAssessment(t.Context(), i, sum, draft, 13, candidate, key); !errors.Is(err, ErrTableAssessBindingStale) {
+		t.Fatal(err)
+	}
+	if len(bridge.calls) != 1 {
+		t.Fatalf("dispatches %d", len(bridge.calls))
+	}
+	call := bridge.calls[0]
+	var args map[string]string
+	if err := json.Unmarshal(call.Arguments, &args); err != nil || args["assessRef"] != candidate.AssessRef ||
+		args["profileDigest"] != candidate.AssessmentBinding.ProfileDigest || args["catalogHash"] != catalog ||
+		call.IdempotencyKey != key || call.AuthorizationDecisionRef != bridge.decision.DecisionRef {
+		t.Fatal(args, err)
+	}
+}
+
+func TestTableReviewAdoptReceiptMustMatchOrdinalAndBinding(t *testing.T) {
+	assessment := TableCandidate{TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:13",
+		BindingHash: strings.Repeat("a", 64), ExpiresAt: time.Now().Add(time.Hour)}, Origin: TableCandidateRef{TermRef: "urn:coord"}}
+	job := TableReviewJob{Ordinal: 13, Disposition: TableDisposition{Kind: "CANDIDATE", Preferred: &assessment},
+		Effect: TableReviewEffect{Stage: "ADOPT"}, Draft: TableDraft{AnalysisID: strings.Repeat("b", 64), MappingHash: "sha256:" + strings.Repeat("c", 64),
+			CatalogHash: strings.Repeat("d", 64), RowClass: TableRowClass{ClassRef: "urn:class"},
+			Start: BatchStart{Profile: Profile{UnitRef: "table:0", Version: 1}, Mandate: BatchMandate{Generation: 3}}}}
+	assessment.AssessmentBinding = tableAssessmentBinding(job.Draft.Start, job.Draft.RowClass.ClassRef, job.Draft.CatalogHash)
+	tool, args, key, mutate, err := tableReviewRequest(job, time.Now())
+	if err != nil || !mutate || key == "" || tool != "semantic.discovery.adopt" || len(args) != 3 || args["assessRef"] != assessment.AssessRef ||
+		args["profileDigest"] != assessment.AssessmentBinding.ProfileDigest || args["catalogHash"] != job.Draft.CatalogHash {
+		t.Fatal(tool, args, key, mutate, err)
+	}
+	for _, drift := range []func(*TableDraft){
+		func(d *TableDraft) { d.Start.Profile.Version++ },
+		func(d *TableDraft) { d.CatalogHash = strings.Repeat("e", 64) },
+		func(d *TableDraft) { d.RowClass.ClassRef = "urn:other" },
+		func(d *TableDraft) { d.Start.Mandate.Generation++ },
+	} {
+		stale := job
+		drift(&stale.Draft)
+		if _, _, _, _, err := tableReviewRequest(stale, time.Now()); err != ErrTableAssessBindingStale {
+			t.Fatal("stale binding accepted", err)
+		}
+	}
+	job.Effect.Sent = true
+	tool, args, _, mutate, err = tableReviewRequest(job, time.Now())
+	if err != nil || mutate || tool != "semantic.proposal.read" || args["commandKey"] != key {
+		t.Fatal(tool, args, mutate, err)
+	}
+	response := map[string]any{"status": "ACTIVE", "revisionId": uuid.NewString(), "assessRef": assessment.AssessRef,
+		"bindingHash": assessment.BindingHash, "targetOrdinal": 29, "semanticId": "urn:coord", "semanticVersion": "1", "publicationSetId": uuid.NewString()}
+	raw, _ := json.Marshal(response)
+	if reason := tableReviewResponse(&job, false, raw); reason != InvalidOwner {
+		t.Fatal("cross-ordinal receipt accepted", reason)
+	}
+	response["targetOrdinal"] = 13
+	response["origin"] = "PUBLISHED"
+	response["candidateId"] = nil
+	raw, _ = json.Marshal(response)
+	if reason := tableReviewResponse(&job, false, raw); reason != InvalidOwner {
+		t.Fatal("missing explicit null requestId", reason)
+	}
+	response["requestId"] = nil
+	raw, _ = json.Marshal(response)
+	if reason := tableReviewResponse(&job, false, raw); reason != "" || job.Effect.Stage != "DONE" || job.Effect.Publication == nil {
+		t.Fatal(reason, job.Effect)
+	}
+}
+
+func TestTableReviewResubmitUsesPredecessorAndReconcilesSuccessor(t *testing.T) {
+	first, successor, command := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	draft := TableDraft{AnalysisID: strings.Repeat("a", 64)}
+	job := TableReviewJob{Draft: draft, Effect: TableReviewEffect{Stage: "RESUBMIT", PreviousBatchID: first,
+		BatchID: first, CommandKey: command, Attempts: 6, Started: time.Now().Add(-3 * time.Hour)}}
+	tool, args, key, mutating, err := tableReviewRequest(job, time.Now())
+	if err != nil || !mutating || tool != "semantic.approval.request" || args["batchAction"] != "RESUBMIT" ||
+		args["reviewContextRef"] != draft.AnalysisID || args["reviewBatchId"] != first || key != command {
+		t.Fatal(tool, args, key, mutating, err)
+	}
+	job.Effect.Sent = true
+	tool, args, key, mutating, err = tableReviewRequest(job, time.Now())
+	if err != nil || mutating || tool != "semantic.proposal.read" || args["reviewBatchId"] != first || key != "" {
+		t.Fatal(tool, args, key, mutating, err)
+	}
+	for _, state := range []string{"EXPIRED", "DECIDED"} {
+		recovered := job
+		body := map[string]any{"kind": "REVIEW_BATCH", "reviewContextRef": draft.AnalysisID, "reviewBatchId": first, "state": state}
+		raw, _ := json.Marshal(body)
+		if reason := tableReviewResponse(&recovered, true, raw); reason != "OUTCOME_REQUIRES_RECONCILIATION" {
+			t.Fatal(reason)
+		}
+		body["successorBatchId"] = successor
+		raw, _ = json.Marshal(body)
+		if reason := tableReviewResponse(&recovered, true, raw); reason != "" || recovered.Effect.BatchID != successor ||
+			recovered.Effect.PreviousBatchID != first || recovered.Effect.Attempts != job.Effect.Attempts ||
+			!recovered.Effect.Started.Equal(job.Effect.Started) {
+			t.Fatal(reason, recovered.Effect)
+		}
+	}
+}
+
+func TestTableReviewResubmitRequiresTerminalOwnerOutcome(t *testing.T) {
+	for _, tt := range []struct {
+		name, owner string
+		want        bool
+	}{
+		{"expired", `{"state":"EXPIRED","counts":{"expired":2},"allowedActions":["RESUBMIT_REVIEW"]}`, true},
+		{"rejected", `{"state":"DECIDED","counts":{"rejected":1},"allowedActions":["REVISE_ITEMS"]}`, true},
+		{"changes requested", `{"state":"DECIDED","counts":{"changesRequested":1},"allowedActions":["RESUBMIT_REVIEW"]}`, true},
+		{"fully published", `{"state":"DECIDED","counts":{"published":2},"allowedActions":["NONE"]}`, false},
+		{"open", `{"state":"UNDER_REVIEW","allowedActions":["WAIT_HUMAN_DECISION"]}`, false},
+		{"no eligible revision", `{"state":"EXPIRED","counts":{"expired":0},"allowedActions":["NONE"]}`, false},
+		{"already resubmitted", `{"state":"EXPIRED","counts":{"expired":2},"allowedActions":["RESUBMIT_REVIEW"],"successorBatchId":"abc"}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var owner tableOwnerContext
+			if err := json.Unmarshal([]byte(tt.owner), &owner); err != nil || owner.canResubmit() != tt.want {
+				t.Fatal(owner, err)
+			}
+		})
+	}
+}

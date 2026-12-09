@@ -143,6 +143,14 @@ func (e Engine) BatchPageNext(args Object, expired bool) Object {
 	return BatchBlock(BatchUnavailable)
 }
 
+func (e Engine) TableAssessNext(reason string, args Object) Object {
+	const tool = "semantic.discovery.assess"
+	if e.Valid != nil && e.Valid(tool, args) {
+		return e.ownerCall(reason, tool, args, nil)
+	}
+	return BatchBlock(reason)
+}
+
 func BatchAnalysisDone() Object {
 	next := step("DONE", "ANALYSIS_COMPLETE", "Ogni colonna ha un esito verificato.")
 	next["outcome"] = "SUCCEEDED"

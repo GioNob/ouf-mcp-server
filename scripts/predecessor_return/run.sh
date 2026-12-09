@@ -110,9 +110,11 @@ migrate "$OLD_IMAGE"
 sql -c 'grant usage on schema ouf_mcp to mcp_app'
 before=$(schema)
 echo "Predecessor schema $before"
-[[ "$before" == 27 ]]
+expected_before=27
+if [[ -n "${TABLE_DRAFT_PROBE:-}" ]]; then expected_before=30; fi
+[[ "$before" == "$expected_before" ]]
 predecessor_history=$(schema_history "$before")
-[[ "$(cut -d'|' -f1 <<< "$predecessor_history")" == "$(seq 1 27)" ]]
+[[ "$(cut -d'|' -f1 <<< "$predecessor_history")" == "$(seq 1 "$expected_before")" ]]
 start "$OLD_IMAGE" predecessor
 probe seed predecessor
 old_witness=$(witness predecessor)
@@ -121,18 +123,45 @@ stop
 migrate "$NEW_IMAGE"
 after=$(schema)
 echo "Candidate schema $after"
-if [[ "$before" != 27 || "$after" != 30 ]]; then
-  echo "::error::MCP #135 must start at schema 27 and the candidate must migrate to schema 30"
+if [[ "$before" != "$expected_before" || "$after" != 31 ]]; then
+  echo "::error::Expected predecessor schema $expected_before and candidate schema 31"
   exit 1
 fi
 candidate_history=$(schema_history "$after")
-[[ "$(cut -d'|' -f1 <<< "$candidate_history")" == "$(seq 1 30)" ]]
+[[ "$(cut -d'|' -f1 <<< "$candidate_history")" == "$(seq 1 31)" ]]
 [[ "$(schema_history "$before")" == "$predecessor_history" ]]
 start "$NEW_IMAGE" candidate
 source_api_probe
 probe read-predecessor
 probe seed candidate
 new_witness=$(witness candidate)
+
+if [[ -n "${TABLE_DRAFT_PROBE:-}" ]]; then
+  docker run "${shared[@]}" --rm --entrypoint /app/table-draft.test \
+    -v "$TABLE_DRAFT_PROBE:/app/table-draft.test:ro" \
+    -e 'MCP_TEST_DATABASE_URL=postgres://postgres@127.0.0.1/mcp_test?sslmode=disable' \
+    "$NEW_IMAGE" -test.run '^TestTableDraft(PostgresCASReplayAndCrash|OrdinalQueryUsesPrimaryKey)$' -test.v
+  table_checkpoint() {
+    sql <<'SQL'
+select to_jsonb(d) from ouf_mcp.analysis_table_draft d order by analysis_id;
+select to_jsonb(i) from ouf_mcp.analysis_table_item i order by analysis_id,ordinal;
+select to_jsonb(r) from ouf_mcp.analysis_table_receipt r order by analysis_id,command_key;
+SQL
+  }
+  draft_witness=$(table_checkpoint)
+  [[ -n "$draft_witness" ]]
+  stop
+  start "$OLD_IMAGE" predecessor-return
+  probe return
+  [[ "$(table_checkpoint)" == "$draft_witness" ]]
+  [[ "$(schema_history "$after")" == "$candidate_history" ]]
+  [[ "$(witness predecessor)" == "$old_witness" && "$(witness candidate)" == "$new_witness" ]]
+  witness return >/dev/null
+  echo "PASS dt2 predecessor return (schema $before -> $after): table draft isolation, legacy reads, writes and replay" \
+    | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  exit 0
+fi
+
 candidate_manifest=$(sql -c "select manifest_checksum from ouf_mcp.tool_attempt
   where idempotency_key='d080-discovery-key-candidate' and capability_id='ouf.semantic.discovery'")
 [[ "$candidate_manifest" =~ ^[0-9a-f]{64}$ ]]

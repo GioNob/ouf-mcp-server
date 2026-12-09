@@ -86,6 +86,8 @@ func (s *Store) NextMandatedBatch(ctx context.Context, now time.Time) (analysis.
 
 // FIRST_ROUND is independent of subsequent HUMAN choices.
 const batchMandatePhase = `case when h.integrity_hold then 'CLOSED' when h.stopped then 'CANCELLED'
+	when exists(select from ouf_mcp.analysis_table_draft d where d.analysis_id=m.analysis_id
+		and d.phase not in ('CONFIRMED','BLOCKED')) then 'FIRST_ROUND'
 	when exists(select from ouf_mcp.analysis_batch_column b where b.analysis_id=m.analysis_id
 		and b.choice_key is null and b.work_stage in ('PUBLISHED','REQUEST','STATUS','CANDIDATES')
 		and b.state in ('PENDING','RUNNING')) then 'FIRST_ROUND' else 'FIRST_ROUND_COMPLETE' end`
@@ -206,6 +208,9 @@ func (s *Store) BatchMandateEvidence(ctx context.Context, q analysis.BatchEviden
 		if proof.Phase != "FIRST_ROUND" {
 			proof.Bound = true // Allows Gateway expiry after a concurrent close.
 			return proof, nil
+		}
+		if start.TableDiscoveryVersion == 1 {
+			return tableDispatchEvidence(ctx, tx, q, proof, now)
 		}
 		return batchDispatchEvidence(ctx, tx, q, proof, now)
 	}

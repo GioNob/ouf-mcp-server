@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -191,7 +192,19 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 		}
 	}
 	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return sdk }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: maxRequestBytes, PropagateRequestCancellation: true})
-	return modernOnly(streamable), nil
+	modern := modernOnly(streamable)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, TableReviewOwnerPath) {
+			identity, err := verifiedGatewayIdentity(r)
+			if err != nil {
+				http.Error(w, "trusted Gateway context required", http.StatusUnauthorized)
+				return
+			}
+			server.tableReviewHTTP(w, r, identity)
+			return
+		}
+		modern.ServeHTTP(w, r)
+	}), nil
 }
 
 func registerPickerUploadTool(server *workflowServer, capability manifest.Capability, service *orchestration.Service) {
@@ -374,6 +387,10 @@ type requestIdentity struct {
 }
 
 func registerGovernedTool(server *workflowServer, c manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
+	if c.ToolName == analysis.TableAssess {
+		registerTableAssess(server, c, snapshot, service)
+		return
+	}
 	if c.NextPolicy == "sourceAPI" {
 		registerSourceAPI(server, c, snapshot, service)
 		return
@@ -392,6 +409,9 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 			panic(err)
 		}
 		addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: c.OperationClass == "READ"}}, func(ctx context.Context, _ *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {
+			if _, assessed := input["assessRef"]; assessed && c.ToolName == "semantic.discovery.adopt" {
+				return server.adoptTableAssessment(ctx, service, input), nil, nil
+			}
 			analysisID, _ := input["analysisId"].(string)
 			projectedBatch := batchInput(c.ToolName, input)
 			reviewContext, _ := input["reviewContextRef"].(string)
@@ -1158,44 +1178,53 @@ func modernOnly(next http.Handler) http.Handler {
 			http.Error(w, "missing Mcp-Method", http.StatusBadRequest)
 			return
 		}
-		if r.Header.Get("X-OUF-Gateway-Verified") != "true" {
-			http.Error(w, "trusted Gateway context required", http.StatusUnauthorized)
-			return
-		}
-		delegation := r.Header.Get("X-OUF-Delegation")
-		if len(delegation) > 16384 || strings.ContainsAny(delegation, "\r\n") {
-			http.Error(w, "invalid delegation context", http.StatusBadRequest)
-			return
-		}
-		startProof := r.Header.Values(analysis.BatchStartHeader)
-		if len(startProof) > 1 || len(r.Header.Get(analysis.BatchStartHeader)) > 16384 {
-			http.Error(w, "invalid batch start context", http.StatusBadRequest)
-			return
-		}
-		identity := requestIdentity{
-			Identity: orchestration.Identity{
-				Delegation:               delegation,
-				ServicePrincipalID:       r.Header.Get("X-OUF-Service-Principal"),
-				PrincipalID:              r.Header.Get("X-OUF-Principal-ID"),
-				TenantID:                 r.Header.Get("X-OUF-Tenant-ID"),
-				ActorType:                r.Header.Get("X-OUF-Actor-Type"),
-				AuthenticationContextRef: r.Header.Get("X-OUF-Authentication-Context-Ref"),
-				Issuer:                   r.Header.Get("X-OUF-Token-Issuer"),
-				Audience:                 r.Header.Get("X-OUF-Token-Audience"),
-				Scopes:                   strings.Fields(r.Header.Get("X-OUF-Granted-Scopes")),
-			},
-			CorrelationID:   r.Header.Get("X-Correlation-ID"),
-			IdempotencyKey:  r.Header.Get("Idempotency-Key"),
-			BatchStartProof: r.Header.Get(analysis.BatchStartHeader),
-		}
-		claims, err := trustedclaims.Read(r)
+		identity, err := verifiedGatewayIdentity(r)
 		if err != nil {
-			http.Error(w, "invalid trusted claims", http.StatusBadRequest)
+			status := http.StatusBadRequest
+			if errors.Is(err, orchestration.ErrUnauthorized) {
+				status = http.StatusUnauthorized
+			}
+			http.Error(w, err.Error(), status)
 			return
 		}
-		identity.Identity.Claims = claims
 		ctx := context.WithValue(r.Context(), identityKey{}, identity)
 		ctx = context.WithValue(ctx, responseDeadlineKey{}, http.NewResponseController(w).SetWriteDeadline)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func verifiedGatewayIdentity(r *http.Request) (requestIdentity, error) {
+	if r.Header.Get("X-OUF-Gateway-Verified") != "true" {
+		return requestIdentity{}, orchestration.ErrUnauthorized
+	}
+	delegation := r.Header.Get("X-OUF-Delegation")
+	if len(delegation) > 16384 || strings.ContainsAny(delegation, "\r\n") {
+		return requestIdentity{}, errors.New("invalid delegation context")
+	}
+	startProof := r.Header.Values(analysis.BatchStartHeader)
+	if len(startProof) > 1 || len(r.Header.Get(analysis.BatchStartHeader)) > 16384 {
+		return requestIdentity{}, errors.New("invalid batch start context")
+	}
+	identity := requestIdentity{
+		Identity: orchestration.Identity{
+			Delegation:               delegation,
+			ServicePrincipalID:       r.Header.Get("X-OUF-Service-Principal"),
+			PrincipalID:              r.Header.Get("X-OUF-Principal-ID"),
+			TenantID:                 r.Header.Get("X-OUF-Tenant-ID"),
+			ActorType:                r.Header.Get("X-OUF-Actor-Type"),
+			AuthenticationContextRef: r.Header.Get("X-OUF-Authentication-Context-Ref"),
+			Issuer:                   r.Header.Get("X-OUF-Token-Issuer"),
+			Audience:                 r.Header.Get("X-OUF-Token-Audience"),
+			Scopes:                   strings.Fields(r.Header.Get("X-OUF-Granted-Scopes")),
+		},
+		CorrelationID:   r.Header.Get("X-Correlation-ID"),
+		IdempotencyKey:  r.Header.Get("Idempotency-Key"),
+		BatchStartProof: r.Header.Get(analysis.BatchStartHeader),
+	}
+	claims, err := trustedclaims.Read(r)
+	if err != nil {
+		return requestIdentity{}, errors.New("invalid trusted claims")
+	}
+	identity.Identity.Claims = claims
+	return identity, nil
 }

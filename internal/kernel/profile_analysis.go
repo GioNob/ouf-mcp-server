@@ -84,6 +84,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 					startErr = server.recordBatchChatCall(ctx, i.Identity, start.ID, "plan")
 				}
 				if startErr == nil {
+					if start.TableDiscoveryVersion == 1 {
+						return server.readTableMCP(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil
+					}
 					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "", ""), nil, nil
 				}
 				err = startErr
@@ -134,6 +137,21 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				}
 				if input["offset"] != nil || input["limit"] != nil {
 					return markBatchResult(analysisReadError(analysis.ErrInvalid)), nil, nil
+				}
+				if start.TableDiscoveryVersion == 1 {
+					view, _ := input["view"].(string)
+					cursor, _ := input["cursor"].(string)
+					if view == "TABLE_DETAIL" {
+						ordinal, _ := input["ordinal"].(float64)
+						return server.readTableDetail(ctx, coordinator, i.Identity, id, int(ordinal), cursor), nil, nil
+					}
+					if view == "CANDIDATES" {
+						return batchReadFailure(id, analysis.ErrInvalid), nil, nil
+					}
+					return server.readTableMCP(ctx, coordinator, i.Identity, id, view, cursor), nil, nil
+				}
+				if input["view"] == tableDraftView || input["view"] == "TABLE_DETAIL" {
+					return batchReadFailure(id, analysis.ErrScope), nil, nil
 				}
 				if analysis.FileBatchUnit(start.Profile.UnitRef) {
 					internal, _ := ctx.Value(internalWaitReadKey{}).(bool)
@@ -197,6 +215,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 			}
 			start, batch, batchErr := batchStartForRead(ctx, coordinator, i.Identity, args.AnalysisID)
 			if batch && analysis.FileBatchUnit(start.Profile.UnitRef) {
+				if start.TableDiscoveryVersion == 1 && batchErr == nil {
+					return server.readTableMCP(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil
+				}
 				if batchErr == nil {
 					batchErr = server.recordBatchChatCall(ctx, i.Identity, start.ID, "step")
 				}
