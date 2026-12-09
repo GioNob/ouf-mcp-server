@@ -3,7 +3,9 @@ package kernel
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -93,6 +95,7 @@ func TestFileUnitPreviewKeepsLegacyDistinctValuesWithBatchDisabled(t *testing.T)
 
 func TestXLSXWorksheetBatchToReview(t *testing.T) {
 	t.Setenv(analysis.FileUnitBatchSetting, "true")
+	t.Setenv(analysis.TableCatalogSetting, "")
 	ref := fixtureUnit("sheet:1")
 	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
 	pin := analysis.Profile{AssetID: unitAsset, ProfileID: ref.ProfileID, UnitRef: ref.UnitRef, Version: ref.Version,
@@ -209,5 +212,106 @@ func TestXLSXWorksheetBatchToReview(t *testing.T) {
 	})
 	if prepared["workflowState"] != "IN_REVIEW" || store.plans != 0 {
 		t.Fatal("batch did not reach onboarding review", prepared, store.plans)
+	}
+}
+
+type tableBatchAssetStore struct {
+	batchSDKStore
+	analysis.TableStore
+}
+
+func (s *tableBatchAssetStore) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, _, checksum string, _, _ int, _ int64) (analysis.TableDraft, error) {
+	start, err := s.ReadBatchStart(ctx, scope, id, checksum)
+	return analysis.TableDraft{AnalysisID: id, Start: start, Phase: "ROW_CLASSES", Revision: 1, Created: start.CreatedAt}, err
+}
+
+type tableBatchAssetIssuer struct {
+	mandateTestIssuer
+	store  *tableBatchAssetStore
+	scope  analysis.Scope
+	asset  string
+	issues atomic.Int32
+}
+
+func (g *tableBatchAssetIssuer) Issue(ctx context.Context, in analysis.BatchMandateIssue) (analysis.BatchMandateView, error) {
+	g.issues.Add(1)
+	b, valid := analysis.DecodeBatchStartBinding(in.StartBinding)
+	start, err := g.store.ReadBatchStart(ctx, g.scope, in.AnalysisID, "")
+	q := analysis.BatchEvidenceRequest{
+		Action: "issue", AnalysisID: in.AnalysisID, StartRef: in.Ref, Generation: in.Generation, CommandKey: in.CommandKey,
+		Mode: b.Mode, Installation: b.Installation, Issuer: b.Issuer, Workload: b.Workload, Scope: b.Scope,
+		Tenant: b.Tenant, Subject: b.Subject, Client: b.Client, AssetID: b.AssetID, ProfileID: b.ProfileID, SchemaHash: b.SchemaHash,
+	}
+	if !valid || err != nil || !start.Seeded || q.AssetID != g.asset || !q.Matches(start, g.scope) {
+		return analysis.BatchMandateView{}, analysis.ErrProfile
+	}
+	q.AssetID = uuid.NewString()
+	if q.Matches(start, g.scope) {
+		return analysis.BatchMandateView{}, analysis.ErrProfile
+	}
+	return g.mandateTestIssuer.Issue(ctx, in)
+}
+
+func TestFileUnitPreviewPlansCompactBatchWithBoundAsset(t *testing.T) {
+	t.Setenv(analysis.FileUnitBatchSetting, "true")
+	t.Setenv(analysis.TableCatalogSetting, strings.Repeat("a", 64))
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.example.test")
+	const granted = "ouf.managed-source.preview"
+	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
+	for unit, kind := range map[string]string{"table:0": "TABLE", "sheet:1": "SHEET"} {
+		t.Run(unit, func(t *testing.T) {
+			ref := fixtureUnit(unit)
+			store := &tableBatchAssetStore{}
+			issuer := &tableBatchAssetIssuer{store: store, scope: scope, asset: unitAsset}
+			gateway := worksheetBatchGateway(func(in orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				var selector struct{ View, ProfileID, UnitRef string }
+				if in.CapabilityID != granted || json.Unmarshal(in.Arguments, &selector) != nil ||
+					selector.View != "UNIT" || selector.ProfileID != ref.ProfileID || selector.UnitRef != ref.UnitRef {
+					t.Error("unexpected owner profile selector")
+					return orchestration.GatewayResponse{}, analysis.ErrProfile
+				}
+				return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "view": "UNIT", "sourceKind": "FILE",
+					"status": "READY", "unitKind": kind, "unitRef": ref.UnitRef, "profileId": ref.ProfileID, "profileVersion": ref.Version,
+					"schemaHash": ref.SchemaHash, "columnsHash": ref.SchemaHash, "origin": nextstep.Object{"assetId": unitAsset},
+					"columnCount": 1, "offset": 0, "hasMore": false, "columns": []nextstep.Object{{"ordinal": 0, "name": "code"}}})
+			})
+			service := &orchestration.Service{Auth: mandateTestAuth{analysisSDKAuth{}}, Admission: store, Gateway: gateway,
+				RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+			session := revisionSessionForScope(t, service, scope, granted, mandateTestIngress(t, issuer, scope, granted, true))
+			call := func(tool string, args nextstep.Object) (*mcp.CallToolResult, error) {
+				return session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+			}
+			preview, err := call("source.file.preview", nextstep.Object{"view": "UNIT", "profileId": ref.ProfileID, "unitRef": ref.UnitRef})
+			if err != nil || preview == nil || preview.IsError {
+				t.Fatal(preview, err)
+			}
+			next := checkNext(t, nextContract(t), preview)
+			args := next["arguments"].(nextstep.Object)
+			if next["tool"] != "source.analysis.plan" || next["alternatives"] != nil || len(args) != 5 ||
+				args["mode"] != analysis.BatchMode || args["tableDiscoveryVersion"] != float64(1) ||
+				args["assetId"] != unitAsset || args["unitProfileRef"].(nextstep.Object)["unitRef"] != unit {
+				t.Fatal(next)
+			}
+			wrong := maps.Clone(args)
+			wrong["assetId"], wrong["commandKey"] = uuid.NewString(), uuid.NewString()
+			result, err := call("source.analysis.plan", wrong)
+			if err != nil || result == nil || !result.IsError || ownerObject(result)["code"] != analysis.SafeError(analysis.ErrProfile) {
+				t.Fatal(result, err)
+			}
+			for range 2 {
+				result, err = call("source.analysis.plan", args)
+				if err != nil || result == nil || result.IsError || ownerObject(result)["phase"] != "ROW_CLASSES" {
+					t.Fatal(result, err)
+				}
+			}
+			missing := maps.Clone(args)
+			delete(missing, "assetId")
+			if result, err := call("source.analysis.plan", missing); err == nil && (result == nil || !result.IsError) {
+				t.Fatal("FILE plan accepted without assetId")
+			}
+			if got := issuer.issues.Load(); got != 1 {
+				t.Fatalf("issue calls = %d, want one for the valid start and its replay", got)
+			}
+		})
 	}
 }

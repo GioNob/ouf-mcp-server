@@ -147,6 +147,8 @@ func get(obs, input Object, paths string) any {
 		return incompleteColumn(obs) != nil
 	case "#fileUnitBatchEnabled":
 		return analysis.FileUnitBatchEnabled()
+	case "#tableDiscoveryEnabled":
+		return analysis.ValidTableCatalogHash(analysis.TableCatalogHash()) && analysis.TableReviewOrigin() != ""
 	case "#distinctCursor":
 		// An absent continuation must fail the cursor branch even though
 		// a fresh COLUMNS request would otherwise validate without it.
@@ -346,6 +348,8 @@ func (e Engine) project(r manifest.Rule, obs, input Object) Object {
 			value = uuid.NewString()
 		case "#zero":
 			value = 0
+		case "#one":
+			value = 1
 		case "#unitProfileRef":
 			value = profileRef(obs)
 		case "#batchSchemaHash":

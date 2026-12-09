@@ -81,6 +81,8 @@ func main() {
 		}
 		return batchChecksums(prior)
 	}
+	const beforeCompactAsset = "085611c93fe0a81dd4a33dcb8a32bb549647fab1"
+	dt7BeforeAsset, dt7BeforeAssetConversation, dt7BeforeAssetReleased := previousBatch(beforeCompactAsset, 0), previousBatch(beforeCompactAsset, 1), previousBatch(beforeCompactAsset, 2)
 	const beforeTableDraftReview = "cc791bf1e240552abd95d17f2f0f9ebf803d0822"
 	dt7, dt7Conversation, dt7Released := previousBatch(beforeTableDraftReview, 0), previousBatch(beforeTableDraftReview, 1), previousBatch(beforeTableDraftReview, 2)
 	const beforeCompactTableAssess = "828c8fbfe71506100b7bc580f079cf3d381d0fdf"
@@ -130,9 +132,12 @@ func AnalysisManifests(current string) []string {
 	}
 	for i, geo := range geoPackage {
 		older := []string{service[i], batchMandate[i], batchDecide[i], discovery[i], history[i], onboarding[i], previous[i], legacy}
-		add(current[i], append([]string{extractionUnit[i], dt7FullAssess[i], dt7[i], dt2[i], fileBatch[i], prior[i], geo}, older...))
-		add(conversation[i], append([]string{extractionUnit[i], dt7FullAssessConversation[i], dt7Conversation[i], dt2Conversation[i], fileBatchConversation[i], priorConversation[i], geo}, older...))
-		add(released[i], append([]string{extractionUnit[i], dt7FullAssessReleased[i], dt7Released[i], dt2Released[i], fileBatchReleased[i], priorReleased[i], geo, conversation[i], dt7FullAssessConversation[i], dt7Conversation[i], dt2Conversation[i], fileBatchConversation[i], priorConversation[i]}, older...))
+		add(current[i], append([]string{extractionUnit[i], dt7BeforeAsset[i], dt7FullAssess[i], dt7[i], dt2[i], fileBatch[i], prior[i], geo}, older...))
+		add(conversation[i], append([]string{extractionUnit[i], dt7BeforeAssetConversation[i], dt7FullAssessConversation[i], dt7Conversation[i], dt2Conversation[i], fileBatchConversation[i], priorConversation[i], geo}, older...))
+		add(released[i], append([]string{extractionUnit[i], dt7BeforeAssetReleased[i], dt7FullAssessReleased[i], dt7Released[i], dt2Released[i], fileBatchReleased[i], priorReleased[i], geo, conversation[i], dt7BeforeAssetConversation[i], dt7FullAssessConversation[i], dt7Conversation[i], dt2Conversation[i], fileBatchConversation[i], priorConversation[i]}, older...))
+		add(dt7BeforeAsset[i], append([]string{extractionUnit[i], dt7FullAssess[i], dt7[i], dt2[i], fileBatch[i], prior[i], geo}, older...))
+		add(dt7BeforeAssetConversation[i], append([]string{extractionUnit[i], dt7FullAssessConversation[i], dt7Conversation[i], dt2Conversation[i], fileBatchConversation[i], priorConversation[i], geo}, older...))
+		add(dt7BeforeAssetReleased[i], append([]string{extractionUnit[i], dt7FullAssessReleased[i], dt7Released[i], dt2Released[i], fileBatchReleased[i], priorReleased[i], geo, dt7BeforeAssetConversation[i], dt7FullAssessConversation[i], dt7Conversation[i], dt2Conversation[i], fileBatchConversation[i], priorConversation[i]}, older...))
 		add(dt2[i], append([]string{extractionUnit[i], fileBatch[i], prior[i], geo}, older...))
 		add(dt2Conversation[i], append([]string{extractionUnit[i], fileBatchConversation[i], priorConversation[i], geo}, older...))
 		add(dt2Released[i], append([]string{extractionUnit[i], fileBatchReleased[i], priorReleased[i], geo, dt2Conversation[i], fileBatchConversation[i], priorConversation[i]}, older...))

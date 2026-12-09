@@ -106,7 +106,7 @@ func mandateTestIngress(t *testing.T, issuer analysis.BatchMandateGateway, ident
 					w.WriteHeader(http.StatusBadRequest)
 					return
 				}
-				if b.UnitProfileRef != nil && b.UnitProfileRef.UnitRef == "collection:0" {
+				if b.UnitProfileRef != nil {
 					b.ProfileID, b.SchemaHash = b.UnitProfileRef.ProfileID, strings.TrimPrefix(b.UnitProfileRef.SchemaHash, "sha256:")
 				}
 				b.Installation, b.Workload, b.Issuer, b.Audience = "fixture", "mcp-workload", "issuer", "gateway"
@@ -121,7 +121,7 @@ func mandateTestIngress(t *testing.T, issuer analysis.BatchMandateGateway, ident
 	}
 }
 
-// Model both the current Gateway start rules and the proposed file unit form.
+// Model both the legacy Gateway start rules and the file unit forms.
 // The file form is opt-in and still goes through signed binding and issue.
 func validFixtureStart(raw json.RawMessage, b analysis.BatchStartBinding, fileUnits bool) bool {
 	var args map[string]json.RawMessage
@@ -157,7 +157,16 @@ func validFixtureStart(raw json.RawMessage, b analysis.BatchStartBinding, fileUn
 	if ref.UnitRef == "collection:0" {
 		return exact("mode unitProfileRef commandKey", "")
 	}
+	if args["tableDiscoveryVersion"] != nil {
+		if !fileUnits || !analysis.FileBatchUnit(ref.UnitRef) || !analysis.CanonicalUUID(b.AssetID) || string(args["tableDiscoveryVersion"]) != "1" {
+			return false
+		}
+		const required = "mode assetId commandKey unitProfileRef tableDiscoveryVersion"
+		return exact(required, "descriptions") ||
+			exact(required+" profileId schemaHash", "descriptions") &&
+				b.ProfileID == ref.ProfileID && "sha256:"+b.SchemaHash == ref.SchemaHash
+	}
 	return fileUnits && analysis.FileBatchUnit(ref.UnitRef) && legacy && b.ProfileID == ref.ProfileID &&
 		"sha256:"+b.SchemaHash == ref.SchemaHash &&
-		exact("mode assetId profileId schemaHash commandKey unitProfileRef", "descriptions rowClass tableDiscoveryVersion")
+		exact("mode assetId profileId schemaHash commandKey unitProfileRef", "descriptions rowClass")
 }

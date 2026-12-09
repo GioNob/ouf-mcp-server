@@ -16,7 +16,7 @@ func TestInputConstraintMatchesPublishedOneOfBranches(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"source.analysis.plan":              {"(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash)", "(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash, unitProfileRef)", "(assetId, expectedRevision, profileId, work)", "(expectedRevision, unitProfileRef, work)", "(commandKey, replanOf)", "(column, commandKey, intent, replanOf, requestId)", "(commandKey, mode=BATCH_V1, unitProfileRef)", "(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash, tableDiscoveryVersion=1, unitProfileRef)", "(commandKey, mode=BATCH_V1, tableDiscoveryVersion=1, unitProfileRef)"},
+		"source.analysis.plan":              {"(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash)", "(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash, unitProfileRef)", "(assetId, expectedRevision, profileId, work)", "(expectedRevision, unitProfileRef, work)", "(commandKey, replanOf)", "(column, commandKey, intent, replanOf, requestId)", "(commandKey, mode=BATCH_V1, unitProfileRef)", "(assetId, commandKey, mode=BATCH_V1, profileId, schemaHash, tableDiscoveryVersion=1, unitProfileRef)", "(assetId, commandKey, mode=BATCH_V1, tableDiscoveryVersion=1, unitProfileRef)"},
 		"source.analysis.read":              {"(analysisId)", "(analysisId, view=STATUS)", "(analysisId, view=SUMMARY)", "(analysisId, cursor, view=SUMMARY)", "(analysisId, cursor)", "(analysisId, view=BATCH)", "(analysisId, cursor, view=BATCH)", "(analysisId, batchId, cursor, ordinal, view=CANDIDATES)", "(analysisId, view=TABLE_DRAFT)", "(analysisId, view=TABLE_DETAIL)"},
 		"source.analysis.decide":            {"(analysisId, batchId, commandKey, decisions, expectedRevision)", "(analysisId, batchId, commandKey, expectedRevision, rowClassChoice)"},
 		"ouf.operations.incidents":          {"()", "(snapshot=true)", "(cursor)", "(coverage=true, snapshot=true)", "(coverage=true, cursor)", "(resumeFrom)"},
@@ -125,6 +125,7 @@ func TestAnalysisPlanInputFormsAreExclusive(t *testing.T) {
 		work := []any{map[string]any{"tool": "semantic.search", "columns": []any{0}, "arguments": map[string]any{"q": "name"}}}
 		unit := map[string]any{"profileId": key, "profileVersion": 2, "unitRef": "sheet:1", "schemaHash": hash}
 		csvUnit := map[string]any{"profileId": key, "profileVersion": 2, "unitRef": "table:0", "schemaHash": hash}
+		apiUnit := map[string]any{"profileId": key, "profileVersion": 2, "unitRef": "collection:0", "schemaHash": hash}
 		for _, tc := range []struct {
 			args map[string]any
 			want bool
@@ -135,6 +136,14 @@ func TestAnalysisPlanInputFormsAreExclusive(t *testing.T) {
 			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key}, true},
 			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": unit}, true},
 			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": csvUnit}, true},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "commandKey": key, "tableDiscoveryVersion": 1, "unitProfileRef": csvUnit}, true},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "commandKey": key, "tableDiscoveryVersion": 1, "unitProfileRef": unit}, true},
+			{map[string]any{"mode": "BATCH_V1", "commandKey": key, "tableDiscoveryVersion": 1, "unitProfileRef": csvUnit}, false},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "commandKey": key, "tableDiscoveryVersion": 1, "unitProfileRef": csvUnit}, false},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "schemaHash": id, "commandKey": key, "tableDiscoveryVersion": 1, "unitProfileRef": csvUnit}, false},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "tableDiscoveryVersion": 1, "unitProfileRef": csvUnit}, true},
+			{map[string]any{"mode": "BATCH_V1", "commandKey": key, "unitProfileRef": apiUnit}, true},
+			{map[string]any{"mode": "BATCH_V1", "assetId": key, "commandKey": key, "tableDiscoveryVersion": 1, "unitProfileRef": apiUnit}, false},
 			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": csvUnit,
 				"descriptions": map[string]any{"0": "Codice univoco della scuola"}, "rowClass": "urn:fixture:school"}, true},
 			{map[string]any{"mode": "BATCH_V1", "assetId": key, "profileId": key, "schemaHash": id, "commandKey": key, "unitProfileRef": csvUnit,

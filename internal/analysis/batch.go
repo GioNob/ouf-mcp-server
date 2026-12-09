@@ -98,6 +98,10 @@ func FileUnitBatchEnabled() bool {
 	return strings.EqualFold(os.Getenv(FileUnitBatchSetting), "true")
 }
 
+func ValidTableCatalogHash(hash string) bool {
+	return unitHash.MatchString(hash) || ValidBatchHash(hash)
+}
+
 type BatchStore interface {
 	ReadBatchStart(context.Context, Scope, string, string) (BatchStart, error)
 	LookupBatchStartCommand(context.Context, Scope, string, string, string) (BatchStart, bool, error)
@@ -155,20 +159,8 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if discovery.TableDiscoveryVersion != 0 && (discovery.TableDiscoveryVersion != 1 || unit == nil || !unit.Valid() || !FileBatchUnit(unit.UnitRef) || discovery.RowClass != "") {
 		return BatchStart{}, ErrInvalid
 	}
-	if discovery.TableDiscoveryVersion == 1 && asset == "" && profile == "" && hash == "" {
-		sum, err := c.Manifest.Checksum()
-		if err != nil {
-			return BatchStart{}, err
-		}
-		body, err := c.readOwnedProfilePage(ctx, i, sum, "", unit.ProfileID, unit, 0, 1)
-		if err != nil {
-			return BatchStart{}, err
-		}
-		pin, _, err := verifiedProfilePage(body, "", unit.ProfileID, unit, Profile{}, 0, 1, true)
-		if err != nil {
-			return BatchStart{}, err
-		}
-		asset, profile, hash = pin.AssetID, unit.ProfileID, strings.TrimPrefix(unit.SchemaHash, "sha256:")
+	if discovery.TableDiscoveryVersion == 1 && profile == "" && hash == "" {
+		profile, hash = unit.ProfileID, strings.TrimPrefix(unit.SchemaHash, "sha256:")
 	}
 	collection := unit != nil && unit.UnitRef == "collection:0"
 	if collection {
@@ -237,7 +229,7 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		if reviewOrigin == "" {
 			return BatchStart{}, ErrUnavailable
 		}
-		if !unitHash.MatchString(catalogHash) && !ValidBatchHash(catalogHash) {
+		if !ValidTableCatalogHash(catalogHash) {
 			return BatchStart{}, ErrUnavailable
 		}
 	}
