@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
@@ -67,7 +70,7 @@ func TestTableDraftCanonicalNextAcrossPagesAndByteLimit(t *testing.T) {
 		}
 		link, _ := url.Parse(next["human"].(nextstep.Object)["reviewUrl"].(string))
 		if next["action"] != "WAIT_FOR_HUMAN" || next["actor"] != "HUMAN_THS" || next["reasonCode"] != analysis.TableReviewRequired ||
-			link.Path != "/trusted-human/table-review/"+reviewID {
+			link.Path != "/trusted-human/table-review/" || link.RawQuery != "tableReviewId="+reviewID {
 			t.Fatal(next)
 		}
 		packed, err := server.packTablePage(page, 8, func(last int) string {
@@ -113,6 +116,162 @@ func TestTableDraftCanonicalNextAcrossPagesAndByteLimit(t *testing.T) {
 		next["reasonCode"] != analysis.TableAssessBindingStale || target["ordinal"] != float64(13) {
 		t.Fatal(next)
 	}
+}
+
+func TestTableReviewProjectionMatchesTHS(t *testing.T) {
+	draft := analysis.TableDraft{ReviewID: uuid.NewString(), RowClass: analysis.TableRowClass{
+		ClassRef: "urn:school", State: "SELECT",
+		Candidates: []analysis.TableClassCandidate{{ClassRef: "urn:school"}, {ClassRef: "urn:site"}},
+	}}
+	raw, err := json.Marshal(projectTableDraft(draft))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var card struct {
+		ReviewID string `json:"tableReviewId"`
+		RowClass struct {
+			Preferred    analysis.TableClassCandidate
+			Alternatives []analysis.TableClassCandidate
+			Candidates   json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(raw, &card); err != nil || card.ReviewID != draft.ReviewID ||
+		card.RowClass.Preferred.ClassRef != "urn:school" || len(card.RowClass.Alternatives) != 1 ||
+		card.RowClass.Alternatives[0].ClassRef != "urn:site" || card.RowClass.Candidates != nil {
+		t.Fatal(string(raw), err)
+	}
+	want := "https://ths.example.test/trusted-human/table-review/?tableReviewId=" + draft.ReviewID
+	if got := tableReviewURL("https://ths.example.test", draft.ReviewID); got != want {
+		t.Fatal(got, want)
+	}
+}
+
+func TestTableDraftStatusFitsWithMaximumClassRefs(t *testing.T) {
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := newWorkflowServer(mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil), snapshot, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cap := range snapshot.ToolEligible() {
+		if cap.ToolName == "source.analysis.decide" || cap.ToolName == "source.analysis.read" {
+			registerAnalysisTool(server, cap, snapshot, nil)
+		}
+	}
+	id := strings.Repeat("a", 64)
+	draft := analysis.TableDraft{AnalysisID: id, ReviewID: uuid.NewString(), Revision: 9, Phase: "CLASS_CHOICE",
+		Start: analysis.BatchStart{Mandate: analysis.BatchMandate{State: "PENDING"}}}
+	for n := range 5 {
+		ref := fmt.Sprintf("urn:%d:%s", n, strings.Repeat("x", 2042))
+		if !analysis.ValidTableReference(ref) || len(ref) != 2048 {
+			t.Fatal("invalid fixture ref")
+		}
+		draft.RowClass.Candidates = append(draft.RowClass.Candidates, analysis.TableClassCandidate{ClassRef: ref})
+	}
+	scope := orchestration.Identity{ServicePrincipalID: "client", PrincipalID: "human", TenantID: "tenant"}
+	store := tableReadFixture{draft: draft}
+	c := analysis.Coordinator{Store: store}
+	ctx := t.Context()
+	status := server.readTableMCP(ctx, c, scope, id, "STATUS", "")
+	status.StructuredContent.(nextstep.Object)["next"] = status.Meta[batchNextMeta]
+	status = server.finalizeBatch("source.analysis.read", status)
+	wire, err := json.Marshal(boundedBatchWire{CallToolResult: status, tool: "source.analysis.read"})
+	body := ownerObject(status)
+	if err != nil || status.IsError || len(wire) > analysis.BatchMaxResultBytes || body["phase"] != draft.Phase ||
+		body["tableDraft"].(nextstep.Object)["truncated"] != true {
+		t.Fatal(len(wire), err, status.IsError, body)
+	}
+	var full strings.Builder
+	for cursor := ""; ; {
+		result := server.readTableDetail(ctx, c, scope, id, -1, cursor)
+		body := ownerObject(result)
+		if result.IsError || !reflect.DeepEqual(result.Meta[batchNextMeta], server.tableNext(ctx, draft)) {
+			t.Fatal(body, result.Meta)
+		}
+		full.WriteString(body["tableDetail"].(nextstep.Object)["text"].(string))
+		cursor, _ = body["nextCursor"].(string)
+		if cursor == "" {
+			break
+		}
+	}
+	var row tableClassProjection
+	if err := json.Unmarshal([]byte(full.String()), &row); err != nil || !reflect.DeepEqual(row.Alternatives, draft.RowClass.Candidates) {
+		t.Fatal("full class references did not survive pagination", err, len(row.Alternatives))
+	}
+}
+
+type tableReadFixture struct {
+	analysis.Store
+	analysis.TableStore
+	draft analysis.TableDraft
+}
+
+func (s tableReadFixture) ReadTableDraft(_ context.Context, _ analysis.Scope, id, _, _ string, _, _ int, revision int64) (analysis.TableDraft, error) {
+	if id != s.draft.AnalysisID {
+		return analysis.TableDraft{}, errors.New("unexpected analysis")
+	}
+	if revision != 0 && revision != s.draft.Revision {
+		return analysis.TableDraft{}, analysis.ErrExpired
+	}
+	return s.draft, nil
+}
+
+func TestTableDraftPostgresPlanAndReplayRecordUsage(t *testing.T) {
+	t.Setenv(analysis.FileUnitBatchSetting, "true")
+	t.Setenv(analysis.TableCatalogSetting, strings.Repeat("f", 64))
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.example.test")
+	db, _ := summaryTestStore(t, isolatedSummaryTestDSN(t))
+	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "table-plan", Tenant: "fixture"}
+	pin := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), UnitRef: "table:0",
+		Version: 1, SchemaHash: "sha256:" + strings.Repeat("a", 64), ColumnCount: 32}
+	gateway := worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		var args struct{ Offset, Limit int }
+		if r.CapabilityID != "ouf.managed-source.preview" || json.Unmarshal(r.Arguments, &args) != nil {
+			return orchestration.GatewayResponse{}, fmt.Errorf("unexpected profile request")
+		}
+		end := min(args.Offset+args.Limit, pin.ColumnCount)
+		var columns []nextstep.Object
+		for ordinal := args.Offset; ordinal < end; ordinal++ {
+			columns = append(columns, nextstep.Object{"ordinal": ordinal, "name": fmt.Sprintf("col%d", ordinal), "dataType": "string"})
+		}
+		raw, err := json.Marshal(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "view": "UNIT", "status": "READY",
+			"origin": nextstep.Object{"assetId": pin.AssetID}, "profileId": pin.ProfileID, "profileVersion": pin.Version, "unitRef": pin.UnitRef,
+			"unitKind": "TABLE", "schemaHash": pin.SchemaHash, "columnsHash": "sha256:" + strings.Repeat("b", 64),
+			"columnCount": pin.ColumnCount, "offset": args.Offset, "hasMore": end < pin.ColumnCount, "nextOffset": end, "columns": columns})
+		return orchestration.GatewayResponse{Status: http.StatusOK, Body: raw}, err
+	})
+	service := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{&batchProfileAuth{}},
+		Admission: db, Gateway: gateway, FingerprintKey: make([]byte, 32)}
+	session := revisionSessionForScope(t, service, scope, batchWorkerScopes,
+		mandateTestIngress(t, &mandateTestIssuer{}, scope, batchWorkerScopes, true))
+	args := nextstep.Object{"mode": analysis.BatchMode, "tableDiscoveryVersion": 1, "commandKey": uuid.NewString(),
+		"assetId": pin.AssetID, "profileId": pin.ProfileID, "schemaHash": strings.TrimPrefix(pin.SchemaHash, "sha256:"),
+		"unitProfileRef": analysis.UnitProfileRef{ProfileID: pin.ProfileID, Version: pin.Version, UnitRef: pin.UnitRef, SchemaHash: pin.SchemaHash}}
+	id := analysis.BatchIDForVersion(scope, pin, mandateTestEpoch, 1)
+	for range 2 {
+		body := callBatchDecisionFixture(t, session, "source.analysis.plan", args, false)
+		if body["analysisId"] != id || body["phase"] != "ROW_CLASSES" || body["tableDraft"] == nil {
+			t.Fatal(body)
+		}
+	}
+	var calls int
+	err := db.Pool().QueryRow(t.Context(), `select plan_calls from ouf_mcp.analysis_batch_usage where analysis_id=$1`, id).Scan(&calls)
+	if err != nil || calls != 2 {
+		t.Fatal(calls, err)
+	}
+	t.Run("context-only ADD from another client", func(t *testing.T) {
+		alternate := scope
+		alternate.Service = "ouf-ths"
+		other := revisionSessionForScope(t, service, alternate, decisionScopes)
+		input := nextstep.Object{"batchAction": "ADD", "reviewContextRef": id, "commandKey": uuid.NewString(),
+			"item": nextstep.Object{"revisionId": uuid.NewString(), "validationRunId": uuid.NewString(), "expectedRowVersion": 0}}
+		body := callBatchDecisionFixture(t, other, "semantic.approval.request", input, true)
+		if body["code"] != analysis.SafeError(analysis.ErrScope) {
+			t.Fatal(body)
+		}
+	})
 }
 
 func TestTableDecisionEnvelopeExcludesSecondFormAndLegacyPair(t *testing.T) {

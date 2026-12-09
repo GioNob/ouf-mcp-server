@@ -7,8 +7,35 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
+
+// BeginTableAdoption fences the exact revision read before the authority check.
+// The lease persists if the caller exits before it can release the fence.
+func (s *Store) BeginTableAdoption(ctx context.Context, draft analysis.TableDraft, until time.Time) (string, error) {
+	m := draft.Start.Mandate
+	fence := uuid.NewString()
+	tag, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft d set fence=$2,lease_until=$3
+ from ouf_mcp.analysis_batch_mandate m where d.analysis_id=$1 and m.analysis_id=d.analysis_id
+ and d.phase='DRAFT' and d.revision=$4 and (d.lease_until is null or d.lease_until<=clock_timestamp())
+ and $3::timestamptz>clock_timestamp() and $3<=to_timestamp($7::bigint/1000.0)
+ and m.state='ACTIVE' and m.generation=$5 and m.mandate_ref::text=$6 and m.mandate_binding=$8`,
+		draft.AnalysisID, fence, until, draft.Revision, m.Generation, m.Ref, m.BoundView().ExpiresAtMs, m.Binding)
+	if err != nil {
+		return "", err
+	}
+	if tag.RowsAffected() != 1 {
+		return "", analysis.ErrConflict
+	}
+	return fence, nil
+}
+
+func (s *Store) FinishTableAdoption(ctx context.Context, id, fence string) error {
+	_, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set fence=null,lease_until=null
+ where analysis_id=$1 and fence=$2`, id, fence)
+	return err
+}
 
 func (s *Store) ReadTableAdoptionCandidate(ctx context.Context, scope analysis.Scope, checksum, analysisID, ref string) (analysis.TableDraft, int, analysis.TableCandidate, error) {
 	var candidate analysis.TableCandidate
@@ -71,9 +98,9 @@ func (s *Store) ReadTableAssessmentTarget(ctx context.Context, scope analysis.Sc
 	}
 	c := in.Candidate
 	lookup := []analysis.TableCandidateRef{c}
-	err = tx.QueryRow(ctx, `select row from ouf_mcp.analysis_table_item i cross join lateral jsonb_array_elements(i.work->'sources') as elements(row)
- where i.analysis_id=$1 and i.work->'sources' @> $2::jsonb and row @> ($2::jsonb->0)
- and ($3::text<>'' or not (row ? 'requestId')) order by i.ordinal limit 1`, in.AnalysisID, lookup, c.RequestID).Scan(&source)
+	err = tx.QueryRow(ctx, `select origin from ouf_mcp.analysis_table_item i cross join lateral jsonb_array_elements(i.work->'sources') as elements(origin)
+ where i.analysis_id=$1 and i.work->'sources' @> $2::jsonb and origin @> ($2::jsonb->0)
+ and ($3::text<>'' or not (origin ? 'requestId')) order by i.ordinal limit 1`, in.AnalysisID, lookup, c.RequestID).Scan(&source)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = analysis.ErrScope
 	}
@@ -101,7 +128,8 @@ func (s *Store) RecordTableAssessment(ctx context.Context, scope analysis.Scope,
 	if err != nil {
 		return draft, err
 	}
-	if draft.Revision != in.ExpectedRevision || !tableAssessmentTargetMatches(draft, in) || draft.CatalogHash != analysis.TableCatalogHash() ||
+	if draft.Revision != in.ExpectedRevision || now.Before(draft.LeaseUntil) ||
+		!tableAssessmentTargetMatches(draft, in) || draft.CatalogHash != analysis.TableCatalogHash() ||
 		draft.RowClass.ClassRef != candidate.SubjectRef || draft.Start.Mandate.State != "ACTIVE" ||
 		now.UnixMilli() >= draft.Start.Mandate.BoundView().ExpiresAtMs {
 		return draft, analysis.ErrConflict
@@ -128,6 +156,7 @@ func (s *Store) RecordTableAssessment(ctx context.Context, scope analysis.Scope,
 		if err == nil {
 			draft.Revision++
 			draft.StaleAssessment = nil
+			draft.AllowedActions = []string{"submit"}
 		}
 		return draft, err
 	}

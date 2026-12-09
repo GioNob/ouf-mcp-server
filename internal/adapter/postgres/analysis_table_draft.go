@@ -23,7 +23,8 @@ func seedTableDraft(ctx context.Context, tx pgx.Tx, scope analysis.Scope, checks
 	if err != nil {
 		return err
 	}
-	tag, err := tx.Exec(ctx, `with head as (
+	var count int
+	err = tx.QueryRow(ctx, `with head as (
   insert into ouf_mcp.analysis_table_draft(analysis_id,review_id,total,pending,due_at,catalog_hash,review_origin)
   values($1,$2,$3,$3,transaction_timestamp(),$9,$10) returning analysis_id
  ), items as (
@@ -35,10 +36,10 @@ func seedTableDraft(ctx context.Context, tx pgx.Tx, scope analysis.Scope, checks
   where p.service_principal_id=$4 and p.principal_id=$5 and p.tenant_id=$6
   and p.manifest_checksum=any($7::char(64)[]) and p.profile=$8
   returning ordinal
- ) insert into ouf_mcp.analysis_counts(analysis_id,seq,total,pending,onboarding)
- select $1,1,count(*),count(*),true from items having count(*)=$3`,
-		start.ID, uuid.NewString(), start.Profile.ColumnCount, scope.Service, scope.Principal, scope.Tenant, manifest.AnalysisManifests(checksum), pin, start.TableCatalogHash, start.TableReviewOrigin)
-	if err == nil && tag.RowsAffected() != 1 {
+ ) select count(*) from items`,
+		start.ID, uuid.NewString(), start.Profile.ColumnCount, scope.Service, scope.Principal, scope.Tenant, manifest.AnalysisManifests(checksum), pin, start.TableCatalogHash, start.TableReviewOrigin).Scan(&count)
+	// dt2 requires an analysis_counts row to claim a mandate for expiry.
+	if err == nil && count != start.Profile.ColumnCount {
 		return analysis.ErrProfile
 	}
 	return err
@@ -47,14 +48,20 @@ func seedTableDraft(ctx context.Context, tx pgx.Tx, scope analysis.Scope, checks
 const tableHeadSQL = `select d.analysis_id,d.review_id::text,d.review_origin,d.revision,d.phase,d.catalog_hash,d.row_class,d.reason_code,
  d.mapping_hash,d.total,d.pending,d.semantic_required,coalesce(d.semantic_work->>'stage'='DONE',false),
  coalesce(d.semantic_work->>'batchId',''),coalesce(d.semantic_work->>'previousBatchId',''),d.semantic_work->'priorBatchIds',
- (d.semantic_work->>'staleOrdinal')::int,case when d.phase='SUBMITTED' then d.semantic_due else d.due_at end,p.created_at,p.service_principal_id
+ (d.semantic_work->>'staleOrdinal')::int,case when d.phase='SUBMITTED' then d.semantic_due else d.due_at end,p.created_at,p.service_principal_id,d.lease_until
  from ouf_mcp.analysis_table_draft d join ouf_mcp.profile_analysis p using(analysis_id)
  where p.principal_id=$1 and p.tenant_id=$2 and
  (d.review_id=nullif($3,'')::uuid or ($3='' and d.analysis_id=$4 and p.service_principal_id=$5))`
 
+func (s *Store) IsTableReviewContext(ctx context.Context, id string) (bool, error) {
+	var exists bool
+	err := s.pool.QueryRow(ctx, `select exists(select from ouf_mcp.analysis_table_draft where analysis_id=$1)`, id).Scan(&exists)
+	return exists, err
+}
+
 func readTableHead(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, review, checksum string, lock bool) (analysis.TableDraft, error) {
 	var draft analysis.TableDraft
-	var due *time.Time
+	var due, leaseUntil *time.Time
 	var requires int
 	var ownerService string
 	var staleOrdinal *int
@@ -65,7 +72,7 @@ func readTableHead(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, rev
 	err := tx.QueryRow(ctx, query, scope.Principal, scope.Tenant, review, id, scope.Service).Scan(
 		&draft.AnalysisID, &draft.ReviewID, &draft.ReviewOrigin, &draft.Revision, &draft.Phase, &draft.CatalogHash, &draft.RowClass, &draft.Reason,
 		&draft.MappingHash, &draft.Counts.Total, &draft.Counts.Pending, &requires, &draft.SemanticPrepared, &draft.SemanticBatchID,
-		&draft.PreviousSemanticBatchID, &draft.PriorSemanticBatchIDs, &staleOrdinal, &due, &draft.Created, &ownerService)
+		&draft.PreviousSemanticBatchID, &draft.PriorSemanticBatchIDs, &staleOrdinal, &due, &draft.Created, &ownerService, &leaseUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return draft, analysis.ErrScope
 	}
@@ -76,6 +83,9 @@ func readTableHead(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, rev
 	draft.Start, err = readBatchStart(ctx, tx, scope, draft.AnalysisID, checksum)
 	if due != nil {
 		draft.Due = *due
+	}
+	if leaseUntil != nil {
+		draft.LeaseUntil = *leaseUntil
 	}
 	draft.ProfileRef = &analysis.UnitProfileRef{ProfileID: draft.Start.Profile.ProfileID, Version: draft.Start.Profile.Version, UnitRef: draft.Start.Profile.UnitRef, SchemaHash: draft.Start.Profile.SchemaHash}
 	draft.SemanticCount = requires
@@ -211,7 +221,7 @@ func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id,
 	if used {
 		return receipt, analysis.ErrKeyReuse
 	}
-	if command.Revision != draft.Revision || draft.Phase == "CONFIRMED" {
+	if command.Revision != draft.Revision || draft.Phase == "CONFIRMED" || now.Before(draft.LeaseUntil) {
 		return receipt, analysis.ErrConflict
 	}
 	if command.Choice != nil {

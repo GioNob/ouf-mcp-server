@@ -141,16 +141,19 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				if start.TableDiscoveryVersion == 1 {
 					view, _ := input["view"].(string)
 					cursor, _ := input["cursor"].(string)
-					if view == "TABLE_DETAIL" {
-						ordinal, _ := input["ordinal"].(float64)
-						return server.readTableDetail(ctx, coordinator, i.Identity, id, int(ordinal), cursor), nil, nil
+					if view == tableDetailView {
+						ordinal := -1
+						if value, ok := input["ordinal"].(float64); ok {
+							ordinal = int(value)
+						}
+						return server.readTableDetail(ctx, coordinator, i.Identity, id, ordinal, cursor), nil, nil
 					}
 					if view == "CANDIDATES" {
 						return batchReadFailure(id, analysis.ErrInvalid), nil, nil
 					}
 					return server.readTableMCP(ctx, coordinator, i.Identity, id, view, cursor), nil, nil
 				}
-				if input["view"] == tableDraftView || input["view"] == "TABLE_DETAIL" {
+				if input["view"] == tableDraftView || input["view"] == tableDetailView {
 					return batchReadFailure(id, analysis.ErrScope), nil, nil
 				}
 				if analysis.FileBatchUnit(start.Profile.UnitRef) {

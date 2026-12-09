@@ -257,7 +257,7 @@ func (s *Store) RecordBatchChatCall(ctx context.Context, scope analysis.Scope, i
 	tag, err := s.pool.Exec(ctx, `insert into ouf_mcp.analysis_batch_usage(analysis_id,plan_calls,read_calls,wait_calls,step_calls,provider_limit)
 		select p.analysis_id,($5='plan')::int,($5='read')::int,($5='wait')::int,($5='step')::int,$6
 		from ouf_mcp.profile_analysis p where p.analysis_id=$1 and p.service_principal_id=$2 and p.principal_id=$3 and p.tenant_id=$4
-		and p.profile->>'mode'='BATCH_V1' and $5 in ('plan','read','wait','step')
+		and p.profile->>'mode' in ('BATCH_V1','TABLE_DISCOVERY_V1') and $5 in ('plan','read','wait','step')
 		on conflict(analysis_id) do update set
 		plan_calls=analysis_batch_usage.plan_calls+excluded.plan_calls,
 		read_calls=analysis_batch_usage.read_calls+excluded.read_calls,

@@ -46,6 +46,8 @@ type TableAssessmentStore interface {
 	ReadTableAssessmentTarget(context.Context, Scope, string, TableAssessInput) (TableDraft, TableWorkItem, TableWorkOption, error)
 	RecordTableAssessment(context.Context, Scope, string, TableAssessInput, TableCandidate, time.Time) (TableDraft, error)
 	ReadTableAdoptionCandidate(context.Context, Scope, string, string, string) (TableDraft, int, TableCandidate, error)
+	BeginTableAdoption(context.Context, TableDraft, time.Time) (string, error)
+	FinishTableAdoption(context.Context, string, string) error
 }
 
 func (w BatchWorker) AdoptTableAssessment(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, ordinal int, candidate TableCandidate, commandKey string) (json.RawMessage, error) {

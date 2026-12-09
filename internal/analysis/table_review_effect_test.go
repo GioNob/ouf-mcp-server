@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,6 +14,70 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
+
+type expiredTableReviewStore struct {
+	BatchWorkerStore
+	TableReviewEffects
+	job    TableReviewJob
+	paused bool
+}
+
+func (s *expiredTableReviewStore) ClaimTableReviewEffect(context.Context, Scope, string, string, time.Time) (TableReviewJob, error) {
+	return s.job, nil
+}
+
+func (s *expiredTableReviewStore) FinishTableReviewEffect(_ context.Context, job TableReviewJob, due, _ time.Time, code string) error {
+	s.paused = due.IsZero() && code == TableAssessBindingStale && job.Ordinal == s.job.Ordinal &&
+		job.Effect.Stage == "ADOPT" && !job.Effect.Sent
+	return nil
+}
+
+type tableReviewMandateCheck struct {
+	BatchMandateGateway
+	view   BatchMandateView
+	onRead func()
+}
+
+func (g tableReviewMandateCheck) Read(context.Context, BatchMandateKey) (BatchMandateView, error) {
+	g.onRead()
+	return g.view, nil
+}
+
+func TestTableReviewAssessmentExpiryPausesBeforeAdoption(t *testing.T) {
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	startRef := uuid.NewString()
+	view := BatchMandateView{Ref: uuid.NewString(), Generation: 1, Version: 1, State: "ACTIVE",
+		AnalysisID: strings.Repeat("a", 64), ExpiresAtMs: now.Add(time.Hour).UnixMilli()}
+	raw, err := json.Marshal(struct {
+		BatchMandateView
+		StartRef string `json:"startRef"`
+	}{view, startRef})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := base64.RawURLEncoding.EncodeToString(raw) + "." + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	mandate := BatchMandate{StartRef: startRef, Ref: view.Ref, Generation: 1, Version: 1, State: "ACTIVE", Binding: binding}
+	catalog := strings.Repeat("b", 64)
+	t.Setenv(TableCatalogSetting, catalog)
+	store := &expiredTableReviewStore{job: TableReviewJob{
+		Draft:   TableDraft{AnalysisID: view.AnalysisID, Phase: "SUBMITTED", CatalogHash: catalog, Start: BatchStart{ID: view.AnalysisID, Mandate: mandate}},
+		Ordinal: 13, Fence: uuid.NewString(), Until: now.Add(BatchLease),
+		Effect: TableReviewEffect{Stage: "ADOPT"},
+		Disposition: TableDisposition{Kind: "CANDIDATE", Preferred: &TableCandidate{
+			TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:13", ExpiresAt: now.Add(time.Second)},
+		}},
+	}}
+	gateway := tableReviewMandateCheck{view: view, onRead: func() { now = now.Add(2 * time.Second) }}
+	w := BatchWorker{Manifest: snapshot, Store: store, Mandates: gateway, Now: func() time.Time { return now }}
+	worked, err := w.runTableReviewEffect(t.Context(), view.AnalysisID, orchestration.Identity{}, now.Add(time.Minute))
+	if err != nil || !worked || !store.paused {
+		t.Fatal(worked, store.paused, err)
+	}
+}
 
 type tableAdoptionBridge struct {
 	decision orchestration.AuthorizationDecision

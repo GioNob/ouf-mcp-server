@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 
 const TableReviewOwnerPath = "/api/internal/v1/mcp/table-review/"
 const tableDraftView = "TABLE_DRAFT"
+const tableDetailView = "TABLE_DETAIL"
 
 func tableReadArgs(id string) nextstep.Object {
 	return nextstep.Object{"analysisId": id, "view": tableDraftView}
@@ -88,7 +90,7 @@ func tableReviewURL(configuredOrigin, id string) string {
 		(origin.Path != "" && origin.Path != "/") || origin.RawQuery != "" || origin.Fragment != "" || !analysis.CanonicalUUID(id) {
 		return ""
 	}
-	origin.Path = "/trusted-human/table-review/" + id
+	origin.Path = "/trusted-human/table-review/"
 	origin.RawQuery = url.Values{"tableReviewId": {id}}.Encode()
 	return origin.String()
 }
@@ -139,7 +141,7 @@ func tableBody(d analysis.TableDraft) nextstep.Object {
 		state = "COMPLETE"
 	}
 	body := nextstep.Object{"analysisId": d.AnalysisID, "mode": analysis.BatchMode, "view": tableDraftView,
-		"revision": d.Revision, "phase": d.Phase, "state": state, "counts": d.Counts, "tableDraft": d, "batchId": d.ReviewID,
+		"revision": d.Revision, "phase": d.Phase, "state": state, "counts": d.Counts, "tableDraft": projectTableDraft(d), "batchId": d.ReviewID,
 		"observationVersion": tableObservationVersion(d.AnalysisID, d.Revision, d.Phase)}
 	if d.Reason == analysis.TableBatchDisabled {
 		body["code"], body["retryable"] = d.Reason, false
@@ -151,11 +153,49 @@ func tableObservationVersion(id string, revision int64, phase string) string {
 	return nextstep.TableObservationVersion(id, revision, phase)
 }
 
+type tableClassProjection struct {
+	Preferred      *analysis.TableClassCandidate  `json:"preferred,omitempty"`
+	Alternatives   []analysis.TableClassCandidate `json:"alternatives"`
+	RecommendedRef string                         `json:"recommendedRef,omitempty"`
+	ClassRef       string                         `json:"classRef,omitempty"`
+	Status         string                         `json:"status,omitempty"`
+	Reason         string                         `json:"reason,omitempty"`
+}
+
+func projectTableClass(row analysis.TableRowClass) tableClassProjection {
+	out := tableClassProjection{
+		Alternatives: []analysis.TableClassCandidate{}, ClassRef: row.ClassRef,
+		RecommendedRef: row.RecommendedRef, Status: row.State, Reason: row.Reason,
+	}
+	preferred := row.ClassRef
+	if preferred == "" {
+		preferred = row.RecommendedRef
+	}
+	for _, candidate := range row.Candidates {
+		if candidate.ClassRef == preferred {
+			out.Preferred = &candidate
+		} else {
+			out.Alternatives = append(out.Alternatives, candidate)
+		}
+	}
+	return out
+}
+
+func projectTableDraft(d analysis.TableDraft) any {
+	type draftFields analysis.TableDraft
+	return struct {
+		draftFields
+		RowClass tableClassProjection `json:"rowClass"`
+	}{draftFields(d), projectTableClass(d.RowClass)}
+}
+
 func compactTableHeader(d *analysis.TableDraft) {
 	d.Truncated = true
+	d.RowClass.Candidates = slices.Clone(d.RowClass.Candidates)
 	for n := range d.RowClass.Candidates {
 		d.RowClass.Candidates[n].Evidence, d.RowClass.Candidates[n].Gaps = nil, nil
 		d.RowClass.Candidates[n].Definition = nil
+		d.RowClass.Candidates[n].Publication = nil
 	}
 	d.RowClass.Reason = ""
 }
@@ -191,11 +231,36 @@ func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor 
 			d.NextCursor = ""
 		}
 	}
-	if !fits(d) {
-		compactTableHeader(&d)
+	compactHead := func() bool {
+		if !d.Truncated {
+			compactTableHeader(&d)
+			return true
+		}
+		if n := len(d.RowClass.Candidates); n > 0 {
+			preferred := d.RowClass.ClassRef
+			if preferred == "" {
+				preferred = d.RowClass.RecommendedRef
+			}
+			last := n - 1
+			if last > 0 && d.RowClass.Candidates[last].ClassRef == preferred {
+				last--
+			}
+			d.RowClass.Candidates = slices.Delete(d.RowClass.Candidates, last, last+1)
+			return true
+		}
+		if d.RowClass.RecommendedRef != "" {
+			d.RowClass.RecommendedRef = ""
+			return true
+		}
+		if d.RowClass.ClassRef != "" {
+			d.RowClass.ClassRef = ""
+			return true
+		}
+		return false
 	}
 	for _, item := range rows[:min(limit, len(rows))] {
-		for attempt := 0; attempt < 3; attempt++ {
+		minimalItem := false
+		for attempt := 0; ; attempt++ {
 			previous := d.NextCursor
 			d.Items = append(d.Items, item)
 			setCursor(item.Ordinal)
@@ -207,14 +272,23 @@ func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor 
 			if len(d.Items) > 0 {
 				return d, nil
 			}
-			if attempt == 2 {
+			switch {
+			case attempt < 2:
+				compactTableItem(&item, attempt == 1)
+			case compactHead():
+			case !minimalItem:
+				minimalItem = true
+				item.Disposition = analysis.TableDisposition{Kind: item.Disposition.Kind}
+				item.EvidenceRefs = []string{}
+			default:
 				return d, analysis.ErrCapacity
 			}
-			compactTableItem(&item, attempt == 1)
 		}
 	}
-	if !fits(d) {
-		return d, analysis.ErrCapacity
+	for !fits(d) {
+		if !compactHead() {
+			return d, analysis.ErrCapacity
+		}
 	}
 	return d, nil
 }
@@ -253,11 +327,11 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 	if !ok {
 		return batchUnavailable(id)
 	}
-	if ordinal < 0 || ordinal >= 1024 {
+	if ordinal < -1 || ordinal >= 1024 {
 		return batchReadFailure(id, analysis.ErrInvalid)
 	}
 	scope := analysis.IdentityScope(i)
-	binding := tableDraftBinding(id, "TABLE_DETAIL/"+strconv.Itoa(ordinal))
+	binding := tableDraftBinding(id, tableDetailView+"/"+strconv.Itoa(ordinal))
 	var position analysis.Position
 	if cursor != "" {
 		var err error
@@ -265,18 +339,26 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 		if err != nil {
 			return s.tableMCPError(ctx, id, err)
 		}
-		if position.Seq < 1 || position.Limit != ordinal+1 {
+		if position.Seq < 1 || position.Limit != max(1, ordinal+1) {
 			return s.tableMCPError(ctx, id, analysis.ErrCursor)
 		}
 	}
-	d, err := store.ReadTableDraft(ctx, scope, id, "", s.manifestChecksum, ordinal-1, 1, position.Seq)
+	after, limit := ordinal-1, 1
+	if ordinal == -1 {
+		after, limit = -1, 0
+	}
+	d, err := store.ReadTableDraft(ctx, scope, id, "", s.manifestChecksum, after, limit, position.Seq)
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
-	if len(d.Items) != 1 || d.Items[0].Ordinal != ordinal {
-		return batchReadFailure(id, analysis.ErrInvalid)
+	var value any = projectTableClass(d.RowClass)
+	if ordinal >= 0 {
+		if len(d.Items) != 1 || d.Items[0].Ordinal != ordinal {
+			return batchReadFailure(id, analysis.ErrInvalid)
+		}
+		value = d.Items[0]
 	}
-	raw, err := json.Marshal(d.Items[0])
+	raw, err := json.Marshal(value)
 	if err != nil {
 		return batchReadFailure(id, analysis.ErrProfile)
 	}
@@ -287,10 +369,13 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 	}
 	next := s.tableNext(ctx, d)
 	for n := min(len(rs)-offset, 1024); n > 0; n /= 2 {
-		detail := nextstep.Object{"ordinal": ordinal, "offset": offset, "text": string(rs[offset : offset+n]), "format": "JSON_FRAGMENT"}
-		body := nextstep.Object{"analysisId": id, "revision": d.Revision, "view": "TABLE_DETAIL", "tableDetail": detail}
+		detail := nextstep.Object{"offset": offset, "text": string(rs[offset : offset+n]), "format": "JSON_FRAGMENT"}
+		if ordinal >= 0 {
+			detail["ordinal"] = ordinal
+		}
+		body := nextstep.Object{"analysisId": id, "revision": d.Revision, "view": tableDetailView, "tableDetail": detail}
 		if offset+n < len(rs) {
-			p := analysis.Position{Seq: d.Revision, Limit: ordinal + 1,
+			p := analysis.Position{Seq: d.Revision, Limit: max(1, ordinal+1),
 				Expires: time.Now().Add(time.Duration(s.summaryLimits.SummaryCursorSeconds) * time.Second).Unix()}
 			binary.BigEndian.PutUint32(p.Snapshot[:4], uint32(offset+n))
 			body["nextCursor"] = p.Token(s.key, scope, binding)
@@ -440,7 +525,7 @@ func (s *workflowServer) tableReviewHTTP(w http.ResponseWriter, r *http.Request,
 		}
 		next := s.tableNext(ctx, d)
 		response := func(p analysis.TableDraft) nextstep.Object {
-			raw, _ := json.Marshal(p)
+			raw, _ := json.Marshal(projectTableDraft(p))
 			var card nextstep.Object
 			_ = json.Unmarshal(raw, &card)
 			card["next"] = next

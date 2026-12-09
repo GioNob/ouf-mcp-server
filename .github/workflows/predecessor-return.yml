@@ -119,4 +119,7 @@ jobs:
           dt2_image=$(docker image inspect --format '{{.Id}}' d080-dt2)
           printf 'dt2 source `%s` · image `%s`\n\n' "$DT2_PREDECESSOR_COMMIT" "$dt2_image" >> "$GITHUB_STEP_SUMMARY"
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/table-draft.test" ./internal/adapter/postgres
-          OLD_IMAGE="$dt2_image" TABLE_DRAFT_PROBE="$RUNNER_TEMP/table-draft.test" bash scripts/predecessor_return/run.sh
+          cp internal/adapter/postgres/analysis_table_predecessor_test.go "$dt2_context/internal/adapter/postgres/"
+          (cd "$dt2_context" && CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/dt2-mandate.test" ./internal/adapter/postgres)
+          OLD_IMAGE="$dt2_image" TABLE_DRAFT_PROBE="$RUNNER_TEMP/table-draft.test" \
+            DT2_MANDATE_PROBE="$RUNNER_TEMP/dt2-mandate.test" bash scripts/predecessor_return/run.sh

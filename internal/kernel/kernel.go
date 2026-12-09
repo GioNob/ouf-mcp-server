@@ -434,6 +434,18 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				if err != nil {
 					return batchReadFailure(id, err), nil, nil
 				}
+				if !batch && contextReview && input["batchAction"] == "ADD" && analysis.ValidateID(reviewContext) == nil {
+					// The context stays reserved even when the caller uses a different client identity.
+					if contexts, ok := service.Admission.(analysis.TableReviewContextStore); ok {
+						reserved, err := contexts.IsTableReviewContext(ctx, reviewContext)
+						if err != nil {
+							return batchReadFailure(id, err), nil, nil
+						}
+						if reserved {
+							return batchReadFailure(id, analysis.ErrScope), nil, nil
+						}
+					}
+				}
 				if projectedBatch || batch {
 					if !batch || !start.Seeded {
 						return batchReadFailure(id, analysis.ErrScope), nil, nil

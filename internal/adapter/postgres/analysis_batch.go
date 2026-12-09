@@ -29,7 +29,9 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 	var seeded bool
 	var m analysis.BatchMandate
 	err := q.QueryRow(ctx, `select p.profile,p.manifest_checksum,p.revision,p.created_at,
-		exists(select from ouf_mcp.analysis_counts where analysis_id=$1),
+		case when p.profile->>'mode'='TABLE_DISCOVERY_V1'
+			then exists(select from ouf_mcp.analysis_table_draft where analysis_id=$1)
+			else exists(select from ouf_mcp.analysis_counts where analysis_id=$1) end,
 		coalesce(m.start_ref::text,''),coalesce(m.start_binding,''),coalesce(m.mandate_ref::text,''),
 		coalesce(m.mandate_binding,''),coalesce(m.command_key::text,''),coalesce(m.generation,0),
 		coalesce(m.state,''),coalesce(m.reason_code,'')

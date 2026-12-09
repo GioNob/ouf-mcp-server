@@ -265,6 +265,7 @@ type TableDraft struct {
 	Truncated               bool              `json:"truncated,omitempty"`
 	Reason                  string            `json:"-"`
 	Due, Created            time.Time         `json:"-"`
+	LeaseUntil              time.Time         `json:"-"`
 	Start                   BatchStart        `json:"-"`
 }
 
@@ -314,6 +315,10 @@ type TableChangeOutcome struct {
 type TableStore interface {
 	ReadTableDraft(context.Context, Scope, string, string, string, int, int, int64) (TableDraft, error)
 	ApplyTableCommand(context.Context, Scope, string, string, string, TableCommand, time.Time) (TableReceipt, error)
+}
+
+type TableReviewContextStore interface {
+	IsTableReviewContext(context.Context, string) (bool, error)
 }
 
 type TableWork struct {

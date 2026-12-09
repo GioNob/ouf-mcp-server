@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -39,9 +40,30 @@ func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orch
 	if err = analysis.VerifyTableMandate(ctx, draft.Start); err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
-	worker := analysis.BatchWorker{Manifest: s.manifest, Service: service}
-	raw, err := worker.AdoptTableAssessment(ctx, i.Identity, s.manifestChecksum, draft, ordinal, candidate, key)
+	until := time.Now().Add(analysis.BatchLease)
+	if expiry := time.UnixMilli(draft.Start.Mandate.BoundView().ExpiresAtMs); expiry.Before(until) {
+		until = expiry
+	}
+	fence, err := store.BeginTableAdoption(ctx, draft, until)
 	if err != nil {
+		return s.tableMCPError(ctx, id, err)
+	}
+	releaseFence := true
+	defer func() {
+		if !releaseFence {
+			return
+		}
+		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		_ = store.FinishTableAdoption(release, id, fence)
+	}()
+	call, cancel := context.WithDeadline(ctx, until)
+	defer cancel()
+	worker := analysis.BatchWorker{Manifest: s.manifest, Service: service}
+	raw, err := worker.AdoptTableAssessment(call, i.Identity, s.manifestChecksum, draft, ordinal, candidate, key)
+	if err != nil {
+		// Retain the bounded lease when the owner outcome is still uncertain.
+		releaseFence = call.Err() == nil && !errors.Is(err, analysis.ErrTableAdoptionReceiptRequired)
 		code := analysis.TableErrorCode(err)
 		result := markBatchResult(errorResult(code, false))
 		if code == analysis.TableAssessBindingStale || code == analysis.ErrTableAssessmentExpired.Error() {

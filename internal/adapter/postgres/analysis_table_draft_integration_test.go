@@ -17,29 +17,11 @@ import (
 
 func TestTableDraftPostgresCASReplayAndCrash(t *testing.T) {
 	ctx, store, scope, profile, snapshot := analysisFixture(t, 32)
-	profile.UnitRef, profile.Version = "table:0", 1
 	checksum, err := snapshot.Checksum()
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := analysis.BatchStart{Profile: profile, Epoch: strings.Repeat("a", 64), TableDiscoveryVersion: 1, TableReviewOrigin: "https://ths.example.test", TableCatalogHash: strings.Repeat("b", 64)}
-	start.ID = analysis.BatchIDForVersion(scope, profile, start.Epoch, 1)
-	saveBatchFixturePreview(t, ctx, store, scope, checksum, start)
-	key, mandateRef, startRef := uuid.NewString(), uuid.NewString(), uuid.NewString()
-	pending := analysis.BatchMandate{StartRef: startRef, StartBinding: "fixture", CommandKey: key, Generation: 1}
-	if _, err = store.SaveBatchMandateStart(ctx, scope, checksum, key, analysis.Digest("dt7"), start, pending); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC()
-	m := analysis.BatchMandateView{Ref: mandateRef, Generation: 1, Version: 1, State: "ACTIVE", AnalysisID: start.ID, ExpiresAtMs: now.Add(24 * time.Hour).UnixMilli()}
-	raw, _ := json.Marshal(struct {
-		analysis.BatchMandateView
-		StartRef string
-	}{m, startRef})
-	m.MandateBinding = base64.RawURLEncoding.EncodeToString(raw) + "." + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
-	if err = store.CommitBatchMandate(ctx, start.ID, pending, m, now); err != nil {
-		t.Fatal(err)
-	}
+	start, m := seedActiveTableDraft(t, ctx, store, scope, profile, checksum)
 	t0 := time.Now().UTC().Add(time.Second)
 	claimed, err := store.ClaimTableWork(ctx, checksum, t0, 8)
 	if err != nil || claimed.Fence == "" {
@@ -136,6 +118,8 @@ func TestTableDraftPostgresCASReplayAndCrash(t *testing.T) {
 		t.Fatal("stale cursor", err)
 	}
 	t.Setenv(analysis.TableCatalogSetting, start.TableCatalogHash)
+	testTableDirectAdoptionFence(t, ctx, reopened, scope, start.ID, draft.ReviewID, checksum)
+	testTableReviewExpiredAssessment(t, ctx, reopened, scope, start.ID, draft.ReviewID, checksum, recoveredAt)
 	testTableReviewResubmit(t, ctx, reopened, scope, start.ID, draft.ReviewID, checksum, recoveredAt)
 	revocation := m
 	revocation.State = "REVOKED"
@@ -145,6 +129,142 @@ func TestTableDraftPostgresCASReplayAndCrash(t *testing.T) {
 	}
 	if _, err = reopened.ApplyTableCommand(ctx, scope, start.ID, "", checksum, choice, time.Now()); !errors.Is(err, analysis.ErrScope) {
 		t.Fatal("revoked replay", err)
+	}
+}
+
+func seedActiveTableDraft(t *testing.T, ctx context.Context, store *Store, scope analysis.Scope, profile analysis.Profile, checksum string) (analysis.BatchStart, analysis.BatchMandateView) {
+	t.Helper()
+	profile.UnitRef = "table:0"
+	start := analysis.BatchStart{Profile: profile, Epoch: strings.Repeat("a", 64), TableDiscoveryVersion: 1, TableReviewOrigin: "https://ths.example.test", TableCatalogHash: strings.Repeat("b", 64)}
+	start.ID = analysis.BatchIDForVersion(scope, profile, start.Epoch, 1)
+	saveBatchFixturePreview(t, ctx, store, scope, checksum, start)
+	key, mandateRef, startRef := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	pending := analysis.BatchMandate{StartRef: startRef, StartBinding: "fixture", CommandKey: key, Generation: 1}
+	if _, err := store.SaveBatchMandateStart(ctx, scope, checksum, key, analysis.Digest("dt7"), start, pending); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	m := analysis.BatchMandateView{Ref: mandateRef, Generation: 1, Version: 1, State: "ACTIVE", AnalysisID: start.ID, ExpiresAtMs: now.Add(24 * time.Hour).UnixMilli()}
+	raw, _ := json.Marshal(struct {
+		analysis.BatchMandateView
+		StartRef string
+	}{m, startRef})
+	m.MandateBinding = base64.RawURLEncoding.EncodeToString(raw) + "." + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	if err := store.CommitBatchMandate(ctx, start.ID, pending, m, now); err != nil {
+		t.Fatal(err)
+	}
+	return start, m
+}
+
+func TestTableDraftPostgresActiveMandateForPredecessorReturn(t *testing.T) {
+	if os.Getenv("MCP_TEST_TABLE_PREDECESSOR_RETURN") != "1" {
+		t.Skip("requires the isolated predecessor-return database")
+	}
+	ctx, store, scope, profile, snapshot := analysisFixture(t, 32)
+	checksum, err := snapshot.Checksum()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, _ := seedActiveTableDraft(t, ctx, store, scope, profile, checksum)
+	retained, err := store.ReadBatchStart(ctx, scope, start.ID, checksum)
+	if err != nil || !retained.Seeded || retained.Mandate.State != "ACTIVE" {
+		t.Fatal(retained, err)
+	}
+}
+
+func testTableDirectAdoptionFence(t *testing.T, ctx context.Context, store *Store, scope analysis.Scope, id, review, checksum string) {
+	t.Helper()
+	candidate := analysis.TableCandidate{TableAssessment: analysis.TableAssessment{AssessRef: "urn:fixture:prior-class"}}
+	_, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_item set work=$2 where analysis_id=$1 and ordinal=13`,
+		id, analysis.TableWorkState{Assessments: []analysis.TableCandidate{candidate}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, ordinal, retained, err := store.ReadTableAdoptionCandidate(ctx, scope, checksum, id, candidate.AssessRef)
+	if err != nil || ordinal != 13 || retained.AssessRef != candidate.AssessRef {
+		t.Fatal(ordinal, retained, err)
+	}
+	patch := analysis.TableCommand{Key: uuid.NewString(), Revision: draft.Revision, Action: "patch",
+		Changes: []analysis.TableChange{{Action: "SELECT_ROW_CLASS", ClassRef: "urn:school"}}}
+	fence, err := store.BeginTableAdoption(ctx, draft, time.Now().Add(analysis.BatchLease))
+	if err != nil || fence == "" {
+		t.Fatal(fence, err)
+	}
+	if _, err := store.ApplyTableCommand(ctx, scope, "", review, checksum, patch, time.Now()); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("patch during adoption lease", err)
+	}
+	if err := store.FinishTableAdoption(ctx, id, fence); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := store.ApplyTableCommand(ctx, scope, "", review, checksum, patch, time.Now())
+	if err != nil || receipt.Revision != draft.Revision+1 {
+		t.Fatal(receipt, err)
+	}
+	if _, err := store.BeginTableAdoption(ctx, draft, time.Now().Add(analysis.BatchLease)); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("adoption acquired a fence after the class change", err)
+	}
+}
+
+func testTableReviewExpiredAssessment(t *testing.T, ctx context.Context, store *Store, scope analysis.Scope, id, review, checksum string, now time.Time) {
+	t.Helper()
+	const ordinal = 13
+	candidate := analysis.TableCandidate{TermRef: "urn:fixture:property", SubjectRef: "urn:school", Path: []string{"urn:fixture:property"},
+		Transform:       analysis.TableTransform{ID: "IDENTITY", Version: 1, Args: json.RawMessage(`{}`)},
+		Origin:          analysis.TableCandidateRef{TermRef: "urn:fixture:property"},
+		TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: "urn:fixture:expiring", ExpiresAt: now.Add(time.Second)}}
+	_, err := store.pool.Exec(ctx, `with prepared as (
+ update ouf_mcp.analysis_table_item set disposition=case when ordinal=$2 then $3::jsonb else '{"kind":"EXCLUDE"}' end,
+ work=case when ordinal=$2 then $4::jsonb else '{}' end, due_at=null where analysis_id=$1 returning ordinal
+ ) update ouf_mcp.analysis_table_draft set phase='DRAFT',due_at=null,pending=0
+ where analysis_id=$1 and exists(select from prepared)`, id, ordinal, analysis.TableDisposition{Kind: "CANDIDATE", Preferred: &candidate},
+		analysis.TableWorkState{Sources: []analysis.TableWorkOption{{TermRef: candidate.TermRef}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := store.ReadTableDraft(ctx, scope, "", review, checksum, -1, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	submit := analysis.TableCommand{Key: uuid.NewString(), Revision: draft.Revision, Action: "submit"}
+	if _, err := store.ApplyTableCommand(ctx, scope, "", review, checksum, submit, now); err != nil {
+		t.Fatal(err)
+	}
+	head, err := store.ClaimTableReviewEffect(ctx, scope, id, checksum, now)
+	if err != nil || head.Effect.Stage != "CONTEXT" {
+		t.Fatal(head, err)
+	}
+	head.Effect.Stage = "COLLECT"
+	if err := store.FinishTableReviewEffect(ctx, head, now, now, ""); err != nil {
+		t.Fatal(err)
+	}
+	expiredAt := candidate.ExpiresAt.Add(time.Second)
+	job, err := store.ClaimTableReviewEffect(ctx, scope, id, checksum, expiredAt)
+	if err != nil || job.Ordinal != ordinal || job.Effect.Stage != "ADOPT" {
+		t.Fatal(job, err)
+	}
+	if err := store.FinishTableReviewEffect(ctx, job, time.Time{}, expiredAt, analysis.TableAssessBindingStale); err != nil {
+		t.Fatal(err)
+	}
+	draft, err = store.ReadTableDraft(ctx, scope, "", review, checksum, -1, 0, 0)
+	if err != nil || draft.Phase != "SUBMITTED" || draft.StaleAssessment == nil ||
+		draft.StaleAssessment.Target.Ordinal != ordinal || draft.StaleAssessment.ExpectedRevision != draft.Revision ||
+		draft.StaleAssessment.Candidate != candidate.Origin {
+		t.Fatal(draft, err)
+	}
+	_, item, origin, err := store.ReadTableAssessmentTarget(ctx, scope, checksum, *draft.StaleAssessment)
+	if err != nil || item.Ordinal != ordinal || origin.TermRef != candidate.TermRef {
+		t.Fatal(item, origin, err)
+	}
+	fresh := candidate
+	fresh.AssessRef = "urn:fixture:refreshed"
+	fresh.ExpiresAt = expiredAt.Add(time.Hour)
+	refreshed, err := store.RecordTableAssessment(ctx, scope, checksum, *draft.StaleAssessment, fresh, expiredAt)
+	if err != nil || refreshed.StaleAssessment != nil || len(refreshed.AllowedActions) != 1 || refreshed.AllowedActions[0] != "submit" {
+		t.Fatal(refreshed, err)
+	}
+	resume := analysis.TableCommand{Key: uuid.NewString(), Revision: refreshed.Revision, Action: "submit", ResumeVerified: true}
+	if _, err := store.ApplyTableCommand(ctx, scope, "", review, checksum, resume, expiredAt); err != nil {
+		t.Fatal(err)
 	}
 }
 

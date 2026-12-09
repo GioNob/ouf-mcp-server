@@ -137,21 +137,29 @@ probe seed candidate
 new_witness=$(witness candidate)
 
 if [[ -n "${TABLE_DRAFT_PROBE:-}" ]]; then
+  : "${DT2_MANDATE_PROBE:?pinned dt2 mandate test binary required}"
   docker run "${shared[@]}" --rm --entrypoint /app/table-draft.test \
     -v "$TABLE_DRAFT_PROBE:/app/table-draft.test:ro" \
     -e 'MCP_TEST_DATABASE_URL=postgres://postgres@127.0.0.1/mcp_test?sslmode=disable' \
-    "$NEW_IMAGE" -test.run '^TestTableDraft(PostgresCASReplayAndCrash|OrdinalQueryUsesPrimaryKey)$' -test.v
+    -e 'MCP_TEST_TABLE_PREDECESSOR_RETURN=1' \
+    "$NEW_IMAGE" -test.run '^TestTableDraft(PostgresCASReplayAndCrash|OrdinalQueryUsesPrimaryKey|PostgresActiveMandateForPredecessorReturn)$' -test.v
   table_checkpoint() {
     sql <<'SQL'
 select to_jsonb(d) from ouf_mcp.analysis_table_draft d order by analysis_id;
 select to_jsonb(i) from ouf_mcp.analysis_table_item i order by analysis_id,ordinal;
 select to_jsonb(r) from ouf_mcp.analysis_table_receipt r order by analysis_id,command_key;
+select to_jsonb(m) from ouf_mcp.analysis_batch_mandate m join ouf_mcp.analysis_table_draft d using(analysis_id)
+order by m.analysis_id;
 SQL
   }
   draft_witness=$(table_checkpoint)
   [[ -n "$draft_witness" ]]
   stop
   start "$OLD_IMAGE" predecessor-return
+  docker run "${shared[@]}" --rm --entrypoint /app/dt2-mandate.test \
+    -v "$DT2_MANDATE_PROBE:/app/dt2-mandate.test:ro" \
+    -e 'MCP_DT2_RETURN_DATABASE_URL=postgres://mcp_app@127.0.0.1/mcp_test?sslmode=disable' \
+    "$OLD_IMAGE" -test.run '^TestDt2PredecessorDoesNotClaimTableMandate$' -test.v
   probe return
   [[ "$(table_checkpoint)" == "$draft_witness" ]]
   [[ "$(schema_history "$after")" == "$candidate_history" ]]

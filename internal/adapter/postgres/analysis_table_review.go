@@ -92,7 +92,7 @@ func (s *Store) ClaimTableReviewEffect(ctx context.Context, scope analysis.Scope
  from ouf_mcp.analysis_table_draft d join ouf_mcp.profile_analysis p using(analysis_id)
  where d.analysis_id=$1 and p.principal_id=$2 and p.tenant_id=$3 and d.review_actor_service=$4
  and d.phase='SUBMITTED' and d.semantic_due<=$5 and (d.lease_until is null or d.lease_until<=$5)
- and not exists(select from ouf_mcp.analysis_table_draft live where live.lease_until>$5)
+ and not exists(select from ouf_mcp.analysis_table_draft live where live.lease_until>$5 and live.phase<>'DRAFT')
  for update of d skip locked`, id, scope.Principal, scope.Tenant, scope.Service, now).Scan(&review, &job.Effect)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return job, nil

@@ -159,5 +159,5 @@ func validFixtureStart(raw json.RawMessage, b analysis.BatchStartBinding, fileUn
 	}
 	return fileUnits && analysis.FileBatchUnit(ref.UnitRef) && legacy && b.ProfileID == ref.ProfileID &&
 		"sha256:"+b.SchemaHash == ref.SchemaHash &&
-		exact("mode assetId profileId schemaHash commandKey unitProfileRef", "descriptions rowClass")
+		exact("mode assetId profileId schemaHash commandKey unitProfileRef", "descriptions rowClass tableDiscoveryVersion")
 }

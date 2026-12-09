@@ -109,8 +109,11 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		// An unavailable authority is retryable only with a classified owner response.
 		return finishTableReviewFailure(finish, job, mandateObservation(err), err, w.now())
 	}
-	tool, args, key, mutating, err := tableReviewRequest(job, now)
+	tool, args, key, mutating, err := tableReviewRequest(job, w.now())
 	if err != nil {
+		if errors.Is(err, ErrTableAssessmentExpired) && tableReviewCandidate(job) != nil {
+			return finish(time.Time{}, TableAssessBindingStale)
+		}
 		return finish(time.Time{}, TableErrorCode(err))
 	}
 	if mutating {

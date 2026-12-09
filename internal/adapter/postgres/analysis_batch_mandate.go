@@ -86,21 +86,22 @@ func (s *Store) NextMandatedBatch(ctx context.Context, now time.Time) (analysis.
 
 // FIRST_ROUND is independent of subsequent HUMAN choices.
 const batchMandatePhase = `case when h.integrity_hold then 'CLOSED' when h.stopped then 'CANCELLED'
-	when exists(select from ouf_mcp.analysis_table_draft d where d.analysis_id=m.analysis_id
-		and d.phase not in ('CONFIRMED','BLOCKED')) then 'FIRST_ROUND'
+	when d.analysis_id is not null then case when d.phase in ('CONFIRMED','BLOCKED') then 'FIRST_ROUND_COMPLETE' else 'FIRST_ROUND' end
 	when exists(select from ouf_mcp.analysis_batch_column b where b.analysis_id=m.analysis_id
 		and b.choice_key is null and b.work_stage in ('PUBLISHED','REQUEST','STATUS','CANDIDATES')
 		and b.state in ('PENDING','RUNNING')) then 'FIRST_ROUND' else 'FIRST_ROUND_COMPLETE' end`
 
-const batchMandateHead = ` cross join lateral (select stopped,integrity_hold from ouf_mcp.analysis_counts
-	where analysis_id=m.analysis_id order by seq desc limit 1) h `
+const batchMandateHead = ` left join ouf_mcp.analysis_table_draft d using(analysis_id)
+	left join lateral (select stopped,integrity_hold from ouf_mcp.analysis_counts
+		where analysis_id=m.analysis_id and d.analysis_id is null order by seq desc limit 1) h on true `
 
 func (s *Store) ClaimBatchMandateControl(ctx context.Context, now time.Time, fence string) (analysis.BatchMandateControl, error) {
 	var job analysis.BatchMandateControl
 	m := &job.Mandate
 	err := s.pool.QueryRow(ctx, `with due as (
 		select m.analysis_id from ouf_mcp.analysis_batch_mandate m`+batchMandateHead+`
-		where m.control_due<=$1 and (m.state='PENDING' or (m.state='ACTIVE' and `+batchMandatePhase+`<>'FIRST_ROUND'))
+		where m.control_due<=$1 and (d.analysis_id is not null or h.stopped is not null)
+		and (m.state='PENDING' or (m.state='ACTIVE' and `+batchMandatePhase+`<>'FIRST_ROUND'))
 		order by m.control_due,m.analysis_id limit 1 for update of m skip locked
 	), claimed as (
 		update ouf_mcp.analysis_batch_mandate m set control_due=$3,control_fence=$2,

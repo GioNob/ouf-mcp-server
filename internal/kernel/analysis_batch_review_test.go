@@ -22,6 +22,17 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func TestTableAnalysisRejectsLegacyReviewAddBeforeDispatch(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	server := &workflowServer{}
+	result := server.callBatchReview(t.Context(), manifest.Capability{ToolName: "semantic.approval.request"}, "",
+		nextstep.Object{"batchAction": "ADD", "analysisId": id, "reviewContextRef": id}, nil,
+		requestIdentity{}, analysis.BatchStart{ID: id, TableDiscoveryVersion: 1})
+	if !result.IsError || ownerObject(result)["code"] != analysis.SafeError(analysis.ErrScope) {
+		t.Fatal(result)
+	}
+}
+
 func TestBatchReviewProblemProjectsOnlyValidatedOwnerItems(t *testing.T) {
 	const private = "private owner diagnostic"
 	const revision = "bfecfe10-bd2a-4da6-9f26-d732e1b54923"
