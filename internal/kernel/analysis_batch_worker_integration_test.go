@@ -171,17 +171,17 @@ func batchWorkerFixture(t *testing.T, width int) (*postgres.Store, string, analy
 
 func batchWorkerFixtureWithScopes(t *testing.T, width int, scopes string, options ...int) (*postgres.Store, string, analysis.BatchWorker, *batchWorkerOwner, orchestration.Identity, string) {
 	t.Helper()
-	return batchWorkerFixtureForUnit(t, width, scopes, "", options...)
-}
-
-func batchWorkerFixtureForUnit(t *testing.T, width int, scopes, unit string, options ...int) (*postgres.Store, string, analysis.BatchWorker, *batchWorkerOwner, orchestration.Identity, string) {
-	t.Helper()
-	dsn := isolatedSummaryTestDSN(t)
-	store, snapshot := summaryTestStore(t, dsn)
 	residuals := 2
 	if len(options) > 0 {
 		residuals = options[0]
 	}
+	return batchWorkerFixtureForUnit(t, width, scopes, "", 0, residuals)
+}
+
+func batchWorkerFixtureForUnit(t *testing.T, width int, scopes, unit string, firstResidual, residuals int) (*postgres.Store, string, analysis.BatchWorker, *batchWorkerOwner, orchestration.Identity, string) {
+	t.Helper()
+	dsn := isolatedSummaryTestDSN(t)
+	store, snapshot := summaryTestStore(t, dsn)
 	owner := &batchWorkerOwner{residuals: residuals, requests: map[string]string{}, intents: map[string]string{}}
 	service := &orchestration.Service{RequireDelegation: true, Auth: &batchProfileAuth{}, Admission: store, Gateway: owner, FingerprintKey: make([]byte, 32)}
 	worker := analysis.BatchWorker{Store: store, Service: service, Manifest: snapshot}
@@ -198,7 +198,7 @@ func batchWorkerFixtureForUnit(t *testing.T, width int, scopes, unit string, opt
 		for n := range columns {
 			ordinal := offset + n
 			name := fmt.Sprintf("published_%d", ordinal)
-			if ordinal < owner.residuals {
+			if ordinal >= firstResidual && ordinal < firstResidual+owner.residuals {
 				name = fmt.Sprintf("residual_%d", ordinal)
 			}
 			columns[n] = analysis.BatchPreviewColumn{Name: name, Intent: analysis.ColumnIntent(name),

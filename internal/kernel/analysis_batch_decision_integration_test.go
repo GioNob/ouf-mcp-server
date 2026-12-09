@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -601,9 +602,9 @@ func TestBatchDecidePostgresRefusalAndAmbiguousDispatch(t *testing.T) {
 }
 
 func TestBatchDecidePostgresSummaryOffersRemainingCandidatesAfterAdoptRefusal(t *testing.T) {
-	t.Setenv("OUF_ADMISSION_CALLS_PER_MINUTE", "64")
 	const width = analysis.BatchMaxItems + 1
-	db, dsn, worker, search, identity, id := batchWorkerFixtureForUnit(t, width, decisionScopes, "sheet:1", width)
+	// Keep the column under test on the second page and within the dedicated discovery budget.
+	db, dsn, worker, search, identity, id := batchWorkerFixtureForUnit(t, width, decisionScopes, "sheet:1", width-1, 1)
 	search.candidatesPerRequest = 5
 	owner := &batchDecisionOwner{GatewayPort: search, receipts: make(map[string]nextstep.Object),
 		revisionStates: make(map[string]string), calls: make(map[string]int)}
@@ -611,11 +612,14 @@ func TestBatchDecidePostgresSummaryOffersRemainingCandidatesAfterAdoptRefusal(t 
 	f := batchDecisionFixture{db: db, dsn: dsn, id: id, worker: worker, identity: identity, owner: owner, search: search}
 	client := f.session(t)
 	batchWorkerDrain(t, f.worker, f.identity, f.id)
+	if search.commandCalls != 1 || search.candidateCalls != 1 {
+		t.Fatalf("expected one discovery request and candidate read, got %d and %d", search.commandCalls, search.candidateCalls)
+	}
 	read := func(args nextstep.Object) nextstep.Object {
 		t.Helper()
 		return callBatchDecisionFixture(t, client, "source.analysis.read", args, false)
 	}
-	tailArgs := func() nextstep.Object {
+	tailPage := func() (nextstep.Object, nextstep.Object) {
 		t.Helper()
 		args := nextstep.Object{"analysisId": id, "view": "SUMMARY"}
 		for range width {
@@ -625,12 +629,12 @@ func TestBatchDecidePostgresSummaryOffersRemainingCandidatesAfterAdoptRefusal(t 
 				if args["cursor"] == nil {
 					t.Fatal("missing cursor for the last column", page)
 				}
-				return args
+				return args, page
 			}
 			args["cursor"] = cursor
 		}
 		t.Fatal("summary did not reach the last column")
-		return nil
+		return nil, nil
 	}
 	lastColumn := func(page nextstep.Object) nextstep.Object {
 		t.Helper()
@@ -649,7 +653,8 @@ func TestBatchDecidePostgresSummaryOffersRemainingCandidatesAfterAdoptRefusal(t 
 		options := next["alternatives"].([]any)
 		return options[len(options)-1].(nextstep.Object)
 	}
-	initialOffer := read(choice(read(tailArgs()))["arguments"].(nextstep.Object))
+	_, initialPage := tailPage()
+	initialOffer := read(choice(initialPage)["arguments"].(nextstep.Object))
 	offered := initialOffer["items"].([]any)
 	adopt := batchDecisionAdopt(initialOffer, len(offered)-1)
 	previous := offered[len(offered)-1].(nextstep.Object)["candidates"].([]any)
@@ -658,8 +663,7 @@ func TestBatchDecidePostgresSummaryOffersRemainingCandidatesAfterAdoptRefusal(t 
 	f.decide(t, client, batchDecisionCommand(initialOffer, adopt), false)
 	batchWorkerDrain(t, f.worker, f.identity, f.id)
 
-	firstRefusalPage := tailArgs()
-	summary := read(firstRefusalPage)
+	firstRefusalPage, summary := tailPage()
 	row := lastColumn(summary)
 	candidates, _ := row["candidates"].([]any)
 	if row["state"] != "CANDIDATES_READY" || row["reasonCode"] != "CANDIDATE_EXPIRED" || row["requestId"] != adopt["requestId"] || len(candidates) != 3 ||
@@ -682,7 +686,31 @@ func TestBatchDecidePostgresSummaryOffersRemainingCandidatesAfterAdoptRefusal(t 
 	owner.refuse = remaining
 	f.decide(t, client, batchDecisionCommand(reopened, selected), false)
 	batchWorkerDrain(t, f.worker, f.identity, f.id)
-	latest := lastColumn(read(tailArgs()))
+	// The SDK reads exercise the same cursor before and after the second refusal.
+	// Read the other projections through the store so the test stays within the
+	// per-window limit on equivalent SDK reads.
+	scope := analysis.IdentityScope(identity)
+	checksum, err := worker.Manifest.Checksum()
+	if err != nil {
+		t.Fatal(err)
+	}
+	readStoredLastColumn := func(pos analysis.Position) nextstep.Object {
+		t.Helper()
+		stored, err := db.ReadBatchSummary(t.Context(), scope, id, checksum, pos)
+		if err != nil || len(stored.Items) == 0 {
+			t.Fatal("missing last column in the stored summary", stored, err)
+		}
+		var column nextstep.Object
+		if err := json.Unmarshal(stored.Items[len(stored.Items)-1], &column); err != nil || fmt.Sprint(column["ordinal"]) != fmt.Sprint(width-1) {
+			t.Fatal("invalid last column in the stored summary", column, err)
+		}
+		return column
+	}
+	head, err := db.ReadBatchSummary(t.Context(), scope, id, checksum, analysis.Position{Seq: math.MaxInt64, Last: -1, Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	latest := readStoredLastColumn(analysis.Position{Seq: head.Seq, Last: width - 2, Limit: 1})
 	latestCandidates, _ := latest["candidates"].([]any)
 	if latest["state"] != "CANDIDATES_READY" || latest["receiptRef"] == row["receiptRef"] || len(latestCandidates) != 3 ||
 		latestCandidates[0].(nextstep.Object)["candidateId"] != candidates[1].(nextstep.Object)["candidateId"] {
@@ -698,7 +726,11 @@ func TestBatchDecidePostgresSummaryOffersRemainingCandidatesAfterAdoptRefusal(t 
 		where analysis_id=$1 and ordinal=$2 and seq=($3::text)::bigint`, id, width-1, row["changedSeq"]); err != nil || tag.RowsAffected() != 1 {
 		t.Fatal("failed to prepare the older refusal version", tag, err)
 	}
-	legacy := lastColumn(read(firstRefusalPage))
+	pos, err := analysis.OpenPosition(firstRefusalPage["cursor"].(string), worker.Service.FingerprintKey, scope, batchSummaryBinding(id), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := readStoredLastColumn(pos)
 	legacyCandidates, _ := legacy["candidates"].([]any)
 	if legacy["requestId"] != row["requestId"] || !reflect.DeepEqual(legacyCandidates, previous[1:]) {
 		t.Fatal("the older version did not recover its own offer's remaining pairs", legacy)
