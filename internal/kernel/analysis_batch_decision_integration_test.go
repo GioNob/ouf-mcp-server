@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -701,7 +702,9 @@ func TestBatchDecidePostgresSummaryOffersRemainingCandidatesAfterAdoptRefusal(t 
 			t.Fatal("missing last column in the stored summary", stored, err)
 		}
 		var column nextstep.Object
-		if err := json.Unmarshal(stored.Items[len(stored.Items)-1], &column); err != nil || fmt.Sprint(column["ordinal"]) != fmt.Sprint(width-1) {
+		decoder := json.NewDecoder(bytes.NewReader(stored.Items[len(stored.Items)-1]))
+		decoder.UseNumber() // Match the SDK response decoding in ownerObject.
+		if err := decoder.Decode(&column); err != nil || fmt.Sprint(column["ordinal"]) != fmt.Sprint(width-1) {
 			t.Fatal("invalid last column in the stored summary", column, err)
 		}
 		return column
