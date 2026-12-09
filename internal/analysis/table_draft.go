@@ -75,9 +75,10 @@ type TableClassChoice struct {
 
 type TableTarget struct {
 	Ordinal    int            `json:"ordinal"`
-	SubjectRef string         `json:"subjectRef"`
-	Path       []string       `json:"path"`
-	Transform  TableTransform `json:"transform"`
+	SubjectRef string         `json:"subjectRef,omitempty"`
+	Path       []string       `json:"path,omitempty"`
+	Transform  TableTransform `json:"transform,omitzero"`
+	TargetRef  string         `json:"targetRef,omitempty"`
 }
 
 type TableTransform struct {
@@ -266,6 +267,7 @@ type TableDraft struct {
 	Reason                  string            `json:"-"`
 	Due, Created            time.Time         `json:"-"`
 	LeaseUntil              time.Time         `json:"-"`
+	AdoptionPending         bool              `json:"-"`
 	Start                   BatchStart        `json:"-"`
 }
 

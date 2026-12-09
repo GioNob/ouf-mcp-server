@@ -48,7 +48,8 @@ func seedTableDraft(ctx context.Context, tx pgx.Tx, scope analysis.Scope, checks
 const tableHeadSQL = `select d.analysis_id,d.review_id::text,d.review_origin,d.revision,d.phase,d.catalog_hash,d.row_class,d.reason_code,
  d.mapping_hash,d.total,d.pending,d.semantic_required,coalesce(d.semantic_work->>'stage'='DONE',false),
  coalesce(d.semantic_work->>'batchId',''),coalesce(d.semantic_work->>'previousBatchId',''),d.semantic_work->'priorBatchIds',
- (d.semantic_work->>'staleOrdinal')::int,case when d.phase='SUBMITTED' then d.semantic_due else d.due_at end,p.created_at,p.service_principal_id,d.lease_until
+ (d.semantic_work->>'staleOrdinal')::int,case when d.phase='SUBMITTED' then d.semantic_due else d.due_at end,p.created_at,p.service_principal_id,d.lease_until,
+ d.phase='DRAFT' and d.arguments_hash is not null
  from ouf_mcp.analysis_table_draft d join ouf_mcp.profile_analysis p using(analysis_id)
  where p.principal_id=$1 and p.tenant_id=$2 and
  (d.review_id=nullif($3,'')::uuid or ($3='' and d.analysis_id=$4 and p.service_principal_id=$5))`
@@ -72,7 +73,7 @@ func readTableHead(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, rev
 	err := tx.QueryRow(ctx, query, scope.Principal, scope.Tenant, review, id, scope.Service).Scan(
 		&draft.AnalysisID, &draft.ReviewID, &draft.ReviewOrigin, &draft.Revision, &draft.Phase, &draft.CatalogHash, &draft.RowClass, &draft.Reason,
 		&draft.MappingHash, &draft.Counts.Total, &draft.Counts.Pending, &requires, &draft.SemanticPrepared, &draft.SemanticBatchID,
-		&draft.PreviousSemanticBatchID, &draft.PriorSemanticBatchIDs, &staleOrdinal, &due, &draft.Created, &ownerService, &leaseUntil)
+		&draft.PreviousSemanticBatchID, &draft.PriorSemanticBatchIDs, &staleOrdinal, &due, &draft.Created, &ownerService, &leaseUntil, &draft.AdoptionPending)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return draft, analysis.ErrScope
 	}
@@ -221,7 +222,7 @@ func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id,
 	if used {
 		return receipt, analysis.ErrKeyReuse
 	}
-	if command.Revision != draft.Revision || draft.Phase == "CONFIRMED" || now.Before(draft.LeaseUntil) {
+	if command.Revision != draft.Revision || draft.Phase == "CONFIRMED" || draft.AdoptionPending || now.Before(draft.LeaseUntil) {
 		return receipt, analysis.ErrConflict
 	}
 	if command.Choice != nil {

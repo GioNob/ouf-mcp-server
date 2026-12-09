@@ -113,8 +113,98 @@ func TestTableDraftCanonicalNextAcrossPagesAndByteLimit(t *testing.T) {
 	args, _ := next["arguments"].(nextstep.Object)
 	target, _ := args["target"].(map[string]any)
 	if next["action"] != "CALL_TOOL" || next["tool"] != "semantic.discovery.assess" ||
-		next["reasonCode"] != analysis.TableAssessBindingStale || target["ordinal"] != float64(13) {
+		next["reasonCode"] != analysis.TableAssessBindingStale || target["ordinal"] != float64(13) ||
+		target["targetRef"] != draft.StaleAssessment.RecoveryInput().Target.TargetRef || len(target) != 2 || args["candidate"] != nil {
 		t.Fatal(next)
+	}
+}
+
+func TestTableDraftStatusFitsWithLongAssessmentTarget(t *testing.T) {
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err := newWorkflowServer(mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil), snapshot, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cap := range snapshot.ToolEligible() {
+		if cap.ToolName == analysis.TableAssess {
+			registerTableAssess(server, cap, snapshot, nil)
+		}
+	}
+	id := strings.Repeat("a", 64)
+	longRef := "urn:" + strings.Repeat("x", 2044)
+	input := analysis.TableAssessInput{AnalysisID: id, ExpectedRevision: 9, Candidate: analysis.TableCandidateRef{TermRef: longRef},
+		Target: analysis.TableTarget{Ordinal: 13, SubjectRef: longRef, Path: []string{longRef, longRef, longRef, longRef},
+			Transform: analysis.TableTransform{ID: "IDENTITY", Version: 1, Args: json.RawMessage(`{}`)}}}
+	if raw, err := json.Marshal(input); err != nil || len(raw) <= analysis.BatchMaxResultBytes || !input.Valid() {
+		t.Fatal("invalid large target fixture", len(raw), err)
+	}
+	draft := analysis.TableDraft{AnalysisID: id, ReviewID: uuid.NewString(), Revision: 9, Phase: "SUBMITTED",
+		Reason: analysis.TableAssessBindingStale, StaleAssessment: &input,
+		Start: analysis.BatchStart{Mandate: analysis.BatchMandate{State: "PENDING"}}}
+	identity := orchestration.Identity{ServicePrincipalID: "client", PrincipalID: "person", TenantID: "tenant", ActorType: "HUMAN", Delegation: "test"}
+	ctx := context.WithValue(t.Context(), identityKey{}, requestIdentity{Identity: identity})
+	result := server.readTableMCP(ctx, analysis.Coordinator{Store: tableReadFixture{draft: draft}}, identity, id, "STATUS", "")
+	if result.IsError {
+		t.Fatal(ownerObject(result))
+	}
+	next := result.Meta[batchNextMeta].(nextstep.Object)
+	result.StructuredContent.(nextstep.Object)["next"] = next
+	result = server.finalizeBatch("source.analysis.read", result)
+	wire, err := json.Marshal(boundedBatchWire{CallToolResult: result, tool: "source.analysis.read"})
+	next, _ = ownerObject(result)["next"].(nextstep.Object)
+	if err != nil || result.IsError || len(wire) > analysis.BatchMaxResultBytes ||
+		next["action"] != "CALL_TOOL" || next["tool"] != analysis.TableAssess || next["reasonCode"] != analysis.TableAssessBindingStale {
+		t.Fatal(len(wire), err, next)
+	}
+	raw, err := json.Marshal(next["arguments"])
+	var compact analysis.TableAssessInput
+	if err != nil || json.Unmarshal(raw, &compact) != nil || !compact.Valid() ||
+		compact.Target.Ordinal != input.Target.Ordinal || compact.Target.TargetRef != input.RecoveryInput().Target.TargetRef ||
+		strings.Contains(string(raw), longRef) {
+		t.Fatal(string(raw), err)
+	}
+}
+
+func TestTableReviewAbstentionIncludesRecommendationInAlternatives(t *testing.T) {
+	const ref = "urn:recommended"
+	row := projectTableClass(analysis.TableRowClass{State: "ABSTAIN", RecommendedRef: ref,
+		Candidates: []analysis.TableClassCandidate{{ClassRef: ref}}})
+	if row.Status != "ABSTAIN" || row.Preferred == nil || row.Preferred.ClassRef != ref ||
+		len(row.Alternatives) != 1 || row.Alternatives[0].ClassRef != ref {
+		t.Fatal(row)
+	}
+}
+
+func TestTableReviewCompactionKeepsLastAlternative(t *testing.T) {
+	var server workflowServer
+	selected := "urn:a:" + strings.Repeat("a", 2042)
+	alternative := "urn:b:" + strings.Repeat("b", 2042)
+	definition, err := json.Marshal(strings.Repeat("definizione ", 300))
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), ReviewID: uuid.NewString(), Revision: 5, Phase: "DRAFT",
+		Counts: analysis.TableCounts{Total: 2}, RowClass: analysis.TableRowClass{State: "SELECT", ClassRef: selected, RecommendedRef: selected,
+			Candidates: []analysis.TableClassCandidate{{ClassRef: selected, Definition: definition}, {ClassRef: alternative, Definition: definition}}}}
+	for ordinal := range 2 {
+		page := draft
+		page.Items = []analysis.TableItem{{Ordinal: ordinal, Name: strings.Repeat("è", 2048), Disposition: analysis.TableDisposition{Kind: "OPEN"}}}
+		fits := func(d analysis.TableDraft) bool {
+			wire, err := json.Marshal(projectTableDraft(d))
+			return err == nil && len(wire)+1 <= analysis.BatchMaxResultBytes
+		}
+		packed, err := server.packTablePage(page, 1, func(int) string { return "cursor" }, fits)
+		if err != nil || !packed.Truncated || !fits(packed) || len(packed.Items) != 1 {
+			t.Fatal(packed.Truncated, err)
+		}
+		row := projectTableClass(packed.RowClass)
+		if row.ClassRef != selected || len(row.Alternatives) != 1 || row.Alternatives[0].ClassRef != alternative ||
+			len(row.Alternatives[0].Definition) == 0 || len(row.Alternatives[0].Definition) >= len(definition) {
+			t.Fatal("compaction lost the selectable reference or failed to abbreviate its text")
+		}
 	}
 }
 

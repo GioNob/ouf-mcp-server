@@ -82,6 +82,7 @@ func TestTableReviewAssessmentExpiryPausesBeforeAdoption(t *testing.T) {
 type tableAdoptionBridge struct {
 	decision orchestration.AuthorizationDecision
 	reply    orchestration.GatewayResponse
+	execute  func(orchestration.GatewayRequest) (orchestration.GatewayResponse, error)
 	calls    []orchestration.GatewayRequest
 }
 
@@ -103,6 +104,9 @@ func (b *tableAdoptionBridge) Reconcile(context.Context, uuid.UUID, orchestratio
 
 func (b *tableAdoptionBridge) Execute(_ context.Context, req orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
 	b.calls = append(b.calls, req)
+	if b.execute != nil {
+		return b.execute(req)
+	}
 	return b.reply, nil
 }
 
@@ -194,6 +198,61 @@ func TestTableReviewAdoptReceiptMustMatchOrdinalAndBinding(t *testing.T) {
 	raw, _ = json.Marshal(response)
 	if reason := tableReviewResponse(&job, false, raw); reason != "" || job.Effect.Stage != "DONE" || job.Effect.Publication == nil {
 		t.Fatal(reason, job.Effect)
+	}
+}
+
+func TestTableAdoptionTimeoutAndFailedReceiptReadRequireReconciliation(t *testing.T) {
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum, err := snapshot.Checksum()
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := strings.Repeat("c", 64)
+	t.Setenv(TableCatalogSetting, catalog)
+	bridge := &tableAdoptionBridge{
+		decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified", BundleID: "bundle", BundleVersion: 4},
+	}
+	draft := TableDraft{AnalysisID: strings.Repeat("a", 64), CatalogHash: catalog, RowClass: TableRowClass{ClassRef: "urn:class"},
+		Start: BatchStart{Epoch: decisionEpoch(bridge.decision),
+			Profile: Profile{UnitRef: "table:0", Version: 1}, Mandate: BatchMandate{Generation: 3}}}
+	candidate := TableCandidate{TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:13",
+		BindingHash: strings.Repeat("b", 64), ExpiresAt: time.Now().Add(time.Hour)},
+		Origin: TableCandidateRef{TermRef: "urn:coord"}, AssessmentBinding: tableAssessmentBinding(draft.Start, draft.RowClass.ClassRef, catalog)}
+	w := BatchWorker{Manifest: snapshot, Service: &orchestration.Service{Auth: bridge, Gateway: bridge, Admission: bridge,
+		FingerprintKey: make([]byte, 32), RequireDelegation: true}, Now: func() time.Time { return time.Now().Add(time.Minute) }}
+	i := orchestration.Identity{ServicePrincipalID: "service", PrincipalID: "human", TenantID: "tenant", ActorType: "HUMAN", Delegation: "fixture"}
+	key := uuid.NewString()
+	body, _ := json.Marshal(map[string]any{"status": "ACTIVE", "origin": "PUBLISHED", "revisionId": uuid.NewString(),
+		"assessRef": candidate.AssessRef, "bindingHash": candidate.BindingHash, "targetOrdinal": 13, "requestId": nil, "candidateId": nil,
+		"semanticId": candidate.Origin.TermRef, "semanticVersion": "1", "publicationSetId": uuid.NewString()})
+	receipt, _ := json.Marshal(map[string]any{"operation": "ADOPT", "result": json.RawMessage(body),
+		"historicalSnapshot": true, "ownerStateMustBeRechecked": true})
+	bridge.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if len(bridge.calls) == 1 {
+			if req.CapabilityID != "ouf.semantic.discovery.adopt" || req.IdempotencyKey != key {
+				t.Fatal("expected the original adoption request", req.CapabilityID)
+			}
+			return orchestration.GatewayResponse{}, context.DeadlineExceeded
+		}
+		var args map[string]string
+		if req.CapabilityID != "ouf.semantic.proposal.read" || json.Unmarshal(req.Arguments, &args) != nil || len(args) != 1 || args["commandKey"] != key {
+			t.Fatal("expected the original command's receipt", req.CapabilityID, args)
+		}
+		if len(bridge.calls) == 2 {
+			return orchestration.GatewayResponse{}, errors.New("receipt read unavailable")
+		}
+		return orchestration.GatewayResponse{Status: http.StatusOK, Body: receipt}, nil
+	}
+	if _, err := w.AdoptTableAssessment(t.Context(), i, sum, draft, 13, candidate, key); !errors.Is(err, ErrTableAdoptionReceiptRequired) || len(bridge.calls) != 2 {
+		t.Fatal("failed receipt read settled the fence", err, len(bridge.calls))
+	}
+	candidate.ExpiresAt = time.Now().Add(-time.Hour)
+	got, err := w.ReconcileTableAdoption(t.Context(), i, sum, draft, 13, candidate, key)
+	if err != nil || len(bridge.calls) != 3 || string(got) != string(body) {
+		t.Fatal("reconciliation failed", err, len(bridge.calls), string(got))
 	}
 }
 

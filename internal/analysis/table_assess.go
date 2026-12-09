@@ -9,12 +9,13 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
 )
 
 type TableAssessInput struct {
 	AnalysisID       string            `json:"analysisId"`
 	ExpectedRevision int64             `json:"expectedRevision"`
-	Candidate        TableCandidateRef `json:"candidate"`
+	Candidate        TableCandidateRef `json:"candidate,omitzero"`
 	Target           TableTarget       `json:"target"`
 }
 
@@ -43,10 +44,10 @@ func tableAssessmentBinding(start BatchStart, classRef, catalogHash string) Tabl
 }
 
 type TableAssessmentStore interface {
-	ReadTableAssessmentTarget(context.Context, Scope, string, TableAssessInput) (TableDraft, TableWorkItem, TableWorkOption, error)
+	ReadTableAssessmentTarget(context.Context, Scope, string, *TableAssessInput) (TableDraft, TableWorkItem, TableWorkOption, error)
 	RecordTableAssessment(context.Context, Scope, string, TableAssessInput, TableCandidate, time.Time) (TableDraft, error)
 	ReadTableAdoptionCandidate(context.Context, Scope, string, string, string) (TableDraft, int, TableCandidate, error)
-	BeginTableAdoption(context.Context, TableDraft, time.Time) (string, error)
+	BeginTableAdoption(context.Context, TableDraft, string, time.Time) (fence string, reconcile bool, err error)
 	FinishTableAdoption(context.Context, string, string) error
 }
 
@@ -67,16 +68,17 @@ func (w BatchWorker) AdoptTableAssessment(ctx context.Context, i orchestration.I
 	if errors.Is(err, orchestration.ErrIdempotencyConflict) {
 		return nil, ErrKeyReuse
 	}
-	if result.Replay && result.AttemptState == "FAILED" {
-		return nil, &BatchMandateError{Observation: result.Observation}
-	}
-	read := result.Replay && result.AttemptState == "SUCCEEDED" || errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) ||
-		result.Observation.Reason == "OWNER_TIMEOUT"
+	read := result.Replay && result.AttemptState != "FAILED" || errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) ||
+		result.Observation.Status == http.StatusRequestTimeout || result.Observation.Reason == "OWNER_TIMEOUT" ||
+		err != nil && result.AttemptID != uuid.Nil
 	if read {
 		if result.Observation.Due.After(w.now()) || result.Observation.Reason == "RETRY_WINDOW_UNAVAILABLE" {
 			return nil, ErrTableAdoptionReceiptRequired
 		}
-		result, err = w.callTableReview(ctx, i, sum, d.Start.Epoch, "semantic.proposal.read", map[string]any{"commandKey": commandKey}, "")
+		return w.ReconcileTableAdoption(ctx, i, sum, d, ordinal, candidate, commandKey)
+	}
+	if result.Replay && result.AttemptState == "FAILED" {
+		return nil, &BatchMandateError{Observation: result.Observation}
 	}
 	if err != nil {
 		return nil, err
@@ -84,24 +86,45 @@ func (w BatchWorker) AdoptTableAssessment(ctx context.Context, i orchestration.I
 	if result.Problem != nil {
 		return nil, &BatchMandateError{Observation: result.Observation}
 	}
-	if tableReviewResponse(&job, read, result.Body) != "" {
+	if tableReviewResponse(&job, false, result.Body) != "" {
 		return nil, ErrTableAdoptionReceiptRequired
 	}
-	if read {
-		var receipt struct{ Result json.RawMessage }
-		if json.Unmarshal(result.Body, &receipt) != nil {
-			return nil, ErrProfile
-		}
-		return receipt.Result, nil
-	}
 	return result.Body, nil
+}
+
+// ReconcileTableAdoption only reads the receipt, even after the assessment expires.
+func (w BatchWorker) ReconcileTableAdoption(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, ordinal int, candidate TableCandidate, commandKey string) (json.RawMessage, error) {
+	job := TableReviewJob{Draft: d, Ordinal: ordinal, Disposition: TableDisposition{Preferred: &candidate},
+		Effect: TableReviewEffect{Stage: "ADOPT"}}
+	args := map[string]any{"commandKey": commandKey}
+	raw, _ := json.Marshal(args)
+	saved, err := w.Service.SavedObservation(ctx, i, "ouf.semantic.proposal.read", "READ", raw)
+	if err != nil || saved.Due.After(w.now()) || saved.Reason == "RETRY_WINDOW_UNAVAILABLE" {
+		return nil, ErrTableAdoptionReceiptRequired
+	}
+	result, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, "semantic.proposal.read", args, "")
+	if err != nil || result.Problem != nil || tableReviewResponse(&job, true, result.Body) != "" {
+		return nil, ErrTableAdoptionReceiptRequired
+	}
+	var receipt struct{ Result json.RawMessage }
+	if json.Unmarshal(result.Body, &receipt) != nil {
+		return nil, ErrTableAdoptionReceiptRequired
+	}
+	return receipt.Result, nil
 }
 
 var ErrTableAdoptionReceiptRequired = errors.New("SEMANTIC_RECEIPT_READ_REQUIRED")
 
 func (in TableAssessInput) Valid() bool {
-	if ValidateID(in.AnalysisID) != nil || in.ExpectedRevision < 1 || in.Target.Ordinal < 0 || in.Target.Ordinal >= 1024 ||
-		!ValidTableReference(in.Target.SubjectRef) || len(in.Target.Path) < 1 || len(in.Target.Path) > 8 ||
+	if ValidateID(in.AnalysisID) != nil || in.ExpectedRevision < 1 || in.Target.Ordinal < 0 || in.Target.Ordinal >= 1024 {
+		return false
+	}
+	if in.Target.TargetRef != "" {
+		return ValidateID(in.Target.TargetRef) == nil && in.Candidate == (TableCandidateRef{}) &&
+			in.Target.SubjectRef == "" && in.Target.Path == nil && in.Target.Transform.ID == "" &&
+			in.Target.Transform.Version == 0 && in.Target.Transform.Args == nil
+	}
+	if !ValidTableReference(in.Target.SubjectRef) || len(in.Target.Path) < 1 || len(in.Target.Path) > 8 ||
 		!ValidTableReference(in.Target.Transform.ID) || in.Target.Transform.Version < 1 || len(in.Target.Transform.Args) > 4096 ||
 		len(in.Target.Transform.Args) == 0 || in.Target.Transform.Args[0] != '{' || !ValidEvidenceJSON(in.Target.Transform.Args) {
 		return false
@@ -112,6 +135,17 @@ func (in TableAssessInput) Valid() bool {
 	c := in.Candidate
 	return ValidTableReference(c.TermRef) && c.RequestID == "" && c.CandidateID == "" ||
 		c.TermRef == "" && CanonicalUUID(c.RequestID) && CanonicalUUID(c.CandidateID)
+}
+
+// RecoveryInput identifies a stored assessment target at this revision.
+func (in TableAssessInput) RecoveryInput() TableAssessInput {
+	if in.Target.TargetRef != "" {
+		return in
+	}
+	raw, _ := json.Marshal(in)
+	ref, _ := BatchArgumentsHash(raw)
+	return TableAssessInput{AnalysisID: in.AnalysisID, ExpectedRevision: in.ExpectedRevision,
+		Target: TableTarget{Ordinal: in.Target.Ordinal, TargetRef: ref}}
 }
 
 func tableAssessmentArgs(in TableAssessInput, start BatchStart, binding TableAssessmentBinding, col TableWorkItem) map[string]any {

@@ -41,7 +41,7 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 	if d.Reason != "" {
 		if d.Reason == analysis.TableAssessBindingStale {
 			if d.StaleAssessment != nil {
-				return s.tableAssessNext(ctx, *d.StaleAssessment)
+				return s.tableAssessNext(ctx, d.StaleAssessment.RecoveryInput())
 			}
 			if len(d.AllowedActions) == 1 && d.AllowedActions[0] == "submit" {
 				d.Reason = ""
@@ -174,7 +174,8 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 	for _, candidate := range row.Candidates {
 		if candidate.ClassRef == preferred {
 			out.Preferred = &candidate
-		} else {
+		}
+		if candidate.ClassRef != preferred || row.State == "ABSTAIN" {
 			out.Alternatives = append(out.Alternatives, candidate)
 		}
 	}
@@ -193,9 +194,14 @@ func compactTableHeader(d *analysis.TableDraft) {
 	d.Truncated = true
 	d.RowClass.Candidates = slices.Clone(d.RowClass.Candidates)
 	for n := range d.RowClass.Candidates {
-		d.RowClass.Candidates[n].Evidence, d.RowClass.Candidates[n].Gaps = nil, nil
-		d.RowClass.Candidates[n].Definition = nil
-		d.RowClass.Candidates[n].Publication = nil
+		candidate := &d.RowClass.Candidates[n]
+		candidate.Evidence, candidate.Gaps, candidate.Publication = nil, nil, nil
+		var definition string
+		if json.Unmarshal(candidate.Definition, &definition) == nil && definition != "" {
+			candidate.Definition, _ = json.Marshal(batchTextPrefix(definition, 80))
+		} else {
+			candidate.Definition = nil
+		}
 	}
 	d.RowClass.Reason = ""
 }
@@ -236,21 +242,35 @@ func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor 
 			compactTableHeader(&d)
 			return true
 		}
-		if n := len(d.RowClass.Candidates); n > 0 {
-			preferred := d.RowClass.ClassRef
-			if preferred == "" {
-				preferred = d.RowClass.RecommendedRef
+		row := projectTableClass(d.RowClass)
+		if len(row.Alternatives) > 1 {
+			ref := row.Alternatives[len(row.Alternatives)-1].ClassRef
+			// When abstaining, keep the recommendation as a selectable option.
+			if row.Status == "ABSTAIN" && ref == row.RecommendedRef {
+				ref = row.Alternatives[len(row.Alternatives)-2].ClassRef
 			}
-			last := n - 1
-			if last > 0 && d.RowClass.Candidates[last].ClassRef == preferred {
-				last--
-			}
-			d.RowClass.Candidates = slices.Delete(d.RowClass.Candidates, last, last+1)
+			d.RowClass.Candidates = slices.DeleteFunc(d.RowClass.Candidates, func(c analysis.TableClassCandidate) bool { return c.ClassRef == ref })
+			return true
+		}
+		if d.RowClass.RecommendedRef != "" && d.RowClass.ClassRef != "" {
+			d.RowClass.RecommendedRef = ""
+			return true
+		}
+		if row.Preferred != nil && row.Status != "ABSTAIN" {
+			d.RowClass.Candidates = slices.DeleteFunc(d.RowClass.Candidates, func(c analysis.TableClassCandidate) bool {
+				return c.ClassRef == row.Preferred.ClassRef
+			})
 			return true
 		}
 		if d.RowClass.RecommendedRef != "" {
 			d.RowClass.RecommendedRef = ""
 			return true
+		}
+		for n := range d.RowClass.Candidates {
+			if d.RowClass.Candidates[n].Definition != nil {
+				d.RowClass.Candidates[n].Definition = nil
+				return true
+			}
 		}
 		if d.RowClass.ClassRef != "" {
 			d.RowClass.ClassRef = ""

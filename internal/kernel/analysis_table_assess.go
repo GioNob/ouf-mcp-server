@@ -44,7 +44,8 @@ func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orch
 	if expiry := time.UnixMilli(draft.Start.Mandate.BoundView().ExpiresAtMs); expiry.Before(until) {
 		until = expiry
 	}
-	fence, err := store.BeginTableAdoption(ctx, draft, until)
+	commandBinding := analysis.Digest([]any{"table-adopt.v1", analysis.IdentityScope(i.Identity), key, ref})
+	fence, reconcile, err := store.BeginTableAdoption(ctx, draft, commandBinding, until)
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
@@ -60,14 +61,21 @@ func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orch
 	call, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
 	worker := analysis.BatchWorker{Manifest: s.manifest, Service: service}
-	raw, err := worker.AdoptTableAssessment(call, i.Identity, s.manifestChecksum, draft, ordinal, candidate, key)
+	var raw json.RawMessage
+	if reconcile {
+		raw, err = worker.ReconcileTableAdoption(call, i.Identity, s.manifestChecksum, draft, ordinal, candidate, key)
+	} else {
+		raw, err = worker.AdoptTableAssessment(call, i.Identity, s.manifestChecksum, draft, ordinal, candidate, key)
+	}
 	if err != nil {
-		// Retain the bounded lease when the owner outcome is still uncertain.
-		releaseFence = call.Err() == nil && !errors.Is(err, analysis.ErrTableAdoptionReceiptRequired)
+		releaseFence = !errors.Is(err, analysis.ErrTableAdoptionReceiptRequired)
 		code := analysis.TableErrorCode(err)
 		result := markBatchResult(errorResult(code, false))
-		if code == analysis.TableAssessBindingStale || code == analysis.ErrTableAssessmentExpired.Error() {
-			result.Meta[batchNextMeta] = s.tableAssessNext(ctx, candidate.AssessmentInput(id, draft.Revision, ordinal))
+		switch code {
+		case analysis.TableAssessBindingStale, analysis.ErrTableAssessmentExpired.Error():
+			result.Meta[batchNextMeta] = s.tableAssessNext(ctx, candidate.AssessmentInput(id, draft.Revision, ordinal).RecoveryInput())
+		case analysis.ErrTableAdoptionReceiptRequired.Error():
+			result.Meta[batchNextMeta] = nextstep.ManualBlock(code, "Ripeti semantic.discovery.adopt con la stessa commandKey per leggere la ricevuta.", "HUMAN_THS")
 		}
 		return result
 	}
@@ -107,7 +115,8 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 				return s.tableMCPError(ctx, in.AnalysisID, err), nil, nil
 			}
 			scope := analysis.IdentityScope(i.Identity)
-			draft, col, option, err := store.ReadTableAssessmentTarget(ctx, scope, s.manifestChecksum, in)
+			requested := in
+			draft, col, option, err := store.ReadTableAssessmentTarget(ctx, scope, s.manifestChecksum, &in)
 			if err != nil {
 				return s.tableMCPError(ctx, in.AnalysisID, err), nil, nil
 			}
@@ -119,7 +128,11 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 			if err != nil {
 				if analysis.TableErrorCode(err) == analysis.TableAssessBindingStale {
 					result := markBatchResult(errorResult(analysis.TableAssessBindingStale, false))
-					result.Meta[batchNextMeta] = s.tableAssessNext(ctx, in)
+					next := s.tableAssessNext(ctx, requested)
+					if !batchFits(nextstep.Object{"analysisId": in.AnalysisID}, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
+						next = s.tableNext(ctx, draft)
+					}
+					result.Meta[batchNextMeta] = next
 					return result, nil, nil
 				}
 				return s.tableMCPError(ctx, in.AnalysisID, err), nil, nil

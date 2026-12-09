@@ -26,7 +26,8 @@ func TestInputConstraintMatchesPublishedOneOfBranches(t *testing.T) {
 			"(artifactType, authorityRef, commandKey, definition, labels, localName, namespace, ownerRef, semanticId, semanticVersion)",
 			"(artifactType=ONTOLOGY, authorityRef, commandKey, labels, localName, mediaType=text/turtle, namespace, ownerRef, rdfTurtle, semanticId, semanticVersion)",
 		},
-		"semantic.discovery.adopt": {"(candidateId, commandKey, requestId)", "(analysisId, assessRef, commandKey)"},
+		"semantic.discovery.adopt":  {"(candidateId, commandKey, requestId)", "(analysisId, assessRef, commandKey)"},
+		"semantic.discovery.assess": {"(analysisId, candidate, expectedRevision, target)", "(analysisId, expectedRevision, target)"},
 		"semantic.approval.request": {
 			"(commandKey, expectedRowVersion, revisionId, validationRunId)",
 			"(analysisId, commandKey, expectedRowVersion, projection=BATCH_V1, revisionId, validationRunId)",

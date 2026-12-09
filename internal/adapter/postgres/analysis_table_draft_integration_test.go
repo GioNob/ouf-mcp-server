@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -248,21 +249,42 @@ func testTableDirectAdoptionFence(t *testing.T, ctx context.Context, store *Stor
 	}
 	patch := analysis.TableCommand{Key: uuid.NewString(), Revision: draft.Revision, Action: "patch",
 		Changes: []analysis.TableChange{{Action: "SELECT_ROW_CLASS", ClassRef: "urn:school"}}}
-	fence, err := store.BeginTableAdoption(ctx, draft, time.Now().Add(analysis.BatchLease))
-	if err != nil || fence == "" {
-		t.Fatal(fence, err)
+	commandBinding := analysis.Digest(uuid.NewString())
+	fence, reconcile, err := store.BeginTableAdoption(ctx, draft, commandBinding, time.Now().Add(analysis.BatchLease))
+	if err != nil || fence == "" || reconcile {
+		t.Fatal(fence, reconcile, err)
 	}
 	if _, err := store.ApplyTableCommand(ctx, scope, "", review, checksum, patch, time.Now()); !errors.Is(err, analysis.ErrConflict) {
 		t.Fatal("patch during adoption lease", err)
 	}
+	// Simulate a restart after an inconclusive receipt read and an expired lease.
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set lease_until=clock_timestamp()-interval '1 second' where analysis_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyTableCommand(ctx, scope, "", review, checksum, patch, time.Now()); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("patch during unresolved adoption after lease expiry", err)
+	}
+	if _, _, err := store.BeginTableAdoption(ctx, draft, analysis.Digest(uuid.NewString()), time.Now().Add(analysis.BatchLease)); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("another command took over the unresolved adoption", err)
+	}
+	resumed, reconcile, err := store.BeginTableAdoption(ctx, draft, commandBinding, time.Now().Add(analysis.BatchLease))
+	if err != nil || resumed == "" || resumed == fence || !reconcile {
+		t.Fatal(resumed, reconcile, err)
+	}
 	if err := store.FinishTableAdoption(ctx, id, fence); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ApplyTableCommand(ctx, scope, "", review, checksum, patch, time.Now()); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("stale worker released the reconciliation fence", err)
+	}
+	if err := store.FinishTableAdoption(ctx, id, resumed); err != nil {
 		t.Fatal(err)
 	}
 	receipt, err := store.ApplyTableCommand(ctx, scope, "", review, checksum, patch, time.Now())
 	if err != nil || receipt.Revision != draft.Revision+1 {
 		t.Fatal(receipt, err)
 	}
-	if _, err := store.BeginTableAdoption(ctx, draft, time.Now().Add(analysis.BatchLease)); !errors.Is(err, analysis.ErrConflict) {
+	if _, _, err := store.BeginTableAdoption(ctx, draft, commandBinding, time.Now().Add(analysis.BatchLease)); !errors.Is(err, analysis.ErrConflict) {
 		t.Fatal("adoption acquired a fence after the class change", err)
 	}
 }
@@ -315,14 +337,21 @@ func testTableReviewExpiredAssessment(t *testing.T, ctx context.Context, store *
 		draft.StaleAssessment.Candidate != candidate.Origin {
 		t.Fatal(draft, err)
 	}
-	_, item, origin, err := store.ReadTableAssessmentTarget(ctx, scope, checksum, *draft.StaleAssessment)
-	if err != nil || item.Ordinal != ordinal || origin.TermRef != candidate.TermRef {
+	input := draft.StaleAssessment.RecoveryInput()
+	wrong := input
+	wrong.Target.Ordinal++
+	if _, _, _, err := store.ReadTableAssessmentTarget(ctx, scope, checksum, &wrong); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("compact target accepted a different ordinal", err)
+	}
+	_, item, origin, err := store.ReadTableAssessmentTarget(ctx, scope, checksum, &input)
+	if err != nil || item.Ordinal != ordinal || origin.TermRef != candidate.TermRef ||
+		input.Candidate != candidate.Origin || input.Target.TargetRef != "" || !slices.Equal(input.Target.Path, candidate.Path) {
 		t.Fatal(item, origin, err)
 	}
 	fresh := candidate
 	fresh.AssessRef = "urn:fixture:refreshed"
 	fresh.ExpiresAt = expiredAt.Add(time.Hour)
-	refreshed, err := store.RecordTableAssessment(ctx, scope, checksum, *draft.StaleAssessment, fresh, expiredAt)
+	refreshed, err := store.RecordTableAssessment(ctx, scope, checksum, input, fresh, expiredAt)
 	if err != nil || refreshed.StaleAssessment != nil || len(refreshed.AllowedActions) != 1 || refreshed.AllowedActions[0] != "submit" {
 		t.Fatal(refreshed, err)
 	}

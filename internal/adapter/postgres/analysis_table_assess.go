@@ -11,29 +11,36 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// BeginTableAdoption fences the exact revision read before the authority check.
-// The lease persists if the caller exits before it can release the fence.
-func (s *Store) BeginTableAdoption(ctx context.Context, draft analysis.TableDraft, until time.Time) (string, error) {
+// In DRAFT, arguments_hash binds a pending adoption to its command and actor.
+// The lease limits one execution; only a settled outcome clears the binding.
+func (s *Store) BeginTableAdoption(ctx context.Context, draft analysis.TableDraft, binding string, until time.Time) (string, bool, error) {
 	m := draft.Start.Mandate
 	fence := uuid.NewString()
-	tag, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft d set fence=$2,lease_until=$3
- from ouf_mcp.analysis_batch_mandate m where d.analysis_id=$1 and m.analysis_id=d.analysis_id
- and d.phase='DRAFT' and d.revision=$4 and (d.lease_until is null or d.lease_until<=clock_timestamp())
+	var reconcile bool
+	err := s.pool.QueryRow(ctx, `with eligible as (
+ select d.analysis_id,d.arguments_hash is not null as pending
+ from ouf_mcp.analysis_table_draft d join ouf_mcp.analysis_batch_mandate m using(analysis_id)
+ where d.analysis_id=$1 and d.phase='DRAFT' and d.revision=$4
+ and (d.arguments_hash is null or d.arguments_hash=$9)
+ and (d.lease_until is null or d.lease_until<=clock_timestamp())
  and $3::timestamptz>clock_timestamp() and $3<=to_timestamp($7::bigint/1000.0)
- and m.state='ACTIVE' and m.generation=$5 and m.mandate_ref::text=$6 and m.mandate_binding=$8`,
-		draft.AnalysisID, fence, until, draft.Revision, m.Generation, m.Ref, m.BoundView().ExpiresAtMs, m.Binding)
+ and m.state='ACTIVE' and m.generation=$5 and m.mandate_ref::text=$6 and m.mandate_binding=$8
+ for update of d,m
+ ) update ouf_mcp.analysis_table_draft d set fence=$2,lease_until=$3,arguments_hash=$9
+ from eligible e where d.analysis_id=e.analysis_id returning e.pending`,
+		draft.AnalysisID, fence, until, draft.Revision, m.Generation, m.Ref, m.BoundView().ExpiresAtMs, m.Binding, binding).Scan(&reconcile)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = analysis.ErrConflict
+	}
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if tag.RowsAffected() != 1 {
-		return "", analysis.ErrConflict
-	}
-	return fence, nil
+	return fence, reconcile, nil
 }
 
 func (s *Store) FinishTableAdoption(ctx context.Context, id, fence string) error {
-	_, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set fence=null,lease_until=null
- where analysis_id=$1 and fence=$2`, id, fence)
+	_, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set fence=null,lease_until=null,arguments_hash=null
+ where analysis_id=$1 and phase='DRAFT' and fence=$2`, id, fence)
 	return err
 }
 
@@ -75,9 +82,10 @@ func (s *Store) ReadTableAdoptionCandidate(ctx context.Context, scope analysis.S
 	return draft, matches[0].ordinal, matches[0].candidate, tx.Commit(ctx)
 }
 
-func (s *Store) ReadTableAssessmentTarget(ctx context.Context, scope analysis.Scope, checksum string, in analysis.TableAssessInput) (analysis.TableDraft, analysis.TableWorkItem, analysis.TableWorkOption, error) {
+func (s *Store) ReadTableAssessmentTarget(ctx context.Context, scope analysis.Scope, checksum string, input *analysis.TableAssessInput) (analysis.TableDraft, analysis.TableWorkItem, analysis.TableWorkOption, error) {
 	var item analysis.TableWorkItem
 	var source analysis.TableWorkOption
+	in := *input
 	if !in.Valid() {
 		return analysis.TableDraft{}, item, source, analysis.ErrInvalid
 	}
@@ -90,7 +98,25 @@ func (s *Store) ReadTableAssessmentTarget(ctx context.Context, scope analysis.Sc
 	if err != nil {
 		return draft, item, source, err
 	}
-	if draft.Revision != in.ExpectedRevision || !tableAssessmentTargetMatches(draft, in) {
+	if draft.Revision != in.ExpectedRevision || draft.AdoptionPending {
+		return draft, item, source, analysis.ErrConflict
+	}
+	err = tx.QueryRow(ctx, `select ordinal,name,metadata,work from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal=$2`,
+		in.AnalysisID, in.Target.Ordinal).Scan(&item.Ordinal, &item.Name, &item.Metadata, &item.State)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = analysis.ErrInvalid
+	}
+	if err != nil {
+		return draft, item, source, err
+	}
+	if in.Target.TargetRef != "" {
+		resolved, ok := resolveTableAssessmentTarget(draft, item, in)
+		if !ok || !resolved.Valid() {
+			return draft, item, source, analysis.ErrConflict
+		}
+		in = resolved
+	}
+	if !tableAssessmentTargetMatches(draft, in) {
 		return draft, item, source, analysis.ErrConflict
 	}
 	if in.Target.SubjectRef != draft.RowClass.ClassRef {
@@ -107,15 +133,26 @@ func (s *Store) ReadTableAssessmentTarget(ctx context.Context, scope analysis.Sc
 	if err != nil {
 		return draft, item, source, err
 	}
-	err = tx.QueryRow(ctx, `select ordinal,name,metadata,work from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal=$2`,
-		in.AnalysisID, in.Target.Ordinal).Scan(&item.Ordinal, &item.Name, &item.Metadata, &item.State)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = analysis.ErrInvalid
-	}
-	if err == nil {
-		err = tx.Commit(ctx)
+	if err = tx.Commit(ctx); err == nil {
+		*input = in
 	}
 	return draft, item, source, err
+}
+
+func resolveTableAssessmentTarget(draft analysis.TableDraft, item analysis.TableWorkItem, compact analysis.TableAssessInput) (analysis.TableAssessInput, bool) {
+	if draft.StaleAssessment != nil && draft.StaleAssessment.Target.Ordinal == item.Ordinal &&
+		draft.StaleAssessment.RecoveryInput().Target.TargetRef == compact.Target.TargetRef {
+		return *draft.StaleAssessment, true
+	}
+	if draft.Phase == "DRAFT" {
+		for _, candidate := range item.State.Assessments {
+			in := candidate.AssessmentInput(draft.AnalysisID, draft.Revision, item.Ordinal)
+			if in.RecoveryInput().Target.TargetRef == compact.Target.TargetRef {
+				return in, true
+			}
+		}
+	}
+	return analysis.TableAssessInput{}, false
 }
 
 func (s *Store) RecordTableAssessment(ctx context.Context, scope analysis.Scope, checksum string, in analysis.TableAssessInput, candidate analysis.TableCandidate, now time.Time) (analysis.TableDraft, error) {
@@ -128,7 +165,7 @@ func (s *Store) RecordTableAssessment(ctx context.Context, scope analysis.Scope,
 	if err != nil {
 		return draft, err
 	}
-	if draft.Revision != in.ExpectedRevision || now.Before(draft.LeaseUntil) ||
+	if draft.Revision != in.ExpectedRevision || draft.AdoptionPending || now.Before(draft.LeaseUntil) ||
 		!tableAssessmentTargetMatches(draft, in) || draft.CatalogHash != analysis.TableCatalogHash() ||
 		draft.RowClass.ClassRef != candidate.SubjectRef || draft.Start.Mandate.State != "ACTIVE" ||
 		now.UnixMilli() >= draft.Start.Mandate.BoundView().ExpiresAtMs {
