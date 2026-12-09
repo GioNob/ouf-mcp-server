@@ -212,26 +212,28 @@ func testTableReviewExpiredAssessment(t *testing.T, ctx context.Context, store *
 		Transform:       analysis.TableTransform{ID: "IDENTITY", Version: 1, Args: json.RawMessage(`{}`)},
 		Origin:          analysis.TableCandidateRef{TermRef: "urn:fixture:property"},
 		TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: "urn:fixture:expiring", ExpiresAt: now.Add(time.Second)}}
+	// This fixture bypasses discovery, so retain its Semantic count as well as the dispositions.
 	_, err := store.pool.Exec(ctx, `with prepared as (
  update ouf_mcp.analysis_table_item set disposition=case when ordinal=$2 then $3::jsonb else '{"kind":"EXCLUDE"}' end,
- work=case when ordinal=$2 then $4::jsonb else '{}' end, due_at=null where analysis_id=$1 returning ordinal
- ) update ouf_mcp.analysis_table_draft set phase='DRAFT',due_at=null,pending=0
+ work=case when ordinal=$2 then $4::jsonb else '{}' end, due_at=null where analysis_id=$1 returning disposition
+ ) update ouf_mcp.analysis_table_draft set phase='DRAFT',due_at=null,pending=0,
+ semantic_required=(select count(*) from prepared where disposition->>'kind' in ('CANDIDATE','PROPOSE'))
  where analysis_id=$1 and exists(select from prepared)`, id, ordinal, analysis.TableDisposition{Kind: "CANDIDATE", Preferred: &candidate},
 		analysis.TableWorkState{Sources: []analysis.TableWorkOption{{TermRef: candidate.TermRef}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	draft, err := store.ReadTableDraft(ctx, scope, "", review, checksum, -1, 0, 0)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || draft.Phase != "DRAFT" || draft.SemanticCount != 1 {
+		t.Fatalf("expiry fixture: phase=%q semanticCount=%d err=%v", draft.Phase, draft.SemanticCount, err)
 	}
 	submit := analysis.TableCommand{Key: uuid.NewString(), Revision: draft.Revision, Action: "submit"}
 	if _, err := store.ApplyTableCommand(ctx, scope, "", review, checksum, submit, now); err != nil {
 		t.Fatal(err)
 	}
 	head, err := store.ClaimTableReviewEffect(ctx, scope, id, checksum, now)
-	if err != nil || head.Effect.Stage != "CONTEXT" {
-		t.Fatal(head, err)
+	if err != nil || head.Fence == "" || head.Effect.Stage != "CONTEXT" {
+		t.Fatalf("first claim after submit: claimed=%t stage=%q err=%v", head.Fence != "", head.Effect.Stage, err)
 	}
 	head.Effect.Stage = "COLLECT"
 	if err := store.FinishTableReviewEffect(ctx, head, now, now, ""); err != nil {
