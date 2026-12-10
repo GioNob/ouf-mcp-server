@@ -13,15 +13,16 @@ jobs:
       contents: read
     env:
       # Advance these pins together when the deployed predecessor changes.
-      PREDECESSOR_COMMIT: '362ad6a86dd9004768fbdf81b323768221d91f9e'
-      PREDECESSOR_TESTED_COMMIT: '2a23bd2f97304d58062fdfa991bc872519557846'
+      PREDECESSOR_COMMIT: '1d6252ec6bf84d21a63a065fc90863519783a624'
+      PREDECESSOR_TESTED_COMMIT: '5584720feaeaca7dd60629a7c88ed8925f7c77c2'
       # Original Actions provenance for the D-130 release asset.
-      PREDECESSOR_RUN: '46641408954'
-      PREDECESSOR_ARTIFACT_ID: '15486371407'
-      PREDECESSOR_RELEASE_TAG: 'predecessor/mcp-362ad6a'
-      PREDECESSOR_RELEASE_ASSET: 'acquisition-mcp-image-46641408954.zip'
-      PREDECESSOR_ZIP_SHA256: 'c64ee60b8bd6c1ef8ab1d0193c9d72d3c94f6f95d48ab736e07350644db201c5'
-      PREDECESSOR_IMAGE_ID: 'sha256:9786e868c225b48a7f98abdf128e83eac26889aec2842fa773b14924014a2b0f'
+      PREDECESSOR_RUN: '48070747753'
+      PREDECESSOR_ARTIFACT_ID: '16172149303'
+      PREDECESSOR_RELEASE_TAG: 'predecessor/mcp-1d6252e'
+      PREDECESSOR_RELEASE_ASSET: 'acquisition-mcp-image-48070747753.zip'
+      PREDECESSOR_ZIP_SHA256: '35e21406b78f7e7448e2942cb6dcaf539baacfbcb28b18dd71e4b6bdf5bce856'
+      PREDECESSOR_IMAGE_ID: 'sha256:4b0d45e9f1e49c274edb72ccc76de6a1668a9774d06d8d7aec6c09466a7c9820'
+      # Source predecessor for the schema 30 to 31 table-draft check.
       DT2_PREDECESSOR_COMMIT: '4478e5b79a835d9e6dc21dc4d0805e0805725029'
     steps:
       - uses: actions/checkout@v4
@@ -57,7 +58,7 @@ jobs:
           trap 'rm -rf -- "$work"' EXIT
           gh release download "$PREDECESSOR_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern "$PREDECESSOR_RELEASE_ASSET" --output "$work/predecessor.zip"
-          # D-130 preserves the qualified PR #135 ZIP byte for byte.
+          # D-130 preserves the qualified PR #141 ZIP byte for byte.
           printf '%s  %s\n' "$PREDECESSOR_ZIP_SHA256" "$work/predecessor.zip" | sha256sum --check --status || {
             echo "::error::Predecessor release asset ZIP SHA-256 mismatch."
             exit 1

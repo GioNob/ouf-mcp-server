@@ -98,27 +98,32 @@ def replay(phase, original):
     assert result["readArguments"] == {"requestId": original}
 
 
-def read_analysis(analysis_id, read_by):
+def read_analysis(analysis_id):
     result = rpc("tools/call", name="source.analysis.read", arguments={"analysisId": analysis_id})
     payload = json.loads(result["content"][0]["text"])
-    if read_by == "candidate" or ("next" in payload and result.get("isError")):
-        structured = dict(result["structuredContent"])
-        step = structured.pop("next")
-        assert step["contract"] == "ouf.next-step.v1"
-        # task-50p: an error result also carries the same next block in its text for text-only clients.
-        if result.get("isError") and "next" in payload:
-            payload = dict(payload)
-            assert payload.pop("next") == step, "text and structured next differ"
-        assert structured == payload, "candidate changed the owner view or refusal"
-    return bool(result.get("isError")), payload
+    structured = dict(result["structuredContent"])
+    step = structured.pop("next")
+    assert step["contract"] == "ouf.next-step.v1"
+    refused = bool(result.get("isError"))
+    if refused:
+        # A legacy error carries the same continuation for text-only clients.
+        assert payload.pop("next") == step, "text and structured next differ"
+    assert structured == payload, "text and structured analysis views differ"
+    return refused, payload
 
 
 def verify_analysis(written_by, read_by):
     saved = json.loads(Path(f"/tmp/{written_by}.json").read_text())
-    refused, view = read_analysis(saved["view"]["analysisId"], read_by)
+    refused, view = read_analysis(saved["view"]["analysisId"])
     assert not refused, f"{read_by} refused {written_by} legacy analysis: {view}"
     assert view == saved["view"], f"changed {written_by} legacy analysis on {read_by}"
     return saved
+
+
+def batch_payload(result):
+    body = dict(result["structuredContent"])
+    assert body.pop("next")["contract"] == "ouf.next-step.v1"
+    return body
 
 
 def batch_tool(name, **arguments):
@@ -126,9 +131,7 @@ def batch_tool(name, **arguments):
     proof = urlsafe_b64encode(claims).decode().rstrip("=") + ".d080-fixture"
     result = rpc("tools/call", name=name, arguments=arguments, delegation=proof)
     assert not result.get("isError"), (name, result)
-    body = result["structuredContent"]
-    assert body["next"]["contract"] == "ouf.next-step.v1"
-    return body
+    return batch_payload(result)
 
 
 def batch_owner_state():
@@ -150,7 +153,6 @@ def seed_batch(analysis_id):
     receipt = batch_tool("source.analysis.decide", **command)
     assert receipt["decisions"] == [{"ordinal": 0, "action": "PROPOSE", "status": "RECORDED"}]
     assert receipt["revision"] == offer["expectedRevision"] + 1
-    del receipt["next"]
     saved = {"command": command, "receipt": receipt}
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
@@ -165,15 +167,36 @@ def seed_batch(analysis_id):
     raise AssertionError("candidate did not dispatch the recorded proposal")
 
 
-def verify_batch_isolation():
-    saved = json.loads(Path("/tmp/batch.json").read_text())
-    refused, view = read_analysis(saved["command"]["analysisId"], "predecessor-return")
-    # MCP #135 finds the batch in the caller's scope and rejects its newer manifest as ErrProfile.
-    expected = {"code": "ANALYSIS_PROFILE_CHANGED", "retryable": False}
-    assert refused and view == expected and view["retryable"] is False, (
-        f"predecessor batch read: expected isError=True and view={expected!r}, "
-        f"got isError={refused!r} and view={view!r}"
+def verify_batch_refusal(result, analysis_id, code):
+    expected = {"analysisId": analysis_id, "code": code, "retryable": False}
+    assert result.get("isError") is True and batch_payload(result) == expected, (
+        f"expected permanent batch refusal {expected!r}, got {result!r}"
     )
+
+
+def verify_batch_return(compatibility):
+    saved = json.loads(Path("/tmp/batch.json").read_text())
+    command = saved["command"]
+    analysis_id = command["analysisId"]
+    # Use the caller identity without a fresh delegation for the effect worker.
+    # The candidate gets that delegation after the unchanged checkpoint is verified.
+    view = "STATUS" if compatibility == "same-manifest" else "BATCH"
+    read = rpc("tools/call", name="source.analysis.read",
+               arguments={"analysisId": analysis_id, "view": view})
+    decision = rpc("tools/call", name="source.analysis.decide", arguments=command)
+    if compatibility == "same-manifest":
+        assert not read.get("isError"), read
+        head = batch_payload(read)
+        assert head["analysisId"] == analysis_id and head["mode"] == "BATCH_V1"
+        assert head["revision"] == saved["receipt"]["revision"] and head["counts"]["total"] == 2
+        assert not decision.get("isError") and batch_payload(decision) == saved["receipt"], decision
+        changed = {**command, "decisions": [{"ordinal": 0, "action": "EXCLUDE", "reason": "changed intent"}]}
+        refusal = rpc("tools/call", name="source.analysis.decide", arguments=changed)
+        verify_batch_refusal(refusal, analysis_id, "IDEMPOTENCY_KEY_REUSE")
+    else:
+        # MCP #141 sees the caller's batch and rejects the candidate-only manifest.
+        verify_batch_refusal(read, analysis_id, "ANALYSIS_PROFILE_CHANGED")
+        verify_batch_refusal(decision, analysis_id, "ANALYSIS_PROFILE_CHANGED")
     assert batch_owner_state() == saved["effect"], "predecessor touched the in-flight effect"
 
 
@@ -192,7 +215,6 @@ def resume_batch():
         items = items[1:]
     assert [item["ordinal"] for item in items] == [1]
     receipt = batch_tool("source.analysis.decide", **command)
-    del receipt["next"]
     assert receipt == saved["receipt"], "candidate changed the durable decision receipt"
 
 
@@ -211,13 +233,13 @@ def verify_return():
     for phase in ("predecessor", "candidate"):
         saved = verify_analysis(phase, "predecessor-return")
         replay(phase, saved["requestId"])
-    original = json.loads(Path("/tmp/predecessor.json").read_text())["view"]
-    extension = tool("source.analysis.plan", assetId=original["profile"]["assetId"],
-                     profileId=original["profile"]["profileId"], expectedRevision=original["revision"],
-                     work=[{"tool": "semantic.search", "arguments": {"q": "seconda"}, "columns": [0]}])
-    assert extension["revision"] == original["revision"] + 1
-    assert extension["analysisId"] == original["analysisId"]
-    assert tool("source.analysis.read", analysisId=original["analysisId"])["tasks"] == extension["tasks"]
+        original = saved["view"]
+        extension = tool("source.analysis.plan", assetId=original["profile"]["assetId"],
+                         profileId=original["profile"]["profileId"], expectedRevision=original["revision"],
+                         work=[{"tool": "semantic.search", "arguments": {"q": "seconda"}, "columns": [0]}])
+        assert extension["revision"] == original["revision"] + 1
+        assert extension["analysisId"] == original["analysisId"]
+        assert tool("source.analysis.read", analysisId=original["analysisId"])["tasks"] == extension["tasks"]
     receipt = discovery("return")
     assert receipt["status"] == "PENDING"
     replay("return", receipt["requestId"])
@@ -247,8 +269,8 @@ if __name__ == "__main__":
             verify_return()
         case ["seed-batch", analysis_id]:
             seed_batch(analysis_id)
-        case ["batch-isolated"]:
-            verify_batch_isolation()
+        case ["batch-return", compatibility] if compatibility in ("same-manifest", "candidate-only"):
+            verify_batch_return(compatibility)
         case ["resume-batch"]:
             resume_batch()
         case ["batch-reconciled"]:
