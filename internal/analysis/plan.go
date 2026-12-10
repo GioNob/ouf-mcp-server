@@ -64,7 +64,7 @@ func (p Profile) Valid() bool {
 	if strings.HasPrefix(p.UnitRef, "collection:") {
 		validOrigin = p.UnitRef == "collection:0" && p.AssetID == ""
 	}
-	return validOrigin && (p.UnitRef == "" || (p.UnitRef != "table:0" && unitPattern.MatchString(p.UnitRef))) && uuid.Validate(p.ProfileID) == nil && p.Version > 0 && strings.HasPrefix(p.SchemaHash, "sha256:") && e == nil && len(b) == 32 && p.ColumnCount >= 1 && p.ColumnCount <= 1024
+	return validOrigin && (p.UnitRef == "" || unitPattern.MatchString(p.UnitRef)) && uuid.Validate(p.ProfileID) == nil && p.Version > 0 && strings.HasPrefix(p.SchemaHash, "sha256:") && e == nil && len(b) == 32 && p.ColumnCount >= 1 && p.ColumnCount <= 1024
 }
 
 type Work struct {

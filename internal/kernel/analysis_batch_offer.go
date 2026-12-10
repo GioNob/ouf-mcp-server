@@ -28,7 +28,11 @@ func batchReadFailure(id string, err error) *mcp.CallToolResult {
 	return markBatchResult(result)
 }
 
-func (s *workflowServer) readAnalysisBatch(ctx context.Context, c analysis.Coordinator, identity orchestration.Identity, id, view string) *mcp.CallToolResult {
+func batchOfferPageBinding(id string) string {
+	return analysis.Digest([]any{"ouf.analysis.batch.offer-page.v1", id})
+}
+
+func (s *workflowServer) readAnalysisBatch(ctx context.Context, c analysis.Coordinator, identity orchestration.Identity, id, view, cursor string) *mcp.CallToolResult {
 	store, ok := c.Store.(analysis.BatchOfferStore)
 	if !ok {
 		return batchUnavailable(id)
@@ -48,8 +52,31 @@ func (s *workflowServer) readAnalysisBatch(ctx context.Context, c analysis.Coord
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	read, err := store.ReadBatch(ctx, scope, id, checksum, pack)
+	var read analysis.BatchRead
+	if cursor == "" {
+		read, err = store.ReadBatch(ctx, scope, id, checksum, pack)
+	} else {
+		pages, ok := store.(analysis.BatchPageOfferStore)
+		if !ok {
+			return batchUnavailable(id)
+		}
+		pos, openErr := analysis.OpenPosition(cursor, s.key, scope, batchOfferPageBinding(id), time.Now())
+		if openErr == nil {
+			page := analysis.BatchOfferPage{First: pos.Last, Last: pos.Last + pos.Limit - 1, ChangeSequence: pos.Seq}
+			read, openErr = pages.ReadBatchPage(ctx, scope, id, checksum, page, pack)
+		}
+		err = openErr
+	}
 	if err != nil {
+		if errors.Is(err, analysis.ErrBatchOfferInProgress) || errors.Is(err, analysis.ErrExpired) {
+			next := engine.BatchStatusNext(id, err.Error(), time.Time{})
+			if errors.Is(err, analysis.ErrExpired) {
+				next = engine.BatchPageNext(nextstep.Object{"analysisId": id, "view": "SUMMARY"}, true)
+			}
+			result := localBatchResult(nextstep.Object{"code": err.Error(), "analysisId": id}, next)
+			result.IsError = true
+			return result
+		}
 		return batchReadFailure(id, err)
 	}
 	if read.BatchStart.Seeded && c.Service.ObserveBatchDecision != nil {
@@ -69,6 +96,9 @@ func (s *workflowServer) readAnalysisBatch(ctx context.Context, c analysis.Coord
 		next = batchHeadNext(engine, id, read, false)
 	}
 	body := nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "revision": read.Revision, "phase": read.Phase, "counts": read.Counts}
+	if read.Usage != nil {
+		body["budget"] = read.Usage
+	}
 	return localBatchResult(body, next)
 }
 
@@ -85,7 +115,8 @@ func batchHeadNext(engine nextstep.Engine, id string, head analysis.BatchRead, s
 			var args nextstep.Object
 			if len(head.SingleReview) > 0 && json.Unmarshal(head.SingleReview, &args) == nil {
 				args["analysisId"] = id
-				return engine.BatchReviewNext("semantic.approval.request", args, nextstep.Object{"code": "SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED"}, true)
+				args["projection"] = analysis.BatchMode
+				return engine.BatchReviewNext("semantic.approval.request", args, nextstep.Object{"code": head.SingleReviewReason}, true)
 			}
 			return engine.BatchReviewContext(id)
 		}
@@ -109,6 +140,7 @@ func (s *workflowServer) batchOfferBody(engine nextstep.Engine, scope analysis.S
 	ordinal, cursor := 0, ""
 	for n, evidence := range offer.Items {
 		item := evidence.Item
+		item.Candidates = item.Candidates[:min(3, len(item.Candidates))]
 		pos, more := batchColumnStart(item)
 		if more {
 			item.CandidateCursor = s.batchColumnToken(scope, offer, evidence, pos, expires)
@@ -133,11 +165,15 @@ func (s *workflowServer) batchOfferBody(engine nextstep.Engine, scope analysis.S
 	return body, engine.BatchDecisionNext(offer.AnalysisID, offer.ID, offer.Revision, ordinal, cursor, reason)
 }
 
-func batchFits(body, next nextstep.Object) bool {
+func batchFits(body, next nextstep.Object, limits ...int) bool {
 	body["next"] = next
 	wire, err := json.Marshal(&mcp.CallToolResult{StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: batchResultText}}})
 	delete(body, "next")
-	return err == nil && len(wire) <= analysis.BatchMaxResultBytes-summaryEnvelopeReserve
+	maximum := analysis.BatchMaxResultBytes
+	if len(limits) > 0 {
+		maximum = limits[0]
+	}
+	return err == nil && len(wire) <= maximum-summaryEnvelopeReserve
 }
 
 func (s *workflowServer) packBatchOffer(engine nextstep.Engine, scope analysis.Scope, full analysis.BatchOffer, expires int64) ([]analysis.BatchOfferItem, error) {
@@ -145,7 +181,7 @@ func (s *workflowServer) packBatchOffer(engine nextstep.Engine, scope analysis.S
 	offered.Items = make([]analysis.BatchOfferItem, 0, len(full.Items))
 	fits := func() bool {
 		body, next := s.batchOfferBody(engine, scope, offered, expires)
-		return batchFits(body, next)
+		return batchFits(body, next, s.batchPageBytes())
 	}
 	for _, evidence := range full.Items {
 		item := &evidence.Item
@@ -205,7 +241,7 @@ func (s *workflowServer) packBatchOffer(engine nextstep.Engine, scope analysis.S
 				}
 			}
 		}
-		for _, candidate := range source.Candidates[len(item.Candidates):] {
+		for _, candidate := range source.Candidates[len(item.Candidates):min(3, len(source.Candidates))] {
 			item.Candidates = append(item.Candidates, candidate)
 			if !fits() {
 				item.Candidates = item.Candidates[:len(item.Candidates)-1]
@@ -367,6 +403,7 @@ func (s *workflowServer) readBatchCandidates(ctx context.Context, c analysis.Coo
 	}
 	body := nextstep.Object{"mode": analysis.BatchMode, "view": "CANDIDATES", "analysisId": start.ID,
 		"batchId": batchID, "ordinal": int(ordinal), "attempt": item.Item.Attempt,
+		"name":      batchTextPrefix(item.Item.Name, 200),
 		"requestId": item.Item.RequestID, "candidateCount": item.Item.CandidateCount, "candidates": []analysis.BatchCandidate{}}
 	nextFor := func(p batchColumnPosition, more bool) nextstep.Object {
 		if !more {
@@ -384,9 +421,9 @@ func (s *workflowServer) readBatchCandidates(ctx context.Context, c analysis.Coo
 		}
 		var next nextstep.Object
 		if pos.kind == batchCandidateList {
-			next, err = batchCandidatePage(body, item.Item, frozen.Item, pos, nextFor)
+			next, err = batchCandidatePage(body, item.Item, frozen.Item, pos, nextFor, s.batchPageBytes())
 		} else {
-			next, err = batchDetailPage(body, item.Item, frozen.Item, pos, nextFor)
+			next, err = batchDetailPage(body, item.Item, frozen.Item, pos, nextFor, s.batchPageBytes())
 		}
 		if err != nil {
 			return batchReadFailure(start.ID, err)
@@ -424,13 +461,13 @@ func (s *workflowServer) restartBatchCandidates(ctx context.Context, c analysis.
 	return args
 }
 
-func batchCandidatePage(body nextstep.Object, item, frozen analysis.BatchItem, pos batchColumnPosition, nextFor func(batchColumnPosition, bool) nextstep.Object) (nextstep.Object, error) {
+func batchCandidatePage(body nextstep.Object, item, frozen analysis.BatchItem, pos batchColumnPosition, nextFor func(batchColumnPosition, bool) nextstep.Object, limits ...int) (nextstep.Object, error) {
 	if pos.index >= item.CandidateCount || len(item.Candidates) == 0 {
 		return nil, analysis.ErrProfile
 	}
-	items := make([]analysis.BatchCandidate, 0, analysis.BatchMaxItems)
+	items := make([]analysis.BatchCandidate, 0, 3)
 	var next nextstep.Object
-	for n, candidate := range item.Candidates[:min(len(item.Candidates), analysis.BatchMaxItems)] {
+	for n, candidate := range item.Candidates[:min(len(item.Candidates), 3)] {
 		index := pos.index + n
 		after, more := batchColumnPosition{kind: batchCandidateList, index: index + 1}, index+1 < item.CandidateCount
 		if !more {
@@ -439,7 +476,7 @@ func batchCandidatePage(body nextstep.Object, item, frozen analysis.BatchItem, p
 		items = append(items, candidate)
 		body["candidates"] = items
 		candidateNext := nextFor(after, more)
-		if batchFits(body, candidateNext) {
+		if batchFits(body, candidateNext, limits...) {
 			next = candidateNext
 			continue
 		}
@@ -458,7 +495,7 @@ func batchCandidatePage(body nextstep.Object, item, frozen analysis.BatchItem, p
 	return next, nil
 }
 
-func batchDetailPage(body nextstep.Object, item, frozen analysis.BatchItem, pos batchColumnPosition, nextFor func(batchColumnPosition, bool) nextstep.Object) (nextstep.Object, error) {
+func batchDetailPage(body nextstep.Object, item, frozen analysis.BatchItem, pos batchColumnPosition, nextFor func(batchColumnPosition, bool) nextstep.Object, limits ...int) (nextstep.Object, error) {
 	detail := nextstep.Object{"offset": pos.offset}
 	var text string
 	switch pos.kind {
@@ -490,7 +527,11 @@ func batchDetailPage(body nextstep.Object, item, frozen analysis.BatchItem, pos 
 	if pos.offset >= len(runes) {
 		return nil, analysis.ErrCursor
 	}
-	part := batchTextPrefix(string(runes[pos.offset:]), 4096)
+	maxText := 4096
+	if len(limits) > 0 {
+		maxText = min(maxText, limits[0]-2048)
+	}
+	part := batchTextPrefix(string(runes[pos.offset:]), maxText)
 	detail["text"] = part
 	body["detail"] = detail
 	if end := pos.offset + len([]rune(part)); end < len(runes) {

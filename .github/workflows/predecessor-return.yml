@@ -22,11 +22,14 @@ jobs:
       PREDECESSOR_RELEASE_ASSET: 'acquisition-mcp-image-48070747753.zip'
       PREDECESSOR_ZIP_SHA256: '35e21406b78f7e7448e2942cb6dcaf539baacfbcb28b18dd71e4b6bdf5bce856'
       PREDECESSOR_IMAGE_ID: 'sha256:4b0d45e9f1e49c274edb72ccc76de6a1668a9774d06d8d7aec6c09466a7c9820'
+      # Source predecessor for the schema 30 to 31 table-draft check.
+      DT2_PREDECESSOR_COMMIT: '4478e5b79a835d9e6dc21dc4d0805e0805725029'
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+          fetch-depth: 0
       - name: Test predecessor pin configuration
         run: node --test scripts/predecessor_return/test_pins.mjs
       - uses: actions/setup-go@v6
@@ -86,3 +89,18 @@ jobs:
           docker pull python:3.12-alpine
       - name: Restart the exact predecessor on candidate writes
         run: bash scripts/predecessor_return/run.sh
+      - name: Restart the dt2 source predecessor on durable table drafts
+        run: |
+          set -euo pipefail
+          dt2_archive="$RUNNER_TEMP/d080-dt2.tar"
+          dt2_context=$(mktemp -d "$RUNNER_TEMP/d080-dt2.XXXXXX")
+          git archive --format=tar --output="$dt2_archive" "$DT2_PREDECESSOR_COMMIT"
+          tar -xf "$dt2_archive" -C "$dt2_context"
+          docker build -t d080-dt2 "$dt2_context"
+          dt2_image=$(docker image inspect --format '{{.Id}}' d080-dt2)
+          printf 'dt2 source `%s` · image `%s`\n\n' "$DT2_PREDECESSOR_COMMIT" "$dt2_image" >> "$GITHUB_STEP_SUMMARY"
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/table-draft.test" ./internal/adapter/postgres
+          cp internal/adapter/postgres/analysis_table_predecessor_test.go "$dt2_context/internal/adapter/postgres/"
+          (cd "$dt2_context" && CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/dt2-mandate.test" ./internal/adapter/postgres)
+          OLD_IMAGE="$dt2_image" TABLE_DRAFT_PROBE="$RUNNER_TEMP/table-draft.test" \
+            DT2_MANDATE_PROBE="$RUNNER_TEMP/dt2-mandate.test" bash scripts/predecessor_return/run.sh

@@ -27,6 +27,31 @@ func validBatchDecisionEnvelope(args nextstep.Object, raw []byte) bool {
 	revision, ok := args["expectedRevision"].(float64)
 	items, _ := args["decisions"].([]any)
 	_, hasKey := args["commandKey"]
+	if choice, present := args["rowClassChoice"]; present {
+		if !ok {
+			return false
+		}
+		object, ok := choice.(map[string]any)
+		if !ok || len(args) != 5 || args["decisions"] != nil || analysis.ValidateID(id) != nil ||
+			!analysis.CanonicalUUID(batchID) || !hasKey || revision < 1 || revision > (1<<53)-1 || math.Trunc(revision) != revision {
+			return false
+		}
+		for key := range object {
+			if key != "action" && key != "reason" && key != "classRef" {
+				return false
+			}
+		}
+		if reason, present := object["reason"]; present {
+			text, ok := reason.(string)
+			if !ok || len(text) > 2048 {
+				return false
+			}
+		}
+		ref, hasRef := object["classRef"]
+		classRef, _ := ref.(string)
+		return object["action"] == "ABSTAIN" && !hasRef ||
+			object["action"] == "SELECT" && analysis.ValidTableReference(classRef)
+	}
 	if len(args) != 5 || analysis.ValidateID(id) != nil || id != strings.ToLower(id) || !analysis.CanonicalUUID(batchID) || !hasKey ||
 		!ok || revision < 0 || revision > (1<<53)-1 || math.Trunc(revision) != revision ||
 		len(items) < 1 || len(items) > analysis.BatchMaxItems {
@@ -41,6 +66,13 @@ func validBatchDecisionEnvelope(args nextstep.Object, raw []byte) bool {
 		switch item["action"] {
 		case "ADOPT":
 			fields = []string{"requestId", "candidateId"}
+			if ref, hasRef := item["assessRef"]; hasRef {
+				value, _ := ref.(string)
+				if !analysis.ValidTableReference(value) {
+					return false
+				}
+				fields = []string{"assessRef"}
+			}
 		case "REFORMULATE":
 			fields = []string{"intent"}
 		case "EXCLUDE":
@@ -87,6 +119,17 @@ func (s *workflowServer) decideAnalysisBatch(ctx context.Context, c analysis.Coo
 	}
 	if !batch {
 		return batchReadFailure(id, analysis.ErrScope)
+	}
+	if start.TableDiscoveryVersion == 1 {
+		return s.tableDecide(ctx, c, i, start, input, raw)
+	}
+	if input["rowClassChoice"] != nil {
+		return batchReadFailure(id, analysis.ErrInvalid)
+	}
+	for _, item := range input["decisions"].([]any) {
+		if item.(map[string]any)["assessRef"] != nil {
+			return batchReadFailure(id, analysis.ErrInvalid)
+		}
 	}
 	store, ok := c.Store.(analysis.BatchDecisionStore)
 	if !ok {

@@ -204,6 +204,8 @@ func (q BatchEvidenceRequest) Matches(start BatchStart, scope Scope) bool {
 
 func BatchStageForOperation(operation string) string {
 	switch operation {
+	case TableRowClasses, TableAssess:
+		return operation
 	case BatchTool:
 		return BatchPublished
 	case "semantic.discovery.request":

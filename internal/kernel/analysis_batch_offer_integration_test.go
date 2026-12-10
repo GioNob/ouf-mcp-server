@@ -56,7 +56,8 @@ func (g *batchProfileGateway) Execute(_ context.Context, r orchestration.Gateway
 		ordinal := page.Offset + n
 		columns[n] = nextstep.Object{"ordinal": ordinal, "name": "schoolAddress", "inferredType": "string"}
 		if ordinal == 990 {
-			columns[n]["distinctValues"] = []any{"via Roma 1", true, 42, nextstep.Object{"value": "not a scalar"}}
+			columns[n]["dataAccessLabel"] = "OPEN"
+			columns[n]["distinctValues"] = []any{"street fixture", true, 42, nextstep.Object{"value": "not a scalar"}}
 		}
 		if ordinal == 991 {
 			columns[n]["distinctValues"] = []any{"restricted"}
@@ -236,7 +237,7 @@ func TestBatchPostgresResumeFromAnalysisID(t *testing.T) {
 		t.Fatal("STATUS next did not direct the caller to the current offer", next)
 	}
 	first := resumedItems[0].(nextstep.Object)
-	if examples := first["examples"].([]any); len(examples) != 2 || examples[0] != "via Roma 1" || examples[1] != true {
+	if examples := first["examples"].([]any); len(examples) != 2 || examples[0] != "street fixture" || examples[1] != true {
 		t.Fatal("invalid projection of permitted examples", examples)
 	}
 	if examples := resumedItems[1].(nextstep.Object)["examples"].([]any); len(examples) != 0 {

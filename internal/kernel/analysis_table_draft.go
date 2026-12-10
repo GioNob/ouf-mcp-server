@@ -1,0 +1,686 @@
+package kernel
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+const TableReviewOwnerPath = "/api/internal/v1/mcp/table-review/"
+const tableDraftView = "TABLE_DRAFT"
+const tableDetailView = "TABLE_DETAIL"
+
+func tableReadArgs(id string) nextstep.Object {
+	return nextstep.Object{"analysisId": id, "view": tableDraftView}
+}
+
+func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) nextstep.Object {
+	engine := s.engine(ctx)
+	m := d.Start.Mandate
+	if d.Phase != "CONFIRMED" && m.State != "PENDING" && (m.State != "ACTIVE" || time.Now().UnixMilli() >= m.BoundView().ExpiresAtMs) {
+		code := m.Reason
+		if code == "" {
+			code = "MANDATE_EXPIRED"
+		}
+		return nextstep.ManualBlock(code, "Verifica l’autorizzazione della revisione.", "HUMAN_THS")
+	}
+	if d.Reason != "" {
+		if d.Reason == analysis.TableAssessBindingStale {
+			if d.StaleAssessment != nil {
+				return s.tableAssessNext(ctx, d.StaleAssessment.RecoveryInput())
+			}
+			if len(d.AllowedActions) == 1 && d.AllowedActions[0] == "submit" {
+				d.Reason = ""
+				return s.tableNext(ctx, d)
+			}
+		}
+		if d.Reason == analysis.TableBatchDisabled {
+			return nextstep.BatchBlock(d.Reason)
+		}
+		if d.Reason == "MANDATE_REVOKED" || d.Reason == "MANDATE_EXPIRED" {
+			return nextstep.ManualBlock(d.Reason, "Verifica l’autorizzazione della revisione.", "HUMAN_THS")
+		}
+		return engine.BatchStatusNext(d.AnalysisID, d.Reason, d.Created)
+	}
+	switch d.Phase {
+	case "ROW_CLASSES", "DISCOVERY":
+		return engine.BatchStatusNext(d.AnalysisID, nextstep.AnalysisRunning, d.Created, d.Due)
+	case "CLASS_CHOICE":
+		return engine.BatchDecisionNext(d.AnalysisID, d.ReviewID, d.Revision, 0, "", "TABLE_ROW_CLASS_REQUIRED")
+	case "DRAFT", "SUBMITTED":
+		if d.Phase == "SUBMITTED" && !d.Due.IsZero() {
+			return engine.BatchStatusNext(d.AnalysisID, nextstep.AnalysisRunning, d.Created, d.Due)
+		}
+		link := tableReviewURL(d.ReviewOrigin, d.ReviewID)
+		if link == "" {
+			return nextstep.BatchBlock("TABLE_REVIEW_URL_UNAVAILABLE")
+		}
+		return s.waits.signer.TableReview(waitBinding(ctx), d.AnalysisID, d.Revision, d.Phase, link, time.UnixMilli(m.BoundView().ExpiresAtMs))
+	case "CONFIRMED":
+		return nextstep.ManualBlock("SOURCE_METADATA_REQUIRED", "Completa sourceId, name e owner e usa source.onboarding.create con analysisId e commandKey.", "AGENT")
+	default:
+		return nextstep.BatchBlock("TABLE_DISCOVERY_BLOCKED")
+	}
+}
+
+func (s *workflowServer) tableAssessNext(ctx context.Context, input analysis.TableAssessInput) nextstep.Object {
+	raw, _ := json.Marshal(input)
+	var args nextstep.Object
+	_ = json.Unmarshal(raw, &args)
+	return s.engine(ctx).TableAssessNext(analysis.TableAssessBindingStale, args)
+}
+
+func tableReviewURL(configuredOrigin, id string) string {
+	origin, err := url.Parse(configuredOrigin)
+	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
+		(origin.Path != "" && origin.Path != "/") || origin.RawQuery != "" || origin.Fragment != "" || !analysis.CanonicalUUID(id) {
+		return ""
+	}
+	origin.Path = "/trusted-human/table-review/"
+	origin.RawQuery = url.Values{"tableReviewId": {id}}.Encode()
+	return origin.String()
+}
+
+func tableDraftBinding(id, view string) string {
+	return analysis.Digest([]any{"ouf.analysis.table-draft.v1", id, view})
+}
+
+func (s *workflowServer) tablePage(ctx context.Context, store analysis.TableStore, scope analysis.Scope, id, review, view, cursor string, limit int) (analysis.TableDraft, error) {
+	var p analysis.Position
+	p.Last = -1
+	binding := tableDraftBinding(id+review, view)
+	if cursor != "" {
+		pos, err := analysis.OpenPosition(cursor, s.key, scope, binding, time.Now())
+		if err != nil {
+			return analysis.TableDraft{}, err
+		}
+		if pos.Seq < 1 || pos.Last < 0 || pos.Last >= 1024 || pos.Limit != limit {
+			return analysis.TableDraft{}, analysis.ErrCursor
+		}
+		p = pos
+	}
+	readLimit := 0
+	if limit > 0 {
+		readLimit = limit + 1
+	}
+	return store.ReadTableDraft(ctx, scope, id, review, s.manifestChecksum, p.Last, readLimit, p.Seq)
+}
+
+func (s *workflowServer) tableCursor(scope analysis.Scope, id, review, view string, revision int64, last, limit int) string {
+	p := analysis.Position{Seq: revision, Last: last, Limit: limit, Expires: time.Now().Add(time.Duration(s.summaryLimits.SummaryCursorSeconds) * time.Second).Unix()}
+	return p.Token(s.key, scope, tableDraftBinding(id+review, view))
+}
+
+func tableBody(d analysis.TableDraft) nextstep.Object {
+	state := d.Phase
+	switch state {
+	case "ROW_CLASSES", "DISCOVERY":
+		state = "RUNNING"
+	case "CLASS_CHOICE":
+		state = "READY_FOR_DECISION"
+	case "SUBMITTED":
+		state = "COMPLETE"
+		if !d.Due.IsZero() {
+			state = "RUNNING"
+		}
+	case "DRAFT", "CONFIRMED":
+		state = "COMPLETE"
+	}
+	body := nextstep.Object{"analysisId": d.AnalysisID, "mode": analysis.BatchMode, "view": tableDraftView,
+		"revision": d.Revision, "phase": d.Phase, "state": state, "counts": d.Counts, "tableDraft": projectTableDraft(d), "batchId": d.ReviewID,
+		"observationVersion": tableObservationVersion(d.AnalysisID, d.Revision, d.Phase)}
+	if d.Reason == analysis.TableBatchDisabled {
+		body["code"], body["retryable"] = d.Reason, false
+	}
+	return body
+}
+
+func tableObservationVersion(id string, revision int64, phase string) string {
+	return nextstep.TableObservationVersion(id, revision, phase)
+}
+
+type tableClassProjection struct {
+	Preferred      *analysis.TableClassCandidate  `json:"preferred,omitempty"`
+	Alternatives   []analysis.TableClassCandidate `json:"alternatives"`
+	RecommendedRef string                         `json:"recommendedRef,omitempty"`
+	ClassRef       string                         `json:"classRef,omitempty"`
+	Status         string                         `json:"status,omitempty"`
+	Reason         string                         `json:"reason,omitempty"`
+}
+
+func projectTableClass(row analysis.TableRowClass) tableClassProjection {
+	out := tableClassProjection{
+		Alternatives: []analysis.TableClassCandidate{}, ClassRef: row.ClassRef,
+		RecommendedRef: row.RecommendedRef, Status: row.State, Reason: row.Reason,
+	}
+	preferred := row.ClassRef
+	if preferred == "" {
+		preferred = row.RecommendedRef
+	}
+	for _, candidate := range row.Candidates {
+		if candidate.ClassRef == preferred {
+			out.Preferred = &candidate
+		}
+		if candidate.ClassRef != preferred || row.State == "ABSTAIN" {
+			out.Alternatives = append(out.Alternatives, candidate)
+		}
+	}
+	return out
+}
+
+func projectTableDraft(d analysis.TableDraft) any {
+	type draftFields analysis.TableDraft
+	return struct {
+		draftFields
+		RowClass tableClassProjection `json:"rowClass"`
+	}{draftFields(d), projectTableClass(d.RowClass)}
+}
+
+func compactTableHeader(d *analysis.TableDraft) {
+	d.Truncated = true
+	d.RowClass.Candidates = slices.Clone(d.RowClass.Candidates)
+	for n := range d.RowClass.Candidates {
+		candidate := &d.RowClass.Candidates[n]
+		candidate.Evidence, candidate.Gaps, candidate.Publication = nil, nil, nil
+		var definition string
+		if json.Unmarshal(candidate.Definition, &definition) == nil && definition != "" {
+			candidate.Definition, _ = json.Marshal(batchTextPrefix(definition, 80))
+		} else {
+			candidate.Definition = nil
+		}
+	}
+	d.RowClass.Reason = ""
+}
+
+func compactTableItem(item *analysis.TableItem, short bool) {
+	item.Truncated = true
+	item.Examples = []json.RawMessage{}
+	item.Disposition.Alternatives = nil
+	if p := item.Disposition.Preferred; p != nil {
+		copy := *p
+		copy.Evidence, copy.Gaps, copy.ReasonCodes = nil, nil, nil
+		item.Disposition.Preferred = &copy
+	}
+	if short {
+		item.Name = batchTextPrefix(item.Name, 160)
+		item.Disposition.Reason = batchTextPrefix(item.Disposition.Reason, 120)
+		item.Disposition.Proposal = nil
+		item.Disposition.Group = nil
+		if p := item.Disposition.Preferred; p != nil {
+			p.Path = nil
+			p.SubjectRef = ""
+		}
+	}
+}
+
+func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor func(int) string, fits func(analysis.TableDraft) bool) (analysis.TableDraft, error) {
+	rows := d.Items
+	d.Items = []analysis.TableItem{}
+	setCursor := func(last int) {
+		if last < d.Counts.Total-1 {
+			d.NextCursor = cursor(last)
+		} else {
+			d.NextCursor = ""
+		}
+	}
+	compactHead := func() bool {
+		if !d.Truncated {
+			compactTableHeader(&d)
+			return true
+		}
+		row := projectTableClass(d.RowClass)
+		if len(row.Alternatives) > 1 {
+			ref := row.Alternatives[len(row.Alternatives)-1].ClassRef
+			// When abstaining, keep the recommendation as a selectable option.
+			if row.Status == "ABSTAIN" && ref == row.RecommendedRef {
+				ref = row.Alternatives[len(row.Alternatives)-2].ClassRef
+			}
+			d.RowClass.Candidates = slices.DeleteFunc(d.RowClass.Candidates, func(c analysis.TableClassCandidate) bool { return c.ClassRef == ref })
+			return true
+		}
+		if d.RowClass.RecommendedRef != "" && d.RowClass.ClassRef != "" {
+			d.RowClass.RecommendedRef = ""
+			return true
+		}
+		if row.Preferred != nil && row.Status != "ABSTAIN" {
+			d.RowClass.Candidates = slices.DeleteFunc(d.RowClass.Candidates, func(c analysis.TableClassCandidate) bool {
+				return c.ClassRef == row.Preferred.ClassRef
+			})
+			return true
+		}
+		if d.RowClass.RecommendedRef != "" {
+			d.RowClass.RecommendedRef = ""
+			return true
+		}
+		for n := range d.RowClass.Candidates {
+			if d.RowClass.Candidates[n].Definition != nil {
+				d.RowClass.Candidates[n].Definition = nil
+				return true
+			}
+		}
+		if d.RowClass.ClassRef != "" {
+			d.RowClass.ClassRef = ""
+			return true
+		}
+		return false
+	}
+	for _, item := range rows[:min(limit, len(rows))] {
+		minimalItem := false
+		for attempt := 0; ; attempt++ {
+			previous := d.NextCursor
+			d.Items = append(d.Items, item)
+			setCursor(item.Ordinal)
+			if fits(d) {
+				break
+			}
+			d.Items = d.Items[:len(d.Items)-1]
+			d.NextCursor = previous
+			if len(d.Items) > 0 {
+				return d, nil
+			}
+			switch {
+			case attempt < 2:
+				compactTableItem(&item, attempt == 1)
+			case compactHead():
+			case !minimalItem:
+				minimalItem = true
+				item.Disposition = analysis.TableDisposition{Kind: item.Disposition.Kind}
+				item.EvidenceRefs = []string{}
+			default:
+				return d, analysis.ErrCapacity
+			}
+		}
+	}
+	for !fits(d) {
+		if !compactHead() {
+			return d, analysis.ErrCapacity
+		}
+	}
+	return d, nil
+}
+
+func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, id, view, cursor string) *mcp.CallToolResult {
+	store, ok := c.Store.(analysis.TableStore)
+	if !ok {
+		return batchUnavailable(id)
+	}
+	if view == "" {
+		view = tableDraftView
+	}
+	limit := analysis.BatchMaxItems
+	if view == "STATUS" {
+		limit = 0
+	}
+	scope := analysis.IdentityScope(i)
+	d, err := s.tablePage(ctx, store, scope, id, "", view, cursor, limit)
+	if err != nil {
+		return s.tableMCPError(ctx, id, err)
+	}
+	next := s.tableNext(ctx, d)
+	d, err = s.packTablePage(d, limit, func(last int) string {
+		return s.tableCursor(scope, id, "", view, d.Revision, last, limit)
+	}, func(p analysis.TableDraft) bool {
+		return batchFits(tableBody(p), next, min(analysis.BatchMaxResultBytes, s.batchPageBytes()))
+	})
+	if err != nil {
+		return s.tableMCPError(ctx, id, err)
+	}
+	return localBatchResult(tableBody(d), next)
+}
+
+func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, id string, ordinal int, cursor string) *mcp.CallToolResult {
+	store, ok := c.Store.(analysis.TableStore)
+	if !ok {
+		return batchUnavailable(id)
+	}
+	if ordinal < -1 || ordinal >= 1024 {
+		return batchReadFailure(id, analysis.ErrInvalid)
+	}
+	scope := analysis.IdentityScope(i)
+	binding := tableDraftBinding(id, tableDetailView+"/"+strconv.Itoa(ordinal))
+	var position analysis.Position
+	if cursor != "" {
+		var err error
+		position, err = analysis.OpenPosition(cursor, s.key, scope, binding, time.Now())
+		if err != nil {
+			return s.tableMCPError(ctx, id, err)
+		}
+		if position.Seq < 1 || position.Limit != max(1, ordinal+1) {
+			return s.tableMCPError(ctx, id, analysis.ErrCursor)
+		}
+	}
+	after, limit := ordinal-1, 1
+	if ordinal == -1 {
+		after, limit = -1, 0
+	}
+	d, err := store.ReadTableDraft(ctx, scope, id, "", s.manifestChecksum, after, limit, position.Seq)
+	if err != nil {
+		return s.tableMCPError(ctx, id, err)
+	}
+	var value any = projectTableClass(d.RowClass)
+	if ordinal >= 0 {
+		if len(d.Items) != 1 || d.Items[0].Ordinal != ordinal {
+			return batchReadFailure(id, analysis.ErrInvalid)
+		}
+		value = d.Items[0]
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return batchReadFailure(id, analysis.ErrProfile)
+	}
+	rs := []rune(string(raw))
+	offset := int(binary.BigEndian.Uint32(position.Snapshot[:4]))
+	if offset >= len(rs) {
+		return s.tableMCPError(ctx, id, analysis.ErrCursor)
+	}
+	next := s.tableNext(ctx, d)
+	for n := min(len(rs)-offset, 1024); n > 0; n /= 2 {
+		detail := nextstep.Object{"offset": offset, "text": string(rs[offset : offset+n]), "format": "JSON_FRAGMENT"}
+		if ordinal >= 0 {
+			detail["ordinal"] = ordinal
+		}
+		body := nextstep.Object{"analysisId": id, "revision": d.Revision, "view": tableDetailView, "tableDetail": detail}
+		if offset+n < len(rs) {
+			p := analysis.Position{Seq: d.Revision, Limit: max(1, ordinal+1),
+				Expires: time.Now().Add(time.Duration(s.summaryLimits.SummaryCursorSeconds) * time.Second).Unix()}
+			binary.BigEndian.PutUint32(p.Snapshot[:4], uint32(offset+n))
+			body["nextCursor"] = p.Token(s.key, scope, binding)
+		}
+		if batchFits(body, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
+			return localBatchResult(body, next)
+		}
+	}
+	return batchReadFailure(id, analysis.ErrCapacity)
+}
+
+func (s *workflowServer) tableMCPError(ctx context.Context, id string, err error) *mcp.CallToolResult {
+	if errors.Is(err, analysis.ErrExpired) || errors.Is(err, analysis.ErrCursor) || errors.Is(err, analysis.ErrConflict) {
+		result := batchReadFailure(id, err)
+		result.Meta[batchNextMeta] = s.engine(ctx).BatchPageNext(tableReadArgs(id), true)
+		return result
+	}
+	return batchReadFailure(id, err)
+}
+
+func decodeTableCommand(raw []byte, cmd *analysis.TableCommand) error {
+	if !analysis.ValidEvidenceJSON(raw) {
+		return analysis.ErrInvalid
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(cmd); err != nil || !analysis.ValidTableCommandKey(cmd.Key) || cmd.Revision < 1 {
+		return analysis.ErrInvalid
+	}
+	return nil
+}
+
+func (s *workflowServer) tableDecide(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart, input nextstep.Object, raw []byte) *mcp.CallToolResult {
+	store, ok := c.Store.(analysis.TableStore)
+	if !ok {
+		return batchUnavailable(start.ID)
+	}
+	var envelope struct {
+		AnalysisID string
+		BatchID    string
+		Decisions  []analysis.TableChange
+		analysis.TableCommand
+	}
+	if json.Unmarshal(raw, &envelope) != nil || !analysis.ValidTableCommandKey(envelope.Key) || envelope.Revision < 1 {
+		return batchReadFailure(start.ID, analysis.ErrInvalid)
+	}
+	scope := analysis.IdentityScope(i)
+	d, err := store.ReadTableDraft(ctx, scope, start.ID, "", s.manifestChecksum, -1, 0, 0)
+	if err != nil {
+		return s.tableMCPError(ctx, start.ID, err)
+	}
+	if envelope.BatchID != d.ReviewID {
+		return s.tableMCPError(ctx, start.ID, analysis.ErrConflict)
+	}
+	if err = analysis.VerifyTableMandate(ctx, d.Start); err != nil {
+		return s.tableMCPError(ctx, start.ID, err)
+	}
+	cmd := envelope.TableCommand
+	cmd.Changes, cmd.Action = envelope.Decisions, "decide"
+	receipt, err := store.ApplyTableCommand(ctx, scope, start.ID, "", s.manifestChecksum, cmd, time.Now())
+	if err != nil {
+		return s.tableMCPError(ctx, start.ID, err)
+	}
+	d, err = store.ReadTableDraft(ctx, scope, start.ID, "", s.manifestChecksum, -1, 0, 0)
+	if err != nil {
+		return s.tableMCPError(ctx, start.ID, err)
+	}
+	return localBatchResult(nextstep.Object{"analysisId": receipt.AnalysisID, "batchId": receipt.ReviewID,
+		"revision": receipt.Revision, "phase": receipt.Phase, "decisions": receipt.Outcomes}, s.tableNext(ctx, d))
+}
+
+func (s *workflowServer) tableReviewHTTP(w http.ResponseWriter, r *http.Request, i requestIdentity) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	fail := func(status int, code string) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(nextstep.Object{"code": code, "retryable": false})
+	}
+	if s.analysisService == nil || i.Delegation == "" || i.ActorType != "HUMAN" {
+		fail(http.StatusForbidden, "AUTHORIZATION_DENIED")
+		return
+	}
+	store, ok := s.analysisService.Admission.(analysis.TableStore)
+	if !ok {
+		fail(http.StatusServiceUnavailable, "ANALYSIS_STORE_NOT_BOUND")
+		return
+	}
+	id, action, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, TableReviewOwnerPath), "/")
+	if !analysis.CanonicalUUID(id) {
+		fail(http.StatusNotFound, "TABLE_REVIEW_NOT_FOUND")
+		return
+	}
+	if r.Method == http.MethodGet && action == "" {
+		action = "read"
+	} else if r.Method != http.MethodPost ||
+		(action != "patch" && action != "submit" && action != "confirm") {
+		fail(http.StatusMethodNotAllowed, "TABLE_REVIEW_ACTION_INVALID")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+	ctx = context.WithValue(ctx, identityKey{}, i)
+	c := analysis.Coordinator{Service: s.analysisService, Manifest: s.manifest}
+	if err := c.AuthorizeTableReview(ctx, i.Identity, action); err != nil {
+		fail(http.StatusForbidden, "AUTHORIZATION_DENIED")
+		return
+	}
+	scope := analysis.IdentityScope(i.Identity)
+	d, err := store.ReadTableDraft(ctx, scope, "", id, s.manifestChecksum, -1, 0, 0)
+	if err != nil {
+		fail(http.StatusNotFound, "TABLE_REVIEW_NOT_FOUND")
+		return
+	}
+	binding, valid := analysis.DecodeBatchStartBinding(d.Start.Mandate.StartBinding)
+	if !valid || binding.Issuer != i.Issuer {
+		fail(http.StatusNotFound, "TABLE_REVIEW_NOT_FOUND")
+		return
+	}
+	send := func(value any) { _ = json.NewEncoder(w).Encode(value) }
+	if action == "read" {
+		limit, maximum := analysis.BatchMaxItems, analysis.BatchMaxResultBytes
+		for key, dest := range map[string]*int{"limit": &limit, "maxBytes": &maximum} {
+			if param := r.URL.Query().Get(key); param != "" {
+				n, e := strconv.Atoi(param)
+				if e != nil || n < 1 || n > *dest {
+					fail(http.StatusBadRequest, "ANALYSIS_INPUT_INVALID")
+					return
+				}
+				*dest = n
+			}
+		}
+		d, err = s.tablePage(ctx, store, scope, "", id, "THS", r.URL.Query().Get("cursor"), limit)
+		if err != nil {
+			fail(http.StatusConflict, analysis.SafeError(err))
+			return
+		}
+		if d.Phase == "SUBMITTED" && d.SemanticReviewRequired && d.Reason == "" && s.analysisService.ObserveTableReview != nil && c.AuthorizeTableReview(ctx, i.Identity, "submit") == nil {
+			s.analysisService.ObserveTableReview(d.AnalysisID, i.Identity)
+		}
+		if d.SemanticPrepared && d.SemanticBatchID != "" && d.Phase == "SUBMITTED" &&
+			c.AuthorizeTableReview(ctx, i.Identity, "submit") == nil && analysis.VerifyTableMandate(ctx, d.Start) == nil {
+			worker := analysis.BatchWorker{Service: s.analysisService, Manifest: s.manifest}
+			if canResubmit, _ := worker.TableReviewCanResubmit(ctx, i.Identity, s.manifestChecksum, d); canResubmit {
+				d.AllowedActions = []string{"submit"}
+			}
+		}
+		next := s.tableNext(ctx, d)
+		response := func(p analysis.TableDraft) nextstep.Object {
+			raw, _ := json.Marshal(projectTableDraft(p))
+			var card nextstep.Object
+			_ = json.Unmarshal(raw, &card)
+			card["next"] = next
+			if p.Reason == analysis.TableBatchDisabled {
+				card["code"], card["retryable"] = p.Reason, false
+			}
+			return card
+		}
+		d, err = s.packTablePage(d, limit, func(last int) string {
+			return s.tableCursor(scope, "", id, "THS", d.Revision, last, limit)
+		}, func(p analysis.TableDraft) bool {
+			wire, e := json.Marshal(response(p))
+			return e == nil && len(wire)+1 <= maximum
+		})
+		if err != nil {
+			fail(http.StatusRequestEntityTooLarge, "ANALYSIS_BATCH_RESULT_LIMIT")
+			return
+		}
+		send(response(d))
+		return
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<10))
+	var cmd analysis.TableCommand
+	if err != nil || decodeTableCommand(raw, &cmd) != nil || cmd.Choice != nil ||
+		(action == "patch") != (len(cmd.Changes) > 0) || (action == "confirm") != (cmd.MappingHash != "") {
+		fail(http.StatusBadRequest, "ANALYSIS_INPUT_INVALID")
+		return
+	}
+	if err = analysis.VerifyTableMandate(ctx, d.Start); err != nil && d.Phase != "CONFIRMED" {
+		fail(http.StatusForbidden, analysis.TableErrorCode(err))
+		return
+	}
+	cmd.Action = action
+	if action == "submit" && d.Phase == "SUBMITTED" && d.Revision == cmd.Revision {
+		worker := analysis.BatchWorker{Service: s.analysisService, Manifest: s.manifest}
+		canResubmit, ownerErr := worker.TableReviewCanResubmit(ctx, i.Identity, s.manifestChecksum, d)
+		if ownerErr != nil {
+			fail(http.StatusConflict, analysis.TableErrorCode(ownerErr))
+			return
+		}
+		if canResubmit {
+			cmd.ResubmitBatchID = d.SemanticBatchID
+		}
+		if d.Reason == analysis.TableAssessBindingStale && d.StaleAssessment == nil {
+			cmd.ResumeVerified = true
+		}
+	}
+	if action == "submit" && d.Phase == "SUBMITTED" && d.Reason == analysis.TableBatchDisabled && d.Revision == cmd.Revision {
+		worker := analysis.BatchWorker{Service: s.analysisService, Manifest: s.manifest}
+		if err = worker.VerifyTableReviewAvailability(ctx, i.Identity, s.manifestChecksum, d); err != nil {
+			fail(http.StatusConflict, analysis.TableErrorCode(err))
+			return
+		}
+		cmd.ResumeVerified = true
+	}
+	if action == "confirm" && d.Phase == "SUBMITTED" && d.Revision == cmd.Revision && d.MappingHash == cmd.MappingHash {
+		if d.CatalogHash != analysis.TableCatalogHash() {
+			fail(http.StatusConflict, "TABLE_CATALOG_CHANGED")
+			return
+		}
+		mappings, ok := store.(analysis.TableMappingStore)
+		if !ok {
+			fail(http.StatusServiceUnavailable, "ANALYSIS_STORE_NOT_BOUND")
+			return
+		}
+		draft, items, err := mappings.TableConfirmationItems(ctx, scope, id, s.manifestChecksum, cmd.Revision)
+		if err != nil {
+			fail(http.StatusConflict, analysis.TableErrorCode(err))
+			return
+		}
+		worker := analysis.BatchWorker{Service: s.analysisService, Manifest: s.manifest}
+		cmd.VerifiedPublications, err = worker.VerifyTableMapping(ctx, i.Identity, s.manifestChecksum, draft, items)
+		if err != nil {
+			fail(http.StatusConflict, analysis.TableErrorCode(err))
+			return
+		}
+	}
+	receipt, err := store.ApplyTableCommand(ctx, scope, "", id, s.manifestChecksum, cmd, time.Now())
+	if err != nil {
+		status := http.StatusConflict
+		if errors.Is(err, analysis.ErrInvalid) {
+			status = http.StatusBadRequest
+		}
+		if errors.Is(err, analysis.ErrScope) {
+			status = http.StatusForbidden
+		}
+		fail(status, analysis.TableErrorCode(err))
+		return
+	}
+	if action == "submit" && receipt.Phase == "SUBMITTED" && s.analysisService.ObserveTableReview != nil {
+		s.analysisService.ObserveTableReview(d.AnalysisID, i.Identity)
+	}
+	send(receipt)
+}
+
+func (s *workflowServer) loadConfirmedTableOnboarding(ctx context.Context, service *orchestration.Service, args nextstep.Object) *mcp.CallToolResult {
+	id, _ := args["analysisId"].(string)
+	i, _ := ctx.Value(identityKey{}).(requestIdentity)
+	store, ok := service.Admission.(analysis.Store)
+	if !ok || analysis.ValidateID(id) != nil {
+		return nil
+	}
+	c := analysis.Coordinator{Service: service, Manifest: s.manifest, Store: store}
+	start, batch, err := batchStartForRead(ctx, c, i.Identity, id)
+	if err != nil && batch {
+		return batchReadFailure(id, err)
+	}
+	if !batch || start.TableDiscoveryVersion != 1 {
+		if args["targetClassIri"] == nil {
+			return errorResult("TABLE_MAPPING_REQUIRED", false)
+		}
+		return nil
+	}
+	mappings, ok := store.(analysis.TableMappingStore)
+	if !ok {
+		return batchUnavailable(id)
+	}
+	mapping, err := mappings.ReadConfirmedTableMapping(ctx, analysis.IdentityScope(i.Identity), id, s.manifestChecksum)
+	if err != nil {
+		return batchReadFailure(id, err)
+	}
+	var compiled nextstep.Object
+	if json.Unmarshal(mapping, &compiled) != nil || compiled == nil {
+		return batchReadFailure(id, analysis.ErrProfile)
+	}
+	for key := range args {
+		if key != "analysisId" && key != "sourceId" && key != "name" && key != "owner" && key != "commandKey" {
+			delete(args, key)
+		}
+	}
+	for key, value := range compiled {
+		args[key] = value
+	}
+	if !s.valid("source.onboarding.create", args) {
+		return batchReadFailure(id, analysis.ErrProfile)
+	}
+	return nil
+}

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
@@ -85,6 +86,7 @@ func TestUnitInventoryReachability(t *testing.T) { // MCP-62E-01
 }
 
 func TestCSVUnitRailCallCount(t *testing.T) { // MCP-62E-02
+	t.Setenv(analysis.FileUnitBatchSetting, "true")
 	m, e := unitRail(t)
 	const id = "11111111-1111-4111-8111-111111111111"
 	c := manifest.Capability{ToolName: "source.file.preview"}
@@ -95,6 +97,7 @@ func TestCSVUnitRailCallCount(t *testing.T) { // MCP-62E-02
 		if unit {
 			job["unitSummary"] = Object{"readyUnits": 1, "singleReadyUnitRef": "table:0"}
 			page["status"], page["unitRef"], page["profileVersion"], page["schemaHash"] = "READY", "table:0", 1, "sha256:"+strings.Repeat("a", 64)
+			page["unitKind"], page["origin"] = "TABLE", Object{"assetId": id}
 		}
 		input := Object{"assetId": id, "jobId": id}
 		for i, obs := range []Object{job, page} {
@@ -105,6 +108,9 @@ func TestCSVUnitRailCallCount(t *testing.T) { // MCP-62E-02
 				t.Fatal(next)
 			}
 			if tool == "source.analysis.plan" {
+				if unit && (args["mode"] != "BATCH_V1" || args["work"] != nil) {
+					t.Fatal("table preview did not offer the governed batch", next)
+				}
 				return i + 1
 			}
 			input = args

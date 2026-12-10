@@ -145,6 +145,10 @@ func get(obs, input Object, paths string) any {
 		return err == nil && analysis.EmptyCandidatePage(request, raw)
 	case "#incompleteColumn":
 		return incompleteColumn(obs) != nil
+	case "#fileUnitBatchEnabled":
+		return analysis.FileUnitBatchEnabled()
+	case "#tableDiscoveryEnabled":
+		return analysis.ValidTableCatalogHash(analysis.TableCatalogHash()) && analysis.TableReviewOrigin() != ""
 	case "#distinctCursor":
 		// An absent continuation must fail the cursor branch even though
 		// a fresh COLUMNS request would otherwise validate without it.
@@ -344,6 +348,8 @@ func (e Engine) project(r manifest.Rule, obs, input Object) Object {
 			value = uuid.NewString()
 		case "#zero":
 			value = 0
+		case "#one":
+			value = 1
 		case "#unitProfileRef":
 			value = profileRef(obs)
 		case "#batchSchemaHash":
@@ -1044,6 +1050,9 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 		code = "OWNER_REQUEST_FAILED"
 	}
 	status := fmt.Sprint(get(obs, nil, "Status|status"))
+	if next := e.semanticDenial(c.ToolName, code, args, obs); next != nil {
+		return next
+	}
 	if next := e.apiFailure(c, code, args, obs); next != nil {
 		return next
 	}

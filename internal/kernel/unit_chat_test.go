@@ -48,6 +48,7 @@ func (s *completedUnitAnalysis) PlanAnalysis(ctx context.Context, p analysis.Pla
 }
 
 func TestXLSXUploadToReview(t *testing.T) { // MCP-62E-05
+	t.Setenv(analysis.FileUnitBatchSetting, "true")
 	ctx := context.Background()
 	ref := fixtureUnit("sheet:1")
 	var proposal railObject
@@ -142,7 +143,7 @@ func TestXLSXUploadToReview(t *testing.T) { // MCP-62E-05
 	service := &orchestration.Service{Auth: mandateTestAuth{analysisSDKAuth{}}, Admission: store, Gateway: client, RequireDelegation: true, FingerprintKey: make([]byte, 32)}
 	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
 	const granted = "ouf.managed-source.preview ouf.managed-source.onboarding.review.prepare ouf.onboarding.revision.prepare"
-	session := revisionSessionForScope(t, service, scope, granted, mandateTestIngress(t, &mandateTestIssuer{}, scope, granted))
+	session := revisionSessionForScope(t, service, scope, granted, mandateTestIngress(t, &mandateTestIssuer{}, scope, granted, true))
 	call := func(name string, args railObject) railObject {
 		t.Helper()
 		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})

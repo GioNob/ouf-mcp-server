@@ -20,6 +20,9 @@ type batchReviewCallKey struct{}
 
 func (s *workflowServer) callBatchReview(ctx context.Context, c manifest.Capability, checksum string, input nextstep.Object, service *orchestration.Service, identity requestIdentity, start analysis.BatchStart) *mcp.CallToolResult {
 	id := start.ID
+	if start.TableDiscoveryVersion == 1 && input["batchAction"] == "ADD" {
+		return batchReadFailure(id, analysis.ErrScope)
+	}
 	for _, field := range []string{"reviewContextRef", "analysisId"} {
 		if value := input[field]; value != nil && value != id {
 			return batchReadFailure(id, analysis.ErrScope)

@@ -29,7 +29,7 @@ func intentHint(page, column Object, name string) Object {
 		case json.Number, float64, int:
 			count = v
 		case []any:
-			if analysis.PreviewAllowsExamples(page) && analysis.PreviewAllowsExamples(column) && column["distinctValuesComplete"] == true && page["offset"] == nil && page["view"] != "COLUMNS" {
+			if analysis.PreviewAllowsExamples(page, column) && column["distinctValuesComplete"] == true && page["offset"] == nil && page["view"] != "COLUMNS" {
 				count = len(v)
 			}
 		}
@@ -37,7 +37,7 @@ func intentHint(page, column Object, name string) Object {
 	if n, err := strconv.Atoi(fmt.Sprint(count)); err == nil && n >= 0 {
 		hint["distinctCount"] = n
 	}
-	if !analysis.PreviewAllowsExamples(page) || !analysis.PreviewAllowsExamples(column) {
+	if !analysis.PreviewAllowsExamples(page, column) {
 		return hint
 	}
 	var examples []any

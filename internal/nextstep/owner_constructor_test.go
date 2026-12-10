@@ -98,6 +98,9 @@ func init() {
 	registerOwnerProducer(Engine.BatchPageNext, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
 		return e.BatchPageNext(Object{"analysisId": "analysis", "view": "BATCH"}, false)
 	}})
+	registerOwnerProducer(Engine.TableAssessNext, ownerProducerCase{target: "semantic.discovery.assess", run: func(e Engine) Object {
+		return e.TableAssessNext(analysis.TableAssessBindingStale, Object{"analysisId": strings.Repeat("a", 64)})
+	}})
 	registerOwnerProducer(Engine.BatchDecisionReadNext, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
 		return e.BatchDecisionReadNext("analysis", "ANALYSIS_CONTINUE")
 	}})

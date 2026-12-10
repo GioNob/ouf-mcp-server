@@ -82,6 +82,7 @@ type BatchWorkColumn struct {
 	EffectArguments           []byte
 	OriginalAction            string
 	DiscoveryHash             string
+	Discovery                 BatchDiscoveryInput
 }
 
 type BatchWorkResult struct {
@@ -130,6 +131,7 @@ func (w BatchWorker) now() time.Time {
 // Run serves the queue independently of MCP request lifetimes. DB leases
 // enforce the same limits across replicas. An idle worker polls locally.
 func (w BatchWorker) Run(ctx context.Context, logger *slog.Logger) {
+	go w.runLoop(ctx, logger, w.RunTableDue, 1)
 	w.runLoop(ctx, logger, w.RunDue, 2)
 }
 
@@ -234,6 +236,9 @@ func (w BatchWorker) runClaim(ctx context.Context, i orchestration.Identity, sco
 	callCtx, stop := context.WithDeadline(ctx, deadline)
 	results, pause, err := w.execute(callCtx, i, checksum, job, limits)
 	stop()
+	if errors.Is(err, ErrBatchDispatchBudget) {
+		results, pause, err = batchBlock(job, ErrBatchDispatchBudget.Error()), time.Time{}, nil
+	}
 	if err != nil {
 		return true, err
 	}
@@ -312,8 +317,18 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 			}
 			ownerKey = col.EffectKey
 		}
-		args, _ = json.Marshal(map[string]any{"requestedArtifactType": "PROPERTY", "intent": col.Intent,
-			"preferredLanguages": limits.Languages, "idempotencyKey": ownerKey})
+		payload := map[string]any{"requestedArtifactType": "PROPERTY", "intent": col.Intent,
+			"preferredLanguages": limits.Languages, "idempotencyKey": ownerKey}
+		if col.Discovery.Description != "" {
+			payload["description"] = col.Discovery.Description
+		}
+		if col.Discovery.RowClass != "" {
+			payload["rowClass"] = col.Discovery.RowClass
+		}
+		if len(col.Discovery.SampleValues) > 0 {
+			payload["sampleValues"] = col.Discovery.SampleValues
+		}
+		args, _ = json.Marshal(payload)
 		admissionKey = job.Fence
 		if job.PreviousFence != "" && !mandated {
 			prior, e := w.Store.BatchDiscoveryReceipt(ctx, IdentityScope(i), job.PreviousFence, args)

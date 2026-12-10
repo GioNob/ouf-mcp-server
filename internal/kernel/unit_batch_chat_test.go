@@ -3,12 +3,15 @@ package kernel
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -54,7 +57,45 @@ func (g worksheetBatchGateway) Execute(_ context.Context, in orchestration.Gatew
 	return g(in)
 }
 
+func TestFileUnitPreviewKeepsLegacyDistinctValuesWithBatchDisabled(t *testing.T) {
+	t.Setenv(analysis.FileUnitBatchSetting, "false")
+	for unit, kind := range map[string]string{"table:0": "TABLE", "sheet:1": "SHEET"} {
+		t.Run(unit, func(t *testing.T) {
+			ref := fixtureUnit(unit)
+			const cursor = "opaque-distinct-values-page"
+			gateway := worksheetBatchGateway(func(in orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "view": "UNIT",
+					"sourceKind": "FILE", "status": "READY", "origin": nextstep.Object{"assetId": unitAsset},
+					"unitRef": unit, "unitKind": kind, "profileId": ref.ProfileID, "profileVersion": ref.Version,
+					"schemaHash": ref.SchemaHash, "columnCount": 1, "offset": 0, "hasMore": false,
+					"columns": []nextstep.Object{{"ordinal": 0, "name": "category", "distinctCount": 2,
+						"distinctValues": []string{"A"}, "distinctValuesComplete": false, "distinctValuesCursor": cursor}}})
+			})
+			service := &orchestration.Service{Auth: analysisSDKAuth{}, Admission: &analysisSDKStore{}, Gateway: gateway,
+				RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+			session := revisionSession(t, service, "ouf.managed-source.preview")
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.file.preview",
+				Arguments: nextstep.Object{"view": "UNIT", "unitRef": unit, "profileId": ref.ProfileID}})
+			if err != nil || result == nil || result.IsError {
+				t.Fatal(result, err)
+			}
+			next := checkNext(t, nextContract(t), result)
+			if next["reasonCode"] != "PLAN_UNIT_DISCOVERY" || next["arguments"].(nextstep.Object)["work"] == nil {
+				t.Fatal("missing legacy unit plan", next)
+			}
+			columns := ownerObject(result)["columns"].([]any)
+			column := columns[0].(nextstep.Object)
+			values, _ := column["distinctValues"].([]any)
+			if column["distinctValuesCursor"] != cursor || column["distinctValuesComplete"] != false || len(values) != 1 || values[0] != "A" {
+				t.Fatal("legacy UNIT projection lost the distinct-values page", column)
+			}
+		})
+	}
+}
+
 func TestXLSXWorksheetBatchToReview(t *testing.T) {
+	t.Setenv(analysis.FileUnitBatchSetting, "true")
+	t.Setenv(analysis.TableCatalogSetting, "")
 	ref := fixtureUnit("sheet:1")
 	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
 	pin := analysis.Profile{AssetID: unitAsset, ProfileID: ref.ProfileID, UnitRef: ref.UnitRef, Version: ref.Version,
@@ -102,7 +143,7 @@ func TestXLSXWorksheetBatchToReview(t *testing.T) {
 	service := &orchestration.Service{Auth: mandateTestAuth{analysisSDKAuth{}}, Admission: store, Gateway: gateway,
 		RequireDelegation: true, FingerprintKey: make([]byte, 32)}
 	const granted = "ouf.managed-source.preview ouf.semantic.search ouf.semantic.proposal.read ouf.managed-source.onboarding.create ouf.managed-source.onboarding.review.prepare"
-	session := revisionSessionForScope(t, service, scope, granted, mandateTestIngress(t, &mandateTestIssuer{}, scope, granted))
+	session := revisionSessionForScope(t, service, scope, granted, mandateTestIngress(t, &mandateTestIssuer{}, scope, granted, true))
 	call := func(tool string, args railObject) railObject {
 		t.Helper()
 		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
@@ -146,6 +187,10 @@ func TestXLSXWorksheetBatchToReview(t *testing.T) {
 	store.complete.Store(true)
 	status := call("source.analysis.read", railObject{"analysisId": id, "view": "STATUS"})
 	summary := follow(status, "source.analysis.read", nil)
+	full := call("source.analysis.read", railObject{"analysisId": id})
+	if full["view"] != "SUMMARY" || full["next"].(railObject)["tool"] != summary["next"].(railObject)["tool"] {
+		t.Fatal("new worksheets did not retain the compact continuation", full)
+	}
 	items, _ := summary["items"].([]any)
 	if summary["analysisId"] != id || summary["mode"] != analysis.BatchMode || summary["view"] != "SUMMARY" ||
 		len(items) != 1 || items[0].(railObject)["semanticId"] != "urn:test:name" {
@@ -167,5 +212,106 @@ func TestXLSXWorksheetBatchToReview(t *testing.T) {
 	})
 	if prepared["workflowState"] != "IN_REVIEW" || store.plans != 0 {
 		t.Fatal("batch did not reach onboarding review", prepared, store.plans)
+	}
+}
+
+type tableBatchAssetStore struct {
+	batchSDKStore
+	analysis.TableStore
+}
+
+func (s *tableBatchAssetStore) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, _, checksum string, _, _ int, _ int64) (analysis.TableDraft, error) {
+	start, err := s.ReadBatchStart(ctx, scope, id, checksum)
+	return analysis.TableDraft{AnalysisID: id, Start: start, Phase: "ROW_CLASSES", Revision: 1, Created: start.CreatedAt}, err
+}
+
+type tableBatchAssetIssuer struct {
+	mandateTestIssuer
+	store  *tableBatchAssetStore
+	scope  analysis.Scope
+	asset  string
+	issues atomic.Int32
+}
+
+func (g *tableBatchAssetIssuer) Issue(ctx context.Context, in analysis.BatchMandateIssue) (analysis.BatchMandateView, error) {
+	g.issues.Add(1)
+	b, valid := analysis.DecodeBatchStartBinding(in.StartBinding)
+	start, err := g.store.ReadBatchStart(ctx, g.scope, in.AnalysisID, "")
+	q := analysis.BatchEvidenceRequest{
+		Action: "issue", AnalysisID: in.AnalysisID, StartRef: in.Ref, Generation: in.Generation, CommandKey: in.CommandKey,
+		Mode: b.Mode, Installation: b.Installation, Issuer: b.Issuer, Workload: b.Workload, Scope: b.Scope,
+		Tenant: b.Tenant, Subject: b.Subject, Client: b.Client, AssetID: b.AssetID, ProfileID: b.ProfileID, SchemaHash: b.SchemaHash,
+	}
+	if !valid || err != nil || !start.Seeded || q.AssetID != g.asset || !q.Matches(start, g.scope) {
+		return analysis.BatchMandateView{}, analysis.ErrProfile
+	}
+	q.AssetID = uuid.NewString()
+	if q.Matches(start, g.scope) {
+		return analysis.BatchMandateView{}, analysis.ErrProfile
+	}
+	return g.mandateTestIssuer.Issue(ctx, in)
+}
+
+func TestFileUnitPreviewPlansCompactBatchWithBoundAsset(t *testing.T) {
+	t.Setenv(analysis.FileUnitBatchSetting, "true")
+	t.Setenv(analysis.TableCatalogSetting, strings.Repeat("a", 64))
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.example.test")
+	const granted = "ouf.managed-source.preview"
+	scope := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
+	for unit, kind := range map[string]string{"table:0": "TABLE", "sheet:1": "SHEET"} {
+		t.Run(unit, func(t *testing.T) {
+			ref := fixtureUnit(unit)
+			store := &tableBatchAssetStore{}
+			issuer := &tableBatchAssetIssuer{store: store, scope: scope, asset: unitAsset}
+			gateway := worksheetBatchGateway(func(in orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				var selector struct{ View, ProfileID, UnitRef string }
+				if in.CapabilityID != granted || json.Unmarshal(in.Arguments, &selector) != nil ||
+					selector.View != "UNIT" || selector.ProfileID != ref.ProfileID || selector.UnitRef != ref.UnitRef {
+					t.Error("unexpected owner profile selector")
+					return orchestration.GatewayResponse{}, analysis.ErrProfile
+				}
+				return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "view": "UNIT", "sourceKind": "FILE",
+					"status": "READY", "unitKind": kind, "unitRef": ref.UnitRef, "profileId": ref.ProfileID, "profileVersion": ref.Version,
+					"schemaHash": ref.SchemaHash, "columnsHash": ref.SchemaHash, "origin": nextstep.Object{"assetId": unitAsset},
+					"columnCount": 1, "offset": 0, "hasMore": false, "columns": []nextstep.Object{{"ordinal": 0, "name": "code"}}})
+			})
+			service := &orchestration.Service{Auth: mandateTestAuth{analysisSDKAuth{}}, Admission: store, Gateway: gateway,
+				RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+			session := revisionSessionForScope(t, service, scope, granted, mandateTestIngress(t, issuer, scope, granted, true))
+			call := func(tool string, args nextstep.Object) (*mcp.CallToolResult, error) {
+				return session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+			}
+			preview, err := call("source.file.preview", nextstep.Object{"view": "UNIT", "profileId": ref.ProfileID, "unitRef": ref.UnitRef})
+			if err != nil || preview == nil || preview.IsError {
+				t.Fatal(preview, err)
+			}
+			next := checkNext(t, nextContract(t), preview)
+			args := next["arguments"].(nextstep.Object)
+			if next["tool"] != "source.analysis.plan" || next["alternatives"] != nil || len(args) != 5 ||
+				args["mode"] != analysis.BatchMode || args["tableDiscoveryVersion"] != float64(1) ||
+				args["assetId"] != unitAsset || args["unitProfileRef"].(nextstep.Object)["unitRef"] != unit {
+				t.Fatal(next)
+			}
+			wrong := maps.Clone(args)
+			wrong["assetId"], wrong["commandKey"] = uuid.NewString(), uuid.NewString()
+			result, err := call("source.analysis.plan", wrong)
+			if err != nil || result == nil || !result.IsError || ownerObject(result)["code"] != analysis.SafeError(analysis.ErrProfile) {
+				t.Fatal(result, err)
+			}
+			for range 2 {
+				result, err = call("source.analysis.plan", args)
+				if err != nil || result == nil || result.IsError || ownerObject(result)["phase"] != "ROW_CLASSES" {
+					t.Fatal(result, err)
+				}
+			}
+			missing := maps.Clone(args)
+			delete(missing, "assetId")
+			if result, err := call("source.analysis.plan", missing); err == nil && (result == nil || !result.IsError) {
+				t.Fatal("FILE plan accepted without assetId")
+			}
+			if got := issuer.issues.Load(); got != 1 {
+				t.Fatalf("issue calls = %d, want one for the valid start and its replay", got)
+			}
+		})
 	}
 }

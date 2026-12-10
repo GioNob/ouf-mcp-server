@@ -1,6 +1,8 @@
 package nextstep
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -29,7 +31,7 @@ func BatchBlock(code string) Object {
 	case BatchUnavailable:
 		message = "Questa operazione dell’analisi a lotti non è ancora disponibile."
 	case BatchResultLimit:
-		message = "La risposta dell’analisi a lotti supera il limite di 8 KiB."
+		message = "La risposta dell’analisi a lotti supera il limite configurato."
 	}
 	return ManualBlock(code, message, "OPERATOR")
 }
@@ -61,7 +63,7 @@ func (e Engine) BatchStatusNext(id, reason string, createdAt time.Time, observat
 	const read = "source.analysis.read"
 	args := Object{"analysisId": id}
 	switch reason {
-	case "ANALYSIS_CONTINUE":
+	case "ANALYSIS_CONTINUE", analysis.ErrBatchOfferInProgress.Error():
 		args["view"] = "BATCH"
 	case "ANALYSIS_SUMMARY":
 		args["view"] = "SUMMARY"
@@ -141,10 +143,74 @@ func (e Engine) BatchPageNext(args Object, expired bool) Object {
 	return BatchBlock(BatchUnavailable)
 }
 
+func (e Engine) TableAssessNext(reason string, args Object) Object {
+	const tool = "semantic.discovery.assess"
+	if e.Valid != nil && e.Valid(tool, args) {
+		return e.ownerCall(reason, tool, args, nil)
+	}
+	return BatchBlock(reason)
+}
+
 func BatchAnalysisDone() Object {
 	next := step("DONE", "ANALYSIS_COMPLETE", "Ogni colonna ha un esito verificato.")
 	next["outcome"] = "SUCCEEDED"
 	return next
+}
+
+// BatchMappingNext uses only receipt identifiers. Selection and application
+// still run through the existing revision-bound batch offer and decision.
+func (e Engine) BatchMappingNext(id string, items []json.RawMessage, pageCursor func(first, last int) string) Object {
+	const read, reason = "source.analysis.read", "MAPPING_DECISION_REQUIRED"
+	args := Object{"analysisId": id, "view": "BATCH"}
+	if e.Valid == nil || !e.Valid(read, args) {
+		return BatchBlock(BatchUnavailable)
+	}
+	type column struct {
+		ordinal int
+		pair    string
+	}
+	var columns []column
+	for _, raw := range items[:min(len(items), analysis.BatchMaxItems)] {
+		var row struct {
+			Ordinal    int
+			RequestID  string
+			State      string
+			Candidates []analysis.BatchCandidate
+		}
+		if json.Unmarshal(raw, &row) != nil || !analysis.CanonicalUUID(row.RequestID) ||
+			(row.State != "CANDIDATES_READY" && row.State != "NO_CANDIDATES") {
+			continue
+		}
+		entry := column{ordinal: row.Ordinal}
+		if len(row.Candidates) > 0 && analysis.CanonicalUUID(row.Candidates[0].ID) {
+			entry.pair = fmt.Sprintf("%d: %s/%s", row.Ordinal, row.RequestID, row.Candidates[0].ID)
+		}
+		columns = append(columns, entry)
+	}
+	options := make([]manualOption, 0, 2)
+	for start := 0; start < len(columns); start += 4 {
+		group := columns[start:min(start+4, len(columns))]
+		first, last := group[0].ordinal, group[len(group)-1].ordinal
+		target := Object{"analysisId": id, "view": "BATCH", "cursor": pageCursor(first, last)}
+		if !e.Valid(read, target) {
+			return BatchBlock(BatchUnavailable)
+		}
+		message := fmt.Sprintf("Colonne %d–%d.", first, last)
+		var pairs []string
+		for _, col := range group {
+			if col.pair != "" {
+				pairs = append(pairs, col.pair)
+			}
+		}
+		if len(pairs) > 0 {
+			message += " Ordinale e coppia requestId/candidateId: " + strings.Join(pairs, ", ")
+		}
+		options = append(options, manualOption{tool: read, reason: reason, args: target, message: message})
+	}
+	if len(options) == 0 {
+		options = append(options, manualOption{tool: read, reason: reason, args: args, message: "Apri le decisioni sulle colonne dell’analisi."})
+	}
+	return Block(reason, "", "Confronta le evidenze e scegli come proseguire per ogni colonna.", options...)
 }
 
 func (e Engine) BatchDecisionReadNext(id, reason string) Object {

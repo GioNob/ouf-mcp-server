@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
@@ -13,15 +14,29 @@ type BatchOfferStore interface {
 	ReadBatchColumn(ctx context.Context, scope Scope, id, checksum, batchID string, ordinal, offset int) (BatchOffer, BatchOfferItem, error)
 }
 
+// BatchOfferPage identifies the columns exposed by a summary continuation.
+type BatchOfferPage struct {
+	First, Last    int
+	ChangeSequence int64
+}
+
+type BatchPageOfferStore interface {
+	ReadBatchPage(context.Context, Scope, string, string, BatchOfferPage, func(BatchOffer) ([]BatchOfferItem, error)) (BatchRead, error)
+}
+
+var ErrBatchOfferInProgress = errors.New("ANALYSIS_BATCH_OFFER_IN_PROGRESS")
+
 type BatchRead struct {
 	BatchStart
-	Counts        Counts
-	Phase, Reason string
-	Offer         BatchOffer
-	SingleReview  json.RawMessage
-	OpenReviewID  string
-	FullReviewID  string
-	NotBefore     time.Time
+	Counts             Counts
+	Phase, Reason      string
+	Offer              BatchOffer
+	SingleReview       json.RawMessage
+	SingleReviewReason string
+	OpenReviewID       string
+	FullReviewID       string
+	NotBefore          time.Time
+	Usage              *BatchUsage
 }
 
 type BatchOffer struct {
@@ -58,6 +73,8 @@ type BatchCandidate struct {
 	Label           string   `json:"label"`
 	Term            string   `json:"term"`
 	Score           float64  `json:"score"`
+	Reason          string   `json:"reason,omitempty"`
+	Gaps            []string `json:"gaps,omitempty"`
 	TruncatedFields []string `json:"truncatedFields,omitempty"`
 }
 

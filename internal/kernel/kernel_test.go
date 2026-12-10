@@ -70,6 +70,7 @@ func TestOfficialClientUsesModernStatelessDiscovery(t *testing.T) {
 		"ouf.wait",
 		"semantic.approval.request",
 		"semantic.discovery.adopt",
+		"semantic.discovery.assess",
 		"semantic.discovery.candidates",
 		"semantic.discovery.request",
 		"semantic.discovery.status",

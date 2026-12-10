@@ -1,9 +1,13 @@
 package postgres
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"os"
 	"slices"
 	"testing"
 
@@ -13,26 +17,67 @@ import (
 )
 
 func TestAnalysisBatchPredecessorReturn(t *testing.T) {
-	// Canonical manifest checksum shared by main 4ff0dda and 90bc82cb.
-	const predecessorChecksum = "a921e8f8d33eefa0dc9a370f3282729fce2e8b98383c240fb9b108fca2aee895"
+	// Canonical manifest of deployed MCP #135, the pinned image in the D-080 workflow.
+	const predecessorChecksum = "7fb977dc7761545a0377bae5758a222f797a09a621116e64a262e88af9e55780"
 	snapshot, err := manifest.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
 	checksum, err := snapshot.Checksum()
-	if err != nil || checksum != predecessorChecksum {
-		t.Fatalf("manifest checksum %s, want %s: %v", checksum, predecessorChecksum, err)
+	if err != nil || checksum == predecessorChecksum || manifest.AnalysisPredecessor(checksum) != predecessorChecksum {
+		t.Fatalf("candidate manifest %s does not recognize deployed MCP #135: %v", checksum, err)
 	}
-	t.Run("read-candidate-batch", func(t *testing.T) {
+	t.Run("candidate-reads-predecessor", func(t *testing.T) {
 		ctx, store, scope, profile, _ := analysisFixture(t, 32)
+		// Canonical payload from 362ad6a86dd9004768fbdf81b323768221d91f9e.
+		f, err := os.Open("testdata/analysis-batch-predecessor-manifest.json.gz")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		r, err := gzip.NewReader(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		payload, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var predecessor manifest.Snapshot
+		if err := json.Unmarshal(payload, &predecessor); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.EnsureManifest(ctx, predecessorChecksum, predecessor.Version, "mcp-manifest-v1", payload); err != nil {
+			t.Fatal(err)
+		}
+		start := analysis.BatchStart{ID: analysis.BatchAnalysisID(scope, profile, ""), Profile: profile}
+		saveBatchFixturePreview(t, ctx, store, scope, predecessorChecksum, start)
+		if _, err := store.SaveBatchStart(ctx, scope, predecessorChecksum, uuid.NewString(), analysis.Digest(profile), start); err != nil {
+			t.Fatal(err)
+		}
+		read, err := store.ReadBatch(ctx, scope, start.ID, checksum, nil)
+		if err != nil || !read.Seeded || read.Profile != profile || read.Counts.Total != 32 {
+			t.Fatalf("candidate read of predecessor data: %+v, %v", read, err)
+		}
+	})
+	t.Run("predecessor-isolates-candidate", func(t *testing.T) {
+		ctx, store, scope, profile, _ := analysisFixture(t, 32)
+		profile.UnitRef = "table:0"
 		start := analysis.BatchStart{ID: analysis.BatchAnalysisID(scope, profile, ""), Profile: profile}
 		saveBatchFixturePreview(t, ctx, store, scope, checksum, start)
 		if _, err := store.SaveBatchStart(ctx, scope, checksum, uuid.NewString(), analysis.Digest(profile), start); err != nil {
 			t.Fatal(err)
 		}
-		read, err := store.ReadBatch(ctx, scope, start.ID, predecessorChecksum, nil)
-		if err != nil || !read.Seeded || read.Profile != profile || read.Counts.Total != 32 {
-			t.Fatalf("read with predecessor checksum: %+v, %v", read, err)
+		if err := store.RecordBatchChatCall(ctx, scope, start.ID, "plan", 128); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ReadBatch(ctx, scope, start.ID, predecessorChecksum, nil); !errors.Is(err, analysis.ErrProfile) {
+			t.Fatalf("predecessor read of candidate batch: %v", err)
+		}
+		read, err := store.ReadBatch(ctx, scope, start.ID, checksum, nil)
+		if err != nil || read.Usage == nil || read.Usage.Plan != 1 {
+			t.Fatalf("candidate usage after predecessor read: %+v, %v", read.Usage, err)
 		}
 	})
 }
@@ -83,6 +128,12 @@ func TestProfileAnalysisBatchPostgresOfferQueryPlan(t *testing.T) {
 			t.Fatalf("ordinal %d used %v", first, indexes)
 		}
 		t.Logf("ordinal %d: %d rows, %v, %d shared hit blocks", first, plan.Rows, indexes, plan.Hits)
+		pagePlan := explainBatchQuery(t, ctx, store, batchReadyPageColumnsSQL, id, first+2, first+9)
+		pageIndexes := checkBatchPlan(t, pagePlan, 8)
+		if !slices.Contains(pageIndexes, "analysis_batch_column_pkey") || !slices.Contains(pageIndexes, "analysis_column_pkey") ||
+			!slices.Contains(pageIndexes, "analysis_reformulation_budget_pkey") {
+			t.Fatalf("page starting at ordinal %d used %v", first+2, pageIndexes)
+		}
 	}
 	checkReady(0)
 	checkReady(990)
@@ -125,7 +176,7 @@ type batchQueryPlan struct {
 	Plans    []batchQueryPlan `json:"Plans"`
 }
 
-func explainBatchQuery(t *testing.T, ctx context.Context, store *Store, query, id string) batchQueryPlan {
+func explainBatchQuery(t *testing.T, ctx context.Context, store *Store, query string, args ...any) batchQueryPlan {
 	t.Helper()
 	// Prefer the indexes even on small fixtures. The plan assertions still
 	// require the expected indexes and reject any sequential scans.
@@ -137,8 +188,11 @@ func explainBatchQuery(t *testing.T, ctx context.Context, store *Store, query, i
 	if _, err := tx.Exec(ctx, "SET LOCAL enable_seqscan = off"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := tx.Exec(ctx, "SET LOCAL enable_bitmapscan = off"); err != nil {
+		t.Fatal(err)
+	}
 	var raw []byte
-	err = tx.QueryRow(ctx, "explain (analyze,buffers,format json) "+query, id).Scan(&raw)
+	err = tx.QueryRow(ctx, "explain (analyze,buffers,format json) "+query, args...).Scan(&raw)
 	var plans []struct{ Plan batchQueryPlan }
 	if err != nil || json.Unmarshal(raw, &plans) != nil || len(plans) != 1 {
 		t.Fatalf("EXPLAIN failed: %s (%v)", raw, err)

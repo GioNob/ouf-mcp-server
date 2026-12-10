@@ -187,6 +187,8 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/semantic/get"
 	case "ouf.semantic.discovery":
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/semantic/discovery/request"
+	case "ouf.semantic.discovery.assess":
+		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/semantic/discovery/assess"
 	case "ouf.semantic.discovery.status":
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/semantic/discovery/status"
 	case "ouf.semantic.discovery.candidates":

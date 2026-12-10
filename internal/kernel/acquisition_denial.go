@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"syscall"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -63,6 +64,10 @@ func ownerDenialResult(p *orchestration.Problem, capability string) *mcp.CallToo
 		return nil
 	}
 	reason := orchestration.SafeDenialReason(p.Code, "OWNER_AUTHORIZATION_DENIED")
+	if !strings.HasPrefix(capability, "ouf.semantic.") &&
+		(strings.HasPrefix(reason, "SEM_REVIEW_BATCH_") || strings.HasPrefix(reason, "SEM_PROPOSAL_")) {
+		reason = "OWNER_AUTHORIZATION_DENIED"
+	}
 	if p.Code == "SEM_CAPABILITY_REQUIRED:ouf.semantic.discovery.adopt" {
 		reason = p.Code
 	}

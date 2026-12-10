@@ -320,6 +320,8 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 	}
 	authorities := new(analysis.BatchDecisionAuthorities)
 	service.ObserveBatchDecision = authorities.Observe
+	tableAuthorities := new(analysis.BatchDecisionAuthorities)
+	service.ObserveTableReview = tableAuthorities.Observe
 	if err := configureReprocessing(service, checksum); err != nil {
 		logger.Error("invalid semantic reprocessing configuration")
 		os.Exit(1)
@@ -363,11 +365,13 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 			next.ServeHTTP(w, r.WithContext(analysis.WithBatchMandateGateway(r.Context(), mandates)))
 		})
 		go worker.Run(ctx, logger)
+		go worker.RunTableReviewEffects(ctx, logger, tableAuthorities)
 	}
 	go worker.RunDecisionEffects(ctx, logger, authorities)
 	metrics := observability.NewRegistry()
 	mux := http.NewServeMux()
 	mux.Handle("/mcp", metrics.Instrument("mcp", handler))
+	mux.Handle(kernel.TableReviewOwnerPath, metrics.Instrument("table_review", handler))
 	ownerAPI := operational.NewOwnerAPI(store, aggregator)
 	ownerAPI.WithAuthorization(authCache).WithOperationalDelegation(os.Getenv("MCP_OIDC_CLIENT_ID")).WithIncidentCursors(store).WithPublicationBookmarks(store)
 	mux.Handle("/api/internal/v1/mcp/operations/status", metrics.Instrument("operations_status", ownerAPI))

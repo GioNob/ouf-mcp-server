@@ -38,10 +38,16 @@ func writeBatchChoiceVersion(ctx context.Context, tx pgx.Tx, job analysis.BatchW
 		return nil
 	}
 	var action, key, request, revision, semanticID string
-	err := tx.QueryRow(ctx, `select d.action,d.command_key::text,d.request_id::text,coalesce(d.owner_ref::text,''),coalesce(d.semantic_id,'')
+	var candidates json.RawMessage
+	err := tx.QueryRow(ctx, `select d.action,d.command_key::text,d.request_id::text,coalesce(d.owner_ref::text,''),coalesce(d.semantic_id,''),
+		case when $3 then (select coalesce(jsonb_agg(candidate order by n),'[]') from (
+			select candidate,n from jsonb_array_elements(b.candidates) with ordinality as i(candidate,n)
+			where not ((candidate->>'candidateId')=any(b.refused_candidates)) order by n limit 3
+		) top_candidates) end
 		from ouf_mcp.analysis_batch_column b join ouf_mcp.analysis_batch_choice d
 		on d.analysis_id=b.analysis_id and d.command_key=b.choice_key and d.ordinal=b.ordinal
-		where b.analysis_id=$1 and b.ordinal=$2`, job.AnalysisID, r.Ordinal).Scan(&action, &key, &request, &revision, &semanticID)
+		where b.analysis_id=$1 and b.ordinal=$2`, job.AnalysisID, r.Ordinal, r.EffectState == "REFUSED").
+		Scan(&action, &key, &request, &revision, &semanticID, &candidates)
 	if err != nil {
 		return err
 	}
@@ -56,6 +62,9 @@ func writeBatchChoiceVersion(ctx context.Context, tx pgx.Tx, job analysis.BatchW
 		state = "CANDIDATES_READY"
 	}
 	fields := map[string]any{"state": state, "action": action, "requestId": request, "reasonCode": r.EffectCode, "receiptRef": key}
+	if r.EffectState == "REFUSED" {
+		fields["candidates"] = candidates
+	}
 	if revision != "" {
 		fields["revisionId"] = revision
 	}
@@ -79,7 +88,7 @@ func batchSinglePublication(ctx context.Context, tx pgx.Tx, id string, item anal
 		set effect_code='SEMANTIC_SINGLE_REVIEW_PUBLISHED'
 		from ouf_mcp.analysis_batch_column b
 		where b.analysis_id=$1 and b.ordinal=d.ordinal and b.choice_key=d.command_key and d.analysis_id=b.analysis_id
-		and d.owner_ref=$2 and d.effect_code='SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED' and b.state='CLOSED'
+		and d.owner_ref=$2 and d.effect_code in ('SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED','SEM_REVIEW_BATCH_DISABLED') and b.state='CLOSED'
 		returning d.ordinal,d.action,d.request_id::text,d.command_key::text,coalesce(d.semantic_id,'')`, id, item.RevisionID)
 	if err != nil {
 		return nil, err

@@ -484,6 +484,29 @@ func (r WaitRef) Next(token string) Object {
 	return s
 }
 
+func TableObservationVersion(id string, revision int64, phase string) string {
+	return analysis.Digest([]any{"ouf.analysis.table-review.v1", id, revision, phase})
+}
+
+func (s *Signer) TableReview(binding []byte, id string, revision int64, phase, link string, expiry time.Time) Object {
+	if s == nil || len(binding) == 0 || !validReviewURL(link) || !time.Now().Before(expiry) {
+		return BatchBlock("TABLE_REVIEW_WAIT_UNAVAILABLE")
+	}
+	ref := WaitRef{
+		Read: "source.analysis.read", Args: Object{"analysisId": id, "view": "STATUS"},
+		Version: TableObservationVersion(id, revision, phase), URL: link,
+		Deadline: expiry.UTC().Format(time.RFC3339Nano), Reason: analysis.TableReviewRequired,
+		Decision: "APPROVE_EACH_ROW",
+	}
+	token, err := s.sealWait(ref, binding, true)
+	if err != nil {
+		return BatchBlock("TABLE_REVIEW_WAIT_UNAVAILABLE")
+	}
+	next := ref.Next(token)
+	next["actor"] = "HUMAN_THS"
+	return next
+}
+
 func (r WaitRef) Refresh(e Engine, obs Object) Object {
 	s := e.ownerCall("REFRESH_REVIEW_OBSERVATION", r.Read, r.Args, obs)
 	if s["action"] == "CALL_TOOL" {

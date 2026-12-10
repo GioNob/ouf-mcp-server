@@ -79,6 +79,11 @@ select to_jsonb(o) from ouf_mcp.analysis_batch_offer o where analysis_id=:'id' o
 select to_jsonb(r) from ouf_mcp.analysis_batch_receipt r where analysis_id=:'id' order by command_key;
 select to_jsonb(c) from ouf_mcp.analysis_batch_choice c where analysis_id=:'id' order by command_key,ordinal;
 SQL
+  if [[ "$after" == 31 ]]; then
+    sql -v id="$batch_id" <<'SQL'
+select to_jsonb(u) from ouf_mcp.analysis_batch_usage u where analysis_id=:'id';
+SQL
+  fi
 }
 
 # Join each phase's actual command to its audit, reconciled budget and claim.
@@ -106,12 +111,29 @@ SQL
   echo "$row"
 }
 
+verify_return() {
+  probe return
+  [[ "$(schema)" == "$after" ]]
+  [[ "$(schema_history "$after")" == "$candidate_history" ]]
+  [[ "$(witness predecessor)" == "$old_witness" ]]
+  [[ "$(witness candidate)" == "$new_witness" ]]
+  witness return >/dev/null
+}
+
+expected_before=29
+predecessor_name='MCP #141'
+if [[ -n "${TABLE_DRAFT_PROBE:-}" ]]; then
+  : "${DT2_MANDATE_PROBE:?pinned dt2 mandate test binary required}"
+  expected_before=30
+  predecessor_name=dt2
+fi
+
 migrate "$OLD_IMAGE"
 sql -c 'grant usage on schema ouf_mcp to mcp_app'
 before=$(schema)
 echo "Predecessor schema $before"
-if [[ "$before" != 29 ]]; then
-  echo "::error::MCP #141 must start at schema 29 (observed $before)"
+if [[ "$before" != "$expected_before" ]]; then
+  echo "::error::$predecessor_name must start at schema $expected_before (observed $before)"
   exit 1
 fi
 predecessor_history=$(schema_history "$before")
@@ -124,8 +146,8 @@ stop
 migrate "$NEW_IMAGE"
 after=$(schema)
 echo "Candidate schema $after"
-if [[ "$after" != 29 && "$after" != 31 ]]; then
-  echo "::error::Expected candidate schema 29 (no delta) or 31 (D-129), observed $after"
+if [[ "$after" != 31 && "$before:$after" != 29:29 ]]; then
+  echo "::error::Unsupported schema transition $before -> $after for $predecessor_name"
   exit 1
 fi
 candidate_history=$(schema_history "$after")
@@ -136,6 +158,37 @@ source_api_probe
 probe read-predecessor
 probe seed candidate
 new_witness=$(witness candidate)
+
+if [[ -n "${TABLE_DRAFT_PROBE:-}" ]]; then
+  docker run "${shared[@]}" --rm --entrypoint /app/table-draft.test \
+    -v "$TABLE_DRAFT_PROBE:/app/table-draft.test:ro" \
+    -e 'MCP_TEST_DATABASE_URL=postgres://postgres@127.0.0.1/mcp_test?sslmode=disable' \
+    -e 'MCP_TEST_TABLE_PREDECESSOR_RETURN=1' \
+    "$NEW_IMAGE" -test.run '^TestTableDraft(PostgresCASReplayAndCrash|OrdinalQueryUsesPrimaryKey|PostgresActiveMandateForPredecessorReturn)$' -test.v
+  table_checkpoint() {
+    sql <<'SQL'
+select to_jsonb(d) from ouf_mcp.analysis_table_draft d order by analysis_id;
+select to_jsonb(i) from ouf_mcp.analysis_table_item i order by analysis_id,ordinal;
+select to_jsonb(r) from ouf_mcp.analysis_table_receipt r order by analysis_id,command_key;
+select to_jsonb(m) from ouf_mcp.analysis_batch_mandate m join ouf_mcp.analysis_table_draft d using(analysis_id)
+order by m.analysis_id;
+SQL
+  }
+  draft_witness=$(table_checkpoint)
+  [[ -n "$draft_witness" ]]
+  stop
+  start "$OLD_IMAGE" predecessor-return
+  docker run "${shared[@]}" --rm --entrypoint /app/dt2-mandate.test \
+    -v "$DT2_MANDATE_PROBE:/app/dt2-mandate.test:ro" \
+    -e 'MCP_DT2_RETURN_DATABASE_URL=postgres://mcp_app@127.0.0.1/mcp_test?sslmode=disable' \
+    "$OLD_IMAGE" -test.run '^TestDt2PredecessorDoesNotClaimTableMandate$' -test.v
+  verify_return
+  [[ "$(table_checkpoint)" == "$draft_witness" ]]
+  echo "PASS dt2 predecessor return (schema $before -> $after): table draft isolation, legacy reads, writes and replay" \
+    | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  exit 0
+fi
+
 predecessor_manifest=${old_witness##*|}
 candidate_manifest=${new_witness##*|}
 [[ "$predecessor_manifest" =~ ^[0-9a-f]{64}$ && "$candidate_manifest" =~ ^[0-9a-f]{64}$ ]]
@@ -149,6 +202,12 @@ if [[ "$candidate_manifest" == "$predecessor_manifest" ]]; then
 fi
 batch_id=$(sql -v manifest="$candidate_manifest" < "$dir/seed_batch.sql")
 [[ "$batch_id" =~ ^[0-9a-f]{64}$ ]]
+if [[ "$after" == 31 ]]; then
+  sql -v id="$batch_id" <<'SQL'
+insert into ouf_mcp.analysis_batch_usage(analysis_id,preview_calls,plan_calls,provider_dispatches,provider_limit)
+values (:'id',1,1,3,128);
+SQL
+fi
 probe seed-batch "$batch_id"
 docker kill "$app" >/dev/null
 docker rm "$app" >/dev/null
@@ -163,13 +222,7 @@ SQL
 checkpoint=$(batch_checkpoint)
 
 start "$OLD_IMAGE" predecessor-return
-probe return
-[[ "$(schema)" == "$after" ]]
-returned_history=$(schema_history "$after")
-[[ "$returned_history" == "$candidate_history" ]]
-[[ "$(witness predecessor)" == "$old_witness" ]]
-[[ "$(witness candidate)" == "$new_witness" ]]
-witness return >/dev/null
+verify_return
 probe batch-return "$batch_compatibility"
 [[ "$(batch_checkpoint)" == "$checkpoint" ]]
 stop

@@ -23,22 +23,24 @@ import (
 )
 
 type batchWorkerOwner struct {
-	mu                sync.Mutex
-	residuals         int
-	throttle          bool
-	publishedThrottle bool
-	publishedDeadline time.Time
-	loseResponse      bool
-	rejectZero        bool
-	statusNotBefore   time.Time
-	publishedCalls    int
-	commandCalls      int
-	statusCalls       int
-	candidateCalls    int
-	requests          map[string]string
-	intents           map[string]string
-	entered           chan struct{}
-	release           chan struct{}
+	mu                   sync.Mutex
+	residuals            int
+	throttle             bool
+	publishedThrottle    bool
+	publishedDeadline    time.Time
+	loseResponse         bool
+	rejectZero           bool
+	statusNotBefore      time.Time
+	publishedCalls       int
+	commandCalls         int
+	statusCalls          int
+	candidateCalls       int
+	candidatesPerRequest int
+	discoveryContext     map[string]analysis.BatchDiscoveryInput
+	requests             map[string]string
+	intents              map[string]string
+	entered              chan struct{}
+	release              chan struct{}
 }
 
 func (o *batchWorkerOwner) Execute(ctx context.Context, in orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
@@ -80,12 +82,18 @@ func (o *batchWorkerOwner) Execute(ctx context.Context, in orchestration.Gateway
 		body = map[string]any{"contract": analysis.BatchContract, "results": rows}
 	case "ouf.semantic.discovery":
 		o.commandCalls++
-		var command struct{ Intent, IdempotencyKey string }
+		var command struct {
+			Intent, IdempotencyKey string
+			analysis.BatchDiscoveryInput
+		}
 		if err := json.Unmarshal(in.Arguments, &command); err != nil {
 			return orchestration.GatewayResponse{}, err
 		}
 		if !strings.HasPrefix(command.Intent, "residual ") || command.IdempotencyKey != in.IdempotencyKey {
 			return orchestration.GatewayResponse{}, errors.New("unexpected discovery arguments")
+		}
+		if o.discoveryContext != nil {
+			o.discoveryContext[command.Intent] = command.BatchDiscoveryInput
 		}
 		if o.throttle {
 			o.throttle = false
@@ -131,8 +139,11 @@ func (o *batchWorkerOwner) Execute(ctx context.Context, in orchestration.Gateway
 				return orchestration.GatewayResponse{}, errors.New("owner completion required")
 			}
 			list := make([]map[string]any, 0, count)
-			if count > 0 {
-				list = append(list, map[string]any{"candidate_id": uuid.NewString(), "canonical_uri": "urn:provider:property", "provider_id": "fixture", "score": 0.8})
+			for index := range count {
+				list = append(list, map[string]any{"candidate_id": uuid.NewString(), "canonical_uri": fmt.Sprintf("urn:provider:property:%d", index),
+					"label": fmt.Sprintf("Proprietà sintetica %d", index), "provider_id": "fixture", "score": 0.8,
+					"match_reasons": []string{"Corrispondenza lessicale", "Definizione di catalogo"},
+					"gaps":          []string{"ONTOLOGY_PROVENANCE_UNAVAILABLE"}})
 			}
 			observation["candidates"] = list
 		}
@@ -148,7 +159,7 @@ func (o *batchWorkerOwner) total(request string) int {
 	if o.intents[request] == "residual 0" {
 		return 0
 	}
-	return 1
+	return max(1, o.candidatesPerRequest)
 }
 
 const batchWorkerScopes = "ouf.managed-source.preview ouf.semantic.search ouf.semantic.discovery ouf.semantic.discovery.status ouf.semantic.discovery.candidates"
@@ -160,12 +171,17 @@ func batchWorkerFixture(t *testing.T, width int) (*postgres.Store, string, analy
 
 func batchWorkerFixtureWithScopes(t *testing.T, width int, scopes string, options ...int) (*postgres.Store, string, analysis.BatchWorker, *batchWorkerOwner, orchestration.Identity, string) {
 	t.Helper()
-	dsn := isolatedSummaryTestDSN(t)
-	store, snapshot := summaryTestStore(t, dsn)
 	residuals := 2
 	if len(options) > 0 {
 		residuals = options[0]
 	}
+	return batchWorkerFixtureForUnit(t, width, scopes, "", 0, residuals)
+}
+
+func batchWorkerFixtureForUnit(t *testing.T, width int, scopes, unit string, firstResidual, residuals int) (*postgres.Store, string, analysis.BatchWorker, *batchWorkerOwner, orchestration.Identity, string) {
+	t.Helper()
+	dsn := isolatedSummaryTestDSN(t)
+	store, snapshot := summaryTestStore(t, dsn)
 	owner := &batchWorkerOwner{residuals: residuals, requests: map[string]string{}, intents: map[string]string{}}
 	service := &orchestration.Service{RequireDelegation: true, Auth: &batchProfileAuth{}, Admission: store, Gateway: owner, FingerprintKey: make([]byte, 32)}
 	worker := analysis.BatchWorker{Store: store, Service: service, Manifest: snapshot}
@@ -174,7 +190,7 @@ func batchWorkerFixtureWithScopes(t *testing.T, width int, scopes string, option
 		// Match the trusted HTTP claims in revisionSessionForScope.
 		Claims: &orchestration.IdentityClaims{ExternalRoleRefs: []string{}, Acr: "1"}}
 	scope := analysis.IdentityScope(i)
-	pin := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), SchemaHash: "sha256:" + strings.Repeat("a", 64), Version: 1, ColumnCount: width}
+	pin := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), SchemaHash: "sha256:" + strings.Repeat("a", 64), Version: 1, ColumnCount: width, UnitRef: unit}
 	id := analysis.BatchAnalysisID(scope, pin, "")
 	sum, _ := snapshot.Checksum()
 	for offset := 0; offset < width; offset += 128 {
@@ -182,7 +198,7 @@ func batchWorkerFixtureWithScopes(t *testing.T, width int, scopes string, option
 		for n := range columns {
 			ordinal := offset + n
 			name := fmt.Sprintf("published_%d", ordinal)
-			if ordinal < owner.residuals {
+			if ordinal >= firstResidual && ordinal < firstResidual+owner.residuals {
 				name = fmt.Sprintf("residual_%d", ordinal)
 			}
 			columns[n] = analysis.BatchPreviewColumn{Name: name, Intent: analysis.ColumnIntent(name),
@@ -192,7 +208,7 @@ func batchWorkerFixtureWithScopes(t *testing.T, width int, scopes string, option
 			t.Fatal(err)
 		}
 	}
-	start := analysis.BatchStart{ID: id, Profile: pin, Authority: analysis.BatchAuthorityBinding(i)}
+	start := analysis.BatchStart{ID: id, Profile: pin, Authority: analysis.BatchAuthorityBinding(i), CompactSummary: analysis.FileBatchUnit(unit)}
 	if _, err := store.SaveBatchStart(t.Context(), scope, sum, uuid.NewString(), analysis.Digest(start), start); err != nil {
 		t.Fatal(err)
 	}

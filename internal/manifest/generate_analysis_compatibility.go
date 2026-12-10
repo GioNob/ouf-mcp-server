@@ -74,6 +74,25 @@ func main() {
 	}
 	activateSourceAPI(active, true)
 	released := batchChecksums(active)
+	previousBatch := func(commit string, activation int) [3]string {
+		prior := historical(commit, m.Version)
+		if activation > 0 {
+			activateSourceAPI(prior, activation == 2)
+		}
+		return batchChecksums(prior)
+	}
+	const beforeCompactAsset = "085611c93fe0a81dd4a33dcb8a32bb549647fab1"
+	dt7BeforeAsset, dt7BeforeAssetConversation, dt7BeforeAssetReleased := previousBatch(beforeCompactAsset, 0), previousBatch(beforeCompactAsset, 1), previousBatch(beforeCompactAsset, 2)
+	const beforeTableDraftReview = "cc791bf1e240552abd95d17f2f0f9ebf803d0822"
+	dt7, dt7Conversation, dt7Released := previousBatch(beforeTableDraftReview, 0), previousBatch(beforeTableDraftReview, 1), previousBatch(beforeTableDraftReview, 2)
+	const beforeCompactTableAssess = "828c8fbfe71506100b7bc580f079cf3d381d0fdf"
+	dt7FullAssess, dt7FullAssessConversation, dt7FullAssessReleased := previousBatch(beforeCompactTableAssess, 0), previousBatch(beforeCompactTableAssess, 1), previousBatch(beforeCompactTableAssess, 2)
+	const beforeTableDraft = "4478e5b79a835d9e6dc21dc4d0805e0805725029"
+	dt2, dt2Conversation, dt2Released := previousBatch(beforeTableDraft, 0), previousBatch(beforeTableDraft, 1), previousBatch(beforeTableDraft, 2)
+	const beforeFileBatch = "e916e52917192b1bfb3c96d29cef9444ebdf7998"
+	prior, priorConversation, priorReleased := previousBatch(beforeFileBatch, 0), previousBatch(beforeFileBatch, 1), previousBatch(beforeFileBatch, 2)
+	const beforeReview = "0a4a6324309b2d98921c22fe5c4391fbfd6431d4"
+	fileBatch, fileBatchConversation, fileBatchReleased := previousBatch(beforeReview, 0), previousBatch(beforeReview, 1), previousBatch(beforeReview, 2)
 	// The source predecessor differs from the deployed CSV write anchor.
 	extractionUnit := batchChecksums(historical("362ad6a86dd9004768fbdf81b323768221d91f9e", m.PredecessorVersion))
 	geoPackage := batchChecksums(historical("b67df23ff8d1c242af9f002b1fafc3ccad2d0425", "1.22.0-geopackage-v1"))
@@ -113,9 +132,21 @@ func AnalysisManifests(current string) []string {
 	}
 	for i, geo := range geoPackage {
 		older := []string{service[i], batchMandate[i], batchDecide[i], discovery[i], history[i], onboarding[i], previous[i], legacy}
-		add(current[i], append([]string{extractionUnit[i], geo}, older...))
-		add(conversation[i], append([]string{extractionUnit[i], geo}, older...))
-		add(released[i], append([]string{extractionUnit[i], geo, conversation[i]}, older...))
+		add(current[i], append([]string{extractionUnit[i], dt7BeforeAsset[i], dt7FullAssess[i], dt7[i], dt2[i], fileBatch[i], prior[i], geo}, older...))
+		add(conversation[i], append([]string{extractionUnit[i], dt7BeforeAssetConversation[i], dt7FullAssessConversation[i], dt7Conversation[i], dt2Conversation[i], fileBatchConversation[i], priorConversation[i], geo}, older...))
+		add(released[i], append([]string{extractionUnit[i], dt7BeforeAssetReleased[i], dt7FullAssessReleased[i], dt7Released[i], dt2Released[i], fileBatchReleased[i], priorReleased[i], geo, conversation[i], dt7BeforeAssetConversation[i], dt7FullAssessConversation[i], dt7Conversation[i], dt2Conversation[i], fileBatchConversation[i], priorConversation[i]}, older...))
+		add(dt7BeforeAsset[i], append([]string{extractionUnit[i], dt7FullAssess[i], dt7[i], dt2[i], fileBatch[i], prior[i], geo}, older...))
+		add(dt7BeforeAssetConversation[i], append([]string{extractionUnit[i], dt7FullAssessConversation[i], dt7Conversation[i], dt2Conversation[i], fileBatchConversation[i], priorConversation[i], geo}, older...))
+		add(dt7BeforeAssetReleased[i], append([]string{extractionUnit[i], dt7FullAssessReleased[i], dt7Released[i], dt2Released[i], fileBatchReleased[i], priorReleased[i], geo, dt7BeforeAssetConversation[i], dt7FullAssessConversation[i], dt7Conversation[i], dt2Conversation[i], fileBatchConversation[i], priorConversation[i]}, older...))
+		add(dt2[i], append([]string{extractionUnit[i], fileBatch[i], prior[i], geo}, older...))
+		add(dt2Conversation[i], append([]string{extractionUnit[i], fileBatchConversation[i], priorConversation[i], geo}, older...))
+		add(dt2Released[i], append([]string{extractionUnit[i], fileBatchReleased[i], priorReleased[i], geo, dt2Conversation[i], fileBatchConversation[i], priorConversation[i]}, older...))
+		add(fileBatch[i], append([]string{extractionUnit[i], prior[i], geo}, older...))
+		add(fileBatchConversation[i], append([]string{extractionUnit[i], priorConversation[i], geo}, older...))
+		add(fileBatchReleased[i], append([]string{extractionUnit[i], priorReleased[i], geo, fileBatchConversation[i], priorConversation[i]}, older...))
+		add(prior[i], append([]string{extractionUnit[i], geo}, older...))
+		add(priorConversation[i], append([]string{extractionUnit[i], geo}, older...))
+		add(priorReleased[i], append([]string{extractionUnit[i], geo, priorConversation[i]}, older...))
 		add(geo, append([]string{service[i], extractionUnit[i]}, older[1:]...))
 		add(extractionUnit[i], older)
 	}

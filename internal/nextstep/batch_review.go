@@ -73,6 +73,14 @@ func (e Engine) BatchReviewNext(tool string, input, obs Object, failed bool) Obj
 	id, _ := input["analysisId"].(string)
 	batch, _ := obs["reviewBatchId"].(string)
 	code, _ := obs["code"].(string)
+	if failed {
+		if reason, ok := obs["reasonCode"].(string); ok {
+			code = reason
+		}
+		if next := e.semanticDenial(tool, code, input, obs); next != nil {
+			return next
+		}
+	}
 	if analysis.ValidateID(id) != nil {
 		return BatchBlock("OWNER_STATE_UNKNOWN")
 	}
