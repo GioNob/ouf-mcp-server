@@ -43,7 +43,7 @@ migrate() {
 schema() { sql -c 'select max(version) from ouf_mcp.schema_migration'; }
 schema_history() {
   sql -v through="$1" <<'SQL'
-select version,checksum from ouf_mcp.schema_migration where version <= :'through' order by version;
+select version,checksum,applied_at from ouf_mcp.schema_migration where version <= :'through' order by version;
 SQL
 }
 start() {
@@ -72,6 +72,7 @@ batch_checkpoint() {
 select to_jsonb(p) from ouf_mcp.profile_analysis p where analysis_id=:'id';
 select to_jsonb(t) from ouf_mcp.profile_analysis_task t where analysis_id=:'id' order by ordinal;
 select to_jsonb(c) from ouf_mcp.analysis_column c where analysis_id=:'id' order by ordinal;
+select to_jsonb(v) from ouf_mcp.analysis_column_version v where analysis_id=:'id' order by ordinal,seq;
 select to_jsonb(c) from ouf_mcp.analysis_counts c where analysis_id=:'id' order by seq;
 select to_jsonb(b) from ouf_mcp.analysis_batch_column b where analysis_id=:'id' order by ordinal;
 select to_jsonb(o) from ouf_mcp.analysis_batch_offer o where analysis_id=:'id' order by batch_id;
@@ -85,7 +86,7 @@ SQL
 witness() {
   local row
   row=$(sql -v key="d080-discovery-key-$1" <<'SQL'
-select a.attempt_id, c.request_hash, a.replay_result_id, e.audit_event_id, w.budget_window_id
+select a.attempt_id, c.request_hash, a.replay_result_id, e.audit_event_id, w.budget_window_id, a.manifest_checksum
 from ouf_mcp.idempotency_claim c
 join ouf_mcp.tool_attempt a using(attempt_id)
 join ouf_mcp.audit_event e using(attempt_id)
@@ -109,9 +110,12 @@ migrate "$OLD_IMAGE"
 sql -c 'grant usage on schema ouf_mcp to mcp_app'
 before=$(schema)
 echo "Predecessor schema $before"
-[[ "$before" == 27 ]]
+if [[ "$before" != 29 ]]; then
+  echo "::error::MCP #141 must start at schema 29 (observed $before)"
+  exit 1
+fi
 predecessor_history=$(schema_history "$before")
-[[ "$(cut -d'|' -f1 <<< "$predecessor_history")" == "$(seq 1 27)" ]]
+[[ "$(cut -d'|' -f1 <<< "$predecessor_history")" == "$(seq 1 "$before")" ]]
 start "$OLD_IMAGE" predecessor
 probe seed predecessor
 old_witness=$(witness predecessor)
@@ -120,21 +124,29 @@ stop
 migrate "$NEW_IMAGE"
 after=$(schema)
 echo "Candidate schema $after"
-if [[ "$before" != 27 || "$after" != 29 ]]; then
-  echo "::error::MCP #135 must start at schema 27 and the candidate must migrate to schema 29"
+if [[ "$after" != 29 && "$after" != 31 ]]; then
+  echo "::error::Expected candidate schema 29 (no delta) or 31 (D-129), observed $after"
   exit 1
 fi
 candidate_history=$(schema_history "$after")
-[[ "$(cut -d'|' -f1 <<< "$candidate_history")" == "$(seq 1 29)" ]]
+[[ "$(cut -d'|' -f1 <<< "$candidate_history")" == "$(seq 1 "$after")" ]]
 [[ "$(schema_history "$before")" == "$predecessor_history" ]]
 start "$NEW_IMAGE" candidate
 source_api_probe
 probe read-predecessor
 probe seed candidate
 new_witness=$(witness candidate)
-candidate_manifest=$(sql -c "select manifest_checksum from ouf_mcp.tool_attempt
-  where idempotency_key='d080-discovery-key-candidate' and capability_id='ouf.semantic.discovery'")
-[[ "$candidate_manifest" =~ ^[0-9a-f]{64}$ ]]
+predecessor_manifest=${old_witness##*|}
+candidate_manifest=${new_witness##*|}
+[[ "$predecessor_manifest" =~ ^[0-9a-f]{64}$ && "$candidate_manifest" =~ ^[0-9a-f]{64}$ ]]
+batch_compatibility=candidate-only
+if [[ "$candidate_manifest" == "$predecessor_manifest" ]]; then
+  if [[ "$after" == 31 ]]; then
+    echo "::error::The D-129 candidate must exercise a distinct batch manifest"
+    exit 1
+  fi
+  batch_compatibility=same-manifest
+fi
 batch_id=$(sql -v manifest="$candidate_manifest" < "$dir/seed_batch.sql")
 [[ "$batch_id" =~ ^[0-9a-f]{64}$ ]]
 probe seed-batch "$batch_id"
@@ -158,7 +170,7 @@ returned_history=$(schema_history "$after")
 [[ "$(witness predecessor)" == "$old_witness" ]]
 [[ "$(witness candidate)" == "$new_witness" ]]
 witness return >/dev/null
-probe batch-isolated
+probe batch-return "$batch_compatibility"
 [[ "$(batch_checkpoint)" == "$checkpoint" ]]
 stop
 
@@ -177,5 +189,5 @@ SQL
   sleep 1
 done
 [[ -n "$owner_ref" && "$owner_ref" == "$(probe batch-reconciled)" ]]
-echo "PASS predecessor-return (schema $before -> $after): legacy compatibility, batch isolation and Source API reconciliation" \
+echo "PASS predecessor-return (schema $before -> $after, batch $batch_compatibility): legacy compatibility, durable batch recovery and Source API reconciliation" \
   | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
