@@ -50,7 +50,7 @@ jobs:
           release=next(r for r in releases if r['version']==version and r['stable'] is True)
           row=next(f for f in release['files'] if f['filename']==version+'.linux-amd64.tar.gz')
           assert row['os']=='linux' and row['arch']=='amd64' and row['kind']=='archive'
-          assert row['sha256']=='7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840' and row['size']==70680823
+          assert row['sha256']=='174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91' and row['size']==70771336
           with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as temporary:
               archive=pathlib.Path(temporary)/row['filename'];sha=hashlib.sha256();size=0
               with urllib.request.urlopen('https://dl.google.com/go/'+row['filename'],timeout=180) as response,archive.open('xb') as output:
