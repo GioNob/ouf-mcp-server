@@ -482,6 +482,21 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 					return waitResult(true, obs, projected)
 				}
 			}
+			if ref.Reason == nextstep.RowReviewRequired && ref.Read == "source.analysis.read" {
+				projected, ok := result.Meta[batchNextMeta].(nextstep.Object)
+				if !ok || body["analysisId"] != ref.Args["analysisId"] || body["basisHash"] == nil {
+					return stop("WAIT_RESOURCE_CHANGED")
+				}
+				last = nextstep.Object{"analysisId": body["analysisId"], "revision": body["revision"], "station": body["station"]}
+				if body["basisHash"] == ref.Version && body["station"] == "THS" {
+					continue
+				}
+				if body["station"] == "ATTESA_LOTTO" {
+					data, _ := body["data"].(nextstep.Object)
+					last["obligations"], last["receiptRef"] = data["obligations"], data["receiptRef"]
+				}
+				return waitResult(true, last, projected)
+			}
 			if !ref.MatchesResource(obs) {
 				return stop("WAIT_RESOURCE_CHANGED")
 			}

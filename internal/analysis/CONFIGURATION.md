@@ -92,3 +92,14 @@ Il profilo Gateway `mcpState.url` indica l'URL HTTPS del listener MCP con path `
 La migrazione 026 conserva i binding del Gateway e i checkpoint MCP. Il Gateway autentica il comando interattivo iniziale con `X-OUF-Analysis-Batch-Start`. La prova di avvio resta nella richiesta. Il campo `schemaHash` di `source.analysis.plan(BATCH_V1)` usa 64 caratteri esadecimali minuscoli. Il profilo verificato Onboarding conserva il prefisso `sha256:`.
 
 Il mandato abilita la ricerca pubblicata e la prima discovery, incluse le due letture di discovery. La riformulazione richiede una nuova autorizzazione di lavoro. Le decisioni esplicite di adozione, proposta ed esclusione restano sul percorso HUMAN.
+
+## D-065 · stazioni API su ouf.row-model.v1
+
+| Parametro | Default | Uso |
+|---|---|---|
+| `OUF_ANALYSIS_ROW_MODEL_ENABLED` | `false` | Solo `true` abilita le nuove forme del manifest e l'avvio `API_SCHEMA` versione 1 su `collection:0`. Impostazione di avvio uguale su tutte le repliche. |
+| `OUF_ANALYSIS_TABLE_CATALOG_HASH` | assente | Pin SHA-256 della release verificata da Semantic, 64 cifre esadecimali minuscole con prefisso `sha256:` facoltativo. Riutilizza il parametro delle tabelle. |
+| `MCP_TABLE_REVIEW_ORIGIN` | assente | Origine HTTPS autorizzata per i link THS emessi da Onboarding, senza percorso, credenziali, query o frammento. |
+| `OUF_ANALYSIS_BATCH_PAGE_BYTES` | 8192 | 4096–8192 byte per risultato MCP completo. Fino a otto campi per pagina. |
+
+Con il profilo attivo servono anche la pubblicazione API, i binding e il mandato M8. Il flag non concede permessi e non attiva la lettura delle istanze. Se mancano pin, origine o prove, la pratica si ferma. Valgono i limiti di `ouf.wait` e la prima scadenza fra link THS e mandato. Non attivare in esercizio prima dell'allineamento descritto nel [contratto di raccordo e nella matrice D-082](../../docs/ROW_MODEL_STATIONS.md).

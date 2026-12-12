@@ -1,0 +1,782 @@
+{
+  "expected": {
+    "distinguishable": true,
+    "errors": [],
+    "export": "ATTESA_LOTTO",
+    "identity": {
+      "ambito_iri": "Gli IRI esportati sono circoscritti all’impronta del lotto e all’unità.",
+      "campi": [
+        "/sigla"
+      ],
+      "domanda": "I campi della chiave mantengono lo stesso referente fra aggiornamenti? Se sì, registrare ambito e attestazione. Se no o ignoto, mantenere il limite al lotto.",
+      "limite": "Identità stabile finché restano stabili i campi della chiave.",
+      "modalita": "chiave",
+      "stabilita_attestata": false
+    },
+    "mapping": {
+      "/codice": {
+        "dataAccessLabel": "OPEN",
+        "iri": "https://w3id.org/italia/onto/PrismaFittizio/codiceEnte",
+        "lettore": "testo",
+        "percorso": [
+          {
+            "chiave": [],
+            "classe": "https://w3id.org/italia/onto/PrismaFittizio/Ente",
+            "inverso": false,
+            "nodo_distinto": "ente",
+            "proprieta": "https://w3id.org/italia/onto/PrismaFittizio/gestitoDa",
+            "richiede": []
+          }
+        ],
+        "ruolo": "proprieta",
+        "valori": {},
+        "verdetto": "FIT"
+      },
+      "/nome": {
+        "dataAccessLabel": "OPEN",
+        "iri": "https://w3id.org/italia/onto/PrismaFittizio/nomeEnte",
+        "lettore": "testo",
+        "percorso": [
+          {
+            "chiave": [],
+            "classe": "https://w3id.org/italia/onto/PrismaFittizio/Ente",
+            "inverso": false,
+            "nodo_distinto": "ente",
+            "proprieta": "https://w3id.org/italia/onto/PrismaFittizio/gestitoDa",
+            "richiede": []
+          }
+        ],
+        "ruolo": "proprieta",
+        "valori": {},
+        "verdetto": "FIT"
+      },
+      "/sigla": {
+        "dataAccessLabel": "OPEN",
+        "iri": "https://w3id.org/italia/onto/PrismaFittizio/sigla",
+        "lettore": null,
+        "percorso": [],
+        "ruolo": "identita",
+        "valori": {},
+        "verdetto": "FIT"
+      },
+      "/tono": {
+        "dataAccessLabel": "OPEN",
+        "iri": "https://w3id.org/italia/onto/PrismaFittizio/tono",
+        "lettore": null,
+        "percorso": [],
+        "ruolo": "valore_vocabolario",
+        "valori": {
+          "B": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/blu",
+          "R": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/rosso"
+        },
+        "verdetto": "FIT"
+      }
+    },
+    "obligations": [
+      {
+        "controllo": "Unicità e completezza effettive delle chiavi",
+        "esito": "DIFFERITO"
+      },
+      {
+        "controllo": "Frequenze, sentinelle e copertura dei valori",
+        "esito": "DIFFERITO"
+      },
+      {
+        "controllo": "Cardinalità e condizioni sulle istanze",
+        "esito": "DIFFERITO"
+      },
+      {
+        "controllo": "Referenti, identità e triple nel grafo del lotto",
+        "esito": "DIFFERITO"
+      }
+    ],
+    "replay": true,
+    "review": {
+      "campi_da_riverificare": [
+        "/codice",
+        "/nome"
+      ],
+      "effetti": {
+        "/codice": {
+          "dopo": {
+            "classe_record": "https://w3id.org/italia/onto/PrismaFittizio/Modulo",
+            "colonna": "/codice",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/codiceEnte",
+            "lettore": "testo",
+            "percorso": [
+              {
+                "classe": "https://w3id.org/italia/onto/PrismaFittizio/Ente",
+                "proprieta": "https://w3id.org/italia/onto/PrismaFittizio/gestitoDa"
+              }
+            ],
+            "ruolo": "proprieta",
+            "verdetto": "FIT"
+          },
+          "prima": {
+            "classe_record": "https://w3id.org/italia/onto/PrismaFittizio/Modulo",
+            "colonna": "/codice",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/codicePunto",
+            "lettore": "testo",
+            "percorso": [
+              {
+                "classe": "https://w3id.org/italia/onto/PrismaFittizio/Punto",
+                "proprieta": "https://w3id.org/italia/onto/PrismaFittizio/presso"
+              }
+            ],
+            "ruolo": "proprieta",
+            "verdetto": "FIT"
+          }
+        },
+        "/nome": {
+          "dopo": {
+            "classe_record": "https://w3id.org/italia/onto/PrismaFittizio/Modulo",
+            "colonna": "/nome",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/nomeEnte",
+            "lettore": "testo",
+            "percorso": [
+              {
+                "classe": "https://w3id.org/italia/onto/PrismaFittizio/Ente",
+                "proprieta": "https://w3id.org/italia/onto/PrismaFittizio/gestitoDa"
+              }
+            ],
+            "ruolo": "proprieta",
+            "verdetto": "FIT"
+          },
+          "prima": {
+            "classe_record": "https://w3id.org/italia/onto/PrismaFittizio/Modulo",
+            "colonna": "/nome",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/nomePunto",
+            "lettore": "testo",
+            "percorso": [
+              {
+                "classe": "https://w3id.org/italia/onto/PrismaFittizio/Punto",
+                "proprieta": "https://w3id.org/italia/onto/PrismaFittizio/presso"
+              }
+            ],
+            "ruolo": "proprieta",
+            "verdetto": "FIT"
+          }
+        }
+      },
+      "fatto": {
+        "campi": [
+          "/codice"
+        ],
+        "distinzione": "Sede o gestore?",
+        "esito": "attestato",
+        "fonte": "Verbale sintetico THS",
+        "revisione": 1,
+        "risposta": "Il codice e il nome indicano l’ente gestore."
+      },
+      "modifiche_fuori_portata": {},
+      "nuove_collisioni": []
+    },
+    "staleRejected": true,
+    "triples": [],
+    "unknownRejected": true,
+    "verification": "VERIFICATO_SU_SCHEMA"
+  },
+  "input": {
+    "api": {
+      "chiave": [
+        "/sigla"
+      ],
+      "documento": {
+        "properties": {
+          "codice": {
+            "description": "Codice di riferimento.",
+            "type": "string"
+          },
+          "nome": {
+            "description": "Nome di riferimento.",
+            "type": "string"
+          },
+          "sigla": {
+            "description": "Sigla del modulo.",
+            "minLength": 1,
+            "type": "string"
+          },
+          "tono": {
+            "description": "Tono del modulo.",
+            "enum": [
+              "B",
+              "R"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "sigla"
+        ],
+        "type": "object"
+      },
+      "operazione": "GET /moduli",
+      "tipo": "Modulo",
+      "versione": "1"
+    },
+    "confirm": true,
+    "correction": {
+      "campi": [
+        {
+          "attribuzione": {
+            "colonna": "/sigla",
+            "dataAccessLabel": "OPEN",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/sigla",
+            "motivazione": "Il tracciato indica sigla per record.",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "ruolo": "identita",
+            "verdetto": "FIT"
+          },
+          "frase": "Il campo descrive record.",
+          "titolare": "record"
+        },
+        {
+          "attribuzione": {
+            "codelist": true,
+            "colonna": "/tono",
+            "criterio_confronto": "notation",
+            "dataAccessLabel": "OPEN",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/tono",
+            "motivazione": "Il tracciato indica tono per record.",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "ruolo": "valore_vocabolario",
+            "valori": {
+              "B": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/blu",
+              "R": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/rosso"
+            },
+            "verdetto": "FIT",
+            "vocabolario": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/toni"
+          },
+          "frase": "Il campo descrive record.",
+          "titolare": "record"
+        },
+        {
+          "attribuzione": {
+            "colonna": "/codice",
+            "dataAccessLabel": "OPEN",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/codiceEnte",
+            "lettore": "testo",
+            "motivazione": "Il tracciato indica codiceEnte per ente.",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "ruolo": "proprieta",
+            "verdetto": "FIT"
+          },
+          "frase": "Il campo descrive ente.",
+          "titolare": "ente"
+        },
+        {
+          "attribuzione": {
+            "colonna": "/nome",
+            "dataAccessLabel": "OPEN",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/nomeEnte",
+            "lettore": "testo",
+            "motivazione": "Il tracciato indica nomeEnte per ente.",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "ruolo": "proprieta",
+            "verdetto": "FIT"
+          },
+          "frase": "Il campo descrive ente.",
+          "titolare": "ente"
+        }
+      ],
+      "classe_record": "https://w3id.org/italia/onto/PrismaFittizio/Modulo",
+      "domande": [],
+      "grana": "Un modulo per record.",
+      "modello": [
+        {
+          "evidenza": "Relazione descritta nella scheda tecnica.",
+          "nome": "ente",
+          "padre": "record",
+          "percorso": [
+            {
+              "classe": "https://w3id.org/italia/onto/PrismaFittizio/Ente",
+              "inverso": false,
+              "proprieta": "https://w3id.org/italia/onto/PrismaFittizio/gestitoDa"
+            }
+          ],
+          "porzione": ""
+        }
+      ],
+      "motivo_classe": "Inventario di moduli ottici."
+    },
+    "fact": {
+      "campi": [
+        "/codice"
+      ],
+      "distinzione": "Sede o gestore?",
+      "esito": "attestato",
+      "fonte": "Verbale sintetico THS",
+      "revisione": 1,
+      "risposta": "Il codice e il nome indicano l’ente gestore."
+    },
+    "proposal": {
+      "campi": [
+        {
+          "attribuzione": {
+            "colonna": "/sigla",
+            "dataAccessLabel": "OPEN",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/sigla",
+            "motivazione": "Il tracciato indica sigla per record.",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "ruolo": "identita",
+            "verdetto": "FIT"
+          },
+          "frase": "Il campo descrive record.",
+          "titolare": "record"
+        },
+        {
+          "attribuzione": {
+            "codelist": true,
+            "colonna": "/tono",
+            "criterio_confronto": "notation",
+            "dataAccessLabel": "OPEN",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/tono",
+            "motivazione": "Il tracciato indica tono per record.",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "ruolo": "valore_vocabolario",
+            "valori": {
+              "B": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/blu",
+              "R": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/rosso"
+            },
+            "verdetto": "FIT",
+            "vocabolario": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/toni"
+          },
+          "frase": "Il campo descrive record.",
+          "titolare": "record"
+        },
+        {
+          "attribuzione": {
+            "colonna": "/codice",
+            "dataAccessLabel": "OPEN",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/codicePunto",
+            "lettore": "testo",
+            "motivazione": "Il tracciato indica codicePunto per punto.",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "ruolo": "proprieta",
+            "verdetto": "FIT"
+          },
+          "frase": "Il campo descrive punto.",
+          "titolare": "punto"
+        },
+        {
+          "attribuzione": {
+            "colonna": "/nome",
+            "dataAccessLabel": "OPEN",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/nomePunto",
+            "lettore": "testo",
+            "motivazione": "Il tracciato indica nomePunto per punto.",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "ruolo": "proprieta",
+            "verdetto": "FIT"
+          },
+          "frase": "Il campo descrive punto.",
+          "titolare": "punto"
+        }
+      ],
+      "classe_record": "https://w3id.org/italia/onto/PrismaFittizio/Modulo",
+      "domande": [],
+      "grana": "Un modulo per record.",
+      "modello": [
+        {
+          "evidenza": "Relazione descritta nella scheda tecnica.",
+          "nome": "punto",
+          "padre": "record",
+          "percorso": [
+            {
+              "classe": "https://w3id.org/italia/onto/PrismaFittizio/Punto",
+              "inverso": false,
+              "proprieta": "https://w3id.org/italia/onto/PrismaFittizio/presso"
+            }
+          ],
+          "porzione": ""
+        }
+      ],
+      "motivo_classe": "Inventario di moduli ottici."
+    }
+  },
+  "model": {
+    "analysisId": "07360905-4a27-5763-a46c-b185571aaf02",
+    "catalog": {
+      "hash": "sha256:77acaf467c50e6ec805384863c59eb3fde19ac76698cca2b8defbffbc4faf4ac",
+      "publicationSetId": "a8e119d6-568b-5e8c-843d-38eeef7a95e3",
+      "version": "prisma-1"
+    },
+    "contract": "ouf.row-model.v1",
+    "evidence": [
+      {
+        "detail": "Tipo dichiarato e descrizioni.",
+        "id": "schema",
+        "kind": "DECLARED",
+        "ref": "collection:0"
+      },
+      {
+        "detail": "Prima lettura autorizzata.",
+        "id": "lotto",
+        "kind": "DEFERRED",
+        "ref": "lot:next"
+      },
+      {
+        "detail": "Il codice e il nome indicano l’ente gestore.",
+        "id": "verbale",
+        "kind": "ATTESTED",
+        "ref": "Verbale sintetico THS"
+      },
+      {
+        "detail": "VERIFICATO_SU_SCHEMA",
+        "id": "verifica",
+        "kind": "DECLARED",
+        "ref": "prototype:f286425/attesa"
+      }
+    ],
+    "plan": {
+      "change": {
+        "answer": "Il codice e il nome indicano l’ente gestore.",
+        "channel": "THS",
+        "event": "CHANGES_REQUESTED",
+        "fields": [
+          "/codice"
+        ],
+        "kind": "ATTESTED",
+        "newCollisions": [],
+        "previousBasisHash": "sha256:3bbf58f8813eebe45b667e38f7ece31d07b299a4e3018281bc3d48e4b470b200",
+        "previousRevision": 1,
+        "question": "Sede o gestore?",
+        "recheck": [
+          "/codice",
+          "/nome"
+        ],
+        "source": "Verbale sintetico THS"
+      },
+      "grain": "Un modulo per record.",
+      "groups": [
+        {
+          "action": "INCLUDE",
+          "classIri": "https://w3id.org/italia/onto/PrismaFittizio/Modulo",
+          "id": "all",
+          "key": [
+            "/sigla"
+          ],
+          "reason": "Inventario di moduli ottici.",
+          "scope": "LOT",
+          "when": []
+        }
+      ],
+      "leaves": [
+        {
+          "accessReason": "Scheda tecnica pubblica senza dati personali.",
+          "action": "INCLUDE",
+          "alternatives": [],
+          "dataAccessLabel": "OPEN",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "schema"
+          ],
+          "field": "/sigla",
+          "reader": "IDENTITY",
+          "reason": "Il tracciato indica sigla per record.",
+          "target": {
+            "direction": "FORWARD",
+            "node": "record",
+            "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/sigla",
+            "role": "IDENTITY"
+          },
+          "verdict": "FIT"
+        },
+        {
+          "accessReason": "Scheda tecnica pubblica senza dati personali.",
+          "action": "INCLUDE",
+          "alternatives": [],
+          "dataAccessLabel": "OPEN",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "schema"
+          ],
+          "field": "/tono",
+          "reader": "VALUE_MAP_V1",
+          "reason": "Il tracciato indica tono per record.",
+          "target": {
+            "direction": "FORWARD",
+            "node": "record",
+            "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/tono",
+            "role": "CONCEPT"
+          },
+          "valueMapRef": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/mappa@a8e119d6-568b-5e8c-843d-38eeef7a95e3",
+          "verdict": "FIT"
+        },
+        {
+          "accessReason": "Scheda tecnica pubblica senza dati personali.",
+          "action": "INCLUDE",
+          "alternatives": [
+            {
+              "fact": "Il campo descrive il punto.",
+              "reason": "La descrizione non distingue sede e gestore.",
+              "scope": "Modulo del record.",
+              "target": {
+                "direction": "FORWARD",
+                "node": "punto",
+                "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/codicePunto",
+                "role": "PROPERTY"
+              },
+              "unknown": "Durata della relazione."
+            }
+          ],
+          "dataAccessLabel": "OPEN",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "schema",
+            "verbale"
+          ],
+          "field": "/codice",
+          "reader": "IDENTITY",
+          "reason": "Il codice e il nome indicano l’ente gestore.",
+          "target": {
+            "direction": "FORWARD",
+            "node": "ente",
+            "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/codiceEnte",
+            "role": "PROPERTY"
+          },
+          "verdict": "FIT"
+        },
+        {
+          "accessReason": "Scheda tecnica pubblica senza dati personali.",
+          "action": "INCLUDE",
+          "alternatives": [
+            {
+              "fact": "Il campo descrive il punto.",
+              "reason": "La descrizione non distingue sede e gestore.",
+              "scope": "Modulo del record.",
+              "target": {
+                "direction": "FORWARD",
+                "node": "punto",
+                "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/nomePunto",
+                "role": "PROPERTY"
+              },
+              "unknown": "Durata della relazione."
+            }
+          ],
+          "dataAccessLabel": "OPEN",
+          "dependsOn": [
+            "/codice"
+          ],
+          "evidenceRefs": [
+            "schema",
+            "verbale"
+          ],
+          "field": "/nome",
+          "reader": "IDENTITY",
+          "reason": "Il codice e il nome indicano l’ente gestore.",
+          "target": {
+            "direction": "FORWARD",
+            "node": "ente",
+            "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/nomeEnte",
+            "role": "PROPERTY"
+          },
+          "verdict": "FIT"
+        }
+      ],
+      "nodes": [
+        {
+          "evidenceRefs": [
+            "schema"
+          ],
+          "id": "ente",
+          "parent": "record",
+          "path": [
+            {
+              "classIri": "https://w3id.org/italia/onto/PrismaFittizio/Ente",
+              "direction": "FORWARD",
+              "key": [],
+              "optionalKey": false,
+              "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/gestitoDa"
+            }
+          ],
+          "portion": "",
+          "reason": "Relazione descritta nella scheda tecnica."
+        },
+        {
+          "evidenceRefs": [
+            "schema"
+          ],
+          "id": "punto",
+          "parent": "record",
+          "path": [
+            {
+              "classIri": "https://w3id.org/italia/onto/PrismaFittizio/Punto",
+              "direction": "FORWARD",
+              "key": [],
+              "optionalKey": false,
+              "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/presso"
+            }
+          ],
+          "portion": "",
+          "reason": "Relazione descritta nella scheda tecnica."
+        }
+      ],
+      "roots": {
+        "dataset": "http://www.w3.org/ns/dcat#Dataset",
+        "record": "https://w3id.org/italia/onto/PrismaFittizio/Modulo"
+      },
+      "valueMaps": [
+        {
+          "definition": {
+            "entries": [
+              {
+                "code": "B",
+                "concept": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/blu"
+              },
+              {
+                "code": "R",
+                "concept": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/rosso"
+              }
+            ],
+            "targetVocabulary": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/toni@a8e119d6-568b-5e8c-843d-38eeef7a95e3"
+          },
+          "definitionSha256": "eef3a216145167d0f9b2793a6e48fbe6f8ecca95faf47e3ec83a204240a7a388",
+          "revisionId": "3e1b5211-c45e-57ea-aaf7-b39112fff587",
+          "targetVocabulary": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/toni@a8e119d6-568b-5e8c-843d-38eeef7a95e3",
+          "valueMapRef": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/mappa@a8e119d6-568b-5e8c-843d-38eeef7a95e3"
+        }
+      ]
+    },
+    "result": {
+      "approval": {
+        "basisHash": "sha256:33b96de3f5b15e6317277f959d031befa158720234c8c0246b952de5e598dd96",
+        "channel": "THS",
+        "receiptRef": "synthetic:attesa",
+        "rulesHash": "sha256:237e603b328606a6a4d425b4185d7bf4b7e7e67aa32d6e419100de3d8b22f74b"
+      },
+      "binding": {
+        "basisHash": "sha256:33b96de3f5b15e6317277f959d031befa158720234c8c0246b952de5e598dd96",
+        "planHash": "sha256:fc11161ad5920f1d4f8a4145f1db67fca8957e7dff5ff86dc4f001d1efce9f00",
+        "profileHash": "sha256:3d305709be3d898662e0d482dc548ac30e898a8713574ac82c06d473bce1b641"
+      },
+      "rules": [
+        {
+          "code": "SCHEMA_MAPPING",
+          "fields": [
+            "/sigla",
+            "/tono",
+            "/codice",
+            "/nome"
+          ],
+          "owner": "SEMANTIC",
+          "phase": "FIELDS",
+          "proof": [
+            "verifica",
+            "schema"
+          ],
+          "severity": "INFO",
+          "status": "PASS"
+        },
+        {
+          "code": "KEY_COMPLETENESS_UNIQUENESS",
+          "fields": [],
+          "obligation": "Unicità e completezza effettive delle chiavi",
+          "owner": "INGESTION",
+          "phase": "LOT",
+          "proof": [
+            "lotto"
+          ],
+          "severity": "ERROR",
+          "status": "DEFERRED"
+        },
+        {
+          "code": "VALUE_COVERAGE",
+          "fields": [],
+          "obligation": "Frequenze, sentinelle e copertura dei valori",
+          "owner": "INGESTION",
+          "phase": "LOT",
+          "proof": [
+            "lotto"
+          ],
+          "severity": "ERROR",
+          "status": "DEFERRED"
+        },
+        {
+          "code": "INSTANCE_CARDINALITY",
+          "fields": [],
+          "obligation": "Cardinalità e condizioni sulle istanze",
+          "owner": "INGESTION",
+          "phase": "LOT",
+          "proof": [
+            "lotto"
+          ],
+          "severity": "ERROR",
+          "status": "DEFERRED"
+        },
+        {
+          "code": "GRAPH_RECONCILIATION",
+          "fields": [],
+          "obligation": "Referenti, identità e triple nel grafo del lotto",
+          "owner": "UDP",
+          "phase": "GRAPH",
+          "proof": [
+            "lotto"
+          ],
+          "severity": "ERROR",
+          "status": "DEFERRED"
+        }
+      ],
+      "status": "ATTESA_LOTTO"
+    },
+    "revision": 3,
+    "source": {
+      "mode": "SCHEMA",
+      "projection": {
+        "document": {
+          "description": "",
+          "nullable": false,
+          "properties": {
+            "codice": {
+              "description": "Codice di riferimento.",
+              "nullable": false,
+              "type": "string"
+            },
+            "nome": {
+              "description": "Nome di riferimento.",
+              "nullable": false,
+              "type": "string"
+            },
+            "sigla": {
+              "constraints": {
+                "minLength": 1
+              },
+              "description": "Sigla del modulo.",
+              "nullable": false,
+              "type": "string"
+            },
+            "tono": {
+              "description": "Tono del modulo.",
+              "enum": [
+                "B",
+                "R"
+              ],
+              "nullable": false,
+              "type": "string"
+            }
+          },
+          "required": [
+            "sigla"
+          ],
+          "type": "object"
+        },
+        "key": [
+          "/sigla"
+        ],
+        "operation": "GET /moduli",
+        "typeName": "Modulo",
+        "version": "1"
+      },
+      "schemaHash": "sha256:c4b727d89182c79f0f658dd94bbb9c72733c7af8c09eb25839de83548ef1e962",
+      "schemaVersion": "prisma-projection-1",
+      "sourceId": "prisma-gestione",
+      "unitProfileRef": {
+        "profileId": "a1f0ebe3-d01f-5132-9bbc-379e87f73c1c",
+        "profileVersion": 1,
+        "schemaHash": "sha256:c4b727d89182c79f0f658dd94bbb9c72733c7af8c09eb25839de83548ef1e962",
+        "unitRef": "collection:0"
+      }
+    },
+    "tenant": "laboratorio-prisma"
+  }
+}

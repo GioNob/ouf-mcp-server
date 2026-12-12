@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -56,8 +57,8 @@ func projectUnitPreview(args, body []byte) ([]byte, error) {
 
 func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	var q struct {
-		View, ProfileID, AssetID, UnitRef, DistinctValuesCursor string
-		Limit, Offset                                           int
+		View, ProfileID, AssetID, UnitRef, DistinctValuesCursor, PracticeRef string
+		Limit, Offset                                                        int
 	}
 	if json.Unmarshal(args, &q) != nil {
 		return nil, analysis.ErrInvalid
@@ -162,7 +163,10 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 		}
 	}
 	compact := !api && q.View == "UNIT" && analysis.FileBatchUnit(q.UnitRef) && q.DistinctValuesCursor == "" && analysis.FileUnitBatchEnabled()
-	if compact {
+	if api && manifest.RowModelEnabled() && q.PracticeRef != "" && q.View == "UNIT" {
+		compact = true
+		rows = rows[:min(len(rows), analysis.BatchMaxItems)]
+	} else if compact {
 		keys = "ordinal name nativeType dataType baseType nullable distinctCount role"
 		rows = rows[:min(len(rows), analysis.BatchMaxItems)]
 	}
@@ -196,9 +200,10 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 					row[key] = batchTextPrefix(value, 160)
 				}
 			}
-			examples := analysis.PreviewExamples(obj, item.(map[string]any), 5)
-			if len(examples) != 0 {
-				row["examples"] = examples
+			if !api {
+				if examples := analysis.PreviewExamples(obj, item.(map[string]any), 5); len(examples) != 0 {
+					row["examples"] = examples
+				}
 			}
 		}
 		rows[i] = row

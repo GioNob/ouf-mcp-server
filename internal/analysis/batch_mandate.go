@@ -71,6 +71,9 @@ type BatchMandateDispatch struct {
 }
 
 type BatchStartBinding struct {
+	DiscoveryKind                                                     string `json:"discoveryKind,omitempty"`
+	DiscoveryVersion                                                  int    `json:"discoveryVersion,omitempty"`
+	TableDiscoveryVersion                                             int    `json:"tableDiscoveryVersion,omitempty"`
 	Installation, Issuer, Audience, Workload, Tenant, Subject, Client string
 	StartRef, Mode, AssetID, ProfileID, SchemaHash, CommandKey        string
 	Scope                                                             []string
@@ -154,29 +157,31 @@ type BatchMandateControl struct {
 }
 
 type BatchEvidenceRequest struct {
-	Contract      string   `json:"contract"`
-	Action        string   `json:"action"`
-	Installation  string   `json:"installation"`
-	Issuer        string   `json:"issuer"`
-	Tenant        string   `json:"tenant"`
-	Subject       string   `json:"subject"`
-	Client        string   `json:"client"`
-	Workload      string   `json:"workload"`
-	AnalysisID    string   `json:"analysisId"`
-	StartRef      string   `json:"startRef"`
-	Mode          string   `json:"mode"`
-	AssetID       string   `json:"assetId"`
-	ProfileID     string   `json:"profileId"`
-	SchemaHash    string   `json:"schemaHash"`
-	CommandKey    string   `json:"commandKey"`
-	Scope         []string `json:"scope"`
-	Generation    int      `json:"generation"`
-	Version       int      `json:"version"`
-	Nonce         string   `json:"nonce"`
-	Operation     string   `json:"operation,omitempty"`
-	ArgumentsHash string   `json:"argumentsHash,omitempty"`
-	AttemptID     string   `json:"attemptId,omitempty"`
-	RequestID     string   `json:"requestId,omitempty"`
+	DiscoveryKind    string   `json:"discoveryKind,omitempty"`
+	DiscoveryVersion int      `json:"discoveryVersion,omitempty"`
+	Contract         string   `json:"contract"`
+	Action           string   `json:"action"`
+	Installation     string   `json:"installation"`
+	Issuer           string   `json:"issuer"`
+	Tenant           string   `json:"tenant"`
+	Subject          string   `json:"subject"`
+	Client           string   `json:"client"`
+	Workload         string   `json:"workload"`
+	AnalysisID       string   `json:"analysisId"`
+	StartRef         string   `json:"startRef"`
+	Mode             string   `json:"mode"`
+	AssetID          string   `json:"assetId"`
+	ProfileID        string   `json:"profileId"`
+	SchemaHash       string   `json:"schemaHash"`
+	CommandKey       string   `json:"commandKey"`
+	Scope            []string `json:"scope"`
+	Generation       int      `json:"generation"`
+	Version          int      `json:"version"`
+	Nonce            string   `json:"nonce"`
+	Operation        string   `json:"operation,omitempty"`
+	ArgumentsHash    string   `json:"argumentsHash,omitempty"`
+	AttemptID        string   `json:"attemptId,omitempty"`
+	RequestID        string   `json:"requestId,omitempty"`
 }
 
 type BatchEvidence struct {
@@ -192,7 +197,14 @@ type BatchEvidence struct {
 
 func (q BatchEvidenceRequest) Matches(start BatchStart, scope Scope) bool {
 	b, ok := DecodeBatchStartBinding(start.Mandate.StartBinding)
-	return ok && q.StartRef == b.StartRef && q.Generation == start.Mandate.Generation &&
+	if start.Row != nil {
+		if start.Profile.UnitRef != "collection:0" || b.DiscoveryKind != SchemaDiscovery || b.DiscoveryVersion != 1 || b.TableDiscoveryVersion != 0 || b.UnitProfileRef == nil || *b.UnitProfileRef != *start.Profile.unitProfileRef() || q.Action == "dispatch" {
+			return false
+		}
+	} else if b.DiscoveryKind != "" || b.DiscoveryVersion != 0 {
+		return false
+	}
+	return ok && q.DiscoveryKind == b.DiscoveryKind && q.DiscoveryVersion == b.DiscoveryVersion && q.StartRef == b.StartRef && q.Generation == start.Mandate.Generation &&
 		q.CommandKey == start.Mandate.CommandKey && q.CommandKey == b.CommandKey && q.Mode == b.Mode && q.Mode == BatchMode &&
 		q.Installation == b.Installation && q.Workload == b.Workload && q.Issuer == b.Issuer &&
 		q.Client == b.Client && q.Client == scope.Service && q.Tenant == b.Tenant && q.Tenant == scope.Tenant &&

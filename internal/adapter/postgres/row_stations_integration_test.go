@@ -1,0 +1,81 @@
+package postgres
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Uses the same isolated database fixture as the D-129 table tests.
+func TestRowModelPostgresRestartAndFence(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	ctx, admin, scope, profile, snapshot := analysisFixture(t, 4)
+	checksum, err := snapshot.Checksum()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, config := isolatedTableDraftStore(t, ctx, admin, snapshot, checksum)
+	profile.AssetID, profile.UnitRef = "", "collection:0"
+	epoch := analysis.Digest("policy")
+	initial := analysis.RowReceipt{Station: "PROPOSE", Revision: 1, BasisHash: "sha256:" + analysis.Digest("basis")}
+	start := analysis.BatchStart{Profile: profile, Epoch: epoch, ID: analysis.SchemaBatchID(scope, profile, epoch),
+		Row: &analysis.RowProgress{Initial: initial, Current: initial, ModelID: uuid.NewString()}}
+	key := uuid.NewString()
+	pending := analysis.BatchMandate{StartRef: uuid.NewString(), CommandKey: key, Generation: 1, StartBinding: "fixture"}
+	if _, err = store.SaveBatchMandateStart(ctx, scope, checksum, key, analysis.Digest("start"), start, pending); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	view := analysis.BatchMandateView{Ref: uuid.NewString(), Generation: 1, Version: 1, State: "ACTIVE", AnalysisID: start.ID, ExpiresAtMs: now.Add(time.Hour).UnixMilli()}
+	raw, _ := json.Marshal(struct {
+		analysis.BatchMandateView
+		StartRef string
+	}{view, pending.StartRef})
+	view.MandateBinding = base64.RawURLEncoding.EncodeToString(raw) + "." + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	if err = store.CommitBatchMandate(ctx, start.ID, pending, view, now); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.ReadBatchStart(ctx, scope, start.ID, checksum)
+	if err != nil || saved.Row == nil || !saved.Seeded {
+		t.Fatal(err)
+	}
+	next := *saved.Row
+	next.Current.Station = "VERIFY"
+	cmd := analysis.RowCommand{Key: uuid.NewString(), Intent: analysis.Digest("choice")}
+	if _, err = store.SaveRowProgress(ctx, scope, checksum, saved, next, cmd); err != nil {
+		t.Fatal(err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	other := &Store{pool: pool}
+	current, err := other.ReadBatchStart(ctx, scope, start.ID, checksum)
+	if err != nil || current.Row == nil || current.Row.Current != next.Current || current.Revision != saved.Revision+1 {
+		t.Fatal("lost checkpoint", err)
+	}
+	receipt, err := other.SaveRowProgress(ctx, scope, checksum, saved, next, cmd)
+	if err != nil || receipt != next.Current {
+		t.Fatal("lost receipt", err)
+	}
+	cmd.Intent = analysis.Digest("changed")
+	if _, err = other.SaveRowProgress(ctx, scope, checksum, saved, next, cmd); !errors.Is(err, analysis.ErrKeyReuse) {
+		t.Fatal("key reuse", err)
+	}
+	cmd.Key = uuid.NewString()
+	if _, err = other.SaveRowProgress(ctx, scope, checksum, saved, next, cmd); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("late writer", err)
+	}
+	var columns int
+	if err = pool.QueryRow(ctx, `select count(*) from ouf_mcp.analysis_batch_column where analysis_id=$1`, start.ID).Scan(&columns); err != nil || columns != 0 {
+		t.Fatal("unexpected work", err)
+	}
+}

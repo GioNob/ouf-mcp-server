@@ -155,6 +155,9 @@ func validFixtureStart(raw json.RawMessage, b analysis.BatchStartBinding, fileUn
 		return false
 	}
 	if ref.UnitRef == "collection:0" {
+		if b.DiscoveryKind == analysis.SchemaDiscovery && b.DiscoveryVersion == 1 {
+			return exact("mode unitProfileRef commandKey discoveryKind discoveryVersion", "")
+		}
 		return exact("mode unitProfileRef commandKey", "")
 	}
 	if args["tableDiscoveryVersion"] != nil {

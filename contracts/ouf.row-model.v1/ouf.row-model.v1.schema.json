@@ -1,0 +1,662 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ouf:contract:row-model:v1",
+  "title": "ouf.row-model.v1",
+  "description": "H(x) = sha256: + SHA-256 esadecimale minuscolo del JSON canonico UTF-8 senza BOM. Chiavi in ordine di unità UTF-16, array in ordine, interi sicuri in decimale, nessuna normalizzazione Unicode, nessuno spazio superfluo. Vedi CONTRATTO.md.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract","tenant","analysisId","revision","source","catalog","evidence","plan","result"],
+  "properties": {
+    "contract": {"const":"ouf.row-model.v1"},
+    "tenant": {"$ref":"#/$defs/text"},
+    "analysisId": {"$ref":"#/$defs/uuid"},
+    "revision": {"type":"integer","minimum":1,"maximum":2147483647},
+    "source": {"$ref":"#/$defs/source"},
+    "catalog": {"$ref":"#/$defs/catalog"},
+    "evidence": {"type":"array","items":{"$ref":"#/$defs/evidence"},"minItems":1,"uniqueItems":true},
+    "plan": {"$ref":"#/$defs/plan"},
+    "result": {"$ref":"#/$defs/result"}
+  },
+  "allOf": [
+    {
+      "if": {"properties":{"source":{"properties":{"mode":{"const":"SCHEMA"}}}},"required":["source"]},
+      "then": {
+        "properties": {
+          "evidence": {"items":{"not":{"properties":{"kind":{"const":"OBSERVED"}}}}},
+          "result": {
+            "properties": {
+              "status": {"enum":["VERIFICATO_SU_SCHEMA","ATTESA_LOTTO","DA_RIVEDERE","BLOCKED"]},
+              "rules": {"contains":{"properties":{"status":{"const":"DEFERRED"}}}}
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {"properties":{"source":{"properties":{"mode":{"const":"CSV"}}}},"required":["source"]},
+      "then": {
+        "properties": {
+          "evidence": {"contains":{"properties":{"kind":{"const":"OBSERVED"}}}},
+          "result": {"properties":{"status":{"enum":["PASS","DA_RIVEDERE","BLOCKED"]}}}
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "text": {"type":"string","pattern":"\\S"},
+    "id": {"type":"string","pattern":"^[A-Za-z][A-Za-z0-9_.-]{0,95}$"},
+    "hash": {"type":"string","pattern":"^sha256:[0-9a-f]{64}$"},
+    "uuid": {"type":"string","pattern":"^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"},
+    "iri": {"type":"string","pattern":"^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"},
+    "pin": {"type":"string","pattern":"^[A-Za-z][A-Za-z0-9+.-]*:[^\\s]+@[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"},
+    "unitProfileRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profileId","profileVersion","unitRef","schemaHash"],
+      "properties": {
+        "profileId": {"$ref":"#/$defs/uuid"},
+        "profileVersion": {"type":"integer","minimum":1,"maximum":2147483647},
+        "unitRef": {"type":"string","pattern":"^(table|collection):(0|[1-9][0-9]{0,3})$"},
+        "schemaHash": {"$ref":"#/$defs/hash"}
+      }
+    },
+    "scalar": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type","description","nullable"],
+      "properties": {
+        "type": {"enum":["string","integer","number","boolean"]},
+        "description": {"type":"string"},
+        "nullable": {"type":"boolean"},
+        "format": {"$ref":"#/$defs/text"},
+        "enum": {"type":"array","items":{"type":["integer","string","boolean","null"]},"minItems":1,"uniqueItems":true},
+        "constraints": {
+          "type": "object",
+          "propertyNames": {"$ref":"#/$defs/text"},
+          "minProperties": 1,
+          "additionalProperties": {"type":["integer","string","boolean"]}
+        }
+      }
+    },
+    "tree": {"oneOf":[{"$ref":"#/$defs/scalar"},{"$ref":"#/$defs/object"},{"$ref":"#/$defs/array"}]},
+    "object": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type","description","nullable","required","properties"],
+      "properties": {
+        "type": {"const":"object"},
+        "description": {"type":"string"},
+        "nullable": {"type":"boolean"},
+        "required": {"type":"array","items":{"$ref":"#/$defs/text"},"minItems":0,"uniqueItems":true},
+        "properties": {
+          "type": "object",
+          "propertyNames": {"$ref":"#/$defs/text"},
+          "minProperties": 1,
+          "additionalProperties": {"$ref":"#/$defs/tree"}
+        }
+      }
+    },
+    "array": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type","description","nullable","minItems","items"],
+      "properties": {
+        "type": {"const":"array"},
+        "description": {"type":"string"},
+        "nullable": {"type":"boolean"},
+        "minItems": {"type":"integer","minimum":0,"maximum":9007199254740991},
+        "maxItems": {"type":"integer","minimum":0,"maximum":9007199254740991},
+        "items": {"$ref":"#/$defs/tree"}
+      }
+    },
+    "api": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation","typeName","version","key","document"],
+      "properties": {
+        "operation": {"$ref":"#/$defs/text"},
+        "typeName": {"$ref":"#/$defs/text"},
+        "version": {"$ref":"#/$defs/text"},
+        "key": {
+          "type": "array",
+          "items": {"type":"string","pattern":"^(?:/(?:[^~/]|~[01])*)*$"},
+          "minItems": 0,
+          "maxItems": 3,
+          "uniqueItems": true
+        },
+        "document": {"$ref":"#/$defs/object"}
+      }
+    },
+    "csv": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["encoding","delimiter","quote","header","columns"],
+      "properties": {
+        "encoding": {"$ref":"#/$defs/text"},
+        "delimiter": {"type":"string","minLength":1,"maxLength":1},
+        "quote": {"type":"string","minLength":1,"maxLength":1},
+        "header": {"type":"array","items":{"$ref":"#/$defs/text"},"minItems":1,"uniqueItems":true},
+        "columns": {
+          "type": "object",
+          "propertyNames": {"$ref":"#/$defs/text"},
+          "minProperties": 1,
+          "additionalProperties": {"$ref":"#/$defs/scalar"}
+        }
+      }
+    },
+    "observed": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["fileHash","rowCount","columns"],
+      "properties": {
+        "fileHash": {"$ref":"#/$defs/hash"},
+        "rowCount": {"type":"integer","minimum":1,"maximum":2147483647},
+        "columns": {
+          "type": "object",
+          "propertyNames": {"$ref":"#/$defs/text"},
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["nullCount","distinctCount","frequenciesHash"],
+            "properties": {
+              "nullCount": {"type":"integer","minimum":0,"maximum":9007199254740991},
+              "distinctCount": {"type":"integer","minimum":0,"maximum":9007199254740991},
+              "frequenciesHash": {"$ref":"#/$defs/hash"}
+            }
+          }
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceId","mode","unitProfileRef","schemaVersion","projection","schemaHash"],
+      "properties": {
+        "sourceId": {"$ref":"#/$defs/text"},
+        "mode": {"enum":["CSV","SCHEMA"]},
+        "unitProfileRef": {"$ref":"#/$defs/unitProfileRef"},
+        "schemaVersion": {"$ref":"#/$defs/text"},
+        "projection": {},
+        "schemaHash": {"$ref":"#/$defs/hash"},
+        "observed": {"$ref":"#/$defs/observed"}
+      },
+      "description": "schemaHash = H({schemaVersion, projection}) sulla proiezione completa. unitProfileRef.schemaHash resta il pin nativo del produttore.",
+      "allOf": [
+        {
+          "if": {"properties":{"mode":{"const":"CSV"}},"required":["mode"]},
+          "then": {
+            "required": ["observed"],
+            "properties": {
+              "projection": {"$ref":"#/$defs/csv"},
+              "unitProfileRef": {"properties":{"unitRef":{"type":"string","pattern":"^table:"}}}
+            }
+          }
+        },
+        {
+          "if": {"properties":{"mode":{"const":"SCHEMA"}},"required":["mode"]},
+          "then": {
+            "not": {"anyOf":[{"required":["observed"]}]},
+            "properties": {
+              "projection": {"$ref":"#/$defs/api"},
+              "unitProfileRef": {"properties":{"unitRef":{"type":"string","pattern":"^collection:"}}}
+            }
+          }
+        }
+      ]
+    },
+    "catalog": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version","publicationSetId","hash"],
+      "properties": {"version":{"$ref":"#/$defs/text"},"publicationSetId":{"$ref":"#/$defs/uuid"},"hash":{"$ref":"#/$defs/hash"}},
+      "description": "hash = H(manifest completo e immutabile della release)."
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","kind","ref","detail"],
+      "properties": {
+        "id": {"$ref":"#/$defs/id"},
+        "kind": {"enum":["DECLARED","OBSERVED","ATTESTED","DEFERRED"]},
+        "ref": {"$ref":"#/$defs/text"},
+        "detail": {"$ref":"#/$defs/text"}
+      }
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","when","action","reason"],
+      "properties": {
+        "id": {"$ref":"#/$defs/id"},
+        "when": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["field","in"],
+            "properties": {
+              "field": {"$ref":"#/$defs/text"},
+              "in": {"type":"array","items":{"$ref":"#/$defs/text"},"minItems":1,"uniqueItems":true}
+            }
+          },
+          "minItems": 0,
+          "uniqueItems": true
+        },
+        "action": {"enum":["INCLUDE","EXCLUDE"]},
+        "reason": {"$ref":"#/$defs/text"},
+        "key": {"type":"array","items":{"$ref":"#/$defs/text"},"minItems":0,"maxItems":3,"uniqueItems":true},
+        "scope": {"$ref":"#/$defs/text"},
+        "classIri": {"$ref":"#/$defs/iri"}
+      },
+      "allOf": [
+        {
+          "if": {"properties":{"action":{"const":"INCLUDE"}},"required":["action"]},
+          "then": {"required":["key","scope","classIri"]}
+        },
+        {
+          "if": {"properties":{"action":{"const":"EXCLUDE"}},"required":["action"]},
+          "then": {"not":{"anyOf":[{"required":["key"]},{"required":["scope"]},{"required":["classIri"]}]}}
+        }
+      ]
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["propertyIri","direction","classIri","key","optionalKey"],
+      "properties": {
+        "propertyIri": {"$ref":"#/$defs/iri"},
+        "direction": {"enum":["FORWARD","INVERSE"]},
+        "classIri": {"$ref":"#/$defs/iri"},
+        "key": {"type":"array","items":{"$ref":"#/$defs/text"},"minItems":0,"maxItems":3,"uniqueItems":true},
+        "optionalKey": {"type":"boolean"},
+        "identityScope": {"$ref":"#/$defs/text"},
+        "recordGroup": {"$ref":"#/$defs/id"}
+      },
+      "allOf": [
+        {
+          "if": {"properties":{"optionalKey":{"const":true}},"required":["optionalKey"]},
+          "then": {"properties":{"key":{"minItems":1}}}
+        },
+        {
+          "if": {"properties":{"identityScope":{}},"required":["identityScope"]},
+          "then": {"properties":{"key":{"minItems":1}}}
+        },
+        {
+          "if": {"properties":{"recordGroup":{}},"required":["recordGroup"]},
+          "then": {"properties":{"key":{"minItems":1}}}
+        }
+      ]
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id","parent","portion","path","reason","evidenceRefs"],
+      "properties": {
+        "id": {"$ref":"#/$defs/id"},
+        "parent": {"$ref":"#/$defs/id"},
+        "portion": {"type":"string","pattern":"^(?:/(?:[^~/]|~[01])*)*$"},
+        "path": {"type":"array","items":{"$ref":"#/$defs/step"},"minItems":1,"maxItems":3},
+        "reason": {"$ref":"#/$defs/text"},
+        "evidenceRefs": {"type":"array","items":{"$ref":"#/$defs/id"},"minItems":1,"uniqueItems":true}
+      }
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["node","propertyIri","role","direction"],
+      "properties": {
+        "node": {"$ref":"#/$defs/id"},
+        "propertyIri": {"$ref":"#/$defs/iri"},
+        "role": {"enum":["IDENTITY","PROPERTY","CONCEPT","METADATA","RELATIONSHIP"]},
+        "direction": {"enum":["FORWARD","INVERSE"]}
+      }
+    },
+    "alternative": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target","fact","scope","unknown","reason"],
+      "properties": {
+        "target": {"$ref":"#/$defs/target"},
+        "fact": {"$ref":"#/$defs/text"},
+        "scope": {"$ref":"#/$defs/text"},
+        "unknown": {"$ref":"#/$defs/text"},
+        "reason": {"$ref":"#/$defs/text"}
+      }
+    },
+    "reader": {
+      "enum": [
+        "IDENTITY",
+        "TEXT_NFC_TRIM_V1",
+        "INTEGER_V1",
+        "INTEGER_GROUP_DOT_V1",
+        "DECIMAL_DOT_V1",
+        "DECIMAL_COMMA_V1",
+        "DECIMAL_GROUP_DOT_COMMA_V1",
+        "DECIMAL_GROUP_COMMA_DOT_V1",
+        "BOOLEAN_IT_V1",
+        "DATE_ISO_V1",
+        "DATE_DMY_V1",
+        "DATE_DMY_DASH_V1",
+        "DATETIME_ISO_OFFSET_V1",
+        "DATETIME_LOCAL_ROME_V1",
+        "GEOJSON_V1",
+        "WKT_V1",
+        "VALUE_MAP_V1"
+      ]
+    },
+    "leaf": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "verdict",
+        "action",
+        "reason",
+        "dataAccessLabel",
+        "accessReason",
+        "evidenceRefs",
+        "alternatives",
+        "dependsOn"
+      ],
+      "properties": {
+        "field": {"$ref":"#/$defs/text"},
+        "verdict": {"enum":["FIT","ABSTAIN"]},
+        "action": {"enum":["INCLUDE","EXCLUDE"]},
+        "reason": {"$ref":"#/$defs/text"},
+        "target": {"$ref":"#/$defs/target"},
+        "reader": {"$ref":"#/$defs/reader"},
+        "valueMapRef": {"$ref":"#/$defs/pin"},
+        "dataAccessLabel": {"enum":["OPEN","ANONYMOUS","PERSONAL","SENSITIVE","RESTRICTED"]},
+        "accessReason": {"$ref":"#/$defs/text"},
+        "evidenceRefs": {"type":"array","items":{"$ref":"#/$defs/id"},"minItems":1,"uniqueItems":true},
+        "alternatives": {"type":"array","items":{"$ref":"#/$defs/alternative"},"minItems":0,"uniqueItems":true},
+        "dependsOn": {"type":"array","items":{"$ref":"#/$defs/text"},"minItems":0,"uniqueItems":true}
+      },
+      "allOf": [
+        {
+          "if": {"properties":{"action":{"const":"INCLUDE"}},"required":["action"]},
+          "then": {"required":["target","reader"],"properties":{"verdict":{"const":"FIT"}}}
+        },
+        {
+          "if": {"properties":{"action":{"const":"EXCLUDE"}},"required":["action"]},
+          "then": {
+            "not": {"anyOf":[{"required":["target"]},{"required":["reader"]},{"required":["valueMapRef"]}]},
+            "properties": {"verdict":{"const":"ABSTAIN"}}
+          }
+        },
+        {
+          "if": {"properties":{"reader":{"const":"VALUE_MAP_V1"}},"required":["reader"]},
+          "then": {"required":["valueMapRef"],"properties":{"target":{"properties":{"role":{"const":"CONCEPT"}}}}}
+        },
+        {
+          "if": {"properties":{"valueMapRef":{}},"required":["valueMapRef"]},
+          "then": {"properties":{"reader":{"const":"VALUE_MAP_V1"}}}
+        }
+      ]
+    },
+    "definition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["targetVocabulary","entries"],
+      "properties": {
+        "targetVocabulary": {"$ref":"#/$defs/pin"},
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code","concept"],
+            "properties": {
+              "code": {"type":"string","pattern":"^[^\\u0000-\\u001f\\u007f-\\u009f]+$","maxLength":128},
+              "concept": {"$ref":"#/$defs/iri","maxLength":512}
+            }
+          },
+          "minItems": 1,
+          "maxItems": 2000,
+          "uniqueItems": true
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {"it":{"type":"string"},"en":{"type":"string"}}
+        }
+      }
+    },
+    "valueMap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["valueMapRef","revisionId","targetVocabulary","definition","definitionSha256"],
+      "properties": {
+        "valueMapRef": {"$ref":"#/$defs/pin"},
+        "revisionId": {"$ref":"#/$defs/uuid"},
+        "targetVocabulary": {"$ref":"#/$defs/pin"},
+        "definition": {"$ref":"#/$defs/definition"},
+        "definitionSha256": {"type":"string","pattern":"^[0-9a-f]{64}$"}
+      }
+    },
+    "change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "channel",
+        "previousRevision",
+        "previousBasisHash",
+        "kind",
+        "answer",
+        "source",
+        "question",
+        "fields",
+        "recheck",
+        "newCollisions"
+      ],
+      "properties": {
+        "event": {"const":"CHANGES_REQUESTED"},
+        "channel": {"const":"THS"},
+        "previousRevision": {"type":"integer","minimum":1,"maximum":2147483647},
+        "previousBasisHash": {"$ref":"#/$defs/hash"},
+        "kind": {"enum":["ATTESTED","ERROR","UNKNOWN"]},
+        "answer": {"$ref":"#/$defs/text"},
+        "source": {"$ref":"#/$defs/text"},
+        "question": {"$ref":"#/$defs/text"},
+        "fields": {"type":"array","items":{"$ref":"#/$defs/text"},"minItems":1,"uniqueItems":true},
+        "recheck": {"type":"array","items":{"$ref":"#/$defs/text"},"minItems":1,"uniqueItems":true},
+        "newCollisions": {
+          "type": "array",
+          "items": {"type":"array","items":{"$ref":"#/$defs/text"},"minItems":2,"maxItems":2,"uniqueItems":true},
+          "minItems": 0,
+          "uniqueItems": true
+        }
+      }
+    },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["grain","roots","groups","nodes","leaves","valueMaps"],
+      "properties": {
+        "grain": {"$ref":"#/$defs/text"},
+        "roots": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["record","dataset"],
+          "properties": {"record":{"$ref":"#/$defs/iri"},"dataset":{"$ref":"#/$defs/iri"}}
+        },
+        "groups": {"type":"array","items":{"$ref":"#/$defs/group"},"minItems":1,"uniqueItems":true},
+        "nodes": {"type":"array","items":{"$ref":"#/$defs/node"},"minItems":0,"uniqueItems":true},
+        "leaves": {"type":"array","items":{"$ref":"#/$defs/leaf"},"minItems":1,"uniqueItems":true},
+        "valueMaps": {"type":"array","items":{"$ref":"#/$defs/valueMap"},"minItems":0,"uniqueItems":true},
+        "change": {"$ref":"#/$defs/change"}
+      }
+    },
+    "binding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profileHash","planHash","basisHash"],
+      "properties": {
+        "profileHash": {"$ref":"#/$defs/hash"},
+        "planHash": {"$ref":"#/$defs/hash"},
+        "basisHash": {"$ref":"#/$defs/hash"}
+      },
+      "description": "H(source), H(plan), H(intero documento senza result). Ogni regola e impegno condivide il binding. Ogni difformità invalida l'esito e l'assenso."
+    },
+    "check": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code","status","severity","owner","phase","fields"],
+      "properties": {
+        "code": {"type":"string","pattern":"^[A-Z][A-Z0-9_]{2,79}$"},
+        "status": {"enum":["PASS","FAIL","DEFERRED"]},
+        "severity": {"enum":["INFO","WARNING","ERROR"]},
+        "owner": {"enum":["ONBOARDING","SEMANTIC","INGESTION","UDP","MCP"]},
+        "phase": {"enum":["SOURCE","ROW","MODEL","FIELDS","VALUES","REVIEW","LOT","GRAPH"]},
+        "fields": {"type":"array","items":{"$ref":"#/$defs/text"},"minItems":0,"uniqueItems":true},
+        "proof": {"type":"array","items":{"$ref":"#/$defs/id"},"minItems":1,"uniqueItems":true},
+        "counterexample": {"$ref":"#/$defs/text"},
+        "obligation": {"$ref":"#/$defs/text"}
+      },
+      "allOf": [
+        {
+          "if": {"properties":{"status":{"const":"PASS"}},"required":["status"]},
+          "then": {"required":["proof"],"not":{"anyOf":[{"required":["counterexample"]},{"required":["obligation"]}]}}
+        },
+        {
+          "if": {"properties":{"status":{"const":"FAIL"}},"required":["status"]},
+          "then": {"required":["counterexample"],"not":{"anyOf":[{"required":["proof"]},{"required":["obligation"]}]}}
+        },
+        {
+          "if": {"properties":{"status":{"const":"DEFERRED"}},"required":["status"]},
+          "then": {
+            "required": ["proof","obligation"],
+            "not": {"anyOf":[{"required":["counterexample"]}]},
+            "properties": {"phase":{"enum":["LOT","GRAPH"]}}
+          }
+        }
+      ]
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["channel","receiptRef","basisHash","rulesHash"],
+      "properties": {
+        "channel":{"const":"THS"},"receiptRef":{"$ref":"#/$defs/text"},
+        "basisHash":{"$ref":"#/$defs/hash"},"rulesHash":{"$ref":"#/$defs/hash"}
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status","binding","rules"],
+      "properties": {
+        "status": {"enum":["VERIFICATO_SU_SCHEMA","ATTESA_LOTTO","PASS","DA_RIVEDERE","BLOCKED"]},
+        "binding": {"$ref":"#/$defs/binding"},
+        "rules": {"type":"array","items":{"$ref":"#/$defs/check"},"minItems":1,"uniqueItems":true},
+        "approval": {"$ref":"#/$defs/approval"}
+      },
+      "allOf": [
+        {
+          "if": {"properties":{"status":{"const":"ATTESA_LOTTO"}},"required":["status"]},
+          "then": {"required":["approval"]}
+        },
+        {
+          "if": {"properties":{"status":{"enum":["DA_RIVEDERE","BLOCKED","VERIFICATO_SU_SCHEMA"]}},"required":["status"]},
+          "then": {"not":{"anyOf":[{"required":["approval"]}]}}
+        },
+        {
+          "if": {"properties":{"status":{"enum":["DA_RIVEDERE","BLOCKED"]}},"required":["status"]},
+          "then": {
+            "properties": {"rules":{"contains":{"properties":{"status":{"const":"FAIL"},"severity":{"const":"ERROR"}}}}}
+          }
+        },
+        {
+          "if": {"properties":{"status":{"enum":["VERIFICATO_SU_SCHEMA","ATTESA_LOTTO","PASS"]}},"required":["status"]},
+          "then": {
+            "properties": {
+              "rules": {
+                "contains": {"properties":{"status":{"const":"PASS"}}},
+                "items": {"not":{"properties":{"status":{"const":"FAIL"},"severity":{"const":"ERROR"}}}}
+              }
+            }
+          }
+        },
+        {
+          "if": {"properties":{"status":{"const":"PASS"}},"required":["status"]},
+          "then": {"properties":{"rules":{"items":{"not":{"properties":{"status":{"const":"DEFERRED"}}}}}}}
+        }
+      ]
+    },
+    "referenceCase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["input","model","expected"],
+      "properties": {
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["proposal"],
+          "properties": {
+            "csv": {"$ref":"#/$defs/text"},
+            "api": {"type":"object"},
+            "proposal": {"type":"object"},
+            "correction": {"type":"object"},
+            "fact": {"type":"object"},
+            "confirm": {"type":"boolean"}
+          },
+          "oneOf": [{"required":["csv"]},{"required":["api"]}],
+          "dependentRequired": {"fact":["correction"],"correction":["fact"]}
+        },
+        "model": {"$ref":"#"},
+        "expected": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["verification","errors","obligations","mapping","triples","identity"],
+          "properties": {
+            "verification": {"enum":["VERIFICATO_SU_SCHEMA","DA_RIVEDERE","PASS","BLOCKED"]},
+            "initial": {"const":"BLOCKED"},
+            "distinguishable": {"const":true},
+            "unknownRejected": {"const":true},
+            "errors": {"type":"array","items":{"$ref":"#/$defs/text"},"minItems":0,"uniqueItems":true},
+            "obligations": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["controllo","esito"],
+                "properties": {
+                  "controllo":{"$ref":"#/$defs/text"},"esito":{"const":"DIFFERITO"},
+                  "nodo":{"$ref":"#/$defs/id"},"porzione":{"$ref":"#/$defs/text"}
+                }
+              },
+              "minItems": 0,
+              "uniqueItems": true
+            },
+            "mapping": {
+              "type": "object",
+              "propertyNames": {"$ref":"#/$defs/text"},
+              "minProperties": 1,
+              "additionalProperties": {"type":"object"}
+            },
+            "triples": {
+              "type": "array",
+              "items": {"type":"array","items":{"$ref":"#/$defs/text"},"minItems":3,"maxItems":3},
+              "minItems": 0,
+              "uniqueItems": true
+            },
+            "export": {"enum":["PASS","ATTESA_LOTTO"]},
+            "replay": {"const":true},
+            "review": {"type":"object"},
+            "staleRejected": {"const":true},
+            "access": {
+              "type": "object",
+              "propertyNames": {"$ref":"#/$defs/text"},
+              "minProperties": 1,
+              "additionalProperties": {"type":"array"}
+            },
+            "identity": {"type":"object"}
+          }
+        }
+      }
+    }
+  }
+}
