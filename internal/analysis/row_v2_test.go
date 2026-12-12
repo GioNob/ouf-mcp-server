@@ -117,6 +117,13 @@ type rowTimeoutBridge struct {
 	intent orchestration.SourceAPIIntent
 }
 
+func (b *rowTimeoutBridge) SettleSourceAPIDispatch(_ context.Context, _ orchestration.Identity, key, previous string, outcome orchestration.AttemptOutcome) error {
+	if key != b.intent.AdmissionKey || previous != key || outcome.Success || outcome.Code != "REJECTED" {
+		return ErrInvalid
+	}
+	return nil
+}
+
 func (b *rowTimeoutBridge) Reserve(_ context.Context, req orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
 	d := orchestration.AdmissionDecision{AttemptID: req.AttemptID}
 	if req.OperationClass == "READ" {
@@ -185,6 +192,20 @@ func testIntentTimeout(t *testing.T, start BatchStart, body json.RawMessage, exp
 	bridge.decision = orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "fixture", BundleID: "fixture", BundleVersion: 1}
 	start.Epoch = decisionEpoch(bridge.decision)
 	c := Coordinator{Manifest: m, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32)}}
+	// Drop all live progress before the first reservation, then once more
+	// after losing the response. Recovery only has the durable checkpoint.
+	restore := func() {
+		raw, err := json.Marshal(start.Row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start.Row = new(RowProgress)
+		if err = json.Unmarshal(raw, start.Row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restore()
+	rejected := false
 	bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		if len(bridge.calls) == 1 && bytes.Equal(r.Arguments, body) && r.IdempotencyKey == bridge.intent.AdmissionKey {
 			return orchestration.GatewayResponse{}, context.DeadlineExceeded
@@ -192,14 +213,29 @@ func testIntentTimeout(t *testing.T, start BatchStart, body json.RawMessage, exp
 		if r.RowOperation != orchestration.RowReconcile || !reflect.DeepEqual(previewObject(r.Arguments), expected) {
 			t.Fatal("different lookup or blind replay")
 		}
-		reply, _ := json.Marshal(map[string]any{"requestHash": expected["requestHash"], "status": "PENDING"})
+		response := map[string]any{"requestHash": expected["requestHash"], "status": "PENDING"}
+		if rejected {
+			response["status"] = "REJECTED"
+			response["code"] = "ONB_UNIT_SELECTION_CHANGED"
+		}
+		reply, _ := json.Marshal(response)
 		return orchestration.GatewayResponse{Status: 200, Body: reply}, nil
 	}
-	if _, err := c.dispatchRowMutation(ctx, i, start); !errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) {
+	if _, _, _, err := c.recoverRow(ctx, i, bridge, start, RowAction{}); !errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) {
 		t.Fatal(err)
 	}
+	restore()
 	if _, _, _, err := c.recoverRow(ctx, i, bridge, start, RowAction{}); err != ErrUnavailable || len(bridge.calls) != 2 {
 		t.Fatal("pending recovery", err)
+	}
+	revoked := i
+	revoked.Scopes = []string{"ouf.source.api.read"}
+	if _, _, _, err := c.recoverRow(ctx, revoked, bridge, start, RowAction{}); err != ErrScope || len(bridge.calls) != 2 {
+		t.Fatal("revoked reconciliation", err)
+	}
+	rejected = true
+	if _, _, _, err := c.recoverRow(ctx, i, bridge, start, RowAction{}); !errors.Is(err, ErrConflict) || SafeError(err) != "ONB_UNIT_SELECTION_CHANGED" || len(bridge.calls) != 3 {
+		t.Fatal("rejection reason", err)
 	}
 }
 
@@ -269,6 +305,8 @@ func TestRowModelV2Receipts(t *testing.T) {
 		{"UNKNOWN", map[string]any{"version": 1}, ErrProfile},
 		{"REJECTED", map[string]any{"code": "DENIED"}, ErrConflict},
 		{"REJECTED", map[string]any{"code": "IDEMPOTENCY_KEY_REUSE"}, ErrKeyReuse},
+		{"REJECTED", map[string]any{"code": "private text"}, ErrProfile},
+		{"REJECTED", map[string]any{"code": "ONB_COMMAND_KEY_CONFLICT"}, ErrKeyReuse},
 		{"REJECTED", nil, ErrProfile}, {"SUCCEEDED", nil, ErrProfile},
 		{"SUCCEEDED", map[string]any{"practiceRef": v["propose"].(map[string]any)["practiceRef"], "state": "PROJECTED", "version": 3}, nil},
 		{"PENDING", map[string]any{"requestHash": "wrong"}, ErrKeyReuse},
@@ -308,7 +346,7 @@ func BenchmarkRowModelV2Compare(b *testing.B) {
 	b.ReportMetric(float64(samples[(len(samples)*99-1)/100].Microseconds()), "us/p99")
 }
 
-func TestRowModelV2Vectors(t *testing.T) {
+func verifyRowHashes(t *testing.T) {
 	var hashes map[string]string
 	if err := json.Unmarshal(rowV2Fixture(t, "impronte"), &hashes); err != nil || len(hashes) != 51 {
 		t.Fatal(err)
@@ -325,6 +363,10 @@ func TestRowModelV2Vectors(t *testing.T) {
 			t.Fatal(f, got, err)
 		}
 	}
+}
+
+func TestRowModelV2Vectors(t *testing.T) {
+	verifyRowHashes(t)
 	if _, err := contracts.RowModelV2Schema(); err != nil {
 		t.Fatal(err)
 	}

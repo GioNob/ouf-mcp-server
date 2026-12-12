@@ -70,6 +70,10 @@ func selectedContracts(tenant string, unit UnitProfileRef) (RowContracts, error)
 
 func (start BatchStart) checkRowSelection(tenant string) error {
 	unit := start.Profile.unitProfileRef()
+	if start.Row != nil && (unit == nil || unit.UnitRef != "collection:0" || start.FileContracts != (RowContracts{})) ||
+		start.FileContracts != (RowContracts{}) && (unit == nil || unit.UnitRef != "table:0") {
+		return ErrProfile
+	}
 	if unit == nil || start.Row == nil && unit.UnitRef != "table:0" {
 		return nil
 	}

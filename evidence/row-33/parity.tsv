@@ -1,0 +1,70 @@
+versione	caso	atteso	osservato	scarto
+ouf.row-model.v1	array-errore	DA_RIVEDERE / 2 / 1 / 5	DA_RIVEDERE / 2 / 1 / 5	0
+ouf.row-model.v1	array	VERIFICATO_SU_SCHEMA / 2 / 0 / 5	VERIFICATO_SU_SCHEMA / 2 / 0 / 5	0
+ouf.row-model.v1	attesa	ATTESA_LOTTO / 4 / 0 / 4	ATTESA_LOTTO / 4 / 0 / 4	0
+ouf.row-model.v1	csv-errore	BLOCKED / 2 / 1 / 0	BLOCKED / 2 / 1 / 0	0
+ouf.row-model.v1	csv	PASS / 2 / 0 / 0	PASS / 2 / 0 / 0	0
+ouf.row-model.v1	esclusione	PASS / 3 / 0 / 0	PASS / 3 / 0 / 0	0
+ouf.row-model.v1	prima	VERIFICATO_SU_SCHEMA / 4 / 0 / 4	VERIFICATO_SU_SCHEMA / 4 / 0 / 4	0
+ouf.row-model.v1	rettifica	VERIFICATO_SU_SCHEMA / 4 / 0 / 4	VERIFICATO_SU_SCHEMA / 4 / 0 / 4	0
+ouf.row-model.v1	esempi/array	OK	OK	0
+ouf.row-model.v1	esempi/attesa	OK	OK	0
+ouf.row-model.v1	esempi/csv	OK	OK	0
+ouf.row-model.v1	esempi/esclusione	OK	OK	0
+ouf.row-model.v1	esempi/no-accesso	SCHEMA	SCHEMA	0
+ouf.row-model.v1	esempi/no-attesa	SCHEMA	SCHEMA	0
+ouf.row-model.v1	esempi/no-catalogo	CATALOG_HASH	CATALOG_HASH	0
+ouf.row-model.v1	esempi/no-ciclo	NODE_CYCLE	NODE_CYCLE	0
+ouf.row-model.v1	esempi/no-conferma	STALE_APPROVAL	STALE_APPROVAL	0
+ouf.row-model.v1	esempi/no-esclusione	SCHEMA	SCHEMA	0
+ouf.row-model.v1	esempi/no-osservazione	SCHEMA	SCHEMA	0
+ouf.row-model.v1	esempi/no-piano	STALE_BINDING	STALE_BINDING	0
+ouf.row-model.v1	esempi/no-schema	SCHEMA_HASH	SCHEMA_HASH	0
+ouf.row-model.v1	esempi/prima	OK	OK	0
+ouf.row-model.v1	esempi/rettifica	OK	OK	0
+ouf.row-model.v2	array-errore	DA_RIVEDERE / 2 / 1 / 5	DA_RIVEDERE / 2 / 1 / 5	0
+ouf.row-model.v2	array	VERIFICATO_SU_SCHEMA / 2 / 0 / 5	VERIFICATO_SU_SCHEMA / 2 / 0 / 5	0
+ouf.row-model.v2	attesa	ATTESA_LOTTO / 4 / 0 / 4	ATTESA_LOTTO / 4 / 0 / 4	0
+ouf.row-model.v2	csv-errore	BLOCKED / 2 / 1 / 0	BLOCKED / 2 / 1 / 0	0
+ouf.row-model.v2	csv	PASS / 2 / 0 / 0	PASS / 2 / 0 / 0	0
+ouf.row-model.v2	decimali	PASS / 3 / 0 / 0	PASS / 3 / 0 / 0	0
+ouf.row-model.v2	esclusione	PASS / 3 / 0 / 0	PASS / 3 / 0 / 0	0
+ouf.row-model.v2	liste	PASS / 3 / 0 / 0	PASS / 3 / 0 / 0	0
+ouf.row-model.v2	prima	VERIFICATO_SU_SCHEMA / 4 / 0 / 4	VERIFICATO_SU_SCHEMA / 4 / 0 / 4	0
+ouf.row-model.v2	rettifica	VERIFICATO_SU_SCHEMA / 4 / 0 / 4	VERIFICATO_SU_SCHEMA / 4 / 0 / 4	0
+ouf.row-model.v2	esempi/attesa	OK	OK	0
+ouf.row-model.v2	esempi/bundle-attesa	OK	H verificata, 32/34 bundle	N/D
+ouf.row-model.v2	esempi/bundle-decimali	OK	H verificata, 32/34 bundle	N/D
+ouf.row-model.v2	esempi/bundle-esclusione	OK	H verificata, 32/34 bundle	N/D
+ouf.row-model.v2	esempi/bundle-liste	OK	H verificata, 32/34 bundle	N/D
+ouf.row-model.v2	esempi/composizione	OK	OK	0
+ouf.row-model.v2	esempi/decimali	OK	OK	0
+ouf.row-model.v2	esempi/esito-bloccato	OK	H verificata, 34/35 esito	N/D
+ouf.row-model.v2	esempi/esito-list_changed	OK	H verificata, 34/35 esito	N/D
+ouf.row-model.v2	esempi/esito-list_missing	OK	H verificata, 34/35 esito	N/D
+ouf.row-model.v2	esempi/esito	OK	H verificata, 34/35 esito	N/D
+ouf.row-model.v2	esempi/liste	OK	OK	0
+ouf.row-model.v2	esempi/no-ambigui	SCHEMA	SCHEMA	0
+ouf.row-model.v2	esempi/no-ambito	LIST_ATTESTATION	LIST_ATTESTATION	0
+ouf.row-model.v2	esempi/no-copertura	CODELIST_COVERAGE	CODELIST_COVERAGE	0
+ouf.row-model.v2	esempi/no-decimale	SCHEMA	SCHEMA	0
+ouf.row-model.v2	esempi/no-dipendenza	LIST_DEPENDENCY	LIST_DEPENDENCY	0
+ouf.row-model.v2	esempi/no-distribuzione	COVERAGE	H verificata, 34/35 esito	N/D
+ouf.row-model.v2	esempi/no-etichetta	MODEL_PROJECTION	H verificata, 32/34 bundle	N/D
+ouf.row-model.v2	esempi/no-falso-ok	SCHEMA	H verificata, 34/35 esito	N/D
+ouf.row-model.v2	esempi/no-hash	BUNDLE_HASH	H verificata, 32/34 bundle	N/D
+ouf.row-model.v2	esempi/no-incompleto	RULE_SET	H verificata, 34/35 esito	N/D
+ouf.row-model.v2	esempi/no-input	INPUT_DEPENDENCY	INPUT_DEPENDENCY	0
+ouf.row-model.v2	esempi/no-lettore	SCHEMA	SCHEMA	0
+ouf.row-model.v2	esempi/no-lotto	LOT_BINDING	H verificata, 34/35 esito	N/D
+ouf.row-model.v2	esempi/no-mix	SCHEMA	SCHEMA	0
+ouf.row-model.v2	esempi/no-originale	REVIEW_MISSING	H verificata, 34/35 esito	N/D
+ouf.row-model.v2	esempi/no-passo	SCHEMA	SCHEMA	0
+ouf.row-model.v2	esempi/no-policy	SCHEMA	H verificata, 32/34 bundle	N/D
+ouf.row-model.v2	esempi/no-proiezione	MODEL_PROJECTION	H verificata, 32/34 bundle	N/D
+ouf.row-model.v2	esempi/no-residui	SCHEMA	SCHEMA	0
+ouf.row-model.v2	esempi/no-v1	SCHEMA	SCHEMA	0
+ouf.row-model.v2	esempi/numero	OK	OK	0
+ouf.row-model.v2	lotto-sintetico	lotto	H verificata, 34/35 RAW e visibilità	N/D
+ouf.row-model.v2	lotto-duplicato	lotto	H verificata, 34/35 RAW e visibilità	N/D
+ouf.row-model.v2	intento	sha256:706edd04df1a975a3425842f73d0453263c504188a0f18519a558d6fbf4f4fbf	sha256:706edd04df1a975a3425842f73d0453263c504188a0f18519a558d6fbf4f4fbf	0
