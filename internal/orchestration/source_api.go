@@ -15,6 +15,16 @@ import (
 	"github.com/google/uuid"
 )
 
+// RowOperation selects a private transport route. It never comes from
+// public source.api tool arguments or leaves MCP in the request envelope.
+type RowOperation uint8
+
+const (
+	RowProject RowOperation = iota + 1
+	RowRead
+	RowPropose
+)
+
 // The owner deduplicates commandKey. A fresh admission key is allowed only
 // after a typed transient refusal or an authorized negative receipt lookup.
 type SourceAPIIntent struct {

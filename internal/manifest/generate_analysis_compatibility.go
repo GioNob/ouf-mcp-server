@@ -54,6 +54,7 @@ func batchChecksums(m *manifest.Snapshot) [3]string {
 }
 
 func main() {
+	os.Unsetenv(manifest.RowModelSetting)
 	m, err := manifest.Load()
 	if err != nil {
 		panic(err)
@@ -129,6 +130,20 @@ func AnalysisManifests(current string) []string {
 			source += fmt.Sprintf(", %q", ancestor)
 		}
 		source += "}\n"
+	}
+	// Include the opt-in manifest without changing the CSV write anchor.
+	os.Setenv(manifest.RowModelSetting, "true")
+	for activation, base := range [][3]string{current, conversation, released} {
+		candidate, err := manifest.Load()
+		if err != nil {
+			panic(err)
+		}
+		if activation > 0 {
+			activateSourceAPI(candidate, activation == 2)
+		}
+		for i, sum := range batchChecksums(candidate) {
+			source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", sum, base[i])
+		}
 	}
 	for i, geo := range geoPackage {
 		older := []string{service[i], batchMandate[i], batchDecide[i], discovery[i], history[i], onboarding[i], previous[i], legacy}

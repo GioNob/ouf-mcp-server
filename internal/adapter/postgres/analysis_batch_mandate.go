@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -85,13 +86,14 @@ func (s *Store) NextMandatedBatch(ctx context.Context, now time.Time) (analysis.
 }
 
 // FIRST_ROUND is independent of subsequent HUMAN choices.
-const batchMandatePhase = `case when h.integrity_hold then 'CLOSED' when h.stopped then 'CANCELLED'
+const batchMandatePhase = `case when rp.analysis_id is not null then 'FIRST_ROUND' when h.integrity_hold then 'CLOSED' when h.stopped then 'CANCELLED'
 	when d.analysis_id is not null then case when d.phase in ('CONFIRMED','BLOCKED') then 'FIRST_ROUND_COMPLETE' else 'FIRST_ROUND' end
 	when exists(select from ouf_mcp.analysis_batch_column b where b.analysis_id=m.analysis_id
 		and b.choice_key is null and b.work_stage in ('PUBLISHED','REQUEST','STATUS','CANDIDATES')
 		and b.state in ('PENDING','RUNNING')) then 'FIRST_ROUND' else 'FIRST_ROUND_COMPLETE' end`
 
 const batchMandateHead = ` left join ouf_mcp.analysis_table_draft d using(analysis_id)
+ left join ouf_mcp.profile_analysis rp on rp.analysis_id=m.analysis_id and rp.profile->>'mode'='API_SCHEMA_V1'
 	left join lateral (select stopped,integrity_hold from ouf_mcp.analysis_counts
 		where analysis_id=m.analysis_id and d.analysis_id is null order by seq desc limit 1) h on true `
 
@@ -100,7 +102,7 @@ func (s *Store) ClaimBatchMandateControl(ctx context.Context, now time.Time, fen
 	m := &job.Mandate
 	err := s.pool.QueryRow(ctx, `with due as (
 		select m.analysis_id from ouf_mcp.analysis_batch_mandate m`+batchMandateHead+`
-		where m.control_due<=$1 and (d.analysis_id is not null or h.stopped is not null)
+		where m.control_due<=$1 and (d.analysis_id is not null or h.stopped is not null or (rp.analysis_id is not null and $4))
 		and (m.state='PENDING' or (m.state='ACTIVE' and `+batchMandatePhase+`<>'FIRST_ROUND'))
 		order by m.control_due,m.analysis_id limit 1 for update of m skip locked
 	), claimed as (
@@ -111,7 +113,7 @@ func (s *Store) ClaimBatchMandateControl(ctx context.Context, now time.Time, fen
 	select m.analysis_id,p.profile->>'policyEpoch',m.state,m.start_ref::text,m.start_binding,
 		coalesce(m.mandate_ref::text,''),coalesce(m.mandate_binding,''),m.command_key::text,m.generation,
 		m.control_started,m.control_attempts
-	from claimed m join ouf_mcp.profile_analysis p using(analysis_id)`, now, fence, now.Add(analysis.BatchLease)).
+	from claimed m join ouf_mcp.profile_analysis p using(analysis_id)`, now, fence, now.Add(analysis.BatchLease), manifest.RowModelEnabled()).
 		Scan(&job.AnalysisID, &job.Epoch, &m.State, &m.StartRef, &m.StartBinding, &m.Ref, &m.Binding,
 			&m.CommandKey, &m.Generation, &job.Started, &job.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {

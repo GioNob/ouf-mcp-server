@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
@@ -45,6 +46,7 @@ func BatchPreviewUsageKey(scope Scope, p Profile) string {
 }
 
 type BatchStart struct {
+	Row                   *RowProgress `json:"-"`
 	TableDiscoveryVersion int
 	TableReviewOrigin     string
 	TableCatalogHash      string
@@ -77,6 +79,8 @@ type BatchColumnMetadata struct {
 }
 
 type BatchDiscoveryContext struct {
+	DiscoveryKind         string            `json:"discoveryKind,omitempty"`
+	DiscoveryVersion      int               `json:"discoveryVersion,omitempty"`
 	TableDiscoveryVersion int               `json:"tableDiscoveryVersion,omitempty"`
 	RowClass              string            `json:"rowClass,omitempty"`
 	Descriptions          map[string]string `json:"descriptions,omitempty"`
@@ -126,6 +130,10 @@ func BatchIDForVersion(scope Scope, p Profile, epoch string, version int) string
 	return id
 }
 
+func SchemaBatchID(scope Scope, p Profile, epoch string) string {
+	return Digest([]any{BatchAnalysisID(scope, p, epoch), SchemaMode, p.Version, p.SchemaHash})
+}
+
 func ValidBatchProfile(p Profile) bool {
 	return p.Valid() && (p.UnitRef == "" || batchUnitSupported(p.UnitRef))
 }
@@ -156,6 +164,11 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if len(contexts) > 0 {
 		discovery = contexts[0]
 	}
+	schema := discovery.DiscoveryKind != "" || discovery.DiscoveryVersion != 0
+	if schema && (!manifest.RowModelEnabled() || discovery.DiscoveryKind != SchemaDiscovery || discovery.DiscoveryVersion != 1 ||
+		unit == nil || unit.UnitRef != "collection:0" || discovery.TableDiscoveryVersion != 0 || discovery.RowClass != "" || discovery.Descriptions != nil) {
+		return BatchStart{}, ErrInvalid
+	}
 	if discovery.TableDiscoveryVersion != 0 && (discovery.TableDiscoveryVersion != 1 || unit == nil || !unit.Valid() || !FileBatchUnit(unit.UnitRef) || discovery.RowClass != "") {
 		return BatchStart{}, ErrInvalid
 	}
@@ -184,7 +197,7 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		requested.UnitRef, requested.Version = unit.UnitRef, unit.Version
 		intentParts = append(intentParts, unit)
 	}
-	if discovery.TableDiscoveryVersion != 0 || discovery.RowClass != "" || len(discovery.Descriptions) != 0 {
+	if schema || discovery.TableDiscoveryVersion != 0 || discovery.RowClass != "" || len(discovery.Descriptions) != 0 {
 		intentParts = append(intentParts, discovery)
 	}
 	epoch, err := c.Epoch(ctx, i, requested.UnitRef)
@@ -216,6 +229,9 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		}
 	}
 	id := BatchIDForVersion(scope, requested, epoch, discovery.TableDiscoveryVersion)
+	if schema {
+		id = SchemaBatchID(scope, requested, epoch)
+	}
 	start, err := store.ReadBatchStart(ctx, scope, id, checksum)
 	if err != nil && !errors.Is(err, ErrScope) {
 		return BatchStart{}, err
@@ -224,7 +240,7 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		return BatchStart{}, ErrConflict
 	}
 	catalogHash, reviewOrigin := "", ""
-	if discovery.TableDiscoveryVersion == 1 {
+	if schema || discovery.TableDiscoveryVersion == 1 {
 		catalogHash, reviewOrigin = TableCatalogHash(), TableReviewOrigin()
 		if reviewOrigin == "" {
 			return BatchStart{}, ErrUnavailable
@@ -240,12 +256,19 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	binding, valid := DecodeBatchStartBinding(prepared.StartBinding)
 	if !ValidBatchHash(epoch) || !ValidBatchAttempt(prepared.Ref) || prepared.Generation != 1 || prepared.Version != 0 ||
 		prepared.State != "PENDING" || prepared.AnalysisID != "" || prepared.ExpiresAtMs <= 0 ||
-		!valid || !binding.matches(i, prepared.Ref, asset, profile, hash, key) ||
+		!valid || (schema && (binding.TableDiscoveryVersion != 0 || time.Now().UnixMilli() >= prepared.ExpiresAtMs)) || binding.DiscoveryKind != discovery.DiscoveryKind || binding.DiscoveryVersion != discovery.DiscoveryVersion ||
+		!binding.matches(i, prepared.Ref, asset, profile, hash, key) ||
 		((unit == nil) != (binding.UnitProfileRef == nil)) ||
 		(unit != nil && *binding.UnitProfileRef != *unit) {
 		return BatchStart{}, ErrUnavailable
 	}
-	if !start.Seeded {
+	if schema {
+		// No projection exists yet. Pin the model identity and configuration
+		// before issue so every restart uses the same private project command.
+		progress := RowProgress{ModelID: uuid.NewString(), ReviewOrigin: reviewOrigin,
+			CatalogHash: "sha256:" + strings.TrimPrefix(catalogHash, "sha256:")}
+		start = BatchStart{ID: id, Profile: requested, Epoch: epoch, Authority: authority, Row: &progress}
+	} else if !start.Seeded {
 		pin, err := c.prepareBatchProfile(ctx, i, store, checksum, id, epoch, requested, unit, start.Profile, discovery, sendDescription)
 		if err != nil {
 			return BatchStart{}, err

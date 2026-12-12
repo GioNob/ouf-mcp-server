@@ -120,6 +120,12 @@ func (s *workflowServer) decideAnalysisBatch(ctx context.Context, c analysis.Coo
 	if !batch {
 		return batchReadFailure(id, analysis.ErrScope)
 	}
+	if start.Row != nil && input["rowAction"] != nil {
+		return s.rowStation(ctx, c, i, start, input, false)
+	}
+	if start.Row != nil || input["rowAction"] != nil {
+		return batchReadFailure(id, analysis.ErrScope)
+	}
 	if start.TableDiscoveryVersion == 1 {
 		return s.tableDecide(ctx, c, i, start, input, raw)
 	}

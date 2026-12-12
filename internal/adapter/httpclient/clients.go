@@ -166,6 +166,9 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		}
 	}
 	endpoint := *c.Endpoint
+	if in.RowOperation != 0 && in.CapabilityID != "ouf.source.api.prepare" && in.CapabilityID != "ouf.source.api.read" {
+		return orchestration.GatewayResponse{}, errors.New("invalid private row capability")
+	}
 	switch in.CapabilityID {
 	case "ouf.ingestion.status", "ouf.ingestion.history", "ouf.ingestion.acquisition.read", "urban.acquisition.read":
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/" + in.CapabilityID
@@ -201,10 +204,16 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/bindings"
 	case "ouf.source.api.collections.read":
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/collections"
-	case "ouf.source.api.prepare":
-		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/prepare"
-	case "ouf.source.api.read":
-		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/read"
+	case "ouf.source.api.prepare", "ouf.source.api.read":
+		if in.RowOperation != 0 {
+			path, err := rowModelPath(in)
+			if err != nil {
+				return orchestration.GatewayResponse{}, err
+			}
+			endpoint.Path, endpoint.RawPath = path, ""
+		} else {
+			endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/" + strings.TrimPrefix(in.CapabilityID, "ouf.source.api.")
+		}
 	case "ouf.source.api.registration.prepare":
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/source.api/registration/prepare"
 	case "ouf.source.api.collections.select":
@@ -326,6 +335,26 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		out.Problem = &p
 	}
 	return out, nil
+}
+
+func rowModelPath(in orchestration.GatewayRequest) (string, error) {
+	const root = "/api/internal/v2/onboarding/row-model/"
+	if in.Owner == "onboarding" && in.Identity.ActorType == "HUMAN" && in.Identity.Delegation != "" {
+		switch in.RowOperation {
+		case orchestration.RowRead:
+			if in.CapabilityID == "ouf.source.api.read" && in.OperationClass == "READ" {
+				return root + "read", nil
+			}
+		case orchestration.RowProject, orchestration.RowPropose:
+			if in.CapabilityID == "ouf.source.api.prepare" && in.OperationClass == "COMMAND" {
+				if in.RowOperation == orchestration.RowProject {
+					return root + "project", nil
+				}
+				return root + "propose", nil
+			}
+		}
+	}
+	return "", errors.New("invalid private row model binding")
 }
 
 func decodeOwnerProblem(payload []byte, status int) orchestration.Problem {
