@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
-	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +27,11 @@ type RowPage struct {
 }
 
 type RowProgress struct {
+	PracticeRef, Suspended                                               string
+	OwnerVersion                                                         int64
+	ColumnCount                                                          int
+	Proposal                                                             RowCommand
+	ProposalVersion                                                      int64
 	ReviewURL                                                            string    `json:"-"`
 	ReviewExpires                                                        time.Time `json:"-"`
 	Pending                                                              RowPage
@@ -74,84 +79,37 @@ func (m *RowModel) path(t map[string]any) []map[string]any {
 	return m.Paths[id]
 }
 
-// ReadRowModel is a private projection on the existing authenticated owner
-// binding. The public source.api.read schema deliberately has no such view.
-func (c Coordinator) ReadRowModel(ctx context.Context, i orchestration.Identity, id string, unit UnitProfileRef) (*RowModel, error) {
-	cap, ok := Find(c.Manifest, "source.api.read")
-	if !manifest.RowModelEnabled() || !ok || cap.PublicationState != "ACTIVE" || !ValidTableCatalogHash(TableCatalogHash()) || TableReviewOrigin() == "" {
-		return nil, ErrUnavailable
-	}
-	checksum, err := c.Manifest.Checksum()
-	if err != nil {
-		return nil, err
-	}
-	args, _ := json.Marshal(map[string]any{"view": "ROW_MODEL", "contract": "ouf.row-model.v1", "analysisId": id, "unitProfileRef": unit})
-	r, err := c.Service.Call(ctx, orchestration.Invocation{
-		BudgetProfile: orchestration.ManagedSchemaBudgetProfile, Identity: i, CapabilityID: cap.CapabilityID, Owner: cap.Owner, OperationClass: "READ",
-		GatewayBindingRef: cap.GatewayBindingRef, ManifestChecksum: checksum, Arguments: args, IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(),
-		Window: orchestration.AdmissionWindow, Timeout: 10 * time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold,
-		Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 1 << 20}})
-	if err != nil {
-		return nil, err
-	}
-	if r.Problem != nil || r.Replay {
-		return nil, ErrUnavailable
-	}
-	var reply struct {
-		AnalysisID         string
-		Model              json.RawMessage
-		EvidenceVerified   bool
-		VerifiedReceiptRef string
-		VerifiedCatalog    RowCatalog
-		ReviewURL          string
-		ReviewExpiresAt    time.Time
-	}
-	if !ValidEvidenceJSON(r.Body) || json.Unmarshal(r.Body, &reply) != nil || reply.AnalysisID != id || !reply.EvidenceVerified {
-		return nil, ErrProfile
-	}
-	if reply.VerifiedCatalog.Hash != "sha256:"+strings.TrimPrefix(TableCatalogHash(), "sha256:") {
-		return nil, ErrProfile
-	}
-	m, err := ParseRowModel(reply.Model, reply.VerifiedCatalog)
-	if err != nil || m.Source.Mode != "SCHEMA" || m.Source.UnitProfileRef != unit || m.Tenant != i.TenantID {
-		return nil, ErrProfile
-	}
-	if a := m.Result.Approval; a != nil && a.ReceiptRef != reply.VerifiedReceiptRef {
-		return nil, ErrConflict
-	}
-	if reply.ReviewURL != "" {
-		u, err := url.Parse(reply.ReviewURL)
-		if err != nil || u.User != nil || u.Fragment != "" || u.Scheme != "https" || u.Scheme+"://"+u.Host != TableReviewOrigin() || !time.Now().Before(reply.ReviewExpiresAt) {
-			return nil, ErrProfile
-		}
-		m.ReviewURL, m.ReviewExpires = reply.ReviewURL, reply.ReviewExpiresAt
-	}
-	for _, l := range m.Plan.Leaves {
-		if l.DataAccessLabel != "OPEN" && l.DataAccessLabel != "ANONYMOUS" {
-			return nil, ErrScope
-		}
-	}
-	return m, nil
-}
-
 func (p RowProgress) reconcile(m *RowModel) (RowProgress, error) {
 	fresh := m.progress()
-	if fresh.ModelID != p.ModelID || fresh.ProfileHash != p.ProfileHash || fresh.CatalogHash != p.CatalogHash || fresh.ReviewOrigin != p.ReviewOrigin {
+	if fresh.ModelID != p.ModelID || fresh.CatalogHash != p.CatalogHash || fresh.ReviewOrigin != p.ReviewOrigin {
+		return p, ErrProfile
+	}
+	fresh.PracticeRef, fresh.OwnerVersion, fresh.ColumnCount = p.PracticeRef, p.OwnerVersion, len(m.Fields)
+	if p.Current.Revision == 0 {
+		if m.Revision != 1 || m.Plan.Change != nil || m.Result.Approval != nil {
+			return p, ErrConflict
+		}
+		return fresh, nil
+	}
+	if fresh.ProfileHash != p.ProfileHash {
 		return p, ErrProfile
 	}
 	if m.Revision == p.Current.Revision {
+		if p.Suspended != "" {
+			return p, ErrConflict
+		}
 		if fresh.Current.BasisHash != p.Current.BasisHash || fresh.RulesHash != p.RulesHash ||
 			fresh.Status != p.Status || fresh.ReceiptRef != p.ReceiptRef {
 			return p, ErrConflict
 		}
 		return p, nil
 	}
-	if m.Revision <= p.Current.Revision || p.Current.Station != "THS" {
+	if m.Revision != p.Current.Revision+1 || p.Current.Station != "THS" {
 		return p, ErrConflict
 	}
 	fresh.Initial = p.Initial
 	if m.Result.Status == "ATTESA_LOTTO" {
-		if p.PlanHash != fresh.PlanHash || p.RulesHash != fresh.RulesHash || p.Current.ReadingHash != p.PlanHash || m.Result.Approval == nil {
+		if p.Suspended != "" || p.PlanHash != fresh.PlanHash || p.RulesHash != fresh.RulesHash || p.Current.ReadingHash != p.PlanHash || m.Result.Approval == nil {
 			return p, ErrConflict
 		}
 		fresh.Current.Station = "ATTESA_LOTTO"
@@ -216,7 +174,8 @@ func (m *RowModel) AlternativeHash(index int) string {
 	if len(choices) == 0 {
 		return ""
 	}
-	return "sha256:" + Digest([]any{m.Result.Binding.BasisHash, index, choices})
+	hash, _ := rowHash([]any{m.Result.Binding.BasisHash, json.Number(strconv.Itoa(index)), choices})
+	return hash
 }
 
 type RowAction struct {
@@ -294,24 +253,56 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 		!binding.matches(i, start.Mandate.StartRef, "", start.Profile.ProfileID, strings.TrimPrefix(start.Profile.SchemaHash, "sha256:"), start.Mandate.CommandKey) {
 		return out, ErrScope
 	}
-	if err := VerifyTableMandate(ctx, start); err != nil {
-		return out, err
+	if !CanonicalUUID(start.Row.ModelID) || start.Row.ModelID == uuid.Nil.String() || start.ID != SchemaBatchID(scope, start.Profile, start.Epoch) ||
+		!ValidBatchHash(start.Epoch) || !binding.UnitProfileRef.Valid() || !ValidTableCatalogHash(TableCatalogHash()) ||
+		start.Row.CatalogHash != "sha256:"+strings.TrimPrefix(TableCatalogHash(), "sha256:") || start.Row.ReviewOrigin == "" || start.Row.ReviewOrigin != TableReviewOrigin() {
+		return out, ErrProfile
 	}
-	m, err := c.ReadRowModel(ctx, i, start.ID, *binding.UnitProfileRef)
+	checksum, err := c.Manifest.Checksum()
 	if err != nil {
 		return out, err
 	}
-	if err = c.CheckEpoch(ctx, i, start.Epoch, start.Profile.UnitRef); err != nil {
-		return out, err
+	// Checkpoint separately before the next network operation. A crash
+	// after owner success can recover via the same admitted intent.
+	checkpoint := func(p RowProgress) error {
+		if _, err := store.SaveRowProgress(ctx, scope, checksum, start, p, RowCommand{}); err != nil {
+			return err
+		}
+		start.Revision++
+		start.Row = &p
+		return nil
 	}
-	p, err := start.Row.reconcile(m)
+	if start.Row.PracticeRef == "" {
+		if start.Row.Current.Revision != 0 || a.RowAction != "" {
+			return out, ErrConflict
+		}
+		p := *start.Row
+		p.PracticeRef, err = c.projectRow(ctx, i, start)
+		if err != nil {
+			return out, err
+		}
+		if err = checkpoint(p); err != nil {
+			return out, err
+		}
+	}
+	if !CanonicalUUID(start.Row.PracticeRef) || start.Row.PracticeRef == uuid.Nil.String() {
+		return out, ErrScope
+	}
+	m, p, err := c.readRow(ctx, i, start)
 	if err != nil {
 		return out, err
 	}
-	if err = VerifyTableMandate(ctx, start); err != nil {
-		return out, err
+	if m == nil {
+		if p.Suspended != start.Row.Suspended || p.OwnerVersion != start.Row.OwnerVersion {
+			if err = checkpoint(p); err != nil {
+				return out, err
+			}
+		}
+		if a.RowAction != "" {
+			return out, ErrConflict
+		}
+		return RowResult{Progress: p}, nil
 	}
-	p.ReviewURL, p.ReviewExpires = m.ReviewURL, m.ReviewExpires
 	out = RowResult{Model: m, Progress: p, Receipt: p.Current}
 	var cmd RowCommand
 	if a.RowAction != "" {
@@ -325,6 +316,12 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 			return out, nil
 		}
 	}
+	if p.Proposal.Key != "" && p.Proposal != cmd && (cmd.Key != "" || a.View == "COMPARE" || a.View == "SEARCH") {
+		if cmd.Key == p.Proposal.Key {
+			return RowResult{}, ErrKeyReuse
+		}
+		return RowResult{}, ErrConflict
+	}
 	if p.Pending.View != "" && (a.RowAction != "" || (a.View == "SEARCH" || a.View == "COMPARE") && a.View != p.Pending.View) {
 		return RowResult{}, ErrConflict
 	}
@@ -333,6 +330,19 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 	}
 	if err = p.advance(m, a); err != nil {
 		return RowResult{}, err
+	}
+	if a.RowAction == "PROPOSE" {
+		if p.Proposal.Key == "" {
+			pin := out.Progress
+			pin.Proposal, pin.ProposalVersion = cmd, pin.OwnerVersion
+			if err = checkpoint(pin); err != nil {
+				return RowResult{}, err
+			}
+		}
+		if err = c.proposeRow(ctx, i, start, a); err != nil {
+			return RowResult{}, err
+		}
+		p.Proposal, p.ProposalVersion = RowCommand{}, 0
 	}
 	// Do not advance to proposal on an incomplete or unrenderable comparison.
 	if a.View == "SEARCH" || a.View == "COMPARE" {
@@ -346,11 +356,7 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 			p.Current.Station = out.Progress.Current.Station
 		}
 	}
-	if p.Current != start.Row.Current || p.Alternative != start.Row.Alternative || p.Pending != start.Row.Pending {
-		checksum, err := c.Manifest.Checksum()
-		if err != nil {
-			return RowResult{}, err
-		}
+	if p.Current != start.Row.Current || p.Alternative != start.Row.Alternative || p.Pending != start.Row.Pending || p.OwnerVersion != start.Row.OwnerVersion {
 		receipt, err := store.SaveRowProgress(ctx, scope, checksum, start, p, cmd)
 		if err != nil {
 			return RowResult{}, err

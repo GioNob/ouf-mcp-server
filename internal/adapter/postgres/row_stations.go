@@ -77,15 +77,18 @@ func (s *Store) SaveRowProgress(ctx context.Context, scope analysis.Scope, check
 			return receipt, err
 		}
 	}
-	if start.Revision != current.Revision {
+	if p.ModelID != current.Row.ModelID || current.Row.PracticeRef != "" && p.PracticeRef != current.Row.PracticeRef ||
+		p.OwnerVersion < current.Row.OwnerVersion || start.Revision != current.Revision ||
+		p.ColumnCount < 0 || p.ColumnCount > 1024 || current.Profile.ColumnCount > 0 && p.ColumnCount != current.Profile.ColumnCount ||
+		(p.Current.Revision == 0) != (p.ColumnCount == 0) {
 		return zero, analysis.ErrConflict
 	}
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return zero, err
 	}
-	tag, err := tx.Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{row}',$3::jsonb),revision=revision+1
- where analysis_id=$1 and revision=$2 and profile->>'mode'='API_SCHEMA_V1'`, start.ID, start.Revision, raw)
+	tag, err := tx.Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(jsonb_set(profile,'{row}',$3::jsonb),'{columnCount}',to_jsonb($4::integer)),revision=revision+1
+ where analysis_id=$1 and revision=$2 and profile->>'mode'='API_SCHEMA_V1'`, start.ID, start.Revision, raw, p.ColumnCount)
 	if err != nil {
 		return zero, err
 	}

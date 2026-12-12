@@ -48,6 +48,17 @@ func TestRowModelAPIStartSwitch(t *testing.T) {
 			var wire Object
 			return json.Unmarshal(raw, &wire) == nil && resolved.Validate(wire) == nil
 		}
+		// D-129 file starts keep their own discriminator in every snapshot.
+		file := Object{"mode": analysis.BatchMode, "assetId": uuid.NewString(), "profileId": profile, "schemaHash": strings.Repeat("a", 64),
+			"commandKey": uuid.NewString(), "tableDiscoveryVersion": 1, "unitProfileRef": analysis.UnitProfileRef{
+				ProfileID: profile, Version: 1, UnitRef: "table:0", SchemaHash: "sha256:" + strings.Repeat("a", 64)}}
+		if !valid("", file) {
+			t.Fatal("D-129 file start rejected", enabled)
+		}
+		file["discoveryKind"], file["discoveryVersion"] = analysis.SchemaDiscovery, 1
+		if valid("", file) {
+			t.Fatal("mixed file and API start", enabled)
+		}
 		engine := Engine{BatchActive: true, CommandKey: func(string, Object, Object, Object) string { return uuid.NewString() }, Valid: valid}
 		next := engine.apiResult(apiRead, Object{"view": "UNIT", "practiceRef": "practice"}, Object{"profileId": profile, "profileVersion": 1, "unitRef": "collection:0", "schemaHash": "sha256:" + strings.Repeat("a", 64), "status": "READY", "columns": []any{}})
 		args, ok := next["arguments"].(Object)

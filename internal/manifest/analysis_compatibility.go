@@ -16,31 +16,31 @@ func AnalysisPredecessor(current string) string {
 // AnalysisManifests lists only approved ancestors for the same batch publication state.
 func AnalysisManifests(current string) []string {
 	switch current {
-	case "871bf52197d4db05f4e8d199f2e4c4050a7ba8bf02704c5799b08b4e07e64c7a":
+	case "a04f2b327f0b4d1108cdd1f2aba0f8898caf9be9fa1fe8b3fe0372b8e5ffa289":
 		previous := AnalysisManifests("9af47f685a469558256946d4d758e8a07946d7cccc573c8ffdca9f003d8c52f7")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
-	case "b1eda14314b1677adced842507b9be40ae86e41edfaba3b3772fac8568fa74eb":
+	case "1af75eecb3d42256e8121e0835a856d962cba2a0a4917a9d4b743c4fbcbbf660":
 		previous := AnalysisManifests("988f8721c09f5b04ae5b4da4bf26abeb172e13ef95462c2a010fecb5761c8ef5")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
-	case "0d6eee3a4b4bebffc4342208d950fc943f2536aecb1ea429642a036c1f4cfbc2":
+	case "55f3f93f9ad8efbc0df478f0748c7d2febe85fd3fb3010ae7838a716679bc389":
 		previous := AnalysisManifests("c1643905e44baee68dc7ff7965bcfc87726098d3735ee830bc2c314e19361385")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
-	case "783558b3261590713b157f5095d2beb4c9fb5728f97410d2d452de9d74ebfb7e":
+	case "a414de59b8c763f3d9a0f3222e1a4126da4f95adf826d545115612cd40e9b3fc":
 		previous := AnalysisManifests("2021602d769c2e0f915185aadaae0b1bde349bae6f746bc2786786d9061330a6")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
-	case "5236c4296a482a4804484c4942db928d56d2e2b01eb1e7a56a2b75d38efc24f6":
+	case "e491c8c0b72f44fbdfd601f962f99aa1f00631926c4ad268d77893c3ae14874e":
 		previous := AnalysisManifests("b70591cd220f6b090a1ea7b25b8cbfdf09b61e530da09cee3015e82eb41bdd7c")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
-	case "148ba88382716ce82cf41f8ade4c50f20d791466d9e244ad6e62a42557514e74":
+	case "0793eae363856c59d72e466f843fd659e449aff52f398a4a175aacc503e168bb":
 		previous := AnalysisManifests("ded94688508d700ef8abe06e2328949737fc520a0138e9ed3dfe994a3c4ea682")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
-	case "4c287bfe8de491502034666a622b56fe630e3640aed449b73f274f857dc6e35e":
+	case "1365e86e3af17fb1120f007cb76573eeb44ff62aaf6de971683afe9e4617fe2d":
 		previous := AnalysisManifests("57cbf44cc1c6bc51da0c67e2b7e18b7816f015ee8c2a43af7ab3c7453bade8c4")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
-	case "2a9aac9a8c62ff69f364c59baa0243d67e3c57d931baa9aaf3196638181225e8":
+	case "a62054c4d2d5cf0f2631782e7b8beb2596f37c2a1ddf4ddb718bfe9db54e252e":
 		previous := AnalysisManifests("80cb952bc1d5552ecfc8a5aa1821ca1ee8a5b3b143e039810718fe1f76dc3327")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
-	case "a82a12cb55e53d69af559e44a2f66c0c9430a34aedca24ce24e97ac6b95ef6ec":
+	case "15d97624a4948c81c00f53f179bcb945469b1e6f7f99113ae7c979573d665fca":
 		previous := AnalysisManifests("8ad6bd233fb55f22f77b96d1797beb982592cb36a79ba95b37779c9bd93a1d21")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "9af47f685a469558256946d4d758e8a07946d7cccc573c8ffdca9f003d8c52f7":

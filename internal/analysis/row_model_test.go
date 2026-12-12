@@ -1,8 +1,10 @@
 package analysis
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -102,6 +104,35 @@ func TestRowModelVectors(t *testing.T) {
 	}
 	if p.Current.Station != "ATTESA_LOTTO" {
 		t.Fatal(p.Current)
+	}
+}
+
+func TestRowModelProjectRef(t *testing.T) {
+	id := "07360905-4a27-5763-a46c-b185571aaf02"
+	raw := []byte(`{"practiceRef":"` + id + `"}`)
+	if ref := rowProjectRef(raw); ref == nil || ref.String() != id {
+		t.Fatal("valid practice")
+	}
+	for _, bad := range []string{`{}`, `{"practiceRef":"invalid"}`, `{"practiceRef":"00000000-0000-0000-0000-000000000000"}`, `{"practiceRef":null,"practiceRef":"` + id + `"}`} {
+		if rowProjectRef([]byte(bad)) != nil {
+			t.Fatal("ambiguous receipt")
+		}
+	}
+}
+
+func TestRowModelAlternativeCanonical(t *testing.T) {
+	// HTML-sensitive text and a line separator distinguish H from json.Marshal.
+	var m RowModel
+	m.Result.Binding.BasisHash = "base"
+	m.Plan.Leaves = []RowLeaf{
+		{Field: "/z", Alternatives: []map[string]any{{"fact": "<&>\u2028"}}},
+		{Field: "/skip"},
+		{Field: "/a", Alternatives: []map[string]any{{"reason": "test"}}},
+	}
+	raw := "[\"base\",0,[[\"/z\",{\"fact\":\"<&>\u2028\"}],[\"/a\",{\"reason\":\"test\"}]]]"
+	want := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(raw)))
+	if m.AlternativeHash(0) != want || m.AlternativeHash(1) != "" {
+		t.Fatal("non-canonical reading")
 	}
 }
 

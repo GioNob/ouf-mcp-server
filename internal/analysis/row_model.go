@@ -82,7 +82,9 @@ func ParseRowModel(raw []byte, catalog RowCatalog) (*RowModel, error) {
 	d.UseNumber()
 	doc = nil
 	var m RowModel
-	if d.Decode(&doc) != nil || json.Unmarshal(raw, &m) != nil {
+	modelDecoder := json.NewDecoder(bytes.NewReader(raw))
+	modelDecoder.UseNumber()
+	if d.Decode(&doc) != nil || modelDecoder.Decode(&m) != nil {
 		return nil, ErrInvalid
 	}
 	src := doc["source"].(map[string]any)

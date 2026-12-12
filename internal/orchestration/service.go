@@ -167,7 +167,8 @@ func IsValueMapProposal(capabilityID string, args json.RawMessage) bool {
 }
 
 type GatewayRequest struct {
-	MaxRequestBytes                                                                 int `json:"-"`
+	RowOperation                                                                    RowOperation `json:"-"`
+	MaxRequestBytes                                                                 int          `json:"-"`
 	GatewayBindingRef, CapabilityID, Owner, OperationClass                          string
 	Arguments                                                                       json.RawMessage
 	Identity                                                                        Identity
@@ -221,6 +222,9 @@ func ValidHandoffIssue(identity Identity, operation, key string, raw json.RawMes
 }
 
 type Invocation struct {
+	// Validate the projection receipt before recording its UUID for replay.
+	RowProjectRef    func([]byte) *uuid.UUID
+	RowOperation     RowOperation
 	SourceAPIIntent  *SourceAPIIntent
 	MaxRequestBytes  int
 	CheckDecision    func(AuthorizationDecision) error
@@ -499,6 +503,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		return Result{}, err
 	}
 	response, callErr := s.Gateway.Execute(dispatchCtx, GatewayRequest{
+		RowOperation:      in.RowOperation,
 		GatewayBindingRef: in.GatewayBindingRef, CapabilityID: in.CapabilityID, Owner: in.Owner, OperationClass: in.OperationClass,
 		Arguments: in.Arguments, Identity: in.Identity, AuthorizationDecisionRef: decision.DecisionRef,
 		CorrelationID: in.CorrelationID, IdempotencyKey: in.IdempotencyKey, AttemptID: admitted.AttemptID.String(), RequestHash: hex.EncodeToString(requestHash[:]),

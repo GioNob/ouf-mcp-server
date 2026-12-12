@@ -47,8 +47,13 @@ func (s *workflowServer) rowStation(ctx context.Context, c analysis.Coordinator,
 
 func (s *workflowServer) projectRow(ctx context.Context, start analysis.BatchStart, a analysis.RowAction, plan bool, result analysis.RowResult) *mcp.CallToolResult {
 	id := start.ID
+	if result.Model == nil {
+		p := result.Progress
+		body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": p.Suspended, "data": nextstep.Object{"state": p.Suspended, "version": p.OwnerVersion}}
+		return localBatchResult(body, s.engine(ctx).BatchPageNext(nextstep.Object{"analysisId": id, "view": "ROW_MODEL"}, false))
+	}
 	if plan {
-		result.Receipt = start.Row.Initial
+		result.Receipt = result.Progress.Initial
 	}
 	receipt := result.Receipt
 	data := nextstep.Object{}

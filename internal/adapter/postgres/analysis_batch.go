@@ -22,6 +22,16 @@ type batchProfile struct {
 	CompactSummary bool   `json:"compactSummary,omitempty"`
 }
 
+// Only a schema start awaiting its first verified read can have no columns.
+func validStoredProfile(profile analysis.Profile, row *analysis.RowProgress) bool {
+	if row != nil && profile.ColumnCount == 0 {
+		return row.Current.Revision == 0 && analysis.CanonicalUUID(row.ModelID) &&
+			profile.AssetID == "" && profile.UnitRef == "collection:0" &&
+			(analysis.UnitProfileRef{ProfileID: profile.ProfileID, Version: profile.Version, SchemaHash: profile.SchemaHash, UnitRef: profile.UnitRef}).Valid()
+	}
+	return analysis.ValidBatchProfile(profile)
+}
+
 func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Scope, id, checksum string) (analysis.BatchStart, error) {
 	var raw []byte
 	var stored string
@@ -48,7 +58,7 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 	}
 	var pin batchProfile
 	if !slices.Contains(manifest.AnalysisManifests(checksum), stored) || json.Unmarshal(raw, &pin) != nil ||
-		!analysis.ValidBatchProfile(pin.Profile) || (pin.Mode == analysis.SchemaMode) != (pin.Row != nil) {
+		!validStoredProfile(pin.Profile, pin.Row) || (pin.Mode == analysis.SchemaMode) != (pin.Row != nil) {
 		return analysis.BatchStart{}, analysis.ErrProfile
 	}
 	expected := analysis.BatchIDForVersion(scope, pin.Profile, pin.Epoch, pin.TableDiscoveryVersion)
@@ -105,7 +115,7 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		}
 		expected = analysis.SchemaBatchID(scope, start.Profile, start.Epoch)
 	}
-	if !scope.Valid() || !analysis.ValidBatchProfile(start.Profile) || start.ID != expected {
+	if !scope.Valid() || !validStoredProfile(start.Profile, start.Row) || start.ID != expected {
 		return analysis.BatchStart{}, analysis.ErrInvalid
 	}
 	seedBatch := func(tx pgx.Tx) (analysis.View, error) {

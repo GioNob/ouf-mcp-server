@@ -240,7 +240,7 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		return BatchStart{}, ErrConflict
 	}
 	catalogHash, reviewOrigin := "", ""
-	if discovery.TableDiscoveryVersion == 1 {
+	if schema || discovery.TableDiscoveryVersion == 1 {
 		catalogHash, reviewOrigin = TableCatalogHash(), TableReviewOrigin()
 		if reviewOrigin == "" {
 			return BatchStart{}, ErrUnavailable
@@ -263,18 +263,10 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		return BatchStart{}, ErrUnavailable
 	}
 	if schema {
-		model, err := c.ReadRowModel(ctx, i, id, *unit)
-		if err != nil {
-			return BatchStart{}, err
-		}
-		if model.Plan.Change != nil || model.Result.Approval != nil {
-			return BatchStart{}, ErrConflict
-		}
-		if err = c.CheckEpoch(ctx, i, epoch, unit.UnitRef); err != nil {
-			return BatchStart{}, err
-		}
-		requested.ColumnCount = len(model.Fields)
-		progress := model.progress()
+		// No projection exists yet. Pin the model identity and configuration
+		// before issue so every restart uses the same private project command.
+		progress := RowProgress{ModelID: uuid.NewString(), ReviewOrigin: reviewOrigin,
+			CatalogHash: "sha256:" + strings.TrimPrefix(catalogHash, "sha256:")}
 		start = BatchStart{ID: id, Profile: requested, Epoch: epoch, Authority: authority, Row: &progress}
 	} else if !start.Seeded {
 		pin, err := c.prepareBatchProfile(ctx, i, store, checksum, id, epoch, requested, unit, start.Profile, discovery, sendDescription)

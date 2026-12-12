@@ -87,6 +87,10 @@ func enableRowModel(s *Snapshot) error {
 			}
 			out := object{"type": "object", "oneOf": []object{old, {
 				"type": "object", "additionalProperties": false,
+				"required":   []string{"mode", "analysisId", "station", "data", "next"},
+				"properties": object{"mode": object{"const": "BATCH_V1"}, "analysisId": props["analysisId"], "station": object{"enum": []string{"PROJECTED", "CHANGES_REQUESTED", "INVALIDATED"}}, "data": object{"type": "object"}, "next": object{"type": "object"}},
+			}, {
+				"type": "object", "additionalProperties": false,
 				"required":   []string{"mode", "analysisId", "station", "revision", "basisHash", "data", "next"},
 				"properties": object{"mode": object{"const": "BATCH_V1"}, "analysisId": props["analysisId"], "station": object{"enum": []string{"SEARCH", "COMPARE", "PROPOSE", "VERIFY", "THS", "ATTESA_LOTTO", "BLOCKED"}}, "revision": revision, "basisHash": hash, "data": object{"type": "object"}, "next": object{"type": "object"}},
 			}}}

@@ -22,11 +22,11 @@ func TestRowModelPostgresRestartAndFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	store, config := isolatedTableDraftStore(t, ctx, admin, snapshot, checksum)
-	profile.AssetID, profile.UnitRef = "", "collection:0"
+	profile.AssetID, profile.UnitRef, profile.ColumnCount = "", "collection:0", 0
 	epoch := analysis.Digest("policy")
 	initial := analysis.RowReceipt{Station: "PROPOSE", Revision: 1, BasisHash: "sha256:" + analysis.Digest("basis")}
 	start := analysis.BatchStart{Profile: profile, Epoch: epoch, ID: analysis.SchemaBatchID(scope, profile, epoch),
-		Row: &analysis.RowProgress{Initial: initial, Current: initial, ModelID: uuid.NewString()}}
+		Row: &analysis.RowProgress{ModelID: uuid.NewString()}}
 	key := uuid.NewString()
 	pending := analysis.BatchMandate{StartRef: uuid.NewString(), CommandKey: key, Generation: 1, StartBinding: "fixture"}
 	if _, err = store.SaveBatchMandateStart(ctx, scope, checksum, key, analysis.Digest("start"), start, pending); err != nil {
@@ -47,6 +47,15 @@ func TestRowModelPostgresRestartAndFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := *saved.Row
+	next.PracticeRef, next.OwnerVersion = uuid.NewString(), 7
+	if _, err = store.SaveRowProgress(ctx, scope, checksum, saved, next, analysis.RowCommand{}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = store.ReadBatchStart(ctx, scope, start.ID, checksum)
+	if err != nil || saved.Row.PracticeRef != next.PracticeRef || saved.Row.ModelID != start.Row.ModelID || saved.Profile.ColumnCount != 0 {
+		t.Fatal("project", err)
+	}
+	next.Initial, next.Current, next.ColumnCount = initial, initial, 4
 	next.Current.Station = "VERIFY"
 	cmd := analysis.RowCommand{Key: uuid.NewString(), Intent: analysis.Digest("choice")}
 	if _, err = store.SaveRowProgress(ctx, scope, checksum, saved, next, cmd); err != nil {
@@ -59,7 +68,7 @@ func TestRowModelPostgresRestartAndFence(t *testing.T) {
 	defer pool.Close()
 	other := &Store{pool: pool}
 	current, err := other.ReadBatchStart(ctx, scope, start.ID, checksum)
-	if err != nil || current.Row == nil || current.Row.Current != next.Current || current.Revision != saved.Revision+1 {
+	if err != nil || current.Row == nil || current.Profile.ColumnCount != 4 || current.Row.PracticeRef != next.PracticeRef || current.Row.OwnerVersion != 7 || current.Row.Current != next.Current || current.Revision != saved.Revision+1 {
 		t.Fatal("lost checkpoint", err)
 	}
 	receipt, err := other.SaveRowProgress(ctx, scope, checksum, saved, next, cmd)
