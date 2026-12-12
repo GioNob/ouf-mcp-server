@@ -107,16 +107,22 @@ func (p RowProgress) reconcile(m *RowModel) (RowProgress, error) {
 		return p, ErrProfile
 	}
 	if m.Revision == p.Current.Revision {
-		if p.Suspended != "" {
+		if p.Suspended != "" && p.Suspended != "DA_RIVEDERE" {
 			return p, ErrConflict
 		}
 		if fresh.Current.BasisHash != p.Current.BasisHash || fresh.RulesHash != p.RulesHash ||
 			fresh.Status != p.Status || fresh.ReceiptRef != p.ReceiptRef {
 			return p, ErrConflict
 		}
+		if p.Suspended == "DA_RIVEDERE" {
+			// A new owner verification may restore the same basis. Restart
+			// comparison without inheriting a choice, cursor or THS decision.
+			fresh.Initial, fresh.Before, fresh.PreviousDestinations = p.Initial, p.Before, p.PreviousDestinations
+			return fresh, nil
+		}
 		return p, nil
 	}
-	if m.Revision != p.Current.Revision+1 || p.Current.Station != "THS" {
+	if m.Revision != p.Current.Revision+1 || p.Current.Station != "THS" && p.Suspended != "DA_RIVEDERE" {
 		return p, ErrConflict
 	}
 	fresh.Initial = p.Initial
@@ -280,6 +286,9 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 		start.Row.CatalogHash != "sha256:"+strings.TrimPrefix(TableCatalogHash(), "sha256:") || start.Row.ReviewOrigin == "" || start.Row.ReviewOrigin != TableReviewOrigin() {
 		return out, ErrProfile
 	}
+	if err := start.checkRowSelection(i.TenantID); err != nil {
+		return out, err
+	}
 	checksum, err := c.Manifest.Checksum()
 	if err != nil {
 		return out, err
@@ -318,14 +327,20 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 			if err = checkpoint(p); err != nil {
 				return out, err
 			}
-		}
-		p.PracticeRef, err = c.projectRow(ctx, i, start)
-		p.Mutation = nil
-		if err != nil {
-			return out, err
-		}
-		if err = checkpoint(p); err != nil {
-			return out, err
+			reply, err := c.dispatchRowMutation(ctx, i, start)
+			if err != nil {
+				return out, err
+			}
+			p.PracticeRef, minimumVersion, p.Mutation = reply.PracticeRef, reply.Version, nil
+			start.Row = &p
+		} else {
+			p.PracticeRef, err = c.projectRow(ctx, i, start)
+			if err != nil {
+				return out, err
+			}
+			if err = checkpoint(p); err != nil {
+				return out, err
+			}
 		}
 	}
 	if !CanonicalUUID(start.Row.PracticeRef) || start.Row.PracticeRef == uuid.Nil.String() {
@@ -352,7 +367,7 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 				return out, err
 			}
 		}
-		if a.RowAction != "" {
+		if a.RowAction != "" && p.Suspended != "DA_RIVEDERE" {
 			return out, ErrConflict
 		}
 		return RowResult{Progress: p}, nil
@@ -409,6 +424,23 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 			if err = checkpoint(pin); err != nil {
 				return RowResult{}, err
 			}
+		}
+		if v2 {
+			reply, err := c.dispatchRowMutation(ctx, i, start)
+			if err != nil {
+				return RowResult{}, err
+			}
+			after := start
+			after.Row = &p
+			m, p, err = c.readRow(ctx, i, after)
+			if err != nil {
+				return RowResult{}, err
+			}
+			if p.OwnerVersion < reply.Version {
+				return RowResult{}, ErrConflict
+			}
+			receipt, err := store.SaveRowProgress(ctx, scope, checksum, start, p, cmd)
+			return RowResult{Model: m, Progress: p, Receipt: receipt}, err
 		}
 		if err = c.proposeRow(ctx, i, start, a); err != nil {
 			return RowResult{}, err

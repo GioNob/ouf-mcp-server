@@ -197,8 +197,14 @@ func isolatedTableDraftStore(t *testing.T, ctx context.Context, admin *Store, sn
 
 func seedActiveTableDraft(t *testing.T, ctx context.Context, store *Store, scope analysis.Scope, profile analysis.Profile, checksum string) (analysis.BatchStart, analysis.BatchMandateView) {
 	t.Helper()
+	return seedTableDraftWithContracts(t, ctx, store, scope, profile, checksum, analysis.RowContracts{})
+}
+
+func seedTableDraftWithContracts(t *testing.T, ctx context.Context, store *Store, scope analysis.Scope, profile analysis.Profile, checksum string, contracts analysis.RowContracts) (analysis.BatchStart, analysis.BatchMandateView) {
+	t.Helper()
 	profile.UnitRef = "table:0"
 	start := analysis.BatchStart{Profile: profile, Epoch: strings.Repeat("a", 64), TableDiscoveryVersion: 1, TableReviewOrigin: "https://ths.example.test", TableCatalogHash: strings.Repeat("b", 64)}
+	start.FileContracts = contracts
 	start.ID = analysis.BatchIDForVersion(scope, profile, start.Epoch, 1)
 	saveBatchFixturePreview(t, ctx, store, scope, checksum, start)
 	key, mandateRef, startRef := uuid.NewString(), uuid.NewString(), uuid.NewString()

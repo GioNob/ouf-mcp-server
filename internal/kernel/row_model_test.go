@@ -127,6 +127,7 @@ func (s *rowFixtureStore) SaveRowProgress(_ context.Context, _ analysis.Scope, _
 }
 
 type rowOwner struct {
+	directProject   bool
 	reconcileStatus string
 	lostOperation   string
 	reconciles      int
@@ -208,7 +209,9 @@ func (o *rowOwner) Execute(_ context.Context, r orchestration.GatewayRequest, _ 
 			if mut := o.store.start.Row.Mutation; mut == nil || mut.Operation != o.lostOperation || mut.CommandKey != args.AnalysisID {
 				panic("missing project fence")
 			}
-			return orchestration.GatewayResponse{}, context.DeadlineExceeded
+			if !o.directProject {
+				return orchestration.GatewayResponse{}, context.DeadlineExceeded
+			}
 		}
 	case orchestration.RowPropose:
 		if len(fields) != 9 || args.PracticeRef != o.practice || args.CommandKey != r.IdempotencyKey || args.ExpectedVersion != o.version ||
@@ -257,6 +260,15 @@ func (o *rowOwner) Execute(_ context.Context, r orchestration.GatewayRequest, _ 
 	default:
 		panic("unexpected owner call: no items, runs or public requests")
 	}
+	if doc.Contract == "ouf.row-model.v2" && r.RowOperation != orchestration.RowReconcile {
+		if r.RowOperation != orchestration.RowRead {
+			if r.MaxResultBytes != 65536 {
+				panic("command response limit")
+			}
+			reply = nextstep.Object{"practiceRef": o.practice, "version": o.version, "state": doc.Result.Status}
+		}
+		reply["next"] = nextstep.Object{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "OPERATOR", "alternatives": []any{}, "reasonCode": "ROW_VERIFICATION_REQUIRED", "userMessage": "Rivedi la proposta e richiedi una nuova verifica."}
+	}
 	raw, _ := json.Marshal(reply)
 	return orchestration.GatewayResponse{Status: 200, Body: raw}, nil
 }
@@ -268,11 +280,27 @@ func (rowAuth) Authorize(_ context.Context, req orchestration.AuthorizationReque
 }
 
 func TestRowModelStations(t *testing.T) {
-	t.Run("v1", func(t *testing.T) { runRowStations(t, false) })
-	t.Run("v2", func(t *testing.T) { runRowStations(t, true) })
+	t.Run("v1", func(t *testing.T) { runRowStations(t, false, false) })
+	t.Run("unselected", func(t *testing.T) { runRowStations(t, false, true) })
+	t.Run("v2", func(t *testing.T) { runRowStations(t, true, false) })
+	t.Run("direct", func(t *testing.T) { runRowStations(t, true, true) })
 }
-func runRowStations(t *testing.T, v2 bool) {
-	t.Setenv(manifest.RowModelV2Setting, fmt.Sprint(v2))
+
+func installRowUnit(t *testing.T, tenant string, ref analysis.UnitProfileRef) {
+	t.Helper()
+	raw, _ := json.Marshal(nextstep.Object{"units": []any{nextstep.Object{"tenant": tenant, "unitProfileRef": ref, "contracts": nextstep.Object{
+		"model": "ouf.row-model.v2", "bundle": "ouf.mapping-bundle.v1", "outcome": "ouf.lot-outcome.v1",
+	}}}})
+	var obj nextstep.Object
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(analysis.RowUnitsSetting, string(raw))
+	t.Setenv(analysis.RowUnitsHashSetting, "sha256:"+analysis.Digest(obj))
+}
+
+func runRowStations(t *testing.T, v2, direct bool) {
+	t.Setenv(manifest.RowModelV2Setting, fmt.Sprint(v2 || direct))
 	const plan, read, decide = "source.analysis.plan", "source.analysis.read", "source.analysis.decide"
 	load := func(name string) []byte {
 		if v2 {
@@ -310,6 +338,11 @@ func runRowStations(t *testing.T, v2 bool) {
 	identity := requestIdentity{Identity: orchestration.Identity{Issuer: "issuer", Audience: "gateway", PrincipalID: "actor", TenantID: doc.Tenant, ServicePrincipalID: "client", ActorType: "HUMAN", Delegation: "test", Scopes: []string{"ouf.source.api.prepare", "ouf.source.api.read"}}}
 	key := uuid.NewString()
 	ref := doc.Source.UnitProfileRef
+	if v2 {
+		installRowUnit(t, doc.Tenant, ref)
+	} else if direct {
+		installRowUnit(t, "other", ref)
+	}
 	proof := analysis.BatchStartBinding{Mode: analysis.BatchMode, DiscoveryKind: analysis.SchemaDiscovery, DiscoveryVersion: 1, CommandKey: key, StartRef: key, Installation: "fixture", Workload: "mcp",
 		Issuer: identity.Issuer, Audience: identity.Audience, Subject: identity.PrincipalID, Tenant: doc.Tenant, Client: identity.ServicePrincipalID, Scope: identity.Scopes,
 		UnitProfileRef: &ref, ProfileID: ref.ProfileID, SchemaHash: strings.TrimPrefix(ref.SchemaHash, "sha256:")}
@@ -405,6 +438,41 @@ func runRowStations(t *testing.T, v2 bool) {
 		t.Fatal("unsigned schema request reached owner")
 	}
 	identity.BatchStartProof = testMandateBinding("start-proof", proof)
+	if v2 && direct {
+		owner.directProject = true
+		owner.suspended = "DA_RIVEDERE"
+		paused := call(plan, start, false)
+		if paused["station"] != owner.suspended || paused["basisHash"] != nil || len(paused["data"].(nextstep.Object)) != 2 ||
+			paused["next"].(nextstep.Object)["tool"] != read || store.start.Row.Mutation != nil || owner.calls != 2 {
+			t.Fatal(paused)
+		}
+		owner.suspended = ""
+		owner.version++
+		s = session()
+		if resumed := follow(paused); resumed["station"] != "SEARCH" || owner.projects != 1 {
+			t.Fatal(resumed)
+		}
+		server.summaryLimits.BatchMaxResultBytes = 4096
+		id := paused["analysisId"]
+		call(read, nextstep.Object{"analysisId": id, "view": "SEARCH", "expectedRevision": 1, "term": "/", "offset": 0}, false)
+		if store.start.Row.Pending.Offset == 0 {
+			t.Fatal("missing cursor")
+		}
+		owner.version++
+		owner.suspended = "DA_RIVEDERE"
+		s = session()
+		paused = call(read, nextstep.Object{"analysisId": id, "view": "ROW_MODEL"}, false)
+		if store.start.Row.Pending.View != "" || paused["station"] != owner.suspended {
+			t.Fatal("pending cursor survived suspension")
+		}
+		owner.suspended = ""
+		call(read, nextstep.Object{"analysisId": id, "view": "ROW_MODEL"}, true)
+		owner.version++
+		if resumed := follow(paused); resumed["station"] != "SEARCH" || resumed["data"].(nextstep.Object)["offset"] != json.Number("0") {
+			t.Fatal(resumed)
+		}
+		return
+	}
 	// Crash after owner reconciliation but before the MCP checkpoint.
 	if !v2 {
 		store.failCheckpoint = "project"
@@ -429,6 +497,12 @@ func runRowStations(t *testing.T, v2 bool) {
 			t.Fatal("disabled v2 reached owner")
 		}
 		t.Setenv(manifest.RowModelV2Setting, "true")
+		installRowUnit(t, "different", ref)
+		call(plan, start, true)
+		if before != owner.calls {
+			t.Fatal("profile drift reached owner")
+		}
+		installRowUnit(t, doc.Tenant, ref)
 		for _, status := range []string{"UNKNOWN", "PENDING", "CONFLICT"} {
 			owner.reconcileStatus = status
 			r := call(plan, start, true)
@@ -672,6 +746,16 @@ func runRowStations(t *testing.T, v2 bool) {
 	bad := maps.Clone(first)
 	bad["rowAction"] = "APPROVE"
 	call(decide, bad, true)
+	if v2 {
+		owner.version++
+		owner.suspended = "DA_RIVEDERE"
+		server.waits.interval = time.Millisecond
+		paused := call("ouf.wait", wait["arguments"], false)
+		if paused["changed"] != true || paused["observation"].(nextstep.Object)["station"] != owner.suspended ||
+			paused["next"].(nextstep.Object)["tool"] != read || len(paused["observation"].(nextstep.Object)) != 2 {
+			t.Fatal(paused)
+		}
+	}
 	owner.version++
 	owner.suspended = "CHANGES_REQUESTED"
 	if paused := call(read, resume, false); paused["station"] != "CHANGES_REQUESTED" || paused["basisHash"] != nil || paused["data"].(nextstep.Object)["items"] != nil {
@@ -735,6 +819,18 @@ func runRowStations(t *testing.T, v2 bool) {
 		t.Fatal(replay)
 	}
 	owner.version++
+	if v2 {
+		owner.suspended = "DA_RIVEDERE"
+		owner.alter = func(r nextstep.Object) { r["verifiedReceiptRef"] = "old" }
+		call(read, resume, true)
+		owner.alter = nil
+		paused := call(read, resume, false)
+		if paused["station"] != owner.suspended || store.start.Row.ReceiptRef != "" || store.start.Row.Pending.View != "" ||
+			paused["basisHash"] != nil || len(paused["data"].(nextstep.Object)) != 2 || paused["next"].(nextstep.Object)["tool"] != read {
+			t.Fatal(paused)
+		}
+		owner.version++
+	}
 	owner.suspended = "INVALIDATED"
 	invalidated := call(read, resume, false)
 	if invalidated["station"] != "INVALIDATED" || invalidated["basisHash"] != nil || invalidated["next"].(nextstep.Object)["action"] != "CALL_TOOL" {

@@ -503,6 +503,14 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 			if c.ToolName == "source.onboarding.review.prepare" || c.ToolName == "source.onboarding.read" {
 				maxObjects, maxBytes = 1, 65536
 			}
+			if c.ToolName == "source.onboarding.review.prepare" {
+				store, _ := service.Admission.(analysis.Store)
+				coordinator := analysis.Coordinator{Store: store, Service: service, Manifest: snapshot}
+				i, _ := ctx.Value(identityKey{}).(requestIdentity)
+				return invokeBound(ctx, c, server.manifestChecksum, args, service, maxObjects, maxBytes, func(raw json.RawMessage) (json.RawMessage, error) {
+					return coordinator.BindFileReview(ctx, i.Identity, analysisID, server.manifestChecksum, raw)
+				})
+			}
 			result, structured, err := invoke(ctx, c, server.manifestChecksum, args, service, maxObjects, maxBytes)
 			if err == nil && analysisID != "" && (c.ToolName == "semantic.discovery.status" || c.ToolName == "semantic.discovery.candidates") {
 				request, _ := input["requestId"].(string)
@@ -593,6 +601,10 @@ func exceedsOnboardingArgumentLimit(c manifest.Capability, size int) bool {
 }
 
 func invoke(ctx context.Context, c manifest.Capability, checksum string, args []byte, service *orchestration.Service, maxObjects, maxBytes int) (out *mcp.CallToolResult, structured any, outErr error) {
+	return invokeBound(ctx, c, checksum, args, service, maxObjects, maxBytes, nil)
+}
+
+func invokeBound(ctx context.Context, c manifest.Capability, checksum string, args []byte, service *orchestration.Service, maxObjects, maxBytes int, bind func(json.RawMessage) (json.RawMessage, error)) (out *mcp.CallToolResult, structured any, outErr error) {
 	identity, ok := ctx.Value(identityKey{}).(requestIdentity)
 	if !ok {
 		return errorResult("UNAUTHENTICATED", false), nil, nil
@@ -691,6 +703,7 @@ func invoke(ctx context.Context, c manifest.Capability, checksum string, args []
 	if c.ToolName == "semantic.discovery.adopt" {
 		return callDiscoveryAdoption(ctx, service, in), nil, nil
 	}
+	in.BindFileReview = bind
 	result, err := service.Call(ctx, in)
 	defer func() { attachObservation(out, result.Observation) }()
 	if err != nil {
@@ -698,6 +711,12 @@ func invoke(ctx context.Context, c manifest.Capability, checksum string, args []
 	}
 	if result.Replay {
 		return replayResult(c, args, result), nil, nil
+	}
+	if c.CapabilityID == "ouf.managed-source.onboarding.review.prepare" && len(result.Body) != 0 {
+		var reply struct{ RowModelBinding json.RawMessage }
+		if json.Unmarshal(result.Body, &reply) == nil && reply.RowModelBinding != nil {
+			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+		}
 	}
 	if denial := ownerDenialResult(result.Problem, c.RequiredAuthorization); denial != nil {
 		return denial, nil, nil

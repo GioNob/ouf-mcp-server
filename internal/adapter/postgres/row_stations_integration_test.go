@@ -13,6 +13,61 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+func TestRowModelPostgresFileBinding(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	ctx, admin, scope, profile, snapshot := analysisFixture(t, 3)
+	sum, err := snapshot.Checksum()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, config := isolatedTableDraftStore(t, ctx, admin, snapshot, sum)
+	contracts := analysis.RowContracts{Model: "ouf.row-model.v2", Bundle: "ouf.mapping-bundle.v1", Outcome: "ouf.lot-outcome.v1"}
+	seed, _ := seedTableDraftWithContracts(t, ctx, store, scope, profile, sum, contracts)
+	start, err := store.ReadBatchStart(ctx, scope, seed.ID, sum)
+	if err != nil || start.FileContracts != contracts || start.Row != nil {
+		t.Fatal(start, err)
+	}
+	version := uuid.NewString()
+	type result struct {
+		id  string
+		err error
+	}
+	done := make(chan result, 2)
+	for range 2 {
+		go func() {
+			id, err := store.PinFileRowModel(ctx, scope, sum, start, version)
+			done <- result{id, err}
+		}()
+	}
+	a, b := <-done, <-done
+	if a.err != nil || b.err != nil || a.id != b.id || !analysis.ValidBatchAttempt(a.id) {
+		t.Fatal("concurrent pins", a, b)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	other := &Store{pool: pool}
+	again, err := other.ReadBatchStart(ctx, scope, start.ID, sum)
+	if err != nil || again.Revision != start.Revision || again.FileContracts != contracts {
+		t.Fatal(err)
+	}
+	if id, err := other.PinFileRowModel(ctx, scope, sum, again, version); err != nil || id != a.id {
+		t.Fatal("replay", id, err)
+	}
+	if id, err := other.PinFileRowModel(ctx, scope, sum, again, uuid.NewString()); err != nil || id == a.id {
+		t.Fatal("distinct draft", id, err)
+	}
+	if _, err := pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set state='REVOKED',reason_code='MANDATE_REVOKED',control_due=null where analysis_id=$1`, start.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := other.PinFileRowModel(ctx, scope, sum, again, version); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("revoked replay", err)
+	}
+}
+
 // Uses the same isolated database fixture as the D-129 table tests.
 func TestRowModelPostgresRestartAndFence(t *testing.T) {
 	t.Setenv(manifest.RowModelSetting, "true")

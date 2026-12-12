@@ -14,6 +14,36 @@ import (
 
 type rowTransport func(*http.Request) (*http.Response, error)
 
+func TestRowModelManagedEnvelope(t *testing.T) {
+	var calls int
+	client := GatewayClient{Endpoint: &url.URL{Scheme: "https", Host: "fixture.invalid", Path: "/execute"}, TokenSource: StaticTokenSource("fixture")}
+	client.Client = &http.Client{Transport: rowTransport(func(req *http.Request) (*http.Response, error) {
+		calls++
+		body, err := io.ReadAll(req.Body)
+		if err != nil || req.URL.Path != "/execute/managed.file/review-prepare" || req.Header.Get("X-OUF-Delegation") != "fixture" || req.Header.Get("X-OUF-Managed-File-Receipt") != "" ||
+			!strings.Contains(string(body), `"rowModelBinding":{"contract":"ouf.row-model.v2"`) || len(body) != 65536 {
+			t.Fatal("incorrect private managed request")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})}
+	args := json.RawMessage(`{"rowModelBinding":{"contract":"ouf.row-model.v2","batchId":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","analysisId":"40cc7fc7-786a-4c7a-89ac-43651d3cc7bf"}}`)
+	in := orchestration.GatewayRequest{CapabilityID: "ouf.managed-source.onboarding.review.prepare", Owner: "onboarding", OperationClass: "COMMAND", Arguments: args, Identity: orchestration.Identity{ActorType: "HUMAN", Delegation: "fixture"}}
+	body, _ := json.Marshal(in)
+	in.AuthorizationDecisionRef = strings.Repeat("x", 65536-len(body))
+	if _, err := client.Execute(t.Context(), in, time.Second); err != nil || calls != 1 {
+		t.Fatal(err)
+	}
+	in.AuthorizationDecisionRef += "x"
+	if _, err := client.Execute(t.Context(), in, time.Second); err == nil || calls != 1 {
+		t.Fatal("oversized review")
+	}
+	in.AuthorizationDecisionRef = ""
+	in.Identity.Delegation = ""
+	if _, err := client.Execute(t.Context(), in, time.Second); err == nil || calls != 1 {
+		t.Fatal("missing delegation")
+	}
+}
+
 func (f rowTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestRowModelGatewayRoutes(t *testing.T) {

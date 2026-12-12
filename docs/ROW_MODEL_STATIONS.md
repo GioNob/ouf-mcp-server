@@ -60,6 +60,18 @@ Il flag v2 va acceso soltanto su un profilo di installazione concordato per le f
 
 Le pagine mostrano dichiarazioni, prove, percorso, accesso e letture concorrenti. Per le liste native distinguono la lista con eventuale ambito attestato dalla voce che dipende dal produttore. Per CODELIST espongono la valutazione dichiarata e il pin, senza esportare la definizione della mappa. Semantic verifica i significati e le prove native. La conferma resta in THS. La ripresa con ROW_MODEL segue la pagina salvata. Revisione, vista, filtro, indice e offset devono concordare. La stazione avanza alla fine della pagina conclusiva. In caso di invalidazione la pagina viene ritirata. La rettifica mostra richiesta, campi riesaminati, destinazioni precedenti e collisioni. UNKNOWN deve preservare nodi e foglie.
 
+### Selezione e ricevute v2
+
+Prima di scrivere, MCP confronta il tenant e l'intero riferimento di unità firmato con la [mappa di installazione e la relativa impronta](../internal/analysis/CONFIGURATION.md). Solo una corrispondenza esatta abilita v2. Il profilo resta fissato anche cambiando chat. La disabilitazione o la deriva della regola non consentono di ripetere una scrittura su un altro profilo.
+
+PROJECT e PROPOSE restituiscono esclusivamente `practiceRef,version,state,next` entro 65536 byte. Prima di chiudere l'intento MCP rilegge la stessa pratica con versione almeno pari alla ricevuta, anche dopo SUCCEEDED. La risposta di lettura può arrivare a 1 MiB. Con `DA_RIVEDERE` Onboarding restituisce soltanto `analysisId,version,state,next`. MCP ritira cursore, link e ricevuta corrente anche in `ouf.wait`. Offre una sola rilettura ROW_MODEL costruita localmente. Una nuova verifica sulla stessa base richiede una versione evento superiore e riapre SEARCH da zero. Le ricevute storiche restano nell'audit.
+
+### CSV gestito
+
+La chat conserva gli argomenti esistenti, compreso l'identificatore esadecimale dell'analisi. Per `table:0` abilitata MCP verifica l'avvio firmato, il contesto HUMAN e l'epoca. Dopo l'autorizzazione di `ouf.managed-source.onboarding.review.prepare` su fonte e versione, fissa un UUIDv4 per `onboardingVersionId` nel profilo JSON del batch prima dell'ammissione. Il primo scrittore determina l'UUID anche per i replay. La revisione della scheda tabellare resta indipendente. Il mandato della prima discovery può essere già terminato. La preparazione usa la delega HUMAN corrente e una revoca registrata blocca anche il replay.
+
+Solo gli Arguments privati di `managed.file/review-prepare` aggiungono `rowModelBinding` con `contract=ouf.row-model.v2`, `batchId` e `analysisId` UUID. L'intera busta è limitata a 65536 byte. Gateway firma `X-OUF-Managed-File-Receipt` per `/api/internal/v1/onboarding/managed-file-mcp/review-prepare`. Onboarding verifica la selezione e conserva l'associazione con `practiceRef=onboardingVersionId`. La conferma usa la scheda tabellare esistente. Il comando esclude il CSV e non passa per PROJECT.
+
 ### Esito di un comando interrotto
 
 Con il profilo v2, il salvataggio della revisione locale e dell'intento `source_api_intent` avviene in una sola transazione. Prima dell'ammissione una generazione senza tentativi consente il primo invio con la stessa chiave e lo stesso budget. Dopo un tentativo con esito incerto, anche cambiando chat, MCP ricontrolla mandato, identità, epoca e diritti originali. Usa POST `/api/internal/v2/onboarding/row-model/reconcile` con `ouf.source.api.read`. I soli Arguments sono `batchId,analysisId,operation,commandKey,requestHash`. La chiave è l'UUID del modello per PROJECT o quella della proposta per PROPOSE. L'impronta è H di `[operation,Arguments originali]`. Resta distinta dal digest di trasporto e da quello della decisione MCP.

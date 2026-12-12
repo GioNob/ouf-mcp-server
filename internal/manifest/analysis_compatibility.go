@@ -25,6 +25,15 @@ func AnalysisManifests(current string) []string {
 	case "55f3f93f9ad8efbc0df478f0748c7d2febe85fd3fb3010ae7838a716679bc389":
 		previous := AnalysisManifests("c1643905e44baee68dc7ff7965bcfc87726098d3735ee830bc2c314e19361385")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "77b870ae2c4ed3974d2bc394f04ce0b0305898bce67c1c23ae5094e4d7945488":
+		previous := AnalysisManifests("a04f2b327f0b4d1108cdd1f2aba0f8898caf9be9fa1fe8b3fe0372b8e5ffa289")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "1ec4ed5aab32d7c6cc9a1560b9556871fd213c3973c4c23e3897e81ef85d9fa5":
+		previous := AnalysisManifests("1af75eecb3d42256e8121e0835a856d962cba2a0a4917a9d4b743c4fbcbbf660")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "b5b61a69c345c2ce79187314106082d438ac4a495068a348d28ff2000285c4ef":
+		previous := AnalysisManifests("55f3f93f9ad8efbc0df478f0748c7d2febe85fd3fb3010ae7838a716679bc389")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "a414de59b8c763f3d9a0f3222e1a4126da4f95adf826d545115612cd40e9b3fc":
 		previous := AnalysisManifests("2021602d769c2e0f915185aadaae0b1bde349bae6f746bc2786786d9061330a6")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
@@ -34,6 +43,15 @@ func AnalysisManifests(current string) []string {
 	case "0793eae363856c59d72e466f843fd659e449aff52f398a4a175aacc503e168bb":
 		previous := AnalysisManifests("ded94688508d700ef8abe06e2328949737fc520a0138e9ed3dfe994a3c4ea682")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "a179395faf2c3936177338860d6e18cc9a76c19e8294d6176eeb593a5636dcad":
+		previous := AnalysisManifests("a414de59b8c763f3d9a0f3222e1a4126da4f95adf826d545115612cd40e9b3fc")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "579603bbc6cfb399097e25912d1c6149068d735e7367bea6e5311e60bcd9d686":
+		previous := AnalysisManifests("e491c8c0b72f44fbdfd601f962f99aa1f00631926c4ad268d77893c3ae14874e")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "62fdaaca9016f0924cd9510aafc799a299565d19af80f4a24b56492d3b9a92c1":
+		previous := AnalysisManifests("0793eae363856c59d72e466f843fd659e449aff52f398a4a175aacc503e168bb")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "1365e86e3af17fb1120f007cb76573eeb44ff62aaf6de971683afe9e4617fe2d":
 		previous := AnalysisManifests("57cbf44cc1c6bc51da0c67e2b7e18b7816f015ee8c2a43af7ab3c7453bade8c4")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
@@ -42,6 +60,15 @@ func AnalysisManifests(current string) []string {
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "15d97624a4948c81c00f53f179bcb945469b1e6f7f99113ae7c979573d665fca":
 		previous := AnalysisManifests("8ad6bd233fb55f22f77b96d1797beb982592cb36a79ba95b37779c9bd93a1d21")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "ce6aabd1ff4841e4fac4d4e475fa51298ae4755de7460ddf7fad22671e80902a":
+		previous := AnalysisManifests("1365e86e3af17fb1120f007cb76573eeb44ff62aaf6de971683afe9e4617fe2d")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "7480aac31332c183715dd727b5032786ae2b44ee4b138580a839eb57e7a0fafa":
+		previous := AnalysisManifests("a62054c4d2d5cf0f2631782e7b8beb2596f37c2a1ddf4ddb718bfe9db54e252e")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "3dcd60483ed747eb95ec2bca1ee57d995669eac053559aa54aa4b16b93215bb9":
+		previous := AnalysisManifests("15d97624a4948c81c00f53f179bcb945469b1e6f7f99113ae7c979573d665fca")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "9af47f685a469558256946d4d758e8a07946d7cccc573c8ffdca9f003d8c52f7":
 		return []string{current, "7fb977dc7761545a0377bae5758a222f797a09a621116e64a262e88af9e55780", "7ff1f5435088eb4d85971c924add415d2c5256173af53416cff30025ecfda7fa", "5821ac5fcd183ed1bfcbca9a8cb2a5ed0d17eff4242609ed5c93a9af0e417766", "913328456f37100fe456d663fc9b255c69fe3b439c82926a284b26028f6521a7", "5b641b39e283f92b721ce9880128ee5eae7e4dc82110d2e77cff2c8c6d98ebcb", "b905737b778a57d63ab4fd590e299223be560e8e7176703fe1071bb7f4a8e717", "a921e8f8d33eefa0dc9a370f3282729fce2e8b98383c240fb9b108fca2aee895", "a63b9b76e4df9324c7a00e292406d0ceed76a2b92a56da683e51d9180d43cea6", "a5daebe093a64669ccd8213a5222f0e7488c2278b6b0614ac29e2db449b3a1e6", "03c63fd829636f176eef2b796a9812db9cdcd1e27157a930cecf29e92422e435", "e7e6f5813ddaa6093f7ca632c8747b5721cf666ceae70ee08870fba02a944cd8", "3be35916aed3ecbd914764ccc0650a17d718c49f810e2c4818ac6cf2428c981a", "7172623aaf380a14a7833b0ca57e814534afe6a427674f34955f2be606066b19", "08862439ab1b90c615bbaa8bad44e9bf4ebcdfbbdd650a8c6cc5abc60a75c984", "0c624454825ebc571690961be309c38d27d78e96ab64e7903ea99c359c4f8daa", "01d00a53be5614115924b4775e0d098938ebae2e8e713ef8dd5b4c772e520c24"}

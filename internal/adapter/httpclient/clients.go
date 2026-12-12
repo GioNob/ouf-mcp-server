@@ -153,6 +153,14 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	} else {
 		body, _ = json.Marshal(in)
 	}
+	if in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" {
+		var review struct{ RowModelBinding json.RawMessage }
+		if json.Unmarshal(in.Arguments, &review) != nil || review.RowModelBinding != nil &&
+			(len(body) == 0 || len(body) > 65536 || in.Owner != "onboarding" || in.OperationClass != "COMMAND" ||
+				in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "") {
+			return orchestration.GatewayResponse{}, errors.New("invalid private managed row envelope")
+		}
+	}
 	if in.RowOperation != 0 && (len(body) == 0 || len(body) > 65536) {
 		return orchestration.GatewayResponse{}, errors.New("invalid private row envelope")
 	}

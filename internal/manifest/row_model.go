@@ -19,6 +19,10 @@ func RowModelEnabled() bool { return strings.EqualFold(os.Getenv(RowModelSetting
 // checksum and the set of forms advertised to old clients) stays identical.
 func enableRowModel(s *Snapshot) error {
 	type object = map[string]any
+	suspended := []string{"PROJECTED", "CHANGES_REQUESTED", "INVALIDATED"}
+	if RowModelV2Enabled() {
+		suspended = append(suspended, "DA_RIVEDERE")
+	}
 	hash := object{"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
 	revision := object{"type": "integer", "minimum": 1, "maximum": 2147483647}
 	for n := range s.Capabilities {
@@ -93,7 +97,7 @@ func enableRowModel(s *Snapshot) error {
 			out := object{"type": "object", "oneOf": []object{old, {
 				"type": "object", "additionalProperties": false,
 				"required":   []string{"mode", "analysisId", "station", "data", "next"},
-				"properties": object{"mode": object{"const": "BATCH_V1"}, "analysisId": props["analysisId"], "station": object{"enum": []string{"PROJECTED", "CHANGES_REQUESTED", "INVALIDATED"}}, "data": object{"type": "object"}, "next": object{"type": "object"}},
+				"properties": object{"mode": object{"const": "BATCH_V1"}, "analysisId": props["analysisId"], "station": object{"enum": suspended}, "data": object{"type": "object"}, "next": object{"type": "object"}},
 			}, {
 				"type": "object", "additionalProperties": false,
 				"required":   []string{"mode", "analysisId", "station", "revision", "basisHash", "data", "next"},

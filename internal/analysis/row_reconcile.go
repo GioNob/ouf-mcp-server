@@ -183,26 +183,18 @@ func (c Coordinator) recoverRow(ctx context.Context, i orchestration.Identity, s
 			return p, cmd, 0, ErrKeyReuse
 		}
 	}
-	var version int64
+	var receipt reconcileReply
 	if intent.AdmissionKey != "" && !intent.HasAttempt {
 		// Crash before admission, or a fresh generation after a definitive
 		// transient refusal. Reserve enforces the same key, deadline and backoff.
-		if cmd.Key == "" {
-			p.PracticeRef, err = c.projectRow(ctx, i, start)
-		} else {
-			err = c.proposeRow(ctx, i, start, original)
-		}
-		if err != nil {
-			return p, cmd, 0, err
-		}
-		version = p.ProposalVersion + 1
+		receipt, err = c.dispatchRowMutation(ctx, i, start)
 	} else {
-		receipt, err := c.lookupRowReceipt(ctx, i, store, start, intent)
-		if err != nil {
-			return p, cmd, 0, err
-		}
-		p.PracticeRef, version = receipt.PracticeRef, receipt.Version
+		receipt, err = c.lookupRowReceipt(ctx, i, store, start, intent)
 	}
+	if err != nil {
+		return p, cmd, 0, err
+	}
+	p.PracticeRef = receipt.PracticeRef
 	if cmd.Key != "" {
 		p.Current.Station, p.Current.ReadingHash, p.Reason = "VERIFY", mut.ReadingHash, mut.Reason
 		p.Proposal, p.ProposalVersion = RowCommand{}, 0
@@ -210,15 +202,20 @@ func (c Coordinator) recoverRow(ctx context.Context, i orchestration.Identity, s
 	p.Mutation = nil
 	// RowStep must reread the practice at least at this version before
 	// persisting the result. A failed read leaves the original fence intact.
-	return p, cmd, version, nil
+	return p, cmd, receipt.Version, nil
+}
+
+func (p RowProgress) reconcileArgs(batchID string) map[string]any {
+	mut := p.Mutation
+	return map[string]any{
+		"batchId": batchID, "analysisId": p.ModelID, "operation": mut.Operation, "commandKey": mut.CommandKey, "requestHash": mut.RequestHash,
+	}
 }
 
 func (c Coordinator) lookupRowReceipt(ctx context.Context, i orchestration.Identity, store RowStore, start BatchStart, intent orchestration.SourceAPIIntent) (reconcileReply, error) {
 	p := start.Row
 	mut := p.Mutation
-	r, err := c.rowCall(ctx, i, start, orchestration.RowReconcile, map[string]any{
-		"batchId": start.ID, "analysisId": p.ModelID, "operation": mut.Operation, "commandKey": mut.CommandKey, "requestHash": mut.RequestHash,
-	}, "")
+	r, err := c.rowCall(ctx, i, start, orchestration.RowReconcile, p.reconcileArgs(start.ID), "")
 	if err != nil {
 		return reconcileReply{}, err
 	}
@@ -229,7 +226,7 @@ func (c Coordinator) lookupRowReceipt(ctx context.Context, i orchestration.Ident
 	if err != nil && !(err == ErrConflict && receipt.Status == "REJECTED") {
 		return receipt, err
 	}
-	if err == nil && p.PracticeRef != "" && (receipt.PracticeRef != p.PracticeRef || receipt.Version <= p.ProposalVersion) {
+	if err == nil && (receipt.PracticeRef == p.ModelID || p.PracticeRef != "" && (receipt.PracticeRef != p.PracticeRef || receipt.Version <= p.ProposalVersion)) {
 		return receipt, ErrConflict
 	}
 	if intent.AdmissionKey != "" {
