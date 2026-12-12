@@ -23,6 +23,7 @@ const (
 	RowProject RowOperation = iota + 1
 	RowRead
 	RowPropose
+	RowReconcile
 )
 
 // The owner deduplicates commandKey. A fresh admission key is allowed only

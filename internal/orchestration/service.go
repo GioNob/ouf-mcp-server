@@ -222,6 +222,7 @@ func ValidHandoffIssue(identity Identity, operation, key string, raw json.RawMes
 }
 
 type Invocation struct {
+	BindFileReview func(json.RawMessage) (json.RawMessage, error)
 	// Validate the projection receipt before recording its UUID for replay.
 	RowProjectRef    func([]byte) *uuid.UUID
 	RowOperation     RowOperation
@@ -390,6 +391,12 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		in.Arguments, err = withoutDraftContext(in.Arguments)
 		if err != nil {
 			return Result{}, err
+		}
+		if in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" && in.BindFileReview != nil {
+			in.Arguments, err = in.BindFileReview(in.Arguments)
+			if err != nil {
+				return Result{}, err
+			}
 		}
 	}
 	requestHash := sha256.Sum256(in.Arguments)

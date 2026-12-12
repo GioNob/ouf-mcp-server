@@ -11,6 +11,63 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// A batch already binds the tenant, client, subject, issuer and signed unit.
+// The remaining key is the owner's immutable onboardingVersionId. Serialize
+// first writers and keep this metadata separate from table discovery progress.
+func (s *Store) PinFileRowModel(ctx context.Context, scope analysis.Scope, checksum string, start analysis.BatchStart, version string) (string, error) {
+	if !analysis.CanonicalUUID(version) || version == uuid.Nil.String() || start.Profile.UnitRef != "table:0" ||
+		start.FileContracts.Model == "" || !start.FileContracts.Enabled() {
+		return "", analysis.ErrProfile
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback(ctx)
+	if err = lockBatchAnalysis(ctx, tx, scope, start.ID); err != nil {
+		return "", err
+	}
+	var state string
+	err = tx.QueryRow(ctx, `select state from ouf_mcp.analysis_batch_mandate
+		where analysis_id=$1 and mandate_ref=$2 and generation=$3 and mandate_binding=$4 for update`,
+		start.ID, start.Mandate.Ref, start.Mandate.Generation, start.Mandate.Binding).Scan(&state)
+	if err != nil {
+		return "", err
+	}
+	current, err := readBatchStart(ctx, tx, scope, start.ID, checksum)
+	if err != nil {
+		return "", err
+	}
+	if (state != "ACTIVE" && state != "EXPIRED") || !current.Seeded || current.Profile != start.Profile ||
+		current.Authority != start.Authority || current.Epoch != start.Epoch || current.FileContracts != start.FileContracts ||
+		current.Mandate.StartBinding != start.Mandate.StartBinding || current.Revision != start.Revision {
+		return "", analysis.ErrConflict
+	}
+	var id string
+	err = tx.QueryRow(ctx, `select coalesce(profile->'fileModels'->>$2::text,'')
+		from ouf_mcp.profile_analysis where analysis_id=$1 for update`, start.ID, version).Scan(&id)
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		id = uuid.NewString()
+		tag, err := tx.Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{fileModels}',
+			coalesce(profile->'fileModels','{}'::jsonb) || jsonb_build_object($2::text,$3::text))
+			where analysis_id=$1 and not (coalesce(profile->'fileModels','{}'::jsonb) ? $2::text)
+			and jsonb_typeof(coalesce(profile->'fileModels','{}'::jsonb))='object'`, start.ID, version, id)
+		if err != nil {
+			return "", err
+		}
+		if tag.RowsAffected() != 1 {
+			return "", analysis.ErrConflict
+		}
+	}
+	if !analysis.ValidBatchAttempt(id) || id == version {
+		return "", analysis.ErrProfile
+	}
+	return id, tx.Commit(ctx)
+}
+
 func rowCommandReceipt(ctx context.Context, q planReceiptReader, scope analysis.Scope, id string, cmd analysis.RowCommand) (analysis.RowReceipt, bool, error) {
 	var receipt analysis.RowReceipt
 	var intent, ref string
@@ -77,11 +134,28 @@ func (s *Store) SaveRowProgress(ctx context.Context, scope analysis.Scope, check
 			return receipt, err
 		}
 	}
-	if p.ModelID != current.Row.ModelID || current.Row.PracticeRef != "" && p.PracticeRef != current.Row.PracticeRef ||
+	if p.Contracts != current.Row.Contracts || p.ModelID != current.Row.ModelID || current.Row.PracticeRef != "" && p.PracticeRef != current.Row.PracticeRef ||
 		p.OwnerVersion < current.Row.OwnerVersion || start.Revision != current.Revision ||
 		p.ColumnCount < 0 || p.ColumnCount > 1024 || current.Profile.ColumnCount > 0 && p.ColumnCount != current.Profile.ColumnCount ||
 		(p.Current.Revision == 0) != (p.ColumnCount == 0) {
 		return zero, analysis.ErrConflict
+	}
+	// The checkpoint and the undispatched generation must survive together.
+	// A crash before Reserve is distinguishable from a missing owner receipt.
+	if p.Mutation != nil {
+		args, err := p.MutationArguments(start)
+		if err != nil {
+			return zero, err
+		}
+		tag, err := tx.Exec(ctx, `insert into ouf_mcp.source_api_intent
+   (service_principal_id,principal_id,tenant_id,command_key,arguments,admission_key)
+   values ($1,$2,$3,$4,$5,$4) on conflict do nothing`, scope.Service, scope.Principal, scope.Tenant, p.Mutation.CommandKey, args)
+		if err != nil {
+			return zero, err
+		}
+		if tag.RowsAffected() != 1 {
+			return zero, analysis.ErrKeyReuse
+		}
 	}
 	raw, err := json.Marshal(p)
 	if err != nil {

@@ -1,0 +1,137 @@
+{
+  "contract": "ouf.mapping-bundle.v1",
+  "model": {
+    "contract": "ouf.row-model.v2",
+    "analysisId": "184cc234-7900-51a4-a824-f14734b2e552",
+    "revision": 2,
+    "catalog": {
+      "version": "prisma-2",
+      "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+      "hash": "sha256:e821b5be7dd9385ce1d84bc9d3dcce0bab495aa9bf3cf188d2e00025b183e70e"
+    },
+    "binding": {
+      "planHash": "sha256:239174afec11ea5d84fc7bd8e7ff5309e2f59cee97ffc3885a37d7ab86aa5a93",
+      "profileHash": "sha256:b48a88b339fb9df8481c3bd35834ee7626735b8905dbcb8007e912656739bf30",
+      "basisHash": "sha256:bd613e58fc89b50d46d0cc50c2f903d22dc37d02e3f166e80babea4543b067d1"
+    },
+    "status": "PASS",
+    "approval": {
+      "channel": "THS",
+      "receiptRef": "synthetic:esclusione",
+      "basisHash": "sha256:bd613e58fc89b50d46d0cc50c2f903d22dc37d02e3f166e80babea4543b067d1",
+      "rulesHash": "sha256:3e7c426e7d19b91c234bc9464894561962a4b46d50bb13d8b37abca354d8fbf1"
+    }
+  },
+  "source": {
+    "mode": "CSV",
+    "schemaHash": "sha256:5e2bf065e5dd83fa0935aa8110e2415bc4156b92decf8b3638f1536565e0918b",
+    "schemaVersion": "prisma-projection-1",
+    "unitProfileRef": {
+      "profileId": "78076059-951e-5e0b-b731-c8dbc3e4cab1",
+      "profileVersion": 1,
+      "unitRef": "table:0",
+      "schemaHash": "sha256:5e2bf065e5dd83fa0935aa8110e2415bc4156b92decf8b3638f1536565e0918b"
+    },
+    "sourceSchemaRef": "synthetic:schema:esclusione"
+  },
+  "include": [
+    {
+      "field": "sigla",
+      "verdict": "FIT",
+      "action": "INCLUDE",
+      "target": {
+        "node": "record",
+        "propertyIri": "urn:fixture:prisma:sigla",
+        "role": "IDENTITY",
+        "direction": "FORWARD"
+      },
+      "reader": "IDENTITY",
+      "reason": "Il tracciato indica sigla per record.",
+      "dataAccessLabel": "OPEN",
+      "accessReason": "Scheda tecnica pubblica senza dati personali.",
+      "dependsOn": [],
+      "alternatives": [],
+      "evidenceRefs": [
+        "file"
+      ]
+    },
+    {
+      "field": "titolo",
+      "verdict": "FIT",
+      "action": "INCLUDE",
+      "target": {
+        "node": "record",
+        "propertyIri": "urn:fixture:prisma:titolo",
+        "role": "PROPERTY",
+        "direction": "FORWARD"
+      },
+      "reader": "IDENTITY",
+      "reason": "Il tracciato indica titolo per record.",
+      "dataAccessLabel": "OPEN",
+      "accessReason": "Scheda tecnica pubblica senza dati personali.",
+      "dependsOn": [],
+      "alternatives": [],
+      "evidenceRefs": [
+        "file"
+      ]
+    }
+  ],
+  "valueMaps": [],
+  "roots": {
+    "record": "urn:fixture:prisma:Modulo",
+    "dataset": "urn:ns:dcat:Dataset"
+  },
+  "groups": [
+    {
+      "id": "all",
+      "action": "INCLUDE",
+      "when": [],
+      "key": [
+        "sigla"
+      ],
+      "scope": "LOT",
+      "classIri": "urn:fixture:prisma:Modulo",
+      "reason": "Inventario di moduli ottici."
+    }
+  ],
+  "nodes": [],
+  "obligations": [],
+  "scope": {
+    "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+    "sourceId": "prisma-esclusione",
+    "typeCode": "MOD",
+    "bundleRef": "4b2514d6-e356-5651-9b40-e4d89a84565d:1:sha256:d90c9349180460767c7267886f4097ad91b44bb4ab032cc6c70ffe7be33649b7",
+    "bundleVersion": "1"
+  },
+  "onboardingVersionId": "53e66872-e29a-5d6e-a3d3-584b03301235",
+  "configurationHash": "sha256:e15fc8dac515fedff271068dfdc8416b405bb131125e5f8fb07664ba6fe8a11e",
+  "configRevision": 2,
+  "generation": "synthetic:release",
+  "authorityPolicyRef": "synthetic:policy",
+  "changeRepresentationProfile": "FULL_SNAPSHOT",
+  "projections": [
+    {
+      "node": "record",
+      "step": 0,
+      "typeCode": "MOD",
+      "classIri": "urn:fixture:prisma:Modulo",
+      "resolutionStrategy": "SOURCE",
+      "onNoMatch": "NONE"
+    }
+  ],
+  "verification": {
+    "preRun": "CHECK_BINDINGS_V1",
+    "warn": [
+      "REQUIRED",
+      "TYPE",
+      "FORMAT",
+      "ENUM",
+      "UNRESOLVED_CODE"
+    ],
+    "blockScope": [
+      "INCOMPATIBLE_DRIFT",
+      "UNUSABLE_IDENTITY"
+    ]
+  },
+  "bundleHash": "sha256:fcc129f2c8a123b206e76f6f20967715d7219bfb921990205f3e4fca61faa855"
+}

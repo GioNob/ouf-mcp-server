@@ -25,6 +25,12 @@ func (e Engine) RowNext(id string, p analysis.RowProgress, expires time.Time) Ob
 	switch r.Station {
 	case "SEARCH", "COMPARE":
 		args["view"] = r.Station
+		if p.Contracts.Model != "" {
+			args["offset"] = 0
+			if r.Station == "COMPARE" {
+				args["alternative"] = 0
+			}
+		}
 		return e.ownerCall("ROW_MODEL_"+r.Station, read, args, nil)
 	case "PROPOSE", "VERIFY":
 		if e.CommandKey == nil {

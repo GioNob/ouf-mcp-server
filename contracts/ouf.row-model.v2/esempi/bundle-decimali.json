@@ -1,0 +1,161 @@
+{
+  "contract": "ouf.mapping-bundle.v1",
+  "model": {
+    "contract": "ouf.row-model.v2",
+    "analysisId": "4d5170c5-d5ad-5d32-95f7-c427923197be",
+    "revision": 2,
+    "catalog": {
+      "version": "prisma-2",
+      "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+      "hash": "sha256:e821b5be7dd9385ce1d84bc9d3dcce0bab495aa9bf3cf188d2e00025b183e70e"
+    },
+    "binding": {
+      "planHash": "sha256:456bc8f27c4e474544457ffbb0d8bda5109fa6386b687e0eab9d0f87649dc456",
+      "profileHash": "sha256:4e600e206d1589d69237a46c57065430e462f33860f6e1a03abff0375b7bba50",
+      "basisHash": "sha256:cc8586bde11602d6b6f35848d002e6a1e83edebf18af561de99fc399b9c6ebb3"
+    },
+    "status": "PASS",
+    "approval": {
+      "channel": "THS",
+      "receiptRef": "synthetic:decimali",
+      "basisHash": "sha256:cc8586bde11602d6b6f35848d002e6a1e83edebf18af561de99fc399b9c6ebb3",
+      "rulesHash": "sha256:c0f0ae4aa9b8e6d83daa3a7527f72db620be15511d51f20aef6b34c58eff7fd0"
+    }
+  },
+  "source": {
+    "mode": "CSV",
+    "schemaHash": "sha256:e9c5a0adc32cd6a79484036b7c7b2b9f4afe3a7e12321eed226c7ca5ebb22c10",
+    "schemaVersion": "prisma-projection-1",
+    "unitProfileRef": {
+      "profileId": "a26f3b5a-f8e0-5d07-8198-624f832d9336",
+      "profileVersion": 1,
+      "unitRef": "table:0",
+      "schemaHash": "sha256:e9c5a0adc32cd6a79484036b7c7b2b9f4afe3a7e12321eed226c7ca5ebb22c10"
+    },
+    "sourceSchemaRef": "synthetic:schema:decimali"
+  },
+  "include": [
+    {
+      "field": "sigla",
+      "action": "INCLUDE",
+      "verdict": "FIT",
+      "alternatives": [],
+      "dependsOn": [],
+      "dataAccessLabel": "OPEN",
+      "accessReason": "Scheda tecnica pubblica senza dati personali.",
+      "reason": "Il tracciato indica sigla per record.",
+      "reader": "IDENTITY",
+      "evidenceRefs": [
+        "file"
+      ],
+      "target": {
+        "node": "record",
+        "direction": "FORWARD",
+        "role": "IDENTITY",
+        "propertyIri": "urn:fixture:prisma:sigla"
+      }
+    },
+    {
+      "field": "peso",
+      "action": "INCLUDE",
+      "verdict": "FIT",
+      "alternatives": [],
+      "dependsOn": [],
+      "dataAccessLabel": "OPEN",
+      "accessReason": "Scheda tecnica pubblica senza dati personali.",
+      "reason": "Il tracciato indica peso per record.",
+      "reader": "DECIMAL_DOT_V1",
+      "evidenceRefs": [
+        "file"
+      ],
+      "target": {
+        "node": "record",
+        "direction": "FORWARD",
+        "role": "PROPERTY",
+        "propertyIri": "urn:fixture:prisma:peso"
+      }
+    },
+    {
+      "field": "titolo",
+      "action": "INCLUDE",
+      "verdict": "FIT",
+      "alternatives": [],
+      "dependsOn": [],
+      "dataAccessLabel": "OPEN",
+      "accessReason": "Scheda tecnica pubblica senza dati personali.",
+      "reason": "Il tracciato indica titolo per record.",
+      "reader": "IDENTITY",
+      "evidenceRefs": [
+        "file"
+      ],
+      "target": {
+        "node": "record",
+        "direction": "FORWARD",
+        "role": "PROPERTY",
+        "propertyIri": "urn:fixture:prisma:titolo"
+      },
+      "transformations": [
+        "SPACES_V1",
+        "UPPER_ASCII_V1"
+      ]
+    }
+  ],
+  "valueMaps": [],
+  "roots": {
+    "record": "urn:fixture:prisma:Modulo",
+    "dataset": "urn:ns:dcat:Dataset"
+  },
+  "groups": [
+    {
+      "id": "all",
+      "action": "INCLUDE",
+      "when": [],
+      "key": [
+        "sigla"
+      ],
+      "scope": "LOT",
+      "classIri": "urn:fixture:prisma:Modulo",
+      "reason": "Inventario di moduli ottici."
+    }
+  ],
+  "nodes": [],
+  "obligations": [],
+  "scope": {
+    "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+    "sourceId": "prisma-decimali",
+    "typeCode": "MOD",
+    "bundleRef": "fb792a65-21f2-5efd-8788-bad1986448e2:1:sha256:edc64beefa53edde690ff0175d07d727ab6c3e74d8ffb124ef193c70b9928f52",
+    "bundleVersion": "1"
+  },
+  "onboardingVersionId": "3ebe2b1b-3a45-5ca2-9963-9734fc398d98",
+  "configurationHash": "sha256:78d10f6ec0922f960b84d71368faa1bc9d5987e2ef9419376fb3e3538859c75d",
+  "configRevision": 2,
+  "generation": "synthetic:release",
+  "authorityPolicyRef": "synthetic:policy",
+  "changeRepresentationProfile": "FULL_SNAPSHOT",
+  "projections": [
+    {
+      "node": "record",
+      "step": 0,
+      "typeCode": "MOD",
+      "classIri": "urn:fixture:prisma:Modulo",
+      "resolutionStrategy": "SOURCE",
+      "onNoMatch": "NONE"
+    }
+  ],
+  "verification": {
+    "preRun": "CHECK_BINDINGS_V1",
+    "warn": [
+      "REQUIRED",
+      "TYPE",
+      "FORMAT",
+      "ENUM",
+      "UNRESOLVED_CODE"
+    ],
+    "blockScope": [
+      "INCOMPATIBLE_DRIFT",
+      "UNUSABLE_IDENTITY"
+    ]
+  },
+  "bundleHash": "sha256:3c4f461d8b58b814d7b37b9ec8cbd27c1d5b2ba656e6ce8897e8ae26a6adbfca"
+}

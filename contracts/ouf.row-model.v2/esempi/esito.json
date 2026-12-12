@@ -1,0 +1,168 @@
+{
+  "contract": "ouf.lot-outcome.v1",
+  "lot": {
+    "scope": {
+      "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+      "sourceId": "prisma-gestione",
+      "typeCode": "MOD",
+      "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:bc3340890e41788ff6f46a50da7e5b063a10f24fcb570ea751c9c3eefb683ded",
+      "bundleVersion": "1"
+    },
+    "bundleHash": "sha256:2f08f6222b6c9b84b67a77625f4e068a9eb5f90a1643b276130b4755e755fa5d",
+    "revision": 3,
+    "partitionKey": "part-0",
+    "lotId": "81d46c54-3483-5302-8db4-eb0a2c2e0346",
+    "ingestionRunId": "bdfdcd04-809f-51d1-af67-eef88eb20adb",
+    "sequenceNo": 1,
+    "baseVisibleHash": null
+  },
+  "status": "COMPLETE",
+  "handoffCount": 4,
+  "handoffsHash": "sha256:1121594d3165c6cb162101a74eb78c949ec72df44437c7dad04d860369664c19",
+  "rows": 2,
+  "represented": 2,
+  "excluded": [],
+  "duplicateRows": 0,
+  "measures": [
+    {
+      "field": "/sigla",
+      "observations": 2,
+      "missing": 0,
+      "distinct": 2,
+      "distribution": [
+        {
+          "bucketHash": "sha256:587a185f9a2a8b18630de9360d420adb6deca1b28e0d62bd9f53b11b143d17d9",
+          "count": 1
+        },
+        {
+          "bucketHash": "sha256:649bd2578548534126d14dff7866cd995498f20bbef2162d14906982c9aaecd2",
+          "count": 1
+        }
+      ],
+      "coverage": {
+        "matched": 2,
+        "unmatched": 0,
+        "ambiguous": 0,
+        "matchedRows": 2,
+        "unmatchedRows": 0,
+        "ambiguousRows": 0
+      }
+    },
+    {
+      "field": "/tono",
+      "observations": 2,
+      "missing": 0,
+      "distinct": 2,
+      "distribution": [
+        {
+          "bucketHash": "sha256:468bcc9e8c2c33fb07e7a3b88170dd5e81a8a0ba85d03d58c82a3fa161477c3b",
+          "count": 1
+        },
+        {
+          "bucketHash": "sha256:955cca1ceba45052d85984d3a2565f4ce25b7488602c60a165598bf80b26e472",
+          "count": 1
+        }
+      ],
+      "coverage": {
+        "matched": 1,
+        "unmatched": 1,
+        "ambiguous": 0,
+        "matchedRows": 1,
+        "unmatchedRows": 1,
+        "ambiguousRows": 0
+      }
+    },
+    {
+      "field": "/codice",
+      "observations": 2,
+      "missing": 0,
+      "distinct": 2,
+      "distribution": [
+        {
+          "bucketHash": "sha256:54ef82fb059fae49cbf49d5e97fb012bbc67da6f4fb57eea1be9107c9414157e",
+          "count": 1
+        },
+        {
+          "bucketHash": "sha256:617165f1f533f5efee9da6306593645624b8f0f4face64a9d1ec15befb6b86b3",
+          "count": 1
+        }
+      ],
+      "coverage": {
+        "matched": 2,
+        "unmatched": 0,
+        "ambiguous": 0,
+        "matchedRows": 2,
+        "unmatchedRows": 0,
+        "ambiguousRows": 0
+      }
+    },
+    {
+      "field": "/nome",
+      "observations": 2,
+      "missing": 0,
+      "distinct": 2,
+      "distribution": [
+        {
+          "bucketHash": "sha256:3c154ba7865de531a6ee5ce2669d742a7a8a903f07b2a1591858fccaa8f38eee",
+          "count": 1
+        },
+        {
+          "bucketHash": "sha256:45dcef5400c6fdc5c19dcaf29496b5f4f483e374206036ac489a2cdaaf2f4312",
+          "count": 1
+        }
+      ],
+      "coverage": {
+        "matched": 2,
+        "unmatched": 0,
+        "ambiguous": 0,
+        "matchedRows": 2,
+        "unmatchedRows": 0,
+        "ambiguousRows": 0
+      }
+    }
+  ],
+  "anomalies": [
+    {
+      "field": "/tono",
+      "code": "ENUM",
+      "count": 1,
+      "evidenceRef": "synthetic:trace"
+    },
+    {
+      "field": "/tono",
+      "code": "UNRESOLVED_CODE",
+      "count": 1,
+      "evidenceRef": "synthetic:trace"
+    }
+  ],
+  "blocks": [],
+  "reviews": [
+    {
+      "field": "/tono",
+      "reason": "UNRESOLVED_CODE",
+      "distinctRef": "synthetic:distinct",
+      "distinctHash": "sha256:90ee6bf53a4cfba9408b849c980a9c4cdb1b65a67ca23706fa88dd6f7fd77bfb",
+      "originalRef": "synthetic:raw",
+      "lineageId": "38076a91-ea9d-5ab6-89ea-abcf98afefed",
+      "action": "THS_REVIEW"
+    }
+  ],
+  "results": [
+    {
+      "ruleHash": "sha256:85268493a7141b64a620d9bcdb637cba4cf81f3f88cfa2c8bad42118a82b1256",
+      "status": "PASS",
+      "evidenceRef": "synthetic:measure"
+    },
+    {
+      "ruleHash": "sha256:88ca443df61d66ca19d87f36346a1e64ea345e455719ab981ac03c8e40bd73b8",
+      "status": "PASS",
+      "evidenceRef": "synthetic:measure"
+    },
+    {
+      "ruleHash": "sha256:f24816a4a2674a1759f0982451b7b20948a51a743e24b4d4c1a63fa0ccb2a2e3",
+      "status": "PASS",
+      "evidenceRef": "synthetic:measure"
+    }
+  ],
+  "outcomeHash": "sha256:628aee14566e8608d1d08ba5d0f161f5402afd82cdc4646a00421801b5469316"
+}

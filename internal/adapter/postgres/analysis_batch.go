@@ -13,6 +13,7 @@ import (
 )
 
 type batchProfile struct {
+	FileContracts         analysis.RowContracts `json:"fileContracts,omitzero"`
 	Row                   *analysis.RowProgress `json:"row,omitempty"`
 	TableDiscoveryVersion int                   `json:"tableDiscoveryVersion,omitempty"`
 	analysis.Profile
@@ -63,7 +64,7 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 	}
 	expected := analysis.BatchIDForVersion(scope, pin.Profile, pin.Epoch, pin.TableDiscoveryVersion)
 	if pin.Row != nil {
-		if !manifest.RowModelEnabled() || pin.UnitRef != "collection:0" || pin.TableDiscoveryVersion != 0 {
+		if !pin.Row.Contracts.Enabled() || pin.UnitRef != "collection:0" || pin.TableDiscoveryVersion != 0 {
 			return analysis.BatchStart{}, analysis.ErrScope
 		}
 		expected = analysis.SchemaBatchID(scope, pin.Profile, pin.Epoch)
@@ -79,7 +80,7 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 		m.Version = view.Version
 	}
 	return analysis.BatchStart{ID: id, Profile: pin.Profile, CreatedAt: createdAt, Epoch: pin.Epoch, Authority: pin.Authority,
-		Row: pin.Row, TableDiscoveryVersion: pin.TableDiscoveryVersion, Revision: revision, Seeded: seeded, Mandate: m, CompactSummary: pin.CompactSummary || pin.UnitRef == "table:0"}, nil
+		FileContracts: pin.FileContracts, Row: pin.Row, TableDiscoveryVersion: pin.TableDiscoveryVersion, Revision: revision, Seeded: seeded, Mandate: m, CompactSummary: pin.CompactSummary || pin.UnitRef == "table:0"}, nil
 }
 
 func (s *Store) ReadBatchStart(ctx context.Context, scope analysis.Scope, id, checksum string) (analysis.BatchStart, error) {
@@ -110,7 +111,7 @@ func (s *Store) SaveBatchMandateStart(ctx context.Context, scope analysis.Scope,
 func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checksum, key, intent string, start analysis.BatchStart, mandate analysis.BatchMandate) (analysis.BatchStart, error) {
 	expected := analysis.BatchIDForVersion(scope, start.Profile, start.Epoch, start.TableDiscoveryVersion)
 	if start.Row != nil {
-		if !manifest.RowModelEnabled() || start.Profile.UnitRef != "collection:0" || start.TableDiscoveryVersion != 0 || mandate.StartRef == "" {
+		if !start.Row.Contracts.Enabled() || start.Profile.UnitRef != "collection:0" || start.TableDiscoveryVersion != 0 || mandate.StartRef == "" {
 			return analysis.BatchStart{}, analysis.ErrInvalid
 		}
 		expected = analysis.SchemaBatchID(scope, start.Profile, start.Epoch)
@@ -126,7 +127,7 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		if start.Row != nil {
 			mode = analysis.SchemaMode
 		}
-		raw, err := json.Marshal(batchProfile{Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.Epoch,
+		raw, err := json.Marshal(batchProfile{FileContracts: start.FileContracts, Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.Epoch,
 			Authority: start.Authority, CompactSummary: start.CompactSummary})
 		if err != nil {
 			return analysis.View{}, err
@@ -146,7 +147,8 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		if err != nil {
 			return analysis.View{}, err
 		}
-		if retained.Profile != start.Profile {
+		if retained.Profile != start.Profile || retained.FileContracts != start.FileContracts ||
+			(retained.Row == nil) != (start.Row == nil) || retained.Row != nil && retained.Row.Contracts != start.Row.Contracts {
 			return analysis.View{}, analysis.ErrProfile
 		}
 		if retained.Authority != "" && retained.Authority != start.Authority {

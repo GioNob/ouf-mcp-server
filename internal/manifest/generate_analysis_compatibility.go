@@ -134,15 +134,20 @@ func AnalysisManifests(current string) []string {
 	// Include the opt-in manifest without changing the CSV write anchor.
 	os.Setenv(manifest.RowModelSetting, "true")
 	for activation, base := range [][3]string{current, conversation, released} {
-		candidate, err := manifest.Load()
-		if err != nil {
-			panic(err)
-		}
-		if activation > 0 {
-			activateSourceAPI(candidate, activation == 2)
-		}
-		for i, sum := range batchChecksums(candidate) {
-			source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", sum, base[i])
+		for _, v2 := range []string{"false", "true"} {
+			os.Setenv(manifest.RowModelV2Setting, v2)
+			candidate, err := manifest.Load()
+			if err != nil {
+				panic(err)
+			}
+			if activation > 0 {
+				activateSourceAPI(candidate, activation == 2)
+			}
+			sums := batchChecksums(candidate)
+			for i, sum := range sums {
+				source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", sum, base[i])
+			}
+			base = sums
 		}
 	}
 	for i, geo := range geoPackage {

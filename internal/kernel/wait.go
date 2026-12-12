@@ -484,7 +484,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			}
 			if ref.Reason == nextstep.RowReviewRequired && ref.Read == "source.analysis.read" {
 				projected, ok := result.Meta[batchNextMeta].(nextstep.Object)
-				if ok && body["analysisId"] == ref.Args["analysisId"] && (body["station"] == "CHANGES_REQUESTED" || body["station"] == "INVALIDATED" || body["station"] == "PROJECTED") {
+				if ok && body["analysisId"] == ref.Args["analysisId"] && (body["station"] == "CHANGES_REQUESTED" || body["station"] == "INVALIDATED" || body["station"] == "PROJECTED" || body["station"] == "DA_RIVEDERE") {
 					return waitResult(true, nextstep.Object{"analysisId": body["analysisId"], "station": body["station"]}, projected)
 				}
 				if !ok || body["analysisId"] != ref.Args["analysisId"] || body["basisHash"] == nil {

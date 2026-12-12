@@ -1,0 +1,82 @@
+{
+  "no-ambigui.json": {
+    "base": "attesa",
+    "error": "SCHEMA"
+  },
+  "no-residui.json": {
+    "base": "attesa",
+    "error": "SCHEMA"
+  },
+  "no-v1.json": {
+    "base": "liste",
+    "error": "SCHEMA"
+  },
+  "no-lettore.json": {
+    "base": "liste",
+    "error": "SCHEMA"
+  },
+  "no-mix.json": {
+    "base": "liste",
+    "error": "SCHEMA"
+  },
+  "no-dipendenza.json": {
+    "base": "liste",
+    "error": "LIST_DEPENDENCY"
+  },
+  "no-ambito.json": {
+    "base": "liste",
+    "error": "LIST_ATTESTATION"
+  },
+  "no-copertura.json": {
+    "base": "attesa",
+    "error": "CODELIST_COVERAGE"
+  },
+  "no-decimale.json": {
+    "base": "numero",
+    "error": "SCHEMA"
+  },
+  "no-passo.json": {
+    "base": "decimali",
+    "error": "SCHEMA"
+  },
+  "no-input.json": {
+    "base": "composizione",
+    "error": "INPUT_DEPENDENCY"
+  },
+  "no-hash.json": {
+    "base": "bundle-attesa",
+    "error": "BUNDLE_HASH"
+  },
+  "no-proiezione.json": {
+    "base": "bundle-esclusione",
+    "error": "MODEL_PROJECTION"
+  },
+  "no-policy.json": {
+    "base": "bundle-attesa",
+    "error": "SCHEMA"
+  },
+  "no-lotto.json": {
+    "base": "esito",
+    "error": "LOT_BINDING"
+  },
+  "no-incompleto.json": {
+    "base": "esito",
+    "error": "RULE_SET"
+  },
+  "no-distribuzione.json": {
+    "base": "esito",
+    "error": "COVERAGE"
+  },
+  "no-etichetta.json": {
+    "base": "bundle-attesa",
+    "error": "MODEL_PROJECTION"
+  },
+  "no-originale.json": {
+    "base": "esito",
+    "error": "REVIEW_MISSING"
+  },
+  "no-falso-ok.json": {
+    "base": "esito-bloccato",
+    "error": "SCHEMA"
+  }
+}

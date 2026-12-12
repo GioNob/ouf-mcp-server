@@ -93,13 +93,18 @@ La migrazione 026 conserva i binding del Gateway e i checkpoint MCP. Il Gateway 
 
 Il mandato abilita la ricerca pubblicata e la prima discovery, incluse le due letture di discovery. La riformulazione richiede una nuova autorizzazione di lavoro. Le decisioni esplicite di adozione, proposta ed esclusione restano sul percorso HUMAN.
 
-## D-065 · stazioni API su ouf.row-model.v1
+## D-065 · stazioni API su ouf.row-model.v1 e v2
 
 | Parametro | Default | Uso |
 |---|---|---|
 | `OUF_ANALYSIS_ROW_MODEL_ENABLED` | `false` | Solo `true` abilita le nuove forme del manifest e l'avvio `API_SCHEMA` versione 1 su `collection:0`. Impostazione di avvio uguale su tutte le repliche. |
+| `OUF_ANALYSIS_ROW_MODEL_V2_ENABLED` | `false` | Richiede anche `OUF_ANALYSIS_ROW_MODEL_ENABLED`. Solo per nuove pratiche API e CSV gestiti delle unità abilitate, dopo la qualifica dei lettori e delle rotte. Spegnerlo sospende le pratiche v2. Per i CSV serve anche `OUF_ANALYSIS_FILE_UNIT_BATCH_ENABLED`. |
+| `OUF_ANALYSIS_ROW_MODEL_V2_UNITS` | assente | Oggetto JSON con il solo array ordinato `units`. Ogni elemento contiene `tenant`, `unitProfileRef` integrale e `contracts` con `model=ouf.row-model.v2`, `bundle=ouf.mapping-bundle.v1`, `outcome=ouf.lot-outcome.v1`. |
+| `OUF_ANALYSIS_ROW_MODEL_V2_UNITS_HASH` | assente | H canonica dell'intero oggetto, con prefisso `sha256:`, fornita indipendentemente dal profilo concordato con Onboarding. |
 | `OUF_ANALYSIS_TABLE_CATALOG_HASH` | assente | Pin SHA-256 della release verificata da Semantic, 64 cifre esadecimali minuscole con prefisso `sha256:` facoltativo. Riutilizza il parametro delle tabelle. |
 | `MCP_TABLE_REVIEW_ORIGIN` | assente | Origine HTTPS autorizzata per i link THS emessi da Onboarding, senza percorso, credenziali, query o frammento. |
 | `OUF_ANALYSIS_BATCH_PAGE_BYTES` | 8192 | 4096–8192 byte per risultato MCP completo. Fino a otto campi per pagina. |
 
-Con il profilo attivo servono la pubblicazione e gli scope di `ouf.source.api.prepare` e `ouf.source.api.read`, i binding e il mandato M8 attivo. I POST privati di ondata 1 usano la stessa origine Gateway configurata per il trasporto MCP. Onboarding verifica che la pratica sia nuova e la fonte compatibile. Le richieste di lettura ammettono una risposta completa fino a 1 MiB. Il flag non concede permessi e non attiva la lettura delle istanze. Se mancano pin, origine o prove, la pratica si ferma. Valgono i limiti di `ouf.wait` e la prima scadenza fra link THS e mandato. Non attivare in esercizio prima dell'allineamento descritto nel [contratto di raccordo e nella matrice D-082](../../docs/ROW_MODEL_STATIONS.md).
+L'installazione estrae dalle regole Onboarding le unità ammesse per MCP, nello stesso ordine su ogni replica. Prima dell'apertura confrontare H con l'impronta di questa estrazione. L'impronta locale da sola non dimostra lo stato del servizio remoto. Con v2 acceso, configurazione assente, duplicati, membri ignoti o impronta discordante fermano la selezione. Una mappa valida con `{"units":[]}` lascia tutte le nuove pratiche su v1. La chiave comprende tenant, `profileId`, `profileVersion`, `unitRef` e `schemaHash` firmati. Sono ammessi solo `collection:0` e `table:0`. L'impronta della proiezione può essere diversa. Una discordanza con il profilo fissato sospende l'operazione.
+
+Per API servono la pubblicazione e gli scope di `ouf.source.api.prepare` e `ouf.source.api.read`, i binding e il mandato M8 attivo. I POST privati usano l'origine Gateway configurata per il trasporto MCP. Onboarding verifica che la pratica sia nuova e la fonte compatibile. Le richieste di lettura ammettono una risposta completa fino a 1 MiB. Il flag non concede permessi e non attiva la lettura delle istanze. Se mancano pin, origine o prove, la pratica si ferma. Valgono i limiti di `ouf.wait` e la prima scadenza fra link THS e mandato. Non attivare in esercizio prima dell'allineamento descritto nel [contratto di raccordo e nella matrice D-082](../../docs/ROW_MODEL_STATIONS.md).

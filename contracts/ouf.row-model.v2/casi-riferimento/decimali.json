@@ -1,0 +1,380 @@
+{
+  "input": {
+    "csv": "sigla;peso;titolo\nM01;12.50;luce   blu\nM02;0.25;ombra\n",
+    "confirm": true,
+    "proposal": {
+      "grana": "Un modulo per record.",
+      "classe_record": "urn:fixture:prisma:Modulo",
+      "motivo_classe": "Inventario di moduli ottici.",
+      "modello": [],
+      "campi": [
+        {
+          "frase": "Il campo descrive record.",
+          "titolare": "record",
+          "attribuzione": {
+            "colonna": "sigla",
+            "ruolo": "identita",
+            "verdetto": "FIT",
+            "iri": "urn:fixture:prisma:sigla",
+            "motivazione": "Il tracciato indica sigla per record.",
+            "dataAccessLabel": "OPEN",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali."
+          }
+        },
+        {
+          "frase": "Il campo descrive record.",
+          "titolare": "record",
+          "attribuzione": {
+            "colonna": "peso",
+            "ruolo": "proprieta",
+            "verdetto": "FIT",
+            "iri": "urn:fixture:prisma:peso",
+            "motivazione": "Il tracciato indica peso per record.",
+            "dataAccessLabel": "OPEN",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "lettore": "decimale"
+          }
+        },
+        {
+          "frase": "Il campo descrive record.",
+          "titolare": "record",
+          "attribuzione": {
+            "colonna": "titolo",
+            "ruolo": "proprieta",
+            "verdetto": "FIT",
+            "iri": "urn:fixture:prisma:titolo",
+            "motivazione": "Il tracciato indica titolo per record.",
+            "dataAccessLabel": "OPEN",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "lettore": "testo",
+            "trasformazioni": [
+              {
+                "tipo": "spazi"
+              },
+              {
+                "tipo": "maiuscolo"
+              }
+            ]
+          }
+        }
+      ],
+      "domande": []
+    }
+  },
+  "model": {
+    "source": {
+      "sourceId": "prisma-decimali",
+      "schemaVersion": "prisma-projection-1",
+      "mode": "CSV",
+      "projection": {
+        "encoding": "UTF-8",
+        "delimiter": ";",
+        "quote": "\"",
+        "header": [
+          "sigla",
+          "peso",
+          "titolo"
+        ],
+        "columns": {
+          "sigla": {
+            "type": "string",
+            "description": "sigla",
+            "nullable": false
+          },
+          "peso": {
+            "type": "string",
+            "description": "peso",
+            "nullable": false
+          },
+          "titolo": {
+            "type": "string",
+            "description": "titolo",
+            "nullable": false
+          }
+        }
+      },
+      "observed": {
+        "fileHash": "sha256:2d962cb6d6534c7ee2434eef4cc92ef3a764fd4d0242a2c812d6e72d85a9a7e1",
+        "rowCount": 2,
+        "columns": {
+          "sigla": {
+            "nullCount": 0,
+            "distinctCount": 2,
+            "frequenciesHash": "sha256:fa47d60fa5e5bbe170fa0d56cd332407a5fec85a9c89f0d39e1483b764dc51d5"
+          },
+          "peso": {
+            "nullCount": 0,
+            "distinctCount": 2,
+            "frequenciesHash": "sha256:ed3d486394c9395f51e9f5b95a362624f5ef03122805496d01c3d7a90aaf46a2"
+          },
+          "titolo": {
+            "nullCount": 0,
+            "distinctCount": 2,
+            "frequenciesHash": "sha256:bd3502bed704d7866ae1bb2647b3db64464a5b9be932ebe5d3f8ddfde9f504af"
+          }
+        }
+      },
+      "schemaHash": "sha256:e9c5a0adc32cd6a79484036b7c7b2b9f4afe3a7e12321eed226c7ca5ebb22c10",
+      "unitProfileRef": {
+        "profileId": "a26f3b5a-f8e0-5d07-8198-624f832d9336",
+        "profileVersion": 1,
+        "unitRef": "table:0",
+        "schemaHash": "sha256:e9c5a0adc32cd6a79484036b7c7b2b9f4afe3a7e12321eed226c7ca5ebb22c10"
+      }
+    },
+    "revision": 2,
+    "analysisId": "4d5170c5-d5ad-5d32-95f7-c427923197be",
+    "evidence": [
+      {
+        "id": "file",
+        "kind": "OBSERVED",
+        "ref": "table:0",
+        "detail": "File sintetico completo."
+      }
+    ],
+    "catalog": {
+      "version": "prisma-2",
+      "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+      "hash": "sha256:e821b5be7dd9385ce1d84bc9d3dcce0bab495aa9bf3cf188d2e00025b183e70e"
+    },
+    "plan": {
+      "grain": "Un modulo per record.",
+      "roots": {
+        "record": "urn:fixture:prisma:Modulo",
+        "dataset": "urn:ns:dcat:Dataset"
+      },
+      "nodes": [],
+      "groups": [
+        {
+          "id": "all",
+          "action": "INCLUDE",
+          "when": [],
+          "key": [
+            "sigla"
+          ],
+          "scope": "LOT",
+          "classIri": "urn:fixture:prisma:Modulo",
+          "reason": "Inventario di moduli ottici."
+        }
+      ],
+      "leaves": [
+        {
+          "field": "sigla",
+          "action": "INCLUDE",
+          "verdict": "FIT",
+          "alternatives": [],
+          "dependsOn": [],
+          "dataAccessLabel": "OPEN",
+          "accessReason": "Scheda tecnica pubblica senza dati personali.",
+          "reason": "Il tracciato indica sigla per record.",
+          "reader": "IDENTITY",
+          "evidenceRefs": [
+            "file"
+          ],
+          "target": {
+            "node": "record",
+            "direction": "FORWARD",
+            "role": "IDENTITY",
+            "propertyIri": "urn:fixture:prisma:sigla"
+          }
+        },
+        {
+          "field": "peso",
+          "action": "INCLUDE",
+          "verdict": "FIT",
+          "alternatives": [],
+          "dependsOn": [],
+          "dataAccessLabel": "OPEN",
+          "accessReason": "Scheda tecnica pubblica senza dati personali.",
+          "reason": "Il tracciato indica peso per record.",
+          "reader": "DECIMAL_DOT_V1",
+          "evidenceRefs": [
+            "file"
+          ],
+          "target": {
+            "node": "record",
+            "direction": "FORWARD",
+            "role": "PROPERTY",
+            "propertyIri": "urn:fixture:prisma:peso"
+          }
+        },
+        {
+          "field": "titolo",
+          "action": "INCLUDE",
+          "verdict": "FIT",
+          "alternatives": [],
+          "dependsOn": [],
+          "dataAccessLabel": "OPEN",
+          "accessReason": "Scheda tecnica pubblica senza dati personali.",
+          "reason": "Il tracciato indica titolo per record.",
+          "reader": "IDENTITY",
+          "evidenceRefs": [
+            "file"
+          ],
+          "target": {
+            "node": "record",
+            "direction": "FORWARD",
+            "role": "PROPERTY",
+            "propertyIri": "urn:fixture:prisma:titolo"
+          },
+          "transformations": [
+            "SPACES_V1",
+            "UPPER_ASCII_V1"
+          ]
+        }
+      ],
+      "valueMaps": []
+    },
+    "result": {
+      "status": "PASS",
+      "rules": [
+        {
+          "code": "CSV_MAPPING",
+          "status": "PASS",
+          "severity": "INFO",
+          "owner": "SEMANTIC",
+          "phase": "FIELDS",
+          "fields": [
+            "sigla",
+            "peso",
+            "titolo"
+          ],
+          "proof": [
+            "file"
+          ]
+        }
+      ],
+      "approval": {
+        "channel": "THS",
+        "receiptRef": "synthetic:decimali",
+        "basisHash": "sha256:cc8586bde11602d6b6f35848d002e6a1e83edebf18af561de99fc399b9c6ebb3",
+        "rulesHash": "sha256:c0f0ae4aa9b8e6d83daa3a7527f72db620be15511d51f20aef6b34c58eff7fd0"
+      },
+      "binding": {
+        "planHash": "sha256:456bc8f27c4e474544457ffbb0d8bda5109fa6386b687e0eab9d0f87649dc456",
+        "profileHash": "sha256:4e600e206d1589d69237a46c57065430e462f33860f6e1a03abff0375b7bba50",
+        "basisHash": "sha256:cc8586bde11602d6b6f35848d002e6a1e83edebf18af561de99fc399b9c6ebb3"
+      }
+    },
+    "contract": "ouf.row-model.v2",
+    "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5"
+  },
+  "expected": {
+    "triples": [
+      [
+        "<urn:lot:tabella:M01>",
+        "<urn:fixture:prisma:peso>",
+        "\"12.50\"^^<urn:ns:xsd:decimal>"
+      ],
+      [
+        "<urn:lot:tabella:M01>",
+        "<urn:fixture:prisma:sigla>",
+        "\"M01\"^^<urn:ns:xsd:string>"
+      ],
+      [
+        "<urn:lot:tabella:M01>",
+        "<urn:fixture:prisma:titolo>",
+        "\"LUCE BLU\"^^<urn:ns:xsd:string>"
+      ],
+      [
+        "<urn:lot:tabella:M01>",
+        "<urn:ns:rdf:type>",
+        "<urn:fixture:prisma:Modulo>"
+      ],
+      [
+        "<urn:lot:tabella:M02>",
+        "<urn:fixture:prisma:peso>",
+        "\"0.25\"^^<urn:ns:xsd:decimal>"
+      ],
+      [
+        "<urn:lot:tabella:M02>",
+        "<urn:fixture:prisma:sigla>",
+        "\"M02\"^^<urn:ns:xsd:string>"
+      ],
+      [
+        "<urn:lot:tabella:M02>",
+        "<urn:fixture:prisma:titolo>",
+        "\"OMBRA\"^^<urn:ns:xsd:string>"
+      ],
+      [
+        "<urn:lot:tabella:M02>",
+        "<urn:ns:rdf:type>",
+        "<urn:fixture:prisma:Modulo>"
+      ]
+    ],
+    "verification": "PASS",
+    "errors": [],
+    "obligations": [],
+    "identity": {
+      "modalita": "chiave",
+      "campi": [
+        "sigla"
+      ],
+      "stabilita_attestata": false,
+      "limite": "Identità stabile finché restano stabili i campi della chiave.",
+      "ambito_iri": "Gli IRI esportati sono circoscritti all’impronta del lotto e all’unità.",
+      "domanda": "I campi della chiave mantengono lo stesso referente fra aggiornamenti? Se sì, registrare ambito e attestazione. Se no o ignoto, mantenere il limite al lotto."
+    },
+    "export": "PASS",
+    "access": {
+      "urn:ns:rdf:type": [
+        {
+          "campo": "sigla",
+          "dataAccessLabel": "OPEN",
+          "motivo_accesso": "Scheda tecnica pubblica senza dati personali."
+        }
+      ],
+      "urn:fixture:prisma:sigla": [
+        {
+          "campo": "sigla",
+          "dataAccessLabel": "OPEN",
+          "motivo_accesso": "Scheda tecnica pubblica senza dati personali."
+        }
+      ],
+      "urn:fixture:prisma:peso": [
+        {
+          "campo": "peso",
+          "dataAccessLabel": "OPEN",
+          "motivo_accesso": "Scheda tecnica pubblica senza dati personali."
+        }
+      ],
+      "urn:fixture:prisma:titolo": [
+        {
+          "campo": "titolo",
+          "dataAccessLabel": "OPEN",
+          "motivo_accesso": "Scheda tecnica pubblica senza dati personali."
+        }
+      ]
+    },
+    "replay": true,
+    "mapping": {
+      "sigla": {
+        "ruolo": "identita",
+        "iri": "urn:fixture:prisma:sigla",
+        "lettore": null,
+        "percorso": [],
+        "valori": {},
+        "verdetto": "FIT",
+        "dataAccessLabel": "OPEN"
+      },
+      "peso": {
+        "ruolo": "proprieta",
+        "iri": "urn:fixture:prisma:peso",
+        "lettore": "decimale",
+        "percorso": [],
+        "valori": {},
+        "verdetto": "FIT",
+        "dataAccessLabel": "OPEN"
+      },
+      "titolo": {
+        "ruolo": "proprieta",
+        "iri": "urn:fixture:prisma:titolo",
+        "lettore": "testo",
+        "percorso": [],
+        "valori": {},
+        "verdetto": "FIT",
+        "dataAccessLabel": "OPEN"
+      }
+    }
+  }
+}

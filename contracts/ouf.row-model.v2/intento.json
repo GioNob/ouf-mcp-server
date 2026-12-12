@@ -1,0 +1,20 @@
+{
+  "propose": {
+    "analysisId": "07360905-4a27-5763-a46c-b185571aaf02",
+    "batchId": "2c335a38a71928bb67ff855e45ddb0ba87962b8030185401b0b6dba82a1c6f07",
+    "practiceRef": "4d0ff2f4-8a28-5c14-a533-dc8e018aa46c",
+    "expectedVersion": 2,
+    "expectedRevision": 1,
+    "basisHash": "sha256:2e063270e9e0e0f05d9b61f374a61d2aef52799c148ff19fae5669d5b1cf2f7e",
+    "readingHash": "sha256:c01d0cb73fc19ddf026604c158f6557e9ffc837ac17f9a7ecf52112084a1a9d4",
+    "commandKey": "11111111-2222-4333-8444-555555555555",
+    "reason": "Verificare il gestore."
+  },
+  "reconcile": {
+    "batchId": "2c335a38a71928bb67ff855e45ddb0ba87962b8030185401b0b6dba82a1c6f07",
+    "analysisId": "07360905-4a27-5763-a46c-b185571aaf02",
+    "operation": "PROPOSE",
+    "commandKey": "11111111-2222-4333-8444-555555555555",
+    "requestHash": "sha256:706edd04df1a975a3425842f73d0453263c504188a0f18519a558d6fbf4f4fbf"
+  }
+}

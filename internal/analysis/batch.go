@@ -46,6 +46,7 @@ func BatchPreviewUsageKey(scope Scope, p Profile) string {
 }
 
 type BatchStart struct {
+	FileContracts         RowContracts `json:"-"`
 	Row                   *RowProgress `json:"-"`
 	TableDiscoveryVersion int
 	TableReviewOrigin     string
@@ -221,6 +222,9 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		if err == nil && !matchesBatchProfile(start.Profile, requested) {
 			err = ErrProfile
 		}
+		if err == nil {
+			err = start.checkRowSelection(i.TenantID)
+		}
 		if err != nil {
 			return start, err
 		}
@@ -262,23 +266,37 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		(unit != nil && *binding.UnitProfileRef != *unit) {
 		return BatchStart{}, ErrUnavailable
 	}
+	var contracts RowContracts
+	if schema || unit != nil && unit.UnitRef == "table:0" {
+		contracts, err = selectedContracts(i.TenantID, *binding.UnitProfileRef)
+		if err != nil {
+			return BatchStart{}, err
+		}
+		if contracts.Model == rowV2 && (binding.TableDiscoveryVersion != discovery.TableDiscoveryVersion || time.Now().UnixMilli() >= prepared.ExpiresAtMs) {
+			return BatchStart{}, ErrProfile
+		}
+	}
 	if schema {
 		// No projection exists yet. Pin the model identity and configuration
 		// before issue so every restart uses the same private project command.
 		progress := RowProgress{ModelID: uuid.NewString(), ReviewOrigin: reviewOrigin,
 			CatalogHash: "sha256:" + strings.TrimPrefix(catalogHash, "sha256:")}
+		progress.Contracts = contracts
 		start = BatchStart{ID: id, Profile: requested, Epoch: epoch, Authority: authority, Row: &progress}
 	} else if !start.Seeded {
 		pin, err := c.prepareBatchProfile(ctx, i, store, checksum, id, epoch, requested, unit, start.Profile, discovery, sendDescription)
 		if err != nil {
 			return BatchStart{}, err
 		}
-		start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority,
+		start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority, FileContracts: contracts,
 			TableDiscoveryVersion: discovery.TableDiscoveryVersion, TableCatalogHash: catalogHash, TableReviewOrigin: reviewOrigin,
 			CompactSummary: FileBatchUnit(pin.UnitRef), ProviderDispatchLimit: c.BatchProviderDispatchLimit}
 	}
 	if !matchesBatchProfile(start.Profile, requested) {
 		return BatchStart{}, ErrProfile
+	}
+	if err := start.checkRowSelection(i.TenantID); err != nil {
+		return BatchStart{}, err
 	}
 	pending := BatchMandate{StartRef: prepared.Ref, StartBinding: prepared.StartBinding, CommandKey: key, Generation: prepared.Generation}
 	saved, err := mandates.SaveBatchMandateStart(ctx, scope, checksum, key, intent, start, pending)
@@ -287,6 +305,9 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	}
 	if err == nil && saved.Authority != "" && saved.Authority != authority {
 		err = ErrScope
+	}
+	if err == nil {
+		err = saved.checkRowSelection(i.TenantID)
 	}
 	if err != nil {
 		return saved, err

@@ -102,7 +102,8 @@ func (s *Store) ClaimBatchMandateControl(ctx context.Context, now time.Time, fen
 	m := &job.Mandate
 	err := s.pool.QueryRow(ctx, `with due as (
 		select m.analysis_id from ouf_mcp.analysis_batch_mandate m`+batchMandateHead+`
-		where m.control_due<=$1 and (d.analysis_id is not null or h.stopped is not null or (rp.analysis_id is not null and $4))
+		where m.control_due<=$1 and (d.analysis_id is not null or h.stopped is not null or (rp.analysis_id is not null and $4
+			and (coalesce(rp.profile#>>'{row,Contracts,Model}','')='' or ($5 and rp.profile#>>'{row,Contracts,Model}'='ouf.row-model.v2'))))
 		and (m.state='PENDING' or (m.state='ACTIVE' and `+batchMandatePhase+`<>'FIRST_ROUND'))
 		order by m.control_due,m.analysis_id limit 1 for update of m skip locked
 	), claimed as (
@@ -113,7 +114,7 @@ func (s *Store) ClaimBatchMandateControl(ctx context.Context, now time.Time, fen
 	select m.analysis_id,p.profile->>'policyEpoch',m.state,m.start_ref::text,m.start_binding,
 		coalesce(m.mandate_ref::text,''),coalesce(m.mandate_binding,''),m.command_key::text,m.generation,
 		m.control_started,m.control_attempts
-	from claimed m join ouf_mcp.profile_analysis p using(analysis_id)`, now, fence, now.Add(analysis.BatchLease), manifest.RowModelEnabled()).
+	from claimed m join ouf_mcp.profile_analysis p using(analysis_id)`, now, fence, now.Add(analysis.BatchLease), manifest.RowModelEnabled(), manifest.RowModelV2Enabled()).
 		Scan(&job.AnalysisID, &job.Epoch, &m.State, &m.StartRef, &m.StartBinding, &m.Ref, &m.Binding,
 			&m.CommandKey, &m.Generation, &job.Started, &job.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
