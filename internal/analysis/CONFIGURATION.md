@@ -93,11 +93,12 @@ La migrazione 026 conserva i binding del Gateway e i checkpoint MCP. Il Gateway 
 
 Il mandato abilita la ricerca pubblicata e la prima discovery, incluse le due letture di discovery. La riformulazione richiede una nuova autorizzazione di lavoro. Le decisioni esplicite di adozione, proposta ed esclusione restano sul percorso HUMAN.
 
-## D-065 · stazioni API su ouf.row-model.v1
+## D-065 · stazioni API su ouf.row-model.v1 e v2
 
 | Parametro | Default | Uso |
 |---|---|---|
 | `OUF_ANALYSIS_ROW_MODEL_ENABLED` | `false` | Solo `true` abilita le nuove forme del manifest e l'avvio `API_SCHEMA` versione 1 su `collection:0`. Impostazione di avvio uguale su tutte le repliche. |
+| `OUF_ANALYSIS_ROW_MODEL_V2_ENABLED` | `false` | Richiede anche `OUF_ANALYSIS_ROW_MODEL_ENABLED`. Solo per nuove pratiche API del profilo congiunto v2, dopo la qualifica di tutti i lettori e delle rotte. Spegnerlo sospende le pratiche v2. Le pratiche v1 conservano il profilo iniziale. |
 | `OUF_ANALYSIS_TABLE_CATALOG_HASH` | assente | Pin SHA-256 della release verificata da Semantic, 64 cifre esadecimali minuscole con prefisso `sha256:` facoltativo. Riutilizza il parametro delle tabelle. |
 | `MCP_TABLE_REVIEW_ORIGIN` | assente | Origine HTTPS autorizzata per i link THS emessi da Onboarding, senza percorso, credenziali, query o frammento. |
 | `OUF_ANALYSIS_BATCH_PAGE_BYTES` | 8192 | 4096–8192 byte per risultato MCP completo. Fino a otto campi per pagina. |

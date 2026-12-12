@@ -77,11 +77,28 @@ func (s *Store) SaveRowProgress(ctx context.Context, scope analysis.Scope, check
 			return receipt, err
 		}
 	}
-	if p.ModelID != current.Row.ModelID || current.Row.PracticeRef != "" && p.PracticeRef != current.Row.PracticeRef ||
+	if p.Contracts != current.Row.Contracts || p.ModelID != current.Row.ModelID || current.Row.PracticeRef != "" && p.PracticeRef != current.Row.PracticeRef ||
 		p.OwnerVersion < current.Row.OwnerVersion || start.Revision != current.Revision ||
 		p.ColumnCount < 0 || p.ColumnCount > 1024 || current.Profile.ColumnCount > 0 && p.ColumnCount != current.Profile.ColumnCount ||
 		(p.Current.Revision == 0) != (p.ColumnCount == 0) {
 		return zero, analysis.ErrConflict
+	}
+	// The checkpoint and the undispatched generation must survive together.
+	// A crash before Reserve is distinguishable from a missing owner receipt.
+	if p.Mutation != nil {
+		args, err := p.MutationArguments(start)
+		if err != nil {
+			return zero, err
+		}
+		tag, err := tx.Exec(ctx, `insert into ouf_mcp.source_api_intent
+   (service_principal_id,principal_id,tenant_id,command_key,arguments,admission_key)
+   values ($1,$2,$3,$4,$5,$4) on conflict do nothing`, scope.Service, scope.Principal, scope.Tenant, p.Mutation.CommandKey, args)
+		if err != nil {
+			return zero, err
+		}
+		if tag.RowsAffected() != 1 {
+			return zero, analysis.ErrKeyReuse
+		}
 	}
 	raw, err := json.Marshal(p)
 	if err != nil {

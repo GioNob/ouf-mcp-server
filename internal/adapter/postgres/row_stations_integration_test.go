@@ -16,6 +16,7 @@ import (
 // Uses the same isolated database fixture as the D-129 table tests.
 func TestRowModelPostgresRestartAndFence(t *testing.T) {
 	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
 	ctx, admin, scope, profile, snapshot := analysisFixture(t, 4)
 	checksum, err := snapshot.Checksum()
 	if err != nil {
@@ -26,7 +27,7 @@ func TestRowModelPostgresRestartAndFence(t *testing.T) {
 	epoch := analysis.Digest("policy")
 	initial := analysis.RowReceipt{Station: "PROPOSE", Revision: 1, BasisHash: "sha256:" + analysis.Digest("basis")}
 	start := analysis.BatchStart{Profile: profile, Epoch: epoch, ID: analysis.SchemaBatchID(scope, profile, epoch),
-		Row: &analysis.RowProgress{ModelID: uuid.NewString()}}
+		Row: &analysis.RowProgress{ModelID: uuid.NewString(), Contracts: analysis.RowContracts{Model: "ouf.row-model.v2", Bundle: "ouf.mapping-bundle.v1", Outcome: "ouf.lot-outcome.v1"}}}
 	key := uuid.NewString()
 	pending := analysis.BatchMandate{StartRef: uuid.NewString(), CommandKey: key, Generation: 1, StartBinding: "fixture"}
 	if _, err = store.SaveBatchMandateStart(ctx, scope, checksum, key, analysis.Digest("start"), start, pending); err != nil {
@@ -46,7 +47,21 @@ func TestRowModelPostgresRestartAndFence(t *testing.T) {
 	if err != nil || saved.Row == nil || !saved.Seeded {
 		t.Fatal(err)
 	}
+	if saved.Row.Contracts != start.Row.Contracts {
+		t.Fatal("lost contracts")
+	}
 	next := *saved.Row
+	if err = next.PinMutation(saved, analysis.RowAction{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.SaveRowProgress(ctx, scope, checksum, saved, next, analysis.RowCommand{}); err != nil {
+		t.Fatal(err)
+	}
+	saved, err = store.ReadBatchStart(ctx, scope, start.ID, checksum)
+	if err != nil || saved.Row.Mutation == nil || *saved.Row.Mutation != *next.Mutation {
+		t.Fatal("lost mutation", err)
+	}
+	next.Mutation = nil
 	next.PracticeRef, next.OwnerVersion = uuid.NewString(), 7
 	if _, err = store.SaveRowProgress(ctx, scope, checksum, saved, next, analysis.RowCommand{}); err != nil {
 		t.Fatal(err)

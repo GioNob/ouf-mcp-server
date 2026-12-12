@@ -52,10 +52,16 @@ func (s *Store) SourceAPIIntent(ctx context.Context, i orchestration.Identity, k
 }
 
 func (s *Store) AdvanceSourceAPI(ctx context.Context, i orchestration.Identity, key, previous string, notBefore time.Time) error {
+	if err := s.SettleSourceAPIDispatch(ctx, i, key, previous, orchestration.AttemptOutcome{Code: "SOURCE_API_RECEIPT_ABSENT"}); err != nil {
+		return err
+	}
+	return s.advanceSourceAPIIntent(ctx, i, key, previous, notBefore)
+}
+
+// SettleSourceAPIDispatch only closes the returned attempt of this generation.
+// Native recovery retains ownership of any UNKNOWN reservation.
+func (s *Store) SettleSourceAPIDispatch(ctx context.Context, i orchestration.Identity, key, previous string, outcome orchestration.AttemptOutcome) error {
 	// The caller captured this generation before its authorized receipt lookup.
-	// Settle a returned, ambiguous invocation only after the negative receipt.
-	// A crash between settlement and advancement leaves a recoverable terminal
-	// attempt. Native recovery retains ownership of any UNKNOWN reservation.
 	var id uuid.UUID
 	var charge orchestration.Cost
 	err := s.pool.QueryRow(ctx, `select a.attempt_id,r.reserved_tool_calls,r.reserved_result_bytes
@@ -66,12 +72,14 @@ func (s *Store) AdvanceSourceAPI(ctx context.Context, i orchestration.Identity, 
 		and a.capability_id='ouf.source.api.prepare' and a.state='RUNNING' and a.outcome_code='SOURCE_API_RECEIPT_REQUIRED'`,
 		i.ServicePrincipalID, i.PrincipalID, i.TenantID, key, previous).Scan(&id, &charge.ToolCalls, &charge.ResultBytes)
 	if err == nil {
-		if err := s.Reconcile(ctx, id, charge, orchestration.AttemptOutcome{Code: "SOURCE_API_RECEIPT_ABSENT"}); err != nil {
-			return err
-		}
+		return s.Reconcile(ctx, id, charge, outcome)
 	} else if !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
+	return nil
+}
+
+func (s *Store) advanceSourceAPIIntent(ctx context.Context, i orchestration.Identity, key, previous string, notBefore time.Time) error {
 	tag, err := s.pool.Exec(ctx, `update ouf_mcp.source_api_intent set generation=generation+1,
 		admission_key=$6,not_before=greatest(transaction_timestamp(),$7)
 		where service_principal_id=$1 and principal_id=$2 and tenant_id=$3 and command_key=$4 and admission_key=$5

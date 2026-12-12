@@ -153,6 +153,9 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	} else {
 		body, _ = json.Marshal(in)
 	}
+	if in.RowOperation != 0 && (len(body) == 0 || len(body) > 65536) {
+		return orchestration.GatewayResponse{}, errors.New("invalid private row envelope")
+	}
 	if in.CapabilityID == "ouf.semantic.search.batch" {
 		limit := in.MaxRequestBytes
 		if limit == 0 {
@@ -341,8 +344,11 @@ func rowModelPath(in orchestration.GatewayRequest) (string, error) {
 	const root = "/api/internal/v2/onboarding/row-model/"
 	if in.Owner == "onboarding" && in.Identity.ActorType == "HUMAN" && in.Identity.Delegation != "" {
 		switch in.RowOperation {
-		case orchestration.RowRead:
+		case orchestration.RowRead, orchestration.RowReconcile:
 			if in.CapabilityID == "ouf.source.api.read" && in.OperationClass == "READ" {
+				if in.RowOperation == orchestration.RowReconcile {
+					return root + "reconcile", nil
+				}
 				return root + "read", nil
 			}
 		case orchestration.RowProject, orchestration.RowPropose:

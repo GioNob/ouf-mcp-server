@@ -29,13 +29,18 @@ type RowCatalog struct {
 }
 
 type RowModel struct {
-	AnalysisID, Tenant string
-	Revision           int64
-	Source             struct {
+	Contract, AnalysisID, Tenant string
+	Evidence                     []map[string]any
+	EvidenceByID, LeafByField    map[string]map[string]any
+	ArrayScope                   map[string]string
+	FactsHash                    string
+	Revision                     int64
+	Source                       struct {
 		Mode, SourceID, SchemaHash string
 		UnitProfileRef             UnitProfileRef
 		Projection                 struct {
 			Document map[string]any
+			Columns  map[string]map[string]any
 			Key      []string
 		}
 	}
@@ -52,6 +57,7 @@ type RowModel struct {
 			PreviousRevision                                  int64
 			PreviousBasisHash, Kind, Answer, Question, Source string
 			Fields, Recheck                                   []string
+			NewCollisions                                     [][]string
 		}
 	}
 	Result struct {
@@ -70,12 +76,20 @@ type RowModel struct {
 // ParseRowModel validates the closed wire shape and the pins MCP relies on.
 // Domain verification and native receipts remain with their respective owners.
 func ParseRowModel(raw []byte, catalog RowCatalog) (*RowModel, error) {
+	return parseRowModel(raw, catalog, rowV1)
+}
+
+func parseRowModel(raw []byte, catalog RowCatalog, contract string) (*RowModel, error) {
 	if len(raw) > 1<<20 || !ValidEvidenceJSON(raw) {
 		return nil, ErrInvalid
 	}
 	var doc map[string]any
-	schema, err := contracts.RowModelSchema()
-	if err != nil || json.Unmarshal(raw, &doc) != nil || schema.Validate(doc) != nil {
+	resolve := contracts.RowModelSchema
+	if contract == rowV2 {
+		resolve = contracts.RowModelV2Schema
+	}
+	schema, err := resolve()
+	if err != nil || json.Unmarshal(raw, &doc) != nil || doc["contract"] != contract || schema.Validate(doc) != nil {
 		return nil, ErrInvalid
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
@@ -119,6 +133,11 @@ func ParseRowModel(raw []byte, catalog RowCatalog) (*RowModel, error) {
 	if err = m.validateProjection(); err != nil {
 		return nil, err
 	}
+	if contract == rowV2 {
+		if err := m.validateV2(doc); err != nil {
+			return nil, err
+		}
+	}
 	return &m, nil
 }
 
@@ -155,9 +174,10 @@ func (m *RowModel) validateProjection() error {
 		return nil
 	}
 	m.Fields = map[string]map[string]any{}
+	m.ArrayScope = map[string]string{}
 	mandatory := map[string]bool{}
-	var walk func(map[string]any, string, bool) error
-	walk = func(node map[string]any, ptr string, required bool) error {
+	var walk func(map[string]any, string, string, bool) error
+	walk = func(node map[string]any, ptr, scope string, required bool) error {
 		required = required && node["nullable"] == false
 		switch node["type"] {
 		case "object":
@@ -170,19 +190,20 @@ func (m *RowModel) validateProjection() error {
 			}
 			for name, v := range props {
 				token := strings.ReplaceAll(strings.ReplaceAll(name, "~", "~0"), "/", "~1")
-				if err := walk(v.(map[string]any), ptr+"/"+token, required && slices.Contains(keys, any(name))); err != nil {
+				if err := walk(v.(map[string]any), ptr+"/"+token, scope, required && slices.Contains(keys, any(name))); err != nil {
 					return err
 				}
 			}
 		case "array":
-			return walk(node["items"].(map[string]any), ptr+"/*", false)
+			return walk(node["items"].(map[string]any), ptr+"/*", ptr+"/*", false)
 		default:
 			m.Fields[ptr] = node
+			m.ArrayScope[ptr] = scope
 			mandatory[ptr] = required
 		}
 		return nil
 	}
-	if err := walk(m.Source.Projection.Document, "", true); err != nil {
+	if err := walk(m.Source.Projection.Document, "", "", true); err != nil {
 		return err
 	}
 	if len(m.Fields) != len(m.Plan.Leaves) || len(m.Fields) > 1024 {

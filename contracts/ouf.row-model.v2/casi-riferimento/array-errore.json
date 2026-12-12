@@ -1,0 +1,430 @@
+{
+  "input": {
+    "api": {
+      "tipo": "Modulo",
+      "versione": "1",
+      "operazione": "GET /moduli",
+      "chiave": [
+        "/sigla"
+      ],
+      "documento": {
+        "type": "object",
+        "required": [
+          "sigla"
+        ],
+        "properties": {
+          "sigla": {
+            "type": "string",
+            "description": "Sigla del modulo.",
+            "minLength": 1
+          },
+          "letture": {
+            "type": "array",
+            "minItems": 0,
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "properties": {
+                "ora": {
+                  "type": "string",
+                  "format": "date",
+                  "description": "Istante della lettura con fuso orario."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "proposal": {
+      "grana": "Un modulo per record.",
+      "classe_record": "urn:fixture:prisma:Modulo",
+      "motivo_classe": "Inventario di moduli ottici.",
+      "modello": [
+        {
+          "nome": "misura",
+          "padre": "record",
+          "evidenza": "Relazione descritta nella scheda tecnica.",
+          "porzione": "/letture/*",
+          "percorso": [
+            {
+              "proprieta": "urn:fixture:prisma:presso",
+              "classe": "urn:fixture:prisma:Punto",
+              "inverso": false
+            },
+            {
+              "proprieta": "urn:fixture:prisma:riguarda",
+              "classe": "urn:fixture:prisma:Rilievo",
+              "inverso": true
+            }
+          ]
+        }
+      ],
+      "campi": [
+        {
+          "frase": "Il campo descrive record.",
+          "titolare": "record",
+          "attribuzione": {
+            "colonna": "/sigla",
+            "ruolo": "identita",
+            "verdetto": "FIT",
+            "iri": "urn:fixture:prisma:sigla",
+            "motivazione": "Il tracciato indica sigla per record.",
+            "dataAccessLabel": "OPEN",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali."
+          }
+        },
+        {
+          "frase": "Il campo descrive misura.",
+          "titolare": "misura",
+          "attribuzione": {
+            "colonna": "/letture/*/ora",
+            "ruolo": "proprieta",
+            "verdetto": "FIT",
+            "iri": "urn:fixture:prisma:ora",
+            "motivazione": "Il tracciato indica ora per misura.",
+            "dataAccessLabel": "OPEN",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "lettore": "istante"
+          }
+        }
+      ],
+      "domande": []
+    }
+  },
+  "model": {
+    "contract": "ouf.row-model.v2",
+    "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+    "analysisId": "5a298820-2122-52dc-aa4c-bbc7a16a43a2",
+    "revision": 1,
+    "source": {
+      "sourceId": "prisma-array-errore",
+      "schemaVersion": "prisma-projection-1",
+      "mode": "SCHEMA",
+      "projection": {
+        "operation": "GET /moduli",
+        "typeName": "Modulo",
+        "version": "1",
+        "key": [
+          "/sigla"
+        ],
+        "document": {
+          "type": "object",
+          "nullable": false,
+          "description": "",
+          "required": [
+            "sigla"
+          ],
+          "properties": {
+            "sigla": {
+              "type": "string",
+              "nullable": false,
+              "description": "Sigla del modulo.",
+              "constraints": {
+                "minLength": 1
+              }
+            },
+            "letture": {
+              "type": "array",
+              "nullable": false,
+              "description": "",
+              "minItems": 0,
+              "maxItems": 8,
+              "items": {
+                "type": "object",
+                "nullable": false,
+                "description": "",
+                "required": [],
+                "properties": {
+                  "ora": {
+                    "type": "string",
+                    "nullable": false,
+                    "description": "Istante della lettura con fuso orario.",
+                    "format": "date"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "schemaHash": "sha256:4b8fad83f7dc116341c4a6ff2a6faa0a73adb080c22372b4d57cf3914fbcb0f4",
+      "unitProfileRef": {
+        "profileId": "5dec4c6b-117b-5072-83ac-5dfc1e238614",
+        "profileVersion": 1,
+        "unitRef": "collection:0",
+        "schemaHash": "sha256:4b8fad83f7dc116341c4a6ff2a6faa0a73adb080c22372b4d57cf3914fbcb0f4"
+      }
+    },
+    "evidence": [
+      {
+        "id": "schema",
+        "kind": "DECLARED",
+        "ref": "collection:0",
+        "detail": "Tipo dichiarato e descrizioni."
+      },
+      {
+        "id": "lotto",
+        "kind": "DEFERRED",
+        "ref": "lot:next",
+        "detail": "Prima lettura autorizzata."
+      }
+    ],
+    "plan": {
+      "grain": "Un modulo per record.",
+      "roots": {
+        "record": "urn:fixture:prisma:Modulo",
+        "dataset": "urn:ns:dcat:Dataset"
+      },
+      "groups": [
+        {
+          "id": "all",
+          "action": "INCLUDE",
+          "when": [],
+          "key": [
+            "/sigla"
+          ],
+          "scope": "LOT",
+          "classIri": "urn:fixture:prisma:Modulo",
+          "reason": "Inventario di moduli ottici."
+        }
+      ],
+      "nodes": [
+        {
+          "id": "misura",
+          "parent": "record",
+          "portion": "/letture/*",
+          "path": [
+            {
+              "propertyIri": "urn:fixture:prisma:presso",
+              "classIri": "urn:fixture:prisma:Punto",
+              "key": [],
+              "optionalKey": false,
+              "direction": "FORWARD"
+            },
+            {
+              "propertyIri": "urn:fixture:prisma:riguarda",
+              "classIri": "urn:fixture:prisma:Rilievo",
+              "key": [],
+              "optionalKey": false,
+              "direction": "INVERSE"
+            }
+          ],
+          "reason": "Relazione descritta nella scheda tecnica.",
+          "evidenceRefs": [
+            "schema"
+          ]
+        }
+      ],
+      "leaves": [
+        {
+          "field": "/sigla",
+          "verdict": "FIT",
+          "action": "INCLUDE",
+          "target": {
+            "node": "record",
+            "propertyIri": "urn:fixture:prisma:sigla",
+            "role": "IDENTITY",
+            "direction": "FORWARD"
+          },
+          "reader": "IDENTITY",
+          "reason": "Il tracciato indica sigla per record.",
+          "dataAccessLabel": "OPEN",
+          "accessReason": "Scheda tecnica pubblica senza dati personali.",
+          "dependsOn": [],
+          "alternatives": [],
+          "evidenceRefs": [
+            "schema"
+          ]
+        },
+        {
+          "field": "/letture/*/ora",
+          "verdict": "FIT",
+          "action": "INCLUDE",
+          "target": {
+            "node": "misura",
+            "propertyIri": "urn:fixture:prisma:ora",
+            "role": "PROPERTY",
+            "direction": "FORWARD"
+          },
+          "reader": "DATETIME_ISO_OFFSET_V1",
+          "reason": "Il tracciato indica ora per misura.",
+          "dataAccessLabel": "OPEN",
+          "accessReason": "Scheda tecnica pubblica senza dati personali.",
+          "dependsOn": [],
+          "alternatives": [],
+          "evidenceRefs": [
+            "schema"
+          ]
+        }
+      ],
+      "valueMaps": []
+    },
+    "catalog": {
+      "version": "prisma-2",
+      "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+      "hash": "sha256:e821b5be7dd9385ce1d84bc9d3dcce0bab495aa9bf3cf188d2e00025b183e70e"
+    },
+    "result": {
+      "status": "DA_RIVEDERE",
+      "binding": {
+        "planHash": "sha256:a2f5957984f5ba1e117344a9abff7d43186871e245524fefb5d3fde0e27c8fbc",
+        "profileHash": "sha256:68a5b3a0e5e7cf73e4ea5dd816aeaaa748e588a3f521057fa37c64805f77c051",
+        "basisHash": "sha256:06dc46305898bc2b9f6c4619af357bbc7f46e79772d8aa2a039c61c688772116"
+      },
+      "rules": [
+        {
+          "code": "READER_FORMAT",
+          "status": "FAIL",
+          "severity": "ERROR",
+          "owner": "SEMANTIC",
+          "phase": "FIELDS",
+          "fields": [
+            "/letture/*/ora"
+          ],
+          "counterexample": "/letture/*/ora: Lettore incompatibile con il formato date."
+        },
+        {
+          "code": "KEY_COMPLETENESS_UNIQUENESS",
+          "status": "DEFERRED",
+          "severity": "ERROR",
+          "owner": "INGESTION",
+          "phase": "LOT",
+          "fields": [],
+          "proof": [
+            "lotto"
+          ],
+          "obligation": "Unicità e completezza effettive delle chiavi"
+        },
+        {
+          "code": "VALUE_COVERAGE",
+          "status": "DEFERRED",
+          "severity": "ERROR",
+          "owner": "INGESTION",
+          "phase": "LOT",
+          "fields": [],
+          "proof": [
+            "lotto"
+          ],
+          "obligation": "Frequenze, sentinelle e copertura dei valori"
+        },
+        {
+          "code": "INSTANCE_CARDINALITY",
+          "status": "DEFERRED",
+          "severity": "ERROR",
+          "owner": "INGESTION",
+          "phase": "LOT",
+          "fields": [],
+          "proof": [
+            "lotto"
+          ],
+          "obligation": "Cardinalità e condizioni sulle istanze"
+        },
+        {
+          "code": "GRAPH_RECONCILIATION",
+          "status": "DEFERRED",
+          "severity": "ERROR",
+          "owner": "UDP",
+          "phase": "GRAPH",
+          "fields": [],
+          "proof": [
+            "lotto"
+          ],
+          "obligation": "Referenti, identità e triple nel grafo del lotto"
+        },
+        {
+          "code": "KEEP_OCCURRENCES",
+          "status": "DEFERRED",
+          "severity": "ERROR",
+          "owner": "UDP",
+          "phase": "GRAPH",
+          "fields": [
+            "/letture/*/ora"
+          ],
+          "proof": [
+            "lotto"
+          ],
+          "obligation": "Conservare ogni occorrenza. Per riconciliarla occorre una chiave attestata."
+        }
+      ]
+    }
+  },
+  "expected": {
+    "triples": [],
+    "verification": "DA_RIVEDERE",
+    "errors": [
+      "/letture/*/ora: Lettore incompatibile con il formato date."
+    ],
+    "obligations": [
+      {
+        "controllo": "Unicità e completezza effettive delle chiavi",
+        "esito": "DIFFERITO"
+      },
+      {
+        "controllo": "Frequenze, sentinelle e copertura dei valori",
+        "esito": "DIFFERITO"
+      },
+      {
+        "controllo": "Cardinalità e condizioni sulle istanze",
+        "esito": "DIFFERITO"
+      },
+      {
+        "controllo": "Referenti, identità e triple nel grafo del lotto",
+        "esito": "DIFFERITO"
+      },
+      {
+        "nodo": "misura",
+        "porzione": "/letture/*",
+        "esito": "DIFFERITO",
+        "controllo": "Conservare ogni occorrenza. Per riconciliarla occorre una chiave attestata."
+      }
+    ],
+    "identity": {
+      "modalita": "chiave",
+      "campi": [
+        "/sigla"
+      ],
+      "stabilita_attestata": false,
+      "limite": "Identità stabile finché restano stabili i campi della chiave.",
+      "ambito_iri": "Gli IRI esportati sono circoscritti all’impronta del lotto e all’unità.",
+      "domanda": "I campi della chiave mantengono lo stesso referente fra aggiornamenti? Se sì, registrare ambito e attestazione. Se no o ignoto, mantenere il limite al lotto."
+    },
+    "mapping": {
+      "/sigla": {
+        "ruolo": "identita",
+        "iri": "urn:fixture:prisma:sigla",
+        "lettore": null,
+        "percorso": [],
+        "valori": {},
+        "verdetto": "FIT",
+        "dataAccessLabel": "OPEN"
+      },
+      "/letture/*/ora": {
+        "ruolo": "proprieta",
+        "iri": "urn:fixture:prisma:ora",
+        "lettore": "istante",
+        "percorso": [
+          {
+            "proprieta": "urn:fixture:prisma:presso",
+            "classe": "urn:fixture:prisma:Punto",
+            "inverso": false,
+            "nodo_distinto": null,
+            "chiave": [],
+            "richiede": []
+          },
+          {
+            "proprieta": "urn:fixture:prisma:riguarda",
+            "classe": "urn:fixture:prisma:Rilievo",
+            "inverso": true,
+            "nodo_distinto": "misura",
+            "chiave": [],
+            "richiede": []
+          }
+        ],
+        "valori": {},
+        "verdetto": "FIT",
+        "dataAccessLabel": "OPEN"
+      }
+    }
+  }
+}

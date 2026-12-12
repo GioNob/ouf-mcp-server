@@ -63,7 +63,7 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 	}
 	expected := analysis.BatchIDForVersion(scope, pin.Profile, pin.Epoch, pin.TableDiscoveryVersion)
 	if pin.Row != nil {
-		if !manifest.RowModelEnabled() || pin.UnitRef != "collection:0" || pin.TableDiscoveryVersion != 0 {
+		if !pin.Row.Contracts.Enabled() || pin.UnitRef != "collection:0" || pin.TableDiscoveryVersion != 0 {
 			return analysis.BatchStart{}, analysis.ErrScope
 		}
 		expected = analysis.SchemaBatchID(scope, pin.Profile, pin.Epoch)
@@ -110,7 +110,7 @@ func (s *Store) SaveBatchMandateStart(ctx context.Context, scope analysis.Scope,
 func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checksum, key, intent string, start analysis.BatchStart, mandate analysis.BatchMandate) (analysis.BatchStart, error) {
 	expected := analysis.BatchIDForVersion(scope, start.Profile, start.Epoch, start.TableDiscoveryVersion)
 	if start.Row != nil {
-		if !manifest.RowModelEnabled() || start.Profile.UnitRef != "collection:0" || start.TableDiscoveryVersion != 0 || mandate.StartRef == "" {
+		if !start.Row.Contracts.Enabled() || start.Profile.UnitRef != "collection:0" || start.TableDiscoveryVersion != 0 || mandate.StartRef == "" {
 			return analysis.BatchStart{}, analysis.ErrInvalid
 		}
 		expected = analysis.SchemaBatchID(scope, start.Profile, start.Epoch)

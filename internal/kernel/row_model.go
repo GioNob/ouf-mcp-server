@@ -20,6 +20,16 @@ func (s *workflowServer) rowStation(ctx context.Context, c analysis.Coordinator,
 	if err != nil || json.Unmarshal(raw, &a) != nil || credentialText(a.Term) || credentialText(a.Reason) || a.Offset < 0 || a.Alternative < 0 || (a.View == "" && a.RowAction == "" && len(input) > 1) {
 		return batchReadFailure(id, analysis.ErrInvalid)
 	}
+	if !plan && start.Row.Contracts.Model != "" && a.RowAction == "" && (a.View == "" || a.View == "ROW_MODEL") {
+		a.View = "ROW_MODEL"
+		if pending := start.Row.Pending; pending.View != "" && a.Offset == 0 {
+			if a.ExpectedRevision != 0 && a.ExpectedRevision != start.Row.Current.Revision {
+				return batchReadFailure(id, analysis.ErrConflict)
+			}
+			a.View, a.Term, a.Offset, a.Alternative = pending.View, pending.Term, pending.Offset, pending.Alternative
+			a.ExpectedRevision = start.Row.Current.Revision
+		}
+	}
 	var page *mcp.CallToolResult
 	result, err := c.RowStep(ctx, i, start, a, func(r analysis.RowResult) (int, error) {
 		page = s.projectRow(ctx, start, a, false, r)
@@ -73,11 +83,19 @@ func (s *workflowServer) projectRow(ctx context.Context, start analysis.BatchSta
 	data["modelId"], data["status"], data["planHash"] = p.ModelID, m.Result.Status, p.PlanHash
 	data["profileHash"], data["schemaHash"], data["catalogHash"] = p.ProfileHash, m.Source.SchemaHash, p.CatalogHash
 	data["grain"] = m.Plan.Grain
+	if p.Contracts.Model != "" {
+		data["contract"] = p.Contracts.Model
+	}
 	if p.Reason != "" {
 		data["proposalComment"] = p.Reason
 	}
 	if ch := m.Plan.Change; ch != nil {
 		data["change"] = nextstep.Object{"previousRevision": ch.PreviousRevision, "kind": ch.Kind, "question": ch.Question, "answer": ch.Answer, "source": ch.Source}
+		if p.Contracts.Model != "" {
+			change := data["change"].(nextstep.Object)
+			change["previousBasisHash"] = ch.PreviousBasisHash
+			change["newCollisions"] = ch.NewCollisions
+		}
 	}
 	if m.Result.Approval != nil {
 		data["receiptRef"] = m.Result.Approval.ReceiptRef

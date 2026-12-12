@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
@@ -27,6 +26,8 @@ type RowPage struct {
 }
 
 type RowProgress struct {
+	Contracts                                                            RowContracts
+	Mutation                                                             *RowMutation `json:",omitempty"`
 	PracticeRef, Suspended                                               string
 	OwnerVersion                                                         int64
 	ColumnCount                                                          int
@@ -63,10 +64,18 @@ func (m *RowModel) progress() RowProgress {
 	}
 	p := RowProgress{Status: m.Result.Status, FactHash: Digest([]any{m.Plan.Nodes, m.Plan.Leaves}), Destinations: map[string]map[string]any{}, Initial: r, Current: r, ModelID: m.AnalysisID, ProfileHash: b.ProfileHash, CatalogHash: m.Catalog.Hash,
 		PlanHash: b.PlanHash, RulesHash: m.RulesHash, ReviewOrigin: TableReviewOrigin(), Dependencies: map[string][]string{}, Targets: map[string]string{}}
+	if m.Contract == rowV2 {
+		p.FactHash = m.FactsHash
+		p.Contracts = rowV2Contracts()
+	}
 	for _, l := range m.Plan.Leaves {
 		p.Dependencies[l.Field] = l.DependsOn
 		p.Destinations[l.Field] = l.Target
 		p.Targets[l.Field] = Digest([]any{l.Target, m.path(l.Target), l.Action, l.Reader, l.DataAccessLabel})
+		if m.Contract == rowV2 {
+			leaf := m.LeafByField[l.Field]
+			p.Targets[l.Field] = Digest([]any{p.Targets[l.Field], l.DependsOn, l.AccessReason, leaf["nativeList"], leaf["constructor"], leaf["transformations"], leaf["codelist"], leaf["valueMapRef"]})
+		}
 	}
 	if m.Result.Approval != nil {
 		p.ReceiptRef = m.Result.Approval.ReceiptRef
@@ -81,6 +90,9 @@ func (m *RowModel) path(t map[string]any) []map[string]any {
 
 func (p RowProgress) reconcile(m *RowModel) (RowProgress, error) {
 	fresh := m.progress()
+	if fresh.Contracts != p.Contracts {
+		return p, ErrProfile
+	}
 	if fresh.ModelID != p.ModelID || fresh.CatalogHash != p.CatalogHash || fresh.ReviewOrigin != p.ReviewOrigin {
 		return p, ErrProfile
 	}
@@ -123,6 +135,13 @@ func (p RowProgress) reconcile(m *RowModel) (RowProgress, error) {
 	}
 	if ch == nil || ch.PreviousRevision != p.Current.Revision || ch.PreviousBasisHash != p.Current.BasisHash {
 		return p, ErrConflict
+	}
+	for _, group := range ch.NewCollisions {
+		for _, field := range group {
+			if m.Fields[field] == nil {
+				return p, ErrConflict
+			}
+		}
 	}
 	affected := map[string]bool{}
 	for _, f := range ch.Fields {
@@ -244,7 +263,10 @@ type RowResult struct {
 func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, start BatchStart, a RowAction, fit func(RowResult) (int, error)) (RowResult, error) {
 	var out RowResult
 	store, ok := c.Store.(RowStore)
-	if !ok || !manifest.RowModelEnabled() || start.Row == nil || start.Authority != BatchAuthorityBinding(i) {
+	if !ok || start.Row == nil || !start.Row.Contracts.Enabled() || start.Authority != BatchAuthorityBinding(i) {
+		return out, ErrScope
+	}
+	if start.Row.Contracts.Model == rowV2 && (!slices.Contains(i.Scopes, "ouf.source.api.prepare") || !slices.Contains(i.Scopes, "ouf.source.api.read")) {
 		return out, ErrScope
 	}
 	scope := IdentityScope(i)
@@ -272,12 +294,33 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 		start.Row = &p
 		return nil
 	}
-	if start.Row.PracticeRef == "" {
+	var recovered RowCommand
+	var minimumVersion int64
+	if start.Row.Mutation != nil {
+		p, cmd, version, err := c.recoverRow(ctx, i, store, start, a)
+		if err != nil {
+			return out, err
+		}
+		start.Row = &p
+		recovered, minimumVersion = cmd, version
+	} else if start.Row.PracticeRef == "" {
 		if start.Row.Current.Revision != 0 || a.RowAction != "" {
 			return out, ErrConflict
 		}
 		p := *start.Row
+		if p.Contracts.Model == rowV2 {
+			if err = c.checkPrepare(ctx, i, start); err != nil {
+				return out, err
+			}
+			if err = p.PinMutation(start, RowAction{}); err != nil {
+				return out, err
+			}
+			if err = checkpoint(p); err != nil {
+				return out, err
+			}
+		}
 		p.PracticeRef, err = c.projectRow(ctx, i, start)
+		p.Mutation = nil
 		if err != nil {
 			return out, err
 		}
@@ -291,6 +334,17 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 	m, p, err := c.readRow(ctx, i, start)
 	if err != nil {
 		return out, err
+	}
+	if minimumVersion > 0 {
+		if p.OwnerVersion < minimumVersion {
+			return out, ErrConflict
+		}
+		if _, err = store.SaveRowProgress(ctx, scope, checksum, start, p, recovered); err != nil {
+			return out, err
+		}
+		start.Revision++
+		saved := p
+		start.Row = &saved
 	}
 	if m == nil {
 		if p.Suspended != start.Row.Suspended || p.OwnerVersion != start.Row.OwnerVersion {
@@ -322,10 +376,19 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 		}
 		return RowResult{}, ErrConflict
 	}
+	v2 := p.Contracts.Model == rowV2
+	if v2 && (a.View == "SEARCH" || a.View == "COMPARE" || a.View == "ROW_MODEL") {
+		if (a.View != "ROW_MODEL" || a.Offset != 0) && a.ExpectedRevision != p.Current.Revision {
+			return RowResult{}, ErrConflict
+		}
+		if (p.Pending.View != "" || a.Offset != 0) && p.Pending != (RowPage{a.View, a.Term, a.Offset, a.Alternative}) {
+			return RowResult{}, ErrCursor
+		}
+	}
 	if p.Pending.View != "" && (a.RowAction != "" || (a.View == "SEARCH" || a.View == "COMPARE") && a.View != p.Pending.View) {
 		return RowResult{}, ErrConflict
 	}
-	if (a.View == "COMPARE" || a.View == "SEARCH") && a.Offset != 0 && (a.Term != p.Pending.Term || a.View != p.Pending.View || a.Alternative != p.Pending.Alternative || a.Offset != p.Pending.Offset) {
+	if !v2 && (a.View == "COMPARE" || a.View == "SEARCH") && a.Offset != 0 && (a.Term != p.Pending.Term || a.View != p.Pending.View || a.Alternative != p.Pending.Alternative || a.Offset != p.Pending.Offset) {
 		return RowResult{}, ErrCursor
 	}
 	if err = p.advance(m, a); err != nil {
@@ -335,6 +398,14 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 		if p.Proposal.Key == "" {
 			pin := out.Progress
 			pin.Proposal, pin.ProposalVersion = cmd, pin.OwnerVersion
+			if pin.Contracts.Model == rowV2 {
+				if err = c.checkPrepare(ctx, i, start); err != nil {
+					return out, err
+				}
+				if err = pin.PinMutation(start, a); err != nil {
+					return out, err
+				}
+			}
 			if err = checkpoint(pin); err != nil {
 				return RowResult{}, err
 			}
@@ -345,13 +416,13 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 		p.Proposal, p.ProposalVersion = RowCommand{}, 0
 	}
 	// Do not advance to proposal on an incomplete or unrenderable comparison.
-	if a.View == "SEARCH" || a.View == "COMPARE" {
+	if a.View == "SEARCH" || a.View == "COMPARE" || v2 && a.View == "ROW_MODEL" {
 		p.Pending = RowPage{}
 		offset, err := fit(RowResult{Model: m, Progress: p, Receipt: p.Current})
 		if err != nil {
 			return RowResult{}, err
 		}
-		if offset > 0 && (p.Current.Station == "COMPARE" || p.Current.Station == "PROPOSE") {
+		if offset > 0 && (v2 || p.Current.Station == "COMPARE" || p.Current.Station == "PROPOSE") {
 			p.Pending = RowPage{a.View, a.Term, offset, a.Alternative}
 			p.Current.Station = out.Progress.Current.Station
 		}
@@ -404,6 +475,9 @@ func (r RowResult) Items(a RowAction) []map[string]any {
 				}
 				item["changed"] = r.Progress.Before[l.Field] != r.Progress.Targets[l.Field]
 			}
+		}
+		if m.Contract == rowV2 {
+			m.describeLeaf(l, item)
 		}
 		items = append(items, item)
 	}

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
@@ -21,7 +20,7 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 	tool, class, limit := "source.api.prepare", "COMMAND", int64(65536)
 	var budget string
 	var intent *orchestration.SourceAPIIntent
-	if op == orchestration.RowRead {
+	if op == orchestration.RowRead || op == orchestration.RowReconcile {
 		tool, class, limit = "source.api.read", "READ", 1<<20
 		key, budget = uuid.NewString(), orchestration.ManagedSchemaBudgetProfile
 	} else {
@@ -30,7 +29,7 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 	cap, ok := Find(c.Manifest, tool)
 	if !ok || cap.PublicationState != "ACTIVE" || cap.OperationClass != class || cap.Owner != "onboarding" ||
 		cap.CapabilityID != "ouf."+tool || cap.RequiredAuthorization != cap.CapabilityID ||
-		!slices.Contains(i.Scopes, cap.CapabilityID) || !manifest.RowModelEnabled() {
+		!slices.Contains(i.Scopes, cap.CapabilityID) || !start.Row.Contracts.Enabled() {
 		return zero, ErrScope
 	}
 	checksum, err := c.Manifest.Checksum()
@@ -38,7 +37,7 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 		return zero, err
 	}
 	body, err := json.Marshal(args)
-	if err != nil || len(body) > 8192 {
+	if err != nil || len(body) > 65536 {
 		return zero, ErrInvalid
 	}
 	if err = c.CheckEpoch(ctx, i, start.Epoch, start.Profile.UnitRef); err != nil {
@@ -102,9 +101,7 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 func (c Coordinator) projectRow(ctx context.Context, i orchestration.Identity, start BatchStart) (string, error) {
 	// Model UUID is immutable across attempts and doubles as the transport
 	// idempotency key. The four Arguments are the entire project contract.
-	r, err := c.rowCall(ctx, i, start, orchestration.RowProject, map[string]any{
-		"batchId": start.ID, "analysisId": start.Row.ModelID, "unitProfileRef": start.Profile.unitProfileRef(), "expectedVersion": 0,
-	}, start.Row.ModelID)
+	r, err := c.rowCall(ctx, i, start, orchestration.RowProject, projectArgs(start), start.Row.ModelID)
 	if err != nil {
 		return "", err
 	}
@@ -138,10 +135,7 @@ func rowProjectRef(raw []byte) *uuid.UUID {
 
 func (c Coordinator) proposeRow(ctx context.Context, i orchestration.Identity, start BatchStart, a RowAction) error {
 	p := start.Row
-	_, err := c.rowCall(ctx, i, start, orchestration.RowPropose, map[string]any{
-		"batchId": start.ID, "analysisId": p.ModelID, "practiceRef": p.PracticeRef, "expectedVersion": p.ProposalVersion,
-		"expectedRevision": a.ExpectedRevision, "basisHash": a.BasisHash, "commandKey": a.CommandKey, "readingHash": a.ReadingHash, "reason": a.Reason,
-	}, a.CommandKey)
+	_, err := c.rowCall(ctx, i, start, orchestration.RowPropose, proposeArgs(start.ID, *p, a), a.CommandKey)
 	return err
 }
 
@@ -160,7 +154,7 @@ func (c Coordinator) readRow(ctx context.Context, i orchestration.Identity, star
 	p := *start.Row
 	r, err := c.rowCall(ctx, i, start, orchestration.RowRead, map[string]any{
 		"batchId": start.ID, "analysisId": p.ModelID, "practiceRef": p.PracticeRef, "unitProfileRef": start.Profile.unitProfileRef(),
-		"view": "ROW_MODEL", "contract": "ouf.row-model.v1",
+		"view": "ROW_MODEL", "contract": p.Contracts.contract(),
 	}, "")
 	if err != nil {
 		return nil, p, err
@@ -171,6 +165,21 @@ func (c Coordinator) readRow(ctx context.Context, i orchestration.Identity, star
 		reply.State == "" || len(reply.Next) == 0 {
 		return nil, p, ErrProfile
 	}
+	if p.Contracts.Model == rowV2 {
+		// Reject unexpected data on this metadata-only boundary. Owner next is
+		// checked for presence and never interpreted as an MCP instruction.
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(r.Body, &fields) != nil || string(reply.Next) == "null" {
+			return nil, p, ErrProfile
+		}
+		for name := range fields {
+			switch name {
+			case "analysisId", "practiceRef", "version", "state", "next", "model", "verifiedCatalog", "evidenceVerified", "verifiedReceiptRef", "reviewUrl", "reviewExpiresAt":
+			default:
+				return nil, p, ErrProfile
+			}
+		}
+	}
 	p.ReviewURL, p.ReviewExpires = "", time.Time{}
 	p.OwnerVersion = reply.Version
 	switch reply.State {
@@ -180,13 +189,19 @@ func (c Coordinator) readRow(ctx context.Context, i orchestration.Identity, star
 		}
 		// Retain the previous pins solely to verify the next change, never
 		// return old fields, owner instructions, a receipt or a review link.
+		if p.Contracts.Model == rowV2 {
+			if len(reply.Model) != 0 || reply.EvidenceVerified || reply.VerifiedCatalog != (RowCatalog{}) {
+				return nil, p, ErrProfile
+			}
+			p.Pending = RowPage{}
+		}
 		p.Suspended = reply.State
 		return nil, p, nil
 	}
 	if !reply.EvidenceVerified || reply.VerifiedCatalog.Hash != p.CatalogHash {
 		return nil, p, ErrProfile
 	}
-	m, err := ParseRowModel(reply.Model, reply.VerifiedCatalog)
+	m, err := parseRowModel(reply.Model, reply.VerifiedCatalog, p.Contracts.contract())
 	if err != nil || m.Source.Mode != "SCHEMA" || m.Source.UnitProfileRef != *start.Profile.unitProfileRef() || m.Tenant != i.TenantID || m.AnalysisID != p.ModelID {
 		return nil, p, ErrProfile
 	}
@@ -199,6 +214,9 @@ func (c Coordinator) readRow(ctx context.Context, i orchestration.Identity, star
 		return nil, p, ErrConflict
 	}
 	if (reply.State == "ATTESA_LOTTO") != (m.Result.Status == "ATTESA_LOTTO") {
+		return nil, p, ErrConflict
+	}
+	if p.Contracts.Model == rowV2 && (m.Result.Status == "ATTESA_LOTTO") != (m.Result.Approval != nil) {
 		return nil, p, ErrConflict
 	}
 	if a := m.Result.Approval; a != nil {

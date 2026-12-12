@@ -7,6 +7,11 @@ import (
 )
 
 const RowModelSetting = "OUF_ANALYSIS_ROW_MODEL_ENABLED"
+const RowModelV2Setting = "OUF_ANALYSIS_ROW_MODEL_V2_ENABLED"
+
+func RowModelV2Enabled() bool {
+	return RowModelEnabled() && strings.EqualFold(os.Getenv(RowModelV2Setting), "true")
+}
 
 func RowModelEnabled() bool { return strings.EqualFold(os.Getenv(RowModelSetting), "true") }
 

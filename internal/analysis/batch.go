@@ -267,6 +267,9 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		// before issue so every restart uses the same private project command.
 		progress := RowProgress{ModelID: uuid.NewString(), ReviewOrigin: reviewOrigin,
 			CatalogHash: "sha256:" + strings.TrimPrefix(catalogHash, "sha256:")}
+		if manifest.RowModelV2Enabled() {
+			progress.Contracts = rowV2Contracts()
+		}
 		start = BatchStart{ID: id, Profile: requested, Epoch: epoch, Authority: authority, Row: &progress}
 	} else if !start.Seeded {
 		pin, err := c.prepareBatchProfile(ctx, i, store, checksum, id, epoch, requested, unit, start.Profile, discovery, sendDescription)

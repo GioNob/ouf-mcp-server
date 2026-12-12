@@ -13,6 +13,15 @@ import (
 )
 
 func TestRowModelAPIStartSwitch(t *testing.T) {
+	for _, v2 := range []string{"false", "true"} {
+		t.Run("v2="+v2, func(t *testing.T) {
+			t.Setenv(manifest.RowModelV2Setting, v2)
+			checkRowModelAPIStartSwitch(t)
+		})
+	}
+}
+
+func checkRowModelAPIStartSwitch(t *testing.T) {
 	profile := uuid.NewString()
 	var baseline string
 	for _, enabled := range []string{"", "false", "true"} {

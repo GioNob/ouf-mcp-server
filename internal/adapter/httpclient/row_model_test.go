@@ -25,6 +25,8 @@ func TestRowModelGatewayRoutes(t *testing.T) {
 		{orchestration.RowProject, "ouf.source.api.prepare", "COMMAND", root + "project"},
 		{orchestration.RowPropose, "ouf.source.api.prepare", "COMMAND", root + "propose"},
 		{orchestration.RowRead, "ouf.source.api.read", "READ", root + "read"},
+		{orchestration.RowReconcile, "ouf.source.api.read", "READ", root + "reconcile"},
+		{orchestration.RowReconcile, "ouf.source.api.prepare", "COMMAND", ""},
 		{0, "ouf.source.api.read", "READ", "/execute/source.api/read"},
 		{0, "ouf.source.api.prepare", "COMMAND", "/execute/source.api/prepare"},
 		{orchestration.RowRead, "ouf.source.api.prepare", "COMMAND", ""},
@@ -50,6 +52,11 @@ func TestRowModelGatewayRoutes(t *testing.T) {
 		}
 		if tc.op != 0 {
 			called = false
+			in.Arguments = json.RawMessage(`{"reason":"` + strings.Repeat("x", 65530) + `"}`)
+			if _, err = client.Execute(t.Context(), in, time.Second); err == nil || called {
+				t.Fatal("oversized envelope")
+			}
+			in.Arguments = args
 			in.Identity.Delegation = ""
 			if _, err = client.Execute(t.Context(), in, time.Second); err == nil || called {
 				t.Fatal("missing delegation")
