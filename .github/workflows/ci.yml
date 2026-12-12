@@ -35,13 +35,13 @@ jobs:
           ref: fb2dd51dfc204577a47c1e702f17531dd0709b3c
           path: .pairwise/authorization
       - uses: actions/setup-go@v6
-        with: {go-version: '1.27.4', cache: true}
+        with: {go-version: '1.27.5', cache: true}
       - name: Verify official Go distribution and retain checksum
         run: |
           mkdir -p build
           python3 - <<'PYGO'
           import hashlib,json,os,pathlib,subprocess,tarfile,tempfile,urllib.request
-          version='go1.27.4'
+          version='go1.27.5'
           assert subprocess.check_output(['go','env','GOVERSION'],text=True).strip()==version
           assert subprocess.check_output(['go','env','GOHOSTOS'],text=True).strip()=='linux'
           assert subprocess.check_output(['go','env','GOHOSTARCH'],text=True).strip()=='amd64'
