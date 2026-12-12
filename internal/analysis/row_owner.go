@@ -46,6 +46,14 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 	if err = VerifyTableMandate(ctx, start); err != nil {
 		return zero, err
 	}
+	// A read can expose a cached receipt or a THS link. The original
+	// command permission may have been withdrawn since reconciliation.
+	needsPrepare := op == orchestration.RowRead && start.Row.Contracts.Model == rowV2
+	if needsPrepare {
+		if err = c.checkPrepare(ctx, i, start); err != nil {
+			return zero, err
+		}
+	}
 	projectRef := rowProjectRef
 	if start.Row.Contracts.Model == rowV2 {
 		projectRef = func(raw []byte) *uuid.UUID {
@@ -78,6 +86,11 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 	}
 	if err = VerifyTableMandate(ctx, start); err != nil {
 		return zero, err
+	}
+	if needsPrepare {
+		if err = c.checkPrepare(ctx, i, start); err != nil {
+			return zero, err
+		}
 	}
 	if r.Replay && (intent == nil || r.AttemptState != "SUCCEEDED") {
 		return zero, ErrUnavailable

@@ -1,0 +1,73 @@
+{
+  "profile": {
+    "run": "station-33",
+    "scope": "local",
+    "version": "v1",
+    "processes": 3000,
+    "users": 100,
+    "fields": 1000,
+    "seed": 33,
+    "rttMs": 80,
+    "jitterMs": 20,
+    "warmup": 100,
+    "durationNs": 8321739700,
+    "warmupNs": 323064500,
+    "drainNs": 291202500,
+    "restart": "not measured",
+    "database": "memory"
+  },
+  "operations": {
+    "ack": {
+      "completed": 0,
+      "timeout": 0,
+      "errors": 0,
+      "http429": 0,
+      "expectedInvisible": 0,
+      "incomplete": 0,
+      "p99Ms": null,
+      "completedPerSecond": 0,
+      "unavailable": "external owner and durable storage required"
+    },
+    "decision": {
+      "completed": 3000,
+      "timeout": 0,
+      "errors": 0,
+      "http429": 0,
+      "expectedInvisible": 0,
+      "incomplete": 0,
+      "p99Ms": 100.7195,
+      "completedPerSecond": 360.5015427242936
+    },
+    "page": {
+      "completed": 3000,
+      "timeout": 0,
+      "errors": 0,
+      "http429": 0,
+      "expectedInvisible": 0,
+      "incomplete": 0,
+      "p99Ms": 108.5778,
+      "completedPerSecond": 360.5015427242936
+    },
+    "status": {
+      "completed": 3000,
+      "timeout": 0,
+      "errors": 0,
+      "http429": 0,
+      "expectedInvisible": 0,
+      "incomplete": 0,
+      "p99Ms": 100.7195,
+      "completedPerSecond": 360.5015427242936
+    },
+    "visibility": {
+      "completed": 0,
+      "timeout": 0,
+      "errors": 0,
+      "http429": 0,
+      "expectedInvisible": 0,
+      "incomplete": 0,
+      "p99Ms": null,
+      "completedPerSecond": 0,
+      "unavailable": "external owner and durable storage required"
+    }
+  }
+}

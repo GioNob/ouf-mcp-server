@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"unicode/utf16"
@@ -188,14 +189,17 @@ func (m *RowModel) validateV2(doc map[string]any) error {
 				return ErrProfile
 			}
 			if n["kind"] == "LIST" {
-				if len(leaf.DependsOn) != 0 || leaf.Target["propertyIri"] != "urn:ns:dcterms:identifier" || n["scope"] != nil && !attested {
+				if n["scope"] != nil && !attested {
+					return errors.New("LIST_ATTESTATION")
+				}
+				if len(leaf.DependsOn) != 0 || leaf.Target["propertyIri"] != "urn:ns:dcterms:identifier" {
 					return ErrProfile
 				}
 			} else {
 				k := n["listField"].(string)
 				producer, _ := m.LeafByField[k]["nativeList"].(map[string]any)
 				if !same(k) || producer["kind"] != "LIST" {
-					return ErrProfile
+					return errors.New("LIST_DEPENDENCY")
 				}
 			}
 		}
@@ -209,7 +213,7 @@ func (m *RowModel) validateV2(doc map[string]any) error {
 				arg := in.(map[string]any)
 				k := arg["fieldName"].(string)
 				if seen[k] || k != f && !same(k) || con["constructorId"] == "TEXT_JOIN_V1" && m.Fields[k]["type"] != "string" {
-					return ErrProfile
+					return errors.New("INPUT_DEPENDENCY")
 				}
 				seen[k], roles[arg["role"].(string)] = true, true
 			}
@@ -229,7 +233,7 @@ func (m *RowModel) validateV2(doc map[string]any) error {
 				return ErrProfile
 			}
 			if !validCodeCoverage(c, pin, m.Fields[f], m.Source.Mode) {
-				return ErrProfile
+				return errors.New("CODELIST_COVERAGE")
 			}
 		}
 	}

@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -104,6 +105,14 @@ type reconcileReply struct {
 	Version                                       int64
 }
 
+// Only an owner reason code may cross the chat boundary, never owner prose.
+var rowReasonCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+
+type rowRejection struct{ code string }
+
+func (e rowRejection) Error() string { return e.code }
+func (e rowRejection) Unwrap() error { return ErrConflict }
+
 func ownerReceipt(raw []byte, hash string) (reconcileReply, error) {
 	var r reconcileReply
 	var fields map[string]json.RawMessage
@@ -120,10 +129,10 @@ func ownerReceipt(raw []byte, hash string) (reconcileReply, error) {
 		}
 		return r, ErrUnavailable
 	case "REJECTED":
-		if len(fields) != 3 || fields["code"] == nil || strings.TrimSpace(r.Code) == "" {
+		if len(fields) != 3 || fields["code"] == nil || !rowReasonCode.MatchString(r.Code) {
 			return r, ErrProfile
 		}
-		if r.Code == "IDEMPOTENCY_KEY_REUSE" {
+		if r.Code == "IDEMPOTENCY_KEY_REUSE" || r.Code == "ONB_COMMAND_KEY_CONFLICT" {
 			return r, ErrKeyReuse
 		}
 		return r, ErrConflict
@@ -243,6 +252,9 @@ func (c Coordinator) lookupRowReceipt(ctx context.Context, i orchestration.Ident
 		if settleErr := settler.SettleSourceAPIDispatch(ctx, i, mut.CommandKey, intent.AdmissionKey, outcome); settleErr != nil {
 			return receipt, settleErr
 		}
+	}
+	if err == ErrConflict && receipt.Status == "REJECTED" {
+		return receipt, rowRejection{receipt.Code}
 	}
 	return receipt, err
 }

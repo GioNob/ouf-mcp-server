@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 : "${OLD_IMAGE:?deployed image ID required}" "${NEW_IMAGE:?candidate image ID required}" "${SOURCE_API_PROBE:?candidate Source API test binary required}"
+if [[ -n "${ROW_D080_PROBE:-}" ]]; then
+  : "${ROW_D080_PREDECESSOR:?approved deployed image digest required}"
+  [[ "$OLD_IMAGE" =~ ^sha256:[0-9a-f]{64}$ && "$OLD_IMAGE" == "$ROW_D080_PREDECESSOR" ]]
+  [[ "$NEW_IMAGE" =~ ^sha256:[0-9a-f]{64}$ && "$NEW_IMAGE" != "$OLD_IMAGE" ]]
+  [[ -f "$ROW_D080_PROBE" && -z "${TABLE_DRAFT_PROBE:-}" ]]
+fi
 dir=$(cd "$(dirname "$0")" && pwd)
 scope="d080-${GITHUB_RUN_ID:-local}-$$"
 db="$scope-db"
@@ -36,9 +42,11 @@ source_api_probe() {
     "$NEW_IMAGE" -test.run '^TestPredecessorReturnSourceAPIRead$' -test.v
 }
 
+# Shared disposable database profile for migration and adapter probes.
+fixture_admin_url='postgres://postgres@127.0.0.1/mcp_test?sslmode=disable'
 migrate() {
   docker run "${shared[@]}" --rm \
-    -e 'MCP_DATABASE_URL=postgres://postgres@127.0.0.1/mcp_test?sslmode=disable' "$1" migrate
+    -e "MCP_DATABASE_URL=$fixture_admin_url" "$1" migrate
 }
 schema() { sql -c 'select max(version) from ouf_mcp.schema_migration'; }
 schema_history() {
@@ -159,10 +167,44 @@ probe read-predecessor
 probe seed candidate
 new_witness=$(witness candidate)
 
+if [[ -n "${ROW_D080_PROBE:-}" ]]; then
+  # The only candidate writer after shutdown is this one-shot test binary.
+  stop
+  docker run "${shared[@]}" --rm --entrypoint /app/row.test \
+    -v "$ROW_D080_PROBE:/app/row.test:ro" \
+    -e "MCP_TEST_DATABASE_URL=$fixture_admin_url" \
+    -e MCP_TEST_ROW_D080=1 "$NEW_IMAGE" -test.run '^TestRowModelD080$' -test.v
+  row_witness() {
+    sql <<'SQL'
+select p.analysis_id,p.revision,p.profile,m.state,m.reason_code,
+ (select jsonb_agg(to_jsonb(i) order by i.command_key) from ouf_mcp.source_api_intent i
+   where i.arguments->>'batchId'=p.analysis_id)
+from ouf_mcp.profile_analysis p
+join ouf_mcp.analysis_batch_mandate m using(analysis_id)
+where p.profile->>'mode'='API_SCHEMA_V1'
+ and (select count(*) from ouf_mcp.source_api_intent i where i.arguments->>'batchId'=p.analysis_id)=2
+ and p.profile#>>'{row,Contracts,Model}'='ouf.row-model.v2'
+ and m.state='REVOKED' and m.reason_code='MANDATE_REVOKED' and m.control_due is null
+ and not exists(select from ouf_mcp.analysis_batch_column b where b.analysis_id=p.analysis_id);
+SQL
+  }
+  isolated=$(row_witness)
+  [[ -n "$isolated" && "$isolated" != *$'\n'* ]]
+  row_id=${isolated%%|*}
+  [[ "$row_id" =~ ^[0-9a-f]{64}$ ]]
+  start "$OLD_IMAGE" predecessor-return
+  probe row-denied "$row_id"
+  verify_return
+  probe row-denied "$row_id"
+  [[ "$(row_witness)" == "$isolated" ]]
+  echo "PASS row predecessor return, revoked scope isolated and legacy reads, writes and retry preserved"
+  exit 0
+fi
+
 if [[ -n "${TABLE_DRAFT_PROBE:-}" ]]; then
   docker run "${shared[@]}" --rm --entrypoint /app/table-draft.test \
     -v "$TABLE_DRAFT_PROBE:/app/table-draft.test:ro" \
-    -e 'MCP_TEST_DATABASE_URL=postgres://postgres@127.0.0.1/mcp_test?sslmode=disable' \
+    -e "MCP_TEST_DATABASE_URL=$fixture_admin_url" \
     -e 'MCP_TEST_TABLE_PREDECESSOR_RETURN=1' \
     "$NEW_IMAGE" -test.run '^TestTableDraft(PostgresCASReplayAndCrash|OrdinalQueryUsesPrimaryKey|PostgresActiveMandateForPredecessorReturn)$' -test.v
   table_checkpoint() {

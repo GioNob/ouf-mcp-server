@@ -343,7 +343,7 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 			}
 		}
 	}
-	if !CanonicalUUID(start.Row.PracticeRef) || start.Row.PracticeRef == uuid.Nil.String() {
+	if !CanonicalUUID(start.Row.PracticeRef) || start.Row.PracticeRef == uuid.Nil.String() || start.Row.PracticeRef == start.Row.ModelID {
 		return out, ErrScope
 	}
 	m, p, err := c.readRow(ctx, i, start)
@@ -393,7 +393,7 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 	}
 	v2 := p.Contracts.Model == rowV2
 	if v2 && (a.View == "SEARCH" || a.View == "COMPARE" || a.View == "ROW_MODEL") {
-		if (a.View != "ROW_MODEL" || a.Offset != 0) && a.ExpectedRevision != p.Current.Revision {
+		if (a.View != "ROW_MODEL" || a.Offset != 0 || a.ExpectedRevision != 0) && a.ExpectedRevision != p.Current.Revision {
 			return RowResult{}, ErrConflict
 		}
 		if (p.Pending.View != "" || a.Offset != 0) && p.Pending != (RowPage{a.View, a.Term, a.Offset, a.Alternative}) {
@@ -453,6 +453,9 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 		offset, err := fit(RowResult{Model: m, Progress: p, Receipt: p.Current})
 		if err != nil {
 			return RowResult{}, err
+		}
+		if offset < 0 || offset > 0 && (offset <= a.Offset || offset-a.Offset > BatchMaxItems || offset >= len(m.Plan.Leaves)) {
+			return RowResult{}, ErrCursor
 		}
 		if offset > 0 && (v2 || p.Current.Station == "COMPARE" || p.Current.Station == "PROPOSE") {
 			p.Pending = RowPage{a.View, a.Term, offset, a.Alternative}

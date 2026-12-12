@@ -424,6 +424,10 @@ func ValidateID(id string) error {
 	return nil
 }
 func SafeError(err error) string {
+	var rejected rowRejection
+	if errors.As(err, &rejected) && rowReasonCode.MatchString(rejected.code) {
+		return rejected.code
+	}
 	var unit UnitError
 	if errors.As(err, &unit) && OwnerUnitError(string(unit)) != nil {
 		return string(unit)

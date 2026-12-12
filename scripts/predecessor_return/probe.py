@@ -265,6 +265,13 @@ if __name__ == "__main__":
             Path("/tmp/predecessor.json").write_text(json.dumps(saved))
         case ["read-predecessor"]:
             verify_analysis("predecessor", "candidate")
+        case ["row-denied", analysis_id]:
+            # The historical principal must never read the isolated v2 scope.
+            result = rpc("tools/call", name="source.analysis.read",
+                         arguments={"analysisId": analysis_id})
+            assert result.get("isError") is True
+            response = json.dumps(result)
+            assert all(key not in response for key in ("practiceRef", "reviewUrl", "readingHash", "receiptRef"))
         case ["return"]:
             verify_return()
         case ["seed-batch", analysis_id]:
