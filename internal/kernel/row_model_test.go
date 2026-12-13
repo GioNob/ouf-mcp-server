@@ -280,10 +280,16 @@ func (rowAuth) Authorize(_ context.Context, req orchestration.AuthorizationReque
 }
 
 func TestRowModelStations(t *testing.T) {
+	t.Setenv(manifest.RowModelPeriodicSetting, "false")
 	t.Run("v1", func(t *testing.T) { runRowStations(t, false, false) })
 	t.Run("unselected", func(t *testing.T) { runRowStations(t, false, true) })
 	t.Run("v2", func(t *testing.T) { runRowStations(t, true, false) })
 	t.Run("direct", func(t *testing.T) { runRowStations(t, true, true) })
+}
+
+func TestPeriodicResumeRowNextSDK(t *testing.T) {
+	t.Setenv(manifest.RowModelPeriodicSetting, "true")
+	runRowStations(t, true, false)
 }
 
 func installRowUnit(t *testing.T, tenant string, ref analysis.UnitProfileRef) {
@@ -330,6 +336,7 @@ func runRowStations(t *testing.T, v2, direct bool) {
 		t.Fatal(err)
 	}
 	t.Setenv(manifest.RowModelSetting, "true")
+	periodic := manifest.RowModelPeriodicEnabled() && v2
 	t.Setenv(analysis.TableCatalogSetting, doc.Catalog.Hash)
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
 	store := &rowFixtureStore{ownerResults: map[string]orchestration.AdmissionDecision{}, attempts: map[uuid.UUID]string{}, modelID: doc.AnalysisID, SourceAPIIntents: &apiRailStore{intents: map[string]orchestration.SourceAPIIntent{}}, receipts: map[analysis.RowCommand]analysis.RowReceipt{}}
@@ -371,6 +378,10 @@ func runRowStations(t *testing.T, v2, direct bool) {
 				registerAnalysisTool(server, c, snapshot, service)
 			case "ouf.wait":
 				server.registerWait(c)
+			case "source.api.read":
+				if periodic {
+					registerSourceAPI(server, c, snapshot, service)
+				}
 			}
 		}
 		sdk.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
@@ -405,7 +416,8 @@ func runRowStations(t *testing.T, v2, direct bool) {
 			t.Fatalf("%s error=%v: %v", tool, r.IsError, body)
 		}
 		raw, _ := json.Marshal(body)
-		if strings.Contains(string(raw), "requestHash") || strings.Contains(string(raw), "practiceRef") || strings.Contains(string(raw), "expectedVersion") {
+		if strings.Contains(string(raw), "requestHash") || strings.Contains(string(raw), "expectedVersion") ||
+			strings.Contains(string(raw), "practiceRef") && (!periodic || strings.Count(string(raw), "practiceRef") != 1) {
 			t.Fatal("private intent in chat")
 		}
 		if data, ok := body["data"].(nextstep.Object); ok {
@@ -804,14 +816,34 @@ func runRowStations(t *testing.T, v2, direct bool) {
 	}
 	call(read, resume, true)
 	owner.alter = nil
+	checkCompletion := func(out nextstep.Object) {
+		t.Helper()
+		next := out["next"].(nextstep.Object)
+		if !periodic {
+			if next["action"] != "DONE" {
+				t.Fatal(next)
+			}
+			return
+		}
+		args, _ := next["arguments"].(nextstep.Object)
+		if next["action"] != "CALL_TOOL" || next["tool"] != "source.api.read" || len(args) != 2 ||
+			args["view"] != "OPEN" || args["practiceRef"] != owner.practice {
+			t.Fatal(next)
+		}
+	}
 	complete := call("ouf.wait", newWait["arguments"], false)
-	if complete["changed"] != true || complete["next"].(nextstep.Object)["action"] != "DONE" || len(complete["observation"].(nextstep.Object)["obligations"].([]any)) != 4 {
+	if complete["changed"] != true || len(complete["observation"].(nextstep.Object)["obligations"].([]any)) != 4 {
 		t.Fatal(complete)
 	}
+	checkCompletion(complete)
+	if periodic {
+		s = session()
+	}
 	final := call(read, resume, false)
-	if final["station"] != "ATTESA_LOTTO" || final["next"].(nextstep.Object)["action"] != "DONE" || len(final["data"].(nextstep.Object)["obligations"].([]any)) != 4 {
+	if final["station"] != "ATTESA_LOTTO" || len(final["data"].(nextstep.Object)["obligations"].([]any)) != 4 {
 		t.Fatal(final)
 	}
+	checkCompletion(final)
 	if replay := call(plan, start, false); replay["basisHash"] != initial["basisHash"] {
 		t.Fatal(replay)
 	}

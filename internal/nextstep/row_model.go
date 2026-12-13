@@ -64,6 +64,23 @@ func (e Engine) RowNext(id string, p analysis.RowProgress, expires time.Time) Ob
 		next["actor"] = "HUMAN_THS"
 		return next
 	case "ATTESA_LOTTO":
+		if p.PeriodicResume && analysis.RowPeriodicConfigured() {
+			args := Object{"view": "OPEN"}
+			message := "Piano confermato in THS. Leggi la pratica per verificare il prossimo passo."
+			if p.PracticeRef != "" {
+				args["practiceRef"] = p.PracticeRef
+			} else {
+				message = "Piano confermato in THS. Leggi le pratiche autorizzate e chiedi quale riprendere."
+			}
+			if e.Valid == nil || !e.Valid(apiRead, args) {
+				return invalidAPIResult()
+			}
+			next := e.ownerCall("ATTESA_LOTTO", apiRead, args, nil)
+			if next["action"] == "CALL_TOOL" {
+				next["userMessage"] = message
+			}
+			return next
+		}
 		next := step("DONE", "ATTESA_LOTTO", "Piano confermato in THS. Le verifiche differite restano in attesa del lotto. Nessuna acquisizione avviata.")
 		next["outcome"] = "SUCCEEDED"
 		return next

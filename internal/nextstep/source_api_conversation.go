@@ -1,6 +1,7 @@
 package nextstep
 
 import (
+	"encoding/json"
 	"maps"
 	"time"
 
@@ -30,6 +31,68 @@ func selectFields(obs Object, fields ...string) Object {
 
 func apiPracticeRead(obs Object) Object {
 	return Object{"view": "OPEN", "practiceRef": obs["practiceRef"]}
+}
+
+func periodicPractice(obs Object) bool {
+	if !manifest.RowModelPeriodicEnabled() || obs["sourceId"] == nil || obs["practiceRef"] == nil {
+		return false
+	}
+	var unit analysis.UnitProfileRef
+	raw, err := json.Marshal(obs["unitProfileRef"])
+	return err == nil && json.Unmarshal(raw, &unit) == nil && unit.Valid() && analysis.RowPeriodicUnit(unit)
+}
+
+// A publication-scoped observation identifies the periodic view. Recovery
+// keeps its incident selectors and its separate state machine.
+func PeriodicRunView(tool string, input, obs Object) bool {
+	if !manifest.RowModelPeriodicEnabled() || input["incidentKey"] != nil || obs["incidentKey"] != nil || obs["noticeStatus"] != nil {
+		return false
+	}
+	switch obs["state"] {
+	case "TIME_ZERO_RUNNING", "TIME_ZERO_COMPLETE":
+		return input["publicationId"] != nil || obs["publicationId"] != nil || periodicPractice(obs)
+	case "DELTA_RUNNING", "DELTA_COMPLETE":
+		return tool == apiDelta && input["publicationRef"] != nil ||
+			tool == "ouf.ingestion.status" && input["runId"] != nil && obs["publicationId"] != nil
+	}
+	return false
+}
+
+func PeriodicRunProven(input, obs Object, now time.Time) bool {
+	if !analysis.RowPeriodicConfigured() || sourceAPIString(obs, "sourceId") == "" ||
+		sourceAPIString(obs, "publicationId") == "" || sourceAPIString(obs, "publicationRef") == "" {
+		return false
+	}
+	for _, field := range []string{"sourceId", "publicationId", "publicationRef", "collection", "practiceRef", "runId"} {
+		if input[field] != nil && !sameJSON(input[field], obs[field]) {
+			return false
+		}
+	}
+	if input["pollDeadline"] != nil {
+		cutoff, err := time.Parse(time.RFC3339Nano, sourceAPIString(input, "pollDeadline"))
+		if err != nil || !now.Before(cutoff) {
+			return false
+		}
+	}
+	switch obs["state"] {
+	case "TIME_ZERO_RUNNING":
+		return obs["deadline"] != nil
+	case "TIME_ZERO_COMPLETE":
+		return sourceAPIString(obs, "runId") != "" && sourceAPIString(obs, "confirmedCheckpointRef") != "" &&
+			obs["positionConfirmed"] == true && obs["udpHandoffConfirmed"] == true
+	case "DELTA_RUNNING":
+		return input["publicationId"] == nil && input["practiceRef"] == nil &&
+			sourceAPIString(obs, "runId") != "" && obs["deadline"] != nil
+	case "DELTA_COMPLETE":
+		return input["publicationId"] == nil && input["practiceRef"] == nil &&
+			sourceAPIString(obs, "runId") != "" && sourceAPIString(obs, "confirmedCheckpointRef") != "" && obs["definitive"] == true
+	}
+	return false
+}
+
+func sourceAPIString(obs Object, key string) string {
+	value, _ := obs[key].(string)
+	return value
 }
 
 // An alternative without arguments invites the agent to collect the user's
@@ -136,11 +199,23 @@ func (e Engine) apiPractices(input, obs Object) Object {
 }
 
 func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
-	if obs["schema"] != apiConversation {
+	if obs["schema"] != apiConversation || input["practiceRef"] != nil && input["practiceRef"] != obs["practiceRef"] {
 		return invalidAPIResult()
 	}
 	practice := apiPracticeRead(obs)
+	if tool == apiRead && input["view"] == "OPEN" && input["practiceRef"] == nil && input["commandKey"] == nil && periodicPractice(obs) {
+		const reason = "SOURCE_API_PRACTICE_SELECTION_REQUIRED"
+		if !e.Valid(apiRead, practice) {
+			return invalidAPIResult()
+		}
+		return Block(reason, "", "Conferma quale pratica vuoi riprendere.",
+			manualOption{tool: apiRead, reason: reason, args: practice, message: "Riprendi la pratica selezionata."})
+	}
 	run := selectFields(obs, "sourceId", "publicationRef", "publicationId", "runId", "practiceRef", "canonicalType")
+	periodic := PeriodicRunView(tool, input, obs)
+	if periodic && !PeriodicRunProven(input, obs, e.clock()) {
+		return invalidAPIResult()
+	}
 	const status = "ouf.ingestion.status"
 	switch obs["state"] {
 	case "EMPTY":
@@ -195,28 +270,55 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 	case "ANALYSIS_PENDING", "CHANGES_REQUESTED":
 		return e.apiCall("ANALYSIS_SUMMARY", "source.analysis.read", Object{"analysisId": obs["analysisId"], "view": "SUMMARY"})
 	case "REVIEW_REQUIRED":
+		const review = "source.onboarding.review.prepare"
 		args := selectFields(obs, "sourceId", "onboardingVersionId", "expectedVersion", "analysisId", "unitProfileRef")
-		return e.apiOwnerCommand("PREPARE_SOURCE_REVIEW", "source.onboarding.review.prepare", args, obs)
+		if periodicPractice(obs) {
+			args["commandKey"] = obs["commandKey"]
+			if len(args) != 6 || !e.Valid(review, args) {
+				return invalidAPIResult()
+			}
+			if obs["executionProposalRequired"] == true {
+				const reason = "EXECUTION_PROPOSAL_REQUIRED"
+				return Block(reason, "", "Completa la proposta con le evidenze verificate per la revisione corrente.",
+					manualOption{tool: review, reason: reason, args: args, message: "Completa executionProposal usando i riferimenti verificati."})
+			}
+			return e.apiCall("PREPARE_SOURCE_REVIEW", review, args)
+		}
+		return e.apiOwnerCommand("PREPARE_SOURCE_REVIEW", review, args, obs)
 	case "REVIEW_PENDING":
 		return e.apiHuman("SOURCE_REVIEW", "APPROVE_OR_REJECT", practice, obs)
 	case "CADENCE_REQUIRED":
 		if len(selectFields(obs, "practiceRef", "collection", "sourceId", "onboardingVersionId", "expectedVersion")) != 5 {
 			return invalidAPIResult()
 		}
-		return e.apiInput("SOURCE_API_CADENCE_REQUIRED", apiCadence, "Ogni quanto vuoi acquisire questa collezione?")
+		return e.apiInput("SOURCE_API_CADENCE_REQUIRED", apiCadence, "Ogni quanto vuoi acquisire questa collezione? Indica una durata ISO 8601 in secondi interi, da 60 a 2678400 secondi, e usa la chiave offerta.")
 	case "QUOTA_EXCEEDED":
-		return e.apiInput("SOURCE_API_QUOTA_EXCEEDED", apiCadence, "La cadenza supera la quota condivisa. Chiedi un intervallo sostenibile usando il limite e la stima indicati.")
+		return e.apiInput("SOURCE_API_QUOTA_EXCEEDED", apiCadence, "La cadenza supera la quota condivisa. Chiedi un nuovo intervallo usando il limite e la stima indicati, poi usa la nuova chiave offerta.")
 	case "TIME_ZERO_CONFIRMATION_REQUIRED":
 		if obs["publicationRef"] != nil && obs["collection"] != nil {
 			return e.apiHuman("SOURCE_API_TIME_ZERO_CONFIRMATION_REQUIRED", "CONFIRM_SOURCE_TIME_ZERO", practice, obs)
 		}
 	case "TIME_ZERO_RUNNING":
-		if run["sourceId"] != nil && run["publicationRef"] != nil && run["runId"] != nil {
+		if run["sourceId"] != nil && run["publicationRef"] != nil && (run["runId"] != nil || periodic && run["practiceRef"] != nil && run["canonicalType"] != nil) {
 			return e.apiPoll("SOURCE_API_TIME_ZERO_RUNNING", status, run, obs, input["pollDeadline"], "TIME_ZERO_COMPLETE", "FAILED", "BLOCKED", "ABORTED", "SCHEMA_CHANGED", "POSITION_LOST")
 		}
 	case "TIME_ZERO_COMPLETE":
 		if obs["positionConfirmed"] == true && obs["udpHandoffConfirmed"] == true && run["sourceId"] != nil && run["publicationRef"] != nil && run["runId"] != nil {
 			args := Object{"type": obs["canonicalType"], "publicationRef": obs["publicationRef"], "practiceRef": obs["practiceRef"]}
+			if periodic {
+				const reason = "SOURCE_API_TIME_ZERO_COMPLETE"
+				var options []manualOption
+				delta := selectFields(obs, "sourceId", "collection", "publicationRef")
+				if len(delta) == 3 && e.Valid(apiDelta, delta) {
+					options = append(options, manualOption{tool: apiDelta, reason: reason, args: delta, message: "Leggi lo stato della prossima acquisizione periodica."})
+				} else if tool == status && practice["practiceRef"] != nil && e.Valid(apiRead, practice) {
+					options = append(options, manualOption{tool: apiRead, reason: reason, args: practice, message: "Rileggi la pratica per recuperare la collezione e il prossimo stato."})
+				}
+				if e.Valid("urban.object.search", args) {
+					options = append(options, manualOption{tool: "urban.object.search", reason: reason, args: args, message: "Cerca gli oggetti della pubblicazione confermata."})
+				}
+				return Block(reason, "", "Il tempo zero è concluso.", options...)
+			}
 			return e.apiCall("SOURCE_API_TIME_ZERO_COMPLETE", "urban.object.search", args)
 		}
 	case "SELECTION_COMPLETE":
@@ -254,6 +356,10 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 	case "POSITION_LOST":
 		return apiPositionLost(obs)
 	case "REJECTED":
+		if periodicPractice(obs) && e.Valid(apiRead, practice) {
+			return Block("SOURCE_REJECTED", "", "La proposta è stata respinta. Rileggi la pratica per verificare le opzioni correnti.",
+				manualOption{tool: apiRead, reason: "SOURCE_REJECTED", args: practice, message: "Rileggi lo stato della pratica."})
+		}
 		return apiDone("SOURCE_REJECTED", "La proposta è stata respinta. La collezione resta ferma.", "REJECTED_BY_HUMAN")
 	case "BLOCKED", "FAILED", "ABORTED":
 		return ManualBlock("RUN_REVIEW_REQUIRED", "Verifica il motivo del fermo con il responsabile della fonte.", "OPERATOR")

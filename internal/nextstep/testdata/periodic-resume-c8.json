@@ -1,0 +1,38 @@
+{
+  "args": {
+    "open": {
+      "view": "OPEN",
+      "practiceRef": "10000000-0000-4000-8000-000000000030"
+    },
+    "cadence": {
+      "practiceRef": "10000000-0000-4000-8000-000000000030",
+      "collection": "sportelli",
+      "sourceId": "fonte-a",
+      "onboardingVersionId": "10000000-0000-4000-8000-000000000031",
+      "expectedVersion": 4,
+      "pollInterval": "PT1M",
+      "commandKey": "10000000-0000-4000-8000-000000000032"
+    },
+    "status": {
+      "sourceId": "fonte-a",
+      "publicationId": "10000000-0000-4000-8000-000000000002",
+      "publicationRef": "bundle-a:1:sha256:4333d880d7e2f1bfe343268c0e1f99165f38b5fd1bc812aed41cec0477f8246e",
+      "practiceRef": "10000000-0000-4000-8000-000000000030",
+      "canonicalType": "Sportello"
+    },
+    "delta": {
+      "sourceId": "fonte-a",
+      "collection": "sportelli",
+      "publicationRef": "bundle-a:1:sha256:4333d880d7e2f1bfe343268c0e1f99165f38b5fd1bc812aed41cec0477f8246e"
+    }
+  },
+  "receipt": {
+    "publicationId": "10000000-0000-4000-8000-000000000002",
+    "publicationRef": "bundle-a:1:sha256:4333d880d7e2f1bfe343268c0e1f99165f38b5fd1bc812aed41cec0477f8246e",
+    "receiptId": "10000000-0000-4000-8000-000000000004",
+    "runId": "10000000-0000-4000-8000-000000000021",
+    "confirmedCheckpointRef": "api-position:10000000-0000-4000-8000-000000000003/2",
+    "positionConfirmed": true,
+    "udpHandoffConfirmed": true
+  }
+}

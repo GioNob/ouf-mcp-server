@@ -40,6 +40,7 @@ type WaitRef struct {
 	Incident       string   `json:"ik,omitempty"`
 	ObservedSchema string   `json:"os,omitempty"`
 	RevisionParent string   `json:"rp,omitempty"`
+	PeriodicScope  string   `json:"ps,omitempty"`
 }
 
 type Signer struct {
@@ -110,6 +111,23 @@ func (r WaitRef) MatchesResource(obs Object) bool {
 	if r.Incident != "" && obs["incidentKey"] != r.Incident {
 		return false
 	}
+	if r.PeriodicScope != "" {
+		if r.Read == apiRead {
+			return obs["practiceRef"] == r.Args["practiceRef"] && periodicPractice(obs) &&
+				r.PeriodicScope == periodicReviewScope(r.Decision, obs)
+		}
+		switch ObservedState(obs) {
+		case "TIME_ZERO_RUNNING", "TIME_ZERO_COMPLETE":
+			if r.State != "TIME_ZERO_RUNNING" {
+				return false
+			}
+		case "DELTA_RUNNING", "DELTA_COMPLETE":
+			if r.State != "DELTA_RUNNING" {
+				return false
+			}
+		}
+		return r.PeriodicScope == periodicRunScope(obs) && (r.Args["runId"] == nil || obs["runId"] == r.Args["runId"])
+	}
 	for _, field := range []string{"requestId", "jobId", "analysisId", "handoffId", "sourceId", "onboardingVersionId", "commandKey", "proposalId", "reviewBatchId", "practiceRef", "collection", "publicationRef", "incidentKey"} {
 		if expected, bound := r.Args[field]; bound {
 			if current, present := obs[field]; present {
@@ -130,6 +148,13 @@ func (r WaitRef) MatchesResource(obs Object) bool {
 }
 
 func (r WaitRef) Block(reason, message string) Object {
+	if reason == "WAIT_DEADLINE_EXPIRED" && r.PeriodicScope != "" && r.Read == "ouf.ingestion.status" {
+		if r.Args["practiceRef"] != nil {
+			r.Read, r.Args = apiRead, apiPracticeRead(r.Args)
+		} else {
+			return ManualBlock(reason, message, "OPERATOR")
+		}
+	}
 	s := Block(reason, r.Read, message)
 	s["alternatives"].([]Object)[0]["arguments"] = r.Args
 	if reason == "WAIT_DEADLINE_EXPIRED" && r.Read == "source.file.upload.status" {
@@ -276,6 +301,14 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 		// legitimately change when the human decision is applied.
 		ref.Resource = ""
 	}
+	if r.Tool == apiRead && periodicPractice(obs) &&
+		(r.Decision == "APPROVE_OR_REJECT" || r.Decision == "CONFIRM_SOURCE_TIME_ZERO") {
+		if obs["onboardingVersionId"] == nil || obs["collection"] == nil || obs["analysisId"] == nil ||
+			r.Decision == "CONFIRM_SOURCE_TIME_ZERO" && obs["publicationRef"] == nil {
+			return manual("WAIT_OBSERVATION_REQUIRED", "Verifica pratica, unità e versione della decisione nella THS.")
+		}
+		ref.PeriodicScope = periodicReviewScope(r.Decision, obs)
+	}
 	if r.Tool == apiDelta {
 		ref.Incident, _ = obs["incidentKey"].(string)
 		ref.ObservedSchema, _ = obs["observedSchemaRef"].(string)
@@ -346,6 +379,18 @@ func argumentDigest(args Object) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
+func periodicReviewScope(decision string, obs Object) string {
+	scope := selectFields(obs, "practiceRef", "analysisId", "sourceId", "unitProfileRef", "onboardingVersionId", "collection")
+	if decision == "CONFIRM_SOURCE_TIME_ZERO" {
+		scope["publicationRef"] = obs["publicationRef"]
+	}
+	return argumentDigest(scope)
+}
+
+func periodicRunScope(obs Object) string {
+	return argumentDigest(selectFields(obs, "sourceId", "publicationId", "publicationRef"))
+}
+
 // Machine observations may have no owner-supplied version. A digest of
 // the bounded projection still identifies a changed result in that case.
 func PollVersion(obs Object) string {
@@ -379,6 +424,9 @@ func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time)
 	deadline, _ := next["deadline"].(string)
 	ref := WaitRef{Read: read, Args: args, Reason: reason, Terminal: next["terminalStates"].([]string),
 		NotBefore: due.UTC().Format(time.RFC3339Nano), Deadline: deadline, State: ObservedState(obs), Version: PollVersion(obs)}
+	if read == "ouf.ingestion.status" && PeriodicRunView(read, args, obs) {
+		ref.PeriodicScope = periodicRunScope(obs)
+	}
 	if read == "ouf.ingestion.status" {
 		ref.Resource = Resource(obs)
 	}

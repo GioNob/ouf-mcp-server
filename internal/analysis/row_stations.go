@@ -26,6 +26,8 @@ type RowPage struct {
 }
 
 type RowProgress struct {
+	// Available only on the fresh, identity-scoped owner read.
+	PeriodicResume                                                       bool `json:"-"`
 	Contracts                                                            RowContracts
 	Mutation                                                             *RowMutation `json:",omitempty"`
 	PracticeRef, Suspended                                               string
