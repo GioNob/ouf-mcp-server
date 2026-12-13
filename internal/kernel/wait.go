@@ -229,7 +229,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	}()
 	stop := func(code string) *mcp.CallToolResult {
 		next := ref.Block(code, "Consulta lo stato aggiornato della decisione.")
-		if machine {
+		// Preserve the same manual OPEN as RestoreArgs when expiry occurs after admission.
+		manualOpen := code == "WAIT_DEADLINE_EXPIRED" && ref.PeriodicScope != "" && ref.Read == "ouf.ingestion.status" && ref.Args["practiceRef"] != nil
+		if machine && !manualOpen {
 			next = nextstep.ManualBlock(code, "Verifica la disponibilità dell’attesa prima di riprendere il lavoro.", "OPERATOR")
 		}
 		result := waitResult(false, nil, next)

@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1048,21 +1049,22 @@ func testPeriodicContinuations(t *testing.T, session *mcp.ClientSession, server 
 			t.Fatal(next)
 		}
 	})
-	pollAt := func(t *testing.T, past time.Time) nextstep.Object {
+	periodicRun := maps.Clone(run)
+	delete(periodicRun, "runId")
+	pollAt := func(t *testing.T, past time.Time, running nextstep.Object) nextstep.Object {
 		t.Helper()
 		e := server.engine(context.WithValue(t.Context(), identityKey{}, identity))
 		e.Now = func() time.Time { return past }
-		obs := maps.Clone(run)
-		delete(obs, "runId")
+		obs := maps.Clone(running)
 		obs["state"], obs["deadline"] = "TIME_ZERO_RUNNING", past.Add(time.Minute).Format(time.RFC3339Nano)
 		poll := e.Evaluate(server.tools[read].capability, manifest.Policy{}, open["arguments"].(nextstep.Object), obs, false)
-		if poll["tool"] != "ouf.wait" {
+		if poll["action"] != "POLL" || poll["tool"] != "ouf.wait" {
 			t.Fatal(poll)
 		}
 		return poll
 	}
 	t.Run("B4SignedPublication", func(t *testing.T) {
-		poll := pollAt(t, time.Now().Add(-30*time.Second))
+		poll := pollAt(t, time.Now().Add(-30*time.Second), periodicRun)
 		reply = maps.Clone(run)
 		delete(reply, "unitProfileRef")
 		out, next := step(t, poll, false)
@@ -1089,7 +1091,7 @@ func testPeriodicContinuations(t *testing.T, session *mcp.ClientSession, server 
 		}
 	})
 	t.Run("B4SignedDrift", func(t *testing.T) {
-		poll := pollAt(t, time.Now().Add(-30*time.Second))
+		poll := pollAt(t, time.Now().Add(-30*time.Second), periodicRun)
 		installRowUnit(t, "other-tenant", ref)
 		before := dispatches
 		out, _ := step(t, poll, true)
@@ -1097,14 +1099,52 @@ func testPeriodicContinuations(t *testing.T, session *mcp.ClientSession, server 
 			t.Fatal(out)
 		}
 	})
+	checkManualOpen := func(t *testing.T, next nextstep.Object) {
+		t.Helper()
+		args := option(t, next, read)["arguments"].(nextstep.Object)
+		if next["reasonCode"] != "WAIT_DEADLINE_EXPIRED" || !maps.Equal(args, open["arguments"].(nextstep.Object)) {
+			t.Fatal(next)
+		}
+	}
 	t.Run("B7Expired", func(t *testing.T) {
-		poll := pollAt(t, time.Now().Add(-2*time.Minute))
+		poll := pollAt(t, time.Now().Add(-2*time.Minute), periodicRun)
 		before := dispatches
 		_, next := step(t, poll, true)
 		if dispatches != before {
 			t.Fatal("expired poll dispatched a read")
 		}
-		if next["reasonCode"] != "WAIT_DEADLINE_EXPIRED" || option(t, next, read)["arguments"].(nextstep.Object)["practiceRef"] != owner.practice {
+		checkManualOpen(t, next)
+	})
+	expireDuringWait := func(t *testing.T, running nextstep.Object) nextstep.Object {
+		t.Helper()
+		// Hold the admitted read until the signed deadline, before owner dispatch.
+		var admitted atomic.Bool
+		previous := server.waits.claimRead
+		t.Cleanup(func() { server.waits.claimRead = previous })
+		server.waits.claimRead = func(ctx context.Context, _ orchestration.Identity, _ string, _ time.Duration, _ time.Time) (bool, error) {
+			admitted.Store(true)
+			<-ctx.Done()
+			return false, ctx.Err()
+		}
+		poll := pollAt(t, time.Now().Add(-59*time.Second), running)
+		before := dispatches
+		out, next := step(t, poll, true)
+		if !admitted.Load() || dispatches != before || out["changed"] != false || out["observation"] != nil {
+			t.Fatal("expected expiry during an admitted wait without owner dispatch")
+		}
+		return next
+	}
+	t.Run("B7ExpiresDuringWait", func(t *testing.T) {
+		checkManualOpen(t, expireDuringWait(t, periodicRun))
+	})
+	t.Run("B7NativeTimeZeroExpiresDuringWait", func(t *testing.T) {
+		native := maps.Clone(run)
+		delete(native, "publicationId")
+		delete(native, "unitProfileRef")
+		next := expireDuringWait(t, native)
+		options, _ := next["alternatives"].([]any)
+		if next["reasonCode"] != "WAIT_DEADLINE_EXPIRED" || next["action"] != "BLOCKED" || next["actor"] != "OPERATOR" ||
+			len(options) != 1 || options[0].(nextstep.Object)["action"] != "WAIT_FOR_HUMAN" {
 			t.Fatal(next)
 		}
 	})
