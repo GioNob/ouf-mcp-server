@@ -57,6 +57,8 @@ Privilegi per il collaudo da vuoto con catalogo senza upload, `ouf.system.status
 | Privilegi | Oggetti |
 |---|---|
 | `SELECT` | `schema_migration`, `source_api_intent`, `source_api_read_budget` |
+| `SELECT (attempt_id, evidence_state)` | `owner_evidence_inbox` |
+| `SELECT (attempt_id, incident_key, category, detail_code, created_at)` | `security_incident` |
 | `SELECT, INSERT` | `manifest_snapshot`, `attempt_admission_context`, `budget_object_debt` |
 | `SELECT, INSERT, DELETE` | `application_session` |
 | `SELECT, INSERT, UPDATE` | `budget_window`, `tool_attempt`, `idempotency_claim`, `budget_reservation`, `retry_equivalence_group`, `retry_guard` |
@@ -67,7 +69,9 @@ Server e worker richiedono insieme `MCP_OIDC_TOKEN_ENDPOINT`, `MCP_OIDC_CLIENT_I
 
 Proiettare ogni URL HTTPS dalla propria origine e dal percorso previsto, senza credenziali, query o frammenti. Il profilo su file richiede nomi qualificati o indirizzi espliciti. Tra host usare DNS instradabile con SAN corrispondente e CA nel trust store del processo. Il generatore verifica reti, flussi e ambito degli alias Docker. Il binario non dispone dell'inventario degli host.
 
-Le sonde `GET /health/live` e `GET /health/ready` restituiscono 204 in condizioni normali. La seconda controlla le versioni richieste nel DB. Verificare separatamente il catalogo su `/mcp`, una chiamata autorizzata a `ouf.system.status` prima e dopo il riavvio, i dinieghi, il refresh delle policy e il recupero. Riscontrare per ogni chiamata autorizzata il tentativo riuscito, la prenotazione riconciliata e l'evento di audit.
+Le sonde `GET /health/live` e `GET /health/ready` restituiscono 204 in condizioni normali. La seconda controlla le versioni richieste nel DB. Verificare separatamente il catalogo su `/mcp`, una chiamata autorizzata a `ouf.system.status` prima e dopo il riavvio, i dinieghi, il refresh delle policy e il recupero.
+
+Il Gateway del collaudo inoltra la chiamata a `POST /api/internal/v1/mcp/operations/status` sul binario MCP. L'API privata verifica la decisione e legge anche le colonne indicate per `owner_evidence_inbox` e `security_incident`. Per ogni chiamata verificare la risposta pubblica, il tentativo riuscito, la prenotazione riconciliata e l'evento di audit. A parità di richiesta, verificare che la fingerprint in `attempt_admission_context` resti stabile dopo il riavvio e sia assente dai log.
 
 Da Linux con toolchain e moduli locali, eseguire `GOTOOLCHAIN=local GOPROXY=off go test -count=1 -v ./cmd/ouf-mcp ./internal/adapter/postgres -run 'TestEmptyStart|TestMigrationHistory'`. `TestEmptyStartHTTPS` usa servizi TLS sintetici e l'SDK. `TestEmptyStartNative` compila il binario offline e crea un cluster PostgreSQL temporaneo su loopback. Richiede un utente non root e `initdb` e `pg_ctl` nel PATH. In loro assenza la prova viene saltata. Il test non usa il DB delle regressioni. Per `go test -count=1 ./...` riservare un secondo DB di test isolato a `MCP_TEST_DATABASE_URL`.
 

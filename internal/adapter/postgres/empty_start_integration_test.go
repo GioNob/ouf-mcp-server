@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -84,10 +85,14 @@ func emptyStartCatalogAndStatus(t *testing.T, ctx context.Context, addr string, 
 	if err != nil || result.IsError || len(result.Content) != 1 {
 		t.Fatal("authorized native status call failed")
 	}
-	var status struct{ Module, Status, VisibilityClass string }
+	var status struct {
+		Module, Status, VisibilityClass   string
+		Redacted, Partial, ActionRequired bool
+	}
 	content, ok := result.Content[0].(*mcp.TextContent)
 	if !ok || json.Unmarshal([]byte(content.Text), &status) != nil || status.Module != "MCP" ||
-		status.Status != "HEALTHY" || status.VisibilityClass != "PUBLIC_OPERATIONAL" {
+		status.Status != "HEALTHY" || status.VisibilityClass != "PUBLIC_OPERATIONAL" ||
+		!status.Redacted || status.Partial || status.ActionRequired {
 		t.Fatal("unexpected native status response")
 	}
 }
@@ -99,6 +104,88 @@ func emptyStartFile(t *testing.T, data string) string {
 		t.Fatal("fixture binding failed")
 	}
 	return path
+}
+
+func emptyStartForwardStatus(w http.ResponseWriter, r *http.Request, addr string, in orchestration.GatewayRequest) {
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+addr+"/api/internal/v1/mcp/operations/status", bytes.NewReader(in.Arguments))
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	// Restore the verified fixture claims that are omitted from the JSON envelope.
+	// Never copy the Gateway's bearer or accept a destination from the request.
+	req.Header.Set("Content-Type", "application/json")
+	for name, value := range map[string]string{
+		"Gateway-Verified": "true", "Authorization-Decision-Ref": in.AuthorizationDecisionRef,
+		"Service-Principal": in.Identity.ServicePrincipalID, "Principal-ID": in.Identity.PrincipalID,
+		"Tenant-ID": in.Identity.TenantID, "Actor-Type": in.Identity.ActorType,
+		"Authentication-Context-Ref": in.Identity.AuthenticationContextRef,
+		"Token-Issuer":               "https://identity.invalid/realm", "Token-Audience": "fixture",
+		"Granted-Scopes": "mcp.connect operations.status.read",
+	} {
+		req.Header.Set("X-OUF-"+name, value)
+	}
+	transport := &http.Transport{DisableKeepAlives: true}
+	resp, err := transport.RoundTrip(req)
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
+}
+
+func TestEmptyStartStatusForwarding(t *testing.T) {
+	in := orchestration.GatewayRequest{
+		Identity:                 orchestration.Identity{TenantID: "tenant", PrincipalID: "subject", ActorType: "HUMAN"},
+		AuthorizationDecisionRef: "fixture:1:ouf.system.status", Arguments: json.RawMessage(`{}`),
+	}
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/internal/v1/mcp/operations/status" ||
+			r.Header.Get("X-OUF-Gateway-Verified") != "true" || r.Header.Get("X-OUF-Tenant-ID") != in.Identity.TenantID ||
+			r.Header.Get("X-OUF-Principal-ID") != in.Identity.PrincipalID || r.Header.Get("Authorization") != "" ||
+			r.Header.Get("X-OUF-Authorization-Decision-Ref") != in.AuthorizationDecisionRef {
+			t.Error("unexpected private status request")
+		}
+		http.Error(w, "operational state unavailable", http.StatusServiceUnavailable)
+	}))
+	defer owner.Close()
+	req := httptest.NewRequest(http.MethodPost, "/call", nil)
+	req.Header.Set("Authorization", "Bearer canary-bearer")
+	out := httptest.NewRecorder()
+	emptyStartForwardStatus(out, req, owner.Listener.Addr().String(), in)
+	if out.Code != http.StatusServiceUnavailable || out.Body.String() != "operational state unavailable\n" {
+		t.Fatal("gateway masked private status failure")
+	}
+}
+
+func emptyStartSensitiveLog(logs, fingerprint string, credentials ...string) bool {
+	digest := strings.TrimPrefix(fingerprint, "v1:hmac-sha256:")
+	for _, s := range append(credentials, "postgres://", "canary-", digest) {
+		if s != "" && strings.Contains(logs, s) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestEmptyStartFingerprintLog(t *testing.T) {
+	fp, err := orchestration.SemanticFingerprint(bytes.Repeat([]byte("x"), 32), "ouf.system.status", json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal("fixture fingerprint failed")
+	}
+	for _, value := range []string{fp, strings.TrimPrefix(fp, "v1:hmac-sha256:")} {
+		if !emptyStartSensitiveLog("logged "+value, fp) {
+			t.Error("fingerprint leak undetected")
+		}
+	}
+	if emptyStartSensitiveLog("server listening", "") {
+		t.Error("false positive before first admission")
+	}
 }
 
 // No ambient DSN is eligible for the destructive checksum fixture. All roles,
@@ -193,6 +280,7 @@ func TestEmptyStartNative(t *testing.T) {
 	if err != nil {
 		t.Fatal("invalid fixture bundle")
 	}
+	addr := emptyStartAddress(t)
 	mock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/token":
@@ -225,7 +313,7 @@ func TestEmptyStartNative(t *testing.T) {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
-			fmt.Fprint(w, `{"module":"MCP","status":"HEALTHY","partial":false,"actionRequired":false,"visibilityClass":"PUBLIC_OPERATIONAL","redacted":true}`)
+			emptyStartForwardStatus(w, r, addr, in)
 		default:
 			t.Error("unexpected outbound request")
 			w.WriteHeader(403)
@@ -251,12 +339,11 @@ func TestEmptyStartNative(t *testing.T) {
 		cmd.Stdout, cmd.Stderr = logs, logs
 		return cmd, logs
 	}
+	var fingerprint string
 	check := func(logs *bytes.Buffer, err error, success bool, message string) {
 		t.Helper()
-		for _, s := range []string{"postgres://", admin, migration, app, "canary-"} {
-			if strings.Contains(logs.String(), s) {
-				t.Fatal("sensitive material logged")
-			}
+		if emptyStartSensitiveLog(logs.String(), fingerprint, admin, migration, app) {
+			t.Fatal("sensitive material logged")
 		}
 		if (err == nil) != success || !strings.Contains(logs.String(), message) || strings.Contains(logs.String(), "semantic migration") {
 			t.Fatalf("unexpected command result, expected %q", message)
@@ -344,6 +431,8 @@ func TestEmptyStartNative(t *testing.T) {
 	sql(`revoke create on schema ouf_mcp from ouf_mcp_retention_owner,ouf_mcp_operational_audit_owner;
  grant usage on schema ouf_mcp to fixture_app;
  grant select on ouf_mcp.schema_migration,ouf_mcp.source_api_intent,ouf_mcp.source_api_read_budget to fixture_app;
+ grant select(attempt_id,evidence_state) on ouf_mcp.owner_evidence_inbox to fixture_app;
+ grant select(attempt_id,incident_key,category,detail_code,created_at) on ouf_mcp.security_incident to fixture_app;
  grant select,insert on ouf_mcp.manifest_snapshot,ouf_mcp.attempt_admission_context,ouf_mcp.budget_object_debt to fixture_app;
  grant select,insert,delete on ouf_mcp.application_session to fixture_app;
  grant select,insert,update on ouf_mcp.budget_window,ouf_mcp.tool_attempt,ouf_mcp.idempotency_claim,
@@ -376,7 +465,6 @@ func TestEmptyStartNative(t *testing.T) {
 	}
 	session := uuid.New()
 	for i := range 2 {
-		addr := emptyStartAddress(t)
 		cmd, logs := command("server", "--http", addr)
 		initial := refresh.Load()
 		if cmd.Start() != nil {
@@ -411,16 +499,24 @@ func TestEmptyStartNative(t *testing.T) {
 				}
 			}
 			emptyStartCatalogAndStatus(t, ctx, addr, snapshot)
-			if calls.Load() != int32(i+1) || db.QueryRow(ctx, `select count(*)=$1
+			var stored string
+			if calls.Load() != int32(i+1) || db.QueryRow(ctx, `select count(*)=$1 and count(distinct a.attempt_id)=$1
+				and count(distinct c.semantic_fingerprint)=1, min(c.semantic_fingerprint)
 				from ouf_mcp.tool_attempt a
+				join ouf_mcp.attempt_admission_context c using(attempt_id)
 				join ouf_mcp.budget_reservation b using(attempt_id)
 				join ouf_mcp.audit_event e using(attempt_id)
 				where a.capability_id='ouf.system.status' and a.tenant_id='tenant' and a.principal_id='subject'
 				and a.state='SUCCEEDED' and a.dispatch_state='ACKNOWLEDGED'
 				and b.state='RECONCILED' and b.actual_tool_calls=1
-				and e.event_type='TOOL_ATTEMPT_RECONCILED'`, i+1).Scan(&ok) != nil || !ok {
-				t.Fatal("native status dispatch, budget or audit missing across restart")
+				and e.event_type='TOOL_ATTEMPT_RECONCILED'`, i+1).Scan(&ok, &stored) != nil || !ok {
+				t.Fatal("native status dispatch, admission, budget or audit inconsistent across restart")
 			}
+			if !strings.HasPrefix(stored, "v1:hmac-sha256:") || len(stored) != len("v1:hmac-sha256:")+64 ||
+				(i > 0 && stored != fingerprint) {
+				t.Fatal("missing or unstable admission fingerprint")
+			}
+			fingerprint = stored
 			if i == 0 {
 				if _, err := runtimeDB.Exec(ctx, `insert into ouf_mcp.application_session(application_session_id,service_principal_id,principal_id,tenant_id,created_manifest_checksum,expires_at) values($1,'fixture','subject','tenant',$2,now()+interval '1 hour')`, session, checksum); err != nil {
 					t.Fatal("application session write failed")
