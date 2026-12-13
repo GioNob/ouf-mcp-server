@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"net"
@@ -19,7 +20,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/authorization"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -32,16 +35,23 @@ func emptyStartAddress(t *testing.T) string {
 	return s.Listener.Addr().String()
 }
 
-// Model the trusted ingress header on the isolated listener only.
+// Model trusted ingress on the isolated listener only.
 type catalogTransport struct{ *http.Transport }
 
 func (c catalogTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := req.Clone(req.Context())
-	r.Header.Set("X-OUF-Gateway-Verified", "true")
+	for name, value := range map[string]string{
+		"Gateway-Verified": "true", "Delegation": "canary-proof", "Service-Principal": "fixture",
+		"Principal-ID": "subject", "Tenant-ID": "tenant", "Actor-Type": "HUMAN",
+		"Authentication-Context-Ref": "1", "Token-Issuer": "https://identity.invalid/realm",
+		"Token-Audience": "fixture", "Granted-Scopes": "mcp.connect operations.status.read",
+	} {
+		r.Header.Set("X-OUF-"+name, value)
+	}
 	return c.Transport.RoundTrip(r)
 }
 
-func emptyStartCatalog(t *testing.T, ctx context.Context, addr string, want int) {
+func emptyStartCatalogAndStatus(t *testing.T, ctx context.Context, addr string, snapshot *manifest.Snapshot) {
 	t.Helper()
 	httpClient := &http.Client{Transport: catalogTransport{&http.Transport{}}, Timeout: 5 * time.Second}
 	defer httpClient.CloseIdleConnections()
@@ -52,8 +62,33 @@ func emptyStartCatalog(t *testing.T, ctx context.Context, addr string, want int)
 	}
 	defer session.Close()
 	list, err := session.ListTools(ctx, nil)
-	if err != nil || len(list.Tools) != want || want == 0 {
+	if err != nil || len(list.Tools) == 0 {
+		t.Fatal("native catalog unavailable")
+	}
+	want := map[string]bool{}
+	for _, capability := range snapshot.ToolEligible() {
+		if capability.ToolName != "source.file.upload" {
+			want[capability.ToolName] = true
+		}
+	}
+	for _, tool := range list.Tools {
+		if tool.Name == "source.file.upload" || !want[tool.Name] {
+			t.Fatal("disabled, duplicate or unexpected native tool")
+		}
+		delete(want, tool.Name)
+	}
+	if len(want) != 0 {
 		t.Fatal("native catalog differs from manifest")
+	}
+	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "ouf.system.status", Arguments: map[string]any{}})
+	if err != nil || result.IsError || len(result.Content) != 1 {
+		t.Fatal("authorized native status call failed")
+	}
+	var status struct{ Module, Status, VisibilityClass string }
+	content, ok := result.Content[0].(*mcp.TextContent)
+	if !ok || json.Unmarshal([]byte(content.Text), &status) != nil || status.Module != "MCP" ||
+		status.Status != "HEALTHY" || status.VisibilityClass != "PUBLIC_OPERATIONAL" {
+		t.Fatal("unexpected native status response")
 	}
 }
 
@@ -76,6 +111,12 @@ func TestEmptyStartNative(t *testing.T) {
 	}
 	if os.Geteuid() == 0 {
 		t.Skip("initdb requires a non-root account")
+	}
+	// The fixture's own admin and application connections also use pgx.
+	for _, entry := range os.Environ() {
+		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "PG") {
+			t.Setenv(name, "")
+		}
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
@@ -111,7 +152,7 @@ func TestEmptyStartNative(t *testing.T) {
 		u := url.URL{Scheme: "postgres", Host: net.JoinHostPort(host, port), Path: "/postgres", User: url.UserPassword(role, password), RawQuery: "sslmode=disable"}
 		return u.String()
 	}
-	db, err := pgx.Connect(ctx, binding("fixture_admin", admin))
+	db, err := pgx.Connect(ctx, binding("fixture_admin", admin)+"&passfile=&sslrootcert=")
 	if err != nil {
 		t.Fatal("fixture database unavailable")
 	}
@@ -132,17 +173,31 @@ func TestEmptyStartNative(t *testing.T) {
  create role ouf_mcp_evidence_ingress_role nologin;
  create role ouf_mcp_compensation_role nologin;
  grant create on database postgres to fixture_migration;
+ grant connect on database postgres to fixture_app;
  grant ouf_mcp_retention_owner,ouf_mcp_operational_audit_owner to fixture_migration;
  alter default privileges for role fixture_migration grant create on schemas to ouf_mcp_retention_owner,ouf_mcp_operational_audit_owner`, migration, app))
 
 	migrateFile := emptyStartFile(t, binding("fixture_migration", migration))
 	appFile := emptyStartFile(t, binding("fixture_app", app))
-	var refresh atomic.Int32
+	var refresh, calls atomic.Int32
 	var tamper atomic.Bool
+	now := time.Now().UTC().Add(-time.Minute)
+	bundle := authorization.PolicyBundle{BundleID: "fixture", Version: 1, PublishedAt: now,
+		Capabilities: []authorization.CapabilityDescriptor{{CapabilityID: "ouf.system.status", Operation: "READ", RequiredScope: "operations.status.read", AllowedActors: []string{"HUMAN"}}},
+		Grants: []authorization.Grant{{GrantID: "status", CapabilityID: "ouf.system.status", TenantID: "tenant", SubjectID: "subject",
+			ValidFrom: now, ValidUntil: now.Add(time.Hour), Constraints: &authorization.GrantConstraints{
+				Effect: "ALLOW", ResourceType: "capability", AllowedDetailLevels: []string{"PUBLIC_OPERATIONAL"},
+			}}},
+	}
+	body, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatal("invalid fixture bundle")
+	}
 	mock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/token":
-			if r.PostFormValue("client_secret") != "canary-secret" || r.PostFormValue("client_id") != "fixture-client" {
+			if r.Method != http.MethodPost || r.PostFormValue("grant_type") != "client_credentials" ||
+				r.PostFormValue("client_secret") != "canary-secret" || r.PostFormValue("client_id") != "fixture-client" {
 				w.WriteHeader(401)
 				return
 			}
@@ -153,12 +208,24 @@ func TestEmptyStartNative(t *testing.T) {
 				return
 			}
 			refresh.Add(1)
-			body := `{"bundleId":"fixture","version":1,"publishedAt":"2026-01-01T00:00:00Z","capabilities":[],"grants":[]}`
-			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+			digest := fmt.Sprintf("%x", sha256.Sum256(body))
 			if tamper.Load() {
 				digest = strings.Repeat("0", 64)
 			}
-			fmt.Fprintf(w, `{"bundleId":"fixture","bundleVersion":1,"activatedAt":"2026-01-01T00:00:00Z","bundle":%s,"contentHash":"%s"}`, body, digest)
+			json.NewEncoder(w).Encode(authorization.ActivePolicyBundle{
+				BundleID: "fixture", BundleVersion: 1, ActivatedAt: now, Bundle: bundle, ContentHash: digest,
+			})
+		case "/call":
+			calls.Add(1)
+			var in orchestration.GatewayRequest
+			if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer canary-bearer" ||
+				r.Header.Get("X-OUF-Delegation") != "canary-proof" || json.NewDecoder(r.Body).Decode(&in) != nil ||
+				in.CapabilityID != "ouf.system.status" || in.AuthorizationDecisionRef != "fixture:1:ouf.system.status" ||
+				in.Identity.TenantID != "tenant" || in.Identity.PrincipalID != "subject" || in.Identity.Delegation != "" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			fmt.Fprint(w, `{"module":"MCP","status":"HEALTHY","partial":false,"actionRequired":false,"visibilityClass":"PUBLIC_OPERATIONAL","redacted":true}`)
 		default:
 			t.Error("unexpected outbound request")
 			w.WriteHeader(403)
@@ -276,16 +343,23 @@ func TestEmptyStartNative(t *testing.T) {
 	run(true, "database migrations applied", "migrate")
 	sql(`revoke create on schema ouf_mcp from ouf_mcp_retention_owner,ouf_mcp_operational_audit_owner;
  grant usage on schema ouf_mcp to fixture_app;
- grant select on all tables in schema ouf_mcp to fixture_app;
- grant insert on ouf_mcp.manifest_snapshot to fixture_app;
- grant update on ouf_mcp.tool_attempt to fixture_app;
- grant insert,delete on ouf_mcp.application_session to fixture_app`)
-	runtimeDB, err := pgx.Connect(ctx, binding("fixture_app", app))
+ grant select on ouf_mcp.schema_migration,ouf_mcp.source_api_intent,ouf_mcp.source_api_read_budget to fixture_app;
+ grant select,insert on ouf_mcp.manifest_snapshot,ouf_mcp.attempt_admission_context,ouf_mcp.budget_object_debt to fixture_app;
+ grant select,insert,delete on ouf_mcp.application_session to fixture_app;
+ grant select,insert,update on ouf_mcp.budget_window,ouf_mcp.tool_attempt,ouf_mcp.idempotency_claim,
+   ouf_mcp.budget_reservation,ouf_mcp.retry_equivalence_group,ouf_mcp.retry_guard to fixture_app;
+ grant insert on ouf_mcp.audit_event to fixture_app;
+ grant usage on sequence ouf_mcp.audit_event_sequence_id_seq to fixture_app`)
+	runtimeDB, err := pgx.Connect(ctx, binding("fixture_app", app)+"&passfile=&sslrootcert=")
 	if err != nil {
 		t.Fatal("application connection failed")
 	}
 	defer runtimeDB.Close(context.Background())
-	if runtimeDB.QueryRow(ctx, `select current_user='fixture_app' and not has_schema_privilege('ouf_mcp','create') and not has_table_privilege('ouf_mcp.schema_migration','update')`).Scan(&ok) != nil || !ok {
+	if runtimeDB.QueryRow(ctx, `select current_user='fixture_app'
+		and not pg_has_role('fixture_migration','member')
+		and not has_database_privilege(current_database(),'create')
+		and not has_schema_privilege('ouf_mcp','create')
+		and not has_table_privilege('ouf_mcp.schema_migration','insert,update,delete,truncate')`).Scan(&ok) != nil || !ok {
 		t.Fatal("runtime has migration authority")
 	}
 	run(true, "maintenance cycle completed", "maintenance-worker", "--once")
@@ -336,7 +410,17 @@ func TestEmptyStartNative(t *testing.T) {
 					time.Sleep(25 * time.Millisecond)
 				}
 			}
-			emptyStartCatalog(t, ctx, addr, len(snapshot.ToolEligible()))
+			emptyStartCatalogAndStatus(t, ctx, addr, snapshot)
+			if calls.Load() != int32(i+1) || db.QueryRow(ctx, `select count(*)=$1
+				from ouf_mcp.tool_attempt a
+				join ouf_mcp.budget_reservation b using(attempt_id)
+				join ouf_mcp.audit_event e using(attempt_id)
+				where a.capability_id='ouf.system.status' and a.tenant_id='tenant' and a.principal_id='subject'
+				and a.state='SUCCEEDED' and a.dispatch_state='ACKNOWLEDGED'
+				and b.state='RECONCILED' and b.actual_tool_calls=1
+				and e.event_type='TOOL_ATTEMPT_RECONCILED'`, i+1).Scan(&ok) != nil || !ok {
+				t.Fatal("native status dispatch, budget or audit missing across restart")
+			}
 			if i == 0 {
 				if _, err := runtimeDB.Exec(ctx, `insert into ouf_mcp.application_session(application_session_id,service_principal_id,principal_id,tenant_id,created_manifest_checksum,expires_at) values($1,'fixture','subject','tenant',$2,now()+interval '1 hour')`, session, checksum); err != nil {
 					t.Fatal("application session write failed")

@@ -43,17 +43,31 @@ Run `scripts/verify.sh` with Go 1.27.5. Supply exactly one database binding per 
 
 ## Prima installazione MCP
 
-L'entrypoint dell'immagine è `/usr/local/bin/ouf-mcp`. Passare gli argomenti del comando esplicitamente. Il custode monta i file privati in sola lettura per l'utente del processo. Ogni file DB contiene un solo DSN PostgreSQL completo per il relativo ruolo. Specificare host, porta, database, utente e fiducia del collegamento nel profilo privato. Per PostgreSQL remoto usare TLS con verifica del nome e della CA e affidare l'osservazione all'A2 del DB. Il [registro dei binding](docs/CONFIGURATION_REGISTER.md) descrive custodia e ripristino.
+L'entrypoint dell'immagine è `/usr/local/bin/ouf-mcp`. Passare gli argomenti del comando esplicitamente. Il custode monta i file privati in sola lettura per l'utente del processo. Il [registro dei binding](docs/CONFIGURATION_REGISTER.md) descrive custodia e ripristino.
+
+Ogni file DB contiene un solo URL `postgres://` o `postgresql://` con utente e password del ruolo codificati nella componente utente, un solo host, porta esplicita e nome del database nel percorso. La query richiede `sslmode=verify-full` e `sslrootcert`. Per la CA indicare un percorso assoluto nel processo oppure `system` per il trust store di sistema. Per prove su loopback numerico è ammessa anche la query `sslmode=disable`. Sono esclusi altri parametri. Omettere le variabili di connessione PostgreSQL `PG*`. Il profilo su file esclude servizi, file di password e certificati client impliciti di pgx. Per PostgreSQL remoto affidare l'osservazione all'A2 del DB.
 
 1. Eseguire `migrate` con il solo binding DB del ruolo di migrazione. Occorrono i privilegi per creare lo schema e gestire le funzioni e i ruoli NOLOGIN delle migrazioni esistenti. Verificare in privato le versioni, i checksum e l'esito in `ouf_mcp.schema_migration` prima di autorizzare il passo successivo. In caso di esito incerto riconciliare la storia con il candidato approvato. Una divergenza blocca il passo.
-2. Sostituire il binding con quello applicativo. Avviare `server --http <host>:<porta>` con `MCP_FINGERPRINT_KEY_FILE` stabile di almeno 32 byte, `MCP_GATEWAY_ENDPOINT` per le capability e `MCP_AUTHORIZATION_BUNDLE_ENDPOINT` per il bundle attivo. Il server valida e persiste il manifest incorporato. Richiede il primo bundle verificato prima dell'ascolto.
-3. Eseguire `maintenance-worker --once` per un ciclo oppure `maintenance-worker` per il servizio continuo. Usare il binding applicativo e `MCP_GATEWAY_RECOVERY_ENDPOINT` dedicato al recupero. Nessuno dei due processi applica migrazioni. `migrate-semantic-reprocessing` resta un comando amministrativo separato. Lasciare T2 spento.
+2. Far concedere al custode DB i privilegi applicativi sotto indicati e verificarli con il ruolo effettivo. Escludere appartenenza al ruolo di migrazione, proprietà degli oggetti, `CREATE` sul database e sullo schema e scritture sulla storia. Smontare il file del migratore.
+3. Montare il binding applicativo. Avviare `server --http <host>:<porta>` con `MCP_FINGERPRINT_KEY_FILE` stabile di almeno 32 byte, `MCP_GATEWAY_ENDPOINT` per le capability e `MCP_AUTHORIZATION_BUNDLE_ENDPOINT` per il bundle attivo. Il server valida e persiste il manifest incorporato. Richiede il primo bundle verificato prima dell'ascolto.
+4. Eseguire `maintenance-worker --once` per un ciclo oppure `maintenance-worker` per il servizio continuo. Usare il binding applicativo e `MCP_GATEWAY_RECOVERY_ENDPOINT` dedicato al recupero. Nessuno dei due processi applica migrazioni. `migrate-semantic-reprocessing` resta un comando amministrativo separato. Lasciare T2 spento.
+
+Privilegi per il collaudo da vuoto con catalogo senza upload, `ouf.system.status`, sessione e ciclo di manutenzione su DB senza arretrati. Concedere `CONNECT` sul database e `USAGE` sullo schema `ouf_mcp`. Gli oggetti della tabella appartengono a questo schema. Le altre capability e il recupero con arretrati richiedono verifiche dedicate.
+
+| Privilegi | Oggetti |
+|---|---|
+| `SELECT` | `schema_migration`, `source_api_intent`, `source_api_read_budget` |
+| `SELECT, INSERT` | `manifest_snapshot`, `attempt_admission_context`, `budget_object_debt` |
+| `SELECT, INSERT, DELETE` | `application_session` |
+| `SELECT, INSERT, UPDATE` | `budget_window`, `tool_attempt`, `idempotency_claim`, `budget_reservation`, `retry_equivalence_group`, `retry_guard` |
+| `INSERT` | `audit_event` |
+| `USAGE` | sequenza `audit_event_sequence_id_seq` |
 
 Server e worker richiedono insieme `MCP_OIDC_TOKEN_ENDPOINT`, `MCP_OIDC_CLIENT_ID` e `MCP_OIDC_CLIENT_SECRET_FILE`. Con il binding DB su file omettere `MCP_WORKLOAD_TOKEN`, `MCP_OIDC_CLIENT_SECRET`, `MCP_FINGERPRINT_KEY` e `PGPASSWORD`. Le credenziali workload usano lo stesso flusso per Keycloak gestito e IAM esistente. Issuer, realm, audience, tenant e permessi provengono dal profilo e dai controlli IAM e Gateway.
 
 Proiettare ogni URL HTTPS dalla propria origine e dal percorso previsto, senza credenziali, query o frammenti. Il profilo su file richiede nomi qualificati o indirizzi espliciti. Tra host usare DNS instradabile con SAN corrispondente e CA nel trust store del processo. Il generatore verifica reti, flussi e ambito degli alias Docker. Il binario non dispone dell'inventario degli host.
 
-Le sonde `GET /health/live` e `GET /health/ready` restituiscono 204 in condizioni normali. La seconda controlla le versioni richieste nel DB. Verificare separatamente il catalogo su `/mcp`, una chiamata autorizzata a `ouf.system.status`, i dinieghi, il refresh delle policy e il recupero.
+Le sonde `GET /health/live` e `GET /health/ready` restituiscono 204 in condizioni normali. La seconda controlla le versioni richieste nel DB. Verificare separatamente il catalogo su `/mcp`, una chiamata autorizzata a `ouf.system.status` prima e dopo il riavvio, i dinieghi, il refresh delle policy e il recupero. Riscontrare per ogni chiamata autorizzata il tentativo riuscito, la prenotazione riconciliata e l'evento di audit.
 
 Da Linux con toolchain e moduli locali, eseguire `GOTOOLCHAIN=local GOPROXY=off go test -count=1 -v ./cmd/ouf-mcp ./internal/adapter/postgres -run 'TestEmptyStart|TestMigrationHistory'`. `TestEmptyStartHTTPS` usa servizi TLS sintetici e l'SDK. `TestEmptyStartNative` compila il binario offline e crea un cluster PostgreSQL temporaneo su loopback. Richiede un utente non root e `initdb` e `pg_ctl` nel PATH. In loro assenza la prova viene saltata. Il test non usa il DB delle regressioni. Per `go test -count=1 ./...` riservare un secondo DB di test isolato a `MCP_TEST_DATABASE_URL`.
 

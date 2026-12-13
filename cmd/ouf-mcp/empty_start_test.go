@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -11,9 +13,11 @@ import (
 	"io"
 	"log"
 	"log/slog"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +33,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/GioNob/ouf-mcp-server/internal/recovery"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -50,7 +55,12 @@ func unsetBinding(t *testing.T, name string) {
 }
 
 func TestEmptyStartBindings(t *testing.T) {
-	for _, name := range []string{"MCP_DATABASE_URL", "MCP_DATABASE_URL_FILE", "MCP_WORKLOAD_TOKEN", "MCP_FINGERPRINT_KEY", "MCP_OIDC_CLIENT_SECRET", "PGPASSWORD"} {
+	for _, entry := range os.Environ() {
+		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "PG") {
+			unsetBinding(t, name)
+		}
+	}
+	for _, name := range []string{"MCP_DATABASE_URL", "MCP_DATABASE_URL_FILE", "MCP_WORKLOAD_TOKEN", "MCP_FINGERPRINT_KEY", "MCP_OIDC_CLIENT_SECRET"} {
 		unsetBinding(t, name)
 	}
 	reject := func() {
@@ -60,25 +70,82 @@ func TestEmptyStartBindings(t *testing.T) {
 		}
 	}
 	reject()
-	const raw = "postgres://canary.invalid/fixture"
-	t.Setenv("MCP_DATABASE_URL", raw)
-	if got, file, err := databaseConfig(); err != nil || file || got != raw {
+	const legacy = "postgres://canary.invalid/fixture"
+	t.Setenv("MCP_DATABASE_URL", legacy)
+	t.Setenv("PGUSER", "canary")
+	if got, file, err := databaseConfig(); err != nil || file || got != legacy {
 		t.Fatal("legacy DSN rejected")
 	}
+	unsetBinding(t, "PGUSER")
+	const base = "postgres://role:canary%40value@db.invalid:5432/fixture"
+	const trust = "?sslmode=verify-full&sslrootcert=system"
+	const raw = base + trust
 	path := fixtureFile(t, raw+"\r\n")
 	t.Setenv("MCP_DATABASE_URL_FILE", path)
 	reject()
 	t.Setenv("MCP_DATABASE_URL", "")
 	reject()
 	unsetBinding(t, "MCP_DATABASE_URL")
-	if got, file, err := databaseConfig(); err != nil || !file || got != raw {
-		t.Fatal("file DSN rejected")
+	t.Run("self-contained", func(t *testing.T) {
+		got, file, err := databaseConfig()
+		if err != nil || !file {
+			t.Fatal("file DSN rejected")
+		}
+		u, err := url.Parse(got)
+		if err != nil {
+			t.Fatal("invalid installer URL")
+		}
+		for _, k := range []string{"passfile", "sslcert", "sslkey"} {
+			if !u.Query().Has(k) || u.Query().Get(k) != "" {
+				t.Fatal("implicit local credential source", k)
+			}
+		}
+		cfg, err := pgxpool.ParseConfig(got)
+		if err != nil || cfg.ConnConfig.Host != "db.invalid" || cfg.ConnConfig.Port != 5432 ||
+			cfg.ConnConfig.Database != "fixture" || cfg.ConnConfig.User != "role" || cfg.ConnConfig.Password != "canary@value" ||
+			cfg.ConnConfig.TLSConfig == nil || cfg.ConnConfig.TLSConfig.InsecureSkipVerify ||
+			cfg.ConnConfig.TLSConfig.ServerName != "db.invalid" || len(cfg.ConnConfig.Fallbacks) != 0 {
+			t.Fatal("unexpected effective connection settings")
+		}
+	})
+	t.Run("isolated-loopback", func(t *testing.T) {
+		s := httptest.NewUnstartedServer(nil)
+		defer s.Listener.Close()
+		u := url.URL{Scheme: "postgresql", Host: s.Listener.Addr().String(), Path: "/fixture",
+			User: url.UserPassword("role", "canary"), RawQuery: "sslmode=disable"}
+		t.Setenv("MCP_DATABASE_URL_FILE", fixtureFile(t, u.String()))
+		got, file, err := databaseConfig()
+		if err != nil || !file {
+			t.Fatal("local fixture rejected")
+		}
+		cfg, err := pgxpool.ParseConfig(got)
+		if err != nil || cfg.ConnConfig.TLSConfig != nil || cfg.ConnConfig.Host != u.Hostname() ||
+			fmt.Sprint(cfg.ConnConfig.Port) != u.Port() || len(cfg.ConnConfig.Fallbacks) != 0 {
+			t.Fatal("local fixture destination changed")
+		}
+	})
+	for i, bad := range []string{
+		legacy, base, base + "?sslmode=prefer", base + "?sslmode=disable", base + "?sslmode=verify-full",
+		"postgres://role:canary@:5432/fixture" + trust, "postgres://role:canary@db.invalid/fixture" + trust,
+		"postgres://role:canary@db.invalid:0/fixture" + trust, "postgres://role:canary@db.invalid:5432/" + trust,
+		"postgres://:canary@db.invalid:5432/fixture" + trust, "postgres://role@db.invalid:5432/fixture" + trust,
+		"postgres://role:@db.invalid:5432/fixture" + trust, "postgres://role:canary@db.invalid,other.invalid:5432/fixture" + trust,
+		raw + "&host=other.invalid", raw + "&service=other", raw + "&passfile=other", raw + "&sslmode=disable", raw + "#fragment",
+	} {
+		t.Run(fmt.Sprintf("incomplete-or-ambiguous-%d", i), func(t *testing.T) {
+			t.Setenv("MCP_DATABASE_URL_FILE", fixtureFile(t, bad))
+			if got, _, err := databaseConfig(); err == nil || got != "" || strings.Contains(err.Error(), "canary") {
+				t.Fatal("invalid file DSN accepted or disclosed")
+			}
+		})
 	}
-	for _, name := range []string{"MCP_WORKLOAD_TOKEN", "MCP_OIDC_CLIENT_SECRET", "MCP_FINGERPRINT_KEY", "PGPASSWORD"} {
+	for _, name := range []string{"MCP_WORKLOAD_TOKEN", "MCP_OIDC_CLIENT_SECRET", "MCP_FINGERPRINT_KEY", "PGPASSWORD",
+		"PGUSER", "PGHOST", "PGPORT", "PGDATABASE", "PGPASSFILE", "PGSERVICE", "PGSERVICEFILE", "PGOPTIONS",
+		"PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY", "PGSSLNEGOTIATION", "PGTARGETSESSIONATTRS"} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, "canary")
-			if _, _, err := databaseConfig(); err == nil || strings.Contains(err.Error(), "canary") {
-				t.Fatal("direct credential accepted or disclosed")
+			if got, _, err := databaseConfig(); err == nil || got != "" || strings.Contains(err.Error(), "canary") {
+				t.Fatal("competing setting accepted or disclosed")
 			}
 		})
 	}
@@ -157,11 +224,17 @@ func TestEmptyStartRedaction(t *testing.T) {
 		main()
 		return
 	}
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestEmptyStartRedaction$")
-	cmd.Env = []string{"EMPTY_START_BAD_DSN=1", "MCP_DATABASE_URL_FILE=" + fixtureFile(t, "postgres://canary:%zz@fixture.invalid/db")}
-	output, err := cmd.CombinedOutput()
-	if err == nil || !strings.Contains(string(output), "database connection failed") || strings.Contains(string(output), "canary") || strings.Contains(string(output), "postgres://") {
-		t.Fatal("database error not safely reported")
+	// A malformed CA exercises the driver error path without opening a socket.
+	for _, tc := range []struct{ dsn, message string }{
+		{"postgres://canary:%zz@fixture.invalid/db", "invalid MCP_DATABASE_URL_FILE connection settings"},
+		{"postgres://role:canary@fixture.invalid:5432/db?sslmode=verify-full&sslrootcert=" + url.QueryEscape(fixtureFile(t, "canary")), "database connection failed"},
+	} {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestEmptyStartRedaction$")
+		cmd.Env = []string{"EMPTY_START_BAD_DSN=1", "MCP_DATABASE_URL_FILE=" + fixtureFile(t, tc.dsn)}
+		output, err := cmd.CombinedOutput()
+		if err == nil || !strings.Contains(string(output), tc.message) || strings.Contains(string(output), "canary") || strings.Contains(string(output), "postgres://") {
+			t.Fatal("database error not safely reported")
+		}
 	}
 }
 
@@ -181,7 +254,8 @@ func TestEmptyStartHTTPS(t *testing.T) {
 	// Isolate the fixture trust store, including on platforms with native TLS roots.
 	if os.Getenv("EMPTY_START_TLS") != "1" {
 		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestEmptyStartHTTPS$", "-test.timeout=30s")
-		cmd.Env = []string{"EMPTY_START_TLS=1", "GODEBUG=x509usefallbackroots=1", "TMPDIR=" + t.TempDir()}
+		tmp := t.TempDir()
+		cmd.Env = []string{"EMPTY_START_TLS=1", "GODEBUG=x509usefallbackroots=1", "TMPDIR=" + tmp, "TEMP=" + tmp}
 		output, err := cmd.CombinedOutput()
 		if strings.Contains(string(output), "canary") {
 			t.Fatal("sensitive fixture in output")
@@ -205,7 +279,12 @@ func TestEmptyStartHTTPS(t *testing.T) {
 			}
 			h(w, r)
 		})
-		s := httptest.NewUnstartedServer(mux)
+		s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if route == "POST /call" {
+				calls.Add(1)
+			}
+			mux.ServeHTTP(w, r)
+		}))
 		s.Config.ErrorLog = log.New(io.Discard, "", 0)
 		s.StartTLS()
 		t.Cleanup(s.Close)
@@ -225,7 +304,6 @@ func TestEmptyStartHTTPS(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		calls.Add(1)
 		io.WriteString(w, `{"module":"MCP","status":"HEALTHY","partial":false,"actionRequired":false,"visibilityClass":"PUBLIC_OPERATIONAL","redacted":true}`)
 	})
 	recoveryServer := service("POST /outcomes", func(w http.ResponseWriter, r *http.Request) {
@@ -309,17 +387,39 @@ func TestEmptyStartHTTPS(t *testing.T) {
 	if err := cache.Refresh(ctx); err != nil {
 		t.Fatal("valid bundle rejected", err)
 	}
-	for _, pool := range []*x509.CertPool{x509.NewCertPool(), roots} {
-		cfg := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
-		if pool == roots {
-			cfg.ServerName = "other.invalid"
+	// Keep the production trust policy. Present an unrelated signer for the
+	// correct DNS name, then the trusted certificate for a different name.
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal("fixture key generation failed")
+	}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{dns}, NotBefore: now, NotAfter: now.Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, leaf, pub, key)
+	if err != nil {
+		t.Fatal("fixture certificate generation failed")
+	}
+	untrusted := httptest.NewUnstartedServer(gateway.Config.Handler)
+	untrusted.Config.ErrorLog = log.New(io.Discard, "", 0)
+	untrusted.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	untrusted.StartTLS()
+	defer untrusted.Close()
+	probe := func(host string, server *httptest.Server) error {
+		t.Helper()
+		bad, err := httpadapter.NewGatewayWithTokenSource("https://"+host+"/call", source)
+		if err != nil {
+			t.Fatal("TLS probe configuration rejected")
 		}
-		bad := *remote
-		bad.Client = &http.Client{Transport: &http.Transport{TLSClientConfig: cfg, DialContext: dialLocal}}
-		var verification *tls.CertificateVerificationError
-		if _, err := bad.Execute(ctx, orchestration.GatewayRequest{}, time.Second); !errors.As(err, &verification) {
-			t.Fatal("expected certificate verification failure")
+		defer bad.Client.CloseIdleConnections()
+		bad.Client.Transport.(*http.Transport).DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 		}
+		_, err = bad.Execute(ctx, orchestration.GatewayRequest{}, 3*time.Second)
+		return err
+	}
+	var unknown x509.UnknownAuthorityError
+	var mismatch x509.HostnameError
+	if !errors.As(probe(target, untrusted), &unknown) || !errors.As(probe(net.JoinHostPort("other.invalid", port), gateway), &mismatch) || calls.Load() != 0 {
+		t.Fatal("Gateway did not reject the unknown signer and SAN mismatch before HTTP")
 	}
 	resp, err := gateway.Client().Post(gateway.URL+"/call", "application/json", nil)
 	if err != nil {
@@ -358,35 +458,60 @@ func TestEmptyStartHTTPS(t *testing.T) {
 	defer session.Close()
 	catalog, err := session.ListTools(ctx, nil)
 	snapshot, loadErr := manifest.Load()
-	if err != nil || loadErr != nil || len(catalog.Tools) != len(snapshot.ToolEligible()) {
+	if err != nil || loadErr != nil {
 		t.Fatal("unexpected catalog")
 	}
-	names := map[string]bool{}
-	for _, tool := range catalog.Tools {
-		names[tool.Name] = true
-	}
+	want := map[string]bool{}
 	for _, capability := range snapshot.ToolEligible() {
-		if !names[capability.ToolName] {
-			t.Fatal("catalog missing eligible tool")
+		if capability.ToolName != "source.file.upload" {
+			want[capability.ToolName] = true
 		}
 	}
-	call := func(allow bool) {
+	for _, tool := range catalog.Tools {
+		if tool.Name == "source.file.upload" || !want[tool.Name] {
+			t.Fatal("disabled, duplicate or unexpected tool")
+		}
+		delete(want, tool.Name)
+	}
+	if len(want) != 0 {
+		t.Fatal("catalog missing enabled tools")
+	}
+	call := func(deniedVersion int64) {
 		t.Helper()
+		before := calls.Load()
 		result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "ouf.system.status", Arguments: map[string]any{}})
-		if err != nil || result.IsError == allow {
+		if err != nil || result.IsError != (deniedVersion != 0) || len(result.Content) != 1 {
 			t.Fatal("unexpected status decision")
 		}
+		if deniedVersion == 0 {
+			if calls.Load() != before+1 {
+				t.Fatal("authorized call did not cross Gateway exactly once")
+			}
+			return
+		}
+		var denial struct {
+			Code, AuthorizationPhase, ReasonCode, RequiredCapability string
+			EvaluatedPolicyVersion                                   int64
+		}
+		content, ok := result.Content[0].(*mcp.TextContent)
+		if !ok || json.Unmarshal([]byte(content.Text), &denial) != nil ||
+			denial.Code != "authorization denied" || denial.AuthorizationPhase != "MCP_PRE_ADMISSION" ||
+			denial.ReasonCode != "NO_APPLICABLE_GRANT" || denial.RequiredCapability != "ouf.system.status" ||
+			denial.EvaluatedPolicyVersion != deniedVersion || calls.Load() != before {
+			t.Fatal("expected local grant denial under the active policy without Gateway traffic")
+		}
 	}
-	call(true)
+	call(0)
 	otherTenant.Store(true)
-	call(false)
+	call(1)
 	otherTenant.Store(false)
 	revision.Store(2)
 	if cache.Refresh(ctx) != nil {
 		t.Fatal("policy refresh failed")
 	}
-	call(false)
-	if calls.Load() != 1 || issued.Load() != 1 {
+	call(2)
+	// One unauthenticated probe and one allowed call.
+	if calls.Load() != 2 || issued.Load() != 1 {
 		t.Fatal("unexpected workload or gateway count")
 	}
 }
