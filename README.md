@@ -39,7 +39,23 @@ MCP 1A/1B implements the protocol kernel and durable lifecycle defined by MCP Se
 - Migration is an explicit role; application processes never auto-migrate.
 - Tool execution remains fail-closed until Gateway mediation and authorization land in MCP 1C.
 
-Run `scripts/verify.sh` with Go 1.27.5. Commands are `ouf-mcp migrate`, `ouf-mcp server`, and `ouf-mcp maintenance-worker` and require `MCP_DATABASE_URL`.
+Run `scripts/verify.sh` with Go 1.27.5. Supply exactly one database binding per process. Existing deployments can keep `MCP_DATABASE_URL`. The installer selects `MCP_DATABASE_URL_FILE` and must omit the direct variable entirely, even if empty.
+
+## Prima installazione MCP
+
+L'entrypoint dell'immagine è `/usr/local/bin/ouf-mcp`. Passare gli argomenti del comando esplicitamente. Il custode monta i file privati in sola lettura per l'utente del processo. Ogni file DB contiene un solo DSN PostgreSQL completo per il relativo ruolo. Specificare host, porta, database, utente e fiducia del collegamento nel profilo privato. Per PostgreSQL remoto usare TLS con verifica del nome e della CA e affidare l'osservazione all'A2 del DB. Il [registro dei binding](docs/CONFIGURATION_REGISTER.md) descrive custodia e ripristino.
+
+1. Eseguire `migrate` con il solo binding DB del ruolo di migrazione. Occorrono i privilegi per creare lo schema e gestire le funzioni e i ruoli NOLOGIN delle migrazioni esistenti. Verificare in privato le versioni, i checksum e l'esito in `ouf_mcp.schema_migration` prima di autorizzare il passo successivo. In caso di esito incerto riconciliare la storia con il candidato approvato. Una divergenza blocca il passo.
+2. Sostituire il binding con quello applicativo. Avviare `server --http <host>:<porta>` con `MCP_FINGERPRINT_KEY_FILE` stabile di almeno 32 byte, `MCP_GATEWAY_ENDPOINT` per le capability e `MCP_AUTHORIZATION_BUNDLE_ENDPOINT` per il bundle attivo. Il server valida e persiste il manifest incorporato. Richiede il primo bundle verificato prima dell'ascolto.
+3. Eseguire `maintenance-worker --once` per un ciclo oppure `maintenance-worker` per il servizio continuo. Usare il binding applicativo e `MCP_GATEWAY_RECOVERY_ENDPOINT` dedicato al recupero. Nessuno dei due processi applica migrazioni. `migrate-semantic-reprocessing` resta un comando amministrativo separato. Lasciare T2 spento.
+
+Server e worker richiedono insieme `MCP_OIDC_TOKEN_ENDPOINT`, `MCP_OIDC_CLIENT_ID` e `MCP_OIDC_CLIENT_SECRET_FILE`. Con il binding DB su file omettere `MCP_WORKLOAD_TOKEN`, `MCP_OIDC_CLIENT_SECRET`, `MCP_FINGERPRINT_KEY` e `PGPASSWORD`. Le credenziali workload usano lo stesso flusso per Keycloak gestito e IAM esistente. Issuer, realm, audience, tenant e permessi provengono dal profilo e dai controlli IAM e Gateway.
+
+Proiettare ogni URL HTTPS dalla propria origine e dal percorso previsto, senza credenziali, query o frammenti. Il profilo su file richiede nomi qualificati o indirizzi espliciti. Tra host usare DNS instradabile con SAN corrispondente e CA nel trust store del processo. Il generatore verifica reti, flussi e ambito degli alias Docker. Il binario non dispone dell'inventario degli host.
+
+Le sonde `GET /health/live` e `GET /health/ready` restituiscono 204 in condizioni normali. La seconda controlla le versioni richieste nel DB. Verificare separatamente il catalogo su `/mcp`, una chiamata autorizzata a `ouf.system.status`, i dinieghi, il refresh delle policy e il recupero.
+
+Da Linux con toolchain e moduli locali, eseguire `GOTOOLCHAIN=local GOPROXY=off go test -count=1 -v ./cmd/ouf-mcp ./internal/adapter/postgres -run 'TestEmptyStart|TestMigrationHistory'`. `TestEmptyStartHTTPS` usa servizi TLS sintetici e l'SDK. `TestEmptyStartNative` compila il binario offline e crea un cluster PostgreSQL temporaneo su loopback. Richiede un utente non root e `initdb` e `pg_ctl` nel PATH. In loro assenza la prova viene saltata. Il test non usa il DB delle regressioni. Per `go test -count=1 ./...` riservare un secondo DB di test isolato a `MCP_TEST_DATABASE_URL`.
 
 See [MCP 1A traceability](docs/MCP_1A_TRACEABILITY.md) and [MCP 1B traceability](docs/MCP_1B_TRACEABILITY.md).
 ## MCP 1C runtime configuration

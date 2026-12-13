@@ -1,0 +1,17 @@
+# Registro della configurazione MCP
+
+## Prima installazione e riavvio
+
+Il registro descrive tipi di archivio e binding. Inventario, percorsi effettivi, UID/GID, valori, revisioni e riferimenti di custodia restano privati. Il custode conserva le catture dei segreti cifrate fuori da Git, con chiave separata fuori host. Solo il custode materializza i file sull'host di destinazione e li espone in sola lettura al processo previsto. Le ricevute non contengono valori segreti.
+
+| Tipo e binding | Responsabile e contenuto | Segreti | Cattura | Ripristino | Prova di ripristino |
+|---|---|---|---|---|---|
+| File DB di migrazione, `MCP_DATABASE_URL_FILE` | Custode DB e installer, DSN completo del ruolo di migrazione | Sì | Associare `databaseId`, endpoint, `migrationRole` e versione di `migrationSecretRef` alla cattura cifrata | Ricostruire il file dalla versione autorizzata solo per il passo di migrazione, poi smontarlo | Su copia isolata confrontare la storia prima e dopo `migrate`, verificare diniego per checksum alterato |
+| File DB applicativo, `MCP_DATABASE_URL_FILE` | Custode DB e installer, DSN di `appRole` per server e worker | Sì | Catturare a parte `databaseId`, endpoint, ruolo e versione di `secretRef` con materiale cifrato | Rimaterializzare per i processi applicativi, escludere il file del migratore e la variabile diretta | Riavviare con dati conservati, verificare entrambe le sonde, manifest, sessione, ciclo worker e assenza di facoltà di migrazione |
+| File `MCP_FINGERPRINT_KEY_FILE` | Custode MCP, chiave di installazione condivisa dai processi che calcolano fingerprint | Sì | Conservare la versione cifrata coerente con la copia DB | Ripristinare gli stessi byte prima di riaprire il traffico, senza generare una nuova chiave | Confrontare in memoria le impronte di una stessa operazione sintetica prima e dopo il ripristino, senza registrarle |
+| Client workload, `MCP_OIDC_CLIENT_SECRET_FILE` | Custode IAM, credenziale del client per client credentials | Sì | Associare al client la versione custodita cifrata e lo stato di validità | Ripristinare solo una versione ancora autorizzata, verificare il bind su entrambi i processi | Richiedere un token nuovo e verificare accesso, diniego senza identità e recupero tramite Gateway |
+| Parametri di processo e trust store | Installer, IAM e PKI, listener HTTP, origini e percorsi separati per Gateway, recupero, bundle e token, client ID e CA pubbliche | No, dati privati di sito | Versionare nel profilo privato i riferimenti di endpoint, client, reti, CA, listener e bind | Rigenerare dalla revisione verificata, ricontrollare flussi, DNS e SAN prima del riavvio | Verificare catalogo, chiamata autorizzata, diniego fra tenant, rotazione del bundle e rifiuto di CA o SAN errati |
+
+Il binding diretto `MCP_DATABASE_URL` resta compatibile per i profili precedenti ed è escluso dai nuovi profili su file. Lo schema `ouf_mcp`, la storia delle migrazioni e gli snapshot del manifest restano nel PostgreSQL esistente. Nessun nuovo archivio SQL. La copia coerente del DB e il ripristino dei ruoli spettano al custode DB.
+
+Le prove indicate sono criteri di verifica. `TestEmptyStartBindings` e `TestEmptyStartInstaller` controllano la lettura delle fixture. `TestEmptyStartHTTPS` esercita i client locali. `TestEmptyStartNative` copre il riavvio su un cluster temporaneo. La cattura cifrata, il ripristino di un backup e il collaudo sugli host richiedono evidenza separata.
