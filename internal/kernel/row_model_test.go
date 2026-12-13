@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,6 +28,10 @@ type rowFixtureStore struct {
 	attempts          map[uuid.UUID]string
 	modelID           string
 	receipts          map[analysis.RowCommand]analysis.RowReceipt
+}
+
+func (*rowFixtureStore) PinFileRowModel(context.Context, analysis.Scope, string, analysis.BatchStart, string) (string, error) {
+	panic("CSV binding on API batch")
 }
 
 func (s *rowFixtureStore) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
@@ -127,6 +132,7 @@ func (s *rowFixtureStore) SaveRowProgress(_ context.Context, _ analysis.Scope, _
 }
 
 type rowOwner struct {
+	conversation    func(orchestration.GatewayRequest) nextstep.Object
 	directProject   bool
 	reconcileStatus string
 	lostOperation   string
@@ -160,6 +166,10 @@ func (o *rowOwner) Read(context.Context, analysis.BatchMandateKey) (analysis.Bat
 }
 
 func (o *rowOwner) Execute(_ context.Context, r orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
+	if o.conversation != nil && r.RowOperation == 0 {
+		raw, _ := json.Marshal(o.conversation(r))
+		return orchestration.GatewayResponse{Status: 200, Body: raw}, nil
+	}
 	var doc analysis.RowModel
 	if json.Unmarshal(o.model, &doc) != nil {
 		panic("bad fixture")
@@ -276,6 +286,10 @@ func (o *rowOwner) Execute(_ context.Context, r orchestration.GatewayRequest, _ 
 type rowAuth struct{}
 
 func (rowAuth) Authorize(_ context.Context, req orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
+	switch req.CapabilityID {
+	case "ouf.managed-source.onboarding.review.prepare", "ouf.source.api.cadence.set", "ingestion.operations.read", "ouf.ingestion.status":
+		return orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "fixture"}, nil
+	}
 	return orchestration.AuthorizationDecision{Allowed: req.CapabilityID == "ouf.source.api.read" || req.CapabilityID == "ouf.source.api.prepare", DecisionRef: "fixture"}, nil
 }
 
@@ -345,6 +359,10 @@ func runRowStations(t *testing.T, v2, direct bool) {
 	identity := requestIdentity{Identity: orchestration.Identity{Issuer: "issuer", Audience: "gateway", PrincipalID: "actor", TenantID: doc.Tenant, ServicePrincipalID: "client", ActorType: "HUMAN", Delegation: "test", Scopes: []string{"ouf.source.api.prepare", "ouf.source.api.read"}}}
 	key := uuid.NewString()
 	ref := doc.Source.UnitProfileRef
+	if periodic {
+		identity.Scopes = append(identity.Scopes, "ouf.managed-source.onboarding.review.prepare", "ouf.source.api.cadence.set", "ingestion.operations.read")
+		slices.Sort(identity.Scopes)
+	}
 	if v2 {
 		installRowUnit(t, doc.Tenant, ref)
 	} else if direct {
@@ -361,7 +379,7 @@ func runRowStations(t *testing.T, v2, direct bool) {
 			t.Fatal(err)
 		}
 		for n, c := range snapshot.Capabilities {
-			if c.ToolName == "source.api.read" || c.ToolName == "source.api.prepare" {
+			if c.ToolName == "source.api.read" || c.ToolName == "source.api.prepare" || periodic && (c.ToolName == "source.onboarding.review.prepare" || c.ToolName == "source.api.cadence.set" || c.ToolName == "ouf.ingestion.status" || c.ToolName == "ouf.ingestion.delta.read") {
 				snapshot.Capabilities[n].PublicationState = "ACTIVE"
 			}
 		}
@@ -378,9 +396,9 @@ func runRowStations(t *testing.T, v2, direct bool) {
 				registerAnalysisTool(server, c, snapshot, service)
 			case "ouf.wait":
 				server.registerWait(c)
-			case "source.api.read":
+			case "source.api.read", "source.onboarding.review.prepare", "source.api.cadence.set", "ouf.ingestion.status", "ouf.ingestion.delta.read":
 				if periodic {
-					registerSourceAPI(server, c, snapshot, service)
+					registerGovernedTool(server, c, snapshot, service)
 				}
 			}
 		}
@@ -592,9 +610,10 @@ func runRowStations(t *testing.T, v2, direct bool) {
 		resume["view"] = "ROW_MODEL"
 		call(read, resume, true)
 		identity.ServicePrincipalID = "client"
+		scopes := identity.Scopes
 		identity.Scopes = identity.Scopes[:1]
 		call(read, resume, true)
-		identity.Scopes = identity.Scopes[:2]
+		identity.Scopes = scopes
 		if owner.calls != before {
 			t.Fatal("client or scope bypass")
 		}
@@ -844,6 +863,9 @@ func runRowStations(t *testing.T, v2, direct bool) {
 		t.Fatal(final)
 	}
 	checkCompletion(final)
+	if periodic {
+		testPeriodicContinuations(t, s, server, identity, owner, final["next"].(nextstep.Object), id.(string), ref, doc.Source.SourceID)
+	}
 	if replay := call(plan, start, false); replay["basisHash"] != initial["basisHash"] {
 		t.Fatal(replay)
 	}
@@ -877,4 +899,213 @@ func runRowStations(t *testing.T, v2, direct bool) {
 	if store.plans != 0 || owner.calls != before || owner.proposals != 2 || owner.projects != 1 {
 		t.Fatal("unexpected work")
 	}
+}
+
+func testPeriodicContinuations(t *testing.T, session *mcp.ClientSession, server *workflowServer, identity requestIdentity, owner *rowOwner, open nextstep.Object, id string, ref analysis.UnitProfileRef, source string) {
+	const read, review, cadence, status = "source.api.read", "source.onboarding.review.prepare", "source.api.cadence.set", "ouf.ingestion.status"
+	const marker = "protected-synthetic-value"
+	contract := nextContract(t)
+	version, key := uuid.NewString(), uuid.NewString()
+	base := nextstep.Object{"schema": sourceAPIConversation, "practiceRef": owner.practice, "collection": "fixture", "analysisId": id, "unitProfileRef": ref, "sourceId": source, "onboardingVersionId": version, "expectedVersion": 4}
+	run := maps.Clone(base)
+	maps.Copy(run, nextstep.Object{"publicationId": uuid.NewString(), "publicationRef": "bundle-a", "canonicalType": "Sportello", "runId": uuid.NewString(), "state": "TIME_ZERO_COMPLETE", "positionConfirmed": true, "udpHandoffConfirmed": true, "confirmedCheckpointRef": "api-position:scope/1"})
+	selectors := nextstep.Object{"sourceId": source, "publicationId": run["publicationId"], "publicationRef": run["publicationRef"], "practiceRef": owner.practice, "canonicalType": "Sportello", "runId": run["runId"]}
+	step := func(t *testing.T, target nextstep.Object, wantError bool) (nextstep.Object, nextstep.Object) {
+		t.Helper()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: target["tool"].(string), Arguments: target["arguments"]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wire, _ := json.Marshal(result)
+		if strings.Contains(string(wire), marker) {
+			t.Fatal("protected value in SDK result")
+		}
+		if result.IsError != wantError {
+			t.Fatalf("%v error=%v: %v", target["tool"], result.IsError, ownerObject(result))
+		}
+		return ownerObject(result), checkNext(t, contract, result)
+	}
+	option := func(t *testing.T, next nextstep.Object, tool string) nextstep.Object {
+		t.Helper()
+		options, _ := next["alternatives"].([]any)
+		if next["action"] != "BLOCKED" || next["actor"] != "AGENT" || len(options) != 1 || options[0].(nextstep.Object)["tool"] != tool {
+			t.Fatal(next)
+		}
+		return options[0].(nextstep.Object)
+	}
+	var reply nextstep.Object
+	var reviewed bool
+	var dispatches int
+	owner.conversation = func(req orchestration.GatewayRequest) nextstep.Object {
+		dispatches++
+		if req.CapabilityID == "ouf.managed-source.onboarding.review.prepare" {
+			var args nextstep.Object
+			if json.Unmarshal(req.Arguments, &args) != nil || args["rowModelBinding"] != nil || args["commandKey"] != key || args["sourceId"] != source || args["onboardingVersionId"] != version {
+				t.Error("wrong review dispatch")
+			}
+			reviewed = true
+			pending := maps.Clone(base)
+			maps.Copy(pending, nextstep.Object{"state": "REVIEW_PENDING", "expiresAt": time.Now().Add(time.Minute).Format(time.RFC3339Nano), "reviewUrl": "https://review.invalid/config"})
+			return nextstep.Object{"sourceAPI": pending}
+		}
+		return reply
+	}
+	defer func() { owner.conversation = nil }()
+	t.Run("B1Review", func(t *testing.T) {
+		reply = maps.Clone(base)
+		reply["state"], reply["commandKey"] = "REVIEW_REQUIRED", key
+		_, next := step(t, open, false)
+		if next["tool"] != review {
+			t.Fatal(next)
+		}
+		out, wait := step(t, next, false)
+		if !reviewed || out["state"] != "REVIEW_PENDING" || wait["action"] != "WAIT_FOR_HUMAN" {
+			t.Fatal(out)
+		}
+	})
+	for _, state := range []string{"CADENCE_REQUIRED", "QUOTA_EXCEEDED"} {
+		t.Run("B2"+state, func(t *testing.T) {
+			reply = maps.Clone(base)
+			reply["state"], reply["nextCommandKey"] = state, uuid.NewString()
+			target := open
+			if state == "QUOTA_EXCEEDED" {
+				target = nextstep.Object{"tool": cadence, "arguments": nextstep.Object{"practiceRef": owner.practice, "collection": "fixture", "sourceId": source, "onboardingVersionId": version, "expectedVersion": 4, "commandKey": key, "pollInterval": "PT1M"}}
+			}
+			out, next := step(t, target, false)
+			args, _ := option(t, next, cadence)["arguments"].(nextstep.Object)
+			if len(args) != 6 || args["commandKey"] != reply["nextCommandKey"] || args["commandKey"] != out["nextCommandKey"] || args["pollInterval"] != nil {
+				t.Fatal(next)
+			}
+			args["pollInterval"] = "PT2M"
+			if !server.valid(cadence, args) {
+				t.Fatal(args)
+			}
+		})
+	}
+	t.Run("B3Summary", func(t *testing.T) {
+		reply = maps.Clone(base)
+		reply["state"] = "CHANGES_REQUESTED"
+		_, next := step(t, open, false)
+		if next["tool"] != "source.analysis.read" || next["arguments"].(nextstep.Object)["view"] != "SUMMARY" {
+			t.Fatal(next)
+		}
+		before := owner.calls
+		out, again := step(t, next, false)
+		if owner.calls <= before || out["station"] != "ATTESA_LOTTO" || again["tool"] != read {
+			t.Fatal(out)
+		}
+	})
+	for _, name := range []string{"tenant", "unit", "publication"} {
+		t.Run("B4"+name, func(t *testing.T) {
+			reply = maps.Clone(run)
+			target := open
+			switch name {
+			case "tenant":
+				installRowUnit(t, "other-tenant", ref)
+			case "unit":
+				other := ref
+				other.ProfileID = uuid.NewString()
+				reply["unitProfileRef"] = other
+			case "publication":
+				delete(reply, "unitProfileRef")
+				target = nextstep.Object{"tool": status, "arguments": selectors}
+			}
+			_, next := step(t, target, false)
+			if next["reasonCode"] != "OWNER_RESULT_INVALID" {
+				t.Fatal(next)
+			}
+		})
+	}
+	t.Run("B5Notice", func(t *testing.T) {
+		row := maps.Clone(run)
+		delete(row, "schema")
+		delete(row, "positionConfirmed")
+		row["reasonCode"], row["noticeStatus"] = "SOURCE_API_TIME_ZERO_COMPLETE", "OPEN"
+		reply = nextstep.Object{"items": []any{row}}
+		step(t, nextstep.Object{"tool": status, "arguments": selectors}, true)
+	})
+	t.Run("B6Unsupported", func(t *testing.T) {
+		reply = maps.Clone(run)
+		reply["state"] = "REVIEW_PENDING"
+		step(t, nextstep.Object{"tool": status, "arguments": selectors}, true)
+	})
+	for _, nested := range []bool{false, true} {
+		t.Run(fmt.Sprintf("B6Nested%t", nested), func(t *testing.T) {
+			reply = maps.Clone(run)
+			reply["grant"], reply["credentialRef"] = marker, marker
+			if nested {
+				reply["runState"] = "ABORTED"
+				reply = nextstep.Object{"sourceAPI": reply}
+			}
+			step(t, nextstep.Object{"tool": status, "arguments": selectors}, nested)
+		})
+	}
+	t.Run("B7Rejected", func(t *testing.T) {
+		reply = maps.Clone(base)
+		reply["state"] = "REJECTED"
+		_, next := step(t, open, false)
+		if option(t, next, read)["arguments"].(nextstep.Object)["practiceRef"] != owner.practice {
+			t.Fatal(next)
+		}
+	})
+	pollAt := func(t *testing.T, past time.Time) nextstep.Object {
+		t.Helper()
+		e := server.engine(context.WithValue(t.Context(), identityKey{}, identity))
+		e.Now = func() time.Time { return past }
+		obs := maps.Clone(run)
+		delete(obs, "runId")
+		obs["state"], obs["deadline"] = "TIME_ZERO_RUNNING", past.Add(time.Minute).Format(time.RFC3339Nano)
+		poll := e.Evaluate(server.tools[read].capability, manifest.Policy{}, open["arguments"].(nextstep.Object), obs, false)
+		if poll["tool"] != "ouf.wait" {
+			t.Fatal(poll)
+		}
+		return poll
+	}
+	t.Run("B4SignedPublication", func(t *testing.T) {
+		poll := pollAt(t, time.Now().Add(-30*time.Second))
+		reply = maps.Clone(run)
+		delete(reply, "unitProfileRef")
+		out, next := step(t, poll, false)
+		if out["changed"] != true || next["reasonCode"] != "SOURCE_API_TIME_ZERO_COMPLETE" {
+			t.Fatal(out)
+		}
+		delta := option(t, next, "ouf.ingestion.delta.read")
+		args := delta["arguments"].(nextstep.Object)
+		if len(args) != 3 || args["sourceId"] != source || args["collection"] != base["collection"] || args["publicationRef"] != run["publicationRef"] {
+			t.Fatal(args)
+		}
+		reply = maps.Clone(run)
+		delete(reply, "practiceRef")
+		reply["state"], reply["runId"], reply["definitive"] = "DELTA_COMPLETE", uuid.NewString(), true
+		reply["confirmedCheckpointRef"] = "api-position:scope/2"
+		_, done := step(t, delta, false)
+		if done["action"] != "DONE" {
+			t.Fatal(done)
+		}
+		delete(reply, "unitProfileRef")
+		_, blocked := step(t, delta, false)
+		if blocked["reasonCode"] != "OWNER_RESULT_INVALID" {
+			t.Fatal(blocked)
+		}
+	})
+	t.Run("B4SignedDrift", func(t *testing.T) {
+		poll := pollAt(t, time.Now().Add(-30*time.Second))
+		installRowUnit(t, "other-tenant", ref)
+		before := dispatches
+		out, _ := step(t, poll, true)
+		if dispatches != before || out["code"] != "WAIT_REFERENCE_INVALID" {
+			t.Fatal(out)
+		}
+	})
+	t.Run("B7Expired", func(t *testing.T) {
+		poll := pollAt(t, time.Now().Add(-2*time.Minute))
+		before := dispatches
+		_, next := step(t, poll, true)
+		if dispatches != before {
+			t.Fatal("expired poll dispatched a read")
+		}
+		if next["reasonCode"] != "WAIT_DEADLINE_EXPIRED" || option(t, next, read)["arguments"].(nextstep.Object)["practiceRef"] != owner.practice {
+			t.Fatal(next)
+		}
+	})
 }

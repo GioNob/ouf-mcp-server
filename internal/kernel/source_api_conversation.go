@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
@@ -32,14 +33,24 @@ func issueSourceAPICommandKey(body, next nextstep.Object) {
 	}
 	switch next["reasonCode"] {
 	case "SOURCE_API_CADENCE_REQUIRED", "SOURCE_API_QUOTA_EXCEEDED":
-		if body["nextCommandKey"] != nil {
-			return
+		obs := body
+		if nested, ok := body["sourceAPI"].(nextstep.Object); ok {
+			obs = nested
 		}
-		if observation, _ := body["sourceAPI"].(nextstep.Object); observation["nextCommandKey"] != nil {
-			body["nextCommandKey"] = observation["nextCommandKey"]
-			return
+		if body["nextCommandKey"] == nil {
+			body["nextCommandKey"] = obs["nextCommandKey"]
+			if body["nextCommandKey"] == nil {
+				body["nextCommandKey"] = uuid.NewString()
+			}
 		}
-		body["nextCommandKey"] = uuid.NewString()
+		options, _ := next["alternatives"].([]nextstep.Object)
+		for _, option := range options {
+			if option["tool"] == "source.api.cadence.set" {
+				args := unitFields(obs, "practiceRef collection sourceId onboardingVersionId expectedVersion")
+				args["commandKey"] = body["nextCommandKey"]
+				option["arguments"] = args
+			}
+		}
 	case "SOURCE_API_ENDPOINT_REQUIRED", "SOURCE_API_PRACTICE_SELECTION_REQUIRED", "SOURCE_API_ENDPOINT_INVALID":
 		body["nextCommandKey"] = uuid.NewString()
 	case "SOURCE_API_COLLECTION_SELECTION_REQUIRED":
@@ -53,6 +64,10 @@ func issueSourceAPICommandKey(body, next nextstep.Object) {
 // references and next blocks never become part of the MCP projection.
 func projectAPIConversation(raw nextstep.Object) nextstep.Object {
 	if raw["schema"] != sourceAPIConversation || !sourceAPIIdentifier(raw["state"], onboardingReaderCode) {
+		return nil
+	}
+	if runVeto(raw) && (raw["state"] == "TIME_ZERO_COMPLETE" || raw["state"] == "TIME_ZERO_RUNNING" ||
+		raw["state"] == "DELTA_COMPLETE" || raw["state"] == "DELTA_RUNNING") {
 		return nil
 	}
 	out := unitFields(raw, "schema state practiceRef bindingRef collection currentCollection sourceId onboardingVersionId parentVersionId publicationId publicationRef runId commandKey nextCommandKey expectedVersion configurationHash analysisId incidentKey observedSchemaRef noticeStatus resolutionReason positionState blockCode positionExpiresAt confirmedCheckpointRef frozenCheckpointRef gapFromCheckpointRef gapToCheckpointRef positionConfirmed udpHandoffConfirmed definitive canonicalType boundSourceId observationVersion comparisonFingerprint expiresAt deadline retryAfterSeconds pollAfterSeconds hasMore nextCursor selectionCount observationPolls executionProposalRequired workflowState reasonCode transportNotBefore")
@@ -309,6 +324,9 @@ func nativeAPIIngestion(tool string, args, body nextstep.Object, now time.Time, 
 		out["positionState"] = "EPOCH_CHANGED"
 	}
 	if periodic {
+		if runVeto(body) || body["noticeStatus"] != nil || body["incidentKey"] != nil {
+			return nil
+		}
 		if body["items"] != nil {
 			due, valid := orchestration.OwnerDue(body, now, time.Time{}, "")
 			if !valid {
@@ -351,11 +369,15 @@ func projectDeltaConversation(args, raw nextstep.Object, now time.Time, maximum 
 	return out
 }
 
-func projectPeriodicRun(args, raw nextstep.Object, now time.Time, maximum int) nextstep.Object {
+func runVeto(raw nextstep.Object) bool {
 	switch raw["runState"] {
-	case "FAILED", "ABORTED", "CANCELLED", "BLOCKED", "DISABLED", "PAUSED":
-		return nil
+	case "FAILED", "ABORTED", "CANCELLED", "BLOCKED", "DISABLED", "PAUSED", "POSITION_LOST", "SCHEMA_CHANGED":
+		return true
 	}
+	return false
+}
+
+func projectPeriodicRun(args, raw nextstep.Object, now time.Time, maximum int) nextstep.Object {
 	out := projectAPIConversation(raw)
 	if out == nil || !sourceAPIIdentifier(out["publicationId"], sourceAPIRef) {
 		return nil
@@ -473,6 +495,10 @@ func isSourceAPITransitionTool(tool string) bool {
 func projectAPITransition(tool string, request, body []byte) ([]byte, error) {
 	var args, out nextstep.Object
 	_ = json.Unmarshal(request, &args)
+	status := tool == "ouf.ingestion.status"
+	if status && !analysis.ValidEvidenceJSON(body) {
+		return nil, errors.New("invalid status response")
+	}
 	// The status handler also accepts native Ingestion rows and checks their selectors after projection.
 	exact := tool == "source.onboarding.revision.prepare" && args["incidentKey"] != nil
 	if json.Unmarshal(body, &out) != nil {
@@ -483,34 +509,52 @@ func projectAPITransition(tool string, request, body []byte) ([]byte, error) {
 	}
 	selected := nextstep.Observation(tool, args, out)
 	raw, hasConversation := selected["sourceAPI"]
-	if exact && selected["schema"] == sourceAPIConversation {
+	if status && (out["schema"] == sourceAPIConversation || out["sourceAPI"] != nil) &&
+		(out["items"] != nil || out["partial"] == true) {
+		return nil, errors.New("ambiguous status observation")
+	}
+	if (exact || status) && selected["schema"] == sourceAPIConversation {
+		if hasConversation {
+			return nil, errors.New("ambiguous source API observation")
+		}
 		raw, hasConversation = selected, true
 	}
 	if !hasConversation {
 		if exact {
 			return nil, errors.New("missing source API observation")
 		}
-		removed := false
-		if tool == "ouf.ingestion.status" {
+		if status {
 			if rows, ok := out["items"].([]any); ok {
 				for _, item := range rows {
 					row, _ := item.(nextstep.Object)
-					if _, present := row["sourceAPI"]; present {
-						delete(row, "sourceAPI")
-						removed = true
+					if _, present := row["sourceAPI"]; present || row["schema"] == sourceAPIConversation {
+						return nil, errors.New("unselected source API observation")
 					}
 				}
 			}
 		}
-		if removed {
-			return json.Marshal(out)
-		}
 		return body, nil
 	}
 	conversation, _ := raw.(nextstep.Object)
-	conversation = projectAPIConversation(conversation)
-	if tool == "ouf.ingestion.status" && nextstep.PeriodicRunView(tool, args, conversation) {
+	if status {
+		switch conversation["state"] {
+		case "TIME_ZERO_RUNNING", "TIME_ZERO_COMPLETE", "DELTA_RUNNING", "DELTA_COMPLETE",
+			"SCHEMA_CHANGED", "POSITION_LOST", "REVISION_PENDING", "RESUME_RUNNING", "BLOCKED", "FAILED", "ABORTED":
+		default:
+			return nil, errors.New("unsupported status observation")
+		}
+		if out["partial"] == true || selected["partial"] == true || conversation["partial"] == true ||
+			runVeto(out) || runVeto(selected) || conversation["sourceAPI"] != nil {
+			return nil, errors.New("invalid status observation")
+		}
+	}
+	if status && nextstep.PeriodicRunView(tool, args, conversation) {
+		if out["noticeStatus"] != nil || out["incidentKey"] != nil || selected["noticeStatus"] != nil || selected["incidentKey"] != nil {
+			return nil, errors.New("unexpected recovery observation")
+		}
 		conversation = projectPeriodicRun(args, conversation, time.Now(), nextstep.DefaultWaitMaxSeconds)
+	} else {
+		conversation = projectAPIConversation(conversation)
 	}
 	if conversation == nil || !apiConversationMatches(args, conversation) || exact &&
 		(!reflect.DeepEqual(args["unitProfileRef"], conversation["unitProfileRef"]) ||

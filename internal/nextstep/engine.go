@@ -472,6 +472,12 @@ func ensureProgress(tool string, input, next Object) Object {
 		if target["action"] == "POLL" && delay > 0 && len(states) > 0 {
 			return false
 		}
+		if tool == apiRead && input["view"] == "OPEN" && input["practiceRef"] != nil &&
+			next["action"] == "BLOCKED" && next["actor"] == "AGENT" &&
+			(next["reasonCode"] == "SOURCE_REJECTED" || next["reasonCode"] == "WAIT_DEADLINE_EXPIRED") &&
+			wireArgumentsEqual(apiPracticeRead(input), target["arguments"]) {
+			return false // Explicit reread only. Never repeat an automatic call.
+		}
 		if target["arguments"] == nil {
 			if next["action"] == "BLOCKED" && next["actor"] == "AGENT" && apiInteractiveRetry(next["reasonCode"], tool) {
 				return false

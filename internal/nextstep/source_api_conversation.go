@@ -33,24 +33,37 @@ func apiPracticeRead(obs Object) Object {
 	return Object{"view": "OPEN", "practiceRef": obs["practiceRef"]}
 }
 
-func periodicPractice(obs Object) bool {
-	if !manifest.RowModelPeriodicEnabled() || obs["sourceId"] == nil || obs["practiceRef"] == nil {
-		return false
+// Decode the authenticated kernel waitBinding, never an owner or tool field.
+func periodicTenant(binding []byte) string {
+	var fields []string
+	if json.Unmarshal(binding, &fields) != nil || len(fields) != 7 || fields[0] != Contract ||
+		fields[3] != "HUMAN" || fields[6] == "" {
+		return ""
+	}
+	return fields[5]
+}
+
+func periodicUnit(tenant string, obs Object) *analysis.UnitProfileRef {
+	if tenant == "" || obs["unitProfileRef"] == nil {
+		return nil
 	}
 	var unit analysis.UnitProfileRef
 	raw, err := json.Marshal(obs["unitProfileRef"])
-	return err == nil && json.Unmarshal(raw, &unit) == nil && unit.Valid() && analysis.RowPeriodicUnit(unit)
+	if err != nil || json.Unmarshal(raw, &unit) != nil || !analysis.RowPeriodicUnit(tenant, unit) {
+		return nil
+	}
+	return &unit
 }
 
 // A publication-scoped observation identifies the periodic view. Recovery
 // keeps its incident selectors and its separate state machine.
 func PeriodicRunView(tool string, input, obs Object) bool {
-	if !manifest.RowModelPeriodicEnabled() || input["incidentKey"] != nil || obs["incidentKey"] != nil || obs["noticeStatus"] != nil {
+	if !manifest.RowModelPeriodicEnabled() || input["incidentKey"] != nil {
 		return false
 	}
 	switch obs["state"] {
 	case "TIME_ZERO_RUNNING", "TIME_ZERO_COMPLETE":
-		return input["publicationId"] != nil || obs["publicationId"] != nil || periodicPractice(obs)
+		return input["publicationId"] != nil || obs["publicationId"] != nil || obs["unitProfileRef"] != nil
 	case "DELTA_RUNNING", "DELTA_COMPLETE":
 		return tool == apiDelta && input["publicationRef"] != nil ||
 			tool == "ouf.ingestion.status" && input["runId"] != nil && obs["publicationId"] != nil
@@ -59,7 +72,7 @@ func PeriodicRunView(tool string, input, obs Object) bool {
 }
 
 func PeriodicRunProven(input, obs Object, now time.Time) bool {
-	if !analysis.RowPeriodicConfigured() || sourceAPIString(obs, "sourceId") == "" ||
+	if obs["incidentKey"] != nil || obs["noticeStatus"] != nil || sourceAPIString(obs, "sourceId") == "" ||
 		sourceAPIString(obs, "publicationId") == "" || sourceAPIString(obs, "publicationRef") == "" {
 		return false
 	}
@@ -203,7 +216,21 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 		return invalidAPIResult()
 	}
 	practice := apiPracticeRead(obs)
-	if tool == apiRead && input["view"] == "OPEN" && input["practiceRef"] == nil && input["commandKey"] == nil && periodicPractice(obs) {
+	periodic := PeriodicRunView(tool, input, obs)
+	selected := periodicUnit(periodicTenant(e.Binding), obs) != nil
+	periodicPractice := selected && obs["sourceId"] != nil && obs["practiceRef"] != nil
+	if periodic && (!selected || !PeriodicRunProven(input, obs, e.clock())) {
+		return invalidAPIResult()
+	}
+	if manifest.RowModelPeriodicEnabled() && input["incidentKey"] == nil {
+		switch obs["state"] {
+		case "CHANGES_REQUESTED", "REVIEW_REQUIRED", "REVIEW_PENDING", "CADENCE_REQUIRED", "QUOTA_EXCEEDED", "TIME_ZERO_CONFIRMATION_REQUIRED", "REJECTED":
+			if (obs["unitProfileRef"] != nil || obs["analysisId"] != nil) && !periodicPractice {
+				return invalidAPIResult()
+			}
+		}
+	}
+	if tool == apiRead && input["view"] == "OPEN" && input["practiceRef"] == nil && input["commandKey"] == nil && periodicPractice {
 		const reason = "SOURCE_API_PRACTICE_SELECTION_REQUIRED"
 		if !e.Valid(apiRead, practice) {
 			return invalidAPIResult()
@@ -212,10 +239,6 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 			manualOption{tool: apiRead, reason: reason, args: practice, message: "Riprendi la pratica selezionata."})
 	}
 	run := selectFields(obs, "sourceId", "publicationRef", "publicationId", "runId", "practiceRef", "canonicalType")
-	periodic := PeriodicRunView(tool, input, obs)
-	if periodic && !PeriodicRunProven(input, obs, e.clock()) {
-		return invalidAPIResult()
-	}
 	const status = "ouf.ingestion.status"
 	switch obs["state"] {
 	case "EMPTY":
@@ -272,7 +295,7 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 	case "REVIEW_REQUIRED":
 		const review = "source.onboarding.review.prepare"
 		args := selectFields(obs, "sourceId", "onboardingVersionId", "expectedVersion", "analysisId", "unitProfileRef")
-		if periodicPractice(obs) {
+		if periodicPractice {
 			args["commandKey"] = obs["commandKey"]
 			if len(args) != 6 || !e.Valid(review, args) {
 				return invalidAPIResult()
@@ -356,9 +379,9 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 	case "POSITION_LOST":
 		return apiPositionLost(obs)
 	case "REJECTED":
-		if periodicPractice(obs) && e.Valid(apiRead, practice) {
-			return Block("SOURCE_REJECTED", "", "La proposta è stata respinta. Rileggi la pratica per verificare le opzioni correnti.",
-				manualOption{tool: apiRead, reason: "SOURCE_REJECTED", args: practice, message: "Rileggi lo stato della pratica."})
+		if periodicPractice && e.Valid(apiRead, practice) {
+			return Block("SOURCE_REJECTED", "", "La proposta è stata respinta. Attendi una richiesta dell’utente per rileggere la pratica.",
+				manualOption{tool: apiRead, reason: "SOURCE_REJECTED", args: practice, message: "Rileggi la pratica su richiesta dell’utente."})
 		}
 		return apiDone("SOURCE_REJECTED", "La proposta è stata respinta. La collezione resta ferma.", "REJECTED_BY_HUMAN")
 	case "BLOCKED", "FAILED", "ABORTED":

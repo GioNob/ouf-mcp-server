@@ -12,7 +12,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
-func periodicResumeFixture(t *testing.T) (map[string]Object, Object, Object) {
+func periodicResumeFixture(t *testing.T) (map[string]Object, Object, Object, []byte) {
 	t.Helper()
 	t.Setenv(manifest.RowModelSetting, "true")
 	t.Setenv(manifest.RowModelV2Setting, "true")
@@ -24,7 +24,10 @@ func periodicResumeFixture(t *testing.T) (map[string]Object, Object, Object) {
 	t.Setenv(analysis.RowUnitsSetting, string(units))
 	t.Setenv(analysis.RowUnitsHashSetting, "sha256:766163f4473697f8f8709908060c0f4653feb007dbd402abd91e33812f60b6ac")
 	var profile struct {
-		Units []struct{ UnitProfileRef Object }
+		Units []struct {
+			Tenant         string
+			UnitProfileRef Object
+		}
 	}
 	if err := json.Unmarshal(units, &profile); err != nil || len(profile.Units) == 0 {
 		t.Fatal(err)
@@ -51,11 +54,12 @@ func periodicResumeFixture(t *testing.T) (map[string]Object, Object, Object) {
 			t.Fatal("C8 fixture digest mismatch")
 		}
 	}
-	return vector.Args, vector.Receipt, profile.Units[0].UnitProfileRef
+	binding, _ := json.Marshal([]string{Contract, "issuer", "audience", "HUMAN", "client", profile.Units[0].Tenant, "user"})
+	return vector.Args, vector.Receipt, profile.Units[0].UnitProfileRef, binding
 }
 
 func TestPeriodicResumeRowNextAndExplicitChoice(t *testing.T) {
-	args, _, _ := periodicResumeFixture(t)
+	args, _, _, _ := periodicResumeFixture(t)
 	e := Engine{Valid: func(tool string, _ Object) bool { return tool == apiRead }}
 	p := analysis.RowProgress{
 		PeriodicResume: true,
@@ -94,13 +98,12 @@ func TestPeriodicResumeRowNextAndExplicitChoice(t *testing.T) {
 }
 
 func TestPeriodicResumeSeparateTHSDecisions(t *testing.T) {
-	args, _, unit := periodicResumeFixture(t)
+	args, _, unit, binding := periodicResumeFixture(t)
 	now := time.Now().UTC()
 	signer, err := NewSigner(make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)
 	}
-	binding := []byte("synthetic human and tenant")
 	e := Engine{Now: func() time.Time { return now }, Signer: signer, Binding: binding,
 		Valid: func(string, Object) bool { return true }, Available: func(string) bool { return true },
 		Issue: func(rule manifest.Rule, input, obs Object) Object {
@@ -179,11 +182,12 @@ func TestPeriodicResumeSeparateTHSDecisions(t *testing.T) {
 }
 
 func TestPeriodicResumeLateRunAndPeriodicRead(t *testing.T) {
-	args, receipt, _ := periodicResumeFixture(t)
+	args, receipt, unit, binding := periodicResumeFixture(t)
 	now := time.Now().UTC()
 	const status = "ouf.ingestion.status"
-	e := Engine{Now: func() time.Time { return now }, Valid: func(string, Object) bool { return true }}
+	e := Engine{Binding: binding, Now: func() time.Time { return now }, Valid: func(string, Object) bool { return true }}
 	obs := maps.Clone(args["status"])
+	obs["unitProfileRef"] = unit
 	maps.Copy(obs, Object{"schema": apiConversation, "state": "TIME_ZERO_RUNNING", "deadline": now.Add(time.Minute).Format(time.RFC3339Nano),
 		"collection": args["delta"]["collection"], "pollAfterSeconds": 12.0})
 	first := e.apiConversationResult(apiRead, args["open"], obs)
@@ -197,6 +201,28 @@ func TestPeriodicResumeLateRunAndPeriodicRead(t *testing.T) {
 	poll = later["arguments"].(Object)
 	if poll["runId"] != receipt["runId"] || poll["pollDeadline"] != initialCutoff {
 		t.Fatal(later)
+	}
+	signer, err := NewSigner(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.Signer = signer
+	signed := e.ownerNext(later, status, obs)
+	if signed["tool"] != "ouf.wait" {
+		t.Fatal(signed)
+	}
+	waitArgs := signed["arguments"].(Object)
+	ref, err := signer.Open(waitArgs["waitRef"].(string), binding)
+	resume, _ := waitArgs["resumeArguments"].(Object)
+	if err != nil || !ref.RestoreArgs(resume) || !ref.MatchesResource(obs) {
+		t.Fatal("C8 run selectors did not survive the signed wait", err)
+	}
+	for k, v := range (Object{"noticeStatus": "OPEN", "incidentKey": "incident", "publicationId": "other", "runId": "other", "unitProfileRef": Object{"unitRef": "table:0"}}) {
+		drift := maps.Clone(obs)
+		drift[k] = v
+		if ref.MatchesResource(drift) {
+			t.Fatal("accepted conflicting poll field", k)
+		}
 	}
 	obs["state"], obs["confirmedCheckpointRef"], obs["udpHandoffConfirmed"] = "TIME_ZERO_COMPLETE", receipt["confirmedCheckpointRef"], true
 	if next := e.apiConversationResult(status, poll, obs); next["reasonCode"] != "OWNER_RESULT_INVALID" {

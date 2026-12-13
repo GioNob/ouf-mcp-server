@@ -241,6 +241,10 @@ func (p *RowProgress) advance(m *RowModel, a RowAction) error {
 	}
 	switch a.View {
 	case "", "ROW_MODEL", "STATUS":
+	case "SUMMARY":
+		if !p.PeriodicResume || r.Station != "ATTESA_LOTTO" || p.Pending.View != "" {
+			return ErrInvalid
+		}
 	case "SEARCH":
 		if r.Station == "SEARCH" {
 			r.Station = "COMPARE"
@@ -268,29 +272,37 @@ type RowResult struct {
 	Receipt  RowReceipt
 }
 
-func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, start BatchStart, a RowAction, fit func(RowResult) (int, error)) (RowResult, error) {
-	var out RowResult
-	store, ok := c.Store.(RowStore)
-	if !ok || start.Row == nil || !start.Row.Contracts.Enabled() || start.Authority != BatchAuthorityBinding(i) {
-		return out, ErrScope
+func (start BatchStart) checkRowContext(i orchestration.Identity) error {
+	if start.Row == nil || !start.Row.Contracts.Enabled() || start.Authority != BatchAuthorityBinding(i) {
+		return ErrScope
 	}
 	if start.Row.Contracts.Model == rowV2 && (!slices.Contains(i.Scopes, "ouf.source.api.prepare") || !slices.Contains(i.Scopes, "ouf.source.api.read")) {
-		return out, ErrScope
+		return ErrScope
 	}
 	scope := IdentityScope(i)
 	binding, valid := DecodeBatchStartBinding(start.Mandate.StartBinding)
 	if !valid || binding.DiscoveryKind != SchemaDiscovery || binding.DiscoveryVersion != 1 || binding.TableDiscoveryVersion != 0 || start.Profile.UnitRef != "collection:0" || binding.UnitProfileRef == nil || *binding.UnitProfileRef != *start.Profile.unitProfileRef() ||
 		!binding.matches(i, start.Mandate.StartRef, "", start.Profile.ProfileID, strings.TrimPrefix(start.Profile.SchemaHash, "sha256:"), start.Mandate.CommandKey) {
-		return out, ErrScope
+		return ErrScope
 	}
 	if !CanonicalUUID(start.Row.ModelID) || start.Row.ModelID == uuid.Nil.String() || start.ID != SchemaBatchID(scope, start.Profile, start.Epoch) ||
 		!ValidBatchHash(start.Epoch) || !binding.UnitProfileRef.Valid() || !ValidTableCatalogHash(TableCatalogHash()) ||
 		start.Row.CatalogHash != "sha256:"+strings.TrimPrefix(TableCatalogHash(), "sha256:") || start.Row.ReviewOrigin == "" || start.Row.ReviewOrigin != TableReviewOrigin() {
-		return out, ErrProfile
+		return ErrProfile
 	}
-	if err := start.checkRowSelection(i.TenantID); err != nil {
+	return start.checkRowSelection(i.TenantID)
+}
+
+func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, start BatchStart, a RowAction, fit func(RowResult) (int, error)) (RowResult, error) {
+	var out RowResult
+	store, ok := c.Store.(RowStore)
+	if !ok {
+		return out, ErrScope
+	}
+	if err := start.checkRowContext(i); err != nil {
 		return out, err
 	}
+	scope := IdentityScope(i)
 	checksum, err := c.Manifest.Checksum()
 	if err != nil {
 		return out, err
@@ -478,6 +490,9 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 // Project only declarations and the two readings for the same field.
 // All source text stays under data, outside next.
 func (r RowResult) Items(a RowAction) []map[string]any {
+	if a.View == "SUMMARY" {
+		return []map[string]any{}
+	}
 	m := r.Model
 	var items []map[string]any
 	for _, l := range m.Plan.Leaves {

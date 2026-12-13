@@ -92,12 +92,18 @@ La revisione della configurazione e la conferma del tempo zero sono decisioni TH
 
 Il primo stato può riferirsi alla sola pubblicazione. Il polling mantiene la scadenza più vicina e fissa il `runId` quando appare. Il tempo zero completo richiede posizione e handoff UDP espliciti, insieme al checkpoint del risultato correlato al run. La lettura periodica parte da fonte, collezione e pubblicazione. Se è in corso, il passo successivo usa status con fonte e run. Il completamento periodico richiede il definitivo esplicito e il checkpoint del run restituito nella stessa osservazione autorizzata. La vista di recupero con avviso conserva la sua semantica. Il passaggio usa capability e controlli IAM esistenti senza dispatch autonomo, assensi o permessi impliciti.
 
+La revisione API rilegge il modello con il mandato corrente e verifica la fonte e la terna del batch prima del comando. Non crea il binding CSV. Dopo una richiesta di modifiche, SUMMARY rilegge la stessa revisione con le prove correnti, senza avanzare il cursore. La scelta di cadenza contiene i selettori verificati e la chiave offerta. Resta da indicare `pollInterval`.
+
+Per una lettura periodica autonoma occorre l’unità verificabile nella risposta autorizzata. Il solo identificatore della pubblicazione non abilita la regia. Nel polling firmato di status, se Ingestion omette l’unità, MCP recupera quella della continuazione solo dopo il confronto di tenant, pubblicazione, fase e run. Un indicatore di recupero discordante blocca la continuazione. Un riferimento al tempo zero già scaduto consente di proporre OPEN su richiesta dell’utente, senza invio automatico.
+
+Limite osservato nella prova SDK di scadenza durante la chiamata. Se la finestra termina dopo l’ammissione a `ouf.wait`, il gestore comune del polling restituisce ancora il blocco per l’operatore. La pratica resta ferma. La prova `TestPeriodicResumeRowNextSDK/B7Expired` copre il riferimento già scaduto all’ingresso.
+
 ### Registro MCP D-065
 
 | Tipo | Contenuto | Segreti | Cattura | Ripristino |
 |---|---|---|---|---|
 | Variabile di installazione | `OUF_ANALYSIS_ROW_MODEL_PERIODIC_ENABLED`, booleano logico con default spento. Si riusa la selezione v2 con impronta indipendente. | No | Registrare il valore nel profilo versionato con le regole selezionate. | Ripartire spenti e verificare la selezione, le capability pubblicate e i controlli dei titolari prima di riattivare. |
-| Riferimento cifrato di `ouf.wait` | Impronta dei selettori correnti della revisione o della pubblicazione, nel riferimento già autenticato per utente, tenant e versione. | Riusa la chiave di attesa esistente. | Nessun nuovo archivio. Il riferimento scade e viaggia nella risposta autorizzata. | Rileggere la pratica con identità corrente per ottenere un riferimento nuovo. |
+| Riferimento cifrato di `ouf.wait` | Impronta dei selettori della revisione o della pubblicazione e, per il polling periodico, unità selezionata. Il riferimento è autenticato per utente, tenant e versione. | Nessun nuovo segreto. Riusa la chiave di attesa esistente. | Nessun nuovo archivio. Il riferimento scade e viaggia nella risposta autorizzata. | Rileggere la pratica con identità corrente. I precedenti riferimenti di polling periodico privi dell’unità non sono riutilizzabili. |
 
 Nessun nuovo archivio persistente, binding Gateway o migrazione SQL. Il controllo D-080 su migrazioni e scritture candidate non si applica al delta. Restano da qualificare la composizione con 59, 62 e 68, le prove di esercizio e il banco reale.
 
@@ -111,7 +117,7 @@ Nessun nuovo archivio persistente, binding Gateway o migrazione SQL. Il controll
 | D-135, profilo e impronte | `TestRowModelVectors`, `TestRowModelCanonical` e `valida.py` sui vettori sintetici | E2E e banco cieco. Le prove CSV e grafo usano l'oracolo offline del contratto |
 | PET-mcp-004 | `TestPeriodicResumeSeparateTHSDecisions`, `TestPeriodicResumeRowNextSDK` e `TestSourceAPIContract` verificano attese distinte e letture con capability esistenti | Dinieghi del candidato con IAM e THS reali |
 | PET-mcp-012 | `TestPeriodicResumeSeparateTHSDecisions` rifiuta utente, unità e versione discordanti. `TestPeriodicResumeSourceAPINativeEvidence` scarta esiti non correlati | Conferma superata presso l'owner e assenza di commit |
-| PET-mcp-016 | `TestPeriodicResumeSourceAPIQuotaKey` verifica il cambio di chiave per una correzione. `TestSourceAPIIntentRecovery` esercita la riconciliazione se collegato al DB sintetico | Replay identico con ricevuta durevole e conflitto su richiesta modificata |
+| PET-mcp-016 | `TestPeriodicResumeSourceAPIQuotaKey` e `TestPeriodicResumeRowNextSDK/B2` verificano il cambio di chiave e le alternative pubblicate. `TestSourceAPIIntentRecovery` esercita la riconciliazione se collegato al DB sintetico | Replay identico con ricevuta durevole e conflitto su richiesta modificata |
 | PET-mcp-068 | `TestPeriodicResumeLateRunAndPeriodicRead` e `TestPeriodicResumeSourceAPINativeEvidence` verificano la finestra limitata e le osservazioni non utilizzabili | Misura di contesa, pool e disponibilità delle richieste indipendenti in esercizio |
 
 Selezione CI da eseguire sul candidato con il Go fissato nel repository, `GOPROXY=off GOTOOLCHAIN=local go test ./... -run 'PeriodicResume|RowNext|SourceAPI'`. La fixture `internal/nextstep/testdata/periodic-resume-c8.json` contiene solo gli argomenti e la ricevuta sintetici, con impronte C8 verificate. Queste prove non chiudono i requisiti PET di integrazione o esercizio.

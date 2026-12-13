@@ -77,38 +77,12 @@ func selectedRowUnits() ([]rowUnit, error) {
 	return rules.Units, nil
 }
 
-// The switch requires a verified API unit selection. The owner still has
-// to authorize the current observation for the selected practice or run.
-func RowPeriodicConfigured() bool {
-	if !manifest.RowModelPeriodicEnabled() {
+func RowPeriodicUnit(tenant string, unit UnitProfileRef) bool {
+	if !manifest.RowModelPeriodicEnabled() || tenant == "" || unit.UnitRef != "collection:0" {
 		return false
 	}
-	rules, err := selectedRowUnits()
-	if err != nil {
-		return false
-	}
-	for _, rule := range rules {
-		if rule.Unit.UnitRef == "collection:0" {
-			return true
-		}
-	}
-	return false
-}
-
-func RowPeriodicUnit(unit UnitProfileRef) bool {
-	if !manifest.RowModelPeriodicEnabled() || unit.UnitRef != "collection:0" {
-		return false
-	}
-	rules, err := selectedRowUnits()
-	if err != nil {
-		return false
-	}
-	for _, rule := range rules {
-		if rule.Unit == unit {
-			return true
-		}
-	}
-	return false
+	selected, err := selectedContracts(tenant, unit)
+	return err == nil && selected == rowV2Contracts()
 }
 
 func (start BatchStart) checkRowSelection(tenant string) error {

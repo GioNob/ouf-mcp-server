@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
 const RowReviewRequired = "ROW_MODEL_REVIEW_REQUIRED"
@@ -64,7 +65,9 @@ func (e Engine) RowNext(id string, p analysis.RowProgress, expires time.Time) Ob
 		next["actor"] = "HUMAN_THS"
 		return next
 	case "ATTESA_LOTTO":
-		if p.PeriodicResume && analysis.RowPeriodicConfigured() {
+		// Only readRow can set this transient flag after checking the exact
+		// tenant, unit, current mandate and verified owner receipt.
+		if p.PeriodicResume && manifest.RowModelPeriodicEnabled() {
 			args := Object{"view": "OPEN"}
 			message := "Piano confermato in THS. Leggi la pratica per verificare il prossimo passo."
 			if p.PracticeRef != "" {

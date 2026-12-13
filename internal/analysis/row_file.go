@@ -21,6 +21,7 @@ type FileRowStore interface {
 // identifies the signed unit; it is never reused as authority for review.
 func (c Coordinator) BindFileReview(ctx context.Context, i orchestration.Identity, id, checksum string, raw json.RawMessage) (json.RawMessage, error) {
 	var args struct {
+		SourceID            string
 		UnitProfileRef      UnitProfileRef
 		OnboardingVersionID string
 		RowModelBinding     json.RawMessage
@@ -33,7 +34,7 @@ func (c Coordinator) BindFileReview(ctx context.Context, i orchestration.Identit
 	if err != nil {
 		return nil, err
 	}
-	store, ok := c.Store.(FileRowStore)
+	store, ok := c.Store.(BatchStore)
 	if id == "" || !ok {
 		if selected != (RowContracts{}) {
 			return nil, ErrScope
@@ -47,6 +48,27 @@ func (c Coordinator) BindFileReview(ctx context.Context, i orchestration.Identit
 	}
 	if err != nil {
 		return nil, err
+	}
+	if start.Row != nil && (start.Row.Contracts.Model == rowV2 || selected != (RowContracts{})) {
+		// API batches already have a model and a practice. Recheck the
+		// authorized owner view without creating a CSV binding or mutation.
+		if !RowPeriodicUnit(i.TenantID, unit) || start.ID != id || start.Profile.unitProfileRef() == nil ||
+			*start.Profile.unitProfileRef() != unit || start.Row.Mutation != nil || !CanonicalUUID(start.Row.PracticeRef) ||
+			start.Row.PracticeRef == uuid.Nil.String() || start.Row.PracticeRef == start.Row.ModelID ||
+			i.ActorType != "HUMAN" || i.Delegation == "" || !slices.Contains(i.Scopes, "ouf.managed-source.onboarding.review.prepare") {
+			return nil, ErrScope
+		}
+		if err := start.checkRowContext(i); err != nil {
+			return nil, err
+		}
+		model, progress, err := c.readRow(ctx, i, start)
+		if err != nil {
+			return nil, err
+		}
+		if model == nil || !progress.PeriodicResume || progress.Current.Station != "ATTESA_LOTTO" || model.Source.SourceID != args.SourceID {
+			return nil, ErrProfile
+		}
+		return raw, nil
 	}
 	if start.FileContracts != selected {
 		return nil, ErrProfile
@@ -70,7 +92,11 @@ func (c Coordinator) BindFileReview(ctx context.Context, i orchestration.Identit
 	if err := c.CheckEpoch(ctx, i, start.Epoch, unit.UnitRef); err != nil {
 		return nil, err
 	}
-	modelID, err := store.PinFileRowModel(ctx, scope, checksum, start, version)
+	files, ok := store.(FileRowStore)
+	if !ok {
+		return nil, ErrScope
+	}
+	modelID, err := files.PinFileRowModel(ctx, scope, checksum, start, version)
 	if err != nil {
 		return nil, err
 	}
