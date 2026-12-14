@@ -19,6 +19,8 @@ jobs:
       - uses: actions/setup-go@v6
         with: {go-version: '1.27.5', cache: true}
       - run: go mod download
+      - name: Locate PostgreSQL server tools for the full adapter suite
+        run: bash scripts/ci-postgres-path.sh
       - name: Native formatter and exact public source evidence
         run: |
           gofmt -w internal/adapter/postgres/operational_audit_capture_integration_test.go

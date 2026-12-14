@@ -191,13 +191,20 @@ func TestEmptyStartFingerprintLog(t *testing.T) {
 // No ambient DSN is eligible for the destructive checksum fixture. All roles,
 // data and listeners belong to this temporary cluster.
 func TestEmptyStartNative(t *testing.T) {
+	missing := func(reason string) {
+		t.Helper()
+		if os.Getenv("GITHUB_ACTIONS") == "true" || (os.Getenv("CI") != "" && os.Getenv("CI") != "false") {
+			t.Fatal(reason)
+		}
+		t.Skip(reason)
+	}
 	for _, tool := range []string{"initdb", "pg_ctl", "go"} {
 		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("local %s required", tool)
+			missing(tool + " required in PATH")
 		}
 	}
 	if os.Geteuid() == 0 {
-		t.Skip("initdb requires a non-root account")
+		missing("initdb requires a non-root account")
 	}
 	// The fixture's own admin and application connections also use pgx.
 	for _, entry := range os.Environ() {
