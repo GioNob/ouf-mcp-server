@@ -70,6 +70,18 @@ jobs:
           print(json.dumps(record,sort_keys=True))
           PYGO
       - run: go mod download
+      - name: Locate PostgreSQL server tools for isolated native clusters
+        run: bash scripts/ci-postgres-path.sh
+      - name: Qualify empty start and restart on a fresh PostgreSQL cluster
+        shell: bash
+        env: {GOTOOLCHAIN: local, GOPROXY: 'off'}
+        run: |
+          set -o pipefail
+          # Only the native fixture may provision credentials and its own database.
+          unset MCP_TEST_DATABASE_URL MCP_DATABASE_URL MCP_WORKLOAD_TOKEN MCP_GATEWAY_RECOVERY_ENDPOINT
+          python3 -m unittest -v scripts.test_check_empty_start
+          go test -count=1 -json -v ./cmd/ouf-mcp ./internal/adapter/postgres -run 'TestEmptyStart|TestMigrationHistory' |
+            python3 scripts/check_empty_start.py
       - run: node scripts/test_picker_portability.mjs
       - run: pip install -r .pairwise/gateway/requirements-dev.txt
       - run: python3 -m unittest -v scripts.test_value_type_schemas
@@ -84,6 +96,7 @@ jobs:
       - run: go test ./internal/deployment -run TestAuthorizationLocalRuntimeContract -v
       - run: go test ./internal/deployment -run TestMCP1IObservabilityCapacityAndDRContracts -v
       - run: bash scripts/verify.sh
+        env: {GOTOOLCHAIN: local, GOPROXY: 'off'}
       - run: docker build -t ouf-mcp:ci .
       - run: python3 -m py_compile scripts/r4a_snapshot_mcp_runtime.py scripts/r4a_preflight_mcp_runtime.py scripts/r4a_prepare_mcp_candidate.py scripts/r4a_rollout_mcp_runtime.py
       - run: ./build/ouf-mcp migrate
