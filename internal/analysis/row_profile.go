@@ -26,27 +26,39 @@ type rowUnit struct {
 // The expected H comes from the independently approved Onboarding selection.
 // Compare the typed round trip too: unknown fields and case aliases must fail.
 func selectedContracts(tenant string, unit UnitProfileRef) (RowContracts, error) {
-	var selected RowContracts
 	if !manifest.RowModelV2Enabled() || unit.UnitRef != "collection:0" && unit.UnitRef != "table:0" {
-		return selected, nil
+		return RowContracts{}, nil
 	}
+	rules, err := selectedRowUnits()
+	if err != nil {
+		return RowContracts{}, err
+	}
+	for _, rule := range rules {
+		if rule.Tenant == tenant && rule.Unit == unit {
+			return rowV2Contracts(), nil
+		}
+	}
+	return RowContracts{}, nil
+}
+
+func selectedRowUnits() ([]rowUnit, error) {
 	var rules struct {
 		Units []rowUnit `json:"units"`
 	}
 	raw := []byte(os.Getenv(RowUnitsSetting))
 	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &rules) != nil || rules.Units == nil {
-		return selected, ErrProfile
+		return nil, ErrProfile
 	}
 	h, err := rowHash(previewObject(raw))
 	if err != nil || h != os.Getenv(RowUnitsHashSetting) {
-		return selected, ErrProfile
+		return nil, ErrProfile
 	}
 	canonical, err := json.Marshal(rules)
 	if err != nil {
-		return selected, ErrProfile
+		return nil, ErrProfile
 	}
 	if typed, err := rowHash(previewObject(canonical)); err != nil || typed != h {
-		return selected, ErrProfile
+		return nil, ErrProfile
 	}
 	type key struct {
 		tenant string
@@ -58,14 +70,19 @@ func selectedContracts(tenant string, unit UnitProfileRef) (RowContracts, error)
 		triple := RowContracts{rule.Contracts.Model, rule.Contracts.Bundle, rule.Contracts.Outcome}
 		if seen[k] || rule.Tenant == "" || strings.TrimSpace(rule.Tenant) != rule.Tenant || !rule.Unit.Valid() ||
 			(rule.Unit.UnitRef != "collection:0" && rule.Unit.UnitRef != "table:0") || triple != rowV2Contracts() {
-			return RowContracts{}, ErrProfile
+			return nil, ErrProfile
 		}
 		seen[k] = true
-		if k == (key{tenant, unit}) {
-			selected = triple
-		}
 	}
-	return selected, nil
+	return rules.Units, nil
+}
+
+func RowPeriodicUnit(tenant string, unit UnitProfileRef) bool {
+	if !manifest.RowModelPeriodicEnabled() || tenant == "" || unit.UnitRef != "collection:0" {
+		return false
+	}
+	selected, err := selectedContracts(tenant, unit)
+	return err == nil && selected == rowV2Contracts()
 }
 
 func (start BatchStart) checkRowSelection(tenant string) error {

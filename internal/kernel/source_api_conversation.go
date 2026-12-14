@@ -10,6 +10,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
@@ -31,7 +32,26 @@ func issueSourceAPICommandKey(body, next nextstep.Object) {
 		return
 	}
 	switch next["reasonCode"] {
-	case "SOURCE_API_ENDPOINT_REQUIRED", "SOURCE_API_PRACTICE_SELECTION_REQUIRED", "SOURCE_API_CADENCE_REQUIRED", "SOURCE_API_QUOTA_EXCEEDED", "SOURCE_API_ENDPOINT_INVALID":
+	case "SOURCE_API_CADENCE_REQUIRED", "SOURCE_API_QUOTA_EXCEEDED":
+		obs := body
+		if nested, ok := body["sourceAPI"].(nextstep.Object); ok {
+			obs = nested
+		}
+		if body["nextCommandKey"] == nil {
+			body["nextCommandKey"] = obs["nextCommandKey"]
+			if body["nextCommandKey"] == nil {
+				body["nextCommandKey"] = uuid.NewString()
+			}
+		}
+		options, _ := next["alternatives"].([]nextstep.Object)
+		for _, option := range options {
+			if option["tool"] == "source.api.cadence.set" {
+				args := unitFields(obs, "practiceRef collection sourceId onboardingVersionId expectedVersion")
+				args["commandKey"] = body["nextCommandKey"]
+				option["arguments"] = args
+			}
+		}
+	case "SOURCE_API_ENDPOINT_REQUIRED", "SOURCE_API_PRACTICE_SELECTION_REQUIRED", "SOURCE_API_ENDPOINT_INVALID":
 		body["nextCommandKey"] = uuid.NewString()
 	case "SOURCE_API_COLLECTION_SELECTION_REQUIRED":
 		if body["schema"] == sourceAPIConversation || body["sourceAPI"] != nil {
@@ -46,7 +66,11 @@ func projectAPIConversation(raw nextstep.Object) nextstep.Object {
 	if raw["schema"] != sourceAPIConversation || !sourceAPIIdentifier(raw["state"], onboardingReaderCode) {
 		return nil
 	}
-	out := unitFields(raw, "schema state practiceRef bindingRef collection currentCollection sourceId onboardingVersionId parentVersionId publicationId publicationRef runId commandKey expectedVersion configurationHash analysisId incidentKey observedSchemaRef noticeStatus resolutionReason positionState blockCode positionExpiresAt confirmedCheckpointRef frozenCheckpointRef gapFromCheckpointRef gapToCheckpointRef positionConfirmed udpHandoffConfirmed definitive canonicalType boundSourceId observationVersion comparisonFingerprint expiresAt deadline retryAfterSeconds pollAfterSeconds hasMore nextCursor selectionCount observationPolls")
+	if runVeto(raw) && (raw["state"] == "TIME_ZERO_COMPLETE" || raw["state"] == "TIME_ZERO_RUNNING" ||
+		raw["state"] == "DELTA_COMPLETE" || raw["state"] == "DELTA_RUNNING") {
+		return nil
+	}
+	out := unitFields(raw, "schema state practiceRef bindingRef collection currentCollection sourceId onboardingVersionId parentVersionId publicationId publicationRef runId commandKey nextCommandKey expectedVersion configurationHash analysisId incidentKey observedSchemaRef noticeStatus resolutionReason positionState blockCode positionExpiresAt confirmedCheckpointRef frozenCheckpointRef gapFromCheckpointRef gapToCheckpointRef positionConfirmed udpHandoffConfirmed definitive canonicalType boundSourceId observationVersion comparisonFingerprint expiresAt deadline retryAfterSeconds pollAfterSeconds hasMore nextCursor selectionCount observationPolls executionProposalRequired workflowState reasonCode transportNotBefore")
 	if out["frozenCheckpointRef"] == nil && raw["previousCheckpointRef"] != nil {
 		out["frozenCheckpointRef"] = raw["previousCheckpointRef"]
 	}
@@ -59,7 +83,7 @@ func projectAPIConversation(raw nextstep.Object) nextstep.Object {
 			if !safeOwnerInteger(value) {
 				return nil
 			}
-		case "hasMore", "positionConfirmed", "udpHandoffConfirmed", "definitive":
+		case "hasMore", "positionConfirmed", "udpHandoffConfirmed", "definitive", "executionProposalRequired":
 			if _, ok := value.(bool); !ok {
 				return nil
 			}
@@ -91,13 +115,22 @@ func projectAPIConversation(raw nextstep.Object) nextstep.Object {
 	if v := out["confirmedCheckpointRef"]; v != nil && !safeCheckpointRef(v) {
 		return nil
 	}
-	if v := out["positionExpiresAt"]; v != nil {
-		if _, err := time.Parse(time.RFC3339Nano, v.(string)); err != nil {
+	for _, field := range []string{"positionExpiresAt", "transportNotBefore"} {
+		if v := out[field]; v != nil {
+			if _, err := time.Parse(time.RFC3339Nano, v.(string)); err != nil {
+				return nil
+			}
+		}
+	}
+	for _, key := range []string{"noticeStatus", "resolutionReason", "positionState", "blockCode", "workflowState", "reasonCode"} {
+		if v := out[key]; v != nil && !sourceAPIIdentifier(v, onboardingReaderCode) {
 			return nil
 		}
 	}
-	for _, key := range []string{"noticeStatus", "resolutionReason", "positionState", "blockCode"} {
-		if v := out[key]; v != nil && !sourceAPIIdentifier(v, onboardingReaderCode) {
+	if raw["nextCommandKey"] != nil {
+		key := stringField(out, "nextCommandKey")
+		parsed, err := uuid.Parse(key)
+		if err != nil || parsed.String() != key || parsed.Version() != 4 || parsed.Variant() != uuid.RFC4122 {
 			return nil
 		}
 	}
@@ -208,10 +241,16 @@ func apiConversationState(tool string, args, out nextstep.Object) bool {
 	case "source.api.collections.select":
 		allowed = []string{"COLLECTION_SELECTED", "NEXT_COLLECTION"}
 	case "source.api.cadence.set":
+		if state == "QUOTA_EXCEEDED" && args["commandKey"] != nil && args["commandKey"] == out["nextCommandKey"] {
+			return false
+		}
 		allowed = []string{"TIME_ZERO_CONFIRMATION_REQUIRED", "QUOTA_EXCEEDED"}
 	case "source.api.prepare":
 		allowed = []string{"UNIT_REQUIRED"}
 	case "ouf.ingestion.delta.read":
+		if out["state"] == "DELTA_RUNNING" {
+			return nextstep.PeriodicRunView(tool, args, out)
+		}
 		allowed = []string{"SCHEMA_CHANGED", "REVISION_PENDING", "RESUME_RUNNING", "DELTA_COMPLETE", "POSITION_LOST", "BLOCKED"}
 	case "source.api.read":
 		return args["view"] != "UNIT" && state != "" && (args["commandKey"] == nil || args["commandKey"] == out["commandKey"])
@@ -227,12 +266,15 @@ func apiConversationMatches(args, out nextstep.Object) bool {
 			return false
 		}
 	}
-	return true
+	return args["unitProfileRef"] == nil || out["unitProfileRef"] == nil || reflect.DeepEqual(args["unitProfileRef"], out["unitProfileRef"])
 }
 
 // Ingestion exposes a bounded authorized row projection, with the decision
 // named by reasonCode. Normalize only its documented conversation states.
 func nativeAPIIngestion(tool string, args, body nextstep.Object, now time.Time, maximum int) nextstep.Object {
+	if body["partial"] == true {
+		return nil
+	}
 	row := nextstep.Observation(tool, args, body)
 	if tool == "ouf.ingestion.delta.read" {
 		row = deltaObservation(args, body)
@@ -263,10 +305,11 @@ func nativeAPIIngestion(tool string, args, body nextstep.Object, now time.Time, 
 			out[key] = args[key]
 		}
 	}
-	if state == "TIME_ZERO_COMPLETE" {
+	periodic := nextstep.PeriodicRunView(tool, args, out)
+	if state == "TIME_ZERO_COMPLETE" && !periodic && out["positionConfirmed"] == nil {
 		out["positionConfirmed"] = sourceAPIIdentifier(out["confirmedCheckpointRef"], checkpointReference)
 	}
-	if state == "DELTA_COMPLETE" && out["definitive"] == nil {
+	if state == "DELTA_COMPLETE" && !periodic && out["definitive"] == nil {
 		out["definitive"] = safeCheckpointRef(out["confirmedCheckpointRef"])
 	}
 	if out["frozenCheckpointRef"] == nil {
@@ -279,6 +322,21 @@ func nativeAPIIngestion(tool string, args, body nextstep.Object, now time.Time, 
 	}
 	if row["reasonCode"] == "EPOCH_CHANGED" {
 		out["positionState"] = "EPOCH_CHANGED"
+	}
+	if periodic {
+		if runVeto(body) || body["noticeStatus"] != nil || body["incidentKey"] != nil {
+			return nil
+		}
+		if body["items"] != nil {
+			due, valid := orchestration.OwnerDue(body, now, time.Time{}, "")
+			if !valid {
+				return nil
+			}
+			if !due.IsZero() {
+				out["transportNotBefore"] = due.UTC().Format(time.RFC3339Nano)
+			}
+		}
+		return projectPeriodicRun(args, out, now, maximum)
 	}
 	if tool == "ouf.ingestion.delta.read" && state == "DELTA_RUNNING" {
 		out["state"] = "RESUME_RUNNING"
@@ -293,6 +351,9 @@ func nativeAPIIngestion(tool string, args, body nextstep.Object, now time.Time, 
 }
 
 func projectDeltaConversation(args, raw nextstep.Object, now time.Time, maximum int) nextstep.Object {
+	if nextstep.PeriodicRunView("ouf.ingestion.delta.read", args, raw) {
+		return projectPeriodicRun(args, raw, now, maximum)
+	}
 	out := projectAPIConversation(raw)
 	noticeStatus := out["noticeStatus"]
 	if (out["incidentKey"] != nil || noticeStatus == "OPEN") && (out["state"] == "RESUME_RUNNING" || out["state"] == "DELTA_COMPLETE") {
@@ -308,22 +369,64 @@ func projectDeltaConversation(args, raw nextstep.Object, now time.Time, maximum 
 	return out
 }
 
+func runVeto(raw nextstep.Object) bool {
+	switch raw["runState"] {
+	case "FAILED", "ABORTED", "CANCELLED", "BLOCKED", "DISABLED", "PAUSED", "POSITION_LOST", "SCHEMA_CHANGED":
+		return true
+	}
+	return false
+}
+
+func projectPeriodicRun(args, raw nextstep.Object, now time.Time, maximum int) nextstep.Object {
+	out := projectAPIConversation(raw)
+	if out == nil || !sourceAPIIdentifier(out["publicationId"], sourceAPIRef) {
+		return nil
+	}
+	state := stringField(out, "state")
+	reason := "SOURCE_API_" + state
+	if out["reasonCode"] != nil && out["reasonCode"] != reason ||
+		out["workflowState"] != nil && out["workflowState"] != reason && out["workflowState"] != state {
+		return nil
+	}
+	if state == "TIME_ZERO_RUNNING" || state == "DELTA_RUNNING" {
+		if state == "TIME_ZERO_RUNNING" && out["deadline"] == nil && args["pollDeadline"] == nil ||
+			!clampSourceAPIPollDeadline(args, out, now, maximum) {
+			return nil
+		}
+	}
+	if !nextstep.PeriodicRunProven(args, out, now) {
+		return nil
+	}
+	return out
+}
+
 func setSourceAPIPollDeadline(args, out nextstep.Object, now time.Time, maximum int) bool {
 	if out["deadline"] != nil {
 		return true
 	}
+	return clampSourceAPIPollDeadline(args, out, now, maximum)
+}
+
+func clampSourceAPIPollDeadline(args, out nextstep.Object, now time.Time, maximum int) bool {
 	if maximum <= 0 {
 		maximum = nextstep.DefaultWaitMaxSeconds
 	}
 	deadline := now.Add(time.Duration(maximum) * time.Second)
-	if args["pollDeadline"] != nil {
-		end, err := time.Parse(time.RFC3339Nano, stringField(args, "pollDeadline"))
+	for _, raw := range []any{out["deadline"], args["pollDeadline"]} {
+		if raw == nil {
+			continue
+		}
+		value, _ := raw.(string)
+		end, err := time.Parse(time.RFC3339Nano, value)
 		if err != nil {
 			return false
 		}
 		if end.Before(deadline) {
 			deadline = end
 		}
+	}
+	if !now.Before(deadline) {
+		return false
 	}
 	out["deadline"] = deadline.UTC().Format(time.RFC3339Nano)
 	return true
@@ -373,7 +476,8 @@ func apiConversationProblem(p *orchestration.Problem, raw []byte, args nextstep.
 			practice = body
 		}
 		out := projectAPIConversation(practice)
-		if out["state"] == state && apiConversationMatches(args, out) {
+		if out["state"] == state && apiConversationMatches(args, out) &&
+			(state != "QUOTA_EXCEEDED" || args["commandKey"] == nil || args["commandKey"] != out["nextCommandKey"]) {
 			return workflowError(nextstep.Object{"code": p.Code, "sourceAPI": out})
 		}
 	}
@@ -391,6 +495,10 @@ func isSourceAPITransitionTool(tool string) bool {
 func projectAPITransition(tool string, request, body []byte) ([]byte, error) {
 	var args, out nextstep.Object
 	_ = json.Unmarshal(request, &args)
+	status := tool == "ouf.ingestion.status"
+	if status && !analysis.ValidEvidenceJSON(body) {
+		return nil, errors.New("invalid status response")
+	}
 	// The status handler also accepts native Ingestion rows and checks their selectors after projection.
 	exact := tool == "source.onboarding.revision.prepare" && args["incidentKey"] != nil
 	if json.Unmarshal(body, &out) != nil {
@@ -401,32 +509,53 @@ func projectAPITransition(tool string, request, body []byte) ([]byte, error) {
 	}
 	selected := nextstep.Observation(tool, args, out)
 	raw, hasConversation := selected["sourceAPI"]
-	if exact && selected["schema"] == sourceAPIConversation {
+	if status && (out["schema"] == sourceAPIConversation || out["sourceAPI"] != nil) &&
+		(out["items"] != nil || out["partial"] == true) {
+		return nil, errors.New("ambiguous status observation")
+	}
+	if (exact || status) && selected["schema"] == sourceAPIConversation {
+		if hasConversation {
+			return nil, errors.New("ambiguous source API observation")
+		}
 		raw, hasConversation = selected, true
 	}
 	if !hasConversation {
 		if exact {
 			return nil, errors.New("missing source API observation")
 		}
-		removed := false
-		if tool == "ouf.ingestion.status" {
+		if status {
 			if rows, ok := out["items"].([]any); ok {
 				for _, item := range rows {
 					row, _ := item.(nextstep.Object)
-					if _, present := row["sourceAPI"]; present {
-						delete(row, "sourceAPI")
-						removed = true
+					if _, present := row["sourceAPI"]; present || row["schema"] == sourceAPIConversation {
+						return nil, errors.New("unselected source API observation")
 					}
 				}
 			}
 		}
-		if removed {
-			return json.Marshal(out)
-		}
 		return body, nil
 	}
 	conversation, _ := raw.(nextstep.Object)
-	conversation = projectAPIConversation(conversation)
+	if status {
+		switch conversation["state"] {
+		case "TIME_ZERO_RUNNING", "TIME_ZERO_COMPLETE", "DELTA_RUNNING", "DELTA_COMPLETE",
+			"SCHEMA_CHANGED", "POSITION_LOST", "REVISION_PENDING", "RESUME_RUNNING", "BLOCKED", "FAILED", "ABORTED":
+		default:
+			return nil, errors.New("unsupported status observation")
+		}
+		if out["partial"] == true || selected["partial"] == true || conversation["partial"] == true ||
+			runVeto(out) || runVeto(selected) || conversation["sourceAPI"] != nil {
+			return nil, errors.New("invalid status observation")
+		}
+	}
+	if status && nextstep.PeriodicRunView(tool, args, conversation) {
+		if out["noticeStatus"] != nil || out["incidentKey"] != nil || selected["noticeStatus"] != nil || selected["incidentKey"] != nil {
+			return nil, errors.New("unexpected recovery observation")
+		}
+		conversation = projectPeriodicRun(args, conversation, time.Now(), nextstep.DefaultWaitMaxSeconds)
+	} else {
+		conversation = projectAPIConversation(conversation)
+	}
 	if conversation == nil || !apiConversationMatches(args, conversation) || exact &&
 		(!reflect.DeepEqual(args["unitProfileRef"], conversation["unitProfileRef"]) ||
 			(conversation["state"] != "REVISION_PENDING" && conversation["state"] != "RESUME_RUNNING" && conversation["state"] != "POSITION_LOST")) {

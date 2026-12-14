@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
@@ -312,5 +313,8 @@ func (c Coordinator) readRow(ctx context.Context, i orchestration.Identity, star
 		return nil, p, err
 	}
 	p.ReviewURL, p.ReviewExpires = m.ReviewURL, m.ReviewExpires
+	// rowCall checked the configured tenant and unit after the owner read.
+	p.PeriodicResume = manifest.RowModelPeriodicEnabled() && m.Contract == rowV2 &&
+		m.Result.Status == "ATTESA_LOTTO" && m.Source.SourceID != ""
 	return m, p, nil
 }

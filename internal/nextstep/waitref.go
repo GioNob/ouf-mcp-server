@@ -40,6 +40,10 @@ type WaitRef struct {
 	Incident       string   `json:"ik,omitempty"`
 	ObservedSchema string   `json:"os,omitempty"`
 	RevisionParent string   `json:"rp,omitempty"`
+	PeriodicScope  string   `json:"ps,omitempty"`
+
+	PeriodicUnit *analysis.UnitProfileRef `json:"pu,omitempty"`
+	tenant       string
 }
 
 type Signer struct {
@@ -110,6 +114,36 @@ func (r WaitRef) MatchesResource(obs Object) bool {
 	if r.Incident != "" && obs["incidentKey"] != r.Incident {
 		return false
 	}
+	if r.PeriodicScope != "" {
+		if r.Read == apiRead {
+			return obs["practiceRef"] == r.Args["practiceRef"] && periodicUnit(r.tenant, obs) != nil &&
+				r.PeriodicScope == periodicReviewScope(r.Decision, obs)
+		}
+		switch ObservedState(obs) {
+		case "TIME_ZERO_RUNNING", "TIME_ZERO_COMPLETE":
+			if r.State != "TIME_ZERO_RUNNING" {
+				return false
+			}
+		case "DELTA_RUNNING", "DELTA_COMPLETE":
+			if r.State != "DELTA_RUNNING" {
+				return false
+			}
+		default:
+			return false
+		}
+		if r.PeriodicUnit == nil || !analysis.RowPeriodicUnit(r.tenant, *r.PeriodicUnit) ||
+			r.PeriodicScope != periodicRunScope(obs) || !PeriodicRunProven(r.Args, obs, time.Now()) {
+			return false
+		}
+		// Ingestion need not repeat the practice's unit. Restore it only on
+		// the same authenticated publication, never over a conflicting value.
+		if _, present := obs["unitProfileRef"]; present {
+			unit := periodicUnit(r.tenant, obs)
+			return unit != nil && *unit == *r.PeriodicUnit
+		}
+		obs["unitProfileRef"] = *r.PeriodicUnit
+		return true
+	}
 	for _, field := range []string{"requestId", "jobId", "analysisId", "handoffId", "sourceId", "onboardingVersionId", "commandKey", "proposalId", "reviewBatchId", "practiceRef", "collection", "publicationRef", "incidentKey"} {
 		if expected, bound := r.Args[field]; bound {
 			if current, present := obs[field]; present {
@@ -130,6 +164,16 @@ func (r WaitRef) MatchesResource(obs Object) bool {
 }
 
 func (r WaitRef) Block(reason, message string) Object {
+	if reason == "WAIT_DEADLINE_EXPIRED" && r.PeriodicScope != "" {
+		message = "L’attesa è scaduta. Rileggi la pratica solo su richiesta dell’utente."
+	}
+	if reason == "WAIT_DEADLINE_EXPIRED" && r.PeriodicScope != "" && r.Read == "ouf.ingestion.status" {
+		if r.Args["practiceRef"] != nil {
+			r.Read, r.Args = apiRead, apiPracticeRead(r.Args)
+		} else {
+			return ManualBlock(reason, "Verifica con l’operatore lo stato della pubblicazione.", "OPERATOR")
+		}
+	}
 	s := Block(reason, r.Read, message)
 	s["alternatives"].([]Object)[0]["arguments"] = r.Args
 	if reason == "WAIT_DEADLINE_EXPIRED" && r.Read == "source.file.upload.status" {
@@ -276,6 +320,14 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 		// legitimately change when the human decision is applied.
 		ref.Resource = ""
 	}
+	if r.Tool == apiRead && periodicUnit(periodicTenant(binding), obs) != nil &&
+		(r.Decision == "APPROVE_OR_REJECT" || r.Decision == "CONFIRM_SOURCE_TIME_ZERO") {
+		if obs["onboardingVersionId"] == nil || obs["collection"] == nil || obs["analysisId"] == nil ||
+			r.Decision == "CONFIRM_SOURCE_TIME_ZERO" && obs["publicationRef"] == nil {
+			return manual("WAIT_OBSERVATION_REQUIRED", "Verifica pratica, unità e versione della decisione nella THS.")
+		}
+		ref.PeriodicScope = periodicReviewScope(r.Decision, obs)
+	}
 	if r.Tool == apiDelta {
 		ref.Incident, _ = obs["incidentKey"].(string)
 		ref.ObservedSchema, _ = obs["observedSchemaRef"].(string)
@@ -346,6 +398,18 @@ func argumentDigest(args Object) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
+func periodicReviewScope(decision string, obs Object) string {
+	scope := selectFields(obs, "practiceRef", "analysisId", "sourceId", "unitProfileRef", "onboardingVersionId", "collection")
+	if decision == "CONFIRM_SOURCE_TIME_ZERO" {
+		scope["publicationRef"] = obs["publicationRef"]
+	}
+	return argumentDigest(scope)
+}
+
+func periodicRunScope(obs Object) string {
+	return argumentDigest(selectFields(obs, "sourceId", "publicationId", "publicationRef"))
+}
+
 // Machine observations may have no owner-supplied version. A digest of
 // the bounded projection still identifies a changed result in that case.
 func PollVersion(obs Object) string {
@@ -359,12 +423,26 @@ func PollVersion(obs Object) string {
 // restore them, including the original command key and exact JSON numbers.
 func (r *WaitRef) RestoreArgs(args Object) bool {
 	if r.ArgsHash == "" {
-		return args == nil
-	}
-	if args == nil || argumentDigest(args) != r.ArgsHash {
+		if args != nil {
+			return false
+		}
+	} else if args == nil || argumentDigest(args) != r.ArgsHash {
 		return false
+	} else {
+		r.Args = args
 	}
-	r.Args = args
+	if r.PeriodicScope != "" && r.Read == "ouf.ingestion.status" {
+		end, err := time.Parse(time.RFC3339Nano, r.Deadline)
+		if err != nil || r.PeriodicUnit == nil || !analysis.RowPeriodicUnit(r.tenant, *r.PeriodicUnit) {
+			return false
+		}
+		// An expired time-zero reference can only describe a manual OPEN.
+		// Retain the signed expiry so the wait cannot dispatch that read.
+		if !time.Now().Before(end) && r.Args["practiceRef"] != nil {
+			r.Terminal = nil
+			r.Read, r.Args = apiRead, apiPracticeRead(r.Args)
+		}
+	}
 	return true
 }
 
@@ -379,6 +457,13 @@ func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time)
 	deadline, _ := next["deadline"].(string)
 	ref := WaitRef{Read: read, Args: args, Reason: reason, Terminal: next["terminalStates"].([]string),
 		NotBefore: due.UTC().Format(time.RFC3339Nano), Deadline: deadline, State: ObservedState(obs), Version: PollVersion(obs)}
+	if read == "ouf.ingestion.status" && PeriodicRunView(read, args, obs) {
+		ref.PeriodicUnit = periodicUnit(periodicTenant(binding), obs)
+		if ref.PeriodicUnit == nil {
+			return invalidAPIResult()
+		}
+		ref.PeriodicScope = periodicRunScope(obs)
+	}
 	if read == "ouf.ingestion.status" {
 		ref.Resource = Resource(obs)
 	}
@@ -538,6 +623,9 @@ func (s *Signer) Open(token string, binding []byte) (WaitRef, error) {
 	decoder.UseNumber()
 	if err != nil || decoder.Decode(&ref) != nil {
 		return WaitRef{}, errors.New("invalid wait reference")
+	}
+	if ref.PeriodicScope != "" {
+		ref.tenant = periodicTenant(binding)
 	}
 	return ref, nil
 }

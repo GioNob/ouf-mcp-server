@@ -8,6 +8,11 @@ import (
 
 const RowModelSetting = "OUF_ANALYSIS_ROW_MODEL_ENABLED"
 const RowModelV2Setting = "OUF_ANALYSIS_ROW_MODEL_V2_ENABLED"
+const RowModelPeriodicSetting = "OUF_ANALYSIS_ROW_MODEL_PERIODIC_ENABLED"
+
+func RowModelPeriodicEnabled() bool {
+	return RowModelV2Enabled() && strings.EqualFold(os.Getenv(RowModelPeriodicSetting), "true")
+}
 
 func RowModelV2Enabled() bool {
 	return RowModelEnabled() && strings.EqualFold(os.Getenv(RowModelV2Setting), "true")
