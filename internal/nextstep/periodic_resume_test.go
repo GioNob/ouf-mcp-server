@@ -10,6 +10,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/google/uuid"
 )
 
 func periodicResumeFixture(t *testing.T) (map[string]Object, Object, Object, []byte) {
@@ -97,6 +98,44 @@ func TestPeriodicResumeRowNextAndExplicitChoice(t *testing.T) {
 	}
 }
 
+func TestPeriodicResumeSourceAPINativeReview(t *testing.T) {
+	args, _, selected, binding := periodicResumeFixture(t)
+	native := maps.Clone(selected)
+	native["profileId"] = uuid.NewString()
+	now := time.Now().UTC()
+	signer, err := NewSigner(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := uuid.NewString()
+	e := Engine{Binding: binding, Valid: func(string, Object) bool { return true },
+		CommandKey: func(string, Object, Object, Object) string { return key },
+		Issue: func(rule manifest.Rule, input, obs Object) Object {
+			return signer.Issue(binding, rule, input, obs, LinkResult{}, now)
+		},
+	}
+	const review = "source.onboarding.review.prepare"
+	obs := selectFields(args["cadence"], "practiceRef", "sourceId", "onboardingVersionId", "expectedVersion")
+	maps.Copy(obs, Object{"schema": apiConversation, "state": "REVIEW_REQUIRED", "unitProfileRef": native})
+	create := Object{"sourceId": obs["sourceId"], "analysisId": strings.Repeat("b", 64)}
+	prepare := e.apiConversationResult("source.onboarding.create", create, obs)
+	want := selectFields(obs, "sourceId", "onboardingVersionId", "expectedVersion", "unitProfileRef")
+	want["commandKey"] = key
+	if prepare["tool"] != review || !sameJSON(prepare["arguments"], want) {
+		t.Errorf("native review preparation: %v", prepare)
+	}
+	maps.Copy(obs, Object{"state": "REVIEW_PENDING", "reviewUrl": "https://review.invalid/configuration",
+		"expiresAt": now.Add(time.Minute).Format(time.RFC3339Nano), "observationVersion": uuid.NewString()})
+	wait := e.apiConversationResult(review, want, obs)
+	if wait["action"] != "WAIT_FOR_HUMAN" || wait["tool"] != "ouf.wait" {
+		t.Fatalf("native review wait: %v", wait)
+	}
+	ref, err := signer.Open(wait["arguments"].(Object)["waitRef"].(string), binding)
+	if err != nil || ref.PeriodicScope != "" || ref.Decision != "APPROVE_OR_REJECT" || ref.Read != apiRead || !sameJSON(ref.Args, args["open"]) {
+		t.Fatal("expected a signed native OPEN for the same practice", err)
+	}
+}
+
 func TestPeriodicResumeSeparateTHSDecisions(t *testing.T) {
 	args, _, unit, binding := periodicResumeFixture(t)
 	now := time.Now().UTC()
@@ -106,6 +145,7 @@ func TestPeriodicResumeSeparateTHSDecisions(t *testing.T) {
 	}
 	e := Engine{Now: func() time.Time { return now }, Signer: signer, Binding: binding,
 		Valid: func(string, Object) bool { return true }, Available: func(string) bool { return true },
+		CommandKey: func(string, Object, Object, Object) string { return uuid.NewString() },
 		Issue: func(rule manifest.Rule, input, obs Object) Object {
 			return signer.Issue(binding, rule, input, obs, LinkResult{}, now)
 		},
@@ -117,6 +157,20 @@ func TestPeriodicResumeSeparateTHSDecisions(t *testing.T) {
 	prepare := step()
 	if prepare["tool"] != "source.onboarding.review.prepare" || prepare["arguments"].(Object)["commandKey"] != args["cadence"]["commandKey"] {
 		t.Fatal(prepare)
+	}
+	other := maps.Clone(unit)
+	other["profileId"] = uuid.NewString()
+	drift := maps.Clone(obs)
+	drift["unitProfileRef"] = other
+	for _, state := range []string{"REVIEW_REQUIRED", "REVIEW_PENDING"} {
+		drift["state"] = state
+		if next := e.apiConversationResult(apiRead, args["open"], drift); next["reasonCode"] != "OWNER_RESULT_INVALID" {
+			t.Fatal("periodic review accepted a different unit", state, next)
+		}
+	}
+	delete(drift, "analysisId")
+	if next := e.apiConversationResult(prepare["tool"].(string), prepare["arguments"].(Object), drift); next["reasonCode"] != "OWNER_RESULT_INVALID" {
+		t.Fatal("periodic review fell back to a native wait", next)
 	}
 	if next := e.apiConversationResult(apiRead, Object{"view": "OPEN"}, obs); next["reasonCode"] != "SOURCE_API_PRACTICE_SELECTION_REQUIRED" {
 		t.Fatal(next)

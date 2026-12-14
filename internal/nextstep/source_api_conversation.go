@@ -212,6 +212,7 @@ func (e Engine) apiPractices(input, obs Object) Object {
 }
 
 func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
+	const review = "source.onboarding.review.prepare"
 	if obs["schema"] != apiConversation || input["practiceRef"] != nil && input["practiceRef"] != obs["practiceRef"] {
 		return invalidAPIResult()
 	}
@@ -222,10 +223,17 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 	if periodic && (!selected || !PeriodicRunProven(input, obs, e.clock())) {
 		return invalidAPIResult()
 	}
-	if manifest.RowModelPeriodicEnabled() && input["incidentKey"] == nil {
+	if manifest.RowModelPeriodicEnabled() && input["incidentKey"] == nil && !periodicPractice {
 		switch obs["state"] {
-		case "CHANGES_REQUESTED", "REVIEW_REQUIRED", "REVIEW_PENDING", "CADENCE_REQUIRED", "QUOTA_EXCEEDED", "TIME_ZERO_CONFIRMATION_REQUIRED", "REJECTED":
-			if (obs["unitProfileRef"] != nil || obs["analysisId"] != nil) && !periodicPractice {
+		case "REVIEW_REQUIRED", "REVIEW_PENDING":
+			// Native reviews also carry a unitProfileRef. A C6 review binds
+			// the analysis in the prepare command even if the reply drops it.
+			if selected || obs["analysisId"] != nil || obs["publicationId"] != nil ||
+				tool == review && input["analysisId"] != nil {
+				return invalidAPIResult()
+			}
+		case "CHANGES_REQUESTED", "CADENCE_REQUIRED", "QUOTA_EXCEEDED", "TIME_ZERO_CONFIRMATION_REQUIRED", "REJECTED":
+			if obs["unitProfileRef"] != nil || obs["analysisId"] != nil {
 				return invalidAPIResult()
 			}
 		}
@@ -293,7 +301,6 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 	case "ANALYSIS_PENDING", "CHANGES_REQUESTED":
 		return e.apiCall("ANALYSIS_SUMMARY", "source.analysis.read", Object{"analysisId": obs["analysisId"], "view": "SUMMARY"})
 	case "REVIEW_REQUIRED":
-		const review = "source.onboarding.review.prepare"
 		args := selectFields(obs, "sourceId", "onboardingVersionId", "expectedVersion", "analysisId", "unitProfileRef")
 		if periodicPractice {
 			args["commandKey"] = obs["commandKey"]
