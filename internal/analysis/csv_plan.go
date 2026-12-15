@@ -644,6 +644,15 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if err = m.validateV2(previewObject(body)); err != nil {
 		return CSVRevision{}, err
 	}
+	// Both INCLUDE and EXCLUDE groups read their conditions from the
+	// included projection. A column in the source header is not enough.
+	for _, group := range groups {
+		for _, when := range group.When {
+			if m.LeafByField[when.Field]["action"] != "INCLUDE" {
+				return CSVRevision{}, ErrProfile
+			}
+		}
+	}
 	if err = validateCSVGraph(m); err != nil {
 		return CSVRevision{}, err
 	}

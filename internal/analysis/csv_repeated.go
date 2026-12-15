@@ -93,6 +93,11 @@ func (r CSVRevision) nodeChoices(d TableDraft, items []TableReviewItem) *CSVNode
 			return nil
 		}
 		if l.Action != "INCLUDE" {
+			// Even an excluded field can override the draft's reason.
+			fallback, err := csvLeaf(items[i], CSVField{}, false, d.Start.CSV.Pin.AccessPolicyRef)
+			if err != nil || fallback["reason"] != l.Reason {
+				plan.Fields[l.Field] = CSVField{Reason: l.Reason}
+			}
 			continue
 		}
 		f := l.CSVField

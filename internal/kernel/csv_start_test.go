@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
+	"math/bits"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -531,6 +533,8 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					}
 					cap, _ := analysis.Find(snapshot, "source.analysis.decide")
 					registerAnalysisTool(server, cap, snapshot, service)
+					read, _ := analysis.Find(snapshot, "source.analysis.read")
+					registerAnalysisTool(server, read, snapshot, service)
 					engine := server.engine(bound)
 					var selected analysis.CSVCommand
 					for _, want := range []int{3, 2} {
@@ -547,6 +551,9 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 						options, _ := next["alternatives"].([]obj)
 						if next["action"] != "BLOCKED" || next["reasonCode"] != "NODE_KEY_REPEATED" || len(options) != want || !strings.Contains(next["userMessage"].(string), "stesso oggetto") {
 							t.Fatal("personal choice", next)
+						}
+						if want == 3 {
+							testRepeatedPages(t, bound, server, start, got)
 						}
 						for _, option := range options {
 							a := option["arguments"].(obj)
@@ -1278,6 +1285,69 @@ func (s thsReviewStore) ReadTableDraft(context.Context, analysis.Scope, string, 
 }
 func (s thsReviewStore) TableConfirmationItems(context.Context, analysis.Scope, string, string, int64) (analysis.TableDraft, []analysis.TableReviewItem, error) {
 	return s.draft, s.items, nil
+}
+
+func testRepeatedPages(t *testing.T, ctx context.Context, s *workflowServer, start analysis.BatchStart, rev analysis.CSVRevision) {
+	type obj = map[string]any
+	const tool = "source.analysis.read"
+	contract := nextContract(t)
+	// Use the widest positive int for all five positions as an upper bound.
+	rev.Repeated = []analysis.CSVNodeKey{{Node: math.MaxInt, Step: math.MaxInt, Columns: []int{math.MaxInt, math.MaxInt - 1, math.MaxInt - 2}}}
+	input := obj{"analysisId": start.ID, "view": "ROW_MODEL"}
+	original := *rev.NodeChoices
+	for mask := 7; mask >= 0; mask-- {
+		c := original
+		if mask&1 == 0 {
+			c.Separate = nil
+		}
+		if mask&2 == 0 {
+			c.Property = nil
+		}
+		if mask&4 == 0 {
+			c.Exclude = nil
+		}
+		rev.NodeChoices = &c
+		page := func() obj {
+			raw := s.csvPage(ctx, start, rev, input)
+			delete(raw.Meta, batchResultMeta)
+			result := s.finalizeBatch(tool, s.decorateResult(ctx, s.tools[tool], input, raw, true))
+			body := assertBatchWire(t, contract, result)
+			next := body["next"].(obj)
+			msg, _ := next["userMessage"].(string)
+			if result.IsError || next["reasonCode"] != analysis.CSVNodeKeyRepeated || !strings.Contains(msg, "stesso oggetto") || !strings.Contains(msg, strconv.Itoa(math.MaxInt-2)) {
+				t.Fatalf("choices %d lost diagnosis: %v", mask, body["code"])
+			}
+			return next
+		}
+		full := page()
+		labels := full["alternatives"].([]any)
+		if len(labels) != max(1, bits.OnesCount(uint(mask))) {
+			t.Fatalf("choices %d: unexpected alternative count %d", mask, len(labels))
+		}
+		if mask&3 == 0 {
+			continue
+		}
+		enlarge := func(plan *analysis.CSVReading) *analysis.CSVReading {
+			if plan == nil {
+				return nil
+			}
+			large := *plan
+			large.Grain = strings.Repeat("<", 2048) // JSON escaping alone exceeds 8192 bytes.
+			return &large
+		}
+		c.Separate, c.Property = enlarge(c.Separate), enlarge(c.Property)
+		compact := page()
+		options := compact["alternatives"].([]any)
+		if compact["userMessage"] != full["userMessage"] || len(options) != len(labels) {
+			t.Fatalf("choices %d changed on overflow", mask)
+		}
+		for i, raw := range options {
+			label, option := labels[i].(obj), raw.(obj)
+			if label["action"] != "CALL_TOOL" || option["action"] != "WAIT_FOR_HUMAN" || option["userMessage"] != label["userMessage"] || option["arguments"] != nil || option["tool"] != nil {
+				t.Fatalf("choices %d: missing or partial alternative %d", mask, i)
+			}
+		}
+	}
 }
 
 func testReviewWaits(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, fixture *csvStore) {

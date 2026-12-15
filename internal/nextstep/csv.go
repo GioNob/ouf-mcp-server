@@ -148,7 +148,9 @@ func (e Engine) repeatedNodeDecision(id string, r analysis.CSVRevision) Object {
 	const code = analysis.CSVNodeKeyRepeated
 	const tool = "source.analysis.decide"
 	msg := "Più righe indicano lo stesso oggetto collegato. Per ora non possiamo creare un unico oggetto condiviso. La proposta va modificata prima della conferma."
-	if len(r.Repeated) == 1 {
+	// At most five decimal ints (node, step, three key columns), even
+	// with full-width positions and the longer manual suffix, fit in 400.
+	if len(r.Repeated) == 1 && len(r.Repeated[0].Columns) <= 3 {
 		loc := r.Repeated[0]
 		msg += fmt.Sprintf(" Collegamento %d, passaggio %d, colonne %v.", loc.Node, loc.Step, loc.Columns)
 	}

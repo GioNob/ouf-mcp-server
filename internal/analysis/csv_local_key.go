@@ -193,7 +193,9 @@ func validateLocalPlan(doc csvObject) error {
 				return ErrLocalKeyInvalid
 			}
 			properties[k] = true
-			if node == "record" && l.Target["role"] != "RELATIONSHIP" {
+			// A native list identifier describes the list, not the record.
+			if node == "record" && (l.NativeList == nil || l.NativeList.Kind != "LIST") &&
+				(l.Target["role"] == "IDENTITY" || l.Target["role"] == "PROPERTY" || l.Target["role"] == "CONCEPT") {
 				material = true
 			}
 		}

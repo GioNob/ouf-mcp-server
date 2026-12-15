@@ -38,6 +38,11 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
+	return s.csvPage(ctx, start, rev, input)
+}
+
+func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart, rev analysis.CSVRevision, input nextstep.Object) *mcp.CallToolResult {
+	id := start.ID
 	var args struct {
 		Offset           int
 		ExpectedRevision int64
@@ -87,16 +92,16 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 			return localBatchResult(body, step)
 		}
 		if end == len(items) && step["reasonCode"] == analysis.CSVNodeKeyRepeated && end-args.Offset <= 1 {
-			// A full revised plan can exceed one chat page. Keep the diagnosis
-			// and all verified choices together, without a partial command.
+			// Keep each verified label in its own bounded message. Only
+			// complete commands may be advertised as callable.
 			msg, _ := step["userMessage"].(string)
 			options, _ := step["alternatives"].([]nextstep.Object)
+			choices := make([]nextstep.Object, 0, len(options))
 			for _, option := range options {
-				if label, ok := option["userMessage"].(string); ok {
-					msg += " " + label
-				}
+				choices = append(choices, nextstep.Object{"action": "WAIT_FOR_HUMAN", "reasonCode": analysis.CSVNodeKeyRepeated, "userMessage": option["userMessage"]})
 			}
-			manual := nextstep.ManualBlock(analysis.CSVNodeKeyRepeated, msg, "AGENT")
+			manual := nextstep.Block(analysis.CSVNodeKeyRepeated, "", msg)
+			manual["alternatives"] = choices
 			if batchFits(body, manual, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
 				return localBatchResult(body, manual)
 			}
