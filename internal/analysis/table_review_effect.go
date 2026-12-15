@@ -89,7 +89,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 	if now.UnixMilli() >= job.Draft.Start.Mandate.BoundView().ExpiresAtMs {
 		return finish(time.Time{}, "MANDATE_EXPIRED")
 	}
-	if job.Draft.CatalogHash != TableCatalogHash() {
+	if !job.Draft.Start.CurrentCatalog(job.Draft.CatalogHash) {
 		return finish(time.Time{}, "TABLE_CATALOG_CHANGED")
 	}
 	if !now.Before(cutoff) {
@@ -125,7 +125,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		}
 		return true, err
 	}
-	result, callErr := w.callTableReview(call, i, sum, job.Draft.Start.Epoch, tool, args, key)
+	result, callErr := w.callTableReview(call, i, sum, job.Draft.Start.Epoch, tool, args, key, adoptionContext(job))
 	at := w.now()
 	if !at.Before(job.Effect.Started.Add(batchBudget)) {
 		return finish(time.Time{}, "RETRY_BUDGET_EXHAUSTED")
@@ -202,7 +202,7 @@ func tableReviewRequest(job TableReviewJob, now time.Time) (tool string, args ma
 	if effect.Stage == "ADOPT" && effect.RefreshedAssessment != nil {
 		key = tableEffectKey(job, "ADOPT", effect.RefreshedAssessment.AssessRef)
 	}
-	if effect.Stage == "RESUBMIT" {
+	if effect.Stage == "RESUBMIT" || job.Draft.Start.CSV != nil && effect.Stage == "ADOPT" && effect.CommandKey != "" {
 		key = effect.CommandKey
 	}
 	if effect.Sent {
@@ -226,6 +226,9 @@ func tableReviewRequest(job TableReviewJob, now time.Time) (tool string, args ma
 		binding := tableAssessmentBinding(job.Draft.Start, job.Draft.RowClass.ClassRef, job.Draft.CatalogHash)
 		if candidate.AssessmentBinding != binding {
 			return "", nil, "", false, ErrTableAssessBindingStale
+		}
+		if job.Draft.Start.CSV != nil {
+			return "semantic.discovery.adopt", map[string]any{"assessRef": candidate.AssessRef, "analysisId": job.Draft.AnalysisID, "commandKey": key}, key, true, nil
 		}
 		return "semantic.discovery.adopt", map[string]any{"assessRef": candidate.AssessRef,
 			"profileDigest": binding.ProfileDigest, "catalogHash": binding.CatalogHash}, key, true, nil
@@ -387,8 +390,17 @@ func tableReviewResponse(job *TableReviewJob, read bool, raw []byte) string {
 			return InvalidOwner
 		}
 		if c.Origin.TermRef != "" {
+			iri := c.Origin.TermRef
+			if csv := job.Draft.Start.CSV; csv != nil {
+				fields := previewObject(raw)
+				artifact, _ := fields["artifactId"].(string)
+				if len(fields) != 13 || !CanonicalUUID(artifact) || received.ExpectedRowVersion == nil || *received.ExpectedRowVersion < 1 || received.RevisionID != c.Origin.TermRef || received.PublicationSetID != csv.Pin.Catalog.PublicationSetID {
+					return InvalidOwner
+				}
+				iri = c.TermRef
+			}
 			if received.Origin != "PUBLISHED" || string(received.RequestID) != "null" || string(received.CandidateID) != "null" ||
-				received.Status != "ACTIVE" || received.SemanticID != c.Origin.TermRef ||
+				received.Status != "ACTIVE" || received.SemanticID != iri ||
 				received.SemanticVersion == "" || !CanonicalUUID(received.PublicationSetID) {
 				return InvalidOwner
 			}
@@ -465,8 +477,39 @@ func (w BatchWorker) TableReviewCanResubmit(ctx context.Context, i orchestration
 	return owner.canResubmit(), nil
 }
 
-func (w BatchWorker) callTableReview(ctx context.Context, i orchestration.Identity, sum, epoch, tool string, args map[string]any, key string) (orchestration.Result, error) {
+func adoptionContext(job TableReviewJob) json.RawMessage {
+	if job.Draft.Start.CSV == nil || job.Effect.Stage != "ADOPT" {
+		return nil
+	}
+	b := tableAssessmentBinding(job.Draft.Start, job.Draft.RowClass.ClassRef, job.Draft.CatalogHash)
+	raw, _ := json.Marshal(map[string]string{"profileDigest": b.ProfileDigest, "catalogHash": b.CatalogHash, "rowClassRef": b.RowClassRef})
+	return raw
+}
+
+func (w BatchWorker) callTableReview(ctx context.Context, i orchestration.Identity, sum, epoch, tool string, args map[string]any, key string, contexts ...json.RawMessage) (orchestration.Result, error) {
+	return w.executeTableReview(ctx, i, sum, epoch, tool, args, key, false, contexts...)
+}
+
+func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Identity, sum, epoch, tool string, args map[string]any, key string, csvPublication bool, contexts ...json.RawMessage) (orchestration.Result, error) {
+	var tc json.RawMessage
+	if len(contexts) > 0 && (tool == TableAssess || tool == "semantic.discovery.adopt") {
+		tc = contexts[0]
+	}
 	cap, ok := w.semanticCapability(tool, i.ActorType)
+	if csvPublication && !slices.Contains(i.Scopes, "ouf.semantic.consultation.read") {
+		return orchestration.Result{}, ErrScope
+	}
+	if len(tc) > 0 {
+		if !slices.Contains(i.Scopes, "ouf.semantic.discovery") {
+			return orchestration.Result{}, ErrScope
+		}
+		if tool == TableAssess {
+			cap.RequiredAuthorization = cap.CapabilityID
+		} else {
+			cap.RequiredAuthorization = "ouf.semantic.discovery"
+		}
+		cap.OperationClass = "COMMAND"
+	}
 	if !ok {
 		return orchestration.Result{}, ErrUnavailable
 	}
@@ -480,14 +523,17 @@ func (w BatchWorker) callTableReview(ctx context.Context, i orchestration.Identi
 		cost.HardMaxDistinctObjects = orchestration.ReviewBatchPageSize
 	}
 	raw, err := json.Marshal(args)
+	if err == nil && len(tc) > 0 {
+		raw, err = canonicalCSVArguments(raw)
+	}
 	if err != nil {
 		return orchestration.Result{}, err
 	}
 	if key == "" {
 		key = uuid.NewString()
 	}
-	return w.Service.Call(ctx, orchestration.Invocation{
-		Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
+	invocation := orchestration.Invocation{
+		CSVPublication: csvPublication, TableContext: tc, Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
 		Owner: cap.Owner, OperationClass: cap.OperationClass, GatewayBindingRef: cap.GatewayBindingRef, Arguments: raw, IdempotencyKey: key,
 		CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold,
 		BudgetProfile: budgetProfile, Timeout: min(batchCallTime, time.Duration(cost.HardMaxElapsedMs)*time.Millisecond),
@@ -499,5 +545,26 @@ func (w BatchWorker) callTableReview(ctx context.Context, i orchestration.Identi
 			}
 			return nil
 		},
-	})
+	}
+	result, err := w.Service.Call(ctx, invocation)
+	if err == nil && (csvPublication || len(tc) > 0) && result.Problem != nil {
+		if refusal := CSVRejection(0, result.Problem.Status, result.Problem.Code); refusal != nil {
+			return result, refusal
+		}
+	}
+	if tool != TableAssess || len(tc) == 0 || result.AttemptID == uuid.Nil {
+		return result, err
+	}
+	// The owner key includes the original target ordinal, revision and candidate.
+	// Local replay contains no evidence. Recover the exact receipt, never renew it.
+	obs := result.Observation
+	if errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) || obs.Reason == "OWNER_TIMEOUT" || result.Replay && result.AttemptState == "SUCCEEDED" {
+		if obs.Reason == "RETRY_WINDOW_UNAVAILABLE" || obs.Due.After(w.now()) {
+			return result, &BatchMandateError{Observation: obs}
+		}
+		invocation.CSVAssessmentReceipt = result.AttemptID
+		invocation.CorrelationID = uuid.NewString()
+		return w.Service.Call(ctx, invocation)
+	}
+	return result, err
 }

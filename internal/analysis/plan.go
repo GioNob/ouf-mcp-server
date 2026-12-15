@@ -39,6 +39,9 @@ var ErrReplanState = errors.New("ANALYSIS_REPLAN_NOT_ALLOWED")
 var ErrKeyReuse = errors.New("IDEMPOTENCY_KEY_REUSE")
 var ErrConflict = errors.New("ANALYSIS_REVISION_CONFLICT")
 var ErrCapacity = errors.New("ANALYSIS_CAPACITY_HELD")
+var ErrCSVShape = errors.New("CSV_REQUEST_SHAPE_REJECTED")
+var ErrServiceCredential = errors.New("SERVICE_CREDENTIAL_REJECTED")
+var ErrCSVVocabulary = errors.New("CSV_VOCABULARY_UNVERIFIED")
 var ErrUnavailable = errors.New("ANALYSIS_CAPABILITY_INACTIVE")
 var ErrFenced = errors.New("ANALYSIS_STALE_EXECUTION")
 
@@ -432,7 +435,7 @@ func SafeError(err error) string {
 	if errors.As(err, &unit) && OwnerUnitError(string(unit)) != nil {
 		return string(unit)
 	}
-	for _, e := range []error{ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
+	for _, e := range []error{ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
 		if errors.Is(err, e) {
 			return e.Error()
 		}

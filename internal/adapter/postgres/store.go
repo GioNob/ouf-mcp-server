@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/GioNob/ouf-mcp-server/internal/recovery"
 	"github.com/GioNob/ouf-mcp-server/internal/reprocessing"
@@ -55,11 +57,15 @@ func (s *Store) Close()              { s.pool.Close() }
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
 func (s *Store) Ready(ctx context.Context) error {
 	var ready bool
-	if err := s.pool.QueryRow(ctx, "select count(*)=31 from ouf_mcp.schema_migration where version between 1 and 31").Scan(&ready); err != nil {
+	required := 31
+	if manifest.RowModelV2Enabled() {
+		required = 32
+	}
+	if err := s.pool.QueryRow(ctx, "select count(*)=$1::int from ouf_mcp.schema_migration where version between 1 and $1", required).Scan(&ready); err != nil {
 		return err
 	}
 	if !ready {
-		return errors.New("table discovery migration through 031 is required")
+		return fmt.Errorf("table discovery migration through %03d is required", required)
 	}
 	return nil
 }
@@ -205,9 +211,13 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 		var resultID *uuid.UUID
 		var obs orchestration.OwnerObservation
 		var due *time.Time
-		if err = tx.QueryRow(ctx, `select state,replay_result_id,coalesce(outcome_code,''),owner_due,owner_due_reason,owner_code,owner_status
-			from ouf_mcp.tool_attempt where attempt_id=$1`, existingID).Scan(&state, &resultID, &outcomeCode, &due, &obs.Reason, &obs.Code, &obs.Status); err != nil {
+		var admittedAt time.Time
+		if err = tx.QueryRow(ctx, `select state,replay_result_id,coalesce(outcome_code,''),owner_due,owner_due_reason,owner_code,owner_status,admitted_at
+			from ouf_mcp.tool_attempt where attempt_id=$1`, existingID).Scan(&state, &resultID, &outcomeCode, &due, &obs.Reason, &obs.Code, &obs.Status, &admittedAt); err != nil {
 			return orchestration.AdmissionDecision{}, err
+		}
+		if in.CapabilityID == "ouf.managed-source.onboarding.create" {
+			obs.At = admittedAt
 		}
 		if due != nil {
 			obs.Due = *due
@@ -217,7 +227,7 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 			if err := tx.Commit(ctx); err != nil {
 				return orchestration.AdmissionDecision{}, err
 			}
-			return orchestration.AdmissionDecision{AttemptID: existingID, Observation: obs}, ErrIdempotencyOutcomeUnknown
+			return orchestration.AdmissionDecision{AttemptState: state, AttemptID: existingID, Observation: obs}, ErrIdempotencyOutcomeUnknown
 		}
 		if in.Reprocessing != nil {
 			return s.reserveSemanticReprocessing(ctx, tx, in, existingID)
@@ -331,7 +341,7 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 		return orchestration.AdmissionDecision{}, err
 	}
 	if blocking > 0 {
-		if in.BatchDiscovery {
+		if in.BatchDiscovery || in.CapabilityID == "ouf.managed-source.onboarding.create" && strings.HasPrefix(in.IdempotencyKey, "csv-create-receipt:") || in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" && strings.HasPrefix(in.IdempotencyKey, "csv-propose:") {
 			return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(ErrGroupLocked,
 				"ADMISSION_WINDOW_WAIT", "EQUIVALENT_ATTEMPTS", now, windowEnd)
 		}
@@ -769,6 +779,12 @@ func (s *Store) ApplyOwnerEvidence(ctx context.Context, id uuid.UUID, worker str
 	}
 	if currentOwner != worker || backendRequestID != evidence.BackendRequestID {
 		return recovery.ErrInvalidOwnerEvidence
+	}
+	if evidence.Outcome == "UNRESOLVED" && (evidence.OutcomeCode == recovery.ErrRouteUnavailable.Error() || evidence.OutcomeCode == recovery.ErrCredentialRejected.Error()) {
+		if err := finalizeUnresolved(ctx, tx, id, windowID, time.Now(), evidence.OutcomeCode); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
 	}
 	if evidence.Outcome == "UNKNOWN" {
 		err = execOne(ctx, tx, `update ouf_mcp.tool_attempt set recovery_owner=null,recovery_lease_until=null where attempt_id=$1 and recovery_owner=$2 and state='UNKNOWN'`, id, worker)

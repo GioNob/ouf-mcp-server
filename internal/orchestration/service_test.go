@@ -57,6 +57,24 @@ func (f *fakeAudit) Audit(_ context.Context, e AuditEvent) error {
 func invocation() Invocation {
 	return Invocation{Identity: Identity{ServicePrincipalID: "mcp", PrincipalID: "agent", TenantID: "tenant"}, CapabilityID: "urban.object.related_search", Owner: "udp", OperationClass: "SEARCH", GatewayBindingRef: "capability://urban.object.related_search", ManifestChecksum: "checksum", Arguments: json.RawMessage(`{"targetTypeCodes":["B","A"],"limit":5}`), IdempotencyKey: "idem", CorrelationID: "corr", Window: time.Minute, Timeout: time.Second, RetryThreshold: 3, Maximum: Cost{ToolCalls: 1, ResultBytes: 32}}
 }
+func TestCSVContextAuthority(t *testing.T) {
+	a, g := new(fakeAdmission), new(fakeGateway)
+	s := Service{Auth: &fakeAuth{true}, Admission: a, Gateway: g, FingerprintKey: make([]byte, 32)}
+	for _, action := range []string{"assess", "adopt"} {
+		in := invocation()
+		in.Identity.ActorType = "HUMAN"
+		in.Identity.Delegation = "synthetic"
+		in.Owner = "semantic"
+		in.CapabilityID = "ouf.semantic.discovery." + action
+		in.GatewayBindingRef = "capability://" + in.CapabilityID
+		in.OperationClass = "COMMAND"
+		in.TableContext = json.RawMessage(`{"catalogHash":"test"}`)
+		in.AuthorizationCapabilityID = "ouf.semantic.search"
+		if _, err := s.Call(t.Context(), in); !errors.Is(err, ErrUnauthorized) || a.reserves != 0 || g.calls != 0 {
+			t.Errorf("%s reached admission with search scope", action)
+		}
+	}
+}
 func TestAuthorizationDenialPrecedesAdmissionAndGateway(t *testing.T) {
 	a := &fakeAdmission{}
 	g := &fakeGateway{}

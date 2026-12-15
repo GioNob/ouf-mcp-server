@@ -7,13 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/hostfiles"
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/GioNob/ouf-mcp-server/internal/recovery"
 )
@@ -62,9 +66,11 @@ func (c *AuthorizationClient) Authorize(ctx context.Context, in orchestration.Au
 }
 
 type GatewayClient struct {
-	Endpoint    *url.URL
-	Client      *http.Client
-	TokenSource TokenSource
+	Endpoint        *url.URL
+	Client          *http.Client
+	TokenSource     TokenSource
+	privateEndpoint *url.URL
+	csvTokens       map[string]*ClientCredentialsTokenSource
 }
 
 var uploadID = regexp.MustCompile(`^file_[A-Za-z0-9_-]{1,128}$`)
@@ -98,6 +104,11 @@ func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuer
 	}
 	token, e := c.TokenSource.Token(ctx)
 	if e != nil {
+		var rejected credentialRejection
+		if errors.As(e, &rejected) {
+			logRejection(ctx, in.CapabilityID, c.Endpoint.Path, in.CorrelationID, rejected.status, recovery.ErrCredentialRejected)
+			return recovery.OwnerEvidence{}, recovery.ErrCredentialRejected
+		}
 		return recovery.OwnerEvidence{}, e
 	}
 	headers(req, token, in.CorrelationID, "", "")
@@ -106,6 +117,14 @@ func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuer
 		return recovery.OwnerEvidence{}, e
 	}
 	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		logRejection(ctx, in.CapabilityID, c.Endpoint.Path, in.CorrelationID, res.StatusCode, recovery.ErrCredentialRejected)
+		return recovery.OwnerEvidence{}, recovery.ErrCredentialRejected
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusGone, http.StatusNotImplemented:
+		logRejection(ctx, in.CapabilityID, c.Endpoint.Path, in.CorrelationID, res.StatusCode, recovery.ErrRouteUnavailable)
+		return recovery.OwnerEvidence{}, recovery.ErrRouteUnavailable
+	}
 	if res.StatusCode/100 != 2 {
 		return recovery.OwnerEvidence{}, errors.New("owner recovery query rejected")
 	}
@@ -125,7 +144,7 @@ func NewGatewayWithTokenSource(endpoint string, source TokenSource) (*GatewayCli
 	if source == nil {
 		return nil, errors.New("workload token source is required")
 	}
-	return &GatewayClient{u, sharedClient(), source}, nil
+	return &GatewayClient{Endpoint: u, Client: sharedClient(), TokenSource: source}, nil
 }
 func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayRequest, timeout time.Duration) (orchestration.GatewayResponse, error) {
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -161,7 +180,23 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 			return orchestration.GatewayResponse{}, errors.New("invalid private managed row envelope")
 		}
 	}
-	if in.RowOperation != 0 && (len(body) == 0 || len(body) > 65536) {
+	csv := in.RowOperation != 0 && in.Owner == "onboarding" && in.Identity.ActorType == "HUMAN" && in.Identity.Delegation != "" && ((in.RowOperation == orchestration.RowPin || in.RowOperation == orchestration.RowSource) && in.CapabilityID == csvPinScope && in.OperationClass == "READ" ||
+		in.RowOperation == orchestration.RowPropose && in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" && in.OperationClass == "COMMAND" ||
+		(in.RowOperation == orchestration.RowRead || in.RowOperation == orchestration.RowReconcile) && in.CapabilityID == "ouf.managed-source.onboarding.read" && in.OperationClass == "READ")
+	maxEnvelope := 65536
+	// Only propose carries the basis. Gateway caps read and reconcile
+	// requests at 64 KiB even when their result budget is 2 MiB.
+	if csv && in.RowOperation == orchestration.RowPropose {
+		maxEnvelope = 2 << 20
+	}
+	if csv && in.MaxResultBytes > 2<<20 {
+		return orchestration.GatewayResponse{}, orchestration.ErrResultLimit
+	}
+	if in.RowOperation != 0 && (len(body) == 0 || len(body) > maxEnvelope) {
+		if csv && in.RowOperation == orchestration.RowPropose {
+			// The complete envelope includes metadata unavailable to the planner.
+			return rejectedRequest(ctx, in, "/api/internal/v2/onboarding/row-model/propose", 413, 413, analysis.ErrCSVShape), nil
+		}
 		return orchestration.GatewayResponse{}, errors.New("invalid private row envelope")
 	}
 	if in.CapabilityID == "ouf.semantic.search.batch" {
@@ -177,7 +212,14 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		}
 	}
 	endpoint := *c.Endpoint
-	if in.RowOperation != 0 && in.CapabilityID != "ouf.source.api.prepare" && in.CapabilityID != "ouf.source.api.read" {
+	scope := csvPrivateScope(in, csv)
+	if scope != "" {
+		if c.privateEndpoint == nil || c.csvTokens[scope] == nil || in.Identity.ActorType != "HUMAN" || in.Identity.PrincipalID == "" || strings.TrimSpace(in.Identity.Delegation) == "" || scope != csvPinScope && !slices.Contains(in.Identity.Scopes, scope) {
+			return orchestration.GatewayResponse{}, analysis.ErrScope
+		}
+		endpoint = *c.privateEndpoint
+	}
+	if !csv && in.RowOperation != 0 && in.CapabilityID != "ouf.source.api.prepare" && in.CapabilityID != "ouf.source.api.read" {
 		return orchestration.GatewayResponse{}, errors.New("invalid private row capability")
 	}
 	switch in.CapabilityID {
@@ -261,22 +303,81 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 			endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/managed.file/upload"
 		}
 	}
+	method := http.MethodPost
 	var reader io.Reader = bytes.NewReader(body)
+	if csv {
+		const root = "/api/internal/v2/onboarding/row-model/"
+		endpoint.RawPath = ""
+		switch in.RowOperation {
+		case orchestration.RowPin, orchestration.RowSource:
+
+			var q struct {
+				ProfileID      string
+				ProfileVersion int
+			}
+			var fields map[string]json.RawMessage
+			if !analysis.ValidEvidenceJSON(in.Arguments) || json.Unmarshal(in.Arguments, &fields) != nil || len(fields) != 2 || fields["profileId"] == nil || fields["profileVersion"] == nil || json.Unmarshal(in.Arguments, &q) != nil || !analysis.CanonicalUUID(q.ProfileID) || q.ProfileVersion < 1 || q.ProfileVersion > 2147483647 {
+				return orchestration.GatewayResponse{}, analysis.ErrInvalid
+			}
+			endpoint.Path = root + "pin"
+			if in.RowOperation == orchestration.RowSource {
+				endpoint.Path = root + "source"
+			}
+			endpoint.RawQuery = url.Values{"profileId": {q.ProfileID}, "profileVersion": {fmt.Sprint(q.ProfileVersion)}}.Encode()
+			method, reader = http.MethodGet, nil
+		case orchestration.RowRead:
+			endpoint.Path = root + "read"
+		case orchestration.RowReconcile:
+			endpoint.Path = root + "reconcile"
+		case orchestration.RowPropose:
+			endpoint.Path = root + "propose"
+		}
+	}
 	if in.Upload != nil {
 		if in.CapabilityID != "ouf.managed-source.file.upload" || in.Upload.Size < 1 || in.Upload.Size > 10*1024*1024 || !uploadID.MatchString(in.Upload.FileID) || !uploadHash.MatchString(in.Upload.SHA256) || in.Identity.Delegation == "" {
 			return orchestration.GatewayResponse{}, errors.New("invalid governed upload")
 		}
 		reader = in.Upload.Reader
 	}
-	req, e := http.NewRequestWithContext(callCtx, http.MethodPost, endpoint.String(), reader)
+	req, e := http.NewRequestWithContext(callCtx, method, endpoint.String(), reader)
 	if e != nil {
 		return orchestration.GatewayResponse{}, e
 	}
-	token, e := c.TokenSource.Token(callCtx)
+	client := c.Client
+	var token string
+	if scope != "" {
+		source := c.csvTokens[scope]
+		client = source.client
+		token, e = source.tokenFor(callCtx, in.Identity)
+		var wait *csvTokenWait
+		if errors.As(e, &wait) {
+			code := "ANALYSIS_AUTHORITY_UNAVAILABLE"
+			if wait.status == http.StatusRequestTimeout {
+				code = "ANALYSIS_REQUEST_TIMEOUT"
+			}
+			problem := &orchestration.Problem{Status: wait.status, Code: code, RetryAfter: wait.retryAfter}
+			return orchestration.GatewayResponse{Status: wait.status, Problem: problem, RetryAfter: wait.retryAfter}, nil
+		}
+		if e != nil && !errors.Is(e, analysis.ErrServiceCredential) {
+			out, _, err := batchNetworkFailure(e)
+			return out, err
+		}
+	} else {
+		token, e = c.TokenSource.Token(callCtx)
+	}
 	if e != nil {
+		var rejected credentialRejection
+		if errors.As(e, &rejected) {
+			return rejectedRequest(ctx, in, endpoint.Path, rejected.status, 401, analysis.ErrServiceCredential), nil
+		}
 		return orchestration.GatewayResponse{}, e
 	}
 	headers(req, token, in.CorrelationID, in.IdempotencyKey, in.AttemptID)
+	if method == http.MethodGet {
+		req.Header.Del("Content-Type")
+		req.Header.Del("Idempotency-Key")
+		req.Header.Del("X-Tool-Attempt-ID")
+	}
 	replacingAsset := false
 	if in.CapabilityID == "ouf.onboarding.revision.prepare" {
 		var revision struct {
@@ -320,7 +421,7 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		limit = 1 << 20
 	}
 	var out orchestration.GatewayResponse
-	res, e := c.Client.Do(req)
+	res, e := client.Do(req)
 	if e == nil {
 		defer res.Body.Close()
 		out.Status, out.RetryAfter, out.BackendRequestID = res.StatusCode, res.Header.Get("Retry-After"), res.Header.Get("X-Backend-Request-ID")
@@ -328,24 +429,50 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	}
 	if e != nil {
 		out.Body = nil // A truncated response is never usable owner evidence.
+		if (csv || scope != "") && in.OperationClass == "COMMAND" {
+			if _, _, err := batchNetworkFailure(e); err == nil {
+				return out, orchestration.ErrIdempotencyOutcomeUnknown
+			}
+		}
+		if method == http.MethodGet || (csv || scope != "") && in.OperationClass == "READ" {
+			failure, _, err := batchNetworkFailure(e)
+			return failure, err
+		}
 		if replacingAsset {
 			// The owner may have prepared the revision before the response was lost.
 			return out, errors.New("SOURCE_REVIEW_READ_REQUIRED")
 		}
 		return out, e
 	}
+	if csv && int64(len(out.Body)) > limit {
+		return orchestration.GatewayResponse{}, orchestration.ErrResultLimit
+	}
 	if res.StatusCode/100 != 2 {
-		var p orchestration.Problem
+		p := decodeOwnerProblem(out.Body, res.StatusCode)
+		if scope != "" || csv || in.CapabilityID == "ouf.managed-source.onboarding.read" && manifest.RowModelV2Enabled() {
+			if reason := analysis.CSVRejection(in.RowOperation, res.StatusCode, p.Code); reason != nil {
+				return rejectedRequest(ctx, in, endpoint.Path, res.StatusCode, res.StatusCode, reason), nil
+			}
+		}
 		if replacingAsset && res.StatusCode == http.StatusServiceUnavailable {
 			p.Code = "SOURCE_REVIEW_READ_REQUIRED"
-		} else {
-			p = decodeOwnerProblem(out.Body, res.StatusCode)
 		}
 		p.RetryAfter = out.RetryAfter
 		p.Status = res.StatusCode
 		out.Problem = &p
 	}
 	return out, nil
+}
+
+// Only a route path and locally selected codes enter diagnostics. In
+// particular never include the query, response, bearer or delegation.
+func logRejection(ctx context.Context, capability, path, correlation string, status int, reason error) {
+	slog.WarnContext(ctx, reason.Error(), "capability", capability, "route", path, "status", status, "correlationId", correlation)
+}
+
+func rejectedRequest(ctx context.Context, in orchestration.GatewayRequest, path string, status, problemStatus int, reason error) orchestration.GatewayResponse {
+	logRejection(ctx, in.CapabilityID, path, in.CorrelationID, status, reason)
+	return orchestration.GatewayResponse{Status: problemStatus, Problem: &orchestration.Problem{Status: problemStatus, Code: reason.Error()}}
 }
 
 func rowModelPath(in orchestration.GatewayRequest) (string, error) {
@@ -408,4 +535,34 @@ func headers(r *http.Request, token, correlation, idempotency, attempt string) {
 	r.Header.Set("X-Correlation-ID", correlation)
 	r.Header.Set("Idempotency-Key", idempotency)
 	r.Header.Set("X-Tool-Attempt-ID", attempt)
+}
+
+// Select only row-model traffic. The generic managed-file and semantic
+// operations share capability names with these private routes.
+func csvPrivateScope(in orchestration.GatewayRequest, csv bool) string {
+	if !manifest.RowModelV2Enabled() && in.RowOperation != orchestration.RowPin && in.RowOperation != orchestration.RowSource {
+		return ""
+	}
+	if csv {
+		return in.CapabilityID
+	}
+	switch in.CapabilityID {
+	case "ouf.semantic.discovery.assess", "ouf.semantic.discovery.adopt":
+		if len(in.TableContext) > 0 {
+			return "ouf.semantic.discovery"
+		}
+	case "ouf.managed-source.onboarding.create", "ouf.managed-source.onboarding.review.prepare":
+		var a struct {
+			Contract        string
+			RowModelBinding struct{ Contract string }
+		}
+		if json.Unmarshal(in.Arguments, &a) == nil && (a.Contract == "ouf.row-model.v2" || a.RowModelBinding.Contract == "ouf.row-model.v2") {
+			return in.CapabilityID
+		}
+	case "ouf.semantic.consultation.read":
+		if in.CSVPublication {
+			return in.CapabilityID
+		}
+	}
+	return ""
 }

@@ -24,6 +24,8 @@ const (
 	RowRead
 	RowPropose
 	RowReconcile
+	RowPin
+	RowSource
 )
 
 // The owner deduplicates commandKey. A fresh admission key is allowed only

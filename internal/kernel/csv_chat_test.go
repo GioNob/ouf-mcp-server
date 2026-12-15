@@ -1,0 +1,277 @@
+package kernel
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func (s *csvStore) CSVAnalysis(_ context.Context, scope analysis.Scope, practice, source string) (string, error) {
+	if scope != s.scope || practice != s.start.CSV.Pin.PracticeRef || source != s.start.CSV.Pin.SourceID {
+		return "", analysis.ErrScope
+	}
+	return s.start.ID, nil
+}
+func (s *csvStore) CSVForAssets(_ context.Context, scope analysis.Scope, assets []string) (map[string]string, error) {
+	if scope != s.scope || len(assets) != 1 || assets[0] != s.start.Profile.AssetID {
+		return nil, analysis.ErrScope
+	}
+	return map[string]string{assets[0]: s.start.ID}, nil
+}
+func (*csvStore) PinFileRowModel(context.Context, analysis.Scope, string, analysis.BatchStart, string) (string, error) {
+	panic("CSV already has a model")
+}
+func (*csvStore) ChargeWait(context.Context, orchestration.Identity, string, int) error { return nil }
+func (*csvStore) ClaimWaitRead(context.Context, orchestration.Identity, string, time.Duration, time.Time) (bool, error) {
+	return true, nil
+}
+
+func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i orchestration.Identity) {
+	synctest.Test(t, func(t *testing.T) {
+		start := store.start
+		start.CSV.Pin.EligibleFrom = time.Now().Add(-time.Hour)
+		store.draft.Start = start
+		p := start.CSV.Pin
+		if start.Authority != analysis.BatchAuthorityBinding(i) || start.CSV.Validate(i.TenantID, start.Profile) != nil {
+			t.Fatal("invalid fixture")
+		}
+		r := store.head
+		r.Started, r.OwnerVersion, r.State, r.PublicationRef, r.CanonicalType = time.Now(), 3, "PASS", "", ""
+		pub := uuid.NewString() + ":1:sha256:" + strings.Repeat("b", 64)
+		missing := true
+		state := "PASS"
+		version := 3
+		progress := func() (orchestration.GatewayResponse, error) {
+			v := nextstep.Object{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "state": state, "version": version, "lockVersion": version, "basisHash": r.BasisHash, "revision": r.Revision, "profileHash": p.ProfileHash, "receiptRef": r.Receipt, "next": nextstep.Object{"action": "DONE", "contract": "ouf.next-step.v1"}}
+			if state == "IN_REVIEW" {
+				v["reviewUrl"], v["expiresAt"], v["challengeStatus"], v["humanReviewPending"] = "https://review.invalid/card", time.Now().Add(time.Hour), "CREATED", true
+			}
+			if state == "CHANGES_REQUESTED" {
+				notes := []analysis.CSVFeedback{{Section: "FIELD", Target: store.items[0].Name}}
+				for n := range 9 {
+					notes = append(notes, analysis.CSVFeedback{Section: "SEMANTIC", Target: "grain", Comment: "Osservazione " + string(rune('a'+n))})
+				}
+				v["reviewFeedback"] = notes
+			}
+			if state == "VISIBLE" {
+				v["publicationRef"], v["canonicalType"] = pub, "MOD"
+			}
+			return batchDecisionOwnerReply(v)
+		}
+		var differentProfile bool
+		svc.Gateway = worksheetBatchGateway(func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			var args nextstep.Object
+			if json.Unmarshal(req.Arguments, &args) != nil {
+				t.Error("invalid request")
+			}
+			switch req.CapabilityID {
+			case "ouf.managed-source.preview":
+				if args["view"] != "ASSETS" {
+					t.Fatal("unexpected preview")
+				}
+				item := nextstep.Object{"assetId": p.AssetID, "status": "PROFILED", "workLabel": "CSV · 12:00 · 100 B", "profileId": p.Unit.ProfileID}
+				if differentProfile {
+					item["profileId"] = uuid.NewString()
+					item["analysisId"] = "external"
+				}
+				return batchDecisionOwnerReply(nextstep.Object{"items": []nextstep.Object{item}, "hasMore": false})
+			case "ouf.onboarding.row-model.pin.read":
+				if req.RowOperation != orchestration.RowPin || len(args) != 2 || args["profileId"] != p.Unit.ProfileID || args["profileVersion"] != float64(p.Unit.Version) {
+					t.Error("pin")
+				}
+				raw, _ := json.Marshal(p)
+				return orchestration.GatewayResponse{Body: raw, Status: 200}, nil
+			case "ouf.managed-source.onboarding.read":
+				if len(args) != 2 || args["sourceId"] != p.SourceID || args["onboardingVersionId"] != p.PracticeRef {
+					t.Error("read")
+				}
+				return progress()
+			case "ouf.managed-source.onboarding.review.prepare":
+				binding, _ := args["rowModelBinding"].(nextstep.Object)
+				if state != "PASS" || len(args) != 6 || len(binding) != 3 || binding["batchId"] != start.ID || binding["analysisId"] != start.CSV.ModelID || binding["contract"] != "ouf.row-model.v2" || args["sourceId"] != p.SourceID || args["onboardingVersionId"] != p.PracticeRef || args["expectedVersion"] != float64(version) || args["unitProfileRef"] == nil || args["commandKey"] != req.IdempotencyKey {
+					t.Error("review", args)
+				}
+				state = "IN_REVIEW"
+				version++
+				return progress()
+			case "urban.object.search":
+				if state != "VISIBLE" || len(args) != 5 || args["sourceId"] != p.SourceID || args["practiceRef"] != p.PracticeRef || args["canonicalType"] != "MOD" || args["publicationRef"] != pub || args["limit"] != float64(1) {
+					t.Error("unbound search", args)
+				}
+				if missing {
+					missing = false
+					return orchestration.GatewayResponse{Status: 404, Problem: &orchestration.Problem{Status: 404, Code: "PRIVATE"}}, nil
+				}
+				return batchDecisionOwnerReply(nextstep.Object{"publicationRef": pub, "lotId": uuid.NewString(), "sequenceNo": 3, "count": 1, "visibleHash": "sha256:" + strings.Repeat("a", 64), "state": "VISIBLE"})
+			}
+			t.Error("unexpected operation", req.CapabilityID)
+			return orchestration.GatewayResponse{}, analysis.ErrScope
+		})
+		open := func() *mcp.ClientSession {
+			scope := analysis.IdentityScope(i)
+			granted := strings.Join(i.Scopes, " ")
+			handler := revisionHandlerForScope(t, svc, scope, granted, mandateTestIngress(t, csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()}, scope, granted, true))
+			return connectRevisionSession(t, "http://fixture.invalid", &http.Client{Transport: inProcessMCPTransport{handler}})
+		}
+		session := open()
+		contract := nextContract(t)
+		next := nextstep.Object{"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"}}
+		call := func(want string) {
+			t.Helper()
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: next["tool"].(string), Arguments: next["arguments"]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.IsError && ownerObject(res)["code"] != "CSV_GENERATION_NOT_VISIBLE" {
+				t.Fatalf("%v %v", state, ownerObject(res))
+			}
+			next = checkNext(t, contract, res)
+			if next["action"] != want || next["userMessage"] == "" {
+				t.Fatal(state, want, next["action"], next["reasonCode"])
+			}
+		}
+		call("CALL_TOOL")
+		call("CALL_TOOL")
+		call("WAIT_FOR_HUMAN")
+		func() {
+			saved, head, draft := p, *store.head, store.draft
+			defer func() { p, store.head, store.draft = saved, &head, draft; state = "IN_REVIEW"; version-- }()
+			store.head.State = "CHANGES_REQUESTED"
+			store.head.Feedback = make([]analysis.CSVFeedback, 10)
+			for i := range store.head.Feedback {
+				store.head.Feedback[i] = analysis.CSVFeedback{Section: "SEMANTIC", Target: "grain", Comment: "Revisione precedente"}
+			}
+			state = "STALE"
+			version++
+			p.Version++
+			p.Generation = "next"
+			p.Catalog.Hash = "sha256:" + strings.Repeat("c", 64)
+			p.Catalog.PublicationSetID = uuid.NewString()
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ouf.wait", Arguments: next["arguments"]})
+			if err != nil || res.IsError {
+				t.Fatal(err, res)
+			}
+			step := checkNext(t, contract, res)
+			if store.draft.Phase != "ROW_CLASSES" || step["action"] != "POLL" || step["tool"] != "ouf.wait" {
+				t.Fatal("stale continuation", step)
+			}
+		}()
+		func() {
+			saved := *store.head
+			savedNext := next
+			defer func() { store.head = &saved; next = savedNext; state = "IN_REVIEW"; version-- }()
+			state = "CHANGES_REQUESTED"
+			version++
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ouf.wait", Arguments: next["arguments"]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			step := checkNext(t, contract, res)
+			var notes int
+			for n := 0; n < 5; n++ {
+				args, _ := step["arguments"].(nextstep.Object)
+				if args["view"] == "TABLE_DRAFT" {
+					break
+				}
+				if step["tool"] != "source.analysis.read" || args["view"] != "ROW_MODEL" || args["analysisId"] != start.ID || args["expectedRevision"] != float64(saved.Revision) || n == 0 && args["offset"] != nil && args["offset"] != float64(0) {
+					t.Error(step)
+					return
+				}
+				page, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.read", Arguments: args})
+				if err != nil || page.IsError {
+					t.Fatal(page, err)
+				}
+				for _, v := range ownerObject(page)["data"].(nextstep.Object)["items"].([]any) {
+					if f := v.(nextstep.Object); f["section"] != nil {
+						if f["comment"] == "" {
+							t.Fatal("empty question")
+						}
+						notes++
+					}
+				}
+				step = checkNext(t, contract, page)
+			}
+			if notes != 10 || step["arguments"].(nextstep.Object)["view"] != "TABLE_DRAFT" {
+				t.Fatal("lost feedback", notes, step)
+			}
+		}()
+		func() {
+			fresh := open()
+			defer fresh.Close()
+			res, err := fresh.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.file.preview", Arguments: nextstep.Object{"view": "ASSETS"}})
+			if err != nil || res.IsError {
+				t.Fatal(err, res)
+			}
+			step := checkNext(t, contract, res)
+			args, _ := step["arguments"].(nextstep.Object)
+			if step["tool"] != "source.analysis.read" || args["analysisId"] != start.ID || args["view"] != "STATUS" {
+				t.Error("no resume", step)
+			}
+			differentProfile = true
+			res, err = fresh.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.file.preview", Arguments: nextstep.Object{"view": "ASSETS"}})
+			if err != nil || res.IsError {
+				t.Fatal(err, res)
+			}
+			step = checkNext(t, contract, res)
+			if step["tool"] == "source.analysis.read" || ownerObject(res)["items"].([]any)[0].(nextstep.Object)["analysisId"] != nil {
+				t.Error("unverified asset resumed")
+			}
+			differentProfile = false
+		}()
+		for _, phase := range []string{"APPROVED", "CANDIDATE_FROZEN", "RESERVED", "COMPATIBLE", "PUBLISHED", "INSTALLED", "AUTHORIZED", "RUNNING", "OUTCOME_READY", "DELIVERED"} {
+			state = phase
+			version++
+			if state == "PUBLISHED" {
+				session.Close()
+				session = open()
+			}
+			call("POLL")
+		}
+		state = "HELD"
+		version++
+		call("POLL")
+		if store.head.Due.IsZero() || !strings.Contains(next["userMessage"].(string), "Ricontrollo") {
+			t.Fatal("held", next)
+		}
+		time.Sleep(time.Until(store.head.Due))
+		state = "DELIVERED"
+		call("POLL")
+		func() {
+			saved, step := *store.head, next
+			defer func() { store.head = &saved; next = step }()
+			state = "BLOCKED"
+			call("BLOCKED")
+			if !strings.Contains(next["userMessage"].(string), "responsabile della fonte") || analysis.CSVEditable(store.head.State) {
+				t.Fatal(next)
+			}
+		}()
+		state = "VISIBLE"
+		version++
+		call("CALL_TOOL")
+		call("POLL")
+		if !strings.Contains(next["userMessage"].(string), "ancora leggibile") {
+			t.Fatal(next)
+		}
+		session.Close()
+		if store.head.Due.IsZero() || !store.head.Due.Before(r.Deadline(start)) {
+			t.Fatal("retry not checkpointed")
+		}
+		time.Sleep(time.Until(store.head.Due))
+		session = open()
+		call("CALL_TOOL")
+		call("DONE")
+		if next["reasonCode"] != "READ_VERIFIED" || !strings.Contains(next["userMessage"].(string), "1 elemento") {
+			t.Fatal(next)
+		}
+	})
+}

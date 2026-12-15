@@ -26,12 +26,29 @@ const (
 )
 
 func BatchBlock(code string) Object {
-	message := "Verifica le condizioni per proseguire l’analisi a lotti."
+	message := "L’analisi non può proseguire. L’operatore può verificare la disponibilità del servizio."
 	switch code {
+	case "SERVICE_CREDENTIAL_REJECTED":
+		message = "La credenziale del servizio è stata rifiutata. L’operatore può verificare il client e gli scope configurati."
+	case "ANALYSIS_CAPABILITY_INACTIVE":
+		message = "L’operazione richiesta non è attiva. L’operatore può verificarne la disponibilità."
+	case "CSV_REQUEST_SHAPE_REJECTED":
+		message = "Il servizio ha rifiutato il formato della richiesta. L’operatore può controllare il collegamento tra i servizi."
+	case "CSV_VOCABULARY_UNVERIFIED":
+		message = "Il vocabolario non è ancora verificato. Posso mantenere il valore originale della colonna."
 	case BatchUnavailable:
-		message = "Questa operazione dell’analisi a lotti non è ancora disponibile."
+		message = "Questa operazione non è disponibile. L’operatore può verificare il servizio."
 	case BatchResultLimit:
-		message = "La risposta dell’analisi a lotti supera il limite configurato."
+		message = "La risposta supera il limite previsto. L’operatore può verificare le dimensioni della pagina."
+	}
+	if !manifest.RowModelV2Enabled() {
+		message = "Verifica le condizioni per proseguire l’analisi a lotti."
+		switch code {
+		case BatchUnavailable:
+			message = "Questa operazione dell’analisi a lotti non è ancora disponibile."
+		case BatchResultLimit:
+			message = "La risposta dell’analisi a lotti supera il limite configurato."
+		}
 	}
 	return ManualBlock(code, message, "OPERATOR")
 }
@@ -131,6 +148,21 @@ func (e Engine) BatchDecisionNext(id, batchID string, revision int64, ordinal in
 	return next
 }
 
+func (e Engine) CSVReview(id string, p analysis.CSVPin, version int64) Object {
+	const tool = "source.onboarding.review.prepare"
+	raw, _ := json.Marshal(p.Unit)
+	var ref Object
+	_ = json.Unmarshal(raw, &ref)
+	args := Object{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "analysisId": id, "unitProfileRef": ref, "expectedVersion": version}
+	if e.CommandKey != nil {
+		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+	}
+	if e.Valid != nil && e.Valid(tool, args) {
+		return e.ownerCall("ROW_MODEL_VERIFIED", tool, args, nil)
+	}
+	return BatchBlock(BatchUnavailable)
+}
+
 func (e Engine) BatchPageNext(args Object, expired bool) Object {
 	const read = "source.analysis.read"
 	reason := "ANALYSIS_NEXT_PAGE"
@@ -138,7 +170,16 @@ func (e Engine) BatchPageNext(args Object, expired bool) Object {
 		reason = "ANALYSIS_CURSOR_EXPIRED"
 	}
 	if e.Valid != nil && e.Valid(read, args) {
-		return e.ownerCall(reason, read, args, nil)
+		next := e.ownerCall(reason, read, args, nil)
+		if manifest.RowModelV2Enabled() && next["action"] == "CALL_TOOL" {
+			switch args["view"] {
+			case "TABLE_DRAFT":
+				next["userMessage"] = "Controllo le scelte per le colonne della tabella."
+			case "ROW_MODEL":
+				next["userMessage"] = "Controllo lo stato della proposta per il file scelto."
+			}
+		}
+		return next
 	}
 	return BatchBlock(BatchUnavailable)
 }

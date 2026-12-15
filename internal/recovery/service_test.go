@@ -43,6 +43,15 @@ func TestDeterministicOwnerOutcomeIsApplied(t *testing.T) {
 		t.Fatalf("%+v %v", result, err)
 	}
 }
+func TestMissingRecoveryRouteIsTerminal(t *testing.T) {
+	for _, cause := range []error{ErrRouteUnavailable, ErrCredentialRejected} {
+		store := &fakeStore{candidate: Candidate{uuid.New(), "backend-1", "onboarding", "ouf.managed-source.onboarding.create", "corr"}}
+		result, err := service(store, fakeOwner{err: cause}).RunOnce(t.Context(), time.Now())
+		if err != nil || result.Unresolved != 1 || result.Reconciled != 0 || result.StillUnknown != 0 || len(store.applied) != 1 || store.applied[0].Outcome != "UNRESOLVED" || store.applied[0].OutcomeCode != cause.Error() {
+			t.Fatalf("cause %v: %+v %v", cause, result, err)
+		}
+	}
+}
 func TestUnavailableOwnerPreservesUnknown(t *testing.T) {
 	store := &fakeStore{candidate: Candidate{uuid.New(), "backend-1", "udp", "cap", "corr"}}
 	result, err := service(store, fakeOwner{err: errors.New("down")}).RunOnce(context.Background(), time.Now())

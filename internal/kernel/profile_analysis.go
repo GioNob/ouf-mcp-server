@@ -92,6 +92,11 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 					}
 					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "", ""), nil, nil
 				}
+				var opening *analysis.CSVOpeningWait
+				if errors.As(startErr, &opening) {
+					input["commandKey"] = key
+					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "code": opening.Error()}, server.engine(ctx).CSVOpening(input, opening.Due)), nil, nil
+				}
 				err = startErr
 				break
 			}
@@ -140,6 +145,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				}
 				if start.Row != nil {
 					return server.rowStation(ctx, coordinator, i.Identity, start, input, false), nil, nil
+				}
+				if start.CSV != nil && input["view"] == "ROW_MODEL" {
+					return server.csvStation(ctx, coordinator, i.Identity, start, nil, input), nil, nil
 				}
 				if rowView(input["view"]) {
 					return batchReadFailure(id, analysis.ErrScope), nil, nil

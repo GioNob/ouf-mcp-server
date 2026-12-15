@@ -1,0 +1,750 @@
+package analysis
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+)
+
+// Each transition is fenced under the draft lock. No lock spans a remote call.
+type CSVStore interface {
+	CSVSnapshot(context.Context, Scope, string, string) (TableDraft, []TableReviewItem, *CSVRevision, error)
+	SaveCSV(context.Context, Scope, string, TableDraft, *CSVRevision, CSVRevision) error
+}
+type CSVCommand struct {
+	AnalysisID       string     `json:"analysisId"`
+	Action           string     `json:"rowAction"`
+	CommandKey       string     `json:"commandKey"`
+	ExpectedRevision int64      `json:"expectedRevision"`
+	Reading          CSVReading `json:"csvPlan"`
+}
+
+func (r CSVRevision) Deadline(s BatchStart) time.Time {
+	return minTime(r.Started.Add(batchBudget), time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs))
+}
+
+func (r *CSVRevision) pause(now, ownerDue time.Time) {
+	r.Attempts++
+	r.Due = maxTime(ownerDue, now.Add(batchBackoff(r.Attempts)))
+	if r.Attempts >= MaxRetryAttempts || !r.Due.Before(r.Started.Add(batchBudget)) {
+		r.State = "HELD"
+		r.Reasons = []string{"RETRY_BUDGET_EXHAUSTED"}
+	}
+}
+
+func (r *CSVRevision) checkDeadline(s BatchStart) {
+	if !r.Due.Before(r.Deadline(s)) {
+		r.State = "HELD"
+		r.Reasons = []string{"RETRY_BUDGET_EXHAUSTED"}
+	}
+}
+
+// The delegated read may skip intermediate observations while chat is closed.
+// These are owner states, never instructions to issue grants or run a lot.
+var csvPublicationStates = []string{"APPROVED", "CANDIDATE_FROZEN", "RESERVED", "COMPATIBLE", "PUBLISHED", "INSTALLED", "AUTHORIZED", "RUNNING", "OUTCOME_READY", "DELIVERED", "VISIBLE"}
+var csvBundle = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.:-]*:[A-Za-z0-9][A-Za-z0-9_.-]*:sha256:[0-9a-f]{64}$")
+var csvType = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
+
+func (r CSVRevision) observing() bool {
+	switch r.State {
+	case "HELD":
+		return len(r.Reasons) == 0
+	case CSVPrepared, CSVUncertain, "VERIFYING", "PASS", "IN_REVIEW", "BLOCKED", "CHANGES_REQUESTED":
+		return true
+	}
+	return slices.Contains(csvPublicationStates, r.State)
+}
+func (r CSVRevision) transition(next string) bool {
+	from, to := slices.Index(csvPublicationStates, r.State), slices.Index(csvPublicationStates, next)
+	if r.State == CSVPrepared {
+		return next == CSVUncertain || next == CSVRefused
+	}
+	if r.State == CSVUncertain {
+		return next == "VERIFYING" || next == CSVRefused || next == CSVPrepared
+	}
+	if next == CSVExecutionBlocked {
+		return from >= 0 || r.State == "PASS" || r.State == "IN_REVIEW" || r.State == "HELD" && r.observing()
+	}
+	if r.State == "HELD" && r.observing() {
+		return to >= 0 && to >= slices.Index(csvPublicationStates, r.LastPublication) || next == "REVOKED" || next == "CANCELLED" || next == "STALE"
+	}
+	if from >= 0 {
+		return to > from || next == "REVOKED" || next == "CANCELLED" || next == "STALE" || next == "HELD"
+	}
+	if to >= 0 || next == "HELD" {
+		return r.State == "PASS" || r.State == "IN_REVIEW"
+	}
+	if next == "STALE" {
+		return r.observing()
+	}
+
+	switch r.State {
+	case "VERIFYING":
+		return next == "PASS" || next == "BLOCKED"
+	case "PASS", "BLOCKED", "IN_REVIEW":
+		return next == "CHANGES_REQUESTED" || next == "IN_REVIEW" && r.State == "PASS" || next == "REJECTED" || next == "STALE" || next == "REVOKED" || next == "CANCELLED"
+	}
+	return false
+}
+func (r CSVRevision) proposal(s BatchStart) csvObject {
+	return csvObject{"practiceRef": s.CSV.Pin.PracticeRef, "analysisId": s.CSV.ModelID, "batchId": s.ID, "expectedVersion": r.OwnerVersion, "commandKey": r.CommandKey, "basis": r.Basis}
+}
+func (r *CSVRevision) refuse(code string) {
+	r.State, r.Delivery, r.Reasons = CSVRefused, DeliveryRefused, []string{code}
+	r.DispatchOpen = false
+	r.Due = time.Time{}
+	if r.Correction != nil {
+		r.Feedback = r.Correction.Feedback
+		r.Recheck = r.Correction.Recheck
+	}
+}
+func (r *CSVRevision) reconcile(s BatchStart, raw []byte) error {
+	reply, err := ownerReceipt(raw, r.RequestHash)
+	if errors.Is(err, ErrConflict) && reply.Status == "REJECTED" && r.transition(CSVRefused) {
+		r.refuse(reply.Code)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return r.accept(s, reply)
+}
+func (r *CSVRevision) accept(s BatchStart, reply reconcileReply) error {
+	if reply.State != "VERIFYING" && reply.State != "VERIFIED" && reply.State != "PASS" && reply.State != "BLOCKED" {
+		return ErrConflict
+	}
+	if !r.transition("VERIFYING") || reply.PracticeRef != s.CSV.Pin.PracticeRef || reply.Version <= r.OwnerVersion {
+		return ErrConflict
+	}
+	r.State, r.Delivery, r.OwnerVersion = "VERIFYING", CSVReceived, reply.Version
+	r.Correction = nil
+	r.DispatchOpen = false
+	return nil
+}
+func (c Coordinator) csvAuthority(ctx context.Context, i orchestration.Identity, s BatchStart) error {
+	if s.CSV == nil || !FileUnitBatchEnabled() || s.Authority != BatchAuthorityBinding(i) || s.checkRowSelection(i.TenantID) != nil || s.Mandate.tableVersion() != 1 {
+		return ErrScope
+	}
+	if err := c.CheckEpoch(ctx, i, s.Epoch, s.Profile.UnitRef); err != nil {
+		return err
+	}
+	return VerifyTableMandate(ctx, s)
+}
+func (c Coordinator) checkCSV(ctx context.Context, i orchestration.Identity, s BatchStart, sum string) error {
+	if err := c.csvAuthority(ctx, i, s); err != nil {
+		return err
+	}
+	pin, err := c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
+	if err != nil {
+		return err
+	}
+	if !sameCSVPin(pin, s.CSV.Pin) {
+		return ErrEpochChanged
+	}
+	return nil
+}
+
+func sameCSVPin(pin, previous CSVPin) bool {
+	a, _ := json.Marshal(pin)
+	b, _ := json.Marshal(previous)
+	x, e := rowHash(previewObject(a))
+	y, f := rowHash(previewObject(b))
+	return e == nil && f == nil && x == y
+}
+
+// A release change is only actionable after the bound owner reports STALE.
+// No other part of the frozen file selection may change.
+func (s BatchStart) CSVSuccessor(pin CSVPin) bool {
+	if s.CSV == nil {
+		return false
+	}
+	next := *s.CSV
+	old := next.Pin
+	next.Pin = pin
+	if pin.Version <= old.Version || next.Validate(old.Tenant, s.Profile) != nil {
+		return false
+	}
+	old.Version, old.Catalog, old.Generation = pin.Version, pin.Catalog, pin.Generation
+	return sameCSVPin(pin, old)
+}
+
+// A temporary mismatch between publication and serving can only resume the
+// exact authorized head. Reuse its attempt budget and original deadline.
+func (c Coordinator) CSVNotVisible(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) (BatchStart, CSVRevision, error) {
+	var empty BatchStart
+	var zero CSVRevision
+	store, ok := c.Store.(interface {
+		CSVStore
+		CSVAnalysis(context.Context, Scope, string, string) (string, error)
+	})
+	if !ok {
+		return empty, zero, ErrScope
+	}
+	scope := IdentityScope(i)
+	id, err := store.CSVAnalysis(ctx, scope, practice, source)
+	if err != nil {
+		return empty, zero, err
+	}
+	sum, err := c.Manifest.Checksum()
+	if err != nil {
+		return empty, zero, err
+	}
+	d, _, prev, err := store.CSVSnapshot(ctx, scope, id, sum)
+	if err != nil {
+		return empty, zero, err
+	}
+	s := d.Start
+	if s.ID != id || s.CSV == nil || s.CSV.Pin.PracticeRef != practice || s.CSV.Pin.SourceID != source || prev == nil || prev.State != "VISIBLE" || prev.PublicationRef != publication || prev.CanonicalType != canonical {
+		return empty, zero, ErrScope
+	}
+	if err = c.csvAuthority(ctx, i, s); err != nil {
+		return empty, zero, err
+	}
+	r := *prev
+	if now := time.Now().UTC(); !now.Before(r.Due) {
+		r.pause(now, time.Time{})
+		r.Serial++
+		if err = store.SaveCSV(ctx, scope, sum, d, prev, r); err != nil {
+			return empty, zero, err
+		}
+	}
+	return s, r, nil
+}
+
+func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s BatchStart, cmd *CSVCommand) (CSVRevision, error) {
+	var zero CSVRevision
+	store, ok := c.Store.(CSVStore)
+	if !ok || s.CSV == nil {
+		return zero, ErrScope
+	}
+	sum, err := c.Manifest.Checksum()
+	if err != nil {
+		return zero, err
+	}
+	scope := IdentityScope(i)
+	d, items, prev, err := store.CSVSnapshot(ctx, scope, s.ID, sum)
+	if err != nil {
+		return zero, err
+	}
+	if d.Start.CSV == nil || d.Start.CSV.ModelID != s.CSV.ModelID || !s.CurrentCatalog(d.CatalogHash) {
+		return zero, ErrProfile
+	}
+	if !sameCSVPin(s.CSV.Pin, d.Start.CSV.Pin) {
+		return zero, ErrEpochChanged
+	}
+	s = d.Start
+	if err = c.csvAuthority(ctx, i, s); err != nil {
+		// Only a previously admitted proposal can pause here. A missing
+		// mandate must never authorize a new proposal or a dispatch.
+		var transient *BatchMandateError
+		if prev == nil || (prev.State != CSVPrepared && prev.State != CSVUncertain) || !errors.As(err, &transient) || !mandateTransient(transient.Observation) {
+			return zero, err
+		}
+		if cmd != nil && (prev.CommandKey != cmd.CommandKey || prev.Intent != Digest(cmd)) {
+			return zero, ErrConflict
+		}
+		now := time.Now().UTC()
+		if now.Before(prev.Due) {
+			return *prev, nil
+		}
+		rev := *prev
+		rev.pause(now, transient.Observation.Due)
+		rev.checkDeadline(s)
+		rev.Serial++
+		return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)
+	}
+	if cmd != nil {
+		if cmd.Action != "PROPOSE" || cmd.AnalysisID != s.ID || !CanonicalUUID(cmd.CommandKey) {
+			return zero, ErrInvalid
+		}
+		intent := Digest(cmd)
+		if prev != nil {
+			if err = prev.Admit(cmd.CommandKey, intent); err != nil {
+				return zero, err
+			}
+			if prev.CommandKey == cmd.CommandKey && prev.State != CSVPrepared && prev.State != CSVUncertain {
+				return *prev, nil
+			}
+		}
+		if prev == nil || prev.CommandKey != cmd.CommandKey {
+			if cmd.ExpectedRevision != d.Revision {
+				return zero, ErrConflict
+			}
+			rev, e := BuildCSV(d, items, cmd.Reading, prev)
+			if e != nil {
+				return zero, e
+			}
+			rev.Started = time.Now().UTC()
+			rev.CommandKey, rev.State, rev.Delivery, rev.Intent = cmd.CommandKey, CSVPrepared, DeliveryPrepared, intent
+			args := rev.proposal(s)
+			rev.RequestHash, e = mutationHash("PROPOSE", args)
+			if e != nil {
+				return zero, e
+			}
+			if body, e := json.Marshal(args); e != nil || len(body) > 2<<20 {
+				return zero, ErrInvalid
+			}
+			if e = store.SaveCSV(ctx, scope, sum, d, prev, rev); e != nil {
+				return zero, e
+			}
+			prev = &rev
+			d.Revision++
+		}
+	}
+	if prev == nil {
+		return zero, ErrConflict
+	}
+	if !prev.observing() || time.Now().Before(prev.Due) {
+		return *prev, nil
+	}
+	save := func(next CSVRevision) error {
+		if err := store.SaveCSV(ctx, scope, sum, d, prev, next); err != nil {
+			return err
+		}
+		prev = &next
+		return nil
+	}
+	wait := func(due time.Time) (CSVRevision, error) {
+		rev := *prev
+		now := time.Now().UTC()
+		if now.Before(rev.Due) {
+			return rev, nil
+		}
+		rev.pause(now, due)
+		rev.checkDeadline(s)
+		rev.Serial++
+		return rev, save(rev)
+	}
+	var window *orchestration.WindowBudgetExhaustedError
+	if !time.Now().Add(3 * time.Second).Before(prev.Deadline(s)) {
+		return wait(prev.Started.Add(batchBudget))
+	}
+	if prev.State == CSVPrepared || prev.State == CSVUncertain {
+		return c.deliverCSV(ctx, i, sum, d, items, *prev, save)
+	}
+	var changed *CSVPin
+	if prev.State == "VERIFYING" {
+		pin, e := c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
+		if e != nil {
+			var temporary *BatchMandateError
+			if errors.As(e, &window) {
+				return wait(window.BudgetWindowEnd())
+			}
+			if errors.As(e, &temporary) && mandateTransient(temporary.Observation) {
+				return wait(temporary.Observation.Due)
+			}
+			return zero, e
+		}
+		if !sameCSVPin(pin, s.CSV.Pin) {
+			if !s.CSVSuccessor(pin) {
+				return zero, ErrEpochChanged
+			}
+			changed = &pin
+		}
+	}
+	rev := *prev
+	rev.Serial++
+	rev.Due = time.Time{}
+	stage := rev.State
+	if changed != nil {
+		stage = "CHECK_STALE"
+	}
+	switch stage {
+	case "VERIFYING":
+		result, err := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowRead, csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "practiceRef": s.CSV.Pin.PracticeRef, "unitProfileRef": s.Profile.unitProfileRef(), "view": "ROW_MODEL", "contract": rowV2}, s.CSV.Pin)
+		if err != nil {
+			if errors.As(err, &window) {
+				return wait(window.BudgetWindowEnd())
+			}
+			if mandateTransient(result.Observation) {
+				return wait(result.Observation.Due)
+			}
+			return zero, err
+		}
+		if err = rev.verified(s, result.Body); err != nil {
+			return zero, err
+		}
+		if rev.State == "VERIFYING" {
+			return wait(result.Observation.Due)
+		}
+	default:
+		p := s.CSV.Pin
+		result, err := c.csvCall(ctx, i, sum, s.Epoch, csvRead, 0, csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}, p)
+		if err != nil {
+			if errors.As(err, &window) {
+				return wait(window.BudgetWindowEnd())
+			}
+			if mandateTransient(result.Observation) || result.Observation.Reason == "OWNER_TIMEOUT" || result.Observation.Reason == "TRANSIENT_OWNER_WAIT" {
+				return wait(result.Observation.Due)
+			}
+			return zero, err
+		}
+		if err = rev.review(p, result.Body); err != nil {
+			return zero, err
+		}
+		if changed != nil && rev.State != "STALE" {
+			return zero, ErrEpochChanged
+		}
+		if rev.State == "STALE" {
+			var pin CSVPin
+			if changed != nil {
+				pin = *changed
+			} else {
+				pin, err = c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
+			}
+			if err != nil {
+				var temporary *BatchMandateError
+				if errors.As(err, &window) {
+					return wait(window.BudgetWindowEnd())
+				}
+				if errors.As(err, &temporary) && mandateTransient(temporary.Observation) {
+					return wait(temporary.Observation.Due)
+				}
+				return zero, err
+			}
+			if !sameCSVPin(pin, p) {
+				if !s.CSVSuccessor(pin) {
+					return zero, ErrEpochChanged
+				}
+				rev.PreviousPin, rev.ReplacementPin = &p, &pin
+			}
+		}
+		if rev.State == "HELD" || rev.State == prev.State && slices.Contains(csvPublicationStates, rev.State) && rev.State != "VISIBLE" {
+			rev.pause(time.Now(), result.Observation.Due)
+			return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)
+		}
+		if rev.State != prev.State && slices.Contains(csvPublicationStates, rev.State) && rev.State != "VISIBLE" {
+			rev.Due = result.Observation.Due
+		}
+	}
+	if rev.State == prev.State && rev.OwnerVersion == prev.OwnerVersion && rev.ChallengeRenewable == prev.ChallengeRenewable {
+		return rev, nil
+	}
+	return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)
+}
+
+func (r *CSVRevision) verified(s BatchStart, body []byte) error {
+	var reply rowReadReply
+	for key := range previewObject(body) {
+		switch key {
+		case "analysisId", "state", "practiceRef", "version", "next", "model", "evidenceVerified", "verifiedReceiptRef", "verifiedCatalog":
+		default:
+			return ErrProfile
+		}
+	}
+	b := s.CSV
+	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &reply) != nil || reply.AnalysisID != s.ID || reply.PracticeRef != b.Pin.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) {
+		return ErrProfile
+	}
+	if reply.State == "VERIFYING" && reply.Version == r.OwnerVersion && len(reply.Model) == 0 && len(previewObject(body)) == 5 {
+		return nil
+	}
+	if !CanonicalUUID(reply.VerifiedReceiptRef) || !reply.EvidenceVerified || reply.VerifiedCatalog != b.Pin.Catalog || reply.State != "PASS" && reply.State != "VERIFIED" && reply.State != "BLOCKED" {
+		return ErrProfile
+	}
+	m, err := parseBoundedRowModel(reply.Model, reply.VerifiedCatalog, rowV2, 2<<20)
+	if err != nil || m.AnalysisID != b.ModelID || m.Tenant != b.Pin.Tenant || m.Revision != r.Revision || m.Result.Binding.BasisHash != r.BasisHash || m.Result.Binding.ProfileHash != b.Pin.ProfileHash || !r.transition(m.Result.Status) {
+		return ErrConflict
+	}
+	if m.Result.Approval != nil {
+		return ErrConflict
+	}
+	if (reply.State == "BLOCKED") != (m.Result.Status == "BLOCKED") {
+		return ErrConflict
+	}
+	if m.Result.Status == "BLOCKED" {
+		for _, rule := range m.Result.Rules {
+			if rule.Status != "PASS" && rowReasonCode.MatchString(rule.Code) {
+				r.Reasons = append(r.Reasons, rule.Code)
+			}
+		}
+		if len(r.Reasons) == 0 {
+			return ErrProfile
+		}
+	}
+	r.OwnerVersion, r.State, r.Receipt = reply.Version, m.Result.Status, reply.VerifiedReceiptRef
+	return nil
+}
+func (r *CSVRevision) review(p CSVPin, body []byte) error {
+	var reply struct {
+		SourceID, OnboardingVersionID, State                     string
+		Version, LockVersion                                     int64
+		ChallengeRenewable, ChallengeExpired, HumanReviewPending bool
+		ChallengeStatus                                          string
+		ExpiresAt                                                time.Time
+		Revision                                                 int64
+		ProfileHash, BasisHash, ReceiptRef                       string
+		PublicationRef, CanonicalType, ReviewURL                 string
+		ReviewFeedback                                           []CSVFeedback
+		Next                                                     json.RawMessage
+	}
+	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &reply) != nil || reply.LockVersion != reply.Version || reply.ProfileHash != p.ProfileHash || reply.Revision != r.Revision || reply.BasisHash != r.BasisHash || (r.Receipt != "" && reply.State != "STALE" && reply.ReceiptRef != r.Receipt) || reply.SourceID != p.SourceID || reply.OnboardingVersionID != p.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) {
+		return ErrProfile
+	}
+	if reply.ChallengeRenewable && (reply.State != "IN_REVIEW" || !reply.ChallengeExpired || reply.HumanReviewPending || reply.ExpiresAt.IsZero() || time.Now().Before(reply.ExpiresAt) || (reply.ChallengeStatus != "EXPIRED" && reply.ChallengeStatus != "CREATED")) {
+		return ErrProfile
+	}
+	if reply.State == "BLOCKED" && r.Receipt != "" && r.transition(CSVExecutionBlocked) && (r.State != "PASS" || reply.Version > r.OwnerVersion) {
+		r.State, r.OwnerVersion, r.ChallengeRenewable = CSVExecutionBlocked, reply.Version, false
+		return nil
+	}
+	if reply.State == "HELD" && (r.transition("HELD") || r.State == "HELD" && r.observing()) {
+		if slices.Contains(csvPublicationStates, r.State) {
+			r.LastPublication = r.State
+		}
+		r.State, r.OwnerVersion, r.ChallengeRenewable = "HELD", reply.Version, false
+		return nil
+	}
+	if slices.Contains(csvPublicationStates, reply.State) {
+		if r.State != reply.State && !r.transition(reply.State) || r.Receipt == "" {
+			return ErrConflict
+		}
+		if reply.PublicationRef != "" || reply.CanonicalType != "" || reply.State == "VISIBLE" {
+			if len(reply.PublicationRef) > 128 || !csvBundle.MatchString(reply.PublicationRef) || !csvType.MatchString(reply.CanonicalType) || r.PublicationRef != "" && (reply.PublicationRef != r.PublicationRef || reply.CanonicalType != r.CanonicalType) {
+				return ErrProfile
+			}
+			r.PublicationRef, r.CanonicalType = reply.PublicationRef, reply.CanonicalType
+		}
+		r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, false
+		return nil
+	}
+	r.ReviewURL, r.ReviewEnd = "", time.Time{}
+	if reply.State == "IN_REVIEW" && r.Receipt != "" && reply.HumanReviewPending && reply.ChallengeStatus == "CREATED" && !reply.ChallengeExpired && time.Now().Before(reply.ExpiresAt) {
+		r.ReviewURL, r.ReviewEnd = reply.ReviewURL, reply.ExpiresAt
+	}
+	if r.State == "IN_REVIEW" && reply.State == "IN_REVIEW" {
+		if r.ChallengeRenewable && !reply.ChallengeRenewable && reply.Version == r.OwnerVersion {
+			return ErrConflict
+		}
+		r.ChallengeRenewable, r.OwnerVersion = reply.ChallengeRenewable, reply.Version
+		return nil
+	}
+	switch reply.State {
+	case "CHANGES_REQUESTED":
+		if r.State == reply.State && reply.Version == r.OwnerVersion {
+			return nil
+		}
+	case "IN_REVIEW", "REJECTED", "REVOKED", "CANCELLED", "STALE", "HELD":
+		if !r.transition(reply.State) {
+			return ErrConflict
+		}
+		r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, reply.ChallengeRenewable
+		return nil
+	case "VERIFIED", "PASS", "BLOCKED":
+		if r.State != "PASS" && r.State != "BLOCKED" || reply.Version != r.OwnerVersion || (reply.State == "BLOCKED") != (r.State == "BLOCKED") {
+			return ErrConflict
+		}
+		return nil
+	default:
+		return ErrConflict
+	}
+	if !r.transition(reply.State) || len(reply.ReviewFeedback) == 0 || reply.Version <= r.OwnerVersion {
+		return ErrConflict
+	}
+	var basis struct {
+		Source csvSource
+		Plan   csvObject
+	}
+	if json.Unmarshal(r.Basis, &basis) != nil || basis.Plan == nil {
+		return ErrProfile
+	}
+	groups, _ := basis.Plan["groups"].([]any)
+	for n, f := range reply.ReviewFeedback {
+		var question string
+		switch f.Section {
+		case "FIELD":
+			// impact checks the field against the frozen header.
+			question = "Come va corretta la colonna “" + f.Target + "”?"
+		case "IDENTITY":
+			if !slices.ContainsFunc(groups, func(v any) bool {
+				group, ok := v.(csvObject)
+				return ok && group["id"] == f.Target
+			}) {
+				return ErrProfile
+			}
+			question = "Come si identificano le righe del gruppo “" + f.Target + "”?"
+		case "SEMANTIC":
+			if f.Target != "grain" {
+				return ErrProfile
+			}
+			question = "Che cosa rappresenta una riga della tabella?"
+		default:
+			return ErrProfile
+		}
+		if strings.TrimSpace(f.Comment) == "" {
+			reply.ReviewFeedback[n].Comment = question
+		}
+	}
+	updated := *r
+	updated.ChallengeRenewable = false
+	updated.State, updated.OwnerVersion, updated.Feedback = reply.State, reply.Version, reply.ReviewFeedback
+	if _, _, err := updated.impact(updated, basis.Plan, basis.Plan, basis.Source.Projection.Header); err != nil {
+		return err
+	}
+	*r = updated
+	return nil
+}
+
+// Delivery is persisted independently of the verification and publication State.
+//
+//	Delivery × event                            -> Delivery, next action
+//	PREPARATA × publication verified            -> PREPARATA, checkpoint the exact proof
+//	PREPARATA × invalid publication shape       -> RIFIUTATA PRIMA DELL'EFFETTO, correct
+//	PREPARATA × dispatch claimed                -> INVIATA CON ESITO INCERTO, send frozen request
+//	INVIATA CON ESITO INCERTO × local denial    -> PREPARATA if no earlier uncertainty, wait
+//	INVIATA CON ESITO INCERTO × interrupted     -> same, reopen recorded attempt after lease
+//	INVIATA CON ESITO INCERTO × first proposal  -> same, resend same body and key if unproven
+//	INVIATA CON ESITO INCERTO × later proposal  -> same, reconcile then resend only on UNKNOWN
+//	INVIATA CON ESITO INCERTO × receipt         -> RICEVUTA, read verification
+//	INVIATA CON ESITO INCERTO × proven refusal  -> RIFIUTATA PRIMA DELL'EFFETTO, correct
+//	RIFIUTATA PRIMA DELL'EFFETTO × correction   -> PREPARATA, new key with same owner revision
+//	RICEVUTA × status                           -> RICEVUTA, follow owner progress
+//	RICEVUTA × allowed rectification            -> PREPARATA, new key and next owner revision
+//	any live delivery × local read limit        -> same, resume after the window
+//	any live delivery × exhausted budget        -> same, HELD for intervention
+//
+// RowCsvPractice.java:501-521 checks owner identity, commandKey and the digest
+// of [operation,args] (RowIntent.java:14-17). Lines 542-555 bind the batch,
+// insert one revision and enqueue verification in one transaction. Reconcile
+// needs that binding (471-475).
+
+func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem, head CSVRevision, save func(CSVRevision) error) (CSVRevision, error) {
+	s := d.Start
+	rev := head
+	persist := func() (CSVRevision, error) {
+		rev.Serial++
+		err := save(rev)
+		return rev, err
+	}
+	pause := func(due time.Time) (CSVRevision, error) {
+		now := time.Now().UTC()
+		rev.pause(now, due)
+		rev.checkDeadline(s)
+		return persist()
+	}
+	failure := func(err error, obs orchestration.OwnerObservation) (CSVRevision, error) {
+		var window *orchestration.WindowBudgetExhaustedError
+		if errors.As(err, &window) {
+			return pause(window.BudgetWindowEnd())
+		}
+		var denied *BatchMandateError
+		if errors.As(err, &denied) {
+			obs = denied.Observation
+		}
+		if obs.Reason != "RETRY_WINDOW_UNAVAILABLE" && (mandateTransient(obs) || obs.Reason == "TRANSIENT_OWNER_WAIT" || obs.Reason == "OWNER_TIMEOUT" || errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown)) {
+			return pause(obs.Due)
+		}
+		return CSVRevision{}, err
+	}
+	args := rev.proposal(s)
+	hash, err := mutationHash("PROPOSE", args)
+	if err != nil || hash != rev.RequestHash {
+		return CSVRevision{}, ErrKeyReuse
+	}
+	if rev.State == CSVPrepared {
+		used := make([]TableReviewItem, 0, len(items))
+		for _, item := range items {
+			item = s.CSV.originalValue(item)
+			switch item.Disposition.Kind {
+			case "NATIVE_KEY":
+				item.Disposition.Kind = "PUBLISHED"
+			case "PUBLISHED", "CODELIST":
+			default:
+				continue
+			}
+			used = append(used, item)
+		}
+		worker := BatchWorker{Service: c.Service, Manifest: c.Manifest}
+		_, err = worker.verifyTableMapping(ctx, i, sum, d, used, rev.Verified, func(key string) error {
+			rev.Verified = append(slices.Clone(rev.Verified), key)
+			_, e := persist()
+			return e
+		})
+		if errors.Is(err, ErrCSVShape) {
+			rev.refuse(ErrCSVShape.Error())
+			return persist()
+		}
+		if err != nil {
+			return failure(err, orchestration.OwnerObservation{})
+		}
+	}
+	// Just one fresh pin after the read-only checks, including on resume.
+	if err = c.checkCSV(ctx, i, s, sum); err != nil {
+		return failure(err, orchestration.OwnerObservation{})
+	}
+	if rev.State == CSVUncertain && rev.Revision > 1 {
+		query := csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "operation": "PROPOSE", "commandKey": rev.CommandKey, "requestHash": rev.RequestHash}
+		result, e := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowReconcile, query, s.CSV.Pin)
+		if e != nil {
+			return failure(e, result.Observation)
+		}
+		e = rev.reconcile(s, result.Body)
+		if e == nil {
+			rev.Due = time.Time{}
+			return persist()
+		}
+		if !errors.Is(e, ErrUnavailable) {
+			return CSVRevision{}, e
+		}
+		if previewObject(result.Body)["status"] != "UNKNOWN" {
+			return pause(result.Observation.Due)
+		}
+	}
+	now := time.Now().UTC()
+	if rev.Attempts >= MaxRetryAttempts-1 || rev.Dispatches >= MaxRetryAttempts || !now.Add(11*time.Second).Before(rev.Deadline(s)) {
+		return pause(rev.Started.Add(batchBudget))
+	}
+	// A crash can also occur after the local admission ledger has recorded
+	// a response. Reopen that slot first. A recorded pre-effect rejection
+	// remains a refusal across restarts.
+	if rev.DispatchOpen {
+		rev.Attempts++
+	} else {
+		rev.EarlierUnknown = rev.State == CSVUncertain
+		rev.Dispatches++
+	}
+	rev.DispatchOpen = true
+	rev.State, rev.Delivery = CSVUncertain, DeliveryUncertain
+	// If the process disappears after this commit, wait out the attempt lease.
+	rev.Due = now.Add(11 * time.Second)
+	if _, err = persist(); err != nil {
+		return CSVRevision{}, err
+	}
+	result, err := c.csvAttempt(ctx, i, sum, s.Epoch, csvReview, orchestration.RowPropose, args, rev.Dispatches, s.CSV.Pin)
+	rev.Due = time.Time{}
+	rev.DispatchOpen = false
+	if err != nil {
+		var window *orchestration.WindowBudgetExhaustedError
+		if errors.As(err, &window) {
+			if !rev.EarlierUnknown {
+				rev.State, rev.Delivery = CSVPrepared, DeliveryPrepared
+			}
+			return pause(window.BudgetWindowEnd())
+		}
+		if errors.Is(err, ErrCSVShape) && !rev.EarlierUnknown {
+			rev.refuse(ErrCSVShape.Error())
+			return persist()
+		}
+		return failure(err, result.Observation)
+	}
+	if result.Replay {
+		if result.AttemptState == "FAILED" && result.Observation.Reason != "TRANSIENT_OWNER_WAIT" {
+			return CSVRevision{}, ErrConflict
+		}
+		return pause(result.Observation.Due)
+	}
+	reply, err := rowCommandReply(result.Body, RowProgress{ModelID: s.CSV.ModelID, PracticeRef: s.CSV.Pin.PracticeRef, OwnerVersion: rev.OwnerVersion})
+	if err != nil {
+		return CSVRevision{}, err
+	}
+	if err = rev.accept(s, reply); err != nil {
+		return CSVRevision{}, err
+	}
+	return persist()
+}

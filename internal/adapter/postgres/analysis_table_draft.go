@@ -94,6 +94,12 @@ func readTableHead(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, rev
 	if err != nil {
 		return draft, err
 	}
+	if draft.Start.CSV != nil && draft.Phase == "DRAFT" {
+		draft.CSVState, err = csvState(ctx, tx, draft.AnalysisID)
+		if err != nil {
+			return draft, err
+		}
+	}
 	if draft.Reason == analysis.TableAssessBindingStale && staleOrdinal != nil {
 		var disposition analysis.TableDisposition
 		var effect analysis.TableReviewEffect
@@ -225,6 +231,18 @@ func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id,
 	if command.Revision != draft.Revision || draft.Phase == "CONFIRMED" || draft.AdoptionPending || now.Before(draft.LeaseUntil) {
 		return receipt, analysis.ErrConflict
 	}
+	if draft.Start.CSV != nil {
+		if command.Action != "decide" {
+			return receipt, analysis.ErrConflict
+		}
+		current, err := csvHead(ctx, tx, draft.AnalysisID)
+		if err != nil {
+			return receipt, err
+		}
+		if current != nil && !analysis.CSVEditable(current.State) {
+			return receipt, analysis.ErrConflict
+		}
+	}
 	if command.Choice != nil {
 		err = applyTableClass(ctx, tx, &draft, *command.Choice, now)
 	} else {
@@ -296,7 +314,7 @@ func applyTableClass(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft,
 	case "SELECT":
 		found := false
 		for _, c := range draft.RowClass.Candidates {
-			found = found || c.ClassRef == choice.ClassRef
+			found = found || c.ClassRef == choice.ClassRef && (draft.Start.CSV == nil || draft.Start.CSV.UsableClass(c))
 		}
 		if !found {
 			return analysis.ErrInvalid
@@ -390,6 +408,9 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 				}
 				disposition = analysis.TableDisposition{Kind: "CODELIST", Preferred: found, CodelistRef: list.CodelistRef, ValueMapRef: list.ValueMapRef,
 					Matched: list.Matched, Unmatched: list.Unmatched, Ambiguous: list.Ambiguous, UnmatchedPolicy: list.UnmatchedPolicy}
+				if csv := draft.Start.CSV; csv != nil {
+					disposition.Publication = csv.OriginalProperty(*found, state.Sources)
+				}
 				break
 			}
 			options := make([]analysis.TableCandidate, 0, len(state.Assessments))
@@ -400,7 +421,7 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			}
 			disposition = analysis.TableDisposition{Kind: "CANDIDATE", Preferred: found, Alternatives: options}
 			for _, source := range state.Sources {
-				if found.Origin.TermRef != "" && source.TermRef == found.Origin.TermRef &&
+				if found.Origin.TermRef != "" && (draft.Start.CSV == nil && source.TermRef == found.Origin.TermRef || draft.Start.CSV != nil && source.Publication != nil && source.Publication.RevisionID == found.Origin.TermRef) &&
 					source.RequestID == "" && source.Publication != nil {
 					disposition.Kind, disposition.Publication = "PUBLISHED", source.Publication
 					break
@@ -426,6 +447,9 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			}
 			disposition = analysis.TableDisposition{Kind: "PROPOSE", Proposal: c.Proposal, ReasonCode: "PROPOSAL_SELECTED"}
 		case "NATIVE_KEY":
+			if draft.Start.CSV != nil {
+				return nil, analysis.ErrInvalid
+			}
 			var meta analysis.BatchPreviewColumn
 			if err := tx.QueryRow(ctx, `select metadata from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal=$2`, draft.AnalysisID, ordinal).Scan(&meta); err != nil {
 				return nil, err

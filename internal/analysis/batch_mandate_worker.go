@@ -102,7 +102,7 @@ func (w BatchWorker) runMandateControl(ctx context.Context, store batchMandateWo
 		return store.CommitBatchMandate(writeCtx, job.AnalysisID, m, bound, w.now())
 	}
 	if err == nil {
-		if m.State == "ACTIVE" && view.State == "ACTIVE" {
+		if view.TableDiscoveryVersion != m.tableVersion() || m.State == "ACTIVE" && view.State == "ACTIVE" {
 			err = ErrConflict
 		} else {
 			err = store.CommitBatchMandate(writeCtx, job.AnalysisID, m, view, w.now())
@@ -146,7 +146,7 @@ func mandateTransient(obs orchestration.OwnerObservation) bool {
 		return obs.Code == "ANALYSIS_REQUEST_TIMEOUT" || obs.Code == "OWNER_REQUEST_FAILED"
 	case 503:
 		switch obs.Code {
-		case "MCP_BATCH_GATEWAY_INTERRUPTED", "ANALYSIS_AUTHORITY_UNAVAILABLE",
+		case "ANALYSIS_CLOCK_UNVERIFIED", "ANALYSIS_EVIDENCE_UNVERIFIED", "MCP_BATCH_GATEWAY_INTERRUPTED", "ANALYSIS_AUTHORITY_UNAVAILABLE",
 			"ANALYSIS_AUTHORIZATION_UNAVAILABLE", "CURRENT_RIGHTS_UNAVAILABLE", "REGISTRY_UNAVAILABLE",
 			"ANALYSIS_OWNER_OUTCOME_UNCERTAIN", "ANALYSIS_DISCOVERY_RECEIPT_UNVERIFIED",
 			"SEM_BATCH_UNAVAILABLE", "SEM_DISCOVERY_UNAVAILABLE", "SEM_ROW_CLASSES_UNAVAILABLE", "SEM_ASSESS_UNAVAILABLE":

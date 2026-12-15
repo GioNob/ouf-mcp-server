@@ -217,6 +217,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	}
 	batchStatus := machine && nextstep.IsBatchStatusPoll(ref.Reason) && ref.Read == "source.analysis.read" && ref.Args["view"] == "STATUS"
 	batchReview := ref.Read == "semantic.proposal.read" && ref.Args["projection"] == analysis.BatchMode
+	csvWait := ref.Read == "source.analysis.read" && ref.Args["view"] == "ROW_MODEL" && (ref.Reason == nextstep.CSVProgress || ref.Reason == nextstep.CSVReviewWait)
 	batch := batchStatus || s.batchReadSelector(ctx, ref.Read, ref.Args)
 	defer func() {
 		if batch {
@@ -238,6 +239,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	}
 	requestCtx := ctx
 	expired := func(last nextstep.Object) *mcp.CallToolResult {
+		if csvWait && !machine {
+			return waitResult(true, last, s.engine(requestCtx).BatchPageNext(ref.Args, false))
+		}
 		if batchReview && ref.Resource != "" {
 			return waitResult(true, last, s.engine(requestCtx).BatchReviewExpiredRead(ref.Args, ref.Resource))
 		}
@@ -319,7 +323,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			return windowRefusal(governedCallErrorResult(err))
 		}
 	}
-	if batchStatus && s.analysisService != nil {
+	if (batchStatus || csvWait) && s.analysisService != nil {
 		store, _ := s.analysisService.Admission.(analysis.BatchStore)
 		id, _ := ref.Args["analysisId"].(string)
 		if store != nil {
@@ -454,6 +458,10 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				if body["budget"] != nil {
 					last["budget"] = body["budget"]
 				}
+				if manifest.RowModelV2Enabled() && body["phase"] == "CLASS_CHOICE" && body["tableDraft"] != nil && projected["reasonCode"] == "TABLE_ROW_CLASS_REQUIRED" {
+					projected = s.engine(ctx).BatchPageNext(tableReadArgs(body["analysisId"].(string)), false)
+					projected["userMessage"] = "Esamino le interpretazioni disponibili per capire che cosa rappresenta una riga."
+				}
 				if projected["action"] == "POLL" {
 					continue
 				}
@@ -481,6 +489,28 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				if projected, ok := structured["next"].(nextstep.Object); ok {
 					return waitResult(true, obs, projected)
 				}
+			}
+			if csvWait {
+				projected, ok := result.Meta[batchNextMeta].(nextstep.Object)
+				if !ok || body["analysisId"] != ref.Args["analysisId"] || body["basisHash"] == nil {
+					return stop("WAIT_RESOURCE_CHANGED")
+				}
+				data, _ := body["data"].(nextstep.Object)
+				last = nextstep.Object{"analysisId": body["analysisId"], "revision": body["revision"], "station": body["station"], "status": data["status"]}
+				if !machine && body["basisHash"] == ref.Version && projected["action"] == "WAIT_FOR_HUMAN" {
+					continue
+				}
+				if data["status"] == "STALE" && projected["action"] == "POLL" {
+					return waitResult(true, last, projected)
+				}
+				if status, _ := data["status"].(string); analysis.CSVEditable(status) || status == "PASS" || data["hasMore"] == true {
+					projected = s.engine(ctx).BatchPageNext(nextstep.Object{"analysisId": body["analysisId"], "view": "ROW_MODEL", "expectedRevision": body["revision"]}, false)
+					projected["userMessage"] = "Rileggo la proposta e tutte le osservazioni sulla revisione."
+					if status == "CHANGES_REQUESTED" {
+						projected["userMessage"] = "Hai chiesto una modifica nella scheda. Leggo la tua segnalazione e controllo le scelte collegate."
+					}
+				}
+				return waitResult(true, last, projected)
 			}
 			if ref.Reason == nextstep.RowReviewRequired && ref.Read == "source.analysis.read" {
 				projected, ok := result.Meta[batchNextMeta].(nextstep.Object)

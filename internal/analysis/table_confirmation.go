@@ -28,8 +28,17 @@ type TableMappingStore interface {
 }
 
 func (w BatchWorker) VerifyTableMapping(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem) ([]TableVerifiedPublication, error) {
+	return w.verifyTableMapping(ctx, i, sum, d, items, nil, nil)
+}
+
+// Only exact, previously verified publication identities on this frozen
+// proposal may be skipped. Never reuse evidence across a new proposal.
+func (w BatchWorker) verifyTableMapping(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem, verified []string, checkpoint func(string) error) ([]TableVerifiedPublication, error) {
 	verification := []TableVerifiedPublication{}
 	checked := map[string]bool{}
+	for _, key := range verified {
+		checked[key] = true
+	}
 	verify := func(ordinal int, p PublishedMatch, typ string) error {
 		if !ValidTableReference(p.SemanticID) || p.SemanticVersion == "" || !CanonicalUUID(p.RevisionID) || !CanonicalUUID(p.PublicationSetID) {
 			return ErrProfile
@@ -40,12 +49,18 @@ func (w BatchWorker) VerifyTableMapping(ctx context.Context, i orchestration.Ide
 			return nil
 		}
 		args := map[string]any{"semanticId": p.SemanticID, "revisionId": p.RevisionID, "publicationSetId": p.PublicationSetID}
-		result, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, "semantic.get", args, "")
+		result, err := w.executeTableReview(ctx, i, sum, d.Start.Epoch, "semantic.get", args, "", d.Start.CSV != nil)
 		if err != nil {
 			return err
 		}
 		if result.Problem != nil {
+			if checkpoint != nil {
+				return &BatchMandateError{Observation: result.Observation}
+			}
 			return ErrUnavailable
+		}
+		if csv := d.Start.CSV; csv != nil && !csv.published(result.Body, p, typ) {
+			return ErrProfile
 		}
 		var verified struct {
 			PublishedMatch
@@ -56,6 +71,11 @@ func (w BatchWorker) VerifyTableMapping(ctx context.Context, i orchestration.Ide
 			verified.SemanticVersion != p.SemanticVersion || verified.ArtifactType != typ ||
 			(verified.Status != "ACTIVE" && verified.LifecycleStatus != "ACTIVE") {
 			return ErrProfile
+		}
+		if checkpoint != nil {
+			if err := checkpoint(key); err != nil {
+				return err
+			}
 		}
 		checked[key] = true
 		verification = append(verification, TableVerifiedPublication{ordinal, typ, p})
@@ -300,5 +320,5 @@ func compileTableGroup(g TableGroup, items map[int]TableReviewItem) (map[string]
 }
 
 func (w BatchWorker) currentTableCatalog(job TableWork) bool {
-	return job.CatalogHash != "" && job.CatalogHash == TableCatalogHash()
+	return job.Start.CurrentCatalog(job.CatalogHash)
 }

@@ -13,6 +13,7 @@ import (
 )
 
 type batchProfile struct {
+	CSV                   *analysis.CSVBinding  `json:"csv,omitempty"`
 	FileContracts         analysis.RowContracts `json:"fileContracts,omitzero"`
 	Row                   *analysis.RowProgress `json:"row,omitempty"`
 	TableDiscoveryVersion int                   `json:"tableDiscoveryVersion,omitempty"`
@@ -69,6 +70,9 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 		}
 		expected = analysis.SchemaBatchID(scope, pin.Profile, pin.Epoch)
 	}
+	if pin.CSV != nil && (pin.TableDiscoveryVersion != 1 || pin.FileContracts.Model != "ouf.row-model.v2" || pin.CSV.Validate(scope.Tenant, pin.Profile) != nil) {
+		return analysis.BatchStart{}, analysis.ErrProfile
+	}
 	if id != expected {
 		return analysis.BatchStart{}, analysis.ErrProfile
 	}
@@ -79,7 +83,7 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 		}
 		m.Version = view.Version
 	}
-	return analysis.BatchStart{ID: id, Profile: pin.Profile, CreatedAt: createdAt, Epoch: pin.Epoch, Authority: pin.Authority,
+	return analysis.BatchStart{ID: id, CSV: pin.CSV, Profile: pin.Profile, CreatedAt: createdAt, Epoch: pin.Epoch, Authority: pin.Authority,
 		FileContracts: pin.FileContracts, Row: pin.Row, TableDiscoveryVersion: pin.TableDiscoveryVersion, Revision: revision, Seeded: seeded, Mandate: m, CompactSummary: pin.CompactSummary || pin.UnitRef == "table:0"}, nil
 }
 
@@ -127,7 +131,7 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		if start.Row != nil {
 			mode = analysis.SchemaMode
 		}
-		raw, err := json.Marshal(batchProfile{FileContracts: start.FileContracts, Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.Epoch,
+		raw, err := json.Marshal(batchProfile{CSV: start.CSV, FileContracts: start.FileContracts, Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.Epoch,
 			Authority: start.Authority, CompactSummary: start.CompactSummary})
 		if err != nil {
 			return analysis.View{}, err
@@ -146,6 +150,9 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		retained, err := readBatchStart(ctx, tx, scope, start.ID, checksum)
 		if err != nil {
 			return analysis.View{}, err
+		}
+		if (retained.CSV == nil) != (start.CSV == nil) || start.CSV != nil && (retained.CSV.Pin.ProfileHash != start.CSV.Pin.ProfileHash || retained.CSV.Pin.PracticeRef != start.CSV.Pin.PracticeRef || retained.CSV.Pin.Catalog != start.CSV.Pin.Catalog || retained.CSV.Pin.Generation != start.CSV.Pin.Generation || retained.CSV.Pin.Version != start.CSV.Pin.Version) {
+			return analysis.View{}, analysis.ErrConflict
 		}
 		if retained.Profile != start.Profile || retained.FileContracts != start.FileContracts ||
 			(retained.Row == nil) != (start.Row == nil) || retained.Row != nil && retained.Row.Contracts != start.Row.Contracts {

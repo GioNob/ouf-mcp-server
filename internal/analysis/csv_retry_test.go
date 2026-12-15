@@ -1,0 +1,61 @@
+package analysis
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+)
+
+func TestCSVWaitFiniteOnRestart(t *testing.T) {
+	start := time.Now().UTC()
+	rev := CSVRevision{State: CSVUncertain, Started: start}
+	due := start.Add(3 * time.Hour)
+	before := rev
+	rev.pause(start, due)
+	if rev.NewProposal() || !before.CanAdvance(rev) {
+		t.Fatal("retry must update the checkpoint")
+	}
+	raw, _ := json.Marshal(rev)
+	var resumed CSVRevision
+	if json.Unmarshal(raw, &resumed) != nil || resumed.Attempts != 1 || !resumed.Due.Equal(due) {
+		t.Fatal("lost budget")
+	}
+	resumed.pause(start.Add(24*time.Hour), time.Time{})
+	if resumed.State != "HELD" {
+		t.Fatal("unbounded wait")
+	}
+	rev.Attempts = MaxRetryAttempts - 1
+	rev.pause(start, time.Time{})
+	if rev.State != "HELD" {
+		t.Fatal("attempt overflow")
+	}
+}
+
+func TestCSVVerifyingStaysOnReconciledHead(t *testing.T) {
+	d, items, reading := csvFixture(t)
+	s := d.Start
+	r, err := BuildCSV(d, items, reading, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.State = "VERIFYING"
+	for _, version := range []int64{r.OwnerVersion, r.OwnerVersion + 1} {
+		raw, _ := json.Marshal(csvObject{"analysisId": s.ID, "practiceRef": s.CSV.Pin.PracticeRef, "state": "VERIFYING", "version": version, "next": csvObject{"contract": "ouf.next-step.v1", "action": "DONE"}})
+		if err := r.verified(s, raw); (err == nil) != (version == r.OwnerVersion) {
+			t.Error("wrong verification head", version, err)
+		}
+	}
+}
+func TestCSVConstructorAndInvalidEvidence(t *testing.T) {
+	d, items, r := csvFixture(t)
+	a, b := items[0].Name, items[1].Name
+	con, _ := json.Marshal(csvObject{"constructorId": "TEXT_JOIN_V1", "params": csvObject{"separator": " "}, "inputs": []any{csvObject{"role": "part", "fieldName": a, "reader": "IDENTITY"}, csvObject{"role": "part", "fieldName": b, "reader": "IDENTITY"}}})
+	r.Fields = map[string]CSVField{b: {DependsOn: []string{a}, Constructor: con}}
+	if _, err := BuildCSV(d, items, r, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.Fields[b] = CSVField{Constructor: con}
+	if _, err := BuildCSV(d, items, r, nil); err == nil {
+		t.Fatal("missing dependency")
+	}
+}

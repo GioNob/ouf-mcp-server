@@ -154,6 +154,29 @@ func TestDurableLifecycle(t *testing.T) {
 	if recoveredState != "FAILED" || recoveredDispatch != "NOT_DISPATCHED" || reservationState != "RELEASED" || claimState != "COMPLETED" || blocking != 0 {
 		t.Fatalf("recovery %s/%s reservation=%s claim=%s blocking=%d", recoveredState, recoveredDispatch, reservationState, claimState, blocking)
 	}
+	missing := uncertain
+	missing.Identity.TenantID = "tenant-no-route-" + uuid.NewString()
+	missing.IdempotencyKey = uuid.NewString()
+	original, err := store.Reserve(ctx, missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := uuid.NewString()
+	if err = store.Dispatch(ctx, original.AttemptID, backend, -time.Second, original.LockVersion); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err = store.MarkStaleAndClaim(ctx, time.Now(), time.Now().Add(-time.Minute), "no-route", time.Minute, 10); err != nil || len(claimed) != 1 {
+		t.Fatal("claim", err)
+	}
+	if err = store.ApplyOwnerEvidence(ctx, original.AttemptID, "no-route", recovery.OwnerEvidence{BackendRequestID: backend, Outcome: "UNRESOLVED", OutcomeCode: recovery.ErrRouteUnavailable.Error()}); err != nil {
+		t.Fatal(err)
+	}
+	if claimed, err = store.MarkStaleAndClaim(ctx, time.Now().Add(2*time.Minute), time.Now().Add(-time.Minute), "second", time.Minute, 10); err != nil || len(claimed) != 0 {
+		t.Fatal("unexpected second claim", err)
+	}
+	if replay, err := store.Reserve(ctx, missing); !errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) || replay.AttemptState != "UNRESOLVED" {
+		t.Fatal("lost unknown outcome", err)
+	}
 	preDispatch := governed
 	preDispatch.Identity.TenantID = "tenant-admitted-" + uuid.NewString()
 	preDispatch.IdempotencyKey = uuid.NewString()

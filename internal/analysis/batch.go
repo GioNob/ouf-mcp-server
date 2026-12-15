@@ -46,6 +46,7 @@ func BatchPreviewUsageKey(scope Scope, p Profile) string {
 }
 
 type BatchStart struct {
+	CSV                   *CSVBinding  `json:"-"`
 	FileContracts         RowContracts `json:"-"`
 	Row                   *RowProgress `json:"-"`
 	TableDiscoveryVersion int
@@ -64,7 +65,8 @@ type BatchStart struct {
 }
 
 type BatchPreviewColumn struct {
-	Name string `json:"-"`
+	InvalidCount *int64 `json:"invalidCount,omitempty"`
+	Name         string `json:"-"`
 	BatchColumnMetadata
 	AccessLabel     string              `json:"accessLabel,omitempty"`
 	KeyEvidence     *TableKeyEvidence   `json:"keyEvidence,omitempty"`
@@ -243,13 +245,14 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if start.Mandate.StartRef != "" {
 		return BatchStart{}, ErrConflict
 	}
+	dynamic := manifest.RowModelV2Enabled() && discovery.TableDiscoveryVersion == 1 && requested.UnitRef == "table:0"
 	catalogHash, reviewOrigin := "", ""
 	if schema || discovery.TableDiscoveryVersion == 1 {
 		catalogHash, reviewOrigin = TableCatalogHash(), TableReviewOrigin()
 		if reviewOrigin == "" {
 			return BatchStart{}, ErrUnavailable
 		}
-		if !ValidTableCatalogHash(catalogHash) {
+		if !dynamic && !ValidTableCatalogHash(catalogHash) {
 			return BatchStart{}, ErrUnavailable
 		}
 	}
@@ -261,13 +264,23 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if !ValidBatchHash(epoch) || !ValidBatchAttempt(prepared.Ref) || prepared.Generation != 1 || prepared.Version != 0 ||
 		prepared.State != "PENDING" || prepared.AnalysisID != "" || prepared.ExpiresAtMs <= 0 ||
 		!valid || (schema && (binding.TableDiscoveryVersion != 0 || time.Now().UnixMilli() >= prepared.ExpiresAtMs)) || binding.DiscoveryKind != discovery.DiscoveryKind || binding.DiscoveryVersion != discovery.DiscoveryVersion ||
-		!binding.matches(i, prepared.Ref, asset, profile, hash, key) ||
+		binding.TableMandate != dynamic || !binding.matches(i, prepared.Ref, asset, profile, hash, key) ||
 		((unit == nil) != (binding.UnitProfileRef == nil)) ||
 		(unit != nil && *binding.UnitProfileRef != *unit) {
 		return BatchStart{}, ErrUnavailable
 	}
 	var contracts RowContracts
-	if schema || unit != nil && unit.UnitRef == "table:0" {
+	var csv *CSVBinding
+	if dynamic {
+		if binding.TableDiscoveryVersion != 1 || time.Now().UnixMilli() >= prepared.ExpiresAtMs || !FileUnitBatchEnabled() {
+			return BatchStart{}, ErrScope
+		}
+		csv, err = c.openCSV(ctx, i, requested, epoch, checksum)
+		if err != nil {
+			return BatchStart{}, err
+		}
+		contracts, catalogHash = rowV2Contracts(), csv.catalog()
+	} else if schema || unit != nil && unit.UnitRef == "table:0" {
 		contracts, err = selectedContracts(i.TenantID, *binding.UnitProfileRef)
 		if err != nil {
 			return BatchStart{}, err
@@ -284,11 +297,11 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		progress.Contracts = contracts
 		start = BatchStart{ID: id, Profile: requested, Epoch: epoch, Authority: authority, Row: &progress}
 	} else if !start.Seeded {
-		pin, err := c.prepareBatchProfile(ctx, i, store, checksum, id, epoch, requested, unit, start.Profile, discovery, sendDescription)
+		pin, err := c.prepareBatchProfile(ctx, i, store, checksum, id, epoch, requested, unit, start.Profile, discovery, sendDescription, csv)
 		if err != nil {
 			return BatchStart{}, err
 		}
-		start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority, FileContracts: contracts,
+		start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority, FileContracts: contracts, CSV: csv,
 			TableDiscoveryVersion: discovery.TableDiscoveryVersion, TableCatalogHash: catalogHash, TableReviewOrigin: reviewOrigin,
 			CompactSummary: FileBatchUnit(pin.UnitRef), ProviderDispatchLimit: c.BatchProviderDispatchLimit}
 	}
@@ -320,7 +333,11 @@ func matchesBatchProfile(pin, requested Profile) bool {
 		pin.UnitRef == requested.UnitRef && (requested.Version == 0 || pin.Version == requested.Version)
 }
 
-func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Identity, store BatchStore, checksum, id, epoch string, requested Profile, unit *UnitProfileRef, retained Profile, discovery BatchDiscoveryContext, sendDescription bool) (Profile, error) {
+func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Identity, store BatchStore, checksum, id, epoch string, requested Profile, unit *UnitProfileRef, retained Profile, discovery BatchDiscoveryContext, sendDescription bool, csv *CSVBinding) (Profile, error) {
+	var source csvSource
+	if csv != nil {
+		source = csv.snapshot()
+	}
 	pageSize := c.PreviewPageSize
 	if pageSize == 0 {
 		limits, err := SummaryLimits(c.Manifest)
@@ -388,7 +405,22 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 			}}
 			if discovery.TableDiscoveryVersion == 1 {
 				columns[n].AccessLabel, _ = metadata["dataAccessLabel"].(string)
-				if evidence, err := json.Marshal(metadata["keyEvidence"]); err == nil {
+				if csv != nil {
+					// The native preview may count blank lines or infer another type.
+					// The frozen v2 projection observes text cells, without conversion.
+					if offset+n >= len(source.Projection.Header) || source.Projection.Header[offset+n] != col.Name {
+						return Profile{}, ErrProfile
+					}
+					stats := source.Observed.Columns[col.Name]
+					columns[n].DataType = source.Projection.Columns[col.Name].Type
+					if strings.EqualFold(columns[n].DataType, "string") {
+						columns[n].InvalidCount = new(int64)
+					}
+					k := TableKeyEvidence{Scope: "FULL_PROFILE", Rows: source.Observed.RowCount, Distinct: stats.DistinctCount, Nulls: &stats.NullCount}
+					if k.FullUnique() {
+						columns[n].KeyEvidence = &k
+					}
+				} else if evidence, err := json.Marshal(metadata["keyEvidence"]); err == nil {
 					var k TableKeyEvidence
 					if json.Unmarshal(evidence, &k) == nil && k.FullUnique() {
 						columns[n].KeyEvidence = &k
@@ -439,6 +471,9 @@ func (c Coordinator) readOwnedProfilePage(ctx context.Context, i orchestration.I
 		args["view"], args["assetId"] = "COLUMNS", asset
 	} else {
 		args["view"], args["unitRef"] = "UNIT", unit.UnitRef
+		if unit.UnitRef == "table:0" && manifest.RowModelV2Enabled() {
+			args["assetId"] = asset
+		}
 	}
 	raw, _ := json.Marshal(args)
 	var budget string

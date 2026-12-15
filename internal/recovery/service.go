@@ -9,6 +9,8 @@ import (
 )
 
 var ErrInvalidOwnerEvidence = errors.New("invalid owner recovery evidence")
+var ErrRouteUnavailable = errors.New("RECOVERY_ROUTE_UNAVAILABLE")
+var ErrCredentialRejected = errors.New("SERVICE_CREDENTIAL_REJECTED")
 
 type Candidate struct {
 	AttemptID                                            uuid.UUID
@@ -55,13 +57,24 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 	result := Result{Claimed: len(candidates)}
 	for _, candidate := range candidates {
 		evidence, queryErr := s.Owner.QueryOutcome(ctx, OwnerQuery{candidate.BackendRequestID, candidate.Owner, candidate.CapabilityID, candidate.CorrelationID})
-		if queryErr != nil {
+		// Only a local, permanent failure can suspend generic recovery.
+		// Owner-supplied UNRESOLVED is never terminal evidence.
+		var terminal error
+		switch {
+		case errors.Is(queryErr, ErrRouteUnavailable):
+			terminal = ErrRouteUnavailable
+		case errors.Is(queryErr, ErrCredentialRejected):
+			terminal = ErrCredentialRejected
+		}
+		if terminal != nil {
+			evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNRESOLVED", OutcomeCode: terminal.Error()}
+		} else if queryErr != nil {
 			evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNKNOWN", OutcomeCode: "OWNER_QUERY_UNAVAILABLE"}
 		}
 		if evidence.BackendRequestID != candidate.BackendRequestID {
 			return result, ErrInvalidOwnerEvidence
 		}
-		if evidence.Outcome != "SUCCEEDED" && evidence.Outcome != "FAILED" && evidence.Outcome != "NOT_DISPATCHED" && evidence.Outcome != "UNKNOWN" {
+		if terminal == nil && evidence.Outcome != "SUCCEEDED" && evidence.Outcome != "FAILED" && evidence.Outcome != "NOT_DISPATCHED" && evidence.Outcome != "UNKNOWN" {
 			return result, ErrInvalidOwnerEvidence
 		}
 		if err = s.Store.ApplyOwnerEvidence(ctx, candidate.AttemptID, s.WorkerID, evidence); err != nil {
@@ -72,13 +85,16 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 				return result, err
 			}
 		}
-		if evidence.Outcome == "UNKNOWN" {
+		if evidence.Outcome == "UNRESOLVED" {
+			result.Unresolved++
+		} else if evidence.Outcome == "UNKNOWN" {
 			result.StillUnknown++
 		} else {
 			result.Reconciled++
 		}
 	}
-	result.Unresolved, err = s.Store.ExpireUnknown(ctx, now, now.Add(-s.MaxUnknownHold), s.Batch)
+	expired, err := s.Store.ExpireUnknown(ctx, now, now.Add(-s.MaxUnknownHold), s.Batch)
+	result.Unresolved += expired
 	if err != nil {
 		return result, err
 	}

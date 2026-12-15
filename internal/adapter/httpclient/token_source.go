@@ -2,15 +2,21 @@ package httpclient
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 type TokenSource interface {
@@ -36,9 +42,74 @@ type ClientCredentialsTokenSource struct {
 	token      string
 	expiresAt  time.Time
 	clock      func() time.Time
+	scope      string
+	leafHash   string
+	baseScopes string
+}
+
+const csvPinScope = "ouf.onboarding.row-model.pin.read"
+const BundleScope = "authorization.bundle.read"
+const RecoveryScope = "mcp.attempt.recover"
+
+type credentialRejection struct{ status int }
+
+func (credentialRejection) Error() string { return analysis.ErrServiceCredential.Error() }
+func (credentialRejection) Unwrap() error { return analysis.ErrServiceCredential }
+
+// Return temporary issuer failures to the existing bounded workflow. The
+// credential cache never sleeps or retries a request itself.
+type csvTokenWait struct {
+	status     int
+	retryAfter string
+}
+
+func (*csvTokenWait) Error() string { return "CSV workload credential temporarily unavailable" }
+
+// Private routes share the TLS transport, never bearer credentials across scopes.
+func (c *GatewayClient) EnableCSVPrivate(endpoint, caFile, certFile, keyFile string) error {
+	u, err := governed(endpoint)
+	base, ok := c.TokenSource.(*ClientCredentialsTokenSource)
+	if err != nil || u.Scheme != "https" || u.ForceQuery || !ok || base.endpoint.Scheme != "https" || caFile == "" || certFile == "" || keyFile == "" {
+		return errors.New("private CSV requires HTTPS, client TLS files and renewable workload credentials")
+	}
+	config, err := BatchMutualTLS(caFile, certFile, keyFile)
+	if err != nil {
+		return err
+	}
+	client := sharedClient()
+	client.Transport.(*http.Transport).TLSClientConfig = config
+	digest := sha256.Sum256(config.Certificates[0].Certificate[0])
+	u.Path, u.RawPath = "/internal/capabilities/v1/execute", ""
+	c.privateEndpoint = u
+	c.csvTokens = map[string]*ClientCredentialsTokenSource{}
+	for _, scope := range []string{csvPinScope, "ouf.managed-source.onboarding.create", "ouf.managed-source.onboarding.review.prepare", "ouf.managed-source.onboarding.read", "ouf.semantic.discovery", "ouf.semantic.consultation.read"} {
+		c.csvTokens[scope] = &ClientCredentialsTokenSource{
+			endpoint: base.endpoint, clientID: base.clientID, secretFile: base.secretFile, clock: base.clock,
+			client: client, scope: scope, leafHash: base64.RawURLEncoding.EncodeToString(digest[:]),
+		}
+	}
+	return nil
 }
 
 func NewClientCredentialsTokenSource(endpoint, clientID, secretFile string) (*ClientCredentialsTokenSource, error) {
+	return NewWorkloadTokenSource(endpoint, clientID, secretFile, BundleScope)
+}
+
+// Base scopes are an unordered set. Private CSV grants always use the
+// separate single-scope cache and certificate-bound claim checks.
+func NewWorkloadTokenSource(endpoint, clientID, secretFile, scopes string) (*ClientCredentialsTokenSource, error) {
+	fields := strings.Fields(scopes)
+	if len(fields) == 0 {
+		return nil, errors.New("workload scope is required")
+	}
+	for _, field := range fields {
+		for _, c := range field {
+			if c < 0x21 || c > 0x7e || c == '"' || c == '\\' {
+				return nil, errors.New("invalid workload scope")
+			}
+		}
+	}
+	slices.Sort(fields)
 	u, err := governed(endpoint)
 	if err != nil {
 		return nil, err
@@ -51,29 +122,44 @@ func NewClientCredentialsTokenSource(endpoint, clientID, secretFile string) (*Cl
 	}
 	return &ClientCredentialsTokenSource{
 		endpoint: u, clientID: clientID, secretFile: secretFile,
-		client: sharedClient(), clock: time.Now,
+		client: sharedClient(), clock: time.Now, baseScopes: strings.Join(slices.Compact(fields), " "),
 	}, nil
 }
 
 func (s *ClientCredentialsTokenSource) Token(ctx context.Context) (string, error) {
+	return s.tokenFor(ctx, orchestration.Identity{})
+}
+
+func (s *ClientCredentialsTokenSource) tokenFor(ctx context.Context, identity orchestration.Identity) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.clock()
 	if s.token != "" && now.Add(30*time.Second).Before(s.expiresAt) {
+		if s.scope != "" && s.csvExpiry(s.token, identity, now).IsZero() {
+			return "", credentialRejection{0}
+		}
 		return s.token, nil
 	}
 	secretRaw, err := os.ReadFile(s.secretFile)
 	if err != nil {
-		return "", errors.New("OIDC client secret cannot be read")
+		return "", credentialRejection{0}
 	}
 	secret := strings.TrimSpace(string(secretRaw))
 	if secret == "" {
-		return "", errors.New("OIDC client secret is empty")
+		return "", credentialRejection{0}
 	}
 	form := url.Values{}
 	form.Set("grant_type", "client_credentials")
 	form.Set("client_id", s.clientID)
 	form.Set("client_secret", secret)
+	requested := s.scope
+	if requested == "" {
+		requested = s.baseScopes
+	}
+	if requested == "" {
+		requested = BundleScope
+	}
+	form.Set("scope", requested)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpoint.String(), strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", err
@@ -86,24 +172,100 @@ func (s *ClientCredentialsTokenSource) Token(ctx context.Context) (string, error
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		return "", errors.New("OIDC client credentials token request rejected")
+		switch res.StatusCode {
+		case http.StatusTooManyRequests, http.StatusRequestTimeout, http.StatusServiceUnavailable:
+			return "", &csvTokenWait{res.StatusCode, res.Header.Get("Retry-After")}
+		}
+		return "", credentialRejection{res.StatusCode}
 	}
 	var payload struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int64  `json:"expires_in"`
-		TokenType   string `json:"token_type"`
+		AccessToken string          `json:"access_token"`
+		ExpiresIn   int64           `json:"expires_in"`
+		TokenType   string          `json:"token_type"`
+		Scope       json.RawMessage `json:"scope"`
 	}
 	decoder := json.NewDecoder(io.LimitReader(res.Body, 64<<10))
 	if err := decoder.Decode(&payload); err != nil {
-		return "", errors.New("invalid OIDC token response")
+		return "", credentialRejection{res.StatusCode}
 	}
 	if strings.TrimSpace(payload.AccessToken) == "" || payload.ExpiresIn <= 0 {
-		return "", errors.New("incomplete OIDC token response")
+		return "", credentialRejection{res.StatusCode}
 	}
 	if payload.TokenType != "" && !strings.EqualFold(payload.TokenType, "Bearer") {
-		return "", errors.New("unsupported OIDC token type")
+		return "", credentialRejection{res.StatusCode}
 	}
-	s.token = payload.AccessToken
-	s.expiresAt = now.Add(time.Duration(payload.ExpiresIn) * time.Second)
+	expiry := now.Add(time.Duration(payload.ExpiresIn) * time.Second)
+	if s.scope == "" && payload.Scope != nil {
+		var granted string
+		if json.Unmarshal(payload.Scope, &granted) != nil {
+			return "", credentialRejection{res.StatusCode}
+		}
+		got := strings.Fields(granted)
+		for _, scope := range strings.Fields(requested) {
+			if !slices.Contains(got, scope) {
+				return "", credentialRejection{res.StatusCode}
+			}
+		}
+	}
+	if s.scope != "" {
+		limit := s.csvExpiry(payload.AccessToken, identity, s.clock())
+		var granted string
+		if limit.IsZero() || !expiry.After(s.clock()) || payload.Scope != nil && (json.Unmarshal(payload.Scope, &granted) != nil || granted != s.scope) {
+			return "", credentialRejection{res.StatusCode}
+		}
+		if limit.Before(expiry) {
+			expiry = limit
+		}
+	}
+	s.token, s.expiresAt = payload.AccessToken, expiry
 	return s.token, nil
+}
+
+// Rejection only. Gateway authenticates the JWT and pins the mTLS peer;
+// Onboarding checks the current rule and owner on every read.
+func (s *ClientCredentialsTokenSource) csvExpiry(token string, identity orchestration.Identity, now time.Time) time.Time {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 || parts[0] == "" || parts[2] == "" {
+		return time.Time{}
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	var claims map[string]any
+	if err != nil || !analysis.ValidEvidenceJSON(raw) || json.Unmarshal(raw, &claims) != nil {
+		return time.Time{}
+	}
+	_, source := claims["source_id"]
+	client, ok := claims["azp"]
+	if !ok {
+		client = claims["client_id"]
+	}
+	sub, _ := claims["sub"].(string)
+	if source || client != s.clientID || claims["ouf_actor_type"] != "SERVICE" || strings.TrimSpace(sub) == "" ||
+		claims["scope"] != s.scope || identity.TenantID == "" || claims["tenant_id"] != identity.TenantID ||
+		identity.Audience == "" || identity.Issuer != "" && claims["iss"] != identity.Issuer {
+		return time.Time{}
+	}
+	if id, present := claims["client_id"]; present && id != s.clientID {
+		return time.Time{}
+	}
+	aud, _ := claims["aud"].([]any)
+	if claims["aud"] != identity.Audience && !slices.Contains(aud, any(identity.Audience)) {
+		return time.Time{}
+	}
+	if proof, present := claims["cnf"]; present {
+		cnf, _ := proof.(map[string]any)
+		if cnf["x5t#S256"] != s.leafHash {
+			return time.Time{}
+		}
+	}
+	exp, _ := claims["exp"].(float64)
+	if exp <= float64(now.Unix()) || exp > 1<<53 || exp != float64(int64(exp)) {
+		return time.Time{}
+	}
+	if value, present := claims["nbf"]; present {
+		nbf, ok := value.(float64)
+		if !ok || nbf > float64(now.Unix()) {
+			return time.Time{}
+		}
+	}
+	return time.Unix(int64(exp), 0)
 }

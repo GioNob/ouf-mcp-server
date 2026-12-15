@@ -60,8 +60,26 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 	case "ROW_CLASSES", "DISCOVERY":
 		return engine.BatchStatusNext(d.AnalysisID, nextstep.AnalysisRunning, d.Created, d.Due)
 	case "CLASS_CHOICE":
+		if d.Start.CSV != nil {
+			return engine.CSVDecision(d)
+		}
 		return engine.BatchDecisionNext(d.AnalysisID, d.ReviewID, d.Revision, 0, "", "TABLE_ROW_CLASS_REQUIRED")
 	case "DRAFT", "SUBMITTED":
+		if d.Start.CSV != nil {
+			if d.RowClass.ClassRef == "" {
+				if len(d.Items) == 0 {
+					return engine.BatchPageNext(tableReadArgs(d.AnalysisID), false)
+				}
+				return engine.CSVDecision(d)
+			}
+			if d.CSVState != "" && !analysis.CSVEditable(d.CSVState) {
+				return engine.BatchPageNext(nextstep.Object{"analysisId": d.AnalysisID, "view": "ROW_MODEL"}, false)
+			}
+			if len(d.Items) == 0 {
+				return engine.BatchPageNext(tableReadArgs(d.AnalysisID), false)
+			}
+			return engine.CSVDecision(d)
+		}
 		if d.Phase == "SUBMITTED" && !d.Due.IsZero() {
 			return engine.BatchStatusNext(d.AnalysisID, nextstep.AnalysisRunning, d.Created, d.Due)
 		}
@@ -330,7 +348,13 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
+	if d.Start.CSV != nil && d.Phase == "DRAFT" && d.CSVState != "" && view == "STATUS" {
+		return s.csvStation(ctx, c, i, d.Start, nil, nil)
+	}
 	next := s.tableNext(ctx, d)
+	if next["reasonCode"] == "CSV_PLAN_REQUIRED" {
+		d.ProposalKey = s.engine(ctx).CSVPlanKey(d)
+	}
 	d, err = s.packTablePage(d, limit, func(last int) string {
 		return s.tableCursor(scope, id, "", view, d.Revision, last, limit)
 	}, func(p analysis.TableDraft) bool {
@@ -338,6 +362,11 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	})
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
+	}
+	if d.Start.CSV != nil && d.NextCursor != "" {
+		args := tableReadArgs(d.AnalysisID)
+		args["cursor"] = d.NextCursor
+		next = s.engine(ctx).BatchPageNext(args, false)
 	}
 	return localBatchResult(tableBody(d), next)
 }
@@ -399,6 +428,14 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 				Expires: time.Now().Add(time.Duration(s.summaryLimits.SummaryCursorSeconds) * time.Second).Unix()}
 			binary.BigEndian.PutUint32(p.Snapshot[:4], uint32(offset+n))
 			body["nextCursor"] = p.Token(s.key, scope, binding)
+			if d.Start.CSV != nil {
+				args := nextstep.Object{"analysisId": id, "view": tableDetailView, "cursor": body["nextCursor"]}
+				if ordinal >= 0 {
+					args["ordinal"] = ordinal
+				}
+				next = s.engine(ctx).BatchPageNext(args, false)
+				next["userMessage"] = "Sto completando la lettura dei dettagli della voce prima di proporti una scelta."
+			}
 		}
 		if batchFits(body, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
 			return localBatchResult(body, next)
@@ -408,6 +445,15 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 }
 
 func (s *workflowServer) tableMCPError(ctx context.Context, id string, err error) *mcp.CallToolResult {
+	if errors.Is(err, analysis.ErrCSVVocabulary) {
+		result := batchReadFailure(id, err)
+		step := s.engine(ctx).BatchPageNext(tableReadArgs(id), false)
+		if step["action"] == "CALL_TOOL" {
+			step["userMessage"] = "Il vocabolario non è ancora verificato. Rileggo la bozza per mantenere il valore originale della colonna."
+		}
+		result.Meta[batchNextMeta] = step
+		return result
+	}
 	if errors.Is(err, analysis.ErrExpired) || errors.Is(err, analysis.ErrCursor) || errors.Is(err, analysis.ErrConflict) {
 		result := batchReadFailure(id, err)
 		result.Meta[batchNextMeta] = s.engine(ctx).BatchPageNext(tableReadArgs(id), true)

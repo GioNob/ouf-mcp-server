@@ -240,6 +240,9 @@ func tableDispatchEvidence(ctx context.Context, tx pgx.Tx, q analysis.BatchEvide
 		return proof, err
 	}
 	stage := analysis.BatchStageForOperation(q.Operation)
+	if q.TableDiscoveryVersion == 1 && stage != analysis.BatchStatus && stage != analysis.BatchCandidates {
+		proof.WorkRef = analysis.Digest([]string{q.AnalysisID, q.Operation, q.ArgumentsHash})
+	}
 	if phase == "ROW_CLASSES" {
 		proof.Bound = stage == analysis.TableRowClasses && len(ordinals) == 1 && ordinals[0] == -1
 		return proof, nil
@@ -264,14 +267,21 @@ func tableDispatchEvidence(ctx context.Context, tx pgx.Tx, q analysis.BatchEvide
 		}
 		switch stage {
 		case analysis.BatchRequest:
-			proof.WorkRef = analysis.Digest([]any{"table.v1", q.AnalysisID, classRef, ordinal, state.Reformulations})
 			proof.DiscoveryArgumentsHash = q.ArgumentsHash
 		case analysis.BatchStatus, analysis.BatchCandidates:
 			if q.RequestID != state.RequestID || !analysis.ValidBatchHash(state.RequestHash) || state.DiscoveryBinding == "" {
 				return proof, nil
 			}
-			proof.WorkRef = analysis.Digest([]any{"table.v1", q.AnalysisID, classRef, ordinal, state.Reformulations})
 			proof.DiscoveryArgumentsHash, proof.DiscoveryBinding = state.RequestHash, state.DiscoveryBinding
+		}
+		if proof.DiscoveryArgumentsHash != "" {
+			// Status and candidates must match the workRef in Gateway's
+			// signed receipt for the original discovery request.
+			if q.TableDiscoveryVersion == 1 {
+				proof.WorkRef = analysis.Digest([]string{q.AnalysisID, "semantic.discovery.request", proof.DiscoveryArgumentsHash})
+			} else {
+				proof.WorkRef = analysis.Digest([]any{"table.v1", q.AnalysisID, classRef, ordinal, state.Reformulations})
+			}
 		}
 		count++
 	}

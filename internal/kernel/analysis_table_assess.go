@@ -114,6 +114,9 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 				}
 				return s.tableMCPError(ctx, in.AnalysisID, err), nil, nil
 			}
+			if start.CSV != nil && in.Target.TargetRef == "" && !in.CSVTransformValid() {
+				return batchReadFailure(in.AnalysisID, analysis.ErrInvalid), nil, nil
+			}
 			scope := analysis.IdentityScope(i.Identity)
 			requested := in
 			draft, col, option, err := store.ReadTableAssessmentTarget(ctx, scope, s.manifestChecksum, &in)
@@ -126,6 +129,16 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 			worker := analysis.BatchWorker{Manifest: snapshot, Service: service}
 			assessed, err := worker.AssessTableTarget(ctx, i.Identity, s.manifestChecksum, draft, col, option, in)
 			if err != nil {
+				var retry *analysis.BatchMandateError
+				if draft.Start.CSV != nil && errors.As(err, &retry) && retry.Observation.Due.After(time.Now()) && retry.Observation.Reason != "RETRY_WINDOW_UNAVAILABLE" {
+					raw, _ := json.Marshal(requested)
+					var args nextstep.Object
+					if json.Unmarshal(raw, &args) == nil {
+						engine := s.engine(ctx)
+						engine.Observed = retry.Observation
+						return localBatchResult(nextstep.Object{"analysisId": in.AnalysisID, "revision": draft.Revision}, engine.TableAssessNext("OWNER_TIMEOUT", args)), nil, nil
+					}
+				}
 				if analysis.TableErrorCode(err) == analysis.TableAssessBindingStale {
 					result := markBatchResult(errorResult(analysis.TableAssessBindingStale, false))
 					next := s.tableAssessNext(ctx, requested)

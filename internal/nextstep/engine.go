@@ -148,7 +148,7 @@ func get(obs, input Object, paths string) any {
 	case "#fileUnitBatchEnabled":
 		return analysis.FileUnitBatchEnabled()
 	case "#tableDiscoveryEnabled":
-		return analysis.ValidTableCatalogHash(analysis.TableCatalogHash()) && analysis.TableReviewOrigin() != ""
+		return (analysis.ValidTableCatalogHash(analysis.TableCatalogHash()) || manifest.RowModelV2Enabled() && obs["unitRef"] == "table:0") && analysis.TableReviewOrigin() != ""
 	case "#distinctCursor":
 		// An absent continuation must fail the cursor branch even though
 		// a fresh COLUMNS request would otherwise validate without it.
@@ -390,6 +390,7 @@ func call(action, reason, tool string, args Object) Object {
 const AnalysisPlanPageSize = 8
 
 func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, owner Object, failed bool) Object {
+
 	obs := owner
 	if !failed {
 		obs = observationAt(c.ToolName, input, owner, e.clock())
@@ -398,7 +399,22 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		}
 	}
 	next := e.evaluate(c, policy, input, obs, failed)
-	if !failed && c.ToolName == "urban.object.search" {
+	if failed && obs["code"] == analysis.ErrCSVShape.Error() {
+		next = BatchBlock(analysis.ErrCSVShape.Error())
+	}
+	if c.ToolName == "urban.object.search" && input["canonicalType"] != nil {
+		if !failed && owner["publicationRef"] == input["publicationRef"] && owner["state"] == "VISIBLE" {
+			count := fmt.Sprint(owner["count"])
+			noun := " elementi."
+			if count == "1" {
+				noun = " elemento."
+			}
+			next = apiDone("READ_VERIFIED", "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere "+count+noun, "SUCCEEDED")
+		}
+		if failed && owner["code"] == "CSV_GENERATION_NOT_VISIBLE" {
+			next = ManualBlock("CSV_GENERATION_NOT_VISIBLE", "La pubblicazione non è ancora leggibile. L’operatore può verificare a quale pratica corrisponde.", "OPERATOR")
+		}
+	} else if !failed && c.ToolName == "urban.object.search" {
 		next = e.apiSearchNext(input, owner, next)
 	}
 	if !failed && obs["schema"] == apiConversation && obs["state"] == "TIME_ZERO_COMPLETE" &&
@@ -407,6 +423,18 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		// timing does not govern the independent read of published objects.
 		obs = nil
 		e.Observed = orchestration.OwnerObservation{}
+	}
+	if manifest.RowModelV2Enabled() && next["action"] == "CALL_TOOL" {
+		switch next["reasonCode"] {
+		case "ASSET_AVAILABLE":
+			next["userMessage"] = "Ho ricevuto il file. Ne controllo la struttura."
+		case "SOURCE_UNIT_READY":
+			next["userMessage"] = "La tabella è pronta. Leggo le colonne del file."
+		case "PLAN_COLUMN_DISCOVERY":
+			if input["unitRef"] == "table:0" {
+				next["userMessage"] = "Avvio l’analisi della tabella e apro la pratica per questo file."
+			}
+		}
 	}
 	return ensureProgress(c.ToolName, input, e.ownerNext(next, policy.Read, obs))
 }

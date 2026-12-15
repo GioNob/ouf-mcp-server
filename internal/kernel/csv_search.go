@@ -1,0 +1,27 @@
+package kernel
+
+import (
+	"encoding/json"
+	"regexp"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+)
+
+var csvVisibleHash = regexp.MustCompile("^sha256:[0-9a-f]{64}$")
+
+func validCSVReceipt(raw []byte, publication string) bool {
+	var fields map[string]json.RawMessage
+	var receipt struct {
+		PublicationRef, LotID, VisibleHash, State string
+		SequenceNo, Count                         int64
+	}
+	if len(raw) > 4096 || !analysis.ValidEvidenceJSON(raw) || json.Unmarshal(raw, &fields) != nil || len(fields) != 6 || json.Unmarshal(raw, &receipt) != nil {
+		return false
+	}
+	for _, key := range []string{"publicationRef", "lotId", "sequenceNo", "visibleHash", "count", "state"} {
+		if fields[key] == nil {
+			return false
+		}
+	}
+	return publication != "" && receipt.PublicationRef == publication && analysis.CanonicalUUID(receipt.LotID) && receipt.LotID != "00000000-0000-0000-0000-000000000000" && receipt.SequenceNo > 0 && csvVisibleHash.MatchString(receipt.VisibleHash) && receipt.Count > 0 && receipt.Count <= 10000 && receipt.State == "VISIBLE"
+}

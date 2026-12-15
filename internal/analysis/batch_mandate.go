@@ -23,14 +23,15 @@ const BatchStartHeader = "X-OUF-Analysis-Batch-Start"
 const BatchDiscoveryBindingHeader = "X-OUF-Analysis-Discovery-Binding"
 
 type BatchMandateView struct {
-	Ref            string `json:"mandateRef"`
-	Generation     int    `json:"generation"`
-	Version        int    `json:"version"`
-	State          string `json:"state"`
-	AnalysisID     string `json:"analysisId"`
-	ExpiresAtMs    int64  `json:"expiresAtMs"`
-	StartBinding   string `json:"startBinding"`
-	MandateBinding string `json:"mandateBinding"`
+	TableDiscoveryVersion int    `json:"tableDiscoveryVersion,omitempty"`
+	Ref                   string `json:"mandateRef"`
+	Generation            int    `json:"generation"`
+	Version               int    `json:"version"`
+	State                 string `json:"state"`
+	AnalysisID            string `json:"analysisId"`
+	ExpiresAtMs           int64  `json:"expiresAtMs"`
+	StartBinding          string `json:"startBinding"`
+	MandateBinding        string `json:"mandateBinding"`
 }
 
 // BatchMandate holds the Gateway bindings and MCP's checkpoint for their use.
@@ -62,6 +63,7 @@ type BatchMandateIssue struct {
 }
 
 type BatchMandateDispatch struct {
+	TableContext json.RawMessage `json:"tableContext,omitempty"`
 	BatchMandateKey
 	AnalysisID    string          `json:"analysisId"`
 	Operation     string          `json:"operation"`
@@ -71,6 +73,7 @@ type BatchMandateDispatch struct {
 }
 
 type BatchStartBinding struct {
+	TableMandate                                                      bool   `json:"tableMandate,omitempty"`
 	DiscoveryKind                                                     string `json:"discoveryKind,omitempty"`
 	DiscoveryVersion                                                  int    `json:"discoveryVersion,omitempty"`
 	TableDiscoveryVersion                                             int    `json:"tableDiscoveryVersion,omitempty"`
@@ -157,31 +160,32 @@ type BatchMandateControl struct {
 }
 
 type BatchEvidenceRequest struct {
-	DiscoveryKind    string   `json:"discoveryKind,omitempty"`
-	DiscoveryVersion int      `json:"discoveryVersion,omitempty"`
-	Contract         string   `json:"contract"`
-	Action           string   `json:"action"`
-	Installation     string   `json:"installation"`
-	Issuer           string   `json:"issuer"`
-	Tenant           string   `json:"tenant"`
-	Subject          string   `json:"subject"`
-	Client           string   `json:"client"`
-	Workload         string   `json:"workload"`
-	AnalysisID       string   `json:"analysisId"`
-	StartRef         string   `json:"startRef"`
-	Mode             string   `json:"mode"`
-	AssetID          string   `json:"assetId"`
-	ProfileID        string   `json:"profileId"`
-	SchemaHash       string   `json:"schemaHash"`
-	CommandKey       string   `json:"commandKey"`
-	Scope            []string `json:"scope"`
-	Generation       int      `json:"generation"`
-	Version          int      `json:"version"`
-	Nonce            string   `json:"nonce"`
-	Operation        string   `json:"operation,omitempty"`
-	ArgumentsHash    string   `json:"argumentsHash,omitempty"`
-	AttemptID        string   `json:"attemptId,omitempty"`
-	RequestID        string   `json:"requestId,omitempty"`
+	TableDiscoveryVersion int      `json:"tableDiscoveryVersion,omitempty"`
+	DiscoveryKind         string   `json:"discoveryKind,omitempty"`
+	DiscoveryVersion      int      `json:"discoveryVersion,omitempty"`
+	Contract              string   `json:"contract"`
+	Action                string   `json:"action"`
+	Installation          string   `json:"installation"`
+	Issuer                string   `json:"issuer"`
+	Tenant                string   `json:"tenant"`
+	Subject               string   `json:"subject"`
+	Client                string   `json:"client"`
+	Workload              string   `json:"workload"`
+	AnalysisID            string   `json:"analysisId"`
+	StartRef              string   `json:"startRef"`
+	Mode                  string   `json:"mode"`
+	AssetID               string   `json:"assetId"`
+	ProfileID             string   `json:"profileId"`
+	SchemaHash            string   `json:"schemaHash"`
+	CommandKey            string   `json:"commandKey"`
+	Scope                 []string `json:"scope"`
+	Generation            int      `json:"generation"`
+	Version               int      `json:"version"`
+	Nonce                 string   `json:"nonce"`
+	Operation             string   `json:"operation,omitempty"`
+	ArgumentsHash         string   `json:"argumentsHash,omitempty"`
+	AttemptID             string   `json:"attemptId,omitempty"`
+	RequestID             string   `json:"requestId,omitempty"`
 }
 
 type BatchEvidence struct {
@@ -197,6 +201,10 @@ type BatchEvidence struct {
 
 func (q BatchEvidenceRequest) Matches(start BatchStart, scope Scope) bool {
 	b, ok := DecodeBatchStartBinding(start.Mandate.StartBinding)
+	if b.TableMandate != (start.CSV != nil) || b.TableMandate && b.TableDiscoveryVersion != 1 ||
+		q.TableDiscoveryVersion != b.mandateVersion() || b.TableDiscoveryVersion != 0 && (b.TableDiscoveryVersion != 1 || start.TableDiscoveryVersion != 1 || b.UnitProfileRef == nil || start.Profile.unitProfileRef() == nil || *b.UnitProfileRef != *start.Profile.unitProfileRef()) || q.Action == "dispatch" && !mandateOperation(q.TableDiscoveryVersion, q.Operation) {
+		return false
+	}
 	if start.Row != nil {
 		if start.Profile.UnitRef != "collection:0" || b.DiscoveryKind != SchemaDiscovery || b.DiscoveryVersion != 1 || b.TableDiscoveryVersion != 0 || b.UnitProfileRef == nil || *b.UnitProfileRef != *start.Profile.unitProfileRef() || q.Action == "dispatch" {
 			return false
@@ -214,6 +222,34 @@ func (q BatchEvidenceRequest) Matches(start BatchStart, scope Scope) bool {
 		q.SchemaHash == b.SchemaHash && "sha256:"+q.SchemaHash == start.Profile.SchemaHash
 }
 
+func mandateOperation(version int, operation string) bool {
+	if version != 0 && version != 1 {
+		return false
+	}
+	switch BatchStageForOperation(operation) {
+	case TableRowClasses, TableAssess:
+		return version == 1
+	case BatchPublished, BatchRequest, BatchStatus, BatchCandidates:
+		return true
+	}
+	return false
+}
+
+// A historical table plan may already have tableDiscoveryVersion=1.
+// Only the signed Gateway marker grants the two extra operations.
+func (b BatchStartBinding) mandateVersion() int {
+	if !b.TableMandate {
+		return 0
+	}
+	return b.TableDiscoveryVersion
+}
+func (m BatchMandate) tableVersion() int {
+	b, ok := DecodeBatchStartBinding(m.StartBinding)
+	if !ok {
+		return 0
+	}
+	return b.mandateVersion()
+}
 func BatchStageForOperation(operation string) string {
 	switch operation {
 	case TableRowClasses, TableAssess:
@@ -308,6 +344,9 @@ func (c Coordinator) issueBatchMandate(ctx context.Context, store BatchMandateSt
 			}
 		}
 		return start, err
+	}
+	if view.TableDiscoveryVersion != m.tableVersion() {
+		return start, ErrConflict
 	}
 	if err = store.CommitBatchMandate(ctx, start.ID, m, view, time.Now().UTC()); err != nil {
 		return start, err

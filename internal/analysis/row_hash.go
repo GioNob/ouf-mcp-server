@@ -11,6 +11,31 @@ import (
 	"unicode/utf16"
 )
 
+// The v2 admission fingerprint covers Arguments only. The Gateway signs the
+// complete dispatch separately, including TableContext where applicable.
+func csvArgumentsHash(raw []byte) (string, error) {
+	data, err := canonicalCSVArguments(raw)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
+func canonicalCSVArguments(raw []byte) ([]byte, error) {
+	if !ValidEvidenceJSON(raw) {
+		return nil, ErrInvalid
+	}
+	args := previewObject(raw)
+	if args == nil {
+		return nil, ErrInvalid
+	}
+	var b bytes.Buffer
+	if err := appendRowJSON(&b, args); err != nil {
+		return nil, err
+	}
+	return b.Bytes(), nil
+}
+
 // rowHash implements the integer-only canonical form of ouf.row-model.v1.
 // encoding/json orders UTF-8 bytes and escapes HTML and line separators.
 func rowHash(v any) (string, error) {

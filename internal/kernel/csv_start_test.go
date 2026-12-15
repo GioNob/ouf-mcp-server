@@ -1,0 +1,613 @@
+package kernel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/adapter/httpclient"
+	"github.com/GioNob/ouf-mcp-server/internal/adapter/postgres"
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
+)
+
+type csvStore struct {
+	preview         []analysis.BatchPreviewColumn
+	pinWait         time.Time
+	crashAt         string
+	deniedProposal  bool
+	dropRefusal     bool
+	recordedRefusal string
+	proposalSlot    string
+	pinReads        int
+	firstPin        string
+	sourceSeen      bool
+	*batchSDKStore
+	draft            analysis.TableDraft
+	items            []analysis.TableReviewItem
+	head             *analysis.CSVRevision
+	firstOpenKey     string
+	firstOpenID      uuid.UUID
+	firstObservation orchestration.OwnerObservation
+}
+
+func (s *csvStore) SaveBatchPreviewPage(_ context.Context, _ analysis.Scope, _, _, _ string, _ analysis.Profile, _ int, cols []analysis.BatchPreviewColumn) error {
+	s.preview = append(s.preview, cols...)
+	return nil
+}
+func (s *csvStore) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
+	if in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" {
+		if s.recordedRefusal != "" && s.recordedRefusal == in.IdempotencyKey {
+			return orchestration.AdmissionDecision{Replay: true, AttemptState: "FAILED", Observation: orchestration.OwnerObservation{Status: 422, Code: "DUPLICATE_DEFAULT"}}, nil
+		}
+		s.proposalSlot = in.IdempotencyKey
+	}
+	if in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" && s.deniedProposal {
+		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "TOOL_SELECTION_STALL", "EQUIVALENT_ATTEMPTS", time.Now(), time.Now().Add(time.Minute))
+	}
+	if in.CapabilityID == "ouf.onboarding.row-model.pin.read" {
+		if in.SemanticFingerprint == s.firstPin || s.firstPin == "" {
+			s.pinReads++
+		}
+		if !s.pinWait.IsZero() {
+			return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "TOOL_SELECTION_STALL", "EQUIVALENT_ATTEMPTS", time.Now(), s.pinWait)
+		}
+		if s.firstPin == "" {
+			s.firstPin = in.SemanticFingerprint
+		} else if !s.sourceSeen {
+			if s.firstPin == in.SemanticFingerprint {
+				return orchestration.AdmissionDecision{}, orchestration.ErrToolSelectionStall
+			}
+			s.sourceSeen = true
+		}
+	}
+	if in.CapabilityID == "ouf.managed-source.onboarding.create" {
+		if s.firstOpenKey == in.IdempotencyKey {
+			return orchestration.AdmissionDecision{AttemptID: s.firstOpenID, Observation: s.firstObservation}, orchestration.ErrIdempotencyOutcomeUnknown
+		}
+		if s.firstOpenKey == "" {
+			s.firstOpenKey = in.IdempotencyKey
+			s.firstOpenID = in.AttemptID
+		}
+	}
+	return s.batchSDKStore.Reserve(ctx, in)
+}
+func (s *csvStore) CommitBatchMandate(ctx context.Context, id string, m analysis.BatchMandate, v analysis.BatchMandateView, now time.Time) error {
+	if err := s.batchSDKStore.CommitBatchMandate(ctx, id, m, v, now); err != nil {
+		return err
+	}
+	s.start.Mandate.Version = v.Version
+	return nil
+}
+func (s *csvStore) CSVSnapshot(_ context.Context, _ analysis.Scope, id, _ string) (analysis.TableDraft, []analysis.TableReviewItem, *analysis.CSVRevision, error) {
+	if id != s.draft.AnalysisID {
+		return analysis.TableDraft{}, nil, nil, analysis.ErrScope
+	}
+	return s.draft, s.items, s.head, nil
+}
+func (s *csvStore) SaveCSV(_ context.Context, _ analysis.Scope, _ string, d analysis.TableDraft, prev *analysis.CSVRevision, next analysis.CSVRevision) error {
+	if s.dropRefusal && next.State == analysis.CSVRefused {
+		s.dropRefusal = false
+		s.recordedRefusal = s.proposalSlot
+		return context.Canceled
+	}
+	if d.Revision != s.draft.Revision {
+		return analysis.ErrConflict
+	}
+	if prev != nil {
+		valid := prev.CanAdvance(next)
+		if next.NewProposal() {
+			valid = analysis.CSVEditable(prev.State) && next.Revision == prev.NextRevision() && next.CommandKey != prev.CommandKey && next.OwnerVersion == prev.OwnerVersion
+		}
+		if !valid {
+			return analysis.ErrConflict
+		}
+	}
+	if next.NewProposal() {
+		s.draft.Revision++
+	}
+	if next.ReplacementPin != nil {
+		b := *s.draft.Start.CSV
+		b.Pin = *next.ReplacementPin
+		s.draft.Start.CSV = &b
+		s.draft.Phase = "ROW_CLASSES"
+		s.draft.Revision++
+	}
+	s.head = &next
+	if s.crashAt == next.State {
+		s.crashAt = ""
+		return context.Canceled
+	}
+	return nil
+}
+
+type csvMandate struct {
+	*mandateTestIssuer
+	view analysis.BatchMandateView
+}
+
+func (m csvMandate) Read(context.Context, analysis.BatchMandateKey) (analysis.BatchMandateView, error) {
+	return m.view, nil
+}
+
+type pausedMandate struct{ csvMandate }
+
+func (m pausedMandate) Read(context.Context, analysis.BatchMandateKey) (analysis.BatchMandateView, error) {
+	return analysis.BatchMandateView{}, &analysis.BatchMandateError{Observation: orchestration.OwnerObservation{Status: 503, Code: "ANALYSIS_CLOCK_UNVERIFIED", Due: time.Now().Add(time.Minute)}}
+}
+
+type csvAuth struct{}
+
+func (csvAuth) Authorize(_ context.Context, r orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
+	return orchestration.AuthorizationDecision{Allowed: slices.Contains(r.Identity.Scopes, r.CapabilityID), DecisionRef: "fixture"}, nil
+}
+func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
+	for _, scenario := range []string{"normal", "lost", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "window", "postgres"} {
+		t.Run(scenario, func(t *testing.T) {
+			lost := scenario == "lost"
+			rejected := scenario == "oversize" || scenario == "refused" || scenario == "refused-after-crash"
+			if scenario == "postgres" && os.Getenv("MCP_TEST_DATABASE_URL") == "" {
+				t.Skip("requires isolated PostgreSQL")
+			}
+			t.Setenv(manifest.RowModelSetting, "true")
+			t.Setenv(manifest.RowModelV2Setting, "true")
+			t.Setenv(analysis.FileUnitBatchSetting, "true")
+			t.Setenv(analysis.RowUnitsSetting, "")
+			t.Setenv(analysis.TableCatalogSetting, "")
+			t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+			data, err := os.ReadFile("../../contracts/ouf.row-model.v2/esempi/liste.json")
+			var doc analysis.RowModel
+			var model struct{ Source json.RawMessage }
+			if err != nil || json.Unmarshal(data, &doc) != nil || json.Unmarshal(data, &model) != nil {
+				t.Fatal(err)
+			}
+			var src struct {
+				Observed   struct{ FileHash string }
+				Projection struct{ Header []string }
+			}
+			if json.Unmarshal(model.Source, &src) != nil {
+				t.Fatal("source")
+			}
+			u := doc.Source.UnitProfileRef
+			practice := uuid.NewString()
+			pin := analysis.CSVPin{Tenant: doc.Tenant, SourceID: doc.Source.SourceID, PracticeRef: practice, AssetID: unitAsset, Unit: u, ProfileHash: doc.Result.Binding.ProfileHash, FileHash: src.Observed.FileHash, Contracts: []string{doc.Contract, "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1"}, Catalog: doc.Catalog, Generation: "generation", Version: 1, State: "ACTIVE", EligibleFrom: time.Now().UTC().Add(-time.Hour), Classifications: []json.RawMessage{}, Points: []json.RawMessage{}, SharedLists: []json.RawMessage{}}
+			scopes := []string{"ouf.managed-source.onboarding.create", "ouf.managed-source.preview", "ouf.semantic.discovery", "ouf.managed-source.onboarding.read", "ouf.semantic.consultation.read", "ouf.managed-source.onboarding.review.prepare", "urban.object.search"}
+			identity := orchestration.Identity{Issuer: "issuer", Audience: "gateway", PrincipalID: "actor", TenantID: doc.Tenant, ServicePrincipalID: "client", ActorType: "HUMAN", AuthenticationContextRef: "1", Claims: &orchestration.IdentityClaims{ExternalRoleRefs: []string{}, Acr: "1"}, Delegation: "test", Scopes: scopes}
+			store := &csvStore{batchSDKStore: &batchSDKStore{}}
+			class := analysis.PublishedMatch{SemanticID: doc.Plan.Roots["record"], SemanticVersion: "1.0.0", PublicationSetID: pin.Catalog.PublicationSetID, RevisionID: uuid.NewString()}
+			prop := class
+			prop.SemanticID = doc.Plan.Leaves[0].Target["propertyIri"].(string)
+			prop.RevisionID = uuid.NewString()
+			proposals, reads := 0, 0
+			snapshot, err := manifest.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			rejectShape := false
+			creates := 0
+			var createBody, firstBody, firstKey string
+			var progress map[string]any
+			sources, modelReads := 0, 0
+			gateway := worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				var args map[string]any
+				if !analysis.ValidEvidenceJSON(r.Arguments) || json.Unmarshal(r.Arguments, &args) != nil {
+					t.Fatal("invalid input")
+				}
+				check := func(keys ...string) {
+					if len(args) != len(keys) {
+						t.Fatal(args)
+					}
+					for _, k := range keys {
+						if args[k] == nil {
+							t.Fatal(k)
+						}
+					}
+				}
+				switch r.CapabilityID {
+				case scopes[0]:
+					if rejectShape {
+						return orchestration.GatewayResponse{Status: 400, Problem: &orchestration.Problem{Status: 400}}, nil
+					}
+					check("assetId", "contract", "unitProfileRef", "commandKey")
+					if r.IdempotencyKey != args["commandKey"] || r.IdempotencyKey != store.firstOpenKey || args["contract"] != doc.Contract || args["assetId"] != unitAsset || len(args["unitProfileRef"].(map[string]any)) != 4 {
+						t.Fatal(args)
+					}
+					creates++
+					if creates == 1 {
+						createBody = string(r.Arguments)
+					}
+					if createBody != string(r.Arguments) {
+						t.Fatal("create changed on recovery")
+					}
+					if scenario == "path" && creates == 1 {
+						return orchestration.GatewayResponse{Status: 503, RetryAfter: "20", Problem: &orchestration.Problem{Status: 503, Code: "ANALYSIS_OWNER_OUTCOME_UNCERTAIN"}}, nil
+					}
+					if lost && creates == 1 {
+						return orchestration.GatewayResponse{}, io.ErrUnexpectedEOF
+					}
+					return batchDecisionOwnerReply(map[string]any{"sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 1, "state": "DRAFT", "profileHash": pin.ProfileHash, "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE"}})
+				case scopes[4]:
+					if !r.CSVPublication {
+						t.Error("publication routed to public plane")
+					}
+					if rejectShape {
+						return orchestration.GatewayResponse{Status: 400, Problem: &orchestration.Problem{Status: 400}}, nil
+					}
+					check("semanticId", "revisionId", "publicationSetId")
+					selected, kind := class, "CLASS"
+					if args["semanticId"] == prop.SemanticID {
+						selected, kind = prop, "PROPERTY"
+					}
+					if args["revisionId"] != selected.RevisionID || args["publicationSetId"] != selected.PublicationSetID || args["semanticId"] != selected.SemanticID {
+						t.Fatal("unbound publication")
+					}
+					reads++
+					return batchDecisionOwnerReply(map[string]any{"semanticId": selected.SemanticID, "semanticVersion": selected.SemanticVersion, "revisionId": selected.RevisionID, "publicationSetId": selected.PublicationSetID, "artifactType": kind, "status": "ACTIVE"})
+				case scopes[5]:
+					check("analysisId", "batchId", "practiceRef", "commandKey", "expectedVersion", "basis")
+					canonical, _ := json.Marshal([]any{"PROPOSE", args})
+					if store.head.RequestHash != "sha256:"+analysis.BatchEvidenceHash(canonical) {
+						t.Error("CSV proposal digest does not match RowIntent.original")
+					}
+					proposals++
+					if proposals == 1 {
+						firstBody, firstKey = string(r.Arguments), r.IdempotencyKey
+					}
+					if rejected && proposals == 1 {
+						if scenario == "oversize" {
+							// Metadata alone pushes the otherwise valid proposal over the wire limit.
+							client, _ := httpclient.NewGateway("https://gateway.invalid/execute", "synthetic")
+							r.AuthorizationDecisionRef = strings.Repeat("x", 2<<20)
+							return client.Execute(t.Context(), r, time.Second)
+						}
+						return orchestration.GatewayResponse{Status: 422, Problem: &orchestration.Problem{Status: 422, Code: "DUPLICATE_DEFAULT"}}, nil
+					}
+					if lost && (firstKey != r.IdempotencyKey || firstBody != string(r.Arguments)) {
+						t.Fatal("proposal changed across retry")
+					}
+					if rejected && (firstKey == r.IdempotencyKey || store.head.Revision != 1) {
+						t.Fatal("correction must keep owner revision and change key")
+					}
+					if r.RowOperation != orchestration.RowPropose || args["basis"].(map[string]any)["result"] != nil || args["analysisId"] != store.draft.Start.CSV.ModelID || args["batchId"] != store.draft.AnalysisID || args["practiceRef"] != practice || (reads != 2 && !rejected) || store.head.State != analysis.CSVUncertain {
+						t.Fatal("proposal")
+					}
+					if lost && proposals == 1 {
+						return orchestration.GatewayResponse{}, io.ErrUnexpectedEOF
+					}
+					return batchDecisionOwnerReply(map[string]any{"practiceRef": practice, "version": 2, "state": "VERIFYING", "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE"}})
+				case scopes[3]:
+					if r.RowOperation == orchestration.RowReconcile {
+						check("batchId", "analysisId", "commandKey", "operation", "requestHash")
+						if r.MaxResultBytes != 2<<20 {
+							t.Error("wrong reconciliation result limit")
+						}
+						if args["requestHash"] != store.head.RequestHash || args["commandKey"] != store.head.CommandKey || args["operation"] != "PROPOSE" {
+							t.Fatal("wrong reconciliation")
+						}
+						raw, _ := json.Marshal(map[string]any{"status": "SUCCEEDED", "requestHash": args["requestHash"], "practiceRef": practice, "version": 2, "state": "VERIFYING"})
+						return orchestration.GatewayResponse{Body: raw, Status: 200}, nil
+					}
+					if r.RowOperation == orchestration.RowRead {
+						check("analysisId", "batchId", "practiceRef", "unitProfileRef", "contract", "view")
+						if args["analysisId"] != store.draft.Start.CSV.ModelID || args["batchId"] != store.draft.AnalysisID || args["practiceRef"] != practice || args["contract"] != doc.Contract || args["view"] != "ROW_MODEL" || len(args["unitProfileRef"].(map[string]any)) != 4 || r.MaxResultBytes != 2<<20 || r.OperationClass != "READ" {
+							t.Fatal("invalid CSV read")
+						}
+						modelReads++
+						return batchDecisionOwnerReply(map[string]any{"analysisId": store.draft.AnalysisID, "practiceRef": practice, "version": 2, "state": "VERIFYING", "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE"}})
+					}
+					check("sourceId", "onboardingVersionId")
+					if progress != nil {
+						if args["sourceId"] != pin.SourceID || args["onboardingVersionId"] != practice {
+							t.Fatal("wrong practice")
+						}
+						return batchDecisionOwnerReply(progress)
+					}
+					if !lost || args["sourceId"] != pin.SourceID || args["onboardingVersionId"] != practice {
+						t.Fatal("recovery")
+					}
+					return batchDecisionOwnerReply(map[string]any{"sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 1, "lockVersion": 1, "revision": 0, "profileHash": pin.ProfileHash, "state": "DRAFT", "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE"}})
+				case "ouf.onboarding.row-model.pin.read":
+					check("profileId", "profileVersion")
+					if (lost || scenario == "path") && creates != 2 || (!lost && scenario != "path") && creates != 1 || args["profileId"] != u.ProfileID || args["profileVersion"] != float64(u.Version) {
+						t.Fatal("pin")
+					}
+					if r.RowOperation == orchestration.RowSource {
+						if r.MaxResultBytes != 2<<20 || r.OperationClass != "READ" {
+							t.Fatal("source budget")
+						}
+						sources++
+						return orchestration.GatewayResponse{Body: model.Source, Status: 200}, nil
+					}
+					if r.RowOperation != orchestration.RowPin {
+						t.Fatal("unexpected pin operation")
+					}
+					raw, _ := json.Marshal(pin)
+					return orchestration.GatewayResponse{Body: raw, Status: 200}, nil
+				case scopes[1]:
+					check("view", "assetId", "unitRef", "profileId", "limit", "offset")
+					end := min(len(src.Projection.Header), int(args["limit"].(float64)))
+					cols := []map[string]any{}
+					for n, name := range src.Projection.Header[:end] {
+						cols = append(cols, map[string]any{"ordinal": n, "name": name, "invalidCount": 99, "keyEvidence": map[string]any{"scope": "FULL_PROFILE", "rows": 99, "distinct": 99, "nulls": 0}})
+					}
+					return batchDecisionOwnerReply(map[string]any{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "view": "UNIT", "status": "READY", "unitKind": "TABLE", "origin": map[string]string{"assetId": unitAsset}, "unitRef": u.UnitRef, "profileId": u.ProfileID, "profileVersion": u.Version, "schemaHash": u.SchemaHash, "offset": 0, "columnCount": len(src.Projection.Header), "hasMore": end < len(src.Projection.Header), "nextOffset": end, "columns": cols})
+				}
+				t.Fatal("unexpected dispatch", r.CapabilityID)
+				return orchestration.GatewayResponse{}, analysis.ErrScope
+			})
+			service := &orchestration.Service{Auth: mandateTestAuth{csvAuth{}}, Admission: store, Gateway: gateway, RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+			if scenario == "path" {
+				checkCSVPath(t, service, store, &pin, src.Projection.Header, class, prop, scopes)
+				return
+			}
+			coordinator := analysis.Coordinator{Service: service, Store: store, Manifest: snapshot}
+			key := uuid.NewString()
+			signedScopes := slices.Clone(scopes)
+			slices.Sort(signedScopes)
+			b := analysis.BatchStartBinding{Mode: analysis.BatchMode, TableDiscoveryVersion: 1, CommandKey: key, StartRef: key, Installation: "fixture", Workload: "mcp", Issuer: identity.Issuer, Audience: identity.Audience, Subject: identity.PrincipalID, Tenant: doc.Tenant, Client: identity.ServicePrincipalID, Scope: signedScopes, AssetID: unitAsset, UnitProfileRef: &u, ProfileID: u.ProfileID, SchemaHash: strings.TrimPrefix(u.SchemaHash, "sha256:")}
+			b.TableMandate = true
+			ctx := analysis.WithBatchMandateGateway(t.Context(), &mandateTestIssuer{})
+			t.Run("invalid-shape", func(t *testing.T) {
+				rejectShape = true
+				_, err := coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
+				if analysis.SafeError(err) != "CSV_REQUEST_SHAPE_REJECTED" {
+					t.Errorf("shape became %v", analysis.SafeError(err))
+				}
+				rejectShape = false
+				store.firstOpenKey = ""
+			})
+			var id string
+			for round := range 2 {
+				start, err := coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
+				if lost && round == 0 {
+					pause, ok := err.(*analysis.CSVOpeningWait)
+					if !ok || !pause.Due.After(time.Now()) || creates != 1 {
+						t.Fatal("lost create not paused", err)
+					}
+					// Restart while paused and after exhaustion must not dispatch.
+					store.firstObservation = orchestration.OwnerObservation{At: time.Now(), Due: pause.Due}
+					_, early := coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
+					if saved, ok := early.(*analysis.CSVOpeningWait); !ok || !saved.Due.Equal(pause.Due) || creates != 1 {
+						t.Fatal("lost persisted clock", early, creates)
+					}
+					store.firstObservation = orchestration.OwnerObservation{At: time.Now().Add(-25 * time.Hour)}
+					_, expired := coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
+					if !errors.Is(expired, analysis.ErrCapacity) || creates != 1 {
+						t.Fatal("budget renewed", expired, creates)
+					}
+					store.firstObservation = orchestration.OwnerObservation{At: time.Now().Add(-time.Minute)}
+					// Reopen the prior admission as UNKNOWN after the saved wait.
+					start, err = coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
+				}
+				if err != nil || start.CSV == nil || start.CSV.PracticeVersion != 1 || start.CSV.Pin.PracticeRef != practice || sources != 1 || round > 0 && id != start.CSV.ModelID {
+					t.Fatal(round, lost, err, creates)
+				}
+				if len(store.preview) == 0 || store.preview[0].KeyEvidence == nil || store.preview[0].KeyEvidence.Rows != 2 || store.preview[0].InvalidCount == nil || *store.preview[0].InvalidCount != 0 || store.preview[2].KeyEvidence != nil {
+					t.Error("counts from historical preview")
+				}
+				id = start.CSV.ModelID
+				if round == 0 {
+					continue
+				}
+				store.draft = analysis.TableDraft{AnalysisID: start.ID, Start: start, Phase: "DRAFT", Revision: 1, CatalogHash: strings.TrimPrefix(pin.Catalog.Hash, "sha256:"), RowClass: analysis.TableRowClass{ClassRef: class.SemanticID, Candidates: []analysis.TableClassCandidate{{ClassRef: class.SemanticID, Publication: &class}}}}
+				for n, name := range src.Projection.Header {
+					disp := analysis.TableDisposition{Kind: "OPEN"}
+					if n == 0 {
+						disp = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &prop}
+					}
+					store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp})
+				}
+				cmd := analysis.CSVCommand{Action: "PROPOSE", AnalysisID: start.ID, ExpectedRevision: 1, CommandKey: uuid.NewString(), Reading: analysis.CSVReading{Grain: doc.Plan.Grain, Dataset: doc.Plan.Roots["dataset"], Key: src.Projection.Header[:1], Reason: "unique"}}
+				bound := analysis.WithBatchMandateGateway(ctx, csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()})
+				if scenario == "postgres" {
+					pg, err := postgres.Open(ctx, os.Getenv("MCP_TEST_DATABASE_URL"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer pg.Close()
+					if err = postgres.Migrate(ctx, pg.Pool()); err != nil {
+						t.Fatal(err)
+					}
+					sum, _ := snapshot.Checksum()
+					payload, _ := snapshot.CanonicalPayload()
+					if err = pg.EnsureManifest(ctx, sum, snapshot.Version, "mcp-manifest-v1", payload); err != nil {
+						t.Fatal(err)
+					}
+					service.Admission = pg
+					var clock time.Time
+					if err = pg.Pool().QueryRow(ctx, "select clock_timestamp()").Scan(&clock); err != nil {
+						t.Fatal(err)
+					}
+					if left := clock.Truncate(time.Minute).Add(time.Minute).Sub(clock); left < 5*time.Second {
+						time.Sleep(left + 100*time.Millisecond)
+					}
+					args, _ := json.Marshal(map[string]any{"profileId": u.ProfileID, "profileVersion": u.Version})
+					for range 2 {
+						res, e := service.Call(bound, orchestration.Invocation{Identity: identity, CapabilityID: "ouf.onboarding.row-model.pin.read", AuthorizationCapabilityID: scopes[1], Owner: "onboarding", OperationClass: "READ", GatewayBindingRef: "capability://ouf.onboarding.row-model.pin.read", RowOperation: orchestration.RowPin, ManifestChecksum: sum, Arguments: args, IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(), Window: time.Minute, RetryThreshold: 3, Timeout: 3 * time.Second, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 65536}})
+						if e != nil || res.Problem != nil {
+							t.Fatal("precharge", e)
+						}
+					}
+				}
+				if scenario == "normal" {
+					rejectShape = true
+					if refused, e := coordinator.CSVStep(bound, identity, start, &cmd); e != nil || refused.Delivery != analysis.DeliveryRefused || proposals != 0 {
+						t.Fatal("publication shape", e)
+					}
+					cmd.CommandKey = uuid.NewString()
+					cmd.ExpectedRevision = store.draft.Revision
+					rejectShape = false
+					store.pinWait = time.Now().Add(time.Minute)
+				}
+				if scenario == "prepared" {
+					store.crashAt = analysis.CSVPrepared
+				}
+				if scenario == "claimed" {
+					store.crashAt = analysis.CSVUncertain
+				}
+				store.deniedProposal = scenario == "window"
+				store.dropRefusal = scenario == "refused-after-crash"
+				initialPins := store.pinReads
+				rev, e := coordinator.CSVStep(bound, identity, start, &cmd)
+				checkPins := func() {
+					t.Helper()
+					if reads := store.pinReads - initialPins; reads > 1 {
+						t.Fatal("duplicate pin read during a single step", reads)
+					}
+					initialPins = store.pinReads
+				}
+				checkPins()
+				if scenario == "refused-after-crash" {
+					if e != context.Canceled || proposals != 1 || store.recordedRefusal == "" || !store.head.DispatchOpen {
+						t.Fatal("crash after recorded refusal", e)
+					}
+					store.head.Due = time.Time{}
+					restarted := analysis.Coordinator{Service: service, Store: store, Manifest: snapshot}
+					rev, e = restarted.CSVStep(bound, identity, start, nil)
+					checkPins()
+					if e != nil || proposals != 1 {
+						t.Fatal("refusal replay", e, proposals)
+					}
+				}
+				if scenario == "prepared" || scenario == "claimed" {
+					if e != context.Canceled || proposals != 0 || store.head == nil {
+						t.Fatal("checkpoint crash", e)
+					}
+				} else if e != nil {
+					t.Fatal("propose", e)
+				}
+				if scenario == "postgres" || scenario == "normal" || scenario == "window" {
+					if rev.State != analysis.CSVPrepared || rev.Due.Before(store.pinWait) || rev.Due.IsZero() || proposals != 0 || len(rev.Verified) != 2 {
+						t.Fatal("admission", rev.State, e)
+					}
+					store.pinWait = time.Time{}
+					store.deniedProposal = false
+				}
+				if rejected {
+					if rev.State != analysis.CSVRefused || rev.Delivery != analysis.DeliveryRefused {
+						t.Fatal("refusal", rev.State)
+					}
+					cmd.CommandKey = uuid.NewString()
+					cmd.ExpectedRevision = store.draft.Revision
+					cmd.Reading.Reason = "corrected"
+					rev, e = coordinator.CSVStep(bound, identity, start, &cmd)
+				} else {
+					if lost && (rev.State != analysis.CSVUncertain || rev.Due.IsZero()) {
+						t.Fatal(rev.State)
+					}
+					raw, _ := json.Marshal(store.head)
+					var saved analysis.CSVRevision
+					if json.Unmarshal(raw, &saved) != nil {
+						t.Fatal("restart")
+					}
+					if scenario == "postgres" {
+						time.Sleep(time.Until(saved.Due) + 100*time.Millisecond)
+					} else {
+						saved.Due = time.Time{}
+					}
+					store.head = &saved
+					restarted := analysis.Coordinator{Service: service, Store: store, Manifest: snapshot}
+					if scenario == "prepared" {
+						paused := analysis.WithBatchMandateGateway(ctx, pausedMandate{csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()}})
+						waited, err := restarted.CSVStep(paused, identity, start, nil)
+						if err != nil || proposals != 0 || waited.State != analysis.CSVPrepared || store.head.Attempts != 1 || store.head.Due.Before(time.Now().Add(59*time.Second)) {
+							t.Fatal("mandate wait", err)
+						}
+						store.head.Due = time.Time{}
+					}
+					rev, e = restarted.CSVStep(bound, identity, start, nil)
+				}
+				checkPins()
+				want := 1
+				if lost || rejected {
+					want = 2
+				}
+				if e != nil || rev.State != "VERIFYING" || rev.Delivery != analysis.CSVReceived || proposals != want {
+					t.Fatal("recovery", e, rev.State, proposals)
+				}
+				if _, e = coordinator.CSVStep(bound, identity, start, &cmd); e != nil || proposals != want {
+					t.Fatal("duplicate proposal", e)
+				}
+				if scenario != "normal" && !lost {
+					continue
+				}
+				attempts := rev.Attempts
+				store.pinWait = time.Now().Add(time.Minute)
+				rev, e = coordinator.CSVStep(bound, identity, start, nil)
+				if e != nil || rev.State != "VERIFYING" || store.head.Due.Before(store.pinWait) || store.head.Attempts != attempts+1 || modelReads != 0 {
+					t.Fatal("admission window not checkpointed", e)
+				}
+				rev, e = coordinator.CSVStep(bound, identity, start, nil)
+				if e != nil || rev.Attempts != attempts+1 || modelReads != 0 {
+					t.Fatal("repeated pause", e)
+				}
+				store.pinWait = time.Time{}
+				store.head.Due = time.Now().Add(-time.Second)
+				rev, e = coordinator.CSVStep(bound, identity, start, nil)
+				if e != nil || rev.State != "VERIFYING" || rev.Due.IsZero() || modelReads != 1 || proposals != want {
+					t.Fatal("read after proposal", e, rev.State, modelReads)
+				}
+				// Close chat with the last verified head and open a fresh coordinator.
+				store.head.State = "IN_REVIEW"
+				store.head.Due = time.Time{}
+				store.head.Receipt = uuid.NewString()
+				progress = map[string]any{"sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 5, "lockVersion": 5, "revision": rev.Revision, "basisHash": rev.BasisHash, "receiptRef": store.head.Receipt, "profileHash": pin.ProfileHash, "state": "APPROVED", "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE"}}
+				resume := func() analysis.CSVRevision {
+					t.Helper()
+					var saved analysis.CSVRevision
+					raw, _ := json.Marshal(store.head)
+					if json.Unmarshal(raw, &saved) != nil {
+						t.Fatal("checkpoint")
+					}
+					store.head = &saved
+					fresh := analysis.Coordinator{Service: service, Store: store, Manifest: snapshot}
+					got, err := fresh.CSVStep(bound, identity, start, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return got
+				}
+				if lost {
+					progress["state"] = "STALE"
+					delete(progress, "receiptRef")
+					pin.Version++
+					pin.Generation = "next"
+					pin.Catalog.PublicationSetID = uuid.NewString()
+					pin.Catalog.Hash = "sha256:" + strings.Repeat("c", 64)
+					if got := resume(); got.State != "STALE" || store.draft.Start.CSV.Pin.Catalog != pin.Catalog || store.draft.Phase != "ROW_CLASSES" {
+						t.Fatal("new catalog not installed", got.State)
+					}
+					continue
+				}
+				if got := resume(); got.State != "APPROVED" {
+					t.Fatal("approval")
+				}
+				if got := resume(); got.Due.IsZero() || got.Attempts != rev.Attempts+1 {
+					t.Fatal("lost pause")
+				}
+				progress["state"] = "VISIBLE"
+				progress["version"] = 8
+				progress["lockVersion"] = 8
+				progress["publicationRef"] = uuid.NewString() + ":1:sha256:" + strings.Repeat("e", 64)
+				progress["canonicalType"] = "MOD"
+				if got := resume(); got.State != "APPROVED" {
+					t.Fatal("early poll")
+				}
+				store.head.Due = time.Now().Add(-time.Second)
+				if got := resume(); got.State != "VISIBLE" || got.PublicationRef != progress["publicationRef"] {
+					t.Fatal("resume")
+				}
+				t.Run("next-only", func(t *testing.T) { checkCSVChat(t, service, store, identity) })
+
+			}
+		})
+	}
+}
