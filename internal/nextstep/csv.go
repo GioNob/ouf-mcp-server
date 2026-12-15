@@ -70,6 +70,9 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		return "BLOCKED", ManualBlock("WAIT_DEADLINE_EXPIRED", "Il tempo disponibile è scaduto. Verifica la pratica nella THS.", "HUMAN_THS")
 	case r.State == "HELD":
 		msg = "Un servizio è temporaneamente indisponibile. Ricontrollo la stessa pratica appena possibile."
+	case r.Access != nil && (r.State == "VERIFYING" || r.State == "PASS"):
+		station = "VERIFY"
+		msg = "La THS sta verificando gli accessi scelti. Attendo la nuova scheda."
 	case r.Due.After(e.clock()) || r.State == "VERIFYING" || r.State == analysis.CSVPrepared || r.State == analysis.CSVUncertain:
 		if r.State == "IN_REVIEW" {
 			msg = "Attendo di poter verificare lo stato della revisione."

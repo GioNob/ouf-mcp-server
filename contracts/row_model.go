@@ -107,9 +107,9 @@ func CSVReadingDocument() (map[string]any, error) {
 	group["key"].(object)["minItems"] = 1
 	group["when"].(object)["items"].(object)["properties"].(object)["in"].(object)["maxItems"] = 512
 	text := object{"type": "string", "pattern": `\S`, "maxLength": 2048}
-	props := object{"grain": text, "dataset": defs["iri"], "reason": text, "answer": text, "groups": groups, "nodes": plan["nodes"], "valueMaps": plan["valueMaps"], "key": group["key"],
+	props := object{"grain": text, "reason": text, "answer": text, "groups": groups, "nodes": plan["nodes"], "valueMaps": plan["valueMaps"], "key": group["key"],
 		"fields": object{"type": "object", "maxProperties": 512, "additionalProperties": object{"type": "object", "additionalProperties": false, "properties": field}}}
-	return object{"type": "object", "additionalProperties": false, "required": []string{"grain", "dataset", "reason"}, "oneOf": []object{{"required": []string{"key"}}, {"required": []string{"groups"}}}, "properties": props}, nil
+	return object{"type": "object", "additionalProperties": false, "required": []string{"grain", "reason"}, "oneOf": []object{{"required": []string{"key"}}, {"required": []string{"groups"}}}, "properties": props}, nil
 }
 
 var CSVReadingSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {

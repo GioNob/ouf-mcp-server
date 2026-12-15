@@ -132,7 +132,7 @@ func enableRowModel(s *Snapshot) error {
 				props["csvPlan"] = reading
 				props["rowClassChoice"].(object)["description"] = "Scegli SELECT con una delle classi offerte oppure ABSTAIN per chiedere chiarimenti."
 				schema["oneOf"] = append(schema["oneOf"].([]object), object{"properties": object{"rowAction": object{"const": "PROPOSE"}, "expectedRevision": revision}, "required": []string{"rowAction", "csvPlan"}, "maxProperties": 5})
-				c.ResultSemantics += " For CSV use PROPOSE and csvPlan with grain, dataset IRI, reason and key or groups. Supply fields with dependsOn, node and reason as needed. On THS feedback supply answer and the complete revised reading. Read ROW_MODEL for verification."
+				c.ResultSemantics += " For CSV use PROPOSE and csvPlan with grain, reason and key or groups. MCP sets the dataset class. Use node dataset only for file metadata. Supply fields with dependsOn, node and reason as needed. On THS feedback supply answer and the complete revised reading. Read ROW_MODEL for verification."
 			}
 			c.ResultSemantics += " PROPOSE records a reasoned reading. VERIFY checks owner evidence. Approval is exclusively in THS."
 		}

@@ -301,7 +301,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 					}
 				case "CSV_PLAN_REQUIRED":
 					name := draft["items"].([]any)[0].(obj)["name"]
-					reading := obj{"grain": "unit", "dataset": "urn:test:dataset", "reason": "Identità della riga", "key": []any{name}}
+					reading := obj{"grain": "unit", "reason": "Identità della riga", "key": []any{name}}
 					if feedback {
 						reading["grain"] = "record"
 						reading["answer"] = "Precisato il significato della riga."

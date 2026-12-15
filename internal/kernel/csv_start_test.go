@@ -158,7 +158,7 @@ func (csvAuth) Authorize(_ context.Context, r orchestration.AuthorizationRequest
 	return orchestration.AuthorizationDecision{Allowed: slices.Contains(r.Identity.Scopes, r.CapabilityID), DecisionRef: "fixture"}, nil
 }
 func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
-	for _, scenario := range []string{"matrix", "page", "normal", "lost", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres"} {
+	for _, scenario := range []string{"matrix", "page", "normal", "lost", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres", "access"} {
 		t.Run(scenario, func(t *testing.T) {
 			lost := scenario == "lost"
 			rejected := scenario == "iam" || scenario == "oversize" || scenario == "refused" || scenario == "refused-after-crash"
@@ -208,6 +208,10 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			creates := 0
 			var createBody, firstBody, firstKey string
 			var progress map[string]any
+			var attestation map[string]any
+			if scenario == "access" {
+				pin.AccessPolicyRef = "urn:ouf:csv:access:v1"
+			}
 			sources, modelReads := 0, 0
 			gateway := worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 				var args map[string]any
@@ -344,6 +348,9 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 							t.Fatal("invalid CSV read")
 						}
 						modelReads++
+						if attestation != nil {
+							return batchDecisionOwnerReply(attestation)
+						}
 						return batchDecisionOwnerReply(map[string]any{"analysisId": store.draft.AnalysisID, "practiceRef": practice, "version": 2, "state": "VERIFYING", "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE"}})
 					}
 					check("sourceId", "onboardingVersionId")
@@ -483,7 +490,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					}
 					store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp})
 				}
-				cmd := analysis.CSVCommand{Action: "PROPOSE", AnalysisID: start.ID, ExpectedRevision: 1, CommandKey: uuid.NewString(), Reading: analysis.CSVReading{Grain: doc.Plan.Grain, Dataset: doc.Plan.Roots["dataset"], Key: src.Projection.Header[:1], Reason: "unique"}}
+				cmd := analysis.CSVCommand{Action: "PROPOSE", AnalysisID: start.ID, ExpectedRevision: 1, CommandKey: uuid.NewString(), Reading: analysis.CSVReading{Grain: doc.Plan.Grain, Key: src.Projection.Header[:1], Reason: "unique"}}
 				bound := analysis.WithBatchMandateGateway(ctx, csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()})
 				if scenario == "matrix" {
 					testInteractivePreflight(t, bound, identity, *service, snapshot, store)
@@ -633,6 +640,49 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				store.dropRefusal = scenario == "refused-after-crash"
 				initialPins := store.pinReads
 				rev, e := coordinator.CSVStep(bound, identity, start, &cmd)
+				if scenario == "access" {
+					if e != nil || rev.State != "VERIFYING" || proposals != 1 {
+						t.Fatal("proposal", e)
+					}
+					store.head.State, store.head.Receipt, store.head.OwnerVersion = "IN_REVIEW", uuid.NewString(), 4
+					type obj = map[string]any
+					var basis, fixture obj
+					if json.Unmarshal(rev.Basis, &basis) != nil || json.Unmarshal(data, &fixture) != nil {
+						t.Fatal("fixture")
+					}
+					basis["revision"] = 2
+					plan := basis["plan"].(obj)
+					leaf := plan["leaves"].([]any)[0].(obj)
+					leaf["dataAccessLabel"], leaf["accessReason"] = "OPEN", "Apertura esplicita in THS."
+					hash := "sha256:" + analysis.Digest(basis)
+					progress = obj{"sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 5, "lockVersion": 5, "revision": 2, "basisHash": hash, "profileHash": pin.ProfileHash, "state": "VERIFYING", "next": obj{"contract": "ouf.next-step.v1", "action": "DONE"}, "accessRevision": obj{"originRevision": 1, "originBasisHash": rev.BasisHash, "openOrdinals": []int{0}}}
+					pending, err := coordinator.CSVStep(bound, identity, start, nil)
+					if err != nil || pending.Revision != 2 || pending.Receipt != "" || pending.Attempts != rev.Attempts || pending.Due.IsZero() || modelReads != 0 {
+						t.Fatal("THS wait", err)
+					}
+					early, err := coordinator.CSVStep(bound, identity, start, nil)
+					if err != nil || early.Serial != pending.Serial {
+						t.Fatal("early retry", err)
+					}
+					raw, _ := json.Marshal(pending)
+					store.head = new(analysis.CSVRevision)
+					if json.Unmarshal(raw, store.head) != nil {
+						t.Fatal("restart")
+					}
+					store.head.Due = time.Time{}
+					progress["state"], progress["version"], progress["lockVersion"], progress["receiptRef"] = "IN_REVIEW", 7, 7, uuid.NewString()
+					basis["result"] = obj{"status": "PASS", "rules": fixture["result"].(obj)["rules"], "binding": obj{"profileHash": pin.ProfileHash, "planHash": "sha256:" + analysis.Digest(plan), "basisHash": hash}}
+					attestation = obj{"state": "PASS", "version": 7, "analysisId": start.ID, "practiceRef": practice, "verifiedCatalog": pin.Catalog, "verifiedReceiptRef": uuid.NewString(), "evidenceVerified": true, "next": progress["next"], "model": basis}
+					if _, err = coordinator.CSVStep(bound, identity, start, nil); err == nil || store.head.State != "VERIFYING" {
+						t.Fatal("wrong receipt accepted")
+					}
+					attestation["verifiedReceiptRef"] = progress["receiptRef"]
+					done, err := coordinator.CSVStep(bound, identity, start, nil)
+					if err != nil || done.State != "IN_REVIEW" || done.Receipt != progress["receiptRef"] || done.CommandKey != rev.CommandKey || done.RequestHash != rev.RequestHash || done.Attempts != rev.Attempts || !done.Started.Equal(rev.Started) || modelReads != 2 || proposals != 1 {
+						t.Fatal("review after restart", err, done.State, modelReads, proposals)
+					}
+					continue
+				}
 				checkPins := func() {
 					t.Helper()
 					if reads := store.pinReads - initialPins; reads > 1 {

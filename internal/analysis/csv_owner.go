@@ -183,8 +183,15 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 	if err != nil {
 		return pin, err
 	}
-	fields, ok := closedFields(res.Body, "tenant", "sourceId", "practiceRef", "assetId", "unitProfileRef", "profileHash", "fileHash", "contracts", "catalog", "generation", "version", "state", "eligibleFrom", "classifications", "sharedLists", "points")
-	if !ok || json.Unmarshal(res.Body, &pin) != nil {
+	keys := []string{"tenant", "sourceId", "practiceRef", "assetId", "unitProfileRef", "profileHash", "fileHash", "contracts", "catalog", "generation", "version", "state", "eligibleFrom", "classifications", "sharedLists", "points"}
+	if json.Unmarshal(res.Body, &pin) != nil {
+		return pin, ErrProfile
+	}
+	if pin.AccessPolicyRef != "" {
+		keys = append(keys, "accessPolicyRef")
+	}
+	fields, ok := closedFields(res.Body, keys...)
+	if !ok {
 		return pin, ErrProfile
 	}
 	if _, ok = closedFields(fields["unitProfileRef"], "profileId", "profileVersion", "unitRef", "schemaHash"); !ok {

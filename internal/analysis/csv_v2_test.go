@@ -37,7 +37,7 @@ func csvFixture(t *testing.T) (TableDraft, []TableReviewItem, CSVReading) {
 		}
 		items = append(items, TableReviewItem{Ordinal: n, Name: l.Field, Disposition: disp})
 	}
-	return d, items, CSVReading{Grain: m.Plan.Grain, Dataset: m.Plan.Roots["dataset"], Key: []string{items[0].Name}, Reason: "Identità osservata nel lotto"}
+	return d, items, CSVReading{Grain: m.Plan.Grain, Key: []string{items[0].Name}, Reason: "Identità osservata nel lotto"}
 }
 
 func TestCSVKeyRequiresPublishedProperty(t *testing.T) {
