@@ -279,6 +279,11 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		// The mandate channel has no HUMAN bearer for Onboarding. Fence
 		// the failed read until a delegated call can prove a successor.
 		if liveCSV(csv) && (tool == TableAssess || tool == TableRowClasses || tool == BatchTool) && callErr == nil && catalogConflict(obs) {
+			// A proven catalog conflict is not a failed retry. Keep the
+			// dispatch usage charge and the original operation deadline.
+			for n := range job.Columns {
+				job.Columns[n].State.Attempts--
+			}
 			pause := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, Result: orchestration.Result{Observation: obs}})
 			results := tableRetry(job, pause, observed)
 			for n := range results {
@@ -306,6 +311,12 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			}
 		}
 		if liveCSV(csv) && len(reply.Candidates) > 3 {
+			for n, c := range reply.Candidates {
+				if n >= 3 && c.ClassRef == job.ClassRef {
+					reply.Candidates[2] = c
+					break
+				}
+			}
 			reply.Candidates = reply.Candidates[:3]
 			if !slices.ContainsFunc(reply.Candidates, func(c TableClassCandidate) bool { return c.ClassRef == reply.RecommendedRef }) {
 				reply.RecommendedRef = ""

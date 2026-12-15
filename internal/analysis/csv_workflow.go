@@ -297,10 +297,35 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	}
 	if liveCSV(s.CSV) && (d.Terms != nil || cmd != nil && (prev == nil || prev.CommandKey != cmd.CommandKey)) {
 		j := d.Terms
-		if j != nil && cmd != nil && (j.Active() || cmd.CommandKey == j.Command.CommandKey) && intent != j.Intent {
-			return zero, ErrKeyReuse
+		if j != nil && cmd != nil {
+			previous := j.PriorIntents[cmd.CommandKey]
+			if cmd.CommandKey == j.Command.CommandKey {
+				previous = j.Intent
+			}
+			if previous != "" {
+				if previous != intent {
+					return zero, ErrKeyReuse
+				}
+				if j.transitionTerms(replayTerms) == returnProgress {
+					return j.progress(d), nil
+				}
+			}
+			event := changeColumn
+			if cmd.ExpectedRevision == j.Command.ExpectedRevision {
+				event = changePlan
+				prior := j.Command
+				prior.CommandKey = cmd.CommandKey
+				if prior.intentHash(s.CSV.Pin, true) == intent {
+					return zero, ErrConflict
+				}
+			} else if j.RowClass != d.RowClass.ClassRef {
+				event = changeClass
+			}
+			if j.transitionTerms(event) != recollect {
+				return zero, ErrKeyReuse
+			}
 		}
-		if j == nil || !j.Active() && cmd != nil && cmd.ExpectedRevision > j.Command.ExpectedRevision {
+		if j == nil || cmd != nil {
 			if cmd == nil || cmd.ExpectedRevision != d.Revision || d.Phase != "DRAFT" || d.AdoptionPending || d.Reason != "" {
 				return zero, ErrConflict
 			}
@@ -313,24 +338,8 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				j.AssessmentRevision = prev.AssessmentRevision
 			}
 			if old := d.Terms; old != nil {
-				j.Started, j.Attempts, j.Serial = old.Started, old.Attempts, old.Serial
-				j.AssessmentRevision = max(old.AssessmentRevision, j.AssessmentRevision)
-				if old.Reason == "CSV_TERMS_REJECTED" {
-					j.PreviousApprovals = slices.Clone(old.PreviousApprovals)
-					for _, t := range old.Missing {
-						if t.Approved {
-							j.PreviousApprovals = append(j.PreviousApprovals, t)
-							j.Renew, j.AwaitPin = true, true
-							j.Pin = old.Pin
-						} else if t.Outcome != "" {
-							for n, use := range j.Missing {
-								if use.SemanticID == t.SemanticID {
-									j.Missing[n].Outcome = t.Outcome
-									j.Stage, j.Reason, j.Index = "CHANGE", old.Reason, use.Ordinal
-								}
-							}
-						}
-					}
+				if err = j.inherit(*old); err != nil {
+					return zero, err
 				}
 			}
 			if j.Stage != "CHANGE" {
@@ -345,11 +354,11 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			j.Serial++
 			return j.progress(d), store.SaveCSVTerms(ctx, scope, sum, d, *j)
 		}
-		if j.Stage != "READY" || j.needsAssessment(items) {
-			work := *j
-			if work.Stage == "READY" {
-				work.Stage, work.Renew = "PIN", true
-			}
+		work := *j
+		if work.transitionTerms(resumeTerms) == prepareCSV && work.needsAssessment(items) {
+			work.transitionTerms(expiredProof)
+		}
+		if work.transitionTerms(resumeTerms) != prepareCSV {
 			return c.csvTermsStep(ctx, i, sum, d, items, work)
 		}
 		cmd = &j.Command
@@ -549,7 +558,8 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				if liveCSV(s.CSV) && rev.Reading != nil {
 					key := csvCommandKey([]any{"CSV_STALE", s.ID, rev.CommandKey, pin.Catalog, pin.Generation})
 					rev.Terms = newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
-					rev.Terms.Serial, rev.Terms.Renew, rev.Terms.AssessmentRevision = 1, true, rev.AssessmentRevision
+					rev.Terms.Serial, rev.Terms.AssessmentRevision = 1, rev.AssessmentRevision
+					rev.Terms.transitionTerms(successor)
 				}
 			}
 		}
@@ -826,7 +836,12 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			rev.refuse(TableAssessBindingStale)
 			key := csvCommandKey([]any{"CSV_UNSENT", s.ID, rev.CommandKey, rev.BasisHash})
 			rev.Terms = newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
-			rev.Terms.Serial, rev.Terms.Renew, rev.Terms.AssessmentRevision = 1, true, rev.AssessmentRevision
+			rev.Terms.Serial, rev.Terms.AssessmentRevision = 1, rev.AssessmentRevision
+			event := successor
+			if errors.Is(verifyErr, errCSVPublicationGone) {
+				event = referenceGone
+			}
+			rev.Terms.transitionTerms(event)
 			if _, e := persist(); e != nil {
 				return CSVRevision{}, e
 			}

@@ -91,6 +91,20 @@ func (c Coordinator) ResumeCSVCatalog(ctx context.Context, i orchestration.Ident
 func (w TableWorkState) RepinCSV(item TableReviewItem, pin CSVPin) TableWorkState {
 	next := TableWorkState{Started: w.Started, Attempts: w.Attempts, Intent: w.Intent, Reformulations: w.Reformulations, Stage: BatchPublished}
 	c := item.Disposition.Preferred
+	if c == nil && item.Disposition.Kind == "OPEN" && (item.Disposition.ReasonCode == "EVIDENCE_PENDING" || item.Disposition.ReasonCode == "ROW_CLASS_REQUIRED") && w.Stage == TableAssess && len(w.Options) == 1 {
+		option := w.Options[0]
+		if option.Target != nil && option.Target.Ordinal == item.Ordinal {
+			if option.Publication != nil {
+				pub := *option.Publication
+				pub.PublicationSetID = pin.Catalog.PublicationSetID
+				option.Publication = &pub
+			}
+			next.Stage = TableAssess
+			next.Options = []TableWorkOption{option}
+			next.Sources = next.Options
+		}
+		return next
+	}
 	if c == nil || c.Verdict != "FIT" {
 		return next
 	}
@@ -106,5 +120,17 @@ func (w TableWorkState) RepinCSV(item TableReviewItem, pin CSVPin) TableWorkStat
 	next.Stage = TableAssess
 	next.Options = []TableWorkOption{option}
 	next.Sources = next.Options
+	return next
+}
+
+// Changing the subject invalidates the FIT, not the human's choice of
+// property. The worker must prove the same destination for the new class.
+func (item TableReviewItem) RecheckClass(pin CSVPin, class string) TableWorkState {
+	next := item.Search.RepinCSV(item, pin)
+	if len(next.Options) == 1 {
+		target := *next.Options[0].Target
+		target.SubjectRef = class
+		next.Options[0].Target = &target
+	}
 	return next
 }

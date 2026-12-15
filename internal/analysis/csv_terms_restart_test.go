@@ -65,8 +65,9 @@ func TestCSVLiveRestart(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	active := map[string]PublishedMatch{}
 	var catalog RowCatalog
-	for _, domain := range []string{"Innesto", "Sismogramma", "Chiave", "Ordinaria", "Parziale", "Rifiuto", "Pubblicata"} {
+	for _, domain := range []string{"Innesto", "Sismogramma", "Chiave", "Ordinaria", "Parziale", "ParzialeConResiduo", "Rifiuto", "Pubblicata", "Conflitto", "Piano"} {
 		t.Run(domain, func(t *testing.T) {
+			partial := domain == "Parziale" || domain == "ParzialeConResiduo"
 			d, items, snap, i, ctx := interactiveCSV(t)
 			_, _, reading := csvFixture(t)
 			i.Scopes = append(i.Scopes, csvOpen, csvRead, csvReview, "ouf.semantic.consultation.read", "ouf.semantic.proposal.read", "ouf.semantic.approval.request", "ouf.semantic.review.prepare")
@@ -112,9 +113,9 @@ func TestCSVLiveRestart(t *testing.T) {
 			if len(active) == 0 {
 				publish("urn:specimen:Base")
 			}
-			if domain == "Chiave" || domain == "Ordinaria" {
+			if domain == "Chiave" || domain == "Ordinaria" || domain == "Rifiuto" {
 				publish(root)
-				publish(props[map[string]int{"Chiave": 1, "Ordinaria": 0}[domain]])
+				publish(props[map[string]int{"Chiave": 1, "Ordinaria": 0, "Rifiuto": 0}[domain]])
 			}
 			if domain == "Pubblicata" {
 				publish(root)
@@ -168,7 +169,7 @@ func TestCSVLiveRestart(t *testing.T) {
 				if res.BlockCode != "" {
 					t.Fatal(res.BlockCode)
 				}
-				if domain == "Parziale" && n == 1 {
+				if partial && n == 1 {
 					other := TableWorkOption{TermRef: root + ":lettura", RequestID: option.RequestID, CandidateID: uuid.NewString()}
 					res.State.Options = []TableWorkOption{other}
 					raw, _ = json.Marshal(liveAssessment(root, other.TermRef, active))
@@ -186,9 +187,15 @@ func TestCSVLiveRestart(t *testing.T) {
 			cmd := &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: reading}
 			batch := uuid.NewString()
 			limit := 100
-			if domain == "Sismogramma" {
+			if domain == "Sismogramma" || domain == "ParzialeConResiduo" {
 				limit = 2
 			}
+			if domain == "Piano" {
+				cmd.Reading.Key = nil
+				cmd.Reading.Groups = []CSVGroup{{ID: "all", Action: "INCLUDE", When: []CSVCondition{}, ClassIRI: root + ":Gruppo", Key: reading.Key, Scope: "LOT", Reason: reading.Reason}}
+			}
+			conflicts := 0
+			var residual []CSVTermUse
 			end := time.Now().UTC().Add(time.Hour)
 			rest := uuid.NewString()
 			var firstDecision csvObject
@@ -318,11 +325,30 @@ func TestCSVLiveRestart(t *testing.T) {
 				}
 				switch j.Stage {
 				case "CONTEXT":
+					if domain == "Conflitto" && adds > 0 {
+						return reply(reviewPage(d.AnalysisID, batch, "COLLECTING", "", end, j.Missing[:adds], "", 0, limit, "", 0))
+					}
+					if len(residual) > 0 {
+						return reply(reviewPage(d.AnalysisID, rest, "COLLECTING", "", end, residual, "", 0, limit, "", 0))
+					}
 					if firstDecision != nil {
 						return reply(firstDecision)
 					}
 					return reply(reviewPage(d.AnalysisID, "", "NONE", "", end, nil, "", 0, limit, "", 0))
 				case "ADOPT":
+					if domain == "Conflitto" && conflicts < 3 && adds == 1 {
+						conflicts++
+						ownerVersion++
+						pin.Version++
+						catalog.Hash = "sha256:" + Digest(conflicts)
+						catalog.PublicationSetID = uuid.NewString()
+						pin.Catalog = catalog
+						for id, p := range active {
+							p.PublicationSetID = catalog.PublicationSetID
+							active[id] = p
+						}
+						return orchestration.GatewayResponse{Status: 409}, nil
+					}
 					adopts++
 					term := j.Missing[j.Index]
 					candidate := items[term.Ordinal].Disposition.Preferred
@@ -348,6 +374,9 @@ func TestCSVLiveRestart(t *testing.T) {
 					adds++
 					body = reviewPage(d.AnalysisID, batch, "COLLECTING", "", end, j.Missing[:j.Index+1], "", 0, limit, "", 0)
 				case "CHECK":
+					if j.BatchID == rest && j.Submitted == 0 && adds == 3 {
+						return reply(reviewPage(d.AnalysisID, rest, "COLLECTING", "", end, residual, "", j.Offset, limit, "", 0))
+					}
 					body = reviewPage(d.AnalysisID, j.BatchID, "COLLECTING", "", end, j.Missing[j.Submitted:], "", j.Offset, limit, "", 0)
 				case "SUBMIT", "REVIEW":
 					stop := min(j.Submitted+limit, len(j.Missing))
@@ -359,11 +388,13 @@ func TestCSVLiveRestart(t *testing.T) {
 						}
 						return reply(reviewPage(d.AnalysisID, j.BatchID, "UNDER_REVIEW", "", end, terms, "", 0, limit, rest, len(j.Missing)-stop))
 					}
-					catalog.Hash = "sha256:" + Digest([]any{domain, submits})
-					catalog.PublicationSetID = uuid.NewString()
+					if domain != "Rifiuto" {
+						catalog.Hash = "sha256:" + Digest([]any{domain, submits})
+						catalog.PublicationSetID = uuid.NewString()
+					}
 					reject := ""
 					for _, term := range terms {
-						if (domain == "Rifiuto" || domain == "Parziale") && term.SemanticID == root+":misura" {
+						if (domain == "Rifiuto" || partial) && term.SemanticID == root+":misura" {
 							reject = term.RevisionID
 							continue
 						}
@@ -373,13 +404,16 @@ func TestCSVLiveRestart(t *testing.T) {
 						v.PublicationSetID = catalog.PublicationSetID
 						active[k] = v
 					}
-					pin.Version++
-					ownerVersion++
+					if domain != "Rifiuto" {
+						pin.Version++
+						ownerVersion++
+					}
 					pin.Catalog = catalog
 					approved = reject == "" && stop == len(j.Missing)
 					body = reviewPage(d.AnalysisID, j.BatchID, "DECIDED", catalog.PublicationSetID, end, terms, reject, j.Offset, limit, rest, len(j.Missing)-stop)
 					if reject != "" {
 						firstDecision = body
+						residual = append(residual, j.Missing[stop:]...)
 					}
 				case "ASSESS":
 					key := Digest([]any{i.TenantID, i.PrincipalID, args["analysisId"], args["expectedRevision"], args["target"].(csvObject)["ordinal"], args["candidate"], pin, props[j.Index]})
@@ -407,7 +441,15 @@ func TestCSVLiveRestart(t *testing.T) {
 				c := Coordinator{Manifest: snap, Store: store, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
 				before, _ := json.Marshal(store.draft.Terms)
 				rev, err := c.CSVStep(ctx, i, store.draft.Start, cmd)
-				if domain == "Parziale" && !lost["ASSESS"] && priorStage(before) == "ASSESS" && err == nil && rev.Terms.Index == 1 {
+				if err == nil && cmd != nil && rev.Terms != nil {
+					prior := Digest(store.draft.Terms)
+					calls := len(bridge.calls)
+					replayed, e := c.CSVStep(ctx, i, store.draft.Start, cmd)
+					if e != nil || replayed.Terms == nil || Digest(store.draft.Terms) != prior || len(bridge.calls) != calls {
+						t.Fatal("command replay advanced work", e)
+					}
+				}
+				if partial && !lost["ASSESS"] && priorStage(before) == "ASSESS" && err == nil && rev.Terms.Index == 1 {
 					lost["ASSESS"] = true
 					store.draft.Terms = nil
 					if json.Unmarshal(before, &store.draft.Terms) != nil {
@@ -443,10 +485,33 @@ func TestCSVLiveRestart(t *testing.T) {
 					store.draft.Terms.Due = time.Time{}
 				}
 				if rev.Terms != nil && rev.Terms.Stage == "CHANGE" {
+					if domain == "Piano" {
+						if rev.Terms.Reason != "CSV_TERM_PROOF_REQUIRED" || priorStage(before) != "" {
+							t.Fatal("plan correction ignored", rev.Terms.Reason)
+						}
+						option := store.draft.CSVCorrection(items, nil).Terms.PlanOption
+						if option == nil || option.Groups[0].ClassIRI != root || store.draft.Terms.Command.Reading.Groups[0].ClassIRI == root {
+							t.Fatal("missing or destructive plan correction")
+						}
+						cmd = &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: rev.Terms.Command.CommandKey, Reading: *option}
+						if _, e := c.CSVStep(ctx, i, store.draft.Start, cmd); e != ErrKeyReuse {
+							t.Fatal("plan key reuse", e)
+						}
+						cmd.CommandKey = uuid.NewString()
+						stale := *cmd
+						stale.ExpectedRevision--
+						if _, e := c.CSVStep(ctx, i, store.draft.Start, &stale); e != ErrConflict {
+							t.Fatal("stale revision", e)
+						}
+						continue
+					}
 					if firstDecision == nil || proposals != 0 || submits != 1 || rev.Terms.Index != 1 {
 						t.Fatal("wrong rejection", rev.Terms.Index, rev.Reasons)
 					}
 					if domain == "Rifiuto" {
+						if len(rev.Terms.Missing) != 1 || rev.Terms.Missing[0].Outcome != "REJECTED" || pin.Version != 1 {
+							t.Fatal("not a full refusal")
+						}
 						return
 					}
 					// The human selects a different FIT for the rejected property.
@@ -456,13 +521,17 @@ func TestCSVLiveRestart(t *testing.T) {
 						t.Fatal("unavailable alternative")
 					}
 					props[1] = choice.TermRef
-					rejected.Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &choice, Alternatives: []TableCandidate{*rejected.Disposition.Preferred}}
+					selection, ok := rev.Terms.SelectFIT(rejected.Search, choice.AssessRef, time.Now())
+					if !ok || selection.Preferred.TermRef != choice.TermRef {
+						t.Fatal("unexecutable FIT")
+					}
+					rejected.Disposition = selection
 					store.draft.Revision++
 					cmd = &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: store.draft.Revision, CommandKey: uuid.NewString(), Reading: reading}
-					batch = uuid.NewString()
+					batch = rest
 					continue
 				}
-				if rev.Terms != nil && rev.Terms.Stage == "READY" && (domain == "Parziale" || domain == "Pubblicata") && !expired {
+				if rev.Terms != nil && rev.Terms.Stage == "READY" && (partial || domain == "Pubblicata") && !expired {
 					expired = true
 					for k, a := range receipts {
 						a.ExpiresAt = time.Now().Add(-time.Minute)
@@ -489,6 +558,9 @@ func TestCSVLiveRestart(t *testing.T) {
 					t.Fatal("budget restarted")
 				}
 				if rev.State == "PASS" {
+					if domain == "Conflitto" && (conflicts != 3 || rev.Attempts != 0) {
+						t.Fatal("conflict budget", conflicts, rev.Attempts)
+					}
 					if domain == "Sismogramma" && !repinned {
 						repinned = true
 						ownerVersion = 11
@@ -517,7 +589,7 @@ func TestCSVLiveRestart(t *testing.T) {
 					if domain == "Sismogramma" {
 						wantSubmits = 2
 					}
-					if domain == "Parziale" {
+					if partial {
 						want, wantSubmits = 4, 2
 						if !assessmentReplay || !expired || len(receipts) != 6 || !strings.Contains(string(rev.Basis), props[1]) {
 							t.Fatal("missing renewal", len(receipts), assessmentReplay)

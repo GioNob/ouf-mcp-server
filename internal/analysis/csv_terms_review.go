@@ -46,6 +46,12 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 			return ErrProfile
 		}
 		switch b.State {
+		case "COLLECTING":
+			if j.Added <= 0 || b.ItemCount != j.Added || b.ReviewBatchID != j.BatchID || !CanonicalUUID(j.BatchID) || b.AllowedActions[0] != "SUBMIT_REVIEW" || min(100, b.MaxItems) != j.Limit {
+				return ErrConflict
+			}
+			// The context read itself contains page zero of the collection.
+			j.transitionTerms(contextCollected)
 		case "NONE":
 			if b.ItemCount != 0 || len(b.Items) != 0 || b.ReviewBatchID != "" || b.AllowedActions[0] != "NONE" {
 				return ErrConflict
@@ -57,9 +63,14 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 		default:
 			return ErrConflict
 		}
-		j.Limit = min(100, b.MaxItems)
-		j.Stage = "ADOPT"
-		return nil
+		if b.State != "COLLECTING" {
+			if j.Added != 0 || j.BatchID != "" {
+				return ErrConflict
+			}
+			j.Limit = min(100, b.MaxItems)
+			j.transitionTerms(contextEmpty)
+			return nil
+		}
 	}
 	if b.Kind != "REVIEW_BATCH" || !CanonicalUUID(b.ReviewBatchID) || j.BatchID != "" && b.ReviewBatchID != j.BatchID || min(100, b.MaxItems) != j.Limit {
 		return ErrConflict
@@ -67,7 +78,11 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 	if j.Stage == "CHECK" {
 		// Check the entire collection, including after an ADD whose response
 		// was lost. A context count alone does not establish membership.
-		if b.State != "COLLECTING" || b.ItemCount != len(j.Missing)-j.Submitted || b.ItemsOffset != j.Offset || len(b.Items) == 0 {
+		count := len(j.Missing) - j.Submitted
+		if j.Submitted == 0 && j.Added > 0 {
+			count = j.Added
+		}
+		if b.State != "COLLECTING" || b.ItemCount != count || b.ItemsOffset != j.Offset || len(b.Items) == 0 {
 			return ErrConflict
 		}
 		if !ValidBatchHash(b.Version) || j.Offset > 0 && j.PageVersion != b.Version {
@@ -78,7 +93,7 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 			j.Checked = map[string]bool{}
 		}
 		for _, item := range b.Items {
-			if j.Checked[item.RevisionID] || item.ItemState != "COLLECTED" {
+			if !CanonicalUUID(item.RevisionID) || j.Checked[item.RevisionID] || item.ItemState != "COLLECTED" {
 				return ErrConflict
 			}
 			for _, t := range j.Missing {
@@ -101,7 +116,10 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 		if j.Offset != b.ItemCount {
 			return ErrProfile
 		}
-		j.Offset, j.Checked, j.Stage, j.PageVersion = 0, nil, "SUBMIT", ""
+		if j.Added == 0 {
+			j.Added = len(j.Missing)
+		}
+		j.transitionTerms(checkedBatch)
 		return nil
 	}
 	if j.Stage == "ADD" {
@@ -109,13 +127,7 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 			return ErrConflict
 		}
 		j.BatchID = b.ReviewBatchID
-		j.Index++
-		j.Added = j.Index
-		j.Effect = TableReviewEffect{}
-		j.Stage = "ADOPT"
-		if j.Index == len(j.Missing) {
-			j.Stage = "CHECK"
-		}
+		j.transitionTerms(addedTerm)
 		return nil
 	}
 	if b.ItemCount <= 0 || b.ItemCount > j.Limit || j.Submitted+b.ItemCount > len(j.Missing) {
@@ -126,10 +138,9 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 			return ErrConflict
 		}
 		j.RemainingBatchID, j.Remaining = b.RemainingBatchID, b.RemainingCount
-		j.BatchNumber++
-		j.Stage = "REVIEW"
+		j.transitionTerms(submittedBatch)
 	}
-	if j.Submitted+b.ItemCount+j.Remaining != len(j.Missing) {
+	if j.Stage != "REVIEW" || j.Remaining != b.RemainingCount || j.RemainingBatchID != b.RemainingBatchID || j.Submitted+b.ItemCount+j.Remaining != len(j.Missing) {
 		return ErrConflict
 	}
 	switch b.State {
@@ -194,7 +205,6 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 	if j.Offset != b.ItemCount {
 		return ErrProfile
 	}
-	j.Offset, j.PageVersion = 0, ""
 	var got csvOutcomes
 	first := -1
 	for _, t := range j.Missing {
@@ -218,16 +228,18 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 	if got != b.Counts {
 		return ErrConflict
 	}
+	event := approvedBatch
 	if first >= 0 {
-		j.Stage, j.Reason, j.Index = "CHANGE", "CSV_TERMS_REJECTED", first
-		return nil
+		j.Index = first
+		event = partialBatch
+		if got.Published == 0 {
+			event = refusedBatch
+		}
+		if j.Remaining > 0 {
+			event = partialWithTail
+		}
 	}
-	j.Submitted += b.ItemCount
-	j.Stage = "PIN"
-	j.AwaitPin = true
-	if j.Remaining > 0 {
-		j.Stage, j.BatchID = "CHECK", j.RemainingBatchID
-	}
+	j.transitionTerms(event)
 	return nil
 }
 
@@ -282,7 +294,7 @@ func (j *CSVTerms) adopted(raw []byte, read bool, items []TableReviewItem) error
 	}
 	t.RevisionID, t.Version = a.RevisionID, a.SemanticVersion
 	j.Effect = TableReviewEffect{Stage: "VALIDATE", RevisionID: a.RevisionID, Version: *a.ExpectedRowVersion}
-	j.Stage = "VALIDATE"
+	j.transitionTerms(adoptedTerm)
 	return nil
 }
 
@@ -292,7 +304,7 @@ func (j *CSVTerms) semantic(ctx context.Context, w BatchWorker, i orchestration.
 	read := resume.Action() == orchestration.ReadReceipt
 	// An expired proof may already have been consumed just before a crash.
 	// Only an empty admission ledger permits replacement of its assessment.
-	if j.Stage == "ADOPT" && !read && !time.Now().Before(job.Disposition.Preferred.ExpiresAt) {
+	if j.Stage == "ADOPT" && !read && (j.LookupAdoption || !time.Now().Before(job.Disposition.Preferred.ExpiresAt)) {
 		resume = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeAdoption, PriorUnknown: true})
 	}
 	lookup := resume.Action() == orchestration.Lookup
@@ -317,6 +329,9 @@ func (j *CSVTerms) semantic(ctx context.Context, w BatchWorker, i orchestration.
 	}
 	result, err := w.executeTableReview(ctx, i, sum, &d.Start, tool, args, key, ErrConflict, lookup, adoptionContext(job))
 	if lookup && errors.Is(err, orchestration.ErrAttemptNotFound) {
+		if j.LookupAdoption {
+			return ErrConflict
+		}
 		return ErrTableAssessmentExpired
 	}
 	decision := result.Decision
@@ -325,7 +340,9 @@ func (j *CSVTerms) semantic(ctx context.Context, w BatchWorker, i orchestration.
 	}
 	switch decision.Action() {
 	case orchestration.ReadReceipt:
-		j.Effect.Sent = true
+		if j.transitionTerms(readTermReceipt) != saveTerms {
+			return ErrConflict
+		}
 		return nil
 	case orchestration.Wait:
 		if mutation && decision.State() != orchestration.Running {
@@ -337,13 +354,24 @@ func (j *CSVTerms) semantic(ctx context.Context, w BatchWorker, i orchestration.
 		return &BatchMandateError{decision}
 	case orchestration.Accept, orchestration.Proceed:
 	default:
+		if j.Stage == "ADOPT" && !read && !decision.Uncertain() && catalogConflict(decision.Observation()) {
+			event := catalogConflict409
+			if decision.Observation().Status == 404 {
+				event = referenceGone
+			}
+			if errors.Is(decision.Diagnosis(), ErrTableAssessBindingStale) {
+				event = successor
+			}
+			if j.transitionTerms(event) == saveTerms {
+				return nil
+			}
+		}
 		return attemptFailure(decision, err)
 	}
 	if err != nil || result.Problem != nil {
 		return ErrConflict
 	}
 	j.Slot = 0
-	j.Effect.Sent = false
 	switch j.Stage {
 	case "ADOPT":
 		return j.adopted(result.Body, read, items)
@@ -352,8 +380,10 @@ func (j *CSVTerms) semantic(ctx context.Context, w BatchWorker, i orchestration.
 			return ErrProfile
 		}
 		j.Effect = job.Effect
-		j.Effect.Sent = false
-		j.Stage = j.Effect.Stage
+		if j.Effect.Stage != "ADD" {
+			return ErrProfile
+		}
+		j.transitionTerms(validatedTerm)
 		return nil
 	default:
 		return j.observeBatch(d, result.Body)

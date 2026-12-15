@@ -109,16 +109,26 @@ type ownerPlan struct {
 		Path []struct{ PropertyIri, ClassIri string }
 	}
 	Leaves []struct {
-		Action string
-		Target struct{ PropertyIri string }
+		Action, PolicyRef string
+		Target            struct{ PropertyIri string }
 	}
 }
 
 func (p ownerPlan) required() ([]string, error) {
-	if p.Roots["dataset"] != csvDataset {
+	// RowV2.columnPolicy inspects the CSV leaves, not the current flag.
+	policy := false
+	for _, leaf := range p.Leaves {
+		policy = policy || leaf.PolicyRef == testPolicy
+	}
+	if policy && p.Roots["dataset"] != csvDataset {
 		return nil, ErrProfile
 	}
 	terms := map[string]bool{p.Roots["record"]: true}
+	if !policy {
+		for _, root := range p.Roots {
+			terms[root] = true
+		}
+	}
 	for _, g := range p.Groups {
 		if g.Action == "INCLUDE" {
 			terms[g.ClassIRI] = true
@@ -217,6 +227,24 @@ func TestCSVLiveCatalogCheck(t *testing.T) {
 	if renewed.Stage != TableAssess || renewed.Attempts != 3 || renewed.Started != state.Started || renewed.AssessmentPending || renewed.AssessmentDigest != "" || renewed.Options[0].Publication.RevisionID != pub.RevisionID || renewed.Options[0].Publication.PublicationSetID != pin.Catalog.PublicationSetID {
 		t.Fatal("selection or budget lost")
 	}
+	for range 5 {
+		pin.Version++
+		pin.Catalog.PublicationSetID = uuid.NewString()
+		raw, _ := json.Marshal(renewed)
+		var saved TableWorkState
+		if json.Unmarshal(raw, &saved) != nil {
+			t.Fatal("reload")
+		}
+		renewed = saved.RepinCSV(TableReviewItem{Disposition: TableDisposition{Kind: "OPEN", ReasonCode: "EVIDENCE_PENDING"}}, pin)
+		if renewed.Stage != TableAssess || len(renewed.Options) != 1 || renewed.Options[0].Publication.PublicationSetID != pin.Catalog.PublicationSetID || renewed.Options[0].Publication.RevisionID != pub.RevisionID || renewed.Options[0].Target == nil || renewed.Attempts != 3 {
+			t.Fatal("lost FIT on consecutive successor")
+		}
+	}
+	item := TableReviewItem{Disposition: TableDisposition{Kind: "OPEN", ReasonCode: "EVIDENCE_PENDING"}, Search: renewed}
+	retargeted := item.RecheckClass(pin, "urn:other")
+	if len(retargeted.Options) != 1 || retargeted.Options[0].Target.SubjectRef != "urn:other" || retargeted.Options[0].Publication.RevisionID != pub.RevisionID || renewed.Options[0].Target.SubjectRef == "urn:other" || retargeted.Attempts != 3 {
+		t.Fatal("class change lost or mutated the retained destination")
+	}
 }
 
 func TestCSVLiveWorkerConflict(t *testing.T) {
@@ -236,7 +264,7 @@ func TestCSVLiveWorkerConflict(t *testing.T) {
 		return results[0]
 	}
 	result := run(orchestration.GatewayResponse{Status: 409})
-	if result.BlockCode != "" || !result.CheckCatalog || !result.Due.After(now) || result.State.Attempts != 3 || !result.State.Started.Equal(state.Started) {
+	if result.BlockCode != "" || !result.CheckCatalog || !result.Due.After(now) || result.State.Attempts != 2 || !result.State.Started.Equal(state.Started) {
 		t.Fatalf("unrecoverable assessment: %+v", result)
 	}
 	for _, r := range []orchestration.GatewayResponse{semanticProblem(403, "FORBIDDEN"), semanticProblem(409, "IDEMPOTENCY_KEY_REUSE")} {

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -81,7 +82,7 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 			if len(d.Items) == 0 {
 				return engine.BatchPageNext(tableReadArgs(d.AnalysisID), false)
 			}
-			if d.Terms != nil && d.Terms.Stage == "CHANGE" && d.Terms.Command.ExpectedRevision == d.Revision {
+			if d.Terms != nil && d.Terms.Stage == "CHANGE" && (d.Terms.Command.ExpectedRevision == d.Revision || d.Terms.Search != nil || d.Terms.Reason == "CSV_TERM_PROOF_REQUIRED") {
 				return engine.CSVTermAlternatives(d)
 			}
 			return engine.CSVDecision(d)
@@ -363,8 +364,28 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	if d.Start.CSV != nil && d.Phase == "DRAFT" && d.CSVState != "" && view == "STATUS" {
 		return s.csvStation(ctx, c, i, d.Start, nil, nil)
 	}
-	next := s.tableNext(ctx, d)
-	if next["reasonCode"] == "CSV_PLAN_REQUIRED" {
+	decision := d
+	if len(d.Items) > limit && d.Terms != nil && d.Terms.Stage == "CHANGE" {
+		// Reserve room for navigation, never for a page-local subset of
+		// decisions that would be replaced by the continuation cursor.
+		decision.Terms = nil
+	}
+	if j := d.Terms; manifest.CSVMissingTermsEnabled() && limit > 0 && d.Phase == "DRAFT" && j != nil && j.Stage == "CHANGE" && len(d.Items) <= limit {
+		csv, ok := c.Store.(analysis.CSVStore)
+		if !ok {
+			return batchUnavailable(id)
+		}
+		head, items, prev, e := csv.CSVSnapshot(ctx, scope, id, s.manifestChecksum)
+		if e != nil {
+			return s.tableMCPError(ctx, id, e)
+		}
+		if head.Revision != d.Revision || head.Terms == nil || head.Terms.Serial != j.Serial {
+			return s.tableMCPError(ctx, id, analysis.ErrExpired)
+		}
+		decision = d.CSVCorrection(items, prev)
+	}
+	next := s.tableNext(ctx, decision)
+	if next["reasonCode"] == "CSV_PLAN_REQUIRED" || next["reasonCode"] == "CSV_TERM_PROOF_REQUIRED" {
 		d.ProposalKey = s.engine(ctx).CSVPlanKey(d)
 	}
 	d, err = s.packTablePage(d, limit, func(last int) string {

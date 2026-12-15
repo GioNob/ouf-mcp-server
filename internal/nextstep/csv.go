@@ -147,7 +147,11 @@ func (e Engine) CSVPlanKey(d analysis.TableDraft) string {
 	if e.CommandKey == nil {
 		return ""
 	}
-	return e.CommandKey("source.analysis.decide", Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "rowAction": "PROPOSE"}, nil, nil)
+	var previous Object
+	if j := d.Terms; j != nil && j.Stage == "CHANGE" && manifest.CSVMissingTermsEnabled() {
+		previous = Object{"commandKey": j.Command.CommandKey}
+	}
+	return e.CommandKey("source.analysis.decide", Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "rowAction": "PROPOSE"}, nil, previous)
 }
 
 func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyError) Object {

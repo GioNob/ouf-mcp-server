@@ -27,7 +27,17 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 	rejected := map[string]bool{}
 	msg := "Manca una proprietà adatta. Cerca un altro significato per la colonna oppure motiva l’esclusione."
 	if code == "CSV_TERM_PROOF_REQUIRED" {
-		msg = "Manca una prova per " + j.Unproven + ". Chiarisci la classe del gruppo o il percorso del nodo nel piano CSV."
+		msg = "Manca una prova per " + j.Unproven + ". Chiarisci la classe del gruppo o il percorso del nodo. Correggi solo csvPlan e usa source.analysis.decide con rowAction PROPOSE, la revisione corrente e la nuova proposalKey della bozza."
+		if j.PlanOption != nil {
+			args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": e.CSVPlanKey(d), "rowAction": "PROPOSE", "csvPlan": j.PlanOption}
+			if e.Valid != nil && e.Valid(tool, args) {
+				options = append(options, alternative(tool, args, code, "Usa la classe della riga per il gruppo solo se la persona conferma che ha lo stesso significato."))
+			}
+		}
+		if len(options) == 0 {
+			options = append(options, alternative("source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, code, "Rileggi le colonne per correggere il piano CSV."))
+		}
+		return draftDecision(code, msg, options)
 	}
 	if code == "CSV_TERMS_REJECTED" {
 		msg = "La scheda non è stata approvata per intero. Scegli un’altra definizione senza riproporre i termini rifiutati."
@@ -43,11 +53,18 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 			}
 		}
 	}
-	for _, c := range d.RowClass.Candidates {
-		if c.ClassRef != d.RowClass.ClassRef && d.Start.CSV.UsableClass(c) {
-			add(Object{"rowClassChoice": Object{"action": "SELECT", "classRef": c.ClassRef}}, c.Meaning())
-			break
+	for _, t := range j.Refused {
+		rejected[t.SemanticID] = true
+	}
+	if d.RowClass.ClassRef != "" && rejected[d.RowClass.ClassRef] {
+		for _, c := range d.RowClass.Candidates {
+			if !rejected[c.ClassRef] && d.Start.CSV.UsableClass(c) {
+				add(Object{"rowClassChoice": Object{"action": "SELECT", "classRef": c.ClassRef}}, c.Meaning())
+				break
+			}
 		}
+		add(Object{"rowClassChoice": Object{"action": "ABSTAIN"}}, "Chiarisci il significato della riga. Indica in reason una nuova descrizione per cercare altre classi.")
+		return draftDecision(code, msg, options)
 	}
 	for _, item := range d.Items {
 		if code == "CSV_TERMS_REJECTED" {
@@ -62,6 +79,11 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 		msg += fmt.Sprintf(" Colonna interessata “%s”.", item.Name)
 		change := func(v Object, label string) { v["ordinal"] = ordinal; add(Object{"decisions": []Object{v}}, label) }
 		for _, a := range item.Disposition.Alternatives {
+			if j.Search != nil {
+				if _, ok := j.SelectFIT(*j.Search, a.AssessRef, e.clock()); !ok {
+					continue
+				}
+			}
 			if a.Verdict == "FIT" && e.clock().Before(a.ExpiresAt) && !rejected[a.TermRef] && !slices.ContainsFunc(a.Terms, func(t analysis.CSVTerm) bool { return rejected[t.SemanticID] }) {
 				change(Object{"action": "ADOPT", "assessRef": a.AssessRef}, "Valuta la proprietà alternativa "+a.TermRef)
 				break
@@ -72,11 +94,15 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 			key = key || slices.Contains(g.Key, item.Name)
 		}
 		if key {
-			change(Object{"action": "REFORMULATE", "intent": "codice identificativo"}, "Cerca un’altra proprietà identificativa per la chiave.")
+			if intent := j.Reformulation(item.Name, e.clock()); intent != "" {
+				change(Object{"action": "REFORMULATE", "intent": intent}, "Cerca un’altra proprietà identificativa per la chiave.")
+			}
 		} else {
-			change(Object{"action": "EXCLUDE", "reason": msg}, "Escludi questa colonna solo se non serve al modello. Il motivo sarà visibile nella THS.")
+			change(Object{"action": "EXCLUDE", "reason": "La proprietà non è disponibile e la colonna non serve al modello."}, "Escludi questa colonna solo se non serve al modello. Il motivo sarà visibile nella THS.")
 		}
 	}
-	add(Object{"rowClassChoice": Object{"action": "ABSTAIN"}}, "Chiarisci il significato della riga. Indica in reason una nuova descrizione per cercare altre classi.")
+	if len(options) == 0 {
+		return ManualBlock(code, msg+" Verifica la chiave e correggi il piano CSV.", "AGENT")
+	}
 	return draftDecision(code, msg, options)
 }

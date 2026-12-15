@@ -173,6 +173,21 @@ func (s *Store) FinishTableWork(ctx context.Context, job analysis.TableWork, res
 	}
 	id := job.Start.ID
 	if results[0].CheckCatalog && block == "" {
+		// BeginTableDispatch charged every member under this fence. Restore
+		// their retry counters atomically with the delegated probe.
+		for _, result := range results {
+			if !result.CheckCatalog {
+				return analysis.ErrConflict
+			}
+			if result.Ordinal < 0 {
+				_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=$2 where analysis_id=$1`, id, result.State)
+			} else {
+				_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set work=$3 where analysis_id=$1 and ordinal=$2`, id, result.Ordinal, result.State)
+			}
+			if err != nil {
+				return err
+			}
+		}
 		r := results[0]
 		check := analysis.CSVCatalogCheck{Ordinal: r.Ordinal, Started: r.State.Started, Attempts: r.State.Attempts}
 		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set reason_code=$2,revision=revision+1,

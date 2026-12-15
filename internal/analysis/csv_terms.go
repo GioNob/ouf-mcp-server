@@ -113,6 +113,12 @@ type CSVTermUse struct {
 // This journal precedes the first Onboarding revision. The original intent,
 // term order, owner receipts and retry clock survive process replacement.
 type CSVTerms struct {
+	Search                                                        *TableWorkState `json:"-"`
+	PlanOption                                                    *CSVReading     `json:"-"`
+	LookupAdoption, RequireSuccessor                              bool
+	Retained, Refused                                             []CSVTermUse
+	PriorIntents                                                  map[string]string
+	RowClass                                                      string
 	Checked                                                       map[string]bool
 	AwaitPin                                                      bool
 	Command                                                       CSVCommand
@@ -196,6 +202,7 @@ func collectCSVTerms(d TableDraft, items []TableReviewItem, cmd CSVCommand) (*CS
 }
 
 func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, error) {
+	j.RowClass = d.RowClass.ClassRef
 	b := d.Start.CSV
 	var m RowModel
 	m.Plan.Roots = map[string]string{"record": d.RowClass.ClassRef, "dataset": csvDataset}
@@ -223,7 +230,8 @@ func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, er
 		}
 		c := v.Preferred
 		if c == nil || c.Verdict != "FIT" {
-			j.Stage, j.Reason, j.Index = "CHANGE", "NO_FIT_CANDIDATE", n
+			j.Index = n
+			j.transitionTerms(noFit)
 			return j, nil
 		}
 		if item.Ordinal != n || c.SubjectRef != class.ClassRef || c.AssessmentBinding != tableAssessmentBinding(d.Start, c.SubjectRef, d.CatalogHash) || !b.validTerms(*c, v.Publication) {
@@ -264,7 +272,8 @@ func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, er
 				j.Renew = true
 				return j, nil
 			}
-			j.Stage, j.Reason, j.Unproven, j.Index = "CHANGE", "CSV_TERM_PROOF_REQUIRED", id, -1
+			j.Unproven = id
+			j.transitionTerms(unprovenTerm)
 			return j, nil
 		}
 		if !matchesTermKind(kinds[id], t.ArtifactType) {
@@ -431,13 +440,18 @@ func (j *CSVTerms) finishAssessment(d TableDraft, items []TableReviewItem) error
 				}
 			}
 		}
-		fresh, err := (&CSVTerms{Command: j.Command}).collect(d, selected)
+		fresh, err := (&CSVTerms{Command: j.Command, Stage: "PIN"}).collect(d, selected)
 		if err != nil {
 			return err
 		}
 		j.Required = fresh.Required
 		if fresh.Stage == "CHANGE" {
-			j.Stage, j.Reason, j.Unproven, j.Index = fresh.Stage, fresh.Reason, fresh.Unproven, fresh.Index
+			j.Unproven, j.Index = fresh.Unproven, fresh.Index
+			if fresh.Unproven != "" {
+				j.transitionTerms(unprovenTerm)
+			} else {
+				j.transitionTerms(noFit)
+			}
 			return nil
 		}
 		for _, t := range fresh.Missing {
@@ -447,30 +461,26 @@ func (j *CSVTerms) finishAssessment(d TableDraft, items []TableReviewItem) error
 				}
 			}
 		}
-		if len(fresh.Missing) > 0 {
-			if j.Added > len(fresh.Missing) {
-				return ErrConflict
+		collected := j.Retained
+		if j.Added > 0 {
+			collected = j.Missing[:j.Added]
+		}
+		if err := j.restoreCollection(fresh.Missing, collected); err != nil {
+			return err
+		}
+		j.Retained = nil
+		if len(j.Missing) > 0 {
+			j.checkRefusals()
+			if j.Stage == "CHANGE" {
+				return nil
 			}
-			for n := 0; n < j.Added; n++ {
-				if j.Missing[n].SemanticID != fresh.Missing[n].SemanticID {
-					return ErrConflict
-				}
-				fresh.Missing[n] = j.Missing[n]
-			}
-			j.Missing = fresh.Missing
-			j.Index = j.Added
-			j.Stage = "CONTEXT"
-			if j.Added > 0 {
-				j.Stage = "ADOPT"
-			}
-			j.Renew = false
+			j.transitionTerms(needContext)
 			return nil
 		}
-		if j.Added > 0 {
-			return ErrConflict
-		}
-		j.Missing = nil
 	}
-	j.Stage, j.Renew = "READY", false
-	return j.Install(&d, items)
+	if err := j.Install(&d, slices.Clone(items)); err != nil {
+		return err
+	}
+	j.transitionTerms(proofsComplete)
+	return nil
 }

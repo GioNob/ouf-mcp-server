@@ -358,6 +358,25 @@ func applyTableClass(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft,
 		disposition.ReasonCode = "EVIDENCE_PENDING"
 		due = &now
 	}
+	if draft.Terms != nil && draft.Terms.Stage == "CHANGE" && draft.Start.CSV != nil && manifest.CSVMissingTermsEnabled() {
+		items, err := tableReviewItems(ctx, tx, draft.AnalysisID)
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			if item.Disposition.Kind == "EXCLUDE" || item.Disposition.Kind == "NATIVE_KEY" {
+				continue
+			}
+			work := item.RecheckClass(draft.Start.CSV.Pin, choice.ClassRef)
+			if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3,work=$4,due_at=$5 where analysis_id=$1 and ordinal=$2`, draft.AnalysisID, item.Ordinal, disposition, work, due); err != nil {
+				return err
+			}
+			if due != nil {
+				draft.Phase, draft.Due, draft.Counts.Pending = "DISCOVERY", now, draft.Counts.Pending+1
+			}
+		}
+		return nil
+	}
 	tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$2,
  work=(work-ARRAY['stage','requestId','requestHash','discoveryBinding','completedCount','ownerEnd','options','assessments','sources','intent']) ||
    case when $3::timestamptz is null then '{}'::jsonb else jsonb_build_object('stage','PUBLISHED') end,due_at=$3
@@ -400,6 +419,16 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 		outcome := analysis.TableChangeOutcome{Ordinal: ordinal, Status: "RECORDED"}
 		switch c.Action {
 		case "ADOPT", "SELECT_ALTERNATIVE":
+			if j := draft.Terms; j != nil && j.Stage == "CHANGE" && manifest.CSVMissingTermsEnabled() {
+				var ok bool
+				disposition, ok = j.SelectFIT(state, c.AssessRef, now)
+				if !ok {
+					outcome.Status, outcome.ReasonCode = "REJECTED", "TABLE_ASSESSMENT_REQUIRED"
+					outcomes = append(outcomes, outcome)
+					continue
+				}
+				break
+			}
 			var found *analysis.TableCandidate
 			for _, a := range state.Assessments {
 				if a.AssessRef == c.AssessRef && a.Verdict == "FIT" && now.Before(a.ExpiresAt) {

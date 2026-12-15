@@ -70,12 +70,32 @@ func TestCSVLiveTermsEqualOnboarding(t *testing.T) {
 		m.Plan.Roots["dataset"], owner.Plan.Roots["dataset"] = csvDataset, csvDataset
 		owner.Plan.Groups = append(owner.Plan.Groups, CSVGroup{Action: "INCLUDE", ClassIRI: "urn:example:Subgroup"}, CSVGroup{Action: "EXCLUDE", ClassIRI: "urn:example:Excluded"})
 		got, _, err := csvPlanTerms(m, owner.Plan.Groups)
+		for i := range owner.Plan.Leaves {
+			owner.Plan.Leaves[i].PolicyRef = testPolicy
+		}
 		simulated, e := owner.Plan.required()
 		if e != nil || !slices.Equal(simulated, want) {
 			t.Fatalf("%s simulator %v != RowCsvTerms %v", name, simulated, want)
 		}
 		if err != nil || !slices.Equal(got, want) {
 			t.Fatalf("%s %v != %v", name, got, want)
+		}
+		for i := range owner.Plan.Leaves {
+			owner.Plan.Leaves[i].PolicyRef = ""
+		}
+		without, e := owner.Plan.required()
+		if e != nil || !slices.Equal(without, append([]string{csvDataset}, want...)) {
+			t.Errorf("%s missing DCAT in policy-free Onboarding request", name)
+		}
+		active := map[string]PublishedMatch{}
+		for _, iri := range got {
+			active[iri] = PublishedMatch{SemanticID: iri, RevisionID: uuid.NewString(), SemanticVersion: "1.0.0"}
+		}
+		if status, _ := termsReply(CSVPin{}, simulated, active); status != 200 {
+			t.Fatal("with policy")
+		}
+		if status, b := termsReply(CSVPin{}, without, active); status != 422 || b["code"] != "SEM_TERM_NOT_IN_RELEASE" {
+			t.Errorf("%s divergence hidden", name)
 		}
 		if status, b := termsReply(CSVPin{}, want, nil); status != 422 || b["code"] != "SEM_TERM_NOT_IN_RELEASE" {
 			t.Fatal("missing term accepted")

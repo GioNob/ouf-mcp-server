@@ -62,7 +62,8 @@ func TestCSV_N02_ConcurrentCheckpoint(t *testing.T) {
 				result <- ok
 			}()
 		}
-		if (<-result) == (<-result) {
+		first, second := <-result, <-result
+		if first == second {
 			t.Fatal("expected exactly one write", stage)
 		}
 	}
