@@ -177,6 +177,11 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 	}
 	// A transport failure or unverified acknowledgement can only lead to a
 	// receipt read. Keep the mutation's fence until reconciliation is durable.
+	if r.Decision.Action() == orchestration.Accept {
+		// The application rejected the 2xx receipt. Schedule a new read,
+		// retaining the owner's clock but not the transport acceptance.
+		r.Decision = orchestration.Decision{}
+	}
 	return w.delayEffect(job, r, err, maxTime(w.now().Add(5*time.Second), r.Observation.Due))
 }
 

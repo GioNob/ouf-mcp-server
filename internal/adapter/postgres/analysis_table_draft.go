@@ -460,9 +460,7 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			disposition = analysis.TableDisposition{Kind: "NATIVE_KEY", KeyRef: "sha256:" + analysis.Digest([]any{draft.ProfileRef, ordinal, meta.KeyEvidence}), KeyEvidence: meta.KeyEvidence}
 		case "REFORMULATE":
 			words := strings.Fields(c.Intent)
-			if draft.RowClass.ClassRef == "" || len(words) < 1 || len(words) > 3 || len(c.Intent) > 256 ||
-				state.Reformulations >= 7 || strings.EqualFold(state.Intent, c.Intent) || state.Attempts >= analysis.MaxRetryAttempts ||
-				(!state.Started.IsZero() && now.Sub(state.Started) >= 24*time.Hour) {
+			if draft.RowClass.ClassRef == "" || !state.CanReformulate(c.Intent, now) {
 				outcome.Status, outcome.ReasonCode = "REJECTED", "TABLE_REFORMULATION_UNAVAILABLE"
 				outcomes = append(outcomes, outcome)
 				continue

@@ -307,6 +307,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 			rev, e := BuildCSV(d, items, cmd.Reading, prev)
 			if e != nil {
+				var key *CSVKeyPropertyError
+				if errors.As(e, &key) {
+					key.alternatives(d, items, cmd.Reading, prev)
+				}
 				return zero, e
 			}
 			rev.Started = time.Now().UTC()

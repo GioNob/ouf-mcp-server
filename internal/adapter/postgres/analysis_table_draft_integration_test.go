@@ -214,6 +214,7 @@ func seedPendingTableDraft(t *testing.T, ctx context.Context, store *Store, scop
 	if err != nil {
 		t.Fatal(err)
 	}
+	saved.TableCatalogHash = start.TableCatalogHash
 	return saved
 }
 

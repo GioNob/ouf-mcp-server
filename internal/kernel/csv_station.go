@@ -15,6 +15,14 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 	id := start.ID
 	rev, err := c.CSVStep(ctx, i, start, cmd)
 
+	var key *analysis.CSVKeyPropertyError
+	if cmd != nil && errors.As(err, &key) {
+		body := nextstep.Object{"analysisId": id, "code": key.Error(), "column": key.Column, "retryable": false}
+		next := s.engine(ctx).CSVKeyDecision(*cmd, key)
+		result := localBatchResult(body, next)
+		result.IsError = true
+		return result
+	}
 	if cmd != nil && (errors.Is(err, analysis.ErrInvalid) || errors.Is(err, analysis.ErrProfile)) {
 		result := batchReadFailure(id, err)
 		step := s.engine(ctx).BatchPageNext(tableReadArgs(id), false)

@@ -38,6 +38,11 @@ func (*CSVOpeningWait) Error() string { return "CSV_OPENING_WAIT" }
 
 func openingFailure(err error, csv bool) error {
 	if csv {
+		// openCSVCommand already stored the jittered clock on this admission.
+		var saved *CSVOpeningWait
+		if errors.As(err, &saved) {
+			return saved
+		}
 		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Backoff: batchBackoff(1), Result: orchestration.Result{Decision: mandateDecision(err)}})
 		if d.Action() == orchestration.Wait {
 			return &CSVOpeningWait{d}

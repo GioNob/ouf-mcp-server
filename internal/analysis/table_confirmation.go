@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
@@ -14,6 +15,13 @@ type TableReviewItem struct {
 	Name, AccessLabel string
 	Disposition       TableDisposition
 	Effect            TableReviewEffect
+	Search            TableWorkState `json:"-"`
+}
+
+func (s TableWorkState) CanReformulate(intent string, now time.Time) bool {
+	words := strings.Fields(intent)
+	return len(words) > 0 && len(words) <= 3 && len(intent) <= 256 && !strings.EqualFold(s.Intent, intent) &&
+		s.Reformulations < 7 && retryBudget(func() time.Time { return now }, s.Attempts, s.Started).Action() == orchestration.Proceed
 }
 
 type TableVerifiedPublication struct {
@@ -54,8 +62,9 @@ func (w BatchWorker) verifyTableMapping(ctx context.Context, i orchestration.Ide
 			return err
 		}
 		if result.Problem != nil {
-			if checkpoint != nil {
-				return &BatchMandateError{orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReadOwner, Result: result})}
+			d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReadOwner, Result: result})
+			if checkpoint != nil || d.Action() == orchestration.Wait {
+				return &BatchMandateError{d}
 			}
 			return ErrUnavailable
 		}

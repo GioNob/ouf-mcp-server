@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -996,9 +999,135 @@ func (f *preflightStore) Reserve(ctx context.Context, in orchestration.Admission
 	}
 	return f.csvStore.Reserve(ctx, in)
 }
+
+type thsReviewStore struct {
+	*csvStore
+	analysis.TableMappingStore
+}
+
+func (s thsReviewStore) ReadTableDraft(context.Context, analysis.Scope, string, string, string, int, int, int64) (analysis.TableDraft, error) {
+	return s.draft, nil
+}
+func (s thsReviewStore) TableConfirmationItems(context.Context, analysis.Scope, string, string, int64) (analysis.TableDraft, []analysis.TableReviewItem, error) {
+	return s.draft, s.items, nil
+}
+
+func testReviewWaits(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, fixture *csvStore) {
+	fixtureGateway := service.Gateway
+	store := *fixture
+	service.Admission = &store
+	server, err := newWorkflowServer(mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil), snapshot, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.analysisService = &service
+	const prepare = "source.onboarding.review.prepare"
+	for _, name := range []string{"source.analysis.read", prepare} {
+		cap, _ := analysis.Find(snapshot, name)
+		registerGovernedTool(server, cap, snapshot, &service)
+	}
+	t.Run("draft-reason", func(t *testing.T) {
+		d := store.draft
+		d.Phase, d.Start.Mandate.State = "BLOCKED", "EXPIRED"
+		for _, code := range []string{analysis.TableBatchDisabled, "OWNER_REQUEST_FAILED"} {
+			d.Reason = code
+			if next := server.tableNext(ctx, d); next["reasonCode"] != code {
+				t.Error(next)
+			}
+		}
+	})
+	for _, state := range []string{"PASS", "IN_REVIEW"} {
+		t.Run(state, func(t *testing.T) {
+			store.Ledger = attemptledger.Ledger{}
+			store.head = &analysis.CSVRevision{State: state, Started: time.Now(), Revision: 1, OwnerVersion: 3, ChallengeRenewable: true, Delivery: analysis.CSVReceived}
+			reads, sends := 0, 0
+			service.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				switch r.CapabilityID {
+				case "ouf.managed-source.onboarding.read":
+					reads++
+					return attemptledger.Response(503, "OWNER_REQUEST_FAILED", "90"), nil
+				case "ouf.managed-source.onboarding.review.prepare":
+					sends++
+					return batchDecisionOwnerReply(map[string]any{})
+				}
+				return fixtureGateway.Execute(ctx, r, time.Second)
+			})
+			next := server.engine(ctx).CSVReview(store.start.ID, store.start.CSV.Pin, 3)
+			raw, _ := json.Marshal(next["arguments"])
+			floor := time.Now().Add(90 * time.Second)
+			for range 2 {
+				res, err := server.tools[prepare].run(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: raw}})
+				if err != nil || res == nil {
+					t.Fatal(err)
+				}
+				checkAttemptWait(t, ctx, server, res.Meta[batchNextMeta], floor, "source.analysis.read")
+				if reads != 1 || sends != 0 || store.head.Due.Before(floor) {
+					t.Errorf("reads %d sends %d due %v result %v", reads, sends, store.head.Due, res.StructuredContent)
+				}
+			}
+		})
+	}
+	service.Admission = thsReviewStore{csvStore: &store}
+	i.Scopes = append(slices.Clone(i.Scopes), "ouf.source.analysis.table-review.read", "ouf.source.analysis.table-review.patch", "ouf.source.analysis.table-review.submit", "ouf.source.analysis.table-review.confirm", "ouf.semantic.search")
+	t.Setenv(analysis.TableCatalogSetting, store.draft.CatalogHash)
+	for _, action := range []string{"patch", "submit", "confirm", "denied", "availability", "read"} {
+		t.Run(action, func(t *testing.T) {
+			store.Ledger = attemptledger.Ledger{}
+			d := &store.draft
+			d.Start.CSV = nil
+			d.Phase, d.SemanticPrepared, d.SemanticBatchID, d.MappingHash = "SUBMITTED", true, uuid.NewString(), "mapping"
+			service.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				return attemptledger.Response(503, "OWNER_REQUEST_FAILED", "60"), nil
+			})
+			call := ctx
+			cmd := analysis.TableCommand{Key: uuid.NewString(), Revision: d.Revision}
+			path, method := "/"+action, http.MethodPost
+			d.Reason = ""
+			switch action {
+			case "read":
+				path, method = "", http.MethodGet
+			case "availability":
+				path, d.Reason = "/submit", analysis.TableBatchDisabled
+			case "patch", "denied":
+				path = "/patch"
+				cmd.Changes = []analysis.TableChange{{Action: "REOPEN", Ordinal: new(int)}}
+				if action == "patch" {
+					call = analysis.WithBatchMandateGateway(ctx, &pausedMandate{})
+				} else {
+					call = analysis.WithBatchMandateGateway(ctx, &mandateTestIssuer{})
+				}
+			case "confirm":
+				cmd.MappingHash = d.MappingHash
+			}
+			raw, _ := json.Marshal(cmd)
+			req := httptest.NewRequestWithContext(call, method, TableReviewOwnerPath+uuid.NewString()+path, strings.NewReader(string(raw)))
+			rec := httptest.NewRecorder()
+			floor := time.Now().Add(time.Minute)
+			server.tableReviewHTTP(rec, req, requestIdentity{Identity: i})
+			var body struct {
+				Retryable bool
+				NotBefore string
+			}
+			json.Unmarshal(rec.Body.Bytes(), &body)
+			if action == "denied" {
+				if rec.Code != 403 || body.Retryable || rec.Header().Get("Retry-After") != "" {
+					t.Error(rec.Code, rec.Body)
+				}
+				return
+			}
+			delay, _ := strconv.Atoi(rec.Header().Get("Retry-After"))
+			due, _ := time.Parse(time.RFC3339Nano, body.NotBefore)
+			if rec.Code != 503 || !body.Retryable || due.Before(floor) || delay < 60 || delay > 61 {
+				t.Error(rec.Code, rec.Body, delay)
+			}
+		})
+	}
+}
+
 func testInteractivePreflight(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, store *csvStore) {
 	t.Helper()
 	ctx = context.WithValue(ctx, identityKey{}, requestIdentity{Identity: i})
+	t.Run("review", func(t *testing.T) { testReviewWaits(t, ctx, i, service, snapshot, store) })
 	server, err := newWorkflowServer(mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil), snapshot, make([]byte, 32))
 	if err != nil {
 		t.Fatal(err)

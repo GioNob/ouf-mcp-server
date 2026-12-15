@@ -203,6 +203,55 @@ func (s csvSource) identity(groups []CSVGroup) (map[string]bool, error) {
 
 type csvObject = map[string]any
 
+const CSVKeyPropertyRequired = "CSV_KEY_PROPERTY_REQUIRED"
+
+// Keep the diagnostic separate from profile drift. Only the column and
+// executable corrections may leave the authorized snapshot.
+type CSVKeyPropertyError struct {
+	Column                       string
+	Ordinal                      int
+	ReviewID, Intent, OtherClass string
+	OtherPlan                    *CSVReading
+}
+
+func (*CSVKeyPropertyError) Error() string { return CSVKeyPropertyRequired }
+
+func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem, reading CSVReading, prev *CSVRevision) {
+	e.ReviewID = d.ReviewID
+	item := items[e.Ordinal]
+	if d.RowClass.ClassRef != "" {
+		for _, intent := range []string{"identificativo", "codice identificativo", "identifier"} {
+			if item.Search.CanReformulate(intent, time.Now()) && !strings.EqualFold(intent, ColumnIntent(item.Name)) {
+				e.Intent = intent
+				break
+			}
+		}
+	}
+	for _, c := range d.RowClass.Candidates {
+		if c.ClassRef != d.RowClass.ClassRef && d.Start.CSV.UsableClass(c) {
+			e.OtherClass = c.ClassRef
+			break
+		}
+	}
+	// Try one locally unique published field in place of the missing
+	// key. Never infer joint uniqueness or rewrite conditional groups.
+	if len(reading.Key) != 1 {
+		return
+	}
+	src := d.Start.CSV.snapshot()
+	for _, candidate := range items {
+		col := src.Observed.Columns[candidate.Name]
+		if candidate.Ordinal == e.Ordinal || candidate.Disposition.Kind != "PUBLISHED" || candidate.Disposition.Publication == nil || col.NullCount != 0 || col.DistinctCount != src.Observed.RowCount {
+			continue
+		}
+		reading.Key = []string{candidate.Name}
+		if _, err := BuildCSV(d, items, reading, prev); err == nil {
+			e.OtherPlan = &reading
+		}
+		break
+	}
+}
+
 func csvTarget(node, role, iri string) csvObject {
 	return csvObject{"node": node, "propertyIri": iri, "role": role, "direction": "FORWARD"}
 }
@@ -221,6 +270,9 @@ func csvLeaf(item TableReviewItem, f CSVField, key bool) (csvObject, error) {
 	role := "PROPERTY"
 	if key {
 		role = "IDENTITY"
+		if d.Publication == nil || d.Kind != "PUBLISHED" && d.Kind != "NATIVE_KEY" {
+			return nil, &CSVKeyPropertyError{Column: item.Name, Ordinal: item.Ordinal}
+		}
 		if f.Node != "record" {
 			return nil, ErrInvalid
 		}
@@ -422,7 +474,7 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 				return out, ErrCSVVocabulary
 			}
 			if original.Disposition.Kind == "OPEN" {
-				if keys[item.Name] || len(field.DependsOn) != 0 || field.Node != "" && field.Node != "record" {
+				if len(field.DependsOn) != 0 || field.Node != "" && field.Node != "record" {
 					return out, ErrCSVVocabulary
 				}
 				field.Reader = ""

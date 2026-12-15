@@ -307,6 +307,54 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 						reading["answer"] = "Precisato il significato della riga."
 					}
 					step = obj{"tool": "source.analysis.decide", "arguments": obj{"analysisId": body["analysisId"], "expectedRevision": body["revision"], "commandKey": draft["proposalKey"], "rowAction": "PROPOSE", "csvPlan": reading}}
+					if !feedback {
+						other := class
+						other.SemanticID += "Other"
+						other.RevisionID = uuid.NewString()
+						store.draft.RowClass.Candidates = append(store.draft.RowClass.Candidates, analysis.TableClassCandidate{ClassRef: other.SemanticID, Publication: &other})
+						reading["key"] = []any{header[1]}
+						res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.decide", Arguments: step["arguments"]})
+						if err != nil || !res.IsError || proposals != 0 || store.head != nil {
+							t.Fatal("missing property admitted", err)
+						}
+						failure := ownerObject(res)
+						encoded, _ := json.Marshal(failure["next"])
+						var fix obj
+						if err := json.Unmarshal(encoded, &fix); err != nil {
+							t.Fatal(err)
+						}
+						if err := contract.Validate(fix); err != nil {
+							t.Fatal(err)
+						}
+						if failure["code"] != "CSV_KEY_PROPERTY_REQUIRED" || failure["column"] != header[1] || fix["reasonCode"] != failure["code"] || strings.Contains(fix["userMessage"].(string), header[1]) {
+							t.Fatal(failure)
+						}
+						step = nil
+						var reformulate, changeClass bool
+						for _, alt := range fix["alternatives"].([]any) {
+							opt := alt.(obj)
+							a := opt["arguments"].(obj)
+							if opt["tool"] != "source.analysis.decide" || schemas["source.analysis.decide"].Validate(a) != nil || a["expectedRevision"] != float64(store.draft.Revision) || a["analysisId"] != body["analysisId"] || a["commandKey"] == draft["proposalKey"] {
+								t.Fatal(opt)
+							}
+							if plan, ok := a["csvPlan"].(obj); ok {
+								if plan["key"].([]any)[0] != name {
+									t.Fatal(plan)
+								}
+								step = opt
+							} else if a["batchId"] != body["batchId"] {
+								t.Fatal(a)
+							} else if choice, ok := a["rowClassChoice"].(obj); ok {
+								changeClass = choice["classRef"] == other.SemanticID
+							} else {
+								decision := a["decisions"].([]any)[0].(obj)
+								reformulate = decision["action"] == "REFORMULATE" && decision["ordinal"] == float64(1) && decision["intent"] != ""
+							}
+						}
+						if step == nil || !changeClass || !reformulate {
+							t.Fatal(fix)
+						}
+					}
 				default:
 					t.Fatal(step)
 				}

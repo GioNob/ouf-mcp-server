@@ -16,6 +16,45 @@ import (
 	"github.com/google/uuid"
 )
 
+type incompleteAdoptionStore struct{ BatchWorkerStore }
+
+func (incompleteAdoptionStore) BeginBatchDispatch(context.Context, BatchWork, []int, time.Time) error {
+	return nil
+}
+func (incompleteAdoptionStore) BatchDecisionAttempt(context.Context, Scope, string, string, []byte) (orchestration.Result, bool, error) {
+	return orchestration.Result{AttemptState: "SUCCEEDED"}, true, nil
+}
+
+func TestBatchIncompleteAdoptionReadsOnce(t *testing.T) {
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}, reply: orchestration.GatewayResponse{Body: []byte("{}"), Status: 200}}
+	now := time.Now()
+	w := BatchWorker{Manifest: snapshot, Store: incompleteAdoptionStore{}, Now: func() time.Time { return now }, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+	i := orchestration.Identity{ServicePrincipalID: "mcp", PrincipalID: "user", TenantID: "tenant", ActorType: "HUMAN", Delegation: "test", Scopes: []string{"ouf.semantic.discovery", "ouf.semantic.discovery.adopt", "ouf.semantic.proposal.read"}}
+	job := BatchWork{AnalysisID: strings.Repeat("a", 64), Epoch: decisionEpoch(bridge.decision), Stage: BatchAdopt, Fence: uuid.NewString(), Columns: []BatchWorkColumn{{EffectKey: uuid.NewString(), EffectArguments: []byte("{}")}}}
+	job.Columns[0].EffectArguments, _ = json.Marshal(map[string]string{"commandKey": job.Columns[0].EffectKey, "requestId": uuid.NewString(), "candidateId": uuid.NewString()})
+	run := func() BatchWorkResult {
+		results, _, err := w.decisionEffect(t.Context(), i, "checksum", job)
+		if err != nil || len(results) != 1 {
+			t.Fatal(err, results)
+		}
+		return results[0]
+	}
+	first := run()
+	if len(bridge.calls) != 1 || first.EffectState != "PENDING" || first.Due.Before(now.Add(5*time.Second)) {
+		t.Fatalf("unverified acknowledgement: %+v calls %d", first, len(bridge.calls))
+	}
+	now = first.Due
+	job.PreviousFence, job.Fence = job.Fence, uuid.NewString()
+	last := run()
+	if last.EffectState != "HELD" || last.EffectCode != "OUTCOME_REQUIRES_RECONCILIATION" || len(bridge.calls) != 2 || bridge.calls[0].CapabilityID != "ouf.semantic.discovery.adopt" || bridge.calls[1].CapabilityID != "ouf.semantic.proposal.read" {
+		t.Fatal(last, len(bridge.calls))
+	}
+}
+
 type expiredTableReviewStore struct {
 	BatchWorkerStore
 	TableReviewEffects

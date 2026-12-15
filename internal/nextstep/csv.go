@@ -1,6 +1,7 @@
 package nextstep
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -141,6 +142,37 @@ func (e Engine) CSVPlanKey(d analysis.TableDraft) string {
 		return ""
 	}
 	return e.CommandKey("source.analysis.decide", Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "rowAction": "PROPOSE"}, nil, nil)
+}
+
+func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyError) Object {
+	const tool = "source.analysis.decide"
+	const code = analysis.CSVKeyPropertyRequired
+	const message = "La colonna indicata richiede una proprietà pubblicata per essere usata come chiave. Posso riformulare la ricerca, cambiare la classe della riga o scegliere un’altra chiave."
+	var options []Object
+	add := func(args Object, label string) {
+		args["analysisId"], args["expectedRevision"] = cmd.AnalysisID, cmd.ExpectedRevision
+		if e.Valid == nil || e.CommandKey == nil {
+			return
+		}
+		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+		if e.Valid(tool, args) {
+			options = append(options, alternative(tool, args, code, label))
+		}
+	}
+	if key.Intent != "" {
+		change := Object{"ordinal": key.Ordinal, "action": "REFORMULATE", "intent": key.Intent}
+		add(Object{"batchId": key.ReviewID, "decisions": []Object{change}}, fmt.Sprintf("Cerca %q per questa colonna.", key.Intent))
+	}
+	if key.OtherClass != "" {
+		add(Object{"batchId": key.ReviewID, "rowClassChoice": Object{"action": "SELECT", "classRef": key.OtherClass}}, "Cambia classe se questa descrive meglio la riga.")
+	}
+	if key.OtherPlan != nil {
+		add(Object{"rowAction": "PROPOSE", "csvPlan": key.OtherPlan}, "Usa la chiave alternativa se identifica la riga.")
+	}
+	if len(options) == 0 {
+		return ManualBlock(code, message, "AGENT")
+	}
+	return draftDecision(code, message, options)
 }
 
 func (e Engine) CSVDecision(d analysis.TableDraft) Object {

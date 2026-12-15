@@ -8,6 +8,14 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
+func TestCSVOpeningRetainsScheduledClock(t *testing.T) {
+	due := time.Now().Add(2 * time.Second)
+	pause := &CSVOpeningWait{orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, SavedDue: due})}
+	if d := orchestration.DecisionFromError(openingFailure(pause, true)); d.Action() != orchestration.Wait || !d.Due().Equal(due) {
+		t.Fatal("opening added a second backoff", d.Due(), due)
+	}
+}
+
 func TestCSVWaitFiniteOnRestart(t *testing.T) {
 	start := time.Now().UTC()
 	rev := CSVRevision{State: CSVUncertain, Started: start}

@@ -241,13 +241,15 @@ func (s *Store) TableConfirmationItems(ctx context.Context, scope analysis.Scope
 }
 
 func tableReviewItems(ctx context.Context, tx pgx.Tx, id string) ([]analysis.TableReviewItem, error) {
-	rows, err := tx.Query(ctx, `select ordinal,name,coalesce(metadata->>'accessLabel',''),disposition,effect from ouf_mcp.analysis_table_item where analysis_id=$1 order by ordinal`, id)
+	rows, err := tx.Query(ctx, `select ordinal,name,coalesce(metadata->>'accessLabel',''),disposition,effect,
+		jsonb_build_object('intent',work->'intent','reformulations',work->'reformulations','attempts',work->'attempts','started',work->'started')
+		from ouf_mcp.analysis_table_item where analysis_id=$1 order by ordinal`, id)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (analysis.TableReviewItem, error) {
 		var out analysis.TableReviewItem
-		err := row.Scan(&out.Ordinal, &out.Name, &out.AccessLabel, &out.Disposition, &out.Effect)
+		err := row.Scan(&out.Ordinal, &out.Name, &out.AccessLabel, &out.Disposition, &out.Effect, &out.Search)
 		return out, err
 	})
 }

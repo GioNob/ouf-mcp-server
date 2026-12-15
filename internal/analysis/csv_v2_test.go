@@ -40,6 +40,20 @@ func csvFixture(t *testing.T) (TableDraft, []TableReviewItem, CSVReading) {
 	return d, items, CSVReading{Grain: m.Plan.Grain, Dataset: m.Plan.Roots["dataset"], Key: []string{items[0].Name}, Reason: "Identità osservata nel lotto"}
 }
 
+func TestCSVKeyRequiresPublishedProperty(t *testing.T) {
+	d, items, reading := csvFixture(t)
+	for _, kind := range []string{"OPEN", "EXCLUDE", "CANDIDATE", "PROPOSE", "PUBLISHED"} {
+		items[0].Disposition = TableDisposition{Kind: kind, Reason: "Da verificare"}
+		if _, err := BuildCSV(d, items, reading, nil); err == nil || SafeError(err) != "CSV_KEY_PROPERTY_REQUIRED" {
+			t.Errorf("%s: %v", kind, err)
+		}
+	}
+	reading.Key = []string{"unknown"}
+	if _, err := BuildCSV(d, items, reading, nil); err != ErrProfile {
+		t.Fatal(err)
+	}
+}
+
 func TestCSVIndependentSchemaHashes(t *testing.T) {
 	d, items, reading := csvFixture(t)
 	s := d.Start

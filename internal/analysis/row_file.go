@@ -85,6 +85,12 @@ func (c Coordinator) BindFileReview(ctx context.Context, i orchestration.Identit
 		if e != nil {
 			return nil, e
 		}
+		// A saved pause keeps the last owner state, even PASS. It is not
+		// evidence that this preparation can be dispatched yet.
+		gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: rev.Due})
+		if gate.Action() == orchestration.Wait {
+			return nil, attemptFailure(gate, nil)
+		}
 		if (rev.State != "PASS" && !(rev.State == "IN_REVIEW" && rev.ChallengeRenewable)) || rev.OwnerVersion != args.ExpectedVersion {
 			return nil, ErrConflict
 		}
