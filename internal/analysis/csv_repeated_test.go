@@ -30,15 +30,51 @@ func repeatedDraft(t *testing.T) (TableDraft, []TableReviewItem, CSVReading) {
 	return d, items, p
 }
 
-func blockedNode(t *testing.T, d TableDraft, items []TableReviewItem, p CSVReading) CSVRevision {
+func blockedNode(t *testing.T, d *TableDraft, items []TableReviewItem, p CSVReading) CSVRevision {
 	t.Helper()
-	r, err := BuildCSV(d, items, p, nil)
+	r, err := BuildCSV(*d, items, p, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
+	d.Revision++ // SaveCSV advances the draft when it saves a new proposal.
 	r.State = "BLOCKED"
 	r.Repeated = []CSVNodeKey{{Node: 1, Step: 1, Columns: []int{3}}}
 	return r
+}
+
+func TestCSVRepeatedDraftChanges(t *testing.T) {
+	d, items, p := repeatedDraft(t)
+	items[1].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "Motivo A"}
+	r := blockedNode(t, &d, items, p)
+	if c := r.nodeChoices(d, items); c == nil || c.Separate == nil {
+		t.Fatal("missing choice before draft changes")
+	}
+	items[1].Disposition.Reason = "Motivo B"
+	d.Revision++
+	if r.nodeChoices(d, items) != nil {
+		t.Error("offered stale choices after a reason-only edit")
+	}
+	items[1].Disposition.Reason = "Motivo A"
+	d.Revision++
+	if r.nodeChoices(d, items) != nil {
+		t.Error("offered stale choices after changing a column back")
+	}
+}
+
+func TestCSVRepeatedLegacyRevision(t *testing.T) {
+	d, items, p := repeatedDraft(t)
+	r := blockedNode(t, &d, items, p)
+	raw, err := json.Marshal(csvObject{"State": r.State, "Basis": r.Basis, "Repeated": r.Repeated})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved CSVRevision
+	if json.Unmarshal(raw, &saved) != nil || saved.State != r.State || len(saved.Repeated) != 1 || string(saved.Basis) != string(r.Basis) {
+		t.Fatal("could not read legacy checkpoint")
+	}
+	if saved.nodeChoices(d, items) != nil {
+		t.Fatal("offered choices without evidence of the original draft revision")
+	}
 }
 
 func TestCSVRepeatedReasons(t *testing.T) {
@@ -47,7 +83,7 @@ func TestCSVRepeatedReasons(t *testing.T) {
 			d, items, p := repeatedDraft(t)
 			items[1].Disposition = TableDisposition{Kind: kind, Reason: "Motivo della bozza"}
 			p.Fields["lista"] = CSVField{Reason: "  Scelta esplicita, già verificata.  "}
-			r := blockedNode(t, d, items, p)
+			r := blockedNode(t, &d, items, p)
 			c := r.nodeChoices(d, items)
 			if c == nil || c.Separate == nil || c.Property == nil || !slices.Equal(c.Exclude, []int{2}) {
 				t.Fatalf("lost choices: %+v", c)
@@ -59,7 +95,8 @@ func TestCSVRepeatedReasons(t *testing.T) {
 				}
 				before := previewObject(r.Basis)["plan"].(csvObject)
 				after := previewObject(got.Basis)["plan"].(csvObject)
-				if Digest(before["groups"]) != Digest(after["groups"]) ||
+				if candidate.Fields["lista"].Reason != p.Fields["lista"].Reason ||
+					Digest(before["groups"]) != Digest(after["groups"]) ||
 					Digest(before["leaves"].([]any)[:2]) != Digest(after["leaves"].([]any)[:2]) ||
 					candidate.Fields["voce"].Reason != p.Fields["voce"].Reason {
 					t.Fatal("lost original reasons or unrelated leaves")
@@ -84,7 +121,7 @@ func TestCSVRepeatedCondition(t *testing.T) {
 				g.Key, g.Scope, g.ClassIRI = nil, "", ""
 			}
 			p.Key, p.Groups = nil, []CSVGroup{all, g}
-			r := blockedNode(t, d, items, p)
+			r := blockedNode(t, &d, items, p)
 			c := r.nodeChoices(d, items)
 			if c == nil || c.Separate == nil || c.Property == nil || len(c.Exclude) != 0 {
 				t.Errorf("EXCLUDED_CONDITION: %+v", c)
@@ -131,7 +168,7 @@ func TestCSVRepeatedReferences(t *testing.T) {
 				}
 				p.Nodes, _ = json.Marshal(append(nodes, other))
 			}
-			r := blockedNode(t, d, items, p)
+			r := blockedNode(t, &d, items, p)
 			c := r.nodeChoices(d, items)
 			if c == nil || c.Separate == nil || len(c.Exclude) != 0 || (c.Property == nil) != (use == "parent") {
 				t.Fatalf("unsafe or missing choices: %+v", c)
@@ -159,7 +196,7 @@ func TestCSVRepeatedKeysAndMaterial(t *testing.T) {
 	}
 	delete(p.Fields, "lista")
 	items[1].Disposition = key
-	r := blockedNode(t, d, items, p)
+	r := blockedNode(t, &d, items, p)
 	c := r.nodeChoices(d, items)
 	if c == nil || c.Separate == nil || c.Property == nil || !slices.Equal(c.Exclude, []int{2}) {
 		t.Fatalf("independent local identity and record property: %+v", c)

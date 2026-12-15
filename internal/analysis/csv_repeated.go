@@ -72,6 +72,11 @@ func (r CSVRevision) nodeChoices(d TableDraft, items []TableReviewItem) *CSVNode
 	if len(r.Repeated) == 0 || d.Phase != "DRAFT" || d.AdoptionPending || time.Now().Before(d.LeaseUntil) {
 		return nil
 	}
+	// Only the original draft distinguishes plan overrides from later edits.
+	// Older checkpoints lack that revision and remain readable without offers.
+	if r.DraftRevision == 0 || r.DraftRevision != d.Revision {
+		return nil
+	}
 	var basis struct {
 		Plan struct {
 			CSVReading

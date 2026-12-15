@@ -66,6 +66,7 @@ const (
 )
 
 type CSVRevision struct {
+	DraftRevision                 int64             `json:",omitempty"`
 	Repeated                      []CSVNodeKey      `json:",omitempty"`
 	NodeChoices                   *CSVNodeChoices   `json:"-"`
 	Access                        *csvAccessHistory `json:",omitempty"`
@@ -656,6 +657,8 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if err = validateCSVGraph(m); err != nil {
 		return CSVRevision{}, err
 	}
+	// SaveCSV increments the draft revision atomically with the new proposal.
+	out.DraftRevision = d.Revision + 1
 	out.Basis = body
 	out.BasisHash, err = rowHash(previewObject(body))
 	return out, err
