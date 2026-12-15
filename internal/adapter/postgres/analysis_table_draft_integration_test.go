@@ -219,13 +219,20 @@ func seedPendingTableDraft(t *testing.T, ctx context.Context, store *Store, scop
 }
 
 func TestPostgresInitialMandateControl(t *testing.T) {
-	t.Run("exclusive interactive claim", func(t *testing.T) {
-		ctx, store, scope, profile, snapshot := analysisFixture(t, 32)
+	// The worker takes the earliest due mandate across all subjects. Give
+	// each case its own queue, including when a previous run left work due.
+	fixture := func(t *testing.T) (context.Context, *Store, analysis.BatchStart) {
+		t.Helper()
+		ctx, admin, scope, profile, snapshot := analysisFixture(t, 32)
 		sum, err := snapshot.Checksum()
 		if err != nil {
 			t.Fatal(err)
 		}
-		start := seedPendingTableDraft(t, ctx, store, scope, profile, sum, analysis.RowContracts{})
+		store, _ := isolatedTableDraftStore(t, ctx, admin, snapshot, sum)
+		return ctx, store, seedPendingTableDraft(t, ctx, store, scope, profile, sum, analysis.RowContracts{})
+	}
+	t.Run("exclusive interactive claim", func(t *testing.T) {
+		ctx, store, start := fixture(t)
 		start.Mandate.ControlFence = ""
 		now := start.Mandate.ControlDue.Add(time.Second)
 		claim := func() analysis.BatchMandateControl {
@@ -242,12 +249,12 @@ func TestPostgresInitialMandateControl(t *testing.T) {
 		if other := claim(); other.AnalysisID != "" || other.Mandate.ControlFence != "" {
 			t.Fatal("second interactive lease")
 		}
-		if worker, err := store.ClaimBatchMandateControl(ctx, now, uuid.NewString()); err != nil || worker.AnalysisID == start.ID {
+		if worker, err := store.ClaimBatchMandateControl(ctx, now, uuid.NewString()); err != nil || worker.AnalysisID != "" {
 			t.Fatal("worker stole live control", err)
 		}
 		worker, err := store.ClaimBatchMandateControl(ctx, now.Add(analysis.BatchLease), uuid.NewString())
 		if err != nil || worker.AnalysisID != start.ID || worker.Attempts != 3 || !worker.Started.Equal(first.Started) {
-			t.Fatal("orphaned control", err)
+			t.Fatalf("orphaned control: got %q attempts=%d started=%v, want %q attempts=3 started=%v, err=%v", worker.AnalysisID, worker.Attempts, worker.Started, start.ID, first.Started, err)
 		}
 		wait := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule})
 		if err := store.FinishBatchMandateControl(ctx, first, wait); !errors.Is(err, analysis.ErrFenced) {
@@ -267,27 +274,26 @@ func TestPostgresInitialMandateControl(t *testing.T) {
 		{503, "OWNER_REQUEST_FAILED", true},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
-			ctx, store, scope, profile, snapshot := analysisFixture(t, 32)
-			sum, err := snapshot.Checksum()
-			if err != nil {
-				t.Fatal(err)
-			}
-			start := seedPendingTableDraft(t, ctx, store, scope, profile, sum, analysis.RowContracts{})
+			ctx, store, start := fixture(t)
 			m := start.Mandate
 			job := analysis.BatchMandateControl{AnalysisID: start.ID, Mandate: m, Fence: m.ControlFence}
 			now := time.Now().UTC()
 			obs := orchestration.ObserveOwner(orchestration.GatewayResponse{Status: tc.status, Problem: &orchestration.Problem{Status: tc.status, Code: tc.code}, RetryAfter: "120"}, nil, now)
 			d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateIssue, Result: orchestration.Result{Observation: obs}})
-			if err = store.FinishBatchMandateControl(ctx, job, d); err != nil {
+			if err := store.FinishBatchMandateControl(ctx, job, d); err != nil {
 				t.Fatal(err)
 			}
-			if err = store.FinishBatchMandateControl(ctx, job, d); !errors.Is(err, analysis.ErrFenced) {
+			if err := store.FinishBatchMandateControl(ctx, job, d); !errors.Is(err, analysis.ErrFenced) {
 				t.Fatal("stale writer", err)
 			}
 			for _, after := range []time.Duration{66 * time.Second, 121 * time.Second} {
 				got, err := store.ClaimBatchMandateControl(ctx, now.Add(after), uuid.NewString())
-				if err != nil || (got.AnalysisID == start.ID) != (tc.retry && after > 120*time.Second) {
-					t.Fatal(after, got.AnalysisID, err)
+				want := ""
+				if tc.retry && after > 120*time.Second {
+					want = start.ID
+				}
+				if err != nil || got.AnalysisID != want {
+					t.Fatalf("after %v got %q, want %q, err=%v", after, got.AnalysisID, want, err)
 				}
 			}
 		})

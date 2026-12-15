@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 
+const workflow = readFileSync(new URL('../../.github/workflows/predecessor-return.yml', import.meta.url), 'utf8');
+const script = readFileSync(new URL('run.sh', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+
 test('D-080 pins the qualified build of deployed PR #141', () => {
-  const workflow = readFileSync(new URL('../../.github/workflows/predecessor-return.yml', import.meta.url), 'utf8');
   const job = workflow.split(/^  predecessor-return:\r?$/m)[1];
   const env = job?.split(/^    env:\r?$/m)[1]?.split(/^    steps:\r?$/m)[0];
   assert.ok(env, 'missing predecessor-return job environment');
@@ -21,5 +23,48 @@ test('D-080 pins the qualified build of deployed PR #141', () => {
   for (const [pin, value] of Object.entries(pins)) {
     const bindings = env.split(/\r?\n/).filter(line => line.startsWith(`      ${pin}:`));
     assert.deepEqual(bindings, [`      ${pin}: '${value}'`], `${pin} must identify the qualified #141 predecessor`);
+  }
+});
+
+test('only the pinned predecessors may upgrade to the reviewed CSV migration', () => {
+  const files = readdirSync(new URL('../../internal/adapter/postgres/migrations/', import.meta.url))
+    .filter(name => name.endsWith('.sql')).sort();
+  assert.equal(files.at(-1), '032_csv_row_revision.sql');
+  assert.deepEqual(files.map(name => Number(name.slice(0, 3))), files.map((_, i) => i + 1));
+  assert.deepEqual(script.match(/^ *expected_before=.+$/gm)?.map(s => s.trim()), ['expected_before=29', 'expected_before=30']);
+  assert.ok(script.includes('if [[ "$before" != "$expected_before" ]]; then'));
+  assert.ok(script.includes('^([0-9]{3})_csv_row_revision\\.sql$'));
+  assert.ok(script.includes('expected_after=$((10#${BASH_REMATCH[1]}))'));
+  assert.ok(script.includes('if [[ "$after" != "$expected_after" ]]; then'));
+  assert.doesNotMatch(script, /\$after"\s+[!=]=\s+31/);
+  const batch = script.split('batch_checkpoint() {')[1].split('\n}')[0];
+  assert.match(batch, /select to_jsonb\(u\) from ouf_mcp\.analysis_batch_usage/);
+  assert.match(script, /insert into ouf_mcp\.analysis_batch_usage/);
+});
+
+test('candidate CSV rows survive predecessor writes and candidate recovery', () => {
+  assert.ok(workflow.includes('CSV_REVISION_PROBE="$RUNNER_TEMP/table-draft.test" bash scripts/predecessor_return/run.sh'));
+  assert.ok(script.includes('select jsonb_agg(to_jsonb(r) order by r.analysis_id,r.revision)'));
+  assert.ok(script.includes('from ouf_mcp.csv_row_revision r\nhaving count(*)=2'));
+  const start = script.split('start() {')[1].split('\n}')[0];
+  assert.match(start, /probe wait-ready[\s\S]+predecessor-return.+candidate-resume[\s\S]+\$\(schema\)" == "\$expected_after"/);
+  let rest = script;
+  for (const step of [
+    'start "$NEW_IMAGE" candidate',
+    'select count(*) from ouf_mcp.csv_row_revision',
+    '"$NEW_IMAGE" -test.run \'^TestCSVPostgresProposalRestartAndCorrection$\'',
+    'csv_witness=$(csv_checkpoint)',
+    '[[ -n "$csv_witness" ]]',
+    'start "$OLD_IMAGE" predecessor-return',
+    'verify_return',
+    'probe batch-return',
+    '[[ "$(csv_checkpoint)" == "$csv_witness" ]]',
+    'start "$NEW_IMAGE" candidate-resume',
+    'probe batch-reconciled',
+    '[[ "$(csv_checkpoint)" == "$csv_witness" ]]',
+  ]) {
+    const index = rest.indexOf(step);
+    assert.ok(index >= 0, `missing or out of order: ${step}`);
+    rest = rest.slice(index + step.length);
   }
 });

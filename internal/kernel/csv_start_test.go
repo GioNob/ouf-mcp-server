@@ -12,10 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/httpclient"
-	"github.com/GioNob/ouf-mcp-server/internal/adapter/postgres"
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -158,6 +158,22 @@ func (csvAuth) Authorize(_ context.Context, r orchestration.AuthorizationRequest
 	return orchestration.AuthorizationDecision{Allowed: slices.Contains(r.Identity.Scopes, r.CapabilityID), DecisionRef: "fixture"}, nil
 }
 func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(analysis.FileUnitBatchSetting, "true")
+	t.Setenv(analysis.RowUnitsSetting, "")
+	t.Setenv(analysis.TableCatalogSetting, "")
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	// All scenarios use the same read-only contract. Keep their mutable
+	// owner data, ledger, identity and recovery state independent.
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile("../../contracts/ouf.row-model.v2/esempi/liste.json")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, scenario := range []string{"matrix", "page", "normal", "lost", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres"} {
 		t.Run(scenario, func(t *testing.T) {
 			lost := scenario == "lost"
@@ -165,17 +181,10 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			if scenario == "postgres" && os.Getenv("MCP_TEST_DATABASE_URL") == "" {
 				t.Skip("requires isolated PostgreSQL")
 			}
-			t.Setenv(manifest.RowModelSetting, "true")
-			t.Setenv(manifest.RowModelV2Setting, "true")
-			t.Setenv(analysis.FileUnitBatchSetting, "true")
-			t.Setenv(analysis.RowUnitsSetting, "")
-			t.Setenv(analysis.TableCatalogSetting, "")
-			t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
-			data, err := os.ReadFile("../../contracts/ouf.row-model.v2/esempi/liste.json")
 			var doc analysis.RowModel
 			var model struct{ Source json.RawMessage }
-			if err != nil || json.Unmarshal(data, &doc) != nil || json.Unmarshal(data, &model) != nil {
-				t.Fatal(err)
+			if json.Unmarshal(data, &doc) != nil || json.Unmarshal(data, &model) != nil {
+				t.Fatal("invalid CSV fixture")
 			}
 			var src struct {
 				Observed   struct{ FileHash string }
@@ -189,6 +198,8 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			pin := analysis.CSVPin{Tenant: doc.Tenant, SourceID: doc.Source.SourceID, PracticeRef: practice, AssetID: unitAsset, Unit: u, ProfileHash: doc.Result.Binding.ProfileHash, FileHash: src.Observed.FileHash, Contracts: []string{doc.Contract, "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1"}, Catalog: doc.Catalog, Generation: "generation", Version: 1, State: "ACTIVE", EligibleFrom: time.Now().UTC().Add(-time.Hour), Classifications: []json.RawMessage{}, Points: []json.RawMessage{}, SharedLists: []json.RawMessage{}}
 			scopes := []string{"ouf.managed-source.onboarding.create", "ouf.managed-source.preview", "ouf.semantic.discovery", "ouf.managed-source.onboarding.read", "ouf.semantic.consultation.read", "ouf.managed-source.onboarding.review.prepare", "urban.object.search"}
 			if scenario == "matrix" {
+				// Valid on both the owner clock and synctest's clock (2000-01-01).
+				pin.EligibleFrom = time.Date(1999, 12, 31, 0, 0, 0, 0, time.UTC)
 				scopes = append(scopes, "ouf.semantic.proposal.read")
 			}
 			identity := orchestration.Identity{Issuer: "issuer", Audience: "gateway", PrincipalID: "actor", TenantID: doc.Tenant, ServicePrincipalID: "client", ActorType: "HUMAN", AuthenticationContextRef: "1", Claims: &orchestration.IdentityClaims{ExternalRoleRefs: []string{}, Acr: "1"}, Delegation: "test", Scopes: scopes}
@@ -200,10 +211,6 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			proposals, reads := 0, 0
 			var tokenKey string
 			var failure orchestration.GatewayResponse
-			snapshot, err := manifest.Load()
-			if err != nil {
-				t.Fatal(err)
-			}
 			rejectShape := false
 			creates := 0
 			var createBody, firstBody, firstKey string
@@ -490,12 +497,13 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					t.Run("success", func(t *testing.T) {
 						testAdoptionFence(t, bound, identity, *service, snapshot, store.draft, false, "", false)
 					})
+					pg, sum := csvFenceStore(t, bound, snapshot)
 					for _, tc := range attemptledger.Cases {
 						t.Run(tc.Code+tc.After, func(t *testing.T) {
 							failure = attemptledger.Response(tc.Status, tc.Code, tc.After)
 							testAdoptionFence(t, bound, identity, *service, snapshot, store.draft, tc.Uncertain, tc.Code, tc.Wait)
 							t.Run("Postgres", func(t *testing.T) {
-								testPostgresFence(t, bound, identity, *service, snapshot, store.draft, store.preview, tc.Uncertain)
+								testPostgresFence(t, bound, identity, *service, snapshot, pg, sum, store.draft, store.preview, tc.Uncertain)
 							})
 							if tc.Status != 403 && tc.Status != 409 {
 								store.head = nil
@@ -508,28 +516,30 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 								}
 								if tc.Status == 503 && tc.After == "" {
 									t.Run("slow reconciliation", func(t *testing.T) {
-										store.head.Revision = 2
-										store.head.Due = time.Time{}
-										store.head.Started = time.Now().Add(-24*time.Hour + 12*time.Second)
-										slow := *service
-										calls := 0
-										slow.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
-											if r.RowOperation == orchestration.RowReconcile {
-												calls++
-												time.Sleep(2500 * time.Millisecond)
-												return batchDecisionOwnerReply(map[string]any{"status": "UNKNOWN", "requestHash": store.head.RequestHash})
+										synctest.Test(t, func(t *testing.T) {
+											store.head.Revision = 2
+											store.head.Due = time.Time{}
+											store.head.Started = time.Now().Add(-24*time.Hour + 12*time.Second)
+											slow := *service
+											calls := 0
+											slow.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+												if r.RowOperation == orchestration.RowReconcile {
+													calls++
+													time.Sleep(2500 * time.Millisecond)
+													return batchDecisionOwnerReply(map[string]any{"status": "UNKNOWN", "requestHash": store.head.RequestHash})
+												}
+												if r.RowOperation == orchestration.RowPropose {
+													t.Fatal("proposal sent past budget")
+												}
+												return service.Gateway.Execute(bound, r, time.Second)
+											})
+											resume := coordinator
+											resume.Service = &slow
+											held, e := resume.CSVStep(bound, identity, start, nil)
+											if e != nil || calls != 1 || held.State != "HELD" || !held.Due.IsZero() || held.Dispatches != rev.Dispatches || !slices.Equal(held.Reasons, []string{"RETRY_BUDGET_EXHAUSTED"}) {
+												t.Fatalf("calls=%d state=%s reasons=%v err=%v", calls, held.State, held.Reasons, e)
 											}
-											if r.RowOperation == orchestration.RowPropose {
-												t.Fatal("proposal sent past budget")
-											}
-											return service.Gateway.Execute(bound, r, time.Second)
 										})
-										resume := coordinator
-										resume.Service = &slow
-										held, e := resume.CSVStep(bound, identity, start, nil)
-										if e != nil || calls != 1 || held.State != "HELD" || !held.Due.IsZero() || held.Dispatches != rev.Dispatches || !slices.Equal(held.Reasons, []string{"RETRY_BUDGET_EXHAUSTED"}) {
-											t.Fatalf("calls=%d state=%s reasons=%v err=%v", calls, held.State, held.Reasons, e)
-										}
 									})
 								}
 								return
@@ -584,19 +594,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					return
 				}
 				if scenario == "postgres" {
-					pg, err := postgres.Open(ctx, os.Getenv("MCP_TEST_DATABASE_URL"))
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer pg.Close()
-					if err = postgres.Migrate(ctx, pg.Pool()); err != nil {
-						t.Fatal(err)
-					}
-					sum, _ := snapshot.Checksum()
-					payload, _ := snapshot.CanonicalPayload()
-					if err = pg.EnsureManifest(ctx, sum, snapshot.Version, "mcp-manifest-v1", payload); err != nil {
-						t.Fatal(err)
-					}
+					pg, sum := csvFenceStore(t, ctx, snapshot)
 					service.Admission = pg
 					var clock time.Time
 					if err = pg.Pool().QueryRow(ctx, "select clock_timestamp()").Scan(&clock); err != nil {

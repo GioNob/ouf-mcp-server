@@ -22,28 +22,46 @@ func (*interruptedAdoption) FinishTableAdoption(context.Context, string, string)
 	return context.Canceled
 }
 
-func testPostgresFence(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, d analysis.TableDraft, preview []analysis.BatchPreviewColumn, uncertain bool) {
+// Migrate and install the manifest once for the matrix. Each case still
+// creates its own subject, mandate, draft and attempt.
+func csvFenceStore(t *testing.T, ctx context.Context, snapshot *manifest.Snapshot) (*postgres.Store, string) {
+	t.Helper()
 	dsn := os.Getenv("MCP_TEST_DATABASE_URL")
 	if dsn == "" {
-		t.Skip("requires isolated PostgreSQL")
+		return nil, ""
 	}
 	pg, err := postgres.Open(ctx, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer pg.Close()
+	t.Cleanup(pg.Close)
+	if err := postgres.Migrate(ctx, pg.Pool()); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := snapshot.Checksum()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := snapshot.CanonicalPayload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pg.EnsureManifest(ctx, sum, snapshot.Version, "mcp-manifest-v1", payload); err != nil {
+		t.Fatal(err)
+	}
+	return pg, sum
+}
+
+func testPostgresFence(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, pg *postgres.Store, sum string, d analysis.TableDraft, preview []analysis.BatchPreviewColumn, uncertain bool) {
+	if pg == nil {
+		t.Skip("requires isolated PostgreSQL")
+	}
 	check := func(err error) {
 		t.Helper()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	check(postgres.Migrate(ctx, pg.Pool()))
-	sum, err := snapshot.Checksum()
-	check(err)
-	payload, err := snapshot.CanonicalPayload()
-	check(err)
-	check(pg.EnsureManifest(ctx, sum, snapshot.Version, "mcp-manifest-v1", payload))
 	i.PrincipalID = uuid.NewString()
 	scope := analysis.IdentityScope(i)
 	start := d.Start
@@ -58,7 +76,7 @@ func testPostgresFence(t *testing.T, ctx context.Context, i orchestration.Identi
 	view := testActiveMandate(analysis.BatchMandateIssue{Ref: b.StartRef, AnalysisID: id, StartBinding: pending.StartBinding})
 	start.Mandate = analysis.BatchMandate{}
 	check(pg.SaveBatchPreviewPage(ctx, scope, id, sum, start.Epoch, start.Profile, 0, preview))
-	_, err = pg.SaveBatchMandateStart(ctx, scope, sum, b.CommandKey, analysis.Digest(b), start, pending)
+	_, err := pg.SaveBatchMandateStart(ctx, scope, sum, b.CommandKey, analysis.Digest(b), start, pending)
 	check(err)
 	check(pg.CommitBatchMandate(ctx, id, pending, view, time.Now()))
 	_, err = pg.Pool().Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='DRAFT',pending=0,due_at=null,row_class=$2 where analysis_id=$1`, id, d.RowClass)
