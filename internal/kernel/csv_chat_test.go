@@ -117,12 +117,10 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 			t.Error("unexpected operation", req.CapabilityID)
 			return orchestration.GatewayResponse{}, analysis.ErrScope
 		})
-		// Reconnect independent clients to the same stateless server. The
-		// picker path separately rebuilds the server on recovery.
-		scope := analysis.IdentityScope(i)
-		granted := strings.Join(i.Scopes, " ")
-		handler := revisionHandlerForScope(t, svc, scope, granted, mandateTestIngress(t, csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()}, scope, granted, true))
 		open := func() *mcp.ClientSession {
+			scope := analysis.IdentityScope(i)
+			granted := strings.Join(i.Scopes, " ")
+			handler := revisionHandlerForScope(t, svc, scope, granted, mandateTestIngress(t, csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()}, scope, granted, true))
 			return connectRevisionSession(t, "http://fixture.invalid", &http.Client{Transport: inProcessMCPTransport{handler}})
 		}
 		session := open()
