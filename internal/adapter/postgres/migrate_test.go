@@ -48,6 +48,8 @@ func TestMigrationHistory(t *testing.T) {
 		"1967fcda39e506d09fac3d3b78565a1daf6eb39d512642541c4a63c182535ccc",
 		// 031: D-129 table discovery draft and review effects.
 		"be8660f6f526943ed6c5bbe0ec718477ad30e5e6945195c6a1c3553efac71319",
+		// 032: owner-bound CSV proposals and revision checkpoints.
+		"b997c990425955dcaf92aa75b3c504245b39cad9bd4ffaa497785640855ccf98",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")

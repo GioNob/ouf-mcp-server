@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/url"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/authorization"
+	"github.com/google/uuid"
 )
 
 type PolicyBundleClient struct {
@@ -40,16 +42,25 @@ func (c *PolicyBundleClient) FetchActive(ctx context.Context) (authorization.Act
 	if err != nil {
 		return authorization.ActivePolicyBundle{}, err
 	}
+	correlation := uuid.NewString()
 	token, err := c.TokenSource.Token(ctx)
 	if err != nil {
+		var rejected credentialRejection
+		if errors.As(err, &rejected) {
+			logRejection(ctx, BundleScope, c.Endpoint.Path, correlation, rejected.status, analysis.ErrServiceCredential)
+		}
 		return authorization.ActivePolicyBundle{}, err
 	}
-	headers(req, token, "", "", "")
+	headers(req, token, correlation, "", "")
 	res, err := c.Client.Do(req)
 	if err != nil {
 		return authorization.ActivePolicyBundle{}, err
 	}
 	defer res.Body.Close()
+	if res.StatusCode == 401 || res.StatusCode == 403 {
+		logRejection(ctx, BundleScope, c.Endpoint.Path, correlation, res.StatusCode, analysis.ErrServiceCredential)
+		return authorization.ActivePolicyBundle{}, analysis.ErrServiceCredential
+	}
 	if res.StatusCode/100 != 2 {
 		return authorization.ActivePolicyBundle{}, errors.New("authorization policy bundle fetch rejected")
 	}

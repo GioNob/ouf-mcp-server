@@ -51,7 +51,8 @@ func validPin(hit PublishedMatch, context bool) bool {
 
 // Validate every result before the first ordinal can change. A truncated
 // AMBIGUOUS with one visible strong hit can hide a second strong hit.
-func AcceptedBatch(task Task, raw []byte) ([]BatchResult, bool) {
+func AcceptedBatch(task Task, raw []byte) ([]BatchResult, bool) { return acceptedBatch(task, raw, nil) }
+func acceptedBatch(task Task, raw []byte, csv *CSVBinding) ([]BatchResult, bool) {
 	var req Batch
 	if json.Unmarshal(task.Arguments, &req) != nil || !ValidEvidenceJSON(raw) {
 		return nil, false
@@ -80,7 +81,11 @@ func AcceptedBatch(task Task, raw []byte) ([]BatchResult, bool) {
 			if _, ok := closedFields(hits[h], "semanticId", "semanticVersion", "revisionId", "publicationSetId", "score", "reasons"); !ok {
 				return nil, false
 			}
-			if !validPin(hit, len(req.Intents[n].Context) > 0) || seen[hit.RevisionID] || hit.Score > previous {
+			valid := validPin(hit, len(req.Intents[n].Context) > 0)
+			if csv != nil {
+				valid = csv.accepts(hit) && (valid || hit.Score == 100 && slices.Equal(hit.Reasons, []string{"LEXICAL_MATCH"}))
+			}
+			if !valid || seen[hit.RevisionID] || hit.Score > previous {
 				return nil, false
 			}
 			if h > 0 && len(req.Intents[n].Languages) == 1 && hit.Score == previous {

@@ -4,12 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
+
 	"slices"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
-	"github.com/google/uuid"
 )
 
 type TableAssessInput struct {
@@ -37,6 +36,9 @@ type TableAssessmentBinding struct {
 const TableAssessBindingStale = "SEM_ASSESS_BINDING_STALE"
 
 func tableAssessmentBinding(start BatchStart, classRef, catalogHash string) TableAssessmentBinding {
+	if start.CSV != nil {
+		return TableAssessmentBinding{start.CSV.digest(), start.CSV.catalog(), classRef, start.Mandate.Generation}
+	}
 	p := start.Profile
 	// The profile ref's fixed ASCII fields serialize in canonical key order.
 	digest := Digest(map[string]any{"profileId": p.ProfileID, "profileVersion": p.Version, "schemaHash": p.SchemaHash, "unitRef": p.UnitRef})
@@ -52,58 +54,88 @@ type TableAssessmentStore interface {
 }
 
 func (w BatchWorker) AdoptTableAssessment(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, ordinal int, candidate TableCandidate, commandKey string) (json.RawMessage, error) {
-	if d.CatalogHash != TableCatalogHash() {
-		return nil, ErrEpochChanged
-	}
-	job := TableReviewJob{Draft: d, Ordinal: ordinal, Disposition: TableDisposition{Preferred: &candidate},
-		Effect: TableReviewEffect{Stage: "ADOPT"}}
-	tool, args, _, _, err := tableReviewRequest(job, w.now())
-	if err != nil {
-		return nil, err
-	}
-	result, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, tool, args, commandKey)
-	if result.Observation.Status == http.StatusConflict && result.Observation.Code == TableAssessBindingStale {
-		return nil, ErrTableAssessBindingStale
-	}
-	if errors.Is(err, orchestration.ErrIdempotencyConflict) {
-		return nil, ErrKeyReuse
-	}
-	read := result.Replay && result.AttemptState != "FAILED" || errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) ||
-		result.Observation.Status == http.StatusRequestTimeout || result.Observation.Reason == "OWNER_TIMEOUT" ||
-		err != nil && result.AttemptID != uuid.Nil
-	if read {
-		if result.Observation.Due.After(w.now()) || result.Observation.Reason == "RETRY_WINDOW_UNAVAILABLE" {
-			return nil, ErrTableAdoptionReceiptRequired
-		}
-		return w.ReconcileTableAdoption(ctx, i, sum, d, ordinal, candidate, commandKey)
-	}
-	if result.Replay && result.AttemptState == "FAILED" {
-		return nil, &BatchMandateError{Observation: result.Observation}
-	}
-	if err != nil {
-		return nil, err
-	}
-	if result.Problem != nil {
-		return nil, &BatchMandateError{Observation: result.Observation}
-	}
-	if tableReviewResponse(&job, false, result.Body) != "" {
-		return nil, ErrTableAdoptionReceiptRequired
-	}
-	return result.Body, nil
+	raw, _, err := w.ResolveTableAdoption(ctx, i, sum, d, ordinal, candidate, commandKey, false)
+	return raw, err
 }
 
-// ReconcileTableAdoption only reads the receipt, even after the assessment expires.
-func (w BatchWorker) ReconcileTableAdoption(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, ordinal int, candidate TableCandidate, commandKey string) (json.RawMessage, error) {
-	job := TableReviewJob{Draft: d, Ordinal: ordinal, Disposition: TableDisposition{Preferred: &candidate},
-		Effect: TableReviewEffect{Stage: "ADOPT"}}
-	args := map[string]any{"commandKey": commandKey}
-	raw, _ := json.Marshal(args)
-	saved, err := w.Service.SavedObservation(ctx, i, "ouf.semantic.proposal.read", "READ", raw)
-	if err != nil || saved.Due.After(w.now()) || saved.Reason == "RETRY_WINDOW_UNAVAILABLE" {
-		return nil, ErrTableAdoptionReceiptRequired
+// ResolveTableAdoption returns the binding disposition alongside the chat
+// result. Reopening can inspect an expired assessment but cannot dispatch it.
+func (w BatchWorker) ResolveTableAdoption(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, ordinal int, candidate TableCandidate, commandKey string, pending bool) (json.RawMessage, orchestration.Decision, error) {
+	resume := func(err error) orchestration.Decision {
+		return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeAdoption, PriorUnknown: pending, Err: err, Clock: w.now})
 	}
-	result, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, "semantic.proposal.read", args, "")
-	if err != nil || result.Problem != nil || tableReviewResponse(&job, true, result.Body) != "" {
+	if !d.Start.CurrentCatalog(d.CatalogHash) {
+		return nil, resume(ErrEpochChanged), ErrEpochChanged
+	}
+	action := resume(nil)
+	lookup := action.Action() == orchestration.Lookup
+	if d.Start.CSV != nil {
+		c := Coordinator{Service: w.Service, Manifest: w.Manifest}
+		// A pending claim is read-only. Verify the current scope before lookup,
+		// then recheck the remote pin only if a receipt is actually needed.
+		var err error
+		if lookup {
+			err = c.csvLocalAuthority(ctx, i, d.Start)
+		} else {
+			err = c.checkCSV(ctx, i, d.Start, sum)
+		}
+		if err != nil {
+			if prior := orchestration.DecisionFromError(err); prior.Valid() {
+				return nil, prior, err
+			}
+			return nil, resume(err), err
+		}
+	}
+	job := TableReviewJob{Draft: d, Ordinal: ordinal, Disposition: TableDisposition{Preferred: &candidate}, Effect: TableReviewEffect{Stage: "ADOPT", CommandKey: commandKey}}
+	tool, args, _, _, err := reviewRequestFor(job, w.now(), action)
+	if err != nil {
+		return nil, resume(err), err
+	}
+	result, err := w.executeTableReview(ctx, i, sum, &d.Start, tool, args, commandKey, nil, lookup, adoptionContext(job))
+	decision := result.Decision
+	if !decision.Valid() {
+		return nil, resume(err), err
+	}
+	if errors.Is(err, orchestration.ErrIdempotencyConflict) {
+		err = ErrKeyReuse
+	}
+	if decision.Action() == orchestration.ReadReceipt {
+		raw, readErr := w.readTableReceipt(ctx, i, sum, job, commandKey)
+		proof := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.AdoptionProof, Clock: w.now, LeaseUntil: w.AdoptionLeaseUntil, Err: readErr})
+		if proof.Action() == orchestration.Wait {
+			return nil, proof, &BatchMandateError{proof}
+		}
+		return raw, proof, proof.Diagnosis()
+	}
+	if err != nil {
+		return nil, decision, err
+	}
+	if tableReviewResponse(&job, false, result.Body) != "" {
+		proof := ownerDecision(orchestration.AdoptionProof, result.Observation, ErrProfile, w.now())
+		return nil, proof, proof.Diagnosis()
+	}
+	return result.Body, decision, nil
+}
+
+func (w BatchWorker) ReconcileTableAdoption(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, ordinal int, candidate TableCandidate, commandKey string) (json.RawMessage, error) {
+	raw, _, err := w.ResolveTableAdoption(ctx, i, sum, d, ordinal, candidate, commandKey, true)
+	return raw, err
+}
+
+func (w BatchWorker) readTableReceipt(ctx context.Context, i orchestration.Identity, sum string, job TableReviewJob, commandKey string) (json.RawMessage, error) {
+	d := job.Draft
+	if d.Start.CSV != nil {
+		c := Coordinator{Service: w.Service, Manifest: w.Manifest}
+		if err := c.checkCSV(ctx, i, d.Start, sum); err != nil {
+			return nil, err
+		}
+	}
+	args := map[string]any{"commandKey": commandKey}
+	result, err := w.callTableReview(ctx, i, sum, &d.Start, "semantic.proposal.read", args, "")
+	if err != nil {
+		return nil, err
+	}
+	if tableReviewResponse(&job, true, result.Body) != "" {
 		return nil, ErrTableAdoptionReceiptRequired
 	}
 	var receipt struct{ Result json.RawMessage }
@@ -113,7 +145,13 @@ func (w BatchWorker) ReconcileTableAdoption(ctx context.Context, i orchestration
 	return receipt.Result, nil
 }
 
-var ErrTableAdoptionReceiptRequired = errors.New("SEMANTIC_RECEIPT_READ_REQUIRED")
+var ErrTableAdoptionReceiptRequired = orchestration.ErrReceiptRequired
+
+func (in TableAssessInput) CSVTransformValid() bool {
+	t := in.Target.Transform
+	var args map[string]json.RawMessage
+	return t.ID == "IDENTITY" && t.Version == 1 && json.Unmarshal(t.Args, &args) == nil && args != nil && len(args) == 0
+}
 
 func (in TableAssessInput) Valid() bool {
 	if ValidateID(in.AnalysisID) != nil || in.ExpectedRevision < 1 || in.Target.Ordinal < 0 || in.Target.Ordinal >= 1024 {
@@ -162,16 +200,29 @@ func (c TableCandidate) AssessmentInput(id string, revision int64, ordinal int) 
 }
 
 func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, col TableWorkItem, source TableWorkOption, in TableAssessInput) (TableCandidate, error) {
-	if in.Target.SubjectRef != d.RowClass.ClassRef || d.CatalogHash != TableCatalogHash() {
+	if in.Target.SubjectRef != d.RowClass.ClassRef || !d.Start.CurrentCatalog(d.CatalogHash) {
 		return TableCandidate{}, ErrEpochChanged
 	}
 	binding := tableAssessmentBinding(d.Start, d.RowClass.ClassRef, d.CatalogHash)
-	response, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, TableAssess, tableAssessmentArgs(in, d.Start, binding, col), "")
+	args := tableAssessmentArgs(in, d.Start, binding, col)
+	var tc json.RawMessage
+	var key string
+	if csv := d.Start.CSV; csv != nil {
+		c := Coordinator{Service: w.Service, Manifest: w.Manifest}
+		if err := c.checkCSV(ctx, i, d.Start, sum); err != nil {
+			return TableCandidate{}, err
+		}
+		raw, context, err := csv.assessment(in, source, col.Metadata.InvalidCount)
+		if err != nil {
+			return TableCandidate{}, err
+		}
+		args, tc = previewObject(raw), context
+		key = csvCommandKey([]any{TableAssess, args, previewObject(tc)})
+
+	}
+	response, err := w.callTableReview(ctx, i, sum, &d.Start, TableAssess, args, key, tc)
 	if err != nil {
 		return TableCandidate{}, err
-	}
-	if response.Problem != nil {
-		return TableCandidate{}, &BatchMandateError{Observation: response.Observation}
 	}
 	out := TableCandidate{TermRef: source.TermRef, SubjectRef: in.Target.SubjectRef, Path: in.Target.Path, Transform: in.Target.Transform,
 		Origin: in.Candidate}

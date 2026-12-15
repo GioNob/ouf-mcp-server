@@ -5,10 +5,13 @@ import (
 	"errors"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
 
 var ErrInvalidOwnerEvidence = errors.New("invalid owner recovery evidence")
+var ErrRouteUnavailable = orchestration.ErrRecoveryRoute
+var ErrCredentialRejected = orchestration.ErrServiceCredential
 
 type Candidate struct {
 	AttemptID                                            uuid.UUID
@@ -55,13 +58,20 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 	result := Result{Claimed: len(candidates)}
 	for _, candidate := range candidates {
 		evidence, queryErr := s.Owner.QueryOutcome(ctx, OwnerQuery{candidate.BackendRequestID, candidate.Owner, candidate.CapabilityID, candidate.CorrelationID})
-		if queryErr != nil {
-			evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNKNOWN", OutcomeCode: "OWNER_QUERY_UNAVAILABLE"}
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Maintenance, Clock: func() time.Time { return now }, Err: queryErr,
+			Result: orchestration.Result{Observation: orchestration.OwnerObservation{Code: evidence.Outcome}}})
+		switch decision.Action() {
+		case orchestration.Stop:
+			if decision.Diagnosis() == nil {
+				return result, ErrInvalidOwnerEvidence
+			}
+			evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNRESOLVED", OutcomeCode: decision.Diagnosis().Error()}
+		case orchestration.Wait:
+			if queryErr != nil {
+				evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNKNOWN", OutcomeCode: "OWNER_QUERY_UNAVAILABLE"}
+			}
 		}
 		if evidence.BackendRequestID != candidate.BackendRequestID {
-			return result, ErrInvalidOwnerEvidence
-		}
-		if evidence.Outcome != "SUCCEEDED" && evidence.Outcome != "FAILED" && evidence.Outcome != "NOT_DISPATCHED" && evidence.Outcome != "UNKNOWN" {
 			return result, ErrInvalidOwnerEvidence
 		}
 		if err = s.Store.ApplyOwnerEvidence(ctx, candidate.AttemptID, s.WorkerID, evidence); err != nil {
@@ -72,13 +82,16 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 				return result, err
 			}
 		}
-		if evidence.Outcome == "UNKNOWN" {
+		if evidence.Outcome == "UNRESOLVED" {
+			result.Unresolved++
+		} else if evidence.Outcome == "UNKNOWN" {
 			result.StillUnknown++
 		} else {
 			result.Reconciled++
 		}
 	}
-	result.Unresolved, err = s.Store.ExpireUnknown(ctx, now, now.Add(-s.MaxUnknownHold), s.Batch)
+	expired, err := s.Store.ExpireUnknown(ctx, now, now.Add(-s.MaxUnknownHold), s.Batch)
+	result.Unresolved += expired
 	if err != nil {
 		return result, err
 	}

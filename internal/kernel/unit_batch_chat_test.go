@@ -242,7 +242,7 @@ func (g *tableBatchAssetIssuer) Issue(ctx context.Context, in analysis.BatchMand
 		Mode: b.Mode, Installation: b.Installation, Issuer: b.Issuer, Workload: b.Workload, Scope: b.Scope,
 		Tenant: b.Tenant, Subject: b.Subject, Client: b.Client, AssetID: b.AssetID, ProfileID: b.ProfileID, SchemaHash: b.SchemaHash,
 	}
-	if !valid || err != nil || !start.Seeded || q.AssetID != g.asset || !q.Matches(start, g.scope) {
+	if b.TableMandate || b.TableDiscoveryVersion != 1 || !valid || err != nil || !start.Seeded || q.AssetID != g.asset || !q.Matches(start, g.scope) {
 		return analysis.BatchMandateView{}, analysis.ErrProfile
 	}
 	q.AssetID = uuid.NewString()

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -12,8 +13,48 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/attemptledger"
 	"github.com/google/uuid"
 )
+
+type incompleteAdoptionStore struct{ BatchWorkerStore }
+
+func (incompleteAdoptionStore) BeginBatchDispatch(context.Context, BatchWork, []int, time.Time) error {
+	return nil
+}
+func (incompleteAdoptionStore) BatchDecisionAttempt(context.Context, Scope, string, string, []byte) (orchestration.Result, bool, error) {
+	return orchestration.Result{AttemptState: "SUCCEEDED"}, true, nil
+}
+
+func TestBatchIncompleteAdoptionReadsOnce(t *testing.T) {
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}, reply: orchestration.GatewayResponse{Body: []byte("{}"), Status: 200}}
+	now := time.Now()
+	w := BatchWorker{Manifest: snapshot, Store: incompleteAdoptionStore{}, Now: func() time.Time { return now }, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+	i := orchestration.Identity{ServicePrincipalID: "mcp", PrincipalID: "user", TenantID: "tenant", ActorType: "HUMAN", Delegation: "test", Scopes: []string{"ouf.semantic.discovery", "ouf.semantic.discovery.adopt", "ouf.semantic.proposal.read"}}
+	job := BatchWork{AnalysisID: strings.Repeat("a", 64), Epoch: decisionEpoch(bridge.decision), Stage: BatchAdopt, Fence: uuid.NewString(), Columns: []BatchWorkColumn{{EffectKey: uuid.NewString(), EffectArguments: []byte("{}")}}}
+	job.Columns[0].EffectArguments, _ = json.Marshal(map[string]string{"commandKey": job.Columns[0].EffectKey, "requestId": uuid.NewString(), "candidateId": uuid.NewString()})
+	run := func() BatchWorkResult {
+		results, _, err := w.decisionEffect(t.Context(), i, "checksum", job)
+		if err != nil || len(results) != 1 {
+			t.Fatal(err, results)
+		}
+		return results[0]
+	}
+	first := run()
+	if len(bridge.calls) != 1 || first.EffectState != "PENDING" || first.Due.Before(now.Add(5*time.Second)) {
+		t.Fatalf("unverified acknowledgement: %+v calls %d", first, len(bridge.calls))
+	}
+	now = first.Due
+	job.PreviousFence, job.Fence = job.Fence, uuid.NewString()
+	last := run()
+	if last.EffectState != "HELD" || last.EffectCode != "OUTCOME_REQUIRES_RECONCILIATION" || len(bridge.calls) != 2 || bridge.calls[0].CapabilityID != "ouf.semantic.discovery.adopt" || bridge.calls[1].CapabilityID != "ouf.semantic.proposal.read" {
+		t.Fatal(last, len(bridge.calls))
+	}
+}
 
 type expiredTableReviewStore struct {
 	BatchWorkerStore
@@ -26,7 +67,8 @@ func (s *expiredTableReviewStore) ClaimTableReviewEffect(context.Context, Scope,
 	return s.job, nil
 }
 
-func (s *expiredTableReviewStore) FinishTableReviewEffect(_ context.Context, job TableReviewJob, due, _ time.Time, code string) error {
+func (s *expiredTableReviewStore) FinishTableReviewEffect(_ context.Context, job TableReviewJob, d orchestration.Decision, _ time.Time) error {
+	due, code := d.Due(), d.BlockCode()
 	s.paused = due.IsZero() && code == TableAssessBindingStale && job.Ordinal == s.job.Ordinal &&
 		job.Effect.Stage == "ADOPT" && !job.Effect.Sent
 	return nil
@@ -80,6 +122,7 @@ func TestTableReviewAssessmentExpiryPausesBeforeAdoption(t *testing.T) {
 }
 
 type tableAdoptionBridge struct {
+	attemptledger.Ledger
 	decision orchestration.AuthorizationDecision
 	reply    orchestration.GatewayResponse
 	execute  func(orchestration.GatewayRequest) (orchestration.GatewayResponse, error)
@@ -88,18 +131,6 @@ type tableAdoptionBridge struct {
 
 func (b *tableAdoptionBridge) Authorize(context.Context, orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
 	return b.decision, nil
-}
-
-func (b *tableAdoptionBridge) Reserve(_ context.Context, req orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
-	return orchestration.AdmissionDecision{AttemptID: req.AttemptID}, nil
-}
-
-func (b *tableAdoptionBridge) Dispatch(context.Context, uuid.UUID, string, time.Duration, int64) error {
-	return nil
-}
-
-func (b *tableAdoptionBridge) Reconcile(context.Context, uuid.UUID, orchestration.Cost, orchestration.AttemptOutcome) error {
-	return nil
 }
 
 func (b *tableAdoptionBridge) Execute(_ context.Context, req orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
@@ -139,7 +170,16 @@ func TestTableAdoptionBridgePreservesBindingStaleWithoutReceiptRead(t *testing.T
 	if _, err := w.AdoptTableAssessment(t.Context(), i, sum, draft, 13, candidate, key); !errors.Is(err, ErrTableAssessBindingStale) {
 		t.Fatal(err)
 	}
-	if len(bridge.calls) != 1 {
+	bridge.reply = orchestration.GatewayResponse{Status: 429, RetryAfter: "20", Problem: &orchestration.Problem{Status: 429, Code: "RATE_LIMITED"}}
+	retryKey := uuid.NewString()
+	for _, delta := range []time.Duration{0, time.Minute} {
+		w.Now = func() time.Time { return time.Now().Add(delta) }
+		_, err := w.AdoptTableAssessment(t.Context(), i, sum, draft, 13, candidate, retryKey)
+		if TableErrorCode(err) != "RATE_LIMITED" {
+			t.Errorf("XLSX 429 after %v: %v", delta, err)
+		}
+	}
+	if len(bridge.calls) != 2 {
 		t.Fatalf("dispatches %d", len(bridge.calls))
 	}
 	call := bridge.calls[0]
@@ -250,6 +290,8 @@ func TestTableAdoptionTimeoutAndFailedReceiptReadRequireReconciliation(t *testin
 		t.Fatal("failed receipt read settled the fence", err, len(bridge.calls))
 	}
 	candidate.ExpiresAt = time.Now().Add(-time.Hour)
+	// Native recovery has reclaimed the original dispatch after its lease.
+	bridge.Attempt(uuid.MustParse(bridge.calls[0].AttemptID)).AttemptState = "UNKNOWN"
 	got, err := w.ReconcileTableAdoption(t.Context(), i, sum, draft, 13, candidate, key)
 	if err != nil || len(bridge.calls) != 3 || string(got) != string(body) {
 		t.Fatal("reconciliation failed", err, len(bridge.calls), string(got))
@@ -305,6 +347,179 @@ func TestTableReviewResubmitRequiresTerminalOwnerOutcome(t *testing.T) {
 			var owner tableOwnerContext
 			if err := json.Unmarshal([]byte(tt.owner), &owner); err != nil || owner.canResubmit() != tt.want {
 				t.Fatal(owner, err)
+			}
+		})
+	}
+}
+
+type matrixReviewStore struct {
+	BatchWorkerStore
+	decision orchestration.Decision
+	job      TableReviewJob
+	due      time.Time
+	code     string
+}
+
+func (s *matrixReviewStore) ClaimTableReviewEffect(context.Context, Scope, string, string, time.Time) (TableReviewJob, error) {
+	return s.job, nil
+}
+func (s *matrixReviewStore) BeginTableReviewEffect(_ context.Context, job TableReviewJob, _ time.Time) error {
+	s.job = job
+	return nil
+}
+func (s *matrixReviewStore) FinishTableReviewEffect(_ context.Context, job TableReviewJob, d orchestration.Decision, _ time.Time) error {
+	s.decision = d
+	due, code := d.Due(), d.BlockCode()
+	s.job, s.due, s.code = job, due, code
+	return nil
+}
+
+func TestTableOwnerReadMatrix(t *testing.T) {
+	draft, items, snap, i, ctx := interactiveCSV(t)
+	t.Setenv(TableCatalogSetting, draft.CatalogHash)
+	i.Scopes = append(i.Scopes, "ouf.semantic.consultation.read")
+	draft.Start.Authority = BatchAuthorityBinding(i)
+	draft.Phase, draft.SemanticPrepared, draft.SemanticBatchID = "SUBMITTED", true, uuid.NewString()
+	pub := items[0].Disposition.Publication
+	class := *pub
+	class.SemanticID = draft.RowClass.ClassRef
+	draft.RowClass.Candidates = []TableClassCandidate{{ClassRef: class.SemanticID, Publication: &class}}
+	pin, _ := json.Marshal(draft.Start.CSV.Pin)
+	const (
+		owner    = "OWNER_REQUEST_FAILED"
+		inactive = "ANALYSIS_CAPABILITY_INACTIVE"
+		conflict = "ANALYSIS_REVISION_CONFLICT"
+		shape    = "CSV_REQUEST_SHAPE_REJECTED"
+		scope    = "ANALYSIS_NOT_FOUND_OR_SCOPE_CHANGED"
+		receipt  = "SEMANTIC_RECEIPT_READ_REQUIRED"
+	)
+	// Permanent columns: 400, 403, 404, 409, 422. Historical projections from
+	// origin/main 6d0cb85: confirmation, TableErrorCode, MCP SafeError and worker checkpoint.
+	type refusals [5]string
+	historical := refusals{owner, owner, owner, owner, owner}
+	csv := refusals{shape, scope, inactive, conflict, owner}
+	proof := refusals{receipt, receipt, receipt, receipt, receipt}
+	for _, caller := range []struct {
+		name            string
+		historical, csv refusals
+	}{
+		{"verifyTableMapping", refusals{inactive, inactive, inactive, inactive, inactive}, csv},
+		{"tableBatchPublications", refusals{conflict, conflict, conflict, conflict, conflict}, csv},
+		{"VerifyTableReviewAvailability", historical, csv},
+		{"TableReviewCanResubmit", historical, csv},
+		{"AssessTableTarget", refusals{inactive, "authorization denied", inactive, inactive, inactive}, refusals{shape, "authorization denied", inactive, inactive, inactive}},
+		{"runTableReviewEffect/context", historical, csv},
+		{"runTableReviewEffect/receipt", historical, csv},
+		{"readTableReceipt/reconcile", proof, proof},
+	} {
+		for _, mode := range []string{"historical", "CSV"} {
+			d, codes := draft, caller.csv
+			if mode == "historical" {
+				d.Start.CSV, codes = nil, caller.historical
+			}
+			for index, status := range []int{400, 403, 404, 409, 422, 429, 503, 0} {
+				name := fmt.Sprint(status)
+				if status == 0 {
+					name = "timeout"
+				}
+				t.Run(caller.name+"/"+mode+"/"+name, func(t *testing.T) {
+					now := time.Now()
+					due := now.UTC().Truncate(time.Second).Add(90 * time.Second)
+					b := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+					reads := 0
+					b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+						if r.RowOperation == orchestration.RowPin {
+							return orchestration.GatewayResponse{Status: 200, Body: pin}, nil
+						}
+						if r.CapabilityID == "ouf.semantic.discovery.adopt" {
+							return orchestration.GatewayResponse{}, orchestration.ErrIdempotencyOutcomeUnknown
+						}
+						reads++
+						if status == 0 {
+							return orchestration.GatewayResponse{}, context.DeadlineExceeded
+						}
+						return orchestration.GatewayResponse{Status: status, Problem: &orchestration.Problem{Status: status, Code: owner}, RetryAfter: due.Format(http.TimeFormat)}, nil
+					}
+					store := &matrixReviewStore{job: TableReviewJob{Draft: d, Until: now.Add(time.Minute), Fence: uuid.NewString()}}
+					w := BatchWorker{Store: store, Manifest: snap, Now: func() time.Time { return now },
+						Mandates: tableReviewMandateCheck{view: d.Start.Mandate.BoundView(), onRead: func() {}},
+						Service:  &orchestration.Service{Auth: b, Admission: b, Gateway: b, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+					var err error
+					switch caller.name {
+					case "verifyTableMapping":
+						_, err = w.VerifyTableMapping(ctx, i, "sum", d, nil)
+					case "tableBatchPublications":
+						err = w.tableBatchPublications(ctx, i, "sum", d, d.SemanticBatchID, nil)
+					case "VerifyTableReviewAvailability":
+						err = w.VerifyTableReviewAvailability(ctx, i, "sum", d)
+					case "TableReviewCanResubmit":
+						_, err = w.TableReviewCanResubmit(ctx, i, "sum", d)
+					case "AssessTableTarget":
+						in := TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, Candidate: TableCandidateRef{TermRef: pub.RevisionID}, Target: tableTarget(0, d.RowClass.ClassRef, pub.SemanticID)}
+						in.Target.Transform.ID = "IDENTITY"
+						_, err = w.AssessTableTarget(ctx, i, "sum", d, TableWorkItem{}, TableWorkOption{TermRef: pub.SemanticID, Publication: pub}, in)
+					case "runTableReviewEffect/context", "runTableReviewEffect/receipt":
+						store.job.Effect.Stage = "CONTEXT"
+						if caller.name == "runTableReviewEffect/receipt" {
+							store.job.Effect = TableReviewEffect{Stage: "PROPOSE", Sent: true}
+						}
+						if ok, e := w.runTableReviewEffect(ctx, d.AnalysisID, i, store.job.Until); !ok || e != nil {
+							t.Fatal(ok, e)
+						}
+					case "readTableReceipt/reconcile":
+						candidate := TableCandidate{TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:one", ExpiresAt: now.Add(time.Hour)}, AssessmentBinding: tableAssessmentBinding(d.Start, d.RowClass.ClassRef, d.CatalogHash)}
+						_, err = w.AdoptTableAssessment(ctx, i, "sum", d, 0, candidate, uuid.NewString())
+					}
+					if reads != 1 {
+						t.Fatalf("owner reads=%d, err=%v, checkpoint=%s", reads, err, store.code)
+					}
+					decision := orchestration.DecisionFromError(err)
+					code := TableErrorCode(err)
+					if store.decision.Valid() {
+						decision, code = store.decision, store.code
+					} else if caller.name == "AssessTableTarget" {
+						code = SafeError(err)
+					}
+					retryable := decision.Action() == orchestration.Wait
+					if index < len(codes) {
+						if code != codes[index] || retryable || !decision.Due().IsZero() {
+							t.Fatalf("code=%s retryable=%t due=%v, want %s false zero", code, retryable, decision.Due(), codes[index])
+						}
+						return
+					}
+					// ObserveOwner uses the owner clock for HTTP and a five-second
+					// floor on timeout. First-attempt backoff adds at most 20%.
+					want, reason := owner, "TRANSIENT_OWNER_WAIT"
+					latest := due
+					if status == 0 {
+						want, reason = "OWNER_NETWORK_INTERRUPTED", "OWNER_TIMEOUT"
+						due = decision.Observation().At.Add(5 * time.Second)
+						latest = due.Add(time.Microsecond)
+						if store.decision.Valid() || caller.name == "AssessTableTarget" && mode == "CSV" {
+							latest = due.Add(time.Second)
+						}
+					}
+					if !retryable || decision.Code() != want || decision.Reason() != reason || decision.Due().Before(due) || decision.Due().After(latest) {
+						t.Fatalf("code=%s reason=%s retryable=%t due=%v, want %s %s true [%v,%v]", decision.Code(), decision.Reason(), retryable, decision.Due(), want, reason, due, latest)
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestCSVReviewAttemptMatrix(t *testing.T) {
+	d, _, snap, i, ctx := interactiveCSV(t)
+	now := time.Now()
+	candidate := TableCandidate{TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:one", ExpiresAt: now.Add(time.Hour)}, AssessmentBinding: tableAssessmentBinding(d.Start, d.RowClass.ClassRef, d.CatalogHash)}
+	for _, tc := range attemptledger.Cases {
+		t.Run(tc.Code+tc.After, func(t *testing.T) {
+			b := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}, reply: attemptledger.Response(tc.Status, tc.Code, tc.After)}
+			store := &matrixReviewStore{job: TableReviewJob{Draft: d, Until: now.Add(time.Minute), Fence: uuid.NewString(), Disposition: TableDisposition{Preferred: &candidate}, Effect: TableReviewEffect{Stage: "ADOPT", CommandKey: uuid.NewString()}}}
+			w := BatchWorker{Store: store, Manifest: snap, Now: func() time.Time { return now }, Mandates: tableReviewMandateCheck{view: d.Start.Mandate.BoundView(), onRead: func() {}}, Service: &orchestration.Service{Auth: b, Admission: b, Gateway: b, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+			ok, err := w.runTableReviewEffect(ctx, d.AnalysisID, i, now.Add(time.Minute))
+			if !ok || err != nil || len(b.calls) != 1 || store.job.Effect.Sent != tc.Uncertain || store.due.After(now) != tc.Wait || (store.code == "") != tc.Wait {
+				t.Fatalf("calls=%d sent=%t due=%v code=%s err=%v", len(b.calls), store.job.Effect.Sent, store.due, store.code, err)
 			}
 		})
 	}

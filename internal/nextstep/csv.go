@@ -1,0 +1,229 @@
+package nextstep
+
+import (
+	"fmt"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+)
+
+const CSVReviewWait = "CSV_REVIEW_WAIT"
+const CSVProgress = AnalysisRunning
+
+var csvMessages = map[string]string{
+	analysis.CSVPrepared:         "Ho salvato la proposta. Completo la verifica delle pubblicazioni prima dell’invio.",
+	analysis.CSVUncertain:        "Controllo che la proposta sia stata ricevuta.",
+	analysis.CSVRefused:          "La proposta non è stata accettata. Rileggo la bozza per correggerla.",
+	analysis.CSVExecutionBlocked: "Il caricamento è bloccato. Chiedi al responsabile della fonte di verificare la pratica nella THS.",
+	"VERIFYING":                  "È in corso la verifica del significato delle righe e delle colonne.",
+	"PASS":                       "La verifica è riuscita. Preparo la scheda per la decisione nella THS.",
+	"IN_REVIEW":                  "Apri la scheda nella THS per confermare, chiedere modifiche o rifiutare. La chat attende la decisione.",
+	"CHANGES_REQUESTED":          "Hai chiesto una modifica. Rileggo la tua segnalazione e le scelte collegate.",
+	"BLOCKED":                    "La verifica ha rilevato problemi. Rileggo la bozza per preparare una proposta corretta.",
+	"STALE":                      "La verifica precedente non è più valida. Rileggo la tabella e le prove aggiornate.",
+	"APPROVED":                   "La tabella è stata approvata nella THS. Attendo la preparazione della pubblicazione.",
+	"CANDIDATE_FROZEN":           "La configurazione approvata è pronta. Attendo i controlli preliminari.",
+	"RESERVED":                   "Sto verificando che la configurazione possa essere utilizzata per caricare i dati.",
+	"COMPATIBLE":                 "I controlli di compatibilità sono riusciti. Attendo la pubblicazione.",
+	"PUBLISHED":                  "La configurazione è pubblicata. Attendo la conferma dell’installazione.",
+	"INSTALLED":                  "L’installazione è confermata. Attendo le autorizzazioni per il caricamento.",
+	"AUTHORIZED":                 "Il caricamento è autorizzato. Attendo l’avvio.",
+	"RUNNING":                    "Il caricamento delle righe è in corso.",
+	"OUTCOME_READY":              "L’elaborazione è terminata. Attendo la consegna degli esiti.",
+	"DELIVERED":                  "L’elaborazione è terminata. Attendo che i nuovi dati siano consultabili.",
+	"VISIBLE":                    "Verifico quanti elementi puoi leggere dopo il caricamento.",
+	"HELD":                       "Il caricamento è sospeso e il lavoro è conservato. L’operatore può verificare la pratica prima della ripresa.",
+	"REJECTED":                   "La proposta è stata rifiutata. Questa revisione si ferma qui.",
+	"REVOKED":                    "L’autorizzazione è stata revocata. Il lavoro è fermo.",
+	"CANCELLED":                  "La pratica è stata annullata.",
+}
+
+// Only the checkpoint bound to this batch supplies the final selectors.
+func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (string, Object) {
+	msg := csvMessages[r.State]
+	if msg == "" {
+		return "BLOCKED", BatchBlock(BatchUnavailable)
+	}
+	read := Object{"analysisId": id, "view": "ROW_MODEL"}
+	station := "ATTESA_LOTTO"
+	var next Object
+	switch {
+	case r.State == analysis.CSVExecutionBlocked || r.State == "HELD" && len(r.Reasons) > 0 || r.State == "REJECTED" || r.State == "CANCELLED" || r.State == "REVOKED":
+		reason := r.State
+		if r.State == "HELD" && len(r.Reasons) > 0 {
+			switch r.Reasons[0] {
+			case analysis.ErrServiceCredential.Error(), analysis.ErrUnavailable.Error():
+				return "BLOCKED", BatchBlock(r.Reasons[0])
+			}
+		}
+		if r.State == "HELD" && len(r.Reasons) > 0 && r.Reasons[0] == "RETRY_BUDGET_EXHAUSTED" {
+			reason = r.Reasons[0]
+			msg = "Il tempo o i tentativi disponibili sono esauriti. Una persona autorizzata può verificare la pratica nella THS."
+		}
+		return "BLOCKED", ManualBlock(reason, msg, "HUMAN_THS")
+	case !e.clock().Before(end):
+		return "BLOCKED", ManualBlock("WAIT_DEADLINE_EXPIRED", "Il tempo disponibile è scaduto. Verifica la pratica nella THS.", "HUMAN_THS")
+	case r.State == "HELD":
+		msg = "Un servizio è temporaneamente indisponibile. Ricontrollo la stessa pratica appena possibile."
+	case r.Due.After(e.clock()) || r.State == "VERIFYING" || r.State == analysis.CSVPrepared || r.State == analysis.CSVUncertain:
+		if r.State == "IN_REVIEW" {
+			msg = "Attendo di poter verificare lo stato della revisione."
+		}
+		if r.State == "VISIBLE" {
+			msg = "La pubblicazione non è ancora leggibile. Ricontrollo la stessa pratica senza avviare un nuovo caricamento."
+		}
+		station = "VERIFY"
+		if r.State != "VERIFYING" && r.State != analysis.CSVPrepared && r.State != analysis.CSVUncertain {
+			station = "ATTESA_LOTTO"
+		}
+	case r.State == "STALE" && r.ReplacementPin != nil:
+		msg = "Il catalogo è cambiato. Riprendo la verifica della tabella con la nuova versione."
+		next = e.BatchStatusNext(id, AnalysisRunning, r.Started)
+	case analysis.CSVEditable(r.State):
+		station = "PROPOSE"
+		next = e.BatchPageNext(Object{"analysisId": id, "view": "TABLE_DRAFT"}, false)
+	case r.State == "PASS" || r.State == "IN_REVIEW" && r.ChallengeRenewable:
+		station = "THS"
+		if r.State == "IN_REVIEW" {
+			msg = "La scheda è scaduta. Preparo una nuova scheda per la decisione nella THS."
+		}
+		next = e.CSVReview(id, p, r.OwnerVersion)
+	case r.State == "IN_REVIEW":
+		station = "THS"
+		if e.Issue != nil && r.ReviewURL != "" && e.clock().Before(r.ReviewEnd) {
+			next = e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: CSVReviewWait, Decision: "APPROVE_OR_REJECT", Actor: "HUMAN_THS", Tool: "source.analysis.read"}, read, Object{"reviewUrl": r.ReviewURL, "expiresAt": r.ReviewEnd.UTC().Format(time.RFC3339Nano), "waitUntil": end.UTC().Format(time.RFC3339Nano), "observationVersion": r.BasisHash})
+		} else {
+			msg = "Attendo che la scheda di revisione sia disponibile nella THS."
+		}
+	case r.State == "VISIBLE":
+		const tool = "urban.object.search"
+		args := Object{"sourceId": p.SourceID, "canonicalType": r.CanonicalType, "publicationRef": r.PublicationRef, "practiceRef": p.PracticeRef, "limit": 1}
+		if e.Valid == nil || !e.Valid(tool, args) {
+			return "BLOCKED", BatchBlock(BatchUnavailable)
+		}
+		next = e.ownerCall("CSV_VISIBLE", tool, args, Object{"deadline": end.UTC().Format(time.RFC3339Nano)})
+	}
+	if next == nil {
+		if e.Valid == nil || !e.Valid("source.analysis.read", read) {
+			return "BLOCKED", BatchBlock(BatchUnavailable)
+		}
+		obs := Object{"deadline": end.UTC().Format(time.RFC3339Nano)}
+		if !r.Due.IsZero() {
+			obs["notBefore"] = r.Due.UTC().Format(time.RFC3339Nano)
+		}
+		next = e.ownerPoll(CSVProgress, "source.analysis.read", read, obs, []string{"VISIBLE", analysis.CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED"})
+	}
+	if next["action"] != "BLOCKED" {
+		next["userMessage"] = msg
+	}
+	return station, next
+}
+
+// Wait for the recorded owner clock, then return the exact plan including
+// the original commandKey through the normal mandate ingress.
+func (e Engine) CSVOpening(args Object, d orchestration.Decision) Object {
+	if d.Action() != orchestration.Wait {
+		return BatchBlock(BatchUnavailable)
+	}
+	due := d.Due()
+	next := e.ownerCall("CSV_OPENING_WAIT", "source.analysis.plan", args, Object{"notBefore": due.UTC().Format(time.RFC3339Nano)})
+	if next["action"] != "BLOCKED" {
+		next["userMessage"] = "Verifico se la pratica è già stata aperta per questo file."
+	}
+	return next
+}
+
+// The interpretation is not a callable command until the agent supplies it.
+// Keep its bound key on the draft, never advertise incomplete tool arguments.
+func (e Engine) CSVPlanKey(d analysis.TableDraft) string {
+	if e.CommandKey == nil {
+		return ""
+	}
+	return e.CommandKey("source.analysis.decide", Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "rowAction": "PROPOSE"}, nil, nil)
+}
+
+func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyError) Object {
+	const tool = "source.analysis.decide"
+	const code = analysis.CSVKeyPropertyRequired
+	const message = "La colonna indicata richiede una proprietà pubblicata per essere usata come chiave. Posso riformulare la ricerca, cambiare la classe della riga o scegliere un’altra chiave."
+	var options []Object
+	add := func(args Object, label string) {
+		args["analysisId"], args["expectedRevision"] = cmd.AnalysisID, cmd.ExpectedRevision
+		if e.Valid == nil || e.CommandKey == nil {
+			return
+		}
+		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+		if e.Valid(tool, args) {
+			options = append(options, alternative(tool, args, code, label))
+		}
+	}
+	if key.Intent != "" {
+		change := Object{"ordinal": key.Ordinal, "action": "REFORMULATE", "intent": key.Intent}
+		add(Object{"batchId": key.ReviewID, "decisions": []Object{change}}, fmt.Sprintf("Cerca %q per questa colonna.", key.Intent))
+	}
+	if key.OtherClass != "" {
+		add(Object{"batchId": key.ReviewID, "rowClassChoice": Object{"action": "SELECT", "classRef": key.OtherClass}}, "Cambia classe se questa descrive meglio la riga.")
+	}
+	if key.OtherPlan != nil {
+		add(Object{"rowAction": "PROPOSE", "csvPlan": key.OtherPlan}, "Usa la chiave alternativa se identifica la riga.")
+	}
+	if len(options) == 0 {
+		return ManualBlock(code, message, "AGENT")
+	}
+	return draftDecision(code, message, options)
+}
+
+func (e Engine) CSVDecision(d analysis.TableDraft) Object {
+	if e.CommandKey == nil {
+		return BatchBlock(BatchUnavailable)
+	}
+	if d.Phase != "CLASS_CHOICE" && d.RowClass.ClassRef != "" {
+		msg := "Preparo la proposta in base alla bozza. Se resta un dubbio, ti chiederò che cosa rappresenta una riga e come distinguerla dalle altre."
+		if d.CSVState == "CHANGES_REQUESTED" {
+			msg = "Rivedo le scelte segnalate e preparo una risposta per la nuova proposta."
+		}
+		return draftDecision("CSV_PLAN_REQUIRED", msg, []Object{alternative("source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, "CSV_PLAN_REQUIRED", "Rileggi le colonne se mancano elementi per decidere.")})
+	}
+	const tool = "source.analysis.decide"
+	const code = "TABLE_ROW_CLASS_REQUIRED"
+	var options []Object
+	add := func(choice Object, msg string) {
+		args := Object{"analysisId": d.AnalysisID, "batchId": d.ReviewID, "expectedRevision": d.Revision, "rowClassChoice": choice}
+		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+		if e.Valid != nil && e.Valid(tool, args) {
+			options = append(options, alternative(tool, args, code, msg))
+		}
+	}
+	for _, c := range d.RowClass.Candidates {
+		if !d.Start.CSV.UsableClass(c) {
+			continue
+		}
+		add(Object{"action": "SELECT", "classRef": c.ClassRef}, "Seleziona questa interpretazione se corrisponde al significato della riga.")
+		if len(options) == 3 {
+			break
+		}
+	}
+	if len(options) == 0 {
+		return ManualBlock("CSV_CLASS_UNAVAILABLE", "Non ho trovato una classe pubblicata adatta. Chiedi al responsabile del catalogo di verificare la definizione della riga.", "HUMAN_THS")
+	}
+	msg := "Che cosa rappresenta una riga della tabella? Confronto la risposta con le interpretazioni disponibili."
+	if d.Phase == "CLASS_CHOICE" {
+		add(Object{"action": "ABSTAIN"}, "Rimanda la scelta e chiedi un chiarimento.")
+	}
+	return draftDecision(code, msg, options)
+}
+
+func (e Engine) CSVAssetPage(after string) Object {
+	args := Object{"view": "ASSETS"}
+	if after != "" {
+		args["afterAssetId"] = after
+	}
+	if e.Valid == nil || !e.Valid("source.file.preview", args) {
+		return BatchBlock(BatchUnavailable)
+	}
+	next := e.ownerCall("ANALYSIS_NEXT_PAGE", "source.file.preview", args, nil)
+	next["userMessage"] = "Controllo anche gli altri file che hai caricato."
+	return next
+}

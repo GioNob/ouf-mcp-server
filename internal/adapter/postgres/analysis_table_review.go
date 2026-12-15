@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -157,7 +158,11 @@ func (s *Store) BeginTableReviewEffect(ctx context.Context, job analysis.TableRe
 	return err
 }
 
-func (s *Store) FinishTableReviewEffect(ctx context.Context, job analysis.TableReviewJob, due, now time.Time, code string) error {
+func (s *Store) FinishTableReviewEffect(ctx context.Context, job analysis.TableReviewJob, d orchestration.Decision, now time.Time) error {
+	if !d.Valid() {
+		return analysis.ErrInvalid
+	}
+	due, code := d.Due(), d.BlockCode()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -236,13 +241,15 @@ func (s *Store) TableConfirmationItems(ctx context.Context, scope analysis.Scope
 }
 
 func tableReviewItems(ctx context.Context, tx pgx.Tx, id string) ([]analysis.TableReviewItem, error) {
-	rows, err := tx.Query(ctx, `select ordinal,name,coalesce(metadata->>'accessLabel',''),disposition,effect from ouf_mcp.analysis_table_item where analysis_id=$1 order by ordinal`, id)
+	rows, err := tx.Query(ctx, `select ordinal,name,coalesce(metadata->>'accessLabel',''),disposition,effect,
+		jsonb_build_object('intent',work->'intent','reformulations',work->'reformulations','attempts',work->'attempts','started',work->'started')
+		from ouf_mcp.analysis_table_item where analysis_id=$1 order by ordinal`, id)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (analysis.TableReviewItem, error) {
 		var out analysis.TableReviewItem
-		err := row.Scan(&out.Ordinal, &out.Name, &out.AccessLabel, &out.Disposition, &out.Effect)
+		err := row.Scan(&out.Ordinal, &out.Name, &out.AccessLabel, &out.Disposition, &out.Effect, &out.Search)
 		return out, err
 	})
 }

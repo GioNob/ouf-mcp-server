@@ -1,0 +1,68 @@
+# Tentativi MCP per le tabelle CSV
+
+## Censimento dei punti di scelta in 105-i
+
+| Percorso | Chiamanti e scelta da governare |
+|---|---|
+| Apertura | `StartBatch`, `readOwnedProfilePage`, `issueBatchMandate` e ramo BatchMode di `kernel/profile_analysis.go` propagano l'attesa. `openCSVCommand`, `csvAttempt` e `openCSV` riaprono il tentativo, attendono, fermano o leggono la pratica. |
+| Registro | `orchestration.Service.Call` registra rifiuto, consegna incerta e limite temporale. `postgres.Store.Reserve` restituisce il tentativo salvato. `ObserveOwner`, `GatewayClient.Execute`, `batchNetworkFailure` e `tokenFor` forniscono i fatti di trasporto. |
+| Mandato | `ClaimBatchMandateControl` acquisisce solo controlli scaduti. `issueBatchMandate` e `runMandateControl` salvano la decisione con `FinishBatchMandateControl` sotto lo stesso vincolo di acquisizione. `checkBatchMandate`, `dispatchMandate`, `mandateFailure` e `delay` applicano pausa o arresto. |
+| Scoperta differita | `tableWork`, `tableFailure`, `tableRetry` trattano verifica del mandato, letture e ripetizione dell'assessment. |
+| Pratica | `CSVStep` controlla la scadenza, verifica il mandato, legge pin, verifica e stato. `deliverCSV` controlla la proposta, riapre l'ammissione, riconcilia o ripete. `CSVNotVisible` riprende la verifica di visibilità. `CSVRevision.pause` e `checkDeadline` applicano il budget. |
+| Revisione differita | `runTableReviewEffect`, `tableReviewRequest`, `finishTableReviewFailure` e `executeTableReview` gestiscono invio, ripresa, lettura della ricevuta e stop. |
+| Semantic interattivo | `semanticAttempt`, `AssessTableTarget`, `AdoptTableAssessment`, `ReconcileTableAdoption` e `kernel.registerTableAssess` gestiscono ammissioni, attesa, diagnosi e ricevuta. `kernel.adoptTableAssessment` prende il vincolo con `BeginTableAdoption` e decide se chiamare `FinishTableAdoption`. |
+| Manutenzione | `internal/recovery/service.go` applica la prova del titolare, attende o sospende il recupero. |
+
+Il perimetro comprende le tabelle CSV e i rami XLSX condivisi. I protocolli autonomi delle decisioni per colonna (`decisionEffect`), di discovery senza bozza tabellare (`kernel/discovery_adoption.go`), di Source API e del modello di riga v1 hanno registri e contratti distinti.
+
+## Esecuzione e riavvio
+
+`orchestration.Decision` nasce nella macchina dei tentativi. Il valore zero è invalido. `Uncertain` conserva il dubbio sulla consegna. Ogni azione `Wait` porta un motivo e una scadenza futura. `Diagnosis` alimenta la chat. Lo stop annulla la programmazione e può coesistere con un invio incerto. Il kernel applica `HoldBinding` anche in quel caso.
+
+Il primo invio del mandato acquisisce il controllo alla creazione del record. I 65 secondi coprono l'interruzione prima del salvataggio. Una risposta sostituisce quel termine con la scadenza decisa oppure lascia il mandato in `HELD` senza controllo automatico. Una nuova acquisizione invalida la scrittura precedente.
+
+Per `assess` e `adopt` anche il controllo del mandato e la lettura del pin possono produrre `ouf.wait`. Il riferimento firmato conserva il limite della finestra di ammissione e, per un'adozione ancora vincolata, almeno la fine della lease. Dopo la riconciliazione di `PROPOSE` la macchina rilegge l'orologio prima di autorizzare il nuovo invio.
+
+Con una bozza già vincolata `ResolveTableAdoption` consulta le ammissioni in ordine con `LookupOnly`. La chiave, il soggetto e l'impronta devono corrispondere. La consultazione non crea un tentativo e non invia il comando. Un rifiuto IAM salvato libera il vincolo anche dopo l'interruzione del processo. Un 503 con finestra illeggibile conserva il vincolo anche dopo il passaggio da `RUNNING` a `UNKNOWN`. Solo `ReadReceipt` autorizza la lettura. Il worker differito applica la stessa scelta.
+
+Gli errori TLS e di configurazione restano permanenti anche se il Gateway indica 502 e fornisce un ritardo. Per la credenziale CSV, `MCP_CSV_GATEWAY_AUDIENCE` identifica il destinatario del Gateway privato per tutti gli scope configurati. Il valore predefinito è `ouf-api-gateway`. La verifica richiede quel valore esatto anche al riuso della credenziale.
+
+La [matrice condivisa](../internal/testutil/attemptledger/matrix.go) attraversa la tabella, i worker, la proposta e il vincolo del kernel. La variante `Postgres` richiede un database isolato. [TestAttemptDecisionBoundary](../internal/orchestration/attempt_boundary_test.go) controlla i punti di esecuzione e le classificazioni locali nel codice Go.
+
+## Transizioni
+
+La funzione [DecideAttempt](../internal/orchestration/attempt.go) decide usando la stessa osservazione sia in diretta sia al riavvio. [TestAttemptTransitions e TestAttemptBudget](../internal/orchestration/attempt_test.go) coprono la tabella. Lo stato di consegna è distinto dalla fase della pratica.
+
+**K** identifica la richiesta del titolare. Cambiare l'ammissione locale non cambia K, gli argomenti o il contesto. **U** indica che un invio precedente resta senza prova. Durante un'attesa si conserva U. Per una proposta, `DispatchOpen` identifica il tentativo da riaprire e `EarlierUnknown` conserva U prima della prenotazione. Il solo `AttemptID` attesta l'ammissione locale.
+
+**T** è il limite più tardo tra attesa già salvata, indicazione del titolare o dell'emittente e ritardo locale applicabile. Il ritardo cresce da 5 a 15, 60, 300 e 900 secondi con jitter fino al 20%. Il budget resta quello originario, al massimo 128 tentativi e 24 ore, inclusa la durata della chiamata. Il mandato può scadere prima. Un replay non consuma un nuovo invio. La proposta conta anche le pause nel checkpoint. La manutenzione conserva il proprio limite di permanenza in `UNKNOWN`.
+
+| Stato ed evento | Stato successivo | Chiave e azione | Attesa e budget | Chat o esito operativo |
+|---|---|---|---|---|
+| Mai inviato con certezza o U, riavvio prima di T | In attesa con la stessa consegna | K, restituisci il checkpoint | T invariato, zero tentativi | Attendo la ripresa della proposta. |
+| In attesa, T raggiunto | Stato di consegna salvato | K, ricontrolla autorità e mandato | Nessun rinnovo | Riprendo la verifica. |
+| Proposta salvata, verifica del mandato temporaneamente indisponibile, anche 503 per orologio | In attesa, conserva U | K, nessun effetto | Salva il massimo T e una pausa | Ho salvato la proposta. |
+| Mandato revocato, scaduto o incoerente | Rifiutato definitivamente | Nessun invio | Stop | Diagnosi di autorizzazione o versione. |
+| Credenziale 400 o 401 | Rifiutato definitivamente, conserva U | K ferma, nessuna lettura della ricevuta | Stop | La credenziale del servizio è stata rifiutata. |
+| Credenziale 429, 503 o timeout accertato prima dell'invio | Mai inviato con certezza oppure U, in attesa | K, stessa richiesta dopo T | Un tentativo, conserva T | Attendo la disponibilità del servizio. |
+| Ammissione temporaneamente negata o registro con prova di mancato invio | Mai inviato con certezza oppure U | K, riprendi dopo la finestra | Nessun invio aggiuntivo durante la pausa | Attendo la prossima finestra. |
+| Titolare 429 | In attesa, conserva U | K, stessa richiesta | Rispetta T, un tentativo | Servizio temporaneamente occupato. |
+| XLSX storico, adopt 429 alla ripresa | Rifiuto registrato | K, nessuna nuova ammissione CSV | Nessun nuovo invio | Conserva il codice del titolare. |
+| PROPOSE, 409 o 403 del titolare | Sospeso, conserva U | K ferma, stessa diagnosi nel replay | Stop | Conflitto con rilettura della bozza o diniego di accesso. |
+| Apertura CSV, M8 503 per orologio | In attesa | Stesso comando e stessa chiave | Almeno 5 secondi, rispetta T | CSV_OPENING_WAIT. |
+| Titolare indisponibile dopo l'invio, risposta interrotta o timeout | Inviato con esito ignoto | K, riconcilia la proposta se già legata al lotto, ripeti assess, leggi la ricevuta per adopt | T, un tentativo | Controllo l'esito della richiesta. |
+| PROPOSE, formato 400, 413 o 422 riconosciuto, anche `CSV_REQUEST_SHAPE_REJECTED` nel replay, senza U | Rifiutato prima dell'effetto | Correzione con nuova chiave, stessa revisione del titolare | Tentativo chiuso | Rileggo la bozza per correggerla. |
+| Stesso rifiuto con U, oppure 422 generico | Esito ignoto conservato, sospeso | K bloccata, nessuna correzione automatica | Stop | Esito da verificare. |
+| Rotta inattiva o rifiuto definitivo, anche `FAILED` senza corpo | Rifiutato definitivamente, conserva U | Nessun nuovo invio o lettura automatica | Stop | Operazione inattiva o diagnosi del rifiuto. |
+| Registro `ADMITTED` o `RUNNING` | Ancora in corso | K, riapri la stessa ammissione | T o intervallo di controllo, zero nuovi invii | Attendo il tentativo in corso. |
+| Replay `FAILED` transitorio senza corpo o errore del registro `UNKNOWN` dopo la scadenza | Ripresa della consegna salvata | K, nuova ammissione per assess, per adopt incerto solo ricevuta | Una nuova ammissione entro il budget residuo | Riprendo la stessa richiesta. |
+| Risposta riuscita o replay riuscito con corpo | Riuscito dopo validazione | K, verifica identità e prove | Nessun rinnovo della ricevuta | Mostra l'esito verificato. |
+| Replay `SUCCEEDED` senza corpo | Riuscito nel registro, prova da recuperare | K, assess ripete la richiesta, adopt legge la ricevuta, PROPOSE riprende la consegna | T e budget residuo | Recupero la ricevuta. |
+| Attesa non verificabile o budget esaurito | Sospeso, conserva la consegna | Nessun automatismo | Stop, nessun azzeramento al riavvio | Serve una verifica dell'operatore. |
+| Manutenzione, prova correlata `SUCCEEDED`, `FAILED` o `NOT_DISPATCHED` | Riuscito, rifiutato o mai inviato | Nessun nuovo comando | Registra prova e costi | Audit del titolare. |
+| Manutenzione, esito ignoto o errore temporaneo di lettura | Esito ignoto | Nessun nuovo comando | Conserva il limite di recupero | Audit `UNKNOWN`. |
+| Manutenzione, credenziale o rotta definitivamente rifiutata localmente | Recupero sospeso, comando ancora incerto | Nessun nuovo comando | Stop | Audit `UNRESOLVED` con diagnosi locale. |
+
+Il motivo locale `CREDENTIAL_WAIT` è distinto da un 503 del titolare anche a parità di codice. La verifica della credenziale non produce una ricevuta. Una ricevuta autentica documenta un fatto e non rinnova autorizzazioni. La macchina non concede promozione o consegna del lotto.
+
+Per assess interattivo la variante è determinata dalla bozza. CSV con contesto usa `COMMAND` e `ouf.semantic.discovery.assess` con scope `ouf.semantic.discovery`. XLSX storico conserva `READ`, `ouf.semantic.search` e la trasformazione `identity` anche con v2 attivo.

@@ -55,7 +55,7 @@ func (s *Store) ReadTableAdoptionCandidate(ctx context.Context, scope analysis.S
 	if err != nil {
 		return draft, 0, candidate, err
 	}
-	if draft.Phase != "DRAFT" {
+	if draft.Phase != "DRAFT" || draft.CSVState != "" && !analysis.CSVEditable(draft.CSVState) {
 		return draft, 0, candidate, analysis.ErrConflict
 	}
 	rows, err := tx.Query(ctx, `select i.ordinal, receipt from ouf_mcp.analysis_table_item i
@@ -98,7 +98,7 @@ func (s *Store) ReadTableAssessmentTarget(ctx context.Context, scope analysis.Sc
 	if err != nil {
 		return draft, item, source, err
 	}
-	if draft.Revision != in.ExpectedRevision || draft.AdoptionPending {
+	if draft.CSVState != "" && !analysis.CSVEditable(draft.CSVState) || draft.Revision != in.ExpectedRevision || draft.AdoptionPending {
 		return draft, item, source, analysis.ErrConflict
 	}
 	err = tx.QueryRow(ctx, `select ordinal,name,metadata,work from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal=$2`,
@@ -123,10 +123,17 @@ func (s *Store) ReadTableAssessmentTarget(ctx context.Context, scope analysis.Sc
 		return draft, item, source, analysis.ErrInvalid
 	}
 	c := in.Candidate
-	lookup := []analysis.TableCandidateRef{c}
+	ordinal := -1
+	if draft.Start.CSV != nil {
+		ordinal = in.Target.Ordinal
+	}
+	var lookup any = []analysis.TableCandidateRef{c}
+	if draft.Start.CSV != nil && c.TermRef != "" {
+		lookup = []any{map[string]any{"publication": map[string]string{"revisionId": c.TermRef}}}
+	}
 	err = tx.QueryRow(ctx, `select origin from ouf_mcp.analysis_table_item i cross join lateral jsonb_array_elements(i.work->'sources') as elements(origin)
- where i.analysis_id=$1 and i.work->'sources' @> $2::jsonb and origin @> ($2::jsonb->0)
- and ($3::text<>'' or not (origin ? 'requestId')) order by i.ordinal limit 1`, in.AnalysisID, lookup, c.RequestID).Scan(&source)
+ where i.analysis_id=$1 and i.work->'sources' @> $2::jsonb and origin @> ($2::jsonb->0) and ($4::integer<0 or i.ordinal=$4)
+ and ($3::text<>'' or not (origin ? 'requestId')) order by i.ordinal limit 1`, in.AnalysisID, lookup, c.RequestID, ordinal).Scan(&source)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = analysis.ErrScope
 	}
@@ -165,8 +172,8 @@ func (s *Store) RecordTableAssessment(ctx context.Context, scope analysis.Scope,
 	if err != nil {
 		return draft, err
 	}
-	if draft.Revision != in.ExpectedRevision || draft.AdoptionPending || now.Before(draft.LeaseUntil) ||
-		!tableAssessmentTargetMatches(draft, in) || draft.CatalogHash != analysis.TableCatalogHash() ||
+	if draft.CSVState != "" && !analysis.CSVEditable(draft.CSVState) || draft.Revision != in.ExpectedRevision || draft.AdoptionPending || now.Before(draft.LeaseUntil) ||
+		!tableAssessmentTargetMatches(draft, in) || !draft.Start.CurrentCatalog(draft.CatalogHash) ||
 		draft.RowClass.ClassRef != candidate.SubjectRef || draft.Start.Mandate.State != "ACTIVE" ||
 		now.UnixMilli() >= draft.Start.Mandate.BoundView().ExpiresAtMs {
 		return draft, analysis.ErrConflict

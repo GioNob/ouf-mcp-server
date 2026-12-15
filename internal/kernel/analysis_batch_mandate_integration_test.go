@@ -415,6 +415,66 @@ func openMandatePostgresFixture(t *testing.T, loseIssue bool) *mandatePostgresFi
 
 type mandateProfileFixture struct{ pin analysis.Profile }
 
+type unavailableIssue struct {
+	analysis.BatchMandateGateway
+	calls int
+}
+
+func (g *unavailableIssue) Issue(ctx context.Context, in analysis.BatchMandateIssue) (analysis.BatchMandateView, error) {
+	g.calls++
+	if g.calls == 1 && in.StartProof != "" {
+		return analysis.BatchMandateView{}, &analysis.BatchMandateError{Decision: orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Result: orchestration.Result{Observation: orchestration.OwnerObservation{Status: 503, Code: "ANALYSIS_AUTHORIZATION_UNAVAILABLE", Due: time.Now().Add(time.Minute)}}})}
+	}
+	return g.BatchMandateGateway.Issue(ctx, in)
+}
+
+func TestBatchMandatePostgresResumeWithProof(t *testing.T) {
+	f := openMandatePostgresFixture(t, false)
+	g := &unavailableIssue{BatchMandateGateway: f.client}
+	pin := analysis.Profile{AssetID: uuid.NewString(), ProfileID: uuid.NewString(), SchemaHash: "sha256:" + strings.Repeat("a", 64), Version: 1, ColumnCount: 2}
+	f.id = analysis.BatchAnalysisID(f.scope, pin, mandateTestEpoch)
+	args := map[string]string{"mode": analysis.BatchMode, "assetId": pin.AssetID, "profileId": pin.ProfileID, "schemaHash": strings.TrimPrefix(pin.SchemaHash, "sha256:"), "commandKey": uuid.NewString()}
+	plan := func(wantError bool) {
+		t.Helper()
+		svc := &orchestration.Service{RequireDelegation: true, Auth: mandateTestAuth{&batchProfileAuth{}}, Admission: f.store, Gateway: &mandateProfileFixture{pin}, FingerprintKey: make([]byte, 32)}
+		session := revisionSessionForScope(t, svc, f.scope, batchWorkerScopes, mandateTestIngress(t, g, f.scope, batchWorkerScopes))
+		defer session.Close()
+		out, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.plan", Arguments: args})
+		if err != nil || out == nil || out.IsError != wantError {
+			t.Fatalf("plan %+v %v", out, err)
+		}
+	}
+	plan(true)
+	f.restart(t)
+	plan(true)
+	if g.calls != 2 {
+		t.Fatalf("expected one issue and one lookup, got %d", g.calls)
+	}
+	due := func() {
+		t.Helper()
+		tag, err := f.store.Pool().Exec(t.Context(), `update ouf_mcp.analysis_batch_mandate set control_due=clock_timestamp()-interval '1 second'
+			where analysis_id=$1 and state='PENDING' and control_fence is null and control_due is not null`, f.id)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatal("pending control lost", err)
+		}
+	}
+	due()
+	f.dbAdvance(t, time.Since(f.now))
+	if !f.step(t) {
+		t.Fatal("worker missed due control")
+	}
+	due()
+	if f.step(t) {
+		t.Fatal("proofless worker reclaimed a missing receipt")
+	}
+	f.dbAdvance(t, time.Since(f.now))
+	plan(false)
+	var active bool
+	if err := f.store.Pool().QueryRow(t.Context(), `select state='ACTIVE' and control_fence is null from ouf_mcp.analysis_batch_mandate where analysis_id=$1`, f.id).Scan(&active); err != nil || !active || g.calls != 3 {
+		t.Fatal("fresh proof did not activate mandate", g.calls, err)
+	}
+}
+
 func (f *mandateProfileFixture) Execute(_ context.Context, in orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
 	if in.CapabilityID != "ouf.managed-source.preview" {
 		return orchestration.GatewayResponse{}, fmt.Errorf("unexpected interactive operation %s", in.CapabilityID)

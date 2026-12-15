@@ -31,15 +31,18 @@ const MaxRetainedBytes = 64 << 20
 const MaxRetryAttempts = 128
 
 var ErrInvalid = errors.New("ANALYSIS_INPUT_INVALID")
-var ErrScope = errors.New("ANALYSIS_NOT_FOUND_OR_SCOPE_CHANGED")
+var ErrScope = orchestration.ErrAnalysisScope
 var ErrPolicyUnchanged = errors.New("POLICY_UNCHANGED")
 var ErrEpochChanged = errors.New("ANALYSIS_POLICY_EPOCH_CHANGED")
 var ErrNotFound = errors.New("ANALYSIS_NOT_FOUND")
 var ErrReplanState = errors.New("ANALYSIS_REPLAN_NOT_ALLOWED")
 var ErrKeyReuse = errors.New("IDEMPOTENCY_KEY_REUSE")
-var ErrConflict = errors.New("ANALYSIS_REVISION_CONFLICT")
-var ErrCapacity = errors.New("ANALYSIS_CAPACITY_HELD")
-var ErrUnavailable = errors.New("ANALYSIS_CAPABILITY_INACTIVE")
+var ErrConflict = orchestration.ErrRevisionConflict
+var ErrCapacity = orchestration.ErrAttemptBudget
+var ErrCSVShape = orchestration.ErrCSVShape
+var ErrServiceCredential = orchestration.ErrServiceCredential
+var ErrCSVVocabulary = errors.New("CSV_VOCABULARY_UNVERIFIED")
+var ErrUnavailable = orchestration.ErrCapabilityInactive
 var ErrFenced = errors.New("ANALYSIS_STALE_EXECUTION")
 
 type Scope struct{ Service, Principal, Tenant string }
@@ -424,6 +427,10 @@ func ValidateID(id string) error {
 	return nil
 }
 func SafeError(err error) string {
+	var key *CSVKeyPropertyError
+	if errors.As(err, &key) {
+		return CSVKeyPropertyRequired
+	}
 	var rejected rowRejection
 	if errors.As(err, &rejected) && rowReasonCode.MatchString(rejected.code) {
 		return rejected.code
@@ -432,7 +439,7 @@ func SafeError(err error) string {
 	if errors.As(err, &unit) && OwnerUnitError(string(unit)) != nil {
 		return string(unit)
 	}
-	for _, e := range []error{ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
+	for _, e := range []error{ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
 		if errors.Is(err, e) {
 			return e.Error()
 		}

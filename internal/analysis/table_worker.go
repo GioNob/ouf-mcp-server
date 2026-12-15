@@ -69,8 +69,8 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	}
 	end := time.UnixMilli(bound.ExpiresAtMs)
 	for _, col := range job.Columns {
-		if col.State.Attempts >= MaxRetryAttempts || (!col.State.Started.IsZero() && !now.Before(col.State.Started.Add(batchBudget))) {
-			return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED"), nil
+		if gate := retryBudget(w.now, col.State.Attempts, col.State.Started); gate.Action() == orchestration.Stop {
+			return tableBlocked(job, gate.Code()), nil
 		}
 		if !col.State.Started.IsZero() {
 			end = minTime(end, col.State.Started.Add(batchBudget))
@@ -85,25 +85,51 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	callCtx, stop := context.WithTimeout(ctx, min(batchCallTime, end.Sub(now), job.Lease.Sub(now)))
 	defer stop()
 	col := job.Columns[0]
+	// A paused column can outlive several draft revisions. Semantic
+	// deduplicates the original logical assessment, including its revision.
+	if col.State.AssessmentPending && (job.Start.CSV == nil || col.State.Stage != TableAssess) {
+		return tableBlocked(job, InvalidOwner), nil
+	}
 	if col.State.Attempts > 0 {
 		if err := verifyTableMandate(callCtx, w.Mandates, job.Start, w.now); err != nil {
-			obs := mandateObservation(err)
-			if !mandateTransient(obs) {
+			decision := mandateDecision(err)
+			if decision.Action() != orchestration.Wait {
 				return tableBlocked(job, TableErrorCode(err)), nil
 			}
 			for n := range job.Columns {
 				job.Columns[n].State.Attempts++
 			}
-			return tableFailure(job, obs, err, w.now()), nil
+			return tableRetry(job, decision, w.now()), nil
 		}
 	}
 	var tool string
 	var args []byte
+	var tableContext json.RawMessage
+	csv := job.Start.CSV
+	if csv != nil && (col.State.Stage == TableRowClasses || col.State.Stage == TableAssess) {
+		// M8 dispatch has no private bearer. Gateway rechecks the signed
+		// HUMAN scope and current mandate on the dedicated mTLS channel.
+		grant, ok := DecodeBatchStartBinding(mandate.StartBinding)
+		if !ok || grant.mandateVersion() != 1 || !slices.Contains(grant.Scope, "ouf.semantic.discovery") {
+			return tableBlocked(job, "ANALYSIS_OPERATION_NOT_ALLOWED"), nil
+		}
+	}
+	if csv != nil && col.State.Stage != TableRowClasses && !csvRowClass(job.ClassRef) {
+		return tableBlocked(job, InvalidOwner), nil
+	}
 	var task Task
 	var limit int64 = 1 << 17
 	switch col.State.Stage {
 	case TableRowClasses:
 		tool = TableRowClasses
+		if csv != nil {
+			var err error
+			args, err = csv.classes(job.Start.ID)
+			if err != nil {
+				return tableBlocked(job, InvalidOwner), nil
+			}
+			break
+		}
 		items, err := store.TableProfileSummary(callCtx, job)
 		if err != nil {
 			return nil, err
@@ -139,9 +165,24 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		}
 		option := col.State.Options[0]
 		candidate := tableWorkCandidateRef(option)
+		if csv != nil && option.Publication != nil {
+			candidate.TermRef = option.Publication.RevisionID
+		}
 		input := TableAssessInput{AnalysisID: job.Start.ID, ExpectedRevision: job.Revision, Candidate: candidate,
 			Target: tableTarget(col.Ordinal, job.ClassRef, option.TermRef)}
-		args, _ = json.Marshal(tableAssessmentArgs(input, job.Start, tableAssessmentBinding(job.Start, job.ClassRef, job.CatalogHash), col))
+		if csv != nil {
+			var err error
+			input.Target.Transform.ID = "IDENTITY"
+			if col.State.AssessmentPending && col.State.AssessmentRevision > 0 {
+				input.ExpectedRevision = col.State.AssessmentRevision
+			}
+			args, tableContext, err = csv.assessment(input, option, col.Metadata.InvalidCount)
+			if err != nil {
+				return tableBlocked(job, InvalidOwner), nil
+			}
+		} else {
+			args, _ = json.Marshal(tableAssessmentArgs(input, job.Start, tableAssessmentBinding(job.Start, job.ClassRef, job.CatalogHash), col))
+		}
 	case BatchRequest:
 		tool = "semantic.discovery.request"
 		intent := col.State.Intent
@@ -151,13 +192,7 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		if !UsableColumnName(intent) {
 			return []TableWorkResult{{Ordinal: col.Ordinal, State: col.State, Disposition: TableDisposition{Kind: "OPEN", ReasonCode: "ANALYSIS_COLUMN_INVALID"}}}, nil
 		}
-		key := "batch:" + Digest([]any{"table.v1", job.Start.ID, job.ClassRef, col.Ordinal, col.State.Reformulations})
-		payload := map[string]any{"intent": intent, "requestedArtifactType": "PROPERTY", "preferredLanguages": limits.Languages,
-			"idempotencyKey": key, "rowClass": job.ClassRef}
-		if col.Metadata.Discovery.Description != "" {
-			payload["description"] = col.Metadata.Discovery.Description
-		}
-		args, _ = json.Marshal(payload)
+		args = csvRemote(job, col, limits.Languages, intent)
 	case BatchStatus, BatchCandidates:
 		tool = "semantic.discovery." + strings.ToLower(col.State.Stage)
 		args, _ = json.Marshal(map[string]string{"requestId": col.State.RequestID})
@@ -167,12 +202,29 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	if _, ok := w.semanticCapability(tool, "HUMAN"); !ok {
 		return tableBlocked(job, "ANALYSIS_AUTHORITY_UNAVAILABLE"), nil
 	}
-	hash, err := BatchArgumentsHash(args)
+	var hash string
+	var err error
+	if csv != nil {
+		hash, err = csvArgumentsHash(args)
+	} else {
+		hash, err = BatchArgumentsHash(args)
+	}
 	if err != nil {
 		return nil, err
 	}
 	for n := range job.Columns {
 		state := &job.Columns[n].State
+		if csv != nil && tool == TableAssess {
+			digest := Digest([]json.RawMessage{args, tableContext})
+			if state.AssessmentPending && state.AssessmentDigest != "" && state.AssessmentDigest != digest {
+				return tableBlocked(job, InvalidOwner), nil
+			}
+			if state.AssessmentRevision == 0 {
+				state.AssessmentRevision = job.Revision
+			}
+			state.AssessmentDigest = digest
+			state.AssessmentPending = true
+		}
 		if state.Started.IsZero() {
 			state.Started = now
 		}
@@ -185,21 +237,33 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		}
 		return nil, err
 	}
-	if !w.now().Before(end) {
-		return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED"), nil
+	if gate := attemptBudget(w.now, 0, minTime(end, col.State.Started.Add(batchBudget))); gate.Action() == orchestration.Stop {
+		return tableBlocked(job, gate.Code()), nil
 	}
 	// The private Gateway revalidates the signed mandate and work fence for
 	// every attempt. Discovery creates also carry a stable owner dedup key.
 	response, binding, callErr := w.Mandates.Dispatch(callCtx, BatchMandateDispatch{
-		BatchMandateKey: mandate.Key(), AnalysisID: job.Start.ID, Operation: tool, Arguments: args,
+		BatchMandateKey: mandate.Key(), AnalysisID: job.Start.ID, Operation: tool, Arguments: args, TableContext: tableContext,
 		AttemptID: job.Fence, CorrelationID: uuid.NewString()}, limit)
 	observed := w.now()
 	obs := orchestration.ObserveOwner(response, callErr, observed)
-	if !observed.Before(end) || !observed.Before(col.State.Started.Add(batchBudget)) {
-		return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED"), nil
+	if gate := attemptBudget(w.now, 0, minTime(end, col.State.Started.Add(batchBudget))); gate.Action() == orchestration.Stop {
+		return tableBlocked(job, gate.Code()), nil
 	}
-	if callErr != nil || response.Problem != nil || obs.Reason == "RETRY_WINDOW_UNAVAILABLE" {
-		return tableFailure(job, obs, callErr, observed), nil
+	op := orchestration.Mandate
+	if col.State.AssessmentPending {
+		op = orchestration.Assess
+	}
+	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Clock: func() time.Time { return observed }, Err: callErr, Result: orchestration.Result{Observation: obs, Problem: response.Problem, Body: response.Body}})
+	switch decision.Action() {
+	case orchestration.Wait:
+		return tableRetry(job, decision, observed), nil
+	case orchestration.Accept, orchestration.Proceed:
+		col.State.AssessmentPending = false
+		col.State.AssessmentRevision = 0
+		col.State.AssessmentDigest = ""
+	default:
+		return tableFailure(job, obs, callErr), nil
 	}
 	switch tool {
 	case TableRowClasses:
@@ -211,10 +275,17 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			reply.CatalogHash != job.CatalogHash || !validTableClasses(reply.TableRowClass) {
 			return tableBlocked(job, InvalidOwner), nil
 		}
+		if csv != nil {
+			for _, c := range reply.Candidates {
+				if !csvRowClass(c.ClassRef) || c.Publication != nil && (!csv.accepts(*c.Publication) || c.ClassRef != c.Publication.SemanticID) {
+					return tableBlocked(job, InvalidOwner), nil
+				}
+			}
+		}
 		reply.State, reply.ClassRef, reply.Reason = "", "", ""
 		return []TableWorkResult{{Ordinal: col.Ordinal, State: col.State, RowClass: &reply.TableRowClass, CatalogHash: reply.CatalogHash}}, nil
 	case BatchTool:
-		matches, ok := AcceptedBatch(task, response.Body)
+		matches, ok := acceptedBatch(task, response.Body, csv)
 		if !ok {
 			return tableBlocked(job, InvalidOwner), nil
 		}
@@ -228,6 +299,9 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	case TableAssess:
 		return []TableWorkResult{tableAssessResult(job, col, response.Body, observed)}, nil
 	case "semantic.discovery.candidates":
+		if csv != nil && ValidEvidenceJSON(response.Body) && strings.HasPrefix(strings.TrimSpace(string(response.Body)), "[") {
+			response.Body, _ = json.Marshal(map[string]any{"requestId": col.State.RequestID, "state": "SUCCEEDED", "candidates": json.RawMessage(response.Body)})
+		}
 		parsed := batchCandidateResult(BatchWorkColumn{Ordinal: col.Ordinal, RequestID: col.State.RequestID, CompletedCount: col.State.CompletedCount}, response.Body, observed)
 		if parsed.Outcome.State == "BLOCKED" {
 			return tableBlocked(job, parsed.Outcome.Reason), nil
@@ -266,23 +340,34 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	}
 }
 
-func tableFailure(job TableWork, obs orchestration.OwnerObservation, callErr error, now time.Time) []TableWorkResult {
-	if mandateTransient(obs) {
-		results := make([]TableWorkResult, 0, len(job.Columns))
-		for _, col := range job.Columns {
-			due := maxTime(obs.Due, now.Add(batchBackoff(col.State.Attempts)))
-			end := minTime(col.State.Started.Add(batchBudget), time.UnixMilli(job.Start.Mandate.BoundView().ExpiresAtMs))
-			if col.State.Attempts >= MaxRetryAttempts || !due.Before(end) {
-				return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED")
-			}
-			results = append(results, TableWorkResult{Ordinal: col.Ordinal, State: col.State, Due: due})
+func csvRemote(job TableWork, col TableWorkItem, languages []string, intent string) json.RawMessage {
+	key := "batch:" + Digest([]any{"table.v1", job.Start.ID, job.ClassRef, col.Ordinal, col.State.Reformulations})
+	payload := map[string]any{"intent": intent, "requestedArtifactType": "PROPERTY", "preferredLanguages": languages,
+		"idempotencyKey": key, "rowClass": job.ClassRef}
+	if col.Metadata.Discovery.Description != "" {
+		payload["description"] = col.Metadata.Discovery.Description
+	}
+	args, _ := json.Marshal(payload)
+	return args
+}
+
+func tableRetry(job TableWork, decision orchestration.Decision, now time.Time) []TableWorkResult {
+	results := make([]TableWorkResult, 0, len(job.Columns))
+	for _, col := range job.Columns {
+
+		end := minTime(col.State.Started.Add(batchBudget), time.UnixMilli(job.Start.Mandate.BoundView().ExpiresAtMs))
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Backoff: batchBackoff(col.State.Attempts), Result: orchestration.Result{Decision: decision}, Number: col.State.Attempts, Limit: MaxRetryAttempts, Deadline: end})
+		due := d.Due()
+		if d.Action() == orchestration.Stop {
+			return tableBlocked(job, d.Code())
 		}
-		return results
+		results = append(results, TableWorkResult{Ordinal: col.Ordinal, State: col.State, Due: due})
 	}
-	code := obs.Code
-	if !batchGapCode.MatchString(code) || code == "SUCCEEDED" || code == "OWNER_OUTCOME_UNCERTAIN" {
-		code = batchOwnerFailure(obs, callErr)
-	}
+	return results
+}
+
+func tableFailure(job TableWork, obs orchestration.OwnerObservation, callErr error) []TableWorkResult {
+	code := batchOwnerCode(obs, callErr)
 	if obs.Status == http.StatusForbidden && code == "OWNER_REQUEST_FAILED" {
 		code = "AUTHORIZATION_DENIED"
 	}
@@ -319,6 +404,12 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 	target := tableTarget(col.Ordinal, job.ClassRef, option.TermRef)
 	candidate := TableCandidate{TermRef: option.TermRef, SubjectRef: target.SubjectRef, Path: target.Path, Transform: target.Transform,
 		Origin: tableWorkCandidateRef(option), AssessmentBinding: tableAssessmentBinding(job.Start, job.ClassRef, job.CatalogHash)}
+	if job.Start.CSV != nil {
+		candidate.Transform.ID = "IDENTITY"
+		if option.Publication != nil {
+			candidate.Origin.TermRef = option.Publication.RevisionID
+		}
+	}
 	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &candidate.TableAssessment) != nil || !validTableAssessment(candidate.TableAssessment, now) {
 		result.BlockCode = InvalidOwner
 		return result
@@ -327,6 +418,9 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 	result.State.Assessments = append(result.State.Assessments, candidate)
 	if candidate.Verdict == "FIT" && option.Publication != nil && candidate.Group == nil && candidate.Codelist == nil {
 		result.Disposition = TableDisposition{Kind: "PUBLISHED", Publication: option.Publication, Preferred: &candidate}
+		if job.Start.CSV != nil {
+			result.Disposition.Alternatives = slices.Clone(result.State.Assessments[:len(result.State.Assessments)-1])
+		}
 		for _, alternative := range result.State.Options {
 			other := tableTarget(col.Ordinal, job.ClassRef, alternative.TermRef)
 			result.Disposition.Alternatives = append(result.Disposition.Alternatives, TableCandidate{
@@ -349,6 +443,9 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 		preferred := result.State.Assessments[best]
 		options := slices.Delete(slices.Clone(result.State.Assessments), best, best+1)
 		result.Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &preferred, Alternatives: options}
+		if csv := job.Start.CSV; csv != nil && preferred.Codelist != nil {
+			result.Disposition.Publication = csv.OriginalProperty(preferred, col.State.Sources)
+		}
 	} else {
 		result.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE", Alternatives: result.State.Assessments}
 	}

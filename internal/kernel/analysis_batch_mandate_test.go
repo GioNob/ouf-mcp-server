@@ -65,6 +65,9 @@ func testActiveMandate(in analysis.BatchMandateIssue) analysis.BatchMandateView 
 	id[15] ^= 1
 	view := analysis.BatchMandateView{Ref: id.String(), Generation: 1, Version: 1, State: "ACTIVE", AnalysisID: in.AnalysisID,
 		ExpiresAtMs: time.Now().Add(24 * time.Hour).UnixMilli()}
+	if binding, ok := analysis.DecodeBatchStartBinding(in.StartBinding); ok && binding.TableMandate {
+		view.TableDiscoveryVersion = binding.TableDiscoveryVersion
+	}
 	view.MandateBinding = testMandateBinding("mandate", struct {
 		analysis.BatchMandateView
 		StartRef string `json:"startRef"`
@@ -114,6 +117,10 @@ func mandateTestIngress(t *testing.T, issuer analysis.BatchMandateGateway, ident
 				b.Scope = strings.Fields(granted)
 				slices.Sort(b.Scope)
 				b.StartRef = b.CommandKey
+				if _, csv := issuer.(pathMandate); csv {
+					b.TableMandate = true
+					b.TableDiscoveryVersion = 1
+				}
 				r.Header.Set(analysis.BatchStartHeader, testMandateBinding("start-proof", b))
 			}
 			next.ServeHTTP(w, r.WithContext(analysis.WithBatchMandateGateway(r.Context(), issuer)))

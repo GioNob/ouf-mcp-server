@@ -128,7 +128,12 @@ func (m *RowModel) validateV2(doc map[string]any) error {
 			}
 		}
 	}
-	for _, raw := range doc["result"].(map[string]any)["rules"].([]any) {
+	// The producer validates a basis before an owner result exists.
+	var rules []any
+	if result, ok := doc["result"].(map[string]any); ok {
+		rules = result["rules"].([]any)
+	}
+	for _, raw := range rules {
 		rule := raw.(map[string]any)
 		refs, _ := rule["proof"].([]any)
 		for _, ref := range refs {

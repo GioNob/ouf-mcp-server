@@ -14,6 +14,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func (s *workflowServer) tableAttemptWait(ctx context.Context, draft analysis.TableDraft, args nextstep.Object, d orchestration.Decision, adopt bool) *mcp.CallToolResult {
+	if draft.Start.CSV == nil || d.Action() != orchestration.Wait {
+		return nil
+	}
+	next := s.engine(ctx).TableAttemptWait(d, args, adopt)
+	return localBatchResult(nextstep.Object{"analysisId": draft.AnalysisID, "revision": draft.Revision}, next)
+}
+
 func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orchestration.Service, args nextstep.Object) *mcp.CallToolResult {
 	i, ok := ctx.Value(identityKey{}).(requestIdentity)
 	if !ok || i.ActorType != "HUMAN" || i.Delegation == "" {
@@ -38,6 +46,12 @@ func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orch
 		return s.tableMCPError(ctx, id, analysis.ErrScope)
 	}
 	if err = analysis.VerifyTableMandate(ctx, draft.Start); err != nil {
+		var failure *analysis.BatchMandateError
+		if errors.As(err, &failure) {
+			if wait := s.tableAttemptWait(ctx, draft, args, failure.Decision, true); wait != nil {
+				return wait
+			}
+		}
 		return s.tableMCPError(ctx, id, err)
 	}
 	until := time.Now().Add(analysis.BatchLease)
@@ -45,13 +59,13 @@ func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orch
 		until = expiry
 	}
 	commandBinding := analysis.Digest([]any{"table-adopt.v1", analysis.IdentityScope(i.Identity), key, ref})
-	fence, reconcile, err := store.BeginTableAdoption(ctx, draft, commandBinding, until)
+	fence, pending, err := store.BeginTableAdoption(ctx, draft, commandBinding, until)
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
-	releaseFence := true
+	hold := true
 	defer func() {
-		if !releaseFence {
+		if hold {
 			return
 		}
 		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -60,18 +74,18 @@ func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orch
 	}()
 	call, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
-	worker := analysis.BatchWorker{Manifest: s.manifest, Service: service}
-	var raw json.RawMessage
-	if reconcile {
-		raw, err = worker.ReconcileTableAdoption(call, i.Identity, s.manifestChecksum, draft, ordinal, candidate, key)
-	} else {
-		raw, err = worker.AdoptTableAssessment(call, i.Identity, s.manifestChecksum, draft, ordinal, candidate, key)
-	}
+	worker := analysis.BatchWorker{Manifest: s.manifest, Service: service, AdoptionLeaseUntil: until}
+	raw, decision, err := worker.ResolveTableAdoption(call, i.Identity, s.manifestChecksum, draft, ordinal, candidate, key, pending)
+	hold = !decision.Valid() || decision.HoldBinding()
 	if err != nil {
-		releaseFence = !errors.Is(err, analysis.ErrTableAdoptionReceiptRequired)
+		if wait := s.tableAttemptWait(ctx, draft, args, decision, true); wait != nil {
+			return wait
+		}
 		code := analysis.TableErrorCode(err)
 		result := markBatchResult(errorResult(code, false))
 		switch code {
+		case analysis.ErrServiceCredential.Error(), analysis.ErrCSVShape.Error(), analysis.ErrUnavailable.Error():
+			result.Meta[batchNextMeta] = nextstep.BatchBlock(code)
 		case analysis.TableAssessBindingStale, analysis.ErrTableAssessmentExpired.Error():
 			result.Meta[batchNextMeta] = s.tableAssessNext(ctx, candidate.AssessmentInput(id, draft.Revision, ordinal).RecoveryInput())
 		case analysis.ErrTableAdoptionReceiptRequired.Error():
@@ -114,18 +128,31 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 				}
 				return s.tableMCPError(ctx, in.AnalysisID, err), nil, nil
 			}
+			if start.CSV != nil && in.Target.TargetRef == "" && !in.CSVTransformValid() {
+				return batchReadFailure(in.AnalysisID, analysis.ErrInvalid), nil, nil
+			}
 			scope := analysis.IdentityScope(i.Identity)
 			requested := in
 			draft, col, option, err := store.ReadTableAssessmentTarget(ctx, scope, s.manifestChecksum, &in)
 			if err != nil {
 				return s.tableMCPError(ctx, in.AnalysisID, err), nil, nil
 			}
-			if err = analysis.VerifyTableMandate(ctx, draft.Start); err != nil {
-				return s.tableMCPError(ctx, in.AnalysisID, err), nil, nil
+			var assessed analysis.TableCandidate
+			if err = analysis.VerifyTableMandate(ctx, draft.Start); err == nil {
+				worker := analysis.BatchWorker{Manifest: snapshot, Service: service}
+				assessed, err = worker.AssessTableTarget(ctx, i.Identity, s.manifestChecksum, draft, col, option, in)
 			}
-			worker := analysis.BatchWorker{Manifest: snapshot, Service: service}
-			assessed, err := worker.AssessTableTarget(ctx, i.Identity, s.manifestChecksum, draft, col, option, in)
 			if err != nil {
+				var failure *analysis.BatchMandateError
+				if errors.As(err, &failure) {
+					raw, _ := json.Marshal(requested)
+					var args nextstep.Object
+					if json.Unmarshal(raw, &args) == nil {
+						if wait := s.tableAttemptWait(ctx, draft, args, failure.Decision, false); wait != nil {
+							return wait, nil, nil
+						}
+					}
+				}
 				if analysis.TableErrorCode(err) == analysis.TableAssessBindingStale {
 					result := markBatchResult(errorResult(analysis.TableAssessBindingStale, false))
 					next := s.tableAssessNext(ctx, requested)

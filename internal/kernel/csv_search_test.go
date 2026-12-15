@@ -1,0 +1,72 @@
+package kernel
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestCSVSearchReceipt(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	pub := uuid.NewString() + ":1:sha256:" + strings.Repeat("a", 64)
+	args := nextstep.Object{"sourceId": "s-1", "practiceRef": uuid.NewString(), "canonicalType": "MOD", "limit": 1, "publicationRef": pub}
+	receipt := nextstep.Object{"publicationRef": pub, "lotId": "81d46c54-3483-5302-8db4-eb0a2c2e0346", "sequenceNo": 1, "visibleHash": "sha256:" + strings.Repeat("f", 64), "count": 2, "state": "VISIBLE"}
+	status := 200
+	gateway := worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		raw, _ := json.Marshal(args)
+		var got nextstep.Object
+		if r.CapabilityID != "urban.object.search" || r.Identity.Delegation == "" || json.Unmarshal(r.Arguments, &got) != nil {
+			t.Fatal("request")
+		}
+		actual, _ := json.Marshal(got)
+		if string(actual) != string(raw) {
+			t.Fatal(string(actual))
+		}
+		if status != 200 {
+			return orchestration.GatewayResponse{Status: status, Body: []byte(`{"detail":"PRIVATE"}`), Problem: &orchestration.Problem{Status: status, Code: "PRIVATE"}}, nil
+		}
+		return batchDecisionOwnerReply(receipt)
+	})
+	svc := &orchestration.Service{RequireDelegation: true, Auth: analysisSDKAuth{}, Admission: &statusAdmission{}, Gateway: gateway, FingerprintKey: make([]byte, 32)}
+	session := revisionSessionInProcess(t, svc, analysis.Scope{Principal: "user-a", Tenant: "tenant-a", Service: "ouf-chatgpt"}, "urban.object.search")
+	contract := nextContract(t)
+	run := func(success bool) nextstep.Object {
+		t.Helper()
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "urban.object.search", Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := checkNext(t, contract, res)
+		wire, _ := json.Marshal(res)
+		if strings.Contains(string(wire), "PRIVATE") || success != (next["action"] == "DONE" && !res.IsError) {
+			t.Fatalf("%d %s", status, wire)
+		}
+		if success && len(ownerObject(res)) != 7 {
+			t.Fatal("aggregate plus next only")
+		}
+		return next
+	}
+	run(true)
+	for k, bad := range (nextstep.Object{"count": 0, "state": "COMPLETE", "visibleHash": "invalid", "sequenceNo": 1.5, "lotId": "invalid", "publicationRef": "other", "diagnostic": "PRIVATE"}) {
+		old, ok := receipt[k]
+		receipt[k] = bad
+		run(false)
+		if ok {
+			receipt[k] = old
+		} else {
+			delete(receipt, k)
+		}
+	}
+	status = 404
+	if next := run(false); !strings.Contains(next["userMessage"].(string), "ancora leggibile") {
+		t.Fatal(next)
+	}
+}

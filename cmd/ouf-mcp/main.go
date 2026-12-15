@@ -126,6 +126,9 @@ func positiveDurationEnv(name string, fallback time.Duration) (time.Duration, er
 }
 
 func workloadTokenSource() (httpadapter.TokenSource, error) {
+	return configuredWorkload("MCP_OIDC_BASE_SCOPES", httpadapter.BundleScope)
+}
+func configuredWorkload(setting, required string) (httpadapter.TokenSource, error) {
 	endpoint := os.Getenv("MCP_OIDC_TOKEN_ENDPOINT")
 	clientID := os.Getenv("MCP_OIDC_CLIENT_ID")
 	secretFile := os.Getenv("MCP_OIDC_CLIENT_SECRET_FILE")
@@ -133,12 +136,29 @@ func workloadTokenSource() (httpadapter.TokenSource, error) {
 		if endpoint == "" || clientID == "" || secretFile == "" {
 			return nil, errors.New("MCP_OIDC_TOKEN_ENDPOINT, MCP_OIDC_CLIENT_ID and MCP_OIDC_CLIENT_SECRET_FILE must be configured together")
 		}
-		return httpadapter.NewClientCredentialsTokenSource(endpoint, clientID, secretFile)
+		return httpadapter.NewWorkloadTokenSource(endpoint, clientID, secretFile, required+" "+os.Getenv(setting))
 	}
 	if token := os.Getenv("MCP_WORKLOAD_TOKEN"); token != "" {
 		return httpadapter.StaticTokenSource(token), nil
 	}
 	return nil, errors.New("workload identity is not configured")
+}
+
+func serverGateway(source httpadapter.TokenSource) (*httpadapter.GatewayClient, error) {
+	g, err := httpadapter.NewGatewayWithTokenSource(os.Getenv("MCP_GATEWAY_ENDPOINT"), source)
+	if err == nil && manifest.RowModelV2Enabled() && analysis.FileUnitBatchEnabled() {
+		endpoint, ca, cert, key := os.Getenv("MCP_GATEWAY_PRIVATE_ENDPOINT"), os.Getenv("MCP_GATEWAY_PRIVATE_CA_FILE"), os.Getenv("MCP_GATEWAY_PRIVATE_CERT_FILE"), os.Getenv("MCP_GATEWAY_PRIVATE_KEY_FILE")
+		audience := os.Getenv("MCP_CSV_GATEWAY_AUDIENCE")
+		if audience == "" {
+			audience = "ouf-api-gateway"
+		}
+		if endpoint != "" || ca != "" || cert != "" || key != "" {
+			err = g.EnableCSVPrivate(endpoint, ca, cert, key, audience)
+		} else if os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_ENDPOINT") != "" {
+			err = g.EnableCSVPrivate(os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_ENDPOINT"), os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_CA_FILE"), os.Getenv("MCP_ANALYSIS_BATCH_WORKLOAD_CERT_FILE"), os.Getenv("MCP_ANALYSIS_BATCH_WORKLOAD_KEY_FILE"), audience)
+		}
+	}
+	return g, err
 }
 
 func fingerprintKey() ([]byte, error) {
@@ -176,7 +196,7 @@ func runMaintenance(ctx context.Context, logger *slog.Logger, databaseURL string
 		logger.Error("database schema is not ready", "error", err)
 		os.Exit(1)
 	}
-	tokenSource, err := workloadTokenSource()
+	tokenSource, err := configuredWorkload("MCP_OIDC_RECOVERY_SCOPES", httpadapter.RecoveryScope)
 	if err != nil {
 		logger.Error("workload identity initialization failed", "error", err)
 		os.Exit(1)
@@ -301,7 +321,7 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 			}
 		}
 	}()
-	gatewayClient, err := httpadapter.NewGatewayWithTokenSource(os.Getenv("MCP_GATEWAY_ENDPOINT"), tokenSource)
+	gatewayClient, err := serverGateway(tokenSource)
 	if err != nil {
 		logger.Error("Gateway client initialization failed", "error", err)
 		os.Exit(1)

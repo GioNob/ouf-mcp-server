@@ -99,6 +99,17 @@ func TestRowModelManagedReview(t *testing.T) {
 	b := analysis.BatchStartBinding{Mode: analysis.BatchMode, TableDiscoveryVersion: 1, CommandKey: key, StartRef: key, Installation: "fixture", Workload: "mcp",
 		Issuer: identity.Issuer, Audience: identity.Audience, Subject: identity.PrincipalID, Tenant: doc.Tenant, Client: identity.ServicePrincipalID, Scope: identity.Scopes,
 		AssetID: unitAsset, UnitProfileRef: &unit, ProfileID: unit.ProfileID, SchemaHash: strings.TrimPrefix(unit.SchemaHash, "sha256:")}
+	// Seed the predecessor checkpoint. New starts now require a live pin,
+	// but this signed v2 practice must still use its historical selector.
+	p := analysis.Profile{AssetID: unitAsset, ProfileID: unit.ProfileID, Version: unit.Version, SchemaHash: unit.SchemaHash, UnitRef: unit.UnitRef, ColumnCount: 3}
+	scope := analysis.IdentityScope(identity.Identity)
+	id := analysis.BatchIDForVersion(scope, p, mandateTestEpoch, 1)
+	checkpoint := analysis.BatchStart{Profile: p, ID: id, TableDiscoveryVersion: 1, Epoch: mandateTestEpoch, Authority: analysis.BatchAuthorityBinding(identity.Identity), FileContracts: analysis.RowContracts{Model: doc.Contract, Bundle: "ouf.mapping-bundle.v1", Outcome: "ouf.lot-outcome.v1"}}
+	pending := analysis.BatchMandate{StartRef: key, Generation: 1, CommandKey: key, StartBinding: testMandateBinding("start-binding", b)}
+	intent := analysis.Digest([]any{analysis.BatchMode, unitAsset, unit.ProfileID, unit.SchemaHash, unit, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1}})
+	if _, err = store.SaveBatchMandateStart(t.Context(), scope, "", key, intent, checkpoint, pending); err != nil {
+		t.Fatal(err)
+	}
 	ctx := analysis.WithBatchMandateGateway(t.Context(), &mandateTestIssuer{})
 	start, err := coordinator.StartBatch(ctx, identity.Identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &unit, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
 	if err != nil || start.FileContracts.Model != doc.Contract || start.Row != nil {

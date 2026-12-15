@@ -64,6 +64,18 @@ func registerOwnerProducer(fn any, cases ...ownerProducerCase) {
 }
 
 func init() {
+	registerOwnerProducer(Engine.CSVNext, ownerProducerCase{target: "urban.object.search", run: func(e Engine) Object {
+		_, next := e.CSVNext("analysis", analysis.CSVPin{SourceID: "source", PracticeRef: "practice"}, analysis.CSVRevision{State: "VISIBLE", PublicationRef: "publication", CanonicalType: "type"}, e.clock().Add(time.Hour))
+		return next
+	}}, ownerProducerCase{target: "source.analysis.read", poll: true, run: func(e Engine) Object {
+		_, next := e.CSVNext("analysis", analysis.CSVPin{}, analysis.CSVRevision{State: "RUNNING"}, e.clock().Add(time.Hour))
+		return next
+	}})
+	registerOwnerProducer(Engine.CSVAssetPage, ownerProducerCase{target: "source.file.preview", run: func(e Engine) Object { return e.CSVAssetPage("asset") }})
+	registerOwnerProducer(Engine.CSVReview, ownerProducerCase{target: "source.onboarding.review.prepare", run: func(e Engine) Object {
+		e.CommandKey = func(string, Object, Object, Object) string { return "key" }
+		return e.CSVReview("analysis", analysis.CSVPin{SourceID: "source", PracticeRef: "practice"}, 3)
+	}})
 	registerOwnerProducer(Engine.RowNext, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
 		return e.RowNext("analysis", analysis.RowProgress{Current: analysis.RowReceipt{Station: "COMPARE", Revision: 1}}, time.Time{})
 	}}, ownerProducerCase{target: "source.analysis.decide", run: func(e Engine) Object {
@@ -105,7 +117,10 @@ func init() {
 		return e.BatchPageNext(Object{"analysisId": "analysis", "view": "BATCH"}, false)
 	}})
 	registerOwnerProducer(Engine.TableAssessNext, ownerProducerCase{target: "semantic.discovery.assess", run: func(e Engine) Object {
-		return e.TableAssessNext(analysis.TableAssessBindingStale, Object{"analysisId": strings.Repeat("a", 64)})
+		return e.TableAssessNext(Object{"analysisId": strings.Repeat("a", 64)})
+	}})
+	registerOwnerProducer(Engine.CSVOpening, ownerProducerCase{target: "source.analysis.plan", run: func(e Engine) Object {
+		return e.CSVOpening(Object{"commandKey": "same-key"}, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return time.Unix(0, 0) }, SavedDue: time.Unix(1, 0).UTC()}))
 	}})
 	registerOwnerProducer(Engine.BatchDecisionReadNext, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
 		return e.BatchDecisionReadNext("analysis", "ANALYSIS_CONTINUE")
@@ -273,7 +288,7 @@ func bypassesOwnerTiming(site string, n ast.Node) bool {
 		case *ast.Ident:
 			if callee.Name == "alternative" {
 				switch site {
-				case "batch.go/BatchDecisionNext", "discovery.go/discoveryDecisions", "discovery.go/reformulationOption", "draft.go/draftCreateDecision", "draft.go/draftFailure",
+				case "csv.go/CSVDecision", "csv.go/CSVKeyDecision", "batch.go/BatchDecisionNext", "discovery.go/discoveryDecisions", "discovery.go/reformulationOption", "draft.go/draftCreateDecision", "draft.go/draftFailure",
 					"draft.go/afterDraftRecoveryRead", "draft.go/installationLimitDecision", "engine.go/failure",
 					"summary.go/SummaryNext", "summary.go/ReplanNext", "summary.go/permissionHold",
 					"source_api.go/apiFailure", "source_api_conversation.go/apiPractices",

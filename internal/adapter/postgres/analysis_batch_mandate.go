@@ -7,15 +7,9 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/jackc/pgx/v5"
 )
-
-func (s *Store) HoldBatchMandateStart(ctx context.Context, id string, m analysis.BatchMandate, reason string) error {
-	_, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set state='HELD',reason_code=$5,control_due=null
-		where analysis_id=$1 and start_ref=$2 and generation=$3 and command_key=$4
-		and state='PENDING' and control_fence is null`, id, m.StartRef, m.Generation, m.CommandKey, reason)
-	return err
-}
 
 func (s *Store) CommitBatchMandate(ctx context.Context, id string, m analysis.BatchMandate, view analysis.BatchMandateView, now time.Time) error {
 	if !analysis.ValidBatchAttempt(view.Ref) || view.Ref == m.StartRef || view.Generation != m.Generation ||
@@ -98,13 +92,34 @@ const batchMandateHead = ` left join ouf_mcp.analysis_table_draft d using(analys
 		where analysis_id=m.analysis_id and d.analysis_id is null order by seq desc limit 1) h on true `
 
 func (s *Store) ClaimBatchMandateControl(ctx context.Context, now time.Time, fence string) (analysis.BatchMandateControl, error) {
+	return s.claimMandateControl(ctx, now, fence, analysis.BatchStart{})
+}
+
+func (s *Store) ClaimPendingMandate(ctx context.Context, start analysis.BatchStart, now time.Time, fence string) (analysis.BatchMandateControl, error) {
+	if start.ID == "" || start.Mandate.State != "PENDING" || start.Mandate.ControlDue.IsZero() {
+		return analysis.BatchMandateControl{}, analysis.ErrInvalid
+	}
+	return s.claimMandateControl(ctx, now, fence, start)
+}
+
+func (s *Store) claimMandateControl(ctx context.Context, now time.Time, fence string, target analysis.BatchStart) (analysis.BatchMandateControl, error) {
 	var job analysis.BatchMandateControl
 	m := &job.Mandate
+	// Once Authorization confirms there is no receipt, only a new HUMAN
+	// proof can advance this start. An orphaned interactive claim can still
+	// be reconciled by the worker after its lease.
+	filter := " and (m.state<>'PENDING' or m.reason_code<>'HUMAN_PROOF_REQUIRED' or m.control_fence is not null)"
+	args := []any{now, fence, now.Add(analysis.BatchLease), manifest.RowModelEnabled(), manifest.RowModelV2Enabled()}
+	if target.ID != "" {
+		filter = " and m.state='PENDING' and m.analysis_id=$6 and m.start_ref=$7 and m.generation=$8 and m.command_key=$9 and m.control_due=$10"
+		pending := target.Mandate
+		args = append(args, target.ID, pending.StartRef, pending.Generation, pending.CommandKey, pending.ControlDue)
+	}
 	err := s.pool.QueryRow(ctx, `with due as (
 		select m.analysis_id from ouf_mcp.analysis_batch_mandate m`+batchMandateHead+`
 		where m.control_due<=$1 and (d.analysis_id is not null or h.stopped is not null or (rp.analysis_id is not null and $4
 			and (coalesce(rp.profile#>>'{row,Contracts,Model}','')='' or ($5 and rp.profile#>>'{row,Contracts,Model}'='ouf.row-model.v2'))))
-		and (m.state='PENDING' or (m.state='ACTIVE' and `+batchMandatePhase+`<>'FIRST_ROUND'))
+		and (m.state='PENDING' or (m.state='ACTIVE' and `+batchMandatePhase+`<>'FIRST_ROUND'))`+filter+`
 		order by m.control_due,m.analysis_id limit 1 for update of m skip locked
 	), claimed as (
 		update ouf_mcp.analysis_batch_mandate m set control_due=$3,control_fence=$2,
@@ -114,26 +129,35 @@ func (s *Store) ClaimBatchMandateControl(ctx context.Context, now time.Time, fen
 	select m.analysis_id,p.profile->>'policyEpoch',m.state,m.start_ref::text,m.start_binding,
 		coalesce(m.mandate_ref::text,''),coalesce(m.mandate_binding,''),m.command_key::text,m.generation,
 		m.control_started,m.control_attempts
-	from claimed m join ouf_mcp.profile_analysis p using(analysis_id)`, now, fence, now.Add(analysis.BatchLease), manifest.RowModelEnabled(), manifest.RowModelV2Enabled()).
+	from claimed m join ouf_mcp.profile_analysis p using(analysis_id)`, args...).
 		Scan(&job.AnalysisID, &job.Epoch, &m.State, &m.StartRef, &m.StartBinding, &m.Ref, &m.Binding,
 			&m.CommandKey, &m.Generation, &job.Started, &job.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = nil
+		return analysis.BatchMandateControl{}, nil
+	}
+	if err != nil {
+		return analysis.BatchMandateControl{}, err
 	}
 	job.Fence = fence
 	m.ControlFence = fence
 	if m.State == "ACTIVE" {
 		m.Version = m.BoundView().Version
 	}
-	return job, err
+	return job, nil
 }
 
-func (s *Store) FinishBatchMandateControl(ctx context.Context, job analysis.BatchMandateControl, reason string, due time.Time) error {
-	_, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate
+func (s *Store) FinishBatchMandateControl(ctx context.Context, job analysis.BatchMandateControl, d orchestration.Decision) error {
+	if d.Action() != orchestration.Wait && d.Action() != orchestration.Stop {
+		return analysis.ErrInvalid
+	}
+	tag, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate
 		set control_due=$4,control_fence=null,reason_code=$5,
 		state=case when $4::timestamptz is null and state='PENDING' then 'HELD' else state end
 		where analysis_id=$1 and control_fence=$2 and state=$3`,
-		job.AnalysisID, job.Fence, job.Mandate.State, batchTimestamp(due), reason)
+		job.AnalysisID, job.Fence, job.Mandate.State, batchTimestamp(d.Due()), d.Code())
+	if err == nil && tag.RowsAffected() != 1 {
+		return analysis.ErrFenced
+	}
 	return err
 }
 
@@ -157,12 +181,15 @@ func (s *Store) RecordBatchMandateAttempt(ctx context.Context, job analysis.Batc
 	return tx.Commit(ctx)
 }
 
-func (s *Store) RecordBatchMandatePause(ctx context.Context, job analysis.BatchWork, due, now time.Time) error {
+func (s *Store) RecordBatchMandatePause(ctx context.Context, job analysis.BatchWork, d orchestration.Decision, now time.Time) error {
+	if !d.PauseRoute() {
+		return analysis.ErrInvalid
+	}
 	_, err := s.pool.Exec(ctx, `insert into ouf_mcp.analysis_batch_route_pause(work_stage,due_at)
 		select $1,$2 where exists(select from ouf_mcp.analysis_batch_column b where b.analysis_id=$3
 			and b.fence=$4 and b.reconcile_fence=$4 and b.state='RUNNING' and b.due_at>greatest($5,clock_timestamp()))
 		on conflict(work_stage) do update set due_at=greatest(analysis_batch_route_pause.due_at,excluded.due_at)`,
-		job.Route(), due, job.AnalysisID, job.Fence, now)
+		job.Route(), d.Due(), job.AnalysisID, job.Fence, now)
 	return err
 }
 

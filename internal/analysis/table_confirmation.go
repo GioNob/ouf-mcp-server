@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
@@ -14,6 +15,13 @@ type TableReviewItem struct {
 	Name, AccessLabel string
 	Disposition       TableDisposition
 	Effect            TableReviewEffect
+	Search            TableWorkState `json:"-"`
+}
+
+func (s TableWorkState) CanReformulate(intent string, now time.Time) bool {
+	words := strings.Fields(intent)
+	return len(words) > 0 && len(words) <= 3 && len(intent) <= 256 && !strings.EqualFold(s.Intent, intent) &&
+		s.Reformulations < 7 && retryBudget(func() time.Time { return now }, s.Attempts, s.Started).Action() == orchestration.Proceed
 }
 
 type TableVerifiedPublication struct {
@@ -28,8 +36,17 @@ type TableMappingStore interface {
 }
 
 func (w BatchWorker) VerifyTableMapping(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem) ([]TableVerifiedPublication, error) {
+	return w.verifyTableMapping(ctx, i, sum, d, items, nil, nil)
+}
+
+// Only exact, previously verified publication identities on this frozen
+// proposal may be skipped. Never reuse evidence across a new proposal.
+func (w BatchWorker) verifyTableMapping(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem, verified []string, checkpoint func(string) error) ([]TableVerifiedPublication, error) {
 	verification := []TableVerifiedPublication{}
 	checked := map[string]bool{}
+	for _, key := range verified {
+		checked[key] = true
+	}
 	verify := func(ordinal int, p PublishedMatch, typ string) error {
 		if !ValidTableReference(p.SemanticID) || p.SemanticVersion == "" || !CanonicalUUID(p.RevisionID) || !CanonicalUUID(p.PublicationSetID) {
 			return ErrProfile
@@ -40,12 +57,12 @@ func (w BatchWorker) VerifyTableMapping(ctx context.Context, i orchestration.Ide
 			return nil
 		}
 		args := map[string]any{"semanticId": p.SemanticID, "revisionId": p.RevisionID, "publicationSetId": p.PublicationSetID}
-		result, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, "semantic.get", args, "")
+		result, err := w.executeTableReview(ctx, i, sum, &d.Start, "semantic.get", args, "", ErrUnavailable, false)
 		if err != nil {
 			return err
 		}
-		if result.Problem != nil {
-			return ErrUnavailable
+		if csv := d.Start.CSV; csv != nil && !csv.published(result.Body, p, typ) {
+			return ErrProfile
 		}
 		var verified struct {
 			PublishedMatch
@@ -56,6 +73,11 @@ func (w BatchWorker) VerifyTableMapping(ctx context.Context, i orchestration.Ide
 			verified.SemanticVersion != p.SemanticVersion || verified.ArtifactType != typ ||
 			(verified.Status != "ACTIVE" && verified.LifecycleStatus != "ACTIVE") {
 			return ErrProfile
+		}
+		if checkpoint != nil {
+			if err := checkpoint(key); err != nil {
+				return err
+			}
 		}
 		checked[key] = true
 		verification = append(verification, TableVerifiedPublication{ordinal, typ, p})
@@ -131,7 +153,7 @@ func (w BatchWorker) VerifyTableMapping(ctx context.Context, i orchestration.Ide
 func (w BatchWorker) tableBatchPublications(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, batchID string, resolved map[string]PublishedMatch) error {
 	for offset := 0; offset < 1024; {
 		args := map[string]any{"reviewBatchId": batchID, "itemsOffset": offset}
-		result, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, "semantic.proposal.read", args, "")
+		result, err := w.executeTableReview(ctx, i, sum, &d.Start, "semantic.proposal.read", args, "", ErrConflict, false)
 		if err != nil {
 			return err
 		}
@@ -143,7 +165,7 @@ func (w BatchWorker) tableBatchPublications(ctx context.Context, i orchestration
 				Publication                       *PublishedMatch
 			}
 		}
-		if result.Problem != nil || !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &batch) != nil ||
+		if !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &batch) != nil ||
 			batch.Kind != "REVIEW_BATCH" || (batch.State != "DECIDED" && (batchID == d.SemanticBatchID || batch.State != "EXPIRED")) || batch.ReviewContextRef != d.AnalysisID ||
 			batch.ReviewBatchID != batchID || len(batch.Items) > 64 {
 			return ErrConflict
@@ -300,5 +322,5 @@ func compileTableGroup(g TableGroup, items map[int]TableReviewItem) (map[string]
 }
 
 func (w BatchWorker) currentTableCatalog(job TableWork) bool {
-	return job.CatalogHash != "" && job.CatalogHash == TableCatalogHash()
+	return job.Start.CurrentCatalog(job.CatalogHash)
 }

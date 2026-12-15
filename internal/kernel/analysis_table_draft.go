@@ -31,13 +31,6 @@ func tableReadArgs(id string) nextstep.Object {
 func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) nextstep.Object {
 	engine := s.engine(ctx)
 	m := d.Start.Mandate
-	if d.Phase != "CONFIRMED" && m.State != "PENDING" && (m.State != "ACTIVE" || time.Now().UnixMilli() >= m.BoundView().ExpiresAtMs) {
-		code := m.Reason
-		if code == "" {
-			code = "MANDATE_EXPIRED"
-		}
-		return nextstep.ManualBlock(code, "Verifica l’autorizzazione della revisione.", "HUMAN_THS")
-	}
 	if d.Reason != "" {
 		if d.Reason == analysis.TableAssessBindingStale {
 			if d.StaleAssessment != nil {
@@ -56,12 +49,37 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 		}
 		return engine.BatchStatusNext(d.AnalysisID, d.Reason, d.Created)
 	}
+	if d.Phase != "CONFIRMED" && m.State != "PENDING" && (m.State != "ACTIVE" || time.Now().UnixMilli() >= m.BoundView().ExpiresAtMs) {
+		code := m.Reason
+		if code == "" {
+			code = "MANDATE_EXPIRED"
+		}
+		return nextstep.ManualBlock(code, "Verifica l’autorizzazione della revisione.", "HUMAN_THS")
+	}
 	switch d.Phase {
 	case "ROW_CLASSES", "DISCOVERY":
 		return engine.BatchStatusNext(d.AnalysisID, nextstep.AnalysisRunning, d.Created, d.Due)
 	case "CLASS_CHOICE":
+		if d.Start.CSV != nil {
+			return engine.CSVDecision(d)
+		}
 		return engine.BatchDecisionNext(d.AnalysisID, d.ReviewID, d.Revision, 0, "", "TABLE_ROW_CLASS_REQUIRED")
 	case "DRAFT", "SUBMITTED":
+		if d.Start.CSV != nil {
+			if d.RowClass.ClassRef == "" {
+				if len(d.Items) == 0 {
+					return engine.BatchPageNext(tableReadArgs(d.AnalysisID), false)
+				}
+				return engine.CSVDecision(d)
+			}
+			if d.CSVState != "" && !analysis.CSVEditable(d.CSVState) {
+				return engine.BatchPageNext(nextstep.Object{"analysisId": d.AnalysisID, "view": "ROW_MODEL"}, false)
+			}
+			if len(d.Items) == 0 {
+				return engine.BatchPageNext(tableReadArgs(d.AnalysisID), false)
+			}
+			return engine.CSVDecision(d)
+		}
 		if d.Phase == "SUBMITTED" && !d.Due.IsZero() {
 			return engine.BatchStatusNext(d.AnalysisID, nextstep.AnalysisRunning, d.Created, d.Due)
 		}
@@ -81,7 +99,7 @@ func (s *workflowServer) tableAssessNext(ctx context.Context, input analysis.Tab
 	raw, _ := json.Marshal(input)
 	var args nextstep.Object
 	_ = json.Unmarshal(raw, &args)
-	return s.engine(ctx).TableAssessNext(analysis.TableAssessBindingStale, args)
+	return s.engine(ctx).TableAssessNext(args)
 }
 
 func tableReviewURL(configuredOrigin, id string) string {
@@ -330,7 +348,13 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
+	if d.Start.CSV != nil && d.Phase == "DRAFT" && d.CSVState != "" && view == "STATUS" {
+		return s.csvStation(ctx, c, i, d.Start, nil, nil)
+	}
 	next := s.tableNext(ctx, d)
+	if next["reasonCode"] == "CSV_PLAN_REQUIRED" {
+		d.ProposalKey = s.engine(ctx).CSVPlanKey(d)
+	}
 	d, err = s.packTablePage(d, limit, func(last int) string {
 		return s.tableCursor(scope, id, "", view, d.Revision, last, limit)
 	}, func(p analysis.TableDraft) bool {
@@ -338,6 +362,11 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	})
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
+	}
+	if d.Start.CSV != nil && d.NextCursor != "" {
+		args := tableReadArgs(d.AnalysisID)
+		args["cursor"] = d.NextCursor
+		next = s.engine(ctx).BatchPageNext(args, false)
 	}
 	return localBatchResult(tableBody(d), next)
 }
@@ -399,6 +428,14 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 				Expires: time.Now().Add(time.Duration(s.summaryLimits.SummaryCursorSeconds) * time.Second).Unix()}
 			binary.BigEndian.PutUint32(p.Snapshot[:4], uint32(offset+n))
 			body["nextCursor"] = p.Token(s.key, scope, binding)
+			if d.Start.CSV != nil {
+				args := nextstep.Object{"analysisId": id, "view": tableDetailView, "cursor": body["nextCursor"]}
+				if ordinal >= 0 {
+					args["ordinal"] = ordinal
+				}
+				next = s.engine(ctx).BatchPageNext(args, false)
+				next["userMessage"] = "Sto completando la lettura dei dettagli della voce prima di proporti una scelta."
+			}
 		}
 		if batchFits(body, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
 			return localBatchResult(body, next)
@@ -408,6 +445,18 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 }
 
 func (s *workflowServer) tableMCPError(ctx context.Context, id string, err error) *mcp.CallToolResult {
+	if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
+		return localBatchResult(nextstep.Object{"analysisId": id}, s.engine(ctx).TableReadWait(id, d))
+	}
+	if errors.Is(err, analysis.ErrCSVVocabulary) {
+		result := batchReadFailure(id, err)
+		step := s.engine(ctx).BatchPageNext(tableReadArgs(id), false)
+		if step["action"] == "CALL_TOOL" {
+			step["userMessage"] = "Il vocabolario non è ancora verificato. Rileggo la bozza per mantenere il valore originale della colonna."
+		}
+		result.Meta[batchNextMeta] = step
+		return result
+	}
 	if errors.Is(err, analysis.ErrExpired) || errors.Is(err, analysis.ErrCursor) || errors.Is(err, analysis.ErrConflict) {
 		result := batchReadFailure(id, err)
 		result.Meta[batchNextMeta] = s.engine(ctx).BatchPageNext(tableReadArgs(id), true)
@@ -475,6 +524,23 @@ func (s *workflowServer) tableReviewHTTP(w http.ResponseWriter, r *http.Request,
 		w.WriteHeader(status)
 		_ = json.NewEncoder(w).Encode(nextstep.Object{"code": code, "retryable": false})
 	}
+	wait := func(err error) bool {
+		d := orchestration.DecisionFromError(err)
+		if d.Action() != orchestration.Wait {
+			return false
+		}
+		due := d.Due().UTC()
+		seconds := (time.Until(due) + time.Second - 1) / time.Second
+		w.Header().Set("Retry-After", strconv.FormatInt(max(1, int64(seconds)), 10))
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(nextstep.Object{"code": d.Reason(), "retryable": true, "notBefore": due.Format(time.RFC3339Nano)})
+		return true
+	}
+	failReview := func(status int, err error) {
+		if !wait(err) {
+			fail(status, analysis.TableErrorCode(err))
+		}
+	}
 	if s.analysisService == nil || i.Delegation == "" || i.ActorType != "HUMAN" {
 		fail(http.StatusForbidden, "AUTHORIZATION_DENIED")
 		return
@@ -533,15 +599,23 @@ func (s *workflowServer) tableReviewHTTP(w http.ResponseWriter, r *http.Request,
 			fail(http.StatusConflict, analysis.SafeError(err))
 			return
 		}
+		if d.SemanticPrepared && d.SemanticBatchID != "" && d.Phase == "SUBMITTED" &&
+			c.AuthorizeTableReview(ctx, i.Identity, "submit") == nil {
+			if err := analysis.VerifyTableMandate(ctx, d.Start); wait(err) {
+				return
+			} else if err == nil {
+				worker := analysis.BatchWorker{Service: s.analysisService, Manifest: s.manifest}
+				canResubmit, err := worker.TableReviewCanResubmit(ctx, i.Identity, s.manifestChecksum, d)
+				if wait(err) {
+					return
+				}
+				if canResubmit {
+					d.AllowedActions = []string{"submit"}
+				}
+			}
+		}
 		if d.Phase == "SUBMITTED" && d.SemanticReviewRequired && d.Reason == "" && s.analysisService.ObserveTableReview != nil && c.AuthorizeTableReview(ctx, i.Identity, "submit") == nil {
 			s.analysisService.ObserveTableReview(d.AnalysisID, i.Identity)
-		}
-		if d.SemanticPrepared && d.SemanticBatchID != "" && d.Phase == "SUBMITTED" &&
-			c.AuthorizeTableReview(ctx, i.Identity, "submit") == nil && analysis.VerifyTableMandate(ctx, d.Start) == nil {
-			worker := analysis.BatchWorker{Service: s.analysisService, Manifest: s.manifest}
-			if canResubmit, _ := worker.TableReviewCanResubmit(ctx, i.Identity, s.manifestChecksum, d); canResubmit {
-				d.AllowedActions = []string{"submit"}
-			}
 		}
 		next := s.tableNext(ctx, d)
 		response := func(p analysis.TableDraft) nextstep.Object {
@@ -575,7 +649,7 @@ func (s *workflowServer) tableReviewHTTP(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if err = analysis.VerifyTableMandate(ctx, d.Start); err != nil && d.Phase != "CONFIRMED" {
-		fail(http.StatusForbidden, analysis.TableErrorCode(err))
+		failReview(http.StatusForbidden, err)
 		return
 	}
 	cmd.Action = action
@@ -583,7 +657,7 @@ func (s *workflowServer) tableReviewHTTP(w http.ResponseWriter, r *http.Request,
 		worker := analysis.BatchWorker{Service: s.analysisService, Manifest: s.manifest}
 		canResubmit, ownerErr := worker.TableReviewCanResubmit(ctx, i.Identity, s.manifestChecksum, d)
 		if ownerErr != nil {
-			fail(http.StatusConflict, analysis.TableErrorCode(ownerErr))
+			failReview(http.StatusConflict, ownerErr)
 			return
 		}
 		if canResubmit {
@@ -596,7 +670,7 @@ func (s *workflowServer) tableReviewHTTP(w http.ResponseWriter, r *http.Request,
 	if action == "submit" && d.Phase == "SUBMITTED" && d.Reason == analysis.TableBatchDisabled && d.Revision == cmd.Revision {
 		worker := analysis.BatchWorker{Service: s.analysisService, Manifest: s.manifest}
 		if err = worker.VerifyTableReviewAvailability(ctx, i.Identity, s.manifestChecksum, d); err != nil {
-			fail(http.StatusConflict, analysis.TableErrorCode(err))
+			failReview(http.StatusConflict, err)
 			return
 		}
 		cmd.ResumeVerified = true
@@ -613,13 +687,13 @@ func (s *workflowServer) tableReviewHTTP(w http.ResponseWriter, r *http.Request,
 		}
 		draft, items, err := mappings.TableConfirmationItems(ctx, scope, id, s.manifestChecksum, cmd.Revision)
 		if err != nil {
-			fail(http.StatusConflict, analysis.TableErrorCode(err))
+			failReview(http.StatusConflict, err)
 			return
 		}
 		worker := analysis.BatchWorker{Service: s.analysisService, Manifest: s.manifest}
 		cmd.VerifiedPublications, err = worker.VerifyTableMapping(ctx, i.Identity, s.manifestChecksum, draft, items)
 		if err != nil {
-			fail(http.StatusConflict, analysis.TableErrorCode(err))
+			failReview(http.StatusConflict, err)
 			return
 		}
 	}
@@ -632,7 +706,7 @@ func (s *workflowServer) tableReviewHTTP(w http.ResponseWriter, r *http.Request,
 		if errors.Is(err, analysis.ErrScope) {
 			status = http.StatusForbidden
 		}
-		fail(status, analysis.TableErrorCode(err))
+		failReview(status, err)
 		return
 	}
 	if action == "submit" && receipt.Phase == "SUBMITTED" && s.analysisService.ObserveTableReview != nil {

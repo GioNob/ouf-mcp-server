@@ -1,0 +1,179 @@
+package kernel
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart, cmd *analysis.CSVCommand, input nextstep.Object) *mcp.CallToolResult {
+	id := start.ID
+	rev, err := c.CSVStep(ctx, i, start, cmd)
+
+	var key *analysis.CSVKeyPropertyError
+	if cmd != nil && errors.As(err, &key) {
+		body := nextstep.Object{"analysisId": id, "code": key.Error(), "column": key.Column, "retryable": false}
+		next := s.engine(ctx).CSVKeyDecision(*cmd, key)
+		result := localBatchResult(body, next)
+		result.IsError = true
+		return result
+	}
+	if cmd != nil && (errors.Is(err, analysis.ErrInvalid) || errors.Is(err, analysis.ErrProfile)) {
+		result := batchReadFailure(id, err)
+		step := s.engine(ctx).BatchPageNext(tableReadArgs(id), false)
+		if step["action"] == "CALL_TOOL" {
+			step["userMessage"] = "Rileggo le colonne per correggere la proposta e verificare come distinguere le righe."
+		}
+		result.Meta[batchNextMeta] = step
+		return result
+	}
+	if err != nil {
+		return s.tableMCPError(ctx, id, err)
+	}
+	var args struct {
+		Offset           int
+		ExpectedRevision int64
+	}
+	raw, _ := json.Marshal(input)
+	if json.Unmarshal(raw, &args) != nil || args.Offset < 0 || args.ExpectedRevision != 0 && args.ExpectedRevision != rev.Revision {
+		return s.tableMCPError(ctx, id, analysis.ErrCursor)
+	}
+	engine := s.engine(ctx)
+	station, next := engine.CSVNext(id, start.CSV.Pin, rev, rev.Deadline(start))
+	data := nextstep.Object{"modelId": start.CSV.ModelID, "batchId": id, "status": rev.State, "version": rev.OwnerVersion, "sourceId": start.CSV.Pin.SourceID, "practiceRef": start.CSV.Pin.PracticeRef}
+	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": station, "revision": rev.Revision, "basisHash": rev.BasisHash, "data": data}
+	// Never return the source, histogram or private verification document.
+	items := []any{}
+	for _, f := range rev.Feedback {
+		items = append(items, f)
+	}
+	for _, code := range rev.Reasons {
+		items = append(items, nextstep.Object{"reasonCode": code})
+	}
+	for _, f := range rev.Recheck {
+		items = append(items, nextstep.Object{"field": f})
+	}
+	for _, n := range rev.Nodes {
+		items = append(items, nextstep.Object{"node": n})
+	}
+	// Historical feedback stays on the revision. After a replacement
+	// pin the current draft is already rebuilding its classes.
+	if rev.State == "STALE" && rev.ReplacementPin != nil {
+		data["items"], data["hasMore"] = []any{}, false
+		return localBatchResult(body, next)
+	}
+	if args.Offset > len(items) {
+		return s.tableMCPError(ctx, id, analysis.ErrCursor)
+	}
+	for end := min(len(items), args.Offset+analysis.BatchMaxItems); end >= args.Offset; end-- {
+		if end == args.Offset && end < len(items) {
+			break
+		}
+		data["items"], data["hasMore"] = items[args.Offset:end], end < len(items)
+		step := next
+		if end < len(items) {
+			step = engine.BatchPageNext(nextstep.Object{"analysisId": id, "view": "ROW_MODEL", "offset": end, "expectedRevision": rev.Revision}, false)
+			step["userMessage"] = "Completo la lettura delle segnalazioni e delle scelte collegate."
+		}
+		if batchFits(body, step, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
+			return localBatchResult(body, step)
+		}
+	}
+	return batchReadFailure(id, analysis.ErrInvalid)
+}
+
+// Join only the authenticated owner's current inventory, then reopen each
+// candidate under the current identity, epoch, manifest and mandate.
+func (s *workflowServer) csvResume(ctx context.Context, input, body, fallback nextstep.Object) nextstep.Object {
+	if s.analysisService == nil || !analysis.FileUnitBatchEnabled() {
+		return fallback
+	}
+	store, ok := s.analysisService.Admission.(interface {
+		analysis.Store
+		CSVForAssets(context.Context, analysis.Scope, []string) (map[string]string, error)
+	})
+	i, _ := ctx.Value(identityKey{}).(requestIdentity)
+	if !ok || i.ActorType != "HUMAN" || i.Delegation == "" {
+		return fallback
+	}
+	items, _ := body["items"].([]any)
+	// The inventory is authoritative for the file, never for local analysis IDs.
+	for _, v := range items {
+		item, _ := v.(nextstep.Object)
+		delete(item, "analysisId")
+	}
+	if len(items) > 50 {
+		return fallback
+	}
+	var assets []string
+	for _, v := range items {
+		item, _ := v.(nextstep.Object)
+		asset, _ := item["assetId"].(string)
+		if analysis.CanonicalUUID(asset) {
+			assets = append(assets, asset)
+		}
+	}
+	if len(assets) == 0 {
+		return fallback
+	}
+	ids, err := store.CSVForAssets(ctx, analysis.IdentityScope(i.Identity), assets)
+	if err != nil {
+		return nextstep.BatchBlock(nextstep.BatchUnavailable)
+	}
+	c := analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}
+	var matches []string
+	for _, v := range items {
+		item, _ := v.(nextstep.Object)
+		asset, _ := item["assetId"].(string)
+		id := ids[asset]
+		if id == "" {
+			continue
+		}
+		start, batch, err := batchStartForRead(ctx, c, i.Identity, id)
+		if err != nil || !batch || start.CSV == nil || start.CSV.Pin.AssetID != asset || start.Profile.AssetID != asset || start.ID != id || start.CSV.Validate(i.TenantID, start.Profile) != nil {
+			continue
+		}
+		if profile, present := item["profileId"]; present && profile != start.Profile.ProfileID {
+			continue
+		}
+		if source, present := item["sourceId"]; present && source != start.CSV.Pin.SourceID {
+			continue
+		}
+		if err := analysis.VerifyTableMandate(ctx, start); err != nil {
+			if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
+				// Retry only the authorized inventory page. The unverified
+				// analysis identifier must not enter the response or wait ref.
+				engine := s.engine(ctx)
+				engine.Observed = d.Observation()
+				after, _ := input["afterAssetId"].(string)
+				return engine.CSVAssetPage(after)
+			}
+			continue
+		}
+		item["analysisId"] = id
+		matches = append(matches, id)
+	}
+	e := s.engine(ctx)
+	if body["hasMore"] == true {
+		after, _ := body["nextAfterAssetId"].(string)
+		previous, _ := input["afterAssetId"].(string)
+		if !analysis.CanonicalUUID(after) || after != assets[len(assets)-1] || after <= previous {
+			return nextstep.BatchBlock(nextstep.BatchUnavailable)
+		}
+		return e.CSVAssetPage(after)
+	}
+	if len(matches) == 1 && input["afterAssetId"] == nil && body["hasMore"] == false {
+		step := e.BatchPageNext(nextstep.Object{"analysisId": matches[0], "view": "STATUS"}, false)
+		step["userMessage"] = "Ho trovato il tuo caricamento. Controllo a che punto è."
+		return step
+	}
+	if len(matches) > 0 || input["afterAssetId"] != nil {
+		return nextstep.ManualBlock("CSV_SELECTION_REQUIRED", "Quale caricamento vuoi riprendere? Indica la data e la dimensione del file nell’elenco.", "AGENT")
+	}
+	return fallback
+}

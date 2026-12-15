@@ -428,6 +428,9 @@ func (r WaitRef) pollNext(token string, now time.Time) Object {
 	next["pollAfterSeconds"] = max(1, int((remaining+time.Second-1)/time.Second))
 	next["terminalStates"] = r.Terminal
 	next["userMessage"] = "Chiama subito ouf.wait. Il server attende il momento indicato per proseguire."
+	if manifest.RowModelV2Enabled() {
+		next["userMessage"] = "L’elaborazione continua. Attendo il prossimo aggiornamento."
+	}
 	if r.Deadline != "" {
 		next["deadline"] = r.Deadline
 	}

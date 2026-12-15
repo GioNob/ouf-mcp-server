@@ -120,6 +120,15 @@ func (s *workflowServer) decideAnalysisBatch(ctx context.Context, c analysis.Coo
 	if !batch {
 		return batchReadFailure(id, analysis.ErrScope)
 	}
+	if start.CSV != nil && input["csvPlan"] != nil {
+		var command analysis.CSVCommand
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.DisallowUnknownFields()
+		if !analysis.ValidEvidenceJSON(raw) || decoder.Decode(&command) != nil {
+			return batchReadFailure(id, analysis.ErrInvalid)
+		}
+		return s.csvStation(ctx, c, i, start, &command, nil)
+	}
 	if start.Row != nil && input["rowAction"] != nil {
 		return s.rowStation(ctx, c, i, start, input, false)
 	}

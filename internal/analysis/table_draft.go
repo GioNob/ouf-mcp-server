@@ -243,6 +243,8 @@ type TableItem struct {
 }
 
 type TableDraft struct {
+	ProposalKey             string            `json:"proposalKey,omitempty"`
+	CSVState                string            `json:"-"`
 	AnalysisID              string            `json:"analysisId"`
 	ReviewID                string            `json:"tableReviewId"`
 	Revision                int64             `json:"revision"`
@@ -341,19 +343,22 @@ type TableWorkItem struct {
 }
 
 type TableWorkState struct {
-	Stage            string            `json:"stage"`
-	Attempts         int               `json:"attempts"`
-	Started          time.Time         `json:"started,omitzero"`
-	RequestID        string            `json:"requestId,omitempty"`
-	RequestHash      string            `json:"requestHash,omitempty"`
-	DiscoveryBinding string            `json:"discoveryBinding,omitempty"`
-	CompletedCount   *int              `json:"completedCount,omitempty"`
-	OwnerEnd         time.Time         `json:"ownerEnd,omitzero"`
-	Reformulations   int               `json:"reformulations"`
-	Intent           string            `json:"intent,omitempty"`
-	Sources          []TableWorkOption `json:"sources,omitempty"`
-	Options          []TableWorkOption `json:"options,omitempty"`
-	Assessments      []TableCandidate  `json:"assessments,omitempty"`
+	AssessmentRevision int64             `json:"assessmentRevision,omitempty"`
+	AssessmentDigest   string            `json:"assessmentDigest,omitempty"`
+	AssessmentPending  bool              `json:"assessmentPending,omitempty"`
+	Stage              string            `json:"stage"`
+	Attempts           int               `json:"attempts"`
+	Started            time.Time         `json:"started,omitzero"`
+	RequestID          string            `json:"requestId,omitempty"`
+	RequestHash        string            `json:"requestHash,omitempty"`
+	DiscoveryBinding   string            `json:"discoveryBinding,omitempty"`
+	CompletedCount     *int              `json:"completedCount,omitempty"`
+	OwnerEnd           time.Time         `json:"ownerEnd,omitzero"`
+	Reformulations     int               `json:"reformulations"`
+	Intent             string            `json:"intent,omitempty"`
+	Sources            []TableWorkOption `json:"sources,omitempty"`
+	Options            []TableWorkOption `json:"options,omitempty"`
+	Assessments        []TableCandidate  `json:"assessments,omitempty"`
 }
 
 type TableWorkOption struct {
@@ -406,7 +411,7 @@ func verifyTableMandate(ctx context.Context, gateway BatchMandateGateway, start 
 	if err != nil {
 		return err
 	}
-	if view.Ref != m.Ref || view.Generation != m.Generation || view.AnalysisID != start.ID || view.ExpiresAtMs != expiry {
+	if view.TableDiscoveryVersion != m.tableVersion() || view.Ref != m.Ref || view.Generation != m.Generation || view.AnalysisID != start.ID || view.ExpiresAtMs != expiry {
 		return ErrEpochChanged
 	}
 	if view.State == "REVOKED" || view.State == "EXPIRED" {
@@ -424,8 +429,8 @@ func TableErrorCode(err error) string {
 		return err.Error()
 	}
 	var denied *BatchMandateError
-	if errors.As(err, &denied) && batchGapCode.MatchString(denied.Observation.Code) {
-		return denied.Observation.Code
+	if errors.As(err, &denied) && batchGapCode.MatchString(denied.Error()) {
+		return denied.Error()
 	}
 	return SafeError(err)
 }

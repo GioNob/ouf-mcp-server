@@ -83,7 +83,7 @@ func (c *BatchMandateClient) command(ctx context.Context, action string, input a
 	response, _, err := c.post(ctx, action, input, 32768)
 	var view analysis.BatchMandateView
 	if err == nil && response.Problem != nil {
-		err = &analysis.BatchMandateError{Observation: orchestration.ObserveOwner(response, nil, time.Now().UTC())}
+		err = &analysis.BatchMandateError{Decision: orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Result: orchestration.Result{Observation: orchestration.ObserveOwner(response, nil, time.Now().UTC())}})}
 	}
 	if err == nil && (response.Status != http.StatusOK || json.Unmarshal(response.Body, &view) != nil) {
 		err = errors.New("invalid batch mandate Gateway response")
@@ -135,12 +135,16 @@ func (c *BatchMandateClient) post(ctx context.Context, action string, input any,
 	return out, binding, nil
 }
 
-func batchNetworkFailure(err error) (orchestration.GatewayResponse, string, error) {
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) ||
+func transientTransport(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) ||
 		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
-		errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.EPIPE) {
+		errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.EPIPE)
+}
+
+func batchNetworkFailure(err error) (orchestration.GatewayResponse, string, error) {
+	if transientTransport(err) {
 		p := &orchestration.Problem{Status: 503, Code: "MCP_BATCH_GATEWAY_INTERRUPTED"}
 		return orchestration.GatewayResponse{Status: p.Status, Problem: p}, "", nil
 	}
-	return orchestration.GatewayResponse{}, "", errors.New("batch mandate Gateway channel unavailable")
+	return orchestration.GatewayResponse{}, "", orchestration.ErrTransportPermanent
 }

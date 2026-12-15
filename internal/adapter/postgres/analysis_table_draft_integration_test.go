@@ -14,6 +14,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -200,18 +201,110 @@ func seedActiveTableDraft(t *testing.T, ctx context.Context, store *Store, scope
 	return seedTableDraftWithContracts(t, ctx, store, scope, profile, checksum, analysis.RowContracts{})
 }
 
-func seedTableDraftWithContracts(t *testing.T, ctx context.Context, store *Store, scope analysis.Scope, profile analysis.Profile, checksum string, contracts analysis.RowContracts) (analysis.BatchStart, analysis.BatchMandateView) {
+func seedPendingTableDraft(t *testing.T, ctx context.Context, store *Store, scope analysis.Scope, profile analysis.Profile, checksum string, contracts analysis.RowContracts) analysis.BatchStart {
 	t.Helper()
 	profile.UnitRef = "table:0"
 	start := analysis.BatchStart{Profile: profile, Epoch: strings.Repeat("a", 64), TableDiscoveryVersion: 1, TableReviewOrigin: "https://ths.example.test", TableCatalogHash: strings.Repeat("b", 64)}
 	start.FileContracts = contracts
 	start.ID = analysis.BatchIDForVersion(scope, profile, start.Epoch, 1)
 	saveBatchFixturePreview(t, ctx, store, scope, checksum, start)
-	key, mandateRef, startRef := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	key, startRef := uuid.NewString(), uuid.NewString()
 	pending := analysis.BatchMandate{StartRef: startRef, StartBinding: "fixture", CommandKey: key, Generation: 1}
-	if _, err := store.SaveBatchMandateStart(ctx, scope, checksum, key, analysis.Digest("dt7"), start, pending); err != nil {
+	saved, err := store.SaveBatchMandateStart(ctx, scope, checksum, key, analysis.Digest("dt7"), start, pending)
+	if err != nil {
 		t.Fatal(err)
 	}
+	saved.TableCatalogHash = start.TableCatalogHash
+	return saved
+}
+
+func TestPostgresInitialMandateControl(t *testing.T) {
+	// The worker takes the earliest due mandate across all subjects. Give
+	// each case its own queue, including when a previous run left work due.
+	fixture := func(t *testing.T) (context.Context, *Store, analysis.BatchStart) {
+		t.Helper()
+		ctx, admin, scope, profile, snapshot := analysisFixture(t, 32)
+		sum, err := snapshot.Checksum()
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, _ := isolatedTableDraftStore(t, ctx, admin, snapshot, sum)
+		return ctx, store, seedPendingTableDraft(t, ctx, store, scope, profile, sum, analysis.RowContracts{})
+	}
+	t.Run("exclusive interactive claim", func(t *testing.T) {
+		ctx, store, start := fixture(t)
+		start.Mandate.ControlFence = ""
+		now := start.Mandate.ControlDue.Add(time.Second)
+		claim := func() analysis.BatchMandateControl {
+			got, err := store.ClaimPendingMandate(ctx, start, now, uuid.NewString())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		first := claim()
+		if first.AnalysisID != start.ID || first.Attempts != 2 || first.Started.IsZero() || first.Fence == "" {
+			t.Fatal("missing claim or reset budget")
+		}
+		if other := claim(); other.AnalysisID != "" || other.Mandate.ControlFence != "" {
+			t.Fatal("second interactive lease")
+		}
+		if worker, err := store.ClaimBatchMandateControl(ctx, now, uuid.NewString()); err != nil || worker.AnalysisID != "" {
+			t.Fatal("worker stole live control", err)
+		}
+		worker, err := store.ClaimBatchMandateControl(ctx, now.Add(analysis.BatchLease), uuid.NewString())
+		if err != nil || worker.AnalysisID != start.ID || worker.Attempts != 3 || !worker.Started.Equal(first.Started) {
+			t.Fatalf("orphaned control: got %q attempts=%d started=%v, want %q attempts=3 started=%v, err=%v", worker.AnalysisID, worker.Attempts, worker.Started, start.ID, first.Started, err)
+		}
+		wait := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule})
+		if err := store.FinishBatchMandateControl(ctx, first, wait); !errors.Is(err, analysis.ErrFenced) {
+			t.Fatal("stale interactive checkpoint", err)
+		}
+		stop := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Err: orchestration.ErrTransportPermanent})
+		if err := store.FinishBatchMandateControl(ctx, worker, stop); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, tc := range []struct {
+		status int
+		code   string
+		retry  bool
+	}{
+		{502, "ANALYSIS_AUTHORIZATION_TLS_UNVERIFIED", false},
+		{503, "OWNER_REQUEST_FAILED", true},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			ctx, store, start := fixture(t)
+			m := start.Mandate
+			job := analysis.BatchMandateControl{AnalysisID: start.ID, Mandate: m, Fence: m.ControlFence}
+			now := time.Now().UTC()
+			obs := orchestration.ObserveOwner(orchestration.GatewayResponse{Status: tc.status, Problem: &orchestration.Problem{Status: tc.status, Code: tc.code}, RetryAfter: "120"}, nil, now)
+			d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateIssue, Result: orchestration.Result{Observation: obs}})
+			if err := store.FinishBatchMandateControl(ctx, job, d); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.FinishBatchMandateControl(ctx, job, d); !errors.Is(err, analysis.ErrFenced) {
+				t.Fatal("stale writer", err)
+			}
+			for _, after := range []time.Duration{66 * time.Second, 121 * time.Second} {
+				got, err := store.ClaimBatchMandateControl(ctx, now.Add(after), uuid.NewString())
+				want := ""
+				if tc.retry && after > 120*time.Second {
+					want = start.ID
+				}
+				if err != nil || got.AnalysisID != want {
+					t.Fatalf("after %v got %q, want %q, err=%v", after, got.AnalysisID, want, err)
+				}
+			}
+		})
+	}
+}
+
+func seedTableDraftWithContracts(t *testing.T, ctx context.Context, store *Store, scope analysis.Scope, profile analysis.Profile, checksum string, contracts analysis.RowContracts) (analysis.BatchStart, analysis.BatchMandateView) {
+	t.Helper()
+	start := seedPendingTableDraft(t, ctx, store, scope, profile, checksum, contracts)
+	pending := start.Mandate
+	mandateRef, startRef := uuid.NewString(), pending.StartRef
 	now := time.Now().UTC()
 	m := analysis.BatchMandateView{Ref: mandateRef, Generation: 1, Version: 1, State: "ACTIVE", AnalysisID: start.ID, ExpiresAtMs: now.Add(24 * time.Hour).UnixMilli()}
 	raw, _ := json.Marshal(struct {
@@ -326,7 +419,7 @@ func testTableReviewExpiredAssessment(t *testing.T, ctx context.Context, store *
 		t.Fatalf("first claim after submit: claimed=%t stage=%q err=%v", head.Fence != "", head.Effect.Stage, err)
 	}
 	head.Effect.Stage = "COLLECT"
-	if err := store.FinishTableReviewEffect(ctx, head, now, now, ""); err != nil {
+	if err := store.FinishTableReviewEffect(ctx, head, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReviewCheckpoint, SavedDue: now}), now); err != nil {
 		t.Fatal(err)
 	}
 	expiredAt := candidate.ExpiresAt.Add(time.Second)
@@ -334,7 +427,7 @@ func testTableReviewExpiredAssessment(t *testing.T, ctx context.Context, store *
 	if err != nil || job.Ordinal != ordinal || job.Effect.Stage != "ADOPT" {
 		t.Fatal(job, err)
 	}
-	if err := store.FinishTableReviewEffect(ctx, job, time.Time{}, expiredAt, analysis.TableAssessBindingStale); err != nil {
+	if err := store.FinishTableReviewEffect(ctx, job, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReviewCheckpoint, SavedDue: time.Time{}, Err: errors.New(analysis.TableAssessBindingStale)}), expiredAt); err != nil {
 		t.Fatal(err)
 	}
 	draft, err = store.ReadTableDraft(ctx, scope, "", review, checksum, -1, 0, 0)
@@ -413,11 +506,11 @@ func testTableReviewResubmit(t *testing.T, ctx context.Context, store *Store, sc
 		recovered.Effect.CommandKey != job.Effect.CommandKey || recovered.Effect.Attempts != job.Effect.Attempts {
 		t.Fatal(recovered, err)
 	}
-	if err := store.FinishTableReviewEffect(ctx, job, time.Time{}, recoveredAt, ""); !errors.Is(err, analysis.ErrFenced) {
+	if err := store.FinishTableReviewEffect(ctx, job, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReviewCheckpoint, SavedDue: time.Time{}}), recoveredAt); !errors.Is(err, analysis.ErrFenced) {
 		t.Fatal("resubmission stale fence", err)
 	}
 	recovered.Effect.Sent, recovered.Effect.BatchID, recovered.Effect.Stage = false, successor, "DONE"
-	if err := store.FinishTableReviewEffect(ctx, recovered, time.Time{}, recoveredAt, ""); err != nil {
+	if err := store.FinishTableReviewEffect(ctx, recovered, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReviewCheckpoint, SavedDue: time.Time{}}), recoveredAt); err != nil {
 		t.Fatal(err)
 	}
 	draft, err = store.ReadTableDraft(ctx, scope, "", review, checksum, -1, 0, 0)

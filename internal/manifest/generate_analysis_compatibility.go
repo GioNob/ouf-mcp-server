@@ -131,6 +131,13 @@ func AnalysisManifests(current string) []string {
 		}
 		source += "}\n"
 	}
+	// Preserve the previously shipped v2 readers as ancestors, in each
+	// publication state. They must never claim a dynamic CSV batch.
+	oldCSV := [3][3]string{
+		{"77b870ae2c4ed3974d2bc394f04ce0b0305898bce67c1c23ae5094e4d7945488", "1ec4ed5aab32d7c6cc9a1560b9556871fd213c3973c4c23e3897e81ef85d9fa5", "b5b61a69c345c2ce79187314106082d438ac4a495068a348d28ff2000285c4ef"},
+		{"a179395faf2c3936177338860d6e18cc9a76c19e8294d6176eeb593a5636dcad", "579603bbc6cfb399097e25912d1c6149068d735e7367bea6e5311e60bcd9d686", "62fdaaca9016f0924cd9510aafc799a299565d19af80f4a24b56492d3b9a92c1"},
+		{"ce6aabd1ff4841e4fac4d4e475fa51298ae4755de7460ddf7fad22671e80902a", "7480aac31332c183715dd727b5032786ae2b44ee4b138580a839eb57e7a0fafa", "3dcd60483ed747eb95ec2bca1ee57d995669eac053559aa54aa4b16b93215bb9"},
+	}
 	// Include the opt-in manifest without changing the CSV write anchor.
 	os.Setenv(manifest.RowModelSetting, "true")
 	for activation, base := range [][3]string{current, conversation, released} {
@@ -144,6 +151,12 @@ func AnalysisManifests(current string) []string {
 				activateSourceAPI(candidate, activation == 2)
 			}
 			sums := batchChecksums(candidate)
+			if v2 == "true" {
+				for i, sum := range oldCSV[activation] {
+					source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", sum, base[i])
+				}
+				base = oldCSV[activation]
+			}
 			for i, sum := range sums {
 				source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", sum, base[i])
 			}

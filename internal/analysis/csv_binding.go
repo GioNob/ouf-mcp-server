@@ -1,0 +1,206 @@
+package analysis
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/contracts"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/google/uuid"
+)
+
+const CSVMaxColumns = 512
+
+type CSVPin struct {
+	Tenant          string            `json:"tenant"`
+	SourceID        string            `json:"sourceId"`
+	PracticeRef     string            `json:"practiceRef"`
+	AssetID         string            `json:"assetId"`
+	Unit            UnitProfileRef    `json:"unitProfileRef"`
+	ProfileHash     string            `json:"profileHash"`
+	FileHash        string            `json:"fileHash"`
+	Contracts       []string          `json:"contracts"`
+	Catalog         RowCatalog        `json:"catalog"`
+	Generation      string            `json:"generation"`
+	Version         int64             `json:"version"`
+	State           string            `json:"state"`
+	EligibleFrom    time.Time         `json:"eligibleFrom"`
+	Classifications []json.RawMessage `json:"classifications"`
+	SharedLists     []json.RawMessage `json:"sharedLists"`
+	Points          []json.RawMessage `json:"points"`
+}
+
+// Only the canonical source is retained. Neither a sample nor a user supplied
+// summary can prove the counts or the file behind the owner's pin.
+type CSVBinding struct {
+	PracticeVersion int64           `json:"practiceVersion"`
+	Pin             CSVPin          `json:"pin"`
+	ModelID         string          `json:"analysisId"`
+	Source          json.RawMessage `json:"source"`
+}
+
+type csvSource struct {
+	SourceID, Mode, SchemaHash string
+	UnitProfileRef             UnitProfileRef
+	Projection                 struct {
+		Header  []string
+		Columns map[string]struct{ Type string }
+	}
+	Observed struct {
+		FileHash string
+		RowCount int64
+		Columns  map[string]struct{ NullCount, DistinctCount int64 }
+	}
+}
+
+func (b CSVBinding) snapshot() csvSource {
+	var src csvSource
+	_ = json.Unmarshal(b.Source, &src)
+	return src
+}
+
+func (pin CSVPin) validFor(tenant string, p Profile) bool {
+	if pin.SourceID == "" || !unitHash.MatchString(pin.ProfileHash) || !unitHash.MatchString(pin.FileHash) ||
+		!pin.Unit.Valid() || pin.Unit.UnitRef != "table:0" || p.unitProfileRef() == nil || *p.unitProfileRef() != pin.Unit ||
+		!CanonicalUUID(pin.PracticeRef) || pin.PracticeRef == uuid.Nil.String() || tenant == "" || tenant != pin.Tenant || pin.AssetID != p.AssetID || !CanonicalUUID(pin.AssetID) ||
+		pin.Version < 1 || pin.State != "ACTIVE" || pin.EligibleFrom.IsZero() || time.Now().Before(pin.EligibleFrom) || pin.Generation == "" ||
+		pin.Classifications == nil || pin.Points == nil || pin.SharedLists == nil ||
+		!slices.Equal(pin.Contracts, []string{rowV2, "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1"}) ||
+		!unitHash.MatchString(pin.Catalog.Hash) || !CanonicalUUID(pin.Catalog.PublicationSetID) || pin.Catalog.Version == "" {
+		return false
+	}
+	return true
+}
+
+func (b CSVBinding) Validate(tenant string, p Profile) error {
+	pin := b.Pin
+	if !manifest.RowModelV2Enabled() || !ValidBatchAttempt(b.ModelID) || b.ModelID == pin.PracticeRef ||
+		b.PracticeVersion < 1 || !pin.validFor(tenant, p) || len(b.Source) > 2<<20 || !ValidEvidenceJSON(b.Source) {
+		return ErrProfile
+	}
+	var src csvSource
+	var obj map[string]any
+	schema, err := contracts.CSVSourceSchema()
+	if err != nil || json.Unmarshal(b.Source, &obj) != nil || schema.Validate(obj) != nil || json.Unmarshal(b.Source, &src) != nil {
+		return ErrProfile
+	}
+	doc := previewObject(b.Source)
+	hash, err := rowHash(doc)
+	if err != nil || hash != pin.ProfileHash {
+		return ErrProfile
+	}
+	schemaHash, err := rowHash(map[string]any{"schemaVersion": doc["schemaVersion"], "projection": doc["projection"]})
+	if err != nil || src.SchemaHash != schemaHash || src.UnitProfileRef != pin.Unit || src.SourceID != pin.SourceID || src.Mode != "CSV" || src.Observed.FileHash != pin.FileHash {
+		return ErrProfile
+	}
+	n := len(src.Projection.Header)
+	if n > CSVMaxColumns {
+		return UnitError("TABLE_COLUMN_LIMIT_EXCEEDED")
+	}
+	if n < 1 || p.ColumnCount != n || len(src.Projection.Columns) != n || len(src.Observed.Columns) != n {
+		return ErrProfile
+	}
+	seen := map[string]bool{}
+	for _, name := range src.Projection.Header {
+		stats, ok := src.Observed.Columns[name]
+		if seen[name] || !ok || !csvDataType(src.Projection.Columns[name].Type) || stats.NullCount > src.Observed.RowCount || stats.DistinctCount > src.Observed.RowCount-stats.NullCount {
+			return ErrProfile
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
+func (b CSVBinding) digest() string  { return strings.TrimPrefix(b.Pin.ProfileHash, "sha256:") }
+func (b CSVBinding) catalog() string { return strings.TrimPrefix(b.Pin.Catalog.Hash, "sha256:") }
+func (b CSVBinding) profile() map[string]any {
+	u := b.Pin.Unit
+	return map[string]any{"profileId": u.ProfileID, "profileVersion": u.Version, "unitRef": u.UnitRef, "schemaHash": strings.TrimPrefix(u.SchemaHash, "sha256:"), "profileDigest": b.digest()}
+}
+func csvDataType(typ string) bool {
+	switch strings.ToUpper(typ) {
+	case "STRING", "INTEGER", "DECIMAL", "BOOLEAN", "DATE", "DATETIME", "TIME", "URI", "IRI", "UNKNOWN":
+		return true
+	}
+	return false
+}
+
+func csvRowClass(ref string) bool {
+	return len(ref) <= 512 && ValidTableReference(ref) && strings.Contains(ref, ":")
+}
+
+func (b CSVBinding) classes(id string) (json.RawMessage, error) {
+	src := b.snapshot()
+	cols := make([]map[string]any, len(src.Projection.Header))
+	for n, name := range src.Projection.Header {
+		if !csvDataType(src.Projection.Columns[name].Type) {
+			return nil, ErrProfile
+		}
+		cols[n] = map[string]any{"ordinal": n, "name": name, "dataType": strings.ToUpper(src.Projection.Columns[name].Type), "nonNullCount": src.Observed.RowCount - src.Observed.Columns[name].NullCount}
+	}
+	return json.Marshal(map[string]any{"analysisId": id, "profile": b.profile(), "profileSummary": map[string]any{"rowCount": src.Observed.RowCount, "columns": cols}, "catalogHash": b.catalog(), "hints": []string{}})
+}
+func (b CSVBinding) UsableClass(c TableClassCandidate) bool {
+	return c.Publication != nil && c.ClassRef == c.Publication.SemanticID && csvRowClass(c.ClassRef) && b.accepts(*c.Publication)
+}
+func (b CSVBinding) accepts(p PublishedMatch) bool {
+	return p.PublicationSetID == b.Pin.Catalog.PublicationSetID && CanonicalUUID(p.RevisionID) && p.SemanticVersion != "" && ValidTableReference(p.SemanticID)
+}
+func (b CSVBinding) published(raw []byte, p PublishedMatch, typ string) bool {
+	if _, ok := closedFields(raw, "semanticId", "semanticVersion", "revisionId", "publicationSetId", "artifactType", "status"); !ok || !b.accepts(p) || !ValidEvidenceJSON(raw) {
+		return false
+	}
+	doc := previewObject(raw)
+	return doc["semanticId"] == p.SemanticID && doc["semanticVersion"] == p.SemanticVersion && doc["revisionId"] == p.RevisionID && doc["publicationSetId"] == p.PublicationSetID && doc["artifactType"] == typ && doc["status"] == "ACTIVE"
+}
+
+func (b CSVBinding) assessment(in TableAssessInput, opt TableWorkOption, invalid *int64) (json.RawMessage, json.RawMessage, error) {
+	src := b.snapshot()
+	t := &in.Target
+	if !in.Valid() || !csvRowClass(t.SubjectRef) || t.Ordinal >= len(src.Projection.Header) || len(t.Path) == 0 || t.Path[len(t.Path)-1] != opt.TermRef {
+		return nil, nil, ErrInvalid
+	}
+	if opt.Publication != nil {
+		if !b.accepts(*opt.Publication) || opt.Publication.SemanticID != opt.TermRef || in.Candidate.TermRef != opt.Publication.RevisionID {
+			return nil, nil, ErrProfile
+		}
+	} else if opt.RequestID == "" || in.Candidate != tableWorkCandidateRef(opt) {
+		return nil, nil, ErrScope
+	}
+	if !in.CSVTransformValid() {
+		return nil, nil, ErrInvalid
+	}
+	name := src.Projection.Header[t.Ordinal]
+	// CSV observations are typed by the frozen projection. Never estimate
+	// cardinality from the examples on the task.
+	var count int64
+	if invalid != nil {
+		count = *invalid
+	} else if !strings.EqualFold(src.Projection.Columns[name].Type, "string") {
+		return nil, nil, ErrProfile
+	}
+	if !csvDataType(src.Projection.Columns[name].Type) || count < 0 || count > src.Observed.RowCount-src.Observed.Columns[name].NullCount {
+		return nil, nil, ErrProfile
+	}
+	target := map[string]any{"ordinal": t.Ordinal, "subjectRef": t.SubjectRef, "dataType": strings.ToUpper(src.Projection.Columns[name].Type), "nonNullCount": src.Observed.RowCount - src.Observed.Columns[name].NullCount, "invalidCount": count}
+	raw, _ := json.Marshal(target)
+	digest, err := rowHash(previewObject(raw))
+	if err != nil {
+		return nil, nil, err
+	}
+	context, err := json.Marshal(map[string]any{"profile": b.profile(), "catalogHash": b.catalog(), "rowClassRef": t.SubjectRef, "targetProfile": target, "targetContextDigest": strings.TrimPrefix(digest, "sha256:")})
+	if err != nil {
+		return nil, nil, err
+	}
+	args, err := json.Marshal(in)
+	return args, context, err
+}
+
+func (s BatchStart) CurrentCatalog(hash string) bool {
+	if s.CSV != nil {
+		return s.FileContracts == rowV2Contracts() && s.FileContracts.Enabled() && hash == s.CSV.catalog()
+	}
+	return hash != "" && hash == TableCatalogHash()
+}

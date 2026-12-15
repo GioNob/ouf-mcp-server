@@ -80,7 +80,11 @@ func ParseRowModel(raw []byte, catalog RowCatalog) (*RowModel, error) {
 }
 
 func parseRowModel(raw []byte, catalog RowCatalog, contract string) (*RowModel, error) {
-	if len(raw) > 1<<20 || !ValidEvidenceJSON(raw) {
+	return parseBoundedRowModel(raw, catalog, contract, 1<<20)
+}
+
+func parseBoundedRowModel(raw []byte, catalog RowCatalog, contract string, limit int) (*RowModel, error) {
+	if len(raw) > limit || !ValidEvidenceJSON(raw) {
 		return nil, ErrInvalid
 	}
 	var doc map[string]any

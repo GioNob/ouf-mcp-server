@@ -154,6 +154,57 @@ func TestDurableLifecycle(t *testing.T) {
 	if recoveredState != "FAILED" || recoveredDispatch != "NOT_DISPATCHED" || reservationState != "RELEASED" || claimState != "COMPLETED" || blocking != 0 {
 		t.Fatalf("recovery %s/%s reservation=%s claim=%s blocking=%d", recoveredState, recoveredDispatch, reservationState, claimState, blocking)
 	}
+	for _, terminal := range []struct {
+		cause   error
+		objects int64
+	}{
+		{recovery.ErrRouteUnavailable, 0},
+		{orchestration.ErrTransportPermanent, 0},
+		{orchestration.ErrTransportPermanent, 2},
+	} {
+		missing := uncertain
+		missing.Maximum.DistinctObjects = terminal.objects
+		missing.Identity.TenantID = "tenant-no-route-" + uuid.NewString()
+		missing.IdempotencyKey = uuid.NewString()
+		original, err := store.Reserve(ctx, missing)
+		if err != nil {
+			t.Fatal(err)
+		}
+		backend := uuid.NewString()
+		if err = store.Dispatch(ctx, original.AttemptID, backend, -time.Second, original.LockVersion); err != nil {
+			t.Fatal(err)
+		}
+		if claimed, err = store.MarkStaleAndClaim(ctx, time.Now(), time.Now().Add(-time.Minute), "no-route", time.Minute, 10); err != nil || len(claimed) != 1 {
+			t.Fatal("claim", err)
+		}
+		if err = store.ApplyOwnerEvidence(ctx, original.AttemptID, "no-route", recovery.OwnerEvidence{BackendRequestID: backend, Outcome: "UNRESOLVED", OutcomeCode: terminal.cause.Error()}); err != nil {
+			t.Fatal(err)
+		}
+		var held bool
+		if err = store.Pool().QueryRow(ctx, `select ta.state='UNRESOLVED' and ta.outcome_code=$2 and ta.recovery_lease_until is null
+		and br.state='RECONCILED' and br.actual_tool_calls=br.reserved_tool_calls and br.actual_result_bytes=br.reserved_result_bytes
+		and ic.state='COMPLETED' and rg.blocking_attempts=1
+		and coalesce((select sum(debt_amount) from ouf_mcp.budget_object_debt where attempt_id=$1 and debt_state='ACTIVE'),0)=$3
+		from ouf_mcp.tool_attempt ta join ouf_mcp.budget_reservation br using(attempt_id)
+		join ouf_mcp.idempotency_claim ic using(attempt_id) join ouf_mcp.attempt_admission_context ac using(attempt_id)
+		join ouf_mcp.retry_guard rg using(equivalence_group_id) where ta.attempt_id=$1`,
+			original.AttemptID, terminal.cause.Error(), terminal.objects).Scan(&held); err != nil || !held {
+			t.Fatalf("lost hold for %v (%d objects): %v", terminal.cause, terminal.objects, err)
+		}
+		const claimLimit = 100
+		claimed, err = store.MarkStaleAndClaim(ctx, time.Now().Add(2*time.Minute), time.Now().Add(-time.Minute), "second", time.Minute, claimLimit)
+		if err != nil || len(claimed) >= claimLimit {
+			t.Fatal("incomplete second claim", len(claimed), err)
+		}
+		for _, candidate := range claimed {
+			if candidate.AttemptID == original.AttemptID {
+				t.Fatal("unresolved attempt claimed again", original.AttemptID)
+			}
+		}
+		if replay, err := store.Reserve(ctx, missing); !errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) || replay.AttemptState != "UNRESOLVED" {
+			t.Fatal("lost unknown outcome", err)
+		}
+	}
 	preDispatch := governed
 	preDispatch.Identity.TenantID = "tenant-admitted-" + uuid.NewString()
 	preDispatch.IdempotencyKey = uuid.NewString()

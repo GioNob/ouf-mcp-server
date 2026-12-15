@@ -8,6 +8,15 @@ if [[ -n "${ROW_D080_PROBE:-}" ]]; then
   [[ -f "$ROW_D080_PROBE" && -z "${TABLE_DRAFT_PROBE:-}" ]]
 fi
 dir=$(cd "$(dirname "$0")" && pwd)
+# Only the reviewed migration may be the candidate head. A later migration
+# requires revisiting the return probes before it can be qualified.
+migrations=("$dir"/../../internal/adapter/postgres/migrations/*.sql)
+head_migration=${migrations[-1]##*/}
+if [[ ! "$head_migration" =~ ^([0-9]{3})_csv_row_revision\.sql$ ]]; then
+  echo "::error::Unsupported candidate migration $head_migration"
+  exit 1
+fi
+expected_after=$((10#${BASH_REMATCH[1]}))
 scope="d080-${GITHUB_RUN_ID:-local}-$$"
 db="$scope-db"
 fixture="$scope-fixture"
@@ -72,6 +81,11 @@ start() {
     docker logs "$app"
     exit 1
   fi
+  if [[ "$phase" == predecessor-return || "$phase" == candidate-resume ]]; then
+    [[ "$(schema)" == "$expected_after" ]]
+    [[ "$(schema_history "$expected_after")" == "$candidate_history" ]]
+    echo "$phase ready on schema $expected_after"
+  fi
 }
 stop() { docker stop "$app" >/dev/null && docker rm "$app" >/dev/null; }
 
@@ -86,12 +100,16 @@ select to_jsonb(b) from ouf_mcp.analysis_batch_column b where analysis_id=:'id' 
 select to_jsonb(o) from ouf_mcp.analysis_batch_offer o where analysis_id=:'id' order by batch_id;
 select to_jsonb(r) from ouf_mcp.analysis_batch_receipt r where analysis_id=:'id' order by command_key;
 select to_jsonb(c) from ouf_mcp.analysis_batch_choice c where analysis_id=:'id' order by command_key,ordinal;
-SQL
-  if [[ "$after" == 31 ]]; then
-    sql -v id="$batch_id" <<'SQL'
 select to_jsonb(u) from ouf_mcp.analysis_batch_usage u where analysis_id=:'id';
 SQL
-  fi
+}
+
+csv_checkpoint() {
+  sql <<'SQL'
+select jsonb_agg(to_jsonb(r) order by r.analysis_id,r.revision)
+from ouf_mcp.csv_row_revision r
+having count(*)=2 and count(distinct analysis_id)=1 and min(revision)=1 and max(revision)=2;
+SQL
 }
 
 # Join each phase's actual command to its audit, reconciled budget and claim.
@@ -134,6 +152,8 @@ if [[ -n "${TABLE_DRAFT_PROBE:-}" ]]; then
   : "${DT2_MANDATE_PROBE:?pinned dt2 mandate test binary required}"
   expected_before=30
   predecessor_name=dt2
+elif [[ -z "${ROW_D080_PROBE:-}" ]]; then
+  : "${CSV_REVISION_PROBE:?candidate PostgreSQL test binary required}"
 fi
 
 migrate "$OLD_IMAGE"
@@ -154,7 +174,7 @@ stop
 migrate "$NEW_IMAGE"
 after=$(schema)
 echo "Candidate schema $after"
-if [[ "$after" != 31 && "$before:$after" != 29:29 ]]; then
+if [[ "$after" != "$expected_after" ]]; then
   echo "::error::Unsupported schema transition $before -> $after for $predecessor_name"
   exit 1
 fi
@@ -234,22 +254,27 @@ fi
 predecessor_manifest=${old_witness##*|}
 candidate_manifest=${new_witness##*|}
 [[ "$predecessor_manifest" =~ ^[0-9a-f]{64}$ && "$candidate_manifest" =~ ^[0-9a-f]{64}$ ]]
-batch_compatibility=candidate-only
 if [[ "$candidate_manifest" == "$predecessor_manifest" ]]; then
-  if [[ "$after" == 31 ]]; then
-    echo "::error::The D-129 candidate must exercise a distinct batch manifest"
-    exit 1
-  fi
-  batch_compatibility=same-manifest
+  echo "::error::The D-129 candidate must exercise a distinct batch manifest"
+  exit 1
 fi
+# The candidate adapter writes a refusal and a correction through SaveCSV.
+[[ "$(sql -c 'select count(*) from ouf_mcp.csv_row_revision')" == 0 ]]
+docker run "${shared[@]}" --rm --entrypoint /app/postgres.test \
+  -v "$CSV_REVISION_PROBE:/app/postgres.test:ro" \
+  -v "$dir/../../contracts/ouf.row-model.v2/esempi/liste.json:/contracts/ouf.row-model.v2/esempi/liste.json:ro" \
+  -e "MCP_TEST_DATABASE_URL=$fixture_admin_url" \
+  "$NEW_IMAGE" -test.run '^TestCSVPostgresProposalRestartAndCorrection$' -test.v
+csv_witness=$(csv_checkpoint)
+[[ -n "$csv_witness" ]]
+
+batch_compatibility=candidate-only
 batch_id=$(sql -v manifest="$candidate_manifest" < "$dir/seed_batch.sql")
 [[ "$batch_id" =~ ^[0-9a-f]{64}$ ]]
-if [[ "$after" == 31 ]]; then
-  sql -v id="$batch_id" <<'SQL'
+sql -v id="$batch_id" <<'SQL'
 insert into ouf_mcp.analysis_batch_usage(analysis_id,preview_calls,plan_calls,provider_dispatches,provider_limit)
 values (:'id',1,1,3,128);
 SQL
-fi
 probe seed-batch "$batch_id"
 docker kill "$app" >/dev/null
 docker rm "$app" >/dev/null
@@ -268,6 +293,7 @@ verify_return
 probe batch-return "$batch_compatibility"
 [[ "$(batch_checkpoint)" == "$checkpoint" ]]
 stop
+[[ "$(csv_checkpoint)" == "$csv_witness" ]]
 
 start "$NEW_IMAGE" candidate-resume
 source_api_probe
@@ -284,5 +310,6 @@ SQL
   sleep 1
 done
 [[ -n "$owner_ref" && "$owner_ref" == "$(probe batch-reconciled)" ]]
-echo "PASS predecessor-return (schema $before -> $after, batch $batch_compatibility): legacy compatibility, durable batch recovery and Source API reconciliation" \
+[[ "$(csv_checkpoint)" == "$csv_witness" ]]
+echo "PASS predecessor-return (schema $before -> $after, batch $batch_compatibility): both CSV revisions preserved, legacy compatibility, durable batch recovery and Source API reconciliation" \
   | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

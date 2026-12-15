@@ -181,6 +181,14 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 	if json.Unmarshal(c.BaseCostEnvelope, &budget) != nil || budget.HardMaxResultBytes < 1024 {
 		panic("missing result budget: " + name)
 	}
+	if manifest.RowModelV2Enabled() && !strings.HasSuffix(tool.Description, manifest.FollowNext) {
+		switch name {
+		case "source.file.upload":
+			tool.Description += " Per iniziare chiedi alla persona di scegliere il file nel selettore protetto. Se la selezione è già aperta usa il riferimento ricevuto."
+		case "source.file.upload.status":
+			tool.Description += " Dopo la scelta verifica se il file è disponibile. Se è ancora in attesa chiedi solo di completare la selezione già aperta."
+		}
+	}
 	if !strings.HasSuffix(tool.Description, manifest.FollowNext) {
 		tool.Description += " " + manifest.FollowNext
 	}
@@ -564,15 +572,37 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	var next nextstep.Object
 	localBatchNext, _ := result.Meta[batchNextMeta].(nextstep.Object)
 	delete(result.Meta, batchNextMeta)
-	if batch && localBatchNext != nil {
+	csvID, _ := result.Meta["ouf/csvReview"].(string)
+	delete(result.Meta, "ouf/csvReview")
+	if csvID != "" {
+		next = engine.BatchPageNext(nextstep.Object{"analysisId": csvID, "view": "ROW_MODEL"}, false)
+		if next["action"] == "CALL_TOOL" {
+			next["userMessage"] = "Rileggo la pratica per verificare se la scheda è disponibile nella THS."
+		}
+	} else if batch && localBatchNext != nil {
 		next = localBatchNext
 	} else if !result.IsError && successorUnavailable {
 		id, _ := args["analysisId"].(string)
 		next = engine.AnalysisSuccessorFallback(id)
 	} else {
 		next = s.evaluateNext(engine, c, args, obs, result.IsError, batch)
+		if c.ToolName == "urban.object.search" && result.IsError && obs["code"] == "CSV_GENERATION_NOT_VISIBLE" && s.analysisService != nil {
+			i, _ := ctx.Value(identityKey{}).(requestIdentity)
+			store, _ := s.analysisService.Admission.(analysis.Store)
+			coordinator := analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}
+			practice, _ := args["practiceRef"].(string)
+			source, _ := args["sourceId"].(string)
+			publication, _ := args["publicationRef"].(string)
+			canonical, _ := args["canonicalType"].(string)
+			if start, rev, err := coordinator.CSVNotVisible(ctx, i.Identity, practice, source, publication, canonical); err == nil {
+				_, next = engine.CSVNext(start.ID, start.CSV.Pin, rev, rev.Deadline(start))
+			}
+		}
 		if !result.IsError && !batch {
 			next = s.publishedNext(ctx, c.ToolName, args, obs, next)
+			if manifest.RowModelV2Enabled() && c.ToolName == "source.file.preview" && args["view"] == "ASSETS" {
+				next = s.csvResume(ctx, args, structured, next)
+			}
 		}
 	}
 	if !result.IsError && !batch && c.ToolName == "source.analysis.plan" {
@@ -602,7 +632,7 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		return result
 	}
 	pickerIssued := c.ToolName == "source.file.upload" && obs["pickerUrl"] != nil
-	conversation := c.NextPolicy == "sourceAPI" || obs["schema"] == sourceAPIConversation || c.ToolName == "urban.object.search" && args["practiceRef"] != nil
+	conversation := manifest.RowModelV2Enabled() && c.ToolName == "source.file.preview" && args["view"] == "ASSETS" || csvID != "" || c.NextPolicy == "sourceAPI" || obs["schema"] == sourceAPIConversation || c.ToolName == "urban.object.search" && args["practiceRef"] != nil
 	if result.IsError {
 		// Keep the original public text projection. Only the validated
 		// continuation is needed by clients that omit structured content.

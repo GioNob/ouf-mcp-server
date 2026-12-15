@@ -21,20 +21,21 @@ type FileRowStore interface {
 // identifies the signed unit; it is never reused as authority for review.
 func (c Coordinator) BindFileReview(ctx context.Context, i orchestration.Identity, id, checksum string, raw json.RawMessage) (json.RawMessage, error) {
 	var args struct {
-		UnitProfileRef      UnitProfileRef
-		OnboardingVersionID string
-		RowModelBinding     json.RawMessage
+		UnitProfileRef                UnitProfileRef
+		OnboardingVersionID, SourceID string
+		ExpectedVersion               int64
+		RowModelBinding               json.RawMessage
 	}
 	if json.Unmarshal(raw, &args) != nil || args.RowModelBinding != nil {
 		return nil, ErrInvalid
 	}
 	unit := args.UnitProfileRef
-	selected, err := selectedContracts(i.TenantID, unit)
-	if err != nil {
-		return nil, err
-	}
+	selected, selectionErr := selectedContracts(i.TenantID, unit)
 	store, ok := c.Store.(FileRowStore)
 	if id == "" || !ok {
+		if selectionErr != nil {
+			return nil, selectionErr
+		}
 		if selected != (RowContracts{}) {
 			return nil, ErrScope
 		}
@@ -42,6 +43,14 @@ func (c Coordinator) BindFileReview(ctx context.Context, i orchestration.Identit
 	}
 	scope := IdentityScope(i)
 	start, err := store.ReadBatchStart(ctx, scope, id, checksum)
+	if start.CSV != nil {
+		selected = start.FileContracts
+		if args.SourceID != start.CSV.Pin.SourceID || args.OnboardingVersionID != start.CSV.Pin.PracticeRef {
+			return nil, ErrScope
+		}
+	} else if selectionErr != nil {
+		return nil, selectionErr
+	}
 	if errors.Is(err, ErrScope) && selected == (RowContracts{}) {
 		return raw, nil // Non-batch file analysis.
 	}
@@ -70,7 +79,28 @@ func (c Coordinator) BindFileReview(ctx context.Context, i orchestration.Identit
 	if err := c.CheckEpoch(ctx, i, start.Epoch, unit.UnitRef); err != nil {
 		return nil, err
 	}
-	modelID, err := store.PinFileRowModel(ctx, scope, checksum, start, version)
+	var modelID string
+	if start.CSV != nil {
+		rev, e := c.CSVStep(ctx, i, start, nil)
+		if e != nil {
+			return nil, e
+		}
+		// A saved pause keeps the last owner state, even PASS. It is not
+		// evidence that this preparation can be dispatched yet.
+		gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: rev.Due})
+		if gate.Action() == orchestration.Wait {
+			return nil, attemptFailure(gate, nil)
+		}
+		if (rev.State != "PASS" && !(rev.State == "IN_REVIEW" && rev.ChallengeRenewable)) || rev.OwnerVersion != args.ExpectedVersion {
+			return nil, ErrConflict
+		}
+		if err := c.checkCSV(ctx, i, start, checksum); err != nil {
+			return nil, err
+		}
+		modelID = start.CSV.ModelID
+	} else {
+		modelID, err = store.PinFileRowModel(ctx, scope, checksum, start, version)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -207,6 +207,13 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 	}), nil
 }
 
+func pickerDescription(historical, csv string) string {
+	if manifest.RowModelV2Enabled() {
+		return csv
+	}
+	return historical
+}
+
 func registerPickerUploadTool(server *workflowServer, capability manifest.Capability, service *orchestration.Service) {
 	var schema jsonschema.Schema
 	if err := json.Unmarshal([]byte(`{"type":"object","additionalProperties":false,"properties":{}}`), &schema); err != nil {
@@ -214,7 +221,7 @@ func registerPickerUploadTool(server *workflowServer, capability manifest.Capabi
 	}
 	addWorkflowTool(server, &mcp.Tool{
 		Name:        "source.file.upload",
-		Description: "Open the governed OUF file picker for an authenticated human. Choose a CSV table or XLSX workbook. Each worksheet becomes a separate source. The handoffId identifies the status read while the user chooses a file.",
+		Description: pickerDescription("Open the governed OUF file picker for an authenticated human. Choose a CSV table or XLSX workbook. Each worksheet becomes a separate source. The handoffId identifies the status read while the user chooses a file.", "Avvia la scelta protetta di un nuovo CSV. Chiedi alla persona di selezionare il file. Non richiederne il contenuto in chat. Segui next."),
 		InputSchema: &schema,
 		Meta:        mcp.Meta{"ui": map[string]any{"resourceUri": pickerHandoffURI, "visibility": []string{"model", "app"}}, "openai/widgetAccessible": true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {
@@ -249,7 +256,7 @@ func registerPickerHandoffStatusTool(server *workflowServer, capability manifest
 	}
 	addWorkflowTool(server, &mcp.Tool{
 		Name:        "source.file.upload.status",
-		Description: "Read the result of a first-party OUF file selection using the handoffId returned by source.file.upload. Call after the user completes the picker; PENDING means the file has not arrived yet. The owner is checked by OUF.",
+		Description: pickerDescription("Read the result of a first-party OUF file selection using the handoffId returned by source.file.upload. Call after the user completes the picker; PENDING means the file has not arrived yet. The owner is checked by OUF.", "Controlla l’esito della scelta già avviata. Se la persona sta ancora scegliendo, segui l’attesa indicata da next."),
 		InputSchema: &schema,
 		Meta:        mcp.Meta{"ui": map[string]any{"visibility": []string{"model", "app"}}, "openai/widgetAccessible": true},
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
@@ -346,6 +353,7 @@ func registerUploadTool(server *workflowServer, c manifest.Capability, service *
 			if result.Replay {
 				return replayResult(c, args, result), nil, nil
 			}
+
 			if denial := ownerDenialResult(result.Problem, c.RequiredAuthorization); denial != nil {
 				return denial, nil, nil
 			}
@@ -507,9 +515,29 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				store, _ := service.Admission.(analysis.Store)
 				coordinator := analysis.Coordinator{Store: store, Service: service, Manifest: snapshot}
 				i, _ := ctx.Value(identityKey{}).(requestIdentity)
-				return invokeBound(ctx, c, server.manifestChecksum, args, service, maxObjects, maxBytes, func(raw json.RawMessage) (json.RawMessage, error) {
-					return coordinator.BindFileReview(ctx, i.Identity, analysisID, server.manifestChecksum, raw)
+				var csv bool
+				var bindingWait orchestration.Decision
+				result, structured, err := invokeBound(ctx, c, server.manifestChecksum, args, service, maxObjects, maxBytes, func(raw json.RawMessage) (json.RawMessage, error) {
+					bound, e := coordinator.BindFileReview(ctx, i.Identity, analysisID, server.manifestChecksum, raw)
+					bindingWait = orchestration.DecisionFromError(e)
+					if e == nil && manifest.RowModelV2Enabled() {
+						var request struct {
+							RowModelBinding struct{ BatchID, Contract string }
+						}
+						csv = json.Unmarshal(bound, &request) == nil && request.RowModelBinding.Contract == "ouf.row-model.v2" && request.RowModelBinding.BatchID == analysisID
+					}
+					return bound, e
 				})
+				if bindingWait.Action() == orchestration.Wait {
+					return localBatchResult(nextstep.Object{"analysisId": analysisID}, server.engine(ctx).TableReadWait(analysisID, bindingWait)), nil, nil
+				}
+				if csv && result != nil && !result.IsError {
+					if result.Meta == nil {
+						result.Meta = mcp.Meta{}
+					}
+					result.Meta["ouf/csvReview"] = analysisID
+				}
+				return result, structured, err
 			}
 			result, structured, err := invoke(ctx, c, server.manifestChecksum, args, service, maxObjects, maxBytes)
 			if err == nil && analysisID != "" && (c.ToolName == "semantic.discovery.status" || c.ToolName == "semantic.discovery.candidates") {
@@ -545,7 +573,13 @@ func registerObjectSearchTool(server *workflowServer, c manifest.Capability, ser
 	if err := json.Unmarshal(c.InputSchema, &inputSchema); err != nil {
 		panic(err)
 	}
-	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, _ *mcp.CallToolRequest, input objectSearchInput) (*mcp.CallToolResult, any, error) {
+	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, input objectSearchInput) (*mcp.CallToolResult, any, error) {
+		if input.Type == "" && manifest.RowModelV2Enabled() {
+			if !analysis.ValidEvidenceJSON(req.Params.Arguments) {
+				return errorResult("INVALID_TOOL_ARGUMENTS", false), nil, nil
+			}
+			return invoke(ctx, c, server.manifestChecksum, req.Params.Arguments, service, 1, 4096)
+		}
 		args, _ := json.Marshal(input)
 		result, structured, err := invoke(ctx, c, server.manifestChecksum, args, service, 100, 262144)
 		if input.PublicationRef != "" && err == nil && result != nil && !result.IsError && ownerObject(result)["publicationRef"] != input.PublicationRef {
@@ -717,6 +751,20 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 		if json.Unmarshal(result.Body, &reply) == nil && reply.RowModelBinding != nil {
 			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
 		}
+	}
+	if c.ToolName == "urban.object.search" && manifest.RowModelV2Enabled() {
+		var selector struct{ CanonicalType, PublicationRef string }
+		if json.Unmarshal(args, &selector) == nil && selector.CanonicalType != "" {
+			if result.Problem != nil && result.Problem.Status == http.StatusNotFound {
+				return errorResult("CSV_GENERATION_NOT_VISIBLE", false), nil, nil
+			}
+			if result.Problem == nil && !validCSVReceipt(result.Body, selector.PublicationRef) {
+				return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+			}
+		}
+	}
+	if p := result.Problem; p != nil && (p.Code == analysis.ErrServiceCredential.Error() || p.Code == analysis.ErrCSVShape.Error() || p.Code == analysis.ErrUnavailable.Error()) {
+		return errorResult(p.Code, false), nil, nil
 	}
 	if denial := ownerDenialResult(result.Problem, c.RequiredAuthorization); denial != nil {
 		return denial, nil, nil

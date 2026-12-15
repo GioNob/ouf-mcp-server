@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"strings"
+
+	"github.com/GioNob/ouf-mcp-server/contracts"
 )
 
 const RowModelSetting = "OUF_ANALYSIS_ROW_MODEL_ENABLED"
@@ -27,6 +29,38 @@ func enableRowModel(s *Snapshot) error {
 	revision := object{"type": "integer", "minimum": 1, "maximum": 2147483647}
 	for n := range s.Capabilities {
 		c := &s.Capabilities[n]
+		if RowModelV2Enabled() {
+			if err := enableCSV(c); err != nil {
+				return err
+			}
+			switch c.ToolName {
+			case "semantic.discovery.assess", "semantic.discovery.row-classes":
+				c.RequiredAuthorization = c.CapabilityID
+				c.RequiredScope = "ouf.semantic.discovery"
+				if c.ToolName == "semantic.discovery.assess" {
+					c.OperationClass = "COMMAND"
+					var assess object
+					if err := json.Unmarshal(c.InputSchema, &assess); err != nil {
+						return err
+					}
+					target := assess["properties"].(object)["target"].(object)["oneOf"].([]any)[0].(object)
+					// The immutable analysis determines the variant. Preserve the
+					// historical target schema and restrict canonical IDENTITY here
+					// and all CSV transforms again after reading the batch.
+					transform := target["properties"].(object)["transform"].(object)
+					transform["if"] = object{"properties": object{"id": object{"const": "IDENTITY"}}}
+					transform["then"] = object{"properties": object{"version": object{"const": 1}, "args": object{"type": "object", "additionalProperties": false}}}
+					assess["oneOf"].([]any)[0].(object)["properties"].(object)["target"] = target
+					raw, err := json.Marshal(assess)
+					if err != nil {
+						return err
+					}
+					c.InputSchema = raw
+				}
+			case "source.analysis.plan":
+				c.ResultSemantics += " CSV tableDiscoveryVersion 1 opens a DRAFT after profiling and pins the owner snapshot. The limit is 512 columns."
+			}
+		}
 		var schema object
 		switch c.ToolName {
 		case "source.analysis.plan", "source.analysis.read", "source.analysis.decide":
@@ -81,6 +115,17 @@ func enableRowModel(s *Snapshot) error {
 				{"oneOf": forms, "required": []string{"batchId"}, "maxProperties": 5},
 				{"properties": object{"rowAction": object{"const": "PROPOSE"}, "expectedRevision": revision}, "required": []string{"rowAction", "basisHash", "readingHash", "reason"}, "maxProperties": 7},
 				{"properties": object{"rowAction": object{"const": "VERIFY"}, "expectedRevision": revision}, "required": []string{"rowAction", "basisHash"}, "maxProperties": 5},
+			}
+			if RowModelV2Enabled() {
+				reading, err := contracts.CSVReadingDocument()
+				if err != nil {
+					return err
+				}
+				reading["description"] = "Completa csvPlan con una chiave o gruppi. In rettifica rispondi alle segnalazioni con answer."
+				props["csvPlan"] = reading
+				props["rowClassChoice"].(object)["description"] = "Scegli SELECT con una delle classi offerte oppure ABSTAIN per chiedere chiarimenti."
+				schema["oneOf"] = append(schema["oneOf"].([]object), object{"properties": object{"rowAction": object{"const": "PROPOSE"}, "expectedRevision": revision}, "required": []string{"rowAction", "csvPlan"}, "maxProperties": 5})
+				c.ResultSemantics += " For CSV use PROPOSE and csvPlan with grain, dataset IRI, reason and key or groups. Supply fields with dependsOn, node and reason as needed. On THS feedback supply answer and the complete revised reading. Read ROW_MODEL for verification."
 			}
 			c.ResultSemantics += " PROPOSE records a reasoned reading. VERIFY checks owner evidence. Approval is exclusively in THS."
 		}

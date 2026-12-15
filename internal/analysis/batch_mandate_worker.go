@@ -17,9 +17,8 @@ type batchMandateWorkerStore interface {
 	NextMandatedBatch(context.Context, time.Time) (Scope, string, error)
 	ClaimMandatedBatch(context.Context, Scope, string, string, time.Time, int) (BatchWork, error)
 	ClaimBatchMandateControl(context.Context, time.Time, string) (BatchMandateControl, error)
-	FinishBatchMandateControl(context.Context, BatchMandateControl, string, time.Time) error
 	RecordBatchMandateAttempt(context.Context, BatchWork, []int, time.Time, time.Time) error
-	RecordBatchMandatePause(context.Context, BatchWork, time.Time, time.Time) error
+	RecordBatchMandatePause(context.Context, BatchWork, orchestration.Decision, time.Time) error
 	RecordBatchMandateObservation(context.Context, BatchWork, time.Time, time.Time) error
 }
 
@@ -76,13 +75,13 @@ func (w BatchWorker) runMandateControl(ctx context.Context, store batchMandateWo
 		bound.State = "EXPIRED"
 		return store.CommitBatchMandate(writeCtx, job.AnalysisID, m, bound, now)
 	}
-	if job.Attempts >= MaxRetryAttempts || !now.Before(end) {
-		return store.FinishBatchMandateControl(writeCtx, job, "RETRY_BUDGET_EXHAUSTED", time.Time{})
+	if gate := attemptBudget(w.now, job.Attempts, end); gate.Action() == orchestration.Stop {
+		return store.FinishBatchMandateControl(writeCtx, job, gate)
 	}
 	callCtx, stop := context.WithTimeout(ctx, min(batchCallTime, end.Sub(now)))
 	if m.State == "ACTIVE" && m.Version < 1 {
 		stop()
-		return store.FinishBatchMandateControl(writeCtx, job, "ANALYSIS_MANDATE_BINDING_MISMATCH", time.Time{})
+		return store.FinishBatchMandateControl(writeCtx, job, ownerDecision(orchestration.Mandate, orchestration.OwnerObservation{Code: "ANALYSIS_MANDATE_BINDING_MISMATCH"}, ErrConflict, w.now()))
 	}
 	var view BatchMandateView
 	var err error
@@ -90,10 +89,14 @@ func (w BatchWorker) runMandateControl(ctx context.Context, store batchMandateWo
 		view, err = w.Mandates.Issue(callCtx, BatchMandateIssue{m.StartRef, m.Generation, m.CommandKey, job.AnalysisID, job.Epoch, m.StartBinding, ""})
 	} else {
 		view, err = w.Mandates.Expire(callCtx, m.Key(), m.Version)
-		var conflict *BatchMandateError
-		if errors.As(err, &conflict) && conflict.Observation.Code == "MANDATE_VERSION_CHANGED" &&
-			w.now().UnixMilli() < bound.ExpiresAtMs {
-			view, err = w.Mandates.Read(callCtx, m.Key())
+		if orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateExpire, Result: orchestration.Result{Decision: mandateDecision(err)}, Err: err, Clock: w.now}).Action() == orchestration.ReadReceipt &&
+			w.now().UnixMilli() < bound.ExpiresAtMs && attemptBudget(w.now, job.Attempts, end).Action() == orchestration.Proceed {
+			if receipt, readErr := w.Mandates.Read(callCtx, m.Key()); readErr == nil &&
+				receipt.Ref == m.Ref && receipt.Generation == m.Generation && receipt.AnalysisID == job.AnalysisID &&
+				receipt.Version >= m.Version && receipt.TableDiscoveryVersion == m.tableVersion() &&
+				(receipt.State == "REVOKED" || receipt.State == "EXPIRED") {
+				view, err = receipt, nil
+			}
 		}
 	}
 	stop()
@@ -102,7 +105,7 @@ func (w BatchWorker) runMandateControl(ctx context.Context, store batchMandateWo
 		return store.CommitBatchMandate(writeCtx, job.AnalysisID, m, bound, w.now())
 	}
 	if err == nil {
-		if m.State == "ACTIVE" && view.State == "ACTIVE" {
+		if view.TableDiscoveryVersion != m.tableVersion() || m.State == "ACTIVE" && view.State == "ACTIVE" {
 			err = ErrConflict
 		} else {
 			err = store.CommitBatchMandate(writeCtx, job.AnalysisID, m, view, w.now())
@@ -111,15 +114,23 @@ func (w BatchWorker) runMandateControl(ctx context.Context, store batchMandateWo
 			}
 		}
 	}
-	obs := mandateObservation(err)
-	var due time.Time
-	if mandateTransient(obs) {
-		due = maxTime(obs.Due, w.now().Add(batchBackoff(job.Attempts)))
-		if !due.Before(end) {
-			obs.Code, due = "RETRY_BUDGET_EXHAUSTED", time.Time{}
-		}
+	prior := mandateDecision(err)
+	if m.State == "PENDING" {
+		prior = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateReceipt, Clock: w.now, Result: orchestration.Result{Decision: prior}})
 	}
-	return store.FinishBatchMandateControl(writeCtx, job, obs.Code, due)
+	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, Backoff: batchBackoff(job.Attempts), Number: job.Attempts, Limit: MaxRetryAttempts, Deadline: end, Result: orchestration.Result{Decision: prior}})
+	return store.FinishBatchMandateControl(writeCtx, job, decision)
+}
+
+func retryBudget(clock func() time.Time, attempts int, started time.Time) orchestration.Decision {
+	if !started.IsZero() {
+		started = started.Add(batchBudget)
+	}
+	return attemptBudget(clock, attempts, started)
+}
+
+func attemptBudget(clock func() time.Time, attempts int, deadline time.Time) orchestration.Decision {
+	return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Clock: clock, Number: attempts, Limit: MaxRetryAttempts, Deadline: deadline})
 }
 
 func batchBackoff(attempts int) time.Duration {
@@ -127,58 +138,33 @@ func batchBackoff(attempts int) time.Duration {
 	return delay + time.Duration(rand.Int64N(int64(delay)/5+1))
 }
 
-func mandateObservation(err error) orchestration.OwnerObservation {
-	var failure *BatchMandateError
-	if errors.As(err, &failure) {
-		return failure.Observation
-	}
-	return orchestration.OwnerObservation{Code: "ANALYSIS_MANDATE_OUTCOME_UNVERIFIED"}
+func ownerDecision(op orchestration.AttemptOperation, obs orchestration.OwnerObservation, err error, now time.Time) orchestration.Decision {
+	return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Result: orchestration.Result{Observation: obs}, Err: err, Clock: func() time.Time { return now }})
 }
 
-func mandateTransient(obs orchestration.OwnerObservation) bool {
-	if obs.Reason == "RETRY_WINDOW_UNAVAILABLE" {
-		return false
-	}
-	switch obs.Status {
-	case 429:
-		return true
-	case 408:
-		return obs.Code == "ANALYSIS_REQUEST_TIMEOUT" || obs.Code == "OWNER_REQUEST_FAILED"
-	case 503:
-		switch obs.Code {
-		case "MCP_BATCH_GATEWAY_INTERRUPTED", "ANALYSIS_AUTHORITY_UNAVAILABLE",
-			"ANALYSIS_AUTHORIZATION_UNAVAILABLE", "CURRENT_RIGHTS_UNAVAILABLE", "REGISTRY_UNAVAILABLE",
-			"ANALYSIS_OWNER_OUTCOME_UNCERTAIN", "ANALYSIS_DISCOVERY_RECEIPT_UNVERIFIED",
-			"SEM_BATCH_UNAVAILABLE", "SEM_DISCOVERY_UNAVAILABLE", "SEM_ROW_CLASSES_UNAVAILABLE", "SEM_ASSESS_UNAVAILABLE":
-			return true
-		}
-	}
-	return false
-}
-
-func (w BatchWorker) checkBatchMandate(ctx context.Context, job BatchWork) ([]BatchWorkResult, time.Time, bool, error) {
+func (w BatchWorker) checkBatchMandate(ctx context.Context, job BatchWork) ([]BatchWorkResult, *orchestration.Decision, bool, error) {
 	m := job.Mandate
 	if w.Mandates == nil || m.State != "ACTIVE" || m.Ref == "" || m.Binding == "" {
 		code := m.Reason
 		if code == "" {
 			code = "ANALYSIS_MANDATE_UNAVAILABLE"
 		}
-		return batchBlock(job, code), time.Time{}, true, nil
+		return batchBlock(job, code), nil, true, nil
 	}
 	bound := m.BoundView()
 	signedExpiry := bound.ExpiresAtMs
 	if signedExpiry <= 0 || bound.AnalysisID != job.AnalysisID || bound.Version != m.Version {
-		return batchBlock(job, "ANALYSIS_MANDATE_BINDING_MISMATCH"), time.Time{}, true, nil
+		return batchBlock(job, "ANALYSIS_MANDATE_BINDING_MISMATCH"), nil, true, nil
 	}
 	if w.now().UnixMilli() >= signedExpiry {
-		return batchBlock(job, "MANDATE_EXPIRED"), time.Time{}, true, nil
+		return batchBlock(job, "MANDATE_EXPIRED"), nil, true, nil
 	}
 	col := job.Columns[0]
-	if col.RetryAttempts >= MaxRetryAttempts || (!col.RetryStarted.IsZero() && !w.now().Before(col.RetryStarted.Add(batchBudget))) {
-		return batchBlock(job, "RETRY_BUDGET_EXHAUSTED"), time.Time{}, true, nil
+	if gate := retryBudget(w.now, col.RetryAttempts, col.RetryStarted); gate.Action() == orchestration.Stop {
+		return batchBlock(job, gate.Code()), nil, true, nil
 	}
 	if !job.CheckMandate {
-		return nil, time.Time{}, false, nil
+		return nil, nil, false, nil
 	}
 	// Read after a wait or an orphaned lease so a revoked mandate never
 	// causes a new dispatch. The real admission is still inside dispatch.
@@ -186,7 +172,7 @@ func (w BatchWorker) checkBatchMandate(ctx context.Context, job BatchWork) ([]Ba
 	view, err := w.Mandates.Read(callCtx, m.Key())
 	stop()
 	if err != nil && w.now().UnixMilli() >= signedExpiry {
-		return batchBlock(job, "MANDATE_EXPIRED"), time.Time{}, true, nil
+		return batchBlock(job, "MANDATE_EXPIRED"), nil, true, nil
 	}
 	if err == nil && (view.Ref != m.Ref || view.Generation != m.Generation || view.AnalysisID != job.AnalysisID ||
 		view.Version < m.Version || view.ExpiresAtMs != signedExpiry || (view.State == "ACTIVE" && view.Version != m.Version)) {
@@ -194,24 +180,24 @@ func (w BatchWorker) checkBatchMandate(ctx context.Context, job BatchWork) ([]Ba
 	}
 	if err == nil {
 		if view.State == "ACTIVE" && w.now().UnixMilli() < signedExpiry {
-			return nil, time.Time{}, false, nil
+			return nil, nil, false, nil
 		}
 		if view.State == "ACTIVE" {
 			view.State = "EXPIRED"
 		}
 		err = batchMandateStateError(view.State)
 	}
-	obs := mandateObservation(err)
-	if mandateTransient(obs) {
+	decision := mandateDecision(err)
+	if decision.Action() == orchestration.Wait {
 		ordinals := make([]int, len(job.Columns))
 		for n, col := range job.Columns {
 			ordinals[n] = col.Ordinal
 		}
 		if err := w.begin(ctx, job, ordinals); err != nil {
-			return nil, time.Time{}, true, err
+			return nil, nil, true, err
 		}
 	}
-	results, pause, delayErr := w.mandateFailure(ctx, job, obs, err)
+	results, pause, delayErr := w.mandateFailure(ctx, job, decision, err)
 	return results, pause, true, delayErr
 }
 
@@ -246,7 +232,8 @@ func (w BatchWorker) dispatchMandate(ctx context.Context, job BatchWork, ordinal
 	obs := orchestration.ObserveOwner(response, err, w.now())
 	// Count observed dispatch outcomes and transient failures. A refusal can
 	// leave an orphaned lease, but it never changes the retry budget.
-	if !mandateDenied(obs) {
+	decision := ownerDecision(orchestration.Mandate, obs, err, w.now())
+	if !decision.Denied() {
 		writeCtx, release := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer release()
 		if checkpointErr := w.Store.(batchMandateWorkerStore).RecordBatchMandateAttempt(writeCtx, job, ordinals, started, w.now()); checkpointErr != nil {
@@ -254,35 +241,28 @@ func (w BatchWorker) dispatchMandate(ctx context.Context, job BatchWork, ordinal
 		}
 		recordBatchAttempts(job, ordinals, started)
 	}
-	return orchestration.Result{Observation: obs, Body: response.Body, Problem: response.Problem}, binding, err, nil
+	return orchestration.Result{Decision: decision, Observation: obs, Body: response.Body, Problem: response.Problem}, binding, err, nil
 }
 
-func mandateDenied(obs orchestration.OwnerObservation) bool {
-	return obs.Status == http.StatusUnauthorized || obs.Status == http.StatusForbidden ||
-		obs.Code == "MANDATE_GENERATION_CHANGED" || obs.Code == "MANDATE_VERSION_CHANGED" || obs.Code == "MANDATE_NOT_FOUND"
-}
-
-func (w BatchWorker) mandateFailure(ctx context.Context, job BatchWork, obs orchestration.OwnerObservation, err error) ([]BatchWorkResult, time.Time, error) {
-	if mandateTransient(obs) {
+func (w BatchWorker) mandateFailure(ctx context.Context, job BatchWork, decision orchestration.Decision, err error) ([]BatchWorkResult, *orchestration.Decision, error) {
+	obs := decision.Observation()
+	if decision.Action() == orchestration.Wait {
 		if w.now().UnixMilli() >= job.Mandate.BoundView().ExpiresAtMs {
-			return batchBlock(job, "MANDATE_EXPIRED"), time.Time{}, nil
+			return batchBlock(job, "MANDATE_EXPIRED"), nil, nil
 		}
-		results, pause, delayErr := w.delay(job, orchestration.Result{Observation: obs}, err, time.Time{})
-		if delayErr == nil && !pause.IsZero() {
+		results, pause, delayErr := w.delay(job, decision, err, false)
+		if delayErr == nil && pause != nil {
 			writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 			defer stop()
-			delayErr = w.Store.(batchMandateWorkerStore).RecordBatchMandatePause(writeCtx, job, pause, w.now())
+			delayErr = w.Store.(batchMandateWorkerStore).RecordBatchMandatePause(writeCtx, job, *pause, w.now())
 		}
 		return results, pause, delayErr
 	}
-	code := obs.Code
-	if code == "" || code == "SUCCEEDED" || code == "OWNER_OUTCOME_UNCERTAIN" {
-		code = batchOwnerFailure(obs, err)
+	code := batchOwnerCode(obs, err)
+	if obs.Reason == orchestration.InvalidWindow {
+		code = obs.Reason
 	}
-	if obs.Reason == "RETRY_WINDOW_UNAVAILABLE" {
-		code = "RETRY_WINDOW_UNAVAILABLE"
-	}
-	return batchBlock(job, code), time.Time{}, nil
+	return batchBlock(job, code), nil, nil
 }
 
 func (w BatchWorker) checkpointMandateObservation(ctx context.Context, job BatchWork, result BatchWorkResult, observed time.Time) error {
