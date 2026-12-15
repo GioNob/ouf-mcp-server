@@ -65,11 +65,11 @@ func TestCSVLiveRestart(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	active := map[string]PublishedMatch{}
 	var catalog RowCatalog
-	for _, domain := range []string{"Innesto", "Sismogramma", "Chiave", "Ordinaria", "Rifiuto", "Pubblicata"} {
+	for _, domain := range []string{"Innesto", "Sismogramma", "Chiave", "Ordinaria", "Parziale", "Rifiuto", "Pubblicata"} {
 		t.Run(domain, func(t *testing.T) {
 			d, items, snap, i, ctx := interactiveCSV(t)
 			_, _, reading := csvFixture(t)
-			i.Scopes = append(i.Scopes, csvRead, csvReview, "ouf.semantic.consultation.read", "ouf.semantic.proposal.read", "ouf.semantic.approval.request", "ouf.semantic.review.prepare")
+			i.Scopes = append(i.Scopes, csvOpen, csvRead, csvReview, "ouf.semantic.consultation.read", "ouf.semantic.proposal.read", "ouf.semantic.approval.request", "ouf.semantic.review.prepare")
 			d.Start.Authority = BatchAuthorityBinding(i)
 			d.Start.ID = Digest(domain)
 			d.Start.Mandate.Binding = testCSVActiveBinding(d.Start.Mandate, d.Start.ID, time.Now())
@@ -96,6 +96,7 @@ func TestCSVLiveRestart(t *testing.T) {
 			src["schemaHash"], _ = rowHash(csvObject{"schemaVersion": src["schemaVersion"], "projection": projection})
 			d.Start.CSV.Pin.ProfileHash, _ = rowHash(src)
 			d.Start.CSV.Source, _ = json.Marshal(src)
+			d.Start.CSV.Pin.AccessPolicyRef = testPolicy
 			pin := d.Start.CSV.Pin
 			if catalog.Hash == "" {
 				catalog = pin.Catalog
@@ -126,6 +127,37 @@ func TestCSVLiveRestart(t *testing.T) {
 				cl.Published = publicationJSON(p)
 			}
 			d.RowClass = TableRowClass{ClassRef: root, Candidates: []TableClassCandidate{cl}, State: "SELECT"}
+			bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+			d.Start.Epoch = decisionEpoch(bridge.decision)
+			if domain == "Parziale" {
+				sum, _ := snap.Checksum()
+				open := Coordinator{Manifest: snap, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+				bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+					switch {
+					case r.CapabilityID == csvOpen:
+						return liveResponse(csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef, "profileHash": pin.ProfileHash, "version": 1, "state": "DRAFT", "next": practiceDone("ROW_DRAFT_OPEN", "Pratica aperta. Avvia la verifica della tabella.")}), nil
+					case r.RowOperation == orchestration.RowPin:
+						return liveResponse(pin), nil
+					case r.RowOperation == orchestration.RowSource:
+						return liveResponse(d.Start.CSV.Source), nil
+					case r.CapabilityID == "ouf.managed-source.preview":
+						u := pin.Unit
+						return liveResponse(csvObject{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "view": "UNIT", "status": "READY", "unitKind": "TABLE", "origin": csvObject{"assetId": pin.AssetID}, "unitRef": u.UnitRef, "profileId": u.ProfileID, "profileVersion": u.Version, "schemaHash": u.SchemaHash, "offset": 0, "columnCount": 3, "hasMore": true, "nextOffset": 1, "columns": []csvObject{{"ordinal": 0, "name": items[0].Name}}}), nil
+					}
+					t.Fatal("unexpected opening", r.CapabilityID)
+					return orchestration.GatewayResponse{}, ErrScope
+				}
+				opened, err := open.openCSV(ctx, i, d.Start.Profile, d.Start.Epoch, sum)
+				if err != nil {
+					t.Fatal("opening", err)
+				}
+				d.Start.CSV = opened
+				raw, _ := json.Marshal(opened)
+				d.Start.CSV = nil
+				if json.Unmarshal(raw, &d.Start.CSV) != nil {
+					t.Fatal("restart after opening")
+				}
+			}
 			for n, prop := range props {
 				option := TableWorkOption{TermRef: prop, RequestID: uuid.NewString(), CandidateID: uuid.NewString()}
 				if p, ok := active[prop]; ok {
@@ -136,15 +168,34 @@ func TestCSVLiveRestart(t *testing.T) {
 				if res.BlockCode != "" {
 					t.Fatal(res.BlockCode)
 				}
+				if domain == "Parziale" && n == 1 {
+					other := TableWorkOption{TermRef: root + ":lettura", RequestID: option.RequestID, CandidateID: uuid.NewString()}
+					res.State.Options = []TableWorkOption{other}
+					raw, _ = json.Marshal(liveAssessment(root, other.TermRef, active))
+					res = tableAssessResult(TableWork{ClassRef: root, Start: d.Start, CatalogHash: d.CatalogHash}, TableWorkItem{Ordinal: n, State: res.State}, raw, time.Now())
+					if res.BlockCode != "" || len(res.Disposition.Alternatives) != 1 {
+						t.Fatal("missing alternative", res.BlockCode)
+					}
+				}
+				items[n].Search = res.State
 				items[n].Disposition = res.Disposition
 				items[n].InvalidCount = new(int64)
 			}
 			items[2].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "Nota tecnica di esportazione"}
-			bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
-			d.Start.Epoch = decisionEpoch(bridge.decision)
 			store := &liveStore{draft: d, items: items}
 			cmd := &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: reading}
 			batch := uuid.NewString()
+			limit := 100
+			if domain == "Sismogramma" {
+				limit = 2
+			}
+			end := time.Now().UTC().Add(time.Hour)
+			rest := uuid.NewString()
+			var firstDecision csvObject
+			receipts := map[string]TableAssessment{}
+			expired := false
+			get404 := false
+			var validated csvObject
 			submits, proposals, adopts, adds := 0, 0, 0, 0
 			approved := domain == "Pubblicata"
 			delayed := false
@@ -152,15 +203,14 @@ func TestCSVLiveRestart(t *testing.T) {
 			pins := 0
 			changedBeforeSend := false
 			var initial time.Time
-			ownerVersion := 8
-			if approved {
-				ownerVersion = int(d.Start.CSV.PracticeVersion)
-			}
+			ownerVersion := int(d.Start.CSV.PracticeVersion)
 			repinned := false
 			var receipt json.RawMessage
+			var verified csvObject
 			lost := map[string]bool{}
 			saved := map[string]json.RawMessage{}
-			next := csvObject{"contract": "ouf.next-step.v1", "action": "DONE"}
+			next := practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")
+			assessmentReplay := false
 			pending := map[string]PublishedMatch{}
 			bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 				args := previewObject(r.Arguments)
@@ -175,6 +225,60 @@ func TestCSVLiveRestart(t *testing.T) {
 				switch r.RowOperation {
 				case orchestration.RowPin:
 					pins++
+					if approved && domain == "Chiave" && !delayed {
+						delayed = true
+						return orchestration.GatewayResponse{Status: 503, RetryAfter: "90", Problem: &orchestration.Problem{Status: 503, Code: "SERVICE_UNAVAILABLE"}}, nil
+					}
+					return reply(pin)
+				case orchestration.RowRead:
+					if verified == nil {
+						t.Fatal("missing verification receipt")
+					}
+					return reply(verified)
+				case orchestration.RowPropose:
+					proposals++
+					var model struct{ Plan ownerPlan }
+					if json.Unmarshal(store.rev.Basis, &model) != nil {
+						t.Fatal("basis")
+					}
+					required, err := model.Plan.required()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if status, _ := termsReply(pin, required, active); status != 200 {
+						t.Fatal("Onboarding would get SEM_TERM_NOT_IN_RELEASE")
+					}
+					if !approved || fmt.Sprint(args["expectedVersion"]) != fmt.Sprint(ownerVersion) {
+						t.Fatalf("bad proposal %v", args["expectedVersion"])
+					}
+					ownerVersion++
+					verified = nil
+					return reply(csvObject{"practiceRef": pin.PracticeRef, "state": "VERIFYING", "version": ownerVersion, "next": practiceDone("ROW_MODEL_RECORDED", "Rileggi lo stato della pratica.")})
+				}
+				if r.CapabilityID == csvRead {
+					view := csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef, "profileHash": pin.ProfileHash, "version": ownerVersion, "lockVersion": ownerVersion, "state": "STALE", "next": next}
+					view["revision"] = 0
+					if pin.Version == 1 {
+						view["state"] = "PINNED"
+					}
+					if store.rev != nil && store.rev.State == "VERIFYING" {
+						if verified == nil {
+							ownerVersion++
+							verified = previewObject(csvReply(t, store.draft.Start, *store.rev, true))
+							verified["next"] = practiceDone("ROW_MODEL_RECORDED", "Verifica della tabella.")
+							verified["version"] = ownerVersion
+						}
+						view["state"], view["version"], view["lockVersion"] = "VERIFIED", ownerVersion, ownerVersion
+						view["receiptRef"], view["configurationHash"] = verified["verifiedReceiptRef"], "sha256:"+Digest(verified["model"])
+					}
+					if store.rev != nil && (store.rev.State == "PASS" || store.rev.State == "VERIFYING") {
+						view["revision"] = store.rev.Revision
+						view["basisHash"] = store.rev.BasisHash
+					}
+					return reply(view)
+				}
+				if args["semanticId"] != nil {
+					id := args["semanticId"].(string)
 					if domain == "Ordinaria" && !changedBeforeSend && store.rev != nil && store.rev.State == CSVPrepared {
 						changedBeforeSend = true
 						ownerVersion++
@@ -187,30 +291,10 @@ func TestCSVLiveRestart(t *testing.T) {
 							active[id] = v
 						}
 					}
-					if approved && domain == "Chiave" && !delayed {
-						delayed = true
-						return orchestration.GatewayResponse{Status: 503, RetryAfter: "90", Problem: &orchestration.Problem{Status: 503, Code: "SERVICE_UNAVAILABLE"}}, nil
+					if args["publicationSetId"] != catalog.PublicationSetID || args["revisionId"] != active[id].RevisionID || active[id].SemanticID != id {
+						get404 = true
+						return semanticProblem(404, "SEMANTIC_REFERENCE_NOT_FOUND"), nil
 					}
-					return reply(pin)
-				case orchestration.RowRead:
-					return orchestration.GatewayResponse{Status: 200, Body: csvReply(t, store.draft.Start, *store.rev, true)}, nil
-				case orchestration.RowPropose:
-					proposals++
-					if !approved || fmt.Sprint(args["expectedVersion"]) != fmt.Sprint(ownerVersion) {
-						t.Fatalf("bad proposal %v", args["expectedVersion"])
-					}
-					return reply(csvObject{"practiceRef": pin.PracticeRef, "state": "VERIFYING", "version": ownerVersion + 1, "next": next})
-				}
-				if r.CapabilityID == csvRead {
-					view := csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef, "profileHash": pin.ProfileHash, "version": ownerVersion, "lockVersion": ownerVersion, "state": "STALE", "next": next}
-					if store.rev != nil {
-						view["revision"] = store.rev.Revision
-						view["basisHash"] = store.rev.BasisHash
-					}
-					return reply(view)
-				}
-				if args["semanticId"] != nil {
-					id := args["semanticId"].(string)
 					typ := "PROPERTY"
 					if id == root {
 						typ = "CLASS"
@@ -222,20 +306,22 @@ func TestCSVLiveRestart(t *testing.T) {
 				if j == nil {
 					t.Fatal("unexpected", r.CapabilityID)
 				}
-				body := csvObject{"kind": "REVIEW_BATCH", "reviewContextRef": d.AnalysisID, "maxItems": 100, "reviewBatchId": batch}
+				var body csvObject
 				if j.Effect.Sent {
 					if r.CapabilityID != "ouf.semantic.proposal.read" {
 						t.Fatal("command replay instead of receipt")
 					}
 					if j.Stage == "ADOPT" || j.Stage == "VALIDATE" {
-						return reply(csvObject{"operation": j.Stage, "historicalSnapshot": true, "ownerStateMustBeRechecked": true, "result": receipt})
+						return reply(receiptObservation(j.Stage, receipt, validated))
 					}
 					return reply(receipt)
 				}
 				switch j.Stage {
 				case "CONTEXT":
-					body["state"] = "NONE"
-					body["allowedActions"] = []string{"ADD", "SUBMIT"}
+					if firstDecision != nil {
+						return reply(firstDecision)
+					}
+					return reply(reviewPage(d.AnalysisID, "", "NONE", "", end, nil, "", 0, limit, "", 0))
 				case "ADOPT":
 					adopts++
 					term := j.Missing[j.Index]
@@ -249,58 +335,86 @@ func TestCSVLiveRestart(t *testing.T) {
 					}
 					p := PublishedMatch{SemanticID: term.SemanticID, RevisionID: uuid.NewString(), SemanticVersion: "1.0.0"}
 					pending[p.SemanticID] = p
-					return reply(csvObject{"requestId": req, "candidateId": cid, "artifactId": uuid.NewString(), "revisionId": p.RevisionID, "semanticVersion": p.SemanticVersion, "semanticId": p.SemanticID, "origin": "DISCOVERY", "status": "DRAFT", "targetOrdinal": term.Ordinal, "bindingHash": term.BindingHash, "assessRef": term.AssessRef, "expectedRowVersion": 0, "provenance": csvObject{"providerId": "ONTOPIA_MIRROR", "canonicalUri": p.SemanticID}})
+					return reply(commandReceipt(csvObject{"requestId": req, "candidateId": cid, "artifactId": uuid.NewString(), "revisionId": p.RevisionID, "semanticVersion": p.SemanticVersion, "semanticId": p.SemanticID, "origin": "DISCOVERY", "status": "DRAFT", "targetOrdinal": term.Ordinal, "bindingHash": term.BindingHash, "assessRef": term.AssessRef, "expectedRowVersion": 0, "provenance": csvObject{"providerId": "ONTOPIA_MIRROR", "canonicalUri": p.SemanticID, "sourceLocation": "urn:ouf:ontopia:checkout:" + Digest(domain) + "/Ontologie/Fixture/v1.0/model.ttl", "publisher": "https://example.test/fixture", "license": nil, "licenseWarning": "licenza mancante", "snapshotId": uuid.NewString(), "rdfSha256": Digest(p.SemanticID), "ontologySha256": Digest(domain)}}))
 				case "VALIDATE":
-					return reply(csvObject{"revisionId": args["revisionId"], "rowVersion": 0, "status": "PASS", "validationRunId": uuid.NewString()})
+					id := args["revisionId"].(string)
+					run := csvCommandKey([]any{"run", id})
+					validated = commandReceipt(csvObject{"revision_id": id, "validated_row_version": 0, "status": "PASS", "validation_run_id": run, "issues": []any{}, "error_count": 0, "warning_count": 0, "validator_version": "1", "validated_content_hash": Digest(id), "created_at": time.Now().UTC(), "created_by_subject": i.PrincipalID})
+					body = proposalObservation(id, run)
+					for k, v := range validated {
+						body[k] = v
+					}
 				case "ADD":
 					adds++
-					body["itemCount"], body["state"] = adds, "COLLECTING"
+					body = reviewPage(d.AnalysisID, batch, "COLLECTING", "", end, j.Missing[:j.Index+1], "", 0, limit, "", 0)
 				case "CHECK":
-					body["state"], body["itemCount"] = "COLLECTING", adds
-					var members []csvObject
-					for _, term := range j.Missing {
-						members = append(members, csvObject{"revisionId": term.RevisionID, "semanticId": term.SemanticID, "artifactType": term.ArtifactType, "itemState": "COLLECTED"})
+					body = reviewPage(d.AnalysisID, j.BatchID, "COLLECTING", "", end, j.Missing[j.Submitted:], "", j.Offset, limit, "", 0)
+				case "SUBMIT", "REVIEW":
+					stop := min(j.Submitted+limit, len(j.Missing))
+					terms := j.Missing[j.Submitted:stop]
+					if j.Stage == "SUBMIT" {
+						submits++
+						if args["reviewBatchId"] != j.BatchID {
+							t.Fatal("batch")
+						}
+						return reply(reviewPage(d.AnalysisID, j.BatchID, "UNDER_REVIEW", "", end, terms, "", 0, limit, rest, len(j.Missing)-stop))
 					}
-					body["items"] = members
-				case "SUBMIT":
-					submits++
-					body["state"], body["itemCount"] = "UNDER_REVIEW", adds
-					body["currentChallenge"] = csvObject{"challengeId": batch, "challengeStatus": "OPEN", "expiresAt": time.Now().Add(time.Hour)}
-				case "REVIEW":
-					body["state"], body["itemCount"] = "DECIDED", adds
-					if domain == "Rifiuto" {
-						body["counts"] = csvObject{"rejected": adds}
-						break
-					}
-					body["counts"] = csvObject{"published": adds}
-					var page []csvObject
-					for _, term := range j.Missing {
-						page = append(page, csvObject{"revisionId": term.RevisionID, "semanticId": term.SemanticID, "artifactType": term.ArtifactType, "itemState": "PUBLISHED"})
-					}
-					body["items"] = page
-					catalog.Hash = "sha256:" + Digest(domain)
+					catalog.Hash = "sha256:" + Digest([]any{domain, submits})
 					catalog.PublicationSetID = uuid.NewString()
-					for k, v := range pending {
-						active[k] = v
+					reject := ""
+					for _, term := range terms {
+						if (domain == "Rifiuto" || domain == "Parziale") && term.SemanticID == root+":misura" {
+							reject = term.RevisionID
+							continue
+						}
+						active[term.SemanticID] = pending[term.SemanticID]
 					}
 					for k, v := range active {
 						v.PublicationSetID = catalog.PublicationSetID
 						active[k] = v
 					}
 					pin.Version++
+					ownerVersion++
 					pin.Catalog = catalog
-					approved = true
+					approved = reject == "" && stop == len(j.Missing)
+					body = reviewPage(d.AnalysisID, j.BatchID, "DECIDED", catalog.PublicationSetID, end, terms, reject, j.Offset, limit, rest, len(j.Missing)-stop)
+					if reject != "" {
+						firstDecision = body
+					}
 				case "ASSESS":
-					return reply(liveAssessment(root, props[j.Index], active))
+					key := Digest([]any{i.TenantID, i.PrincipalID, args["analysisId"], args["expectedRevision"], args["target"].(csvObject)["ordinal"], args["candidate"], pin, props[j.Index]})
+					if a, ok := receipts[key]; ok {
+						if !time.Now().Before(a.ExpiresAt) {
+							return semanticProblem(409, "SEM_ASSESS_BINDING_STALE"), nil
+						}
+						assessmentReplay = true
+						return reply(fitResponse(a, r.TableContext))
+					}
+					a := liveAssessment(root, props[j.Index], active)
+					receipts[key] = a
+					return reply(fitResponse(a, r.TableContext))
 				default:
 					t.Fatal("unexpected stage", j.Stage, r.CapabilityID)
 				}
 				return reply(body)
 			}
-			for range 48 {
+			for range 80 {
+				store.restart(t)
+				if checkpoint := store.draft.Terms; checkpoint != nil && checkpoint.Intent != checkpoint.Command.intentHash(store.draft.Start.CSV.Pin, true) {
+					t.Fatal("checkpoint intent changed")
+				}
+				items = store.items
 				c := Coordinator{Manifest: snap, Store: store, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
 				before, _ := json.Marshal(store.draft.Terms)
 				rev, err := c.CSVStep(ctx, i, store.draft.Start, cmd)
+				if domain == "Parziale" && !lost["ASSESS"] && priorStage(before) == "ASSESS" && err == nil && rev.Terms.Index == 1 {
+					lost["ASSESS"] = true
+					store.draft.Terms = nil
+					if json.Unmarshal(before, &store.draft.Terms) != nil {
+						t.Fatal("restore assessment")
+					}
+					continue
+				}
 				if domain == "Innesto" && err == nil {
 					var prior *CSVTerms
 					if json.Unmarshal(before, &prior) != nil {
@@ -319,13 +433,42 @@ func TestCSVLiveRestart(t *testing.T) {
 				}
 				cmd = nil
 				if err != nil || rev.State == "HELD" {
-					t.Fatalf("domain %s: %v %v", domain, err, rev.Reasons)
+					t.Fatalf("domain %s: %v %v prior %s", domain, err, rev.Reasons, priorStage(before))
+				}
+				if domain == "Innesto" && rev.Terms != nil && rev.Terms.Stage == "SUBMIT" && rev.Terms.Effect.Sent && !rev.Due.IsZero() {
+					// The saved SUBMIT includes Semantic's five-second poll floor.
+					if rev.Attempts != 1 || !rev.Due.After(time.Now()) {
+						t.Fatal("lost poll clock")
+					}
+					store.draft.Terms.Due = time.Time{}
 				}
 				if rev.Terms != nil && rev.Terms.Stage == "CHANGE" {
-					if domain != "Rifiuto" || proposals != 0 || submits != 1 {
-						t.Fatal("unexpected refusal")
+					if firstDecision == nil || proposals != 0 || submits != 1 || rev.Terms.Index != 1 {
+						t.Fatal("wrong rejection", rev.Terms.Index, rev.Reasons)
 					}
-					return
+					if domain == "Rifiuto" {
+						return
+					}
+					// The human selects a different FIT for the rejected property.
+					rejected := &items[rev.Terms.Index]
+					choice := rejected.Disposition.Alternatives[0]
+					if choice.AssessRef != rejected.Search.Assessments[1].AssessRef || choice.Verdict != "FIT" || !time.Now().Before(choice.ExpiresAt) {
+						t.Fatal("unavailable alternative")
+					}
+					props[1] = choice.TermRef
+					rejected.Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &choice, Alternatives: []TableCandidate{*rejected.Disposition.Preferred}}
+					store.draft.Revision++
+					cmd = &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: store.draft.Revision, CommandKey: uuid.NewString(), Reading: reading}
+					batch = uuid.NewString()
+					continue
+				}
+				if rev.Terms != nil && rev.Terms.Stage == "READY" && (domain == "Parziale" || domain == "Pubblicata") && !expired {
+					expired = true
+					for k, a := range receipts {
+						a.ExpiresAt = time.Now().Add(-time.Minute)
+						receipts[k] = a
+					}
+					items[0].Disposition.Preferred.ExpiresAt = time.Now().Add(-time.Minute)
 				}
 				if delayed && !paused {
 					if rev.Terms == nil || rev.Attempts != 1 || time.Until(rev.Due) < 85*time.Second {
@@ -359,7 +502,7 @@ func TestCSVLiveRestart(t *testing.T) {
 						}
 						continue
 					}
-					if domain == "Ordinaria" && (!changedBeforeSend || rev.Revision != 1) {
+					if domain == "Ordinaria" && (!changedBeforeSend || !get404 || rev.Revision != 1) {
 						t.Fatal("proposal consumed before dispatch")
 					}
 					wantProposals := 1
@@ -371,7 +514,19 @@ func TestCSVLiveRestart(t *testing.T) {
 						want = 1
 					}
 					wantSubmits := 1
+					if domain == "Sismogramma" {
+						wantSubmits = 2
+					}
+					if domain == "Parziale" {
+						want, wantSubmits = 4, 2
+						if !assessmentReplay || !expired || len(receipts) != 6 || !strings.Contains(string(rev.Basis), props[1]) {
+							t.Fatal("missing renewal", len(receipts), assessmentReplay)
+						}
+					}
 					if domain == "Pubblicata" {
+						if !expired || len(receipts) != 4 {
+							t.Fatal("assessment revision reused")
+						}
 						want, wantSubmits = 0, 0
 					}
 					if domain == "Chiave" && (!paused || rev.Attempts != 1) {

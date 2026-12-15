@@ -23,13 +23,23 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 		}
 	}
 	ordinal := j.Index
+	affected := map[int]bool{}
+	rejected := map[string]bool{}
 	msg := "Manca una proprietà adatta. Cerca un altro significato per la colonna oppure motiva l’esclusione."
+	if code == "CSV_TERM_PROOF_REQUIRED" {
+		msg = "Manca una prova per " + j.Unproven + ". Chiarisci la classe del gruppo o il percorso del nodo nel piano CSV."
+	}
 	if code == "CSV_TERMS_REJECTED" {
 		msg = "La scheda non è stata approvata per intero. Scegli un’altra definizione senza riproporre i termini rifiutati."
 		for _, t := range j.Missing {
-			if !t.Approved {
-				ordinal = t.Ordinal
-				break
+			if !t.Approved && t.Outcome != "" {
+				rejected[t.SemanticID] = true
+				if t.Role != "ROW_CLASS" {
+					affected[t.Ordinal] = true
+					for _, n := range t.Ordinals {
+						affected[n] = true
+					}
+				}
 			}
 		}
 	}
@@ -40,13 +50,19 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 		}
 	}
 	for _, item := range d.Items {
+		if code == "CSV_TERMS_REJECTED" {
+			if !affected[item.Ordinal] {
+				continue
+			}
+			ordinal = item.Ordinal
+		}
 		if item.Ordinal != ordinal {
 			continue
 		}
 		msg += fmt.Sprintf(" Colonna interessata “%s”.", item.Name)
 		change := func(v Object, label string) { v["ordinal"] = ordinal; add(Object{"decisions": []Object{v}}, label) }
 		for _, a := range item.Disposition.Alternatives {
-			if a.Verdict == "FIT" && e.clock().Before(a.ExpiresAt) {
+			if a.Verdict == "FIT" && e.clock().Before(a.ExpiresAt) && !rejected[a.TermRef] && !slices.ContainsFunc(a.Terms, func(t analysis.CSVTerm) bool { return rejected[t.SemanticID] }) {
 				change(Object{"action": "ADOPT", "assessRef": a.AssessRef}, "Valuta la proprietà alternativa "+a.TermRef)
 				break
 			}

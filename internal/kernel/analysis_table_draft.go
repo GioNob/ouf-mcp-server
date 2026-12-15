@@ -31,6 +31,9 @@ func tableReadArgs(id string) nextstep.Object {
 func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) nextstep.Object {
 	engine := s.engine(ctx)
 	m := d.Start.Mandate
+	if d.Reason == analysis.CSVCheckCatalog {
+		return engine.BatchStatusNext(d.AnalysisID, nextstep.AnalysisRunning, d.Created, d.Due)
+	}
 	if d.Reason != "" {
 		if d.Reason == analysis.TableAssessBindingStale {
 			if d.StaleAssessment != nil {
@@ -350,6 +353,12 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	d, err := s.tablePage(ctx, store, scope, id, "", view, cursor, limit)
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
+	}
+	if d.Reason == analysis.CSVCheckCatalog {
+		d, err = c.ResumeCSVCatalog(ctx, i, s.manifestChecksum, d)
+		if err != nil {
+			return s.tableMCPError(ctx, id, err)
+		}
 	}
 	if d.Start.CSV != nil && d.Phase == "DRAFT" && d.CSVState != "" && view == "STATUS" {
 		return s.csvStation(ctx, c, i, d.Start, nil, nil)

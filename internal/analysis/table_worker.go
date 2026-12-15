@@ -183,6 +183,9 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		if csv != nil {
 			var err error
 			input.Target.Transform.ID = "IDENTITY"
+			if option.Target != nil && liveCSV(csv) {
+				input.Target = *option.Target
+			}
 			if col.State.AssessmentPending && col.State.AssessmentRevision > 0 {
 				input.ExpectedRevision = col.State.AssessmentRevision
 			}
@@ -273,6 +276,16 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		col.State.AssessmentRevision = 0
 		col.State.AssessmentDigest = ""
 	default:
+		// The mandate channel has no HUMAN bearer for Onboarding. Fence
+		// the failed read until a delegated call can prove a successor.
+		if liveCSV(csv) && (tool == TableAssess || tool == TableRowClasses || tool == BatchTool) && callErr == nil && catalogConflict(obs) {
+			pause := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, Result: orchestration.Result{Observation: obs}})
+			results := tableRetry(job, pause, observed)
+			for n := range results {
+				results[n].CheckCatalog = results[n].BlockCode == ""
+			}
+			return results, nil
+		}
 		return tableFailure(job, obs, callErr), nil
 	}
 	switch tool {
@@ -299,6 +312,9 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			}
 		}
 		reply.State, reply.ClassRef, reply.Reason = "", "", ""
+		if liveCSV(csv) && job.ClassRef != "" && slices.ContainsFunc(reply.Candidates, func(c TableClassCandidate) bool { return c.ClassRef == job.ClassRef }) {
+			reply.State, reply.ClassRef = "SELECT", job.ClassRef
+		}
 		return []TableWorkResult{{Ordinal: col.Ordinal, State: col.State, RowClass: &reply.TableRowClass, CatalogHash: reply.CatalogHash}}, nil
 	case BatchTool:
 		matches, ok := acceptedBatch(task, response.Body, csv)
@@ -382,6 +398,16 @@ func tableRetry(job TableWork, decision orchestration.Decision, now time.Time) [
 	return results
 }
 
+func catalogConflict(obs orchestration.OwnerObservation) bool {
+	switch obs.Status {
+	case http.StatusConflict:
+		return obs.Code == "OWNER_REQUEST_FAILED" || obs.Code == TableAssessBindingStale
+	case http.StatusNotFound:
+		return obs.Code == "SEMANTIC_REFERENCE_NOT_FOUND" || obs.Code == "SEM_ASSESS_PUBLISHED_TERM_NOT_FOUND"
+	}
+	return false
+}
+
 func tableFailure(job TableWork, obs orchestration.OwnerObservation, callErr error) []TableWorkResult {
 	code := batchOwnerCode(obs, callErr)
 	if obs.Status == http.StatusForbidden && code == "OWNER_REQUEST_FAILED" {
@@ -422,6 +448,9 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 		Origin: tableWorkCandidateRef(option), AssessmentBinding: tableAssessmentBinding(job.Start, job.ClassRef, job.CatalogHash)}
 	if job.Start.CSV != nil {
 		candidate.Transform.ID = "IDENTITY"
+		if option.Target != nil && liveCSV(job.Start.CSV) {
+			candidate.Path, candidate.Transform = option.Target.Path, option.Target.Transform
+		}
 		if option.Publication != nil {
 			candidate.Origin.TermRef = option.Publication.RevisionID
 		}

@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -105,6 +106,8 @@ type CSVTermUse struct {
 	RevisionID string
 	Version    string
 	Approved   bool
+	Outcome    string
+	Ordinals   []int
 }
 
 // This journal precedes the first Onboarding revision. The original intent,
@@ -113,6 +116,12 @@ type CSVTerms struct {
 	Checked                                                       map[string]bool
 	AwaitPin                                                      bool
 	Command                                                       CSVCommand
+	Intent                                                        string
+	PageVersion                                                   string
+	AssessmentRevision                                            int64
+	PreviousApprovals                                             []CSVTermUse
+	Required                                                      []string
+	Unproven                                                      string
 	Serial                                                        int64
 	Started, Due                                                  time.Time
 	Attempts                                                      int
@@ -128,7 +137,9 @@ type CSVTerms struct {
 	ChallengeEnd                                                  time.Time `json:"-"`
 }
 
-func (j CSVTerms) CommandIntent() string { return j.Command.intent(true) }
+func newCSVTerms(cmd CSVCommand, pin CSVPin, started time.Time, attempts int) *CSVTerms {
+	return &CSVTerms{Command: cmd, Intent: cmd.intentHash(pin, true), Stage: "PIN", Limit: 100, Started: started, Attempts: attempts}
+}
 
 func (j CSVTerms) Active() bool { return j.Stage != "CHANGE" }
 func (j CSVTerms) Batches() int {
@@ -139,9 +150,58 @@ func (j CSVTerms) Batches() int {
 	return j.BatchNumber + (j.Remaining+limit-1)/limit
 }
 
+// RowCsvTerms.request projects only selected destinations. IRI references
+// accepted by MCP are ASCII, so sorted keys also match Java TreeMap order.
+func csvPlanTerms(m RowModel, groups []CSVGroup) ([]string, map[string]string, error) {
+	if m.Plan.Roots["dataset"] != csvDataset {
+		return nil, nil, ErrInvalid
+	}
+	kinds := map[string]string{}
+	valid := true
+	add := func(value any, kind string) {
+		id, _ := value.(string)
+		old := kinds[id]
+		if !ValidTableReference(id) || old != "" && old != kind && !(old == "LINK" && kind == "PROPERTY") {
+			valid = false
+			return
+		}
+		kinds[id] = kind
+	}
+	add(m.Plan.Roots["record"], "CLASS")
+	for _, g := range groups {
+		if g.Action == "INCLUDE" {
+			add(g.ClassIRI, "CLASS")
+		}
+	}
+	for _, node := range m.Plan.Nodes {
+		for _, step := range node.Path {
+			add(step["propertyIri"], "LINK")
+			add(step["classIri"], "CLASS")
+		}
+	}
+	for _, leaf := range m.Plan.Leaves {
+		if leaf.Action == "INCLUDE" {
+			add(leaf.Target["propertyIri"], "PROPERTY")
+		}
+	}
+	if !valid || len(kinds) > 512 {
+		return nil, nil, ErrInvalid
+	}
+	return slices.Sorted(maps.Keys(kinds)), kinds, nil
+}
+
 func collectCSVTerms(d TableDraft, items []TableReviewItem, cmd CSVCommand) (*CSVTerms, error) {
+	j := newCSVTerms(cmd, d.Start.CSV.Pin, time.Now().UTC(), 0)
+	return j.collect(d, items)
+}
+
+func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, error) {
 	b := d.Start.CSV
-	j := &CSVTerms{Command: cmd, Stage: "PIN", Limit: 100, Started: time.Now().UTC()}
+	var m RowModel
+	m.Plan.Roots = map[string]string{"record": d.RowClass.ClassRef, "dataset": csvDataset}
+	if nodes := j.Command.Reading.Nodes; len(nodes) > 0 && json.Unmarshal(nodes, &m.Plan.Nodes) != nil {
+		return nil, ErrInvalid
+	}
 	var class *TableClassCandidate
 	for _, c := range d.RowClass.Candidates {
 		if c.ClassRef == d.RowClass.ClassRef && b.UsableClass(c) {
@@ -152,7 +212,7 @@ func collectCSVTerms(d TableDraft, items []TableReviewItem, cmd CSVCommand) (*CS
 	if class == nil {
 		return nil, ErrProfile
 	}
-	seen := map[string]CSVTerm{}
+	seen := map[string]CSVTermUse{}
 	for n, item := range items {
 		v := item.Disposition
 		if v.Kind == "EXCLUDE" {
@@ -169,6 +229,7 @@ func collectCSVTerms(d TableDraft, items []TableReviewItem, cmd CSVCommand) (*CS
 		if item.Ordinal != n || c.SubjectRef != class.ClassRef || c.AssessmentBinding != tableAssessmentBinding(d.Start, c.SubjectRef, d.CatalogHash) || !b.validTerms(*c, v.Publication) {
 			return nil, ErrProfile
 		}
+		m.Plan.Leaves = append(m.Plan.Leaves, RowLeaf{Action: "INCLUDE", Target: map[string]any{"propertyIri": c.TermRef}})
 		for _, t := range c.Terms {
 			p, _ := b.livePublication(t.Published, t.SemanticID)
 			if t.Role == "ROW_CLASS" && !samePublication(class.Publication, p) {
@@ -179,18 +240,45 @@ func collectCSVTerms(d TableDraft, items []TableReviewItem, cmd CSVCommand) (*CS
 				if t.ArtifactType != old.ArtifactType || !samePublication(p, q) {
 					return nil, ErrProfile
 				}
+				old.Ordinals = append(old.Ordinals, n)
+				seen[t.SemanticID] = old
 				continue
 			}
-			seen[t.SemanticID] = t
-			if p == nil {
-				j.Missing = append(j.Missing, CSVTermUse{CSVTerm: t, Ordinal: n})
-			}
+			seen[t.SemanticID] = CSVTermUse{CSVTerm: t, Ordinal: n, Ordinals: []int{n}}
 		}
 	}
 	if len(seen) == 0 {
 		return nil, ErrInvalid
 	}
+	ids, kinds, err := csvPlanTerms(m, j.Command.Reading.Groups)
+	if err != nil {
+		return nil, err
+	}
+	j.Required = ids
+	for _, id := range ids {
+		t, ok := seen[id]
+		if !ok {
+			// A path may still need a full assessment. A standalone class
+			// has no adoption authority without an exact column proof.
+			if j.needsAssessment(items) {
+				j.Renew = true
+				return j, nil
+			}
+			j.Stage, j.Reason, j.Unproven, j.Index = "CHANGE", "CSV_TERM_PROOF_REQUIRED", id, -1
+			return j, nil
+		}
+		if !matchesTermKind(kinds[id], t.ArtifactType) {
+			return nil, ErrProfile
+		}
+		if string(t.Published) == "null" {
+			j.Missing = append(j.Missing, t)
+		}
+	}
 	return j, nil
+}
+
+func matchesTermKind(kind, typ string) bool {
+	return kind == typ || kind == "LINK" && (typ == "PROPERTY" || typ == "RELATIONSHIP")
 }
 
 // Install is applied only under the draft fence after fresh FITs for the
@@ -228,6 +316,19 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 			return ErrProfile
 		}
 		items[n].Disposition = TableDisposition{Kind: "PUBLISHED", Preferred: &c, Publication: pub, Reason: item.Disposition.Reason}
+	}
+	if len(verified) != len(j.Required) {
+		return ErrProfile
+	}
+	for _, id := range j.Required {
+		if verified[id] == nil {
+			return ErrProfile
+		}
+	}
+	for _, t := range j.PreviousApprovals {
+		if p := verified[t.SemanticID]; p != nil && (p.RevisionID != t.RevisionID || p.SemanticVersion != t.Version) {
+			return ErrConflict
+		}
 	}
 	for _, t := range j.Missing {
 		p := verified[t.SemanticID]
@@ -271,7 +372,7 @@ func (j CSVTerms) path(item TableReviewItem, proof *TableCandidate) ([]string, e
 	if c == nil {
 		return nil, ErrProfile
 	}
-	m.Plan.Roots = map[string]string{"record": c.SubjectRef, "dataset": j.Command.Reading.Dataset}
+	m.Plan.Roots = map[string]string{"record": c.SubjectRef, "dataset": csvDataset}
 	if err := m.validateProjection(); err != nil {
 		return nil, err
 	}
@@ -318,6 +419,7 @@ func (j *CSVTerms) finishAssessment(d TableDraft, items []TableReviewItem) error
 		// Preflight after a concurrent catalog change, target refinement or
 		// expiration. Preserve the prefix already acknowledged by Semantic.
 		selected := slices.Clone(items)
+		d.RowClass.Candidates = slices.Clone(d.RowClass.Candidates)
 		for n, c := range j.Refreshed {
 			selected[n].Disposition.Preferred = &c
 			selected[n].Disposition.Publication, _ = d.Start.CSV.livePublication(c.Published, c.TermRef)
@@ -329,9 +431,21 @@ func (j *CSVTerms) finishAssessment(d TableDraft, items []TableReviewItem) error
 				}
 			}
 		}
-		fresh, err := collectCSVTerms(d, selected, j.Command)
+		fresh, err := (&CSVTerms{Command: j.Command}).collect(d, selected)
 		if err != nil {
 			return err
+		}
+		j.Required = fresh.Required
+		if fresh.Stage == "CHANGE" {
+			j.Stage, j.Reason, j.Unproven, j.Index = fresh.Stage, fresh.Reason, fresh.Unproven, fresh.Index
+			return nil
+		}
+		for _, t := range fresh.Missing {
+			for _, p := range j.PreviousApprovals {
+				if p.SemanticID == t.SemanticID {
+					return ErrConflict
+				}
+			}
 		}
 		if len(fresh.Missing) > 0 {
 			if j.Added > len(fresh.Missing) {

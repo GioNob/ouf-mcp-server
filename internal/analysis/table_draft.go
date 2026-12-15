@@ -247,6 +247,7 @@ type TableItem struct {
 
 type TableDraft struct {
 	Terms                   *CSVTerms         `json:"-"`
+	CatalogCheck            *CSVCatalogCheck  `json:"-"`
 	ProposalKey             string            `json:"proposalKey,omitempty"`
 	CSVState                string            `json:"-"`
 	AnalysisID              string            `json:"analysisId"`
@@ -370,16 +371,18 @@ type TableWorkOption struct {
 	RequestID   string          `json:"requestId,omitempty"`
 	CandidateID string          `json:"candidateId,omitempty"`
 	Publication *PublishedMatch `json:"publication,omitempty"`
+	Target      *TableTarget    `json:"retainedTarget,omitempty"`
 }
 
 type TableWorkResult struct {
-	Ordinal     int
-	State       TableWorkState
-	Due         time.Time
-	Disposition TableDisposition
-	RowClass    *TableRowClass
-	CatalogHash string
-	BlockCode   string
+	Ordinal      int
+	State        TableWorkState
+	Due          time.Time
+	Disposition  TableDisposition
+	RowClass     *TableRowClass
+	CatalogHash  string
+	BlockCode    string
+	CheckCatalog bool
 }
 
 type TableWorkerStore interface {

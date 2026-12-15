@@ -297,7 +297,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	}
 	if liveCSV(s.CSV) && (d.Terms != nil || cmd != nil && (prev == nil || prev.CommandKey != cmd.CommandKey)) {
 		j := d.Terms
-		if j != nil && cmd != nil && (j.Active() || cmd.CommandKey == j.Command.CommandKey) && intent != j.Command.intent(true) {
+		if j != nil && cmd != nil && (j.Active() || cmd.CommandKey == j.Command.CommandKey) && intent != j.Intent {
 			return zero, ErrKeyReuse
 		}
 		if j == nil || !j.Active() && cmd != nil && cmd.ExpectedRevision > j.Command.ExpectedRevision {
@@ -310,11 +310,27 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 			if prev != nil {
 				j.Started, j.Attempts = prev.Started, prev.Attempts
+				j.AssessmentRevision = prev.AssessmentRevision
 			}
 			if old := d.Terms; old != nil {
 				j.Started, j.Attempts, j.Serial = old.Started, old.Attempts, old.Serial
-				if old.Reason == "CSV_TERMS_REJECTED" && slices.EqualFunc(old.Missing, j.Missing, func(a, b CSVTermUse) bool { return a.SemanticID == b.SemanticID }) {
-					j.Stage, j.Reason = "CHANGE", old.Reason
+				j.AssessmentRevision = max(old.AssessmentRevision, j.AssessmentRevision)
+				if old.Reason == "CSV_TERMS_REJECTED" {
+					j.PreviousApprovals = slices.Clone(old.PreviousApprovals)
+					for _, t := range old.Missing {
+						if t.Approved {
+							j.PreviousApprovals = append(j.PreviousApprovals, t)
+							j.Renew, j.AwaitPin = true, true
+							j.Pin = old.Pin
+						} else if t.Outcome != "" {
+							for n, use := range j.Missing {
+								if use.SemanticID == t.SemanticID {
+									j.Missing[n].Outcome = t.Outcome
+									j.Stage, j.Reason, j.Index = "CHANGE", old.Reason, use.Ordinal
+								}
+							}
+						}
+					}
 				}
 			}
 			if j.Stage != "CHANGE" {
@@ -337,7 +353,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			return c.csvTermsStep(ctx, i, sum, d, items, work)
 		}
 		cmd = &j.Command
-		intent = cmd.intent(true)
+		intent = j.Intent
 	}
 	if err = VerifyTableMandate(ctx, s); err != nil {
 		// A mandate check cannot grant a new proposal or change delivery.
@@ -383,6 +399,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				rev.Reading = &cmd.Reading
 				if j := d.Terms; j != nil {
 					rev.Started, rev.Attempts = j.Started, j.Attempts
+					rev.AssessmentRevision = j.AssessmentRevision
 					rev.OwnerVersion = max(rev.OwnerVersion, j.OwnerVersion)
 				}
 			}
@@ -531,7 +548,8 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				rev.PreviousPin, rev.ReplacementPin = &p, &pin
 				if liveCSV(s.CSV) && rev.Reading != nil {
 					key := csvCommandKey([]any{"CSV_STALE", s.ID, rev.CommandKey, pin.Catalog, pin.Generation})
-					rev.Terms = &CSVTerms{Stage: "PIN", Started: rev.Started, Attempts: rev.Attempts, Limit: 100, Serial: 1, Command: CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}}
+					rev.Terms = newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
+					rev.Terms.Serial, rev.Terms.Renew, rev.Terms.AssessmentRevision = 1, true, rev.AssessmentRevision
 				}
 			}
 		}
@@ -795,24 +813,29 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			rev.refuse(ErrCSVShape.Error())
 			return persist()
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, errCSVPublicationGone) {
 			return failure(err, orchestration.OwnerObservation{})
 		}
 	}
 	// Just one fresh pin after the read-only checks, including on resume.
+	verifyErr := err
 	if err = c.checkCSV(ctx, i, s, sum); err != nil {
 		// A changed pin invalidates the prepared basis. Only an unsent
 		// proposal can be replaced without an owner receipt.
 		if errors.Is(err, ErrTableAssessBindingStale) && liveCSV(s.CSV) && rev.Reading != nil && rev.State == CSVPrepared && !rev.DispatchOpen && !rev.EarlierUnknown {
 			rev.refuse(TableAssessBindingStale)
 			key := csvCommandKey([]any{"CSV_UNSENT", s.ID, rev.CommandKey, rev.BasisHash})
-			rev.Terms = &CSVTerms{Stage: "PIN", Renew: true, Started: rev.Started, Attempts: rev.Attempts, Limit: 100, Serial: 1, Command: CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}}
+			rev.Terms = newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
+			rev.Terms.Serial, rev.Terms.Renew, rev.Terms.AssessmentRevision = 1, true, rev.AssessmentRevision
 			if _, e := persist(); e != nil {
 				return CSVRevision{}, e
 			}
 			return rev.Terms.progress(d), nil
 		}
 		return failure(err, orchestration.OwnerObservation{})
+	}
+	if verifyErr != nil {
+		return failure(verifyErr, orchestration.OwnerObservation{})
 	}
 	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1, Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.Attempts+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}
 	dispatch := orchestration.DecideAttempt(gate)

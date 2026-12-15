@@ -158,8 +158,12 @@ func (csvAuth) Authorize(_ context.Context, r orchestration.AuthorizationRequest
 	return orchestration.AuthorizationDecision{Allowed: slices.Contains(r.Identity.Scopes, r.CapabilityID), DecisionRef: "fixture"}, nil
 }
 func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
-	for _, scenario := range []string{"matrix", "page", "normal", "lost", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres", "access"} {
+	for _, scenario := range []string{"matrix", "page", "normal", "lost", "pinned", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres", "access"} {
 		t.Run(scenario, func(t *testing.T) {
+			pinned := scenario == "pinned"
+			if pinned {
+				t.Setenv(manifest.CSVMissingTermsSetting, "true")
+			}
 			lost := scenario == "lost"
 			rejected := scenario == "iam" || scenario == "oversize" || scenario == "refused" || scenario == "refused-after-crash"
 			if scenario == "postgres" && os.Getenv("MCP_TEST_DATABASE_URL") == "" {
@@ -252,7 +256,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					if lost && creates == 1 {
 						return orchestration.GatewayResponse{}, io.ErrUnexpectedEOF
 					}
-					return batchDecisionOwnerReply(map[string]any{"sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 1, "state": "DRAFT", "profileHash": pin.ProfileHash, "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE"}})
+					return batchDecisionOwnerReply(map[string]any{"sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 1, "state": "DRAFT", "profileHash": pin.ProfileHash, "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE", "outcome": "SUCCEEDED", "reasonCode": "ROW_DRAFT_OPEN", "userMessage": "Pratica aperta. Avvia la verifica della tabella."}})
 				case scopes[4]:
 					if !r.CSVPublication {
 						t.Error("publication routed to public plane")
@@ -360,14 +364,22 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 						}
 						return batchDecisionOwnerReply(progress)
 					}
-					if !lost || args["sourceId"] != pin.SourceID || args["onboardingVersionId"] != practice {
+					if !lost && !pinned || args["sourceId"] != pin.SourceID || args["onboardingVersionId"] != practice {
 						t.Fatal("recovery")
 					}
-					return batchDecisionOwnerReply(map[string]any{"sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 1, "lockVersion": 1, "revision": 0, "profileHash": pin.ProfileHash, "state": "DRAFT", "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE"}})
+					state := "DRAFT"
+					if pinned {
+						state = "PINNED"
+					}
+					return batchDecisionOwnerReply(map[string]any{"sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 1, "lockVersion": 1, "revision": 0, "profileHash": pin.ProfileHash, "state": state, "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE"}})
 				case "ouf.onboarding.row-model.pin.read":
 					check("profileId", "profileVersion")
 					if (lost || scenario == "path") && creates != 2 || (!lost && scenario != "path") && creates != 1 || args["profileId"] != u.ProfileID || args["profileVersion"] != float64(u.Version) {
 						t.Fatal("pin")
+					}
+					if pinned && r.RowOperation == orchestration.RowSource && sources == 0 {
+						sources++
+						return orchestration.GatewayResponse{}, io.ErrUnexpectedEOF
 					}
 					if r.RowOperation == orchestration.RowSource {
 						if r.MaxResultBytes != 2<<20 || r.OperationClass != "READ" {
@@ -448,6 +460,18 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			var id string
 			for round := range 2 {
 				start, err := coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
+				if pinned && round == 0 {
+					if err == nil || sources != 1 {
+						t.Fatal("missing crash", err)
+					}
+					continue
+				}
+				if pinned && round == 1 {
+					if err != nil || start.CSV == nil || start.CSV.PracticeVersion != 1 || creates != 1 || sources != 2 {
+						t.Fatal("replay PINNED", err, creates, sources)
+					}
+					return
+				}
 				if lost && round == 0 {
 					pause, ok := err.(*analysis.CSVOpeningWait)
 					if !ok || !pause.Due().After(time.Now()) || creates != 1 {

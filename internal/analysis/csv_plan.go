@@ -64,14 +64,15 @@ const (
 )
 
 type CSVRevision struct {
-	Terms                         *CSVTerms   `json:"-"`
-	Reading                       *CSVReading `json:",omitempty"`
+	Terms                         *CSVTerms         `json:"-"`
+	Reading                       *CSVReading       `json:",omitempty"`
 	Access                        *csvAccessHistory `json:",omitempty"`
 	Delivery                      string
 	Serial                        int64
 	Dispatches                    int
 	DispatchOpen, EarlierUnknown  bool
 	Verified                      []string
+	AssessmentRevision            int64 `json:",omitempty"`
 	LastPublication               string
 	Correction                    *CSVRevision `json:",omitempty"`
 	PublicationRef, CanonicalType string
@@ -577,6 +578,12 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	}
 	if err = validateCSVGraph(m); err != nil {
 		return CSVRevision{}, err
+	}
+	if !preview && liveCSV(b) && d.Terms != nil {
+		ids, _, err := csvPlanTerms(m, groups)
+		if err != nil || !slices.Equal(ids, d.Terms.Required) {
+			return CSVRevision{}, ErrProfile
+		}
 	}
 	out.Basis = body
 	if preview {

@@ -4,24 +4,29 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
+type csvOutcomes struct{ Published, Rejected, ChangesRequested, Expired, NotReady int }
+
 type csvReviewBatch struct {
+	Version                                                        string
 	AllowedActions                                                 []string
 	Kind, State, ReviewContextRef, ReviewBatchID, RemainingBatchID string
 	MaxItems, ItemCount, RemainingCount, ItemsOffset               int
 	NextItemsOffset                                                *int
 	Limits                                                         struct{ MaxItems int }
-	Counts                                                         struct{ Published, Rejected, ChangesRequested, Expired int }
+	Counts                                                         csvOutcomes
 	CurrentChallenge                                               struct {
 		ChallengeID, ChallengeStatus string
 		ExpiresAt                    time.Time
 	}
-	Items []struct{ RevisionID, SemanticID, ArtifactType, ItemState string }
+	Items []struct {
+		RevisionID, SemanticID, ArtifactType, ItemState string
+		Publication                                     struct{ PublicationSetID, SemanticVersion string }
+	}
 }
 
 func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
@@ -36,10 +41,20 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 		return ErrProfile
 	}
 	if j.Stage == "CONTEXT" {
-		if !slices.Contains(b.AllowedActions, "ADD") || !slices.Contains(b.AllowedActions, "SUBMIT") {
-			return orchestration.ErrUnauthorized
+		// These are observation actions. Authority is checked on each command.
+		if b.Kind != "REVIEW_BATCH" || len(b.AllowedActions) != 1 {
+			return ErrProfile
 		}
-		if b.ItemCount != 0 && b.State != "DECIDED" {
+		switch b.State {
+		case "NONE":
+			if b.ItemCount != 0 || len(b.Items) != 0 || b.ReviewBatchID != "" || b.AllowedActions[0] != "NONE" {
+				return ErrConflict
+			}
+		case "DECIDED":
+			if !CanonicalUUID(b.ReviewBatchID) || b.ItemCount < 1 || b.AllowedActions[0] != "NONE" && b.AllowedActions[0] != "REVISE_ITEMS" {
+				return ErrConflict
+			}
+		default:
 			return ErrConflict
 		}
 		j.Limit = min(100, b.MaxItems)
@@ -55,6 +70,10 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 		if b.State != "COLLECTING" || b.ItemCount != len(j.Missing)-j.Submitted || b.ItemsOffset != j.Offset || len(b.Items) == 0 {
 			return ErrConflict
 		}
+		if !ValidBatchHash(b.Version) || j.Offset > 0 && j.PageVersion != b.Version {
+			return ErrConflict
+		}
+		j.PageVersion = b.Version
 		if j.Checked == nil {
 			j.Checked = map[string]bool{}
 		}
@@ -82,7 +101,7 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 		if j.Offset != b.ItemCount {
 			return ErrProfile
 		}
-		j.Offset, j.Checked, j.Stage = 0, nil, "SUBMIT"
+		j.Offset, j.Checked, j.Stage, j.PageVersion = 0, nil, "SUBMIT", ""
 		return nil
 	}
 	if j.Stage == "ADD" {
@@ -121,13 +140,10 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 		j.ChallengeEnd = b.CurrentChallenge.ExpiresAt
 		return nil
 	case "DECIDED", "EXPIRED":
-		if b.State == "EXPIRED" || b.Counts.Rejected+b.Counts.ChangesRequested+b.Counts.Expired > 0 {
-			j.Stage, j.Reason = "CHANGE", "CSV_TERMS_REJECTED"
-			return nil
-		}
-		if b.Counts.Published != b.ItemCount {
+		if !ValidBatchHash(b.Version) || j.Offset > 0 && j.PageVersion != b.Version {
 			return ErrConflict
 		}
+		j.PageVersion = b.Version
 	default:
 		return ErrConflict
 	}
@@ -140,10 +156,27 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 			if t.RevisionID != item.RevisionID {
 				continue
 			}
-			if t.Approved || item.SemanticID != t.SemanticID || item.ItemState != "PUBLISHED" || item.ArtifactType != t.ArtifactType {
+			if t.Outcome != "" || t.Approved || item.SemanticID != t.SemanticID || item.ArtifactType != t.ArtifactType {
 				return ErrConflict
 			}
-			j.Missing[n].Approved = true
+			switch item.ItemState {
+			case "PUBLISHED":
+				if b.State != "DECIDED" || item.Publication.SemanticVersion != t.Version || !CanonicalUUID(item.Publication.PublicationSetID) {
+					return ErrConflict
+				}
+				j.Missing[n].Approved = true
+			case "REJECTED", "CHANGES_REQUESTED":
+				if b.State != "DECIDED" {
+					return ErrConflict
+				}
+			case "EXPIRED", "NOT_READY":
+				if b.State != "EXPIRED" {
+					return ErrConflict
+				}
+			default:
+				return ErrConflict
+			}
+			j.Missing[n].Outcome = item.ItemState
 			found = true
 			break
 		}
@@ -161,7 +194,34 @@ func (j *CSVTerms) observeBatch(d TableDraft, raw []byte) error {
 	if j.Offset != b.ItemCount {
 		return ErrProfile
 	}
-	j.Offset = 0
+	j.Offset, j.PageVersion = 0, ""
+	var got csvOutcomes
+	first := -1
+	for _, t := range j.Missing {
+		switch t.Outcome {
+		case "PUBLISHED":
+			got.Published++
+		case "REJECTED":
+			got.Rejected++
+		case "CHANGES_REQUESTED":
+			got.ChangesRequested++
+		case "EXPIRED":
+			got.Expired++
+		case "NOT_READY":
+			got.NotReady++
+		}
+		if first < 0 && t.Outcome != "" && !t.Approved {
+			first = t.Ordinal
+		}
+	}
+	got.Published -= j.Submitted
+	if got != b.Counts {
+		return ErrConflict
+	}
+	if first >= 0 {
+		j.Stage, j.Reason, j.Index = "CHANGE", "CSV_TERMS_REJECTED", first
+		return nil
+	}
 	j.Submitted += b.ItemCount
 	j.Stage = "PIN"
 	j.AwaitPin = true
@@ -255,7 +315,7 @@ func (j *CSVTerms) semantic(ctx context.Context, w BatchWorker, i orchestration.
 			w.csvReviewAttempt = j.Slot + 1
 		}
 	}
-	result, err := w.executeTableReview(ctx, i, sum, d.Start.Epoch, tool, args, key, false, lookup, adoptionContext(job))
+	result, err := w.executeTableReview(ctx, i, sum, &d.Start, tool, args, key, ErrConflict, lookup, adoptionContext(job))
 	if lookup && errors.Is(err, orchestration.ErrAttemptNotFound) {
 		return ErrTableAssessmentExpired
 	}

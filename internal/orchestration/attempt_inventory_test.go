@@ -6,7 +6,11 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
-	// CSV live catalog | TestCSVLiveRestart, TestCSVLiveNeverAbstainFIT
+	// CSV live catalog | TestCSVLiveRestart, TestCSVLiveCatalogCheck, TestCSVLiveWorkerConflict
+	"postgres.Store.SaveCSVCatalogCheck":      `Due*4 TableDraft due_at*3 readTableHead`,
+	"analysis.Coordinator.ResumeCSVCatalog":   `Action*3 CSVRevision Code DecideAttempt Due*9 SavedDue TableDraft*2 TableErrorCode checkDeadline csvAuthority csvPin mandateDecision`,
+	"analysis.CSVTerms.collect":               `TableDraft`,
+	"analysis.catalogConflict":                `OwnerObservation`,
 	"postgres.readCSVTerms":                   `TableDraft`,
 	"postgres.Store.SaveCSVTerms":             `TableDraft readTableHead`,
 	"analysis.collectCSVTerms":                `TableDraft`,
@@ -140,7 +144,7 @@ var reviewedConsumers = map[string]string{
 	"postgres.tableFence":                `TableWork`,
 	"postgres.Store.BeginTableDispatch":  `TableWork`,
 	"postgres.Store.ClaimTableWork":      `TableWork*2 due_at*4 readBatchStart`,
-	"postgres.Store.FinishTableWork":     `BlockCode*2 Due*3 TableWork TableWorkResult due_at*8`,
+	"postgres.Store.FinishTableWork":     `BlockCode*2 Due*4 TableWork TableWorkResult due_at*9`,
 
 	// CSV snapshot and compare-and-swap | TestCSVPostgresProposalRestartAndCorrection
 	"postgres.csvCanSave":        `CSVRevision*2 CanAdvance`,
@@ -265,7 +269,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVKeyPropertyError.alternatives": `BuildCSV CSVKeyPropertyError CSVRevision Observed*2 TableDraft`,
 	"analysis.csvLeaf":                          `CSVKeyPropertyError`,
 	"analysis.BuildCSV":                         `CSVRevision*2 TableDraft`,
-	"analysis.buildCSV":                         `CSVRevision*9 TableDraft`,
+	"analysis.buildCSV":                         `CSVRevision*10 TableDraft`,
 	"analysis.CSVRevision.rectify":              `CSVRevision*2`,
 	"analysis.CSVRevision.impact":               `CSVRevision*2`,
 
@@ -299,7 +303,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.verified":          `BatchStart CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress":    `CSVRevision`,
-	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*15 DecideAttempt*3 Decision Diagnosis*5 Due*5 Observation*4 OwnerObservation*3 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*2 csvAttempt csvCall ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*15 DecideAttempt*3 Decision Diagnosis*5 Due*5 Observation*4 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*2 csvAttempt csvCall ownerDecision verifyTableMapping`,
 
 	// Legacy profile and plan projection | TestAttemptDecisionBoundary
 	"analysis.SafeError":               `CSVKeyPropertyError`,
@@ -347,13 +351,13 @@ var reviewedConsumers = map[string]string{
 	"analysis.BatchWorker.ResolveTableAdoption":   `Action*3 BatchMandateError DecideAttempt*2 Decision*3 DecisionFromError Diagnosis*2 Observation TableDraft TableReviewJob checkCSV executeTableReview ownerDecision readTableReceipt reviewRequestFor`,
 	"analysis.BatchWorker.ReconcileTableAdoption": `ResolveTableAdoption TableDraft`,
 	"analysis.BatchWorker.readTableReceipt":       `TableReviewJob callTableReview checkCSV`,
-	"analysis.BatchWorker.AssessTableTarget":      `TableDraft callTableReview checkCSV`,
+	"analysis.BatchWorker.AssessTableTarget":      `Observation TableDraft callTableReview checkCSV*2`,
 
 	// Published mappings and Semantic pages | TestCSVReviewBatchPagePreservesDecision
 	"analysis.BatchWorker.currentTableCatalog":    `TableWork`,
 	"analysis.TableWorkState.CanReformulate":      `Action retryBudget`,
 	"analysis.BatchWorker.VerifyTableMapping":     `TableDraft verifyTableMapping`,
-	"analysis.BatchWorker.verifyTableMapping":     `TableDraft executeTableReview published tableBatchPublications`,
+	"analysis.BatchWorker.verifyTableMapping":     `Observation TableDraft executeTableReview published tableBatchPublications`,
 	"analysis.BatchWorker.tableBatchPublications": `TableDraft executeTableReview`,
 	"analysis.CompileTableMapping":                `TableDraft`,
 
@@ -385,7 +389,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.csvRemote":               `TableWork`,
 	"analysis.BatchWorker.RunTableDue": `ClaimTableWork FinishTableWork tableWork`,
 	"analysis.tableBlocked":            `BlockCode TableWork TableWorkResult*3`,
-	"analysis.BatchWorker.tableWork":   `Action*5 Code*3 DecideAttempt Dispatch Due*4 Observation*2 ObserveOwner Result*2 TableErrorCode TableWork TableWorkResult*7 attemptBudget*2 batchCandidateResult batchDiscoveryResult mandateDecision retryBudget tableAssessResult tableBlocked*23 tableFailure tablePublishedResults*2 tableRetry*2 verifyTableMandate`,
+	"analysis.BatchWorker.tableWork":   `Action*5 BlockCode Code*3 DecideAttempt*2 Dispatch Due*4 Observation*3 ObserveOwner Result*3 TableErrorCode TableWork TableWorkResult*7 attemptBudget*2 batchCandidateResult batchDiscoveryResult mandateDecision retryBudget tableAssessResult tableBlocked*23 tableFailure tablePublishedResults*2 tableRetry*3 verifyTableMandate`,
 	"analysis.tableRetry":              `Action Code DecideAttempt Decision*2 Due*2 Result TableWork TableWorkResult*3 tableBlocked`,
 	"analysis.tableFailure":            `OwnerObservation TableWork TableWorkResult tableBlocked`,
 	"analysis.tablePublishedResults":   `Due TableWork TableWorkResult*3`,
@@ -428,13 +432,13 @@ var reviewedConsumers = map[string]string{
 	"kernel.registerTableAssess":                 `AssessTableTarget BatchMandateError Decision ReadTableAssessmentTarget RecordTableAssessment TableErrorCode VerifyTableMandate batchReadFailure*2 batchStartForRead tableAttemptWait tableMCPError*4 tableNext*2`,
 
 	// Draft reads and reason priority | TestCSVStartWithoutEnvironmentAndLostCreate/matrix/review
-	"kernel.workflowServer.tableNext":       `BatchStatusNext*3 Due*3 TableDraft tableNext`,
+	"kernel.workflowServer.tableNext":       `BatchStatusNext*4 Due*4 TableDraft tableNext`,
 	"kernel.workflowServer.tablePage":       `ReadTableDraft TableDraft*3`,
 	"kernel.tableBody":                      `Due TableDraft`,
 	"kernel.projectTableDraft":              `TableDraft*2`,
 	"kernel.compactTableHeader":             `TableDraft`,
 	"kernel.workflowServer.packTablePage":   `TableDraft*3`,
-	"kernel.workflowServer.readTableMCP":    `TableDraft csvStation tableBody*2 tableMCPError*2 tableNext tablePage`,
+	"kernel.workflowServer.readTableMCP":    `TableDraft csvStation tableBody*2 tableMCPError*3 tableNext tablePage`,
 	"kernel.workflowServer.readTableDetail": `ReadTableDraft batchReadFailure*4 tableMCPError*4 tableNext`,
 	"kernel.workflowServer.tableMCPError":   `Action DecisionFromError TableReadWait batchReadFailure*3`,
 	"kernel.workflowServer.tableDecide":     `BatchStart ReadTableDraft*2 VerifyTableMandate batchReadFailure tableMCPError*5 tableNext`,

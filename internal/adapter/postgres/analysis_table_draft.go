@@ -94,6 +94,11 @@ func readTableHead(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, rev
 	if err != nil {
 		return draft, err
 	}
+	if draft.Reason == analysis.CSVCheckCatalog {
+		if err = tx.QueryRow(ctx, `select row_work->'catalogCheck' from ouf_mcp.analysis_table_draft where analysis_id=$1`, draft.AnalysisID).Scan(&draft.CatalogCheck); err != nil {
+			return draft, err
+		}
+	}
 	if draft.Start.CSV != nil && draft.Phase == "DRAFT" {
 		draft.CSVState, err = csvState(ctx, tx, draft.AnalysisID)
 		if err == nil && manifest.CSVMissingTermsEnabled() {

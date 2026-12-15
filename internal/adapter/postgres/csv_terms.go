@@ -34,7 +34,7 @@ func (s *Store) SaveCSVTerms(ctx context.Context, scope analysis.Scope, sum stri
 		return analysis.ErrConflict
 	}
 	if old := head.Terms; old != nil {
-		if old.Serial+1 != j.Serial || !old.Started.Equal(j.Started) || old.Attempts > j.Attempts || old.Active() && old.CommandIntent() != j.CommandIntent() {
+		if old.Serial+1 != j.Serial || !old.Started.Equal(j.Started) || old.Attempts > j.Attempts || old.Active() && old.Intent != j.Intent {
 			return analysis.ErrConflict
 		}
 	} else if j.Serial != 1 || head.CSVState != "" && !analysis.CSVEditable(head.CSVState) {

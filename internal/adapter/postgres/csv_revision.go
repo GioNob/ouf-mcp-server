@@ -102,7 +102,7 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 		return analysis.ErrConflict
 	}
 	if next.NewProposal() {
-		if current.Terms != nil && (current.Terms.Stage != "READY" || current.Terms.Command.CommandKey != next.CommandKey || current.Terms.CommandIntent() != next.Intent) {
+		if current.Terms != nil && (current.Terms.Stage != "READY" || current.Terms.Command.CommandKey != next.CommandKey || current.Terms.Intent != next.Intent) {
 			return analysis.ErrConflict
 		}
 		// The local sequence includes refused commands. Their owner revision

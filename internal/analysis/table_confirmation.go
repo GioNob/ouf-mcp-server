@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -42,6 +43,8 @@ func (w BatchWorker) VerifyTableMapping(ctx context.Context, i orchestration.Ide
 
 // Only exact, previously verified publication identities on this frozen
 // proposal may be skipped. Never reuse evidence across a new proposal.
+var errCSVPublicationGone = errors.New("CSV_PUBLICATION_GONE")
+
 func (w BatchWorker) verifyTableMapping(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem, verified []string, checkpoint func(string) error) ([]TableVerifiedPublication, error) {
 	verification := []TableVerifiedPublication{}
 	checked := map[string]bool{}
@@ -59,6 +62,9 @@ func (w BatchWorker) verifyTableMapping(ctx context.Context, i orchestration.Ide
 		}
 		args := map[string]any{"semanticId": p.SemanticID, "revisionId": p.RevisionID, "publicationSetId": p.PublicationSetID}
 		result, err := w.executeTableReview(ctx, i, sum, &d.Start, "semantic.get", args, "", ErrUnavailable, false)
+		if err != nil && liveCSV(d.Start.CSV) && catalogConflict(result.Observation) {
+			return errCSVPublicationGone
+		}
 		if err != nil {
 			return err
 		}

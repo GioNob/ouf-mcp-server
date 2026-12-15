@@ -32,6 +32,7 @@ func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Ti
  join ouf_mcp.profile_analysis p using(analysis_id)
  join ouf_mcp.analysis_batch_mandate m using(analysis_id)
  where d.phase in ('ROW_CLASSES','DISCOVERY') and d.due_at<=$1
+ and d.reason_code<>'CSV_CHECK_CATALOG'
  and (d.lease_until is null or d.lease_until<=$1) and m.state<>'PENDING'
  and not exists(select from ouf_mcp.analysis_table_draft live where live.lease_until>$1 and live.phase<>'DRAFT')
  order by d.due_at,d.analysis_id limit 1 for update of d skip locked`, now).Scan(
@@ -171,23 +172,31 @@ func (s *Store) FinishTableWork(ctx context.Context, job analysis.TableWork, res
 		return err
 	}
 	id := job.Start.ID
-	if block != "" {
+	if results[0].CheckCatalog && block == "" {
+		r := results[0]
+		check := analysis.CSVCatalogCheck{Ordinal: r.Ordinal, Started: r.State.Started, Attempts: r.State.Attempts}
+		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set reason_code=$2,revision=revision+1,
+ row_work=jsonb_set(row_work,'{catalogCheck}',$3::jsonb),due_at=$4,
+ fence=null,lease_until=null,arguments_hash=null,current_ordinals=null where analysis_id=$1`, id, analysis.CSVCheckCatalog, check, r.Due)
+	} else if block != "" {
 		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='BLOCKED',reason_code=$2,revision=revision+1,
    fence=null,lease_until=null,due_at=null,arguments_hash=null,current_ordinals=null where analysis_id=$1`, id, block)
 	} else if job.Phase == "ROW_CLASSES" {
 		result := results[0]
 		if result.RowClass != nil {
 			phase := "CLASS_CHOICE"
-			if len(result.RowClass.Candidates) == 0 {
+			if result.RowClass.ClassRef != "" && result.RowClass.ClassRef == job.ClassRef && job.Start.CSV != nil {
+				phase = "DISCOVERY"
+			} else if len(result.RowClass.Candidates) == 0 {
 				phase = "DRAFT"
 			}
 			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase=$2,catalog_hash=$3,row_class=$4,
    pending=case when $2='DRAFT' then 0 else pending end,revision=revision+1,row_work=$5,
-   fence=null,lease_until=null,due_at=null,arguments_hash=null,current_ordinals=null where analysis_id=$1`,
+   fence=null,lease_until=null,due_at=case when $2='DISCOVERY' then clock_timestamp() end,arguments_hash=null,current_ordinals=null where analysis_id=$1`,
 				id, phase, result.CatalogHash, result.RowClass, result.State)
 			if err == nil && phase == "DRAFT" {
 				_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition='{"kind":"OPEN","reasonCode":"ROW_CLASS_REQUIRED"}'
-     where analysis_id=$1`, id)
+     where analysis_id=$1 and ($2::text='' or disposition->>'kind' is distinct from 'EXCLUDE')`, id, job.ClassRef)
 			}
 		} else {
 			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=$2,due_at=$3,revision=revision+1,

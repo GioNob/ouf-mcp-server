@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -101,6 +102,9 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 			j.OwnerVersion, err = c.csvPracticeVersion(ctx, i, sum, s, pin)
 		}
 		if err == nil {
+			// Persist a new logical operation before the first call. A retry in
+			// ASSESS reuses this number, including after an admission replay.
+			j.AssessmentRevision = max(d.Revision, j.AssessmentRevision) + 1
 			j.Stage, j.Index = "ASSESS", 0
 			j.Refreshed = map[int]TableCandidate{}
 		}
@@ -150,13 +154,13 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 	if json.Unmarshal(old.Published, &pub) != nil {
 		return ErrProfile
 	}
-	for _, t := range j.Missing {
+	for _, t := range slices.Concat(j.PreviousApprovals, j.Missing) {
 		if t.SemanticID == old.TermRef && t.Approved {
 			pub = PublishedMatch{SemanticID: t.SemanticID, RevisionID: t.RevisionID, SemanticVersion: t.Version}
 		}
 	}
 	pub.PublicationSetID = b.Pin.Catalog.PublicationSetID
-	in := old.AssessmentInput(d.AnalysisID, d.Revision, item.Ordinal)
+	in := old.AssessmentInput(d.AnalysisID, j.AssessmentRevision, item.Ordinal)
 	path, err := j.path(item, nil)
 	if err != nil {
 		return err
