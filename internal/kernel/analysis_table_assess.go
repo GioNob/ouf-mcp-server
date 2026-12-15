@@ -69,9 +69,17 @@ func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orch
 	}
 	if err != nil {
 		releaseFence = !errors.Is(err, analysis.ErrTableAdoptionReceiptRequired)
+		var retry *analysis.BatchMandateError
+		if draft.Start.CSV != nil && errors.As(err, &retry) && retry.Observation.Due.After(time.Now()) && retry.Observation.Reason != "RETRY_WINDOW_UNAVAILABLE" {
+			engine := s.engine(ctx)
+			engine.Observed = retry.Observation
+			return localBatchResult(nextstep.Object{"analysisId": id, "revision": draft.Revision}, engine.TableAdoptNext(args))
+		}
 		code := analysis.TableErrorCode(err)
 		result := markBatchResult(errorResult(code, false))
 		switch code {
+		case analysis.ErrServiceCredential.Error(), analysis.ErrCSVShape.Error(), analysis.ErrUnavailable.Error():
+			result.Meta[batchNextMeta] = nextstep.BatchBlock(code)
 		case analysis.TableAssessBindingStale, analysis.ErrTableAssessmentExpired.Error():
 			result.Meta[batchNextMeta] = s.tableAssessNext(ctx, candidate.AssessmentInput(id, draft.Revision, ordinal).RecoveryInput())
 		case analysis.ErrTableAdoptionReceiptRequired.Error():

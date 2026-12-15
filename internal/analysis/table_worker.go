@@ -251,7 +251,9 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED"), nil
 	}
 	if col.State.AssessmentPending {
-		if obs.Reason != "RETRY_WINDOW_UNAVAILABLE" && (mandateTransient(obs) || obs.Reason == "OWNER_TIMEOUT" || errors.Is(callErr, orchestration.ErrIdempotencyOutcomeUnknown) || obs.Status == http.StatusRequestTimeout || obs.Status == 502 || obs.Status == 504 || obs.Code == "ANALYSIS_OWNER_OUTCOME_UNCERTAIN" || obs.Code == "OWNER_OUTCOME_UNCERTAIN" || obs.Status == http.StatusServiceUnavailable && obs.Code == "OWNER_REQUEST_FAILED") {
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Assess, Now: observed, Err: callErr, Result: orchestration.Result{Observation: obs, Problem: response.Problem, Body: response.Body}})
+		if decision.Action == orchestration.Wait {
+			obs.Due = decision.Due
 			return tableRetry(job, obs, observed), nil
 		}
 		col.State.AssessmentPending = false

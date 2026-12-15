@@ -66,6 +66,21 @@ func TestCSVKeycloak(t *testing.T) {
 		t.Fatal("reordered base scopes", err)
 	}
 	want = csvReadScope
+	for _, status = range []int{400, 401, 429, 503} {
+		out, e := c.Execute(t.Context(), privateRead(orchestration.RowSource), time.Second)
+		if e != nil || out.Problem == nil {
+			t.Fatal(status, e)
+		}
+		obs := orchestration.ObserveOwner(out, nil, time.Now())
+		if status == 400 || status == 401 {
+			if obs.Code != analysis.ErrServiceCredential.Error() || out.CredentialWait {
+				t.Error("wrong credential refusal", status)
+			}
+		} else if obs.Reason != orchestration.CredentialWait || obs.Due.IsZero() {
+			t.Error("missing non-dispatch evidence", status)
+		}
+	}
+	status = 200
 	for _, grant := range []string{base + " " + want, want + " " + base, "refused"} {
 		log.Reset()
 		issued = grant

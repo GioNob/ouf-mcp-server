@@ -19,31 +19,8 @@ const csvReview = "ouf.managed-source.onboarding.review.prepare"
 const csvRead = "ouf.managed-source.onboarding.read"
 const csvOpen = "ouf.managed-source.onboarding.create"
 
-// Use the same evidence for a fresh reply and a replay from the admission
-// ledger. A generic 422 might be returned after the revision was inserted.
 func CSVRejection(op orchestration.RowOperation, status int, code string) error {
-	switch status {
-	case 400, 413:
-		return ErrCSVShape
-	case 422:
-		if op == orchestration.RowPropose {
-			switch code {
-			case "DUPLICATE_DEFAULT", "GROUP_REASON", "GROUP_MISSING", "GROUP_OVERLAP", "NO_RECORD_GROUP",
-				"RECORD_KEY", "KEY_INCOMPLETE", "KEY_UNIQUENESS_OR_MINIMALITY", "CSV_VOCABULARY_UNVERIFIED",
-				"CHANGE_NOT_REQUESTED", "RECHECK_DEPENDENCIES", "ROW_ARGUMENTS", "CSV_REQUEST_SHAPE_REJECTED":
-				return ErrCSVShape
-			}
-		}
-	case 401:
-		return ErrServiceCredential
-	case 403:
-		if code == "SERVICE_CREDENTIAL_REJECTED" || code == "INVALID_TOKEN" {
-			return ErrServiceCredential
-		}
-	case 404, 405, 501:
-		return ErrUnavailable
-	}
-	return nil
+	return orchestration.CSVRejection(op, status, code)
 }
 
 // A deterministic, purpose-separated command identity also survives a crash
@@ -79,7 +56,9 @@ func (c Coordinator) openCSVCommand(ctx context.Context, in orchestration.Invoca
 		case errors.As(err, &window):
 			due = window.BudgetWindowEnd()
 		case active:
-			due = maxTime(due, time.Now().Add(15*time.Second))
+			if !due.After(time.Now()) {
+				due = time.Now().Add(15 * time.Second)
+			}
 		case errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) || obs.Reason == "OWNER_TIMEOUT" || mandateTransient(obs):
 			if obs.Reason == "RETRY_WINDOW_UNAVAILABLE" || result.AttemptID == uuid.Nil {
 				return result, ErrConflict
@@ -193,6 +172,9 @@ func (c Coordinator) csvAttempt(ctx context.Context, i orchestration.Identity, c
 	}
 	if err != nil {
 		return result, err
+	}
+	if op == orchestration.RowPropose {
+		return result, nil
 	}
 	if result.Replay && result.AttemptState == "FAILED" {
 		if refusal := CSVRejection(op, result.Observation.Status, result.Observation.Code); refusal != nil {

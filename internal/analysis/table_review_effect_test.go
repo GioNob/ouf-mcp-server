@@ -12,6 +12,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/attemptledger"
 	"github.com/google/uuid"
 )
 
@@ -80,6 +81,7 @@ func TestTableReviewAssessmentExpiryPausesBeforeAdoption(t *testing.T) {
 }
 
 type tableAdoptionBridge struct {
+	attemptledger.Ledger
 	decision orchestration.AuthorizationDecision
 	reply    orchestration.GatewayResponse
 	execute  func(orchestration.GatewayRequest) (orchestration.GatewayResponse, error)
@@ -88,18 +90,6 @@ type tableAdoptionBridge struct {
 
 func (b *tableAdoptionBridge) Authorize(context.Context, orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
 	return b.decision, nil
-}
-
-func (b *tableAdoptionBridge) Reserve(_ context.Context, req orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
-	return orchestration.AdmissionDecision{AttemptID: req.AttemptID}, nil
-}
-
-func (b *tableAdoptionBridge) Dispatch(context.Context, uuid.UUID, string, time.Duration, int64) error {
-	return nil
-}
-
-func (b *tableAdoptionBridge) Reconcile(context.Context, uuid.UUID, orchestration.Cost, orchestration.AttemptOutcome) error {
-	return nil
 }
 
 func (b *tableAdoptionBridge) Execute(_ context.Context, req orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {

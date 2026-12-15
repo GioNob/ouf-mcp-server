@@ -50,6 +50,12 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	switch {
 	case r.State == analysis.CSVExecutionBlocked || r.State == "HELD" && len(r.Reasons) > 0 || r.State == "REJECTED" || r.State == "CANCELLED" || r.State == "REVOKED":
 		reason := r.State
+		if r.State == "HELD" && len(r.Reasons) > 0 {
+			switch r.Reasons[0] {
+			case analysis.ErrServiceCredential.Error(), analysis.ErrUnavailable.Error():
+				return "BLOCKED", BatchBlock(r.Reasons[0])
+			}
+		}
 		if r.State == "HELD" && len(r.Reasons) > 0 && r.Reasons[0] == "RETRY_BUDGET_EXHAUSTED" {
 			reason = r.Reasons[0]
 			msg = "Il tempo o i tentativi disponibili sono esauriti. Una persona autorizzata può verificare la pratica nella THS."

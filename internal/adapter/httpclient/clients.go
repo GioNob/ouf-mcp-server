@@ -356,10 +356,11 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 				code = "ANALYSIS_REQUEST_TIMEOUT"
 			}
 			problem := &orchestration.Problem{Status: wait.status, Code: code, RetryAfter: wait.retryAfter}
-			return orchestration.GatewayResponse{Status: wait.status, Problem: problem, RetryAfter: wait.retryAfter}, nil
+			return orchestration.GatewayResponse{CredentialWait: true, Status: wait.status, Problem: problem, RetryAfter: wait.retryAfter}, nil
 		}
 		if e != nil && !errors.Is(e, analysis.ErrServiceCredential) {
 			out, _, err := batchNetworkFailure(e)
+			out.CredentialWait = err == nil
 			return out, err
 		}
 	} else {

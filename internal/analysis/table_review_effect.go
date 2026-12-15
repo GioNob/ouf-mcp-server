@@ -134,10 +134,18 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		job.Effect.Sent = false
 		return finish(time.Time{}, TableBatchDisabled)
 	}
-	if tool == "semantic.discovery.adopt" && result.Problem != nil &&
-		result.Observation.Status == http.StatusConflict && result.Observation.Code == TableAssessBindingStale {
-		job.Effect.Sent = false
-		return finish(time.Time{}, TableAssessBindingStale)
+	if tool == "semantic.discovery.adopt" && callErr != nil {
+		// The same decision controls the interactive call and queued effect.
+		var paused *BatchMandateError
+		job.Effect.Sent = errors.Is(callErr, ErrTableAdoptionReceiptRequired)
+		if job.Effect.Sent || errors.As(callErr, &paused) && result.Observation.Due.After(at) {
+			due := maxTime(result.Observation.Due, at.Add(batchBackoff(job.Effect.Attempts)))
+			if job.Effect.Attempts >= MaxRetryAttempts || !due.Before(job.Effect.Started.Add(batchBudget)) {
+				return finish(time.Time{}, "RETRY_BUDGET_EXHAUSTED")
+			}
+			return finish(due, "")
+		}
+		return finish(time.Time{}, TableErrorCode(callErr))
 	}
 	if result.Replay {
 		if !mutating {
@@ -499,6 +507,10 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 	if csvPublication && !slices.Contains(i.Scopes, "ouf.semantic.consultation.read") {
 		return orchestration.Result{}, ErrScope
 	}
+	if tool == TableAssess && len(tc) == 0 {
+		// A draft without CSV context retains the historical policy.
+		cap.OperationClass, cap.RequiredAuthorization = "READ", "ouf.semantic.search"
+	}
 	if len(tc) > 0 {
 		if !slices.Contains(i.Scopes, "ouf.semantic.discovery") {
 			return orchestration.Result{}, ErrScope
@@ -546,25 +558,73 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 			return nil
 		},
 	}
+	if tool == TableAssess && len(tc) > 0 {
+		return w.semanticAttempt(ctx, invocation, orchestration.Assess)
+	}
+	if tool == "semantic.discovery.adopt" {
+		return w.semanticAttempt(ctx, invocation, orchestration.Adopt)
+	}
 	result, err := w.Service.Call(ctx, invocation)
-	if err == nil && (csvPublication || len(tc) > 0) && result.Problem != nil {
+	if err == nil && csvPublication && result.Problem != nil {
 		if refusal := CSVRejection(0, result.Problem.Status, result.Problem.Code); refusal != nil {
 			return result, refusal
 		}
 	}
-	if tool != TableAssess || len(tc) == 0 || result.AttemptID == uuid.Nil {
-		return result, err
-	}
-	// The owner key includes the original target ordinal, revision and candidate.
-	// Local replay contains no evidence. Recover the exact receipt, never renew it.
-	obs := result.Observation
-	if errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) || obs.Reason == "OWNER_TIMEOUT" || result.Replay && result.AttemptState == "SUCCEEDED" {
-		if obs.Reason == "RETRY_WINDOW_UNAVAILABLE" || obs.Due.After(w.now()) {
+	return result, err
+}
+
+// Walk durable admissions in order. Only DecideAttempt can advance the
+// transport slot. Each invocation still checks policy and the same epoch.
+func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invocation, op orchestration.AttemptOperation) (orchestration.Result, error) {
+	end := w.now().Add(batchBudget)
+	for n := 1; n <= MaxRetryAttempts; n++ {
+		if len(in.TableContext) > 0 {
+			in.CSVSemanticAttempt = n
+			in.CSVSemanticBackoff = batchBackoff(n)
+		}
+		result, err := w.Service.Call(ctx, in)
+		now := w.now()
+		obs := result.Observation
+		if n == 1 && !obs.At.IsZero() {
+			end = obs.At.Add(batchBudget)
+		}
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{
+			Operation: op, Result: result, Err: err, Now: now,
+			Number: n, Limit: MaxRetryAttempts, Deadline: end, Timeout: in.Timeout,
+		})
+		switch decision.Action {
+		case orchestration.Accept:
+			return result, nil
+		case orchestration.ReadReceipt:
+			return result, ErrTableAdoptionReceiptRequired
+		case orchestration.Wait:
+			obs.Due = decision.Due
+			if obs.Reason == "" {
+				obs.Reason = "TRANSIENT_OWNER_WAIT"
+			}
+			result.Observation = obs
+			if op == orchestration.Adopt && decision.Uncertain {
+				return result, ErrTableAdoptionReceiptRequired
+			}
+			return result, &BatchMandateError{Observation: obs}
+		case orchestration.Retry:
+			if len(in.TableContext) == 0 || result.AttemptID == uuid.Nil {
+				return result, ErrConflict
+			}
+			in.CorrelationID = uuid.NewString()
+		default:
+			if decision.Diagnosis != nil {
+				return result, decision.Diagnosis
+			}
+			if err != nil {
+				return result, err
+			}
+			// A terminal problem may also contain Retry-After. Only Wait can
+			// issue a timed continuation.
+			obs.Due = time.Time{}
+			result.Observation = obs
 			return result, &BatchMandateError{Observation: obs}
 		}
-		invocation.CSVAssessmentReceipt = result.AttemptID
-		invocation.CorrelationID = uuid.NewString()
-		return w.Service.Call(ctx, invocation)
 	}
-	return result, err
+	return orchestration.Result{}, ErrCapacity
 }

@@ -156,6 +156,9 @@ func ObserveOwner(response GatewayResponse, callErr error, now time.Time) OwnerO
 	case callErr != nil:
 		o.Code = "OWNER_OUTCOME_UNCERTAIN"
 	}
+	if response.CredentialWait {
+		o.Reason = CredentialWait
+	}
 	var body map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(response.Body))
 	decoder.UseNumber()
@@ -163,6 +166,9 @@ func ObserveOwner(response GatewayResponse, callErr error, now time.Time) OwnerO
 	due, valid := OwnerDue(body, now, floor, header)
 	if !valid {
 		o.Reason = "RETRY_WINDOW_UNAVAILABLE"
+		if response.CredentialWait {
+			o.Reason = CredentialClockInvalid
+		}
 		return o
 	}
 	// Round up once at observation time to PostgreSQL timestamp precision.

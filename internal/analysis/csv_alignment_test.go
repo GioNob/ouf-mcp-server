@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/authorization"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
@@ -72,20 +74,201 @@ func TestCSVInteractiveCanonical(t *testing.T) {
 	if call.RequestHash != want || call.OperationClass != "COMMAND" || call.CapabilityID != "ouf.semantic.discovery.assess" || string(call.TableContext) != string(tc) {
 		t.Error("wrong assessment envelope or digest")
 	}
-	bridge.calls = nil
-	bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
-		if len(bridge.calls) == 1 {
-			return orchestration.GatewayResponse{}, orchestration.ErrIdempotencyOutcomeUnknown
+
+	for _, mode := range []string{"rate", "running", "success"} {
+		t.Run(mode, func(t *testing.T) {
+			bridge.calls = nil
+			now := time.Now()
+			w.Now = func() time.Time { return now }
+			key := uuid.NewString()
+			bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				if len(bridge.calls) == 1 {
+					switch mode {
+					case "rate":
+						return orchestration.GatewayResponse{Status: 429, RetryAfter: "90", Problem: &orchestration.Problem{Status: 429, Code: "RATE_LIMITED"}}, nil
+					case "running":
+						return orchestration.GatewayResponse{}, orchestration.ErrIdempotencyOutcomeUnknown
+					}
+				}
+				return bridge.reply, nil
+			}
+			run := func() (orchestration.Result, error) {
+				return w.callTableReview(t.Context(), i, "checksum", decisionEpoch(bridge.decision), TableAssess, previewObject(args), key, tc)
+			}
+			first, err := run()
+			if len(bridge.calls) != 1 {
+				t.Fatal("second dispatch while running", err)
+			}
+			if mode != "success" {
+				var wait *BatchMandateError
+				if !errors.As(err, &wait) || !wait.Observation.Due.After(now) {
+					t.Fatal("missing wait", err)
+				}
+				if mode == "rate" && wait.Observation.Due.Before(now.Add(90*time.Second)) {
+					t.Fatal("shortened Retry-After")
+				}
+				due := wait.Observation.Due
+				early, err := run()
+				if !early.Replay || !errors.As(err, &wait) || len(early.Body) != 0 || len(bridge.calls) != 1 || wait.Observation.Due.Before(due) {
+					t.Fatal("early replay", early, err)
+				}
+				now = due.Add(time.Second)
+				if mode == "running" {
+					active, err := run()
+					if !errors.As(err, &wait) || active.AttemptState != "RUNNING" || len(bridge.calls) != 1 || !wait.Observation.Due.After(now) {
+						t.Fatal("active lease", err)
+					}
+					bridge.Attempt(first.AttemptID).AttemptState = "UNKNOWN"
+					now = wait.Observation.Due.Add(time.Second)
+				}
+			}
+			for n := 2; n <= 3; n++ {
+				out, err := run()
+				if err != nil || len(out.Body) == 0 || len(bridge.calls) != n {
+					t.Fatal("recover receipt", n, err, out.AttemptState)
+				}
+			}
+			for _, retry := range bridge.calls {
+				if retry.IdempotencyKey != key || retry.RequestHash != call.RequestHash || string(retry.TableContext) != string(call.TableContext) || string(retry.Arguments) != string(call.Arguments) {
+					t.Fatal("assessment changed")
+				}
+			}
+			bridge.Attempt(first.AttemptID).Observation.At = now.Add(-25 * time.Hour)
+			if _, err := run(); !errors.Is(err, ErrCapacity) || len(bridge.calls) != 3 {
+				t.Fatal("renewed budget", err)
+			}
+		})
+	}
+}
+
+type historicalPolicy struct {
+	authorization.ActivePolicyBundle
+}
+
+func (p historicalPolicy) FetchActive(context.Context) (authorization.ActivePolicyBundle, error) {
+	return p.ActivePolicyBundle, nil
+}
+
+func TestXLSXAssessmentWithV2(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	snap, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	const id = "ouf.semantic.search"
+	policy := authorization.NewCache(historicalPolicy{authorization.ActivePolicyBundle{BundleID: "old", BundleVersion: 1, ActivatedAt: now, Bundle: authorization.PolicyBundle{
+		BundleID: "old", Version: 1, PublishedAt: now, Capabilities: []authorization.CapabilityDescriptor{{CapabilityID: id, Operation: "READ", RequiredScope: id, AllowedActors: []string{"HUMAN"}}},
+		Grants: []authorization.Grant{{GrantID: "old", CapabilityID: id, SubjectID: "user", TenantID: "tenant", ValidFrom: now.Add(-time.Hour), ValidUntil: now.Add(time.Hour)}},
+	}}})
+	if err := policy.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	i := orchestration.Identity{Issuer: "issuer", Audience: "gateway", AuthenticationContextRef: "1", ServicePrincipalID: "mcp", PrincipalID: "user", TenantID: "tenant", ActorType: "HUMAN", Delegation: "test", Scopes: []string{id}}
+	b := &tableAdoptionBridge{reply: orchestration.GatewayResponse{Status: 200, Body: []byte(`{"verdict":"INCOMPATIBLE","reasonCodes":["NO_FIT"]}`)}}
+	w := BatchWorker{Manifest: snap, Service: &orchestration.Service{Auth: policy, Admission: b, Gateway: b, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+	catalog := strings.Repeat("c", 64)
+	t.Setenv(TableCatalogSetting, catalog)
+	d := TableDraft{AnalysisID: strings.Repeat("a", 64), CatalogHash: catalog, RowClass: TableRowClass{ClassRef: "urn:class"}, Start: BatchStart{Epoch: Digest([]any{"old", 1}), Profile: Profile{UnitRef: "sheet:1", Version: 1}}}
+	in := TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: 1, Candidate: TableCandidateRef{TermRef: "urn:term"}, Target: tableTarget(0, d.RowClass.ClassRef, "urn:term")}
+	_, err = w.AssessTableTarget(t.Context(), i, "sum", d, TableWorkItem{}, TableWorkOption{TermRef: "urn:term"}, in)
+	if err != nil || len(b.calls) != 1 || b.calls[0].OperationClass != "READ" || len(b.calls[0].TableContext) != 0 || !strings.Contains(string(b.calls[0].Arguments), `"identity"`) {
+		t.Fatal("historical policy", err)
+	}
+}
+
+func interactiveCSV(t *testing.T) (TableDraft, []TableReviewItem, *manifest.Snapshot, orchestration.Identity, context.Context) {
+	t.Helper()
+	d, items, _ := csvFixture(t)
+	t.Setenv(FileUnitBatchSetting, "true")
+	snap, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := orchestration.Identity{PrincipalID: "user", ServicePrincipalID: "mcp", TenantID: d.Start.CSV.Pin.Tenant, ActorType: "HUMAN", Delegation: "test", Scopes: []string{"ouf.semantic.discovery", "ouf.managed-source.preview"}}
+	d.Start.Authority = BatchAuthorityBinding(i)
+	m := BatchMandate{StartRef: uuid.NewString(), Ref: uuid.NewString(), Generation: 1, Version: 1, State: "ACTIVE"}
+	m.Binding = testCSVActiveBinding(m, d.Start.ID, time.Now())
+	raw, _ := json.Marshal(BatchStartBinding{Installation: "fixture", Workload: "mcp", Issuer: "issuer", Scope: i.Scopes, TableDiscoveryVersion: 1, TableMandate: true})
+	m.StartBinding = base64.RawURLEncoding.EncodeToString(raw) + "." + strings.Repeat("A", 43)
+	d.Start.Mandate = m
+	ctx := WithBatchMandateGateway(t.Context(), tableReviewMandateCheck{view: m.BoundView(), onRead: func() {}})
+	return d, items, snap, i, ctx
+}
+
+func TestCSVAssessmentReceiptAfterRestart(t *testing.T) {
+	d, items, snap, i, ctx := interactiveCSV(t)
+	pub := items[0].Disposition.Publication
+	in := TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, Candidate: TableCandidateRef{TermRef: pub.RevisionID}, Target: tableTarget(0, d.RowClass.ClassRef, pub.SemanticID)}
+	in.Target.Transform.ID = "IDENTITY"
+	b := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+	now := time.Now()
+	expiry := now.Add(time.Hour)
+	want := TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:csv", BindingHash: strings.Repeat("a", 64), ExpiresAt: expiry, Evidence: []json.RawMessage{json.RawMessage("{}")}}
+	var requests []orchestration.GatewayRequest
+	b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if r.RowOperation == orchestration.RowPin {
+			body, _ := json.Marshal(d.Start.CSV.Pin)
+			return orchestration.GatewayResponse{Body: body, Status: 200}, nil
 		}
-		return bridge.reply, nil
+		requests = append(requests, r)
+		if len(requests) == 1 {
+			return orchestration.GatewayResponse{Status: 429, RetryAfter: "90", Problem: &orchestration.Problem{Status: 429, Code: "RATE_LIMITED"}}, nil
+		}
+		body, _ := json.Marshal(want)
+		return orchestration.GatewayResponse{Body: body, Status: 200}, nil
 	}
-	_, err = w.callTableReview(t.Context(), i, "checksum", decisionEpoch(bridge.decision), TableAssess, previewObject(args), call.IdempotencyKey, tc)
-	if err != nil || len(bridge.calls) != 2 {
-		t.Fatal("lost interactive assessment", err)
+	run := func() (TableCandidate, error) {
+		w := BatchWorker{Manifest: snap, Now: func() time.Time { return now }, Service: &orchestration.Service{Auth: b, Admission: b, Gateway: b, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+		return w.AssessTableTarget(ctx, i, "sum", d, TableWorkItem{}, TableWorkOption{TermRef: pub.SemanticID, Publication: pub}, in)
 	}
-	for _, retry := range bridge.calls {
-		if retry.IdempotencyKey != call.IdempotencyKey || retry.RequestHash != call.RequestHash || string(retry.TableContext) != string(call.TableContext) {
-			t.Fatal("assessment changed")
+	for range 2 {
+		_, err := run()
+		var wait *BatchMandateError
+		if !errors.As(err, &wait) || len(requests) != 1 || wait.Observation.Due.Before(now.Add(90*time.Second)) {
+			t.Fatal("missing wait", err)
+		}
+	}
+	now = now.Add(91 * time.Second)
+	for n := 2; n <= 3; n++ {
+		got, err := run()
+		if err != nil || len(requests) != n || got.AssessRef != want.AssessRef || !got.ExpiresAt.Equal(expiry) || requests[n-1].IdempotencyKey != requests[0].IdempotencyKey || requests[n-1].RequestHash != requests[0].RequestHash {
+			t.Fatal("receipt changed", n, err)
+		}
+	}
+}
+
+func TestCSVAdoptionRefusals(t *testing.T) {
+	d, _, snap, i, ctx := interactiveCSV(t)
+	candidate := TableCandidate{TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:1", ExpiresAt: time.Now().Add(time.Hour)}, AssessmentBinding: tableAssessmentBinding(d.Start, d.RowClass.ClassRef, d.CatalogHash)}
+	for _, tc := range []struct {
+		status int
+		want   error
+	}{{0, ErrServiceCredential}, {401, ErrServiceCredential}, {400, ErrServiceCredential}, {400, ErrCSVShape}, {404, ErrUnavailable}, {501, ErrUnavailable}} {
+		b := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+		calls := 0
+		b.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			if req.RowOperation == orchestration.RowPin {
+				raw, _ := json.Marshal(d.Start.CSV.Pin)
+				return orchestration.GatewayResponse{Status: 200, Body: raw}, nil
+			}
+			if req.CapabilityID != "ouf.semantic.discovery.adopt" {
+				t.Fatal("unexpected receipt read", tc.status)
+			}
+			calls++
+			if tc.status == 0 {
+				return orchestration.GatewayResponse{}, tc.want
+			}
+			return orchestration.GatewayResponse{Status: tc.status, Problem: &orchestration.Problem{Status: tc.status, Code: tc.want.Error()}}, nil
+		}
+		w := BatchWorker{Manifest: snap, Service: &orchestration.Service{Auth: b, Admission: b, Gateway: b, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+		key := uuid.NewString()
+		for range 2 {
+			_, err := w.AdoptTableAssessment(ctx, i, "sum", d, 0, candidate, key)
+			if !errors.Is(err, tc.want) || TableErrorCode(err) != tc.want.Error() || calls != 1 {
+				t.Errorf("%d: %v, %d commands", tc.status, err, calls)
+			}
 		}
 	}
 }

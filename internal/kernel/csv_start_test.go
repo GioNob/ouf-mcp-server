@@ -16,27 +16,27 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/attemptledger"
 	"github.com/google/uuid"
 )
 
 type csvStore struct {
-	preview         []analysis.BatchPreviewColumn
-	pinWait         time.Time
-	crashAt         string
-	deniedProposal  bool
-	dropRefusal     bool
-	recordedRefusal string
-	proposalSlot    string
-	pinReads        int
-	firstPin        string
-	sourceSeen      bool
+	preview        []analysis.BatchPreviewColumn
+	pinWait        time.Time
+	crashAt        string
+	deniedProposal bool
+	dropRefusal    bool
+	attemptledger.Ledger
+	proposalID uuid.UUID
+	pinReads   int
+	firstPin   string
+	sourceSeen bool
 	*batchSDKStore
-	draft            analysis.TableDraft
-	items            []analysis.TableReviewItem
-	head             *analysis.CSVRevision
-	firstOpenKey     string
-	firstOpenID      uuid.UUID
-	firstObservation orchestration.OwnerObservation
+	draft        analysis.TableDraft
+	items        []analysis.TableReviewItem
+	head         *analysis.CSVRevision
+	firstOpenKey string
+	firstOpenID  uuid.UUID
 }
 
 func (s *csvStore) SaveBatchPreviewPage(_ context.Context, _ analysis.Scope, _, _, _ string, _ analysis.Profile, _ int, cols []analysis.BatchPreviewColumn) error {
@@ -45,10 +45,7 @@ func (s *csvStore) SaveBatchPreviewPage(_ context.Context, _ analysis.Scope, _, 
 }
 func (s *csvStore) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
 	if in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" {
-		if s.recordedRefusal != "" && s.recordedRefusal == in.IdempotencyKey {
-			return orchestration.AdmissionDecision{Replay: true, AttemptState: "FAILED", Observation: orchestration.OwnerObservation{Status: 422, Code: "DUPLICATE_DEFAULT"}}, nil
-		}
-		s.proposalSlot = in.IdempotencyKey
+		s.proposalID = in.AttemptID
 	}
 	if in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" && s.deniedProposal {
 		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "TOOL_SELECTION_STALL", "EQUIVALENT_ATTEMPTS", time.Now(), time.Now().Add(time.Minute))
@@ -71,14 +68,17 @@ func (s *csvStore) Reserve(ctx context.Context, in orchestration.AdmissionReques
 	}
 	if in.CapabilityID == "ouf.managed-source.onboarding.create" {
 		if s.firstOpenKey == in.IdempotencyKey {
-			return orchestration.AdmissionDecision{AttemptID: s.firstOpenID, Observation: s.firstObservation}, orchestration.ErrIdempotencyOutcomeUnknown
+			row := s.Attempt(s.firstOpenID)
+			if row.AttemptState == "RUNNING" && !time.Now().Before(row.Observation.Due) {
+				row.AttemptState = "UNKNOWN" // simulate maintenance after lease expiry
+			}
 		}
 		if s.firstOpenKey == "" {
 			s.firstOpenKey = in.IdempotencyKey
 			s.firstOpenID = in.AttemptID
 		}
 	}
-	return s.batchSDKStore.Reserve(ctx, in)
+	return s.Ledger.Reserve(ctx, in)
 }
 func (s *csvStore) CommitBatchMandate(ctx context.Context, id string, m analysis.BatchMandate, v analysis.BatchMandateView, now time.Time) error {
 	if err := s.batchSDKStore.CommitBatchMandate(ctx, id, m, v, now); err != nil {
@@ -96,7 +96,6 @@ func (s *csvStore) CSVSnapshot(_ context.Context, _ analysis.Scope, id, _ string
 func (s *csvStore) SaveCSV(_ context.Context, _ analysis.Scope, _ string, d analysis.TableDraft, prev *analysis.CSVRevision, next analysis.CSVRevision) error {
 	if s.dropRefusal && next.State == analysis.CSVRefused {
 		s.dropRefusal = false
-		s.recordedRefusal = s.proposalSlot
 		return context.Canceled
 	}
 	if d.Revision != s.draft.Revision {
@@ -138,10 +137,14 @@ func (m csvMandate) Read(context.Context, analysis.BatchMandateKey) (analysis.Ba
 	return m.view, nil
 }
 
-type pausedMandate struct{ csvMandate }
+type pausedMandate struct {
+	csvMandate
+	calls int
+}
 
-func (m pausedMandate) Read(context.Context, analysis.BatchMandateKey) (analysis.BatchMandateView, error) {
-	return analysis.BatchMandateView{}, &analysis.BatchMandateError{Observation: orchestration.OwnerObservation{Status: 503, Code: "ANALYSIS_CLOCK_UNVERIFIED", Due: time.Now().Add(time.Minute)}}
+func (m *pausedMandate) Read(context.Context, analysis.BatchMandateKey) (analysis.BatchMandateView, error) {
+	m.calls++
+	return analysis.BatchMandateView{}, &analysis.BatchMandateError{Observation: orchestration.OwnerObservation{Status: 503, Code: "ANALYSIS_CLOCK_UNVERIFIED", Due: time.Now().Add(time.Duration(m.calls) * time.Minute)}}
 }
 
 type csvAuth struct{}
@@ -150,10 +153,10 @@ func (csvAuth) Authorize(_ context.Context, r orchestration.AuthorizationRequest
 	return orchestration.AuthorizationDecision{Allowed: slices.Contains(r.Identity.Scopes, r.CapabilityID), DecisionRef: "fixture"}, nil
 }
 func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
-	for _, scenario := range []string{"normal", "lost", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "window", "postgres"} {
+	for _, scenario := range []string{"normal", "lost", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres"} {
 		t.Run(scenario, func(t *testing.T) {
 			lost := scenario == "lost"
-			rejected := scenario == "oversize" || scenario == "refused" || scenario == "refused-after-crash"
+			rejected := scenario == "iam" || scenario == "oversize" || scenario == "refused" || scenario == "refused-after-crash"
 			if scenario == "postgres" && os.Getenv("MCP_TEST_DATABASE_URL") == "" {
 				t.Skip("requires isolated PostgreSQL")
 			}
@@ -187,6 +190,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			prop.SemanticID = doc.Plan.Leaves[0].Target["propertyIri"].(string)
 			prop.RevisionID = uuid.NewString()
 			proposals, reads := 0, 0
+			var tokenKey string
 			snapshot, err := manifest.Load()
 			if err != nil {
 				t.Fatal(err)
@@ -257,6 +261,28 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					if store.head.RequestHash != "sha256:"+analysis.BatchEvidenceHash(canonical) {
 						t.Error("CSV proposal digest does not match RowIntent.original")
 					}
+					if scenario == "uncertain-iam" {
+						if tokenKey == "" {
+							tokenKey = r.IdempotencyKey
+							return orchestration.GatewayResponse{}, io.ErrUnexpectedEOF
+						}
+						if r.IdempotencyKey != tokenKey {
+							t.Fatal("lost original key")
+						}
+						if store.head.Dispatches == 2 {
+							return orchestration.GatewayResponse{CredentialWait: true, Status: 503, RetryAfter: "60", Problem: &orchestration.Problem{Status: 503, Code: "ANALYSIS_AUTHORITY_UNAVAILABLE"}}, nil
+						}
+						return orchestration.GatewayResponse{Status: 422, Problem: &orchestration.Problem{Status: 422, Code: "CSV_REQUEST_SHAPE_REJECTED"}}, nil
+					}
+					if scenario == "iam" && proposals == 0 {
+						if tokenKey == "" {
+							tokenKey = r.IdempotencyKey
+							return orchestration.GatewayResponse{CredentialWait: true, Status: 429, RetryAfter: "60", Problem: &orchestration.Problem{Status: 429, Code: "ANALYSIS_AUTHORITY_UNAVAILABLE"}}, nil
+						}
+						if r.IdempotencyKey != tokenKey {
+							t.Fatal("owner key changed after token wait")
+						}
+					}
 					proposals++
 					if proposals == 1 {
 						firstBody, firstKey = string(r.Arguments), r.IdempotencyKey
@@ -268,7 +294,9 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 							r.AuthorizationDecisionRef = strings.Repeat("x", 2<<20)
 							return client.Execute(t.Context(), r, time.Second)
 						}
-						return orchestration.GatewayResponse{Status: 422, Problem: &orchestration.Problem{Status: 422, Code: "DUPLICATE_DEFAULT"}}, nil
+						// HTTP normalizes the owner code before orchestration sees it.
+						reason := analysis.CSVRejection(r.RowOperation, 422, "DUPLICATE_DEFAULT")
+						return orchestration.GatewayResponse{Status: 422, Problem: &orchestration.Problem{Status: 422, Code: reason.Error()}}, nil
 					}
 					if lost && (firstKey != r.IdempotencyKey || firstBody != string(r.Arguments)) {
 						t.Fatal("proposal changed across retry")
@@ -363,6 +391,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				}
 				rejectShape = false
 				store.firstOpenKey = ""
+				store.Ledger = attemptledger.Ledger{} // independent invalid-shape fixture
 			})
 			var id string
 			for round := range 2 {
@@ -373,17 +402,21 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 						t.Fatal("lost create not paused", err)
 					}
 					// Restart while paused and after exhaustion must not dispatch.
-					store.firstObservation = orchestration.OwnerObservation{At: time.Now(), Due: pause.Due}
+					savedOpen := store.Attempt(store.firstOpenID)
+					if !savedOpen.Observation.Due.Equal(pause.Due) {
+						t.Fatal("missing recorded wait")
+					}
 					_, early := coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
 					if saved, ok := early.(*analysis.CSVOpeningWait); !ok || !saved.Due.Equal(pause.Due) || creates != 1 {
 						t.Fatal("lost persisted clock", early, creates)
 					}
-					store.firstObservation = orchestration.OwnerObservation{At: time.Now().Add(-25 * time.Hour)}
+					savedOpen.Observation.At = time.Now().Add(-25 * time.Hour)
 					_, expired := coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
 					if !errors.Is(expired, analysis.ErrCapacity) || creates != 1 {
 						t.Fatal("budget renewed", expired, creates)
 					}
-					store.firstObservation = orchestration.OwnerObservation{At: time.Now().Add(-time.Minute)}
+					savedOpen.Observation.At = time.Now().Add(-time.Minute)
+					savedOpen.Observation.Due = time.Time{}
 					// Reopen the prior admission as UNKNOWN after the saved wait.
 					start, err = coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
 				}
@@ -465,8 +498,32 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					initialPins = store.pinReads
 				}
 				checkPins()
+				if scenario == "uncertain-iam" {
+					if e != nil || rev.State != analysis.CSVUncertain {
+						t.Fatal("expected lost dispatch", e)
+					}
+					store.head.Due = time.Time{}
+					rev, e = coordinator.CSVStep(bound, identity, start, nil)
+					if e != nil || rev.State != analysis.CSVUncertain || !rev.EarlierUnknown || rev.Due.Before(time.Now().Add(59*time.Second)) || store.Attempt(store.proposalID).AttemptState != "FAILED" {
+						t.Fatal("lost earlier uncertainty at issuer", e)
+					}
+					store.head.Due = time.Time{}
+					rev, e = coordinator.CSVStep(bound, identity, start, nil)
+					if !errors.Is(e, analysis.ErrCSVShape) || rev.Delivery != analysis.DeliveryUncertain || rev.Admit(uuid.NewString(), "correction") == nil {
+						t.Fatal("new key after unknown", e, rev.Delivery)
+					}
+					return
+				}
+				if scenario == "iam" {
+					if e != nil || rev.State != analysis.CSVPrepared || proposals != 0 || rev.Due.Before(time.Now().Add(59*time.Second)) || rev.EarlierUnknown {
+						t.Fatal("unsent proposal", e, rev.State)
+					}
+					store.head.Due = time.Time{}
+					rev, e = coordinator.CSVStep(bound, identity, start, nil)
+					checkPins()
+				}
 				if scenario == "refused-after-crash" {
-					if e != context.Canceled || proposals != 1 || store.recordedRefusal == "" || !store.head.DispatchOpen {
+					if e != context.Canceled || proposals != 1 || store.Attempt(store.proposalID).Observation.Code != "CSV_REQUEST_SHAPE_REJECTED" || !store.head.DispatchOpen {
 						t.Fatal("crash after recorded refusal", e)
 					}
 					store.head.Due = time.Time{}
@@ -516,10 +573,20 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					store.head = &saved
 					restarted := analysis.Coordinator{Service: service, Store: store, Manifest: snapshot}
 					if scenario == "prepared" {
-						paused := analysis.WithBatchMandateGateway(ctx, pausedMandate{csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()}})
+						reader := &pausedMandate{csvMandate: csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()}}
+						paused := analysis.WithBatchMandateGateway(ctx, reader)
 						waited, err := restarted.CSVStep(paused, identity, start, nil)
 						if err != nil || proposals != 0 || waited.State != analysis.CSVPrepared || store.head.Attempts != 1 || store.head.Due.Before(time.Now().Add(59*time.Second)) {
 							t.Fatal("mandate wait", err)
+						}
+						early, err := restarted.CSVStep(paused, identity, start, nil)
+						if err != nil || reader.calls != 1 || early.Serial != waited.Serial || !early.Due.Equal(waited.Due) {
+							t.Fatal("early mandate read", reader.calls, err)
+						}
+						store.head.Due = time.Time{}
+						later, err := restarted.CSVStep(paused, identity, start, nil)
+						if err != nil || reader.calls != 2 || later.Attempts != 2 || later.Due.Before(time.Now().Add(119*time.Second)) || proposals != 0 {
+							t.Fatal("lost longer mandate wait", err)
 						}
 						store.head.Due = time.Time{}
 					}

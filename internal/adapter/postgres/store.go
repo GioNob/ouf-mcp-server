@@ -212,11 +212,12 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 		var obs orchestration.OwnerObservation
 		var due *time.Time
 		var admittedAt time.Time
-		if err = tx.QueryRow(ctx, `select state,replay_result_id,coalesce(outcome_code,''),owner_due,owner_due_reason,owner_code,owner_status,admitted_at
+		if err = tx.QueryRow(ctx, `select state,replay_result_id,coalesce(outcome_code,''),owner_due,
+			case when state='FAILED' and dispatch_state='NOT_DISPATCHED' then 'NOT_DISPATCHED' else owner_due_reason end,owner_code,owner_status,admitted_at
 			from ouf_mcp.tool_attempt where attempt_id=$1`, existingID).Scan(&state, &resultID, &outcomeCode, &due, &obs.Reason, &obs.Code, &obs.Status, &admittedAt); err != nil {
 			return orchestration.AdmissionDecision{}, err
 		}
-		if in.CapabilityID == "ouf.managed-source.onboarding.create" {
+		if in.CapabilityID == "ouf.managed-source.onboarding.create" || in.CapabilityID == "ouf.semantic.discovery.assess" || in.CapabilityID == "ouf.semantic.discovery.adopt" {
 			obs.At = admittedAt
 		}
 		if due != nil {
@@ -341,7 +342,11 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 		return orchestration.AdmissionDecision{}, err
 	}
 	if blocking > 0 {
-		if in.BatchDiscovery || in.CapabilityID == "ouf.managed-source.onboarding.create" && strings.HasPrefix(in.IdempotencyKey, "csv-create-receipt:") || in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" && strings.HasPrefix(in.IdempotencyKey, "csv-propose:") {
+		if in.BatchDiscovery ||
+			in.CapabilityID == "ouf.semantic.discovery.assess" && strings.HasPrefix(in.IdempotencyKey, "csv-assess-receipt:") ||
+			in.CapabilityID == "ouf.semantic.discovery.adopt" && strings.HasPrefix(in.IdempotencyKey, "csv-adopt-retry:") ||
+			in.CapabilityID == "ouf.managed-source.onboarding.create" && strings.HasPrefix(in.IdempotencyKey, "csv-create-receipt:") ||
+			in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" && strings.HasPrefix(in.IdempotencyKey, "csv-propose:") {
 			return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(ErrGroupLocked,
 				"ADMISSION_WINDOW_WAIT", "EQUIVALENT_ATTEMPTS", now, windowEnd)
 		}

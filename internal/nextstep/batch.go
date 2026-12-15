@@ -184,6 +184,11 @@ func (e Engine) BatchPageNext(args Object, expired bool) Object {
 	return BatchBlock(BatchUnavailable)
 }
 
+// TableAdoptNext resumes only a proven non-dispatch with its original commandKey.
+func (e Engine) TableAdoptNext(args Object) Object {
+	return e.batchCall("TRANSIENT_OWNER_WAIT", "semantic.discovery.adopt", args, nil)
+}
+
 func (e Engine) TableAssessNext(reason string, args Object) Object {
 	const tool = "semantic.discovery.assess"
 	if e.Valid != nil && e.Valid(tool, args) {

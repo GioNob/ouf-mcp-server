@@ -38,11 +38,11 @@ var ErrNotFound = errors.New("ANALYSIS_NOT_FOUND")
 var ErrReplanState = errors.New("ANALYSIS_REPLAN_NOT_ALLOWED")
 var ErrKeyReuse = errors.New("IDEMPOTENCY_KEY_REUSE")
 var ErrConflict = errors.New("ANALYSIS_REVISION_CONFLICT")
-var ErrCapacity = errors.New("ANALYSIS_CAPACITY_HELD")
-var ErrCSVShape = errors.New("CSV_REQUEST_SHAPE_REJECTED")
-var ErrServiceCredential = errors.New("SERVICE_CREDENTIAL_REJECTED")
+var ErrCapacity = orchestration.ErrAttemptBudget
+var ErrCSVShape = orchestration.ErrCSVShape
+var ErrServiceCredential = orchestration.ErrServiceCredential
 var ErrCSVVocabulary = errors.New("CSV_VOCABULARY_UNVERIFIED")
-var ErrUnavailable = errors.New("ANALYSIS_CAPABILITY_INACTIVE")
+var ErrUnavailable = orchestration.ErrCapabilityInactive
 var ErrFenced = errors.New("ANALYSIS_STALE_EXECUTION")
 
 type Scope struct{ Service, Principal, Tenant string }

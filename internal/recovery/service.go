@@ -5,12 +5,13 @@ import (
 	"errors"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
 
 var ErrInvalidOwnerEvidence = errors.New("invalid owner recovery evidence")
-var ErrRouteUnavailable = errors.New("RECOVERY_ROUTE_UNAVAILABLE")
-var ErrCredentialRejected = errors.New("SERVICE_CREDENTIAL_REJECTED")
+var ErrRouteUnavailable = orchestration.ErrRecoveryRoute
+var ErrCredentialRejected = orchestration.ErrServiceCredential
 
 type Candidate struct {
 	AttemptID                                            uuid.UUID
@@ -57,24 +58,20 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 	result := Result{Claimed: len(candidates)}
 	for _, candidate := range candidates {
 		evidence, queryErr := s.Owner.QueryOutcome(ctx, OwnerQuery{candidate.BackendRequestID, candidate.Owner, candidate.CapabilityID, candidate.CorrelationID})
-		// Only a local, permanent failure can suspend generic recovery.
-		// Owner-supplied UNRESOLVED is never terminal evidence.
-		var terminal error
-		switch {
-		case errors.Is(queryErr, ErrRouteUnavailable):
-			terminal = ErrRouteUnavailable
-		case errors.Is(queryErr, ErrCredentialRejected):
-			terminal = ErrCredentialRejected
-		}
-		if terminal != nil {
-			evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNRESOLVED", OutcomeCode: terminal.Error()}
-		} else if queryErr != nil {
-			evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNKNOWN", OutcomeCode: "OWNER_QUERY_UNAVAILABLE"}
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Maintenance, Now: now, Err: queryErr,
+			Result: orchestration.Result{Observation: orchestration.OwnerObservation{Code: evidence.Outcome}}})
+		switch decision.Action {
+		case orchestration.Stop:
+			if decision.Diagnosis == nil {
+				return result, ErrInvalidOwnerEvidence
+			}
+			evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNRESOLVED", OutcomeCode: decision.Diagnosis.Error()}
+		case orchestration.Wait:
+			if queryErr != nil {
+				evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNKNOWN", OutcomeCode: "OWNER_QUERY_UNAVAILABLE"}
+			}
 		}
 		if evidence.BackendRequestID != candidate.BackendRequestID {
-			return result, ErrInvalidOwnerEvidence
-		}
-		if terminal == nil && evidence.Outcome != "SUCCEEDED" && evidence.Outcome != "FAILED" && evidence.Outcome != "NOT_DISPATCHED" && evidence.Outcome != "UNKNOWN" {
 			return result, ErrInvalidOwnerEvidence
 		}
 		if err = s.Store.ApplyOwnerEvidence(ctx, candidate.AttemptID, s.WorkerID, evidence); err != nil {

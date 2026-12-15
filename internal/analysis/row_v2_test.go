@@ -124,8 +124,11 @@ func (b *rowTimeoutBridge) SettleSourceAPIDispatch(_ context.Context, _ orchestr
 	return nil
 }
 
-func (b *rowTimeoutBridge) Reserve(_ context.Context, req orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
-	d := orchestration.AdmissionDecision{AttemptID: req.AttemptID}
+func (b *rowTimeoutBridge) Reserve(ctx context.Context, req orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
+	d, err := b.Ledger.Reserve(ctx, req)
+	if err != nil {
+		return d, err
+	}
 	if req.OperationClass == "READ" {
 		d.SourceAPIRead = &orchestration.SourceAPIReadBudget{}
 	}

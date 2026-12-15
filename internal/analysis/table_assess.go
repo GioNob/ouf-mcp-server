@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
-	"github.com/google/uuid"
 )
 
 type TableAssessInput struct {
@@ -77,23 +76,14 @@ func (w BatchWorker) AdoptTableAssessment(ctx context.Context, i orchestration.I
 	if errors.Is(err, orchestration.ErrIdempotencyConflict) {
 		return nil, ErrKeyReuse
 	}
-	read := result.Replay && result.AttemptState != "FAILED" || errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) ||
-		result.Observation.Status == http.StatusRequestTimeout || result.Observation.Reason == "OWNER_TIMEOUT" ||
-		err != nil && result.AttemptID != uuid.Nil
-	if read {
+	if errors.Is(err, ErrTableAdoptionReceiptRequired) {
 		if result.Observation.Due.After(w.now()) || result.Observation.Reason == "RETRY_WINDOW_UNAVAILABLE" {
 			return nil, ErrTableAdoptionReceiptRequired
 		}
 		return w.ReconcileTableAdoption(ctx, i, sum, d, ordinal, candidate, commandKey)
 	}
-	if result.Replay && result.AttemptState == "FAILED" {
-		return nil, &BatchMandateError{Observation: result.Observation}
-	}
 	if err != nil {
 		return nil, err
-	}
-	if result.Problem != nil {
-		return nil, &BatchMandateError{Observation: result.Observation}
 	}
 	if tableReviewResponse(&job, false, result.Body) != "" {
 		return nil, ErrTableAdoptionReceiptRequired

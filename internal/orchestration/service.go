@@ -195,6 +195,8 @@ type Problem struct {
 	PolicyVersion             *int64 `json:"policyVersion,omitempty"`
 }
 type GatewayResponse struct {
+	// Local transport evidence only. Never inferred from an owner problem code.
+	CredentialWait   bool
 	RetryAfter       string
 	Status           int
 	Body             []byte
@@ -226,14 +228,15 @@ func ValidHandoffIssue(identity Identity, operation, key string, raw json.RawMes
 }
 
 type Invocation struct {
-	CSVPublication       bool
-	CSVProposalAttempt   int
-	CSVCreateReceipt     uuid.UUID
-	CSVCreateAttempt     int
-	CSVCreateBackoff     time.Duration
-	CSVAssessmentReceipt uuid.UUID
-	TableContext         json.RawMessage
-	BindFileReview       func(json.RawMessage) (json.RawMessage, error)
+	CSVPublication     bool
+	CSVProposalAttempt int
+	CSVCreateReceipt   uuid.UUID
+	CSVCreateAttempt   int
+	CSVCreateBackoff   time.Duration
+	CSVSemanticAttempt int
+	CSVSemanticBackoff time.Duration
+	TableContext       json.RawMessage
+	BindFileReview     func(json.RawMessage) (json.RawMessage, error)
 	// Validate the projection receipt before recording its UUID for replay.
 	RowProjectRef    func([]byte) *uuid.UUID
 	RowOperation     RowOperation
@@ -469,13 +472,22 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			admissionKey = "csv-propose:" + strconv.Itoa(in.CSVProposalAttempt) + ":" + in.IdempotencyKey
 		}
 	}
-	if in.CSVAssessmentReceipt != uuid.Nil {
-		// A single, separately admitted lookup with the original logical key.
-		// TableContext and the delegated command have already been checked above.
-		if in.CapabilityID != "ouf.semantic.discovery.assess" || len(in.TableContext) == 0 || in.IdempotencyKey == "" {
+	if n := in.CSVSemanticAttempt; n != 0 {
+		// Slot two retains the pre-existing receipt key. These local keys
+		// never replace the owner key or the canonical fingerprint.
+		if n < 1 || n > 128 || len(in.TableContext) == 0 || in.IdempotencyKey == "" {
 			return Result{}, ErrUnauthorized
 		}
-		admissionKey = "csv-assess-receipt:" + in.IdempotencyKey
+		if n > 1 {
+			prefix := "csv-assess-receipt:"
+			if in.CapabilityID == "ouf.semantic.discovery.adopt" {
+				prefix = "csv-adopt-retry:"
+			}
+			admissionKey = prefix + in.IdempotencyKey
+			if n > 2 {
+				admissionKey += ":" + strconv.Itoa(n)
+			}
+		}
 	}
 	if in.CSVCreateReceipt != uuid.Nil {
 		// Local slots fence retries. The owner always gets the original key.
@@ -593,12 +605,46 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if csvMutation && (errors.Is(callErr, io.ErrUnexpectedEOF) || errors.Is(callErr, io.EOF)) {
 		callErr = ErrIdempotencyOutcomeUnknown
 	}
-	if uncertainCommand && callErr == nil && response.Status >= 500 && !(csvMutation && response.Status == http.StatusNotImplemented) {
-		// A Gateway failure after forwarding cannot establish whether the owner committed.
+	// Use the very same delivery evidence for the durable ledger and for
+	// the consumer. A service-token 503 never opens a RUNNING owner lease.
+	if in.CSVProposalAttempt > 0 || in.CSVSemanticAttempt > 0 {
+		op := Propose
+		if in.CSVSemanticAttempt > 0 {
+			op = Assess
+			if in.CapabilityID == "ouf.semantic.discovery.adopt" {
+				op = Adopt
+			}
+		}
+		decision := DecideAttempt(AttemptEvent{
+			Operation: op, Now: observation.At, Err: callErr,
+			Result: Result{Observation: observation, Problem: response.Problem, Body: response.Body},
+		})
+		if callErr != nil && decision.Diagnosis != nil {
+			// A typed adapter refusal must also replay as FAILED, even if
+			// it arrived without an HTTP response.
+			status := http.StatusBadRequest
+			switch decision.Diagnosis {
+			case ErrServiceCredential:
+				status = http.StatusUnauthorized
+			case ErrCapabilityInactive:
+				status = http.StatusNotFound
+			}
+			response = GatewayResponse{Status: status, Problem: &Problem{Status: status, Code: decision.Diagnosis.Error()}}
+			observation = ObserveOwner(response, nil, observation.At)
+			callErr = nil
+		} else if callErr == nil && decision.Uncertain && decision.Action != Stop {
+			callErr = ErrIdempotencyOutcomeUnknown
+		}
+	} else if uncertainCommand && callErr == nil && response.Status >= 500 && !response.CredentialWait && !(csvMutation && response.Status == http.StatusNotImplemented) {
 		callErr = ErrIdempotencyOutcomeUnknown
 	}
+	if in.CSVSemanticAttempt > 0 && observation.Reason != CredentialClockInvalid && observation.Reason != "RETRY_WINDOW_UNAVAILABLE" && (callErr != nil || response.CredentialWait || observation.Reason == "TRANSIENT_OWNER_WAIT") {
+		if floor := observation.At.Add(in.CSVSemanticBackoff); floor.After(observation.Due) {
+			observation.Due = floor
+		}
+	}
 	if in.CSVCreateAttempt > 0 && csvMutation && observation.Reason != "RETRY_WINDOW_UNAVAILABLE" &&
-		(errors.Is(callErr, ErrIdempotencyOutcomeUnknown) || observation.Reason == "OWNER_TIMEOUT" || observation.Reason == "TRANSIENT_OWNER_WAIT") {
+		(errors.Is(callErr, ErrIdempotencyOutcomeUnknown) || observation.Reason == "OWNER_TIMEOUT" || observation.Reason == "TRANSIENT_OWNER_WAIT" || response.CredentialWait) {
 		if floor := observation.At.Add(in.CSVCreateBackoff); floor.After(observation.Due) {
 			observation.Due = floor
 		}

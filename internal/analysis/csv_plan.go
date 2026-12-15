@@ -120,7 +120,8 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 				return false
 			}
 		case "HELD":
-			if next.Delivery != r.Delivery {
+			unsent := r.DispatchOpen && !r.EarlierUnknown && !next.DispatchOpen && next.Delivery == DeliveryPrepared
+			if next.Delivery != r.Delivery && !unsent {
 				return false
 			}
 		default:
@@ -129,7 +130,10 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 			}
 		}
 		if next.State == r.State && (r.State == CSVPrepared || r.State == CSVUncertain) {
-			progress = len(next.Verified) > len(r.Verified) || next.Dispatches == r.Dispatches+1
+			// A fenced lease renewal or an active ledger replay reopens the
+			// same slot without consuming a second transport attempt.
+			sameSlot := r.DispatchOpen && next.DispatchOpen && r.State == CSVUncertain && next.Dispatches == r.Dispatches && next.EarlierUnknown == r.EarlierUnknown && !next.Due.IsZero()
+			progress = sameSlot || len(next.Verified) > len(r.Verified) || next.Dispatches == r.Dispatches+1
 		}
 	}
 	if r.State == "VISIBLE" && next.State == r.State && next.OwnerVersion > r.OwnerVersion {

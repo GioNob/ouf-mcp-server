@@ -136,24 +136,7 @@ func mandateObservation(err error) orchestration.OwnerObservation {
 }
 
 func mandateTransient(obs orchestration.OwnerObservation) bool {
-	if obs.Reason == "RETRY_WINDOW_UNAVAILABLE" {
-		return false
-	}
-	switch obs.Status {
-	case 429:
-		return true
-	case 408:
-		return obs.Code == "ANALYSIS_REQUEST_TIMEOUT" || obs.Code == "OWNER_REQUEST_FAILED"
-	case 503:
-		switch obs.Code {
-		case "ANALYSIS_CLOCK_UNVERIFIED", "ANALYSIS_EVIDENCE_UNVERIFIED", "MCP_BATCH_GATEWAY_INTERRUPTED", "ANALYSIS_AUTHORITY_UNAVAILABLE",
-			"ANALYSIS_AUTHORIZATION_UNAVAILABLE", "CURRENT_RIGHTS_UNAVAILABLE", "REGISTRY_UNAVAILABLE",
-			"ANALYSIS_OWNER_OUTCOME_UNCERTAIN", "ANALYSIS_DISCOVERY_RECEIPT_UNVERIFIED",
-			"SEM_BATCH_UNAVAILABLE", "SEM_DISCOVERY_UNAVAILABLE", "SEM_ROW_CLASSES_UNAVAILABLE", "SEM_ASSESS_UNAVAILABLE":
-			return true
-		}
-	}
-	return false
+	return orchestration.MandateTransient(obs)
 }
 
 func (w BatchWorker) checkBatchMandate(ctx context.Context, job BatchWork) ([]BatchWorkResult, time.Time, bool, error) {
