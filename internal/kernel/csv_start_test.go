@@ -1094,7 +1094,7 @@ func testReviewWaits(t *testing.T, ctx context.Context, i orchestration.Identity
 	}
 	i.Scopes = append(slices.Clone(i.Scopes), "ouf.source.analysis.table-review.read", "ouf.source.analysis.table-review.patch", "ouf.source.analysis.table-review.submit", "ouf.source.analysis.table-review.confirm", "ouf.semantic.search")
 	t.Setenv(analysis.TableCatalogSetting, store.draft.CatalogHash)
-	for _, scenario := range []string{"patch", "submit", "confirm", "denied", "availability", "read", "submit-timeout", "confirm-timeout", "submit-window", "confirm-window"} {
+	for _, scenario := range []string{"patch", "submit", "confirm", "denied", "availability", "read", "submit-timeout", "confirm-timeout", "submit-window", "confirm-window", "confirm-400"} {
 		t.Run(scenario, func(t *testing.T) {
 			action, failure, _ := strings.Cut(scenario, "-")
 			store.Ledger = attemptledger.Ledger{}
@@ -1106,6 +1106,12 @@ func testReviewWaits(t *testing.T, ctx context.Context, i orchestration.Identity
 			reads := 0
 			service.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 				reads++
+				if failure == "400" {
+					if r.CapabilityID != "ouf.semantic.consultation.read" || r.CSVPublication {
+						t.Fatalf("expected historical semantic.get, got %s CSV=%t", r.CapabilityID, r.CSVPublication)
+					}
+					return attemptledger.Response(http.StatusBadRequest, "OWNER_REQUEST_FAILED", ""), nil
+				}
 				if failure == "timeout" {
 					return orchestration.GatewayResponse{}, context.DeadlineExceeded
 				}
@@ -1148,11 +1154,18 @@ func testReviewWaits(t *testing.T, ctx context.Context, i orchestration.Identity
 				started := time.Now()
 				server.tableReviewHTTP(rec, req, requestIdentity{Identity: i})
 				var body struct {
+					Code      string
 					Retryable bool
 					NotBefore string
 				}
 				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 					t.Fatal(err)
+				}
+				if failure == "400" {
+					if reads != 1 || rec.Code != http.StatusConflict || body.Code != "ANALYSIS_CAPABILITY_INACTIVE" || body.Retryable || rec.Header().Get("Retry-After") != "" {
+						t.Error(reads, rec.Code, rec.Body)
+					}
+					return time.Time{}
 				}
 				if action == "denied" {
 					if rec.Code != 403 || body.Retryable || rec.Header().Get("Retry-After") != "" {
@@ -1173,7 +1186,7 @@ func testReviewWaits(t *testing.T, ctx context.Context, i orchestration.Identity
 				if reads != 0 || !first.Equal(review.window) {
 					t.Errorf("reads %d due %v window %v", reads, first, review.window)
 				}
-			} else if action != "patch" && action != "denied" {
+			} else if action != "patch" && action != "denied" && failure != "400" {
 				if second := request(); reads != 1 || !second.Equal(first) || !first.Equal(review.saved.Due) {
 					t.Errorf("reads %d due %v then %v saved %v", reads, first, second, review.saved.Due)
 				}

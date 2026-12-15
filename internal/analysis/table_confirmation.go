@@ -59,6 +59,9 @@ func (w BatchWorker) verifyTableMapping(ctx context.Context, i orchestration.Ide
 		args := map[string]any{"semanticId": p.SemanticID, "revisionId": p.RevisionID, "publicationSetId": p.PublicationSetID}
 		result, err := w.executeTableReview(ctx, i, sum, d.Start.Epoch, "semantic.get", args, "", d.Start.CSV != nil, false)
 		if err != nil {
+			if d.Start.CSV == nil && checkpoint == nil && result.Problem != nil && result.Decision.Action() == orchestration.Stop {
+				return ErrUnavailable
+			}
 			return err
 		}
 		if csv := d.Start.CSV; csv != nil && !csv.published(result.Body, p, typ) {

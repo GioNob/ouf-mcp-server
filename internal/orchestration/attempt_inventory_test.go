@@ -326,7 +326,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.BatchWorker.currentTableCatalog":    `TableWork`,
 	"analysis.TableWorkState.CanReformulate":      `Action retryBudget`,
 	"analysis.BatchWorker.VerifyTableMapping":     `TableDraft verifyTableMapping`,
-	"analysis.BatchWorker.verifyTableMapping":     `TableDraft executeTableReview published tableBatchPublications`,
+	"analysis.BatchWorker.verifyTableMapping":     `Action Decision TableDraft executeTableReview published tableBatchPublications`,
 	"analysis.BatchWorker.tableBatchPublications": `TableDraft callTableReview`,
 	"analysis.CompileTableMapping":                `TableDraft`,
 
