@@ -117,10 +117,10 @@ func init() {
 		return e.BatchPageNext(Object{"analysisId": "analysis", "view": "BATCH"}, false)
 	}})
 	registerOwnerProducer(Engine.TableAssessNext, ownerProducerCase{target: "semantic.discovery.assess", run: func(e Engine) Object {
-		return e.TableAssessNext(analysis.TableAssessBindingStale, Object{"analysisId": strings.Repeat("a", 64)})
+		return e.TableAssessNext(Object{"analysisId": strings.Repeat("a", 64)})
 	}})
 	registerOwnerProducer(Engine.CSVOpening, ownerProducerCase{target: "source.analysis.plan", run: func(e Engine) Object {
-		return e.CSVOpening(Object{"commandKey": "same-key"}, time.Unix(1, 0).UTC())
+		return e.CSVOpening(Object{"commandKey": "same-key"}, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return time.Unix(0, 0) }, SavedDue: time.Unix(1, 0).UTC()}))
 	}})
 	registerOwnerProducer(Engine.BatchDecisionReadNext, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
 		return e.BatchDecisionReadNext("analysis", "ANALYSIS_CONTINUE")

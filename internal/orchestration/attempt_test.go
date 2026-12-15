@@ -69,6 +69,7 @@ func TestAttemptTransitions(t *testing.T) {
 		{"maintenance unsent", Maintenance, 0, "", "NOT_DISPATCHED", "", false, nil, now, now, NotSent, Accept, false},
 		{"maintenance unknown", Maintenance, 0, "", "UNKNOWN", "", false, nil, now, now, OutcomeUnknown, Wait, true},
 		{"maintenance terminal", Maintenance, 0, "", "", "", false, ErrServiceCredential, now, now, Rejected, Stop, true},
+		{"maintenance TLS", Maintenance, 0, "", "", "", false, ErrTransportPermanent, now, now, Rejected, Stop, true},
 		{"maintenance route", Maintenance, 0, "", "", "", false, ErrRecoveryRoute, now, now, Rejected, Stop, true},
 	}
 	for _, tc := range cases {
@@ -78,7 +79,7 @@ func TestAttemptTransitions(t *testing.T) {
 				if tc.body {
 					r.Body = []byte("{}")
 				}
-				got := DecideAttempt(AttemptEvent{Operation: tc.op, PriorUnknown: prior, Now: now, SavedDue: tc.saved, Result: r, Err: tc.err})
+				got := DecideAttempt(AttemptEvent{Operation: tc.op, PriorUnknown: prior, Clock: func() time.Time { return now }, SavedDue: tc.saved, Result: r, Err: tc.err})
 				state, action, unknown := tc.want, tc.action, tc.unknown
 				if prior && tc.op != Maintenance && state != Succeeded {
 					unknown = true
@@ -89,13 +90,13 @@ func TestAttemptTransitions(t *testing.T) {
 						state, action = OutcomeUnknown, Stop
 					}
 				}
-				if (tc.code == ErrServiceCredential.Error() || tc.err == ErrServiceCredential) && got.Diagnosis != ErrServiceCredential || tc.action == Correct && got.Diagnosis != ErrCSVShape {
+				if (tc.code == ErrServiceCredential.Error() || tc.err == ErrServiceCredential) && got.Diagnosis() != ErrServiceCredential || tc.action == Correct && got.Diagnosis() != ErrCSVShape {
 					t.Errorf("missing diagnosis: %+v", got)
 				}
-				if got.State != state || got.Action != action || got.Uncertain != unknown {
+				if got.State() != state || got.Action() != action || got.Uncertain() != unknown {
 					t.Errorf("prior %t: %+v, want %s/%s/%v", prior, got, state, action, unknown)
 				}
-				if action == Wait && tc.op != Maintenance && (!got.Due.After(now) || got.Due.Before(tc.saved) || got.Due.Before(tc.bound)) {
+				if action == Wait && (!got.Due().After(now) || got.Due().Before(tc.saved) || got.Due().Before(tc.bound)) {
 					t.Error("short wait", got)
 				}
 			}
@@ -106,7 +107,7 @@ func TestAttemptTransitions(t *testing.T) {
 func TestAttemptReopenUnavailable(t *testing.T) {
 	for _, reopen := range []bool{false, true} {
 		got := DecideAttempt(AttemptEvent{Operation: Propose, Reopening: reopen, Err: ErrCapabilityInactive})
-		if got.Action != Stop || got.Uncertain != reopen {
+		if got.Action() != Stop || got.Uncertain() != reopen {
 			t.Fatal("lookup failure changed delivery", got)
 		}
 	}
@@ -121,9 +122,9 @@ func TestAttemptBudget(t *testing.T) {
 				if state == "SUCCEEDED" {
 					r.Observation.Status = 200
 				}
-				d := DecideAttempt(AttemptEvent{Operation: Assess, Result: r, Now: now, Number: n, Limit: 128, Deadline: now.Add(remaining), Timeout: time.Second})
+				d := DecideAttempt(AttemptEvent{Operation: Assess, Result: r, Clock: func() time.Time { return now }, Number: n, Limit: 128, Deadline: now.Add(remaining), Timeout: time.Second})
 				exhausted := n == 128 || remaining <= time.Second
-				if (d.Action == Stop) != exhausted || (d.Diagnosis == ErrAttemptBudget) != exhausted {
+				if (d.Action() == Stop) != exhausted || (d.Diagnosis() == ErrAttemptBudget) != exhausted {
 					t.Fatal(state, n, remaining, d)
 				}
 			}
@@ -135,9 +136,37 @@ func TestAttemptWindowCannotProveNonDispatch(t *testing.T) {
 	for _, status := range []int{0, 200, 503} {
 		for _, op := range []AttemptOperation{Adopt, Propose, Assess} {
 			d := DecideAttempt(AttemptEvent{Operation: op, Result: Result{AttemptID: uuid.New(), Observation: OwnerObservation{Status: status, Reason: InvalidWindow}}})
-			if d.Action != Stop || !d.Uncertain || d.HoldBinding != (op == Adopt) {
+			if d.Action() != Stop || !d.Uncertain() || d.HoldBinding() != (op == Adopt) {
 				t.Errorf("%s %d: %+v", op, status, d)
 			}
+		}
+	}
+}
+
+func TestReceiptRechecksClock(t *testing.T) {
+	now := time.Now()
+	gate := AttemptEvent{Operation: ResumeProposal, Clock: func() time.Time { return now }, Deadline: now.Add(12 * time.Second), Timeout: 11 * time.Second, Bound: true, PriorUnknown: true}
+	if DecideAttempt(gate).Action() != ReadReceipt {
+		t.Fatal("missing reconciliation")
+	}
+	now = now.Add(2500 * time.Millisecond)
+	gate.Operation, gate.Err = ProposalReceipt, ErrCapabilityInactive
+	gate.Result.Observation.Code = "UNKNOWN"
+	if d := DecideAttempt(gate); d.Action() != Stop || d.Diagnosis() != ErrAttemptBudget || !d.Uncertain() {
+		t.Fatal(d)
+	}
+}
+
+func TestDecisionInvariant(t *testing.T) {
+	var zero Decision
+	if zero.Valid() {
+		t.Fatal("zero grants an action")
+	}
+	now := time.Now()
+	for _, op := range []AttemptOperation{Maintenance, ReadOwner, Assess, Adopt, Mandate, Propose, Schedule} {
+		d := DecideAttempt(AttemptEvent{Operation: op, Err: NewWindowBudgetError(ErrToolSelectionStall, "LIMIT", "WINDOW", now, now.Add(time.Minute))})
+		if !d.Valid() || d.Action() != Wait || d.Reason() == "" || !d.Due().After(now) {
+			t.Fatal(op, d)
 		}
 	}
 }

@@ -32,15 +32,15 @@ func csvCreate(p Profile, tenant string) map[string]any {
 	return map[string]any{"assetId": p.AssetID, "contract": rowV2, "unitProfileRef": p.unitProfileRef(), "commandKey": csvCommandKey([]any{csvOpen, tenant, p.AssetID, p.unitProfileRef()})}
 }
 
-type CSVOpeningWait struct{ Due time.Time }
+type CSVOpeningWait struct{ orchestration.Decision }
 
 func (*CSVOpeningWait) Error() string { return "CSV_OPENING_WAIT" }
 
 func openingFailure(err error, csv bool) error {
 	if csv {
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Now: time.Now(), Backoff: batchBackoff(1), Result: orchestration.Result{Observation: mandateObservation(err)}, Err: err})
-		if d.Action == orchestration.Wait {
-			return &CSVOpeningWait{Due: d.Due}
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Backoff: batchBackoff(1), Result: orchestration.Result{Decision: mandateDecision(err)}})
+		if d.Action() == orchestration.Wait {
+			return &CSVOpeningWait{d}
 		}
 	}
 	return err
@@ -51,7 +51,7 @@ func openingFailure(err error, csv bool) error {
 // attempt. A RUNNING lease is never permission to dispatch.
 func (c Coordinator) openCSVCommand(ctx context.Context, in orchestration.Invocation) (orchestration.Result, error) {
 	deadline := time.Now().Add(batchBudget)
-	for n := 1; n <= MaxRetryAttempts; n++ {
+	for n := 1; ; n++ {
 		in.CSVCreateAttempt = n
 		in.CSVCreateBackoff = batchBackoff(n)
 		result, err := c.Service.Call(ctx, in)
@@ -59,26 +59,19 @@ func (c Coordinator) openCSVCommand(ctx context.Context, in orchestration.Invoca
 		if n == 1 && !obs.At.IsZero() {
 			deadline = obs.At.Add(batchBudget)
 		}
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.OpenCSV, Now: time.Now(), Number: n, Limit: MaxRetryAttempts, Deadline: deadline, Timeout: in.Timeout, Result: result, Err: err})
-		switch d.Action {
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.OpenCSV, Clock: time.Now, Number: n, Limit: MaxRetryAttempts, Deadline: deadline, Timeout: in.Timeout, Result: result, Err: err})
+		switch d.Action() {
 		case orchestration.Wait:
-			return result, &CSVOpeningWait{Due: d.Due}
+			return result, &CSVOpeningWait{d}
 		case orchestration.Retry:
 		case orchestration.Accept:
 			return result, nil
 		default:
-			if d.Diagnosis != nil {
-				return result, d.Diagnosis
-			}
-			if err != nil {
-				return result, err
-			}
-			return result, &BatchMandateError{Observation: obs}
+			return result, attemptFailure(d, err)
 		}
 		in.CSVCreateReceipt = result.AttemptID
 		in.CorrelationID = uuid.NewString()
 	}
-	return orchestration.Result{}, ErrCapacity
 }
 
 func (c Coordinator) csvCall(ctx context.Context, i orchestration.Identity, checksum, epoch, id string, op orchestration.RowOperation, args map[string]any, pins ...CSVPin) (orchestration.Result, error) {
@@ -166,18 +159,12 @@ func (c Coordinator) csvAttempt(ctx context.Context, i orchestration.Identity, c
 	if errors.Is(err, orchestration.ErrIdempotencyConflict) {
 		return zero, ErrKeyReuse
 	}
-	if err != nil {
+	if op == orchestration.RowPropose || id == csvOpen && err != nil {
 		return result, err
 	}
-	if op == orchestration.RowPropose {
-		return result, nil
-	}
-	if result.Problem != nil || result.Replay && result.AttemptState == "FAILED" {
-		d := ownerDecision(orchestration.ReadOwner, result.Observation, err, time.Now())
-		if d.Diagnosis != nil {
-			return result, d.Diagnosis
-		}
-		return result, &BatchMandateError{Observation: result.Observation}
+	if err != nil || result.Problem != nil || result.Replay && result.AttemptState == "FAILED" {
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReadOwner, Result: result, Err: err})
+		return result, attemptFailure(d, err)
 	}
 	if !result.Replay && (!ValidEvidenceJSON(result.Body) || int64(len(result.Body)) > maxBytes) {
 		return zero, ErrProfile

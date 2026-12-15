@@ -395,7 +395,7 @@ func (s *Store) Reconcile(ctx context.Context, id uuid.UUID, actual orchestratio
 	if (sourceAPIRead || capability == "ouf.source.api.prepare") && state != "RESERVED" {
 		return errors.New("source API attempt already in recovery")
 	}
-	if obs := outcome.Observation; obs.Reason != "" {
+	if obs := outcome.Observation(); obs.Reason != "" {
 		var due *time.Time
 		if !obs.Due.IsZero() {
 			due = &obs.Due
@@ -411,7 +411,7 @@ func (s *Store) Reconcile(ctx context.Context, id uuid.UUID, actual orchestratio
 			}
 		}
 	}
-	if outcome.Uncertain {
+	if outcome.Decision.Uncertain() {
 		// Keep the dispatch lease and all reservations for UNKNOWN recovery.
 		return tx.Commit(ctx)
 	}

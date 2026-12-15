@@ -156,11 +156,11 @@ func TestCSVWorkerClassAndAssessment(t *testing.T) {
 			r := attemptledger.Response(tc.Status, tc.Code, tc.After)
 			obs := orchestration.ObserveOwner(r, nil, now)
 			for _, op := range []orchestration.AttemptOperation{orchestration.Assess, orchestration.Mandate, orchestration.Adopt, orchestration.Propose} {
-				d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Now: now, Result: orchestration.Result{Observation: obs, Problem: r.Problem}})
-				if (d.Action == orchestration.Wait) != tc.Wait || d.Uncertain != (op != orchestration.Mandate && tc.Uncertain) {
+				d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Clock: func() time.Time { return now }, Result: orchestration.Result{Observation: obs, Problem: r.Problem}})
+				if (d.Action() == orchestration.Wait) != tc.Wait || d.Uncertain() != (op != orchestration.Mandate && tc.Uncertain) {
 					t.Errorf("%s: %+v", op, d)
 				}
-				if op == orchestration.Propose && (tc.Status == 409 && d.Diagnosis != ErrConflict || tc.Status == 403 && d.Diagnosis != ErrScope) {
+				if op == orchestration.Propose && (tc.Status == 409 && d.Diagnosis() != ErrConflict || tc.Status == 403 && d.Diagnosis() != ErrScope) {
 					t.Error("wrong proposal diagnosis", d)
 				}
 			}
@@ -169,7 +169,7 @@ func TestCSVWorkerClassAndAssessment(t *testing.T) {
 				t.Error("deferred assessment", got.Due, got.BlockCode)
 			}
 			control := &mandateMatrixStore{}
-			gateway := failedMandate{failure: &BatchMandateError{Observation: obs}}
+			gateway := failedMandate{failure: &BatchMandateError{ownerDecision(orchestration.Mandate, obs, nil, now)}}
 			worker := BatchWorker{Manifest: snap, Mandates: gateway, Now: func() time.Time { return now }}
 			jobControl := BatchMandateControl{Started: now, Attempts: 1, Mandate: BatchMandate{State: "PENDING"}}
 			if err := worker.runMandateControl(t.Context(), control, jobControl); err != nil || control.due.After(now) != tc.Wait {
@@ -184,7 +184,7 @@ func TestCSVWorkerClassAndAssessment(t *testing.T) {
 				t.Errorf("mandate read %v %v", out, err)
 			}
 			var due time.Time
-			finishTableReviewFailure(func(at time.Time, _ string) (bool, error) { due = at; return true, nil }, TableReviewJob{Effect: TableReviewEffect{Attempts: 1, Started: now}}, obs, nil, now)
+			finishTableReviewFailure(func(d orchestration.Decision) (bool, error) { due = d.Due(); return true, nil }, TableReviewJob{Effect: TableReviewEffect{Attempts: 1, Started: now}}, ownerDecision(orchestration.Mandate, obs, nil, now), nil, now)
 			if due.After(now) != tc.Wait {
 				t.Error("review", due)
 			}
@@ -231,8 +231,8 @@ type mandateMatrixStore struct {
 	due time.Time
 }
 
-func (s *mandateMatrixStore) FinishBatchMandateControl(_ context.Context, _ BatchMandateControl, _ string, due time.Time) error {
-	s.due = due
+func (s *mandateMatrixStore) FinishBatchMandateControl(_ context.Context, _ BatchMandateControl, d orchestration.Decision) error {
+	s.due = d.Due()
 	return nil
 }
 
@@ -246,4 +246,25 @@ func (g failedMandate) Issue(context.Context, BatchMandateIssue) (BatchMandateVi
 }
 func (g failedMandate) Read(context.Context, BatchMandateKey) (BatchMandateView, error) {
 	return BatchMandateView{}, g.failure
+}
+
+func TestInitialMandateControl(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		status int
+		code   string
+		wait   bool
+	}{
+		{502, "ANALYSIS_AUTHORIZATION_TLS_UNVERIFIED", false},
+		{503, "OWNER_REQUEST_FAILED", true},
+	} {
+		st := &mandateMatrixStore{due: now.Add(65 * time.Second)}
+		obs := orchestration.ObserveOwner(attemptledger.Response(tc.status, tc.code, "120"), nil, now)
+		gateway := failedMandate{failure: &BatchMandateError{ownerDecision(orchestration.Mandate, obs, nil, now)}}
+		start := BatchStart{ID: "start", Mandate: BatchMandate{State: "PENDING"}}
+		_, err := (Coordinator{}).issueBatchMandate(t.Context(), st, gateway, start, "proof")
+		if err == nil || !st.due.IsZero() && st.due.Before(now.Add(120*time.Second)) || st.due.IsZero() == tc.wait {
+			t.Errorf("%s next claim %v, error %v", tc.code, st.due, err)
+		}
+	}
 }

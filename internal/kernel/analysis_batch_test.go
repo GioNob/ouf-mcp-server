@@ -79,7 +79,7 @@ func (s *batchSDKStore) CommitBatchMandate(_ context.Context, _ string, _ analys
 	return nil
 }
 
-func (*batchSDKStore) HoldBatchMandateStart(context.Context, string, analysis.BatchMandate, string) error {
+func (*batchSDKStore) FinishBatchMandateControl(context.Context, analysis.BatchMandateControl, orchestration.Decision) error {
 	return nil
 }
 

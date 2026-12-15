@@ -11,81 +11,113 @@ import (
 	"testing"
 )
 
-// A new classifier must fail even when added in a new helper file.
+// The type system protects the shape of a decision. Check what it cannot
+// express: bypassing the machine at a dispatch, receipt or budget boundary.
+var separateProtocol = map[string]bool{
+	"analysis.batchOwnerCode": true, "analysis.batchOwnerFailure": true, "analysis.decisionEffect": true, "analysis.rowCall": true, "analysis.Step": true, "analysis.batchFinish": true,
+	"kernel.callDiscoveryAdoption": true, "kernel.callSourceAPI": true, "kernel.permissionApplicationRejection": true, "kernel.classifyLink": true,
+	"orchestration.ObserveOwner": true, "orchestration.AdoptionRefusal": true, "orchestration.Schedule": true, "orchestration.SourceAPITransient": true, "orchestration.sourceAPIReceiptUncertain": true,
+	"orchestration.DecideAttempt": true, "orchestration.decideAttempt": true, "orchestration.RateLimited": true, "orchestration.exhausted": true,
+}
+var attemptSignals = regexp.MustCompile(`^(408|429|502|503|504|StatusTooManyRequests|StatusServiceUnavailable|StatusBadGateway|StatusGatewayTimeout|StatusRequestTimeout|ErrIdempotencyOutcomeUnknown|MaxRetryAttempts|batchBudget|"(OWNER_TIMEOUT|TRANSIENT_OWNER_WAIT|RETRY_WINDOW_UNAVAILABLE|OWNER_OUTCOME_UNCERTAIN|CREDENTIAL_WAIT|ANALYSIS_CLOCK_UNVERIFIED|RETRY_BUDGET_EXHAUSTED)")$`)
+var sinks = map[string]string{"FinishTableAdoption": "adoptTableAssessment", "readTableReceipt": "ResolveTableAdoption", "tableRetry": "tableWork", "semanticAttempt": "executeTableReview"}
+
+func attemptViolations(f *ast.File) []token.Pos {
+	var bad []token.Pos
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || separateProtocol[f.Name.Name+"."+fn.Name.Name] {
+			continue
+		}
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			switch x := n.(type) {
+			case *ast.CallExpr:
+				target := x.Fun
+				if sel, ok := target.(*ast.SelectorExpr); ok {
+					target = sel.Sel
+					if (sel.Sel.Name == "Before" || sel.Sel.Name == "After" || sel.Sel.Name == "Compare" || sel.Sel.Name == "Is") && hasAttemptSignal(x) {
+						bad = append(bad, x.Pos())
+					}
+				}
+				if id, ok := target.(*ast.Ident); ok {
+					if only := sinks[id.Name]; only != "" && fn.Name.Name != only {
+						bad = append(bad, x.Pos())
+					}
+				}
+			case *ast.BasicLit:
+				if x.Value == "\"RETRY_BUDGET_EXHAUSTED\"" {
+					bad = append(bad, x.Pos())
+				}
+			case *ast.BinaryExpr:
+				if x.Op != token.LAND && x.Op != token.LOR && x.Op != token.ADD && hasAttemptSignal(x) {
+					bad = append(bad, x.Pos())
+				}
+			case *ast.CaseClause:
+				for _, item := range x.List {
+					if hasAttemptSignal(item) {
+						bad = append(bad, item.Pos())
+					}
+				}
+
+			}
+			return true
+		})
+	}
+	return bad
+}
+
+func hasAttemptSignal(n ast.Node) bool {
+	found := false
+	ast.Inspect(n, func(n ast.Node) bool {
+		if found {
+			return false
+		}
+		switch x := n.(type) {
+		case *ast.Ident:
+			found = attemptSignals.MatchString(x.Name)
+		case *ast.BasicLit:
+			found = attemptSignals.MatchString(x.Value)
+		}
+		return !found
+	})
+	return found
+}
+
 func TestAttemptDecisionBoundary(t *testing.T) {
-	// Other protocols have independent decision tables. New production files
-	// are covered by default, even when their names do not contain "csv".
-	other := regexp.MustCompile("^(analysis/(batch_effect|batch_worker|published_step|service|summary)|kernel/(analysis_summary|discovery_adoption|kernel|profile_analysis|recovery_link|source_api|wait)|orchestration/(owner_due|service|source_api))\\.go$")
-	events := regexp.MustCompile(`^(408|429|502|503|504|"(OWNER_TIMEOUT|TRANSIENT_OWNER_WAIT|RETRY_WINDOW_UNAVAILABLE|OWNER_OUTCOME_UNCERTAIN|CREDENTIAL_WAIT|ANALYSIS_CLOCK_UNVERIFIED)")$`)
-	sinks := map[string]string{"FinishTableAdoption": "adoptTableAssessment", "readTableReceipt": "ResolveTableAdoption", "tableRetry": "tableWork", "semanticAttempt": "executeTableReview"}
-	forbidden := regexp.MustCompile("(?i)^(mandateTransient|batchTransient|StatusTooManyRequests|StatusServiceUnavailable|StatusBadGateway|StatusRequestTimeout|ErrIdempotencyOutcomeUnknown)$")
 	fset := token.NewFileSet()
-	for _, dir := range []string{"../analysis", "../kernel", "."} {
+	for _, dir := range []string{"../analysis", "../kernel", "../recovery", "."} {
 		files, err := os.ReadDir(dir)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, entry := range files {
 			name := entry.Name()
-			if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || dir == "." && name == "attempt.go" {
+			if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 				continue
 			}
 			f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
-			scoped := !other.MatchString(f.Name.Name + "/" + name)
-			var caller string
-			ast.Inspect(f, func(n ast.Node) bool {
-				switch x := n.(type) {
-				case *ast.FuncDecl:
-					caller = x.Name.Name
-				case *ast.CallExpr:
-					if sel, ok := x.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "TableAssessNext" {
-						return false
-					} // continuation label
-					target := x.Fun
-					if sel, ok := target.(*ast.SelectorExpr); ok {
-						target = sel.Sel
-					}
-					if id, ok := target.(*ast.Ident); ok {
-						if only, guarded := sinks[id.Name]; guarded && caller != only {
-							t.Errorf("%v: %s outside %s", fset.Position(x.Pos()), id.Name, only)
-						}
-					}
-					if fn, ok := x.Fun.(*ast.Ident); ok && fn.Name == "fail" && name == "analysis_table_draft.go" {
-						return false
-					} // HTTP response writer
-				case *ast.Ident:
-					if scoped && forbidden.MatchString(x.Name) {
-						t.Errorf("%v: local attempt classification %s", fset.Position(x.Pos()), x.Name)
-					}
-				case *ast.BinaryExpr:
-					// The v1 row protocol and the generic denial renderer also
-					// compare HTTP status, independently of CSV attempts.
-					if scoped && !(name == "row_owner.go" && caller == "rowCall") &&
-						!(name == "acquisition_denial.go" && caller == "ownerDenialResult") {
-						if sel, ok := x.X.(*ast.SelectorExpr); ok && sel.Sel.Name == "Status" {
-							if lit, ok := x.Y.(*ast.BasicLit); ok && lit.Kind == token.INT && caller != "Unwrap" {
-								t.Errorf("%v: local status decision", fset.Position(x.Pos()))
-							}
-						}
-					}
-				case *ast.CompositeLit:
-					typ := x.Type
-					if sel, ok := typ.(*ast.SelectorExpr); ok {
-						typ = sel.Sel
-					}
-					if id, ok := typ.(*ast.Ident); ok && id.Name == "AttemptDecision" {
-						t.Errorf("%v: decision outside table", fset.Position(x.Pos()))
-					}
-				case *ast.BasicLit:
-					if scoped && events.MatchString(x.Value) {
-						t.Errorf("%v: local classification %s", fset.Position(x.Pos()), x.Value)
-					}
-				}
-				return true
-			})
+			for _, pos := range attemptViolations(f) {
+				t.Errorf("%v: local attempt decision", fset.Position(pos))
+			}
+		}
+	}
+}
+
+func TestAttemptBoundaryRejectsLocalClassifiers(t *testing.T) {
+	for path, source := range map[string]string{
+		"batch_worker.go":         "package analysis; func execute(){if r.Status==503{return}}",
+		"profile_analysis.go":     "package kernel; func registerAnalysisTool(){switch status{case http.StatusTooManyRequests:return}}",
+		"helper.go":               "package analysis; func budget(){if now.After(start.Add(batchBudget)){return}}",
+		"service.go":              "package orchestration; func Call(){if 502==status{return}}",
+		"table_review_effect.go":  "package analysis; func runTableReviewEffect(){if n>=MaxRetryAttempts{return}}",
+		"batch_mandate_worker.go": "package analysis; func runMandateControl(){if !now.Before(start.Add(batchBudget)){return}}",
+	} {
+		f, err := parser.ParseFile(token.NewFileSet(), path, source, 0)
+		if err != nil || len(attemptViolations(f)) == 0 {
+			t.Errorf("%s: missed classifier (%v)", path, err)
 		}
 	}
 }

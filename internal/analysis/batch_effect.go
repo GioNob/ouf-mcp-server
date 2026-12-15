@@ -13,10 +13,10 @@ import (
 	"github.com/google/uuid"
 )
 
-func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identity, checksum string, job BatchWork) ([]BatchWorkResult, time.Time, error) {
+func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identity, checksum string, job BatchWork) ([]BatchWorkResult, *orchestration.Decision, error) {
 	col := job.Columns[0]
-	hold := func(code string) ([]BatchWorkResult, time.Time, error) {
-		return []BatchWorkResult{batchEffectResult(col, "HELD", code, "")}, time.Time{}, nil
+	hold := func(code string) ([]BatchWorkResult, *orchestration.Decision, error) {
+		return []BatchWorkResult{batchEffectResult(col, "HELD", code, "")}, nil, nil
 	}
 	if !CanonicalUUID(col.EffectKey) || len(col.EffectArguments) == 0 {
 		return hold(InvalidOwner)
@@ -45,16 +45,16 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 			return hold(InvalidOwner)
 		}
 		if err != nil {
-			return nil, time.Time{}, err
+			return nil, nil, err
 		}
 		if dispatched {
 			if job.Stage == BatchReviewAdd && prior.AttemptState == "FAILED" &&
 				prior.Observation.Status == http.StatusForbidden && prior.Observation.Code == "SEM_REVIEW_BATCH_DISABLED" {
 				// The recorded refusal has no ADD receipt to reconcile.
-				return []BatchWorkResult{batchEffectResult(col, "APPLIED", prior.Observation.Code, col.EffectRevision)}, time.Time{}, nil
+				return []BatchWorkResult{batchEffectResult(col, "APPLIED", prior.Observation.Code, col.EffectRevision)}, nil, nil
 			}
 			if code := prior.AdoptionRefusalCode; code != "" && code != ErrKeyReuse.Error() {
-				return []BatchWorkResult{batchEffectResult(col, "REFUSED", code, "")}, time.Time{}, nil
+				return []BatchWorkResult{batchEffectResult(col, "REFUSED", code, "")}, nil, nil
 			}
 			if prior.Observation.Reason == "RETRY_WINDOW_UNAVAILABLE" {
 				return hold("RETRY_WINDOW_UNAVAILABLE")
@@ -87,17 +87,17 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 	job.ReconcileOnly = read
 	ordinals := []int{col.Ordinal}
 	if err := w.begin(ctx, job, ordinals); err != nil {
-		return nil, time.Time{}, err
+		return nil, nil, err
 	}
 	col = job.Columns[0]
 	r, err := w.callBatchDecision(job.dispatchContext(ctx, ordinals), i, checksum, job, tool, args, col.EffectKey, read)
 	if ctx.Err() != nil && r.Observation.At.IsZero() {
-		return nil, time.Time{}, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 	if !read && job.Stage == BatchReviewAdd && r.Observation.Status == http.StatusForbidden &&
 		r.Problem != nil && r.Problem.Code == "SEM_REVIEW_BATCH_DISABLED" {
 		// The owner refused ADD before collection; retain the validated item for single review.
-		return []BatchWorkResult{batchEffectResult(col, "APPLIED", r.Problem.Code, col.EffectRevision)}, time.Time{}, nil
+		return []BatchWorkResult{batchEffectResult(col, "APPLIED", r.Problem.Code, col.EffectRevision)}, nil, nil
 	}
 	if errors.Is(err, orchestration.ErrUnauthorized) || errors.Is(err, ErrEpochChanged) ||
 		r.Observation.Status == http.StatusUnauthorized || r.Observation.Status == http.StatusForbidden {
@@ -107,7 +107,7 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 		return hold("RETRY_WINDOW_UNAVAILABLE")
 	}
 	var window *orchestration.WindowBudgetExhaustedError
-	if errors.As(err, &window) || r.Observation.Status == http.StatusTooManyRequests || (read && ownerDecision(orchestration.ReadOwner, r.Observation, err, w.now()).Action == orchestration.Wait) {
+	if errors.As(err, &window) || r.Observation.Status == http.StatusTooManyRequests || (read && ownerDecision(orchestration.ReadOwner, r.Observation, err, w.now()).Action() == orchestration.Wait) {
 		return w.delayEffect(job, r, err, time.Time{})
 	}
 	if !col.RetryStarted.IsZero() && !w.now().Before(col.RetryStarted.Add(batchBudget)) {
@@ -115,12 +115,12 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 	}
 	if !read && job.Stage == BatchAdopt && r.Problem != nil &&
 		r.Problem.Code != ErrKeyReuse.Error() && orchestration.AdoptionRefusal(r.Problem.Status, r.Problem.Code) != "" {
-		return []BatchWorkResult{batchEffectResult(col, "REFUSED", r.Problem.Code, "")}, time.Time{}, nil
+		return []BatchWorkResult{batchEffectResult(col, "REFUSED", r.Problem.Code, "")}, nil, nil
 	}
 	if err == nil && r.Problem == nil && !r.Replay && r.Observation.Status >= 200 && r.Observation.Status < 300 {
 		if ReviewEffectStage(job.Stage) {
 			if effect, ok := batchReviewEffect(job, col, read, r.Body); ok {
-				return []BatchWorkResult{effect}, time.Time{}, nil
+				return []BatchWorkResult{effect}, nil, nil
 			}
 		}
 		ref := batchEffectReference(sourceStage, read, col, r.Body)
@@ -134,13 +134,13 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 			}
 			effect := batchEffectResult(col, "APPLIED", code, ref)
 			if batchPrepareReview(&effect, col, read, r.Body) {
-				return []BatchWorkResult{effect}, time.Time{}, nil
+				return []BatchWorkResult{effect}, nil, nil
 			}
 		}
 	}
 	if read {
 		if job.Stage == BatchDraft && r.Problem != nil && r.Problem.Status == http.StatusNotFound {
-			return []BatchWorkResult{batchEffectResult(col, "REFUSED", "SEMANTIC_DRAFT_UNVERIFIED", "")}, time.Time{}, nil
+			return []BatchWorkResult{batchEffectResult(col, "REFUSED", "SEMANTIC_DRAFT_UNVERIFIED", "")}, nil, nil
 		}
 		return hold("OUTCOME_REQUIRES_RECONCILIATION")
 	}
@@ -152,12 +152,12 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 			}
 			effect := batchEffectResult(col, "PENDING", r.Problem.Code, col.EffectRevision)
 			effect.State, effect.ReviewBlockedBy = "DECIDED", problem.ReviewBatchID
-			return []BatchWorkResult{effect}, time.Time{}, nil
+			return []BatchWorkResult{effect}, nil, nil
 		}
 		if job.Stage == BatchReviewAdd &&
 			(r.Problem.Code == "SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED" || r.Problem.Code == "SEM_REVIEW_BATCH_DISABLED") {
 			effect := batchEffectResult(col, "APPLIED", r.Problem.Code, col.EffectRevision)
-			return []BatchWorkResult{effect}, time.Time{}, nil
+			return []BatchWorkResult{effect}, nil, nil
 		}
 		if job.Stage == BatchReviewAdd && r.Problem.Code == "SEM_REVIEW_BATCH_ITEM_UNDER_REVIEW" {
 			return hold(r.Problem.Code)
@@ -218,8 +218,12 @@ func (w BatchWorker) callBatchDecision(ctx context.Context, i orchestration.Iden
 	})
 }
 
-func (w BatchWorker) delayEffect(job BatchWork, r orchestration.Result, cause error, due time.Time) ([]BatchWorkResult, time.Time, error) {
-	results, pause, err := w.delay(job, r, cause, due)
+func (w BatchWorker) delayEffect(job BatchWork, r orchestration.Result, cause error, due time.Time) ([]BatchWorkResult, *orchestration.Decision, error) {
+	decision := w.batchDecision(r, cause)
+	if !due.IsZero() {
+		decision = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, Result: r, SavedDue: due})
+	}
+	results, pause, err := w.delay(job, decision, cause, !due.IsZero())
 	for n := range results {
 		result := &results[n]
 		result.EffectState = "PENDING"

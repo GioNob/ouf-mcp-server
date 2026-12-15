@@ -1,12 +1,12 @@
 # Tentativi MCP per le tabelle CSV
 
-## Censimento dei punti di scelta in 105-g
+## Censimento dei punti di scelta in 105-i
 
 | Percorso | Chiamanti e scelta da governare |
 |---|---|
-| Apertura | `StartBatch`, `issueBatchMandate` e ramo BatchMode di `kernel/profile_analysis.go` propagano l'attesa M8. `openCSVCommand`, `csvAttempt` e `openCSV` riaprono il tentativo, attendono, fermano o leggono la pratica. |
+| Apertura | `StartBatch`, `readOwnedProfilePage`, `issueBatchMandate` e ramo BatchMode di `kernel/profile_analysis.go` propagano l'attesa. `openCSVCommand`, `csvAttempt` e `openCSV` riaprono il tentativo, attendono, fermano o leggono la pratica. |
 | Registro | `orchestration.Service.Call` registra rifiuto, consegna incerta e limite temporale. `postgres.Store.Reserve` restituisce il tentativo salvato. `ObserveOwner`, `GatewayClient.Execute`, `batchNetworkFailure` e `tokenFor` forniscono i fatti di trasporto. |
-| Mandato | `runMandateControl` (anche rilettura della versione), `checkBatchMandate`, `dispatchMandate`, `mandateFailure` e `delay` contano e salvano pausa o arresto. |
+| Mandato | `ClaimBatchMandateControl` acquisisce solo controlli scaduti. `issueBatchMandate` e `runMandateControl` salvano la decisione con `FinishBatchMandateControl` sotto lo stesso vincolo di acquisizione. `checkBatchMandate`, `dispatchMandate`, `mandateFailure` e `delay` applicano pausa o arresto. |
 | Scoperta differita | `tableWork`, `tableFailure`, `tableRetry` trattano verifica del mandato, letture e ripetizione dell'assessment. |
 | Pratica | `CSVStep` controlla la scadenza, verifica il mandato, legge pin, verifica e stato. `deliverCSV` controlla la proposta, riapre l'ammissione, riconcilia o ripete. `CSVNotVisible` riprende la verifica di visibilità. `CSVRevision.pause` e `checkDeadline` applicano il budget. |
 | Revisione differita | `runTableReviewEffect`, `tableReviewRequest`, `finishTableReviewFailure` e `executeTableReview` gestiscono invio, ripresa, lettura della ricevuta e stop. |
@@ -17,7 +17,11 @@ Il perimetro comprende le tabelle CSV e i rami XLSX condivisi. I protocolli auto
 
 ## Esecuzione e riavvio
 
-`Uncertain` conserva il dubbio sulla consegna. `Action` e `Due` autorizzano la prossima operazione e ne fissano il primo istante utile. `Diagnosis` alimenta la chat. Lo stop annulla la programmazione e può coesistere con un invio incerto. Il kernel applica `HoldBinding` anche in quel caso.
+`orchestration.Decision` nasce nella macchina dei tentativi. Il valore zero è invalido. `Uncertain` conserva il dubbio sulla consegna. Ogni azione `Wait` porta un motivo e una scadenza futura. `Diagnosis` alimenta la chat. Lo stop annulla la programmazione e può coesistere con un invio incerto. Il kernel applica `HoldBinding` anche in quel caso.
+
+Il primo invio del mandato acquisisce il controllo alla creazione del record. I 65 secondi coprono l'interruzione prima del salvataggio. Una risposta sostituisce quel termine con la scadenza decisa oppure lascia il mandato in `HELD` senza controllo automatico. Una nuova acquisizione invalida la scrittura precedente.
+
+Per `assess` e `adopt` anche il controllo del mandato e la lettura del pin possono produrre `ouf.wait`. Il riferimento firmato conserva il limite della finestra di ammissione e, per un'adozione ancora vincolata, almeno la fine della lease. Dopo la riconciliazione di `PROPOSE` la macchina rilegge l'orologio prima di autorizzare il nuovo invio.
 
 Con una bozza già vincolata `ResolveTableAdoption` consulta le ammissioni in ordine con `LookupOnly`. La chiave, il soggetto e l'impronta devono corrispondere. La consultazione non crea un tentativo e non invia il comando. Un rifiuto IAM salvato libera il vincolo anche dopo l'interruzione del processo. Un 503 con finestra illeggibile conserva il vincolo anche dopo il passaggio da `RUNNING` a `UNKNOWN`. Solo `ReadReceipt` autorizza la lettura. Il worker differito applica la stessa scelta.
 

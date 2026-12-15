@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 func TestCSVWaitFiniteOnRestart(t *testing.T) {
@@ -11,7 +13,7 @@ func TestCSVWaitFiniteOnRestart(t *testing.T) {
 	rev := CSVRevision{State: CSVUncertain, Started: start}
 	due := start.Add(3 * time.Hour)
 	before := rev
-	rev.pause(start, due)
+	rev.pause(start, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, SavedDue: due}))
 	if rev.NewProposal() || !before.CanAdvance(rev) {
 		t.Fatal("retry must update the checkpoint")
 	}
@@ -20,12 +22,12 @@ func TestCSVWaitFiniteOnRestart(t *testing.T) {
 	if json.Unmarshal(raw, &resumed) != nil || resumed.Attempts != 1 || !resumed.Due.Equal(due) {
 		t.Fatal("lost budget")
 	}
-	resumed.pause(start.Add(24*time.Hour), time.Time{})
+	resumed.pause(start.Add(24*time.Hour), orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule}))
 	if resumed.State != "HELD" {
 		t.Fatal("unbounded wait")
 	}
 	rev.Attempts = MaxRetryAttempts - 1
-	rev.pause(start, time.Time{})
+	rev.pause(start, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule}))
 	if rev.State != "HELD" {
 		t.Fatal("attempt overflow")
 	}

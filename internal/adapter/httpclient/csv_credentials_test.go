@@ -2,11 +2,15 @@ package httpclient
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/attemptledger"
+	"github.com/google/uuid"
 	"io"
 	"log/slog"
 	"net/http"
@@ -20,6 +24,12 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/GioNob/ouf-mcp-server/internal/recovery"
 )
+
+type credentialAuth struct{}
+
+func (credentialAuth) Authorize(context.Context, orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
+	return orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}, nil
+}
 
 func TestCSVKeycloak(t *testing.T) {
 	const base = "authorization.bundle.read"
@@ -84,12 +94,29 @@ func TestCSVKeycloak(t *testing.T) {
 	t.Run("TLS", func(t *testing.T) {
 		old := source.client.Transport
 		defer func() { source.client.Transport = old }()
-		source.client.Transport = csvTransport(func(*http.Request) (*http.Response, error) { return nil, x509.UnknownAuthorityError{} })
-		out, err := c.Execute(t.Context(), privateRead(orchestration.RowSource), time.Second)
-		obs := orchestration.ObserveOwner(out, err, time.Now())
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Adopt, Err: err, Result: orchestration.Result{Observation: obs}})
-		if d.Action != orchestration.Stop || d.Uncertain {
-			t.Fatal(d)
+		t.Setenv(manifest.RowModelSetting, "true")
+		t.Setenv(manifest.RowModelV2Setting, "true")
+		c.Client.Transport = csvTransport(func(*http.Request) (*http.Response, error) { t.Fatal("unexpected public request"); return nil, io.EOF })
+		const scope = "ouf.semantic.discovery"
+		c.csvTokens[scope] = &ClientCredentialsTokenSource{endpoint: source.endpoint, clientID: "mcp", secretFile: fixture, clock: time.Now, client: source.client, scope: scope, leafHash: "bound"}
+		attempts := 0
+		source.client.Transport = csvTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Host != "issuer.invalid" {
+				t.Fatal("unexpected owner or receipt request")
+			}
+			attempts++
+			return nil, x509.UnknownAuthorityError{}
+		})
+		ledger := &attemptledger.Ledger{}
+		service := orchestration.Service{Auth: credentialAuth{}, Admission: ledger, Gateway: c, FingerprintKey: make([]byte, 32)}
+		in := orchestration.Invocation{CapabilityID: scope + ".adopt", AuthorizationCapabilityID: scope, Owner: "semantic", OperationClass: "COMMAND",
+			Identity:  orchestration.Identity{ActorType: "HUMAN", Delegation: "test", TenantID: "tenant", PrincipalID: "actor", ServicePrincipalID: "client", Scopes: []string{scope}},
+			Arguments: []byte("{}"), TableContext: []byte("{}"), GatewayBindingRef: "capability://" + scope + ".adopt", IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(),
+			ManifestChecksum: "fixture", Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: time.Second, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 65536}}
+		result, err := service.Call(t.Context(), in)
+		d := result.Decision
+		if err != nil || attempts != 1 || result.AttemptID == uuid.Nil || ledger.Attempt(result.AttemptID).AttemptState != "FAILED" || d.Action() != orchestration.Stop || d.Uncertain() || d.HoldBinding() || d.Diagnosis() != analysis.ErrServiceCredential {
+			t.Fatalf("admitted=%t calls=%d decision=%v err=%v", result.AttemptID != uuid.Nil, attempts, d, err)
 		}
 	})
 	status = 200
@@ -161,6 +188,17 @@ func TestCSVTransportAndRefusals(t *testing.T) {
 			t.Error("wrong refusal", status, err)
 		}
 		checkCSVDiagnostic(t, log.String(), req.CapabilityID, "/row-model/propose", status)
+	}
+}
+
+func TestRecoveryTLS(t *testing.T) {
+	c, _ := NewRecovery("https://gw.invalid/recovery", "synthetic")
+	c.Client.Transport = csvTransport(func(*http.Request) (*http.Response, error) {
+		return nil, x509.UnknownAuthorityError{}
+	})
+	_, err := c.QueryOutcome(t.Context(), recovery.OwnerQuery{})
+	if !errors.Is(err, orchestration.ErrTransportPermanent) {
+		t.Errorf("TLS retry: %v", err)
 	}
 }
 

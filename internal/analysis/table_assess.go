@@ -60,15 +60,15 @@ func (w BatchWorker) AdoptTableAssessment(ctx context.Context, i orchestration.I
 
 // ResolveTableAdoption returns the binding disposition alongside the chat
 // result. Reopening can inspect an expired assessment but cannot dispatch it.
-func (w BatchWorker) ResolveTableAdoption(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, ordinal int, candidate TableCandidate, commandKey string, pending bool) (json.RawMessage, bool, error) {
-	resume := func(err error) orchestration.AttemptDecision {
-		return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeAdoption, PriorUnknown: pending, Err: err, Now: w.now()})
+func (w BatchWorker) ResolveTableAdoption(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, ordinal int, candidate TableCandidate, commandKey string, pending bool) (json.RawMessage, orchestration.Decision, error) {
+	resume := func(err error) orchestration.Decision {
+		return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeAdoption, PriorUnknown: pending, Err: err, Clock: w.now})
 	}
 	if !d.Start.CurrentCatalog(d.CatalogHash) {
-		return nil, resume(ErrEpochChanged).HoldBinding, ErrEpochChanged
+		return nil, resume(ErrEpochChanged), ErrEpochChanged
 	}
-	action := resume(nil).Action
-	lookup := action == orchestration.Lookup
+	action := resume(nil)
+	lookup := action.Action() == orchestration.Lookup
 	if d.Start.CSV != nil {
 		c := Coordinator{Service: w.Service, Manifest: w.Manifest}
 		// A pending claim is read-only. Verify the current scope before lookup,
@@ -80,35 +80,47 @@ func (w BatchWorker) ResolveTableAdoption(ctx context.Context, i orchestration.I
 			err = c.checkCSV(ctx, i, d.Start, sum)
 		}
 		if err != nil {
-			return nil, resume(err).HoldBinding, err
+			var failure *BatchMandateError
+			if errors.As(err, &failure) {
+				return nil, failure.Decision, err
+			}
+			return nil, resume(err), err
 		}
 	}
 	job := TableReviewJob{Draft: d, Ordinal: ordinal, Disposition: TableDisposition{Preferred: &candidate}, Effect: TableReviewEffect{Stage: "ADOPT", CommandKey: commandKey}}
 	tool, args, _, _, err := reviewRequestFor(job, w.now(), action)
 	if err != nil {
-		return nil, resume(err).HoldBinding, err
+		return nil, resume(err), err
 	}
 	result, err := w.executeTableReview(ctx, i, sum, d.Start.Epoch, tool, args, commandKey, false, lookup, adoptionContext(job))
 	decision := result.Decision
-	if decision.Action == "" {
-		return nil, resume(err).HoldBinding, err
+	if !decision.Valid() {
+		return nil, resume(err), err
 	}
 	if errors.Is(err, orchestration.ErrIdempotencyConflict) {
 		err = ErrKeyReuse
 	}
-	if decision.Action == orchestration.ReadReceipt {
+	if decision.Action() == orchestration.ReadReceipt {
 		raw, readErr := w.readTableReceipt(ctx, i, sum, job, commandKey)
-		proof := ownerDecision(orchestration.AdoptionProof, orchestration.OwnerObservation{}, readErr, w.now())
-		return raw, proof.HoldBinding, proof.Diagnosis
+		var prior orchestration.Result
+		var failure *BatchMandateError
+		if errors.As(readErr, &failure) {
+			prior.Decision = failure.Decision
+		}
+		proof := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.AdoptionProof, Clock: w.now, LeaseUntil: w.AdoptionLeaseUntil, Result: prior, Err: readErr})
+		if proof.Action() == orchestration.Wait {
+			return nil, proof, &BatchMandateError{proof}
+		}
+		return raw, proof, proof.Diagnosis()
 	}
 	if err != nil {
-		return nil, decision.HoldBinding, err
+		return nil, decision, err
 	}
 	if tableReviewResponse(&job, false, result.Body) != "" {
 		proof := ownerDecision(orchestration.AdoptionProof, result.Observation, ErrProfile, w.now())
-		return nil, proof.HoldBinding, proof.Diagnosis
+		return nil, proof, proof.Diagnosis()
 	}
-	return result.Body, decision.HoldBinding, nil
+	return result.Body, decision, nil
 }
 
 func (w BatchWorker) ReconcileTableAdoption(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, ordinal int, candidate TableCandidate, commandKey string) (json.RawMessage, error) {
@@ -128,7 +140,7 @@ func (w BatchWorker) readTableReceipt(ctx context.Context, i orchestration.Ident
 	raw, _ := json.Marshal(args)
 	saved, err := w.Service.SavedObservation(ctx, i, "ouf.semantic.proposal.read", "READ", raw)
 	gate := ownerDecision(orchestration.Resume, saved, err, w.now())
-	if gate.Action != orchestration.Proceed {
+	if gate.Action() != orchestration.Proceed {
 		return nil, ErrTableAdoptionReceiptRequired
 	}
 	result, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, "semantic.proposal.read", args, "")
@@ -222,7 +234,7 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 		return TableCandidate{}, err
 	}
 	if response.Problem != nil {
-		return TableCandidate{}, &BatchMandateError{Observation: response.Observation}
+		return TableCandidate{}, &BatchMandateError{ownerDecision(orchestration.ReadOwner, response.Observation, err, w.now())}
 	}
 	out := TableCandidate{TermRef: source.TermRef, SubjectRef: in.Target.SubjectRef, Path: in.Target.Path, Transform: in.Target.Transform,
 		Origin: in.Candidate}

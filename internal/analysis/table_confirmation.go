@@ -55,7 +55,7 @@ func (w BatchWorker) verifyTableMapping(ctx context.Context, i orchestration.Ide
 		}
 		if result.Problem != nil {
 			if checkpoint != nil {
-				return &BatchMandateError{Observation: result.Observation}
+				return &BatchMandateError{orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReadOwner, Result: result})}
 			}
 			return ErrUnavailable
 		}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -108,17 +107,18 @@ type BatchWorkResult struct {
 type BatchWorkerStore interface {
 	ClaimBatchWork(context.Context, Scope, string, string, string, time.Time, int) (BatchWork, error)
 	BeginBatchDispatch(context.Context, BatchWork, []int, time.Time) error
-	FinishBatchWork(context.Context, Scope, BatchWork, []BatchWorkResult, time.Time, time.Time) error
+	FinishBatchWork(context.Context, Scope, BatchWork, []BatchWorkResult, *orchestration.Decision, time.Time) error
 	BatchDiscoveryReceipt(context.Context, Scope, string, []byte) (orchestration.Result, error)
 	BatchDecisionAttempt(context.Context, Scope, string, string, []byte) (orchestration.Result, bool, error)
 }
 
 type BatchWorker struct {
-	Store    BatchWorkerStore
-	Service  *orchestration.Service
-	Manifest *manifest.Snapshot
-	Mandates BatchMandateGateway
-	Now      func() time.Time
+	AdoptionLeaseUntil time.Time
+	Store              BatchWorkerStore
+	Service            *orchestration.Service
+	Manifest           *manifest.Snapshot
+	Mandates           BatchMandateGateway
+	Now                func() time.Time
 }
 
 func (w BatchWorker) now() time.Time {
@@ -237,7 +237,7 @@ func (w BatchWorker) runClaim(ctx context.Context, i orchestration.Identity, sco
 	results, pause, err := w.execute(callCtx, i, checksum, job, limits)
 	stop()
 	if errors.Is(err, ErrBatchDispatchBudget) {
-		results, pause, err = batchBlock(job, ErrBatchDispatchBudget.Error()), time.Time{}, nil
+		results, pause, err = batchBlock(job, ErrBatchDispatchBudget.Error()), nil, nil
 	}
 	if err != nil {
 		return true, err
@@ -260,9 +260,9 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
-func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, checksum string, job BatchWork, limits BatchLimits) ([]BatchWorkResult, time.Time, error) {
+func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, checksum string, job BatchWork, limits BatchLimits) ([]BatchWorkResult, *orchestration.Decision, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, time.Time{}, err
+		return nil, nil, err
 	}
 	c := Coordinator{Service: w.Service, Manifest: w.Manifest}
 	mandated := job.Mandate.StartRef != "" && !BatchChoiceStage(job.Stage)
@@ -282,12 +282,12 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 			results := batchBlock(job, code)
 			if code == "ANALYSIS_AUTHORITY_UNAVAILABLE" {
 				for n, col := range job.Columns {
-					if !col.RetryStarted.IsZero() && !w.now().Before(col.RetryStarted.Add(batchBudget)) {
-						results[n] = batchBlocked(col, "RETRY_BUDGET_EXHAUSTED")
+					if gate := retryBudget(w.now, 0, col.RetryStarted); gate.Action() == orchestration.Stop {
+						results[n] = batchBlocked(col, gate.Code())
 					}
 				}
 			}
-			return results, time.Time{}, nil
+			return results, nil, nil
 		}
 	}
 	if job.Stage == BatchPublished {
@@ -298,7 +298,7 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 	}
 	col := job.Columns[0]
 	if !col.OwnerEnd.IsZero() && !w.now().Before(col.OwnerEnd) {
-		return batchBlock(job, "DISCOVERY_WAIT_EXPIRED"), time.Time{}, nil
+		return batchBlock(job, "DISCOVERY_WAIT_EXPIRED"), nil, nil
 	}
 	tool := "semantic.discovery.status"
 	args, _ := json.Marshal(map[string]string{"requestId": col.RequestID})
@@ -313,7 +313,7 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 		ownerKey := "batch:" + Digest(discovery)
 		if job.Stage == BatchReformulate {
 			if !CanonicalUUID(col.EffectKey) {
-				return batchBlock(job, InvalidOwner), time.Time{}, nil
+				return batchBlock(job, InvalidOwner), nil, nil
 			}
 			ownerKey = col.EffectKey
 		}
@@ -333,34 +333,34 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 		if job.PreviousFence != "" && !mandated {
 			prior, e := w.Store.BatchDiscoveryReceipt(ctx, IdentityScope(i), job.PreviousFence, args)
 			if e != nil {
-				return nil, time.Time{}, e
+				return nil, nil, e
 			}
-			if prior.Observation.Reason == "RETRY_WINDOW_UNAVAILABLE" {
-				return batchBlock(job, "RETRY_WINDOW_UNAVAILABLE"), time.Time{}, nil
+			if prior.Observation.Reason == orchestration.InvalidWindow {
+				return batchBlock(job, "RETRY_WINDOW_UNAVAILABLE"), nil, nil
 			}
 			if prior.ResultID != nil && prior.AttemptState == "SUCCEEDED" {
 				capability, ok := w.semanticCapability(tool, i.ActorType)
 				if !ok {
-					return batchBlock(job, "ANALYSIS_AUTHORITY_UNAVAILABLE"), time.Time{}, nil
+					return batchBlock(job, "ANALYSIS_AUTHORITY_UNAVAILABLE"), nil, nil
 				}
 				decision, err := c.decision(ctx, i, capability)
 				if err != nil {
-					return batchBlock(job, batchOwnerFailure(orchestration.OwnerObservation{}, err)), time.Time{}, nil
+					return batchBlock(job, batchOwnerFailure(orchestration.OwnerObservation{}, err)), nil, nil
 				}
 				if decisionEpoch(decision) != job.Epoch {
-					return batchBlock(job, ErrEpochChanged.Error()), time.Time{}, nil
+					return batchBlock(job, ErrEpochChanged.Error()), nil, nil
 				}
 				next := batchPending(col, BatchStatus, maxTime(w.now(), prior.Observation.Due))
 				next.Outcome.RequestID = prior.ResultID.String()
 				next.OwnerEnd = col.RetryStarted.Add(batchBudget)
-				return []BatchWorkResult{next}, time.Time{}, nil
+				return []BatchWorkResult{next}, nil, nil
 			}
 			if prior.AttemptState == "SUCCEEDED" ||
-				((prior.AttemptState == "FAILED" || prior.Observation.Status >= 400) && ownerDecision(orchestration.Mandate, prior.Observation, nil, w.now()).Action != orchestration.Wait) {
-				return batchBlock(job, batchOwnerFailure(prior.Observation, nil)), time.Time{}, nil
+				((prior.AttemptState == "FAILED" || prior.Observation.Status >= 400) && ownerDecision(orchestration.Mandate, prior.Observation, nil, w.now()).Action() != orchestration.Wait) {
+				return batchBlock(job, batchOwnerFailure(prior.Observation, nil)), nil, nil
 			}
 			if prior.Observation.Due.After(w.now()) {
-				return w.delay(job, prior, nil, prior.Observation.Due)
+				return w.delay(job, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: prior, Clock: w.now}), nil, true)
 			}
 			// Reconcile by the original owner key. Semantic's request operation
 			// atomically returns the original receipt or inserts exactly once.
@@ -369,8 +369,8 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 		tool = "semantic.discovery.candidates"
 		args, _ = json.Marshal(map[string]any{"requestId": col.RequestID, "includeState": true})
 	}
-	if col.RetryAttempts >= MaxRetryAttempts || (!col.RetryStarted.IsZero() && !w.now().Before(col.RetryStarted.Add(batchBudget))) {
-		return batchBlock(job, "RETRY_BUDGET_EXHAUSTED"), time.Time{}, nil
+	if gate := retryBudget(w.now, col.RetryAttempts, col.RetryStarted); gate.Action() == orchestration.Stop {
+		return batchBlock(job, gate.Code()), nil, nil
 	}
 	ordinals := []int{col.Ordinal}
 	var r orchestration.Result
@@ -378,33 +378,33 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 	var callErr error
 	if mandated {
 		if job.DispatchHash, callErr = BatchArgumentsHash(args); callErr != nil {
-			return nil, time.Time{}, callErr
+			return nil, nil, callErr
 		}
 		if job.Stage == BatchRequest && col.DiscoveryHash != "" && col.DiscoveryHash != job.DispatchHash {
-			return batchBlock(job, "ANALYSIS_DISCOVERY_KEY_CONFLICT"), time.Time{}, nil
+			return batchBlock(job, "ANALYSIS_DISCOVERY_KEY_CONFLICT"), nil, nil
 		}
 	}
 	if mandated {
 		var err error
 		r, binding, callErr, err = w.dispatchMandate(ctx, job, ordinals, tool, args, 0)
 		if err != nil {
-			return nil, time.Time{}, err
+			return nil, nil, err
 		}
 	} else {
 		if err := w.begin(ctx, job, ordinals); err != nil {
-			return nil, time.Time{}, err
+			return nil, nil, err
 		}
 		r, callErr = w.call(job.dispatchContext(ctx, ordinals), i, checksum, job, tool, args, admissionKey, 0, 0, 0)
 	}
 	col = job.Columns[0]
 	if r.Observation.At.IsZero() && ctx.Err() != nil {
-		return nil, time.Time{}, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
-	if callErr != nil || r.Problem != nil || r.Replay || r.Observation.Reason == "RETRY_WINDOW_UNAVAILABLE" {
+	if callErr != nil || r.Problem != nil || r.Replay || r.Observation.Reason == orchestration.InvalidWindow {
 		if mandated {
-			return w.mandateFailure(ctx, job, r.Observation, callErr)
+			return w.mandateFailure(ctx, job, w.batchDecision(r, callErr), callErr)
 		}
-		return w.delay(job, r, callErr, time.Time{})
+		return w.delay(job, w.batchDecision(r, callErr), callErr, false)
 	}
 	var result BatchWorkResult
 	if job.Stage == BatchCandidates {
@@ -414,13 +414,13 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 		result.CheckMandate = mandated && result.CheckMandate
 		if mandated && job.Stage == BatchRequest {
 			if binding == "" {
-				return batchBlock(job, InvalidOwner), time.Time{}, nil
+				return batchBlock(job, InvalidOwner), nil, nil
 			}
 			result.DiscoveryBinding = binding
 		}
 	}
-	if !col.RetryStarted.IsZero() && !w.now().Before(col.RetryStarted.Add(batchBudget)) {
-		return batchBlock(job, "RETRY_BUDGET_EXHAUSTED"), time.Time{}, nil
+	if gate := retryBudget(w.now, 0, col.RetryStarted); gate.Action() == orchestration.Stop {
+		return batchBlock(job, gate.Code()), nil, nil
 	}
 	if job.Stage == BatchStatus || job.Stage == BatchCandidates {
 		result.TrafficMetric = "GET_USEFUL"
@@ -430,10 +430,10 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 	}
 	if mandated {
 		if err := w.checkpointMandateObservation(ctx, job, result, r.Observation.At); err != nil {
-			return nil, time.Time{}, err
+			return nil, nil, err
 		}
 	}
-	return []BatchWorkResult{result}, time.Time{}, nil
+	return []BatchWorkResult{result}, nil, nil
 }
 
 func (w BatchWorker) begin(ctx context.Context, job BatchWork, ordinals []int) error {
@@ -496,13 +496,13 @@ func (w BatchWorker) call(ctx context.Context, i orchestration.Identity, checksu
 	})
 }
 
-func (w BatchWorker) published(ctx context.Context, i orchestration.Identity, checksum string, job BatchWork, limits BatchLimits) ([]BatchWorkResult, time.Time, error) {
+func (w BatchWorker) published(ctx context.Context, i orchestration.Identity, checksum string, job BatchWork, limits BatchLimits) ([]BatchWorkResult, *orchestration.Decision, error) {
 	var intents []Intent
 	groups := make(map[string][]int)
 	results := make([]BatchWorkResult, 0, len(job.Columns))
 	for _, col := range job.Columns {
-		if col.RetryAttempts >= MaxRetryAttempts || (!col.RetryStarted.IsZero() && !w.now().Before(col.RetryStarted.Add(batchBudget))) {
-			results = append(results, batchBlocked(col, "RETRY_BUDGET_EXHAUSTED"))
+		if gate := retryBudget(w.now, col.RetryAttempts, col.RetryStarted); gate.Action() == orchestration.Stop {
+			results = append(results, batchBlocked(col, gate.Code()))
 			continue
 		}
 		intent := Intent{Text: col.Intent, Type: "PROPERTY", Languages: limits.Languages}
@@ -521,7 +521,7 @@ func (w BatchWorker) published(ctx context.Context, i orchestration.Identity, ch
 		groups[intent.ID] = append(groups[intent.ID], col.Ordinal)
 	}
 	if len(intents) == 0 {
-		return results, time.Time{}, nil
+		return results, nil, nil
 	}
 	task := batchTask(intents, limits.Hits, groups, nil, limits.ResponseBytes)
 	eligible := func() BatchWork {
@@ -540,18 +540,18 @@ func (w BatchWorker) published(ctx context.Context, i orchestration.Identity, ch
 	if !mandated {
 		visibility, current, err := (Coordinator{Service: w.Service, Manifest: w.Manifest}).publishedScope(ctx, i, cap)
 		if err != nil || visibility == "" {
-			return append(results, batchBlock(eligible(), batchOwnerFailure(orchestration.OwnerObservation{}, err))...), time.Time{}, nil
+			return append(results, batchBlock(eligible(), batchOwnerFailure(orchestration.OwnerObservation{}, err))...), nil, nil
 		}
 		decision = current
 	} else {
 		var err error
 		job.DispatchHash, err = BatchArgumentsHash(task.Arguments)
 		if err != nil {
-			return nil, time.Time{}, err
+			return nil, nil, err
 		}
 	}
 	if len(task.Arguments)+envelopeSize(i, cap, decision, task.MaxBytes) > limits.RequestBytes {
-		return batchPublishedSplit(job, results, w.now()), time.Time{}, nil
+		return batchPublishedSplit(job, results, w.now()), nil, nil
 	}
 	var r orchestration.Result
 	var callErr error
@@ -559,31 +559,31 @@ func (w BatchWorker) published(ctx context.Context, i orchestration.Identity, ch
 		var err error
 		r, _, callErr, err = w.dispatchMandate(ctx, job, task.Columns, BatchTool, task.Arguments, task.MaxBytes)
 		if err != nil {
-			return nil, time.Time{}, err
+			return nil, nil, err
 		}
 	} else {
 		if err := w.begin(ctx, job, task.Columns); err != nil {
-			return nil, time.Time{}, err
+			return nil, nil, err
 		}
 		r, callErr = w.call(job.dispatchContext(ctx, task.Columns), i, checksum, job, BatchTool, task.Arguments, "", limits.RequestBytes, task.MaxBytes, task.MaxObjects)
 	}
 	if r.Observation.At.IsZero() && ctx.Err() != nil {
-		return nil, time.Time{}, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
-	if callErr != nil || r.Problem != nil || r.Replay || r.Observation.Reason == "RETRY_WINDOW_UNAVAILABLE" {
+	if callErr != nil || r.Problem != nil || r.Replay || r.Observation.Reason == orchestration.InvalidWindow {
 		if r.Problem != nil && (r.Problem.Status == 413 || r.Problem.Status == 422) {
-			return batchPublishedSplit(job, results, maxTime(w.now(), r.Observation.Due)), time.Time{}, nil
+			return batchPublishedSplit(job, results, maxTime(w.now(), r.Observation.Due)), nil, nil
 		}
 		if mandated {
-			retries, pause, err := w.mandateFailure(ctx, eligible(), r.Observation, callErr)
+			retries, pause, err := w.mandateFailure(ctx, eligible(), w.batchDecision(r, callErr), callErr)
 			return append(results, retries...), pause, err
 		}
-		retries, pause, err := w.delay(eligible(), r, callErr, time.Time{})
+		retries, pause, err := w.delay(eligible(), w.batchDecision(r, callErr), callErr, false)
 		return append(results, retries...), pause, err
 	}
 	accepted, valid := AcceptedBatch(task, r.Body)
 	if !valid {
-		return append(results, batchBlock(eligible(), InvalidOwner)...), time.Time{}, nil
+		return append(results, batchBlock(eligible(), InvalidOwner)...), nil, nil
 	}
 	byOrdinal := make(map[int]BatchResult, len(job.Columns))
 	for _, evidence := range accepted {
@@ -596,8 +596,8 @@ func (w BatchWorker) published(ctx context.Context, i orchestration.Identity, ch
 		if !found {
 			continue
 		}
-		if !col.RetryStarted.IsZero() && !w.now().Before(col.RetryStarted.Add(batchBudget)) {
-			results = append(results, batchBlocked(col, "RETRY_BUDGET_EXHAUSTED"))
+		if gate := retryBudget(w.now, 0, col.RetryStarted); gate.Action() == orchestration.Stop {
+			results = append(results, batchBlocked(col, gate.Code()))
 			continue
 		}
 		if evidence.State == "MATCH" {
@@ -608,7 +608,7 @@ func (w BatchWorker) published(ctx context.Context, i orchestration.Identity, ch
 			results = append(results, batchPending(col, BatchRequest, w.now()))
 		}
 	}
-	return results, time.Time{}, nil
+	return results, nil, nil
 }
 
 func batchPublishedSplit(job BatchWork, results []BatchWorkResult, now time.Time) []BatchWorkResult {
@@ -669,64 +669,62 @@ func batchOwnerFailure(obs orchestration.OwnerObservation, err error) string {
 	}
 }
 
-func (w BatchWorker) delay(job BatchWork, r orchestration.Result, err error, forced time.Time) ([]BatchWorkResult, time.Time, error) {
+func (w BatchWorker) batchDecision(r orchestration.Result, err error) orchestration.Decision {
+	if r.Decision.Valid() {
+		return r.Decision
+	}
+	if errors.Is(err, ErrObservationInterval) && !r.Observation.Due.IsZero() {
+		return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: r, Clock: w.now})
+	}
+	return ownerDecision(orchestration.Mandate, r.Observation, err, w.now())
+}
+
+func (w BatchWorker) delay(job BatchWork, decision orchestration.Decision, err error, scheduled bool) ([]BatchWorkResult, *orchestration.Decision, error) {
+	obs := decision.Observation()
 	var window *orchestration.WindowBudgetExhaustedError
-	windowWait := errors.As(err, &window)
-	if windowWait {
-		forced = maxTime(forced, window.BudgetWindowEnd())
-	}
 	excluded := errors.Is(err, ErrObservationInterval)
-	if excluded {
-		forced = maxTime(forced, r.Observation.Due)
-	}
+	scheduled = scheduled || errors.As(err, &window) || excluded
 	metric := ""
 	if excluded {
 		metric = "GET_EXCLUDED"
 	}
-	if r.Observation.Status == http.StatusTooManyRequests {
+	if decision.RateLimited() {
 		metric = "429_UNATTESTED"
-		if r.Observation.Code == "SEM_BATCH_RATE_LIMITED" || r.Observation.Code == "SEM_DISCOVERY_RATE_LIMITED" {
+		if obs.Code == "SEM_BATCH_RATE_LIMITED" || obs.Code == "SEM_DISCOVERY_RATE_LIMITED" {
 			metric = "429_SEMANTIC_CODE"
 		}
 	}
-	decision := r.Decision
-	if decision.Action == "" {
-		decision = ownerDecision(orchestration.Mandate, r.Observation, err, w.now())
-	}
-	if !forced.IsZero() {
-		decision = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: r, Now: w.now(), SavedDue: forced})
-	}
-	if decision.Action != orchestration.Wait {
-		results := batchBlock(job, batchOwnerFailure(r.Observation, err))
+	if decision.Action() != orchestration.Wait {
+		results := batchBlock(job, batchOwnerFailure(obs, err))
 		results[0].TrafficMetric = metric
-		return results, time.Time{}, nil
+		return results, nil, nil
 	}
 	now := w.now()
 	results := make([]BatchWorkResult, 0, len(job.Columns))
-	var pause time.Time
+	var pause *orchestration.Decision
 	for _, col := range job.Columns {
 		started, attempts := col.RetryStarted, col.RetryAttempts
 		if started.IsZero() {
 			started = now
 		}
-		floor := now.Add(batchBackoff(attempts))
-		if !forced.IsZero() {
-			floor = forced
+		var backoff time.Duration
+		if !scheduled {
+			backoff = batchBackoff(attempts)
 		}
-		schedule := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Now: now, SavedDue: maxTime(floor, r.Observation.Due), Number: attempts, Limit: MaxRetryAttempts, Deadline: started.Add(batchBudget)})
-		due := schedule.Due
-		if decision.PauseRoute {
-			pause = maxTime(pause, due)
+		schedule := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, Result: orchestration.Result{Decision: decision}, Backoff: backoff, Number: attempts, Limit: MaxRetryAttempts, Deadline: started.Add(batchBudget)})
+		due := schedule.Due()
+		if schedule.PauseRoute() && (pause == nil || due.After(pause.Due())) {
+			pause = &schedule
 		}
 		next := batchPending(col, job.Stage, due)
-		if r.Observation.Status == http.StatusTooManyRequests {
-			switch r.Observation.Code {
+		if decision.RateLimited() {
+			switch obs.Code {
 			case "SEM_DISCOVERY_RATE_LIMITED", "SEM_CANDIDATES_RATE_LIMITED", "SEM_BATCH_RATE_LIMITED":
-				next.WaitReason = r.Observation.Code
+				next.WaitReason = obs.Code
 			}
 		}
-		if schedule.Action == orchestration.Stop {
-			next = batchBlocked(col, "RETRY_BUDGET_EXHAUSTED")
+		if schedule.Action() == orchestration.Stop {
+			next = batchBlocked(col, schedule.Code())
 		}
 		next.RetryStarted, next.RetryAttempts = started, attempts
 		results = append(results, next)

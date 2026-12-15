@@ -95,7 +95,7 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				var opening *analysis.CSVOpeningWait
 				if errors.As(startErr, &opening) {
 					input["commandKey"] = key
-					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "code": opening.Error()}, server.engine(ctx).CSVOpening(input, opening.Due)), nil, nil
+					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "code": opening.Error()}, server.engine(ctx).CSVOpening(input, opening.Decision)), nil, nil
 				}
 				err = startErr
 				break

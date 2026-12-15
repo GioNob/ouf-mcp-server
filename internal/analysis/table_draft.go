@@ -429,8 +429,8 @@ func TableErrorCode(err error) string {
 		return err.Error()
 	}
 	var denied *BatchMandateError
-	if errors.As(err, &denied) && batchGapCode.MatchString(denied.Observation.Code) {
-		return denied.Observation.Code
+	if errors.As(err, &denied) && batchGapCode.MatchString(denied.Error()) {
+		return denied.Error()
 	}
 	return SafeError(err)
 }

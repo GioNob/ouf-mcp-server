@@ -53,8 +53,8 @@ func (l *Ledger) Dispatch(_ context.Context, id uuid.UUID, _ string, _ time.Dura
 
 func (l *Ledger) Reconcile(_ context.Context, id uuid.UUID, _ orchestration.Cost, o orchestration.AttemptOutcome) error {
 	e := l.byID[id]
-	e.Observation, e.ResultID, e.AdoptionRefusalCode = o.Observation, o.ResultID, o.AdoptionRefusalCode
-	if !o.Uncertain {
+	e.Observation, e.ResultID, e.AdoptionRefusalCode = o.Observation(), o.ResultID, o.AdoptionRefusalCode
+	if !o.Decision.Uncertain() {
 		e.AttemptState = "FAILED"
 		if o.Success {
 			e.AttemptState = "SUCCEEDED"

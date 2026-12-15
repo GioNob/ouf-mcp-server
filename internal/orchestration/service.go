@@ -141,9 +141,9 @@ type AdmissionDecision struct {
 }
 type AttemptOutcome struct {
 	SourceAPIRead       *SourceAPIReadBudget
-	Observation         OwnerObservation
+	legacyObservation   OwnerObservation
 	BatchRoute          string
-	Uncertain           bool
+	Decision            Decision
 	ObservationSelector string
 	ColumnDecision      *ColumnDecision
 	AdoptionRefusalCode string
@@ -152,6 +152,14 @@ type AttemptOutcome struct {
 	Success             bool
 	BackendRequestID    string
 }
+
+func (o AttemptOutcome) Observation() OwnerObservation {
+	if o.Decision.Valid() {
+		return o.Decision.Observation()
+	}
+	return o.legacyObservation
+}
+
 type AdmissionPort interface {
 	Reserve(context.Context, AdmissionRequest) (AdmissionDecision, error)
 	Dispatch(context.Context, uuid.UUID, string, time.Duration, int64) error
@@ -273,7 +281,7 @@ type Invocation struct {
 	Upload                                                                   *UploadStream
 }
 type Result struct {
-	Decision            AttemptDecision
+	Decision            Decision
 	Observation         OwnerObservation
 	RetryAfter          string
 	AdoptionRefusalCode string
@@ -613,6 +621,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	// Use the very same delivery evidence for the durable ledger and for
 	// the consumer. A service-token 503 never opens a RUNNING owner lease.
+	var delivery Decision
 	if csvMutation || in.CapabilityID == "ouf.semantic.discovery.adopt" {
 		op := Propose
 		backoff := in.CSVSemanticBackoff
@@ -624,29 +633,16 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		case "ouf.managed-source.onboarding.create":
 			op, backoff = OpenCSV, in.CSVCreateBackoff
 		}
-		outcome := DecideAttempt(AttemptEvent{Operation: op, Now: observation.At, Err: callErr, Backoff: backoff, Historical: len(in.TableContext) == 0,
+		delivery = DecideAttempt(AttemptEvent{Operation: op, Clock: time.Now, Err: callErr, Backoff: backoff, Historical: len(in.TableContext) == 0,
 			Result: Result{AttemptID: admitted.AttemptID, Observation: observation, Problem: response.Problem, Body: response.Body}})
-		if outcome.Action == Wait || outcome.Action == Stop {
-			observation.Due = outcome.Due
-		}
-		if outcome.Uncertain {
+		observation = delivery.Observation()
+		if delivery.Uncertain() {
 			if callErr == nil {
 				callErr = ErrIdempotencyOutcomeUnknown
 			}
-			if outcome.Action == Stop && observation.Code == "OWNER_OUTCOME_UNCERTAIN" {
-				// Do not turn an unclassified transport error into a transient UNKNOWN on replay.
-				observation.Code = ErrTransportPermanent.Error()
-			}
-		} else if callErr != nil && outcome.Diagnosis != nil {
-			status := http.StatusBadRequest
-			switch outcome.Diagnosis {
-			case ErrServiceCredential:
-				status = http.StatusUnauthorized
-			case ErrCapabilityInactive:
-				status = http.StatusNotFound
-			}
-			response = GatewayResponse{Status: status, Problem: &Problem{Status: status, Code: outcome.Diagnosis.Error()}}
-			observation = ObserveOwner(response, nil, observation.At)
+		} else if callErr != nil && delivery.Diagnosis() != nil {
+			status := delivery.Observation().Status
+			response = GatewayResponse{Status: status, Problem: &Problem{Status: status, Code: delivery.Diagnosis().Error()}}
 			callErr = nil
 		}
 	} else if uncertainCommand && callErr == nil && response.Status >= 500 && !response.CredentialWait {
@@ -672,13 +668,16 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			_ = s.Audit.Audit(ctx, AuditEvent{EventType: "SEMANTIC_REPROCESSING_OUTCOME_UNCERTAIN", Identity: in.Identity, AttemptID: admitted.AttemptID, ManifestChecksum: in.ManifestChecksum, OutcomeCode: "OWNER_OUTCOME_UNCERTAIN", AuthorizationDecisionRef: decision.DecisionRef, PermittedDetailLevel: decision.PermittedDetailLevel})
 		}
 		if csvMutation || in.CapabilityID == "ouf.semantic.discovery.adopt" || in.BatchEffectFence != "" {
-			if err := s.Admission.Reconcile(finishCtx, admitted.AttemptID, Cost{}, AttemptOutcome{Uncertain: true, Observation: observation, ObservationSelector: selector, BatchRoute: in.BatchRoute}); err != nil {
+			if !delivery.Valid() {
+				delivery = DecideAttempt(AttemptEvent{Operation: ReviewEffect, PriorUnknown: true, Result: Result{Observation: observation}, Err: callErr})
+			}
+			if err := s.Admission.Reconcile(finishCtx, admitted.AttemptID, Cost{}, AttemptOutcome{Decision: delivery, ObservationSelector: selector, BatchRoute: in.BatchRoute}); err != nil {
 				return Result{Observation: observation, AttemptID: admitted.AttemptID}, err
 			}
 		}
-		return Result{Observation: observation, AttemptID: admitted.AttemptID}, callErr
+		return Result{Decision: delivery, Observation: observation, AttemptID: admitted.AttemptID}, callErr
 	}
-	outcome := AttemptOutcome{Observation: observation, BatchRoute: in.BatchRoute, ObservationSelector: selector, Code: "UPSTREAM_ERROR", BackendRequestID: response.BackendRequestID}
+	outcome := AttemptOutcome{Decision: delivery, legacyObservation: observation, BatchRoute: in.BatchRoute, ObservationSelector: selector, Code: "UPSTREAM_ERROR", BackendRequestID: response.BackendRequestID}
 	if response.BackendRequestID == "" {
 		outcome.BackendRequestID = backendRequestID
 	}
@@ -760,7 +759,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if outcome.SourceAPIRead != nil {
 		return Result{AttemptID: admitted.AttemptID}, outcome.SourceAPIRead
 	}
-	return Result{Observation: observation, Body: response.Body, RetryAfter: response.RetryAfter, Problem: response.Problem, AttemptID: admitted.AttemptID}, nil
+	return Result{Decision: delivery, Observation: observation, Body: response.Body, RetryAfter: response.RetryAfter, Problem: response.Problem, AttemptID: admitted.AttemptID}, nil
 }
 
 // AdoptionRefusal lists definitive candidate rejections for an owner 4xx.

@@ -3,6 +3,8 @@ package httpclient
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -96,11 +98,24 @@ func NewRecoveryWithTokenSource(endpoint string, source TokenSource) (*RecoveryC
 	}
 	return &RecoveryClient{u, sharedClient(), source}, nil
 }
+func recoveryTransport(err error) error {
+	var verification *tls.CertificateVerificationError
+	var authority x509.UnknownAuthorityError
+	var invalid x509.CertificateInvalidError
+	var hostname x509.HostnameError
+	var record tls.RecordHeaderError
+	var alert tls.AlertError
+	if errors.As(err, &verification) || errors.As(err, &authority) || errors.As(err, &invalid) || errors.As(err, &hostname) || errors.As(err, &record) || errors.As(err, &alert) {
+		return orchestration.ErrTransportPermanent
+	}
+	return err
+}
+
 func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuery) (recovery.OwnerEvidence, error) {
 	body, _ := json.Marshal(in)
 	req, e := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint.String(), bytes.NewReader(body))
 	if e != nil {
-		return recovery.OwnerEvidence{}, e
+		return recovery.OwnerEvidence{}, recoveryTransport(e)
 	}
 	token, e := c.TokenSource.Token(ctx)
 	if e != nil {
@@ -109,12 +124,12 @@ func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuer
 			logRejection(ctx, in.CapabilityID, c.Endpoint.Path, in.CorrelationID, rejected.status, recovery.ErrCredentialRejected)
 			return recovery.OwnerEvidence{}, recovery.ErrCredentialRejected
 		}
-		return recovery.OwnerEvidence{}, e
+		return recovery.OwnerEvidence{}, recoveryTransport(e)
 	}
 	headers(req, token, in.CorrelationID, "", "")
 	res, e := c.Client.Do(req)
 	if e != nil {
-		return recovery.OwnerEvidence{}, e
+		return recovery.OwnerEvidence{}, recoveryTransport(e)
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
@@ -130,7 +145,7 @@ func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuer
 	}
 	var out recovery.OwnerEvidence
 	e = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&out)
-	return out, e
+	return out, recoveryTransport(e)
 }
 
 func NewGateway(endpoint string, token string) (*GatewayClient, error) {

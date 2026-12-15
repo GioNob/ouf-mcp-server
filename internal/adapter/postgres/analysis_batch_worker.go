@@ -310,7 +310,10 @@ func batchTimestamp(t time.Time) *time.Time {
 	return &t
 }
 
-func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, results []analysis.BatchWorkResult, pause, now time.Time) error {
+func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, results []analysis.BatchWorkResult, pause *orchestration.Decision, now time.Time) error {
+	if pause != nil && !pause.PauseRoute() {
+		return analysis.ErrInvalid
+	}
 	if len(results) != len(job.Columns) || len(results) == 0 {
 		return analysis.ErrInvalid
 	}
@@ -354,9 +357,9 @@ func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job a
 	}
 	mandated := job.Mandate.Ref != "" && (job.Stage == analysis.BatchPublished || job.Stage == analysis.BatchRequest ||
 		job.Stage == analysis.BatchStatus || job.Stage == analysis.BatchCandidates)
-	if mandated && !pause.IsZero() {
+	if mandated && pause != nil {
 		// The route pause was written at the observation checkpoint.
-		pause = time.Time{}
+		pause = nil
 	}
 	if mandated {
 		for _, result := range results {
@@ -386,8 +389,8 @@ func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job a
 			break
 		}
 	}
-	if !pause.IsZero() {
-		if _, err = tx.Exec(ctx, extendBatchRoutePause, job.Route(), pause); err != nil {
+	if pause != nil {
+		if _, err = tx.Exec(ctx, extendBatchRoutePause, job.Route(), pause.Due()); err != nil {
 			return err
 		}
 	}

@@ -99,7 +99,7 @@ func (s *workflowServer) tableAssessNext(ctx context.Context, input analysis.Tab
 	raw, _ := json.Marshal(input)
 	var args nextstep.Object
 	_ = json.Unmarshal(raw, &args)
-	return s.engine(ctx).TableAssessNext(analysis.TableAssessBindingStale, args)
+	return s.engine(ctx).TableAssessNext(args)
 }
 
 func tableReviewURL(configuredOrigin, id string) string {

@@ -27,7 +27,8 @@ func (s *expiredTableReviewStore) ClaimTableReviewEffect(context.Context, Scope,
 	return s.job, nil
 }
 
-func (s *expiredTableReviewStore) FinishTableReviewEffect(_ context.Context, job TableReviewJob, due, _ time.Time, code string) error {
+func (s *expiredTableReviewStore) FinishTableReviewEffect(_ context.Context, job TableReviewJob, d orchestration.Decision, _ time.Time) error {
+	due, code := d.Due(), d.BlockCode()
 	s.paused = due.IsZero() && code == TableAssessBindingStale && job.Ordinal == s.job.Ordinal &&
 		job.Effect.Stage == "ADOPT" && !job.Effect.Sent
 	return nil
@@ -325,7 +326,8 @@ func (s *matrixReviewStore) BeginTableReviewEffect(_ context.Context, job TableR
 	s.job = job
 	return nil
 }
-func (s *matrixReviewStore) FinishTableReviewEffect(_ context.Context, job TableReviewJob, due, _ time.Time, code string) error {
+func (s *matrixReviewStore) FinishTableReviewEffect(_ context.Context, job TableReviewJob, d orchestration.Decision, _ time.Time) error {
+	due, code := d.Due(), d.BlockCode()
 	s.job, s.due, s.code = job, due, code
 	return nil
 }

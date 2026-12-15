@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -157,7 +158,11 @@ func (s *Store) BeginTableReviewEffect(ctx context.Context, job analysis.TableRe
 	return err
 }
 
-func (s *Store) FinishTableReviewEffect(ctx context.Context, job analysis.TableReviewJob, due, now time.Time, code string) error {
+func (s *Store) FinishTableReviewEffect(ctx context.Context, job analysis.TableReviewJob, d orchestration.Decision, now time.Time) error {
+	if !d.Valid() {
+		return analysis.ErrInvalid
+	}
+	due, code := d.Due(), d.BlockCode()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err

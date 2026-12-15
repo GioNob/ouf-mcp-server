@@ -7,15 +7,9 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/jackc/pgx/v5"
 )
-
-func (s *Store) HoldBatchMandateStart(ctx context.Context, id string, m analysis.BatchMandate, reason string) error {
-	_, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set state='HELD',reason_code=$5,control_due=null
-		where analysis_id=$1 and start_ref=$2 and generation=$3 and command_key=$4
-		and state='PENDING' and control_fence is null`, id, m.StartRef, m.Generation, m.CommandKey, reason)
-	return err
-}
 
 func (s *Store) CommitBatchMandate(ctx context.Context, id string, m analysis.BatchMandate, view analysis.BatchMandateView, now time.Time) error {
 	if !analysis.ValidBatchAttempt(view.Ref) || view.Ref == m.StartRef || view.Generation != m.Generation ||
@@ -128,12 +122,18 @@ func (s *Store) ClaimBatchMandateControl(ctx context.Context, now time.Time, fen
 	return job, err
 }
 
-func (s *Store) FinishBatchMandateControl(ctx context.Context, job analysis.BatchMandateControl, reason string, due time.Time) error {
-	_, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate
+func (s *Store) FinishBatchMandateControl(ctx context.Context, job analysis.BatchMandateControl, d orchestration.Decision) error {
+	if d.Action() != orchestration.Wait && d.Action() != orchestration.Stop {
+		return analysis.ErrInvalid
+	}
+	tag, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate
 		set control_due=$4,control_fence=null,reason_code=$5,
 		state=case when $4::timestamptz is null and state='PENDING' then 'HELD' else state end
 		where analysis_id=$1 and control_fence=$2 and state=$3`,
-		job.AnalysisID, job.Fence, job.Mandate.State, batchTimestamp(due), reason)
+		job.AnalysisID, job.Fence, job.Mandate.State, batchTimestamp(d.Due()), d.Code())
+	if err == nil && tag.RowsAffected() != 1 {
+		return analysis.ErrFenced
+	}
 	return err
 }
 
@@ -157,12 +157,15 @@ func (s *Store) RecordBatchMandateAttempt(ctx context.Context, job analysis.Batc
 	return tx.Commit(ctx)
 }
 
-func (s *Store) RecordBatchMandatePause(ctx context.Context, job analysis.BatchWork, due, now time.Time) error {
+func (s *Store) RecordBatchMandatePause(ctx context.Context, job analysis.BatchWork, d orchestration.Decision, now time.Time) error {
+	if !d.PauseRoute() {
+		return analysis.ErrInvalid
+	}
 	_, err := s.pool.Exec(ctx, `insert into ouf_mcp.analysis_batch_route_pause(work_stage,due_at)
 		select $1,$2 where exists(select from ouf_mcp.analysis_batch_column b where b.analysis_id=$3
 			and b.fence=$4 and b.reconcile_fence=$4 and b.state='RUNNING' and b.due_at>greatest($5,clock_timestamp()))
 		on conflict(work_stage) do update set due_at=greatest(analysis_batch_route_pause.due_at,excluded.due_at)`,
-		job.Route(), due, job.AnalysisID, job.Fence, now)
+		job.Route(), d.Due(), job.AnalysisID, job.Fence, now)
 	return err
 }
 

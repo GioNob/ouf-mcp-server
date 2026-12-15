@@ -19,6 +19,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/testutil/attemptledger"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type csvStore struct {
@@ -145,7 +146,7 @@ type pausedMandate struct {
 
 func (m *pausedMandate) Read(context.Context, analysis.BatchMandateKey) (analysis.BatchMandateView, error) {
 	m.calls++
-	return analysis.BatchMandateView{}, &analysis.BatchMandateError{Observation: orchestration.OwnerObservation{Status: 503, Code: "ANALYSIS_CLOCK_UNVERIFIED", Due: time.Now().Add(time.Duration(m.calls) * time.Minute)}}
+	return analysis.BatchMandateView{}, &analysis.BatchMandateError{Decision: orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Result: orchestration.Result{Observation: orchestration.OwnerObservation{Status: 503, Code: "ANALYSIS_CLOCK_UNVERIFIED", Due: time.Now().Add(time.Duration(m.calls) * time.Minute)}}})}
 }
 
 type csvAuth struct{}
@@ -396,7 +397,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				now := time.Now()
 				_, err := coordinator.StartBatch(m8, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
 				var pause *analysis.CSVOpeningWait
-				if !errors.As(err, &pause) || pause.Due.Before(now.Add(5*time.Second)) || creates != 0 {
+				if !errors.As(err, &pause) || pause.Due().Before(now.Add(5*time.Second)) || creates != 0 {
 					t.Errorf("M8 prepare: %v", err)
 				}
 			}
@@ -415,16 +416,16 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				start, err := coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
 				if lost && round == 0 {
 					pause, ok := err.(*analysis.CSVOpeningWait)
-					if !ok || !pause.Due.After(time.Now()) || creates != 1 {
+					if !ok || !pause.Due().After(time.Now()) || creates != 1 {
 						t.Fatal("lost create not paused", err)
 					}
 					// Restart while paused and after exhaustion must not dispatch.
 					savedOpen := store.Attempt(store.firstOpenID)
-					if !savedOpen.Observation.Due.Equal(pause.Due) {
+					if !savedOpen.Observation.Due.Equal(pause.Due()) {
 						t.Fatal("missing recorded wait")
 					}
 					_, early := coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
-					if saved, ok := early.(*analysis.CSVOpeningWait); !ok || !saved.Due.Equal(pause.Due) || creates != 1 {
+					if saved, ok := early.(*analysis.CSVOpeningWait); !ok || !saved.Due().Equal(pause.Due()) || creates != 1 {
 						t.Fatal("lost persisted clock", early, creates)
 					}
 					savedOpen.Observation.At = time.Now().Add(-25 * time.Hour)
@@ -458,10 +459,14 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				cmd := analysis.CSVCommand{Action: "PROPOSE", AnalysisID: start.ID, ExpectedRevision: 1, CommandKey: uuid.NewString(), Reading: analysis.CSVReading{Grain: doc.Plan.Grain, Dataset: doc.Plan.Roots["dataset"], Key: src.Projection.Header[:1], Reason: "unique"}}
 				bound := analysis.WithBatchMandateGateway(ctx, csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()})
 				if scenario == "matrix" {
+					testInteractivePreflight(t, bound, identity, *service, snapshot, store)
+					t.Run("success", func(t *testing.T) {
+						testAdoptionFence(t, bound, identity, *service, snapshot, store.draft, false, "", false)
+					})
 					for _, tc := range attemptledger.Cases {
 						t.Run(tc.Code+tc.After, func(t *testing.T) {
 							failure = attemptledger.Response(tc.Status, tc.Code, tc.After)
-							testAdoptionFence(t, bound, identity, *service, snapshot, store.draft, tc.Uncertain, tc.Code)
+							testAdoptionFence(t, bound, identity, *service, snapshot, store.draft, tc.Uncertain, tc.Code, tc.Wait)
 							t.Run("Postgres", func(t *testing.T) {
 								testPostgresFence(t, bound, identity, *service, snapshot, store.draft, store.preview, tc.Uncertain)
 							})
@@ -473,6 +478,32 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 								rev, err := coordinator.CSVStep(bound, identity, start, &cmd)
 								if proposals != calls+1 || rev.Due.After(time.Now()) != tc.Wait || (err == nil) != tc.Wait || (rev.Delivery == analysis.DeliveryUncertain) != tc.Uncertain {
 									t.Errorf("proposal: %s %s %v %v", rev.State, rev.Delivery, rev.Due, err)
+								}
+								if tc.Status == 503 && tc.After == "" {
+									t.Run("slow reconciliation", func(t *testing.T) {
+										store.head.Revision = 2
+										store.head.Due = time.Time{}
+										store.head.Started = time.Now().Add(-24*time.Hour + 12*time.Second)
+										slow := *service
+										calls := 0
+										slow.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+											if r.RowOperation == orchestration.RowReconcile {
+												calls++
+												time.Sleep(2500 * time.Millisecond)
+												return batchDecisionOwnerReply(map[string]any{"status": "UNKNOWN", "requestHash": store.head.RequestHash})
+											}
+											if r.RowOperation == orchestration.RowPropose {
+												t.Fatal("proposal sent past budget")
+											}
+											return service.Gateway.Execute(bound, r, time.Second)
+										})
+										resume := coordinator
+										resume.Service = &slow
+										held, e := resume.CSVStep(bound, identity, start, nil)
+										if e != nil || calls != 1 || held.State != "HELD" || !held.Due.IsZero() || held.Dispatches != rev.Dispatches || !slices.Equal(held.Reasons, []string{"RETRY_BUDGET_EXHAUSTED"}) {
+											t.Fatalf("calls=%d state=%s reasons=%v err=%v", calls, held.State, held.Reasons, e)
+										}
+									})
 								}
 								return
 							}
@@ -767,7 +798,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 type clockPrepare struct{ *mandateTestIssuer }
 
 func (clockPrepare) Prepare(context.Context, string) (analysis.BatchMandateView, error) {
-	return analysis.BatchMandateView{}, &analysis.BatchMandateError{Observation: orchestration.ObserveOwner(attemptledger.Response(503, "ANALYSIS_CLOCK_UNVERIFIED", ""), nil, time.Now())}
+	return analysis.BatchMandateView{}, &analysis.BatchMandateError{Decision: orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Result: orchestration.Result{Observation: orchestration.ObserveOwner(attemptledger.Response(503, "ANALYSIS_CLOCK_UNVERIFIED", ""), nil, time.Now())}})}
 }
 
 type adoptionFixture struct {
@@ -775,16 +806,19 @@ type adoptionFixture struct {
 	attemptledger.Ledger
 	draft   analysis.TableDraft
 	pending string
+	origin  analysis.TableCandidateRef
+	lease   time.Time
 	crash   bool
 }
 
 func (f *adoptionFixture) ReadTableAdoptionCandidate(context.Context, analysis.Scope, string, string, string) (analysis.TableDraft, int, analysis.TableCandidate, error) {
 	d := f.draft
-	c := analysis.TableCandidate{TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:1", ExpiresAt: time.Now().Add(time.Hour)}, AssessmentBinding: analysis.TableAssessmentBinding{ProfileDigest: strings.TrimPrefix(d.Start.CSV.Pin.ProfileHash, "sha256:"), CatalogHash: d.CatalogHash, RowClassRef: d.RowClass.ClassRef, AuthorizationGeneration: d.Start.Mandate.Generation}}
+	c := analysis.TableCandidate{Origin: f.origin, TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:1", ExpiresAt: time.Now().Add(time.Hour)}, AssessmentBinding: analysis.TableAssessmentBinding{ProfileDigest: strings.TrimPrefix(d.Start.CSV.Pin.ProfileHash, "sha256:"), CatalogHash: d.CatalogHash, RowClassRef: d.RowClass.ClassRef, AuthorizationGeneration: d.Start.Mandate.Generation}}
 	return d, 0, c, nil
 }
-func (f *adoptionFixture) BeginTableAdoption(_ context.Context, _ analysis.TableDraft, binding string, _ time.Time) (string, bool, error) {
+func (f *adoptionFixture) BeginTableAdoption(_ context.Context, _ analysis.TableDraft, binding string, until time.Time) (string, bool, error) {
 	prior := f.pending
+	f.lease = until
 	if prior != "" && prior != binding {
 		return "", false, analysis.ErrConflict
 	}
@@ -798,8 +832,11 @@ func (f *adoptionFixture) FinishTableAdoption(context.Context, string, string) e
 	f.pending = ""
 	return nil
 }
-func testAdoptionFence(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, d analysis.TableDraft, uncertain bool, code string) {
-	f := &adoptionFixture{draft: d, crash: !uncertain}
+func testAdoptionFence(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, d analysis.TableDraft, uncertain bool, code string, wait bool) {
+	f := &adoptionFixture{draft: d, crash: !uncertain && code != ""}
+	if code == "" {
+		f.origin = analysis.TableCandidateRef{RequestID: uuid.NewString(), CandidateID: uuid.NewString()}
+	}
 	service.Admission = f
 	calls, reads := 0, 0
 	var attempt uuid.UUID
@@ -809,6 +846,9 @@ func testAdoptionFence(t *testing.T, ctx context.Context, i orchestration.Identi
 		case "ouf.semantic.discovery.adopt":
 			attempt = uuid.MustParse(r.AttemptID)
 			calls++
+			if code == "" {
+				return batchDecisionOwnerReply(map[string]any{"status": "DRAFT", "revisionId": uuid.NewString(), "assessRef": "urn:assess:1", "targetOrdinal": 0, "requestId": f.origin.RequestID, "candidateId": f.origin.CandidateID, "rowVersion": 1})
+			}
 		case "ouf.semantic.proposal.read":
 			reads++
 		}
@@ -817,8 +857,46 @@ func testAdoptionFence(t *testing.T, ctx context.Context, i orchestration.Identi
 	ctx = context.WithValue(ctx, identityKey{}, requestIdentity{Identity: i})
 	args := map[string]any{"analysisId": d.AnalysisID, "commandKey": uuid.NewString(), "assessRef": "urn:assess:1"}
 	for n := range 2 {
-		server := &workflowServer{waits: &waitService{}, manifest: snapshot, manifestChecksum: "sum"}
+		server, err := newWorkflowServer(nil, snapshot, make([]byte, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cap, _ := analysis.Find(snapshot, "semantic.discovery.adopt")
+		var schema jsonschema.Schema
+		if err := json.Unmarshal(cap.InputSchema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		input, err := schema.Resolve(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server.tools[cap.ToolName] = registeredTool{capability: cap, input: input}
 		result := server.adoptTableAssessment(ctx, &service, args)
+		if code == "" {
+			body, _ := result.StructuredContent.(map[string]any)
+			if result.IsError || body["status"] != "DRAFT" || result.Meta[batchNextMeta] == nil || f.pending != "" || calls != 1 || reads != 0 || f.Attempt(attempt).AttemptState != "SUCCEEDED" {
+				t.Fatal("lost verified outcome")
+			}
+			return
+		}
+		if n == 0 {
+			if wait {
+				floor := time.Now()
+				if uncertain {
+					floor = f.lease
+				}
+				checkAttemptWait(t, ctx, server, result.Meta[batchNextMeta], floor, "semantic.discovery.adopt")
+			} else {
+				want := code
+				if uncertain {
+					want = analysis.ErrTableAdoptionReceiptRequired.Error()
+				}
+				wire, _ := json.Marshal(result)
+				if !result.IsError || !strings.Contains(string(wire), want) || strings.Contains(string(wire), "ouf.wait") {
+					t.Errorf("missing diagnosis %s: %.240s", want, wire)
+				}
+			}
+		}
 		f.crash = false
 		if calls == 1 {
 			row := f.Attempt(attempt)
@@ -841,5 +919,95 @@ func testAdoptionFence(t *testing.T, ctx context.Context, i orchestration.Identi
 		if calls != 1 || reads != 0 || (f.pending != "") != (n == 0 || uncertain) || code == "SERVICE_CREDENTIAL_REJECTED" && !strings.Contains(string(raw), code) {
 			t.Errorf("restart %d: calls %d reads %d bound %t result %.300s", n, calls, reads, f.pending != "", raw)
 		}
+	}
+}
+
+func checkAttemptWait(t *testing.T, ctx context.Context, server *workflowServer, value any, floor time.Time, tool string) {
+	t.Helper()
+	next, _ := value.(map[string]any)
+	args, _ := next["arguments"].(map[string]any)
+	token, _ := args["waitRef"].(string)
+	ref, err := server.waits.signer.Open(token, waitBinding(ctx))
+	due, parseErr := time.Parse(time.RFC3339Nano, ref.NotBefore)
+	if next["tool"] != "ouf.wait" || err != nil || parseErr != nil || ref.Read != tool || due.Before(floor) || ref.Reason == "" {
+		t.Errorf("continuation %v %v, due %v want >= %v (%v)", next["action"], next["tool"], due, floor, err)
+	}
+}
+
+type preflightStore struct {
+	*csvStore
+	analysis.TableAssessmentStore
+	window time.Time
+}
+
+func (f *preflightStore) ReadTableAssessmentTarget(_ context.Context, _ analysis.Scope, _ string, in *analysis.TableAssessInput) (analysis.TableDraft, analysis.TableWorkItem, analysis.TableWorkOption, error) {
+	in.Target.SubjectRef = f.draft.RowClass.ClassRef
+	return f.draft, analysis.TableWorkItem{}, analysis.TableWorkOption{}, nil
+}
+func (f *preflightStore) ReadTableAdoptionCandidate(ctx context.Context, s analysis.Scope, sum, id, ref string) (analysis.TableDraft, int, analysis.TableCandidate, error) {
+	return (&adoptionFixture{draft: f.draft}).ReadTableAdoptionCandidate(ctx, s, sum, id, ref)
+}
+func (f *preflightStore) BeginTableAdoption(context.Context, analysis.TableDraft, string, time.Time) (string, bool, error) {
+	return uuid.NewString(), false, nil
+}
+func (f *preflightStore) FinishTableAdoption(context.Context, string, string) error { return nil }
+func (f *preflightStore) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
+	if !f.window.IsZero() && in.CapabilityID == "ouf.semantic.discovery.adopt" {
+		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "TOOL_SELECTION_STALL", "EQUIVALENT_ATTEMPTS", time.Now(), f.window)
+	}
+	return f.csvStore.Reserve(ctx, in)
+}
+func testInteractivePreflight(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, store *csvStore) {
+	t.Helper()
+	ctx = context.WithValue(ctx, identityKey{}, requestIdentity{Identity: i})
+	server, err := newWorkflowServer(mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil), snapshot, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cap, _ := analysis.Find(snapshot, "semantic.discovery.assess")
+	registerTableAssess(server, cap, snapshot, &service)
+	adopt, _ := analysis.Find(snapshot, "semantic.discovery.adopt")
+	var schema jsonschema.Schema
+	if err = json.Unmarshal(adopt.InputSchema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	input, err := schema.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.tools[adopt.ToolName] = registeredTool{capability: adopt, input: input}
+	gateway := service.Gateway
+	for _, mode := range []string{"pin", "mandate", "window"} {
+		t.Run(mode, func(t *testing.T) {
+			call := ctx
+			floor := time.Now().Add(time.Minute)
+			if mode == "mandate" {
+				call = analysis.WithBatchMandateGateway(ctx, &pausedMandate{})
+			}
+			f := &preflightStore{csvStore: store}
+			if mode == "window" {
+				f.window = floor
+			}
+			service.Admission = f
+			service.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				if mode == "pin" && r.CapabilityID == "ouf.onboarding.row-model.pin.read" {
+					return attemptledger.Response(503, "OWNER_REQUEST_FAILED", "60"), nil
+				}
+				return gateway.Execute(call, r, time.Second)
+			})
+			id := store.draft.AnalysisID
+			args := map[string]any{"analysisId": id, "commandKey": uuid.NewString(), "assessRef": "urn:assess:1"}
+			result := server.adoptTableAssessment(call, &service, args)
+			checkAttemptWait(t, call, server, result.Meta[batchNextMeta], floor, adopt.ToolName)
+			if mode == "window" {
+				return
+			}
+			raw, _ := json.Marshal(analysis.TableAssessInput{AnalysisID: id, ExpectedRevision: 1, Target: analysis.TableTarget{TargetRef: strings.Repeat("a", 64)}})
+			result, err := server.tools[cap.ToolName].run(call, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: raw}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkAttemptWait(t, call, server, result.Meta[batchNextMeta], floor, cap.ToolName)
+		})
 	}
 }

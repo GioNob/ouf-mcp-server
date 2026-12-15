@@ -58,14 +58,14 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 	result := Result{Claimed: len(candidates)}
 	for _, candidate := range candidates {
 		evidence, queryErr := s.Owner.QueryOutcome(ctx, OwnerQuery{candidate.BackendRequestID, candidate.Owner, candidate.CapabilityID, candidate.CorrelationID})
-		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Maintenance, Now: now, Err: queryErr,
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Maintenance, Clock: func() time.Time { return now }, Err: queryErr,
 			Result: orchestration.Result{Observation: orchestration.OwnerObservation{Code: evidence.Outcome}}})
-		switch decision.Action {
+		switch decision.Action() {
 		case orchestration.Stop:
-			if decision.Diagnosis == nil {
+			if decision.Diagnosis() == nil {
 				return result, ErrInvalidOwnerEvidence
 			}
-			evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNRESOLVED", OutcomeCode: decision.Diagnosis.Error()}
+			evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNRESOLVED", OutcomeCode: decision.Diagnosis().Error()}
 		case orchestration.Wait:
 			if queryErr != nil {
 				evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNKNOWN", OutcomeCode: "OWNER_QUERY_UNAVAILABLE"}

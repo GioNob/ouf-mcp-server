@@ -282,7 +282,7 @@ type batchCheckpointNotifications struct {
 	committed chan struct{}
 }
 
-func (s batchCheckpointNotifications) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, results []analysis.BatchWorkResult, pause, now time.Time) error {
+func (s batchCheckpointNotifications) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, results []analysis.BatchWorkResult, pause *orchestration.Decision, now time.Time) error {
 	if err := s.Store.FinishBatchWork(ctx, scope, job, results, pause, now); err != nil {
 		return err
 	}
@@ -451,7 +451,7 @@ type failBatchCheckpoint struct {
 	claimed analysis.BatchWork
 }
 
-func (s *failBatchCheckpoint) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, outcomes []analysis.BatchWorkResult, pause, now time.Time) error {
+func (s *failBatchCheckpoint) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, outcomes []analysis.BatchWorkResult, pause *orchestration.Decision, now time.Time) error {
 	if job.Stage == s.stage {
 		s.claimed = job
 		return errors.New("interrupted immediately before the column checkpoint")
@@ -549,7 +549,7 @@ func TestBatchWorkerPostgresOrphanReconcilesReceipt(t *testing.T) {
 		t.Fatal("orphan did not use the original owner receipt", owner.commandCalls, owner.statusCalls, len(owner.requests), owner.candidateCalls)
 	}
 	stale := analysis.BatchWorkResult{Ordinal: crashed.claimed.Columns[0].Ordinal, State: "CLOSED", Outcome: analysis.Outcome{State: "BLOCKED", Reason: "TEST_STALE"}}
-	if err := store.FinishBatchWork(t.Context(), analysis.IdentityScope(i), crashed.claimed, []analysis.BatchWorkResult{stale}, time.Time{}, worker.Now()); !errors.Is(err, analysis.ErrConflict) {
+	if err := store.FinishBatchWork(t.Context(), analysis.IdentityScope(i), crashed.claimed, []analysis.BatchWorkResult{stale}, nil, worker.Now()); !errors.Is(err, analysis.ErrConflict) {
 		t.Fatal("expired worker was allowed to checkpoint", err)
 	}
 }

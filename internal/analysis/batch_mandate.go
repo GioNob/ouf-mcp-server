@@ -39,6 +39,7 @@ type BatchMandateView struct {
 type BatchMandate struct {
 	StartRef, StartBinding, Ref, Binding, CommandKey string
 	State, Reason, ControlFence                      string
+	ControlDue                                       time.Time
 	Generation, Version                              int
 }
 
@@ -128,17 +129,37 @@ type BatchMandateGateway interface {
 	Dispatch(context.Context, BatchMandateDispatch, int64) (orchestration.GatewayResponse, string, error)
 }
 
-type BatchMandateError struct {
-	Action      orchestration.AttemptAction
-	Observation orchestration.OwnerObservation
-}
+type BatchMandateError struct{ orchestration.Decision }
 
-func (e *BatchMandateError) Error() string { return e.Observation.Code }
+func (e *BatchMandateError) Error() string {
+	if err := e.Diagnosis(); err != nil {
+		return err.Error()
+	}
+	return e.Code()
+}
 func (e *BatchMandateError) Unwrap() error {
-	if e.Observation.Status == 401 || e.Observation.Status == 403 {
+	if err := e.Diagnosis(); err != nil {
+		return err
+	}
+	if e.Denied() {
 		return orchestration.ErrUnauthorized
 	}
 	return ErrUnavailable
+}
+
+func attemptFailure(d orchestration.Decision, cause error) error {
+	if cause != nil && d.Diagnosis() == nil && d.Action() != orchestration.Wait {
+		return cause
+	}
+	return &BatchMandateError{d}
+}
+
+func mandateDecision(err error) orchestration.Decision {
+	var failure *BatchMandateError
+	if errors.As(err, &failure) {
+		return failure.Decision
+	}
+	return ownerDecision(orchestration.Mandate, orchestration.OwnerObservation{Code: "ANALYSIS_MANDATE_OUTCOME_UNVERIFIED"}, err, time.Now())
 }
 
 type batchMandateContextKey struct{}
@@ -150,7 +171,7 @@ func WithBatchMandateGateway(ctx context.Context, gateway BatchMandateGateway) c
 type BatchMandateStartStore interface {
 	SaveBatchMandateStart(context.Context, Scope, string, string, string, BatchStart, BatchMandate) (BatchStart, error)
 	CommitBatchMandate(context.Context, string, BatchMandate, BatchMandateView, time.Time) error
-	HoldBatchMandateStart(context.Context, string, BatchMandate, string) error
+	FinishBatchMandateControl(context.Context, BatchMandateControl, orchestration.Decision) error
 }
 
 type BatchMandateControl struct {
@@ -322,26 +343,40 @@ func (c Coordinator) issueBatchMandate(ctx context.Context, store BatchMandateSt
 		}
 		return start, batchMandateStateError(m.State)
 	}
+	if m.State == "HELD" {
+		return start, ErrUnavailable
+	}
+	if !m.ControlDue.IsZero() && m.ControlFence == "" {
+		// A replay observes the control worker's checkpoint. It cannot
+		// spend another attempt behind the worker's fence.
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, SavedDue: m.ControlDue})
+		if start.CSV != nil {
+			return start, &CSVOpeningWait{d}
+		}
+		return start, ErrUnavailable
+	}
 	in := BatchMandateIssue{m.StartRef, m.Generation, m.CommandKey, start.ID, start.Epoch, m.StartBinding, proof}
 	view, err := gateway.Issue(ctx, in)
 	if err != nil && proof != "" {
 		// A previous issue may have committed before the original proof expired.
 		// The proofless form can only replay an owner record.
-		if ownerDecision(orchestration.MandateIssue, mandateObservation(err), err, time.Now()).Action == orchestration.ReadReceipt {
+		if orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateIssue, Result: orchestration.Result{Decision: mandateDecision(err)}, Err: err}).Action() == orchestration.ReadReceipt {
 			in.StartProof = ""
 			view, err = gateway.Issue(ctx, in)
 		}
 	}
 	if err != nil {
-		var refusal *BatchMandateError
-		if errors.As(err, &refusal) && ownerDecision(orchestration.Mandate, refusal.Observation, err, time.Now()).Denied {
-			checkpoint, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
-			defer stop()
-			if holdErr := store.HoldBatchMandateStart(checkpoint, start.ID, m, refusal.Observation.Code); holdErr != nil {
-				return start, holdErr
-			}
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: orchestration.Result{Decision: mandateDecision(err)}, Backoff: batchBackoff(1)})
+		checkpoint, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer stop()
+		job := BatchMandateControl{AnalysisID: start.ID, Mandate: m, Fence: m.ControlFence}
+		if saveErr := store.FinishBatchMandateControl(checkpoint, job, d); saveErr != nil {
+			return start, saveErr
 		}
-		return start, openingFailure(err, start.CSV != nil)
+		if d.Action() == orchestration.Wait && start.CSV != nil {
+			return start, &CSVOpeningWait{d}
+		}
+		return start, err
 	}
 	if view.TableDiscoveryVersion != m.tableVersion() {
 		return start, ErrConflict
@@ -360,7 +395,7 @@ func (c Coordinator) issueBatchMandate(ctx context.Context, store BatchMandateSt
 func batchMandateStateError(state string) error {
 	switch state {
 	case "REVOKED", "EXPIRED":
-		return &BatchMandateError{Observation: orchestration.OwnerObservation{Status: 403, Code: "MANDATE_" + state}}
+		return &BatchMandateError{ownerDecision(orchestration.Mandate, orchestration.OwnerObservation{Status: 403, Code: "MANDATE_" + state}, nil, time.Now())}
 	default:
 		return ErrUnavailable
 	}

@@ -69,8 +69,8 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	}
 	end := time.UnixMilli(bound.ExpiresAtMs)
 	for _, col := range job.Columns {
-		if col.State.Attempts >= MaxRetryAttempts || (!col.State.Started.IsZero() && !now.Before(col.State.Started.Add(batchBudget))) {
-			return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED"), nil
+		if gate := retryBudget(w.now, col.State.Attempts, col.State.Started); gate.Action() == orchestration.Stop {
+			return tableBlocked(job, gate.Code()), nil
 		}
 		if !col.State.Started.IsZero() {
 			end = minTime(end, col.State.Started.Add(batchBudget))
@@ -92,14 +92,14 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	}
 	if col.State.Attempts > 0 {
 		if err := verifyTableMandate(callCtx, w.Mandates, job.Start, w.now); err != nil {
-			obs := mandateObservation(err)
-			if ownerDecision(orchestration.Mandate, obs, err, w.now()).Action != orchestration.Wait {
+			decision := mandateDecision(err)
+			if decision.Action() != orchestration.Wait {
 				return tableBlocked(job, TableErrorCode(err)), nil
 			}
 			for n := range job.Columns {
 				job.Columns[n].State.Attempts++
 			}
-			return tableRetry(job, obs, w.now()), nil
+			return tableRetry(job, decision, w.now()), nil
 		}
 	}
 	var tool string
@@ -237,8 +237,8 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		}
 		return nil, err
 	}
-	if !w.now().Before(end) {
-		return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED"), nil
+	if gate := attemptBudget(w.now, 0, minTime(end, col.State.Started.Add(batchBudget))); gate.Action() == orchestration.Stop {
+		return tableBlocked(job, gate.Code()), nil
 	}
 	// The private Gateway revalidates the signed mandate and work fence for
 	// every attempt. Discovery creates also carry a stable owner dedup key.
@@ -247,18 +247,17 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		AttemptID: job.Fence, CorrelationID: uuid.NewString()}, limit)
 	observed := w.now()
 	obs := orchestration.ObserveOwner(response, callErr, observed)
-	if !observed.Before(end) || !observed.Before(col.State.Started.Add(batchBudget)) {
-		return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED"), nil
+	if gate := attemptBudget(w.now, 0, minTime(end, col.State.Started.Add(batchBudget))); gate.Action() == orchestration.Stop {
+		return tableBlocked(job, gate.Code()), nil
 	}
 	op := orchestration.Mandate
 	if col.State.AssessmentPending {
 		op = orchestration.Assess
 	}
-	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Now: observed, Err: callErr, Result: orchestration.Result{Observation: obs, Problem: response.Problem, Body: response.Body}})
-	switch decision.Action {
+	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Clock: func() time.Time { return observed }, Err: callErr, Result: orchestration.Result{Observation: obs, Problem: response.Problem, Body: response.Body}})
+	switch decision.Action() {
 	case orchestration.Wait:
-		obs.Due = decision.Due
-		return tableRetry(job, obs, observed), nil
+		return tableRetry(job, decision, observed), nil
 	case orchestration.Accept, orchestration.Proceed:
 		col.State.AssessmentPending = false
 		col.State.AssessmentRevision = 0
@@ -352,15 +351,15 @@ func csvRemote(job TableWork, col TableWorkItem, languages []string, intent stri
 	return args
 }
 
-func tableRetry(job TableWork, obs orchestration.OwnerObservation, now time.Time) []TableWorkResult {
+func tableRetry(job TableWork, decision orchestration.Decision, now time.Time) []TableWorkResult {
 	results := make([]TableWorkResult, 0, len(job.Columns))
 	for _, col := range job.Columns {
 
 		end := minTime(col.State.Started.Add(batchBudget), time.UnixMilli(job.Start.Mandate.BoundView().ExpiresAtMs))
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Now: now, Backoff: batchBackoff(col.State.Attempts), SavedDue: obs.Due, Number: col.State.Attempts, Limit: MaxRetryAttempts, Deadline: end})
-		due := d.Due
-		if d.Action == orchestration.Stop {
-			return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED")
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Backoff: batchBackoff(col.State.Attempts), Result: orchestration.Result{Decision: decision}, Number: col.State.Attempts, Limit: MaxRetryAttempts, Deadline: end})
+		due := d.Due()
+		if d.Action() == orchestration.Stop {
+			return tableBlocked(job, d.Code())
 		}
 		results = append(results, TableWorkResult{Ordinal: col.Ordinal, State: col.State, Due: due})
 	}

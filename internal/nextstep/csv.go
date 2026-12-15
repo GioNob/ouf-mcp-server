@@ -5,6 +5,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 const CSVReviewWait = "CSV_REVIEW_WAIT"
@@ -121,7 +122,11 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 
 // Wait for the recorded owner clock, then return the exact plan including
 // the original commandKey through the normal mandate ingress.
-func (e Engine) CSVOpening(args Object, due time.Time) Object {
+func (e Engine) CSVOpening(args Object, d orchestration.Decision) Object {
+	if d.Action() != orchestration.Wait {
+		return BatchBlock(BatchUnavailable)
+	}
+	due := d.Due()
 	next := e.ownerCall("CSV_OPENING_WAIT", "source.analysis.plan", args, Object{"notBefore": due.UTC().Format(time.RFC3339Nano)})
 	if next["action"] != "BLOCKED" {
 		next["userMessage"] = "Verifico se la pratica è già stata aperta per questo file."

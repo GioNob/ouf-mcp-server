@@ -101,25 +101,25 @@ func TestCSVInteractiveCanonical(t *testing.T) {
 			}
 			if mode != "success" {
 				var wait *BatchMandateError
-				if !errors.As(err, &wait) || !wait.Observation.Due.After(now) {
+				if !errors.As(err, &wait) || !wait.Due().After(now) {
 					t.Fatal("missing wait", err)
 				}
-				if mode == "rate" && wait.Observation.Due.Before(now.Add(90*time.Second)) {
+				if mode == "rate" && wait.Due().Before(now.Add(90*time.Second)) {
 					t.Fatal("shortened Retry-After")
 				}
-				due := wait.Observation.Due
+				due := wait.Due()
 				early, err := run()
-				if !early.Replay || !errors.As(err, &wait) || len(early.Body) != 0 || len(bridge.calls) != 1 || wait.Observation.Due.Before(due) {
+				if !early.Replay || !errors.As(err, &wait) || len(early.Body) != 0 || len(bridge.calls) != 1 || wait.Due().Before(due) {
 					t.Fatal("early replay", early, err)
 				}
 				now = due.Add(time.Second)
 				if mode == "running" {
 					active, err := run()
-					if !errors.As(err, &wait) || active.AttemptState != "RUNNING" || len(bridge.calls) != 1 || !wait.Observation.Due.After(now) {
+					if !errors.As(err, &wait) || active.AttemptState != "RUNNING" || len(bridge.calls) != 1 || !wait.Due().After(now) {
 						t.Fatal("active lease", err)
 					}
 					bridge.Attempt(first.AttemptID).AttemptState = "UNKNOWN"
-					now = wait.Observation.Due.Add(time.Second)
+					now = wait.Due().Add(time.Second)
 				}
 			}
 			for n := 2; n <= 3; n++ {
@@ -226,7 +226,7 @@ func TestCSVAssessmentReceiptAfterRestart(t *testing.T) {
 	for range 2 {
 		_, err := run()
 		var wait *BatchMandateError
-		if !errors.As(err, &wait) || len(requests) != 1 || wait.Observation.Due.Before(now.Add(90*time.Second)) {
+		if !errors.As(err, &wait) || len(requests) != 1 || wait.Due().Before(now.Add(90*time.Second)) {
 			t.Fatal("missing wait", err)
 		}
 	}
@@ -305,7 +305,7 @@ func TestCSVExpiredReview(t *testing.T) {
 func TestCSVClockAndEvidenceResume(t *testing.T) {
 	for _, code := range []string{"ANALYSIS_CLOCK_UNVERIFIED", "ANALYSIS_EVIDENCE_UNVERIFIED"} {
 		for _, status := range []int{503, 403, 400} {
-			if (orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Result: orchestration.Result{Observation: orchestration.OwnerObservation{Status: status, Code: code}}}).Action == orchestration.Wait) != (status == 503) {
+			if (orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Result: orchestration.Result{Observation: orchestration.OwnerObservation{Status: status, Code: code}}}).Action() == orchestration.Wait) != (status == 503) {
 				t.Error(code, status)
 			}
 		}
@@ -335,7 +335,7 @@ func TestCSVGatewayIssue(t *testing.T) {
 		if s.Mandate.tableVersion() != 1 {
 			t.Fatal("fixture")
 		}
-		_, _ = (Coordinator{}).issueBatchMandate(t.Context(), nil, issueWire{t: t}, s, proof)
+		_, _ = (Coordinator{}).issueBatchMandate(t.Context(), &mandateMatrixStore{}, issueWire{t: t}, s, proof)
 	}
 }
 

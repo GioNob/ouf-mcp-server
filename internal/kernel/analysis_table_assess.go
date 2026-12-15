@@ -14,6 +14,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func (s *workflowServer) tableAttemptWait(ctx context.Context, draft analysis.TableDraft, args nextstep.Object, d orchestration.Decision, adopt bool) *mcp.CallToolResult {
+	if draft.Start.CSV == nil || d.Action() != orchestration.Wait {
+		return nil
+	}
+	next := s.engine(ctx).TableAttemptWait(d, args, adopt)
+	return localBatchResult(nextstep.Object{"analysisId": draft.AnalysisID, "revision": draft.Revision}, next)
+}
+
 func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orchestration.Service, args nextstep.Object) *mcp.CallToolResult {
 	i, ok := ctx.Value(identityKey{}).(requestIdentity)
 	if !ok || i.ActorType != "HUMAN" || i.Delegation == "" {
@@ -38,6 +46,12 @@ func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orch
 		return s.tableMCPError(ctx, id, analysis.ErrScope)
 	}
 	if err = analysis.VerifyTableMandate(ctx, draft.Start); err != nil {
+		var failure *analysis.BatchMandateError
+		if errors.As(err, &failure) {
+			if wait := s.tableAttemptWait(ctx, draft, args, failure.Decision, true); wait != nil {
+				return wait
+			}
+		}
 		return s.tableMCPError(ctx, id, err)
 	}
 	until := time.Now().Add(analysis.BatchLease)
@@ -60,15 +74,12 @@ func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orch
 	}()
 	call, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
-	worker := analysis.BatchWorker{Manifest: s.manifest, Service: service}
-	var raw json.RawMessage
-	raw, hold, err = worker.ResolveTableAdoption(call, i.Identity, s.manifestChecksum, draft, ordinal, candidate, key, pending)
+	worker := analysis.BatchWorker{Manifest: s.manifest, Service: service, AdoptionLeaseUntil: until}
+	raw, decision, err := worker.ResolveTableAdoption(call, i.Identity, s.manifestChecksum, draft, ordinal, candidate, key, pending)
+	hold = !decision.Valid() || decision.HoldBinding()
 	if err != nil {
-		var retry *analysis.BatchMandateError
-		if draft.Start.CSV != nil && errors.As(err, &retry) && retry.Action == orchestration.Wait {
-			engine := s.engine(ctx)
-			engine.Observed = retry.Observation
-			return localBatchResult(nextstep.Object{"analysisId": id, "revision": draft.Revision}, engine.TableAdoptNext(args))
+		if wait := s.tableAttemptWait(ctx, draft, args, decision, true); wait != nil {
+			return wait
 		}
 		code := analysis.TableErrorCode(err)
 		result := markBatchResult(errorResult(code, false))
@@ -126,20 +137,20 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 			if err != nil {
 				return s.tableMCPError(ctx, in.AnalysisID, err), nil, nil
 			}
-			if err = analysis.VerifyTableMandate(ctx, draft.Start); err != nil {
-				return s.tableMCPError(ctx, in.AnalysisID, err), nil, nil
+			var assessed analysis.TableCandidate
+			if err = analysis.VerifyTableMandate(ctx, draft.Start); err == nil {
+				worker := analysis.BatchWorker{Manifest: snapshot, Service: service}
+				assessed, err = worker.AssessTableTarget(ctx, i.Identity, s.manifestChecksum, draft, col, option, in)
 			}
-			worker := analysis.BatchWorker{Manifest: snapshot, Service: service}
-			assessed, err := worker.AssessTableTarget(ctx, i.Identity, s.manifestChecksum, draft, col, option, in)
 			if err != nil {
-				var retry *analysis.BatchMandateError
-				if draft.Start.CSV != nil && errors.As(err, &retry) && retry.Action == orchestration.Wait {
+				var failure *analysis.BatchMandateError
+				if errors.As(err, &failure) {
 					raw, _ := json.Marshal(requested)
 					var args nextstep.Object
 					if json.Unmarshal(raw, &args) == nil {
-						engine := s.engine(ctx)
-						engine.Observed = retry.Observation
-						return localBatchResult(nextstep.Object{"analysisId": in.AnalysisID, "revision": draft.Revision}, engine.TableAssessNext("OWNER_TIMEOUT", args)), nil, nil
+						if wait := s.tableAttemptWait(ctx, draft, args, failure.Decision, false); wait != nil {
+							return wait, nil, nil
+						}
 					}
 				}
 				if analysis.TableErrorCode(err) == analysis.TableAssessBindingStale {

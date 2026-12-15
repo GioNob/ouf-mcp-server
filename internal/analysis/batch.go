@@ -485,11 +485,12 @@ func (c Coordinator) readOwnedProfilePage(ctx context.Context, i orchestration.I
 		return nil, err
 	}
 	if r.Problem != nil {
+		d := ownerDecision(orchestration.ReadOwner, r.Observation, err, time.Now())
 		switch {
 		case r.Problem.Status == http.StatusForbidden:
 			return nil, &OwnerDenial{ReasonCode: r.Problem.Code, CapabilityID: preview.CapabilityID, PolicyVersion: r.Problem.PolicyVersion}
-		case ownerDecision(orchestration.ReadOwner, r.Observation, err, time.Now()).Action == orchestration.Wait:
-			return nil, &BatchMandateError{Observation: r.Observation, Action: orchestration.Wait}
+		case d.Action() == orchestration.Wait:
+			return nil, &BatchMandateError{d}
 		}
 		if unit != nil {
 			if err := OwnerUnitError(r.Problem.Code); err != nil {

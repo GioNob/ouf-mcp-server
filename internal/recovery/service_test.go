@@ -3,6 +3,7 @@ package recovery
 import (
 	"context"
 	"errors"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func TestDeterministicOwnerOutcomeIsApplied(t *testing.T) {
 	}
 }
 func TestMissingRecoveryRouteIsTerminal(t *testing.T) {
-	for _, cause := range []error{ErrRouteUnavailable, ErrCredentialRejected} {
+	for _, cause := range []error{ErrRouteUnavailable, ErrCredentialRejected, orchestration.ErrTransportPermanent} {
 		store := &fakeStore{candidate: Candidate{uuid.New(), "backend-1", "onboarding", "ouf.managed-source.onboarding.create", "corr"}}
 		result, err := service(store, fakeOwner{err: cause}).RunOnce(t.Context(), time.Now())
 		if err != nil || result.Unresolved != 1 || result.Reconciled != 0 || result.StillUnknown != 0 || len(store.applied) != 1 || store.applied[0].Outcome != "UNRESOLVED" || store.applied[0].OutcomeCode != cause.Error() {

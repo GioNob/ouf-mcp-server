@@ -184,12 +184,20 @@ func (e Engine) BatchPageNext(args Object, expired bool) Object {
 	return BatchBlock(BatchUnavailable)
 }
 
-// TableAdoptNext resumes only a proven non-dispatch with its original commandKey.
-func (e Engine) TableAdoptNext(args Object) Object {
-	return e.batchCall("TRANSIENT_OWNER_WAIT", "semantic.discovery.adopt", args, nil)
+func (e Engine) TableAttemptWait(d orchestration.Decision, args Object, adopt bool) Object {
+	if d.Action() != orchestration.Wait {
+		return BatchBlock(BatchUnavailable)
+	}
+	tool := "semantic.discovery.assess"
+	if adopt {
+		tool = "semantic.discovery.adopt"
+	}
+	e.Observed = d.Observation()
+	return e.batchCall(d.Reason(), tool, args, Object{"notBefore": d.Due().UTC().Format(time.RFC3339Nano)})
 }
 
-func (e Engine) TableAssessNext(reason string, args Object) Object {
+func (e Engine) TableAssessNext(args Object) Object {
+	const reason = analysis.TableAssessBindingStale
 	const tool = "semantic.discovery.assess"
 	if e.Valid != nil && e.Valid(tool, args) {
 		return e.ownerCall(reason, tool, args, nil)
