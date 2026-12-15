@@ -65,7 +65,7 @@ func TestCSVInteractiveCanonical(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = w.callTableReview(t.Context(), i, "checksum", decisionEpoch(bridge.decision), TableAssess, previewObject(args), uuid.NewString(), tc)
+	_, err = w.callTableReview(t.Context(), i, "checksum", &d.Start, TableAssess, previewObject(args), uuid.NewString(), tc)
 	if err != nil || len(bridge.calls) != 1 {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestCSVInteractiveCanonical(t *testing.T) {
 				return bridge.reply, nil
 			}
 			run := func() (orchestration.Result, error) {
-				return w.callTableReview(t.Context(), i, "checksum", decisionEpoch(bridge.decision), TableAssess, previewObject(args), key, tc)
+				return w.callTableReview(t.Context(), i, "checksum", &d.Start, TableAssess, previewObject(args), key, tc)
 			}
 			first, err := run()
 			if len(bridge.calls) != 1 {
