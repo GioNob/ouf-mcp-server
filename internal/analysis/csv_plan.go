@@ -14,7 +14,7 @@ import (
 type CSVReading struct {
 	ValueMaps []json.RawMessage   `json:"valueMaps,omitempty"`
 	Grain     string              `json:"grain"`
-	Dataset   string              `json:"dataset"`
+	Dataset   string              `json:"dataset,omitempty"` // Private copy for the legacy command digest only.
 	Key       []string            `json:"key,omitempty"`
 	Reason    string              `json:"reason"`
 	Answer    string              `json:"answer,omitempty"`
@@ -64,6 +64,7 @@ const (
 )
 
 type CSVRevision struct {
+	Access                        *csvAccessHistory `json:",omitempty"`
 	Delivery                      string
 	Serial                        int64
 	Dispatches                    int
@@ -145,7 +146,22 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 	if r.observing() {
 		progress = progress || next.State == "HELD" || next.State == r.State && next.Attempts == r.Attempts+1
 	}
-	return progress && (r.PublicationRef == "" || r.PublicationRef == next.PublicationRef && r.CanonicalType == next.CanonicalType) && next.Revision == r.Revision && next.CommandKey == r.CommandKey && next.Intent == r.Intent && next.BasisHash == r.BasisHash && next.RequestHash == r.RequestHash && next.OwnerVersion >= r.OwnerVersion
+	if next.CommandKey != r.CommandKey || next.Intent != r.Intent || next.RequestHash != r.RequestHash || next.OwnerVersion < r.OwnerVersion || r.PublicationRef != "" && (r.PublicationRef != next.PublicationRef || r.CanonicalType != next.CanonicalType) {
+		return false
+	}
+	if next.Revision != r.Revision {
+		return r.accessAdvance(next)
+	}
+	if !r.sameAccess(next) {
+		return false
+	}
+	if r.State == "VERIFYING" && r.Access != nil && next.State != "VERIFYING" && next.State != "HELD" && next.State != "STALE" {
+		progress = next.OwnerVersion > r.OwnerVersion && next.attestedProgress()
+	}
+	if r.Access != nil && next.State == r.State && (r.State == "VERIFYING" || r.State == "PASS") && next.Due.After(r.Due) {
+		progress = true
+	}
+	return progress && next.BasisHash == r.BasisHash
 }
 
 // CSVEditable is shared by the draft, assessment and locked proposal paths.
@@ -255,7 +271,7 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 func csvTarget(node, role, iri string) csvObject {
 	return csvObject{"node": node, "propertyIri": iri, "role": role, "direction": "FORWARD"}
 }
-func csvLeaf(item TableReviewItem, f CSVField, key bool) (csvObject, error) {
+func csvLeaf(item TableReviewItem, f CSVField, key bool, policy string) (csvObject, error) {
 	d := item.Disposition
 	label := item.AccessLabel
 	if label == "" {
@@ -268,6 +284,12 @@ func csvLeaf(item TableReviewItem, f CSVField, key bool) (csvObject, error) {
 		f.Node = "record"
 	}
 	role := "PROPERTY"
+	if f.Node == "dataset" {
+		if d.Kind == "CODELIST" || len(f.NativeList) != 0 {
+			return nil, ErrInvalid
+		}
+		role = "METADATA"
+	}
 	if key {
 		role = "IDENTITY"
 		if d.Publication == nil || d.Kind != "PUBLISHED" && d.Kind != "NATIVE_KEY" {
@@ -288,6 +310,12 @@ func csvLeaf(item TableReviewItem, f CSVField, key bool) (csvObject, error) {
 		reason = f.Reason
 	}
 	leaf := csvObject{"field": item.Name, "dependsOn": f.DependsOn, "dataAccessLabel": label, "accessReason": "Classificazione del profilo o restrizione cautelativa.", "evidenceRefs": []string{"file"}}
+	if policy != "" {
+		if policy != csvAccessPolicy || label != "RESTRICTED" && label != "OPEN" && label != "ANONYMOUS" {
+			return nil, ErrInvalid
+		}
+		leaf["dataAccessLabel"], leaf["accessReason"], leaf["policyRef"] = "RESTRICTED", csvRestrictedReason, policy
+	}
 	alternatives := []csvObject{}
 	seen := map[string]bool{}
 	for _, a := range d.Alternatives {
@@ -482,7 +510,7 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			field.Reason = original.Disposition.Reason
 		}
 		item = original
-		leaf, err := csvLeaf(item, field, keys[item.Name])
+		leaf, err := csvLeaf(item, field, keys[item.Name], b.Pin.AccessPolicyRef)
 		if err != nil {
 			return out, err
 		}
@@ -500,7 +528,7 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if len(usedMaps) != len(maps) {
 		return out, ErrProfile
 	}
-	plan := csvObject{"grain": r.Grain, "roots": map[string]string{"record": d.RowClass.ClassRef, "dataset": r.Dataset}, "groups": groups, "nodes": r.Nodes, "leaves": leaves, "valueMaps": r.ValueMaps}
+	plan := csvObject{"grain": r.Grain, "roots": map[string]string{"record": d.RowClass.ClassRef, "dataset": csvDataset}, "groups": groups, "nodes": r.Nodes, "leaves": leaves, "valueMaps": r.ValueMaps}
 	out.Revision = 1
 	out.OwnerVersion = b.PracticeVersion
 	if previous != nil && previous.State == CSVRefused {

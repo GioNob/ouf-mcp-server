@@ -91,7 +91,7 @@ func (c Coordinator) BindFileReview(ctx context.Context, i orchestration.Identit
 		if gate.Action() == orchestration.Wait {
 			return nil, attemptFailure(gate, nil)
 		}
-		if (rev.State != "PASS" && !(rev.State == "IN_REVIEW" && rev.ChallengeRenewable)) || rev.OwnerVersion != args.ExpectedVersion {
+		if (rev.State != "PASS" || rev.Access != nil) && !(rev.State == "IN_REVIEW" && rev.ChallengeRenewable) || rev.OwnerVersion != args.ExpectedVersion {
 			return nil, ErrConflict
 		}
 		if err := c.checkCSV(ctx, i, start, checksum); err != nil {

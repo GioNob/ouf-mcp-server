@@ -14,6 +14,7 @@ import (
 const CSVMaxColumns = 512
 
 type CSVPin struct {
+	AccessPolicyRef string            `json:"accessPolicyRef,omitempty"`
 	Tenant          string            `json:"tenant"`
 	SourceID        string            `json:"sourceId"`
 	PracticeRef     string            `json:"practiceRef"`
@@ -61,7 +62,14 @@ func (b CSVBinding) snapshot() csvSource {
 	return src
 }
 
+func (pin CSVPin) HasColumnAccess() bool {
+	return pin.AccessPolicyRef == csvAccessPolicy
+}
+
 func (pin CSVPin) validFor(tenant string, p Profile) bool {
+	if pin.AccessPolicyRef != "" && !pin.HasColumnAccess() {
+		return false
+	}
 	if pin.SourceID == "" || !unitHash.MatchString(pin.ProfileHash) || !unitHash.MatchString(pin.FileHash) ||
 		!pin.Unit.Valid() || pin.Unit.UnitRef != "table:0" || p.unitProfileRef() == nil || *p.unitProfileRef() != pin.Unit ||
 		!CanonicalUUID(pin.PracticeRef) || pin.PracticeRef == uuid.Nil.String() || tenant == "" || tenant != pin.Tenant || pin.AssetID != p.AssetID || !CanonicalUUID(pin.AssetID) ||

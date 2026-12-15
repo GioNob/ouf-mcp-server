@@ -25,6 +25,13 @@ type CSVCommand struct {
 	Reading          CSVReading `json:"csvPlan"`
 }
 
+func (cmd CSVCommand) intentHash(pin CSVPin) string {
+	if pin.AccessPolicyRef == "" {
+		cmd.Reading.Dataset = csvDataset
+	}
+	return Digest(cmd)
+}
+
 func (r CSVRevision) Deadline(s BatchStart) time.Time {
 	return minTime(r.Started.Add(batchBudget), time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs))
 }
@@ -264,7 +271,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if cmd.Action != "PROPOSE" || cmd.AnalysisID != s.ID || !CanonicalUUID(cmd.CommandKey) {
 			return zero, ErrInvalid
 		}
-		intent = Digest(cmd)
+		if cmd.Reading.Dataset != "" {
+			return zero, ErrInvalid
+		}
+		intent = cmd.intentHash(s.CSV.Pin)
 		if prev != nil {
 			if err = prev.Admit(cmd.CommandKey, intent); err != nil {
 				return zero, err
@@ -382,12 +392,20 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	rev.Serial++
 	rev.Due = time.Time{}
 	stage := rev.State
+	if stage == "VERIFYING" && s.CSV.Pin.AccessPolicyRef == csvAccessPolicy {
+		// THS may have advanced while chat was closed. Read the owner's
+		// selection before checking the attestation against a specific basis.
+		stage = "CHECK_ACCESS"
+	}
 	if changed != nil {
 		stage = "CHECK_STALE"
 	}
+	readModel := func() (orchestration.Result, error) {
+		return c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowRead, csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "practiceRef": s.CSV.Pin.PracticeRef, "unitProfileRef": s.Profile.unitProfileRef(), "view": "ROW_MODEL", "contract": rowV2}, s.CSV.Pin)
+	}
 	switch stage {
 	case "VERIFYING":
-		result, err := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowRead, csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "practiceRef": s.CSV.Pin.PracticeRef, "unitProfileRef": s.Profile.unitProfileRef(), "view": "ROW_MODEL", "contract": rowV2}, s.CSV.Pin)
+		result, err := readModel()
 		if err != nil {
 			return readFailure(err, result.Observation)
 		}
@@ -403,11 +421,36 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if err != nil {
 			return readFailure(err, result.Observation)
 		}
-		if err = rev.review(p, result.Body); err != nil {
+		err = rev.review(p, result.Body)
+		if errors.Is(err, errCSVAttestation) {
+			model, e := readModel()
+			if e != nil {
+				return readFailure(e, model.Observation)
+			}
+			version := rev.OwnerVersion
+			if e = rev.verified(s, model.Body); e != nil || rev.State == "VERIFYING" || rev.OwnerVersion != version {
+				return zero, ErrConflict
+			}
+			err = rev.reviewProgress(p, result.Body, true)
+		}
+		if err != nil {
 			return zero, err
 		}
 		if changed != nil && rev.State != "STALE" {
 			return zero, ErrEpochChanged
+		}
+		if rev.Access != nil && (rev.State == "VERIFYING" || rev.State == "PASS") {
+			// A successful observation of ongoing THS work is not a failed
+			// transport attempt. Respect the owner clock and original deadline.
+			decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result, Deadline: rev.Deadline(s), Timeout: 3 * time.Second})
+			if decision.Action() == orchestration.Stop {
+				rev.State, rev.Reasons = "HELD", []string{decision.Code()}
+			}
+			rev.Due = decision.Due()
+			return rev, save(rev)
+		}
+		if rev.State == "VERIFYING" {
+			return wait(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result}))
 		}
 		if rev.State == "STALE" {
 			var pin CSVPin
@@ -482,8 +525,16 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 	r.OwnerVersion, r.State, r.Receipt = reply.Version, m.Result.Status, reply.VerifiedReceiptRef
 	return nil
 }
+
+var errCSVAttestation = errors.New("CSV_ATTESTATION_REQUIRED")
+
 func (r *CSVRevision) review(p CSVPin, body []byte) error {
+	return r.reviewProgress(p, body, false)
+}
+
+func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) error {
 	var reply struct {
+		AccessRevision                                           json.RawMessage
 		SourceID, OnboardingVersionID, State                     string
 		Version, LockVersion                                     int64
 		ChallengeRenewable, ChallengeExpired, HumanReviewPending bool
@@ -495,7 +546,28 @@ func (r *CSVRevision) review(p CSVPin, body []byte) error {
 		ReviewFeedback                                           []CSVFeedback
 		Next                                                     json.RawMessage
 	}
-	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &reply) != nil || reply.LockVersion != reply.Version || reply.ProfileHash != p.ProfileHash || reply.Revision != r.Revision || reply.BasisHash != r.BasisHash || (r.Receipt != "" && reply.State != "STALE" && reply.ReceiptRef != r.Receipt) || reply.SourceID != p.SourceID || reply.OnboardingVersionID != p.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) {
+	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &reply) != nil || reply.LockVersion != reply.Version || reply.ProfileHash != p.ProfileHash || reply.SourceID != p.SourceID || reply.OnboardingVersionID != p.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) {
+		return ErrProfile
+	}
+	previous := r.Revision
+	if err := r.matchAccess(p, reply.AccessRevision, reply.Revision, reply.Version, reply.BasisHash); err != nil {
+		return err
+	}
+	if r.State == "VERIFYING" && p.AccessPolicyRef == csvAccessPolicy && reply.State != "STALE" {
+		if reply.State == "VERIFYING" {
+			if reply.ReceiptRef != "" || previous == r.Revision && reply.Version != r.OwnerVersion {
+				return ErrProfile
+			}
+			r.OwnerVersion = reply.Version
+			return nil
+		}
+		if !CanonicalUUID(reply.ReceiptRef) || r.Access != nil && reply.Version == r.OwnerVersion {
+			return ErrProfile
+		}
+		r.OwnerVersion = reply.Version
+		return errCSVAttestation
+	}
+	if r.Receipt != "" && reply.State != "STALE" && reply.ReceiptRef != r.Receipt {
 		return ErrProfile
 	}
 	if reply.ChallengeRenewable && (reply.State != "IN_REVIEW" || !reply.ChallengeExpired || reply.HumanReviewPending || reply.ExpiresAt.IsZero() || time.Now().Before(reply.ExpiresAt) || (reply.ChallengeStatus != "EXPIRED" && reply.ChallengeStatus != "CREATED")) {
@@ -555,7 +627,7 @@ func (r *CSVRevision) review(p CSVPin, body []byte) error {
 	default:
 		return ErrConflict
 	}
-	if !r.transition(reply.State) || len(reply.ReviewFeedback) == 0 || reply.Version <= r.OwnerVersion {
+	if !r.transition(reply.State) || len(reply.ReviewFeedback) == 0 || reply.Version == r.OwnerVersion && !justVerified {
 		return ErrConflict
 	}
 	var basis struct {

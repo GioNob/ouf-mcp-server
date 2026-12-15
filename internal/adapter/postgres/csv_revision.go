@@ -95,6 +95,9 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 	if err != nil {
 		return err
 	}
+	if next.Access != nil && (!current.Start.CSV.Pin.HasColumnAccess() || next.NewProposal()) {
+		return analysis.ErrConflict
+	}
 	if !csvCanSave(head, prev, next) || next.ReplacementPin != nil && (next.State != "STALE" || !current.Start.CSVSuccessor(*next.ReplacementPin)) {
 		return analysis.ErrConflict
 	}

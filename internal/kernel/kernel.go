@@ -669,6 +669,12 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 		return errorResult("OWNER_COMMAND_ARGUMENTS_TOO_LARGE", false), nil, nil
 	}
 	authorizationCapability, resource, err := ingestionReadAuthorization(c, args, identity.TenantID)
+	if c.ToolName == "urban.object.search" && manifest.RowModelV2Enabled() {
+		var selector struct{ SourceID, CanonicalType string }
+		if json.Unmarshal(args, &selector) == nil && selector.CanonicalType != "" {
+			resource = orchestration.ResourceContext{TenantID: identity.TenantID, Attributes: map[string]string{"sourceRef": selector.SourceID}}
+		}
+	}
 	if c.CapabilityID == orchestration.HandoffIssueCapability {
 		authorizationCapability = c.RequiredAuthorization
 	}
