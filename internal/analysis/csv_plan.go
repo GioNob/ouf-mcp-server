@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/contracts"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
 // Chat supplies interpretations, not a basis, a publication or a verdict.
@@ -23,6 +24,7 @@ type CSVReading struct {
 	Fields    map[string]CSVField `json:"fields,omitempty"`
 }
 type CSVField struct {
+	Target          json.RawMessage `json:"target,omitempty"`
 	Reader          string          `json:"reader,omitempty"`
 	Constructor     json.RawMessage `json:"constructor,omitempty"`
 	Transformations []string        `json:"transformations,omitempty"`
@@ -183,6 +185,10 @@ func (r CSVRevision) Admit(key, intent string) error {
 }
 
 func (s csvSource) identity(groups []CSVGroup) (map[string]bool, error) {
+	return s.groupKeys(groups, false)
+}
+
+func (s csvSource) groupKeys(groups []CSVGroup, local bool) (map[string]bool, error) {
 	keys, ids := map[string]bool{}, map[string]bool{}
 	for _, g := range groups {
 		if ids[g.ID] || strings.TrimSpace(g.Reason) == "" {
@@ -200,12 +206,14 @@ func (s csvSource) identity(groups []CSVGroup) (map[string]bool, error) {
 		if len(g.Key) < 1 || len(g.Key) > 3 || g.Scope != "LOT" {
 			return nil, ErrInvalid
 		}
-		// A marginal histogram can disprove a composite key, but cannot prove
-		// joint uniqueness. Leave joint and conditional coverage to Semantic.
+		// A unique raw component can lose uniqueness after trim. Only
+		// Semantic can decide minimality of a local tuple.
 		seen := map[string]bool{}
 		for _, k := range g.Key {
 			col, ok := s.Observed.Columns[k]
-			if !ok || seen[k] || len(groups) == 1 && len(g.When) == 0 && (col.NullCount != 0 || (col.DistinctCount == s.Observed.RowCount) != (len(g.Key) == 1)) {
+			unique := col.DistinctCount == s.Observed.RowCount
+			invalidCount := len(g.Key) == 1 && !unique || !local && len(g.Key) > 1 && unique
+			if !ok || seen[k] || len(groups) == 1 && len(g.When) == 0 && (col.NullCount != 0 || invalidCount) {
 				return nil, ErrProfile
 			}
 			keys[k], seen[k] = true, true
@@ -228,6 +236,7 @@ type CSVKeyPropertyError struct {
 	Ordinal                      int
 	ReviewID, Intent, OtherClass string
 	OtherPlan                    *CSVReading
+	LocalPlan                    *CSVReading
 }
 
 func (*CSVKeyPropertyError) Error() string { return CSVKeyPropertyRequired }
@@ -235,6 +244,19 @@ func (*CSVKeyPropertyError) Error() string { return CSVKeyPropertyRequired }
 func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem, reading CSVReading, prev *CSVRevision) {
 	e.ReviewID = d.ReviewID
 	item := items[e.Ordinal]
+	if d.Start.CSV.allowsLocal() && canChooseLocal(item) {
+		local := reading
+		local.Fields = make(map[string]CSVField, len(reading.Fields)+1)
+		for name, f := range reading.Fields {
+			local.Fields[name] = f
+		}
+		for name := range reading.unresolvedKeys(items) {
+			local.Fields[name] = CSVField{Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}
+		}
+		if _, err := BuildCSV(d, items, local, prev); err == nil {
+			e.LocalPlan = &local
+		}
+	}
 	if d.RowClass.ClassRef != "" {
 		for _, intent := range []string{"identificativo", "codice identificativo", "identifier"} {
 			if item.Search.CanReformulate(intent, time.Now()) && !strings.EqualFold(intent, ColumnIntent(item.Name)) {
@@ -435,6 +457,13 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if b == nil || d.Phase != "DRAFT" || d.Reason != "" || d.AdoptionPending || !d.Start.CurrentCatalog(d.CatalogHash) || d.Start.ID != d.AnalysisID || strings.TrimSpace(r.Grain) == "" || strings.TrimSpace(r.Reason) == "" {
 		return out, ErrConflict
 	}
+	local := r.hasLocalChoice()
+	if local && (!b.allowsLocal() || d.Start.FileContracts != rowV2Contracts()) {
+		if !manifest.CSVLocalKeyEnabled() {
+			return out, ErrInvalid
+		}
+		return out, ErrLocalKeyInvalid
+	}
 	if len(b.Pin.Classifications) == 0 {
 		if len(r.ValueMaps) != 0 {
 			return out, ErrCSVVocabulary
@@ -445,10 +474,16 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			}
 		}
 	}
-	schemaInput, e := contracts.CSVReadingSchema()
 	raw, err := json.Marshal(r)
-	if err != nil || e != nil || !ValidEvidenceJSON(raw) || schemaInput.Validate(previewObject(raw)) != nil {
-		return out, ErrInvalid
+	if local {
+		if err != nil || !ValidEvidenceJSON(raw) || ValidateCSVPlanInput(previewObject(raw)) != nil {
+			return out, ErrLocalKeyInvalid
+		}
+	} else {
+		schemaInput, e := contracts.CSVReadingSchema()
+		if err != nil || e != nil || !ValidEvidenceJSON(raw) || schemaInput.Validate(previewObject(raw)) != nil {
+			return out, ErrInvalid
+		}
 	}
 	src := b.snapshot()
 	if len(items) != len(src.Projection.Header) {
@@ -462,12 +497,19 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	} else if len(r.Key) != 0 {
 		return out, ErrInvalid
 	}
-	keys, err := src.identity(groups)
+	pending := !local && b.allowsLocal() && len(r.unresolvedKeys(items)) > 0
+	keys, err := src.groupKeys(groups, local || pending)
 	if err != nil {
+		if local {
+			return out, ErrLocalKeyUsage
+		}
 		return out, err
 	}
 	for name := range r.Fields {
 		if src.Projection.Columns[name].Type == "" {
+			if local {
+				return out, ErrLocalKeyUsage
+			}
 			return out, ErrProfile
 		}
 	}
@@ -492,11 +534,18 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		if item.Ordinal != n || src.Projection.Header[n] != item.Name {
 			return out, ErrProfile
 		}
+		field := r.Fields[item.Name]
+		if field.Target != nil {
+			leaves[n], err = localLeaf(item, field, keys[item.Name])
+			if err != nil {
+				return out, err
+			}
+			continue
+		}
 		if p := item.Disposition.Publication; p != nil && !b.accepts(*p) {
 			return out, ErrProfile
 		}
 		original := b.originalValue(item)
-		field := r.Fields[item.Name]
 		if original.Disposition.Kind != item.Disposition.Kind || original.Disposition.Preferred != item.Disposition.Preferred {
 			if field.Reader != "" && field.Reader != "IDENTITY" || len(field.NativeList)+len(field.Transformations)+len(field.Constructor) > 0 {
 				return out, ErrCSVVocabulary
@@ -546,14 +595,24 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		}
 	}
 	body, err := json.Marshal(csvObject{"contract": rowV2, "tenant": b.Pin.Tenant, "analysisId": b.ModelID, "revision": out.Revision, "source": b.Source, "catalog": b.Pin.Catalog, "evidence": evidence, "plan": plan})
-	schema, e := contracts.RowBasisSchema()
+	resolve := contracts.RowBasisSchema
+	if local {
+		resolve = contracts.LocalBasisSchema
+	}
+	schema, e := resolve()
 	var obj csvObject
 	if e != nil || err != nil || !ValidEvidenceJSON(body) || json.Unmarshal(body, &obj) != nil || schema.Validate(obj) != nil {
+		if local {
+			return CSVRevision{}, ErrLocalKeyInvalid
+		}
 		return CSVRevision{}, ErrInvalid
 	}
 	var m RowModel
 	if json.Unmarshal(body, &m) != nil || m.validateProjection() != nil {
 		return CSVRevision{}, ErrProfile
+	}
+	if local && validateProposalAccess(obj["plan"].(csvObject)) != nil {
+		return out, ErrLocalKeyInvalid
 	}
 	if err = m.validateV2(previewObject(body)); err != nil {
 		return CSVRevision{}, err
@@ -644,7 +703,7 @@ func (r *CSVRevision) rectify(prev CSVRevision, plan csvObject, header []string,
 	collisions := [][]string{}
 	seen := map[string][]int{}
 	for n, leaf := range after.Leaves {
-		if leaf.Target == nil {
+		if leaf.Target == nil || leaf.Target["role"] == "LOCAL_KEY" {
 			continue
 		}
 		key := Digest(leaf.Target)

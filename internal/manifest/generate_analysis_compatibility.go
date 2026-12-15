@@ -147,7 +147,9 @@ func AnalysisManifests(current string) []string {
 	// Include the opt-in manifest without changing the CSV write anchor.
 	os.Setenv(manifest.RowModelSetting, "true")
 	for activation, base := range [][3]string{current, conversation, released} {
-		for _, v2 := range []string{"false", "true"} {
+		for _, variant := range []struct{ v2, local string }{{"false", "false"}, {"true", "false"}, {"true", "true"}} {
+			v2 := variant.v2
+			os.Setenv(manifest.CSVLocalKeySetting, variant.local)
 			os.Setenv(manifest.RowModelV2Setting, v2)
 			candidate, err := manifest.Load()
 			if err != nil {
@@ -157,7 +159,7 @@ func AnalysisManifests(current string) []string {
 				activateSourceAPI(candidate, activation == 2)
 			}
 			sums := batchChecksums(candidate)
-			if v2 == "true" {
+			if v2 == "true" && variant.local == "false" {
 				for _, prior := range [][3]string{oldCSV[activation], beforeDataset[activation]} {
 					for i, sum := range prior {
 						source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", sum, base[i])

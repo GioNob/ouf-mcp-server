@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/contracts"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
 const SchemaDiscovery = "API_SCHEMA"
@@ -91,6 +92,12 @@ func parseBoundedRowModel(raw []byte, catalog RowCatalog, contract string, limit
 	resolve := contracts.RowModelSchema
 	if contract == rowV2 {
 		resolve = contracts.RowModelV2Schema
+		if manifest.CSVLocalKeyEnabled() {
+			var shape RowModel
+			if json.Unmarshal(raw, &shape) == nil && shape.hasLocalKey() {
+				resolve = contracts.LocalRowSchema
+			}
+		}
 	}
 	schema, err := resolve()
 	if err != nil || json.Unmarshal(raw, &doc) != nil || doc["contract"] != contract || schema.Validate(doc) != nil {

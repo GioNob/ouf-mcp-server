@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -121,6 +122,11 @@ func (s *workflowServer) decideAnalysisBatch(ctx context.Context, c analysis.Coo
 		return batchReadFailure(id, analysis.ErrScope)
 	}
 	if start.CSV != nil && input["csvPlan"] != nil {
+		if manifest.CSVLocalKeyEnabled() {
+			if err := analysis.ValidateCSVPlanInput(input["csvPlan"]); err != nil {
+				return csvPlanFailure(id, err)
+			}
+		}
 		var command analysis.CSVCommand
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.DisallowUnknownFields()

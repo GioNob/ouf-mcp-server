@@ -383,6 +383,9 @@ func tablePublishedResults(job TableWork, byOrdinal map[int][]PublishedMatch, no
 	results := make([]TableWorkResult, 0, len(job.Columns))
 	for _, col := range job.Columns {
 		col.State.Stage = BatchRequest
+		if job.Start.CSV != nil && job.Start.CSV.allowsLocal() {
+			_, col.State.PublishedSearch = byOrdinal[col.Ordinal]
+		}
 		for _, match := range byOrdinal[col.Ordinal] {
 			if ValidTableReference(match.SemanticID) {
 				option := TableWorkOption{TermRef: match.SemanticID, Publication: &match}

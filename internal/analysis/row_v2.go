@@ -104,6 +104,17 @@ func validCodeCoverage(c, pin, col map[string]any, mode string) bool {
 }
 
 func (m *RowModel) validateV2(doc map[string]any) error {
+	if m.hasLocalKey() {
+		if !manifest.CSVLocalKeyEnabled() {
+			return ErrLocalKeyInvalid
+		}
+		if err := validateLocalPlan(doc); err != nil {
+			return err
+		}
+		if err := validateCSVGraph(*m); err != nil {
+			return ErrLocalKeyUsage
+		}
+	}
 	if m.Source.Mode == "CSV" {
 		m.Fields = m.Source.Projection.Columns
 	}

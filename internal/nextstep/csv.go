@@ -40,6 +40,17 @@ var csvMessages = map[string]string{
 	"CANCELLED":                  "La pratica è stata annullata.",
 }
 
+func CSVCorrection(code string) string {
+	switch code {
+	case "CSV_RECORD_PROPERTY_REQUIRED":
+		return "Scegli almeno una proprietà pubblicata che descriva ciò che rappresenta la riga."
+	case "CSV_LOCAL_KEY_USAGE":
+		return "Usa il codice locale solo nella chiave del gruppo. Controlla le colonne e i collegamenti del piano."
+	default:
+		return "Correggi la scelta della chiave locale. Usa solo colonne di testo già esaminate e lascia il codice riservato."
+	}
+}
+
 // Only the checkpoint bound to this batch supplies the final selectors.
 func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (string, Object) {
 	msg := csvMessages[r.State]
@@ -86,6 +97,12 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		next = e.BatchStatusNext(id, AnalysisRunning, r.Started)
 	case analysis.CSVEditable(r.State):
 		station = "PROPOSE"
+		if r.State == analysis.CSVRefused && len(r.Reasons) == 1 {
+			switch r.Reasons[0] {
+			case "CSV_LOCAL_KEY_USAGE", "CSV_LOCAL_KEY_INVALID", "CSV_RECORD_PROPERTY_REQUIRED":
+				msg = CSVCorrection(r.Reasons[0])
+			}
+		}
 		next = e.BatchPageNext(Object{"analysisId": id, "view": "TABLE_DRAFT"}, false)
 	case r.State == "PASS" || r.State == "IN_REVIEW" && r.ChallengeRenewable:
 		station = "THS"
@@ -150,7 +167,7 @@ func (e Engine) CSVPlanKey(d analysis.TableDraft) string {
 func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyError) Object {
 	const tool = "source.analysis.decide"
 	const code = analysis.CSVKeyPropertyRequired
-	const message = "La colonna indicata richiede una proprietà pubblicata per essere usata come chiave. Posso riformulare la ricerca, cambiare la classe della riga o scegliere un’altra chiave."
+	message := "La colonna indicata richiede una proprietà pubblicata per essere usata come chiave. Posso riformulare la ricerca, cambiare la classe della riga o scegliere un’altra chiave."
 	var options []Object
 	add := func(args Object, label string) {
 		args["analysisId"], args["expectedRevision"] = cmd.AnalysisID, cmd.ExpectedRevision
@@ -160,6 +177,15 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
 		if e.Valid(tool, args) {
 			options = append(options, alternative(tool, args, code, label))
+		}
+	}
+	if key.LocalPlan != nil && manifest.CSVLocalKeyEnabled() {
+		add(Object{"rowAction": "PROPOSE", "csvPlan": key.LocalPlan}, "Usa solo come chiave locale.")
+		if len(options) > 0 {
+			message = "Non ho trovato una proprietà verificata per questa colonna. Vuoi usarla solo per distinguere le righe del file, senza pubblicarla?"
+			if len(key.LocalPlan.Key) > 1 || len(key.LocalPlan.Groups) > 0 {
+				message = "Vuoi usare i codici senza proprietà verificata solo per distinguere le righe del file, senza pubblicarli?"
+			}
 		}
 	}
 	if key.Intent != "" {
@@ -184,6 +210,9 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 	}
 	if d.Phase != "CLASS_CHOICE" && d.RowClass.ClassRef != "" {
 		msg := "Preparo la proposta in base alla bozza. Se resta un dubbio, ti chiederò che cosa rappresenta una riga e come distinguerla dalle altre."
+		if manifest.CSVLocalKeyEnabled() && d.Start.CSV != nil && d.Start.CSV.Pin.HasColumnAccess() {
+			msg = "Cerco prima una proprietà pubblicata per il codice. Poi ti chiederò come usarlo."
+		}
 		if d.CSVState == "CHANGES_REQUESTED" {
 			msg = "Rivedo le scelte segnalate e preparo una risposta per la nuova proposta."
 		}

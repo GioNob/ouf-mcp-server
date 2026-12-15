@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/google/uuid"
 )
 
@@ -65,6 +66,21 @@ var ErrReceiptRequired = errors.New("SEMANTIC_RECEIPT_READ_REQUIRED")
 var ErrTransportPermanent = errors.New("ANALYSIS_TRANSPORT_UNVERIFIED")
 var ErrServiceCredential = errors.New("SERVICE_CREDENTIAL_REJECTED")
 var ErrCSVShape = errors.New("CSV_REQUEST_SHAPE_REJECTED")
+var ErrLocalKeyInvalid = errors.New("CSV_LOCAL_KEY_INVALID")
+var ErrLocalKeyUsage = errors.New("CSV_LOCAL_KEY_USAGE")
+var ErrRecordPropertyRequired = errors.New("CSV_RECORD_PROPERTY_REQUIRED")
+
+func localRefusal(code string) error {
+	if manifest.CSVLocalKeyEnabled() {
+		for _, err := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired} {
+			if code == err.Error() {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 var ErrCapabilityInactive = errors.New("ANALYSIS_CAPABILITY_INACTIVE")
 var ErrRecoveryRoute = errors.New("RECOVERY_ROUTE_UNAVAILABLE")
 var ErrAttemptBudget = errors.New("ANALYSIS_CAPACITY_HELD")
@@ -482,7 +498,7 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 	}
 	if refusal != nil {
 		d.state, d.action, d.diagnosis = Rejected, Stop, refusal
-		if refusal == ErrCSVShape && e.Operation == Propose {
+		if (refusal == ErrCSVShape || localRefusal(o.Code) == refusal) && e.Operation == Propose {
 			if d.uncertain {
 				d.state = OutcomeUnknown
 			} else {
@@ -579,6 +595,9 @@ func CSVRejection(op RowOperation, status int, code string) error {
 		return ErrCSVShape
 	case 422:
 		if op == RowPropose {
+			if err := localRefusal(code); err != nil {
+				return err
+			}
 			switch code {
 			case "DUPLICATE_DEFAULT", "GROUP_REASON", "GROUP_MISSING", "GROUP_OVERLAP", "NO_RECORD_GROUP",
 				"RECORD_KEY", "KEY_INCOMPLETE", "KEY_UNIQUENESS_OR_MINIMALITY", "CSV_VOCABULARY_UNVERIFIED",

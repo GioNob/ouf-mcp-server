@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -18,10 +19,16 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 	var key *analysis.CSVKeyPropertyError
 	if cmd != nil && errors.As(err, &key) {
 		body := nextstep.Object{"analysisId": id, "code": key.Error(), "column": key.Column, "retryable": false}
+		if manifest.CSVLocalKeyEnabled() {
+			body["ordinal"] = key.Ordinal
+		}
 		next := s.engine(ctx).CSVKeyDecision(*cmd, key)
 		result := localBatchResult(body, next)
 		result.IsError = true
 		return result
+	}
+	if cmd != nil && (err == analysis.ErrLocalKeyInvalid || err == analysis.ErrLocalKeyUsage || err == analysis.ErrRecordPropertyRequired) {
+		return csvPlanFailure(id, err)
 	}
 	if cmd != nil && (errors.Is(err, analysis.ErrInvalid) || errors.Is(err, analysis.ErrProfile)) {
 		result := batchReadFailure(id, err)
@@ -85,6 +92,13 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 		}
 	}
 	return batchReadFailure(id, analysis.ErrInvalid)
+}
+
+func csvPlanFailure(id string, err error) *mcp.CallToolResult {
+	code := err.Error()
+	result := localBatchResult(nextstep.Object{"analysisId": id, "retryable": false, "code": code}, nextstep.ManualBlock(code, nextstep.CSVCorrection(code), "AGENT"))
+	result.IsError = true
+	return result
 }
 
 // Join only the authenticated owner's current inventory, then reopen each
