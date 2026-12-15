@@ -184,7 +184,10 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 }
 
 func (e Engine) CSVAssetPage(after string) Object {
-	args := Object{"view": "ASSETS", "afterAssetId": after}
+	args := Object{"view": "ASSETS"}
+	if after != "" {
+		args["afterAssetId"] = after
+	}
 	if e.Valid == nil || !e.Valid("source.file.preview", args) {
 		return BatchBlock(BatchUnavailable)
 	}

@@ -184,6 +184,16 @@ func (e Engine) BatchPageNext(args Object, expired bool) Object {
 	return BatchBlock(BatchUnavailable)
 }
 
+// A preflight failure has no command receipt. Reopen the current draft
+// after the owner window without issuing a mutation on the user's behalf.
+func (e Engine) TableReadWait(id string, d orchestration.Decision) Object {
+	if d.Action() != orchestration.Wait {
+		return BatchBlock(BatchUnavailable)
+	}
+	e.Observed = d.Observation()
+	return e.batchCall(d.Reason(), "source.analysis.read", Object{"analysisId": id, "view": "STATUS"}, Object{"notBefore": d.Due().UTC().Format(time.RFC3339Nano)})
+}
+
 func (e Engine) TableAttemptWait(d orchestration.Decision, args Object, adopt bool) Object {
 	if d.Action() != orchestration.Wait {
 		return BatchBlock(BatchUnavailable)

@@ -155,7 +155,7 @@ func (csvAuth) Authorize(_ context.Context, r orchestration.AuthorizationRequest
 	return orchestration.AuthorizationDecision{Allowed: slices.Contains(r.Identity.Scopes, r.CapabilityID), DecisionRef: "fixture"}, nil
 }
 func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
-	for _, scenario := range []string{"matrix", "normal", "lost", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres"} {
+	for _, scenario := range []string{"matrix", "page", "normal", "lost", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres"} {
 		t.Run(scenario, func(t *testing.T) {
 			lost := scenario == "lost"
 			rejected := scenario == "iam" || scenario == "oversize" || scenario == "refused" || scenario == "refused-after-crash"
@@ -185,6 +185,9 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			practice := uuid.NewString()
 			pin := analysis.CSVPin{Tenant: doc.Tenant, SourceID: doc.Source.SourceID, PracticeRef: practice, AssetID: unitAsset, Unit: u, ProfileHash: doc.Result.Binding.ProfileHash, FileHash: src.Observed.FileHash, Contracts: []string{doc.Contract, "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1"}, Catalog: doc.Catalog, Generation: "generation", Version: 1, State: "ACTIVE", EligibleFrom: time.Now().UTC().Add(-time.Hour), Classifications: []json.RawMessage{}, Points: []json.RawMessage{}, SharedLists: []json.RawMessage{}}
 			scopes := []string{"ouf.managed-source.onboarding.create", "ouf.managed-source.preview", "ouf.semantic.discovery", "ouf.managed-source.onboarding.read", "ouf.semantic.consultation.read", "ouf.managed-source.onboarding.review.prepare", "urban.object.search"}
+			if scenario == "matrix" {
+				scopes = append(scopes, "ouf.semantic.proposal.read")
+			}
 			identity := orchestration.Identity{Issuer: "issuer", Audience: "gateway", PrincipalID: "actor", TenantID: doc.Tenant, ServicePrincipalID: "client", ActorType: "HUMAN", AuthenticationContextRef: "1", Claims: &orchestration.IdentityClaims{ExternalRoleRefs: []string{}, Acr: "1"}, Delegation: "test", Scopes: scopes}
 			store := &csvStore{batchSDKStore: &batchSDKStore{}}
 			class := analysis.PublishedMatch{SemanticID: doc.Plan.Roots["record"], SemanticVersion: "1.0.0", PublicationSetID: pin.Catalog.PublicationSetID, RevisionID: uuid.NewString()}
@@ -370,6 +373,9 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					return orchestration.GatewayResponse{Body: raw, Status: 200}, nil
 				case scopes[1]:
 					check("view", "assetId", "unitRef", "profileId", "limit", "offset")
+					if scenario == "page" && args["offset"] == float64(1) {
+						return attemptledger.Response(503, "OWNER_REQUEST_FAILED", "120"), nil
+					}
 					end := min(len(src.Projection.Header), int(args["limit"].(float64)))
 					cols := []map[string]any{}
 					for n, name := range src.Projection.Header[:end] {
@@ -392,6 +398,24 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			b := analysis.BatchStartBinding{Mode: analysis.BatchMode, TableDiscoveryVersion: 1, CommandKey: key, StartRef: key, Installation: "fixture", Workload: "mcp", Issuer: identity.Issuer, Audience: identity.Audience, Subject: identity.PrincipalID, Tenant: doc.Tenant, Client: identity.ServicePrincipalID, Scope: signedScopes, AssetID: unitAsset, UnitProfileRef: &u, ProfileID: u.ProfileID, SchemaHash: strings.TrimPrefix(u.SchemaHash, "sha256:")}
 			b.TableMandate = true
 			ctx := analysis.WithBatchMandateGateway(t.Context(), &mandateTestIssuer{})
+			if scenario == "page" {
+				server, err := newWorkflowServer(mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil), snapshot, make([]byte, 32))
+				if err != nil {
+					t.Fatal(err)
+				}
+				server.summaryLimits.PreviewPageSize = 1
+				cap, _ := analysis.Find(snapshot, "source.analysis.plan")
+				registerAnalysisTool(server, cap, snapshot, service)
+				call := context.WithValue(ctx, identityKey{}, requestIdentity{Identity: identity, BatchStartProof: testMandateBinding("start-proof", b)})
+				raw, _ := json.Marshal(map[string]any{"assetId": unitAsset, "unitProfileRef": u, "mode": analysis.BatchMode, "commandKey": key, "tableDiscoveryVersion": 1})
+				floor := time.Now().Add(120 * time.Second)
+				result, err := server.tools[cap.ToolName].run(call, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: raw}})
+				if err != nil || len(store.preview) != 1 || sources != 1 || creates != 1 {
+					t.Fatalf("page setup: %v, pages %d, sources %d, creates %d, result %+v", err, len(store.preview), sources, creates, result)
+				}
+				checkAttemptWait(t, call, server, result.Meta[batchNextMeta], floor, cap.ToolName)
+				return
+			}
 			if scenario == "matrix" {
 				m8 := analysis.WithBatchMandateGateway(ctx, clockPrepare{&mandateTestIssuer{}})
 				now := time.Now()
@@ -788,6 +812,16 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				if got := resume(); got.State != "VISIBLE" || got.PublicationRef != progress["publicationRef"] {
 					t.Fatal("resume")
 				}
+				t.Run("visibility-mandate-wait", func(t *testing.T) {
+					saved, draft := store.head, store.draft
+					defer func() { store.head, store.draft = saved, draft }()
+					call := analysis.WithBatchMandateGateway(ctx, &pausedMandate{})
+					floor := time.Now().Add(time.Minute)
+					_, rev, err := coordinator.CSVNotVisible(call, identity, pin.PracticeRef, pin.SourceID, saved.PublicationRef, saved.CanonicalType)
+					if err != nil || rev.Due.Before(floor) || store.head.Due != rev.Due {
+						t.Errorf("visibility lost mandate wait: %v %v", err, rev.Due)
+					}
+				})
 				t.Run("next-only", func(t *testing.T) { checkCSVChat(t, service, store, identity) })
 
 			}
@@ -804,11 +838,16 @@ func (clockPrepare) Prepare(context.Context, string) (analysis.BatchMandateView,
 type adoptionFixture struct {
 	analysis.TableAssessmentStore
 	attemptledger.Ledger
-	draft   analysis.TableDraft
-	pending string
-	origin  analysis.TableCandidateRef
-	lease   time.Time
-	crash   bool
+	draft      analysis.TableDraft
+	pending    string
+	origin     analysis.TableCandidateRef
+	lease      time.Time
+	receiptDue time.Time
+	crash      bool
+}
+
+func (f *adoptionFixture) ReadOwnerObservation(context.Context, orchestration.Identity, string) (orchestration.OwnerObservation, error) {
+	return orchestration.OwnerObservation{Due: f.receiptDue}, nil
 }
 
 func (f *adoptionFixture) ReadTableAdoptionCandidate(context.Context, analysis.Scope, string, string, string) (analysis.TableDraft, int, analysis.TableCandidate, error) {
@@ -976,7 +1015,77 @@ func testInteractivePreflight(t *testing.T, ctx context.Context, i orchestration
 		t.Fatal(err)
 	}
 	server.tools[adopt.ToolName] = registeredTool{capability: adopt, input: input}
+	read, _ := analysis.Find(snapshot, "source.analysis.read")
+	registerAnalysisTool(server, read, snapshot, &service)
+	t.Run("inventory-mandate-wait", func(t *testing.T) {
+		server.analysisService = &service
+		defer func() { server.analysisService = nil }()
+		preview, _ := analysis.Find(snapshot, "source.file.preview")
+		var schema jsonschema.Schema
+		if err := json.Unmarshal(preview.InputSchema, &schema); err != nil {
+			t.Fatal(err)
+		}
+		input, err := schema.Resolve(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server.tools[preview.ToolName] = registeredTool{capability: preview, input: input}
+		call := analysis.WithBatchMandateGateway(ctx, &pausedMandate{})
+		floor := time.Now().Add(time.Minute)
+		item := map[string]any{"assetId": store.start.Profile.AssetID}
+		next := server.csvResume(call, map[string]any{"view": "ASSETS"}, map[string]any{"items": []any{item}, "hasMore": false}, nil)
+		checkAttemptWait(t, call, server, next, floor, preview.ToolName)
+		if item["analysisId"] != nil {
+			t.Fatal("unverified analysis exposed")
+		}
+	})
+	t.Run("mandate-before-proposal", func(t *testing.T) {
+		call := analysis.WithBatchMandateGateway(ctx, &pausedMandate{})
+		floor := time.Now().Add(time.Minute)
+		c := analysis.Coordinator{Service: &service, Store: store, Manifest: snapshot}
+		result := server.csvStation(call, c, i, store.draft.Start, nil, nil)
+		checkAttemptWait(t, call, server, result.Meta[batchNextMeta], floor, read.ToolName)
+	})
 	gateway := service.Gateway
+	for _, saved := range []bool{false, true} {
+		t.Run(map[bool]string{true: "saved-receipt", false: "live-receipt"}[saved], func(t *testing.T) {
+			f := &adoptionFixture{draft: store.draft}
+			service.Admission = f
+			calls, reads := 0, 0
+			var attempt uuid.UUID
+			service.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				switch r.CapabilityID {
+				case "ouf.semantic.discovery.adopt":
+					calls++
+					attempt = uuid.MustParse(r.AttemptID)
+					return attemptledger.Response(503, "OWNER_REQUEST_FAILED", "20"), nil
+				case "ouf.semantic.proposal.read":
+					reads++
+					return attemptledger.Response(503, "OWNER_REQUEST_FAILED", "120"), nil
+				}
+				return gateway.Execute(ctx, r, time.Second)
+			})
+			args := map[string]any{"analysisId": store.draft.AnalysisID, "commandKey": uuid.NewString(), "assessRef": "urn:assess:1"}
+			first := server.adoptTableAssessment(ctx, &service, args)
+			checkAttemptWait(t, ctx, server, first.Meta[batchNextMeta], f.lease, adopt.ToolName)
+			row := f.Attempt(attempt)
+			row.AttemptState = "UNKNOWN"
+			row.Observation.Due = time.Now().Add(-time.Second)
+			f.lease = row.Observation.Due
+			floor := time.Now().Add(120 * time.Second)
+			if saved {
+				f.receiptDue = time.Now().Add(time.Second)
+			}
+			result := server.adoptTableAssessment(ctx, &service, args)
+			if saved {
+				floor = f.lease
+			}
+			checkAttemptWait(t, ctx, server, result.Meta[batchNextMeta], floor, adopt.ToolName)
+			if calls != 1 || reads != map[bool]int{true: 0, false: 1}[saved] || f.pending == "" {
+				t.Fatalf("adopt %d receipt %d bound %t", calls, reads, f.pending != "")
+			}
+		})
+	}
 	for _, mode := range []string{"pin", "mandate", "window"} {
 		t.Run(mode, func(t *testing.T) {
 			call := ctx

@@ -299,7 +299,7 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	} else if !start.Seeded {
 		pin, err := c.prepareBatchProfile(ctx, i, store, checksum, id, epoch, requested, unit, start.Profile, discovery, sendDescription, csv)
 		if err != nil {
-			return BatchStart{}, err
+			return BatchStart{}, openingFailure(err, dynamic)
 		}
 		start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority, FileContracts: contracts, CSV: csv,
 			TableDiscoveryVersion: discovery.TableDiscoveryVersion, TableCatalogHash: catalogHash, TableReviewOrigin: reviewOrigin,

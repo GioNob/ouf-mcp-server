@@ -83,6 +83,10 @@ func (*batchSDKStore) FinishBatchMandateControl(context.Context, analysis.BatchM
 	return nil
 }
 
+func (*batchSDKStore) ClaimPendingMandate(context.Context, analysis.BatchStart, time.Time, string) (analysis.BatchMandateControl, error) {
+	return analysis.BatchMandateControl{}, analysis.ErrFenced
+}
+
 func (*batchSDKStore) BatchPreviewProgress(context.Context, analysis.Scope, string, string, string) (analysis.Profile, int, error) {
 	return analysis.Profile{}, 0, nil
 }

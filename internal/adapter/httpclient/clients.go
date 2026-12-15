@@ -3,8 +3,6 @@ package httpclient
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -99,13 +97,7 @@ func NewRecoveryWithTokenSource(endpoint string, source TokenSource) (*RecoveryC
 	return &RecoveryClient{u, sharedClient(), source}, nil
 }
 func recoveryTransport(err error) error {
-	var verification *tls.CertificateVerificationError
-	var authority x509.UnknownAuthorityError
-	var invalid x509.CertificateInvalidError
-	var hostname x509.HostnameError
-	var record tls.RecordHeaderError
-	var alert tls.AlertError
-	if errors.As(err, &verification) || errors.As(err, &authority) || errors.As(err, &invalid) || errors.As(err, &hostname) || errors.As(err, &record) || errors.As(err, &alert) {
+	if err != nil && !transientTransport(err) {
 		return orchestration.ErrTransportPermanent
 	}
 	return err
@@ -123,6 +115,10 @@ func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuer
 		if errors.As(e, &rejected) {
 			logRejection(ctx, in.CapabilityID, c.Endpoint.Path, in.CorrelationID, rejected.status, recovery.ErrCredentialRejected)
 			return recovery.OwnerEvidence{}, recovery.ErrCredentialRejected
+		}
+		var wait *csvTokenWait
+		if errors.As(e, &wait) {
+			return recovery.OwnerEvidence{}, wait
 		}
 		return recovery.OwnerEvidence{}, recoveryTransport(e)
 	}

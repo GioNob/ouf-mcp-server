@@ -92,13 +92,34 @@ const batchMandateHead = ` left join ouf_mcp.analysis_table_draft d using(analys
 		where analysis_id=m.analysis_id and d.analysis_id is null order by seq desc limit 1) h on true `
 
 func (s *Store) ClaimBatchMandateControl(ctx context.Context, now time.Time, fence string) (analysis.BatchMandateControl, error) {
+	return s.claimMandateControl(ctx, now, fence, analysis.BatchStart{})
+}
+
+func (s *Store) ClaimPendingMandate(ctx context.Context, start analysis.BatchStart, now time.Time, fence string) (analysis.BatchMandateControl, error) {
+	if start.ID == "" || start.Mandate.State != "PENDING" || start.Mandate.ControlDue.IsZero() {
+		return analysis.BatchMandateControl{}, analysis.ErrInvalid
+	}
+	return s.claimMandateControl(ctx, now, fence, start)
+}
+
+func (s *Store) claimMandateControl(ctx context.Context, now time.Time, fence string, target analysis.BatchStart) (analysis.BatchMandateControl, error) {
 	var job analysis.BatchMandateControl
 	m := &job.Mandate
+	// Once Authorization confirms there is no receipt, only a new HUMAN
+	// proof can advance this start. An orphaned interactive claim can still
+	// be reconciled by the worker after its lease.
+	filter := " and (m.state<>'PENDING' or m.reason_code<>'HUMAN_PROOF_REQUIRED' or m.control_fence is not null)"
+	args := []any{now, fence, now.Add(analysis.BatchLease), manifest.RowModelEnabled(), manifest.RowModelV2Enabled()}
+	if target.ID != "" {
+		filter = " and m.state='PENDING' and m.analysis_id=$6 and m.start_ref=$7 and m.generation=$8 and m.command_key=$9 and m.control_due=$10"
+		pending := target.Mandate
+		args = append(args, target.ID, pending.StartRef, pending.Generation, pending.CommandKey, pending.ControlDue)
+	}
 	err := s.pool.QueryRow(ctx, `with due as (
 		select m.analysis_id from ouf_mcp.analysis_batch_mandate m`+batchMandateHead+`
 		where m.control_due<=$1 and (d.analysis_id is not null or h.stopped is not null or (rp.analysis_id is not null and $4
 			and (coalesce(rp.profile#>>'{row,Contracts,Model}','')='' or ($5 and rp.profile#>>'{row,Contracts,Model}'='ouf.row-model.v2'))))
-		and (m.state='PENDING' or (m.state='ACTIVE' and `+batchMandatePhase+`<>'FIRST_ROUND'))
+		and (m.state='PENDING' or (m.state='ACTIVE' and `+batchMandatePhase+`<>'FIRST_ROUND'))`+filter+`
 		order by m.control_due,m.analysis_id limit 1 for update of m skip locked
 	), claimed as (
 		update ouf_mcp.analysis_batch_mandate m set control_due=$3,control_fence=$2,
@@ -108,18 +129,21 @@ func (s *Store) ClaimBatchMandateControl(ctx context.Context, now time.Time, fen
 	select m.analysis_id,p.profile->>'policyEpoch',m.state,m.start_ref::text,m.start_binding,
 		coalesce(m.mandate_ref::text,''),coalesce(m.mandate_binding,''),m.command_key::text,m.generation,
 		m.control_started,m.control_attempts
-	from claimed m join ouf_mcp.profile_analysis p using(analysis_id)`, now, fence, now.Add(analysis.BatchLease), manifest.RowModelEnabled(), manifest.RowModelV2Enabled()).
+	from claimed m join ouf_mcp.profile_analysis p using(analysis_id)`, args...).
 		Scan(&job.AnalysisID, &job.Epoch, &m.State, &m.StartRef, &m.StartBinding, &m.Ref, &m.Binding,
 			&m.CommandKey, &m.Generation, &job.Started, &job.Attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
-		err = nil
+		return analysis.BatchMandateControl{}, nil
+	}
+	if err != nil {
+		return analysis.BatchMandateControl{}, err
 	}
 	job.Fence = fence
 	m.ControlFence = fence
 	if m.State == "ACTIVE" {
 		m.Version = m.BoundView().Version
 	}
-	return job, err
+	return job, nil
 }
 
 func (s *Store) FinishBatchMandateControl(ctx context.Context, job analysis.BatchMandateControl, d orchestration.Decision) error {

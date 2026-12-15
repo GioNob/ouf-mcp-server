@@ -127,13 +127,24 @@ func (s *workflowServer) csvResume(ctx context.Context, input, body, fallback ne
 			continue
 		}
 		start, batch, err := batchStartForRead(ctx, c, i.Identity, id)
-		if err != nil || !batch || start.CSV == nil || start.CSV.Pin.AssetID != asset || start.Profile.AssetID != asset || start.ID != id || start.CSV.Validate(i.TenantID, start.Profile) != nil || analysis.VerifyTableMandate(ctx, start) != nil {
+		if err != nil || !batch || start.CSV == nil || start.CSV.Pin.AssetID != asset || start.Profile.AssetID != asset || start.ID != id || start.CSV.Validate(i.TenantID, start.Profile) != nil {
 			continue
 		}
 		if profile, present := item["profileId"]; present && profile != start.Profile.ProfileID {
 			continue
 		}
 		if source, present := item["sourceId"]; present && source != start.CSV.Pin.SourceID {
+			continue
+		}
+		if err := analysis.VerifyTableMandate(ctx, start); err != nil {
+			if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
+				// Retry only the authorized inventory page. The unverified
+				// analysis identifier must not enter the response or wait ref.
+				engine := s.engine(ctx)
+				engine.Observed = d.Observation()
+				after, _ := input["afterAssetId"].(string)
+				return engine.CSVAssetPage(after)
+			}
 			continue
 		}
 		item["analysisId"] = id

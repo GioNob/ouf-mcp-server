@@ -218,6 +218,45 @@ func seedPendingTableDraft(t *testing.T, ctx context.Context, store *Store, scop
 }
 
 func TestPostgresInitialMandateControl(t *testing.T) {
+	t.Run("exclusive interactive claim", func(t *testing.T) {
+		ctx, store, scope, profile, snapshot := analysisFixture(t, 32)
+		sum, err := snapshot.Checksum()
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := seedPendingTableDraft(t, ctx, store, scope, profile, sum, analysis.RowContracts{})
+		start.Mandate.ControlFence = ""
+		now := start.Mandate.ControlDue.Add(time.Second)
+		claim := func() analysis.BatchMandateControl {
+			got, err := store.ClaimPendingMandate(ctx, start, now, uuid.NewString())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return got
+		}
+		first := claim()
+		if first.AnalysisID != start.ID || first.Attempts != 2 || first.Started.IsZero() || first.Fence == "" {
+			t.Fatal("missing claim or reset budget")
+		}
+		if other := claim(); other.AnalysisID != "" || other.Mandate.ControlFence != "" {
+			t.Fatal("second interactive lease")
+		}
+		if worker, err := store.ClaimBatchMandateControl(ctx, now, uuid.NewString()); err != nil || worker.AnalysisID == start.ID {
+			t.Fatal("worker stole live control", err)
+		}
+		worker, err := store.ClaimBatchMandateControl(ctx, now.Add(analysis.BatchLease), uuid.NewString())
+		if err != nil || worker.AnalysisID != start.ID || worker.Attempts != 3 || !worker.Started.Equal(first.Started) {
+			t.Fatal("orphaned control", err)
+		}
+		wait := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule})
+		if err := store.FinishBatchMandateControl(ctx, first, wait); !errors.Is(err, analysis.ErrFenced) {
+			t.Fatal("stale interactive checkpoint", err)
+		}
+		stop := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Err: orchestration.ErrTransportPermanent})
+		if err := store.FinishBatchMandateControl(ctx, worker, stop); err != nil {
+			t.Fatal(err)
+		}
+	})
 	for _, tc := range []struct {
 		status int
 		code   string

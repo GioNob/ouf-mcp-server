@@ -42,6 +42,7 @@ const (
 	ReadOwner        AttemptOperation = "READ_OWNER"
 	ReviewEffect     AttemptOperation = "REVIEW_EFFECT"
 	MandateIssue     AttemptOperation = "MANDATE_ISSUE"
+	MandateReceipt   AttemptOperation = "MANDATE_RECEIPT"
 	MandateExpire    AttemptOperation = "MANDATE_EXPIRE"
 	Resume           AttemptOperation = "RESUME"
 	Mandate          AttemptOperation = "MANDATE"
@@ -97,7 +98,19 @@ type Decision struct {
 	diagnosis                                  error
 }
 
-func (d Decision) Valid() bool                   { return d.action != "" }
+func (d Decision) Valid() bool               { return d.action != "" }
+func (d Decision) attemptDecision() Decision { return d }
+
+// DecisionFromError also recognizes wrapped errors embedding a Decision.
+// Never infer a new owner outcome from their fallback Unwrap diagnosis.
+func DecisionFromError(err error) Decision {
+	var carrier interface{ attemptDecision() Decision }
+	if errors.As(err, &carrier) {
+		return carrier.attemptDecision()
+	}
+	return Decision{}
+}
+
 func (d Decision) State() AttemptState           { return d.state }
 func (d Decision) Action() AttemptAction         { return d.action }
 func (d Decision) Uncertain() bool               { return d.uncertain }
@@ -142,6 +155,9 @@ func DecideAttempt(e AttemptEvent) Decision {
 		e.Clock = time.Now
 	}
 	now := e.Clock()
+	if !e.Result.Decision.Valid() && e.Err != nil {
+		e.Result.Decision = DecisionFromError(e.Err)
+	}
 	if previous := e.Result.Decision; previous.Valid() {
 		e.Result.Observation = previous.Observation()
 	}
@@ -162,7 +178,7 @@ func DecideAttempt(e AttemptEvent) Decision {
 			o.Reason = "OWNER_OBSERVATION"
 		}
 	}
-	d.denied = o.Status == 401 || o.Status == 403 || o.Code == "MANDATE_GENERATION_CHANGED" || o.Code == "MANDATE_VERSION_CHANGED" || o.Code == "MANDATE_NOT_FOUND"
+	d.denied = o.Status == 401 || o.Status == 403 && d.action != Wait || o.Code == "MANDATE_GENERATION_CHANGED" || o.Code == "MANDATE_VERSION_CHANGED" || o.Code == "MANDATE_NOT_FOUND"
 	if e.Operation == Adopt || e.Operation == AdoptionProof || e.Operation == ResumeAdoption {
 		d.holdBinding = d.uncertain || d.action == ReadReceipt
 		if d.holdBinding && d.diagnosis == nil && (d.action == ReadReceipt || d.action == Stop || e.Historical && d.action == Wait) {
@@ -214,14 +230,17 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 	d := Decision{state: NotSent, action: Proceed, uncertain: e.PriorUnknown, observation: OwnerObservation{Due: e.SavedDue}}
 	// A fresh dispatch already has an authoritative ledger decision. Apply
 	// only the remaining constraints of the logical operation.
-	if previous := r.Decision; previous.Valid() && (previous.action != Wait || previous.Due().After(now)) && (e.Operation == Adopt || e.Operation == Assess || e.Operation == OpenCSV || e.Operation == Propose) {
-		if e.PriorUnknown && previous.action != Accept {
-			previous.uncertain = true
-			if previous.action == Correct {
-				previous.action, previous.state = Stop, OutcomeUnknown
+	if previous := r.Decision; previous.Valid() && (previous.action != Wait || previous.Due().After(now)) {
+		switch e.Operation {
+		case Adopt, Assess, OpenCSV, Propose, Mandate, ReadOwner, ReviewEffect, Resume:
+			if e.PriorUnknown && previous.action != Accept {
+				previous.uncertain = true
+				if previous.action == Correct {
+					previous.action, previous.state = Stop, OutcomeUnknown
+				}
 			}
+			return previous
 		}
-		return previous
 	}
 	if e.Operation == AdoptionProof {
 		if r.Decision.action == Wait {
@@ -386,9 +405,20 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		d.action = ReadReceipt
 		return d
 	}
-	if e.Operation == MandateIssue && o.Code == "ANALYSIS_START_PROOF_DENIED" {
+	// Issue with proof may have committed even when the response was lost.
+	// Only probe an already classified transient 503, never a TLS stop.
+	if e.Operation == MandateIssue && (o.Code == "ANALYSIS_START_PROOF_DENIED" || o.Status == 503 && r.Decision.action == Wait) {
 		d.action = ReadReceipt
 		return d
+	}
+	if e.Operation == MandateReceipt {
+		if o.Status == 403 && o.Code == "HUMAN_PROOF_REQUIRED" {
+			return wait()
+		}
+		if r.Decision.Valid() {
+			return r.Decision
+		}
+		e.Operation = Mandate
 	}
 	if r.Replay && !invalidWindow && !permanent && (r.AttemptState == "RUNNING" || r.AttemptState == "ADMITTED") {
 		d = wait()

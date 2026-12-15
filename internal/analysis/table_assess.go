@@ -80,9 +80,8 @@ func (w BatchWorker) ResolveTableAdoption(ctx context.Context, i orchestration.I
 			err = c.checkCSV(ctx, i, d.Start, sum)
 		}
 		if err != nil {
-			var failure *BatchMandateError
-			if errors.As(err, &failure) {
-				return nil, failure.Decision, err
+			if prior := orchestration.DecisionFromError(err); prior.Valid() {
+				return nil, prior, err
 			}
 			return nil, resume(err), err
 		}
@@ -102,12 +101,7 @@ func (w BatchWorker) ResolveTableAdoption(ctx context.Context, i orchestration.I
 	}
 	if decision.Action() == orchestration.ReadReceipt {
 		raw, readErr := w.readTableReceipt(ctx, i, sum, job, commandKey)
-		var prior orchestration.Result
-		var failure *BatchMandateError
-		if errors.As(readErr, &failure) {
-			prior.Decision = failure.Decision
-		}
-		proof := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.AdoptionProof, Clock: w.now, LeaseUntil: w.AdoptionLeaseUntil, Result: prior, Err: readErr})
+		proof := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.AdoptionProof, Clock: w.now, LeaseUntil: w.AdoptionLeaseUntil, Err: readErr})
 		if proof.Action() == orchestration.Wait {
 			return nil, proof, &BatchMandateError{proof}
 		}
@@ -141,10 +135,13 @@ func (w BatchWorker) readTableReceipt(ctx context.Context, i orchestration.Ident
 	saved, err := w.Service.SavedObservation(ctx, i, "ouf.semantic.proposal.read", "READ", raw)
 	gate := ownerDecision(orchestration.Resume, saved, err, w.now())
 	if gate.Action() != orchestration.Proceed {
-		return nil, ErrTableAdoptionReceiptRequired
+		return nil, &BatchMandateError{gate}
 	}
 	result, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, "semantic.proposal.read", args, "")
-	if err != nil || result.Problem != nil || tableReviewResponse(&job, true, result.Body) != "" {
+	if err != nil || result.Problem != nil {
+		return nil, &BatchMandateError{ownerDecision(orchestration.ReadOwner, result.Observation, err, w.now())}
+	}
+	if tableReviewResponse(&job, true, result.Body) != "" {
 		return nil, ErrTableAdoptionReceiptRequired
 	}
 	var receipt struct{ Result json.RawMessage }

@@ -3,6 +3,7 @@ package httpclient
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -199,6 +201,41 @@ func TestRecoveryTLS(t *testing.T) {
 	_, err := c.QueryOutcome(t.Context(), recovery.OwnerQuery{})
 	if !errors.Is(err, orchestration.ErrTransportPermanent) {
 		t.Errorf("TLS retry: %v", err)
+	}
+}
+
+func TestRecoveryIncompatibleHandshake(t *testing.T) {
+	client, server := net.Pipe()
+	defer client.Close()
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- tls.Server(server, &tls.Config{MinVersion: tls.VersionTLS13}).HandshakeContext(ctx)
+	}()
+	c, _ := NewRecovery("https://gw.invalid/recovery", "synthetic")
+	c.Client.Transport = &http.Transport{
+		DialContext:     func(context.Context, string, string) (net.Conn, error) { return client, nil },
+		TLSClientConfig: &tls.Config{MaxVersion: tls.VersionTLS12},
+	}
+	_, err := c.QueryOutcome(ctx, recovery.OwnerQuery{})
+	if serverErr := <-done; serverErr == nil || ctx.Err() != nil {
+		t.Fatal("expected protocol version rejection", serverErr)
+	}
+	if !errors.Is(err, orchestration.ErrTransportPermanent) {
+		t.Fatalf("permanent TLS failure classified as transient: %v", err)
+	}
+}
+
+func TestRecoveryTransportAllowlist(t *testing.T) {
+	for _, cause := range []error{io.EOF, io.ErrUnexpectedEOF, context.DeadlineExceeded} {
+		if !errors.Is(recoveryTransport(fmt.Errorf("wrapped: %w", cause)), cause) {
+			t.Errorf("lost transient transport cause %v", cause)
+		}
+	}
+	if !errors.Is(recoveryTransport(errors.New("unclassified")), orchestration.ErrTransportPermanent) {
+		t.Error("unclassified transport retried")
 	}
 }
 

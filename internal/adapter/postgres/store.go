@@ -788,7 +788,12 @@ func (s *Store) ApplyOwnerEvidence(ctx context.Context, id uuid.UUID, worker str
 	if currentOwner != worker || backendRequestID != evidence.BackendRequestID {
 		return recovery.ErrInvalidOwnerEvidence
 	}
-	if evidence.Outcome == "UNRESOLVED" && (evidence.OutcomeCode == recovery.ErrRouteUnavailable.Error() || evidence.OutcomeCode == recovery.ErrCredentialRejected.Error()) {
+	if evidence.Outcome == "UNRESOLVED" {
+		switch evidence.OutcomeCode {
+		case recovery.ErrRouteUnavailable.Error(), recovery.ErrCredentialRejected.Error(), orchestration.ErrTransportPermanent.Error():
+		default:
+			return recovery.ErrInvalidOwnerEvidence
+		}
 		if err := finalizeUnresolved(ctx, tx, id, windowID, time.Now(), evidence.OutcomeCode); err != nil {
 			return err
 		}

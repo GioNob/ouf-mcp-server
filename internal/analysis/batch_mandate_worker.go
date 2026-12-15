@@ -91,7 +91,12 @@ func (w BatchWorker) runMandateControl(ctx context.Context, store batchMandateWo
 		view, err = w.Mandates.Expire(callCtx, m.Key(), m.Version)
 		if orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateExpire, Result: orchestration.Result{Decision: mandateDecision(err)}, Err: err, Clock: w.now}).Action() == orchestration.ReadReceipt &&
 			w.now().UnixMilli() < bound.ExpiresAtMs && attemptBudget(w.now, job.Attempts, end).Action() == orchestration.Proceed {
-			view, err = w.Mandates.Read(callCtx, m.Key())
+			if receipt, readErr := w.Mandates.Read(callCtx, m.Key()); readErr == nil &&
+				receipt.Ref == m.Ref && receipt.Generation == m.Generation && receipt.AnalysisID == job.AnalysisID &&
+				receipt.Version >= m.Version && receipt.TableDiscoveryVersion == m.tableVersion() &&
+				(receipt.State == "REVOKED" || receipt.State == "EXPIRED") {
+				view, err = receipt, nil
+			}
 		}
 	}
 	stop()
@@ -109,7 +114,11 @@ func (w BatchWorker) runMandateControl(ctx context.Context, store batchMandateWo
 			}
 		}
 	}
-	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, Backoff: batchBackoff(job.Attempts), Number: job.Attempts, Limit: MaxRetryAttempts, Deadline: end, Result: orchestration.Result{Decision: mandateDecision(err)}})
+	prior := mandateDecision(err)
+	if m.State == "PENDING" {
+		prior = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateReceipt, Clock: w.now, Result: orchestration.Result{Decision: prior}})
+	}
+	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, Backoff: batchBackoff(job.Attempts), Number: job.Attempts, Limit: MaxRetryAttempts, Deadline: end, Result: orchestration.Result{Decision: prior}})
 	return store.FinishBatchMandateControl(writeCtx, job, decision)
 }
 
@@ -130,10 +139,6 @@ func batchBackoff(attempts int) time.Duration {
 }
 
 func ownerDecision(op orchestration.AttemptOperation, obs orchestration.OwnerObservation, err error, now time.Time) orchestration.Decision {
-	var failure *BatchMandateError
-	if (op == orchestration.Mandate || op == orchestration.ReadOwner) && errors.As(err, &failure) {
-		return failure.Decision
-	}
 	return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Result: orchestration.Result{Observation: obs}, Err: err, Clock: func() time.Time { return now }})
 }
 

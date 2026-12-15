@@ -214,12 +214,18 @@ func (c Coordinator) CSVNotVisible(ctx context.Context, i orchestration.Identity
 	if s.ID != id || s.CSV == nil || s.CSV.Pin.PracticeRef != practice || s.CSV.Pin.SourceID != source || prev == nil || prev.State != "VISIBLE" || prev.PublicationRef != publication || prev.CanonicalType != canonical {
 		return empty, zero, ErrScope
 	}
+	var mandateWait orchestration.Decision
 	if err = c.csvAuthority(ctx, i, s); err != nil {
-		return empty, zero, err
+		mandateWait = orchestration.DecisionFromError(err)
+		if mandateWait.Action() != orchestration.Wait {
+			return empty, zero, err
+		}
 	}
 	r := *prev
-	if now := time.Now().UTC(); orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, Clock: func() time.Time { return now }, SavedDue: r.Due}).Action() == orchestration.Proceed {
-		r.pause(now, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: time.Now}))
+	gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: r.Due})
+	if gate.Action() == orchestration.Proceed || mandateWait.Due().After(r.Due) {
+		r.pause(time.Now().UTC(), mandateWait)
+		r.checkDeadline(s)
 		r.Serial++
 		if err = store.SaveCSV(ctx, scope, sum, d, prev, r); err != nil {
 			return empty, zero, err

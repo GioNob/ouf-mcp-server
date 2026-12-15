@@ -585,9 +585,7 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 	}
 	result, err := w.Service.Call(ctx, invocation)
 	if err == nil && csvPublication && result.Problem != nil {
-		if decision := ownerDecision(orchestration.ReadOwner, result.Observation, err, w.now()); decision.Diagnosis() != nil {
-			return result, decision.Diagnosis()
-		}
+		return result, &BatchMandateError{ownerDecision(orchestration.ReadOwner, result.Observation, err, w.now())}
 	}
 	return result, err
 }

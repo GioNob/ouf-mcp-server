@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -228,12 +229,134 @@ func TestCSVVocabularyPropertyFromOrigin(t *testing.T) {
 
 type mandateMatrixStore struct {
 	batchMandateWorkerStore
-	due time.Time
+	busy      bool
+	due       time.Time
+	last      orchestration.Decision
+	committed bool
 }
 
 func (s *mandateMatrixStore) FinishBatchMandateControl(_ context.Context, _ BatchMandateControl, d orchestration.Decision) error {
 	s.due = d.Due()
+	s.last = d
 	return nil
+}
+
+func (s *mandateMatrixStore) CommitBatchMandate(_ context.Context, _ string, m BatchMandate, _ BatchMandateView, _ time.Time) error {
+	if m.ControlFence == "" {
+		return ErrFenced
+	}
+	s.committed = true
+	return nil
+}
+
+func (s *mandateMatrixStore) ClaimPendingMandate(_ context.Context, start BatchStart, now time.Time, fence string) (BatchMandateControl, error) {
+	if s.busy {
+		return BatchMandateControl{Fence: fence, Mandate: BatchMandate{ControlFence: fence}}, nil
+	}
+	m := start.Mandate
+	m.ControlFence = fence
+	return BatchMandateControl{AnalysisID: start.ID, Mandate: m, Fence: fence, Attempts: 3, Started: now.Add(-time.Hour)}, nil
+}
+
+type issueSequence struct {
+	BatchMandateGateway
+	proofs  []string
+	replies []error
+}
+
+func (g *issueSequence) Issue(_ context.Context, in BatchMandateIssue) (BatchMandateView, error) {
+	g.proofs = append(g.proofs, in.StartProof)
+	if len(g.replies) == 0 {
+		return BatchMandateView{State: "ACTIVE", AnalysisID: in.AnalysisID, Generation: in.Generation}, nil
+	}
+	err := g.replies[0]
+	g.replies = g.replies[1:]
+	return BatchMandateView{}, err
+}
+
+func TestMandateIssueReceiptAndResume(t *testing.T) {
+	now := time.Now()
+	t.Run("worker won", func(t *testing.T) {
+		g := &issueSequence{}
+		start := BatchStart{ID: "start", CSV: &CSVBinding{}, Mandate: BatchMandate{State: "PENDING", ControlDue: now.Add(-time.Second)}}
+		_, err := (Coordinator{}).issueBatchMandate(t.Context(), &mandateMatrixStore{busy: true}, g, start, "fresh")
+		if _, ok := err.(*CSVOpeningWait); !ok || len(g.proofs) != 0 {
+			t.Fatal("unclaimed interactive issue", err, len(g.proofs))
+		}
+	})
+	failure := func(status int, code, after string) error {
+		obs := orchestration.ObserveOwner(attemptledger.Response(status, code, after), nil, now)
+		return &BatchMandateError{ownerDecision(orchestration.Mandate, obs, nil, now)}
+	}
+	missing := failure(403, "HUMAN_PROOF_REQUIRED", "")
+	t.Run("proof required on signed issue is terminal", func(t *testing.T) {
+		st := &mandateMatrixStore{}
+		g := &issueSequence{replies: []error{missing}}
+		_, err := (Coordinator{}).issueBatchMandate(t.Context(), st, g, BatchStart{ID: "start", CSV: &CSVBinding{}}, "original")
+		if err == nil || !st.last.Denied() || st.last.Action() != orchestration.Stop || len(g.proofs) != 1 {
+			t.Fatal("signed refusal treated as missing receipt")
+		}
+	})
+	t.Run("receipt settles lost issue", func(t *testing.T) {
+		st := &mandateMatrixStore{}
+		g := &issueSequence{replies: []error{failure(503, "MCP_BATCH_GATEWAY_INTERRUPTED", "")}}
+		start := BatchStart{ID: "start", CSV: &CSVBinding{}, Mandate: BatchMandate{State: "PENDING", ControlFence: "initial", Generation: 1}}
+		if _, err := (Coordinator{}).issueBatchMandate(t.Context(), st, g, start, "original"); err != nil || !st.committed || st.last.Valid() || len(g.proofs) != 2 {
+			t.Fatal("verified receipt ignored", err)
+		}
+	})
+	for _, registered := range []bool{false, true} {
+		st := &mandateMatrixStore{}
+		start := BatchStart{ID: "start", CSV: &CSVBinding{}, Mandate: BatchMandate{State: "PENDING", ControlFence: "initial"}}
+		g := &issueSequence{replies: []error{failure(503, "MCP_BATCH_GATEWAY_INTERRUPTED", "120")}}
+		if registered {
+			g.replies = append(g.replies, failure(503, "ANALYSIS_AUTHORIZATION_UNAVAILABLE", "5"))
+		} else {
+			g.replies = append(g.replies, missing, missing)
+		}
+		_, err := (Coordinator{}).issueBatchMandate(t.Context(), st, g, start, "original")
+		wait, ok := err.(*CSVOpeningWait)
+		if !ok || wait.Code() != "MCP_BATCH_GATEWAY_INTERRUPTED" || wait.Due() != st.due || st.due.Before(now.Add(120*time.Second)) || len(g.proofs) != 2 || g.proofs[1] != "" {
+			t.Errorf("registered=%t: first decision %v, due %v, calls %d", registered, err, st.due, len(g.proofs))
+		}
+		start.Mandate.ControlFence = ""
+		start.Mandate.ControlDue = st.due
+		_, _ = (Coordinator{}).issueBatchMandate(t.Context(), st, g, start, "early")
+		job := BatchMandateControl{AnalysisID: start.ID, Mandate: start.Mandate, Started: now, Attempts: 2, Fence: "worker"}
+		job.Mandate.ControlFence = job.Fence
+		w := BatchWorker{Mandates: g, Now: func() time.Time { return now.Add(2 * time.Minute) }}
+		if err := w.runMandateControl(t.Context(), st, job); err != nil {
+			t.Fatal(err)
+		}
+		if !registered {
+			if st.last.Action() != orchestration.Wait || !st.due.After(w.now()) {
+				t.Error("missing receipt held pending mandate")
+			}
+			start.Mandate.ControlDue = now.Add(-time.Second)
+			if _, err := (Coordinator{}).issueBatchMandate(t.Context(), st, g, start, "fresh"); err != nil {
+				t.Error(err)
+			}
+		}
+		if !st.committed || strings.Join(g.proofs, ",") != map[bool]string{true: "original,,", false: "original,,,fresh"}[registered] {
+			t.Errorf("registered=%t: committed %t calls %v", registered, st.committed, g.proofs)
+		}
+	}
+}
+
+func TestCSVReviewBatchPagePreservesDecision(t *testing.T) {
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}, reply: attemptledger.Response(503, "OWNER_REQUEST_FAILED", "120")}
+	w := BatchWorker{Manifest: snapshot, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+	i := orchestration.Identity{ServicePrincipalID: "mcp", PrincipalID: "user", TenantID: "tenant", ActorType: "HUMAN", Delegation: "test"}
+	d := TableDraft{Start: BatchStart{Epoch: decisionEpoch(bridge.decision), CSV: &CSVBinding{}}}
+	floor := time.Now().Add(120 * time.Second)
+	err = w.tableBatchPublications(t.Context(), i, "checksum", d, uuid.NewString(), map[string]PublishedMatch{})
+	if decision := mandateDecision(err); decision.Action() != orchestration.Wait || decision.Due().Before(floor) {
+		t.Fatalf("lost review page wait: %v", err)
+	}
 }
 
 type failedMandate struct {
@@ -241,11 +364,39 @@ type failedMandate struct {
 	failure error
 }
 
+func TestWrappedAttemptDecisionSurvivesDispatch(t *testing.T) {
+	now := time.Now()
+	obs := orchestration.ObserveOwner(attemptledger.Response(503, "OWNER_REQUEST_FAILED", "120"), nil, now)
+	first := ownerDecision(orchestration.Mandate, obs, nil, now)
+	for _, cause := range []error{&BatchMandateError{first}, &CSVOpeningWait{first}} {
+		for _, op := range []orchestration.AttemptOperation{orchestration.Mandate, orchestration.ReadOwner, orchestration.ReviewEffect, orchestration.Assess, orchestration.Propose, orchestration.OpenCSV, orchestration.AdoptionProof} {
+			got := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Err: errors.Join(cause), PriorUnknown: true})
+			if got.Action() != orchestration.Wait || got.Observation() != first.Observation() || !got.Uncertain() {
+				t.Errorf("%s lost %T decision: %v %v", op, cause, got.Action(), got.Observation())
+			}
+		}
+	}
+}
+
 func (g failedMandate) Issue(context.Context, BatchMandateIssue) (BatchMandateView, error) {
 	return BatchMandateView{}, g.failure
 }
 func (g failedMandate) Read(context.Context, BatchMandateKey) (BatchMandateView, error) {
 	return BatchMandateView{}, g.failure
+}
+
+func (g failedMandate) Expire(context.Context, BatchMandateKey, int) (BatchMandateView, error) {
+	return BatchMandateView{}, &BatchMandateError{ownerDecision(orchestration.Mandate, orchestration.OwnerObservation{Status: 409, Code: "MANDATE_VERSION_CHANGED"}, nil, time.Now())}
+}
+
+func TestMandateExpiryFailedReadKeepsVersionConflict(t *testing.T) {
+	d, _, _, _, ctx := interactiveCSV(t)
+	st := &mandateMatrixStore{}
+	w := BatchWorker{Mandates: failedMandate{failure: &BatchMandateError{ownerDecision(orchestration.Mandate, orchestration.OwnerObservation{Status: 403, Code: "ACCESS_DENIED"}, nil, time.Now())}}}
+	job := BatchMandateControl{AnalysisID: d.Start.ID, Mandate: d.Start.Mandate, Started: time.Now(), Attempts: 1}
+	if err := w.runMandateControl(ctx, st, job); err != nil || st.last.Code() != "MANDATE_VERSION_CHANGED" {
+		t.Fatal("version conflict replaced by failed lookup", st.last.Code(), err)
+	}
 }
 
 func TestInitialMandateControl(t *testing.T) {

@@ -516,8 +516,10 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				coordinator := analysis.Coordinator{Store: store, Service: service, Manifest: snapshot}
 				i, _ := ctx.Value(identityKey{}).(requestIdentity)
 				var csv bool
+				var bindingWait orchestration.Decision
 				result, structured, err := invokeBound(ctx, c, server.manifestChecksum, args, service, maxObjects, maxBytes, func(raw json.RawMessage) (json.RawMessage, error) {
 					bound, e := coordinator.BindFileReview(ctx, i.Identity, analysisID, server.manifestChecksum, raw)
+					bindingWait = orchestration.DecisionFromError(e)
 					if e == nil && manifest.RowModelV2Enabled() {
 						var request struct {
 							RowModelBinding struct{ BatchID, Contract string }
@@ -526,6 +528,9 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 					}
 					return bound, e
 				})
+				if bindingWait.Action() == orchestration.Wait {
+					return localBatchResult(nextstep.Object{"analysisId": analysisID}, server.engine(ctx).TableReadWait(analysisID, bindingWait)), nil, nil
+				}
 				if csv && result != nil && !result.IsError {
 					if result.Meta == nil {
 						result.Meta = mcp.Meta{}

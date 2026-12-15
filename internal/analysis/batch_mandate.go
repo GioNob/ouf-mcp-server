@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -155,10 +154,6 @@ func attemptFailure(d orchestration.Decision, cause error) error {
 }
 
 func mandateDecision(err error) orchestration.Decision {
-	var failure *BatchMandateError
-	if errors.As(err, &failure) {
-		return failure.Decision
-	}
 	return ownerDecision(orchestration.Mandate, orchestration.OwnerObservation{Code: "ANALYSIS_MANDATE_OUTCOME_UNVERIFIED"}, err, time.Now())
 }
 
@@ -169,6 +164,7 @@ func WithBatchMandateGateway(ctx context.Context, gateway BatchMandateGateway) c
 }
 
 type BatchMandateStartStore interface {
+	ClaimPendingMandate(context.Context, BatchStart, time.Time, string) (BatchMandateControl, error)
 	SaveBatchMandateStart(context.Context, Scope, string, string, string, BatchStart, BatchMandate) (BatchStart, error)
 	CommitBatchMandate(context.Context, string, BatchMandate, BatchMandateView, time.Time) error
 	FinishBatchMandateControl(context.Context, BatchMandateControl, orchestration.Decision) error
@@ -346,37 +342,73 @@ func (c Coordinator) issueBatchMandate(ctx context.Context, store BatchMandateSt
 	if m.State == "HELD" {
 		return start, ErrUnavailable
 	}
+	now := time.Now().UTC()
+	job := BatchMandateControl{AnalysisID: start.ID, Mandate: m, Fence: m.ControlFence, Attempts: 1, Started: now}
 	if !m.ControlDue.IsZero() && m.ControlFence == "" {
-		// A replay observes the control worker's checkpoint. It cannot
-		// spend another attempt behind the worker's fence.
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, SavedDue: m.ControlDue})
-		if start.CSV != nil {
-			return start, &CSVOpeningWait{d}
+		gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: m.ControlDue})
+		if gate.Action() == orchestration.Proceed && proof != "" {
+			var err error
+			job, err = store.ClaimPendingMandate(ctx, start, now, uuid.NewString())
+			if err != nil {
+				return start, err
+			}
+			if job.AnalysisID == start.ID && job.Fence != "" && job.Mandate.ControlFence == job.Fence {
+				m = job.Mandate
+			}
 		}
-		return start, ErrUnavailable
-	}
-	in := BatchMandateIssue{m.StartRef, m.Generation, m.CommandKey, start.ID, start.Epoch, m.StartBinding, proof}
-	view, err := gateway.Issue(ctx, in)
-	if err != nil && proof != "" {
-		// A previous issue may have committed before the original proof expired.
-		// The proofless form can only replay an owner record.
-		if orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateIssue, Result: orchestration.Result{Decision: mandateDecision(err)}, Err: err}).Action() == orchestration.ReadReceipt {
-			in.StartProof = ""
-			view, err = gateway.Issue(ctx, in)
+		if m.ControlFence == "" {
+			// A competing worker may have replaced the observed checkpoint.
+			if gate.Action() != orchestration.Wait {
+				gate = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule})
+			}
+			if start.CSV != nil {
+				return start, &CSVOpeningWait{gate}
+			}
+			return start, ErrUnavailable
 		}
 	}
-	if err != nil {
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: orchestration.Result{Decision: mandateDecision(err)}, Backoff: batchBackoff(1)})
+	finish := func(d orchestration.Decision, cause error) (BatchStart, error) {
 		checkpoint, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer stop()
-		job := BatchMandateControl{AnalysisID: start.ID, Mandate: m, Fence: m.ControlFence}
 		if saveErr := store.FinishBatchMandateControl(checkpoint, job, d); saveErr != nil {
 			return start, saveErr
 		}
 		if d.Action() == orchestration.Wait && start.CSV != nil {
 			return start, &CSVOpeningWait{d}
 		}
-		return start, err
+		return start, attemptFailure(d, cause)
+	}
+	end := job.Started.Add(batchBudget)
+	if gate := attemptBudget(time.Now, job.Attempts, end); gate.Action() == orchestration.Stop {
+		return finish(gate, nil)
+	}
+	call, cancel := context.WithDeadline(ctx, end)
+	defer cancel()
+	in := BatchMandateIssue{m.StartRef, m.Generation, m.CommandKey, start.ID, start.Epoch, m.StartBinding, proof}
+	view, err := gateway.Issue(call, in)
+	if err != nil {
+		first := mandateDecision(err)
+		var floor time.Time
+		probe := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateIssue, Result: orchestration.Result{Decision: first}, Err: err})
+		if proof != "" && probe.Action() == orchestration.ReadReceipt && call.Err() == nil {
+			// A proofless probe cannot create a mandate. Only an owner receipt
+			// settles the issue. A failed probe can extend, never erase, its wait.
+			in.StartProof = ""
+			if receipt, readErr := gateway.Issue(call, in); readErr == nil &&
+				receipt.AnalysisID == start.ID && receipt.Generation == m.Generation && receipt.TableDiscoveryVersion == m.tableVersion() &&
+				(receipt.State == "ACTIVE" || receipt.State == "EXPIRED" || receipt.State == "REVOKED") {
+				view, err = receipt, nil
+			} else if readErr != nil {
+				floor = mandateDecision(readErr).Due()
+			}
+		}
+		if err != nil {
+			d := orchestration.DecideAttempt(orchestration.AttemptEvent{
+				Operation: orchestration.Schedule, SavedDue: floor, Result: orchestration.Result{Decision: first},
+				Backoff: batchBackoff(job.Attempts), Number: job.Attempts, Limit: MaxRetryAttempts, Deadline: end,
+			})
+			return finish(d, err)
+		}
 	}
 	if view.TableDiscoveryVersion != m.tableVersion() {
 		return start, ErrConflict

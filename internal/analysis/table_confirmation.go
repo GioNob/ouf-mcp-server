@@ -163,7 +163,10 @@ func (w BatchWorker) tableBatchPublications(ctx context.Context, i orchestration
 				Publication                       *PublishedMatch
 			}
 		}
-		if result.Problem != nil || !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &batch) != nil ||
+		if result.Problem != nil {
+			return &BatchMandateError{ownerDecision(orchestration.ReadOwner, result.Observation, nil, w.now())}
+		}
+		if !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &batch) != nil ||
 			batch.Kind != "REVIEW_BATCH" || (batch.State != "DECIDED" && (batchID == d.SemanticBatchID || batch.State != "EXPIRED")) || batch.ReviewContextRef != d.AnalysisID ||
 			batch.ReviewBatchID != batchID || len(batch.Items) > 64 {
 			return ErrConflict

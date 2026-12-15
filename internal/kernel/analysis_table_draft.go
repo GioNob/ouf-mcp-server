@@ -445,6 +445,9 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 }
 
 func (s *workflowServer) tableMCPError(ctx context.Context, id string, err error) *mcp.CallToolResult {
+	if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
+		return localBatchResult(nextstep.Object{"analysisId": id}, s.engine(ctx).TableReadWait(id, d))
+	}
 	if errors.Is(err, analysis.ErrCSVVocabulary) {
 		result := batchReadFailure(id, err)
 		step := s.engine(ctx).BatchPageNext(tableReadArgs(id), false)
