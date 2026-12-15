@@ -470,9 +470,6 @@ func (w BatchWorker) VerifyTableReviewAvailability(ctx context.Context, i orches
 	if err != nil {
 		return err
 	}
-	if response.Problem != nil {
-		return &BatchMandateError{ownerDecision(orchestration.ReadOwner, response.Observation, err, w.now())}
-	}
 	var owner tableOwnerContext
 	if !ValidEvidenceJSON(response.Body) || json.Unmarshal(response.Body, &owner) != nil || owner.ReviewContextRef != d.AnalysisID {
 		return ErrProfile
@@ -492,9 +489,6 @@ func (w BatchWorker) TableReviewCanResubmit(ctx context.Context, i orchestration
 	response, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, "semantic.proposal.read", map[string]any{"reviewBatchId": d.SemanticBatchID}, "")
 	if err != nil {
 		return false, err
-	}
-	if response.Problem != nil {
-		return false, &BatchMandateError{ownerDecision(orchestration.ReadOwner, response.Observation, err, w.now())}
 	}
 	var owner tableOwnerContext
 	if !ValidEvidenceJSON(response.Body) || json.Unmarshal(response.Body, &owner) != nil || owner.Kind != "REVIEW_BATCH" ||
@@ -583,11 +577,26 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 	if tool == "semantic.discovery.adopt" {
 		return w.semanticAttempt(ctx, invocation, orchestration.Adopt)
 	}
-	result, err := w.Service.Call(ctx, invocation)
-	if err == nil && csvPublication && result.Problem != nil {
-		return result, &BatchMandateError{ownerDecision(orchestration.ReadOwner, result.Observation, err, w.now())}
+	if invocation.OperationClass != "READ" && invocation.OperationClass != "SEARCH" {
+		return w.Service.Call(ctx, invocation)
 	}
-	return result, err
+
+	// A fresh admission key must still respect the clock of the same owner read.
+	saved, err := w.Service.SavedObservation(ctx, invocation.Identity, invocation.CapabilityID, invocation.OperationClass, invocation.Arguments)
+	gate := ownerDecision(orchestration.Resume, saved, err, w.now())
+	if gate.Action() != orchestration.Proceed {
+		return orchestration.Result{Decision: gate, Observation: saved}, attemptFailure(gate, err)
+	}
+	result, err := w.Service.Call(ctx, invocation)
+	result.Decision = orchestration.DecideAttempt(orchestration.AttemptEvent{
+		Operation: orchestration.ReadOwner, Result: result, Err: err, Clock: w.now,
+	})
+	switch result.Decision.Action() {
+	case orchestration.Proceed, orchestration.Accept:
+		return result, nil
+	default:
+		return result, attemptFailure(result.Decision, err)
+	}
 }
 
 // Walk durable admissions in order. Only DecideAttempt can advance the

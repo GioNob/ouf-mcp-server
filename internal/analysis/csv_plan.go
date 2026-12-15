@@ -247,8 +247,8 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 		reading.Key = []string{candidate.Name}
 		if _, err := BuildCSV(d, items, reading, prev); err == nil {
 			e.OtherPlan = &reading
+			break
 		}
-		break
 	}
 }
 

@@ -61,13 +61,6 @@ func (w BatchWorker) verifyTableMapping(ctx context.Context, i orchestration.Ide
 		if err != nil {
 			return err
 		}
-		if result.Problem != nil {
-			d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReadOwner, Result: result})
-			if checkpoint != nil || d.Action() == orchestration.Wait {
-				return &BatchMandateError{d}
-			}
-			return ErrUnavailable
-		}
 		if csv := d.Start.CSV; csv != nil && !csv.published(result.Body, p, typ) {
 			return ErrProfile
 		}
@@ -171,9 +164,6 @@ func (w BatchWorker) tableBatchPublications(ctx context.Context, i orchestration
 				RevisionID, SemanticID, ItemState string
 				Publication                       *PublishedMatch
 			}
-		}
-		if result.Problem != nil {
-			return &BatchMandateError{ownerDecision(orchestration.ReadOwner, result.Observation, nil, w.now())}
 		}
 		if !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &batch) != nil ||
 			batch.Kind != "REVIEW_BATCH" || (batch.State != "DECIDED" && (batchID == d.SemanticBatchID || batch.State != "EXPIRED")) || batch.ReviewContextRef != d.AnalysisID ||

@@ -74,6 +74,7 @@ var reviewedConsumers = map[string]string{
 	"postgres.finishBatchWorkSQL":           `due_at*2 mandate_not_before`,
 
 	// Merge summary and successor clocks | TestAttemptDecisionBoundary
+	"postgres.analysisSuccessorSQL":        `notBefore`,
 	"postgres.Store.ReadAnalysisSuccessor": `Due*2 NotBefore*3 Observation*2 readDiscoveryObservation`,
 	"postgres.finishSummary":               `DiscoveryContinuation Due*4 NotBefore*4 ObserveOwner OwnerObservation*2`,
 	"postgres.saveDiscoveryClock":          `Due*7 OwnerObservation*2 not_before*7`,
@@ -81,7 +82,7 @@ var reviewedConsumers = map[string]string{
 	"postgres.summaryStepJoin":             `not_before*3`,
 	"postgres.liveSummaryColumnSQL":        `not_before*7`,
 	"postgres.liveSummaryTimingJoins":      `not_before*2`,
-	"postgres.summaryTimingSQL":            `not_before*2`,
+	"postgres.summaryTimingSQL":            `notBefore not_before*2`,
 	"postgres.mergeSummaryTiming":          `Due*3 NotBefore*3 OwnerDue readDiscoveryObservation`,
 	"postgres.Store.readSummary":           `NotBefore`,
 
@@ -132,7 +133,8 @@ var reviewedConsumers = map[string]string{
 	"postgres.Store.SaveCSV":     `CSVRevision*2 TableDraft csvHead due_at*2 readTableHead`,
 
 	// Task deadlines and saved progress | TestAttemptDecisionBoundary
-	"postgres.plannedReadTaskKeys":      `not_before`,
+	"postgres.plannedReadTaskKeys":      `notBefore not_before`,
+	"postgres.statusPacingFloor":        `notBefore`,
 	"postgres.plannedReadDue":           `not_before`,
 	"postgres.analysisTasks":            `NotBefore*4`,
 	"postgres.analysisView":             `NotBefore*4 readOwnerDues`,
@@ -317,15 +319,15 @@ var reviewedConsumers = map[string]string{
 	"analysis.BatchWorker.AdoptTableAssessment":   `ResolveTableAdoption TableDraft`,
 	"analysis.BatchWorker.ResolveTableAdoption":   `Action*3 BatchMandateError DecideAttempt*2 Decision*3 DecisionFromError Diagnosis*2 Observation TableDraft TableReviewJob checkCSV executeTableReview ownerDecision readTableReceipt reviewRequestFor`,
 	"analysis.BatchWorker.ReconcileTableAdoption": `ResolveTableAdoption TableDraft`,
-	"analysis.BatchWorker.readTableReceipt":       `Action BatchMandateError*2 Observation SavedObservation TableReviewJob callTableReview checkCSV ownerDecision*2`,
-	"analysis.BatchWorker.AssessTableTarget":      `BatchMandateError Observation TableDraft callTableReview checkCSV ownerDecision`,
+	"analysis.BatchWorker.readTableReceipt":       `TableReviewJob callTableReview checkCSV`,
+	"analysis.BatchWorker.AssessTableTarget":      `TableDraft callTableReview checkCSV`,
 
 	// Published mappings and Semantic pages | TestCSVReviewBatchPagePreservesDecision
 	"analysis.BatchWorker.currentTableCatalog":    `TableWork`,
 	"analysis.TableWorkState.CanReformulate":      `Action retryBudget`,
 	"analysis.BatchWorker.VerifyTableMapping":     `TableDraft verifyTableMapping`,
-	"analysis.BatchWorker.verifyTableMapping":     `Action BatchMandateError DecideAttempt TableDraft executeTableReview published tableBatchPublications`,
-	"analysis.BatchWorker.tableBatchPublications": `BatchMandateError Observation TableDraft callTableReview ownerDecision`,
+	"analysis.BatchWorker.verifyTableMapping":     `TableDraft executeTableReview published tableBatchPublications`,
+	"analysis.BatchWorker.tableBatchPublications": `TableDraft callTableReview`,
 	"analysis.CompileTableMapping":                `TableDraft`,
 
 	// Mandate check and terminal diagnosis | TestWrappedAttemptDecisionSurvivesDispatch
@@ -345,11 +347,11 @@ var reviewedConsumers = map[string]string{
 	"analysis.tableReviewResponse":              `BatchWork TableReviewJob batchReviewEffect`,
 
 	// Semantic consultation and attempt dispatch | TestCSVStartWithoutEnvironmentAndLostCreate/matrix/review
-	"analysis.BatchWorker.VerifyTableReviewAvailability": `BatchMandateError Observation TableDraft callTableReview ownerDecision`,
-	"analysis.BatchWorker.TableReviewCanResubmit":        `BatchMandateError Observation TableDraft callTableReview ownerDecision`,
+	"analysis.BatchWorker.VerifyTableReviewAvailability": `TableDraft callTableReview`,
+	"analysis.BatchWorker.TableReviewCanResubmit":        `TableDraft callTableReview`,
 	"analysis.adoptionContext":                           `TableReviewJob`,
 	"analysis.BatchWorker.callTableReview":               `Result executeTableReview`,
-	"analysis.BatchWorker.executeTableReview":            `BatchMandateError Call Observation Result*6 ownerDecision semanticAttempt*2`,
+	"analysis.BatchWorker.executeTableReview":            `Action*2 Call*2 DecideAttempt Decision*4 Observation Result*7 SavedObservation attemptFailure*2 ownerDecision semanticAttempt*2`,
 	"analysis.BatchWorker.semanticAttempt":               `Action Call DecideAttempt Decision Observation*3 Result attemptFailure`,
 
 	// Discovery decisions and retry scheduling | TestCSVClockAndEvidenceResume
@@ -429,7 +431,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.invokeBound":             `BindFileReview Call Observation*3 RetryAfter*3 analysisReadError attachObservation governedCallErrorResult*3`,
 	"kernel.projectAcquisitionLimit": `Observed*6`,
 	"kernel.ownerContent":            `"ouf/ownerNotBefore" OwnerDue`,
-	"kernel.ownerProblemAt":          `NotBefore*2 OwnerDue RetryAfter RetryAfterSeconds`,
+	"kernel.ownerProblemAt":          `NotBefore*2 OwnerDue RetryAfter RetryAfterSeconds notBefore`,
 	"kernel.verifiedGatewayIdentity": `Read`,
 
 	// Plan, history, links and admission | TestAttemptDecisionBoundary

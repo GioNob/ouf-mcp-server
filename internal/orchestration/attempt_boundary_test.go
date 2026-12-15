@@ -79,7 +79,7 @@ var attemptNames = func() map[string]bool {
 	return names
 }()
 
-var waitSQL = regexp.MustCompile(`(?i)\b(not_before|mandate_not_before|due_at|control_due|semantic_due|pause_until|retry_at|owner_due|observation_due)\b`)
+var waitSQL = regexp.MustCompile(`(?i)\b(not_?before|mandate_not_before|due_at|control_due|semantic_due|pause_until|retry_at|owner_due|observation_due)\b`)
 
 func attemptUses(node ast.Node) string {
 	var declaration *ast.Ident
@@ -295,6 +295,7 @@ func TestAttemptConsumers(t *testing.T) {
 		"var r analysis.CSVRevision;return r.State",
 		"return func(){ _,_=c.CSVStep(ctx,i,s,nil) }",
 		"return store.Query(ctx, \"select due_at from jobs\")",
+		"return store.Query(ctx, \"select task->>'notBefore' from tasks\")",
 		"return d.Denied()", "return d.Reason()", "return d.Code()", "return d.State()",
 		"_, _, err := w.execute(ctx,i,sum,job,limits); return err",
 		"return store.ReadBatchPage(ctx,scope,id)", "var s analysis.BatchStart;return s.ID",

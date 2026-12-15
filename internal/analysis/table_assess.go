@@ -131,15 +131,9 @@ func (w BatchWorker) readTableReceipt(ctx context.Context, i orchestration.Ident
 		}
 	}
 	args := map[string]any{"commandKey": commandKey}
-	raw, _ := json.Marshal(args)
-	saved, err := w.Service.SavedObservation(ctx, i, "ouf.semantic.proposal.read", "READ", raw)
-	gate := ownerDecision(orchestration.Resume, saved, err, w.now())
-	if gate.Action() != orchestration.Proceed {
-		return nil, &BatchMandateError{gate}
-	}
 	result, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, "semantic.proposal.read", args, "")
-	if err != nil || result.Problem != nil {
-		return nil, &BatchMandateError{ownerDecision(orchestration.ReadOwner, result.Observation, err, w.now())}
+	if err != nil {
+		return nil, err
 	}
 	if tableReviewResponse(&job, true, result.Body) != "" {
 		return nil, ErrTableAdoptionReceiptRequired
@@ -229,9 +223,6 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 	response, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, TableAssess, args, key, tc)
 	if err != nil {
 		return TableCandidate{}, err
-	}
-	if response.Problem != nil {
-		return TableCandidate{}, &BatchMandateError{ownerDecision(orchestration.ReadOwner, response.Observation, err, w.now())}
 	}
 	out := TableCandidate{TermRef: source.TermRef, SubjectRef: in.Target.SubjectRef, Path: in.Target.Path, Transform: in.Target.Transform,
 		Origin: in.Candidate}
