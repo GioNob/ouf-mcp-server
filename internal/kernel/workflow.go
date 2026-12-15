@@ -460,7 +460,11 @@ func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
 			return nextstep.Block("WAIT_READ_REQUIRED", r.Tool, "Controlla la lettura associata alla decisione.")
 		}
 		var link nextstep.LinkResult
-		switch r.Tool {
+		linkTool := r.Tool
+		if r.Reason == nextstep.CSVTermsWait && r.Tool == "source.analysis.read" {
+			linkTool = "semantic.proposal.read"
+		}
+		switch linkTool {
 		case "source.api.read", "ouf.ingestion.delta.read":
 			if _, ok := s.tools["ouf.wait"]; !ok {
 				return nextstep.ManualBlock("WAIT_UNAVAILABLE", "Consulta la decisione nella THS.", "HUMAN_THS")

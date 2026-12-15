@@ -6,6 +6,22 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
+	// CSV live catalog | TestCSVLiveRestart, TestCSVLiveNeverAbstainFIT
+	"postgres.readCSVTerms":                   `TableDraft`,
+	"postgres.Store.SaveCSVTerms":             `TableDraft readTableHead`,
+	"analysis.collectCSVTerms":                `TableDraft`,
+	"analysis.CSVTerms.finishAssessment":      `TableDraft`,
+	"analysis.CSVTerms.Install":               `TableDraft`,
+	"analysis.CSVTerms.observeBatch":          `TableDraft`,
+	"analysis.CSVTerms.reviewJob":             `TableDraft TableReviewJob*2`,
+	"analysis.CSVTerms.semantic":              `Action*3 BatchMandateError DecideAttempt*3 Decision State TableDraft Uncertain attemptFailure executeTableReview reviewRequestFor`,
+	"analysis.CSVTerms.progress":              `CSVRevision*2 Due*2 TableDraft`,
+	"analysis.Coordinator.csvTermsFailure":    `Action CSVRevision*2 Due*2 TableDraft TableErrorCode checkDeadline mandateDecision`,
+	"analysis.Coordinator.csvTermsStep":       `Action*2 BatchMandateError*2 CSVRevision*4 Code DecideAttempt*4 Due*2 SavedDue TableDraft VerifyTableMandate csvPin`,
+	"analysis.CSVTerms.reassess":              `AssessTableTarget TableDraft`,
+	"analysis.Coordinator.csvPracticeVersion": `BatchStart csvCall`,
+	"nextstep.Engine.csvTermsNext":            `"notBefore" CSVRevision Decision Due*2 Issue`,
+	"nextstep.Engine.CSVTermAlternatives":     `TableDraft`,
 
 	// Mandate transport and typed credential waits | TestCSVTransportAndRefusals
 	"httpclient.BatchMandateClient.Prepare":            `command`,
@@ -99,7 +115,7 @@ var reviewedConsumers = map[string]string{
 	"postgres.readTableHead":           `Due TableDraft*2 readBatchStart tableHeadSQL`,
 	"postgres.Store.ReadTableDraft":    `TableDraft*3 readTableHead`,
 	"postgres.Store.ApplyTableCommand": `Due csvHead due_at readTableHead`,
-	"postgres.applyTableClass":         `Due*2 TableDraft due_at`,
+	"postgres.applyTableClass":         `Due*3 TableDraft due_at`,
 	"postgres.applyTableChanges":       `Due TableDraft due_at`,
 	"postgres.applyTableGroup":         `TableDraft`,
 	"postgres.reopenTableGroup":        `TableDraft`,
@@ -246,7 +262,8 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVKeyPropertyError.Error":        `CSVKeyPropertyError`,
 	"analysis.CSVKeyPropertyError.alternatives": `BuildCSV CSVKeyPropertyError CSVRevision Observed*2 TableDraft`,
 	"analysis.csvLeaf":                          `CSVKeyPropertyError`,
-	"analysis.BuildCSV":                         `CSVRevision*8 TableDraft`,
+	"analysis.BuildCSV":                         `CSVRevision*2 TableDraft`,
+	"analysis.buildCSV":                         `CSVRevision*9 TableDraft`,
 	"analysis.CSVRevision.rectify":              `CSVRevision*2`,
 	"analysis.CSVRevision.impact":               `CSVRevision*2`,
 
@@ -270,7 +287,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.CSVStep":           `Action*4 BatchStart BuildCSV CSVKeyPropertyError CSVRevision*5 CSVSnapshot DecideAttempt*5 Decision Diagnosis Due*4 Observation*4 OwnerObservation*4 Result SaveCSV*5 SavedDue VerifyTableMandate checkDeadline*2 csvCall*2 csvPin*2 deliverCSV mandateDecision ownerDecision`,
 	"analysis.CSVRevision.verified":          `BatchStart CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
-	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*14 DecideAttempt*3 Decision Diagnosis*5 Due*5 Observation*4 OwnerObservation*3 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*2 csvAttempt csvCall ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*15 DecideAttempt*3 Decision Diagnosis*5 Due*5 Observation*4 OwnerObservation*3 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*2 csvAttempt csvCall ownerDecision verifyTableMapping`,
 
 	// Legacy profile and plan projection | TestAttemptDecisionBoundary
 	"analysis.SafeError":               `CSVKeyPropertyError`,
@@ -360,7 +377,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.tableRetry":              `Action Code DecideAttempt Decision*2 Due*2 Result TableWork TableWorkResult*3 tableBlocked`,
 	"analysis.tableFailure":            `OwnerObservation TableWork TableWorkResult tableBlocked`,
 	"analysis.tablePublishedResults":   `Due TableWork TableWorkResult*3`,
-	"analysis.tableAssessResult":       `BlockCode Due*2 TableWork TableWorkResult*2`,
+	"analysis.tableAssessResult":       `BlockCode*2 Due*2 TableWork TableWorkResult*2`,
 
 	// Profile access and authorization | TestAttemptDecisionBoundary
 	"analysis.Coordinator.PlanUnit":        `plan`,
@@ -527,7 +544,7 @@ var reviewedConsumers = map[string]string{
 	"orchestration.Decision.Code":            `Decision`,
 	"orchestration.Decision.BlockCode":       `Code Decision`,
 	"orchestration.DecideAttempt":            `Decision*4 DecisionFromError Due*9 Observation*3 decideAttempt`,
-	"orchestration.decideAttempt":            `Decision*16 Due*18 Observation OwnerObservation SavedDue*3`,
+	"orchestration.decideAttempt":            `Action Decision*16 Due*19 Observation OwnerObservation SavedDue*3 State Uncertain decideAttempt`,
 
 	// Saved clocks, observation and ledger | TestOwnerDueLatestBoundSurvivesReceiptReplay
 	"orchestration.Service.SavedObservation":   `OwnerObservation*2 ReadDiscoveryObservation ReadOwnerObservation`,

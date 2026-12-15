@@ -41,6 +41,7 @@ const (
 	OpenCSV          AttemptOperation = "OPEN_CSV"
 	ReadOwner        AttemptOperation = "READ_OWNER"
 	ReviewEffect     AttemptOperation = "REVIEW_EFFECT"
+	CSVReview        AttemptOperation = "CSV_REVIEW"
 	MandateIssue     AttemptOperation = "MANDATE_ISSUE"
 	MandateReceipt   AttemptOperation = "MANDATE_RECEIPT"
 	MandateExpire    AttemptOperation = "MANDATE_EXPIRE"
@@ -252,6 +253,16 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 			return Decision{state: OutcomeUnknown, action: Stop, uncertain: true, diagnosis: ErrReceiptRequired}
 		}
 		return Decision{state: Succeeded, action: Accept}
+	}
+	// The semantic command ledger retains the outcome but not the body.
+	// Reconcile committed or ambiguous commands, never create another batch.
+	if e.Operation == CSVReview {
+		e.Operation = ReviewEffect
+		decision := decideAttempt(e, now)
+		if r.Replay && (r.AttemptState == "SUCCEEDED" || decision.Uncertain() && decision.Action() == Wait && decision.State() != Running) && !o.Due.After(now) && !permanentTransport(o.Code) && o.Reason != InvalidWindow {
+			decision.action = ReadReceipt
+		}
+		return decision
 	}
 	// Only Retry on a proven non-delivery can advance an adopt lookup.
 	// Finding the end of that chain is distinct from a failed lookup.

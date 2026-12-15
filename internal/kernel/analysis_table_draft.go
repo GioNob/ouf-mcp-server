@@ -78,6 +78,9 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 			if len(d.Items) == 0 {
 				return engine.BatchPageNext(tableReadArgs(d.AnalysisID), false)
 			}
+			if d.Terms != nil && d.Terms.Stage == "CHANGE" && d.Terms.Command.ExpectedRevision == d.Revision {
+				return engine.CSVTermAlternatives(d)
+			}
 			return engine.CSVDecision(d)
 		}
 		if d.Phase == "SUBMITTED" && !d.Due.IsZero() {

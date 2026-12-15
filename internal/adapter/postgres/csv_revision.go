@@ -28,7 +28,7 @@ func csvCanSave(head, prev *analysis.CSVRevision, next analysis.CSVRevision) boo
 		return false
 	}
 	if next.NewProposal() {
-		return analysis.CSVEditable(head.State) && next.Revision == head.NextRevision() && next.CommandKey != head.CommandKey && next.OwnerVersion == head.OwnerVersion
+		return analysis.CSVEditable(head.State) && next.Revision == head.NextRevision() && next.CommandKey != head.CommandKey && (next.OwnerVersion == head.OwnerVersion || (head.State == "STALE" || head.State == analysis.CSVRefused && len(head.Reasons) == 1 && head.Reasons[0] == analysis.TableAssessBindingStale) && head.Reading != nil && next.OwnerVersion > head.OwnerVersion)
 	}
 	return head.CanAdvance(next)
 }
@@ -99,6 +99,9 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 		return analysis.ErrConflict
 	}
 	if next.NewProposal() {
+		if current.Terms != nil && (current.Terms.Stage != "READY" || current.Terms.Command.CommandKey != next.CommandKey || current.Terms.CommandIntent() != next.Intent) {
+			return analysis.ErrConflict
+		}
 		// The local sequence includes refused commands. Their owner revision
 		// is still available for the correction. Keep every consumed key.
 		tag, err := tx.Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) select $1,coalesce(max(revision),0)+1,$2,$3 from ouf_mcp.csv_row_revision where analysis_id=$1 on conflict do nothing`, id, next.CommandKey, next)
@@ -108,7 +111,11 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 		if tag.RowsAffected() != 1 {
 			return analysis.ErrKeyReuse
 		}
-		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set revision=revision+1 where analysis_id=$1`, id)
+		update := "update ouf_mcp.analysis_table_draft set revision=revision+1 where analysis_id=$1"
+		if current.Terms != nil {
+			update = "update ouf_mcp.analysis_table_draft set revision=revision+1,csv_terms=null where analysis_id=$1"
+		}
+		_, err = tx.Exec(ctx, update, id)
 		if err != nil {
 			return err
 		}
@@ -117,6 +124,17 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 		if err != nil {
 			return err
 		}
+	}
+	if next.Terms != nil {
+		if current.Terms != nil || next.ReplacementPin == nil && (head == nil || head.State != analysis.CSVPrepared || head.DispatchOpen || head.EarlierUnknown || next.State != analysis.CSVRefused) {
+			return analysis.ErrConflict
+		}
+		// Preserve the selected paths until the exact published revisions
+		// have been reassessed against the replacement catalog.
+		if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set csv_terms=$2 where analysis_id=$1`, id, next.Terms); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
 	}
 	if pin := next.ReplacementPin; pin != nil {
 		// Invalidate all derived choices atomically with the new release. Keep

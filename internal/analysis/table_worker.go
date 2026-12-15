@@ -125,6 +125,11 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		if csv != nil {
 			var err error
 			args, err = csv.classes(job.Start.ID)
+			if err == nil && liveCSV(csv) && col.State.Intent != "" {
+				req := previewObject(args)
+				req["hints"] = []string{col.State.Intent}
+				args, err = json.Marshal(req)
+			}
 			if err != nil {
 				return tableBlocked(job, InvalidOwner), nil
 			}
@@ -154,6 +159,11 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			groups[in.ID] = append(groups[in.ID], item.Ordinal)
 		}
 		task = batchTask(intents, limits.Hits, groups, nil, limits.ResponseBytes)
+		if liveCSV(csv) {
+			req := previewObject(task.Arguments)
+			req["publicationSetId"] = csv.Pin.Catalog.PublicationSetID
+			task.Arguments, _ = json.Marshal(req)
+		}
 		if len(intents) == 0 || len(task.Arguments) > limits.RequestBytes {
 			return tablePublishedResults(job, nil, now), nil
 		}
@@ -277,9 +287,15 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		}
 		if csv != nil {
 			for _, c := range reply.Candidates {
-				if !csvRowClass(c.ClassRef) || c.Publication != nil && (!csv.accepts(*c.Publication) || c.ClassRef != c.Publication.SemanticID) {
+				if !csvRowClass(c.ClassRef) || c.Publication != nil && (!csv.accepts(*c.Publication) || c.ClassRef != c.Publication.SemanticID) || liveCSV(csv) && !csv.UsableClass(c) {
 					return tableBlocked(job, InvalidOwner), nil
 				}
+			}
+		}
+		if liveCSV(csv) && len(reply.Candidates) > 3 {
+			reply.Candidates = reply.Candidates[:3]
+			if !slices.ContainsFunc(reply.Candidates, func(c TableClassCandidate) bool { return c.ClassRef == reply.RecommendedRef }) {
+				reply.RecommendedRef = ""
 			}
 		}
 		reply.State, reply.ClassRef, reply.Reason = "", "", ""
@@ -411,6 +427,10 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 		}
 	}
 	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &candidate.TableAssessment) != nil || !validTableAssessment(candidate.TableAssessment, now) {
+		result.BlockCode = InvalidOwner
+		return result
+	}
+	if liveCSV(job.Start.CSV) && !job.Start.CSV.validTerms(candidate, option.Publication) {
 		result.BlockCode = InvalidOwner
 		return result
 	}

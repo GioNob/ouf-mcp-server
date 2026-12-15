@@ -25,6 +25,15 @@ type CSVCommand struct {
 	Reading          CSVReading `json:"csvPlan"`
 }
 
+// jsonb may reorder embedded node and transformation objects.
+func (cmd CSVCommand) intent(live bool) string {
+	if !live {
+		return Digest(cmd)
+	}
+	raw, _ := json.Marshal(cmd)
+	return Digest(previewObject(raw))
+}
+
 func (r CSVRevision) Deadline(s BatchStart) time.Time {
 	return minTime(r.Started.Add(batchBudget), time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs))
 }
@@ -156,6 +165,9 @@ func (c Coordinator) checkCSV(ctx context.Context, i orchestration.Identity, s B
 		return err
 	}
 	if !sameCSVPin(pin, s.CSV.Pin) {
+		if liveCSV(s.CSV) && s.CSVSuccessor(pin) {
+			return ErrTableAssessBindingStale
+		}
 		return ErrEpochChanged
 	}
 	return nil
@@ -264,7 +276,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if cmd.Action != "PROPOSE" || cmd.AnalysisID != s.ID || !CanonicalUUID(cmd.CommandKey) {
 			return zero, ErrInvalid
 		}
-		intent = Digest(cmd)
+		intent = cmd.intent(liveCSV(s.CSV))
 		if prev != nil {
 			if err = prev.Admit(cmd.CommandKey, intent); err != nil {
 				return zero, err
@@ -277,8 +289,55 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			return *prev, nil
 		}
 	}
+	if liveCSV(s.CSV) && (d.Terms != nil || cmd != nil && (prev == nil || prev.CommandKey != cmd.CommandKey)) {
+		j := d.Terms
+		if j != nil && cmd != nil && (j.Active() || cmd.CommandKey == j.Command.CommandKey) && intent != j.Command.intent(true) {
+			return zero, ErrKeyReuse
+		}
+		if j == nil || !j.Active() && cmd != nil && cmd.ExpectedRevision > j.Command.ExpectedRevision {
+			if cmd == nil || cmd.ExpectedRevision != d.Revision || d.Phase != "DRAFT" || d.AdoptionPending || d.Reason != "" {
+				return zero, ErrConflict
+			}
+			j, err = collectCSVTerms(d, items, *cmd)
+			if err != nil {
+				return zero, err
+			}
+			if prev != nil {
+				j.Started, j.Attempts = prev.Started, prev.Attempts
+			}
+			if old := d.Terms; old != nil {
+				j.Started, j.Attempts, j.Serial = old.Started, old.Attempts, old.Serial
+				if old.Reason == "CSV_TERMS_REJECTED" && slices.EqualFunc(old.Missing, j.Missing, func(a, b CSVTermUse) bool { return a.SemanticID == b.SemanticID }) {
+					j.Stage, j.Reason = "CHANGE", old.Reason
+				}
+			}
+			if j.Stage != "CHANGE" {
+				if _, err = buildCSV(d, items, cmd.Reading, prev, true); err != nil {
+					return zero, err
+				}
+			}
+			store, ok := c.Store.(CSVTermsStore)
+			if !ok {
+				return zero, ErrScope
+			}
+			j.Serial++
+			return j.progress(d), store.SaveCSVTerms(ctx, scope, sum, d, *j)
+		}
+		if j.Stage != "READY" || j.needsAssessment(items) {
+			work := *j
+			if work.Stage == "READY" {
+				work.Stage, work.Renew = "PIN", true
+			}
+			return c.csvTermsStep(ctx, i, sum, d, items, work)
+		}
+		cmd = &j.Command
+		intent = cmd.intent(true)
+	}
 	if err = VerifyTableMandate(ctx, s); err != nil {
 		// A mandate check cannot grant a new proposal or change delivery.
+		if j := d.Terms; liveCSV(s.CSV) && j != nil && j.Stage == "READY" {
+			return c.csvTermsFailure(ctx, i, sum, d, *j, err)
+		}
 		if prev == nil || !prev.observing() {
 			return zero, err
 		}
@@ -314,6 +373,13 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				return zero, e
 			}
 			rev.Started = time.Now().UTC()
+			if liveCSV(s.CSV) {
+				rev.Reading = &cmd.Reading
+				if j := d.Terms; j != nil {
+					rev.Started, rev.Attempts = j.Started, j.Attempts
+					rev.OwnerVersion = max(rev.OwnerVersion, j.OwnerVersion)
+				}
+			}
 			rev.CommandKey, rev.State, rev.Delivery, rev.Intent = cmd.CommandKey, CSVPrepared, DeliveryPrepared, intent
 			args := rev.proposal(s)
 			rev.RequestHash, e = mutationHash("PROPOSE", args)
@@ -424,6 +490,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					return zero, ErrEpochChanged
 				}
 				rev.PreviousPin, rev.ReplacementPin = &p, &pin
+				if liveCSV(s.CSV) && rev.Reading != nil {
+					key := csvCommandKey([]any{"CSV_STALE", s.ID, rev.CommandKey, pin.Catalog, pin.Generation})
+					rev.Terms = &CSVTerms{Stage: "PIN", Started: rev.Started, Attempts: rev.Attempts, Limit: 100, Serial: 1, Command: CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}}
+				}
 			}
 		}
 		if rev.State == "HELD" || rev.State == prev.State && slices.Contains(csvPublicationStates, rev.State) && rev.State != "VISIBLE" {
@@ -663,6 +733,17 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	}
 	// Just one fresh pin after the read-only checks, including on resume.
 	if err = c.checkCSV(ctx, i, s, sum); err != nil {
+		// A changed pin invalidates the prepared basis. Only an unsent
+		// proposal can be replaced without an owner receipt.
+		if errors.Is(err, ErrTableAssessBindingStale) && liveCSV(s.CSV) && rev.Reading != nil && rev.State == CSVPrepared && !rev.DispatchOpen && !rev.EarlierUnknown {
+			rev.refuse(TableAssessBindingStale)
+			key := csvCommandKey([]any{"CSV_UNSENT", s.ID, rev.CommandKey, rev.BasisHash})
+			rev.Terms = &CSVTerms{Stage: "PIN", Renew: true, Started: rev.Started, Attempts: rev.Attempts, Limit: 100, Serial: 1, Command: CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}}
+			if _, e := persist(); e != nil {
+				return CSVRevision{}, e
+			}
+			return rev.Terms.progress(d), nil
+		}
 		return failure(err, orchestration.OwnerObservation{})
 	}
 	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1, Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.Attempts+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}

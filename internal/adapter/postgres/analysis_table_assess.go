@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -17,10 +18,15 @@ func (s *Store) BeginTableAdoption(ctx context.Context, draft analysis.TableDraf
 	m := draft.Start.Mandate
 	fence := uuid.NewString()
 	var reconcile bool
+	guard := ""
+	if draft.Start.CSV != nil && manifest.CSVMissingTermsEnabled() {
+		guard = " and (d.csv_terms is null or d.csv_terms->>'Stage'='CHANGE')"
+	}
 	err := s.pool.QueryRow(ctx, `with eligible as (
  select d.analysis_id,d.arguments_hash is not null as pending
  from ouf_mcp.analysis_table_draft d join ouf_mcp.analysis_batch_mandate m using(analysis_id)
  where d.analysis_id=$1 and d.phase='DRAFT' and d.revision=$4
+ `+guard+`
  and (d.arguments_hash is null or d.arguments_hash=$9)
  and (d.lease_until is null or d.lease_until<=clock_timestamp())
  and $3::timestamptz>clock_timestamp() and $3<=to_timestamp($7::bigint/1000.0)

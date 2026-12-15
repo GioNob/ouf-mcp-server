@@ -47,6 +47,9 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 	station, next := engine.CSVNext(id, start.CSV.Pin, rev, rev.Deadline(start))
 	data := nextstep.Object{"modelId": start.CSV.ModelID, "batchId": id, "status": rev.State, "version": rev.OwnerVersion, "sourceId": start.CSV.Pin.SourceID, "practiceRef": start.CSV.Pin.PracticeRef}
 	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": station, "revision": rev.Revision, "basisHash": rev.BasisHash, "data": data}
+	if j := rev.Terms; j != nil {
+		data["missingTerms"], data["batches"], data["batchNumber"] = len(j.Missing), j.Batches(), j.BatchNumber
+	}
 	// Never return the source, histogram or private verification document.
 	items := []any{}
 	for _, f := range rev.Feedback {

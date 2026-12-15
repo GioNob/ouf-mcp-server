@@ -96,6 +96,9 @@ func readTableHead(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, rev
 	}
 	if draft.Start.CSV != nil && draft.Phase == "DRAFT" {
 		draft.CSVState, err = csvState(ctx, tx, draft.AnalysisID)
+		if err == nil && manifest.CSVMissingTermsEnabled() {
+			err = readCSVTerms(ctx, tx, &draft)
+		}
 		if err != nil {
 			return draft, err
 		}
@@ -232,7 +235,7 @@ func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id,
 		return receipt, analysis.ErrConflict
 	}
 	if draft.Start.CSV != nil {
-		if command.Action != "decide" {
+		if command.Action != "decide" || draft.Terms != nil && draft.Terms.Active() {
 			return receipt, analysis.ErrConflict
 		}
 		current, err := csvHead(ctx, tx, draft.AnalysisID)
@@ -297,7 +300,7 @@ func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id,
 	}
 	// In SUBMITTED, draft.Due reflects semantic_due, which the review effects update.
 	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase=$2,revision=revision+1,row_class=$3,pending=$4,
- due_at=case when $2='DISCOVERY' then $5::timestamptz end,mapping_hash=$6,semantic_required=(select count(*) from ouf_mcp.analysis_table_item
+ due_at=case when $2 in ('DISCOVERY','ROW_CLASSES') then $5::timestamptz end,mapping_hash=$6,semantic_required=(select count(*) from ouf_mcp.analysis_table_item
  where analysis_id=$1 and disposition->>'kind' in ('CANDIDATE','PROPOSE'))
  where analysis_id=$1 and revision=$7`, draft.AnalysisID, draft.Phase, draft.RowClass, draft.Counts.Pending, batchTimestamp(draft.Due), draft.MappingHash, draft.Revision)
 	if err == nil {
@@ -328,6 +331,15 @@ func applyTableClass(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft,
 	}
 	if len(choice.Reason) > 2048 {
 		return analysis.ErrInvalid
+	}
+	if draft.Start.CSV != nil && manifest.CSVMissingTermsEnabled() && choice.Action == "ABSTAIN" && strings.TrimSpace(choice.Reason) != "" {
+		hint := strings.Join(strings.Fields(choice.Reason), " ")
+		if len(hint) > 160 {
+			return analysis.ErrInvalid
+		}
+		draft.Phase, draft.Due, draft.Counts.Pending, draft.RowClass = "ROW_CLASSES", now, draft.Counts.Total, analysis.TableRowClass{}
+		_, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=jsonb_set(row_work,'{intent}',to_jsonb($2::text)) where analysis_id=$1`, draft.AnalysisID, hint)
+		return err
 	}
 	previous := draft.RowClass.ClassRef
 	draft.RowClass.ClassRef, draft.RowClass.State, draft.RowClass.Reason = choice.ClassRef, choice.Action, choice.Reason

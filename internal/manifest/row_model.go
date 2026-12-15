@@ -25,6 +25,10 @@ func enableRowModel(s *Snapshot) error {
 	if RowModelV2Enabled() {
 		suspended = append(suspended, "DA_RIVEDERE")
 	}
+	stations := []string{"SEARCH", "COMPARE", "PROPOSE", "VERIFY", "THS", "ATTESA_LOTTO", "BLOCKED"}
+	if CSVMissingTermsEnabled() {
+		stations = append(stations, "TERMS")
+	}
 	hash := object{"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
 	revision := object{"type": "integer", "minimum": 1, "maximum": 2147483647}
 	for n := range s.Capabilities {
@@ -122,6 +126,9 @@ func enableRowModel(s *Snapshot) error {
 					return err
 				}
 				reading["description"] = "Completa csvPlan con una chiave o gruppi. In rettifica rispondi alle segnalazioni con answer."
+				if CSVMissingTermsEnabled() {
+					reading["description"] = "Usa il piano completo anche con termini FIT da approvare. ROW_MODEL conserva le scelte e riprende la verifica dopo la decisione THS."
+				}
 				props["csvPlan"] = reading
 				props["rowClassChoice"].(object)["description"] = "Scegli SELECT con una delle classi offerte oppure ABSTAIN per chiedere chiarimenti."
 				schema["oneOf"] = append(schema["oneOf"].([]object), object{"properties": object{"rowAction": object{"const": "PROPOSE"}, "expectedRevision": revision}, "required": []string{"rowAction", "csvPlan"}, "maxProperties": 5})
@@ -146,7 +153,7 @@ func enableRowModel(s *Snapshot) error {
 			}, {
 				"type": "object", "additionalProperties": false,
 				"required":   []string{"mode", "analysisId", "station", "revision", "basisHash", "data", "next"},
-				"properties": object{"mode": object{"const": "BATCH_V1"}, "analysisId": props["analysisId"], "station": object{"enum": []string{"SEARCH", "COMPARE", "PROPOSE", "VERIFY", "THS", "ATTESA_LOTTO", "BLOCKED"}}, "revision": revision, "basisHash": hash, "data": object{"type": "object"}, "next": object{"type": "object"}},
+				"properties": object{"mode": object{"const": "BATCH_V1"}, "analysisId": props["analysisId"], "station": object{"enum": stations}, "revision": revision, "basisHash": hash, "data": object{"type": "object"}, "next": object{"type": "object"}},
 			}}}
 			if defs, ok := old["$defs"]; ok {
 				out["$defs"] = defs

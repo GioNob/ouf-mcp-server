@@ -421,7 +421,7 @@ func tableReviewResponse(job *TableReviewJob, read bool, raw []byte) string {
 			if csv := job.Draft.Start.CSV; csv != nil {
 				fields := previewObject(raw)
 				artifact, _ := fields["artifactId"].(string)
-				if len(fields) != 13 || !CanonicalUUID(artifact) || received.ExpectedRowVersion == nil || *received.ExpectedRowVersion < 1 || received.RevisionID != c.Origin.TermRef || received.PublicationSetID != csv.Pin.Catalog.PublicationSetID {
+				if len(fields) != 13 || !CanonicalUUID(artifact) || received.ExpectedRowVersion == nil || *received.ExpectedRowVersion < 0 || *received.ExpectedRowVersion == 0 && !liveCSV(csv) || received.RevisionID != c.Origin.TermRef || received.PublicationSetID != csv.Pin.Catalog.PublicationSetID {
 					return InvalidOwner
 				}
 				iri = c.TermRef
@@ -564,7 +564,8 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		key = uuid.NewString()
 	}
 	invocation := orchestration.Invocation{
-		LookupOnly: lookupOnly, CSVPublication: csvPublication, TableContext: tc, Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
+		CSVReviewAttempt: w.csvReviewAttempt,
+		LookupOnly:       lookupOnly, CSVPublication: csvPublication, TableContext: tc, Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
 		Owner: cap.Owner, OperationClass: cap.OperationClass, GatewayBindingRef: cap.GatewayBindingRef, Arguments: raw, IdempotencyKey: key,
 		CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold,
 		BudgetProfile: budgetProfile, Timeout: min(batchCallTime, time.Duration(cost.HardMaxElapsedMs)*time.Millisecond),

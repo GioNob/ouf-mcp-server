@@ -244,6 +244,7 @@ type Invocation struct {
 	CSVCreateAttempt   int
 	CSVCreateBackoff   time.Duration
 	CSVSemanticAttempt int
+	CSVReviewAttempt   int
 	CSVSemanticBackoff time.Duration
 	TableContext       json.RawMessage
 	BindFileReview     func(json.RawMessage) (json.RawMessage, error)
@@ -469,6 +470,15 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		}
 	}
 	admissionKey := in.IdempotencyKey
+	if n := in.CSVReviewAttempt; n != 0 {
+		var a struct{ CommandKey string }
+		if n < 1 || n > 128 || in.Owner != "semantic" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &a) != nil || a.CommandKey != in.IdempotencyKey || uuid.Validate(a.CommandKey) != nil {
+			return Result{}, ErrUnauthorized
+		}
+		if n > 1 {
+			admissionKey = "csv-review:" + strconv.Itoa(n) + ":" + a.CommandKey
+		}
+	}
 	if in.CSVProposalAttempt != 0 {
 		// This local admission identifies a fenced transport attempt. The owner
 		// key and fingerprint on the wire remain identical across attempts.

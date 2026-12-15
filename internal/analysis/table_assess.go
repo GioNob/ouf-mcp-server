@@ -239,5 +239,8 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 		return TableCandidate{}, ErrProfile
 	}
 	out.AssessmentBinding = binding
+	if liveCSV(d.Start.CSV) && !d.Start.CSV.validTerms(out, source.Publication) {
+		return TableCandidate{}, ErrProfile
+	}
 	return out, nil
 }

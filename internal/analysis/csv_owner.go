@@ -203,7 +203,7 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 	}
 	var draft struct {
 		SourceID, OnboardingVersionID, State, ProfileHash string
-		Version                                           int64
+		Version, Revision                                 int64
 		Next                                              json.RawMessage
 	}
 	direct := !result.Replay
@@ -230,7 +230,14 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 		if e != nil {
 			return nil, e
 		}
-		if json.Unmarshal(actual.Body, &draft) != nil || draft.Version != 1 || draft.ProfileHash != pin.ProfileHash || draft.State != "DRAFT" || draft.SourceID != pin.SourceID || draft.OnboardingVersionID != pin.PracticeRef || !rowOwnerNext(draft.Next) {
+		if json.Unmarshal(actual.Body, &draft) != nil || draft.ProfileHash != pin.ProfileHash || draft.SourceID != pin.SourceID || draft.OnboardingVersionID != pin.PracticeRef || !rowOwnerNext(draft.Next) {
+			return nil, ErrConflict
+		}
+		if manifest.CSVMissingTermsEnabled() {
+			if draft.Version < 1 || draft.Revision != 0 || draft.State != "DRAFT" && draft.State != "STALE" {
+				return nil, ErrConflict
+			}
+		} else if draft.Version != 1 || draft.State != "DRAFT" {
 			return nil, ErrConflict
 		}
 	}
@@ -251,4 +258,21 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 		return nil, err
 	}
 	return b, nil
+}
+
+// Pin version and practice lock version have independent sequences.
+func (c Coordinator) csvPracticeVersion(ctx context.Context, i orchestration.Identity, sum string, s BatchStart, p CSVPin) (int64, error) {
+	result, err := c.csvCall(ctx, i, sum, s.Epoch, csvRead, 0, csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}, p)
+	if err != nil {
+		return 0, err
+	}
+	var draft struct {
+		SourceID, OnboardingVersionID, ProfileHash, State string
+		Version, LockVersion, Revision                    int64
+		Next                                              json.RawMessage
+	}
+	if json.Unmarshal(result.Body, &draft) != nil || draft.SourceID != p.SourceID || draft.OnboardingVersionID != p.PracticeRef || draft.ProfileHash != p.ProfileHash || draft.Version < s.CSV.PracticeVersion || draft.LockVersion != 0 && draft.LockVersion != draft.Version || !rowOwnerNext(draft.Next) || draft.State != "STALE" && draft.State != "DRAFT" {
+		return 0, ErrConflict
+	}
+	return draft.Version, nil
 }

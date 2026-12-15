@@ -113,6 +113,7 @@ type BatchWorkerStore interface {
 }
 
 type BatchWorker struct {
+	csvReviewAttempt   int
 	AdoptionLeaseUntil time.Time
 	Store              BatchWorkerStore
 	Service            *orchestration.Service

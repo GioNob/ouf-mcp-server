@@ -248,7 +248,10 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	dynamic := manifest.RowModelV2Enabled() && discovery.TableDiscoveryVersion == 1 && requested.UnitRef == "table:0"
 	catalogHash, reviewOrigin := "", ""
 	if schema || discovery.TableDiscoveryVersion == 1 {
-		catalogHash, reviewOrigin = TableCatalogHash(), TableReviewOrigin()
+		if !dynamic || !manifest.CSVMissingTermsEnabled() {
+			catalogHash = TableCatalogHash()
+		}
+		reviewOrigin = TableReviewOrigin()
 		if reviewOrigin == "" {
 			return BatchStart{}, ErrUnavailable
 		}

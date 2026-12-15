@@ -217,7 +217,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	}
 	batchStatus := machine && nextstep.IsBatchStatusPoll(ref.Reason) && ref.Read == "source.analysis.read" && ref.Args["view"] == "STATUS"
 	batchReview := ref.Read == "semantic.proposal.read" && ref.Args["projection"] == analysis.BatchMode
-	csvWait := ref.Read == "source.analysis.read" && ref.Args["view"] == "ROW_MODEL" && (ref.Reason == nextstep.CSVProgress || ref.Reason == nextstep.CSVReviewWait)
+	csvWait := ref.Read == "source.analysis.read" && ref.Args["view"] == "ROW_MODEL" && (ref.Reason == nextstep.CSVProgress || ref.Reason == nextstep.CSVReviewWait || ref.Reason == nextstep.CSVTermsWait)
 	batch := batchStatus || s.batchReadSelector(ctx, ref.Read, ref.Args)
 	defer func() {
 		if batch {

@@ -42,6 +42,9 @@ var csvMessages = map[string]string{
 
 // Only the checkpoint bound to this batch supplies the final selectors.
 func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (string, Object) {
+	if r.State == "CSV_TERMS" && r.Terms != nil {
+		return "TERMS", e.csvTermsNext(id, r, end)
+	}
 	msg := csvMessages[r.State]
 	if msg == "" {
 		return "BLOCKED", BatchBlock(BatchUnavailable)
@@ -200,19 +203,72 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 		if !d.Start.CSV.UsableClass(c) {
 			continue
 		}
-		add(Object{"action": "SELECT", "classRef": c.ClassRef}, "Seleziona questa interpretazione se corrisponde al significato della riga.")
+		label := "Seleziona questa interpretazione se corrisponde al significato della riga."
+		if manifest.CSVMissingTermsEnabled() {
+			label = c.Meaning()
+			if c.Publication == nil {
+				label += " Questo termine richiederà approvazione nella THS."
+			}
+		}
+		add(Object{"action": "SELECT", "classRef": c.ClassRef}, label)
 		if len(options) == 3 {
 			break
 		}
 	}
 	if len(options) == 0 {
+		if manifest.CSVMissingTermsEnabled() {
+			add(Object{"action": "ABSTAIN"}, "Descrivi con altre parole la riga e usa la descrizione come reason per ripetere la ricerca.")
+			return draftDecision(code, "Non ho trovato una definizione adatta. Che cosa rappresenta una riga? Indica il nome dell’oggetto o dell’evento.", options)
+		}
 		return ManualBlock("CSV_CLASS_UNAVAILABLE", "Non ho trovato una classe pubblicata adatta. Chiedi al responsabile del catalogo di verificare la definizione della riga.", "HUMAN_THS")
 	}
 	msg := "Che cosa rappresenta una riga della tabella? Confronto la risposta con le interpretazioni disponibili."
-	if d.Phase == "CLASS_CHOICE" {
+	if d.Phase == "CLASS_CHOICE" && (!manifest.CSVMissingTermsEnabled() || len(options) < 3) {
 		add(Object{"action": "ABSTAIN"}, "Rimanda la scelta e chiedi un chiarimento.")
 	}
 	return draftDecision(code, msg, options)
+}
+
+const CSVTermsWait = "CSV_TERMS_WAIT"
+
+func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) Object {
+	j := r.Terms
+	read := Object{"analysisId": id, "view": "ROW_MODEL"}
+	if j.Stage == "CHANGE" {
+		step := e.BatchPageNext(Object{"analysisId": id, "view": "TABLE_DRAFT"}, false)
+		step["userMessage"] = "Il termine non è disponibile. Rileggo la bozza per scegliere un’altra definizione o motivare l’esclusione."
+		if j.Reason == "CSV_TERMS_REJECTED" {
+			step["userMessage"] = "La scheda non è stata approvata per intero. Rileggo le alternative senza ripresentare il lotto."
+		}
+		return step
+	}
+	msg := "Verifico i termini scelti nel catalogo della pratica."
+	if len(j.Missing) > 0 {
+		msg = fmt.Sprintf("Termini da approvare nella THS %d. Lotti previsti %d. Dopo la pubblicazione verificherò la pratica.", len(j.Missing), j.Batches())
+		if j.Batches() == 1 {
+			msg = "Raccolgo i termini mancanti in un’unica scheda THS. Dopo la pubblicazione verificherò la pratica."
+		}
+	}
+	if j.Stage == "REVIEW" && e.Issue != nil && e.clock().Before(j.ChallengeEnd) {
+		step := e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: CSVTermsWait, Decision: "APPROVE_EACH_ROW", Actor: "HUMAN_THS", Tool: "source.analysis.read"}, read, Object{"challengeId": j.BatchID, "expiresAt": j.ChallengeEnd.UTC().Format(time.RFC3339Nano), "waitUntil": end.UTC().Format(time.RFC3339Nano), "observationVersion": r.BasisHash})
+		if step["action"] == "WAIT_FOR_HUMAN" {
+			step["userMessage"] = fmt.Sprintf("Apri nella THS la scheda %d di %d per decidere sui termini mancanti. La pratica CSV avrà una conferma separata.", j.BatchNumber, j.Batches())
+		}
+		return step
+	}
+	if j.Submitted == len(j.Missing) && j.Submitted > 0 {
+		msg = "I termini sono stati approvati. Controllo il nuovo catalogo e verifico di nuovo le scelte salvate."
+	}
+	var step Object
+	if r.Due.IsZero() {
+		step = e.BatchPageNext(read, false)
+	} else {
+		step = e.ownerPoll(CSVProgress, "source.analysis.read", read, Object{"deadline": end.UTC().Format(time.RFC3339Nano), "notBefore": r.Due.UTC().Format(time.RFC3339Nano)}, []string{"PASS", "HELD", "REJECTED"})
+	}
+	if step["action"] != "BLOCKED" {
+		step["userMessage"] = msg
+	}
+	return step
 }
 
 func (e Engine) CSVAssetPage(after string) Object {

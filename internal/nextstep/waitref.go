@@ -172,7 +172,7 @@ func OwnerLink(link, end string, now time.Time) LinkResult {
 
 func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboardingLink LinkResult, now time.Time) Object {
 	run := r.Tool == "ouf.ingestion.status"
-	semantic := r.Tool == "semantic.proposal.read"
+	semantic := r.Tool == "semantic.proposal.read" || r.Reason == CSVTermsWait && r.Tool == "source.analysis.read"
 	if (run || semantic) && onboardingLink.Status == LinkDenied {
 		return PermissionDenied(onboardingLink.Capability, onboardingLink.Reason)
 	}

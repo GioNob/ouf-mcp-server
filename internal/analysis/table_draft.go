@@ -52,6 +52,7 @@ func (k TableKeyEvidence) FullUnique() bool {
 var ErrTableMappingUnsupported = errors.New("TABLE_MAPPING_UNSUPPORTED")
 
 type TableClassCandidate struct {
+	Published   json.RawMessage   `json:"published,omitempty"`
 	ClassRef    string            `json:"classRef"`
 	Publication *PublishedMatch   `json:"publicationRef,omitempty"`
 	Definition  json.RawMessage   `json:"definition,omitempty"`
@@ -88,6 +89,8 @@ type TableTransform struct {
 }
 
 type TableAssessment struct {
+	Published   json.RawMessage   `json:"published,omitempty"`
+	Terms       []CSVTerm         `json:"terms,omitempty"`
 	Group       *TableGroup       `json:"group,omitempty"`
 	Codelist    *TableCodelist    `json:"codelist,omitempty"`
 	Verdict     string            `json:"verdict"`
@@ -243,6 +246,7 @@ type TableItem struct {
 }
 
 type TableDraft struct {
+	Terms                   *CSVTerms         `json:"-"`
 	ProposalKey             string            `json:"proposalKey,omitempty"`
 	CSVState                string            `json:"-"`
 	AnalysisID              string            `json:"analysisId"`

@@ -83,7 +83,7 @@ func acceptedBatch(task Task, raw []byte, csv *CSVBinding) ([]BatchResult, bool)
 			}
 			valid := validPin(hit, len(req.Intents[n].Context) > 0)
 			if csv != nil {
-				valid = csv.accepts(hit) && (valid || hit.Score == 100 && slices.Equal(hit.Reasons, []string{"LEXICAL_MATCH"}))
+				valid = csv.accepts(hit) && (valid || liveCSV(csv) && validPin(hit, false) || hit.Score == 100 && slices.Equal(hit.Reasons, []string{"LEXICAL_MATCH"}))
 			}
 			if !valid || seen[hit.RevisionID] || hit.Score > previous {
 				return nil, false

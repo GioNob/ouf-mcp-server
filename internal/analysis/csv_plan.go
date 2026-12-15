@@ -64,6 +64,8 @@ const (
 )
 
 type CSVRevision struct {
+	Terms                         *CSVTerms   `json:"-"`
+	Reading                       *CSVReading `json:",omitempty"`
 	Delivery                      string
 	Serial                        int64
 	Dispatches                    int
@@ -343,7 +345,7 @@ func csvLeaf(item TableReviewItem, f CSVField, key bool) (csvObject, error) {
 		}
 		leaf["target"] = csvTarget(f.Node, role, d.Publication.SemanticID)
 		if c := d.Preferred; c != nil {
-			if c.Verdict != "FIT" || c.TermRef != d.Publication.SemanticID || c.Origin.TermRef != d.Publication.RevisionID {
+			if c.Verdict != "FIT" || c.TermRef != d.Publication.SemanticID || c.Origin.TermRef != d.Publication.RevisionID && !c.matchesCSVPublication(d.Publication) {
 				return nil, ErrProfile
 			}
 			leaf["evidenceRefs"] = []string{"file", fmt.Sprintf("assessment-%d", item.Ordinal)}
@@ -402,6 +404,10 @@ func (b CSVBinding) originalValue(item TableReviewItem) TableReviewItem {
 // BuildCSV uses the complete private checkpoint in ordinal order, never a
 // truncated chat page or the historical flat mapping.
 func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSVRevision) (CSVRevision, error) {
+	return buildCSV(d, items, r, previous, false)
+}
+
+func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSVRevision, preview bool) (CSVRevision, error) {
 	var out CSVRevision
 	b := d.Start.CSV
 	if b == nil || d.Phase != "DRAFT" || d.Reason != "" || d.AdoptionPending || !d.Start.CurrentCatalog(d.CatalogHash) || d.Start.ID != d.AnalysisID || strings.TrimSpace(r.Grain) == "" || strings.TrimSpace(r.Reason) == "" {
@@ -468,8 +474,19 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			return out, ErrProfile
 		}
 		original := b.originalValue(item)
+		if preview && item.Disposition.Kind != "EXCLUDE" && item.Disposition.Preferred != nil {
+			// Validate shape, graph and key before any adoption. No provisional
+			// publication or basis may escape this dry run.
+			c := *item.Disposition.Preferred
+			original.Disposition.Kind = "PUBLISHED"
+			original.Disposition.Publication = &PublishedMatch{SemanticID: c.TermRef, RevisionID: c.Origin.TermRef}
+		} else if liveCSV(b) && item.Disposition.Kind != "EXCLUDE" {
+			if c := item.Disposition.Preferred; c != nil && c.Verdict == "FIT" && (original.Disposition.Kind == "OPEN" || original.Disposition.Kind == "CANDIDATE" || !b.completeTerms(*c)) {
+				return out, ErrTableAssessmentExpired
+			}
+		}
 		field := r.Fields[item.Name]
-		if original.Disposition.Kind != item.Disposition.Kind || original.Disposition.Preferred != item.Disposition.Preferred {
+		if !preview && (original.Disposition.Kind != item.Disposition.Kind || original.Disposition.Preferred != item.Disposition.Preferred) {
 			if field.Reader != "" && field.Reader != "IDENTITY" || len(field.NativeList)+len(field.Transformations)+len(field.Constructor) > 0 {
 				return out, ErrCSVVocabulary
 			}
@@ -534,6 +551,9 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		return CSVRevision{}, err
 	}
 	out.Basis = body
+	if preview {
+		return CSVRevision{}, nil
+	}
 	out.BasisHash, err = rowHash(previewObject(body))
 	return out, err
 }
