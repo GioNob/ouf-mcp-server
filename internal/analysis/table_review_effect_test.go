@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -353,9 +354,10 @@ func TestTableReviewResubmitRequiresTerminalOwnerOutcome(t *testing.T) {
 
 type matrixReviewStore struct {
 	BatchWorkerStore
-	job  TableReviewJob
-	due  time.Time
-	code string
+	decision orchestration.Decision
+	job      TableReviewJob
+	due      time.Time
+	code     string
 }
 
 func (s *matrixReviewStore) ClaimTableReviewEffect(context.Context, Scope, string, string, time.Time) (TableReviewJob, error) {
@@ -366,9 +368,144 @@ func (s *matrixReviewStore) BeginTableReviewEffect(_ context.Context, job TableR
 	return nil
 }
 func (s *matrixReviewStore) FinishTableReviewEffect(_ context.Context, job TableReviewJob, d orchestration.Decision, _ time.Time) error {
+	s.decision = d
 	due, code := d.Due(), d.BlockCode()
 	s.job, s.due, s.code = job, due, code
 	return nil
+}
+
+func TestTableOwnerReadMatrix(t *testing.T) {
+	draft, items, snap, i, ctx := interactiveCSV(t)
+	t.Setenv(TableCatalogSetting, draft.CatalogHash)
+	i.Scopes = append(i.Scopes, "ouf.semantic.consultation.read")
+	draft.Start.Authority = BatchAuthorityBinding(i)
+	draft.Phase, draft.SemanticPrepared, draft.SemanticBatchID = "SUBMITTED", true, uuid.NewString()
+	pub := items[0].Disposition.Publication
+	class := *pub
+	class.SemanticID = draft.RowClass.ClassRef
+	draft.RowClass.Candidates = []TableClassCandidate{{ClassRef: class.SemanticID, Publication: &class}}
+	pin, _ := json.Marshal(draft.Start.CSV.Pin)
+	const (
+		owner    = "OWNER_REQUEST_FAILED"
+		inactive = "ANALYSIS_CAPABILITY_INACTIVE"
+		conflict = "ANALYSIS_REVISION_CONFLICT"
+		shape    = "CSV_REQUEST_SHAPE_REJECTED"
+		scope    = "ANALYSIS_NOT_FOUND_OR_SCOPE_CHANGED"
+		receipt  = "SEMANTIC_RECEIPT_READ_REQUIRED"
+	)
+	// Permanent columns: 400, 403, 404, 409, 422. Historical projections from
+	// origin/main 6d0cb85: confirmation, TableErrorCode, MCP SafeError and worker checkpoint.
+	type refusals [5]string
+	historical := refusals{owner, owner, owner, owner, owner}
+	csv := refusals{shape, scope, inactive, conflict, owner}
+	proof := refusals{receipt, receipt, receipt, receipt, receipt}
+	for _, caller := range []struct {
+		name            string
+		historical, csv refusals
+	}{
+		{"verifyTableMapping", refusals{inactive, inactive, inactive, inactive, inactive}, csv},
+		{"tableBatchPublications", refusals{conflict, conflict, conflict, conflict, conflict}, csv},
+		{"VerifyTableReviewAvailability", historical, csv},
+		{"TableReviewCanResubmit", historical, csv},
+		{"AssessTableTarget", refusals{inactive, "authorization denied", inactive, inactive, inactive}, refusals{shape, "authorization denied", inactive, inactive, inactive}},
+		{"runTableReviewEffect/context", historical, csv},
+		{"runTableReviewEffect/receipt", historical, csv},
+		{"readTableReceipt/reconcile", proof, proof},
+	} {
+		for _, mode := range []string{"historical", "CSV"} {
+			d, codes := draft, caller.csv
+			if mode == "historical" {
+				d.Start.CSV, codes = nil, caller.historical
+			}
+			for index, status := range []int{400, 403, 404, 409, 422, 429, 503, 0} {
+				name := fmt.Sprint(status)
+				if status == 0 {
+					name = "timeout"
+				}
+				t.Run(caller.name+"/"+mode+"/"+name, func(t *testing.T) {
+					now := time.Now()
+					due := now.UTC().Truncate(time.Second).Add(90 * time.Second)
+					b := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+					reads := 0
+					b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+						if r.RowOperation == orchestration.RowPin {
+							return orchestration.GatewayResponse{Status: 200, Body: pin}, nil
+						}
+						if r.CapabilityID == "ouf.semantic.discovery.adopt" {
+							return orchestration.GatewayResponse{}, orchestration.ErrIdempotencyOutcomeUnknown
+						}
+						reads++
+						if status == 0 {
+							return orchestration.GatewayResponse{}, context.DeadlineExceeded
+						}
+						return orchestration.GatewayResponse{Status: status, Problem: &orchestration.Problem{Status: status, Code: owner}, RetryAfter: due.Format(http.TimeFormat)}, nil
+					}
+					store := &matrixReviewStore{job: TableReviewJob{Draft: d, Until: now.Add(time.Minute), Fence: uuid.NewString()}}
+					w := BatchWorker{Store: store, Manifest: snap, Now: func() time.Time { return now },
+						Mandates: tableReviewMandateCheck{view: d.Start.Mandate.BoundView(), onRead: func() {}},
+						Service:  &orchestration.Service{Auth: b, Admission: b, Gateway: b, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+					var err error
+					switch caller.name {
+					case "verifyTableMapping":
+						_, err = w.VerifyTableMapping(ctx, i, "sum", d, nil)
+					case "tableBatchPublications":
+						err = w.tableBatchPublications(ctx, i, "sum", d, d.SemanticBatchID, nil)
+					case "VerifyTableReviewAvailability":
+						err = w.VerifyTableReviewAvailability(ctx, i, "sum", d)
+					case "TableReviewCanResubmit":
+						_, err = w.TableReviewCanResubmit(ctx, i, "sum", d)
+					case "AssessTableTarget":
+						in := TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, Candidate: TableCandidateRef{TermRef: pub.RevisionID}, Target: tableTarget(0, d.RowClass.ClassRef, pub.SemanticID)}
+						in.Target.Transform.ID = "IDENTITY"
+						_, err = w.AssessTableTarget(ctx, i, "sum", d, TableWorkItem{}, TableWorkOption{TermRef: pub.SemanticID, Publication: pub}, in)
+					case "runTableReviewEffect/context", "runTableReviewEffect/receipt":
+						store.job.Effect.Stage = "CONTEXT"
+						if caller.name == "runTableReviewEffect/receipt" {
+							store.job.Effect = TableReviewEffect{Stage: "PROPOSE", Sent: true}
+						}
+						if ok, e := w.runTableReviewEffect(ctx, d.AnalysisID, i, store.job.Until); !ok || e != nil {
+							t.Fatal(ok, e)
+						}
+					case "readTableReceipt/reconcile":
+						candidate := TableCandidate{TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:one", ExpiresAt: now.Add(time.Hour)}, AssessmentBinding: tableAssessmentBinding(d.Start, d.RowClass.ClassRef, d.CatalogHash)}
+						_, err = w.AdoptTableAssessment(ctx, i, "sum", d, 0, candidate, uuid.NewString())
+					}
+					if reads != 1 {
+						t.Fatalf("owner reads=%d, err=%v, checkpoint=%s", reads, err, store.code)
+					}
+					decision := orchestration.DecisionFromError(err)
+					code := TableErrorCode(err)
+					if store.decision.Valid() {
+						decision, code = store.decision, store.code
+					} else if caller.name == "AssessTableTarget" {
+						code = SafeError(err)
+					}
+					retryable := decision.Action() == orchestration.Wait
+					if index < len(codes) {
+						if code != codes[index] || retryable || !decision.Due().IsZero() {
+							t.Fatalf("code=%s retryable=%t due=%v, want %s false zero", code, retryable, decision.Due(), codes[index])
+						}
+						return
+					}
+					// ObserveOwner uses the owner clock for HTTP and a five-second
+					// floor on timeout. First-attempt backoff adds at most 20%.
+					want, reason := owner, "TRANSIENT_OWNER_WAIT"
+					latest := due
+					if status == 0 {
+						want, reason = "OWNER_NETWORK_INTERRUPTED", "OWNER_TIMEOUT"
+						due = decision.Observation().At.Add(5 * time.Second)
+						latest = due.Add(time.Microsecond)
+						if store.decision.Valid() || caller.name == "AssessTableTarget" && mode == "CSV" {
+							latest = due.Add(time.Second)
+						}
+					}
+					if !retryable || decision.Code() != want || decision.Reason() != reason || decision.Due().Before(due) || decision.Due().After(latest) {
+						t.Fatalf("code=%s reason=%s retryable=%t due=%v, want %s %s true [%v,%v]", decision.Code(), decision.Reason(), retryable, decision.Due(), want, reason, due, latest)
+					}
+				})
+			}
+		}
+	}
 }
 
 func TestCSVReviewAttemptMatrix(t *testing.T) {

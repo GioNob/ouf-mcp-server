@@ -54,6 +54,34 @@ func TestCSVKeyRequiresPublishedProperty(t *testing.T) {
 	}
 }
 
+func TestCSVKeySkipsNativeListAlternative(t *testing.T) {
+	d, items, reading := csvFixture(t)
+	items[0].Disposition, items[2].Disposition = items[2].Disposition, items[0].Disposition
+	source := previewObject(d.Start.CSV.Source)
+	observed := source["observed"].(csvObject)
+	observed["columns"].(csvObject)[items[2].Name].(csvObject)["distinctCount"] = observed["rowCount"]
+	d.Start.CSV.Source, _ = json.Marshal(source)
+	d.Start.CSV.Pin.ProfileHash, _ = rowHash(source)
+	reading.Fields = map[string]CSVField{items[1].Name: {NativeList: json.RawMessage(`{"kind":"LIST"}`)}}
+	alternative := reading
+	alternative.Key = []string{items[2].Name}
+	if _, err := BuildCSV(d, items, alternative, nil); err != nil {
+		t.Fatal("invalid second candidate", err)
+	}
+	_, err := BuildCSV(d, items, reading, nil)
+	key, ok := err.(*CSVKeyPropertyError)
+	if !ok {
+		t.Fatal(err)
+	}
+	key.alternatives(d, items, reading, nil)
+	if key.OtherPlan == nil || !slices.Equal(key.OtherPlan.Key, []string{items[2].Name}) {
+		t.Fatalf("missing usable key after native list: %+v", key.OtherPlan)
+	}
+	if _, err := BuildCSV(d, items, *key.OtherPlan, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCSVIndependentSchemaHashes(t *testing.T) {
 	d, items, reading := csvFixture(t)
 	s := d.Start

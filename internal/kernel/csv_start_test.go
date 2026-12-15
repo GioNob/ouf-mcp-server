@@ -1145,6 +1145,31 @@ func (f *preflightStore) Reserve(ctx context.Context, in orchestration.Admission
 type thsReviewStore struct {
 	*csvStore
 	analysis.TableMappingStore
+	window   time.Time
+	selector string
+	saved    orchestration.OwnerObservation
+}
+
+func (s *thsReviewStore) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
+	if !s.window.IsZero() {
+		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "TOOL_SELECTION_STALL", "EQUIVALENT_ATTEMPTS", time.Now(), s.window)
+	}
+	return s.csvStore.Reserve(ctx, in)
+}
+
+func (s *thsReviewStore) Reconcile(ctx context.Context, id uuid.UUID, cost orchestration.Cost, outcome orchestration.AttemptOutcome) error {
+	if err := s.csvStore.Reconcile(ctx, id, cost, outcome); err != nil {
+		return err
+	}
+	s.selector, s.saved = outcome.ObservationSelector, outcome.Observation()
+	return nil
+}
+
+func (s *thsReviewStore) ReadOwnerObservation(_ context.Context, _ orchestration.Identity, selector string) (orchestration.OwnerObservation, error) {
+	if selector != "" && selector == s.selector {
+		return s.saved, nil
+	}
+	return orchestration.OwnerObservation{}, nil
 }
 
 func (s thsReviewStore) ReadTableDraft(context.Context, analysis.Scope, string, string, string, int, int, int64) (analysis.TableDraft, error) {
@@ -1209,16 +1234,29 @@ func testReviewWaits(t *testing.T, ctx context.Context, i orchestration.Identity
 			}
 		})
 	}
-	service.Admission = thsReviewStore{csvStore: &store}
 	i.Scopes = append(slices.Clone(i.Scopes), "ouf.source.analysis.table-review.read", "ouf.source.analysis.table-review.patch", "ouf.source.analysis.table-review.submit", "ouf.source.analysis.table-review.confirm", "ouf.semantic.search")
 	t.Setenv(analysis.TableCatalogSetting, store.draft.CatalogHash)
-	for _, action := range []string{"patch", "submit", "confirm", "denied", "availability", "read"} {
-		t.Run(action, func(t *testing.T) {
+	for _, scenario := range []string{"patch", "submit", "confirm", "denied", "availability", "read", "submit-timeout", "confirm-timeout", "submit-window", "confirm-window", "confirm-400"} {
+		t.Run(scenario, func(t *testing.T) {
+			action, failure, _ := strings.Cut(scenario, "-")
 			store.Ledger = attemptledger.Ledger{}
+			review := &thsReviewStore{csvStore: &store}
+			service.Admission = review
 			d := &store.draft
 			d.Start.CSV = nil
 			d.Phase, d.SemanticPrepared, d.SemanticBatchID, d.MappingHash = "SUBMITTED", true, uuid.NewString(), "mapping"
+			reads := 0
 			service.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				reads++
+				if failure == "400" {
+					if r.CapabilityID != "ouf.semantic.consultation.read" || r.CSVPublication {
+						t.Fatalf("expected historical semantic.get, got %s CSV=%t", r.CapabilityID, r.CSVPublication)
+					}
+					return attemptledger.Response(http.StatusBadRequest, "OWNER_REQUEST_FAILED", ""), nil
+				}
+				if failure == "timeout" {
+					return orchestration.GatewayResponse{}, context.DeadlineExceeded
+				}
 				return attemptledger.Response(503, "OWNER_REQUEST_FAILED", "60"), nil
 			})
 			call := ctx
@@ -1242,25 +1280,58 @@ func testReviewWaits(t *testing.T, ctx context.Context, i orchestration.Identity
 				cmd.MappingHash = d.MappingHash
 			}
 			raw, _ := json.Marshal(cmd)
-			req := httptest.NewRequestWithContext(call, method, TableReviewOwnerPath+uuid.NewString()+path, strings.NewReader(string(raw)))
-			rec := httptest.NewRecorder()
-			floor := time.Now().Add(time.Minute)
-			server.tableReviewHTTP(rec, req, requestIdentity{Identity: i})
-			var body struct {
-				Retryable bool
-				NotBefore string
+			url := TableReviewOwnerPath + uuid.NewString() + path
+			seconds := 60
+			if failure == "timeout" {
+				seconds = orchestration.PollIntervalSeconds
 			}
-			json.Unmarshal(rec.Body.Bytes(), &body)
-			if action == "denied" {
-				if rec.Code != 403 || body.Retryable || rec.Header().Get("Retry-After") != "" {
-					t.Error(rec.Code, rec.Body)
+			floor := time.Now().Add(time.Duration(seconds) * time.Second)
+			if failure == "window" {
+				review.window = floor
+			}
+			request := func() time.Time {
+				t.Helper()
+				req := httptest.NewRequestWithContext(call, method, url, strings.NewReader(string(raw)))
+				rec := httptest.NewRecorder()
+				started := time.Now()
+				server.tableReviewHTTP(rec, req, requestIdentity{Identity: i})
+				var body struct {
+					Code      string
+					Retryable bool
+					NotBefore string
 				}
-				return
+				if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if failure == "400" {
+					if reads != 1 || rec.Code != http.StatusConflict || body.Code != "ANALYSIS_CAPABILITY_INACTIVE" || body.Retryable || rec.Header().Get("Retry-After") != "" {
+						t.Error(reads, rec.Code, rec.Body)
+					}
+					return time.Time{}
+				}
+				if action == "denied" {
+					if rec.Code != 403 || body.Retryable || rec.Header().Get("Retry-After") != "" {
+						t.Error(rec.Code, rec.Body)
+					}
+					return time.Time{}
+				}
+				delay, _ := strconv.Atoi(rec.Header().Get("Retry-After"))
+				due, _ := time.Parse(time.RFC3339Nano, body.NotBefore)
+				retry := time.Duration(delay) * time.Second
+				if rec.Code != 503 || !body.Retryable || due.Before(floor) || delay < 1 || retry < time.Until(due) || retry > due.Sub(started)+time.Second {
+					t.Error(rec.Code, rec.Body, delay)
+				}
+				return due
 			}
-			delay, _ := strconv.Atoi(rec.Header().Get("Retry-After"))
-			due, _ := time.Parse(time.RFC3339Nano, body.NotBefore)
-			if rec.Code != 503 || !body.Retryable || due.Before(floor) || delay < 60 || delay > 61 {
-				t.Error(rec.Code, rec.Body, delay)
+			first := request()
+			if failure == "window" {
+				if reads != 0 || !first.Equal(review.window) {
+					t.Errorf("reads %d due %v window %v", reads, first, review.window)
+				}
+			} else if action != "patch" && action != "denied" && failure != "400" {
+				if second := request(); reads != 1 || !second.Equal(first) || !first.Equal(review.saved.Due) {
+					t.Errorf("reads %d due %v then %v saved %v", reads, first, second, review.saved.Due)
+				}
 			}
 		})
 	}
