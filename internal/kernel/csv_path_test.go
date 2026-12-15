@@ -336,7 +336,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 						if err := contract.Validate(fix); err != nil {
 							t.Fatal(err)
 						}
-						if failure["code"] != "CSV_KEY_PROPERTY_REQUIRED" || failure["column"] != header[1] || fix["reasonCode"] != failure["code"] || strings.Contains(fix["userMessage"].(string), header[1]) {
+						if failure["code"] != "CSV_KEY_PROPERTY_REQUIRED" || failure["column"] != header[1] || failure["ordinal"] != json.Number("1") || fix["reasonCode"] != failure["code"] || strings.Contains(fix["userMessage"].(string), header[1]) {
 							t.Fatal(failure)
 						}
 						step = nil

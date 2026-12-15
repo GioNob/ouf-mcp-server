@@ -2,6 +2,7 @@ package nextstep
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -95,6 +96,8 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	case r.State == "STALE" && r.ReplacementPin != nil:
 		msg = "Il catalogo è cambiato. Riprendo la verifica della tabella con la nuova versione."
 		next = e.BatchStatusNext(id, AnalysisRunning, r.Started)
+	case r.State == "BLOCKED" && slices.Contains(r.Reasons, analysis.CSVNodeKeyRepeated):
+		return "PROPOSE", e.repeatedNodeDecision(id, r)
 	case analysis.CSVEditable(r.State):
 		station = "PROPOSE"
 		if r.State == analysis.CSVRefused && len(r.Reasons) == 1 {
@@ -139,6 +142,43 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		next["userMessage"] = msg
 	}
 	return station, next
+}
+
+func (e Engine) repeatedNodeDecision(id string, r analysis.CSVRevision) Object {
+	const code = analysis.CSVNodeKeyRepeated
+	const tool = "source.analysis.decide"
+	msg := "Più righe indicano lo stesso oggetto collegato. Per ora non possiamo creare un unico oggetto condiviso. La proposta va modificata prima della conferma."
+	if len(r.Repeated) == 1 {
+		loc := r.Repeated[0]
+		msg += fmt.Sprintf(" Collegamento %d, passaggio %d, colonne %v.", loc.Node, loc.Step, loc.Columns)
+	}
+	var options []manualOption
+	if c := r.NodeChoices; c != nil && e.Valid != nil && e.CommandKey != nil {
+		add := func(args Object, label string) {
+			args["analysisId"], args["expectedRevision"] = id, c.Revision
+			args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+			if e.Valid(tool, args) {
+				options = append(options, manualOption{tool: tool, args: args, reason: code, message: label})
+			}
+		}
+		if c.Separate != nil {
+			add(Object{"rowAction": "PROPOSE", "csvPlan": c.Separate}, "Crea un oggetto separato per ogni riga. Le modifiche resteranno indipendenti.")
+		}
+		if c.Property != nil {
+			add(Object{"rowAction": "PROPOSE", "csvPlan": c.Property}, "Conserva i dati come proprietà della riga, senza creare il collegamento.")
+		}
+		if len(c.Exclude) > 0 {
+			var changes []Object
+			for _, i := range c.Exclude {
+				changes = append(changes, Object{"ordinal": i, "action": "EXCLUDE", "reason": analysis.CSVNodeExclusion})
+			}
+			add(Object{"batchId": c.ReviewID, "decisions": changes}, "Escludi le colonne indicate dalla proposta perché il collegamento si ripete. I dati restano nel file.")
+		}
+	}
+	if len(options) == 0 {
+		return ManualBlock(code, msg+" Occorre rivedere la bozza con la persona prima di procedere.", "AGENT")
+	}
+	return Block(code, "", msg+" Come preferisci procedere? Aspetto la tua scelta.", options...)
 }
 
 // Wait for the recorded owner clock, then return the exact plan including

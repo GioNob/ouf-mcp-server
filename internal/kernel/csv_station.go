@@ -6,7 +6,6 @@ import (
 	"errors"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
-	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -18,10 +17,7 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 
 	var key *analysis.CSVKeyPropertyError
 	if cmd != nil && errors.As(err, &key) {
-		body := nextstep.Object{"analysisId": id, "code": key.Error(), "column": key.Column, "retryable": false}
-		if manifest.CSVLocalKeyEnabled() {
-			body["ordinal"] = key.Ordinal
-		}
+		body := nextstep.Object{"analysisId": id, "code": key.Error(), "column": key.Column, "ordinal": key.Ordinal, "retryable": false}
 		next := s.engine(ctx).CSVKeyDecision(*cmd, key)
 		result := localBatchResult(body, next)
 		result.IsError = true
@@ -89,6 +85,21 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 		}
 		if batchFits(body, step, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
 			return localBatchResult(body, step)
+		}
+		if end == len(items) && step["reasonCode"] == analysis.CSVNodeKeyRepeated && end-args.Offset <= 1 {
+			// A full revised plan can exceed one chat page. Keep the diagnosis
+			// and all verified choices together, without a partial command.
+			msg, _ := step["userMessage"].(string)
+			options, _ := step["alternatives"].([]nextstep.Object)
+			for _, option := range options {
+				if label, ok := option["userMessage"].(string); ok {
+					msg += " " + label
+				}
+			}
+			manual := nextstep.ManualBlock(analysis.CSVNodeKeyRepeated, msg, "AGENT")
+			if batchFits(body, manual, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
+				return localBatchResult(body, manual)
+			}
 		}
 	}
 	return batchReadFailure(id, analysis.ErrInvalid)

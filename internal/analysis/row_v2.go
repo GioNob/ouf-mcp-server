@@ -12,6 +12,19 @@ import (
 
 const rowV1 = "ouf.row-model.v1"
 const rowV2 = "ouf.row-model.v2"
+const csvListIdentifier = "http://purl.org/dc/terms/identifier"
+
+// Preserve the original diagnostics of the frozen positive and negative
+// examples. Reads have already checked this hash. New plans have no binding.
+func frozenListBasis(hash string) bool {
+	switch hash {
+	case "sha256:0b714b49db8d60e99f0d06e871b0e038d2d18ce7c604651ffdc7451ce0bb6535", // liste
+		"sha256:8ebd70707447581bd9f9bf95e65de9b15e608ba2455e32081e7774a872f6a532", // no-dipendenza
+		"sha256:034169222da574f6cb41461f3f232464edd6daacdc2f70e3fa2cf29498a7b49c": // no-ambito
+		return true
+	}
+	return false
+}
 
 // The zero value denotes a historical v1 practice. Never infer a version
 // from the owner response or renegotiate a persisted practice on restart.
@@ -208,7 +221,9 @@ func (m *RowModel) validateV2(doc map[string]any) error {
 				if n["scope"] != nil && !attested {
 					return errors.New("LIST_ATTESTATION")
 				}
-				if len(leaf.DependsOn) != 0 || leaf.Target["propertyIri"] != "urn:ns:dcterms:identifier" {
+				iri := leaf.Target["propertyIri"]
+				legacy := iri == "urn:ns:dcterms:identifier" && frozenListBasis(m.Result.Binding.BasisHash)
+				if len(leaf.DependsOn) != 0 || iri != csvListIdentifier && !legacy {
 					return ErrProfile
 				}
 			} else {

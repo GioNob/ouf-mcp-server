@@ -17,6 +17,7 @@ const SchemaDiscovery = "API_SCHEMA"
 const SchemaMode = "API_SCHEMA_V1"
 
 type RowLeaf struct {
+	NativeList                                                   *struct{ Kind, ListField string } `json:"nativeList,omitempty"`
 	Field, Action, Reason, DataAccessLabel, AccessReason, Reader string
 	DependsOn                                                    []string
 	Target                                                       map[string]any

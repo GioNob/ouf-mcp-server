@@ -31,7 +31,7 @@ func csv130File(t *testing.T, name string) []byte {
 func TestCSV130Bytes(t *testing.T) {
 	raw := csv130File(t, "csv-130/impronte.json")
 	var sums map[string]string
-	if fmt.Sprintf("%x", sha256.Sum256(raw)) != "884668fabcd37720fe16bb45b29d7b1d3eeb86e0e92b35538a7b89911b27c9a2" || json.Unmarshal(raw, &sums) != nil || len(sums) != 6 {
+	if fmt.Sprintf("%x", sha256.Sum256(raw)) != "7aabb1cc7a05feab2e8b6ca2ac4688175248d6141369d44295d6697893cb5c02" || json.Unmarshal(raw, &sums) != nil || len(sums) != 6 {
 		t.Fatal("manifest")
 	}
 	for name, want := range sums {
@@ -117,6 +117,11 @@ func TestCSV130Vectors(t *testing.T) {
 						t.Fatalf("%s basis %s want %s", key, rev.BasisHash, hashes["basisHash"])
 					}
 					if enabled {
+						for _, delivery := range step["handoffs"].([]any) {
+							if fmt.Sprint(delivery.(csvObject)["lot"].(csvObject)["revision"]) != strconv.Itoa(n+1) {
+								t.Error(key, "lot revision")
+							}
+						}
 						schema, e := contracts.LocalMappingSchema()
 						if e != nil {
 							t.Fatal(e)
@@ -301,9 +306,38 @@ func TestCSV130Mutations(t *testing.T) {
 }
 
 func TestCSV130CompoundOffer(t *testing.T) {
-	t.Setenv(localSetting, "true")
 	d, items, r := vectorDraft(t, previewObject(csv130File(t, "csv-130/"+vectors["V2"])))
 	r.Fields = nil
+	t.Setenv(localSetting, "false")
+	single := r
+	single.Key = []string{"zona"}
+	if _, err := BuildCSV(d, items, single, nil); SafeError(err) != CSVKeyPropertyRequired {
+		t.Error("unresolved component before distinct count", err)
+	}
+	stale := append([]TableReviewItem(nil), items...)
+	stale[2].Ordinal = 9
+	if _, err := BuildCSV(d, stale, r, nil); err != ErrProfile {
+		t.Error("unbound column", err)
+	}
+	resolved := append([]TableReviewItem(nil), items...)
+	for i := range 2 {
+		pub := *items[2].Disposition.Publication
+		pub.SemanticID = "urn:fixture:prisma:" + items[i].Name
+		resolved[i].Disposition = TableDisposition{Kind: "PUBLISHED", Publication: &pub}
+	}
+	if _, err := BuildCSV(d, resolved, r, nil); err != ErrProfile {
+		t.Error("resolved components lost minimality check", err)
+	}
+	_, off := BuildCSV(d, items, r, nil)
+	if key, ok := off.(*CSVKeyPropertyError); !ok {
+		t.Error("disabled", off)
+	} else {
+		key.alternatives(d, items, r, nil)
+		if key.Column != "zona" || key.Ordinal != 0 || key.LocalPlan != nil || key.Intent == "" {
+			t.Error("disabled correction", key)
+		}
+	}
+	t.Setenv(localSetting, "true")
 	_, err := BuildCSV(d, items, r, nil)
 	key, ok := err.(*CSVKeyPropertyError)
 	if !ok {
@@ -345,10 +379,14 @@ func TestCSV130Choice(t *testing.T) {
 		t.Fatal("premature suggestion")
 	}
 	work := TableWork{Start: d.Start, Columns: []TableWorkItem{{Ordinal: 0}}}
+	work.Columns[0].State = TableWorkState{Stage: BatchPublished, Intent: "codice", Attempts: 3, Reformulations: 1, Started: time.Now()}
 	if tablePublishedResults(work, nil, time.Now())[0].State.PublishedSearch {
 		t.Fatal("skipped search")
 	}
 	items[0].Search = tablePublishedResults(work, map[int][]PublishedMatch{0: {}}, time.Now())[0].State
+	if got := items[0].Search; got.Stage != BatchRequest || got.Intent != "codice" || got.Attempts != 3 || got.Reformulations != 1 || !got.Started.Equal(work.Columns[0].State.Started) {
+		t.Fatal("empty search lost reformulation or budget")
+	}
 	proposed := offer()
 	if proposed == nil || len(plain.Fields) != 0 || cmd.intentHash(d.Start.CSV.Pin) == (CSVCommand{Reading: *proposed}).intentHash(d.Start.CSV.Pin) {
 		t.Fatal("missing explicit choice")

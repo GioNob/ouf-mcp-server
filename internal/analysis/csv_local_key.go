@@ -130,7 +130,6 @@ func validateLocalPlan(doc csvObject) error {
 				RowLeaf
 				PolicyRef   string
 				Constructor struct{ Inputs []struct{ FieldName string } }
-				NativeList  struct{ ListField string }
 				Codelist    struct{ DescriptionField string }
 			}
 			Nodes []struct {
@@ -238,7 +237,7 @@ func validateLocalPlan(doc csvObject) error {
 		return ErrLocalKeyUsage
 	}
 	for _, l := range p.Leaves {
-		if local[l.NativeList.ListField] || local[l.Codelist.DescriptionField] {
+		if l.NativeList != nil && local[l.NativeList.ListField] || local[l.Codelist.DescriptionField] {
 			return ErrLocalKeyUsage
 		}
 		for _, f := range l.DependsOn {

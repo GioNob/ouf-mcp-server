@@ -151,6 +151,51 @@ func testCSVCheckpoint(t *testing.T, access bool) {
 			items[0].Search = stored[0].Search
 			items[0].Disposition = analysis.TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
 			reading.Fields = map[string]analysis.CSVField{items[0].Name: {Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}}
+			t.Run("PostgresExcludedColumnChangesClass", func(t *testing.T) {
+				tx, err := store.pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				now, ordinal := time.Now().UTC(), 0
+				draft := d
+				change := func(action string) {
+					t.Helper()
+					cmd := analysis.TableChange{Ordinal: &ordinal, Action: action, Reason: "Non pertinente.", Intent: "codice"}
+					out, err := applyTableChanges(ctx, tx, &draft, []analysis.TableChange{cmd}, now)
+					if err != nil || len(out) != 1 || out[0].Status != "RECORDED" {
+						t.Fatal(action, err, out)
+					}
+				}
+				change("EXCLUDE")
+				pub := analysis.PublishedMatch{SemanticID: "urn:fixture:prisma:Other", SemanticVersion: "1", PublicationSetID: model.Catalog.PublicationSetID, RevisionID: uuid.NewString()}
+				draft.RowClass.Candidates = []analysis.TableClassCandidate{{ClassRef: pub.SemanticID, Publication: &pub}}
+				if err := applyTableClass(ctx, tx, &draft, analysis.TableClassChoice{Action: "SELECT", ClassRef: pub.SemanticID}, now); err != nil {
+					t.Fatal(err)
+				}
+				readWork := func() analysis.TableWorkState {
+					var state analysis.TableWorkState
+					if err := tx.QueryRow(ctx, "select work from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal=0", start.ID).Scan(&state); err != nil {
+						t.Fatal(err)
+					}
+					return state
+				}
+				if readWork().PublishedSearch {
+					t.Error("excluded column retained search in previous domain")
+				}
+				draft.Phase, draft.Counts.Pending = "DRAFT", 0
+				change("REFORMULATE")
+				work := readWork()
+				if work.Stage != analysis.BatchPublished || work.PublishedSearch || work.Intent != "codice" || work.Reformulations != 1 {
+					t.Fatal("new domain search skipped")
+				}
+				probe := append([]analysis.TableReviewItem(nil), items...)
+				probe[0].Search = work
+				draft.Phase = "DRAFT"
+				if _, err := analysis.BuildCSV(draft, probe, reading, nil); err != analysis.ErrLocalKeyInvalid {
+					t.Fatal("unsearched local key", err)
+				}
+			})
 		}
 		built, e := analysis.BuildCSV(d, items, reading, nil)
 		if e != nil {

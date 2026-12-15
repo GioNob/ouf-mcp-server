@@ -241,7 +241,7 @@ func (c Coordinator) CSVNotVisible(ctx context.Context, i orchestration.Identity
 	return s, r, nil
 }
 
-func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s BatchStart, cmd *CSVCommand) (CSVRevision, error) {
+func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s BatchStart, cmd *CSVCommand) (result CSVRevision, stepErr error) {
 	var zero CSVRevision
 	store, ok := c.Store.(CSVStore)
 	if !ok || s.CSV == nil {
@@ -303,6 +303,11 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		rev.Serial++
 		return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)
 	}
+	defer func() {
+		if stepErr == nil && result.State == "BLOCKED" && result.Due.IsZero() && len(result.Repeated) > 0 {
+			result.NodeChoices = result.nodeChoices(d, items)
+		}
+	}()
 	if cmd != nil {
 		if prev != nil && prev.CommandKey == cmd.CommandKey && prev.State == "HELD" && len(prev.Reasons) == 1 {
 			decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: prev.Delivery == DeliveryUncertain, Result: orchestration.Result{Observation: orchestration.OwnerObservation{Code: prev.Reasons[0]}}})
@@ -538,6 +543,9 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 		if len(r.Reasons) == 0 {
 			return ErrProfile
 		}
+		if slices.Contains(r.Reasons, CSVNodeKeyRepeated) {
+			r.Repeated = repeatedKeys(m, b.snapshot().Projection.Header)
+		}
 	}
 	r.OwnerVersion, r.State, r.Receipt = reply.Version, m.Result.Status, reply.VerifiedReceiptRef
 	return nil
@@ -746,6 +754,15 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		}
 		used := make([]TableReviewItem, 0, len(items))
 		for n, item := range items {
+			if n < len(frozen.Plan.Leaves) && frozen.Plan.Leaves[n].Target["propertyIri"] == csvListIdentifier && frozen.Plan.Roots["dataset"] == csvDataset {
+				leaf := frozen.Plan.Leaves[n]
+				if item.Ordinal != n || item.Name != leaf.Field {
+					return CSVRevision{}, ErrProfile
+				}
+				if leaf.NativeList != nil && leaf.NativeList.Kind == "LIST" {
+					continue
+				}
+			}
 			if local {
 				leaf := frozen.Plan.Leaves[n]
 				if item.Ordinal != n || item.Name != leaf.Field {

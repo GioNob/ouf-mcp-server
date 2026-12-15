@@ -66,6 +66,8 @@ const (
 )
 
 type CSVRevision struct {
+	Repeated                      []CSVNodeKey      `json:",omitempty"`
+	NodeChoices                   *CSVNodeChoices   `json:"-"`
 	Access                        *csvAccessHistory `json:",omitempty"`
 	Delivery                      string
 	Serial                        int64
@@ -190,6 +192,7 @@ func (s csvSource) identity(groups []CSVGroup) (map[string]bool, error) {
 
 func (s csvSource) groupKeys(groups []CSVGroup, local bool) (map[string]bool, error) {
 	keys, ids := map[string]bool{}, map[string]bool{}
+	var marginal error
 	for _, g := range groups {
 		if ids[g.ID] || strings.TrimSpace(g.Reason) == "" {
 			return nil, ErrInvalid
@@ -213,8 +216,11 @@ func (s csvSource) groupKeys(groups []CSVGroup, local bool) (map[string]bool, er
 			col, ok := s.Observed.Columns[k]
 			unique := col.DistinctCount == s.Observed.RowCount
 			invalidCount := len(g.Key) == 1 && !unique || !local && len(g.Key) > 1 && unique
-			if !ok || seen[k] || len(groups) == 1 && len(g.When) == 0 && (col.NullCount != 0 || invalidCount) {
+			if !ok || seen[k] {
 				return nil, ErrProfile
+			}
+			if len(groups) == 1 && len(g.When) == 0 && (col.NullCount != 0 || invalidCount) {
+				marginal = ErrProfile
 			}
 			keys[k], seen[k] = true, true
 		}
@@ -222,7 +228,9 @@ func (s csvSource) groupKeys(groups []CSVGroup, local bool) (map[string]bool, er
 	if len(keys) == 0 {
 		return nil, ErrProfile
 	}
-	return keys, nil
+	// A non-nil key set has valid bindings. Let the caller diagnose missing
+	// properties before reporting marginal counts on an unresolved key.
+	return keys, marginal
 }
 
 type csvObject = map[string]any
@@ -348,6 +356,19 @@ func csvLeaf(item TableReviewItem, f CSVField, key bool, policy string) (csvObje
 		alternatives = append(alternatives, csvObject{"target": csvTarget(f.Node, role, a.TermRef), "fact": item.Name, "scope": "LOT", "unknown": "Compatibilità da verificare", "reason": "Alternativa della discovery " + strings.Join(a.ReasonCodes, ", ")})
 	}
 	leaf["alternatives"] = alternatives
+	if len(f.NativeList) != 0 && previewObject(f.NativeList)["kind"] == "LIST" {
+		if key || f.Reader != "" && f.Reader != "IDENTITY" || len(f.Transformations)+len(f.Constructor)+len(f.Codelist) != 0 ||
+			d.Kind != "PUBLISHED" && d.Kind != "OPEN" && d.Kind != "CANDIDATE" {
+			return nil, ErrInvalid
+		}
+		leaf["action"], leaf["verdict"], leaf["reader"] = "INCLUDE", "FIT", "IDENTITY"
+		leaf["nativeList"], leaf["target"] = f.NativeList, csvTarget(f.Node, "CONCEPT", csvListIdentifier)
+		leaf["alternatives"], leaf["reason"] = []csvObject{}, "Identificativo della lista locale."
+		if f.Reason != "" {
+			leaf["reason"] = f.Reason
+		}
+		return leaf, nil
+	}
 	switch d.Kind {
 	case "CODELIST":
 		c := d.Preferred
@@ -497,13 +518,22 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	} else if len(r.Key) != 0 {
 		return out, ErrInvalid
 	}
-	pending := !local && b.allowsLocal() && len(r.unresolvedKeys(items)) > 0
-	keys, err := src.groupKeys(groups, local || pending)
-	if err != nil {
+	// A missing property is actionable even when local keys are disabled.
+	// Verify the complete snapshot before reporting a column to the caller.
+	for n, item := range items {
+		if item.Ordinal != n || src.Projection.Header[n] != item.Name {
+			return out, ErrProfile
+		}
+		if p := item.Disposition.Publication; p != nil && r.Fields[item.Name].Target == nil && !b.accepts(*p) {
+			return out, ErrProfile
+		}
+	}
+	keys, keyErr := src.groupKeys(groups, local)
+	if keyErr != nil && (keys == nil || local) {
 		if local {
 			return out, ErrLocalKeyUsage
 		}
-		return out, err
+		return out, keyErr
 	}
 	for name := range r.Fields {
 		if src.Projection.Columns[name].Type == "" {
@@ -531,9 +561,6 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	leaves := make([]csvObject, len(items))
 	evidence := []csvObject{{"id": "file", "kind": "OBSERVED", "ref": b.Pin.Unit.UnitRef, "detail": b.Pin.FileHash}}
 	for n, item := range items {
-		if item.Ordinal != n || src.Projection.Header[n] != item.Name {
-			return out, ErrProfile
-		}
 		field := r.Fields[item.Name]
 		if field.Target != nil {
 			leaves[n], err = localLeaf(item, field, keys[item.Name])
@@ -541,9 +568,6 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 				return out, err
 			}
 			continue
-		}
-		if p := item.Disposition.Publication; p != nil && !b.accepts(*p) {
-			return out, ErrProfile
 		}
 		original := b.originalValue(item)
 		if original.Disposition.Kind != item.Disposition.Kind || original.Disposition.Preferred != item.Disposition.Preferred {
@@ -563,7 +587,7 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		if err != nil {
 			return out, err
 		}
-		if c := item.Disposition.Preferred; c != nil && leaf["action"] == "INCLUDE" {
+		if c := item.Disposition.Preferred; c != nil && leaf["action"] == "INCLUDE" && len(leaf["evidenceRefs"].([]string)) > 1 {
 			evidence = append(evidence, csvObject{"id": fmt.Sprintf("assessment-%d", n), "kind": "DECLARED", "ref": c.AssessRef, "detail": c.BindingHash})
 		}
 		if ref, ok := leaf["valueMapRef"].(string); ok {
@@ -573,6 +597,9 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			usedMaps[ref] = true
 		}
 		leaves[n] = leaf
+	}
+	if keyErr != nil {
+		return out, keyErr
 	}
 	if len(usedMaps) != len(maps) {
 		return out, ErrProfile
