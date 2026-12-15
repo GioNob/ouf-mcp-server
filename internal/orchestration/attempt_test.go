@@ -130,3 +130,14 @@ func TestAttemptBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestAttemptWindowCannotProveNonDispatch(t *testing.T) {
+	for _, status := range []int{0, 200, 503} {
+		for _, op := range []AttemptOperation{Adopt, Propose, Assess} {
+			d := DecideAttempt(AttemptEvent{Operation: op, Result: Result{AttemptID: uuid.New(), Observation: OwnerObservation{Status: status, Reason: InvalidWindow}}})
+			if d.Action != Stop || !d.Uncertain || d.HoldBinding != (op == Adopt) {
+				t.Errorf("%s %d: %+v", op, status, d)
+			}
+		}
+	}
+}

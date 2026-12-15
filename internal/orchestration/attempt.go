@@ -2,6 +2,7 @@ package orchestration
 
 import (
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -20,6 +21,7 @@ const (
 	Waiting        AttemptState = "WAITING"
 	Running        AttemptState = "RUNNING"
 
+	Lookup      AttemptAction = "LOOKUP"
 	Proceed     AttemptAction = "PROCEED"
 	Wait        AttemptAction = "WAIT"
 	Retry       AttemptAction = "SAME_KEY"
@@ -28,18 +30,36 @@ const (
 	Correct     AttemptAction = "NEW_KEY"
 	Stop        AttemptAction = "STOP"
 
-	Resume      AttemptOperation = "RESUME"
-	Mandate     AttemptOperation = "MANDATE"
-	Propose     AttemptOperation = "PROPOSE"
-	Assess      AttemptOperation = "ASSESS"
-	Adopt       AttemptOperation = "ADOPT"
-	Maintenance AttemptOperation = "MAINTENANCE"
+	ResumeProposal  AttemptOperation = "RESUME_PROPOSAL"
+	ResumeReview    AttemptOperation = "RESUME_REVIEW"
+	ResumeAdoption  AttemptOperation = "RESUME_ADOPTION"
+	AdoptionProof   AttemptOperation = "ADOPTION_PROOF"
+	ProposalReceipt AttemptOperation = "PROPOSAL_RECEIPT"
+	Schedule        AttemptOperation = "SCHEDULE"
+	OpenCSV         AttemptOperation = "OPEN_CSV"
+	ReadOwner       AttemptOperation = "READ_OWNER"
+	ReviewEffect    AttemptOperation = "REVIEW_EFFECT"
+	MandateIssue    AttemptOperation = "MANDATE_ISSUE"
+	MandateExpire   AttemptOperation = "MANDATE_EXPIRE"
+	Resume          AttemptOperation = "RESUME"
+	Mandate         AttemptOperation = "MANDATE"
+	Propose         AttemptOperation = "PROPOSE"
+	Assess          AttemptOperation = "ASSESS"
+	Adopt           AttemptOperation = "ADOPT"
+	Maintenance     AttemptOperation = "MAINTENANCE"
 
 	// Only the local adapter can attest that it never sent the owner request.
+	InvalidWindow          = "RETRY_WINDOW_UNAVAILABLE"
 	CredentialWait         = "CREDENTIAL_WAIT"
 	CredentialClockInvalid = "CREDENTIAL_RETRY_WINDOW_UNAVAILABLE"
 )
 
+var ErrAttemptNotFound = errors.New("ATTEMPT_NOT_FOUND")
+var ErrRevisionConflict = errors.New("ANALYSIS_REVISION_CONFLICT")
+var ErrAnalysisScope = errors.New("ANALYSIS_NOT_FOUND_OR_SCOPE_CHANGED")
+var ErrStaleBinding = errors.New("SEM_ASSESS_BINDING_STALE")
+var ErrReceiptRequired = errors.New("SEMANTIC_RECEIPT_READ_REQUIRED")
+var ErrTransportPermanent = errors.New("ANALYSIS_TRANSPORT_UNVERIFIED")
 var ErrServiceCredential = errors.New("SERVICE_CREDENTIAL_REJECTED")
 var ErrCSVShape = errors.New("CSV_REQUEST_SHAPE_REJECTED")
 var ErrCapabilityInactive = errors.New("ANALYSIS_CAPABILITY_INACTIVE")
@@ -49,6 +69,9 @@ var ErrAttemptBudget = errors.New("ANALYSIS_CAPACITY_HELD")
 type AttemptEvent struct {
 	Operation    AttemptOperation
 	PriorUnknown bool
+	Bound        bool // proposal already bound to this batch
+	Historical   bool // XLSX has no CSV transport slots.
+	Backoff      time.Duration
 	// A crash can leave a claim for which even the ledger lookup failed.
 	Reopening     bool
 	Now, SavedDue time.Time
@@ -64,9 +87,12 @@ type AttemptDecision struct {
 	State  AttemptState
 	Action AttemptAction
 	// Waiting and terminal failures of a later call never clear earlier doubt.
-	Uncertain bool
-	Due       time.Time
-	Diagnosis error
+	Uncertain   bool
+	Due         time.Time
+	Diagnosis   error
+	HoldBinding bool
+	Denied      bool
+	PauseRoute  bool
 }
 
 // DecideAttempt is the transition table. See docs/csv-attempts.md.
@@ -87,10 +113,36 @@ type AttemptDecision struct {
 // A new slot costs one admission. Reading the same slot never authorizes
 // a send. A receipt-backed success supersedes any previous uncertainty.
 func DecideAttempt(e AttemptEvent) AttemptDecision {
+	d := decideAttempt(e)
+	o := e.Result.Observation
+	d.PauseRoute = d.Action == Wait && (o.Status == 429 || o.Status == 503)
+	d.Denied = o.Status == 401 || o.Status == 403 || o.Code == "MANDATE_GENERATION_CHANGED" || o.Code == "MANDATE_VERSION_CHANGED" || o.Code == "MANDATE_NOT_FOUND"
+	if e.Operation == Adopt || e.Operation == AdoptionProof || e.Operation == ResumeAdoption {
+		d.HoldBinding = d.Uncertain || d.Action == ReadReceipt
+		if d.HoldBinding && d.Diagnosis == nil && (d.Action == ReadReceipt || d.Action == Stop || e.Historical && d.Action == Wait) {
+			d.Diagnosis = ErrReceiptRequired
+		}
+	}
+	if d.Action == Stop {
+		d.Due = time.Time{}
+	}
+	return d
+}
+
+func decideAttempt(e AttemptEvent) AttemptDecision {
 	r, err := e.Result, e.Err
 	o := r.Observation
 	d := AttemptDecision{State: NotSent, Action: Proceed, Uncertain: e.PriorUnknown, Due: e.SavedDue}
-	if e.Reopening && err != nil && r.AttemptID == uuid.Nil {
+	if e.Operation == AdoptionProof {
+		if err != nil {
+			return AttemptDecision{State: OutcomeUnknown, Action: Stop, Uncertain: true, Diagnosis: ErrReceiptRequired}
+		}
+		return AttemptDecision{State: Succeeded, Action: Accept}
+	}
+	// Only Retry on a proven non-delivery can advance an adopt lookup.
+	// Finding the end of that chain is distinct from a failed lookup.
+	endOfChain := e.Operation == Adopt && e.Reopening && e.Number > 1 && errors.Is(err, ErrAttemptNotFound)
+	if e.Reopening && err != nil && r.AttemptID == uuid.Nil && !endOfChain {
 		d.Uncertain = true
 	}
 	if d.Uncertain {
@@ -113,12 +165,74 @@ func DecideAttempt(e AttemptEvent) AttemptDecision {
 	}
 	wait := func() AttemptDecision {
 		d.State = Waiting
+		if floor := e.Now.Add(e.Backoff); e.Backoff > 0 && floor.After(d.Due) {
+			d.Due = floor
+		}
 		if !d.Due.After(e.Now) {
 			d.Due = e.Now.Add(time.Duration(PollIntervalSeconds) * time.Second)
 		}
 		return resume(Wait)
 	}
+	if endOfChain {
+		return wait()
+	}
+	invalidWindow := o.Reason == InvalidWindow || o.Reason == CredentialClockInvalid
+	permanent := permanentTransport(o.Code) || errors.Is(err, ErrTransportPermanent)
+	switch e.Operation {
+	case Schedule:
+		if invalidWindow || permanent {
+			d.Action = Stop
+			return d
+		}
+		return wait()
+	case ResumeProposal:
+		// A completed HELD checkpoint has no body. Restore the typed chat
+		// diagnosis without admitting or reconciling a command.
+		for _, diagnosis := range []error{ErrRevisionConflict, ErrAnalysisScope, ErrServiceCredential, ErrCSVShape, ErrCapabilityInactive} {
+			if o.Code == diagnosis.Error() {
+				d.Action, d.Diagnosis = Stop, diagnosis
+				return d
+			}
+		}
+		if e.Reopening {
+			return resume(Lookup)
+		}
+		if e.PriorUnknown && e.Bound {
+			d.Action = ReadReceipt
+			return d
+		}
+		return resume(Proceed)
+	case ProposalReceipt:
+		if err == nil {
+			d.Action = Accept
+			return d
+		}
+		if !errors.Is(err, ErrCapabilityInactive) || invalidWindow || permanent {
+			d.Action, d.Diagnosis = Stop, err
+			return d
+		}
+		if o.Code == "UNKNOWN" {
+			return resume(Retry)
+		}
+		return wait()
+	case ResumeReview, ResumeAdoption:
+		if err != nil {
+			d.Action, d.Diagnosis = Stop, err
+			return d
+		}
+		if e.PriorUnknown {
+			d.Action = ReadReceipt
+			if e.Operation == ResumeAdoption {
+				d.Action = Lookup
+			}
+		}
+		return d
+	}
 	if e.Operation == Resume {
+		if invalidWindow || permanent || err != nil {
+			d.Action = Stop
+			return d
+		}
 		if d.Due.After(e.Now) {
 			return wait()
 		}
@@ -158,14 +272,38 @@ func DecideAttempt(e AttemptEvent) AttemptDecision {
 		}
 		return wait()
 	}
-	if r.Replay && (r.AttemptState == "RUNNING" || r.AttemptState == "ADMITTED") {
+	if e.Operation == MandateExpire && o.Code == "MANDATE_VERSION_CHANGED" {
+		d.Action = ReadReceipt
+		return d
+	}
+	if e.Operation == MandateIssue && o.Code == "ANALYSIS_START_PROOF_DENIED" {
+		d.Action = ReadReceipt
+		return d
+	}
+	if r.Replay && !invalidWindow && !permanent && (r.AttemptState == "RUNNING" || r.AttemptState == "ADMITTED") {
 		d = wait()
 		d.State, d.Uncertain = Running, true
 		return d
 	}
+	if r.Replay && e.Operation == ReadOwner {
+		d.Action = Stop
+		return d
+	}
 	if r.Replay && r.AttemptState == "SUCCEEDED" {
-		if len(r.Body) > 0 {
+		if e.Operation == ReviewEffect {
+			d.Uncertain = true
+			return wait()
+		}
+		if e.Operation == OpenCSV && r.ResultID == nil {
+			d.Action, d.Diagnosis, d.Uncertain = Stop, ErrRevisionConflict, true
+			return d
+		}
+		if len(r.Body) > 0 || e.Operation == OpenCSV {
 			return AttemptDecision{State: Succeeded, Action: Accept}
+		}
+		if invalidWindow {
+			d.Action, d.Uncertain = Stop, true
+			return d
 		}
 		if d.Due.After(e.Now) || e.Operation == Propose {
 			d.Uncertain = true
@@ -182,6 +320,17 @@ func DecideAttempt(e AttemptEvent) AttemptDecision {
 		op = RowPropose
 	}
 	refusal := CSVRejection(op, o.Status, o.Code)
+	if o.Status == 409 && o.Code == ErrStaleBinding.Error() {
+		refusal = ErrStaleBinding
+	}
+	if e.Operation == Propose || e.Operation == OpenCSV || e.Operation == ReadOwner {
+		if o.Status == 409 {
+			refusal = ErrRevisionConflict
+		}
+		if o.Status == 403 && refusal == nil {
+			refusal = ErrAnalysisScope
+		}
+	}
 	if refusal == nil && errors.Is(err, ErrServiceCredential) {
 		refusal = ErrServiceCredential
 	}
@@ -202,15 +351,30 @@ func DecideAttempt(e AttemptEvent) AttemptDecision {
 		}
 		return d
 	}
-	if o.Reason == "RETRY_WINDOW_UNAVAILABLE" || o.Reason == CredentialClockInvalid {
-		if e.Operation == Propose && o.Status != 429 && o.Reason != CredentialClockInvalid {
-			d.Uncertain = true
+	// Establish delivery before inspecting the clock. UNKNOWN is evidence
+	// of doubt, never by itself evidence that a permanent fault has cleared.
+	control := e.Operation == Mandate || e.Operation == MandateIssue || e.Operation == MandateExpire || e.Operation == ReadOwner
+	unresolved := r.AttemptState == "UNKNOWN" || r.AttemptState == "UNRESOLVED"
+	unsent := o.Reason == CredentialWait || o.Reason == CredentialClockInvalid || o.Reason == "NOT_DISPATCHED"
+	unknown := !control && !unsent && o.Status != 429 && (invalidWindow && o.Status < 400 || unresolved || errors.Is(err, ErrIdempotencyOutcomeUnknown) ||
+		o.Reason == "OWNER_TIMEOUT" || o.Status == 408 || o.Status >= 500 || o.Code == "OWNER_OUTCOME_UNCERTAIN" ||
+		o.Code == "ANALYSIS_OWNER_OUTCOME_UNCERTAIN" || err != nil && r.AttemptID != uuid.Nil && o.Status < 400 ||
+		r.Replay && (r.AttemptState == "RUNNING" || r.AttemptState == "ADMITTED"))
+	if unknown {
+		d.State, d.Uncertain = OutcomeUnknown, true
+	}
+	if invalidWindow || permanent {
+		d.Action = Stop
+		if !unknown {
+			d.State = Rejected
 		}
-		d.State, d.Action = Rejected, Stop
 		return d
 	}
-	if e.Operation == Mandate {
-		if MandateTransient(o) || o.Reason == "TRANSIENT_OWNER_WAIT" || o.Reason == "OWNER_TIMEOUT" || errors.Is(err, ErrIdempotencyOutcomeUnknown) {
+	transient := unsent || o.Status == 429 || o.Status == 408 || o.Status == 503 || o.Status == 502 || o.Status == 504 ||
+		o.Reason == "TRANSIENT_OWNER_WAIT" || o.Reason == "OWNER_TIMEOUT" ||
+		errors.Is(err, ErrIdempotencyOutcomeUnknown) && o.Status < 400 || unresolved && o.Status == 0
+	if control {
+		if transient {
 			return wait()
 		}
 		if err != nil || o.Status >= 400 {
@@ -221,36 +385,47 @@ func DecideAttempt(e AttemptEvent) AttemptDecision {
 	if err == nil && !r.Replay && r.Problem == nil && o.Status >= 200 && o.Status < 300 {
 		return AttemptDecision{State: Succeeded, Action: Accept}
 	}
-	unresolved := r.AttemptState == "UNKNOWN" || r.AttemptState == "UNRESOLVED"
 	if r.Replay && r.AttemptState != "FAILED" && !unresolved {
 		d.State, d.Action, d.Uncertain = OutcomeUnknown, Stop, true
 		return d
 	}
-	// Only the credential transport or ledger can prove non-dispatch.
-	// An owner 429 declines this request but cannot settle an earlier one.
-	unsent := o.Reason == CredentialWait || o.Reason == "NOT_DISPATCHED"
-	unknown := !unsent && (unresolved || errors.Is(err, ErrIdempotencyOutcomeUnknown) ||
-		o.Reason == "OWNER_TIMEOUT" || o.Status == 408 || o.Status >= 500 ||
-		o.Code == "OWNER_OUTCOME_UNCERTAIN" || o.Code == "ANALYSIS_OWNER_OUTCOME_UNCERTAIN" ||
-		err != nil && r.AttemptID != uuid.Nil && o.Status >= 200 && o.Status < 300)
-	if unknown {
-		d.State, d.Uncertain = OutcomeUnknown, true
-	}
-	if unsent || unknown || o.Status == 429 {
+	if transient {
 		if e.Operation == Adopt && unknown {
+			if d.Due.After(e.Now) {
+				return wait()
+			}
 			d.Action = ReadReceipt
 			return d
 		}
-		if e.Operation != Propose && (r.Replay || unresolved) && !d.Due.After(e.Now) {
+		if e.Operation != Propose && e.Operation != ReviewEffect && (r.Replay || unresolved) && !d.Due.After(e.Now) {
+			if e.Historical || (e.Operation == OpenCSV && r.AttemptID == uuid.Nil) {
+				d.Action = Stop
+				return d
+			}
 			return resume(Retry)
 		}
 		return wait()
 	}
 	d.State, d.Action = Rejected, Stop
-	if e.Operation == Propose && (o.Status == 422 || err != nil && r.AttemptID != uuid.Nil) {
+	if e.Operation == Propose && (o.Status == 422 || err != nil && r.AttemptID != uuid.Nil && o.Status < 400) {
 		d.State, d.Uncertain = OutcomeUnknown, true
 	}
 	return d
+}
+
+// Gateway problem codes are sanitized before persistence. Only inspect
+// machine codes, never the translated message or a transport error string.
+func permanentTransport(code string) bool {
+	if code == ErrTransportPermanent.Error() || strings.HasSuffix(code, "_NOT_CONFIGURED") {
+		return true
+	}
+	for part := range strings.SplitSeq(code, "_") {
+		switch part {
+		case "TLS", "MTLS", "CONFIG", "CONFIGURATION", "MISCONFIGURED":
+			return true
+		}
+	}
+	return false
 }
 
 // Use the same evidence for a fresh reply and a replay from the admission
@@ -281,25 +456,4 @@ func CSVRejection(op RowOperation, status int, code string) error {
 		return ErrCapabilityInactive
 	}
 	return nil
-}
-
-func MandateTransient(obs OwnerObservation) bool {
-	if obs.Reason == "RETRY_WINDOW_UNAVAILABLE" || obs.Reason == CredentialClockInvalid {
-		return false
-	}
-	switch obs.Status {
-	case 429:
-		return true
-	case 408:
-		return obs.Code == "ANALYSIS_REQUEST_TIMEOUT" || obs.Code == "OWNER_REQUEST_FAILED"
-	case 503:
-		switch obs.Code {
-		case "ANALYSIS_CLOCK_UNVERIFIED", "ANALYSIS_EVIDENCE_UNVERIFIED", "MCP_BATCH_GATEWAY_INTERRUPTED", "ANALYSIS_AUTHORITY_UNAVAILABLE",
-			"ANALYSIS_AUTHORIZATION_UNAVAILABLE", "CURRENT_RIGHTS_UNAVAILABLE", "REGISTRY_UNAVAILABLE",
-			"ANALYSIS_OWNER_OUTCOME_UNCERTAIN", "ANALYSIS_DISCOVERY_RECEIPT_UNVERIFIED",
-			"SEM_BATCH_UNAVAILABLE", "SEM_DISCOVERY_UNAVAILABLE", "SEM_ROW_CLASSES_UNAVAILABLE", "SEM_ASSESS_UNAVAILABLE":
-			return true
-		}
-	}
-	return false
 }

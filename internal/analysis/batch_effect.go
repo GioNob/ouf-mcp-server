@@ -107,7 +107,7 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 		return hold("RETRY_WINDOW_UNAVAILABLE")
 	}
 	var window *orchestration.WindowBudgetExhaustedError
-	if errors.As(err, &window) || r.Observation.Status == http.StatusTooManyRequests || (read && batchTransient(r.Observation)) {
+	if errors.As(err, &window) || r.Observation.Status == http.StatusTooManyRequests || (read && ownerDecision(orchestration.ReadOwner, r.Observation, err, w.now()).Action == orchestration.Wait) {
 		return w.delayEffect(job, r, err, time.Time{})
 	}
 	if !col.RetryStarted.IsZero() && !w.now().Before(col.RetryStarted.Add(batchBudget)) {

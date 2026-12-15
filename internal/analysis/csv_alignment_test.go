@@ -305,7 +305,7 @@ func TestCSVExpiredReview(t *testing.T) {
 func TestCSVClockAndEvidenceResume(t *testing.T) {
 	for _, code := range []string{"ANALYSIS_CLOCK_UNVERIFIED", "ANALYSIS_EVIDENCE_UNVERIFIED"} {
 		for _, status := range []int{503, 403, 400} {
-			if mandateTransient(orchestration.OwnerObservation{Status: status, Code: code}) != (status == 503) {
+			if (orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Result: orchestration.Result{Observation: orchestration.OwnerObservation{Status: status, Code: code}}}).Action == orchestration.Wait) != (status == 503) {
 				t.Error(code, status)
 			}
 		}

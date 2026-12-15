@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -80,6 +81,17 @@ func TestCSVKeycloak(t *testing.T) {
 			t.Error("missing non-dispatch evidence", status)
 		}
 	}
+	t.Run("TLS", func(t *testing.T) {
+		old := source.client.Transport
+		defer func() { source.client.Transport = old }()
+		source.client.Transport = csvTransport(func(*http.Request) (*http.Response, error) { return nil, x509.UnknownAuthorityError{} })
+		out, err := c.Execute(t.Context(), privateRead(orchestration.RowSource), time.Second)
+		obs := orchestration.ObserveOwner(out, err, time.Now())
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Adopt, Err: err, Result: orchestration.Result{Observation: obs}})
+		if d.Action != orchestration.Stop || d.Uncertain {
+			t.Fatal(d)
+		}
+	})
 	status = 200
 	for _, grant := range []string{base + " " + want, want + " " + base, "refused"} {
 		log.Reset()

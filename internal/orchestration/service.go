@@ -110,6 +110,7 @@ type AuthorizationPort interface {
 
 type Cost struct{ ToolCalls, DistinctObjects, ResultBytes int64 }
 type AdmissionRequest struct {
+	LookupOnly                                                                      bool
 	BatchDiscovery                                                                  bool
 	ColumnDecision                                                                  *ColumnDecision
 	SourceAPIReadKey                                                                string
@@ -228,6 +229,7 @@ func ValidHandoffIssue(identity Identity, operation, key string, raw json.RawMes
 }
 
 type Invocation struct {
+	LookupOnly         bool
 	CSVPublication     bool
 	CSVProposalAttempt int
 	CSVCreateReceipt   uuid.UUID
@@ -271,6 +273,7 @@ type Invocation struct {
 	Upload                                                                   *UploadStream
 }
 type Result struct {
+	Decision            AttemptDecision
 	Observation         OwnerObservation
 	RetryAfter          string
 	AdoptionRefusalCode string
@@ -543,9 +546,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		admissionKey = "analysis-batch-effect:" + in.BatchEffectFence
 	}
 	admitted, err := s.Admission.Reserve(ctx, AdmissionRequest{
-		SourceAPIReadKey: readKey,
-		BatchDiscovery:   in.DiscoveryAdmissionKey != "",
-		CallsPerMinute:   s.AdmissionCallsPerMinute, StatusRead: statusRead, InternalWaitRead: in.InternalWaitRead,
+		LookupOnly: in.LookupOnly, SourceAPIReadKey: readKey,
+		BatchDiscovery: in.DiscoveryAdmissionKey != "",
+		CallsPerMinute: s.AdmissionCallsPerMinute, StatusRead: statusRead, InternalWaitRead: in.InternalWaitRead,
 		Reprocessing: permit, AttemptTimeout: in.Timeout, ColumnDecision: choice,
 		BudgetProfile: in.BudgetProfile,
 		AttemptID:     uuid.New(), Identity: in.Identity, CapabilityID: in.CapabilityID, Owner: in.Owner,
@@ -558,6 +561,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	if admitted.Replay {
 		return Result{Observation: admitted.Observation, AttemptID: admitted.AttemptID, Replay: true, AttemptState: admitted.AttemptState, ResultID: admitted.ResultID, AdoptionRefusalCode: admitted.AdoptionRefusalCode}, nil
+	}
+	if in.LookupOnly {
+		return Result{}, ErrAttemptNotFound
 	}
 	if readKey != "" && admitted.SourceAPIRead == nil {
 		return Result{}, ErrSourceAPIBudget
@@ -607,47 +613,44 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	// Use the very same delivery evidence for the durable ledger and for
 	// the consumer. A service-token 503 never opens a RUNNING owner lease.
-	if in.CSVProposalAttempt > 0 || in.CSVSemanticAttempt > 0 {
+	if csvMutation || in.CapabilityID == "ouf.semantic.discovery.adopt" {
 		op := Propose
-		if in.CSVSemanticAttempt > 0 {
+		backoff := in.CSVSemanticBackoff
+		switch in.CapabilityID {
+		case "ouf.semantic.discovery.adopt":
+			op = Adopt
+		case "ouf.semantic.discovery.assess":
 			op = Assess
-			if in.CapabilityID == "ouf.semantic.discovery.adopt" {
-				op = Adopt
-			}
+		case "ouf.managed-source.onboarding.create":
+			op, backoff = OpenCSV, in.CSVCreateBackoff
 		}
-		decision := DecideAttempt(AttemptEvent{
-			Operation: op, Now: observation.At, Err: callErr,
-			Result: Result{Observation: observation, Problem: response.Problem, Body: response.Body},
-		})
-		if callErr != nil && decision.Diagnosis != nil {
-			// A typed adapter refusal must also replay as FAILED, even if
-			// it arrived without an HTTP response.
+		outcome := DecideAttempt(AttemptEvent{Operation: op, Now: observation.At, Err: callErr, Backoff: backoff, Historical: len(in.TableContext) == 0,
+			Result: Result{AttemptID: admitted.AttemptID, Observation: observation, Problem: response.Problem, Body: response.Body}})
+		if outcome.Action == Wait || outcome.Action == Stop {
+			observation.Due = outcome.Due
+		}
+		if outcome.Uncertain {
+			if callErr == nil {
+				callErr = ErrIdempotencyOutcomeUnknown
+			}
+			if outcome.Action == Stop && observation.Code == "OWNER_OUTCOME_UNCERTAIN" {
+				// Do not turn an unclassified transport error into a transient UNKNOWN on replay.
+				observation.Code = ErrTransportPermanent.Error()
+			}
+		} else if callErr != nil && outcome.Diagnosis != nil {
 			status := http.StatusBadRequest
-			switch decision.Diagnosis {
+			switch outcome.Diagnosis {
 			case ErrServiceCredential:
 				status = http.StatusUnauthorized
 			case ErrCapabilityInactive:
 				status = http.StatusNotFound
 			}
-			response = GatewayResponse{Status: status, Problem: &Problem{Status: status, Code: decision.Diagnosis.Error()}}
+			response = GatewayResponse{Status: status, Problem: &Problem{Status: status, Code: outcome.Diagnosis.Error()}}
 			observation = ObserveOwner(response, nil, observation.At)
 			callErr = nil
-		} else if callErr == nil && decision.Uncertain && decision.Action != Stop {
-			callErr = ErrIdempotencyOutcomeUnknown
 		}
-	} else if uncertainCommand && callErr == nil && response.Status >= 500 && !response.CredentialWait && !(csvMutation && response.Status == http.StatusNotImplemented) {
+	} else if uncertainCommand && callErr == nil && response.Status >= 500 && !response.CredentialWait {
 		callErr = ErrIdempotencyOutcomeUnknown
-	}
-	if in.CSVSemanticAttempt > 0 && observation.Reason != CredentialClockInvalid && observation.Reason != "RETRY_WINDOW_UNAVAILABLE" && (callErr != nil || response.CredentialWait || observation.Reason == "TRANSIENT_OWNER_WAIT") {
-		if floor := observation.At.Add(in.CSVSemanticBackoff); floor.After(observation.Due) {
-			observation.Due = floor
-		}
-	}
-	if in.CSVCreateAttempt > 0 && csvMutation && observation.Reason != "RETRY_WINDOW_UNAVAILABLE" &&
-		(errors.Is(callErr, ErrIdempotencyOutcomeUnknown) || observation.Reason == "OWNER_TIMEOUT" || observation.Reason == "TRANSIENT_OWNER_WAIT" || response.CredentialWait) {
-		if floor := observation.At.Add(in.CSVCreateBackoff); floor.After(observation.Due) {
-			observation.Due = floor
-		}
 	}
 	if (in.CapabilityID == "ouf.source.api.prepare" || conversationCommand) && sourceAPIReceiptUncertain(response) {
 		callErr = ErrIdempotencyOutcomeUnknown

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
+
 	"slices"
 	"time"
 
@@ -54,57 +54,81 @@ type TableAssessmentStore interface {
 }
 
 func (w BatchWorker) AdoptTableAssessment(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, ordinal int, candidate TableCandidate, commandKey string) (json.RawMessage, error) {
-	if !d.Start.CurrentCatalog(d.CatalogHash) {
-		return nil, ErrEpochChanged
-	}
-	if d.Start.CSV != nil {
-		c := Coordinator{Service: w.Service, Manifest: w.Manifest}
-		if err := c.checkCSV(ctx, i, d.Start, sum); err != nil {
-			return nil, err
-		}
-	}
-	job := TableReviewJob{Draft: d, Ordinal: ordinal, Disposition: TableDisposition{Preferred: &candidate},
-		Effect: TableReviewEffect{Stage: "ADOPT", CommandKey: commandKey}}
-	tool, args, _, _, err := tableReviewRequest(job, w.now())
-	if err != nil {
-		return nil, err
-	}
-	result, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, tool, args, commandKey, adoptionContext(job))
-	if result.Observation.Status == http.StatusConflict && result.Observation.Code == TableAssessBindingStale {
-		return nil, ErrTableAssessBindingStale
-	}
-	if errors.Is(err, orchestration.ErrIdempotencyConflict) {
-		return nil, ErrKeyReuse
-	}
-	if errors.Is(err, ErrTableAdoptionReceiptRequired) {
-		if result.Observation.Due.After(w.now()) || result.Observation.Reason == "RETRY_WINDOW_UNAVAILABLE" {
-			return nil, ErrTableAdoptionReceiptRequired
-		}
-		return w.ReconcileTableAdoption(ctx, i, sum, d, ordinal, candidate, commandKey)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if tableReviewResponse(&job, false, result.Body) != "" {
-		return nil, ErrTableAdoptionReceiptRequired
-	}
-	return result.Body, nil
+	raw, _, err := w.ResolveTableAdoption(ctx, i, sum, d, ordinal, candidate, commandKey, false)
+	return raw, err
 }
 
-// ReconcileTableAdoption only reads the receipt, even after the assessment expires.
+// ResolveTableAdoption returns the binding disposition alongside the chat
+// result. Reopening can inspect an expired assessment but cannot dispatch it.
+func (w BatchWorker) ResolveTableAdoption(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, ordinal int, candidate TableCandidate, commandKey string, pending bool) (json.RawMessage, bool, error) {
+	resume := func(err error) orchestration.AttemptDecision {
+		return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeAdoption, PriorUnknown: pending, Err: err, Now: w.now()})
+	}
+	if !d.Start.CurrentCatalog(d.CatalogHash) {
+		return nil, resume(ErrEpochChanged).HoldBinding, ErrEpochChanged
+	}
+	action := resume(nil).Action
+	lookup := action == orchestration.Lookup
+	if d.Start.CSV != nil {
+		c := Coordinator{Service: w.Service, Manifest: w.Manifest}
+		// A pending claim is read-only. Verify the current scope before lookup,
+		// then recheck the remote pin only if a receipt is actually needed.
+		var err error
+		if lookup {
+			err = c.csvLocalAuthority(ctx, i, d.Start)
+		} else {
+			err = c.checkCSV(ctx, i, d.Start, sum)
+		}
+		if err != nil {
+			return nil, resume(err).HoldBinding, err
+		}
+	}
+	job := TableReviewJob{Draft: d, Ordinal: ordinal, Disposition: TableDisposition{Preferred: &candidate}, Effect: TableReviewEffect{Stage: "ADOPT", CommandKey: commandKey}}
+	tool, args, _, _, err := reviewRequestFor(job, w.now(), action)
+	if err != nil {
+		return nil, resume(err).HoldBinding, err
+	}
+	result, err := w.executeTableReview(ctx, i, sum, d.Start.Epoch, tool, args, commandKey, false, lookup, adoptionContext(job))
+	decision := result.Decision
+	if decision.Action == "" {
+		return nil, resume(err).HoldBinding, err
+	}
+	if errors.Is(err, orchestration.ErrIdempotencyConflict) {
+		err = ErrKeyReuse
+	}
+	if decision.Action == orchestration.ReadReceipt {
+		raw, readErr := w.readTableReceipt(ctx, i, sum, job, commandKey)
+		proof := ownerDecision(orchestration.AdoptionProof, orchestration.OwnerObservation{}, readErr, w.now())
+		return raw, proof.HoldBinding, proof.Diagnosis
+	}
+	if err != nil {
+		return nil, decision.HoldBinding, err
+	}
+	if tableReviewResponse(&job, false, result.Body) != "" {
+		proof := ownerDecision(orchestration.AdoptionProof, result.Observation, ErrProfile, w.now())
+		return nil, proof.HoldBinding, proof.Diagnosis
+	}
+	return result.Body, decision.HoldBinding, nil
+}
+
 func (w BatchWorker) ReconcileTableAdoption(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, ordinal int, candidate TableCandidate, commandKey string) (json.RawMessage, error) {
+	raw, _, err := w.ResolveTableAdoption(ctx, i, sum, d, ordinal, candidate, commandKey, true)
+	return raw, err
+}
+
+func (w BatchWorker) readTableReceipt(ctx context.Context, i orchestration.Identity, sum string, job TableReviewJob, commandKey string) (json.RawMessage, error) {
+	d := job.Draft
 	if d.Start.CSV != nil {
 		c := Coordinator{Service: w.Service, Manifest: w.Manifest}
 		if err := c.checkCSV(ctx, i, d.Start, sum); err != nil {
 			return nil, err
 		}
 	}
-	job := TableReviewJob{Draft: d, Ordinal: ordinal, Disposition: TableDisposition{Preferred: &candidate},
-		Effect: TableReviewEffect{Stage: "ADOPT", CommandKey: commandKey}}
 	args := map[string]any{"commandKey": commandKey}
 	raw, _ := json.Marshal(args)
 	saved, err := w.Service.SavedObservation(ctx, i, "ouf.semantic.proposal.read", "READ", raw)
-	if err != nil || saved.Due.After(w.now()) || saved.Reason == "RETRY_WINDOW_UNAVAILABLE" {
+	gate := ownerDecision(orchestration.Resume, saved, err, w.now())
+	if gate.Action != orchestration.Proceed {
 		return nil, ErrTableAdoptionReceiptRequired
 	}
 	result, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, "semantic.proposal.read", args, "")
@@ -118,7 +142,7 @@ func (w BatchWorker) ReconcileTableAdoption(ctx context.Context, i orchestration
 	return receipt.Result, nil
 }
 
-var ErrTableAdoptionReceiptRequired = errors.New("SEMANTIC_RECEIPT_READ_REQUIRED")
+var ErrTableAdoptionReceiptRequired = orchestration.ErrReceiptRequired
 
 func (in TableAssessInput) CSVTransformValid() bool {
 	t := in.Target.Transform

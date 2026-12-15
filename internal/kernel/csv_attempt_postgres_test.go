@@ -1,0 +1,108 @@
+package kernel
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/adapter/postgres"
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
+)
+
+// Interrupt only the final fenced write. All claims, observations, draft
+// reads and recovery after lease expiry pass through the PostgreSQL store.
+type interruptedAdoption struct{ *postgres.Store }
+
+func (*interruptedAdoption) FinishTableAdoption(context.Context, string, string) error {
+	return context.Canceled
+}
+
+func testPostgresFence(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, d analysis.TableDraft, preview []analysis.BatchPreviewColumn, uncertain bool) {
+	dsn := os.Getenv("MCP_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("requires isolated PostgreSQL")
+	}
+	pg, err := postgres.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pg.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(postgres.Migrate(ctx, pg.Pool()))
+	sum, err := snapshot.Checksum()
+	check(err)
+	payload, err := snapshot.CanonicalPayload()
+	check(err)
+	check(pg.EnsureManifest(ctx, sum, snapshot.Version, "mcp-manifest-v1", payload))
+	i.PrincipalID = uuid.NewString()
+	scope := analysis.IdentityScope(i)
+	start := d.Start
+	id := analysis.BatchIDForVersion(scope, start.Profile, start.Epoch, 1)
+	start.ID, start.Authority = id, analysis.BatchAuthorityBinding(i)
+	b, ok := analysis.DecodeBatchStartBinding(start.Mandate.StartBinding)
+	if !ok {
+		t.Fatal("binding")
+	}
+	b.Subject, b.StartRef, b.CommandKey = i.PrincipalID, uuid.NewString(), uuid.NewString()
+	pending := analysis.BatchMandate{StartRef: b.StartRef, StartBinding: testMandateBinding("start-binding", b), Generation: 1, CommandKey: b.CommandKey}
+	view := testActiveMandate(analysis.BatchMandateIssue{Ref: b.StartRef, AnalysisID: id, StartBinding: pending.StartBinding})
+	start.Mandate = analysis.BatchMandate{}
+	check(pg.SaveBatchPreviewPage(ctx, scope, id, sum, start.Epoch, start.Profile, 0, preview))
+	_, err = pg.SaveBatchMandateStart(ctx, scope, sum, b.CommandKey, analysis.Digest(b), start, pending)
+	check(err)
+	check(pg.CommitBatchMandate(ctx, id, pending, view, time.Now()))
+	_, err = pg.Pool().Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='DRAFT',pending=0,due_at=null,row_class=$2 where analysis_id=$1`, id, d.RowClass)
+	check(err)
+	c := analysis.TableCandidate{TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:1", ExpiresAt: time.Now().Add(time.Hour)}, AssessmentBinding: analysis.TableAssessmentBinding{ProfileDigest: strings.TrimPrefix(start.CSV.Pin.ProfileHash, "sha256:"), CatalogHash: d.CatalogHash, RowClassRef: d.RowClass.ClassRef, AuthorizationGeneration: 1}}
+	_, err = pg.Pool().Exec(ctx, `update ouf_mcp.analysis_table_item set work=$2 where analysis_id=$1 and ordinal=0`, id, analysis.TableWorkState{Assessments: []analysis.TableCandidate{c}})
+	check(err)
+	ctx = analysis.WithBatchMandateGateway(context.WithValue(ctx, identityKey{}, requestIdentity{Identity: i}), csvMandate{&mandateTestIssuer{}, view})
+	args := map[string]any{"analysisId": id, "commandKey": uuid.NewString(), "assessRef": c.AssessRef}
+	gateway := service.Gateway
+	var calls, reads int
+	var attempt string
+	service.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		switch r.CapabilityID {
+		case "ouf.semantic.discovery.adopt":
+			calls++
+			attempt = r.AttemptID
+		case "ouf.semantic.proposal.read":
+			reads++
+		}
+		return gateway.Execute(ctx, r, time.Second)
+	})
+	service.Admission = pg
+	if !uncertain {
+		service.Admission = &interruptedAdoption{pg}
+	}
+	for n := range 2 {
+		server := &workflowServer{waits: &waitService{}, manifest: snapshot, manifestChecksum: sum}
+		result := server.adoptTableAssessment(ctx, &service, args)
+		if calls != 1 || reads != 0 {
+			t.Fatalf("round %d calls %d reads %d: %v", n, calls, reads, result.StructuredContent)
+		}
+		var held bool
+		var state string
+		check(pg.Pool().QueryRow(ctx, `select d.arguments_hash is not null,a.state from ouf_mcp.analysis_table_draft d cross join ouf_mcp.tool_attempt a where d.analysis_id=$1 and a.attempt_id=$2`, id, attempt).Scan(&held, &state))
+		if held != (n == 0 || uncertain) || uncertain && state != "RUNNING" || !uncertain && state != "FAILED" {
+			t.Fatalf("round %d held=%t state=%s", n, held, state)
+		}
+		if n == 0 {
+			_, err = pg.Pool().Exec(ctx, `update ouf_mcp.tool_attempt set owner_due=clock_timestamp()-interval '1 second' where attempt_id=$1 and owner_status=429`, attempt)
+			check(err)
+			_, err = pg.Pool().Exec(ctx, `update ouf_mcp.analysis_table_draft set lease_until=clock_timestamp()-interval '1 second' where analysis_id=$1`, id)
+			check(err)
+			service.Admission = pg
+		}
+	}
+}

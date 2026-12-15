@@ -142,5 +142,5 @@ func batchNetworkFailure(err error) (orchestration.GatewayResponse, string, erro
 		p := &orchestration.Problem{Status: 503, Code: "MCP_BATCH_GATEWAY_INTERRUPTED"}
 		return orchestration.GatewayResponse{Status: p.Status, Problem: p}, "", nil
 	}
-	return orchestration.GatewayResponse{}, "", errors.New("batch mandate Gateway channel unavailable")
+	return orchestration.GatewayResponse{}, "", orchestration.ErrTransportPermanent
 }

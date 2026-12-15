@@ -129,7 +129,16 @@ func TestTableAdoptionBridgePreservesBindingStaleWithoutReceiptRead(t *testing.T
 	if _, err := w.AdoptTableAssessment(t.Context(), i, sum, draft, 13, candidate, key); !errors.Is(err, ErrTableAssessBindingStale) {
 		t.Fatal(err)
 	}
-	if len(bridge.calls) != 1 {
+	bridge.reply = orchestration.GatewayResponse{Status: 429, RetryAfter: "20", Problem: &orchestration.Problem{Status: 429, Code: "RATE_LIMITED"}}
+	retryKey := uuid.NewString()
+	for _, delta := range []time.Duration{0, time.Minute} {
+		w.Now = func() time.Time { return time.Now().Add(delta) }
+		_, err := w.AdoptTableAssessment(t.Context(), i, sum, draft, 13, candidate, retryKey)
+		if TableErrorCode(err) != "RATE_LIMITED" {
+			t.Errorf("XLSX 429 after %v: %v", delta, err)
+		}
+	}
+	if len(bridge.calls) != 2 {
 		t.Fatalf("dispatches %d", len(bridge.calls))
 	}
 	call := bridge.calls[0]
@@ -240,6 +249,8 @@ func TestTableAdoptionTimeoutAndFailedReceiptReadRequireReconciliation(t *testin
 		t.Fatal("failed receipt read settled the fence", err, len(bridge.calls))
 	}
 	candidate.ExpiresAt = time.Now().Add(-time.Hour)
+	// Native recovery has reclaimed the original dispatch after its lease.
+	bridge.Attempt(uuid.MustParse(bridge.calls[0].AttemptID)).AttemptState = "UNKNOWN"
 	got, err := w.ReconcileTableAdoption(t.Context(), i, sum, draft, 13, candidate, key)
 	if err != nil || len(bridge.calls) != 3 || string(got) != string(body) {
 		t.Fatal("reconciliation failed", err, len(bridge.calls), string(got))
@@ -295,6 +306,42 @@ func TestTableReviewResubmitRequiresTerminalOwnerOutcome(t *testing.T) {
 			var owner tableOwnerContext
 			if err := json.Unmarshal([]byte(tt.owner), &owner); err != nil || owner.canResubmit() != tt.want {
 				t.Fatal(owner, err)
+			}
+		})
+	}
+}
+
+type matrixReviewStore struct {
+	BatchWorkerStore
+	job  TableReviewJob
+	due  time.Time
+	code string
+}
+
+func (s *matrixReviewStore) ClaimTableReviewEffect(context.Context, Scope, string, string, time.Time) (TableReviewJob, error) {
+	return s.job, nil
+}
+func (s *matrixReviewStore) BeginTableReviewEffect(_ context.Context, job TableReviewJob, _ time.Time) error {
+	s.job = job
+	return nil
+}
+func (s *matrixReviewStore) FinishTableReviewEffect(_ context.Context, job TableReviewJob, due, _ time.Time, code string) error {
+	s.job, s.due, s.code = job, due, code
+	return nil
+}
+
+func TestCSVReviewAttemptMatrix(t *testing.T) {
+	d, _, snap, i, ctx := interactiveCSV(t)
+	now := time.Now()
+	candidate := TableCandidate{TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:one", ExpiresAt: now.Add(time.Hour)}, AssessmentBinding: tableAssessmentBinding(d.Start, d.RowClass.ClassRef, d.CatalogHash)}
+	for _, tc := range attemptledger.Cases {
+		t.Run(tc.Code+tc.After, func(t *testing.T) {
+			b := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}, reply: attemptledger.Response(tc.Status, tc.Code, tc.After)}
+			store := &matrixReviewStore{job: TableReviewJob{Draft: d, Until: now.Add(time.Minute), Fence: uuid.NewString(), Disposition: TableDisposition{Preferred: &candidate}, Effect: TableReviewEffect{Stage: "ADOPT", CommandKey: uuid.NewString()}}}
+			w := BatchWorker{Store: store, Manifest: snap, Now: func() time.Time { return now }, Mandates: tableReviewMandateCheck{view: d.Start.Mandate.BoundView(), onRead: func() {}}, Service: &orchestration.Service{Auth: b, Admission: b, Gateway: b, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+			ok, err := w.runTableReviewEffect(ctx, d.AnalysisID, i, now.Add(time.Minute))
+			if !ok || err != nil || len(b.calls) != 1 || store.job.Effect.Sent != tc.Uncertain || store.due.After(now) != tc.Wait || (store.code == "") != tc.Wait {
+				t.Fatalf("calls=%d sent=%t due=%v code=%s err=%v", len(b.calls), store.job.Effect.Sent, store.due, store.code, err)
 			}
 		})
 	}

@@ -44,6 +44,7 @@ type ClientCredentialsTokenSource struct {
 	clock      func() time.Time
 	scope      string
 	leafHash   string
+	audience   string
 	baseScopes string
 }
 
@@ -66,7 +67,10 @@ type csvTokenWait struct {
 func (*csvTokenWait) Error() string { return "CSV workload credential temporarily unavailable" }
 
 // Private routes share the TLS transport, never bearer credentials across scopes.
-func (c *GatewayClient) EnableCSVPrivate(endpoint, caFile, certFile, keyFile string) error {
+func (c *GatewayClient) EnableCSVPrivate(endpoint, caFile, certFile, keyFile, audience string) error {
+	if audience == "" || strings.ContainsAny(audience, " \t\n\r") {
+		return errors.New("private CSV requires a single Gateway audience")
+	}
 	u, err := governed(endpoint)
 	base, ok := c.TokenSource.(*ClientCredentialsTokenSource)
 	if err != nil || u.Scheme != "https" || u.ForceQuery || !ok || base.endpoint.Scheme != "https" || caFile == "" || certFile == "" || keyFile == "" {
@@ -85,7 +89,7 @@ func (c *GatewayClient) EnableCSVPrivate(endpoint, caFile, certFile, keyFile str
 	for _, scope := range []string{csvPinScope, "ouf.managed-source.onboarding.create", "ouf.managed-source.onboarding.review.prepare", "ouf.managed-source.onboarding.read", "ouf.semantic.discovery", "ouf.semantic.consultation.read"} {
 		c.csvTokens[scope] = &ClientCredentialsTokenSource{
 			endpoint: base.endpoint, clientID: base.clientID, secretFile: base.secretFile, clock: base.clock,
-			client: client, scope: scope, leafHash: base64.RawURLEncoding.EncodeToString(digest[:]),
+			client: client, scope: scope, audience: audience, leafHash: base64.RawURLEncoding.EncodeToString(digest[:]),
 		}
 	}
 	return nil
@@ -241,14 +245,14 @@ func (s *ClientCredentialsTokenSource) csvExpiry(token string, identity orchestr
 	sub, _ := claims["sub"].(string)
 	if source || client != s.clientID || claims["ouf_actor_type"] != "SERVICE" || strings.TrimSpace(sub) == "" ||
 		claims["scope"] != s.scope || identity.TenantID == "" || claims["tenant_id"] != identity.TenantID ||
-		identity.Audience == "" || identity.Issuer != "" && claims["iss"] != identity.Issuer {
+		s.audience == "" || !slices.Contains(strings.Fields(identity.Audience), s.audience) || identity.Issuer != "" && claims["iss"] != identity.Issuer {
 		return time.Time{}
 	}
 	if id, present := claims["client_id"]; present && id != s.clientID {
 		return time.Time{}
 	}
 	aud, _ := claims["aud"].([]any)
-	if claims["aud"] != identity.Audience && !slices.Contains(aud, any(identity.Audience)) {
+	if claims["aud"] != s.audience && !slices.Contains(aud, any(s.audience)) {
 		return time.Time{}
 	}
 	if proof, present := claims["cnf"]; present {

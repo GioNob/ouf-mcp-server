@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/http"
+
 	"slices"
 	"strconv"
 	"time"
@@ -93,7 +93,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		return finish(time.Time{}, "TABLE_CATALOG_CHANGED")
 	}
 	if !now.Before(cutoff) {
-		return finish(now.Add(5*time.Second), "")
+		return finishTablePause(finish, job, time.Time{}, now)
 	}
 	call, cancel := context.WithTimeout(WithBatchMandateGateway(ctx, w.Mandates), min(batchCallTime, cutoff.Sub(now)))
 	defer cancel()
@@ -109,7 +109,13 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		// An unavailable authority is retryable only with a classified owner response.
 		return finishTableReviewFailure(finish, job, mandateObservation(err), err, w.now())
 	}
-	tool, args, key, mutating, err := tableReviewRequest(job, w.now())
+	resumeOp := orchestration.ResumeReview
+	if prior.Stage == "ADOPT" {
+		resumeOp = orchestration.ResumeAdoption
+	}
+	resume := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: resumeOp, PriorUnknown: prior.Sent, Now: w.now()})
+	lookup := resume.Action == orchestration.Lookup
+	tool, args, key, mutating, err := reviewRequestFor(job, w.now(), resume.Action)
 	if err != nil {
 		if errors.Is(err, ErrTableAssessmentExpired) && tableReviewCandidate(job) != nil {
 			return finish(time.Time{}, TableAssessBindingStale)
@@ -125,48 +131,39 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		}
 		return true, err
 	}
-	result, callErr := w.callTableReview(call, i, sum, job.Draft.Start.Epoch, tool, args, key, adoptionContext(job))
+	result, callErr := w.executeTableReview(call, i, sum, job.Draft.Start.Epoch, tool, args, key, false, lookup, adoptionContext(job))
+	decision := result.Decision
+	if decision.Action == orchestration.ReadReceipt {
+		tool, args, key, mutating, err = reviewRequestFor(job, w.now(), decision.Action)
+		if err != nil {
+			return finish(time.Time{}, TableErrorCode(err))
+		}
+		result, callErr = w.callTableReview(call, i, sum, job.Draft.Start.Epoch, tool, args, key)
+		decision = result.Decision
+		prior.Sent = true
+	}
 	at := w.now()
 	if !at.Before(job.Effect.Started.Add(batchBudget)) {
 		return finish(time.Time{}, "RETRY_BUDGET_EXHAUSTED")
 	}
-	if result.Problem != nil && result.Problem.Code == TableBatchDisabled {
-		job.Effect.Sent = false
-		return finish(time.Time{}, TableBatchDisabled)
+	if decision.Action == "" {
+		op := orchestration.ReadOwner
+		if mutating {
+			op = orchestration.ReviewEffect
+		}
+		decision = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, PriorUnknown: prior.Sent, Now: at, Result: result, Err: callErr})
 	}
-	if tool == "semantic.discovery.adopt" && callErr != nil {
-		// The same decision controls the interactive call and queued effect.
-		var paused *BatchMandateError
-		job.Effect.Sent = errors.Is(callErr, ErrTableAdoptionReceiptRequired)
-		if job.Effect.Sent || errors.As(callErr, &paused) && result.Observation.Due.After(at) {
-			due := maxTime(result.Observation.Due, at.Add(batchBackoff(job.Effect.Attempts)))
-			if job.Effect.Attempts >= MaxRetryAttempts || !due.Before(job.Effect.Started.Add(batchBudget)) {
-				return finish(time.Time{}, "RETRY_BUDGET_EXHAUSTED")
-			}
-			return finish(due, "")
+	if decision.Action != orchestration.Accept && decision.Action != orchestration.Proceed {
+		if mutating {
+			job.Effect.Sent = decision.Uncertain || decision.HoldBinding
 		}
-		return finish(time.Time{}, TableErrorCode(callErr))
-	}
-	if result.Replay {
-		if !mutating {
-			return finish(time.Time{}, "OUTCOME_REQUIRES_RECONCILIATION")
+		if decision.Action == orchestration.Wait {
+			return finishTablePause(finish, job, decision.Due, at)
 		}
-		return finish(at, "") // The next attempt reconciles by owner receipt or context.
-	}
-	if callErr != nil || result.Problem != nil {
-		if mutating && result.Observation.Status == http.StatusTooManyRequests {
-			job.Effect.Sent = false
+		if decision.Diagnosis != nil {
+			return finish(time.Time{}, TableErrorCode(decision.Diagnosis))
 		}
-		if mutating && job.Effect.Sent && result.Observation.Reason != "RETRY_WINDOW_UNAVAILABLE" &&
-			(errors.Is(callErr, orchestration.ErrIdempotencyOutcomeUnknown) ||
-				result.Observation.Reason == "OWNER_TIMEOUT" || result.Observation.Status == http.StatusServiceUnavailable) {
-			due := maxTime(result.Observation.Due, at.Add(batchBackoff(job.Effect.Attempts)))
-			if job.Effect.Attempts >= MaxRetryAttempts || !due.Before(job.Effect.Started.Add(batchBudget)) {
-				return finish(time.Time{}, "RETRY_BUDGET_EXHAUSTED")
-			}
-			return finish(due, "")
-		}
-		return finishTableReviewFailure(finish, job, result.Observation, callErr, at)
+		return finish(time.Time{}, reviewFailureCode(result.Observation, callErr))
 	}
 	code := tableReviewResponse(&job, prior.Sent, result.Body)
 	if code != "" {
@@ -181,18 +178,34 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 }
 
 func finishTableReviewFailure(finish func(time.Time, string) (bool, error), job TableReviewJob, obs orchestration.OwnerObservation, err error, now time.Time) (bool, error) {
-	if mandateTransient(obs) || batchTransient(obs) && obs.Code == "OWNER_REQUEST_FAILED" {
-		due := maxTime(obs.Due, now.Add(batchBackoff(job.Effect.Attempts)))
-		if job.Effect.Attempts >= MaxRetryAttempts || !due.Before(job.Effect.Started.Add(batchBudget)) {
-			return finish(time.Time{}, "RETRY_BUDGET_EXHAUSTED")
-		}
-		return finish(due, "")
+	decision := ownerDecision(orchestration.Mandate, obs, err, now)
+	if decision.Action == orchestration.Wait {
+		return finishTablePause(finish, job, decision.Due, now)
 	}
+	return finish(time.Time{}, reviewFailureCode(obs, err))
+}
+
+func finishTablePause(finish func(time.Time, string) (bool, error), job TableReviewJob, due, now time.Time) (bool, error) {
+	started := job.Effect.Started
+	if started.IsZero() {
+		started = now
+	}
+	d := orchestration.DecideAttempt(orchestration.AttemptEvent{
+		Operation: orchestration.Schedule, Now: now, SavedDue: due, Backoff: batchBackoff(job.Effect.Attempts),
+		Number: job.Effect.Attempts, Limit: MaxRetryAttempts, Deadline: started.Add(batchBudget),
+	})
+	if d.Action == orchestration.Stop {
+		return finish(time.Time{}, "RETRY_BUDGET_EXHAUSTED")
+	}
+	return finish(d.Due, "")
+}
+
+func reviewFailureCode(obs orchestration.OwnerObservation, err error) string {
 	code := obs.Code
 	if !batchGapCode.MatchString(code) || code == "SUCCEEDED" || code == "ANALYSIS_MANDATE_OUTCOME_UNVERIFIED" {
 		code = batchOwnerFailure(obs, err)
 	}
-	return finish(time.Time{}, code)
+	return code
 }
 
 func tableEffectKey(job TableReviewJob, stage, scope string) string {
@@ -201,7 +214,13 @@ func tableEffectKey(job TableReviewJob, stage, scope string) string {
 	return nonce.String()
 }
 
-func tableReviewRequest(job TableReviewJob, now time.Time) (tool string, args map[string]any, key string, mutation bool, err error) {
+func tableReviewRequest(job TableReviewJob, now time.Time) (string, map[string]any, string, bool, error) {
+	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeReview, PriorUnknown: job.Effect.Sent, Now: now})
+	return reviewRequestFor(job, now, d.Action)
+}
+
+func reviewRequestFor(job TableReviewJob, now time.Time, action orchestration.AttemptAction) (tool string, args map[string]any, key string, mutation bool, err error) {
+	reopening := action == orchestration.Lookup
 	effect := job.Effect
 	key = tableEffectKey(job, effect.Stage, strconv.Itoa(job.Ordinal))
 	if effect.Stage == "ADD" || effect.Stage == "VALIDATE" {
@@ -213,7 +232,7 @@ func tableReviewRequest(job TableReviewJob, now time.Time) (tool string, args ma
 	if effect.Stage == "RESUBMIT" || job.Draft.Start.CSV != nil && effect.Stage == "ADOPT" && effect.CommandKey != "" {
 		key = effect.CommandKey
 	}
-	if effect.Sent {
+	if action == orchestration.ReadReceipt {
 		args = map[string]any{"commandKey": key}
 		if effect.Stage == "ADD" || effect.Stage == "SUBMIT" {
 			args = map[string]any{"reviewContextRef": job.Draft.AnalysisID}
@@ -228,7 +247,7 @@ func tableReviewRequest(job TableReviewJob, now time.Time) (tool string, args ma
 		return "semantic.proposal.read", map[string]any{"reviewContextRef": job.Draft.AnalysisID}, "", false, nil
 	case "ADOPT":
 		candidate := tableReviewCandidate(job)
-		if candidate == nil || candidate.Verdict != "FIT" || !now.Before(candidate.ExpiresAt) {
+		if candidate == nil || candidate.Verdict != "FIT" || !reopening && !now.Before(candidate.ExpiresAt) {
 			return "", nil, "", false, ErrTableAssessmentExpired
 		}
 		binding := tableAssessmentBinding(job.Draft.Start, job.Draft.RowClass.ClassRef, job.Draft.CatalogHash)
@@ -263,7 +282,7 @@ func tableReviewRequest(job TableReviewJob, now time.Time) (tool string, args ma
 }
 
 var ErrTableAssessmentExpired = errors.New("TABLE_ASSESSMENT_EXPIRED")
-var ErrTableAssessBindingStale = errors.New(TableAssessBindingStale)
+var ErrTableAssessBindingStale = orchestration.ErrStaleBinding
 
 type tableOwnerContext struct {
 	Kind, ReviewContextRef, ReviewBatchID, State, SuccessorBatchID string
@@ -495,10 +514,10 @@ func adoptionContext(job TableReviewJob) json.RawMessage {
 }
 
 func (w BatchWorker) callTableReview(ctx context.Context, i orchestration.Identity, sum, epoch, tool string, args map[string]any, key string, contexts ...json.RawMessage) (orchestration.Result, error) {
-	return w.executeTableReview(ctx, i, sum, epoch, tool, args, key, false, contexts...)
+	return w.executeTableReview(ctx, i, sum, epoch, tool, args, key, false, false, contexts...)
 }
 
-func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Identity, sum, epoch, tool string, args map[string]any, key string, csvPublication bool, contexts ...json.RawMessage) (orchestration.Result, error) {
+func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Identity, sum, epoch, tool string, args map[string]any, key string, csvPublication, lookupOnly bool, contexts ...json.RawMessage) (orchestration.Result, error) {
 	var tc json.RawMessage
 	if len(contexts) > 0 && (tool == TableAssess || tool == "semantic.discovery.adopt") {
 		tc = contexts[0]
@@ -545,7 +564,7 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		key = uuid.NewString()
 	}
 	invocation := orchestration.Invocation{
-		CSVPublication: csvPublication, TableContext: tc, Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
+		LookupOnly: lookupOnly, CSVPublication: csvPublication, TableContext: tc, Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
 		Owner: cap.Owner, OperationClass: cap.OperationClass, GatewayBindingRef: cap.GatewayBindingRef, Arguments: raw, IdempotencyKey: key,
 		CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold,
 		BudgetProfile: budgetProfile, Timeout: min(batchCallTime, time.Duration(cost.HardMaxElapsedMs)*time.Millisecond),
@@ -566,8 +585,8 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 	}
 	result, err := w.Service.Call(ctx, invocation)
 	if err == nil && csvPublication && result.Problem != nil {
-		if refusal := CSVRejection(0, result.Problem.Status, result.Problem.Code); refusal != nil {
-			return result, refusal
+		if decision := ownerDecision(orchestration.ReadOwner, result.Observation, err, w.now()); decision.Diagnosis != nil {
+			return result, decision.Diagnosis
 		}
 	}
 	return result, err
@@ -589,41 +608,25 @@ func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invoc
 			end = obs.At.Add(batchBudget)
 		}
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{
-			Operation: op, Result: result, Err: err, Now: now,
+			Operation: op, Result: result, Err: err, Now: now, Historical: len(in.TableContext) == 0, Reopening: in.LookupOnly,
 			Number: n, Limit: MaxRetryAttempts, Deadline: end, Timeout: in.Timeout,
 		})
+		result.Decision = decision
+		obs.Due = decision.Due
+		result.Observation = obs
 		switch decision.Action {
 		case orchestration.Accept:
 			return result, nil
-		case orchestration.ReadReceipt:
-			return result, ErrTableAdoptionReceiptRequired
-		case orchestration.Wait:
-			obs.Due = decision.Due
-			if obs.Reason == "" {
-				obs.Reason = "TRANSIENT_OWNER_WAIT"
-			}
-			result.Observation = obs
-			if op == orchestration.Adopt && decision.Uncertain {
-				return result, ErrTableAdoptionReceiptRequired
-			}
-			return result, &BatchMandateError{Observation: obs}
 		case orchestration.Retry:
-			if len(in.TableContext) == 0 || result.AttemptID == uuid.Nil {
-				return result, ErrConflict
-			}
 			in.CorrelationID = uuid.NewString()
 		default:
 			if decision.Diagnosis != nil {
 				return result, decision.Diagnosis
 			}
-			if err != nil {
+			if err != nil && decision.Action != orchestration.Wait {
 				return result, err
 			}
-			// A terminal problem may also contain Retry-After. Only Wait can
-			// issue a timed continuation.
-			obs.Due = time.Time{}
-			result.Observation = obs
-			return result, &BatchMandateError{Observation: obs}
+			return result, &BatchMandateError{Observation: obs, Action: decision.Action}
 		}
 	}
 	return orchestration.Result{}, ErrCapacity

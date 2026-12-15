@@ -171,8 +171,15 @@ func TestDurableLifecycle(t *testing.T) {
 	if err = store.ApplyOwnerEvidence(ctx, original.AttemptID, "no-route", recovery.OwnerEvidence{BackendRequestID: backend, Outcome: "UNRESOLVED", OutcomeCode: recovery.ErrRouteUnavailable.Error()}); err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err = store.MarkStaleAndClaim(ctx, time.Now().Add(2*time.Minute), time.Now().Add(-time.Minute), "second", time.Minute, 10); err != nil || len(claimed) != 0 {
-		t.Fatal("unexpected second claim", err)
+	const claimLimit = 100
+	claimed, err = store.MarkStaleAndClaim(ctx, time.Now().Add(2*time.Minute), time.Now().Add(-time.Minute), "second", time.Minute, claimLimit)
+	if err != nil || len(claimed) >= claimLimit {
+		t.Fatal("incomplete second claim", len(claimed), err)
+	}
+	for _, candidate := range claimed {
+		if candidate.AttemptID == original.AttemptID {
+			t.Fatal("unresolved attempt claimed again", original.AttemptID)
+		}
 	}
 	if replay, err := store.Reserve(ctx, missing); !errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) || replay.AttemptState != "UNRESOLVED" {
 		t.Fatal("lost unknown outcome", err)

@@ -95,9 +95,26 @@ const csvReadScope = "ouf.onboarding.row-model.pin.read"
 
 func TestCSVPrivateGrantBinding(t *testing.T) {
 	now := time.Now()
-	s := &ClientCredentialsTokenSource{clientID: "mcp", scope: csvReadScope, leafHash: "bound"}
+	s := &ClientCredentialsTokenSource{clientID: "mcp", scope: csvReadScope, leafHash: "bound", audience: "gateway"}
 	i := privateRead(orchestration.RowPin).Identity
 	i.Issuer = "issuer"
+	i.Audience = "account gateway other"
+	for _, tc := range []struct {
+		aud   any
+		valid bool
+	}{
+		{"gateway", true}, {[]string{"account", "gateway"}, true}, {"account", false}, {[]string{"other", "account"}, false}, {i.Audience, false},
+	} {
+		raw, _ := json.Marshal(map[string]any{"iss": "issuer", "azp": "mcp", "sub": "service", "ouf_actor_type": "SERVICE", "tenant_id": i.TenantID, "scope": csvReadScope, "aud": tc.aud, "exp": now.Add(time.Minute).Unix()})
+		token := "test." + base64.RawURLEncoding.EncodeToString(raw) + ".test"
+		s.token, s.expiresAt = token, now.Add(time.Minute)
+		s.clock = func() time.Time { return now }
+		_, err := s.tokenFor(t.Context(), i)
+		if (!s.csvExpiry(token, i, now).IsZero()) != tc.valid || (err == nil) != tc.valid {
+			t.Error("service audience", tc.aud)
+		}
+	}
+	i.Audience = "gateway"
 	for name, invalid := range map[string]any{
 		"scope": csvReadScope + " other", "tenant_id": "other", "aud": "other", "iss": "other",
 		"azp": "other", "client_id": "other", "ouf_actor_type": "HUMAN", "source_id": nil,
@@ -248,7 +265,7 @@ func TestCSVPrivatePin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = c.EnableCSVPrivate(server.URL, ca, certFile, keyFile); err != nil {
+	if err = c.EnableCSVPrivate(server.URL, ca, certFile, keyFile, "gateway"); err != nil {
 		t.Fatal(err)
 	}
 	for n, op := range []orchestration.RowOperation{orchestration.RowPin, orchestration.RowSource, orchestration.RowPin} {
@@ -294,7 +311,7 @@ func TestCSVPrivatePin(t *testing.T) {
 	if out, err := c.Execute(t.Context(), privateRead(orchestration.RowPin), time.Second); err != nil || out.Status != 200 || grants.Load() != 3 {
 		t.Error("could not resume", err)
 	}
-	if err := c.EnableCSVPrivate(server.URL, ca, ca, keyFile); err == nil {
+	if err := c.EnableCSVPrivate(server.URL, ca, ca, keyFile, "gateway"); err == nil {
 		t.Error("accepted a different workload certificate")
 	}
 	var log bytes.Buffer

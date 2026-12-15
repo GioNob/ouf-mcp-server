@@ -38,6 +38,9 @@ func (l *Ledger) Reserve(_ context.Context, r orchestration.AdmissionRequest) (o
 		d.Replay = true
 		return d, nil
 	}
+	if r.LookupOnly {
+		return orchestration.AdmissionDecision{}, orchestration.ErrAttemptNotFound
+	}
 	e := &entry{r.RequestHash, orchestration.AdmissionDecision{AttemptID: r.AttemptID, AttemptState: "ADMITTED"}}
 	l.claims[k], l.byID[r.AttemptID] = e, e
 	return e.AdmissionDecision, nil

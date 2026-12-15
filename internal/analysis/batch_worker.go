@@ -356,7 +356,7 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 				return []BatchWorkResult{next}, time.Time{}, nil
 			}
 			if prior.AttemptState == "SUCCEEDED" ||
-				((prior.AttemptState == "FAILED" || prior.Observation.Status >= 400) && !batchTransient(prior.Observation)) {
+				((prior.AttemptState == "FAILED" || prior.Observation.Status >= 400) && ownerDecision(orchestration.Mandate, prior.Observation, nil, w.now()).Action != orchestration.Wait) {
 				return batchBlock(job, batchOwnerFailure(prior.Observation, nil)), time.Time{}, nil
 			}
 			if prior.Observation.Due.After(w.now()) {
@@ -646,10 +646,12 @@ func batchBlock(job BatchWork, code string) []BatchWorkResult {
 	return results
 }
 
-func batchTransient(obs orchestration.OwnerObservation) bool {
-	return obs.Reason == "OWNER_TIMEOUT" || obs.Status == http.StatusTooManyRequests || obs.Status == http.StatusServiceUnavailable || obs.Status == http.StatusRequestTimeout
+func batchOwnerCode(obs orchestration.OwnerObservation, err error) string {
+	if !batchGapCode.MatchString(obs.Code) || obs.Code == "SUCCEEDED" || obs.Code == "OWNER_OUTCOME_UNCERTAIN" {
+		return batchOwnerFailure(obs, err)
+	}
+	return obs.Code
 }
-
 func batchOwnerFailure(obs orchestration.OwnerObservation, err error) string {
 	switch {
 	case errors.Is(err, ErrEpochChanged):
@@ -687,7 +689,14 @@ func (w BatchWorker) delay(job BatchWork, r orchestration.Result, err error, for
 			metric = "429_SEMANTIC_CODE"
 		}
 	}
-	if r.Observation.Reason == "RETRY_WINDOW_UNAVAILABLE" || (!batchTransient(r.Observation) && forced.IsZero()) {
+	decision := r.Decision
+	if decision.Action == "" {
+		decision = ownerDecision(orchestration.Mandate, r.Observation, err, w.now())
+	}
+	if !forced.IsZero() {
+		decision = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: r, Now: w.now(), SavedDue: forced})
+	}
+	if decision.Action != orchestration.Wait {
 		results := batchBlock(job, batchOwnerFailure(r.Observation, err))
 		results[0].TrafficMetric = metric
 		return results, time.Time{}, nil
@@ -704,8 +713,9 @@ func (w BatchWorker) delay(job BatchWork, r orchestration.Result, err error, for
 		if !forced.IsZero() {
 			floor = forced
 		}
-		due := maxTime(floor, r.Observation.Due)
-		if r.Observation.Status == 429 || r.Observation.Status == 503 {
+		schedule := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Now: now, SavedDue: maxTime(floor, r.Observation.Due), Number: attempts, Limit: MaxRetryAttempts, Deadline: started.Add(batchBudget)})
+		due := schedule.Due
+		if decision.PauseRoute {
 			pause = maxTime(pause, due)
 		}
 		next := batchPending(col, job.Stage, due)
@@ -715,7 +725,7 @@ func (w BatchWorker) delay(job BatchWork, r orchestration.Result, err error, for
 				next.WaitReason = r.Observation.Code
 			}
 		}
-		if attempts >= MaxRetryAttempts || !due.Before(started.Add(batchBudget)) {
+		if schedule.Action == orchestration.Stop {
 			next = batchBlocked(col, "RETRY_BUDGET_EXHAUSTED")
 		}
 		next.RetryStarted, next.RetryAttempts = started, attempts

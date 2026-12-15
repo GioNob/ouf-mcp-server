@@ -10,6 +10,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/attemptledger"
 	"github.com/google/uuid"
 )
 
@@ -22,6 +23,9 @@ type csvDispatch struct {
 
 func (g csvDispatch) Dispatch(_ context.Context, req BatchMandateDispatch, _ int64) (orchestration.GatewayResponse, string, error) {
 	t := g.t
+	if r, ok := g.reply["response"].(orchestration.GatewayResponse); ok {
+		return r, "", nil
+	}
 	if code, ok := g.reply["transient"].(string); ok {
 		return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: code}, RetryAfter: "20"}, "", nil
 	}
@@ -147,6 +151,45 @@ func TestCSVWorkerClassAndAssessment(t *testing.T) {
 		t.Error("oversized rowClass persisted")
 	}
 	col = TableWorkItem{Ordinal: 0, Name: items[0].Name, State: TableWorkState{Stage: TableAssess, Options: []TableWorkOption{{TermRef: pub.SemanticID, Publication: pub}}}}
+	for _, tc := range attemptledger.Cases {
+		t.Run(tc.Code+tc.After, func(t *testing.T) {
+			r := attemptledger.Response(tc.Status, tc.Code, tc.After)
+			obs := orchestration.ObserveOwner(r, nil, now)
+			for _, op := range []orchestration.AttemptOperation{orchestration.Assess, orchestration.Mandate, orchestration.Adopt, orchestration.Propose} {
+				d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Now: now, Result: orchestration.Result{Observation: obs, Problem: r.Problem}})
+				if (d.Action == orchestration.Wait) != tc.Wait || d.Uncertain != (op != orchestration.Mandate && tc.Uncertain) {
+					t.Errorf("%s: %+v", op, d)
+				}
+				if op == orchestration.Propose && (tc.Status == 409 && d.Diagnosis != ErrConflict || tc.Status == 403 && d.Diagnosis != ErrScope) {
+					t.Error("wrong proposal diagnosis", d)
+				}
+			}
+			got := run(col, csvObject{"response": r})
+			if got.Due.After(now) != tc.Wait || (got.BlockCode == "") != tc.Wait {
+				t.Error("deferred assessment", got.Due, got.BlockCode)
+			}
+			control := &mandateMatrixStore{}
+			gateway := failedMandate{failure: &BatchMandateError{Observation: obs}}
+			worker := BatchWorker{Manifest: snap, Mandates: gateway, Now: func() time.Time { return now }}
+			jobControl := BatchMandateControl{Started: now, Attempts: 1, Mandate: BatchMandate{State: "PENDING"}}
+			if err := worker.runMandateControl(t.Context(), control, jobControl); err != nil || control.due.After(now) != tc.Wait {
+				t.Errorf("mandate control %s %v", control.due, err)
+			}
+			paused := col
+			paused.State.Started = now
+			paused.State.Attempts = 1
+			job.Columns = []TableWorkItem{paused}
+			out, err := worker.tableWork(t.Context(), store, job, BatchLimits{})
+			if err != nil || len(out) != 1 || out[0].Due.After(now) != tc.Wait {
+				t.Errorf("mandate read %v %v", out, err)
+			}
+			var due time.Time
+			finishTableReviewFailure(func(at time.Time, _ string) (bool, error) { due = at; return true, nil }, TableReviewJob{Effect: TableReviewEffect{Attempts: 1, Started: now}}, obs, nil, now)
+			if due.After(now) != tc.Wait {
+				t.Error("review", due)
+			}
+		})
+	}
 	assessment := csvObject{"verdict": "FIT", "assessRef": uuid.NewString(), "bindingHash": strings.Repeat("f", 64), "expiresAt": now.Add(time.Hour), "evidence": []any{csvObject{"code": "IDENTITY_TRANSFORM", "ordinal": 0, "details": csvObject{"version": 1}}}, "gaps": []any{}, "reasonCodes": []string{}}
 	res = run(col, assessment)
 	if res.Disposition.Kind != "PUBLISHED" || res.Disposition.Preferred.Origin.TermRef != pub.RevisionID {
@@ -181,4 +224,26 @@ func TestCSVVocabularyPropertyFromOrigin(t *testing.T) {
 	if res.Disposition.Publication != p {
 		t.Fatal("lost published option", res.BlockCode)
 	}
+}
+
+type mandateMatrixStore struct {
+	batchMandateWorkerStore
+	due time.Time
+}
+
+func (s *mandateMatrixStore) FinishBatchMandateControl(_ context.Context, _ BatchMandateControl, _ string, due time.Time) error {
+	s.due = due
+	return nil
+}
+
+type failedMandate struct {
+	BatchMandateGateway
+	failure error
+}
+
+func (g failedMandate) Issue(context.Context, BatchMandateIssue) (BatchMandateView, error) {
+	return BatchMandateView{}, g.failure
+}
+func (g failedMandate) Read(context.Context, BatchMandateKey) (BatchMandateView, error) {
+	return BatchMandateView{}, g.failure
 }

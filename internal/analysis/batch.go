@@ -258,7 +258,7 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	}
 	prepared, err := gateway.Prepare(ctx, proof)
 	if err != nil {
-		return BatchStart{}, err
+		return BatchStart{}, openingFailure(err, dynamic)
 	}
 	binding, valid := DecodeBatchStartBinding(prepared.StartBinding)
 	if !ValidBatchHash(epoch) || !ValidBatchAttempt(prepared.Ref) || prepared.Generation != 1 || prepared.Version != 0 ||
@@ -277,7 +277,7 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		}
 		csv, err = c.openCSV(ctx, i, requested, epoch, checksum)
 		if err != nil {
-			return BatchStart{}, err
+			return BatchStart{}, openingFailure(err, true)
 		}
 		contracts, catalogHash = rowV2Contracts(), csv.catalog()
 	} else if schema || unit != nil && unit.UnitRef == "table:0" {
@@ -485,11 +485,11 @@ func (c Coordinator) readOwnedProfilePage(ctx context.Context, i orchestration.I
 		return nil, err
 	}
 	if r.Problem != nil {
-		switch r.Problem.Status {
-		case http.StatusForbidden:
+		switch {
+		case r.Problem.Status == http.StatusForbidden:
 			return nil, &OwnerDenial{ReasonCode: r.Problem.Code, CapabilityID: preview.CapabilityID, PolicyVersion: r.Problem.PolicyVersion}
-		case http.StatusTooManyRequests, http.StatusServiceUnavailable:
-			return nil, ErrUnavailable
+		case ownerDecision(orchestration.ReadOwner, r.Observation, err, time.Now()).Action == orchestration.Wait:
+			return nil, &BatchMandateError{Observation: r.Observation, Action: orchestration.Wait}
 		}
 		if unit != nil {
 			if err := OwnerUnitError(r.Problem.Code); err != nil {

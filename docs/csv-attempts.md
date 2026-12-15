@@ -1,5 +1,32 @@
 # Tentativi MCP per le tabelle CSV
 
+## Censimento dei punti di scelta in 105-g
+
+| Percorso | Chiamanti e scelta da governare |
+|---|---|
+| Apertura | `StartBatch`, `issueBatchMandate` e ramo BatchMode di `kernel/profile_analysis.go` propagano l'attesa M8. `openCSVCommand`, `csvAttempt` e `openCSV` riaprono il tentativo, attendono, fermano o leggono la pratica. |
+| Registro | `orchestration.Service.Call` registra rifiuto, consegna incerta e limite temporale. `postgres.Store.Reserve` restituisce il tentativo salvato. `ObserveOwner`, `GatewayClient.Execute`, `batchNetworkFailure` e `tokenFor` forniscono i fatti di trasporto. |
+| Mandato | `runMandateControl` (anche rilettura della versione), `checkBatchMandate`, `dispatchMandate`, `mandateFailure` e `delay` contano e salvano pausa o arresto. |
+| Scoperta differita | `tableWork`, `tableFailure`, `tableRetry` trattano verifica del mandato, letture e ripetizione dell'assessment. |
+| Pratica | `CSVStep` controlla la scadenza, verifica il mandato, legge pin, verifica e stato. `deliverCSV` controlla la proposta, riapre l'ammissione, riconcilia o ripete. `CSVNotVisible` riprende la verifica di visibilità. `CSVRevision.pause` e `checkDeadline` applicano il budget. |
+| Revisione differita | `runTableReviewEffect`, `tableReviewRequest`, `finishTableReviewFailure` e `executeTableReview` gestiscono invio, ripresa, lettura della ricevuta e stop. |
+| Semantic interattivo | `semanticAttempt`, `AssessTableTarget`, `AdoptTableAssessment`, `ReconcileTableAdoption` e `kernel.registerTableAssess` gestiscono ammissioni, attesa, diagnosi e ricevuta. `kernel.adoptTableAssessment` prende il vincolo con `BeginTableAdoption` e decide se chiamare `FinishTableAdoption`. |
+| Manutenzione | `internal/recovery/service.go` applica la prova del titolare, attende o sospende il recupero. |
+
+Il perimetro comprende le tabelle CSV e i rami XLSX condivisi. I protocolli autonomi delle decisioni per colonna (`decisionEffect`), di discovery senza bozza tabellare (`kernel/discovery_adoption.go`), di Source API e del modello di riga v1 hanno registri e contratti distinti.
+
+## Esecuzione e riavvio
+
+`Uncertain` conserva il dubbio sulla consegna. `Action` e `Due` autorizzano la prossima operazione e ne fissano il primo istante utile. `Diagnosis` alimenta la chat. Lo stop annulla la programmazione e può coesistere con un invio incerto. Il kernel applica `HoldBinding` anche in quel caso.
+
+Con una bozza già vincolata `ResolveTableAdoption` consulta le ammissioni in ordine con `LookupOnly`. La chiave, il soggetto e l'impronta devono corrispondere. La consultazione non crea un tentativo e non invia il comando. Un rifiuto IAM salvato libera il vincolo anche dopo l'interruzione del processo. Un 503 con finestra illeggibile conserva il vincolo anche dopo il passaggio da `RUNNING` a `UNKNOWN`. Solo `ReadReceipt` autorizza la lettura. Il worker differito applica la stessa scelta.
+
+Gli errori TLS e di configurazione restano permanenti anche se il Gateway indica 502 e fornisce un ritardo. Per la credenziale CSV, `MCP_CSV_GATEWAY_AUDIENCE` identifica il destinatario del Gateway privato per tutti gli scope configurati. Il valore predefinito è `ouf-api-gateway`. La verifica richiede quel valore esatto anche al riuso della credenziale.
+
+La [matrice condivisa](../internal/testutil/attemptledger/matrix.go) attraversa la tabella, i worker, la proposta e il vincolo del kernel. La variante `Postgres` richiede un database isolato. [TestAttemptDecisionBoundary](../internal/orchestration/attempt_boundary_test.go) controlla i punti di esecuzione e le classificazioni locali nel codice Go.
+
+## Transizioni
+
 La funzione [DecideAttempt](../internal/orchestration/attempt.go) decide usando la stessa osservazione sia in diretta sia al riavvio. [TestAttemptTransitions e TestAttemptBudget](../internal/orchestration/attempt_test.go) coprono la tabella. Lo stato di consegna è distinto dalla fase della pratica.
 
 **K** identifica la richiesta del titolare. Cambiare l'ammissione locale non cambia K, gli argomenti o il contesto. **U** indica che un invio precedente resta senza prova. Durante un'attesa si conserva U. Per una proposta, `DispatchOpen` identifica il tentativo da riaprire e `EarlierUnknown` conserva U prima della prenotazione. Il solo `AttemptID` attesta l'ammissione locale.
@@ -16,6 +43,9 @@ La funzione [DecideAttempt](../internal/orchestration/attempt.go) decide usando 
 | Credenziale 429, 503 o timeout accertato prima dell'invio | Mai inviato con certezza oppure U, in attesa | K, stessa richiesta dopo T | Un tentativo, conserva T | Attendo la disponibilità del servizio. |
 | Ammissione temporaneamente negata o registro con prova di mancato invio | Mai inviato con certezza oppure U | K, riprendi dopo la finestra | Nessun invio aggiuntivo durante la pausa | Attendo la prossima finestra. |
 | Titolare 429 | In attesa, conserva U | K, stessa richiesta | Rispetta T, un tentativo | Servizio temporaneamente occupato. |
+| XLSX storico, adopt 429 alla ripresa | Rifiuto registrato | K, nessuna nuova ammissione CSV | Nessun nuovo invio | Conserva il codice del titolare. |
+| PROPOSE, 409 o 403 del titolare | Sospeso, conserva U | K ferma, stessa diagnosi nel replay | Stop | Conflitto con rilettura della bozza o diniego di accesso. |
+| Apertura CSV, M8 503 per orologio | In attesa | Stesso comando e stessa chiave | Almeno 5 secondi, rispetta T | CSV_OPENING_WAIT. |
 | Titolare indisponibile dopo l'invio, risposta interrotta o timeout | Inviato con esito ignoto | K, riconcilia la proposta se già legata al lotto, ripeti assess, leggi la ricevuta per adopt | T, un tentativo | Controllo l'esito della richiesta. |
 | PROPOSE, formato 400, 413 o 422 riconosciuto, anche `CSV_REQUEST_SHAPE_REJECTED` nel replay, senza U | Rifiutato prima dell'effetto | Correzione con nuova chiave, stessa revisione del titolare | Tentativo chiuso | Rileggo la bozza per correggerla. |
 | Stesso rifiuto con U, oppure 422 generico | Esito ignoto conservato, sospeso | K bloccata, nessuna correzione automatica | Stop | Esito da verificare. |

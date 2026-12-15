@@ -31,13 +31,13 @@ const MaxRetainedBytes = 64 << 20
 const MaxRetryAttempts = 128
 
 var ErrInvalid = errors.New("ANALYSIS_INPUT_INVALID")
-var ErrScope = errors.New("ANALYSIS_NOT_FOUND_OR_SCOPE_CHANGED")
+var ErrScope = orchestration.ErrAnalysisScope
 var ErrPolicyUnchanged = errors.New("POLICY_UNCHANGED")
 var ErrEpochChanged = errors.New("ANALYSIS_POLICY_EPOCH_CHANGED")
 var ErrNotFound = errors.New("ANALYSIS_NOT_FOUND")
 var ErrReplanState = errors.New("ANALYSIS_REPLAN_NOT_ALLOWED")
 var ErrKeyReuse = errors.New("IDEMPOTENCY_KEY_REUSE")
-var ErrConflict = errors.New("ANALYSIS_REVISION_CONFLICT")
+var ErrConflict = orchestration.ErrRevisionConflict
 var ErrCapacity = orchestration.ErrAttemptBudget
 var ErrCSVShape = orchestration.ErrCSVShape
 var ErrServiceCredential = orchestration.ErrServiceCredential

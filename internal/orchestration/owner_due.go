@@ -147,6 +147,8 @@ func ObserveOwner(response GatewayResponse, callErr error, now time.Time) OwnerO
 	var floor time.Time
 	var timeout net.Error
 	switch {
+	case errors.Is(callErr, ErrTransportPermanent):
+		o.Code = ErrTransportPermanent.Error()
 	case errors.As(callErr, &timeout) && timeout.Timeout():
 		o.Code, o.Reason = "OWNER_NETWORK_INTERRUPTED", "OWNER_TIMEOUT"
 		floor = now.Add(time.Duration(PollIntervalSeconds) * time.Second)

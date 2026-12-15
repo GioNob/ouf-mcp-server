@@ -360,7 +360,10 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		}
 		if e != nil && !errors.Is(e, analysis.ErrServiceCredential) {
 			out, _, err := batchNetworkFailure(e)
-			out.CredentialWait = err == nil
+			if err != nil {
+				return rejectedRequest(ctx, in, endpoint.Path, 0, http.StatusUnauthorized, analysis.ErrServiceCredential), nil
+			}
+			out.CredentialWait = true
 			return out, err
 		}
 	} else {
@@ -434,6 +437,7 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 			if _, _, err := batchNetworkFailure(e); err == nil {
 				return out, orchestration.ErrIdempotencyOutcomeUnknown
 			}
+			return out, orchestration.ErrTransportPermanent
 		}
 		if method == http.MethodGet || (csv || scope != "") && in.OperationClass == "READ" {
 			failure, _, err := batchNetworkFailure(e)

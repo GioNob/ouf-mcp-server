@@ -17,6 +17,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/GioNob/ouf-mcp-server/internal/testutil/attemptledger"
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
 )
 
@@ -94,7 +95,7 @@ func (s *csvStore) CSVSnapshot(_ context.Context, _ analysis.Scope, id, _ string
 	return s.draft, s.items, s.head, nil
 }
 func (s *csvStore) SaveCSV(_ context.Context, _ analysis.Scope, _ string, d analysis.TableDraft, prev *analysis.CSVRevision, next analysis.CSVRevision) error {
-	if s.dropRefusal && next.State == analysis.CSVRefused {
+	if s.dropRefusal && (next.State == analysis.CSVRefused || next.State == "HELD") {
 		s.dropRefusal = false
 		return context.Canceled
 	}
@@ -153,7 +154,7 @@ func (csvAuth) Authorize(_ context.Context, r orchestration.AuthorizationRequest
 	return orchestration.AuthorizationDecision{Allowed: slices.Contains(r.Identity.Scopes, r.CapabilityID), DecisionRef: "fixture"}, nil
 }
 func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
-	for _, scenario := range []string{"normal", "lost", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres"} {
+	for _, scenario := range []string{"matrix", "normal", "lost", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres"} {
 		t.Run(scenario, func(t *testing.T) {
 			lost := scenario == "lost"
 			rejected := scenario == "iam" || scenario == "oversize" || scenario == "refused" || scenario == "refused-after-crash"
@@ -191,6 +192,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			prop.RevisionID = uuid.NewString()
 			proposals, reads := 0, 0
 			var tokenKey string
+			var failure orchestration.GatewayResponse
 			snapshot, err := manifest.Load()
 			if err != nil {
 				t.Fatal(err)
@@ -216,6 +218,8 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					}
 				}
 				switch r.CapabilityID {
+				case "ouf.semantic.discovery.adopt", "ouf.semantic.proposal.read":
+					return failure, nil
 				case scopes[0]:
 					if rejectShape {
 						return orchestration.GatewayResponse{Status: 400, Problem: &orchestration.Problem{Status: 400}}, nil
@@ -256,6 +260,10 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					reads++
 					return batchDecisionOwnerReply(map[string]any{"semanticId": selected.SemanticID, "semanticVersion": selected.SemanticVersion, "revisionId": selected.RevisionID, "publicationSetId": selected.PublicationSetID, "artifactType": kind, "status": "ACTIVE"})
 				case scopes[5]:
+					if scenario == "matrix" {
+						proposals++
+						return failure, nil
+					}
 					check("analysisId", "batchId", "practiceRef", "commandKey", "expectedVersion", "basis")
 					canonical, _ := json.Marshal([]any{"PROPOSE", args})
 					if store.head.RequestHash != "sha256:"+analysis.BatchEvidenceHash(canonical) {
@@ -383,6 +391,15 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			b := analysis.BatchStartBinding{Mode: analysis.BatchMode, TableDiscoveryVersion: 1, CommandKey: key, StartRef: key, Installation: "fixture", Workload: "mcp", Issuer: identity.Issuer, Audience: identity.Audience, Subject: identity.PrincipalID, Tenant: doc.Tenant, Client: identity.ServicePrincipalID, Scope: signedScopes, AssetID: unitAsset, UnitProfileRef: &u, ProfileID: u.ProfileID, SchemaHash: strings.TrimPrefix(u.SchemaHash, "sha256:")}
 			b.TableMandate = true
 			ctx := analysis.WithBatchMandateGateway(t.Context(), &mandateTestIssuer{})
+			if scenario == "matrix" {
+				m8 := analysis.WithBatchMandateGateway(ctx, clockPrepare{&mandateTestIssuer{}})
+				now := time.Now()
+				_, err := coordinator.StartBatch(m8, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
+				var pause *analysis.CSVOpeningWait
+				if !errors.As(err, &pause) || pause.Due.Before(now.Add(5*time.Second)) || creates != 0 {
+					t.Errorf("M8 prepare: %v", err)
+				}
+			}
 			t.Run("invalid-shape", func(t *testing.T) {
 				rejectShape = true
 				_, err := coordinator.StartBatch(ctx, identity, unitAsset, "", "", key, testMandateBinding("start-proof", b), &u, analysis.BatchDiscoveryContext{TableDiscoveryVersion: 1})
@@ -440,6 +457,74 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				}
 				cmd := analysis.CSVCommand{Action: "PROPOSE", AnalysisID: start.ID, ExpectedRevision: 1, CommandKey: uuid.NewString(), Reading: analysis.CSVReading{Grain: doc.Plan.Grain, Dataset: doc.Plan.Roots["dataset"], Key: src.Projection.Header[:1], Reason: "unique"}}
 				bound := analysis.WithBatchMandateGateway(ctx, csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()})
+				if scenario == "matrix" {
+					for _, tc := range attemptledger.Cases {
+						t.Run(tc.Code+tc.After, func(t *testing.T) {
+							failure = attemptledger.Response(tc.Status, tc.Code, tc.After)
+							testAdoptionFence(t, bound, identity, *service, snapshot, store.draft, tc.Uncertain, tc.Code)
+							t.Run("Postgres", func(t *testing.T) {
+								testPostgresFence(t, bound, identity, *service, snapshot, store.draft, store.preview, tc.Uncertain)
+							})
+							if tc.Status != 403 && tc.Status != 409 {
+								store.head = nil
+								cmd.CommandKey = uuid.NewString()
+								cmd.ExpectedRevision = store.draft.Revision
+								calls := proposals
+								rev, err := coordinator.CSVStep(bound, identity, start, &cmd)
+								if proposals != calls+1 || rev.Due.After(time.Now()) != tc.Wait || (err == nil) != tc.Wait || (rev.Delivery == analysis.DeliveryUncertain) != tc.Uncertain {
+									t.Errorf("proposal: %s %s %v %v", rev.State, rev.Delivery, rev.Due, err)
+								}
+								return
+							}
+							want := analysis.ErrConflict
+							if tc.Status == 403 {
+								want = analysis.ErrScope
+							}
+							server, err := newWorkflowServer(nil, snapshot, make([]byte, 32))
+							if err != nil {
+								t.Fatal(err)
+							}
+							cap, _ := analysis.Find(snapshot, "source.analysis.read")
+							var schema jsonschema.Schema
+							if err = json.Unmarshal(cap.InputSchema, &schema); err != nil {
+								t.Fatal(err)
+							}
+							input, err := schema.Resolve(nil)
+							if err != nil {
+								t.Fatal(err)
+							}
+							server.tools[cap.ToolName] = registeredTool{capability: cap, input: input}
+							for _, crash := range []bool{false, true} {
+								store.head = nil
+								cmd.CommandKey = uuid.NewString()
+								cmd.ExpectedRevision = store.draft.Revision
+								store.dropRefusal = crash
+								calls := proposals
+								rev, err := coordinator.CSVStep(bound, identity, start, &cmd)
+								if crash {
+									if err != context.Canceled {
+										t.Fatal("missed crash", err)
+									}
+									store.head.Due = time.Time{}
+									rev, err = coordinator.CSVStep(bound, identity, start, nil)
+								}
+								_, savedErr := coordinator.CSVStep(bound, identity, start, &cmd)
+								if !errors.Is(savedErr, want) {
+									t.Errorf("saved proposal: %v", savedErr)
+								}
+								result := server.tableMCPError(bound, start.ID, err)
+								wire, _ := json.Marshal(result)
+								if !strings.Contains(string(wire), want.Error()) || strings.Contains(string(wire), "source.analysis.read") != (want == analysis.ErrConflict) {
+									t.Errorf("continuation: %.500s", wire)
+								}
+								if !errors.Is(err, want) || analysis.SafeError(err) != want.Error() || proposals != calls+1 || len(rev.Reasons) != 1 || rev.Reasons[0] != want.Error() {
+									t.Errorf("proposal crash=%t: %v %v", crash, err, rev.Reasons)
+								}
+							}
+						})
+					}
+					return
+				}
 				if scenario == "postgres" {
 					pg, err := postgres.Open(ctx, os.Getenv("MCP_TEST_DATABASE_URL"))
 					if err != nil {
@@ -676,5 +761,85 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 
 			}
 		})
+	}
+}
+
+type clockPrepare struct{ *mandateTestIssuer }
+
+func (clockPrepare) Prepare(context.Context, string) (analysis.BatchMandateView, error) {
+	return analysis.BatchMandateView{}, &analysis.BatchMandateError{Observation: orchestration.ObserveOwner(attemptledger.Response(503, "ANALYSIS_CLOCK_UNVERIFIED", ""), nil, time.Now())}
+}
+
+type adoptionFixture struct {
+	analysis.TableAssessmentStore
+	attemptledger.Ledger
+	draft   analysis.TableDraft
+	pending string
+	crash   bool
+}
+
+func (f *adoptionFixture) ReadTableAdoptionCandidate(context.Context, analysis.Scope, string, string, string) (analysis.TableDraft, int, analysis.TableCandidate, error) {
+	d := f.draft
+	c := analysis.TableCandidate{TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:1", ExpiresAt: time.Now().Add(time.Hour)}, AssessmentBinding: analysis.TableAssessmentBinding{ProfileDigest: strings.TrimPrefix(d.Start.CSV.Pin.ProfileHash, "sha256:"), CatalogHash: d.CatalogHash, RowClassRef: d.RowClass.ClassRef, AuthorizationGeneration: d.Start.Mandate.Generation}}
+	return d, 0, c, nil
+}
+func (f *adoptionFixture) BeginTableAdoption(_ context.Context, _ analysis.TableDraft, binding string, _ time.Time) (string, bool, error) {
+	prior := f.pending
+	if prior != "" && prior != binding {
+		return "", false, analysis.ErrConflict
+	}
+	f.pending = binding
+	return uuid.NewString(), prior != "", nil
+}
+func (f *adoptionFixture) FinishTableAdoption(context.Context, string, string) error {
+	if f.crash {
+		return context.Canceled
+	}
+	f.pending = ""
+	return nil
+}
+func testAdoptionFence(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, d analysis.TableDraft, uncertain bool, code string) {
+	f := &adoptionFixture{draft: d, crash: !uncertain}
+	service.Admission = f
+	calls, reads := 0, 0
+	var attempt uuid.UUID
+	gateway := service.Gateway
+	service.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		switch r.CapabilityID {
+		case "ouf.semantic.discovery.adopt":
+			attempt = uuid.MustParse(r.AttemptID)
+			calls++
+		case "ouf.semantic.proposal.read":
+			reads++
+		}
+		return gateway.Execute(ctx, r, time.Second)
+	})
+	ctx = context.WithValue(ctx, identityKey{}, requestIdentity{Identity: i})
+	args := map[string]any{"analysisId": d.AnalysisID, "commandKey": uuid.NewString(), "assessRef": "urn:assess:1"}
+	for n := range 2 {
+		server := &workflowServer{waits: &waitService{}, manifest: snapshot, manifestChecksum: "sum"}
+		result := server.adoptTableAssessment(ctx, &service, args)
+		f.crash = false
+		if calls == 1 {
+			row := f.Attempt(attempt)
+			want := "FAILED"
+			if uncertain {
+				want = []string{"RUNNING", "UNKNOWN"}[n]
+			}
+			if row.AttemptState != want {
+				t.Errorf("ledger: %s", row.AttemptState)
+			}
+			if uncertain {
+				row.AttemptState = "UNKNOWN"
+			} else if code == "RATE_LIMITED" {
+				// The draft lease outlives Retry-After. A lookup can walk
+				// past this slot but must neither send nor retain the lock.
+				row.Observation.Due = time.Now().Add(-time.Second)
+			}
+		}
+		raw, _ := json.Marshal(result)
+		if calls != 1 || reads != 0 || (f.pending != "") != (n == 0 || uncertain) || code == "SERVICE_CREDENTIAL_REJECTED" && !strings.Contains(string(raw), code) {
+			t.Errorf("restart %d: calls %d reads %d bound %t result %.300s", n, calls, reads, f.pending != "", raw)
+		}
 	}
 }

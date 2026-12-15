@@ -250,6 +250,9 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return orchestration.AdmissionDecision{}, err
 	}
+	if in.LookupOnly {
+		return orchestration.AdmissionDecision{}, orchestration.ErrAttemptNotFound
+	}
 	if in.Reprocessing != nil {
 		return orchestration.AdmissionDecision{}, reprocessing.ErrPermit
 	}

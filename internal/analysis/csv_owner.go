@@ -36,6 +36,16 @@ type CSVOpeningWait struct{ Due time.Time }
 
 func (*CSVOpeningWait) Error() string { return "CSV_OPENING_WAIT" }
 
+func openingFailure(err error, csv bool) error {
+	if csv {
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Now: time.Now(), Backoff: batchBackoff(1), Result: orchestration.Result{Observation: mandateObservation(err)}, Err: err})
+		if d.Action == orchestration.Wait {
+			return &CSVOpeningWait{Due: d.Due}
+		}
+	}
+	return err
+}
+
 // Walk the durable admissions in order, never issuing a new owner key.
 // A call returning uncertainty always checkpoints a delay before another
 // attempt. A RUNNING lease is never permission to dispatch.
@@ -49,35 +59,21 @@ func (c Coordinator) openCSVCommand(ctx context.Context, in orchestration.Invoca
 		if n == 1 && !obs.At.IsZero() {
 			deadline = obs.At.Add(batchBudget)
 		}
-		active := result.Replay && (result.AttemptState == "RUNNING" || result.AttemptState == "ADMITTED")
-		due := obs.Due
-		var window *orchestration.WindowBudgetExhaustedError
-		switch {
-		case errors.As(err, &window):
-			due = window.BudgetWindowEnd()
-		case active:
-			if !due.After(time.Now()) {
-				due = time.Now().Add(15 * time.Second)
-			}
-		case errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) || obs.Reason == "OWNER_TIMEOUT" || mandateTransient(obs):
-			if obs.Reason == "RETRY_WINDOW_UNAVAILABLE" || result.AttemptID == uuid.Nil {
-				return result, ErrConflict
-			}
-			if n == MaxRetryAttempts {
-				return result, ErrCapacity
-			}
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.OpenCSV, Now: time.Now(), Number: n, Limit: MaxRetryAttempts, Deadline: deadline, Timeout: in.Timeout, Result: result, Err: err})
+		switch d.Action {
+		case orchestration.Wait:
+			return result, &CSVOpeningWait{Due: d.Due}
+		case orchestration.Retry:
+		case orchestration.Accept:
+			return result, nil
 		default:
-			return result, err
-		}
-		now := time.Now()
-		if !maxTime(now, due).Add(in.Timeout).Before(deadline) {
-			return result, ErrCapacity
-		}
-		if due.After(now) {
-			return result, &CSVOpeningWait{Due: due}
-		}
-		if window != nil {
-			return result, err
+			if d.Diagnosis != nil {
+				return result, d.Diagnosis
+			}
+			if err != nil {
+				return result, err
+			}
+			return result, &BatchMandateError{Observation: obs}
 		}
 		in.CSVCreateReceipt = result.AttemptID
 		in.CorrelationID = uuid.NewString()
@@ -176,23 +172,12 @@ func (c Coordinator) csvAttempt(ctx context.Context, i orchestration.Identity, c
 	if op == orchestration.RowPropose {
 		return result, nil
 	}
-	if result.Replay && result.AttemptState == "FAILED" {
-		if refusal := CSVRejection(op, result.Observation.Status, result.Observation.Code); refusal != nil {
-			return result, refusal
+	if result.Problem != nil || result.Replay && result.AttemptState == "FAILED" {
+		d := ownerDecision(orchestration.ReadOwner, result.Observation, err, time.Now())
+		if d.Diagnosis != nil {
+			return result, d.Diagnosis
 		}
-	}
-	if p := result.Problem; p != nil {
-		if refusal := CSVRejection(op, p.Status, p.Code); refusal != nil {
-			return result, refusal
-		}
-		switch p.Status {
-		case 403:
-			return zero, ErrScope
-		case 409:
-			return result, ErrConflict
-		default:
-			return result, &BatchMandateError{Observation: result.Observation}
-		}
+		return result, &BatchMandateError{Observation: result.Observation}
 	}
 	if !result.Replay && (!ValidEvidenceJSON(result.Body) || int64(len(result.Body)) > maxBytes) {
 		return zero, ErrProfile
@@ -235,8 +220,6 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 		if !ok || json.Unmarshal(result.Body, &draft) != nil || draft.Version != 1 || draft.State != "DRAFT" || !rowOwnerNext(draft.Next) {
 			return nil, ErrProfile
 		}
-	} else if result.AttemptState != "SUCCEEDED" || result.ResultID == nil {
-		return nil, ErrConflict
 	}
 	// The pin read is scoped by the immutable owner profile and delegation.
 	// Never allocate a replacement key on an ambiguous create.

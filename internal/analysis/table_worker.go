@@ -93,13 +93,13 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	if col.State.Attempts > 0 {
 		if err := verifyTableMandate(callCtx, w.Mandates, job.Start, w.now); err != nil {
 			obs := mandateObservation(err)
-			if !mandateTransient(obs) {
+			if ownerDecision(orchestration.Mandate, obs, err, w.now()).Action != orchestration.Wait {
 				return tableBlocked(job, TableErrorCode(err)), nil
 			}
 			for n := range job.Columns {
 				job.Columns[n].State.Attempts++
 			}
-			return tableFailure(job, obs, err, w.now()), nil
+			return tableRetry(job, obs, w.now()), nil
 		}
 	}
 	var tool string
@@ -250,18 +250,21 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	if !observed.Before(end) || !observed.Before(col.State.Started.Add(batchBudget)) {
 		return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED"), nil
 	}
+	op := orchestration.Mandate
 	if col.State.AssessmentPending {
-		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Assess, Now: observed, Err: callErr, Result: orchestration.Result{Observation: obs, Problem: response.Problem, Body: response.Body}})
-		if decision.Action == orchestration.Wait {
-			obs.Due = decision.Due
-			return tableRetry(job, obs, observed), nil
-		}
+		op = orchestration.Assess
+	}
+	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Now: observed, Err: callErr, Result: orchestration.Result{Observation: obs, Problem: response.Problem, Body: response.Body}})
+	switch decision.Action {
+	case orchestration.Wait:
+		obs.Due = decision.Due
+		return tableRetry(job, obs, observed), nil
+	case orchestration.Accept, orchestration.Proceed:
 		col.State.AssessmentPending = false
 		col.State.AssessmentRevision = 0
 		col.State.AssessmentDigest = ""
-	}
-	if callErr != nil || response.Problem != nil || obs.Reason == "RETRY_WINDOW_UNAVAILABLE" {
-		return tableFailure(job, obs, callErr, observed), nil
+	default:
+		return tableFailure(job, obs, callErr), nil
 	}
 	switch tool {
 	case TableRowClasses:
@@ -352,9 +355,11 @@ func csvRemote(job TableWork, col TableWorkItem, languages []string, intent stri
 func tableRetry(job TableWork, obs orchestration.OwnerObservation, now time.Time) []TableWorkResult {
 	results := make([]TableWorkResult, 0, len(job.Columns))
 	for _, col := range job.Columns {
-		due := maxTime(obs.Due, now.Add(batchBackoff(col.State.Attempts)))
+
 		end := minTime(col.State.Started.Add(batchBudget), time.UnixMilli(job.Start.Mandate.BoundView().ExpiresAtMs))
-		if col.State.Attempts >= MaxRetryAttempts || !due.Before(end) {
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Now: now, Backoff: batchBackoff(col.State.Attempts), SavedDue: obs.Due, Number: col.State.Attempts, Limit: MaxRetryAttempts, Deadline: end})
+		due := d.Due
+		if d.Action == orchestration.Stop {
 			return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED")
 		}
 		results = append(results, TableWorkResult{Ordinal: col.Ordinal, State: col.State, Due: due})
@@ -362,14 +367,8 @@ func tableRetry(job TableWork, obs orchestration.OwnerObservation, now time.Time
 	return results
 }
 
-func tableFailure(job TableWork, obs orchestration.OwnerObservation, callErr error, now time.Time) []TableWorkResult {
-	if mandateTransient(obs) {
-		return tableRetry(job, obs, now)
-	}
-	code := obs.Code
-	if !batchGapCode.MatchString(code) || code == "SUCCEEDED" || code == "OWNER_OUTCOME_UNCERTAIN" {
-		code = batchOwnerFailure(obs, callErr)
-	}
+func tableFailure(job TableWork, obs orchestration.OwnerObservation, callErr error) []TableWorkResult {
+	code := batchOwnerCode(obs, callErr)
 	if obs.Status == http.StatusForbidden && code == "OWNER_REQUEST_FAILED" {
 		code = "AUTHORIZATION_DENIED"
 	}

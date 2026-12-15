@@ -45,13 +45,13 @@ func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orch
 		until = expiry
 	}
 	commandBinding := analysis.Digest([]any{"table-adopt.v1", analysis.IdentityScope(i.Identity), key, ref})
-	fence, reconcile, err := store.BeginTableAdoption(ctx, draft, commandBinding, until)
+	fence, pending, err := store.BeginTableAdoption(ctx, draft, commandBinding, until)
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
-	releaseFence := true
+	hold := true
 	defer func() {
-		if !releaseFence {
+		if hold {
 			return
 		}
 		release, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -62,15 +62,10 @@ func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orch
 	defer cancel()
 	worker := analysis.BatchWorker{Manifest: s.manifest, Service: service}
 	var raw json.RawMessage
-	if reconcile {
-		raw, err = worker.ReconcileTableAdoption(call, i.Identity, s.manifestChecksum, draft, ordinal, candidate, key)
-	} else {
-		raw, err = worker.AdoptTableAssessment(call, i.Identity, s.manifestChecksum, draft, ordinal, candidate, key)
-	}
+	raw, hold, err = worker.ResolveTableAdoption(call, i.Identity, s.manifestChecksum, draft, ordinal, candidate, key, pending)
 	if err != nil {
-		releaseFence = !errors.Is(err, analysis.ErrTableAdoptionReceiptRequired)
 		var retry *analysis.BatchMandateError
-		if draft.Start.CSV != nil && errors.As(err, &retry) && retry.Observation.Due.After(time.Now()) && retry.Observation.Reason != "RETRY_WINDOW_UNAVAILABLE" {
+		if draft.Start.CSV != nil && errors.As(err, &retry) && retry.Action == orchestration.Wait {
 			engine := s.engine(ctx)
 			engine.Observed = retry.Observation
 			return localBatchResult(nextstep.Object{"analysisId": id, "revision": draft.Revision}, engine.TableAdoptNext(args))
@@ -138,7 +133,7 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 			assessed, err := worker.AssessTableTarget(ctx, i.Identity, s.manifestChecksum, draft, col, option, in)
 			if err != nil {
 				var retry *analysis.BatchMandateError
-				if draft.Start.CSV != nil && errors.As(err, &retry) && retry.Observation.Due.After(time.Now()) && retry.Observation.Reason != "RETRY_WINDOW_UNAVAILABLE" {
+				if draft.Start.CSV != nil && errors.As(err, &retry) && retry.Action == orchestration.Wait {
 					raw, _ := json.Marshal(requested)
 					var args nextstep.Object
 					if json.Unmarshal(raw, &args) == nil {

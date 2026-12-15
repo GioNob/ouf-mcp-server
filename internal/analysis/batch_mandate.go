@@ -129,6 +129,7 @@ type BatchMandateGateway interface {
 }
 
 type BatchMandateError struct {
+	Action      orchestration.AttemptAction
 	Observation orchestration.OwnerObservation
 }
 
@@ -326,24 +327,21 @@ func (c Coordinator) issueBatchMandate(ctx context.Context, store BatchMandateSt
 	if err != nil && proof != "" {
 		// A previous issue may have committed before the original proof expired.
 		// The proofless form can only replay an owner record.
-		var refusal *BatchMandateError
-		if errors.As(err, &refusal) && (refusal.Observation.Code == "ANALYSIS_START_PROOF_DENIED" || refusal.Observation.Status == 503) {
+		if ownerDecision(orchestration.MandateIssue, mandateObservation(err), err, time.Now()).Action == orchestration.ReadReceipt {
 			in.StartProof = ""
-			if replay, replayErr := gateway.Issue(ctx, in); replayErr == nil {
-				view, err = replay, nil
-			}
+			view, err = gateway.Issue(ctx, in)
 		}
 	}
 	if err != nil {
 		var refusal *BatchMandateError
-		if errors.As(err, &refusal) && (refusal.Observation.Status == 401 || refusal.Observation.Status == 403) {
+		if errors.As(err, &refusal) && ownerDecision(orchestration.Mandate, refusal.Observation, err, time.Now()).Denied {
 			checkpoint, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 			defer stop()
 			if holdErr := store.HoldBatchMandateStart(checkpoint, start.ID, m, refusal.Observation.Code); holdErr != nil {
 				return start, holdErr
 			}
 		}
-		return start, err
+		return start, openingFailure(err, start.CSV != nil)
 	}
 	if view.TableDiscoveryVersion != m.tableVersion() {
 		return start, ErrConflict
@@ -362,7 +360,7 @@ func (c Coordinator) issueBatchMandate(ctx context.Context, store BatchMandateSt
 func batchMandateStateError(state string) error {
 	switch state {
 	case "REVOKED", "EXPIRED":
-		return &BatchMandateError{orchestration.OwnerObservation{Status: 403, Code: "MANDATE_" + state}}
+		return &BatchMandateError{Observation: orchestration.OwnerObservation{Status: 403, Code: "MANDATE_" + state}}
 	default:
 		return ErrUnavailable
 	}

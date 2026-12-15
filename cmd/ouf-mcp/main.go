@@ -148,10 +148,14 @@ func serverGateway(source httpadapter.TokenSource) (*httpadapter.GatewayClient, 
 	g, err := httpadapter.NewGatewayWithTokenSource(os.Getenv("MCP_GATEWAY_ENDPOINT"), source)
 	if err == nil && manifest.RowModelV2Enabled() && analysis.FileUnitBatchEnabled() {
 		endpoint, ca, cert, key := os.Getenv("MCP_GATEWAY_PRIVATE_ENDPOINT"), os.Getenv("MCP_GATEWAY_PRIVATE_CA_FILE"), os.Getenv("MCP_GATEWAY_PRIVATE_CERT_FILE"), os.Getenv("MCP_GATEWAY_PRIVATE_KEY_FILE")
+		audience := os.Getenv("MCP_CSV_GATEWAY_AUDIENCE")
+		if audience == "" {
+			audience = "ouf-api-gateway"
+		}
 		if endpoint != "" || ca != "" || cert != "" || key != "" {
-			err = g.EnableCSVPrivate(endpoint, ca, cert, key)
+			err = g.EnableCSVPrivate(endpoint, ca, cert, key, audience)
 		} else if os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_ENDPOINT") != "" {
-			err = g.EnableCSVPrivate(os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_ENDPOINT"), os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_CA_FILE"), os.Getenv("MCP_ANALYSIS_BATCH_WORKLOAD_CERT_FILE"), os.Getenv("MCP_ANALYSIS_BATCH_WORKLOAD_KEY_FILE"))
+			err = g.EnableCSVPrivate(os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_ENDPOINT"), os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_CA_FILE"), os.Getenv("MCP_ANALYSIS_BATCH_WORKLOAD_CERT_FILE"), os.Getenv("MCP_ANALYSIS_BATCH_WORKLOAD_KEY_FILE"), audience)
 		}
 	}
 	return g, err

@@ -31,15 +31,20 @@ func (r CSVRevision) Deadline(s BatchStart) time.Time {
 
 func (r *CSVRevision) pause(now, ownerDue time.Time) {
 	r.Attempts++
-	r.Due = maxTime(r.Due, maxTime(ownerDue, now.Add(batchBackoff(r.Attempts))))
-	if r.Attempts >= MaxRetryAttempts || !r.Due.Before(r.Started.Add(batchBudget)) {
+	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Now: now, SavedDue: maxTime(r.Due, ownerDue), Backoff: batchBackoff(r.Attempts), Number: r.Attempts, Limit: MaxRetryAttempts, Deadline: r.Started.Add(batchBudget)})
+	r.Due = d.Due
+	if d.Action == orchestration.Stop {
 		r.State = "HELD"
 		r.Reasons = []string{"RETRY_BUDGET_EXHAUSTED"}
 	}
 }
 
 func (r *CSVRevision) checkDeadline(s BatchStart) {
-	if !r.Due.Before(r.Deadline(s)) {
+	if r.Due.IsZero() {
+		return
+	}
+	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: r.Due, Deadline: r.Deadline(s)})
+	if d.Action == orchestration.Stop {
 		r.State = "HELD"
 		r.Reasons = []string{"RETRY_BUDGET_EXHAUSTED"}
 	}
@@ -213,7 +218,7 @@ func (c Coordinator) CSVNotVisible(ctx context.Context, i orchestration.Identity
 		return empty, zero, err
 	}
 	r := *prev
-	if now := time.Now().UTC(); !now.Before(r.Due) {
+	if now := time.Now().UTC(); orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, Now: now, SavedDue: r.Due}).Action == orchestration.Proceed {
 		r.pause(now, time.Time{})
 		r.Serial++
 		if err = store.SaveCSV(ctx, scope, sum, d, prev, r); err != nil {
@@ -268,7 +273,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	}
 	if err = VerifyTableMandate(ctx, s); err != nil {
 		// A mandate check cannot grant a new proposal or change delivery.
-		if prev == nil || (prev.State != CSVPrepared && prev.State != CSVUncertain) {
+		if prev == nil || !prev.observing() {
 			return zero, err
 		}
 		now := time.Now().UTC()
@@ -283,6 +288,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)
 	}
 	if cmd != nil {
+		if prev != nil && prev.CommandKey == cmd.CommandKey && prev.State == "HELD" && len(prev.Reasons) == 1 {
+			decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: prev.Delivery == DeliveryUncertain, Result: orchestration.Result{Observation: orchestration.OwnerObservation{Code: prev.Reasons[0]}}})
+			return *prev, decision.Diagnosis
+		}
 		if prev != nil && prev.CommandKey == cmd.CommandKey && prev.State != CSVPrepared && prev.State != CSVUncertain {
 			return *prev, nil
 		}
@@ -327,15 +336,19 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	wait := func(due time.Time) (CSVRevision, error) {
 		rev := *prev
 		now := time.Now().UTC()
-		if now.Before(rev.Due) {
-			return rev, nil
-		}
+
 		rev.pause(now, due)
 		rev.checkDeadline(s)
 		rev.Serial++
 		return rev, save(rev)
 	}
-	var window *orchestration.WindowBudgetExhaustedError
+	readFailure := func(err error, obs orchestration.OwnerObservation) (CSVRevision, error) {
+		d := ownerDecision(orchestration.ReadOwner, obs, err, time.Now())
+		if d.Action == orchestration.Wait {
+			return wait(d.Due)
+		}
+		return zero, err
+	}
 	if !time.Now().Add(3 * time.Second).Before(prev.Deadline(s)) {
 		return wait(prev.Started.Add(batchBudget))
 	}
@@ -346,14 +359,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	if prev.State == "VERIFYING" {
 		pin, e := c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
 		if e != nil {
-			var temporary *BatchMandateError
-			if errors.As(e, &window) {
-				return wait(window.BudgetWindowEnd())
-			}
-			if errors.As(e, &temporary) && mandateTransient(temporary.Observation) {
-				return wait(temporary.Observation.Due)
-			}
-			return zero, e
+			return readFailure(e, mandateObservation(e))
 		}
 		if !sameCSVPin(pin, s.CSV.Pin) {
 			if !s.CSVSuccessor(pin) {
@@ -373,13 +379,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	case "VERIFYING":
 		result, err := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowRead, csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "practiceRef": s.CSV.Pin.PracticeRef, "unitProfileRef": s.Profile.unitProfileRef(), "view": "ROW_MODEL", "contract": rowV2}, s.CSV.Pin)
 		if err != nil {
-			if errors.As(err, &window) {
-				return wait(window.BudgetWindowEnd())
-			}
-			if mandateTransient(result.Observation) {
-				return wait(result.Observation.Due)
-			}
-			return zero, err
+			return readFailure(err, result.Observation)
 		}
 		if err = rev.verified(s, result.Body); err != nil {
 			return zero, err
@@ -391,13 +391,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		p := s.CSV.Pin
 		result, err := c.csvCall(ctx, i, sum, s.Epoch, csvRead, 0, csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}, p)
 		if err != nil {
-			if errors.As(err, &window) {
-				return wait(window.BudgetWindowEnd())
-			}
-			if mandateTransient(result.Observation) || result.Observation.Reason == "OWNER_TIMEOUT" || result.Observation.Reason == "TRANSIENT_OWNER_WAIT" {
-				return wait(result.Observation.Due)
-			}
-			return zero, err
+			return readFailure(err, result.Observation)
 		}
 		if err = rev.review(p, result.Body); err != nil {
 			return zero, err
@@ -413,14 +407,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				pin, err = c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
 			}
 			if err != nil {
-				var temporary *BatchMandateError
-				if errors.As(err, &window) {
-					return wait(window.BudgetWindowEnd())
-				}
-				if errors.As(err, &temporary) && mandateTransient(temporary.Observation) {
-					return wait(temporary.Observation.Due)
-				}
-				return zero, err
+				return readFailure(err, mandateObservation(err))
 			}
 			if !sameCSVPin(pin, p) {
 				if !s.CSVSuccessor(pin) {
@@ -672,32 +659,41 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	if err = c.checkCSV(ctx, i, s, sum); err != nil {
 		return failure(err, orchestration.OwnerObservation{})
 	}
-	if rev.State == CSVUncertain && rev.Revision > 1 && !rev.DispatchOpen {
+	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1, Reopening: rev.DispatchOpen, Now: time.Now(), Number: max(rev.Attempts+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}
+	action := orchestration.DecideAttempt(gate).Action
+	if action == orchestration.ReadReceipt {
 		query := csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "operation": "PROPOSE", "commandKey": rev.CommandKey, "requestHash": rev.RequestHash}
 		result, e := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowReconcile, query, s.CSV.Pin)
 		if e != nil {
 			return failure(e, result.Observation)
 		}
 		e = rev.reconcile(s, result.Body)
-		if e == nil {
+		gate.Operation, gate.Err = orchestration.ProposalReceipt, e
+		gate.Result.Observation = result.Observation
+		gate.Result.Observation.Code, _ = previewObject(result.Body)["status"].(string)
+		proof := orchestration.DecideAttempt(gate)
+		switch proof.Action {
+		case orchestration.Accept:
 			rev.Due = time.Time{}
 			return persist()
-		}
-		if !errors.Is(e, ErrUnavailable) {
-			return CSVRevision{}, e
-		}
-		if previewObject(result.Body)["status"] != "UNKNOWN" {
-			return pause(result.Observation.Due)
+		case orchestration.Wait:
+			return pause(proof.Due)
+		case orchestration.Retry:
+		default:
+			if proof.Diagnosis == ErrCapacity {
+				return pause(rev.Started.Add(batchBudget))
+			}
+			return CSVRevision{}, proof.Diagnosis
 		}
 	}
 	now := time.Now().UTC()
-	if rev.Attempts >= MaxRetryAttempts-1 || rev.Dispatches >= MaxRetryAttempts || !now.Add(11*time.Second).Before(rev.Deadline(s)) {
+	if action == orchestration.Stop {
 		return pause(rev.Started.Add(batchBudget))
 	}
 	// A crash can also occur after the local admission ledger has recorded
 	// a response. Reopen that slot first. A recorded pre-effect rejection
 	// remains a refusal across restarts.
-	if !rev.DispatchOpen {
+	if action != orchestration.Lookup {
 		rev.EarlierUnknown = rev.State == CSVUncertain
 		rev.Dispatches++
 	}
