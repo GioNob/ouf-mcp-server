@@ -57,11 +57,8 @@ func (w BatchWorker) verifyTableMapping(ctx context.Context, i orchestration.Ide
 			return nil
 		}
 		args := map[string]any{"semanticId": p.SemanticID, "revisionId": p.RevisionID, "publicationSetId": p.PublicationSetID}
-		result, err := w.executeTableReview(ctx, i, sum, d.Start.Epoch, "semantic.get", args, "", d.Start.CSV != nil, false)
+		result, err := w.executeTableReview(ctx, i, sum, &d.Start, "semantic.get", args, "", ErrUnavailable, false)
 		if err != nil {
-			if d.Start.CSV == nil && checkpoint == nil && result.Problem != nil && result.Decision.Action() == orchestration.Stop {
-				return ErrUnavailable
-			}
 			return err
 		}
 		if csv := d.Start.CSV; csv != nil && !csv.published(result.Body, p, typ) {
@@ -156,7 +153,7 @@ func (w BatchWorker) verifyTableMapping(ctx context.Context, i orchestration.Ide
 func (w BatchWorker) tableBatchPublications(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, batchID string, resolved map[string]PublishedMatch) error {
 	for offset := 0; offset < 1024; {
 		args := map[string]any{"reviewBatchId": batchID, "itemsOffset": offset}
-		result, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, "semantic.proposal.read", args, "")
+		result, err := w.executeTableReview(ctx, i, sum, &d.Start, "semantic.proposal.read", args, "", ErrConflict, false)
 		if err != nil {
 			return err
 		}

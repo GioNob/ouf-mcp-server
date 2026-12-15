@@ -137,7 +137,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 	if gate := attemptBudget(w.now, 0, cutoff); gate.Action() == orchestration.Stop {
 		return finish(gate)
 	}
-	result, callErr := w.executeTableReview(call, i, sum, job.Draft.Start.Epoch, tool, args, key, false, lookup, adoptionContext(job))
+	result, callErr := w.executeTableReview(call, i, sum, &job.Draft.Start, tool, args, key, nil, lookup, adoptionContext(job))
 	decision := result.Decision
 	if decision.Action() == orchestration.ReadReceipt {
 		tool, args, key, mutating, err = reviewRequestFor(job, w.now(), decision)
@@ -147,7 +147,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		if gate := attemptBudget(w.now, 0, cutoff); gate.Action() == orchestration.Stop {
 			return finish(gate)
 		}
-		result, callErr = w.callTableReview(call, i, sum, job.Draft.Start.Epoch, tool, args, key)
+		result, callErr = w.callTableReview(call, i, sum, &job.Draft.Start, tool, args, key)
 		decision = result.Decision
 		prior.Sent = true
 	}
@@ -465,7 +465,7 @@ func tableReviewResponse(job *TableReviewJob, read bool, raw []byte) string {
 }
 
 func (w BatchWorker) VerifyTableReviewAvailability(ctx context.Context, i orchestration.Identity, sum string, d TableDraft) error {
-	response, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, "semantic.proposal.read",
+	response, err := w.callTableReview(ctx, i, sum, &d.Start, "semantic.proposal.read",
 		map[string]any{"reviewContextRef": d.AnalysisID}, "")
 	if err != nil {
 		return err
@@ -486,7 +486,7 @@ func (w BatchWorker) TableReviewCanResubmit(ctx context.Context, i orchestration
 	if d.Phase != "SUBMITTED" || !d.SemanticPrepared || !CanonicalUUID(d.SemanticBatchID) || d.Reason != "" {
 		return false, nil
 	}
-	response, err := w.callTableReview(ctx, i, sum, d.Start.Epoch, "semantic.proposal.read", map[string]any{"reviewBatchId": d.SemanticBatchID}, "")
+	response, err := w.callTableReview(ctx, i, sum, &d.Start, "semantic.proposal.read", map[string]any{"reviewBatchId": d.SemanticBatchID}, "")
 	if err != nil {
 		return false, err
 	}
@@ -507,16 +507,17 @@ func adoptionContext(job TableReviewJob) json.RawMessage {
 	return raw
 }
 
-func (w BatchWorker) callTableReview(ctx context.Context, i orchestration.Identity, sum, epoch, tool string, args map[string]any, key string, contexts ...json.RawMessage) (orchestration.Result, error) {
-	return w.executeTableReview(ctx, i, sum, epoch, tool, args, key, false, false, contexts...)
+func (w BatchWorker) callTableReview(ctx context.Context, i orchestration.Identity, sum string, start *BatchStart, tool string, args map[string]any, key string, contexts ...json.RawMessage) (orchestration.Result, error) {
+	return w.executeTableReview(ctx, i, sum, start, tool, args, key, nil, false, contexts...)
 }
 
-func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Identity, sum, epoch, tool string, args map[string]any, key string, csvPublication, lookupOnly bool, contexts ...json.RawMessage) (orchestration.Result, error) {
+func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Identity, sum string, start *BatchStart, tool string, args map[string]any, key string, historicalReadFailure error, lookupOnly bool, contexts ...json.RawMessage) (orchestration.Result, error) {
 	var tc json.RawMessage
 	if len(contexts) > 0 && (tool == TableAssess || tool == "semantic.discovery.adopt") {
 		tc = contexts[0]
 	}
 	cap, ok := w.semanticCapability(tool, i.ActorType)
+	csvPublication := tool == "semantic.get" && start.CSV != nil
 	if csvPublication && !slices.Contains(i.Scopes, "ouf.semantic.consultation.read") {
 		return orchestration.Result{}, ErrScope
 	}
@@ -565,7 +566,7 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		Maximum:  orchestration.Cost{ToolCalls: 1, DistinctObjects: cost.HardMaxDistinctObjects, ResultBytes: cost.HardMaxResultBytes},
 		Resource: orchestration.ResourceContext{ResourceType: "semantic.proposalcommand", TenantID: i.TenantID, Attributes: map[string]string{"module": "SEMANTIC"}},
 		CheckDecision: func(d orchestration.AuthorizationDecision) error {
-			if decisionEpoch(d) != epoch {
+			if decisionEpoch(d) != start.Epoch {
 				return ErrEpochChanged
 			}
 			return nil
@@ -590,6 +591,7 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 	result, err := w.Service.Call(ctx, invocation)
 	result.Decision = orchestration.DecideAttempt(orchestration.AttemptEvent{
 		Operation: orchestration.ReadOwner, Result: result, Err: err, Clock: w.now,
+		Historical: start.CSV == nil, HistoricalReadFailure: historicalReadFailure,
 	})
 	switch result.Decision.Action() {
 	case orchestration.Proceed, orchestration.Accept:

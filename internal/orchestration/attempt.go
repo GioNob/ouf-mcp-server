@@ -73,8 +73,10 @@ type AttemptEvent struct {
 	Operation    AttemptOperation
 	PriorUnknown bool
 	Bound        bool // proposal already bound to this batch
-	Historical   bool // XLSX has no CSV transport slots.
+	Historical   bool // XLSX has no CSV transport slots or CSV read diagnoses.
 	Backoff      time.Duration
+	// A nil fallback preserves the owner's code on a historical read.
+	HistoricalReadFailure error
 	// A crash can leave a claim for which even the ledger lookup failed.
 	Reopening  bool
 	Clock      func() time.Time
@@ -162,6 +164,9 @@ func DecideAttempt(e AttemptEvent) Decision {
 		e.Result.Observation = previous.Observation()
 	}
 	d := decideAttempt(e, now)
+	if e.Operation == ReadOwner && e.Historical && d.state == Rejected && e.Result.Problem != nil && e.Err == nil {
+		d.diagnosis = e.HistoricalReadFailure
+	}
 	o := e.Result.Observation
 	// Persist the same refusal for typed local failures and HTTP responses.
 	if e.Err != nil && !d.uncertain && d.diagnosis != nil && o.Status == 0 {

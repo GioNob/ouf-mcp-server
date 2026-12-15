@@ -326,8 +326,8 @@ var reviewedConsumers = map[string]string{
 	"analysis.BatchWorker.currentTableCatalog":    `TableWork`,
 	"analysis.TableWorkState.CanReformulate":      `Action retryBudget`,
 	"analysis.BatchWorker.VerifyTableMapping":     `TableDraft verifyTableMapping`,
-	"analysis.BatchWorker.verifyTableMapping":     `Action Decision TableDraft executeTableReview published tableBatchPublications`,
-	"analysis.BatchWorker.tableBatchPublications": `TableDraft callTableReview`,
+	"analysis.BatchWorker.verifyTableMapping":     `TableDraft executeTableReview published tableBatchPublications`,
+	"analysis.BatchWorker.tableBatchPublications": `TableDraft executeTableReview`,
 	"analysis.CompileTableMapping":                `TableDraft`,
 
 	// Mandate check and terminal diagnosis | TestWrappedAttemptDecisionSurvivesDispatch
@@ -350,8 +350,8 @@ var reviewedConsumers = map[string]string{
 	"analysis.BatchWorker.VerifyTableReviewAvailability": `TableDraft callTableReview`,
 	"analysis.BatchWorker.TableReviewCanResubmit":        `TableDraft callTableReview`,
 	"analysis.adoptionContext":                           `TableReviewJob`,
-	"analysis.BatchWorker.callTableReview":               `Result executeTableReview`,
-	"analysis.BatchWorker.executeTableReview":            `Action*2 Call*2 DecideAttempt Decision*4 Observation Result*7 SavedObservation attemptFailure*2 ownerDecision semanticAttempt*2`,
+	"analysis.BatchWorker.callTableReview":               `BatchStart Result executeTableReview`,
+	"analysis.BatchWorker.executeTableReview":            `Action*2 BatchStart Call*2 DecideAttempt Decision*4 Observation Result*7 SavedObservation attemptFailure*2 ownerDecision semanticAttempt*2`,
 	"analysis.BatchWorker.semanticAttempt":               `Action Call DecideAttempt Decision Observation*3 Result attemptFailure`,
 
 	// Discovery decisions and retry scheduling | TestCSVClockAndEvidenceResume
