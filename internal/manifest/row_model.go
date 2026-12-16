@@ -10,6 +10,11 @@ import (
 
 const RowModelSetting = "OUF_ANALYSIS_ROW_MODEL_ENABLED"
 const RowModelV2Setting = "OUF_ANALYSIS_ROW_MODEL_V2_ENABLED"
+const CSVLocalKeySetting = "OUF_ANALYSIS_CSV_LOCAL_KEY_ENABLED"
+
+func CSVLocalKeyEnabled() bool {
+	return RowModelV2Enabled() && strings.EqualFold(os.Getenv(CSVLocalKeySetting), "true")
+}
 
 func RowModelV2Enabled() bool {
 	return RowModelEnabled() && strings.EqualFold(os.Getenv(RowModelV2Setting), "true")
@@ -117,15 +122,18 @@ func enableRowModel(s *Snapshot) error {
 				{"properties": object{"rowAction": object{"const": "VERIFY"}, "expectedRevision": revision}, "required": []string{"rowAction", "basisHash"}, "maxProperties": 5},
 			}
 			if RowModelV2Enabled() {
-				reading, err := contracts.CSVReadingDocument()
+				reading, err := contracts.CSVReadingDocument(CSVLocalKeyEnabled())
 				if err != nil {
 					return err
 				}
 				reading["description"] = "Completa csvPlan con una chiave o gruppi. In rettifica rispondi alle segnalazioni con answer."
+				if CSVLocalKeyEnabled() {
+					reading["description"] = reading["description"].(string) + " Cerca prima una proprietà pubblicata. Chiedi alla persona se vuole usare il codice solo per distinguere le righe del file, senza pubblicarlo. Usa LOCAL_KEY solo se lo sceglie. Se esiste un termine verificato, mostra anche la sua definizione e lascia scegliere se pubblicarlo."
+				}
 				props["csvPlan"] = reading
 				props["rowClassChoice"].(object)["description"] = "Scegli SELECT con una delle classi offerte oppure ABSTAIN per chiedere chiarimenti."
 				schema["oneOf"] = append(schema["oneOf"].([]object), object{"properties": object{"rowAction": object{"const": "PROPOSE"}, "expectedRevision": revision}, "required": []string{"rowAction", "csvPlan"}, "maxProperties": 5})
-				c.ResultSemantics += " For CSV use PROPOSE and csvPlan with grain, dataset IRI, reason and key or groups. Supply fields with dependsOn, node and reason as needed. On THS feedback supply answer and the complete revised reading. Read ROW_MODEL for verification."
+				c.ResultSemantics += " For CSV use PROPOSE and csvPlan with grain, reason and key or groups. MCP sets the dataset class. Use node dataset only for file metadata. Supply fields with dependsOn, node and reason as needed. On THS feedback supply answer and the complete revised reading. Read ROW_MODEL for verification."
 			}
 			c.ResultSemantics += " PROPOSE records a reasoned reading. VERIFY checks owner evidence. Approval is exclusively in THS."
 		}

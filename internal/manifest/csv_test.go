@@ -104,13 +104,17 @@ func TestCSVDecisionSwitch(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			args := map[string]any{"analysisId": strings.Repeat("a", 64), "expectedRevision": float64(2), "commandKey": "712728fc-c3a1-4aa3-b1aa-86233a324f76", "rowAction": "PROPOSE", "csvPlan": map[string]any{"grain": "unit", "key": []any{"field"}, "dataset": "urn:test:dataset", "reason": "unique"}}
+			args := map[string]any{"analysisId": strings.Repeat("a", 64), "expectedRevision": float64(2), "commandKey": "712728fc-c3a1-4aa3-b1aa-86233a324f76", "rowAction": "PROPOSE", "csvPlan": map[string]any{"grain": "unit", "key": []any{"field"}, "reason": "unique"}}
 			if (s.Validate(args) == nil) != (on == "true") {
 				t.Fatal(on, s.Validate(args))
 			}
-			args["csvPlan"].(map[string]any)["approval"] = true
-			if s.Validate(args) == nil {
-				t.Fatal("injected approval")
+			plan := args["csvPlan"].(map[string]any)
+			for k, v := range map[string]any{"approval": true, "dataset": "urn:test:dataset", "openOrdinals": []any{0}, "accessPolicyRef": "urn:ouf:csv:access:v1"} {
+				plan[k] = v
+				if s.Validate(args) == nil {
+					t.Fatal("injected", k)
+				}
+				delete(plan, k)
 			}
 		}
 	}
@@ -157,7 +161,7 @@ func TestCSVRequiredFields(t *testing.T) {
 			step := obj{"propertyIri": "urn:p", "direction": "FORWARD", "classIri": "urn:x", "key": []any{"code"}, "optionalKey": false}
 			node := obj{"id": "child", "portion": "", "parent": "record", "evidenceRefs": []any{"file"}, "reason": "relation", "path": []any{step}}
 			group := obj{"id": "one", "action": "INCLUDE", "key": []any{"code"}, "scope": "LOT", "classIri": "urn:x", "reason": "key", "when": []any{obj{"field": "code", "in": []any{"A"}}}}
-			args["csvPlan"] = obj{"grain": "unit", "dataset": "urn:test", "reason": "key", "groups": []any{group}, "nodes": []any{node}}
+			args["csvPlan"] = obj{"grain": "unit", "reason": "key", "groups": []any{group}, "nodes": []any{node}}
 		}
 		if err := resolved.Validate(args); err != nil {
 			t.Fatal(err)

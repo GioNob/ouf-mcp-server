@@ -1,0 +1,8 @@
+{
+  "ouf.row-model.v2.csv-key-128.schema.json": "sha256:8a282dacb42c391e0de778476733304dd0728ddaf23987bf01654e23d194caf1",
+  "ouf.mapping-bundle.v1.csv-key-128.schema.json": "sha256:bfb7dbff53103d214b4dac7c1a78117d7bcf2adf9cd7b782a2ec4302f9216bd1",
+  "128-01-local.json": "sha256:8aae90a47bc896e4b208cf6dc76a7c850aae7898197fa8e254fae291759e5992",
+  "128-02-composite.json": "sha256:00f6c3279391f0f5ef97563fefec84cdb144820611a3912d01275ab39548beee",
+  "128-03-property.json": "sha256:6c5f7f0bc67aa32a66eb083925bdd72269eae342df7e8a26c15cff988c612443",
+  "mutazioni.json": "sha256:add3f69f891cd7f8e843019933f0754bb2867491861b899a60d64396d4f493dc"
+}

@@ -109,29 +109,35 @@ func (s *Store) claimMandateControl(ctx context.Context, now time.Time, fence st
 	// proof can advance this start. An orphaned interactive claim can still
 	// be reconciled by the worker after its lease.
 	filter := " and (m.state<>'PENDING' or m.reason_code<>'HUMAN_PROOF_REQUIRED' or m.control_fence is not null)"
-	args := []any{now, fence, now.Add(analysis.BatchLease), manifest.RowModelEnabled(), manifest.RowModelV2Enabled()}
+	args := []any{now, fence, now.Add(analysis.BatchLease), manifest.RowModelEnabled(), manifest.RowModelV2Enabled(), analysis.FileUnitBatchEnabled(), target.ID == ""}
 	if target.ID != "" {
-		filter = " and m.state='PENDING' and m.analysis_id=$6 and m.start_ref=$7 and m.generation=$8 and m.command_key=$9 and m.control_due=$10"
+		filter = " and m.state='PENDING' and m.analysis_id=$8 and m.start_ref=$9 and m.generation=$10 and m.command_key=$11 and m.control_due=$12"
 		pending := target.Mandate
 		args = append(args, target.ID, pending.StartRef, pending.Generation, pending.CommandKey, pending.ControlDue)
 	}
 	err := s.pool.QueryRow(ctx, `with due as (
-		select m.analysis_id from ouf_mcp.analysis_batch_mandate m`+batchMandateHead+`
+		select m.analysis_id,p.profile->>'policyEpoch' epoch,m.control_attempts+1 ordinal,
+			($5 and $6 and $7 and m.state='PENDING' and m.mandate_ref is null and p.profile ? 'csv') receipt_only,
+			case when $5 and $6 and m.state='PENDING' and p.profile ? 'csv'
+				then coalesce((p.profile->>'startExpiresAtMs')::bigint,0) else 0 end start_expiry
+		from ouf_mcp.analysis_batch_mandate m`+batchMandateHead+`
+		join ouf_mcp.profile_analysis p on p.analysis_id=m.analysis_id
 		where m.control_due<=$1 and (d.analysis_id is not null or h.stopped is not null or (rp.analysis_id is not null and $4
 			and (coalesce(rp.profile#>>'{row,Contracts,Model}','')='' or ($5 and rp.profile#>>'{row,Contracts,Model}'='ouf.row-model.v2'))))
 		and (m.state='PENDING' or (m.state='ACTIVE' and `+batchMandatePhase+`<>'FIRST_ROUND'))`+filter+`
 		order by m.control_due,m.analysis_id limit 1 for update of m skip locked
 	), claimed as (
 		update ouf_mcp.analysis_batch_mandate m set control_due=$3,control_fence=$2,
-			control_started=coalesce(control_started,$1),control_attempts=least(control_attempts+1,128)
-		from due where m.analysis_id=due.analysis_id returning m.*
+			control_started=coalesce(control_started,$1),
+			control_attempts=least(due.ordinal,128)
+		from due where m.analysis_id=due.analysis_id returning m.*,due.epoch,due.receipt_only,due.start_expiry,due.ordinal
 	)
-	select m.analysis_id,p.profile->>'policyEpoch',m.state,m.start_ref::text,m.start_binding,
+	select m.analysis_id,m.epoch,m.state,m.start_ref::text,m.start_binding,
 		coalesce(m.mandate_ref::text,''),coalesce(m.mandate_binding,''),m.command_key::text,m.generation,
-		m.control_started,m.control_attempts
-	from claimed m join ouf_mcp.profile_analysis p using(analysis_id)`, args...).
+		m.control_started,m.ordinal,m.receipt_only,m.start_expiry
+	from claimed m`, args...).
 		Scan(&job.AnalysisID, &job.Epoch, &m.State, &m.StartRef, &m.StartBinding, &m.Ref, &m.Binding,
-			&m.CommandKey, &m.Generation, &job.Started, &job.Attempts)
+			&m.CommandKey, &m.Generation, &job.Started, &job.Attempts, &job.ReceiptOnly, &m.StartExpiresAtMs)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return analysis.BatchMandateControl{}, nil
 	}
@@ -146,15 +152,29 @@ func (s *Store) claimMandateControl(ctx context.Context, now time.Time, fence st
 	return job, nil
 }
 
+func (s *Store) ReserveBatchMandateReceipt(ctx context.Context, job analysis.BatchMandateControl) error {
+	tag, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate
+		set control_attempts=control_attempts+1
+		where analysis_id=$1 and control_fence=$2 and state='PENDING' and control_due>clock_timestamp()
+		and control_attempts=$3 and control_attempts<128 and control_started+interval '24 hours'>clock_timestamp()`,
+		job.AnalysisID, job.Fence, job.Attempts)
+	if err == nil && tag.RowsAffected() != 1 {
+		return analysis.ErrFenced
+	}
+	return err
+}
+
 func (s *Store) FinishBatchMandateControl(ctx context.Context, job analysis.BatchMandateControl, d orchestration.Decision) error {
-	if d.Action() != orchestration.Wait && d.Action() != orchestration.Stop {
+	if d.Action() != orchestration.Wait && d.Action() != orchestration.Stop && !(job.ReceiptOnly && d.Action() == orchestration.AwaitProof) {
 		return analysis.ErrInvalid
 	}
 	tag, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate
 		set control_due=$4,control_fence=null,reason_code=$5,
+			control_attempts=case when $6 then control_attempts-1 else control_attempts end,
 		state=case when $4::timestamptz is null and state='PENDING' then 'HELD' else state end
-		where analysis_id=$1 and control_fence=$2 and state=$3`,
-		job.AnalysisID, job.Fence, job.Mandate.State, batchTimestamp(d.Due()), d.Code())
+		where analysis_id=$1 and control_fence=$2 and state=$3
+			and (not $6 or (state='PENDING' and control_attempts=$7 and control_attempts>0))`,
+		job.AnalysisID, job.Fence, job.Mandate.State, batchTimestamp(d.Due()), d.Code(), job.RefundReceipt(d), job.Attempts)
 	if err == nil && tag.RowsAffected() != 1 {
 		return analysis.ErrFenced
 	}

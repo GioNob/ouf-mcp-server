@@ -95,7 +95,10 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 	if err != nil {
 		return err
 	}
-	if !csvCanSave(head, prev, next) || next.ReplacementPin != nil && (next.State != "STALE" || !current.Start.CSVSuccessor(*next.ReplacementPin)) {
+	if next.Access != nil && (!current.Start.CSV.Pin.HasColumnAccess() || next.NewProposal()) {
+		return analysis.ErrConflict
+	}
+	if !csvCanSave(head, prev, next) || next.ReplacementPin != nil && (next.State != "STALE" || !current.Start.CSVSuccessor(*next.ReplacementPin) || next.PreviousPin == nil || analysis.Digest(*next.PreviousPin) != analysis.Digest(current.Start.CSV.Pin)) {
 		return analysis.ErrConflict
 	}
 	if next.NewProposal() {
@@ -126,7 +129,7 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 		}
 		if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set
  disposition='{"kind":"OPEN","reasonCode":"EVIDENCE_PENDING"}',due_at=null,
- work=work-ARRAY['stage','requestId','requestHash','discoveryBinding','completedCount','ownerEnd','options','assessments','sources','intent','assessmentPending','assessmentRevision','assessmentDigest']
+ work=work-ARRAY['stage','requestId','requestHash','discoveryBinding','completedCount','ownerEnd','options','assessments','sources','intent','assessmentPending','assessmentRevision','assessmentDigest','publishedSearch']
  where analysis_id=$1`, id); err != nil {
 			return err
 		}

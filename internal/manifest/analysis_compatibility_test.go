@@ -7,6 +7,34 @@ import (
 
 const servicePredecessorActive = "a5daebe093a64669ccd8213a5222f0e7488c2278b6b0614ac29e2db449b3a1e6"
 
+func TestCSVLocalManifest(t *testing.T) {
+	t.Setenv(RowModelSetting, "true")
+	t.Setenv(RowModelV2Setting, "true")
+	load := func(setting string) string {
+		t.Setenv(CSVLocalKeySetting, setting)
+		snapshot, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, err := snapshot.Checksum()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
+	const historical = "381dcf2d61cd4bc41e8cbf92478b6784731d56fe128636a9197e199d791eb8c7"
+	for _, setting := range []string{"", "false", "true", "false"} {
+		sum := load(setting)
+		if setting == "true" {
+			if sum == historical || !slices.Contains(AnalysisManifests(sum), historical) || AnalysisCSVWriteManifest(sum) != AnalysisCSVWriteManifest(historical) {
+				t.Fatal(sum)
+			}
+		} else if sum != historical {
+			t.Fatal("disabled", sum)
+		}
+	}
+}
+
 func TestAnalysisPredecessorResumesPlansOfTheManifestInService(t *testing.T) {
 	m, err := Load()
 	if err != nil {

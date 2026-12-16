@@ -81,6 +81,9 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 			}
 			store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp})
 		}
+		if p.HasColumnAccess() {
+			store.items[1].Search.PublishedSearch = true
+		}
 		base := svc.Gateway
 		issued := time.Now()
 		handoff := uuid.NewString()
@@ -252,6 +255,13 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 				t.Fatalf("step %d %s: %v %v", n, tool, err, res)
 			}
 			body := ownerObject(res)
+			if p.HasColumnAccess() && proposals == 1 {
+				if tool != "source.analysis.decide" || store.head == nil || !strings.Contains(string(store.head.Basis), "LOCAL_KEY") || strings.Contains(string(store.head.Basis), "discarded") {
+					t.Fatal("missing local choice")
+				}
+				session.Close()
+				return
+			}
 			step = checkNext(t, contract, res)
 			if strings.Contains(step["userMessage"].(string), "scheda è pronta") {
 				t.Error("premature review")
@@ -301,7 +311,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 					}
 				case "CSV_PLAN_REQUIRED":
 					name := draft["items"].([]any)[0].(obj)["name"]
-					reading := obj{"grain": "unit", "dataset": "urn:test:dataset", "reason": "Identità della riga", "key": []any{name}}
+					reading := obj{"grain": "unit", "reason": "Identità della riga", "key": []any{name}}
 					if feedback {
 						reading["grain"] = "record"
 						reading["answer"] = "Precisato il significato della riga."
@@ -326,11 +336,12 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 						if err := contract.Validate(fix); err != nil {
 							t.Fatal(err)
 						}
-						if failure["code"] != "CSV_KEY_PROPERTY_REQUIRED" || failure["column"] != header[1] || fix["reasonCode"] != failure["code"] || strings.Contains(fix["userMessage"].(string), header[1]) {
+						if failure["code"] != "CSV_KEY_PROPERTY_REQUIRED" || failure["column"] != header[1] || failure["ordinal"] != json.Number("1") || fix["reasonCode"] != failure["code"] || strings.Contains(fix["userMessage"].(string), header[1]) {
 							t.Fatal(failure)
 						}
 						step = nil
 						var reformulate, changeClass bool
+						var localOption obj
 						for _, alt := range fix["alternatives"].([]any) {
 							opt := alt.(obj)
 							a := opt["arguments"].(obj)
@@ -338,6 +349,13 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 								t.Fatal(opt)
 							}
 							if plan, ok := a["csvPlan"].(obj); ok {
+								if plan["fields"] != nil {
+									if !p.HasColumnAccess() || !strings.Contains(fix["userMessage"].(string), "senza pubblicarla") {
+										t.Fatal("choice")
+									}
+									localOption = opt
+									continue
+								}
 								if plan["key"].([]any)[0] != name {
 									t.Fatal(plan)
 								}
@@ -350,6 +368,16 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 								decision := a["decisions"].([]any)[0].(obj)
 								reformulate = decision["action"] == "REFORMULATE" && decision["ordinal"] == float64(1) && decision["intent"] != ""
 							}
+						}
+						if p.HasColumnAccess() {
+							if localOption == nil {
+								t.Fatal("no local choice", fix)
+							}
+							step = localOption
+							// A previously selected property is no longer used.
+							discarded := prop
+							discarded.SemanticID = "urn:discarded"
+							store.items[1].Disposition = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &discarded}
 						}
 						if step == nil || !changeClass || !reformulate {
 							t.Fatal(fix)

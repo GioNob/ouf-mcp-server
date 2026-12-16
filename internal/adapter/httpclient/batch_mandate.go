@@ -61,29 +61,36 @@ func BatchMutualTLS(caFile, certFile, keyFile string) (*tls.Config, error) {
 }
 
 func (c *BatchMandateClient) Prepare(ctx context.Context, proof string) (analysis.BatchMandateView, error) {
-	return c.command(ctx, "prepare", map[string]string{"startProof": proof})
+	return c.command(ctx, "prepare", map[string]string{"startProof": proof}, orchestration.Mandate)
 }
 
 func (c *BatchMandateClient) Issue(ctx context.Context, input analysis.BatchMandateIssue) (analysis.BatchMandateView, error) {
-	return c.command(ctx, "issue", input)
+	return c.command(ctx, "issue", input, orchestration.Mandate)
+}
+
+// M8 uses the original issue key without startProof for receipt lookup.
+// The read route requires the mandate binding returned by that receipt.
+func (c *BatchMandateClient) ReadStartReceipt(ctx context.Context, input analysis.BatchMandateIssue) (analysis.BatchMandateView, error) {
+	input.StartProof = ""
+	return c.command(ctx, "issue", input, orchestration.MandateReceipt)
 }
 
 func (c *BatchMandateClient) Read(ctx context.Context, key analysis.BatchMandateKey) (analysis.BatchMandateView, error) {
-	return c.command(ctx, "read", key)
+	return c.command(ctx, "read", key, orchestration.Mandate)
 }
 
 func (c *BatchMandateClient) Expire(ctx context.Context, key analysis.BatchMandateKey, version int) (analysis.BatchMandateView, error) {
 	return c.command(ctx, "expire", struct {
 		analysis.BatchMandateKey
 		Version int `json:"expectedVersion"`
-	}{key, version})
+	}{key, version}, orchestration.Mandate)
 }
 
-func (c *BatchMandateClient) command(ctx context.Context, action string, input any) (analysis.BatchMandateView, error) {
+func (c *BatchMandateClient) command(ctx context.Context, action string, input any, op orchestration.AttemptOperation) (analysis.BatchMandateView, error) {
 	response, _, err := c.post(ctx, action, input, 32768)
 	var view analysis.BatchMandateView
 	if err == nil && response.Problem != nil {
-		err = &analysis.BatchMandateError{Decision: orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Result: orchestration.Result{Observation: orchestration.ObserveOwner(response, nil, time.Now().UTC())}})}
+		err = &analysis.BatchMandateError{Decision: orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Result: orchestration.Result{Observation: orchestration.ObserveOwner(response, nil, time.Now().UTC())}})}
 	}
 	if err == nil && (response.Status != http.StatusOK || json.Unmarshal(response.Body, &view) != nil) {
 		err = errors.New("invalid batch mandate Gateway response")
@@ -142,7 +149,8 @@ func transientTransport(err error) bool {
 }
 
 func batchNetworkFailure(err error) (orchestration.GatewayResponse, string, error) {
-	if transientTransport(err) {
+	// A local cancellation is no evidence of a permanent transport fault.
+	if transientTransport(err) || errors.Is(err, context.Canceled) {
 		p := &orchestration.Problem{Status: 503, Code: "MCP_BATCH_GATEWAY_INTERRUPTED"}
 		return orchestration.GatewayResponse{Status: p.Status, Problem: p}, "", nil
 	}

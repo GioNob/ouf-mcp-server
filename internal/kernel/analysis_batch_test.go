@@ -79,6 +79,10 @@ func (s *batchSDKStore) CommitBatchMandate(_ context.Context, _ string, _ analys
 	return nil
 }
 
+func (*batchSDKStore) ReserveBatchMandateReceipt(context.Context, analysis.BatchMandateControl) error {
+	return analysis.ErrFenced
+}
+
 func (*batchSDKStore) FinishBatchMandateControl(context.Context, analysis.BatchMandateControl, orchestration.Decision) error {
 	return nil
 }

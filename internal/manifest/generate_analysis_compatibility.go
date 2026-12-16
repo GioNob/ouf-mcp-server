@@ -138,10 +138,18 @@ func AnalysisManifests(current string) []string {
 		{"a179395faf2c3936177338860d6e18cc9a76c19e8294d6176eeb593a5636dcad", "579603bbc6cfb399097e25912d1c6149068d735e7367bea6e5311e60bcd9d686", "62fdaaca9016f0924cd9510aafc799a299565d19af80f4a24b56492d3b9a92c1"},
 		{"ce6aabd1ff4841e4fac4d4e475fa51298ae4755de7460ddf7fad22671e80902a", "7480aac31332c183715dd727b5032786ae2b44ee4b138580a839eb57e7a0fafa", "3dcd60483ed747eb95ec2bca1ee57d995669eac053559aa54aa4b16b93215bb9"},
 	}
+	// Last CSV manifests whose chat schema required a dataset IRI.
+	beforeDataset := [3][3]string{
+		{"bf1ffd05143f1b12cfc0c3a4eb502a01aaed2f7571ab0786eacb63e6f481d132", "68f3ae9135726a2ce28b153790683289980956e14cba4126a53de3e075d63b9e", "bd9002b474e55faaa5f13d54cae1c733e75a5436ad4d7f985768463ea2f3762c"},
+		{"3465267852c48b1727de335802c9891dc62ebd7b04e0d8bb9d4f86eb0a9d1793", "a0a911462bc7d131973142fecbd336ff9d7d89802a6360ee07de39b4e28231a8", "528d36f8a719085efe3bc908e6588891a5b280d906b82dfa647d7eb7ef3c6521"},
+		{"51620ffef1fabf698e456600d2e9f9ad23a77d8f92efa7c5069d2d386dcffc3f", "4cac121933cab41ac1e148eac24ff3ace0794bce834aa23e7b41a9c8c8f94e61", "dcfbe69d9ff7e6db4fc78f2210e14221fe2b411a17a42beda8ca2c220e553f76"},
+	}
 	// Include the opt-in manifest without changing the CSV write anchor.
 	os.Setenv(manifest.RowModelSetting, "true")
 	for activation, base := range [][3]string{current, conversation, released} {
-		for _, v2 := range []string{"false", "true"} {
+		for _, variant := range []struct{ v2, local string }{{"false", "false"}, {"true", "false"}, {"true", "true"}} {
+			v2 := variant.v2
+			os.Setenv(manifest.CSVLocalKeySetting, variant.local)
 			os.Setenv(manifest.RowModelV2Setting, v2)
 			candidate, err := manifest.Load()
 			if err != nil {
@@ -151,11 +159,13 @@ func AnalysisManifests(current string) []string {
 				activateSourceAPI(candidate, activation == 2)
 			}
 			sums := batchChecksums(candidate)
-			if v2 == "true" {
-				for i, sum := range oldCSV[activation] {
-					source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", sum, base[i])
+			if v2 == "true" && variant.local == "false" {
+				for _, prior := range [][3]string{oldCSV[activation], beforeDataset[activation]} {
+					for i, sum := range prior {
+						source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", sum, base[i])
+					}
+					base = prior
 				}
-				base = oldCSV[activation]
 			}
 			for i, sum := range sums {
 				source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", sum, base[i])

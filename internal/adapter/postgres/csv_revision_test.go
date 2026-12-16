@@ -70,6 +70,19 @@ func TestCSV_N02_ConcurrentCheckpoint(t *testing.T) {
 }
 
 func TestCSVPostgresProposalRestartAndCorrection(t *testing.T) {
+	testCSVCheckpoint(t, false)
+}
+
+func TestCSVPostgresAccessStale(t *testing.T) {
+	testCSVCheckpoint(t, true)
+}
+
+func TestCSVPostgresLocalKeyRestart(t *testing.T) {
+	t.Setenv(manifest.CSVLocalKeySetting, "true")
+	testCSVCheckpoint(t, true)
+}
+
+func testCSVCheckpoint(t *testing.T, access bool) {
 	t.Setenv(manifest.RowModelSetting, "true")
 	t.Setenv(manifest.RowModelV2Setting, "true")
 	ctx, store, scope, profile, snap := analysisFixture(t, 3)
@@ -92,6 +105,9 @@ func TestCSVPostgresProposalRestartAndCorrection(t *testing.T) {
 	u := model.Source.UnitProfileRef
 	profile.ProfileID, profile.Version, profile.SchemaHash = u.ProfileID, u.Version, u.SchemaHash
 	binding := analysis.CSVBinding{ModelID: uuid.NewString(), PracticeVersion: 1, Source: doc.Source, Pin: analysis.CSVPin{Tenant: scope.Tenant, SourceID: model.Source.SourceID, PracticeRef: uuid.NewString(), AssetID: profile.AssetID, Unit: u, ProfileHash: model.Result.Binding.ProfileHash, FileHash: source.Observed.FileHash, Contracts: []string{model.Contract, "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1"}, Catalog: model.Catalog, Generation: "fixture", Version: 1, State: "ACTIVE", EligibleFrom: time.Now().UTC().Add(-time.Hour), Classifications: []json.RawMessage{}, SharedLists: []json.RawMessage{}, Points: []json.RawMessage{}}}
+	if access {
+		binding.Pin.AccessPolicyRef = "urn:ouf:csv:access:v1"
+	}
 	start, _ := seedTableDraftWithContracts(t, ctx, store, scope, profile, sum, analysis.RowContracts{Model: model.Contract, Bundle: "ouf.mapping-bundle.v1", Outcome: "ouf.lot-outcome.v1"})
 	if _, err = store.pool.Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{csv}',$2::jsonb) where analysis_id=$1`, start.ID, binding); err != nil {
 		t.Fatal(err)
@@ -117,6 +133,78 @@ func TestCSVPostgresProposalRestartAndCorrection(t *testing.T) {
 			t.Fatal("lost progress")
 		}
 	}
+	if access {
+		d.RowClass.ClassRef = model.Plan.Roots["record"]
+		d.CatalogHash = binding.Pin.Catalog.Hash[len("sha256:"):]
+		items := make([]analysis.TableReviewItem, len(model.Plan.Leaves))
+		for i, leaf := range model.Plan.Leaves {
+			items[i] = analysis.TableReviewItem{Ordinal: i, Name: leaf.Field, Disposition: analysis.TableDisposition{Kind: "PUBLISHED", Publication: &analysis.PublishedMatch{SemanticID: leaf.Target["propertyIri"].(string), RevisionID: uuid.NewString(), PublicationSetID: model.Catalog.PublicationSetID, SemanticVersion: "1"}}}
+		}
+		reading := analysis.CSVReading{Grain: model.Plan.Grain, Key: []string{items[0].Name}, Reason: "Chiave."}
+		if manifest.CSVLocalKeyEnabled() {
+			if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_item set work=jsonb_set(work,'{publishedSearch}','true') where analysis_id=$1 and ordinal=0`, start.ID); err != nil {
+				t.Fatal(err)
+			}
+			_, stored, _, err := store.CSVSnapshot(ctx, scope, start.ID, sum)
+			if err != nil || len(stored) != len(items) || !stored[0].Search.PublishedSearch {
+				t.Fatal("search checkpoint", err)
+			}
+			items[0].Search = stored[0].Search
+			items[0].Disposition = analysis.TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
+			reading.Fields = map[string]analysis.CSVField{items[0].Name: {Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}}
+			t.Run("PostgresExcludedColumnChangesClass", func(t *testing.T) {
+				tx, err := store.pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback(ctx)
+				now, ordinal := time.Now().UTC(), 0
+				draft := d
+				change := func(action string) {
+					t.Helper()
+					cmd := analysis.TableChange{Ordinal: &ordinal, Action: action, Reason: "Non pertinente.", Intent: "codice"}
+					out, err := applyTableChanges(ctx, tx, &draft, []analysis.TableChange{cmd}, now)
+					if err != nil || len(out) != 1 || out[0].Status != "RECORDED" {
+						t.Fatal(action, err, out)
+					}
+				}
+				change("EXCLUDE")
+				pub := analysis.PublishedMatch{SemanticID: "urn:fixture:prisma:Other", SemanticVersion: "1", PublicationSetID: model.Catalog.PublicationSetID, RevisionID: uuid.NewString()}
+				draft.RowClass.Candidates = []analysis.TableClassCandidate{{ClassRef: pub.SemanticID, Publication: &pub}}
+				if err := applyTableClass(ctx, tx, &draft, analysis.TableClassChoice{Action: "SELECT", ClassRef: pub.SemanticID}, now); err != nil {
+					t.Fatal(err)
+				}
+				readWork := func() analysis.TableWorkState {
+					var state analysis.TableWorkState
+					if err := tx.QueryRow(ctx, "select work from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal=0", start.ID).Scan(&state); err != nil {
+						t.Fatal(err)
+					}
+					return state
+				}
+				if readWork().PublishedSearch {
+					t.Error("excluded column retained search in previous domain")
+				}
+				draft.Phase, draft.Counts.Pending = "DRAFT", 0
+				change("REFORMULATE")
+				work := readWork()
+				if work.Stage != analysis.BatchPublished || work.PublishedSearch || work.Intent != "codice" || work.Reformulations != 1 {
+					t.Fatal("new domain search skipped")
+				}
+				probe := append([]analysis.TableReviewItem(nil), items...)
+				probe[0].Search = work
+				draft.Phase = "DRAFT"
+				if _, err := analysis.BuildCSV(draft, probe, reading, nil); err != analysis.ErrLocalKeyInvalid {
+					t.Fatal("unsearched local key", err)
+				}
+			})
+		}
+		built, e := analysis.BuildCSV(d, items, reading, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		initial.Basis, initial.BasisHash = built.Basis, built.BasisHash
+		initial.RequestHash, initial.Intent = "request", "intent"
+	}
 	save(initial)
 	stale := prev
 	next := *prev
@@ -131,6 +219,54 @@ func TestCSVPostgresProposalRestartAndCorrection(t *testing.T) {
 	next.Dispatches++
 	next.Delivery, next.State = analysis.DeliveryUncertain, analysis.CSVUncertain
 	save(next)
+	if access {
+		next = *prev
+		next.Serial++
+		next.Delivery, next.State, next.OwnerVersion = analysis.CSVReceived, "VERIFYING", 2
+		save(next)
+		next = *prev
+		next.Serial++
+		next.State, next.OwnerVersion, next.Receipt = "PASS", 3, uuid.NewString()
+		save(next)
+		next = *prev
+		next.Serial++
+		next.State, next.OwnerVersion = "IN_REVIEW", 4
+		save(next)
+		type object = map[string]any
+		var basis object
+		if json.Unmarshal(prev.Basis, &basis) != nil {
+			t.Fatal("basis")
+		}
+		basis["revision"] = 2
+		leaf := basis["plan"].(object)["leaves"].([]any)[1].(object)
+		leaf["dataAccessLabel"], leaf["accessReason"] = "OPEN", "Apertura esplicita in THS."
+		next = *prev
+		next.Serial++
+		next.Revision, next.OwnerVersion, next.State, next.Receipt = 2, 6, "STALE", ""
+		next.Basis, _ = json.Marshal(basis)
+		next.BasisHash = "sha256:" + analysis.Digest(basis)
+		history, _ := json.Marshal(object{"Access": object{"Origin": prev.Basis, "Changes": []object{{"PreviousRevision": 1, "PreviousVersion": 4, "PreviousHash": prev.BasisHash, "PreviousReceipt": prev.Receipt, "OpenOrdinals": []int{1}}}}})
+		if json.Unmarshal(history, &next) != nil {
+			t.Fatal("history")
+		}
+		next.Access.Origin = prev.Basis
+		pin := binding.Pin
+		pin.Generation = "successor"
+		pin.Version++
+		next.PreviousPin, next.ReplacementPin = &binding.Pin, &pin
+		if !prev.CanAdvance(next) {
+			t.Fatal("stale revision")
+		}
+		if e := store.SaveCSV(ctx, scope, sum, d, prev, next); e != nil {
+			t.Fatal(e)
+		}
+		var saved analysis.CSVRevision
+		var generation, phase string
+		if e := store.pool.QueryRow(ctx, `select r.checkpoint,p.profile#>>'{csv,pin,generation}',d.phase from ouf_mcp.csv_row_revision r join ouf_mcp.profile_analysis p using(analysis_id) join ouf_mcp.analysis_table_draft d using(analysis_id) where r.analysis_id=$1`, start.ID).Scan(&saved, &generation, &phase); e != nil || generation != "successor" || phase != "ROW_CLASSES" || saved.BasisHash != next.BasisHash || saved.State != "STALE" || saved.RequestHash != initial.RequestHash {
+			t.Fatal("stale checkpoint", e)
+		}
+		return
+	}
 	next = *prev
 	next.Serial++
 	next.Delivery, next.State = analysis.DeliveryRefused, analysis.CSVRefused

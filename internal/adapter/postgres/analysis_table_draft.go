@@ -341,8 +341,16 @@ func applyTableClass(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft,
 		disposition.ReasonCode = "EVIDENCE_PENDING"
 		due = &now
 	}
+	// Keep exclusions and retry history, never evidence from another domain.
+	if draft.Start.CSV != nil {
+		if _, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set
+ work=work-ARRAY['stage','requestId','requestHash','discoveryBinding','completedCount','ownerEnd','options','assessments','sources','intent','publishedSearch']
+ where analysis_id=$1 and disposition->>'kind'='EXCLUDE'`, draft.AnalysisID); err != nil {
+			return err
+		}
+	}
 	tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$2,
- work=(work-ARRAY['stage','requestId','requestHash','discoveryBinding','completedCount','ownerEnd','options','assessments','sources','intent']) ||
+ work=(work-ARRAY['stage','requestId','requestHash','discoveryBinding','completedCount','ownerEnd','options','assessments','sources','intent','publishedSearch']) ||
    case when $3::timestamptz is null then '{}'::jsonb else jsonb_build_object('stage','PUBLISHED') end,due_at=$3
  where analysis_id=$1 and disposition->>'kind' not in ('EXCLUDE','NATIVE_KEY')`, draft.AnalysisID, disposition, due)
 	if err == nil && due != nil && tag.RowsAffected() > 0 {
@@ -465,8 +473,11 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 				outcomes = append(outcomes, outcome)
 				continue
 			}
-			state = analysis.TableWorkState{Stage: analysis.BatchRequest, Intent: strings.Join(words, " "),
+			state = analysis.TableWorkState{Stage: analysis.BatchRequest, Intent: strings.Join(words, " "), PublishedSearch: state.PublishedSearch,
 				Attempts: state.Attempts, Started: state.Started, Reformulations: state.Reformulations + 1}
+			if draft.Start.CSV != nil && !state.PublishedSearch {
+				state.Stage = analysis.BatchPublished
+			}
 			due = &now
 			draft.Phase, draft.Due, draft.Counts.Pending = "DISCOVERY", now, draft.Counts.Pending+1
 			disposition = analysis.TableDisposition{Kind: "OPEN", ReasonCode: "EVIDENCE_PENDING"}

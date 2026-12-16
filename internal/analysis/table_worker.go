@@ -97,6 +97,9 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 				return tableBlocked(job, TableErrorCode(err)), nil
 			}
 			for n := range job.Columns {
+				if job.Start.CSV != nil && job.Columns[n].State.Started.IsZero() {
+					job.Columns[n].State.Started = now
+				}
 				job.Columns[n].State.Attempts++
 			}
 			return tableRetry(job, decision, w.now()), nil
@@ -145,6 +148,9 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		groups := make(map[string][]int)
 		for _, item := range job.Columns {
 			in := Intent{Text: item.Metadata.Intent, Type: "PROPERTY", Languages: limits.Languages, Context: map[string]string{"domain": job.ClassRef}}
+			if item.State.Intent != "" {
+				in.Text = item.State.Intent
+			}
 			if in.identify() != nil {
 				continue
 			}
@@ -259,6 +265,14 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	case orchestration.Wait:
 		return tableRetry(job, decision, observed), nil
 	case orchestration.Accept, orchestration.Proceed:
+		// A mandate preflight alone does not complete the column's work.
+		// Reset every member of a successful published-search batch.
+		if csv != nil {
+			for i := range job.Columns {
+				job.Columns[i].State.ConsecutiveFailures = 0
+			}
+			col = job.Columns[0]
+		}
 		col.State.AssessmentPending = false
 		col.State.AssessmentRevision = 0
 		col.State.AssessmentDigest = ""
@@ -354,9 +368,13 @@ func csvRemote(job TableWork, col TableWorkItem, languages []string, intent stri
 func tableRetry(job TableWork, decision orchestration.Decision, now time.Time) []TableWorkResult {
 	results := make([]TableWorkResult, 0, len(job.Columns))
 	for _, col := range job.Columns {
-
+		backoffStep := col.State.Attempts
+		if job.Start.CSV != nil {
+			col.State.ConsecutiveFailures++
+			backoffStep = col.State.ConsecutiveFailures
+		}
 		end := minTime(col.State.Started.Add(batchBudget), time.UnixMilli(job.Start.Mandate.BoundView().ExpiresAtMs))
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Backoff: batchBackoff(col.State.Attempts), Result: orchestration.Result{Decision: decision}, Number: col.State.Attempts, Limit: MaxRetryAttempts, Deadline: end})
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Backoff: batchBackoff(backoffStep), Result: orchestration.Result{Decision: decision}, Number: col.State.Attempts, Limit: MaxRetryAttempts, Deadline: end})
 		due := d.Due()
 		if d.Action() == orchestration.Stop {
 			return tableBlocked(job, d.Code())
@@ -383,6 +401,9 @@ func tablePublishedResults(job TableWork, byOrdinal map[int][]PublishedMatch, no
 	results := make([]TableWorkResult, 0, len(job.Columns))
 	for _, col := range job.Columns {
 		col.State.Stage = BatchRequest
+		if job.Start.CSV != nil {
+			_, col.State.PublishedSearch = byOrdinal[col.Ordinal]
+		}
 		for _, match := range byOrdinal[col.Ordinal] {
 			if ValidTableReference(match.SemanticID) {
 				option := TableWorkOption{TermRef: match.SemanticID, Publication: &match}

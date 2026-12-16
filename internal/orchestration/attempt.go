@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/google/uuid"
 )
 
@@ -26,6 +27,7 @@ const (
 	Wait        AttemptAction = "WAIT"
 	Retry       AttemptAction = "SAME_KEY"
 	ReadReceipt AttemptAction = "READ_RECEIPT"
+	AwaitProof  AttemptAction = "AWAIT_PROOF"
 	Accept      AttemptAction = "ACCEPT"
 	Correct     AttemptAction = "NEW_KEY"
 	Stop        AttemptAction = "STOP"
@@ -65,6 +67,21 @@ var ErrReceiptRequired = errors.New("SEMANTIC_RECEIPT_READ_REQUIRED")
 var ErrTransportPermanent = errors.New("ANALYSIS_TRANSPORT_UNVERIFIED")
 var ErrServiceCredential = errors.New("SERVICE_CREDENTIAL_REJECTED")
 var ErrCSVShape = errors.New("CSV_REQUEST_SHAPE_REJECTED")
+var ErrLocalKeyInvalid = errors.New("CSV_LOCAL_KEY_INVALID")
+var ErrLocalKeyUsage = errors.New("CSV_LOCAL_KEY_USAGE")
+var ErrRecordPropertyRequired = errors.New("CSV_RECORD_PROPERTY_REQUIRED")
+
+func localRefusal(code string) error {
+	if manifest.CSVLocalKeyEnabled() {
+		for _, err := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired} {
+			if code == err.Error() {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 var ErrCapabilityInactive = errors.New("ANALYSIS_CAPABILITY_INACTIVE")
 var ErrRecoveryRoute = errors.New("RECOVERY_ROUTE_UNAVAILABLE")
 var ErrAttemptBudget = errors.New("ANALYSIS_CAPACITY_HELD")
@@ -85,6 +102,7 @@ type AttemptEvent struct {
 	// Optional durable admission budget. Number includes the current slot.
 	Number, Limit int
 	Deadline      time.Time
+	IssueDeadline time.Time // Only constrains a fresh proof after a missing start receipt.
 	Timeout       time.Duration
 	Result        Result
 	Err           error
@@ -97,6 +115,7 @@ type Decision struct {
 	action                                     AttemptAction
 	observation                                OwnerObservation
 	uncertain, holdBinding, denied, pauseRoute bool
+	receiptAbsent                              bool
 	diagnosis                                  error
 }
 
@@ -119,6 +138,7 @@ func (d Decision) Uncertain() bool               { return d.uncertain }
 func (d Decision) HoldBinding() bool             { return d.holdBinding }
 func (d Decision) RateLimited() bool             { return d.observation.Status == 429 }
 func (d Decision) Denied() bool                  { return d.denied }
+func (d Decision) ReceiptAbsent() bool           { return d.receiptAbsent }
 func (d Decision) PauseRoute() bool              { return d.pauseRoute }
 func (d Decision) Diagnosis() error              { return d.diagnosis }
 func (d Decision) Observation() OwnerObservation { return d.observation }
@@ -183,7 +203,7 @@ func DecideAttempt(e AttemptEvent) Decision {
 			o.Reason = "OWNER_OBSERVATION"
 		}
 	}
-	d.denied = o.Status == 401 || o.Status == 403 && d.action != Wait || o.Code == "MANDATE_GENERATION_CHANGED" || o.Code == "MANDATE_VERSION_CHANGED" || o.Code == "MANDATE_NOT_FOUND"
+	d.denied = o.Status == 401 || o.Status == 403 && d.action != Wait && d.action != AwaitProof || o.Code == "MANDATE_GENERATION_CHANGED" || o.Code == "MANDATE_VERSION_CHANGED" || o.Code == "MANDATE_NOT_FOUND"
 	if e.Operation == Adopt || e.Operation == AdoptionProof || e.Operation == ResumeAdoption {
 		d.holdBinding = d.uncertain || d.action == ReadReceipt
 		if d.holdBinding && d.diagnosis == nil && (d.action == ReadReceipt || d.action == Stop || e.Historical && d.action == Wait) {
@@ -418,6 +438,23 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 	}
 	if e.Operation == MandateReceipt {
 		if o.Status == 403 && o.Code == "HUMAN_PROOF_REQUIRED" {
+			if !e.Historical {
+				// No command to retry. Release the claim for fresh HUMAN proof.
+				if invalidWindow {
+					d.action = Stop
+					return d
+				}
+				d.receiptAbsent = true
+				if !e.IssueDeadline.IsZero() && (!now.Before(e.IssueDeadline) || !d.observation.Due.Before(e.IssueDeadline)) {
+					d.state, d.action = Rejected, Stop
+					return d
+				}
+				d.state = Waiting
+				if now.After(d.observation.Due) {
+					d.observation.Due = now
+				}
+				return resume(AwaitProof)
+			}
 			return wait()
 		}
 		if r.Decision.Valid() {
@@ -487,7 +524,7 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 	}
 	if refusal != nil {
 		d.state, d.action, d.diagnosis = Rejected, Stop, refusal
-		if refusal == ErrCSVShape && e.Operation == Propose {
+		if (refusal == ErrCSVShape || localRefusal(o.Code) == refusal) && e.Operation == Propose {
 			if d.uncertain {
 				d.state = OutcomeUnknown
 			} else {
@@ -584,6 +621,9 @@ func CSVRejection(op RowOperation, status int, code string) error {
 		return ErrCSVShape
 	case 422:
 		if op == RowPropose {
+			if err := localRefusal(code); err != nil {
+				return err
+			}
 			switch code {
 			case "DUPLICATE_DEFAULT", "GROUP_REASON", "GROUP_MISSING", "GROUP_OVERLAP", "NO_RECORD_GROUP",
 				"RECORD_KEY", "KEY_INCOMPLETE", "KEY_UNIQUENESS_OR_MINIMALITY", "CSV_VOCABULARY_UNVERIFIED",

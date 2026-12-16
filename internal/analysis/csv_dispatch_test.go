@@ -84,6 +84,83 @@ func (g csvDispatch) Dispatch(_ context.Context, req BatchMandateDispatch, _ int
 	return orchestration.GatewayResponse{Body: raw, Status: 200}, "", nil
 }
 
+func TestCSVColumnBackoffAfterRestart(t *testing.T) {
+	d, _, snap, _, ctx := interactiveCSV(t)
+	now := time.Now().UTC()
+	first := now.Add(-time.Hour)
+	job := TableWork{Start: d.Start, CatalogHash: d.CatalogHash, ClassRef: d.RowClass.ClassRef, Columns: []TableWorkItem{{}}}
+	id := uuid.NewString()
+	// Legacy checkpoint after many successful polls, without a failure count.
+	raw, _ := json.Marshal(csvObject{"stage": BatchStatus, "requestId": id, "attempts": 80, "started": first})
+	outage := attemptledger.Response(503, "OWNER_REQUEST_FAILED", "")
+	ok := orchestration.GatewayResponse{Status: 200, Body: []byte(`{"state":"RUNNING","requestId":"` + id + `"}`)}
+	for i, step := range []struct {
+		response orchestration.GatewayResponse
+		delay    time.Duration
+	}{
+		{outage, 5 * time.Second}, {outage, 15 * time.Second}, {outage, time.Minute},
+		{outage, 5 * time.Minute}, {outage, 15 * time.Minute}, {ok, 5 * time.Second},
+		{outage, 5 * time.Second}, {attemptledger.Response(503, "OWNER_REQUEST_FAILED", "120"), 120 * time.Second},
+	} {
+		var state TableWorkState
+		if err := json.Unmarshal(raw, &state); err != nil {
+			t.Fatal(err)
+		}
+		job.Columns[0].State, job.Lease = state, now.Add(BatchLease)
+		g := csvDispatch{t: t, reply: csvObject{"response": step.response}, BatchMandateGateway: &tableWorkerFixtureGateway{view: d.Start.Mandate.BoundView()}}
+		w := BatchWorker{Manifest: snap, Mandates: g, Now: func() time.Time { return now }}
+		out, err := w.tableWork(ctx, new(tableWorkerFixtureStore), job, BatchLimits{})
+		if err != nil || len(out) != 1 || out[0].BlockCode != "" {
+			t.Fatal(i, out, err)
+		}
+		got := out[0]
+		if delay := got.Due.Sub(now); delay < step.delay || delay > step.delay+step.delay/5 {
+			t.Errorf("step %d: delay %v, want %v with jitter", i, delay, step.delay)
+		}
+		if got.State.Attempts != 81+i || !got.State.Started.Equal(first) {
+			t.Fatal("cumulative budget changed", got.State)
+		}
+		raw, err = json.Marshal(got.State)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = got.Due
+	}
+}
+
+func TestCSVColumnMandateBackoffAndBudget(t *testing.T) {
+	d, _, snap, _, ctx := interactiveCSV(t)
+	now := time.Now().UTC()
+	obs := orchestration.ObserveOwner(attemptledger.Response(503, "OWNER_REQUEST_FAILED", ""), nil, now)
+	g := failedMandate{failure: &BatchMandateError{ownerDecision(orchestration.Mandate, obs, nil, now)}}
+	w := BatchWorker{Manifest: snap, Mandates: g, Now: func() time.Time { return now }}
+	job := TableWork{Start: d.Start, CatalogHash: d.CatalogHash, Lease: now.Add(BatchLease),
+		Columns: []TableWorkItem{
+			{State: TableWorkState{Stage: BatchPublished, Started: now, Attempts: 70}},
+			{State: TableWorkState{Stage: BatchPublished, Started: now, Attempts: 4, ConsecutiveFailures: 1}},
+		}}
+	out, err := w.tableWork(ctx, new(tableWorkerFixtureStore), job, BatchLimits{})
+	if err != nil || len(out) != 2 || out[0].State.Attempts != 71 || out[1].State.Attempts != 5 {
+		t.Fatal(out, err)
+	}
+	for i, delay := range []time.Duration{5 * time.Second, 15 * time.Second} {
+		if got := out[i].Due.Sub(now); got < delay || got > delay+delay/5 || out[i].State.ConsecutiveFailures != i+1 {
+			t.Errorf("column %d: %v", i, out[i])
+		}
+	}
+	job.Columns = job.Columns[:1]
+	for _, state := range []TableWorkState{
+		{Stage: BatchPublished, Started: now, Attempts: MaxRetryAttempts - 1},
+		{Stage: BatchPublished, Started: now.Add(-batchBudget + time.Second), Attempts: 1},
+	} {
+		job.Columns[0].State = state
+		out, err := w.tableWork(ctx, new(tableWorkerFixtureStore), job, BatchLimits{})
+		if err != nil || len(out) != 1 || out[0].BlockCode != "RETRY_BUDGET_EXHAUSTED" {
+			t.Fatal("cumulative budget not enforced", out, err)
+		}
+	}
+}
+
 func TestCSVWorkerClassAndAssessment(t *testing.T) {
 	d, items, _ := csvFixture(t)
 	snap, err := manifest.Load()
@@ -229,13 +306,28 @@ func TestCSVVocabularyPropertyFromOrigin(t *testing.T) {
 
 type mandateMatrixStore struct {
 	batchMandateWorkerStore
-	busy      bool
-	due       time.Time
-	last      orchestration.Decision
-	committed bool
+	reserveErr   error
+	reservations int
+	attempts     int
+	busy         bool
+	due          time.Time
+	last         orchestration.Decision
+	committed    bool
 }
 
-func (s *mandateMatrixStore) FinishBatchMandateControl(_ context.Context, _ BatchMandateControl, d orchestration.Decision) error {
+func (s *mandateMatrixStore) ReserveBatchMandateReceipt(_ context.Context, job BatchMandateControl) error {
+	if job.Fence == "" || job.Attempts < 1 {
+		return ErrFenced
+	}
+	s.reservations++
+	return s.reserveErr
+}
+
+func (s *mandateMatrixStore) FinishBatchMandateControl(_ context.Context, job BatchMandateControl, d orchestration.Decision) error {
+	s.attempts = job.Attempts
+	if job.RefundReceipt(d) {
+		s.attempts--
+	}
 	s.due = d.Due()
 	s.last = d
 	return nil
@@ -272,6 +364,229 @@ func (g *issueSequence) Issue(_ context.Context, in BatchMandateIssue) (BatchMan
 	err := g.replies[0]
 	g.replies = g.replies[1:]
 	return BatchMandateView{}, err
+}
+
+type csvReceiptGateway struct {
+	issueSequence
+	reads int
+	view  BatchMandateView
+	err   error
+}
+
+func (g *csvReceiptGateway) ReadStartReceipt(_ context.Context, in BatchMandateIssue) (BatchMandateView, error) {
+	g.reads++
+	if in.StartProof != "" || in.Ref == "" || in.CommandKey == "" || in.StartBinding == "" || in.AnalysisID != g.view.AnalysisID || in.Generation != g.view.Generation {
+		return BatchMandateView{}, ErrConflict
+	}
+	return g.view, g.err
+}
+
+func TestCSVWorkerPendingReceipt(t *testing.T) {
+	d, _, _, _, ctx := interactiveCSV(t)
+	now := time.Now().UTC()
+	m := d.Start.Mandate
+	view := m.BoundView()
+	view.MandateBinding = m.Binding
+	m.Ref, m.Binding, m.Version, m.State = "", "", 0, "PENDING"
+	m.ControlFence, m.CommandKey = uuid.NewString(), uuid.NewString()
+	job := BatchMandateControl{AnalysisID: d.Start.ID, Mandate: m, Started: now.Add(-time.Hour), Attempts: 20, Fence: m.ControlFence, ReceiptOnly: true}
+	missing := &BatchMandateError{ownerDecision(orchestration.Mandate, orchestration.OwnerObservation{Status: 403, Code: "HUMAN_PROOF_REQUIRED"}, nil, now)}
+	for _, registered := range []bool{false, true} {
+		g := &csvReceiptGateway{view: view}
+		if !registered {
+			g.err = missing
+		}
+		st := &mandateMatrixStore{}
+		w := BatchWorker{Mandates: g, Now: func() time.Time { return now }}
+		if err := w.runMandateControl(ctx, st, job); err != nil || len(g.proofs) != 0 || g.reads != 1 || st.committed != registered {
+			t.Errorf("registered=%t: issue=%d reads=%d committed=%t err=%v", registered, len(g.proofs), g.reads, st.committed, err)
+		}
+		if !registered && (st.attempts != job.Attempts-1 || st.last.Action() != orchestration.AwaitProof || st.last.Code() != "HUMAN_PROOF_REQUIRED" || !st.due.Equal(now)) {
+			t.Errorf("missing receipt must allow fresh proof immediately: %s %v", st.last.Code(), st.due)
+		}
+	}
+	g := &csvReceiptGateway{view: view}
+	st := &mandateMatrixStore{}
+	w := BatchWorker{Mandates: g, Now: func() time.Time { return now }}
+	obs := orchestration.ObserveOwner(attemptledger.Response(503, "OWNER_REQUEST_FAILED", "120"), nil, now)
+	g.err = &BatchMandateError{ownerDecision(orchestration.Mandate, obs, nil, now)}
+	job.Attempts = 2 // the lookup has already been charged by the claim
+	job.Mandate.StartExpiresAtMs = now.Add(time.Second).UnixMilli()
+	if err := w.runMandateControl(ctx, st, job); err != nil || g.reads != 1 || st.attempts != 2 || st.last.Action() != orchestration.Wait || st.due.Before(now.Add(120*time.Second)) {
+		t.Fatal("transient lookup lost retry budget or owner floor", err, st.last)
+	}
+	g.err = nil
+	g.view.TableDiscoveryVersion = 0
+	if err := w.runMandateControl(ctx, st, job); err != nil || g.reads != 2 || st.committed || st.last.Action() != orchestration.Stop || st.attempts != job.Attempts {
+		t.Fatal("mismatched receipt", err, st.last)
+	}
+	old := job
+	old.Started = now.Add(-batchBudget)
+	if err := w.runMandateControl(ctx, st, old); err != nil || g.reads != 2 || len(g.proofs) != 0 || st.last.Code() != "RETRY_BUDGET_EXHAUSTED" {
+		t.Fatal("expired budget", err, st.last)
+	}
+}
+
+func TestCSVExpiredStartReconciliation(t *testing.T) {
+	d, _, _, _, ctx := interactiveCSV(t)
+	now := time.Now().UTC()
+	m := &d.Start.Mandate
+	view := m.BoundView()
+	view.MandateBinding = m.Binding
+	m.Ref, m.Binding, m.Version, m.State = "", "", 0, "PENDING"
+	m.CommandKey, m.ControlDue = uuid.NewString(), now.Add(-time.Second)
+	m.StartExpiresAtMs = now.UnixMilli()
+	missing := &BatchMandateError{ownerDecision(orchestration.MandateReceipt, orchestration.OwnerObservation{Status: 403, Code: "HUMAN_PROOF_REQUIRED"}, nil, now)}
+	transient := &BatchMandateError{ownerDecision(orchestration.Mandate, orchestration.ObserveOwner(attemptledger.Response(503, "OWNER_REQUEST_FAILED", "120"), nil, now), nil, now)}
+	for _, path := range []string{"worker", "interactive"} {
+		for _, tc := range []struct {
+			name   string
+			err    error
+			action orchestration.AttemptAction
+		}{{"granted", nil, ""}, {"absent", missing, orchestration.Stop}, {"unavailable", transient, orchestration.Wait}} {
+			t.Run(path+"/"+tc.name, func(t *testing.T) {
+				g := &csvReceiptGateway{view: view, err: tc.err}
+				st := &mandateMatrixStore{}
+				if path == "worker" {
+					job, _ := st.ClaimPendingMandate(ctx, d.Start, now, uuid.NewString())
+					job.ReceiptOnly = true
+					w := BatchWorker{Mandates: g, Now: func() time.Time { return now }}
+					if err := w.runMandateControl(ctx, st, job); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					got, err := (Coordinator{}).issueBatchMandate(ctx, st, g, d.Start, "fresh")
+					if (err == nil) != (tc.err == nil) || err == nil && got.Mandate.Ref != view.Ref {
+						t.Errorf("unexpected interactive result: %v", err)
+					}
+				}
+				if g.reads != 1 || len(g.proofs) != 0 || st.committed != (tc.err == nil) || st.last.Action() != tc.action ||
+					tc.action == orchestration.Stop && (!st.due.IsZero() || st.attempts != 2) ||
+					tc.action == orchestration.Wait && (st.due.Before(now.Add(120*time.Second)) || st.attempts != 3) {
+					t.Fatalf("reads=%d issues=%d committed=%t decision=%v", g.reads, len(g.proofs), st.committed, st.last)
+				}
+			})
+		}
+	}
+}
+
+func TestCSVLostIssueProbe(t *testing.T) {
+	d, _, _, _, ctx := interactiveCSV(t)
+	now := time.Now().UTC()
+	m := &d.Start.Mandate
+	view := m.BoundView()
+	view.MandateBinding = m.Binding
+	m.Ref, m.Binding, m.Version, m.State = "", "", 0, "PENDING"
+	m.CommandKey, m.ControlFence = uuid.NewString(), uuid.NewString()
+	m.StartExpiresAtMs = now.Add(time.Minute).UnixMilli()
+	failure := &BatchMandateError{ownerDecision(orchestration.Mandate, orchestration.ObserveOwner(attemptledger.Response(503, "MCP_BATCH_GATEWAY_INTERRUPTED", "120"), nil, now), nil, now)}
+	for _, point := range []string{"lost reservation", "lost reply", "absent", "granted"} {
+		t.Run(point, func(t *testing.T) {
+			st := &mandateMatrixStore{}
+			g := &csvReceiptGateway{view: view, issueSequence: issueSequence{replies: []error{failure}}}
+			if point == "lost reservation" {
+				st.reserveErr = ErrFenced
+			}
+			if point == "lost reply" {
+				g.err = failure
+			}
+			if point == "absent" {
+				g.err = &BatchMandateError{ownerDecision(orchestration.MandateReceipt, orchestration.OwnerObservation{Status: 403, Code: "HUMAN_PROOF_REQUIRED"}, nil, now)}
+			}
+			_, err := (Coordinator{}).issueBatchMandate(ctx, st, g, d.Start, "original")
+			if st.reservations != 1 || len(g.proofs) != 1 || g.proofs[0] != "original" {
+				t.Fatalf("reservations=%d issues=%d", st.reservations, len(g.proofs))
+			}
+			switch point {
+			case "lost reservation":
+				if !errors.Is(err, ErrFenced) || g.reads != 0 || st.last.Valid() || st.committed {
+					t.Fatal("unreserved probe", err)
+				}
+			case "lost reply", "absent":
+				want := 2
+				if point == "absent" {
+					want = 1
+				}
+				if g.reads != 1 || st.attempts != want || st.last.Action() != orchestration.Wait || st.due.Before(now.Add(120*time.Second)) {
+					t.Fatal("lost attempt or reconciliation window", st.attempts, st.last)
+				}
+			case "granted":
+				if err != nil || g.reads != 1 || !st.committed {
+					t.Fatal("lost receipt", err)
+				}
+			}
+		})
+	}
+}
+
+// Model process loss at the external call and at either side of the fenced write.
+// The store carries only the durable count and lease across worker instances.
+type interruptedReceiptStore struct {
+	mandateMatrixStore
+	crash   string
+	charged int
+}
+
+func (s *interruptedReceiptStore) CommitBatchMandate(context.Context, string, BatchMandate, BatchMandateView, time.Time) error {
+	return context.Canceled
+}
+
+func (s *interruptedReceiptStore) FinishBatchMandateControl(ctx context.Context, job BatchMandateControl, d orchestration.Decision) error {
+	if s.crash == "before checkpoint" {
+		return context.Canceled
+	}
+	if min(job.Attempts, MaxRetryAttempts) != s.charged {
+		return ErrFenced
+	}
+	return s.mandateMatrixStore.FinishBatchMandateControl(ctx, job, d)
+}
+
+func TestCSVReceiptInterruptedLastSlot(t *testing.T) {
+	d, _, _, _, ctx := interactiveCSV(t)
+	now := time.Now().UTC()
+	m := d.Start.Mandate
+	view := m.BoundView()
+	m.Ref, m.Binding, m.Version, m.State = "", "", 0, "PENDING"
+	m.CommandKey = uuid.NewString()
+	for _, point := range []string{"after claim", "in flight", "before checkpoint", "before refund", "before commit", "after checkpoint"} {
+		t.Run(point, func(t *testing.T) {
+			st := &interruptedReceiptStore{charged: MaxRetryAttempts - 1, crash: point}
+			claim := func() BatchMandateControl {
+				ordinal := st.charged + 1
+				st.charged = min(ordinal, MaxRetryAttempts)
+				m.ControlFence = uuid.NewString()
+				return BatchMandateControl{AnalysisID: d.Start.ID, Mandate: m, Fence: m.ControlFence, Started: now, ReceiptOnly: true, Attempts: ordinal}
+			}
+			g := &csvReceiptGateway{view: view, err: &BatchMandateError{ownerDecision(orchestration.Mandate, orchestration.OwnerObservation{Status: 503, Code: "OWNER_REQUEST_FAILED"}, nil, now)}}
+			job := claim()
+			if point != "after claim" {
+				switch point {
+				case "in flight":
+					g.err = context.Canceled
+					st.crash = "before checkpoint"
+				case "before refund":
+					g.err = &BatchMandateError{ownerDecision(orchestration.MandateReceipt, orchestration.OwnerObservation{Status: 403, Code: "HUMAN_PROOF_REQUIRED"}, nil, now)}
+					st.crash = "before checkpoint"
+				case "before commit":
+					g.err = nil
+				}
+				err := (BatchWorker{Mandates: g, Now: func() time.Time { return now }}).runMandateControl(ctx, st, job)
+				if g.reads != 1 || (point == "after checkpoint" && (err != nil || st.last.Action() != orchestration.Stop)) ||
+					(point != "after checkpoint" && !errors.Is(err, context.Canceled)) {
+					t.Fatalf("last reservation: reads=%d decision=%v err=%v", g.reads, st.last, err)
+				}
+			}
+			if !st.last.Valid() {
+				st.crash = ""
+				reads := g.reads
+				restart := BatchWorker{Mandates: g, Now: func() time.Time { return now.Add(BatchLease) }}
+				err := restart.runMandateControl(ctx, st, claim())
+				if err != nil || g.reads != reads || st.last.Diagnosis() != orchestration.ErrAttemptBudget {
+					t.Fatalf("restart reused lost reservation: reads=%d err=%v", g.reads, err)
+				}
+			}
+		})
+	}
 }
 
 func TestMandateIssueReceiptAndResume(t *testing.T) {

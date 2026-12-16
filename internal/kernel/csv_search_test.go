@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -12,6 +13,15 @@ import (
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+type csvSearchAuth struct{ t *testing.T }
+
+func (a csvSearchAuth) Authorize(ctx context.Context, req orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
+	if req.Resource.Attributes["sourceRef"] != "s-1" || req.Resource.TenantID != req.Identity.TenantID || req.Resource.Attributes["dataAccessLabel"] != "" {
+		a.t.Error("CSV pre-admission must bind the source only")
+	}
+	return analysisSDKAuth{}.Authorize(ctx, req)
+}
 
 func TestCSVSearchReceipt(t *testing.T) {
 	t.Setenv(manifest.RowModelSetting, "true")
@@ -35,7 +45,7 @@ func TestCSVSearchReceipt(t *testing.T) {
 		}
 		return batchDecisionOwnerReply(receipt)
 	})
-	svc := &orchestration.Service{RequireDelegation: true, Auth: analysisSDKAuth{}, Admission: &statusAdmission{}, Gateway: gateway, FingerprintKey: make([]byte, 32)}
+	svc := &orchestration.Service{RequireDelegation: true, Auth: csvSearchAuth{t}, Admission: &statusAdmission{}, Gateway: gateway, FingerprintKey: make([]byte, 32)}
 	session := revisionSessionInProcess(t, svc, analysis.Scope{Principal: "user-a", Tenant: "tenant-a", Service: "ouf-chatgpt"}, "urban.object.search")
 	contract := nextContract(t)
 	run := func(success bool) nextstep.Object {
