@@ -438,7 +438,7 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				if !projectedBatch {
 					id = reviewContext
 				}
-				start, batch, err := batchStartForRead(ctx, coordinator, i.Identity, id)
+				start, batch, err := server.batchStartForRead(ctx, coordinator, i.Identity, id)
 				if err != nil {
 					return batchReadFailure(id, err), nil, nil
 				}
@@ -475,7 +475,7 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				store, _ := service.Admission.(analysis.Store)
 				coordinator := analysis.Coordinator{Store: store, Service: service, Manifest: snapshot}
 				if ok && store != nil {
-					start, batch, err := batchStartForRead(ctx, coordinator, i.Identity, analysisID)
+					start, batch, err := server.batchStartForRead(ctx, coordinator, i.Identity, analysisID)
 					if batch && err != nil {
 						return batchReadFailure(analysisID, err), nil, nil
 					}

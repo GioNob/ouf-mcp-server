@@ -114,7 +114,7 @@ func batchDecisionItems(raw []byte) ([]nextstep.Object, error) {
 
 func (s *workflowServer) decideAnalysisBatch(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, input nextstep.Object, raw []byte) *mcp.CallToolResult {
 	id, _ := input["analysisId"].(string)
-	start, batch, err := batchStartForRead(ctx, c, i, id)
+	start, batch, err := s.batchStartForRead(ctx, c, i, id)
 	if err != nil {
 		return batchReadFailure(id, err)
 	}

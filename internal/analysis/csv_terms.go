@@ -147,7 +147,8 @@ type CSVTerms struct {
 	Serial                                                        int64
 	Started, Due                                                  time.Time
 	Attempts                                                      int
-	ConsecutiveFailures                                           int `json:",omitempty"`
+	ConsecutiveFailures                                           int  `json:",omitempty"`
+	RenewProof                                                    bool `json:",omitempty"`
 	Stage, BatchID, RemainingBatchID, Reason                      string
 	Offset, Slot, Index, Limit, Submitted, Remaining, BatchNumber int
 	Missing                                                       []CSVTermUse
@@ -383,7 +384,7 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 		if err != nil || old == nil || c.SubjectRef != d.RowClass.ClassRef || !slices.Equal(c.Path, path) || c.AssessmentBinding != tableAssessmentBinding(d.Start, c.SubjectRef, b.catalog()) || !b.completeTerms(c) || c.Verdict != "FIT" {
 			return ErrProfile
 		}
-		if !time.Now().Before(c.ExpiresAt) {
+		if !j.proven(c) {
 			return ErrTableAssessmentExpired
 		}
 		for _, t := range c.Terms {
@@ -479,6 +480,23 @@ func (j CSVTerms) path(item TableReviewItem, proof *TableCandidate) ([]string, e
 	return append(path, c.TermRef), nil
 }
 
+// A FIT used by this journal stays good while pin, practice and authority are
+// unchanged: every step and the proposal check them. Semantic's expiry limits
+// the adoption of a receipt, and ADOPT renews it one term at a time. A clock
+// over all columns would never let a wide table finish.
+func (j CSVTerms) proven(c TableCandidate) bool { return j.Started.Before(c.ExpiresAt) }
+
+// continues tells whether the next step needs neither a person nor a new read.
+func (j CSVTerms) continues() bool {
+	switch j.Stage {
+	case "PIN", "READY", "CHANGE", "HELD":
+		return false
+	case "REVIEW":
+		return j.Offset > 0
+	}
+	return j.Recheck == nil
+}
+
 func (j CSVTerms) needsAssessment(items []TableReviewItem) bool {
 	if j.Renew {
 		return true
@@ -489,7 +507,7 @@ func (j CSVTerms) needsAssessment(items []TableReviewItem) bool {
 		}
 		c := item.Disposition.Preferred
 		path, err := j.path(item, c)
-		if err != nil || !slices.Equal(path, c.Path) || !time.Now().Before(c.ExpiresAt) {
+		if err != nil || !slices.Equal(path, c.Path) || !j.proven(*c) {
 			return true
 		}
 	}

@@ -140,7 +140,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 			j.Pending = "CONTEXT"
 		}
 		j.ChallengeEnd = time.Time{}
-		j.Reason = ""
+		j.Reason, j.RenewProof = "", false
 		switch stage {
 		case "SUBMIT", "REMOVE":
 			// With no open admission, derive the action from a fresh collection.

@@ -821,7 +821,7 @@ func (s *workflowServer) loadConfirmedTableOnboarding(ctx context.Context, servi
 		return nil
 	}
 	c := analysis.Coordinator{Service: service, Manifest: s.manifest, Store: store}
-	start, batch, err := batchStartForRead(ctx, c, i.Identity, id)
+	start, batch, err := s.batchStartForRead(ctx, c, i.Identity, id)
 	if err != nil && batch {
 		return batchReadFailure(id, err)
 	}

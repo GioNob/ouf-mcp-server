@@ -119,7 +119,7 @@ func (c Coordinator) csvTermsFailure(ctx context.Context, i orchestration.Identi
 	if decision.Action() == orchestration.Wait {
 		j.transitionTerms(pauseTerms)
 		r := j.progress(d)
-		r.pause(time.Now(), decision)
+		r.wait(time.Now(), decision)
 		r.checkDeadline(d.Start)
 		j.Attempts, j.ConsecutiveFailures, j.Due = r.Attempts, r.ConsecutiveFailures, r.Due
 		if r.State == "HELD" {
@@ -243,7 +243,12 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		b.Pin = *j.Pin
 		d.Start.CSV = &b
 		d.CatalogHash = b.catalog()
-		err = j.semantic(ctx, w, i, sum, d, items)
+		if j.Stage == "ADOPT" && j.RenewProof {
+			w.termsPinned = true
+			err = j.renewProof(ctx, w, i, sum, d, items)
+		} else {
+			err = j.semantic(ctx, w, i, sum, d, items)
+		}
 	default:
 		return CSVRevision{}, ErrConflict
 	}
@@ -367,10 +372,7 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 	if j.Pin == nil {
 		return ErrProfile
 	}
-	b := *d.Start.CSV
-	b.Pin = *j.Pin
-	d.Start.CSV = &b
-	d.CatalogHash = b.catalog()
+	d = j.pinned(d)
 	for j.Index < len(items) && !j.NeedsTerm(items[j.Index]) {
 		j.Index++
 	}
@@ -389,14 +391,84 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 		*j = next
 		return nil
 	}
-	item := items[j.Index]
+	fresh, fit, err := j.assess(ctx, w, i, sum, d, items, j.Index)
+	if err != nil {
+		return j.staleRetry(err)
+	}
+	if !fit {
+		j.transitionTerms(noFit)
+		return nil
+	}
+	j.Refreshed[j.Index] = fresh
+	j.transitionTerms(fitChoice)
+	return nil
+}
+
+func (j CSVTerms) pinned(d TableDraft) TableDraft {
+	b := *d.Start.CSV
+	b.Pin = *j.Pin
+	d.Start.CSV = &b
+	d.CatalogHash = b.catalog()
+	return d
+}
+
+// A lost answer is asked again under its own key. If that receipt expired
+// meanwhile, ask anew for this column and keep all the others.
+func (j *CSVTerms) staleRetry(err error) error {
+	if errors.Is(err, ErrTableAssessBindingStale) && j.ConsecutiveFailures > 0 {
+		j.AssessmentRevision++
+		return nil
+	}
+	return err
+}
+
+// renewProof replaces the expired receipt of the next term to adopt. The
+// proofs of the other columns and the collected terms stay as they are.
+func (j *CSVTerms) renewProof(ctx context.Context, w BatchWorker, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem) error {
+	if j.Index >= len(j.Missing) || j.Missing[j.Index].Ordinal >= len(items) {
+		return ErrConflict
+	}
+	n := j.Missing[j.Index].Ordinal
+	fresh, fit, err := j.assess(ctx, w, i, sum, d, items, n)
+	if err != nil {
+		return j.staleRetry(err)
+	}
+	missing := slices.Clone(j.Missing)
+	for k := j.Index; fit && k < len(missing); k++ {
+		t := &missing[k]
+		if t.Ordinal != n {
+			continue
+		}
+		p := slices.IndexFunc(fresh.Terms, func(v CSVTerm) bool {
+			return v.SemanticID == t.SemanticID && v.ArtifactType == t.ArtifactType && string(v.Published) == "null"
+		})
+		if fit = p >= 0; fit {
+			t.AssessRef, t.BindingHash = fresh.Terms[p].AssessRef, fresh.Terms[p].BindingHash
+		}
+	}
+	if !fit {
+		// The evidence itself changed. Check every choice again.
+		j.transitionTerms(reconcileTerms)
+		return nil
+	}
+	if j.Refreshed == nil {
+		j.Refreshed = map[int]TableCandidate{}
+	}
+	j.Refreshed[n], j.Missing, j.RenewProof = fresh, missing, false
+	return nil
+}
+
+func (j *CSVTerms) assess(ctx context.Context, w BatchWorker, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem, n int) (TableCandidate, bool, error) {
+	var zero TableCandidate
+	b := *d.Start.CSV
+	item := items[n]
 	old := item.Disposition.Preferred
 	if old == nil {
-		return ErrProfile
+		return zero, false, ErrProfile
 	}
 	var pub PublishedMatch
 	if json.Unmarshal(old.Published, &pub) != nil {
-		return ErrProfile
+		return zero, false, ErrProfile
 	}
 	for _, t := range slices.Concat(j.PreviousApprovals, j.Missing) {
 		if t.SemanticID == old.TermRef && t.Approved {
@@ -407,7 +479,7 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 	in := old.AssessmentInput(d.AnalysisID, j.AssessmentRevision, item.Ordinal)
 	path, err := j.path(item, nil)
 	if err != nil {
-		return err
+		return zero, false, err
 	}
 	in.Target.Path = path
 	source := TableWorkOption{TermRef: old.TermRef, RequestID: old.Origin.RequestID, CandidateID: old.Origin.CandidateID}
@@ -415,22 +487,16 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 		source = TableWorkOption{TermRef: pub.SemanticID, Publication: &pub}
 		in.Candidate = TableCandidateRef{TermRef: pub.RevisionID}
 	} else if j.Submitted > 0 {
-		return ErrConflict
+		return zero, false, ErrConflict
 	}
 	col := TableWorkItem{Ordinal: item.Ordinal, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}
 	fresh, err := w.AssessTableTarget(ctx, i, sum, d, col, source, in)
 	if errors.As(err, new(definitionDiffers)) {
-		j.transitionTerms(noFit)
-		return nil
+		return zero, false, nil
 	}
 	if err != nil {
-		return err
+		return zero, false, err
 	}
-	if _, err = j.path(item, &fresh); err != nil || fresh.Verdict != "FIT" || j.Submitted > 0 && !b.completeTerms(fresh) {
-		j.transitionTerms(noFit)
-		return nil
-	}
-	j.Refreshed[j.Index] = fresh
-	j.transitionTerms(fitChoice)
-	return nil
+	_, err = j.path(item, &fresh)
+	return fresh, err == nil && fresh.Verdict == "FIT" && (j.Submitted == 0 || b.completeTerms(fresh)), nil
 }

@@ -679,7 +679,18 @@ func (j *CSVTerms) semantic(ctx context.Context, w BatchWorker, i orchestration.
 	read := resume.Action() == orchestration.ReadReceipt
 	// An expired proof may already have been consumed just before a crash.
 	// Only a chain with no effect permits replacement of its assessment.
-	if j.Stage == "ADOPT" && !read && (j.LookupAdoption || !time.Now().Before(job.Disposition.Preferred.ExpiresAt)) {
+	expired := j.Stage == "ADOPT" && !read && !time.Now().Before(job.Disposition.Preferred.ExpiresAt)
+	renew := func() error {
+		j.LookupAdoption, j.Slot, j.Effect = false, 0, TableReviewEffect{}
+		if j.Renew {
+			// The pin changed too. Every column is due for a new check.
+			return ErrTableAssessmentExpired
+		}
+		j.AssessmentRevision++
+		j.RenewProof = true
+		return nil
+	}
+	if expired || j.Stage == "ADOPT" && !read && j.LookupAdoption {
 		resume = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeAdoption, PriorUnknown: true})
 	}
 	lookup := resume.Action() == orchestration.Lookup
@@ -759,9 +770,7 @@ func (j *CSVTerms) semantic(ctx context.Context, w BatchWorker, i orchestration.
 		if !lookup {
 			return ErrConflict
 		}
-		j.LookupAdoption, j.Slot = false, 0
-		j.Effect = TableReviewEffect{}
-		return ErrTableAssessmentExpired
+		return renew()
 	case orchestration.ReadReceipt:
 		j.Confirmed = decision.State() == orchestration.Succeeded
 		if j.transitionTerms(readTermReceipt) != saveTerms {
@@ -786,6 +795,9 @@ func (j *CSVTerms) semantic(ctx context.Context, w BatchWorker, i orchestration.
 		if !read && !decision.Uncertain() && catalogConflict(obs) {
 			// Reopening has walked every admission for this key. An explicit
 			// non-delivery is the only permission to replace an adoption proof.
+			if j.Stage == "ADOPT" && !time.Now().Before(job.Disposition.Preferred.ExpiresAt) {
+				return renew()
+			}
 			j.LookupAdoption, j.Slot = false, 0
 			j.Effect.CommandKey = ""
 			j.RequireSuccessor = obs.Status == 404

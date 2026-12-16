@@ -82,6 +82,7 @@ type CSVRevision struct {
 	Verified                      []string
 	AssessmentRevision            int64 `json:",omitempty"`
 	LastPublication               string
+	Confirmed                     time.Time    `json:",omitzero"` // First read that showed the approval.
 	StoppedAt                     string       `json:",omitempty"`
 	StoppedReasons                []string     `json:",omitempty"`
 	Correction                    *CSVRevision `json:",omitempty"`
@@ -160,6 +161,8 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 			// same slot without consuming a second transport attempt.
 			sameSlot := r.DispatchOpen && next.DispatchOpen && r.State == CSVUncertain && next.Dispatches == r.Dispatches && next.EarlierUnknown == r.EarlierUnknown && !next.Due.IsZero()
 			progress = sameSlot || len(next.Verified) > len(r.Verified) || next.Dispatches == r.Dispatches+1
+			// A full admission window before the first dispatch moves only the clock.
+			progress = progress || r.State == CSVPrepared && next.Attempts == r.Attempts && next.Due.After(r.Due)
 		}
 	}
 	if r.State == "VISIBLE" && next.State == r.State && next.OwnerVersion > r.OwnerVersion {

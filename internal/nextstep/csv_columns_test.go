@@ -164,3 +164,23 @@ func TestCSVOtherKeyWithoutThePlan(t *testing.T) {
 		t.Fatal(step)
 	}
 }
+
+// Two minutes after the confirmation the load has simply not finished. The
+// message gives the known facts and never sends the person to an operator.
+func TestCSVConfirmedWait(t *testing.T) {
+	now := time.Date(2026, 12, 16, 13, 7, 0, 0, time.UTC)
+	e := csvTestEngine(t)
+	e.Now, e.Binding, e.PollIntervalSeconds = func() time.Time { return now }, []byte("person"), 5
+	e.Signer, _ = NewSigner(make([]byte, 32))
+	for _, state := range []string{"APPROVED", "RESERVED", "PUBLISHED", "INSTALLED", "AUTHORIZED", "RUNNING", "OUTCOME_READY", "DELIVERED"} {
+		r := analysis.CSVRevision{State: state, Started: now.Add(-time.Hour), Confirmed: now.Add(-2 * time.Minute), Due: now.Add(5 * time.Second)}
+		_, next := e.CSVNext("analysis", analysis.CSVPin{}, r, now.Add(time.Hour))
+		msg := fmt.Sprint(next["userMessage"])
+		if next["action"] != "POLL" || !strings.Contains(msg, "14:05 del 16/12 (ora italiana)") || !strings.Contains(msg, "decine di minuti") || strings.Contains(msg, "operatore") || strings.Contains(msg, "avvio") {
+			t.Error(state, next)
+		}
+	}
+	if csvConfirmed(analysis.CSVRevision{State: "HELD"}) != "" || csvConfirmed(analysis.CSVRevision{State: "IN_REVIEW"}) != "" {
+		t.Error("only a confirmed load is waiting")
+	}
+}

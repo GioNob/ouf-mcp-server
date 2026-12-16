@@ -14,7 +14,13 @@ import (
 
 func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart, cmd *analysis.CSVCommand, input nextstep.Object) *mcp.CallToolResult {
 	id := start.ID
-	rev, err := c.CSVStep(ctx, i, start, cmd)
+	var rev analysis.CSVRevision
+	var err error
+	if cmd == nil {
+		rev, err = c.CSVAdvance(ctx, i, start)
+	} else {
+		rev, err = c.CSVStep(ctx, i, start, cmd)
+	}
 
 	var key *analysis.CSVKeyPropertyError
 	if cmd != nil && errors.As(err, &key) {
@@ -203,7 +209,7 @@ func (s *workflowServer) csvResume(ctx context.Context, input, body, fallback ne
 		if id == "" {
 			continue
 		}
-		start, batch, err := batchStartForRead(ctx, c, i.Identity, id)
+		start, batch, err := s.batchStartForRead(ctx, c, i.Identity, id)
 		if err != nil || !batch || start.CSV == nil || start.CSV.Pin.AssetID != asset || start.Profile.AssetID != asset || start.ID != id || start.CSV.Validate(i.TenantID, start.Profile) != nil {
 			continue
 		}

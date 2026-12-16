@@ -138,7 +138,7 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 			}
 		case "source.analysis.read":
 			id, _ := input["analysisId"].(string)
-			start, batch, batchErr := batchStartForRead(ctx, coordinator, i.Identity, id)
+			start, batch, batchErr := server.batchStartForRead(ctx, coordinator, i.Identity, id)
 			if batch || batchInput(c.ToolName, input) {
 				if batchErr != nil {
 					return batchReadFailure(id, batchErr), nil, nil
@@ -236,7 +236,7 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 			if json.Unmarshal(raw, &args) != nil {
 				return errorResult("ANALYSIS_INPUT_INVALID", false), nil, nil
 			}
-			start, batch, batchErr := batchStartForRead(ctx, coordinator, i.Identity, args.AnalysisID)
+			start, batch, batchErr := server.batchStartForRead(ctx, coordinator, i.Identity, args.AnalysisID)
 			if batch && analysis.FileBatchUnit(start.Profile.UnitRef) {
 				if start.TableDiscoveryVersion == 1 && batchErr == nil {
 					return server.readTableMCP(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil

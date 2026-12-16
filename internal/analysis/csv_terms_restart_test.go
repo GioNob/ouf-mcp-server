@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -84,15 +86,22 @@ type termTrace struct {
 	events []string
 }
 
-// Cross every reachable checkpoint with every ordered pair (including
-// repeats). The simulated owners keep their admissions across restarts.
+// Cross every reachable checkpoint with every event, alone and followed by
+// another. The second event rotates with the stage, so every ordered pair
+// (including repeats) runs at two checkpoints and every checkpoint meets every
+// event in both places. OUF_TEST_CSV_FULL=1 runs all pairs at all checkpoints.
+// TestCSVLiveTransitionMatrix covers every stage and event of the machine.
+// The simulated owners keep their admissions across restarts.
 // Expiry and succession affect only a live card, never a decided one.
 func TestCSVLiveExternalEvents(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	events := []string{"pin", "catalog", "expiry", "successor", "practice", "lost", "restart"}
-	for _, stage := range []string{"PIN", "ASSESS", "CONTEXT", "ADOPT", "VALIDATE", "ADD", "CHECK", "REMOVE", "SUBMIT", "RESUBMIT", "REVIEW", "READY", "CHANGE", "HELD"} {
-		for _, first := range events {
-			for _, second := range append([]string{""}, events...) {
+	for s, stage := range []string{"PIN", "ASSESS", "CONTEXT", "ADOPT", "VALIDATE", "ADD", "CHECK", "REMOVE", "SUBMIT", "RESUBMIT", "REVIEW", "READY", "CHANGE", "HELD"} {
+		for n, first := range events {
+			for m, second := range append([]string{""}, events...) {
+				if second != "" && (n+s)%len(events) != m-1 && os.Getenv("OUF_TEST_CSV_FULL") == "" {
+					continue
+				}
 				trace := termTrace{stage, []string{first}}
 				if second != "" {
 					trace.events = append(trace.events, second)
@@ -141,6 +150,11 @@ func runCSVLive(t *testing.T, trace termTrace) {
 			partial := domain == "Parziale" || domain == "ParzialeConResiduo"
 			d, items, snap, i, ctx := interactiveCSV(t)
 			_, _, reading := csvFixture(t)
+			// Every step signs the whole manifest. Keep what these owners serve.
+			snap.Capabilities = slices.DeleteFunc(snap.Capabilities, func(c manifest.Capability) bool {
+				return !strings.HasPrefix(c.CapabilityID, "ouf.semantic.") && !strings.HasPrefix(c.CapabilityID, "ouf.managed-source.") && !strings.HasPrefix(c.CapabilityID, "ouf.onboarding.")
+			})
+			snap.NextErrors, snap.NextPolicies = nil, nil
 			i.Scopes = append(i.Scopes, csvOpen, csvRead, csvReview, "ouf.semantic.consultation.read", "ouf.semantic.proposal.read", "ouf.semantic.approval.request", "ouf.semantic.review.prepare")
 			d.Start.Authority = BatchAuthorityBinding(i)
 			d.Start.ID = Digest(domain)
@@ -345,7 +359,9 @@ func runCSVLive(t *testing.T, trace termTrace) {
 			bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 				args := previewObject(r.Arguments)
 				j := store.draft.Terms
-				if generated && j != nil && !j.Effect.Sent && (j.Stage == "ADOPT" || j.Stage == "SUBMIT" || j.Stage == "RESUBMIT" || j.Stage == "ADD" || j.Stage == "REMOVE" || j.Stage == "VALIDATE") && r.RowOperation == 0 && r.CapabilityID != csvRead {
+				// An expired receipt is renewed on its own, without leaving ADOPT.
+				assessing := r.CapabilityID == "ouf.semantic.discovery.assess"
+				if generated && !assessing && j != nil && !j.Effect.Sent && (j.Stage == "ADOPT" || j.Stage == "SUBMIT" || j.Stage == "RESUBMIT" || j.Stage == "ADD" || j.Stage == "REMOVE" || j.Stage == "VALIDATE") && r.RowOperation == 0 && r.CapabilityID != csvRead {
 					if trace.stage == "HELD" && !exhausted && j.Stage == "ADOPT" {
 						exhausted = true
 						return semanticProblem(429, "RATE_LIMITED"), nil
@@ -570,7 +586,11 @@ func runCSVLive(t *testing.T, trace termTrace) {
 						t.Fatal("unexpected reconciliation")
 					}
 				}
-				switch j.Stage {
+				stage, ordinal := j.Stage, j.Index
+				if assessing && j.RenewProof {
+					stage, ordinal = "ASSESS", j.Missing[j.Index].Ordinal
+				}
+				switch stage {
 				case "CONTEXT":
 					if args["reviewBatchId"] != nil && args["reviewBatchId"] != oldBatch {
 						t.Fatal("foreign parent")
@@ -755,7 +775,7 @@ func runCSVLive(t *testing.T, trace termTrace) {
 					if domain == "INCOMPATIBLE" || domain == "INSUFFICIENT_EVIDENCE" {
 						return reply(csvObject{"verdict": domain, "assessRef": uuid.NewString(), "bindingHash": Digest(domain), "expiresAt": end, "gaps": []string{"DOMAIN"}, "reasonCodes": []string{"DOMAIN_MISMATCH"}})
 					}
-					key := Digest([]any{i.TenantID, i.PrincipalID, args["analysisId"], args["expectedRevision"], args["target"].(csvObject)["ordinal"], args["candidate"], pin, props[j.Index]})
+					key := Digest([]any{i.TenantID, i.PrincipalID, args["analysisId"], args["expectedRevision"], args["target"].(csvObject)["ordinal"], args["candidate"], pin, props[ordinal]})
 					if a, ok := receipts[key]; ok {
 						if !time.Now().Before(a.ExpiresAt) {
 							return semanticProblem(409, "SEM_ASSESS_BINDING_STALE"), nil
@@ -763,7 +783,7 @@ func runCSVLive(t *testing.T, trace termTrace) {
 						assessmentReplay = true
 						return reply(fitResponse(a, r.TableContext))
 					}
-					a := liveAssessment(root, props[j.Index], active)
+					a := liveAssessment(root, props[ordinal], active)
 					receipts[key] = a
 					return reply(fitResponse(a, r.TableContext))
 				default:

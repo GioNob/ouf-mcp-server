@@ -121,7 +121,7 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 				return batchUnavailable(in.AnalysisID), nil, nil
 			}
 			c := analysis.Coordinator{Service: service, Manifest: snapshot, Store: access}
-			start, batch, err := batchStartForRead(ctx, c, i.Identity, in.AnalysisID)
+			start, batch, err := s.batchStartForRead(ctx, c, i.Identity, in.AnalysisID)
 			if err != nil || !batch || start.TableDiscoveryVersion != 1 {
 				if err == nil {
 					err = analysis.ErrScope

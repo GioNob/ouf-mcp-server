@@ -25,7 +25,11 @@ func batchReadFailure(id string, err error) *mcp.CallToolResult {
 		body["analysisId"] = id
 		result.StructuredContent = body
 	}
-	return markBatchResult(result)
+	result = markBatchResult(result)
+	if reopen := (csvReopening{}); errors.As(err, &reopen) {
+		result.Meta[batchNextMeta] = reopen.next
+	}
+	return result
 }
 
 func batchOfferPageBinding(id string) string {

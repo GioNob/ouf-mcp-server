@@ -122,6 +122,7 @@ type Decision struct {
 	observation                                OwnerObservation
 	uncertain, holdBinding, denied, pauseRoute bool
 	receiptAbsent                              bool
+	admissionWait                              bool
 	diagnosis                                  error
 }
 
@@ -138,13 +139,16 @@ func DecisionFromError(err error) Decision {
 	return Decision{}
 }
 
-func (d Decision) State() AttemptState           { return d.state }
-func (d Decision) Action() AttemptAction         { return d.action }
-func (d Decision) Uncertain() bool               { return d.uncertain }
-func (d Decision) HoldBinding() bool             { return d.holdBinding }
-func (d Decision) RateLimited() bool             { return d.observation.Status == 429 }
-func (d Decision) Denied() bool                  { return d.denied }
-func (d Decision) ReceiptAbsent() bool           { return d.receiptAbsent }
+func (d Decision) State() AttemptState   { return d.state }
+func (d Decision) Action() AttemptAction { return d.action }
+func (d Decision) Uncertain() bool       { return d.uncertain }
+func (d Decision) HoldBinding() bool     { return d.holdBinding }
+func (d Decision) RateLimited() bool     { return d.observation.Status == 429 }
+func (d Decision) Denied() bool          { return d.denied }
+func (d Decision) ReceiptAbsent() bool   { return d.receiptAbsent }
+
+// AdmissionWait marks a local window refusal. Nothing left MCP and nothing failed.
+func (d Decision) AdmissionWait() bool           { return d.admissionWait }
 func (d Decision) PauseRoute() bool              { return d.pauseRoute }
 func (d Decision) Diagnosis() error              { return d.diagnosis }
 func (d Decision) Observation() OwnerObservation { return d.observation }
@@ -190,6 +194,7 @@ func DecideAttempt(e AttemptEvent) Decision {
 		e.Result.Observation = previous.Observation()
 	}
 	d := decideAttempt(e, now)
+	d.admissionWait = d.action == Wait && (e.Result.Decision.admissionWait || errors.As(e.Err, new(*WindowBudgetExhaustedError)))
 	if e.Operation == ReadOwner && e.Historical && d.state == Rejected && e.Result.Problem != nil && e.Err == nil {
 		d.diagnosis = e.HistoricalReadFailure
 	}

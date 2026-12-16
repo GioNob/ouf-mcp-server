@@ -61,6 +61,17 @@ func (r *CSVRevision) pause(now time.Time, decision orchestration.Decision) {
 	r.pauseAfter(now, decision, r.ConsecutiveFailures)
 }
 
+// wait spends an attempt only on a real failure. A full admission window
+// always reopens and the deadline still bounds the work.
+func (r *CSVRevision) wait(now time.Time, decision orchestration.Decision) {
+	if !decision.AdmissionWait() {
+		r.pause(now, decision)
+		return
+	}
+	r.Attempts--
+	r.pauseAfter(now, decision, 1)
+}
+
 // The ladder follows consecutive failures. Number keeps enforcing the total budget.
 func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision, failures int) {
 	r.Attempts++
@@ -120,6 +131,10 @@ func (r CSVRevision) observing() bool {
 	}
 	return slices.Contains(csvPublicationStates, r.State)
 }
+
+// Publishing covers the approved work that runs without the person.
+func (r CSVRevision) Publishing() bool { return slices.Contains(csvPublicationStates, r.State) }
+
 func (r CSVRevision) transition(next string) bool {
 	from, to := slices.Index(csvPublicationStates, r.State), slices.Index(csvPublicationStates, next)
 	if r.State == CSVPrepared {
@@ -290,6 +305,26 @@ func (c Coordinator) CSVNotVisible(ctx context.Context, i orchestration.Identity
 		}
 	}
 	return s, r, nil
+}
+
+// The length of one verification pass. The call budget usually ends it first,
+// and the last step must still fit in the 15 seconds of an HTTP answer.
+const csvPassTime = 4 * time.Second
+
+// CSVAdvance repeats the saved steps that need nobody, so that the pace of
+// the chat does not set the pace of the verification. Every step is saved.
+func (c Coordinator) CSVAdvance(ctx context.Context, i orchestration.Identity, s BatchStart) (CSVRevision, error) {
+	end := time.Now().Add(csvPassTime)
+	rev, err := c.CSVStep(ctx, i, s, nil)
+	for err == nil && rev.Terms != nil && rev.State == "CSV_TERMS" && rev.Due.IsZero() && rev.Terms.continues() && time.Now().Before(end) && ctx.Err() == nil {
+		next, e := c.CSVStep(ctx, i, s, nil)
+		if e != nil {
+			// The saved progress stands. The next read reports the cause.
+			break
+		}
+		rev = next
+	}
+	return rev, err
 }
 
 func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s BatchStart, cmd *CSVCommand) (result CSVRevision, stepErr error) {
@@ -867,6 +902,9 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		if r.State != reply.State && !r.transition(reply.State) || r.Receipt == "" {
 			return ErrConflict
 		}
+		if r.Confirmed.IsZero() && !r.Publishing() && r.State != "HELD" {
+			r.Confirmed = time.Now().UTC()
+		}
 		if reply.PublicationRef != "" || reply.CanonicalType != "" || reply.State == "VISIBLE" {
 			if len(reply.PublicationRef) > 128 || !csvBundle.MatchString(reply.PublicationRef) || !csvType.MatchString(reply.CanonicalType) || r.PublicationRef != "" && (reply.PublicationRef != r.PublicationRef || reply.CanonicalType != r.CanonicalType) {
 				return ErrProfile
@@ -976,6 +1014,11 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	failure := func(err error, obs orchestration.OwnerObservation) (CSVRevision, error) {
 		decision := ownerDecision(orchestration.Mandate, obs, err, time.Now())
 		if decision.Action() == orchestration.Wait {
+			if rev.State == CSVPrepared {
+				rev.wait(time.Now().UTC(), decision)
+				rev.checkDeadline(s)
+				return persist()
+			}
 			return pause(decision)
 		}
 		return CSVRevision{}, err

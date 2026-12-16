@@ -51,11 +51,11 @@ func TestCSVLiveAdoptChainEnds(t *testing.T) {
 	}
 	items[0].Disposition.Preferred.ExpiresAt = time.Now().Add(-time.Minute)
 	err := j.semantic(ctx, w, i, sum, d, items)
-	if !errors.Is(err, ErrTableAssessmentExpired) || j.Effect.CommandKey != "" || len(b.calls) != 2 {
+	if err != nil || !j.RenewProof || j.Stage != "ADOPT" || j.Effect.CommandKey != "" || len(b.calls) != 2 {
 		t.Fatal("empty tail should allow fresh assessment", err, len(b.calls))
 	}
 	j.transitionTerms(reconcileTerms)
-	if j.Stage != "PIN" || j.Pending != "" {
+	if j.Stage != "PIN" || j.Pending != "" || j.RenewProof {
 		t.Fatal("still pending", j.Pending)
 	}
 }
@@ -587,10 +587,10 @@ func TestCSVLiveFiniteCheckpoints(t *testing.T) {
 }
 
 // A read limit in READY keeps the proofs. The next step still proves mandate,
-// epoch, pin, practice version and expiry before it prepares a proposal.
+// epoch, pin and practice version before it prepares a proposal.
 func TestCSVLiveReadyResume(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
-	for _, change := range []string{"", "limit", "catalog", "practice", "expired", "mandate", "epoch"} {
+	for _, change := range []string{"", "limit", "catalog", "practice", "expired", "older", "mandate", "epoch"} {
 		t.Run("resume "+change, func(t *testing.T) {
 			d, items, snap, i, ctx := interactiveCSV(t)
 			_, _, reading := csvFixture(t)
@@ -651,10 +651,12 @@ func TestCSVLiveReadyResume(t *testing.T) {
 				pin.Catalog.PublicationSetID, pin.Catalog.Hash = uuid.NewString(), "sha256:"+Digest("new")
 			case "practice":
 				version++
-			case "expired":
+			case "expired", "older":
+				// A proof that expires during the journal keeps its value. One
+				// that had expired before the journal started never had any.
 				for n := range items {
 					if c := items[n].Disposition.Preferred; c != nil {
-						c.ExpiresAt = time.Now().Add(-time.Second)
+						c.ExpiresAt = store.draft.Terms.Started.Add(map[string]time.Duration{"expired": time.Nanosecond, "older": -time.Second}[change])
 					}
 				}
 			case "mandate":
@@ -666,7 +668,7 @@ func TestCSVLiveReadyResume(t *testing.T) {
 			_, err := step()
 			saved := store.draft.Terms
 			switch change {
-			case "":
+			case "", "expired":
 				if err != nil || store.rev == nil || saved != nil || mandates == 0 || len(b.calls) < 2 || b.calls[0].RowOperation != orchestration.RowPin || b.calls[1].CapabilityID != csvRead {
 					t.Fatal("not prepared from fresh checks", err, mandates, len(b.calls))
 				}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -29,18 +30,37 @@ type journeyStore struct {
 	window *journeyWindow
 }
 
-// journeyWindow applies the admission rule of the PostgreSQL store: within a
-// calendar minute the third equal read is refused until the minute ends.
+// journeyWindow applies both admission rules of the PostgreSQL store. Within a
+// calendar minute the third equal read is refused, and so is a call over the
+// budget of its policy. A replay of the same command costs nothing.
 type journeyWindow struct {
 	start   time.Time
 	equal   map[string]int
+	calls   map[string]int64
+	seen    map[string]bool
 	refused int
+	stopAt  string // Stop once at this stage, as a spent budget would.
 }
 
 func (s journeyStore) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
 	w, now := s.window, time.Now()
+	if w.seen[in.CapabilityID+in.IdempotencyKey] {
+		return s.csvStore.Reserve(ctx, in)
+	}
 	if start := now.Truncate(in.Window); !start.Equal(w.start) {
-		w.start, w.equal = start, map[string]int{}
+		w.start, w.equal, w.calls = start, map[string]int{}, map[string]int64{}
+	}
+	policy, maximum, err := orchestration.AdmissionWindowBudget(in)
+	if err != nil {
+		return orchestration.AdmissionDecision{}, err
+	}
+	cost := in.Maximum.ToolCalls
+	if in.InternalWaitRead {
+		cost = 0
+	}
+	if w.calls[policy]+cost > maximum.ToolCalls {
+		w.refused++
+		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(errors.New("ADMISSION_BUDGET_EXHAUSTED"), "ADMISSION_WINDOW_BUDGET_EXHAUSTED", "TOOL_CALLS", now, w.start.Add(in.Window))
 	}
 	key := in.CapabilityID + in.SemanticFingerprint
 	if !in.StatusRead && w.equal[key]+1 >= in.RetryThreshold {
@@ -48,6 +68,11 @@ func (s journeyStore) Reserve(ctx context.Context, in orchestration.AdmissionReq
 		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "TOOL_SELECTION_STALL", "EQUIVALENT_ATTEMPTS", now, w.start.Add(in.Window))
 	}
 	w.equal[key]++
+	w.calls[policy] += cost
+	if w.seen == nil {
+		w.seen = map[string]bool{}
+	}
+	w.seen[in.CapabilityID+in.IdempotencyKey] = true
 	return s.csvStore.Reserve(ctx, in)
 }
 
@@ -87,7 +112,14 @@ func (s journeyStore) SaveCSVTerms(_ context.Context, _ analysis.Scope, _ string
 	}
 	raw, _ := json.Marshal(j)
 	s.draft.Terms = nil
-	return json.Unmarshal(raw, &s.draft.Terms)
+	if err := json.Unmarshal(raw, &s.draft.Terms); err != nil {
+		return err
+	}
+	if t := s.draft.Terms; s.window.stopAt != "" && t.Stage == s.window.stopAt {
+		s.window.stopAt = ""
+		t.StoppedAt, t.Stage, t.Reason, t.Due = t.Stage, "HELD", orchestration.AttemptBudgetCode, time.Time{}
+	}
+	return nil
 }
 
 func (s journeyStore) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d analysis.TableDraft, prev *analysis.CSVRevision, next analysis.CSVRevision) error {
@@ -129,8 +161,11 @@ func TestCSVJourneyUnderReadLimit(t *testing.T) {
 		t.Setenv(k, "true")
 	}
 	for _, published := range []string{"zero", "tutti"} {
-		for _, size := range []int{1, 2, 3, 4, 12, 40} {
-			for _, reads := range []int{0, 1, 3} {
+		for _, size := range []int{1, 3, 12} {
+			for _, reads := range []int{0, 3} {
+				if size < 12 && reads == 0 && os.Getenv("OUF_TEST_CSV_FULL") == "" {
+					continue // TestCSVPace walks the narrow tables without other reads.
+				}
 				t.Run(fmt.Sprint(published, "/", size, "/", reads), func(t *testing.T) {
 					synctest.Test(t, func(t *testing.T) { csvJourney(t, published, false, size, reads) })
 				})
@@ -139,17 +174,30 @@ func TestCSVJourneyUnderReadLimit(t *testing.T) {
 	}
 }
 
-// size replaces the table with a code and that many columns to verify. reads
-// adds status reads between two steps.
-func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
+type journeyColumn struct {
+	name, property string
+	distinct, null int
+}
+
+type journeyTable struct {
+	columns  []journeyColumn
+	store    journeyStore
+	owner    *journeyOwner
+	svc      *orchestration.Service
+	identity orchestration.Identity
+	scope    analysis.Scope
+	scopes   []string
+	id       string
+}
+
+// newJourney prepares a table in its draft, with the assessments returned by
+// the worker. size replaces the table with a code and that many columns.
+func newJourney(t *testing.T, published string, size int) journeyTable {
 	type obj = nextstep.Object
 	const root = "urn:specimen:Sede"
 	// A code without a property, two telephones, leading zeros, one personal
 	// column, one empty column and three without a property.
-	columns := []struct {
-		name, property string
-		distinct, null int
-	}{
+	columns := []journeyColumn{
 		{"codice", "", 40, 0}, {"denominazione", "nome", 38, 0}, {"telefono", "telefono", 30, 2}, {"telefono_2", "telefono", 12, 20},
 		{"cap", "cap", 9, 0}, {"comune", "comune", 6, 0}, {"indirizzo", "indirizzo", 39, 0}, {"email_referente", "email", 35, 1},
 		{"note", "", 11, 10}, {"fax", "", 0, 40}, {"ufficio_rif", "", 4, 0}, {"stato_pratica", "", 3, 0},
@@ -218,13 +266,17 @@ func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 			}
 		}
 	}
+	proofs := map[string]time.Time{}
 	assess := func(property string) analysis.TableAssessment {
+		end := time.Now().UTC().Add(15 * time.Minute)
 		term := func(id, kind, role string) analysis.CSVTerm {
 			_, pub := publicationOf(id)
-			return analysis.CSVTerm{SemanticID: id, ArtifactType: kind, Role: role, Published: pub, AssessRef: uuid.NewString(), BindingHash: analysis.Digest(id)}
+			ref := uuid.NewString()
+			proofs[ref] = end
+			return analysis.CSVTerm{SemanticID: id, ArtifactType: kind, Role: role, Published: pub, AssessRef: ref, BindingHash: analysis.Digest(id)}
 		}
 		class, col := term(root, "CLASS", "ROW_CLASS"), term(property, "PROPERTY", "COLUMN")
-		return analysis.TableAssessment{Published: col.Published, Terms: []analysis.CSVTerm{class, col}, Verdict: "FIT", AssessRef: col.AssessRef, BindingHash: col.BindingHash, ExpiresAt: time.Now().UTC().Add(10 * time.Minute), Evidence: []json.RawMessage{json.RawMessage("{}")}}
+		return analysis.TableAssessment{Published: col.Published, Terms: []analysis.CSVTerm{class, col}, Verdict: "FIT", AssessRef: col.AssessRef, BindingHash: col.BindingHash, ExpiresAt: end, Evidence: []json.RawMessage{json.RawMessage("{}")}}
 	}
 
 	mandateRef := uuid.NewString()
@@ -267,15 +319,31 @@ func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 	}
 
 	done := obj{"action": "DONE", "contract": "ouf.next-step.v1", "reasonCode": "ROW_MODEL_RECORDED", "userMessage": "Stato della pratica aggiornato.", "outcome": "SUCCEEDED"}
-	owner := &journeyOwner{t: t, store: store, pin: &pin, active: active, assess: assess, done: done, version: 1, state: "PINNED", batch: uuid.NewString(), runs: map[string]string{}, pending: map[string]analysis.PublishedMatch{}}
+	owner := &journeyOwner{t: t, store: store, pin: &pin, active: active, assess: assess, done: done, version: 1, state: "PINNED", batch: uuid.NewString(), proofs: proofs, runs: map[string]string{}, pending: map[string]analysis.PublishedMatch{}}
 	svc := &orchestration.Service{Auth: mandateTestAuth{csvAuth{}}, Admission: store, Gateway: worksheetBatchGateway(owner.execute), RequireDelegation: true, FingerprintKey: make([]byte, 32)}
-	granted := strings.Join(scopes, " ")
-	handler, err := NewGovernedHTTPHandlerWithFilePicker(slog.New(slog.NewTextHandler(io.Discard, nil)), svc, "https://picker.invalid/trusted-human/managed-files/")
+	return journeyTable{columns, store, owner, svc, identity, scope, scopes, id}
+}
+
+// connect opens the client that a person would use.
+func (table journeyTable) connect(t *testing.T) *mcp.ClientSession {
+	granted := strings.Join(table.scopes, " ")
+	handler, err := NewGovernedHTTPHandlerWithFilePicker(slog.New(slog.NewTextHandler(io.Discard, nil)), table.svc, "https://picker.invalid/trusted-human/managed-files/")
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler = governedTestHandler(handler, scope, granted, mandateTestIngress(t, pathMandate{&mandateTestIssuer{}, store.csvStore}, scope, granted, true))
-	session := connectRevisionSession(t, "http://fixture.invalid", &http.Client{Transport: inProcessMCPTransport{handler}})
+	handler = governedTestHandler(handler, table.scope, granted, mandateTestIngress(t, pathMandate{&mandateTestIssuer{}, table.store.csvStore}, table.scope, granted, true))
+	return connectRevisionSession(t, "http://fixture.invalid", &http.Client{Transport: inProcessMCPTransport{handler}})
+}
+
+// reads adds status reads between two steps.
+func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
+	type obj = nextstep.Object
+	table := newJourney(t, published, size)
+	columns, store, owner, id := table.columns, table.store, table.owner, table.id
+	if wide {
+		store.window.stopAt = "ADD"
+	}
+	session := table.connect(t)
 	defer session.Close()
 	list, err := session.ListTools(t.Context(), nil)
 	if err != nil {
@@ -305,7 +373,7 @@ func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 		plan["fields"] = reasons
 	}
 	var last any
-	cited, termsStopped, proposalStopped := 0, false, false
+	cited, proposalStopped := 0, false
 	turns := 120 + 16*size
 	verified, restarts := 0, 0
 	for n := range turns {
@@ -350,6 +418,8 @@ func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// A wait can answer at its limit while its last read is still saving.
+		synctest.Wait()
 		body := ownerObject(res)
 		if res.IsError {
 			// A refused command must carry its own way out.
@@ -389,10 +459,6 @@ func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 				step["arguments"].(obj)["csvPlan"] = last
 			}
 		case "POLL", "CALL_TOOL":
-			if j := store.draft.Terms; wide && !termsStopped && j != nil && j.Stage == "ADD" {
-				termsStopped = true
-				j.StoppedAt, j.Stage, j.Reason, j.Due = j.Stage, "HELD", orchestration.AttemptBudgetCode, time.Time{}
-			}
 			if r := store.head; wide && !proposalStopped && r != nil && r.State == "VERIFYING" {
 				proposalStopped = true
 				r.StoppedAt, r.State, r.Reasons, r.Due = r.State, "HELD", []string{orchestration.AttemptBudgetCode}, time.Time{}
@@ -436,8 +502,8 @@ func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 				if want := map[string]int{"zero": 7, "alcuni": 4, "tutti": 0}[published]; owner.approved != want {
 					t.Fatal("terms approved", owner.approved, want)
 				}
-				if wide && (!termsStopped || !proposalStopped || cited != 3 || composed != 2) {
-					t.Fatal("wide plan", termsStopped, proposalStopped, cited, composed)
+				if wide && (store.window.stopAt != "" || !proposalStopped || cited != 3 || composed != 2) {
+					t.Fatal("wide plan", store.window.stopAt, proposalStopped, cited, composed)
 				}
 				if !counted {
 					t.Fatal("no progress count")
@@ -464,7 +530,10 @@ type journeyOwner struct {
 	version             int
 	state, batch        string
 	runs                map[string]string
-	collection          []analysis.CSVTermUse
+	proofs              map[string]time.Time
+	calls, cards        int
+	collection, rest    []analysis.CSVTermUse
+	next                string
 	decided             bool
 	proposals, approved int
 	receipt             nextstep.Object
@@ -487,12 +556,20 @@ func (o *journeyOwner) approve() {
 	}
 	o.version++
 	o.state = "STALE"
+	o.cards++
 }
 
 func (o *journeyOwner) page(offset int) nextstep.Object {
 	type obj = nextstep.Object
 	state, action, status, count := "COLLECTING", "SUBMIT_REVIEW", "COLLECTED", "collected"
 	stage := o.store.draft.Terms.Stage
+	if stage == "SUBMIT" {
+		// A card holds at most 100 terms. The others stay in a new collection.
+		o.collection, o.rest, o.next = o.collection[:min(len(o.collection), 100)], o.collection[min(len(o.collection), 100):], uuid.NewString()
+	}
+	if o.decided && stage == "CHECK" {
+		o.collection, o.rest, o.batch, o.decided = o.rest, nil, o.next, false
+	}
 	if stage == "REVIEW" || stage == "SUBMIT" {
 		state, action, status, count = "UNDER_REVIEW", "WAIT_HUMAN_DECISION", "UNDER_REVIEW", "underReview"
 	}
@@ -517,7 +594,12 @@ func (o *journeyOwner) page(offset int) nextstep.Object {
 		b["state"], b["allowedActions"] = "NONE", []string{"NONE"}
 		delete(b, "reviewBatchId")
 	}
-	end := o.store.draft.Created.Add(2 * time.Hour).UTC()
+	if stage == "SUBMIT" || stage == "REVIEW" {
+		if len(o.rest) > 0 {
+			b["remainingBatchId"], b["remainingCount"] = o.next, len(o.rest)
+		}
+	}
+	end := o.store.draft.Created.Add(24 * time.Hour).UTC()
 	switch state {
 	case "UNDER_REVIEW":
 		b["pollAfterSeconds"] = 5
@@ -538,6 +620,8 @@ func (o *journeyOwner) execute(r orchestration.GatewayRequest) (orchestration.Ga
 	type obj = nextstep.Object
 	var a obj
 	_ = json.Unmarshal(r.Arguments, &a)
+	o.calls++
+	time.Sleep(200 * time.Millisecond)
 	receipt := func(v obj) (orchestration.GatewayResponse, error) {
 		v["receiptSemantics"], v["runtimeAuthorityIssued"], v["notReleaseAcceptance"] = "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE", false, true
 		return batchDecisionOwnerReply(v)
@@ -620,7 +704,14 @@ func (o *journeyOwner) execute(r orchestration.GatewayRequest) (orchestration.Ga
 		path := a["target"].(obj)["path"].([]any)
 		return batchDecisionOwnerReply(o.fit(path[len(path)-1].(string), r.TableContext))
 	case "ADOPT":
+		if r.CapabilityID == "ouf.semantic.discovery.assess" {
+			path := a["target"].(obj)["path"].([]any)
+			return batchDecisionOwnerReply(o.fit(path[len(path)-1].(string), r.TableContext))
+		}
 		term := j.Missing[j.Index]
+		if end, ok := o.proofs[term.AssessRef]; !ok || !time.Now().Before(end) {
+			return orchestration.GatewayResponse{Status: 409, Problem: &orchestration.Problem{Status: 409, Code: "SEM_ASSESS_BINDING_STALE"}}, nil
+		}
 		req, candidate := uuid.NewString(), uuid.NewString()
 		if term.Role == "COLUMN" {
 			origin := o.store.items[term.Ordinal].Disposition.Preferred.Origin

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	_ "time/tzdata" // The runtime image has no zone files.
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -32,7 +33,7 @@ var csvMessages = map[string]string{
 	"COMPATIBLE":                 "I controlli di compatibilità sono riusciti. Attendo la pubblicazione.",
 	"PUBLISHED":                  "La configurazione è pubblicata. Attendo la conferma dell’installazione.",
 	"INSTALLED":                  "L’installazione è confermata. Attendo le autorizzazioni per il caricamento.",
-	"AUTHORIZED":                 "Il caricamento è autorizzato. Attendo l’avvio.",
+	"AUTHORIZED":                 "Il caricamento è autorizzato e procede da solo. Da qui non vedo ancora quante righe sono state lavorate.",
 	"RUNNING":                    "Il caricamento delle righe è in corso.",
 	"OUTCOME_READY":              "L’elaborazione è terminata. Attendo la consegna degli esiti.",
 	"DELIVERED":                  "L’elaborazione è terminata. Attendo che i nuovi dati siano consultabili.",
@@ -110,6 +111,9 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		if r.State != "VERIFYING" && r.State != analysis.CSVPrepared && r.State != analysis.CSVUncertain {
 			station = "ATTESA_LOTTO"
 		}
+		if r.State == analysis.CSVPrepared && len(r.Verified) > 0 {
+			msg = fmt.Sprintf("Prima dell’invio ricontrollo le definizioni pubblicate: %d già fatte. Ogni rilettura ne controlla altre.", len(r.Verified))
+		}
 	case r.State == "STALE" && r.ReplacementPin != nil:
 		msg = "Il catalogo è cambiato. Riprendo la verifica della tabella con la nuova versione."
 		next = e.BatchStatusNext(id, AnalysisRunning, r.Started)
@@ -156,9 +160,22 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		next = e.ownerPoll(CSVProgress, "source.analysis.read", read, obs, []string{"VISIBLE", analysis.CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED"})
 	}
 	if next["action"] != "BLOCKED" {
-		next["userMessage"] = msg
+		next["userMessage"] = msg + csvConfirmed(r)
 	}
 	return station, next
+}
+
+// Elapsed time alone is no fault. Say what is known and what to expect, so
+// that a normal load is not reported as a problem.
+func csvConfirmed(r analysis.CSVRevision) string {
+	if !r.Publishing() || r.State == "VISIBLE" && r.Due.IsZero() {
+		return ""
+	}
+	when := ""
+	if zone, err := time.LoadLocation("Europe/Rome"); err == nil && !r.Confirmed.IsZero() {
+		when = " Ho visto la conferma alle " + r.Confirmed.In(zone).Format("15:04") + " del " + r.Confirmed.In(zone).Format("02/01") + " (ora italiana)."
+	}
+	return when + " L’esito non è ancora leggibile e può richiedere decine di minuti. È un’attesa normale: un errore comunicato dal modulo che carica comparirà qui."
 }
 
 func (e Engine) repeatedNodeDecision(id string, r analysis.CSVRevision) Object {
@@ -623,7 +640,7 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		step = e.ownerPoll(CSVProgress, "source.analysis.read", read, Object{"deadline": end.UTC().Format(time.RFC3339Nano), "notBefore": r.Due.UTC().Format(time.RFC3339Nano)}, []string{"PASS", "HELD", "REJECTED"})
 	}
 	if j.ColumnsReady+j.ColumnsLeft > 0 {
-		msg += fmt.Sprintf(" Colonne verificate %d, ancora da verificare %d. La pratica non è ferma: ogni rilettura fa avanzare la verifica.", j.ColumnsReady, j.ColumnsLeft)
+		msg += fmt.Sprintf(" Colonne verificate %d, ancora da verificare %d. La pratica non è ferma: ogni rilettura ne verifica altre e conserva quelle già fatte.", j.ColumnsReady, j.ColumnsLeft)
 	}
 	switch j.Stage {
 	case "ADOPT", "VALIDATE", "ADD":
@@ -633,6 +650,14 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		step["userMessage"] = msg
 	}
 	return step
+}
+
+// CSVReopen reads the saved file again. Its own next opens a new analysis, so
+// the owner checks every permission and no earlier choice is carried over.
+func (e Engine) CSVReopen(p analysis.Profile) Object {
+	next := e.ownerCall(analysis.ErrEpochChanged.Error(), "source.file.preview", Object{"view": "UNIT", "profileId": p.ProfileID, "unitRef": p.UnitRef}, nil)
+	next["userMessage"] = "I permessi sono cambiati mentre lavoravi. Il file è salvo: riapro l’analisi e ti richiedo le scelte."
+	return next
 }
 
 func (e Engine) CSVAssetPage(after string) Object {

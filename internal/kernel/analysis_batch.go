@@ -197,7 +197,14 @@ func (s *workflowServer) batchPreview(ctx context.Context, c manifest.Capability
 	return result, nil, nil
 }
 
-func batchStartForRead(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, id string) (analysis.BatchStart, bool, error) {
+// csvReopening is an epoch change on a saved file. The old analysis stays
+// closed. A new one starts from the file, under the current permissions.
+type csvReopening struct{ next nextstep.Object }
+
+func (csvReopening) Error() string { return analysis.ErrEpochChanged.Error() }
+func (csvReopening) Unwrap() error { return analysis.ErrEpochChanged }
+
+func (s *workflowServer) batchStartForRead(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, id string) (analysis.BatchStart, bool, error) {
 	store, ok := c.Store.(analysis.BatchStore)
 	if !ok || analysis.ValidateID(id) != nil {
 		return analysis.BatchStart{}, false, nil
@@ -216,6 +223,9 @@ func batchStartForRead(ctx context.Context, c analysis.Coordinator, i orchestrat
 	epoch, err := c.Epoch(ctx, i, start.Profile.UnitRef)
 	if err == nil && epoch != start.Epoch {
 		err = analysis.ErrEpochChanged
+		if start.CSV != nil {
+			err = csvReopening{s.engine(ctx).CSVReopen(start.Profile)}
+		}
 	}
 	if err == nil && start.Authority != "" && start.Authority != analysis.BatchAuthorityBinding(i) {
 		err = analysis.ErrScope
