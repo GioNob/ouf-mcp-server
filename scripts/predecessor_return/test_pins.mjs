@@ -29,11 +29,11 @@ test('D-080 pins the qualified build of deployed PR #141', () => {
 test('only the pinned predecessors may upgrade to the reviewed CSV migration', () => {
   const files = readdirSync(new URL('../../internal/adapter/postgres/migrations/', import.meta.url))
     .filter(name => name.endsWith('.sql')).sort();
-  assert.equal(files.at(-1), '032_csv_row_revision.sql');
+  assert.equal(files.at(-1), '033_csv_terms.sql');
   assert.deepEqual(files.map(name => Number(name.slice(0, 3))), files.map((_, i) => i + 1));
   assert.deepEqual(script.match(/^ *expected_before=.+$/gm)?.map(s => s.trim()), ['expected_before=29', 'expected_before=30']);
   assert.ok(script.includes('if [[ "$before" != "$expected_before" ]]; then'));
-  assert.ok(script.includes('^([0-9]{3})_csv_row_revision\\.sql$'));
+  assert.ok(script.includes('^([0-9]{3})_csv_terms\\.sql$'));
   assert.ok(script.includes('expected_after=$((10#${BASH_REMATCH[1]}))'));
   assert.ok(script.includes('if [[ "$after" != "$expected_after" ]]; then'));
   assert.doesNotMatch(script, /\$after"\s+[!=]=\s+31/);
@@ -44,8 +44,8 @@ test('only the pinned predecessors may upgrade to the reviewed CSV migration', (
 
 test('candidate CSV rows survive predecessor writes and candidate recovery', () => {
   assert.ok(workflow.includes('CSV_REVISION_PROBE="$RUNNER_TEMP/table-draft.test" bash scripts/predecessor_return/run.sh'));
-  assert.ok(script.includes('select jsonb_agg(to_jsonb(r) order by r.analysis_id,r.revision)'));
-  assert.ok(script.includes('from ouf_mcp.csv_row_revision r\nhaving count(*)=2'));
+  assert.ok(script.includes('select jsonb_agg(to_jsonb(r)||jsonb_build_object(\'terms\',d.csv_terms) order by r.analysis_id,r.revision)'));
+  assert.ok(script.includes('from ouf_mcp.csv_row_revision r\njoin ouf_mcp.analysis_table_draft d on d.analysis_id=r.analysis_id and d.csv_terms is not null\nhaving count(*)=2'));
   const start = script.split('start() {')[1].split('\n}')[0];
   assert.match(start, /probe wait-ready[\s\S]+predecessor-return.+candidate-resume[\s\S]+\$\(schema\)" == "\$expected_after"/);
   let rest = script;
@@ -53,6 +53,7 @@ test('candidate CSV rows survive predecessor writes and candidate recovery', () 
     'start "$NEW_IMAGE" candidate',
     'select count(*) from ouf_mcp.csv_row_revision',
     '"$NEW_IMAGE" -test.run \'^TestCSVPostgresProposalRestartAndCorrection$\'',
+    'update ouf_mcp.analysis_table_draft set csv_terms=',
     'csv_witness=$(csv_checkpoint)',
     '[[ -n "$csv_witness" ]]',
     'start "$OLD_IMAGE" predecessor-return',
