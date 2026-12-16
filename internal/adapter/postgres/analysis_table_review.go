@@ -243,8 +243,8 @@ func (s *Store) TableConfirmationItems(ctx context.Context, scope analysis.Scope
 
 func tableReviewItems(ctx context.Context, tx pgx.Tx, id string) ([]analysis.TableReviewItem, error) {
 	rows, err := tx.Query(ctx, `select ordinal,name,coalesce(metadata->>'accessLabel',''),disposition,effect,(metadata->>'invalidCount')::bigint,
-		jsonb_build_object('intent',work->'intent','reformulations',work->'reformulations','attempts',work->'attempts','started',work->'started','publishedSearch',work->'publishedSearch',
-		  'stage',case when $2 then work->'stage' end,'options',case when $2 and work#>'{options,0,retainedTarget}' is not null then work->'options' end,
+		`+tableSearchSQL+`||jsonb_build_object('stage',case when $2 then work->'stage' end,
+		  'options',case when $2 and work#>'{options,0,retainedTarget}' is not null then work->'options' end,
 		  'assessments',case when $2 and disposition->'alternatives' is not null then work->'assessments' end)
 		from ouf_mcp.analysis_table_item where analysis_id=$1 order by ordinal`, id, manifest.CSVMissingTermsEnabled())
 	if err != nil {

@@ -241,6 +241,8 @@ func compactTableItem(item *analysis.TableItem, short bool) {
 		item.Disposition.Preferred = &copy
 	}
 	if short {
+		// TABLE_DETAIL retains the full history if even one item is too large.
+		item.SearchedIntents = nil
 		item.Name = batchTextPrefix(item.Name, 160)
 		item.Disposition.Reason = batchTextPrefix(item.Disposition.Reason, 120)
 		item.Disposition.Proposal = nil
@@ -296,6 +298,13 @@ func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor 
 				d.RowClass.Candidates[n].Definition = nil
 				return true
 			}
+		}
+		// Once a CSV row class is selected, even the last alternative may
+		// fill the page by itself. TABLE_DETAIL retains the class list.
+		// The decision was computed from the full snapshot before packing.
+		if d.Start.CSV != nil && d.Phase == "DRAFT" && d.RowClass.ClassRef != "" && len(d.RowClass.Candidates) > 0 {
+			d.RowClass.Candidates = nil
+			return true
 		}
 		if d.RowClass.ClassRef != "" {
 			d.RowClass.ClassRef = ""
@@ -388,20 +397,23 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	if next["reasonCode"] == "CSV_PLAN_REQUIRED" || next["reasonCode"] == "CSV_TERM_PROOF_REQUIRED" {
 		d.ProposalKey = s.engine(ctx).CSVPlanKey(d)
 	}
+	pageNext := func(p analysis.TableDraft) nextstep.Object {
+		if p.Start.CSV == nil || p.NextCursor == "" {
+			return next
+		}
+		args := tableReadArgs(p.AnalysisID)
+		args["cursor"] = p.NextCursor
+		return s.engine(ctx).BatchPageNext(args, false)
+	}
 	d, err = s.packTablePage(d, limit, func(last int) string {
 		return s.tableCursor(scope, id, "", view, d.Revision, last, limit)
 	}, func(p analysis.TableDraft) bool {
-		return batchFits(tableBody(p), next, min(analysis.BatchMaxResultBytes, s.batchPageBytes()))
+		return batchFits(tableBody(p), pageNext(p), min(analysis.BatchMaxResultBytes, s.batchPageBytes()))
 	})
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
-	if d.Start.CSV != nil && d.NextCursor != "" {
-		args := tableReadArgs(d.AnalysisID)
-		args["cursor"] = d.NextCursor
-		next = s.engine(ctx).BatchPageNext(args, false)
-	}
-	return localBatchResult(tableBody(d), next)
+	return localBatchResult(tableBody(d), pageNext(d))
 }
 
 func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, id string, ordinal int, cursor string) *mcp.CallToolResult {
@@ -448,6 +460,10 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 	offset := int(binary.BigEndian.Uint32(position.Snapshot[:4]))
 	if offset >= len(rs) {
 		return s.tableMCPError(ctx, id, analysis.ErrCursor)
+	}
+	// A single detail is not evidence about the rest of the draft.
+	if d.Start.CSV != nil && d.Phase == "DRAFT" {
+		d.Items = nil
 	}
 	next := s.tableNext(ctx, d)
 	for n := min(len(rs)-offset, 1024); n > 0; n /= 2 {
@@ -545,8 +561,31 @@ func (s *workflowServer) tableDecide(ctx context.Context, c analysis.Coordinator
 	if err != nil {
 		return s.tableMCPError(ctx, start.ID, err)
 	}
-	return localBatchResult(nextstep.Object{"analysisId": receipt.AnalysisID, "batchId": receipt.ReviewID,
-		"revision": receipt.Revision, "phase": receipt.Phase, "decisions": receipt.Outcomes}, s.tableNext(ctx, d))
+	body := nextstep.Object{"analysisId": receipt.AnalysisID, "batchId": receipt.ReviewID,
+		"revision": receipt.Revision, "phase": receipt.Phase, "decisions": receipt.Outcomes}
+	next := s.tableNext(ctx, d)
+	if start.CSV != nil && slices.ContainsFunc(receipt.Outcomes, func(o analysis.TableChangeOutcome) bool { return len(o.SearchedIntents) > 0 }) {
+		if next["action"] == "CALL_TOOL" {
+			next["userMessage"] = "Alcune ricerche erano già state fatte. Controllo le parole già usate e le possibilità rimaste."
+		}
+		// Up to eight full histories may exceed a single receipt. Keep the
+		// rejection per column and follow the existing paginated draft.
+		if !batchFits(body, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
+			out := slices.Clone(receipt.Outcomes)
+			body["decisions"] = out
+			for i := len(out) - 1; i >= 0; i-- {
+				if len(out[i].SearchedIntents) == 0 {
+					continue
+				}
+				out[i].SearchedIntents = nil
+				out[i].HistoryInDraft = true
+				if batchFits(body, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
+					break
+				}
+			}
+		}
+	}
+	return localBatchResult(body, next)
 }
 
 func (s *workflowServer) tableReviewHTTP(w http.ResponseWriter, r *http.Request, i requestIdentity) {

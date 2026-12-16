@@ -22,8 +22,17 @@ type TableReviewItem struct {
 
 func (s TableWorkState) CanReformulate(intent string, now time.Time) bool {
 	words := strings.Fields(intent)
-	return len(words) > 0 && len(words) <= 3 && len(intent) <= 256 && !strings.EqualFold(s.Intent, intent) &&
-		s.Reformulations < 7 && retryBudget(func() time.Time { return now }, s.Attempts, s.Started).Action() == orchestration.Proceed
+	if len(s.SearchedIntents) > 0 && s.csvRepeated(intent) {
+		return false
+	}
+	return len(words) > 0 && len(words) <= 3 && len(intent) <= 256 && !strings.EqualFold(s.Intent, intent) && s.RemainingSearches(now) > 0
+}
+
+func (s TableWorkState) RemainingSearches(now time.Time) int {
+	if s.Reformulations >= MaxColumnReformulations || retryBudget(func() time.Time { return now }, s.Attempts, s.Started).Action() != orchestration.Proceed {
+		return 0
+	}
+	return MaxColumnReformulations - s.Reformulations
 }
 
 type TableVerifiedPublication struct {

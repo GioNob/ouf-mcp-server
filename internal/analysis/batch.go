@@ -315,6 +315,9 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		return BatchStart{}, err
 	}
 	pending := BatchMandate{StartRef: prepared.Ref, StartBinding: prepared.StartBinding, CommandKey: key, Generation: prepared.Generation}
+	if start.CSV != nil {
+		pending.StartExpiresAtMs = prepared.ExpiresAtMs
+	}
 	saved, err := mandates.SaveBatchMandateStart(ctx, scope, checksum, key, intent, start, pending)
 	if err == nil && saved.Epoch != epoch {
 		err = ErrEpochChanged

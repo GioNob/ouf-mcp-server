@@ -160,6 +160,18 @@ func testCSVCheckpoint(t *testing.T, access bool) {
 				t.Fatal("search checkpoint", err)
 			}
 			items[0].Search = stored[0].Search
+			t.Run("PostgresPreviousPageProperty", func(t *testing.T) {
+				preferred := &analysis.TableCandidate{TermRef: items[1].Disposition.Publication.SemanticID}
+				preferred.Codelist = &analysis.TableCodelist{Property: items[1].Disposition.Publication}
+				candidate := analysis.TableDisposition{Kind: "CANDIDATE", Preferred: preferred}
+				if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$2 where analysis_id=$1 and ordinal=1`, start.ID, candidate); err != nil {
+					t.Fatal(err)
+				}
+				page, err := store.ReadTableDraft(ctx, scope, start.ID, "", sum, 1, 2, d.Revision)
+				if err != nil || !page.CSVPrevious.HasProperty {
+					t.Fatal("lost original value", err)
+				}
+			})
 			items[0].Disposition = analysis.TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
 			reading.Fields = map[string]analysis.CSVField{items[0].Name: {Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}}
 			t.Run("PostgresExcludedColumnChangesClass", func(t *testing.T) {
@@ -199,6 +211,18 @@ func testCSVCheckpoint(t *testing.T, access bool) {
 				work := readWork()
 				if work.Stage != analysis.BatchPublished || work.PublishedSearch || work.Intent != "codice" || work.Reformulations != 1 {
 					t.Fatal("new domain search skipped")
+				}
+				if len(draft.RowClass.TriedClasses) != 1 || draft.RowClass.TriedClasses[0] != d.RowClass.ClassRef {
+					t.Fatal("lost previous class")
+				}
+				duplicate := analysis.TableChange{Ordinal: &ordinal, Action: "REFORMULATE", Intent: "  CODICE "}
+				outcomes, err := applyTableChanges(ctx, tx, &draft, []analysis.TableChange{duplicate}, now)
+				if err != nil || len(outcomes) != 1 || outcomes[0].ReasonCode != "CSV_SEARCH_REPEATED" || len(outcomes[0].SearchedIntents) != 2 || readWork().Reformulations != 1 {
+					t.Fatal("repeat changed checkpoint", outcomes, err)
+				}
+				captured, err := tableReviewItems(ctx, tx, start.ID)
+				if err != nil || len(captured[0].Search.SearchedIntents) != 2 {
+					t.Fatal("history missing from proposal snapshot", err)
 				}
 				probe := append([]analysis.TableReviewItem(nil), items...)
 				probe[0].Search = work

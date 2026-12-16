@@ -144,6 +144,12 @@ func AnalysisManifests(current string) []string {
 		{"3465267852c48b1727de335802c9891dc62ebd7b04e0d8bb9d4f86eb0a9d1793", "a0a911462bc7d131973142fecbd336ff9d7d89802a6360ee07de39b4e28231a8", "528d36f8a719085efe3bc908e6588891a5b280d906b82dfa647d7eb7ef3c6521"},
 		{"51620ffef1fabf698e456600d2e9f9ad23a77d8f92efa7c5069d2d386dcffc3f", "4cac121933cab41ac1e148eac24ff3ace0794bce834aa23e7b41a9c8c8f94e61", "dcfbe69d9ff7e6db4fc78f2210e14221fe2b411a17a42beda8ca2c220e553f76"},
 	}
+	// Local-key readers before the compact confirmation command.
+	beforeLocalConfirmation := [3][3]string{
+		{"463462e6a07749931780ea4f762d03930ada8219754bbafd07702989858fb3b6", "13718ef98e1ebd188a765368eb8eca7caa1be75786ccc9f95990b2da3a50989e", "b32119ef5459c37c48479c12f1d505590b5877d11e016d8572b5627ece6f15b1"},
+		{"fdcf46c40fe4e7270bdc04262da4eb1f72c5b34cb92533fe53ea7e33556a6f72", "f919cfc2735b7f9d6a4dea87af52755e39a5c323f65e3ea4aeaec5331bf4a7db", "5ca3001cb612be80a9b8ad62e550a6daa0c43510440a687f363c2ab2a6e8ce39"},
+		{"e2ce87791281d363f64d5639d9da7208aa6ead0556b4d5dff0c1b1e672ce59a0", "80107ac00fc014251aaccab614c5140e0bac0a16afe3c480e6ef98e8d38aae65", "9975ed6547be652f20849da4e1ee14e724352a35751818778a79874a24f5d70c"},
+	}
 	// Include the opt-in manifest without changing the CSV write anchor.
 	os.Setenv(manifest.RowModelSetting, "true")
 	for activation, base := range [][3]string{current, conversation, released} {
@@ -159,8 +165,12 @@ func AnalysisManifests(current string) []string {
 				activateSourceAPI(candidate, activation == 2)
 			}
 			sums := batchChecksums(candidate)
-			if v2 == "true" && variant.local == "false" {
-				for _, prior := range [][3]string{oldCSV[activation], beforeDataset[activation]} {
+			if v2 == "true" {
+				predecessors := [][3]string{oldCSV[activation], beforeDataset[activation]}
+				if variant.local == "true" {
+					predecessors = [][3]string{beforeLocalConfirmation[activation]}
+				}
+				for _, prior := range predecessors {
 					for i, sum := range prior {
 						source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", sum, base[i])
 					}

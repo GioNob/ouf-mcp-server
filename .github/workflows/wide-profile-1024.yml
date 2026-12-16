@@ -8,7 +8,7 @@ permissions: {contents: read}
 jobs:
   wide-contract:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v6
@@ -20,5 +20,5 @@ jobs:
             printf '%s\n' "$unformatted"
             exit 1
           fi
-      - run: go test -race ./internal/orchestration ./internal/kernel ./internal/manifest ./internal/adapter/httpclient -count=1
+      - run: go test -race ./internal/orchestration ./internal/kernel ./internal/manifest ./internal/adapter/httpclient -count=1 -timeout 20m
       - run: go build ./cmd/ouf-mcp

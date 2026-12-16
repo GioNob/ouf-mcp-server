@@ -14,6 +14,7 @@ import (
 )
 
 type batchProfile struct {
+	StartExpiresAtMs      int64                 `json:"startExpiresAtMs,omitempty"`
 	CSV                   *analysis.CSVBinding  `json:"csv,omitempty"`
 	FileContracts         analysis.RowContracts `json:"fileContracts,omitzero"`
 	Row                   *analysis.RowProgress `json:"row,omitempty"`
@@ -78,6 +79,9 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 	if pin.CSV != nil && (pin.TableDiscoveryVersion != 1 || pin.FileContracts.Model != "ouf.row-model.v2" || pin.CSV.Validate(scope.Tenant, pin.Profile) != nil) {
 		return analysis.BatchStart{}, analysis.ErrProfile
 	}
+	if pin.CSV != nil && m.State == "PENDING" {
+		m.StartExpiresAtMs = pin.StartExpiresAtMs
+	}
 	if id != expected {
 		return analysis.BatchStart{}, analysis.ErrProfile
 	}
@@ -137,7 +141,7 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		if start.Row != nil {
 			mode = analysis.SchemaMode
 		}
-		raw, err := json.Marshal(batchProfile{CSV: start.CSV, FileContracts: start.FileContracts, Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.Epoch,
+		raw, err := json.Marshal(batchProfile{CSV: start.CSV, StartExpiresAtMs: mandate.StartExpiresAtMs, FileContracts: start.FileContracts, Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.Epoch,
 			Authority: start.Authority, CompactSummary: start.CompactSummary})
 		if err != nil {
 			return analysis.View{}, err

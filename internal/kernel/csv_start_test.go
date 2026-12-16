@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,6 +29,7 @@ import (
 )
 
 type csvStore struct {
+	searchHit      *analysis.PublishedMatch
 	preview        []analysis.BatchPreviewColumn
 	pinWait        time.Time
 	crashAt        string
@@ -177,12 +179,12 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"matrix", "page", "normal", "lost", "pinned", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres", "access", "local-path", "node"} {
+	for _, scenario := range []string{"matrix", "page", "normal", "lost", "pinned", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres", "access", "local-path", "search", "search-off", "search-local", "node", "wide-local"} {
 		t.Run(scenario, func(t *testing.T) {
 			snapshot := snapshot
-			localPath := scenario == "local-path"
+			localPath := scenario == "local-path" || scenario == "search-local"
 			pinned := scenario == "pinned"
-			if localPath || pinned {
+			if localPath || pinned || scenario == "wide-local" {
 				setting := manifest.CSVLocalKeySetting
 				if pinned {
 					setting = manifest.CSVMissingTermsSetting
@@ -192,7 +194,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			path := scenario == "path" || localPath
+			path := scenario == "path" || localPath || strings.HasPrefix(scenario, "search")
 			lost := scenario == "lost"
 			rejected := scenario == "iam" || scenario == "oversize" || scenario == "refused" || scenario == "refused-after-crash"
 			if scenario == "postgres" && os.Getenv("MCP_TEST_DATABASE_URL") == "" {
@@ -233,7 +235,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			var createBody, firstBody, firstKey string
 			var progress map[string]any
 			var attestation map[string]any
-			if scenario == "access" || localPath {
+			if scenario == "access" || localPath || scenario == "wide-local" {
 				pin.AccessPolicyRef = "urn:ouf:csv:access:v1"
 			}
 			sources, modelReads := 0, 0
@@ -300,8 +302,11 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 						return failure, nil
 					}
 					check("analysisId", "batchId", "practiceRef", "commandKey", "expectedVersion", "basis")
-					canonical, _ := json.Marshal([]any{"PROPOSE", args})
-					if store.head.RequestHash != "sha256:"+analysis.BatchEvidenceHash(canonical) {
+					// The canonical RowIntent preserves literal &, < and >.
+					var canonical bytes.Buffer
+					encoder := json.NewEncoder(&canonical)
+					encoder.SetEscapeHTML(false)
+					if encoder.Encode([]any{"PROPOSE", args}) != nil || store.head.RequestHash != "sha256:"+analysis.BatchEvidenceHash(bytes.TrimSpace(canonical.Bytes())) {
 						t.Error("CSV proposal digest does not match RowIntent.original")
 					}
 					if scenario == "uncertain-iam" {
@@ -433,7 +438,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			})
 			service := &orchestration.Service{Auth: mandateTestAuth{csvAuth{}}, Admission: store, Gateway: gateway, RequireDelegation: true, FingerprintKey: make([]byte, 32)}
 			if path {
-				checkCSVPath(t, service, store, &pin, src.Projection.Header, class, prop, scopes)
+				checkCSVPath(t, service, store, &pin, src.Projection.Header, class, prop, scopes, scenario)
 				return
 			}
 			coordinator := analysis.Coordinator{Service: service, Store: store, Manifest: snapshot}
@@ -539,6 +544,10 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				}
 				cmd := analysis.CSVCommand{Action: "PROPOSE", AnalysisID: start.ID, ExpectedRevision: 1, CommandKey: uuid.NewString(), Reading: analysis.CSVReading{Grain: doc.Plan.Grain, Key: src.Projection.Header[:1], Reason: "unique"}}
 				bound := analysis.WithBatchMandateGateway(ctx, csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()})
+				if scenario == "wide-local" {
+					testWideLocal(t, bound, identity, store, coordinator, cmd)
+					return
+				}
 				if scenario == "node" {
 					type obj = map[string]any
 					store.draft.ReviewID = uuid.NewString()
