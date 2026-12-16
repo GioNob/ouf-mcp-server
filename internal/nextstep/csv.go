@@ -105,7 +105,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 			msg = "Attendo di poter verificare lo stato della revisione."
 		}
 		if r.State == "VISIBLE" {
-			msg = "La pubblicazione non è ancora leggibile. Ricontrollo la stessa pratica senza avviare un nuovo caricamento."
+			msg = "Il caricamento è terminato. Ora non riesco a controllare la pratica: riprovo senza avviare un nuovo caricamento."
 		}
 		station = "VERIFY"
 		if r.State != "VERIFYING" && r.State != analysis.CSVPrepared && r.State != analysis.CSVUncertain {
@@ -168,7 +168,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 // Elapsed time alone is no fault. Say what is known and what to expect, so
 // that a normal load is not reported as a problem.
 func csvConfirmed(r analysis.CSVRevision) string {
-	if !r.Publishing() || r.State == "VISIBLE" && r.Due.IsZero() {
+	if !r.Publishing() || r.State == "VISIBLE" {
 		return ""
 	}
 	when := ""
@@ -690,6 +690,23 @@ func CSVSentStop(state string) Object {
 		msg += "La proposta era già stata inviata e la pratica aspetta un passo che questa analisi non può più fare."
 	}
 	return ManualBlock(analysis.ErrEpochChanged.Error(), msg+" Da qui non posso proseguire né riaprire l’analisi: il responsabile della fonte può verificare la pratica nella THS.", "HUMAN_THS")
+}
+
+// CSVReserved ends a search on a finished load that the person cannot read.
+// The card opens columns only before the confirmation. Afterwards the only way
+// is a permission, which a person grants in the THS.
+func CSVReserved(all bool) Object {
+	msg := "Il caricamento è terminato. "
+	if all {
+		msg += "Tutte le colonne sono rimaste riservate, quindi con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
+	} else {
+		msg += "Con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
+	}
+	next := PermissionDenied("la lettura dei dati riservati", "CSV_DATA_RESERVED")
+	next["userMessage"] = msg + " Attendere non serve. Dopo la conferma le colonne non si aprono più dalla scheda: chi amministra i permessi può autorizzarti nella THS."
+	next["alternatives"].([]Object)[0]["userMessage"] = "Se amministri i permessi, verifica quale permesso consente di leggere i dati riservati."
+	next["alternatives"].([]Object)[1]["userMessage"] = "Se amministri i permessi, leggi ruoli e assegnazioni per preparare la modifica con authorization.permissions.propose. La conferma resta nella THS."
+	return next
 }
 
 func (e Engine) CSVAssetPage(after string) Object {

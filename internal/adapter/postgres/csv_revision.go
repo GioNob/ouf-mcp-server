@@ -49,13 +49,16 @@ func (s *Store) CSVHead(ctx context.Context, scope analysis.Scope, id string) (*
 }
 
 // A search selector has no analysis ID. Never guess between matching practices.
+// An analysis that sent nothing has no part in the publication.
 func (s *Store) CSVAnalysis(ctx context.Context, scope analysis.Scope, practice, source string) (string, error) {
 	var id string
 	err := s.pool.QueryRow(ctx, `select min(analysis_id::text) from
  (select analysis_id from ouf_mcp.profile_analysis
  where service_principal_id=$1 and principal_id=$2 and tenant_id=$3
- and profile#>>'{csv,pin,practiceRef}'=$4 and profile#>>'{csv,pin,sourceId}'=$5 limit 2) p
- having count(*)=1`, scope.Service, scope.Principal, scope.Tenant, practice, source).Scan(&id)
+ and profile#>>'{csv,pin,practiceRef}'=$4 and profile#>>'{csv,pin,sourceId}'=$5
+ and exists(select 1 from ouf_mcp.csv_row_revision r where r.analysis_id=profile_analysis.analysis_id
+ and (r.revision>1 or coalesce(r.checkpoint->>'Delivery','') not in ($6,$7))) limit 2) p
+ having count(*)=1`, scope.Service, scope.Principal, scope.Tenant, practice, source, analysis.DeliveryPrepared, analysis.DeliveryRefused).Scan(&id)
 	return id, err
 }
 

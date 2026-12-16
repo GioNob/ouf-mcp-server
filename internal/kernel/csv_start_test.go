@@ -30,6 +30,7 @@ import (
 
 type csvStore struct {
 	searchHit      *analysis.PublishedMatch
+	mandateErr     error
 	preview        []analysis.BatchPreviewColumn
 	pinWait        time.Time
 	crashAt        string
@@ -1105,14 +1106,13 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				if got := resume(); got.State != "VISIBLE" || got.PublicationRef != progress["publicationRef"] {
 					t.Fatal("resume")
 				}
-				t.Run("visibility-mandate-wait", func(t *testing.T) {
+				t.Run("visibility-without-mandate", func(t *testing.T) {
 					saved, draft := store.head, store.draft
 					defer func() { store.head, store.draft = saved, draft }()
 					call := analysis.WithBatchMandateGateway(ctx, &pausedMandate{})
-					floor := time.Now().Add(time.Minute)
-					_, rev, err := coordinator.CSVNotVisible(call, identity, pin.PracticeRef, pin.SourceID, saved.PublicationRef, saved.CanonicalType)
-					if err != nil || rev.Due.Before(floor) || store.head.Due != rev.Due {
-						t.Errorf("visibility lost mandate wait: %v %v", err, rev.Due)
+					rev, err := coordinator.CSVLoaded(call, identity, pin.PracticeRef, pin.SourceID, saved.PublicationRef, saved.CanonicalType)
+					if err != nil || rev.State != "VISIBLE" || store.head != saved {
+						t.Errorf("a finished load waits for a mandate: %v %v", err, rev.State)
 					}
 				})
 				t.Run("next-only", func(t *testing.T) { checkCSVChat(t, service, store, identity) })

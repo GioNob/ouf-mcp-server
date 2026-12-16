@@ -83,8 +83,9 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 // csvSentPage shows the practice of a closed analysis, or says why it cannot.
 func (s *workflowServer) csvSentPage(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart, sent analysis.CSVRevision, input nextstep.Object) *mcp.CallToolResult {
 	rev, err := c.CSVObserve(ctx, i, start, sent)
+	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": start.ID, "station": "ATTESA_LOTTO", "revision": rev.Revision, "basisHash": rev.BasisHash}
 	if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
-		return localBatchResult(nextstep.Object{"analysisId": start.ID}, s.engine(ctx).CSVSentWait(start.ID, d.Due(), sent.Deadline(start)))
+		return localBatchResult(body, s.engine(ctx).CSVSentWait(start.ID, d.Due(), sent.Deadline(start)))
 	}
 	if err != nil {
 		result := batchReadFailure(start.ID, err)
@@ -92,7 +93,8 @@ func (s *workflowServer) csvSentPage(ctx context.Context, c analysis.Coordinator
 		return result
 	}
 	if !rev.Watchable() {
-		return localBatchResult(nextstep.Object{"analysisId": start.ID, "data": nextstep.Object{"status": rev.State}}, nextstep.CSVSentStop(rev.State))
+		body["station"], body["data"] = "BLOCKED", nextstep.Object{"status": rev.State}
+		return localBatchResult(body, nextstep.CSVSentStop(rev.State))
 	}
 	return s.csvPage(ctx, start, rev, input)
 }

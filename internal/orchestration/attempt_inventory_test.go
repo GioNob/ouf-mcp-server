@@ -20,11 +20,11 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.Watchable":    `CSVRevision`,
 	"analysis.Coordinator.CSVObserve":   `BatchStart CSVRevision*2 Due csvCall`,
 	"kernel.workflowServer.csvReopen":   `BatchStart CSVRevision`,
-	"kernel.workflowServer.csvSentPage": `Action BatchStart CSVRevision DecisionFromError Due batchReadFailure`,
+	"kernel.workflowServer.csvSentPage": `Action BatchStart CSVObserve CSVRevision DecisionFromError Due batchReadFailure`,
 	"nextstep.Engine.CSVSentWait":       `"notBefore"`,
 	// CSV live catalog | TestCSVLiveRestart, TestCSVLiveCatalogCheck, TestCSVLiveWorkerConflict
 	"postgres.Store.SaveCSVCatalogCheck":      `Due*5 TableDraft due_at*3 readTableHead`,
-	"nextstep.csvConfirmed":                   `CSVRevision Due`,
+	"nextstep.csvConfirmed":                   `CSVRevision`,
 	"nextstep.Engine.withOtherPlan":           `CSVKeyPropertyError`,
 	"nextstep.Engine.csvMissingProperties":    `TableDraft`,
 	"nextstep.Engine.csvPlanCorrection":       `CSVKeyPropertyError`,
@@ -340,7 +340,8 @@ var reviewedConsumers = map[string]string{
 	"analysis.BatchStart.CSVSuccessor":       `BatchStart`,
 	"analysis.Coordinator.csvAuthority":      `BatchStart VerifyTableMandate`,
 	"analysis.Coordinator.checkCSV":          `BatchStart csvAuthority csvPin`,
-	"analysis.Coordinator.CSVNotVisible":     `Action*2 BatchStart*2 CSVRevision*2 CSVSnapshot DecideAttempt Decision DecisionFromError Due*3 SaveCSV SavedDue checkDeadline csvAuthority`,
+	"analysis.Coordinator.CSVLoaded":         `CSVObserve CSVRevision*3 ReadBatchStart`, // Read only | TestCSVLoadedButReserved
+	"analysis.CSVRevision.AllReserved":       `CSVRevision`,
 	"analysis.Coordinator.CSVStep":           `Action*7 BatchStart BuildCSV CSVKeyPropertyError*5 CSVRevision*6 CSVSnapshot Code DecideAttempt*6 Decision Diagnosis*2 Due*8 Observation*5 OwnerObservation*5 Result*3 SaveCSV*5 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*2 csvCall*2 csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	"analysis.CSVRevision.nodeChoices":       `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
 	"analysis.CSVRevision.verified":          `BatchStart CSVRevision`,
@@ -549,7 +550,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.ownerObject":                   `"ouf/ownerNotBefore" "transportNotBefore"`,
 	"kernel.workflowServer.engine":         `Issue OwnerObservation*4 SavedObservation*2`,
 	"kernel.workflowServer.observedEngine": `"ouf/ownerObservation" Observed OwnerObservation`,
-	"kernel.workflowServer.decorateResult": `"ouf/ownerNotBefore" "ouf/ownerObservation" "transportNotBefore" CSVNext CSVNotVisible`,
+	"kernel.workflowServer.decorateResult": `"ouf/ownerNotBefore" "ouf/ownerObservation" "transportNotBefore" CSVLoaded`,
 
 	// Signed batch and table continuations | TestBatchStatusWaitFitsEveryConfiguredWindow
 	"nextstep.Engine.BatchStatusNext":  `"notBefore"`,

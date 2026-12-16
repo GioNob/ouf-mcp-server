@@ -598,8 +598,8 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 			source, _ := args["sourceId"].(string)
 			publication, _ := args["publicationRef"].(string)
 			canonical, _ := args["canonicalType"].(string)
-			if start, rev, err := coordinator.CSVNotVisible(ctx, i.Identity, practice, source, publication, canonical); err == nil {
-				_, next = engine.CSVNext(start.ID, start.CSV.Pin, rev, rev.Deadline(start))
+			if rev, err := coordinator.CSVLoaded(ctx, i.Identity, practice, source, publication, canonical); err == nil {
+				next = nextstep.CSVReserved(rev.AllReserved())
 			}
 		}
 		if !result.IsError && !batch {

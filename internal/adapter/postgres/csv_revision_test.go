@@ -260,7 +260,13 @@ func testCSVCheckpoint(t *testing.T, access bool) {
 	next.Serial++
 	next.Dispatches++
 	next.Delivery, next.State = analysis.DeliveryUncertain, analysis.CSVUncertain
+	if _, err := store.CSVAnalysis(ctx, scope, binding.Pin.PracticeRef, binding.Pin.SourceID); err == nil {
+		t.Fatal("an unsent proposal claims the publication")
+	}
 	save(next)
+	if found, err := store.CSVAnalysis(ctx, scope, binding.Pin.PracticeRef, binding.Pin.SourceID); err != nil || found != start.ID {
+		t.Fatal("sent proposal not found", found, err)
+	}
 	if access {
 		next = *prev
 		next.Serial++

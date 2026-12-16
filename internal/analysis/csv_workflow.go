@@ -245,6 +245,9 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	}
 	r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, reply.ChallengeRenewable
 	r.PublicationRef, r.CanonicalType, r.ReviewURL = reply.PublicationRef, reply.CanonicalType, ""
+	if reply.Revision != r.Revision {
+		r.Basis = nil // The card opened other columns after the saved read.
+	}
 	if reply.State == "BLOCKED" && blocked {
 		r.State = CSVExecutionBlocked
 	}
@@ -316,53 +319,72 @@ func (s BatchStart) CSVSuccessor(pin CSVPin) bool {
 	return sameCSVPin(pin, old)
 }
 
-// A temporary mismatch between publication and serving can only resume the
-// exact authorized head. Reuse its attempt budget and original deadline.
-func (c Coordinator) CSVNotVisible(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) (BatchStart, CSVRevision, error) {
-	var empty BatchStart
+// CSVLoaded proves that the practice of this publication is VISIBLE, when the
+// search cannot read it. The saved state is enough while the permissions are
+// the same. Otherwise the practice is read again. Nothing is saved.
+func (c Coordinator) CSVLoaded(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) (CSVRevision, error) {
 	var zero CSVRevision
 	store, ok := c.Store.(interface {
-		CSVStore
+		BatchStore
 		CSVAnalysis(context.Context, Scope, string, string) (string, error)
+		CSVHead(context.Context, Scope, string) (*CSVRevision, error)
 	})
 	if !ok {
-		return empty, zero, ErrScope
+		return zero, ErrScope
 	}
 	scope := IdentityScope(i)
 	id, err := store.CSVAnalysis(ctx, scope, practice, source)
 	if err != nil {
-		return empty, zero, err
+		return zero, err
 	}
 	sum, err := c.Manifest.Checksum()
 	if err != nil {
-		return empty, zero, err
+		return zero, err
 	}
-	d, _, prev, err := store.CSVSnapshot(ctx, scope, id, sum)
+	s, err := store.ReadBatchStart(ctx, scope, id, sum)
 	if err != nil {
-		return empty, zero, err
+		return zero, err
 	}
-	s := d.Start
-	if s.ID != id || s.CSV == nil || s.CSV.Pin.PracticeRef != practice || s.CSV.Pin.SourceID != source || prev == nil || prev.State != "VISIBLE" || prev.PublicationRef != publication || prev.CanonicalType != canonical {
-		return empty, zero, ErrScope
+	head, err := store.CSVHead(ctx, scope, id)
+	if err != nil {
+		return zero, err
 	}
-	var mandateWait orchestration.Decision
-	if err = c.csvAuthority(ctx, i, s); err != nil {
-		mandateWait = orchestration.DecisionFromError(err)
-		if mandateWait.Action() != orchestration.Wait {
-			return empty, zero, err
+	if s.CSV == nil || s.CSV.Pin.PracticeRef != practice || s.CSV.Pin.SourceID != source || head == nil || !head.Sent() {
+		return zero, ErrScope
+	}
+	r := *head
+	if r.State != "VISIBLE" || c.CheckEpoch(ctx, i, s.Epoch, s.Profile.UnitRef) != nil {
+		if r, err = c.CSVObserve(ctx, i, s, r); err != nil {
+			return zero, err
 		}
 	}
-	r := *prev
-	gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: r.Due})
-	if gate.Action() == orchestration.Proceed || mandateWait.Due().After(r.Due) {
-		r.pause(time.Now().UTC(), mandateWait)
-		r.checkDeadline(s)
-		r.Serial++
-		if err = store.SaveCSV(ctx, scope, sum, d, prev, r); err != nil {
-			return empty, zero, err
+	if r.State != "VISIBLE" || r.PublicationRef != publication || r.CanonicalType != canonical {
+		return zero, ErrScope
+	}
+	return r, nil
+}
+
+// AllReserved tells whether the THS card left every loaded column reserved.
+func (r CSVRevision) AllReserved() bool {
+	var basis struct {
+		Plan struct {
+			Leaves []struct{ Action, DataAccessLabel string }
 		}
 	}
-	return s, r, nil
+	if json.Unmarshal(r.Basis, &basis) != nil {
+		return false
+	}
+	loaded := 0
+	for _, l := range basis.Plan.Leaves {
+		if l.Action != "INCLUDE" {
+			continue
+		}
+		if l.DataAccessLabel != "RESTRICTED" {
+			return false
+		}
+		loaded++
+	}
+	return loaded > 0
 }
 
 // The length of one verification pass. The call budget usually ends it first,

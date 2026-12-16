@@ -26,7 +26,7 @@ type pathMandate struct {
 }
 
 func (g pathMandate) Read(context.Context, analysis.BatchMandateKey) (analysis.BatchMandateView, error) {
-	return g.store.start.Mandate.BoundView(), nil
+	return g.store.start.Mandate.BoundView(), g.store.mandateErr
 }
 
 // Simulate only the asynchronous worker and the persistence port. The client

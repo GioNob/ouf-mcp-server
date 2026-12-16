@@ -258,16 +258,13 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		state = "VISIBLE"
 		version++
 		call("CALL_TOOL")
-		call("POLL")
-		if !strings.Contains(next["userMessage"].(string), "ancora leggibile") {
+		call("BLOCKED")
+		if !strings.Contains(next["userMessage"].(string), "è terminato") || !store.head.Due.IsZero() {
 			t.Fatal(next)
 		}
 		session.Close()
-		if store.head.Due.IsZero() || !store.head.Due.Before(r.Deadline(start)) {
-			t.Fatal("retry not checkpointed")
-		}
-		time.Sleep(time.Until(store.head.Due))
 		session = open()
+		next = nextstep.Object{"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"}}
 		call("CALL_TOOL")
 		call("DONE")
 		if next["reasonCode"] != "READ_VERIFIED" || !strings.Contains(next["userMessage"].(string), "1 elemento") {
