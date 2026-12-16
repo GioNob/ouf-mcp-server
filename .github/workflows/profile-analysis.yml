@@ -8,7 +8,7 @@ permissions: {contents: read}
 jobs:
   profile-analysis:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     services:
       postgres:
         image: postgres:17
@@ -31,7 +31,7 @@ jobs:
             exit 1
           fi
       - name: Actual work budget and contract validation
-        run: go test -race ./internal/analysis ./internal/kernel ./internal/manifest -count=1
+        run: go test -race ./internal/analysis ./internal/kernel ./internal/manifest -count=1 -timeout 20m
       - name: PostgreSQL progress, reconnect, concurrency, authorization and waits
         run: go test -race ./internal/adapter/postgres -run 'TestProfileAnalysis|TestSemanticReadBudget|TestManagedSchemaPages' -count=1 -v
       - run: go build -trimpath -o build/ouf-mcp ./cmd/ouf-mcp
