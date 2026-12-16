@@ -821,7 +821,8 @@ func adoptionProblemCode(code string) string {
 		return code
 	}
 	switch code {
-	case "SEM_PROPOSAL_RECEIPT_INVALID", "SEM_CAPABILITY_REQUIRED:ouf.semantic.discovery.adopt":
+	// Not definitive: Semantic also returns SEMANTIC_IDENTITY_MISMATCH for a candidate already adopted.
+	case "SEM_PROPOSAL_RECEIPT_INVALID", "SEMANTIC_IDENTITY_MISMATCH", "SEM_CAPABILITY_REQUIRED:ouf.semantic.discovery.adopt":
 		return code
 	}
 	return "SEMANTIC_ADOPTION_REJECTED"
