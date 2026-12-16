@@ -30,6 +30,7 @@ type TableReviewEffect struct {
 	CommandKey          string          `json:"commandKey,omitempty"`
 	StaleOrdinal        *int            `json:"staleOrdinal,omitempty"`
 	RefreshedAssessment *TableCandidate `json:"refreshedAssessment,omitempty"`
+	ConsecutiveFailures int             `json:"consecutiveFailures,omitempty"`
 }
 
 type TableReviewJob struct {
@@ -96,7 +97,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		return fail(errors.New("TABLE_CATALOG_CHANGED"))
 	}
 	if !now.Before(cutoff) {
-		return finishTablePause(finish, job, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now}), now)
+		return finishTablePause(finish, &job, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now}), now)
 	}
 	call, cancel := context.WithTimeout(WithBatchMandateGateway(ctx, w.Mandates), min(batchCallTime, cutoff.Sub(now)))
 	defer cancel()
@@ -110,7 +111,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 			return true, checkpointErr
 		}
 		// An unavailable authority is retryable only with a classified owner response.
-		return finishTableReviewFailure(finish, job, mandateDecision(err), err, w.now())
+		return finishTableReviewFailure(finish, &job, mandateDecision(err), err, w.now())
 	}
 	resumeOp := orchestration.ResumeReview
 	if prior.Stage == "ADOPT" {
@@ -166,13 +167,14 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		if mutating {
 			job.Effect.Sent = decision.Uncertain() || decision.HoldBinding()
 		}
-		return finishTableReviewFailure(finish, job, decision, callErr, at)
+		return finishTableReviewFailure(finish, &job, decision, callErr, at)
 	}
 	code := tableReviewResponse(&job, prior.Sent, result.Body)
 	if code != "" {
 		return fail(errors.New(code))
 	}
 	job.Effect.Sent = false
+	job.Effect.ConsecutiveFailures = 0
 	due := maxTime(at, result.Observation.Due)
 	if job.Effect.Stage == "DONE" {
 		due = time.Time{}
@@ -180,7 +182,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 	return finish(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReviewCheckpoint, SavedDue: due}))
 }
 
-func finishTableReviewFailure(finish func(orchestration.Decision) (bool, error), job TableReviewJob, decision orchestration.Decision, err error, now time.Time) (bool, error) {
+func finishTableReviewFailure(finish func(orchestration.Decision) (bool, error), job *TableReviewJob, decision orchestration.Decision, err error, now time.Time) (bool, error) {
 	if decision.Action() == orchestration.Wait {
 		return finishTablePause(finish, job, decision, now)
 	}
@@ -191,12 +193,13 @@ func finishTableReviewFailure(finish func(orchestration.Decision) (bool, error),
 	return finish(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReviewCheckpoint, Err: errors.New(code)}))
 }
 
-func finishTablePause(finish func(orchestration.Decision) (bool, error), job TableReviewJob, prior orchestration.Decision, now time.Time) (bool, error) {
+func finishTablePause(finish func(orchestration.Decision) (bool, error), job *TableReviewJob, prior orchestration.Decision, now time.Time) (bool, error) {
 	started := job.Effect.Started
 	if started.IsZero() {
 		started = now
 	}
-	return finish(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Result: orchestration.Result{Decision: prior}, Backoff: batchBackoff(job.Effect.Attempts), Number: job.Effect.Attempts, Limit: MaxRetryAttempts, Deadline: started.Add(batchBudget)}))
+	job.Effect.ConsecutiveFailures++
+	return finish(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Result: orchestration.Result{Decision: prior}, Backoff: batchBackoff(job.Effect.ConsecutiveFailures), Number: job.Effect.Attempts, Limit: MaxRetryAttempts, Deadline: started.Add(batchBudget)}))
 }
 
 func reviewFailureCode(obs orchestration.OwnerObservation, err error) string {

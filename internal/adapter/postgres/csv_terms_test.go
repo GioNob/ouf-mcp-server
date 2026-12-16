@@ -135,3 +135,214 @@ func TestCSVTermsPostgresRefusalAndHistory(t *testing.T) {
 		t.Fatal("history did not survive journal deletion", err)
 	}
 }
+
+func TestCSVTermsPostgresClassRefusals(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	ctx, s, scope, sum, id, _, _, _ := csvDraftFixture(t, true, false)
+	rev := analysis.CSVRevision{Revision: 1, State: "CHANGES_REQUESTED", Serial: 3, OwnerVersion: 3, Delivery: analysis.CSVReceived, CommandKey: uuid.NewString(), BasisHash: "sha256:" + analysis.Digest(id), Started: time.Now().UTC(), Reading: &analysis.CSVReading{}}
+	if _, err := s.pool.Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) values($1,1,$2,$3)`, id, rev.CommandKey, rev); err != nil {
+		t.Fatal(err)
+	}
+	row := analysis.TableRowClass{ClassRef: "urn:old", State: "SELECT", Candidates: []analysis.TableClassCandidate{{ClassRef: "urn:old", Definition: json.RawMessage(`{"text":"Classe"}`), Published: json.RawMessage("null")}}}
+	if _, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_class=$2,revision=5 where analysis_id=$1`, id, row); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=case when ordinal=1 then '{"kind":"EXCLUDE","reason":"scelta della persona"}'::jsonb else '{"kind":"OPEN"}'::jsonb end where analysis_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	read := func() analysis.TableDraft {
+		t.Helper()
+		d, err := s.ReadTableDraft(ctx, scope, id, "", sum, -1, 8, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	apply := func(key string, revision int64, choice analysis.TableClassChoice) (analysis.TableReceipt, error) {
+		return s.ApplyTableCommand(ctx, scope, id, "", sum, analysis.TableCommand{Key: key, Action: "decide", Revision: revision, Choice: &choice}, time.Now())
+	}
+	before := read()
+	if !before.CSVClassSearch() {
+		t.Fatal("search refused after requested changes")
+	}
+	key := uuid.NewString()
+	for _, tc := range []struct {
+		choice analysis.TableClassChoice
+		want   error
+	}{
+		{analysis.TableClassChoice{Action: "SELECT", ClassRef: "urn:other"}, analysis.ErrCSVClassNotOffered},
+		{analysis.TableClassChoice{Action: "ABSTAIN"}, analysis.ErrCSVClassReason},
+		{analysis.TableClassChoice{Action: "ABSTAIN", Reason: " \t "}, analysis.ErrCSVClassReason},
+		{analysis.TableClassChoice{Action: "ABSTAIN", Reason: strings.Repeat("è", 81)}, analysis.ErrCSVClassReason},
+	} {
+		if _, err := apply(key, before.Revision, tc.choice); !errors.Is(err, tc.want) || analysis.SafeError(err) != tc.want.Error() {
+			t.Fatal(tc.choice, err)
+		}
+		if after := read(); analysis.Digest(after) != analysis.Digest(before) || after.Revision != before.Revision || after.CSVState != "CHANGES_REQUESTED" {
+			t.Fatal("refusal changed the draft")
+		}
+	}
+	search := analysis.TableClassChoice{Action: "ABSTAIN", Reason: strings.Repeat("è", 80)}
+	if _, err := apply(key, before.Revision-1, search); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("old revision", err)
+	}
+	// The refused commands did not consume the key.
+	first, err := apply(key, before.Revision, search)
+	if err != nil || first.Phase != "ROW_CLASSES" || first.Revision != before.Revision+1 {
+		t.Fatal(first, err)
+	}
+	if again, err := apply(key, before.Revision, search); err != nil || analysis.Digest(again) != analysis.Digest(first) || read().Revision != first.Revision {
+		t.Fatal("replay", again, err)
+	}
+	if _, err = apply(key, before.Revision, analysis.TableClassChoice{Action: "ABSTAIN", Reason: "altro"}); !errors.Is(err, analysis.ErrKeyReuse) {
+		t.Fatal("key reuse", err)
+	}
+	if _, err = apply(uuid.NewString(), first.Revision, search); !errors.Is(err, analysis.ErrConflict) || read().CSVClassSearch() {
+		t.Fatal("concurrent search", err)
+	}
+	now := time.Now().Add(time.Second)
+	job, err := s.ClaimTableWork(ctx, sum, now, 1)
+	if err != nil || job.Phase != "ROW_CLASSES" {
+		t.Fatal(job.Phase, err)
+	}
+	if err = s.BeginTableDispatch(ctx, job, strings.Repeat("c", 64), now); err != nil {
+		t.Fatal(err)
+	}
+	empty := analysis.TableWorkResult{Ordinal: -1, RowClass: &analysis.TableRowClass{}, State: job.Columns[0].State, CatalogHash: before.CatalogHash}
+	if err = s.FinishTableWork(ctx, job, []analysis.TableWorkResult{empty}, now); err != nil {
+		t.Fatal(err)
+	}
+	after := read()
+	if after.Phase != "DRAFT" || !after.CSVClassSearch() || after.Items[0].Disposition.Kind != "OPEN" || after.Items[1].Disposition.Kind != "EXCLUDE" || after.Items[1].Disposition.Reason != "scelta della persona" {
+		t.Fatal("lost the exclusion after an empty search", after.Phase, after.Items)
+	}
+	// Without missing terms the generic answer stays as it was.
+	t.Setenv(manifest.CSVMissingTermsSetting, "false")
+	if _, err = apply(uuid.NewString(), after.Revision, analysis.TableClassChoice{Action: "SELECT", ClassRef: "urn:other"}); !errors.Is(err, analysis.ErrInvalid) {
+		t.Fatal(err)
+	}
+}
+
+// The saved check keeps its format: the column tells successes from failures.
+func TestCSVTermsPostgresCatalogCheckFailures(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	ctx, s, scope, sum, id, _, _, _ := csvDraftFixture(t, true, false)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	state := analysis.TableWorkState{Stage: analysis.TableAssess, Attempts: 10, Started: now.Add(-time.Hour)}
+	if _, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_table_item set work=$2,due_at=$3,disposition='{"kind":"OPEN"}' where analysis_id=$1`, id, state, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='DISCOVERY',due_at=$2,pending=(select count(*) from ouf_mcp.analysis_table_item where analysis_id=$1) where analysis_id=$1`, id, now); err != nil {
+		t.Fatal(err)
+	}
+	job, err := s.ClaimTableWork(ctx, sum, now.Add(time.Second), 1)
+	if err != nil || len(job.Columns) != 1 || job.Columns[0].State.Attempts != 10 {
+		t.Fatal(job.Columns, err)
+	}
+	if err = s.BeginTableDispatch(ctx, job, strings.Repeat("c", 64), now); err != nil {
+		t.Fatal(err)
+	}
+	result := analysis.TableWorkResult{Ordinal: job.Columns[0].Ordinal, State: state, Due: now, CheckCatalog: true}
+	if err = s.FinishTableWork(ctx, job, []analysis.TableWorkResult{result}, now); err != nil {
+		t.Fatal(err)
+	}
+	for failures := range 3 {
+		d, err := s.ReadTableDraft(ctx, scope, id, "", sum, -1, 8, 0)
+		if err != nil || d.Reason != analysis.CSVCheckCatalog || d.CatalogCheck == nil || d.CatalogCheck.Prior != 10 || d.CatalogCheck.Attempts != 10+failures {
+			t.Fatal(failures, d.Reason, d.CatalogCheck, err)
+		}
+		if failures == 0 && !d.Due.Equal(now) {
+			t.Fatal("delayed check", d.Due)
+		}
+		d.CatalogCheck.Attempts++
+		d.Due = now.Add(time.Minute)
+		if err = s.SaveCSVCatalogCheck(ctx, scope, sum, d, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCSVTermsPostgresRefusedCandidate(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	for _, class := range []bool{false, true} {
+		ctx, s, scope, sum, id, _, _, _ := csvDraftFixture(t, true, false)
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		state := analysis.TableWorkState{Stage: analysis.TableAssess, Attempts: 10, Started: now.Add(-time.Hour), Options: []analysis.TableWorkOption{{TermRef: "urn:a", RequestID: uuid.NewString(), CandidateID: uuid.NewString()}}}
+		for query, args := range map[string][]any{
+			`update ouf_mcp.analysis_table_item set work=$2,due_at=$3,disposition='{"kind":"OPEN"}' where analysis_id=$1 and ordinal=0`:                  {id, state, now},
+			`update ouf_mcp.analysis_table_draft set phase='DISCOVERY',due_at=$2,pending=1 where analysis_id=$1`:                                         {id, now},
+			`update ouf_mcp.analysis_table_item set disposition='{"kind":"EXCLUDE","reason":"scelta della persona"}' where analysis_id=$1 and ordinal=1`: {id},
+		} {
+			if _, err := s.pool.Exec(ctx, query, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		job, err := s.ClaimTableWork(ctx, sum, now.Add(time.Second), 1)
+		if err != nil || len(job.Columns) != 1 {
+			t.Fatal(job.Columns, err)
+		}
+		if err = s.BeginTableDispatch(ctx, job, strings.Repeat("c", 64), now); err != nil {
+			t.Fatal(err)
+		}
+		if err = s.FinishTableWork(ctx, job, []analysis.TableWorkResult{{Ordinal: job.Columns[0].Ordinal, State: state, Due: now, CheckCatalog: true}}, now); err != nil {
+			t.Fatal(err)
+		}
+		if class {
+			if _, err = s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=jsonb_set(row_work,'{catalogCheck,ordinal}','-1') where analysis_id=$1`, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		read := func() analysis.TableDraft {
+			d, e := s.ReadTableDraft(ctx, scope, id, "", sum, -1, 8, 0)
+			if e != nil {
+				t.Fatal(e)
+			}
+			return d
+		}
+		d := read()
+		before := d.Revision
+		d.Phase, d.Reason, d.Due = "DISCOVERY", "", now
+		if err = s.SaveCSVCatalogCheck(ctx, scope, sum, d, nil); err != nil {
+			t.Fatal(err)
+		}
+		d = read()
+		if d.Phase != "DRAFT" || d.Reason != "" || d.CatalogCheck != nil || d.Revision != before+1 {
+			t.Fatal(class, d.Phase, d.Reason, d.CatalogCheck)
+		}
+		if class {
+			if d.RowClass.Reason != analysis.CSVCandidateRefused || d.RowClass.ClassRef != "" || !d.CSVClassSearch() {
+				t.Fatalf("no class exit %+v", d.RowClass)
+			}
+		} else if d.Items[0].Disposition.Kind != "OPEN" || d.Items[0].Disposition.ReasonCode != analysis.CSVCandidateRefused {
+			t.Fatalf("no column exit %+v", d.Items[0].Disposition)
+		}
+		if d.Items[1].Disposition.Kind != "EXCLUDE" {
+			t.Fatal("lost another decision")
+		}
+	}
+}
+
+func TestCSVPostgresRefusesLocalTerm(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	ctx, s, scope, sum, id, _, _, _ := csvDraftFixture(t, true, false)
+	read := func() analysis.TableDraft {
+		d, e := s.ReadTableDraft(ctx, scope, id, "", sum, -1, 8, 0)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return d
+	}
+	before, key := read(), uuid.NewString()
+	apply := func(c analysis.TableChange) error {
+		c.Ordinal = new(int)
+		_, err := s.ApplyTableCommand(ctx, scope, id, "", sum, analysis.TableCommand{Key: key, Action: "decide", Revision: before.Revision, Changes: []analysis.TableChange{c}}, time.Now())
+		return err
+	}
+	err := apply(analysis.TableChange{Action: "PROPOSE", Reason: "nuovo", Proposal: json.RawMessage(`{"label":"nuovo"}`)})
+	if !errors.Is(err, analysis.ErrCSVLocalTerm) || analysis.Digest(read()) != analysis.Digest(before) {
+		t.Fatal("proposal without an approval path", err)
+	}
+	if err = apply(analysis.TableChange{Action: "EXCLUDE", Reason: "non serve"}); err != nil {
+		t.Fatal("the refusal consumed the key", err)
+	}
+}

@@ -280,12 +280,10 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	case orchestration.Accept, orchestration.Proceed:
 		// A mandate preflight alone does not complete the column's work.
 		// Reset every member of a successful published-search batch.
-		if csv != nil {
-			for i := range job.Columns {
-				job.Columns[i].State.ConsecutiveFailures = 0
-			}
-			col = job.Columns[0]
+		for i := range job.Columns {
+			job.Columns[i].State.ConsecutiveFailures = 0
 		}
+		col = job.Columns[0]
 		col.State.AssessmentPending = false
 		col.State.AssessmentRevision = 0
 		col.State.AssessmentDigest = ""
@@ -293,15 +291,17 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		// The mandate channel has no HUMAN bearer for Onboarding. Fence
 		// the failed read until a delegated call can prove a successor.
 		if liveCSV(csv) && (tool == TableAssess || tool == TableRowClasses || tool == BatchTool) && callErr == nil && catalogConflict(obs) {
-			// A proven catalog conflict is not a failed retry. Keep the
-			// dispatch usage charge and the original operation deadline.
-			for n := range job.Columns {
-				job.Columns[n].State.Attempts--
+			if tool == TableAssess && definitionConflict(response.Problem) {
+				return []TableWorkResult{RefuseCSVCandidate(csv, col.Ordinal, col.State, observed)}, nil
 			}
-			pause := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, Result: orchestration.Result{Observation: obs}})
-			results := tableRetry(job, pause, observed)
-			for n := range results {
-				results[n].CheckCatalog = results[n].BlockCode == ""
+			// A proven catalog conflict is an answer, not a failed retry: check
+			// at once, unless the owner asks to wait. Keep the dispatch usage
+			// charge and the original operation deadline.
+			results := make([]TableWorkResult, 0, len(job.Columns))
+			for _, col := range job.Columns {
+				col.State.Attempts--
+				col.State.ConsecutiveFailures = 0
+				results = append(results, TableWorkResult{Ordinal: col.Ordinal, State: col.State, Due: maxTime(observed, obs.Due), CheckCatalog: true})
 			}
 			return results, nil
 		}
@@ -412,13 +412,9 @@ func csvRemote(job TableWork, col TableWorkItem, languages []string, intent stri
 func tableRetry(job TableWork, decision orchestration.Decision, now time.Time) []TableWorkResult {
 	results := make([]TableWorkResult, 0, len(job.Columns))
 	for _, col := range job.Columns {
-		backoffStep := col.State.Attempts
-		if job.Start.CSV != nil {
-			col.State.ConsecutiveFailures++
-			backoffStep = col.State.ConsecutiveFailures
-		}
+		col.State.ConsecutiveFailures++
 		end := minTime(col.State.Started.Add(batchBudget), time.UnixMilli(job.Start.Mandate.BoundView().ExpiresAtMs))
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Backoff: batchBackoff(backoffStep), Result: orchestration.Result{Decision: decision}, Number: col.State.Attempts, Limit: MaxRetryAttempts, Deadline: end})
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Backoff: batchBackoff(col.State.ConsecutiveFailures), Result: orchestration.Result{Decision: decision}, Number: col.State.Attempts, Limit: MaxRetryAttempts, Deadline: end})
 		due := d.Due()
 		if d.Action() == orchestration.Stop {
 			return tableBlocked(job, d.Code())
@@ -427,6 +423,17 @@ func tableRetry(job TableWork, decision orchestration.Decision, now time.Time) [
 	}
 	return results
 }
+
+// Semantic proved that the discovered candidate differs from the term now
+// published. Repeating it, or rereading the catalog, cannot succeed. A new
+// search finds the published term with its own revision.
+func definitionConflict(p *orchestration.Problem) bool {
+	return p != nil && p.ConflictReason == "PUBLISHED_DEFINITION_DIFFERS"
+}
+
+type definitionDiffers struct{ error }
+
+func (e definitionDiffers) Unwrap() error { return e.error }
 
 func catalogConflict(obs orchestration.OwnerObservation) bool {
 	switch obs.Status {
@@ -512,6 +519,26 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 		}
 		return result
 	}
+	return tableNextOption(job.Start.CSV, result, option, "NO_FIT_CANDIDATE", now)
+}
+
+// CSVCandidateRefused marks an assessment refused by Semantic on an unchanged catalog.
+const CSVCandidateRefused = "CANDIDATE_ASSESSMENT_REFUSED"
+
+// RefuseCSVCandidate gives up only the refused candidate. The column goes on
+// with the next one, or returns to the person with the real reason.
+func RefuseCSVCandidate(csv *CSVBinding, ordinal int, state TableWorkState, now time.Time) TableWorkResult {
+	state.AssessmentPending, state.AssessmentRevision, state.AssessmentDigest, state.ConsecutiveFailures = false, 0, "", 0
+	if state.Stage != TableAssess || len(state.Options) == 0 {
+		// The discovery request itself was refused: there is nothing to repeat.
+		return TableWorkResult{Ordinal: ordinal, State: state, Disposition: TableDisposition{Kind: "OPEN", ReasonCode: CSVCandidateRefused, Alternatives: state.Assessments}}
+	}
+	option := state.Options[0]
+	state.Options = state.Options[1:]
+	return tableNextOption(csv, TableWorkResult{Ordinal: ordinal, State: state}, option, CSVCandidateRefused, now)
+}
+
+func tableNextOption(csv *CSVBinding, result TableWorkResult, option TableWorkOption, reason string, now time.Time) TableWorkResult {
 	if len(result.State.Options) > 0 {
 		result.Due = now
 		return result
@@ -525,11 +552,11 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 		preferred := result.State.Assessments[best]
 		options := slices.Delete(slices.Clone(result.State.Assessments), best, best+1)
 		result.Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &preferred, Alternatives: options}
-		if csv := job.Start.CSV; csv != nil && preferred.Codelist != nil {
-			result.Disposition.Publication = csv.OriginalProperty(preferred, col.State.Sources)
+		if csv != nil && preferred.Codelist != nil {
+			result.Disposition.Publication = csv.OriginalProperty(preferred, result.State.Sources)
 		}
 	} else {
-		result.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE", Alternatives: result.State.Assessments}
+		result.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: reason, Alternatives: result.State.Assessments}
 	}
 	return result
 }

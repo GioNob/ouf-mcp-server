@@ -113,6 +113,14 @@ func (s *workflowServer) finalizeBatch(tool string, result *mcp.CallToolResult) 
 		result.Meta = nil
 	}
 	result.Content = []mcp.Content{&mcp.TextContent{Text: batchResultText}}
+	if body, ok := result.StructuredContent.(nextstep.Object); ok && result.IsError {
+		text := batchErrorText(body, func(text string) bool {
+			result.Content = []mcp.Content{&mcp.TextContent{Text: text}}
+			wire, err := json.Marshal(result)
+			return err == nil && len(wire) <= s.batchPageBytes()-summaryEnvelopeReserve
+		})
+		result.Content = []mcp.Content{&mcp.TextContent{Text: text}}
+	}
 	if wire, err := json.Marshal(result); err == nil && len(wire) <= s.batchPageBytes() {
 		if result.Meta != nil {
 			result.Meta[batchLimitMeta] = s.batchPageBytes()
@@ -151,7 +159,8 @@ func batchLimitResult(tool string, result *mcp.CallToolResult) *mcp.CallToolResu
 	if tool == "ouf.wait" {
 		body["changed"], body["observation"] = false, nil
 	}
-	return &mcp.CallToolResult{IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: batchResultText}}}
+	text := batchErrorText(body, func(string) bool { return true })
+	return &mcp.CallToolResult{IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: text}}}
 }
 
 func batchUnavailable(id string) *mcp.CallToolResult {

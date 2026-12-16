@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -215,10 +216,22 @@ func TestCSVLiveCatalogCheck(t *testing.T) {
 		}
 		return liveResponse(csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef, "profileHash": pin.ProfileHash, "version": 2, "lockVersion": 2, "revision": 0, "state": "STALE", "next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}), nil
 	}
-	blocked, err := c.ResumeCSVCatalog(ctx, i, sum, d)
-	if err != nil || blocked.Phase != "BLOCKED" {
-		t.Fatal("no successor", blocked.Phase, err)
+	// An unchanged catalog is read twice, then only the candidate is refused.
+	d.CatalogCheck.Prior = 3
+	again, err := c.ResumeCSVCatalog(ctx, i, sum, d)
+	if err != nil || again.Reason != CSVCheckCatalog || again.CatalogCheck.Attempts != 4 || time.Until(again.Due) > 7*time.Second {
+		t.Fatal("no second look", again.Phase, again.Reason, err)
 	}
+	again.Due = time.Time{}
+	if again, err = c.ResumeCSVCatalog(ctx, i, sum, again); err != nil || again.Phase != "DISCOVERY" || again.Reason != "" || again.Due.IsZero() {
+		t.Fatal("unchanged catalog", again.Phase, again.Reason, err)
+	}
+	pin.Catalog.Hash = "sha256:" + Digest("other")
+	if foreign, err := c.ResumeCSVCatalog(ctx, i, sum, d); err != nil || foreign.Phase != "BLOCKED" || foreign.Reason != ErrEpochChanged.Error() {
+		t.Fatal("foreign pin", foreign.Phase, foreign.Reason, err)
+	}
+	pin = d.Start.CSV.Pin
+	d.CatalogCheck = &CSVCatalogCheck{Started: d.CatalogCheck.Started, Attempts: 3}
 	delay = true
 	wait, err := c.ResumeCSVCatalog(ctx, i, sum, d)
 	if err != nil || time.Until(wait.Due) < 85*time.Second || wait.CatalogCheck.Attempts != 4 {
@@ -277,13 +290,62 @@ func TestCSVLiveWorkerConflict(t *testing.T) {
 		return results[0]
 	}
 	result := run(orchestration.GatewayResponse{Status: 409})
-	if result.BlockCode != "" || !result.CheckCatalog || !result.Due.After(now) || result.State.Attempts != 2 || !result.State.Started.Equal(state.Started) {
+	if result.BlockCode != "" || !result.CheckCatalog || !result.Due.Equal(now) || result.State.Attempts != 2 || !result.State.Started.Equal(state.Started) {
 		t.Fatalf("unrecoverable assessment: %+v", result)
 	}
 	for _, r := range []orchestration.GatewayResponse{semanticProblem(403, "FORBIDDEN"), semanticProblem(409, "IDEMPOTENCY_KEY_REUSE")} {
 		if result := run(r); result.BlockCode == "" || result.CheckCatalog {
 			t.Fatal("unrelated conflict")
 		}
+	}
+}
+
+// Ten successful dispatches on a column are not failures: a proven conflict
+// is checked at once and each later failure climbs the ladder by one step.
+func TestCSVLiveConflictKeepsTheFailureLadder(t *testing.T) {
+	t.Setenv("OUF_ANALYSIS_CSV_MISSING_TERMS_ENABLED", "true")
+	d, items, snap, i, ctx := interactiveCSV(t)
+	i.Scopes = append(i.Scopes, csvRead)
+	d.Start.Authority = BatchAuthorityBinding(i)
+	now := time.Now().UTC()
+	pub := items[0].Disposition.Publication
+	state := TableWorkState{Started: now.Add(-time.Hour), Stage: TableAssess, Attempts: 10, Options: []TableWorkOption{{TermRef: pub.SemanticID, Publication: pub}}}
+	job := TableWork{Start: d.Start, ClassRef: d.RowClass.ClassRef, CatalogHash: d.CatalogHash, Revision: 4, Phase: "DISCOVERY", Lease: now.Add(BatchLease), Columns: []TableWorkItem{{State: state, Metadata: BatchPreviewColumn{InvalidCount: new(int64)}}}}
+	g := csvDispatch{t: t, reply: csvObject{"response": orchestration.GatewayResponse{Status: 409}}, BatchMandateGateway: &tableWorkerFixtureGateway{view: d.Start.Mandate.BoundView()}}
+	w := BatchWorker{Manifest: snap, Mandates: g, Now: func() time.Time { return now }}
+	results, err := w.tableWork(t.Context(), new(tableWorkerFixtureStore), job, BatchLimits{})
+	if err != nil || !results[0].CheckCatalog || results[0].State.Attempts != 10 {
+		t.Fatal(results, err)
+	}
+	if !results[0].Due.Equal(now) {
+		t.Errorf("the proven conflict waits %v", results[0].Due.Sub(now))
+	}
+
+	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+	d.Start.Epoch = decisionEpoch(bridge.decision)
+	bridge.execute = func(orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: "ROW_PIN_PENDING"}}, nil
+	}
+	c := Coordinator{Manifest: snap, Store: &liveStore{draft: d}, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+	sum, _ := snap.Checksum()
+	d.Phase, d.Reason, d.Due = "DISCOVERY", CSVCheckCatalog, now
+	d.CatalogCheck = &CSVCatalogCheck{Started: state.Started, Attempts: 10, Prior: 10}
+	for n, delay := range []time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute, 15 * time.Minute} {
+		at := time.Now()
+		if d, err = c.ResumeCSVCatalog(ctx, i, sum, d); err != nil || d.Phase != "DISCOVERY" {
+			t.Fatal(d.Phase, d.Reason, err)
+		}
+		if got := d.Due.Sub(at); got < delay-time.Second || got > delay+delay/5+2*time.Second {
+			t.Errorf("failure %d waits %v, want %v", n+1, got, delay)
+		}
+		if d.CatalogCheck.Attempts != 11+n {
+			t.Fatal("total budget", d.CatalogCheck.Attempts)
+		}
+		d.Due = time.Now()
+	}
+	d.CatalogCheck.Attempts = MaxRetryAttempts
+	if d, err = c.ResumeCSVCatalog(ctx, i, sum, d); err != nil || d.Phase != "BLOCKED" || d.Reason != orchestration.AttemptBudgetCode {
+		t.Fatal("total budget not enforced", d.Phase, d.Reason, err)
 	}
 }
 
@@ -777,4 +839,51 @@ func successorBetweenPages(t *testing.T, alreadyDecided bool) {
 		}
 	}
 	t.Fatal("incomplete successor scan", offsets)
+}
+
+// Repeating a candidate that differs from its published term cannot work.
+func TestCSVLiveDefinitionConflict(t *testing.T) {
+	t.Setenv("OUF_ANALYSIS_CSV_MISSING_TERMS_ENABLED", "true")
+	d, items, snap, i, ctx := interactiveCSV(t)
+	i.Scopes = append(i.Scopes, csvRead)
+	d.Start.Authority = BatchAuthorityBinding(i)
+	now := time.Now().UTC()
+	pub := items[0].Disposition.Publication
+	first := TableWorkOption{TermRef: pub.SemanticID, RequestID: uuid.NewString(), CandidateID: uuid.NewString()}
+	problem := semanticProblem(409, TableAssessBindingStale)
+	problem.Problem.ConflictReason = "PUBLISHED_DEFINITION_DIFFERS"
+	for _, others := range [][]TableWorkOption{{{TermRef: pub.SemanticID, Publication: pub}}, nil} {
+		state := TableWorkState{Started: now, Stage: TableAssess, Attempts: 2, Options: append([]TableWorkOption{first}, others...)}
+		job := TableWork{Start: d.Start, ClassRef: d.RowClass.ClassRef, CatalogHash: d.CatalogHash, Revision: 4, Phase: "DISCOVERY", Lease: now.Add(BatchLease), Columns: []TableWorkItem{{State: state, Metadata: BatchPreviewColumn{InvalidCount: new(int64)}}}}
+		g := csvDispatch{t: t, reply: csvObject{"response": problem}, BatchMandateGateway: &tableWorkerFixtureGateway{view: d.Start.Mandate.BoundView()}}
+		w := BatchWorker{Manifest: snap, Mandates: g, Now: func() time.Time { return now }}
+		results, err := w.tableWork(t.Context(), new(tableWorkerFixtureStore), job, BatchLimits{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := results[0]
+		if r.CheckCatalog || r.BlockCode != "" || r.State.AssessmentPending || len(r.State.Options) != len(others) {
+			t.Fatalf("repeated candidate %+v", r)
+		}
+		if len(others) > 0 && (!r.Due.Equal(now) || r.State.Options[0].Publication == nil) || len(others) == 0 && r.Disposition.ReasonCode != CSVCandidateRefused {
+			t.Fatalf("no exit %+v", r)
+		}
+	}
+
+	// The terms journal would otherwise read the same pin and repeat it forever.
+	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+	d.Start.Epoch = decisionEpoch(bridge.decision)
+	bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if r.RowOperation == orchestration.RowPin {
+			return liveResponse(d.Start.CSV.Pin), nil
+		}
+		return problem, nil
+	}
+	w := BatchWorker{Manifest: snap, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+	in := TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, Candidate: TableCandidateRef{TermRef: pub.RevisionID}, Target: tableTarget(0, d.RowClass.ClassRef, pub.SemanticID)}
+	in.Target.Transform.ID = "IDENTITY"
+	_, err := w.AssessTableTarget(ctx, i, "sum", d, TableWorkItem{}, TableWorkOption{TermRef: pub.SemanticID, Publication: pub}, in)
+	if !errors.As(err, new(definitionDiffers)) || TableErrorCode(err) != TableAssessBindingStale {
+		t.Fatal("lost reason", err)
+	}
 }

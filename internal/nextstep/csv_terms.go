@@ -52,7 +52,7 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 		if len(options) == 0 {
 			options = append(options, alternative("source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, code, "Rileggi le colonne per correggere il piano CSV."))
 		}
-		return draftDecision(code, msg, options)
+		return draftDecision(code, msg, e.draftClassSearch(d, options, code))
 	}
 	if code == "CSV_TERMS_REJECTED" {
 		msg = "La scheda non è stata approvata per intero. Scegli un’altra definizione senza riproporre i termini rifiutati."
@@ -78,8 +78,7 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 				break
 			}
 		}
-		add(Object{"rowClassChoice": Object{"action": "ABSTAIN"}}, "Chiarisci il significato della riga. Indica in reason una nuova descrizione per cercare altre classi.")
-		return draftDecision(code, msg, options)
+		return draftDecision(code, msg, e.draftClassSearch(d, options, code))
 	}
 	for _, item := range d.Items {
 		if code == "CSV_TERMS_REJECTED" {
@@ -116,6 +115,7 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 			change(Object{"action": "EXCLUDE", "reason": "La proprietà non è disponibile e la colonna non serve al modello."}, "Escludi questa colonna solo se non serve al modello. Il motivo sarà visibile nella THS.")
 		}
 	}
+	options = e.draftClassSearch(d, options, code)
 	if len(options) == 0 {
 		return ManualBlock(code, msg+" Verifica la chiave e correggi il piano CSV.", "AGENT")
 	}

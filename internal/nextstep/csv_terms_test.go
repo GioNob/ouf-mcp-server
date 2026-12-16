@@ -32,7 +32,7 @@ func TestCSVLiveClassAndSignedWait(t *testing.T) {
 		return signer.Issue(binding, r, args, obs, OwnerLink("https://example.test/ths", end.Format(time.RFC3339Nano), now), now)
 	}}
 	choices := engine.CSVDecision(d)["alternatives"].([]Object)
-	if len(choices) != 3 || !strings.Contains(choices[0]["userMessage"].(string), "Definizione di Serra") || !strings.Contains(choices[0]["userMessage"].(string), "approvazione") {
+	if len(choices) != 4 || !classSearchReason(Object{"alternatives": choices}) || !strings.Contains(choices[0]["userMessage"].(string), "Definizione di Serra") || !strings.Contains(choices[0]["userMessage"].(string), "approvazione") {
 		t.Fatal(choices)
 	}
 	j := &analysis.CSVTerms{Stage: "REVIEW", BatchID: batch, ChallengeEnd: end, BatchNumber: 1, Remaining: 1, Limit: 100}
@@ -104,5 +104,110 @@ func TestCSVLiveAlternatives(t *testing.T) {
 		if !strings.Contains(step["userMessage"].(string), "codice") || key && v["action"] != "REFORMULATE" || !key && (v["action"] != "EXCLUDE" || v["reason"] == "") {
 			t.Fatal(step)
 		}
+	}
+}
+
+func classSearchReason(next Object) bool {
+	options, _ := next["alternatives"].([]Object)
+	for _, o := range options {
+		args, _ := o["arguments"].(Object)
+		choice, _ := args["rowClassChoice"].(Object)
+		msg := o["userMessage"].(string)
+		if choice["action"] == "ABSTAIN" && strings.Contains(msg, "meno sbagliata") && strings.Contains(msg, "reason") && strings.Contains(msg, "semantic.search") && len(options) <= 4 {
+			return true
+		}
+	}
+	return false
+}
+
+func TestCSVClassSearchOffer(t *testing.T) {
+	for _, key := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting} {
+		t.Setenv(key, "true")
+	}
+	engine := Engine{Valid: func(string, Object) bool { return true }, CommandKey: func(string, Object, Object, Object) string { return uuid.NewString() }}
+	draft := func(phase string, classes int) analysis.TableDraft {
+		d := analysis.TableDraft{AnalysisID: strings.Repeat("c", 64), ReviewID: "review", Phase: phase, Revision: 2, Start: analysis.BatchStart{CSV: &analysis.CSVBinding{}}}
+		for _, name := range []string{"Serra", "Vivaio", "Orto", "Campo", "Bosco"}[:classes] {
+			d.RowClass.Candidates = append(d.RowClass.Candidates, analysis.TableClassCandidate{ClassRef: "urn:" + name, Published: json.RawMessage("null"), Definition: json.RawMessage(`{"text":"Definizione."}`)})
+		}
+		return d
+	}
+	chosen := func(items ...analysis.TableItem) analysis.TableDraft {
+		d := draft("DRAFT", 1)
+		d.RowClass.ClassRef, d.RowClass.State, d.Items = "urn:Serra", "SELECT", items
+		return d
+	}
+	published := analysis.TableItem{Name: "nome", Disposition: analysis.TableDisposition{Kind: "PUBLISHED", Publication: &analysis.PublishedMatch{SemanticID: "urn:p", SemanticVersion: "1", RevisionID: uuid.NewString()}}}
+	open := analysis.TableItem{Ordinal: 1, Name: "altro", RemainingAttempts: 3, Disposition: analysis.TableDisposition{Kind: "OPEN"}}
+	spent := open
+	spent.RemainingAttempts = 0
+	for _, on := range []bool{true, false} {
+		t.Setenv(manifest.CSVMissingTermsSetting, map[bool]string{true: "true", false: "false"}[on])
+		for _, phase := range []string{"CLASS_CHOICE", "DRAFT"} {
+			for n := range 6 {
+				next := engine.CSVDecision(draft(phase, n))
+				if got := classSearchReason(next); got != on {
+					t.Errorf("%s with %d classes, enabled %t: offered %t", phase, n, on, got)
+				}
+				if on && strings.Contains(next["userMessage"].(string), "ne elenca altre") != (n > 3) {
+					t.Errorf("%s with %d classes: %s", phase, n, next["userMessage"])
+				}
+			}
+		}
+		for name, d := range map[string]analysis.TableDraft{"plan": chosen(published, open), "search": chosen(open), "exhausted": chosen(spent)} {
+			for _, state := range []string{"", "CHANGES_REQUESTED", "BLOCKED", "STALE", analysis.CSVRefused} {
+				d.CSVState = state
+				if got := classSearchReason(engine.CSVDecision(d)); got != on {
+					t.Errorf("%s %q, enabled %t: offered %t", name, state, on, got)
+				}
+			}
+			// The server refuses the search while the plan or its terms are under review.
+			for _, state := range []string{analysis.CSVPrepared, "VERIFYING", "IN_REVIEW", "APPROVED"} {
+				d.CSVState = state
+				if d.CSVClassSearch() || classSearchReason(engine.CSVDecision(d)) {
+					t.Errorf("%s offered in %s", name, state)
+				}
+			}
+			d.CSVState, d.Terms = "", &analysis.CSVTerms{Stage: "REVIEW"}
+			if d.CSVClassSearch() || classSearchReason(engine.CSVDecision(d)) {
+				t.Error(name, "offered during term review")
+			}
+			d.Terms = &analysis.CSVTerms{Stage: "CHANGE"}
+			if d.CSVClassSearch() != on {
+				t.Error(name, "wrong offer after a refused term")
+			}
+		}
+		for _, key := range []analysis.CSVKeyPropertyError{{}, {OtherClass: "urn:Vivaio"}, {Search: analysis.CSVSearchSummary{HasProperty: true}}} {
+			key.ClassSearch = on
+			if got := classSearchReason(engine.CSVKeyDecision(analysis.CSVCommand{}, &key, false)); got != on {
+				t.Errorf("key decision %+v: offered %t", key, got)
+			}
+		}
+	}
+	// The published-only flow has no search to promise, before or after a
+	// postponement. It leaves the practice to a person.
+	for _, phase := range []string{"CLASS_CHOICE", "DRAFT"} {
+		for n := 1; n <= 5; n++ {
+			d := draft(phase, 0)
+			for i := range n {
+				p := analysis.PublishedMatch{SemanticID: "urn:c" + string(rune('a'+i)), SemanticVersion: "1", RevisionID: uuid.NewString()}
+				d.RowClass.Candidates = append(d.RowClass.Candidates, analysis.TableClassCandidate{ClassRef: p.SemanticID, Publication: &p})
+			}
+			next := engine.CSVDecision(d)
+			options := next["alternatives"].([]Object)
+			last := options[len(options)-1]
+			if len(options) != min(n, 3)+1 || last["action"] != "WAIT_FOR_HUMAN" || !strings.Contains(last["userMessage"].(string), "chiusura") || !strings.Contains(next["userMessage"].(string), "senza cercarne altre") || strings.Contains(next["userMessage"].(string), "ne elenca altre") != (n > 3) {
+				t.Fatal(phase, n, next)
+			}
+		}
+	}
+}
+
+func TestCSVLocalTermRefused(t *testing.T) {
+	e := Engine{CommandKey: func(string, Object, Object, Object) string { return "dac047ab-7213-4679-9503-d43d8913dc55" }, Valid: func(string, Object) bool { return true }}
+	next := e.CSVLocalTermRefused(analysis.TableDraft{AnalysisID: "a", ReviewID: "b", Revision: 3}, 2)
+	raw, _ := json.Marshal(next)
+	if msg, _ := next["userMessage"].(string); len([]rune(msg)) > 400 || !strings.Contains(msg, "termine nuovo") || !strings.Contains(string(raw), `"ordinal":2`) || !strings.Contains(string(raw), "EXCLUDE") || strings.Contains(string(raw), `"PROPOSE"`) {
+		t.Fatal(string(raw))
 	}
 }

@@ -31,7 +31,7 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 		limit := min(s.batchPageBytes(), analysis.BatchMaxResultBytes)
 		if !batchFits(body, next, limit) {
 			compact := *key
-			compact.OtherPlan = nil
+			compact.OtherPlan, compact.ClassSearch = nil, false
 			next = engine.CSVKeyDecision(*cmd, &compact, false)
 			if !batchFits(body, next, limit) {
 				compact.Intent = ""

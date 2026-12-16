@@ -268,7 +268,7 @@ func assertBatchWire(t *testing.T, contract *jsonschema.Resolved, result *mcp.Ca
 	if err := contract.Validate(envelope.StructuredContent.Next); err != nil {
 		t.Fatal("invalid next", err)
 	}
-	if text, ok := result.Content[0].(*mcp.TextContent); !ok || text.Text != batchResultText {
+	if text, ok := result.Content[0].(*mcp.TextContent); !ok || !result.IsError && text.Text != batchResultText {
 		t.Fatal("batch result contained an unfixed text projection")
 	}
 	return ownerObject(result)

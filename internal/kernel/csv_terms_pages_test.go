@@ -152,7 +152,7 @@ func TestCSVLiveRefusalThroughDraftPages(t *testing.T) {
 	step := s.tableNext(ctx, d)
 	options = step["alternatives"].([]nextstep.Object)
 	args := options[0]["arguments"].(nextstep.Object)
-	if len(options) != 1 || args["rowAction"] != "PROPOSE" || args["expectedRevision"] != d.Revision || args["commandKey"] == j.Command.CommandKey || !s.valid("source.analysis.decide", args) {
+	if len(options) != 2 || options[1]["arguments"].(nextstep.Object)["rowClassChoice"] == nil || args["rowAction"] != "PROPOSE" || args["expectedRevision"] != d.Revision || args["commandKey"] == j.Command.CommandKey || !s.valid("source.analysis.decide", args) {
 		t.Fatal("plan correction", options)
 	}
 	// Exhaustion exposes a schema-valid, explicit choice even when the
@@ -175,4 +175,50 @@ func TestCSVLiveRefusalThroughDraftPages(t *testing.T) {
 		t.Fatal("foreign practice resumed")
 	}
 
+}
+
+type classRefusal struct {
+	*csvStore
+	err error
+}
+
+func (s classRefusal) ApplyTableCommand(context.Context, analysis.Scope, string, string, string, analysis.TableCommand, time.Time) (analysis.TableReceipt, error) {
+	return analysis.TableReceipt{}, s.err
+}
+
+func TestCSVClassRefusalKeepsTheSearch(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	s, ctx, i, store := csvSearchFixture(t)
+	ref := uuid.NewString()
+	view := testActiveMandate(analysis.BatchMandateIssue{Ref: ref, AnalysisID: store.draft.AnalysisID})
+	store.start.Mandate = analysis.BatchMandate{StartRef: ref, Ref: view.Ref, State: view.State, Version: view.Version, Generation: view.Generation, Binding: view.MandateBinding}
+	store.draft.Start = store.start
+	ctx = analysis.WithBatchMandateGateway(ctx, pathMandate{store: store})
+	args := nextstep.Object{"analysisId": store.draft.AnalysisID, "batchId": store.draft.ReviewID, "expectedRevision": store.draft.Revision, "commandKey": uuid.NewString(), "rowClassChoice": nextstep.Object{"action": "SELECT", "classRef": "urn:other"}}
+	raw, _ := json.Marshal(args)
+	for _, phase := range []string{"CLASS_CHOICE", "DRAFT"} {
+		store.draft.Phase = phase
+		for _, refusal := range []error{analysis.ErrCSVClassNotOffered, analysis.ErrCSVClassReason} {
+			r := s.tableDecide(ctx, analysis.Coordinator{Store: classRefusal{store, refusal}}, i, store.draft.Start, args, raw)
+			if !r.IsError || ownerObject(r)["code"] != refusal.Error() || ownerObject(r)["analysisId"] != store.draft.AnalysisID {
+				t.Fatal(phase, ownerObject(r))
+			}
+			var next nextstep.Object
+			wire, _ := json.Marshal(r.Meta[batchNextMeta])
+			if json.Unmarshal(wire, &next) != nil || nextContract(t).Validate(next) != nil {
+				t.Fatal(phase, string(wire))
+			}
+			options := next["alternatives"].([]any)
+			first := options[0].(nextstep.Object)["arguments"].(nextstep.Object)
+			if len(options) != 2 || first["rowClassChoice"].(nextstep.Object)["action"] != "ABSTAIN" || first["expectedRevision"] != float64(store.draft.Revision) || !s.valid("source.analysis.decide", first) || options[1].(nextstep.Object)["tool"] != "source.analysis.read" {
+				t.Fatal(phase, next)
+			}
+		}
+	}
+	// The advertised text explains reason without altering the manifest that
+	// the Gateway catalogue and the saved practices are bound to.
+	tool := s.tools["source.analysis.decide"]
+	if strings.Contains(string(tool.capability.InputSchema), "160 byte") || !strings.Contains(tool.capability.Description(), "160 byte") {
+		t.Fatal("tool guidance")
+	}
 }

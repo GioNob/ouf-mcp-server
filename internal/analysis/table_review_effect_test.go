@@ -524,3 +524,37 @@ func TestCSVReviewAttemptMatrix(t *testing.T) {
 		})
 	}
 }
+
+// Useful answers are not failures: only consecutive ones climb the ladder.
+func TestTableReviewBackoffFollowsFailures(t *testing.T) {
+	d, _, snap, i, ctx := interactiveCSV(t)
+	now := time.Now()
+	b := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+	store := &matrixReviewStore{job: TableReviewJob{Draft: d, Ordinal: -1, Fence: uuid.NewString(), Effect: TableReviewEffect{Stage: "CONTEXT", Attempts: 9, Started: now}}}
+	w := BatchWorker{Store: store, Manifest: snap, Now: func() time.Time { return now }, Mandates: tableReviewMandateCheck{view: d.Start.Mandate.BoundView(), onRead: func() {}}, Service: &orchestration.Service{Auth: b, Admission: b, Gateway: b, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+	run := func() {
+		t.Helper()
+		store.job.Until = now.Add(time.Minute)
+		if ok, err := w.runTableReviewEffect(ctx, d.AnalysisID, i, store.job.Until); !ok || err != nil || store.code != "" {
+			t.Fatal(ok, store.code, err)
+		}
+	}
+	pause := func(attempts int, delay time.Duration) {
+		t.Helper()
+		b.reply = attemptledger.Response(503, "OWNER_REQUEST_FAILED", "")
+		run()
+		if got := store.due.Sub(now); got < delay || got > delay+delay/5+time.Second || store.job.Effect.Attempts != attempts {
+			t.Errorf("attempt %d waits %v, want %v", store.job.Effect.Attempts, got, delay)
+		}
+		now = store.due
+	}
+	pause(10, 5*time.Second)
+	pause(11, 15*time.Second)
+	b.reply = liveResponse(csvObject{"reviewContextRef": d.AnalysisID, "limits": csvObject{"maxItems": 100}, "allowedActions": []string{"ADD", "SUBMIT"}})
+	run()
+	if store.job.Effect.Stage != "COLLECT" {
+		t.Fatal(store.job.Effect.Stage)
+	}
+	store.job.Effect.Stage = "CONTEXT"
+	pause(13, 5*time.Second)
+}

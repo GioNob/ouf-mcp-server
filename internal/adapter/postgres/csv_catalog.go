@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/jackc/pgx/v5"
 )
 
 // The worker has released its lease. The draft revision fences simultaneous
@@ -25,7 +26,9 @@ func (s *Store) SaveCSVCatalogCheck(ctx context.Context, scope analysis.Scope, s
 		!head.CatalogCheck.Started.Equal(d.CatalogCheck.Started) || head.CatalogCheck.Attempts > d.CatalogCheck.Attempts || time.Now().Before(head.LeaseUntil) {
 		return analysis.ErrConflict
 	}
-	if b == nil {
+	if b == nil && d.Reason == "" {
+		err = refuseCSVCandidate(ctx, tx, head, d.CatalogCheck.Attempts, d.Due)
+	} else if b == nil {
 		if d.Phase != "BLOCKED" && (d.Reason != analysis.CSVCheckCatalog || d.Phase != head.Phase || d.Due.IsZero()) {
 			return analysis.ErrConflict
 		}
@@ -66,4 +69,41 @@ func (s *Store) SaveCSVCatalogCheck(ctx context.Context, scope analysis.Scope, s
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// The catalog did not change, so waiting cannot help. Leave every other
+// column and the total budget untouched.
+func refuseCSVCandidate(ctx context.Context, tx pgx.Tx, head analysis.TableDraft, attempts int, now time.Time) error {
+	id, ordinal := head.AnalysisID, head.CatalogCheck.Ordinal
+	if ordinal < 0 {
+		row := analysis.TableRowClass{TriedClasses: head.RowClass.TriedClasses, Reason: analysis.CSVCandidateRefused}
+		if _, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition='{"kind":"OPEN","reasonCode":"ROW_CLASS_REQUIRED"}',due_at=null
+ where analysis_id=$1 and disposition->>'kind' is distinct from 'EXCLUDE'`, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='DRAFT',reason_code='',revision=revision+1,due_at=null,pending=0,row_class=$2,
+ row_work=jsonb_set(row_work-'catalogCheck','{attempts}',to_jsonb($3::int)) where analysis_id=$1`, id, row, attempts)
+		return err
+	}
+	var state analysis.TableWorkState
+	if err := tx.QueryRow(ctx, `select work from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal=$2`, id, ordinal).Scan(&state); err != nil {
+		return err
+	}
+	state.Attempts = max(attempts, state.Attempts)
+	r := analysis.RefuseCSVCandidate(head.Start.CSV, ordinal, state, now)
+	if _, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set work=$3,due_at=$4,disposition=coalesce($5::jsonb,disposition) where analysis_id=$1 and ordinal=$2`,
+		id, ordinal, r.State, batchTimestamp(r.Due), tableDispositionOrNil(r.Disposition)); err != nil {
+		return err
+	}
+	resolved, semantic := 0, 0
+	if r.Due.IsZero() {
+		resolved = 1
+	}
+	if r.Disposition.Kind == "CANDIDATE" {
+		semantic = 1
+	}
+	_, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set reason_code='',revision=revision+1,pending=pending-$2,semantic_required=semantic_required+$3,
+ phase=case when pending=$2 then 'DRAFT' else phase end,row_work=row_work-'catalogCheck',
+ due_at=(select min(due_at) from ouf_mcp.analysis_table_item where analysis_id=$1) where analysis_id=$1`, id, resolved, semantic)
+	return err
 }

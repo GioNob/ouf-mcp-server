@@ -152,5 +152,8 @@ func (c Capability) Description() string {
 	if len(forms) > 1 {
 		desc += " Input constraint: " + strings.Join(forms, " or ") + "."
 	}
+	if c.ToolName == "source.analysis.decide" && CSVMissingTermsEnabled() {
+		desc += " rowClassChoice: " + CSVClassChoiceGuidance
+	}
 	return desc + " " + FollowNext
 }

@@ -23,6 +23,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 	if e := json.Unmarshal(c.InputSchema, &schema); e != nil {
 		panic(e)
 	}
+	if c.ToolName == "source.analysis.decide" && manifest.CSVMissingTermsEnabled() {
+		schema.Properties["rowClassChoice"].Description = manifest.CSVClassChoiceGuidance
+	}
 	tool := &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: c.ToolName == "source.analysis.read"}}
 	if len(c.OutputSchema) > 0 {
 		var output jsonschema.Schema

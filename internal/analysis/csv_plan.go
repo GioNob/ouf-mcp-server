@@ -91,6 +91,7 @@ type CSVRevision struct {
 	ChallengeRenewable                                bool
 	Started, Due                                      time.Time
 	Attempts                                          int
+	ConsecutiveFailures                               int `json:",omitempty"`
 	Revision, OwnerVersion                            int64
 	State, CommandKey, Intent, BasisHash, RequestHash string
 	Basis                                             json.RawMessage
@@ -176,7 +177,11 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 	if r.State == "VERIFYING" && r.Access != nil && next.State != "VERIFYING" && next.State != "HELD" && next.State != "STALE" {
 		progress = next.OwnerVersion > r.OwnerVersion && next.attestedProgress()
 	}
-	if r.Access != nil && next.State == r.State && (r.State == "VERIFYING" || r.State == "PASS") && next.Due.After(r.Due) {
+	if next.State == r.State && (r.State == "VERIFYING" || r.State == "PASS" && r.Access != nil) && next.Due.After(r.Due) {
+		progress = true
+	}
+	// A useful answer in the same phase only clears the failure ladder.
+	if next.State == r.State && r.observing() && r.ConsecutiveFailures > 0 && next.ConsecutiveFailures == 0 && next.Attempts == r.Attempts {
 		progress = true
 	}
 	return progress && next.BasisHash == r.BasisHash
@@ -258,6 +263,7 @@ type CSVKeyPropertyError struct {
 	AlternativeFailures          []string
 	Search                       CSVSearchSummary
 	Combinable                   bool
+	ClassSearch                  bool
 	Column                       string
 	Ordinal                      int
 	ReviewID, Intent, OtherClass string
@@ -276,6 +282,7 @@ func (e *CSVKeyPropertyError) Error() string {
 func (e *CSVKeyPropertyError) searchOptions(d TableDraft, items []TableReviewItem) {
 	e.ReviewID = d.ReviewID
 	e.OtherClass = d.CSVAlternativeClass()
+	e.ClassSearch = d.CSVClassSearch()
 	now := time.Now()
 	for _, item := range items {
 		e.Search.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, item.Search.RemainingSearches(now))
@@ -291,7 +298,7 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 		local, changed := reading.withLocalKeys(d.Start.CSV, items)
 		if !changed {
 			e.Cause = ErrLocalKeyInvalid
-		} else if _, err := BuildCSV(d, items, local, prev); err != nil {
+		} else if _, err := buildCSV(d, items, local, prev, liveCSV(d.Start.CSV)); err != nil {
 			e.Cause = err
 		} else {
 			e.LocalPlan = &local
@@ -319,7 +326,7 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 			continue
 		}
 		reading.Key = []string{candidate.Name}
-		if _, err := BuildCSV(d, items, reading, prev); err != nil {
+		if _, err := buildCSV(d, items, reading, prev, liveCSV(d.Start.CSV)); err != nil {
 			// A later unique column may work. Keep each distinct diagnosis
 			// without copying a rejected plan into the response.
 			if code := SafeError(err); !slices.Contains(e.AlternativeFailures, code) {

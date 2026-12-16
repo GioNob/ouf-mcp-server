@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 )
@@ -11,6 +12,13 @@ const CSVMissingTermsSetting = "OUF_ANALYSIS_CSV_MISSING_TERMS_ENABLED"
 func CSVMissingTermsEnabled() bool {
 	return RowModelV2Enabled() && strings.EqualFold(os.Getenv(CSVMissingTermsSetting), "true")
 }
+
+// CSVClassReasonBytes bounds the normalized text sent as a class search hint.
+const CSVClassReasonBytes = 160
+
+// CSVClassChoiceGuidance is added only to the advertised tool. The Gateway
+// catalogue and the saved practices are bound to the manifest checksum.
+var CSVClassChoiceGuidance = fmt.Sprintf("SELECT sceglie una delle classi offerte. ABSTAIN ripete la ricerca delle classi per un CSV e richiede reason, al massimo %d byte UTF-8, con una breve descrizione della riga o il nome trovato con semantic.search. Se nessuna classe descrive la riga usa ABSTAIN, senza scegliere la meno sbagliata.", CSVClassReasonBytes)
 
 // Keep the baseline snapshot and the API search form unchanged.
 func enableCSV(c *Capability) error {

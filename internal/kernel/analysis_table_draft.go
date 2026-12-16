@@ -369,6 +369,12 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 		if err != nil {
 			return s.tableMCPError(ctx, id, err)
 		}
+		if d.Phase == "DISCOVERY" && d.Reason == "" {
+			// Only the refused candidate was dropped. Show the saved draft.
+			if d, err = s.tablePage(ctx, store, scope, id, "", view, cursor, limit); err != nil {
+				return s.tableMCPError(ctx, id, err)
+			}
+		}
 	}
 	if d.Start.CSV != nil && d.Phase == "DRAFT" && d.CSVState != "" && view == "STATUS" {
 		return s.csvStation(ctx, c, i, d.Start, nil, nil)
@@ -405,11 +411,18 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 		args["cursor"] = p.NextCursor
 		return s.engine(ctx).BatchPageNext(args, false)
 	}
-	d, err = s.packTablePage(d, limit, func(last int) string {
-		return s.tableCursor(scope, id, "", view, d.Revision, last, limit)
-	}, func(p analysis.TableDraft) bool {
-		return batchFits(tableBody(p), pageNext(p), min(analysis.BatchMaxResultBytes, s.batchPageBytes()))
-	})
+	pack := func() (analysis.TableDraft, error) {
+		return s.packTablePage(d, limit, func(last int) string {
+			return s.tableCursor(scope, id, "", view, d.Revision, last, limit)
+		}, func(p analysis.TableDraft) bool {
+			return batchFits(tableBody(p), pageNext(p), min(analysis.BatchMaxResultBytes, s.batchPageBytes()))
+		})
+	}
+	page, err := pack()
+	if errors.Is(err, analysis.ErrCapacity) && nextstep.WithoutClassSearch(next) {
+		page, err = pack()
+	}
+	d = page
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
@@ -554,6 +567,19 @@ func (s *workflowServer) tableDecide(ctx context.Context, c analysis.Coordinator
 	cmd := envelope.TableCommand
 	cmd.Changes, cmd.Action = envelope.Decisions, "decide"
 	receipt, err := store.ApplyTableCommand(ctx, scope, start.ID, "", s.manifestChecksum, cmd, time.Now())
+	if errors.Is(err, analysis.ErrCSVClassNotOffered) || errors.Is(err, analysis.ErrCSVClassReason) {
+		// The refused command left the draft and its revision unchanged.
+		code := err.Error()
+		result := localBatchResult(nextstep.Object{"analysisId": start.ID, "retryable": false, "code": code}, s.engine(ctx).CSVClassRefused(d, code))
+		result.IsError = true
+		return result
+	}
+	if errors.Is(err, analysis.ErrCSVLocalTerm) {
+		ordinal := slices.IndexFunc(cmd.Changes, func(c analysis.TableChange) bool { return c.Action == "PROPOSE" && c.Ordinal != nil })
+		result := localBatchResult(nextstep.Object{"analysisId": start.ID, "retryable": false, "code": err.Error()}, s.engine(ctx).CSVLocalTermRefused(d, *cmd.Changes[ordinal].Ordinal))
+		result.IsError = true
+		return result
+	}
 	if err != nil {
 		return s.tableMCPError(ctx, start.ID, err)
 	}

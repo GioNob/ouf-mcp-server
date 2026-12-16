@@ -58,7 +58,7 @@ func (s *Store) SaveCSVTerms(ctx context.Context, scope analysis.Scope, sum stri
 			return err
 		}
 		for _, item := range items {
-			if item.Disposition.Kind == "EXCLUDE" {
+			if !j.NeedsTerm(item) {
 				continue
 			}
 			if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3,work=work-ARRAY['stage','requestId','requestHash','discoveryBinding','completedCount','ownerEnd','options','assessments','sources','assessmentPending','assessmentRevision','assessmentDigest'] where analysis_id=$1 and ordinal=$2`, id, item.Ordinal, item.Disposition); err != nil {

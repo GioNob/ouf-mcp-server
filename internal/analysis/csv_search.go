@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
 // Only the first batch of ordinals travels in next. Individual histories
@@ -37,6 +39,14 @@ func (d TableDraft) CSVAlternativeClass() string {
 		}
 	}
 	return ""
+}
+
+// CSVClassSearch reports whether ABSTAIN with a reason can repeat the class
+// search now. It mirrors the checks of ApplyTableCommand, so that next never
+// offers a command that the locked draft would refuse.
+func (d TableDraft) CSVClassSearch() bool {
+	return manifest.CSVMissingTermsEnabled() && d.Start.CSV != nil && (d.Phase == "CLASS_CHOICE" || d.Phase == "DRAFT") &&
+		!d.AdoptionPending && (d.Terms == nil || !d.Terms.Active()) && (d.CSVState == "" || CSVEditable(d.CSVState))
 }
 
 const CSVUnmatchedReason = "Non ho trovato una proprietà adatta. I dati restano nel file."

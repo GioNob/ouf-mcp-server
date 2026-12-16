@@ -524,6 +524,7 @@ func decodeOwnerProblem(payload []byte, status int) orchestration.Problem {
 	var problem struct {
 		*orchestration.Problem
 		Version json.RawMessage `json:"policyVersion"`
+		Reason  json.RawMessage `json:"reason"`
 	}
 	problem.Problem = &p
 	if err := json.Unmarshal(payload, &problem); err == nil && status == http.StatusForbidden {
@@ -531,6 +532,10 @@ func decodeOwnerProblem(payload []byte, status int) orchestration.Problem {
 		if json.Unmarshal(problem.Version, &version) == nil && version != nil && *version >= 0 {
 			p.PolicyVersion = version
 		}
+	}
+	var reason string
+	if json.Unmarshal(problem.Reason, &reason) == nil {
+		p.ConflictReason = orchestration.ConflictReason(status, reason)
 	}
 	return p
 }

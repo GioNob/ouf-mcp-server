@@ -48,7 +48,7 @@ func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision
 		return d
 	}
 	for _, item := range items {
-		if item.Disposition.Kind == "EXCLUDE" {
+		if !j.NeedsTerm(item) {
 			continue
 		}
 		if j.Reason == "CSV_TERMS_REJECTED" {

@@ -202,7 +202,18 @@ type Problem struct {
 	Status                    int
 	RetryAfter                string
 	PolicyVersion             *int64 `json:"policyVersion,omitempty"`
+	// Closed diagnosis of an owner conflict. Never part of a tool result.
+	ConflictReason string `json:"-"`
 }
+
+// ConflictReason keeps only a stable code from an owner problem.
+func ConflictReason(status int, reason string) string {
+	if status == http.StatusConflict && observationCode.MatchString(reason) {
+		return reason
+	}
+	return ""
+}
+
 type GatewayResponse struct {
 	// Local transport evidence only. Never inferred from an owner problem code.
 	CredentialWait   bool

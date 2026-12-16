@@ -259,7 +259,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 		}
 		step, schemas := discover(false)
 		checkCSVContinuations(t, schemas, *p, publication)
-		abstained, selected := false, false
+		selected := false
 		var opening string
 		var firstPlan time.Time
 		plans := 0
@@ -332,6 +332,9 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 				}
 				for _, v := range options {
 					opt := v.(obj)
+					if opt["action"] == "WAIT_FOR_HUMAN" && opt["tool"] == nil {
+						continue
+					}
 					tool := opt["tool"].(string)
 					args := opt["arguments"].(obj)
 					if opt["intentHint"] != nil {
@@ -417,19 +420,15 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 					}
 					a["decisions"] = changes
 				case "TABLE_ROW_CLASS_REQUIRED":
-					index, want := 0, "SELECT"
-					if !abstained {
-						index, want = len(options)-1, "ABSTAIN"
-						abstained = true
+					// Without missing terms no search can follow a postponement.
+					if options[len(options)-1].(obj)["action"] != "WAIT_FOR_HUMAN" || !strings.Contains(step["userMessage"].(string), "solo le classi già offerte") {
+						t.Fatal(options)
 					}
-					step = options[index].(obj)
-					choice := step["arguments"].(obj)["rowClassChoice"].(obj)
-					if choice["action"] != want {
+					step = options[0].(obj)
+					if choice := step["arguments"].(obj)["rowClassChoice"].(obj); choice["action"] != "SELECT" {
 						t.Fatal(choice)
 					}
-					if want == "SELECT" {
-						selected = true
-					}
+					selected = true
 				case "CSV_PLAN_REQUIRED":
 					if search {
 						items := draft["items"].([]any)
@@ -578,7 +577,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 				}
 			case "CALL_TOOL":
 			case "DONE":
-				if plans != 2 || !abstained || !selected || approvals != 1 || !unknown || !feedback || !resumed || proposals != 2 || step["reasonCode"] != "READ_VERIFIED" || !strings.Contains(step["userMessage"].(string), "12 elementi") {
+				if plans != 2 || !selected || approvals != 1 || !unknown || !feedback || !resumed || proposals != 2 || step["reasonCode"] != "READ_VERIFIED" || !strings.Contains(step["userMessage"].(string), "12 elementi") {
 					t.Fatal("incomplete", step)
 				}
 				return

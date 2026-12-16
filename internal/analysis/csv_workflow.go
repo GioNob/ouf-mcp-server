@@ -53,12 +53,18 @@ func (r CSVRevision) Deadline(s BatchStart) time.Time {
 }
 
 func (r *CSVRevision) pause(now time.Time, decision orchestration.Decision) {
+	r.ConsecutiveFailures++
+	r.pauseAfter(now, decision, r.ConsecutiveFailures)
+}
+
+// The ladder follows consecutive failures. Number keeps enforcing the total budget.
+func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision, failures int) {
 	r.Attempts++
 	deadline := r.Started.Add(batchBudget)
 	if n := len(r.Recoveries); n > 0 {
 		deadline = r.Recoveries[n-1].Deadline
 	}
-	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(r.sessionAttempts()), Number: r.sessionAttempts(), Limit: MaxRetryAttempts, Deadline: deadline})
+	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(failures), Number: r.sessionAttempts(), Limit: MaxRetryAttempts, Deadline: deadline})
 	r.Due = d.Due()
 	if d.Action() == orchestration.Stop {
 		r.State = "HELD"
@@ -382,9 +388,33 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if cmd == nil || cmd.ExpectedRevision != d.Revision || d.Phase != "DRAFT" || d.AdoptionPending || d.Reason != "" {
 				return zero, ErrConflict
 			}
-			j, err = collectCSVTerms(d, items, *cmd)
+			// Freeze the local key confirmed on this revision. Intent keeps
+			// the submitted command for replay.
+			resolved := *cmd
+			if cmd.Action == manifest.CSVProposeLocal {
+				var changed bool
+				if resolved.Reading, changed = cmd.Reading.withLocalKeys(s.CSV, items); !changed {
+					return zero, ErrLocalKeyInvalid
+				}
+			}
+			j, err = collectCSVTerms(d, items, resolved)
+			if errors.Is(err, ErrRecordPropertyRequired) {
+				key := &CSVKeyPropertyError{Cause: err}
+				key.searchOptions(d, items)
+				return zero, key
+			}
 			if err != nil {
 				return zero, err
+			}
+			j.Intent = intent
+			if j.Reason == "NO_FIT_CANDIDATE" {
+				// Ask about a technical key before asking for another term.
+				var key *CSVKeyPropertyError
+				if _, e := buildCSV(d, items, resolved.Reading, prev, true); errors.As(e, &key) {
+					if key.alternatives(d, items, resolved.Reading, prev); key.LocalPlan != nil {
+						return zero, key
+					}
+				}
 			}
 			if prev != nil {
 				j.restoreRevision(*prev)
@@ -395,7 +425,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				}
 			}
 			if j.Stage != "CHANGE" {
-				if _, err = buildCSV(d, items, cmd.Reading, prev, true); err != nil {
+				if _, err = buildCSV(d, items, resolved.Reading, prev, true); err != nil {
 					return zero, err
 				}
 			}
@@ -427,7 +457,11 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if err != nil {
 			return c.csvTermsFailure(ctx, i, sum, d, *j, err)
 		}
-		cmd = &j.Command
+		resolved := j.Command
+		if resolved.Reading.hasLocalChoice() {
+			resolved.Action = "PROPOSE"
+		}
+		cmd = &resolved
 		intent = j.Intent
 	}
 	if err = VerifyTableMandate(ctx, s); err != nil {
@@ -490,7 +524,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 			rev.Started = time.Now().UTC()
 			if liveCSV(s.CSV) {
-				rev.Reading = &cmd.Reading
+				rev.Reading = &reading
 				if j := d.Terms; j != nil {
 					rev.Started, rev.Attempts = j.Started, j.Attempts
 					rev.AssessmentRevision = j.AssessmentRevision
@@ -564,7 +598,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	}
 	rev := *prev
 	rev.Serial++
-	rev.Due = time.Time{}
+	rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
 	stage := rev.State
 	if stage == "VERIFYING" && s.CSV.Pin.AccessPolicyRef == csvAccessPolicy {
 		// THS may have advanced while chat was closed. Read the owner's
@@ -573,6 +607,16 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	}
 	if changed != nil {
 		stage = "CHECK_STALE"
+	}
+	// A successful observation of ongoing work is not a failed transport
+	// attempt. Respect the owner clock and original deadline.
+	inProgress := func(result orchestration.Result) (CSVRevision, error) {
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result, Deadline: rev.Deadline(s), Timeout: 3 * time.Second})
+		if decision.Action() == orchestration.Stop {
+			rev.State, rev.Reasons = "HELD", []string{decision.Code()}
+		}
+		rev.Due = decision.Due()
+		return rev, save(rev)
 	}
 	readModel := func() (orchestration.Result, error) {
 		return c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowRead, csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "practiceRef": s.CSV.Pin.PracticeRef, "unitProfileRef": s.Profile.unitProfileRef(), "view": "ROW_MODEL", "contract": rowV2}, s.CSV.Pin)
@@ -587,7 +631,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			return zero, err
 		}
 		if rev.State == "VERIFYING" {
-			return wait(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result}))
+			return inProgress(result)
 		}
 	default:
 		p := s.CSV.Pin
@@ -627,18 +671,8 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				}
 			}
 		}
-		if rev.Access != nil && (rev.State == "VERIFYING" || rev.State == "PASS") {
-			// A successful observation of ongoing THS work is not a failed
-			// transport attempt. Respect the owner clock and original deadline.
-			decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result, Deadline: rev.Deadline(s), Timeout: 3 * time.Second})
-			if decision.Action() == orchestration.Stop {
-				rev.State, rev.Reasons = "HELD", []string{decision.Code()}
-			}
-			rev.Due = decision.Due()
-			return rev, save(rev)
-		}
-		if rev.State == "VERIFYING" {
-			return wait(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result}))
+		if rev.State == "VERIFYING" || rev.Access != nil && rev.State == "PASS" {
+			return inProgress(result)
 		}
 		if rev.State == "STALE" {
 			var pin CSVPin
@@ -666,6 +700,8 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		}
 		if rev.State == "HELD" || rev.State == prev.State && slices.Contains(csvPublicationStates, rev.State) && rev.State != "VISIBLE" {
 			if rev.State == "HELD" {
+				// Still stopped at the owner: keep slowing down.
+				rev.ConsecutiveFailures = prev.ConsecutiveFailures
 				rev.pause(time.Now(), orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result}))
 			} else {
 				rev.observed(time.Now(), result, rev.Deadline(s))
@@ -676,7 +712,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			rev.Due = result.Observation.Due
 		}
 	}
-	if rev.State == prev.State && rev.OwnerVersion == prev.OwnerVersion && rev.ChallengeRenewable == prev.ChallengeRenewable {
+	if rev.State == prev.State && rev.OwnerVersion == prev.OwnerVersion && rev.ChallengeRenewable == prev.ChallengeRenewable && prev.ConsecutiveFailures == 0 {
 		return rev, nil
 	}
 	return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)
@@ -967,7 +1003,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		}
 		worker := BatchWorker{Service: c.Service, Manifest: c.Manifest}
 		_, err = worker.verifyTableMapping(ctx, i, sum, d, used, rev.Verified, func(key string) error {
-			rev.Verified = append(slices.Clone(rev.Verified), key)
+			rev.Verified, rev.ConsecutiveFailures = append(slices.Clone(rev.Verified), key), 0
 			_, e := persist()
 			return e
 		})
@@ -1021,7 +1057,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		proof := orchestration.DecideAttempt(gate)
 		switch proof.Action() {
 		case orchestration.Accept:
-			rev.Due = time.Time{}
+			rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
 			return persist()
 		case orchestration.Wait:
 			return pause(proof)
@@ -1101,5 +1137,6 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	if err = rev.accept(s, reply); err != nil {
 		return CSVRevision{}, err
 	}
+	rev.ConsecutiveFailures = 0
 	return persist()
 }

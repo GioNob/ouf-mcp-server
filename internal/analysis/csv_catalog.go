@@ -15,6 +15,8 @@ type CSVCatalogCheck struct {
 	Ordinal  int
 	Started  time.Time
 	Attempts int
+	// Prior is the column's saved count, which the check never changes.
+	Prior int `json:"-"`
 }
 
 type csvCatalogStore interface {
@@ -44,10 +46,22 @@ func (c Coordinator) ResumeCSVCatalog(ctx context.Context, i orchestration.Ident
 			pin, err = c.csvPin(call, i, d.Start.Profile, d.Start.Epoch, sum)
 			err = propagationDelay(err)
 		}
-		if err == nil && (!d.Start.CSVSuccessor(pin) || pin.Catalog == d.Start.CSV.Pin.Catalog && pin.Generation == d.Start.CSV.Pin.Generation) {
-			err = ErrEpochChanged
-		}
+		refused := false
 		if err == nil {
+			same := sameCSVPin(pin, d.Start.CSV.Pin)
+			if !same && !d.Start.CSVSuccessor(pin) {
+				err = ErrEpochChanged
+			} else if same || pin.Catalog == d.Start.CSV.Pin.Catalog && pin.Generation == d.Start.CSV.Pin.Generation {
+				// The new pin may still be on its way. Look again once, then
+				// give up the refused candidate and not the practice.
+				if refused = check.Attempts > check.Prior; !refused {
+					err = &BatchMandateError{orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule})}
+				}
+			}
+		}
+		if refused {
+			d.Phase, d.Reason, d.Due = "DISCOVERY", "", time.Now().UTC()
+		} else if err == nil {
 			var version int64
 			version, err = c.csvPracticeVersion(call, i, sum, d.Start, pin)
 			if err == nil {
@@ -62,7 +76,7 @@ func (c Coordinator) ResumeCSVCatalog(ctx context.Context, i orchestration.Ident
 		if err != nil {
 			decision := mandateDecision(err)
 			if decision.Action() == orchestration.Wait {
-				clock.pause(time.Now(), decision)
+				clock.pauseAfter(time.Now(), decision, check.Attempts-check.Prior+1)
 				clock.checkDeadline(d.Start)
 				check.Attempts, d.Due = clock.Attempts, clock.Due
 				d.CatalogCheck = &check

@@ -262,7 +262,7 @@ func TestCSVWorkerClassAndAssessment(t *testing.T) {
 				t.Errorf("mandate read %v %v", out, err)
 			}
 			var due time.Time
-			finishTableReviewFailure(func(d orchestration.Decision) (bool, error) { due = d.Due(); return true, nil }, TableReviewJob{Effect: TableReviewEffect{Attempts: 1, Started: now}}, ownerDecision(orchestration.Mandate, obs, nil, now), nil, now)
+			finishTableReviewFailure(func(d orchestration.Decision) (bool, error) { due = d.Due(); return true, nil }, &TableReviewJob{Effect: TableReviewEffect{Attempts: 1, Started: now}}, ownerDecision(orchestration.Mandate, obs, nil, now), nil, now)
 			if due.After(now) != tc.Wait {
 				t.Error("review", due)
 			}

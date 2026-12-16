@@ -33,7 +33,10 @@ func (c Coordinator) resumeCSVTerms(ctx context.Context, i orchestration.Identit
 	}
 	key, intent := cmd.CommandKey, cmd.intentHash(d.Start.CSV.Pin, true)
 	cmd.CommandKey = j.Command.CommandKey
-	if cmd.intentHash(d.Start.CSV.Pin, true) != j.Intent {
+	// The confirmation repeats the plan already resolved for a local key.
+	resolved := j.Command
+	resolved.Action = "PROPOSE"
+	if hash := cmd.intentHash(d.Start.CSV.Pin, true); hash != j.Intent && hash != resolved.intentHash(d.Start.CSV.Pin, true) {
 		return CSVRevision{}, ErrKeyReuse
 	}
 	if err := VerifyTableMandate(ctx, d.Start); err != nil {
@@ -56,7 +59,7 @@ func (j CSVTerms) progress(d TableDraft) CSVRevision {
 	if j.Stage == "HELD" {
 		state = "HELD"
 	}
-	r := CSVRevision{Recoveries: j.Recoveries, State: state, Terms: &j, Started: j.Started, Attempts: j.Attempts, Due: j.Due, Revision: d.Revision, OwnerVersion: d.Start.CSV.PracticeVersion, BasisHash: "sha256:" + Digest([]any{j.Command.CommandKey, j.BatchID, j.Stage})}
+	r := CSVRevision{Recoveries: j.Recoveries, State: state, Terms: &j, Started: j.Started, Attempts: j.Attempts, ConsecutiveFailures: j.ConsecutiveFailures, Due: j.Due, Revision: d.Revision, OwnerVersion: d.Start.CSV.PracticeVersion, BasisHash: "sha256:" + Digest([]any{j.Command.CommandKey, j.BatchID, j.Stage})}
 	if scan := j.Recheck; j.Stage == "CONTEXT" && scan != nil && !scan.ChallengeEnd.IsZero() {
 		// Only expose a verified live challenge, and keep the original clock.
 		r.Terms = scan
@@ -115,7 +118,7 @@ func (c Coordinator) csvTermsFailure(ctx context.Context, i orchestration.Identi
 		r := j.progress(d)
 		r.pause(time.Now(), decision)
 		r.checkDeadline(d.Start)
-		j.Attempts, j.Due = r.Attempts, r.Due
+		j.Attempts, j.ConsecutiveFailures, j.Due = r.Attempts, r.ConsecutiveFailures, r.Due
 		if r.State == "HELD" {
 			j.transitionTerms(stopTerms)
 			j.Reason = r.Reasons[0]
@@ -243,6 +246,7 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 	if err != nil {
 		return fail(err)
 	}
+	j.ConsecutiveFailures = 0
 	return persist()
 }
 
@@ -363,7 +367,7 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 	b.Pin = *j.Pin
 	d.Start.CSV = &b
 	d.CatalogHash = b.catalog()
-	for j.Index < len(items) && items[j.Index].Disposition.Kind == "EXCLUDE" {
+	for j.Index < len(items) && !j.NeedsTerm(items[j.Index]) {
 		j.Index++
 	}
 	if j.Index == len(items) {
@@ -399,6 +403,10 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 	}
 	col := TableWorkItem{Ordinal: item.Ordinal, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}
 	fresh, err := w.AssessTableTarget(ctx, i, sum, d, col, source, in)
+	if errors.As(err, new(definitionDiffers)) {
+		j.transitionTerms(noFit)
+		return nil
+	}
 	if err != nil {
 		return err
 	}

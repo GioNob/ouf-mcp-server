@@ -69,3 +69,25 @@ func TestCSVConstructorAndInvalidEvidence(t *testing.T) {
 		t.Fatal("missing dependency")
 	}
 }
+
+// A temporary refusal after many useful answers starts from the first step.
+func TestCSVPauseFollowsConsecutiveFailures(t *testing.T) {
+	now := time.Now().UTC()
+	wait := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule})
+	rev := CSVRevision{State: "VERIFYING", Started: now, Attempts: 9}
+	for n, delay := range []time.Duration{5 * time.Second, 15 * time.Second, time.Minute} {
+		rev.Due = time.Time{}
+		if rev.pause(now, wait); rev.Attempts != 10+n || rev.Due.Sub(now) < delay || rev.Due.Sub(now) > delay+delay/5 {
+			t.Fatal(n, rev.Attempts, rev.Due.Sub(now))
+		}
+	}
+	rev.State = "IN_REVIEW"
+	next := rev
+	next.ConsecutiveFailures, next.Due, next.Serial = 0, time.Time{}, 1
+	if !rev.CanAdvance(next) {
+		t.Fatal("a useful answer cannot reset the ladder")
+	}
+	if next.pause(now, wait); next.Attempts != 13 || next.Due.Sub(now) > 6*time.Second {
+		t.Fatal("ladder kept", next.Attempts, next.Due.Sub(now))
+	}
+}

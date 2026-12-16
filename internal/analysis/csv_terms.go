@@ -146,6 +146,7 @@ type CSVTerms struct {
 	Serial                                                        int64
 	Started, Due                                                  time.Time
 	Attempts                                                      int
+	ConsecutiveFailures                                           int `json:",omitempty"`
 	Stage, BatchID, RemainingBatchID, Reason                      string
 	Offset, Slot, Index, Limit, Submitted, Remaining, BatchNumber int
 	Missing                                                       []CSVTermUse
@@ -201,7 +202,7 @@ func csvPlanTerms(m RowModel, groups []CSVGroup) ([]string, map[string]string, e
 		}
 	}
 	for _, leaf := range m.Plan.Leaves {
-		if leaf.Action == "INCLUDE" {
+		if leaf.Action == "INCLUDE" && leaf.Target["role"] != "LOCAL_KEY" {
 			add(leaf.Target["propertyIri"], "PROPERTY")
 		}
 	}
@@ -233,6 +234,12 @@ func collectCSVTerms(d TableDraft, items []TableReviewItem, cmd CSVCommand) (*CS
 	return j.collect(d, items)
 }
 
+// NeedsTerm is the only definition of a column that must reach a published
+// property. The plan can keep a technical key local, without any term.
+func (j CSVTerms) NeedsTerm(item TableReviewItem) bool {
+	return item.Disposition.Kind != "EXCLUDE" && j.Command.Reading.Fields[item.Name].Target == nil
+}
+
 func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, error) {
 	j.RowClass = d.RowClass.ClassRef
 	b := d.Start.CSV
@@ -256,10 +263,10 @@ func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, er
 	seen := map[string]CSVTermUse{}
 	for n, item := range items {
 		v := item.Disposition
-		if v.Kind == "EXCLUDE" {
-			if strings.TrimSpace(v.Reason) == "" {
-				return nil, ErrInvalid
-			}
+		if v.Kind == "EXCLUDE" && strings.TrimSpace(v.Reason) == "" {
+			return nil, ErrInvalid
+		}
+		if !j.NeedsTerm(item) {
 			continue
 		}
 		c := v.Preferred
@@ -290,6 +297,9 @@ func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, er
 		}
 	}
 	if len(seen) == 0 {
+		if j.Command.Reading.hasLocalChoice() {
+			return nil, ErrRecordPropertyRequired
+		}
 		return nil, ErrInvalid
 	}
 	ids, kinds, err := csvPlanTerms(m, j.Command.Reading.Groups)
@@ -336,7 +346,7 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 	d.CatalogHash = b.catalog()
 	verified := map[string]*PublishedMatch{}
 	for n, item := range items {
-		if item.Disposition.Kind == "EXCLUDE" {
+		if !j.NeedsTerm(item) {
 			continue
 		}
 		old, c := item.Disposition.Preferred, j.Refreshed[n]
@@ -445,7 +455,7 @@ func (j CSVTerms) needsAssessment(items []TableReviewItem) bool {
 		return true
 	}
 	for _, item := range items {
-		if item.Disposition.Kind == "EXCLUDE" {
+		if !j.NeedsTerm(item) {
 			continue
 		}
 		c := item.Disposition.Preferred
