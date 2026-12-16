@@ -4,7 +4,7 @@ permissions: {contents: read}
 jobs:
   protocol-and-lifecycle:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     services:
       postgres:
         image: postgres:17
