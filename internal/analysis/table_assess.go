@@ -223,10 +223,7 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 	response, err := w.callTableReview(ctx, i, sum, &d.Start, TableAssess, args, key, tc)
 	if err != nil {
 		if liveCSV(d.Start.CSV) && catalogConflict(response.Observation) {
-			c := Coordinator{Service: w.Service, Manifest: w.Manifest}
-			if changed := c.checkCSV(ctx, i, d.Start, sum); changed != nil {
-				return TableCandidate{}, propagationDelay(changed)
-			}
+			return TableCandidate{}, ErrTableAssessBindingStale
 		}
 		return TableCandidate{}, err
 	}

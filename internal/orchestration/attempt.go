@@ -95,10 +95,15 @@ type AttemptEvent struct {
 	// A nil fallback preserves the owner's code on a historical read.
 	HistoricalReadFailure error
 	// A crash can leave a claim for which even the ledger lookup failed.
-	Reopening  bool
-	Clock      func() time.Time
-	SavedDue   time.Time
-	LeaseUntil time.Time // execution lease, only constrains a retained binding
+	Reopening bool
+	// Only the missing-terms journal can replace an unused assessment.
+	TermsLookup bool
+	// Only a reconciliation read for a frozen Semantic command can prove
+	// absence. A 404 on the mutation itself is not a receipt.
+	TermsReceipt bool
+	Clock        func() time.Time
+	SavedDue     time.Time
+	LeaseUntil   time.Time // execution lease, only constrains a retained binding
 	// Optional durable admission budget. Number includes the current slot.
 	Number, Limit int
 	Deadline      time.Time
@@ -234,7 +239,7 @@ func DecideAttempt(e AttemptEvent) Decision {
 			o.Code = d.diagnosis.Error()
 		}
 		if d.diagnosis == ErrAttemptBudget {
-			o.Code = "RETRY_BUDGET_EXHAUSTED"
+			o.Code = AttemptBudgetCode
 		}
 	}
 	d.pauseRoute = d.action == Wait && (o.Status == 429 || o.Status == 503)
@@ -280,6 +285,11 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 	if e.Operation == CSVReview {
 		e.Operation = ReviewEffect
 		decision := decideAttempt(e, now)
+		// Even while waiting for the poll floor a committed admission
+		// cannot be retried on a lagging negative observation.
+		if r.Replay && r.AttemptState == "SUCCEEDED" {
+			decision.state = Succeeded
+		}
 		if r.Replay && (r.AttemptState == "SUCCEEDED" || decision.Uncertain() && decision.Action() == Wait && decision.State() != Running) && !o.Due.After(now) && !permanentTransport(o.Code) && o.Reason != InvalidWindow {
 			decision.action = ReadReceipt
 		}
@@ -287,7 +297,9 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 	}
 	// Only Retry on a proven non-delivery can advance an adopt lookup.
 	// Finding the end of that chain is distinct from a failed lookup.
-	endOfChain := e.Operation == Adopt && e.Reopening && e.Number > 1 && errors.Is(err, ErrAttemptNotFound)
+	termsLookup := e.Operation == Adopt && e.Reopening && e.TermsLookup
+	missing := e.Operation == Adopt && e.Reopening && errors.Is(err, ErrAttemptNotFound)
+	endOfChain := missing && (e.Number > 1 && !termsLookup || termsLookup && e.Number > 0 && r.AttemptID == uuid.Nil && !e.PriorUnknown)
 	if e.Reopening && err != nil && r.AttemptID == uuid.Nil && !endOfChain {
 		d.uncertain = true
 	}
@@ -298,6 +310,13 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		d.observation.Due = o.Due
 	}
 	resume := func(action AttemptAction) Decision {
+		// Only proven non-delivery can reach Retry on an adoption lookup.
+		// A missing slot (including the first) and a full chain ending
+		// without effect both permit a fresh assessment. A success or
+		// uncertain admission stops the walk at its receipt instead.
+		if termsLookup && action == Retry && !d.uncertain && (endOfChain || e.Limit > 0 && e.Number == e.Limit) {
+			return Decision{state: NotSent, action: Correct}
+		}
 		next := now
 		if d.observation.Due.After(next) {
 			next = d.observation.Due
@@ -318,6 +337,9 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		return d
 	}
 	if endOfChain {
+		if termsLookup {
+			return resume(Retry)
+		}
 		return wait()
 	}
 	invalidWindow := o.Reason == InvalidWindow || o.Reason == CredentialClockInvalid
@@ -460,6 +482,14 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 	if r.Replay && e.Operation == ReadOwner {
 		d.action = Stop
 		return d
+	}
+	if e.Operation == ReadOwner && e.TermsReceipt && !e.Historical && err == nil && !invalidWindow &&
+		o.Status == 404 && o.Code == "PROPOSAL_RECEIPT_NOT_FOUND" && r.Problem != nil && r.Problem.Status == o.Status && r.Problem.Code == o.Code {
+		if d.observation.Due.After(now) {
+			return wait()
+		}
+		d.state = NotSent
+		return resume(Retry)
 	}
 	if r.Replay && r.AttemptState == "SUCCEEDED" {
 		if e.Operation == ReviewEffect {
@@ -632,3 +662,5 @@ func CSVRejection(op RowOperation, status int, code string) error {
 	}
 	return nil
 }
+
+const AttemptBudgetCode = "RETRY_BUDGET_EXHAUSTED"

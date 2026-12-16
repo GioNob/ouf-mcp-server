@@ -50,6 +50,8 @@ func TestMigrationHistory(t *testing.T) {
 		"be8660f6f526943ed6c5bbe0ec718477ad30e5e6945195c6a1c3553efac71319",
 		// 032: owner-bound CSV proposals and revision checkpoints.
 		"b997c990425955dcaf92aa75b3c504245b39cad9bd4ffaa497785640855ccf98",
+		// 033: missing-terms journal from af7b3a7.
+		"a8957517f23c86e5331298f3808e011de435046e8f0e35bebe22f3357f00da9a",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")

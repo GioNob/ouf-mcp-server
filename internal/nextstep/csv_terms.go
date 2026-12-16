@@ -22,6 +22,14 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 			options = append(options, alternative(tool, arg, code, label))
 		}
 	}
+	if key := j.RecoveryKey(); key != "" {
+		msg := "I tentativi o il tempo disponibili sono esauriti. Puoi confermare la ripresa con le stesse scelte e un nuovo limite di tentativi entro il mandato attivo."
+		args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": key, "rowAction": "PROPOSE", "csvPlan": j.Command.Reading}
+		if e.Valid == nil || !e.Valid(tool, args) {
+			return ManualBlock(code, msg, "HUMAN_THS")
+		}
+		return draftDecision(code, msg, []Object{alternative(tool, args, code, "Riprendi solo su conferma esplicita della persona autorizzata.")})
+	}
 	ordinal := j.Index
 	affected := map[int]bool{}
 	rejected := map[string]bool{}

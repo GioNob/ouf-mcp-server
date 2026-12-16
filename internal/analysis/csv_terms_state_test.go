@@ -38,15 +38,6 @@ func TestCSVLiveTransitionMatrix(t *testing.T) {
 		"REVIEW":   {approvedBatch: "PIN", partialBatch: "CHANGE", refusedBatch: "CHANGE", partialWithTail: "CHANGE", expiredReview: "CHANGE", followReview: "REVIEW", continuePage: "REVIEW", awaitReview: "REVIEW"},
 		"READY":    {},
 	}
-	for _, stage := range []string{"PIN", "ASSESS", "CONTEXT", "ADOPT", "READY"} {
-		for _, event := range []termEvent{successor, expiredProof, referenceGone, catalogConflict409} {
-			next := "PIN"
-			if stage == "ADOPT" && event != expiredProof {
-				next = "ADOPT"
-			}
-			edges[stage][event] = next
-		}
-	}
 	for stage, row := range edges {
 		row[stopTerms], row[pauseTerms] = "HELD", stage
 	}
@@ -59,6 +50,8 @@ func TestCSVLiveTransitionMatrix(t *testing.T) {
 			switch {
 			case event == resumeTerms:
 				want = dispatch
+			case event == reconcileTerms:
+				want, next = saveTerms, "PIN"
 			case event == replayTerms:
 				want = returnProgress
 			case stage == "CHANGE" && (event == changeColumn || event == changeClass || event == changePlan):
@@ -106,20 +99,13 @@ func TestCSVLiveGeneratedTraces(t *testing.T) {
 		advance(pinCurrent)
 		advance(contextEmpty)
 		for range 1 + rng.IntN(7) {
-			event := []termEvent{catalogConflict409, referenceGone, expiredProof, successor}[rng.IntN(4)]
-			advance(event)
-			if j.Stage == "ADOPT" {
-				if j.transitionTerms(resumeTerms) != reconcileTerm {
-					t.Fatal("lost lookup")
-				}
-				advance(event)
-			}
+			advance(reconcileTerms)
 			if j.transitionTerms(resumeTerms) != readPin {
 				t.Fatal("expected pin")
 			}
 			advance(pinAssess)
 			for range rng.IntN(3) {
-				advance(successor)
+				advance(reconcileTerms)
 				advance(pinAssess)
 			}
 			advance(needContext)
@@ -133,7 +119,9 @@ func TestCSVLiveGeneratedTraces(t *testing.T) {
 			effects[stage] = true
 			if stage != "CHECK" && rng.IntN(2) == 0 {
 				advance(readTermReceipt)
-				if j.transitionTerms(successor) != rejectEvent || j.transitionTerms(resumeTerms) != reconcileTerm {
+				advance(reconcileTerms)
+				advance(pinCurrent)
+				if j.Stage != stage || j.transitionTerms(resumeTerms) != reconcileTerm {
 					t.Fatal("effect before reconciliation")
 				}
 			}

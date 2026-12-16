@@ -96,3 +96,42 @@ func TestCSVTermsPostgresBlockedSuccessor(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCSVTermsPostgresRefusalAndHistory(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	ctx, s, scope, sum, id, _, _, _ := csvDraftFixture(t, false, false)
+	d, _, _, err := s.CSVSnapshot(ctx, scope, id, sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := analysis.CSVRevision{Revision: 1, Serial: 2, State: analysis.CSVRefused, Delivery: analysis.DeliveryRefused, Reasons: []string{"GROUP_OVERLAP"}, Reading: &analysis.CSVReading{}, OwnerVersion: 3, CommandKey: uuid.NewString(), Started: time.Now().UTC()}
+	if _, err = s.pool.Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) values($1,1,$2,$3)`, id, prev.CommandKey, prev); err != nil {
+		t.Fatal(err)
+	}
+	fresh := prev
+	fresh.OwnerVersion++
+	fresh.Serial++
+	if err = s.SaveCSV(ctx, scope, sum, d, &prev, fresh); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveCSV(ctx, scope, sum, d, &prev, fresh); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("stale writer", err)
+	}
+	key, batch := uuid.NewString(), uuid.NewString()
+	j := analysis.CSVTerms{Stage: "READY", Serial: 7, Started: fresh.Started, OwnerVersion: 4, Command: analysis.CSVCommand{CommandKey: key}, History: map[string]analysis.CSVTermBatch{batch: {State: "EXPIRED", Version: analysis.Digest(batch), Items: []analysis.CSVTermUse{{RevisionID: uuid.NewString(), Outcome: "EXPIRED"}}}}}
+	if _, err = s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set csv_terms=$2 where analysis_id=$1`, id, j); err != nil {
+		t.Fatal(err)
+	}
+	next := analysis.CSVRevision{Revision: 1, State: analysis.CSVPrepared, Delivery: analysis.DeliveryPrepared, OwnerVersion: 4, CommandKey: key, Started: fresh.Started}
+	if err = s.SaveCSV(ctx, scope, sum, d, &fresh, next); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("missed newer journal", err)
+	}
+	d.Terms = &j
+	if err = s.SaveCSV(ctx, scope, sum, d, &fresh, next); err != nil {
+		t.Fatal(err)
+	}
+	d, _, head, err := s.CSVSnapshot(ctx, scope, id, sum)
+	if err != nil || d.Terms != nil || head == nil || head.Revision != 1 || head.TermHistory[batch].Version != j.History[batch].Version || len(head.TermHistory[batch].Items) != 1 {
+		t.Fatal("history did not survive journal deletion", err)
+	}
+}

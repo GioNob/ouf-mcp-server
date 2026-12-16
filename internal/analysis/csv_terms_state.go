@@ -1,6 +1,9 @@
 package analysis
 
-import "slices"
+import (
+	"slices"
+	"time"
+)
 
 // Events describe verified facts, never raw replies. A checkpoint is saved
 // before executing the next effect. Only resume can dispatch owner work.
@@ -12,10 +15,7 @@ const (
 	changeColumn
 	changeClass
 	changePlan
-	referenceGone
-	catalogConflict409
-	successor
-	expiredProof
+	reconcileTerms
 	pinCurrent
 	pinAssess
 	needContext
@@ -46,11 +46,43 @@ const (
 	refusedBatch
 	partialWithTail
 	readTermReceipt
+	confirmedTermReceipt
+	termNotApplied
+	noTransferableTerms
 	pauseTerms
 	stopTerms
 )
 
 type termEffect uint8
+
+// The conflict selects a read, never the outcome of that read. Only a
+// complete observation can distinguish a retry from an empty predecessor.
+var closedReviewConflicts = map[string]termEvent{
+	"SEM_REVIEW_BATCH_ALREADY_RESUBMITTED": confirmedTermReceipt,
+	"SEM_REVIEW_BATCH_NOT_COLLECTING":      confirmedTermReceipt,
+}
+
+var termCommands = map[string]struct {
+	uncertain   string
+	conflict409 map[string]termEvent
+	absent      termEvent
+	unavailable termEvent
+}{
+	"CONTEXT":  {unavailable: rebuildReview},
+	"ADOPT":    {uncertain: "commandKey", conflict409: closedReviewConflicts, absent: termNotApplied},
+	"VALIDATE": {uncertain: "commandKey", conflict409: closedReviewConflicts, absent: termNotApplied},
+	"ADD":      {uncertain: "reviewContextRef", conflict409: closedReviewConflicts, absent: termNotApplied},
+	"REMOVE":   {uncertain: "reviewBatchId", conflict409: closedReviewConflicts, absent: termNotApplied},
+	"SUBMIT":   {uncertain: "reviewBatchId", conflict409: closedReviewConflicts, absent: termNotApplied},
+	"RESUBMIT": {
+		uncertain: "predecessor", absent: termNotApplied, unavailable: noTransferableTerms,
+		conflict409: map[string]termEvent{
+			"SEM_REVIEW_BATCH_ALREADY_RESUBMITTED": confirmedTermReceipt,
+			"SEM_REVIEW_BATCH_NOT_COLLECTING":      confirmedTermReceipt,
+			"SEM_REVIEW_BATCH_EMPTY":               readTermReceipt,
+		},
+	},
+}
 
 const (
 	rejectEvent termEffect = iota
@@ -94,6 +126,47 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 			return querySemantic
 		}
 	}
+	if event == reconcileTerms {
+		// The pin fences new work. A frozen admission or an identified batch
+		// must be observed before any assessment can replace its evidence.
+		if stage == "HELD" {
+			stage = j.StoppedAt
+			j.StoppedAt = ""
+		}
+		j.discardPage()
+		if j.Recheck != nil {
+			j.Recheck.discardPage()
+			j.Recheck.ChallengeEnd = time.Time{}
+			j.Pending = "CONTEXT"
+		}
+		j.ChallengeEnd = time.Time{}
+		j.Reason = ""
+		switch stage {
+		case "SUBMIT", "REMOVE":
+			// With no open admission, derive the action from a fresh collection.
+			j.Pending = "CHECK"
+			if j.Effect.Sent || j.Effect.CommandKey != "" {
+				j.Pending = stage
+			}
+		case "RESUBMIT":
+			j.Pending = stage
+			if !j.Effect.Sent && j.Effect.CommandKey == "" {
+				j.Pending = "CONTEXT"
+				j.Added, j.BatchID = j.Remaining, j.RemainingBatchID
+			}
+		case "REVIEW", "CHECK", "VALIDATE", "ADD":
+			j.Pending = stage
+		case "ADOPT":
+			if j.Effect.Sent || j.LookupAdoption || j.Effect.CommandKey != "" {
+				j.Pending = stage
+			}
+		case "ASSESS":
+			j.Refreshed = nil
+			j.Index = 0
+		}
+		j.Stage, j.Renew = "PIN", true
+		return saveTerms
+	}
 	if stage == "HELD" {
 		return rejectEvent
 	}
@@ -107,43 +180,58 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 	}
 	switch event {
 	case stopTerms:
+		if stage == "ADOPT" && !j.Effect.Sent {
+			j.LookupAdoption = true
+		}
+		j.StoppedAt = stage
 		j.Stage = "HELD"
 	case pauseTerms:
 		if stage == "READY" {
-			j.Stage, j.Renew = "PIN", true
+			return j.transitionTerms(reconcileTerms)
 		}
-	case readTermReceipt:
-		switch stage {
-		case "ADOPT", "VALIDATE", "ADD", "REMOVE", "SUBMIT", "RESUBMIT":
-		default:
+	case readTermReceipt, confirmedTermReceipt:
+		if termCommands[stage].uncertain == "" || event == confirmedTermReceipt && j.Effect.CommandKey == "" {
 			return rejectEvent
 		}
 		j.Effect.Sent = true
-	case referenceGone, catalogConflict409, successor, expiredProof:
-		// A receipt beats a stale pin. Neither a publication nor expiry may
-		// replace a possibly consumed adoption. Reopen its exact admission first.
-		if j.Effect.Sent {
+		if event == confirmedTermReceipt {
+			j.Confirmed = true
+			return j.transitionTerms(reconcileTerms)
+		}
+	case termNotApplied, noTransferableTerms:
+		cmd := termCommands[stage]
+		if event != cmd.absent && event != cmd.unavailable || !j.Effect.Sent || j.Effect.CommandKey == "" || j.Confirmed ||
+			cmd.uncertain == "predecessor" && j.Effect.BatchID != "" {
 			return rejectEvent
 		}
-		switch stage {
-		case "ADOPT":
-			if !j.LookupAdoption && event != expiredProof {
-				j.LookupAdoption = true
-				return saveTerms
+		if event == noTransferableTerms {
+			if j.Remaining < 0 || j.Remaining >= len(j.Missing) {
+				return rejectEvent
 			}
-		case "ASSESS", "READY", "CONTEXT", "PIN":
-		default:
-			return rejectEvent
+			// Keep the verified expiry in history. Only the collecting tail
+			// may be inherited as collected by the next authorized choice.
+			j.Index = j.Missing[j.Remaining].Ordinal
+			j.Added, j.BatchID = j.Remaining, j.RemainingBatchID
+			j.ExpiredID, j.ExpiredVersion, j.Expired = "", "", nil
+			j.Effect, j.Slot, j.ReviewIDs = TableReviewEffect{}, 0, nil
+			j.discardPage()
+			j.Stage, j.Reason = "CHANGE", "CSV_TERMS_EXPIRED"
+			return saveTerms
 		}
-		j.CheckPin = stage == "ADOPT" && j.LookupAdoption && event == successor
-		j.LookupAdoption = false
-		j.RequireSuccessor = event == referenceGone || event == catalogConflict409
-		j.Stage, j.Renew = "PIN", true
+		// Advance only the local transport slot. The command, its inputs
+		// and its key remain frozen across this checkpoint.
+		j.discardPage()
+		j.Effect.Sent, j.LookupAdoption = false, false
+		j.Slot++
 	case pinCurrent, pinAssess:
 		if stage != "PIN" {
 			return rejectEvent
 		}
-		j.RequireSuccessor, j.AwaitPin, j.CheckPin = false, false, false
+		j.RequireSuccessor, j.AwaitPin = false, false
+		if j.Pending != "" {
+			j.Stage, j.Pending = j.Pending, ""
+			return saveTerms
+		}
 		j.Stage = "CONTEXT"
 		if event == pinAssess {
 			j.Stage, j.Index = "ASSESS", 0
@@ -193,7 +281,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		if stage != "CONTEXT" {
 			return rejectEvent
 		}
-		j.ExpiredID = ""
+		j.ExpiredID, j.ExpiredVersion, j.Expired = "", "", nil
 		if len(j.Missing)+len(j.Obsolete) == 0 {
 			j.Stage, j.Index = "ASSESS", 0
 		}
@@ -255,6 +343,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 			return rejectEvent
 		}
 		j.Obsolete = j.Obsolete[1:]
+		j.Retained = slices.Concat(j.Missing[:j.Added], j.Obsolete)
 		j.Effect = TableReviewEffect{}
 		j.Stage = "CHECK"
 		if event == discardedCollection {
@@ -280,7 +369,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		}
 		j.BatchNumber++
 		j.ReviewIDs, j.Expired = nil, nil
-		j.Stage, j.Effect.Sent = "REVIEW", false
+		j.Stage, j.Effect = "REVIEW", TableReviewEffect{}
 	case approvedBatch, partialBatch, refusedBatch, partialWithTail:
 		if stage != "REVIEW" {
 			return rejectEvent
@@ -349,6 +438,7 @@ func (j *CSVTerms) restoreCollection(terms, collected []CSVTermUse) error {
 // Keep receipts across repeated clarifications, even when the new plan
 // itself still needs clarification and collection has not finished yet.
 func (j *CSVTerms) inherit(old CSVTerms) error {
+	j.History, j.Recoveries = old.History, old.Recoveries
 	j.Started, j.Attempts, j.Serial = old.Started, old.Attempts, old.Serial
 	j.AssessmentRevision = max(old.AssessmentRevision, j.AssessmentRevision)
 	j.PreviousApprovals = slices.Clone(old.PreviousApprovals)
@@ -371,7 +461,9 @@ func (j *CSVTerms) inherit(old CSVTerms) error {
 				// A no-FIT after a full approval is already on the successor.
 				j.AwaitPin = old.Reason == "CSV_TERMS_REJECTED" || old.Reason == "CSV_TERMS_EXPIRED"
 			case t.Outcome == "EXPIRED" || t.Outcome == "NOT_READY":
-				j.Expired = append(j.Expired, t)
+				if len(old.ReviewIDs) == 0 || old.ExpiredID != "" && slices.Contains(old.ReviewIDs, t.RevisionID) {
+					j.Expired = append(j.Expired, t)
+				}
 			case t.Outcome == "REJECTED" || t.Outcome == "CHANGES_REQUESTED":
 				j.Refused = append(j.Refused, t)
 			default:

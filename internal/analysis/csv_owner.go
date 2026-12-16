@@ -177,15 +177,20 @@ func (c Coordinator) csvAttempt(ctx context.Context, i orchestration.Identity, c
 	return result, nil
 }
 
+// Bind the owner's stale-version evidence and Retry-After to the error.
+// Both the pin and practice reads may race the publication outbox.
+func csvVersionError(obs orchestration.OwnerObservation, err error) error {
+	if manifest.CSVMissingTermsEnabled() && obs.Status == 409 && obs.Code == "ROW_STALE_VERSION" && obs.Reason != orchestration.InvalidWindow && errors.Is(err, ErrConflict) {
+		return &staleCSVPin{error: err, due: obs.Due}
+	}
+	return err
+}
+
 func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Profile, epoch, sum string) (CSVPin, error) {
 	var pin CSVPin
 	res, err := c.csvCall(ctx, i, sum, epoch, pinRead, orchestration.RowPin, map[string]any{"profileId": p.ProfileID, "profileVersion": p.Version})
 	if err != nil {
-		obs := res.Observation
-		if manifest.CSVMissingTermsEnabled() && obs.Status == 409 && obs.Code == "ROW_STALE_VERSION" && obs.Reason != orchestration.InvalidWindow && errors.Is(err, ErrConflict) {
-			return pin, &staleCSVPin{error: err, due: obs.Due}
-		}
-		return pin, err
+		return pin, csvVersionError(res.Observation, err)
 	}
 	keys := []string{"tenant", "sourceId", "practiceRef", "assetId", "unitProfileRef", "profileHash", "fileHash", "contracts", "catalog", "generation", "version", "state", "eligibleFrom", "classifications", "sharedLists", "points"}
 	if json.Unmarshal(res.Body, &pin) != nil {

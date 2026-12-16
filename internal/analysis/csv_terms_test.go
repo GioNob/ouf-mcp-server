@@ -38,6 +38,9 @@ func TestCSVLiveTermsEqualOnboarding(t *testing.T) {
 			"urn:fixture:prisma:presso",
 			"urn:fixture:prisma:sigla",
 			"urn:fixture:prisma:tono",
+			"urn:fixture:toni:blu",
+			"urn:fixture:toni:mappa",
+			"urn:fixture:toni:rosso",
 		},
 		"composizione": {
 			"urn:example:Subgroup",
@@ -50,6 +53,9 @@ func TestCSVLiveTermsEqualOnboarding(t *testing.T) {
 			"urn:fixture:prisma:presso",
 			"urn:fixture:prisma:sigla",
 			"urn:fixture:prisma:tono",
+			"urn:fixture:toni:blu",
+			"urn:fixture:toni:mappa",
+			"urn:fixture:toni:rosso",
 		},
 		"numero": {
 			"urn:example:Subgroup",
@@ -73,7 +79,7 @@ func TestCSVLiveTermsEqualOnboarding(t *testing.T) {
 		for i := range owner.Plan.Leaves {
 			owner.Plan.Leaves[i].PolicyRef = testPolicy
 		}
-		simulated, e := owner.Plan.required()
+		simulated, e := owner.Plan.required(m.Catalog.PublicationSetID)
 		if e != nil || !slices.Equal(simulated, want) {
 			t.Fatalf("%s simulator %v != RowCsvTerms %v", name, simulated, want)
 		}
@@ -83,7 +89,7 @@ func TestCSVLiveTermsEqualOnboarding(t *testing.T) {
 		for i := range owner.Plan.Leaves {
 			owner.Plan.Leaves[i].PolicyRef = ""
 		}
-		without, e := owner.Plan.required()
+		without, e := owner.Plan.required(m.Catalog.PublicationSetID)
 		if e != nil || !slices.Equal(without, got) {
 			t.Errorf("%s Onboarding differs without policy", name)
 		}

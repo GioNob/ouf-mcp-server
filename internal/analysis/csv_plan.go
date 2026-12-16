@@ -66,12 +66,14 @@ const (
 )
 
 type CSVRevision struct {
-	Terms                         *CSVTerms         `json:"-"`
-	Reading                       *CSVReading       `json:",omitempty"`
-	DraftRevision                 int64             `json:",omitempty"`
-	Repeated                      []CSVNodeKey      `json:",omitempty"`
-	NodeChoices                   *CSVNodeChoices   `json:"-"`
-	Access                        *csvAccessHistory `json:",omitempty"`
+	TermHistory                   map[string]CSVTermBatch `json:",omitempty"`
+	Recoveries                    []CSVTermRecovery       `json:",omitempty"`
+	Terms                         *CSVTerms               `json:"-"`
+	Reading                       *CSVReading             `json:",omitempty"`
+	DraftRevision                 int64                   `json:",omitempty"`
+	Repeated                      []CSVNodeKey            `json:",omitempty"`
+	NodeChoices                   *CSVNodeChoices         `json:"-"`
+	Access                        *csvAccessHistory       `json:",omitempty"`
 	Delivery                      string
 	Serial                        int64
 	Dispatches                    int
@@ -109,6 +111,12 @@ func (r CSVRevision) NextRevision() int64 {
 }
 
 func (r CSVRevision) CanAdvance(next CSVRevision) bool {
+	// A proven refusal consumes no owner revision. Rebinding its version
+	// must leave the refused command and its entire checkpoint intact.
+	if r.State == CSVRefused && next.State == r.State && r.Delivery == DeliveryRefused && r.Reading != nil && !r.DispatchOpen && next.OwnerVersion > r.OwnerVersion && next.Serial == r.Serial+1 {
+		r.OwnerVersion, r.Serial = next.OwnerVersion, next.Serial
+		return Digest(r) == Digest(next)
+	}
 	progress := r.transition(next.State)
 	if r.Delivery != "" {
 		if next.Serial != r.Serial+1 || !next.Started.Equal(r.Started) || next.Dispatches < r.Dispatches || next.Dispatches > r.Dispatches+1 || next.Attempts < r.Attempts || next.Attempts > r.Attempts+1 || len(next.Verified) < len(r.Verified) || !slices.Equal(next.Verified[:len(r.Verified)], r.Verified) {
@@ -629,6 +637,11 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if previous != nil && previous.State == CSVRefused {
 		out.Revision, out.OwnerVersion = previous.Revision, previous.OwnerVersion
 		previous = previous.Correction
+		// The refused proposal retains the original THS request for audit.
+		// It is actionable only at that exact owner revision and lock version.
+		if liveCSV(b) && previous != nil && (previous.Revision+1 != out.Revision || previous.OwnerVersion != out.OwnerVersion) {
+			previous = nil
+		}
 	}
 	if previous != nil && previous.State == "CHANGES_REQUESTED" {
 		out.Correction = previous

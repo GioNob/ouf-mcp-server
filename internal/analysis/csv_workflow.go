@@ -37,13 +37,27 @@ func (cmd CSVCommand) intentHash(pin CSVPin, live bool) string {
 	return Digest(previewObject(raw))
 }
 
+func (r CSVRevision) sessionAttempts() int {
+	if n := len(r.Recoveries); n > 0 {
+		return r.Attempts - r.Recoveries[n-1].PriorAttempts
+	}
+	return r.Attempts
+}
+
 func (r CSVRevision) Deadline(s BatchStart) time.Time {
+	if n := len(r.Recoveries); n > 0 {
+		return minTime(r.Recoveries[n-1].Deadline, time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs))
+	}
 	return minTime(r.Started.Add(batchBudget), time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs))
 }
 
 func (r *CSVRevision) pause(now time.Time, decision orchestration.Decision) {
 	r.Attempts++
-	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(r.Attempts), Number: r.Attempts, Limit: MaxRetryAttempts, Deadline: r.Started.Add(batchBudget)})
+	deadline := r.Started.Add(batchBudget)
+	if n := len(r.Recoveries); n > 0 {
+		deadline = r.Recoveries[n-1].Deadline
+	}
+	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(r.sessionAttempts()), Number: r.sessionAttempts(), Limit: MaxRetryAttempts, Deadline: deadline})
 	r.Due = d.Due()
 	if d.Action() == orchestration.Stop {
 		r.State = "HELD"
@@ -284,6 +298,16 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		}
 		intent = cmd.intentHash(s.CSV.Pin, liveCSV(s.CSV))
 		if prev != nil {
+			if liveCSV(s.CSV) {
+				for _, session := range prev.Recoveries {
+					if session.DecisionRef == cmd.CommandKey {
+						if session.Intent != intent {
+							return zero, ErrKeyReuse
+						}
+						return *prev, nil
+					}
+				}
+			}
 			if err = prev.Admit(cmd.CommandKey, intent); err != nil {
 				return zero, err
 			}
@@ -310,6 +334,17 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					return j.progress(d), nil
 				}
 			}
+			for _, session := range j.Recoveries {
+				if session.DecisionRef == cmd.CommandKey {
+					if intent != session.Intent {
+						return zero, ErrKeyReuse
+					}
+					return j.progress(d), nil
+				}
+			}
+			if j.RecoveryKey() != "" {
+				return c.resumeCSVTerms(ctx, i, sum, d, *cmd)
+			}
 			event := changeColumn
 			if cmd.ExpectedRevision == j.Command.ExpectedRevision {
 				event = changePlan
@@ -334,8 +369,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				return zero, err
 			}
 			if prev != nil {
-				j.Started, j.Attempts = prev.Started, prev.Attempts
-				j.AssessmentRevision = prev.AssessmentRevision
+				j.restoreRevision(*prev)
 			}
 			if old := d.Terms; old != nil {
 				if err = j.inherit(*old); err != nil {
@@ -356,10 +390,24 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		}
 		work := *j
 		if work.transitionTerms(resumeTerms) == prepareCSV && work.needsAssessment(items) {
-			work.transitionTerms(expiredProof)
+			work.transitionTerms(reconcileTerms)
 		}
 		if work.transitionTerms(resumeTerms) != prepareCSV {
 			return c.csvTermsStep(ctx, i, sum, d, items, work, prev)
+		}
+		if gate := work.budget(d); gate.Action() == orchestration.Stop {
+			return c.csvTermsFailure(ctx, i, sum, d, work, gate.Diagnosis())
+		}
+		// Fence READY against a practice change even if the catalog is unchanged.
+		if err = c.checkCSV(ctx, i, s, sum); err == nil {
+			var version int64
+			version, err = c.termsPracticeVersion(ctx, i, sum, d, s.CSV.Pin, prev)
+			if err == nil && version != j.OwnerVersion {
+				err = ErrTableAssessBindingStale
+			}
+		}
+		if err != nil {
+			return c.csvTermsFailure(ctx, i, sum, d, *j, err)
 		}
 		cmd = &j.Command
 		intent = j.Intent
@@ -414,6 +462,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				if j := d.Terms; j != nil {
 					rev.Started, rev.Attempts = j.Started, j.Attempts
 					rev.AssessmentRevision = j.AssessmentRevision
+					rev.TermHistory, rev.Recoveries = j.History, j.Recoveries
 					rev.OwnerVersion = max(rev.OwnerVersion, j.OwnerVersion)
 				}
 			}
@@ -577,8 +626,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				if liveCSV(s.CSV) && rev.Reading != nil {
 					key := csvCommandKey([]any{"CSV_STALE", s.ID, rev.CommandKey, pin.Catalog, pin.Generation})
 					rev.Terms = newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
-					rev.Terms.Serial, rev.Terms.AssessmentRevision = 1, rev.AssessmentRevision
-					rev.Terms.transitionTerms(successor)
+					rev.Terms.restoreRevision(rev)
+					rev.Terms.Serial = 1
+					rev.Terms.transitionTerms(reconcileTerms)
 				}
 			}
 		}
@@ -896,7 +946,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	// Just one fresh pin after the read-only checks, including on resume.
 	verifyErr := err
 	if err = c.checkCSV(ctx, i, s, sum); err != nil {
-		if liveCSV(s.CSV) && errors.Is(verifyErr, errCSVPublicationGone) {
+		if liveCSV(s.CSV) {
 			err = propagationDelay(err)
 		}
 		// A changed pin invalidates the prepared basis. Only an unsent
@@ -905,12 +955,10 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			rev.refuse(TableAssessBindingStale)
 			key := csvCommandKey([]any{"CSV_UNSENT", s.ID, rev.CommandKey, rev.BasisHash})
 			rev.Terms = newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
-			rev.Terms.Serial, rev.Terms.AssessmentRevision = 1, rev.AssessmentRevision
-			event := successor
-			if errors.Is(verifyErr, errCSVPublicationGone) {
-				event = referenceGone
-			}
-			rev.Terms.transitionTerms(event)
+			rev.Terms.restoreRevision(rev)
+			rev.Terms.Serial = 1
+			rev.Terms.RequireSuccessor = errors.Is(verifyErr, errCSVPublicationGone)
+			rev.Terms.transitionTerms(reconcileTerms)
 			if _, e := persist(); e != nil {
 				return CSVRevision{}, e
 			}
@@ -921,7 +969,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	if verifyErr != nil {
 		return failure(verifyErr, orchestration.OwnerObservation{})
 	}
-	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1, Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.Attempts+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}
+	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1, Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.sessionAttempts()+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}
 	dispatch := orchestration.DecideAttempt(gate)
 	action := dispatch.Action()
 	if action == orchestration.ReadReceipt {

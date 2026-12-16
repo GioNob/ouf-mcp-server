@@ -559,8 +559,9 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		key = uuid.NewString()
 	}
 	invocation := orchestration.Invocation{
-		CSVReviewAttempt: w.csvReviewAttempt,
-		LookupOnly:       lookupOnly, CSVPublication: csvPublication, TableContext: tc, Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
+		CSVReviewAttempt:  w.csvReviewAttempt,
+		CSVReviewRecovery: w.csvReviewRecovery,
+		LookupOnly:        lookupOnly, CSVPublication: csvPublication, TableContext: tc, Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
 		Owner: cap.Owner, OperationClass: cap.OperationClass, GatewayBindingRef: cap.GatewayBindingRef, Arguments: raw, IdempotencyKey: key,
 		CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold,
 		BudgetProfile: budgetProfile, Timeout: min(batchCallTime, time.Duration(cost.HardMaxElapsedMs)*time.Millisecond),
@@ -592,7 +593,8 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 	result, err := w.Service.Call(ctx, invocation)
 	result.Decision = orchestration.DecideAttempt(orchestration.AttemptEvent{
 		Operation: orchestration.ReadOwner, Result: result, Err: err, Clock: w.now,
-		Historical: start.CSV == nil, HistoricalReadFailure: historicalReadFailure,
+		TermsReceipt: w.termsReceipt && tool == "semantic.proposal.read",
+		Historical:   start.CSV == nil, HistoricalReadFailure: historicalReadFailure,
 	})
 	switch result.Decision.Action() {
 	case orchestration.Proceed, orchestration.Accept:
@@ -606,19 +608,30 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 // transport slot. Each invocation still checks policy and the same epoch.
 func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invocation, op orchestration.AttemptOperation) (orchestration.Result, error) {
 	end := w.now().Add(batchBudget)
-	for n := 1; ; n++ {
+	// A negative receipt advances the journal past an uncertain admission.
+	// Keep the existing adoption namespace, including older 429 chains.
+	first := max(1, in.CSVReviewAttempt)
+	for n := first; ; n++ {
 		if len(in.TableContext) > 0 {
-			in.CSVSemanticAttempt = n
+			if in.CSVReviewRecovery != "" {
+				in.CSVReviewAttempt = n
+			} else {
+				in.CSVSemanticAttempt = n
+			}
 			in.CSVSemanticBackoff = batchBackoff(n)
 		}
 		result, err := w.Service.Call(ctx, in)
+		result.CSVSemanticAttempt = n
 		obs := result.Observation
-		if n == 1 && !obs.At.IsZero() {
+		// A renewed journal already bounds its read-only lookup by the
+		// current session. A historic dispatch deadline governs sends.
+		if n == first && !obs.At.IsZero() && !w.termsLookup {
 			end = obs.At.Add(batchBudget)
 		}
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{
 			Operation: op, Result: result, Err: err, Clock: w.now, LeaseUntil: w.AdoptionLeaseUntil, Historical: len(in.TableContext) == 0, Reopening: in.LookupOnly,
-			Number: n, Limit: MaxRetryAttempts, Deadline: end, Timeout: in.Timeout,
+			TermsLookup: w.termsLookup,
+			Number:      n, Limit: MaxRetryAttempts, Deadline: end, Timeout: in.Timeout,
 		})
 		result.Decision = decision
 		result.Observation = decision.Observation()

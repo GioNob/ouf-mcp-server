@@ -54,6 +54,9 @@ func CSVCorrection(code string) string {
 
 // Only the checkpoint bound to this batch supplies the final selectors.
 func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (string, Object) {
+	if r.State == "HELD" && r.Terms != nil && r.Terms.RecoveryKey() != "" {
+		return "BLOCKED", e.CSVTermAlternatives(analysis.TableDraft{AnalysisID: id, Revision: r.Revision, Terms: r.Terms})
+	}
 	if r.State == "CSV_TERMS" && r.Terms != nil {
 		return "TERMS", e.csvTermsNext(id, r, end)
 	}
@@ -73,7 +76,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 				return "BLOCKED", BatchBlock(r.Reasons[0])
 			}
 		}
-		if r.State == "HELD" && len(r.Reasons) > 0 && r.Reasons[0] == "RETRY_BUDGET_EXHAUSTED" {
+		if r.State == "HELD" && len(r.Reasons) > 0 && r.Reasons[0] == orchestration.AttemptBudgetCode {
 			reason = r.Reasons[0]
 			msg = "Il tempo o i tentativi disponibili sono esauriti. Una persona autorizzata può verificare la pratica nella THS."
 		}

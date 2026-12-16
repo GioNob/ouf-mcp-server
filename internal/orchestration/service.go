@@ -236,6 +236,16 @@ func ValidHandoffIssue(identity Identity, operation, key string, raw json.RawMes
 		len(key) == 36 && uuid.Validate(key) == nil && json.Unmarshal(raw, &args) == nil && len(args) == 1 && args["commandKey"] == key
 }
 
+const csvReviewSlots = 128
+
+// CSVReviewSlot maps a cumulative transport position to the bounded
+// admission namespace of a persisted human recovery. Slot zero is the
+// first dispatch and uses the original namespace.
+func CSVReviewSlot(position, recoveries int) (number, session int, ok bool) {
+	session = position / csvReviewSlots
+	return position%csvReviewSlots + 1, session, position >= 0 && session <= recoveries
+}
+
 type Invocation struct {
 	LookupOnly         bool
 	CSVPublication     bool
@@ -245,6 +255,7 @@ type Invocation struct {
 	CSVCreateBackoff   time.Duration
 	CSVSemanticAttempt int
 	CSVReviewAttempt   int
+	CSVReviewRecovery  string
 	CSVSemanticBackoff time.Duration
 	TableContext       json.RawMessage
 	BindFileReview     func(json.RawMessage) (json.RawMessage, error)
@@ -282,6 +293,7 @@ type Invocation struct {
 	Upload                                                                   *UploadStream
 }
 type Result struct {
+	CSVSemanticAttempt  int // last admission visited in a Semantic attempt chain
 	Decision            Decision
 	Observation         OwnerObservation
 	RetryAfter          string
@@ -472,10 +484,15 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	admissionKey := in.IdempotencyKey
 	if n := in.CSVReviewAttempt; n != 0 {
 		var a struct{ CommandKey string }
-		if n < 1 || n > 128 || in.Owner != "semantic" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &a) != nil || a.CommandKey != in.IdempotencyKey || uuid.Validate(a.CommandKey) != nil {
+		if n < 1 || n > csvReviewSlots || in.Owner != "semantic" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &a) != nil || a.CommandKey != in.IdempotencyKey || uuid.Validate(a.CommandKey) != nil {
 			return Result{}, ErrUnauthorized
 		}
-		if n > 1 {
+		if in.CSVReviewRecovery != "" {
+			if uuid.Validate(in.CSVReviewRecovery) != nil {
+				return Result{}, ErrUnauthorized
+			}
+			admissionKey = "csv-review:" + in.CSVReviewRecovery + ":" + strconv.Itoa(n) + ":" + a.CommandKey
+		} else if n > 1 {
 			admissionKey = "csv-review:" + strconv.Itoa(n) + ":" + a.CommandKey
 		}
 	}

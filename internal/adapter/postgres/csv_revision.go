@@ -91,9 +91,16 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 	if !csvCanSave(head, prev, next) || next.ReplacementPin != nil && (next.State != "STALE" || !current.Start.CSVSuccessor(*next.ReplacementPin) || next.PreviousPin == nil || analysis.Digest(*next.PreviousPin) != analysis.Digest(current.Start.CSV.Pin)) {
 		return analysis.ErrConflict
 	}
+	if current.Terms != nil && (d.Terms == nil || d.Terms.Serial != current.Terms.Serial) {
+		return analysis.ErrConflict
+	}
 	if next.NewProposal() {
-		if current.Terms != nil && (current.Terms.Stage != "READY" || current.Terms.Command.CommandKey != next.CommandKey || current.Terms.Intent != next.Intent) {
-			return analysis.ErrConflict
+		if j := current.Terms; j != nil {
+			if j.Stage != "READY" || j.Command.CommandKey != next.CommandKey || j.Intent != next.Intent || j.OwnerVersion != next.OwnerVersion || j.Attempts != next.Attempts || !j.Started.Equal(next.Started) {
+				return analysis.ErrConflict
+			}
+			// Copy from the fenced journal in the same transaction that clears it.
+			next.TermHistory, next.Recoveries = j.History, j.Recoveries
 		}
 		// The local sequence includes refused commands. Their owner revision
 		// is still available for the correction. Keep every consumed key.

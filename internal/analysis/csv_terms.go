@@ -117,8 +117,16 @@ type CSVTermUse struct {
 type CSVTerms struct {
 	Search                                                        *TableWorkState `json:"-"`
 	PlanOption                                                    *CSVReading     `json:"-"`
-	CheckPin                                                      bool
+	Detached                                                      bool
+	Pending, StoppedAt                                            string
+	Recheck                                                       *CSVTerms `json:",omitempty"`
+	ContextTarget                                                 string    `json:",omitempty"`
+	Parents                                                       []string  `json:",omitempty"`
+	Partial                                                       map[int]CSVTermUse
+	History                                                       map[string]CSVTermBatch
+	Recoveries                                                    []CSVTermRecovery
 	LookupAdoption, RequireSuccessor                              bool
+	Confirmed                                                     bool `json:",omitempty"`
 	Obsolete                                                      []CSVTermUse
 	Expired                                                       []CSVTermUse
 	ExpiredID, ExpiredVersion                                     string
@@ -197,6 +205,23 @@ func csvPlanTerms(m RowModel, groups []CSVGroup) ([]string, map[string]string, e
 			add(leaf.Target["propertyIri"], "PROPERTY")
 		}
 	}
+	for _, raw := range m.Plan.ValueMaps {
+		var mapp struct {
+			ValueMapRef string
+			Definition  struct{ Entries []struct{ Concept string } }
+		}
+		if json.Unmarshal(raw, &mapp) != nil {
+			return nil, nil, ErrInvalid
+		}
+		id, ok := strings.CutSuffix(mapp.ValueMapRef, "@"+m.Catalog.PublicationSetID)
+		if !ok || m.Catalog.PublicationSetID == "" {
+			return nil, nil, ErrInvalid
+		}
+		add(id, "VALUE_MAP")
+		for _, entry := range mapp.Definition.Entries {
+			add(entry.Concept, "CONCEPT")
+		}
+	}
 	if !valid || len(kinds) > 512 {
 		return nil, nil, ErrInvalid
 	}
@@ -213,6 +238,8 @@ func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, er
 	b := d.Start.CSV
 	var m RowModel
 	m.Plan.Roots = map[string]string{"record": d.RowClass.ClassRef, "dataset": csvDataset}
+	m.Catalog = b.Pin.Catalog
+	m.Plan.ValueMaps = j.Command.Reading.ValueMaps
 	if nodes := j.Command.Reading.Nodes; len(nodes) > 0 && json.Unmarshal(nodes, &m.Plan.Nodes) != nil {
 		return nil, ErrInvalid
 	}
@@ -469,13 +496,13 @@ func (j *CSVTerms) finishAssessment(d TableDraft, items []TableReviewItem) error
 			}
 		}
 		collected := j.Retained
-		if j.Added > 0 {
-			collected = j.Missing[:j.Added]
+		if j.Added > 0 || len(j.Obsolete) > 0 {
+			collected = slices.Concat(j.Missing[:j.Added], j.Obsolete)
 		}
 		if err := j.restoreCollection(fresh.Missing, collected); err != nil {
 			return err
 		}
-		j.Retained = nil
+		j.Retained = slices.Clone(collected)
 		if len(j.Missing) > 0 || len(j.Obsolete) > 0 || j.ExpiredID != "" {
 			j.checkRefusals()
 			if j.Stage == "CHANGE" {
@@ -501,7 +528,7 @@ func CSVCanSave(head, prev *CSVRevision, next CSVRevision) bool {
 		return false
 	}
 	if next.NewProposal() {
-		return CSVEditable(head.State) && next.Revision == head.NextRevision() && next.CommandKey != head.CommandKey && (next.OwnerVersion == head.OwnerVersion || (head.State == "STALE" || head.State == CSVRefused && len(head.Reasons) == 1 && head.Reasons[0] == TableAssessBindingStale) && head.Reading != nil && next.OwnerVersion > head.OwnerVersion)
+		return CSVEditable(head.State) && next.Revision == head.NextRevision() && next.CommandKey != head.CommandKey && (next.OwnerVersion == head.OwnerVersion || head.State == "STALE" && head.Reading != nil && next.OwnerVersion > head.OwnerVersion)
 	}
 	return head.CanAdvance(next)
 }

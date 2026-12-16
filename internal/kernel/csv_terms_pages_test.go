@@ -155,4 +155,24 @@ func TestCSVLiveRefusalThroughDraftPages(t *testing.T) {
 	if len(options) != 1 || args["rowAction"] != "PROPOSE" || args["expectedRevision"] != d.Revision || args["commandKey"] == j.Command.CommandKey || !s.valid("source.analysis.decide", args) {
 		t.Fatal("plan correction", options)
 	}
+	// Exhaustion exposes a schema-valid, explicit choice even when the
+	// ordinary automatic poll deadline has passed.
+	j.Stage, j.Reason, j.Command.Reading = "HELD", orchestration.AttemptBudgetCode, *j.PlanOption
+	j.Intent = analysis.Digest(j.Command)
+	rev := analysis.CSVRevision{State: "HELD", Terms: j, Revision: d.Revision, Reasons: []string{j.Reason}}
+	_, step = s.engine(ctx).CSVNext(id, analysis.CSVPin{}, rev, time.Now().Add(-time.Hour))
+	options, ok := step["alternatives"].([]nextstep.Object)
+	if step["action"] != "BLOCKED" || !ok || len(options) != 1 || options[0]["arguments"] == nil {
+		t.Fatal("missing explicit recovery", step)
+	}
+	args = options[0]["arguments"].(nextstep.Object)
+	if !s.valid("source.analysis.decide", args) || args["commandKey"] != j.RecoveryKey() || args["commandKey"] == j.Command.CommandKey || analysis.Digest(args["csvPlan"]) != analysis.Digest(j.Command.Reading) {
+		t.Fatal("invalid recovery", args)
+	}
+	j.Reason = "ANALYSIS_REVISION_CONFLICT"
+	_, step = s.engine(ctx).CSVNext(id, analysis.CSVPin{}, rev, time.Now().Add(time.Hour))
+	if choices, _ := step["alternatives"].([]nextstep.Object); len(choices) != 1 || choices[0]["action"] != "WAIT_FOR_HUMAN" {
+		t.Fatal("foreign practice resumed")
+	}
+
 }

@@ -1,8 +1,10 @@
 package analysis
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -13,7 +15,10 @@ import (
 	"github.com/google/uuid"
 )
 
+var errLiveCrash = errors.New("stop before checkpoint")
+
 type liveStore struct {
+	interrupt bool
 	Store
 	draft TableDraft
 	items []TableReviewItem
@@ -24,6 +29,9 @@ func (s *liveStore) CSVSnapshot(context.Context, Scope, string, string) (TableDr
 	return s.draft, s.items, s.rev, nil
 }
 func (s *liveStore) SaveCSVTerms(_ context.Context, _ Scope, _ string, d TableDraft, j CSVTerms) error {
+	if s.interrupt {
+		return errLiveCrash
+	}
 	if old := s.draft.Terms; old != nil && (j.Serial != old.Serial+1 || !j.Started.Equal(old.Started) || j.Attempts < old.Attempts || old.Active() && j.Intent != old.Intent) {
 		return ErrConflict
 	}
@@ -38,6 +46,9 @@ func (s *liveStore) SaveCSVTerms(_ context.Context, _ Scope, _ string, d TableDr
 	return json.Unmarshal(raw, &s.draft.Terms)
 }
 func (s *liveStore) SaveCSV(_ context.Context, _ Scope, _ string, d TableDraft, prev *CSVRevision, next CSVRevision) error {
+	if s.interrupt && next.NewProposal() {
+		return errLiveCrash
+	}
 	if !CSVCanSave(s.rev, prev, next) {
 		return ErrConflict
 	}
@@ -68,12 +79,65 @@ func liveAssessment(iri, property string, active map[string]PublishedMatch) Tabl
 	return TableAssessment{Published: col.Published, Terms: []CSVTerm{root, col}, Verdict: "FIT", AssessRef: col.AssessRef, BindingHash: col.BindingHash, ExpiresAt: time.Now().UTC().Add(10 * time.Minute), Evidence: []json.RawMessage{json.RawMessage("{}")}}
 }
 
+type termTrace struct {
+	stage  string
+	events []string
+}
+
+// Cross every reachable checkpoint with every ordered pair (including
+// repeats). The simulated owners keep their admissions across restarts.
+// Expiry and succession affect only a live card, never a decided one.
+func TestCSVLiveExternalEvents(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	events := []string{"pin", "catalog", "expiry", "successor", "practice", "lost", "restart"}
+	for _, stage := range []string{"PIN", "ASSESS", "CONTEXT", "ADOPT", "VALIDATE", "ADD", "CHECK", "REMOVE", "SUBMIT", "RESUBMIT", "REVIEW", "READY", "CHANGE", "HELD"} {
+		for _, first := range events {
+			for _, second := range append([]string{""}, events...) {
+				trace := termTrace{stage, []string{first}}
+				if second != "" {
+					trace.events = append(trace.events, second)
+				}
+				runCSVLive(t, trace)
+			}
+		}
+	}
+}
+
 func TestCSVLiveRestart(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	runCSVLive(t, termTrace{})
+}
+
+func TestCSVLiveCommandLoss(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	for _, stage := range []string{"ADOPT", "VALIDATE", "ADD", "REMOVE", "SUBMIT", "RESUBMIT"} {
+		for _, events := range [][]string{{"before"}, {"after"}, {"before", "after"}, {"before", "before"}} {
+			runCSVLive(t, termTrace{stage, events})
+		}
+	}
+}
+
+func runCSVLive(t *testing.T, trace termTrace) {
 	active := map[string]PublishedMatch{}
 	var catalog RowCatalog
-	for _, domain := range []string{"Innesto", "Sismogramma", "Chiave", "Ordinaria", "Parziale", "ParzialeConResiduo", "Rifiuto", "Pubblicata", "Conflitto", "Piano", "Scaduta", "Rinnovata", "Bloccata", "Avviso", "Alternativa", "Rimosso", "Concorrente", "INCOMPATIBLE", "INSUFFICIENT_EVIDENCE", "ACTIVE", "UNDER_REVIEW"} {
-		t.Run(domain, func(t *testing.T) {
+	domains := []string{"AssessDue409", "ScadutaPoiBlocked", "GroupOverlap", "Innesto", "Sismogramma", "Chiave", "Ordinaria", "Parziale", "ParzialeConResiduo", "Rifiuto", "Pubblicata", "Conflitto", "Piano", "Scaduta", "Rinnovata", "Bloccata", "Avviso", "Alternativa", "Rimosso", "Concorrente", "INCOMPATIBLE", "INSUFFICIENT_EVIDENCE", "ACTIVE", "UNDER_REVIEW"}
+	generated := trace.stage != ""
+	if generated {
+		switch trace.stage {
+		case "REMOVE":
+			domains = []string{"Rimosso"}
+		case "CHANGE", "RESUBMIT":
+			domains = []string{"Scaduta"}
+		default:
+			domains = []string{"Generata"}
+		}
+	}
+	for _, domain := range domains {
+		name := domain
+		if generated {
+			name = trace.stage + "/" + strings.Join(trace.events, "-")
+		}
+		t.Run(name, func(t *testing.T) {
 			partial := domain == "Parziale" || domain == "ParzialeConResiduo"
 			d, items, snap, i, ctx := interactiveCSV(t)
 			_, _, reading := csvFixture(t)
@@ -86,10 +150,10 @@ func TestCSVLiveRestart(t *testing.T) {
 			// Retain the canonical source shape but vary the complete CSV
 			// projection, observed header and file identity between domains.
 			src := previewObject(d.Start.CSV.Source)
-			projection, observed := src["projection"].(csvObject), src["observed"].(csvObject)
+			projection, sourceObserved := src["projection"].(csvObject), src["observed"].(csvObject)
 			for n, field := range []string{"sigla", "misura", "nota"} {
 				name := field + domain
-				for _, section := range []csvObject{projection, observed} {
+				for _, section := range []csvObject{projection, sourceObserved} {
 					columns := section["columns"].(csvObject)
 					columns[name] = columns[items[n].Name]
 					delete(columns, items[n].Name)
@@ -100,7 +164,7 @@ func TestCSVLiveRestart(t *testing.T) {
 			reading.Key = []string{items[0].Name}
 			reading.Grain = "Una riga per " + domain
 			d.Start.CSV.Pin.FileHash = "sha256:" + Digest(domain+"-file")
-			observed["fileHash"] = d.Start.CSV.Pin.FileHash
+			sourceObserved["fileHash"] = d.Start.CSV.Pin.FileHash
 			src["schemaHash"], _ = rowHash(csvObject{"schemaVersion": src["schemaVersion"], "projection": projection})
 			d.Start.CSV.Pin.ProfileHash, _ = rowHash(src)
 			d.Start.CSV.Source, _ = json.Marshal(src)
@@ -124,7 +188,7 @@ func TestCSVLiveRestart(t *testing.T) {
 				publish(root)
 				publish(props[map[string]int{"Chiave": 1, "Ordinaria": 0, "Rifiuto": 0}[domain]])
 			}
-			if domain == "Rimosso" {
+			if generated || domain == "GroupOverlap" || domain == "Rimosso" || domain == "ScadutaPoiBlocked" {
 				publish(root)
 				publish(props[0])
 			}
@@ -236,6 +300,12 @@ func TestCSVLiveRestart(t *testing.T) {
 			changedBeforeSend := false
 			var initial time.Time
 			ownerVersion := int(d.Start.CSV.PracticeVersion)
+			var corrected TableDisposition
+			if domain == "GroupOverlap" {
+				corrected = items[1].Disposition
+				items[1].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "misura non pertinente"}
+				approved = true
+			}
 			if domain == "Bloccata" {
 				ownerVersion += 2
 				store.rev = &CSVRevision{CommandKey: uuid.NewString(), Revision: 1, Serial: 4, OwnerVersion: int64(ownerVersion), State: "BLOCKED", Delivery: CSVReceived, BasisHash: "sha256:" + Digest(domain), Started: time.Now().UTC(), Reading: &reading}
@@ -252,9 +322,55 @@ func TestCSVLiveRestart(t *testing.T) {
 			next := practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")
 			assessmentReplay := false
 			pending := map[string]PublishedMatch{}
+			var armed, exhausted bool
+			var observed, lastFault, cycle int
+			var event, manifested string
+			var timeout *orchestration.GatewayRequest
+			var latest csvObject
+			var ownerRevision int64
+			var ownerBasis string
+			practiceState := "PINNED"
+			effects := map[string]bool{}
+			// An event is consumed only by the owner operation that can
+			// expose it. The next event cannot fire in this same CSVStep.
+			manifestEvent := func(name string) {
+				if event != name || manifested != "" {
+					t.Fatal("unexpected observation", name, event)
+				}
+				manifested = name
+				event = ""
+			}
+			var decisions = map[string]csvObject{}
+			var mutations = map[string]string{}
 			bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 				args := previewObject(r.Arguments)
 				j := store.draft.Terms
+				if generated && j != nil && !j.Effect.Sent && (j.Stage == "ADOPT" || j.Stage == "SUBMIT" || j.Stage == "RESUBMIT" || j.Stage == "ADD" || j.Stage == "REMOVE" || j.Stage == "VALIDATE") && r.RowOperation == 0 && r.CapabilityID != csvRead {
+					if trace.stage == "HELD" && !exhausted && j.Stage == "ADOPT" {
+						exhausted = true
+						return semanticProblem(429, "RATE_LIMITED"), nil
+					}
+					if timeout != nil && timeout.CapabilityID == r.CapabilityID {
+						if timeout.IdempotencyKey != r.IdempotencyKey || timeout.RequestHash != r.RequestHash || timeout.AttemptID == r.AttemptID || !bytes.Equal(timeout.Arguments, r.Arguments) || !bytes.Equal(timeout.TableContext, r.TableContext) {
+							t.Fatal("changed retry")
+						}
+						timeout = nil
+					}
+					if event == "before" || event == "lost" && (j.Stage == "SUBMIT" || j.Stage == "RESUBMIT") {
+						manifestEvent(event)
+						timeout = &r
+						return semanticProblem(504, "GATEWAY_TIMEOUT"), nil
+					}
+					scope := j.Stage + fmt.Sprint(cycle)
+					if j.Stage == "RESUBMIT" {
+						scope += j.ExpiredID
+					}
+					if prev := mutations[scope]; prev != "" || effects[r.IdempotencyKey] {
+						t.Fatal("duplicate effect", scope)
+					}
+					mutations[scope] = r.IdempotencyKey
+					effects[r.IdempotencyKey] = true
+				}
 				reply := func(v any) (orchestration.GatewayResponse, error) {
 					raw, _ := json.Marshal(v)
 					if j != nil && !j.Effect.Sent && (j.Stage == "ADOPT" || j.Stage == "VALIDATE") {
@@ -265,8 +381,23 @@ func TestCSVLiveRestart(t *testing.T) {
 				switch r.RowOperation {
 				case orchestration.RowPin:
 					pins++
+					if event == "pin" || event == "catalog" {
+						pin.Version++
+						ownerVersion++
+						practiceState = "STALE"
+						if event == "catalog" {
+							catalog.PublicationSetID = uuid.NewString()
+							catalog.Hash = "sha256:" + Digest(pin.Version)
+							pin.Catalog = catalog
+							for id, p := range active {
+								p.PublicationSetID = catalog.PublicationSetID
+								active[id] = p
+							}
+						}
+						manifestEvent(event)
+					}
 					if inFlight {
-						if stalePins == 0 || domain == "Conflitto" && stalePins < conflicts {
+						if stalePins == 0 || domain == "AssessDue409" && stalePins < 2 || domain == "Conflitto" && stalePins < conflicts {
 							stalePins++
 							return semanticProblem(409, "ROW_STALE_VERSION"), nil
 						}
@@ -287,11 +418,17 @@ func TestCSVLiveRestart(t *testing.T) {
 					return reply(verified)
 				case orchestration.RowPropose:
 					proposals++
+					if generated {
+						if store.rev.Revision != ownerRevision+1 || (previewObject(store.rev.Basis)["plan"].(csvObject)["change"] != nil) != (practiceState == "CHANGES_REQUESTED") {
+							t.Fatal("owner revision or CHANGE_NOT_REQUESTED")
+						}
+						ownerRevision, ownerBasis, practiceState = store.rev.Revision, store.rev.BasisHash, "VERIFYING"
+					}
 					var model struct{ Plan ownerPlan }
 					if json.Unmarshal(store.rev.Basis, &model) != nil {
 						t.Fatal("basis")
 					}
-					required, err := model.Plan.required()
+					required, err := model.Plan.required(pin.Catalog.PublicationSetID)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -300,6 +437,9 @@ func TestCSVLiveRestart(t *testing.T) {
 					}
 					if !approved || fmt.Sprint(args["expectedVersion"]) != fmt.Sprint(ownerVersion) {
 						t.Fatalf("bad proposal %v", args["expectedVersion"])
+					}
+					if domain == "GroupOverlap" && proposals == 1 {
+						return semanticProblem(422, "GROUP_OVERLAP"), nil
 					}
 					ownerVersion++
 					verified = nil
@@ -313,15 +453,35 @@ func TestCSVLiveRestart(t *testing.T) {
 					}
 					if pin.Version == 1 {
 						view["state"] = "PINNED"
+						if store.rev != nil && store.rev.State == "BLOCKED" {
+							view["state"] = "BLOCKED"
+						}
+					}
+					if generated {
+						if event == "practice" {
+							ownerVersion++
+							practiceState = "STALE"
+							manifestEvent(event)
+						}
+						view["state"], view["version"], view["lockVersion"], view["revision"] = practiceState, ownerVersion, ownerVersion, ownerRevision
+						if ownerRevision > 0 {
+							view["basisHash"] = ownerBasis
+						}
 					}
 					if store.rev != nil && store.rev.State == "VERIFYING" {
 						if verified == nil {
 							ownerVersion++
-							verified = previewObject(csvReply(t, store.draft.Start, *store.rev, true))
+							pass := (!generated || observed == len(trace.events)) && (domain != "ScadutaPoiBlocked" || proposals != 1)
+							verified = previewObject(csvReply(t, store.draft.Start, *store.rev, pass))
 							verified["next"] = practiceDone("ROW_MODEL_RECORDED", "Verifica della tabella.")
 							verified["version"] = ownerVersion
 						}
-						view["state"], view["version"], view["lockVersion"] = "VERIFIED", ownerVersion, ownerVersion
+						practiceState = "VERIFIED"
+						if verified["state"] == "BLOCKED" {
+							practiceState = "BLOCKED"
+							view["rules"] = verified["model"].(csvObject)["result"].(csvObject)["rules"]
+						}
+						view["state"], view["version"], view["lockVersion"] = practiceState, ownerVersion, ownerVersion
 						view["receiptRef"], view["configurationHash"] = verified["verifiedReceiptRef"], "sha256:"+Digest(verified["model"])
 					}
 					if store.rev != nil && (store.rev.State == "PASS" || store.rev.State == "VERIFYING") {
@@ -365,16 +525,28 @@ func TestCSVLiveRestart(t *testing.T) {
 						t.Fatal("command replay instead of receipt")
 					}
 					if j.Stage == "ADOPT" || j.Stage == "VALIDATE" {
+						if args["commandKey"] != j.Effect.CommandKey {
+							t.Fatal("wrong receipt key")
+						}
+						if timeout != nil {
+							return semanticProblem(404, "PROPOSAL_RECEIPT_NOT_FOUND"), nil
+						}
 						return reply(receiptObservation(j.Stage, receipt, validated))
 					}
 					switch j.Stage {
 					case "REMOVE":
+						if timeout != nil && args["reviewBatchId"] == rest {
+							return reply(reviewPage(d.AnalysisID, rest, "COLLECTING", "", end, residual, "", 0, limit, "", 0))
+						}
 						if args["reviewBatchId"] != rest || removed != 1 || len(residual) != 0 {
 							t.Fatal("not reading the removed collection")
 						}
 						return reply(reviewPage(d.AnalysisID, rest, "DISCARDED", "", end, nil, "", 0, limit, "", 0))
 					case "RESUBMIT":
-						if args["reviewBatchId"] != oldBatch || renewals != 1 {
+						if generated && timeout != nil {
+							return reply(firstDecision)
+						}
+						if args["reviewBatchId"] != oldBatch || !generated && renewals != 1 {
 							t.Fatal("missing parent read")
 						}
 						return reply(reviewPage(d.AnalysisID, oldBatch, "EXPIRED", "", expiredAt, card, "", 0, limit, "", 0, batch))
@@ -382,8 +554,14 @@ func TestCSVLiveRestart(t *testing.T) {
 						if args["reviewContextRef"] != d.AnalysisID {
 							t.Fatal("missing context")
 						}
+						if timeout != nil && len(collection) == 0 {
+							return reply(reviewPage(d.AnalysisID, "", "NONE", "", end, nil, "", 0, limit, "", 0))
+						}
 						return reply(reviewPage(d.AnalysisID, batch, "COLLECTING", "", end, collection, "", 0, limit, "", 0))
 					case "SUBMIT":
+						if generated && timeout != nil {
+							return reply(reviewPage(d.AnalysisID, batch, "COLLECTING", "", end, collection, "", 0, limit, "", 0))
+						}
 						if args["reviewBatchId"] != batch {
 							t.Fatal("wrong submitted batch")
 						}
@@ -397,11 +575,17 @@ func TestCSVLiveRestart(t *testing.T) {
 					if args["reviewBatchId"] != nil && args["reviewBatchId"] != oldBatch {
 						t.Fatal("foreign parent")
 					}
-					if domain == "Conflitto" && adds > 0 {
+					if args["reviewBatchId"] != nil {
+						return reply(firstDecision)
+					}
+					if len(collection) > 0 && (generated || domain == "Conflitto") {
 						return reply(reviewPage(d.AnalysisID, batch, "COLLECTING", "", end, collection, "", 0, limit, "", 0))
 					}
 					if len(residual) > 0 {
 						return reply(reviewPage(d.AnalysisID, rest, "COLLECTING", "", end, residual, "", 0, limit, "", 0))
+					}
+					if generated && latest != nil {
+						return reply(latest)
 					}
 					if firstDecision != nil {
 						return reply(firstDecision)
@@ -472,7 +656,7 @@ func TestCSVLiveRestart(t *testing.T) {
 					}
 					body = reviewPage(d.AnalysisID, j.BatchID, "COLLECTING", "", end, collection, "", j.Offset, limit, "", 0)
 				case "RESUBMIT":
-					if args["batchAction"] != "RESUBMIT" || args["reviewBatchId"] != oldBatch || renewals > 0 {
+					if args["batchAction"] != "RESUBMIT" || args["reviewBatchId"] != oldBatch || !generated && renewals > 0 {
 						t.Fatal("wrong resubmission")
 					}
 					renewals++
@@ -495,16 +679,27 @@ func TestCSVLiveRestart(t *testing.T) {
 						}
 						return reply(reviewPage(d.AnalysisID, j.BatchID, "UNDER_REVIEW", "", end, terms, "", 0, limit, rest, len(j.Missing)-stop))
 					}
-					if (domain == "Scaduta" || domain == "Rinnovata" || domain == "Alternativa" || domain == "Concorrente") && oldBatch == "" {
+					if generated && decisions[j.BatchID] != nil {
+						return reply(decisions[j.BatchID])
+					}
+					if event == "expiry" || event == "successor" || (domain == "ScadutaPoiBlocked" || domain == "Scaduta" || domain == "Rinnovata" || domain == "Alternativa" || domain == "Concorrente") && oldBatch == "" {
 						collection = nil
 						oldBatch = batch
 						expiredAt = time.Now().UTC().Add(-time.Minute)
 						firstDecision = reviewPage(d.AnalysisID, batch, "EXPIRED", "", expiredAt, terms, "", 0, limit, "", 0)
-						if domain == "Rinnovata" {
+						if domain == "Rinnovata" || event == "successor" {
 							batch = uuid.NewString()
-							firstDecision["successorBatchId"] = batch
-							firstDecision["allowedActions"] = []string{"NONE"}
+							firstDecision = reviewPage(d.AnalysisID, oldBatch, "EXPIRED", "", expiredAt, terms, "", 0, limit, "", 0, batch)
+							latest = reviewPage(d.AnalysisID, batch, "UNDER_REVIEW", "", end, terms, "", 0, limit, "", 0)
+						} else {
+							latest = firstDecision
 						}
+						if generated && (event == "expiry" || event == "successor") {
+							manifestEvent(event)
+						}
+						return reply(firstDecision)
+					}
+					if generated && oldBatch != "" && j.BatchID == oldBatch {
 						return reply(firstDecision)
 					}
 					if oldBatch != "" && j.BatchID != batch {
@@ -538,11 +733,25 @@ func TestCSVLiveRestart(t *testing.T) {
 
 					approved = reject == "" && stop == len(j.Missing)
 					body = reviewPage(d.AnalysisID, j.BatchID, "DECIDED", catalog.PublicationSetID, end, terms, reject, j.Offset, limit, rest, len(j.Missing)-stop)
+					decisions[j.BatchID] = body
+					latest = body
+					practiceState = "STALE"
 					if reject != "" {
 						firstDecision = body
 						residual = append(residual, collection...)
 					}
 				case "ASSESS":
+					if domain == "AssessDue409" && conflicts == 0 {
+						conflicts++
+						inFlight = true
+						catalog.Hash = "sha256:" + Digest(domain)
+						catalog.PublicationSetID = uuid.NewString()
+						for id, p := range active {
+							p.PublicationSetID = catalog.PublicationSetID
+							active[id] = p
+						}
+						return semanticProblem(409, "SEM_ASSESS_BINDING_STALE"), nil
+					}
 					if domain == "INCOMPATIBLE" || domain == "INSUFFICIENT_EVIDENCE" {
 						return reply(csvObject{"verdict": domain, "assessRef": uuid.NewString(), "bindingHash": Digest(domain), "expiresAt": end, "gaps": []string{"DOMAIN"}, "reasonCodes": []string{"DOMAIN_MISMATCH"}})
 					}
@@ -562,8 +771,55 @@ func TestCSVLiveRestart(t *testing.T) {
 				}
 				return reply(body)
 			}
-			for range 80 {
-				store.restart(t)
+			owner := bridge.execute
+			bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				beforePin, beforeVersion := pin, ownerVersion
+				response, err := owner(r)
+				if !generated || err != nil {
+					return response, err
+				}
+				if manifested != "" && response.Status == 200 {
+					// Verify what crossed the gateway, independently of
+					// the flag that requested a fault.
+					switch manifested {
+					case "pin", "catalog":
+						if r.RowOperation == orchestration.RowPin {
+							var got CSVPin
+							if json.Unmarshal(response.Body, &got) != nil || got.Version <= beforePin.Version || manifested == "catalog" && got.Catalog == beforePin.Catalog {
+								t.Fatal("unchanged pin")
+							}
+						}
+					case "practice":
+						if r.CapabilityID == csvRead && (ownerVersion <= beforeVersion || previewObject(response.Body)["state"] != "STALE") {
+							t.Fatal("unchanged practice")
+						}
+					case "expiry", "successor":
+						page := previewObject(response.Body)
+						if page["state"] != "EXPIRED" || page["reviewBatchId"] != oldBatch || (manifested == "successor") != (page["successorBatchId"] == batch) || decisions[oldBatch] != nil {
+							t.Fatal("not a live card transition")
+						}
+					}
+				}
+				if event == "restart" && response.Status == 200 && len(response.Body) > 0 {
+					store.interrupt = true
+				}
+				if (event == "lost" || event == "after" && effects[r.IdempotencyKey]) && response.Status == 200 && len(response.Body) > 0 {
+					manifestEvent(event)
+					if j := store.draft.Terms; j != nil {
+						receipt = saved[j.Stage]
+					}
+					return semanticProblem(504, "GATEWAY_TIMEOUT"), nil
+				}
+				return response, err
+			}
+			const recoveryRounds = 64
+			for round := 0; round < 160; round++ {
+				if !generated {
+					store.restart(t)
+				}
+				if generated && observed == len(trace.events) && round-lastFault > recoveryRounds {
+					t.Fatal("recovery bound exceeded", round)
+				}
 				if j := store.draft.Terms; domain == "Bloccata" && j != nil && j.Stage == "READY" && (store.rev.State != "STALE" || store.rev.OwnerVersion != int64(ownerVersion)) {
 					t.Fatal("unreconciled head")
 				}
@@ -572,14 +828,116 @@ func TestCSVLiveRestart(t *testing.T) {
 				}
 				items = store.items
 				c := Coordinator{Manifest: snap, Store: store, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+				event, manifested = "", ""
+				callsBefore := len(bridge.calls)
+				if j := store.draft.Terms; generated && j != nil {
+					if trace.stage == "HELD" && !exhausted && j.Stage == "ADOPT" {
+						j.Attempts = MaxRetryAttempts - 1
+					}
+					if j.Stage == trace.stage {
+						armed = true
+					}
+					if armed && observed < len(trace.events) {
+						event = trace.events[observed]
+					}
+				}
 				before, _ := json.Marshal(store.draft.Terms)
 				rev, err := c.CSVStep(ctx, i, store.draft.Start, cmd)
+				if errors.Is(err, errLiveCrash) {
+					if !store.interrupt || len(bridge.calls) == callsBefore || priorStage(before) == "" || rev.Terms == nil && rev.State != "" {
+						t.Fatal("unobserved crash")
+					}
+					// The owner retains admissions and receipts. MCP loses
+					// the response and any in-memory page/assessment updates.
+					store.interrupt = false
+					var prior CSVTerms
+					if json.Unmarshal(before, &prior) != nil {
+						t.Fatal("lost prior checkpoint")
+					}
+					if rev.Terms != nil {
+						after := *rev.Terms
+						after.Serial = prior.Serial
+						if Digest(after) == Digest(prior) {
+							t.Fatal("crash lost no work")
+						}
+					} else if prior.Stage != "READY" {
+						t.Fatal("unexpected proposal crash")
+					}
+					receipt = saved[prior.Stage]
+					store.draft.Terms = &prior
+					store.restart(t)
+					manifestEvent("restart")
+					observed++
+					lastFault = round
+					continue
+				}
+				if store.interrupt {
+					t.Fatal("crash failed to interrupt a checkpoint", priorStage(before), err)
+				}
 				if err == nil && cmd != nil && rev.Terms != nil {
 					prior := Digest(store.draft.Terms)
 					calls := len(bridge.calls)
 					replayed, e := c.CSVStep(ctx, i, store.draft.Start, cmd)
 					if e != nil || replayed.Terms == nil || Digest(store.draft.Terms) != prior || len(bridge.calls) != calls {
 						t.Fatal("command replay advanced work", e)
+					}
+				}
+				if generated && err == nil {
+					if manifested != "" {
+						var prior CSVTerms
+						if json.Unmarshal(before, &prior) != nil || len(bridge.calls) == callsBefore || manifested != trace.events[observed] {
+							t.Fatal("missing owner event")
+						}
+						if next := store.draft.Terms; next != nil {
+							if next.Serial <= prior.Serial {
+								t.Fatal("no checkpoint change", manifested)
+							}
+							nextCopy := *next
+							nextCopy.Serial = prior.Serial
+							if Digest(nextCopy) == Digest(prior) {
+								t.Fatal("only serial changed", manifested)
+							}
+						} else if store.rev == nil {
+							t.Fatal("lost progress")
+						}
+						if (manifested == "lost" || manifested == "before" || manifested == "after") && rev.Due.IsZero() && (rev.Terms == nil || !rev.Terms.Effect.Sent) {
+							t.Fatal("lost reply did not interrupt work")
+						}
+						lastFault = round
+						observed++
+					}
+					if rev.State == "HELD" && rev.Terms != nil && rev.Terms.RecoveryKey() != "" && len(rev.Terms.Recoveries) == 0 {
+						if !exhausted || rev.Terms.StoppedAt != "ADOPT" {
+							t.Fatal("unexpected exhaustion")
+						}
+						last := bridge.calls[len(bridge.calls)-1]
+						if last.CapabilityID != "ouf.semantic.discovery.adopt" || bridge.Attempt(uuid.MustParse(last.AttemptID)).Observation.Status != 429 {
+							t.Fatal("no owner refusal")
+						}
+						bridge.Attempt(uuid.MustParse(last.AttemptID)).Observation.Due = time.Now().Add(-time.Second)
+						items[rev.Terms.Missing[rev.Terms.Index].Ordinal].Disposition.Preferred.ExpiresAt = time.Now().Add(-time.Minute)
+						idle, e := c.CSVStep(ctx, i, store.draft.Start, nil)
+						if e != nil || idle.State != "HELD" || idle.Terms.Serial != rev.Terms.Serial {
+							t.Fatal("automatic recovery")
+						}
+						retry := rev.Terms.Command
+						retry.CommandKey = rev.Terms.RecoveryKey()
+						changed := retry
+						changed.Reading.Grain = "altro"
+						if _, e := c.CSVStep(ctx, i, store.draft.Start, &changed); e != ErrKeyReuse {
+							t.Fatal("changed budget intent", e)
+						}
+						cmd = &retry
+						continue
+					}
+					if rev.Terms != nil && Digest(rev.Terms.Command.Reading) != Digest(reading) {
+						t.Fatal("lost reading")
+					}
+					if !rev.Due.IsZero() && rev.Terms != nil {
+						if !rev.Due.After(time.Now()) {
+							t.Fatal("invalid pause")
+						}
+						store.draft.Terms.Due = time.Time{}
 					}
 				}
 				if partial && !lost["ASSESS"] && priorStage(before) == "ASSESS" && err == nil && rev.Terms.Index == 1 {
@@ -590,7 +948,7 @@ func TestCSVLiveRestart(t *testing.T) {
 					}
 					continue
 				}
-				if stage := priorStage(before); err == nil && !lost[stage] && (domain == "Innesto" || domain == "Rimosso" && stage == "REMOVE" || domain == "Scaduta" && stage == "RESUBMIT") {
+				if stage := priorStage(before); !generated && err == nil && !lost[stage] && (domain == "Innesto" || domain == "Rimosso" && stage == "REMOVE" || domain == "Scaduta" && stage == "RESUBMIT") {
 					var prior *CSVTerms
 					if json.Unmarshal(before, &prior) != nil {
 						t.Fatal("checkpoint")
@@ -622,7 +980,7 @@ func TestCSVLiveRestart(t *testing.T) {
 				if err != nil || rev.State == "HELD" {
 					t.Fatalf("domain %s: %v %v prior %s", domain, err, rev.Reasons, priorStage(before))
 				}
-				if rev.Terms != nil && (domain == "Innesto" && rev.Terms.Stage == "SUBMIT" || domain == "Scaduta" && rev.Terms.Stage == "RESUBMIT") && rev.Terms.Effect.Sent && !rev.Due.IsZero() {
+				if !generated && rev.Terms != nil && (domain == "Innesto" && rev.Terms.Stage == "SUBMIT" || domain == "Scaduta" && rev.Terms.Stage == "RESUBMIT") && rev.Terms.Effect.Sent && !rev.Due.IsZero() {
 					// The saved SUBMIT includes Semantic's five-second poll floor.
 					if rev.Attempts != 1 || !rev.Due.After(time.Now()) {
 						t.Fatal("lost poll clock")
@@ -630,7 +988,14 @@ func TestCSVLiveRestart(t *testing.T) {
 					store.draft.Terms.Due = time.Time{}
 				}
 				if rev.Terms != nil && rev.Terms.Stage == "CHANGE" {
-					if (domain == "Scaduta" || domain == "Concorrente" || domain == "Alternativa") && rev.Terms.Reason == "CSV_TERMS_EXPIRED" {
+					if domain == "ScadutaPoiBlocked" && rev.Terms.Reason == "CSV_TERMS_EXPIRED" {
+						items[1].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "misura non pertinente"}
+						approved = true
+						store.draft.Revision++
+						cmd = &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: store.draft.Revision, CommandKey: uuid.NewString(), Reading: reading}
+						continue
+					}
+					if (generated || domain == "Scaduta" || domain == "Concorrente" || domain == "Alternativa") && rev.Terms.Reason == "CSV_TERMS_EXPIRED" {
 						if domain == "Alternativa" {
 							choice := items[1].Disposition.Alternatives[0]
 							sel, ok := rev.Terms.SelectFIT(items[1].Search, choice.AssessRef, time.Now())
@@ -699,7 +1064,7 @@ func TestCSVLiveRestart(t *testing.T) {
 					}
 					items[0].Disposition.Preferred.ExpiresAt = time.Now().Add(-time.Minute)
 				}
-				if inFlight && stalePins > 0 && priorStage(before) == "PIN" {
+				if inFlight && stalePins > 0 && (priorStage(before) == "PIN" || domain == "AssessDue409") {
 					if rev.Terms.Stage != "PIN" || rev.Attempts != stalePins || !rev.Due.After(time.Now()) {
 						t.Fatal("not paused")
 					}
@@ -728,7 +1093,80 @@ func TestCSVLiveRestart(t *testing.T) {
 				if !initial.Equal(rev.Started) {
 					t.Fatal("budget restarted")
 				}
+				if domain == "GroupOverlap" && rev.State == CSVRefused && proposals == 1 {
+					if rev.Delivery != DeliveryRefused || rev.NextRevision() != 1 {
+						t.Fatal("unproven refusal")
+					}
+					items[1].Disposition = corrected
+					store.draft.Revision++
+					cmd = &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: store.draft.Revision, CommandKey: uuid.NewString(), Reading: reading}
+					continue
+				}
+				if generated && rev.State == "BLOCKED" && observed < len(trace.events) {
+					// A completed card cannot expire. A BLOCKED verification
+					// permits a new choice and hence another live card.
+					cycle++
+					if cycle > 2 {
+						t.Fatal("event never manifested", event)
+					}
+					if practiceState != "BLOCKED" || rev.OwnerVersion != int64(ownerVersion) {
+						t.Fatal("missing owner block")
+					}
+					props[1] = fmt.Sprintf("%s:altra%d", root, cycle)
+					opt := TableWorkOption{TermRef: props[1], RequestID: uuid.NewString(), CandidateID: uuid.NewString()}
+					raw, _ := json.Marshal(liveAssessment(root, props[1], active))
+					item := tableAssessResult(TableWork{ClassRef: root, Start: store.draft.Start, CatalogHash: store.draft.CatalogHash}, TableWorkItem{Ordinal: 1, State: TableWorkState{Options: []TableWorkOption{opt}}}, raw, time.Now())
+					items = store.items
+					items[1].Disposition, items[1].Search = item.Disposition, item.State
+					batch, oldBatch, firstDecision = uuid.NewString(), "", nil
+					approved = false
+					store.draft.Revision++
+					cmd = &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: store.draft.Revision, CommandKey: uuid.NewString(), Reading: reading}
+					continue
+				}
+				if domain == "ScadutaPoiBlocked" && rev.State == "BLOCKED" && proposals == 1 {
+					if store.draft.Terms != nil {
+						t.Fatal("journal survived")
+					}
+					if practiceState != "BLOCKED" {
+						t.Fatal("missing owner refusal")
+					}
+					if hist, ok := store.rev.TermHistory[oldBatch]; !ok || hist.State != "EXPIRED" || len(hist.Items) != 1 || hist.Version != firstDecision["version"] {
+						t.Fatal("expired identity not on revision")
+					}
+					props[1] = root + ":altra"
+					opt := TableWorkOption{TermRef: props[1], RequestID: uuid.NewString(), CandidateID: uuid.NewString()}
+					raw, _ := json.Marshal(liveAssessment(root, props[1], active))
+					items[1].Disposition = tableAssessResult(TableWork{ClassRef: root, Start: store.draft.Start, CatalogHash: store.draft.CatalogHash}, TableWorkItem{Ordinal: 1, State: TableWorkState{Options: []TableWorkOption{opt}}}, raw, time.Now()).Disposition
+					batch = uuid.NewString()
+					store.draft.Revision++
+					cmd = &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: store.draft.Revision, CommandKey: uuid.NewString(), Reading: reading}
+					continue
+				}
 				if rev.State == "PASS" {
+					if generated {
+						if observed != len(trace.events) || proposals != 1+cycle || timeout != nil || !strings.Contains(string(rev.Basis), props[0]) || !initial.Equal(rev.Started) {
+							t.Fatal("trace incomplete", observed, proposals)
+						}
+						want := 1 + cycle
+						if domain == "Rimosso" {
+							want--
+							if removed != 1 || strings.Contains(string(rev.Basis), root+":misura") {
+								t.Fatal("lost exclusion")
+							}
+						}
+						if adopts != want || adds != want || submits != want || want > 0 && (!strings.Contains(string(rev.Basis), props[1]) || len(rev.TermHistory) < want) {
+							t.Fatal("wrong effects", adopts, adds, submits, renewals)
+						}
+						if exhausted && (rev.Attempts < MaxRetryAttempts || len(rev.Recoveries) != 1 || rev.Recoveries[0].Actor != i.PrincipalID) {
+							t.Fatal("lost budget history")
+						}
+						return
+					}
+					if domain == "GroupOverlap" && rev.Revision != 1 || domain == "AssessDue409" && (stalePins != 2 || rev.Attempts != 2) {
+						t.Fatal("lost budget or revision", rev.Revision, rev.Attempts, stalePins)
+					}
+
 					if domain == "Bloccata" && rev.Revision != 2 || domain == "Scaduta" && renewals != 1 || domain == "Rinnovata" && renewals != 0 || domain == "Avviso" && stalePins != 1 {
 						t.Fatal("owner effect", rev.Revision, renewals, stalePins)
 					}
@@ -777,6 +1215,12 @@ func TestCSVLiveRestart(t *testing.T) {
 					}
 					if domain == "Chiave" && (!paused || rev.Attempts != 1) {
 						t.Fatal("lost budget", rev.Attempts)
+					}
+					if domain == "ScadutaPoiBlocked" {
+						want, wantProposals, wantSubmits = 2, 2, 2
+					}
+					if domain == "GroupOverlap" {
+						want, wantProposals = 1, 2
 					}
 					wantAdds := want
 					if domain == "Alternativa" {
