@@ -200,6 +200,17 @@ func (s *workflowServer) registerWait(c manifest.Capability) {
 		})
 }
 
+// The choices live in the paged draft. A wait observation carries only the status.
+func (s *workflowServer) classChoiceRead(ctx context.Context, body, projected nextstep.Object) nextstep.Object {
+	id, ok := body["analysisId"].(string)
+	if !ok || !manifest.RowModelV2Enabled() || body["phase"] != "CLASS_CHOICE" || body["tableDraft"] == nil || projected["reasonCode"] != "TABLE_ROW_CLASS_REQUIRED" {
+		return projected
+	}
+	projected = s.engine(ctx).BatchPageNext(tableReadArgs(id), false)
+	projected["userMessage"] = "Esamino le interpretazioni disponibili per capire che cosa rappresenta una riga."
+	return projected
+}
+
 func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, token string) (response *mcp.CallToolResult) {
 	w := s.waits
 	binding := waitBinding(ctx)
@@ -458,10 +469,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				if body["budget"] != nil {
 					last["budget"] = body["budget"]
 				}
-				if manifest.RowModelV2Enabled() && body["phase"] == "CLASS_CHOICE" && body["tableDraft"] != nil && projected["reasonCode"] == "TABLE_ROW_CLASS_REQUIRED" {
-					projected = s.engine(ctx).BatchPageNext(tableReadArgs(body["analysisId"].(string)), false)
-					projected["userMessage"] = "Esamino le interpretazioni disponibili per capire che cosa rappresenta una riga."
-				}
+				projected = s.classChoiceRead(ctx, body, projected)
 				if projected["action"] == "POLL" {
 					continue
 				}
@@ -478,7 +486,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 						return waitError(result, projected)
 					}
 				}
-				if projected, ok := result.Meta[batchNextMeta].(nextstep.Object); batchReview && ok {
+				if projected, ok := result.Meta[batchNextMeta].(nextstep.Object); batch && ok {
 					return waitError(result, projected)
 				}
 				next := s.evaluateNext(s.observedEngine(ctx, result), t.capability, args, body, true, batch)
@@ -575,8 +583,10 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				if ref.Read == "ouf.ingestion.delta.read" {
 					body = s.sourceAPIRevisionParent(ctx, body)
 				}
-				if projected, ok := result.Meta[batchNextMeta].(nextstep.Object); batchReview && ok {
-					return waitResult(changed, obs, projected)
+				// The read already chose its step, as in a direct call.
+				// Recomputing it here loses the draft and reports a block.
+				if projected, ok := result.Meta[batchNextMeta].(nextstep.Object); batch && ok {
+					return waitResult(changed, obs, s.classChoiceRead(ctx, body, projected))
 				}
 				next := s.evaluateNext(s.observedEngine(ctx, result), t.capability, args, body, false, batch)
 				if !batch {
