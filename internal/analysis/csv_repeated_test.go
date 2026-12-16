@@ -205,3 +205,20 @@ func TestCSVRepeatedKeysAndMaterial(t *testing.T) {
 		t.Fatalf("independent local identity and record property: %+v", c)
 	}
 }
+
+// The rest of the path accepts a proof that was good when the verification
+// started. The choice that keeps the data on the row must not expire earlier.
+func TestCSVRepeatedPropertyProofAge(t *testing.T) {
+	for _, valid := range []bool{true, false} {
+		d, items, p := repeatedDraft(t)
+		r := blockedNode(t, &d, items, p)
+		r.Started = time.Now().Add(-time.Hour)
+		items[2].Disposition.Preferred.ExpiresAt = r.Started.Add(-time.Second)
+		if valid {
+			items[2].Disposition.Preferred.ExpiresAt = r.Started.Add(time.Minute)
+		}
+		if c := r.nodeChoices(d, items); c == nil || c.Separate == nil || (c.Property != nil) != valid {
+			t.Fatalf("proof valid at the start %v: %+v", valid, c)
+		}
+	}
+}

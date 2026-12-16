@@ -198,8 +198,12 @@ func (s *workflowServer) batchPreview(ctx context.Context, c manifest.Capability
 }
 
 // csvReopening is an epoch change on a saved file. The old analysis stays
-// closed. A new one starts from the file, under the current permissions.
-type csvReopening struct{ next nextstep.Object }
+// closed. A new one starts from the file, under the current permissions,
+// unless a proposal was already sent. Then only its practice can be read.
+type csvReopening struct {
+	next nextstep.Object
+	sent *analysis.CSVRevision
+}
 
 func (csvReopening) Error() string { return analysis.ErrEpochChanged.Error() }
 func (csvReopening) Unwrap() error { return analysis.ErrEpochChanged }
@@ -224,13 +228,30 @@ func (s *workflowServer) batchStartForRead(ctx context.Context, c analysis.Coord
 	if err == nil && epoch != start.Epoch {
 		err = analysis.ErrEpochChanged
 		if start.CSV != nil {
-			err = csvReopening{s.engine(ctx).CSVReopen(start.Profile)}
+			err = s.csvReopen(ctx, c, i, start)
 		}
 	}
 	if err == nil && start.Authority != "" && start.Authority != analysis.BatchAuthorityBinding(i) {
 		err = analysis.ErrScope
 	}
 	return start, true, err
+}
+
+func (s *workflowServer) csvReopen(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart) error {
+	store, ok := c.Store.(interface {
+		CSVHead(context.Context, analysis.Scope, string) (*analysis.CSVRevision, error)
+	})
+	if !ok {
+		return analysis.ErrEpochChanged
+	}
+	head, err := store.CSVHead(ctx, analysis.IdentityScope(i), start.ID)
+	if err != nil {
+		return err
+	}
+	if head != nil && head.Sent() {
+		return csvReopening{s.engine(ctx).CSVSentRead(start.ID), head}
+	}
+	return csvReopening{next: s.engine(ctx).CSVReopen(start.Profile)}
 }
 
 func (s *workflowServer) batchReadSelector(ctx context.Context, tool string, args nextstep.Object) bool {

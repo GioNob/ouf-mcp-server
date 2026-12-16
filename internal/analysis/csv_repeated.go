@@ -197,7 +197,7 @@ func (r CSVRevision) nodeChoices(d TableDraft, items []TableReviewItem) *CSVNode
 		c := item.Disposition.Preferred
 		if item.Disposition.Kind != "PUBLISHED" || c == nil || recordTerms[c.TermRef] || c.Verdict != "FIT" || c.SubjectRef != d.RowClass.ClassRef ||
 			!slices.Equal(c.Path, []string{c.TermRef}) || c.AssessmentBinding != tableAssessmentBinding(d.Start, d.RowClass.ClassRef, d.CatalogHash) ||
-			!time.Now().Before(c.ExpiresAt) || c.Transform.ID != f.Reader || len(f.NativeList)+len(f.Codelist)+len(f.Constructor)+len(f.Transformations) > 0 {
+			!(CSVTerms{Started: r.Started}).proven(*c) || c.Transform.ID != f.Reader || len(f.NativeList)+len(f.Codelist)+len(f.Constructor)+len(f.Transformations) > 0 {
 			property = false
 		} else {
 			recordTerms[c.TermRef] = true

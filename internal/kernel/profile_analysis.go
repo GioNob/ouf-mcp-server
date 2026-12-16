@@ -140,6 +140,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 			id, _ := input["analysisId"].(string)
 			start, batch, batchErr := server.batchStartForRead(ctx, coordinator, i.Identity, id)
 			if batch || batchInput(c.ToolName, input) {
+				if sent := (csvReopening{}); errors.As(batchErr, &sent) && sent.sent != nil && input["view"] == "ROW_MODEL" {
+					return server.csvSentPage(ctx, coordinator, i.Identity, start, *sent.sent, input), nil, nil
+				}
 				if batchErr != nil {
 					return batchReadFailure(id, batchErr), nil, nil
 				}

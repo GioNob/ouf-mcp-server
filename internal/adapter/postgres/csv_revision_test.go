@@ -130,6 +130,14 @@ func testCSVCheckpoint(t *testing.T, access bool) {
 		if e != nil {
 			t.Fatal(e)
 		}
+		if head, e := store.CSVHead(ctx, scope, id); e != nil || analysis.Digest(head) != analysis.Digest(r) {
+			t.Fatal("another proposal", e)
+		}
+		other := scope
+		other.Principal += "-other"
+		if head, e := store.CSVHead(ctx, other, id); head != nil || !errors.Is(e, analysis.ErrScope) {
+			t.Fatal("proposal of another person", e)
+		}
 		return d, r
 	}
 	d, prev := read()

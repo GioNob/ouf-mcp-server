@@ -31,6 +31,23 @@ func csvHead(ctx context.Context, tx pgx.Tx, id string) (*analysis.CSVRevision, 
 	return &rev, err
 }
 
+// CSVHead reads the last proposal in any phase of the draft.
+func (s *Store) CSVHead(ctx context.Context, scope analysis.Scope, id string) (*analysis.CSVRevision, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	var owned bool
+	if err = tx.QueryRow(ctx, `select exists(select 1 from ouf_mcp.profile_analysis where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4)`, id, scope.Service, scope.Principal, scope.Tenant).Scan(&owned); err != nil {
+		return nil, err
+	}
+	if !owned {
+		return nil, analysis.ErrScope
+	}
+	return csvHead(ctx, tx, id)
+}
+
 // A search selector has no analysis ID. Never guess between matching practices.
 func (s *Store) CSVAnalysis(ctx context.Context, scope analysis.Scope, practice, source string) (string, error) {
 	var id string

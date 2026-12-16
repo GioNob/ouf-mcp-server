@@ -208,6 +208,64 @@ func (c Coordinator) csvAuthority(ctx context.Context, i orchestration.Identity,
 	}
 	return VerifyTableMandate(ctx, s)
 }
+
+// CSVObserve reads the practice of a sent proposal under the permissions of
+// now. The closed analysis cannot advance, so nothing is saved or sent.
+func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s BatchStart, r CSVRevision) (CSVRevision, error) {
+	sum, err := c.Manifest.Checksum()
+	if err != nil {
+		return r, err
+	}
+	epoch, err := c.Epoch(ctx, i, s.Profile.UnitRef)
+	if err != nil {
+		return r, err
+	}
+	p := s.CSV.Pin
+	result, err := c.csvCall(ctx, i, sum, epoch, csvRead, 0, csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}, p)
+	if err != nil {
+		return r, err
+	}
+	var reply struct {
+		SourceID, OnboardingVersionID, ProfileHash, BasisHash, State string
+		Version, LockVersion, Revision                               int64
+		ChallengeRenewable, HumanReviewPending                       bool
+		ReviewURL, PublicationRef, CanonicalType                     string
+		ExpiresAt                                                    time.Time
+		Next                                                         json.RawMessage
+	}
+	if !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &reply) != nil || reply.LockVersion != reply.Version || reply.ProfileHash != p.ProfileHash || reply.SourceID != p.SourceID || reply.OnboardingVersionID != p.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) ||
+		reply.State == "VISIBLE" && (len(reply.PublicationRef) > 128 || !csvBundle.MatchString(reply.PublicationRef) || !csvType.MatchString(reply.CanonicalType)) {
+		return r, ErrProfile
+	}
+	blocked := r.State == CSVExecutionBlocked || r.transition(CSVExecutionBlocked)
+	r.Due, r.Reasons, r.Feedback, r.Recheck, r.Nodes = time.Time{}, nil, nil, nil, nil
+	if r.Delivery != CSVReceived && reply.Revision < r.Revision {
+		r.State = CSVUncertain
+		return r, nil
+	}
+	r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, reply.ChallengeRenewable
+	r.PublicationRef, r.CanonicalType, r.ReviewURL = reply.PublicationRef, reply.CanonicalType, ""
+	if reply.State == "BLOCKED" && blocked {
+		r.State = CSVExecutionBlocked
+	}
+	if reply.State == "IN_REVIEW" && reply.HumanReviewPending {
+		r.ReviewURL, r.ReviewEnd = reply.ReviewURL, reply.ExpiresAt
+	}
+	return r, nil
+}
+
+// Watchable tells whether the practice goes on, or ends, without a command
+// from the closed analysis.
+func (r CSVRevision) Watchable() bool {
+	switch r.State {
+	case "VERIFYING", "HELD", CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED":
+		return true
+	case "IN_REVIEW":
+		return !r.ChallengeRenewable
+	}
+	return r.Publishing()
+}
+
 func (c Coordinator) csvLocalAuthority(ctx context.Context, i orchestration.Identity, s BatchStart) error {
 	if s.CSV == nil || !FileUnitBatchEnabled() || s.Authority != BatchAuthorityBinding(i) || s.checkRowSelection(i.TenantID) != nil || s.Mandate.tableVersion() != 1 {
 		return ErrScope

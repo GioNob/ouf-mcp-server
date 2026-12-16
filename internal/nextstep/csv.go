@@ -660,6 +660,38 @@ func (e Engine) CSVReopen(p analysis.Profile) Object {
 	return next
 }
 
+// CSVSentRead leads to the practice when a proposal may have reached it. A
+// new analysis of the same file would only conflict with it.
+func (e Engine) CSVSentRead(id string) Object {
+	next := e.ownerCall(analysis.ErrEpochChanged.Error(), "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, nil)
+	next["userMessage"] = "I permessi sono cambiati mentre lavoravi. La proposta era già stata inviata: leggo a che punto è la pratica."
+	return next
+}
+
+// CSVSentWait repeats a read that the practice could not answer yet.
+func (e Engine) CSVSentWait(id string, due, end time.Time) Object {
+	if !e.clock().Before(end) {
+		return CSVSentStop("")
+	}
+	next := e.ownerPoll(CSVProgress, "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, Object{"notBefore": due.UTC().Format(time.RFC3339Nano), "deadline": end.UTC().Format(time.RFC3339Nano)}, []string{"VISIBLE", analysis.CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED"})
+	next["userMessage"] = "Lo stato della pratica non è leggibile in questo momento. Ricontrollo appena possibile."
+	return next
+}
+
+// CSVSentStop ends the chat's part. An empty state was not readable.
+func CSVSentStop(state string) Object {
+	msg := "I permessi sono cambiati mentre lavoravi. "
+	switch state {
+	case "":
+		msg += "La proposta era già stata inviata, ma ora non riesco a leggere lo stato della pratica."
+	case analysis.CSVUncertain:
+		msg += "L’invio della proposta non ha una conferma e nella pratica non risulta ancora."
+	default:
+		msg += "La proposta era già stata inviata e la pratica aspetta un passo che questa analisi non può più fare."
+	}
+	return ManualBlock(analysis.ErrEpochChanged.Error(), msg+" Da qui non posso proseguire né riaprire l’analisi: il responsabile della fonte può verificare la pratica nella THS.", "HUMAN_THS")
+}
+
 func (e Engine) CSVAssetPage(after string) Object {
 	args := Object{"view": "ASSETS"}
 	if after != "" {

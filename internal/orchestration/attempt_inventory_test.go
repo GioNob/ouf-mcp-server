@@ -14,6 +14,14 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.resumeCSVTerms":       `CSVRevision*4 TableDraft VerifyTableMandate`,
 	"analysis.propagationDelay":                 `BatchMandateError DecideAttempt SavedDue`,
 	"analysis.Coordinator.termsPracticeVersion": `CSVRevision*2 Due Observation SaveCSV TableDraft csvCall`,
+	// Practice of a closed analysis, read only | TestCSVPermissionChangeByPhase
+	"postgres.Store.CSVHead":            `CSVRevision csvHead`,
+	"analysis.CSVRevision.Sent":         `CSVRevision`,
+	"analysis.CSVRevision.Watchable":    `CSVRevision`,
+	"analysis.Coordinator.CSVObserve":   `BatchStart CSVRevision*2 Due csvCall`,
+	"kernel.workflowServer.csvReopen":   `BatchStart CSVRevision`,
+	"kernel.workflowServer.csvSentPage": `Action BatchStart CSVRevision DecisionFromError Due batchReadFailure`,
+	"nextstep.Engine.CSVSentWait":       `"notBefore"`,
 	// CSV live catalog | TestCSVLiveRestart, TestCSVLiveCatalogCheck, TestCSVLiveWorkerConflict
 	"postgres.Store.SaveCSVCatalogCheck":      `Due*5 TableDraft due_at*3 readTableHead`,
 	"nextstep.csvConfirmed":                   `CSVRevision Due`,

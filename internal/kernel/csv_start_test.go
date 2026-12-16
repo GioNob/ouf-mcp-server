@@ -102,6 +102,10 @@ func (s *csvStore) CSVSnapshot(_ context.Context, _ analysis.Scope, id, _ string
 	}
 	return s.draft, s.items, s.head, nil
 }
+func (s *csvStore) CSVHead(context.Context, analysis.Scope, string) (*analysis.CSVRevision, error) {
+	return s.head, nil
+}
+
 func (s *csvStore) SaveCSV(_ context.Context, _ analysis.Scope, _ string, d analysis.TableDraft, prev *analysis.CSVRevision, next analysis.CSVRevision) error {
 	if s.dropRefusal && (next.State == analysis.CSVRefused || next.State == "HELD") {
 		s.dropRefusal = false

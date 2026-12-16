@@ -70,6 +70,12 @@ func init() {
 	registerOwnerProducer(Engine.CSVReopen, ownerProducerCase{target: "source.file.preview", run: func(e Engine) Object {
 		return e.CSVReopen(analysis.Profile{ProfileID: "profile", UnitRef: "table:0"})
 	}})
+	registerOwnerProducer(Engine.CSVSentRead, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
+		return e.CSVSentRead("analysis")
+	}})
+	registerOwnerProducer(Engine.CSVSentWait, ownerProducerCase{target: "source.analysis.read", poll: true, run: func(e Engine) Object {
+		return e.CSVSentWait("analysis", e.clock().Add(time.Second), e.clock().Add(time.Hour))
+	}})
 	registerOwnerProducer(Engine.CSVNext, ownerProducerCase{target: "urban.object.search", run: func(e Engine) Object {
 		_, next := e.CSVNext("analysis", analysis.CSVPin{SourceID: "source", PracticeRef: "practice"}, analysis.CSVRevision{State: "VISIBLE", PublicationRef: "publication", CanonicalType: "type"}, e.clock().Add(time.Hour))
 		return next

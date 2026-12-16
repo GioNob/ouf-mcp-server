@@ -198,6 +198,12 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 	return progress && next.BasisHash == r.BasisHash
 }
 
+// Sent tells whether the practice may hold a proposal of this analysis. An
+// unconfirmed dispatch counts as sent. A proven refusal does not.
+func (r CSVRevision) Sent() bool {
+	return r.Revision > 1 || r.Delivery != DeliveryPrepared && r.Delivery != DeliveryRefused
+}
+
 // CSVEditable is shared by the draft, assessment and locked proposal paths.
 func CSVEditable(state string) bool {
 	return state == CSVRefused || state == "CHANGES_REQUESTED" || state == "BLOCKED" || state == "STALE"
