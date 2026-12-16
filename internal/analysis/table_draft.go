@@ -348,6 +348,7 @@ type TableWorkItem struct {
 }
 
 type TableWorkState struct {
+	PublishedSearch    bool              `json:"publishedSearch,omitempty"`
 	AssessmentRevision int64             `json:"assessmentRevision,omitempty"`
 	AssessmentDigest   string            `json:"assessmentDigest,omitempty"`
 	AssessmentPending  bool              `json:"assessmentPending,omitempty"`

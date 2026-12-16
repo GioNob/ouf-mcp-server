@@ -249,7 +249,7 @@ func (c Coordinator) CSVNotVisible(ctx context.Context, i orchestration.Identity
 	return s, r, nil
 }
 
-func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s BatchStart, cmd *CSVCommand) (CSVRevision, error) {
+func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s BatchStart, cmd *CSVCommand) (result CSVRevision, stepErr error) {
 	var zero CSVRevision
 	store, ok := c.Store.(CSVStore)
 	if !ok || s.CSV == nil {
@@ -383,6 +383,11 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		rev.Serial++
 		return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)
 	}
+	defer func() {
+		if stepErr == nil && result.State == "BLOCKED" && result.Due.IsZero() && len(result.Repeated) > 0 {
+			result.NodeChoices = result.nodeChoices(d, items)
+		}
+	}()
 	if cmd != nil {
 		if prev != nil && prev.CommandKey == cmd.CommandKey && prev.State == "HELD" && len(prev.Reasons) == 1 {
 			decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: prev.Delivery == DeliveryUncertain, Result: orchestration.Result{Observation: orchestration.OwnerObservation{Code: prev.Reasons[0]}}})
@@ -464,7 +469,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		return c.deliverCSV(ctx, i, sum, d, items, *prev, save)
 	}
 	var changed *CSVPin
-	if prev.State == "VERIFYING" {
+	if prev.State == "VERIFYING" && !s.CSV.Pin.HasColumnAccess() {
 		pin, e := c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
 		if e != nil {
 			return readFailure(e, orchestration.OwnerObservation{})
@@ -526,6 +531,20 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		}
 		if changed != nil && rev.State != "STALE" {
 			return zero, ErrEpochChanged
+		}
+		// Closed practices no longer expose a pin. For an open practice
+		// validate it after the observation, including skipped revisions.
+		if p.HasColumnAccess() && (prev.State == "VERIFYING" || rev.Revision != prev.Revision) {
+			switch rev.State {
+			case "VERIFYING", "PASS", "BLOCKED", "IN_REVIEW", "CHANGES_REQUESTED":
+				pin, e := c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
+				if e != nil {
+					return readFailure(e, orchestration.OwnerObservation{})
+				}
+				if !sameCSVPin(pin, p) {
+					return zero, ErrEpochChanged
+				}
+			}
 		}
 		if rev.Access != nil && (rev.State == "VERIFYING" || rev.State == "PASS") {
 			// A successful observation of ongoing THS work is not a failed
@@ -603,6 +622,9 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 	if m.Result.Approval != nil {
 		return ErrConflict
 	}
+	if m.hasLocalKey() && !b.allowsLocal() {
+		return ErrConflict
+	}
 	if (reply.State == "BLOCKED") != (m.Result.Status == "BLOCKED") {
 		return ErrConflict
 	}
@@ -614,6 +636,9 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 		}
 		if len(r.Reasons) == 0 {
 			return ErrProfile
+		}
+		if slices.Contains(r.Reasons, CSVNodeKeyRepeated) {
+			r.Repeated = repeatedKeys(m, b.snapshot().Projection.Header)
 		}
 	}
 	r.OwnerVersion, r.State, r.Receipt = reply.Version, m.Result.Status, reply.VerifiedReceiptRef
@@ -643,6 +668,9 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &reply) != nil || reply.LockVersion != reply.Version || reply.ProfileHash != p.ProfileHash || reply.SourceID != p.SourceID || reply.OnboardingVersionID != p.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) {
 		return ErrProfile
 	}
+	if reply.State == "STALE" && p.HasColumnAccess() && reply.ReceiptRef != "" {
+		return ErrProfile
+	}
 	previous := r.Revision
 	if err := r.matchAccess(p, reply.AccessRevision, reply.Revision, reply.Version, reply.BasisHash); err != nil {
 		return err
@@ -658,6 +686,15 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		if !CanonicalUUID(reply.ReceiptRef) || r.Access != nil && reply.Version == r.OwnerVersion {
 			return ErrProfile
 		}
+		// A rejected practice exposes neither ROW_MODEL nor the private pin.
+		// Record only the terminal refusal, never infer a successful check.
+		if reply.State == "REJECTED" && r.Access != nil {
+			r.State, r.OwnerVersion, r.Receipt = reply.State, reply.Version, reply.ReceiptRef
+			if !r.attestedProgress() {
+				return ErrConflict
+			}
+			return nil
+		}
 		r.OwnerVersion = reply.Version
 		return errCSVAttestation
 	}
@@ -667,7 +704,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	if reply.ChallengeRenewable && (reply.State != "IN_REVIEW" || !reply.ChallengeExpired || reply.HumanReviewPending || reply.ExpiresAt.IsZero() || time.Now().Before(reply.ExpiresAt) || (reply.ChallengeStatus != "EXPIRED" && reply.ChallengeStatus != "CREATED")) {
 		return ErrProfile
 	}
-	if reply.State == "BLOCKED" && r.Receipt != "" && r.transition(CSVExecutionBlocked) && (r.State != "PASS" || reply.Version > r.OwnerVersion) {
+	if reply.State == "BLOCKED" && r.Receipt != "" && r.transition(CSVExecutionBlocked) && (justVerified || r.State != "PASS" || reply.Version > r.OwnerVersion) {
 		r.State, r.OwnerVersion, r.ChallengeRenewable = CSVExecutionBlocked, reply.Version, false
 		return nil
 	}
@@ -801,9 +838,38 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		return CSVRevision{}, ErrKeyReuse
 	}
 	if rev.State == CSVPrepared {
+		var frozen RowModel
+		if json.Unmarshal(rev.Basis, &frozen) != nil {
+			return CSVRevision{}, ErrProfile
+		}
+		local := frozen.hasLocalKey()
+		if local && (!s.CSV.allowsLocal() || len(frozen.Plan.Leaves) != len(items) || validateLocalPlan(previewObject(rev.Basis)) != nil) {
+			return CSVRevision{}, ErrLocalKeyInvalid
+		}
 		used := make([]TableReviewItem, 0, len(items))
-		for _, item := range items {
+		for n, item := range items {
+			if n < len(frozen.Plan.Leaves) && frozen.Plan.Leaves[n].Target["propertyIri"] == csvListIdentifier && frozen.Plan.Roots["dataset"] == csvDataset {
+				leaf := frozen.Plan.Leaves[n]
+				if item.Ordinal != n || item.Name != leaf.Field {
+					return CSVRevision{}, ErrProfile
+				}
+				if leaf.NativeList != nil && leaf.NativeList.Kind == "LIST" {
+					continue
+				}
+			}
+			if local {
+				leaf := frozen.Plan.Leaves[n]
+				if item.Ordinal != n || item.Name != leaf.Field {
+					return CSVRevision{}, ErrProfile
+				}
+				if leaf.Target["role"] == "LOCAL_KEY" || leaf.Action != "INCLUDE" {
+					continue
+				}
+			}
 			item = s.CSV.originalValue(item)
+			if local && item.Disposition.Kind != "CODELIST" && (item.Disposition.Kind != "PUBLISHED" || item.Disposition.Publication == nil || item.Disposition.Publication.SemanticID != frozen.Plan.Leaves[n].Target["propertyIri"]) {
+				return CSVRevision{}, ErrProfile
+			}
 			switch item.Disposition.Kind {
 			case "NATIVE_KEY":
 				item.Disposition.Kind = "PUBLISHED"

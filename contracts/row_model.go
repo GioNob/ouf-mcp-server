@@ -15,6 +15,18 @@ var rowModelJSON []byte
 //go:embed ouf.row-model.v2/ouf.row-model.v2.schema.json
 var rowModelV2JSON []byte
 
+// Keep the alternative grammars isolated: their logical IDs are unchanged.
+//
+//go:embed ouf.row-model.v2/ouf.row-model.v2.csv-key-128.schema.json
+var localRowJSON []byte
+
+//go:embed ouf.row-model.v2/ouf.mapping-bundle.v1.csv-key-128.schema.json
+var localMappingJSON []byte
+
+var LocalRowSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveRowModel(localRowJSON) })
+var LocalMappingSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveRowModel(localMappingJSON) })
+var LocalBasisSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return producerSchema(localRowJSON, false) })
+
 var RowModelSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
 	return resolveRowModel(rowModelJSON)
 })
@@ -25,12 +37,12 @@ var RowModelV2Schema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
 
 // Resolve the same closed definitions for the two producer boundaries.
 // A proposal has no result. Only the owner can add a verification.
-var CSVSourceSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return producerSchema(true) })
-var RowBasisSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return producerSchema(false) })
+var CSVSourceSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return producerSchema(rowModelV2JSON, true) })
+var RowBasisSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return producerSchema(rowModelV2JSON, false) })
 
-func producerSchema(source bool) (*jsonschema.Resolved, error) {
+func producerSchema(document []byte, source bool) (*jsonschema.Resolved, error) {
 	var root map[string]any
-	if err := json.Unmarshal(rowModelV2JSON, &root); err != nil {
+	if err := json.Unmarshal(document, &root); err != nil {
 		return nil, err
 	}
 	doc := root["oneOf"].([]any)[1].(map[string]any)
@@ -60,10 +72,14 @@ func resolveRowModel(document []byte) (*jsonschema.Resolved, error) {
 
 // CSVReadingDocument projects only the interpretation fields owned by chat.
 // Inline the acyclic subset so references work inside the enclosing tool too.
-func CSVReadingDocument() (map[string]any, error) {
+func CSVReadingDocument(local bool) (map[string]any, error) {
 	type object = map[string]any
 	var root object
-	if err := json.Unmarshal(rowModelV2JSON, &root); err != nil {
+	document := rowModelV2JSON
+	if local {
+		document = localRowJSON
+	}
+	if err := json.Unmarshal(document, &root); err != nil {
 		return nil, err
 	}
 	defs := root["$defs"].(object)
@@ -109,11 +125,21 @@ func CSVReadingDocument() (map[string]any, error) {
 	text := object{"type": "string", "pattern": `\S`, "maxLength": 2048}
 	props := object{"grain": text, "reason": text, "answer": text, "groups": groups, "nodes": plan["nodes"], "valueMaps": plan["valueMaps"], "key": group["key"],
 		"fields": object{"type": "object", "maxProperties": 512, "additionalProperties": object{"type": "object", "additionalProperties": false, "properties": field}}}
+	if local {
+		target := leaf["target"].(object)["oneOf"].([]any)[1]
+		props["fields"].(object)["additionalProperties"] = object{"oneOf": []object{
+			{"type": "object", "additionalProperties": false, "properties": field},
+			{"type": "object", "additionalProperties": false, "required": []string{"target"}, "properties": object{"target": target, "reason": text}},
+		}}
+	}
 	return object{"type": "object", "additionalProperties": false, "required": []string{"grain", "reason"}, "oneOf": []object{{"required": []string{"key"}}, {"required": []string{"groups"}}}, "properties": props}, nil
 }
 
-var CSVReadingSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
-	doc, err := CSVReadingDocument()
+var CSVReadingSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return readingSchema(false) })
+var LocalReadingSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return readingSchema(true) })
+
+func readingSchema(local bool) (*jsonschema.Resolved, error) {
+	doc, err := CSVReadingDocument(local)
 	if err != nil {
 		return nil, err
 	}
@@ -122,4 +148,4 @@ var CSVReadingSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
 		return nil, err
 	}
 	return resolveRowModel(raw)
-})
+}

@@ -150,6 +150,9 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		groups := make(map[string][]int)
 		for _, item := range job.Columns {
 			in := Intent{Text: item.Metadata.Intent, Type: "PROPERTY", Languages: limits.Languages, Context: map[string]string{"domain": job.ClassRef}}
+			if item.State.Intent != "" {
+				in.Text = item.State.Intent
+			}
 			if in.identify() != nil {
 				continue
 			}
@@ -436,6 +439,9 @@ func tablePublishedResults(job TableWork, byOrdinal map[int][]PublishedMatch, no
 	results := make([]TableWorkResult, 0, len(job.Columns))
 	for _, col := range job.Columns {
 		col.State.Stage = BatchRequest
+		if job.Start.CSV != nil {
+			_, col.State.PublishedSearch = byOrdinal[col.Ordinal]
+		}
 		for _, match := range byOrdinal[col.Ordinal] {
 			if ValidTableReference(match.SemanticID) {
 				option := TableWorkOption{TermRef: match.SemanticID, Publication: &match}

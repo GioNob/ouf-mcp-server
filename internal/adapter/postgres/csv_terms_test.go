@@ -14,7 +14,7 @@ import (
 
 func TestCSVTermsPostgresClassSearch(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
-	ctx, s, scope, sum, id := csvDraftFixture(t, true)
+	ctx, s, scope, sum, id, _, _, _ := csvDraftFixture(t, true, false)
 	d, _, _, err := s.CSVSnapshot(ctx, scope, id, sum)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +70,7 @@ func TestCSVTermsPostgresClassSearch(t *testing.T) {
 
 func TestCSVTermsPostgresBlockedSuccessor(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
-	ctx, s, scope, sum, id := csvDraftFixture(t, false)
+	ctx, s, scope, sum, id, _, _, _ := csvDraftFixture(t, false, false)
 	d, _, _, err := s.CSVSnapshot(ctx, scope, id, sum)
 	if err != nil {
 		t.Fatal(err)

@@ -265,9 +265,10 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.NextRevision":         `CSVRevision`,
 	"analysis.CSVRevision.CanAdvance":           `CSVRevision*2 Due*3`,
 	"analysis.CSVRevision.Admit":                `CSVRevision`,
-	"analysis.csvSource.identity":               `Observed*2`,
+	"analysis.validateLocalPlan":                `Observed`,
+	"analysis.csvSource.groupKeys":              `Observed*2`,
 	"analysis.CSVKeyPropertyError.Error":        `CSVKeyPropertyError`,
-	"analysis.CSVKeyPropertyError.alternatives": `BuildCSV CSVKeyPropertyError CSVRevision Observed*2 TableDraft`,
+	"analysis.CSVKeyPropertyError.alternatives": `BuildCSV*2 CSVKeyPropertyError CSVRevision Observed*2 TableDraft`,
 	"analysis.csvLeaf":                          `CSVKeyPropertyError`,
 	"analysis.BuildCSV":                         `CSVRevision*2 TableDraft`,
 	"analysis.buildCSV":                         `CSVRevision*10 TableDraft`,
@@ -300,11 +301,12 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.csvAuthority":      `BatchStart VerifyTableMandate`,
 	"analysis.Coordinator.checkCSV":          `BatchStart csvAuthority csvPin`,
 	"analysis.Coordinator.CSVNotVisible":     `Action*2 BatchStart*2 CSVRevision*2 CSVSnapshot DecideAttempt Decision DecisionFromError Due*3 SaveCSV SavedDue checkDeadline csvAuthority`,
-	"analysis.Coordinator.CSVStep":           `Action*5 BatchStart BuildCSV CSVKeyPropertyError CSVRevision*5 CSVSnapshot Code DecideAttempt*7 Decision Diagnosis Due*6 Observation*5 OwnerObservation*4 Result*2 SaveCSV*5 SavedDue VerifyTableMandate checkDeadline*2 csvCall*2 csvPin*2 deliverCSV mandateDecision ownerDecision`,
+	"analysis.Coordinator.CSVStep":           `Action*5 BatchStart BuildCSV CSVKeyPropertyError CSVRevision*5 CSVSnapshot Code DecideAttempt*7 Decision Diagnosis Due*7 Observation*5 OwnerObservation*5 Result*2 SaveCSV*5 SavedDue VerifyTableMandate checkDeadline*2 csvCall*2 csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.CSVRevision.nodeChoices":       `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
 	"analysis.CSVRevision.verified":          `BatchStart CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress":    `CSVRevision`,
-	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*15 DecideAttempt*3 Decision Diagnosis*5 Due*5 Observation*4 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*2 csvAttempt csvCall ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*19 DecideAttempt*3 Decision Diagnosis*5 Due*5 Observation*4 OwnerObservation*3 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*2 csvAttempt csvCall ownerDecision verifyTableMapping`,
 
 	// Legacy profile and plan projection | TestAttemptDecisionBoundary
 	"analysis.SafeError":               `CSVKeyPropertyError`,
@@ -449,7 +451,8 @@ var reviewedConsumers = map[string]string{
 
 	// CSV routing and safe inventory | TestCSVStartWithoutEnvironmentAndLostCreate/path
 	"kernel.workflowServer.loadConfirmedTableOnboarding": `batchReadFailure*4 batchStartForRead`,
-	"kernel.workflowServer.csvStation":                   `BatchStart CSVKeyPropertyError CSVNext CSVStep batchReadFailure*2 tableMCPError*3`,
+	"kernel.workflowServer.csvPage":                      `BatchStart CSVNext CSVRevision batchReadFailure tableMCPError*2`,
+	"kernel.workflowServer.csvStation":                   `BatchStart CSVKeyPropertyError CSVStep batchReadFailure tableMCPError`,
 	"kernel.workflowServer.csvResume":                    `Action DecisionFromError Observation Observed VerifyTableMandate batchStartForRead`,
 
 	// Separate discovery adoption protocol | TestSemanticAdoptionReceiptsReplayLossAndOwnerError
@@ -500,11 +503,12 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.BatchReviewNext":  `Decision*2 Issue*2`,
 
 	// CSV continuations and explicit choices | TestCSVStartWithoutEnvironmentAndLostCreate/path
-	"nextstep.Engine.CSVNext":        `"notBefore" BatchStatusNext CSVRevision Decision Due*3 Issue`,
-	"nextstep.Engine.CSVOpening":     `"notBefore" Action Decision Due`,
-	"nextstep.Engine.CSVPlanKey":     `TableDraft`,
-	"nextstep.Engine.CSVKeyDecision": `CSVKeyPropertyError`,
-	"nextstep.Engine.CSVDecision":    `TableDraft`,
+	"nextstep.Engine.CSVNext":              `"notBefore" BatchStatusNext CSVRevision Decision Due*3 Issue`,
+	"nextstep.Engine.CSVOpening":           `"notBefore" Action Decision Due`,
+	"nextstep.Engine.CSVPlanKey":           `TableDraft`,
+	"nextstep.Engine.CSVKeyDecision":       `CSVKeyPropertyError`,
+	"nextstep.Engine.repeatedNodeDecision": `CSVRevision`,
+	"nextstep.Engine.CSVDecision":          `TableDraft`,
 
 	// Owner and saved floors, other decision protocols | TestOwnerContinuationConstructionBoundary
 	"nextstep.Engine.SummaryNext":           `State`,

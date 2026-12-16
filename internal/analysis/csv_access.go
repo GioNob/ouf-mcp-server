@@ -2,9 +2,11 @@ package analysis
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -50,66 +52,11 @@ func (r CSVRevision) accessBasis(revision int64, open []int) (json.RawMessage, s
 	raw, original, hash := r.accessOrigin()
 	doc := previewObject(raw)
 	h, err := rowHash(doc)
-	if err != nil || h != hash || original < 1 || revision <= original || doc["revision"] != json.Number(strconv.FormatInt(original, 10)) || open == nil || len(open) > 1024 {
+	if err != nil || h != hash || original < 1 || revision <= original || doc["revision"] != json.Number(strconv.FormatInt(original, 10)) {
 		return nil, "", ErrProfile
 	}
-	var basis struct {
-		Source csvSource
-		Plan   struct {
-			Roots  map[string]string
-			Leaves []struct {
-				RowLeaf
-				PolicyRef   string
-				Constructor struct{ Inputs []struct{ FieldName string } }
-			}
-		}
-	}
-	if json.Unmarshal(raw, &basis) != nil || basis.Source.Mode != "CSV" || basis.Plan.Roots["dataset"] != csvDataset {
-		return nil, "", ErrProfile
-	}
-	header := basis.Source.Projection.Header
-	leaves := basis.Plan.Leaves
-	if len(header) == 0 || len(header) != len(leaves) {
-		return nil, "", ErrProfile
-	}
-	selected := map[string]bool{}
-	for i, n := range open {
-		if n < 0 || n >= len(header) || i > 0 && n <= open[i-1] {
-			return nil, "", ErrProfile
-		}
-		selected[header[n]] = true
-	}
-	plan, _ := doc["plan"].(csvObject)
-	entries, _ := plan["leaves"].([]any)
-	if len(entries) != len(header) {
-		return nil, "", ErrProfile
-	}
-	for n, l := range leaves {
-		if l.Field != header[n] || l.PolicyRef != csvAccessPolicy || l.DataAccessLabel != "RESTRICTED" || l.AccessReason != csvRestrictedReason {
-			return nil, "", ErrProfile
-		}
-		if !selected[l.Field] {
-			continue
-		}
-		property, _ := l.Target["propertyIri"].(string)
-		if l.Action != "INCLUDE" || property == "" {
-			return nil, "", ErrProfile
-		}
-		for _, dep := range l.DependsOn {
-			if !selected[dep] {
-				return nil, "", ErrProfile
-			}
-		}
-		for _, input := range l.Constructor.Inputs {
-			if !selected[input.FieldName] {
-				return nil, "", ErrProfile
-			}
-		}
-		entry, ok := entries[n].(csvObject)
-		if !ok {
-			return nil, "", ErrProfile
-		}
-		entry["dataAccessLabel"], entry["accessReason"] = "OPEN", csvOpenReason
+	if err := applyAccessSelection(raw, doc, open); err != nil {
+		return nil, "", err
 	}
 	doc["revision"] = json.Number(strconv.FormatInt(revision, 10))
 	h, err = rowHash(doc)
@@ -118,6 +65,99 @@ func (r CSVRevision) accessBasis(revision int64, open []int) (json.RawMessage, s
 	}
 	body, err := json.Marshal(doc)
 	return body, h, err
+}
+
+// Validate the producer boundary before applying a human access selection.
+// A proposal always starts restricted, including excluded columns.
+func validateProposalAccess(plan csvObject) error {
+	leaves, _ := plan["leaves"].([]any)
+	if len(leaves) == 0 {
+		return errors.New("ACCESS_POLICY_REQUIRED")
+	}
+	for _, entry := range leaves {
+		leaf, _ := entry.(csvObject)
+		label, _ := leaf["dataAccessLabel"].(string)
+		reason, _ := leaf["accessReason"].(string)
+		if leaf["policyRef"] != csvAccessPolicy || label == "" || strings.TrimSpace(reason) == "" {
+			return errors.New("ACCESS_POLICY_REQUIRED")
+		}
+		if label == "OPEN" {
+			return errors.New("ROW_DENIED")
+		}
+		if label != "RESTRICTED" {
+			return errors.New("CSV_ACCESS_LABEL_UNSUPPORTED")
+		}
+		if reason != csvRestrictedReason {
+			return errors.New("ACCESS_POLICY_REQUIRED")
+		}
+	}
+	return nil
+}
+
+func applyAccessSelection(raw json.RawMessage, doc csvObject, open []int) error {
+	if open == nil || len(open) > 1024 {
+		return ErrProfile
+	}
+	var basis struct {
+		Source csvSource
+		Plan   struct {
+			Roots  map[string]string
+			Leaves []struct {
+				RowLeaf
+				Constructor struct{ Inputs []struct{ FieldName string } }
+			}
+		}
+	}
+	if json.Unmarshal(raw, &basis) != nil || basis.Source.Mode != "CSV" || basis.Plan.Roots["dataset"] != csvDataset {
+		return ErrProfile
+	}
+	header := basis.Source.Projection.Header
+	leaves := basis.Plan.Leaves
+	if len(header) == 0 || len(header) != len(leaves) {
+		return ErrProfile
+	}
+	selected := map[string]bool{}
+	for i, n := range open {
+		if n < 0 || n >= len(header) || i > 0 && n <= open[i-1] {
+			return ErrProfile
+		}
+		selected[header[n]] = true
+	}
+	plan, _ := doc["plan"].(csvObject)
+	// THS only carries the selection forward, never the previous correction.
+	delete(plan, "change")
+	entries, _ := plan["leaves"].([]any)
+	if len(entries) != len(header) || validateProposalAccess(plan) != nil {
+		return ErrProfile
+	}
+	for n, l := range leaves {
+		if l.Field != header[n] {
+			return ErrProfile
+		}
+		if !selected[l.Field] {
+			continue
+		}
+		property, _ := l.Target["propertyIri"].(string)
+		if l.Action != "INCLUDE" || property == "" || l.Target["role"] == "LOCAL_KEY" || l.Target["role"] == "RELATIONSHIP" {
+			return ErrProfile
+		}
+		for _, dep := range l.DependsOn {
+			if !selected[dep] {
+				return ErrProfile
+			}
+		}
+		for _, input := range l.Constructor.Inputs {
+			if !selected[input.FieldName] {
+				return ErrProfile
+			}
+		}
+		entry, ok := entries[n].(csvObject)
+		if !ok {
+			return ErrProfile
+		}
+		entry["dataAccessLabel"], entry["accessReason"] = "OPEN", csvOpenReason
+	}
+	return nil
 }
 
 func (r *CSVRevision) matchAccess(p CSVPin, raw json.RawMessage, revision, version int64, hash string) error {
@@ -187,12 +227,21 @@ func (r *CSVRevision) applyAccess(revision, version int64, hash string, open []i
 // Validate the same transition against the locked head, including the
 // proposal and all previous selections, before replacing the checkpoint.
 func (r CSVRevision) accessAdvance(next CSVRevision) bool {
-	if next.Access == nil || len(next.Access.Changes) == 0 || next.Revision <= r.Revision || next.Dispatches != r.Dispatches || next.Attempts != r.Attempts {
+	if next.Access == nil || len(next.Access.Changes) == 0 || next.Revision <= r.Revision || next.Dispatches != r.Dispatches || next.Attempts != r.Attempts && !(next.State == "HELD" && next.Attempts == r.Attempts+1) {
 		return false
 	}
 	changes := next.Access.Changes
 	if r.applyAccess(next.Revision, next.OwnerVersion, next.BasisHash, changes[len(changes)-1].OpenOrdinals) != nil || !r.sameAccess(next) {
 		return false
+	}
+	if next.State == "STALE" {
+		// A correction can keep its pin. For catalog replacement SaveCSV
+		// also verifies the complete successor against the locked practice.
+		if next.ReplacementPin == nil {
+			return next.PreviousPin == nil && next.Receipt == ""
+		}
+		return next.Receipt == "" && next.PreviousPin != nil && next.PreviousPin.HasColumnAccess() &&
+			next.ReplacementPin.HasColumnAccess() && next.ReplacementPin.Version > next.PreviousPin.Version
 	}
 	return next.State == "VERIFYING" && next.Receipt == "" || next.attestedProgress() || next.State == "HELD" && len(next.Reasons) > 0
 }
@@ -201,7 +250,11 @@ func (r CSVRevision) attestedProgress() bool {
 	if r.Access == nil || slices.ContainsFunc(r.Access.Changes, func(c csvAccessChange) bool { return c.PreviousReceipt == r.Receipt }) {
 		return false
 	}
-	return CanonicalUUID(r.Receipt) && (r.State == "PASS" || r.State == "BLOCKED" || r.State == "IN_REVIEW" || r.State == "CHANGES_REQUESTED" || slices.Contains(csvPublicationStates, r.State))
+	switch r.State {
+	case "PASS", "BLOCKED", "IN_REVIEW", "CHANGES_REQUESTED", "REJECTED", "HELD", CSVExecutionBlocked:
+		return CanonicalUUID(r.Receipt)
+	}
+	return CanonicalUUID(r.Receipt) && slices.Contains(csvPublicationStates, r.State)
 }
 
 func (r CSVRevision) sameAccess(next CSVRevision) bool {

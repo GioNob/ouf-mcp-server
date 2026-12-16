@@ -40,6 +40,24 @@ func csvFixture(t *testing.T) (TableDraft, []TableReviewItem, CSVReading) {
 	return d, items, CSVReading{Grain: m.Plan.Grain, Key: []string{items[0].Name}, Reason: "Identità osservata nel lotto"}
 }
 
+func TestCSVRepeatedNodePositions(t *testing.T) {
+	var m RowModel
+	if err := json.Unmarshal([]byte(`{"plan":{"nodes":[{"path":[{"key":[]},{"key":["zona","numero"]}]}]},"result":{"rules":[{"code":"NODE_KEY_REPEATED","owner":"SEMANTIC","phase":"VALUES","status":"FAIL","counterexample":"NODE_1_STEP_2 COLUMNS [3, 1]"}]}}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	header := []string{"numero", "titolo", "zona"}
+	got := repeatedKeys(&m, header)
+	if len(got) != 1 || got[0].Node != 1 || got[0].Step != 2 || !slices.Equal(got[0].Columns, []int{3, 1}) {
+		t.Fatal(got)
+	}
+	for _, invalid := range []string{"NODE_1_STEP_2 COLUMNS [1, 3]", "NODE_2_STEP_1 COLUMNS [3, 1]", "NODE_1_STEP_2 COLUMNS [3, 1] riservato"} {
+		m.Result.Rules[0].Counterexample = invalid
+		if repeatedKeys(&m, header) != nil {
+			t.Error("unbound reference")
+		}
+	}
+}
+
 func TestCSVKeyRequiresPublishedProperty(t *testing.T) {
 	d, items, reading := csvFixture(t)
 	for _, kind := range []string{"OPEN", "EXCLUDE", "CANDIDATE", "PROPOSE", "PUBLISHED"} {
@@ -51,6 +69,37 @@ func TestCSVKeyRequiresPublishedProperty(t *testing.T) {
 	reading.Key = []string{"unknown"}
 	if _, err := BuildCSV(d, items, reading, nil); err != ErrProfile {
 		t.Fatal(err)
+	}
+}
+
+func TestCSVLocalListIdentifier(t *testing.T) {
+	d, items, r := csvFixture(t)
+	r.Fields = map[string]CSVField{"lista": {NativeList: json.RawMessage(`{"kind":"LIST"}`)}}
+	for _, kind := range []string{"PUBLISHED", "OPEN"} {
+		if kind == "OPEN" {
+			items[1].Disposition = TableDisposition{Kind: kind}
+		}
+		rev, err := BuildCSV(d, items, r, nil)
+		if err != nil {
+			t.Error(kind, err)
+			continue
+		}
+		var m RowModel
+		if json.Unmarshal(rev.Basis, &m) != nil || m.Plan.Leaves[1].Target["propertyIri"] != "http://purl.org/dc/terms/identifier" {
+			t.Error(kind, "wrong list identifier")
+		}
+		rev.State = "VERIFYING"
+		if err := rev.verified(d.Start, csvReply(t, d.Start, rev, true)); err != nil {
+			t.Error(kind, err)
+		}
+		doc := previewObject(rev.Basis)
+		doc["plan"].(csvObject)["leaves"].([]any)[1].(csvObject)["target"].(csvObject)["propertyIri"] = "urn:ns:dcterms:identifier"
+		rev.Basis, _ = json.Marshal(doc)
+		rev.BasisHash, _ = rowHash(doc)
+		rev.State = "VERIFYING"
+		if rev.verified(d.Start, csvReply(t, d.Start, rev, true)) == nil {
+			t.Error("fixture term on a live practice")
+		}
 	}
 }
 

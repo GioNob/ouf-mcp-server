@@ -2,6 +2,7 @@ package nextstep
 
 import (
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -38,6 +39,17 @@ var csvMessages = map[string]string{
 	"REJECTED":                   "La proposta è stata rifiutata. Questa revisione si ferma qui.",
 	"REVOKED":                    "L’autorizzazione è stata revocata. Il lavoro è fermo.",
 	"CANCELLED":                  "La pratica è stata annullata.",
+}
+
+func CSVCorrection(code string) string {
+	switch code {
+	case "CSV_RECORD_PROPERTY_REQUIRED":
+		return "Scegli almeno una proprietà pubblicata che descriva ciò che rappresenta la riga."
+	case "CSV_LOCAL_KEY_USAGE":
+		return "Usa il codice locale solo nella chiave del gruppo. Controlla le colonne e i collegamenti del piano."
+	default:
+		return "Correggi la scelta della chiave locale. Usa solo colonne di testo già esaminate e lascia il codice riservato."
+	}
 }
 
 // Only the checkpoint bound to this batch supplies the final selectors.
@@ -87,8 +99,16 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	case r.State == "STALE" && r.ReplacementPin != nil:
 		msg = "Il catalogo è cambiato. Riprendo la verifica della tabella con la nuova versione."
 		next = e.BatchStatusNext(id, AnalysisRunning, r.Started)
+	case r.State == "BLOCKED" && slices.Contains(r.Reasons, analysis.CSVNodeKeyRepeated):
+		return "PROPOSE", e.repeatedNodeDecision(id, r)
 	case analysis.CSVEditable(r.State):
 		station = "PROPOSE"
+		if r.State == analysis.CSVRefused && len(r.Reasons) == 1 {
+			switch r.Reasons[0] {
+			case "CSV_LOCAL_KEY_USAGE", "CSV_LOCAL_KEY_INVALID", "CSV_RECORD_PROPERTY_REQUIRED":
+				msg = CSVCorrection(r.Reasons[0])
+			}
+		}
 		next = e.BatchPageNext(Object{"analysisId": id, "view": "TABLE_DRAFT"}, false)
 	case r.State == "PASS" || r.State == "IN_REVIEW" && r.ChallengeRenewable:
 		station = "THS"
@@ -127,6 +147,45 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	return station, next
 }
 
+func (e Engine) repeatedNodeDecision(id string, r analysis.CSVRevision) Object {
+	const code = analysis.CSVNodeKeyRepeated
+	const tool = "source.analysis.decide"
+	msg := "Più righe indicano lo stesso oggetto collegato. Per ora non possiamo creare un unico oggetto condiviso. La proposta va modificata prima della conferma."
+	// At most five decimal ints (node, step, three key columns), even
+	// with full-width positions and the longer manual suffix, fit in 400.
+	if len(r.Repeated) == 1 && len(r.Repeated[0].Columns) <= 3 {
+		loc := r.Repeated[0]
+		msg += fmt.Sprintf(" Collegamento %d, passaggio %d, colonne %v.", loc.Node, loc.Step, loc.Columns)
+	}
+	var options []manualOption
+	if c := r.NodeChoices; c != nil && e.Valid != nil && e.CommandKey != nil {
+		add := func(args Object, label string) {
+			args["analysisId"], args["expectedRevision"] = id, c.Revision
+			args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+			if e.Valid(tool, args) {
+				options = append(options, manualOption{tool: tool, args: args, reason: code, message: label})
+			}
+		}
+		if c.Separate != nil {
+			add(Object{"rowAction": "PROPOSE", "csvPlan": c.Separate}, "Crea un oggetto separato per ogni riga. Le modifiche resteranno indipendenti.")
+		}
+		if c.Property != nil {
+			add(Object{"rowAction": "PROPOSE", "csvPlan": c.Property}, "Conserva i dati come proprietà della riga, senza creare il collegamento.")
+		}
+		if len(c.Exclude) > 0 {
+			var changes []Object
+			for _, i := range c.Exclude {
+				changes = append(changes, Object{"ordinal": i, "action": "EXCLUDE", "reason": analysis.CSVNodeExclusion})
+			}
+			add(Object{"batchId": c.ReviewID, "decisions": changes}, "Escludi le colonne indicate dalla proposta perché il collegamento si ripete. I dati restano nel file.")
+		}
+	}
+	if len(options) == 0 {
+		return ManualBlock(code, msg+" Occorre rivedere la bozza con la persona prima di procedere.", "AGENT")
+	}
+	return Block(code, "", msg+" Come preferisci procedere? Aspetto la tua scelta.", options...)
+}
+
 // Wait for the recorded owner clock, then return the exact plan including
 // the original commandKey through the normal mandate ingress.
 func (e Engine) CSVOpening(args Object, d orchestration.Decision) Object {
@@ -157,7 +216,7 @@ func (e Engine) CSVPlanKey(d analysis.TableDraft) string {
 func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyError) Object {
 	const tool = "source.analysis.decide"
 	const code = analysis.CSVKeyPropertyRequired
-	const message = "La colonna indicata richiede una proprietà pubblicata per essere usata come chiave. Posso riformulare la ricerca, cambiare la classe della riga o scegliere un’altra chiave."
+	message := "La colonna indicata richiede una proprietà pubblicata per essere usata come chiave. Posso riformulare la ricerca, cambiare la classe della riga o scegliere un’altra chiave."
 	var options []Object
 	add := func(args Object, label string) {
 		args["analysisId"], args["expectedRevision"] = cmd.AnalysisID, cmd.ExpectedRevision
@@ -167,6 +226,15 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
 		if e.Valid(tool, args) {
 			options = append(options, alternative(tool, args, code, label))
+		}
+	}
+	if key.LocalPlan != nil && manifest.CSVLocalKeyEnabled() {
+		add(Object{"rowAction": "PROPOSE", "csvPlan": key.LocalPlan}, "Usa solo come chiave locale.")
+		if len(options) > 0 {
+			message = "Non ho trovato una proprietà verificata per questa colonna. Vuoi usarla solo per distinguere le righe del file, senza pubblicarla?"
+			if len(key.LocalPlan.Key) > 1 || len(key.LocalPlan.Groups) > 0 {
+				message = "Vuoi usare i codici senza proprietà verificata solo per distinguere le righe del file, senza pubblicarli?"
+			}
 		}
 	}
 	if key.Intent != "" {
@@ -191,6 +259,9 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 	}
 	if d.Phase != "CLASS_CHOICE" && d.RowClass.ClassRef != "" {
 		msg := "Preparo la proposta in base alla bozza. Se resta un dubbio, ti chiederò che cosa rappresenta una riga e come distinguerla dalle altre."
+		if manifest.CSVLocalKeyEnabled() && d.Start.CSV != nil && d.Start.CSV.Pin.HasColumnAccess() {
+			msg = "Cerco prima una proprietà pubblicata per il codice. Poi ti chiederò come usarlo."
+		}
 		if d.CSVState == "CHANGES_REQUESTED" {
 			msg = "Rivedo le scelte segnalate e preparo una risposta per la nuova proposta."
 		}

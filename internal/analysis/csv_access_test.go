@@ -89,6 +89,32 @@ func TestCSVAccessProposal(t *testing.T) {
 	}
 }
 
+func TestCSVAccessAfterCorrection(t *testing.T) {
+	d, items, reading := csvFixture(t)
+	d.Start.CSV.Pin.AccessPolicyRef = testPolicy
+	first, err := BuildCSV(d, items, reading, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.State, first.Feedback = "CHANGES_REQUESTED", []CSVFeedback{{Section: "FIELD", Target: items[0].Name, Comment: "Controlla la chiave."}}
+	reading.Answer = "Confermo la chiave."
+	origin, err := BuildCSV(d, items, reading, &first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := previewObject(origin.Basis)
+	plan := want["plan"].(csvObject)
+	delete(plan, "change")
+	leaf := plan["leaves"].([]any)[1].(csvObject)
+	leaf["dataAccessLabel"], leaf["accessReason"] = "OPEN", csvOpenReason
+	want["revision"] = json.Number("3")
+	hash, _ := rowHash(want)
+	_, got, err := origin.accessBasis(3, []int{1})
+	if err != nil || got != hash || previewObject(origin.Basis)["plan"].(csvObject)["change"] == nil {
+		t.Fatal("access after THS correction", err, got, hash)
+	}
+}
+
 func TestCSVAccessRevision(t *testing.T) {
 	d, items, reading := csvFixture(t)
 	p := &d.Start.CSV.Pin

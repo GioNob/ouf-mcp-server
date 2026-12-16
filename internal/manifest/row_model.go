@@ -10,6 +10,11 @@ import (
 
 const RowModelSetting = "OUF_ANALYSIS_ROW_MODEL_ENABLED"
 const RowModelV2Setting = "OUF_ANALYSIS_ROW_MODEL_V2_ENABLED"
+const CSVLocalKeySetting = "OUF_ANALYSIS_CSV_LOCAL_KEY_ENABLED"
+
+func CSVLocalKeyEnabled() bool {
+	return RowModelV2Enabled() && strings.EqualFold(os.Getenv(CSVLocalKeySetting), "true")
+}
 
 func RowModelV2Enabled() bool {
 	return RowModelEnabled() && strings.EqualFold(os.Getenv(RowModelV2Setting), "true")
@@ -121,13 +126,16 @@ func enableRowModel(s *Snapshot) error {
 				{"properties": object{"rowAction": object{"const": "VERIFY"}, "expectedRevision": revision}, "required": []string{"rowAction", "basisHash"}, "maxProperties": 5},
 			}
 			if RowModelV2Enabled() {
-				reading, err := contracts.CSVReadingDocument()
+				reading, err := contracts.CSVReadingDocument(CSVLocalKeyEnabled())
 				if err != nil {
 					return err
 				}
 				reading["description"] = "Completa csvPlan con una chiave o gruppi. In rettifica rispondi alle segnalazioni con answer."
 				if CSVMissingTermsEnabled() {
 					reading["description"] = "Usa il piano completo anche con termini FIT da approvare. ROW_MODEL conserva le scelte e riprende la verifica dopo la decisione THS."
+				}
+				if CSVLocalKeyEnabled() {
+					reading["description"] = reading["description"].(string) + " Cerca prima una proprietà pubblicata. Chiedi alla persona se vuole usare il codice solo per distinguere le righe del file, senza pubblicarlo. Usa LOCAL_KEY solo se lo sceglie. Se esiste un termine verificato, mostra anche la sua definizione e lascia scegliere se pubblicarlo."
 				}
 				props["csvPlan"] = reading
 				props["rowClassChoice"].(object)["description"] = "Scegli SELECT con una delle classi offerte oppure ABSTAIN per chiedere chiarimenti."

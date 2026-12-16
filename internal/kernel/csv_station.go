@@ -17,11 +17,14 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 
 	var key *analysis.CSVKeyPropertyError
 	if cmd != nil && errors.As(err, &key) {
-		body := nextstep.Object{"analysisId": id, "code": key.Error(), "column": key.Column, "retryable": false}
+		body := nextstep.Object{"analysisId": id, "code": key.Error(), "column": key.Column, "ordinal": key.Ordinal, "retryable": false}
 		next := s.engine(ctx).CSVKeyDecision(*cmd, key)
 		result := localBatchResult(body, next)
 		result.IsError = true
 		return result
+	}
+	if cmd != nil && (err == analysis.ErrLocalKeyInvalid || err == analysis.ErrLocalKeyUsage || err == analysis.ErrRecordPropertyRequired) {
+		return csvPlanFailure(id, err)
 	}
 	if cmd != nil && (errors.Is(err, analysis.ErrInvalid) || errors.Is(err, analysis.ErrProfile)) {
 		result := batchReadFailure(id, err)
@@ -35,6 +38,11 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
+	return s.csvPage(ctx, start, rev, input)
+}
+
+func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart, rev analysis.CSVRevision, input nextstep.Object) *mcp.CallToolResult {
+	id := start.ID
 	var args struct {
 		Offset           int
 		ExpectedRevision int64
@@ -86,8 +94,30 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 		if batchFits(body, step, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
 			return localBatchResult(body, step)
 		}
+		if end == len(items) && step["reasonCode"] == analysis.CSVNodeKeyRepeated && end-args.Offset <= 1 {
+			// Keep each verified label in its own bounded message. Only
+			// complete commands may be advertised as callable.
+			msg, _ := step["userMessage"].(string)
+			options, _ := step["alternatives"].([]nextstep.Object)
+			choices := make([]nextstep.Object, 0, len(options))
+			for _, option := range options {
+				choices = append(choices, nextstep.Object{"action": "WAIT_FOR_HUMAN", "reasonCode": analysis.CSVNodeKeyRepeated, "userMessage": option["userMessage"]})
+			}
+			manual := nextstep.Block(analysis.CSVNodeKeyRepeated, "", msg)
+			manual["alternatives"] = choices
+			if batchFits(body, manual, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
+				return localBatchResult(body, manual)
+			}
+		}
 	}
 	return batchReadFailure(id, analysis.ErrInvalid)
+}
+
+func csvPlanFailure(id string, err error) *mcp.CallToolResult {
+	code := err.Error()
+	result := localBatchResult(nextstep.Object{"analysisId": id, "retryable": false, "code": code}, nextstep.ManualBlock(code, nextstep.CSVCorrection(code), "AGENT"))
+	result.IsError = true
+	return result
 }
 
 // Join only the authenticated owner's current inventory, then reopen each
