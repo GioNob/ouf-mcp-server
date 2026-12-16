@@ -39,6 +39,7 @@ type BatchMandate struct {
 	StartRef, StartBinding, Ref, Binding, CommandKey string
 	State, Reason, ControlFence                      string
 	ControlDue                                       time.Time
+	StartExpiresAtMs                                 int64
 	Generation, Version                              int
 }
 
@@ -123,6 +124,7 @@ func (b BatchStartBinding) matches(i orchestration.Identity, ref, asset, profile
 type BatchMandateGateway interface {
 	Prepare(context.Context, string) (BatchMandateView, error)
 	Issue(context.Context, BatchMandateIssue) (BatchMandateView, error)
+	ReadStartReceipt(context.Context, BatchMandateIssue) (BatchMandateView, error)
 	Read(context.Context, BatchMandateKey) (BatchMandateView, error)
 	Expire(context.Context, BatchMandateKey, int) (BatchMandateView, error)
 	Dispatch(context.Context, BatchMandateDispatch, int64) (orchestration.GatewayResponse, string, error)
@@ -165,6 +167,7 @@ func WithBatchMandateGateway(ctx context.Context, gateway BatchMandateGateway) c
 
 type BatchMandateStartStore interface {
 	ClaimPendingMandate(context.Context, BatchStart, time.Time, string) (BatchMandateControl, error)
+	ReserveBatchMandateReceipt(context.Context, BatchMandateControl) error
 	SaveBatchMandateStart(context.Context, Scope, string, string, string, BatchStart, BatchMandate) (BatchStart, error)
 	CommitBatchMandate(context.Context, string, BatchMandate, BatchMandateView, time.Time) error
 	FinishBatchMandateControl(context.Context, BatchMandateControl, orchestration.Decision) error
@@ -174,7 +177,58 @@ type BatchMandateControl struct {
 	AnalysisID, Epoch, Fence string
 	Mandate                  BatchMandate
 	Started                  time.Time
-	Attempts                 int
+	Attempts                 int // Claim ordinal. An ordinal above the limit owns no slot.
+	ReceiptOnly              bool
+	probeAbsent              bool
+}
+
+// An inline lookup can confirm absence while the original signed call still
+// imposes a wait. Only the lookup reservation is refundable in that case.
+func (job BatchMandateControl) RefundReceipt(d orchestration.Decision) bool {
+	return job.probeAbsent || job.ReceiptOnly && d.ReceiptAbsent()
+}
+
+func (job BatchMandateControl) deadline() time.Time {
+	return job.Started.Add(batchBudget)
+}
+
+func (job BatchMandateControl) issueDeadline() time.Time {
+	end := job.deadline()
+	if job.Mandate.State == "PENDING" && job.Mandate.StartExpiresAtMs > 0 {
+		end = minTime(end, time.UnixMilli(job.Mandate.StartExpiresAtMs))
+	}
+	return end
+}
+
+// The CSV reservation already includes this call. Scheduling the next call
+// uses the full count, admission of this one checks the preceding count.
+func (job BatchMandateControl) admission(clock func() time.Time, csv bool) orchestration.Decision {
+	used := job.Attempts
+	if csv {
+		used--
+	}
+	return attemptBudget(clock, used, job.deadline())
+}
+
+func (job BatchMandateControl) readReceipt(ctx context.Context, gateway BatchMandateGateway) (BatchMandateView, error) {
+	m := job.Mandate
+	view, err := gateway.ReadStartReceipt(ctx, BatchMandateIssue{m.StartRef, m.Generation, m.CommandKey, job.AnalysisID, job.Epoch, m.StartBinding, ""})
+	if err == nil && (view.TableDiscoveryVersion != 1 || m.tableVersion() != 1 || view.AnalysisID != job.AnalysisID || view.Generation != m.Generation ||
+		(view.State != "ACTIVE" && view.State != "EXPIRED" && view.State != "REVOKED")) {
+		return BatchMandateView{}, ErrConflict
+	}
+	return view, err
+}
+
+func (job BatchMandateControl) receiptDecision(clock func() time.Time, err error) orchestration.Decision {
+	prior := orchestration.DecideAttempt(orchestration.AttemptEvent{
+		Operation: orchestration.MandateReceipt, Clock: clock, Deadline: job.deadline(), IssueDeadline: job.issueDeadline(),
+		Result: orchestration.Result{Decision: mandateDecision(err)},
+	})
+	return orchestration.DecideAttempt(orchestration.AttemptEvent{
+		Operation: orchestration.Schedule, Clock: clock, Backoff: batchBackoff(job.Attempts), Number: job.Attempts,
+		Limit: MaxRetryAttempts, Deadline: job.deadline(), Result: orchestration.Result{Decision: prior},
+	})
 }
 
 type BatchEvidenceRequest struct {
@@ -343,7 +397,7 @@ func (c Coordinator) issueBatchMandate(ctx context.Context, store BatchMandateSt
 		return start, ErrUnavailable
 	}
 	now := time.Now().UTC()
-	job := BatchMandateControl{AnalysisID: start.ID, Mandate: m, Fence: m.ControlFence, Attempts: 1, Started: now}
+	job := BatchMandateControl{AnalysisID: start.ID, Epoch: start.Epoch, Mandate: m, Fence: m.ControlFence, Attempts: 1, Started: now}
 	if !m.ControlDue.IsZero() && m.ControlFence == "" {
 		gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: m.ControlDue})
 		if gate.Action() == orchestration.Proceed && proof != "" {
@@ -378,34 +432,73 @@ func (c Coordinator) issueBatchMandate(ctx context.Context, store BatchMandateSt
 		}
 		return start, attemptFailure(d, cause)
 	}
-	end := job.Started.Add(batchBudget)
-	if gate := attemptBudget(time.Now, job.Attempts, end); gate.Action() == orchestration.Stop {
+	end := job.deadline()
+	if gate := job.admission(time.Now, start.CSV != nil); gate.Action() == orchestration.Stop {
 		return finish(gate, nil)
 	}
-	call, cancel := context.WithDeadline(ctx, end)
-	defer cancel()
+	issueEnd := job.issueDeadline()
 	in := BatchMandateIssue{m.StartRef, m.Generation, m.CommandKey, start.ID, start.Epoch, m.StartBinding, proof}
-	view, err := gateway.Issue(call, in)
+	var view BatchMandateView
+	var err error
+	if start.CSV != nil && !time.Now().Before(issueEnd) {
+		job.ReceiptOnly = true
+		call, cancel := context.WithDeadline(ctx, end)
+		view, err = job.readReceipt(call, gateway)
+		cancel()
+		if err != nil {
+			return finish(job.receiptDecision(time.Now, err), nil)
+		}
+	} else {
+		call, cancel := context.WithDeadline(ctx, issueEnd)
+		view, err = gateway.Issue(call, in)
+		cancel()
+	}
 	if err != nil {
 		first := mandateDecision(err)
 		var floor time.Time
 		probe := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateIssue, Result: orchestration.Result{Decision: first}, Err: err})
-		if proof != "" && probe.Action() == orchestration.ReadReceipt && call.Err() == nil {
+		if proof != "" && probe.Action() == orchestration.ReadReceipt && ctx.Err() == nil && attemptBudget(time.Now, job.Attempts, end).Action() == orchestration.Proceed {
+			call, cancel := context.WithDeadline(ctx, end)
+			defer cancel()
 			// A proofless probe cannot create a mandate. Only an owner receipt
 			// settles the issue. A failed probe can extend, never erase, its wait.
-			in.StartProof = ""
-			if receipt, readErr := gateway.Issue(call, in); readErr == nil &&
+			var receipt BatchMandateView
+			var readErr error
+			if start.CSV != nil && m.tableVersion() == 1 {
+				if reserveErr := store.ReserveBatchMandateReceipt(call, job); reserveErr != nil {
+					return start, reserveErr
+				}
+				job.Attempts++
+				receipt, readErr = job.readReceipt(call, gateway)
+				if readErr != nil {
+					lookup := job.receiptDecision(time.Now, readErr)
+					job.probeAbsent = lookup.ReceiptAbsent()
+					if lookup.Action() == orchestration.Stop {
+						return finish(lookup, nil)
+					}
+					floor = lookup.Due()
+				}
+			} else {
+				in.StartProof = ""
+				receipt, readErr = gateway.Issue(call, in)
+				if readErr != nil {
+					floor = mandateDecision(readErr).Due()
+				}
+			}
+			if readErr == nil &&
 				receipt.AnalysisID == start.ID && receipt.Generation == m.Generation && receipt.TableDiscoveryVersion == m.tableVersion() &&
 				(receipt.State == "ACTIVE" || receipt.State == "EXPIRED" || receipt.State == "REVOKED") {
 				view, err = receipt, nil
-			} else if readErr != nil {
-				floor = mandateDecision(readErr).Due()
 			}
 		}
 		if err != nil {
+			charged := job.Attempts
+			if job.probeAbsent {
+				charged--
+			}
 			d := orchestration.DecideAttempt(orchestration.AttemptEvent{
 				Operation: orchestration.Schedule, SavedDue: floor, Result: orchestration.Result{Decision: first},
-				Backoff: batchBackoff(job.Attempts), Number: job.Attempts, Limit: MaxRetryAttempts, Deadline: end,
+				Backoff: batchBackoff(charged), Number: charged, Limit: MaxRetryAttempts, Deadline: end,
 			})
 			return finish(d, err)
 		}

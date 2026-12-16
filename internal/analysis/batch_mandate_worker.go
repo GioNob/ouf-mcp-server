@@ -66,7 +66,7 @@ func (w BatchWorker) RunDue(ctx context.Context) (bool, error) {
 
 func (w BatchWorker) runMandateControl(ctx context.Context, store batchMandateWorkerStore, job BatchMandateControl) error {
 	now := w.now()
-	end := job.Started.Add(batchBudget)
+	end := job.deadline()
 	writeCtx, stopWrite := context.WithTimeout(context.WithoutCancel(ctx), batchCallTime*2)
 	defer stopWrite()
 	m := job.Mandate
@@ -75,7 +75,7 @@ func (w BatchWorker) runMandateControl(ctx context.Context, store batchMandateWo
 		bound.State = "EXPIRED"
 		return store.CommitBatchMandate(writeCtx, job.AnalysisID, m, bound, now)
 	}
-	if gate := attemptBudget(w.now, job.Attempts, end); gate.Action() == orchestration.Stop {
+	if gate := job.admission(w.now, job.ReceiptOnly); gate.Action() == orchestration.Stop {
 		return store.FinishBatchMandateControl(writeCtx, job, gate)
 	}
 	callCtx, stop := context.WithTimeout(ctx, min(batchCallTime, end.Sub(now)))
@@ -86,7 +86,12 @@ func (w BatchWorker) runMandateControl(ctx context.Context, store batchMandateWo
 	var view BatchMandateView
 	var err error
 	if m.State == "PENDING" {
-		view, err = w.Mandates.Issue(callCtx, BatchMandateIssue{m.StartRef, m.Generation, m.CommandKey, job.AnalysisID, job.Epoch, m.StartBinding, ""})
+		if job.ReceiptOnly {
+			view, err = job.readReceipt(callCtx, w.Mandates)
+		} else {
+			in := BatchMandateIssue{m.StartRef, m.Generation, m.CommandKey, job.AnalysisID, job.Epoch, m.StartBinding, ""}
+			view, err = w.Mandates.Issue(callCtx, in)
+		}
 	} else {
 		view, err = w.Mandates.Expire(callCtx, m.Key(), m.Version)
 		if orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateExpire, Result: orchestration.Result{Decision: mandateDecision(err)}, Err: err, Clock: w.now}).Action() == orchestration.ReadReceipt &&
@@ -114,9 +119,12 @@ func (w BatchWorker) runMandateControl(ctx context.Context, store batchMandateWo
 			}
 		}
 	}
+	if job.ReceiptOnly {
+		return store.FinishBatchMandateControl(writeCtx, job, job.receiptDecision(w.now, err))
+	}
 	prior := mandateDecision(err)
 	if m.State == "PENDING" {
-		prior = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateReceipt, Clock: w.now, Result: orchestration.Result{Decision: prior}})
+		prior = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateReceipt, Historical: true, Clock: w.now, Deadline: end, Result: orchestration.Result{Decision: prior}})
 	}
 	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, Backoff: batchBackoff(job.Attempts), Number: job.Attempts, Limit: MaxRetryAttempts, Deadline: end, Result: orchestration.Result{Decision: prior}})
 	return store.FinishBatchMandateControl(writeCtx, job, decision)

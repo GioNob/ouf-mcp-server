@@ -22,9 +22,28 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
+
+func TestCSVStartReceiptWire(t *testing.T) {
+	input := analysis.BatchMandateIssue{Ref: "start", Generation: 1, CommandKey: "command", AnalysisID: "analysis", PolicyEpoch: "epoch", StartBinding: "binding", StartProof: "must-not-be-sent"}
+	c := &BatchMandateClient{endpoint: "https://gateway.invalid" + batchMandatePath, client: &http.Client{Transport: csvTransport(func(r *http.Request) (*http.Response, error) {
+		var got analysis.BatchMandateIssue
+		want := input
+		want.StartProof = ""
+		body, err := io.ReadAll(r.Body)
+		if err != nil || r.URL.Path != batchMandatePath+"issue" || bytes.Contains(body, []byte("startProof")) || json.Unmarshal(body, &got) != nil || got != want {
+			t.Fatal("expected only the original receipt key")
+		}
+		return &http.Response{StatusCode: 403, Body: io.NopCloser(strings.NewReader(`{"code":"HUMAN_PROOF_REQUIRED"}`))}, nil
+	})}}
+	_, err := c.ReadStartReceipt(t.Context(), input)
+	if orchestration.DecisionFromError(err).Code() != "HUMAN_PROOF_REQUIRED" {
+		t.Fatal("missing receipt", err)
+	}
+}
 
 func TestCSVInteractiveWire(t *testing.T) {
 	for _, action := range []string{"assess", "adopt"} {

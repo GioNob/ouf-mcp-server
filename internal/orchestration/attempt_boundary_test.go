@@ -51,7 +51,8 @@ var attemptNames = func() map[string]bool {
 		verifyTableMapping tableBatchPublications callTableReview executeTableReview semanticAttempt
 		reviewRequestFor finishTablePause finishTableReviewFailure TableErrorCode tableMCPError
 		rowCall dispatchRowMutation lookupRowReceipt recoverRow readRow proposeRow RowStep
-		FinishBatchMandateControl RecordBatchMandatePause RecordBatchMandateObservation
+		FinishBatchMandateControl ReserveBatchMandateReceipt RefundReceipt ReceiptAbsent
+		RecordBatchMandatePause RecordBatchMandateObservation
 		FinishTableReviewEffect FinishBatchWork FinishTableWork
 		TableReadWait TableAttemptWait CSVOpening CSVNext BatchStatusNext
 		readBatchStart batchClaimHead extendBatchRoutePause tableHeadSQL readOwnerDues
@@ -106,7 +107,7 @@ func attemptUses(node ast.Node) string {
 		case *ast.CallExpr:
 			if sel, ok := x.Fun.(*ast.SelectorExpr); ok {
 				switch sel.Sel.Name {
-				case "Action", "Code", "State", "Reason", "Call", "Prepare", "Issue", "Expire", "Read", "Dispatch", "Reserve", "Reconcile", "Postpone", "command", "post", "projectRow", "plan":
+				case "Action", "Code", "State", "Reason", "Call", "Prepare", "Issue", "ReadStartReceipt", "Expire", "Read", "Dispatch", "Reserve", "Reconcile", "Postpone", "command", "post", "projectRow", "plan":
 					uses = append(uses, sel.Sel.Name)
 				case "Open":
 					if recv, ok := sel.X.(*ast.SelectorExpr); ok && recv.Sel.Name == "signer" {
@@ -296,7 +297,7 @@ func TestAttemptConsumers(t *testing.T) {
 		"return func(){ _,_=c.CSVStep(ctx,i,s,nil) }",
 		"return store.Query(ctx, \"select due_at from jobs\")",
 		"return store.Query(ctx, \"select task->>'notBefore' from tasks\")",
-		"return d.Denied()", "return d.Reason()", "return d.Code()", "return d.State()",
+		"return d.Denied()", "return d.Reason()", "return d.Code()", "return d.State()", "return g.ReadStartReceipt(ctx,in)",
 		"_, _, err := w.execute(ctx,i,sum,job,limits); return err",
 		"return store.ReadBatchPage(ctx,scope,id)", "var s analysis.BatchStart;return s.ID",
 		"return w.published", "return w.delay", "return BuildCSV(d,items,r,prev)",

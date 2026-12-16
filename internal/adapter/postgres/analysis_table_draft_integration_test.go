@@ -231,6 +231,99 @@ func TestPostgresInitialMandateControl(t *testing.T) {
 		store, _ := isolatedTableDraftStore(t, ctx, admin, snapshot, sum)
 		return ctx, store, seedPendingTableDraft(t, ctx, store, scope, profile, sum, analysis.RowContracts{})
 	}
+	csvFixture := func(t *testing.T) (context.Context, *Store, analysis.BatchStart) {
+		t.Helper()
+		t.Setenv(manifest.RowModelSetting, "true")
+		t.Setenv(manifest.RowModelV2Setting, "true")
+		t.Setenv(analysis.FileUnitBatchSetting, "true")
+		ctx, store, start := fixture(t)
+		// Only the profile marker is needed by the queue, not a full CSV preview.
+		if _, err := store.pool.Exec(ctx, `update ouf_mcp.profile_analysis
+			set profile=profile || '{"csv":{}}'::jsonb where analysis_id=$1`, start.ID); err != nil {
+			t.Fatal(err)
+		}
+		return ctx, store, start
+	}
+	t.Run("CSV receipt reserves and refunds once under the current fence", func(t *testing.T) {
+		ctx, store, start := csvFixture(t)
+		now := start.Mandate.ControlDue.Add(time.Second)
+		job, err := store.ClaimBatchMandateControl(ctx, now, uuid.NewString())
+		if err != nil || job.AnalysisID != start.ID || job.Attempts != 2 || !job.ReceiptOnly {
+			t.Fatal("missing reservation", job.Attempts, err)
+		}
+		next, err := store.ClaimBatchMandateControl(ctx, now.Add(analysis.BatchLease), uuid.NewString())
+		if err != nil || next.AnalysisID != start.ID || next.Attempts != 3 || !job.Started.Equal(next.Started) {
+			t.Fatal("orphaned receipt refunded", next.Attempts, err)
+		}
+		now = now.Add(analysis.BatchLease)
+		missing := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateReceipt,
+			Clock: func() time.Time { return now }, Result: orchestration.Result{Observation: orchestration.OwnerObservation{Status: 403, Code: "HUMAN_PROOF_REQUIRED"}}})
+		if err = store.FinishBatchMandateControl(ctx, job, missing); !errors.Is(err, analysis.ErrFenced) {
+			t.Fatal("stale receipt", err)
+		}
+		if err = store.FinishBatchMandateControl(ctx, next, missing); err != nil {
+			t.Fatal(err)
+		}
+		if err = store.FinishBatchMandateControl(ctx, next, missing); !errors.Is(err, analysis.ErrFenced) {
+			t.Fatal("double refund", err)
+		}
+		if another, err := store.ClaimBatchMandateControl(ctx, now.Add(time.Hour), uuid.NewString()); err != nil || another.AnalysisID != "" {
+			t.Fatal("worker reclaimed absent receipt", err)
+		}
+		start.Mandate.ControlDue = missing.Due()
+		human, err := store.ClaimPendingMandate(ctx, start, now, uuid.NewString())
+		if err != nil || human.AnalysisID != start.ID || human.Attempts != 3 || !job.Started.Equal(human.Started) {
+			t.Fatal("fresh proof could not resume", human.Attempts, err)
+		}
+	})
+	t.Run("CSV inline reservation and absence after expiry", func(t *testing.T) {
+		ctx, store, start := csvFixture(t)
+		initial := analysis.BatchMandateControl{AnalysisID: start.ID, Fence: start.Mandate.ControlFence, Attempts: 1}
+		if err := store.ReserveBatchMandateReceipt(ctx, initial); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.ReserveBatchMandateReceipt(ctx, initial); !errors.Is(err, analysis.ErrFenced) {
+			t.Fatal("duplicate reservation", err)
+		}
+		now := start.Mandate.ControlDue.Add(time.Second)
+		job, err := store.ClaimBatchMandateControl(ctx, now, uuid.NewString())
+		if err != nil || job.Attempts != 3 {
+			t.Fatal("interrupted probe refunded", job.Attempts, err)
+		}
+		missing := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.MandateReceipt,
+			Clock: func() time.Time { return now }, IssueDeadline: now,
+			Result: orchestration.Result{Observation: orchestration.OwnerObservation{Status: 403, Code: "HUMAN_PROOF_REQUIRED"}}})
+		if err := store.FinishBatchMandateControl(ctx, job, missing); err != nil {
+			t.Fatal(err)
+		}
+		var held bool
+		err = store.pool.QueryRow(ctx, `select control_attempts=2 and state='HELD' and control_fence is null and control_due is null
+			from ouf_mcp.analysis_batch_mandate where analysis_id=$1`, start.ID).Scan(&held)
+		if err != nil || !held {
+			t.Fatal("expired absence must refund only the confirmed lookup and stop", err)
+		}
+	})
+	t.Run("CSV loss of the last lookup cannot renew its reservation", func(t *testing.T) {
+		ctx, store, start := csvFixture(t)
+		now := start.Mandate.ControlDue.Add(time.Second)
+		if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_batch_mandate set control_attempts=127 where analysis_id=$1`, start.ID); err != nil {
+			t.Fatal(err)
+		}
+		first, err := store.ClaimBatchMandateControl(ctx, now, uuid.NewString())
+		if err != nil || first.Attempts != 128 || !first.ReceiptOnly {
+			t.Fatal("last slot", first.Attempts, err)
+		}
+		for i := 1; i <= 3; i++ {
+			var charged int
+			if err := store.pool.QueryRow(ctx, `select control_attempts from ouf_mcp.analysis_batch_mandate where analysis_id=$1`, start.ID).Scan(&charged); err != nil || charged != 128 {
+				t.Fatal("durable count", charged, err)
+			}
+			next, err := store.ClaimBatchMandateControl(ctx, now.Add(time.Duration(i)*analysis.BatchLease), uuid.NewString())
+			if err != nil || next.Attempts <= 128 || !next.Started.Equal(first.Started) {
+				t.Fatal("lease expiry renewed exhausted budget", next.Attempts, err)
+			}
+		}
+	})
 	t.Run("exclusive interactive claim", func(t *testing.T) {
 		ctx, store, start := fixture(t)
 		start.Mandate.ControlFence = ""

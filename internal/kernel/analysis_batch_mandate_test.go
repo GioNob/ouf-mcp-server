@@ -75,6 +75,9 @@ func testActiveMandate(in analysis.BatchMandateIssue) analysis.BatchMandateView 
 	return view
 }
 
+func (*mandateTestIssuer) ReadStartReceipt(context.Context, analysis.BatchMandateIssue) (analysis.BatchMandateView, error) {
+	return analysis.BatchMandateView{}, analysis.ErrUnavailable
+}
 func (*mandateTestIssuer) Read(context.Context, analysis.BatchMandateKey) (analysis.BatchMandateView, error) {
 	return analysis.BatchMandateView{}, analysis.ErrUnavailable
 }
