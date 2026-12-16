@@ -348,24 +348,25 @@ type TableWorkItem struct {
 }
 
 type TableWorkState struct {
-	SearchedIntents    []string          `json:"searchedIntents,omitempty"`
-	PublishedSearch    bool              `json:"publishedSearch,omitempty"`
-	AssessmentRevision int64             `json:"assessmentRevision,omitempty"`
-	AssessmentDigest   string            `json:"assessmentDigest,omitempty"`
-	AssessmentPending  bool              `json:"assessmentPending,omitempty"`
-	Stage              string            `json:"stage"`
-	Attempts           int               `json:"attempts"`
-	Started            time.Time         `json:"started,omitzero"`
-	RequestID          string            `json:"requestId,omitempty"`
-	RequestHash        string            `json:"requestHash,omitempty"`
-	DiscoveryBinding   string            `json:"discoveryBinding,omitempty"`
-	CompletedCount     *int              `json:"completedCount,omitempty"`
-	OwnerEnd           time.Time         `json:"ownerEnd,omitzero"`
-	Reformulations     int               `json:"reformulations"`
-	Intent             string            `json:"intent,omitempty"`
-	Sources            []TableWorkOption `json:"sources,omitempty"`
-	Options            []TableWorkOption `json:"options,omitempty"`
-	Assessments        []TableCandidate  `json:"assessments,omitempty"`
+	SearchedIntents     []string          `json:"searchedIntents,omitempty"`
+	PublishedSearch     bool              `json:"publishedSearch,omitempty"`
+	AssessmentRevision  int64             `json:"assessmentRevision,omitempty"`
+	AssessmentDigest    string            `json:"assessmentDigest,omitempty"`
+	AssessmentPending   bool              `json:"assessmentPending,omitempty"`
+	Stage               string            `json:"stage"`
+	Attempts            int               `json:"attempts"`
+	Started             time.Time         `json:"started,omitzero"`
+	RequestID           string            `json:"requestId,omitempty"`
+	RequestHash         string            `json:"requestHash,omitempty"`
+	DiscoveryBinding    string            `json:"discoveryBinding,omitempty"`
+	CompletedCount      *int              `json:"completedCount,omitempty"`
+	OwnerEnd            time.Time         `json:"ownerEnd,omitzero"`
+	Reformulations      int               `json:"reformulations"`
+	Intent              string            `json:"intent,omitempty"`
+	Sources             []TableWorkOption `json:"sources,omitempty"`
+	Options             []TableWorkOption `json:"options,omitempty"`
+	Assessments         []TableCandidate  `json:"assessments,omitempty"`
+	ConsecutiveFailures int               `json:"consecutiveFailures,omitempty"`
 }
 
 type TableWorkOption struct {
