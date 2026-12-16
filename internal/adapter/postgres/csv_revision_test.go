@@ -69,13 +69,17 @@ func TestCSV_N02_ConcurrentCheckpoint(t *testing.T) {
 	}
 }
 
-func TestCSVPostgresProposalRestartAndCorrection(t *testing.T) {
+func csvDraftFixture(t *testing.T, isolated bool) (context.Context, *Store, analysis.Scope, string, string) {
+	t.Helper()
 	t.Setenv(manifest.RowModelSetting, "true")
 	t.Setenv(manifest.RowModelV2Setting, "true")
 	ctx, store, scope, profile, snap := analysisFixture(t, 3)
 	sum, err := snap.Checksum()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if isolated {
+		store, _ = isolatedTableDraftStore(t, ctx, store, snap, sum)
 	}
 	// Use the canonical source and a fresh isolated subject, including the
 	// immutable unit hashes. Read it back through PostgreSQL jsonb on every step.
@@ -99,8 +103,14 @@ func TestCSVPostgresProposalRestartAndCorrection(t *testing.T) {
 	if _, err = store.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='DRAFT',pending=0,due_at=null where analysis_id=$1`, start.ID); err != nil {
 		t.Fatal(err)
 	}
+	return ctx, store, scope, sum, start.ID
+}
+
+func TestCSVPostgresProposalRestartAndCorrection(t *testing.T) {
+	ctx, store, scope, sum, id := csvDraftFixture(t, false)
+	var err error
 	read := func() (analysis.TableDraft, *analysis.CSVRevision) {
-		d, _, r, e := store.CSVSnapshot(ctx, scope, start.ID, sum)
+		d, _, r, e := store.CSVSnapshot(ctx, scope, id, sum)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -139,7 +149,7 @@ func TestCSVPostgresProposalRestartAndCorrection(t *testing.T) {
 	corrected.CommandKey = uuid.NewString()
 	save(corrected)
 	var count int
-	if err = store.pool.QueryRow(ctx, `select count(*) from ouf_mcp.csv_row_revision where analysis_id=$1`, start.ID).Scan(&count); err != nil || count != 2 || prev.Revision != 1 {
+	if err = store.pool.QueryRow(ctx, `select count(*) from ouf_mcp.csv_row_revision where analysis_id=$1`, id).Scan(&count); err != nil || count != 2 || prev.Revision != 1 {
 		t.Fatal("lost refusal", count, err)
 	}
 }

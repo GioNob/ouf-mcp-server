@@ -102,12 +102,14 @@ func (b CSVBinding) completeTerms(c TableCandidate) bool {
 
 type CSVTermUse struct {
 	CSVTerm
-	Ordinal    int
-	RevisionID string
-	Version    string
-	Approved   bool
-	Outcome    string
-	Ordinals   []int
+	Ordinal       int
+	RevisionID    string
+	Version       string
+	Approved      bool
+	Outcome       string
+	ValidationRun string
+	RowVersion    int64
+	Ordinals      []int
 }
 
 // This journal precedes the first Onboarding revision. The original intent,
@@ -115,7 +117,12 @@ type CSVTermUse struct {
 type CSVTerms struct {
 	Search                                                        *TableWorkState `json:"-"`
 	PlanOption                                                    *CSVReading     `json:"-"`
+	CheckPin                                                      bool
 	LookupAdoption, RequireSuccessor                              bool
+	Obsolete                                                      []CSVTermUse
+	Expired                                                       []CSVTermUse
+	ExpiredID, ExpiredVersion                                     string
+	ReviewIDs                                                     []string
 	Retained, Refused                                             []CSVTermUse
 	PriorIntents                                                  map[string]string
 	RowClass                                                      string
@@ -469,7 +476,7 @@ func (j *CSVTerms) finishAssessment(d TableDraft, items []TableReviewItem) error
 			return err
 		}
 		j.Retained = nil
-		if len(j.Missing) > 0 {
+		if len(j.Missing) > 0 || len(j.Obsolete) > 0 || j.ExpiredID != "" {
 			j.checkRefusals()
 			if j.Stage == "CHANGE" {
 				return nil
@@ -483,4 +490,18 @@ func (j *CSVTerms) finishAssessment(d TableDraft, items []TableReviewItem) error
 	}
 	j.transitionTerms(proofsComplete)
 	return nil
+}
+
+// CSVCanSave compares the caller's snapshot with the latest checkpoint under the draft lock.
+func CSVCanSave(head, prev *CSVRevision, next CSVRevision) bool {
+	if head == nil {
+		return prev == nil && next.NewProposal() && next.Revision == 1
+	}
+	if prev == nil || head.Serial != prev.Serial || head.Attempts != prev.Attempts || head.Revision != prev.Revision || head.State != prev.State || head.BasisHash != prev.BasisHash || head.OwnerVersion != prev.OwnerVersion || head.CommandKey != prev.CommandKey || head.RequestHash != prev.RequestHash {
+		return false
+	}
+	if next.NewProposal() {
+		return CSVEditable(head.State) && next.Revision == head.NextRevision() && next.CommandKey != head.CommandKey && (next.OwnerVersion == head.OwnerVersion || (head.State == "STALE" || head.State == CSVRefused && len(head.Reasons) == 1 && head.Reasons[0] == TableAssessBindingStale) && head.Reading != nil && next.OwnerVersion > head.OwnerVersion)
+	}
+	return head.CanAdvance(next)
 }

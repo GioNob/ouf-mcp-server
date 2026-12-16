@@ -67,6 +67,27 @@ func TestCSVLiveClassAndSignedWait(t *testing.T) {
 	}
 }
 
+func TestCSVLiveExpiredAlternatives(t *testing.T) {
+	for _, flag := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting} {
+		t.Setenv(flag, "true")
+	}
+	key := uuid.NewString()
+	j := &analysis.CSVTerms{Stage: "CHANGE", Reason: "CSV_TERMS_EXPIRED", Command: analysis.CSVCommand{CommandKey: uuid.NewString(), ExpectedRevision: 4, Reading: analysis.CSVReading{Grain: "Riga"}}}
+	d := analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), Terms: j, Revision: 4, Items: []analysis.TableItem{{Name: "misura"}}}
+	engine := Engine{Valid: func(string, Object) bool { return true }, CommandKey: func(_ string, arg, _, prior Object) string {
+		if arg["rowAction"] == "PROPOSE" && prior["commandKey"] != j.Command.CommandKey {
+			t.Fatal("unbound renewal")
+		}
+		return key
+	}}
+	step := engine.CSVTermAlternatives(d)
+	actions := step["alternatives"].([]Object)
+	r := actions[0]["arguments"].(Object)
+	if r["commandKey"] != key || r["rowAction"] != "PROPOSE" || analysis.Digest(r["csvPlan"]) != analysis.Digest(j.Command.Reading) || !strings.Contains(step["userMessage"].(string), "scaduta") {
+		t.Fatal(step)
+	}
+}
+
 func TestCSVLiveAlternatives(t *testing.T) {
 	engine := Engine{Valid: func(string, Object) bool { return true }, CommandKey: func(string, Object, Object, Object) string { return uuid.NewString() }}
 	j := &analysis.CSVTerms{Stage: "CHANGE", Reason: "CSV_TERMS_REJECTED", Missing: []analysis.CSVTermUse{{Ordinal: 0}, {Ordinal: 1, Outcome: "REJECTED"}}}

@@ -84,8 +84,8 @@ func TestCSVLiveTermsEqualOnboarding(t *testing.T) {
 			owner.Plan.Leaves[i].PolicyRef = ""
 		}
 		without, e := owner.Plan.required()
-		if e != nil || !slices.Equal(without, append([]string{csvDataset}, want...)) {
-			t.Errorf("%s missing DCAT in policy-free Onboarding request", name)
+		if e != nil || !slices.Equal(without, got) {
+			t.Errorf("%s Onboarding differs without policy", name)
 		}
 		active := map[string]PublishedMatch{}
 		for _, iri := range got {
@@ -94,8 +94,8 @@ func TestCSVLiveTermsEqualOnboarding(t *testing.T) {
 		if status, _ := termsReply(CSVPin{}, simulated, active); status != 200 {
 			t.Fatal("with policy")
 		}
-		if status, b := termsReply(CSVPin{}, without, active); status != 422 || b["code"] != "SEM_TERM_NOT_IN_RELEASE" {
-			t.Errorf("%s divergence hidden", name)
+		if status, _ := termsReply(CSVPin{}, without, active); status != 200 {
+			t.Errorf("%s unexpected missing term without policy", name)
 		}
 		if status, b := termsReply(CSVPin{}, want, nil); status != 422 || b["code"] != "SEM_TERM_NOT_IN_RELEASE" {
 			t.Fatal("missing term accepted")

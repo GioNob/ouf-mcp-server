@@ -181,6 +181,10 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 	var pin CSVPin
 	res, err := c.csvCall(ctx, i, sum, epoch, pinRead, orchestration.RowPin, map[string]any{"profileId": p.ProfileID, "profileVersion": p.Version})
 	if err != nil {
+		obs := res.Observation
+		if manifest.CSVMissingTermsEnabled() && obs.Status == 409 && obs.Code == "ROW_STALE_VERSION" && obs.Reason != orchestration.InvalidWindow && errors.Is(err, ErrConflict) {
+			return pin, &staleCSVPin{error: err, due: obs.Due}
+		}
 		return pin, err
 	}
 	keys := []string{"tenant", "sourceId", "practiceRef", "assetId", "unitProfileRef", "profileHash", "fileHash", "contracts", "catalog", "generation", "version", "state", "eligibleFrom", "classifications", "sharedLists", "points"}

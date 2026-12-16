@@ -99,8 +99,10 @@ func readTableHead(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, rev
 			return draft, err
 		}
 	}
-	if draft.Start.CSV != nil && draft.Phase == "DRAFT" {
-		draft.CSVState, err = csvState(ctx, tx, draft.AnalysisID)
+	if draft.Start.CSV != nil {
+		if draft.Phase == "DRAFT" {
+			draft.CSVState, err = csvState(ctx, tx, draft.AnalysisID)
+		}
 		if err == nil && manifest.CSVMissingTermsEnabled() {
 			err = readCSVTerms(ctx, tx, &draft)
 		}

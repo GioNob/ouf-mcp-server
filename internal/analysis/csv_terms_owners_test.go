@@ -124,10 +124,9 @@ func (p ownerPlan) required() ([]string, error) {
 		return nil, ErrProfile
 	}
 	terms := map[string]bool{p.Roots["record"]: true}
-	if !policy {
-		for _, root := range p.Roots {
-			terms[root] = true
-		}
+	// RowV2.fixedCsvDataset on this governed CSV v2 practice.
+	if p.Roots["dataset"] != csvDataset {
+		terms[p.Roots["dataset"]] = true
 	}
 	for _, g := range p.Groups {
 		if g.Action == "INCLUDE" {
@@ -330,9 +329,9 @@ func reviewCounts() csvObject {
 
 // ReviewBatchObservation.read builds the version and counts over the entire
 // observation, then returns at most ten entries (even on ADD and SUBMIT).
-func reviewPage(ctx, batch, state, set string, end time.Time, terms []CSVTermUse, rejected string, offset, limit int, rest string, remaining int) csvObject {
+func reviewPage(ctx, batch, state, set string, end time.Time, terms []CSVTermUse, rejected string, offset, limit int, rest string, remaining int, successor ...string) csvObject {
 	counts := reviewCounts()
-	action := map[string]string{"NONE": "NONE", "COLLECTING": "SUBMIT_REVIEW", "UNDER_REVIEW": "WAIT_HUMAN_DECISION", "DECIDED": "NONE", "EXPIRED": "RESUBMIT_REVIEW"}[state]
+	action := map[string]string{"NONE": "NONE", "COLLECTING": "SUBMIT_REVIEW", "UNDER_REVIEW": "WAIT_HUMAN_DECISION", "DECIDED": "NONE", "DISCARDED": "NONE", "EXPIRED": "RESUBMIT_REVIEW"}[state]
 	all := []csvObject{}
 	for n, t := range terms {
 		id := t.RevisionID
@@ -347,7 +346,12 @@ func reviewPage(ctx, batch, state, set string, end time.Time, terms []CSVTermUse
 		case "EXPIRED":
 			status, key = "EXPIRED", "expired"
 		case "DECIDED":
-			if rejected == id {
+			if t.Outcome == "CHANGES_REQUESTED" {
+				delete(item, "currentValidationRunId")
+				item["rowVersion"] = 1
+				item["reviewFeedback"] = csvObject{"decision": "CHANGES_REQUESTED"}
+				status, key, action = "CHANGES_REQUESTED", "changesRequested", "REVISE_ITEMS"
+			} else if rejected == id {
 				delete(item, "currentValidationRunId")
 				item["rowVersion"] = 1
 				item["reviewFeedback"] = csvObject{"decision": "REJECTED"}
@@ -357,9 +361,17 @@ func reviewPage(ctx, batch, state, set string, end time.Time, terms []CSVTermUse
 				item["publication"] = csvObject{"semanticVersion": t.Version, "publicationSetId": set}
 			}
 		}
+		if (state == "COLLECTING" || state == "EXPIRED") && t.Outcome == "NOT_READY" {
+			status, key = "NOT_READY", "notReady"
+			delete(item, "currentValidationRunId")
+			item["notReadyReason"] = "DRAFT_VERSION_CONFLICT"
+		}
 		item["itemState"] = status
 		counts[key] = counts[key].(int) + 1
 		all = append(all, item)
+	}
+	if state == "EXPIRED" && counts["expired"] == 0 {
+		action = "NONE"
 	}
 	b := csvObject{"kind": "REVIEW_BATCH", "state": state, "itemCount": len(all), "reviewContextRef": ctx, "maxItems": limit, "allowedActions": []string{action}, "items": all, "counts": counts}
 	if batch != "" {
@@ -378,6 +390,9 @@ func reviewPage(ctx, batch, state, set string, end time.Time, terms []CSVTermUse
 			b["pollAfterSeconds"] = 5
 		}
 		b["currentChallenge"] = csvObject{"challengeId": batch, "challengeStatus": status, "expiresAt": end.UTC()}
+	}
+	if len(successor) == 1 {
+		b["successorBatchId"], b["allowedActions"] = successor[0], []string{"NONE"}
 	}
 	b["version"] = Digest(b)
 	b["itemsOffset"], b["items"] = offset, all[offset:min(offset+10, len(all))]
@@ -413,5 +428,209 @@ func TestCSVLivePartialPages(t *testing.T) {
 	}
 	if j.Stage != "CHANGE" || j.Index != 10 || j.Missing[10].Approved {
 		t.Fatal("wrong column", j.Stage, j.Index)
+	}
+}
+
+func TestCSVLiveOwnerBoundary(t *testing.T) {
+	t.Setenv("OUF_ANALYSIS_CSV_MISSING_TERMS_ENABLED", "true")
+	d, items, snap, i, ctx := interactiveCSV(t)
+	i.Scopes = append(i.Scopes, csvRead, "ouf.semantic.proposal.read", "ouf.semantic.approval.request", "ouf.semantic.review.prepare")
+	d.Start.Authority = BatchAuthorityBinding(i)
+	sum, _ := snap.Checksum()
+	p := d.Start.CSV.Pin
+	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+	d.Start.Epoch = decisionEpoch(bridge.decision)
+	store := &liveStore{draft: d, items: items}
+	c := Coordinator{Manifest: snap, Store: store, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+	run := func(j CSVTerms, response orchestration.GatewayResponse, stage string) CSVTerms {
+		t.Helper()
+		j.Started = time.Now().UTC().Add(-time.Hour)
+		j.Pin = &p
+		j.Command.CommandKey = uuid.NewString()
+		store.draft.Terms = &j
+		calls := 0
+		bridge.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			if req.RowOperation == orchestration.RowPin && j.Stage != "PIN" {
+				return liveResponse(p), nil
+			}
+			calls++
+			return response, nil
+		}
+		r, e := c.csvTermsStep(ctx, i, sum, store.draft, items, j, nil)
+		if e != nil || calls != 1 || r.Terms == nil || r.Terms.Stage != stage || r.Terms.Serial != j.Serial+1 || !r.Started.Equal(j.Started) {
+			t.Fatalf("%s -> %s: %v, %v, calls %d", j.Stage, stage, e, r.Reasons, calls)
+		}
+		return *r.Terms
+	}
+	stale := semanticProblem(409, "ROW_STALE_VERSION")
+	run(CSVTerms{Stage: "PIN"}, stale, "HELD")
+	run(CSVTerms{Stage: "PIN", AwaitPin: true}, semanticProblem(409, "IDEMPOTENCY_KEY_REUSE"), "HELD")
+	run(CSVTerms{Stage: "PIN", RequireSuccessor: true}, liveResponse(p), "HELD")
+	run(CSVTerms{Stage: "PIN", RequireSuccessor: true, Attempts: MaxRetryAttempts - 1}, stale, "HELD")
+	stale.RetryAfter = "90"
+	if w := run(CSVTerms{Stage: "PIN", RequireSuccessor: true}, stale, "PIN"); w.Attempts != 1 || time.Until(w.Due) < 85*time.Second || !w.RequireSuccessor {
+		t.Fatal("unbounded or shortened hold", w.Attempts, w.Due)
+	}
+	foreign := p
+	foreign.Version++
+	foreign.PracticeRef = uuid.NewString()
+	run(CSVTerms{Stage: "PIN", AwaitPin: true}, liveResponse(foreign), "HELD")
+	term := CSVTermUse{CSVTerm: CSVTerm{SemanticID: "urn:pending", ArtifactType: "PROPERTY", Role: "COLUMN"}, RevisionID: uuid.NewString(), Version: "1"}
+	run(CSVTerms{Stage: "VALIDATE", Effect: TableReviewEffect{RevisionID: term.RevisionID}}, liveResponse(commandReceipt(csvObject{"revision_id": term.RevisionID, "status": "FAIL", "error_count": 1, "validation_run_id": uuid.NewString(), "validated_row_version": 0})), "HELD")
+	batch := uuid.NewString()
+	term.Outcome = "NOT_READY"
+	run(CSVTerms{Stage: "CHECK", BatchID: batch, Limit: 100, Missing: []CSVTermUse{term}}, liveResponse(reviewPage(d.AnalysisID, batch, "COLLECTING", "", time.Time{}, []CSVTermUse{term}, "", 0, 100, "", 0)), "HELD")
+	for stage, codes := range map[string][]string{
+		"CONTEXT":  {"SEM_REVIEW_BATCH_DISABLED", "SEM_HUMAN_REQUIRED"},
+		"VALIDATE": {"REVISION_NOT_FOUND", "DRAFT_VERSION_CONFLICT", "PROPOSAL_RECEIPT_NOT_FOUND"},
+		"ADD":      {"SEM_REVIEW_BATCH_ITEM_NOT_OWNED", "SEM_REVIEW_BATCH_ITEM_UNDER_REVIEW", "SEM_REVIEW_BATCH_ITEM_DUPLICATE_ARTIFACT", "SEM_REVIEW_BATCH_COLLECTING_LIMIT", "SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED", "CURRENT_GREEN_VALIDATION_REQUIRED"},
+		"REMOVE":   {"SEM_REVIEW_BATCH_NOT_FOUND", "DRAFT_VERSION_CONFLICT"},
+		"SUBMIT":   {"SEM_REVIEW_BATCH_ITEMS_NOT_READY", "SEM_REVIEW_BATCH_EMPTY", "SEM_REVIEW_BATCH_NOT_COLLECTING", "IDEMPOTENCY_KEY_REUSE", "PROPOSAL_RECONCILE_REQUIRED"},
+		"RESUBMIT": {"SEM_REVIEW_BATCH_EMPTY", "SEM_REVIEW_BATCH_NOT_COLLECTING"},
+	} {
+		for _, code := range codes {
+			status := 409
+			if strings.HasSuffix(code, "NOT_FOUND") {
+				status = 404
+			}
+			if stage == "CONTEXT" || strings.HasSuffix(code, "NOT_OWNED") {
+				status = 403
+			}
+			run(CSVTerms{Stage: stage, Limit: 100, BatchID: uuid.NewString(), ExpiredID: uuid.NewString(), Obsolete: []CSVTermUse{term}, Effect: TableReviewEffect{RevisionID: term.RevisionID, ValidationRun: uuid.NewString()}}, semanticProblem(status, code), "HELD")
+		}
+	}
+	for _, state := range []string{"UNDER_REVIEW", "DISCARDED"} {
+		run(CSVTerms{Stage: "CONTEXT"}, liveResponse(reviewPage(d.AnalysisID, uuid.NewString(), state, "", time.Now().Add(time.Hour), []CSVTermUse{term}, "", 0, 100, "", 0)), "HELD")
+	}
+}
+
+func TestCSVLiveExpiredReadiness(t *testing.T) {
+	d, _, _ := csvFixture(t)
+	batch := uuid.NewString()
+	terms := []CSVTermUse{}
+	for n := range 11 {
+		terms = append(terms, CSVTermUse{CSVTerm: CSVTerm{SemanticID: fmt.Sprintf("urn:p%d", n), ArtifactType: "PROPERTY", Role: "COLUMN"}, Ordinal: n, RevisionID: uuid.NewString(), Version: "1"})
+	}
+	end := time.Now().Add(-time.Hour)
+	for _, state := range []string{"NOT_READY", "CHANGES_REQUESTED", "EXPIRED"} {
+		j := CSVTerms{Stage: "SUBMIT", Limit: 100, BatchID: batch, Missing: slices.Clone(terms)}
+		rows := slices.Clone(terms)
+		rows[10].Outcome = state
+		for _, off := range []int{0, 10} {
+			card := "EXPIRED"
+			if state == "CHANGES_REQUESTED" {
+				card = "DECIDED"
+			}
+			page := reviewPage(d.AnalysisID, batch, card, uuid.NameSpaceOID.String(), end, rows, "", off, 100, "", 0)
+			raw, _ := json.Marshal(page)
+			if err := j.observeBatch(d, raw); err != nil {
+				t.Fatal(state, err)
+			}
+			j = reloadTerms(t, j)
+		}
+		next := CSVTerms{Stage: "PIN"}
+		if err := next.inherit(j); err != nil {
+			t.Fatal(err)
+		}
+		if state == "CHANGES_REQUESTED" {
+			if len(next.Refused) != 1 || j.Reason != "CSV_TERMS_REJECTED" {
+				t.Fatal("decision lost")
+			}
+		} else if len(next.Refused) != 0 || len(next.Expired) != 11 || j.Reason != "CSV_TERMS_EXPIRED" {
+			t.Fatal("expiry recorded as rejection")
+		}
+	}
+}
+
+func TestCSVLivePracticeEvidence(t *testing.T) {
+	t.Setenv("OUF_ANALYSIS_CSV_MISSING_TERMS_ENABLED", "true")
+	d, items, snap, i, ctx := interactiveCSV(t)
+	i.Scopes = append(i.Scopes, csvRead)
+	d.Start.Authority = BatchAuthorityBinding(i)
+	sum, _ := snap.Checksum()
+	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+	d.Start.Epoch = decisionEpoch(bridge.decision)
+	prev := CSVRevision{CommandKey: uuid.NewString(), State: "BLOCKED", Revision: 1, OwnerVersion: 3, Started: time.Now().UTC(), Delivery: CSVReceived, BasisHash: "sha256:" + Digest("blocked")}
+	p := d.Start.CSV.Pin
+	p.Version++
+	p.Catalog.Hash = "sha256:" + Digest("changed")
+	p.Catalog.PublicationSetID = uuid.NewString()
+	store := &liveStore{draft: d, items: items, rev: &prev}
+	c := Coordinator{Manifest: snap, Store: store, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+	head := csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "profileHash": p.ProfileHash, "version": 4, "lockVersion": 4, "revision": 1, "basisHash": prev.BasisHash, "state": "STALE", "next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}
+	bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		return liveResponse(head), nil
+	}
+	for _, state := range []string{"PINNED", "DRAFT", "VERIFYING", "VERIFIED", "IN_REVIEW", "BLOCKED", "CHANGES_REQUESTED", "REJECTED", "APPROVED", "HELD", "CANDIDATE_FROZEN", "RESERVED", "PUBLISHED", "INSTALLED", "AUTHORIZED", "OUTCOME_READY", "VISIBLE"} {
+		head["state"] = state
+		if _, err := c.termsPracticeVersion(ctx, i, sum, d, p, &prev); err == nil || store.rev != &prev {
+			t.Fatal("unverified head", state)
+		}
+	}
+	head["state"] = "STALE"
+	for k, v := range (csvObject{"revision": 2, "basisHash": "sha256:" + Digest("foreign"), "profileHash": "", "sourceId": "", "onboardingVersionId": uuid.NewString(), "lockVersion": 3}) {
+		saved := head[k]
+		head[k] = v
+		if _, err := c.termsPracticeVersion(ctx, i, sum, d, p, &prev); err == nil || store.rev != &prev {
+			t.Fatal("foreign head", k)
+		}
+		head[k] = saved
+	}
+	// A prior catalog check can already have installed the new binding.
+	d.Start.CSV.Pin = p
+	d.Start.CSV.PracticeVersion = 4
+	store.draft = d
+	j := CSVTerms{Stage: "PIN", Started: prev.Started, Command: CSVCommand{CommandKey: uuid.NewString()}}
+	bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if r.RowOperation == orchestration.RowPin {
+			return liveResponse(p), nil
+		}
+		return liveResponse(head), nil
+	}
+	r, err := c.csvTermsStep(ctx, i, sum, d, items, j, &prev)
+	if err != nil || r.Terms.Stage != "ASSESS" || store.rev.State != "STALE" || store.rev.Serial != prev.Serial+1 || store.rev.OwnerVersion != 4 {
+		t.Fatal("local stale reconciliation", err, store.rev.State)
+	}
+}
+
+func TestCSVLiveSuccessorPages(t *testing.T) {
+	d, _, _ := csvFixture(t)
+	end := time.Now().Add(time.Hour)
+	j := CSVTerms{Stage: "REVIEW", BatchID: uuid.NewString(), Limit: 100}
+	for n := range 11 {
+		id := uuid.NewString()
+		j.Missing = append(j.Missing, CSVTermUse{CSVTerm: CSVTerm{SemanticID: fmt.Sprintf("urn:prop:%d", n), ArtifactType: "PROPERTY"}, RevisionID: id, Version: "1"})
+	}
+	// The owner clock decides expiry. Do not expose the new challenge with
+	// the former card's deadline while its membership is still unverified.
+	successorID := uuid.NewString()
+	parent, expiredAt, original := j.BatchID, time.Now().Add(-time.Minute), slices.Clone(j.Missing)
+	for _, off := range []int{0, 10} {
+		expired, _ := json.Marshal(reviewPage(d.AnalysisID, parent, "EXPIRED", "", expiredAt, original, "", off, 100, "", 0, successorID))
+		if err := j.observeBatch(d, expired); err != nil {
+			t.Fatal("parent", off, err)
+		}
+		j = reloadTerms(t, j)
+	}
+	if j.BatchID != successorID || !j.ChallengeEnd.IsZero() || len(j.ReviewIDs) != len(j.Missing) {
+		t.Fatal("unverified successor with inherited deadline")
+	}
+	page := func(off int) []byte {
+		raw, _ := json.Marshal(reviewPage(d.AnalysisID, j.BatchID, "UNDER_REVIEW", "", end, j.Missing, "", off, 100, "", 0))
+		return raw
+	}
+	if err := j.observeBatch(d, page(0)); err != nil || !j.ChallengeEnd.IsZero() || j.Offset != 10 {
+		t.Fatal("incomplete successor", err)
+	}
+	j = reloadTerms(t, j)
+	foreign := previewObject(page(10))
+	foreign["items"].([]any)[0].(csvObject)["revisionId"] = uuid.NewString()
+	raw, _ := json.Marshal(foreign)
+	wrong := reloadTerms(t, j)
+	if wrong.observeBatch(d, raw) == nil {
+		t.Fatal("foreign successor")
+	}
+	if err := j.observeBatch(d, page(10)); err != nil || !j.ChallengeEnd.Equal(end) || j.Offset != 0 || j.Checked != nil {
+		t.Fatal("unverified last page", err)
 	}
 }

@@ -19,6 +19,7 @@ const (
 	pinCurrent
 	pinAssess
 	needContext
+	fitChoice
 	proofsComplete
 	noFit
 	unprovenTerm
@@ -28,6 +29,16 @@ const (
 	adoptedTerm
 	validatedTerm
 	addedTerm
+	expiredReview
+	resubmitReview
+	rebuildReview
+	followReview
+	reuseTerm
+	continuePage
+	awaitReview
+	removeTerm
+	removedTerm
+	discardedCollection
 	checkedBatch
 	submittedBatch
 	approvedBatch
@@ -59,7 +70,7 @@ const (
 func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 	stage := j.Stage
 	switch stage {
-	case "PIN", "ASSESS", "CONTEXT", "ADOPT", "VALIDATE", "ADD", "CHECK", "SUBMIT", "REVIEW", "READY", "CHANGE", "HELD":
+	case "PIN", "ASSESS", "CONTEXT", "ADOPT", "VALIDATE", "ADD", "CHECK", "REMOVE", "SUBMIT", "RESUBMIT", "REVIEW", "READY", "CHANGE", "HELD":
 	default:
 		return rejectEvent
 	}
@@ -103,7 +114,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		}
 	case readTermReceipt:
 		switch stage {
-		case "ADOPT", "VALIDATE", "ADD", "SUBMIT":
+		case "ADOPT", "VALIDATE", "ADD", "REMOVE", "SUBMIT", "RESUBMIT":
 		default:
 			return rejectEvent
 		}
@@ -124,6 +135,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		default:
 			return rejectEvent
 		}
+		j.CheckPin = stage == "ADOPT" && j.LookupAdoption && event == successor
 		j.LookupAdoption = false
 		j.RequireSuccessor = event == referenceGone || event == catalogConflict409
 		j.Stage, j.Renew = "PIN", true
@@ -131,12 +143,17 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		if stage != "PIN" {
 			return rejectEvent
 		}
-		j.RequireSuccessor, j.AwaitPin = false, false
+		j.RequireSuccessor, j.AwaitPin, j.CheckPin = false, false, false
 		j.Stage = "CONTEXT"
 		if event == pinAssess {
 			j.Stage, j.Index = "ASSESS", 0
 			j.Refreshed = map[int]TableCandidate{}
 		}
+	case fitChoice:
+		if stage != "ASSESS" {
+			return rejectEvent
+		}
+		j.Index++
 	case needContext, proofsComplete:
 		if stage != "ASSESS" {
 			return rejectEvent
@@ -156,6 +173,49 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		} else if event == stillRefused {
 			j.Reason = "CSV_TERMS_REJECTED"
 		}
+	case continuePage:
+		if stage != "CHECK" && stage != "REVIEW" {
+			return rejectEvent
+		}
+	case awaitReview:
+		if stage != "REVIEW" {
+			return rejectEvent
+		}
+		j.Offset, j.Checked, j.PageVersion = 0, nil, ""
+	case expiredReview:
+		if stage != "REVIEW" {
+			return rejectEvent
+		}
+		j.ExpiredID, j.ExpiredVersion = j.BatchID, j.PageVersion
+		j.Offset, j.PageVersion = 0, ""
+		j.Stage, j.Reason = "CHANGE", "CSV_TERMS_EXPIRED"
+	case rebuildReview:
+		if stage != "CONTEXT" {
+			return rejectEvent
+		}
+		j.ExpiredID = ""
+		if len(j.Missing)+len(j.Obsolete) == 0 {
+			j.Stage, j.Index = "ASSESS", 0
+		}
+	case resubmitReview:
+		if stage != "CONTEXT" {
+			return rejectEvent
+		}
+		j.Stage = "RESUBMIT"
+	case followReview:
+		if stage != "REVIEW" && stage != "RESUBMIT" && stage != "CONTEXT" {
+			return rejectEvent
+		}
+		if stage != "REVIEW" {
+			j.BatchNumber++
+		}
+		j.Stage, j.Effect, j.Offset, j.PageVersion = "REVIEW", TableReviewEffect{}, 0, ""
+		j.ExpiredID, j.ExpiredVersion, j.Expired = "", "", nil
+	case reuseTerm:
+		if stage != "ADOPT" {
+			return rejectEvent
+		}
+		j.Stage = "ADD"
 	case contextEmpty, contextCollected:
 		if stage != "CONTEXT" {
 			return rejectEvent
@@ -184,6 +244,27 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		if j.Index == len(j.Missing) {
 			j.Stage = "CHECK"
 		}
+	case removeTerm:
+		if stage != "CHECK" {
+			return rejectEvent
+		}
+		j.Offset, j.Checked, j.PageVersion = 0, nil, ""
+		j.Stage = "REMOVE"
+	case removedTerm, discardedCollection:
+		if stage != "REMOVE" || len(j.Obsolete) == 0 {
+			return rejectEvent
+		}
+		j.Obsolete = j.Obsolete[1:]
+		j.Effect = TableReviewEffect{}
+		j.Stage = "CHECK"
+		if event == discardedCollection {
+			j.BatchID = ""
+			j.Stage, j.Index = "ADOPT", 0
+			if len(j.Missing) == 0 {
+				j.Stage = "ASSESS"
+				j.Index = 0
+			}
+		}
 	case checkedBatch:
 		if stage != "CHECK" {
 			return rejectEvent
@@ -198,6 +279,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 			return rejectEvent
 		}
 		j.BatchNumber++
+		j.ReviewIDs, j.Expired = nil, nil
 		j.Stage, j.Effect.Sent = "REVIEW", false
 	case approvedBatch, partialBatch, refusedBatch, partialWithTail:
 		if stage != "REVIEW" {
@@ -228,9 +310,27 @@ func (j *CSVTerms) restoreCollection(terms, collected []CSVTermUse) error {
 		byID[t.SemanticID] = t
 	}
 	ordered := make([]CSVTermUse, 0, len(terms))
+	var obsolete []CSVTermUse
+	seen := map[string]bool{}
 	for _, receipt := range collected {
 		t, ok := byID[receipt.SemanticID]
-		if !ok || t.ArtifactType != receipt.ArtifactType || !CanonicalUUID(receipt.RevisionID) || receipt.Version == "" || receipt.Outcome != "" {
+		if seen[receipt.SemanticID] || !CanonicalUUID(receipt.RevisionID) || receipt.Version == "" || receipt.Outcome != "" {
+			return ErrConflict
+		}
+		seen[receipt.SemanticID] = true
+		if !ok {
+			// Only a new authorized plan can retire receipts inherited from
+			// CHANGE. A repin alone must never delete a collected revision.
+			if len(j.PriorIntents) == 0 || slices.Contains(j.Required, receipt.SemanticID) || !CanonicalUUID(j.BatchID) ||
+				!slices.ContainsFunc(j.Retained, func(old CSVTermUse) bool {
+					return old.SemanticID == receipt.SemanticID && old.ArtifactType == receipt.ArtifactType && old.RevisionID == receipt.RevisionID && old.Version == receipt.Version
+				}) {
+				return ErrConflict
+			}
+			obsolete = append(obsolete, receipt)
+			continue
+		}
+		if t.ArtifactType != receipt.ArtifactType {
 			return ErrConflict
 		}
 		t.RevisionID, t.Version = receipt.RevisionID, receipt.Version
@@ -242,7 +342,7 @@ func (j *CSVTerms) restoreCollection(terms, collected []CSVTermUse) error {
 			ordered = append(ordered, t)
 		}
 	}
-	j.Missing, j.Added = ordered, len(collected)
+	j.Missing, j.Added, j.Obsolete = ordered, len(collected)-len(obsolete), obsolete
 	return nil
 }
 
@@ -252,6 +352,7 @@ func (j *CSVTerms) inherit(old CSVTerms) error {
 	j.Started, j.Attempts, j.Serial = old.Started, old.Attempts, old.Serial
 	j.AssessmentRevision = max(old.AssessmentRevision, j.AssessmentRevision)
 	j.PreviousApprovals = slices.Clone(old.PreviousApprovals)
+	j.ExpiredID, j.ExpiredVersion, j.Expired = old.ExpiredID, old.ExpiredVersion, slices.Clone(old.Expired)
 	j.Refused = slices.Clone(old.Refused)
 	j.Retained = slices.Clone(old.Retained)
 	j.Pin, j.AwaitPin = old.Pin, old.AwaitPin
@@ -268,8 +369,10 @@ func (j *CSVTerms) inherit(old CSVTerms) error {
 			case t.Approved:
 				j.PreviousApprovals = append(j.PreviousApprovals, t)
 				// A no-FIT after a full approval is already on the successor.
-				j.AwaitPin = old.Reason == "CSV_TERMS_REJECTED"
-			case t.Outcome != "":
+				j.AwaitPin = old.Reason == "CSV_TERMS_REJECTED" || old.Reason == "CSV_TERMS_EXPIRED"
+			case t.Outcome == "EXPIRED" || t.Outcome == "NOT_READY":
+				j.Expired = append(j.Expired, t)
+			case t.Outcome == "REJECTED" || t.Outcome == "CHANGES_REQUESTED":
 				j.Refused = append(j.Refused, t)
 			default:
 				j.Retained = append(j.Retained, t)
@@ -278,13 +381,13 @@ func (j *CSVTerms) inherit(old CSVTerms) error {
 		if len(j.Retained) != old.Remaining {
 			return ErrConflict
 		}
-	} else if old.Added > 0 {
+	} else if old.Added > 0 || len(old.Obsolete) > 0 {
 		if old.Added > len(old.Missing) {
 			return ErrConflict
 		}
-		j.Retained = slices.Clone(old.Missing[:old.Added])
+		j.Retained = slices.Concat(old.Missing[:old.Added], old.Obsolete)
 	}
-	j.Renew = j.Renew || old.Renew || len(j.PreviousApprovals) > 0 || len(j.Retained) > 0
+	j.Renew = j.Renew || old.Renew || len(j.PreviousApprovals) > 0 || len(j.Retained) > 0 || j.ExpiredID != ""
 	j.checkRefusals()
 	return nil
 }

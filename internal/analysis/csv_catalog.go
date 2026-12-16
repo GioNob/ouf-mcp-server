@@ -42,6 +42,7 @@ func (c Coordinator) ResumeCSVCatalog(ctx context.Context, i orchestration.Ident
 		var pin CSVPin
 		if err == nil {
 			pin, err = c.csvPin(call, i, d.Start.Profile, d.Start.Epoch, sum)
+			err = propagationDelay(err)
 		}
 		if err == nil && (!d.Start.CSVSuccessor(pin) || pin.Catalog == d.Start.CSV.Pin.Catalog && pin.Generation == d.Start.CSV.Pin.Generation) {
 			err = ErrEpochChanged

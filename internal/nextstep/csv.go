@@ -244,6 +244,9 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 	if j.Stage == "CHANGE" {
 		step := e.BatchPageNext(Object{"analysisId": id, "view": "TABLE_DRAFT"}, false)
 		step["userMessage"] = "Il termine non è disponibile. Rileggo la bozza per scegliere un’altra definizione o motivare l’esclusione."
+		if j.Reason == "CSV_TERMS_EXPIRED" {
+			step["userMessage"] = "La scheda THS è scaduta senza una decisione. Rileggo il piano per la ripresentazione."
+		}
 		if j.Reason == "CSV_TERMS_REJECTED" {
 			step["userMessage"] = "La scheda non è stata approvata per intero. Rileggo le alternative senza ripresentare il lotto."
 		}

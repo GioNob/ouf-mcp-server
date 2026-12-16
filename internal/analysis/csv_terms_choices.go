@@ -14,9 +14,16 @@ func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision
 	d.Terms = &j
 	rejected := map[string]bool{}
 	for _, t := range j.Missing {
-		if t.Outcome != "" && !t.Approved {
+		if t.Outcome == "REJECTED" || t.Outcome == "CHANGES_REQUESTED" {
 			rejected[t.SemanticID] = true
 		}
+	}
+	if j.Reason == "CSV_TERMS_EXPIRED" && j.Command.ExpectedRevision == d.Revision {
+		if j.Index >= 0 && j.Index < len(items) {
+			j.Search = &items[j.Index].Search
+			d.Items = []TableItem{{Ordinal: j.Index, Name: items[j.Index].Name, Disposition: items[j.Index].Disposition}}
+		}
+		return d
 	}
 	if j.Reason == "CSV_TERM_PROOF_REQUIRED" {
 		// Offer a complete proposal only if the existing row class is proven
@@ -88,7 +95,7 @@ func (j CSVTerms) SelectFIT(state TableWorkState, ref string, now time.Time) (Ta
 			continue
 		}
 		for _, t := range slices.Concat(j.Missing, j.Refused) {
-			if !t.Approved && t.Outcome != "" && (t.SemanticID == c.TermRef || slices.ContainsFunc(c.Terms, func(v CSVTerm) bool { return v.SemanticID == t.SemanticID })) {
+			if (t.Outcome == "REJECTED" || t.Outcome == "CHANGES_REQUESTED") && (t.SemanticID == c.TermRef || slices.ContainsFunc(c.Terms, func(v CSVTerm) bool { return v.SemanticID == t.SemanticID })) {
 				return TableDisposition{}, false
 			}
 		}

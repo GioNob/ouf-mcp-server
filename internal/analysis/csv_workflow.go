@@ -315,7 +315,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				event = changePlan
 				prior := j.Command
 				prior.CommandKey = cmd.CommandKey
-				if prior.intentHash(s.CSV.Pin, true) == intent {
+				if prior.intentHash(s.CSV.Pin, true) == intent && j.Reason != "CSV_TERMS_EXPIRED" {
 					return zero, ErrConflict
 				}
 			} else if j.RowClass != d.RowClass.ClassRef {
@@ -359,7 +359,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			work.transitionTerms(expiredProof)
 		}
 		if work.transitionTerms(resumeTerms) != prepareCSV {
-			return c.csvTermsStep(ctx, i, sum, d, items, work)
+			return c.csvTermsStep(ctx, i, sum, d, items, work, prev)
 		}
 		cmd = &j.Command
 		intent = j.Intent
@@ -830,6 +830,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	// Just one fresh pin after the read-only checks, including on resume.
 	verifyErr := err
 	if err = c.checkCSV(ctx, i, s, sum); err != nil {
+		if liveCSV(s.CSV) && errors.Is(verifyErr, errCSVPublicationGone) {
+			err = propagationDelay(err)
+		}
 		// A changed pin invalidates the prepared basis. Only an unsent
 		// proposal can be replaced without an owner receipt.
 		if errors.Is(err, ErrTableAssessBindingStale) && liveCSV(s.CSV) && rev.Reading != nil && rev.State == CSVPrepared && !rev.DispatchOpen && !rev.EarlierUnknown {

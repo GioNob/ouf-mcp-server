@@ -50,7 +50,7 @@ func (c Coordinator) csvTermsFailure(ctx context.Context, i orchestration.Identi
 	return j.progress(d), store.SaveCSVTerms(ctx, IdentityScope(i), sum, d, j)
 }
 
-func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem, j CSVTerms) (CSVRevision, error) {
+func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem, j CSVTerms, prev *CSVRevision) (CSVRevision, error) {
 	store, ok := c.Store.(CSVTermsStore)
 	if !ok {
 		return CSVRevision{}, ErrScope
@@ -85,6 +85,9 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		var pin CSVPin
 		pin, err = c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
 		if err != nil {
+			if j.AwaitPin || j.RequireSuccessor || j.CheckPin {
+				err = propagationDelay(err)
+			}
 			break
 		}
 		base := s
@@ -100,14 +103,18 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		if j.AwaitPin && j.Pin != nil && sameCSVPin(pin, *j.Pin) {
 			return fail(&BatchMandateError{orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule})})
 		}
-		if j.Submitted == 0 && sameCSVPin(pin, s.CSV.Pin) && len(j.Missing) > 0 && !j.needsAssessment(items) {
+		// The class worker may already have installed a successor while
+		// the terms journal was in CHANGE. Its version still needs to
+		// be matched to the local proposal before a new one is prepared.
+		checkHead := !sameCSVPin(pin, s.CSV.Pin) || prev != nil && prev.OwnerVersion < s.CSV.PracticeVersion
+		if j.Submitted == 0 && !checkHead && len(j.Missing) > 0 && !j.needsAssessment(items) {
 			j.Pin = &pin
 			j.transitionTerms(pinCurrent)
 			break
 		}
 		version := s.CSV.PracticeVersion
-		if !sameCSVPin(pin, s.CSV.Pin) {
-			version, err = c.csvPracticeVersion(ctx, i, sum, s, pin)
+		if checkHead {
+			version, err = c.termsPracticeVersion(ctx, i, sum, d, pin, prev)
 		}
 		if err == nil {
 			if version < j.OwnerVersion {
@@ -143,6 +150,71 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		return fail(err)
 	}
 	return persist()
+}
+
+// The ordinary ReadOwner rejection drops the Retry-After floor on Stop.
+// Keep it available only to callers with independent publication evidence.
+type staleCSVPin struct {
+	error
+	due time.Time
+}
+
+func (e *staleCSVPin) Unwrap() error { return e.error }
+
+func propagationDelay(err error) error {
+	var stale *staleCSVPin
+	if errors.As(err, &stale) {
+		return &BatchMandateError{orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, SavedDue: stale.due})}
+	}
+	return err
+}
+
+// Commit the owner's STALE observation against the old revision first.
+// After a crash the same pin read can continue from that checkpoint.
+func (c Coordinator) termsPracticeVersion(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, p CSVPin, prev *CSVRevision) (int64, error) {
+	s := d.Start
+	result, err := c.csvCall(ctx, i, sum, s.Epoch, csvRead, 0, csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}, p)
+	if err != nil {
+		return 0, err
+	}
+	var owner struct {
+		State, BasisHash, SourceID, OnboardingVersionID, ProfileHash string
+		Version, LockVersion                                         int64
+		Revision                                                     *int64
+		Next                                                         json.RawMessage
+	}
+	if json.Unmarshal(result.Body, &owner) != nil || owner.State != "STALE" || owner.Revision == nil ||
+		owner.Version < s.CSV.PracticeVersion || owner.Version == s.CSV.PracticeVersion && !sameCSVPin(p, s.CSV.Pin) || owner.Version != owner.LockVersion || owner.ProfileHash != p.ProfileHash ||
+		owner.SourceID != p.SourceID || owner.OnboardingVersionID != p.PracticeRef || !rowOwnerNext(owner.Next) {
+		return 0, ErrConflict
+	}
+	// A refused pre-dispatch command has not consumed its owner revision.
+	expected := int64(0)
+	if prev != nil {
+		expected = prev.NextRevision() - 1
+	}
+	if *owner.Revision != expected || prev != nil && owner.Version < prev.OwnerVersion {
+		return 0, ErrConflict
+	}
+	if prev == nil || prev.State == CSVRefused {
+		return owner.Version, nil
+	}
+	if owner.BasisHash != prev.BasisHash {
+		return 0, ErrConflict
+	}
+	if prev.State == "STALE" {
+		return owner.Version, nil
+	}
+	next := *prev
+	if !CSVEditable(prev.State) || next.review(p, result.Body) != nil || next.State != "STALE" || next.OwnerVersion <= prev.OwnerVersion || next.Revision != prev.Revision || next.BasisHash != prev.BasisHash {
+		return 0, ErrConflict
+	}
+	next.Serial++
+	next.Due = time.Time{}
+	if err = c.Store.(CSVStore).SaveCSV(ctx, IdentityScope(i), sum, d, prev, next); err != nil {
+		return 0, err
+	}
+	return next.OwnerVersion, nil
 }
 
 func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem) error {
@@ -197,6 +269,6 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 		return nil
 	}
 	j.Refreshed[j.Index] = fresh
-	j.Index++
+	j.transitionTerms(fitChoice)
 	return nil
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -211,7 +212,8 @@ func (s *Store) FinishTableWork(ctx context.Context, job analysis.TableWork, res
 				id, phase, result.CatalogHash, result.RowClass, result.State)
 			if err == nil && phase == "DRAFT" {
 				_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition='{"kind":"OPEN","reasonCode":"ROW_CLASS_REQUIRED"}'
-     where analysis_id=$1 and ($2::text='' or disposition->>'kind' is distinct from 'EXCLUDE')`, id, job.ClassRef)
+     where analysis_id=$1 and ($2::text='' or disposition->>'kind' is distinct from 'EXCLUDE')
+     and not ($3 and exists(select from ouf_mcp.analysis_table_draft where analysis_id=$1 and csv_terms->>'Stage'='CHANGE'))`, id, job.ClassRef, job.Start.CSV != nil && manifest.CSVMissingTermsEnabled())
 			}
 		} else {
 			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=$2,due_at=$3,revision=revision+1,

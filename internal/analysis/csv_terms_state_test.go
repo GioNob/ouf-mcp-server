@@ -22,28 +22,62 @@ func reloadTerms(t *testing.T, j CSVTerms) CSVTerms {
 }
 
 func TestCSVLiveTransitionMatrix(t *testing.T) {
-	stages := []string{"PIN", "ASSESS", "CONTEXT", "ADOPT", "VALIDATE", "ADD", "CHECK", "SUBMIT", "REVIEW", "READY", "CHANGE", "HELD"}
-	allowed := map[termEvent][]string{
-		resumeTerms: stages, replayTerms: stages, stopTerms: stages[:10], pauseTerms: stages[:10],
-		changeColumn: {"CHANGE"}, changeClass: {"CHANGE"}, changePlan: {"CHANGE"},
-		pinCurrent: {"PIN"}, pinAssess: {"PIN"}, needContext: {"ASSESS"}, proofsComplete: {"ASSESS"},
-		noFit: {"PIN", "ASSESS"}, unprovenTerm: {"PIN", "ASSESS"},
-		contextEmpty: {"CONTEXT"}, contextCollected: {"CONTEXT"}, adoptedTerm: {"ADOPT"}, validatedTerm: {"VALIDATE"},
-		addedTerm: {"ADD"}, checkedBatch: {"CHECK"}, submittedBatch: {"SUBMIT"},
-		readTermReceipt: {"ADOPT", "VALIDATE", "ADD", "SUBMIT"},
-		approvedBatch:   {"REVIEW"}, partialBatch: {"REVIEW"}, refusedBatch: {"REVIEW"}, partialWithTail: {"REVIEW"},
+	resume := map[string]termEffect{"PIN": readPin, "ASSESS": assessChoice, "CONTEXT": querySemantic, "ADOPT": querySemantic, "VALIDATE": querySemantic, "ADD": querySemantic, "CHECK": querySemantic, "REMOVE": querySemantic, "SUBMIT": querySemantic, "RESUBMIT": querySemantic, "REVIEW": querySemantic, "READY": prepareCSV, "CHANGE": returnProgress, "HELD": returnProgress}
+	// Absent cells must reject and leave every field unchanged.
+	edges := map[string]map[termEvent]string{
+		"PIN":      {pinCurrent: "CONTEXT", pinAssess: "ASSESS", noFit: "CHANGE", unprovenTerm: "CHANGE", stillRefused: "CHANGE"},
+		"ASSESS":   {fitChoice: "ASSESS", needContext: "CONTEXT", proofsComplete: "READY", noFit: "CHANGE", unprovenTerm: "CHANGE", stillRefused: "CHANGE"},
+		"CONTEXT":  {contextEmpty: "ADOPT", contextCollected: "CHECK", resubmitReview: "RESUBMIT", rebuildReview: "CONTEXT", followReview: "REVIEW"},
+		"ADOPT":    {adoptedTerm: "VALIDATE", reuseTerm: "ADD", readTermReceipt: "ADOPT"},
+		"VALIDATE": {validatedTerm: "ADD", readTermReceipt: "VALIDATE"},
+		"ADD":      {addedTerm: "CHECK", readTermReceipt: "ADD"},
+		"CHECK":    {checkedBatch: "ADOPT", continuePage: "CHECK", removeTerm: "REMOVE"},
+		"REMOVE":   {removedTerm: "CHECK", discardedCollection: "ADOPT", readTermReceipt: "REMOVE"},
+		"SUBMIT":   {submittedBatch: "REVIEW", readTermReceipt: "SUBMIT"},
+		"RESUBMIT": {readTermReceipt: "RESUBMIT", followReview: "REVIEW"},
+		"REVIEW":   {approvedBatch: "PIN", partialBatch: "CHANGE", refusedBatch: "CHANGE", partialWithTail: "CHANGE", expiredReview: "CHANGE", followReview: "REVIEW", continuePage: "REVIEW", awaitReview: "REVIEW"},
+		"READY":    {},
 	}
-	allowed[stillRefused] = allowed[noFit]
-	for _, e := range []termEvent{successor, expiredProof, referenceGone, catalogConflict409} {
-		allowed[e] = []string{"PIN", "ASSESS", "CONTEXT", "ADOPT", "READY"}
+	for _, stage := range []string{"PIN", "ASSESS", "CONTEXT", "ADOPT", "READY"} {
+		for _, event := range []termEvent{successor, expiredProof, referenceGone, catalogConflict409} {
+			next := "PIN"
+			if stage == "ADOPT" && event != expiredProof {
+				next = "ADOPT"
+			}
+			edges[stage][event] = next
+		}
 	}
-	for _, stage := range stages {
+	for stage, row := range edges {
+		row[stopTerms], row[pauseTerms] = "HELD", stage
+	}
+	edges["READY"][pauseTerms] = "PIN"
+	for stage, dispatch := range resume {
 		for event := resumeTerms; event <= stopTerms; event++ {
-			j := CSVTerms{Stage: stage, Attempts: 17, Missing: []CSVTermUse{{Ordinal: 1}}, Index: 0}
+			j := CSVTerms{Stage: stage, Attempts: 17, Missing: []CSVTermUse{{Ordinal: 1}}, Obsolete: []CSVTermUse{{}}}
 			before := Digest(j)
-			effect := j.transitionTerms(event)
-			if (effect != rejectEvent) != slices.Contains(allowed[event], stage) || (effect == rejectEvent || event == replayTerms) && before != Digest(j) || j.Attempts != 17 || (stage != "HELD" && event != stopTerms && j.Stage == "HELD") {
-				t.Fatalf("%s / %d -> %s (%d)", stage, event, j.Stage, effect)
+			want, next := rejectEvent, stage
+			switch {
+			case event == resumeTerms:
+				want = dispatch
+			case event == replayTerms:
+				want = returnProgress
+			case stage == "CHANGE" && (event == changeColumn || event == changeClass || event == changePlan):
+				want = recollect
+			case edges[stage][event] != "":
+				want, next = saveTerms, edges[stage][event]
+			}
+			got := j.transitionTerms(event)
+			if got != want || j.Stage != next || j.Attempts != 17 || want != saveTerms && Digest(j) != before {
+				t.Fatalf("%s / %d -> %s (%d), want %s (%d)", stage, event, j.Stage, got, next, want)
+			}
+			if got == saveTerms {
+				after := resume[next]
+				if event == readTermReceipt || stage == "ADOPT" && next == "ADOPT" && event != pauseTerms {
+					after = reconcileTerm
+				}
+				if got = j.transitionTerms(resumeTerms); got != after {
+					t.Fatalf("%s / %d dispatch %d want %d", stage, event, got, after)
+				}
 			}
 		}
 	}
@@ -191,6 +225,57 @@ func TestCSVLiveGeneratedResidual(t *testing.T) {
 		}
 		if j.Stage != "PIN" || len(j.PreviousApprovals)+j.Submitted != count || j.Attempts != 9 {
 			t.Fatal("incomplete recovery")
+		}
+	}
+}
+
+func TestCSVLiveRemoveTail(t *testing.T) {
+	d, _, _ := csvFixture(t)
+	link := CSVTermUse{CSVTerm: CSVTerm{SemanticID: "urn:link", ArtifactType: "PROPERTY", Role: "LINK"}, RevisionID: uuid.NewString(), Version: "1", Outcome: "REJECTED"}
+	col := CSVTermUse{CSVTerm: CSVTerm{SemanticID: "urn:terminal", ArtifactType: "PROPERTY", Role: "COLUMN"}, RevisionID: uuid.NewString(), Version: "1"}
+	other := CSVTermUse{CSVTerm: CSVTerm{SemanticID: "urn:other", ArtifactType: "PROPERTY", Role: "COLUMN"}, RevisionID: uuid.NewString(), Version: "1"}
+	for _, keep := range []bool{false, true} {
+		old := CSVTerms{Stage: "CHANGE", Reason: "CSV_TERMS_REJECTED", BatchNumber: 1, RemainingBatchID: uuid.NewString(), Limit: 1, Missing: []CSVTermUse{link, col}, Remaining: 1}
+		var fresh []CSVTermUse
+		if keep {
+			old.Missing = append(old.Missing, other)
+			old.Remaining++
+			fresh = []CSVTermUse{other}
+		}
+		j := CSVTerms{Stage: "PIN", Command: CSVCommand{CommandKey: uuid.NewString()}}
+		if err := j.inherit(old); err != nil {
+			t.Fatal(err)
+		}
+		if err := j.restoreCollection(fresh, j.Retained); err != nil {
+			t.Fatal("authorized correction", err)
+		}
+		j.transitionTerms(pinAssess)
+		j.transitionTerms(needContext)
+		observe := func(state string, rows []CSVTermUse) error {
+			raw, _ := json.Marshal(reviewPage(d.AnalysisID, old.RemainingBatchID, state, "", time.Time{}, rows, "", 0, 1, "", 0))
+			return j.observeBatch(d, raw)
+		}
+		if keep {
+			old.Missing[1].Outcome = "NOT_READY"
+		}
+		if err := observe("COLLECTING", old.Missing[1:]); err != nil || j.Stage != "REMOVE" {
+			t.Fatal("missing removal", err, j.Stage)
+		}
+		before := reloadTerms(t, j)
+		if observe("COLLECTING", old.Missing[1:]) == nil {
+			t.Fatal("unconfirmed removal")
+		}
+		j = before
+		if j.transitionTerms(readTermReceipt) != saveTerms || j.transitionTerms(resumeTerms) != reconcileTerm {
+			t.Fatal("lost removal receipt")
+		}
+		j = reloadTerms(t, j)
+		state, want := "DISCARDED", "ASSESS"
+		if keep {
+			state, want = "COLLECTING", "SUBMIT"
+		}
+		if err := observe(state, fresh); err != nil || j.Stage != want || j.Effect.Sent {
+			t.Fatal("post-remove", j.Stage, err)
 		}
 	}
 }

@@ -24,6 +24,9 @@ func (s *liveStore) CSVSnapshot(context.Context, Scope, string, string) (TableDr
 	return s.draft, s.items, s.rev, nil
 }
 func (s *liveStore) SaveCSVTerms(_ context.Context, _ Scope, _ string, d TableDraft, j CSVTerms) error {
+	if old := s.draft.Terms; old != nil && (j.Serial != old.Serial+1 || !j.Started.Equal(old.Started) || j.Attempts < old.Attempts || old.Active() && j.Intent != old.Intent) {
+		return ErrConflict
+	}
 	if j.Stage == "READY" {
 		if err := j.Install(&s.draft, s.items); err != nil {
 			return err
@@ -35,14 +38,18 @@ func (s *liveStore) SaveCSVTerms(_ context.Context, _ Scope, _ string, d TableDr
 	return json.Unmarshal(raw, &s.draft.Terms)
 }
 func (s *liveStore) SaveCSV(_ context.Context, _ Scope, _ string, d TableDraft, prev *CSVRevision, next CSVRevision) error {
+	if !CSVCanSave(s.rev, prev, next) {
+		return ErrConflict
+	}
 	if next.Terms != nil {
 		s.draft.Terms = next.Terms
 	}
 	if next.NewProposal() {
+		if j := s.draft.Terms; j != nil && (j.Stage != "READY" || j.Command.CommandKey != next.CommandKey || j.Intent != next.Intent) {
+			return ErrConflict
+		}
 		s.draft.Terms = nil
 		s.draft.Revision++
-	} else if !prev.CanAdvance(next) {
-		return ErrConflict
 	}
 	raw, _ := json.Marshal(next)
 	s.rev = nil
@@ -65,7 +72,7 @@ func TestCSVLiveRestart(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	active := map[string]PublishedMatch{}
 	var catalog RowCatalog
-	for _, domain := range []string{"Innesto", "Sismogramma", "Chiave", "Ordinaria", "Parziale", "ParzialeConResiduo", "Rifiuto", "Pubblicata", "Conflitto", "Piano"} {
+	for _, domain := range []string{"Innesto", "Sismogramma", "Chiave", "Ordinaria", "Parziale", "ParzialeConResiduo", "Rifiuto", "Pubblicata", "Conflitto", "Piano", "Scaduta", "Rinnovata", "Bloccata", "Avviso", "Alternativa", "Rimosso", "Concorrente", "INCOMPATIBLE", "INSUFFICIENT_EVIDENCE", "ACTIVE", "UNDER_REVIEW"} {
 		t.Run(domain, func(t *testing.T) {
 			partial := domain == "Parziale" || domain == "ParzialeConResiduo"
 			d, items, snap, i, ctx := interactiveCSV(t)
@@ -117,7 +124,11 @@ func TestCSVLiveRestart(t *testing.T) {
 				publish(root)
 				publish(props[map[string]int{"Chiave": 1, "Ordinaria": 0, "Rifiuto": 0}[domain]])
 			}
-			if domain == "Pubblicata" {
+			if domain == "Rimosso" {
+				publish(root)
+				publish(props[0])
+			}
+			if domain == "Pubblicata" || domain == "INCOMPATIBLE" || domain == "INSUFFICIENT_EVIDENCE" {
 				publish(root)
 				publish(props[0])
 				publish(props[1])
@@ -169,7 +180,7 @@ func TestCSVLiveRestart(t *testing.T) {
 				if res.BlockCode != "" {
 					t.Fatal(res.BlockCode)
 				}
-				if partial && n == 1 {
+				if (partial || domain == "Alternativa") && n == 1 {
 					other := TableWorkOption{TermRef: root + ":lettura", RequestID: option.RequestID, CandidateID: uuid.NewString()}
 					res.State.Options = []TableWorkOption{other}
 					raw, _ = json.Marshal(liveAssessment(root, other.TermRef, active))
@@ -198,19 +209,41 @@ func TestCSVLiveRestart(t *testing.T) {
 			var residual []CSVTermUse
 			end := time.Now().UTC().Add(time.Hour)
 			rest := uuid.NewString()
+			removed := 0
+			var collection, card []CSVTermUse
+			if domain == "Rimosso" {
+				// Reload after a rejected LINK in the first card. Its terminal
+				// property still belongs to the collecting tail.
+				link := CSVTermUse{CSVTerm: CSVTerm{SemanticID: root + ":link", Role: "LINK", ArtifactType: "PROPERTY"}, Ordinal: 1, Outcome: "REJECTED", RevisionID: uuid.NewString(), Version: "1"}
+				col := CSVTermUse{CSVTerm: items[1].Disposition.Preferred.Terms[1], Ordinal: 1, RevisionID: uuid.NewString(), Version: "1"}
+				residual = []CSVTermUse{col}
+				store.draft.Terms = &CSVTerms{Stage: "CHANGE", Reason: "CSV_TERMS_REJECTED", Pin: &pin, RowClass: root, Started: time.Now().UTC(), Command: CSVCommand{CommandKey: uuid.NewString(), ExpectedRevision: d.Revision, Reading: reading}, BatchNumber: 1, RemainingBatchID: rest, Remaining: 1, Limit: limit, Missing: []CSVTermUse{link, col}, Index: 1}
+				store.draft.Terms.Intent = store.draft.Terms.Command.intentHash(pin, true)
+				store.draft.Revision++
+				cmd.ExpectedRevision = store.draft.Revision
+				items[1].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "misura non pertinente"}
+			}
 			var firstDecision csvObject
 			receipts := map[string]TableAssessment{}
 			expired := false
 			get404 := false
 			var validated csvObject
 			submits, proposals, adopts, adds := 0, 0, 0, 0
-			approved := domain == "Pubblicata"
+			approved := domain == "Pubblicata" || domain == "Rimosso"
 			delayed := false
 			paused := false
 			pins := 0
 			changedBeforeSend := false
 			var initial time.Time
 			ownerVersion := int(d.Start.CSV.PracticeVersion)
+			if domain == "Bloccata" {
+				ownerVersion += 2
+				store.rev = &CSVRevision{CommandKey: uuid.NewString(), Revision: 1, Serial: 4, OwnerVersion: int64(ownerVersion), State: "BLOCKED", Delivery: CSVReceived, BasisHash: "sha256:" + Digest(domain), Started: time.Now().UTC(), Reading: &reading}
+			}
+			var inFlight bool
+			var renewals, stalePins int
+			var oldBatch string
+			var expiredAt time.Time
 			repinned := false
 			var receipt json.RawMessage
 			var verified csvObject
@@ -224,7 +257,7 @@ func TestCSVLiveRestart(t *testing.T) {
 				j := store.draft.Terms
 				reply := func(v any) (orchestration.GatewayResponse, error) {
 					raw, _ := json.Marshal(v)
-					if j != nil && !j.Effect.Sent {
+					if j != nil && !j.Effect.Sent && (j.Stage == "ADOPT" || j.Stage == "VALIDATE") {
 						saved[j.Stage] = raw
 					}
 					return orchestration.GatewayResponse{Body: raw, Status: 200}, nil
@@ -232,6 +265,16 @@ func TestCSVLiveRestart(t *testing.T) {
 				switch r.RowOperation {
 				case orchestration.RowPin:
 					pins++
+					if inFlight {
+						if stalePins == 0 || domain == "Conflitto" && stalePins < conflicts {
+							stalePins++
+							return semanticProblem(409, "ROW_STALE_VERSION"), nil
+						}
+						inFlight = false
+						pin.Version++
+						pin.Catalog = catalog
+						ownerVersion++
+					}
 					if approved && domain == "Chiave" && !delayed {
 						delayed = true
 						return orchestration.GatewayResponse{Status: 503, RetryAfter: "90", Problem: &orchestration.Problem{Status: 503, Code: "SERVICE_UNAVAILABLE"}}, nil
@@ -265,6 +308,9 @@ func TestCSVLiveRestart(t *testing.T) {
 				if r.CapabilityID == csvRead {
 					view := csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef, "profileHash": pin.ProfileHash, "version": ownerVersion, "lockVersion": ownerVersion, "state": "STALE", "next": next}
 					view["revision"] = 0
+					if store.rev != nil && (store.rev.State == "BLOCKED" || store.rev.State == "STALE") {
+						view["revision"], view["basisHash"] = store.rev.Revision, store.rev.BasisHash
+					}
 					if pin.Version == 1 {
 						view["state"] = "PINNED"
 					}
@@ -321,12 +367,38 @@ func TestCSVLiveRestart(t *testing.T) {
 					if j.Stage == "ADOPT" || j.Stage == "VALIDATE" {
 						return reply(receiptObservation(j.Stage, receipt, validated))
 					}
-					return reply(receipt)
+					switch j.Stage {
+					case "REMOVE":
+						if args["reviewBatchId"] != rest || removed != 1 || len(residual) != 0 {
+							t.Fatal("not reading the removed collection")
+						}
+						return reply(reviewPage(d.AnalysisID, rest, "DISCARDED", "", end, nil, "", 0, limit, "", 0))
+					case "RESUBMIT":
+						if args["reviewBatchId"] != oldBatch || renewals != 1 {
+							t.Fatal("missing parent read")
+						}
+						return reply(reviewPage(d.AnalysisID, oldBatch, "EXPIRED", "", expiredAt, card, "", 0, limit, "", 0, batch))
+					case "ADD":
+						if args["reviewContextRef"] != d.AnalysisID {
+							t.Fatal("missing context")
+						}
+						return reply(reviewPage(d.AnalysisID, batch, "COLLECTING", "", end, collection, "", 0, limit, "", 0))
+					case "SUBMIT":
+						if args["reviewBatchId"] != batch {
+							t.Fatal("wrong submitted batch")
+						}
+						return reply(reviewPage(d.AnalysisID, batch, "UNDER_REVIEW", "", end, card, "", 0, limit, rest, len(collection)))
+					default:
+						t.Fatal("unexpected reconciliation")
+					}
 				}
 				switch j.Stage {
 				case "CONTEXT":
+					if args["reviewBatchId"] != nil && args["reviewBatchId"] != oldBatch {
+						t.Fatal("foreign parent")
+					}
 					if domain == "Conflitto" && adds > 0 {
-						return reply(reviewPage(d.AnalysisID, batch, "COLLECTING", "", end, j.Missing[:adds], "", 0, limit, "", 0))
+						return reply(reviewPage(d.AnalysisID, batch, "COLLECTING", "", end, collection, "", 0, limit, "", 0))
 					}
 					if len(residual) > 0 {
 						return reply(reviewPage(d.AnalysisID, rest, "COLLECTING", "", end, residual, "", 0, limit, "", 0))
@@ -338,16 +410,14 @@ func TestCSVLiveRestart(t *testing.T) {
 				case "ADOPT":
 					if domain == "Conflitto" && conflicts < 3 && adds == 1 {
 						conflicts++
-						ownerVersion++
-						pin.Version++
+						inFlight = true
 						catalog.Hash = "sha256:" + Digest(conflicts)
 						catalog.PublicationSetID = uuid.NewString()
-						pin.Catalog = catalog
 						for id, p := range active {
 							p.PublicationSetID = catalog.PublicationSetID
 							active[id] = p
 						}
-						return orchestration.GatewayResponse{Status: 409}, nil
+						return semanticProblem(409, "SEM_ASSESS_BINDING_STALE"), nil
 					}
 					adopts++
 					term := j.Missing[j.Index]
@@ -360,6 +430,15 @@ func TestCSVLiveRestart(t *testing.T) {
 						t.Fatal("binding")
 					}
 					p := PublishedMatch{SemanticID: term.SemanticID, RevisionID: uuid.NewString(), SemanticVersion: "1.0.0"}
+					if domain == "ACTIVE" || domain == "UNDER_REVIEW" {
+						v := commandReceipt(csvObject{"requestId": req, "candidateId": cid, "artifactId": uuid.NewString(), "revisionId": p.RevisionID, "semanticVersion": p.SemanticVersion, "semanticId": p.SemanticID, "targetOrdinal": term.Ordinal, "bindingHash": term.BindingHash, "assessRef": term.AssessRef, "expectedRowVersion": 0, "status": domain})
+						if domain == "ACTIVE" {
+							v["origin"], v["publicationSetId"] = "PUBLISHED", catalog.PublicationSetID
+						} else {
+							v["origin"], v["challengeId"], v["challengeStatus"] = "DISCOVERY", uuid.NewString(), "OPEN"
+						}
+						return reply(v)
+					}
 					pending[p.SemanticID] = p
 					return reply(commandReceipt(csvObject{"requestId": req, "candidateId": cid, "artifactId": uuid.NewString(), "revisionId": p.RevisionID, "semanticVersion": p.SemanticVersion, "semanticId": p.SemanticID, "origin": "DISCOVERY", "status": "DRAFT", "targetOrdinal": term.Ordinal, "bindingHash": term.BindingHash, "assessRef": term.AssessRef, "expectedRowVersion": 0, "provenance": csvObject{"providerId": "ONTOPIA_MIRROR", "canonicalUri": p.SemanticID, "sourceLocation": "urn:ouf:ontopia:checkout:" + Digest(domain) + "/Ontologie/Fixture/v1.0/model.ttl", "publisher": "https://example.test/fixture", "license": nil, "licenseWarning": "licenza mancante", "snapshotId": uuid.NewString(), "rdfSha256": Digest(p.SemanticID), "ontologySha256": Digest(domain)}}))
 				case "VALIDATE":
@@ -370,23 +449,66 @@ func TestCSVLiveRestart(t *testing.T) {
 					for k, v := range validated {
 						body[k] = v
 					}
+				case "REMOVE":
+					item := args["item"].(csvObject)
+					if args["batchAction"] != "REMOVE" || args["reviewContextRef"] != d.AnalysisID || len(item) != 1 || len(residual) != 1 || item["revisionId"] != residual[0].RevisionID || removed > 0 {
+						t.Fatal("wrong REMOVE")
+					}
+					removed++
+					residual = nil
+					return reply(reviewPage(d.AnalysisID, rest, "DISCARDED", "", end, nil, "", 0, limit, "", 0))
 				case "ADD":
 					adds++
-					body = reviewPage(d.AnalysisID, batch, "COLLECTING", "", end, j.Missing[:j.Index+1], "", 0, limit, "", 0)
+					row := args["item"].(csvObject)
+					term := j.Missing[j.Index]
+					if row["revisionId"] != pending[term.SemanticID].RevisionID || row["validationRunId"] != csvCommandKey([]any{"run", term.RevisionID}) {
+						t.Fatal("invalid draft reuse")
+					}
+					collection = append(collection, term)
+					body = reviewPage(d.AnalysisID, batch, "COLLECTING", "", end, collection, "", 0, limit, "", 0)
 				case "CHECK":
 					if j.BatchID == rest && j.Submitted == 0 && adds == 3 {
 						return reply(reviewPage(d.AnalysisID, rest, "COLLECTING", "", end, residual, "", j.Offset, limit, "", 0))
 					}
-					body = reviewPage(d.AnalysisID, j.BatchID, "COLLECTING", "", end, j.Missing[j.Submitted:], "", j.Offset, limit, "", 0)
+					body = reviewPage(d.AnalysisID, j.BatchID, "COLLECTING", "", end, collection, "", j.Offset, limit, "", 0)
+				case "RESUBMIT":
+					if args["batchAction"] != "RESUBMIT" || args["reviewBatchId"] != oldBatch || renewals > 0 {
+						t.Fatal("wrong resubmission")
+					}
+					renewals++
+					batch = uuid.NewString()
+					if domain == "Concorrente" {
+						return semanticProblem(409, "SEM_REVIEW_BATCH_ALREADY_RESUBMITTED"), nil
+					}
+					return reply(reviewPage(d.AnalysisID, batch, "UNDER_REVIEW", "", end, card, "", 0, limit, "", 0))
 				case "SUBMIT", "REVIEW":
 					stop := min(j.Submitted+limit, len(j.Missing))
-					terms := j.Missing[j.Submitted:stop]
+					if j.Stage == "SUBMIT" {
+						card = append([]CSVTermUse(nil), collection[:min(len(collection), limit)]...)
+						collection = collection[len(card):]
+					}
+					terms := card
 					if j.Stage == "SUBMIT" {
 						submits++
 						if args["reviewBatchId"] != j.BatchID {
 							t.Fatal("batch")
 						}
 						return reply(reviewPage(d.AnalysisID, j.BatchID, "UNDER_REVIEW", "", end, terms, "", 0, limit, rest, len(j.Missing)-stop))
+					}
+					if (domain == "Scaduta" || domain == "Rinnovata" || domain == "Alternativa" || domain == "Concorrente") && oldBatch == "" {
+						collection = nil
+						oldBatch = batch
+						expiredAt = time.Now().UTC().Add(-time.Minute)
+						firstDecision = reviewPage(d.AnalysisID, batch, "EXPIRED", "", expiredAt, terms, "", 0, limit, "", 0)
+						if domain == "Rinnovata" {
+							batch = uuid.NewString()
+							firstDecision["successorBatchId"] = batch
+							firstDecision["allowedActions"] = []string{"NONE"}
+						}
+						return reply(firstDecision)
+					}
+					if oldBatch != "" && j.BatchID != batch {
+						t.Fatal("wrong batch")
 					}
 					if domain != "Rifiuto" {
 						catalog.Hash = "sha256:" + Digest([]any{domain, submits})
@@ -404,18 +526,26 @@ func TestCSVLiveRestart(t *testing.T) {
 						v.PublicationSetID = catalog.PublicationSetID
 						active[k] = v
 					}
-					if domain != "Rifiuto" {
+					if domain == "Avviso" {
+						inFlight = true
+					} else if domain != "Rifiuto" {
 						pin.Version++
 						ownerVersion++
 					}
-					pin.Catalog = catalog
+					if !inFlight {
+						pin.Catalog = catalog
+					}
+
 					approved = reject == "" && stop == len(j.Missing)
 					body = reviewPage(d.AnalysisID, j.BatchID, "DECIDED", catalog.PublicationSetID, end, terms, reject, j.Offset, limit, rest, len(j.Missing)-stop)
 					if reject != "" {
 						firstDecision = body
-						residual = append(residual, j.Missing[stop:]...)
+						residual = append(residual, collection...)
 					}
 				case "ASSESS":
+					if domain == "INCOMPATIBLE" || domain == "INSUFFICIENT_EVIDENCE" {
+						return reply(csvObject{"verdict": domain, "assessRef": uuid.NewString(), "bindingHash": Digest(domain), "expiresAt": end, "gaps": []string{"DOMAIN"}, "reasonCodes": []string{"DOMAIN_MISMATCH"}})
+					}
 					key := Digest([]any{i.TenantID, i.PrincipalID, args["analysisId"], args["expectedRevision"], args["target"].(csvObject)["ordinal"], args["candidate"], pin, props[j.Index]})
 					if a, ok := receipts[key]; ok {
 						if !time.Now().Before(a.ExpiresAt) {
@@ -434,6 +564,9 @@ func TestCSVLiveRestart(t *testing.T) {
 			}
 			for range 80 {
 				store.restart(t)
+				if j := store.draft.Terms; domain == "Bloccata" && j != nil && j.Stage == "READY" && (store.rev.State != "STALE" || store.rev.OwnerVersion != int64(ownerVersion)) {
+					t.Fatal("unreconciled head")
+				}
 				if checkpoint := store.draft.Terms; checkpoint != nil && checkpoint.Intent != checkpoint.Command.intentHash(store.draft.Start.CSV.Pin, true) {
 					t.Fatal("checkpoint intent changed")
 				}
@@ -457,27 +590,39 @@ func TestCSVLiveRestart(t *testing.T) {
 					}
 					continue
 				}
-				if domain == "Innesto" && err == nil {
+				if stage := priorStage(before); err == nil && !lost[stage] && (domain == "Innesto" || domain == "Rimosso" && stage == "REMOVE" || domain == "Scaduta" && stage == "RESUBMIT") {
 					var prior *CSVTerms
 					if json.Unmarshal(before, &prior) != nil {
 						t.Fatal("checkpoint")
 					}
-					if prior != nil && !lost[prior.Stage] && (prior.Stage == "ADOPT" && prior.Index == len(prior.Missing)-1 || prior.Stage == "VALIDATE" || prior.Stage == "ADD" || prior.Stage == "SUBMIT") {
+					if stage == "ADOPT" && prior.Index == len(prior.Missing)-1 || stage == "REMOVE" || stage == "VALIDATE" || stage == "ADD" || stage == "SUBMIT" || stage == "RESUBMIT" {
 						// Owner committed, process stopped before the local save.
-						lost[prior.Stage] = true
-						if prior.Stage == "ADOPT" {
+						lost[stage] = true
+						if stage == "ADOPT" {
 							items[prior.Missing[prior.Index].Ordinal].Disposition.Preferred.ExpiresAt = time.Now().Add(-time.Minute)
 						}
-						receipt = saved[prior.Stage]
+						receipt = saved[stage]
 						store.draft.Terms = prior
 						continue
 					}
 				}
 				cmd = nil
+				if (domain == "ACTIVE" || domain == "UNDER_REVIEW") && priorStage(before) == "ADOPT" {
+					if err != nil || rev.State != "HELD" || adds+submits+proposals != 0 {
+						t.Fatal("unbound publication or review", err, rev.State)
+					}
+					return
+				}
+				if (domain == "INCOMPATIBLE" || domain == "INSUFFICIENT_EVIDENCE") && priorStage(before) == "ASSESS" {
+					if err != nil || rev.Terms.Stage != "CHANGE" || rev.Terms.Reason != "NO_FIT_CANDIDATE" || proposals != 0 {
+						t.Fatal("invalid FIT", err)
+					}
+					return
+				}
 				if err != nil || rev.State == "HELD" {
 					t.Fatalf("domain %s: %v %v prior %s", domain, err, rev.Reasons, priorStage(before))
 				}
-				if domain == "Innesto" && rev.Terms != nil && rev.Terms.Stage == "SUBMIT" && rev.Terms.Effect.Sent && !rev.Due.IsZero() {
+				if rev.Terms != nil && (domain == "Innesto" && rev.Terms.Stage == "SUBMIT" || domain == "Scaduta" && rev.Terms.Stage == "RESUBMIT") && rev.Terms.Effect.Sent && !rev.Due.IsZero() {
 					// The saved SUBMIT includes Semantic's five-second poll floor.
 					if rev.Attempts != 1 || !rev.Due.After(time.Now()) {
 						t.Fatal("lost poll clock")
@@ -485,6 +630,21 @@ func TestCSVLiveRestart(t *testing.T) {
 					store.draft.Terms.Due = time.Time{}
 				}
 				if rev.Terms != nil && rev.Terms.Stage == "CHANGE" {
+					if (domain == "Scaduta" || domain == "Concorrente" || domain == "Alternativa") && rev.Terms.Reason == "CSV_TERMS_EXPIRED" {
+						if domain == "Alternativa" {
+							choice := items[1].Disposition.Alternatives[0]
+							sel, ok := rev.Terms.SelectFIT(items[1].Search, choice.AssessRef, time.Now())
+							if !ok {
+								t.Fatal("unavailable alternative")
+							}
+							items[1].Disposition = sel
+							props[1] = choice.TermRef
+							store.draft.Revision++
+							batch = uuid.NewString()
+						}
+						cmd = &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: store.draft.Revision, CommandKey: uuid.NewString(), Reading: reading}
+						continue
+					}
 					if domain == "Piano" {
 						if rev.Terms.Reason != "CSV_TERM_PROOF_REQUIRED" || priorStage(before) != "" {
 							t.Fatal("plan correction ignored", rev.Terms.Reason)
@@ -539,6 +699,17 @@ func TestCSVLiveRestart(t *testing.T) {
 					}
 					items[0].Disposition.Preferred.ExpiresAt = time.Now().Add(-time.Minute)
 				}
+				if inFlight && stalePins > 0 && priorStage(before) == "PIN" {
+					if rev.Terms.Stage != "PIN" || rev.Attempts != stalePins || !rev.Due.After(time.Now()) {
+						t.Fatal("not paused")
+					}
+					store.restart(t)
+					count := pins
+					if r, e := c.CSVStep(ctx, i, store.draft.Start, nil); e != nil || !r.Due.Equal(rev.Due) || pins != count {
+						t.Fatal("early pin retry")
+					}
+					store.draft.Terms.Due = time.Time{}
+				}
 				if delayed && !paused {
 					if rev.Terms == nil || rev.Attempts != 1 || time.Until(rev.Due) < 85*time.Second {
 						t.Fatal("Retry-After", rev.Attempts, rev.Due)
@@ -558,7 +729,10 @@ func TestCSVLiveRestart(t *testing.T) {
 					t.Fatal("budget restarted")
 				}
 				if rev.State == "PASS" {
-					if domain == "Conflitto" && (conflicts != 3 || rev.Attempts != 0) {
+					if domain == "Bloccata" && rev.Revision != 2 || domain == "Scaduta" && renewals != 1 || domain == "Rinnovata" && renewals != 0 || domain == "Avviso" && stalePins != 1 {
+						t.Fatal("owner effect", rev.Revision, renewals, stalePins)
+					}
+					if domain == "Conflitto" && (conflicts != 3 || rev.Attempts != 3) {
 						t.Fatal("conflict budget", conflicts, rev.Attempts)
 					}
 					if domain == "Sismogramma" && !repinned {
@@ -566,8 +740,8 @@ func TestCSVLiveRestart(t *testing.T) {
 						ownerVersion = 11
 						catalog.PublicationSetID = uuid.NewString()
 						catalog.Hash = "sha256:" + Digest("concurrent")
-						pin.Version++
 						pin.Catalog = catalog
+						pin.Version++
 						for id, p := range active {
 							p.PublicationSetID = catalog.PublicationSetID
 							active[id] = p
@@ -604,7 +778,20 @@ func TestCSVLiveRestart(t *testing.T) {
 					if domain == "Chiave" && (!paused || rev.Attempts != 1) {
 						t.Fatal("lost budget", rev.Attempts)
 					}
-					if adopts != want || adds != want || submits != wantSubmits || proposals != wantProposals || store.draft.Start.CSV.Pin.Catalog != catalog || !strings.Contains(string(rev.Basis), props[0]) {
+					wantAdds := want
+					if domain == "Alternativa" {
+						want, wantAdds, wantSubmits = 4, 6, 2
+						if !strings.Contains(string(rev.Basis), props[1]) {
+							t.Fatal("missing replacement")
+						}
+					}
+					if domain == "Rimosso" {
+						want, wantAdds, wantSubmits = 0, 0, 0
+						if !lost["REMOVE"] || removed != 1 || strings.Contains(string(rev.Basis), props[1]) {
+							t.Fatal("removal not reconciled")
+						}
+					}
+					if adopts != want || adds != wantAdds || submits != wantSubmits || proposals != wantProposals || store.draft.Start.CSV.Pin.Catalog != catalog || !strings.Contains(string(rev.Basis), props[0]) {
 						t.Fatal(adopts, adds, submits, proposals)
 					}
 					return

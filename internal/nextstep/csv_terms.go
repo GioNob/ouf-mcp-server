@@ -26,6 +26,13 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 	affected := map[int]bool{}
 	rejected := map[string]bool{}
 	msg := "Manca una proprietà adatta. Cerca un altro significato per la colonna oppure motiva l’esclusione."
+	if code == "CSV_TERMS_EXPIRED" {
+		msg = "La scheda THS è scaduta senza una decisione. Puoi confermare di nuovo il piano o modificare la scelta."
+		args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": e.CSVPlanKey(d), "rowAction": "PROPOSE", "csvPlan": j.Command.Reading}
+		if e.Valid != nil && e.Valid(tool, args) {
+			options = append(options, alternative(tool, args, code, "Ripresenta il piano se la persona lo conferma."))
+		}
+	}
 	if code == "CSV_TERM_PROOF_REQUIRED" {
 		msg = "Manca una prova per " + j.Unproven + ". Chiarisci la classe del gruppo o il percorso del nodo. Correggi solo csvPlan e usa source.analysis.decide con rowAction PROPOSE, la revisione corrente e la nuova proposalKey della bozza."
 		if j.PlanOption != nil {

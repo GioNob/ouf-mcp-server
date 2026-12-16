@@ -19,18 +19,8 @@ func csvState(ctx context.Context, tx pgx.Tx, id string) (string, error) {
 	return state, err
 }
 
-// Compare the caller's snapshot with the latest checkpoint under the draft lock.
 func csvCanSave(head, prev *analysis.CSVRevision, next analysis.CSVRevision) bool {
-	if head == nil {
-		return prev == nil && next.NewProposal() && next.Revision == 1
-	}
-	if prev == nil || head.Serial != prev.Serial || head.Attempts != prev.Attempts || head.Revision != prev.Revision || head.State != prev.State || head.BasisHash != prev.BasisHash || head.OwnerVersion != prev.OwnerVersion || head.CommandKey != prev.CommandKey || head.RequestHash != prev.RequestHash {
-		return false
-	}
-	if next.NewProposal() {
-		return analysis.CSVEditable(head.State) && next.Revision == head.NextRevision() && next.CommandKey != head.CommandKey && (next.OwnerVersion == head.OwnerVersion || (head.State == "STALE" || head.State == analysis.CSVRefused && len(head.Reasons) == 1 && head.Reasons[0] == analysis.TableAssessBindingStale) && head.Reading != nil && next.OwnerVersion > head.OwnerVersion)
-	}
-	return head.CanAdvance(next)
+	return analysis.CSVCanSave(head, prev, next)
 }
 func csvHead(ctx context.Context, tx pgx.Tx, id string) (*analysis.CSVRevision, error) {
 	var rev analysis.CSVRevision
