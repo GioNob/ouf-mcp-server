@@ -327,6 +327,13 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if cmd.Action != "PROPOSE" && !(cmd.Action == manifest.CSVProposeLocal && s.CSV.allowsLocal()) || cmd.AnalysisID != s.ID || !CanonicalUUID(cmd.CommandKey) {
 			return zero, ErrInvalid
 		}
+		if liveCSV(s.CSV) {
+			resolved := *cmd
+			if resolved.Reading, err = d.citedPlan(cmd.Reading, items, prev); err != nil {
+				return zero, err
+			}
+			cmd = &resolved
+		}
 		if cmd.Reading.Dataset != "" {
 			return zero, ErrInvalid
 		}

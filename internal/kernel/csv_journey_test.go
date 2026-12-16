@@ -88,12 +88,16 @@ func TestCSVJourneyFollowsOnlyNext(t *testing.T) {
 	}
 	for _, published := range []string{"zero", "alcuni", "tutti"} {
 		t.Run(published, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) { csvJourney(t, published) })
+			synctest.Test(t, func(t *testing.T) { csvJourney(t, published, false) })
 		})
 	}
+	// The plan is larger than a page and the work stops twice.
+	t.Run("piano largo", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) { csvJourney(t, "zero", true) })
+	})
 }
 
-func csvJourney(t *testing.T, published string) {
+func csvJourney(t *testing.T, published string, wide bool) {
 	type obj = nextstep.Object
 	const root = "urn:specimen:Sede"
 	// A code without a property, two telephones, leading zeros, one personal
@@ -239,6 +243,16 @@ func csvJourney(t *testing.T, published string) {
 	step := obj{"tool": "source.analysis.read", "arguments": obj{"analysisId": id, "view": "TABLE_DRAFT"}}
 	var trail []string
 	counted, composed := false, 0
+	plan := obj{"grain": "Una riga per sede", "reason": "Il codice distingue le righe.", "key": []any{"codice"}}
+	if wide {
+		reasons := obj{}
+		for _, c := range columns {
+			reasons[c.name] = obj{"reason": c.name + strings.Repeat(" motivo", 280)}
+		}
+		plan["fields"] = reasons
+	}
+	var last any
+	cited, termsStopped, proposalStopped := 0, false, false
 	for n := range 80 {
 		tool, _ := step["tool"].(string)
 		var args obj
@@ -248,6 +262,12 @@ func csvJourney(t *testing.T, published string) {
 		}
 		if err := schemas[tool].Validate(args); err != nil {
 			t.Fatalf("step %d: %v\n%v", n, err, step)
+		}
+		if p := args["csvPlan"]; p != nil {
+			last = p
+			if grain := p.(obj)["grain"]; grain != plan["grain"] {
+				cited++
+			}
 		}
 		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
 		if err != nil {
@@ -281,14 +301,25 @@ func csvJourney(t *testing.T, published string) {
 				composed++
 				draft := body["tableDraft"].(obj)
 				step = obj{"tool": "source.analysis.decide", "arguments": obj{"analysisId": id, "expectedRevision": body["revision"], "commandKey": draft["proposalKey"], "rowAction": "PROPOSE",
-					"csvPlan": obj{"grain": "Una riga per sede", "reason": "Il codice distingue le righe.", "key": []any{"codice"}}}}
+					"csvPlan": plan}}
 				continue
 			}
 			if step["actor"] != "AGENT" || len(options) == 0 || options[0].(obj)["tool"] != "source.analysis.decide" {
 				t.Fatalf("no way out: %v\n%s", step, strings.Join(trail, "\n"))
 			}
 			step = options[0].(obj)
+			if step["action"] == "WAIT_FOR_HUMAN" {
+				step["arguments"].(obj)["csvPlan"] = last
+			}
 		case "POLL", "CALL_TOOL":
+			if j := store.draft.Terms; wide && !termsStopped && j != nil && j.Stage == "ADD" {
+				termsStopped = true
+				j.StoppedAt, j.Stage, j.Reason, j.Due = j.Stage, "HELD", orchestration.AttemptBudgetCode, time.Time{}
+			}
+			if r := store.head; wide && !proposalStopped && r != nil && r.State == "VERIFYING" {
+				proposalStopped = true
+				r.StoppedAt, r.State, r.Reasons, r.Due = r.State, "HELD", []string{orchestration.AttemptBudgetCode}, time.Time{}
+			}
 			if due := step["notBefore"]; due != nil {
 				if at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(due)); err == nil && time.Now().Before(at) {
 					time.Sleep(time.Until(at))
@@ -319,6 +350,9 @@ func csvJourney(t *testing.T, published string) {
 				}
 				if want := map[string]int{"zero": 7, "alcuni": 4, "tutti": 0}[published]; owner.approved != want {
 					t.Fatal("terms approved", owner.approved, want)
+				}
+				if wide && (!termsStopped || !proposalStopped || cited != 3 || composed != 2) {
+					t.Fatal("wide plan", termsStopped, proposalStopped, cited, composed)
 				}
 				if !counted {
 					t.Fatal("no progress count")

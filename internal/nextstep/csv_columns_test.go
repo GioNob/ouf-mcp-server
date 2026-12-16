@@ -29,10 +29,40 @@ func TestCSVOneDecisionForMissingProperties(t *testing.T) {
 		d.Items = append(d.Items, analysis.TableItem{Ordinal: n, Name: fmt.Sprintf("colonna con un nome molto lungo %d", n), RemainingAttempts: 3})
 	}
 	step := e.CSVTermAlternatives(d)
-	msg, options := step["userMessage"].(string), step["alternatives"].([]Object)
+	options := step["alternatives"].([]Object)
 	decisions := options[0]["arguments"].(Object)["decisions"].([]Object)
-	if len(decisions) != analysis.BatchMaxItems || !strings.Contains(msg, "10 (") || !strings.Contains(msg, "e altre 4") || !strings.Contains(options[0]["userMessage"].(string), "altre 2") || utf8.RuneCountInString(msg) > 400 || len(options) > 4 {
+	if len(options) > 4 {
 		t.Fatal(step)
+	}
+	// The message names all and only the columns of the confirmation.
+	for _, size := range []int{1, 25, 60, 300, 2000} {
+		for _, key := range []string{"codice", "colonna 0 " + strings.Repeat("x", size)} {
+			j.Command.Reading.Key = []string{key}
+			d := d
+			d.Items = nil
+			for n := range 10 {
+				d.Items = append(d.Items, analysis.TableItem{Ordinal: n, Name: fmt.Sprintf("colonna %d ", n) + strings.Repeat("x", size), RemainingAttempts: 3})
+			}
+			step := e.CSVTermAlternatives(d)
+			msg := step["userMessage"].(string)
+			out := map[int]bool{}
+			for _, c := range step["alternatives"].([]Object)[0]["arguments"].(Object)["decisions"].([]Object) {
+				out[c["ordinal"].(int)] = true
+			}
+			open := 10
+			if key != "codice" {
+				open--
+			}
+			if len(out) == 0 || size == 1 && len(out) != analysis.BatchMaxItems || utf8.RuneCountInString(msg) > 400 || !strings.Contains(msg, fmt.Sprintf("adatta: %d.", open)) || !strings.Contains(msg, fmt.Sprintf("decidere %d.", open-len(out))) {
+				t.Fatal(size, len(out), utf8.RuneCountInString(msg), msg)
+			}
+			list := msg[strings.Index(msg, "lasciare fuori"):]
+			for n, item := range d.Items {
+				if named := strings.Contains(list, "«"+item.Name+"»") || strings.Contains(list, fmt.Sprintf("(colonna %d)", n+1)); named != out[n] {
+					t.Fatal(size, "column", n, "named", named, "excluded", out[n], msg)
+				}
+			}
+		}
 	}
 	for n, c := range decisions {
 		if c["ordinal"] != n || c["action"] != "EXCLUDE" || c["reason"] == "" {
@@ -120,5 +150,17 @@ func TestCSVEmptySearchSaysWhatIsKnown(t *testing.T) {
 	msg := got["userMessage"].(string)
 	if got["action"] != "DONE" || got["reasonCode"] != "NO_OBJECTS" || got["outcome"] != "SUCCEEDED" || got["tool"] != nil || !strings.HasPrefix(msg, "Nessun oggetto consultabile con questa ricerca.") || !strings.Contains(msg, "conteggio") || strings.Contains(msg, "urn:") {
 		t.Fatal(got)
+	}
+}
+
+// A rejected plan is not kept. When it is too wide, name only the other key.
+func TestCSVOtherKeyWithoutThePlan(t *testing.T) {
+	e := csvTestEngine(t)
+	cmd := analysis.CSVCommand{AnalysisID: strings.Repeat("a", 64), ExpectedRevision: 3}
+	key := &analysis.CSVKeyPropertyError{Column: "nome", OtherPlan: &analysis.CSVReading{Key: []string{"codice"}}, OmitOther: true, Search: analysis.CSVSearchSummary{HasProperty: true}}
+	step := e.CSVKeyDecision(cmd, key, true)
+	o := step["alternatives"].([]Object)[0]
+	if args := o["arguments"].(Object); o["action"] != "WAIT_FOR_HUMAN" || args["csvPlan"] != nil || args["commandKey"] == "" || !strings.Contains(o["userMessage"].(string), "«codice»") {
+		t.Fatal(step)
 	}
 }

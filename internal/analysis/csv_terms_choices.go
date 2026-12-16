@@ -103,7 +103,7 @@ func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision
 // Nothing is left to correct. Offer the same plan on the new revision if it
 // still holds, so that the decisions already taken are not composed again.
 func (d TableDraft) resumePlan(items []TableReviewItem, previous *CSVRevision) TableDraft {
-	if j := d.Terms; j.Command.ExpectedRevision != d.Revision {
+	if j := d.Terms; j.Command.ExpectedRevision != d.Revision && j.RowClass == d.RowClass.ClassRef {
 		plan := j.Command.Reading
 		if _, err := buildCSV(d, items, plan, previous, true); err == nil {
 			d.CSVPlan = &plan

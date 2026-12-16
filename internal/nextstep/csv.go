@@ -181,10 +181,10 @@ func (e Engine) repeatedNodeDecision(id string, r analysis.CSVRevision) Object {
 			}
 		}
 		if c.Separate != nil {
-			add(Object{"rowAction": "PROPOSE", "csvPlan": c.Separate}, "Crea un oggetto separato per ogni riga. Le modifiche resteranno indipendenti.")
+			add(Object{"rowAction": "PROPOSE", "csvPlan": c.Separate.Offer()}, "Crea un oggetto separato per ogni riga. Le modifiche resteranno indipendenti.")
 		}
 		if c.Property != nil {
-			add(Object{"rowAction": "PROPOSE", "csvPlan": c.Property}, "Conserva i dati come proprietà della riga, senza creare il collegamento.")
+			add(Object{"rowAction": "PROPOSE", "csvPlan": c.Property.Offer()}, "Conserva i dati come proprietà della riga, senza creare il collegamento.")
 		}
 		if len(c.Exclude) > 0 {
 			var changes []Object
@@ -402,9 +402,7 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 	if key.OtherClass != "" {
 		add(Object{"batchId": key.ReviewID, "rowClassChoice": Object{"action": "SELECT", "classRef": key.OtherClass}}, "Cambia classe se questa descrive meglio la riga.")
 	}
-	if key.OtherPlan != nil {
-		add(Object{"rowAction": "PROPOSE", "csvPlan": key.OtherPlan}, "Usa la chiave alternativa se identifica la riga.")
-	}
+	options = e.withOtherPlan(cmd, key, options)
 	// The closed contract reserves a fifth alternative for API pagination.
 	if key.Intent != "" && len(options) < 4 {
 		change := Object{"ordinal": key.Ordinal, "action": "REFORMULATE", "intent": key.Intent}
@@ -428,11 +426,35 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 // csvResume offers the confirmation that restarts a stopped proposal.
 func (e Engine) csvResume(id string, r analysis.CSVRevision, code string) Object {
 	const tool = "source.analysis.decide"
-	args := Object{"analysisId": id, "expectedRevision": r.DraftRevision, "commandKey": r.RecoveryKey(), "rowAction": "PROPOSE", "csvPlan": r.Reading}
-	if args["commandKey"] == "" || e.Valid == nil || !e.Valid(tool, args) {
+	key := r.RecoveryKey()
+	if key == "" {
+		return nil
+	}
+	args := Object{"analysisId": id, "expectedRevision": r.DraftRevision, "commandKey": key, "rowAction": "PROPOSE", "csvPlan": r.Reading.Offer()}
+	if e.Valid == nil || !e.Valid(tool, args) {
 		return nil
 	}
 	return draftDecision(code, "Il tempo o i tentativi disponibili sono esauriti. La proposta è conservata. Puoi confermare la ripresa dal punto in cui si è fermata.", []Object{alternative(tool, args, code, "Riprendi solo su conferma esplicita della persona autorizzata.")})
+}
+
+// withOtherPlan offers the same plan with another key. MCP does not keep a
+// rejected plan. When it is too wide to repeat, name the only change.
+func (e Engine) withOtherPlan(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyError, options []Object) []Object {
+	const tool = "source.analysis.decide"
+	if key.OtherPlan == nil || e.Valid == nil {
+		return options
+	}
+	code := key.Error()
+	args := Object{"analysisId": cmd.AnalysisID, "expectedRevision": cmd.ExpectedRevision, "rowAction": "PROPOSE", "csvPlan": key.OtherPlan}
+	args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+	if !e.Valid(tool, args) {
+		return options
+	}
+	if !key.OmitOther {
+		return append(options, alternative(tool, args, code, "Usa la chiave alternativa se identifica la riga."))
+	}
+	delete(args, "csvPlan")
+	return append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": "Se " + csvColumnNames(key.OtherPlan.Key, 1) + " identifica la riga, aggiungi il csvPlan precedente cambiando solo la chiave."})
 }
 
 // csvPlanCorrection names the columns that make the plan contradictory and
@@ -451,9 +473,7 @@ func (e Engine) csvPlanCorrection(cmd analysis.CSVCommand, key *analysis.CSVKeyP
 	if key.Excluded {
 		msg := "Il piano distingue le righe con la colonna " + csvColumnNames([]string{key.Column}, 1) + ", che però è esclusa. Vuoi riaprirla o usare un’altra chiave?"
 		add(Object{"batchId": key.ReviewID, "decisions": []Object{{"ordinal": key.Ordinal, "action": "REOPEN", "reason": "La colonna serve a distinguere le righe."}}}, "Riapri la colonna per usarla come chiave.")
-		if key.OtherPlan != nil {
-			add(Object{"rowAction": "PROPOSE", "csvPlan": key.OtherPlan}, "Usa la chiave alternativa se identifica la riga.")
-		}
+		options = e.withOtherPlan(cmd, key, options)
 		if len(options) > 0 {
 			return draftDecision(code, msg, options)
 		}
@@ -497,7 +517,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 		const code = "CSV_PLAN_REQUIRED"
 		if d.CSVPlan != nil {
 			const tool = "source.analysis.decide"
-			args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": e.CSVPlanKey(d), "rowAction": "PROPOSE", "csvPlan": d.CSVPlan}
+			args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": e.CSVPlanKey(d), "rowAction": "PROPOSE", "csvPlan": d.CSVPlan.Offer()}
 			if e.Valid != nil && e.Valid(tool, args) {
 				return draftDecision(code, "Le colonne da chiarire sono risolte. Posso riprendere la stessa proposta con le scelte aggiornate.", e.draftClassSearch(d, []Object{alternative(tool, args, code, "Riprendi la proposta con la stessa chiave e le stesse scelte.")}, code))
 			}

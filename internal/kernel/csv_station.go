@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -31,7 +32,10 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 		limit := min(s.batchPageBytes(), analysis.BatchMaxResultBytes)
 		if !batchFits(body, next, limit) {
 			compact := *key
-			compact.OtherPlan, compact.ClassSearch = nil, false
+			compact.ClassSearch = false
+			if compact.OmitOther = manifest.CSVMissingTermsEnabled(); !compact.OmitOther {
+				compact.OtherPlan = nil
+			}
 			next = engine.CSVKeyDecision(*cmd, &compact, false)
 			if !batchFits(body, next, limit) {
 				compact.Intent = ""

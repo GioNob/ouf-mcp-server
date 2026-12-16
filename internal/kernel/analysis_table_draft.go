@@ -422,12 +422,6 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	if errors.Is(err, analysis.ErrCapacity) && nextstep.WithoutClassSearch(next) {
 		page, err = pack()
 	}
-	if errors.Is(err, analysis.ErrCapacity) && decision.CSVPlan != nil {
-		// A very wide plan stays with the agent, who sends it again.
-		decision.CSVPlan = nil
-		next = s.tableNext(ctx, decision)
-		page, err = pack()
-	}
 	d = page
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)

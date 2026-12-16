@@ -278,6 +278,7 @@ type CSVKeyPropertyError struct {
 	Repeated                     []CSVColumnRef
 	ReviewID, Intent, OtherClass string
 	OtherPlan                    *CSVReading
+	OmitOther                    bool
 	LocalPlan                    *CSVReading
 }
 

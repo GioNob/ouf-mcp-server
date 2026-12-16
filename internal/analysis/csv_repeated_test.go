@@ -89,6 +89,9 @@ func TestCSVRepeatedReasons(t *testing.T) {
 				t.Fatalf("lost choices: %+v", c)
 			}
 			for _, candidate := range []*CSVReading{c.Separate, c.Property} {
+				if plan, err := d.citedPlan(candidate.cited(), items, &r); err != nil || Digest(plan) != Digest(*candidate) {
+					t.Fatal("lost cited choice", err)
+				}
 				got, err := BuildCSV(d, items, *candidate, &r)
 				if err != nil {
 					t.Fatal(err)
