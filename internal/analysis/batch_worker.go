@@ -117,6 +117,7 @@ type BatchWorker struct {
 	csvReviewRecovery  string
 	termsLookup        bool
 	termsReceipt       bool
+	termsPinned        bool
 	AdoptionLeaseUntil time.Time
 	Store              BatchWorkerStore
 	Service            *orchestration.Service

@@ -123,7 +123,29 @@ func TestCSVTermsPostgresRefusalAndHistory(t *testing.T) {
 	if _, err = s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set csv_terms=$2 where analysis_id=$1`, id, j); err != nil {
 		t.Fatal(err)
 	}
-	next := analysis.CSVRevision{Revision: 1, State: analysis.CSVPrepared, Delivery: analysis.DeliveryPrepared, OwnerVersion: 4, CommandKey: key, Started: fresh.Started}
+	// Only entering READY installs proofs. A wait there saves its clock.
+	d.Terms = &j
+	entry := j
+	entry.Stage = "ASSESS"
+	if _, err = s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set csv_terms=$2 where analysis_id=$1`, id, entry); err != nil {
+		t.Fatal(err)
+	}
+	entry.Stage, entry.Serial = "READY", 8
+	if err = s.SaveCSVTerms(ctx, scope, sum, d, entry); !errors.Is(err, analysis.ErrProfile) {
+		t.Fatal("READY without proofs", err)
+	}
+	if _, err = s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set csv_terms=$2 where analysis_id=$1`, id, j); err != nil {
+		t.Fatal(err)
+	}
+	j.Serial, j.Attempts, j.Due = 8, 1, time.Now().UTC().Add(time.Minute)
+	if err = s.SaveCSVTerms(ctx, scope, sum, d, j); err != nil {
+		t.Fatal("wait in READY", err)
+	}
+	if d, _, _, err = s.CSVSnapshot(ctx, scope, id, sum); err != nil || d.Terms.Stage != "READY" || !d.Terms.Due.Equal(j.Due.Truncate(time.Microsecond)) && !d.Terms.Due.Equal(j.Due) {
+		t.Fatal("READY lost", err)
+	}
+	d.Terms = nil
+	next := analysis.CSVRevision{Revision: 1, State: analysis.CSVPrepared, Delivery: analysis.DeliveryPrepared, OwnerVersion: 4, CommandKey: key, Started: fresh.Started, Attempts: 1}
 	if err = s.SaveCSV(ctx, scope, sum, d, &fresh, next); !errors.Is(err, analysis.ErrConflict) {
 		t.Fatal("missed newer journal", err)
 	}

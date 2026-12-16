@@ -39,9 +39,10 @@ func TestCSVLiveTransitionMatrix(t *testing.T) {
 		"READY":    {},
 	}
 	for stage, row := range edges {
+		// Every stage, READY included, survives a wait: a read limit says
+		// nothing about the proofs, and the next READY step checks them again.
 		row[stopTerms], row[pauseTerms] = "HELD", stage
 	}
-	edges["READY"][pauseTerms] = "PIN"
 	for stage, dispatch := range resume {
 		for event := resumeTerms; event <= stopTerms; event++ {
 			j := CSVTerms{Stage: stage, Attempts: 17, Missing: []CSVTermUse{{Ordinal: 1}}, Obsolete: []CSVTermUse{{}}}

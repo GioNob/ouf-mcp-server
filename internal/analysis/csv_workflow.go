@@ -469,6 +469,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if gate := work.budget(d); gate.Action() == orchestration.Stop {
 			return c.csvTermsFailure(ctx, i, sum, d, work, gate.Diagnosis())
 		}
+		if orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: j.Due}).Action() == orchestration.Wait {
+			return j.progress(d), nil
+		}
 		// Fence READY against a practice change even if the catalog is unchanged.
 		if err = c.checkCSV(ctx, i, s, sum); err == nil {
 			var version int64

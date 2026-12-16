@@ -35,7 +35,7 @@ func (s *liveStore) SaveCSVTerms(_ context.Context, _ Scope, _ string, d TableDr
 	if old := s.draft.Terms; old != nil && (j.Serial != old.Serial+1 || !j.Started.Equal(old.Started) || j.Attempts < old.Attempts || old.Active() && j.Intent != old.Intent) {
 		return ErrConflict
 	}
-	if j.Stage == "READY" {
+	if j.Installs(s.draft.Terms) {
 		if err := j.Install(&s.draft, s.items); err != nil {
 			return err
 		}
@@ -937,7 +937,15 @@ func runCSVLive(t *testing.T, trace termTrace) {
 						if !rev.Due.After(time.Now()) {
 							t.Fatal("invalid pause")
 						}
+						// Let the wait pass for the journal and for the saved attempt.
 						store.draft.Terms.Due = time.Time{}
+						last := bridge.Attempt(uuid.MustParse(bridge.calls[len(bridge.calls)-1].AttemptID))
+						if last.Observation.Due.After(time.Now()) {
+							last.Observation.Due = time.Now().Add(-time.Second)
+							if last.AttemptState == "RUNNING" {
+								last.AttemptState = "UNKNOWN" // simulate maintenance after lease expiry
+							}
+						}
 					}
 				}
 				if partial && !lost["ASSESS"] && priorStage(before) == "ASSESS" && err == nil && rev.Terms.Index == 1 {

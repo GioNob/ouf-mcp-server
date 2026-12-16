@@ -233,6 +233,7 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 			j.transitionTerms(pinAssess)
 		}
 	case assessChoice:
+		w.termsPinned = true
 		err = j.reassess(ctx, w, i, sum, d, items)
 	case querySemantic, reconcileTerm:
 		if j.Pin == nil {
@@ -374,7 +375,19 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 		j.Index++
 	}
 	if j.Index == len(items) {
-		return j.finishAssessment(d, items)
+		next := *j
+		if err := next.finishAssessment(d, items); err != nil {
+			return err
+		}
+		// New drafts need a fresh pin. READY reads its own before the proposal.
+		if next.Stage == "CONTEXT" {
+			c := Coordinator{Service: w.Service, Manifest: w.Manifest}
+			if err := c.checkCSV(ctx, i, d.Start, sum); err != nil {
+				return err
+			}
+		}
+		*j = next
+		return nil
 	}
 	item := items[j.Index]
 	old := item.Disposition.Preferred

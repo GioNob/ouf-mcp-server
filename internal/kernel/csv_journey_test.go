@@ -24,7 +24,32 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-type journeyStore struct{ *csvStore }
+type journeyStore struct {
+	*csvStore
+	window *journeyWindow
+}
+
+// journeyWindow applies the admission rule of the PostgreSQL store: within a
+// calendar minute the third equal read is refused until the minute ends.
+type journeyWindow struct {
+	start   time.Time
+	equal   map[string]int
+	refused int
+}
+
+func (s journeyStore) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
+	w, now := s.window, time.Now()
+	if start := now.Truncate(in.Window); !start.Equal(w.start) {
+		w.start, w.equal = start, map[string]int{}
+	}
+	key := in.CapabilityID + in.SemanticFingerprint
+	if !in.StatusRead && w.equal[key]+1 >= in.RetryThreshold {
+		w.refused++
+		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "TOOL_SELECTION_STALL", "EQUIVALENT_ATTEMPTS", now, w.start.Add(in.Window))
+	}
+	w.equal[key]++
+	return s.csvStore.Reserve(ctx, in)
+}
 
 // The session decides the identity that opened the practice.
 func (s journeyStore) ReadBatchStart(ctx context.Context, scope analysis.Scope, id, sum string) (analysis.BatchStart, error) {
@@ -54,7 +79,7 @@ func (s journeyStore) SaveCSVTerms(_ context.Context, _ analysis.Scope, _ string
 	if old := s.draft.Terms; d.Revision != s.draft.Revision || old != nil && j.Serial != old.Serial+1 {
 		return analysis.ErrConflict
 	}
-	if j.Stage == "READY" {
+	if j.Installs(s.draft.Terms) {
 		if err := j.Install(&s.draft, s.items); err != nil {
 			return err
 		}
@@ -88,16 +113,35 @@ func TestCSVJourneyFollowsOnlyNext(t *testing.T) {
 	}
 	for _, published := range []string{"zero", "alcuni", "tutti"} {
 		t.Run(published, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) { csvJourney(t, published, false) })
+			synctest.Test(t, func(t *testing.T) { csvJourney(t, published, false, 0, 0) })
 		})
 	}
 	// The plan is larger than a page and the work stops twice.
 	t.Run("piano largo", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) { csvJourney(t, "zero", true) })
+		synctest.Test(t, func(t *testing.T) { csvJourney(t, "zero", true, 0, 0) })
 	})
 }
 
-func csvJourney(t *testing.T, published string, wide bool) {
+// The steps follow each other without a pause, under the real limit of equal
+// reads. The verification must reach the proposal without starting again.
+func TestCSVJourneyUnderReadLimit(t *testing.T) {
+	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, analysis.FileUnitBatchSetting} {
+		t.Setenv(k, "true")
+	}
+	for _, published := range []string{"zero", "tutti"} {
+		for _, size := range []int{1, 2, 3, 4, 12, 40} {
+			for _, reads := range []int{0, 1, 3} {
+				t.Run(fmt.Sprint(published, "/", size, "/", reads), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) { csvJourney(t, published, false, size, reads) })
+				})
+			}
+		}
+	}
+}
+
+// size replaces the table with a code and that many columns to verify. reads
+// adds status reads between two steps.
+func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 	type obj = nextstep.Object
 	const root = "urn:specimen:Sede"
 	// A code without a property, two telephones, leading zeros, one personal
@@ -109,6 +153,15 @@ func csvJourney(t *testing.T, published string, wide bool) {
 		{"codice", "", 40, 0}, {"denominazione", "nome", 38, 0}, {"telefono", "telefono", 30, 2}, {"telefono_2", "telefono", 12, 20},
 		{"cap", "cap", 9, 0}, {"comune", "comune", 6, 0}, {"indirizzo", "indirizzo", 39, 0}, {"email_referente", "email", 35, 1},
 		{"note", "", 11, 10}, {"fax", "", 0, 40}, {"ufficio_rif", "", 4, 0}, {"stato_pratica", "", 3, 0},
+	}
+	if size > 0 {
+		columns = columns[:1]
+		for n := range size {
+			c := columns[0]
+			c.name = fmt.Sprintf("campo_%d", n)
+			c.property = c.name
+			columns = append(columns, c)
+		}
 	}
 	data, err := os.ReadFile("../../contracts/ouf.row-model.v2/esempi/liste.json")
 	if err != nil {
@@ -189,7 +242,7 @@ func csvJourney(t *testing.T, published string, wide bool) {
 	signed := testMandateBinding("start-binding", json.RawMessage(binding))
 	view := testActiveMandate(analysis.BatchMandateIssue{Ref: mandateRef, AnalysisID: id, StartBinding: signed})
 	start.Mandate = analysis.BatchMandate{CommandKey: start.Mandate.CommandKey, StartRef: mandateRef, StartBinding: signed, Ref: view.Ref, State: view.State, Version: view.Version, Generation: view.Generation, Binding: view.MandateBinding}
-	store := journeyStore{&csvStore{sourceSeen: true, batchSDKStore: &batchSDKStore{scope: scope, start: start}}}
+	store := journeyStore{&csvStore{sourceSeen: true, batchSDKStore: &batchSDKStore{scope: scope, start: start}}, &journeyWindow{}}
 	class, classPub := publicationOf(root)
 	catalog := strings.TrimPrefix(pin.Catalog.Hash, "sha256:")
 	store.draft = analysis.TableDraft{AnalysisID: id, ReviewID: uuid.NewString(), Revision: 7, Phase: "DRAFT", Created: time.Now(), Start: start, CatalogHash: catalog,
@@ -253,7 +306,31 @@ func csvJourney(t *testing.T, published string, wide bool) {
 	}
 	var last any
 	cited, termsStopped, proposalStopped := 0, false, false
-	for n := range 80 {
+	turns := 120 + 16*size
+	verified, restarts := 0, 0
+	for n := range turns {
+		if j := store.draft.Terms; j != nil && size > 0 {
+			done := 0
+			if j.Stage == "ASSESS" {
+				done = j.Index
+			} else if j.Stage == "READY" {
+				done = len(columns)
+			}
+			if done < verified && j.Stage != "CONTEXT" {
+				restarts++
+			}
+			verified = done
+		}
+		for range reads {
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.read", Arguments: obj{"analysisId": id, "view": "ROW_MODEL"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Any read may show the card. The person decides from there.
+			if next, _ := ownerObject(res)["next"].(obj); next["reasonCode"] == "CSV_TERMS_WAIT" && !owner.decided {
+				owner.approve()
+			}
+		}
 		tool, _ := step["tool"].(string)
 		var args obj
 		raw, _ := json.Marshal(step["arguments"])
@@ -329,6 +406,14 @@ func csvJourney(t *testing.T, published string, wide bool) {
 			if step["reasonCode"] == "CSV_REVIEW_WAIT" {
 				for _, line := range trail {
 					t.Log(line)
+				}
+				if size > 0 {
+					// Only new publications may ask for a second verification.
+					want := map[string]int{"zero": size + 1}[published]
+					if owner.proposals != 1 || owner.approved != want || restarts > 0 {
+						t.Fatal("proposals", owner.proposals, "approved", owner.approved, "restarts", restarts)
+					}
+					return
 				}
 				excluded := 0
 				for n, item := range store.items {

@@ -209,7 +209,13 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 	var key string
 	if csv := d.Start.CSV; csv != nil {
 		c := Coordinator{Service: w.Service, Manifest: w.Manifest}
-		if err := c.checkCSV(ctx, i, d.Start, sum); err != nil {
+		// The terms journal reads the pin before and after all its columns.
+		// Semantic fences the catalog on every one of them.
+		check := func() error { return c.checkCSV(ctx, i, d.Start, sum) }
+		if w.termsPinned {
+			check = func() error { return c.csvAuthority(ctx, i, d.Start) }
+		}
+		if err := check(); err != nil {
 			return TableCandidate{}, err
 		}
 		raw, context, err := csv.assessment(in, source, col.Metadata.InvalidCount)

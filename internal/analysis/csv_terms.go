@@ -357,6 +357,12 @@ func matchesTermKind(kind, typ string) bool {
 	return kind == typ || kind == "LINK" && (typ == "PROPERTY" || typ == "RELATIONSHIP")
 }
 
+// Installs reports whether saving j puts fresh proofs in the draft. A wait in
+// READY saves only its clock, because the proofs are already there.
+func (j CSVTerms) Installs(saved *CSVTerms) bool {
+	return j.Stage == "READY" && (saved == nil || saved.Stage != "READY")
+}
+
 // Install is applied only under the draft fence after fresh FITs for the
 // exact retained paths. No evidence is carried over from an older catalog.
 func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {

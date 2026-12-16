@@ -186,9 +186,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		j.StoppedAt = stage
 		j.Stage = "HELD"
 	case pauseTerms:
-		if stage == "READY" {
-			return j.transitionTerms(reconcileTerms)
-		}
+		// A wait never discards verified work. Real changes use reconcileTerms.
 	case readTermReceipt, confirmedTermReceipt:
 		if termCommands[stage].uncertain == "" || event == confirmedTermReceipt && j.Effect.CommandKey == "" {
 			return rejectEvent

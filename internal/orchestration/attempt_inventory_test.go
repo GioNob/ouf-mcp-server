@@ -38,7 +38,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVTerms.progress":              `CSVRevision*2 Due*2 TableDraft`,
 	"analysis.Coordinator.csvTermsFailure":    `Action BatchMandateError CSVRevision*3 DecideAttempt Due*2 TableDraft TableErrorCode checkDeadline mandateDecision`,
 	"analysis.Coordinator.csvTermsStep":       `Action*2 CSVRevision*6 Code DecideAttempt Due*2 SavedDue TableDraft VerifyTableMandate csvPin`,
-	"analysis.CSVTerms.reassess":              `AssessTableTarget TableDraft`,
+	"analysis.CSVTerms.reassess":              `AssessTableTarget TableDraft checkCSV`,
 	"analysis.Coordinator.csvPracticeVersion": `BatchStart csvCall`,
 	"nextstep.Engine.csvTermsNext":            `"notBefore" CSVRevision Decision Due*2 Issue`,
 	"nextstep.Engine.CSVTermAlternatives":     `TableDraft`,
@@ -332,7 +332,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.csvAuthority":      `BatchStart VerifyTableMandate`,
 	"analysis.Coordinator.checkCSV":          `BatchStart csvAuthority csvPin`,
 	"analysis.Coordinator.CSVNotVisible":     `Action*2 BatchStart*2 CSVRevision*2 CSVSnapshot DecideAttempt Decision DecisionFromError Due*3 SaveCSV SavedDue checkDeadline csvAuthority`,
-	"analysis.Coordinator.CSVStep":           `Action*6 BatchStart BuildCSV CSVKeyPropertyError*5 CSVRevision*6 CSVSnapshot Code DecideAttempt*5 Decision Diagnosis*2 Due*7 Observation*5 OwnerObservation*5 Result*3 SaveCSV*5 SavedDue VerifyTableMandate checkCSV checkDeadline*2 csvCall*2 csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.Coordinator.CSVStep":           `Action*7 BatchStart BuildCSV CSVKeyPropertyError*5 CSVRevision*6 CSVSnapshot Code DecideAttempt*6 Decision Diagnosis*2 Due*8 Observation*5 OwnerObservation*5 Result*3 SaveCSV*5 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*2 csvCall*2 csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	"analysis.CSVRevision.nodeChoices":       `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
 	"analysis.CSVRevision.verified":          `BatchStart CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
@@ -385,7 +385,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.BatchWorker.ResolveTableAdoption":   `Action*3 BatchMandateError DecideAttempt*2 Decision*3 DecisionFromError Diagnosis*2 Observation TableDraft TableReviewJob checkCSV executeTableReview ownerDecision readTableReceipt reviewRequestFor`,
 	"analysis.BatchWorker.ReconcileTableAdoption": `ResolveTableAdoption TableDraft`,
 	"analysis.BatchWorker.readTableReceipt":       `TableReviewJob callTableReview checkCSV`,
-	"analysis.BatchWorker.AssessTableTarget":      `Observation TableDraft callTableReview checkCSV`,
+	"analysis.BatchWorker.AssessTableTarget":      `Observation TableDraft callTableReview checkCSV csvAuthority`,
 
 	// Published mappings and Semantic pages | TestCSVReviewBatchPagePreservesDecision
 	"analysis.BatchWorker.currentTableCatalog":    `TableWork`,

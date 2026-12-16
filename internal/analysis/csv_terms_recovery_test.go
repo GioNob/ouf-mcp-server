@@ -585,3 +585,162 @@ func TestCSVLiveFiniteCheckpoints(t *testing.T) {
 		}
 	}
 }
+
+// A read limit in READY keeps the proofs. The next step still proves mandate,
+// epoch, pin, practice version and expiry before it prepares a proposal.
+func TestCSVLiveReadyResume(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	for _, change := range []string{"", "limit", "catalog", "practice", "expired", "mandate", "epoch"} {
+		t.Run("resume "+change, func(t *testing.T) {
+			d, items, snap, i, ctx := interactiveCSV(t)
+			_, _, reading := csvFixture(t)
+			i.Scopes = append(i.Scopes, csvRead, csvReview, "ouf.semantic.consultation.read")
+			d.Start.Authority = BatchAuthorityBinding(i)
+			d.Start.CSV.Pin.AccessPolicyRef = testPolicy
+			b := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+			d.Start.Epoch = decisionEpoch(b.decision)
+			mandates, view := 0, d.Start.Mandate.BoundView()
+			cmd := CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, CommandKey: uuid.NewString(), ExpectedRevision: d.Revision, Reading: reading}
+			pin, version := d.Start.CSV.Pin, d.Start.CSV.PracticeVersion
+			class := PublishedMatch{SemanticID: d.RowClass.ClassRef, SemanticVersion: "1", RevisionID: uuid.NewString(), PublicationSetID: pin.Catalog.PublicationSetID}
+			d.RowClass.Candidates = []TableClassCandidate{{ClassRef: class.SemanticID, Definition: json.RawMessage(`{"text":"Un oggetto di prova."}`), Publication: &class, Published: publicationJSON(class)}}
+			for n := range items {
+				if p := items[n].Disposition.Publication; p != nil {
+					proof := liveAssessment(d.RowClass.ClassRef, p.SemanticID, map[string]PublishedMatch{p.SemanticID: *p, class.SemanticID: class})
+					items[n].Disposition.Preferred = &TableCandidate{TableAssessment: proof, TermRef: p.SemanticID, SubjectRef: d.RowClass.ClassRef, Path: []string{p.SemanticID}, AssessmentBinding: tableAssessmentBinding(d.Start, d.RowClass.ClassRef, d.CatalogHash)}
+				} else {
+					items[n].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "Nota tecnica"}
+				}
+			}
+			j := newCSVTerms(cmd, pin, time.Now().UTC(), 1)
+			j.Stage, j.Serial, j.Due, j.OwnerVersion, j.Pin = "READY", 1, time.Now().Add(time.Minute), version, &pin
+			j.Required = []string{d.RowClass.ClassRef}
+			for _, item := range items {
+				if j.NeedsTerm(item) {
+					j.Required = append(j.Required, item.Disposition.Publication.SemanticID)
+				}
+			}
+			slices.Sort(j.Required)
+			store := &liveStore{draft: d, items: items}
+			store.draft.Terms = j
+			b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				switch {
+				case r.RowOperation == orchestration.RowPin && change == "limit":
+					return semanticProblem(429, "RATE_LIMITED"), nil
+				case r.RowOperation == orchestration.RowPin:
+					return liveResponse(pin), nil
+				case r.CapabilityID == csvRead:
+					return liveResponse(csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef, "profileHash": pin.ProfileHash, "version": version, "lockVersion": 1, "revision": 0, "state": "DRAFT", "next": practiceDone("ROW_DRAFT_OPEN", "Pratica aperta. Avvia la verifica della tabella.")}), nil
+				}
+				return semanticProblem(503, "SERVICE_UNAVAILABLE"), nil
+			}
+			c := Coordinator{Manifest: snap, Store: store, Service: &orchestration.Service{Auth: b, Admission: b, Gateway: b, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+			step := func() (CSVRevision, error) {
+				return c.CSVStep(WithBatchMandateGateway(ctx, tableReviewMandateCheck{view: view, onRead: func() { mandates++ }}), i, store.draft.Start, nil)
+			}
+			// Status reads before the due time cost no attempt and no call.
+			for range 3 {
+				if r, err := step(); err != nil || r.Terms.Stage != "READY" || len(b.calls) != 0 || store.draft.Terms.Attempts != 1 || store.draft.Terms.Serial != 1 {
+					t.Fatal("wait not kept", err, r.Terms.Stage, len(b.calls))
+				}
+			}
+			store.draft.Terms.Due = time.Now().Add(-time.Second)
+			switch change {
+			case "catalog":
+				pin.Version++
+				pin.Catalog.PublicationSetID, pin.Catalog.Hash = uuid.NewString(), "sha256:"+Digest("new")
+			case "practice":
+				version++
+			case "expired":
+				for n := range items {
+					if c := items[n].Disposition.Preferred; c != nil {
+						c.ExpiresAt = time.Now().Add(-time.Second)
+					}
+				}
+			case "mandate":
+				view.State = "REVOKED"
+			case "epoch":
+				b.decision.DecisionRef, b.decision.BundleVersion = "other", 9
+			}
+			mandates = 0
+			_, err := step()
+			saved := store.draft.Terms
+			switch change {
+			case "":
+				if err != nil || store.rev == nil || saved != nil || mandates == 0 || len(b.calls) < 2 || b.calls[0].RowOperation != orchestration.RowPin || b.calls[1].CapabilityID != csvRead {
+					t.Fatal("not prepared from fresh checks", err, mandates, len(b.calls))
+				}
+				return
+			case "limit":
+				if err != nil || saved.Stage != "READY" || saved.Attempts != 2 || !saved.Due.After(time.Now()) {
+					t.Fatal("limit discarded the proofs", err, saved.Stage)
+				}
+			case "mandate", "epoch":
+				if err == nil && saved.Stage != "HELD" || len(b.calls) != 0 {
+					t.Fatal("authority not checked", err, saved.Stage)
+				}
+			default:
+				if err != nil || !saved.Renew || saved.Stage == "READY" {
+					t.Fatal("real change ignored", err, saved.Stage)
+				}
+			}
+			if store.rev != nil {
+				t.Fatal("proposal prepared")
+			}
+		})
+	}
+}
+
+// Columns share one pin. Before any new draft the journal reads it again: a
+// limit keeps every verified column, a new catalogue starts from PIN.
+func TestCSVLiveFreshPinBeforeDrafts(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	for _, change := range []string{"", "limit", "catalog"} {
+		t.Run("pin "+change, func(t *testing.T) {
+			d, items, snap, i, ctx := interactiveCSV(t)
+			_, _, reading := csvFixture(t)
+			b := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+			d.Start.Epoch = decisionEpoch(b.decision)
+			d.RowClass.Candidates = []TableClassCandidate{{ClassRef: d.RowClass.ClassRef, Definition: json.RawMessage(`{"text":"Un oggetto di prova."}`), Published: json.RawMessage("null")}}
+			pin := d.Start.CSV.Pin
+			j := newCSVTerms(CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, CommandKey: uuid.NewString(), ExpectedRevision: d.Revision, Reading: reading}, pin, time.Now().UTC(), 0)
+			j.Stage, j.Serial, j.Index, j.Pin, j.Refreshed = "ASSESS", 1, len(items), &pin, map[int]TableCandidate{}
+			for n := range items {
+				p := items[n].Disposition.Publication
+				if p == nil {
+					items[n].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "Nota tecnica"}
+					continue
+				}
+				c := TableCandidate{TableAssessment: liveAssessment(d.RowClass.ClassRef, p.SemanticID, nil), TermRef: p.SemanticID, SubjectRef: d.RowClass.ClassRef, Path: []string{p.SemanticID}, AssessmentBinding: tableAssessmentBinding(d.Start, d.RowClass.ClassRef, d.CatalogHash)}
+				items[n].Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &c}
+				j.Refreshed[n] = c
+			}
+			store := &liveStore{draft: d, items: items}
+			store.draft.Terms = j
+			if change == "catalog" {
+				pin.Version++
+				pin.Catalog.PublicationSetID, pin.Catalog.Hash = uuid.NewString(), "sha256:"+Digest("new")
+				old := d.Start.CSV.Pin
+				j.Pin = &old
+			}
+			b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				if r.RowOperation != orchestration.RowPin {
+					t.Fatal("effect before a fresh pin", r.CapabilityID)
+				}
+				if change == "limit" {
+					return semanticProblem(429, "RATE_LIMITED"), nil
+				}
+				return liveResponse(pin), nil
+			}
+			c := Coordinator{Manifest: snap, Store: store, Service: &orchestration.Service{Auth: b, Admission: b, Gateway: b, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+			r, err := c.CSVStep(ctx, i, store.draft.Start, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := map[string]string{"": "CONTEXT", "limit": "ASSESS", "catalog": "PIN"}[change]
+			if r.Terms.Stage != want || len(b.calls) != 1 || change == "limit" && (r.Terms.Index != len(items) || len(r.Terms.Refreshed) != 2 || r.Due.IsZero()) {
+				t.Fatal(r.Terms.Stage, r.Terms.Reason, r.Terms.Index, len(b.calls))
+			}
+		})
+	}
+}

@@ -40,7 +40,7 @@ func (s *Store) SaveCSVTerms(ctx context.Context, scope analysis.Scope, sum stri
 	} else if j.Serial != 1 || head.CSVState != "" && !analysis.CSVEditable(head.CSVState) {
 		return analysis.ErrConflict
 	}
-	if j.Stage == "READY" {
+	if j.Installs(head.Terms) {
 		if j.Pin == nil || j.OwnerVersion < head.Start.CSV.PracticeVersion {
 			return analysis.ErrProfile
 		}
