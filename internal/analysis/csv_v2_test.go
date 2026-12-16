@@ -123,6 +123,9 @@ func TestCSVKeySkipsNativeListAlternative(t *testing.T) {
 		t.Fatal(err)
 	}
 	key.alternatives(d, items, reading, nil)
+	if len(key.AlternativeFailures) == 0 {
+		t.Fatal("missing failed alternative diagnosis")
+	}
 	if key.OtherPlan == nil || !slices.Equal(key.OtherPlan.Key, []string{items[2].Name}) {
 		t.Fatalf("missing usable key after native list: %+v", key.OtherPlan)
 	}

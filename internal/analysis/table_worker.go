@@ -285,6 +285,7 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 				}
 			}
 		}
+		reply.TriedClasses = nil
 		reply.State, reply.ClassRef, reply.Reason = "", "", ""
 		return []TableWorkResult{{Ordinal: col.Ordinal, State: col.State, RowClass: &reply.TableRowClass, CatalogHash: reply.CatalogHash}}, nil
 	case BatchTool:

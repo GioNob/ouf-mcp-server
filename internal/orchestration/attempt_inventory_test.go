@@ -228,6 +228,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.BatchStart.CurrentCatalog": `BatchStart`,
 	"analysis.CSVBinding.Validate":       `Observed*5`,
 	"analysis.CSVBinding.classes":        `Observed*3`,
+	"analysis.CSVBinding.combinable":     `Observed*4`,
 	"analysis.CSVBinding.assessment":     `Observed*4`,
 
 	// Opening and idempotent admission | TestCSVOpeningRetainsScheduledClock
@@ -240,18 +241,21 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.openCSV":        `csvCall*3 csvPin readOwnedProfilePage`,
 
 	// Revision invariants and local planning | TestCSVKeyRequiresPublishedProperty
-	"analysis.CSVRevision.NewProposal":          `CSVRevision`,
-	"analysis.CSVRevision.NextRevision":         `CSVRevision`,
-	"analysis.CSVRevision.CanAdvance":           `CSVRevision*2 Due*3`,
-	"analysis.CSVRevision.Admit":                `CSVRevision`,
-	"analysis.validateLocalPlan":                `Observed`,
-	"analysis.csvSource.groupKeys":              `Observed*2`,
-	"analysis.CSVKeyPropertyError.Error":        `CSVKeyPropertyError`,
-	"analysis.CSVKeyPropertyError.alternatives": `BuildCSV*2 CSVKeyPropertyError CSVRevision Observed*2 TableDraft`,
-	"analysis.csvLeaf":                          `CSVKeyPropertyError`,
-	"analysis.BuildCSV":                         `CSVRevision*10 TableDraft`,
-	"analysis.CSVRevision.rectify":              `CSVRevision*2`,
-	"analysis.CSVRevision.impact":               `CSVRevision*2`,
+	"analysis.CSVRevision.NewProposal":           `CSVRevision`,
+	"analysis.CSVRevision.NextRevision":          `CSVRevision`,
+	"analysis.CSVRevision.CanAdvance":            `CSVRevision*2 Due*3`,
+	"analysis.CSVRevision.Admit":                 `CSVRevision`,
+	"analysis.validateLocalPlan":                 `Observed`,
+	"analysis.csvSource.groupKeys":               `Observed*2`,
+	"analysis.CSVKeyPropertyError.Error":         `CSVKeyPropertyError SafeError`,
+	"analysis.CSVKeyPropertyError.Unwrap":        `CSVKeyPropertyError`,
+	"analysis.CSVKeyPropertyError.searchOptions": `CSVKeyPropertyError TableDraft`,
+	"analysis.TableDraft.CSVAlternativeClass":    `TableDraft`,
+	"analysis.CSVKeyPropertyError.alternatives":  `BuildCSV*2 CSVKeyPropertyError*2 CSVRevision Observed*2 SafeError TableDraft`,
+	"analysis.CSVBinding.csvLeaf":                `CSVKeyPropertyError`,
+	"analysis.BuildCSV":                          `CSVRevision*10 TableDraft`,
+	"analysis.CSVRevision.rectify":               `CSVRevision*2`,
+	"analysis.CSVRevision.impact":                `CSVRevision*2`,
 
 	// Reconstructed THS selections, checkpoint and attestation | TestCSVAccessRevision
 	"analysis.CSVRevision.accessOrigin":     `CSVRevision`,
@@ -279,7 +283,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.csvAuthority":      `BatchStart VerifyTableMandate`,
 	"analysis.Coordinator.checkCSV":          `BatchStart csvAuthority csvPin`,
 	"analysis.Coordinator.CSVNotVisible":     `Action*2 BatchStart*2 CSVRevision*2 CSVSnapshot DecideAttempt Decision DecisionFromError Due*3 SaveCSV SavedDue checkDeadline csvAuthority`,
-	"analysis.Coordinator.CSVStep":           `Action*5 BatchStart BuildCSV CSVKeyPropertyError CSVRevision*5 CSVSnapshot Code DecideAttempt*7 Decision Diagnosis Due*7 Observation*5 OwnerObservation*5 Result*2 SaveCSV*5 SavedDue VerifyTableMandate checkDeadline*2 csvCall*2 csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.Coordinator.CSVStep":           `Action*5 BatchStart BuildCSV CSVKeyPropertyError*2 CSVRevision*5 CSVSnapshot Code DecideAttempt*7 Decision Diagnosis Due*7 Observation*5 OwnerObservation*5 Result*2 SaveCSV*5 SavedDue VerifyTableMandate checkDeadline*2 csvCall*2 csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	"analysis.CSVRevision.nodeChoices":       `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
 	"analysis.CSVRevision.verified":          `BatchStart CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
@@ -336,7 +340,7 @@ var reviewedConsumers = map[string]string{
 
 	// Published mappings and Semantic pages | TestCSVReviewBatchPagePreservesDecision
 	"analysis.BatchWorker.currentTableCatalog":    `TableWork`,
-	"analysis.TableWorkState.CanReformulate":      `Action retryBudget`,
+	"analysis.TableWorkState.RemainingSearches":   `Action retryBudget`,
 	"analysis.BatchWorker.VerifyTableMapping":     `TableDraft verifyTableMapping`,
 	"analysis.BatchWorker.verifyTableMapping":     `TableDraft executeTableReview published tableBatchPublications`,
 	"analysis.BatchWorker.tableBatchPublications": `TableDraft executeTableReview`,
@@ -419,7 +423,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.projectTableDraft":              `TableDraft*2`,
 	"kernel.compactTableHeader":             `TableDraft`,
 	"kernel.workflowServer.packTablePage":   `TableDraft*3`,
-	"kernel.workflowServer.readTableMCP":    `TableDraft csvStation tableBody*2 tableMCPError*2 tableNext tablePage`,
+	"kernel.workflowServer.readTableMCP":    `TableDraft*2 csvStation tableBody*2 tableMCPError*2 tableNext tablePage`,
 	"kernel.workflowServer.readTableDetail": `ReadTableDraft batchReadFailure*4 tableMCPError*4 tableNext`,
 	"kernel.workflowServer.tableMCPError":   `Action DecisionFromError TableReadWait batchReadFailure*3`,
 	"kernel.workflowServer.tableDecide":     `BatchStart ReadTableDraft*2 VerifyTableMandate batchReadFailure tableMCPError*5 tableNext`,

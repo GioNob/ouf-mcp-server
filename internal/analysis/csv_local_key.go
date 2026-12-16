@@ -55,7 +55,7 @@ func (r CSVReading) hasLocalChoice() bool {
 
 // A compound choice has to be executable as a whole. Leave published
 // components untouched and ask about all unresolved components together.
-func (r CSVReading) unresolvedKeys(items []TableReviewItem) map[string]bool {
+func (r CSVReading) withLocalKeys(b *CSVBinding, items []TableReviewItem) (CSVReading, bool) {
 	keys := map[string]bool{}
 	for _, name := range r.Key {
 		keys[name] = true
@@ -67,13 +67,22 @@ func (r CSVReading) unresolvedKeys(items []TableReviewItem) map[string]bool {
 			}
 		}
 	}
-	pending := map[string]bool{}
+	local := r
+	local.Fields = make(map[string]CSVField, len(r.Fields)+1)
+	for name, field := range r.Fields {
+		local.Fields[name] = field
+	}
+	changed := false
 	for _, item := range items {
-		if keys[item.Name] && r.Fields[item.Name].Target == nil && (item.Disposition.Kind == "OPEN" || item.Disposition.Kind == "CANDIDATE") {
-			pending[item.Name] = true
+		if !keys[item.Name] || r.Fields[item.Name].Target != nil {
+			continue
+		}
+		if _, published := b.csvColumn(item.Disposition); !published && (item.Disposition.Kind == "OPEN" || item.Disposition.Kind == "CANDIDATE") {
+			local.Fields[item.Name] = CSVField{Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}
+			changed = true
 		}
 	}
-	return pending
+	return local, changed
 }
 
 func (b CSVBinding) allowsLocal() bool {

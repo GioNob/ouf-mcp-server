@@ -133,6 +133,9 @@ func (s *workflowServer) decideAnalysisBatch(ctx context.Context, c analysis.Coo
 		if !analysis.ValidEvidenceJSON(raw) || decoder.Decode(&command) != nil {
 			return batchReadFailure(id, analysis.ErrInvalid)
 		}
+		if command.Action == manifest.CSVProposeLocal && (!manifest.CSVLocalKeyEnabled() || command.CommandKey != s.engine(ctx).CSVLocalConfirmationKey(command)) {
+			return csvPlanFailure(id, analysis.ErrLocalKeyInvalid)
+		}
 		return s.csvStation(ctx, c, i, start, &command, nil)
 	}
 	if start.Row != nil && input["rowAction"] != nil {

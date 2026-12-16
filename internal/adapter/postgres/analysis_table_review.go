@@ -242,7 +242,7 @@ func (s *Store) TableConfirmationItems(ctx context.Context, scope analysis.Scope
 
 func tableReviewItems(ctx context.Context, tx pgx.Tx, id string) ([]analysis.TableReviewItem, error) {
 	rows, err := tx.Query(ctx, `select ordinal,name,coalesce(metadata->>'accessLabel',''),disposition,effect,
-		jsonb_build_object('intent',work->'intent','reformulations',work->'reformulations','attempts',work->'attempts','started',work->'started','publishedSearch',work->'publishedSearch')
+		`+tableSearchSQL+`
 		from ouf_mcp.analysis_table_item where analysis_id=$1 order by ordinal`, id)
 	if err != nil {
 		return nil, err
