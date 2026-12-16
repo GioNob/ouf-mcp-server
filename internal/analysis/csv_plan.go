@@ -161,6 +161,8 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 	}
 	if r.observing() {
 		progress = progress || next.State == "HELD" || next.State == r.State && next.Attempts == r.Attempts+1
+		// Same phase seen again: only the clock moves, without spending an attempt.
+		progress = progress || next.State == r.State && next.State != "VISIBLE" && slices.Contains(csvPublicationStates, next.State) && next.Attempts == r.Attempts && next.Due.After(r.Due)
 	}
 	if next.CommandKey != r.CommandKey || next.Intent != r.Intent || next.RequestHash != r.RequestHash || next.OwnerVersion < r.OwnerVersion || r.PublicationRef != "" && (r.PublicationRef != next.PublicationRef || r.CanonicalType != next.CanonicalType) {
 		return false

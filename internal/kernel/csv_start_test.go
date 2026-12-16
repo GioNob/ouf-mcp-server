@@ -841,7 +841,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 								c := analysis.Coordinator{Service: service, Store: store, Manifest: snapshot}
 								got, e := c.CSVStep(bound, identity, store.draft.Start, nil)
 								wantAttempts := head.Attempts
-								if state == "HELD" || head.State == state && slices.Contains([]string{"APPROVED", "CANDIDATE_FROZEN", "RESERVED", "PUBLISHED", "INSTALLED", "AUTHORIZED", "OUTCOME_READY"}, state) {
+								if state == "HELD" {
 									wantAttempts++
 								}
 								if e != nil || proposals != 1 || got.RequestHash != origin.RequestHash || got.Attempts != wantAttempts || got.Revision != 2 {
@@ -1086,7 +1086,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				if got := resume(); got.State != "APPROVED" {
 					t.Fatal("approval")
 				}
-				if got := resume(); got.Due.IsZero() || got.Attempts != rev.Attempts+1 {
+				if got := resume(); got.Due.IsZero() || got.Attempts != rev.Attempts {
 					t.Fatal("lost pause")
 				}
 				progress["state"] = "VISIBLE"

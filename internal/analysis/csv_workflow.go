@@ -66,6 +66,23 @@ func (r *CSVRevision) pause(now time.Time, decision orchestration.Decision) {
 	}
 }
 
+// observed schedules the next look at a load that is simply in progress. A successful
+// reading is not a failed attempt: it consumes no retry and never climbs the failure ladder.
+func (r *CSVRevision) observed(now time.Time, result orchestration.Result, deadline time.Time) {
+	var body struct {
+		Next struct {
+			PollAfterSeconds int `json:"pollAfterSeconds"`
+		} `json:"next"`
+	}
+	_ = json.Unmarshal(result.Body, &body)
+	due := now.Add(time.Duration(min(max(body.Next.PollAfterSeconds, 30), 60)) * time.Second)
+	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: due, Result: result, Deadline: deadline, Timeout: 3 * time.Second})
+	r.Due = d.Due()
+	if d.Action() == orchestration.Stop {
+		r.State, r.Reasons = "HELD", []string{d.Code()}
+	}
+}
+
 func (r *CSVRevision) checkDeadline(s BatchStart) {
 	if r.Due.IsZero() {
 		return
@@ -648,7 +665,11 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 		}
 		if rev.State == "HELD" || rev.State == prev.State && slices.Contains(csvPublicationStates, rev.State) && rev.State != "VISIBLE" {
-			rev.pause(time.Now(), orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result}))
+			if rev.State == "HELD" {
+				rev.pause(time.Now(), orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result}))
+			} else {
+				rev.observed(time.Now(), result, rev.Deadline(s))
+			}
 			return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)
 		}
 		if rev.State != prev.State && slices.Contains(csvPublicationStates, rev.State) && rev.State != "VISIBLE" {

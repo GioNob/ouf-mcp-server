@@ -281,7 +281,7 @@ var reviewedConsumers = map[string]string{
 	// Revision invariants and local planning | TestCSVKeyRequiresPublishedProperty
 	"analysis.CSVRevision.NewProposal":           `CSVRevision`,
 	"analysis.CSVRevision.NextRevision":          `CSVRevision`,
-	"analysis.CSVRevision.CanAdvance":            `CSVRevision*2 Due*3`,
+	"analysis.CSVRevision.CanAdvance":            `CSVRevision*2 Due*5`,
 	"analysis.CSVRevision.Admit":                 `CSVRevision`,
 	"analysis.validateLocalPlan":                 `Observed`,
 	"analysis.csvSource.groupKeys":               `Observed*2`,
@@ -308,6 +308,7 @@ var reviewedConsumers = map[string]string{
 	// State, deadline and durable proposal transitions | TestCSVWaitFiniteOnRestart
 	"analysis.CSVRevision.Deadline":      `BatchStart CSVRevision`,
 	"analysis.CSVRevision.pause":         `Action CSVRevision Code DecideAttempt Decision*2 Due*3 Result SavedDue`,
+	"analysis.CSVRevision.observed":      `Action CSVRevision Code DecideAttempt Due*2 Result SavedDue`,
 	"analysis.CSVRevision.checkDeadline": `Action BatchStart CSVRevision Code DecideAttempt Due*2 SavedDue`,
 	"analysis.CSVRevision.observing":     `CSVRevision`,
 	"analysis.CSVRevision.transition":    `CSVRevision`,
