@@ -249,7 +249,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVKeyPropertyError.Error":        `CSVKeyPropertyError`,
 	"analysis.CSVKeyPropertyError.alternatives": `BuildCSV*2 CSVKeyPropertyError CSVRevision Observed*2 TableDraft`,
 	"analysis.csvLeaf":                          `CSVKeyPropertyError`,
-	"analysis.BuildCSV":                         `CSVRevision*9 TableDraft`,
+	"analysis.BuildCSV":                         `CSVRevision*10 TableDraft`,
 	"analysis.CSVRevision.rectify":              `CSVRevision*2`,
 	"analysis.CSVRevision.impact":               `CSVRevision*2`,
 
@@ -429,7 +429,8 @@ var reviewedConsumers = map[string]string{
 
 	// CSV routing and safe inventory | TestCSVStartWithoutEnvironmentAndLostCreate/path
 	"kernel.workflowServer.loadConfirmedTableOnboarding": `batchReadFailure*4 batchStartForRead`,
-	"kernel.workflowServer.csvStation":                   `BatchStart CSVKeyPropertyError CSVNext CSVStep batchReadFailure*2 tableMCPError*3`,
+	"kernel.workflowServer.csvPage":                      `BatchStart CSVNext CSVRevision batchReadFailure tableMCPError*2`,
+	"kernel.workflowServer.csvStation":                   `BatchStart CSVKeyPropertyError CSVStep batchReadFailure tableMCPError`,
 	"kernel.workflowServer.csvResume":                    `Action DecisionFromError Observation Observed VerifyTableMandate batchStartForRead`,
 
 	// Separate discovery adoption protocol | TestSemanticAdoptionReceiptsReplayLossAndOwnerError
