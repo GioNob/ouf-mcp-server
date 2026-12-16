@@ -109,7 +109,7 @@ csv_checkpoint() {
 select jsonb_agg(to_jsonb(r)||jsonb_build_object('terms',d.csv_terms) order by r.analysis_id,r.revision)
 from ouf_mcp.csv_row_revision r
 join ouf_mcp.analysis_table_draft d on d.analysis_id=r.analysis_id and d.csv_terms is not null
-having count(*)=2 and count(distinct analysis_id)=1 and min(revision)=1 and max(revision)=2;
+having count(*)=2 and count(distinct r.analysis_id)=1 and min(r.revision)=1 and max(r.revision)=2;
 SQL
 }
 
