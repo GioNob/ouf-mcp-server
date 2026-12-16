@@ -87,3 +87,58 @@ func TestTransientStatusWaitKeepsTheProjectedStep(t *testing.T) {
 		})
 	}
 }
+
+// The wait for a running analysis also keeps the step chosen by a failed read.
+func TestRunningStatusWaitKeepsTheStepOfAnError(t *testing.T) {
+	for _, enabled := range []string{"true", "false"} {
+		t.Run(enabled, func(t *testing.T) {
+			t.Setenv(manifest.RowModelSetting, enabled)
+			t.Setenv(manifest.RowModelV2Setting, enabled)
+			snapshot, err := manifest.Load()
+			if err != nil {
+				t.Fatal(err)
+			}
+			const read = "source.analysis.read"
+			id := strings.Repeat("a", 64)
+			synctest.Test(t, func(t *testing.T) {
+				ctx := context.WithValue(t.Context(), identityKey{}, requestIdentity{
+					Identity: orchestration.Identity{PrincipalID: "reader", TenantID: "tenant", Delegation: "fixture-proof"}})
+				s, err := newWorkflowServer(mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil), snapshot, make([]byte, 32))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, cap := range snapshot.ToolEligible() {
+					if cap.ToolName == read {
+						registerAnalysisTool(s, cap, snapshot, nil)
+					}
+				}
+				tool := s.tools[read]
+				tool.run = func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					return s.tableMCPError(ctx, id, analysis.ErrConflict), nil
+				}
+				s.tools[read] = tool
+				s.waits.charge = func(context.Context, orchestration.Identity) error { return nil }
+				step := s.engine(ctx).BatchStatusNext(id, nextstep.AnalysisRunning, time.Time{})
+				args, _ := step["arguments"].(nextstep.Object)
+				token, _ := args["waitRef"].(string)
+				if token == "" {
+					t.Fatal("no wait", step)
+				}
+				req := &mcp.CallToolRequest{}
+				if err := json.Unmarshal([]byte(`{"params":{"name":"ouf.wait","arguments":{}}}`), req); err != nil {
+					t.Fatal(err)
+				}
+				got, _ := ownerObject(s.wait(ctx, req, token))["next"].(nextstep.Object)
+				want := s.engine(ctx).BatchPageNext(tableReadArgs(id), true)
+				if enabled == "false" {
+					// With the new path off, the answer is the one given before.
+					body := ownerObject(s.tableMCPError(ctx, id, analysis.ErrConflict))
+					want = s.engine(ctx).BatchNext(read, nextstep.Object{"analysisId": id, "view": "STATUS"}, body, true)
+				}
+				if got["action"] != want["action"] || got["reasonCode"] != want["reasonCode"] || got["tool"] != want["tool"] {
+					t.Fatal("wrong step after a failed read", got, want)
+				}
+			})
+		})
+	}
+}

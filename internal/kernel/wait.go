@@ -460,6 +460,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			if batchStatus {
 				projected, _ := result.Meta[batchNextMeta].(nextstep.Object)
 				if result.IsError {
+					if projected != nil && manifest.RowModelV2Enabled() {
+						return waitError(result, projected)
+					}
 					return waitError(result, s.engine(ctx).BatchNext(ref.Read, args, body, true))
 				}
 				if body["mode"] != analysis.BatchMode || body["analysisId"] != ref.Args["analysisId"] || projected == nil {
@@ -486,7 +489,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 						return waitError(result, projected)
 					}
 				}
-				if projected, ok := result.Meta[batchNextMeta].(nextstep.Object); batch && ok {
+				if projected, ok := result.Meta[batchNextMeta].(nextstep.Object); ok && (batchReview || batch && manifest.RowModelV2Enabled()) {
 					return waitError(result, projected)
 				}
 				next := s.evaluateNext(s.observedEngine(ctx, result), t.capability, args, body, true, batch)
@@ -585,7 +588,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				}
 				// The read already chose its step, as in a direct call.
 				// Recomputing it here loses the draft and reports a block.
-				if projected, ok := result.Meta[batchNextMeta].(nextstep.Object); batch && ok {
+				if projected, ok := result.Meta[batchNextMeta].(nextstep.Object); ok && (batchReview || batch && manifest.RowModelV2Enabled()) {
 					return waitResult(changed, obs, s.classChoiceRead(ctx, body, projected))
 				}
 				next := s.evaluateNext(s.observedEngine(ctx, result), t.capability, args, body, false, batch)
