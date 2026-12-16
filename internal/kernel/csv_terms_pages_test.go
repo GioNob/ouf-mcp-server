@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +114,13 @@ func TestCSVLiveRefusalThroughDraftPages(t *testing.T) {
 				args, _ := option["arguments"].(nextstep.Object)
 				if changes, ok := args["decisions"].([]nextstep.Object); ok {
 					v := changes[0]
+					if option["intentHint"] != nil {
+						// The agent adds its own words to the offered search.
+						filled := maps.Clone(v)
+						filled["intent"] = "altre parole"
+						args = maps.Clone(args)
+						args["decisions"] = []nextstep.Object{filled}
+					}
 					if v["ordinal"] != n || !s.valid("source.analysis.decide", args) || v["action"] == "ADOPT" && v["assessRef"] != d.Items[n].Disposition.Alternatives[0].AssessRef {
 						t.Fatal("unexecutable", args)
 					}
@@ -126,7 +134,7 @@ func TestCSVLiveRefusalThroughDraftPages(t *testing.T) {
 					}
 				}
 			}
-			if page == 0 || !found["ADOPT"] || !found[fallback] || len(found) != 2 {
+			if page == 0 || !found["ADOPT"] || !found[fallback] || !found["REFORMULATE"] || found["EXCLUDE"] != (fallback == "EXCLUDE") {
 				t.Errorf("ordinal %d last page %d: %v", n, page, next)
 			}
 			break
@@ -171,8 +179,11 @@ func TestCSVLiveRefusalThroughDraftPages(t *testing.T) {
 	}
 	j.Reason = "ANALYSIS_REVISION_CONFLICT"
 	_, step = s.engine(ctx).CSVNext(id, analysis.CSVPin{}, rev, time.Now().Add(time.Hour))
-	if choices, _ := step["alternatives"].([]nextstep.Object); len(choices) != 1 || choices[0]["action"] != "WAIT_FOR_HUMAN" {
-		t.Fatal("foreign practice resumed")
+	// Any other stop has the same explicit way out. The resume reads the
+	// owner's outcome first, so a foreign practice stops again without effects.
+	choices, _ := step["alternatives"].([]nextstep.Object)
+	if len(choices) != 1 || choices[0]["tool"] != "source.analysis.decide" || choices[0]["arguments"].(nextstep.Object)["commandKey"] != j.RecoveryKey() || !strings.Contains(step["userMessage"].(string), "nuova analisi") {
+		t.Fatal("stopped without a way out", step)
 	}
 
 }

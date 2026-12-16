@@ -117,6 +117,7 @@ type CSVTermUse struct {
 type CSVTerms struct {
 	Search                                                        *TableWorkState `json:"-"`
 	PlanOption                                                    *CSVReading     `json:"-"`
+	ColumnsReady, ColumnsLeft                                     int             `json:"-"`
 	Detached                                                      bool
 	Pending, StoppedAt                                            string
 	Recheck                                                       *CSVTerms `json:",omitempty"`
@@ -238,6 +239,28 @@ func collectCSVTerms(d TableDraft, items []TableReviewItem, cmd CSVCommand) (*CS
 // property. The plan can keep a technical key local, without any term.
 func (j CSVTerms) NeedsTerm(item TableReviewItem) bool {
 	return item.Disposition.Kind != "EXCLUDE" && j.Command.Reading.Fields[item.Name].Target == nil
+}
+
+// countColumns tells how far the verification is. Excluded columns and local
+// keys have nothing to verify and are never counted.
+func (j *CSVTerms) countColumns(items []TableReviewItem) {
+	if j.Stage != "PIN" && j.Stage != "ASSESS" {
+		return
+	}
+	for n, item := range items {
+		if !j.NeedsTerm(item) {
+			continue
+		}
+		if j.Stage == "ASSESS" && n < j.Index {
+			j.ColumnsReady++
+		} else {
+			j.ColumnsLeft++
+		}
+	}
+}
+
+func (j CSVTerms) IsKey(name string) bool {
+	return slices.Contains(j.Command.Reading.Key, name) || slices.ContainsFunc(j.Command.Reading.Groups, func(g CSVGroup) bool { return slices.Contains(g.Key, name) })
 }
 
 func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, error) {

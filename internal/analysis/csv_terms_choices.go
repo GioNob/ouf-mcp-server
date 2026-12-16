@@ -47,6 +47,29 @@ func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision
 	if j.Reason == "CSV_TERMS_REJECTED" && rejected[d.RowClass.ClassRef] {
 		return d
 	}
+	now := time.Now()
+	current := j.Command.ExpectedRevision == d.Revision
+	column := func(item TableReviewItem) TableItem {
+		return TableItem{Ordinal: item.Ordinal, Name: item.Name, Disposition: item.Disposition, RemainingAttempts: item.Search.RemainingSearches(now)}
+	}
+	if j.Reason == "NO_FIT_CANDIDATE" {
+		// One decision covers every column without a property. A fresh
+		// assessment can also refuse a property that the draft still shows.
+		var missing []TableItem
+		for _, item := range items {
+			if j.NeedsTerm(item) && (d.Start.CSV.role(item.Disposition, CSVField{}) == csvNoProperty || current && item.Ordinal == j.Index) {
+				if j.Search == nil {
+					j.Index, j.Search = item.Ordinal, &item.Search
+				}
+				missing = append(missing, column(item))
+			}
+		}
+		if len(missing) > 0 {
+			d.Items = missing
+			return d
+		}
+		return d.resumePlan(items, previous)
+	}
 	for _, item := range items {
 		if !j.NeedsTerm(item) {
 			continue
@@ -71,8 +94,21 @@ func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision
 		}
 		j.Index = item.Ordinal
 		j.Search = &item.Search
-		d.Items = []TableItem{{Ordinal: item.Ordinal, Name: item.Name, Disposition: item.Disposition}}
+		d.Items = []TableItem{column(item)}
 		return d
+	}
+	return d.resumePlan(items, previous)
+}
+
+// Nothing is left to correct. Offer the same plan on the new revision if it
+// still holds, so that the decisions already taken are not composed again.
+func (d TableDraft) resumePlan(items []TableReviewItem, previous *CSVRevision) TableDraft {
+	if j := d.Terms; j.Command.ExpectedRevision != d.Revision {
+		plan := j.Command.Reading
+		if _, err := buildCSV(d, items, plan, previous, true); err == nil {
+			d.CSVPlan = &plan
+			return d
+		}
 	}
 	d.Terms = nil
 	return d

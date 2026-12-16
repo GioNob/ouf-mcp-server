@@ -46,6 +46,10 @@ func (r CSVRevision) sessionAttempts() int {
 }
 
 func (r CSVRevision) Deadline(s BatchStart) time.Time {
+	if !r.ownWork() {
+		// A decision in THS or a load can take days. Only the mandate ends it.
+		return time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
+	}
 	if n := len(r.Recoveries); n > 0 {
 		return minTime(r.Recoveries[n-1].Deadline, time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs))
 	}
@@ -64,11 +68,13 @@ func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision,
 	if n := len(r.Recoveries); n > 0 {
 		deadline = r.Recoveries[n-1].Deadline
 	}
+	if !r.ownWork() {
+		deadline = time.Time{}
+	}
 	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(failures), Number: r.sessionAttempts(), Limit: MaxRetryAttempts, Deadline: deadline})
 	r.Due = d.Due()
 	if d.Action() == orchestration.Stop {
-		r.State = "HELD"
-		r.Reasons = []string{d.Code()}
+		r.stop(d.Code())
 	}
 }
 
@@ -85,7 +91,7 @@ func (r *CSVRevision) observed(now time.Time, result orchestration.Result, deadl
 	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: due, Result: result, Deadline: deadline, Timeout: 3 * time.Second})
 	r.Due = d.Due()
 	if d.Action() == orchestration.Stop {
-		r.State, r.Reasons = "HELD", []string{d.Code()}
+		r.stop(d.Code())
 	}
 }
 
@@ -95,8 +101,7 @@ func (r *CSVRevision) checkDeadline(s BatchStart) {
 	}
 	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: r.Due, Deadline: r.Deadline(s)})
 	if d.Action() == orchestration.Stop {
-		r.State = "HELD"
-		r.Reasons = []string{d.Code()}
+		r.stop(d.Code())
 	}
 }
 
@@ -302,6 +307,11 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	if err != nil {
 		return zero, err
 	}
+	defer func() {
+		if result.Terms != nil {
+			result.Terms.countColumns(items)
+		}
+	}()
 	if d.Start.CSV == nil || d.Start.CSV.ModelID != s.CSV.ModelID || !s.CurrentCatalog(d.CatalogHash) {
 		return zero, ErrProfile
 	}
@@ -330,6 +340,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 						}
 						return *prev, nil
 					}
+				}
+				if key := prev.RecoveryKey(); key != "" && cmd.CommandKey == key {
+					return c.resumeCSV(ctx, i, sum, d, *prev, *cmd)
 				}
 			}
 			if err = prev.Admit(cmd.CommandKey, intent); err != nil {
@@ -407,13 +420,21 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				return zero, err
 			}
 			j.Intent = intent
-			if j.Reason == "NO_FIT_CANDIDATE" {
-				// Ask about a technical key before asking for another term.
+			if j.Stage != "CHANGE" || j.Reason == "NO_FIT_CANDIDATE" {
+				// Check the key before asking for another term.
+				_, e := buildCSV(d, items, resolved.Reading, prev, true)
 				var key *CSVKeyPropertyError
-				if _, e := buildCSV(d, items, resolved.Reading, prev, true); errors.As(e, &key) {
-					if key.alternatives(d, items, resolved.Reading, prev); key.LocalPlan != nil {
+				var same *csvRepeatedProperty
+				if errors.As(e, &key) {
+					if key.alternatives(d, items, resolved.Reading, prev); j.Stage != "CHANGE" || key.LocalPlan != nil || key.Excluded || key.Repeated != nil {
 						return zero, key
 					}
+				} else if errors.As(e, &same) {
+					key = &CSVKeyPropertyError{Cause: e, Repeated: same.columns}
+					key.searchOptions(d, items)
+					return zero, key
+				} else if e != nil && j.Stage != "CHANGE" {
+					return zero, e
 				}
 			}
 			if prev != nil {
@@ -421,11 +442,6 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 			if old := d.Terms; old != nil {
 				if err = j.inherit(*old); err != nil {
-					return zero, err
-				}
-			}
-			if j.Stage != "CHANGE" {
-				if _, err = buildCSV(d, items, resolved.Reading, prev, true); err != nil {
 					return zero, err
 				}
 			}
@@ -613,7 +629,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	inProgress := func(result orchestration.Result) (CSVRevision, error) {
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result, Deadline: rev.Deadline(s), Timeout: 3 * time.Second})
 		if decision.Action() == orchestration.Stop {
-			rev.State, rev.Reasons = "HELD", []string{decision.Code()}
+			rev.stop(decision.Code())
 		}
 		rev.Due = decision.Due()
 		return rev, save(rev)
@@ -1117,7 +1133,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		}
 		// A permanent rejection cannot authorize a different command. Keep
 		// prior uncertainty even when the most recent request never left MCP.
-		rev.State, rev.Reasons = "HELD", []string{TableErrorCode(err)}
+		rev.stop(TableErrorCode(err))
 		if !decision.Uncertain() {
 			rev.Delivery = DeliveryPrepared
 		}

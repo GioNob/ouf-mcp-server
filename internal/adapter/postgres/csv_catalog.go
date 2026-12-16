@@ -77,8 +77,7 @@ func refuseCSVCandidate(ctx context.Context, tx pgx.Tx, head analysis.TableDraft
 	id, ordinal := head.AnalysisID, head.CatalogCheck.Ordinal
 	if ordinal < 0 {
 		row := analysis.TableRowClass{TriedClasses: head.RowClass.TriedClasses, Reason: analysis.CSVCandidateRefused}
-		if _, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition='{"kind":"OPEN","reasonCode":"ROW_CLASS_REQUIRED"}',due_at=null
- where analysis_id=$1 and disposition->>'kind' is distinct from 'EXCLUDE'`, id); err != nil {
+		if err := reopenWithoutClass(ctx, tx, id, "", true); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='DRAFT',reason_code='',revision=revision+1,due_at=null,pending=0,row_class=$2,

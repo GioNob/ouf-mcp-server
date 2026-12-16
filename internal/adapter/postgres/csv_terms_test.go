@@ -9,6 +9,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
 
@@ -264,7 +265,8 @@ func TestCSVTermsPostgresCatalogCheckFailures(t *testing.T) {
 
 func TestCSVTermsPostgresRefusedCandidate(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
-	for _, class := range []bool{false, true} {
+	for _, mode := range []string{"column", "class", "class during a change"} {
+		class, change := mode != "column", mode == "class during a change"
 		ctx, s, scope, sum, id, _, _, _ := csvDraftFixture(t, true, false)
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		state := analysis.TableWorkState{Stage: analysis.TableAssess, Attempts: 10, Started: now.Add(-time.Hour), Options: []analysis.TableWorkOption{{TermRef: "urn:a", RequestID: uuid.NewString(), CandidateID: uuid.NewString()}}}
@@ -288,7 +290,16 @@ func TestCSVTermsPostgresRefusedCandidate(t *testing.T) {
 			t.Fatal(err)
 		}
 		if class {
-			if _, err = s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=jsonb_set(row_work,'{catalogCheck,ordinal}','-1') where analysis_id=$1`, id); err != nil {
+			if _, err = s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=jsonb_set(jsonb_set(row_work,'{catalogCheck,Ordinal}','-1'),'{attempts}','4') where analysis_id=$1`, id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if change {
+			// The person searches for another class after a refusal in THS.
+			if _, err = s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set csv_terms='{"Stage":"CHANGE"}' where analysis_id=$1`, id); err != nil {
+				t.Fatal(err)
+			}
+			if _, err = s.pool.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition='{"kind":"CANDIDATE","preferred":{"termRef":"urn:chosen"}}' where analysis_id=$1 and ordinal=0`, id); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -301,6 +312,9 @@ func TestCSVTermsPostgresRefusedCandidate(t *testing.T) {
 		}
 		d := read()
 		before := d.Revision
+		if want := map[bool]int{false: 10, true: 4}[class]; d.CatalogCheck == nil || (d.CatalogCheck.Ordinal < 0) != class || d.CatalogCheck.Prior != want {
+			t.Fatal(mode, "wrong saved count", d.CatalogCheck)
+		}
 		d.Phase, d.Reason, d.Due = "DISCOVERY", "", now
 		if err = s.SaveCSVCatalogCheck(ctx, scope, sum, d, nil); err != nil {
 			t.Fatal(err)
@@ -312,6 +326,9 @@ func TestCSVTermsPostgresRefusedCandidate(t *testing.T) {
 		if class {
 			if d.RowClass.Reason != analysis.CSVCandidateRefused || d.RowClass.ClassRef != "" || !d.CSVClassSearch() {
 				t.Fatalf("no class exit %+v", d.RowClass)
+			}
+			if chosen := d.Items[0].Disposition; change && (chosen.Kind != "CANDIDATE" || chosen.Preferred == nil || chosen.Preferred.TermRef != "urn:chosen") || !change && (chosen.Kind != "OPEN" || chosen.ReasonCode != "ROW_CLASS_REQUIRED") {
+				t.Fatalf("%s: %+v", mode, chosen)
 			}
 		} else if d.Items[0].Disposition.Kind != "OPEN" || d.Items[0].Disposition.ReasonCode != analysis.CSVCandidateRefused {
 			t.Fatalf("no column exit %+v", d.Items[0].Disposition)
@@ -344,5 +361,33 @@ func TestCSVPostgresRefusesLocalTerm(t *testing.T) {
 	}
 	if err = apply(analysis.TableChange{Action: "EXCLUDE", Reason: "non serve"}); err != nil {
 		t.Fatal("the refusal consumed the key", err)
+	}
+}
+
+// A stopped proposal starts again from PostgreSQL only as it was confirmed.
+func TestCSVPostgresResumesStoppedProposal(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	ctx, s, scope, sum, id, _, _, _ := csvDraftFixture(t, true, false)
+	prev := analysis.CSVRevision{Revision: 1, Serial: 5, State: "HELD", StoppedAt: "VERIFYING", Reasons: []string{orchestration.AttemptBudgetCode}, Delivery: analysis.CSVReceived, Reading: &analysis.CSVReading{Grain: "Riga"}, DraftRevision: 2, OwnerVersion: 3, CommandKey: uuid.NewString(), Started: time.Now().UTC().Truncate(time.Microsecond)}
+	if _, err := s.pool.Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) values($1,1,$2,$3)`, id, prev.CommandKey, prev); err != nil {
+		t.Fatal(err)
+	}
+	d, _, head, err := s.CSVSnapshot(ctx, scope, id, sum)
+	if err != nil || head == nil || head.RecoveryKey() == "" {
+		t.Fatal("no way out after a restart", err)
+	}
+	next := *head
+	next.State, next.StoppedAt, next.Reasons = "VERIFYING", "", nil
+	next.Serial++
+	next.Recoveries = []analysis.CSVTermRecovery{{DecisionRef: uuid.NewString(), Actor: "persona", Started: prev.Started, Deadline: prev.Started.Add(time.Hour)}}
+	if err = s.SaveCSV(ctx, scope, sum, d, head, next); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("resumed without the confirmed key", err)
+	}
+	next.Recoveries[0].DecisionRef = head.RecoveryKey()
+	if err = s.SaveCSV(ctx, scope, sum, d, head, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, head, err = s.CSVSnapshot(ctx, scope, id, sum); err != nil || head.State != "VERIFYING" || len(head.Recoveries) != 1 || head.CommandKey != prev.CommandKey {
+		t.Fatal("resume lost", err)
 	}
 }

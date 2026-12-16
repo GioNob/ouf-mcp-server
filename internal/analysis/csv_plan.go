@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -81,6 +82,8 @@ type CSVRevision struct {
 	Verified                      []string
 	AssessmentRevision            int64 `json:",omitempty"`
 	LastPublication               string
+	StoppedAt                     string       `json:",omitempty"`
+	StoppedReasons                []string     `json:",omitempty"`
 	Correction                    *CSVRevision `json:",omitempty"`
 	PublicationRef, CanonicalType string
 	PreviousPin                   *CSVPin `json:",omitempty"`
@@ -112,6 +115,11 @@ func (r CSVRevision) NextRevision() int64 {
 }
 
 func (r CSVRevision) CanAdvance(next CSVRevision) bool {
+	// A confirmed resume restores the stopped state and nothing else.
+	if key := r.RecoveryKey(); key != "" && len(next.Recoveries) == len(r.Recoveries)+1 {
+		session := next.Recoveries[len(r.Recoveries)]
+		return session.DecisionRef == key && session.PriorAttempts == r.Attempts && Digest(r.resumed(session)) == Digest(next)
+	}
 	// A proven refusal consumes no owner revision. Rebinding its version
 	// must leave the refused command and its entire checkpoint intact.
 	if r.State == CSVRefused && next.State == r.State && r.Delivery == DeliveryRefused && r.Reading != nil && !r.DispatchOpen && next.OwnerVersion > r.OwnerVersion && next.Serial == r.Serial+1 {
@@ -266,6 +274,8 @@ type CSVKeyPropertyError struct {
 	ClassSearch                  bool
 	Column                       string
 	Ordinal                      int
+	Excluded                     bool
+	Repeated                     []CSVColumnRef
 	ReviewID, Intent, OtherClass string
 	OtherPlan                    *CSVReading
 	LocalPlan                    *CSVReading
@@ -290,7 +300,7 @@ func (e *CSVKeyPropertyError) searchOptions(d TableDraft, items []TableReviewIte
 }
 
 func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem, reading CSVReading, prev *CSVRevision) {
-	*e = CSVKeyPropertyError{Column: e.Column, Ordinal: e.Ordinal}
+	*e = CSVKeyPropertyError{Column: e.Column, Ordinal: e.Ordinal, Excluded: e.Excluded}
 	e.searchOptions(d, items)
 	item := items[e.Ordinal]
 	item.Search.SearchedIntents = item.Search.CSVHistory(item.Name)
@@ -300,6 +310,10 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 			e.Cause = ErrLocalKeyInvalid
 		} else if _, err := buildCSV(d, items, local, prev, liveCSV(d.Start.CSV)); err != nil {
 			e.Cause = err
+			var same *csvRepeatedProperty
+			if errors.As(err, &same) {
+				e.Repeated = same.columns
+			}
 		} else {
 			e.LocalPlan = &local
 		}
@@ -312,6 +326,9 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 			}
 		}
 	}
+	if e.Excluded {
+		e.Cause, e.Intent = ErrCSVKeyExcluded, ""
+	}
 	// Try one locally unique published field in place of the missing
 	// key. Never infer joint uniqueness or rewrite conditional groups.
 	if len(reading.Key) != 1 {
@@ -321,8 +338,8 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 	e.Combinable = d.Start.CSV.combinable(src, items)
 	for _, candidate := range items {
 		col := src.Observed.Columns[candidate.Name]
-		disp, published := d.Start.CSV.csvColumn(candidate.Disposition)
-		if candidate.Ordinal == e.Ordinal || !published || disp.Kind == "CODELIST" || col.NullCount != 0 || col.DistinctCount != src.Observed.RowCount {
+		disp, _ := d.Start.CSV.csvColumn(candidate.Disposition)
+		if candidate.Ordinal == e.Ordinal || !d.Start.CSV.role(candidate.Disposition, CSVField{}).hasProperty() || disp.Kind == "CODELIST" || col.NullCount != 0 || col.DistinctCount != src.Observed.RowCount {
 			continue
 		}
 		reading.Key = []string{candidate.Name}
@@ -383,7 +400,7 @@ func (b CSVBinding) resolvedLeaf(item TableReviewItem, d TableDisposition, publi
 	if key {
 		role = "IDENTITY"
 		if d.Publication == nil || d.Kind != "PUBLISHED" && d.Kind != "NATIVE_KEY" {
-			return nil, &CSVKeyPropertyError{Column: item.Name, Ordinal: item.Ordinal}
+			return nil, &CSVKeyPropertyError{Column: item.Name, Ordinal: item.Ordinal, Excluded: liveCSV(&b) && d.Kind == "EXCLUDE"}
 		}
 		if f.Node != "record" {
 			return nil, ErrInvalid
@@ -689,6 +706,11 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	}
 	if len(usedMaps) != len(maps) {
 		return out, ErrProfile
+	}
+	if local && liveCSV(b) {
+		if err = repeatedProperty(items, leaves); err != nil {
+			return out, err
+		}
 	}
 	plan := csvObject{"grain": r.Grain, "roots": map[string]string{"record": d.RowClass.ClassRef, "dataset": csvDataset}, "groups": groups, "nodes": r.Nodes, "leaves": leaves, "valueMaps": r.ValueMaps}
 	out.Revision = 1

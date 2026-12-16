@@ -1,0 +1,124 @@
+package nextstep
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
+)
+
+func csvTestEngine(t *testing.T) Engine {
+	t.Helper()
+	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting} {
+		t.Setenv(k, "true")
+	}
+	return Engine{Valid: func(string, Object) bool { return true }, CommandKey: func(string, Object, Object, Object) string { return uuid.NewString() }}
+}
+
+func TestCSVOneDecisionForMissingProperties(t *testing.T) {
+	e := csvTestEngine(t)
+	j := &analysis.CSVTerms{Stage: "CHANGE", Reason: "NO_FIT_CANDIDATE", Command: analysis.CSVCommand{Reading: analysis.CSVReading{Key: []string{"codice"}}}}
+	d := analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), ReviewID: uuid.NewString(), Revision: 3, Terms: j}
+	for n := range 10 {
+		d.Items = append(d.Items, analysis.TableItem{Ordinal: n, Name: fmt.Sprintf("colonna con un nome molto lungo %d", n), RemainingAttempts: 3})
+	}
+	step := e.CSVTermAlternatives(d)
+	msg, options := step["userMessage"].(string), step["alternatives"].([]Object)
+	decisions := options[0]["arguments"].(Object)["decisions"].([]Object)
+	if len(decisions) != analysis.BatchMaxItems || !strings.Contains(msg, "10 (") || !strings.Contains(msg, "e altre 4") || !strings.Contains(options[0]["userMessage"].(string), "altre 2") || utf8.RuneCountInString(msg) > 400 || len(options) > 4 {
+		t.Fatal(step)
+	}
+	for n, c := range decisions {
+		if c["ordinal"] != n || c["action"] != "EXCLUDE" || c["reason"] == "" {
+			t.Fatal("silent exclusion", c)
+		}
+	}
+	if args := options[1]["arguments"].(Object)["decisions"].([]Object); args[0]["action"] != "REFORMULATE" {
+		t.Fatal("search promised but not offered", options[1])
+	}
+}
+
+func TestCSVPlanCorrections(t *testing.T) {
+	e := csvTestEngine(t)
+	cmd := analysis.CSVCommand{AnalysisID: strings.Repeat("a", 64), ExpectedRevision: 3}
+	step := e.CSVKeyDecision(cmd, &analysis.CSVKeyPropertyError{Cause: analysis.ErrCSVKeyExcluded, Excluded: true, Column: "codice", Ordinal: 4, ReviewID: "review"}, true)
+	c := step["alternatives"].([]Object)[0]["arguments"].(Object)["decisions"].([]Object)[0]
+	if step["reasonCode"] != "CSV_KEY_EXCLUDED" || c["action"] != "REOPEN" || c["ordinal"] != 4 || !strings.Contains(step["userMessage"].(string), "«codice», che però è esclusa") {
+		t.Fatal(step)
+	}
+	step = e.CSVKeyDecision(cmd, &analysis.CSVKeyPropertyError{Cause: analysis.ErrCSVPropertyRepeated, ReviewID: "review", Repeated: []analysis.CSVColumnRef{{Ordinal: 2, Name: "tel"}, {Ordinal: 5, Name: "fax"}}}, true)
+	options := step["alternatives"].([]Object)
+	if step["reasonCode"] != "CSV_PROPERTY_REPEATED" || len(options) != 2 || !strings.Contains(step["userMessage"].(string), "«tel», «fax»") {
+		t.Fatal(step)
+	}
+	for n, ordinal := range []int{2, 5} {
+		if c := options[n]["arguments"].(Object)["decisions"].([]Object)[0]; c["action"] != "EXCLUDE" || c["ordinal"] != ordinal || c["reason"] == "" {
+			t.Fatal(c)
+		}
+	}
+}
+
+func TestCSVStoppedProposalOffersResume(t *testing.T) {
+	e := csvTestEngine(t)
+	r := analysis.CSVRevision{State: "HELD", StoppedAt: "VERIFYING", Reasons: []string{orchestration.AttemptBudgetCode}, CommandKey: uuid.NewString(), DraftRevision: 6, Reading: &analysis.CSVReading{Grain: "Riga"}}
+	_, step := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+	args := step["alternatives"].([]Object)[0]["arguments"].(Object)
+	if step["actor"] != "AGENT" || args["commandKey"] != r.RecoveryKey() || args["expectedRevision"] != int64(6) || args["rowAction"] != "PROPOSE" {
+		t.Fatal(step)
+	}
+	r.Reasons = []string{"GROUP_OVERLAP"}
+	if _, step = e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, time.Now().Add(time.Hour)); step["actor"] != "HUMAN_THS" {
+		t.Fatal("unsafe resume", step)
+	}
+}
+
+func TestCSVProgressCounts(t *testing.T) {
+	e := csvTestEngine(t)
+	for _, tc := range []struct {
+		j    analysis.CSVTerms
+		want string
+	}{
+		{analysis.CSVTerms{Stage: "ASSESS", ColumnsReady: 3, ColumnsLeft: 9}, "Colonne verificate 3, ancora da verificare 9. La pratica non è ferma"},
+		{analysis.CSVTerms{Stage: "ADD", Limit: 100, Added: 2, Missing: make([]analysis.CSVTermUse, 5)}, "Termini preparati 2 su 5. La pratica non è ferma"},
+	} {
+		_, step := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, analysis.CSVRevision{State: "CSV_TERMS", Terms: &tc.j}, time.Now().Add(time.Hour))
+		if step["action"] != "CALL_TOOL" || !strings.Contains(step["userMessage"].(string), tc.want) {
+			t.Error(step)
+		}
+	}
+}
+
+// An empty search by type must not claim that the objects do not exist. The
+// message is the same for everybody, whatever the person can see.
+func TestCSVEmptySearchSaysWhatIsKnown(t *testing.T) {
+	s, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, ok := analysis.Find(s, "urban.object.search")
+	if !ok {
+		t.Fatal("missing capability")
+	}
+	search := func() Object {
+		e := Engine{Valid: func(string, Object) bool { return true }}
+		return e.Evaluate(c, s.NextPolicies[c.NextPolicy], Object{"type": "urn:specimen:Sede"}, Object{"outcome": "NO_OBJECTS", "items": []any{}, "partial": false}, false)
+	}
+	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting} {
+		t.Setenv(k, "")
+	}
+	if got := search(); got["userMessage"] != "Nessun oggetto di questo tipo per i filtri indicati." {
+		t.Fatal("changed with the option off", got)
+	}
+	csvTestEngine(t)
+	got := search()
+	msg := got["userMessage"].(string)
+	if got["action"] != "DONE" || got["reasonCode"] != "NO_OBJECTS" || got["outcome"] != "SUCCEEDED" || got["tool"] != nil || !strings.HasPrefix(msg, "Nessun oggetto consultabile con questa ricerca.") || !strings.Contains(msg, "conteggio") || strings.Contains(msg, "urn:") {
+		t.Fatal(got)
+	}
+}

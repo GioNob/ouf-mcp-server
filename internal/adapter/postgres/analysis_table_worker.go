@@ -211,9 +211,7 @@ func (s *Store) FinishTableWork(ctx context.Context, job analysis.TableWork, res
    fence=null,lease_until=null,due_at=case when $2='DISCOVERY' then clock_timestamp() end,arguments_hash=null,current_ordinals=null where analysis_id=$1`,
 				id, phase, result.CatalogHash, result.RowClass, result.State)
 			if err == nil && phase == "DRAFT" {
-				_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition='{"kind":"OPEN","reasonCode":"ROW_CLASS_REQUIRED"}'
-     where analysis_id=$1 and ($2::text='' and not $3 or disposition->>'kind' is distinct from 'EXCLUDE')
-     and not ($3 and exists(select from ouf_mcp.analysis_table_draft where analysis_id=$1 and csv_terms->>'Stage'='CHANGE'))`, id, job.ClassRef, job.Start.CSV != nil && manifest.CSVMissingTermsEnabled())
+				err = reopenWithoutClass(ctx, tx, id, job.ClassRef, job.Start.CSV != nil && manifest.CSVMissingTermsEnabled())
 			}
 		} else {
 			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=$2,due_at=$3,revision=revision+1,
@@ -313,4 +311,14 @@ func tableDispatchEvidence(ctx context.Context, tx pgx.Tx, q analysis.BatchEvide
 	}
 	proof.Bound = count == len(ordinals)
 	return proof, rows.Err()
+}
+
+// No class was found. Open the columns, but keep every choice of the person
+// while a live CSV draft waits for a change to its missing terms.
+func reopenWithoutClass(ctx context.Context, tx pgx.Tx, id, class string, live bool) error {
+	_, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition='{"kind":"OPEN","reasonCode":"ROW_CLASS_REQUIRED"}',
+ due_at=case when $3 then null else due_at end
+ where analysis_id=$1 and ($2::text='' and not $3 or disposition->>'kind' is distinct from 'EXCLUDE')
+ and not ($3 and exists(select from ouf_mcp.analysis_table_draft where analysis_id=$1 and csv_terms->>'Stage'='CHANGE'))`, id, class, live)
+	return err
 }

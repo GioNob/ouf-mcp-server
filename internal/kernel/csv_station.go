@@ -86,6 +86,9 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": station, "revision": rev.Revision, "basisHash": rev.BasisHash, "data": data}
 	if j := rev.Terms; j != nil {
 		data["missingTerms"], data["batches"], data["batchNumber"] = len(j.Missing), j.Batches(), j.BatchNumber
+		if j.ColumnsReady+j.ColumnsLeft > 0 {
+			data["columnsVerified"], data["columnsToVerify"] = j.ColumnsReady, j.ColumnsLeft
+		}
 	}
 	// Never return the source, histogram or private verification document.
 	items := []any{}

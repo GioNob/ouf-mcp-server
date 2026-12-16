@@ -91,7 +91,7 @@ func TestCSVLiveExpiredAlternatives(t *testing.T) {
 func TestCSVLiveAlternatives(t *testing.T) {
 	engine := Engine{Valid: func(string, Object) bool { return true }, CommandKey: func(string, Object, Object, Object) string { return uuid.NewString() }}
 	j := &analysis.CSVTerms{Stage: "CHANGE", Reason: "CSV_TERMS_REJECTED", Missing: []analysis.CSVTermUse{{Ordinal: 0}, {Ordinal: 1, Outcome: "REJECTED"}}}
-	d := analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), Terms: j, Items: []analysis.TableItem{{Ordinal: 1, Name: "codice"}}}
+	d := analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), Terms: j, Items: []analysis.TableItem{{Ordinal: 1, Name: "codice", RemainingAttempts: 3}}}
 	for _, key := range []bool{false, true} {
 		if key {
 			j.Reason = "NO_FIT_CANDIDATE"

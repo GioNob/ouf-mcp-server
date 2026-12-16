@@ -319,8 +319,16 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		}
 		if csv != nil {
 			for _, c := range reply.Candidates {
-				if !csvRowClass(c.ClassRef) || c.Publication != nil && (!csv.accepts(*c.Publication) || c.ClassRef != c.Publication.SemanticID) || liveCSV(csv) && !csv.UsableClass(c) {
+				if !liveCSV(csv) && (!csvRowClass(c.ClassRef) || c.Publication != nil && (!csv.accepts(*c.Publication) || c.ClassRef != c.Publication.SemanticID)) {
 					return tableBlocked(job, InvalidOwner), nil
+				}
+			}
+			if liveCSV(csv) {
+				// One unusable candidate cannot stop the others. The person
+				// can repeat the search if none is left.
+				reply.Candidates = slices.DeleteFunc(reply.Candidates, func(c TableClassCandidate) bool { return !csvRowClass(c.ClassRef) || !csv.UsableClass(c) })
+				if !slices.ContainsFunc(reply.Candidates, func(c TableClassCandidate) bool { return c.ClassRef == reply.RecommendedRef }) {
+					reply.RecommendedRef = ""
 				}
 			}
 		}

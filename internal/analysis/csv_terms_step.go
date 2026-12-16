@@ -16,10 +16,13 @@ type CSVTermRecovery struct {
 	Started, Deadline                  time.Time
 }
 
-// A human confirmation is tied to one exhausted checkpoint. It cannot
+// Every stopped collection can resume. It starts again from the catalogue and
+// reads the owner's outcome before any new effect. A permanent cause stops it
+// again without sending anything.
+// A human confirmation is tied to one stopped checkpoint. It cannot
 // replace the proposal key, an admission, or a previous recovery session.
 func (j CSVTerms) RecoveryKey() string {
-	if j.Stage != "HELD" || j.Reason != orchestration.AttemptBudgetCode || !CanonicalUUID(j.Command.CommandKey) {
+	if j.Stage != "HELD" || !CanonicalUUID(j.Command.CommandKey) {
 		return ""
 	}
 	return batchReviewKey(j.Command.CommandKey, Digest([]any{"CSV_TERMS_RESUME", j.Intent, j.Serial, j.Attempts}))

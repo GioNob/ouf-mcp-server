@@ -3,8 +3,10 @@ package nextstep
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
@@ -24,6 +26,9 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 	}
 	if key := j.RecoveryKey(); key != "" {
 		msg := "I tentativi o il tempo disponibili sono esauriti. Puoi confermare la ripresa con le stesse scelte e un nuovo limite di tentativi entro il mandato attivo."
+		if code != orchestration.AttemptBudgetCode {
+			msg = "Il lavoro si è fermato perché i dati o il catalogo sono cambiati. Le scelte sono conservate. Puoi confermare la ripresa: rileggo lo stato prima di ogni invio. Se si ferma ancora, serve una nuova analisi del file."
+		}
 		args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": key, "rowAction": "PROPOSE", "csvPlan": j.Command.Reading}
 		if e.Valid == nil || !e.Valid(tool, args) {
 			return ManualBlock(code, msg, "HUMAN_THS")
@@ -33,7 +38,7 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 	ordinal := j.Index
 	affected := map[int]bool{}
 	rejected := map[string]bool{}
-	msg := "Manca una proprietà adatta. Cerca un altro significato per la colonna oppure motiva l’esclusione."
+	msg := "Manca una proprietà adatta."
 	if code == "CSV_TERMS_EXPIRED" {
 		msg = "La scheda THS è scaduta senza una decisione. Puoi confermare di nuovo il piano o modificare la scelta."
 		args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": e.CSVPlanKey(d), "rowAction": "PROPOSE", "csvPlan": j.Command.Reading}
@@ -80,6 +85,9 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 		}
 		return draftDecision(code, msg, e.draftClassSearch(d, options, code))
 	}
+	if code == "NO_FIT_CANDIDATE" {
+		return e.csvMissingProperties(d)
+	}
 	for _, item := range d.Items {
 		if code == "CSV_TERMS_REJECTED" {
 			if !affected[item.Ordinal] {
@@ -103,16 +111,15 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 				break
 			}
 		}
-		key := slices.Contains(j.Command.Reading.Key, item.Name)
-		for _, g := range j.Command.Reading.Groups {
-			key = key || slices.Contains(g.Key, item.Name)
-		}
-		if key {
+		if j.IsKey(item.Name) {
 			if intent := j.Reformulation(item.Name, e.clock()); intent != "" {
 				change(Object{"action": "REFORMULATE", "intent": intent}, "Cerca un’altra proprietà identificativa per la chiave.")
 			}
 		} else {
 			change(Object{"action": "EXCLUDE", "reason": "La proprietà non è disponibile e la colonna non serve al modello."}, "Escludi questa colonna solo se non serve al modello. Il motivo sarà visibile nella THS.")
+			if item.RemainingAttempts > 0 {
+				options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, []int{ordinal}))
+			}
 		}
 	}
 	options = e.draftClassSearch(d, options, code)
@@ -120,4 +127,70 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 		return ManualBlock(code, msg+" Verifica la chiave e correggi il piano CSV.", "AGENT")
 	}
 	return draftDecision(code, msg, options)
+}
+
+// csvMissingProperties takes one decision for all the columns without a
+// property, eight at a time. No column leaves the model without its reason.
+func (e Engine) csvMissingProperties(d analysis.TableDraft) Object {
+	const tool, code = "source.analysis.decide", "NO_FIT_CANDIDATE"
+	var exclude []Object
+	var names []string
+	var search []int
+	key := ""
+	for _, item := range d.Items {
+		if item.RemainingAttempts > 0 && len(search) < analysis.BatchMaxItems {
+			search = append(search, item.Ordinal)
+		}
+		if d.Terms.IsKey(item.Name) {
+			key = item.Name
+		} else {
+			names = append(names, item.Name)
+			if len(exclude) < analysis.BatchMaxItems {
+				exclude = append(exclude, Object{"ordinal": item.Ordinal, "action": "EXCLUDE", "reason": analysis.CSVUnmatchedReason})
+			}
+		}
+	}
+	var options []Object
+	var msg string
+	if key != "" {
+		msg = "La colonna " + csvColumnNames([]string{key}, 1) + " distingue le righe ma non ha una proprietà adatta. "
+	}
+	if len(names) > 0 {
+		msg += fmt.Sprintf("Colonne senza una proprietà adatta: %d (%s). Puoi lasciarle fuori dal modello: i dati restano nel file e la THS mostra il motivo.", len(names), csvColumnNames(names, 6))
+		args := Object{"analysisId": d.AnalysisID, "batchId": d.ReviewID, "expectedRevision": d.Revision, "decisions": exclude}
+		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+		if e.Valid != nil && e.Valid(tool, args) {
+			label := "Lascia fuori le colonne indicate, se la persona conferma."
+			if more := len(names) - len(exclude); more > 0 {
+				label = fmt.Sprintf("Lascia fuori le prime %d colonne, se la persona conferma. Poi mostrerò le altre %d.", len(exclude), more)
+			}
+			options = append(options, alternative(tool, args, code, label))
+		}
+	}
+	if len(search) > 0 {
+		msg += " Posso anche cercare con altre parole."
+		options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, search))
+	}
+	options = e.draftClassSearch(d, options, code)
+	if len(options) == 0 {
+		return ManualBlock(code, msg+" Scegli un’altra chiave e correggi il piano CSV.", "AGENT")
+	}
+	return draftDecision(code, msg, options)
+}
+
+// csvColumnNames quotes a bounded list of header names, never their values.
+func csvColumnNames(names []string, limit int) string {
+	out := make([]string, 0, limit)
+	for _, name := range names[:min(limit, len(names))] {
+		r := []rune(strings.Join(strings.Fields(name), " "))
+		if len(r) > 24 {
+			r = append(r[:23], '…')
+		}
+		out = append(out, "«"+string(r)+"»")
+	}
+	list := strings.Join(out, ", ")
+	if len(names) > limit {
+		list += fmt.Sprintf(" e altre %d", len(names)-limit)
+	}
+	return list
 }

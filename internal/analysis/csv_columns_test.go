@@ -1,0 +1,268 @@
+package analysis
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
+)
+
+// unpublishedCSV is the normal case on a new site: every property is
+// verified and none is published. The key column has no property.
+func unpublishedCSV(t *testing.T) (TableDraft, []TableReviewItem, CSVReading, int) {
+	t.Helper()
+	t.Setenv(localSetting, "true")
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	d, items, reading := vectorDraft(t, previewObject(csv130File(t, "csv-130/"+vectors["V1"])))
+	// Add a second property: the shared vector has only one.
+	doc := previewObject(d.Start.CSV.Source)
+	projection, observed := doc["projection"].(csvObject), doc["observed"].(csvObject)["columns"].(csvObject)
+	first := items[len(items)-1]
+	projection["header"] = append(projection["header"].([]any), "recapito")
+	projection["columns"].(csvObject)["recapito"], observed["recapito"] = projection["columns"].(csvObject)[first.Name], observed[first.Name]
+	doc["schemaHash"], _ = rowHash(map[string]any{"schemaVersion": doc["schemaVersion"], "projection": projection})
+	d.Start.CSV.Source, _ = json.Marshal(doc)
+	d.Start.CSV.Pin.ProfileHash, _ = rowHash(doc)
+	pub := *first.Disposition.Publication
+	pub.SemanticID += "Recapito"
+	items = append(items, TableReviewItem{Ordinal: len(items), Name: "recapito", Disposition: TableDisposition{Kind: "PUBLISHED", Publication: &pub}, Search: first.Search})
+	root, local := d.RowClass.ClassRef, -1
+	d.RowClass.Candidates = []TableClassCandidate{{ClassRef: root, Published: json.RawMessage("null"), Definition: json.RawMessage(`{"text":"Una sede."}`)}}
+	for n := range items {
+		p := items[n].Disposition.Publication
+		if p == nil {
+			if reading.Fields[items[n].Name].Target != nil {
+				local = n
+			} else {
+				items[n].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "non serve"}
+			}
+			continue
+		}
+		items[n].Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &TableCandidate{TermRef: p.SemanticID, SubjectRef: root, Path: []string{p.SemanticID}, Transform: TableTransform{ID: "IDENTITY", Version: 1, Args: json.RawMessage(`{}`)},
+			TableAssessment: liveAssessment(root, p.SemanticID, nil), Origin: TableCandidateRef{RequestID: uuid.NewString(), CandidateID: uuid.NewString()}, AssessmentBinding: tableAssessmentBinding(d.Start, root, d.CatalogHash)}}
+	}
+	if local < 0 {
+		t.Fatal("fixture without a local key")
+	}
+	reading.Fields = nil
+	return d, items, reading, local
+}
+
+func TestCSVColumnRole(t *testing.T) {
+	d, items, _, local := unpublishedCSV(t)
+	b := d.Start.CSV
+	var search CSVSearchSummary
+	for _, item := range items {
+		want := csvToApprove
+		switch {
+		case item.Ordinal == local:
+			want = csvNoProperty
+		case item.Disposition.Kind == "EXCLUDE":
+			want = csvExcluded
+		}
+		if got := b.role(item.Disposition, CSVField{}); got != want || b.Searchable(item.Disposition) != (want == csvNoProperty) {
+			t.Error(item.Name, got, want)
+		}
+		search.Observe(b, item.Ordinal, item.Name, item.Disposition, 3)
+	}
+	if b.role(items[local].Disposition, CSVField{Target: json.RawMessage("{}")}) != csvLocalKey || !search.HasProperty || !slices.Equal(search.Open, []int{local}) {
+		t.Fatal("wrong role", search)
+	}
+	t.Setenv(manifest.CSVMissingTermsSetting, "")
+	for _, item := range items {
+		if b.role(item.Disposition, CSVField{}).hasProperty() {
+			t.Fatal("unpublished property with the option off")
+		}
+	}
+}
+
+func TestCSVPlanWithEveryTermToApprove(t *testing.T) {
+	d, items, reading, local := unpublishedCSV(t)
+	refused := func(items []TableReviewItem) *CSVKeyPropertyError {
+		t.Helper()
+		_, err := buildCSV(d, items, reading, nil, true)
+		var key *CSVKeyPropertyError
+		if !errors.As(err, &key) || key.Ordinal != local {
+			t.Fatal(err)
+		}
+		key.alternatives(d, items, reading, nil)
+		return key
+	}
+	if key := refused(items); key.LocalPlan == nil || !key.Search.HasProperty {
+		t.Fatal("no plan before the first publication", key.Error(), key.Search)
+	}
+	excluded := slices.Clone(items)
+	excluded[local].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "errore"}
+	if key := refused(excluded); !key.Excluded || key.Error() != ErrCSVKeyExcluded.Error() || key.LocalPlan != nil || key.Intent != "" {
+		t.Fatal("excluded key", key.Error(), key.Intent)
+	}
+	var same []int
+	for n, item := range items {
+		if item.Disposition.Kind == "CANDIDATE" {
+			same = append(same, n)
+		}
+	}
+	repeated := slices.Clone(items)
+	repeated[same[1]].Disposition = repeated[same[0]].Disposition
+	if key := refused(repeated); key.Error() != ErrCSVPropertyRepeated.Error() || key.LocalPlan != nil || len(key.Repeated) != 2 || key.Repeated[0].Ordinal != same[0] || key.Repeated[1].Name != items[same[1]].Name {
+		t.Fatal("repeated property", key.Error(), key.Repeated)
+	}
+}
+
+// CSV_STALE and CSV_UNSENT restart the journal from the saved reading. The
+// local key must not become a column that still needs a property.
+func TestCSVRestartKeepsLocalKey(t *testing.T) {
+	d, items, reading, local := unpublishedCSV(t)
+	saved, changed := reading.withLocalKeys(d.Start.CSV, items)
+	if !changed {
+		t.Fatal("no local key")
+	}
+	raw, _ := json.Marshal(CSVRevision{Reading: &saved})
+	var rev CSVRevision
+	if err := json.Unmarshal(raw, &rev); err != nil {
+		t.Fatal(err)
+	}
+	j := newCSVTerms(CSVCommand{AnalysisID: d.AnalysisID, CommandKey: uuid.NewString(), Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, d.Start.CSV.Pin, time.Now(), 0)
+	if j.NeedsTerm(items[local]) || !j.IsKey(items[local].Name) {
+		t.Fatal("local key needs a term")
+	}
+	j, err := j.collect(d, items)
+	if err != nil || j.Stage == "CHANGE" || len(j.Missing) == 0 || slices.ContainsFunc(j.Missing, func(u CSVTermUse) bool { return u.Ordinal == local && u.Role == "COLUMN" }) {
+		t.Fatal("lost local key", err, j)
+	}
+}
+
+func TestCSVCorrectionTakesAllColumns(t *testing.T) {
+	d, items, reading, local := unpublishedCSV(t)
+	reading, _ = reading.withLocalKeys(d.Start.CSV, items)
+	var open []int
+	for n := range items {
+		if n != local && items[n].Disposition.Kind == "EXCLUDE" {
+			items[n].Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
+			open = append(open, n)
+		}
+	}
+	if len(open) == 0 {
+		n := slices.IndexFunc(items, func(i TableReviewItem) bool { return i.Disposition.Kind == "CANDIDATE" })
+		items[n].Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
+		open = append(open, n)
+	}
+	j, err := collectCSVTerms(d, items, CSVCommand{AnalysisID: d.AnalysisID, CommandKey: uuid.NewString(), Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: reading})
+	if err != nil || j.Stage != "CHANGE" || j.Reason != "NO_FIT_CANDIDATE" {
+		t.Fatal(err, j)
+	}
+	d.Terms = j
+	var got []int
+	for _, item := range d.CSVCorrection(items, nil).Items {
+		got = append(got, item.Ordinal)
+	}
+	if !slices.Equal(got, open) {
+		t.Fatal("columns one at a time", got, open)
+	}
+	// Once they are decided the same plan is offered on the new revision.
+	for _, n := range open {
+		items[n].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: CSVUnmatchedReason}
+	}
+	fresh := *j
+	d.Terms, d.Revision = &fresh, d.Revision+1
+	if next := d.CSVCorrection(items, nil); next.CSVPlan == nil || Digest(*next.CSVPlan) != Digest(reading) {
+		t.Fatal("plan lost after the decision")
+	}
+}
+
+func TestCSVStoppedProposalResumes(t *testing.T) {
+	base, _, _, i, ctx := interactiveCSV(t)
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	reading := CSVReading{Grain: "Una riga"}
+	rev := CSVRevision{State: "VERIFYING", Revision: 1, Serial: 4, DraftRevision: base.Revision, CommandKey: uuid.NewString(), Reading: &reading, Attempts: MaxRetryAttempts, Started: time.Now().UTC().Add(-30 * time.Hour), BasisHash: "basis"}
+	stopped := rev
+	stopped.stop(orchestration.AttemptBudgetCode)
+	key := stopped.RecoveryKey()
+	if stopped.State != "HELD" || stopped.StoppedAt != "VERIFYING" || key == "" || key == rev.CommandKey {
+		t.Fatal("no way out", stopped.StoppedAt, key)
+	}
+	store := &liveStore{draft: base, rev: &stopped}
+	c := Coordinator{Store: store}
+	cmd := CSVCommand{AnalysisID: base.AnalysisID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: base.Revision, Reading: reading}
+	next, err := c.resumeCSV(ctx, i, "", base, stopped, cmd)
+	if err != nil || next.State != rev.State || next.BasisHash != rev.BasisHash || next.CommandKey != rev.CommandKey || !stopped.CanAdvance(next) || !next.Deadline(base.Start).After(time.Now()) || next.RecoveryKey() != "" {
+		t.Fatal("not resumed", err, next.State)
+	}
+	changed := next
+	changed.BasisHash = "other"
+	if stopped.CanAdvance(changed) {
+		t.Fatal("resume changed the proposal")
+	}
+	cmd.Reading.Grain = "Altro"
+	if _, err = c.resumeCSV(ctx, i, "", base, stopped, cmd); !errors.Is(err, ErrKeyReuse) {
+		t.Fatal("another plan resumed", err)
+	}
+	for _, reason := range []string{"GROUP_OVERLAP", ErrEpochChanged.Error()} {
+		final := rev
+		final.stop(reason)
+		if final.RecoveryKey() != "" {
+			t.Fatal("unsafe resume", reason)
+		}
+	}
+	spent := stopped
+	if spent.Dispatches = MaxRetryAttempts; spent.RecoveryKey() != "" {
+		t.Fatal("no delivery is left")
+	}
+	// A person may decide after days. MCP does not stop that wait.
+	rev.Attempts = 1
+	rev.Due = time.Now().Add(time.Minute)
+	waiting := rev
+	waiting.State = "IN_REVIEW"
+	waiting.checkDeadline(base.Start)
+	rev.checkDeadline(base.Start)
+	if waiting.State != "IN_REVIEW" || rev.State != "HELD" {
+		t.Fatal("wrong deadline", waiting.State, rev.State)
+	}
+	waiting.Reading = nil
+	if waiting.checkDeadline(base.Start); waiting.State != "HELD" || waiting.StoppedAt != "" {
+		t.Fatal("changed with missing terms off", waiting.State)
+	}
+}
+
+func TestCSVUnusableClassDoesNotStopTheOthers(t *testing.T) {
+	d, _, snap, _, _ := interactiveCSV(t)
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	now := time.Now().UTC()
+	scoped, _ := json.Marshal(BatchStartBinding{Installation: "fixture", Workload: "mcp", Issuer: "issuer", Scope: []string{"ouf.managed-source.preview", "ouf.semantic.discovery"}, TableDiscoveryVersion: 1, TableMandate: true})
+	d.Start.Mandate.StartBinding = base64.RawURLEncoding.EncodeToString(scoped) + "." + strings.Repeat("A", 43)
+	definition := csvObject{"text": "Una sede.", "predicate": "urn:label", "sourceRef": "urn:source", "release": "one", "fileSha256": strings.Repeat("a", 64)}
+	candidate := func(ref string) csvObject {
+		return csvObject{"classRef": ref, "definition": definition, "published": nil, "evidence": []any{}, "gaps": []any{}}
+	}
+	long := "urn:" + strings.Repeat("x", 509)
+	var sent []string
+	run := func(refs ...string) TableWorkResult {
+		t.Helper()
+		var candidates []any
+		for _, ref := range refs {
+			candidates = append(candidates, candidate(ref))
+		}
+		reply := csvObject{"catalogHash": d.CatalogHash, "recommendedRef": refs[0], "candidates": candidates}
+		w := BatchWorker{Manifest: snap, Mandates: csvDispatch{t: t, reply: reply, capture: &sent, BatchMandateGateway: &tableWorkerFixtureGateway{view: d.Start.Mandate.BoundView()}}, Now: func() time.Time { return now }}
+		job := TableWork{Start: d.Start, CatalogHash: d.CatalogHash, Lease: now.Add(BatchLease), Revision: 1, Columns: []TableWorkItem{{Ordinal: -1, State: TableWorkState{Stage: TableRowClasses}}}}
+		res, err := w.tableWork(t.Context(), new(tableWorkerFixtureStore), job, BatchLimits{})
+		if err != nil || len(res) != 1 {
+			t.Fatal(err)
+		}
+		return res[0]
+	}
+	got := run(long, "urn:specimen:Sede")
+	if got.BlockCode != "" || got.RowClass == nil || len(got.RowClass.Candidates) != 1 || got.RowClass.Candidates[0].ClassRef != "urn:specimen:Sede" || got.RowClass.RecommendedRef != "" {
+		t.Fatalf("one candidate stopped the practice %+v", got)
+	}
+	if got = run(long); got.BlockCode != "" || got.RowClass == nil || len(got.RowClass.Candidates) != 0 {
+		t.Fatalf("no way to search again %+v", got)
+	}
+}

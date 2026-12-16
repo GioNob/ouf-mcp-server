@@ -175,7 +175,7 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 		 jsonb_build_object('kind',disposition->'kind','publicationRef',disposition->'publicationRef',
 		   'preferred',case when disposition->>'preferred' is not null then
 		     jsonb_build_object('termRef',disposition#>'{preferred,termRef}','origin',disposition#>'{preferred,origin}',
-		       'verdict',disposition#>'{preferred,verdict}','codelist',disposition#>'{preferred,codelist}') end),
+		       'verdict',disposition#>'{preferred,verdict}','group',disposition#>'{preferred,group}','codelist',disposition#>'{preferred,codelist}') end),
 		 jsonb_build_object('reformulations',work->'reformulations','attempts',work->'attempts','started',work->'started')
 		 from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal<=$2 order by ordinal`, draft.AnalysisID, after)
 		if err != nil {

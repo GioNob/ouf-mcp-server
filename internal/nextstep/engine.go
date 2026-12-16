@@ -416,6 +416,11 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		}
 	} else if !failed && c.ToolName == "urban.object.search" {
 		next = e.apiSearchNext(input, owner, next)
+		if next["reasonCode"] == "NO_OBJECTS" && manifest.RowModelV2Enabled() {
+			// Say the same for every empty search. It must not reveal data
+			// that the person cannot see.
+			next["userMessage"] = csvEmptySearch
+		}
 	}
 	if !failed && obs["schema"] == apiConversation && obs["state"] == "TIME_ZERO_COMPLETE" &&
 		next["action"] == "CALL_TOOL" && next["tool"] == "urban.object.search" {

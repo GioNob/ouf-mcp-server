@@ -18,8 +18,7 @@ type CSVSearchSummary struct {
 }
 
 func (s *CSVSearchSummary) Observe(b *CSVBinding, ordinal int, name string, disposition TableDisposition, remaining int) {
-	_, published := b.csvColumn(disposition)
-	if published {
+	if b.role(disposition, CSVField{}).hasProperty() {
 		s.HasProperty = true
 	} else if b.Searchable(disposition) {
 		s.OpenCount++
@@ -97,9 +96,9 @@ func (s TableWorkState) CSVReformulate(name, intent string, now time.Time, outco
 func (b CSVBinding) combinable(src csvSource, items []TableReviewItem) bool {
 	usable, pairs := 0, int64(1)
 	for _, item := range items {
-		disp, published := b.csvColumn(item.Disposition)
+		disp, _ := b.csvColumn(item.Disposition)
 		col := src.Observed.Columns[item.Name]
-		if !published || disp.Kind == "CODELIST" || col.NullCount != 0 || col.DistinctCount < 2 {
+		if !b.role(item.Disposition, CSVField{}).hasProperty() || disp.Kind == "CODELIST" || col.NullCount != 0 || col.DistinctCount < 2 {
 			continue
 		}
 		usable++
@@ -115,6 +114,5 @@ func (b *CSVBinding) Searchable(d TableDisposition) bool {
 	if d.Kind != "OPEN" && d.Kind != "CANDIDATE" {
 		return false
 	}
-	_, published := b.csvColumn(d)
-	return !published
+	return b.role(d, CSVField{}) == csvNoProperty
 }

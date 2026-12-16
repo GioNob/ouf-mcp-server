@@ -251,6 +251,7 @@ type TableDraft struct {
 	Terms                   *CSVTerms         `json:"-"`
 	CatalogCheck            *CSVCatalogCheck  `json:"-"`
 	CSVPrevious             CSVSearchSummary  `json:"-"`
+	CSVPlan                 *CSVReading       `json:"-"`
 	ProposalKey             string            `json:"proposalKey,omitempty"`
 	CSVState                string            `json:"-"`
 	AnalysisID              string            `json:"analysisId"`
