@@ -11,6 +11,7 @@ import (
 const RowModelSetting = "OUF_ANALYSIS_ROW_MODEL_ENABLED"
 const RowModelV2Setting = "OUF_ANALYSIS_ROW_MODEL_V2_ENABLED"
 const CSVLocalKeySetting = "OUF_ANALYSIS_CSV_LOCAL_KEY_ENABLED"
+const CSVProposeLocal = "PROPOSE_LOCAL"
 
 func CSVLocalKeyEnabled() bool {
 	return RowModelV2Enabled() && strings.EqualFold(os.Getenv(CSVLocalKeySetting), "true")
@@ -128,6 +129,9 @@ func enableRowModel(s *Snapshot) error {
 				}
 				reading["description"] = "Completa csvPlan con una chiave o gruppi. In rettifica rispondi alle segnalazioni con answer."
 				if CSVLocalKeyEnabled() {
+					props["rowAction"] = object{"enum": []string{"PROPOSE", "VERIFY", CSVProposeLocal}}
+					schema["oneOf"] = append(schema["oneOf"].([]object), object{"properties": object{"rowAction": object{"const": CSVProposeLocal}, "expectedRevision": revision}, "required": []string{"rowAction", "csvPlan"}, "maxProperties": 5})
+					c.ResultSemantics += " For PROPOSE_LOCAL only after human confirmation, resend the previous csvPlan unchanged with the offered commandKey. MCP completes and verifies the local key."
 					reading["description"] = reading["description"].(string) + " Cerca prima una proprietà pubblicata. Chiedi alla persona se vuole usare il codice solo per distinguere le righe del file, senza pubblicarlo. Usa LOCAL_KEY solo se lo sceglie. Se esiste un termine verificato, mostra anche la sua definizione e lascia scegliere se pubblicarlo."
 				}
 				props["csvPlan"] = reading

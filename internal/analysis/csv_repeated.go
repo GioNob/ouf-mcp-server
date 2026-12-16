@@ -99,7 +99,7 @@ func (r CSVRevision) nodeChoices(d TableDraft, items []TableReviewItem) *CSVNode
 		}
 		if l.Action != "INCLUDE" {
 			// Even an excluded field can override the draft's reason.
-			fallback, err := csvLeaf(items[i], CSVField{}, false, d.Start.CSV.Pin.AccessPolicyRef)
+			fallback, err := d.Start.CSV.csvLeaf(items[i], CSVField{}, false)
 			if err != nil || fallback["reason"] != l.Reason {
 				plan.Fields[l.Field] = CSVField{Reason: l.Reason}
 			}
@@ -117,7 +117,7 @@ func (r CSVRevision) nodeChoices(d TableDraft, items []TableReviewItem) *CSVNode
 				recordTerms[iri] = true
 				// Omit unchanged default fields to keep the chat command small.
 				if f.Reader == "IDENTITY" && len(f.DependsOn)+len(f.Transformations)+len(f.NativeList)+len(f.Codelist)+len(f.Constructor) == 0 {
-					fallback, err := csvLeaf(items[i], CSVField{}, target["role"] == "IDENTITY", d.Start.CSV.Pin.AccessPolicyRef)
+					fallback, err := d.Start.CSV.csvLeaf(items[i], CSVField{}, target["role"] == "IDENTITY")
 					if err == nil && fallback["reason"] == f.Reason {
 						continue
 					}

@@ -1,0 +1,285 @@
+package kernel
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func csvSearchFixture(t *testing.T) (*workflowServer, context.Context, orchestration.Identity, *csvStore) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(analysis.FileUnitBatchSetting, "true")
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := newWorkflowServer(mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil), snapshot, make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cap := range snapshot.ToolEligible() {
+		if cap.ToolName == "source.analysis.read" || cap.ToolName == "source.analysis.decide" {
+			registerAnalysisTool(s, cap, snapshot, nil)
+		}
+	}
+	s.summaryLimits.BatchMaxResultBytes = 4096
+	id := strings.Repeat("a", 64)
+	i := orchestration.Identity{ServicePrincipalID: "client", PrincipalID: "person", TenantID: "tenant", ActorType: "HUMAN", Delegation: "test"}
+	ctx := context.WithValue(t.Context(), identityKey{}, requestIdentity{Identity: i})
+	start := analysis.BatchStart{ID: id, CSV: &analysis.CSVBinding{}, Mandate: analysis.BatchMandate{State: "PENDING"}}
+	store := &csvStore{batchSDKStore: &batchSDKStore{scope: analysis.IdentityScope(i), start: start}, draft: analysis.TableDraft{AnalysisID: id, ReviewID: uuid.NewString(), Revision: 33, Phase: "DRAFT", RowClass: analysis.TableRowClass{ClassRef: "urn:class"}, Start: start, Created: time.Now()}}
+	return s, ctx, i, store
+}
+
+func testWideLocal(t *testing.T, ctx context.Context, i orchestration.Identity, store *csvStore, c analysis.Coordinator, cmd analysis.CSVCommand) {
+	t.Helper()
+	s, _, _, _ := csvSearchFixture(t)
+	ctx = context.WithValue(ctx, identityKey{}, requestIdentity{Identity: i})
+	store.items[0].Disposition, store.items[2].Disposition = store.items[2].Disposition, store.items[0].Disposition
+	long := strings.Repeat("&", 240)
+	cmd.Reading.Reason = long
+	cmd.Reading.Fields = map[string]analysis.CSVField{}
+	for n := range store.items {
+		item := &store.items[n]
+		item.Search = analysis.TableWorkState{PublishedSearch: true, Reformulations: analysis.MaxColumnReformulations}
+		cmd.Reading.Fields[item.Name] = analysis.CSVField{Reason: long}
+	}
+	_, err := c.CSVStep(ctx, i, store.draft.Start, &cmd)
+	key, ok := err.(*analysis.CSVKeyPropertyError)
+	if !ok || key.LocalPlan == nil || key.OtherPlan != nil || len(key.Search.Open) > 0 {
+		t.Fatal("fixture", err)
+	}
+	want, err := analysis.BuildCSV(store.draft, store.items, *key.LocalPlan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := s.csvStation(ctx, c, i, store.draft.Start, &cmd, nil)
+	body := r.StructuredContent.(nextstep.Object)
+	next := r.Meta[batchNextMeta].(nextstep.Object)
+	if !r.IsError || store.head != nil || !batchFits(body, next, 4096) || next["action"] != "BLOCKED" {
+		t.Fatal("unbounded or automatic")
+	}
+	body["next"] = next
+	r.Meta = nil
+	r = s.finalizeBatch("source.analysis.decide", r)
+	raw, err := json.Marshal(r)
+	var wire nextstep.Object
+	encoded, _ := json.Marshal(ownerObject(r)["next"])
+	if err != nil || len(raw) > 4096 || json.Unmarshal(encoded, &wire) != nil || nextContract(t).Validate(wire) != nil {
+		t.Fatal("invalid confirmation response", err, len(raw))
+	}
+	opt := wire["alternatives"].([]any)[0].(nextstep.Object)
+	args, _ := opt["arguments"].(nextstep.Object)
+	if opt["action"] != "WAIT_FOR_HUMAN" || opt["tool"] != "source.analysis.decide" || args["rowAction"] != "PROPOSE_LOCAL" || args["csvPlan"] != nil || args["commandKey"] == cmd.CommandKey {
+		t.Fatal("lost verified choice", opt)
+	}
+	send := func(plan analysis.CSVReading) *mcp.CallToolResult {
+		args["csvPlan"] = plan
+		raw, _ := json.Marshal(args)
+		var input nextstep.Object
+		if json.Unmarshal(raw, &input) != nil || !s.valid("source.analysis.decide", input) {
+			t.Fatal("invalid confirmation")
+		}
+		return s.decideAnalysisBatch(ctx, c, i, input, raw)
+	}
+	changed := cmd.Reading
+	changed.Reason = "different"
+	if !send(changed).IsError || store.head != nil {
+		t.Fatal("changed reading accepted")
+	}
+	if got := send(cmd.Reading); got.IsError || store.head == nil || store.head.BasisHash != want.BasisHash {
+		t.Fatal("confirmation failed", got.StructuredContent)
+	}
+	if got := send(cmd.Reading); got.IsError || store.head.Revision != want.Revision || store.head.Dispatches != 1 {
+		t.Fatal("confirmation replayed", got.StructuredContent)
+	}
+}
+
+func TestCSVSearchPages(t *testing.T) {
+	s, ctx, i, store := csvSearchFixture(t)
+	id := store.draft.AnalysisID
+	for n := range 1024 {
+		item := analysis.TableReviewItem{Ordinal: n, Name: fmt.Sprintf("colonna_%d", n), Disposition: analysis.TableDisposition{Kind: "OPEN"}, Search: analysis.TableWorkState{Reformulations: 7}}
+		if n == 0 {
+			item.Disposition = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &analysis.PublishedMatch{SemanticID: "urn:property", SemanticVersion: "1", RevisionID: uuid.NewString()}}
+		}
+		if n >= 1 && n <= 8 {
+			item.Search.Reformulations = 0
+		}
+		if n == 1023 {
+			item.Search.SearchedIntents = []string{strings.Repeat("<", 256), strings.Repeat("&", 256)}
+		}
+		store.items = append(store.items, item)
+	}
+	contract := nextContract(t)
+	seen := 0
+	cursor := ""
+	for pages := 0; pages < 1024; pages++ {
+		result := s.readTableMCP(ctx, analysis.Coordinator{Store: store}, i, id, tableDraftView, cursor)
+		body := result.StructuredContent.(nextstep.Object)
+		body["next"] = result.Meta[batchNextMeta]
+		result.Meta = nil
+		result = s.finalizeBatch("source.analysis.read", result)
+		wire, err := json.Marshal(result)
+		if err != nil || result.IsError || len(wire) > 4096 {
+			t.Fatal(seen, len(wire), err, string(wire))
+		}
+		next := checkNext(t, contract, result)
+		draft := ownerObject(result)["tableDraft"].(nextstep.Object)
+		for _, v := range draft["items"].([]any) {
+			if fmt.Sprint(v.(nextstep.Object)["ordinal"]) != fmt.Sprint(seen) {
+				t.Fatal("skipped column", seen)
+			}
+			seen++
+		}
+		if seen == 1024 {
+			if draft["proposalKey"] == nil || next["reasonCode"] != "CSV_PLAN_REQUIRED" {
+				t.Fatal(next)
+			}
+			for _, v := range next["alternatives"].([]any) {
+				o := v.(nextstep.Object)
+				if o["intentHint"] == nil {
+					continue
+				}
+				changes := o["arguments"].(nextstep.Object)["decisions"].([]any)
+				if len(changes) != 8 || changes[0].(nextstep.Object)["ordinal"] != float64(1) {
+					t.Fatal(changes)
+				}
+				return
+			}
+			t.Fatal("lost early search options", next)
+		}
+		if next["tool"] != "source.analysis.read" {
+			t.Fatal(seen, next)
+		}
+		cursor = next["arguments"].(nextstep.Object)["cursor"].(string)
+	}
+	t.Fatal("page loop")
+}
+
+func TestCSVSearchPageCombinations(t *testing.T) {
+	contract := nextContract(t)
+	for _, local := range []string{"false", "true"} {
+		t.Setenv(manifest.CSVLocalKeySetting, local)
+		s, ctx, i, store := csvSearchFixture(t)
+		store.draft.CatalogHash = strings.Repeat("c", 64)
+		store.draft.ProfileRef = &analysis.UnitProfileRef{ProfileID: uuid.NewString(), Version: 1, UnitRef: "table:0", SchemaHash: "sha256:" + strings.Repeat("d", 64)}
+		store.draft.AllowedActions = []string{"patch", "submit"}
+		store.draft.RowClass.ClassRef = "urn:fixture:prisma:Row"
+		store.draft.Start.CSV.Pin.AccessPolicyRef = "urn:ouf:csv:access:v1"
+		// An exhausted class can remain visible in the draft but cannot
+		// displace the final decision, even at the reference length limit.
+		if local == "true" {
+			ref := "urn:" + strings.Repeat("x", 2044)
+			store.draft.RowClass.TriedClasses = []string{ref}
+			store.draft.RowClass.Candidates = []analysis.TableClassCandidate{{ClassRef: ref, Publication: &analysis.PublishedMatch{SemanticID: ref, SemanticVersion: "1", RevisionID: uuid.NewString()}}}
+		}
+		id := store.draft.AnalysisID
+		pub := &analysis.PublishedMatch{SemanticID: "urn:fixture:property", SemanticVersion: "1", RevisionID: uuid.NewString()}
+		recovered := &analysis.TableCandidate{TermRef: pub.SemanticID}
+		recovered.Codelist = &analysis.TableCodelist{Property: pub}
+		states := []analysis.TableDisposition{
+			{Kind: "OPEN"}, {Kind: "CANDIDATE"}, {Kind: "CANDIDATE", Preferred: recovered},
+			{Kind: "PUBLISHED", Publication: pub}, {Kind: "EXCLUDE", Reason: "Esclusa"},
+		}
+		for _, limit := range []int{4096, 8192} {
+			s.summaryLimits.BatchMaxResultBytes = limit
+			for _, exhausted := range []bool{true, false} {
+				for a, first := range states {
+					for b, last := range states {
+						t.Run(fmt.Sprintf("%s/%d/exhausted=%t/%d-%d", local, limit, exhausted, a, b), func(t *testing.T) {
+							store.items = nil
+							for n := range 7 {
+								name := string(rune('A'+n)) + strings.Repeat("&", 23)
+								disp := first
+								if n == 6 {
+									disp = last
+									name = strings.Repeat("<&>\"\\", 30)
+									if a == 0 && b == 0 {
+										name = strings.Repeat("x", 150)
+									}
+								}
+								item := analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp}
+								if exhausted {
+									item.Search.Reformulations = analysis.MaxColumnReformulations
+								}
+								store.items = append(store.items, item)
+							}
+							cursor := ""
+							for page := 0; page < len(store.items); page++ {
+								r := s.readTableMCP(ctx, analysis.Coordinator{Store: store}, i, id, tableDraftView, cursor)
+								body := r.StructuredContent.(nextstep.Object)
+								body["next"] = r.Meta[batchNextMeta]
+								r.Meta = nil
+								r = s.finalizeBatch("source.analysis.read", r)
+								raw, err := json.Marshal(r)
+								if err != nil || r.IsError || len(raw) > limit {
+									t.Fatalf("page %d: %v error=%t bytes=%d", page, err, r.IsError, len(raw))
+								}
+								next := checkNext(t, contract, r)
+								if next["tool"] == "source.analysis.read" {
+									args := next["arguments"].(nextstep.Object)
+									if !s.valid("source.analysis.read", args) {
+										t.Fatal(args)
+									}
+									cursor = args["cursor"].(string)
+									continue
+								}
+								draft := ownerObject(r)["tableDraft"].(nextstep.Object)
+								if a == 2 || a == 3 || b == 2 || b == 3 {
+									if next["reasonCode"] != "CSV_PLAN_REQUIRED" || draft["proposalKey"] == nil {
+										t.Fatal("lost publication", next["reasonCode"])
+									}
+									key := store.items[0].Name
+									if a != 2 && a != 3 {
+										key = store.items[6].Name
+									}
+									args := nextstep.Object{"analysisId": id, "expectedRevision": store.draft.Revision, "commandKey": draft["proposalKey"], "rowAction": "PROPOSE", "csvPlan": analysis.CSVReading{Grain: "unit", Reason: "Chiave", Key: []string{key}}}
+									if !s.valid("source.analysis.decide", args) {
+										t.Fatal("proposal cannot be completed")
+									}
+									args["rowAction"] = "PROPOSE_LOCAL"
+									if s.valid("source.analysis.decide", args) != (local == "true") {
+										t.Fatal("local action switch")
+									}
+									return
+								}
+								if next["reasonCode"] != "CSV_RECORD_PROPERTY_REQUIRED" || draft["proposalKey"] != nil {
+									t.Fatal("false proposal", next["reasonCode"])
+								}
+								opt := next["alternatives"].([]any)[0].(nextstep.Object)
+								if size, _ := json.Marshal(next["userMessage"]); len(size) > 400 {
+									t.Fatalf("escaped message %d bytes", len(size))
+								}
+								if !exhausted && (a <= 1 || b <= 1) {
+									args := opt["arguments"].(nextstep.Object)
+									for _, change := range args["decisions"].([]any) {
+										change.(nextstep.Object)["intent"] = "nuova ricerca"
+									}
+									if opt["intentHint"] == nil || !s.valid("source.analysis.decide", args) {
+										t.Fatal(opt)
+									}
+								} else if opt["action"] != "WAIT_FOR_HUMAN" || !strings.Contains(next["userMessage"].(string), "pubblicare") {
+									t.Fatal(next)
+								}
+								return
+							}
+							t.Fatal("cursor loop")
+						})
+					}
+				}
+			}
+		}
+	}
+}

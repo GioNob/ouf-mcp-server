@@ -241,6 +241,10 @@ const CSVKeyPropertyRequired = "CSV_KEY_PROPERTY_REQUIRED"
 // Keep the diagnostic separate from profile drift. Only the column and
 // executable corrections may leave the authorized snapshot.
 type CSVKeyPropertyError struct {
+	Cause                        error
+	AlternativeFailures          []string
+	Search                       CSVSearchSummary
+	Combinable                   bool
 	Column                       string
 	Ordinal                      int
 	ReviewID, Intent, OtherClass string
@@ -248,36 +252,44 @@ type CSVKeyPropertyError struct {
 	LocalPlan                    *CSVReading
 }
 
-func (*CSVKeyPropertyError) Error() string { return CSVKeyPropertyRequired }
+func (e *CSVKeyPropertyError) Unwrap() error { return e.Cause }
+func (e *CSVKeyPropertyError) Error() string {
+	if e.Cause != nil {
+		return SafeError(e.Cause)
+	}
+	return CSVKeyPropertyRequired
+}
+
+func (e *CSVKeyPropertyError) searchOptions(d TableDraft, items []TableReviewItem) {
+	e.ReviewID = d.ReviewID
+	e.OtherClass = d.CSVAlternativeClass()
+	now := time.Now()
+	for _, item := range items {
+		e.Search.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, item.Search.RemainingSearches(now))
+	}
+}
 
 func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem, reading CSVReading, prev *CSVRevision) {
-	e.ReviewID = d.ReviewID
+	*e = CSVKeyPropertyError{Column: e.Column, Ordinal: e.Ordinal}
+	e.searchOptions(d, items)
 	item := items[e.Ordinal]
+	item.Search.SearchedIntents = item.Search.CSVHistory(item.Name)
 	if d.Start.CSV.allowsLocal() && canChooseLocal(item) {
-		local := reading
-		local.Fields = make(map[string]CSVField, len(reading.Fields)+1)
-		for name, f := range reading.Fields {
-			local.Fields[name] = f
-		}
-		for name := range reading.unresolvedKeys(items) {
-			local.Fields[name] = CSVField{Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}
-		}
-		if _, err := BuildCSV(d, items, local, prev); err == nil {
+		local, changed := reading.withLocalKeys(d.Start.CSV, items)
+		if !changed {
+			e.Cause = ErrLocalKeyInvalid
+		} else if _, err := BuildCSV(d, items, local, prev); err != nil {
+			e.Cause = err
+		} else {
 			e.LocalPlan = &local
 		}
 	}
-	if d.RowClass.ClassRef != "" {
+	if e.Cause == nil && d.RowClass.ClassRef != "" {
 		for _, intent := range []string{"identificativo", "codice identificativo", "identifier"} {
-			if item.Search.CanReformulate(intent, time.Now()) && !strings.EqualFold(intent, ColumnIntent(item.Name)) {
+			if item.Search.CanReformulate(intent, time.Now()) {
 				e.Intent = intent
 				break
 			}
-		}
-	}
-	for _, c := range d.RowClass.Candidates {
-		if c.ClassRef != d.RowClass.ClassRef && d.Start.CSV.UsableClass(c) {
-			e.OtherClass = c.ClassRef
-			break
 		}
 	}
 	// Try one locally unique published field in place of the missing
@@ -286,24 +298,45 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 		return
 	}
 	src := d.Start.CSV.snapshot()
+	e.Combinable = d.Start.CSV.combinable(src, items)
 	for _, candidate := range items {
 		col := src.Observed.Columns[candidate.Name]
-		if candidate.Ordinal == e.Ordinal || candidate.Disposition.Kind != "PUBLISHED" || candidate.Disposition.Publication == nil || col.NullCount != 0 || col.DistinctCount != src.Observed.RowCount {
+		disp, published := d.Start.CSV.csvColumn(candidate.Disposition)
+		if candidate.Ordinal == e.Ordinal || !published || disp.Kind == "CODELIST" || col.NullCount != 0 || col.DistinctCount != src.Observed.RowCount {
 			continue
 		}
 		reading.Key = []string{candidate.Name}
-		if _, err := BuildCSV(d, items, reading, prev); err == nil {
-			e.OtherPlan = &reading
-			break
+		if _, err := BuildCSV(d, items, reading, prev); err != nil {
+			// A later unique column may work. Keep each distinct diagnosis
+			// without copying a rejected plan into the response.
+			if code := SafeError(err); !slices.Contains(e.AlternativeFailures, code) {
+				e.AlternativeFailures = append(e.AlternativeFailures, code)
+			}
+			continue
 		}
+		e.OtherPlan = &reading
+		break
 	}
 }
 
 func csvTarget(node, role, iri string) csvObject {
 	return csvObject{"node": node, "propertyIri": iri, "role": role, "direction": "FORWARD"}
 }
-func csvLeaf(item TableReviewItem, f CSVField, key bool, policy string) (csvObject, error) {
-	d := item.Disposition
+func (b CSVBinding) csvLeaf(item TableReviewItem, f CSVField, key bool) (csvObject, error) {
+	d, published := b.csvColumn(item.Disposition)
+	if d.Kind != item.Disposition.Kind || d.Preferred != item.Disposition.Preferred {
+		if f.Reader != "" && f.Reader != "IDENTITY" || len(f.NativeList)+len(f.Transformations)+len(f.Constructor) > 0 {
+			return nil, ErrCSVVocabulary
+		}
+		if d.Kind == "OPEN" {
+			if len(f.DependsOn) != 0 || f.Node != "" && f.Node != "record" {
+				return nil, ErrCSVVocabulary
+			}
+			f.Reader = ""
+		}
+		f.Reason = d.Reason
+	}
+	policy := b.Pin.AccessPolicyRef
 	label := item.AccessLabel
 	if label == "" {
 		label = "RESTRICTED"
@@ -331,6 +364,10 @@ func csvLeaf(item TableReviewItem, f CSVField, key bool, policy string) (csvObje
 		}
 	}
 	reason := strings.TrimSpace(d.Reason)
+	// Preserve the historical plan digest for untouched drafts without a policy.
+	if reason == "" && d.Kind == "OPEN" && (policy != "" || item.Search.Reformulations > 0) {
+		reason = CSVUnmatchedReason
+	}
 	if reason == "" {
 		reason = d.ReasonCode
 	}
@@ -354,7 +391,11 @@ func csvLeaf(item TableReviewItem, f CSVField, key bool, policy string) (csvObje
 			continue
 		}
 		seen[a.TermRef] = true
-		alternatives = append(alternatives, csvObject{"target": csvTarget(f.Node, role, a.TermRef), "fact": item.Name, "scope": "LOT", "unknown": "Compatibilità da verificare", "reason": "Alternativa della discovery " + strings.Join(a.ReasonCodes, ", ")})
+		why := "Alternativa della discovery " + strings.Join(a.ReasonCodes, ", ")
+		if d.Kind == "OPEN" && (policy != "" || item.Search.Reformulations > 0) {
+			why = "La ricerca non ha confermato questa corrispondenza."
+		}
+		alternatives = append(alternatives, csvObject{"target": csvTarget(f.Node, role, a.TermRef), "fact": item.Name, "scope": "LOT", "unknown": "Compatibilità da verificare", "reason": why})
 	}
 	leaf["alternatives"] = alternatives
 	if len(f.NativeList) != 0 && previewObject(f.NativeList)["kind"] == "LIST" {
@@ -373,7 +414,7 @@ func csvLeaf(item TableReviewItem, f CSVField, key bool, policy string) (csvObje
 	switch d.Kind {
 	case "CODELIST":
 		c := d.Preferred
-		if key || c == nil || c.Codelist == nil || !c.Codelist.Executable() || len(f.Codelist) == 0 {
+		if key || !published || len(f.Codelist) == 0 {
 			return nil, ErrProfile
 		}
 		list := c.Codelist
@@ -390,7 +431,7 @@ func csvLeaf(item TableReviewItem, f CSVField, key bool, policy string) (csvObje
 			reason = "Vocabolario controllato verificato dalla discovery."
 		}
 	case "PUBLISHED", "NATIVE_KEY":
-		if d.Publication == nil {
+		if !published {
 			return nil, ErrProfile
 		}
 		if reason == "" {
@@ -414,10 +455,7 @@ func csvLeaf(item TableReviewItem, f CSVField, key bool, policy string) (csvObje
 			leaf["transformations"] = f.Transformations
 		}
 		leaf["target"] = csvTarget(f.Node, role, d.Publication.SemanticID)
-		if c := d.Preferred; c != nil {
-			if c.Verdict != "FIT" || c.TermRef != d.Publication.SemanticID || c.Origin.TermRef != d.Publication.RevisionID {
-				return nil, ErrProfile
-			}
+		if d.Preferred != nil {
 			leaf["evidenceRefs"] = []string{"file", fmt.Sprintf("assessment-%d", item.Ordinal)}
 		}
 	case "EXCLUDE", "OPEN", "CANDIDATE", "PROPOSE":
@@ -446,13 +484,27 @@ func (b CSVBinding) OriginalProperty(c TableCandidate, sources []TableWorkOption
 	return nil
 }
 
+// csvColumn resolves only the evidence available before a reading is supplied.
+// Key suitability and the reading's own value maps still need BuildCSV.
+func (b CSVBinding) csvColumn(d TableDisposition) (TableDisposition, bool) {
+	d = b.originalValue(d)
+	switch d.Kind {
+	case "PUBLISHED", "NATIVE_KEY":
+		p, c := d.Publication, d.Preferred
+		return d, p != nil && b.accepts(*p) && (c == nil || c.Verdict == "FIT" && c.TermRef == p.SemanticID && c.Origin.TermRef == p.RevisionID)
+	case "CODELIST":
+		c := d.Preferred
+		return d, c != nil && c.Codelist != nil && c.Codelist.Executable() && b.accepts(*c.Codelist.Property)
+	}
+	return d, false
+}
+
 // An unclassified vocabulary is not evidence for a concept or a value map.
 // Keep only the published property and pass it through the ordinary final
 // publication check. Work on a copy so the discovery checkpoint is intact.
-func (b CSVBinding) originalValue(item TableReviewItem) TableReviewItem {
-	d := &item.Disposition
+func (b CSVBinding) originalValue(d TableDisposition) TableDisposition {
 	if len(b.Pin.Classifications) > 0 || d.Kind == "EXCLUDE" || d.Kind != "CODELIST" && (d.Preferred == nil || d.Preferred.Codelist == nil) {
-		return item
+		return d
 	}
 	if d.Publication == nil && d.Preferred != nil && d.Preferred.Codelist != nil {
 		p := d.Preferred.Codelist.Property
@@ -464,11 +516,11 @@ func (b CSVBinding) originalValue(item TableReviewItem) TableReviewItem {
 	if d.Publication == nil {
 		d.Kind = "OPEN"
 		d.Reason = "Destinazione da chiarire, vocabolario non ancora verificato. Il valore resta nel file originale."
-		return item
+		return d
 	}
 	d.Kind = "PUBLISHED"
 	d.Reason = "Valore originale, vocabolario non ancora verificato."
-	return item
+	return d
 }
 
 // BuildCSV uses the complete private checkpoint in ordinal order, never a
@@ -570,21 +622,7 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			}
 			continue
 		}
-		original := b.originalValue(item)
-		if original.Disposition.Kind != item.Disposition.Kind || original.Disposition.Preferred != item.Disposition.Preferred {
-			if field.Reader != "" && field.Reader != "IDENTITY" || len(field.NativeList)+len(field.Transformations)+len(field.Constructor) > 0 {
-				return out, ErrCSVVocabulary
-			}
-			if original.Disposition.Kind == "OPEN" {
-				if len(field.DependsOn) != 0 || field.Node != "" && field.Node != "record" {
-					return out, ErrCSVVocabulary
-				}
-				field.Reader = ""
-			}
-			field.Reason = original.Disposition.Reason
-		}
-		item = original
-		leaf, err := csvLeaf(item, field, keys[item.Name], b.Pin.AccessPolicyRef)
+		leaf, err := b.csvLeaf(item, field, keys[item.Name])
 		if err != nil {
 			return out, err
 		}

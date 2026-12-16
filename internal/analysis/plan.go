@@ -429,7 +429,7 @@ func ValidateID(id string) error {
 func SafeError(err error) string {
 	var key *CSVKeyPropertyError
 	if errors.As(err, &key) {
-		return CSVKeyPropertyRequired
+		return key.Error()
 	}
 	var rejected rowRejection
 	if errors.As(err, &rejected) && rowReasonCode.MatchString(rejected.code) {

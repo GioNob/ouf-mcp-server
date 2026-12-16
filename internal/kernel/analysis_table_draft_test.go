@@ -302,7 +302,9 @@ func TestTableDraftStatusFitsWithMaximumClassRefs(t *testing.T) {
 	for _, phase := range []string{"CLASS_CHOICE", "DRAFT"} {
 		draft.Phase = phase
 		draft.RowClass.ClassRef = "urn:record"
-		draft.Items = []analysis.TableItem{{Name: "field"}}
+		draft.Items = []analysis.TableItem{{Name: "field", Disposition: analysis.TableDisposition{
+			Kind: "PUBLISHED", Publication: &analysis.PublishedMatch{SemanticID: "urn:fixture:field", SemanticVersion: "1", RevisionID: uuid.NewString()},
+		}}}
 		next := server.tableNext(ctx, draft)
 		opts, _ := next["alternatives"].([]nextstep.Object)
 		if len(opts) == 0 {

@@ -17,8 +17,37 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 
 	var key *analysis.CSVKeyPropertyError
 	if cmd != nil && errors.As(err, &key) {
-		body := nextstep.Object{"analysisId": id, "code": key.Error(), "column": key.Column, "ordinal": key.Ordinal, "retryable": false}
-		next := s.engine(ctx).CSVKeyDecision(*cmd, key)
+		body := nextstep.Object{"analysisId": id, "code": key.Error(), "retryable": false}
+		if key.Cause == nil {
+			body["column"], body["ordinal"] = key.Column, key.Ordinal
+		}
+		if len(key.AlternativeFailures) > 0 {
+			body["alternativeFailures"] = key.AlternativeFailures
+		}
+		engine := s.engine(ctx)
+		next := engine.CSVKeyDecision(*cmd, key, false)
+		// A correction can echo a very wide plan. Never truncate a command
+		// or lose the diagnosis and the bounded search decision with it.
+		limit := min(s.batchPageBytes(), analysis.BatchMaxResultBytes)
+		if !batchFits(body, next, limit) {
+			compact := *key
+			compact.OtherPlan = nil
+			next = engine.CSVKeyDecision(*cmd, &compact, false)
+			if !batchFits(body, next, limit) {
+				compact.Intent = ""
+				if len(compact.Search.Open) > 0 {
+					compact.OtherClass = ""
+				}
+				if key.Cause == nil {
+					body["column"] = batchTextPrefix(key.Column, 80)
+				}
+				next = engine.CSVKeyDecision(*cmd, &compact, true)
+				if !batchFits(body, next, limit) {
+					compact.OtherClass = ""
+					next = engine.CSVKeyDecision(*cmd, &compact, true)
+				}
+			}
+		}
 		result := localBatchResult(body, next)
 		result.IsError = true
 		return result

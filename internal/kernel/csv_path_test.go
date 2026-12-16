@@ -51,8 +51,14 @@ func (s *csvStore) ReadTableDraft(ctx context.Context, scope analysis.Scope, id,
 		d.CSVState = s.head.State
 	}
 	if d.Phase == "DRAFT" && limit > 0 {
+		d.Counts.Total = len(s.items)
+		if after >= 0 && after+limit >= len(s.items) {
+			for _, item := range s.items[:after+1] {
+				d.CSVPrevious.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, item.Search.RemainingSearches(time.Now()))
+			}
+		}
 		for _, item := range s.items[after+1 : min(len(s.items), after+1+limit)] {
-			d.Items = append(d.Items, analysis.TableItem{Ordinal: item.Ordinal, Name: item.Name, Disposition: item.Disposition})
+			d.Items = append(d.Items, analysis.TableItem{Ordinal: item.Ordinal, Name: item.Name, Disposition: item.Disposition, RemainingAttempts: item.Search.RemainingSearches(time.Now()), SearchedIntents: item.Search.CSVHistory(item.Name)})
 		}
 	}
 	return d, nil
@@ -60,6 +66,33 @@ func (s *csvStore) ReadTableDraft(ctx context.Context, scope analysis.Scope, id,
 
 func (s *csvStore) ApplyTableCommand(_ context.Context, scope analysis.Scope, id, _, _ string, cmd analysis.TableCommand, _ time.Time) (analysis.TableReceipt, error) {
 	d := &s.draft
+	if s.searchHit != nil && cmd.Choice == nil && scope == s.scope && id == d.AnalysisID && cmd.Revision == d.Revision {
+		var outcomes []analysis.TableChangeOutcome
+		if len(cmd.Changes) == 0 {
+			return analysis.TableReceipt{}, analysis.ErrInvalid
+		}
+		for _, c := range cmd.Changes {
+			if c.Action != "REFORMULATE" || c.Ordinal == nil || c.Intent == "" {
+				return analysis.TableReceipt{}, analysis.ErrInvalid
+			}
+			item := &s.items[*c.Ordinal]
+			out := analysis.TableChangeOutcome{Ordinal: *c.Ordinal, Status: "RECORDED"}
+			item.Search = item.Search.CSVReformulate(item.Name, c.Intent, time.Now(), &out)
+			outcomes = append(outcomes, out)
+			if out.Status == "REJECTED" {
+				continue
+			}
+			if item.Search.Stage != analysis.BatchPublished {
+				return analysis.TableReceipt{}, analysis.ErrInvalid
+			}
+			if item.Name == "sigla" && c.Intent == "abbreviazione" {
+				item.Disposition = analysis.TableDisposition{Kind: "PUBLISHED", Publication: s.searchHit}
+			}
+			item.Search.PublishedSearch = true
+		}
+		d.Revision++
+		return analysis.TableReceipt{AnalysisID: id, ReviewID: d.ReviewID, Revision: d.Revision, Phase: d.Phase, Outcomes: outcomes}, nil
+	}
 	if scope != s.scope || id != d.AnalysisID || cmd.Revision != d.Revision || cmd.Choice == nil || (cmd.Choice.Action != "ABSTAIN" && (cmd.Choice.Action != "SELECT" || cmd.Choice.ClassRef != d.RowClass.Candidates[0].ClassRef)) {
 		return analysis.TableReceipt{}, analysis.ErrConflict
 	}
@@ -69,20 +102,27 @@ func (s *csvStore) ApplyTableCommand(_ context.Context, scope analysis.Scope, id
 	return analysis.TableReceipt{AnalysisID: id, ReviewID: d.ReviewID, Revision: d.Revision, Phase: d.Phase}, nil
 }
 
-func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *analysis.CSVPin, header []string, class, prop analysis.PublishedMatch, scopes []string) {
+func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *analysis.CSVPin, header []string, class, prop analysis.PublishedMatch, scopes []string, scenario string) {
+	search := strings.HasPrefix(scenario, "search")
 	synctest.Test(t, func(t *testing.T) {
 		type obj = nextstep.Object
 		p.EligibleFrom = time.Now().Add(-time.Hour)
 		store.draft.RowClass = analysis.TableRowClass{Candidates: []analysis.TableClassCandidate{{ClassRef: class.SemanticID, Publication: &class}}}
 		for n, name := range header {
 			disp := analysis.TableDisposition{Kind: "OPEN"}
-			if n == 0 {
+			if n == 0 && !search {
 				disp = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &prop}
 			}
 			store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp})
 		}
 		if p.HasColumnAccess() {
 			store.items[1].Search.PublishedSearch = true
+		}
+		if search {
+			store.searchHit = &prop
+			for i := range store.items {
+				store.items[i].Search.PublishedSearch = true
+			}
 		}
 		base := svc.Gateway
 		issued := time.Now()
@@ -255,6 +295,13 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 				t.Fatalf("step %d %s: %v %v", n, tool, err, res)
 			}
 			body := ownerObject(res)
+			if search && proposals == 1 {
+				if tool != "source.analysis.decide" || store.items[0].Search.Reformulations != 1 {
+					t.Fatal("proposal without search")
+				}
+				session.Close()
+				return
+			}
 			if p.HasColumnAccess() && proposals == 1 {
 				if tool != "source.analysis.decide" || store.head == nil || !strings.Contains(string(store.head.Basis), "LOCAL_KEY") || strings.Contains(string(store.head.Basis), "discarded") {
 					t.Fatal("missing local choice")
@@ -286,7 +333,18 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 				for _, v := range options {
 					opt := v.(obj)
 					tool := opt["tool"].(string)
-					if schemas[tool] == nil || schemas[tool].Validate(opt["arguments"]) != nil {
+					args := opt["arguments"].(obj)
+					if opt["intentHint"] != nil {
+						raw, _ := json.Marshal(args)
+						args = nil
+						if err := json.Unmarshal(raw, &args); err != nil {
+							t.Fatal(err)
+						}
+						for _, v := range args["decisions"].([]any) {
+							v.(obj)["intent"] = "riferimento"
+						}
+					}
+					if schemas[tool] == nil || schemas[tool].Validate(args) != nil {
 						t.Fatal("unusable alternative", opt)
 					}
 				}
@@ -295,6 +353,69 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 					t.Fatal("no current draft", step)
 				}
 				switch step["reasonCode"] {
+				case "CSV_RECORD_PROPERTY_REQUIRED":
+					if !search {
+						t.Fatal(step)
+					}
+					items := draft["items"].([]any)
+					// The search-only path takes every step from the SDK. The rejection
+					// variants also exercise a client that sends an early proposal.
+					if _, ok := draft["proposalKey"]; ok {
+						t.Fatal("empty draft offered proposal")
+					}
+					steps := []obj{step}
+					if scenario != "search" {
+						probe := obj{"analysisId": body["analysisId"], "expectedRevision": body["revision"], "commandKey": uuid.NewString(), "rowAction": "PROPOSE", "csvPlan": obj{"grain": "unit", "key": []any{items[0].(obj)["name"]}, "reason": "Identità della riga"}}
+						rejected, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.decide", Arguments: probe})
+						if err != nil || !rejected.IsError {
+							t.Fatal("accepted empty draft", err)
+						}
+						failure := ownerObject(rejected)
+						if p.HasColumnAccess() && failure["code"] != "CSV_RECORD_PROPERTY_REQUIRED" || !p.HasColumnAccess() && failure["code"] != "CSV_KEY_PROPERTY_REQUIRED" {
+							t.Fatal(failure)
+						}
+						steps = append(steps, failure["next"].(obj))
+					}
+					for _, next := range steps {
+						raw, _ := json.Marshal(next)
+						var checked obj
+						if json.Unmarshal(raw, &checked) != nil || contract.Validate(checked) != nil {
+							t.Fatal(next)
+						}
+						step = nil
+						for _, v := range checked["alternatives"].([]any) {
+							opt := v.(obj)
+							if opt["intentHint"] != nil && opt["tool"] == "source.analysis.decide" {
+								step = opt
+								break
+							}
+						}
+						if step == nil {
+							t.Fatal("no search", next)
+						}
+					}
+					a := step["arguments"].(obj)
+					var changes []obj
+					for _, v := range a["decisions"].([]any) {
+						change := v.(obj)
+						if change["action"] != "REFORMULATE" || change["intent"] != nil {
+							t.Fatal(change)
+						}
+						name := items[int(change["ordinal"].(float64))].(obj)["name"]
+						switch name {
+						case "sigla":
+							change["intent"] = "abbreviazione"
+						case "voce":
+							change["intent"] = "elemento"
+						default:
+							continue
+						}
+						changes = append(changes, change)
+					}
+					if len(changes) != 2 {
+						t.Fatal("missing columns", changes)
+					}
+					a["decisions"] = changes
 				case "TABLE_ROW_CLASS_REQUIRED":
 					index, want := 0, "SELECT"
 					if !abstained {
@@ -310,6 +431,37 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 						selected = true
 					}
 				case "CSV_PLAN_REQUIRED":
+					if search {
+						items := draft["items"].([]any)
+						if items[0].(obj)["disposition"].(obj)["kind"] != "PUBLISHED" || items[2].(obj)["remainingAttempts"] != json.Number("6") {
+							t.Fatal(items)
+						}
+						if scenario == "search-local" {
+							// A repeated term is rejected with the complete column history.
+							var opt obj
+							for _, o := range options {
+								if o.(obj)["intentHint"] != nil {
+									opt = o.(obj)
+								}
+							}
+							a := opt["arguments"].(obj)
+							a["decisions"] = []obj{{"ordinal": items[2].(obj)["ordinal"], "action": "REFORMULATE", "intent": "  ELEMENTO "}}
+							res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: opt["tool"].(string), Arguments: a})
+							if err != nil || res.IsError {
+								t.Fatal(err, res)
+							}
+							out := ownerObject(res)["decisions"].([]any)[0].(obj)
+							history, _ := out["searchedIntents"].([]any)
+							if out["status"] != "REJECTED" || out["reasonCode"] != "CSV_SEARCH_REPEATED" || len(history) != 2 || history[0] != "voce" || history[1] != "elemento" {
+								t.Fatal(out)
+							}
+							if checkNext(t, contract, res)["tool"] != "source.analysis.read" {
+								t.Fatal(res)
+							}
+							session.Close()
+							return
+						}
+					}
 					name := draft["items"].([]any)[0].(obj)["name"]
 					reading := obj{"grain": "unit", "reason": "Identità della riga", "key": []any{name}}
 					if feedback {
@@ -317,7 +469,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 						reading["answer"] = "Precisato il significato della riga."
 					}
 					step = obj{"tool": "source.analysis.decide", "arguments": obj{"analysisId": body["analysisId"], "expectedRevision": body["revision"], "commandKey": draft["proposalKey"], "rowAction": "PROPOSE", "csvPlan": reading}}
-					if !feedback {
+					if !feedback && !search {
 						other := class
 						other.SemanticID += "Other"
 						other.RevisionID = uuid.NewString()
@@ -345,6 +497,15 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 						for _, alt := range fix["alternatives"].([]any) {
 							opt := alt.(obj)
 							a := opt["arguments"].(obj)
+							if opt["intentHint"] != nil {
+								for _, v := range a["decisions"].([]any) {
+									change := v.(obj)
+									if change["intent"] != nil {
+										t.Fatal(change)
+									}
+									change["intent"] = "riferimento"
+								}
+							}
 							if opt["tool"] != "source.analysis.decide" || schemas["source.analysis.decide"].Validate(a) != nil || a["expectedRevision"] != float64(store.draft.Revision) || a["analysisId"] != body["analysisId"] || a["commandKey"] == draft["proposalKey"] {
 								t.Fatal(opt)
 							}
@@ -498,6 +659,9 @@ func checkCSVContinuations(t *testing.T, schemas map[string]*jsonschema.Resolved
 				opt := value.(obj)
 				tool, _ := opt["tool"].(string)
 				if tool == "" && opt["action"] == "WAIT_FOR_HUMAN" && opt["userMessage"] != "" {
+					continue
+				}
+				if opt["intentHint"] != nil {
 					continue
 				}
 				if schemas[tool] == nil || schemas[tool].Validate(opt["arguments"]) != nil {

@@ -60,6 +60,7 @@ type TableClassCandidate struct {
 }
 
 type TableRowClass struct {
+	TriedClasses   []string              `json:"triedClasses,omitempty"`
 	Candidates     []TableClassCandidate `json:"candidates"`
 	RecommendedRef string                `json:"recommendedRef,omitempty"`
 	ClassRef       string                `json:"classRef,omitempty"`
@@ -232,6 +233,7 @@ type TableDisposition struct {
 }
 
 type TableItem struct {
+	SearchedIntents   []string          `json:"searchedIntents,omitempty"`
 	Ordinal           int               `json:"ordinal"`
 	Name              string            `json:"name"`
 	DataType          string            `json:"dataType"`
@@ -243,6 +245,7 @@ type TableItem struct {
 }
 
 type TableDraft struct {
+	CSVPrevious             CSVSearchSummary  `json:"-"`
 	ProposalKey             string            `json:"proposalKey,omitempty"`
 	CSVState                string            `json:"-"`
 	AnalysisID              string            `json:"analysisId"`
@@ -311,9 +314,11 @@ type TableReceipt struct {
 }
 
 type TableChangeOutcome struct {
-	Ordinal    int    `json:"ordinal"`
-	Status     string `json:"status"`
-	ReasonCode string `json:"reasonCode,omitempty"`
+	HistoryInDraft  bool     `json:"historyInDraft,omitempty"`
+	SearchedIntents []string `json:"searchedIntents,omitempty"`
+	Ordinal         int      `json:"ordinal"`
+	Status          string   `json:"status"`
+	ReasonCode      string   `json:"reasonCode,omitempty"`
 }
 
 type TableStore interface {
@@ -343,13 +348,13 @@ type TableWorkItem struct {
 }
 
 type TableWorkState struct {
+	SearchedIntents     []string          `json:"searchedIntents,omitempty"`
 	PublishedSearch     bool              `json:"publishedSearch,omitempty"`
 	AssessmentRevision  int64             `json:"assessmentRevision,omitempty"`
 	AssessmentDigest    string            `json:"assessmentDigest,omitempty"`
 	AssessmentPending   bool              `json:"assessmentPending,omitempty"`
 	Stage               string            `json:"stage"`
 	Attempts            int               `json:"attempts"`
-	ConsecutiveFailures int               `json:"consecutiveFailures,omitempty"`
 	Started             time.Time         `json:"started,omitzero"`
 	RequestID           string            `json:"requestId,omitempty"`
 	RequestHash         string            `json:"requestHash,omitempty"`
@@ -361,6 +366,7 @@ type TableWorkState struct {
 	Sources             []TableWorkOption `json:"sources,omitempty"`
 	Options             []TableWorkOption `json:"options,omitempty"`
 	Assessments         []TableCandidate  `json:"assessments,omitempty"`
+	ConsecutiveFailures int               `json:"consecutiveFailures,omitempty"`
 }
 
 type TableWorkOption struct {

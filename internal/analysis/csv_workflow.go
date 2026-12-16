@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -268,7 +269,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	}
 	var intent string
 	if cmd != nil {
-		if cmd.Action != "PROPOSE" || cmd.AnalysisID != s.ID || !CanonicalUUID(cmd.CommandKey) {
+		if cmd.Action != "PROPOSE" && !(cmd.Action == manifest.CSVProposeLocal && s.CSV.allowsLocal()) || cmd.AnalysisID != s.ID || !CanonicalUUID(cmd.CommandKey) {
 			return zero, ErrInvalid
 		}
 		if cmd.Reading.Dataset != "" {
@@ -320,11 +321,25 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if cmd.ExpectedRevision != d.Revision {
 				return zero, ErrConflict
 			}
-			rev, e := BuildCSV(d, items, cmd.Reading, prev)
+			// Bind replay to the submitted reading. Derive local fields only
+			// for a fresh command on the exact revision the person confirmed.
+			reading := cmd.Reading
+			if cmd.Action == manifest.CSVProposeLocal {
+				var changed bool
+				reading, changed = reading.withLocalKeys(s.CSV, items)
+				if !changed {
+					return zero, ErrLocalKeyInvalid
+				}
+			}
+			rev, e := BuildCSV(d, items, reading, prev)
 			if e != nil {
 				var key *CSVKeyPropertyError
 				if errors.As(e, &key) {
 					key.alternatives(d, items, cmd.Reading, prev)
+				} else if errors.Is(e, ErrRecordPropertyRequired) {
+					key = &CSVKeyPropertyError{Cause: e}
+					key.searchOptions(d, items)
+					return zero, key
 				}
 				return zero, e
 			}
@@ -772,7 +787,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 					continue
 				}
 			}
-			item = s.CSV.originalValue(item)
+			item.Disposition = s.CSV.originalValue(item.Disposition)
 			if local && item.Disposition.Kind != "CODELIST" && (item.Disposition.Kind != "PUBLISHED" || item.Disposition.Publication == nil || item.Disposition.Publication.SemanticID != frozen.Plan.Leaves[n].Target["propertyIri"]) {
 				return CSVRevision{}, ErrProfile
 			}
