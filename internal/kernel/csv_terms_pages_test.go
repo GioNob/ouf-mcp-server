@@ -209,7 +209,7 @@ func TestCSVClassRefusalKeepsTheSearch(t *testing.T) {
 	raw, _ := json.Marshal(args)
 	for _, phase := range []string{"CLASS_CHOICE", "DRAFT"} {
 		store.draft.Phase = phase
-		for _, refusal := range []error{analysis.ErrCSVClassNotOffered, analysis.ErrCSVClassReason} {
+		for _, refusal := range []error{analysis.ErrCSVClassNotOffered, analysis.ErrCSVClassReason, analysis.ErrCSVClassRepeated} {
 			r := s.tableDecide(ctx, analysis.Coordinator{Store: classRefusal{store, refusal}}, i, store.draft.Start, args, raw)
 			if !r.IsError || ownerObject(r)["code"] != refusal.Error() || ownerObject(r)["analysisId"] != store.draft.AnalysisID {
 				t.Fatal(phase, ownerObject(r))

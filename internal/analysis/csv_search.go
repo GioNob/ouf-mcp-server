@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -46,6 +47,31 @@ func (d TableDraft) CSVAlternativeClass() string {
 func (d TableDraft) CSVClassSearch() bool {
 	return manifest.CSVMissingTermsEnabled() && d.Start.CSV != nil && (d.Phase == "CLASS_CHOICE" || d.Phase == "DRAFT") &&
 		!d.AdoptionPending && (d.Terms == nil || !d.Terms.Active()) && (d.CSVState == "" || CSVEditable(d.CSVState))
+}
+
+// The class with this name is already offered. Without it the search may run
+// again: only the owner knows whether the catalog has changed since.
+func (r TableRowClass) Repeated(hint string) bool {
+	return r.HintExact && strings.EqualFold(NormalizeBatchIntent(r.Hint), NormalizeBatchIntent(hint))
+}
+
+// Semantic marks the class whose name or IRI is exactly the hint. The offer
+// can also show it by itself, for an owner that does not mark it yet.
+func (c TableClassCandidate) namedBy(hint string) bool {
+	compact := func(s string) string {
+		return strings.ToLower(strings.NewReplacer(" ", "", "_", "", "-", "", ".", "").Replace(s))
+	}
+	local := c.ClassRef[strings.LastIndexAny(c.ClassRef, "/#:")+1:]
+	if name := compact(hint); name != "" && (name == compact(c.ClassRef) || name == compact(local) || name == compact(c.Meaning())) {
+		return true
+	}
+	return slices.ContainsFunc(c.Evidence, func(raw json.RawMessage) bool {
+		var e struct {
+			Code    string
+			Details struct{ Match string }
+		}
+		return json.Unmarshal(raw, &e) == nil && e.Code == "HINT_CLASS_LABEL" && e.Details.Match == "EXACT"
+	})
 }
 
 const CSVUnmatchedReason = "Non ho trovato una proprietà adatta. I dati restano nel file."

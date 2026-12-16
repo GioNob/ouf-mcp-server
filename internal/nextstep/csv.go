@@ -291,6 +291,35 @@ func WithoutClassSearch(next Object) bool {
 	return true
 }
 
+const csvClassMissing = " Scegline una solo se descrive la riga. Altrimenti usa parole diverse o cerca il nome con semantic.search. Se la classe manca nel catalogo, deve aggiungerla il responsabile del catalogo."
+
+// csvClassQuestion tells what became of the words of the person.
+func csvClassQuestion(r analysis.TableRowClass, msg string) string {
+	if r.Hint == "" || r.HintExact {
+		return msg
+	}
+	return "Che cosa rappresenta una riga? Nessuna classe offerta si chiama «" + cutRunes(r.Hint, 90) + "»." + csvClassMissing
+}
+
+func cutRunes(s string, limit int) string {
+	if r := []rune(s); len(r) > limit {
+		return string(r[:limit]) + "…"
+	}
+	return s
+}
+
+// csvClassLabel adds the IRI when the definitions alone look the same.
+func csvClassLabel(offered []analysis.TableClassCandidate, c analysis.TableClassCandidate) string {
+	label := c.Meaning()
+	if slices.ContainsFunc(offered, func(o analysis.TableClassCandidate) bool {
+		return o.ClassRef != c.ClassRef && strings.EqualFold(o.Meaning(), label)
+	}) {
+		ref := []rune(c.ClassRef)
+		label = cutRunes(label, 120) + " (" + string(ref[max(0, len(ref)-200):]) + ")"
+	}
+	return label
+}
+
 // CSVClassRefused keeps the practice on its current draft after a class
 // outside the offered list or a reason that cannot start a search.
 func (e Engine) CSVClassRefused(d analysis.TableDraft, code string) Object {
@@ -300,6 +329,9 @@ func (e Engine) CSVClassRefused(d analysis.TableDraft, code string) Object {
 	msg := "La classe indicata non è tra quelle offerte. La bozza è rimasta invariata. Posso ripetere la ricerca con il nome o la descrizione di ciò che rappresenta la riga."
 	if code == analysis.ErrCSVClassReason.Error() {
 		msg = fmt.Sprintf("Per ripetere la ricerca serve una descrizione della riga, al massimo %d byte. La bozza è rimasta invariata.", manifest.CSVClassReasonBytes)
+	}
+	if code == analysis.ErrCSVClassRepeated.Error() {
+		msg = "Ho già cercato la classe con queste parole ed è tra quelle offerte. La bozza è rimasta invariata. Rileggila per sceglierla, oppure cerca con parole diverse."
 	}
 	read := alternative("source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, code, "Rileggi la bozza per scegliere tra le classi offerte.")
 	return draftDecision(code, msg, append(e.draftClassSearch(d, nil, code), read))
@@ -566,7 +598,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 		}
 		label := "Seleziona questa interpretazione se corrisponde al significato della riga."
 		if manifest.CSVMissingTermsEnabled() {
-			label = c.Meaning()
+			label = csvClassLabel(d.RowClass.Candidates, c)
 			if c.Publication == nil {
 				label += " Questo termine richiederà approvazione nella THS."
 			}
@@ -579,11 +611,14 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 			if d.RowClass.Reason == analysis.CSVCandidateRefused {
 				msg = "Il servizio semantico ha rifiutato la ricerca della classe, ma il catalogo non è cambiato. Ripeti la ricerca con il nome dell’oggetto o dell’evento che la riga rappresenta."
 			}
-			return draftDecision(code, msg, e.draftClassSearch(d, nil, code))
+			return draftDecision(code, csvClassQuestion(d.RowClass, msg), e.draftClassSearch(d, nil, code))
 		}
 		return ManualBlock("CSV_CLASS_UNAVAILABLE", "Non ho trovato una classe pubblicata adatta. Chiedi al responsabile del catalogo di verificare la definizione della riga.", "HUMAN_THS")
 	}
 	msg := "Che cosa rappresenta una riga della tabella? Confronto la risposta con le interpretazioni disponibili."
+	if manifest.CSVMissingTermsEnabled() {
+		msg = csvClassQuestion(d.RowClass, msg)
+	}
 	if more {
 		msg += " La bozza ne elenca altre."
 	}

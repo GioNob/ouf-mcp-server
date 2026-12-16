@@ -567,7 +567,7 @@ func (s *workflowServer) tableDecide(ctx context.Context, c analysis.Coordinator
 	cmd := envelope.TableCommand
 	cmd.Changes, cmd.Action = envelope.Decisions, "decide"
 	receipt, err := store.ApplyTableCommand(ctx, scope, start.ID, "", s.manifestChecksum, cmd, time.Now())
-	if errors.Is(err, analysis.ErrCSVClassNotOffered) || errors.Is(err, analysis.ErrCSVClassReason) {
+	if errors.Is(err, analysis.ErrCSVClassNotOffered) || errors.Is(err, analysis.ErrCSVClassReason) || errors.Is(err, analysis.ErrCSVClassRepeated) {
 		// The refused command left the draft and its revision unchanged.
 		code := err.Error()
 		result := localBatchResult(nextstep.Object{"analysisId": start.ID, "retryable": false, "code": code}, s.engine(ctx).CSVClassRefused(d, code))

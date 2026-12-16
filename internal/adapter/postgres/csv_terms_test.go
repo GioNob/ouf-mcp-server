@@ -235,7 +235,21 @@ func TestCSVTermsPostgresClassRefusals(t *testing.T) {
 	if err = s.FinishTableWork(ctx, job, []analysis.TableWorkResult{empty}, now); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_class=jsonb_set(row_class,'{hint}',row_work->'intent') where analysis_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	// The missing class may have been added since: the draft cannot know.
 	after := read()
+	if _, err = apply(uuid.NewString(), after.Revision, search); err != nil || read().Phase != "ROW_CLASSES" {
+		t.Fatal("same words refused on a catalog that may have changed", err)
+	}
+	if _, err = s.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='DRAFT',due_at=null,pending=0,row_class=jsonb_build_object('hint',row_work->'intent','hintExact',true,'candidates','[]'::jsonb) where analysis_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	after = read()
+	if _, err = apply(uuid.NewString(), after.Revision, analysis.TableClassChoice{Action: "ABSTAIN", Reason: "  " + strings.ToUpper(search.Reason)}); after.RowClass.Hint != search.Reason || !errors.Is(err, analysis.ErrCSVClassRepeated) || read().Revision != after.Revision {
+		t.Fatal("repeated search", after.RowClass.Hint, err)
+	}
 	if after.Phase != "DRAFT" || !after.CSVClassSearch() || after.Items[0].Disposition.Kind != "OPEN" || after.Items[1].Disposition.Kind != "EXCLUDE" || after.Items[1].Disposition.Reason != "scelta della persona" {
 		t.Fatal("lost the exclusion after an empty search", after.Phase, after.Items)
 	}

@@ -238,10 +238,16 @@ func TestCSVUnusableClassDoesNotStopTheOthers(t *testing.T) {
 	scoped, _ := json.Marshal(BatchStartBinding{Installation: "fixture", Workload: "mcp", Issuer: "issuer", Scope: []string{"ouf.managed-source.preview", "ouf.semantic.discovery"}, TableDiscoveryVersion: 1, TableMandate: true})
 	d.Start.Mandate.StartBinding = base64.RawURLEncoding.EncodeToString(scoped) + "." + strings.Repeat("A", 43)
 	definition := csvObject{"text": "Una sede.", "predicate": "urn:label", "sourceRef": "urn:source", "release": "one", "fileSha256": strings.Repeat("a", 64)}
+	var evidence csvObject
 	candidate := func(ref string) csvObject {
-		return csvObject{"classRef": ref, "definition": definition, "published": nil, "evidence": []any{}, "gaps": []any{}}
+		c := csvObject{"classRef": ref, "definition": definition, "published": nil, "evidence": []any{}, "gaps": []any{}}
+		if evidence != nil && ref == "urn:specimen:Albero" {
+			c["evidence"] = []any{evidence}
+		}
+		return c
 	}
 	long := "urn:" + strings.Repeat("x", 509)
+	state := TableWorkState{Stage: TableRowClasses}
 	var sent []string
 	run := func(refs ...string) TableWorkResult {
 		t.Helper()
@@ -251,7 +257,7 @@ func TestCSVUnusableClassDoesNotStopTheOthers(t *testing.T) {
 		}
 		reply := csvObject{"catalogHash": d.CatalogHash, "recommendedRef": refs[0], "candidates": candidates}
 		w := BatchWorker{Manifest: snap, Mandates: csvDispatch{t: t, reply: reply, capture: &sent, BatchMandateGateway: &tableWorkerFixtureGateway{view: d.Start.Mandate.BoundView()}}, Now: func() time.Time { return now }}
-		job := TableWork{Start: d.Start, CatalogHash: d.CatalogHash, Lease: now.Add(BatchLease), Revision: 1, Columns: []TableWorkItem{{Ordinal: -1, State: TableWorkState{Stage: TableRowClasses}}}}
+		job := TableWork{Start: d.Start, CatalogHash: d.CatalogHash, Lease: now.Add(BatchLease), Revision: 1, Columns: []TableWorkItem{{Ordinal: -1, State: state}}}
 		res, err := w.tableWork(t.Context(), new(tableWorkerFixtureStore), job, BatchLimits{})
 		if err != nil || len(res) != 1 {
 			t.Fatal(err)
@@ -262,6 +268,28 @@ func TestCSVUnusableClassDoesNotStopTheOthers(t *testing.T) {
 	if got.BlockCode != "" || got.RowClass == nil || len(got.RowClass.Candidates) != 1 || got.RowClass.Candidates[0].ClassRef != "urn:specimen:Sede" || got.RowClass.RecommendedRef != "" {
 		t.Fatalf("one candidate stopped the practice %+v", got)
 	}
+	// The class named by the person comes first and survives the cut to three.
+	for _, exact := range []bool{true, false} {
+		state = TableWorkState{Stage: TableRowClasses, Intent: "Albero monumentale"}
+		details := csvObject{"hint": state.Intent}
+		if exact {
+			details["match"] = "EXACT"
+		}
+		evidence = csvObject{"code": "HINT_CLASS_LABEL", "details": details}
+		got = run("urn:specimen:Albero", "urn:specimen:Via", "urn:specimen:Comune", "urn:specimen:Sito", "urn:specimen:Cap")
+		if c := got.RowClass; c == nil || len(c.Candidates) != 3 || c.Candidates[0].ClassRef != "urn:specimen:Albero" || c.ClassRef != "" || c.Hint != state.Intent || c.HintExact != exact || c.Repeated(" albero  MONUMENTALE ") != exact || c.Repeated("albero") {
+			t.Fatalf("lost the person's class %+v", got)
+		}
+	}
+	// An older Semantic does not mark the match: the offer itself shows it.
+	evidence = nil
+	for hint, exact := range map[string]bool{"urn:specimen:AlberoMonumentale": true, "albero monumentale": true, "AlberoMonumentale": true, "una sede": true, "Albero": false, "un albero monumentale": false, "Via Roma": false} {
+		state.Intent = hint
+		if c := run("urn:specimen:Via", "urn:specimen:AlberoMonumentale").RowClass; c == nil || c.HintExact != exact {
+			t.Errorf("%q: %+v", hint, c)
+		}
+	}
+	state = TableWorkState{Stage: TableRowClasses}
 	if got = run(long); got.BlockCode != "" || got.RowClass == nil || len(got.RowClass.Candidates) != 0 {
 		t.Fatalf("no way to search again %+v", got)
 	}

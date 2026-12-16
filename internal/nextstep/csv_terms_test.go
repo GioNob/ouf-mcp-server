@@ -211,3 +211,51 @@ func TestCSVLocalTermRefused(t *testing.T) {
 		t.Fatal(string(raw))
 	}
 }
+
+// A name without an exact class must lead somewhere else than the same search,
+// and two classes with one definition must stay distinguishable.
+func TestCSVClassHintSaysWhatToDo(t *testing.T) {
+	for _, key := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting} {
+		t.Setenv(key, "true")
+	}
+	engine := Engine{Valid: func(string, Object) bool { return true }, CommandKey: func(string, Object, Object, Object) string { return uuid.NewString() }}
+	long := "urn:" + strings.Repeat("x", 480) + ":"
+	for _, classes := range [][]string{nil, {"urn:uno:Farmacia", "urn:due:Farmacia", "urn:Via"}, {long + "a", long + "b", "urn:c", "urn:d"}} {
+		for _, hint := range []string{"", "Farmacia", strings.Repeat("è", 80), strings.Repeat("a", manifest.CSVClassReasonBytes)} {
+			for _, exact := range []bool{false, true} {
+				d := analysis.TableDraft{AnalysisID: strings.Repeat("c", 64), ReviewID: "review", Phase: "CLASS_CHOICE", Revision: 2, Start: analysis.BatchStart{CSV: &analysis.CSVBinding{}}}
+				d.RowClass.Hint, d.RowClass.HintExact = hint, exact
+				for n, ref := range classes {
+					text := strings.Repeat("Luogo di vendita. ", 20)
+					if n > 1 {
+						text = ref
+					}
+					definition, _ := json.Marshal(Object{"text": text})
+					d.RowClass.Candidates = append(d.RowClass.Candidates, analysis.TableClassCandidate{ClassRef: ref, Published: json.RawMessage("null"), Definition: definition})
+				}
+				for _, next := range []Object{engine.CSVDecision(d), engine.CSVClassRefused(d, analysis.ErrCSVClassRepeated.Error())} {
+					msg := next["userMessage"].(string)
+					if (next["reasonCode"] == "TABLE_ROW_CLASS_REQUIRED") != (msg != "" && !strings.Contains(msg, "Ho già cercato")) || len([]rune(msg)) > 400 || !classSearchReason(next) {
+						t.Fatal(msg)
+					}
+					told := strings.Contains(msg, "responsabile del catalogo")
+					if want := !exact && hint != "" && !strings.Contains(msg, "Ho già cercato"); told != want {
+						t.Fatal(hint, exact, msg)
+					}
+					for _, o := range next["alternatives"].([]Object) {
+						if len([]rune(o["userMessage"].(string))) > 400 {
+							t.Fatal("label too long")
+						}
+					}
+				}
+				if len(classes) > 0 {
+					options := engine.CSVDecision(d)["alternatives"].([]Object)
+					a, b := options[0]["userMessage"].(string), options[1]["userMessage"].(string)
+					if a == b || !strings.Contains(a, classes[0][len(classes[0])-5:]) || strings.Contains(options[2]["userMessage"].(string), "(") {
+						t.Fatal("same label", a, b)
+					}
+				}
+			}
+		}
+	}
+}

@@ -346,6 +346,10 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		}
 		reply.TriedClasses = nil
 		reply.State, reply.ClassRef, reply.Reason = "", "", ""
+		reply.Hint, reply.HintExact = "", false
+		if liveCSV(csv) && col.State.Intent != "" {
+			reply.Hint, reply.HintExact = col.State.Intent, slices.ContainsFunc(reply.Candidates, func(c TableClassCandidate) bool { return c.namedBy(col.State.Intent) })
+		}
 		if liveCSV(csv) && job.ClassRef != "" && slices.ContainsFunc(reply.Candidates, func(c TableClassCandidate) bool { return c.ClassRef == job.ClassRef }) {
 			reply.State, reply.ClassRef = "SELECT", job.ClassRef
 		}

@@ -391,6 +391,9 @@ func applyTableClass(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft,
 		if hint == "" || len(hint) > manifest.CSVClassReasonBytes {
 			return analysis.ErrCSVClassReason
 		}
+		if draft.RowClass.Repeated(hint) {
+			return analysis.ErrCSVClassRepeated
+		}
 		draft.Phase, draft.Due, draft.Counts.Pending, draft.RowClass = "ROW_CLASSES", now, draft.Counts.Total, analysis.TableRowClass{}
 		_, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=jsonb_set(row_work,'{intent}',to_jsonb($2::text)) where analysis_id=$1`, draft.AnalysisID, hint)
 		return err

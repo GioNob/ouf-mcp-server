@@ -80,7 +80,7 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 	if d.RowClass.ClassRef != "" && rejected[d.RowClass.ClassRef] {
 		for _, c := range d.RowClass.Candidates {
 			if !rejected[c.ClassRef] && d.Start.CSV.UsableClass(c) {
-				add(Object{"rowClassChoice": Object{"action": "SELECT", "classRef": c.ClassRef}}, c.Meaning())
+				add(Object{"rowClassChoice": Object{"action": "SELECT", "classRef": c.ClassRef}}, csvClassLabel(d.RowClass.Candidates, c))
 				break
 			}
 		}
