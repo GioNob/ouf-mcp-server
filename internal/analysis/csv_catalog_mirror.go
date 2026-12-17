@@ -22,8 +22,16 @@ type csvCatalogMirror struct {
 func (j *CSVTerms) noteCatalogGaps(current csvCatalogPath) {
 	f := j.Frontier
 	for _, t := range f.Seeds {
-		for _, target := range t.Definition.DomainRefs {
-			if !ValidCSVClassIRI(target) || current.contains(f.Root, target) || f.Destination != "" && target != f.Destination {
+		targets := t.Definition.DomainRefs
+		if dest := f.Destination; dest != "" {
+			via := t.inheritedVia(dest)
+			if !slices.Contains(targets, dest) && (via == "" || !slices.Contains(targets, via)) {
+				continue
+			}
+			targets = []string{dest}
+		}
+		for _, target := range targets {
+			if !ValidCSVClassIRI(target) || current.contains(f.Root, target) {
 				continue
 			}
 			found := slices.ContainsFunc(f.Queue, func(path csvCatalogPath) bool {
@@ -62,6 +70,7 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 	if m.Gap == len(f.Gaps) {
 		f.Options = f.Options[m.OptionsStart:]
 		f.Checked = 0
+		f.PlanIndex = 0
 		j.orderCatalogOptions()
 		j.transitionTerms(assessCatalog)
 		return nil

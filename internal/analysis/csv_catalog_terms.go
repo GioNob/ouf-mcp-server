@@ -32,6 +32,13 @@ type csvCatalogTerm struct {
 
 func (t csvCatalogTerm) reviewable() bool { return strings.TrimSpace(t.Label["it"]) != "" }
 
+func (t csvCatalogTerm) inheritedVia(domain string) string {
+	if ValidCSVClassIRI(t.ApplicableVia) && t.ApplicableVia != domain {
+		return t.ApplicableVia
+	}
+	return ""
+}
+
 func (t csvCatalogTerm) publication() PublishedMatch {
 	return PublishedMatch{SemanticID: t.SemanticID, SemanticVersion: t.SemanticVersion, RevisionID: t.RevisionID, PublicationSetID: t.PublicationSetID}
 }
@@ -109,6 +116,7 @@ type csvCatalogFrontier struct {
 	Probes                           []csvCatalogProbe
 	Ancestors                        map[string][]string
 	Head, Probe, Seed, Checked       int
+	PlanIndex                        int
 	Direct, Truncated, SeedTruncated bool
 	Options                          []csvCatalogOption
 	Fits                             []csvCatalogFit
@@ -165,7 +173,7 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 		return ErrConflict
 	}
 	if j.Stage == "SEARCH" && f.Seed < len(f.Queries) {
-		probe := csvCatalogProbe{Query: f.Queries[f.Seed], Type: "PROPERTY"}
+		probe := csvCatalogProbe{Query: f.Queries[f.Seed], Type: "PROPERTY", Domain: f.Destination}
 		terms, err := j.readCatalog(probe, search)
 		if err != nil {
 			return err
@@ -231,7 +239,7 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 			continue
 		}
 		j.rememberCatalogTerm(term)
-		if via := term.ApplicableVia; ValidCSVClassIRI(via) && via != current.Class && !slices.Contains(f.Ancestors[current.Class], via) {
+		if via := term.inheritedVia(current.Class); via != "" && !slices.Contains(f.Ancestors[current.Class], via) {
 			if f.Ancestors == nil {
 				f.Ancestors = map[string][]string{}
 			}

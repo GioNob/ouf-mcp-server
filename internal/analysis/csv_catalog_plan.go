@@ -196,29 +196,36 @@ func (j *CSVTerms) catalogAssessStep(d TableDraft, items []TableReviewItem, asse
 		trialItems := slices.Clone(items)
 		trialItems[j.Index].Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &c}
 		trial := *j
-		trial.Command.Reading = plans[0].Reading
+		if f.PlanIndex < 0 || f.PlanIndex >= len(plans) {
+			return ErrConflict
+		}
+		plan := plans[f.PlanIndex]
+		trial.Command.Reading = plan.Reading
 		fresh, fit, err := assess(trial, trialItems)
 		if err != nil {
 			return err
 		}
-		f.Checked++
 		j.CatalogChecks++
-		if fit && fresh.Group == nil && fresh.Codelist == nil && !j.refuses(fresh) {
-			for _, plan := range plans {
-				if plan.Reading.repeats(items, item, fresh.TermRef) {
-					continue
-				}
-				plan.Candidate = fresh
-				plan.Path = option.Path
-				plan.Reading = CSVReading{}
-				plan.Label = j.catalogOptionMeaning(option)
-				f.Fits = append(f.Fits, plan)
-			}
+		f.PlanIndex++
+		if f.PlanIndex == len(plans) {
+			f.Checked++
+			f.PlanIndex = 0
+		}
+		if j.CatalogChecks == csvCatalogCheckLimit && f.Checked < len(f.Options) {
+			f.Truncated = true
+		}
+		if fit && fresh.Group == nil && fresh.Codelist == nil && !j.refuses(fresh) && !plan.Reading.repeats(items, item, fresh.TermRef) {
+			plan.Candidate = fresh
+			plan.Path = option.Path
+			plan.Reading = CSVReading{}
+			plan.Label = j.catalogOptionMeaning(option)
+			f.Fits = append(f.Fits, plan)
 		}
 		return nil
 	}
 	f.Truncated = f.Truncated || f.Checked < len(f.Options)
 	if f.Direct && len(f.Fits) == 0 {
+		f.PlanIndex = 0
 		f.Direct, f.Head, f.Probe, f.Checked, f.Options = false, 0, 0, 0, nil
 		f.Truncated = f.Truncated || f.SeedTruncated
 		j.transitionTerms(expandCatalog)

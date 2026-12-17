@@ -12,6 +12,59 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestCatalogPlansVerifiedSeparately(t *testing.T) {
+	d, items, _ := csvFixture(t)
+	items = items[:1]
+	d.RowClass.ClassRef = "urn:fixture:Root"
+	path := []csvCatalogHop{{"urn:fixture:link", "urn:fixture:Place"}}
+	r := CSVReading{Fields: map[string]CSVField{"other": {Node: "common"}}, Nodes: json.RawMessage(`[
+		{"id":"common","parent":"record","path":[{"propertyIri":"urn:fixture:link","classIri":"urn:fixture:Place","direction":"FORWARD","key":[]}]}
+	]`)}
+	pub := items[0].Disposition.Publication
+	f := &csvCatalogFrontier{Options: []csvCatalogOption{{Path: path, Property: TableWorkOption{TermRef: pub.SemanticID, Publication: pub}}}}
+	j := CSVTerms{Command: CSVCommand{Reading: r}, Frontier: f}
+	var nodes []string
+	assess := func(trial CSVTerms, rows []TableReviewItem) (TableCandidate, bool, error) {
+		node := trial.Command.Reading.Fields[items[0].Name].Node
+		nodes = append(nodes, node)
+		c := *rows[0].Disposition.Preferred
+		c.SubjectRef = node
+		return c, node != "common", nil
+	}
+	for n := 0; n < 2 && f.Checked == 0; n++ {
+		if err := j.catalogAssessStep(d, items, assess); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(nodes) != 2 || nodes[0] != "common" || nodes[1] == "common" || j.CatalogChecks != 2 ||
+		len(f.Fits) != 1 || f.Fits[0].Node != nodes[1] || f.Fits[0].Candidate.SubjectRef != nodes[1] {
+		t.Fatal(nodes, j.CatalogChecks, f.Fits)
+	}
+}
+
+func TestCatalogGapAcceptsInheritedDomain(t *testing.T) {
+	const root, dest, parent = "urn:fixture:Root", "urn:fixture:C", "urn:fixture:A"
+	d, items, _ := csvFixture(t)
+	d.RowClass.ClassRef = root
+	term := testCSVTermDetail(*items[0].Disposition.Publication, "PROPERTY", "Prova")
+	term.Definition.DomainRefs = []string{parent}
+	f := &csvCatalogFrontier{Root: root, Destination: dest, Ordinal: items[0].Ordinal, Queries: []string{"prova"}}
+	j := CSVTerms{Stage: "SEARCH", Frontier: f}
+	err := j.catalogSearchStep(d, items[0], func(args csvObject) ([]csvCatalogTerm, error) {
+		if args["domain"] == dest {
+			term.ApplicableVia = parent
+		}
+		return []csvCatalogTerm{term}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.noteCatalogGaps(csvCatalogPath{Class: root})
+	if len(f.Gaps) != 1 || f.Gaps[0].Path[0].Class != dest {
+		t.Fatal(f.Gaps)
+	}
+}
+
 func TestCSVCatalogFrontierKeepsAlternativePaths(t *testing.T) {
 	const root, mid, last = "urn:fixture:Root", "urn:fixture:Place", "urn:fixture:Position"
 	const left, right, onward, back = "urn:fixture:left", "urn:fixture:right", "urn:fixture:onward", "urn:fixture:back"
