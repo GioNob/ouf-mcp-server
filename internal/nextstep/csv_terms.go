@@ -89,6 +89,10 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 	if code == "NO_FIT_CANDIDATE" {
 		return e.csvMissingProperties(d)
 	}
+	linked := code == analysis.CSVLinkedChoice
+	if linked {
+		msg = "L’oggetto collegato ha più proprietà adatte a questa colonna. Chiedi alla persona quale ne descrive il significato."
+	}
 	for _, item := range d.Items {
 		if code == "CSV_TERMS_REJECTED" {
 			if !affected[item.Ordinal] {
@@ -103,13 +107,15 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 		change := func(v Object, label string) { v["ordinal"] = ordinal; add(Object{"decisions": []Object{v}}, label) }
 		for _, a := range item.Disposition.Alternatives {
 			if j.Search != nil {
-				if _, ok := j.SelectFIT(*j.Search, a.AssessRef, e.clock()); !ok {
+				if _, ok := j.SelectFIT(*j.Search, ordinal, a.AssessRef, e.clock()); !ok {
 					continue
 				}
 			}
-			if a.Verdict == "FIT" && e.clock().Before(a.ExpiresAt) && !rejected[a.TermRef] && !slices.ContainsFunc(a.Terms, func(t analysis.CSVTerm) bool { return rejected[t.SemanticID] }) {
+			if a.Verdict == "FIT" && (linked || e.clock().Before(a.ExpiresAt)) && !rejected[a.TermRef] && !slices.ContainsFunc(a.Terms, func(t analysis.CSVTerm) bool { return rejected[t.SemanticID] }) {
 				change(Object{"action": "ADOPT", "assessRef": a.AssessRef}, "Valuta la proprietà alternativa "+a.TermRef)
-				break
+				if !linked || len(options) == 3 {
+					break
+				}
 			}
 		}
 		if j.IsKey(item.Name) {
@@ -118,7 +124,7 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 			}
 		} else {
 			change(Object{"action": "EXCLUDE", "reason": "La proprietà non è disponibile e la colonna non serve al modello."}, "Escludi questa colonna solo se non serve al modello. Il motivo sarà visibile nella THS.")
-			if item.RemainingAttempts > 0 {
+			if item.RemainingAttempts > 0 && len(options) < 4 {
 				options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, []int{ordinal}))
 			}
 		}
@@ -129,6 +135,10 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 	}
 	return draftDecision(code, msg, options)
 }
+
+// csvLinkedExample completes the previous plan. The letters stand for the terms
+// that the agent finds in the catalog. An empty key keeps one object per row.
+const csvLinkedExample = `Se la colonna descrive un altro oggetto, riproponi csvPlan con il nodo e la colonna agganciata: "nodes":[{"id":"n1","parent":"record","portion":"","reason":"…","evidenceRefs":["file"],"path":[{"propertyIri":"P","classIri":"C","direction":"FORWARD","key":[],"optionalKey":false}]}], "fields":{"colonna":{"node":"n1"}}. P collega la riga, C è la classe. Con key vuota c’è un oggetto per riga.`
 
 // csvMissingProperties takes one decision for all the columns without a
 // property, at most eight at a time. The message names exactly the columns
@@ -153,15 +163,23 @@ func (e Engine) csvMissingProperties(d analysis.TableDraft) Object {
 	if key != "" {
 		msg = "La colonna " + csvColumnNames([]string{key}, 1) + " distingue le righe ma non ha una proprietà adatta. "
 	}
-	const more = " Posso anche cercare con altre parole."
+	more := ""
+	switch {
+	case len(open) > 0 && len(search) > 0:
+		more = " Oppure cerco altre parole o le aggancio a un oggetto collegato."
+	case len(open) > 0:
+		more = " Oppure le aggancio a un oggetto collegato."
+	case len(search) > 0:
+		more = " Posso anche cercare con altre parole."
+	}
 	if len(open) > 0 {
 		var exclude []Object
 		text, names := "", ""
 		for n, item := range open[:min(len(open), analysis.BatchMaxItems)] {
 			name := strings.Join(strings.Fields(item.Name), " ")
-			if n == 0 && utf8.RuneCountInString(name) > 120 {
+			if n == 0 && utf8.RuneCountInString(name) > 100 {
 				// The position identifies a name that no message can hold.
-				name = fmt.Sprintf("%s… (colonna %d)", string([]rune(name)[:100]), item.Ordinal+1)
+				name = fmt.Sprintf("%s… (colonna %d)", string([]rune(name)[:80]), item.Ordinal+1)
 			}
 			if n > 0 {
 				names += ", "
@@ -184,9 +202,13 @@ func (e Engine) csvMissingProperties(d analysis.TableDraft) Object {
 			options = append(options, alternative(tool, args, code, "Lascia fuori solo le colonne indicate, se la persona conferma."))
 		}
 	}
+	msg += more
 	if len(search) > 0 {
-		msg += more
 		options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, search))
+	}
+	if len(open) > 0 {
+		args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "rowAction": "PROPOSE", "commandKey": e.CSVPlanKey(d)}
+		options = append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": csvLinkedExample})
 	}
 	options = e.draftClassSearch(d, options, code)
 	if len(options) == 0 {

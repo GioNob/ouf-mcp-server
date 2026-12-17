@@ -232,7 +232,13 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 			if definitionConflict(response.Problem) {
 				return TableCandidate{}, definitionDiffers{ErrTableAssessBindingStale}
 			}
+			if p := response.Problem; p != nil && p.ConflictReason == "CANDIDATE_EXPIRED" {
+				return TableCandidate{}, candidateExpired{ErrTableAssessBindingStale}
+			}
 			return TableCandidate{}, ErrTableAssessBindingStale
+		}
+		if p := response.Problem; p != nil && (p.Code == "CANDIDATE_EXPIRED" || p.ConflictReason == "CANDIDATE_EXPIRED") {
+			return TableCandidate{}, candidateExpired{err}
 		}
 		return TableCandidate{}, err
 	}

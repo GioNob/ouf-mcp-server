@@ -24,6 +24,7 @@ const (
 	noFit
 	unprovenTerm
 	stillRefused
+	severalFits
 	contextEmpty
 	contextCollected
 	adoptedTerm
@@ -234,6 +235,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		if event == pinAssess {
 			j.Stage, j.Index = "ASSESS", 0
 			j.Refreshed = map[int]TableCandidate{}
+			j.Tried, j.Fits = 0, nil
 		}
 	case fitChoice:
 		if stage != "ASSESS" {
@@ -249,8 +251,8 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		if event == needContext {
 			j.Stage, j.Index = "CONTEXT", j.Added
 		}
-	case noFit, unprovenTerm, stillRefused:
-		if stage != "PIN" && stage != "ASSESS" {
+	case noFit, unprovenTerm, stillRefused, severalFits:
+		if stage != "ASSESS" && (stage != "PIN" || event == severalFits) {
 			return rejectEvent
 		}
 		j.Stage, j.Reason = "CHANGE", "NO_FIT_CANDIDATE"
@@ -258,6 +260,8 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 			j.Reason, j.Index = "CSV_TERM_PROOF_REQUIRED", -1
 		} else if event == stillRefused {
 			j.Reason = "CSV_TERMS_REJECTED"
+		} else if event == severalFits {
+			j.Reason = CSVLinkedChoice
 		}
 	case continuePage:
 		if stage != "CHECK" && stage != "REVIEW" {

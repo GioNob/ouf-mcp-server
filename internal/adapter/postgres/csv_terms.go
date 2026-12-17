@@ -65,7 +65,7 @@ func (s *Store) SaveCSVTerms(ctx context.Context, scope analysis.Scope, sum stri
 				return err
 			}
 		}
-		j.Refreshed = nil
+		j.Refreshed, j.Linked = nil, nil
 	}
 	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set csv_terms=$2,row_class=$3,catalog_hash=$4 where analysis_id=$1`, id, j, head.RowClass, head.CatalogHash)
 	if err != nil {

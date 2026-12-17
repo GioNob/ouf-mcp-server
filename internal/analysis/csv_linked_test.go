@@ -1,0 +1,372 @@
+package analysis
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
+)
+
+// linkedWorld is a small ontology. Each property belongs to one class and each
+// link leads to another. The simulated owner proves a path step by step.
+type linkedWorld struct {
+	root, key string
+	columns   [2]linkedColumn
+}
+
+type linkedColumn struct {
+	name, link, class string
+	found             []string // terms of the first search, in order
+	fits              []string // the ones that belong to class
+}
+
+func linkedWorlds() map[string]linkedWorld {
+	return map[string]linkedWorld{
+		"luogo": {"urn:l:Luogo", "urn:l:codice", [2]linkedColumn{
+			{"via", "urn:l:haIndirizzo", "urn:l:Indirizzo", []string{"urn:l:testoLibero", "urn:l:indirizzoCompleto"}, []string{"urn:l:indirizzoCompleto"}},
+			{"lat", "urn:l:haGeometria", "urn:l:Geometria", []string{"urn:l:latitudine"}, []string{"urn:l:latitudine"}}}},
+		"evento": {"urn:e:Evento", "urn:e:numero", [2]linkedColumn{
+			{"sala", "urn:e:siTiene", "urn:e:Sede", []string{"urn:e:nomeSede"}, []string{"urn:e:nomeSede"}},
+			{"ente", "urn:e:organizzatoDa", "urn:e:Ente", []string{"urn:e:nota", "urn:e:ragioneSociale"}, []string{"urn:e:ragioneSociale"}}}},
+		"scuola": {"urn:s:Scuola", "urn:s:meccanografico", [2]linkedColumn{
+			{"posta", "urn:s:haContatto", "urn:s:Contatto", []string{"urn:s:email"}, []string{"urn:s:email"}},
+			{"preside", "urn:s:direttaDa", "urn:s:Persona", []string{"urn:s:nomeCompleto"}, []string{"urn:s:nomeCompleto"}}}},
+	}
+}
+
+type linkedRun struct {
+	c      Coordinator
+	store  *liveStore
+	i      orchestration.Identity
+	cmd    *CSVCommand
+	step   func(*CSVCommand) (CSVRevision, error)
+	paths  []string
+	active map[string]PublishedMatch
+	refuse func(term string) *orchestration.GatewayResponse
+}
+
+func linkedPlan(w linkedWorld, items []TableReviewItem, key string) CSVReading {
+	var nodes []string
+	fields := map[string]CSVField{}
+	for n, c := range w.columns {
+		id := fmt.Sprintf("n%d", n+1)
+		nodes = append(nodes, fmt.Sprintf(`{"id":%q,"parent":"record","portion":"","reason":"Oggetto collegato.","evidenceRefs":["file"],"path":[{"propertyIri":%q,"classIri":%q,"direction":"FORWARD","key":%s,"optionalKey":false}]}`, id, c.link, c.class, key))
+		fields[items[n+1].Name] = CSVField{Node: id}
+	}
+	return CSVReading{Grain: "Una riga per oggetto", Reason: "Il codice distingue le righe.", Key: []string{items[0].Name}, Nodes: json.RawMessage("[" + strings.Join(nodes, ",") + "]"), Fields: fields}
+}
+
+func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
+	t.Helper()
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	d, items, snap, i, ctx := interactiveCSV(t)
+	i.Scopes = append(i.Scopes, csvRead, csvOpen, csvReview)
+	d.Start.Authority = BatchAuthorityBinding(i)
+	src := previewObject(d.Start.CSV.Source)
+	projection, observed := src["projection"].(csvObject), src["observed"].(csvObject)
+	for n, name := range []string{"codice", w.columns[0].name, w.columns[1].name} {
+		for _, section := range []csvObject{projection, observed} {
+			columns := section["columns"].(csvObject)
+			columns[name] = columns[items[n].Name]
+			delete(columns, items[n].Name)
+		}
+		projection["header"].([]any)[n] = name
+		items[n].Name = name
+	}
+	// The first column tells the rows apart. The others repeat.
+	for n, item := range items {
+		column := observed["columns"].(csvObject)[item.Name].(csvObject)
+		column["nullCount"], column["distinctCount"] = json.Number("0"), observed["rowCount"]
+		if n > 0 {
+			column["distinctCount"] = json.Number("1")
+		}
+	}
+	src["schemaHash"], _ = rowHash(csvObject{"schemaVersion": src["schemaVersion"], "projection": projection})
+	d.Start.CSV.Pin.ProfileHash, _ = rowHash(src)
+	d.Start.CSV.Source, _ = json.Marshal(src)
+	d.Start.CSV.Pin.AccessPolicyRef = testPolicy
+	pin := d.Start.CSV.Pin
+	run := &linkedRun{i: i, active: map[string]PublishedMatch{}}
+	publish := func(id string) {
+		run.active[id] = PublishedMatch{SemanticID: id, SemanticVersion: "1.0.0", RevisionID: uuid.NewString(), PublicationSetID: pin.Catalog.PublicationSetID}
+	}
+	publish(w.root)
+	publish(w.key)
+	for _, c := range w.columns {
+		for _, term := range c.found {
+			publish(term)
+		}
+		if published {
+			publish(c.link)
+			publish(c.class)
+		}
+	}
+	root := run.active[w.root]
+	d.RowClass = TableRowClass{ClassRef: w.root, State: "SELECT", Candidates: []TableClassCandidate{{ClassRef: w.root, Definition: json.RawMessage(`{"text":"Un oggetto."}`), Publication: &root, Published: publicationJSON(root)}}}
+	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+	d.Start.Epoch = decisionEpoch(bridge.decision)
+	job := TableWork{ClassRef: w.root, Start: d.Start, CatalogHash: d.CatalogHash}
+	incompatible := func() csvObject {
+		return csvObject{"verdict": "INCOMPATIBLE", "assessRef": uuid.NewString(), "bindingHash": Digest(w.root), "expiresAt": time.Now().UTC().Add(time.Hour), "gaps": []string{"DOMAIN"}, "reasonCodes": []string{"DOMAIN_MISMATCH"}}
+	}
+	for n := range items {
+		terms, raw := []string{w.key}, []byte(nil)
+		if n > 0 {
+			terms = w.columns[n-1].found
+		}
+		var res TableWorkResult
+		state := TableWorkState{Stage: TableAssess, Started: time.Now()}
+		for _, term := range terms {
+			p := run.active[term]
+			state.Options = append(state.Options, TableWorkOption{TermRef: term, Publication: &p})
+		}
+		state.Sources = slices.Clone(state.Options)
+		for range terms {
+			if raw, _ = json.Marshal(liveAssessment(w.root, w.key, run.active)); n > 0 {
+				raw, _ = json.Marshal(incompatible())
+			}
+			if res = tableAssessResult(job, TableWorkItem{Ordinal: n, State: state}, raw, time.Now()); res.BlockCode != "" {
+				t.Fatal(res.BlockCode)
+			}
+			state = res.State
+		}
+		if n > 0 {
+			// The wider discovery found nothing else.
+			res.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE", Alternatives: state.Assessments}
+		}
+		items[n].Search, items[n].Disposition, items[n].InvalidCount = state, res.Disposition, new(int64)
+	}
+	run.store = &liveStore{draft: d, items: items}
+	run.cmd = &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: linkedPlan(w, items, "[]")}
+	bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		switch {
+		case r.RowOperation == orchestration.RowPin:
+			return liveResponse(pin), nil
+		case r.CapabilityID == csvRead:
+			return liveResponse(csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef, "profileHash": pin.ProfileHash, "version": d.Start.CSV.PracticeVersion, "lockVersion": d.Start.CSV.PracticeVersion, "revision": 0, "state": "PINNED", "next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}), nil
+		case r.CapabilityID == "ouf.semantic.discovery.assess":
+			args := previewObject(r.Arguments)
+			var path []string
+			for _, p := range args["target"].(csvObject)["path"].([]any) {
+				path = append(path, p.(string))
+			}
+			run.paths = append(run.paths, strings.Join(path, " "))
+			term := path[len(path)-1]
+			if run.refuse != nil {
+				if response := run.refuse(term); response != nil {
+					return *response, nil
+				}
+			}
+			a := liveAssessment(w.root, term, run.active)
+			fit := len(path) == 1 && term == w.key
+			for _, c := range w.columns {
+				if len(path) == 2 && path[0] == c.link && slices.Contains(c.fits, term) {
+					link, class := liveAssessment(c.class, c.link, run.active).Terms[1], liveAssessment(c.class, c.link, run.active).Terms[0]
+					link.Role, class.Role = "LINK", "RANGE_CLASS"
+					a.Terms = []CSVTerm{a.Terms[0], link, class, a.Terms[1]}
+					fit = true
+				}
+			}
+			if !fit {
+				return liveResponse(incompatible()), nil
+			}
+			return liveResponse(a), nil
+		}
+		return orchestration.GatewayResponse{}, fmt.Errorf("stop at %s", r.CapabilityID)
+	}
+	run.c = Coordinator{Manifest: snap, Store: run.store, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+	run.step = func(cmd *CSVCommand) (CSVRevision, error) {
+		run.store.restart(t)
+		return run.c.CSVStep(ctx, i, run.store.draft.Start, cmd)
+	}
+	return run
+}
+
+// assess sends the plan and goes on, with a restart before every step, until
+// the verification of the columns is over.
+func (r *linkedRun) assess(t *testing.T, cmd *CSVCommand) CSVTerms {
+	t.Helper()
+	if _, err := r.step(cmd); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		if j := r.store.draft.Terms; j.Stage != "PIN" && j.Stage != "ASSESS" {
+			return *j
+		}
+		if _, err := r.step(nil); err != nil {
+			t.Fatal(err, r.store.draft.Terms.Stage)
+		}
+	}
+	t.Fatal("no end", r.store.draft.Terms.Stage, r.store.draft.Terms.Reason)
+	return CSVTerms{}
+}
+
+func TestCSVLinkedMissingTerms(t *testing.T) {
+	for name, w := range linkedWorlds() {
+		t.Run(name, func(t *testing.T) {
+			r := newLinkedRun(t, w, false)
+			j := r.assess(t, r.cmd)
+			var missing []string
+			for _, m := range j.Missing {
+				missing = append(missing, m.SemanticID)
+			}
+			want := []string{w.columns[0].link, w.columns[0].class, w.columns[1].link, w.columns[1].class}
+			slices.Sort(want)
+			if j.Stage != "CONTEXT" || !slices.Equal(missing, want) {
+				t.Fatal(j.Stage, j.Reason, missing, r.paths)
+			}
+			for n, c := range w.columns {
+				if got := j.Linked[n+1]; got.TermRef != c.fits[0] || !slices.Equal(got.Path, []string{c.link, c.fits[0]}) {
+					t.Fatal(got.TermRef, got.Path)
+				}
+			}
+		})
+	}
+}
+
+func TestCSVLinkedPublishedPlan(t *testing.T) {
+	for name, w := range linkedWorlds() {
+		t.Run(name, func(t *testing.T) {
+			r := newLinkedRun(t, w, true)
+			if j := r.assess(t, r.cmd); j.Stage != "READY" || j.Linked != nil {
+				t.Fatal(j.Stage, j.Reason, r.paths)
+			}
+			d, items := r.store.draft, r.store.items
+			rev, err := BuildCSV(d, items, d.Terms.Command.Reading, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leaves := previewObject(rev.Basis)["plan"].(csvObject)["leaves"].([]any)
+			for n, c := range w.columns {
+				leaf := leaves[n+1].(csvObject)
+				target := leaf["target"].(csvObject)
+				if leaf["action"] != "INCLUDE" || target["node"] != fmt.Sprintf("n%d", n+1) || target["propertyIri"] != c.fits[0] {
+					t.Fatal(leaf)
+				}
+			}
+			// Only the linked columns are proved again, on the whole path.
+			for _, p := range r.paths {
+				if p != w.key && len(strings.Fields(p)) != 2 {
+					t.Fatal(p)
+				}
+			}
+		})
+	}
+}
+
+func TestCSVLinkedChoice(t *testing.T) {
+	w := linkedWorlds()["luogo"]
+	w.columns[0].fits = w.columns[0].found
+	r := newLinkedRun(t, w, true)
+	j := r.assess(t, r.cmd)
+	if j.Stage != "CHANGE" || j.Reason != CSVLinkedChoice || j.Index != 1 || len(j.Fits) != 2 {
+		t.Fatal(j.Stage, j.Reason, j.Index, len(j.Fits))
+	}
+	view := r.store.draft.CSVCorrection(r.store.items, nil)
+	if len(view.Items) != 1 || view.Items[0].Ordinal != 1 || len(view.Items[0].Disposition.Alternatives) != 2 {
+		t.Fatal(view.Items)
+	}
+	ref := j.Fits[1].AssessRef
+	if _, ok := j.SelectFIT(r.store.items[2].Search, 2, ref, time.Now()); ok {
+		t.Fatal("another column")
+	}
+	// The person answers after the receipt has expired. The choice holds and
+	// the plan proves it again.
+	disp, ok := j.SelectFIT(r.store.items[1].Search, 1, ref, time.Now().Add(24*time.Hour))
+	if !ok || disp.Kind != "PUBLISHED" || disp.Preferred.TermRef != w.columns[0].found[1] {
+		t.Fatal(disp, ok)
+	}
+	disp.Preferred.ExpiresAt = time.Now().Add(-time.Hour)
+	r.store.items[1].Disposition = disp
+	r.store.draft.Revision++
+	view = r.store.draft.CSVCorrection(r.store.items, nil)
+	if view.CSVPlan == nil {
+		t.Fatal("the same plan is not offered again")
+	}
+	r.paths = nil
+	next := &CSVCommand{Action: "PROPOSE", AnalysisID: r.cmd.AnalysisID, ExpectedRevision: r.store.draft.Revision, CommandKey: uuid.NewString(), Reading: *view.CSVPlan}
+	if j = r.assess(t, next); j.Stage != "READY" || !slices.Contains(r.paths, w.columns[0].link+" "+w.columns[0].found[1]) || slices.Contains(r.paths, w.columns[0].link+" "+w.columns[0].found[0]) {
+		t.Fatal(j.Stage, j.Reason, r.paths)
+	}
+}
+
+func TestCSVLinkedWithoutFit(t *testing.T) {
+	w := linkedWorlds()["evento"]
+	w.columns[1].fits = nil
+	r := newLinkedRun(t, w, true)
+	j := r.assess(t, r.cmd)
+	if j.Stage != "CHANGE" || j.Reason != "NO_FIT_CANDIDATE" || j.Index != 2 {
+		t.Fatal(j.Stage, j.Reason, j.Index)
+	}
+	// The column already proved on its object does not block the plan.
+	if view := r.store.draft.CSVCorrection(r.store.items, nil); len(view.Items) != 1 || view.Items[0].Ordinal != 2 {
+		t.Fatal(view.Items)
+	}
+	// Without the link the column stays without a property, as before.
+	r = newLinkedRun(t, linkedWorlds()["evento"], true)
+	r.cmd.Reading.Nodes, r.cmd.Reading.Fields = nil, nil
+	if j = r.assess(t, r.cmd); j.Reason != "NO_FIT_CANDIDATE" || j.Index != 1 || len(r.paths) != 0 {
+		t.Fatal(j.Stage, j.Reason, r.paths)
+	}
+	if view := r.store.draft.CSVCorrection(r.store.items, nil); len(view.Items) != 2 {
+		t.Fatal(view.Items)
+	}
+}
+
+// An expired search result is one option less, never a stop of the plan.
+func TestCSVLinkedExpiredCandidate(t *testing.T) {
+	w := linkedWorlds()["luogo"]
+	for _, problem := range []orchestration.Problem{{Status: 409, Code: "CANDIDATE_EXPIRED"}, {Status: 409, Code: TableAssessBindingStale, ConflictReason: "CANDIDATE_EXPIRED"}} {
+		r := newLinkedRun(t, w, true)
+		r.refuse = func(term string) *orchestration.GatewayResponse {
+			if term != w.columns[0].found[0] {
+				return nil
+			}
+			return &orchestration.GatewayResponse{Status: 409, Problem: &problem}
+		}
+		if j := r.assess(t, r.cmd); j.Stage != "READY" || j.Attempts != 0 {
+			t.Fatal(j.Stage, j.Reason, j.Attempts)
+		}
+		r = newLinkedRun(t, w, true)
+		r.refuse = func(term string) *orchestration.GatewayResponse {
+			if term == w.key {
+				return nil
+			}
+			return &orchestration.GatewayResponse{Status: 409, Problem: &problem}
+		}
+		if j := r.assess(t, r.cmd); j.Reason != "NO_FIT_CANDIDATE" || j.Index != 1 {
+			t.Fatal(j.Stage, j.Reason)
+		}
+	}
+}
+
+func TestCSVLinkedKeyMustTellRowsApart(t *testing.T) {
+	for name, w := range linkedWorlds() {
+		r := newLinkedRun(t, w, true)
+		items := r.store.items
+		for _, key := range [][]string{{items[1].Name}, {items[1].Name, items[2].Name}} {
+			raw, _ := json.Marshal(key)
+			r.cmd.Reading = linkedPlan(w, items, string(raw))
+			_, err := r.step(r.cmd)
+			var refused *CSVKeyPropertyError
+			if !errors.As(err, &refused) || refused.Error() != ErrCSVNodeKey.Error() || len(refused.NodeColumns) != len(key) || refused.NodePlan == nil || r.store.draft.Terms != nil || len(r.paths) != 0 {
+				t.Fatal(name, key, err)
+			}
+			if strings.Count(string(refused.NodePlan.Nodes), `"key":[]`) != 2 {
+				t.Fatal(string(refused.NodePlan.Nodes))
+			}
+		}
+		// The key of the row is complete and distinct, alone or with others.
+		r.cmd.Reading = linkedPlan(w, items, `["codice"]`)
+		if j := r.assess(t, r.cmd); j.Stage != "READY" {
+			t.Fatal(name, j.Stage, j.Reason)
+		}
+	}
+}

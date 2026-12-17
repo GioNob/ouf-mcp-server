@@ -144,6 +144,7 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 	if !ok {
 		return CSVRevision{}, ErrScope
 	}
+	items = j.withLinked(items)
 	s := d.Start
 	persist := func() (CSVRevision, error) {
 		j.Serial++
@@ -390,6 +391,11 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 		}
 		*j = next
 		return nil
+	}
+	if options := d.linkedOptions(j.Command.Reading, items[j.Index]); len(options) > 0 {
+		return j.tryLinked(d, items, options, func(trial []TableReviewItem) (TableCandidate, bool, error) {
+			return j.assess(ctx, w, i, sum, d, trial, j.Index)
+		})
 	}
 	fresh, fit, err := j.assess(ctx, w, i, sum, d, items, j.Index)
 	if err != nil {

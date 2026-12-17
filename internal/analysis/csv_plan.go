@@ -289,6 +289,8 @@ type CSVKeyPropertyError struct {
 	OtherPlan                    *CSVReading
 	OmitOther                    bool
 	LocalPlan                    *CSVReading
+	NodeColumns                  []CSVColumnRef
+	NodePlan                     *CSVReading
 }
 
 func (e *CSVKeyPropertyError) Unwrap() error { return e.Cause }
@@ -666,6 +668,9 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			return out, ErrProfile
 		}
 		maps[pin.ValueMapRef] = pin.RevisionID
+	}
+	if preview {
+		items = d.provisional(r, items)
 	}
 	usedMaps := map[string]bool{}
 	leaves := make([]csvObject, len(items))

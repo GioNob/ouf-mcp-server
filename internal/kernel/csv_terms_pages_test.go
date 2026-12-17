@@ -28,7 +28,7 @@ func (s termPages) ApplyTableCommand(_ context.Context, _ analysis.Scope, id, _,
 	}
 	change := cmd.Changes[0]
 	item := s.draft.Items[*change.Ordinal]
-	disp, ok := s.draft.Terms.SelectFIT(analysis.TableWorkState{Assessments: item.Disposition.Alternatives}, change.AssessRef, now)
+	disp, ok := s.draft.Terms.SelectFIT(analysis.TableWorkState{Assessments: item.Disposition.Alternatives}, item.Ordinal, change.AssessRef, now)
 	if !ok {
 		return analysis.TableReceipt{}, analysis.ErrInvalid
 	}

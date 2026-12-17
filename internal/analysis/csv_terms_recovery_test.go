@@ -326,7 +326,7 @@ func checkRenewalChoice(t *testing.T, d TableDraft, j CSVTerms, size, ordinal in
 	if len(view.Items) != 1 || view.Items[0].Ordinal != ordinal || view.Terms == nil || view.Terms.Search == nil {
 		t.Fatal("wrong correction target")
 	}
-	if got, ok := view.Terms.SelectFIT(*view.Terms.Search, choice.AssessRef, time.Now()); !ok || got.Preferred.TermRef != choice.TermRef {
+	if got, ok := view.Terms.SelectFIT(*view.Terms.Search, view.Terms.Index, choice.AssessRef, time.Now()); !ok || got.Preferred.TermRef != choice.TermRef {
 		t.Fatal("unexecutable alternative")
 	}
 }

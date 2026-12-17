@@ -485,7 +485,7 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 		case "ADOPT", "SELECT_ALTERNATIVE":
 			if j := draft.Terms; j != nil && j.Stage == "CHANGE" && manifest.CSVMissingTermsEnabled() {
 				var ok bool
-				disposition, ok = j.SelectFIT(state, c.AssessRef, now)
+				disposition, ok = j.SelectFIT(state, ordinal, c.AssessRef, now)
 				if !ok {
 					outcome.Status, outcome.ReasonCode = "REJECTED", "TABLE_ASSESSMENT_REQUIRED"
 					outcomes = append(outcomes, outcome)

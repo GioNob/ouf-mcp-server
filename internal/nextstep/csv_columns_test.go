@@ -94,6 +94,53 @@ func TestCSVPlanCorrections(t *testing.T) {
 	}
 }
 
+// A linked object without a usable key: the same plan with separate objects.
+func TestCSVLinkedObjectDecisions(t *testing.T) {
+	e := csvTestEngine(t)
+	cmd := analysis.CSVCommand{AnalysisID: strings.Repeat("a", 64), ExpectedRevision: 3}
+	plan := &analysis.CSVReading{Grain: "Riga", Reason: "Codice", Key: []string{"codice"}}
+	key := &analysis.CSVKeyPropertyError{Cause: analysis.ErrCSVNodeKey, NodeColumns: []analysis.CSVColumnRef{{Ordinal: 2, Name: strings.Repeat("via", 40)}, {Ordinal: 3, Name: strings.Repeat("civico", 40)}}, NodePlan: plan}
+	for _, omit := range []bool{false, true} {
+		key.OmitOther = omit
+		step := e.CSVKeyDecision(cmd, key, omit)
+		options := step["alternatives"].([]Object)
+		args := options[0]["arguments"].(Object)
+		if msg := step["userMessage"].(string); step["reasonCode"] != "CSV_NODE_KEY_NOT_UNIQUE" || len(options) != 1 || !strings.Contains(msg, "«viavia") || utf8.RuneCountInString(msg) > 400 {
+			t.Fatal(utf8.RuneCountInString(msg), step)
+		}
+		if args["rowAction"] != "PROPOSE" || args["commandKey"] == nil || (args["csvPlan"] == nil) != omit || omit != (options[0]["action"] == "WAIT_FOR_HUMAN") {
+			t.Fatal(options)
+		}
+	}
+
+	// A column without a property can also describe another object.
+	d := analysis.TableDraft{AnalysisID: cmd.AnalysisID, ReviewID: uuid.NewString(), Revision: 3, Terms: &analysis.CSVTerms{Stage: "CHANGE", Reason: "NO_FIT_CANDIDATE"}, Items: []analysis.TableItem{{Ordinal: 2, Name: "via"}}}
+	step := e.CSVTermAlternatives(d)
+	options := step["alternatives"].([]Object)
+	example := options[len(options)-1]["userMessage"].(string)
+	if !strings.Contains(step["userMessage"].(string), "«via»") || !strings.Contains(step["userMessage"].(string), "oggetto collegato") || !strings.Contains(example, `"key":[]`) || utf8.RuneCountInString(example) > 400 {
+		t.Fatal(utf8.RuneCountInString(example), step)
+	}
+
+	// Several proven properties: the person chooses, also after the expiry.
+	fit := func(term string) analysis.TableCandidate {
+		return analysis.TableCandidate{TermRef: term, TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: uuid.NewString(), ExpiresAt: time.Now().Add(-time.Hour)}}
+	}
+	fits := []analysis.TableCandidate{fit("urn:uno"), fit("urn:due")}
+	d.Terms = &analysis.CSVTerms{Stage: "CHANGE", Reason: analysis.CSVLinkedChoice, Index: 2, Fits: fits, Search: &analysis.TableWorkState{}}
+	d.Items[0].Disposition.Alternatives = fits
+	step = e.CSVTermAlternatives(d)
+	options = step["alternatives"].([]Object)
+	if len(options) != 3 {
+		t.Fatal(step)
+	}
+	for n, f := range fits {
+		if c := options[n]["arguments"].(Object)["decisions"].([]Object)[0]; c["action"] != "ADOPT" || c["assessRef"] != f.AssessRef || c["ordinal"] != 2 {
+			t.Fatal(c)
+		}
+	}
+}
+
 func TestCSVStoppedProposalOffersResume(t *testing.T) {
 	e := csvTestEngine(t)
 	r := analysis.CSVRevision{State: "HELD", StoppedAt: "VERIFYING", Reasons: []string{orchestration.AttemptBudgetCode}, CommandKey: uuid.NewString(), DraftRevision: 6, Reading: &analysis.CSVReading{Grain: "Riga"}}

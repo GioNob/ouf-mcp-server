@@ -57,7 +57,8 @@ func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision
 		// assessment can also refuse a property that the draft still shows.
 		var missing []TableItem
 		for _, item := range items {
-			if j.NeedsTerm(item) && (d.Start.CSV.role(item.Disposition, CSVField{}) == csvNoProperty || current && item.Ordinal == j.Index) {
+			failed := current && item.Ordinal == j.Index
+			if j.NeedsTerm(item) && (failed || d.Start.CSV.role(item.Disposition, CSVField{}) == csvNoProperty && len(d.linkedOptions(j.Command.Reading, item)) == 0) {
 				if j.Search == nil {
 					j.Index, j.Search = item.Ordinal, &item.Search
 				}
@@ -95,6 +96,9 @@ func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision
 		j.Index = item.Ordinal
 		j.Search = &item.Search
 		d.Items = []TableItem{column(item)}
+		if j.Reason == CSVLinkedChoice {
+			d.Items[0].Disposition.Alternatives = j.Fits
+		}
 		return d
 	}
 	return d.resumePlan(items, previous)
@@ -125,15 +129,19 @@ func (j CSVTerms) Reformulation(name string, now time.Time) string {
 
 // Use the very same saved evidence when offering a FIT and when applying
 // the resulting command under the draft fence.
-func (j CSVTerms) SelectFIT(state TableWorkState, ref string, now time.Time) (TableDisposition, bool) {
+// The linked proofs are only a choice of term. The next plan proves it again
+// if its receipt has expired meanwhile.
+func (j CSVTerms) SelectFIT(state TableWorkState, ordinal int, ref string, now time.Time) (TableDisposition, bool) {
+	linked := j.Reason == CSVLinkedChoice && ordinal == j.Index
+	if linked {
+		state.Assessments = j.Fits
+	}
 	for n, c := range state.Assessments {
-		if c.AssessRef != ref || c.Verdict != "FIT" || !now.Before(c.ExpiresAt) || c.Group != nil || c.Codelist != nil {
+		if c.AssessRef != ref || c.Verdict != "FIT" || !linked && !now.Before(c.ExpiresAt) || c.Group != nil || c.Codelist != nil {
 			continue
 		}
-		for _, t := range slices.Concat(j.Missing, j.Refused) {
-			if (t.Outcome == "REJECTED" || t.Outcome == "CHANGES_REQUESTED") && (t.SemanticID == c.TermRef || slices.ContainsFunc(c.Terms, func(v CSVTerm) bool { return v.SemanticID == t.SemanticID })) {
-				return TableDisposition{}, false
-			}
+		if j.refuses(c) {
+			return TableDisposition{}, false
 		}
 		disp := TableDisposition{Kind: "CANDIDATE", Preferred: &c, Alternatives: slices.Delete(slices.Clone(state.Assessments), n, n+1)}
 		for _, s := range state.Sources {

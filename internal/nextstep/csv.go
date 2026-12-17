@@ -408,7 +408,7 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 	if e.CommandKey == nil {
 		return BatchBlock(BatchUnavailable)
 	}
-	if key.Excluded || key.Repeated != nil {
+	if key.Excluded || key.Repeated != nil || key.NodePlan != nil {
 		return e.csvPlanCorrection(cmd, key)
 	}
 	if !key.Search.HasProperty && key.LocalPlan == nil && (code == analysis.ErrRecordPropertyRequired.Error() || code == analysis.CSVKeyPropertyRequired) {
@@ -527,6 +527,24 @@ func (e Engine) csvPlanCorrection(cmd analysis.CSVCommand, key *analysis.CSVKeyP
 			return draftDecision(code, msg, options)
 		}
 		return ManualBlock(code, msg, "AGENT")
+	}
+	if key.NodePlan != nil {
+		names := make([]string, 0, len(key.NodeColumns))
+		for _, c := range key.NodeColumns {
+			names = append(names, c.Name)
+		}
+		msg := "Un oggetto collegato usa come chiave " + csvColumnNames(names, 3) + ", ma i valori si ripetono, mancano o servono solo a distinguere le righe. Più righe indicherebbero lo stesso oggetto e il caricamento resterebbe fermo. Posso creare un oggetto collegato separato per ogni riga."
+		args := Object{"rowAction": "PROPOSE", "csvPlan": key.NodePlan}
+		if !key.OmitOther {
+			add(args, "Crea un oggetto collegato per ogni riga, se la persona conferma.")
+		}
+		if len(options) == 0 {
+			delete(args, "csvPlan")
+			args["analysisId"], args["expectedRevision"] = cmd.AnalysisID, cmd.ExpectedRevision
+			args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+			options = append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": "Se la persona conferma, riproponi il csvPlan precedente con key [] e optionalKey false nei nodi che usano queste colonne."})
+		}
+		return draftDecision(code, msg, options)
 	}
 	names := make([]string, 0, len(key.Repeated))
 	for _, c := range key.Repeated {

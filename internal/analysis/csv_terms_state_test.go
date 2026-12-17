@@ -26,7 +26,7 @@ func TestCSVLiveTransitionMatrix(t *testing.T) {
 	// Absent cells must reject and leave every field unchanged.
 	edges := map[string]map[termEvent]string{
 		"PIN":      {pinCurrent: "CONTEXT", pinAssess: "ASSESS", noFit: "CHANGE", unprovenTerm: "CHANGE", stillRefused: "CHANGE"},
-		"ASSESS":   {fitChoice: "ASSESS", needContext: "CONTEXT", proofsComplete: "READY", noFit: "CHANGE", unprovenTerm: "CHANGE", stillRefused: "CHANGE"},
+		"ASSESS":   {severalFits: "CHANGE", fitChoice: "ASSESS", needContext: "CONTEXT", proofsComplete: "READY", noFit: "CHANGE", unprovenTerm: "CHANGE", stillRefused: "CHANGE"},
 		"CONTEXT":  {contextEmpty: "ADOPT", contextCollected: "CHECK", resubmitReview: "RESUBMIT", rebuildReview: "CONTEXT", followReview: "REVIEW"},
 		"ADOPT":    {adoptedTerm: "VALIDATE", reuseTerm: "ADD", readTermReceipt: "ADOPT"},
 		"VALIDATE": {validatedTerm: "ADD", readTermReceipt: "VALIDATE"},

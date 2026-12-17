@@ -41,7 +41,7 @@ func (s *liveStore) SaveCSVTerms(_ context.Context, _ Scope, _ string, d TableDr
 		if err := j.Install(&s.draft, s.items); err != nil {
 			return err
 		}
-		j.Refreshed = nil
+		j.Refreshed, j.Linked = nil, nil
 	}
 	raw, _ := json.Marshal(j)
 	s.draft.Terms = nil
@@ -129,7 +129,7 @@ func TestCSVLiveCommandLoss(t *testing.T) {
 func runCSVLive(t *testing.T, trace termTrace) {
 	active := map[string]PublishedMatch{}
 	var catalog RowCatalog
-	domains := []string{"AssessDue409", "ScadutaPoiBlocked", "GroupOverlap", "Innesto", "Sismogramma", "Chiave", "Ordinaria", "Parziale", "ParzialeConResiduo", "Rifiuto", "Pubblicata", "Conflitto", "Piano", "Scaduta", "Rinnovata", "Bloccata", "Avviso", "Alternativa", "Rimosso", "Concorrente", "INCOMPATIBLE", "INSUFFICIENT_EVIDENCE", "ACTIVE", "UNDER_REVIEW"}
+	domains := []string{"Collegata", "AssessDue409", "ScadutaPoiBlocked", "GroupOverlap", "Innesto", "Sismogramma", "Chiave", "Ordinaria", "Parziale", "ParzialeConResiduo", "Rifiuto", "Pubblicata", "Conflitto", "Piano", "Scaduta", "Rinnovata", "Bloccata", "Avviso", "Alternativa", "Rimosso", "Concorrente", "INCOMPATIBLE", "INSUFFICIENT_EVIDENCE", "ACTIVE", "UNDER_REVIEW"}
 	generated := trace.stage != ""
 	if generated {
 		switch trace.stage {
@@ -272,6 +272,15 @@ func runCSVLive(t *testing.T, trace termTrace) {
 				items[n].InvalidCount = new(int64)
 			}
 			items[2].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "Nota tecnica di esportazione"}
+			if domain == "Collegata" {
+				// The property was found, but only on the class of the row.
+				found := *items[1].Disposition.Preferred
+				found.Verdict, found.Terms = "INCOMPATIBLE", nil
+				items[1].Search.Assessments = []TableCandidate{found}
+				items[1].Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE", Alternatives: items[1].Search.Assessments}
+				reading.Nodes = json.RawMessage(`[{"id":"parte","parent":"record","portion":"","reason":"Una parte.","evidenceRefs":["file"],"path":[{"propertyIri":"` + root + `:link","classIri":"` + root + `:Parte","direction":"FORWARD","key":[],"optionalKey":false}]}]`)
+				reading.Fields = map[string]CSVField{items[1].Name: {Node: "parte"}}
+			}
 			store := &liveStore{draft: d, items: items}
 			cmd := &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: reading}
 			batch := uuid.NewString()
@@ -525,7 +534,7 @@ func runCSVLive(t *testing.T, trace termTrace) {
 						return semanticProblem(404, "SEMANTIC_REFERENCE_NOT_FOUND"), nil
 					}
 					typ := "PROPERTY"
-					if id == root {
+					if id == root || id == root+":Parte" {
 						typ = "CLASS"
 					}
 					v := previewObject(publicationJSON(active[id]))
@@ -626,6 +635,9 @@ func runCSVLive(t *testing.T, trace termTrace) {
 					adopts++
 					term := j.Missing[j.Index]
 					candidate := items[term.Ordinal].Disposition.Preferred
+					if linked, ok := j.Linked[term.Ordinal]; ok {
+						candidate = &linked
+					}
 					req, cid := candidate.Origin.RequestID, candidate.Origin.CandidateID
 					if term.Role != "COLUMN" {
 						req, cid = uuid.NewString(), uuid.NewString()
@@ -784,6 +796,11 @@ func runCSVLive(t *testing.T, trace termTrace) {
 						return reply(fitResponse(a, r.TableContext))
 					}
 					a := liveAssessment(root, props[ordinal], active)
+					if domain == "Collegata" && ordinal == 1 {
+						part := liveAssessment(root+":Parte", root+":link", active)
+						part.Terms[0].Role, part.Terms[1].Role = "RANGE_CLASS", "LINK"
+						a.Terms = []CSVTerm{a.Terms[0], part.Terms[1], part.Terms[0], a.Terms[1]}
+					}
 					receipts[key] = a
 					return reply(fitResponse(a, r.TableContext))
 				default:
@@ -1026,7 +1043,7 @@ func runCSVLive(t *testing.T, trace termTrace) {
 					if (generated || domain == "Scaduta" || domain == "Concorrente" || domain == "Alternativa") && rev.Terms.Reason == "CSV_TERMS_EXPIRED" {
 						if domain == "Alternativa" {
 							choice := items[1].Disposition.Alternatives[0]
-							sel, ok := rev.Terms.SelectFIT(items[1].Search, choice.AssessRef, time.Now())
+							sel, ok := rev.Terms.SelectFIT(items[1].Search, 1, choice.AssessRef, time.Now())
 							if !ok {
 								t.Fatal("unavailable alternative")
 							}
@@ -1074,7 +1091,7 @@ func runCSVLive(t *testing.T, trace termTrace) {
 						t.Fatal("unavailable alternative")
 					}
 					props[1] = choice.TermRef
-					selection, ok := rev.Terms.SelectFIT(rejected.Search, choice.AssessRef, time.Now())
+					selection, ok := rev.Terms.SelectFIT(rejected.Search, rejected.Ordinal, choice.AssessRef, time.Now())
 					if !ok || selection.Preferred.TermRef != choice.TermRef {
 						t.Fatal("unexecutable FIT")
 					}
@@ -1249,6 +1266,10 @@ func runCSVLive(t *testing.T, trace termTrace) {
 					}
 					if domain == "GroupOverlap" {
 						want, wantProposals = 1, 2
+					}
+					if domain == "Collegata" {
+						// The link and the class of the object are two more terms.
+						want = 5
 					}
 					wantAdds := want
 					if domain == "Alternativa" {

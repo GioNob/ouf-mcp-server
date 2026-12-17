@@ -532,6 +532,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					return zero, ErrLocalKeyInvalid
 				}
 			}
+			if columns, plan := resolved.Reading.unkeyed(s.CSV.snapshot(), items); columns != nil {
+				return zero, &CSVKeyPropertyError{Cause: ErrCSVNodeKey, NodeColumns: columns, NodePlan: plan}
+			}
 			j, err = collectCSVTerms(d, items, resolved)
 			if errors.Is(err, ErrRecordPropertyRequired) {
 				key := &CSVKeyPropertyError{Cause: err}

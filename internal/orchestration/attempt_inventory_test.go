@@ -34,6 +34,10 @@ var reviewedConsumers = map[string]string{
 	"postgres.refuseCSVCandidate":             `Due*2 TableDraft due_at*4`,
 	"analysis.Coordinator.ResumeCSVCatalog":   `Action*3 BatchMandateError CSVRevision Code DecideAttempt*2 Due*10 SavedDue TableDraft*2 TableErrorCode checkDeadline csvAuthority csvPin mandateDecision`,
 	"analysis.CSVTerms.collect":               `TableDraft`,
+	"analysis.TableDraft.linkedOptions":       `TableDraft`,
+	"analysis.TableDraft.provisional":         `TableDraft`,
+	"analysis.CSVTerms.tryLinked":             `TableDraft`,
+	"analysis.CSVReading.unkeyed":             `Observed*5`,
 	"analysis.catalogConflict":                `OwnerObservation`,
 	"postgres.readCSVTerms":                   `TableDraft`,
 	"postgres.Store.SaveCSVTerms":             `TableDraft readTableHead`,
@@ -342,7 +346,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.checkCSV":          `BatchStart csvAuthority csvPin`,
 	"analysis.Coordinator.CSVLoaded":         `CSVObserve CSVRevision*3 ReadBatchStart`, // Read only | TestCSVLoadedButReserved
 	"analysis.CSVRevision.AllReserved":       `CSVRevision`,
-	"analysis.Coordinator.CSVStep":           `Action*7 BatchStart BuildCSV CSVKeyPropertyError*5 CSVRevision*6 CSVSnapshot Code DecideAttempt*6 Decision Diagnosis*2 Due*8 Observation*5 OwnerObservation*5 Result*3 SaveCSV*5 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*2 csvCall*2 csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.Coordinator.CSVStep":           `Action*7 BatchStart BuildCSV CSVKeyPropertyError*6 CSVRevision*6 CSVSnapshot Code DecideAttempt*6 Decision Diagnosis*2 Due*8 Observation*5 OwnerObservation*5 Result*3 SaveCSV*5 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*2 csvCall*2 csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	"analysis.CSVRevision.nodeChoices":       `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
 	"analysis.CSVRevision.verified":          `BatchStart CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,

@@ -158,7 +158,10 @@ type CSVTerms struct {
 	Added                                                         int
 	Renew                                                         bool
 	Refreshed                                                     map[int]TableCandidate
-	ChallengeEnd                                                  time.Time `json:"-"`
+	Linked                                                        map[int]TableCandidate `json:",omitempty"`
+	Fits                                                          []TableCandidate       `json:",omitempty"`
+	Tried                                                         int                    `json:",omitempty"`
+	ChallengeEnd                                                  time.Time              `json:"-"`
 }
 
 func newCSVTerms(cmd CSVCommand, pin CSVPin, started time.Time, attempts int) *CSVTerms {
@@ -285,12 +288,17 @@ func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, er
 		return nil, ErrProfile
 	}
 	seen := map[string]CSVTermUse{}
+	linked := false
 	for n, item := range items {
 		v := item.Disposition
 		if v.Kind == "EXCLUDE" && strings.TrimSpace(v.Reason) == "" {
 			return nil, ErrInvalid
 		}
 		if !j.NeedsTerm(item) {
+			continue
+		}
+		if len(d.linkedOptions(j.Command.Reading, item)) > 0 {
+			linked = true
 			continue
 		}
 		c := v.Preferred
@@ -320,7 +328,7 @@ func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, er
 			seen[t.SemanticID] = CSVTermUse{CSVTerm: t, Ordinal: n, Ordinals: []int{n}}
 		}
 	}
-	if len(seen) == 0 {
+	if len(seen) == 0 && !linked {
 		if j.Command.Reading.hasLocalChoice() {
 			return nil, ErrRecordPropertyRequired
 		}
@@ -331,6 +339,11 @@ func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, er
 		return nil, err
 	}
 	j.Required = ids
+	if linked {
+		// Nothing is missing until the paths to the linked objects are proved.
+		j.Renew = true
+		return j, nil
+	}
 	for _, id := range ids {
 		t, ok := seen[id]
 		if !ok {
@@ -375,7 +388,7 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 	d.Start.CSV = &b
 	d.CatalogHash = b.catalog()
 	verified := map[string]*PublishedMatch{}
-	for n, item := range items {
+	for n, item := range j.withLinked(items) {
 		if !j.NeedsTerm(item) {
 			continue
 		}
