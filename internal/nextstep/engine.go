@@ -46,6 +46,7 @@ type Engine struct {
 	Now                 func() time.Time
 	AnalysisID          func(string, string) string
 	CommandKey          func(string, Object, Object, Object) string
+	RetryAttempt        int // Retries of the same step already waited (D-155).
 	batchPollStart      time.Time
 }
 
@@ -441,7 +442,15 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			}
 		}
 	}
-	return ensureProgress(c.ToolName, input, e.ownerNext(next, policy.Read, obs))
+	return ensureProgress(c.ToolName, input, pickerPending(e.ownerNext(next, policy.Read, obs)))
+}
+
+// pickerPending tells the person that the chat keeps checking by itself.
+func pickerPending(next Object) Object {
+	if next["action"] == "POLL" && next["reasonCode"] == "FILE_SELECTION_PENDING" {
+		next["userMessage"] = "La scelta del file è ancora aperta con il link già indicato. Controllo io quando arriva: non serve scrivere in chat."
+	}
+	return next
 }
 
 func (e Engine) AnalysisSuccessorFallback(id string) Object {
@@ -506,7 +515,7 @@ func ensureProgress(tool string, input, next Object) Object {
 			return false
 		}
 		if target["arguments"] == nil {
-			if next["action"] == "BLOCKED" && next["actor"] == "AGENT" && apiInteractiveRetry(next["reasonCode"], tool) {
+			if next["action"] == "BLOCKED" && next["actor"] == "AGENT" && (apiInteractiveRetry(next["reasonCode"], tool) || correctionRetry(next)) {
 				return false
 			}
 			return true
@@ -702,7 +711,30 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		return next
 	}
 	if failed {
-		return e.failure(c, policy, input, obs)
+		// D-155 (voce 111): a refusal reaches the operator only for a fault
+		// that a person must repair. See failureTable.
+		code, _ := get(obs, nil, "reasonCode|code|Code").(string)
+		class, repair, _ := ClassifyFailure(code)
+		if class == FailureRetry && obs["retryable"] != true {
+			obs = maps.Clone(obs)
+			obs["retryable"] = true
+		}
+		next := e.failure(c, policy, input, obs)
+		switch failureRoute(code, next) {
+		case FailureCorrect:
+			problems, _ := obs["invalidArguments"].(Object)
+			return Correction(code, c.ToolName, problems)
+		case FailureRepair:
+			return ManualBlock(code, repair, "OPERATOR")
+		}
+		if problems, ok := obs["invalidArguments"].(Object); ok && class == FailureCorrect && next["action"] == "BLOCKED" && next["actor"] == "AGENT" {
+			// Name the arguments to correct, keeping the rule's ways to recover them.
+			corrected := Correction(code, c.ToolName, problems)
+			alts, _ := next["alternatives"].([]Object)
+			corrected["alternatives"] = append(corrected["alternatives"].([]Object), alts[:min(len(alts), 4)]...)
+			return corrected
+		}
+		return next
 	}
 	if c.ToolName == "source.analysis.step" && e.AnalysisSuccessor != nil {
 		rule := manifest.Rule{Tool: c.ToolName, Args: map[string]string{"analysisId": "@analysisId", "taskId": "@taskId", "commandKey": "#uuid"}}
@@ -733,10 +765,21 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			return ManualBlock("HANDOFF_DEADLINE_REQUIRED", "Aggiorna l’owner Onboarding per ottenere la scadenza del selettore.", "OPERATOR")
 		}
 		if c.ToolName == "source.file.upload.status" && obs["state"] == "PENDING" && obs["pickerUrl"] == nil {
-			if end, err := time.Parse(time.RFC3339Nano, waitUntil); err == nil && !e.clock().Before(end) {
+			end, err := time.Parse(time.RFC3339Nano, waitUntil)
+			if err == nil && !e.clock().Before(end) {
 				return (WaitRef{Read: c.ToolName, Args: input}).Block("WAIT_DEADLINE_EXPIRED", "L’attesa è scaduta.")
 			}
-			return Block("HANDOFF_REFERENCE_REQUIRED", "ouf.wait", "Riprendi l’attesa con il waitRef ricevuto all’apertura del selettore.")
+			// Voce 108: the person is still choosing. Check again by itself,
+			// more and more spaced, until the link expires; never ask to write.
+			args := Object{"handoffId": get(obs, input, "@handoffId|handoffId")}
+			if err != nil || e.Valid == nil || !e.Valid(c.ToolName, args) {
+				return Block("HANDOFF_REFERENCE_REQUIRED", "source.file.upload", "Apri un nuovo selettore per scegliere il file.")
+			}
+			now := e.clock()
+			next := call("POLL", "FILE_SELECTION_PENDING", c.ToolName, args)
+			next["pollAfterSeconds"] = int(PickerCheckAt(obs, now, time.Time{}, end).Sub(now).Round(time.Second) / time.Second)
+			next["terminalStates"] = []string{"STAGED", "PROFILED", "QUARANTINED", "REJECTED", "ERROR", "EXPIRED"}
+			return next
 		}
 	}
 	if obs["replay"] == true {
@@ -992,7 +1035,11 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 		}
 		next["deadline"] = end.UTC().Format(time.RFC3339Nano)
 	}
-	return e.Signer.issuePoll(e.Binding, next, obs, pollStart, due)
+	attempt := 0
+	if class, _, _ := ClassifyFailure(fmt.Sprint(next["reasonCode"])); class == FailureRetry {
+		attempt = e.RetryAttempt
+	}
+	return e.Signer.issuePoll(e.Binding, next, obs, pollStart, due, attempt)
 }
 
 func (e Engine) machineDeadline(obs Object) (time.Time, bool) {
@@ -1264,6 +1311,10 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 				return e.apiPoll(code, target, maps.Clone(projected), obs, previous, r.Terminal...)
 			}
 			s["terminalStates"] = r.Terminal
+			if r.When["retryable"] == "true" {
+				// Waits grow with each retry of the same step (D-155).
+				s["pollAfterSeconds"] = int(RetryWait(e.RetryAttempt) / time.Second)
+			}
 		}
 		return s
 	}

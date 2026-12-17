@@ -1199,6 +1199,16 @@ func ownerProblemAt(problem *orchestration.Problem, body []byte, now time.Time) 
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}, IsError: true}
 }
 
+// invalidArgumentsResult names the rejected arguments so that the agent can
+// correct its own request (D-155).
+func invalidArgumentsResult(problems map[string]any) *mcp.CallToolResult {
+	if len(problems) == 0 {
+		return errorResult("INVALID_TOOL_ARGUMENTS", false)
+	}
+	body, _ := json.Marshal(map[string]any{"code": "INVALID_TOOL_ARGUMENTS", "retryable": false, "invalidArguments": problems})
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}, IsError: true}
+}
+
 func errorResult(code string, retryable bool) *mcp.CallToolResult {
 	body, _ := json.Marshal(unavailableResult{Code: code, Retryable: retryable})
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}, IsError: true}

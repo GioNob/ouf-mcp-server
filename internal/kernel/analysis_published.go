@@ -36,7 +36,12 @@ func (s *workflowServer) publishedNext(ctx context.Context, tool string, args, o
 		return s.engine(ctx).ReplanNext(id, analysis.ErrEpochChanged.Error())
 	}
 	if err != nil {
-		return nextstep.ManualBlock(analysis.SafeError(err), "Verifica lo scope corrente del piano.", "OPERATOR")
+		code := analysis.SafeError(err)
+		if class, _, _ := nextstep.ClassifyFailure(code); class != nextstep.FailureFinal {
+			// D-155: read the state of the same analysis again after a wait.
+			return s.analysisReadFailureNext(ctx, code, id, nextstep.Object{"analysisId": id, "view": "STATUS"}, nil)
+		}
+		return nextstep.ManualBlock(code, "Verifica lo scope corrente del piano.", "OPERATOR")
 	}
 	if !ok {
 		return original

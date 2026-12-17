@@ -370,6 +370,8 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	// Machine observations traverse the normal target admission and owner budgets.
 	ctx = context.WithValue(ctx, internalWaitReadKey{}, !machine)
 	ctx = context.WithValue(ctx, machineWaitReadKey{}, machine)
+	// A failed read after this wait is one more retry of the same step (D-155).
+	ctx = context.WithValue(ctx, retryAttemptKey{}, ref.Attempt+1)
 	authority, _ := json.Marshal([]any{scope, i.Delegation, i.AuthenticationContextRef, i.Claims, i.Scopes, token, ref.Read, args})
 	key := fmt.Sprintf("%x", sha256.Sum256(authority))
 
@@ -576,6 +578,11 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				if at.After(time.Now()) {
 					return waitResult(false, obs, w.signer.Postpone(binding, ref, at, exp))
 				}
+			}
+			if ref.Decision == "CHOOSE_FILE" && !changed {
+				// Voce 108: the person is still choosing. Space the next check
+				// more and more, keeping the same link, until it expires.
+				return waitResult(false, obs, w.signer.Postpone(binding, ref, nextstep.PickerCheckAt(obs, time.Now(), time.Time{}, exp), exp))
 			}
 			if refreshLink() && (obs["unchanged"] == true || obs["changed"] == false) && len(args) != len(ref.Args) {
 				return waitResult(changed, obs, ref.Refresh(s.engine(ctx), obs))

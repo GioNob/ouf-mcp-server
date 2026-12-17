@@ -217,12 +217,13 @@ func TestPickerWaitOwnerTransitions(t *testing.T) {
 		}
 		result := s.wait(ctx, &req, token)
 		next = checkNext(t, contract, result)
-		if reads != 2 || time.Since(start) != 2*s.waits.interval || next["tool"] != "source.file.profile" || ownerObject(result)["changed"] != true {
-			t.Fatal("did not observe the first change at the next tick", next)
+		// Voce 108: the first check of an open picker comes after 30 seconds.
+		if reads != 1 || time.Since(start) != 30*time.Second || next["tool"] != "source.file.profile" || ownerObject(result)["changed"] != true {
+			t.Fatal("did not observe the change at the first check", next)
 		}
 		time.Sleep(time.Hour)
 		next = checkNext(t, contract, s.wait(ctx, &req, token))
-		if next["reasonCode"] != "WAIT_DEADLINE_EXPIRED" || len(next["alternatives"].([]any)) != 2 || reads != 2 {
+		if next["reasonCode"] != "WAIT_DEADLINE_EXPIRED" || len(next["alternatives"].([]any)) != 2 || reads != 1 {
 			t.Fatal(next)
 		}
 		if next = project(read, args, receipt); next["tool"] != "source.file.profile" {

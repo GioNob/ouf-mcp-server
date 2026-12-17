@@ -443,6 +443,14 @@ func SafeError(err error) string {
 	if errors.As(err, &unit) && OwnerUnitError(string(unit)) != nil {
 		return string(unit)
 	}
+	// D-155 (voce 111): an owner that asks to wait is a temporary
+	// unavailability, even when its error unwraps to a stable diagnosis.
+	if d := orchestration.DecisionFromError(err); d.Valid() && d.Action() == orchestration.Wait {
+		if code := d.Code(); rowReasonCode.MatchString(code) {
+			return code
+		}
+		return "ANALYSIS_OPERATION_HELD"
+	}
 	for _, e := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired, ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrCSVClassNotOffered, ErrCSVClassReason, ErrCSVClassRepeated, ErrCSVLocalTerm, ErrCSVKeyExcluded, ErrCSVPropertyRepeated, ErrCSVNodeKey, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
 		if errors.Is(err, e) {
 			return e.Error()

@@ -40,6 +40,7 @@ type WaitRef struct {
 	Incident       string   `json:"ik,omitempty"`
 	ObservedSchema string   `json:"os,omitempty"`
 	RevisionParent string   `json:"rp,omitempty"`
+	Attempt        int      `json:"ra,omitempty"` // Retries of the same step already waited (D-155).
 }
 
 type Signer struct {
@@ -223,7 +224,7 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 				}
 				next["deadline"] = deadline.UTC().Format(time.RFC3339Nano)
 			}
-			return s.issuePoll(binding, next, obs, now, due)
+			return s.issuePoll(binding, next, obs, now, due, 0)
 		case LinkAvailable:
 			link, linkEnd = onboardingLink.URL, onboardingLink.ExpiresAt
 		}
@@ -293,9 +294,14 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 			ref.Deadline = original
 		}
 	}
-	if at, valid := orchestration.OwnerDue(obs, now, time.Time{}, ""); !valid {
+	at, valid := orchestration.OwnerDue(obs, now, time.Time{}, "")
+	if !valid {
 		return manual("RETRY_WINDOW_UNAVAILABLE", "Verifica la finestra di ripresa.")
-	} else if at.After(now) {
+	}
+	if r.Decision == "CHOOSE_FILE" {
+		at = PickerCheckAt(obs, now, at, deadline)
+	}
+	if at.After(now) {
 		ref.NotBefore = at.UTC().Format(time.RFC3339Nano)
 	}
 	tokenRef := ref
@@ -307,6 +313,35 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 		return manual("WAIT_REFERENCE_LIMIT", "Consulta lo stato della decisione.")
 	}
 	return ref.Next(token)
+}
+
+// Checks of an open file picker (voce 108): the first about 30 seconds after
+// the link, then half of the time already waited, at most 5 minutes apart,
+// never past the link expiry.
+const (
+	pickerFirstCheck   = 30 * time.Second
+	pickerLongestCheck = 5 * time.Minute
+)
+
+func PickerCheckDelay(issued, now time.Time) time.Duration {
+	waited := now.Sub(issued)
+	if issued.IsZero() || waited < 0 {
+		waited = 0
+	}
+	return min(max(waited/2, pickerFirstCheck), pickerLongestCheck).Round(time.Second)
+}
+
+// PickerCheckAt keeps a later owner bound and stops at the link expiry.
+func PickerCheckAt(obs Object, now, owner, deadline time.Time) time.Time {
+	issued, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(obs["issuedAt"]))
+	at := now.Add(PickerCheckDelay(issued, now))
+	if owner.After(at) {
+		at = owner
+	}
+	if !deadline.IsZero() && !at.Before(deadline) {
+		at = deadline.Add(-time.Second)
+	}
+	return at
 }
 
 func (s *Signer) seal(ref WaitRef, binding []byte) (string, error) {
@@ -368,7 +403,7 @@ func (r *WaitRef) RestoreArgs(args Object) bool {
 	return true
 }
 
-func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time) Object {
+func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time, attempt int) Object {
 	read := next["tool"].(string)
 	if read == "ouf.wait" {
 		return ManualBlock("WAIT_OBSERVATION_REQUIRED", "Recupera il riferimento all’osservazione originale.", "OPERATOR")
@@ -378,7 +413,7 @@ func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time)
 	stable := read == "source.analysis.read" && args["view"] == "STATUS" && IsBatchStatusPoll(reason)
 	deadline, _ := next["deadline"].(string)
 	ref := WaitRef{Read: read, Args: args, Reason: reason, Terminal: next["terminalStates"].([]string),
-		NotBefore: due.UTC().Format(time.RFC3339Nano), Deadline: deadline, State: ObservedState(obs), Version: PollVersion(obs)}
+		NotBefore: due.UTC().Format(time.RFC3339Nano), Deadline: deadline, State: ObservedState(obs), Version: PollVersion(obs), Attempt: attempt}
 	if read == "ouf.ingestion.status" {
 		ref.Resource = Resource(obs)
 	}
@@ -473,7 +508,11 @@ func (r WaitRef) Next(token string) Object {
 	}
 	s["userMessage"] = "Apri il collegamento di revisione. La chat attenderà la decisione."
 	if r.Decision == "CHOOSE_FILE" {
-		s["userMessage"] = "Apri il selettore OUF e scegli il file. La chat attende l’esito."
+		s["userMessage"] = "Apri il selettore OUF e scegli il file. Controllo io quando arriva: non serve scrivere in chat."
+		// The person sees the link first; the server holds ouf.wait until the next check.
+		if at, err := time.Parse(time.RFC3339Nano, r.NotBefore); err == nil {
+			s["pollAfterSeconds"] = int(max(time.Until(at), 0).Round(time.Second) / time.Second)
+		}
 	}
 	if r.Decision == "ENTER_SOURCE_CREDENTIAL" {
 		s["userMessage"] = "Apri il form autenticato della THS e inserisci lì la credenziale. Non incollarla in chat."
