@@ -69,26 +69,17 @@ func TestCSV_N02_ConcurrentCheckpoint(t *testing.T) {
 	}
 }
 
-func TestCSVPostgresProposalRestartAndCorrection(t *testing.T) {
-	testCSVCheckpoint(t, false)
-}
-
-func TestCSVPostgresAccessStale(t *testing.T) {
-	testCSVCheckpoint(t, true)
-}
-
-func TestCSVPostgresLocalKeyRestart(t *testing.T) {
-	t.Setenv(manifest.CSVLocalKeySetting, "true")
-	testCSVCheckpoint(t, true)
-}
-
-func testCSVCheckpoint(t *testing.T, access bool) {
+func csvDraftFixture(t *testing.T, isolated, access bool) (context.Context, *Store, analysis.Scope, string, string, analysis.RowModel, analysis.CSVBinding, analysis.BatchStart) {
+	t.Helper()
 	t.Setenv(manifest.RowModelSetting, "true")
 	t.Setenv(manifest.RowModelV2Setting, "true")
 	ctx, store, scope, profile, snap := analysisFixture(t, 3)
 	sum, err := snap.Checksum()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if isolated {
+		store, _ = isolatedTableDraftStore(t, ctx, store, snap, sum)
 	}
 	// Use the canonical source and a fresh isolated subject, including the
 	// immutable unit hashes. Read it back through PostgreSQL jsonb on every step.
@@ -115,10 +106,37 @@ func testCSVCheckpoint(t *testing.T, access bool) {
 	if _, err = store.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='DRAFT',pending=0,due_at=null where analysis_id=$1`, start.ID); err != nil {
 		t.Fatal(err)
 	}
+	return ctx, store, scope, sum, start.ID, model, binding, start
+}
+
+func TestCSVPostgresProposalRestartAndCorrection(t *testing.T) {
+	testCSVCheckpoint(t, false)
+}
+
+func TestCSVPostgresAccessStale(t *testing.T) {
+	testCSVCheckpoint(t, true)
+}
+
+func TestCSVPostgresLocalKeyRestart(t *testing.T) {
+	t.Setenv(manifest.CSVLocalKeySetting, "true")
+	testCSVCheckpoint(t, true)
+}
+
+func testCSVCheckpoint(t *testing.T, access bool) {
+	ctx, store, scope, sum, id, model, binding, start := csvDraftFixture(t, false, access)
+	var err error
 	read := func() (analysis.TableDraft, *analysis.CSVRevision) {
-		d, _, r, e := store.CSVSnapshot(ctx, scope, start.ID, sum)
+		d, _, r, e := store.CSVSnapshot(ctx, scope, id, sum)
 		if e != nil {
 			t.Fatal(e)
+		}
+		if head, e := store.CSVHead(ctx, scope, id); e != nil || analysis.Digest(head) != analysis.Digest(r) {
+			t.Fatal("another proposal", e)
+		}
+		other := scope
+		other.Principal += "-other"
+		if head, e := store.CSVHead(ctx, other, id); head != nil || !errors.Is(e, analysis.ErrScope) {
+			t.Fatal("proposal of another person", e)
 		}
 		return d, r
 	}
@@ -242,7 +260,13 @@ func testCSVCheckpoint(t *testing.T, access bool) {
 	next.Serial++
 	next.Dispatches++
 	next.Delivery, next.State = analysis.DeliveryUncertain, analysis.CSVUncertain
+	if _, err := store.CSVAnalysis(ctx, scope, binding.Pin.PracticeRef, binding.Pin.SourceID); err == nil {
+		t.Fatal("an unsent proposal claims the publication")
+	}
 	save(next)
+	if found, err := store.CSVAnalysis(ctx, scope, binding.Pin.PracticeRef, binding.Pin.SourceID); err != nil || found != start.ID {
+		t.Fatal("sent proposal not found", found, err)
+	}
 	if access {
 		next = *prev
 		next.Serial++
@@ -299,7 +323,7 @@ func testCSVCheckpoint(t *testing.T, access bool) {
 	corrected.CommandKey = uuid.NewString()
 	save(corrected)
 	var count int
-	if err = store.pool.QueryRow(ctx, `select count(*) from ouf_mcp.csv_row_revision where analysis_id=$1`, start.ID).Scan(&count); err != nil || count != 2 || prev.Revision != 1 {
+	if err = store.pool.QueryRow(ctx, `select count(*) from ouf_mcp.csv_row_revision where analysis_id=$1`, id).Scan(&count); err != nil || count != 2 || prev.Revision != 1 {
 		t.Fatal("lost refusal", count, err)
 	}
 }

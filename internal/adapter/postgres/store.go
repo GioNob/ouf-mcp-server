@@ -346,6 +346,7 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 	}
 	if blocking > 0 {
 		if in.BatchDiscovery ||
+			strings.HasPrefix(in.IdempotencyKey, "csv-review:") && (in.CapabilityID == "ouf.semantic.discovery.adopt" || in.CapabilityID == "ouf.semantic.review.prepare" || in.CapabilityID == "ouf.semantic.approval.request") ||
 			in.CapabilityID == "ouf.semantic.discovery.assess" && strings.HasPrefix(in.IdempotencyKey, "csv-assess-receipt:") ||
 			in.CapabilityID == "ouf.semantic.discovery.adopt" && strings.HasPrefix(in.IdempotencyKey, "csv-adopt-retry:") ||
 			in.CapabilityID == "ouf.managed-source.onboarding.create" && strings.HasPrefix(in.IdempotencyKey, "csv-create-receipt:") ||

@@ -283,7 +283,7 @@ func TestLargePollRetainsOnlyAuthenticatedArguments(t *testing.T) {
 	args := Object{"commandKey": uuid.NewString(), "text": strings.Repeat("a", 4096), "version": json.Number("9007199254740993")}
 	poll := call("POLL", "OWNER_REQUEST_FAILED", "semantic.propose", args)
 	poll["terminalStates"], poll["pollAfterSeconds"] = []string{"SUCCEEDED", "FAILED"}, 5
-	next := e.Signer.issuePoll(e.Binding, poll, Object{}, now, now.Add(5*time.Second))
+	next := e.Signer.issuePoll(e.Binding, poll, Object{}, now, now.Add(5*time.Second), 0)
 	ref := pollTarget(t, e, next)
 	if ref.ArgsHash == "" || !reflect.DeepEqual(ref.Args, args) || ref.RestoreArgs(nil) {
 		t.Fatal("large retry input was not bound to its reference")

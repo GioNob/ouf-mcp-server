@@ -42,6 +42,10 @@ var ErrCapacity = orchestration.ErrAttemptBudget
 var ErrCSVShape = orchestration.ErrCSVShape
 var ErrServiceCredential = orchestration.ErrServiceCredential
 var ErrCSVVocabulary = errors.New("CSV_VOCABULARY_UNVERIFIED")
+var ErrCSVClassNotOffered = errors.New("CSV_ROW_CLASS_NOT_OFFERED")
+var ErrCSVLocalTerm = errors.New("CSV_LOCAL_TERM_UNAVAILABLE")
+var ErrCSVClassReason = errors.New("CSV_ROW_CLASS_REASON_INVALID")
+var ErrCSVClassRepeated = errors.New("CSV_ROW_CLASS_SEARCH_REPEATED")
 var ErrUnavailable = orchestration.ErrCapabilityInactive
 var ErrFenced = errors.New("ANALYSIS_STALE_EXECUTION")
 
@@ -439,7 +443,15 @@ func SafeError(err error) string {
 	if errors.As(err, &unit) && OwnerUnitError(string(unit)) != nil {
 		return string(unit)
 	}
-	for _, e := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired, ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
+	// D-155 (voce 111): an owner that asks to wait is a temporary
+	// unavailability, even when its error unwraps to a stable diagnosis.
+	if d := orchestration.DecisionFromError(err); d.Valid() && d.Action() == orchestration.Wait {
+		if code := d.Code(); rowReasonCode.MatchString(code) {
+			return code
+		}
+		return "ANALYSIS_OPERATION_HELD"
+	}
+	for _, e := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired, ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrCSVClassNotOffered, ErrCSVClassReason, ErrCSVClassRepeated, ErrCSVLocalTerm, ErrCSVKeyExcluded, ErrCSVPropertyRepeated, ErrCSVNodeKey, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
 		if errors.Is(err, e) {
 			return e.Error()
 		}

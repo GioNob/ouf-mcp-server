@@ -19,11 +19,21 @@ import (
 )
 
 func (s *workflowServer) summaryFailure(ctx context.Context, err error, id string) *mcp.CallToolResult {
+	return s.summaryFailureFor(ctx, err, id, nil, nil)
+}
+
+// summaryFailureFor continues a refused analysis read as failureTable says
+// (D-155): the agent corrects a malformed read, a temporary unavailability is
+// read again after a growing wait, only a fault reaches the operator.
+func (s *workflowServer) summaryFailureFor(ctx context.Context, err error, id string, input, invalid nextstep.Object) *mcp.CallToolResult {
 	code := analysis.SafeError(err)
 	if code == "ANALYSIS_OPERATION_HELD" {
 		code = "ANALYSIS_STORE_UNAVAILABLE"
 	}
 	next := nextstep.ManualBlock(code, "Verifica il riferimento e le condizioni di lettura dell’analisi.", "OPERATOR")
+	if class, _, _ := nextstep.ClassifyFailure(code); class != nextstep.FailureFinal {
+		next = s.analysisReadFailureNext(ctx, code, id, input, invalid)
+	}
 	if errors.Is(err, analysis.ErrEpochChanged) {
 		next = (nextstep.Engine{}).ReplanNext(id, code)
 	}
@@ -81,14 +91,14 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 	}
 	checksum, decision, err := c.SummaryAccess(ctx, i, id)
 	if err != nil {
-		return s.summaryFailure(ctx, err, id)
+		return s.summaryFailureFor(ctx, err, id, input, nil)
 	}
 	store, ok := c.Store.(analysis.SummaryStore)
 	if !ok {
 		if batch {
 			return batchUnavailable(id)
 		}
-		return s.summaryFailure(ctx, errors.New("missing summary store"), id)
+		return s.summaryFailureFor(ctx, errors.New("missing summary store"), id, input, nil)
 	}
 	limits := s.summaryLimits
 	now := time.Now()
@@ -106,7 +116,7 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 	if token, ok := input["cursor"].(string); ok {
 		pos, err = analysis.OpenPosition(token, s.key, scope, cursorBinding, now)
 		if err != nil {
-			return s.summaryFailure(ctx, err, id)
+			return s.summaryFailureFor(ctx, err, id, input, nil)
 		}
 	}
 	finish, err := admitSummary(ctx, c.Service, i, checksum, decision, input, limits.SummaryPageBytes, batch)
@@ -117,7 +127,7 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 			obs["next"] = s.engine(ctx).Evaluate(cap, s.manifest.NextPolicies[cap.NextPolicy], input, obs, true)
 			return workflowError(obs)
 		}
-		return s.summaryFailure(ctx, err, id)
+		return s.summaryFailureFor(ctx, err, id, input, nil)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -132,7 +142,7 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 			objects = max(1, len(items))
 		}
 		if err := finish(end, len(wire), objects, response != nil && !response.IsError); err != nil {
-			response = s.summaryFailure(ctx, err, id)
+			response = s.summaryFailureFor(ctx, err, id, input, nil)
 		}
 	}()
 	page := view == "SUMMARY"
@@ -163,10 +173,10 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 		result, err = store.ReadSummary(analysis.WithOwnerObservationKey(ctx, c.Service.FingerprintKey), scope, id, checksum, pos, page)
 	}
 	if err != nil {
-		return s.summaryFailure(ctx, err, id)
+		return s.summaryFailureFor(ctx, err, id, input, nil)
 	}
 	if err = c.EvidenceAccess(ctx, i, result); err != nil {
-		return s.summaryFailure(ctx, c.ScopeError(ctx, i, id, checksum, err), id)
+		return s.summaryFailureFor(ctx, c.ScopeError(ctx, i, id, checksum, err), id, input, nil)
 	}
 	newSnapshot := page && pos.Snapshot == uuid.Nil
 	if newSnapshot {
@@ -174,7 +184,7 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 	}
 	out, last, err := s.summaryPage(ctx, id, view, scope, pos, result, limits.SummaryPageBytes, batchHead)
 	if err != nil {
-		return s.summaryFailure(ctx, err, id)
+		return s.summaryFailureFor(ctx, err, id, input, nil)
 	}
 	first := -1
 	if page {
@@ -188,7 +198,7 @@ func (s *workflowServer) analysisSummary(ctx context.Context, c analysis.Coordin
 		frozen = &result.Hint
 	}
 	if err = store.AuditSummary(ctx, scope, id, decision, result.Seq, first, last, pos.Snapshot, frozen); err != nil {
-		return s.summaryFailure(ctx, err, id)
+		return s.summaryFailureFor(ctx, err, id, input, nil)
 	}
 	return out
 }
@@ -447,6 +457,28 @@ func compactBatchSummary(items []json.RawMessage) error {
 		items[index], _ = json.Marshal(row)
 	}
 	return nil
+}
+
+// analysisReadFailureNext evaluates a refused analysis read with the same
+// failure rules as every other tool, retrying the same read when possible.
+func (s *workflowServer) analysisReadFailureNext(ctx context.Context, code, id string, input, invalid nextstep.Object) nextstep.Object {
+	const read = "source.analysis.read"
+	t, ok := s.tools[read]
+	if !ok {
+		return nextstep.ManualBlock(code, "Verifica il riferimento e le condizioni di lettura dell’analisi.", "OPERATOR")
+	}
+	args := input
+	if args == nil || !s.valid(read, args) {
+		args = nextstep.Object{}
+		if analysis.ValidateID(id) == nil {
+			args["analysisId"] = id
+		}
+	}
+	obs := nextstep.Object{"code": code}
+	if len(invalid) > 0 {
+		obs["invalidArguments"] = invalid
+	}
+	return s.engine(ctx).Evaluate(t.capability, s.manifest.NextPolicies[t.capability.NextPolicy], args, obs, true)
 }
 
 func analysisReadError(err error) *mcp.CallToolResult {

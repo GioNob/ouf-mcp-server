@@ -170,8 +170,10 @@ func TestCSVSearchPages(t *testing.T) {
 
 func TestCSVSearchPageCombinations(t *testing.T) {
 	contract := nextContract(t)
-	for _, local := range []string{"false", "true"} {
+	for _, setting := range []struct{ local, missing string }{{"false", "false"}, {"true", "false"}, {"false", "true"}, {"true", "true"}} {
+		local, missing := setting.local, setting.missing == "true"
 		t.Setenv(manifest.CSVLocalKeySetting, local)
+		t.Setenv(manifest.CSVMissingTermsSetting, setting.missing)
 		s, ctx, i, store := csvSearchFixture(t)
 		store.draft.CatalogHash = strings.Repeat("c", 64)
 		store.draft.ProfileRef = &analysis.UnitProfileRef{ProfileID: uuid.NewString(), Version: 1, UnitRef: "table:0", SchemaHash: "sha256:" + strings.Repeat("d", 64)}
@@ -198,7 +200,7 @@ func TestCSVSearchPageCombinations(t *testing.T) {
 			for _, exhausted := range []bool{true, false} {
 				for a, first := range states {
 					for b, last := range states {
-						t.Run(fmt.Sprintf("%s/%d/exhausted=%t/%d-%d", local, limit, exhausted, a, b), func(t *testing.T) {
+						t.Run(fmt.Sprintf("%s/missing=%t/%d/exhausted=%t/%d-%d", local, missing, limit, exhausted, a, b), func(t *testing.T) {
 							store.items = nil
 							for n := range 7 {
 								name := string(rune('A'+n)) + strings.Repeat("&", 23)
@@ -241,11 +243,16 @@ func TestCSVSearchPageCombinations(t *testing.T) {
 									if next["reasonCode"] != "CSV_PLAN_REQUIRED" || draft["proposalKey"] == nil {
 										t.Fatal("lost publication", next["reasonCode"])
 									}
+									options := next["alternatives"].([]any)
+									args, _ := options[len(options)-1].(nextstep.Object)["arguments"].(nextstep.Object)
+									if offered := args["rowClassChoice"] != nil; offered && !missing || !offered && missing && limit == 8192 {
+										t.Fatal("class search", next)
+									}
 									key := store.items[0].Name
 									if a != 2 && a != 3 {
 										key = store.items[6].Name
 									}
-									args := nextstep.Object{"analysisId": id, "expectedRevision": store.draft.Revision, "commandKey": draft["proposalKey"], "rowAction": "PROPOSE", "csvPlan": analysis.CSVReading{Grain: "unit", Reason: "Chiave", Key: []string{key}}}
+									args = nextstep.Object{"analysisId": id, "expectedRevision": store.draft.Revision, "commandKey": draft["proposalKey"], "rowAction": "PROPOSE", "csvPlan": analysis.CSVReading{Grain: "unit", Reason: "Chiave", Key: []string{key}}}
 									if !s.valid("source.analysis.decide", args) {
 										t.Fatal("proposal cannot be completed")
 									}
@@ -269,6 +276,10 @@ func TestCSVSearchPageCombinations(t *testing.T) {
 									}
 									if opt["intentHint"] == nil || !s.valid("source.analysis.decide", args) {
 										t.Fatal(opt)
+									}
+								} else if missing {
+									if args := opt["arguments"].(nextstep.Object); args["rowClassChoice"] == nil || !s.valid("source.analysis.decide", args) {
+										t.Fatal("lost class search", next)
 									}
 								} else if opt["action"] != "WAIT_FOR_HUMAN" || !strings.Contains(next["userMessage"].(string), "pubblicare") {
 									t.Fatal(next)

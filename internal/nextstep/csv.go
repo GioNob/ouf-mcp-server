@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	_ "time/tzdata" // The runtime image has no zone files.
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -32,7 +33,7 @@ var csvMessages = map[string]string{
 	"COMPATIBLE":                 "I controlli di compatibilità sono riusciti. Attendo la pubblicazione.",
 	"PUBLISHED":                  "La configurazione è pubblicata. Attendo la conferma dell’installazione.",
 	"INSTALLED":                  "L’installazione è confermata. Attendo le autorizzazioni per il caricamento.",
-	"AUTHORIZED":                 "Il caricamento è autorizzato. Attendo l’avvio.",
+	"AUTHORIZED":                 "Il caricamento è autorizzato e procede da solo. Da qui non vedo ancora quante righe sono state lavorate.",
 	"RUNNING":                    "Il caricamento delle righe è in corso.",
 	"OUTCOME_READY":              "L’elaborazione è terminata. Attendo la consegna degli esiti.",
 	"DELIVERED":                  "L’elaborazione è terminata. Attendo che i nuovi dati siano consultabili.",
@@ -47,6 +48,10 @@ func CSVCorrection(code string) string {
 	switch code {
 	case "CSV_RECORD_PROPERTY_REQUIRED":
 		return "Scegli almeno una proprietà pubblicata che descriva ciò che rappresenta la riga."
+	case "CSV_KEY_EXCLUDED":
+		return "Il piano distingue le righe con una colonna esclusa. Riapri la colonna oppure scegli un’altra chiave."
+	case "CSV_PROPERTY_REPEATED":
+		return "Due colonne hanno la stessa proprietà. Con una chiave locale ogni proprietà può comparire una volta sola."
 	case "CSV_LOCAL_KEY_USAGE":
 		return "Usa il codice locale solo nella chiave del gruppo. Controlla le colonne e i collegamenti del piano."
 	case "CSV_VOCABULARY_UNVERIFIED":
@@ -58,6 +63,12 @@ func CSVCorrection(code string) string {
 
 // Only the checkpoint bound to this batch supplies the final selectors.
 func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (string, Object) {
+	if r.State == "HELD" && r.Terms != nil && r.Terms.RecoveryKey() != "" {
+		return "BLOCKED", e.CSVTermAlternatives(analysis.TableDraft{AnalysisID: id, Revision: r.Revision, Terms: r.Terms})
+	}
+	if r.State == "CSV_TERMS" && r.Terms != nil {
+		return "TERMS", e.csvTermsNext(id, r, end)
+	}
 	msg := csvMessages[r.State]
 	if msg == "" {
 		return "BLOCKED", BatchBlock(BatchUnavailable)
@@ -74,9 +85,12 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 				return "BLOCKED", BatchBlock(r.Reasons[0])
 			}
 		}
-		if r.State == "HELD" && len(r.Reasons) > 0 && r.Reasons[0] == "RETRY_BUDGET_EXHAUSTED" {
+		if r.State == "HELD" && len(r.Reasons) > 0 && r.Reasons[0] == orchestration.AttemptBudgetCode {
 			reason = r.Reasons[0]
 			msg = "Il tempo o i tentativi disponibili sono esauriti. Una persona autorizzata può verificare la pratica nella THS."
+			if next := e.csvResume(id, r, reason); next != nil {
+				return "BLOCKED", next
+			}
 		}
 		return "BLOCKED", ManualBlock(reason, msg, "HUMAN_THS")
 	case !e.clock().Before(end):
@@ -91,11 +105,14 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 			msg = "Attendo di poter verificare lo stato della revisione."
 		}
 		if r.State == "VISIBLE" {
-			msg = "La pubblicazione non è ancora leggibile. Ricontrollo la stessa pratica senza avviare un nuovo caricamento."
+			msg = "Il caricamento è terminato. Ora non riesco a controllare la pratica: riprovo senza avviare un nuovo caricamento."
 		}
 		station = "VERIFY"
 		if r.State != "VERIFYING" && r.State != analysis.CSVPrepared && r.State != analysis.CSVUncertain {
 			station = "ATTESA_LOTTO"
+		}
+		if r.State == analysis.CSVPrepared && len(r.Verified) > 0 {
+			msg = fmt.Sprintf("Prima dell’invio ricontrollo le definizioni pubblicate: %d già fatte. Ogni rilettura ne controlla altre.", len(r.Verified))
 		}
 	case r.State == "STALE" && r.ReplacementPin != nil:
 		msg = "Il catalogo è cambiato. Riprendo la verifica della tabella con la nuova versione."
@@ -142,10 +159,30 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		}
 		next = e.ownerPoll(CSVProgress, "source.analysis.read", read, obs, []string{"VISIBLE", analysis.CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED"})
 	}
+	if station == "THS" && r.HasLinked() {
+		msg += csvLinkedNotice
+	}
 	if next["action"] != "BLOCKED" {
-		next["userMessage"] = msg
+		next["userMessage"] = msg + csvConfirmed(r)
 	}
 	return station, next
+}
+
+// Onboarding and UDP always keep the link between the row and the object
+// reserved. Say it before the person opens a card, not after the load.
+const csvLinkedNotice = " I dati collegati sono pubblicati come oggetti separati e il collegamento alla riga resta riservato."
+
+// Elapsed time alone is no fault. Say what is known and what to expect, so
+// that a normal load is not reported as a problem.
+func csvConfirmed(r analysis.CSVRevision) string {
+	if !r.Publishing() || r.State == "VISIBLE" {
+		return ""
+	}
+	when := ""
+	if zone, err := time.LoadLocation("Europe/Rome"); err == nil && !r.Confirmed.IsZero() {
+		when = " Ho visto la conferma alle " + r.Confirmed.In(zone).Format("15:04") + " del " + r.Confirmed.In(zone).Format("02/01") + " (ora italiana)."
+	}
+	return when + " L’esito non è ancora leggibile e può richiedere decine di minuti. È un’attesa normale: un errore comunicato dal modulo che carica comparirà qui."
 }
 
 func (e Engine) repeatedNodeDecision(id string, r analysis.CSVRevision) Object {
@@ -168,10 +205,10 @@ func (e Engine) repeatedNodeDecision(id string, r analysis.CSVRevision) Object {
 			}
 		}
 		if c.Separate != nil {
-			add(Object{"rowAction": "PROPOSE", "csvPlan": c.Separate}, "Crea un oggetto separato per ogni riga. Le modifiche resteranno indipendenti.")
+			add(Object{"rowAction": "PROPOSE", "csvPlan": c.Separate.Offer()}, "Crea un oggetto separato per ogni riga. Le modifiche resteranno indipendenti.")
 		}
 		if c.Property != nil {
-			add(Object{"rowAction": "PROPOSE", "csvPlan": c.Property}, "Conserva i dati come proprietà della riga, senza creare il collegamento.")
+			add(Object{"rowAction": "PROPOSE", "csvPlan": c.Property.Offer()}, "Conserva i dati come proprietà della riga, senza creare il collegamento.")
 		}
 		if len(c.Exclude) > 0 {
 			var changes []Object
@@ -207,7 +244,11 @@ func (e Engine) CSVPlanKey(d analysis.TableDraft) string {
 	if e.CommandKey == nil {
 		return ""
 	}
-	return e.CommandKey("source.analysis.decide", Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "rowAction": "PROPOSE"}, nil, nil)
+	var previous Object
+	if j := d.Terms; j != nil && j.Stage == "CHANGE" && manifest.CSVMissingTermsEnabled() {
+		previous = Object{"commandKey": j.Command.CommandKey}
+	}
+	return e.CommandKey("source.analysis.decide", Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "rowAction": "PROPOSE"}, nil, previous)
 }
 
 // As in discovery, this is a decision for the agent, never an automatic
@@ -223,21 +264,120 @@ func (e Engine) csvSearchOption(id, review string, revision int64, code string, 
 	return reformulationOption(tool, args, code, "Scegli fino a otto colonne aperte con ricerche disponibili, anche dalle pagine precedenti. Per ciascuna usa parole nuove in base al nome, al profilo, agli esempi già visibili, alla classe della riga e alle risposte della persona.")
 }
 
-func (e Engine) csvNoProperty(id, review string, revision int64, code string, search analysis.CSVSearchSummary, other string) Object {
+// The offered classes may all be wrong for the row. The contract allows at
+// most four alternatives, and the agent adds only the missing reason.
+func (e Engine) withClassSearch(allowed bool, options []Object, id, review string, revision int64, code string) []Object {
+	const tool = "source.analysis.decide"
+	if !allowed || len(options) >= 4 || e.Valid == nil {
+		return options
+	}
+	args := Object{"analysisId": id, "batchId": review, "expectedRevision": revision, "rowClassChoice": Object{"action": "ABSTAIN"}}
+	args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+	if !e.Valid(tool, args) {
+		return options
+	}
+	return append(options, alternative(tool, args, code, fmt.Sprintf("Se nessuna classe descrive la riga, non scegliere la meno sbagliata. Ripeti la ricerca aggiungendo reason a rowClassChoice, con una breve descrizione della riga o il nome trovato con semantic.search, al massimo %d byte.", manifest.CSVClassReasonBytes)))
+}
+
+func (e Engine) draftClassSearch(d analysis.TableDraft, options []Object, code string) []Object {
+	return e.withClassSearch(d.CSVClassSearch(), options, d.AnalysisID, d.ReviewID, d.Revision, code)
+}
+
+// WithoutClassSearch gives its room back to a page that cannot fit otherwise.
+func WithoutClassSearch(next Object) bool {
+	options, _ := next["alternatives"].([]Object)
+	if len(options) < 2 {
+		return false
+	}
+	args, _ := options[len(options)-1]["arguments"].(Object)
+	choice, _ := args["rowClassChoice"].(Object)
+	if choice["action"] != "ABSTAIN" {
+		return false
+	}
+	next["alternatives"] = options[:len(options)-1]
+	return true
+}
+
+const csvClassMissing = " Scegline una solo se descrive la riga. Altrimenti usa parole diverse o cerca il nome con semantic.search. Se la classe manca nel catalogo, deve aggiungerla il responsabile del catalogo."
+
+// csvClassQuestion tells what became of the words of the person.
+func csvClassQuestion(r analysis.TableRowClass, msg string) string {
+	if r.Hint == "" || r.HintExact {
+		return msg
+	}
+	return "Che cosa rappresenta una riga? Nessuna classe offerta si chiama «" + cutRunes(r.Hint, 90) + "»." + csvClassMissing
+}
+
+func cutRunes(s string, limit int) string {
+	if r := []rune(s); len(r) > limit {
+		return string(r[:limit]) + "…"
+	}
+	return s
+}
+
+// csvClassLabel adds the IRI when the definitions alone look the same.
+func csvClassLabel(offered []analysis.TableClassCandidate, c analysis.TableClassCandidate) string {
+	label := c.Meaning()
+	if slices.ContainsFunc(offered, func(o analysis.TableClassCandidate) bool {
+		return o.ClassRef != c.ClassRef && strings.EqualFold(o.Meaning(), label)
+	}) {
+		ref := []rune(c.ClassRef)
+		label = cutRunes(label, 120) + " (" + string(ref[max(0, len(ref)-200):]) + ")"
+	}
+	return label
+}
+
+// CSVClassRefused keeps the practice on its current draft after a class
+// outside the offered list or a reason that cannot start a search.
+func (e Engine) CSVClassRefused(d analysis.TableDraft, code string) Object {
+	if e.CommandKey == nil {
+		return BatchBlock(BatchUnavailable)
+	}
+	msg := "La classe indicata non è tra quelle offerte. La bozza è rimasta invariata. Posso ripetere la ricerca con il nome o la descrizione di ciò che rappresenta la riga."
+	if code == analysis.ErrCSVClassReason.Error() {
+		msg = fmt.Sprintf("Per ripetere la ricerca serve una descrizione della riga, al massimo %d byte. La bozza è rimasta invariata.", manifest.CSVClassReasonBytes)
+	}
+	if code == analysis.ErrCSVClassRepeated.Error() {
+		msg = "Ho già cercato la classe con queste parole ed è tra quelle offerte. La bozza è rimasta invariata. Rileggila per sceglierla, oppure cerca con parole diverse."
+	}
+	read := alternative("source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, code, "Rileggi la bozza per scegliere tra le classi offerte.")
+	return draftDecision(code, msg, append(e.draftClassSearch(d, nil, code), read))
+}
+
+func (e Engine) CSVLocalTermRefused(d analysis.TableDraft, ordinal int) Object {
+	code := analysis.ErrCSVLocalTerm.Error()
+	const tool = "source.analysis.decide"
+	var options []Object
+	args := Object{"analysisId": d.AnalysisID, "batchId": d.ReviewID, "expectedRevision": d.Revision, "decisions": []Object{{"ordinal": ordinal, "action": "EXCLUDE", "reason": "Nessun termine pubblicato descrive la colonna."}}}
+	if e.CommandKey != nil {
+		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+	}
+	if e.Valid != nil && e.Valid(tool, args) {
+		options = append(options, alternative(tool, args, code, "Escludi la colonna, se la persona conferma che non serve al modello."))
+	}
+	options = append(options, alternative("source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, code, "Rileggi la bozza per cercare un’altra proprietà con altre parole."))
+	return draftDecision(code, "Non posso registrare un termine nuovo per una colonna CSV: la THS non ha ancora un percorso per approvarlo. La bozza è rimasta invariata. Scegli una proprietà trovata dalla ricerca, cerca con altre parole oppure escludi la colonna.", options)
+}
+
+func (e Engine) csvNoProperty(id, review string, revision int64, code string, search analysis.CSVSearchSummary, other string, classSearch bool) Object {
 	msg := "Nessuna colonna descrive ancora la riga con una proprietà pubblicabile."
 	if code == analysis.CSVKeyPropertyRequired {
 		msg += " Anche per distinguere le righe serve una proprietà pubblicata."
 	}
 	if len(search.Open) > 0 {
-		return draftDecision(code, msg+" Posso cercare ancora con altre parole.", []Object{e.csvSearchOption(id, review, revision, code, search.Open)})
+		return draftDecision(code, msg+" Posso cercare ancora con altre parole.", e.withClassSearch(classSearch, []Object{e.csvSearchOption(id, review, revision, code, search.Open)}, id, review, revision, code))
 	}
 	if other != "" && e.Valid != nil {
 		const tool = "source.analysis.decide"
 		args := Object{"analysisId": id, "batchId": review, "expectedRevision": revision, "rowClassChoice": Object{"action": "SELECT", "classRef": other}}
 		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
 		if e.Valid(tool, args) {
-			return Block(code, "", msg+" Ho finito le ricerche disponibili. L’altra interpretazione descrive meglio la riga?", manualOption{tool: tool, args: args, reason: code, message: "Cambia classe solo se la persona conferma questa interpretazione."})
+			option := alternative(tool, args, code, "Cambia classe solo se la persona conferma questa interpretazione.")
+			return draftDecision(code, msg+" Ho finito le ricerche disponibili. L’altra interpretazione descrive meglio la riga?", e.withClassSearch(classSearch, []Object{option}, id, review, revision, code))
 		}
+	}
+	if options := e.withClassSearch(classSearch, nil, id, review, revision, code); len(options) > 0 {
+		return draftDecision(code, msg+" Forse la classe scelta non descrive la riga. Posso ripetere la ricerca della classe.", options)
 	}
 	msg = "Per questa pratica non c’è nulla da pubblicare. Non restano altre ricerche o classi da provare."
 	if len(search.Missing) > 0 {
@@ -275,8 +415,11 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 	if e.CommandKey == nil {
 		return BatchBlock(BatchUnavailable)
 	}
+	if key.Excluded || key.Repeated != nil || key.NodePlan != nil {
+		return e.csvPlanCorrection(cmd, key)
+	}
 	if !key.Search.HasProperty && key.LocalPlan == nil && (code == analysis.ErrRecordPropertyRequired.Error() || code == analysis.CSVKeyPropertyRequired) {
-		return e.csvNoProperty(cmd.AnalysisID, key.ReviewID, cmd.ExpectedRevision, code, key.Search, key.OtherClass)
+		return e.csvNoProperty(cmd.AnalysisID, key.ReviewID, cmd.ExpectedRevision, code, key.Search, key.OtherClass, key.ClassSearch)
 	}
 	message := "Per distinguere le righe con questa colonna serve una proprietà pubblicata. Posso aiutarti a scegliere come procedere."
 	var options []Object
@@ -315,9 +458,7 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 	if key.OtherClass != "" {
 		add(Object{"batchId": key.ReviewID, "rowClassChoice": Object{"action": "SELECT", "classRef": key.OtherClass}}, "Cambia classe se questa descrive meglio la riga.")
 	}
-	if key.OtherPlan != nil {
-		add(Object{"rowAction": "PROPOSE", "csvPlan": key.OtherPlan}, "Usa la chiave alternativa se identifica la riga.")
-	}
+	options = e.withOtherPlan(cmd, key, options)
 	// The closed contract reserves a fifth alternative for API pagination.
 	if key.Intent != "" && len(options) < 4 {
 		change := Object{"ordinal": key.Ordinal, "action": "REFORMULATE", "intent": key.Intent}
@@ -330,9 +471,99 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 				message = "Non posso usare questa colonna per distinguere le righe. Chiedi alla persona se una combinazione delle colonne già riconosciute identifica ogni riga."
 			}
 		}
+	}
+	options = e.withClassSearch(key.ClassSearch, options, cmd.AnalysisID, key.ReviewID, cmd.ExpectedRevision, code)
+	if len(options) == 0 {
 		return ManualBlock(code, message, "AGENT")
 	}
 	return draftDecision(code, message, options)
+}
+
+// csvResume offers the confirmation that restarts a stopped proposal.
+func (e Engine) csvResume(id string, r analysis.CSVRevision, code string) Object {
+	const tool = "source.analysis.decide"
+	key := r.RecoveryKey()
+	if key == "" {
+		return nil
+	}
+	args := Object{"analysisId": id, "expectedRevision": r.DraftRevision, "commandKey": key, "rowAction": "PROPOSE", "csvPlan": r.Reading.Offer()}
+	if e.Valid == nil || !e.Valid(tool, args) {
+		return nil
+	}
+	return draftDecision(code, "Il tempo o i tentativi disponibili sono esauriti. La proposta è conservata. Puoi confermare la ripresa dal punto in cui si è fermata.", []Object{alternative(tool, args, code, "Riprendi solo su conferma esplicita della persona autorizzata.")})
+}
+
+// withOtherPlan offers the same plan with another key. MCP does not keep a
+// rejected plan. When it is too wide to repeat, name the only change.
+func (e Engine) withOtherPlan(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyError, options []Object) []Object {
+	const tool = "source.analysis.decide"
+	if key.OtherPlan == nil || e.Valid == nil {
+		return options
+	}
+	code := key.Error()
+	args := Object{"analysisId": cmd.AnalysisID, "expectedRevision": cmd.ExpectedRevision, "rowAction": "PROPOSE", "csvPlan": key.OtherPlan}
+	args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+	if !e.Valid(tool, args) {
+		return options
+	}
+	if !key.OmitOther {
+		return append(options, alternative(tool, args, code, "Usa la chiave alternativa se identifica la riga."))
+	}
+	delete(args, "csvPlan")
+	return append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": "Se " + csvColumnNames(key.OtherPlan.Key, 1) + " identifica la riga, aggiungi il csvPlan precedente cambiando solo la chiave."})
+}
+
+// csvPlanCorrection names the columns that make the plan contradictory and
+// offers only changes that the draft accepts.
+func (e Engine) csvPlanCorrection(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyError) Object {
+	const tool = "source.analysis.decide"
+	code := key.Error()
+	var options []Object
+	add := func(args Object, label string) {
+		args["analysisId"], args["expectedRevision"] = cmd.AnalysisID, cmd.ExpectedRevision
+		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+		if e.Valid != nil && e.Valid(tool, args) {
+			options = append(options, alternative(tool, args, code, label))
+		}
+	}
+	if key.Excluded {
+		msg := "Il piano distingue le righe con la colonna " + csvColumnNames([]string{key.Column}, 1) + ", che però è esclusa. Vuoi riaprirla o usare un’altra chiave?"
+		add(Object{"batchId": key.ReviewID, "decisions": []Object{{"ordinal": key.Ordinal, "action": "REOPEN", "reason": "La colonna serve a distinguere le righe."}}}, "Riapri la colonna per usarla come chiave.")
+		options = e.withOtherPlan(cmd, key, options)
+		if len(options) > 0 {
+			return draftDecision(code, msg, options)
+		}
+		return ManualBlock(code, msg, "AGENT")
+	}
+	if key.NodePlan != nil {
+		names := make([]string, 0, len(key.NodeColumns))
+		for _, c := range key.NodeColumns {
+			names = append(names, c.Name)
+		}
+		msg := "Un oggetto collegato usa come chiave " + csvColumnNames(names, 3) + ", ma i valori si ripetono, mancano o servono solo a distinguere le righe. Più righe indicherebbero lo stesso oggetto e il caricamento resterebbe fermo. Posso creare un oggetto collegato separato per ogni riga."
+		args := Object{"rowAction": "PROPOSE", "csvPlan": key.NodePlan}
+		if !key.OmitOther {
+			add(args, "Crea un oggetto collegato per ogni riga, se la persona conferma.")
+		}
+		if len(options) == 0 {
+			delete(args, "csvPlan")
+			args["analysisId"], args["expectedRevision"] = cmd.AnalysisID, cmd.ExpectedRevision
+			args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+			options = append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": "Se la persona conferma, riproponi il csvPlan precedente con key [] e optionalKey false nei nodi che usano queste colonne."})
+		}
+		return draftDecision(code, msg, options)
+	}
+	names := make([]string, 0, len(key.Repeated))
+	for _, c := range key.Repeated {
+		names = append(names, c.Name)
+		add(Object{"batchId": key.ReviewID, "decisions": []Object{{"ordinal": c.Ordinal, "action": "EXCLUDE", "reason": "Un’altra colonna ha la stessa proprietà. I dati restano nel file."}}}, "Lascia fuori la colonna "+csvColumnNames([]string{c.Name}, 1)+" e tieni l’altra.")
+	}
+	msg := "Le colonne " + csvColumnNames(names, 3) + " hanno la stessa proprietà. Con una chiave locale ogni proprietà può comparire una volta sola. Quale vuoi tenere?"
+	options = e.withClassSearch(key.ClassSearch, options, cmd.AnalysisID, key.ReviewID, cmd.ExpectedRevision, code)
+	if len(options) == 0 {
+		return ManualBlock(code, msg, "AGENT")
+	}
+	return draftDecision(code, msg, options)
 }
 
 func (e Engine) CSVDecision(d analysis.TableDraft) Object {
@@ -345,7 +576,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 			search.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, item.RemainingAttempts)
 		}
 		if !search.HasProperty {
-			return e.csvNoProperty(d.AnalysisID, d.ReviewID, d.Revision, analysis.ErrRecordPropertyRequired.Error(), search, d.CSVAlternativeClass())
+			return e.csvNoProperty(d.AnalysisID, d.ReviewID, d.Revision, analysis.ErrRecordPropertyRequired.Error(), search, d.CSVAlternativeClass(), d.CSVClassSearch())
 		}
 		msg := "Preparo la proposta in base alla bozza. Se resta un dubbio, ti chiederò che cosa rappresenta una riga e come distinguerla dalle altre."
 		if manifest.CSVLocalKeyEnabled() && d.Start.CSV != nil && d.Start.CSV.Pin.HasColumnAccess() {
@@ -354,13 +585,23 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 		if d.CSVState == "CHANGES_REQUESTED" {
 			msg = "Rivedo le scelte segnalate e preparo una risposta per la nuova proposta."
 		}
+		if slices.ContainsFunc(d.Items, func(i analysis.TableItem) bool { return i.Disposition.ReasonCode == analysis.CSVCandidateRefused }) {
+			msg += " Per una colonna il servizio semantico ha rifiutato la valutazione, ma il catalogo non è cambiato: cerca un’altra proprietà o escludila."
+		}
 		const code = "CSV_PLAN_REQUIRED"
+		if d.CSVPlan != nil {
+			const tool = "source.analysis.decide"
+			args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": e.CSVPlanKey(d), "rowAction": "PROPOSE", "csvPlan": d.CSVPlan.Offer()}
+			if e.Valid != nil && e.Valid(tool, args) {
+				return draftDecision(code, "Le colonne da chiarire sono risolte. Posso riprendere la stessa proposta con le scelte aggiornate.", e.draftClassSearch(d, []Object{alternative(tool, args, code, "Riprendi la proposta con la stessa chiave e le stesse scelte.")}, code))
+			}
+		}
 		options := []Object{alternative("source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, code, "Rileggi le colonne se mancano elementi per decidere.")}
 		if len(search.Open) > 0 {
 			msg += " Posso anche cercare altre corrispondenze. Nella scheda vedrai quali colonne restano fuori e perché."
 			options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, search.Open))
 		}
-		return draftDecision(code, msg, options)
+		return draftDecision(code, msg, e.draftClassSearch(d, options, code))
 	}
 	const tool = "source.analysis.decide"
 	const code = "TABLE_ROW_CLASS_REQUIRED"
@@ -372,23 +613,163 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 			options = append(options, alternative(tool, args, code, msg))
 		}
 	}
+	more := false
 	for _, c := range d.RowClass.Candidates {
 		if !d.Start.CSV.UsableClass(c) {
 			continue
 		}
-		add(Object{"action": "SELECT", "classRef": c.ClassRef}, "Seleziona questa interpretazione se corrisponde al significato della riga.")
-		if len(options) == 3 {
+		if more = len(options) == 3; more {
 			break
 		}
+		label := "Seleziona questa interpretazione se corrisponde al significato della riga."
+		if manifest.CSVMissingTermsEnabled() {
+			label = csvClassLabel(d.RowClass.Candidates, c)
+			if c.Publication == nil {
+				label += " Questo termine richiederà approvazione nella THS."
+			}
+		}
+		add(Object{"action": "SELECT", "classRef": c.ClassRef}, label)
 	}
 	if len(options) == 0 {
+		if manifest.CSVMissingTermsEnabled() {
+			msg := "Non ho trovato una definizione adatta. Che cosa rappresenta una riga? Indica il nome dell’oggetto o dell’evento."
+			if d.RowClass.Reason == analysis.CSVCandidateRefused {
+				msg = "Il servizio semantico ha rifiutato la ricerca della classe, ma il catalogo non è cambiato. Ripeti la ricerca con il nome dell’oggetto o dell’evento che la riga rappresenta."
+			}
+			return draftDecision(code, csvClassQuestion(d.RowClass, msg), e.draftClassSearch(d, nil, code))
+		}
 		return ManualBlock("CSV_CLASS_UNAVAILABLE", "Non ho trovato una classe pubblicata adatta. Chiedi al responsabile del catalogo di verificare la definizione della riga.", "HUMAN_THS")
 	}
 	msg := "Che cosa rappresenta una riga della tabella? Confronto la risposta con le interpretazioni disponibili."
-	if d.Phase == "CLASS_CHOICE" {
-		add(Object{"action": "ABSTAIN"}, "Rimanda la scelta e chiedi un chiarimento.")
+	if manifest.CSVMissingTermsEnabled() {
+		msg = csvClassQuestion(d.RowClass, msg)
+	}
+	if more {
+		msg += " La bozza ne elenca altre."
+	}
+	if manifest.CSVMissingTermsEnabled() {
+		options = e.draftClassSearch(d, options, code)
+	} else {
+		// ABSTAIN cannot search here and would return the same classes.
+		msg += " Con questa configurazione posso usare solo le classi già offerte, senza cercarne altre."
+		options = append(options, Object{"action": "WAIT_FOR_HUMAN", "reasonCode": code, "userMessage": "Se nessuna classe descrive la riga, non scegliere la meno sbagliata. Fermati e chiedi al responsabile della fonte di gestire la chiusura della pratica nella THS."})
 	}
 	return draftDecision(code, msg, options)
+}
+
+const CSVTermsWait = "CSV_TERMS_WAIT"
+
+func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) Object {
+	j := r.Terms
+	read := Object{"analysisId": id, "view": "ROW_MODEL"}
+	if j.Stage == "CHANGE" {
+		step := e.BatchPageNext(Object{"analysisId": id, "view": "TABLE_DRAFT"}, false)
+		step["userMessage"] = "Il termine non è disponibile. Rileggo la bozza per scegliere un’altra definizione o motivare l’esclusione."
+		if j.Reason == "NO_FIT_CANDIDATE" {
+			step["userMessage"] = "Alcune colonne non hanno una proprietà adatta. Le rileggo per decidere in una volta sola."
+		}
+		if j.Reason == "CSV_TERMS_EXPIRED" {
+			step["userMessage"] = "La scheda THS è scaduta senza una decisione. Rileggo il piano per la ripresentazione."
+		}
+		if j.Reason == "CSV_TERMS_REJECTED" {
+			step["userMessage"] = "La scheda non è stata approvata per intero. Rileggo le alternative senza ripresentare il lotto."
+		}
+		return step
+	}
+	msg := "Verifico i termini scelti nel catalogo della pratica."
+	if len(j.Missing) > 0 {
+		msg = fmt.Sprintf("Termini da approvare nella THS %d. Lotti previsti %d. Dopo la pubblicazione verificherò la pratica.", len(j.Missing), j.Batches())
+		if j.Batches() == 1 {
+			msg = "Raccolgo i termini mancanti in un’unica scheda THS. Dopo la pubblicazione verificherò la pratica."
+		}
+	}
+	if j.Stage == "REVIEW" && e.Issue != nil && e.clock().Before(j.ChallengeEnd) {
+		step := e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: CSVTermsWait, Decision: "APPROVE_EACH_ROW", Actor: "HUMAN_THS", Tool: "source.analysis.read"}, read, Object{"challengeId": j.BatchID, "expiresAt": j.ChallengeEnd.UTC().Format(time.RFC3339Nano), "waitUntil": end.UTC().Format(time.RFC3339Nano), "observationVersion": r.BasisHash})
+		if step["action"] == "WAIT_FOR_HUMAN" {
+			step["userMessage"] = fmt.Sprintf("Apri nella THS la scheda %d di %d per decidere sui termini mancanti. La pratica CSV avrà una conferma separata.", j.BatchNumber, j.Batches())
+			if j.Command.Reading.HasLinked() {
+				step["userMessage"] = step["userMessage"].(string) + csvLinkedNotice
+			}
+		}
+		return step
+	}
+	if j.Submitted == len(j.Missing) && j.Submitted > 0 {
+		msg = "I termini sono stati approvati. Controllo il nuovo catalogo e verifico di nuovo le scelte salvate."
+	}
+	var step Object
+	if r.Due.IsZero() {
+		step = e.BatchPageNext(read, false)
+	} else {
+		step = e.ownerPoll(CSVProgress, "source.analysis.read", read, Object{"deadline": end.UTC().Format(time.RFC3339Nano), "notBefore": r.Due.UTC().Format(time.RFC3339Nano)}, []string{"PASS", "HELD", "REJECTED"})
+	}
+	if j.ColumnsReady+j.ColumnsLeft > 0 {
+		msg += fmt.Sprintf(" Colonne verificate %d, ancora da verificare %d. La pratica non è ferma: ogni rilettura ne verifica altre e conserva quelle già fatte.", j.ColumnsReady, j.ColumnsLeft)
+	}
+	switch j.Stage {
+	case "ADOPT", "VALIDATE", "ADD":
+		msg += fmt.Sprintf(" Termini preparati %d su %d. La pratica non è ferma: ogni rilettura fa avanzare la raccolta.", j.Added, len(j.Missing))
+	}
+	if step["action"] != "BLOCKED" {
+		step["userMessage"] = msg
+	}
+	return step
+}
+
+// CSVReopen reads the saved file again. Its own next opens a new analysis, so
+// the owner checks every permission and no earlier choice is carried over.
+func (e Engine) CSVReopen(p analysis.Profile) Object {
+	next := e.ownerCall(analysis.ErrEpochChanged.Error(), "source.file.preview", Object{"view": "UNIT", "profileId": p.ProfileID, "unitRef": p.UnitRef}, nil)
+	next["userMessage"] = "I permessi sono cambiati mentre lavoravi. Il file è salvo: riapro l’analisi e ti richiedo le scelte."
+	return next
+}
+
+// CSVSentRead leads to the practice when a proposal may have reached it. A
+// new analysis of the same file would only conflict with it.
+func (e Engine) CSVSentRead(id string) Object {
+	next := e.ownerCall(analysis.ErrEpochChanged.Error(), "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, nil)
+	next["userMessage"] = "I permessi sono cambiati mentre lavoravi. La proposta era già stata inviata: leggo a che punto è la pratica."
+	return next
+}
+
+// CSVSentWait repeats a read that the practice could not answer yet.
+func (e Engine) CSVSentWait(id string, due, end time.Time) Object {
+	if !e.clock().Before(end) {
+		return CSVSentStop("")
+	}
+	next := e.ownerPoll(CSVProgress, "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, Object{"notBefore": due.UTC().Format(time.RFC3339Nano), "deadline": end.UTC().Format(time.RFC3339Nano)}, []string{"VISIBLE", analysis.CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED"})
+	next["userMessage"] = "Lo stato della pratica non è leggibile in questo momento. Ricontrollo appena possibile."
+	return next
+}
+
+// CSVSentStop ends the chat's part. An empty state was not readable.
+func CSVSentStop(state string) Object {
+	msg := "I permessi sono cambiati mentre lavoravi. "
+	switch state {
+	case "":
+		msg += "La proposta era già stata inviata, ma ora non riesco a leggere lo stato della pratica."
+	case analysis.CSVUncertain:
+		msg += "L’invio della proposta non ha una conferma e nella pratica non risulta ancora."
+	default:
+		msg += "La proposta era già stata inviata e la pratica aspetta un passo che questa analisi non può più fare."
+	}
+	return ManualBlock(analysis.ErrEpochChanged.Error(), msg+" Da qui non posso proseguire né riaprire l’analisi: il responsabile della fonte può verificare la pratica nella THS.", "HUMAN_THS")
+}
+
+// CSVReserved ends a search on a finished load that the person cannot read.
+// The card opens columns only before the confirmation. Afterwards the only way
+// is a permission, which a person grants in the THS.
+func CSVReserved(all bool) Object {
+	msg := "Il caricamento è terminato. "
+	if all {
+		msg += "Tutte le colonne sono rimaste riservate, quindi con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
+	} else {
+		msg += "Con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
+	}
+	next := PermissionDenied("la lettura dei dati riservati", "CSV_DATA_RESERVED")
+	next["userMessage"] = msg + " Attendere non serve. Dopo la conferma le colonne non si aprono più dalla scheda: chi amministra i permessi può autorizzarti nella THS."
+	next["alternatives"].([]Object)[0]["userMessage"] = "Se amministri i permessi, verifica quale permesso consente di leggere i dati riservati."
+	next["alternatives"].([]Object)[1]["userMessage"] = "Se amministri i permessi, leggi ruoli e assegnazioni per preparare la modifica con authorization.permissions.propose. La conferma resta nella THS."
+	return next
 }
 
 func (e Engine) CSVAssetPage(after string) Object {
@@ -403,3 +784,7 @@ func (e Engine) CSVAssetPage(after string) Object {
 	next["userMessage"] = "Controllo anche gli altri file che hai caricato."
 	return next
 }
+
+// A search by type never returns CSV rows and carries no reference to an
+// upload, so it can only name the read that leads to the count.
+const csvEmptySearch = "Nessun oggetto consultabile con questa ricerca. I dati caricati da file CSV non compaiono qui: il loro conteggio si verifica dalla pratica del caricamento, con source.analysis.read e vista ROW_MODEL."

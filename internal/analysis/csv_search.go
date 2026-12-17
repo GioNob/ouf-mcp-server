@@ -1,9 +1,12 @@
 package analysis
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
 // Only the first batch of ordinals travels in next. Individual histories
@@ -16,8 +19,7 @@ type CSVSearchSummary struct {
 }
 
 func (s *CSVSearchSummary) Observe(b *CSVBinding, ordinal int, name string, disposition TableDisposition, remaining int) {
-	_, published := b.csvColumn(disposition)
-	if published {
+	if b.role(disposition, CSVField{}).hasProperty() {
 		s.HasProperty = true
 	} else if b.Searchable(disposition) {
 		s.OpenCount++
@@ -37,6 +39,39 @@ func (d TableDraft) CSVAlternativeClass() string {
 		}
 	}
 	return ""
+}
+
+// CSVClassSearch reports whether ABSTAIN with a reason can repeat the class
+// search now. It mirrors the checks of ApplyTableCommand, so that next never
+// offers a command that the locked draft would refuse.
+func (d TableDraft) CSVClassSearch() bool {
+	return manifest.CSVMissingTermsEnabled() && d.Start.CSV != nil && (d.Phase == "CLASS_CHOICE" || d.Phase == "DRAFT") &&
+		!d.AdoptionPending && (d.Terms == nil || !d.Terms.Active()) && (d.CSVState == "" || CSVEditable(d.CSVState))
+}
+
+// The class with this name is already offered. Without it the search may run
+// again: only the owner knows whether the catalog has changed since.
+func (r TableRowClass) Repeated(hint string) bool {
+	return r.HintExact && strings.EqualFold(NormalizeBatchIntent(r.Hint), NormalizeBatchIntent(hint))
+}
+
+// Semantic marks the class whose name or IRI is exactly the hint. The offer
+// can also show it by itself, for an owner that does not mark it yet.
+func (c TableClassCandidate) namedBy(hint string) bool {
+	compact := func(s string) string {
+		return strings.ToLower(strings.NewReplacer(" ", "", "_", "", "-", "", ".", "").Replace(s))
+	}
+	local := c.ClassRef[strings.LastIndexAny(c.ClassRef, "/#:")+1:]
+	if name := compact(hint); name != "" && (name == compact(c.ClassRef) || name == compact(local) || name == compact(c.Meaning())) {
+		return true
+	}
+	return slices.ContainsFunc(c.Evidence, func(raw json.RawMessage) bool {
+		var e struct {
+			Code    string
+			Details struct{ Match string }
+		}
+		return json.Unmarshal(raw, &e) == nil && e.Code == "HINT_CLASS_LABEL" && e.Details.Match == "EXACT"
+	})
 }
 
 const CSVUnmatchedReason = "Non ho trovato una proprietà adatta. I dati restano nel file."
@@ -87,9 +122,9 @@ func (s TableWorkState) CSVReformulate(name, intent string, now time.Time, outco
 func (b CSVBinding) combinable(src csvSource, items []TableReviewItem) bool {
 	usable, pairs := 0, int64(1)
 	for _, item := range items {
-		disp, published := b.csvColumn(item.Disposition)
+		disp, _ := b.csvColumn(item.Disposition)
 		col := src.Observed.Columns[item.Name]
-		if !published || disp.Kind == "CODELIST" || col.NullCount != 0 || col.DistinctCount < 2 {
+		if !b.role(item.Disposition, CSVField{}).hasProperty() || disp.Kind == "CODELIST" || col.NullCount != 0 || col.DistinctCount < 2 {
 			continue
 		}
 		usable++
@@ -105,6 +140,5 @@ func (b *CSVBinding) Searchable(d TableDisposition) bool {
 	if d.Kind != "OPEN" && d.Kind != "CANDIDATE" {
 		return false
 	}
-	_, published := b.csvColumn(d)
-	return !published
+	return b.role(d, CSVField{}) == csvNoProperty
 }

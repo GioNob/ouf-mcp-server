@@ -228,7 +228,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	}
 	batchStatus := machine && nextstep.IsBatchStatusPoll(ref.Reason) && ref.Read == "source.analysis.read" && ref.Args["view"] == "STATUS"
 	batchReview := ref.Read == "semantic.proposal.read" && ref.Args["projection"] == analysis.BatchMode
-	csvWait := ref.Read == "source.analysis.read" && ref.Args["view"] == "ROW_MODEL" && (ref.Reason == nextstep.CSVProgress || ref.Reason == nextstep.CSVReviewWait)
+	csvWait := ref.Read == "source.analysis.read" && ref.Args["view"] == "ROW_MODEL" && (ref.Reason == nextstep.CSVProgress || ref.Reason == nextstep.CSVReviewWait || ref.Reason == nextstep.CSVTermsWait)
 	batch := batchStatus || s.batchReadSelector(ctx, ref.Read, ref.Args)
 	defer func() {
 		if batch {
@@ -370,6 +370,8 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	// Machine observations traverse the normal target admission and owner budgets.
 	ctx = context.WithValue(ctx, internalWaitReadKey{}, !machine)
 	ctx = context.WithValue(ctx, machineWaitReadKey{}, machine)
+	// A failed read after this wait is one more retry of the same step (D-155).
+	ctx = context.WithValue(ctx, retryAttemptKey{}, ref.Attempt+1)
 	authority, _ := json.Marshal([]any{scope, i.Delegation, i.AuthenticationContextRef, i.Claims, i.Scopes, token, ref.Read, args})
 	key := fmt.Sprintf("%x", sha256.Sum256(authority))
 
@@ -503,18 +505,21 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			}
 			if csvWait {
 				projected, ok := result.Meta[batchNextMeta].(nextstep.Object)
-				if !ok || body["analysisId"] != ref.Args["analysisId"] || body["basisHash"] == nil {
+				if !ok || body["analysisId"] != ref.Args["analysisId"] {
 					return stop("WAIT_RESOURCE_CHANGED")
+				}
+				if body["basisHash"] == nil {
+					// The read is delayed and saw no practice. Its own next says when to retry.
+					return waitResult(false, last, projected)
 				}
 				data, _ := body["data"].(nextstep.Object)
 				last = nextstep.Object{"analysisId": body["analysisId"], "revision": body["revision"], "station": body["station"], "status": data["status"]}
 				if !machine && body["basisHash"] == ref.Version && projected["action"] == "WAIT_FOR_HUMAN" {
 					continue
 				}
-				if data["status"] == "STALE" && projected["action"] == "POLL" {
-					return waitResult(true, last, projected)
-				}
-				if status, _ := data["status"].(string); analysis.CSVEditable(status) || status == "PASS" || data["hasMore"] == true {
+				// Only an immediate call is replaced by the full page. A stop and
+				// a wait already say what a direct read says.
+				if status, _ := data["status"].(string); projected["action"] == "CALL_TOOL" && (analysis.CSVEditable(status) || status == "PASS" || data["hasMore"] == true) {
 					projected = s.engine(ctx).BatchPageNext(nextstep.Object{"analysisId": body["analysisId"], "view": "ROW_MODEL", "expectedRevision": body["revision"]}, false)
 					projected["userMessage"] = "Rileggo la proposta e tutte le osservazioni sulla revisione."
 					if status == "CHANGES_REQUESTED" {
@@ -573,6 +578,11 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				if at.After(time.Now()) {
 					return waitResult(false, obs, w.signer.Postpone(binding, ref, at, exp))
 				}
+			}
+			if ref.Decision == "CHOOSE_FILE" && !changed {
+				// Voce 108: the person is still choosing. Space the next check
+				// more and more, keeping the same link, until it expires.
+				return waitResult(false, obs, w.signer.Postpone(binding, ref, nextstep.PickerCheckAt(obs, time.Now(), time.Time{}, exp), exp))
 			}
 			if refreshLink() && (obs["unchanged"] == true || obs["changed"] == false) && len(args) != len(ref.Args) {
 				return waitResult(changed, obs, ref.Refresh(s.engine(ctx), obs))

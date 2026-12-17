@@ -130,9 +130,9 @@ func (c *BatchMandateClient) post(ctx context.Context, action string, input any,
 		return orchestration.GatewayResponse{}, "", orchestration.ErrResultLimit
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		var body struct{ Code string }
+		var body struct{ Code, Reason string }
 		_ = json.Unmarshal(out.Body, &body)
-		out.Problem = &orchestration.Problem{Status: res.StatusCode, Code: body.Code, RetryAfter: out.RetryAfter}
+		out.Problem = &orchestration.Problem{Status: res.StatusCode, Code: body.Code, RetryAfter: out.RetryAfter, ConflictReason: orchestration.ConflictReason(res.StatusCode, body.Reason)}
 	}
 	var binding string
 	values := res.Header.Values(analysis.BatchDiscoveryBindingHeader)

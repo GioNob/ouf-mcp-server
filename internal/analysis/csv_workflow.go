@@ -26,24 +26,83 @@ type CSVCommand struct {
 	Reading          CSVReading `json:"csvPlan"`
 }
 
-func (cmd CSVCommand) intentHash(pin CSVPin) string {
+// jsonb may reorder embedded node and transformation objects.
+func (cmd CSVCommand) intentHash(pin CSVPin, live bool) string {
 	if pin.AccessPolicyRef == "" {
 		cmd.Reading.Dataset = csvDataset
 	}
-	return Digest(cmd)
+	if !live {
+		return Digest(cmd)
+	}
+	raw, _ := json.Marshal(cmd)
+	return Digest(previewObject(raw))
+}
+
+func (r CSVRevision) sessionAttempts() int {
+	if n := len(r.Recoveries); n > 0 {
+		return r.Attempts - r.Recoveries[n-1].PriorAttempts
+	}
+	return r.Attempts
 }
 
 func (r CSVRevision) Deadline(s BatchStart) time.Time {
+	if !r.ownWork() {
+		// A decision in THS or a load can take days. Only the mandate ends it.
+		return time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
+	}
+	if n := len(r.Recoveries); n > 0 {
+		return minTime(r.Recoveries[n-1].Deadline, time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs))
+	}
 	return minTime(r.Started.Add(batchBudget), time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs))
 }
 
 func (r *CSVRevision) pause(now time.Time, decision orchestration.Decision) {
+	r.ConsecutiveFailures++
+	r.pauseAfter(now, decision, r.ConsecutiveFailures)
+}
+
+// wait spends an attempt only on a real failure. A full admission window
+// always reopens and the deadline still bounds the work.
+func (r *CSVRevision) wait(now time.Time, decision orchestration.Decision) {
+	if !decision.AdmissionWait() {
+		r.pause(now, decision)
+		return
+	}
+	r.Attempts--
+	r.pauseAfter(now, decision, 1)
+}
+
+// The ladder follows consecutive failures. Number keeps enforcing the total budget.
+func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision, failures int) {
 	r.Attempts++
-	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(r.Attempts), Number: r.Attempts, Limit: MaxRetryAttempts, Deadline: r.Started.Add(batchBudget)})
+	deadline := r.Started.Add(batchBudget)
+	if n := len(r.Recoveries); n > 0 {
+		deadline = r.Recoveries[n-1].Deadline
+	}
+	if !r.ownWork() {
+		deadline = time.Time{}
+	}
+	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(failures), Number: r.sessionAttempts(), Limit: MaxRetryAttempts, Deadline: deadline})
 	r.Due = d.Due()
 	if d.Action() == orchestration.Stop {
-		r.State = "HELD"
-		r.Reasons = []string{d.Code()}
+		r.stop(d.Code())
+	}
+}
+
+// observed schedules the next look at a load that is simply in progress. A successful
+// reading is not a failed attempt: it consumes no retry and never climbs the failure ladder.
+func (r *CSVRevision) observed(now time.Time, result orchestration.Result, deadline time.Time) {
+	var body struct {
+		Next struct {
+			PollAfterSeconds int `json:"pollAfterSeconds"`
+		} `json:"next"`
+	}
+	_ = json.Unmarshal(result.Body, &body)
+	due := now.Add(time.Duration(min(max(body.Next.PollAfterSeconds, 30), 60)) * time.Second)
+	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: due, Result: result, Deadline: deadline, Timeout: 3 * time.Second})
+	r.Due = d.Due()
+	if d.Action() == orchestration.Stop {
+		r.stop(d.Code())
 	}
 }
 
@@ -53,8 +112,7 @@ func (r *CSVRevision) checkDeadline(s BatchStart) {
 	}
 	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: r.Due, Deadline: r.Deadline(s)})
 	if d.Action() == orchestration.Stop {
-		r.State = "HELD"
-		r.Reasons = []string{d.Code()}
+		r.stop(d.Code())
 	}
 }
 
@@ -73,6 +131,10 @@ func (r CSVRevision) observing() bool {
 	}
 	return slices.Contains(csvPublicationStates, r.State)
 }
+
+// Publishing covers the approved work that runs without the person.
+func (r CSVRevision) Publishing() bool { return slices.Contains(csvPublicationStates, r.State) }
+
 func (r CSVRevision) transition(next string) bool {
 	from, to := slices.Index(csvPublicationStates, r.State), slices.Index(csvPublicationStates, next)
 	if r.State == CSVPrepared {
@@ -146,6 +208,67 @@ func (c Coordinator) csvAuthority(ctx context.Context, i orchestration.Identity,
 	}
 	return VerifyTableMandate(ctx, s)
 }
+
+// CSVObserve reads the practice of a sent proposal under the permissions of
+// now. The closed analysis cannot advance, so nothing is saved or sent.
+func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s BatchStart, r CSVRevision) (CSVRevision, error) {
+	sum, err := c.Manifest.Checksum()
+	if err != nil {
+		return r, err
+	}
+	epoch, err := c.Epoch(ctx, i, s.Profile.UnitRef)
+	if err != nil {
+		return r, err
+	}
+	p := s.CSV.Pin
+	result, err := c.csvCall(ctx, i, sum, epoch, csvRead, 0, csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}, p)
+	if err != nil {
+		return r, err
+	}
+	var reply struct {
+		SourceID, OnboardingVersionID, ProfileHash, BasisHash, State string
+		Version, LockVersion, Revision                               int64
+		ChallengeRenewable, HumanReviewPending                       bool
+		ReviewURL, PublicationRef, CanonicalType                     string
+		ExpiresAt                                                    time.Time
+		Next                                                         json.RawMessage
+	}
+	if !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &reply) != nil || reply.LockVersion != reply.Version || reply.ProfileHash != p.ProfileHash || reply.SourceID != p.SourceID || reply.OnboardingVersionID != p.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) ||
+		reply.State == "VISIBLE" && (len(reply.PublicationRef) > 128 || !csvBundle.MatchString(reply.PublicationRef) || !csvType.MatchString(reply.CanonicalType)) {
+		return r, ErrProfile
+	}
+	blocked := r.State == CSVExecutionBlocked || r.transition(CSVExecutionBlocked)
+	r.Due, r.Reasons, r.Feedback, r.Recheck, r.Nodes = time.Time{}, nil, nil, nil, nil
+	if r.Delivery != CSVReceived && reply.Revision < r.Revision {
+		r.State = CSVUncertain
+		return r, nil
+	}
+	r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, reply.ChallengeRenewable
+	r.PublicationRef, r.CanonicalType, r.ReviewURL = reply.PublicationRef, reply.CanonicalType, ""
+	if reply.Revision != r.Revision {
+		r.Basis = nil // The card opened other columns after the saved read.
+	}
+	if reply.State == "BLOCKED" && blocked {
+		r.State = CSVExecutionBlocked
+	}
+	if reply.State == "IN_REVIEW" && reply.HumanReviewPending {
+		r.ReviewURL, r.ReviewEnd = reply.ReviewURL, reply.ExpiresAt
+	}
+	return r, nil
+}
+
+// Watchable tells whether the practice goes on, or ends, without a command
+// from the closed analysis.
+func (r CSVRevision) Watchable() bool {
+	switch r.State {
+	case "VERIFYING", "HELD", CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED":
+		return true
+	case "IN_REVIEW":
+		return !r.ChallengeRenewable
+	}
+	return r.Publishing()
+}
+
 func (c Coordinator) csvLocalAuthority(ctx context.Context, i orchestration.Identity, s BatchStart) error {
 	if s.CSV == nil || !FileUnitBatchEnabled() || s.Authority != BatchAuthorityBinding(i) || s.checkRowSelection(i.TenantID) != nil || s.Mandate.tableVersion() != 1 {
 		return ErrScope
@@ -164,6 +287,9 @@ func (c Coordinator) checkCSV(ctx context.Context, i orchestration.Identity, s B
 		return err
 	}
 	if !sameCSVPin(pin, s.CSV.Pin) {
+		if liveCSV(s.CSV) && s.CSVSuccessor(pin) {
+			return ErrTableAssessBindingStale
+		}
 		return ErrEpochChanged
 	}
 	return nil
@@ -193,53 +319,92 @@ func (s BatchStart) CSVSuccessor(pin CSVPin) bool {
 	return sameCSVPin(pin, old)
 }
 
-// A temporary mismatch between publication and serving can only resume the
-// exact authorized head. Reuse its attempt budget and original deadline.
-func (c Coordinator) CSVNotVisible(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) (BatchStart, CSVRevision, error) {
-	var empty BatchStart
+// CSVLoaded proves that the practice of this publication is VISIBLE, when the
+// search cannot read it. The saved state is enough while the permissions are
+// the same. Otherwise the practice is read again. Nothing is saved.
+func (c Coordinator) CSVLoaded(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) (CSVRevision, error) {
 	var zero CSVRevision
 	store, ok := c.Store.(interface {
-		CSVStore
+		BatchStore
 		CSVAnalysis(context.Context, Scope, string, string) (string, error)
+		CSVHead(context.Context, Scope, string) (*CSVRevision, error)
 	})
 	if !ok {
-		return empty, zero, ErrScope
+		return zero, ErrScope
 	}
 	scope := IdentityScope(i)
 	id, err := store.CSVAnalysis(ctx, scope, practice, source)
 	if err != nil {
-		return empty, zero, err
+		return zero, err
 	}
 	sum, err := c.Manifest.Checksum()
 	if err != nil {
-		return empty, zero, err
+		return zero, err
 	}
-	d, _, prev, err := store.CSVSnapshot(ctx, scope, id, sum)
+	s, err := store.ReadBatchStart(ctx, scope, id, sum)
 	if err != nil {
-		return empty, zero, err
+		return zero, err
 	}
-	s := d.Start
-	if s.ID != id || s.CSV == nil || s.CSV.Pin.PracticeRef != practice || s.CSV.Pin.SourceID != source || prev == nil || prev.State != "VISIBLE" || prev.PublicationRef != publication || prev.CanonicalType != canonical {
-		return empty, zero, ErrScope
+	head, err := store.CSVHead(ctx, scope, id)
+	if err != nil {
+		return zero, err
 	}
-	var mandateWait orchestration.Decision
-	if err = c.csvAuthority(ctx, i, s); err != nil {
-		mandateWait = orchestration.DecisionFromError(err)
-		if mandateWait.Action() != orchestration.Wait {
-			return empty, zero, err
+	if s.CSV == nil || s.CSV.Pin.PracticeRef != practice || s.CSV.Pin.SourceID != source || head == nil || !head.Sent() {
+		return zero, ErrScope
+	}
+	r := *head
+	if r.State != "VISIBLE" || c.CheckEpoch(ctx, i, s.Epoch, s.Profile.UnitRef) != nil {
+		if r, err = c.CSVObserve(ctx, i, s, r); err != nil {
+			return zero, err
 		}
 	}
-	r := *prev
-	gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: r.Due})
-	if gate.Action() == orchestration.Proceed || mandateWait.Due().After(r.Due) {
-		r.pause(time.Now().UTC(), mandateWait)
-		r.checkDeadline(s)
-		r.Serial++
-		if err = store.SaveCSV(ctx, scope, sum, d, prev, r); err != nil {
-			return empty, zero, err
+	if r.State != "VISIBLE" || r.PublicationRef != publication || r.CanonicalType != canonical {
+		return zero, ErrScope
+	}
+	return r, nil
+}
+
+// AllReserved tells whether the THS card left every loaded column reserved.
+func (r CSVRevision) AllReserved() bool {
+	var basis struct {
+		Plan struct {
+			Leaves []struct{ Action, DataAccessLabel string }
 		}
 	}
-	return s, r, nil
+	if json.Unmarshal(r.Basis, &basis) != nil {
+		return false
+	}
+	loaded := 0
+	for _, l := range basis.Plan.Leaves {
+		if l.Action != "INCLUDE" {
+			continue
+		}
+		if l.DataAccessLabel != "RESTRICTED" {
+			return false
+		}
+		loaded++
+	}
+	return loaded > 0
+}
+
+// The length of one verification pass. The call budget usually ends it first,
+// and the last step must still fit in the 15 seconds of an HTTP answer.
+const csvPassTime = 4 * time.Second
+
+// CSVAdvance repeats the saved steps that need nobody, so that the pace of
+// the chat does not set the pace of the verification. Every step is saved.
+func (c Coordinator) CSVAdvance(ctx context.Context, i orchestration.Identity, s BatchStart) (CSVRevision, error) {
+	end := time.Now().Add(csvPassTime)
+	rev, err := c.CSVStep(ctx, i, s, nil)
+	for err == nil && rev.Terms != nil && rev.State == "CSV_TERMS" && rev.Due.IsZero() && rev.Terms.continues() && time.Now().Before(end) && ctx.Err() == nil {
+		next, e := c.CSVStep(ctx, i, s, nil)
+		if e != nil {
+			// The saved progress stands. The next read reports the cause.
+			break
+		}
+		rev = next
+	}
+	return rev, err
 }
 
 func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s BatchStart, cmd *CSVCommand) (result CSVRevision, stepErr error) {
@@ -257,6 +422,11 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	if err != nil {
 		return zero, err
 	}
+	defer func() {
+		if result.Terms != nil {
+			result.Terms.countColumns(items)
+		}
+	}()
 	if d.Start.CSV == nil || d.Start.CSV.ModelID != s.CSV.ModelID || !s.CurrentCatalog(d.CatalogHash) {
 		return zero, ErrProfile
 	}
@@ -272,11 +442,31 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if cmd.Action != "PROPOSE" && !(cmd.Action == manifest.CSVProposeLocal && s.CSV.allowsLocal()) || cmd.AnalysisID != s.ID || !CanonicalUUID(cmd.CommandKey) {
 			return zero, ErrInvalid
 		}
+		if liveCSV(s.CSV) {
+			resolved := *cmd
+			if resolved.Reading, err = d.citedPlan(cmd.Reading, items, prev); err != nil {
+				return zero, err
+			}
+			cmd = &resolved
+		}
 		if cmd.Reading.Dataset != "" {
 			return zero, ErrInvalid
 		}
-		intent = cmd.intentHash(s.CSV.Pin)
+		intent = cmd.intentHash(s.CSV.Pin, liveCSV(s.CSV))
 		if prev != nil {
+			if liveCSV(s.CSV) {
+				for _, session := range prev.Recoveries {
+					if session.DecisionRef == cmd.CommandKey {
+						if session.Intent != intent {
+							return zero, ErrKeyReuse
+						}
+						return *prev, nil
+					}
+				}
+				if key := prev.RecoveryKey(); key != "" && cmd.CommandKey == key {
+					return c.resumeCSV(ctx, i, sum, d, *prev, *cmd)
+				}
+			}
 			if err = prev.Admit(cmd.CommandKey, intent); err != nil {
 				return zero, err
 			}
@@ -288,8 +478,142 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			return *prev, nil
 		}
 	}
+	if liveCSV(s.CSV) && (d.Terms != nil || cmd != nil && (prev == nil || prev.CommandKey != cmd.CommandKey)) {
+		j := d.Terms
+		if j != nil && cmd != nil {
+			previous := j.PriorIntents[cmd.CommandKey]
+			if cmd.CommandKey == j.Command.CommandKey {
+				previous = j.Intent
+			}
+			if previous != "" {
+				if previous != intent {
+					return zero, ErrKeyReuse
+				}
+				if j.transitionTerms(replayTerms) == returnProgress {
+					return j.progress(d), nil
+				}
+			}
+			for _, session := range j.Recoveries {
+				if session.DecisionRef == cmd.CommandKey {
+					if intent != session.Intent {
+						return zero, ErrKeyReuse
+					}
+					return j.progress(d), nil
+				}
+			}
+			if j.RecoveryKey() != "" {
+				return c.resumeCSVTerms(ctx, i, sum, d, *cmd)
+			}
+			event := changeColumn
+			if cmd.ExpectedRevision == j.Command.ExpectedRevision {
+				event = changePlan
+				prior := j.Command
+				prior.CommandKey = cmd.CommandKey
+				if prior.intentHash(s.CSV.Pin, true) == intent && j.Reason != "CSV_TERMS_EXPIRED" {
+					return zero, ErrConflict
+				}
+			} else if j.RowClass != d.RowClass.ClassRef {
+				event = changeClass
+			}
+			if j.transitionTerms(event) != recollect {
+				return zero, ErrKeyReuse
+			}
+		}
+		if j == nil || cmd != nil {
+			if cmd == nil || cmd.ExpectedRevision != d.Revision || d.Phase != "DRAFT" || d.AdoptionPending || d.Reason != "" {
+				return zero, ErrConflict
+			}
+			// Freeze the local key confirmed on this revision. Intent keeps
+			// the submitted command for replay.
+			resolved := *cmd
+			if cmd.Action == manifest.CSVProposeLocal {
+				var changed bool
+				if resolved.Reading, changed = cmd.Reading.withLocalKeys(s.CSV, items); !changed {
+					return zero, ErrLocalKeyInvalid
+				}
+			}
+			resolved.Reading = resolved.Reading.detached(items)
+			if columns, plan := resolved.Reading.unkeyed(s.CSV.snapshot(), items); columns != nil {
+				return zero, &CSVKeyPropertyError{Cause: ErrCSVNodeKey, NodeColumns: columns, NodePlan: plan}
+			}
+			j, err = collectCSVTerms(d, items, resolved)
+			if errors.Is(err, ErrRecordPropertyRequired) {
+				key := &CSVKeyPropertyError{Cause: err}
+				key.searchOptions(d, items)
+				return zero, key
+			}
+			if err != nil {
+				return zero, err
+			}
+			j.Intent = intent
+			if j.Stage != "CHANGE" || j.Reason == "NO_FIT_CANDIDATE" {
+				// Check the key before asking for another term.
+				_, e := buildCSV(d, items, resolved.Reading, prev, true)
+				var key *CSVKeyPropertyError
+				var same *csvRepeatedProperty
+				if errors.As(e, &key) {
+					if key.alternatives(d, items, resolved.Reading, prev); j.Stage != "CHANGE" || key.LocalPlan != nil || key.Excluded || key.Repeated != nil {
+						return zero, key
+					}
+				} else if errors.As(e, &same) {
+					key = &CSVKeyPropertyError{Cause: e, Repeated: same.columns}
+					key.searchOptions(d, items)
+					return zero, key
+				} else if e != nil && j.Stage != "CHANGE" {
+					return zero, e
+				}
+			}
+			if prev != nil {
+				j.restoreRevision(*prev)
+			}
+			if old := d.Terms; old != nil {
+				if err = j.inherit(*old); err != nil {
+					return zero, err
+				}
+			}
+			store, ok := c.Store.(CSVTermsStore)
+			if !ok {
+				return zero, ErrScope
+			}
+			j.Serial++
+			return j.progress(d), store.SaveCSVTerms(ctx, scope, sum, d, *j)
+		}
+		work := *j
+		if work.transitionTerms(resumeTerms) == prepareCSV && work.needsAssessment(items) {
+			work.transitionTerms(reconcileTerms)
+		}
+		if work.transitionTerms(resumeTerms) != prepareCSV {
+			return c.csvTermsStep(ctx, i, sum, d, items, work, prev)
+		}
+		if gate := work.budget(d); gate.Action() == orchestration.Stop {
+			return c.csvTermsFailure(ctx, i, sum, d, work, gate.Diagnosis())
+		}
+		if orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: j.Due}).Action() == orchestration.Wait {
+			return j.progress(d), nil
+		}
+		// Fence READY against a practice change even if the catalog is unchanged.
+		if err = c.checkCSV(ctx, i, s, sum); err == nil {
+			var version int64
+			version, err = c.termsPracticeVersion(ctx, i, sum, d, s.CSV.Pin, prev)
+			if err == nil && version != j.OwnerVersion {
+				err = ErrTableAssessBindingStale
+			}
+		}
+		if err != nil {
+			return c.csvTermsFailure(ctx, i, sum, d, *j, err)
+		}
+		resolved := j.Command
+		if resolved.Reading.hasLocalChoice() {
+			resolved.Action = "PROPOSE"
+		}
+		cmd = &resolved
+		intent = j.Intent
+	}
 	if err = VerifyTableMandate(ctx, s); err != nil {
 		// A mandate check cannot grant a new proposal or change delivery.
+		if j := d.Terms; liveCSV(s.CSV) && j != nil && j.Stage == "READY" {
+			return c.csvTermsFailure(ctx, i, sum, d, *j, err)
+		}
 		if prev == nil || !prev.observing() {
 			return zero, err
 		}
@@ -344,6 +668,15 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				return zero, e
 			}
 			rev.Started = time.Now().UTC()
+			if liveCSV(s.CSV) {
+				rev.Reading = &reading
+				if j := d.Terms; j != nil {
+					rev.Started, rev.Attempts = j.Started, j.Attempts
+					rev.AssessmentRevision = j.AssessmentRevision
+					rev.TermHistory, rev.Recoveries = j.History, j.Recoveries
+					rev.OwnerVersion = max(rev.OwnerVersion, j.OwnerVersion)
+				}
+			}
 			rev.CommandKey, rev.State, rev.Delivery, rev.Intent = cmd.CommandKey, CSVPrepared, DeliveryPrepared, intent
 			args := rev.proposal(s)
 			rev.RequestHash, e = mutationHash("PROPOSE", args)
@@ -410,7 +743,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	}
 	rev := *prev
 	rev.Serial++
-	rev.Due = time.Time{}
+	rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
 	stage := rev.State
 	if stage == "VERIFYING" && s.CSV.Pin.AccessPolicyRef == csvAccessPolicy {
 		// THS may have advanced while chat was closed. Read the owner's
@@ -419,6 +752,16 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	}
 	if changed != nil {
 		stage = "CHECK_STALE"
+	}
+	// A successful observation of ongoing work is not a failed transport
+	// attempt. Respect the owner clock and original deadline.
+	inProgress := func(result orchestration.Result) (CSVRevision, error) {
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result, Deadline: rev.Deadline(s), Timeout: 3 * time.Second})
+		if decision.Action() == orchestration.Stop {
+			rev.stop(decision.Code())
+		}
+		rev.Due = decision.Due()
+		return rev, save(rev)
 	}
 	readModel := func() (orchestration.Result, error) {
 		return c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowRead, csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "practiceRef": s.CSV.Pin.PracticeRef, "unitProfileRef": s.Profile.unitProfileRef(), "view": "ROW_MODEL", "contract": rowV2}, s.CSV.Pin)
@@ -433,7 +776,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			return zero, err
 		}
 		if rev.State == "VERIFYING" {
-			return wait(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result}))
+			return inProgress(result)
 		}
 	default:
 		p := s.CSV.Pin
@@ -473,18 +816,8 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				}
 			}
 		}
-		if rev.Access != nil && (rev.State == "VERIFYING" || rev.State == "PASS") {
-			// A successful observation of ongoing THS work is not a failed
-			// transport attempt. Respect the owner clock and original deadline.
-			decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result, Deadline: rev.Deadline(s), Timeout: 3 * time.Second})
-			if decision.Action() == orchestration.Stop {
-				rev.State, rev.Reasons = "HELD", []string{decision.Code()}
-			}
-			rev.Due = decision.Due()
-			return rev, save(rev)
-		}
-		if rev.State == "VERIFYING" {
-			return wait(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result}))
+		if rev.State == "VERIFYING" || rev.Access != nil && rev.State == "PASS" {
+			return inProgress(result)
 		}
 		if rev.State == "STALE" {
 			var pin CSVPin
@@ -501,17 +834,30 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					return zero, ErrEpochChanged
 				}
 				rev.PreviousPin, rev.ReplacementPin = &p, &pin
+				if liveCSV(s.CSV) && rev.Reading != nil {
+					key := csvCommandKey([]any{"CSV_STALE", s.ID, rev.CommandKey, pin.Catalog, pin.Generation})
+					rev.Terms = newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
+					rev.Terms.restoreRevision(rev)
+					rev.Terms.Serial = 1
+					rev.Terms.transitionTerms(reconcileTerms)
+				}
 			}
 		}
 		if rev.State == "HELD" || rev.State == prev.State && slices.Contains(csvPublicationStates, rev.State) && rev.State != "VISIBLE" {
-			rev.pause(time.Now(), orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result}))
+			if rev.State == "HELD" {
+				// Still stopped at the owner: keep slowing down.
+				rev.ConsecutiveFailures = prev.ConsecutiveFailures
+				rev.pause(time.Now(), orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result}))
+			} else {
+				rev.observed(time.Now(), result, rev.Deadline(s))
+			}
 			return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)
 		}
 		if rev.State != prev.State && slices.Contains(csvPublicationStates, rev.State) && rev.State != "VISIBLE" {
 			rev.Due = result.Observation.Due
 		}
 	}
-	if rev.State == prev.State && rev.OwnerVersion == prev.OwnerVersion && rev.ChallengeRenewable == prev.ChallengeRenewable {
+	if rev.State == prev.State && rev.OwnerVersion == prev.OwnerVersion && rev.ChallengeRenewable == prev.ChallengeRenewable && prev.ConsecutiveFailures == 0 {
 		return rev, nil
 	}
 	return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)
@@ -640,6 +986,9 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		if r.State != reply.State && !r.transition(reply.State) || r.Receipt == "" {
 			return ErrConflict
 		}
+		if r.Confirmed.IsZero() && !r.Publishing() && r.State != "HELD" {
+			r.Confirmed = time.Now().UTC()
+		}
 		if reply.PublicationRef != "" || reply.CanonicalType != "" || reply.State == "VISIBLE" {
 			if len(reply.PublicationRef) > 128 || !csvBundle.MatchString(reply.PublicationRef) || !csvType.MatchString(reply.CanonicalType) || r.PublicationRef != "" && (reply.PublicationRef != r.PublicationRef || reply.CanonicalType != r.CanonicalType) {
 				return ErrProfile
@@ -749,6 +1098,11 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	failure := func(err error, obs orchestration.OwnerObservation) (CSVRevision, error) {
 		decision := ownerDecision(orchestration.Mandate, obs, err, time.Now())
 		if decision.Action() == orchestration.Wait {
+			if rev.State == CSVPrepared {
+				rev.wait(time.Now().UTC(), decision)
+				rev.checkDeadline(s)
+				return persist()
+			}
 			return pause(decision)
 		}
 		return CSVRevision{}, err
@@ -802,7 +1156,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		}
 		worker := BatchWorker{Service: c.Service, Manifest: c.Manifest}
 		_, err = worker.verifyTableMapping(ctx, i, sum, d, used, rev.Verified, func(key string) error {
-			rev.Verified = append(slices.Clone(rev.Verified), key)
+			rev.Verified, rev.ConsecutiveFailures = append(slices.Clone(rev.Verified), key), 0
 			_, e := persist()
 			return e
 		})
@@ -810,15 +1164,37 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			rev.refuse(ErrCSVShape.Error())
 			return persist()
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, errCSVPublicationGone) {
 			return failure(err, orchestration.OwnerObservation{})
 		}
 	}
 	// Just one fresh pin after the read-only checks, including on resume.
+	verifyErr := err
 	if err = c.checkCSV(ctx, i, s, sum); err != nil {
+		if liveCSV(s.CSV) {
+			err = propagationDelay(err)
+		}
+		// A changed pin invalidates the prepared basis. Only an unsent
+		// proposal can be replaced without an owner receipt.
+		if errors.Is(err, ErrTableAssessBindingStale) && liveCSV(s.CSV) && rev.Reading != nil && rev.State == CSVPrepared && !rev.DispatchOpen && !rev.EarlierUnknown {
+			rev.refuse(TableAssessBindingStale)
+			key := csvCommandKey([]any{"CSV_UNSENT", s.ID, rev.CommandKey, rev.BasisHash})
+			rev.Terms = newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
+			rev.Terms.restoreRevision(rev)
+			rev.Terms.Serial = 1
+			rev.Terms.RequireSuccessor = errors.Is(verifyErr, errCSVPublicationGone)
+			rev.Terms.transitionTerms(reconcileTerms)
+			if _, e := persist(); e != nil {
+				return CSVRevision{}, e
+			}
+			return rev.Terms.progress(d), nil
+		}
 		return failure(err, orchestration.OwnerObservation{})
 	}
-	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1, Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.Attempts+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}
+	if verifyErr != nil {
+		return failure(verifyErr, orchestration.OwnerObservation{})
+	}
+	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1, Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.sessionAttempts()+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}
 	dispatch := orchestration.DecideAttempt(gate)
 	action := dispatch.Action()
 	if action == orchestration.ReadReceipt {
@@ -834,7 +1210,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		proof := orchestration.DecideAttempt(gate)
 		switch proof.Action() {
 		case orchestration.Accept:
-			rev.Due = time.Time{}
+			rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
 			return persist()
 		case orchestration.Wait:
 			return pause(proof)
@@ -894,7 +1270,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		}
 		// A permanent rejection cannot authorize a different command. Keep
 		// prior uncertainty even when the most recent request never left MCP.
-		rev.State, rev.Reasons = "HELD", []string{TableErrorCode(err)}
+		rev.stop(TableErrorCode(err))
 		if !decision.Uncertain() {
 			rev.Delivery = DeliveryPrepared
 		}
@@ -914,5 +1290,6 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	if err = rev.accept(s, reply); err != nil {
 		return CSVRevision{}, err
 	}
+	rev.ConsecutiveFailures = 0
 	return persist()
 }

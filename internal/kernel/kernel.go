@@ -421,6 +421,9 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				return server.adoptTableAssessment(ctx, service, input), nil, nil
 			}
 			analysisID, _ := input["analysisId"].(string)
+			if c.ToolName == "semantic.proposal.read" && analysisID != "" && len(input) == 1 && manifest.RowModelV2Enabled() {
+				return server.practiceProposals(ctx, c, service, analysisID), nil, nil
+			}
 			projectedBatch := batchInput(c.ToolName, input)
 			reviewContext, _ := input["reviewContextRef"].(string)
 			contextReview := reviewContext != "" && (c.ToolName == "semantic.approval.request" || c.ToolName == "semantic.proposal.read")
@@ -438,7 +441,7 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				if !projectedBatch {
 					id = reviewContext
 				}
-				start, batch, err := batchStartForRead(ctx, coordinator, i.Identity, id)
+				start, batch, err := server.batchStartForRead(ctx, coordinator, i.Identity, id)
 				if err != nil {
 					return batchReadFailure(id, err), nil, nil
 				}
@@ -475,7 +478,7 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				store, _ := service.Admission.(analysis.Store)
 				coordinator := analysis.Coordinator{Store: store, Service: service, Manifest: snapshot}
 				if ok && store != nil {
-					start, batch, err := batchStartForRead(ctx, coordinator, i.Identity, analysisID)
+					start, batch, err := server.batchStartForRead(ctx, coordinator, i.Identity, analysisID)
 					if batch && err != nil {
 						return batchReadFailure(analysisID, err), nil, nil
 					}
@@ -1197,6 +1200,16 @@ func ownerProblemAt(problem *orchestration.Problem, body []byte, now time.Time) 
 	}
 	raw, _ := json.Marshal(projected)
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}, IsError: true}
+}
+
+// invalidArgumentsResult names the rejected arguments so that the agent can
+// correct its own request (D-155).
+func invalidArgumentsResult(problems map[string]any) *mcp.CallToolResult {
+	if len(problems) == 0 {
+		return errorResult("INVALID_TOOL_ARGUMENTS", false)
+	}
+	body, _ := json.Marshal(map[string]any{"code": "INVALID_TOOL_ARGUMENTS", "retryable": false, "invalidArguments": problems})
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}, IsError: true}
 }
 
 func errorResult(code string, retryable bool) *mcp.CallToolResult {

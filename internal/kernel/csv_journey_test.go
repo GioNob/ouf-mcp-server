@@ -1,0 +1,766 @@
+package kernel
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type journeyStore struct {
+	*csvStore
+	window *journeyWindow
+}
+
+// journeyWindow applies both admission rules of the PostgreSQL store. Within a
+// calendar minute the third equal read is refused, and so is a call over the
+// budget of its policy. A replay of the same command costs nothing.
+type journeyWindow struct {
+	start   time.Time
+	equal   map[string]int
+	calls   map[string]int64
+	seen    map[string]bool
+	refused int
+	stopAt  string // Stop once at this stage, as a spent budget would.
+}
+
+func (s journeyStore) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
+	w, now := s.window, time.Now()
+	if w.seen[in.CapabilityID+in.IdempotencyKey] {
+		return s.csvStore.Reserve(ctx, in)
+	}
+	if start := now.Truncate(in.Window); !start.Equal(w.start) {
+		w.start, w.equal, w.calls = start, map[string]int{}, map[string]int64{}
+	}
+	policy, maximum, err := orchestration.AdmissionWindowBudget(in)
+	if err != nil {
+		return orchestration.AdmissionDecision{}, err
+	}
+	cost := in.Maximum.ToolCalls
+	if in.InternalWaitRead {
+		cost = 0
+	}
+	if w.calls[policy]+cost > maximum.ToolCalls {
+		w.refused++
+		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(errors.New("ADMISSION_BUDGET_EXHAUSTED"), "ADMISSION_WINDOW_BUDGET_EXHAUSTED", "TOOL_CALLS", now, w.start.Add(in.Window))
+	}
+	key := in.CapabilityID + in.SemanticFingerprint
+	if !in.StatusRead && w.equal[key]+1 >= in.RetryThreshold {
+		w.refused++
+		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "TOOL_SELECTION_STALL", "EQUIVALENT_ATTEMPTS", now, w.start.Add(in.Window))
+	}
+	w.equal[key]++
+	w.calls[policy] += cost
+	if w.seen == nil {
+		w.seen = map[string]bool{}
+	}
+	w.seen[in.CapabilityID+in.IdempotencyKey] = true
+	return s.csvStore.Reserve(ctx, in)
+}
+
+// The session decides the identity that opened the practice.
+func (s journeyStore) ReadBatchStart(ctx context.Context, scope analysis.Scope, id, sum string) (analysis.BatchStart, error) {
+	if i, ok := ctx.Value(identityKey{}).(requestIdentity); ok && s.start.Authority == "" {
+		s.start.Authority = analysis.BatchAuthorityBinding(i.Identity)
+		s.draft.Start.Authority = s.start.Authority
+	}
+	return s.csvStore.ReadBatchStart(ctx, scope, id, sum)
+}
+
+func (s journeyStore) ApplyTableCommand(_ context.Context, _ analysis.Scope, id, _, _ string, cmd analysis.TableCommand, _ time.Time) (analysis.TableReceipt, error) {
+	d := &s.draft
+	if id != d.AnalysisID || cmd.Revision != d.Revision || len(cmd.Changes) == 0 || d.Terms != nil && d.Terms.Active() {
+		return analysis.TableReceipt{}, analysis.ErrConflict
+	}
+	for _, c := range cmd.Changes {
+		if c.Action != "EXCLUDE" || c.Reason == "" {
+			return analysis.TableReceipt{}, analysis.ErrInvalid
+		}
+		s.items[*c.Ordinal].Disposition = analysis.TableDisposition{Kind: "EXCLUDE", ReasonCode: "EXCLUDED_BY_REVIEW", Reason: c.Reason}
+	}
+	d.Revision++
+	return analysis.TableReceipt{AnalysisID: id, ReviewID: d.ReviewID, Revision: d.Revision, Phase: d.Phase}, nil
+}
+
+func (s journeyStore) SaveCSVTerms(_ context.Context, _ analysis.Scope, _ string, d analysis.TableDraft, j analysis.CSVTerms) error {
+	if old := s.draft.Terms; d.Revision != s.draft.Revision || old != nil && j.Serial != old.Serial+1 {
+		return analysis.ErrConflict
+	}
+	if j.Installs(s.draft.Terms) {
+		if err := j.Install(&s.draft, s.items); err != nil {
+			return err
+		}
+		s.start.CSV, j.Refreshed = s.draft.Start.CSV, nil
+	}
+	raw, _ := json.Marshal(j)
+	s.draft.Terms = nil
+	if err := json.Unmarshal(raw, &s.draft.Terms); err != nil {
+		return err
+	}
+	if t := s.draft.Terms; s.window.stopAt != "" && t.Stage == s.window.stopAt {
+		s.window.stopAt = ""
+		t.StoppedAt, t.Stage, t.Reason, t.Due = t.Stage, "HELD", orchestration.AttemptBudgetCode, time.Time{}
+	}
+	return nil
+}
+
+func (s journeyStore) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d analysis.TableDraft, prev *analysis.CSVRevision, next analysis.CSVRevision) error {
+	if err := s.csvStore.SaveCSV(ctx, scope, sum, d, prev, next); err != nil {
+		return err
+	}
+	if next.NewProposal() {
+		s.draft.Terms = nil
+	}
+	return nil
+}
+
+func journeyHash(v any) string {
+	raw, _ := json.Marshal(v)
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(raw))
+}
+
+// One realistic table goes from the first next to the confirmation in THS.
+// The client uses only next. It composes only the plan, when next asks for it.
+func TestCSVJourneyFollowsOnlyNext(t *testing.T) {
+	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, analysis.FileUnitBatchSetting} {
+		t.Setenv(k, "true")
+	}
+	for _, published := range []string{"zero", "alcuni", "tutti"} {
+		t.Run(published, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) { csvJourney(t, published, false, 0, 0) })
+		})
+	}
+	// The plan is larger than a page and the work stops twice.
+	t.Run("piano largo", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) { csvJourney(t, "zero", true, 0, 0) })
+	})
+}
+
+// The steps follow each other without a pause, under the real limit of equal
+// reads. The verification must reach the proposal without starting again.
+func TestCSVJourneyUnderReadLimit(t *testing.T) {
+	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, analysis.FileUnitBatchSetting} {
+		t.Setenv(k, "true")
+	}
+	for _, published := range []string{"zero", "tutti"} {
+		for _, size := range []int{1, 3, 12} {
+			for _, reads := range []int{0, 3} {
+				if size < 12 && reads == 0 && os.Getenv("OUF_TEST_CSV_FULL") == "" {
+					continue // TestCSVPace walks the narrow tables without other reads.
+				}
+				t.Run(fmt.Sprint(published, "/", size, "/", reads), func(t *testing.T) {
+					synctest.Test(t, func(t *testing.T) { csvJourney(t, published, false, size, reads) })
+				})
+			}
+		}
+	}
+}
+
+type journeyColumn struct {
+	name, property string
+	distinct, null int
+}
+
+type journeyTable struct {
+	columns  []journeyColumn
+	store    journeyStore
+	owner    *journeyOwner
+	svc      *orchestration.Service
+	identity orchestration.Identity
+	scope    analysis.Scope
+	scopes   []string
+	id       string
+}
+
+// newJourney prepares a table in its draft, with the assessments returned by
+// the worker. size replaces the table with a code and that many columns.
+func newJourney(t *testing.T, published string, size int) journeyTable {
+	type obj = nextstep.Object
+	const root = "urn:specimen:Sede"
+	// A code without a property, two telephones, leading zeros, one personal
+	// column, one empty column and three without a property.
+	columns := []journeyColumn{
+		{"codice", "", 40, 0}, {"denominazione", "nome", 38, 0}, {"telefono", "telefono", 30, 2}, {"telefono_2", "telefono", 12, 20},
+		{"cap", "cap", 9, 0}, {"comune", "comune", 6, 0}, {"indirizzo", "indirizzo", 39, 0}, {"email_referente", "email", 35, 1},
+		{"note", "", 11, 10}, {"fax", "", 0, 40}, {"ufficio_rif", "", 4, 0}, {"stato_pratica", "", 3, 0},
+	}
+	if size > 0 {
+		columns = columns[:1]
+		for n := range size {
+			c := columns[0]
+			c.name = fmt.Sprintf("campo_%d", n)
+			c.property = c.name
+			columns = append(columns, c)
+		}
+	}
+	data, err := os.ReadFile("../../contracts/ouf.row-model.v2/esempi/liste.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc analysis.RowModel
+	var source struct{ Source obj }
+	if json.Unmarshal(data, &doc) != nil || json.Unmarshal(data, &source) != nil {
+		t.Fatal("fixture")
+	}
+	src := source.Source
+	header, fields, observed := []any{}, obj{}, obj{}
+	for _, c := range columns {
+		header = append(header, c.name)
+		fields[c.name] = obj{"type": "string", "description": c.name, "nullable": c.null > 0}
+		observed[c.name] = obj{"nullCount": c.null, "distinctCount": c.distinct, "frequenciesHash": journeyHash(c.name)}
+	}
+	src["projection"].(obj)["header"], src["projection"].(obj)["columns"] = header, fields
+	src["observed"].(obj)["rowCount"], src["observed"].(obj)["columns"] = 40, observed
+	src["schemaHash"] = journeyHash(obj{"schemaVersion": src["schemaVersion"], "projection": src["projection"]})
+	unit := doc.Source.UnitProfileRef
+	unit.SchemaHash = src["schemaHash"].(string)
+	src["unitProfileRef"].(obj)["schemaHash"] = unit.SchemaHash
+	raw, _ := json.Marshal(src)
+
+	pin := analysis.CSVPin{Tenant: doc.Tenant, SourceID: doc.Source.SourceID, PracticeRef: uuid.NewString(), AssetID: unitAsset, Unit: unit, ProfileHash: journeyHash(src), FileHash: src["observed"].(obj)["fileHash"].(string),
+		Contracts: []string{doc.Contract, "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1"}, Catalog: doc.Catalog, Generation: "generation", Version: 1, State: "ACTIVE", EligibleFrom: time.Now().UTC().Add(-time.Hour),
+		AccessPolicyRef: "urn:ouf:csv:access:v1", Classifications: []json.RawMessage{}, Points: []json.RawMessage{}, SharedLists: []json.RawMessage{}}
+	scopes := []string{"ouf.managed-source.onboarding.create", "ouf.managed-source.preview", "ouf.semantic.discovery", "ouf.managed-source.onboarding.read", "ouf.semantic.consultation.read", "ouf.managed-source.onboarding.review.prepare",
+		"ouf.semantic.proposal.read", "ouf.semantic.approval.request", "ouf.semantic.review.prepare", "ouf.onboarding.ths-links.semantic-review", "ouf.semantic.discovery.assess"}
+	slices.Sort(scopes)
+	identity := orchestration.Identity{Issuer: "issuer", Audience: "gateway", PrincipalID: "actor", TenantID: doc.Tenant, ServicePrincipalID: "client", ActorType: "HUMAN", AuthenticationContextRef: "1", Claims: &orchestration.IdentityClaims{ExternalRoleRefs: []string{}, Acr: "1"}, Delegation: "test", Scopes: scopes}
+	scope := analysis.IdentityScope(identity)
+
+	active := map[string]analysis.PublishedMatch{}
+	publish := func(id string) {
+		active[id] = analysis.PublishedMatch{SemanticID: id, SemanticVersion: "1.0.0", RevisionID: uuid.NewString(), PublicationSetID: pin.Catalog.PublicationSetID}
+	}
+	publicationOf := func(id string) (*analysis.PublishedMatch, json.RawMessage) {
+		p, ok := active[id]
+		if !ok {
+			return nil, json.RawMessage("null")
+		}
+		raw, _ := json.Marshal(obj{"semanticId": p.SemanticID, "semanticVersion": p.SemanticVersion, "revisionId": p.RevisionID, "publicationSetId": p.PublicationSetID})
+		return &p, raw
+	}
+	for n, c := range columns {
+		if c.property != "" && (published == "tutti" || published == "alcuni" && n < 4) {
+			if len(active) == 0 {
+				publish(root)
+			}
+			if id := root + ":" + c.property; active[id].SemanticID == "" {
+				publish(id)
+			}
+		}
+	}
+	proofs := map[string]time.Time{}
+	assess := func(property string) analysis.TableAssessment {
+		end := time.Now().UTC().Add(15 * time.Minute)
+		term := func(id, kind, role string) analysis.CSVTerm {
+			_, pub := publicationOf(id)
+			ref := uuid.NewString()
+			proofs[ref] = end
+			return analysis.CSVTerm{SemanticID: id, ArtifactType: kind, Role: role, Published: pub, AssessRef: ref, BindingHash: analysis.Digest(id)}
+		}
+		class, col := term(root, "CLASS", "ROW_CLASS"), term(property, "PROPERTY", "COLUMN")
+		return analysis.TableAssessment{Published: col.Published, Terms: []analysis.CSVTerm{class, col}, Verdict: "FIT", AssessRef: col.AssessRef, BindingHash: col.BindingHash, ExpiresAt: end, Evidence: []json.RawMessage{json.RawMessage("{}")}}
+	}
+
+	mandateRef := uuid.NewString()
+	// Use the client that a person would use. The analysis is already in
+	// its draft, with the assessments returned by the worker.
+	start := analysis.BatchStart{CSV: &analysis.CSVBinding{Pin: pin, Source: raw, PracticeVersion: 1, ModelID: uuid.NewString()}, Seeded: true, CreatedAt: time.Now(), TableDiscoveryVersion: 1, FileContracts: analysis.RowContracts{Model: doc.Contract, Bundle: "ouf.mapping-bundle.v1", Outcome: "ouf.lot-outcome.v1"}}
+	start.Profile.AssetID = unitAsset
+	start.Profile.ProfileID, start.Profile.Version, start.Profile.UnitRef, start.Profile.SchemaHash, start.Profile.ColumnCount = unit.ProfileID, unit.Version, unit.UnitRef, unit.SchemaHash, len(columns)
+	start.Epoch = analysis.Digest([]any{"fixture-bundle", 1})
+	id := analysis.BatchIDForVersion(scope, start.Profile, start.Epoch, start.TableDiscoveryVersion)
+	start.ID = id
+	start.Mandate.CommandKey = uuid.NewString()
+	binding, _ := json.Marshal(analysis.BatchStartBinding{Installation: "fixture", Workload: "mcp-workload", Issuer: identity.Issuer, Audience: identity.Audience, Tenant: identity.TenantID, Subject: identity.PrincipalID, Client: identity.ServicePrincipalID,
+		StartRef: mandateRef, Mode: analysis.BatchMode, AssetID: unitAsset, ProfileID: unit.ProfileID, SchemaHash: strings.TrimPrefix(unit.SchemaHash, "sha256:"), CommandKey: start.Mandate.CommandKey, UnitProfileRef: &unit, Scope: scopes, TableDiscoveryVersion: 1, TableMandate: true})
+	signed := testMandateBinding("start-binding", json.RawMessage(binding))
+	view := testActiveMandate(analysis.BatchMandateIssue{Ref: mandateRef, AnalysisID: id, StartBinding: signed})
+	start.Mandate = analysis.BatchMandate{CommandKey: start.Mandate.CommandKey, StartRef: mandateRef, StartBinding: signed, Ref: view.Ref, State: view.State, Version: view.Version, Generation: view.Generation, Binding: view.MandateBinding}
+	store := journeyStore{&csvStore{sourceSeen: true, batchSDKStore: &batchSDKStore{scope: scope, start: start}}, &journeyWindow{}}
+	class, classPub := publicationOf(root)
+	catalog := strings.TrimPrefix(pin.Catalog.Hash, "sha256:")
+	store.draft = analysis.TableDraft{AnalysisID: id, ReviewID: uuid.NewString(), Revision: 7, Phase: "DRAFT", Created: time.Now(), Start: start, CatalogHash: catalog,
+		RowClass: analysis.TableRowClass{ClassRef: root, State: "SELECT", Candidates: []analysis.TableClassCandidate{{ClassRef: root, Publication: class, Published: classPub, Definition: json.RawMessage(`{"text":"Una sede di un servizio."}`)}}}}
+	for n, c := range columns {
+		item := analysis.TableReviewItem{Ordinal: n, Name: c.name, InvalidCount: new(int64), Disposition: analysis.TableDisposition{Kind: "OPEN"}, Search: analysis.TableWorkState{PublishedSearch: true, Started: time.Now()}}
+		if c.name == "email_referente" {
+			item.AccessLabel = "RESTRICTED"
+		}
+		if c.property != "" {
+			iri := root + ":" + c.property
+			pub, _ := publicationOf(iri)
+			item.Disposition = analysis.TableDisposition{Kind: "CANDIDATE", Publication: pub}
+			origin := analysis.TableCandidateRef{RequestID: uuid.NewString(), CandidateID: uuid.NewString()}
+			if pub != nil {
+				item.Disposition.Kind, origin = "PUBLISHED", analysis.TableCandidateRef{TermRef: pub.RevisionID}
+			}
+			item.Disposition.Preferred = &analysis.TableCandidate{TermRef: iri, SubjectRef: root, Path: []string{iri}, Transform: analysis.TableTransform{ID: "IDENTITY", Version: 1, Args: json.RawMessage(`{}`)}, TableAssessment: assess(iri), Origin: origin,
+				AssessmentBinding: analysis.TableAssessmentBinding{ProfileDigest: strings.TrimPrefix(pin.ProfileHash, "sha256:"), CatalogHash: catalog, RowClassRef: root, AuthorizationGeneration: start.Mandate.Generation}}
+		}
+		store.items = append(store.items, item)
+	}
+
+	done := obj{"action": "DONE", "contract": "ouf.next-step.v1", "reasonCode": "ROW_MODEL_RECORDED", "userMessage": "Stato della pratica aggiornato.", "outcome": "SUCCEEDED"}
+	owner := &journeyOwner{t: t, store: store, pin: &pin, active: active, assess: assess, done: done, version: 1, state: "PINNED", batch: uuid.NewString(), proofs: proofs, runs: map[string]string{}, pending: map[string]analysis.PublishedMatch{}}
+	svc := &orchestration.Service{Auth: mandateTestAuth{csvAuth{}}, Admission: store, Gateway: worksheetBatchGateway(owner.execute), RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+	return journeyTable{columns, store, owner, svc, identity, scope, scopes, id}
+}
+
+// connect opens the client that a person would use.
+func (table journeyTable) connect(t *testing.T) *mcp.ClientSession {
+	granted := strings.Join(table.scopes, " ")
+	handler, err := NewGovernedHTTPHandlerWithFilePicker(slog.New(slog.NewTextHandler(io.Discard, nil)), table.svc, "https://picker.invalid/trusted-human/managed-files/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler = governedTestHandler(handler, table.scope, granted, mandateTestIngress(t, pathMandate{&mandateTestIssuer{}, table.store.csvStore}, table.scope, granted, true))
+	return connectRevisionSession(t, "http://fixture.invalid", &http.Client{Transport: inProcessMCPTransport{handler}})
+}
+
+// reads adds status reads between two steps.
+func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
+	type obj = nextstep.Object
+	table := newJourney(t, published, size)
+	columns, store, owner, id := table.columns, table.store, table.owner, table.id
+	if wide {
+		store.window.stopAt = "ADD"
+	}
+	session := table.connect(t)
+	defer session.Close()
+	list, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schemas := map[string]*jsonschema.Resolved{}
+	for _, tool := range list.Tools {
+		raw, _ := json.Marshal(tool.InputSchema)
+		var schema jsonschema.Schema
+		if json.Unmarshal(raw, &schema) != nil {
+			t.Fatal(tool.Name)
+		}
+		if schemas[tool.Name], err = schema.Resolve(nil); err != nil {
+			t.Fatal(tool.Name, err)
+		}
+	}
+	contract := nextContract(t)
+	step := obj{"tool": "source.analysis.read", "arguments": obj{"analysisId": id, "view": "TABLE_DRAFT"}}
+	var trail []string
+	counted, composed := false, 0
+	plan := obj{"grain": "Una riga per sede", "reason": "Il codice distingue le righe.", "key": []any{"codice"}}
+	if wide {
+		reasons := obj{}
+		for _, c := range columns {
+			reasons[c.name] = obj{"reason": c.name + strings.Repeat(" motivo", 280)}
+		}
+		plan["fields"] = reasons
+	}
+	var last any
+	cited, proposalStopped := 0, false
+	turns := 120 + 16*size
+	verified, restarts := 0, 0
+	for n := range turns {
+		if j := store.draft.Terms; j != nil && size > 0 {
+			done := 0
+			if j.Stage == "ASSESS" {
+				done = j.Index
+			} else if j.Stage == "READY" {
+				done = len(columns)
+			}
+			if done < verified && j.Stage != "CONTEXT" {
+				restarts++
+			}
+			verified = done
+		}
+		for range reads {
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.read", Arguments: obj{"analysisId": id, "view": "ROW_MODEL"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Any read may show the card. The person decides from there.
+			if next, _ := ownerObject(res)["next"].(obj); next["reasonCode"] == "CSV_TERMS_WAIT" && !owner.decided {
+				owner.approve()
+			}
+		}
+		tool, _ := step["tool"].(string)
+		var args obj
+		raw, _ := json.Marshal(step["arguments"])
+		if json.Unmarshal(raw, &args) != nil || schemas[tool] == nil {
+			t.Fatalf("step %d not executable: %v\n%s", n, step, strings.Join(trail, "\n"))
+		}
+		if err := schemas[tool].Validate(args); err != nil {
+			t.Fatalf("step %d: %v\n%v", n, err, step)
+		}
+		if p := args["csvPlan"]; p != nil {
+			last = p
+			if grain := p.(obj)["grain"]; grain != plan["grain"] {
+				cited++
+			}
+		}
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A wait can answer at its limit while its last read is still saving.
+		synctest.Wait()
+		body := ownerObject(res)
+		if res.IsError {
+			// A refused command must carry its own way out.
+			wire, _ := json.Marshal(body["next"])
+			step = nil
+			if json.Unmarshal(wire, &step) != nil || contract.Validate(step) != nil {
+				t.Fatalf("step %d %s: %v\n%s", n, tool, body, strings.Join(trail, "\n"))
+			}
+		} else {
+			step = checkNext(t, contract, res)
+		}
+		msg, _ := step["userMessage"].(string)
+		trail = append(trail, fmt.Sprint(n, " ", tool, " ", step["reasonCode"], " ", step["action"], " ", msg))
+		if strings.Contains(msg, "ancora da verificare") {
+			counted = true
+		}
+		for _, c := range columns {
+			if strings.Contains(msg, "0"+c.name) {
+				t.Fatal("value in a message", msg)
+			}
+		}
+		switch step["action"] {
+		case "BLOCKED":
+			options, _ := step["alternatives"].([]any)
+			if step["reasonCode"] == "CSV_PLAN_REQUIRED" && options[0].(obj)["tool"] != "source.analysis.decide" && composed < 2 {
+				composed++
+				draft := body["tableDraft"].(obj)
+				step = obj{"tool": "source.analysis.decide", "arguments": obj{"analysisId": id, "expectedRevision": body["revision"], "commandKey": draft["proposalKey"], "rowAction": "PROPOSE",
+					"csvPlan": plan}}
+				continue
+			}
+			if step["actor"] != "AGENT" || len(options) == 0 || options[0].(obj)["tool"] != "source.analysis.decide" {
+				t.Fatalf("no way out: %v\n%s", step, strings.Join(trail, "\n"))
+			}
+			step = options[0].(obj)
+			if step["action"] == "WAIT_FOR_HUMAN" {
+				step["arguments"].(obj)["csvPlan"] = last
+			}
+		case "POLL", "CALL_TOOL":
+			if r := store.head; wide && !proposalStopped && r != nil && r.State == "VERIFYING" {
+				proposalStopped = true
+				r.StoppedAt, r.State, r.Reasons, r.Due = r.State, "HELD", []string{orchestration.AttemptBudgetCode}, time.Time{}
+			}
+			if due := step["notBefore"]; due != nil {
+				if at, err := time.Parse(time.RFC3339Nano, fmt.Sprint(due)); err == nil && time.Now().Before(at) {
+					time.Sleep(time.Until(at))
+				}
+			}
+		case "WAIT_FOR_HUMAN":
+			if step["reasonCode"] == "CSV_REVIEW_WAIT" {
+				for _, line := range trail {
+					t.Log(line)
+				}
+				if size > 0 {
+					// Only new publications may ask for a second verification.
+					want := map[string]int{"zero": size + 1}[published]
+					if owner.proposals != 1 || owner.approved != want || restarts > 0 {
+						t.Fatal("proposals", owner.proposals, "approved", owner.approved, "restarts", restarts)
+					}
+					return
+				}
+				excluded := 0
+				for n, item := range store.items {
+					if item.Disposition.Kind == "EXCLUDE" {
+						excluded++
+						if strings.TrimSpace(item.Disposition.Reason) == "" {
+							t.Error("silent exclusion", n)
+						}
+					}
+				}
+				telephones := 0
+				for _, n := range []int{2, 3} {
+					if store.items[n].Disposition.Kind != "EXCLUDE" {
+						telephones++
+					}
+				}
+				if excluded != 5 || telephones != 1 || store.items[0].Disposition.Kind != "OPEN" || !strings.Contains(string(store.head.Basis), "LOCAL_KEY") || owner.proposals != 1 {
+					t.Fatal("wrong model", excluded, telephones, owner.proposals)
+				}
+				if want := map[string]int{"zero": 7, "alcuni": 4, "tutti": 0}[published]; owner.approved != want {
+					t.Fatal("terms approved", owner.approved, want)
+				}
+				if wide && (store.window.stopAt != "" || !proposalStopped || cited != 3 || composed != 2) {
+					t.Fatal("wide plan", store.window.stopAt, proposalStopped, cited, composed)
+				}
+				if !counted {
+					t.Fatal("no progress count")
+				}
+				return
+			}
+			owner.approve()
+		default:
+			t.Fatalf("%v\n%s", step, strings.Join(trail, "\n"))
+		}
+	}
+	t.Fatal("no finite path\n" + strings.Join(trail, "\n"))
+}
+
+// journeyOwner plays Semantic and Onboarding without faults. Other tests
+// cover losses, conflicts and expiry.
+type journeyOwner struct {
+	t                   *testing.T
+	store               journeyStore
+	pin                 *analysis.CSVPin
+	active, pending     map[string]analysis.PublishedMatch
+	assess              func(string) analysis.TableAssessment
+	done                nextstep.Object
+	version             int
+	state, batch        string
+	runs                map[string]string
+	proofs              map[string]time.Time
+	calls, cards        int
+	collection, rest    []analysis.CSVTermUse
+	next                string
+	decided             bool
+	proposals, approved int
+	receipt             nextstep.Object
+}
+
+func (o *journeyOwner) approve() {
+	if len(o.collection) == 0 || o.decided {
+		o.t.Fatal("nothing to approve")
+	}
+	o.decided = true
+	o.approved += len(o.collection)
+	o.pin.Version++
+	o.pin.Catalog.PublicationSetID, o.pin.Catalog.Hash = uuid.NewString(), journeyHash(o.pin.Version)
+	for _, term := range o.collection {
+		o.active[term.SemanticID] = o.pending[term.SemanticID]
+	}
+	for id, p := range o.active {
+		p.PublicationSetID = o.pin.Catalog.PublicationSetID
+		o.active[id] = p
+	}
+	o.version++
+	o.state = "STALE"
+	o.cards++
+}
+
+func (o *journeyOwner) page(offset int) nextstep.Object {
+	type obj = nextstep.Object
+	state, action, status, count := "COLLECTING", "SUBMIT_REVIEW", "COLLECTED", "collected"
+	stage := o.store.draft.Terms.Stage
+	if stage == "SUBMIT" {
+		// A card holds at most 100 terms. The others stay in a new collection.
+		o.collection, o.rest, o.next = o.collection[:min(len(o.collection), 100)], o.collection[min(len(o.collection), 100):], uuid.NewString()
+	}
+	if o.decided && stage == "CHECK" {
+		o.collection, o.rest, o.batch, o.decided = o.rest, nil, o.next, false
+	}
+	if stage == "REVIEW" || stage == "SUBMIT" {
+		state, action, status, count = "UNDER_REVIEW", "WAIT_HUMAN_DECISION", "UNDER_REVIEW", "underReview"
+	}
+	if o.decided {
+		state, action, status, count = "DECIDED", "NONE", "PUBLISHED", "published"
+	}
+	items := []obj{}
+	for n, term := range o.collection {
+		item := obj{"revisionId": term.RevisionID, "rowVersion": 0, "currentValidationRunId": o.runs[term.RevisionID], "discoveryRequestId": uuid.NewSHA1(uuid.Nil, []byte(term.RevisionID)), "semanticId": term.SemanticID, "artifactType": term.ArtifactType, "itemState": status}
+		if state != "COLLECTING" {
+			item["position"] = n + 1
+		}
+		if o.decided {
+			item["publication"] = obj{"semanticVersion": "1.0.0", "publicationSetId": o.pin.Catalog.PublicationSetID}
+		}
+		items = append(items, item)
+	}
+	counts := obj{"collected": 0, "underReview": 0, "published": 0, "changesRequested": 0, "rejected": 0, "expired": 0, "notReady": 0}
+	counts[count] = len(items)
+	b := obj{"kind": "REVIEW_BATCH", "state": state, "itemCount": len(items), "reviewContextRef": o.store.draft.AnalysisID, "maxItems": 100, "allowedActions": []string{action}, "items": items, "counts": counts, "reviewBatchId": o.batch}
+	if len(items) == 0 {
+		b["state"], b["allowedActions"] = "NONE", []string{"NONE"}
+		delete(b, "reviewBatchId")
+	}
+	if stage == "SUBMIT" || stage == "REVIEW" {
+		if len(o.rest) > 0 {
+			b["remainingBatchId"], b["remainingCount"] = o.next, len(o.rest)
+		}
+	}
+	end := o.store.draft.Created.Add(24 * time.Hour).UTC()
+	switch state {
+	case "UNDER_REVIEW":
+		b["pollAfterSeconds"] = 5
+		b["currentChallenge"] = obj{"challengeId": o.batch, "challengeStatus": "OPEN", "expiresAt": end}
+	case "DECIDED":
+		b["publicationSetId"] = o.pin.Catalog.PublicationSetID
+		b["currentChallenge"] = obj{"challengeId": o.batch, "challengeStatus": "DECIDED", "expiresAt": end}
+	}
+	b["version"] = analysis.Digest(b)
+	b["itemsOffset"], b["items"] = offset, items[offset:min(offset+10, len(items))]
+	if offset+10 < len(items) {
+		b["nextItemsOffset"] = offset + 10
+	}
+	return b
+}
+
+func (o *journeyOwner) execute(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+	type obj = nextstep.Object
+	var a obj
+	_ = json.Unmarshal(r.Arguments, &a)
+	o.calls++
+	time.Sleep(200 * time.Millisecond)
+	receipt := func(v obj) (orchestration.GatewayResponse, error) {
+		v["receiptSemantics"], v["runtimeAuthorityIssued"], v["notReleaseAcceptance"] = "DURABLE_COMMAND_RESULT_NOT_CURRENT_STATE", false, true
+		return batchDecisionOwnerReply(v)
+	}
+	p, h, j := o.pin, o.store.head, o.store.draft.Terms
+	switch r.RowOperation {
+	case orchestration.RowPin:
+		return batchDecisionOwnerReply(p)
+	case orchestration.RowPropose:
+		if a["expectedVersion"] != float64(o.version) {
+			o.t.Fatal("wrong proposal version", a["expectedVersion"], o.version)
+		}
+		o.proposals++
+		o.version++
+		o.state = "VERIFYING"
+		return batchDecisionOwnerReply(obj{"practiceRef": p.PracticeRef, "state": o.state, "version": o.version, "next": o.done})
+	case orchestration.RowRead:
+		if o.receipt == nil {
+			o.version++
+			o.state = "VERIFIED"
+			var model obj
+			_ = json.Unmarshal(h.Basis, &model)
+			model["result"] = obj{"status": "PASS", "rules": []obj{{"code": "CSV_MAPPING", "owner": "SEMANTIC", "phase": "FIELDS", "fields": []string{}, "status": "PASS", "severity": "INFO", "proof": []string{"file"}}},
+				"binding": obj{"planHash": journeyHash(model["plan"]), "basisHash": h.BasisHash, "profileHash": p.ProfileHash}}
+			o.receipt = obj{"analysisId": o.store.start.ID, "practiceRef": p.PracticeRef, "model": model, "version": o.version, "next": o.done, "evidenceVerified": true, "verifiedReceiptRef": uuid.NewString(), "verifiedCatalog": p.Catalog, "state": "PASS"}
+		}
+		return batchDecisionOwnerReply(o.receipt)
+	}
+	switch r.CapabilityID {
+	case semanticLinkID:
+		return batchDecisionOwnerReply(obj{"reviewUrl": "https://review.invalid/terms", "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
+	case "ouf.managed-source.onboarding.review.prepare":
+		o.version++
+		o.state = "IN_REVIEW"
+		fallthrough
+	case "ouf.managed-source.onboarding.read":
+		if o.state == "VERIFYING" {
+			// The verification ends while the chat is idle.
+			if _, err := o.execute(orchestration.GatewayRequest{RowOperation: orchestration.RowRead, Arguments: json.RawMessage(`{}`)}); err != nil {
+				return orchestration.GatewayResponse{}, err
+			}
+		}
+		v := obj{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "profileHash": p.ProfileHash, "version": o.version, "lockVersion": o.version, "revision": 0, "state": o.state, "next": o.done}
+		if h != nil {
+			v["revision"], v["basisHash"] = h.Revision, h.BasisHash
+		}
+
+		if o.receipt != nil {
+			v["receiptRef"], v["configurationHash"] = o.receipt["verifiedReceiptRef"], "sha256:"+analysis.Digest(o.receipt["model"])
+		}
+		if o.state == "IN_REVIEW" {
+			v["reviewUrl"], v["expiresAt"], v["challengeStatus"], v["humanReviewPending"] = "https://review.invalid/card", time.Now().Add(time.Hour), "CREATED", true
+		}
+		return batchDecisionOwnerReply(v)
+	}
+	if id, ok := a["semanticId"].(string); ok {
+		pub := o.active[id]
+		if pub.SemanticID == "" || a["revisionId"] != pub.RevisionID || a["publicationSetId"] != p.Catalog.PublicationSetID {
+			return orchestration.GatewayResponse{Status: 404, Problem: &orchestration.Problem{Status: 404, Code: "SEMANTIC_REFERENCE_NOT_FOUND"}}, nil
+		}
+		kind := "PROPERTY"
+		if !strings.Contains(strings.TrimPrefix(id, "urn:specimen:"), ":") {
+			kind = "CLASS"
+		}
+		return batchDecisionOwnerReply(obj{"semanticId": id, "semanticVersion": pub.SemanticVersion, "revisionId": pub.RevisionID, "publicationSetId": pub.PublicationSetID, "artifactType": kind, "status": "ACTIVE"})
+	}
+	if j == nil {
+		if target, ok := a["target"].(obj); ok {
+			path := target["path"].([]any)
+			return batchDecisionOwnerReply(o.fit(path[len(path)-1].(string), r.TableContext))
+		}
+		o.t.Fatal("unexpected call", r.CapabilityID, string(r.Arguments))
+	}
+	offset := 0
+	if v, ok := a["itemsOffset"].(float64); ok {
+		offset = int(v)
+	}
+	switch j.Stage {
+	case "ASSESS":
+		path := a["target"].(obj)["path"].([]any)
+		return batchDecisionOwnerReply(o.fit(path[len(path)-1].(string), r.TableContext))
+	case "ADOPT":
+		if r.CapabilityID == "ouf.semantic.discovery.assess" {
+			path := a["target"].(obj)["path"].([]any)
+			return batchDecisionOwnerReply(o.fit(path[len(path)-1].(string), r.TableContext))
+		}
+		term := j.Missing[j.Index]
+		if end, ok := o.proofs[term.AssessRef]; !ok || !time.Now().Before(end) {
+			return orchestration.GatewayResponse{Status: 409, Problem: &orchestration.Problem{Status: 409, Code: "SEM_ASSESS_BINDING_STALE"}}, nil
+		}
+		req, candidate := uuid.NewString(), uuid.NewString()
+		if term.Role == "COLUMN" {
+			origin := o.store.items[term.Ordinal].Disposition.Preferred.Origin
+			req, candidate = origin.RequestID, origin.CandidateID
+		}
+		pub := analysis.PublishedMatch{SemanticID: term.SemanticID, RevisionID: uuid.NewString(), SemanticVersion: "1.0.0"}
+		o.pending[pub.SemanticID] = pub
+		return receipt(obj{"requestId": req, "candidateId": candidate, "artifactId": uuid.NewString(), "revisionId": pub.RevisionID, "semanticVersion": pub.SemanticVersion, "semanticId": pub.SemanticID, "origin": "DISCOVERY", "status": "DRAFT", "targetOrdinal": term.Ordinal, "bindingHash": term.BindingHash, "assessRef": term.AssessRef, "expectedRowVersion": 0,
+			"provenance": obj{"providerId": "ONTOPIA_MIRROR", "canonicalUri": pub.SemanticID, "sourceLocation": "urn:ouf:ontopia:checkout:" + analysis.Digest("checkout") + "/Ontologie/Fixture/v1.0/model.ttl", "publisher": "https://example.test/fixture", "license": nil, "licenseWarning": "licenza mancante", "snapshotId": uuid.NewString(), "rdfSha256": analysis.Digest(pub.SemanticID), "ontologySha256": analysis.Digest("ontology")}})
+	case "VALIDATE":
+		id := a["revisionId"].(string)
+		run := uuid.NewString()
+		o.runs[id] = run
+		v := obj{"revisionId": id, "rowVersion": 0, "currentValidationRunId": run, "state": "VALIDATED", "allowedActions": []string{"REQUEST_APPROVAL"}}
+		v["version"] = analysis.Digest(v)
+		for k, x := range (obj{"revision_id": id, "validated_row_version": 0, "status": "PASS", "validation_run_id": run, "issues": []any{}, "error_count": 0, "warning_count": 0, "validator_version": "1", "validated_content_hash": analysis.Digest(id), "created_at": time.Now().UTC(), "created_by_subject": "actor"}) {
+			v[k] = x
+		}
+		return receipt(v)
+	case "ADD":
+		o.collection = append(o.collection, j.Missing[j.Index])
+		return batchDecisionOwnerReply(o.page(offset))
+	case "CONTEXT", "CHECK", "SUBMIT", "REVIEW":
+		return batchDecisionOwnerReply(o.page(offset))
+	}
+	o.t.Fatal("unexpected stage", j.Stage, r.CapabilityID)
+	return orchestration.GatewayResponse{}, analysis.ErrScope
+}
+
+// fit returns the evidence of a direct literal property.
+func (o *journeyOwner) fit(property string, context json.RawMessage) nextstep.Object {
+	type obj = nextstep.Object
+	a := o.assess(property)
+	raw, _ := json.Marshal(a)
+	var out, tc obj
+	if json.Unmarshal(raw, &out) != nil || json.Unmarshal(context, &tc) != nil {
+		o.t.Fatal("assessment context")
+	}
+	target := tc["targetProfile"].(obj)
+	triple := func(code, predicate, object string) obj {
+		return obj{"code": code, "ordinal": nil, "details": obj{"triple": obj{"subject": a.Terms[1].SemanticID, "predicate": predicate, "object": object, "release": "urn:example:release:1"}}}
+	}
+	out["reasonCodes"], out["gaps"] = []string{}, []string{}
+	out["evidence"] = []obj{
+		{"code": "IDENTITY_TRANSFORM", "ordinal": target["ordinal"], "details": obj{"version": 1}},
+		{"code": "TYPED_TARGET_PROFILE", "ordinal": target["ordinal"], "details": obj{"dataType": target["dataType"], "nonNullCount": target["nonNullCount"], "invalidCount": target["invalidCount"], "targetContextDigest": tc["targetContextDigest"]}},
+		triple("ASSERTED_DOMAIN", "http://www.w3.org/2000/01/rdf-schema#domain", a.Terms[0].SemanticID),
+		triple("ASSERTED_RANGE", "http://www.w3.org/2000/01/rdf-schema#range", "http://www.w3.org/2001/XMLSchema#"+strings.ToLower(target["dataType"].(string))),
+		triple("ASSERTED_PROPERTY_TYPE", "http://www.w3.org/1999/02/22-rdf-syntax-ns#type", "http://www.w3.org/2002/07/owl#DatatypeProperty"),
+	}
+	return out
+}

@@ -26,7 +26,7 @@ func TestCSVNoPolicyHashes(t *testing.T) {
 	cmd := CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, Reading: reading, CommandKey: rev.CommandKey}
 	if err != nil || rev.BasisHash != "sha256:55bafac53d49f10c677dbde7d27329ca787822f55f371c49272ede446e30a1e0" ||
 		hash != "sha256:ed713817d3cf1d79e84c9bb83a7e5d8b780e4d9879f9c03821f75599e6753ec4" ||
-		cmd.intentHash(d.Start.CSV.Pin) != "96a193ade9ed2e55c7e922c54379b4541ee8dd0ef617c9957fc13072577699c6" {
+		cmd.intentHash(d.Start.CSV.Pin, false) != "96a193ade9ed2e55c7e922c54379b4541ee8dd0ef617c9957fc13072577699c6" {
 		t.Fatal("legacy fingerprint drift", err, rev.BasisHash, hash)
 	}
 }

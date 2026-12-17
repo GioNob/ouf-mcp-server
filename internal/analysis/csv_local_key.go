@@ -77,7 +77,7 @@ func (r CSVReading) withLocalKeys(b *CSVBinding, items []TableReviewItem) (CSVRe
 		if !keys[item.Name] || r.Fields[item.Name].Target != nil {
 			continue
 		}
-		if _, published := b.csvColumn(item.Disposition); !published && (item.Disposition.Kind == "OPEN" || item.Disposition.Kind == "CANDIDATE") {
+		if b.role(item.Disposition, CSVField{}) == csvNoProperty && (item.Disposition.Kind == "OPEN" || item.Disposition.Kind == "CANDIDATE") {
 			local.Fields[item.Name] = CSVField{Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}
 			changed = true
 		}

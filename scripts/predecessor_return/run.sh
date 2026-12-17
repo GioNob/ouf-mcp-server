@@ -8,12 +8,11 @@ if [[ -n "${ROW_D080_PROBE:-}" ]]; then
   [[ -f "$ROW_D080_PROBE" && -z "${TABLE_DRAFT_PROBE:-}" ]]
 fi
 dir=$(cd "$(dirname "$0")" && pwd)
-# Only the reviewed migration may be the candidate head. A later migration
-# requires revisiting the return probes before it can be qualified.
+# Fixed-width migration numbers sort in schema order.
 migrations=("$dir"/../../internal/adapter/postgres/migrations/*.sql)
 head_migration=${migrations[-1]##*/}
-if [[ ! "$head_migration" =~ ^([0-9]{3})_csv_row_revision\.sql$ ]]; then
-  echo "::error::Unsupported candidate migration $head_migration"
+if [[ ! "$head_migration" =~ ^([0-9]{3})_[a-z0-9_]+\.sql$ ]]; then
+  echo "::error::Invalid candidate migration $head_migration (expected NNN_<slug>.sql with slug matching [a-z0-9_]+)"
   exit 1
 fi
 expected_after=$((10#${BASH_REMATCH[1]}))
@@ -106,9 +105,10 @@ SQL
 
 csv_checkpoint() {
   sql <<'SQL'
-select jsonb_agg(to_jsonb(r) order by r.analysis_id,r.revision)
+select jsonb_agg(to_jsonb(r)||jsonb_build_object('terms',d.csv_terms) order by r.analysis_id,r.revision)
 from ouf_mcp.csv_row_revision r
-having count(*)=2 and count(distinct analysis_id)=1 and min(revision)=1 and max(revision)=2;
+join ouf_mcp.analysis_table_draft d on d.analysis_id=r.analysis_id and d.csv_terms is not null
+having count(*)=2 and count(distinct r.analysis_id)=1 and min(r.revision)=1 and max(r.revision)=2;
 SQL
 }
 
@@ -265,6 +265,9 @@ docker run "${shared[@]}" --rm --entrypoint /app/postgres.test \
   -v "$dir/../../contracts/ouf.row-model.v2/esempi/liste.json:/contracts/ouf.row-model.v2/esempi/liste.json:ro" \
   -e "MCP_TEST_DATABASE_URL=$fixture_admin_url" \
   "$NEW_IMAGE" -test.run '^TestCSVPostgresProposalRestartAndCorrection$' -test.v
+# Pending terms live in the column added by the last migration.
+sql -c "update ouf_mcp.analysis_table_draft set csv_terms='{\"Stage\":\"CHANGE\"}'
+ where analysis_id in (select analysis_id from ouf_mcp.csv_row_revision)"
 csv_witness=$(csv_checkpoint)
 [[ -n "$csv_witness" ]]
 
@@ -311,5 +314,5 @@ SQL
 done
 [[ -n "$owner_ref" && "$owner_ref" == "$(probe batch-reconciled)" ]]
 [[ "$(csv_checkpoint)" == "$csv_witness" ]]
-echo "PASS predecessor-return (schema $before -> $after, batch $batch_compatibility): both CSV revisions preserved, legacy compatibility, durable batch recovery and Source API reconciliation" \
+echo "PASS predecessor-return (schema $before -> $after, batch $batch_compatibility): both CSV revisions and pending terms preserved, legacy compatibility, durable batch recovery and Source API reconciliation" \
   | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"

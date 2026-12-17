@@ -135,7 +135,11 @@ func TestValueTypesGovernedDispatch(t *testing.T) {
 					calls.Load() != 0 || admission.calls.Load() != 0 {
 					t.Fatal("invalid arguments must produce a safe code before admission")
 				}
-				checkErrorText(t, rejected, `{"code":"INVALID_TOOL_ARGUMENTS","retryable":false}`)
+				// D-155: a schema rejection also names the arguments to correct.
+				checkNext(t, nextContract(t), rejected)
+				if body := textError(t, rejected); body["code"] != "INVALID_TOOL_ARGUMENTS" || body["retryable"] != false {
+					t.Fatal("invalid arguments must be named", body)
+				}
 			}
 			result := call(args)
 			if result.IsError || calls.Load() != 1 || admission.calls.Load() != 1 {

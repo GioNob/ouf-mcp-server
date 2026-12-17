@@ -209,7 +209,13 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 	var key string
 	if csv := d.Start.CSV; csv != nil {
 		c := Coordinator{Service: w.Service, Manifest: w.Manifest}
-		if err := c.checkCSV(ctx, i, d.Start, sum); err != nil {
+		// The terms journal reads the pin before and after all its columns.
+		// Semantic fences the catalog on every one of them.
+		check := func() error { return c.checkCSV(ctx, i, d.Start, sum) }
+		if w.termsPinned {
+			check = func() error { return c.csvAuthority(ctx, i, d.Start) }
+		}
+		if err := check(); err != nil {
 			return TableCandidate{}, err
 		}
 		raw, context, err := csv.assessment(in, source, col.Metadata.InvalidCount)
@@ -222,6 +228,18 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 	}
 	response, err := w.callTableReview(ctx, i, sum, &d.Start, TableAssess, args, key, tc)
 	if err != nil {
+		if liveCSV(d.Start.CSV) && catalogConflict(response.Observation) {
+			if definitionConflict(response.Problem) {
+				return TableCandidate{}, definitionDiffers{ErrTableAssessBindingStale}
+			}
+			if p := response.Problem; p != nil && p.ConflictReason == "CANDIDATE_EXPIRED" {
+				return TableCandidate{}, candidateExpired{ErrTableAssessBindingStale}
+			}
+			return TableCandidate{}, ErrTableAssessBindingStale
+		}
+		if p := response.Problem; p != nil && (p.Code == "CANDIDATE_EXPIRED" || p.ConflictReason == "CANDIDATE_EXPIRED") {
+			return TableCandidate{}, candidateExpired{err}
+		}
 		return TableCandidate{}, err
 	}
 	out := TableCandidate{TermRef: source.TermRef, SubjectRef: in.Target.SubjectRef, Path: in.Target.Path, Transform: in.Target.Transform,
@@ -230,5 +248,8 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 		return TableCandidate{}, ErrProfile
 	}
 	out.AssessmentBinding = binding
+	if liveCSV(d.Start.CSV) && !d.Start.CSV.validTerms(out, source.Publication) {
+		return TableCandidate{}, ErrProfile
+	}
 	return out, nil
 }

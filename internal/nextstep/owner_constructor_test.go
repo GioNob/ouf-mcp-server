@@ -64,6 +64,18 @@ func registerOwnerProducer(fn any, cases ...ownerProducerCase) {
 }
 
 func init() {
+	registerOwnerProducer(Engine.csvTermsNext, ownerProducerCase{target: "source.analysis.read", poll: true, run: func(e Engine) Object {
+		return e.csvTermsNext("analysis", analysis.CSVRevision{Terms: &analysis.CSVTerms{Stage: "PIN"}, Due: e.clock().Add(time.Second)}, e.clock().Add(time.Hour))
+	}})
+	registerOwnerProducer(Engine.CSVReopen, ownerProducerCase{target: "source.file.preview", run: func(e Engine) Object {
+		return e.CSVReopen(analysis.Profile{ProfileID: "profile", UnitRef: "table:0"})
+	}})
+	registerOwnerProducer(Engine.CSVSentRead, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
+		return e.CSVSentRead("analysis")
+	}})
+	registerOwnerProducer(Engine.CSVSentWait, ownerProducerCase{target: "source.analysis.read", poll: true, run: func(e Engine) Object {
+		return e.CSVSentWait("analysis", e.clock().Add(time.Second), e.clock().Add(time.Hour))
+	}})
 	registerOwnerProducer(Engine.CSVNext, ownerProducerCase{target: "urban.object.search", run: func(e Engine) Object {
 		_, next := e.CSVNext("analysis", analysis.CSVPin{SourceID: "source", PracticeRef: "practice"}, analysis.CSVRevision{State: "VISIBLE", PublicationRef: "publication", CanonicalType: "type"}, e.clock().Add(time.Hour))
 		return next
@@ -288,7 +300,7 @@ func bypassesOwnerTiming(site string, n ast.Node) bool {
 		case *ast.Ident:
 			if callee.Name == "alternative" {
 				switch site {
-				case "csv.go/CSVDecision", "csv.go/CSVKeyDecision", "batch.go/BatchDecisionNext", "discovery.go/discoveryDecisions", "discovery.go/reformulationOption", "draft.go/draftCreateDecision", "draft.go/draftFailure",
+				case "csv_terms.go/CSVTermAlternatives", "csv.go/CSVDecision", "csv.go/CSVKeyDecision", "csv.go/withClassSearch", "csv.go/CSVClassRefused", "csv.go/CSVLocalTermRefused", "csv.go/csvNoProperty", "csv.go/csvResume", "csv.go/csvPlanCorrection", "csv.go/withOtherPlan", "csv_terms.go/csvMissingProperties", "batch.go/BatchDecisionNext", "discovery.go/discoveryDecisions", "discovery.go/reformulationOption", "draft.go/draftCreateDecision", "draft.go/draftFailure",
 					"draft.go/afterDraftRecoveryRead", "draft.go/installationLimitDecision", "engine.go/failure",
 					"summary.go/SummaryNext", "summary.go/ReplanNext", "summary.go/permissionHold",
 					"source_api.go/apiFailure", "source_api_conversation.go/apiPractices",

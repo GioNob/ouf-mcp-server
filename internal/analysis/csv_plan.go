@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -66,16 +67,24 @@ const (
 )
 
 type CSVRevision struct {
-	DraftRevision                 int64             `json:",omitempty"`
-	Repeated                      []CSVNodeKey      `json:",omitempty"`
-	NodeChoices                   *CSVNodeChoices   `json:"-"`
-	Access                        *csvAccessHistory `json:",omitempty"`
+	TermHistory                   map[string]CSVTermBatch `json:",omitempty"`
+	Recoveries                    []CSVTermRecovery       `json:",omitempty"`
+	Terms                         *CSVTerms               `json:"-"`
+	Reading                       *CSVReading             `json:",omitempty"`
+	DraftRevision                 int64                   `json:",omitempty"`
+	Repeated                      []CSVNodeKey            `json:",omitempty"`
+	NodeChoices                   *CSVNodeChoices         `json:"-"`
+	Access                        *csvAccessHistory       `json:",omitempty"`
 	Delivery                      string
 	Serial                        int64
 	Dispatches                    int
 	DispatchOpen, EarlierUnknown  bool
 	Verified                      []string
+	AssessmentRevision            int64 `json:",omitempty"`
 	LastPublication               string
+	Confirmed                     time.Time    `json:",omitzero"` // First read that showed the approval.
+	StoppedAt                     string       `json:",omitempty"`
+	StoppedReasons                []string     `json:",omitempty"`
 	Correction                    *CSVRevision `json:",omitempty"`
 	PublicationRef, CanonicalType string
 	PreviousPin                   *CSVPin `json:",omitempty"`
@@ -86,6 +95,7 @@ type CSVRevision struct {
 	ChallengeRenewable                                bool
 	Started, Due                                      time.Time
 	Attempts                                          int
+	ConsecutiveFailures                               int `json:",omitempty"`
 	Revision, OwnerVersion                            int64
 	State, CommandKey, Intent, BasisHash, RequestHash string
 	Basis                                             json.RawMessage
@@ -106,6 +116,17 @@ func (r CSVRevision) NextRevision() int64 {
 }
 
 func (r CSVRevision) CanAdvance(next CSVRevision) bool {
+	// A confirmed resume restores the stopped state and nothing else.
+	if key := r.RecoveryKey(); key != "" && len(next.Recoveries) == len(r.Recoveries)+1 {
+		session := next.Recoveries[len(r.Recoveries)]
+		return session.DecisionRef == key && session.PriorAttempts == r.Attempts && Digest(r.resumed(session)) == Digest(next)
+	}
+	// A proven refusal consumes no owner revision. Rebinding its version
+	// must leave the refused command and its entire checkpoint intact.
+	if r.State == CSVRefused && next.State == r.State && r.Delivery == DeliveryRefused && r.Reading != nil && !r.DispatchOpen && next.OwnerVersion > r.OwnerVersion && next.Serial == r.Serial+1 {
+		r.OwnerVersion, r.Serial = next.OwnerVersion, next.Serial
+		return Digest(r) == Digest(next)
+	}
 	progress := r.transition(next.State)
 	if r.Delivery != "" {
 		if next.Serial != r.Serial+1 || !next.Started.Equal(r.Started) || next.Dispatches < r.Dispatches || next.Dispatches > r.Dispatches+1 || next.Attempts < r.Attempts || next.Attempts > r.Attempts+1 || len(next.Verified) < len(r.Verified) || !slices.Equal(next.Verified[:len(r.Verified)], r.Verified) {
@@ -140,6 +161,8 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 			// same slot without consuming a second transport attempt.
 			sameSlot := r.DispatchOpen && next.DispatchOpen && r.State == CSVUncertain && next.Dispatches == r.Dispatches && next.EarlierUnknown == r.EarlierUnknown && !next.Due.IsZero()
 			progress = sameSlot || len(next.Verified) > len(r.Verified) || next.Dispatches == r.Dispatches+1
+			// A full admission window before the first dispatch moves only the clock.
+			progress = progress || r.State == CSVPrepared && next.Attempts == r.Attempts && next.Due.After(r.Due)
 		}
 	}
 	if r.State == "VISIBLE" && next.State == r.State && next.OwnerVersion > r.OwnerVersion {
@@ -150,6 +173,8 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 	}
 	if r.observing() {
 		progress = progress || next.State == "HELD" || next.State == r.State && next.Attempts == r.Attempts+1
+		// Same phase seen again: only the clock moves, without spending an attempt.
+		progress = progress || next.State == r.State && next.State != "VISIBLE" && slices.Contains(csvPublicationStates, next.State) && next.Attempts == r.Attempts && next.Due.After(r.Due)
 	}
 	if next.CommandKey != r.CommandKey || next.Intent != r.Intent || next.RequestHash != r.RequestHash || next.OwnerVersion < r.OwnerVersion || r.PublicationRef != "" && (r.PublicationRef != next.PublicationRef || r.CanonicalType != next.CanonicalType) {
 		return false
@@ -163,10 +188,20 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 	if r.State == "VERIFYING" && r.Access != nil && next.State != "VERIFYING" && next.State != "HELD" && next.State != "STALE" {
 		progress = next.OwnerVersion > r.OwnerVersion && next.attestedProgress()
 	}
-	if r.Access != nil && next.State == r.State && (r.State == "VERIFYING" || r.State == "PASS") && next.Due.After(r.Due) {
+	if next.State == r.State && (r.State == "VERIFYING" || r.State == "PASS" && r.Access != nil) && next.Due.After(r.Due) {
+		progress = true
+	}
+	// A useful answer in the same phase only clears the failure ladder.
+	if next.State == r.State && r.observing() && r.ConsecutiveFailures > 0 && next.ConsecutiveFailures == 0 && next.Attempts == r.Attempts {
 		progress = true
 	}
 	return progress && next.BasisHash == r.BasisHash
+}
+
+// Sent tells whether the practice may hold a proposal of this analysis. An
+// unconfirmed dispatch counts as sent. A proven refusal does not.
+func (r CSVRevision) Sent() bool {
+	return r.Revision > 1 || r.Delivery != DeliveryPrepared && r.Delivery != DeliveryRefused
 }
 
 // CSVEditable is shared by the draft, assessment and locked proposal paths.
@@ -245,11 +280,17 @@ type CSVKeyPropertyError struct {
 	AlternativeFailures          []string
 	Search                       CSVSearchSummary
 	Combinable                   bool
+	ClassSearch                  bool
 	Column                       string
 	Ordinal                      int
+	Excluded                     bool
+	Repeated                     []CSVColumnRef
 	ReviewID, Intent, OtherClass string
 	OtherPlan                    *CSVReading
+	OmitOther                    bool
 	LocalPlan                    *CSVReading
+	NodeColumns                  []CSVColumnRef
+	NodePlan                     *CSVReading
 }
 
 func (e *CSVKeyPropertyError) Unwrap() error { return e.Cause }
@@ -263,6 +304,7 @@ func (e *CSVKeyPropertyError) Error() string {
 func (e *CSVKeyPropertyError) searchOptions(d TableDraft, items []TableReviewItem) {
 	e.ReviewID = d.ReviewID
 	e.OtherClass = d.CSVAlternativeClass()
+	e.ClassSearch = d.CSVClassSearch()
 	now := time.Now()
 	for _, item := range items {
 		e.Search.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, item.Search.RemainingSearches(now))
@@ -270,7 +312,7 @@ func (e *CSVKeyPropertyError) searchOptions(d TableDraft, items []TableReviewIte
 }
 
 func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem, reading CSVReading, prev *CSVRevision) {
-	*e = CSVKeyPropertyError{Column: e.Column, Ordinal: e.Ordinal}
+	*e = CSVKeyPropertyError{Column: e.Column, Ordinal: e.Ordinal, Excluded: e.Excluded}
 	e.searchOptions(d, items)
 	item := items[e.Ordinal]
 	item.Search.SearchedIntents = item.Search.CSVHistory(item.Name)
@@ -278,8 +320,12 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 		local, changed := reading.withLocalKeys(d.Start.CSV, items)
 		if !changed {
 			e.Cause = ErrLocalKeyInvalid
-		} else if _, err := BuildCSV(d, items, local, prev); err != nil {
+		} else if _, err := buildCSV(d, items, local, prev, liveCSV(d.Start.CSV)); err != nil {
 			e.Cause = err
+			var same *csvRepeatedProperty
+			if errors.As(err, &same) {
+				e.Repeated = same.columns
+			}
 		} else {
 			e.LocalPlan = &local
 		}
@@ -292,6 +338,9 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 			}
 		}
 	}
+	if e.Excluded {
+		e.Cause, e.Intent = ErrCSVKeyExcluded, ""
+	}
 	// Try one locally unique published field in place of the missing
 	// key. Never infer joint uniqueness or rewrite conditional groups.
 	if len(reading.Key) != 1 {
@@ -301,12 +350,12 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 	e.Combinable = d.Start.CSV.combinable(src, items)
 	for _, candidate := range items {
 		col := src.Observed.Columns[candidate.Name]
-		disp, published := d.Start.CSV.csvColumn(candidate.Disposition)
-		if candidate.Ordinal == e.Ordinal || !published || disp.Kind == "CODELIST" || col.NullCount != 0 || col.DistinctCount != src.Observed.RowCount {
+		disp, _ := d.Start.CSV.csvColumn(candidate.Disposition)
+		if candidate.Ordinal == e.Ordinal || !d.Start.CSV.role(candidate.Disposition, CSVField{}).hasProperty() || disp.Kind == "CODELIST" || col.NullCount != 0 || col.DistinctCount != src.Observed.RowCount {
 			continue
 		}
 		reading.Key = []string{candidate.Name}
-		if _, err := BuildCSV(d, items, reading, prev); err != nil {
+		if _, err := buildCSV(d, items, reading, prev, liveCSV(d.Start.CSV)); err != nil {
 			// A later unique column may work. Keep each distinct diagnosis
 			// without copying a rejected plan into the response.
 			if code := SafeError(err); !slices.Contains(e.AlternativeFailures, code) {
@@ -336,6 +385,12 @@ func (b CSVBinding) csvLeaf(item TableReviewItem, f CSVField, key bool) (csvObje
 		}
 		f.Reason = d.Reason
 	}
+	return b.resolvedLeaf(item, d, published, f, key)
+}
+
+// resolvedLeaf receives the disposition already decided by csvLeaf, or the
+// provisional one of a dry run that precedes adoption.
+func (b CSVBinding) resolvedLeaf(item TableReviewItem, d TableDisposition, published bool, f CSVField, key bool) (csvObject, error) {
 	policy := b.Pin.AccessPolicyRef
 	label := item.AccessLabel
 	if label == "" {
@@ -357,7 +412,7 @@ func (b CSVBinding) csvLeaf(item TableReviewItem, f CSVField, key bool) (csvObje
 	if key {
 		role = "IDENTITY"
 		if d.Publication == nil || d.Kind != "PUBLISHED" && d.Kind != "NATIVE_KEY" {
-			return nil, &CSVKeyPropertyError{Column: item.Name, Ordinal: item.Ordinal}
+			return nil, &CSVKeyPropertyError{Column: item.Name, Ordinal: item.Ordinal, Excluded: liveCSV(&b) && d.Kind == "EXCLUDE"}
 		}
 		if f.Node != "record" {
 			return nil, ErrInvalid
@@ -491,7 +546,7 @@ func (b CSVBinding) csvColumn(d TableDisposition) (TableDisposition, bool) {
 	switch d.Kind {
 	case "PUBLISHED", "NATIVE_KEY":
 		p, c := d.Publication, d.Preferred
-		return d, p != nil && b.accepts(*p) && (c == nil || c.Verdict == "FIT" && c.TermRef == p.SemanticID && c.Origin.TermRef == p.RevisionID)
+		return d, p != nil && b.accepts(*p) && (c == nil || c.Verdict == "FIT" && c.TermRef == p.SemanticID && (c.Origin.TermRef == p.RevisionID || c.matchesCSVPublication(p)))
 	case "CODELIST":
 		c := d.Preferred
 		return d, c != nil && c.Codelist != nil && c.Codelist.Executable() && b.accepts(*c.Codelist.Property)
@@ -526,6 +581,10 @@ func (b CSVBinding) originalValue(d TableDisposition) TableDisposition {
 // BuildCSV uses the complete private checkpoint in ordinal order, never a
 // truncated chat page or the historical flat mapping.
 func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSVRevision) (CSVRevision, error) {
+	return buildCSV(d, items, r, previous, false)
+}
+
+func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSVRevision, preview bool) (CSVRevision, error) {
 	var out CSVRevision
 	b := d.Start.CSV
 	if b == nil || d.Phase != "DRAFT" || d.Reason != "" || d.AdoptionPending || !d.Start.CurrentCatalog(d.CatalogHash) || d.Start.ID != d.AnalysisID || strings.TrimSpace(r.Grain) == "" || strings.TrimSpace(r.Reason) == "" {
@@ -610,6 +669,9 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		}
 		maps[pin.ValueMapRef] = pin.RevisionID
 	}
+	if preview {
+		items = d.provisional(r, items)
+	}
 	usedMaps := map[string]bool{}
 	leaves := make([]csvObject, len(items))
 	evidence := []csvObject{{"id": "file", "kind": "OBSERVED", "ref": b.Pin.Unit.UnitRef, "detail": b.Pin.FileHash}}
@@ -622,7 +684,24 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			}
 			continue
 		}
-		leaf, err := b.csvLeaf(item, field, keys[item.Name])
+		var leaf csvObject
+		if preview && item.Disposition.Kind != "EXCLUDE" && item.Disposition.Preferred != nil {
+			// Validate shape, graph and key before any adoption. No provisional
+			// publication or basis may escape this dry run.
+			c := *item.Disposition.Preferred
+			provisional := b.originalValue(item.Disposition)
+			provisional.Kind = "PUBLISHED"
+			provisional.Publication = &PublishedMatch{SemanticID: c.TermRef, RevisionID: c.Origin.TermRef}
+			leaf, err = b.resolvedLeaf(item, provisional, true, field, keys[item.Name])
+		} else {
+			if c := item.Disposition.Preferred; liveCSV(b) && item.Disposition.Kind != "EXCLUDE" && c != nil && c.Verdict == "FIT" {
+				original := b.originalValue(item.Disposition)
+				if original.Kind == "OPEN" || original.Kind == "CANDIDATE" || !b.completeTerms(*c) {
+					return out, ErrTableAssessmentExpired
+				}
+			}
+			leaf, err = b.csvLeaf(item, field, keys[item.Name])
+		}
 		if err != nil {
 			return out, err
 		}
@@ -643,12 +722,22 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if len(usedMaps) != len(maps) {
 		return out, ErrProfile
 	}
+	if local && liveCSV(b) {
+		if err = repeatedProperty(items, leaves); err != nil {
+			return out, err
+		}
+	}
 	plan := csvObject{"grain": r.Grain, "roots": map[string]string{"record": d.RowClass.ClassRef, "dataset": csvDataset}, "groups": groups, "nodes": r.Nodes, "leaves": leaves, "valueMaps": r.ValueMaps}
 	out.Revision = 1
 	out.OwnerVersion = b.PracticeVersion
 	if previous != nil && previous.State == CSVRefused {
 		out.Revision, out.OwnerVersion = previous.Revision, previous.OwnerVersion
 		previous = previous.Correction
+		// The refused proposal retains the original THS request for audit.
+		// It is actionable only at that exact owner revision and lock version.
+		if liveCSV(b) && previous != nil && (previous.Revision+1 != out.Revision || previous.OwnerVersion != out.OwnerVersion) {
+			previous = nil
+		}
 	}
 	if previous != nil && previous.State == "CHANGES_REQUESTED" {
 		out.Correction = previous
@@ -695,9 +784,18 @@ func BuildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if err = validateCSVGraph(m); err != nil {
 		return CSVRevision{}, err
 	}
+	if !preview && liveCSV(b) && d.Terms != nil {
+		ids, _, err := csvPlanTerms(m, groups)
+		if err != nil || !slices.Equal(ids, d.Terms.Required) {
+			return CSVRevision{}, ErrProfile
+		}
+	}
 	// SaveCSV increments the draft revision atomically with the new proposal.
 	out.DraftRevision = d.Revision + 1
 	out.Basis = body
+	if preview {
+		return CSVRevision{}, nil
+	}
 	out.BasisHash, err = rowHash(previewObject(body))
 	return out, err
 }

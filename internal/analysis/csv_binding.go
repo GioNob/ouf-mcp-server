@@ -151,6 +151,10 @@ func (b CSVBinding) classes(id string) (json.RawMessage, error) {
 	return json.Marshal(map[string]any{"analysisId": id, "profile": b.profile(), "profileSummary": map[string]any{"rowCount": src.Observed.RowCount, "columns": cols}, "catalogHash": b.catalog(), "hints": []string{}})
 }
 func (b CSVBinding) UsableClass(c TableClassCandidate) bool {
+	if manifest.CSVMissingTermsEnabled() {
+		p, ok := b.livePublication(c.Published, c.ClassRef)
+		return ok && csvRowClass(c.ClassRef) && c.Meaning() != "" && samePublication(p, c.Publication)
+	}
 	return c.Publication != nil && c.ClassRef == c.Publication.SemanticID && csvRowClass(c.ClassRef) && b.accepts(*c.Publication)
 }
 func (b CSVBinding) accepts(p PublishedMatch) bool {

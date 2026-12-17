@@ -465,7 +465,12 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	}
 	if res.StatusCode/100 != 2 {
 		p := decodeOwnerProblem(out.Body, res.StatusCode)
-		if scope != "" || csv || in.CapabilityID == "ouf.managed-source.onboarding.read" && manifest.RowModelV2Enabled() {
+		// On the pinned Semantic routes a typed miss identifies a resource.
+		// An absent route (including an untyped 404) remains inactive.
+		missing := res.StatusCode == http.StatusNotFound && manifest.CSVMissingTermsEnabled() && in.Owner == "semantic" && analysis.ValidEvidenceJSON(out.Body) &&
+			(in.CSVPublication && in.CapabilityID == "ouf.semantic.consultation.read" && in.OperationClass == "READ" && p.Code == "SEMANTIC_REFERENCE_NOT_FOUND" ||
+				len(in.TableContext) > 0 && in.CapabilityID == "ouf.semantic.discovery.assess" && p.Code == "SEM_ASSESS_PUBLISHED_TERM_NOT_FOUND")
+		if !missing && (scope != "" || csv || in.CapabilityID == "ouf.managed-source.onboarding.read" && manifest.RowModelV2Enabled()) {
 			if reason := analysis.CSVRejection(in.RowOperation, res.StatusCode, p.Code); reason != nil {
 				return rejectedRequest(ctx, in, endpoint.Path, res.StatusCode, res.StatusCode, reason), nil
 			}
@@ -519,6 +524,7 @@ func decodeOwnerProblem(payload []byte, status int) orchestration.Problem {
 	var problem struct {
 		*orchestration.Problem
 		Version json.RawMessage `json:"policyVersion"`
+		Reason  json.RawMessage `json:"reason"`
 	}
 	problem.Problem = &p
 	if err := json.Unmarshal(payload, &problem); err == nil && status == http.StatusForbidden {
@@ -526,6 +532,10 @@ func decodeOwnerProblem(payload []byte, status int) orchestration.Problem {
 		if json.Unmarshal(problem.Version, &version) == nil && version != nil && *version >= 0 {
 			p.PolicyVersion = version
 		}
+	}
+	var reason string
+	if json.Unmarshal(problem.Reason, &reason) == nil {
+		p.ConflictReason = orchestration.ConflictReason(status, reason)
 	}
 	return p
 }

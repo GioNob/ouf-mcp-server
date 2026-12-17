@@ -113,6 +113,14 @@ func (s *workflowServer) finalizeBatch(tool string, result *mcp.CallToolResult) 
 		result.Meta = nil
 	}
 	result.Content = []mcp.Content{&mcp.TextContent{Text: batchResultText}}
+	if body, ok := result.StructuredContent.(nextstep.Object); ok && result.IsError {
+		text := batchErrorText(body, func(text string) bool {
+			result.Content = []mcp.Content{&mcp.TextContent{Text: text}}
+			wire, err := json.Marshal(result)
+			return err == nil && len(wire) <= s.batchPageBytes()-summaryEnvelopeReserve
+		})
+		result.Content = []mcp.Content{&mcp.TextContent{Text: text}}
+	}
 	if wire, err := json.Marshal(result); err == nil && len(wire) <= s.batchPageBytes() {
 		if result.Meta != nil {
 			result.Meta[batchLimitMeta] = s.batchPageBytes()
@@ -151,7 +159,8 @@ func batchLimitResult(tool string, result *mcp.CallToolResult) *mcp.CallToolResu
 	if tool == "ouf.wait" {
 		body["changed"], body["observation"] = false, nil
 	}
-	return &mcp.CallToolResult{IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: batchResultText}}}
+	text := batchErrorText(body, func(string) bool { return true })
+	return &mcp.CallToolResult{IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: text}}}
 }
 
 func batchUnavailable(id string) *mcp.CallToolResult {
@@ -188,7 +197,18 @@ func (s *workflowServer) batchPreview(ctx context.Context, c manifest.Capability
 	return result, nil, nil
 }
 
-func batchStartForRead(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, id string) (analysis.BatchStart, bool, error) {
+// csvReopening is an epoch change on a saved file. The old analysis stays
+// closed. A new one starts from the file, under the current permissions,
+// unless a proposal was already sent. Then only its practice can be read.
+type csvReopening struct {
+	next nextstep.Object
+	sent *analysis.CSVRevision
+}
+
+func (csvReopening) Error() string { return analysis.ErrEpochChanged.Error() }
+func (csvReopening) Unwrap() error { return analysis.ErrEpochChanged }
+
+func (s *workflowServer) batchStartForRead(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, id string) (analysis.BatchStart, bool, error) {
 	store, ok := c.Store.(analysis.BatchStore)
 	if !ok || analysis.ValidateID(id) != nil {
 		return analysis.BatchStart{}, false, nil
@@ -207,11 +227,31 @@ func batchStartForRead(ctx context.Context, c analysis.Coordinator, i orchestrat
 	epoch, err := c.Epoch(ctx, i, start.Profile.UnitRef)
 	if err == nil && epoch != start.Epoch {
 		err = analysis.ErrEpochChanged
+		if start.CSV != nil {
+			err = s.csvReopen(ctx, c, i, start)
+		}
 	}
 	if err == nil && start.Authority != "" && start.Authority != analysis.BatchAuthorityBinding(i) {
 		err = analysis.ErrScope
 	}
 	return start, true, err
+}
+
+func (s *workflowServer) csvReopen(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart) error {
+	store, ok := c.Store.(interface {
+		CSVHead(context.Context, analysis.Scope, string) (*analysis.CSVRevision, error)
+	})
+	if !ok {
+		return analysis.ErrEpochChanged
+	}
+	head, err := store.CSVHead(ctx, analysis.IdentityScope(i), start.ID)
+	if err != nil {
+		return err
+	}
+	if head != nil && head.Sent() {
+		return csvReopening{s.engine(ctx).CSVSentRead(start.ID), head}
+	}
+	return csvReopening{next: s.engine(ctx).CSVReopen(start.Profile)}
 }
 
 func (s *workflowServer) batchReadSelector(ctx context.Context, tool string, args nextstep.Object) bool {

@@ -52,6 +52,7 @@ func (k TableKeyEvidence) FullUnique() bool {
 var ErrTableMappingUnsupported = errors.New("TABLE_MAPPING_UNSUPPORTED")
 
 type TableClassCandidate struct {
+	Published   json.RawMessage   `json:"published,omitempty"`
 	ClassRef    string            `json:"classRef"`
 	Publication *PublishedMatch   `json:"publicationRef,omitempty"`
 	Definition  json.RawMessage   `json:"definition,omitempty"`
@@ -66,6 +67,10 @@ type TableRowClass struct {
 	ClassRef       string                `json:"classRef,omitempty"`
 	State          string                `json:"state,omitempty"`
 	Reason         string                `json:"reason,omitempty"`
+	// The words of the person in the last CSV search, and whether they are
+	// exactly the name of an offered class.
+	Hint      string `json:"hint,omitempty"`
+	HintExact bool   `json:"hintExact,omitempty"`
 }
 
 type TableClassChoice struct {
@@ -89,6 +94,8 @@ type TableTransform struct {
 }
 
 type TableAssessment struct {
+	Published   json.RawMessage   `json:"published,omitempty"`
+	Terms       []CSVTerm         `json:"terms,omitempty"`
 	Group       *TableGroup       `json:"group,omitempty"`
 	Codelist    *TableCodelist    `json:"codelist,omitempty"`
 	Verdict     string            `json:"verdict"`
@@ -245,7 +252,10 @@ type TableItem struct {
 }
 
 type TableDraft struct {
+	Terms                   *CSVTerms         `json:"-"`
+	CatalogCheck            *CSVCatalogCheck  `json:"-"`
 	CSVPrevious             CSVSearchSummary  `json:"-"`
+	CSVPlan                 *CSVReading       `json:"-"`
 	ProposalKey             string            `json:"proposalKey,omitempty"`
 	CSVState                string            `json:"-"`
 	AnalysisID              string            `json:"analysisId"`
@@ -374,16 +384,18 @@ type TableWorkOption struct {
 	RequestID   string          `json:"requestId,omitempty"`
 	CandidateID string          `json:"candidateId,omitempty"`
 	Publication *PublishedMatch `json:"publication,omitempty"`
+	Target      *TableTarget    `json:"retainedTarget,omitempty"`
 }
 
 type TableWorkResult struct {
-	Ordinal     int
-	State       TableWorkState
-	Due         time.Time
-	Disposition TableDisposition
-	RowClass    *TableRowClass
-	CatalogHash string
-	BlockCode   string
+	Ordinal      int
+	State        TableWorkState
+	Due          time.Time
+	Disposition  TableDisposition
+	RowClass     *TableRowClass
+	CatalogHash  string
+	BlockCode    string
+	CheckCatalog bool
 }
 
 type TableWorkerStore interface {

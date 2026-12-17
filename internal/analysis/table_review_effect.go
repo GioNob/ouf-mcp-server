@@ -30,6 +30,7 @@ type TableReviewEffect struct {
 	CommandKey          string          `json:"commandKey,omitempty"`
 	StaleOrdinal        *int            `json:"staleOrdinal,omitempty"`
 	RefreshedAssessment *TableCandidate `json:"refreshedAssessment,omitempty"`
+	ConsecutiveFailures int             `json:"consecutiveFailures,omitempty"`
 }
 
 type TableReviewJob struct {
@@ -96,7 +97,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		return fail(errors.New("TABLE_CATALOG_CHANGED"))
 	}
 	if !now.Before(cutoff) {
-		return finishTablePause(finish, job, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now}), now)
+		return finishTablePause(finish, &job, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now}), now)
 	}
 	call, cancel := context.WithTimeout(WithBatchMandateGateway(ctx, w.Mandates), min(batchCallTime, cutoff.Sub(now)))
 	defer cancel()
@@ -110,7 +111,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 			return true, checkpointErr
 		}
 		// An unavailable authority is retryable only with a classified owner response.
-		return finishTableReviewFailure(finish, job, mandateDecision(err), err, w.now())
+		return finishTableReviewFailure(finish, &job, mandateDecision(err), err, w.now())
 	}
 	resumeOp := orchestration.ResumeReview
 	if prior.Stage == "ADOPT" {
@@ -166,13 +167,14 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		if mutating {
 			job.Effect.Sent = decision.Uncertain() || decision.HoldBinding()
 		}
-		return finishTableReviewFailure(finish, job, decision, callErr, at)
+		return finishTableReviewFailure(finish, &job, decision, callErr, at)
 	}
 	code := tableReviewResponse(&job, prior.Sent, result.Body)
 	if code != "" {
 		return fail(errors.New(code))
 	}
 	job.Effect.Sent = false
+	job.Effect.ConsecutiveFailures = 0
 	due := maxTime(at, result.Observation.Due)
 	if job.Effect.Stage == "DONE" {
 		due = time.Time{}
@@ -180,7 +182,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 	return finish(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReviewCheckpoint, SavedDue: due}))
 }
 
-func finishTableReviewFailure(finish func(orchestration.Decision) (bool, error), job TableReviewJob, decision orchestration.Decision, err error, now time.Time) (bool, error) {
+func finishTableReviewFailure(finish func(orchestration.Decision) (bool, error), job *TableReviewJob, decision orchestration.Decision, err error, now time.Time) (bool, error) {
 	if decision.Action() == orchestration.Wait {
 		return finishTablePause(finish, job, decision, now)
 	}
@@ -191,12 +193,13 @@ func finishTableReviewFailure(finish func(orchestration.Decision) (bool, error),
 	return finish(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReviewCheckpoint, Err: errors.New(code)}))
 }
 
-func finishTablePause(finish func(orchestration.Decision) (bool, error), job TableReviewJob, prior orchestration.Decision, now time.Time) (bool, error) {
+func finishTablePause(finish func(orchestration.Decision) (bool, error), job *TableReviewJob, prior orchestration.Decision, now time.Time) (bool, error) {
 	started := job.Effect.Started
 	if started.IsZero() {
 		started = now
 	}
-	return finish(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Result: orchestration.Result{Decision: prior}, Backoff: batchBackoff(job.Effect.Attempts), Number: job.Effect.Attempts, Limit: MaxRetryAttempts, Deadline: started.Add(batchBudget)}))
+	job.Effect.ConsecutiveFailures++
+	return finish(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Result: orchestration.Result{Decision: prior}, Backoff: batchBackoff(job.Effect.ConsecutiveFailures), Number: job.Effect.Attempts, Limit: MaxRetryAttempts, Deadline: started.Add(batchBudget)}))
 }
 
 func reviewFailureCode(obs orchestration.OwnerObservation, err error) string {
@@ -421,7 +424,7 @@ func tableReviewResponse(job *TableReviewJob, read bool, raw []byte) string {
 			if csv := job.Draft.Start.CSV; csv != nil {
 				fields := previewObject(raw)
 				artifact, _ := fields["artifactId"].(string)
-				if len(fields) != 13 || !CanonicalUUID(artifact) || received.ExpectedRowVersion == nil || *received.ExpectedRowVersion < 1 || received.RevisionID != c.Origin.TermRef || received.PublicationSetID != csv.Pin.Catalog.PublicationSetID {
+				if len(fields) != 13 || !CanonicalUUID(artifact) || received.ExpectedRowVersion == nil || *received.ExpectedRowVersion < 0 || *received.ExpectedRowVersion == 0 && !liveCSV(csv) || received.RevisionID != c.Origin.TermRef || received.PublicationSetID != csv.Pin.Catalog.PublicationSetID {
 					return InvalidOwner
 				}
 				iri = c.TermRef
@@ -558,8 +561,13 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 	if key == "" {
 		key = uuid.NewString()
 	}
+	if tool == "semantic.propose" && start != nil {
+		LinkProposal(ctx, w.Store, i, start.ID, key)
+	}
 	invocation := orchestration.Invocation{
-		LookupOnly: lookupOnly, CSVPublication: csvPublication, TableContext: tc, Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
+		CSVReviewAttempt:  w.csvReviewAttempt,
+		CSVReviewRecovery: w.csvReviewRecovery,
+		LookupOnly:        lookupOnly, CSVPublication: csvPublication, TableContext: tc, Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
 		Owner: cap.Owner, OperationClass: cap.OperationClass, GatewayBindingRef: cap.GatewayBindingRef, Arguments: raw, IdempotencyKey: key,
 		CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold,
 		BudgetProfile: budgetProfile, Timeout: min(batchCallTime, time.Duration(cost.HardMaxElapsedMs)*time.Millisecond),
@@ -591,7 +599,8 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 	result, err := w.Service.Call(ctx, invocation)
 	result.Decision = orchestration.DecideAttempt(orchestration.AttemptEvent{
 		Operation: orchestration.ReadOwner, Result: result, Err: err, Clock: w.now,
-		Historical: start.CSV == nil, HistoricalReadFailure: historicalReadFailure,
+		TermsReceipt: w.termsReceipt && tool == "semantic.proposal.read",
+		Historical:   start.CSV == nil, HistoricalReadFailure: historicalReadFailure,
 	})
 	switch result.Decision.Action() {
 	case orchestration.Proceed, orchestration.Accept:
@@ -605,19 +614,30 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 // transport slot. Each invocation still checks policy and the same epoch.
 func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invocation, op orchestration.AttemptOperation) (orchestration.Result, error) {
 	end := w.now().Add(batchBudget)
-	for n := 1; ; n++ {
+	// A negative receipt advances the journal past an uncertain admission.
+	// Keep the existing adoption namespace, including older 429 chains.
+	first := max(1, in.CSVReviewAttempt)
+	for n := first; ; n++ {
 		if len(in.TableContext) > 0 {
-			in.CSVSemanticAttempt = n
+			if in.CSVReviewRecovery != "" {
+				in.CSVReviewAttempt = n
+			} else {
+				in.CSVSemanticAttempt = n
+			}
 			in.CSVSemanticBackoff = batchBackoff(n)
 		}
 		result, err := w.Service.Call(ctx, in)
+		result.CSVSemanticAttempt = n
 		obs := result.Observation
-		if n == 1 && !obs.At.IsZero() {
+		// A renewed journal already bounds its read-only lookup by the
+		// current session. A historic dispatch deadline governs sends.
+		if n == first && !obs.At.IsZero() && !w.termsLookup {
 			end = obs.At.Add(batchBudget)
 		}
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{
 			Operation: op, Result: result, Err: err, Clock: w.now, LeaseUntil: w.AdoptionLeaseUntil, Historical: len(in.TableContext) == 0, Reopening: in.LookupOnly,
-			Number: n, Limit: MaxRetryAttempts, Deadline: end, Timeout: in.Timeout,
+			TermsLookup: w.termsLookup,
+			Number:      n, Limit: MaxRetryAttempts, Deadline: end, Timeout: in.Timeout,
 		})
 		result.Decision = decision
 		result.Observation = decision.Observation()

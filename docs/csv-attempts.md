@@ -8,7 +8,7 @@
 | Registro | `orchestration.Service.Call` registra rifiuto, consegna incerta e limite temporale. `postgres.Store.Reserve` restituisce il tentativo salvato. `ObserveOwner`, `GatewayClient.Execute`, `batchNetworkFailure` e `tokenFor` forniscono i fatti di trasporto. |
 | Mandato | `ClaimBatchMandateControl` acquisisce solo controlli scaduti. `issueBatchMandate` e `runMandateControl` salvano la decisione con `FinishBatchMandateControl` sotto lo stesso vincolo di acquisizione. `checkBatchMandate`, `dispatchMandate`, `mandateFailure` e `delay` applicano pausa o arresto. |
 | Scoperta differita | `tableWork`, `tableFailure`, `tableRetry` trattano verifica del mandato, letture e ripetizione dell'assessment. |
-| Pratica | `CSVStep` controlla la scadenza, verifica il mandato, legge pin, verifica e stato. `deliverCSV` controlla la proposta, riapre l'ammissione, riconcilia o ripete. `CSVNotVisible` riprende la verifica di visibilità. `CSVRevision.pause` e `checkDeadline` applicano il budget. |
+| Pratica | `CSVStep` controlla la scadenza, verifica il mandato, legge pin, verifica e stato. `deliverCSV` controlla la proposta, riapre l'ammissione, riconcilia o ripete. `CSVLoaded` prova, senza salvare, che il caricamento è finito quando la ricerca non può leggerlo. `CSVRevision.pause` e `checkDeadline` applicano il budget. |
 | Revisione differita | `runTableReviewEffect`, `tableReviewRequest`, `finishTableReviewFailure` e `executeTableReview` gestiscono invio, ripresa, lettura della ricevuta e stop. |
 | Semantic interattivo | `semanticAttempt`, `AssessTableTarget`, `AdoptTableAssessment`, `ReconcileTableAdoption` e `kernel.registerTableAssess` gestiscono ammissioni, attesa, diagnosi e ricevuta. `kernel.adoptTableAssessment` prende il vincolo con `BeginTableAdoption` e decide se chiamare `FinishTableAdoption`. |
 | Manutenzione | `internal/recovery/service.go` applica la prova del titolare, attende o sospende il recupero. |
@@ -72,3 +72,21 @@ La funzione [DecideAttempt](../internal/orchestration/attempt.go) decide usando 
 Il motivo locale `CREDENTIAL_WAIT` è distinto da un 503 del titolare anche a parità di codice. La verifica della credenziale non produce una ricevuta. Una ricevuta autentica documenta un fatto e non rinnova autorizzazioni. La macchina non concede promozione o consegna del lotto.
 
 Per assess interattivo la variante è determinata dalla bozza. CSV con contesto usa `COMMAND` e `ouf.semantic.discovery.assess` con scope `ouf.semantic.discovery`. XLSX storico conserva `READ`, `ouf.semantic.search` e la trasformazione `identity` anche con v2 attivo.
+
+## Termini CSV e catalogo vivo
+
+`OUF_ANALYSIS_CSV_MISSING_TERMS_ENABLED` è disattivata per impostazione predefinita. Abilitarla insieme a `ouf.semantic.row-model.live-catalog` e alla revisione per lotti di Semantic, con CSV v2 e migrazione MCP 033. Il consenso alla pubblicazione resta in THS. Nessun aggiornamento del file d'ambiente è necessario dopo una pubblicazione.
+
+Il pin della pratica viene da Onboarding con `row-model/pin`. La versione del pin e la versione della pratica sono indipendenti. La ricerca di pubblicati usa `publicationSetId` del pin. La discovery usa il suo hash esadecimale. Le scelte provvisorie richiedono `published: null` esplicito, definizione per la classe e ricevute FIT per tutti i termini del percorso. Un valore omesso o una pubblicazione estranea non provano che il termine manchi.
+
+| Strumento o fase | Decisione e ripresa |
+|---|---|
+| `source.analysis.decide` | `SELECT` sceglie un significato. `ABSTAIN` con `reason` breve riformula la ricerca della classe. `PROPOSE` salva il piano completo e la sua chiave, incluse le colonne di identità. |
+| `source.analysis.read`, vista `ROW_MODEL` | La stazione `TERMS` restituisce `data.missingTerms`, `data.batches` e `data.batchNumber`. Il conteggio iniziale usa il tetto di 100, poi il limite del titolare e l'eventuale resto della scheda. Seguire `next` anche al riavvio. |
+| Adozione e raccolta | Una ricevuta per IRI e una chiave per comando. La versione della bozza può essere zero. Solo la validazione PASS consente ADD. Il contesto è sempre l'analisi. SUBMIT conclude la raccolta. Un esito dubbio richiede la ricevuta del comando o la rilettura del lotto. |
+| `ouf.wait` | Il riferimento firmato torna alla stessa vista e allo stesso soggetto. Il link per la scheda aperta viene da Onboarding. Il checkpoint non conserva URL o credenziali. Il rifiuto, la scadenza e le decisioni parziali riaprono le alternative. L'esclusione richiede un motivo visibile. |
+| Pubblicazione | Dopo la decisione completa si attende il pin della stessa pratica. Una nuova valutazione controlla i percorsi e le revisioni approvate. Il passaggio alla proposta conserva il tempo iniziale e i tentativi. La conferma della pratica segue la verifica di Onboarding. |
+
+La colonna privata `analysis_table_draft.csv_terms` conserva comando, ricevute, progressione di raccolta, lotto, cursore e orologio. La scrittura confronta revisione, mandato e seriale sotto il vincolo della bozza. Le chiamate al titolare avvengono fuori transazione. Una nuova proposta assorbe il checkpoint nella stessa transazione. Su STALE il piano salvato consente una nuova verifica delle stesse scelte. Le vecchie revisioni prive di piano mantengono la ripartenza storica.
+
+`DecideAttempt` governa riapertura, riconciliazione, pausa e arresto. Le pause ereditano il budget CSV e la scadenza del mandato, compreso il ritardo comunicato dal titolare. `TestCSVLiveRestart` usa titolari simulati e serializzazione JSON tra i passi. Le prove locali non attestano un ciclo integrato con PostgreSQL, Gateway, THS, Semantic e Onboarding.

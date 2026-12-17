@@ -19,18 +19,8 @@ func csvState(ctx context.Context, tx pgx.Tx, id string) (string, error) {
 	return state, err
 }
 
-// Compare the caller's snapshot with the latest checkpoint under the draft lock.
 func csvCanSave(head, prev *analysis.CSVRevision, next analysis.CSVRevision) bool {
-	if head == nil {
-		return prev == nil && next.NewProposal() && next.Revision == 1
-	}
-	if prev == nil || head.Serial != prev.Serial || head.Attempts != prev.Attempts || head.Revision != prev.Revision || head.State != prev.State || head.BasisHash != prev.BasisHash || head.OwnerVersion != prev.OwnerVersion || head.CommandKey != prev.CommandKey || head.RequestHash != prev.RequestHash {
-		return false
-	}
-	if next.NewProposal() {
-		return analysis.CSVEditable(head.State) && next.Revision == head.NextRevision() && next.CommandKey != head.CommandKey && next.OwnerVersion == head.OwnerVersion
-	}
-	return head.CanAdvance(next)
+	return analysis.CSVCanSave(head, prev, next)
 }
 func csvHead(ctx context.Context, tx pgx.Tx, id string) (*analysis.CSVRevision, error) {
 	var rev analysis.CSVRevision
@@ -41,14 +31,34 @@ func csvHead(ctx context.Context, tx pgx.Tx, id string) (*analysis.CSVRevision, 
 	return &rev, err
 }
 
+// CSVHead reads the last proposal in any phase of the draft.
+func (s *Store) CSVHead(ctx context.Context, scope analysis.Scope, id string) (*analysis.CSVRevision, error) {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly, IsoLevel: pgx.RepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	var owned bool
+	if err = tx.QueryRow(ctx, `select exists(select 1 from ouf_mcp.profile_analysis where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4)`, id, scope.Service, scope.Principal, scope.Tenant).Scan(&owned); err != nil {
+		return nil, err
+	}
+	if !owned {
+		return nil, analysis.ErrScope
+	}
+	return csvHead(ctx, tx, id)
+}
+
 // A search selector has no analysis ID. Never guess between matching practices.
+// An analysis that sent nothing has no part in the publication.
 func (s *Store) CSVAnalysis(ctx context.Context, scope analysis.Scope, practice, source string) (string, error) {
 	var id string
 	err := s.pool.QueryRow(ctx, `select min(analysis_id::text) from
  (select analysis_id from ouf_mcp.profile_analysis
  where service_principal_id=$1 and principal_id=$2 and tenant_id=$3
- and profile#>>'{csv,pin,practiceRef}'=$4 and profile#>>'{csv,pin,sourceId}'=$5 limit 2) p
- having count(*)=1`, scope.Service, scope.Principal, scope.Tenant, practice, source).Scan(&id)
+ and profile#>>'{csv,pin,practiceRef}'=$4 and profile#>>'{csv,pin,sourceId}'=$5
+ and exists(select 1 from ouf_mcp.csv_row_revision r where r.analysis_id=profile_analysis.analysis_id
+ and (r.revision>1 or coalesce(r.checkpoint->>'Delivery','') not in ($6,$7))) limit 2) p
+ having count(*)=1`, scope.Service, scope.Principal, scope.Tenant, practice, source, analysis.DeliveryPrepared, analysis.DeliveryRefused).Scan(&id)
 	return id, err
 }
 
@@ -101,7 +111,17 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 	if !csvCanSave(head, prev, next) || next.ReplacementPin != nil && (next.State != "STALE" || !current.Start.CSVSuccessor(*next.ReplacementPin) || next.PreviousPin == nil || analysis.Digest(*next.PreviousPin) != analysis.Digest(current.Start.CSV.Pin)) {
 		return analysis.ErrConflict
 	}
+	if current.Terms != nil && (d.Terms == nil || d.Terms.Serial != current.Terms.Serial) {
+		return analysis.ErrConflict
+	}
 	if next.NewProposal() {
+		if j := current.Terms; j != nil {
+			if j.Stage != "READY" || j.Command.CommandKey != next.CommandKey || j.Intent != next.Intent || j.OwnerVersion != next.OwnerVersion || j.Attempts != next.Attempts || !j.Started.Equal(next.Started) {
+				return analysis.ErrConflict
+			}
+			// Copy from the fenced journal in the same transaction that clears it.
+			next.TermHistory, next.Recoveries = j.History, j.Recoveries
+		}
 		// The local sequence includes refused commands. Their owner revision
 		// is still available for the correction. Keep every consumed key.
 		tag, err := tx.Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) select $1,coalesce(max(revision),0)+1,$2,$3 from ouf_mcp.csv_row_revision where analysis_id=$1 on conflict do nothing`, id, next.CommandKey, next)
@@ -111,7 +131,11 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 		if tag.RowsAffected() != 1 {
 			return analysis.ErrKeyReuse
 		}
-		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set revision=revision+1 where analysis_id=$1`, id)
+		update := "update ouf_mcp.analysis_table_draft set revision=revision+1 where analysis_id=$1"
+		if current.Terms != nil {
+			update = "update ouf_mcp.analysis_table_draft set revision=revision+1,csv_terms=null where analysis_id=$1"
+		}
+		_, err = tx.Exec(ctx, update, id)
 		if err != nil {
 			return err
 		}
@@ -120,6 +144,17 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 		if err != nil {
 			return err
 		}
+	}
+	if next.Terms != nil {
+		if current.Terms != nil || next.ReplacementPin == nil && (head == nil || head.State != analysis.CSVPrepared || head.DispatchOpen || head.EarlierUnknown || next.State != analysis.CSVRefused) {
+			return analysis.ErrConflict
+		}
+		// Preserve the selected paths until the exact published revisions
+		// have been reassessed against the replacement catalog.
+		if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set csv_terms=$2 where analysis_id=$1`, id, next.Terms); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
 	}
 	if pin := next.ReplacementPin; pin != nil {
 		// Invalidate all derived choices atomically with the new release. Keep

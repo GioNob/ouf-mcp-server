@@ -120,6 +120,11 @@ func CheckTargets(next Object, valid func(string, Object, bool) bool) Object {
 	}
 	kept := make([]Object, 0, len(options))
 	for _, option := range options {
+		if option["arguments"] == nil && option["tool"] != nil && correctionRetry(next) {
+			// D-155: the agent completes its own corrected arguments.
+			kept = append(kept, option)
+			continue
+		}
 		if check(option, next["actor"] == "AGENT") {
 			kept = append(kept, option)
 		}

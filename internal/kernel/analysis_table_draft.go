@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -31,6 +32,9 @@ func tableReadArgs(id string) nextstep.Object {
 func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) nextstep.Object {
 	engine := s.engine(ctx)
 	m := d.Start.Mandate
+	if d.Reason == analysis.CSVCheckCatalog {
+		return engine.BatchStatusNext(d.AnalysisID, nextstep.AnalysisRunning, d.Created, d.Due)
+	}
 	if d.Reason != "" {
 		if d.Reason == analysis.TableAssessBindingStale {
 			if d.StaleAssessment != nil {
@@ -77,6 +81,9 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 			}
 			if len(d.Items) == 0 {
 				return engine.BatchPageNext(tableReadArgs(d.AnalysisID), false)
+			}
+			if d.Terms != nil && d.Terms.Stage == "CHANGE" && (d.Terms.Command.ExpectedRevision == d.Revision || d.Terms.Search != nil || d.Terms.Reason == "CSV_TERM_PROOF_REQUIRED") {
+				return engine.CSVTermAlternatives(d)
 			}
 			return engine.CSVDecision(d)
 		}
@@ -357,11 +364,43 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
+	if d.Reason == analysis.CSVCheckCatalog {
+		d, err = c.ResumeCSVCatalog(ctx, i, s.manifestChecksum, d)
+		if err != nil {
+			return s.tableMCPError(ctx, id, err)
+		}
+		if d.Phase == "DISCOVERY" && d.Reason == "" {
+			// Only the refused candidate was dropped. Show the saved draft.
+			if d, err = s.tablePage(ctx, store, scope, id, "", view, cursor, limit); err != nil {
+				return s.tableMCPError(ctx, id, err)
+			}
+		}
+	}
 	if d.Start.CSV != nil && d.Phase == "DRAFT" && d.CSVState != "" && view == "STATUS" {
 		return s.csvStation(ctx, c, i, d.Start, nil, nil)
 	}
-	next := s.tableNext(ctx, d)
-	if next["reasonCode"] == "CSV_PLAN_REQUIRED" {
+	decision := d
+	if len(d.Items) > limit && d.Terms != nil && d.Terms.Stage == "CHANGE" {
+		// Reserve room for navigation, never for a page-local subset of
+		// decisions that would be replaced by the continuation cursor.
+		decision.Terms = nil
+	}
+	if j := d.Terms; manifest.CSVMissingTermsEnabled() && limit > 0 && d.Phase == "DRAFT" && j != nil && j.Stage == "CHANGE" && len(d.Items) <= limit {
+		csv, ok := c.Store.(analysis.CSVStore)
+		if !ok {
+			return batchUnavailable(id)
+		}
+		head, items, prev, e := csv.CSVSnapshot(ctx, scope, id, s.manifestChecksum)
+		if e != nil {
+			return s.tableMCPError(ctx, id, e)
+		}
+		if head.Revision != d.Revision || head.Terms == nil || head.Terms.Serial != j.Serial {
+			return s.tableMCPError(ctx, id, analysis.ErrExpired)
+		}
+		decision = d.CSVCorrection(items, prev)
+	}
+	next := s.tableNext(ctx, decision)
+	if next["reasonCode"] == "CSV_PLAN_REQUIRED" || next["reasonCode"] == "CSV_TERM_PROOF_REQUIRED" {
 		d.ProposalKey = s.engine(ctx).CSVPlanKey(d)
 	}
 	pageNext := func(p analysis.TableDraft) nextstep.Object {
@@ -372,11 +411,18 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 		args["cursor"] = p.NextCursor
 		return s.engine(ctx).BatchPageNext(args, false)
 	}
-	d, err = s.packTablePage(d, limit, func(last int) string {
-		return s.tableCursor(scope, id, "", view, d.Revision, last, limit)
-	}, func(p analysis.TableDraft) bool {
-		return batchFits(tableBody(p), pageNext(p), min(analysis.BatchMaxResultBytes, s.batchPageBytes()))
-	})
+	pack := func() (analysis.TableDraft, error) {
+		return s.packTablePage(d, limit, func(last int) string {
+			return s.tableCursor(scope, id, "", view, d.Revision, last, limit)
+		}, func(p analysis.TableDraft) bool {
+			return batchFits(tableBody(p), pageNext(p), min(analysis.BatchMaxResultBytes, s.batchPageBytes()))
+		})
+	}
+	page, err := pack()
+	if errors.Is(err, analysis.ErrCapacity) && nextstep.WithoutClassSearch(next) {
+		page, err = pack()
+	}
+	d = page
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
@@ -521,6 +567,19 @@ func (s *workflowServer) tableDecide(ctx context.Context, c analysis.Coordinator
 	cmd := envelope.TableCommand
 	cmd.Changes, cmd.Action = envelope.Decisions, "decide"
 	receipt, err := store.ApplyTableCommand(ctx, scope, start.ID, "", s.manifestChecksum, cmd, time.Now())
+	if errors.Is(err, analysis.ErrCSVClassNotOffered) || errors.Is(err, analysis.ErrCSVClassReason) || errors.Is(err, analysis.ErrCSVClassRepeated) {
+		// The refused command left the draft and its revision unchanged.
+		code := err.Error()
+		result := localBatchResult(nextstep.Object{"analysisId": start.ID, "retryable": false, "code": code}, s.engine(ctx).CSVClassRefused(d, code))
+		result.IsError = true
+		return result
+	}
+	if errors.Is(err, analysis.ErrCSVLocalTerm) {
+		ordinal := slices.IndexFunc(cmd.Changes, func(c analysis.TableChange) bool { return c.Action == "PROPOSE" && c.Ordinal != nil })
+		result := localBatchResult(nextstep.Object{"analysisId": start.ID, "retryable": false, "code": err.Error()}, s.engine(ctx).CSVLocalTermRefused(d, *cmd.Changes[ordinal].Ordinal))
+		result.IsError = true
+		return result
+	}
 	if err != nil {
 		return s.tableMCPError(ctx, start.ID, err)
 	}
@@ -762,7 +821,7 @@ func (s *workflowServer) loadConfirmedTableOnboarding(ctx context.Context, servi
 		return nil
 	}
 	c := analysis.Coordinator{Service: service, Manifest: s.manifest, Store: store}
-	start, batch, err := batchStartForRead(ctx, c, i.Identity, id)
+	start, batch, err := s.batchStartForRead(ctx, c, i.Identity, id)
 	if err != nil && batch {
 		return batchReadFailure(id, err)
 	}

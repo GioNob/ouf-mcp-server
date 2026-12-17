@@ -113,6 +113,11 @@ type BatchWorkerStore interface {
 }
 
 type BatchWorker struct {
+	csvReviewAttempt   int
+	csvReviewRecovery  string
+	termsLookup        bool
+	termsReceipt       bool
+	termsPinned        bool
 	AdoptionLeaseUntil time.Time
 	Store              BatchWorkerStore
 	Service            *orchestration.Service

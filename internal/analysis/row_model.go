@@ -48,10 +48,11 @@ type RowModel struct {
 	}
 	Catalog RowCatalog
 	Plan    struct {
-		Grain  string
-		Roots  map[string]string
-		Leaves []RowLeaf
-		Nodes  []struct {
+		ValueMaps []json.RawMessage `json:"valueMaps,omitempty"`
+		Grain     string
+		Roots     map[string]string
+		Leaves    []RowLeaf
+		Nodes     []struct {
 			ID, Parent, Portion string
 			Path                []map[string]any
 		}

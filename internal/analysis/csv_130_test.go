@@ -388,7 +388,7 @@ func TestCSV130Choice(t *testing.T) {
 		t.Fatal("empty search lost reformulation or budget")
 	}
 	proposed := offer()
-	if proposed == nil || len(plain.Fields) != 0 || cmd.intentHash(d.Start.CSV.Pin) == (CSVCommand{Reading: *proposed}).intentHash(d.Start.CSV.Pin) {
+	if proposed == nil || len(plain.Fields) != 0 || cmd.intentHash(d.Start.CSV.Pin, false) == (CSVCommand{Reading: *proposed}).intentHash(d.Start.CSV.Pin, false) {
 		t.Fatal("missing explicit choice")
 	}
 	d.Start.CSV.Pin.AccessPolicyRef = ""

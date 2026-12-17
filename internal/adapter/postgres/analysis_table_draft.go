@@ -94,8 +94,24 @@ func readTableHead(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, rev
 	if err != nil {
 		return draft, err
 	}
-	if draft.Start.CSV != nil && draft.Phase == "DRAFT" {
-		draft.CSVState, err = csvState(ctx, tx, draft.AnalysisID)
+	if draft.Reason == analysis.CSVCheckCatalog {
+		var prior int
+		if err = tx.QueryRow(ctx, `select d.row_work->'catalogCheck',coalesce((i.work->>'attempts')::int,(d.row_work->>'attempts')::int,0)
+ from ouf_mcp.analysis_table_draft d left join ouf_mcp.analysis_table_item i on i.analysis_id=d.analysis_id and i.ordinal=(d.row_work->'catalogCheck'->>'Ordinal')::int
+ where d.analysis_id=$1`, draft.AnalysisID).Scan(&draft.CatalogCheck, &prior); err != nil {
+			return draft, err
+		}
+		if draft.CatalogCheck != nil {
+			draft.CatalogCheck.Prior = min(prior, draft.CatalogCheck.Attempts)
+		}
+	}
+	if draft.Start.CSV != nil {
+		if draft.Phase == "DRAFT" {
+			draft.CSVState, err = csvState(ctx, tx, draft.AnalysisID)
+		}
+		if err == nil && manifest.CSVMissingTermsEnabled() {
+			err = readCSVTerms(ctx, tx, &draft)
+		}
 		if err != nil {
 			return draft, err
 		}
@@ -159,7 +175,7 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 		 jsonb_build_object('kind',disposition->'kind','publicationRef',disposition->'publicationRef',
 		   'preferred',case when disposition->>'preferred' is not null then
 		     jsonb_build_object('termRef',disposition#>'{preferred,termRef}','origin',disposition#>'{preferred,origin}',
-		       'verdict',disposition#>'{preferred,verdict}','codelist',disposition#>'{preferred,codelist}') end),
+		       'verdict',disposition#>'{preferred,verdict}','group',disposition#>'{preferred,group}','codelist',disposition#>'{preferred,codelist}') end),
 		 jsonb_build_object('reformulations',work->'reformulations','attempts',work->'attempts','started',work->'started')
 		 from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal<=$2 order by ordinal`, draft.AnalysisID, after)
 		if err != nil {
@@ -268,7 +284,7 @@ func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id,
 		return receipt, analysis.ErrConflict
 	}
 	if draft.Start.CSV != nil {
-		if command.Action != "decide" {
+		if command.Action != "decide" || draft.Terms != nil && draft.Terms.Active() {
 			return receipt, analysis.ErrConflict
 		}
 		current, err := csvHead(ctx, tx, draft.AnalysisID)
@@ -333,7 +349,7 @@ func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id,
 	}
 	// In SUBMITTED, draft.Due reflects semantic_due, which the review effects update.
 	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase=$2,revision=revision+1,row_class=$3,pending=$4,
- due_at=case when $2='DISCOVERY' then $5::timestamptz end,mapping_hash=$6,semantic_required=(select count(*) from ouf_mcp.analysis_table_item
+ due_at=case when $2 in ('DISCOVERY','ROW_CLASSES') then $5::timestamptz end,mapping_hash=$6,semantic_required=(select count(*) from ouf_mcp.analysis_table_item
  where analysis_id=$1 and disposition->>'kind' in ('CANDIDATE','PROPOSE'))
  where analysis_id=$1 and revision=$7`, draft.AnalysisID, draft.Phase, draft.RowClass, draft.Counts.Pending, batchTimestamp(draft.Due), draft.MappingHash, draft.Revision)
 	if err == nil {
@@ -346,6 +362,7 @@ func applyTableClass(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft,
 	if draft.Phase != "CLASS_CHOICE" && draft.Phase != "DRAFT" {
 		return analysis.ErrConflict
 	}
+	live := draft.Start.CSV != nil && manifest.CSVMissingTermsEnabled()
 	switch choice.Action {
 	case "SELECT":
 		found := false
@@ -353,6 +370,9 @@ func applyTableClass(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft,
 			found = found || c.ClassRef == choice.ClassRef && (draft.Start.CSV == nil || draft.Start.CSV.UsableClass(c))
 		}
 		if !found {
+			if live {
+				return analysis.ErrCSVClassNotOffered
+			}
 			return analysis.ErrInvalid
 		}
 	case "ABSTAIN":
@@ -364,6 +384,19 @@ func applyTableClass(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft,
 	}
 	if len(choice.Reason) > 2048 {
 		return analysis.ErrInvalid
+	}
+	if live && choice.Action == "ABSTAIN" {
+		// Without a reason the choice would only discard the current class.
+		hint := strings.Join(strings.Fields(choice.Reason), " ")
+		if hint == "" || len(hint) > manifest.CSVClassReasonBytes {
+			return analysis.ErrCSVClassReason
+		}
+		if draft.RowClass.Repeated(hint) {
+			return analysis.ErrCSVClassRepeated
+		}
+		draft.Phase, draft.Due, draft.Counts.Pending, draft.RowClass = "ROW_CLASSES", now, draft.Counts.Total, analysis.TableRowClass{}
+		_, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=jsonb_set(row_work,'{intent}',to_jsonb($2::text)) where analysis_id=$1`, draft.AnalysisID, hint)
+		return err
 	}
 	previous := draft.RowClass.ClassRef
 	if draft.Start.CSV != nil && previous != "" && previous != choice.ClassRef && !slices.Contains(draft.RowClass.TriedClasses, previous) {
@@ -387,6 +420,25 @@ func applyTableClass(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft,
  where analysis_id=$1 and disposition->>'kind'='EXCLUDE'`, draft.AnalysisID); err != nil {
 			return err
 		}
+	}
+	if draft.Terms != nil && draft.Terms.Stage == "CHANGE" && draft.Start.CSV != nil && manifest.CSVMissingTermsEnabled() {
+		items, err := tableReviewItems(ctx, tx, draft.AnalysisID)
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			if item.Disposition.Kind == "EXCLUDE" || item.Disposition.Kind == "NATIVE_KEY" {
+				continue
+			}
+			work := item.RecheckClass(draft.Start.CSV.Pin, choice.ClassRef)
+			if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3,work=$4,due_at=$5 where analysis_id=$1 and ordinal=$2`, draft.AnalysisID, item.Ordinal, disposition, work, due); err != nil {
+				return err
+			}
+			if due != nil {
+				draft.Phase, draft.Due, draft.Counts.Pending = "DISCOVERY", now, draft.Counts.Pending+1
+			}
+		}
+		return nil
 	}
 	tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$2,
  work=(work-ARRAY['stage','requestId','requestHash','discoveryBinding','completedCount','ownerEnd','options','assessments','sources','intent','publishedSearch']) ||
@@ -431,6 +483,16 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 		outcome := analysis.TableChangeOutcome{Ordinal: ordinal, Status: "RECORDED"}
 		switch c.Action {
 		case "ADOPT", "SELECT_ALTERNATIVE":
+			if j := draft.Terms; j != nil && j.Stage == "CHANGE" && manifest.CSVMissingTermsEnabled() {
+				var ok bool
+				disposition, ok = j.SelectFIT(state, ordinal, c.AssessRef, now)
+				if !ok {
+					outcome.Status, outcome.ReasonCode = "REJECTED", "TABLE_ASSESSMENT_REQUIRED"
+					outcomes = append(outcomes, outcome)
+					continue
+				}
+				break
+			}
 			var found *analysis.TableCandidate
 			for _, a := range state.Assessments {
 				if a.AssessRef == c.AssessRef && a.Verdict == "FIT" && now.Before(a.ExpiresAt) {
@@ -490,6 +552,10 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 		case "REOPEN":
 			disposition = analysis.TableDisposition{Kind: "OPEN", ReasonCode: "CHANGES_REQUESTED", Reason: c.Reason}
 		case "PROPOSE":
+			if draft.Start.CSV != nil {
+				// No THS path can approve a term written in the chat.
+				return nil, analysis.ErrCSVLocalTerm
+			}
 			if len(c.Proposal) == 0 || len(c.Proposal) > 8<<10 || !analysis.ValidEvidenceJSON(c.Proposal) {
 				return nil, analysis.ErrInvalid
 			}

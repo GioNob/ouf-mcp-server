@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -32,6 +33,7 @@ func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Ti
  join ouf_mcp.profile_analysis p using(analysis_id)
  join ouf_mcp.analysis_batch_mandate m using(analysis_id)
  where d.phase in ('ROW_CLASSES','DISCOVERY') and d.due_at<=$1
+ and d.reason_code<>'CSV_CHECK_CATALOG'
  and (d.lease_until is null or d.lease_until<=$1) and m.state<>'PENDING'
  and not exists(select from ouf_mcp.analysis_table_draft live where live.lease_until>$1 and live.phase<>'DRAFT')
  order by d.due_at,d.analysis_id limit 1 for update of d skip locked`, now).Scan(
@@ -171,23 +173,45 @@ func (s *Store) FinishTableWork(ctx context.Context, job analysis.TableWork, res
 		return err
 	}
 	id := job.Start.ID
-	if block != "" {
+	if results[0].CheckCatalog && block == "" {
+		// BeginTableDispatch charged every member under this fence. Restore
+		// their retry counters atomically with the delegated probe.
+		for _, result := range results {
+			if !result.CheckCatalog {
+				return analysis.ErrConflict
+			}
+			if result.Ordinal < 0 {
+				_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=$2 where analysis_id=$1`, id, result.State)
+			} else {
+				_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set work=$3 where analysis_id=$1 and ordinal=$2`, id, result.Ordinal, result.State)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		r := results[0]
+		check := analysis.CSVCatalogCheck{Ordinal: r.Ordinal, Started: r.State.Started, Attempts: r.State.Attempts}
+		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set reason_code=$2,revision=revision+1,
+ row_work=jsonb_set(row_work,'{catalogCheck}',$3::jsonb),due_at=$4,
+ fence=null,lease_until=null,arguments_hash=null,current_ordinals=null where analysis_id=$1`, id, analysis.CSVCheckCatalog, check, r.Due)
+	} else if block != "" {
 		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='BLOCKED',reason_code=$2,revision=revision+1,
    fence=null,lease_until=null,due_at=null,arguments_hash=null,current_ordinals=null where analysis_id=$1`, id, block)
 	} else if job.Phase == "ROW_CLASSES" {
 		result := results[0]
 		if result.RowClass != nil {
 			phase := "CLASS_CHOICE"
-			if len(result.RowClass.Candidates) == 0 {
+			if result.RowClass.ClassRef != "" && result.RowClass.ClassRef == job.ClassRef && job.Start.CSV != nil {
+				phase = "DISCOVERY"
+			} else if len(result.RowClass.Candidates) == 0 {
 				phase = "DRAFT"
 			}
 			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase=$2,catalog_hash=$3,row_class=$4,
    pending=case when $2='DRAFT' then 0 else pending end,revision=revision+1,row_work=$5,
-   fence=null,lease_until=null,due_at=null,arguments_hash=null,current_ordinals=null where analysis_id=$1`,
+   fence=null,lease_until=null,due_at=case when $2='DISCOVERY' then clock_timestamp() end,arguments_hash=null,current_ordinals=null where analysis_id=$1`,
 				id, phase, result.CatalogHash, result.RowClass, result.State)
 			if err == nil && phase == "DRAFT" {
-				_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition='{"kind":"OPEN","reasonCode":"ROW_CLASS_REQUIRED"}'
-     where analysis_id=$1`, id)
+				err = reopenWithoutClass(ctx, tx, id, job.ClassRef, job.Start.CSV != nil && manifest.CSVMissingTermsEnabled())
 			}
 		} else {
 			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=$2,due_at=$3,revision=revision+1,
@@ -287,4 +311,14 @@ func tableDispatchEvidence(ctx context.Context, tx pgx.Tx, q analysis.BatchEvide
 	}
 	proof.Bound = count == len(ordinals)
 	return proof, rows.Err()
+}
+
+// No class was found. Open the columns, but keep every choice of the person
+// while a live CSV draft waits for a change to its missing terms.
+func reopenWithoutClass(ctx context.Context, tx pgx.Tx, id, class string, live bool) error {
+	_, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition='{"kind":"OPEN","reasonCode":"ROW_CLASS_REQUIRED"}',
+ due_at=case when $3 then null else due_at end
+ where analysis_id=$1 and ($2::text='' and not $3 or disposition->>'kind' is distinct from 'EXCLUDE')
+ and not ($3 and exists(select from ouf_mcp.analysis_table_draft where analysis_id=$1 and csv_terms->>'Stage'='CHANGE'))`, id, class, live)
+	return err
 }

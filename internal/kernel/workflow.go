@@ -203,6 +203,7 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		var args map[string]any
 		var result *mcp.CallToolResult
 		var finish func(context.Context, int, int, bool) error
+		var invalid nextstep.Object // names of the rejected arguments, never their values
 		if len(req.Params.Arguments) == 0 {
 			req.Params.Arguments = json.RawMessage("{}")
 		}
@@ -213,8 +214,8 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		if validArgs {
 			if decide && args["rowAction"] == nil {
 				validArgs = validBatchDecisionEnvelope(args, req.Params.Arguments)
-			} else {
-				validArgs = t.input.Validate(args) == nil
+			} else if err := t.input.Validate(args); err != nil {
+				validArgs, invalid = false, nextstep.ArgumentProblems(err.Error())
 			}
 		}
 		if args != nil {
@@ -234,7 +235,7 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		if result != nil {
 			args = nil
 		} else if !validArgs || c.NextPolicy == "sourceAPI" && !validJCSInput(req.Params.Arguments) {
-			result = errorResult("INVALID_TOOL_ARGUMENTS", false)
+			result = invalidArgumentsResult(invalid)
 			if s.batchReadSelector(ctx, name, args) {
 				result = markBatchResult(result)
 			} else if summaryInput(name, args) {
@@ -244,7 +245,7 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 					analysis.ValidateID(id) == nil && (len(token) < 32 || len(token) > 1024) {
 					inputErr = analysis.ErrCursor
 				}
-				result = s.summaryFailure(ctx, inputErr, id)
+				result = s.summaryFailureFor(ctx, inputErr, id, nil, invalid)
 			}
 		} else if (summaryInput(name, args) || name == "source.analysis.plan" || name == "source.analysis.decide") && !validJCSInput(req.Params.Arguments) {
 			if s.batchReadSelector(ctx, name, args) {
@@ -406,9 +407,13 @@ func ownerObject(result *mcp.CallToolResult) nextstep.Object {
 	return nil
 }
 
+// retryAttemptKey carries the retries of a step already waited by ouf.wait.
+type retryAttemptKey struct{}
+
 func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
 	waitRead, _ := ctx.Value(internalWaitReadKey{}).(bool)
-	return nextstep.Engine{WaitRead: waitRead, SavedObservation: func(tool string, args nextstep.Object) (orchestration.OwnerObservation, error) {
+	attempt, _ := ctx.Value(retryAttemptKey{}).(int)
+	return nextstep.Engine{WaitRead: waitRead, RetryAttempt: attempt, SavedObservation: func(tool string, args nextstep.Object) (orchestration.OwnerObservation, error) {
 		if s.analysisService == nil {
 			return orchestration.OwnerObservation{}, nil
 		}
@@ -460,7 +465,11 @@ func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
 			return nextstep.Block("WAIT_READ_REQUIRED", r.Tool, "Controlla la lettura associata alla decisione.")
 		}
 		var link nextstep.LinkResult
-		switch r.Tool {
+		linkTool := r.Tool
+		if r.Reason == nextstep.CSVTermsWait && r.Tool == "source.analysis.read" {
+			linkTool = "semantic.proposal.read"
+		}
+		switch linkTool {
 		case "source.api.read", "ouf.ingestion.delta.read":
 			if _, ok := s.tools["ouf.wait"]; !ok {
 				return nextstep.ManualBlock("WAIT_UNAVAILABLE", "Consulta la decisione nella THS.", "HUMAN_THS")
@@ -594,8 +603,8 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 			source, _ := args["sourceId"].(string)
 			publication, _ := args["publicationRef"].(string)
 			canonical, _ := args["canonicalType"].(string)
-			if start, rev, err := coordinator.CSVNotVisible(ctx, i.Identity, practice, source, publication, canonical); err == nil {
-				_, next = engine.CSVNext(start.ID, start.CSV.Pin, rev, rev.Deadline(start))
+			if rev, err := coordinator.CSVLoaded(ctx, i.Identity, practice, source, publication, canonical); err == nil {
+				next = nextstep.CSVReserved(rev.AllReserved())
 			}
 		}
 		if !result.IsError && !batch {

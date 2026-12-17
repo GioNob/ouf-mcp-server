@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -13,7 +14,13 @@ import (
 
 func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart, cmd *analysis.CSVCommand, input nextstep.Object) *mcp.CallToolResult {
 	id := start.ID
-	rev, err := c.CSVStep(ctx, i, start, cmd)
+	var rev analysis.CSVRevision
+	var err error
+	if cmd == nil {
+		rev, err = c.CSVAdvance(ctx, i, start)
+	} else {
+		rev, err = c.CSVStep(ctx, i, start, cmd)
+	}
 
 	var key *analysis.CSVKeyPropertyError
 	if cmd != nil && errors.As(err, &key) {
@@ -31,7 +38,10 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 		limit := min(s.batchPageBytes(), analysis.BatchMaxResultBytes)
 		if !batchFits(body, next, limit) {
 			compact := *key
-			compact.OtherPlan = nil
+			compact.ClassSearch = false
+			if compact.OmitOther = manifest.CSVMissingTermsEnabled(); !compact.OmitOther {
+				compact.OtherPlan = nil
+			}
 			next = engine.CSVKeyDecision(*cmd, &compact, false)
 			if !batchFits(body, next, limit) {
 				compact.Intent = ""
@@ -70,6 +80,25 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 	return s.csvPage(ctx, start, rev, input)
 }
 
+// csvSentPage shows the practice of a closed analysis, or says why it cannot.
+func (s *workflowServer) csvSentPage(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart, sent analysis.CSVRevision, input nextstep.Object) *mcp.CallToolResult {
+	rev, err := c.CSVObserve(ctx, i, start, sent)
+	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": start.ID, "station": "ATTESA_LOTTO", "revision": rev.Revision, "basisHash": rev.BasisHash}
+	if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
+		return localBatchResult(body, s.engine(ctx).CSVSentWait(start.ID, d.Due(), sent.Deadline(start)))
+	}
+	if err != nil {
+		result := batchReadFailure(start.ID, err)
+		result.Meta[batchNextMeta] = nextstep.CSVSentStop("")
+		return result
+	}
+	if !rev.Watchable() {
+		body["station"], body["data"] = "BLOCKED", nextstep.Object{"status": rev.State}
+		return localBatchResult(body, nextstep.CSVSentStop(rev.State))
+	}
+	return s.csvPage(ctx, start, rev, input)
+}
+
 func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart, rev analysis.CSVRevision, input nextstep.Object) *mcp.CallToolResult {
 	id := start.ID
 	var args struct {
@@ -84,6 +113,12 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 	station, next := engine.CSVNext(id, start.CSV.Pin, rev, rev.Deadline(start))
 	data := nextstep.Object{"modelId": start.CSV.ModelID, "batchId": id, "status": rev.State, "version": rev.OwnerVersion, "sourceId": start.CSV.Pin.SourceID, "practiceRef": start.CSV.Pin.PracticeRef}
 	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": station, "revision": rev.Revision, "basisHash": rev.BasisHash, "data": data}
+	if j := rev.Terms; j != nil {
+		data["missingTerms"], data["batches"], data["batchNumber"] = len(j.Missing), j.Batches(), j.BatchNumber
+		if j.ColumnsReady+j.ColumnsLeft > 0 {
+			data["columnsVerified"], data["columnsToVerify"] = j.ColumnsReady, j.ColumnsLeft
+		}
+	}
 	// Never return the source, histogram or private verification document.
 	items := []any{}
 	for _, f := range rev.Feedback {
@@ -193,7 +228,7 @@ func (s *workflowServer) csvResume(ctx context.Context, input, body, fallback ne
 		if id == "" {
 			continue
 		}
-		start, batch, err := batchStartForRead(ctx, c, i.Identity, id)
+		start, batch, err := s.batchStartForRead(ctx, c, i.Identity, id)
 		if err != nil || !batch || start.CSV == nil || start.CSV.Pin.AssetID != asset || start.Profile.AssetID != asset || start.ID != id || start.CSV.Validate(i.TenantID, start.Profile) != nil {
 			continue
 		}
