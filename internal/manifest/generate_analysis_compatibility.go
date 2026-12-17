@@ -150,6 +150,17 @@ func AnalysisManifests(current string) []string {
 		{"fdcf46c40fe4e7270bdc04262da4eb1f72c5b34cb92533fe53ea7e33556a6f72", "f919cfc2735b7f9d6a4dea87af52755e39a5c323f65e3ea4aeaec5331bf4a7db", "5ca3001cb612be80a9b8ad62e550a6daa0c43510440a687f363c2ab2a6e8ce39"},
 		{"e2ce87791281d363f64d5639d9da7208aa6ead0556b4d5dff0c1b1e672ce59a0", "80107ac00fc014251aaccab614c5140e0bac0a16afe3c480e6ef98e8d38aae65", "9975ed6547be652f20849da4e1ee14e724352a35751818778a79874a24f5d70c"},
 	}
+	// CSV readers before the practice proposal list (voce 110, 115).
+	beforePracticeProposals := [3][3]string{
+		{"381dcf2d61cd4bc41e8cbf92478b6784731d56fe128636a9197e199d791eb8c7", "73b380cce610a50d1dce48dd05d1d1ee0c0129fd8cb05782ca2cdeb55bbc2656", "ef0e79cef080a4edd3beaa11edb903ad492f9ed430bf343e35ee6cb77d17fca8"},
+		{"22c073a65ede1b96c88959cf2ccd6738de60e0daef4cb208ae0d8b9dcfcea62f", "996aa82efb0d6e27d6baecec021cd7b8b9e69d32be0ceef578464a1ff28129f4", "cb6caff7abc9c373f23bfceceae414c6140cc168b9174805a63944010c63e572"},
+		{"c756e198248c659dbce3a2043c21587e5366c79ff9960a90e9fcc6d57ae42d3a", "640dc9ab716faed321a76cac7516f886fc6a04de730d6e779c10980e395c6383", "107dcf6cac670dc6f94e33444f9fc8a7019187ee325b25b67fac0d5e58459a6b"},
+	}
+	beforePracticeProposalsLocal := [3][3]string{
+		{"abe588ff1607cfda8fdb5d81963466a7959aa119037fdfd94f788afe2d40c568", "95c84d60daa79c5c03b8a30f0080b48825a1c51f35032b63d3156723b7a2204a", "0dca9983f6f1242a047fb37a06baa6afd70e018983dca2c976b66ee39e139dc9"},
+		{"21accb85e4fe1149ba93dbab57e5d380fb8995e1c888557d9bb2d14944c8f475", "ebba22879171cfe2694c5db013173d59a29681d4b3a21a07a5f43ff76c8308ca", "b338718abc0cfe0db47488d6427734f95df62254688b4ec674e9eda2354471ec"},
+		{"282c51f84ee937575b65c951cb71b93c8cb593defdd334c3a7c6d564f1474a97", "4db1a2b601e7b1d05d4b019bbd5a53b97678833cc63035a4c388b0e5752fe0de", "38b01402583b4181c61b95c8be73dc74f9237aa02534564bd82a9d1a2a5a3d36"},
+	}
 	// Include the opt-in manifest without changing the CSV write anchor.
 	os.Setenv(manifest.RowModelSetting, "true")
 	for activation, base := range [][3]string{current, conversation, released} {
@@ -166,9 +177,9 @@ func AnalysisManifests(current string) []string {
 			}
 			sums := batchChecksums(candidate)
 			if v2 == "true" {
-				predecessors := [][3]string{oldCSV[activation], beforeDataset[activation]}
+				predecessors := [][3]string{oldCSV[activation], beforeDataset[activation], beforePracticeProposals[activation]}
 				if variant.local == "true" {
-					predecessors = [][3]string{beforeLocalConfirmation[activation]}
+					predecessors = [][3]string{beforeLocalConfirmation[activation], beforePracticeProposalsLocal[activation]}
 				}
 				for _, prior := range predecessors {
 					for i, sum := range prior {

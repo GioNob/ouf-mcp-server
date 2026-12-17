@@ -205,6 +205,9 @@ func (w BatchWorker) callBatchDecision(ctx context.Context, i orchestration.Iden
 	if read {
 		fence, key = "", uuid.NewString()
 	}
+	if tool == "semantic.propose" {
+		LinkProposal(ctx, w.Store, i, job.AnalysisID, key)
+	}
 	return w.Service.Call(ctx, orchestration.Invocation{
 		Identity: i, ManifestChecksum: checksum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
 		Owner: cap.Owner, OperationClass: cap.OperationClass, GatewayBindingRef: cap.GatewayBindingRef,

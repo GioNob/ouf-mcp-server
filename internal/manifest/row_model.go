@@ -3,6 +3,7 @@ package manifest
 import (
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/contracts"
@@ -37,6 +38,11 @@ func enableRowModel(s *Snapshot) error {
 	}
 	hash := object{"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
 	revision := object{"type": "integer", "minimum": 1, "maximum": 2147483647}
+	if RowModelV2Enabled() {
+		if err := enablePracticeProposals(s); err != nil {
+			return err
+		}
+	}
 	for n := range s.Capabilities {
 		c := &s.Capabilities[n]
 		if RowModelV2Enabled() {
@@ -177,5 +183,47 @@ func enableRowModel(s *Snapshot) error {
 			}
 		}
 	}
+	return nil
+}
+
+// PracticeProposalPublication is the continuation of an approved single
+// proposal: publishing is a second act of the person in the THS (voce 115).
+const PracticeProposalPublication = "SEMANTIC_PUBLICATION_REQUIRED"
+
+// enablePracticeProposals adds one backward compatible read form (voce 110):
+// semantic.proposal.read with only analysisId lists the term proposals of the
+// practice of its owner, with their state. MCP consumes it locally; the
+// Gateway never receives this form. After an approval the person publishes.
+func enablePracticeProposals(s *Snapshot) error {
+	type object = map[string]any
+	for n := range s.Capabilities {
+		c := &s.Capabilities[n]
+		if c.ToolName != "semantic.proposal.read" {
+			continue
+		}
+		var schema object
+		if err := json.Unmarshal(c.InputSchema, &schema); err != nil {
+			return err
+		}
+		forms, _ := schema["oneOf"].([]any)
+		id := object{"type": "string", "pattern": "^[a-f0-9]{64}$", "description": "The analysis of the practice. Lists its term proposals and their state."}
+		schema["oneOf"] = append(forms, object{"type": "object", "additionalProperties": false, "required": []string{"analysisId"}, "properties": object{"analysisId": id}})
+		raw, err := json.Marshal(schema)
+		if err != nil {
+			return err
+		}
+		c.InputSchema = raw
+		c.UseWhen = append(slices.Clone(c.UseWhen), "In a new chat, call it with only analysisId to list the term proposals of the practice (drafts, validated, under review) with their state.")
+	}
+	policy := s.NextPolicies["semanticDecision"]
+	rules := slices.Clone(policy.Rules)
+	for i, r := range rules {
+		if r.When["state"] == "APPROVED" && len(r.When) == 1 {
+			rules[i] = Rule{When: r.When, Action: "WAIT_FOR_HUMAN", Reason: PracticeProposalPublication, Tool: r.Tool, Args: r.Args,
+				Decision: "APPROVE_OR_REJECT", Actor: "HUMAN_THS"}
+		}
+	}
+	policy.Rules = rules
+	s.NextPolicies["semanticDecision"] = policy
 	return nil
 }

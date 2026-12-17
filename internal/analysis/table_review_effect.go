@@ -561,6 +561,9 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 	if key == "" {
 		key = uuid.NewString()
 	}
+	if tool == "semantic.propose" && start != nil {
+		LinkProposal(ctx, w.Store, i, start.ID, key)
+	}
 	invocation := orchestration.Invocation{
 		CSVReviewAttempt:  w.csvReviewAttempt,
 		CSVReviewRecovery: w.csvReviewRecovery,

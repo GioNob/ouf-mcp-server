@@ -77,6 +77,7 @@ func registerValueTypeTool(server *workflowServer, c manifest.Capability, snapsh
 				return result, nil
 			}
 		}
+		practice, _ := args["analysisId"].(string)
 		delete(args, "analysisId")
 		if key, ok := args["commandKey"].(string); ok && c.ToolName == "source.onboarding.create" {
 			if identity, present := ctx.Value(identityKey{}).(requestIdentity); present {
@@ -97,6 +98,12 @@ func registerValueTypeTool(server *workflowServer, c manifest.Capability, snapsh
 			return errorResult("OWNER_COMMAND_ARGUMENTS_TOO_LARGE", false), nil
 		}
 		result, structured, err := invoke(ctx, c, server.manifestChecksum, body, service, maxObjects, maxBytes)
+		if key, _ := args["commandKey"].(string); err == nil && result != nil && !result.IsError && c.ToolName == "semantic.propose" {
+			// Voce 110: the practice lists its proposals in a new chat.
+			if i, ok := ctx.Value(identityKey{}).(requestIdentity); ok {
+				analysis.LinkProposal(ctx, service.Admission, i.Identity, practice, key)
+			}
+		}
 		if err != nil || structured == nil {
 			return result, err
 		}

@@ -520,6 +520,10 @@ func (r WaitRef) Next(token string) Object {
 	if r.Decision == "CONFIRM_SOURCE_TIME_ZERO" {
 		s["userMessage"] = "Apri la THS e conferma se vuoi avviare ora la prima acquisizione della collezione."
 	}
+	if r.Reason == manifest.PracticeProposalPublication {
+		// Voce 115: approving and publishing are two acts of the person.
+		s["userMessage"] = "La proposta è approvata. Pubblicarla spetta a te: apri il link nella THS, seleziona di nuovo la proposta e premi «Pubblica». La chat attende la pubblicazione."
+	}
 	if r.Reason == "HUMAN_ACTIVATION_REQUIRED" {
 		s["userMessage"] = "Apri la revisione della fonte nella THS e conferma l’attivazione. La chat attenderà il nuovo stato."
 	}

@@ -22,7 +22,7 @@ func TestCSVLocalManifest(t *testing.T) {
 		}
 		return sum
 	}
-	const historical = "381dcf2d61cd4bc41e8cbf92478b6784731d56fe128636a9197e199d791eb8c7"
+	const historical = "0be58047812bd36528314d0adea0f4d1d5884ac62b052a867b30684807f95499" // voce 110: practice proposal list
 	for _, setting := range []string{"", "false", "true", "false"} {
 		sum := load(setting)
 		if setting == "true" {

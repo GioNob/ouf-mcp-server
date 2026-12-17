@@ -52,6 +52,8 @@ func TestMigrationHistory(t *testing.T) {
 		"b997c990425955dcaf92aa75b3c504245b39cad9bd4ffaa497785640855ccf98",
 		// 033: missing-terms journal from af7b3a7.
 		"a8957517f23c86e5331298f3808e011de435046e8f0e35bebe22f3357f00da9a",
+		// 034: proposals of a practice (voce 110).
+		"530fb3abe96f4d2fe4f978db9cf7e62341e2de0309ad447c6ff6f3e4915ed1bd",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")
