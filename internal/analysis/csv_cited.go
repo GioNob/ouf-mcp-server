@@ -37,7 +37,7 @@ func (d TableDraft) citedPlan(ref CSVReading, items []TableReviewItem, prev *CSV
 	var plans []*CSVReading
 	if j := d.Terms; j != nil {
 		plans = append(plans, &j.Command.Reading)
-		if j.Stage == "CHANGE" {
+		if !j.Active() {
 			if now := d.CSVCorrection(items, prev).Terms; now != nil {
 				plans = append(plans, now.PlanOption)
 			}

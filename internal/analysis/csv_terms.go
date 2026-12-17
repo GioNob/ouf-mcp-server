@@ -81,7 +81,7 @@ func (b CSVBinding) validTerms(c TableCandidate, source *PublishedMatch) bool {
 			}
 			path = append(path, t.SemanticID)
 		case t.Role == "LINK":
-			if t.ArtifactType != "PROPERTY" && !(p != nil && t.ArtifactType == "RELATIONSHIP") {
+			if !matchesTermKind("LINK", t.ArtifactType) {
 				return false
 			}
 			path = append(path, t.SemanticID)
@@ -115,9 +115,17 @@ type CSVTermUse struct {
 // This journal precedes the first Onboarding revision. The original intent,
 // term order, owner receipts and retry clock survive process replacement.
 type CSVTerms struct {
-	Search                                                        *TableWorkState `json:"-"`
-	PlanOption                                                    *CSVReading     `json:"-"`
-	ColumnsReady, ColumnsLeft                                     int             `json:"-"`
+	CatalogLabels                                                 map[string]string           `json:",omitempty"`
+	CatalogMeanings                                               map[string]string           `json:",omitempty"`
+	Frontier                                                      *csvCatalogFrontier         `json:",omitempty"`
+	Mirror                                                        *csvCatalogMirror           `json:",omitempty"`
+	CatalogDepth, CatalogReads, CatalogChecks                     int                         `json:",omitempty"`
+	CatalogCache                                                  map[string][]csvCatalogTerm `json:",omitempty"`
+	Unverifiable                                                  string                      `json:",omitempty"`
+	CatalogDiscovery, CatalogChanged                              bool                        `json:",omitempty"`
+	Search                                                        *TableWorkState             `json:"-"`
+	PlanOption                                                    *CSVReading                 `json:"-"`
+	ColumnsReady, ColumnsLeft                                     int                         `json:"-"`
 	Detached                                                      bool
 	Pending, StoppedAt                                            string
 	Recheck                                                       *CSVTerms `json:",omitempty"`
@@ -168,7 +176,18 @@ func newCSVTerms(cmd CSVCommand, pin CSVPin, started time.Time, attempts int) *C
 	return &CSVTerms{Command: cmd, Intent: cmd.intentHash(pin, true), Stage: "PIN", Limit: 100, Started: started, Attempts: attempts}
 }
 
-func (j CSVTerms) Active() bool { return j.Stage != "CHANGE" }
+func (j CSVTerms) Active() bool { return j.Stage != "CHANGE" && j.Stage != "CHOICE" }
+
+func (j CSVTerms) WatchesCatalog(revision int64) bool {
+	if j.Active() || j.Command.ExpectedRevision != revision {
+		return false
+	}
+	switch j.Reason {
+	case "NO_FIT_CANDIDATE", CSVTermUnverifiable, CSVLinkedChoice, CSVSearchIncomplete:
+		return true
+	}
+	return false
+}
 func (j CSVTerms) Batches() int {
 	limit := max(1, j.Limit)
 	if j.BatchNumber == 0 {
@@ -248,14 +267,14 @@ func (j CSVTerms) NeedsTerm(item TableReviewItem) bool {
 // countColumns tells how far the verification is. Excluded columns and local
 // keys have nothing to verify and are never counted.
 func (j *CSVTerms) countColumns(items []TableReviewItem) {
-	if j.Stage != "PIN" && j.Stage != "ASSESS" {
+	if j.Stage != "PIN" && j.Stage != "ASSESS" && j.Frontier == nil {
 		return
 	}
 	for n, item := range items {
 		if !j.NeedsTerm(item) {
 			continue
 		}
-		if j.Stage == "ASSESS" && n < j.Index {
+		if j.Stage != "PIN" && n < j.Index {
 			j.ColumnsReady++
 		} else {
 			j.ColumnsLeft++
@@ -474,14 +493,20 @@ func (j CSVTerms) path(item TableReviewItem, proof *TableCandidate) ([]string, e
 	}
 	node := j.Command.Reading.Fields[item.Name].Node
 	var path []string
-	for _, link := range m.Paths[node] {
+	for n, link := range m.Paths[node] {
 		p, ok := link["propertyIri"].(string)
 		if !ok || link["direction"] != "FORWARD" || !ValidTableReference(p) {
 			return nil, ErrInvalid
 		}
 		if proof != nil {
 			iri, ok := link["classIri"].(string)
-			if !ok || !slices.ContainsFunc(proof.Terms, func(t CSVTerm) bool { return t.ArtifactType == "CLASS" && t.SemanticID == iri }) {
+			position := 2*n + 1
+			if !ok || position+1 >= len(proof.Terms) {
+				return nil, ErrProfile
+			}
+			relation, target := proof.Terms[position], proof.Terms[position+1]
+			if relation.Role != "LINK" || relation.SemanticID != p ||
+				target.Role != "RANGE_CLASS" || target.ArtifactType != "CLASS" || target.SemanticID != iri {
 				return nil, ErrProfile
 			}
 		}
@@ -502,7 +527,7 @@ func (j CSVTerms) proven(c TableCandidate) bool { return j.Started.Before(c.Expi
 // continues tells whether the next step needs neither a person nor a new read.
 func (j CSVTerms) continues() bool {
 	switch j.Stage {
-	case "PIN", "READY", "CHANGE", "HELD":
+	case "PIN", "READY", "CHANGE", "CHOICE", "HELD":
 		return false
 	case "REVIEW":
 		return j.Offset > 0

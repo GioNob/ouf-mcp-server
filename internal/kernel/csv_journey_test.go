@@ -686,6 +686,10 @@ func (o *journeyOwner) execute(r orchestration.GatewayRequest) (orchestration.Ga
 		if !strings.Contains(strings.TrimPrefix(id, "urn:specimen:"), ":") {
 			kind = "CLASS"
 		}
+		if !r.CSVPublication {
+			return batchDecisionOwnerReply(obj{"semantic_id": id, "semantic_version": pub.SemanticVersion, "revision_id": pub.RevisionID,
+				"publication_set_id": pub.PublicationSetID, "artifact_type": kind, "status": "ACTIVE", "label": obj{"it": "Definizione di prova"}})
+		}
 		return batchDecisionOwnerReply(obj{"semanticId": id, "semanticVersion": pub.SemanticVersion, "revisionId": pub.RevisionID, "publicationSetId": pub.PublicationSetID, "artifactType": kind, "status": "ACTIVE"})
 	}
 	if j == nil {

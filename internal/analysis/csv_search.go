@@ -74,27 +74,49 @@ func (c TableClassCandidate) namedBy(hint string) bool {
 	})
 }
 
+func (c TableClassCandidate) describesCSVRow(hint string) bool {
+	if hint == "" || c.namedBy(hint) {
+		return true
+	}
+	var column *int
+	for _, raw := range c.Evidence {
+		var e struct {
+			Code    string
+			Ordinal *int
+		}
+		if json.Unmarshal(raw, &e) != nil {
+			continue
+		}
+		if e.Code == "HINT_CLASS_LABEL" || e.Ordinal != nil && column != nil && *e.Ordinal != *column {
+			return true
+		}
+		if e.Ordinal != nil {
+			column = e.Ordinal
+		}
+	}
+	return column == nil
+}
+
 const CSVUnmatchedReason = "Non ho trovato una proprietà adatta. I dati restano nel file."
 
 func (s TableWorkState) csvRepeated(text string) bool {
 	term := NormalizeBatchIntent(text)
-	return strings.EqualFold(NormalizeBatchIntent(s.Intent), term) || slices.ContainsFunc(s.SearchedIntents, func(previous string) bool {
+	return slices.ContainsFunc(s.SearchedIntents, func(previous string) bool {
 		return strings.EqualFold(NormalizeBatchIntent(previous), term)
 	})
 }
 
-// An older checkpoint may only have the initial header and the last query.
+// Old checkpoints with a completed published search can recover its intent.
 func (s TableWorkState) CSVHistory(name string) []string {
 	history := slices.Clone(s.SearchedIntents)
-	if len(history) == 0 {
-		if first := ColumnIntent(name); first != "" {
-			history = append(history, first)
+	if s.SearchCatalog == "" && s.PublishedSearch {
+		intent := s.Intent
+		if intent == "" {
+			intent = ColumnIntent(name)
 		}
-	}
-	if s.Intent != "" && !slices.ContainsFunc(history, func(term string) bool {
-		return strings.EqualFold(NormalizeBatchIntent(term), NormalizeBatchIntent(s.Intent))
-	}) {
-		history = append(history, NormalizeBatchIntent(s.Intent))
+		if intent = NormalizeBatchIntent(intent); intent != "" && !s.csvRepeated(intent) {
+			history = append(history, intent)
+		}
 	}
 	return history
 }
@@ -110,10 +132,20 @@ func (s TableWorkState) CSVReformulate(name, intent string, now time.Time, outco
 		outcome.Status, outcome.ReasonCode = "REJECTED", "TABLE_REFORMULATION_UNAVAILABLE"
 	} else {
 		return TableWorkState{
-			Stage: BatchPublished, Intent: term, SearchedIntents: append(s.SearchedIntents, term),
-			Attempts: s.Attempts, Started: s.Started, Reformulations: s.Reformulations + 1,
+			Stage: BatchPublished, Intent: term, SearchedIntents: s.SearchedIntents,
+			Attempts: s.Attempts, Started: s.Started, Reformulations: s.Reformulations + 1, SearchCatalog: s.SearchCatalog,
 		}
 	}
+	return s
+}
+
+func (s TableWorkState) onCSVCatalog(pin CSVPin) TableWorkState {
+	version := Digest([]string{pin.Generation, pin.Catalog.PublicationSetID})
+	if s.SearchCatalog != version {
+		s.SearchedIntents = nil
+		s.PublishedSearch = false
+	}
+	s.SearchCatalog = version
 	return s
 }
 

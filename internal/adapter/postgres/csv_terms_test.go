@@ -193,7 +193,7 @@ func TestCSVTermsPostgresClassRefusals(t *testing.T) {
 		choice analysis.TableClassChoice
 		want   error
 	}{
-		{analysis.TableClassChoice{Action: "SELECT", ClassRef: "urn:other"}, analysis.ErrCSVClassNotOffered},
+		{analysis.TableClassChoice{Action: "SELECT", ClassRef: "other"}, analysis.ErrCSVClassNotOffered},
 		{analysis.TableClassChoice{Action: "ABSTAIN"}, analysis.ErrCSVClassReason},
 		{analysis.TableClassChoice{Action: "ABSTAIN", Reason: " \t "}, analysis.ErrCSVClassReason},
 		{analysis.TableClassChoice{Action: "ABSTAIN", Reason: strings.Repeat("è", 81)}, analysis.ErrCSVClassReason},
@@ -254,9 +254,23 @@ func TestCSVTermsPostgresClassRefusals(t *testing.T) {
 		t.Fatal("lost the exclusion after an empty search", after.Phase, after.Items)
 	}
 	// Without missing terms the generic answer stays as it was.
+	lookup := analysis.TableClassChoice{Action: "SELECT", ClassRef: "urn:other"}
 	t.Setenv(manifest.CSVMissingTermsSetting, "false")
-	if _, err = apply(uuid.NewString(), after.Revision, analysis.TableClassChoice{Action: "SELECT", ClassRef: "urn:other"}); !errors.Is(err, analysis.ErrInvalid) {
+	if _, err = apply(uuid.NewString(), after.Revision, lookup); !errors.Is(err, analysis.ErrInvalid) {
 		t.Fatal(err)
+	}
+	// SELECT with an unoffered IRI requests verification before selection.
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	if _, err = apply(uuid.NewString(), after.Revision, lookup); err != nil {
+		t.Fatal(err)
+	}
+	queued := read()
+	if queued.Phase != "ROW_CLASSES" || queued.Revision != after.Revision+1 || queued.RowClass.ClassRef != "" {
+		t.Fatal("expected verification without selection", queued.Phase, queued.Revision, queued.RowClass.ClassRef)
+	}
+	var ref string
+	if err = s.pool.QueryRow(ctx, `select row_work->>'classLookup' from ouf_mcp.analysis_table_draft where analysis_id=$1`, id).Scan(&ref); err != nil || ref != lookup.ClassRef {
+		t.Fatal("missing class lookup", ref, err)
 	}
 }
 

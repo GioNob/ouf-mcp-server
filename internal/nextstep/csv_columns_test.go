@@ -22,6 +22,31 @@ func csvTestEngine(t *testing.T) Engine {
 	return Engine{Valid: func(string, Object) bool { return true }, CommandKey: func(string, Object, Object, Object) string { return uuid.NewString() }}
 }
 
+func TestCSVCorrectionNextOffersResolvedColumnWithoutOperator(t *testing.T) {
+	e := csvTestEngine(t)
+	d := analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), ReviewID: uuid.NewString(), Revision: 7, Phase: "DRAFT",
+		RowClass: analysis.TableRowClass{ClassRef: "urn:test:Cosa"}, CSVState: "CHANGES_REQUESTED",
+		CSVReviewColumns: []analysis.CSVColumnRef{{Ordinal: 5, Name: "nome"}}}
+	check := func(next Object) {
+		t.Helper()
+		if next["actor"] == "OPERATOR" {
+			t.Fatal("rinvio all’operatore", next)
+		}
+		for _, option := range next["alternatives"].([]Object) {
+			args, _ := option["arguments"].(Object)
+			decisions, _ := args["decisions"].([]Object)
+			if len(decisions) > 0 && decisions[0]["action"] == "REFORMULATE" && decisions[0]["ordinal"] == 5 {
+				return
+			}
+		}
+		t.Fatal("manca la ricerca per la colonna segnalata", next)
+	}
+	check(e.CSVDecision(d))
+	d.Terms = &analysis.CSVTerms{Stage: "CHANGE", Reason: analysis.CSVTermUnverifiable, Index: 5}
+	d.Items = []analysis.TableItem{{Ordinal: 5, Name: "nome", RemainingAttempts: 2, Disposition: analysis.TableDisposition{Kind: "PUBLISHED"}}}
+	check(e.CSVTermAlternatives(d))
+}
+
 func TestCSVOneDecisionForMissingProperties(t *testing.T) {
 	e := csvTestEngine(t)
 	j := &analysis.CSVTerms{Stage: "CHANGE", Reason: "NO_FIT_CANDIDATE", Command: analysis.CSVCommand{Reading: analysis.CSVReading{Key: []string{"codice"}}}}
@@ -119,8 +144,13 @@ func TestCSVLinkedObjectDecisions(t *testing.T) {
 	step := e.CSVTermAlternatives(d)
 	options := step["alternatives"].([]Object)
 	example := options[len(options)-1]["userMessage"].(string)
-	if !strings.Contains(step["userMessage"].(string), "«via»") || !strings.Contains(step["userMessage"].(string), "oggetto collegato") || !strings.Contains(example, `"key":[]`) || utf8.RuneCountInString(example) > 400 {
+	if !strings.Contains(step["userMessage"].(string), "«via»") || !strings.Contains(step["userMessage"].(string), "oggetto collegato") || !strings.Contains(example, "quale oggetto descrive la colonna") || strings.Contains(example, "csvPlan") || utf8.RuneCountInString(example) > 400 {
 		t.Fatal(utf8.RuneCountInString(example), step)
+	}
+	for _, option := range options {
+		if option["tool"] == "semantic.discovery.request" || option["tool"] == "semantic.propose" {
+			t.Fatal("ricerca staccata dalla pratica CSV", step)
+		}
 	}
 
 	// Several proven properties: the person chooses, also after the expiry.

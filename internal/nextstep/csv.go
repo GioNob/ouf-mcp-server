@@ -245,7 +245,7 @@ func (e Engine) CSVPlanKey(d analysis.TableDraft) string {
 		return ""
 	}
 	var previous Object
-	if j := d.Terms; j != nil && j.Stage == "CHANGE" && manifest.CSVMissingTermsEnabled() {
+	if j := d.Terms; j != nil && !j.Active() && manifest.CSVMissingTermsEnabled() {
 		previous = Object{"commandKey": j.Command.CommandKey}
 	}
 	return e.CommandKey("source.analysis.decide", Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "rowAction": "PROPOSE"}, nil, previous)
@@ -571,6 +571,18 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 		return BatchBlock(BatchUnavailable)
 	}
 	if d.Phase != "CLASS_CHOICE" && d.RowClass.ClassRef != "" {
+		if len(d.CSVReviewColumns) > 0 {
+			var ordinals []int
+			var names []string
+			for _, column := range d.CSVReviewColumns {
+				ordinals = append(ordinals, column.Ordinal)
+				names = append(names, column.Name)
+			}
+			const code = "CSV_REVIEW_COLUMNS"
+			option := e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, ordinals)
+			option["userMessage"] = "Cerca un’altra definizione per le colonne indicate, usando le note della revisione. Chiedi che cosa descrivono solo se il significato resta incerto."
+			return draftDecision(code, "È stata chiesta una modifica per "+csvColumnNames(names, 3)+". Rivedo il significato prima di ripresentare la scheda.", []Object{option})
+		}
 		search := d.CSVPrevious
 		for _, item := range d.Items {
 			search.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, item.RemainingAttempts)
@@ -629,6 +641,10 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 			}
 		}
 		add(Object{"action": "SELECT", "classRef": c.ClassRef}, label)
+		if len(options) == 1 && d.RowClass.HintExact && c.ClassRef == d.RowClass.Hint && analysis.ValidCSVClassIRI(c.ClassRef) {
+			options[0]["userMessage"] = "Continua usando la classe già indicata e verificata."
+			return draftDecision(code, "La classe indicata è pubblicata e verificata.", options)
+		}
 	}
 	if len(options) == 0 {
 		if manifest.CSVMissingTermsEnabled() {
@@ -662,11 +678,20 @@ const CSVTermsWait = "CSV_TERMS_WAIT"
 func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) Object {
 	j := r.Terms
 	read := Object{"analysisId": id, "view": "ROW_MODEL"}
-	if j.Stage == "CHANGE" {
+	if !j.Active() && r.Due.IsZero() {
 		step := e.BatchPageNext(Object{"analysisId": id, "view": "TABLE_DRAFT"}, false)
 		step["userMessage"] = "Il termine non è disponibile. Rileggo la bozza per scegliere un’altra definizione o motivare l’esclusione."
 		if j.Reason == "NO_FIT_CANDIDATE" {
 			step["userMessage"] = "Alcune colonne non hanno una proprietà adatta. Le rileggo per decidere in una volta sola."
+		}
+		if j.Reason == analysis.CSVLinkedChoice {
+			step["userMessage"] = "Ho verificato più interpretazioni. Rileggo le definizioni per chiarire il significato della colonna."
+		}
+		if j.Reason == analysis.CSVSearchIncomplete {
+			step["userMessage"] = "La ricerca è incompleta. Rileggo la colonna per capire come restringerla."
+		}
+		if j.Reason == analysis.CSVTermUnverifiable {
+			step["userMessage"] = "Una definizione non ha un nome italiano verificabile. Rileggo la bozza per trovare un’alternativa."
 		}
 		if j.Reason == "CSV_TERMS_EXPIRED" {
 			step["userMessage"] = "La scheda THS è scaduta senza una decisione. Rileggo il piano per la ripresentazione."

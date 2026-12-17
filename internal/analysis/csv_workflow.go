@@ -571,6 +571,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					return zero, err
 				}
 			}
+			if j.Stage == "CHANGE" && j.Reason == "NO_FIT_CANDIDATE" && slices.Contains(i.Scopes, "ouf.semantic.search") &&
+				slices.ContainsFunc(items, func(item TableReviewItem) bool { return csvCatalogSearchable(d, resolved.Reading, item) }) {
+				j.transitionTerms(discoverCatalog)
+			}
 			store, ok := c.Store.(CSVTermsStore)
 			if !ok {
 				return zero, ErrScope
@@ -1163,6 +1167,24 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		if errors.Is(err, ErrCSVShape) {
 			rev.refuse(ErrCSVShape.Error())
 			return persist()
+		}
+		var unverified *csvUnverifiableTerm
+		if errors.As(err, &unverified) && rev.Reading != nil && !rev.DispatchOpen && !rev.EarlierUnknown {
+			rev.refuse(CSVTermUnverifiable)
+			key := csvCommandKey([]any{CSVTermUnverifiable, s.ID, rev.CommandKey, unverified.term})
+			j := newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
+			j.restoreRevision(rev)
+			j.Serial, j.Index, j.RowClass, j.Unverifiable = 1, unverified.ordinal, d.RowClass.ClassRef, unverified.term
+			if unverified.ordinal < 0 || !slices.Contains(i.Scopes, "ouf.semantic.search") {
+				j.transitionTerms(noFit)
+			} else {
+				j.CatalogDiscovery = true
+			}
+			rev.Terms = j
+			if _, e := persist(); e != nil {
+				return CSVRevision{}, e
+			}
+			return j.progress(d), nil
 		}
 		if err != nil && !errors.Is(err, errCSVPublicationGone) {
 			return failure(err, orchestration.OwnerObservation{})

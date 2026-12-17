@@ -77,6 +77,9 @@ func TestCSVLiveLocalKey(t *testing.T) {
 					if id == root {
 						v["artifactType"] = "CLASS"
 					}
+					if !r.CSVPublication {
+						return liveResponse(testCSVTermDetail(active[id], v["artifactType"].(string), "Definizione di prova")), nil
+					}
 					return liveResponse(v), nil
 				}
 				path := args["target"].(csvObject)["path"].([]any)

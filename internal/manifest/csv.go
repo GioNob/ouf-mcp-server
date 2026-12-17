@@ -18,7 +18,7 @@ const CSVClassReasonBytes = 160
 
 // CSVClassChoiceGuidance is added only to the advertised tool. The Gateway
 // catalogue and the saved practices are bound to the manifest checksum.
-var CSVClassChoiceGuidance = fmt.Sprintf("SELECT sceglie una delle classi offerte. ABSTAIN ripete la ricerca delle classi per un CSV e richiede reason, al massimo %d byte UTF-8, con una breve descrizione della riga o il nome trovato con semantic.search. Se nessuna classe descrive la riga usa ABSTAIN, senza scegliere la meno sbagliata.", CSVClassReasonBytes)
+var CSVClassChoiceGuidance = fmt.Sprintf("SELECT sceglie una classe offerta o verifica l’IRI di una classe trovata nel catalogo, fino a 512 byte UTF-8. ABSTAIN ripete la ricerca con una breve descrizione del significato della riga in reason, al massimo %d byte UTF-8. Chiedi alla persona solo che cosa rappresenta la riga.", CSVClassReasonBytes)
 
 // Keep the baseline snapshot and the API search form unchanged.
 func enableCSV(c *Capability) error {
@@ -28,7 +28,7 @@ func enableCSV(c *Capability) error {
 	if CSVMissingTermsEnabled() {
 		switch c.ToolName {
 		case "source.analysis.decide":
-			c.UseWhen = append(c.UseWhen, "Chiedi quale definizione descrive la riga. Una classe ancora da approvare è selezionabile. Usa PROPOSE anche se una proprietà FIT della chiave o del percorso è da approvare. Segui next senza adottare termini singolarmente. Escludi una colonna solo con motivazione esplicita.")
+			c.UseWhen = append(c.UseWhen, "Chiedi quale definizione descrive la riga. Puoi indicare l’IRI di una classe trovata con semantic.search. Usa PROPOSE anche se una classe o una proprietà verificata deve ancora essere approvata. Se la relazione è già in OntoPiA, verifica il percorso e adotta la definizione con semantic.discovery.adopt tramite il percorso di revisione. Per un oggetto distinto per riga lascia key vuota nel nodo collegato. Escludi una colonna solo con motivazione esplicita.")
 		case "source.analysis.read", "ouf.wait":
 			c.ResultSemantics += " Per CSV segui next su ROW_MODEL. Mostra il numero di lotti e un solo link THS per volta. Dopo la pubblicazione riprendi lo stesso piano senza ripetere le domande. La conferma della pratica segue la verifica."
 		}

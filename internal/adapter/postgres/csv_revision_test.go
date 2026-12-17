@@ -193,7 +193,7 @@ func testCSVCheckpoint(t *testing.T, access bool) {
 				change := func(action string) {
 					t.Helper()
 					cmd := analysis.TableChange{Ordinal: &ordinal, Action: action, Reason: "Non pertinente.", Intent: "codice"}
-					out, err := applyTableChanges(ctx, tx, &draft, []analysis.TableChange{cmd}, now)
+					out, err := applyTableChanges(ctx, tx, &draft, nil, []analysis.TableChange{cmd}, now)
 					if err != nil || len(out) != 1 || out[0].Status != "RECORDED" {
 						t.Fatal(action, err, out)
 					}
@@ -224,12 +224,18 @@ func testCSVCheckpoint(t *testing.T, access bool) {
 					t.Fatal("lost previous class")
 				}
 				duplicate := analysis.TableChange{Ordinal: &ordinal, Action: "REFORMULATE", Intent: "  CODICE "}
-				outcomes, err := applyTableChanges(ctx, tx, &draft, []analysis.TableChange{duplicate}, now)
-				if err != nil || len(outcomes) != 1 || outcomes[0].ReasonCode != "CSV_SEARCH_REPEATED" || len(outcomes[0].SearchedIntents) != 2 || readWork().Reformulations != 1 {
+				searched := work
+				searched.PublishedSearch = true
+				searched.SearchedIntents = []string{"codice"}
+				if _, err := tx.Exec(ctx, "update ouf_mcp.analysis_table_item set work=$2 where analysis_id=$1 and ordinal=0", start.ID, searched); err != nil {
+					t.Fatal(err)
+				}
+				outcomes, err := applyTableChanges(ctx, tx, &draft, nil, []analysis.TableChange{duplicate}, now)
+				if err != nil || len(outcomes) != 1 || outcomes[0].ReasonCode != "CSV_SEARCH_REPEATED" || len(outcomes[0].SearchedIntents) != 1 || readWork().Reformulations != 1 {
 					t.Fatal("repeat changed checkpoint", outcomes, err)
 				}
 				captured, err := tableReviewItems(ctx, tx, start.ID)
-				if err != nil || len(captured[0].Search.SearchedIntents) != 2 {
+				if err != nil || len(captured[0].Search.SearchedIntents) != 1 {
 					t.Fatal("history missing from proposal snapshot", err)
 				}
 				probe := append([]analysis.TableReviewItem(nil), items...)
