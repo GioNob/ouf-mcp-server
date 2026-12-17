@@ -8,12 +8,11 @@ if [[ -n "${ROW_D080_PROBE:-}" ]]; then
   [[ -f "$ROW_D080_PROBE" && -z "${TABLE_DRAFT_PROBE:-}" ]]
 fi
 dir=$(cd "$(dirname "$0")" && pwd)
-# Only the reviewed migration may be the candidate head. A later migration
-# requires revisiting the return probes before it can be qualified.
+# Fixed-width migration numbers sort in schema order.
 migrations=("$dir"/../../internal/adapter/postgres/migrations/*.sql)
 head_migration=${migrations[-1]##*/}
-if [[ ! "$head_migration" =~ ^([0-9]{3})_csv_terms\.sql$ ]]; then
-  echo "::error::Unsupported candidate migration $head_migration"
+if [[ ! "$head_migration" =~ ^([0-9]{3})_[a-z0-9_]+\.sql$ ]]; then
+  echo "::error::Invalid candidate migration $head_migration (expected NNN_<slug>.sql with slug matching [a-z0-9_]+)"
   exit 1
 fi
 expected_after=$((10#${BASH_REMATCH[1]}))

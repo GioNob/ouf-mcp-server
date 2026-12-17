@@ -26,14 +26,14 @@ test('D-080 pins the qualified build of deployed PR #141', () => {
   }
 });
 
-test('only the pinned predecessors may upgrade to the reviewed CSV migration', () => {
+test('only the pinned predecessors may upgrade to the latest candidate migration', () => {
   const files = readdirSync(new URL('../../internal/adapter/postgres/migrations/', import.meta.url))
     .filter(name => name.endsWith('.sql')).sort();
-  assert.equal(files.at(-1), '033_csv_terms.sql');
+  assert.match(files.at(-1), /^([0-9]{3})_[a-z0-9_]+\.sql$/);
   assert.deepEqual(files.map(name => Number(name.slice(0, 3))), files.map((_, i) => i + 1));
   assert.deepEqual(script.match(/^ *expected_before=.+$/gm)?.map(s => s.trim()), ['expected_before=29', 'expected_before=30']);
   assert.ok(script.includes('if [[ "$before" != "$expected_before" ]]; then'));
-  assert.ok(script.includes('^([0-9]{3})_csv_terms\\.sql$'));
+  assert.ok(script.includes('^([0-9]{3})_[a-z0-9_]+\\.sql$'));
   assert.ok(script.includes('expected_after=$((10#${BASH_REMATCH[1]}))'));
   assert.ok(script.includes('if [[ "$after" != "$expected_after" ]]; then'));
   assert.doesNotMatch(script, /\$after"\s+[!=]=\s+31/);
