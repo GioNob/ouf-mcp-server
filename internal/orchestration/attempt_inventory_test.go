@@ -35,6 +35,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.ResumeCSVCatalog":   `Action*3 BatchMandateError CSVRevision Code DecideAttempt*2 Due*10 SavedDue TableDraft*2 TableErrorCode checkDeadline csvAuthority csvPin mandateDecision`,
 	"analysis.CSVTerms.collect":               `TableDraft`,
 	"analysis.TableDraft.linkedOptions":       `TableDraft`,
+	"analysis.CSVRevision.HasLinked":          `CSVRevision`,
 	"analysis.TableDraft.provisional":         `TableDraft`,
 	"analysis.CSVTerms.tryLinked":             `TableDraft`,
 	"analysis.CSVReading.unkeyed":             `Observed*5`,

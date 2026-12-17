@@ -3,6 +3,7 @@ package analysis
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 )
 
@@ -85,6 +86,63 @@ func (r CSVReading) repeats(items []TableReviewItem, item TableReviewItem, term 
 	})
 }
 
+// detached drops the link of the columns left out after the plan was written.
+// An object that loses its last column goes too, with those leading only to it.
+func (r CSVReading) detached(items []TableReviewItem) CSVReading {
+	left := map[string]bool{}
+	fields := maps.Clone(r.Fields)
+	for _, item := range items {
+		f := fields[item.Name]
+		if item.Disposition.Kind == "EXCLUDE" && f.Target == nil && f.Node != "" && f.Node != "record" {
+			left[f.Node] = true
+			delete(fields, item.Name)
+		}
+	}
+	if len(left) == 0 {
+		return r
+	}
+	r.Fields = fields
+	var nodes []json.RawMessage
+	if json.Unmarshal(r.Nodes, &nodes) != nil {
+		return r
+	}
+	for n := 0; n < len(nodes); n++ {
+		var node struct{ ID, Parent string }
+		if json.Unmarshal(nodes[n], &node) != nil || !left[node.ID] {
+			continue
+		}
+		used := slices.ContainsFunc(nodes, func(raw json.RawMessage) bool {
+			var other struct{ Parent string }
+			return json.Unmarshal(raw, &other) == nil && other.Parent == node.ID
+		})
+		for _, f := range fields {
+			used = used || f.Node == node.ID
+		}
+		if !used {
+			nodes = slices.Delete(nodes, n, n+1)
+			left[node.Parent] = true
+			n = -1
+		}
+	}
+	r.Nodes = nil
+	if len(nodes) > 0 {
+		r.Nodes, _ = json.Marshal(nodes)
+	}
+	return r
+}
+
+// HasLinked reports whether the plan creates objects linked to the row.
+func (r CSVReading) HasLinked() bool {
+	var nodes []json.RawMessage
+	return json.Unmarshal(r.Nodes, &nodes) == nil && len(nodes) > 0
+}
+
+// HasLinked reads the plan that the person confirms, not a later draft.
+func (r CSVRevision) HasLinked() bool {
+	var basis struct{ Plan CSVReading }
+	return json.Unmarshal(r.Basis, &basis) == nil && basis.Plan.HasLinked()
+}
+
 // withLinked shows the properties proved on their linked object as chosen.
 // The draft keeps its own state until Install writes the final proofs.
 func (j CSVTerms) withLinked(items []TableReviewItem) []TableReviewItem {
@@ -156,7 +214,9 @@ func (e candidateExpired) Unwrap() error { return e.error }
 var ErrCSVNodeKey = errors.New("CSV_NODE_KEY_NOT_UNIQUE")
 
 // unkeyed finds the first linked object identified by values that repeat or
-// are missing. UDP would hold the whole lot after the confirmation. The second
+// are missing. UDP would hold the whole lot after the confirmation. The counts
+// cover the whole file, so Semantic decides alone on conditional groups and on
+// optional keys. A local or excluded column is never a key. The second
 // result is the same plan with one separate object for each row. Semantic
 // still decides a joint key that the counts of its columns cannot refute.
 func (r CSVReading) unkeyed(src csvSource, items []TableReviewItem) ([]CSVColumnRef, *CSVReading) {
@@ -164,6 +224,7 @@ func (r CSVReading) unkeyed(src csvSource, items []TableReviewItem) ([]CSVColumn
 	if len(r.Nodes) == 0 || json.Unmarshal(r.Nodes, &nodes) != nil {
 		return nil, nil
 	}
+	whole := len(r.Groups) == 0 || len(r.Groups) == 1 && len(r.Groups[0].When) == 0
 	var columns []CSVColumnRef
 	for _, node := range nodes {
 		path, _ := node["path"].([]any)
@@ -174,7 +235,8 @@ func (r CSVReading) unkeyed(src csvSource, items []TableReviewItem) ([]CSVColumn
 				continue
 			}
 			var refs []CSVColumnRef
-			invalid, unique, pairs := false, false, int64(1)
+			counted := whole && step["optionalKey"] != true
+			unusable, missing, unique, pairs := false, false, false, int64(1)
 			for _, k := range key {
 				n := slices.IndexFunc(items, func(i TableReviewItem) bool { return i.Name == k })
 				if n < 0 {
@@ -182,13 +244,14 @@ func (r CSVReading) unkeyed(src csvSource, items []TableReviewItem) ([]CSVColumn
 				}
 				col := src.Observed.Columns[items[n].Name]
 				refs = append(refs, CSVColumnRef{n, items[n].Name})
-				invalid = invalid || col.NullCount != 0 || r.Fields[items[n].Name].Target != nil
+				unusable = unusable || r.Fields[items[n].Name].Target != nil || items[n].Disposition.Kind == "EXCLUDE"
+				missing = missing || col.NullCount != 0
 				unique = unique || col.DistinctCount == src.Observed.RowCount
 				if pairs < src.Observed.RowCount {
 					pairs *= min(col.DistinctCount, src.Observed.RowCount)
 				}
 			}
-			if !invalid && (unique || len(key) > 1 && pairs >= src.Observed.RowCount) {
+			if !unusable && (!counted || !missing && (unique || len(key) > 1 && pairs >= src.Observed.RowCount)) {
 				continue
 			}
 			if columns == nil {

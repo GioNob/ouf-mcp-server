@@ -104,6 +104,9 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 			continue
 		}
 		msg += fmt.Sprintf(" Colonna interessata “%s”.", item.Name)
+		if n := len(item.Disposition.Alternatives); linked && n > 3 {
+			msg += fmt.Sprintf(" Le proprietà adatte sono %d: qui ci sono le prime tre.", n)
+		}
 		change := func(v Object, label string) { v["ordinal"] = ordinal; add(Object{"decisions": []Object{v}}, label) }
 		for _, a := range item.Disposition.Alternatives {
 			if j.Search != nil {

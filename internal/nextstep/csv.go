@@ -159,11 +159,18 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		}
 		next = e.ownerPoll(CSVProgress, "source.analysis.read", read, obs, []string{"VISIBLE", analysis.CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED"})
 	}
+	if station == "THS" && r.HasLinked() {
+		msg += csvLinkedNotice
+	}
 	if next["action"] != "BLOCKED" {
 		next["userMessage"] = msg + csvConfirmed(r)
 	}
 	return station, next
 }
+
+// Onboarding and UDP always keep the link between the row and the object
+// reserved. Say it before the person opens a card, not after the load.
+const csvLinkedNotice = " I dati collegati sono pubblicati come oggetti separati e il collegamento alla riga resta riservato."
 
 // Elapsed time alone is no fault. Say what is known and what to expect, so
 // that a normal load is not reported as a problem.
@@ -680,6 +687,9 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		step := e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: CSVTermsWait, Decision: "APPROVE_EACH_ROW", Actor: "HUMAN_THS", Tool: "source.analysis.read"}, read, Object{"challengeId": j.BatchID, "expiresAt": j.ChallengeEnd.UTC().Format(time.RFC3339Nano), "waitUntil": end.UTC().Format(time.RFC3339Nano), "observationVersion": r.BasisHash})
 		if step["action"] == "WAIT_FOR_HUMAN" {
 			step["userMessage"] = fmt.Sprintf("Apri nella THS la scheda %d di %d per decidere sui termini mancanti. La pratica CSV avrà una conferma separata.", j.BatchNumber, j.Batches())
+			if j.Command.Reading.HasLinked() {
+				step["userMessage"] = step["userMessage"].(string) + csvLinkedNotice
+			}
 		}
 		return step
 	}

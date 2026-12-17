@@ -347,6 +347,87 @@ func TestCSVLinkedExpiredCandidate(t *testing.T) {
 	}
 }
 
+// The file counts say nothing about the rows of a conditional group or about
+// an optional key. Semantic checks the included rows.
+func TestCSVLinkedKeyLeftToSemantic(t *testing.T) {
+	w := linkedWorlds()["evento"]
+	r := newLinkedRun(t, w, true)
+	items := r.store.items
+	key := `["` + items[1].Name + `"]`
+	group := CSVGroup{ID: "all", Action: "INCLUDE", When: []CSVCondition{}, Key: []string{"codice"}, Scope: "LOT", ClassIRI: w.root, Reason: "Righe da caricare."}
+	out := group
+	out.ID, out.Action = "no", "EXCLUDE"
+	out.When = []CSVCondition{{Field: items[2].Name}}
+	optional := linkedPlan(w, items, key)
+	optional.Nodes = json.RawMessage(strings.ReplaceAll(string(optional.Nodes), `"optionalKey":false`, `"optionalKey":true`))
+	grouped := linkedPlan(w, items, key)
+	grouped.Key, grouped.Groups = nil, []CSVGroup{out, group}
+	src := r.store.draft.Start.CSV.snapshot()
+	for name, plan := range map[string]CSVReading{"optional": optional, "grouped": grouped} {
+		if columns, _ := plan.unkeyed(src, items); columns != nil {
+			t.Error(name, columns)
+		}
+		// A technical key is never published, whatever the rows are.
+		plan.Fields[items[1].Name] = CSVField{Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}
+		if columns, _ := plan.unkeyed(src, items); columns == nil {
+			t.Error(name, "local key")
+		}
+	}
+	grouped = linkedPlan(w, items, key)
+	grouped.Key, grouped.Groups = nil, []CSVGroup{group}
+	if columns, _ := grouped.unkeyed(src, items); columns == nil {
+		t.Error("one group with every row")
+	}
+	// An excluded column cannot identify anything.
+	items[1].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "non serve"}
+	if columns, _ := optional.unkeyed(src, items); columns == nil {
+		t.Error("excluded key")
+	}
+}
+
+// Leaving out a linked column also detaches it. Its object goes with the last
+// column, together with the objects that only led to it.
+func TestCSVLinkedExclusionResumes(t *testing.T) {
+	for name, w := range linkedWorlds() {
+		w.columns[1].fits = nil
+		r := newLinkedRun(t, w, true)
+		if j := r.assess(t, r.cmd); j.Reason != "NO_FIT_CANDIDATE" || j.Index != 2 {
+			t.Fatal(name, j.Stage, j.Reason)
+		}
+		r.store.items[2].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: CSVUnmatchedReason}
+		r.store.draft.Revision++
+		view := r.store.draft.CSVCorrection(r.store.items, nil)
+		if view.CSVPlan == nil {
+			t.Fatal(name, "dead end")
+		}
+		if _, attached := view.CSVPlan.Fields[w.columns[1].name]; attached || strings.Contains(string(view.CSVPlan.Nodes), "n2") || !strings.Contains(string(view.CSVPlan.Nodes), "n1") {
+			t.Fatal(name, view.CSVPlan.Fields, string(view.CSVPlan.Nodes))
+		}
+		// The agent may also repeat the old plan as it was.
+		for _, plan := range []CSVReading{*view.CSVPlan, r.cmd.Reading} {
+			terms, _ := json.Marshal(r.store.draft.Terms)
+			next := &CSVCommand{Action: "PROPOSE", AnalysisID: r.cmd.AnalysisID, ExpectedRevision: r.store.draft.Revision, CommandKey: uuid.NewString(), Reading: plan}
+			saved, items := r.store.draft, slices.Clone(r.store.items)
+			if j := r.assess(t, next); j.Stage != "READY" {
+				t.Fatal(name, j.Stage, j.Reason)
+			}
+			r.store.draft, r.store.items = saved, items
+			r.store.draft.Terms = nil
+			_ = json.Unmarshal(terms, &r.store.draft.Terms)
+		}
+	}
+	items := []TableReviewItem{{Name: "a"}, {Ordinal: 1, Name: "b", Disposition: TableDisposition{Kind: "EXCLUDE"}}}
+	plan := CSVReading{Nodes: json.RawMessage(`[{"id":"up","parent":"record"},{"id":"down","parent":"up"},{"id":"other","parent":"record"}]`), Fields: map[string]CSVField{"a": {Node: "other"}, "b": {Node: "down"}}}
+	if got := plan.detached(items); string(got.Nodes) != `[{"id":"other","parent":"record"}]` || len(got.Fields) != 1 || len(plan.Fields) != 2 {
+		t.Fatal(string(got.Nodes), got.Fields)
+	}
+	plan.Fields = map[string]CSVField{"b": {Node: "down"}}
+	plan.Nodes = json.RawMessage(`[{"id":"down","parent":"record"}]`)
+	if got := plan.detached(items); got.Nodes != nil {
+		t.Fatal(string(got.Nodes))
+	}
+}
+
 func TestCSVLinkedKeyMustTellRowsApart(t *testing.T) {
 	for name, w := range linkedWorlds() {
 		r := newLinkedRun(t, w, true)

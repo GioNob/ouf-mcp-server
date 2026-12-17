@@ -1,6 +1,7 @@
 package nextstep
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -137,6 +138,28 @@ func TestCSVLinkedObjectDecisions(t *testing.T) {
 	for n, f := range fits {
 		if c := options[n]["arguments"].(Object)["decisions"].([]Object)[0]; c["action"] != "ADOPT" || c["assessRef"] != f.AssessRef || c["ordinal"] != 2 {
 			t.Fatal(c)
+		}
+	}
+}
+
+func TestCSVLinkedNoticeBeforeTheCard(t *testing.T) {
+	e := csvTestEngine(t)
+	e.Issue = func(r manifest.Rule, _, _ Object) Object { return Object{"action": r.Action} }
+	end := time.Now().Add(time.Hour)
+	for _, nodes := range []string{"", "[]", `[{"id":"n1"}]`} {
+		reading := analysis.CSVReading{}
+		basis := `{"plan":{}}`
+		if nodes != "" {
+			reading.Nodes, basis = json.RawMessage(nodes), `{"plan":{"nodes":`+nodes+`}}`
+		}
+		review := analysis.CSVRevision{State: "IN_REVIEW", Basis: json.RawMessage(basis), ReviewURL: "https://example.test/ths/practice", ReviewEnd: end}
+		terms := analysis.CSVRevision{State: "CSV_TERMS", Terms: &analysis.CSVTerms{Stage: "REVIEW", BatchNumber: 1, ChallengeEnd: end, Command: analysis.CSVCommand{Reading: reading}}}
+		for _, r := range []analysis.CSVRevision{review, terms} {
+			_, step := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, end)
+			msg, _ := step["userMessage"].(string)
+			if msg == "" || strings.Contains(msg, "resta riservato") != strings.Contains(nodes, "n1") || utf8.RuneCountInString(msg) > 400 {
+				t.Fatal(nodes, r.State, step)
+			}
 		}
 	}
 }
