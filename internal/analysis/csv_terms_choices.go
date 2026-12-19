@@ -1,10 +1,103 @@
 package analysis
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
 )
+
+// AllowsTableChanges applies the field perimeter of the current review.
+// The store calls it while holding the same draft lock as the command.
+func (r CSVRevision) AllowsTableChanges(choice *TableClassChoice, changes []TableChange) bool {
+	if r.State != "CHANGES_REQUESTED" {
+		return true
+	}
+	fields := map[string]bool{}
+	other := false
+	for _, feedback := range r.Feedback {
+		if feedback.Section == "FIELD" {
+			fields[feedback.Target] = true
+		} else if feedback.Section == "SEMANTIC" && feedback.Target == "grain" {
+			other = true
+		}
+	}
+	if len(fields) == 0 {
+		return true
+	}
+	if choice != nil && !other {
+		return false
+	}
+	var basis struct{ Plan struct{ Leaves []RowLeaf } }
+	if json.Unmarshal(r.Basis, &basis) != nil {
+		return false
+	}
+	for _, change := range changes {
+		if change.Ordinal == nil {
+			if !other || change.Action != "SELECT_ROW_CLASS" {
+				return false
+			}
+			continue
+		}
+		n := *change.Ordinal
+		if n < 0 || n >= len(basis.Plan.Leaves) || !fields[basis.Plan.Leaves[n].Field] {
+			return false
+		}
+		// Reopening a group may change every member.
+		if change.Action == "REOPEN" || len(change.TargetOrdinals) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// Keep the owner revision and its feedback while the table draft changes.
+// The original plan can be reused after the indicated properties change.
+func (d TableDraft) WithCSVReviewCorrection(items []TableReviewItem, previous CSVRevision) TableDraft {
+	if previous.State != "CHANGES_REQUESTED" {
+		return d
+	}
+	var basis struct{ Plan struct{ Leaves []RowLeaf } }
+	if json.Unmarshal(previous.Basis, &basis) != nil || len(basis.Plan.Leaves) != len(items) {
+		return d
+	}
+	reuse := len(previous.Feedback) > 0
+	for _, feedback := range previous.Feedback {
+		if feedback.Section != "FIELD" {
+			reuse = false
+			continue
+		}
+		n := slices.IndexFunc(items, func(item TableReviewItem) bool { return item.Name == feedback.Target })
+		if n < 0 {
+			reuse = false
+			continue
+		}
+		item := items[n]
+		old := basis.Plan.Leaves[n]
+		role := d.Start.CSV.role(item.Disposition, CSVField{})
+		var term string
+		if item.Disposition.Preferred != nil {
+			term = item.Disposition.Preferred.TermRef
+		} else if item.Disposition.Publication != nil {
+			term = item.Disposition.Publication.SemanticID
+		}
+		if item.Disposition.Kind == "EXCLUDE" && old.Action == "INCLUDE" || role.hasProperty() && term != "" && term != old.Target["propertyIri"] {
+			continue
+		}
+		reuse = false
+		if item.Search.RemainingSearches(time.Now()) > 0 {
+			d.CSVReviewColumns = append(d.CSVReviewColumns, CSVColumnRef{item.Ordinal, item.Name})
+		}
+	}
+	if reuse && previous.Reading != nil {
+		plan := previous.Reading.detached(items)
+		plan.Answer = "Ho aggiornato le scelte per le colonne indicate."
+		if _, err := buildCSV(d, items, plan, &previous, true); err == nil {
+			d.CSVPlan = &plan
+		}
+	}
+	return d
+}
 
 // Resolve one outstanding correction from the complete authorized snapshot.
 // A new draft revision can resolve one ordinal while others still need a

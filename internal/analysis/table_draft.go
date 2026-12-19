@@ -61,6 +61,7 @@ type TableClassCandidate struct {
 }
 
 type TableRowClass struct {
+	RangesChecked  bool                  `json:"rangesChecked,omitempty"`
 	TriedClasses   []string              `json:"triedClasses,omitempty"`
 	Candidates     []TableClassCandidate `json:"candidates"`
 	RecommendedRef string                `json:"recommendedRef,omitempty"`
@@ -256,6 +257,7 @@ type TableDraft struct {
 	CatalogCheck            *CSVCatalogCheck  `json:"-"`
 	CSVPrevious             CSVSearchSummary  `json:"-"`
 	CSVPlan                 *CSVReading       `json:"-"`
+	CSVReviewColumns        []CSVColumnRef    `json:"-"`
 	ProposalKey             string            `json:"proposalKey,omitempty"`
 	CSVState                string            `json:"-"`
 	AnalysisID              string            `json:"analysisId"`
@@ -358,6 +360,8 @@ type TableWorkItem struct {
 }
 
 type TableWorkState struct {
+	ClassLookup         string            `json:"classLookup,omitempty"`
+	SearchCatalog       string            `json:"searchCatalog,omitempty"`
 	SearchedIntents     []string          `json:"searchedIntents,omitempty"`
 	PublishedSearch     bool              `json:"publishedSearch,omitempty"`
 	AssessmentRevision  int64             `json:"assessmentRevision,omitempty"`

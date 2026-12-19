@@ -82,7 +82,7 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 			if len(d.Items) == 0 {
 				return engine.BatchPageNext(tableReadArgs(d.AnalysisID), false)
 			}
-			if d.Terms != nil && d.Terms.Stage == "CHANGE" && (d.Terms.Command.ExpectedRevision == d.Revision || d.Terms.Search != nil || d.Terms.Reason == "CSV_TERM_PROOF_REQUIRED") {
+			if d.Terms != nil && !d.Terms.Active() && (d.Terms.Command.ExpectedRevision == d.Revision || d.Terms.Search != nil || d.Terms.Reason == "CSV_TERM_PROOF_REQUIRED") {
 				return engine.CSVTermAlternatives(d)
 			}
 			return engine.CSVDecision(d)
@@ -376,16 +376,31 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 			}
 		}
 	}
+	if d, err = c.CheckCSVRowRanges(ctx, i, s.manifestChecksum, d); err != nil {
+		return s.tableMCPError(ctx, id, err)
+	}
 	if d.Start.CSV != nil && d.Phase == "DRAFT" && d.CSVState != "" && view == "STATUS" {
 		return s.csvStation(ctx, c, i, d.Start, nil, nil)
 	}
 	decision := d
-	if len(d.Items) > limit && d.Terms != nil && d.Terms.Stage == "CHANGE" {
+	if len(d.Items) > limit && d.Terms != nil && !d.Terms.Active() {
 		// Reserve room for navigation, never for a page-local subset of
 		// decisions that would be replaced by the continuation cursor.
 		decision.Terms = nil
 	}
-	if j := d.Terms; manifest.CSVMissingTermsEnabled() && limit > 0 && d.Phase == "DRAFT" && j != nil && j.Stage == "CHANGE" && len(d.Items) <= limit {
+	j := d.Terms
+	if cursor == "" && j != nil && j.WatchesCatalog(d.Revision) && slices.Contains(i.Scopes, "ouf.semantic.search") {
+		progress, e := c.CSVStep(ctx, i, d.Start, nil)
+		if e != nil {
+			return s.tableMCPError(ctx, id, e)
+		}
+		if progress.Terms != nil && (progress.Terms.Active() || !progress.Due.IsZero()) {
+			return s.csvPage(ctx, d.Start, progress, nil)
+		}
+	}
+	termsCorrection := manifest.CSVMissingTermsEnabled() && j != nil && !j.Active()
+	reviewCorrection := d.Start.CSV != nil && d.CSVState == "CHANGES_REQUESTED"
+	if limit > 0 && len(d.Items) <= limit && d.Phase == "DRAFT" && (termsCorrection || reviewCorrection) {
 		csv, ok := c.Store.(analysis.CSVStore)
 		if !ok {
 			return batchUnavailable(id)
@@ -394,10 +409,14 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 		if e != nil {
 			return s.tableMCPError(ctx, id, e)
 		}
-		if head.Revision != d.Revision || head.Terms == nil || head.Terms.Serial != j.Serial {
+		if head.Revision != d.Revision || termsCorrection && (head.Terms == nil || head.Terms.Serial != j.Serial) || reviewCorrection && prev == nil {
 			return s.tableMCPError(ctx, id, analysis.ErrExpired)
 		}
-		decision = d.CSVCorrection(items, prev)
+		if termsCorrection {
+			decision = d.CSVCorrection(items, prev)
+		} else if reviewCorrection {
+			decision = d.WithCSVReviewCorrection(items, *prev)
+		}
 	}
 	next := s.tableNext(ctx, decision)
 	if next["reasonCode"] == "CSV_PLAN_REQUIRED" || next["reasonCode"] == "CSV_TERM_PROOF_REQUIRED" {

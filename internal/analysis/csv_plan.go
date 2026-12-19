@@ -67,6 +67,7 @@ const (
 )
 
 type CSVRevision struct {
+	TableReviewID                 string                  `json:"-"`
 	TermHistory                   map[string]CSVTermBatch `json:",omitempty"`
 	Recoveries                    []CSVTermRecovery       `json:",omitempty"`
 	Terms                         *CSVTerms               `json:"-"`

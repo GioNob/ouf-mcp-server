@@ -520,8 +520,9 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		tc = contexts[0]
 	}
 	cap, ok := w.semanticCapability(tool, i.ActorType)
-	csvPublication := tool == "semantic.get" && start.CSV != nil
-	if csvPublication && !slices.Contains(i.Scopes, "ouf.semantic.consultation.read") {
+	csvGet := tool == "semantic.get" && start.CSV != nil
+	csvPublication := csvGet && !w.csvTermDetail
+	if csvGet && !slices.Contains(i.Scopes, "ouf.semantic.consultation.read") {
 		return orchestration.Result{}, ErrScope
 	}
 	if tool == TableAssess && len(tc) == 0 {
@@ -579,6 +580,16 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 			}
 			return nil
 		},
+	}
+	if tool == "semantic.search" && start.CSV != nil {
+		invocation.Resource = orchestration.ResourceContext{ResourceType: "semantic.artifact", TenantID: i.TenantID}
+	}
+	switch tool {
+	case "semantic.discovery.request", "semantic.discovery.status", "semantic.discovery.candidates":
+		invocation.Resource = orchestration.ResourceContext{}
+	}
+	if csvGet && w.csvTermDetail {
+		invocation.Resource = orchestration.ResourceContext{ResourceType: "semantic.validation", TenantID: i.TenantID}
 	}
 	if tool == TableAssess && len(tc) > 0 {
 		return w.semanticAttempt(ctx, invocation, orchestration.Assess)

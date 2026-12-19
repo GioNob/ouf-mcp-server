@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -18,7 +19,7 @@ import (
 // link leads to another. The simulated owner proves a path step by step.
 type linkedWorld struct {
 	root, key string
-	columns   [2]linkedColumn
+	columns   []linkedColumn
 }
 
 type linkedColumn struct {
@@ -27,29 +28,49 @@ type linkedColumn struct {
 	fits              []string // the ones that belong to class
 }
 
+func TestCSVLinksFromCatalogAskBeforeSharingTheSameNode(t *testing.T) {
+	w := linkedWorlds()["luogo"]
+	run := newLinkedRun(t, w, true)
+	items := run.store.items
+	r := CSVReading{Grain: "Un oggetto per riga", Reason: "Il codice distingue le righe.", Key: []string{items[0].Name}}
+	path := []csvCatalogHop{{w.columns[1].link, w.columns[1].class}}
+	first, err := r.catalogReadings(w.root, items[2], path)
+	if err != nil || len(first) != 1 {
+		t.Fatal(first, err)
+	}
+	other := TableReviewItem{Ordinal: 3, Name: "longitudine"}
+	next, err := first[0].Reading.catalogReadings(w.root, other, path)
+	if err != nil || len(next) != 2 || next[0].Node != first[0].Node || next[1].Node == first[0].Node || next[0].Role == "" {
+		t.Fatal("servono le due scelte di identità", next, err)
+	}
+}
+
 func linkedWorlds() map[string]linkedWorld {
 	return map[string]linkedWorld{
-		"luogo": {"urn:l:Luogo", "urn:l:codice", [2]linkedColumn{
+		"luogo": {"urn:l:Luogo", "urn:l:codice", []linkedColumn{
 			{"via", "urn:l:haIndirizzo", "urn:l:Indirizzo", []string{"urn:l:testoLibero", "urn:l:indirizzoCompleto"}, []string{"urn:l:indirizzoCompleto"}},
 			{"lat", "urn:l:haGeometria", "urn:l:Geometria", []string{"urn:l:latitudine"}, []string{"urn:l:latitudine"}}}},
-		"evento": {"urn:e:Evento", "urn:e:numero", [2]linkedColumn{
+		"evento": {"urn:e:Evento", "urn:e:numero", []linkedColumn{
 			{"sala", "urn:e:siTiene", "urn:e:Sede", []string{"urn:e:nomeSede"}, []string{"urn:e:nomeSede"}},
 			{"ente", "urn:e:organizzatoDa", "urn:e:Ente", []string{"urn:e:nota", "urn:e:ragioneSociale"}, []string{"urn:e:ragioneSociale"}}}},
-		"scuola": {"urn:s:Scuola", "urn:s:meccanografico", [2]linkedColumn{
+		"scuola": {"urn:s:Scuola", "urn:s:meccanografico", []linkedColumn{
 			{"posta", "urn:s:haContatto", "urn:s:Contatto", []string{"urn:s:email"}, []string{"urn:s:email"}},
 			{"preside", "urn:s:direttaDa", "urn:s:Persona", []string{"urn:s:nomeCompleto"}, []string{"urn:s:nomeCompleto"}}}},
 	}
 }
 
 type linkedRun struct {
-	c      Coordinator
-	store  *liveStore
-	i      orchestration.Identity
-	cmd    *CSVCommand
-	step   func(*CSVCommand) (CSVRevision, error)
-	paths  []string
-	active map[string]PublishedMatch
-	refuse func(term string) *orchestration.GatewayResponse
+	c                        Coordinator
+	store                    *liveStore
+	i                        orchestration.Identity
+	cmd                      *CSVCommand
+	step                     func(*CSVCommand) (CSVRevision, error)
+	paths                    []string
+	active                   map[string]PublishedMatch
+	refuse                   func(term string) *orchestration.GatewayResponse
+	catalog                  func(csvObject) []csvCatalogTerm
+	alternateKey, unverified string
+	proposals                int
 }
 
 func linkedPlan(w linkedWorld, items []TableReviewItem, key string) CSVReading {
@@ -67,19 +88,33 @@ func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
 	t.Helper()
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	d, items, snap, i, ctx := interactiveCSV(t)
-	i.Scopes = append(i.Scopes, csvRead, csvOpen, csvReview)
+	i.Scopes = append(i.Scopes, csvRead, csvOpen, csvReview, "ouf.semantic.search", "ouf.semantic.consultation.read")
 	d.Start.Authority = BatchAuthorityBinding(i)
 	src := previewObject(d.Start.CSV.Source)
 	projection, observed := src["projection"].(csvObject), src["observed"].(csvObject)
-	for n, name := range []string{"codice", w.columns[0].name, w.columns[1].name} {
+	names := []string{"codice"}
+	for _, column := range w.columns {
+		names = append(names, column.name)
+	}
+	for n, name := range names {
 		for _, section := range []csvObject{projection, observed} {
 			columns := section["columns"].(csvObject)
-			columns[name] = columns[items[n].Name]
-			delete(columns, items[n].Name)
+			if n < len(items) {
+				columns[name] = columns[items[n].Name]
+				delete(columns, items[n].Name)
+			} else {
+				columns[name] = maps.Clone(columns[names[n-1]].(csvObject))
+			}
 		}
-		projection["header"].([]any)[n] = name
-		items[n].Name = name
+		if n < len(items) {
+			projection["header"].([]any)[n] = name
+			items[n].Name = name
+		} else {
+			projection["header"] = append(projection["header"].([]any), name)
+			items = append(items, TableReviewItem{Ordinal: n, Name: name})
+		}
 	}
+	d.Start.Profile.ColumnCount = len(items)
 	// The first column tells the rows apart. The others repeat.
 	for n, item := range items {
 		column := observed["columns"].(csvObject)[item.Name].(csvObject)
@@ -149,8 +184,30 @@ func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
 		switch {
 		case r.RowOperation == orchestration.RowPin:
 			return liveResponse(pin), nil
+		case r.RowOperation == orchestration.RowPropose:
+			run.proposals++
+			return liveResponse(csvObject{"practiceRef": pin.PracticeRef, "state": "VERIFYING", "version": d.Start.CSV.PracticeVersion + 1,
+				"next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}), nil
 		case r.CapabilityID == csvRead:
 			return liveResponse(csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef, "profileHash": pin.ProfileHash, "version": d.Start.CSV.PracticeVersion, "lockVersion": d.Start.CSV.PracticeVersion, "revision": 0, "state": "PINNED", "next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}), nil
+		case r.CapabilityID == "ouf.semantic.search" && run.catalog != nil:
+			return liveResponse(run.catalog(previewObject(r.Arguments))), nil
+		case r.CapabilityID == "ouf.semantic.consultation.read":
+			id, _ := previewObject(r.Arguments)["semanticId"].(string)
+			kind := "PROPERTY"
+			if id == w.root || id == w.columns[0].class || id == w.columns[1].class {
+				kind = "CLASS"
+			}
+			label := "Definizione di prova"
+			if id == run.unverified {
+				label = ""
+			}
+			if !r.CSVPublication {
+				return liveResponse(testCSVTermDetail(run.active[id], kind, label)), nil
+			}
+			v := previewObject(publicationJSON(run.active[id]))
+			v["artifactType"], v["status"] = kind, "ACTIVE"
+			return liveResponse(v), nil
 		case r.CapabilityID == "ouf.semantic.discovery.assess":
 			args := previewObject(r.Arguments)
 			var path []string
@@ -165,7 +222,7 @@ func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
 				}
 			}
 			a := liveAssessment(w.root, term, run.active)
-			fit := len(path) == 1 && term == w.key
+			fit := len(path) == 1 && (term == w.key || term == run.alternateKey)
 			for _, c := range w.columns {
 				if len(path) == 2 && path[0] == c.link && slices.Contains(c.fits, term) {
 					link, class := liveAssessment(c.class, c.link, run.active).Terms[1], liveAssessment(c.class, c.link, run.active).Terms[0]
@@ -189,15 +246,103 @@ func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
 	return run
 }
 
+func TestCSVLinkedColumnsDiscoveredBeforeProposal(t *testing.T) {
+	w := linkedWorlds()["luogo"]
+	w.columns = append(w.columns, linkedColumn{"long", w.columns[1].link, w.columns[1].class, []string{"urn:l:longitudine"}, []string{"urn:l:longitudine"}})
+	run := newLinkedRun(t, w, true)
+	run.catalog = func(args csvObject) []csvCatalogTerm {
+		for _, column := range w.columns {
+			if args["q"] == column.name && (args["domain"] == nil || args["domain"] == column.class) {
+				term := testCSVTermDetail(run.active[column.fits[0]], "PROPERTY", column.name)
+				term.Definition.DomainRefs = []string{column.class}
+				return []csvCatalogTerm{term}
+			}
+			if args["domain"] == w.root && args["range"] == column.class {
+				term := testCSVTermDetail(run.active[column.link], "PROPERTY", "Collegamento")
+				term.Definition.RangeRefs = []string{column.class}
+				return []csvCatalogTerm{term}
+			}
+		}
+		return []csvCatalogTerm{}
+	}
+	for n := range w.columns {
+		run.store.items[n+1].Search.PublishedSearch = true
+	}
+	run.cmd.Reading.Nodes, run.cmd.Reading.Fields = nil, nil
+	j := run.assess(t, run.cmd)
+	if j.Reason != CSVLinkedChoice || len(j.CatalogChoices()) != 2 {
+		t.Fatal("manca la domanda sul significato delle coordinate", j.Stage, j.Reason)
+	}
+	same := j.CatalogChoices()[0]
+	if !j.ApplyCatalogChoice(j.Index, same.AssessRef, same.Selection) {
+		t.Fatal("scelta sullo stesso oggetto rifiutata")
+	}
+	run.store.draft.Terms = &j
+	run.store.draft.Revision++
+	j = run.assess(t, nil)
+	if j.Stage != "READY" || !j.Command.Reading.HasLinked() {
+		t.Fatal(j.Stage, j.Reason, run.paths)
+	}
+	for _, column := range w.columns {
+		if !slices.Contains(run.paths, column.link+" "+column.fits[0]) {
+			t.Fatal("percorso non verificato per", column.name)
+		}
+	}
+	fields := j.Command.Reading.Fields
+	if fields[w.columns[1].name].Node == "" || fields[w.columns[1].name].Node != fields[w.columns[2].name].Node ||
+		fields[w.columns[0].name].Node == fields[w.columns[1].name].Node {
+		t.Fatal("le due coordinate devono descrivere lo stesso oggetto")
+	}
+}
+
+func TestCSVUnverifiablePublishedPropertyIsReplacedBeforeDelivery(t *testing.T) {
+	w := linkedWorlds()["luogo"]
+	run := newLinkedRun(t, w, true)
+	run.unverified, run.alternateKey = w.key, "urn:l:codiceUfficiale"
+	pin := run.active[w.key]
+	pin.SemanticID, pin.RevisionID = run.alternateKey, uuid.NewString()
+	run.active[pin.SemanticID] = pin
+	run.catalog = func(args csvObject) []csvCatalogTerm {
+		if args["q"] != "codice" {
+			return []csvCatalogTerm{}
+		}
+		term := testCSVTermDetail(pin, "PROPERTY", "Codice ufficiale")
+		term.Definition.DomainRefs = []string{w.root}
+		return []csvCatalogTerm{term}
+	}
+	if j := run.assess(t, run.cmd); j.Stage != "READY" {
+		t.Fatal(j.Stage, j.Reason)
+	}
+	step, err := run.step(nil)
+	if err != nil || step.Terms == nil || step.Terms.Unverifiable != w.key || run.proposals != 0 {
+		t.Fatal("scheda anticipata o correzione assente", step.State, run.proposals, err)
+	}
+	for range 15 {
+		step, err = run.step(nil)
+		if err != nil {
+			t.Fatal(step.State, err)
+		}
+		if step.State == "VERIFYING" {
+			if run.proposals != 1 || run.store.items[0].Disposition.Preferred.TermRef != pin.SemanticID {
+				t.Fatal("proprietà precedente ancora presente")
+			}
+			return
+		}
+	}
+	t.Fatal("proposta corretta non inviata", step.State)
+}
+
 // assess sends the plan and goes on, with a restart before every step, until
 // the verification of the columns is over.
 func (r *linkedRun) assess(t *testing.T, cmd *CSVCommand) CSVTerms {
 	t.Helper()
-	if _, err := r.step(cmd); err != nil {
-		t.Fatal(err)
+	if cmd != nil {
+		if _, err := r.step(cmd); err != nil {
+			t.Fatal(err)
+		}
 	}
-	for range 20 {
-		if j := r.store.draft.Terms; j.Stage != "PIN" && j.Stage != "ASSESS" {
+	for range 160 {
+		if j := r.store.draft.Terms; j.Stage != "PIN" && j.Stage != "ASSESS" && j.Stage != "SEARCH" && j.Stage != "EXPAND" && j.Stage != "DISCOVERY" {
 			return *j
 		}
 		if _, err := r.step(nil); err != nil {

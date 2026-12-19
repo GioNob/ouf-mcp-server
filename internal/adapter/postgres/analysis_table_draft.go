@@ -283,15 +283,19 @@ func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id,
 	if command.Revision != draft.Revision || draft.Phase == "CONFIRMED" || draft.AdoptionPending || now.Before(draft.LeaseUntil) {
 		return receipt, analysis.ErrConflict
 	}
+	var current *analysis.CSVRevision
 	if draft.Start.CSV != nil {
 		if command.Action != "decide" || draft.Terms != nil && draft.Terms.Active() {
 			return receipt, analysis.ErrConflict
 		}
-		current, err := csvHead(ctx, tx, draft.AnalysisID)
+		current, err = csvHead(ctx, tx, draft.AnalysisID)
 		if err != nil {
 			return receipt, err
 		}
 		if current != nil && !analysis.CSVEditable(current.State) {
+			return receipt, analysis.ErrConflict
+		}
+		if current != nil && !current.AllowsTableChanges(command.Choice, command.Changes) {
 			return receipt, analysis.ErrConflict
 		}
 	}
@@ -303,7 +307,7 @@ func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id,
 			if draft.Phase != "DRAFT" || len(command.Changes) == 0 {
 				return receipt, analysis.ErrConflict
 			}
-			receipt.Outcomes, err = applyTableChanges(ctx, tx, &draft, command.Changes, now)
+			receipt.Outcomes, err = applyTableChanges(ctx, tx, &draft, current, command.Changes, now)
 		case "submit":
 			if draft.Phase == "SUBMITTED" && command.ResubmitBatchID != "" {
 				err = resubmitTableReview(ctx, tx, draft, scope.Service, command, now)
@@ -370,6 +374,9 @@ func applyTableClass(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft,
 			found = found || c.ClassRef == choice.ClassRef && (draft.Start.CSV == nil || draft.Start.CSV.UsableClass(c))
 		}
 		if !found {
+			if live && draft.CSVClassSearch() && analysis.ValidCSVClassIRI(choice.ClassRef) {
+				return queueCSVClassSearch(ctx, tx, draft, choice.ClassRef, "classLookup", now)
+			}
 			if live {
 				return analysis.ErrCSVClassNotOffered
 			}
@@ -394,9 +401,7 @@ func applyTableClass(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft,
 		if draft.RowClass.Repeated(hint) {
 			return analysis.ErrCSVClassRepeated
 		}
-		draft.Phase, draft.Due, draft.Counts.Pending, draft.RowClass = "ROW_CLASSES", now, draft.Counts.Total, analysis.TableRowClass{}
-		_, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=jsonb_set(row_work,'{intent}',to_jsonb($2::text)) where analysis_id=$1`, draft.AnalysisID, hint)
-		return err
+		return queueCSVClassSearch(ctx, tx, draft, hint, "intent", now)
 	}
 	previous := draft.RowClass.ClassRef
 	if draft.Start.CSV != nil && previous != "" && previous != choice.ClassRef && !slices.Contains(draft.RowClass.TriedClasses, previous) {
@@ -421,7 +426,7 @@ func applyTableClass(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft,
 			return err
 		}
 	}
-	if draft.Terms != nil && draft.Terms.Stage == "CHANGE" && draft.Start.CSV != nil && manifest.CSVMissingTermsEnabled() {
+	if draft.Terms != nil && !draft.Terms.Active() && draft.Start.CSV != nil && manifest.CSVMissingTermsEnabled() {
 		items, err := tableReviewItems(ctx, tx, draft.AnalysisID)
 		if err != nil {
 			return err
@@ -450,7 +455,18 @@ func applyTableClass(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft,
 	return err
 }
 
-func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft, changes []analysis.TableChange, now time.Time) ([]analysis.TableChangeOutcome, error) {
+func queueCSVClassSearch(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft, hint, field string, now time.Time) error {
+	draft.Phase, draft.Due, draft.Counts.Pending = "ROW_CLASSES", now, draft.Counts.Total
+	if field == "intent" {
+		draft.RowClass = analysis.TableRowClass{}
+	}
+	_, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set
+ row_work=(row_work-ARRAY['intent','classLookup']) || jsonb_build_object($2::text,$3::text)
+ where analysis_id=$1`, draft.AnalysisID, field, hint)
+	return err
+}
+
+func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft, review *analysis.CSVRevision, changes []analysis.TableChange, now time.Time) ([]analysis.TableChangeOutcome, error) {
 	if len(changes) == 1 && changes[0].Action == "SELECT_ROW_CLASS" && changes[0].Ordinal == nil {
 		return nil, applyTableClass(ctx, tx, draft, analysis.TableClassChoice{Action: "SELECT", ClassRef: changes[0].ClassRef}, now)
 	}
@@ -483,9 +499,23 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 		outcome := analysis.TableChangeOutcome{Ordinal: ordinal, Status: "RECORDED"}
 		switch c.Action {
 		case "ADOPT", "SELECT_ALTERNATIVE":
-			if j := draft.Terms; j != nil && j.Stage == "CHANGE" && manifest.CSVMissingTermsEnabled() {
+			if j := draft.Terms; j != nil && !j.Active() && manifest.CSVMissingTermsEnabled() {
 				var ok bool
-				disposition, ok = j.SelectFIT(state, ordinal, c.AssessRef, now)
+				if len(j.CatalogChoices()) > 0 {
+					if j.Command.ExpectedRevision != draft.Revision || len(changes) != 1 {
+						return nil, analysis.ErrConflict
+					}
+					ok = j.ApplyCatalogChoice(ordinal, c.AssessRef, c.Reason)
+					if ok {
+						if _, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set csv_terms=$2 where analysis_id=$1`, draft.AnalysisID, j); err != nil {
+							return nil, err
+						}
+						outcomes = append(outcomes, outcome)
+						continue
+					}
+				} else {
+					disposition, ok = j.SelectFIT(state, ordinal, c.AssessRef, now)
+				}
 				if !ok {
 					outcome.Status, outcome.ReasonCode = "REJECTED", "TABLE_ASSESSMENT_REQUIRED"
 					outcomes = append(outcomes, outcome)
@@ -506,6 +536,15 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 				continue
 			}
 			if found.Group != nil {
+				if review != nil {
+					var members []analysis.TableChange
+					for _, member := range found.Group.Members {
+						members = append(members, analysis.TableChange{Ordinal: &member.Ordinal, Action: c.Action})
+					}
+					if !review.AllowsTableChanges(nil, members) {
+						return nil, analysis.ErrConflict
+					}
+				}
 				if err := applyTableGroup(ctx, tx, *draft, ordinal, *found, seen); err != nil {
 					return nil, err
 				}

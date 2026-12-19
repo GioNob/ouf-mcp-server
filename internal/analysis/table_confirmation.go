@@ -25,7 +25,7 @@ func (s TableWorkState) CanReformulate(intent string, now time.Time) bool {
 	if len(s.SearchedIntents) > 0 && s.csvRepeated(intent) {
 		return false
 	}
-	return len(words) > 0 && len(words) <= 3 && len(intent) <= 256 && !strings.EqualFold(s.Intent, intent) && s.RemainingSearches(now) > 0
+	return len(words) > 0 && len(words) <= 3 && len(intent) <= 256 && (s.SearchCatalog != "" || !strings.EqualFold(s.Intent, intent)) && s.RemainingSearches(now) > 0
 }
 
 func (s TableWorkState) RemainingSearches(now time.Time) int {
@@ -53,6 +53,15 @@ func (w BatchWorker) VerifyTableMapping(ctx context.Context, i orchestration.Ide
 // Only exact, previously verified publication identities on this frozen
 // proposal may be skipped. Never reuse evidence across a new proposal.
 var errCSVPublicationGone = errors.New("CSV_PUBLICATION_GONE")
+
+const CSVTermUnverifiable = "CSV_TERM_UNVERIFIABLE"
+
+type csvUnverifiableTerm struct {
+	ordinal int
+	term    string
+}
+
+func (e *csvUnverifiableTerm) Error() string { return CSVTermUnverifiable }
 
 func (w BatchWorker) verifyTableMapping(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem, verified []string, checkpoint func(string) error) ([]TableVerifiedPublication, error) {
 	verification := []TableVerifiedPublication{}
@@ -89,6 +98,30 @@ func (w BatchWorker) verifyTableMapping(ctx context.Context, i orchestration.Ide
 			verified.SemanticVersion != p.SemanticVersion || verified.ArtifactType != typ ||
 			(verified.Status != "ACTIVE" && verified.LifecycleStatus != "ACTIVE") {
 			return ErrProfile
+		}
+		if liveCSV(d.Start.CSV) {
+			// The private exact receipt proves membership. The established
+			// consultation view supplies the label used by the human card.
+			detail := w
+			detail.csvTermDetail = true
+			result, err = detail.executeTableReview(ctx, i, sum, &d.Start, "semantic.get", args, "", ErrUnavailable, false)
+			if err != nil && catalogConflict(result.Observation) {
+				return errCSVPublicationGone
+			}
+			if err != nil {
+				return err
+			}
+			var term csvCatalogTerm
+			if !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &term) != nil {
+				return ErrProfile
+			}
+			publication := term.publication()
+			if !samePublication(&p, &publication) || term.ArtifactType != typ || term.Status != "ACTIVE" {
+				return ErrProfile
+			}
+			if !term.reviewable() {
+				return &csvUnverifiableTerm{ordinal, p.SemanticID}
+			}
 		}
 		if checkpoint != nil {
 			if err := checkpoint(key); err != nil {

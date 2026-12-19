@@ -113,6 +113,7 @@ type BatchWorkerStore interface {
 }
 
 type BatchWorker struct {
+	csvTermDetail      bool
 	csvReviewAttempt   int
 	csvReviewRecovery  string
 	termsLookup        bool
