@@ -61,6 +61,7 @@ type TableClassCandidate struct {
 }
 
 type TableRowClass struct {
+	RangesChecked  bool                  `json:"rangesChecked,omitempty"`
 	TriedClasses   []string              `json:"triedClasses,omitempty"`
 	Candidates     []TableClassCandidate `json:"candidates"`
 	RecommendedRef string                `json:"recommendedRef,omitempty"`

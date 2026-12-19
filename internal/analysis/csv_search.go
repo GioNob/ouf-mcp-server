@@ -1,12 +1,14 @@
 package analysis
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 // Only the first batch of ordinals travels in next. Individual histories
@@ -71,6 +73,58 @@ func (c TableClassCandidate) namedBy(hint string) bool {
 			Details struct{ Match string }
 		}
 		return json.Unmarshal(raw, &e) == nil && e.Code == "HINT_CLASS_LABEL" && e.Details.Match == "EXACT"
+	})
+}
+
+type csvRowRangeStore interface {
+	SaveCSVRowRanges(context.Context, Scope, string, TableDraft) error
+}
+
+// CheckCSVRowRanges uses only the delegation of the current reader.
+func (c Coordinator) CheckCSVRowRanges(ctx context.Context, i orchestration.Identity, sum string, d TableDraft) (TableDraft, error) {
+	row := d.RowClass
+	if !liveCSV(d.Start.CSV) || d.Phase != "CLASS_CHOICE" || row.RangesChecked || len(row.Candidates) == 0 || !slices.Contains(i.Scopes, "ouf.semantic.search") {
+		return d, nil
+	}
+	store, ok := c.Store.(csvRowRangeStore)
+	if !ok || c.Service == nil {
+		return d, ErrUnavailable
+	}
+	w := BatchWorker{Service: c.Service, Manifest: c.Manifest}
+	kept := make([]TableClassCandidate, 0, len(row.Candidates))
+	for _, candidate := range row.Candidates {
+		ref := candidate.ClassRef
+		if ref != row.ClassRef && !candidate.namedBy(row.Hint) && !candidate.hasClassHint() {
+			probe := csvCatalogProbe{Query: csvCatalogQuery(ref), Range: ref}
+			terms, err := w.csvSearchCatalog(ctx, i, sum, d, probe.arguments())
+			if err != nil {
+				return d, err
+			}
+			if slices.ContainsFunc(terms, func(t csvCatalogTerm) bool {
+				return t.relation() && slices.Contains(t.Definition.RangeRefs, ref)
+			}) {
+				continue
+			}
+		}
+		kept = append(kept, candidate)
+	}
+	row.Candidates, row.RangesChecked = kept, true
+	if !slices.ContainsFunc(kept, func(c TableClassCandidate) bool { return c.ClassRef == row.RecommendedRef }) {
+		row.RecommendedRef = ""
+	}
+	next := d
+	next.RowClass = row
+	if err := store.SaveCSVRowRanges(ctx, IdentityScope(i), sum, next); err != nil {
+		return d, err
+	}
+	next.Revision++
+	return next, nil
+}
+
+func (c TableClassCandidate) hasClassHint() bool {
+	return slices.ContainsFunc(c.Evidence, func(raw json.RawMessage) bool {
+		var e struct{ Code string }
+		return json.Unmarshal(raw, &e) == nil && e.Code == "HINT_CLASS_LABEL"
 	})
 }
 

@@ -353,6 +353,7 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 				reply.RecommendedRef = ""
 			}
 		}
+		reply.RangesChecked = col.State.ClassLookup != ""
 		reply.TriedClasses = nil
 		reply.State, reply.ClassRef, reply.Reason = "", "", ""
 		reply.Hint, reply.HintExact = "", false

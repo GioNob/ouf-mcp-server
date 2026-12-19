@@ -376,6 +376,9 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 			}
 		}
 	}
+	if d, err = c.CheckCSVRowRanges(ctx, i, s.manifestChecksum, d); err != nil {
+		return s.tableMCPError(ctx, id, err)
+	}
 	if d.Start.CSV != nil && d.Phase == "DRAFT" && d.CSVState != "" && view == "STATUS" {
 		return s.csvStation(ctx, c, i, d.Start, nil, nil)
 	}
