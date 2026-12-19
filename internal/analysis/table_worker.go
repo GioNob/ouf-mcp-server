@@ -537,6 +537,13 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 		result.BlockCode = InvalidOwner
 		return result
 	}
+	if list := candidate.Codelist; list != nil && list.Hypothesis() {
+		var p hypothesis
+		if job.Start.CSV == nil || json.Unmarshal(list.Proposal, &p) != nil || p.Field != col.Name || p.PropertyIri != candidate.TermRef {
+			result.BlockCode = InvalidOwner
+			return result
+		}
+	}
 	if liveCSV(job.Start.CSV) && !job.Start.CSV.validTerms(candidate, option.Publication) {
 		result.BlockCode = InvalidOwner
 		return result
@@ -590,7 +597,7 @@ func tableNextOption(csv *CSVBinding, result TableWorkResult, option TableWorkOp
 		preferred := result.State.Assessments[best]
 		options := slices.Delete(slices.Clone(result.State.Assessments), best, best+1)
 		result.Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &preferred, Alternatives: options}
-		if csv != nil && preferred.Codelist != nil {
+		if csv != nil && preferred.Codelist != nil && !preferred.Codelist.Hypothesis() {
 			result.Disposition.Publication = csv.OriginalProperty(preferred, result.State.Sources)
 		}
 	} else {
@@ -624,7 +631,7 @@ func validTableClasses(c TableRowClass) bool {
 func validTableAssessment(a TableAssessment, now time.Time) bool {
 	switch a.Verdict {
 	case "FIT":
-		if a.Group != nil && a.Codelist != nil || a.Codelist != nil && !a.Codelist.Valid() {
+		if a.Group != nil && a.Codelist != nil || a.Codelist != nil && !a.Codelist.Valid() && !a.Codelist.Hypothesis() {
 			return false
 		}
 		return ValidTableReference(a.AssessRef) && (unitHash.MatchString(a.BindingHash) || ValidBatchHash(a.BindingHash)) &&

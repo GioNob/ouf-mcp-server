@@ -57,7 +57,7 @@ func (g worksheetBatchGateway) Execute(_ context.Context, in orchestration.Gatew
 	return g(in)
 }
 
-func TestFileUnitPreviewKeepsLegacyDistinctValuesWithBatchDisabled(t *testing.T) {
+func TestFileUnitPreviewHidesLegacyDistinctValuesWithBatchDisabled(t *testing.T) {
 	t.Setenv(analysis.FileUnitBatchSetting, "false")
 	for unit, kind := range map[string]string{"table:0": "TABLE", "sheet:1": "SHEET"} {
 		t.Run(unit, func(t *testing.T) {
@@ -86,8 +86,8 @@ func TestFileUnitPreviewKeepsLegacyDistinctValuesWithBatchDisabled(t *testing.T)
 			columns := ownerObject(result)["columns"].([]any)
 			column := columns[0].(nextstep.Object)
 			values, _ := column["distinctValues"].([]any)
-			if column["distinctValuesCursor"] != cursor || column["distinctValuesComplete"] != false || len(values) != 1 || values[0] != "A" {
-				t.Fatal("legacy UNIT projection lost the distinct-values page", column)
+			if column["distinctValuesCursor"] != nil || column["distinctValuesComplete"] != nil || len(values) != 0 {
+				t.Fatal("legacy UNIT projection exposed values", column)
 			}
 		})
 	}

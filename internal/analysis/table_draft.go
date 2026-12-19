@@ -136,6 +136,7 @@ type TableGroupMember struct {
 }
 
 type TableCodelist struct {
+	Proposal        json.RawMessage `json:"proposal,omitempty"`
 	Property        *PublishedMatch `json:"propertyPublication,omitempty"`
 	Vocabulary      *PublishedMatch `json:"vocabularyPublication,omitempty"`
 	ValueMap        *PublishedMatch `json:"valueMapPublication,omitempty"`
@@ -165,7 +166,7 @@ func (g TableGroup) Valid(anchor int, subject string) bool {
 }
 
 func (c TableCodelist) Valid() bool {
-	return ValidTableReference(c.CodelistRef) && ValidTableReference(c.ValueMapRef) &&
+	return len(c.Proposal) == 0 && ValidTableReference(c.CodelistRef) && ValidTableReference(c.ValueMapRef) &&
 		c.Matched != nil && c.Unmatched != nil && c.Ambiguous != nil && *c.Matched >= 0 && *c.Unmatched >= 0 &&
 		*c.Ambiguous >= 0 && *c.Ambiguous <= *c.Unmatched && (c.UnmatchedPolicy == "KEEP_RAW" || c.UnmatchedPolicy == "BLOCK")
 }

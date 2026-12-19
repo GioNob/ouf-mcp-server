@@ -41,7 +41,7 @@ func TestDiscoveryPlanDescribesOnlyDisclosedValues(t *testing.T) {
 			t.Fatal(i, got)
 		}
 	}
-	want := Object{"originalName": "fonte_rioneCircoscrizione", "dataType": "STRING", "distinctCount": 9, "distinctValues": []any{"A", "B", "C", "D", "E"}}
+	want := Object{"originalName": "fonte_rioneCircoscrizione", "dataType": "STRING", "distinctCount": 9}
 	if !reflect.DeepEqual(work[0]["intentHint"], want) || work[1]["intentHint"].(Object)["distinctValues"] != nil || work[2]["intentHint"].(Object)["distinctValues"] != nil {
 		t.Fatal(work)
 	}

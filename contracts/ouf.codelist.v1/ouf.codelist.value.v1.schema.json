@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ouf:contract:codelist:value:v1",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "field",
+        "propertyIri",
+        "ruleId",
+        "ruleVersion",
+        "ruleHash",
+        "original",
+        "referenceDate",
+        "status",
+        "iri"
+      ],
+      "properties": {
+        "contract": {
+          "const": "ouf.codelist.value.v1"
+        },
+        "field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "propertyIri": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "ruleId": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "ruleVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "ruleHash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "original": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "referenceDate": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+        },
+        "status": {
+          "const": "resolved"
+        },
+        "iri": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "field",
+        "propertyIri",
+        "ruleId",
+        "ruleVersion",
+        "ruleHash",
+        "original",
+        "referenceDate",
+        "status",
+        "reason"
+      ],
+      "properties": {
+        "contract": {
+          "const": "ouf.codelist.value.v1"
+        },
+        "field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "propertyIri": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "ruleId": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "ruleVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "ruleHash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "original": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "referenceDate": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "status": {
+          "const": "unresolved"
+        },
+        "reason": {
+          "enum": [
+            "REFERENCE_DATE_MISSING",
+            "REFERENCE_DATE_INVALID",
+            "RULE_OUT_OF_PERIOD",
+            "INVALID_CODE_FORMAT",
+            "LOCAL_MAPPING_MISSING",
+            "CODE_NOT_FOUND",
+            "LEVEL_MISMATCH",
+            "CONCEPT_NOT_YET_VALID",
+            "CONCEPT_EXPIRED",
+            "DESCRIPTION_MISSING",
+            "DESCRIPTION_MISMATCH",
+            "NORMALIZATION_COLLISION",
+            "AMBIGUOUS_CODE"
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "reason": {
+              "enum": [
+                "REFERENCE_DATE_MISSING",
+                "REFERENCE_DATE_INVALID"
+              ]
+            },
+            "referenceDate": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "reason": {
+              "enum": [
+                "RULE_OUT_OF_PERIOD",
+                "INVALID_CODE_FORMAT",
+                "LOCAL_MAPPING_MISSING",
+                "CODE_NOT_FOUND",
+                "LEVEL_MISMATCH",
+                "CONCEPT_NOT_YET_VALID",
+                "CONCEPT_EXPIRED",
+                "DESCRIPTION_MISSING",
+                "DESCRIPTION_MISMATCH",
+                "NORMALIZATION_COLLISION",
+                "AMBIGUOUS_CODE"
+              ]
+            },
+            "referenceDate": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

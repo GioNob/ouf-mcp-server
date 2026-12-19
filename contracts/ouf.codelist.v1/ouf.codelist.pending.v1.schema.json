@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ouf:contract:codelist:pending:v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "tenant",
+    "sourceId",
+    "field",
+    "propertyIri",
+    "ruleId",
+    "ruleVersion",
+    "summary",
+    "items",
+    "hasMore",
+    "nextCursor"
+  ],
+  "properties": {
+    "contract": {
+      "const": "ouf.codelist.pending.v1"
+    },
+    "tenant": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sourceId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "field": {
+      "type": "string",
+      "minLength": 1
+    },
+    "propertyIri": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+    },
+    "ruleId": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+    },
+    "ruleVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "pendingCodes",
+        "pendingOccurrences"
+      ],
+      "properties": {
+        "pendingCodes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "pendingOccurrences": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "pendingId",
+          "version",
+          "state",
+          "original",
+          "reason",
+          "occurrenceCount",
+          "firstSeenAt",
+          "lastSeenAt",
+          "occurrenceSetRef"
+        ],
+        "properties": {
+          "pendingId": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "state": {
+            "enum": [
+              "OPEN",
+              "RESOLVED",
+              "SUPERSEDED",
+              "DELETED",
+              "REVOKED"
+            ]
+          },
+          "original": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "boolean"
+              }
+            ]
+          },
+          "reason": {
+            "enum": [
+              "REFERENCE_DATE_MISSING",
+              "REFERENCE_DATE_INVALID",
+              "RULE_OUT_OF_PERIOD",
+              "INVALID_CODE_FORMAT",
+              "LOCAL_MAPPING_MISSING",
+              "CODE_NOT_FOUND",
+              "LEVEL_MISMATCH",
+              "CONCEPT_NOT_YET_VALID",
+              "CONCEPT_EXPIRED",
+              "DESCRIPTION_MISSING",
+              "DESCRIPTION_MISMATCH",
+              "NORMALIZATION_COLLISION",
+              "AMBIGUOUS_CODE"
+            ]
+          },
+          "occurrenceCount": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "firstSeenAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastSeenAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "occurrenceSetRef": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+          }
+        }
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    },
+    "hasMore": {
+      "type": "boolean"
+    },
+    "nextCursor": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "hasMore": {
+          "const": false
+        },
+        "nextCursor": {
+          "const": null
+        }
+      }
+    },
+    {
+      "properties": {
+        "hasMore": {
+          "const": true
+        },
+        "nextCursor": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "occurrence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "occurrenceId",
+        "pendingId",
+        "occurrenceVersion",
+        "objectRef",
+        "sourceObjectRef",
+        "sourceRevision",
+        "field",
+        "propertyIri",
+        "indices",
+        "lineageRef",
+        "originalRef",
+        "referenceDate",
+        "originBundleRef",
+        "originRuleVersion",
+        "state"
+      ],
+      "properties": {
+        "occurrenceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "pendingId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "occurrenceVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "objectRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "sourceObjectRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "sourceRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "propertyIri": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "indices": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "minItems": 0
+        },
+        "lineageRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "originalRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "referenceDate": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "originBundleRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "originRuleVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "state": {
+          "enum": [
+            "OPEN",
+            "RESOLVED",
+            "SUPERSEDED",
+            "DELETED",
+            "REVOKED"
+          ]
+        }
+      }
+    }
+  }
+}

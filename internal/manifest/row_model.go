@@ -5,8 +5,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-
-	"github.com/GioNob/ouf-mcp-server/contracts"
 )
 
 const RowModelSetting = "OUF_ANALYSIS_ROW_MODEL_ENABLED"
@@ -133,7 +131,7 @@ func enableRowModel(s *Snapshot) error {
 				{"properties": object{"rowAction": object{"const": "VERIFY"}, "expectedRevision": revision}, "required": []string{"rowAction", "basisHash"}, "maxProperties": 5},
 			}
 			if RowModelV2Enabled() {
-				reading, err := contracts.CSVReadingDocument(CSVLocalKeyEnabled())
+				reading, err := readingDocument(CSVLocalKeyEnabled())
 				if err != nil {
 					return err
 				}

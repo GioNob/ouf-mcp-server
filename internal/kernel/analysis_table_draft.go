@@ -197,6 +197,7 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 		preferred = row.RecommendedRef
 	}
 	for _, candidate := range row.Candidates {
+		candidate.Evidence, candidate.Gaps, candidate.Published = nil, nil, nil
 		if candidate.ClassRef == preferred {
 			out.Preferred = &candidate
 		}
@@ -208,6 +209,10 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 }
 
 func projectTableDraft(d analysis.TableDraft) any {
+	d.Items = slices.Clone(d.Items)
+	for n, i := range d.Items {
+		d.Items[n] = chatTableItem(i)
+	}
 	type draftFields analysis.TableDraft
 	return struct {
 		draftFields
@@ -482,7 +487,7 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 		if len(d.Items) != 1 || d.Items[0].Ordinal != ordinal {
 			return batchReadFailure(id, analysis.ErrInvalid)
 		}
-		value = d.Items[0]
+		value = chatTableItem(d.Items[0])
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {

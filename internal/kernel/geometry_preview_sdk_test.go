@@ -76,8 +76,7 @@ func TestGeoPackageGeometrySDKSubjectAndValidation(t *testing.T) {
 				t.Fatal(out)
 			}
 			body := ownerObject(out)
-			samples, ok := body["samples"].([]any)
-			if !ok || (len(samples) == 1) != (subject == "user-a") {
+			if body["samples"] != nil {
 				t.Fatal("campioni inattesi", body)
 			}
 		})

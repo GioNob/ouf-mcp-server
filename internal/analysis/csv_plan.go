@@ -67,6 +67,7 @@ const (
 )
 
 type CSVRevision struct {
+	CodelistSummaries             []CodelistSummary       `json:",omitempty"`
 	TableReviewID                 string                  `json:"-"`
 	TermHistory                   map[string]CSVTermBatch `json:",omitempty"`
 	Recoveries                    []CSVTermRecovery       `json:",omitempty"`
@@ -389,14 +390,25 @@ func (b CSVBinding) csvLeaf(item TableReviewItem, f CSVField, key bool) (csvObje
 	return b.resolvedLeaf(item, d, published, f, key)
 }
 
+func (b CSVBinding) leafAccess(item TableReviewItem, deps []string) (csvObject, error) {
+	policy, label := b.Pin.AccessPolicyRef, item.AccessLabel
+	if label == "" {
+		label = "RESTRICTED"
+	}
+	leaf := csvObject{"field": item.Name, "dependsOn": deps, "dataAccessLabel": label, "accessReason": "Classificazione del profilo o restrizione cautelativa.", "evidenceRefs": []string{"file"}}
+	if policy != "" {
+		if policy != csvAccessPolicy || label != "RESTRICTED" && label != "OPEN" && label != "ANONYMOUS" {
+			return nil, ErrInvalid
+		}
+		leaf["dataAccessLabel"], leaf["accessReason"], leaf["policyRef"] = "RESTRICTED", csvRestrictedReason, policy
+	}
+	return leaf, nil
+}
+
 // resolvedLeaf receives the disposition already decided by csvLeaf, or the
 // provisional one of a dry run that precedes adoption.
 func (b CSVBinding) resolvedLeaf(item TableReviewItem, d TableDisposition, published bool, f CSVField, key bool) (csvObject, error) {
 	policy := b.Pin.AccessPolicyRef
-	label := item.AccessLabel
-	if label == "" {
-		label = "RESTRICTED"
-	}
 	if f.DependsOn == nil {
 		f.DependsOn = []string{}
 	}
@@ -433,12 +445,9 @@ func (b CSVBinding) resolvedLeaf(item TableReviewItem, d TableDisposition, publi
 	if f.Reason != "" {
 		reason = f.Reason
 	}
-	leaf := csvObject{"field": item.Name, "dependsOn": f.DependsOn, "dataAccessLabel": label, "accessReason": "Classificazione del profilo o restrizione cautelativa.", "evidenceRefs": []string{"file"}}
-	if policy != "" {
-		if policy != csvAccessPolicy || label != "RESTRICTED" && label != "OPEN" && label != "ANONYMOUS" {
-			return nil, ErrInvalid
-		}
-		leaf["dataAccessLabel"], leaf["accessReason"], leaf["policyRef"] = "RESTRICTED", csvRestrictedReason, policy
+	leaf, err := b.leafAccess(item, f.DependsOn)
+	if err != nil {
+		return nil, err
 	}
 	alternatives := []csvObject{}
 	seen := map[string]bool{}
@@ -603,7 +612,7 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			return out, ErrCSVVocabulary
 		}
 		for _, f := range r.Fields {
-			if len(f.Codelist) > 0 || f.Reader == "VALUE_MAP_V2" {
+			if !f.proposed() && (len(f.Codelist) > 0 || f.Reader == "VALUE_MAP_V2") {
 				return out, ErrCSVVocabulary
 			}
 		}
@@ -614,7 +623,7 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			return out, ErrLocalKeyInvalid
 		}
 	} else {
-		schemaInput, e := contracts.CSVReadingSchema()
+		schemaInput, e := manifest.ReadingSchema(false)
 		if err != nil || e != nil || !ValidEvidenceJSON(raw) || schemaInput.Validate(previewObject(raw)) != nil {
 			return out, ErrInvalid
 		}
@@ -686,7 +695,12 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			continue
 		}
 		var leaf csvObject
-		if preview && item.Disposition.Kind != "EXCLUDE" && item.Disposition.Preferred != nil {
+		if field.proposed() {
+			if len(r.ValueMaps) != 0 {
+				return out, ErrCSVVocabulary
+			}
+			leaf, err = b.proposalLeaf(item, field, keys[item.Name], !preview)
+		} else if preview && item.Disposition.Kind != "EXCLUDE" && item.Disposition.Preferred != nil {
 			// Validate shape, graph and key before any adoption. No provisional
 			// publication or basis may escape this dry run.
 			c := *item.Disposition.Preferred
@@ -757,7 +771,7 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	}
 	schema, e := resolve()
 	var obj csvObject
-	if e != nil || err != nil || !ValidEvidenceJSON(body) || json.Unmarshal(body, &obj) != nil || schema.Validate(obj) != nil {
+	if e != nil || err != nil || !ValidEvidenceJSON(body) || json.Unmarshal(body, &obj) != nil || schema.Validate(structuralBasis(obj)) != nil {
 		if local {
 			return CSVRevision{}, ErrLocalKeyInvalid
 		}

@@ -207,10 +207,7 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 			return item, err
 		}
 		item.DataType = metadata.DataType
-		item.Examples = metadata.Examples
-		if item.Examples == nil {
-			item.Examples = []json.RawMessage{}
-		}
+		item.Examples = []json.RawMessage{}
 		item.RemainingAttempts = max(0, analysis.MaxColumnReformulations-state.Reformulations)
 		if state.Reformulations == 0 && !requested {
 			item.RemainingAttempts = analysis.MaxColumnReformulations + 1

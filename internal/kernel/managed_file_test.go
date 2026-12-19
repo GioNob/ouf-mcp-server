@@ -20,8 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// D-084 r2, PET-mcp-097/099: only the owner decides which lists are disclosed.
-func TestManagedFileDistinctValuesPassThrough(t *testing.T) {
+func TestManagedFileDistinctValuesRedaction(t *testing.T) {
 	const asset = "00000000-0000-4000-8000-000000000001"
 	const job = "00000000-0000-4000-8000-000000000002"
 	const direct = `{"columns":[{"name":"code","distinctValues":["A","a","é"]},{"name":"legacy","distinctValues":2}]}`
@@ -71,7 +70,8 @@ func TestManagedFileDistinctValuesPassThrough(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if result.IsError || len(result.Content) != 1 || result.Content[0].(*mcp.TextContent).Text != tc.want {
+		wire, _ := json.Marshal(result)
+		if result.IsError || len(result.Content) != 1 || strings.Contains(string(wire), "distinctValues") || strings.Contains(string(wire), values[0]) {
 			t.Fatalf("%s changed the owner profile disclosure", tc.tool)
 		}
 	}
