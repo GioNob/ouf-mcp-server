@@ -149,7 +149,7 @@ func readTableHead(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, rev
 }
 
 const tableSearchSQL = `jsonb_build_object('intent',work->'intent','reformulations',work->'reformulations','attempts',work->'attempts',
- 'started',work->'started','publishedSearch',work->'publishedSearch','searchedIntents',work->'searchedIntents')`
+ 'started',work->'started','searchCatalog',work->'searchCatalog','publishedSearch',work->'publishedSearch','searchedIntents',work->'searchedIntents')`
 
 func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, review, checksum string, after, limit int, revision int64) (analysis.TableDraft, error) {
 	if !scope.Valid() || after < -1 || after >= 1024 || limit < 0 || limit > analysis.BatchMaxItems+1 {

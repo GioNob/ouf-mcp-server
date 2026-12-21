@@ -94,14 +94,18 @@ func (c Coordinator) CheckCSVRowRanges(ctx context.Context, i orchestration.Iden
 	kept := make([]TableClassCandidate, 0, len(row.Candidates))
 	for _, candidate := range row.Candidates {
 		ref := candidate.ClassRef
-		if ref != row.ClassRef && !candidate.namedBy(row.Hint) && !candidate.hasClassHint() {
+		independent, _ := candidate.rowEvidence()
+		if ref != row.ClassRef && !candidate.namedBy(row.Hint) && !independent {
 			probe := csvCatalogProbe{Query: csvCatalogQuery(ref), Range: ref}
 			terms, err := w.csvSearchCatalog(ctx, i, sum, d, probe.arguments())
 			if err != nil {
 				return d, err
 			}
 			if slices.ContainsFunc(terms, func(t csvCatalogTerm) bool {
-				return t.relation() && slices.Contains(t.Definition.RangeRefs, ref)
+				return t.relation() && slices.Contains(t.Definition.RangeRefs, ref) &&
+					slices.ContainsFunc(row.Candidates, func(source TableClassCandidate) bool {
+						return source.ClassRef != ref && slices.Contains(t.Definition.DomainRefs, source.ClassRef)
+					})
 			}) {
 				continue
 			}
@@ -121,17 +125,15 @@ func (c Coordinator) CheckCSVRowRanges(ctx context.Context, i orchestration.Iden
 	return next, nil
 }
 
-func (c TableClassCandidate) hasClassHint() bool {
-	return slices.ContainsFunc(c.Evidence, func(raw json.RawMessage) bool {
-		var e struct{ Code string }
-		return json.Unmarshal(raw, &e) == nil && e.Code == "HINT_CLASS_LABEL"
-	})
-}
-
 func (c TableClassCandidate) describesCSVRow(hint string) bool {
 	if hint == "" || c.namedBy(hint) {
 		return true
 	}
+	independent, hasColumn := c.rowEvidence()
+	return independent || !hasColumn
+}
+
+func (c TableClassCandidate) rowEvidence() (independent, hasColumn bool) {
 	var column *int
 	for _, raw := range c.Evidence {
 		var e struct {
@@ -142,13 +144,13 @@ func (c TableClassCandidate) describesCSVRow(hint string) bool {
 			continue
 		}
 		if e.Code == "HINT_CLASS_LABEL" || e.Ordinal != nil && column != nil && *e.Ordinal != *column {
-			return true
+			return true, column != nil || e.Ordinal != nil
 		}
 		if e.Ordinal != nil {
 			column = e.Ordinal
 		}
 	}
-	return column == nil
+	return false, column != nil
 }
 
 const CSVUnmatchedReason = "Non ho trovato una proprietà adatta. I dati restano nel file."
@@ -193,8 +195,12 @@ func (s TableWorkState) CSVReformulate(name, intent string, now time.Time, outco
 	return s
 }
 
+func (pin CSVPin) SearchVersion() string {
+	return Digest([]string{pin.Generation, pin.Catalog.PublicationSetID})
+}
+
 func (s TableWorkState) onCSVCatalog(pin CSVPin) TableWorkState {
-	version := Digest([]string{pin.Generation, pin.Catalog.PublicationSetID})
+	version := pin.SearchVersion()
 	if s.SearchCatalog != version {
 		s.SearchedIntents = nil
 		s.PublishedSearch = false

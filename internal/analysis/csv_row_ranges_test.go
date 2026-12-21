@@ -49,7 +49,7 @@ func TestCSVRowClassRelationRanges(t *testing.T) {
 		includeC bool
 	}{{"NamedRange", true}, {"SearchAgain", false}, {"SecondRead", true}, {"WithoutScope", true}, {"ProbeError", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			candidates := []csvObject{candidate(a, 4), candidate(b, 2)}
+			candidates := []csvObject{candidate(a, 4), candidate(b, 0)}
 			if tc.includeC {
 				candidates = append(candidates, candidate(c, 2))
 			}
@@ -69,6 +69,10 @@ func TestCSVRowClassRelationRanges(t *testing.T) {
 				}
 				term := testCSVTermDetail(*items[0].Disposition.Publication, "RELATIONSHIP", "Relazione")
 				term.Definition.RangeRefs = []string{a, b, c}
+				term.Definition.DomainRefs = []string{a}
+				if tc.name == "SearchAgain" {
+					term.Definition.DomainRefs = []string{"urn:fixture:unrelated"}
+				}
 				return liveResponse([]csvCatalogTerm{term}), nil
 			}
 			reply := csvObject{"catalogHash": d.CatalogHash, "recommendedRef": a, "candidates": candidates}
@@ -110,18 +114,18 @@ func TestCSVRowClassRelationRanges(t *testing.T) {
 				}
 				return
 			}
-			if !store.draft.RowClass.RangesChecked || row.RecommendedRef != "" || calls[a] != 1 || calls[b] != 1 || len(calls) != 2 {
+			if !store.draft.RowClass.RangesChecked || row.RecommendedRef != a || calls[b] != 1 || len(calls) != 1 {
 				t.Fatal(row, calls)
 			}
 			if tc.name == "SecondRead" {
-				if len(row.Candidates) != 2 || row.Candidates[0].ClassRef != b {
+				if len(row.Candidates) != 3 || row.Candidates[1].ClassRef != b {
 					t.Fatal(row)
 				}
 			} else if tc.includeC {
-				if len(row.Candidates) != 1 || row.Candidates[0].ClassRef != c {
+				if len(row.Candidates) != 2 || row.Candidates[0].ClassRef != a || row.Candidates[1].ClassRef != c {
 					t.Fatal(row)
 				}
-			} else if len(row.Candidates) != 0 || !got.CSVClassSearch() || row.Repeated("C") {
+			} else if len(row.Candidates) != 2 || !got.CSVClassSearch() || row.Repeated("C") {
 				t.Fatal(row)
 			}
 			if tc.name == "SecondRead" {

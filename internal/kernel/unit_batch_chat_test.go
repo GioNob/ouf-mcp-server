@@ -57,7 +57,7 @@ func (g worksheetBatchGateway) Execute(_ context.Context, in orchestration.Gatew
 	return g(in)
 }
 
-func TestFileUnitPreviewKeepsLegacyDistinctValuesWithBatchDisabled(t *testing.T) {
+func TestFileUnitPreviewDistinctValuesOnlyForSheetsWithBatchDisabled(t *testing.T) {
 	t.Setenv(analysis.FileUnitBatchSetting, "false")
 	for unit, kind := range map[string]string{"table:0": "TABLE", "sheet:1": "SHEET"} {
 		t.Run(unit, func(t *testing.T) {
@@ -85,6 +85,12 @@ func TestFileUnitPreviewKeepsLegacyDistinctValuesWithBatchDisabled(t *testing.T)
 			}
 			columns := ownerObject(result)["columns"].([]any)
 			column := columns[0].(nextstep.Object)
+			if unit == "table:0" {
+				if len(column) != 3 || column["distinctCount"] == nil {
+					t.Fatal("unsafe CSV metadata")
+				}
+				return
+			}
 			values, _ := column["distinctValues"].([]any)
 			if column["distinctValuesCursor"] != cursor || column["distinctValuesComplete"] != false || len(values) != 1 || values[0] != "A" {
 				t.Fatal("legacy UNIT projection lost the distinct-values page", column)
@@ -313,5 +319,17 @@ func TestFileUnitPreviewPlansCompactBatchWithBoundAsset(t *testing.T) {
 				t.Fatalf("issue calls = %d, want one for the valid start and its replay", got)
 			}
 		})
+	}
+}
+
+func TestCSVPreview(t *testing.T) {
+	for _, cursor := range []string{"", "page"} {
+		t.Setenv(analysis.FileUnitBatchSetting, "true")
+		args, _ := json.Marshal(nextstep.Object{"view": "UNIT", "unitRef": "table:0", "profileId": unitProfile, "distinctValuesCursor": cursor})
+		body, _ := json.Marshal(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "origin": nextstep.Object{"assetId": unitAsset}, "profileVersion": 1, "profileId": unitProfile, "unitRef": "table:0", "view": "UNIT", "status": "READY", "offset": 0, "columnCount": 1, "hasMore": false, "columns": []any{nextstep.Object{"ordinal": 0, "name": "category", "accessLabel": "OPEN", "distinctCount": 1, "distinctValues": []string{"synthetic"}, "distinctValuesCursor": "page"}}})
+		got, err := projectUnitPreview(args, body)
+		if err != nil || strings.Contains(string(got), "synthetic") || strings.Contains(string(got), "distinctValues") || !strings.Contains(string(got), "distinctCount") {
+			t.Error("unsafe CSV projection", err)
+		}
 	}
 }

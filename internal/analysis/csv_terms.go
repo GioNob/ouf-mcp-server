@@ -403,6 +403,14 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 		return ErrProfile
 	}
 	b := *d.Start.CSV
+	if version := j.Pin.SearchVersion(); b.Pin.SearchVersion() != version {
+		// PublishedSearch also proves eligibility of an approved local key.
+		// The explicit version keeps CSVHistory from inferring an old intent.
+		for n := range items {
+			items[n].Search.SearchedIntents = nil
+			items[n].Search.SearchCatalog = version
+		}
+	}
 	b.Pin, b.PracticeVersion = *j.Pin, j.OwnerVersion
 	d.Start.CSV = &b
 	d.CatalogHash = b.catalog()

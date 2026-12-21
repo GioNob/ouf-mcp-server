@@ -281,6 +281,11 @@ func runCSVLive(t *testing.T, trace termTrace) {
 				reading.Nodes = json.RawMessage(`[{"id":"parte","parent":"record","portion":"","reason":"Una parte.","evidenceRefs":["file"],"path":[{"propertyIri":"` + root + `:link","classIri":"` + root + `:Parte","direction":"FORWARD","key":[],"optionalKey":false}]}]`)
 				reading.Fields = map[string]CSVField{items[1].Name: {Node: "parte"}}
 			}
+			if domain == "Ordinaria" {
+				items[0].Search = TableWorkState{Intent: "descrizione", Attempts: 2, Reformulations: 1}.onCSVCatalog(d.Start.CSV.Pin)
+				items[0].Search.SearchedIntents = []string{"descrizione"}
+				items[0].Search.PublishedSearch = true
+			}
 			store := &liveStore{draft: d, items: items}
 			cmd := &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: reading}
 			batch := uuid.NewString()
@@ -1296,6 +1301,14 @@ func runCSVLive(t *testing.T, trace termTrace) {
 						want, wantAdds, wantSubmits = 0, 0, 0
 						if !lost["REMOVE"] || removed != 1 || strings.Contains(string(rev.Basis), props[1]) {
 							t.Fatal("removal not reconciled")
+						}
+					}
+					if domain == "Ordinaria" {
+						state := store.items[0].Search
+						var out TableChangeOutcome
+						next := state.CSVReformulate("descrizione", "descrizione", time.Now(), &out)
+						if !state.PublishedSearch || out.ReasonCode != "" || next.Attempts != 2 || next.Reformulations != 2 || state.SearchCatalog != store.draft.Start.CSV.Pin.SearchVersion() {
+							t.Fatal("history after publication", out.ReasonCode)
 						}
 					}
 					if adopts != want || adds != wantAdds || submits != wantSubmits || proposals != wantProposals || store.draft.Start.CSV.Pin.Catalog != catalog || !strings.Contains(string(rev.Basis), props[0]) {
