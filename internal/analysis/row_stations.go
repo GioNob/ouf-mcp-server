@@ -3,7 +3,7 @@ package analysis
 import (
 	"context"
 	"encoding/json"
-	"maps"
+
 	"slices"
 	"strconv"
 	"strings"
@@ -492,14 +492,14 @@ func (r RowResult) Items(a RowAction) []map[string]any {
 				continue
 			}
 		}
-		item := map[string]any{"field": l.Field, "declaration": field, "key": slices.Contains(m.Source.Projection.Key, l.Field), "dataAccessLabel": l.DataAccessLabel}
+		item := map[string]any{"field": l.Field, "declaration": map[string]any{"type": field["type"], "nullable": field["nullable"]}, "key": slices.Contains(m.Source.Projection.Key, l.Field), "dataAccessLabel": l.DataAccessLabel}
 		if a.View == "SEARCH" {
 			item["target"] = l.Target
 		} else {
-			item["primary"] = map[string]any{"target": l.Target, "path": m.path(l.Target), "reason": l.Reason, "reader": l.Reader, "action": l.Action, "accessReason": l.AccessReason, "scope": m.Plan.Grain}
+			item["primary"] = map[string]any{"target": l.Target, "path": m.path(l.Target), "reader": l.Reader, "action": l.Action, "scope": m.Plan.Grain}
 			item["dependsOn"] = l.DependsOn
 			if a.Alternative >= 0 && a.Alternative < len(l.Alternatives) {
-				alt := maps.Clone(l.Alternatives[a.Alternative])
+				alt := map[string]any{"target": l.Alternatives[a.Alternative]["target"]}
 				alt["path"] = m.path(alt["target"].(map[string]any))
 				item["alternative"] = alt
 			}

@@ -187,7 +187,7 @@ func (in TableAssessInput) RecoveryInput() TableAssessInput {
 }
 
 func tableAssessmentArgs(in TableAssessInput, start BatchStart, binding TableAssessmentBinding, col TableWorkItem) map[string]any {
-	context := map[string]any{"ordinal": col.Ordinal, "name": col.Name, "dataType": col.Metadata.DataType, "examples": col.Metadata.Examples}
+	context := map[string]any{"ordinal": col.Ordinal, "name": col.Name, "dataType": col.Metadata.DataType, "examples": []string{}}
 	return map[string]any{"analysisId": in.AnalysisID, "expectedRevision": in.ExpectedRevision, "candidate": in.Candidate,
 		"target": in.Target, "profileRef": start.Profile.unitProfileRef(), "profileDigest": binding.ProfileDigest,
 		"rowClassRef": binding.RowClassRef, "catalogHash": binding.CatalogHash, "authorizationGeneration": binding.AuthorizationGeneration,

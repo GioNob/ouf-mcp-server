@@ -530,7 +530,7 @@ func TestTHSLinkFailureClassification(t *testing.T) {
 
 // PET-mcp-058/097/099. Use the cursor supplied for the second column, then
 // execute the generated plan against the owner's immutable profile metadata.
-func TestNextOnlyFromPreviewCursorToAnalysis(t *testing.T) {
+func TestNextOnlyFromPreviewWithoutValuesToAnalysis(t *testing.T) {
 	asset, profile := uuid.NewString(), uuid.NewString()
 	const cursor = "opaque-column-values"
 	values := make([]string, 1600)
@@ -557,11 +557,6 @@ func TestNextOnlyFromPreviewCursorToAnalysis(t *testing.T) {
 			column["distinctValues"] = values
 			obs["columns"] = []any{nextstep.Object{"name": "id"}, column}
 		case 2:
-			if len(args) != 4 || args["view"] != "COLUMNS" || args["distinctValuesCursor"] != cursor {
-				t.Error("cursor was not replayed exactly", args)
-			}
-			obs["offset"], obs["columns"] = 1, []any{column}
-		case 3:
 			if args["offset"] != float64(0) || args["limit"] != float64(128) {
 				t.Error("plan did not verify the immutable profile", args)
 			}
@@ -581,7 +576,7 @@ func TestNextOnlyFromPreviewCursorToAnalysis(t *testing.T) {
 	contract := nextContract(t)
 	name := "source.file.preview"
 	args := nextstep.Object{"view": "COLUMNS", "assetId": asset, "profileId": profile}
-	for _, target := range []string{"source.file.preview", "source.analysis.plan", "source.analysis.step"} {
+	for _, target := range []string{"source.analysis.plan", "source.analysis.step"} {
 		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
 		if err != nil {
 			t.Fatal(err)
@@ -590,22 +585,15 @@ func TestNextOnlyFromPreviewCursorToAnalysis(t *testing.T) {
 		if result.IsError || next["action"] != "CALL_TOOL" || next["tool"] != target {
 			t.Fatal(name, next)
 		}
-		if target == "source.file.preview" {
-			wire, err := json.Marshal(result)
-			columns := result.StructuredContent.(nextstep.Object)["columns"].([]any)
-			got := columns[1].(nextstep.Object)["distinctValues"].([]any)
-			if err != nil || len(wire) > 1<<20 || len(got) != len(values) {
-				t.Fatal("large column page lost values or exceeded the result budget")
-			}
-			for i, value := range values {
-				if got[i] != value {
-					t.Fatalf("changed distinct value at %d", i)
-				}
+		if name == "source.file.preview" {
+			wire, _ := json.Marshal(result)
+			if strings.Contains(string(wire), cursor) || strings.Contains(string(wire), values[0]) {
+				t.Fatal("exposed values")
 			}
 		}
 		name, args = target, next["arguments"].(nextstep.Object)
 	}
-	if calls.Load() != 3 || store.plans != 1 {
+	if calls.Load() != 2 || store.plans != 1 {
 		t.Fatal("missing governed plan or owner read")
 	}
 	args["taskId"] = strings.Repeat("0", 64)

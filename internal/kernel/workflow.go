@@ -7,6 +7,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -176,7 +178,19 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			break
 		}
 	}
-	compiled := s.toolInputs.compile(tool.InputSchema.(*jsonschema.Schema))
+	// Keep the owner manifest pinned, but retire value-bearing input
+	// forms from both tools/list and the validator used for next.
+	schema := tool.InputSchema.(*jsonschema.Schema)
+	if name == "source.file.preview" || name == "semantic.discovery.request" {
+		public := *schema
+		public.Properties = maps.Clone(schema.Properties)
+		delete(public.Properties, "distinctValuesCursor")
+		delete(public.Properties, "sampleValues")
+		public.OneOf = slices.DeleteFunc(slices.Clone(schema.OneOf), func(branch *jsonschema.Schema) bool { return slices.Contains(branch.Required, "distinctValuesCursor") })
+		tool.InputSchema = &public
+		schema = &public
+	}
+	compiled := s.toolInputs.compile(schema)
 	var budget struct{ HardMaxResultBytes int }
 	if json.Unmarshal(c.BaseCostEnvelope, &budget) != nil || budget.HardMaxResultBytes < 1024 {
 		panic("missing result budget: " + name)
@@ -211,6 +225,7 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		validArgs := !exceedsOnboardingArgumentLimit(c, len(req.Params.Arguments)) &&
 			(!decide || len(req.Params.Arguments) <= maxBatchDecisionArgumentsBytes) &&
 			json.Unmarshal(req.Params.Arguments, &args) == nil && args != nil
+
 		if validArgs {
 			if decide && args["rowAction"] == nil {
 				validArgs = validBatchDecisionEnvelope(args, req.Params.Arguments)
@@ -278,6 +293,9 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
 			decoder.UseNumber()
 			_ = decoder.Decode(&args)
+		}
+		if (name == "ouf.wait" || summaryInput(name, args)) && result.StructuredContent != nil {
+			projectCachedChat(result)
 		}
 		batch := batchInput(name, args) || result.Meta[batchResultMeta] == true
 		delete(result.Meta, batchResultMeta)
@@ -535,6 +553,14 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, args map[string]any, result *mcp.CallToolResult, batch bool) *mcp.CallToolResult {
 	c := t.capability
 	obs := ownerObject(result)
+	if result.IsError && (c.ToolName == "source.file.profile" || c.ToolName == "source.file.preview") {
+		delete(obs, "message")
+		delete(obs, "detail")
+		delete(obs, "error")
+	}
+	freshDetail := freshTableDetail(result)
+	delete(result.Meta, tableProjectionMeta)
+	projectChatPage(obs, freshDetail)
 	csvRead := false
 	if manifest.RowModelV2Enabled() && c.ToolName == "source.onboarding.read" && !result.IsError {
 		hash, _ := obs["profileHash"].(string)
@@ -659,6 +685,7 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	if c.ToolName == "ouf.wait" {
 		structured["changed"], structured["observation"] = false, nil
 	}
+	projectChatPage(structured, freshDetail)
 	result.StructuredContent = structured
 	if batch {
 		return result
@@ -672,16 +699,21 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		if message == nil {
 			message = nextstep.Object{"code": structured["code"]}
 		}
+		if c.ToolName == "source.file.profile" || c.ToolName == "source.file.preview" {
+			message = structured
+		}
+		chatProjection(message)
 		message["next"] = structured["next"]
 		if key := structured["nextCommandKey"]; key != nil {
 			message["nextCommandKey"] = key
 		}
 		wire, _ := json.Marshal(message)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
-	} else if pickerIssued || conversation {
+	} else if pickerIssued || conversation || strings.HasPrefix(c.ToolName, "source.file.") || strings.HasPrefix(c.ToolName, "urban.object.") {
 		body, _ := json.Marshal(structured)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(body)}}
 	}
+	projectChatText(result)
 	out := s.boundedResult(result, t)
 	if out != result && (pickerIssued || conversation) && !result.IsError {
 		compact := *result
@@ -697,25 +729,13 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		// A wave-2 column page can occupy 768 KiB on its own. Keep the
 		// complete structured page when duplicating it as text exceeds the
 		// wire limit. Older, unpaged owner receipts keep their text form.
-		next := structured["next"].(nextstep.Object)
-		if args["view"] == "UNIT" || args["view"] == "UNITS" || args["distinctValuesCursor"] != nil || next["reasonCode"] == "DISTINCT_VALUES_PAGE" || hasPagedValues(obs) {
+		if args["view"] == "UNIT" || args["view"] == "UNITS" || args["view"] == "COLUMNS" {
 			page := *result
-			page.Content = []mcp.Content{&mcp.TextContent{Text: "La pagina completa dei valori e il passo successivo sono in structuredContent."}}
+			page.Content = []mcp.Content{&mcp.TextContent{Text: "La pagina del profilo e il passo successivo sono in structuredContent."}}
 			return s.boundedResult(&page, t)
 		}
 	}
 	return out
-}
-
-func hasPagedValues(obs nextstep.Object) bool {
-	columns, _ := obs["columns"].([]any)
-	for _, item := range columns {
-		column, _ := item.(nextstep.Object)
-		if _, ok := column["distinctValuesComplete"].(bool); ok {
-			return true
-		}
-	}
-	return false
 }
 
 // Measure the final wire result (including escaping and legacy text) before

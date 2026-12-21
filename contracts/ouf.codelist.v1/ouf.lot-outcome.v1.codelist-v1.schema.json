@@ -1,0 +1,980 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ouf:contract:lot-outcome:v1:codelist-v1",
+  "title": "ouf.lot-outcome.v1 + ouf.codelist.v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "lot",
+    "outcomeHash",
+    "status",
+    "handoffCount",
+    "handoffsHash",
+    "rows",
+    "represented",
+    "excluded",
+    "duplicateRows",
+    "measures",
+    "anomalies",
+    "blocks",
+    "reviews",
+    "results"
+  ],
+  "properties": {
+    "contract": {
+      "const": "ouf.lot-outcome.v1"
+    },
+    "lot": {
+      "$ref": "#/$defs/lot"
+    },
+    "outcomeHash": {
+      "$ref": "#/$defs/hash"
+    },
+    "status": {
+      "enum": [
+        "COMPLETE",
+        "BLOCKED"
+      ]
+    },
+    "handoffCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "handoffsHash": {
+      "$ref": "#/$defs/hash"
+    },
+    "rows": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "represented": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "excluded": {
+      "type": "array",
+      "minItems": 0,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reason",
+          "count"
+        ],
+        "properties": {
+          "reason": {
+            "$ref": "#/$defs/text"
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          }
+        }
+      }
+    },
+    "duplicateRows": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "measures": {
+      "type": "array",
+      "minItems": 0,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/measure"
+      }
+    },
+    "anomalies": {
+      "type": "array",
+      "minItems": 0,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "field",
+          "code",
+          "count",
+          "evidenceRef"
+        ],
+        "properties": {
+          "field": {
+            "$ref": "#/$defs/text"
+          },
+          "code": {
+            "enum": [
+              "REQUIRED",
+              "TYPE",
+              "FORMAT",
+              "ENUM",
+              "UNRESOLVED_CODE"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "evidenceRef": {
+            "$ref": "#/$defs/text"
+          }
+        }
+      }
+    },
+    "blocks": {
+      "type": "array",
+      "minItems": 0,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "code",
+          "evidenceRef"
+        ],
+        "properties": {
+          "code": {
+            "enum": [
+              "INCOMPATIBLE_DRIFT",
+              "UNUSABLE_IDENTITY",
+              "OBLIGATION_FAILED",
+              "QUALITY_FAILED"
+            ]
+          },
+          "evidenceRef": {
+            "$ref": "#/$defs/text"
+          }
+        }
+      }
+    },
+    "reviews": {
+      "type": "array",
+      "minItems": 0,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/review"
+      }
+    },
+    "results": {
+      "type": "array",
+      "minItems": 0,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/obligationResult"
+      }
+    },
+    "pendingSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "codes",
+        "occurrences"
+      ],
+      "properties": {
+        "codes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "occurrences": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "const": "COMPLETE"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "blocks": {
+            "maxItems": 0
+          },
+          "duplicateRows": {
+            "const": 0
+          },
+          "results": {
+            "items": {
+              "properties": {
+                "status": {
+                  "const": "PASS"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "const": "BLOCKED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "blocks": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "lot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scope",
+        "bundleHash",
+        "revision",
+        "partitionKey",
+        "lotId",
+        "ingestionRunId",
+        "sequenceNo",
+        "baseVisibleHash"
+      ],
+      "properties": {
+        "scope": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tenant",
+            "sourceId",
+            "typeCode",
+            "bundleRef",
+            "bundleVersion"
+          ],
+          "properties": {
+            "tenant": {
+              "$ref": "#/$defs/text"
+            },
+            "sourceId": {
+              "$ref": "#/$defs/text"
+            },
+            "typeCode": {
+              "$ref": "#/$defs/text"
+            },
+            "bundleRef": {
+              "$ref": "#/$defs/text"
+            },
+            "bundleVersion": {
+              "$ref": "#/$defs/text"
+            }
+          }
+        },
+        "bundleHash": {
+          "$ref": "#/$defs/hash"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "partitionKey": {
+          "$ref": "#/$defs/text"
+        },
+        "lotId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "ingestionRunId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "sequenceNo": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "baseVisibleHash": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/hash"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "text": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "measure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "observations",
+        "missing",
+        "distinct",
+        "distribution",
+        "coverage"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/text"
+        },
+        "observations": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "missing": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "distinct": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "distribution": {
+          "type": "array",
+          "minItems": 0,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "bucketHash",
+              "count"
+            ],
+            "properties": {
+              "bucketHash": {
+                "$ref": "#/$defs/hash"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          }
+        },
+        "coverage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "matched",
+            "unmatched",
+            "ambiguous",
+            "matchedRows",
+            "unmatchedRows",
+            "ambiguousRows"
+          ],
+          "properties": {
+            "matched": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "unmatched": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "ambiguous": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "matchedRows": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "unmatchedRows": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "ambiguousRows": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          }
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "field",
+        "reason",
+        "distinctRef",
+        "distinctHash",
+        "originalRef",
+        "lineageId",
+        "action"
+      ],
+      "properties": {
+        "field": {
+          "$ref": "#/$defs/text"
+        },
+        "reason": {
+          "enum": [
+            "LIST_MISSING",
+            "LIST_CHANGED",
+            "UNRESOLVED_CODE"
+          ]
+        },
+        "distinctRef": {
+          "$ref": "#/$defs/text"
+        },
+        "distinctHash": {
+          "$ref": "#/$defs/hash"
+        },
+        "originalRef": {
+          "$ref": "#/$defs/text"
+        },
+        "lineageId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "action": {
+          "const": "THS_REVIEW"
+        }
+      }
+    },
+    "obligationResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ruleHash",
+        "status",
+        "evidenceRef"
+      ],
+      "properties": {
+        "ruleHash": {
+          "$ref": "#/$defs/hash"
+        },
+        "status": {
+          "enum": [
+            "PASS",
+            "FAIL"
+          ]
+        },
+        "evidenceRef": {
+          "$ref": "#/$defs/text"
+        }
+      }
+    },
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+    },
+    "iri": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+    },
+    "manifestItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "handoffId",
+        "lineageId",
+        "payloadHash",
+        "typeCode",
+        "sourceObjectId"
+      ],
+      "properties": {
+        "handoffId": {
+          "$ref": "#/$defs/text"
+        },
+        "lineageId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "payloadHash": {
+          "$ref": "#/$defs/hash"
+        },
+        "typeCode": {
+          "$ref": "#/$defs/text"
+        },
+        "sourceObjectId": {
+          "$ref": "#/$defs/text"
+        }
+      }
+    },
+    "lotHandoff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "lot",
+        "item",
+        "payload"
+      ],
+      "properties": {
+        "contract": {
+          "const": "ouf.lot-handoff.v1"
+        },
+        "lot": {
+          "$ref": "#/$defs/lot"
+        },
+        "item": {
+          "$ref": "#/$defs/manifestItem"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[\\s\\S]*$": {}
+          },
+          "minProperties": 1,
+          "properties": {
+            "codeResolutions": {
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[\\s\\S]*$": {
+                  "oneOf": [
+                    {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "contract",
+                            "field",
+                            "propertyIri",
+                            "ruleId",
+                            "ruleVersion",
+                            "ruleHash",
+                            "original",
+                            "referenceDate",
+                            "status",
+                            "iri"
+                          ],
+                          "properties": {
+                            "contract": {
+                              "const": "ouf.codelist.value.v1"
+                            },
+                            "field": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "propertyIri": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+                            },
+                            "ruleId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+                            },
+                            "ruleVersion": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            },
+                            "ruleHash": {
+                              "type": "string",
+                              "pattern": "^sha256:[0-9a-f]{64}$"
+                            },
+                            "original": {
+                              "oneOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "integer"
+                                },
+                                {
+                                  "type": "boolean"
+                                }
+                              ]
+                            },
+                            "referenceDate": {
+                              "type": "string",
+                              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                            },
+                            "status": {
+                              "const": "resolved"
+                            },
+                            "iri": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+                            }
+                          }
+                        },
+                        {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "required": [
+                            "contract",
+                            "field",
+                            "propertyIri",
+                            "ruleId",
+                            "ruleVersion",
+                            "ruleHash",
+                            "original",
+                            "referenceDate",
+                            "status",
+                            "reason"
+                          ],
+                          "properties": {
+                            "contract": {
+                              "const": "ouf.codelist.value.v1"
+                            },
+                            "field": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "propertyIri": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+                            },
+                            "ruleId": {
+                              "type": "string",
+                              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+                            },
+                            "ruleVersion": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            },
+                            "ruleHash": {
+                              "type": "string",
+                              "pattern": "^sha256:[0-9a-f]{64}$"
+                            },
+                            "original": {
+                              "oneOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "integer"
+                                },
+                                {
+                                  "type": "boolean"
+                                }
+                              ]
+                            },
+                            "referenceDate": {
+                              "oneOf": [
+                                {
+                                  "type": "string",
+                                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "status": {
+                              "const": "unresolved"
+                            },
+                            "reason": {
+                              "enum": [
+                                "REFERENCE_DATE_MISSING",
+                                "REFERENCE_DATE_INVALID",
+                                "RULE_OUT_OF_PERIOD",
+                                "INVALID_CODE_FORMAT",
+                                "LOCAL_MAPPING_MISSING",
+                                "CODE_NOT_FOUND",
+                                "LEVEL_MISMATCH",
+                                "CONCEPT_NOT_YET_VALID",
+                                "CONCEPT_EXPIRED",
+                                "DESCRIPTION_MISSING",
+                                "DESCRIPTION_MISMATCH",
+                                "NORMALIZATION_COLLISION",
+                                "AMBIGUOUS_CODE"
+                              ]
+                            }
+                          },
+                          "oneOf": [
+                            {
+                              "properties": {
+                                "reason": {
+                                  "enum": [
+                                    "REFERENCE_DATE_MISSING",
+                                    "REFERENCE_DATE_INVALID"
+                                  ]
+                                },
+                                "referenceDate": {
+                                  "type": "null"
+                                }
+                              }
+                            },
+                            {
+                              "properties": {
+                                "reason": {
+                                  "enum": [
+                                    "RULE_OUT_OF_PERIOD",
+                                    "INVALID_CODE_FORMAT",
+                                    "LOCAL_MAPPING_MISSING",
+                                    "CODE_NOT_FOUND",
+                                    "LEVEL_MISMATCH",
+                                    "CONCEPT_NOT_YET_VALID",
+                                    "CONCEPT_EXPIRED",
+                                    "DESCRIPTION_MISSING",
+                                    "DESCRIPTION_MISMATCH",
+                                    "NORMALIZATION_COLLISION",
+                                    "AMBIGUOUS_CODE"
+                                  ]
+                                },
+                                "referenceDate": {
+                                  "type": "string",
+                                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "contract",
+                              "field",
+                              "propertyIri",
+                              "ruleId",
+                              "ruleVersion",
+                              "ruleHash",
+                              "original",
+                              "referenceDate",
+                              "status",
+                              "iri"
+                            ],
+                            "properties": {
+                              "contract": {
+                                "const": "ouf.codelist.value.v1"
+                              },
+                              "field": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "propertyIri": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+                              },
+                              "ruleId": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+                              },
+                              "ruleVersion": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              "ruleHash": {
+                                "type": "string",
+                                "pattern": "^sha256:[0-9a-f]{64}$"
+                              },
+                              "original": {
+                                "oneOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "boolean"
+                                  }
+                                ]
+                              },
+                              "referenceDate": {
+                                "type": "string",
+                                "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                              },
+                              "status": {
+                                "const": "resolved"
+                              },
+                              "iri": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+                              }
+                            }
+                          },
+                          {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "contract",
+                              "field",
+                              "propertyIri",
+                              "ruleId",
+                              "ruleVersion",
+                              "ruleHash",
+                              "original",
+                              "referenceDate",
+                              "status",
+                              "reason"
+                            ],
+                            "properties": {
+                              "contract": {
+                                "const": "ouf.codelist.value.v1"
+                              },
+                              "field": {
+                                "type": "string",
+                                "minLength": 1
+                              },
+                              "propertyIri": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+                              },
+                              "ruleId": {
+                                "type": "string",
+                                "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+                              },
+                              "ruleVersion": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 9007199254740991
+                              },
+                              "ruleHash": {
+                                "type": "string",
+                                "pattern": "^sha256:[0-9a-f]{64}$"
+                              },
+                              "original": {
+                                "oneOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "integer"
+                                  },
+                                  {
+                                    "type": "boolean"
+                                  }
+                                ]
+                              },
+                              "referenceDate": {
+                                "oneOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "status": {
+                                "const": "unresolved"
+                              },
+                              "reason": {
+                                "enum": [
+                                  "REFERENCE_DATE_MISSING",
+                                  "REFERENCE_DATE_INVALID",
+                                  "RULE_OUT_OF_PERIOD",
+                                  "INVALID_CODE_FORMAT",
+                                  "LOCAL_MAPPING_MISSING",
+                                  "CODE_NOT_FOUND",
+                                  "LEVEL_MISMATCH",
+                                  "CONCEPT_NOT_YET_VALID",
+                                  "CONCEPT_EXPIRED",
+                                  "DESCRIPTION_MISSING",
+                                  "DESCRIPTION_MISMATCH",
+                                  "NORMALIZATION_COLLISION",
+                                  "AMBIGUOUS_CODE"
+                                ]
+                              }
+                            },
+                            "oneOf": [
+                              {
+                                "properties": {
+                                  "reason": {
+                                    "enum": [
+                                      "REFERENCE_DATE_MISSING",
+                                      "REFERENCE_DATE_INVALID"
+                                    ]
+                                  },
+                                  "referenceDate": {
+                                    "type": "null"
+                                  }
+                                }
+                              },
+                              {
+                                "properties": {
+                                  "reason": {
+                                    "enum": [
+                                      "RULE_OUT_OF_PERIOD",
+                                      "INVALID_CODE_FORMAT",
+                                      "LOCAL_MAPPING_MISSING",
+                                      "CODE_NOT_FOUND",
+                                      "LEVEL_MISMATCH",
+                                      "CONCEPT_NOT_YET_VALID",
+                                      "CONCEPT_EXPIRED",
+                                      "DESCRIPTION_MISSING",
+                                      "DESCRIPTION_MISMATCH",
+                                      "NORMALIZATION_COLLISION",
+                                      "AMBIGUOUS_CODE"
+                                    ]
+                                  },
+                                  "referenceDate": {
+                                    "type": "string",
+                                    "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                                  }
+                                }
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "minItems": 1
+                    }
+                  ]
+                }
+              },
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+              },
+              "minProperties": 1
+            },
+            "canonicalPayload": {
+              "type": "object",
+              "additionalProperties": false,
+              "patternProperties": {
+                "^[\\s\\S]*$": {}
+              }
+            }
+          },
+          "dependentRequired": {
+            "codeResolutions": [
+              "canonicalPayload"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

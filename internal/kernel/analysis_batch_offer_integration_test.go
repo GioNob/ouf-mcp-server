@@ -237,7 +237,7 @@ func TestBatchPostgresResumeFromAnalysisID(t *testing.T) {
 		t.Fatal("STATUS next did not direct the caller to the current offer", next)
 	}
 	first := resumedItems[0].(nextstep.Object)
-	if examples := first["examples"].([]any); len(examples) != 2 || examples[0] != "street fixture" || examples[1] != true {
+	if examples := first["examples"].([]any); len(examples) != 0 {
 		t.Fatal("invalid projection of permitted examples", examples)
 	}
 	if examples := resumedItems[1].(nextstep.Object)["examples"].([]any); len(examples) != 0 {

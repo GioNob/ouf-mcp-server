@@ -49,8 +49,7 @@ func unitProblem(p *orchestration.Problem, body []byte) *mcp.CallToolResult {
 	return errorResult(p.Code, false)
 }
 
-// The tabular UNIT view shows a compact profile. An explicit distinct-values
-// continuation retains its existing owner contract.
+// Preview exposes only the structure and aggregate counts.
 func projectUnitPreview(args, body []byte) ([]byte, error) {
 	return projectSchemaPreview(args, body, false)
 }
@@ -62,6 +61,9 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	}
 	if json.Unmarshal(args, &q) != nil {
 		return nil, analysis.ErrInvalid
+	}
+	if q.DistinctValuesCursor != "" {
+		return nil, analysis.ErrCursor
 	}
 	if q.View == "GEOMETRY" {
 		return projectGeometryPreview(body, q.ProfileID, q.UnitRef, q.Limit)
@@ -140,7 +142,7 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 			params = map[string]any{"api": unitFields(source["api"], "collection schemaVersion fieldsSha256 deltaMode pageSize")}
 		}
 		out["readParameters"] = params
-		field, keys = "columns", "ordinal name nativeType dataType baseType nullable distinctCount distinctValues distinctValuesComplete distinctValuesCursor role"
+		field, keys = "columns", "ordinal name nativeType dataType baseType nullable distinctCount role"
 		if api {
 			keys = "ordinal name nativeType dataType baseType nullable role"
 			out["recordCount"] = nil
@@ -157,12 +159,13 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	if *meta.HasMore && (len(rows) == 0 || meta.NextOffset == nil || *meta.NextOffset != end) {
 		return nil, analysis.ErrProfile
 	}
-	if field == "columns" && q.DistinctValuesCursor == "" {
+
+	if field == "columns" {
 		if meta.Offset == nil || *meta.Offset != q.Offset || len(rows) == 0 || end > meta.ColumnCount || meta.ColumnCount > 1024 || *meta.HasMore != (end < meta.ColumnCount) {
 			return nil, analysis.ErrProfile
 		}
 	}
-	compact := !api && q.View == "UNIT" && analysis.FileBatchUnit(q.UnitRef) && q.DistinctValuesCursor == "" && analysis.FileUnitBatchEnabled()
+	compact := !api && q.View == "UNIT" && analysis.FileBatchUnit(q.UnitRef) && analysis.FileUnitBatchEnabled()
 	if api && manifest.RowModelEnabled() && q.PracticeRef != "" && q.View == "UNIT" {
 		compact = true
 		rows = rows[:min(len(rows), analysis.BatchMaxItems)]
@@ -200,11 +203,7 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 					row[key] = batchTextPrefix(value, 160)
 				}
 			}
-			if !api {
-				if examples := analysis.PreviewExamples(obj, item.(map[string]any), 5); len(examples) != 0 {
-					row["examples"] = examples
-				}
-			}
+
 		}
 		rows[i] = row
 	}
@@ -229,11 +228,7 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 				return raw, err
 			}
 			if len(rows) == 1 {
-				row := rows[0].(map[string]any)
-				_, examples := row["examples"]
-				_, keyDetails := out["keys"]
-				if examples || keyDetails {
-					delete(row, "examples")
+				if _, ok := out["keys"]; ok {
 					delete(out, "keys")
 					continue
 				}

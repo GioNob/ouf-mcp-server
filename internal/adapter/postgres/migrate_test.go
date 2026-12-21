@@ -54,6 +54,8 @@ func TestMigrationHistory(t *testing.T) {
 		"a8957517f23c86e5331298f3808e011de435046e8f0e35bebe22f3357f00da9a",
 		// 034: proposals of a practice (voce 110).
 		"530fb3abe96f4d2fe4f978db9cf7e62341e2de0309ad447c6ff6f3e4915ed1bd",
+		// 035: safe historical batch projections.
+		"f8c27650cfd18612f61d9de8e0925e9cb5d50fec8975da158ace99fb439b8906",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")

@@ -1,0 +1,26 @@
+{
+  "descriptor": {
+    "valueMapRef": "urn:ouf:test:map@00000000-0000-4000-8000-000000000001",
+    "revisionId": "00000000-0000-4000-8000-000000000003",
+    "targetVocabulary": "urn:ouf:test:s@00000000-0000-4000-8000-000000000001",
+    "definition": {
+      "targetVocabulary": "urn:ouf:test:s@00000000-0000-4000-8000-000000000001",
+      "entries": [
+        {
+          "code": "X-A",
+          "concept": "urn:ouf:test:k1"
+        }
+      ]
+    },
+    "definitionSha256": "338cb7b21f97bb21c171428b717723425e934b6977656a630fa4e987a864d0dd"
+  },
+  "input": "X-A",
+  "expected": "urn:ouf:test:k1",
+  "reject": [
+    {
+      "path": "/descriptor/definition/kind",
+      "set": "INDEX_REF",
+      "error": "schema"
+    }
+  ]
+}

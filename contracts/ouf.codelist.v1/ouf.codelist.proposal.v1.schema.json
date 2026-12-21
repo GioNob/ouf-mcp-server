@@ -1,0 +1,320 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ouf:contract:codelist:proposal:v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "field",
+    "node",
+    "propertyIri",
+    "rangeIri",
+    "schemeIri",
+    "match",
+    "normalization",
+    "validity",
+    "dependsOn"
+  ],
+  "properties": {
+    "contract": {
+      "const": "ouf.codelist.proposal.v1"
+    },
+    "field": {
+      "type": "string",
+      "minLength": 1
+    },
+    "node": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,95}$"
+    },
+    "propertyIri": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+    },
+    "rangeIri": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+    },
+    "schemeIri": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+    },
+    "match": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "criterion"
+          ],
+          "properties": {
+            "criterion": {
+              "const": "NOTATION"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "criterion",
+            "level"
+          ],
+          "properties": {
+            "criterion": {
+              "const": "NOTATION_LEVEL"
+            },
+            "level": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "criterion",
+            "descriptionField",
+            "labelPolicy",
+            "language"
+          ],
+          "properties": {
+            "criterion": {
+              "const": "PAIR"
+            },
+            "descriptionField": {
+              "type": "string",
+              "minLength": 1
+            },
+            "labelPolicy": {
+              "const": "PREF_OR_ALT"
+            },
+            "language": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "criterion",
+            "localMapRef",
+            "localMapHash"
+          ],
+          "properties": {
+            "criterion": {
+              "const": "LOCAL_MAP"
+            },
+            "localMapRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+            },
+            "localMapHash": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          }
+        }
+      ]
+    },
+    "normalization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "spaces": {
+          "enum": [
+            "PRESERVE",
+            "TRIM_ASCII",
+            "COLLAPSE_ASCII"
+          ]
+        },
+        "case": {
+          "enum": [
+            "PRESERVE",
+            "UPPER_ASCII",
+            "LOWER_ASCII"
+          ]
+        },
+        "leadingZeros": {
+          "enum": [
+            "PRESERVE",
+            "PAD_LEFT",
+            "STRIP"
+          ]
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "dependentRequired": {
+        "width": [
+          "leadingZeros"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "leadingZeros": {
+                "const": "PAD_LEFT"
+              }
+            },
+            "required": [
+              "leadingZeros"
+            ]
+          },
+          "then": {
+            "required": [
+              "width"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "width"
+            ]
+          },
+          "then": {
+            "properties": {
+              "leadingZeros": {
+                "const": "PAD_LEFT"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "validity": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "clock",
+            "field"
+          ],
+          "properties": {
+            "clock": {
+              "const": "FIELD_DATE"
+            },
+            "field": {
+              "type": "string",
+              "minLength": 1
+            },
+            "from": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "until": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "clock"
+          ],
+          "properties": {
+            "clock": {
+              "const": "OBSERVED_AT"
+            },
+            "from": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "until": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "clock",
+            "date"
+          ],
+          "properties": {
+            "clock": {
+              "const": "FIXED_DATE"
+            },
+            "date": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+            },
+            "from": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "until": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "dependsOn": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "minItems": 0,
+      "uniqueItems": true
+    }
+  }
+}

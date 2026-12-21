@@ -21,6 +21,9 @@ func (b *CSVBinding) role(d TableDisposition, field CSVField) csvColumnRole {
 	if field.Target != nil {
 		return csvLocalKey
 	}
+	if c := d.Preferred; c != nil && c.Codelist != nil && c.Codelist.Hypothesis() && c.Verdict == "FIT" {
+		return csvToApprove
+	}
 	resolved, published := b.csvColumn(d)
 	if published {
 		return csvPublished

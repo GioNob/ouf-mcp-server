@@ -419,7 +419,7 @@ func runNextCSV(t *testing.T, injectRefusals bool) {
 	profile := maps.Clone(real[2].Input)
 	var columns []railObject
 	for _, name := range f.ProfileColumns {
-		columns = append(columns, railObject{"name": name, "distinctValuesComplete": true})
+		columns = append(columns, railObject{"name": name})
 	}
 	profile["columns"], profile["format"], profile["rowCount"] = columns, "CSV", 13
 	profile["sizeBytes"] = 4096
