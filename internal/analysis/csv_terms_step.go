@@ -458,7 +458,7 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 	bad := item.Disposition.Preferred != nil && (item.Disposition.Preferred.TermRef == j.Unverifiable ||
 		slices.ContainsFunc(item.Disposition.Preferred.Terms, func(term CSVTerm) bool { return term.SemanticID == j.Unverifiable }))
 	if j.CatalogDiscovery && (bad || item.Disposition.Preferred == nil && csvCatalogSearchable(d, j.Command.Reading, item)) {
-		j.beginCatalogSearch(d, item)
+		j.beginCatalogSearch(d, item, items...)
 		return nil
 	}
 	if options := d.linkedOptions(j.Command.Reading, items[j.Index]); len(options) > 0 {
@@ -472,7 +472,7 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 	}
 	if !fit {
 		if j.CatalogDiscovery && j.NeedsTerm(item) {
-			j.beginCatalogSearch(d, item)
+			j.beginCatalogSearch(d, item, items...)
 			return nil
 		}
 		j.transitionTerms(noFit)

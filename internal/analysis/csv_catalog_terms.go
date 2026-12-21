@@ -113,6 +113,7 @@ type csvCatalogFrontier struct {
 	Ordinal                          int
 	Root, Destination, Column        string
 	Queries, Targets                 []string
+	LeafQueries                      []string
 	Queue                            []csvCatalogPath
 	Probes                           []csvCatalogProbe
 	Ancestors                        map[string][]string
@@ -139,7 +140,7 @@ func csvCatalogSearchable(d TableDraft, reading CSVReading, item TableReviewItem
 		reading.Fields[item.Name].Target == nil
 }
 
-func (j *CSVTerms) beginCatalogSearch(d TableDraft, item TableReviewItem) {
+func (j *CSVTerms) beginCatalogSearch(d TableDraft, item TableReviewItem, columns ...TableReviewItem) {
 	if j.CatalogDepth == 0 {
 		j.CatalogDepth = csvCatalogDefaultDepth
 		if depth, err := strconv.Atoi(os.Getenv("OUF_MCP_CSV_LINK_MAX_DEPTH")); err == nil && depth >= 1 && depth <= csvCatalogDefaultDepth {
@@ -155,6 +156,22 @@ func (j *CSVTerms) beginCatalogSearch(d TableDraft, item TableReviewItem) {
 		query := tablePrefix(NormalizeBatchIntent(raw), 256)
 		if query != "" && !slices.ContainsFunc(f.Queries, func(s string) bool { return strings.EqualFold(s, query) }) {
 			f.Queries = append(f.Queries, query)
+		}
+	}
+	// A compound intent may start with another column's heading. Reuse
+	// its published wording only for the value on a linked subject.
+	for _, other := range columns {
+		heading := strings.ToLower(NormalizeBatchIntent(ColumnIntent(other.Name)))
+		if heading == "" || other.Name == item.Name || !slices.ContainsFunc(f.Queries, func(q string) bool {
+			return strings.HasPrefix(strings.ToLower(q), heading+" ")
+		}) {
+			continue
+		}
+		for _, raw := range other.Search.onCSVCatalog(d.Start.CSV.Pin).SearchedIntents {
+			q := tablePrefix(NormalizeBatchIntent(raw), 256)
+			if q != "" && !strings.Contains(q, " ") && !slices.Contains(f.Queries, q) && !slices.Contains(f.LeafQueries, q) {
+				f.LeafQueries = append(f.LeafQueries, q)
+			}
 		}
 	}
 	if node := j.Command.Reading.Fields[item.Name].Node; node != "" && node != "record" {
@@ -208,11 +225,18 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 		return nil
 	}
 	current := f.Queue[f.Head]
+	// Matching object properties supply bridge domains. Expanding their
+	// generic ancestors as free text fans out to unrelated branches.
+	targeted := len(f.Targets) > 0 && slices.ContainsFunc(f.Seeds, csvCatalogTerm.relation)
 	if f.Probe == 0 {
 		leaf := f.Destination == "" || f.Destination == current.Class
 		f.Probes = nil
 		if leaf && (f.Direct || len(current.Hops) > 0) {
-			for _, q := range f.Queries {
+			queries := f.Queries
+			if len(current.Hops) > 0 {
+				queries = slices.Concat(queries, f.LeafQueries)
+			}
+			for _, q := range queries {
 				f.Probes = append(f.Probes, csvCatalogProbe{Query: q, Type: "PROPERTY", Domain: current.Class})
 			}
 		}
@@ -222,9 +246,11 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 			for _, q := range f.Queries {
 				f.Probes = append(f.Probes, csvCatalogProbe{Query: q, Domain: current.Class})
 			}
-			f.Probes = append(f.Probes, csvCatalogProbe{Query: csvCatalogQuery(current.Class), Domain: current.Class})
-			for _, via := range f.Ancestors[current.Class] {
-				f.Probes = append(f.Probes, csvCatalogProbe{Query: csvCatalogQuery(via), Domain: current.Class})
+			if !targeted {
+				f.Probes = append(f.Probes, csvCatalogProbe{Query: csvCatalogQuery(current.Class), Domain: current.Class})
+				for _, via := range f.Ancestors[current.Class] {
+					f.Probes = append(f.Probes, csvCatalogProbe{Query: csvCatalogQuery(via), Domain: current.Class})
+				}
 			}
 			for _, target := range f.Targets {
 				if !current.contains(f.Root, target) {
@@ -251,7 +277,7 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 			continue
 		}
 		j.rememberCatalogTerm(term)
-		if via := term.inheritedVia(current.Class); via != "" && !slices.Contains(f.Ancestors[current.Class], via) {
+		if via := term.inheritedVia(current.Class); !targeted && via != "" && !slices.Contains(f.Ancestors[current.Class], via) {
 			if f.Ancestors == nil {
 				f.Ancestors = map[string][]string{}
 			}
@@ -263,7 +289,7 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 				}
 			}
 		}
-		if probe.Type == "PROPERTY" && term.literal() {
+		if probe.Type == "PROPERTY" && term.literal() && !term.relation() {
 			pub := term.publication()
 			j.addCatalogOption(current.Hops, TableWorkOption{TermRef: pub.SemanticID, Publication: &pub}, n+f.Probe*csvCatalogPage)
 		} else if probe.Type == "" && term.relation() {
@@ -342,7 +368,8 @@ func (j *CSVTerms) rememberCatalogTerm(t csvCatalogTerm) {
 }
 
 func csvCatalogQuery(iri string) string {
-	if len([]rune(iri)) <= 256 {
+	// Shared URL trigrams can saturate a page. Keep exact IRIs in filters.
+	if !strings.Contains(iri, "://") && len([]rune(iri)) <= 256 {
 		return iri
 	}
 	if local := iri[strings.LastIndexAny(iri, "/#:")+1:]; local != "" {
