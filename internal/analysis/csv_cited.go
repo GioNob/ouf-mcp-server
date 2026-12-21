@@ -38,13 +38,19 @@ func (d TableDraft) citedPlan(ref CSVReading, items []TableReviewItem, prev *CSV
 	if j := d.Terms; j != nil {
 		plans = append(plans, &j.Command.Reading)
 		if !j.Active() {
-			if now := d.CSVCorrection(items, prev).Terms; now != nil {
+			// A correction can detach excluded fields from the saved plan.
+			correction := d.CSVCorrection(items, prev)
+			plans = append(plans, correction.CSVPlan)
+			if now := correction.Terms; now != nil {
 				plans = append(plans, now.PlanOption)
 			}
 		}
 	}
 	if prev != nil {
 		plans = append(plans, prev.Reading)
+		if d.Terms == nil && prev.State == "CHANGES_REQUESTED" {
+			plans = append(plans, d.WithCSVReviewCorrection(items, *prev).CSVPlan)
+		}
 		if c := prev.nodeChoices(d, items); c != nil {
 			plans = append(plans, c.Separate, c.Property)
 		}

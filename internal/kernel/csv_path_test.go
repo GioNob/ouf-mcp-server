@@ -353,6 +353,14 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 					}
 					tool := opt["tool"].(string)
 					args := opt["arguments"].(obj)
+					if step["reasonCode"] == "CSV_PLAN_REQUIRED" && opt["action"] == "WAIT_FOR_HUMAN" && args["rowAction"] == "PROPOSE" {
+						draft := body["tableDraft"].(obj)
+						if args["commandKey"] != draft["proposalKey"] || args["csvPlan"] != nil {
+							t.Fatal("invalid plan request", opt)
+						}
+						name := draft["items"].([]any)[0].(obj)["name"]
+						args["csvPlan"] = obj{"grain": "unit", "reason": "Identità della riga", "key": []any{name}}
+					}
 					if opt["intentHint"] != nil {
 						raw, _ := json.Marshal(args)
 						args = nil
@@ -483,7 +491,8 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 						reading["grain"] = "record"
 						reading["answer"] = "Precisato il significato della riga."
 					}
-					step = obj{"tool": "source.analysis.decide", "arguments": obj{"analysisId": body["analysisId"], "expectedRevision": body["revision"], "commandKey": draft["proposalKey"], "rowAction": "PROPOSE", "csvPlan": reading}}
+					step = options[0].(obj)
+					step["arguments"].(obj)["csvPlan"] = reading
 					if !feedback && !search {
 						other := class
 						other.SemanticID += "Other"

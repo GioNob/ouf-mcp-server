@@ -444,11 +444,15 @@ func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 		switch step["action"] {
 		case "BLOCKED":
 			options, _ := step["alternatives"].([]any)
-			if step["reasonCode"] == "CSV_PLAN_REQUIRED" && options[0].(obj)["tool"] != "source.analysis.decide" && composed < 2 {
+			if step["reasonCode"] == "CSV_PLAN_REQUIRED" && options[0].(obj)["action"] == "WAIT_FOR_HUMAN" && composed < 2 {
 				composed++
 				draft := body["tableDraft"].(obj)
-				step = obj{"tool": "source.analysis.decide", "arguments": obj{"analysisId": id, "expectedRevision": body["revision"], "commandKey": draft["proposalKey"], "rowAction": "PROPOSE",
-					"csvPlan": plan}}
+				step = options[0].(obj)
+				args := step["arguments"].(obj)
+				if args["commandKey"] != draft["proposalKey"] {
+					t.Fatal("inconsistent proposal key")
+				}
+				args["csvPlan"] = plan
 				continue
 			}
 			if step["actor"] != "AGENT" || len(options) == 0 || options[0].(obj)["tool"] != "source.analysis.decide" {
@@ -767,4 +771,86 @@ func (o *journeyOwner) fit(property string, context json.RawMessage) nextstep.Ob
 		triple("ASSERTED_PROPERTY_TYPE", "http://www.w3.org/1999/02/22-rdf-syntax-ns#type", "http://www.w3.org/2002/07/owl#DatatypeProperty"),
 	}
 	return out
+}
+
+func TestCSVProposalAfterExclusionAndExpiredCursor(t *testing.T) {
+	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, analysis.FileUnitBatchSetting} {
+		t.Setenv(k, "true")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		type obj = nextstep.Object
+		table := newJourney(t, "tutti", 12)
+		d := &table.store.draft
+		item := &table.store.items[2]
+		item.Disposition = analysis.TableDisposition{Kind: "OPEN"}
+		item.Search.Reformulations = analysis.MaxColumnReformulations
+		plan := analysis.CSVReading{Grain: "Sede", Reason: strings.Repeat("motivo ", 100), Key: []string{"codice"}, Fields: map[string]analysis.CSVField{
+			"codice":  {Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)},
+			item.Name: {DependsOn: []string{"campo_0"}, Reason: "dipendenza"},
+		}}
+		old := uuid.NewString()
+		d.Terms = &analysis.CSVTerms{Stage: "CHANGE", Reason: "NO_FIT_CANDIDATE", Index: item.Ordinal, Started: time.Now(), Serial: 1, RowClass: d.RowClass.ClassRef,
+			Command: analysis.CSVCommand{AnalysisID: table.id, ExpectedRevision: d.Revision, Action: "PROPOSE", Reading: plan, CommandKey: old}}
+		session := table.connect(t)
+		defer session.Close()
+		contract := nextContract(t)
+		call := func(step obj, failure bool) (obj, obj) {
+			t.Helper()
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: step["tool"].(string), Arguments: step["arguments"]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			body := ownerObject(res)
+			if res.IsError != failure {
+				t.Fatalf("unexpected result: %v", body)
+			}
+			if failure {
+				return body, body["next"].(obj)
+			}
+			return body, checkNext(t, contract, res)
+		}
+		read := func(step obj, code string) obj {
+			t.Helper()
+			for page := 0; page < 20; page++ {
+				body, next := call(step, false)
+				if next["reasonCode"] == code {
+					opt := next["alternatives"].([]any)[0].(obj)
+					args := opt["arguments"].(obj)
+					if code == "CSV_PLAN_REQUIRED" && (page == 0 || opt["action"] != "CALL_TOOL" || args["rowAction"] != "PROPOSE" || args["commandKey"] != body["tableDraft"].(obj)["proposalKey"]) {
+						t.Fatal(page, next)
+					}
+					return opt
+				}
+				if next["tool"] != "source.analysis.read" {
+					t.Fatal(next)
+				}
+				step = next
+			}
+			t.Fatal("pagination loop")
+			return nil
+		}
+		exclude := read(obj{"tool": "source.analysis.read", "arguments": obj{"analysisId": table.id, "view": "TABLE_DRAFT"}}, "NO_FIT_CANDIDATE")
+		_, next := call(exclude, false)
+		if item.Disposition.Kind != "EXCLUDE" {
+			t.Fatal(exclude)
+		}
+		first := read(next, "CSV_PLAN_REQUIRED")
+		// A stale citation conflicts without advancing the draft revision.
+		args := first["arguments"].(obj)
+		args["csvPlan"].(obj)["reason"] = "sha256:" + strings.Repeat("0", 64)
+		body, next := call(first, true)
+		if body["code"] != "ANALYSIS_REVISION_CONFLICT" || next["reasonCode"] != "ANALYSIS_CURSOR_EXPIRED" {
+			t.Fatal(body)
+		}
+		retry := read(next, "CSV_PLAN_REQUIRED")
+		key := retry["arguments"].(obj)["commandKey"].(string)
+		if uuid.MustParse(key).Version() != 4 || key == old || key == args["commandKey"] || key == exclude["arguments"].(obj)["commandKey"] {
+			t.Fatal("proposal key reused")
+		}
+		call(retry, false)
+		if d.Terms == nil || d.Terms.Command.CommandKey != key || len(d.Terms.Command.Reading.Fields[item.Name].DependsOn) != 0 {
+			t.Fatal("corrected plan not accepted")
+		}
+	})
 }

@@ -615,14 +615,22 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 			msg += " Per una colonna il servizio semantico ha rifiutato la valutazione, ma il catalogo non è cambiato: cerca un’altra proprietà o escludila."
 		}
 		const code = "CSV_PLAN_REQUIRED"
+		key := d.ProposalKey
+		if key == "" {
+			key = e.CSVPlanKey(d)
+		}
+		args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": key, "rowAction": "PROPOSE"}
 		if d.CSVPlan != nil {
 			const tool = "source.analysis.decide"
-			args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": e.CSVPlanKey(d), "rowAction": "PROPOSE", "csvPlan": d.CSVPlan.Offer()}
+			args["csvPlan"] = d.CSVPlan.Offer()
 			if e.Valid != nil && e.Valid(tool, args) {
 				return draftDecision(code, "Le colonne da chiarire sono risolte. Posso riprendere la stessa proposta con le scelte aggiornate.", e.draftClassSearch(d, []Object{alternative(tool, args, code, "Riprendi la proposta con la stessa chiave e le stesse scelte.")}, code))
 			}
+			delete(args, "csvPlan")
 		}
-		options := []Object{alternative("source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, code, "Rileggi le colonne se mancano elementi per decidere.")}
+		// As for local confirmation, expose the bound command without
+		// claiming it is callable before the interpretation is supplied.
+		options := []Object{{"action": "WAIT_FOR_HUMAN", "tool": "source.analysis.decide", "arguments": args, "reasonCode": code, "userMessage": "Completa csvPlan con il significato della riga e la chiave. Chiedi chiarimenti solo se necessario."}}
 		if len(search.Open) > 0 {
 			msg += " Posso anche cercare altre corrispondenze. Nella scheda vedrai quali colonne restano fuori e perché."
 			options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, search.Open))

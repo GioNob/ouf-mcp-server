@@ -18,6 +18,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -418,8 +419,15 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 			decision = d.WithCSVReviewCorrection(items, *prev)
 		}
 	}
+	// A refused proposal can leave the revision unchanged. Issue once per
+	// offer, before packing, so the draft and the command share one key.
+	if decision.Start.CSV != nil && decision.Phase == "DRAFT" {
+		decision.ProposalKey = uuid.NewString()
+	}
 	next := s.tableNext(ctx, decision)
-	if next["reasonCode"] == "CSV_PLAN_REQUIRED" || next["reasonCode"] == "CSV_TERM_PROOF_REQUIRED" {
+	if next["reasonCode"] == "CSV_PLAN_REQUIRED" {
+		d.ProposalKey = decision.ProposalKey
+	} else if next["reasonCode"] == "CSV_TERM_PROOF_REQUIRED" {
 		d.ProposalKey = s.engine(ctx).CSVPlanKey(d)
 	}
 	pageNext := func(p analysis.TableDraft) nextstep.Object {
