@@ -156,7 +156,7 @@ func testCSVCheckpoint(t *testing.T, access bool) {
 		d.CatalogHash = binding.Pin.Catalog.Hash[len("sha256:"):]
 		items := make([]analysis.TableReviewItem, len(model.Plan.Leaves))
 		for i, leaf := range model.Plan.Leaves {
-			items[i] = analysis.TableReviewItem{Ordinal: i, Name: leaf.Field, Disposition: analysis.TableDisposition{Kind: "PUBLISHED", Publication: &analysis.PublishedMatch{SemanticID: leaf.Target["propertyIri"].(string), RevisionID: uuid.NewString(), PublicationSetID: model.Catalog.PublicationSetID, SemanticVersion: "1"}}}
+			items[i] = analysis.TableReviewItem{Ordinal: i, Name: leaf.Field, AccessLabel: "RESTRICTED", Disposition: analysis.TableDisposition{Kind: "PUBLISHED", Publication: &analysis.PublishedMatch{SemanticID: leaf.Target["propertyIri"].(string), RevisionID: uuid.NewString(), PublicationSetID: model.Catalog.PublicationSetID, SemanticVersion: "1"}}}
 		}
 		reading := analysis.CSVReading{Grain: model.Plan.Grain, Key: []string{items[0].Name}, Reason: "Chiave."}
 		if manifest.CSVLocalKeyEnabled() {

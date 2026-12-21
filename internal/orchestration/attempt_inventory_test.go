@@ -364,12 +364,15 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.checkCSV":          `BatchStart csvAuthority csvPin`,
 	"analysis.Coordinator.CSVLoaded":         `CSVObserve CSVRevision*3 ReadBatchStart`, // Read only | TestCSVLoadedButReserved
 	"analysis.CSVRevision.AllReserved":       `CSVRevision`,
-	"analysis.Coordinator.CSVStep":           `Action*7 BatchStart BuildCSV CSVKeyPropertyError*6 CSVRevision*6 CSVSnapshot Code DecideAttempt*6 Decision Diagnosis*2 Due*8 Observation*5 OwnerObservation*5 Result*3 SaveCSV*5 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*2 csvCall*2 csvPin*3 deliverCSV mandateDecision ownerDecision`,
-	"analysis.CSVRevision.nodeChoices":       `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
-	"analysis.CSVRevision.verified":          `BatchStart CSVRevision`,
-	"analysis.CSVRevision.review":            `CSVRevision`,
-	"analysis.CSVRevision.reviewProgress":    `CSVRevision`,
-	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*21 DecideAttempt*3 Decision Diagnosis*5 Due*5 Observation*4 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*3 csvAttempt csvCall ownerDecision verifyTableMapping`,
+	// proposalVersion reads checkpoint versions only. CSVStep preserves Wait and
+	// rereads the snapshot to detect unchanged conflicts without replaying a write.
+	"analysis.proposalVersion":            `CSVRevision TableDraft`,
+	"analysis.Coordinator.CSVStep":        `Action*8 BatchStart BuildCSV CSVKeyPropertyError*6 CSVRevision*6 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis*2 Due*8 Observation*5 OwnerObservation*5 Result*3 SaveCSV*5 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*2 csvCall*2 csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.CSVRevision.nodeChoices":    `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
+	"analysis.CSVRevision.verified":       `BatchStart CSVRevision`,
+	"analysis.CSVRevision.review":         `CSVRevision`,
+	"analysis.CSVRevision.reviewProgress": `CSVRevision`,
+	"analysis.Coordinator.deliverCSV":     `Action*4 BatchMandateError CSVRevision*21 DecideAttempt*3 Decision Diagnosis*5 Due*5 Observation*4 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*3 csvAttempt csvCall ownerDecision verifyTableMapping`,
 
 	// Legacy profile and plan projection | TestAttemptDecisionBoundary
 	"analysis.SafeError":               `Action CSVKeyPropertyError Code DecisionFromError`,
@@ -531,8 +534,9 @@ var reviewedConsumers = map[string]string{
 	// CSV routing and safe inventory | TestCSVStartWithoutEnvironmentAndLostCreate/path
 	"kernel.workflowServer.loadConfirmedTableOnboarding": `batchReadFailure*4 batchStartForRead`,
 	"kernel.workflowServer.csvPage":                      `BatchStart CSVNext CSVRevision Due batchReadFailure tableMCPError*2`,
-	"kernel.workflowServer.csvStation":                   `BatchStart CSVKeyPropertyError CSVRevision CSVStep batchReadFailure tableMCPError`,
-	"kernel.workflowServer.csvResume":                    `Action DecisionFromError Observation Observed VerifyTableMandate batchStartForRead`,
+	// An unchanged conflict gets a safe manual block, with no local retry.
+	"kernel.workflowServer.csvStation": `BatchStart CSVKeyPropertyError CSVRevision CSVStep SafeError batchReadFailure*2 tableMCPError`,
+	"kernel.workflowServer.csvResume":  `Action DecisionFromError Observation Observed VerifyTableMandate batchStartForRead`,
 
 	// Separate discovery adoption protocol | TestSemanticAdoptionReceiptsReplayLossAndOwnerError
 	"kernel.callDiscoveryAdoption":        `Call Due*2 Observation*5 attachObservation governedCallErrorResult`,
