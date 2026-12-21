@@ -168,6 +168,7 @@ func (j *CSVTerms) beginCatalogSearch(d TableDraft, item TableReviewItem) {
 }
 
 func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search func(csvObject) ([]csvCatalogTerm, error)) error {
+	searchState := item.Search.onCSVCatalog(d.Start.CSV.Pin)
 	f := j.Frontier
 	if f == nil || f.Ordinal != item.Ordinal || f.Root != d.RowClass.ClassRef {
 		return ErrConflict
@@ -181,7 +182,7 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 		f.Seed++
 		f.SeedTruncated, f.Truncated = f.SeedTruncated || f.Truncated, false
 		for _, t := range terms {
-			if !t.literal() || !t.reviewable() || t.SemanticID == j.Unverifiable {
+			if !t.literal() || !t.reviewable() || t.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(t.SemanticID) {
 				continue
 			}
 			if !slices.ContainsFunc(f.Seeds, func(prop csvCatalogTerm) bool { return prop.SemanticID == t.SemanticID }) {
@@ -235,7 +236,7 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 		return err
 	}
 	for n, term := range terms {
-		if !term.reviewable() || term.SemanticID == j.Unverifiable {
+		if !term.reviewable() || term.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(term.SemanticID) {
 			continue
 		}
 		j.rememberCatalogTerm(term)

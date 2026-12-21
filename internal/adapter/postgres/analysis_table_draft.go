@@ -615,6 +615,7 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			if draft.RowClass.ClassRef == "" {
 				outcome.Status, outcome.ReasonCode = "REJECTED", "TABLE_REFORMULATION_UNAVAILABLE"
 			} else if draft.Start.CSV != nil {
+				state = state.WithCSVExclusions(draft.Start.CSV.Pin, draft.Terms)
 				state = state.CSVReformulate(name, c.Intent, now, &outcome)
 			} else if !state.CanReformulate(c.Intent, now) {
 				outcome.Status, outcome.ReasonCode = "REJECTED", "TABLE_REFORMULATION_UNAVAILABLE"

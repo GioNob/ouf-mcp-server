@@ -84,6 +84,9 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 			}
 		}
 	}
+	if j.Unverifiable != "" {
+		rejected[j.Unverifiable] = true
+	}
 	for _, t := range j.Refused {
 		rejected[t.SemanticID] = true
 	}

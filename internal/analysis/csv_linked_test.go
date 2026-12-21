@@ -199,11 +199,12 @@ func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
 				kind = "CLASS"
 			}
 			label := "Definizione di prova"
-			if id == run.unverified {
-				label = ""
-			}
 			if !r.CSVPublication {
-				return liveResponse(testCSVTermDetail(run.active[id], kind, label)), nil
+				detail := testCSVTermDetail(run.active[id], kind, label)
+				if id == run.unverified {
+					detail.Label = map[string]string{"en": "Name"}
+				}
+				return liveResponse(detail), nil
 			}
 			v := previewObject(publicationJSON(run.active[id]))
 			v["artifactType"], v["status"] = kind, "ACTIVE"
@@ -594,5 +595,75 @@ func TestCSVLinkedKeyMustTellRowsApart(t *testing.T) {
 		if j := r.assess(t, r.cmd); j.Stage != "READY" {
 			t.Fatal(name, j.Stage, j.Reason)
 		}
+	}
+}
+
+func TestCSVReformulationKeepsUnverifiableTermOutAtSamePin(t *testing.T) {
+	w := linkedWorlds()["luogo"]
+	w.key = "https://w3id.org/italia/onto/l0/name"
+	r := newLinkedRun(t, w, true)
+	r.unverified = w.key
+	d := r.store.draft
+	pin := d.Start.CSV.Pin
+	local := TableReviewItem{Ordinal: 1, Name: "ordine", Disposition: TableDisposition{Kind: "NATIVE_KEY"}}
+	item := r.store.items[0]
+	item.Name = "denominazione"
+	j := CSVTerms{Pin: &pin, Command: CSVCommand{Reading: CSVReading{Key: []string{local.Name, item.Name}, Fields: map[string]CSVField{local.Name: {Target: json.RawMessage(`{"kind":"LOCAL_KEY"}`)}}}}}
+	if j.NeedsTerm(local) || !j.NeedsTerm(item) {
+		t.Fatal("wrong key verification")
+	}
+	worker := BatchWorker{Service: r.c.Service, Manifest: r.c.Manifest}
+	sum, err := r.c.Manifest.Checksum()
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := func() error {
+		_, err := worker.verifyTableMapping(t.Context(), r.i, sum, d, []TableReviewItem{local, item}, nil, nil)
+		return err
+	}
+	var bad *csvUnverifiableTerm
+	if err := verify(); !errors.As(err, &bad) || bad.term != w.key || bad.ordinal != item.Ordinal {
+		t.Fatal(err)
+	}
+	j.Unverifiable = bad.term
+	now := time.Now()
+	state := item.Search.WithCSVExclusions(pin, &j)
+	state = state.CSVReformulate(item.Name, "nome", now, &TableChangeOutcome{})
+	if state.Reformulations != 1 {
+		t.Fatal("reformulation unavailable")
+	}
+	alt := r.active[w.key]
+	alt.SemanticID, alt.RevisionID = "urn:l:denominazione", uuid.NewString()
+	r.active[alt.SemanticID] = alt
+	job := TableWork{Start: d.Start, ClassRef: w.root, Columns: []TableWorkItem{{Ordinal: item.Ordinal, State: state}}}
+	results := tablePublishedResults(job, map[int][]PublishedMatch{item.Ordinal: {r.active[w.key], alt}}, now)
+	state = results[0].State
+	if len(state.Options) != 1 || state.Options[0].TermRef != alt.SemanticID {
+		t.Fatal(state.Options)
+	}
+	raw, _ := json.Marshal(liveAssessment(w.root, alt.SemanticID, r.active))
+	item.Disposition = tableAssessResult(job, TableWorkItem{Ordinal: item.Ordinal, State: state}, raw, now).Disposition
+	if item.Disposition.Kind != "PUBLISHED" {
+		t.Fatal(item.Disposition.Kind)
+	}
+	if err := verify(); err != nil {
+		t.Fatal(err)
+	}
+	pin.Generation += "-next"
+	if state.onCSVCatalog(pin).excludesCSVTerm(w.key) {
+		t.Fatal("stale exclusion")
+	}
+}
+
+func TestCSVItalianDetailAllowsPublishedTerm(t *testing.T) {
+	w := linkedWorlds()["luogo"]
+	w.key = "https://w3id.org/italia/onto/l0/name"
+	r := newLinkedRun(t, w, true)
+	if j := r.assess(t, r.cmd); j.Stage != "READY" {
+		t.Fatal(j.Stage, j.Reason)
+	}
+	step, err := r.step(nil)
+	if err != nil || r.proposals != 1 || step.State != "VERIFYING" {
+		t.Fatal(step.State, err)
 	}
 }

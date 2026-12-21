@@ -179,6 +179,26 @@ func (s TableWorkState) CSVHistory(name string) []string {
 	return history
 }
 
+// Preserve negative detail evidence when a column command replaces the terms journal.
+func (s TableWorkState) WithCSVExclusions(pin CSVPin, j *CSVTerms) TableWorkState {
+	if j == nil || j.Unverifiable == "" || j.Pin != nil && j.Pin.SearchVersion() != pin.SearchVersion() {
+		return s
+	}
+	if s.SearchCatalog == "" {
+		s.SearchedIntents = s.CSVHistory("")
+		s.SearchCatalog = pin.SearchVersion()
+	}
+	s = s.onCSVCatalog(pin)
+	if !s.excludesCSVTerm(j.Unverifiable) {
+		s.UnverifiableTerms = append(slices.Clone(s.UnverifiableTerms), j.Unverifiable)
+	}
+	return s
+}
+
+func (s TableWorkState) excludesCSVTerm(id string) bool {
+	return slices.Contains(s.UnverifiableTerms, id)
+}
+
 // Executed under the draft revision lock. A new term must search the
 // published catalogue again before falling back to remote discovery.
 func (s TableWorkState) CSVReformulate(name, intent string, now time.Time, outcome *TableChangeOutcome) TableWorkState {
@@ -191,7 +211,8 @@ func (s TableWorkState) CSVReformulate(name, intent string, now time.Time, outco
 	} else {
 		return TableWorkState{
 			Stage: BatchPublished, Intent: term, SearchedIntents: s.SearchedIntents,
-			Attempts: s.Attempts, Started: s.Started, Reformulations: s.Reformulations + 1, SearchCatalog: s.SearchCatalog,
+			UnverifiableTerms: s.UnverifiableTerms,
+			Attempts:          s.Attempts, Started: s.Started, Reformulations: s.Reformulations + 1, SearchCatalog: s.SearchCatalog,
 		}
 	}
 	return s
@@ -204,6 +225,7 @@ func (pin CSVPin) SearchVersion() string {
 func (s TableWorkState) onCSVCatalog(pin CSVPin) TableWorkState {
 	version := pin.SearchVersion()
 	if s.SearchCatalog != version {
+		s.UnverifiableTerms = nil
 		s.SearchedIntents = nil
 		s.PublishedSearch = false
 	}

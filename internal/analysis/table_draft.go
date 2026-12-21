@@ -362,6 +362,7 @@ type TableWorkItem struct {
 type TableWorkState struct {
 	ClassLookup         string            `json:"classLookup,omitempty"`
 	SearchCatalog       string            `json:"searchCatalog,omitempty"`
+	UnverifiableTerms   []string          `json:"unverifiableTerms,omitempty"`
 	SearchedIntents     []string          `json:"searchedIntents,omitempty"`
 	PublishedSearch     bool              `json:"publishedSearch,omitempty"`
 	AssessmentRevision  int64             `json:"assessmentRevision,omitempty"`

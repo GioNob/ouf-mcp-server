@@ -393,7 +393,7 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			return tableBlocked(job, parsed.Outcome.Reason), nil
 		}
 		for _, candidate := range parsed.Candidates[:min(5, len(parsed.Candidates))] {
-			if ValidTableReference(candidate.Term) {
+			if ValidTableReference(candidate.Term) && !col.State.excludesCSVTerm(candidate.Term) {
 				option := TableWorkOption{TermRef: candidate.Term, RequestID: col.State.RequestID, CandidateID: candidate.ID}
 				col.State.Options = append(col.State.Options, option)
 				col.State.Sources = append(col.State.Sources, option)
@@ -504,7 +504,7 @@ func tablePublishedResults(job TableWork, byOrdinal map[int][]PublishedMatch, no
 			}
 		}
 		for _, match := range byOrdinal[col.Ordinal] {
-			if ValidTableReference(match.SemanticID) {
+			if ValidTableReference(match.SemanticID) && !col.State.excludesCSVTerm(match.SemanticID) {
 				option := TableWorkOption{TermRef: match.SemanticID, Publication: &match}
 				col.State.Options = append(col.State.Options, option)
 				col.State.Sources = append(col.State.Sources, option)
@@ -542,6 +542,9 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 		return result
 	}
 	result.State.Options = result.State.Options[1:]
+	if result.State.excludesCSVTerm(candidate.TermRef) || slices.ContainsFunc(candidate.Terms, func(t CSVTerm) bool { return result.State.excludesCSVTerm(t.SemanticID) }) {
+		return tableNextOption(job.Start.CSV, result, option, CSVTermUnverifiable, now)
+	}
 	result.State.Assessments = append(result.State.Assessments, candidate)
 	if candidate.Verdict == "FIT" && option.Publication != nil && candidate.Group == nil && candidate.Codelist == nil {
 		result.Disposition = TableDisposition{Kind: "PUBLISHED", Publication: option.Publication, Preferred: &candidate}

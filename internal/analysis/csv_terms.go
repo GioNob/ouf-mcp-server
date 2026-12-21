@@ -409,6 +409,7 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 		for n := range items {
 			items[n].Search.SearchedIntents = nil
 			items[n].Search.SearchCatalog = version
+			items[n].Search.UnverifiableTerms = nil
 		}
 	}
 	b.Pin, b.PracticeVersion = *j.Pin, j.OwnerVersion
