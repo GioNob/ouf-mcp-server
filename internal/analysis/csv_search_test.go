@@ -153,7 +153,7 @@ func TestCSVSearchKeyDoesNotRecycleWords(t *testing.T) {
 }
 
 func TestCSVSearchUnmatchedReason(t *testing.T) {
-	item := TableReviewItem{Name: "recapito", AccessLabel: "RESTRICTED", Disposition: TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}}
+	item := TableReviewItem{Name: "recapito", Disposition: TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}}
 	b := CSVBinding{Pin: CSVPin{AccessPolicyRef: testPolicy}}
 	leaf, err := b.csvLeaf(item, CSVField{}, false)
 	if err != nil || leaf["reason"] == "" || strings.Contains(leaf["reason"].(string), "NO_FIT") {

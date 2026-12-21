@@ -60,12 +60,6 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 		rev, err = c.CSVStep(ctx, i, start, cmd)
 	}
 
-	var access *analysis.CSVAccessRequired
-	if errors.As(err, &access) {
-		result := localBatchResult(nextstep.Object{"analysisId": id, "code": access.Error(), "ordinal": access.Ordinal, "retryable": false}, nextstep.CSVAccessDecision(access.Ordinal))
-		result.IsError = true
-		return result
-	}
 	var key *analysis.CSVKeyPropertyError
 	if cmd != nil && errors.As(err, &key) {
 		body := nextstep.Object{"analysisId": id, "code": key.Error(), "retryable": false}

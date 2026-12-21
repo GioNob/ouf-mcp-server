@@ -206,7 +206,6 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 		if err := row.Scan(&item.Ordinal, &item.Name, &metadata, &item.Disposition, &state, &requested); err != nil {
 			return item, err
 		}
-		item.MissingCSVAccess = draft.Start.CSV != nil && metadata.AccessLabel == ""
 		item.DataType = metadata.DataType
 		item.Examples = metadata.Examples
 		if item.Examples == nil {

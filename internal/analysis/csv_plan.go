@@ -399,7 +399,7 @@ func (b CSVBinding) resolvedLeaf(item TableReviewItem, d TableDisposition, publi
 	policy := b.Pin.AccessPolicyRef
 	label := item.AccessLabel
 	if label == "" {
-		return nil, &CSVAccessRequired{Ordinal: item.Ordinal}
+		label = "RESTRICTED"
 	}
 	if f.DependsOn == nil {
 		f.DependsOn = []string{}

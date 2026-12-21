@@ -66,7 +66,7 @@ func vectorDraft(t *testing.T, v csvObject) (TableDraft, []TableReviewItem, CSVR
 		if iri, ok := l.Target["propertyIri"].(string); ok {
 			disp = TableDisposition{Kind: "PUBLISHED", Publication: &PublishedMatch{SemanticID: iri, SemanticVersion: "1", RevisionID: uuid.NewString(), PublicationSetID: m.Catalog.PublicationSetID}}
 		}
-		items = append(items, TableReviewItem{Ordinal: n, Name: l.Field, AccessLabel: "RESTRICTED", Disposition: disp, Search: TableWorkState{PublishedSearch: true}})
+		items = append(items, TableReviewItem{Ordinal: n, Name: l.Field, Disposition: disp, Search: TableWorkState{PublishedSearch: true}})
 	}
 	var reading CSVReading
 	command, _ := json.Marshal(v["csvPlan"])

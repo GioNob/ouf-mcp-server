@@ -111,7 +111,7 @@ func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
 			items[n].Name = name
 		} else {
 			projection["header"] = append(projection["header"].([]any), name)
-			items = append(items, TableReviewItem{Ordinal: n, Name: name, AccessLabel: "RESTRICTED"})
+			items = append(items, TableReviewItem{Ordinal: n, Name: name})
 		}
 	}
 	d.Start.Profile.ColumnCount = len(items)

@@ -252,19 +252,3 @@ func TestCSVAccessDependency(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-
-func TestCSVRequiresClassification(t *testing.T) {
-	d, items, reading := csvFixture(t)
-	for _, policy := range []string{"", testPolicy} {
-		d.Start.CSV.Pin.AccessPolicyRef = policy
-		for n := range items {
-			items[n].AccessLabel = ""
-			rev, err := BuildCSV(d, items, reading, nil)
-			missing, ok := err.(*CSVAccessRequired)
-			if !ok || missing.Ordinal != n || len(rev.Basis) != 0 || items[n].AccessLabel != "" {
-				t.Fatal(n, err)
-			}
-			items[n].AccessLabel = "RESTRICTED"
-		}
-	}
-}

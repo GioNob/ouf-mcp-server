@@ -123,7 +123,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 			if n == 0 && !search {
 				disp = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &prop}
 			}
-			store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: name, AccessLabel: "RESTRICTED", Disposition: disp})
+			store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp})
 		}
 		if p.HasColumnAccess() {
 			store.items[1].Search.PublishedSearch = true

@@ -111,9 +111,7 @@ func localLeaf(item TableReviewItem, f CSVField, key bool) (csvObject, error) {
 		return nil, ErrLocalKeyInvalid
 	}
 	switch item.AccessLabel {
-	case "":
-		return nil, &CSVAccessRequired{Ordinal: item.Ordinal}
-	case "OPEN", "ANONYMOUS", "RESTRICTED":
+	case "", "OPEN", "ANONYMOUS", "RESTRICTED":
 	default:
 		return nil, ErrLocalKeyInvalid
 	}

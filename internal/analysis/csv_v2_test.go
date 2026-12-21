@@ -35,7 +35,7 @@ func csvFixture(t *testing.T) (TableDraft, []TableReviewItem, CSVReading) {
 		if n == 2 {
 			disp = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
 		}
-		items = append(items, TableReviewItem{Ordinal: n, Name: l.Field, AccessLabel: "RESTRICTED", Disposition: disp})
+		items = append(items, TableReviewItem{Ordinal: n, Name: l.Field, Disposition: disp})
 	}
 	return d, items, CSVReading{Grain: m.Plan.Grain, Key: []string{items[0].Name}, Reason: "Identità osservata nel lotto"}
 }

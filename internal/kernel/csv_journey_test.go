@@ -308,7 +308,9 @@ func newJourney(t *testing.T, published string, size int) journeyTable {
 		RowClass: analysis.TableRowClass{ClassRef: root, State: "SELECT", Candidates: []analysis.TableClassCandidate{{ClassRef: root, Publication: class, Published: classPub, Definition: json.RawMessage(`{"text":"Una sede di un servizio."}`)}}}}
 	for n, c := range columns {
 		item := analysis.TableReviewItem{Ordinal: n, Name: c.name, InvalidCount: new(int64), Disposition: analysis.TableDisposition{Kind: "OPEN"}, Search: analysis.TableWorkState{PublishedSearch: true, Started: time.Now()}}
-		item.AccessLabel = "RESTRICTED"
+		if c.name == "email_referente" {
+			item.AccessLabel = "RESTRICTED"
+		}
 		if c.property != "" {
 			iri := root + ":" + c.property
 			pub, _ := publicationOf(iri)
