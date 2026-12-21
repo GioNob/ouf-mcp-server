@@ -39,11 +39,13 @@ func isPollRead(in Invocation) bool {
 	if in.OperationClass == "COMMAND" && in.CapabilityID != "ouf.managed-source.file.upload" {
 		return false
 	}
-	var selector struct{ HandoffID, JobID, SourceID, OnboardingVersionID, ProposalID, RequestID, CommandKey, ReviewBatchID, PracticeRef, View string }
+	var selector struct{ HandoffID, JobID, SourceID, OnboardingVersionID, ProposalID, RequestID, CommandKey, ReviewBatchID, PracticeRef, View, NoticeID string }
 	if json.Unmarshal(in.Arguments, &selector) != nil {
 		return false
 	}
 	switch in.CapabilityID {
+	case "ouf.operations.updates.read":
+		return in.Owner == "onboarding" && in.OperationClass == "READ" && selector.NoticeID != "" && in.AuthorizationCapabilityID == "ouf.updates.read"
 	case "ouf.source.api.read":
 		return in.OperationClass == "READ" && selector.View == "OPEN" && selector.PracticeRef != ""
 	case "ouf.ingestion.delta.read":

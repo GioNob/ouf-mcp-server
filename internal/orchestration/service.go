@@ -335,7 +335,13 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if in.AuthorizationCapabilityID != "" {
 		authorizationCapability = in.AuthorizationCapabilityID
 	}
-	decision, err := s.Auth.Authorize(ctx, AuthorizationRequest{Identity: in.Identity, Resource: resource, CapabilityID: authorizationCapability, Owner: in.Owner, OperationClass: in.OperationClass})
+	authorizationOperation := in.OperationClass
+	// Creating the review is a command for admission and idempotency, but
+	// Onboarding checks the consultation grant. Only THS can decide.
+	if in.CapabilityID == "ouf.operations.updates.review.prepare" && in.Owner == "onboarding" && authorizationCapability == "ouf.updates.read" && in.OperationClass == "COMMAND" {
+		authorizationOperation = "READ"
+	}
+	decision, err := s.Auth.Authorize(ctx, AuthorizationRequest{Identity: in.Identity, Resource: resource, CapabilityID: authorizationCapability, Owner: in.Owner, OperationClass: authorizationOperation})
 	if err != nil {
 		return Result{}, err
 	}

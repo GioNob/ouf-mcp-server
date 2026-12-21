@@ -169,7 +169,8 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	switch in.CapabilityID {
 	case "ouf.ingestion.status", "ouf.ingestion.history", "ouf.ingestion.acquisition.read", "urban.acquisition.read":
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/" + in.CapabilityID
-	case "ouf.operations.summary", "ouf.operations.incidents", "ouf.operations.explain",
+	case "ouf.operations.updates.list", "ouf.operations.updates.read", "ouf.operations.updates.review.prepare",
+		"ouf.operations.summary", "ouf.operations.incidents", "ouf.operations.explain",
 		"ouf.ingestion.operations.summary", "ouf.ingestion.operations.incidents",
 		"ouf.gateway.operations.summary", "ouf.gateway.operations.incidents":
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/" + in.CapabilityID

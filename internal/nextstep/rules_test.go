@@ -24,7 +24,7 @@ func TestEveryAutomaticRuleHasSchemaValidArguments(t *testing.T) {
 	schemas := map[string]*jsonschema.Resolved{}
 	decisions := map[string]*jsonschema.Resolved{}
 	for _, c := range s.Capabilities {
-		if !c.ToolEligible || (c.PublicationState != "ACTIVE" && c.NextPolicy != "sourceAPI") {
+		if !c.ToolEligible || (c.PublicationState != "ACTIVE" && c.NextPolicy != "sourceAPI" && c.NextPolicy != "updateList" && c.NextPolicy != "updateNotice") {
 			continue
 		}
 		schemas[c.ToolName] = resolve(t, c.InputSchema)
@@ -39,6 +39,7 @@ func TestEveryAutomaticRuleHasSchemaValidArguments(t *testing.T) {
 	}
 	const id = "11111111-1111-4111-8111-111111111111"
 	fixture := Object{
+		"noticeId": id, "revision": 1, "notices": []any{Object{"noticeId": id}},
 		"sourceId": "teatri", "source_ref": "teatri", "type": "TEATRO", "typeCode": "FILE", "canonicalType": "urn:example:teatro",
 		"lockVersion": 1, "rowVersion": 2, "revisionId": id, "currentValidationRunId": id,
 		"profileVersion": 1, "unitRef": "sheet:0", "schemaHash": "sha256:" + strings.Repeat("a", 64), "unitSummary": Object{"singleReadyUnitRef": "sheet:0"},

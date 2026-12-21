@@ -512,6 +512,8 @@ func readReference(tool string, obs, input Object) Object {
 	args := Object{}
 	var fields []string
 	switch tool {
+	case "ouf.operations.updates.read":
+		fields = []string{"noticeId"}
 	case "source.analysis.read":
 		fields = []string{"analysisId"}
 	case "semantic.proposal.read":
@@ -658,6 +660,12 @@ func (e Engine) blockedRule(r manifest.Rule, obs, input Object) Object {
 }
 
 func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, obs Object, failed bool) Object {
+	if !failed && c.ToolName == "ouf.operations.updates.review.prepare" && obs["reconcile"] == true {
+		return call("CALL_TOOL", "UPDATE_RECONCILE", "ouf.operations.updates.read", Object{"noticeId": input["noticeId"]})
+	}
+	if !failed && c.ToolName == "ouf.operations.summary" && obs["updates"] != nil && e.Valid != nil && e.Valid("ouf.operations.updates.list", Object{}) {
+		return call("CALL_TOOL", "UPDATE_LIST", "ouf.operations.updates.list", Object{})
+	}
 	if c.ToolName == apiNotices && !failed {
 		return e.apiNoticePage(input, obs)
 	}
