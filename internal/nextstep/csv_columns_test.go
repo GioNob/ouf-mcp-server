@@ -244,6 +244,30 @@ func TestCSVStoppedProposalOffersResume(t *testing.T) {
 	}
 }
 
+func TestCSVTermsResumeSameRevision(t *testing.T) {
+	e := csvTestEngine(t)
+	id := strings.Repeat("a", 64)
+	end := time.Now().Add(time.Hour)
+	j := &analysis.CSVTerms{Stage: "ASSESS", ColumnsReady: 1, ColumnsLeft: 2}
+	r := analysis.CSVRevision{Revision: 64, State: "CSV_TERMS", Terms: j}
+	seen := map[string]bool{}
+	for serial := int64(1); serial <= 6; serial++ {
+		j.Serial = serial
+		station, step := e.CSVNext(id, analysis.CSVPin{}, r, end)
+		args, _ := step["arguments"].(Object)
+		msg, _ := step["userMessage"].(string)
+		if station != "TERMS" || step["action"] != "CALL_TOOL" || step["reasonCode"] != "ANALYSIS_CONTINUE" ||
+			step["tool"] != "source.analysis.read" || args["view"] != "ROW_MODEL" || args["analysisId"] != id || msg == "" || seen[msg] {
+			t.Fatal(step)
+		}
+		seen[msg] = true
+		_, replay := e.CSVNext(id, analysis.CSVPin{}, r, end)
+		if replay["userMessage"] != msg {
+			t.Fatal("unchanged checkpoint reported progress")
+		}
+	}
+}
+
 func TestCSVProgressCounts(t *testing.T) {
 	e := csvTestEngine(t)
 	for _, tc := range []struct {

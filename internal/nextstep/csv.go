@@ -760,7 +760,11 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 	}
 	var step Object
 	if r.Due.IsZero() {
-		step = e.BatchPageNext(read, false)
+		// ROW_MODEL resumes saved work within the same draft revision.
+		step = e.batchCall("ANALYSIS_CONTINUE", "source.analysis.read", read, nil)
+		if j.Serial > 0 {
+			msg += fmt.Sprintf(" Avanzamento salvato al passaggio %d.", j.Serial)
+		}
 	} else {
 		step = e.ownerPoll(CSVProgress, "source.analysis.read", read, Object{"deadline": end.UTC().Format(time.RFC3339Nano), "notBefore": r.Due.UTC().Format(time.RFC3339Nano)}, []string{"PASS", "HELD", "REJECTED"})
 	}
