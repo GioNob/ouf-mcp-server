@@ -36,6 +36,58 @@ func TestCSVRowClassRelationRanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.Start.Epoch = epoch
+	t.Run("Plessi", func(t *testing.T) {
+		const school = "urn:fixture:PuntoDiErogazioneDelServizio"
+		const clv = "https://w3id.org/italia/onto/CLV/"
+		const address, identifier = clv + "Address", clv + "Identifier"
+		columns := []string{"denominazione", "ordine", "codice_plesso", "comune", "indirizzo", "cap"}
+		class := func(ref, label string, names ...string) TableClassCandidate {
+			definition, err := json.Marshal(csvObject{"text": label})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c := TableClassCandidate{ClassRef: ref, Definition: definition}
+			for _, name := range names {
+				raw, err := json.Marshal(csvObject{"code": "COLUMN_CLASS_LABEL", "ordinal": slices.Index(columns, name)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				c.Evidence = append(c.Evidence, raw)
+			}
+			return c
+		}
+		classes := []TableClassCandidate{
+			class(address, "Indirizzo", "comune", "indirizzo", "cap"),
+			class(identifier, "Identificativo", "codice_plesso", "cap"),
+			class(school, "Plesso", "denominazione", "ordine", "codice_plesso"),
+		}
+		bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			ref := previewObject(r.Arguments)["range"].(string)
+			domain := school
+			if ref == school {
+				domain = "urn:fixture:unrelated"
+			}
+			term := testCSVTermDetail(*items[0].Disposition.Publication, "RELATIONSHIP", map[string]string{address: "Indirizzo", identifier: "Identificativo", school: "Altra relazione"}[ref])
+			term.Definition.DomainRefs = []string{domain}
+			term.Definition.RangeRefs = []string{ref}
+			return liveResponse([]csvCatalogTerm{term}), nil
+		}
+		sum, err := snap.Checksum()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, hint := range []string{"", "plesso scolastico"} {
+			draft := d
+			draft.Phase = "CLASS_CHOICE"
+			draft.RowClass = TableRowClass{Candidates: classes, Hint: hint, RecommendedRef: school}
+			coord.Store = new(rangeStore)
+			got, err := coord.CheckCSVRowRanges(ctx, i, sum, draft)
+			row := got.RowClass
+			if err != nil || len(row.Candidates) != 1 || row.Candidates[0].ClassRef != school || row.RecommendedRef != school {
+				t.Errorf("hint %q: %d candidates, recommended %q, err %v", hint, len(row.Candidates), row.RecommendedRef, err)
+			}
+		}
+	})
 	const a, b, c = "urn:fixture:A", "urn:fixture:B", "urn:fixture:C"
 	candidate := func(ref string, count int) csvObject {
 		evidence := []csvObject{}
@@ -114,7 +166,7 @@ func TestCSVRowClassRelationRanges(t *testing.T) {
 				}
 				return
 			}
-			if !store.draft.RowClass.RangesChecked || row.RecommendedRef != a || calls[b] != 1 || len(calls) != 1 {
+			if !store.draft.RowClass.RangesChecked || row.RecommendedRef != a || calls[b] != 1 || calls[a] != 1 || len(calls) != 2 {
 				t.Fatal(row, calls)
 			}
 			if tc.name == "SecondRead" {

@@ -94,8 +94,9 @@ func (c Coordinator) CheckCSVRowRanges(ctx context.Context, i orchestration.Iden
 	kept := make([]TableClassCandidate, 0, len(row.Candidates))
 	for _, candidate := range row.Candidates {
 		ref := candidate.ClassRef
-		independent, _ := candidate.rowEvidence()
-		if ref != row.ClassRef && !candidate.namedBy(row.Hint) && !independent {
+		// Several columns can describe the same linked object. Only a
+		// class hint or an existing choice bypasses the domain check.
+		if ref != row.ClassRef && !candidate.namedBy(row.Hint) && !candidate.hasClassHint() {
 			probe := csvCatalogProbe{Query: csvCatalogQuery(ref), Range: ref}
 			terms, err := w.csvSearchCatalog(ctx, i, sum, d, probe.arguments())
 			if err != nil {
@@ -125,32 +126,33 @@ func (c Coordinator) CheckCSVRowRanges(ctx context.Context, i orchestration.Iden
 	return next, nil
 }
 
-func (c TableClassCandidate) describesCSVRow(hint string) bool {
-	if hint == "" || c.namedBy(hint) {
-		return true
-	}
-	independent, hasColumn := c.rowEvidence()
-	return independent || !hasColumn
+func (c TableClassCandidate) hasClassHint() bool {
+	return slices.ContainsFunc(c.Evidence, func(raw json.RawMessage) bool {
+		var e struct{ Code string }
+		return json.Unmarshal(raw, &e) == nil && e.Code == "HINT_CLASS_LABEL"
+	})
 }
 
-func (c TableClassCandidate) rowEvidence() (independent, hasColumn bool) {
+func (c TableClassCandidate) describesCSVRow(hint string) bool {
+	if hint == "" || c.namedBy(hint) || c.hasClassHint() {
+		return true
+	}
 	var column *int
 	for _, raw := range c.Evidence {
 		var e struct {
-			Code    string
 			Ordinal *int
 		}
 		if json.Unmarshal(raw, &e) != nil {
 			continue
 		}
-		if e.Code == "HINT_CLASS_LABEL" || e.Ordinal != nil && column != nil && *e.Ordinal != *column {
-			return true, column != nil || e.Ordinal != nil
+		if e.Ordinal != nil && column != nil && *e.Ordinal != *column {
+			return true
 		}
 		if e.Ordinal != nil {
 			column = e.Ordinal
 		}
 	}
-	return false, column != nil
+	return column == nil
 }
 
 const CSVUnmatchedReason = "Non ho trovato una proprietà adatta. I dati restano nel file."
