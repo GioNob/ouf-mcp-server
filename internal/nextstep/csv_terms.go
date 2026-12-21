@@ -233,7 +233,14 @@ func (e Engine) csvMissingProperties(d analysis.TableDraft) Object {
 	var options []Object
 	var msg string
 	if key != "" {
-		msg = "La colonna " + csvColumnNames([]string{key}, 1) + " distingue le righe ma non ha una proprietà adatta. "
+		cmd := d.Terms.Command
+		cmd.AnalysisID, cmd.ExpectedRevision = d.AnalysisID, d.Revision
+		options, msg = e.csvLocalOption(cmd, d.Terms.PlanOption, code, false)
+		if len(options) == 0 {
+			msg = "La colonna " + csvColumnNames([]string{key}, 1) + " distingue le righe ma non ha una proprietà adatta. "
+		} else if len(open) > 0 {
+			msg += " "
+		}
 	}
 	more := ""
 	switch {

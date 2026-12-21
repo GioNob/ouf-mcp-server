@@ -409,6 +409,30 @@ func (e Engine) CSVLocalConfirmationKey(cmd analysis.CSVCommand) string {
 	return e.CommandKey("source.analysis.decide", Object{"analysisId": cmd.AnalysisID, "expectedRevision": cmd.ExpectedRevision, "rowAction": manifest.CSVProposeLocal, "csvPlan": cmd.Reading}, nil, nil)
 }
 
+func (e Engine) csvLocalOption(cmd analysis.CSVCommand, plan *analysis.CSVReading, code string, compact bool) ([]Object, string) {
+	const tool = "source.analysis.decide"
+	var options []Object
+	var message string
+	if plan != nil && manifest.CSVLocalKeyEnabled() {
+		if !compact {
+			args := Object{"analysisId": cmd.AnalysisID, "expectedRevision": cmd.ExpectedRevision, "rowAction": "PROPOSE", "csvPlan": plan}
+			args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+			if e.Valid != nil && e.Valid(tool, args) {
+				options = append(options, alternative(tool, args, code, "Usa solo come chiave locale."))
+			}
+		}
+		if len(options) == 0 {
+			args := Object{"analysisId": cmd.AnalysisID, "expectedRevision": cmd.ExpectedRevision, "rowAction": manifest.CSVProposeLocal, "commandKey": e.CSVLocalConfirmationKey(cmd)}
+			options = append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": "Solo dopo la conferma della persona, aggiungi il csvPlan precedente invariato. Il server completerà la chiave locale e verificherà la proposta."})
+		}
+		message = "Non ho trovato una proprietà verificata per questa colonna. Vuoi usarla solo per distinguere le righe del file, senza pubblicarla?"
+		if len(plan.Key) > 1 || len(plan.Groups) > 0 {
+			message = "Vuoi usare i codici senza proprietà verificata solo per distinguere le righe del file, senza pubblicarli?"
+		}
+	}
+	return options, message
+}
+
 func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyError, compact bool) Object {
 	const tool = "source.analysis.decide"
 	code := key.Error()
@@ -433,18 +457,8 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 			options = append(options, alternative(tool, args, code, label))
 		}
 	}
-	if key.LocalPlan != nil && manifest.CSVLocalKeyEnabled() {
-		if !compact {
-			add(Object{"rowAction": "PROPOSE", "csvPlan": key.LocalPlan}, "Usa solo come chiave locale.")
-		}
-		if len(options) == 0 {
-			args := Object{"analysisId": cmd.AnalysisID, "expectedRevision": cmd.ExpectedRevision, "rowAction": manifest.CSVProposeLocal, "commandKey": e.CSVLocalConfirmationKey(cmd)}
-			options = append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": "Solo dopo la conferma della persona, aggiungi il csvPlan precedente invariato. Il server completerà la chiave locale e verificherà la proposta."})
-		}
-		message = "Non ho trovato una proprietà verificata per questa colonna. Vuoi usarla solo per distinguere le righe del file, senza pubblicarla?"
-		if len(key.LocalPlan.Key) > 1 || len(key.LocalPlan.Groups) > 0 {
-			message = "Vuoi usare i codici senza proprietà verificata solo per distinguere le righe del file, senza pubblicarli?"
-		}
+	if local, question := e.csvLocalOption(cmd, key.LocalPlan, code, compact); local != nil {
+		options, message = local, question
 	}
 	if key.Cause != nil {
 		message = CSVCorrection(code)

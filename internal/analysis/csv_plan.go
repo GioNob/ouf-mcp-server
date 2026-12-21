@@ -312,11 +312,7 @@ func (e *CSVKeyPropertyError) searchOptions(d TableDraft, items []TableReviewIte
 	}
 }
 
-func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem, reading CSVReading, prev *CSVRevision) {
-	*e = CSVKeyPropertyError{Column: e.Column, Ordinal: e.Ordinal, Excluded: e.Excluded}
-	e.searchOptions(d, items)
-	item := items[e.Ordinal]
-	item.Search.SearchedIntents = item.Search.CSVHistory(item.Name)
+func (e *CSVKeyPropertyError) localAlternative(d TableDraft, items []TableReviewItem, item TableReviewItem, reading CSVReading, prev *CSVRevision) {
 	if d.Start.CSV.allowsLocal() && canChooseLocal(item) {
 		local, changed := reading.withLocalKeys(d.Start.CSV, items)
 		if !changed {
@@ -331,6 +327,14 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 			e.LocalPlan = &local
 		}
 	}
+}
+
+func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem, reading CSVReading, prev *CSVRevision) {
+	*e = CSVKeyPropertyError{Column: e.Column, Ordinal: e.Ordinal, Excluded: e.Excluded}
+	e.searchOptions(d, items)
+	item := items[e.Ordinal]
+	item.Search.SearchedIntents = item.Search.CSVHistory(item.Name)
+	e.localAlternative(d, items, item, reading, prev)
 	if e.Cause == nil && d.RowClass.ClassRef != "" {
 		for _, intent := range []string{"identificativo", "codice identificativo", "identifier"} {
 			if item.Search.CanReformulate(intent, time.Now()) {

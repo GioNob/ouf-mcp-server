@@ -47,6 +47,42 @@ func TestCSVCorrectionNextOffersResolvedColumnWithoutOperator(t *testing.T) {
 	check(e.CSVTermAlternatives(d))
 }
 
+func TestCSVMissingKeyOption(t *testing.T) {
+	e := csvTestEngine(t)
+	j := &analysis.CSVTerms{Stage: "CHANGE", Reason: "NO_FIT_CANDIDATE"}
+	j.Command.Reading.Key = []string{"denominazione", "ordine"}
+	d := analysis.TableDraft{AnalysisID: "draft", Revision: 3, Terms: j, Items: []analysis.TableItem{{Name: "ordine", Ordinal: 1, RemainingAttempts: 1}}}
+	check := func(action string) {
+		t.Helper()
+		step := e.CSVTermAlternatives(d)
+		var local, search bool
+		for _, option := range step["alternatives"].([]Object) {
+			args := option["arguments"].(Object)
+			if changes, ok := args["decisions"].([]Object); ok {
+				search = changes[0]["action"] == "REFORMULATE"
+			}
+			if args["rowAction"] != nil {
+				local = true
+				if args["rowAction"] != action || args["expectedRevision"] != d.Revision || action == "PROPOSE" && args["csvPlan"] != j.PlanOption {
+					t.Fatal(step)
+				}
+			}
+		}
+		if !search || local != (action != "") || strings.Contains(step["userMessage"].(string), "senza pubblicarli") != local {
+			t.Fatal(step)
+		}
+	}
+	check("")
+	plan := j.Command.Reading
+	plan.Fields = map[string]analysis.CSVField{"ordine": {Target: json.RawMessage(`{"role":"LOCAL_KEY"}`)}}
+	j.PlanOption = &plan
+	check("PROPOSE")
+	e.Valid = func(_ string, args Object) bool { return args["csvPlan"] == nil }
+	check(manifest.CSVProposeLocal)
+	t.Setenv(manifest.CSVLocalKeySetting, "false")
+	check("")
+}
+
 func TestCSVOneDecisionForMissingProperties(t *testing.T) {
 	e := csvTestEngine(t)
 	j := &analysis.CSVTerms{Stage: "CHANGE", Reason: "NO_FIT_CANDIDATE", Command: analysis.CSVCommand{Reading: analysis.CSVReading{Key: []string{"codice"}}}}

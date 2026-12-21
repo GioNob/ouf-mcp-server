@@ -148,6 +148,7 @@ func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision
 	if j.Reason == "NO_FIT_CANDIDATE" {
 		// One decision covers every column without a property. A fresh
 		// assessment can also refuse a property that the draft still shows.
+		j.PlanOption = nil
 		var missing []TableItem
 		for _, item := range items {
 			failed := current && item.Ordinal == j.Index
@@ -156,6 +157,11 @@ func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision
 					j.Index, j.Search = item.Ordinal, &item.Search
 				}
 				missing = append(missing, column(item))
+				if j.PlanOption == nil && j.IsKey(item.Name) && item.Search.PublishedSearch {
+					var key CSVKeyPropertyError
+					key.localAlternative(d, items, item, j.Command.Reading, previous)
+					j.PlanOption = key.LocalPlan
+				}
 			}
 		}
 		if len(missing) > 0 {
