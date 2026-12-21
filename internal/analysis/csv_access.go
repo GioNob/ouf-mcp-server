@@ -17,6 +17,10 @@ const (
 	csvOpenReason       = "Apertura esplicita in THS."
 )
 
+type CSVAccessRequired struct{ Ordinal int }
+
+func (*CSVAccessRequired) Error() string { return "ACCESS_POLICY_REQUIRED" }
+
 type csvAccessRevision struct {
 	OriginRevision  int64  `json:"originRevision"`
 	OriginBasisHash string `json:"originBasisHash"`

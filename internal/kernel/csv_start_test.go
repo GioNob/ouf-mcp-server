@@ -546,7 +546,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					if n == 0 {
 						disp = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &prop}
 					}
-					store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp})
+					store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: name, AccessLabel: "RESTRICTED", Disposition: disp})
 				}
 				cmd := analysis.CSVCommand{Action: "PROPOSE", AnalysisID: start.ID, ExpectedRevision: 1, CommandKey: uuid.NewString(), Reading: analysis.CSVReading{Grain: doc.Plan.Grain, Key: src.Projection.Header[:1], Reason: "unique"}}
 				bound := analysis.WithBatchMandateGateway(ctx, csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()})

@@ -212,7 +212,7 @@ func TestCSVSearchPageCombinations(t *testing.T) {
 										name = strings.Repeat("x", 150)
 									}
 								}
-								item := analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp}
+								item := analysis.TableReviewItem{Ordinal: n, Name: name, AccessLabel: "RESTRICTED", Disposition: disp}
 								if exhausted {
 									item.Search.Reformulations = analysis.MaxColumnReformulations
 								}

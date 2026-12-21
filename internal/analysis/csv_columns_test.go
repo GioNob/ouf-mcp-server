@@ -32,7 +32,7 @@ func unpublishedCSV(t *testing.T) (TableDraft, []TableReviewItem, CSVReading, in
 	d.Start.CSV.Pin.ProfileHash, _ = rowHash(doc)
 	pub := *first.Disposition.Publication
 	pub.SemanticID += "Recapito"
-	items = append(items, TableReviewItem{Ordinal: len(items), Name: "recapito", Disposition: TableDisposition{Kind: "PUBLISHED", Publication: &pub}, Search: first.Search})
+	items = append(items, TableReviewItem{Ordinal: len(items), Name: "recapito", AccessLabel: "RESTRICTED", Disposition: TableDisposition{Kind: "PUBLISHED", Publication: &pub}, Search: first.Search})
 	root, local := d.RowClass.ClassRef, -1
 	d.RowClass.Candidates = []TableClassCandidate{{ClassRef: root, Published: json.RawMessage("null"), Definition: json.RawMessage(`{"text":"Una sede."}`)}}
 	for n := range items {

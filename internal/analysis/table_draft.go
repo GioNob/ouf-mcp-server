@@ -241,6 +241,7 @@ type TableDisposition struct {
 }
 
 type TableItem struct {
+	MissingCSVAccess  bool              `json:"-"`
 	SearchedIntents   []string          `json:"searchedIntents,omitempty"`
 	Ordinal           int               `json:"ordinal"`
 	Name              string            `json:"name"`

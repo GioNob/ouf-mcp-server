@@ -320,3 +320,16 @@ func TestCSVConfirmedWait(t *testing.T) {
 		t.Error("only a confirmed load is waiting")
 	}
 }
+
+func TestCSVAccessDecision(t *testing.T) {
+	d := analysis.TableDraft{Phase: "DRAFT", Items: []analysis.TableItem{{Ordinal: 1, MissingCSVAccess: true}}}
+	next := (Engine{}).CSVDecision(d)
+	options := next["alternatives"].([]Object)
+	if len(options) != 1 || options[0]["action"] != "WAIT_FOR_HUMAN" || !strings.Contains(next["userMessage"].(string), "colonna 2") {
+		t.Fatal(next)
+	}
+	msg := options[0]["userMessage"].(string)
+	if !strings.Contains(msg, "RESTRICTED") || !strings.Contains(msg, "THS") || strings.Contains(msg, "OPEN") {
+		t.Fatal(msg)
+	}
+}

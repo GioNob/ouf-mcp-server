@@ -580,7 +580,22 @@ func (e Engine) csvPlanCorrection(cmd analysis.CSVCommand, key *analysis.CSVKeyP
 	return draftDecision(code, msg, options)
 }
 
+func CSVAccessDecision(ordinal int) Object {
+	const code = "ACCESS_POLICY_REQUIRED"
+	return draftDecision(code, fmt.Sprintf("Quale classificazione di accesso vuoi assegnare alla colonna %d? Conferma la scelta nella THS.", ordinal+1), []Object{{
+		"action": "WAIT_FOR_HUMAN", "reasonCode": code,
+		"userMessage": "Come scelta prudente propongo RESTRICTED, da confermare nella THS.",
+	}})
+}
+
 func (e Engine) CSVDecision(d analysis.TableDraft) Object {
+	if d.Phase == "DRAFT" {
+		for _, item := range d.Items {
+			if item.MissingCSVAccess {
+				return CSVAccessDecision(item.Ordinal)
+			}
+		}
+	}
 	if e.CommandKey == nil {
 		return BatchBlock(BatchUnavailable)
 	}
