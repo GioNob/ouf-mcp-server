@@ -136,6 +136,9 @@ func parseSummary(raw json.RawMessage, known map[string]bool) (CodelistSummary, 
 		return CodelistSummary{}, ErrProfile
 	}
 	d, r := s.Distinct, s.Rows
+	if (d.Total == 0) != (r.Total == r.Missing) {
+		return CodelistSummary{}, ErrProfile
+	}
 	if d.Total != d.Matched+d.Unmatched || r.Total != r.Missing+r.Matched+r.Unmatched || d.Ambiguous > d.Unmatched || r.Ambiguous > r.Unmatched || d.Total > r.Total-r.Missing || d.Matched > r.Matched || d.Unmatched > r.Unmatched {
 		return CodelistSummary{}, ErrProfile
 	}

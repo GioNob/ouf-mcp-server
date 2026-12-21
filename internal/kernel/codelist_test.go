@@ -28,3 +28,23 @@ func TestCodelistV34V35(t *testing.T) {
 		t.Fatal("checkpoint mutated")
 	}
 }
+
+func TestCodelistCachedFragments(t *testing.T) {
+	for _, key := range []string{"detail", "tableDetail"} {
+		page := nextstep.Object{key: nextstep.Object{"field": "examples", "text": "PRIVATE_FRAGMENT"}, "nextCursor": "OLD_CURSOR"}
+		result := &mcp.CallToolResult{StructuredContent: nextstep.Object{"observation": page}}
+		projectCachedChat(result)
+		wire, err := json.Marshal(result)
+		if err != nil || strings.Contains(string(wire), "PRIVATE_FRAGMENT") || strings.Contains(string(wire), "OLD_CURSOR") {
+			t.Errorf("%s: %s %v", key, wire, err)
+		}
+	}
+}
+
+func TestCodelistCachedPlainText(t *testing.T) {
+	result := &mcp.CallToolResult{StructuredContent: nextstep.Object{"count": 3}, Content: []mcp.Content{&mcp.TextContent{Text: "PRIVATE_TEXT"}}}
+	projectCachedChat(result)
+	if len(result.Content) != 1 || result.Content[0].(*mcp.TextContent).Text != `{"count":3}` {
+		t.Fatal("cached text was not rebuilt")
+	}
+}

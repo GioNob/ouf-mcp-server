@@ -97,27 +97,56 @@ func projectChatText(result *mcp.CallToolResult) {
 }
 
 func projectCachedChat(result *mcp.CallToolResult) {
-	projectChatText(result)
 	body := ownerObject(result)
 	if body == nil {
+		result.Content = nil
 		return
 	}
 	before, _ := json.Marshal(body)
-	chatProjection(body)
+	projectChatPage(body, freshTableDetail(result))
 	after, _ := json.Marshal(body)
+	// Keep typed continuation evidence when only the text needs replacing.
 	if !bytes.Equal(before, after) {
 		result.StructuredContent = body
-		result.Content = []mcp.Content{&mcp.TextContent{Text: string(after)}}
 	}
+	result.Content = []mcp.Content{&mcp.TextContent{Text: string(after)}}
+}
+
+// Only the local producer can supply this type. Decoded cache entries cannot.
+type safeTableProjection struct{}
+
+const tableProjectionMeta = "ouf/internalTableProjection"
+
+func freshTableDetail(result *mcp.CallToolResult) bool {
+	_, ok := result.Meta[tableProjectionMeta].(safeTableProjection)
+	return ok
 }
 
 func chatProjection(value any) {
+	projectChatPage(value, false)
+}
+
+func projectChatPage(value any, freshDetail bool) {
 	switch obj := value.(type) {
 	case []any:
 		for _, child := range obj {
 			chatProjection(child)
 		}
 	case nextstep.Object:
+		// Fragments can split a JSON value. Invalidate the page and its cursor together.
+		for key, child := range obj {
+			detail, ok := child.(nextstep.Object)
+			if !ok {
+				continue
+			}
+			field, _ := detail["field"].(string)
+			if strings.EqualFold(key, "tableDetail") && !freshDetail ||
+				strings.EqualFold(key, "detail") && strings.EqualFold(field, "examples") {
+				clear(obj)
+				obj["code"] = analysis.ErrCursor.Error()
+				return
+			}
+		}
 		if status, _ := obj["status"].(string); strings.EqualFold(status, "unresolved") || obj["unresolved"] == true {
 			clear(obj)
 			obj["status"] = "unresolved"

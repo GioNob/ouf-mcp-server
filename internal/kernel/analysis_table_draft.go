@@ -462,7 +462,7 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 		return batchReadFailure(id, analysis.ErrInvalid)
 	}
 	scope := analysis.IdentityScope(i)
-	binding := tableDraftBinding(id, tableDetailView+"/"+strconv.Itoa(ordinal))
+	binding := tableDraftBinding(id, tableDetailView+"/safe-v1/"+strconv.Itoa(ordinal))
 	var position analysis.Position
 	if cursor != "" {
 		var err error
@@ -524,7 +524,9 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 			}
 		}
 		if batchFits(body, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
-			return localBatchResult(body, next)
+			result := localBatchResult(body, next)
+			result.Meta[tableProjectionMeta] = safeTableProjection{}
+			return result
 		}
 	}
 	return batchReadFailure(id, analysis.ErrCapacity)

@@ -176,3 +176,15 @@ func TestCodelistV01V16V37(t *testing.T) {
 		t.Fatal(err, r.State)
 	}
 }
+
+func TestCodelistRowsWithoutDistinct(t *testing.T) {
+	s := CodelistSummary{Contract: "ouf.codelist.summary.v1", Field: "f1", Status: "VERIFIED"}
+	s.Rows.Total, s.Rows.Matched = 10, 10
+	for _, distinct := range []int64{0, 1} {
+		s.Distinct.Total, s.Distinct.Matched = distinct, distinct
+		raw, _ := json.Marshal(s)
+		if _, err := parseSummary(raw, map[string]bool{s.Field: true}); (err == nil) != (distinct > 0) {
+			t.Errorf("distinct=%d: %v", distinct, err)
+		}
+	}
+}

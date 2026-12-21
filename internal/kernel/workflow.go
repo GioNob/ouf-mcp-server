@@ -558,7 +558,9 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		delete(obs, "detail")
 		delete(obs, "error")
 	}
-	chatProjection(obs)
+	freshDetail := freshTableDetail(result)
+	delete(result.Meta, tableProjectionMeta)
+	projectChatPage(obs, freshDetail)
 	csvRead := false
 	if manifest.RowModelV2Enabled() && c.ToolName == "source.onboarding.read" && !result.IsError {
 		hash, _ := obs["profileHash"].(string)
@@ -683,7 +685,7 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	if c.ToolName == "ouf.wait" {
 		structured["changed"], structured["observation"] = false, nil
 	}
-	chatProjection(structured)
+	projectChatPage(structured, freshDetail)
 	result.StructuredContent = structured
 	if batch {
 		return result
