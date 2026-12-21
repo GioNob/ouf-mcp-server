@@ -122,11 +122,12 @@ impediscono la scrittura. Nessun replay cieco dopo arresto o effetto ambiguo.
 Per transitori espliciti seguire policy v3. Persistenza di checkpoint, sessione,
 tentativi e scadenza, attese 5/15/60/300/900 s senza lock, jitter fino al 20%,
 Retry-After, massimo 128 tentativi o 24 ore incluse le esecuzioni. Al riavvio
-riconciliare. A esaurimento un incidente OPEN deduplicato, senza fermare lotti
-né altre attività. Nuova sessione finita automatica, con storia e cumulativi,
-al primo evento che cambia le condizioni: sonda della dipendenza tornata sana
-(cadenza massima 1 h), nuova pubblicazione governata o nuovo indice. Nessun
-ripristino manuale (D-155). Limitare ammissione prima della saturazione, preservare
+riconciliare. Esaurito uno dei due limiti, sospendere i tentativi e mantenere
+un unico incidente OPEN senza fermare il servizio o i lotti indipendenti (D-155).
+Una sonda positiva non rinnova il budget, n? lo rinnovano un riavvio, una nuova
+pubblicazione o un nuovo indice. Per lo stesso incidente avviare una nuova
+sessione finita solo con autorizzazione HUMAN persistita (attore, motivo,
+decisionRef e limiti), conservando storico e tentativi cumulativi. Limitare ammissione prima della saturazione, preservare
 input e attività indipendenti, correlare solo cause equivalenti autorizzate.
 
 ## Vettori

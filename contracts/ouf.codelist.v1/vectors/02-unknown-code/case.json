@@ -281,9 +281,43 @@
       "path": "/outcome/pendingSummary/codes",
       "set": -1,
       "error": "schema"
+    },
+    {
+      "path": "/handoff/item",
+      "remove": true,
+      "error": "schema"
+    },
+    {
+      "path": "/handoff/payload/codeResolutions/urn:ouf:test:p/iri",
+      "set": "urn:ouf:test:k1",
+      "error": "schema"
     }
   ],
   "handoff": {
+    "contract": "ouf.lot-handoff.v1",
+    "lot": {
+      "scope": {
+        "tenant": "t1",
+        "sourceId": "src1",
+        "typeCode": "test",
+        "bundleRef": "urn:ouf:test:bundle4",
+        "bundleVersion": "4"
+      },
+      "bundleHash": "sha256:3a84fd159db84d40c891d29cb13f0765da8704580d849430dbfbd392049127ba",
+      "revision": 1,
+      "partitionKey": "test",
+      "lotId": "00000000-0000-4000-8000-000000000013",
+      "ingestionRunId": "00000000-0000-4000-8000-000000000014",
+      "sequenceNo": 1,
+      "baseVisibleHash": null
+    },
+    "item": {
+      "handoffId": "urn:ouf:test:handoff",
+      "lineageId": "00000000-0000-4000-8000-000000000015",
+      "payloadHash": "sha256:f5026cf866139d3011d3f53bde4b95ac56e1c394c0402db8be9e99c36a0876de",
+      "typeCode": "test",
+      "sourceObjectId": "urn:ouf:test:src-o"
+    },
     "payload": {
       "canonicalPayload": {
         "urn:ouf:test:p2": "T"
@@ -302,9 +336,7 @@
           "reason": "CODE_NOT_FOUND"
         }
       }
-    },
-    "contentHash": "sha256:f5026cf866139d3011d3f53bde4b95ac56e1c394c0402db8be9e99c36a0876de",
-    "canonicalContentHash": "sha256:f5026cf866139d3011d3f53bde4b95ac56e1c394c0402db8be9e99c36a0876de"
+    }
   },
   "outcome": {
     "contract": "ouf.lot-outcome.v1",
@@ -326,7 +358,7 @@
     },
     "status": "COMPLETE",
     "handoffCount": 1,
-    "handoffsHash": "sha256:145687a8160204e25d6d6cac4dce0a97aa1ac6c8875baeba33434a61e154eb19",
+    "handoffsHash": "sha256:f3dd9f97756335f10d24fb68ed6df93869c88927731897b1327050e00586ed97",
     "rows": 1,
     "represented": 1,
     "excluded": [],
@@ -363,6 +395,10 @@
       "codes": 1,
       "occurrences": 1
     },
-    "outcomeHash": "sha256:7d8bc14a05c7416fa593ba3c6df2a9d8a70169d986d9ebbeeffa77d0bdd1d528"
+    "outcomeHash": "sha256:3931a6eb259ba152c85a1b8c89d09e7a2a2259701edb17f604f958b3af6b946f"
+  },
+  "contentHashes": {
+    "contentHash": "sha256:f5026cf866139d3011d3f53bde4b95ac56e1c394c0402db8be9e99c36a0876de",
+    "canonicalContentHash": "sha256:f5026cf866139d3011d3f53bde4b95ac56e1c394c0402db8be9e99c36a0876de"
   }
 }

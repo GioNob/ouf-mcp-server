@@ -1,7 +1,7 @@
 {
   "version": "ouf.codelist.v1",
   "files": {
-    "CONTRATTO.md": "sha256:f7c4bcf68b37b378875c183b161ccbc5c904d4042e14fc0b1e7a6084e07022b9",
+    "CONTRATTO.md": "sha256:3bbc45e92d8da2d8400cd59c3ff75313229cbd78132f4714f9e98d620ff1de94",
     "ouf.codelist.evidence.v1.schema.json": "sha256:28f734adb6e1a05fc83156469afed6374c07711aa9818c2561841f5ca50aa70b",
     "ouf.codelist.index.v1.schema.json": "sha256:05535fa14bc4e80983588f933193d2b78411609ac1c4019beb60695174e31ab8",
     "ouf.codelist.pending.v1.schema.json": "sha256:f3e20e7b69af9ac83e209ba38a0077e05fdf29462b3445fbc0e12649bf82d23e",
@@ -15,7 +15,7 @@
     "ouf.mapping-bundle.v1.codelist-v1.schema.json": "sha256:ac54e02f6ec9f43eed0f1f6952a4c41cd378d149258db8bd143aec7bad72babe",
     "ouf.row-model.v2.codelist-v1.schema.json": "sha256:accea99b221353e463c671b088e510713a83848b79d79a4f43dbd6c6b7309b81",
     "vectors/01-notation-new-code/case.json": "sha256:475caf60af6ce290d49417e1139710f5f8d1c9a4315dc49e352944987caa36d8",
-    "vectors/02-unknown-code/case.json": "sha256:1dfc2a09bda4b56c290b31c4ee5dbb4eccd87ff138fa248f9be38d7988361807",
+    "vectors/02-unknown-code/case.json": "sha256:231851fe533bd6635c028a792ebe6841950116cd67de7a9115ede351ec0c7ee5",
     "vectors/03-leading-zeros/case.json": "sha256:770b758b7f4b0563e8c2db5c5acb7281999985c03a7f5dbd42022f8cb5f8a8ee",
     "vectors/04-normalization-collision/case.json": "sha256:53255fe21de60e3e3293423c6112703e8716144e0030188dfeca98763548c9fc",
     "vectors/05-level/case.json": "sha256:bb12861680ea3b3e89747c0df312744b280583f27727db7a4497ccd5870666fb",
