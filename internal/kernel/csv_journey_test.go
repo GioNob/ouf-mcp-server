@@ -34,12 +34,13 @@ type journeyStore struct {
 // calendar minute the third equal read is refused, and so is a call over the
 // budget of its policy. A replay of the same command costs nothing.
 type journeyWindow struct {
-	start   time.Time
-	equal   map[string]int
-	calls   map[string]int64
-	seen    map[string]bool
-	refused int
-	stopAt  string // Stop once at this stage, as a spent budget would.
+	beforeTermsSave func() error
+	start           time.Time
+	equal           map[string]int
+	calls           map[string]int64
+	seen            map[string]bool
+	refused         int
+	stopAt          string // Stop once at this stage, as a spent budget would.
 }
 
 func (s journeyStore) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
@@ -101,6 +102,12 @@ func (s journeyStore) ApplyTableCommand(_ context.Context, _ analysis.Scope, id,
 }
 
 func (s journeyStore) SaveCSVTerms(_ context.Context, _ analysis.Scope, _ string, d analysis.TableDraft, j analysis.CSVTerms) error {
+	if f := s.window.beforeTermsSave; f != nil {
+		s.window.beforeTermsSave = nil
+		if err := f(); err != nil {
+			return err
+		}
+	}
 	if old := s.draft.Terms; d.Revision != s.draft.Revision || old != nil && j.Serial != old.Serial+1 {
 		return analysis.ErrConflict
 	}
@@ -774,6 +781,19 @@ func (o *journeyOwner) fit(property string, context json.RawMessage) nextstep.Ob
 }
 
 func TestCSVProposalAfterExclusionAndExpiredCursor(t *testing.T) {
+	testCSVProposalConflict(t, "citation")
+}
+
+func TestCSVProposalAfterExclusionAndConcurrentCheckpoint(t *testing.T) {
+	testCSVProposalConflict(t, "concurrent")
+}
+
+func TestCSVProposalConflictDoesNotConsumeKey(t *testing.T) {
+	testCSVProposalConflict(t, "unchanged")
+}
+
+func testCSVProposalConflict(t *testing.T, conflict string) {
+	t.Helper()
 	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, analysis.FileUnitBatchSetting} {
 		t.Setenv(k, "true")
 	}
@@ -781,6 +801,7 @@ func TestCSVProposalAfterExclusionAndExpiredCursor(t *testing.T) {
 		type obj = nextstep.Object
 		table := newJourney(t, "tutti", 12)
 		d := &table.store.draft
+		d.Revision = 77
 		item := &table.store.items[2]
 		item.Disposition = analysis.TableDisposition{Kind: "OPEN"}
 		item.Search.Reformulations = analysis.MaxColumnReformulations
@@ -789,8 +810,6 @@ func TestCSVProposalAfterExclusionAndExpiredCursor(t *testing.T) {
 			item.Name: {DependsOn: []string{"campo_0"}, Reason: "dipendenza"},
 		}}
 		old := uuid.NewString()
-		d.Terms = &analysis.CSVTerms{Stage: "CHANGE", Reason: "NO_FIT_CANDIDATE", Index: item.Ordinal, Started: time.Now(), Serial: 1, RowClass: d.RowClass.ClassRef,
-			Command: analysis.CSVCommand{AnalysisID: table.id, ExpectedRevision: d.Revision, Action: "PROPOSE", Reading: plan, CommandKey: old}}
 		session := table.connect(t)
 		defer session.Close()
 		contract := nextContract(t)
@@ -830,27 +849,74 @@ func TestCSVProposalAfterExclusionAndExpiredCursor(t *testing.T) {
 			t.Fatal("pagination loop")
 			return nil
 		}
+		call(obj{"tool": "source.analysis.decide", "arguments": analysis.CSVCommand{AnalysisID: table.id, ExpectedRevision: d.Revision, Action: "PROPOSE", Reading: plan, CommandKey: old}}, false)
+		if d.Terms == nil || d.Terms.Intent == "" || d.Terms.Reason != "NO_FIT_CANDIDATE" {
+			t.Fatal("initial proposal not recorded")
+		}
 		exclude := read(obj{"tool": "source.analysis.read", "arguments": obj{"analysisId": table.id, "view": "TABLE_DRAFT"}}, "NO_FIT_CANDIDATE")
 		_, next := call(exclude, false)
-		if item.Disposition.Kind != "EXCLUDE" {
+		if item.Disposition.Kind != "EXCLUDE" || d.Revision != 78 {
 			t.Fatal(exclude)
 		}
 		first := read(next, "CSV_PLAN_REQUIRED")
-		// A stale citation conflicts without advancing the draft revision.
 		args := first["arguments"].(obj)
-		args["csvPlan"].(obj)["reason"] = "sha256:" + strings.Repeat("0", 64)
+		if args["expectedRevision"] != float64(78) {
+			t.Fatal(args)
+		}
+		serial := d.Terms.Serial
+		switch conflict {
+		case "citation":
+			args["csvPlan"].(obj)["reason"] = "sha256:" + strings.Repeat("0", 64)
+		case "concurrent":
+			// A competing save wins the serial fence, without editing the draft.
+			table.store.window.beforeTermsSave = func() error {
+				winner := *d.Terms
+				winner.Serial++
+				d.Terms = &winner
+				serial++
+				return nil
+			}
+		case "unchanged":
+			table.store.window.beforeTermsSave = func() error { return analysis.ErrConflict }
+		}
 		body, next := call(first, true)
-		if body["code"] != "ANALYSIS_REVISION_CONFLICT" || next["reasonCode"] != "ANALYSIS_CURSOR_EXPIRED" {
+		if body["code"] != "ANALYSIS_REVISION_CONFLICT" || d.Revision != 78 || d.Terms.Serial != serial || d.Terms.Command.CommandKey != old || d.Terms.PriorIntents[args["commandKey"].(string)] != "" {
 			t.Fatal(body)
 		}
+		if conflict == "unchanged" {
+			if next["action"] != "BLOCKED" || next["reasonCode"] != body["code"] || contract.Validate(next) != nil {
+				t.Fatal(next)
+			}
+			for _, alt := range next["alternatives"].([]any) {
+				if alt.(obj)["action"] == "CALL_TOOL" {
+					t.Fatal("unchanged conflict offered another call", next)
+				}
+			}
+			// After the obstacle clears, an explicit resubmission must run.
+			call(first, false)
+			if d.Terms.Serial != serial+1 || d.Terms.Command.CommandKey != args["commandKey"] {
+				t.Fatal("conflict consumed the key")
+			}
+			call(first, false)
+			if d.Terms.Serial != serial+1 {
+				t.Fatal("accepted proposal executed twice")
+			}
+			return
+		}
+		if next["action"] != "CALL_TOOL" || next["reasonCode"] != "ANALYSIS_CURSOR_EXPIRED" || next["arguments"].(obj)["view"] != "TABLE_DRAFT" {
+			t.Fatal(next)
+		}
 		retry := read(next, "CSV_PLAN_REQUIRED")
+		if retry["arguments"].(obj)["expectedRevision"] != float64(78) || conflict == "concurrent" && analysis.Digest(retry["arguments"].(obj)["csvPlan"]) != analysis.Digest(args["csvPlan"]) {
+			t.Fatal("unexpected revision or plan", retry)
+		}
 		key := retry["arguments"].(obj)["commandKey"].(string)
+		body, next = call(retry, false)
+		if body["station"] != "TERMS" || next["reasonCode"] == "ANALYSIS_CURSOR_EXPIRED" || d.Terms == nil || !d.Terms.Active() || d.Terms.Serial != serial+1 || d.Terms.Command.CommandKey != key || len(d.Terms.Command.Reading.Fields[item.Name].DependsOn) != 0 {
+			t.Fatal("corrected plan not accepted", body)
+		}
 		if uuid.MustParse(key).Version() != 4 || key == old || key == args["commandKey"] || key == exclude["arguments"].(obj)["commandKey"] {
 			t.Fatal("proposal key reused")
-		}
-		call(retry, false)
-		if d.Terms == nil || d.Terms.Command.CommandKey != key || len(d.Terms.Command.Reading.Fields[item.Name].DependsOn) != 0 {
-			t.Fatal("corrected plan not accepted")
 		}
 	})
 }

@@ -407,6 +407,25 @@ func (c Coordinator) CSVAdvance(ctx context.Context, i orchestration.Identity, s
 	return rev, err
 }
 
+// A draft edit, a terms checkpoint and an owner checkpoint have independent
+// fences. Only a change to one of them can make the same resolved plan progress.
+type csvProposalVersion struct {
+	draft, terms, revision, serial int64
+}
+
+func proposalVersion(d TableDraft, prev *CSVRevision) csvProposalVersion {
+	v := csvProposalVersion{draft: d.Revision}
+	if d.Terms != nil {
+		v.terms = d.Terms.Serial
+	}
+	if prev != nil {
+		v.revision, v.serial = prev.Revision, prev.Serial
+	}
+	return v
+}
+
+var ErrCSVProposalUnchanged = errors.New("CSV proposal checkpoint unchanged")
+
 func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s BatchStart, cmd *CSVCommand) (result CSVRevision, stepErr error) {
 	var zero CSVRevision
 	store, ok := c.Store.(CSVStore)
@@ -451,6 +470,30 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		}
 		if cmd.Reading.Dataset != "" {
 			return zero, ErrInvalid
+		}
+		// A stale citation or revision needs a fresh offer. For a current,
+		// resolved command, check a lost race after the transaction closes.
+		// Never publish a failed save as progress or retry the mutation here.
+		if cmd.ExpectedRevision == d.Revision && (prev == nil || prev.CommandKey != cmd.CommandKey) {
+			before := proposalVersion(d, prev)
+			defer func() {
+				// Once prepared, delivery and reconciliation own the outcome.
+				if d.Revision != before.draft || result.State != "" {
+					return
+				}
+				if !errors.Is(stepErr, ErrConflict) && !errors.Is(stepErr, ErrExpired) && !errors.Is(stepErr, ErrCursor) {
+					return
+				}
+				if orchestration.DecisionFromError(stepErr).Action() == orchestration.Wait {
+					return
+				}
+				head, _, latest, err := store.CSVSnapshot(ctx, scope, s.ID, sum)
+				if err != nil {
+					stepErr = err
+				} else if before == proposalVersion(head, latest) {
+					stepErr = errors.Join(stepErr, ErrCSVProposalUnchanged)
+				}
+			}()
 		}
 		intent = cmd.intentHash(s.CSV.Pin, liveCSV(s.CSV))
 		if prev != nil {
@@ -580,7 +623,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				return zero, ErrScope
 			}
 			j.Serial++
-			return j.progress(d), store.SaveCSVTerms(ctx, scope, sum, d, *j)
+			if err = store.SaveCSVTerms(ctx, scope, sum, d, *j); err != nil {
+				return zero, err
+			}
+			return j.progress(d), nil
 		}
 		work := *j
 		if work.transitionTerms(resumeTerms) == prepareCSV && work.needsAssessment(items) {

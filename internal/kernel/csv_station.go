@@ -112,6 +112,12 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 		result.Meta[batchNextMeta] = step
 		return result
 	}
+	if errors.Is(err, analysis.ErrCSVProposalUnchanged) {
+		result := batchReadFailure(id, err)
+		result.Meta[batchNextMeta] = nextstep.ManualBlock(analysis.SafeError(err),
+			"La proposta è in conflitto con la bozza. La revisione e lo stato della verifica sono invariati. Verifica le scelte prima di ripresentare il piano.", "AGENT")
+		return result
+	}
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
