@@ -29,6 +29,7 @@ import (
 )
 
 type csvStore struct {
+	delayStatus    bool
 	searchHit      *analysis.PublishedMatch
 	mandateErr     error
 	preview        []analysis.BatchPreviewColumn

@@ -37,6 +37,16 @@ func (s *csvStore) ReadTableDraft(ctx context.Context, scope analysis.Scope, id,
 		return analysis.TableDraft{}, err
 	}
 	d := s.draft
+	if s.delayStatus && limit == 0 {
+		s.delayStatus = false
+		return analysis.TableDraft{}, &analysis.CSVOpeningWait{Decision: orchestration.DecideAttempt(orchestration.AttemptEvent{
+			Operation: orchestration.Schedule, SavedDue: time.Now().Add(20 * time.Second),
+		})}
+	}
+	if d.Phase == "DISCOVERY" && d.RowClass.ClassRef != "" {
+		s.draft.Phase = "DRAFT"
+		s.draft.Revision++
+	}
 	if d.AnalysisID == "" {
 		d.AnalysisID, d.Start, d.ReviewID, d.Phase, d.Created, d.Revision = id, start, uuid.NewString(), "ROW_CLASSES", time.Now(), 1
 		d.CatalogHash = strings.TrimPrefix(start.CSV.Pin.Catalog.Hash, "sha256:")
@@ -97,7 +107,7 @@ func (s *csvStore) ApplyTableCommand(_ context.Context, scope analysis.Scope, id
 		return analysis.TableReceipt{}, analysis.ErrConflict
 	}
 	d.RowClass.ClassRef = cmd.Choice.ClassRef
-	d.Phase = "DRAFT"
+	d.Phase = "DISCOVERY"
 	d.Revision++
 	return analysis.TableReceipt{AnalysisID: id, ReviewID: d.ReviewID, Revision: d.Revision, Phase: d.Phase}, nil
 }
@@ -310,6 +320,12 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 				return
 			}
 			step = checkNext(t, contract, res)
+			if args["rowClassChoice"] != nil {
+				store.delayStatus = scenario == "path"
+				if step["action"] != "POLL" || step["reasonCode"] != "ANALYSIS_RUNNING" || step["tool"] != "ouf.wait" {
+					t.Fatal(step)
+				}
+			}
 			if strings.Contains(step["userMessage"].(string), "scheda è pronta") {
 				t.Error("premature review")
 			}

@@ -467,8 +467,16 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 					}
 					return waitError(result, s.engine(ctx).BatchNext(ref.Read, args, body, true))
 				}
-				if body["mode"] != analysis.BatchMode || body["analysisId"] != ref.Args["analysisId"] || projected == nil {
+				if body["analysisId"] != ref.Args["analysisId"] {
 					return stop("WAIT_RESOURCE_CHANGED")
+				}
+				if body["mode"] != analysis.BatchMode || projected == nil {
+					return stop("WAIT_OBSERVATION_UNAVAILABLE")
+				}
+				// A deferred STATUS has no new snapshot. Honor its signed clock
+				// instead of polling again on the previous interval.
+				if body["revision"] == nil && projected["action"] == "POLL" {
+					return waitResult(false, last, projected)
 				}
 				last = nextstep.Object{"analysisId": body["analysisId"], "phase": body["phase"], "revision": body["revision"], "counts": body["counts"]}
 				if body["budget"] != nil {
