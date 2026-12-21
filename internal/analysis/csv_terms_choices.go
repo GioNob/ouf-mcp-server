@@ -159,7 +159,7 @@ func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision
 				missing = append(missing, column(item))
 				if j.PlanOption == nil && j.IsKey(item.Name) && item.Search.PublishedSearch {
 					var key CSVKeyPropertyError
-					key.localAlternative(d, items, item, j.Command.Reading, previous)
+					key.localAlternative(d, items, item, j.Command.Reading.detached(items), previous)
 					j.PlanOption = key.LocalPlan
 				}
 			}

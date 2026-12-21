@@ -86,22 +86,28 @@ func (r CSVReading) repeats(items []TableReviewItem, item TableReviewItem, term 
 	})
 }
 
-// detached drops the link of the columns left out after the plan was written.
+// detached drops links and dependencies of columns excluded after planning.
 // An object that loses its last column goes too, with those leading only to it.
 func (r CSVReading) detached(items []TableReviewItem) CSVReading {
 	left := map[string]bool{}
 	fields := maps.Clone(r.Fields)
 	for _, item := range items {
 		f := fields[item.Name]
-		if item.Disposition.Kind == "EXCLUDE" && f.Target == nil && f.Node != "" && f.Node != "record" {
+		if item.Disposition.Kind != "EXCLUDE" || f.Target != nil {
+			continue
+		}
+		if f.Node != "" && f.Node != "record" {
 			left[f.Node] = true
 			delete(fields, item.Name)
+		} else if len(f.DependsOn) > 0 {
+			f.DependsOn = nil
+			fields[item.Name] = f
 		}
 	}
+	r.Fields = fields
 	if len(left) == 0 {
 		return r
 	}
-	r.Fields = fields
 	return r.withoutUnusedNodes(left)
 }
 

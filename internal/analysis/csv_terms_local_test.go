@@ -142,3 +142,52 @@ func TestCSVRefusedCandidateMovesOn(t *testing.T) {
 		t.Fatal("no new search", search)
 	}
 }
+
+func TestCSVLocalKeyAfterDraftReformulations(t *testing.T) {
+	t.Setenv(localSetting, "true")
+	w := linkedWorld{root: "urn:s:Scuola", key: "urn:s:nome"}
+	for _, name := range []string{"denominazione", "comune", "indirizzo", "cap", "ordine"} {
+		w.columns = append(w.columns, linkedColumn{name: name})
+	}
+	run := newLinkedRun(t, w, false)
+	d, items := run.store.draft, run.store.items
+	items[1].Disposition = items[0].Disposition
+	items[0].Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
+	order := &items[5]
+	now := time.Now()
+	for _, intent := range []string{"ordine di scuola", "grado di istruzione"} {
+		outcome := TableChangeOutcome{Status: "RECORDED"}
+		state := order.Search.CSVReformulate(order.Name, intent, now, &outcome)
+		if state.Stage != BatchPublished || state.PublishedSearch || outcome.Status != "RECORDED" {
+			t.Fatal(intent, outcome)
+		}
+		work := TableWork{Start: d.Start, Columns: []TableWorkItem{{Ordinal: order.Ordinal, State: state}}}
+		order.Search = tablePublishedResults(work, map[int][]PublishedMatch{order.Ordinal: {}}, now)[0].State
+		d.Revision++
+	}
+	if !order.Search.PublishedSearch || len(order.Search.SearchedIntents) != 2 {
+		t.Fatal("missing completed searches", order.Search)
+	}
+	plan := CSVReading{
+		Grain: "Una riga identifica un plesso scolastico", Reason: "La coppia distingue le sedi nel lotto.",
+		Key:    []string{"denominazione", "ordine"},
+		Fields: map[string]CSVField{"indirizzo": {DependsOn: []string{"comune"}, Reason: "La via dipende dal comune."}},
+	}
+	var err error
+	d.Terms, err = collectCSVTerms(d, items, CSVCommand{ExpectedRevision: d.Revision, Reading: plan})
+	if err != nil || d.Terms.Reason != "NO_FIT_CANDIDATE" {
+		t.Fatal("expected blocked plan", err)
+	}
+	// The driver excludes the four unresolved non-key columns in one decision.
+	for _, n := range []int{0, 2, 3, 4} {
+		items[n].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "Conservo il dato nel file."}
+	}
+	d.Revision++
+	got := d.CSVCorrection(items, nil).Terms.PlanOption
+	if got == nil || previewObject(got.Fields["ordine"].Target)["role"] != "LOCAL_KEY" || got.Fields["denominazione"].Target != nil {
+		t.Fatal("missing mixed local key offer", got)
+	}
+	if len(got.Fields["indirizzo"].DependsOn) != 0 || len(plan.Fields["indirizzo"].DependsOn) != 1 {
+		t.Fatal("only the offered plan should drop the excluded dependency")
+	}
+}
