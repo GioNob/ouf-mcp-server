@@ -49,7 +49,7 @@ func (w BatchWorker) csvSearchCatalog(ctx context.Context, i orchestration.Ident
 		return nil, err
 	}
 	var terms []csvCatalogTerm
-	if !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &terms) != nil || terms == nil || len(terms) > 20 {
+	if !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &terms) != nil || terms == nil || len(terms) > csvCatalogPage {
 		return nil, ErrProfile
 	}
 	for n, term := range terms {
@@ -97,10 +97,11 @@ func (p csvCatalogProbe) arguments() csvObject {
 	return args
 }
 
-// Version 1 limits for the unpaged consultation contract. Depth is frozen
+// Use the full semantic.search window: a full page cannot prove uniqueness.
+// Version 2 limits for the unpaged consultation contract. Depth is frozen
 // at the first search in a journal.
 const (
-	csvCatalogPage         = 20
+	csvCatalogPage         = 100
 	csvCatalogReadLimit    = 256
 	csvCatalogCheckLimit   = 512
 	csvCatalogPathLimit    = 256
@@ -146,7 +147,12 @@ func (j *CSVTerms) beginCatalogSearch(d TableDraft, item TableReviewItem) {
 		}
 	}
 	f := &csvCatalogFrontier{Ordinal: item.Ordinal, Column: item.Name, Root: d.RowClass.ClassRef, Direct: true}
-	for _, query := range []string{NormalizeBatchIntent(item.Search.Intent), ColumnIntent(item.Name)} {
+	// A batch miss on the row class says nothing about a linked domain.
+	// Reuse authored wording only from the current publication.
+	queries := []string{item.Search.Intent, ColumnIntent(item.Name)}
+	queries = append(queries, item.Search.onCSVCatalog(d.Start.CSV.Pin).SearchedIntents...)
+	for _, raw := range queries {
+		query := tablePrefix(NormalizeBatchIntent(raw), 256)
 		if query != "" && !slices.ContainsFunc(f.Queries, func(s string) bool { return strings.EqualFold(s, query) }) {
 			f.Queries = append(f.Queries, query)
 		}
@@ -211,6 +217,11 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 			}
 		}
 		if !f.Direct && len(current.Hops) < j.CatalogDepth {
+			// Domain compatibility is a filter, not a textual match. A
+			// relation may mention the intent but not the subject IRI.
+			for _, q := range f.Queries {
+				f.Probes = append(f.Probes, csvCatalogProbe{Query: q, Domain: current.Class})
+			}
 			f.Probes = append(f.Probes, csvCatalogProbe{Query: csvCatalogQuery(current.Class), Domain: current.Class})
 			for _, via := range f.Ancestors[current.Class] {
 				f.Probes = append(f.Probes, csvCatalogProbe{Query: csvCatalogQuery(via), Domain: current.Class})

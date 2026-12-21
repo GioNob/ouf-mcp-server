@@ -12,6 +12,59 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestCatalogLinkUsesPublishedHistoryAndFullWindow(t *testing.T) {
+	d, items, reading := csvFixture(t)
+	item := items[0]
+	d.RowClass.ClassRef = "urn:fixture:Root"
+	item.Search.SearchCatalog = d.Start.CSV.Pin.SearchVersion()
+	item.Search.Intent = "atelier"
+	item.Search.SearchedIntents = []string{"fabricant", " FABRICANT "}
+	j := CSVTerms{Stage: "ASSESS", Command: CSVCommand{Reading: reading}}
+	j.beginCatalogSearch(d, item)
+	if !slices.Contains(j.Frontier.Queries, "fabricant") || slices.Contains(j.Frontier.Queries, "FABRICANT") {
+		t.Fatal(j.Frontier.Queries)
+	}
+	pub := *item.Disposition.Publication
+	prop := testCSVTermDetail(pub, "PROPERTY", "Prova")
+	pub.SemanticID = "urn:fixture:edge"
+	edge := testCSVTermDetail(pub, "RELATIONSHIP", "Prova")
+	edge.Definition.RangeRefs = []string{"urn:fixture:Target"}
+	search := func(a csvObject) ([]csvCatalogTerm, error) {
+		if a["limit"] != 100 {
+			t.Fatal(a)
+		}
+		if a["q"] == "fabricant" {
+			if a["domain"] == d.RowClass.ClassRef && a["type"] == nil {
+				return append(make([]csvCatalogTerm, 20), edge), nil
+			}
+			if a["domain"] == "urn:fixture:Target" && a["type"] == "PROPERTY" {
+				return []csvCatalogTerm{prop}, nil
+			}
+		}
+		return nil, nil
+	}
+	for n := 0; n < 80 && (j.Stage != "ASSESS" || j.Frontier.Direct); n++ {
+		var err error
+		if j.Stage == "ASSESS" {
+			err = j.catalogAssessStep(d, items, nil)
+		} else {
+			err = j.catalogSearchStep(d, item, search)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		j = reloadTerms(t, j)
+	}
+	if j.Stage != "ASSESS" || j.Frontier.Truncated || len(j.Frontier.Options) != 1 || j.Frontier.Options[0].Property.TermRef != prop.SemanticID {
+		t.Fatal(j.Frontier)
+	}
+	item.Search.SearchCatalog = "obsolete"
+	j.beginCatalogSearch(d, item)
+	if slices.Contains(j.Frontier.Queries, "fabricant") {
+		t.Fatal(j.Frontier.Queries)
+	}
+}
+
 func TestCatalogPlansVerifiedSeparately(t *testing.T) {
 	d, items, _ := csvFixture(t)
 	items = items[:1]
