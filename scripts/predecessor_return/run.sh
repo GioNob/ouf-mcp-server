@@ -40,6 +40,7 @@ alter default privileges for role postgres grant select,insert,update,delete on 
 alter default privileges for role postgres grant usage on sequences to mcp_app;
 SQL
 docker run "${shared[@]}" -d --name "$fixture" -v "$dir:/test:ro" \
+  -v "$dir/../../contracts/ouf-next-step-v1.json:/contracts/ouf-next-step-v1.json:ro" \
   python:3.12-alpine python -B /test/owner.py >/dev/null
 probe() { docker exec "$fixture" python -B /test/probe.py "$@"; }
 probe wait-owner

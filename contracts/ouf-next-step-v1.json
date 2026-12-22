@@ -330,6 +330,10 @@
     "SEM_REVIEW_BATCH_ALREADY_DECIDED"
   ],
   "x-ouf-analysis-observation": {
+    "x-ouf-d080-additive-fields": {
+      "legacyView": {"revisionScope": "ANALYSIS"},
+      "batchDecisionReceipt": {"revisionScope": "ANALYSIS"}
+    },
     "description": "Nelle risposte di analisi e in ouf.wait.observation, revision identifica una versione solo nella sequenza indicata da revisionScope per lo stesso analysisId. STATUS può restituire anche la bozza o il modello. La vista richiesta e next non determinano la sequenza.",
     "type": "object",
     "properties": {
