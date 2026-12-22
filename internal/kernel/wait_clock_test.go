@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -18,6 +19,104 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestStaggeredWaitReads(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		t.Run(map[bool]string{true: "local", false: "replicas"}[local], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := context.WithValue(context.Background(), identityKey{}, requestIdentity{Identity: orchestration.Identity{PrincipalID: "reader", TenantID: "tenant", Delegation: "fixture-proof"}})
+				snapshot, err := manifest.Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				newServer := func() *workflowServer {
+					s, err := newWorkflowServer(nil, snapshot, make([]byte, 32))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return s
+				}
+				a := newServer()
+				b := a
+				const interval = 5 * time.Second
+				start := time.Now()
+				var mu sync.Mutex
+				var last time.Time
+				var attempts [2][]time.Duration
+				type readerKey struct{}
+				if !local {
+					b = newServer()
+					claim := func(ctx context.Context, _ orchestration.Identity, _ string, gap time.Duration, _ time.Time) (time.Duration, error) {
+						mu.Lock()
+						defer mu.Unlock()
+						i := ctx.Value(readerKey{}).(int)
+						attempts[i] = append(attempts[i], time.Since(start))
+						if time.Since(last) < gap {
+							return gap - time.Since(last), nil
+						}
+						last = time.Now()
+						return 0, nil
+					}
+					a.waits.claimRead, b.waits.claimRead = claim, claim
+				}
+				const name = "source.onboarding.read"
+				version := "sha256:" + strings.Repeat("a", 64)
+				var times []time.Duration
+				var counts [2]int
+				for _, c := range snapshot.ToolEligible() {
+					if c.ToolName != name {
+						continue
+					}
+					var schema jsonschema.Schema
+					if err := json.Unmarshal(c.InputSchema, &schema); err != nil {
+						t.Fatal(err)
+					}
+					input, err := schema.Resolve(nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					a.tools[name] = registeredTool{capability: c, input: input, run: func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+						mu.Lock()
+						defer mu.Unlock()
+						counts[ctx.Value(readerKey{}).(int)]++
+						times = append(times, time.Since(start))
+						return &mcp.CallToolResult{StructuredContent: nextstep.Object{"unchanged": true, "observationVersion": version}}, nil
+					}}
+				}
+				b.tools = a.tools
+				done := make(chan *mcp.CallToolResult, 2)
+				for i, s := range []*workflowServer{a, b} {
+					owner := nextstep.Object{"reviewUrl": "https://fixture.invalid/review", "expiresAt": start.Add(time.Hour).Format(time.RFC3339), "lockVersion": 1, "observationVersion": version}
+					next := s.waits.signer.Issue(waitBinding(ctx), manifest.Rule{Tool: name, Reason: "SOURCE_REVIEW", Decision: "APPROVE_OR_REJECT"}, nextstep.Object{"sourceId": "teatri", "onboardingVersionId": "11111111-1111-4111-8111-111111111111"}, owner, nextstep.LinkResult{}, time.Now())
+					token := next["arguments"].(nextstep.Object)["waitRef"].(string)
+					var req mcp.CallToolRequest
+					if err := json.Unmarshal([]byte(`{"params":{"name":"ouf.wait","arguments":{}}}`), &req); err != nil {
+						t.Fatal(err)
+					}
+					go func() { done <- s.wait(context.WithValue(ctx, readerKey{}, i), &req, token) }()
+					if i == 0 {
+						time.Sleep(time.Second)
+					}
+				}
+				for range 2 {
+					if (<-done).IsError {
+						t.Error("wait failed")
+					}
+				}
+				t.Log("attempts", attempts, "reads", times, counts)
+				if counts[0] == 0 || counts[1] == 0 || times[1] != interval/2 {
+					t.Fatal("starved wait")
+				}
+				for i := 1; i < len(times); i++ {
+					gap := times[i] - times[i-1]
+					if gap < interval/2 || i > 1 && gap != interval {
+						t.Fatal("unexpected spacing", gap)
+					}
+				}
+			})
+		})
+	}
+}
 
 func TestWaitRateFor100DistinctReaders(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -97,6 +196,12 @@ func TestWaitUnchangedCoalescesAndExpires(t *testing.T) {
 		if err := json.Unmarshal([]byte(`{"params":{"name":"ouf.wait","arguments":{}}}`), &req); err != nil || req.Params == nil {
 			t.Fatal("invalid SDK request fixture")
 		}
+		issuedAt := time.Now()
+		first := checkNext(t, contract, s.wait(ctx, &req, token))
+		if time.Since(issuedAt) != 45*time.Second || reads.Load() != 9 || !strings.Contains(first["userMessage"].(string), owner["reviewUrl"].(string)) {
+			t.Fatal(first)
+		}
+		token = first["arguments"].(nextstep.Object)["waitRef"].(string)
 		start := time.Now()
 		results := make(chan *mcp.CallToolResult, 2)
 		for range 2 {
@@ -110,16 +215,16 @@ func TestWaitUnchangedCoalescesAndExpires(t *testing.T) {
 				t.Fatal("wait extended or replaced an unchanged reference")
 			}
 		}
-		if time.Since(start) != 45*time.Second || reads.Load() != 8 || charges.Load() != 2 {
+		if time.Since(start) != 45*time.Second || reads.Load() != 18 || charges.Load() != 3 {
 			t.Fatalf("duration %s, shared reads %d", time.Since(start), reads.Load())
 		}
 		// Interrupt a live tranche after an owner read, then reconnect to a new server.
 		inFlight, interrupt := context.WithCancel(ctx)
 		disconnected := make(chan *mcp.CallToolResult, 1)
 		go func() { disconnected <- s.wait(inFlight, &req, token) }()
-		time.Sleep(s.waits.interval + time.Second)
+		time.Sleep(time.Second)
 		interrupt()
-		if stopped := checkNext(t, contract, <-disconnected); stopped["reasonCode"] != "WAIT_OBSERVATION_UNAVAILABLE" || reads.Load() != 9 {
+		if stopped := checkNext(t, contract, <-disconnected); stopped["reasonCode"] != "WAIT_OBSERVATION_UNAVAILABLE" || reads.Load() != 19 {
 			t.Fatal("disconnect did not cancel the in-flight tranche", stopped)
 		}
 		restarted, err := newWorkflowServer(nil, snapshot, make([]byte, 32))
@@ -130,12 +235,12 @@ func TestWaitUnchangedCoalescesAndExpires(t *testing.T) {
 		restarted.waits.charge = s.waits.charge
 		s = restarted
 		again := checkNext(t, contract, s.wait(ctx, &req, token))
-		if time.Since(start) != 96*time.Second || again["action"] != "WAIT_FOR_HUMAN" || again["arguments"].(nextstep.Object)["waitRef"] != token || charges.Load() != 4 || reads.Load() != 17 {
+		if time.Since(start) != 91*time.Second || again["action"] != "WAIT_FOR_HUMAN" || again["arguments"].(nextstep.Object)["waitRef"] != token || charges.Load() != 5 || reads.Load() != 28 {
 			t.Fatal("restart or minute rollover changed the wait", again)
 		}
-		time.Sleep(time.Hour - time.Since(start) - time.Second)
+		time.Sleep(time.Hour - time.Since(issuedAt) - time.Second)
 		expired := checkNext(t, contract, s.wait(ctx, &req, token))
-		if expired["reasonCode"] != "WAIT_DEADLINE_EXPIRED" || time.Since(start) != time.Hour || reads.Load() != 17 {
+		if expired["reasonCode"] != "WAIT_DEADLINE_EXPIRED" || time.Since(issuedAt) != time.Hour || reads.Load() != 29 {
 			t.Fatal("expired reference made another owner read")
 		}
 	})
@@ -195,10 +300,6 @@ func TestPickerWaitOwnerTransitions(t *testing.T) {
 			if ctx.Value(internalWaitReadKey{}) != true || string(req.Params.Arguments) != `{"handoffId":"11111111-1111-4111-8111-111111111111"}` {
 				t.Error("wrong internal owner read")
 			}
-			// The human completes the picker one millisecond after the first read.
-			if time.Now().Before(start.Add(s.waits.interval + time.Millisecond)) {
-				return &mcp.CallToolResult{StructuredContent: nextstep.Object{"state": "PENDING", "status": "PENDING", "issuedAt": issued["issuedAt"], "waitUntil": until, "observationVersion": "1"}}, nil
-			}
 			return &mcp.CallToolResult{StructuredContent: receipt}, nil
 		}
 		s.tools[read] = reg
@@ -217,13 +318,80 @@ func TestPickerWaitOwnerTransitions(t *testing.T) {
 		}
 		result := s.wait(ctx, &req, token)
 		next = checkNext(t, contract, result)
-		// Voce 108: the first check of an open picker comes after 30 seconds.
-		if reads != 1 || time.Since(start) != 30*time.Second || next["tool"] != "source.file.profile" || ownerObject(result)["changed"] != true {
+		if reads != 1 || time.Since(start) != 0 || next["tool"] != "source.file.profile" || ownerObject(result)["changed"] != true {
 			t.Fatal("did not observe the change at the first check", next)
+		}
+		// The local selector is still busy. A replica then wins the next slot.
+		claims := 0
+		s.waits.claimRead = func(context.Context, orchestration.Identity, string, time.Duration, time.Time) (time.Duration, error) {
+			claims++
+			if claims == 2 {
+				return 0, nil
+			}
+			return s.waits.interval / 2, nil
+		}
+		next = checkNext(t, contract, s.wait(ctx, &req, token))
+		if claims != 2 || reads != 2 || time.Since(start) != s.waits.interval || next["tool"] != "source.file.profile" {
+			t.Fatal("missed the next available read", claims, reads, time.Since(start))
+		}
+		next = checkNext(t, contract, s.wait(ctx, &req, token))
+		if reads != 2 || next["reasonCode"] != "WAIT_OBSERVATION_UNAVAILABLE" {
+			t.Fatal("reported a status without an observation", reads, next["reasonCode"])
+		}
+		s.waits.claimRead = nil
+		resume := time.Now()
+		issued["retryAfterSeconds"] = 60
+		deferred := project("source.file.upload", nextstep.Object{}, issued)
+		deferred = checkNext(t, contract, s.wait(ctx, &req, deferred["arguments"].(nextstep.Object)["waitRef"].(string)))
+		if reads != 2 || deferred["action"] != "WAIT_FOR_HUMAN" {
+			t.Fatal("ignored owner delay")
+		}
+		deferredToken := deferred["arguments"].(nextstep.Object)["waitRef"].(string)
+		deferred = checkNext(t, contract, s.wait(ctx, &req, deferredToken))
+		if reads != 3 || time.Since(resume) != time.Minute || deferred["tool"] != "source.file.profile" {
+			t.Fatal("did not resume at the owner deadline", reads, time.Since(resume))
+		}
+		delete(issued, "retryAfterSeconds")
+		// A previous dispatch can finish while this replica is claiming its tick.
+		clock := &waitOwnerClock{}
+		replica, err := newWorkflowServer(nil, snapshot, make([]byte, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		replica.tools = s.tools
+		replica.analysisService = &orchestration.Service{Admission: clock}
+		replica.waits.claimRead = func(context.Context, orchestration.Identity, string, time.Duration, time.Time) (time.Duration, error) {
+			clock.due = time.Now().Add(time.Minute)
+			return 0, nil
+		}
+		postponed := checkNext(t, contract, replica.wait(ctx, &req, token))
+		if reads != 3 || postponed["action"] != "WAIT_FOR_HUMAN" {
+			t.Fatal("missed owner delay published during claim", reads, postponed["action"])
+		}
+		// At the postponed time both references are valid on fresh replicas.
+		// A shared claim must allow just one immediate observation.
+		slots := map[string]time.Time{}
+		for _, reference := range []string{token, deferredToken} {
+			replica, err := newWorkflowServer(nil, snapshot, make([]byte, 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			replica.tools = s.tools
+			replica.waits.claimRead = func(_ context.Context, _ orchestration.Identity, key string, interval time.Duration, _ time.Time) (time.Duration, error) {
+				if time.Now().Before(slots[key]) {
+					return time.Until(slots[key]), nil
+				}
+				slots[key] = time.Now().Add(interval)
+				return 0, nil
+			}
+			checkNext(t, contract, replica.wait(ctx, &req, reference))
+		}
+		if len(slots) != 1 || reads != 5 || time.Since(resume) != time.Minute+s.waits.interval/2 {
+			t.Fatal("references did not share the interval", len(slots), reads, time.Since(resume))
 		}
 		time.Sleep(time.Hour)
 		next = checkNext(t, contract, s.wait(ctx, &req, token))
-		if next["reasonCode"] != "WAIT_DEADLINE_EXPIRED" || len(next["alternatives"].([]any)) != 2 || reads != 1 {
+		if next["reasonCode"] != "WAIT_DEADLINE_EXPIRED" || len(next["alternatives"].([]any)) != 2 || reads != 5 {
 			t.Fatal(next)
 		}
 		if next = project(read, args, receipt); next["tool"] != "source.file.profile" {
@@ -246,10 +414,11 @@ func TestPickerWaitOwnerTransitions(t *testing.T) {
 
 type waitOwnerClock struct {
 	orchestration.AdmissionPort
+	due time.Time
 }
 
-func (waitOwnerClock) ReadOwnerObservation(ctx context.Context, _ orchestration.Identity, _ string) (orchestration.OwnerObservation, error) {
-	return orchestration.OwnerObservation{}, ctx.Err()
+func (c waitOwnerClock) ReadOwnerObservation(ctx context.Context, _ orchestration.Identity, _ string) (orchestration.OwnerObservation, error) {
+	return orchestration.OwnerObservation{Due: c.due}, ctx.Err()
 }
 
 type waitDelayedDeadlineContext struct {

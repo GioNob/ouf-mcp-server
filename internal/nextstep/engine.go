@@ -449,7 +449,7 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 // pickerPending tells the person that the chat keeps checking by itself.
 func pickerPending(next Object) Object {
 	if next["action"] == "POLL" && next["reasonCode"] == "FILE_SELECTION_PENDING" {
-		next["userMessage"] = "La scelta del file è ancora aperta con il link già indicato. Controllo io quando arriva: non serve scrivere in chat."
+		next["userMessage"] = "La scelta del file è ancora aperta. Continuo a controllare finché arriva il file o scade il tempo."
 	}
 	return next
 }

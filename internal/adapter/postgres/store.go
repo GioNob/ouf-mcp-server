@@ -885,23 +885,34 @@ func (s *Store) ChargeWait(ctx context.Context, identity orchestration.Identity,
 	return err
 }
 
-// Each signed wait has one finite observation window shared across replicas.
-// Its start records the last claimed tick. The owner deadline also bounds
-// retention under the ordinary budget-window lifecycle.
-func (s *Store) ClaimWaitRead(ctx context.Context, identity orchestration.Identity, tokenHash string, interval time.Duration, deadline time.Time) (bool, error) {
-	if len(tokenHash) != 64 || interval <= 0 {
-		return false, errors.New("invalid wait read interval")
+// ClaimWaitRead shares the last tick across references for the same principal
+// and read. Each reference keeps its own deadline; window_end is for retention.
+func (s *Store) ClaimWaitRead(ctx context.Context, identity orchestration.Identity, readScope string, interval time.Duration, deadline time.Time) (time.Duration, error) {
+	if len(readScope) != 64 || interval <= 0 {
+		return 0, errors.New("invalid wait read interval")
 	}
 	// Keep the primary key stable when window_start advances. No bearer token
 	// or owner URL is stored. No transaction survives the returned claim.
-	id := uuid.NewHash(sha256.New(), uuid.NameSpaceOID, []byte("ouf.wait-read.v1/"+tokenHash), 8)
+	policy := "ouf.wait-read.v2:" + readScope
+	key, _ := json.Marshal([]string{policy, identity.ServicePrincipalID, identity.PrincipalID, identity.TenantID})
+	id := uuid.NewHash(sha256.New(), uuid.NameSpaceOID, key, 8)
 	tag, err := s.pool.Exec(ctx, `insert into ouf_mcp.budget_window as w
 		(budget_window_id,service_principal_id,principal_id,tenant_id,policy_ref,window_start,window_end)
 		select $1,$2,$3,$4,$5,statement_timestamp(),$6 where statement_timestamp()<$6
-		on conflict (budget_window_id) do update set window_start=excluded.window_start
+		on conflict (budget_window_id) do update set window_start=excluded.window_start,
+		window_end=greatest(w.window_end,excluded.window_end)
 		where w.policy_ref=excluded.policy_ref and w.service_principal_id=excluded.service_principal_id
-		and w.principal_id=excluded.principal_id and w.tenant_id=excluded.tenant_id and w.window_end=excluded.window_end
+		and w.principal_id=excluded.principal_id and w.tenant_id=excluded.tenant_id
 		and w.window_start <= excluded.window_start - $7::bigint * interval '1 microsecond'`,
-		id, identity.ServicePrincipalID, identity.PrincipalID, identity.TenantID, "ouf.wait-read.v1:"+tokenHash, deadline, interval.Microseconds())
-	return tag.RowsAffected() == 1, err
+		id, identity.ServicePrincipalID, identity.PrincipalID, identity.TenantID, policy, deadline, interval.Microseconds())
+	if err != nil || tag.RowsAffected() == 1 {
+		return 0, err
+	}
+	// A competing insert may have committed after the first statement's snapshot.
+	var remaining int64
+	err = s.pool.QueryRow(ctx, `select $2::bigint - floor(extract(epoch from (statement_timestamp()-window_start))*1000000)::bigint
+        from ouf_mcp.budget_window where budget_window_id=$1 and policy_ref=$3 and statement_timestamp()<$4`,
+		id, interval.Microseconds(), policy, deadline).Scan(&remaining)
+	// If the slot opened between statements, retry without reporting a win.
+	return time.Duration(max(1, remaining)) * time.Microsecond, err
 }

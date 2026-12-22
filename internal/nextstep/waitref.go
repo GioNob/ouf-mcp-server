@@ -315,9 +315,6 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 	if !valid {
 		return manual("RETRY_WINDOW_UNAVAILABLE", "Verifica la finestra di ripresa.")
 	}
-	if r.Decision == "CHOOSE_FILE" {
-		at = PickerCheckAt(obs, now, at, deadline)
-	}
 	if at.After(now) {
 		ref.NotBefore = at.UTC().Format(time.RFC3339Nano)
 	}
@@ -332,9 +329,8 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 	return ref.Next(token)
 }
 
-// Checks of an open file picker (voce 108): the first about 30 seconds after
-// the link, then half of the time already waited, at most 5 minutes apart,
-// never past the link expiry.
+// After a pending observation, space further checks by half the elapsed
+// time, between 30 seconds and 5 minutes.
 const (
 	pickerFirstCheck   = 30 * time.Second
 	pickerLongestCheck = 5 * time.Minute
@@ -481,7 +477,7 @@ func (r WaitRef) pollNext(token string, now time.Time) Object {
 	next["terminalStates"] = r.Terminal
 	next["userMessage"] = "Chiama subito ouf.wait. Il server attende il momento indicato per proseguire."
 	if manifest.RowModelV2Enabled() {
-		next["userMessage"] = "L’elaborazione continua. Attendo il prossimo aggiornamento."
+		next["userMessage"] = "L’elaborazione continua. Controllo io il prossimo aggiornamento, senza che tu debba scrivere."
 	}
 	if r.Deadline != "" {
 		next["deadline"] = r.Deadline
@@ -559,6 +555,11 @@ func setWaitMessage(s Object, message string) {
 	// The contract allows 400 characters; a longer link stays in human.reviewUrl.
 	if shown := message + "\nLink: " + link; link != "" && utf8.RuneCountInString(shown) <= 400 {
 		s["userMessage"] = shown
+	} else if link != "" && utf8.RuneCountInString(link) <= 400 {
+		s["userMessage"] = link
+		if short := "Apri il link per continuare.\n" + link; utf8.RuneCountInString(short) <= 400 {
+			s["userMessage"] = short
+		}
 	}
 }
 

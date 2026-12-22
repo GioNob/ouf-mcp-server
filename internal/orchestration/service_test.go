@@ -49,6 +49,44 @@ func (f *fakeGateway) Execute(context.Context, GatewayRequest, time.Duration) (G
 
 type fakeAudit struct{ events []AuditEvent }
 
+type waitClockAdmission struct {
+	fakeAdmission
+	outcome AttemptOutcome
+}
+
+func (a *waitClockAdmission) Reconcile(_ context.Context, _ uuid.UUID, _ Cost, outcome AttemptOutcome) error {
+	a.outcome = outcome
+	return nil
+}
+
+func (a *waitClockAdmission) ReadOwnerObservation(_ context.Context, _ Identity, selector string) (OwnerObservation, error) {
+	if selector == a.outcome.ObservationSelector {
+		return a.outcome.Observation(), nil
+	}
+	return OwnerObservation{}, nil
+}
+
+func TestWaitHandoffRetryAfterAcrossReplicas(t *testing.T) {
+	a := new(waitClockAdmission)
+	g := &fakeGateway{response: GatewayResponse{Status: 503, RetryAfter: "60", Problem: &Problem{Status: 503, Code: "UNAVAILABLE"}}}
+	s := Service{Auth: &fakeAuth{true}, Admission: a, Gateway: g, FingerprintKey: make([]byte, 32)}
+	in := invocation()
+	in.CapabilityID, in.OperationClass = "ouf.managed-source.file.upload", "COMMAND"
+	in.GatewayBindingRef = "capability://" + in.CapabilityID
+	in.Arguments = json.RawMessage(`{"handoffId":"11111111-1111-4111-8111-111111111111"}`)
+	in.InternalWaitRead = true
+	start := time.Now()
+	result, err := s.Call(t.Context(), in)
+	if err != nil || result.Observation.Due.Before(start.Add(time.Minute)) {
+		t.Fatal("missing owner delay", err, result.Observation)
+	}
+	replica := Service{Admission: a, FingerprintKey: s.FingerprintKey}
+	saved, err := replica.SavedObservation(t.Context(), in.Identity, in.CapabilityID, "READ", in.Arguments)
+	if err != nil || !saved.Due.Equal(result.Observation.Due) {
+		t.Fatal("replica missed Retry-After", err, saved, a.outcome.ObservationSelector)
+	}
+}
+
 func (f *fakeAudit) Audit(_ context.Context, e AuditEvent) error {
 	f.events = append(f.events, e)
 	return nil

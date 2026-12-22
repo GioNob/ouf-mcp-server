@@ -32,8 +32,8 @@ func (*csvStore) PinFileRowModel(context.Context, analysis.Scope, string, analys
 	panic("CSV already has a model")
 }
 func (*csvStore) ChargeWait(context.Context, orchestration.Identity, string, int) error { return nil }
-func (*csvStore) ClaimWaitRead(context.Context, orchestration.Identity, string, time.Duration, time.Time) (bool, error) {
-	return true, nil
+func (*csvStore) ClaimWaitRead(context.Context, orchestration.Identity, string, time.Duration, time.Time) (time.Duration, error) {
+	return 0, nil
 }
 
 func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i orchestration.Identity) {
@@ -288,10 +288,22 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		call("CALL_TOOL")
 		call("DONE")
 		const prefix = "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere "
-		if next["reasonCode"] != "READ_VERIFIED" || next["userMessage"] != prefix+"1 elemento." {
-			t.Fatal("changed legacy receipt")
+		const reserved = " Nessuna colonna è pubblica."
+		if next["reasonCode"] != "READ_VERIFIED" || next["userMessage"] != prefix+"1 elemento."+reserved {
+			t.Fatal("missing reserved column summary", next)
 		}
 		legacy := string(receipt)
+		originalBasis := store.head.Basis
+		for label, want := range map[string]string{"OPEN": " Una colonna è pubblica.", "RESTRICTED": " Nessuna colonna è pubblica.", "": "", "UNKNOWN": ""} {
+			store.head.Basis = []byte(`{"plan":{"leaves":[{"action":"INCLUDE","dataAccessLabel":"` + label + `"},{"action":"EXCLUDE","dataAccessLabel":"RESTRICTED"}]}}`)
+			next = nextstep.Object{"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"}}
+			call("CALL_TOOL")
+			call("DONE")
+			if next["userMessage"] != prefix+"1 elemento."+want {
+				t.Errorf("access label %q: %v", label, next["userMessage"])
+			}
+		}
+		store.head.Basis = originalBasis
 		link := "https://review.invalid/trusted-human/published-data/?practice=" + p.PracticeRef
 		for _, tc := range []struct {
 			field any
@@ -312,7 +324,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 			next = nextstep.Object{"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"}}
 			call("CALL_TOOL")
 			call("DONE")
-			if next["reasonCode"] != "READ_VERIFIED" || next["userMessage"] != prefix+tc.want || tc.want == "1 elemento." && string(receipt) != legacy {
+			if next["reasonCode"] != "READ_VERIFIED" || next["userMessage"] != prefix+strings.Replace(tc.want, ".", "."+reserved, 1) || tc.want == "1 elemento." && string(receipt) != legacy {
 				t.Error("unexpected published data receipt")
 			}
 		}

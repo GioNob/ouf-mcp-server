@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,8 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Voce 108: after the picker link the chat keeps checking by itself. The
-// first check comes after about 30 seconds, the next ones are spaced more
+// The first check on resume is immediate, the next ones are spaced more
 // and more, until the link expires. A direct status read of a pending
 // selection never asks the person to come back and write in the chat.
 func TestPickerPendingIsPacedUntilTheLinkExpires(t *testing.T) {
@@ -62,8 +62,8 @@ func TestPickerPendingIsPacedUntilTheLinkExpires(t *testing.T) {
 		issued["pickerUrl"] = link
 		next := project("source.file.upload", nextstep.Object{}, issued)
 		human, _ := next["human"].(nextstep.Object)
-		if next["action"] != "WAIT_FOR_HUMAN" || next["tool"] != "ouf.wait" || human["reviewUrl"] != link || next["pollAfterSeconds"] != float64(30) {
-			t.Fatal("the link must be shown before a wait whose first check is after 30 seconds", next)
+		if next["action"] != "WAIT_FOR_HUMAN" || next["tool"] != "ouf.wait" || human["reviewUrl"] != link || next["pollAfterSeconds"] != nil {
+			t.Fatal("unexpected initial picker delay", next)
 		}
 		token := next["arguments"].(nextstep.Object)["waitRef"].(string)
 
@@ -74,7 +74,7 @@ func TestPickerPendingIsPacedUntilTheLinkExpires(t *testing.T) {
 		}{{start, 30}, {start.Add(-2 * time.Minute), 60}, {start.Add(-10 * time.Minute), 300}} {
 			next = project(read, nextstep.Object{"handoffId": id}, pending(c.issued))
 			deadline, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(next["deadline"]))
-			if next["action"] != "POLL" || next["tool"] != "ouf.wait" || next["pollAfterSeconds"] != c.after || !deadline.Equal(start.Add(10*time.Minute).Truncate(time.Second)) {
+			if !strings.Contains(next["userMessage"].(string), link) || next["action"] != "POLL" || next["tool"] != "ouf.wait" || next["pollAfterSeconds"] != c.after || !deadline.Equal(start.Add(10*time.Minute).Truncate(time.Second)) {
 				t.Fatal("a pending selection must be checked again with ouf.wait", c.after, next)
 			}
 		}
@@ -97,14 +97,14 @@ func TestPickerPendingIsPacedUntilTheLinkExpires(t *testing.T) {
 			result := s.wait(ctx, &req, token)
 			next = checkNext(t, contract, result)
 			human, _ = next["human"].(nextstep.Object)
-			if next["action"] != "WAIT_FOR_HUMAN" || human["reviewUrl"] != link {
+			if next["action"] != "WAIT_FOR_HUMAN" || human["reviewUrl"] != link || !strings.Contains(next["userMessage"].(string), link) {
 				t.Fatal("the pending wait must keep the picker link", next)
 			}
 			after, _ = next["pollAfterSeconds"].(float64)
 			token = next["arguments"].(nextstep.Object)["waitRef"].(string)
 		}
-		if len(reads) == 0 || reads[0] < 30*time.Second {
-			t.Fatal("the first check must come after 30 seconds", reads)
+		if len(reads) != 3 || reads[0] != 0 || reads[1] != 30*time.Second {
+			t.Fatal("unexpected picker cadence", reads)
 		}
 		for i := 2; i < len(reads); i++ {
 			if reads[i]-reads[i-1] < reads[i-1]-reads[i-2] {
@@ -124,7 +124,7 @@ func TestPickerPendingIsPacedUntilTheLinkExpires(t *testing.T) {
 				break
 			}
 		}
-		if len(reads) != before+1 || next["action"] != "POLL" || next["tool"] != "ouf.wait" || next["reasonCode"] != "FILE_SELECTION_PENDING" {
+		if !strings.Contains(next["userMessage"].(string), link) || len(reads) != before+1 || next["action"] != "POLL" || next["tool"] != "ouf.wait" || next["reasonCode"] != "FILE_SELECTION_PENDING" {
 			t.Fatal("a pending status wait must be followed by another wait", next)
 		}
 	})

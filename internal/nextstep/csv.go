@@ -19,14 +19,14 @@ const CSVProgress = AnalysisRunning
 var csvMessages = map[string]string{
 	analysis.CSVPrepared:         "Ho salvato la proposta. Completo la verifica delle pubblicazioni prima dell’invio.",
 	analysis.CSVUncertain:        "Controllo che la proposta sia stata ricevuta.",
-	analysis.CSVRefused:          "La proposta non è stata accettata. Rileggo la bozza per correggerla.",
+	analysis.CSVRefused:          "Rileggo la bozza per correggere la proposta.",
 	analysis.CSVExecutionBlocked: "Il caricamento è bloccato. Chiedi al responsabile della fonte di verificare la pratica nella THS.",
 	"VERIFYING":                  "È in corso la verifica del significato delle righe e delle colonne.",
 	"PASS":                       "La verifica è riuscita. Preparo la scheda per la decisione nella THS.",
 	"IN_REVIEW":                  "Apri la scheda nella THS per confermare, chiedere modifiche o rifiutare. La chat attende la decisione.",
 	"CHANGES_REQUESTED":          "Hai chiesto una modifica. Rileggo la tua segnalazione e le scelte collegate.",
-	"BLOCKED":                    "La verifica ha rilevato problemi. Rileggo la bozza per preparare una proposta corretta.",
-	"STALE":                      "La verifica precedente non è più valida. Rileggo la tabella e le prove aggiornate.",
+	"BLOCKED":                    "Rileggo la bozza per aggiornare la proposta.",
+	"STALE":                      "Rileggo la tabella per completare la verifica con le informazioni aggiornate.",
 	"APPROVED":                   "La tabella è stata approvata nella THS. Attendo la preparazione della pubblicazione.",
 	"CANDIDATE_FROZEN":           "La configurazione approvata è pronta. Attendo i controlli preliminari.",
 	"RESERVED":                   "Sto verificando che la configurazione possa essere utilizzata per caricare i dati.",
@@ -193,7 +193,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	case !e.clock().Before(end):
 		return "BLOCKED", ManualBlock("WAIT_DEADLINE_EXPIRED", "Il tempo disponibile è scaduto. Verifica la pratica nella THS.", "HUMAN_THS")
 	case r.State == "HELD":
-		msg = "Un servizio è temporaneamente indisponibile. Ricontrollo la stessa pratica appena possibile."
+		msg = "Ricontrollo la pratica al prossimo aggiornamento."
 		if r.ExecutionStop != "" {
 			msg = csvStopMessage(r.ExecutionStop)
 		}
@@ -205,7 +205,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 			msg = "Attendo di poter verificare lo stato della revisione."
 		}
 		if r.State == "VISIBLE" {
-			msg = "Il caricamento è terminato. Ora non riesco a controllare la pratica: riprovo senza avviare un nuovo caricamento."
+			msg = "Il caricamento è terminato. Verifico quando i dati diventano consultabili."
 		}
 		station = "VERIFY"
 		if r.State != "VERIFYING" && r.State != analysis.CSVPrepared && r.State != analysis.CSVUncertain {
@@ -279,10 +279,19 @@ func csvConfirmed(r analysis.CSVRevision) string {
 		return ""
 	}
 	when := ""
-	if zone, err := time.LoadLocation("Europe/Rome"); err == nil && !r.Confirmed.IsZero() {
+	if zone, err := time.LoadLocation("Europe/Rome"); r.State == "APPROVED" && err == nil && !r.Confirmed.IsZero() {
 		when = " Ho visto la conferma alle " + r.Confirmed.In(zone).Format("15:04") + " del " + r.Confirmed.In(zone).Format("02/01") + " (ora italiana)."
 	}
-	return when + " L’esito non è ancora leggibile e può richiedere decine di minuti. È un’attesa normale: un errore comunicato dal modulo che carica comparirà qui."
+	if r.State == "APPROVED" {
+		when += " Il caricamento richiede di solito pochi minuti."
+	}
+	switch r.State {
+	case "RUNNING", "AUTHORIZED":
+		return " Continuo a seguire il caricamento."
+	case "DELIVERED", "OUTCOME_READY":
+		return " Continuo a verificare quando i dati saranno leggibili."
+	}
+	return when + " Continuo a controllare senza che tu debba scrivere."
 }
 
 func (e Engine) repeatedNodeDecision(id string, r analysis.CSVRevision) Object {
