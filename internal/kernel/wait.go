@@ -445,7 +445,6 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	// Bind the cadence to the principal and read selector, including overlapping tranches.
 	selector, _ := json.Marshal([]any{scope, ref.Read, ref.Args})
 	readScope := fmt.Sprintf("%x", sha256.Sum256(selector))
-	tokenHash := fmt.Sprintf("%x", sha256.Sum256([]byte(token)))
 	var last nextstep.Object
 	finish := func() *mcp.CallToolResult {
 		if !time.Now().Before(exp) {
@@ -463,6 +462,10 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		return waitResult(false, last, ref.Next(token))
 	}
 	// Resume immediately unless the owner or a previous check set a floor.
+	checkClock := s.analysisService != nil && (t.capability.OperationClass == "READ" || t.capability.OperationClass == "SEARCH")
+	ownerClock := func() (orchestration.OwnerObservation, error) {
+		return s.analysisService.SavedObservation(ctx, identity.Identity, t.capability.CapabilityID, t.capability.OperationClass, raw)
+	}
 	timer := time.NewTimer(time.Until(due))
 	defer timer.Stop()
 	for {
@@ -474,9 +477,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		if ctx.Err() != nil || !time.Now().Before(until) {
 			return finish()
 		}
-		if s.analysisService != nil && (t.capability.OperationClass == "READ" || t.capability.OperationClass == "SEARCH") {
-			// Another observation can extend the clock after this token was signed.
-			saved, err := s.analysisService.SavedObservation(ctx, identity.Identity, t.capability.CapabilityID, t.capability.OperationClass, raw)
+		if checkClock {
+			// Do not reserve a tick while an owner delay is already known.
+			saved, err := ownerClock()
 			if err != nil {
 				return stop("OWNER_CLOCK_UNAVAILABLE")
 			}
@@ -493,7 +496,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				return nil, err
 			}
 			if w.claimRead != nil {
-				claimed, err := w.claimRead(ctx, identity.Identity, tokenHash, w.interval, exp)
+				claimed, err := w.claimRead(ctx, identity.Identity, readScope, w.interval, exp)
 				if err != nil || !claimed {
 					return nil, err
 				}
@@ -502,6 +505,13 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				w.reads.mu.Lock()
 				w.reads.recent[readScope] = time.Now().Add(w.interval)
 				w.reads.mu.Unlock()
+				// A previous read may have published a later floor during admission.
+				if checkClock {
+					saved, err := ownerClock()
+					if err != nil || saved.Due.After(time.Now()) {
+						return saved, err
+					}
+				}
 			}
 			return t.run(ctx, &read)
 		})
@@ -511,6 +521,12 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		case response := <-ch:
 			if !time.Now().Before(exp) {
 				return expired(last)
+			}
+			if saved, ok := response.Val.(orchestration.OwnerObservation); ok {
+				if response.Err != nil {
+					return stop("OWNER_CLOCK_UNAVAILABLE")
+				}
+				return waitResult(false, last, w.signer.Postpone(binding, ref, saved.Due, exp))
 			}
 			if response.Val == nil && response.Err == nil {
 				// Another replica already owns this tick of the signed wait.

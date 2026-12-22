@@ -190,13 +190,13 @@ func TestWaitAndStatusShareOrdinaryAdmission(t *testing.T) {
 		ManifestChecksum: manifest, Arguments: json.RawMessage(`{"handoffId":"11111111-1111-4111-8111-111111111111"}`),
 		Window: time.Minute, Timeout: time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold,
 		Maximum: orchestration.Cost{ToolCalls: 1, ResultBytes: 4096, DistinctObjects: 1}}
-	// Competing replicas must not dispatch two reads for a signed wait in one interval.
+	// References for the same read may have different deadlines.
 	end := time.Now().UTC().Add(time.Hour).Truncate(time.Microsecond)
-	tokenHash := hash64(uuid.NewString())
+	readScope := hash64(uuid.NewString())
 	claims := make(chan bool, 2)
-	for range 2 {
+	for _, deadline := range []time.Time{end, end.Add(time.Minute)} {
 		go func() {
-			ok, err := store.ClaimWaitRead(ctx, identity, tokenHash, 5*time.Second, end)
+			ok, err := store.ClaimWaitRead(ctx, identity, readScope, 5*time.Second, deadline)
 			if err != nil {
 				t.Error(err)
 			}
@@ -205,6 +205,20 @@ func TestWaitAndStatusShareOrdinaryAdmission(t *testing.T) {
 	}
 	if first, second := <-claims, <-claims; first == second {
 		t.Fatal("expected exactly one owner read slot", first, second)
+	}
+	other := identity
+	other.PrincipalID = uuid.NewString()
+	if ok, err := store.ClaimWaitRead(ctx, other, readScope, 5*time.Second, end); err != nil || !ok {
+		t.Fatal("blocked another principal", err)
+	}
+	if ok, err := store.ClaimWaitRead(ctx, identity, hash64(uuid.NewString()), 5*time.Second, end); err != nil || !ok {
+		t.Fatal("blocked another handoff", err)
+	}
+	if _, err := store.Pool().Exec(ctx, `update ouf_mcp.budget_window set window_start=window_start-interval '6 seconds' where policy_ref=$1 and principal_id=$2`, "ouf.wait-read.v2:"+readScope, identity.PrincipalID); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := store.ClaimWaitRead(ctx, identity, readScope, 5*time.Second, end.Add(2*time.Minute)); err != nil || !ok {
+		t.Fatal("changed deadline blocked the next interval", err)
 	}
 	const limit = orchestration.DefaultAdmissionCallsPerMinute
 	if err := store.ChargeWait(ctx, identity, manifest, limit); err != nil {
@@ -257,6 +271,28 @@ type uncertainAdoptionGateway struct{ status int }
 
 func (g uncertainAdoptionGateway) Execute(context.Context, orchestration.GatewayRequest, time.Duration) (orchestration.GatewayResponse, error) {
 	return orchestration.GatewayResponse{Status: g.status, Problem: &orchestration.Problem{Code: "OWNER_UNAVAILABLE", Status: g.status, RetryAfter: "72"}}, nil
+}
+
+func TestWaitHandoffClockAcrossReplicas(t *testing.T) {
+	ctx, store, checksum := controlStore(t)
+	id := controlRequest(checksum, uuid.NewString()).Identity
+	args, _ := json.Marshal(map[string]string{"handoffId": uuid.NewString()})
+	in := orchestration.Invocation{Identity: id, CapabilityID: "ouf.managed-source.file.upload", OperationClass: "COMMAND",
+		Owner: "onboarding", GatewayBindingRef: "capability://ouf.managed-source.file.upload", ManifestChecksum: checksum,
+		Arguments: args, InternalWaitRead: true, IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(),
+		Window: time.Minute, Timeout: time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold,
+		Maximum: orchestration.Cost{ToolCalls: 1, ResultBytes: 4096, DistinctObjects: 1}}
+	s := orchestration.Service{Auth: controlPolicyFixture{}, Admission: store, Gateway: uncertainAdoptionGateway{503}, FingerprintKey: make([]byte, 32)}
+	start := time.Now()
+	result, err := s.Call(ctx, in)
+	if err != nil || result.Observation.Due.Before(start.Add(72*time.Second)) {
+		t.Fatal(err, result.Observation)
+	}
+	replica := orchestration.Service{Admission: store, FingerprintKey: s.FingerprintKey}
+	saved, err := replica.SavedObservation(ctx, id, in.CapabilityID, "READ", args)
+	if err != nil || !saved.Due.Equal(result.Observation.Due) {
+		t.Fatal("missing handoff clock", err, saved)
+	}
 }
 
 func TestAdoptionClockSurvivesUnknownRecovery(t *testing.T) {

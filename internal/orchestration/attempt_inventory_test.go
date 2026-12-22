@@ -590,7 +590,7 @@ var reviewedConsumers = map[string]string{
 
 	// Wait verification and observation propagation | TestMachineWaitOwnerFloor
 	"kernel.workflowServer.registerWait":   `WaitRef*2`,
-	"kernel.workflowServer.wait":           `"notBefore" Decision*3 Due*2 NotBefore Observation Open OwnerDue*2 Postpone*5 ReadBatchStart SavedObservation governedCallErrorResult`,
+	"kernel.workflowServer.wait":           `"notBefore" Decision*3 Due*4 NotBefore Observation Open OwnerDue*2 OwnerObservation*2 Postpone*6 ReadBatchStart SavedObservation governedCallErrorResult`,
 	"kernel.newWorkflowServer":             `Read`,
 	"kernel.workflowServer.register":       `admitPublishedStep analysisReadError*2 summaryFailure`,
 	"kernel.attachObservation":             `"ouf/ownerNotBefore" "ouf/ownerObservation"*2 Due*4 OwnerObservation*2`,

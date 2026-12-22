@@ -244,14 +244,52 @@ func TestPickerWaitOwnerTransitions(t *testing.T) {
 		if reads != 2 || deferred["action"] != "WAIT_FOR_HUMAN" {
 			t.Fatal("ignored owner delay")
 		}
-		deferred = checkNext(t, contract, s.wait(ctx, &req, deferred["arguments"].(nextstep.Object)["waitRef"].(string)))
+		deferredToken := deferred["arguments"].(nextstep.Object)["waitRef"].(string)
+		deferred = checkNext(t, contract, s.wait(ctx, &req, deferredToken))
 		if reads != 3 || time.Since(resume) != time.Minute || deferred["tool"] != "source.file.profile" {
 			t.Fatal("did not resume at the owner deadline", reads, time.Since(resume))
 		}
 		delete(issued, "retryAfterSeconds")
+		// A previous dispatch can finish while this replica is claiming its tick.
+		clock := &waitOwnerClock{}
+		replica, err := newWorkflowServer(nil, snapshot, make([]byte, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		replica.tools = s.tools
+		replica.analysisService = &orchestration.Service{Admission: clock}
+		replica.waits.claimRead = func(context.Context, orchestration.Identity, string, time.Duration, time.Time) (bool, error) {
+			clock.due = time.Now().Add(time.Minute)
+			return true, nil
+		}
+		postponed := checkNext(t, contract, replica.wait(ctx, &req, token))
+		if reads != 3 || postponed["action"] != "WAIT_FOR_HUMAN" {
+			t.Fatal("missed owner delay published during claim", reads, postponed["action"])
+		}
+		// At the postponed time both references are valid on fresh replicas.
+		// A shared claim must allow just one immediate observation.
+		slots := map[string]time.Time{}
+		for _, reference := range []string{token, deferredToken} {
+			replica, err := newWorkflowServer(nil, snapshot, make([]byte, 32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			replica.tools = s.tools
+			replica.waits.claimRead = func(_ context.Context, _ orchestration.Identity, key string, interval time.Duration, _ time.Time) (bool, error) {
+				if time.Now().Before(slots[key]) {
+					return false, nil
+				}
+				slots[key] = time.Now().Add(interval)
+				return true, nil
+			}
+			checkNext(t, contract, replica.wait(ctx, &req, reference))
+		}
+		if len(slots) != 1 || reads != 5 || time.Since(resume) != time.Minute+s.waits.interval {
+			t.Fatal("references did not share the interval", len(slots), reads, time.Since(resume))
+		}
 		time.Sleep(time.Hour)
 		next = checkNext(t, contract, s.wait(ctx, &req, token))
-		if next["reasonCode"] != "WAIT_DEADLINE_EXPIRED" || len(next["alternatives"].([]any)) != 2 || reads != 3 {
+		if next["reasonCode"] != "WAIT_DEADLINE_EXPIRED" || len(next["alternatives"].([]any)) != 2 || reads != 5 {
 			t.Fatal(next)
 		}
 		if next = project(read, args, receipt); next["tool"] != "source.file.profile" {
@@ -274,10 +312,11 @@ func TestPickerWaitOwnerTransitions(t *testing.T) {
 
 type waitOwnerClock struct {
 	orchestration.AdmissionPort
+	due time.Time
 }
 
-func (waitOwnerClock) ReadOwnerObservation(ctx context.Context, _ orchestration.Identity, _ string) (orchestration.OwnerObservation, error) {
-	return orchestration.OwnerObservation{}, ctx.Err()
+func (c waitOwnerClock) ReadOwnerObservation(ctx context.Context, _ orchestration.Identity, _ string) (orchestration.OwnerObservation, error) {
+	return orchestration.OwnerObservation{Due: c.due}, ctx.Err()
 }
 
 type waitDelayedDeadlineContext struct {
