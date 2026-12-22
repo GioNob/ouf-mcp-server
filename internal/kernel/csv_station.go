@@ -82,7 +82,9 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 			}
 			next = engine.CSVKeyDecision(*cmd, &compact, false)
 			if !batchFits(body, next, limit) {
-				compact.Intent = ""
+				if !key.Excluded {
+					compact.Intent = ""
+				}
 				if len(compact.Search.Open) > 0 {
 					compact.OtherClass = ""
 				}

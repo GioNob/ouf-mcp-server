@@ -293,7 +293,7 @@ type CSVKeyPropertyError struct {
 	ClassSearch                  bool
 	Column                       string
 	Ordinal                      int
-	Excluded                     bool
+	Excluded, CanSearch          bool
 	Repeated                     []CSVColumnRef
 	ReviewID, Intent, OtherClass string
 	OtherPlan                    *CSVReading
@@ -344,7 +344,8 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 	item := items[e.Ordinal]
 	item.Search.SearchedIntents = item.Search.CSVHistory(item.Name)
 	e.localAlternative(d, items, item, reading, prev)
-	if e.Cause == nil && d.RowClass.ClassRef != "" {
+	if (e.Cause == nil || e.Excluded) && d.RowClass.ClassRef != "" {
+		e.CanSearch = item.Search.RemainingSearches(time.Now()) > 0
 		for _, intent := range []string{"identificativo", "codice identificativo", "identifier"} {
 			if item.Search.CanReformulate(intent, time.Now()) {
 				e.Intent = intent
@@ -352,8 +353,8 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 			}
 		}
 	}
-	if e.Excluded {
-		e.Cause, e.Intent = ErrCSVKeyExcluded, ""
+	if e.Excluded && e.Cause == nil {
+		e.Cause = ErrCSVKeyExcluded
 	}
 	// Try one locally unique published field in place of the missing
 	// key. Never infer joint uniqueness or rewrite conditional groups.
@@ -426,7 +427,7 @@ func (b CSVBinding) resolvedLeaf(item TableReviewItem, d TableDisposition, publi
 	if key {
 		role = "IDENTITY"
 		if d.Publication == nil || d.Kind != "PUBLISHED" && d.Kind != "NATIVE_KEY" {
-			return nil, &CSVKeyPropertyError{Column: item.Name, Ordinal: item.Ordinal, Excluded: liveCSV(&b) && d.Kind == "EXCLUDE"}
+			return nil, &CSVKeyPropertyError{Column: item.Name, Ordinal: item.Ordinal, Excluded: d.Kind == "EXCLUDE"}
 		}
 		if f.Node != "record" {
 			return nil, ErrInvalid

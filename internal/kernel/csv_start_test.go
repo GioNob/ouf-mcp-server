@@ -21,6 +21,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/httpclient"
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/GioNob/ouf-mcp-server/internal/testutil/attemptledger"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -185,12 +186,13 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"matrix", "page", "normal", "lost", "pinned", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres", "access", "local-path", "search", "search-off", "search-local", "node", "wide-local"} {
+	for _, scenario := range []string{"matrix", "page", "normal", "lost", "pinned", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres", "access", "local-path", "search", "search-off", "search-local", "node", "wide-local", "excluded", "excluded-wide"} {
 		t.Run(scenario, func(t *testing.T) {
 			snapshot := snapshot
+			excluded := scenario == "excluded" || scenario == "excluded-wide"
 			localPath := scenario == "local-path" || scenario == "search-local"
 			pinned := scenario == "pinned"
-			if localPath || pinned || scenario == "wide-local" {
+			if localPath || pinned || scenario == "wide-local" || excluded {
 				setting := manifest.CSVLocalKeySetting
 				if pinned {
 					setting = manifest.CSVMissingTermsSetting
@@ -241,7 +243,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			var createBody, firstBody, firstKey string
 			var progress map[string]any
 			var attestation map[string]any
-			if scenario == "access" || localPath || scenario == "wide-local" {
+			if scenario == "access" || localPath || scenario == "wide-local" || excluded {
 				pin.AccessPolicyRef = "urn:ouf:csv:access:v1"
 			}
 			sources, modelReads := 0, 0
@@ -364,7 +366,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					if lost && proposals == 1 {
 						return orchestration.GatewayResponse{}, io.ErrUnexpectedEOF
 					}
-					return batchDecisionOwnerReply(map[string]any{"practiceRef": practice, "version": 2, "state": "VERIFYING", "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE"}})
+					return batchDecisionOwnerReply(map[string]any{"practiceRef": practice, "version": store.head.OwnerVersion + 1, "state": "VERIFYING", "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE"}})
 				case scopes[3]:
 					if r.RowOperation == orchestration.RowReconcile {
 						check("batchId", "analysisId", "commandKey", "operation", "requestHash")
@@ -550,6 +552,72 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				}
 				cmd := analysis.CSVCommand{Action: "PROPOSE", AnalysisID: start.ID, ExpectedRevision: 1, CommandKey: uuid.NewString(), Reading: analysis.CSVReading{Grain: doc.Plan.Grain, Key: src.Projection.Header[:1], Reason: "unique"}}
 				bound := analysis.WithBatchMandateGateway(ctx, csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()})
+				if excluded {
+					store.draft.ReviewID = uuid.NewString()
+					item := &store.items[1]
+					item.Search.PublishedSearch = true
+					item.Disposition = analysis.TableDisposition{Kind: "EXCLUDE", Reason: "Codice interno, non pubblicato"}
+					first, err := coordinator.CSVStep(bound, identity, start, &cmd)
+					if err != nil || first.Revision != 1 || first.State != "VERIFYING" || proposals != 1 {
+						t.Fatal(err, first.State)
+					}
+					reads = 0
+					cmd.CommandKey = uuid.NewString()
+					first.State = "CHANGES_REQUESTED"
+					first.Feedback = []analysis.CSVFeedback{{Section: "FIELD", Target: item.Name, Comment: "Usare come chiave."}}
+					store.head = &first
+					cmd.ExpectedRevision = store.draft.Revision
+					cmd.Reading.Key = []string{item.Name}
+					cmd.Reading.Answer = "Distinguo le righe senza pubblicare il codice."
+					if scenario == "excluded-wide" {
+						cmd.Reading.Fields = map[string]analysis.CSVField{}
+						for _, col := range store.items {
+							cmd.Reading.Fields[col.Name] = analysis.CSVField{Reason: strings.Repeat("&", 240)}
+						}
+					}
+					s, _, _, _ := csvSearchFixture(t)
+					bound = context.WithValue(bound, identityKey{}, requestIdentity{Identity: identity})
+					result := s.csvStation(bound, coordinator, identity, start, &cmd, nil)
+					step := result.Meta[batchNextMeta].(nextstep.Object)
+					opts, _ := step["alternatives"].([]nextstep.Object)
+					if len(opts) < 2 || !strings.Contains(step["userMessage"].(string), "senza pubblicarla") {
+						t.Fatal(step)
+					}
+					args := opts[0]["arguments"].(nextstep.Object)
+					search := opts[1]["arguments"].(nextstep.Object)
+					if !s.valid("source.analysis.decide", search) || search["decisions"].([]nextstep.Object)[0]["ordinal"] != item.Ordinal {
+						t.Fatal(search)
+					}
+					if scenario == "excluded-wide" {
+						if args["rowAction"] != manifest.CSVProposeLocal || args["csvPlan"] != nil {
+							t.Fatal(step)
+						}
+						args["csvPlan"] = cmd.Reading
+					} else if args["csvPlan"] == nil {
+						t.Fatal(step)
+					}
+					raw, _ := json.Marshal(args)
+					var input nextstep.Object
+					if json.Unmarshal(raw, &input) != nil || !s.valid("source.analysis.decide", input) {
+						t.Fatal(args)
+					}
+					got := s.decideAnalysisBatch(bound, coordinator, identity, input, raw)
+					if got.IsError || store.head.Revision != 2 || proposals != 2 || store.head.State != "VERIFYING" {
+						t.Fatal(got.StructuredContent, store.head.State)
+					}
+					if !strings.Contains(string(store.head.Basis), `"previousBasisHash":"`+first.BasisHash+`"`) {
+						t.Fatal("lost original revision")
+					}
+					var model analysis.RowModel
+					if json.Unmarshal(store.head.Basis, &model) != nil || item.Disposition.Kind != "EXCLUDE" || len(model.Plan.Leaves) != len(store.items) {
+						t.Fatal("lost exclusion")
+					}
+					leaf := model.Plan.Leaves[1]
+					if leaf.Field != item.Name || leaf.Target["role"] != "LOCAL_KEY" || leaf.DataAccessLabel != "RESTRICTED" || !strings.Contains(leaf.Reason, item.Disposition.Reason) {
+						t.Fatal(leaf)
+					}
+					return
+				}
 				if scenario == "wide-local" {
 					testWideLocal(t, bound, identity, store, coordinator, cmd)
 					return

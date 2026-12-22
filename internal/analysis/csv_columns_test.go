@@ -100,8 +100,17 @@ func TestCSVPlanWithEveryTermToApprove(t *testing.T) {
 	}
 	excluded := slices.Clone(items)
 	excluded[local].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "errore"}
-	if key := refused(excluded); !key.Excluded || key.Error() != ErrCSVKeyExcluded.Error() || key.LocalPlan != nil || key.Intent != "" {
+	if key := refused(excluded); !key.Excluded || key.Error() != ErrCSVKeyExcluded.Error() || key.LocalPlan == nil || key.Intent == "" {
 		t.Fatal("excluded key", key.Error(), key.Intent)
+	}
+	excluded[local].Search.SearchedIntents = []string{"identificativo", "codice identificativo", "identifier"}
+	excluded[local].Disposition.CodelistRef = "urn:list"
+	if key := refused(excluded); key.LocalPlan != nil || key.Intent != "" || !key.CanSearch {
+		t.Fatal("codelist or repeated intent", key)
+	}
+	excluded[local].Search.Reformulations = MaxColumnReformulations
+	if key := refused(excluded); key.CanSearch || key.Intent != "" {
+		t.Fatal("exhausted search", key)
 	}
 	var same []int
 	for n, item := range items {

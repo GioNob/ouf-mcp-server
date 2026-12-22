@@ -347,6 +347,13 @@ func TestCSV130CompoundOffer(t *testing.T) {
 	if key.LocalPlan == nil || len(key.LocalPlan.Fields) != 2 {
 		t.Fatal("missing compound choice")
 	}
+	items[1].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "Uso interno"}
+	r.Groups = []CSVGroup{{ID: "all", Action: "INCLUDE", Key: r.Key, Scope: "LOT", ClassIRI: d.RowClass.ClassRef, Reason: r.Reason, When: []CSVCondition{}}}
+	r.Key = nil
+	key.alternatives(d, items, r, nil)
+	if key.LocalPlan == nil || len(key.LocalPlan.Fields) != 2 {
+		t.Fatal("missing excluded part of group key", key.Error())
+	}
 	items[1].Search.PublishedSearch = false
 	key.LocalPlan = nil
 	key.alternatives(d, items, r, nil)

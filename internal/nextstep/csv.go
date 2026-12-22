@@ -49,7 +49,7 @@ func CSVCorrection(code string) string {
 	case "CSV_RECORD_PROPERTY_REQUIRED":
 		return "Scegli almeno una proprietà pubblicata che descriva ciò che rappresenta la riga."
 	case "CSV_KEY_EXCLUDED":
-		return "Il piano distingue le righe con una colonna esclusa. Riapri la colonna oppure scegli un’altra chiave."
+		return "La colonna esclusa può distinguere le righe solo come chiave locale riservata."
 	case "CSV_PROPERTY_REPEATED":
 		return "Due colonne hanno la stessa proprietà. Con una chiave locale ogni proprietà può comparire una volta sola."
 	case "CSV_LOCAL_KEY_USAGE":
@@ -439,10 +439,10 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 	if e.CommandKey == nil {
 		return BatchBlock(BatchUnavailable)
 	}
-	if key.Excluded || key.Repeated != nil || key.NodePlan != nil {
+	if key.Repeated != nil || key.NodePlan != nil {
 		return e.csvPlanCorrection(cmd, key)
 	}
-	if !key.Search.HasProperty && key.LocalPlan == nil && (code == analysis.ErrRecordPropertyRequired.Error() || code == analysis.CSVKeyPropertyRequired) {
+	if !key.Excluded && !key.Search.HasProperty && key.LocalPlan == nil && (code == analysis.ErrRecordPropertyRequired.Error() || code == analysis.CSVKeyPropertyRequired) {
 		return e.csvNoProperty(cmd.AnalysisID, key.ReviewID, cmd.ExpectedRevision, code, key.Search, key.OtherClass, key.ClassSearch)
 	}
 	message := "Per distinguere le righe con questa colonna serve una proprietà pubblicata. Posso aiutarti a scegliere come procedere."
@@ -460,6 +460,36 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 	if local, question := e.csvLocalOption(cmd, key.LocalPlan, code, compact); local != nil {
 		options, message = local, question
 	}
+	addSearch := func() {
+		change := Object{"ordinal": key.Ordinal, "action": "REFORMULATE", "intent": key.Intent}
+		add(Object{"batchId": key.ReviewID, "decisions": []Object{change}}, fmt.Sprintf("Cerca %q per questa colonna.", key.Intent))
+	}
+	if key.Excluded {
+		if len(options) == 0 {
+			message = "Non posso usare " + csvColumnNames([]string{key.Column}, 1) + " come chiave locale. "
+			switch code {
+			case analysis.ErrRecordPropertyRequired.Error():
+				message += "Manca una proprietà pubblicabile che descriva la riga."
+			case analysis.ErrLocalKeyUsage.Error():
+				message += "Controlla che la chiave distingua le righe e che il codice serva solo a questo."
+			default:
+				message += "Serve una colonna di testo già esaminata, riservata, senza elenco di codici o raggruppamento."
+			}
+			message += " Scegli una chiave diversa o cerca una proprietà se restano tentativi."
+		}
+		if key.Intent != "" {
+			addSearch()
+		} else if key.CanSearch {
+			option := e.csvSearchOption(cmd.AnalysisID, key.ReviewID, cmd.ExpectedRevision, code, []int{key.Ordinal})
+			option["userMessage"] = "Cerca una proprietà per questa colonna. Inserisci in intent un nuovo termine di 1–3 parole."
+			options = append(options, option)
+		}
+		options = e.withOtherPlan(cmd, key, options)
+		if len(options) == 0 {
+			options = append(options, alternative("source.analysis.read", Object{"analysisId": cmd.AnalysisID, "view": "TABLE_DRAFT"}, code, "Rileggi le colonne della bozza per scegliere una chiave diversa."))
+		}
+		return draftDecision(code, message, options)
+	}
 	if key.Cause != nil {
 		message = CSVCorrection(code)
 		if code == analysis.ErrRecordPropertyRequired.Error() {
@@ -475,8 +505,7 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 	options = e.withOtherPlan(cmd, key, options)
 	// The closed contract reserves a fifth alternative for API pagination.
 	if key.Intent != "" && len(options) < 4 {
-		change := Object{"ordinal": key.Ordinal, "action": "REFORMULATE", "intent": key.Intent}
-		add(Object{"batchId": key.ReviewID, "decisions": []Object{change}}, fmt.Sprintf("Cerca %q per questa colonna.", key.Intent))
+		addSearch()
 	}
 	if len(options) == 0 {
 		if key.Cause == nil {
@@ -539,15 +568,6 @@ func (e Engine) csvPlanCorrection(cmd analysis.CSVCommand, key *analysis.CSVKeyP
 		if e.Valid != nil && e.Valid(tool, args) {
 			options = append(options, alternative(tool, args, code, label))
 		}
-	}
-	if key.Excluded {
-		msg := "Il piano distingue le righe con la colonna " + csvColumnNames([]string{key.Column}, 1) + ", che però è esclusa. Vuoi riaprirla o usare un’altra chiave?"
-		add(Object{"batchId": key.ReviewID, "decisions": []Object{{"ordinal": key.Ordinal, "action": "REOPEN", "reason": "La colonna serve a distinguere le righe."}}}, "Riapri la colonna per usarla come chiave.")
-		options = e.withOtherPlan(cmd, key, options)
-		if len(options) > 0 {
-			return draftDecision(code, msg, options)
-		}
-		return ManualBlock(code, msg, "AGENT")
 	}
 	if key.NodePlan != nil {
 		names := make([]string, 0, len(key.NodeColumns))

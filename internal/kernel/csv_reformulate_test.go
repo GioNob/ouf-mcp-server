@@ -294,3 +294,87 @@ func TestCSVSearchPageCombinations(t *testing.T) {
 		}
 	}
 }
+
+func TestCSVCorrectionSchemas(t *testing.T) {
+	t.Setenv(manifest.CSVLocalKeySetting, "true")
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	s, ctx, _, store := csvSearchFixture(t)
+	d := store.draft
+	e := s.engine(ctx)
+	// Catch rejected candidates too: a filtered command would otherwise disappear silently.
+	e.Valid = func(tool string, args nextstep.Object) bool {
+		ok := s.valid(tool, args)
+		if !ok {
+			t.Errorf("rejected candidate %s %v", tool, args)
+		}
+		return ok
+	}
+	plan := analysis.CSVReading{Grain: "Riga", Reason: "Identità", Key: []string{"id"}}
+	cmd := analysis.CSVCommand{AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, Reading: plan, Action: "PROPOSE", CommandKey: uuid.NewString()}
+	check := func(step nextstep.Object, minOptions int) {
+		t.Helper()
+		opts, _ := step["alternatives"].([]nextstep.Object)
+		if len(opts) < minOptions {
+			t.Errorf("missing options %v", step)
+		}
+		for _, o := range opts {
+			tool, _ := o["tool"].(string)
+			args, _ := o["arguments"].(nextstep.Object)
+			if o["action"] == "WAIT_FOR_HUMAN" && args["rowAction"] != nil && args["csvPlan"] == nil {
+				args["csvPlan"] = plan
+			}
+			// Complete only the inputs explicitly requested by the template.
+			changes, _ := args["decisions"].([]nextstep.Object)
+			for _, change := range changes {
+				if o["action"] == "WAIT_FOR_HUMAN" && o["reasonCode"] == analysis.CSVMeaningRequired {
+					change["reason"] = "Scelta della persona"
+					if change["action"] == "ADOPT" {
+						change["assessRef"] = "urn:fit"
+					}
+				}
+				if change["action"] == "REFORMULATE" && (o["intentHint"] != nil || o["action"] == "WAIT_FOR_HUMAN") {
+					change["intent"] = "riferimento"
+				}
+			}
+			if !s.valid(tool, args) {
+				t.Errorf("invalid %v", o)
+			}
+		}
+	}
+	local := plan
+	local.Fields = map[string]analysis.CSVField{"id": {Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}}
+	key := analysis.CSVKeyPropertyError{Excluded: true, Cause: analysis.ErrCSVKeyExcluded, Column: "id", ReviewID: d.ReviewID, LocalPlan: &local, Intent: "identificativo", OtherPlan: &plan}
+	for _, compact := range []bool{false, true} {
+		key.OmitOther = compact
+		step := e.CSVKeyDecision(cmd, &key, compact)
+		check(step, 3)
+		if opts, _ := step["alternatives"].([]nextstep.Object); len(opts) >= 2 {
+			a := opts[1]["arguments"].(nextstep.Object)
+			changes, _ := a["decisions"].([]nextstep.Object)
+			if len(changes) != 1 || changes[0]["action"] != "REFORMULATE" {
+				t.Error(step)
+			}
+		}
+	}
+	key.LocalPlan, key.OtherPlan, key.Intent = nil, nil, ""
+	check(e.CSVKeyDecision(cmd, &key, false), 1)
+	key.CanSearch = true
+	check(e.CSVKeyDecision(cmd, &key, false), 1)
+	check(e.CSVKeyDecision(cmd, &analysis.CSVKeyPropertyError{ReviewID: d.ReviewID, LocalPlan: &local, Intent: "codice", ClassSearch: true, OtherClass: "urn:class:other"}, false), 4)
+	cols := []analysis.CSVColumnRef{{Ordinal: 0, Name: "id"}, {Ordinal: 1, Name: "altro"}}
+	check(e.CSVKeyDecision(cmd, &analysis.CSVKeyPropertyError{ReviewID: d.ReviewID, Cause: analysis.ErrCSVPropertyRepeated, Repeated: cols}, false), 2)
+	for _, omit := range []bool{false, true} {
+		check(e.CSVKeyDecision(cmd, &analysis.CSVKeyPropertyError{Cause: analysis.ErrCSVNodeKey, NodePlan: &plan, NodeColumns: cols, OmitOther: omit}, omit), 1)
+	}
+	d.Items = []analysis.TableItem{{Name: "id", RemainingAttempts: 2, Disposition: analysis.TableDisposition{ReasonCode: analysis.CSVMeaningRequired, MeaningOptions: []analysis.CSVMeaningOption{{AssessRef: "urn:fit", Label: "Codice"}}}}}
+	check(e.CSVMeaningDecision(d), 3)
+	d.Items = nil
+	d.CSVReviewColumns = cols
+	check(e.CSVDecision(d), 1)
+	d.CSVReviewColumns = nil
+	d.CSVPrevious.HasProperty = true
+	d.CSVPrevious.Open = []int{1}
+	check(e.CSVDecision(d), 2)
+	d.CSVPlan = &plan
+	check(e.CSVDecision(d), 1)
+}

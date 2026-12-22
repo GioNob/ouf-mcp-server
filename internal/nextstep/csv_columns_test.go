@@ -16,10 +16,10 @@ import (
 
 func csvTestEngine(t *testing.T) Engine {
 	t.Helper()
-	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting} {
+	for _, k := range []string{analysis.FileUnitBatchSetting, manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting} {
 		t.Setenv(k, "true")
 	}
-	return Engine{Valid: func(string, Object) bool { return true }, CommandKey: func(string, Object, Object, Object) string { return uuid.NewString() }}
+	return Engine{Valid: batchTestEngine(t).Valid, CommandKey: func(string, Object, Object, Object) string { return uuid.NewString() }}
 }
 
 func TestCSVCorrectionNextOffersResolvedColumnWithoutOperator(t *testing.T) {
@@ -51,7 +51,7 @@ func TestCSVMissingKeyOption(t *testing.T) {
 	e := csvTestEngine(t)
 	j := &analysis.CSVTerms{Stage: "CHANGE", Reason: "NO_FIT_CANDIDATE"}
 	j.Command.Reading.Key = []string{"denominazione", "ordine"}
-	d := analysis.TableDraft{AnalysisID: "draft", Revision: 3, Terms: j, Items: []analysis.TableItem{{Name: "ordine", Ordinal: 1, RemainingAttempts: 1}}}
+	d := analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), ReviewID: uuid.NewString(), Revision: 3, Terms: j, Items: []analysis.TableItem{{Name: "ordine", Ordinal: 1, RemainingAttempts: 1}}}
 	check := func(action string) {
 		t.Helper()
 		step := e.CSVTermAlternatives(d)
@@ -74,10 +74,12 @@ func TestCSVMissingKeyOption(t *testing.T) {
 	}
 	check("")
 	plan := j.Command.Reading
-	plan.Fields = map[string]analysis.CSVField{"ordine": {Target: json.RawMessage(`{"role":"LOCAL_KEY"}`)}}
+	plan.Grain, plan.Reason = "Riga", "Identità"
+	plan.Fields = map[string]analysis.CSVField{"ordine": {Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}}
 	j.PlanOption = &plan
 	check("PROPOSE")
-	e.Valid = func(_ string, args Object) bool { return args["csvPlan"] == nil }
+	valid := e.Valid
+	e.Valid = func(tool string, args Object) bool { return args["csvPlan"] == nil && valid(tool, args) }
 	check(manifest.CSVProposeLocal)
 	t.Setenv(manifest.CSVLocalKeySetting, "false")
 	check("")
@@ -139,12 +141,17 @@ func TestCSVOneDecisionForMissingProperties(t *testing.T) {
 func TestCSVPlanCorrections(t *testing.T) {
 	e := csvTestEngine(t)
 	cmd := analysis.CSVCommand{AnalysisID: strings.Repeat("a", 64), ExpectedRevision: 3}
-	step := e.CSVKeyDecision(cmd, &analysis.CSVKeyPropertyError{Cause: analysis.ErrCSVKeyExcluded, Excluded: true, Column: "codice", Ordinal: 4, ReviewID: "review"}, true)
+	step := e.CSVKeyDecision(cmd, &analysis.CSVKeyPropertyError{Cause: analysis.ErrCSVKeyExcluded, Excluded: true, Column: "codice", Ordinal: 4, ReviewID: uuid.NewString(), Intent: "identificativo"}, true)
 	c := step["alternatives"].([]Object)[0]["arguments"].(Object)["decisions"].([]Object)[0]
-	if step["reasonCode"] != "CSV_KEY_EXCLUDED" || c["action"] != "REOPEN" || c["ordinal"] != 4 || !strings.Contains(step["userMessage"].(string), "«codice», che però è esclusa") {
+	if step["reasonCode"] != "CSV_KEY_EXCLUDED" || c["action"] != "REFORMULATE" || c["ordinal"] != 4 || !strings.Contains(step["userMessage"].(string), "«codice»") {
 		t.Fatal(step)
 	}
-	step = e.CSVKeyDecision(cmd, &analysis.CSVKeyPropertyError{Cause: analysis.ErrCSVPropertyRepeated, ReviewID: "review", Repeated: []analysis.CSVColumnRef{{Ordinal: 2, Name: "tel"}, {Ordinal: 5, Name: "fax"}}}, true)
+	step = e.CSVKeyDecision(cmd, &analysis.CSVKeyPropertyError{Cause: analysis.ErrRecordPropertyRequired, Excluded: true, Column: "codice", Ordinal: 4, ReviewID: uuid.NewString(), Intent: "identificativo"}, false)
+	option := step["alternatives"].([]Object)[0]
+	if option["tool"] != "source.analysis.decide" || !strings.Contains(step["userMessage"].(string), "descriva") {
+		t.Fatal("missing property search", step)
+	}
+	step = e.CSVKeyDecision(cmd, &analysis.CSVKeyPropertyError{Cause: analysis.ErrCSVPropertyRepeated, ReviewID: uuid.NewString(), Repeated: []analysis.CSVColumnRef{{Ordinal: 2, Name: "tel"}, {Ordinal: 5, Name: "fax"}}}, true)
 	options := step["alternatives"].([]Object)
 	if step["reasonCode"] != "CSV_PROPERTY_REPEATED" || len(options) != 2 || !strings.Contains(step["userMessage"].(string), "«tel», «fax»") {
 		t.Fatal(step)
@@ -232,7 +239,7 @@ func TestCSVLinkedNoticeBeforeTheCard(t *testing.T) {
 
 func TestCSVStoppedProposalOffersResume(t *testing.T) {
 	e := csvTestEngine(t)
-	r := analysis.CSVRevision{State: "HELD", StoppedAt: "VERIFYING", Reasons: []string{orchestration.AttemptBudgetCode}, CommandKey: uuid.NewString(), DraftRevision: 6, Reading: &analysis.CSVReading{Grain: "Riga"}}
+	r := analysis.CSVRevision{State: "HELD", StoppedAt: "VERIFYING", Reasons: []string{orchestration.AttemptBudgetCode}, CommandKey: uuid.NewString(), DraftRevision: 6, Reading: &analysis.CSVReading{Grain: "Riga", Key: []string{"id"}, Reason: "Identità"}}
 	_, step := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, time.Now().Add(time.Hour))
 	args := step["alternatives"].([]Object)[0]["arguments"].(Object)
 	if step["actor"] != "AGENT" || args["commandKey"] != r.RecoveryKey() || args["expectedRevision"] != int64(6) || args["rowAction"] != "PROPOSE" {
@@ -296,7 +303,7 @@ func TestCSVEmptySearchSaysWhatIsKnown(t *testing.T) {
 		t.Fatal("missing capability")
 	}
 	search := func() Object {
-		e := Engine{Valid: func(string, Object) bool { return true }}
+		e := Engine{Valid: batchTestEngine(t).Valid}
 		return e.Evaluate(c, s.NextPolicies[c.NextPolicy], Object{"type": "urn:specimen:Sede"}, Object{"outcome": "NO_OBJECTS", "items": []any{}, "partial": false}, false)
 	}
 	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting} {
@@ -317,7 +324,7 @@ func TestCSVEmptySearchSaysWhatIsKnown(t *testing.T) {
 func TestCSVOtherKeyWithoutThePlan(t *testing.T) {
 	e := csvTestEngine(t)
 	cmd := analysis.CSVCommand{AnalysisID: strings.Repeat("a", 64), ExpectedRevision: 3}
-	key := &analysis.CSVKeyPropertyError{Column: "nome", OtherPlan: &analysis.CSVReading{Key: []string{"codice"}}, OmitOther: true, Search: analysis.CSVSearchSummary{HasProperty: true}}
+	key := &analysis.CSVKeyPropertyError{Column: "nome", OtherPlan: &analysis.CSVReading{Grain: "Riga", Reason: "Identità", Key: []string{"codice"}}, OmitOther: true, Search: analysis.CSVSearchSummary{HasProperty: true}}
 	step := e.CSVKeyDecision(cmd, key, true)
 	o := step["alternatives"].([]Object)[0]
 	if args := o["arguments"].(Object); o["action"] != "WAIT_FOR_HUMAN" || args["csvPlan"] != nil || args["commandKey"] == "" || !strings.Contains(o["userMessage"].(string), "«codice»") {
@@ -334,7 +341,7 @@ func TestCSVConfirmedWait(t *testing.T) {
 	e.Signer, _ = NewSigner(make([]byte, 32))
 	for _, state := range []string{"APPROVED", "RESERVED", "PUBLISHED", "INSTALLED", "AUTHORIZED", "RUNNING", "OUTCOME_READY", "DELIVERED"} {
 		r := analysis.CSVRevision{State: state, Started: now.Add(-time.Hour), Confirmed: now.Add(-2 * time.Minute), Due: now.Add(5 * time.Second)}
-		_, next := e.CSVNext("analysis", analysis.CSVPin{}, r, now.Add(time.Hour))
+		_, next := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, now.Add(time.Hour))
 		msg := fmt.Sprint(next["userMessage"])
 		if next["action"] != "POLL" || !strings.Contains(msg, "14:05 del 16/12 (ora italiana)") || !strings.Contains(msg, "decine di minuti") || strings.Contains(msg, "operatore") || strings.Contains(msg, "avvio") {
 			t.Error(state, next)
