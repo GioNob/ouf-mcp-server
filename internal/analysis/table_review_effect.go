@@ -49,9 +49,20 @@ type TableReviewEffects interface {
 }
 
 func (w BatchWorker) RunTableReviewEffects(ctx context.Context, logger *slog.Logger, authorities *BatchDecisionAuthorities) {
+	links := csvQueue(ctx)
+	reviewTurn := false
 	w.runLoop(ctx, logger, func(ctx context.Context) (bool, error) {
+		reviewTurn = !reviewTurn
+		if links != nil && !reviewTurn {
+			if worked, err := w.runCSVLink(ctx, links); worked || err != nil {
+				return worked, err
+			}
+		}
 		id, identity, expiry := authorities.next(w.now())
 		if id == "" {
+			if links != nil && reviewTurn {
+				return w.runCSVLink(ctx, links)
+			}
 			return false, nil
 		}
 		return w.runTableReviewEffect(ctx, id, identity, expiry)

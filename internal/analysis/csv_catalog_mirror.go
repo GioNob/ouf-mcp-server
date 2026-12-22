@@ -76,6 +76,11 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 		return nil
 	}
 	gap := f.Gaps[m.Gap]
+	key := csvCommandKey([]any{"CSV_MIRROR_LINK", d.AnalysisID, d.Revision, d.Start.CSV.Pin, f.Ordinal, gap.Path})
+	if candidates, found := f.Relations[key]; found && m.Stage == BatchRequest {
+		j.completeRelation(key, candidates)
+		return nil
+	}
 	last := gap.Path[len(gap.Path)-1]
 	from := f.Root
 	if len(gap.Path) > 1 {
@@ -96,7 +101,6 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 			return nil
 		}
 		tool = "semantic.discovery.request"
-		key := csvCommandKey([]any{"CSV_MIRROR_LINK", d.AnalysisID, d.Revision, d.Start.CSV.Pin, f.Ordinal, gap.Path})
 		args = csvObject{"intent": "Relazione verso " + tablePrefix(name, 100), "rowClass": from,
 			"requestedArtifactType": "RELATIONSHIP", "preferredLanguages": []string{"it"}, "idempotencyKey": "csv-link:" + key}
 	} else if m.Stage == BatchCandidates {
@@ -135,22 +139,7 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 		if parsed.Outcome.State == "BLOCKED" {
 			return ErrProfile
 		}
-		for _, c := range parsed.Candidates {
-			if !ValidCSVClassIRI(c.Term) || c.Term == j.Unverifiable ||
-				slices.ContainsFunc(gap.Path[:len(gap.Path)-1], func(h csvCatalogHop) bool { return h.Relation == c.Term }) {
-				continue
-			}
-			hops := slices.Clone(gap.Path)
-			hops[len(hops)-1].Relation = c.Term
-			if c.Label != c.Term {
-				if j.CatalogLabels == nil {
-					j.CatalogLabels = map[string]string{}
-				}
-				j.CatalogLabels[c.Term] = tablePrefix(c.Label, 90)
-			}
-			j.addCatalogOption(hops, gap.Property, 0)
-		}
-		j.Mirror = &csvCatalogMirror{Stage: BatchRequest, Gap: m.Gap + 1, OptionsStart: m.OptionsStart}
+		j.completeRelation(key, parsed.Candidates)
 		return nil
 	}
 	parsed := batchDiscoveryResult(col, m.Stage, result)
@@ -162,11 +151,36 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 		return orchestration.ErrAttemptBudget
 	}
 	if m.Stage == BatchCandidates && m.CompletedCount != nil && *m.CompletedCount == 0 {
-		j.Mirror = &csvCatalogMirror{Stage: BatchRequest, Gap: m.Gap + 1, OptionsStart: m.OptionsStart}
+		j.completeRelation(key, nil)
 		return nil
 	}
 	if parsed.Due.After(now) {
 		j.Due = parsed.Due
 	}
 	return nil
+}
+
+func (j *CSVTerms) completeRelation(key string, candidates []BatchCandidate) {
+	f, m := j.Frontier, j.Mirror
+	gap := f.Gaps[m.Gap]
+	if f.Relations == nil {
+		f.Relations = map[string][]BatchCandidate{}
+	}
+	f.Relations[key] = candidates
+	for _, c := range candidates {
+		if !ValidCSVClassIRI(c.Term) || c.Term == j.Unverifiable ||
+			slices.ContainsFunc(gap.Path[:len(gap.Path)-1], func(h csvCatalogHop) bool { return h.Relation == c.Term }) {
+			continue
+		}
+		hops := slices.Clone(gap.Path)
+		hops[len(hops)-1].Relation = c.Term
+		if c.Label != c.Term {
+			if j.CatalogLabels == nil {
+				j.CatalogLabels = map[string]string{}
+			}
+			j.CatalogLabels[c.Term] = tablePrefix(c.Label, 90)
+		}
+		j.addCatalogOption(hops, gap.Property, 0)
+	}
+	j.Mirror = &csvCatalogMirror{Stage: BatchRequest, Gap: m.Gap + 1, OptionsStart: m.OptionsStart}
 }

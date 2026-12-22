@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
@@ -109,7 +110,17 @@ const (
 	CSVSearchIncomplete    = "CSV_LINK_SEARCH_INCOMPLETE"
 )
 
+// One saved turn makes at most one search, discovery or assessment.
+const (
+	csvLinkTurns  = 192
+	csvLinkWindow = 45 * time.Second
+)
+
 type csvCatalogFrontier struct {
+	DirectOnly                       bool `json:",omitempty"`
+	End                              time.Time
+	Turns                            int
+	Relations                        map[string][]BatchCandidate `json:",omitempty"`
 	Ordinal                          int
 	Root, Destination, Column        string
 	Queries, Targets                 []string
@@ -136,8 +147,12 @@ type csvCatalogFit struct {
 }
 
 func csvCatalogSearchable(d TableDraft, reading CSVReading, item TableReviewItem) bool {
-	return liveCSV(d.Start.CSV) && d.Start.CSV.Searchable(item.Disposition) && item.Search.PublishedSearch &&
-		reading.Fields[item.Name].Target == nil
+	return reading.requestsLink(item) && liveCSV(d.Start.CSV) && d.Start.CSV.Searchable(item.Disposition) && item.Search.PublishedSearch
+}
+
+func (r CSVReading) requestsLink(item TableReviewItem) bool {
+	field := r.Fields[item.Name]
+	return item.Disposition.Kind != "EXCLUDE" && field.Target == nil && field.Node != "" && field.Node != "record" && field.Node != "dataset"
 }
 
 func (j *CSVTerms) beginCatalogSearch(d TableDraft, item TableReviewItem, columns ...TableReviewItem) {
@@ -147,7 +162,7 @@ func (j *CSVTerms) beginCatalogSearch(d TableDraft, item TableReviewItem, column
 			j.CatalogDepth = depth
 		}
 	}
-	f := &csvCatalogFrontier{Ordinal: item.Ordinal, Column: item.Name, Root: d.RowClass.ClassRef, Direct: true}
+	f := &csvCatalogFrontier{End: time.Now().UTC().Add(csvLinkWindow), Ordinal: item.Ordinal, Column: item.Name, Root: d.RowClass.ClassRef, Direct: true}
 	// A batch miss on the row class says nothing about a linked domain.
 	// Reuse authored wording only from the current publication.
 	queries := []string{item.Search.Intent, ColumnIntent(item.Name)}
