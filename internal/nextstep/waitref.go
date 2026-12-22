@@ -164,6 +164,22 @@ func validReviewURL(link string) bool {
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
 }
 
+// DONE has no dedicated data link. Keep the entire owner URL or omit it.
+func AddPublishedDataLink(next Object, practice, link string) {
+	message, ok := next["userMessage"].(string)
+	if !ok || next["action"] != "DONE" || next["reasonCode"] != "READ_VERIFIED" ||
+		!analysis.CanonicalUUID(practice) || !validReviewURL(link) {
+		return
+	}
+	origin := analysis.TableReviewOrigin()
+	if origin == "" || link != origin+"/trusted-human/published-data/?practice="+practice {
+		return
+	}
+	if shown := message + " Puoi vedere i dati qui: " + link; utf8.RuneCountInString(shown) <= 400 {
+		next["userMessage"] = shown
+	}
+}
+
 func OwnerLink(link, end string, now time.Time) LinkResult {
 	exp, err := time.Parse(time.RFC3339Nano, end)
 	if !validReviewURL(link) || err != nil || !now.Before(exp) {

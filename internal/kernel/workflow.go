@@ -609,7 +609,8 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		next = engine.AnalysisSuccessorFallback(id)
 	} else {
 		next = s.evaluateNext(engine, c, args, obs, result.IsError, batch)
-		if c.ToolName == "urban.object.search" && result.IsError && obs["code"] == "CSV_GENERATION_NOT_VISIBLE" && s.analysisService != nil {
+		verified := !result.IsError && next["reasonCode"] == "READ_VERIFIED" && manifest.RowModelV2Enabled()
+		if c.ToolName == "urban.object.search" && s.analysisService != nil && (verified || result.IsError && obs["code"] == "CSV_GENERATION_NOT_VISIBLE") {
 			i, _ := ctx.Value(identityKey{}).(requestIdentity)
 			store, _ := s.analysisService.Admission.(analysis.Store)
 			coordinator := analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}
@@ -617,7 +618,10 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 			source, _ := args["sourceId"].(string)
 			publication, _ := args["publicationRef"].(string)
 			canonical, _ := args["canonicalType"].(string)
-			if rev, err := coordinator.CSVLoaded(ctx, i.Identity, practice, source, publication, canonical); err == nil {
+			if verified {
+				link := coordinator.CSVPublishedDataURL(ctx, i.Identity, practice, source, publication, canonical)
+				nextstep.AddPublishedDataLink(next, practice, link)
+			} else if rev, err := coordinator.CSVLoaded(ctx, i.Identity, practice, source, publication, canonical); err == nil {
 				next = nextstep.CSVReserved(rev.AllReserved())
 			}
 		}
