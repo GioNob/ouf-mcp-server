@@ -18,10 +18,12 @@ import (
 )
 
 const (
-	updateList    = "ouf.operations.updates.list"
-	updateRead    = "ouf.operations.updates.read"
-	updatePrepare = "ouf.operations.updates.review.prepare"
-	updateScope   = "ouf.updates.read"
+	// Allow two minutes of inter-host clock skew only at the upper bound.
+	updateClockSkew = 2 * time.Minute
+	updateList      = "ouf.operations.updates.list"
+	updateRead      = "ouf.operations.updates.read"
+	updatePrepare   = "ouf.operations.updates.review.prepare"
+	updateScope     = "ouf.updates.read"
 )
 
 func updatesEnabled(key string) bool { return os.Getenv(key) == "true" }
@@ -149,7 +151,7 @@ func projectUpdate(name string, input, body nextstep.Object, now time.Time) next
 			return nil
 		}
 		end, err := time.Parse(time.RFC3339Nano, stringField(body, "expiresAt"))
-		if err != nil || !end.After(now) || end.After(now.Add(8*time.Hour)) {
+		if err != nil || !end.After(now) || end.After(now.Add(8*time.Hour+updateClockSkew)) {
 			return nil
 		}
 		// Reconstruct from the installed public origin. Never follow an owner URL.
@@ -204,9 +206,12 @@ func updateFields(row nextstep.Object) nextstep.Object {
 		}
 	}
 	data := nextstep.Object{}
+	var omitted []string
 	for _, k := range []string{"title", "reason", "severityReason", "expectedImpact", "serviceInterruption", "compatibility", "migrationSummary", "recoveryStrategy"} {
 		if safeSchemaText(row[k], 2048) {
 			data[k] = row[k]
+		} else if row[k] != nil {
+			omitted = append(omitted, k)
 		}
 	}
 	for _, k := range []string{"advisoryRefs", "affectedDependencies"} {
@@ -220,6 +225,9 @@ func updateFields(row nextstep.Object) nextstep.Object {
 		if len(safe) > 0 {
 			data[k] = safe
 		}
+		if len(safe) != len(values) {
+			omitted = append(omitted, k)
+		}
 	}
 	if row["state"] == "CHANGES_REQUESTED" {
 		comments, _ := row["comments"].(nextstep.Object)
@@ -230,6 +238,12 @@ func updateFields(row nextstep.Object) nextstep.Object {
 			}
 		}
 		data["comments"] = safe
+		if len(safe) != len(comments) {
+			omitted = append(omitted, "comments")
+		}
+	}
+	if len(omitted) > 0 {
+		data["omittedFields"] = omitted
 	}
 	out["untrustedData"] = data
 	return out

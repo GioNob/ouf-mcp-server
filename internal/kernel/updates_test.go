@@ -84,6 +84,10 @@ func TestUpdateRail(t *testing.T) {
 			json.NewEncoder(w).Encode(railObject{"notices": []any{row}, "partial": false, "hasMore": false})
 			return
 		case updatePrepare:
+			if down.Load() {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			if len(req.Arguments) != 3 || req.Arguments["noticeId"] != id || req.Arguments["expectedRevision"] != float64(1) || req.Arguments["commandKey"] == nil {
 				t.Error(req.Arguments)
 			}
@@ -150,7 +154,12 @@ func TestUpdateRail(t *testing.T) {
 	down.Store(false)
 	invokeTool(updateSession(t, upstream, updateScope+" ouf.updates.confirm"), updateList, railObject{}, true)
 	invokeTool(admin, updatePrepare, railObject{"noticeId": id, "expectedRevision": 1, "commandKey": uuid.NewString(), "decision": "APPROVE"}, true)
-	next := invokeTool(admin, "ouf.operations.summary", railObject{}, false)
+	summary := invokeTool(admin, "ouf.operations.summary", railObject{}, false)
+	offers, _ := summary["alternatives"].([]any)
+	if summary["reasonCode"] != "READ_INCIDENTS" || len(offers) != 1 {
+		t.Fatal(summary)
+	}
+	next := offers[0].(railObject)
 	follow := func(tool string) railObject {
 		t.Helper()
 		if next["tool"] != tool {
@@ -162,8 +171,18 @@ func TestUpdateRail(t *testing.T) {
 	readArgs := next["arguments"]
 	next = follow(updateRead)
 	repeat := invokeTool(admin, updateRead, readArgs, false)
-	if repeat["arguments"].(railObject)["commandKey"] != next["arguments"].(railObject)["commandKey"] {
-		t.Fatal("unstable command key")
+	// A new offer must escape a FAILED receipt. Onboarding reuses an open
+	// challenge, while retries of the same offer retain its command key.
+	if repeat["arguments"].(railObject)["commandKey"] == next["arguments"].(railObject)["commandKey"] {
+		t.Error("reused command key")
+	}
+	down.Store(true)
+	failedArgs := next["arguments"].(railObject)
+	next = invokeTool(admin, updatePrepare, failedArgs, true)
+	down.Store(false)
+	next = follow(updateRead)
+	if next["arguments"].(railObject)["commandKey"] == failedArgs["commandKey"] {
+		t.Fatal("replayed failed prepare")
 	}
 	next = follow(updatePrepare)
 	if next["action"] != "WAIT_FOR_HUMAN" || stage.Load() != 1 {
@@ -216,5 +235,64 @@ func TestUpdateProjection(t *testing.T) {
 	row["state"] = "INSTALLED"
 	if projectUpdate(updateRead, nextstep.Object{"noticeId": "n"}, row, time.Now()) != nil {
 		t.Fatal("missing receipt")
+	}
+}
+
+func TestUpdateRouting(t *testing.T) {
+	m, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := nextstep.Engine{Valid: func(string, nextstep.Object) bool { return true }}
+	run := func(tool string, body nextstep.Object) nextstep.Object {
+		for _, c := range m.Capabilities {
+			if c.ToolName == tool {
+				return e.Evaluate(c, m.NextPolicies[c.NextPolicy], nextstep.Object{}, body, false)
+			}
+		}
+		t.Fatal(tool)
+		return nil
+	}
+	row := nextstep.Object{"noticeId": "n", "state": "EXPIRED", "revision": float64(2)}
+	seen := map[any]bool{nil: true}
+	for range 2 {
+		n := run(updateRead, row)
+		a, _ := n["arguments"].(nextstep.Object)
+		if n["tool"] != updatePrepare || seen[a["commandKey"]] {
+			t.Error(n)
+		}
+		seen[a["commandKey"]] = true
+	}
+	done := nextstep.Object{"noticeId": "old", "state": "INSTALLED"}
+	for _, rows := range [][]any{{done, row}, {done}} {
+		n := run(updateList, nextstep.Object{"notices": rows, "partial": false, "hasMore": true, "nextCursor": "2"})
+		a, _ := n["arguments"].(nextstep.Object)
+		if len(rows) == 2 && (n["tool"] != updateRead || a["noticeId"] != "n") || len(rows) == 1 && (n["tool"] != updateList || a["cursor"] != "2") {
+			t.Error(n)
+		}
+	}
+	n := run("ouf.operations.summary", nextstep.Object{"status": "DEGRADED", "partial": false, "updates": nextstep.Object{"pageCount": 0}})
+	if n["reasonCode"] != "READ_INCIDENTS" || n["alternatives"] == nil {
+		t.Error(n)
+	}
+}
+
+func TestUpdateClockAndOmissions(t *testing.T) {
+	t.Setenv("UPDATE_THS_ORIGIN", "https://ths.example")
+	now := time.Now()
+	row := nextstep.Object{"noticeId": "n", "revision": json.Number("1"), "severity": "MEDIUM", "state": "IN_REVIEW", "challengeId": uuid.NewString()}
+	for _, d := range []time.Duration{8*time.Hour + time.Millisecond, 8*time.Hour + 3*time.Minute, 0} {
+		row["expiresAt"] = now.Add(d).Format(time.RFC3339Nano)
+		if (projectUpdate(updateRead, row, row, now) != nil) != (d > 0 && d < 8*time.Hour+3*time.Minute) {
+			t.Error(d)
+		}
+	}
+	row["state"] = "CHANGES_REQUESTED"
+	row["reason"] = "see https://example.org"
+	row["comments"] = nextstep.Object{"a": "one\ntwo", "b": "x < y"}
+	data := updateFields(row)["untrustedData"].(nextstep.Object)
+	omitted, _ := data["omittedFields"].([]string)
+	if strings.Join(omitted, ",") != "reason,comments" || data["reason"] != nil || len(data["comments"].(nextstep.Object)) != 0 {
+		t.Error(data)
 	}
 }

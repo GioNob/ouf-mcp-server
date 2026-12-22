@@ -163,6 +163,16 @@ func get(obs, input Object, paths string) any {
 			return offset + 1
 		}
 		return nil
+	case "#actionableNotice":
+		rows, _ := obs["notices"].([]any)
+		for _, raw := range rows {
+			row, _ := raw.(Object)
+			switch row["state"] {
+			case "READY_FOR_REVIEW", "EXPIRED", "IN_REVIEW", "APPROVED", "DISPATCH_PENDING", "RELEASE_RUNNING":
+				return row["noticeId"]
+			}
+		}
+		return nil
 	case "#readyTask", "#timedTask":
 		tasks, _ := obs["tasks"].([]any)
 		for _, item := range tasks {
@@ -398,6 +408,15 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		}
 	}
 	next := e.evaluate(c, policy, input, obs, failed)
+	if !failed && c.ToolName == "ouf.operations.summary" && obs["updates"] != nil && e.Valid != nil && e.Valid("ouf.operations.updates.list", Object{}) {
+		offerUpdates(next)
+	}
+	if next["reasonCode"] == "UPDATE_RECONCILE" {
+		// The failed write's backoff belongs to prepare. Check the independent
+		// read against its own saved observation and admission window.
+		e.Observed = orchestration.OwnerObservation{}
+		obs = nil
+	}
 	if !failed && c.ToolName == "urban.object.search" {
 		next = e.apiSearchNext(input, owner, next)
 	}
@@ -409,6 +428,11 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		e.Observed = orchestration.OwnerObservation{}
 	}
 	return ensureProgress(c.ToolName, input, e.ownerNext(next, policy.Read, obs))
+}
+
+func offerUpdates(next Object) {
+	options, _ := next["alternatives"].([]Object)
+	next["alternatives"] = append(options, alternative("ouf.operations.updates.list", Object{}, "UPDATE_LIST", "Consulta gli avvisi di aggiornamento."))
 }
 
 func (e Engine) AnalysisSuccessorFallback(id string) Object {
@@ -660,11 +684,8 @@ func (e Engine) blockedRule(r manifest.Rule, obs, input Object) Object {
 }
 
 func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, obs Object, failed bool) Object {
-	if !failed && c.ToolName == "ouf.operations.updates.review.prepare" && obs["reconcile"] == true {
+	if c.ToolName == "ouf.operations.updates.review.prepare" && (failed || obs["reconcile"] == true) && e.Valid != nil && e.Valid(policy.Read, Object{"noticeId": input["noticeId"]}) {
 		return call("CALL_TOOL", "UPDATE_RECONCILE", "ouf.operations.updates.read", Object{"noticeId": input["noticeId"]})
-	}
-	if !failed && c.ToolName == "ouf.operations.summary" && obs["updates"] != nil && e.Valid != nil && e.Valid("ouf.operations.updates.list", Object{}) {
-		return call("CALL_TOOL", "UPDATE_LIST", "ouf.operations.updates.list", Object{})
 	}
 	if c.ToolName == apiNotices && !failed {
 		return e.apiNoticePage(input, obs)

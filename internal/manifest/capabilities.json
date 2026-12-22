@@ -55,15 +55,16 @@
     "updateList": {
       "read": "ouf.operations.updates.list",
       "rules": [
-        {"when":{"notices.0.noticeId":"?"},"action":"CALL_TOOL","reason":"UPDATE_DETAILS","tool":"ouf.operations.updates.read","args":{"noticeId":"notices.0.noticeId"}},
+        {"when":{"#actionableNotice":"?"},"action":"CALL_TOOL","reason":"UPDATE_DETAILS","tool":"ouf.operations.updates.read","args":{"noticeId":"#actionableNotice"}},
+        {"when":{"hasMore":"true","nextCursor":"?"},"action":"CALL_TOOL","reason":"UPDATE_NEXT_PAGE","tool":"ouf.operations.updates.list","args":{"cursor":"nextCursor","limit":"@limit"}},
         {"when":{"partial":"true"},"action":"BLOCKED","reason":"UPDATE_PARTIAL","actor":"OPERATOR","message":"Copertura incompleta. Verifica la disponibilità del registro."},
-        {"when":{"partial":"false"},"action":"DONE","reason":"NO_UPDATES","outcome":"SUCCEEDED","message":"Nessun avviso di aggiornamento disponibile."}
+        {"when":{"partial":"false"},"action":"DONE","reason":"NO_UPDATES","outcome":"SUCCEEDED","message":"Nessun avviso richiede azioni in questa pagina."}
       ]
     },
     "updateNotice": {
       "read": "ouf.operations.updates.read",
       "rules": [
-        {"when":{"state":"READY_FOR_REVIEW"},"action":"CALL_TOOL","reason":"UPDATE_REVIEW","tool":"ouf.operations.updates.review.prepare","args":{"noticeId":"noticeId","expectedRevision":"revision","commandKey":"#uuid"}},
+        {"when":{"state":"READY_FOR_REVIEW|EXPIRED"},"action":"CALL_TOOL","reason":"UPDATE_REVIEW","tool":"ouf.operations.updates.review.prepare","args":{"noticeId":"noticeId","expectedRevision":"revision","commandKey":"#decisionKey"}},
         {"when":{"state":"IN_REVIEW"},"action":"WAIT_FOR_HUMAN","reason":"UPDATE_DECISION","tool":"ouf.operations.updates.read","args":{"noticeId":"noticeId"},"decision":"APPROVE_OR_REJECT"},
         {"when":{"state":"APPROVED|DISPATCH_PENDING|RELEASE_RUNNING"},"action":"POLL","reason":"UPDATE_RELEASE","tool":"ouf.operations.updates.read","args":{"noticeId":"noticeId"},"terminal":["INSTALLED","RECOVERED","RELEASE_FAILED","BLOCKED","SUPERSEDED"]},
         {"when":{"state":"INSTALLED"},"action":"DONE","reason":"UPDATE_INSTALLED","outcome":"SUCCEEDED","message":"Installazione verificata."},
@@ -71,7 +72,6 @@
         {"when":{"state":"EXCEPTED"},"action":"DONE","reason":"UPDATE_EXCEPTED","outcome":"ABORTED","message":"Eccezione temporanea registrata."},
         {"when":{"state":"CHANGES_REQUESTED"},"action":"BLOCKED","reason":"UPDATE_CHANGES_REQUESTED","actor":"OPERATOR","tool":"ouf.operations.updates.list","args":{},"message":"Il responsabile della proposta deve esaminare le voci segnalate e preparare una nuova revisione."},
         {"when":{"state":"RECOVERED"},"action":"BLOCKED","reason":"UPDATE_RECOVERED","actor":"OPERATOR","tool":"ouf.operations.updates.list","args":{},"message":"Servizio ripristinato. Il responsabile deve riesaminare la proposta."},
-        {"when":{"state":"EXPIRED"},"action":"BLOCKED","reason":"UPDATE_EXPIRED","actor":"OPERATOR","tool":"ouf.operations.updates.list","args":{},"message":"Sfida scaduta. Richiedi una nuova verifica del candidato."},
         {"when":{"state":"SUPERSEDED"},"action":"BLOCKED","reason":"UPDATE_SUPERSEDED","actor":"OPERATOR","tool":"ouf.operations.updates.list","args":{},"message":"La proposta è cambiata. Consulta gli avvisi correnti."},
         {"when":{"state":"RELEASE_FAILED"},"action":"BLOCKED","reason":"UPDATE_RELEASE_FAILED","actor":"OPERATOR","tool":"ouf.operations.updates.list","args":{},"message":"Rilascio fallito. Verifica le ricevute e il recupero con il responsabile."},
         {"when":{"state":"BLOCKED"},"action":"BLOCKED","reason":"UPDATE_BLOCKED","actor":"OPERATOR","tool":"ouf.operations.updates.list","args":{},"message":"Il responsabile deve verificare i requisiti del rilascio."},

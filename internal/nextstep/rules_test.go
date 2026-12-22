@@ -39,7 +39,7 @@ func TestEveryAutomaticRuleHasSchemaValidArguments(t *testing.T) {
 	}
 	const id = "11111111-1111-4111-8111-111111111111"
 	fixture := Object{
-		"noticeId": id, "revision": 1, "notices": []any{Object{"noticeId": id}},
+		"noticeId": id, "revision": 1, "notices": []any{Object{"noticeId": id, "state": "READY_FOR_REVIEW"}},
 		"sourceId": "teatri", "source_ref": "teatri", "type": "TEATRO", "typeCode": "FILE", "canonicalType": "urn:example:teatro",
 		"lockVersion": 1, "rowVersion": 2, "revisionId": id, "currentValidationRunId": id,
 		"profileVersion": 1, "unitRef": "sheet:0", "schemaHash": "sha256:" + strings.Repeat("a", 64), "unitSummary": Object{"singleReadyUnitRef": "sheet:0"},
@@ -63,7 +63,12 @@ func TestEveryAutomaticRuleHasSchemaValidArguments(t *testing.T) {
 			switch r.Action {
 			case "CALL_TOOL", "POLL", "WAIT_FOR_HUMAN":
 				target := schemas[r.Tool]
-				args := asJSON(t, (Engine{}).project(r, fixture, fixture))
+				obs := fixture
+				if name == "updateList" {
+					obs = maps.Clone(fixture)
+					obs["nextCursor"] = "20"
+				}
+				args := asJSON(t, (Engine{}).project(r, obs, fixture))
 				if target == nil {
 					t.Fatalf("%s/%s: missing target %s", name, r.Reason, r.Tool)
 				}
