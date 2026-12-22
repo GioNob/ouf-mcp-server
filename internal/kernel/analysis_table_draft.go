@@ -335,7 +335,6 @@ func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor 
 		// The choice list already carries every selectable reference. Keep
 		// full assessment evidence in TABLE_DETAIL, outside the decision page.
 		if item.Disposition.ReasonCode == analysis.CSVMeaningRequired {
-			item.Disposition = item.Disposition.SafeMeanings()
 			item.Disposition.Preferred = nil
 			item.Disposition.Alternatives = nil
 			item.EvidenceRefs = []string{}

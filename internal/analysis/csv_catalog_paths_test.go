@@ -213,6 +213,18 @@ func TestCSVCatalogFrontierKeepsAlternativePaths(t *testing.T) {
 			t.Fatal("due percorsi validi richiedono una scelta di significato")
 		}
 		if both {
+			last := reloadTerms(t, trial)
+			last.Stage, last.Reason = "ASSESS", ""
+			last.Frontier.Renewals = 4
+			last.Frontier.Fits = last.Frontier.Fits[:1]
+			last.endLinkSearch()
+			last = reloadTerms(t, last)
+			choices := last.CatalogChoices()
+			if len(choices) != 1 || last.ApplyCatalogChoice(last.Index, choices[0].AssessRef, "wrong") ||
+				!last.ApplyCatalogChoice(last.Index, choices[0].AssessRef, choices[0].Selection) ||
+				last.Stage != "ASSESS" || last.LinkBudgets[0].Renewals != 4 {
+				t.Fatal("exhaustion lost the explicit, fenced choice")
+			}
 			choice := trial.CatalogChoices()[0]
 			if !trial.ApplyCatalogChoice(trial.Index, choice.AssessRef, choice.Selection) || len(trial.Linked) != 1 {
 				t.Fatal("valid choice rejected")

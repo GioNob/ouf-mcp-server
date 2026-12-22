@@ -866,6 +866,9 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		if j.Reason == analysis.CSVSearchIncomplete {
 			step["userMessage"] = "La ricerca è incompleta. Rileggo la colonna per capire come restringerla."
 		}
+		if j.SearchExhausted() {
+			step["userMessage"] = exhaustedSearchMessage(j.CatalogChoiceColumn())
+		}
 		if j.Reason == analysis.CSVTermUnverifiable {
 			step["userMessage"] = "Una definizione non ha un nome italiano verificabile. Rileggo la bozza per trovare un’alternativa."
 		}

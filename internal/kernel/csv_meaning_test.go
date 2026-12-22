@@ -15,6 +15,7 @@ import (
 )
 
 func TestCSVMeaningAcrossCursors(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	s, ctx, i, store := csvSearchFixture(t)
 	id := store.draft.AnalysisID
 	for n := range 24 {
@@ -24,7 +25,7 @@ func TestCSVMeaningAcrossCursors(t *testing.T) {
 			if n == 0 {
 				ref = strings.Repeat("x", 256)
 			}
-			o := analysis.CSVMeaningOption{TermRef: "urn:fixture:prop", AssessRef: ref, CSVMeaningText: analysis.CSVMeaningText{Label: fmt.Sprintf("Nome %d", n), Definition: fmt.Sprintf("D%02d ", n) + strings.Repeat("città ", 20)}}
+			o := analysis.CSVMeaningOption{TermRef: "urn:fixture:prop", AssessRef: ref, CSVMeaningText: analysis.CSVMeaningText{Label: fmt.Sprintf("Nome %d", n), Definition: fmt.Sprintf("D%02d ", n) + strings.Repeat("città ", 20), FromCatalog: true}}
 			item.Disposition = analysis.TableDisposition{Kind: "CANDIDATE", ReasonCode: analysis.CSVMeaningRequired, MeaningOptions: []analysis.CSVMeaningOption{o}}
 		}
 		store.items = append(store.items, item)
@@ -37,6 +38,9 @@ func TestCSVMeaningAcrossCursors(t *testing.T) {
 		result := s.readTableMCP(ctx, analysis.Coordinator{Store: store}, i, id, tableDraftView, cursor)
 		if result.IsError {
 			t.Fatal(after, result.StructuredContent)
+		}
+		if raw, _ := json.Marshal(result); strings.Contains(string(raw), "fromCatalog") {
+			t.Fatal("checkpoint metadata in chat")
 		}
 		next := result.Meta[batchNextMeta].(nextstep.Object)
 		if next["reasonCode"] != analysis.CSVMeaningRequired {
@@ -69,6 +73,7 @@ func TestCSVMeaningAcrossCursors(t *testing.T) {
 }
 
 func TestCSVMeaningLegacyDiscoveryPrivacy(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	s, ctx, i, store := csvSearchFixture(t)
 	const secret = "RSSMRA80A01H501U"
 	c := &analysis.TableCandidate{Origin: analysis.TableCandidateRef{RequestID: uuid.NewString()}, TableAssessment: analysis.TableAssessment{AssessRef: "urn:fit", Verdict: "FIT"}}
@@ -76,10 +81,17 @@ func TestCSVMeaningLegacyDiscoveryPrivacy(t *testing.T) {
 	store.items = []analysis.TableReviewItem{{Name: "luogo", Disposition: analysis.TableDisposition{Kind: "CANDIDATE", Preferred: c, ReasonCode: analysis.CSVMeaningRequired, MeaningOptions: []analysis.CSVMeaningOption{o}}}}
 	coord := analysis.Coordinator{Store: store}
 	id := store.draft.AnalysisID
-	for _, result := range []*mcp.CallToolResult{s.readTableMCP(ctx, coord, i, id, tableDraftView, ""), s.readTableDetail(ctx, coord, i, id, 0, "")} {
-		body, _ := json.Marshal(result)
-		if result.IsError || strings.Contains(string(body), secret) || !strings.Contains(string(body), "Sede") {
-			t.Fatal("unsafe or missing meaning")
+	for _, request := range []string{c.Origin.RequestID, ""} {
+		c.Origin.RequestID = request
+		c.ReasonCodes = []string{secret, "EXACT_LABEL"}
+		for _, result := range []*mcp.CallToolResult{s.readTableMCP(ctx, coord, i, id, tableDraftView, ""), s.readTableDetail(ctx, coord, i, id, 0, "")} {
+			body, _ := json.Marshal(result)
+			if result.IsError || strings.Contains(string(body), secret) || !strings.Contains(string(body), "Sede") {
+				t.Fatal("unsafe or missing meaning")
+			}
+		}
+		if c.ReasonCodes[0] != secret || store.items[0].Disposition.MeaningOptions[0].Definition != secret {
+			t.Fatal("projection modified the saved evidence")
 		}
 	}
 }
@@ -113,7 +125,7 @@ func TestCSVMeaningPage(t *testing.T) {
 	if !strings.Contains(hint, "1–3 parole") || !strings.Contains(hint, "256 byte") {
 		t.Error("missing intent limits", hint)
 	}
-	if len(options) != 3 {
+	if len(options) != 2 {
 		t.Fatal(options)
 	}
 	for _, option := range options {
@@ -129,7 +141,6 @@ func TestCSVMeaningPage(t *testing.T) {
 				change["assessRef"] = d.Items[n].Disposition.MeaningOptions[0].AssessRef
 			case "REFORMULATE":
 				change["intent"] = "altra ricerca"
-			case "EXCLUDE":
 			default:
 				t.Fatal(change)
 			}

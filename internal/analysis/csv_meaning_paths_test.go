@@ -261,6 +261,31 @@ func TestCSVMeaningRenewalAndCatalog(t *testing.T) {
 	}
 }
 
+func TestCSVLegacyMeaningAtHandoff(t *testing.T) {
+	const secret = "RSSMRA80A01H501U"
+	r := newLinkedRun(t, linkedWorlds()["luogo"], true)
+	v := &r.store.items[0].Disposition
+	v.ReasonCode, v.Reason = CSVMeaningChosen, "Scelta confermata dalla persona"
+	v.MeaningOptions[0].Definition = secret
+	v.Preferred.Origin = TableCandidateRef{RequestID: uuid.NewString(), CandidateID: uuid.NewString()}
+	r.store.restart(t)
+	j := r.assess(t, r.cmd)
+	r.store.restart(t)
+	got := r.store.items[0].Disposition
+	if j.Stage != "READY" || got.Preferred.Origin.RequestID != "" || !got.hasMeaning() {
+		t.Fatal("missing renewed receipt", j.Stage)
+	}
+	if got.SafeMeanings().MeaningOptions[0].Definition != "" {
+		t.Error("legacy discovery reason after renewal")
+	}
+	got.Alternatives = []TableCandidate{{TermRef: "urn:fixture:other", TableAssessment: TableAssessment{ReasonCodes: []string{secret, "EXACT_LABEL"}}}}
+	r.store.items[0].Disposition = got
+	rev, err := BuildCSV(r.store.draft, r.store.items, j.Command.Reading, nil)
+	if err != nil || strings.Contains(string(rev.Basis), secret) || !strings.Contains(string(rev.Basis), got.Reason) {
+		t.Error("unsafe or incomplete THS handoff", err)
+	}
+}
+
 func TestCSVMeaningDiscoveryBank(t *testing.T) {
 	w := linkedWorlds()["luogo"]
 	run := linkedRunWithKey(t, w, true, "intitolazione")

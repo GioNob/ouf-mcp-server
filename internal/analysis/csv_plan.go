@@ -714,6 +714,7 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	leaves := make([]csvObject, len(items))
 	evidence := []csvObject{{"id": "file", "kind": "OBSERVED", "ref": b.Pin.Unit.UnitRef, "detail": b.Pin.FileHash}}
 	for n, item := range items {
+		item.Disposition = item.Disposition.SafeMeanings()
 		field := r.Fields[item.Name]
 		if field.Target != nil {
 			leaves[n], err = localLeaf(item, field, keys[item.Name])

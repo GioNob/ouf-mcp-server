@@ -186,7 +186,7 @@ func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision
 	column := func(item TableReviewItem) TableItem {
 		return TableItem{Ordinal: item.Ordinal, Name: item.Name, Disposition: item.Disposition, RemainingAttempts: item.Search.RemainingSearches(now)}
 	}
-	if j.Reason == "NO_FIT_CANDIDATE" {
+	if j.Reason == "NO_FIT_CANDIDATE" && !j.SearchExhausted() {
 		// One decision covers every column without a property. A fresh
 		// assessment can also refuse a property that the draft still shows.
 		j.PlanOption = nil

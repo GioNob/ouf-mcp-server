@@ -112,16 +112,37 @@ const (
 
 // One saved turn makes at most one search, discovery or assessment.
 const (
-	csvLinkTurns  = 192
-	csvLinkWindow = 45 * time.Second
+	csvLinkTurns    = 192
+	csvLinkWindow   = 45 * time.Second
+	csvLinkRenewals = 4
 )
 
 // The old absolute End field is intentionally ignored on restore. Only
 // completed work is measurable across checkpoints.
 type csvLinkBudget struct {
-	Outcome string `json:",omitempty"`
-	Spent   time.Duration
-	Turns   int
+	Renewals     int    `json:",omitempty"`
+	RenewPending bool   `json:",omitempty"`
+	Outcome      string `json:",omitempty"`
+	Spent        time.Duration
+	Turns        int
+}
+
+// Charge a new proposal only when it actually searches this column.
+// Replaying or resuming a checkpoint never grants another window.
+func (b csvLinkBudget) startSearch() csvLinkBudget {
+	if !b.RenewPending {
+		return b
+	}
+	if b.Renewals >= csvLinkRenewals {
+		b.RenewPending, b.Outcome = false, CSVSearchIncomplete
+		return b
+	}
+	return csvLinkBudget{Renewals: b.Renewals + 1}
+}
+
+func (j CSVTerms) SearchExhausted() bool {
+	return j.Frontier != nil && j.Frontier.Renewals >= csvLinkRenewals &&
+		(j.Reason == CSVSearchIncomplete || j.Reason == "NO_FIT_CANDIDATE")
 }
 
 type csvCatalogBudget struct {
@@ -174,7 +195,7 @@ func (j *CSVTerms) beginCatalogSearch(d TableDraft, item TableReviewItem, column
 			j.CatalogDepth = depth
 		}
 	}
-	f := &csvCatalogFrontier{csvLinkBudget: j.LinkBudgets[item.Ordinal], Ordinal: item.Ordinal, Column: item.Name, Root: d.RowClass.ClassRef, Direct: true}
+	f := &csvCatalogFrontier{csvLinkBudget: j.LinkBudgets[item.Ordinal].startSearch(), Ordinal: item.Ordinal, Column: item.Name, Root: d.RowClass.ClassRef, Direct: true}
 	// A batch miss on the row class says nothing about a linked domain.
 	// Reuse authored wording only from the current publication.
 	queries := []string{item.Search.Intent, ColumnIntent(item.Name)}

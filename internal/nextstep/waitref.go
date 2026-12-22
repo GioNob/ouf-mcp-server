@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -526,6 +527,11 @@ func (r WaitRef) Next(token string) Object {
 	}
 	if r.Reason == "HUMAN_ACTIVATION_REQUIRED" {
 		s["userMessage"] = "Apri la revisione della fonte nella THS e conferma l’attivazione. La chat attenderà il nuovo stato."
+	}
+	// A chat that only relays this message and then waits must still show the link.
+	// The contract allows 400 characters; a longer link stays in human.reviewUrl.
+	if shown := s["userMessage"].(string) + "\nLink: " + r.URL; r.URL != "" && utf8.RuneCountInString(shown) <= 400 {
+		s["userMessage"] = shown
 	}
 	return s
 }
