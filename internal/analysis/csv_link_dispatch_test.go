@@ -115,6 +115,86 @@ func TestLinkBudgetAcrossCatalogChanges(t *testing.T) {
 	}
 }
 
+func TestLinkRenewalsAlternatingProposals(t *testing.T) {
+	r := newLinkedRun(t, linkedWorlds()["evento"], true)
+	r.store.items[1].Search.PublishedSearch = true
+	reads := 0
+	r.catalog = func(csvObject) []csvCatalogTerm {
+		reads++
+		return []csvCatalogTerm{}
+	}
+	cmd := *r.cmd
+	cmd.Reading.Nodes, cmd.Reading.Fields = nil, nil
+	for n := range 7 {
+		t.Logf("explicit proposal %d", n)
+		before := reads
+		cmd.CommandKey = uuid.NewString()
+		cmd.Reading.Reason = []string{"prima", "seconda"}[n%2]
+		j := r.assess(t, &cmd)
+		if j.Stage != "CHANGE" || j.Frontier == nil || j.Frontier.Renewals != min(n, 4) ||
+			(reads > before) != (n <= 4) || j.SearchExhausted() != (n >= 4) {
+			t.Fatal(n, j.Stage, j.Reason, reads, before)
+		}
+		r.store.restart(t)
+		replay := r.assess(t, &cmd)
+		if replay.Serial != j.Serial || replay.Attempts != 0 {
+			t.Fatal("replay changed checkpoint", n)
+		}
+	}
+}
+
+func TestLinkRenewalsBoundedByColumnAndCatalog(t *testing.T) {
+	r, _, _, _ := linkDispatch(t, time.Minute)
+	d, item := r.store.draft, r.store.items[1]
+	j := d.Terms
+	a, b := *j.Pin, *j.Pin
+	b.Catalog.PublicationSetID = uuid.NewString()
+	for request := 1; request <= 6; request++ {
+		if request <= 5 {
+			j.worked(j.Frontier, csvLinkWindow)
+			j.endLinkSearch()
+		}
+		cmd := j.Command
+		cmd.CommandKey = uuid.NewString()
+		cmd.Reading.Reason = []string{"prima", "seconda"}[request%2]
+		if request == 2 || request == 4 {
+			cmd.ExpectedRevision++ // reopen or reformulate the same column
+			item.Search.Intent = cmd.Reading.Reason
+		}
+		next := newCSVTerms(cmd, a, time.Now(), 0)
+		if err := next.inherit(reloadTerms(t, *j)); err != nil {
+			t.Fatal(err)
+		}
+		j = next
+		j.transitionTerms(pinAssess)
+		j.Index = item.Ordinal
+		j.beginCatalogSearch(d, item)
+		if request <= 4 {
+			if j.Stage != "SEARCH" || j.linkExpired() {
+				t.Fatal("renewal refused", request)
+			}
+		} else if j.Stage != "CHANGE" || j.Reason != CSVSearchIncomplete {
+			t.Fatal("unbounded search", request, j.Stage)
+		}
+	}
+	for _, trial := range []struct {
+		pin     CSVPin
+		ordinal int
+		stage   string
+	}{{a, 0, "SEARCH"}, {b, 1, "SEARCH"}, {a, 1, "CHANGE"}} {
+		j.transitionTerms(reconcileTerms)
+		j.bindCatalog(*j.Pin, trial.pin)
+		saved := reloadTerms(t, *j)
+		j = &saved
+		j.transitionTerms(pinAssess)
+		j.Index = trial.ordinal
+		j.beginCatalogSearch(d, r.store.items[j.Index])
+		if j.Stage != trial.stage {
+			t.Fatal("incorrect scope", trial.ordinal, j.Stage)
+		}
+	}
+}
+
 func TestLinkBudgetVersionAndRequest(t *testing.T) {
 	r, _, _, _ := linkDispatch(t, time.Minute)
 	d := r.store.draft
@@ -163,7 +243,7 @@ func TestLinkBudgetVersionAndRequest(t *testing.T) {
 	cmd.CommandKey = uuid.NewString()
 	cmd.ExpectedRevision++
 	next := newCSVTerms(cmd, a, time.Now(), 0)
-	if saved.transitionTerms(changeColumn) != recollect || next.inherit(saved) != nil || next.Attempts != 7 || next.CatalogReads != 0 || next.CatalogChecks != 0 || len(next.LinkBudgets) != 0 || len(next.PastCatalogs) != 0 {
+	if saved.transitionTerms(changeColumn) != recollect || next.inherit(saved) != nil || next.Attempts != 7 || next.CatalogReads != 0 || next.CatalogChecks != 0 || !next.LinkBudgets[1].RenewPending || len(next.PastCatalogs) != 1 {
 		t.Fatal("explicit request did not renew just the search")
 	}
 }

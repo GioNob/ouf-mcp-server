@@ -126,6 +126,10 @@ func (j *CSVTerms) saveLinkBudget(f *csvCatalogFrontier) {
 }
 
 func (j CSVTerms) catalogBudgets(pin CSVPin) map[string]csvCatalogBudget {
+	if j.Frontier != nil {
+		j.LinkBudgets = maps.Clone(j.LinkBudgets)
+		j.saveLinkBudget(j.Frontier)
+	}
 	history := maps.Clone(j.PastCatalogs)
 	if len(j.LinkBudgets) > 0 || j.CatalogReads > 0 || j.CatalogChecks > 0 {
 		if history == nil {
@@ -134,6 +138,17 @@ func (j CSVTerms) catalogBudgets(pin CSVPin) map[string]csvCatalogBudget {
 		history[pin.SearchVersion()] = csvCatalogBudget{j.LinkBudgets, j.CatalogReads, j.CatalogChecks}
 	}
 	return history
+}
+
+// A proposal can change several columns or none. Keep the per-version
+// history even for excluded columns, which can later be reopened.
+func (j *CSVTerms) renewCatalog(history map[string]csvCatalogBudget, pin CSVPin) {
+	j.resumeCatalog(history, pin)
+	j.CatalogReads, j.CatalogChecks = 0, 0
+	for ordinal, b := range j.LinkBudgets {
+		b.RenewPending = true
+		j.LinkBudgets[ordinal] = b
+	}
 }
 
 // Restore only expenditure. Results from another publication cannot be reused.
@@ -269,7 +284,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 	if !j.Active() {
 		switch event {
 		case acceptCatalogChoice:
-			if j.Reason != CSVLinkedChoice || j.Frontier == nil {
+			if !j.canChooseCatalog() {
 				return rejectEvent
 			}
 			j.Command.ExpectedRevision++
@@ -605,9 +620,13 @@ func (j *CSVTerms) restoreCollection(terms, collected []CSVTermUse) error {
 func (j *CSVTerms) inherit(old CSVTerms) error {
 	j.History, j.Recoveries = old.History, old.Recoveries
 	j.Started, j.Attempts, j.Serial = old.Started, old.Attempts, old.Serial
-	// Only a newly admitted explicit command reaches inherit. Replays and
-	// automatic reassessments keep the existing journal. Renew the search
-	// as a whole, independently of the incident budget above.
+	// Only a newly admitted explicit command reaches inherit.
+	if old.Pin != nil {
+		j.renewCatalog(old.catalogBudgets(*old.Pin), *old.Pin)
+	} else {
+		// An early clarification can precede the first PIN.
+		j.LinkBudgets, j.PastCatalogs = maps.Clone(old.LinkBudgets), maps.Clone(old.PastCatalogs)
+	}
 	j.CatalogDepth = old.CatalogDepth
 	j.AssessmentRevision = max(old.AssessmentRevision, j.AssessmentRevision)
 	j.PreviousApprovals = slices.Clone(old.PreviousApprovals)

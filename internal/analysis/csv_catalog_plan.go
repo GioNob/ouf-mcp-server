@@ -300,8 +300,12 @@ type CSVCatalogChoice struct {
 	AssessRef, Selection, Meaning, Role string
 }
 
+func (j CSVTerms) canChooseCatalog() bool {
+	return j.Frontier != nil && (j.Reason == CSVLinkedChoice || j.SearchExhausted() && len(j.Frontier.Fits) > 0)
+}
+
 func (j CSVTerms) CatalogChoices() []CSVCatalogChoice {
-	if j.Reason != CSVLinkedChoice || j.Frontier == nil {
+	if !j.canChooseCatalog() {
 		return nil
 	}
 	var choices []CSVCatalogChoice
@@ -323,7 +327,7 @@ func (j CSVTerms) catalogSelection(fit csvCatalogFit) string {
 }
 
 func (j *CSVTerms) ApplyCatalogChoice(ordinal int, ref, selection string) bool {
-	if j.Index != ordinal || j.Reason != CSVLinkedChoice || j.Frontier == nil {
+	if j.Index != ordinal || !j.canChooseCatalog() {
 		return false
 	}
 	for _, fit := range j.Frontier.Fits {

@@ -24,6 +24,8 @@ type CSVMeaningText struct {
 	Label      string `json:"label"`
 	Definition string `json:"definition"`
 	Truncated  bool   `json:"truncated,omitempty"`
+	// Private checkpoint provenance. SafeMeanings removes it from the wire.
+	FromCatalog bool `json:"fromCatalog,omitempty"`
 }
 
 func (s *TableWorkState) RejectMeanings(options []CSVMeaningOption) {
@@ -57,13 +59,15 @@ func (t csvCatalogTerm) meaning() CSVMeaningText {
 	if label == "" {
 		label = absentLabel + t.SemanticID
 	}
-	return meaningText(label, t.Definition.Text)
+	m := meaningText(label, t.Definition.Text)
+	m.FromCatalog = m.Definition != ""
+	return m
 }
 
 func meaningText(label, definition string) CSVMeaningText {
 	label = strings.Join(strings.Fields(label), " ")
 	short := tablePrefix(label, 90)
-	return CSVMeaningText{short, tablePrefix(strings.Join(strings.Fields(definition), " "), 130), short != label}
+	return CSVMeaningText{Label: short, Definition: tablePrefix(strings.Join(strings.Fields(definition), " "), 130), Truncated: short != label}
 }
 
 func discoveryMeaning(c BatchCandidate) *CSVMeaningText {
@@ -75,28 +79,31 @@ func discoveryMeaning(c BatchCandidate) *CSVMeaningText {
 	return &m
 }
 
-// Discovery descriptions saved before filtering may still contain match
-// reasons. Do not treat them as definitions on draft or detail pages.
+// One projection for chat and the THS plan. Renewing a FIT can erase the
+// discovery request ID. Only a verified catalog definition can carry free
+// text. Keep the person's own explanation separate from discovery reasons.
 func (d TableDisposition) SafeMeanings() TableDisposition {
-	if len(d.MeaningOptions) == 0 {
-		return d
-	}
 	d.MeaningOptions = slices.Clone(d.MeaningOptions)
-	sanitize := func(c TableCandidate) {
-		if c.Origin.RequestID == "" {
-			return
+	for n := range d.MeaningOptions {
+		o := &d.MeaningOptions[n]
+		if !o.FromCatalog {
+			o.Definition = SafeMatchDescription(o.Definition)
 		}
-		for n, o := range d.MeaningOptions {
-			if o.AssessRef == c.AssessRef {
-				d.MeaningOptions[n].Definition = SafeMatchDescription(o.Definition)
-			}
-		}
+		o.FromCatalog = false
 	}
-	if d.Preferred != nil {
-		sanitize(*d.Preferred)
+	filter := func(c *TableCandidate) {
+		c.ReasonCodes = slices.DeleteFunc(slices.Clone(c.ReasonCodes), func(code string) bool {
+			return code != "TABLE_ASSESSMENT_REQUIRED" && SafeMatchDescription(code) == ""
+		})
 	}
-	for _, c := range d.Alternatives {
-		sanitize(c)
+	if d.Preferred != nil && len(d.Preferred.ReasonCodes) > 0 {
+		c := *d.Preferred
+		filter(&c)
+		d.Preferred = &c
+	}
+	d.Alternatives = slices.Clone(d.Alternatives)
+	for n := range d.Alternatives {
+		filter(&d.Alternatives[n])
 	}
 	return d
 }
@@ -257,11 +264,7 @@ func sourceMeaning(c TableCandidate, p *PublishedMatch, sources []TableWorkOptio
 			continue
 		}
 		if c.Origin.RequestID != "" && c.Origin.RequestID == s.RequestID && c.Origin.CandidateID != "" && c.Origin.CandidateID == s.CandidateID || samePublication(p, s.Publication) && p != nil && c.Origin.TermRef == p.RevisionID {
-			m := *s.Meaning
-			if s.RequestID != "" {
-				m.Definition = SafeMatchDescription(m.Definition)
-			}
-			return m
+			return *s.Meaning
 		}
 	}
 	return CSVMeaningText{}

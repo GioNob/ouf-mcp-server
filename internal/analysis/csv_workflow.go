@@ -571,6 +571,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				prior := j.Command
 				prior.CommandKey = cmd.CommandKey
 				if prior.intentHash(s.CSV.Pin, true) == intent && j.Reason != "CSV_TERMS_EXPIRED" {
+					if j.SearchExhausted() {
+						return j.progress(d), nil
+					}
 					return zero, ErrConflict
 				}
 			} else if j.RowClass != d.RowClass.ClassRef {
@@ -629,8 +632,17 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 			if prev != nil {
 				j.restoreRevision(*prev)
+				if d.Terms == nil {
+					j.renewCatalog(prev.CatalogBudgets, s.CSV.Pin)
+				}
 			}
 			if old := d.Terms; old != nil {
+				// Changing just the proposal cannot reopen an exhausted
+				// column or discard the FITs offered on this revision.
+				if old.SearchExhausted() && old.Command.ExpectedRevision == d.Revision &&
+					j.Reason == "NO_FIT_CANDIDATE" && j.Index == old.Index {
+					return old.progress(d), nil
+				}
 				if err = j.inherit(*old); err != nil {
 					return zero, err
 				}

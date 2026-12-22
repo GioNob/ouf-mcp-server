@@ -118,8 +118,8 @@ func TestCSVPostgresSearchBudgetRestart(t *testing.T) {
 	}
 	var j analysis.CSVTerms
 	// Exercise the persisted journal format, including a previous catalog.
-	if err := json.Unmarshal([]byte(`{"Frontier":{"Ordinal":1,"Turns":191,"Spent":44000000000},
-		"PastCatalogs":{"prior":{"Reads":256,"Checks":512,"Columns":{"1":{"Turns":192,"Outcome":"CSV_LINK_SEARCH_INCOMPLETE"}}}}}`), &j); err != nil {
+	if err := json.Unmarshal([]byte(`{"Frontier":{"Ordinal":1,"Turns":191,"Spent":44000000000,"Renewals":3},
+		"PastCatalogs":{"prior":{"Reads":256,"Checks":512,"Columns":{"1":{"Turns":192,"Renewals":4,"Outcome":"CSV_LINK_SEARCH_INCOMPLETE"}}}}}`), &j); err != nil {
 		t.Fatal(err)
 	}
 	j.Started, j.Stage, j.Pin, j.Serial = time.Now().UTC(), "SEARCH", &binding.Pin, 1
@@ -132,12 +132,42 @@ func TestCSVPostgresSearchBudgetRestart(t *testing.T) {
 	if err != nil || saved.Terms == nil || saved.Terms.Frontier == nil || saved.Terms.Frontier.Spent != 44*time.Second || saved.Terms.Frontier.Turns != 191 || saved.Terms.PastCatalogs["prior"].Columns[1].Outcome != analysis.CSVSearchIncomplete || saved.Terms.PastCatalogs["prior"].Reads != 256 {
 		t.Fatal("lost budget across restart", err)
 	}
+	if saved.Terms.Frontier.Renewals != 3 || saved.Terms.PastCatalogs["prior"].Columns[1].Renewals != 4 {
+		t.Fatal("lost renewal count")
+	}
 	if err := store.SaveCSVTerms(ctx, scope, sum, d, j); !errors.Is(err, analysis.ErrConflict) {
 		t.Fatal("stale worker", err)
+	}
+	j.Stage, j.Reason, j.Serial, j.Index = "CHANGE", analysis.CSVSearchIncomplete, 2, 1
+	j.Due = time.Time{}
+	j.Frontier.Renewals, j.Frontier.Outcome = 4, j.Reason
+	// SaveCSVTerms reads the row class from the locked draft.
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_class=$2 where analysis_id=$1`,
+		id, analysis.TableRowClass{ClassRef: "urn:fixture:Row", State: "SELECT"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveCSVTerms(ctx, scope, sum, saved, j); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"EXCLUDE", "REOPEN", "REFORMULATE"} {
+		change := analysis.TableChange{Ordinal: new(1), Action: action, Reason: "Scelta esplicita"}
+		if action == "REFORMULATE" {
+			change.Intent = "sede municipale"
+		}
+		cmd := analysis.TableCommand{Key: uuid.NewString(), Revision: saved.Revision, Action: "decide", Changes: []analysis.TableChange{change}}
+		receipt, err := store.ApplyTableCommand(ctx, scope, id, "", sum, cmd, time.Now())
+		if err != nil || len(receipt.Outcomes) != 1 || receipt.Outcomes[0].Status != "RECORDED" {
+			t.Fatal(action, receipt, err)
+		}
+		saved, err = store.ReadTableDraft(ctx, scope, id, "", sum, -1, 3, 0)
+		if err != nil || saved.Terms == nil || !saved.Terms.SearchExhausted() {
+			t.Fatal("renewal limit lost", action, err)
+		}
 	}
 }
 
 func TestCSVPostgresMeaningAcrossPages(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	ctx, store, scope, sum, id, _, binding, _ := csvDraftFixture(t, false, true)
 	read := func(after int) analysis.TableDraft {
 		t.Helper()
@@ -153,15 +183,23 @@ func TestCSVPostgresMeaningAcrossPages(t *testing.T) {
 		t.Fatal("expected at least three columns")
 	}
 	cmd := analysis.TableCommand{Key: uuid.NewString(), Revision: d.Revision, Action: "decide"}
-	for _, n := range []int{0, last} {
+	for _, n := range []int{0, 1, last} {
 		p := &analysis.PublishedMatch{SemanticID: "urn:fixture:" + uuid.NewString(), RevisionID: uuid.NewString(), SemanticVersion: "1", PublicationSetID: binding.Pin.Catalog.PublicationSetID}
 		c := &analysis.TableCandidate{TermRef: p.SemanticID, Origin: analysis.TableCandidateRef{TermRef: p.RevisionID}, TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: uuid.NewString()}}
 		opt := analysis.CSVMeaningOption{TermRef: c.TermRef, AssessRef: c.AssessRef, CSVMeaningText: analysis.CSVMeaningText{Label: "Nome", Definition: "Nome ufficiale"}}
+		if n == 0 {
+			opt.Definition = "RSSMRA80A01H501U"
+		}
 		v := analysis.TableDisposition{Kind: "CANDIDATE", Preferred: c, Publication: p, ReasonCode: analysis.CSVMeaningRequired, MeaningOptions: []analysis.CSVMeaningOption{opt}}
+		if n == 1 {
+			v.MeaningOptions = nil // neither a proposal nor a decision for this column
+		}
 		if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3 where analysis_id=$1 and ordinal=$2`, id, n, v); err != nil {
 			t.Fatal(err)
 		}
-		cmd.Changes = append(cmd.Changes, analysis.TableChange{Ordinal: new(n), Action: "ADOPT", AssessRef: c.AssessRef, Reason: "Confermato sulla fonte."})
+		if n != 1 {
+			cmd.Changes = append(cmd.Changes, analysis.TableChange{Ordinal: new(n), Action: "ADOPT", AssessRef: c.AssessRef, Reason: "Confermato sulla fonte."})
+		}
 	}
 	middle := read(0)
 	if len(middle.OtherMeanings) != 2 || middle.OtherMeanings[0].Ordinal != 0 || middle.OtherMeanings[1].Ordinal != last || middle.OtherMeanings[1].Disposition.MeaningOptions[0].Definition != "Nome ufficiale" {
@@ -173,7 +211,7 @@ func TestCSVPostgresMeaningAcrossPages(t *testing.T) {
 		t.Fatal(err)
 	}
 	d = read(last - 1)
-	if len(d.OtherMeanings) != 1 || d.OtherMeanings[0].Ordinal != 0 || d.Revision != cmd.Revision+1 {
+	if len(d.OtherMeanings) != 2 || d.OtherMeanings[0].Ordinal != 0 || d.OtherMeanings[1].Ordinal != 1 || d.Revision != cmd.Revision+1 {
 		t.Fatal("incorrect last page")
 	}
 	cmd.Revision = d.Revision
@@ -185,8 +223,14 @@ func TestCSVPostgresMeaningAcrossPages(t *testing.T) {
 		}
 	}
 	first, end := read(-1), read(last-1)
-	if first.Items[0].Disposition.NeedsMeaning() || first.Items[0].Disposition.ReasonCode != analysis.CSVMeaningChosen || end.Items[0].Disposition.Kind != "EXCLUDE" || len(end.OtherMeanings) != 0 {
+	if first.Items[0].Disposition.NeedsMeaning() || first.Items[0].Disposition.ReasonCode != analysis.CSVMeaningChosen || end.Items[0].Disposition.Kind != "EXCLUDE" {
 		t.Fatal("incomplete decision")
+	}
+	if len(end.OtherMeanings) != 1 || end.OtherMeanings[0].Ordinal != 1 || !end.OtherMeanings[0].Disposition.NeedsMeaning() {
+		t.Fatal("unnamed column changed")
+	}
+	if first.Items[0].Disposition.SafeMeanings().MeaningOptions[0].Definition != "" {
+		t.Fatal("legacy discovery reason after reload")
 	}
 	if err := store.SaveCSVMeanings(ctx, scope, sum, middle, []int{0, last}); !errors.Is(err, analysis.ErrConflict) {
 		t.Fatal("stale worker", err)
@@ -266,7 +310,7 @@ func testCSVCheckpoint(t *testing.T, access bool) {
 					t.Fatal("lost original value", err)
 				}
 				// A confirmed discovery candidate keeps its meaning on the last page.
-				c := analysis.TableCandidate{TermRef: preferred.TermRef, Verdict: "FIT", AssessRef: uuid.NewString(), Origin: analysis.TableCandidateRef{TermRef: items[1].Disposition.Publication.RevisionID}}
+				c := analysis.TableCandidate{TermRef: preferred.TermRef, TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: uuid.NewString()}, Origin: analysis.TableCandidateRef{TermRef: items[1].Disposition.Publication.RevisionID}}
 				chosen := analysis.TableDisposition{Kind: "PUBLISHED", Preferred: &c, Publication: items[1].Disposition.Publication,
 					ReasonCode: analysis.CSVMeaningChosen, Reason: "Confermato dalla persona.",
 					MeaningOptions: []analysis.CSVMeaningOption{{TermRef: c.TermRef, AssessRef: c.AssessRef, CSVMeaningText: analysis.CSVMeaningText{Label: "nome"}}}}

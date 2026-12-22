@@ -13,6 +13,7 @@ import (
 // Fit all names and labels first. Shorten every definition fairly before
 // reducing the number of columns. A single oversized list stays in detail.
 func meaningQuestion(rows []analysis.TableItem, short bool) (string, int) {
+	const question = "Confermi? Con «nessuna di queste» solo le colonne indicate restano escluse dalla pubblicazione. Puoi riaprirle."
 	clip := func(s string, n int) string {
 		if utf8.RuneCountInString(s) <= n {
 			return s
@@ -25,7 +26,7 @@ func meaningQuestion(rows []analysis.TableItem, short bool) (string, int) {
 				continue
 			}
 			var msg strings.Builder
-			msg.WriteString("Confermi questi significati?")
+			msg.WriteString(question)
 			for _, row := range rows[:count] {
 				fmt.Fprintf(&msg, "\n[%d] %s", row.Ordinal, clip(row.Name, 120))
 				opts := row.Disposition.MeaningOptions
@@ -54,14 +55,13 @@ func meaningQuestion(rows []analysis.TableItem, short bool) (string, int) {
 	if len(rows) == 0 {
 		return "", 0
 	}
-	return fmt.Sprintf("[%d] %s — confronta le alternative in TABLE_DETAIL.", rows[0].Ordinal, clip(rows[0].Name, 120)), 1
+	return fmt.Sprintf("%s\n[%d] %s — confronta le alternative in TABLE_DETAIL.", question, rows[0].Ordinal, clip(rows[0].Name, 120)), 1
 }
 
 func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (next Object) {
-	defer csvReviewExit(d.ReviewScope, &next)
 	const code = analysis.CSVMeaningRequired
 	const tool = "source.analysis.decide"
-	var adopt, search, exclude []Object
+	var adopt, search []Object
 	if retry := d.RowClass.MeaningRetry; retry != nil && slices.ContainsFunc(d.Items, func(item analysis.TableItem) bool {
 		return item.Disposition.NeedsMeaning() && item.Disposition.ReasonCode != code
 	}) {
@@ -88,41 +88,45 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 		}
 	}
 	message, count := meaningQuestion(rows, short)
+	var required []int
 	for _, item := range rows[:count] {
-		change := Object{"ordinal": item.Ordinal, "action": "ADOPT"}
+		required = append(required, item.Ordinal)
 		opts := item.Disposition.MeaningOptions
-		switch len(opts) {
-		case 0:
-			change = Object{"ordinal": item.Ordinal, "action": "EXCLUDE"}
-		case 1:
-			change["assessRef"] = analysis.MeaningHandle(opts[0].AssessRef)
+		if len(opts) > 0 {
+			change := Object{"ordinal": item.Ordinal, "action": "ADOPT"}
+			if len(opts) == 1 {
+				change["assessRef"] = analysis.MeaningHandle(opts[0].AssessRef)
+			}
+			adopt = append(adopt, change)
 		}
-		adopt = append(adopt, change)
 		if item.RemainingAttempts > 0 {
 			search = append(search, Object{"ordinal": item.Ordinal, "action": "REFORMULATE"})
 		}
-		exclude = append(exclude, Object{"ordinal": item.Ordinal, "action": "EXCLUDE"})
 	}
-	if len(exclude) == 0 {
+	if count == 0 {
 		return nil
 	}
+	defer csvReviewExit(d.ReviewScope, &next, required...)
 	if e.CommandKey == nil {
 		return BatchBlock(BatchUnavailable)
 	}
 	var options []Object
 	add := func(changes []Object, msg string) {
-		if len(changes) == 0 {
-			return
+		args := Object{"analysisId": d.AnalysisID, "batchId": d.ReviewID, "expectedRevision": d.Revision}
+		if len(changes) > 0 {
+			args["decisions"] = changes
 		}
-		args := Object{"analysisId": d.AnalysisID, "batchId": d.ReviewID, "expectedRevision": d.Revision, "decisions": changes}
 		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
-		options = append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": msg})
+		options = append(options, csvPlanTemplate(args, code, msg))
 	}
+	// With no offers, leave decisions blank until the person answers.
 	add(adopt, message)
-	hint := "Chiedi una sola conferma. Invia un comando con reason per colonna. Puoi combinare ADOPT (assessRef da TABLE_DETAIL se manca), EXCLUDE e REFORMULATE (intent di 1–3 parole, massimo 256 byte UTF-8)."
-	if !short {
+	hint := "Chiedi una sola conferma. In decisions invia solo le scelte esplicite con reason per colonna. EXCLUDE solo per le colonne nominate dalla persona, mai per silenzio o assenza di proposte. Combina con ADOPT (assessRef da TABLE_DETAIL se manca) o REFORMULATE (intent di 1–3 parole, massimo 256 byte UTF-8)."
+	if !short && len(search) > 0 {
 		add(search, "Per cercare di nuovo inserisci in intent 1–3 parole (massimo 256 byte UTF-8) e in reason il motivo.")
-		add(exclude, "Escludi le colonne indicando il motivo in reason.")
+	}
+	if !short && count == 1 && len(adopt) == 1 {
+		options = append(options, e.csvExcludeOption(d.AnalysisID, d.ReviewID, d.Revision, code, rows[0].Ordinal))
 	}
 	return draftDecision(code, hint, options)
 }
