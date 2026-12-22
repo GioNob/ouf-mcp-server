@@ -81,7 +81,10 @@ func (d TableDraft) WithCSVReviewCorrection(items []TableReviewItem, previous CS
 		} else if item.Disposition.Publication != nil {
 			term = item.Disposition.Publication.SemanticID
 		}
-		if item.Disposition.Kind == "EXCLUDE" && old.Action == "INCLUDE" || role.hasProperty() && term != "" && term != old.Target["propertyIri"] {
+		// A local key can already have a catalog match. Reusing the
+		// reading would keep the local key, regardless of that match.
+		changedProperty := old.Target["role"] != "LOCAL_KEY" && role.hasProperty() && term != "" && term != old.Target["propertyIri"]
+		if item.Disposition.Kind == "EXCLUDE" && old.Action == "INCLUDE" || changedProperty {
 			continue
 		}
 		reuse = false

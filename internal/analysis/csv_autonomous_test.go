@@ -3,6 +3,7 @@ package analysis
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -26,6 +27,47 @@ func TestCSVTermNeedsItalianLabel(t *testing.T) {
 		if term.reviewable() != v.want {
 			t.Errorf("etichetta %s: %t", v.label, !v.want)
 		}
+	}
+}
+
+func TestCSVReviewMixedCorrections(t *testing.T) {
+	d, items, reading := csvFixture(t)
+	first, err := BuildCSV(d, items, reading, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.State, first.Reading = "CHANGES_REQUESTED", &reading
+	first.Feedback = []CSVFeedback{
+		{Section: "FIELD", Target: items[1].Name, Comment: "Esplicita la dipendenza dal codice."},
+		{Section: "FIELD", Target: items[0].Name, Comment: "È il codice della sede."},
+	}
+	if got := d.WithCSVReviewCorrection(items, first); len(got.CSVReviewColumns) != 2 {
+		t.Fatal(got.CSVReviewColumns)
+	}
+	code := &items[0]
+	code.Search = code.Search.CSVReformulate(code.Name, "codice sede", time.Now(), &TableChangeOutcome{})
+	if code.Search.Stage != BatchPublished {
+		t.Fatal("search rejected")
+	}
+	hit := *code.Disposition.Publication
+	hit.SemanticID, hit.RevisionID = "urn:fixture:CodiceSede", uuid.NewString()
+	code.Disposition.Publication = &hit
+	d.Revision++
+	got := d.WithCSVReviewCorrection(items, first)
+	if len(got.CSVReviewColumns) != 1 || got.CSVReviewColumns[0].Name != items[1].Name || got.CSVPlan != nil {
+		t.Fatal(got.CSVReviewColumns)
+	}
+	reading.Answer = "Ho corretto il codice e dichiarato la dipendenza."
+	reading.Fields = map[string]CSVField{items[1].Name: {DependsOn: []string{code.Name}}}
+	second, err := BuildCSV(d, items, reading, &first)
+	if err != nil || second.Revision != 2 {
+		t.Fatal(err, second.Revision)
+	}
+	leaves := previewObject(second.Basis)["plan"].(csvObject)["leaves"].([]any)
+	if leaves[0].(csvObject)["target"].(csvObject)["propertyIri"] != hit.SemanticID ||
+		leaves[1].(csvObject)["target"].(csvObject)["propertyIri"] != items[1].Disposition.Publication.SemanticID ||
+		leaves[1].(csvObject)["dependsOn"].([]any)[0] != code.Name {
+		t.Fatal(leaves)
 	}
 }
 

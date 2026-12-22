@@ -600,6 +600,10 @@ func (e Engine) csvPlanCorrection(cmd analysis.CSVCommand, key *analysis.CSVKeyP
 	return draftDecision(code, msg, options)
 }
 
+func csvPlanTemplate(args Object, code, message string) Object {
+	return Object{"action": "WAIT_FOR_HUMAN", "tool": "source.analysis.decide", "arguments": args, "reasonCode": code, "userMessage": message}
+}
+
 func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 	if e.CommandKey == nil {
 		return BatchBlock(BatchUnavailable)
@@ -607,6 +611,13 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 	if d.Phase != "CLASS_CHOICE" && d.RowClass.ClassRef != "" {
 		if step := e.CSVMeaningDecision(d); step != nil {
 			return step
+		}
+		planArgs := func() Object {
+			key := d.ProposalKey
+			if key == "" {
+				key = e.CSVPlanKey(d)
+			}
+			return Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": key, "rowAction": "PROPOSE"}
 		}
 		if len(d.CSVReviewColumns) > 0 {
 			var ordinals []int
@@ -617,8 +628,10 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 			}
 			const code = "CSV_REVIEW_COLUMNS"
 			option := e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, ordinals)
-			option["userMessage"] = "Cerca un’altra definizione per le colonne indicate, usando le note della revisione. Chiedi che cosa descrivono solo se il significato resta incerto."
-			return draftDecision(code, "È stata chiesta una modifica per "+csvColumnNames(names, 3)+". Rivedo il significato prima di ripresentare la scheda.", []Object{option})
+			option["userMessage"] = "Tieni in decisions solo le colonne per cui serve un’altra definizione e completa intent per ciascuna."
+			plan := csvPlanTemplate(planArgs(), code, "Invia il csvPlan completo e aggiornato con la risposta a tutte le note in answer.")
+			msg := "Note su " + csvColumnNames(names, 3) + ". Se il significato è sbagliato, cerca un’altra definizione. Se è giusto, aggiorna solo il dettaglio richiesto (lettore, trasformazioni, dipendenze, motivo o chiave) e ripresenta il piano."
+			return draftDecision(code, msg, []Object{option, plan})
 		}
 		search := d.CSVPrevious
 		for _, item := range d.Items {
@@ -638,11 +651,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 			msg += " Per una colonna il servizio semantico ha rifiutato la valutazione, ma il catalogo non è cambiato: cerca un’altra proprietà o escludila."
 		}
 		const code = "CSV_PLAN_REQUIRED"
-		key := d.ProposalKey
-		if key == "" {
-			key = e.CSVPlanKey(d)
-		}
-		args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": key, "rowAction": "PROPOSE"}
+		args := planArgs()
 		if d.CSVPlan != nil {
 			const tool = "source.analysis.decide"
 			args["csvPlan"] = d.CSVPlan.Offer()
@@ -653,7 +662,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 		}
 		// As for local confirmation, expose the bound command without
 		// claiming it is callable before the interpretation is supplied.
-		options := []Object{{"action": "WAIT_FOR_HUMAN", "tool": "source.analysis.decide", "arguments": args, "reasonCode": code, "userMessage": "Completa csvPlan con il significato della riga e la chiave. Chiedi chiarimenti solo se necessario."}}
+		options := []Object{csvPlanTemplate(args, code, "Completa csvPlan con il significato della riga e la chiave. Chiedi chiarimenti solo se necessario.")}
 		if len(search.Open) > 0 {
 			msg += " Posso anche cercare altre corrispondenze. Nella scheda vedrai quali colonne restano fuori e perché."
 			options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, search.Open))

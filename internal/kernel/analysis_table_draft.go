@@ -449,7 +449,7 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 		decision.ProposalKey = uuid.NewString()
 	}
 	next := s.tableNext(ctx, decision)
-	if next["reasonCode"] == "CSV_PLAN_REQUIRED" {
+	if next["reasonCode"] == "CSV_PLAN_REQUIRED" || next["reasonCode"] == "CSV_REVIEW_COLUMNS" {
 		d.ProposalKey = decision.ProposalKey
 	} else if next["reasonCode"] == "CSV_TERM_PROOF_REQUIRED" {
 		d.ProposalKey = s.engine(ctx).CSVPlanKey(d)

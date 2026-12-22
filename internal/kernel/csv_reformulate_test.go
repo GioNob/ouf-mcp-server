@@ -295,6 +295,45 @@ func TestCSVSearchPageCombinations(t *testing.T) {
 	}
 }
 
+func TestCSVReviewCompactPage(t *testing.T) {
+	s, ctx, i, store := csvSearchFixture(t)
+	store.head = &analysis.CSVRevision{State: "CHANGES_REQUESTED"}
+	var leaves []analysis.RowLeaf
+	for n := range 8 {
+		name := fmt.Sprintf("%d%s", n, strings.Repeat("&", 24))
+		item := analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: analysis.TableDisposition{Kind: "EXCLUDE", Reason: "Uso interno"}}
+		leaf := analysis.RowLeaf{Action: "EXCLUDE"}
+		if n == 0 {
+			// A catalog match can coexist with an explicit local key.
+			item.Disposition = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &analysis.PublishedMatch{SemanticID: "urn:fixture:Codice", SemanticVersion: "1", RevisionID: uuid.NewString()}}
+			leaf.Action = "INCLUDE"
+			leaf.Target = nextstep.Object{"role": "LOCAL_KEY"}
+		}
+		leaves = append(leaves, leaf)
+		store.items = append(store.items, item)
+		store.head.Feedback = append(store.head.Feedback, analysis.CSVFeedback{Section: "FIELD", Target: name, Comment: "Verifica."})
+	}
+	store.head.Basis, _ = json.Marshal(nextstep.Object{"plan": nextstep.Object{"leaves": leaves}})
+	cursor := ""
+	for range len(store.items) {
+		res := s.readTableMCP(ctx, analysis.Coordinator{Store: store}, i, store.draft.AnalysisID, tableDraftView, cursor)
+		body := res.StructuredContent.(nextstep.Object)
+		next := res.Meta[batchNextMeta].(nextstep.Object)
+		if res.IsError || !batchFits(body, next, 4096) {
+			t.Fatal(body, next)
+		}
+		if next["reasonCode"] == "CSV_REVIEW_COLUMNS" {
+			opts := next["alternatives"].([]nextstep.Object)
+			if len(opts) != 2 || len(opts[0]["arguments"].(nextstep.Object)["decisions"].([]nextstep.Object)) != 8 || opts[1]["arguments"].(nextstep.Object)["rowAction"] != "PROPOSE" {
+				t.Fatal(next)
+			}
+			return
+		}
+		cursor = next["arguments"].(nextstep.Object)["cursor"].(string)
+	}
+	t.Fatal("missing review options")
+}
+
 func TestCSVCorrectionSchemas(t *testing.T) {
 	t.Setenv(manifest.CSVLocalKeySetting, "true")
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
@@ -370,7 +409,15 @@ func TestCSVCorrectionSchemas(t *testing.T) {
 	check(e.CSVMeaningDecision(d), 3)
 	d.Items = nil
 	d.CSVReviewColumns = cols
-	check(e.CSVDecision(d), 1)
+	d.ProposalKey = uuid.NewString()
+	review := e.CSVDecision(d)
+	check(review, 2)
+	if opts := review["alternatives"].([]nextstep.Object); len(opts) == 2 {
+		args := opts[1]["arguments"].(nextstep.Object)
+		if args["commandKey"] != d.ProposalKey || args["expectedRevision"] != d.Revision || args["rowAction"] != "PROPOSE" {
+			t.Fatal("unbound review proposal", args)
+		}
+	}
 	d.CSVReviewColumns = nil
 	d.CSVPrevious.HasProperty = true
 	d.CSVPrevious.Open = []int{1}
