@@ -179,14 +179,12 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 		return draft, analysis.ErrExpired
 	}
 	now := time.Now()
-	// The last page decides for the entire revision. Read only the small
-	// search projection of previous pages in this same repeatable snapshot.
+	// The last page decides for the entire revision. Read previous pages in this
+	// same repeatable snapshot without their bulk. Remove what is large instead of
+	// listing what is needed: a rule that reads one more field must not see it empty.
 	if draft.Start.CSV != nil && draft.Phase == "DRAFT" && limit > 0 && after >= 0 && after+limit >= draft.Counts.Total {
 		rows, err := tx.Query(ctx, `select ordinal,name,
-		 jsonb_build_object('kind',disposition->'kind','publicationRef',disposition->'publicationRef',
-		   'preferred',case when disposition->>'preferred' is not null then
-		     jsonb_build_object('termRef',disposition#>'{preferred,termRef}','origin',disposition#>'{preferred,origin}',
-		       'verdict',disposition#>'{preferred,verdict}','group',disposition#>'{preferred,group}','codelist',disposition#>'{preferred,codelist}') end),
+		 (disposition-'alternatives')#-'{preferred,evidence}',
 		 jsonb_build_object('reformulations',work->'reformulations','attempts',work->'attempts','started',work->'started')
 		 from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal<=$2 order by ordinal`, draft.AnalysisID, after)
 		if err != nil {
