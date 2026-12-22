@@ -443,7 +443,7 @@ func (b CSVBinding) resolvedLeaf(item TableReviewItem, d TableDisposition, publi
 	if d.Kind == "EXCLUDE" && strings.TrimSpace(d.Reason) == "" {
 		return nil, ErrInvalid
 	}
-	if f.Reason != "" {
+	if f.Reason != "" && d.ReasonCode != CSVMeaningChosen && d.ReasonCode != CSVMeaningExcluded {
 		reason = f.Reason
 	}
 	leaf := csvObject{"field": item.Name, "dependsOn": f.DependsOn, "dataAccessLabel": label, "accessReason": "Classificazione del profilo o restrizione cautelativa.", "evidenceRefs": []string{"file"}}
@@ -602,6 +602,9 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	var out CSVRevision
 	b := d.Start.CSV
 	if b == nil || d.Phase != "DRAFT" || d.Reason != "" || d.AdoptionPending || !d.Start.CurrentCatalog(d.CatalogHash) || d.Start.ID != d.AnalysisID || strings.TrimSpace(r.Grain) == "" || strings.TrimSpace(r.Reason) == "" {
+		return out, ErrConflict
+	}
+	if pendingMeaning(items) {
 		return out, ErrConflict
 	}
 	local := r.hasLocalChoice()

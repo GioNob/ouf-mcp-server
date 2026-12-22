@@ -268,7 +268,7 @@ func runCSVLive(t *testing.T, trace termTrace) {
 					}
 				}
 				items[n].Search = res.State
-				items[n].Disposition = res.Disposition
+				items[n].Disposition = matchingLabel(t, d, items[n].Name, res.Disposition, []TableWorkOption{option})
 				items[n].InvalidCount = new(int64)
 			}
 			items[2].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "Nota tecnica di esportazione"}

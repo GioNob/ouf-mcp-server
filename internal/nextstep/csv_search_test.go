@@ -8,6 +8,15 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
 
+func TestCSVMeaningWithoutLabel(t *testing.T) {
+	disp := analysis.TableDisposition{Kind: "CANDIDATE", ReasonCode: analysis.CSVMeaningRequired, MeaningOptions: []analysis.CSVMeaningOption{{TermRef: "urn:term", AssessRef: "urn:fit"}}}
+	d := analysis.TableDraft{Items: []analysis.TableItem{{Disposition: disp, RemainingAttempts: 1}}}
+	step := csvTestEngine(t).CSVMeaningDecision(d)
+	if step["action"] != "BLOCKED" || len(step["alternatives"].([]Object)) != 3 || !strings.Contains(step["userMessage"].(string), "rileggere la bozza") {
+		t.Fatal(step)
+	}
+}
+
 func TestCSVSearchCandidatesWithoutProperty(t *testing.T) {
 	e := Engine{CommandKey: func(string, Object, Object, Object) string { return "key" }}
 	d := analysis.TableDraft{Phase: "DRAFT", Items: []analysis.TableItem{{Disposition: analysis.TableDisposition{Kind: "CANDIDATE"}}}}

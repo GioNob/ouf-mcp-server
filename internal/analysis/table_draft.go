@@ -61,13 +61,14 @@ type TableClassCandidate struct {
 }
 
 type TableRowClass struct {
-	RangesChecked  bool                  `json:"rangesChecked,omitempty"`
-	TriedClasses   []string              `json:"triedClasses,omitempty"`
-	Candidates     []TableClassCandidate `json:"candidates"`
-	RecommendedRef string                `json:"recommendedRef,omitempty"`
-	ClassRef       string                `json:"classRef,omitempty"`
-	State          string                `json:"state,omitempty"`
-	Reason         string                `json:"reason,omitempty"`
+	MeaningCache   map[string]CSVMeaningText `json:"meaningCache,omitempty"`
+	RangesChecked  bool                      `json:"rangesChecked,omitempty"`
+	TriedClasses   []string                  `json:"triedClasses,omitempty"`
+	Candidates     []TableClassCandidate     `json:"candidates"`
+	RecommendedRef string                    `json:"recommendedRef,omitempty"`
+	ClassRef       string                    `json:"classRef,omitempty"`
+	State          string                    `json:"state,omitempty"`
+	Reason         string                    `json:"reason,omitempty"`
 	// The words of the person in the last CSV search, and whether they are
 	// exactly the name of an offered class.
 	Hint      string `json:"hint,omitempty"`
@@ -218,29 +219,33 @@ func (c TableCodelist) Executable() bool {
 }
 
 type TableDisposition struct {
-	Kind            string            `json:"kind"`
-	Publication     *PublishedMatch   `json:"publicationRef,omitempty"`
-	Preferred       *TableCandidate   `json:"preferred,omitempty"`
-	Alternatives    []TableCandidate  `json:"alternatives,omitempty"`
-	ReasonCode      string            `json:"reasonCode,omitempty"`
-	Reason          string            `json:"reason,omitempty"`
-	Proposal        json.RawMessage   `json:"proposal,omitempty"`
-	GroupRef        string            `json:"groupRef,omitempty"`
-	Role            string            `json:"role,omitempty"`
-	Group           *TableGroup       `json:"group,omitempty"`
-	KeyEvidence     *TableKeyEvidence `json:"keyEvidence,omitempty"`
-	KeyPosition     *int              `json:"keyPosition,omitempty"`
-	KeyRef          string            `json:"keyRef,omitempty"`
-	CodelistRef     string            `json:"codelistRef,omitempty"`
-	Matched         *int              `json:"matched,omitempty"`
-	Unmatched       *int              `json:"unmatched,omitempty"`
-	Ambiguous       *int              `json:"ambiguous,omitempty"`
-	UnmatchedPolicy string            `json:"unmatchedPolicy,omitempty"`
-	ValueMapRef     string            `json:"valueMapRef,omitempty"`
-	TargetOrdinals  []int             `json:"targetOrdinals,omitempty"`
+	MeaningOptions  []CSVMeaningOption `json:"meaningOptions,omitempty"`
+	Kind            string             `json:"kind"`
+	Publication     *PublishedMatch    `json:"publicationRef,omitempty"`
+	Preferred       *TableCandidate    `json:"preferred,omitempty"`
+	Alternatives    []TableCandidate   `json:"alternatives,omitempty"`
+	ReasonCode      string             `json:"reasonCode,omitempty"`
+	Reason          string             `json:"reason,omitempty"`
+	Proposal        json.RawMessage    `json:"proposal,omitempty"`
+	GroupRef        string             `json:"groupRef,omitempty"`
+	Role            string             `json:"role,omitempty"`
+	Group           *TableGroup        `json:"group,omitempty"`
+	KeyEvidence     *TableKeyEvidence  `json:"keyEvidence,omitempty"`
+	KeyPosition     *int               `json:"keyPosition,omitempty"`
+	KeyRef          string             `json:"keyRef,omitempty"`
+	CodelistRef     string             `json:"codelistRef,omitempty"`
+	Matched         *int               `json:"matched,omitempty"`
+	Unmatched       *int               `json:"unmatched,omitempty"`
+	Ambiguous       *int               `json:"ambiguous,omitempty"`
+	UnmatchedPolicy string             `json:"unmatchedPolicy,omitempty"`
+	ValueMapRef     string             `json:"valueMapRef,omitempty"`
+	TargetOrdinals  []int              `json:"targetOrdinals,omitempty"`
 }
 
 type TableItem struct {
+	RejectedMeanings  []string          `json:"-"`
+	OriginalIntent    string            `json:"-"`
+	Sources           []TableWorkOption `json:"-"`
 	SearchedIntents   []string          `json:"searchedIntents,omitempty"`
 	Ordinal           int               `json:"ordinal"`
 	Name              string            `json:"name"`
@@ -360,6 +365,7 @@ type TableWorkItem struct {
 }
 
 type TableWorkState struct {
+	RejectedMeanings    []string          `json:"rejectedMeanings,omitempty"`
 	ClassLookup         string            `json:"classLookup,omitempty"`
 	SearchCatalog       string            `json:"searchCatalog,omitempty"`
 	UnverifiableTerms   []string          `json:"unverifiableTerms,omitempty"`
@@ -385,11 +391,14 @@ type TableWorkState struct {
 }
 
 type TableWorkOption struct {
-	TermRef     string          `json:"termRef"`
-	RequestID   string          `json:"requestId,omitempty"`
-	CandidateID string          `json:"candidateId,omitempty"`
-	Publication *PublishedMatch `json:"publication,omitempty"`
-	Target      *TableTarget    `json:"retainedTarget,omitempty"`
+	MeaningIRI    string          `json:"meaningIri,omitempty"`
+	MeaningCode   string          `json:"meaningCode,omitempty"`
+	MeaningReason string          `json:"meaningReason,omitempty"`
+	TermRef       string          `json:"termRef"`
+	RequestID     string          `json:"requestId,omitempty"`
+	CandidateID   string          `json:"candidateId,omitempty"`
+	Publication   *PublishedMatch `json:"publication,omitempty"`
+	Target        *TableTarget    `json:"retainedTarget,omitempty"`
 }
 
 type TableWorkResult struct {

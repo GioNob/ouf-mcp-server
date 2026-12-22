@@ -104,7 +104,7 @@ func (c Coordinator) ResumeCSVCatalog(ctx context.Context, i orchestration.Ident
 
 // Recheck a selected destination with the new catalog, never its old proof.
 func (w TableWorkState) RepinCSV(item TableReviewItem, pin CSVPin) TableWorkState {
-	next := TableWorkState{Started: w.Started, Attempts: w.Attempts, Intent: w.Intent, Reformulations: w.Reformulations, Stage: BatchPublished}.onCSVCatalog(pin)
+	next := TableWorkState{Started: w.Started, Attempts: w.Attempts, Intent: w.Intent, Reformulations: w.Reformulations, Stage: BatchPublished, RejectedMeanings: w.RejectedMeanings}.onCSVCatalog(pin)
 	c := item.Disposition.Preferred
 	if c == nil && item.Disposition.Kind == "OPEN" && (item.Disposition.ReasonCode == "EVIDENCE_PENDING" || item.Disposition.ReasonCode == "ROW_CLASS_REQUIRED") && w.Stage == TableAssess && len(w.Options) == 1 {
 		option := w.Options[0]
@@ -129,6 +129,12 @@ func (w TableWorkState) RepinCSV(item TableReviewItem, pin CSVPin) TableWorkStat
 		wanted := *pub
 		wanted.PublicationSetID = pin.Catalog.PublicationSetID
 		option.Publication = &wanted
+		// Installed plans and direct adoptions may have no reason code.
+		if item.Disposition.Kind == "PUBLISHED" {
+			option.MeaningIRI = c.TermRef
+			option.MeaningCode = item.Disposition.ReasonCode
+			option.MeaningReason = item.Disposition.Reason
+		}
 	} else if option.RequestID == "" || option.CandidateID == "" {
 		return next
 	}

@@ -261,7 +261,7 @@ func (e Engine) csvSearchOption(id, review string, revision int64, code string, 
 	}
 	args := Object{"analysisId": id, "batchId": review, "expectedRevision": revision, "decisions": changes}
 	args["commandKey"] = e.CommandKey(tool, args, nil, nil)
-	return reformulationOption(tool, args, code, "Scegli fino a otto colonne aperte con ricerche disponibili, anche dalle pagine precedenti. Per ciascuna usa parole nuove in base al nome, al profilo, agli esempi già visibili, alla classe della riga e alle risposte della persona.")
+	return reformulationOption(tool, args, code, "Scegli fino a otto colonne aperte con ricerche disponibili, anche dalle pagine precedenti. Per ciascuna inserisci in intent un nuovo termine di 1–3 parole (massimo 256 byte UTF-8) in base al nome, al profilo, agli esempi e alle risposte della persona.")
 }
 
 // The offered classes may all be wrong for the row. The contract allows at
@@ -585,6 +585,9 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 		return BatchBlock(BatchUnavailable)
 	}
 	if d.Phase != "CLASS_CHOICE" && d.RowClass.ClassRef != "" {
+		if step := e.CSVMeaningDecision(d); step != nil {
+			return step
+		}
 		if len(d.CSVReviewColumns) > 0 {
 			var ordinals []int
 			var names []string

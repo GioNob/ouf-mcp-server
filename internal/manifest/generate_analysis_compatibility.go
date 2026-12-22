@@ -161,6 +161,22 @@ func AnalysisManifests(current string) []string {
 		{"21accb85e4fe1149ba93dbab57e5d380fb8995e1c888557d9bb2d14944c8f475", "ebba22879171cfe2694c5db013173d59a29681d4b3a21a07a5f43ff76c8308ca", "b338718abc0cfe0db47488d6427734f95df62254688b4ec674e9eda2354471ec"},
 		{"282c51f84ee937575b65c951cb71b93c8cb593defdd334c3a7c6d564f1474a97", "4db1a2b601e7b1d05d4b019bbd5a53b97678833cc63035a4c388b0e5752fe0de", "38b01402583b4181c61b95c8be73dc74f9237aa02534564bd82a9d1a2a5a3d36"},
 	}
+	// Snapshots at 368caed, in activation/local-key/missing-terms order.
+	beforeMeaning := [][3]string{
+		{"0be58047812bd36528314d0adea0f4d1d5884ac62b052a867b30684807f95499", "0d9f58d5a71d4c05bc6fcbb79fcbe401c7157f9eb4a3487f21a5f5b659d7751d", "f120e0f3b132b2b6b148b8c17eea64eb309cbb6a762747e54878d4d21270112b"},
+		{"4f7ab4c5170c28c1e2b5d53def999a7717bf24a9c8601d2c737e9ce05a6af3ea", "70b879210e01a39b5d502ba916f73264af4f661d064b9d6eead0e8c2c96c2b0d", "0ac8063932fc0b70a3ac0361269d2255f28c94dcee8e599003c6af8140a5fc4b"},
+		{"ba47bc5fe90bfcb067998fe9d52ca28d0a70b492c236130764b80de767bc72dc", "0271875d128bbd10879abd1db1b6c63b7c430a43d1e25ab10775003dcb631bb6", "7338f2e481d56f6f6677a2fbf5a2fd94829aba26744b80fb27c172ae222ff574"},
+		{"0ea36a7adaeecf965740e84a3af2f0f7af4de57477fd6cea05e6e2c2c79fe3eb", "2066080418c09eea8355732c74151d55af04316d6a368de2808b252366b4225f", "81a1278f2d2a8640ee66f92a5d3524cdfad918804440c016abe6296a3e7ca65c"},
+		{"53fcd4ff68d92c3bfee1220794ec6197e899872d0c397607028b0890f1c469ec", "224fe8574d5f393880ffa129aae387164b669ab7f96a9b8c4d514e0c21ce45a2", "df60c652fcf94c6199c68b031b431f58c56c7bfcbb96aa0aaf9292ca0d479482"},
+		{"05efbc4878e717bffaa9b6679f0aa513406c26d5a8a22b4b0e72e33ece03ff39", "5eeded358fda220f8387a3c204a99bbbdced6cb2b58d6b315e7ca70f6d89f8fb", "246d445a5eaa46a2cdcb5a844dc746f92653998e5f78baa31d3ea3baa0827565"},
+		{"5d55d7fe081c7b1600e09964389a9801ccd32f2a4c2484df28510ca4123f07d5", "68dd56045991dfa34879de6d39990a60642fab1efecfc12eb626eb13c7d36d7a", "e7d1f3e359bc09829ec46bd0c2d7570e705055bf207648f888abed1981c552d1"},
+		{"bb0c4f9b308becb54095b902f26d420ec2e2f86212402457028d47824a80e9ff", "7273041a14de8527e6609d59196e9fc1f6518ced987ca1b56dcf5adcab3e25e3", "ac37adaf4a638fc24e9046864a34c2437fb5f54e9cbad48fab8f8531adde9760"},
+		{"64c236d212986b66fa9ca90bb8b0cf59f12aafcbca87ded11e3b3305fb47e3da", "8be44c53f9847ddeb315b7a0b5d2a78cdc168a78e5ffe8eb70a3cc09e1eb5eba", "75473430c0dfb5260db2678532f6c715023f3bf551822b654608cf7c3e08e7f9"},
+		{"a68c833addf480dc9b461c02c8fb2ebf5e0d65a2dba3597b6f75d97e13cd7973", "cfb41b903cfd67106c5f36fb872256a118c72b79678f7b9890d2f0e62a5cd8e6", "0d09337f25c3ea170b7e9784f47cd987975e0cb8c29f7c3c1b93a566607f74b4"},
+		{"62d2072b6e1d23c72f1866e915e12a4d2adca6a0025f326a340f060b096dbb85", "2beef05cfb8a2c338c21ab5bc5600da46b1b05e3a6a5944671153b67709652c0", "addb57dde8c70ac238c46543a1f7a74e1c166b17b9029b377e2e7a9ff37d06df"},
+		{"f244fe21103137e483d8a5bab9364a9cf4a2abfbfbfc5d4dda399b36a0bd9a9b", "0a700aafdd880c43870260b0a6d4e84de503d08e1c85f3d34c5075580a730f2e", "8a4ceb45cc3f0c1973759c924108b62b06d43bebb7887d0129d2e28d36fdfeab"},
+	}
+	os.Unsetenv(manifest.CSVMissingTermsSetting)
 	// Include the opt-in manifest without changing the CSV write anchor.
 	os.Setenv(manifest.RowModelSetting, "true")
 	for activation, base := range [][3]string{current, conversation, released} {
@@ -181,6 +197,11 @@ func AnalysisManifests(current string) []string {
 				if variant.local == "true" {
 					predecessors = [][3]string{beforeLocalConfirmation[activation], beforePracticeProposalsLocal[activation]}
 				}
+				offset := activation * 4
+				if variant.local == "true" {
+					offset += 2
+				}
+				predecessors = append(predecessors, beforeMeaning[offset])
 				for _, prior := range predecessors {
 					for i, sum := range prior {
 						source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", sum, base[i])
@@ -190,6 +211,26 @@ func AnalysisManifests(current string) []string {
 			}
 			for i, sum := range sums {
 				source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", sum, base[i])
+			}
+			if v2 == "true" {
+				// The missing-terms variant has its own predecessor and write anchor.
+				os.Setenv(manifest.CSVMissingTermsSetting, "true")
+				live, err := manifest.Load()
+				os.Unsetenv(manifest.CSVMissingTermsSetting)
+				if err != nil {
+					panic(err)
+				}
+				if activation > 0 {
+					activateSourceAPI(live, activation == 2)
+				}
+				offset := activation*4 + 1
+				if variant.local == "true" {
+					offset += 2
+				}
+				for i, sum := range batchChecksums(live) {
+					prior := beforeMeaning[offset][i]
+					source += fmt.Sprintf("\tcase %q:\n\t\treturn []string{current,%q}\n", sum, prior)
+				}
 			}
 			base = sums
 		}

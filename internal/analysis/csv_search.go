@@ -211,6 +211,7 @@ func (s TableWorkState) CSVReformulate(name, intent string, now time.Time, outco
 	} else {
 		return TableWorkState{
 			Stage: BatchPublished, Intent: term, SearchedIntents: s.SearchedIntents,
+			RejectedMeanings:  s.RejectedMeanings,
 			UnverifiableTerms: s.UnverifiableTerms,
 			Attempts:          s.Attempts, Started: s.Started, Reformulations: s.Reformulations + 1, SearchCatalog: s.SearchCatalog,
 		}

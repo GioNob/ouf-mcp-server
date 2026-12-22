@@ -287,6 +287,9 @@ func (j CSVTerms) IsKey(name string) bool {
 }
 
 func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, error) {
+	if pendingMeaning(items) {
+		return nil, ErrConflict
+	}
 	j.RowClass = d.RowClass.ClassRef
 	b := d.Start.CSV
 	var m RowModel
@@ -439,7 +442,7 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 		if pub == nil || c.Origin.TermRef != "" && c.Origin.TermRef != pub.RevisionID {
 			return ErrProfile
 		}
-		items[n].Disposition = TableDisposition{Kind: "PUBLISHED", Preferred: &c, Publication: pub, Reason: item.Disposition.Reason}
+		items[n].Disposition = TableDisposition{Kind: "PUBLISHED", Preferred: &c, Publication: pub, Reason: item.Disposition.Reason, ReasonCode: item.Disposition.ReasonCode}
 	}
 	if len(verified) != len(j.Required) {
 		return ErrProfile
