@@ -122,6 +122,7 @@ type CSVTerms struct {
 	CatalogDepth, CatalogReads, CatalogChecks                     int                         `json:",omitempty"`
 	CatalogCache                                                  map[string][]csvCatalogTerm `json:",omitempty"`
 	Unverifiable                                                  string                      `json:",omitempty"`
+	Background                                                    bool                        `json:"-"`
 	CatalogDiscovery, CatalogChanged                              bool                        `json:",omitempty"`
 	Search                                                        *TableWorkState             `json:"-"`
 	PlanOption                                                    *CSVReading                 `json:"-"`
@@ -544,7 +545,7 @@ func (j CSVTerms) continues() bool {
 	case "REVIEW":
 		return j.Offset > 0
 	}
-	return j.Recheck == nil
+	return !j.Background && j.Recheck == nil
 }
 
 func (j CSVTerms) needsAssessment(items []TableReviewItem) bool {

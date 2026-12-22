@@ -277,18 +277,22 @@ func TestCSVLinkedColumnsDiscoveredBeforeProposal(t *testing.T) {
 	for n := range w.columns {
 		run.store.items[n+1].Search.PublishedSearch = true
 	}
-	run.cmd.Reading.Nodes, run.cmd.Reading.Fields = nil, nil
+	// No link in the submitted plan: ask for a decision before discovery.
+	plain := *run.cmd
+	plain.Reading.Nodes, plain.Reading.Fields = nil, nil
+	if j := run.assess(t, &plain); j.Stage != "CHANGE" || j.Reason != "NO_FIT_CANDIDATE" || j.CatalogReads != 0 || len(run.paths) != 0 {
+		t.Fatal("unexpected automatic discovery", j.Stage, j.Reason, j.CatalogReads)
+	}
+	// The revised plan requests links and names the shared object.
+	run.cmd.CommandKey = uuid.NewString()
+	run.cmd.Reading.Fields[w.columns[2].name] = run.cmd.Reading.Fields[w.columns[1].name]
+	run.cmd.Reading = run.cmd.Reading.withoutUnusedNodes(map[string]bool{"n3": true})
+	for n := range w.columns {
+		item := &run.store.items[n+1]
+		item.Search.Assessments = nil
+		item.Disposition.Alternatives = nil
+	}
 	j := run.assess(t, run.cmd)
-	if j.Reason != CSVLinkedChoice || len(j.CatalogChoices()) != 2 {
-		t.Fatal("manca la domanda sul significato delle coordinate", j.Stage, j.Reason)
-	}
-	same := j.CatalogChoices()[0]
-	if !j.ApplyCatalogChoice(j.Index, same.AssessRef, same.Selection) {
-		t.Fatal("scelta sullo stesso oggetto rifiutata")
-	}
-	run.store.draft.Terms = &j
-	run.store.draft.Revision++
-	j = run.assess(t, nil)
 	if j.Stage != "READY" || !j.Command.Reading.HasLinked() {
 		t.Fatal(j.Stage, j.Reason, run.paths)
 	}

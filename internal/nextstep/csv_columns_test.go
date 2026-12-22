@@ -286,6 +286,29 @@ func TestCSVTermsResumeSameRevision(t *testing.T) {
 	}
 }
 
+func TestCSVLinkPoll(t *testing.T) {
+	e := csvTestEngine(t)
+	e.Signer, _ = NewSigner(make([]byte, 32))
+	e.Binding = []byte("fixture")
+	id := strings.Repeat("a", 64)
+	j := &analysis.CSVTerms{Stage: "PIN", CatalogDiscovery: true, Serial: 1, ColumnsLeft: 2}
+	r := analysis.CSVRevision{State: "CSV_TERMS", Terms: j}
+	_, step := e.CSVNext(id, analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+	if step["action"] != "POLL" || step["tool"] != "ouf.wait" || !strings.Contains(step["userMessage"].(string), "salvato 1") {
+		t.Fatal(step)
+	}
+	j.Serial++
+	_, next := e.CSVNext(id, analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+	if next["userMessage"] == step["userMessage"] {
+		t.Fatal(next)
+	}
+	j.Stage, j.Reason = "CHANGE", analysis.CSVSearchIncomplete
+	_, next = e.CSVNext(id, analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+	if next["action"] == "POLL" || next["tool"] == "ouf.wait" {
+		t.Fatal(next)
+	}
+}
+
 func TestCSVProgressCounts(t *testing.T) {
 	e := csvTestEngine(t)
 	for _, tc := range []struct {

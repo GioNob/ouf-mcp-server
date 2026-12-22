@@ -817,7 +817,7 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		msg = "I termini sono stati approvati. Controllo il nuovo catalogo e verifico di nuovo le scelte salvate."
 	}
 	var step Object
-	if r.Due.IsZero() {
+	if r.Due.IsZero() && !j.LinkWork() {
 		// ROW_MODEL resumes saved work within the same draft revision.
 		step = e.batchCall("ANALYSIS_CONTINUE", "source.analysis.read", read, nil)
 		if j.Serial > 0 {
@@ -826,8 +826,11 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 	} else {
 		step = e.ownerPoll(CSVProgress, "source.analysis.read", read, Object{"deadline": end.UTC().Format(time.RFC3339Nano), "notBefore": r.Due.UTC().Format(time.RFC3339Nano)}, []string{"PASS", "HELD", "REJECTED"})
 	}
+	if j.LinkWork() {
+		msg += fmt.Sprintf(" Passaggio salvato %d. %s", j.Serial, j.LinkProgress())
+	}
 	if j.ColumnsReady+j.ColumnsLeft > 0 {
-		msg += fmt.Sprintf(" Colonne verificate %d, ancora da verificare %d. La pratica non è ferma: ogni rilettura ne verifica altre e conserva quelle già fatte.", j.ColumnsReady, j.ColumnsLeft)
+		msg += fmt.Sprintf(" Colonne verificate %d, ancora da verificare %d. La pratica non è ferma. Le verifiche concluse sono salvate.", j.ColumnsReady, j.ColumnsLeft)
 	}
 	switch j.Stage {
 	case "ADOPT", "VALIDATE", "ADD":

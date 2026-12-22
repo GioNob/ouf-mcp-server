@@ -21,6 +21,7 @@ type batchAuthority struct {
 	identity orchestration.Identity
 	expires  time.Time
 	lastUsed time.Time
+	resumeAt time.Time
 }
 
 func BatchAuthorityBinding(i orchestration.Identity) string {
@@ -75,6 +76,9 @@ func (a *BatchDecisionAuthorities) next(now time.Time) (string, orchestration.Id
 	var selected string
 	var first batchAuthority
 	for id, proof := range a.proofs {
+		if proof.resumeAt.After(now) {
+			continue
+		}
 		if selected == "" || proof.lastUsed.Before(first.lastUsed) || (proof.lastUsed.Equal(first.lastUsed) && id < selected) {
 			selected, first = id, proof
 		}

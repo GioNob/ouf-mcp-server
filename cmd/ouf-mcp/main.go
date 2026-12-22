@@ -380,12 +380,13 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 	worker := analysis.BatchWorker{Store: store, Service: service, Manifest: snapshot}
 	if mandates != nil {
 		worker.Mandates = mandates
+		links := new(analysis.BatchDecisionAuthorities)
 		next := handler
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(w, r.WithContext(analysis.WithBatchMandateGateway(r.Context(), mandates)))
+			next.ServeHTTP(w, r.WithContext(analysis.WithBatchMandateGateway(analysis.WithCSVLinks(r.Context(), links), mandates)))
 		})
 		go worker.Run(ctx, logger)
-		go worker.RunTableReviewEffects(ctx, logger, tableAuthorities)
+		go worker.RunTableReviewEffects(analysis.WithCSVLinks(ctx, links), logger, tableAuthorities)
 	}
 	go worker.RunDecisionEffects(ctx, logger, authorities)
 	metrics := observability.NewRegistry()

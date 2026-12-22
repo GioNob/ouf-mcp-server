@@ -451,6 +451,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	defer func() {
 		if result.Terms != nil {
 			result.Terms.countColumns(items)
+			result.Terms.enqueue(ctx, i, s.ID)
 		}
 	}()
 	if d.Start.CSV == nil || d.Start.CSV.ModelID != s.CSV.ModelID || !s.CurrentCatalog(d.CatalogHash) {
@@ -622,7 +623,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				}
 			}
 			if j.Stage == "CHANGE" && j.Reason == "NO_FIT_CANDIDATE" && slices.Contains(i.Scopes, "ouf.semantic.search") &&
-				slices.ContainsFunc(items, func(item TableReviewItem) bool { return csvCatalogSearchable(d, resolved.Reading, item) }) {
+				j.Index >= 0 && j.Index < len(items) && csvCatalogSearchable(d, resolved.Reading, items[j.Index]) {
 				j.transitionTerms(discoverCatalog)
 			}
 			store, ok := c.Store.(CSVTermsStore)
@@ -636,6 +637,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			return j.progress(d), nil
 		}
 		work := *j
+		if work.enqueue(ctx, i, s.ID) {
+			return work.progress(d), nil
+		}
 		if work.transitionTerms(resumeTerms) == prepareCSV && work.needsAssessment(items) {
 			work.transitionTerms(reconcileTerms)
 		}
