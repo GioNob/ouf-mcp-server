@@ -169,7 +169,23 @@ func projectChatPage(value any, freshDetail bool) {
 					delete(obj, key)
 					continue
 				}
-			case "examples":
+			case "disposition":
+				if _, ok := child.(nextstep.Object); ok {
+					var item analysis.TableItem
+					raw, err := json.Marshal(child)
+					if err != nil || json.Unmarshal(raw, &item.Disposition) != nil {
+						delete(obj, key)
+						continue
+					}
+					obj[key] = chatTableItem(item).Disposition.SafeMeanings()
+					continue
+				}
+			case "model":
+				if _, ok := child.(nextstep.Object); ok {
+					delete(obj, key)
+					continue
+				}
+			case "examples", "evidencerefs":
 				obj[key] = []any{}
 				continue
 			case "codelistsummaries", "codelistreceipt", "codelistevidence", "codelistverification":
@@ -183,7 +199,7 @@ func projectChatPage(value any, freshDetail bool) {
 						continue
 					}
 				}
-			case "sampledata", "samplerows", "distinctvalues", "distinctvaluescomplete", "distinctvaluescursor", "samplevalues", "samples", "sample", "counterexample", "sentinels", "enum", "original", "originalvalue", "coderesolutions", "codehash", "frequencies", "histogram", "diagnostic", "evidenceref", "observations", "unresolvedvalues", "residualcodes":
+			case "valuemaps", "localmap", "typedcolumns", "readerproofs", "codelistproposals", "sampledata", "samplerows", "distinctvalues", "distinctvaluescomplete", "distinctvaluescursor", "samplevalues", "samples", "sample", "counterexample", "sentinels", "enum", "original", "originalvalue", "coderesolutions", "codehash", "frequencies", "histogram", "diagnostic", "evidenceref", "observations", "unresolvedvalues", "residualcodes":
 				delete(obj, key)
 				continue
 			}

@@ -134,7 +134,7 @@ func (s *Store) SaveRowProgress(ctx context.Context, scope analysis.Scope, check
 			return receipt, err
 		}
 	}
-	if p.Contracts != current.Row.Contracts || p.ModelID != current.Row.ModelID || current.Row.PracticeRef != "" && p.PracticeRef != current.Row.PracticeRef ||
+	if analysis.Digest(p.CodelistProposals) != analysis.Digest(current.Row.CodelistProposals) || p.SchemaColumns != current.Row.SchemaColumns || p.Contracts != current.Row.Contracts || p.ModelID != current.Row.ModelID || current.Row.PracticeRef != "" && p.PracticeRef != current.Row.PracticeRef ||
 		p.OwnerVersion < current.Row.OwnerVersion || start.Revision != current.Revision ||
 		p.ColumnCount < 0 || p.ColumnCount > 1024 || current.Profile.ColumnCount > 0 && p.ColumnCount != current.Profile.ColumnCount ||
 		(p.Current.Revision == 0) != (p.ColumnCount == 0) {

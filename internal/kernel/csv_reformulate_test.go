@@ -437,7 +437,7 @@ func TestCSVStoredExamples(t *testing.T) {
 	for _, label := range []string{"OPEN", "ANONYMOUS", "RESTRICTED", "PERSONAL", ""} {
 		item := analysis.TableItem{AccessLabel: label, Examples: []json.RawMessage{json.RawMessage(`"sample"`)}}
 		got := projectTableItem(analysis.TableDraft{}, item)
-		if got.Examples == nil || (len(got.Examples) > 0) != (label == "OPEN" || label == "ANONYMOUS") {
+		if got.Examples == nil || len(got.Examples) != 0 {
 			t.Errorf("unexpected preview visibility for %q", label)
 		}
 		item.Disposition.Kind = "EXCLUDE"

@@ -17,6 +17,7 @@ func TestCodelistV34V35(t *testing.T) {
 		Disposition: analysis.TableDisposition{Reason: private, Proposal: sample, Preferred: &analysis.TableCandidate{TableAssessment: analysis.TableAssessment{Evidence: []json.RawMessage{sample}, Gaps: []json.RawMessage{sample}}}}}
 	draft := analysis.TableDraft{Items: []analysis.TableItem{item}}
 	obs := nextstep.Object{"columns": []any{nextstep.Object{"name": "f1", "distinctCount": 2, "enum": []any{private}, "distinctValuesCursor": private, "description": private}}, "observation": nextstep.Object{"status": "unresolved", "original": private, "value": private}, "counterexample": private}
+	obs["history"] = nextstep.Object{"valueMaps": []any{private}, "readerProofs": private, "localMap": private, "model": nextstep.Object{"data": private}, "evidenceRefs": []any{private}, "disposition": nextstep.Object{"reason": private, "proposal": private, "preferred": nextstep.Object{"evidence": []any{private}}}}
 	snapshot := &mcp.CallToolResult{StructuredContent: obs, Content: []mcp.Content{&mcp.TextContent{Text: private}}}
 	projectCachedChat(snapshot)
 	chatProjection(obs)

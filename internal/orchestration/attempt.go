@@ -196,6 +196,13 @@ func DecideAttempt(e AttemptEvent) Decision {
 	if previous := e.Result.Decision; previous.Valid() {
 		e.Result.Observation = previous.Observation()
 	}
+	// Historical observations may predate normalization at the gateway.
+	if manifest.CodelistEnabled() && (e.Operation == ReadOwner || e.Operation == Propose || e.Operation == OpenCSV) {
+		o := &e.Result.Observation
+		if o.Reason == InvalidWindow && (o.Status == 408 || o.Status == 429 || o.Status >= 500 && o.Status < 600 || errors.Is(e.Err, ErrIdempotencyOutcomeUnknown)) {
+			o.Reason = "TRANSIENT_OWNER_WAIT"
+		}
+	}
 	d := decideAttempt(e, now)
 	if d.operation == "" {
 		d.operation = e.Operation
@@ -561,6 +568,10 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		op = RowPropose
 	}
 	refusal := CSVRejection(op, o.Status, o.Code)
+	exchange := manifest.CodelistEnabled() && (e.Operation == ReadOwner || e.Operation == Propose || e.Operation == OpenCSV)
+	if exchange && o.Status == 501 {
+		refusal = nil
+	}
 	if o.Status == 409 && o.Code == ErrStaleBinding.Error() {
 		refusal = ErrStaleBinding
 	}
@@ -611,7 +622,8 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		}
 		return d
 	}
-	transient := unsent || o.Status == 429 || o.Status == 408 || o.Status == 503 || o.Status == 502 || o.Status == 504 ||
+	exchangeWait := exchange && (o.Status >= 500 && o.Status < 600 || o.Code == "OWNER_OUTCOME_UNCERTAIN" || o.Code == "ANALYSIS_OWNER_OUTCOME_UNCERTAIN")
+	transient := exchangeWait || unsent || o.Status == 429 || o.Status == 408 || o.Status == 503 || o.Status == 502 || o.Status == 504 ||
 		o.Reason == "TRANSIENT_OWNER_WAIT" || o.Reason == "OWNER_TIMEOUT" ||
 		errors.Is(err, ErrIdempotencyOutcomeUnknown) && o.Status < 400 || unresolved && o.Status == 0
 	if control {
@@ -684,6 +696,10 @@ func CSVRejection(op RowOperation, status int, code string) error {
 				return err
 			}
 			switch code {
+			case "CODELIST_ABSTAIN":
+				if manifest.CodelistEnabled() {
+					return ErrCSVShape
+				}
 			case "DUPLICATE_DEFAULT", "GROUP_REASON", "GROUP_MISSING", "GROUP_OVERLAP", "NO_RECORD_GROUP",
 				"RECORD_KEY", "KEY_INCOMPLETE", "KEY_UNIQUENESS_OR_MINIMALITY", "CSV_VOCABULARY_UNVERIFIED",
 				"CHANGE_NOT_REQUESTED", "RECHECK_DEPENDENCIES", "ROW_ARGUMENTS", "CSV_REQUEST_SHAPE_REJECTED":

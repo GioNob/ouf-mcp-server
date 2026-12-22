@@ -86,7 +86,7 @@ func (c *GatewayClient) EnableCSVPrivate(endpoint, caFile, certFile, keyFile, au
 	u.Path, u.RawPath = "/internal/capabilities/v1/execute", ""
 	c.privateEndpoint = u
 	c.csvTokens = map[string]*ClientCredentialsTokenSource{}
-	for _, scope := range []string{csvPinScope, "ouf.managed-source.onboarding.create", "ouf.managed-source.onboarding.review.prepare", "ouf.managed-source.onboarding.read", "ouf.semantic.discovery", "ouf.semantic.consultation.read"} {
+	for _, scope := range []string{csvPinScope, "ouf.source.api.prepare", "ouf.source.api.read", "ouf.managed-source.onboarding.create", "ouf.managed-source.onboarding.review.prepare", "ouf.managed-source.onboarding.read", "ouf.semantic.discovery", "ouf.semantic.consultation.read"} {
 		c.csvTokens[scope] = &ClientCredentialsTokenSource{
 			endpoint: base.endpoint, clientID: base.clientID, secretFile: base.secretFile, clock: base.clock,
 			client: client, scope: scope, audience: audience, leafHash: base64.RawURLEncoding.EncodeToString(digest[:]),

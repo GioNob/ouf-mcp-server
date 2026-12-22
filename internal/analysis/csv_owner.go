@@ -129,14 +129,14 @@ func (c Coordinator) csvAttempt(ctx context.Context, i orchestration.Identity, c
 		binding = cap.GatewayBindingRef
 	}
 	raw, err := json.Marshal(args)
-	if op == orchestration.RowPropose && err == nil {
+	if (op == orchestration.RowPropose || manifest.CodelistEnabled() && (op == orchestration.RowRead || id == csvOpen)) && err == nil {
 		raw, err = canonicalCSVArguments(raw)
 	}
 	if err != nil || len(raw) > 2<<20 || !ValidEvidenceJSON(raw) {
 		return zero, ErrInvalid
 	}
 	maxBytes := int64(65536)
-	if op == orchestration.RowRead || op == orchestration.RowReconcile || op == orchestration.RowSource {
+	if op == orchestration.RowRead || op == orchestration.RowReconcile || op == orchestration.RowSource || op == orchestration.RowPin && manifest.CodelistEnabled() {
 		maxBytes = 2 << 20
 	}
 	timeout := 3 * time.Second
@@ -144,6 +144,7 @@ func (c Coordinator) csvAttempt(ctx context.Context, i orchestration.Identity, c
 		timeout = 10 * time.Second
 	}
 	invocation := orchestration.Invocation{
+		CodelistExchange:          manifest.CodelistEnabled() && (op != 0 || id == csvOpen),
 		AuthorizationCapabilityID: authorization,
 		CSVProposalAttempt:        attempt, Resource: resource, Identity: i, CapabilityID: id, Owner: "onboarding", OperationClass: class, RowOperation: op, GatewayBindingRef: binding, ManifestChecksum: checksum,
 		Arguments: raw, IdempotencyKey: key, CorrelationID: correlation, Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: timeout,
@@ -195,6 +196,12 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 	keys := []string{"tenant", "sourceId", "practiceRef", "assetId", "unitProfileRef", "profileHash", "fileHash", "contracts", "catalog", "generation", "version", "state", "eligibleFrom", "classifications", "sharedLists", "points"}
 	if json.Unmarshal(res.Body, &pin) != nil {
 		return pin, ErrProfile
+	}
+	if manifest.CodelistEnabled() {
+		if !pin.reduced() {
+			return CSVPin{}, ErrProfile
+		}
+		keys = []string{"tenant", "sourceId", "practiceRef", "assetId", "unitProfileRef", "profileHash", "contracts", "catalog", "generation", "version", "state", "eligibleFrom", "classifications", "extensions"}
 	}
 	if pin.AccessPolicyRef != "" {
 		keys = append(keys, "accessPolicyRef")

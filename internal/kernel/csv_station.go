@@ -156,6 +156,9 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 		return s.tableMCPError(ctx, id, analysis.ErrCursor)
 	}
 	engine := s.engine(ctx)
+	if err := rev.ValidateSummaries(start.CSV); err != nil {
+		return s.tableMCPError(ctx, id, err)
+	}
 	station, next := engine.CSVNext(id, start.CSV.Pin, rev, rev.Deadline(start))
 	data := nextstep.Object{"modelId": start.CSV.ModelID, "batchId": id, "status": rev.State, "version": rev.OwnerVersion, "sourceId": start.CSV.Pin.SourceID, "practiceRef": start.CSV.Pin.PracticeRef}
 	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": station, "revisionScope": rev.RevisionScope(), "revision": rev.Revision, "basisHash": rev.BasisHash, "data": data}

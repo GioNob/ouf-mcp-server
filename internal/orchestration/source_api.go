@@ -51,6 +51,9 @@ type SourceAPIIntents interface {
 // A broken intermediary may have forwarded prepare before losing its response.
 // Typed owner refusals have a known outcome, even with a 5xx status.
 func sourceAPIReceiptUncertain(response GatewayResponse) bool {
+	if response.Problem != nil && response.Problem.exchange && response.Status != 429 && SourceAPITransient(response.Problem) {
+		return true
+	}
 	if response.Status < 500 && response.Status != 429 {
 		return false
 	}
@@ -105,7 +108,12 @@ func SourceAPITransient(p *Problem) bool {
 		return false
 	}
 	switch p.Code {
-	case "ONB_API_SOURCE_UNAVAILABLE", "SOURCE_UNAVAILABLE", "SOURCE_RATE_LIMITED":
+	case "SOURCE_UNAVAILABLE":
+		if p.exchange {
+			return p.Status == 408 || p.Status == 429 || p.Status >= 500 && p.Status < 600
+		}
+		fallthrough
+	case "ONB_API_SOURCE_UNAVAILABLE", "SOURCE_RATE_LIMITED":
 		return p.Status == 429 || p.Status == 503
 	}
 	return !typedSourceAPIProblem(p.Code) && (p.Status == 429 || p.Status == 502 || p.Status == 503 || p.Status == 504)

@@ -215,14 +215,8 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 // Preview approval alone cannot authorize a CSV sample. D-169 starts every
 // leaf restricted and the draft carries no verified THS opening.
 func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.TableItem {
-	if d.Start.CSV != nil && manifest.CodelistEnabled() {
-		item = chatTableItem(item)
-	}
+	item = chatTableItem(item)
 	item.Disposition = item.Disposition.SafeMeanings()
-	if d.Start.CSV != nil || item.Disposition.Kind == "EXCLUDE" ||
-		(item.AccessLabel != "OPEN" && item.AccessLabel != "ANONYMOUS") || item.Examples == nil {
-		item.Examples = []json.RawMessage{}
-	}
 	return item
 }
 

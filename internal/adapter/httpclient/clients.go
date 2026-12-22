@@ -167,7 +167,10 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		}
 	}
 	var body []byte
-	if orchestration.IsValueMapProposal(in.CapabilityID, in.Arguments) {
+	if in.CodelistExchange && in.OperationClass == "READ" {
+		in.IdempotencyKey = ""
+	}
+	if in.CodelistExchange || orchestration.IsValueMapProposal(in.CapabilityID, in.Arguments) {
 		// Encode the metadata separately so a second JSON encoding cannot
 		// change the validated UTF-8 arguments used for the request hash.
 		envelope, err := json.Marshal(struct {
@@ -224,6 +227,9 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	}
 	endpoint := *c.Endpoint
 	scope := csvPrivateScope(in, csv)
+	if in.CodelistExchange && scope == "" {
+		return orchestration.GatewayResponse{}, analysis.ErrScope
+	}
 	if scope != "" {
 		if c.privateEndpoint == nil || c.csvTokens[scope] == nil || in.Identity.ActorType != "HUMAN" || in.Identity.PrincipalID == "" || strings.TrimSpace(in.Identity.Delegation) == "" || scope != csvPinScope && !slices.Contains(in.Identity.Scopes, scope) {
 			return orchestration.GatewayResponse{}, analysis.ErrScope
@@ -302,6 +308,9 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/managed.file/review-read"
 	case "ouf.managed-source.onboarding.create":
 		endpoint.Path = strings.TrimRight(endpoint.Path, "/") + "/managed.file/create"
+		if in.CodelistExchange && scope == in.CapabilityID {
+			endpoint.Path, endpoint.RawPath = "/api/internal/v1/onboarding/managed-file-mcp/create", ""
+		}
 	case orchestration.HandoffIssueCapability:
 		if !orchestration.ValidHandoffIssue(in.Identity, in.OperationClass, in.IdempotencyKey, in.Arguments) {
 			return orchestration.GatewayResponse{}, errors.New("invalid governed handoff issue")
@@ -388,6 +397,9 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		return orchestration.GatewayResponse{}, e
 	}
 	headers(req, token, in.CorrelationID, in.IdempotencyKey, in.AttemptID)
+	if in.CodelistExchange {
+		req.Header.Del("Idempotency-Key")
+	}
 	if method == http.MethodGet {
 		req.Header.Del("Content-Type")
 		req.Header.Del("Idempotency-Key")
@@ -460,7 +472,24 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		}
 		return out, e
 	}
-	if csv && int64(len(out.Body)) > limit {
+	if in.CodelistExchange {
+		if len(res.Header.Values("Retry-After")) != 1 {
+			out.RetryAfter = ""
+		}
+		if out.Status == 408 || out.Status == 429 || out.Status >= 500 && out.Status < 600 {
+			out.Body = nil
+			out.Problem = &orchestration.Problem{Status: out.Status, RetryAfter: out.RetryAfter}
+			return out, nil
+		}
+		if out.Status == 422 {
+			if int64(len(out.Body)) > limit {
+				return orchestration.GatewayResponse{}, orchestration.ErrResultLimit
+			}
+			out.Problem = &orchestration.Problem{Status: 422}
+			return out, nil
+		}
+	}
+	if (csv || in.CodelistExchange) && int64(len(out.Body)) > limit {
 		return orchestration.GatewayResponse{}, orchestration.ErrResultLimit
 	}
 	if res.StatusCode/100 != 2 {
@@ -569,7 +598,7 @@ func csvPrivateScope(in orchestration.GatewayRequest, csv bool) string {
 	if !manifest.RowModelV2Enabled() && in.RowOperation != orchestration.RowPin && in.RowOperation != orchestration.RowSource {
 		return ""
 	}
-	if csv {
+	if csv || in.CodelistExchange && in.RowOperation != 0 && (in.CapabilityID == "ouf.source.api.prepare" || in.CapabilityID == "ouf.source.api.read") {
 		return in.CapabilityID
 	}
 	switch in.CapabilityID {

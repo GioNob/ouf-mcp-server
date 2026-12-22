@@ -168,7 +168,28 @@ func (r CSVRevision) transition(next string) bool {
 	return false
 }
 func (r CSVRevision) proposal(s BatchStart) csvObject {
-	return csvObject{"practiceRef": s.CSV.Pin.PracticeRef, "analysisId": s.CSV.ModelID, "batchId": s.ID, "expectedVersion": r.OwnerVersion, "commandKey": r.CommandKey, "basis": r.Basis}
+	args := csvObject{"practiceRef": s.CSV.Pin.PracticeRef, "analysisId": s.CSV.ModelID, "batchId": s.ID, "expectedVersion": r.OwnerVersion, "commandKey": r.CommandKey, "basis": r.Basis}
+	// SaveCSV increments the discovery revision exactly once on preparation.
+	// Never take this selector from the current practice or a later draft.
+	if manifest.CodelistEnabled() && hasReaderProofs(r.Basis) {
+		if r.DraftRevision < 1 || r.DraftRevision > 1<<31 {
+			return nil
+		}
+		args["expectedRevision"] = r.DraftRevision - 1
+	}
+	return args
+}
+func hasReaderProofs(raw json.RawMessage) bool {
+	var basis struct{ Evidence []struct{ ID, Ref string } }
+	if json.Unmarshal(raw, &basis) != nil {
+		return false
+	}
+	for _, e := range basis.Evidence {
+		if e.ID == "csv-typed-v1" && e.Ref == "ouf.csv-reader-proofs.v1" {
+			return true
+		}
+	}
+	return false
 }
 func (r *CSVRevision) refuse(code string) {
 	r.State, r.Delivery, r.Reasons = CSVRefused, DeliveryRefused, []string{code}
@@ -182,6 +203,9 @@ func (r *CSVRevision) refuse(code string) {
 func (r *CSVRevision) reconcile(s BatchStart, raw []byte) error {
 	reply, err := ownerReceipt(raw, r.RequestHash)
 	if errors.Is(err, ErrConflict) && reply.Status == "REJECTED" && r.transition(CSVRefused) {
+		if r.HasProposals() {
+			reply.Code = ErrCSVVocabulary.Error()
+		}
 		r.refuse(reply.Code)
 		return nil
 	}
@@ -242,6 +266,9 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 		return r, ErrProfile
 	}
 	if r.HasProposals() {
+		if reply.Revision != r.Revision || reply.BasisHash != r.BasisHash || r.ValidateSummaries(s.CSV) != nil {
+			return r, ErrProfile
+		}
 		reply.State = codelistPhase(reply.State)
 	}
 	blocked := r.State == CSVExecutionBlocked || r.transition(CSVExecutionBlocked)
@@ -843,6 +870,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 			rev.CommandKey, rev.State, rev.Delivery, rev.Intent = cmd.CommandKey, CSVPrepared, DeliveryPrepared, intent
 			args := rev.proposal(s)
+			if args == nil {
+				return zero, ErrInvalid
+			}
 			rev.RequestHash, e = mutationHash("PROPOSE", args)
 			if e != nil {
 				return zero, e
@@ -1048,6 +1078,12 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 		return ErrProfile
 	}
 	if len(known) > 0 {
+		if b.Pin.reduced() {
+			expected := csvObject{"contract": "ouf.next-step.v1", "action": "DONE", "reasonCode": "ROW_MODEL_RECORDED", "userMessage": "Verifica della tabella.", "outcome": "SUCCEEDED"}
+			if reply.Version >= 1<<53 || Digest(previewObject(reply.Next)) != Digest(expected) || !slices.Contains([]string{"VERIFYING", "PASS", "BLOCKED"}, reply.State) {
+				return ErrProfile
+			}
+		}
 		reply.State = codelistPhase(reply.State)
 	}
 	if reply.State == "VERIFYING" && reply.Version == r.OwnerVersion && len(reply.Model) == 0 && len(fields) == 5 {
@@ -1057,6 +1093,14 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 		return ErrProfile
 	}
 	if len(known) > 0 {
+		known, err := r.boundProposals(b)
+		if err != nil || reply.State != "PASS" && reply.State != "BLOCKED" || reply.Version == r.OwnerVersion && !b.Pin.HasColumnAccess() && r.State == "VERIFYING" {
+			return ErrProfile
+		}
+		catalog, _ := json.Marshal(fields["verifiedCatalog"])
+		if _, ok := closedFields(catalog, "hash", "version", "publicationSetId"); !ok {
+			return ErrProfile
+		}
 		return r.verifySummaries(body, reply, known)
 	}
 	m, err := parseBoundedRowModel(reply.Model, reply.VerifiedCatalog, rowV2, 2<<20)
@@ -1357,8 +1401,14 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 					continue
 				}
 			}
-			if proposals[item.Name] && item.Disposition.Kind != "PUBLISHED" {
-				continue
+			if proposals[item.Name] {
+				v := item.Disposition
+				if n >= len(frozen.Plan.Leaves) || item.Ordinal != n || frozen.Plan.Leaves[n].Field != item.Name || !v.hasMeaning() || v.MeaningOptions[0].TermRef != frozen.Plan.Leaves[n].Target["propertyIri"] {
+					return rev, ErrConflict
+				}
+				if v.Kind != "PUBLISHED" {
+					continue
+				}
 			}
 			item.Disposition = s.CSV.originalValue(item.Disposition)
 			if local && item.Disposition.Kind != "CODELIST" && (item.Disposition.Kind != "PUBLISHED" || item.Disposition.Publication == nil || item.Disposition.Publication.SemanticID != frozen.Plan.Leaves[n].Target["propertyIri"]) {
@@ -1433,7 +1483,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	if verifyErr != nil {
 		return failure(verifyErr, orchestration.OwnerObservation{})
 	}
-	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1, Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.sessionAttempts()+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}
+	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1 || rev.HasProposals(), Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.sessionAttempts()+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}
 	dispatch := orchestration.DecideAttempt(gate)
 	action := dispatch.Action()
 	if action == orchestration.ReadReceipt {
@@ -1491,6 +1541,19 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	rev.DispatchOpen = decision.State() == orchestration.Running
 	switch decision.Action() {
 	case orchestration.Correct:
+		if rev.HasProposals() && result.Problem != nil && result.Problem.Code == "CODELIST_ABSTAIN" {
+			known, e := rev.boundProposals(s.CSV)
+			if e != nil {
+				return rev, e
+			}
+			refusal, e := abstention(result.Body, known)
+			if e != nil {
+				return rev, e
+			}
+			rev.CodelistSummaries = []CodelistSummary{refusal.Summary}
+			rev.refuse(ErrCSVVocabulary.Error())
+			return persist()
+		}
 		rev.refuse(decision.Diagnosis().Error())
 		return persist()
 	case orchestration.Wait:

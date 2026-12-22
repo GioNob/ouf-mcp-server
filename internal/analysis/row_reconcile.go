@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
@@ -19,7 +20,11 @@ type RowMutation struct {
 }
 
 func projectArgs(start BatchStart) map[string]any {
-	return map[string]any{"batchId": start.ID, "analysisId": start.Row.ModelID, "unitProfileRef": start.Profile.unitProfileRef(), "expectedVersion": 0}
+	args := map[string]any{"batchId": start.ID, "analysisId": start.Row.ModelID, "unitProfileRef": start.Profile.unitProfileRef(), "expectedVersion": 0}
+	if len(start.Row.CodelistProposals) > 0 {
+		args["codelistProposals"] = start.Row.CodelistProposals
+	}
+	return args
 }
 
 func proposeArgs(id string, p RowProgress, a RowAction) map[string]any {
@@ -60,7 +65,11 @@ func (p RowProgress) MutationArguments(start BatchStart) (json.RawMessage, error
 	if h, err := mutationHash(m.Operation, args); err != nil || h != m.RequestHash {
 		return nil, ErrConflict
 	}
-	return json.Marshal(args)
+	body, err := json.Marshal(args)
+	if err == nil && len(p.CodelistProposals) > 0 {
+		return canonicalCSVArguments(body)
+	}
+	return body, err
 }
 
 func (p RowProgress) proposalAction() RowAction {
@@ -186,6 +195,18 @@ func (c Coordinator) recoverRow(ctx context.Context, i orchestration.Identity, s
 	if err != nil {
 		return p, cmd, 0, err
 	}
+	if len(p.CodelistProposals) > 0 {
+		// SaveRowProgress inserts the intent atomically with the mutation.
+		if intent.AdmissionKey == "" {
+			return p, cmd, 0, ErrConflict
+		}
+		if !time.Now().Add(10 * time.Second).Before(intent.Deadline) {
+			return p, cmd, 0, orchestration.ErrSourceAPIBudget
+		}
+		if time.Now().Before(intent.NotBefore) {
+			return p, cmd, 0, &orchestration.SourceAPIReadBudget{Attempts: intent.Generation, Deadline: intent.Deadline, NotBefore: intent.NotBefore}
+		}
+	}
 	if intent.AdmissionKey != "" {
 		h, err := mutationHash(mut.Operation, previewObject(intent.Arguments))
 		if err != nil || h != mut.RequestHash {
@@ -232,6 +253,16 @@ func (c Coordinator) lookupRowReceipt(ctx context.Context, i orchestration.Ident
 		return reconcileReply{}, err
 	}
 	receipt, err := ownerReceipt(r.Body, mut.RequestHash)
+	if err == ErrUnavailable && receipt.Status == "UNKNOWN" && len(p.CodelistProposals) > 0 && intent.Recoverable {
+		b := &orchestration.SourceAPIReadBudget{Attempts: intent.Generation, Deadline: intent.Deadline}
+		b.Schedule(time.Now(), 10*time.Second, &orchestration.Problem{}, nil)
+		if !b.Exhausted {
+			if e := c.Service.Admission.(orchestration.SourceAPIIntents).AdvanceSourceAPI(ctx, i, mut.CommandKey, intent.AdmissionKey, b.NotBefore); e != nil {
+				return receipt, e
+			}
+		}
+		return receipt, b
+	}
 	if err != nil && !(err == ErrConflict && receipt.Status == "REJECTED") {
 		return receipt, err
 	}
@@ -254,6 +285,9 @@ func (c Coordinator) lookupRowReceipt(ctx context.Context, i orchestration.Ident
 		}
 	}
 	if err == ErrConflict && receipt.Status == "REJECTED" {
+		if len(p.CodelistProposals) > 0 {
+			return receipt, ErrCSVVocabulary
+		}
 		return receipt, rowRejection{receipt.Code}
 	}
 	return receipt, err

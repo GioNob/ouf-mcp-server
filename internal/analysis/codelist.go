@@ -29,6 +29,11 @@ func (c TableCodelist) Hypothesis() bool {
 		c.ValueMap == nil && c.ValueMapRef == "" && c.Matched == nil && c.Unmatched == nil && c.Ambiguous == nil
 }
 
+// A hypothesis still needs the ordinary property choice and reason.
+func (c TableCandidate) needsPropertyChoice() bool {
+	return c.Group == nil && (c.Codelist == nil || c.Codelist.Hypothesis())
+}
+
 func validProposal(raw json.RawMessage) bool {
 	schema, err := manifest.CodelistProposalSchema()
 	var obj csvObject
@@ -84,7 +89,7 @@ func (b CSVBinding) proposalLeaf(item TableReviewItem, f CSVField, key, final bo
 	if err != nil {
 		return nil, err
 	}
-	leaf["action"], leaf["reader"] = "INCLUDE", "VALUE_MAP_V2"
+	leaf["action"], leaf["reader"], leaf["verdict"] = "INCLUDE", "VALUE_MAP_V2", "FIT"
 	leaf["target"] = csvTarget(p.Node, "CONCEPT", p.PropertyIri)
 	leaf["reason"] = "Ipotesi di vocabolario da verificare."
 	leaf["alternatives"] = []csvObject{}
@@ -139,7 +144,7 @@ func parseSummary(raw json.RawMessage, known map[string]bool) (CodelistSummary, 
 	if (d.Total == 0) != (r.Total == r.Missing) {
 		return CodelistSummary{}, ErrProfile
 	}
-	if d.Total != d.Matched+d.Unmatched || r.Total != r.Missing+r.Matched+r.Unmatched || d.Ambiguous > d.Unmatched || r.Ambiguous > r.Unmatched || d.Total > r.Total-r.Missing || d.Matched > r.Matched || d.Unmatched > r.Unmatched {
+	if d.Total != d.Matched+d.Unmatched || r.Total != r.Missing+r.Matched+r.Unmatched || d.Ambiguous > d.Unmatched || r.Ambiguous > r.Unmatched || d.Total > r.Total-r.Missing || d.Matched > r.Matched || d.Unmatched > r.Unmatched || d.Ambiguous > r.Ambiguous || (d.Matched == 0) != (r.Matched == 0) || (d.Unmatched == 0) != (r.Unmatched == 0) || (d.Ambiguous == 0) != (r.Ambiguous == 0) {
 		return CodelistSummary{}, ErrProfile
 	}
 	return s, nil
@@ -167,6 +172,71 @@ func (r CSVRevision) proposedFields() map[string]bool {
 
 func (r CSVRevision) HasProposals() bool { return len(r.proposedFields()) > 0 }
 
+// Validate both the saved selector and its target before using an owner
+// summary. A field in another leaf, even of this file, is not a match.
+func (r CSVRevision) boundProposals(b *CSVBinding) (map[string]bool, error) {
+	var basis struct {
+		AnalysisID string
+		Revision   int64
+		Source     json.RawMessage
+		Catalog    RowCatalog
+		Plan       struct {
+			Leaves []struct {
+				Field, Reader, Action string
+				Target                struct{ PropertyIri, Node, Role string }
+				Codelist              json.RawMessage
+			}
+		}
+	}
+	if b == nil || !ValidEvidenceJSON(r.Basis) || json.Unmarshal(r.Basis, &basis) != nil || basis.AnalysisID != b.ModelID || basis.Revision != r.Revision || basis.Catalog != b.Pin.Catalog || Digest(previewObject(basis.Source)) != Digest(previewObject(b.Source)) {
+		return nil, ErrProfile
+	}
+	if h, err := rowHash(previewObject(r.Basis)); err != nil || h != r.BasisHash {
+		return nil, ErrProfile
+	}
+	header := b.snapshot().Projection.Header
+	if len(header) != len(basis.Plan.Leaves) {
+		return nil, ErrProfile
+	}
+	fields := map[string]bool{}
+	for n, l := range basis.Plan.Leaves {
+		if header[n] != l.Field {
+			return nil, ErrProfile
+		}
+		if previewObject(l.Codelist)["contract"] != proposalContract {
+			continue
+		}
+		var p hypothesis
+		if !validProposal(l.Codelist) || json.Unmarshal(l.Codelist, &p) != nil || l.Field != p.Field || fields[p.Field] || l.Reader != "VALUE_MAP_V2" || l.Action != "INCLUDE" || l.Target.PropertyIri != p.PropertyIri || l.Target.Node != p.Node || l.Target.Role != "CONCEPT" {
+			return nil, ErrProfile
+		}
+		fields[p.Field] = true
+	}
+	return fields, nil
+}
+
+// Check the projection before computing a next step, including after restart.
+func (r CSVRevision) ValidateSummaries(b *CSVBinding) error {
+	if len(r.CodelistSummaries) == 0 {
+		return nil
+	}
+	known, err := r.boundProposals(b)
+	if err != nil {
+		return err
+	}
+	if r.State != CSVRefused && len(known) != len(r.CodelistSummaries) || r.State == CSVRefused && len(r.CodelistSummaries) != 1 {
+		return ErrProfile
+	}
+	for _, s := range r.CodelistSummaries {
+		raw, _ := json.Marshal(s)
+		if _, err := parseSummary(raw, known); err != nil {
+			return err
+		}
+		delete(known, s.Field)
+	}
+	return nil
+}
+
 // A protected model is never required in the chat-facing verification reply.
 // Bind the aggregate attestation to the same immutable proposal and catalog.
 func (r *CSVRevision) verifySummaries(body []byte, reply rowReadReply, known map[string]bool) error {
@@ -178,22 +248,18 @@ func (r *CSVRevision) verifySummaries(body []byte, reply rowReadReply, known map
 	if json.Unmarshal(body, &wire) != nil || wire.BasisHash != r.BasisHash || wire.Revision != r.Revision || len(reply.Model) != 0 || len(wire.CodelistSummaries) != len(known) {
 		return ErrProfile
 	}
-	var summaries []CodelistSummary
-	blocked := false
-	for _, raw := range wire.CodelistSummaries {
-		s, err := parseSummary(raw, known)
-		if err != nil {
-			return err
-		}
-		delete(known, s.Field)
-		summaries = append(summaries, s)
-		blocked = blocked || s.Status != "VERIFIED" && s.Status != "VERIFIED_PARTIAL"
+	summaries, blocked, err := decodeSummaries(wire.CodelistSummaries, known)
+	if err != nil {
+		return err
+	}
+	if len(r.CodelistSummaries) > 0 && (!sameSummaries(r.CodelistSummaries, summaries) || r.Receipt != reply.VerifiedReceiptRef) {
+		return ErrConflict
 	}
 	state := "PASS"
 	if blocked || reply.State == "BLOCKED" {
 		state = "BLOCKED"
 	}
-	if blocked && reply.State != "BLOCKED" || !r.transition(state) {
+	if blocked && reply.State != "BLOCKED" || !r.transition(state) && !(r.State == state && len(r.CodelistSummaries) > 0) {
 		return ErrConflict
 	}
 	r.CodelistSummaries = summaries

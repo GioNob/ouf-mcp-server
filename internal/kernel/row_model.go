@@ -3,6 +3,7 @@ package kernel
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -46,6 +47,18 @@ func (s *workflowServer) rowStation(ctx context.Context, c analysis.Coordinator,
 		return page
 	}
 	if err != nil {
+		var wait *orchestration.SourceAPIReadBudget
+		if len(start.Row.CodelistProposals) > 0 && errors.As(err, &wait) && !wait.Exhausted {
+			end := wait.Deadline
+			if expires := time.UnixMilli(start.Mandate.BoundView().ExpiresAtMs); expires.Before(end) {
+				end = expires
+			}
+			return localBatchResult(nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "state": "RUNNING"}, s.engine(ctx).CSVSentWait(id, wait.NotBefore, end))
+		}
+		var refusal *analysis.CodelistAbstention
+		if errors.As(err, &refusal) {
+			return localBatchResult(nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "code": refusal.Error(), "items": []analysis.CodelistSummary{refusal.Summary}}, nextstep.ManualBlock(refusal.Error(), "Rivedi la proposta e richiedi una nuova verifica.", "AGENT"))
+		}
 		return batchReadFailure(id, err)
 	}
 	if page != nil {
@@ -59,6 +72,25 @@ func (s *workflowServer) projectRow(ctx context.Context, start analysis.BatchSta
 	id := start.ID
 	if result.Model == nil {
 		p := result.Progress
+		if len(p.CodelistSummaries) > 0 {
+			if a.ExpectedRevision != 0 && a.ExpectedRevision != p.Current.Revision || a.Offset < 0 || a.Offset >= len(p.CodelistSummaries) || a.View == "SEARCH" || a.View == "COMPARE" {
+				return batchReadFailure(id, analysis.ErrCursor)
+			}
+			data := nextstep.Object{"status": p.Status, "version": p.OwnerVersion, "readingHash": p.Current.ReadingHash}
+			body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": p.Current.Station, "revision": p.Current.Revision, "basisHash": p.Current.BasisHash, "data": data}
+			engine := s.engine(ctx)
+			for end := min(len(p.CodelistSummaries), a.Offset+analysis.BatchMaxItems); end > a.Offset; end-- {
+				next := engine.RowNext(id, p, time.UnixMilli(start.Mandate.BoundView().ExpiresAtMs))
+				data["items"], data["hasMore"] = p.CodelistSummaries[a.Offset:end], end < len(p.CodelistSummaries)
+				if end < len(p.CodelistSummaries) {
+					next = engine.BatchPageNext(nextstep.Object{"analysisId": id, "view": "ROW_MODEL", "offset": end, "expectedRevision": p.Current.Revision}, false)
+				}
+				if batchFits(body, next, min(analysis.BatchMaxResultBytes, s.batchPageBytes())) {
+					return localBatchResult(body, next)
+				}
+			}
+			return batchReadFailure(id, analysis.ErrCapacity)
+		}
 		body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": p.Suspended, "data": nextstep.Object{"state": p.Suspended, "version": p.OwnerVersion}}
 		return localBatchResult(body, s.engine(ctx).BatchPageNext(nextstep.Object{"analysisId": id, "view": "ROW_MODEL"}, false))
 	}

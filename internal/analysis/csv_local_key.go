@@ -168,7 +168,11 @@ func validateLocalPlan(doc csvObject) error {
 	file := false
 	for _, e := range m.Evidence {
 		if e.ID == "file" {
-			if file || e.Kind != "OBSERVED" || e.Ref != "table:0" || e.Detail != m.Source.Observed.FileHash {
+			matches := e.Detail == m.Source.Observed.FileHash
+			if m.Source.Observed.FileHash == "" && manifest.CodelistEnabled() {
+				matches = unitHash.MatchString(e.Detail)
+			}
+			if file || e.Kind != "OBSERVED" || e.Ref != "table:0" || !matches {
 				return ErrLocalKeyInvalid
 			}
 			file = true

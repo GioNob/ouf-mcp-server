@@ -178,6 +178,7 @@ func IsValueMapProposal(capabilityID string, args json.RawMessage) bool {
 }
 
 type GatewayRequest struct {
+	CodelistExchange                                                                bool            `json:"-"`
 	CSVPublication                                                                  bool            `json:"-"`
 	TableContext                                                                    json.RawMessage `json:"TableContext,omitempty"`
 	RowOperation                                                                    RowOperation    `json:"-"`
@@ -198,6 +199,7 @@ type UploadStream struct {
 	SHA256, FileID string
 }
 type Problem struct {
+	exchange                  bool `json:"-"`
 	Type, Title, Code, Detail string
 	Status                    int
 	RetryAfter                string
@@ -258,6 +260,7 @@ func CSVReviewSlot(position, recoveries int) (number, session int, ok bool) {
 }
 
 type Invocation struct {
+	CodelistExchange   bool
 	LookupOnly         bool
 	CSVPublication     bool
 	CSVProposalAttempt int
@@ -636,13 +639,16 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		return Result{}, err
 	}
 	response, callErr := s.Gateway.Execute(dispatchCtx, GatewayRequest{
-		RowOperation: in.RowOperation, TableContext: in.TableContext, CSVPublication: in.CSVPublication,
+		CodelistExchange: in.CodelistExchange, RowOperation: in.RowOperation, TableContext: in.TableContext, CSVPublication: in.CSVPublication,
 		GatewayBindingRef: in.GatewayBindingRef, CapabilityID: in.CapabilityID, Owner: in.Owner, OperationClass: in.OperationClass,
 		Arguments: in.Arguments, Identity: in.Identity, AuthorizationDecisionRef: decision.DecisionRef,
 		CorrelationID: in.CorrelationID, IdempotencyKey: in.IdempotencyKey, AttemptID: admitted.AttemptID.String(), RequestHash: hex.EncodeToString(requestHash[:]),
 		MaxResultBytes: in.Maximum.ResultBytes, MaxRequestBytes: in.MaxRequestBytes,
 		Upload: in.Upload,
 	}, in.Timeout)
+	if in.CodelistExchange {
+		response = exchangeResponse(response)
+	}
 	observation := ObserveOwner(response, callErr, time.Now())
 	selector := observationSelector(s.FingerprintKey, in.CapabilityID, in.OperationClass, in.Arguments)
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
@@ -692,9 +698,27 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if in.CapabilityID == "ouf.source.api.prepare" && callErr != nil {
 		// Keep the lease and reservation for native recovery. A later receipt
 		// lookup can now distinguish this returned call from an active worker.
+		if in.CodelistExchange && in.RowOperation == RowProject && !errors.Is(callErr, ErrTransportPermanent) && !errors.Is(callErr, ErrResultLimit) {
+			if store, ok := s.Admission.(interface {
+				PauseRowProject(context.Context, uuid.UUID, time.Time) error
+			}); ok {
+				b := &SourceAPIReadBudget{Attempts: in.SourceAPIIntent.Generation, Deadline: in.SourceAPIIntent.Deadline}
+				b.Schedule(time.Now(), in.Timeout, &Problem{Status: response.Status, RetryAfter: response.RetryAfter}, nil)
+				if b.Exhausted {
+					b.NotBefore = b.Deadline
+				}
+				if e := store.PauseRowProject(finishCtx, admitted.AttemptID, b.NotBefore); e != nil {
+					return Result{}, e
+				}
+				return Result{AttemptID: admitted.AttemptID}, b
+			}
+		}
 		err := s.Admission.(SourceAPIIntents).SourceAPIDispatchReturned(finishCtx, admitted.AttemptID)
 		if err != nil {
 			return Result{AttemptID: admitted.AttemptID}, err
+		}
+		if in.CodelistExchange && errors.Is(callErr, ErrTransportPermanent) {
+			return Result{AttemptID: admitted.AttemptID}, ErrTransportPermanent
 		}
 		return Result{AttemptID: admitted.AttemptID}, ErrIdempotencyOutcomeUnknown
 	}
@@ -773,6 +797,10 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	if in.CapabilityID == "ouf.semantic.discovery.adopt" && callErr == nil && response.Problem != nil && response.Status != http.StatusForbidden && AdoptionRefusal(response.Status, outcome.Code) != "" {
 		outcome.AdoptionRefusalCode = outcome.Code
+	}
+	if in.CodelistExchange && in.RowOperation == RowReconcile && response.Status == 200 && callErr == nil && pendingRowReceipt(in.Arguments, response.Body) {
+		response.Problem = pendingRowProblem()
+		outcome.Success = false
 	}
 	if b := admitted.SourceAPIRead; b != nil && callErr == nil && SourceAPITransient(response.Problem) {
 		b.Schedule(time.Now(), in.Timeout, response.Problem, response.Body)

@@ -26,6 +26,11 @@ type RowPage struct {
 }
 
 type RowProgress struct {
+	CodelistCatalog   *RowCatalog       `json:",omitempty"`
+	CodelistProposals []json.RawMessage `json:",omitempty"`
+	CodelistSummaries []CodelistSummary `json:",omitempty"`
+	SchemaColumns     int               `json:",omitempty"`
+
 	Contracts                                                            RowContracts
 	Mutation                                                             *RowMutation `json:",omitempty"`
 	PracticeRef, Suspended                                               string
@@ -370,7 +375,7 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 		if a.RowAction != "" && p.Suspended != "DA_RIVEDERE" {
 			return out, ErrConflict
 		}
-		return RowResult{Progress: p}, nil
+		return RowResult{Progress: p, Receipt: p.Current}, nil
 	}
 	out = RowResult{Model: m, Progress: p, Receipt: p.Current}
 	var cmd RowCommand

@@ -81,6 +81,7 @@ type BatchColumnMetadata struct {
 }
 
 type BatchDiscoveryContext struct {
+	CodelistProposals     []json.RawMessage `json:"codelistProposals,omitempty"`
 	DiscoveryKind         string            `json:"discoveryKind,omitempty"`
 	DiscoveryVersion      int               `json:"discoveryVersion,omitempty"`
 	TableDiscoveryVersion int               `json:"tableDiscoveryVersion,omitempty"`
@@ -167,6 +168,9 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		discovery = contexts[0]
 	}
 	schema := discovery.DiscoveryKind != "" || discovery.DiscoveryVersion != 0
+	if discovery.CodelistProposals != nil && (!schema || !manifest.CodelistEnabled() || len(discovery.CodelistProposals) == 0 || len(discovery.CodelistProposals) > 1024) {
+		return BatchStart{}, ErrInvalid
+	}
 	if schema && (!manifest.RowModelEnabled() || discovery.DiscoveryKind != SchemaDiscovery || discovery.DiscoveryVersion != 1 ||
 		unit == nil || unit.UnitRef != "collection:0" || discovery.TableDiscoveryVersion != 0 || discovery.RowClass != "" || discovery.Descriptions != nil) {
 		return BatchStart{}, ErrInvalid
@@ -297,6 +301,14 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		progress := RowProgress{ModelID: uuid.NewString(), ReviewOrigin: reviewOrigin,
 			CatalogHash: "sha256:" + strings.TrimPrefix(catalogHash, "sha256:")}
 		progress.Contracts = contracts
+		if discovery.CodelistProposals != nil {
+			if contracts != rowV2Contracts() {
+				return BatchStart{}, ErrInvalid
+			}
+			if err := c.pinAPIProposals(ctx, i, checksum, requested, discovery.CodelistProposals, &progress); err != nil {
+				return BatchStart{}, err
+			}
+		}
 		start = BatchStart{ID: id, Profile: requested, Epoch: epoch, Authority: authority, Row: &progress}
 	} else if !start.Seeded {
 		pin, err := c.prepareBatchProfile(ctx, i, store, checksum, id, epoch, requested, unit, start.Profile, discovery, sendDescription, csv)

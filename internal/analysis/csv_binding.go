@@ -2,9 +2,11 @@ package analysis
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/contracts"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -14,6 +16,7 @@ import (
 const CSVMaxColumns = 512
 
 type CSVPin struct {
+	Extensions      []string          `json:"extensions,omitempty"`
 	AccessPolicyRef string            `json:"accessPolicyRef,omitempty"`
 	Tenant          string            `json:"tenant"`
 	SourceID        string            `json:"sourceId"`
@@ -66,15 +69,26 @@ func (pin CSVPin) HasColumnAccess() bool {
 	return pin.AccessPolicyRef == csvAccessPolicy
 }
 
+var generationIRI = regexp.MustCompile("^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^\x60]+$")
+
+func (pin CSVPin) reduced() bool { return slices.Equal(pin.Extensions, []string{"ouf.codelist.v1"}) }
+
 func (pin CSVPin) validFor(tenant string, p Profile) bool {
 	if pin.AccessPolicyRef != "" && !pin.HasColumnAccess() {
 		return false
 	}
-	if pin.SourceID == "" || !unitHash.MatchString(pin.ProfileHash) || !unitHash.MatchString(pin.FileHash) ||
+	if pin.Extensions != nil {
+		if !manifest.CodelistEnabled() || !pin.reduced() || pin.FileHash != "" || pin.SharedLists != nil || pin.Points != nil || len(pin.Classifications) != 0 || !generationIRI.MatchString(pin.Generation) || utf8.RuneCountInString(pin.Generation) > 256 || pin.Version >= 1<<53 {
+			return false
+		}
+	} else if !unitHash.MatchString(pin.FileHash) || pin.Points == nil || pin.SharedLists == nil {
+		return false
+	}
+	if pin.SourceID == "" || !unitHash.MatchString(pin.ProfileHash) ||
 		!pin.Unit.Valid() || pin.Unit.UnitRef != "table:0" || p.unitProfileRef() == nil || *p.unitProfileRef() != pin.Unit ||
 		!CanonicalUUID(pin.PracticeRef) || pin.PracticeRef == uuid.Nil.String() || tenant == "" || tenant != pin.Tenant || pin.AssetID != p.AssetID || !CanonicalUUID(pin.AssetID) ||
 		pin.Version < 1 || pin.State != "ACTIVE" || pin.EligibleFrom.IsZero() || time.Now().Before(pin.EligibleFrom) || pin.Generation == "" ||
-		pin.Classifications == nil || pin.Points == nil || pin.SharedLists == nil ||
+		pin.Classifications == nil ||
 		!slices.Equal(pin.Contracts, []string{rowV2, "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1"}) ||
 		!unitHash.MatchString(pin.Catalog.Hash) || !CanonicalUUID(pin.Catalog.PublicationSetID) || pin.Catalog.Version == "" {
 		return false
@@ -84,22 +98,32 @@ func (pin CSVPin) validFor(tenant string, p Profile) bool {
 
 func (b CSVBinding) Validate(tenant string, p Profile) error {
 	pin := b.Pin
-	if !manifest.RowModelV2Enabled() || !ValidBatchAttempt(b.ModelID) || b.ModelID == pin.PracticeRef ||
+	if !manifest.RowModelV2Enabled() || !(ValidBatchAttempt(b.ModelID) || pin.reduced() && CanonicalUUID(b.ModelID) && b.ModelID != uuid.Nil.String()) || b.ModelID == pin.PracticeRef ||
 		b.PracticeVersion < 1 || !pin.validFor(tenant, p) || len(b.Source) > 2<<20 || !ValidEvidenceJSON(b.Source) {
 		return ErrProfile
 	}
 	var src csvSource
 	var obj map[string]any
-	schema, err := contracts.CSVSourceSchema()
+	resolve := contracts.CSVSourceSchema
+	if pin.reduced() {
+		resolve = contracts.ChatSourceSchema
+	}
+	schema, err := resolve()
 	if err != nil || json.Unmarshal(b.Source, &obj) != nil || schema.Validate(obj) != nil || json.Unmarshal(b.Source, &src) != nil {
 		return ErrProfile
 	}
 	doc := previewObject(b.Source)
-	hash, err := rowHash(doc)
-	if err != nil || hash != pin.ProfileHash {
-		return ErrProfile
+	// profileHash covers the owner's complete source, including private
+	// frequencies and column descriptions. PIN_CHAT binds the reduced
+	// projection to the native schema hash of the same unit.
+	schemaHash := pin.Unit.SchemaHash
+	if !pin.reduced() {
+		hash, err := rowHash(doc)
+		if err != nil || hash != pin.ProfileHash {
+			return ErrProfile
+		}
+		schemaHash, err = rowHash(map[string]any{"schemaVersion": doc["schemaVersion"], "projection": doc["projection"]})
 	}
-	schemaHash, err := rowHash(map[string]any{"schemaVersion": doc["schemaVersion"], "projection": doc["projection"]})
 	if err != nil || src.SchemaHash != schemaHash || src.UnitProfileRef != pin.Unit || src.SourceID != pin.SourceID || src.Mode != "CSV" || src.Observed.FileHash != pin.FileHash {
 		return ErrProfile
 	}
@@ -113,7 +137,7 @@ func (b CSVBinding) Validate(tenant string, p Profile) error {
 	seen := map[string]bool{}
 	for _, name := range src.Projection.Header {
 		stats, ok := src.Observed.Columns[name]
-		if seen[name] || !ok || !csvDataType(src.Projection.Columns[name].Type) || stats.NullCount > src.Observed.RowCount || stats.DistinctCount > src.Observed.RowCount-stats.NullCount {
+		if pin.reduced() && src.Projection.Columns[name].Type != "string" || seen[name] || !ok || !csvDataType(src.Projection.Columns[name].Type) || stats.NullCount > src.Observed.RowCount || stats.DistinctCount > src.Observed.RowCount-stats.NullCount {
 			return ErrProfile
 		}
 		seen[name] = true

@@ -721,7 +721,11 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	}
 	usedMaps := map[string]bool{}
 	leaves := make([]csvObject, len(items))
-	evidence := []csvObject{{"id": "file", "kind": "OBSERVED", "ref": b.Pin.Unit.UnitRef, "detail": b.Pin.FileHash}}
+	detail := b.Pin.FileHash
+	if b.Pin.reduced() {
+		detail = b.Pin.ProfileHash
+	}
+	evidence := []csvObject{{"id": "file", "kind": "OBSERVED", "ref": b.Pin.Unit.UnitRef, "detail": detail}}
 	for n, item := range items {
 		item.Disposition = item.Disposition.SafeMeanings()
 		field := r.Fields[item.Name]
@@ -821,6 +825,12 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	resolve := contracts.RowBasisSchema
 	if local {
 		resolve = contracts.LocalBasisSchema
+	}
+	if b.Pin.reduced() {
+		resolve = contracts.ChatBasisSchema
+		if local {
+			resolve = contracts.ChatLocalBasisSchema
+		}
 	}
 	schema, e := resolve()
 	var obj csvObject

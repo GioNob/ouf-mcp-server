@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
@@ -125,6 +126,16 @@ func TestCodelistFrozen(t *testing.T) {
 	}
 }
 
+func confirmProposal(d TableDraft, item *TableReviewItem, proposal csvObject) {
+	item.Disposition = TableDisposition{Kind: "PUBLISHED", Publication: &PublishedMatch{
+		SemanticID: proposal["propertyIri"].(string), SemanticVersion: "1",
+		RevisionID: d.Start.CSV.ModelID, PublicationSetID: d.Start.CSV.Pin.Catalog.PublicationSetID,
+	}}
+	fixtureMeaning(item)
+	item.Disposition.ReasonCode = CSVMeaningChosen
+	item.Disposition.Reason = "Confermo la proprietà per la colonna dei codici."
+}
+
 func TestCodelistV39(t *testing.T) {
 	t.Setenv(localSetting, "true")
 	t.Setenv(manifest.CodelistSetting, "true")
@@ -132,6 +143,7 @@ func TestCodelistV39(t *testing.T) {
 	proposal := previewObject(frozenBytes(t, "vectors/01-notation-new-code/case.json"))["proposal"].(csvObject)
 	field := items[1].Name
 	proposal["field"] = field
+	confirmProposal(d, &items[1], proposal)
 	raw, _ := json.Marshal(proposal)
 	reading.Fields[field] = CSVField{Codelist: raw}
 	r, err := BuildCSV(d, items, reading, nil)
@@ -159,6 +171,10 @@ func TestCodelistV01V16V37(t *testing.T) {
 		t.Fatal("disabled")
 	}
 	t.Setenv(manifest.CodelistSetting, "true")
+	if _, err := BuildCSV(d, items, reading, nil); err != ErrConflict {
+		t.Fatal("unconfirmed property", err)
+	}
+	confirmProposal(d, &items[2], v.Proposal)
 	r, err := BuildCSV(d, items, reading, nil)
 	if err != nil || !r.HasProposals() {
 		t.Fatal("proposal", err)
@@ -174,6 +190,32 @@ func TestCodelistV01V16V37(t *testing.T) {
 	body, _ = json.Marshal(reply)
 	if err := r.verified(d.Start, body); err != nil || r.State != "PASS" || len(r.CodelistSummaries) != 1 {
 		t.Fatal(err, r.State)
+	}
+}
+
+func TestCodelistPropertyChoice(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	var fixture struct{ Proposal json.RawMessage }
+	if err := json.Unmarshal(frozenBytes(t, "vectors/01-notation-new-code/case.json"), &fixture); err != nil {
+		t.Fatal(err)
+	}
+	c := TableCandidate{TermRef: previewObject(fixture.Proposal)["propertyIri"].(string), TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: "urn:fit", ExpiresAt: time.Now().Add(time.Hour), Codelist: &TableCodelist{Proposal: fixture.Proposal}}}
+	got := tableNextOption(&CSVBinding{}, TableWorkResult{State: TableWorkState{Assessments: []TableCandidate{c}}}, TableWorkOption{}, "", time.Now())
+	d := got.Disposition
+	if !d.NeedsMeaning() {
+		t.Fatal("hypothesis skipped property choice")
+	}
+	d.ReasonCode = CSVMeaningRequired
+	d.MeaningOptions = []CSVMeaningOption{{TermRef: c.TermRef, AssessRef: c.AssessRef, CSVMeaningText: CSVMeaningText{Label: "Provincia"}}}
+	choice := TableChange{Action: "ADOPT", AssessRef: c.AssessRef}
+	if _, ok := d.ChooseMeaning(got.State, nil, choice, time.Now()); ok {
+		t.Fatal("no reason")
+	}
+	choice.Reason = "Confermo la proprietà."
+	if selected, ok := d.ChooseMeaning(got.State, nil, choice, time.Now()); !ok || !selected.hasMeaning() {
+		t.Fatal("unusable confirmed field")
 	}
 }
 

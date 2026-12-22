@@ -328,6 +328,12 @@ func TestCSVPreview(t *testing.T) {
 		args, _ := json.Marshal(nextstep.Object{"view": "UNIT", "unitRef": "table:0", "profileId": unitProfile, "distinctValuesCursor": cursor})
 		body, _ := json.Marshal(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "origin": nextstep.Object{"assetId": unitAsset}, "profileVersion": 1, "profileId": unitProfile, "unitRef": "table:0", "view": "UNIT", "status": "READY", "offset": 0, "columnCount": 1, "hasMore": false, "columns": []any{nextstep.Object{"ordinal": 0, "name": "category", "accessLabel": "OPEN", "distinctCount": 1, "distinctValues": []string{"synthetic"}, "distinctValuesCursor": "page"}}})
 		got, err := projectUnitPreview(args, body)
+		if cursor != "" {
+			if err != analysis.ErrCursor || len(got) != 0 {
+				t.Fatal("retired value cursor", err)
+			}
+			continue
+		}
 		if err != nil || strings.Contains(string(got), "synthetic") || strings.Contains(string(got), "distinctValues") || !strings.Contains(string(got), "distinctCount") {
 			t.Error("unsafe CSV projection", err)
 		}

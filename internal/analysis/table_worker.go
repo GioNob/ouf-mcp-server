@@ -620,7 +620,7 @@ func tableNextOption(csv *CSVBinding, result TableWorkResult, option TableWorkOp
 		preferred := result.State.Assessments[best]
 		options := slices.Delete(slices.Clone(result.State.Assessments), best, best+1)
 		result.Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &preferred, Alternatives: options}
-		if csv != nil && preferred.Group == nil && preferred.Codelist == nil {
+		if csv != nil && preferred.needsPropertyChoice() {
 			result.Disposition.ReasonCode = CSVMeaningLookup
 		}
 		if csv != nil && preferred.Codelist != nil && !preferred.Codelist.Hypothesis() {
