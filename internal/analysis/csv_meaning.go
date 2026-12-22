@@ -93,7 +93,12 @@ func (d TableDisposition) SafeMeanings() TableDisposition {
 	}
 	filter := func(c *TableCandidate) {
 		c.ReasonCodes = slices.DeleteFunc(slices.Clone(c.ReasonCodes), func(code string) bool {
-			return code != "TABLE_ASSESSMENT_REQUIRED" && SafeMatchDescription(code) == ""
+			switch code {
+			case "TABLE_ASSESSMENT_REQUIRED", "RANGE_MISMATCH", "DOMAIN_MISMATCH":
+				return false
+			default:
+				return SafeMatchDescription(code) == ""
+			}
 		})
 	}
 	if d.Preferred != nil && len(d.Preferred.ReasonCodes) > 0 {

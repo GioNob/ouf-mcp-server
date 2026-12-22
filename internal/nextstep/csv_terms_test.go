@@ -41,6 +41,9 @@ func TestCSVLiveClassAndSignedWait(t *testing.T) {
 	if step["action"] != "WAIT_FOR_HUMAN" || step["tool"] != "ouf.wait" || !strings.Contains(step["userMessage"].(string), "1 di 2") {
 		t.Fatal(step)
 	}
+	if strings.Count(step["userMessage"].(string), "\nLink: https://example.test/ths") != 1 {
+		t.Error("missing or duplicate terms link")
+	}
 	token := step["arguments"].(Object)["waitRef"].(string)
 	ref, err := signer.Open(token, binding)
 	if err != nil || ref.Read != "source.analysis.read" || ref.Args["analysisId"] != id || ref.Args["view"] != "ROW_MODEL" || ref.LinkOwner != "onboarding" || ref.Version != r.BasisHash {
@@ -80,6 +83,9 @@ func TestCSVLiveClassAndSignedWait(t *testing.T) {
 	_, second := engine.CSVNext(id, pin, r, end)
 	if second["action"] != "WAIT_FOR_HUMAN" || second["tool"] != "ouf.wait" {
 		t.Fatal(second)
+	}
+	if strings.Count(second["userMessage"].(string), "\nLink: "+r.ReviewURL) != 1 {
+		t.Error("missing or duplicate practice link")
 	}
 	ref, err = signer.Open(second["arguments"].(Object)["waitRef"].(string), binding)
 	if err != nil || ref.Reason != CSVReviewWait || ref.Version != r.BasisHash {
