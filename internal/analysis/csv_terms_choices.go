@@ -184,7 +184,7 @@ func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision
 	now := time.Now()
 	current := j.Command.ExpectedRevision == d.Revision
 	column := func(item TableReviewItem) TableItem {
-		return TableItem{Ordinal: item.Ordinal, Name: item.Name, Disposition: item.Disposition, RemainingAttempts: item.Search.RemainingSearches(now)}
+		return TableItem{Ordinal: item.Ordinal, Name: item.Name, Disposition: item.Disposition, SearchedIntents: item.Search.CSVHistory(item.Name), RemainingAttempts: item.Search.RemainingSearches(now)}
 	}
 	if j.Reason == "NO_FIT_CANDIDATE" && !j.SearchExhausted() {
 		// One decision covers every column without a property. A fresh

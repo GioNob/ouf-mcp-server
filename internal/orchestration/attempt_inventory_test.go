@@ -377,8 +377,12 @@ var reviewedConsumers = map[string]string{
 	// its error unchanged. An unavailable optional link schedules no work.
 	"analysis.Coordinator.CSVLoaded":           `CSVRevision`,
 	"analysis.Coordinator.csvLoaded":           `BatchStart CSVObserve CSVRevision*3 ReadBatchStart`,
-	"analysis.Coordinator.CSVPublishedDataURL": `BatchStart`,
+	"analysis.Coordinator.CSVPublishedSummary": `BatchStart`,
 	"analysis.Coordinator.csvRowRead":          `BatchStart Result csvCall`,
+	"analysis.TableDraft.LinkedSearchClass":    `TableDraft`,
+	"kernel.waitService.pickerMessage":         `Decision Open`,
+	"nextstep.Signer.ContinueLink":             `WaitRef`,
+	"analysis.CSVRevision.publicColumns":       `CSVRevision`,
 	"analysis.CSVRevision.AllReserved":         `CSVRevision`,
 	// proposalVersion reads checkpoint versions only. CSVStep preserves Wait and
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
@@ -587,7 +591,7 @@ var reviewedConsumers = map[string]string{
 
 	// Wait verification and observation propagation | TestMachineWaitOwnerFloor
 	"kernel.workflowServer.registerWait":   `WaitRef*2`,
-	"kernel.workflowServer.wait":           `"notBefore" Decision*4 Due*2 NotBefore Observation Open OwnerDue*2 Postpone*5 ReadBatchStart SavedObservation governedCallErrorResult`,
+	"kernel.workflowServer.wait":           `"notBefore" Decision*3 Due*2 NotBefore Observation Open OwnerDue*2 Postpone*5 ReadBatchStart SavedObservation governedCallErrorResult`,
 	"kernel.newWorkflowServer":             `Read`,
 	"kernel.workflowServer.register":       `admitPublishedStep analysisReadError*2 summaryFailure`,
 	"kernel.attachObservation":             `"ouf/ownerNotBefore" "ouf/ownerObservation"*2 Due*4 OwnerObservation*2`,

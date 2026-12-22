@@ -24,6 +24,7 @@ import (
 )
 
 type WaitRef struct {
+	FirstLink      bool     `json:"fl,omitempty"`
 	NotBefore      string   `json:"n,omitempty"`
 	Terminal       []string `json:"t,omitempty"`
 	ArgsHash       string   `json:"h,omitempty"`
@@ -287,7 +288,7 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 	ref := WaitRef{
 		Read: r.Tool, Args: args, Version: version, Resource: Resource(obs),
 		Deadline: deadline.UTC().Format(time.RFC3339Nano), URL: link,
-		Decision: r.Decision, Reason: r.Reason, LinkEnd: linkEnd,
+		Decision: r.Decision, Reason: r.Reason, LinkEnd: linkEnd, FirstLink: true,
 	}
 	if r.Tool == apiDelta || r.Tool == apiRead {
 		// These read selectors identify the practice or incident. The run can
@@ -359,6 +360,11 @@ func PickerCheckAt(obs Object, now, owner, deadline time.Time) time.Time {
 		at = deadline.Add(-time.Second)
 	}
 	return at
+}
+
+// ContinueLink retains all owner bounds and the identity binding.
+func (s *Signer) ContinueLink(binding []byte, ref WaitRef) (string, error) {
+	return s.sealWait(ref, binding, true)
 }
 
 func (s *Signer) seal(ref WaitRef, binding []byte) (string, error) {
@@ -481,7 +487,7 @@ func (r WaitRef) pollNext(token string, now time.Time) Object {
 	next["terminalStates"] = r.Terminal
 	next["userMessage"] = "Chiama subito ouf.wait. Il server attende il momento indicato per proseguire."
 	if manifest.RowModelV2Enabled() {
-		next["userMessage"] = "L’elaborazione continua. Attendo il prossimo aggiornamento."
+		next["userMessage"] = "L’elaborazione continua. Controllo io il prossimo aggiornamento, senza che tu debba scrivere."
 	}
 	if r.Deadline != "" {
 		next["deadline"] = r.Deadline
@@ -559,6 +565,11 @@ func setWaitMessage(s Object, message string) {
 	// The contract allows 400 characters; a longer link stays in human.reviewUrl.
 	if shown := message + "\nLink: " + link; link != "" && utf8.RuneCountInString(shown) <= 400 {
 		s["userMessage"] = shown
+	} else if link != "" && utf8.RuneCountInString(link) <= 400 {
+		s["userMessage"] = link
+		if short := "Apri il link per continuare.\n" + link; utf8.RuneCountInString(short) <= 400 {
+			s["userMessage"] = short
+		}
 	}
 }
 
@@ -574,7 +585,7 @@ func (s *Signer) TableReview(binding []byte, id string, revision int64, phase, l
 		Read: "source.analysis.read", Args: Object{"analysisId": id, "view": "STATUS"},
 		Version: TableObservationVersion(id, revision, phase), URL: link,
 		Deadline: expiry.UTC().Format(time.RFC3339Nano), Reason: analysis.TableReviewRequired,
-		Decision: "APPROVE_EACH_ROW",
+		Decision: "APPROVE_EACH_ROW", FirstLink: true,
 	}
 	token, err := s.sealWait(ref, binding, true)
 	if err != nil {

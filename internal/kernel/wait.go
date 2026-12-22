@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"os"
 	"strconv"
 	"sync"
@@ -27,6 +26,52 @@ import (
 type internalWaitReadKey struct{}
 type machineWaitReadKey struct{}
 
+// A direct status read omits the URL. Retain only the encrypted receipt
+// for the same principal, handoff and lifetime. Signed waits stand alone.
+type pickerReceipt struct {
+	token string
+	end   time.Time
+}
+
+func (w *waitService) pickerMessage(binding []byte, id string, next nextstep.Object) {
+	if id == "" || len(binding) == 0 || next["reasonCode"] != "FILE_SELECTION_PENDING" {
+		return
+	}
+	end, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["deadline"]))
+	if err != nil || !time.Now().Before(end) {
+		return
+	}
+	key := sha256.Sum256(append(binding, []byte(id)...))
+	w.mu.Lock()
+	if next["action"] == "WAIT_FOR_HUMAN" {
+		defer w.mu.Unlock()
+		if w.pickers == nil {
+			w.pickers = make(map[[32]byte]pickerReceipt)
+		}
+		if len(w.pickers) >= 1024 {
+			for k, v := range w.pickers {
+				if !time.Now().Before(v.end) {
+					delete(w.pickers, k)
+				}
+			}
+		}
+		args, _ := next["arguments"].(nextstep.Object)
+		if token, _ := args["waitRef"].(string); token != "" && len(w.pickers) < 1024 {
+			w.pickers[key] = pickerReceipt{token, end}
+		}
+		return
+	}
+	cached := w.pickers[key]
+	w.mu.Unlock()
+	if next["action"] != "POLL" || !cached.end.Equal(end) {
+		return
+	}
+	ref, err := w.signer.Open(cached.token, binding)
+	if err == nil && ref.Args["handoffId"] == id && ref.Decision == "CHOOSE_FILE" {
+		next["userMessage"] = ref.Next(cached.token)["userMessage"]
+	}
+}
+
 type waitAdmission interface {
 	ChargeWait(context.Context, orchestration.Identity, string, int) error
 	ClaimWaitRead(context.Context, orchestration.Identity, string, time.Duration, time.Time) (bool, error)
@@ -43,6 +88,7 @@ type waitService struct {
 	reads                      readGate
 	group                      singleflight.Group
 	mu                         sync.Mutex
+	pickers                    map[[32]byte]pickerReceipt
 	active                     map[string]int
 	total                      int
 }
@@ -231,6 +277,18 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	if !ok || (!machine && t.capability.OperationClass != "READ") || ref.Read == "ouf.wait" || !s.valid(ref.Read, ref.Args) {
 		return errorResult("WAIT_REFERENCE_INVALID", false)
 	}
+	if machine && ref.Read == "source.file.upload.status" {
+		defer func() {
+			body, _ := response.StructuredContent.(nextstep.Object)
+			next, _ := body["next"].(nextstep.Object)
+			id, _ := ref.Args["handoffId"].(string)
+			if next["reasonCode"] == "FILE_SELECTION_PENDING" {
+				w.pickerMessage(binding, id, next)
+				wire, _ := json.Marshal(body)
+				response.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
+			}
+		}()
+	}
 	batchStatus := machine && nextstep.IsBatchStatusPoll(ref.Reason) && ref.Read == "source.analysis.read" && ref.Args["view"] == "STATUS"
 	batchReview := ref.Read == "semantic.proposal.read" && ref.Args["projection"] == analysis.BatchMode
 	class, _, _ := nextstep.ClassifyFailure(ref.Reason)
@@ -296,6 +354,15 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	}
 	if !machine && w.interval >= duration {
 		return stop("WAIT_TRANSPORT_WINDOW_TOO_SHORT")
+	}
+	firstLink := ref.FirstLink && !machine
+	if firstLink {
+		duration = min(duration, 3*time.Second)
+		ref.FirstLink = false
+		token, err = w.signer.ContinueLink(binding, ref)
+		if err != nil {
+			return stop("WAIT_REFERENCE_LIMIT")
+		}
 	}
 	until := time.Now().Add(duration)
 	if exp.Before(until) {
@@ -396,7 +463,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		if ctx.Err() == context.Canceled || time.Now().Before(until) {
 			return stop("WAIT_OBSERVATION_UNAVAILABLE")
 		}
-		if refreshLink() && !time.Now().Before(due) {
+		if ref.URL == "" && batchReview || refreshLink() && !time.Now().Before(due) {
 			return waitResult(false, last, ref.Refresh(s.engine(ctx), nextstep.Object{"notBefore": due.UTC().Format(time.RFC3339Nano)}))
 		}
 		if batchStatus {
@@ -405,6 +472,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		return waitResult(false, last, ref.Next(token))
 	}
 	delay := w.interval
+	if firstLink {
+		delay = min(delay, time.Second)
+	}
 	if machine {
 		delay = 0
 	}
@@ -587,7 +657,8 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				version = nextstep.PollVersion(obs)
 			}
 			changed := version != ref.Version || stateChanged || invalidHandoff
-			if !machine && !changed {
+			pendingPicker := ref.Decision == "CHOOSE_FILE" && (!changed || state == "PENDING" && !invalidHandoff)
+			if !machine && (!changed || pendingPicker) {
 				at, valid := orchestration.OwnerDue(obs, time.Now(), time.Time{}, "")
 				if !valid {
 					return stop("RETRY_WINDOW_UNAVAILABLE")
@@ -596,7 +667,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 					return waitResult(false, obs, w.signer.Postpone(binding, ref, at, exp))
 				}
 			}
-			if ref.Decision == "CHOOSE_FILE" && !changed {
+			if pendingPicker {
 				// Voce 108: the person is still choosing. Space the next check
 				// more and more, keeping the same link, until it expires.
 				return waitResult(false, obs, w.signer.Postpone(binding, ref, nextstep.PickerCheckAt(obs, time.Now(), time.Time{}, exp), exp))
@@ -605,11 +676,6 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				return waitResult(changed, obs, ref.Refresh(s.engine(ctx), obs))
 			}
 			if machine || changed || refreshLink() {
-				if ref.Decision == "CHOOSE_FILE" && state == "PENDING" && obs["legacy"] != true {
-					// The read contract omits pickerUrl. Reuse only the URL authenticated for this handoff.
-					body = maps.Clone(body)
-					body["pickerUrl"] = ref.URL
-				}
 				if ref.Read == "ouf.ingestion.delta.read" {
 					body = s.sourceAPIRevisionParent(ctx, body)
 				}

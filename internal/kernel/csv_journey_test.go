@@ -525,7 +525,10 @@ func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 				}
 				return
 			}
-			owner.approve()
+			// A short wait can repeat the same card before its first due read.
+			if !owner.decided {
+				owner.approve()
+			}
 		default:
 			t.Fatalf("%v\n%s", step, strings.Join(trail, "\n"))
 		}

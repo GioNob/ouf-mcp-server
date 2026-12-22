@@ -330,43 +330,48 @@ func (c Coordinator) CSVLoaded(ctx context.Context, i orchestration.Identity, pr
 	return c.csvLoaded(ctx, i, practice, source, publication, canonical, nil)
 }
 
-// CSVPublishedDataURL reads the private projection only for a verified UDP
-// receipt. The optional URL never enters a revision or a tool argument.
 func (c Coordinator) CSVPublishedDataURL(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) string {
+	link, _ := c.CSVPublishedSummary(ctx, i, practice, source, publication, canonical)
+	return link
+}
+
+// CSVPublishedSummary reads the private projection only for a verified UDP
+// receipt. The optional URL never enters a revision or a tool argument.
+func (c Coordinator) CSVPublishedSummary(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) (string, *int) {
 	var start BatchStart
 	r, err := c.csvLoaded(ctx, i, practice, source, publication, canonical, &start)
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	sum, err := c.Manifest.Checksum()
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	epoch, err := c.Epoch(ctx, i, start.Profile.UnitRef)
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	result, err := c.csvRowRead(ctx, i, sum, epoch, start)
 	if err != nil || result.Replay {
-		return ""
+		return "", nil
 	}
 	var reply struct {
 		AnalysisID, PracticeRef, State, PublicationRef, CanonicalType string
 		Version                                                       int64
-		Next                                                          json.RawMessage
+		Next, PublishedDataURL                                        json.RawMessage
 	}
 	if json.Unmarshal(result.Body, &reply) != nil || reply.AnalysisID != start.ID || reply.PracticeRef != practice ||
 		// ROW_MODEL keeps the verification state; Onboarding adds the link only once the publication is visible.
 		reply.State != "PASS" || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) ||
 		reply.PublicationRef != "" && reply.PublicationRef != publication || reply.CanonicalType != "" && reply.CanonicalType != canonical {
-		return ""
+		return "", nil
 	}
-	var fields map[string]json.RawMessage
 	var link string
-	if json.Unmarshal(result.Body, &fields) != nil || json.Unmarshal(fields["publishedDataUrl"], &link) != nil {
-		return ""
+	_ = json.Unmarshal(reply.PublishedDataURL, &link)
+	if reply.Version != r.OwnerVersion {
+		return link, nil
 	}
-	return link
+	return link, r.publicColumns()
 }
 
 func (c Coordinator) csvRowRead(ctx context.Context, i orchestration.Identity, sum, epoch string, s BatchStart) (orchestration.Result, error) {
@@ -420,25 +425,40 @@ func (c Coordinator) csvLoaded(ctx context.Context, i orchestration.Identity, pr
 
 // AllReserved tells whether the THS card left every loaded column reserved.
 func (r CSVRevision) AllReserved() bool {
+	count := r.publicColumns()
+	return count != nil && *count == 0
+}
+
+func (r CSVRevision) publicColumns() *int {
 	var basis struct {
 		Plan struct {
 			Leaves []struct{ Action, DataAccessLabel string }
 		}
 	}
 	if json.Unmarshal(r.Basis, &basis) != nil {
-		return false
+		return nil
 	}
-	loaded := 0
+	loaded, open := 0, 0
 	for _, l := range basis.Plan.Leaves {
-		if l.Action != "INCLUDE" {
+		if l.Action == "EXCLUDE" {
 			continue
 		}
-		if l.DataAccessLabel != "RESTRICTED" {
-			return false
+		if l.Action != "INCLUDE" {
+			return nil
+		}
+		switch l.DataAccessLabel {
+		case "OPEN":
+			open++
+		case "RESTRICTED":
+		default:
+			return nil
 		}
 		loaded++
 	}
-	return loaded > 0
+	if loaded == 0 {
+		return nil
+	}
+	return &open
 }
 
 // The length of one verification pass. The call budget usually ends it first,

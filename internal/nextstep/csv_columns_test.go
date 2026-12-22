@@ -392,7 +392,7 @@ func TestCSVConfirmedWait(t *testing.T) {
 		r := analysis.CSVRevision{State: state, Started: now.Add(-time.Hour), Confirmed: now.Add(-2 * time.Minute), Due: now.Add(5 * time.Second)}
 		_, next := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, now.Add(time.Hour))
 		msg := fmt.Sprint(next["userMessage"])
-		if next["action"] != "POLL" || !strings.Contains(msg, "14:05 del 16/12 (ora italiana)") || !strings.Contains(msg, "decine di minuti") || strings.Contains(msg, "operatore") || strings.Contains(msg, "avvio") {
+		if next["action"] != "POLL" || strings.Contains(msg, "14:05 del 16/12 (ora italiana)") != (state == "APPROVED") || strings.Contains(msg, "di solito") != (state == "APPROVED") || strings.Contains(msg, "decine") || !strings.Contains(msg, "Continuo") || strings.Contains(msg, "operatore") || strings.Contains(msg, "avvio") {
 			t.Error(state, next)
 		}
 	}

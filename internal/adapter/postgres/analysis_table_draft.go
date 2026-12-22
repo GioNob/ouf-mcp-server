@@ -662,6 +662,9 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			} else if draft.Start.CSV != nil {
 				state = state.WithCSVExclusions(draft.Start.CSV.Pin, draft.Terms)
 				state = state.CSVReformulate(name, c.Intent, now, &outcome)
+				if outcome.Status == "RECORDED" {
+					state.SearchDomain = draft.LinkedSearchClass(name)
+				}
 				if meaning && outcome.Status == "RECORDED" {
 					state.RejectMeanings(disposition.MeaningOptions)
 				}

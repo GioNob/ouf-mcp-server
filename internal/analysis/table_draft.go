@@ -370,6 +370,7 @@ type TableWorkItem struct {
 }
 
 type TableWorkState struct {
+	SearchDomain string `json:"searchDomain,omitempty"`
 	// Keep the initial discovery reference when a renewal uses the published revision.
 	MeaningOrigin       *TableCandidateRef `json:"meaningOrigin,omitempty"`
 	RejectedMeanings    []string           `json:"rejectedMeanings,omitempty"`
