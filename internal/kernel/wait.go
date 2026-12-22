@@ -74,13 +74,13 @@ func (w *waitService) pickerMessage(binding []byte, id string, next nextstep.Obj
 
 type waitAdmission interface {
 	ChargeWait(context.Context, orchestration.Identity, string, int) error
-	ClaimWaitRead(context.Context, orchestration.Identity, string, time.Duration, time.Time) (bool, error)
+	ClaimWaitRead(context.Context, orchestration.Identity, string, time.Duration, time.Time) (time.Duration, error)
 }
 
 type waitService struct {
 	maxSeconds, callsPerMinute int
 	charge                     func(context.Context, orchestration.Identity) error
-	claimRead                  func(context.Context, orchestration.Identity, string, time.Duration, time.Time) (bool, error)
+	claimRead                  func(context.Context, orchestration.Identity, string, time.Duration, time.Time) (time.Duration, error)
 	signer                     *nextstep.Signer
 	interval, duration         time.Duration
 	principalLimit             int
@@ -103,29 +103,29 @@ type readGate struct {
 }
 
 func (g *readGate) Wait(ctx context.Context) error {
-	return g.waitFor(ctx, "", 0)
+	return g.waitFor(ctx, "", 0, 0, false)
 }
 
-func (g *readGate) waitFor(ctx context.Context, scope string, interval time.Duration) error {
+func (g *readGate) waitFor(ctx context.Context, scope string, gap, interval time.Duration, reserve bool) error {
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		g.mu.Lock()
 		now := time.Now()
-		delay := max(g.next.Sub(now), g.recent[scope].Sub(now))
+		delay := max(g.next.Sub(now), g.recent[scope].Add(gap).Sub(now))
 		if delay <= 0 {
 			g.next = now.Add(g.gap)
-			if scope != "" {
+			if reserve {
 				if g.recent == nil {
 					g.recent = make(map[string]time.Time)
 				}
-				for key, end := range g.recent {
-					if !now.Before(end) {
+				for key, at := range g.recent {
+					if now.Sub(at) >= interval {
 						delete(g.recent, key)
 					}
 				}
-				g.recent[scope] = now.Add(interval)
+				g.recent[scope] = now
 			}
 			g.mu.Unlock()
 			return nil
@@ -491,27 +491,31 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			// Resume through the public entry point with the original arguments and admission gates.
 			return waitResult(false, nil, ref.ResumeCommand(s.engine(ctx)))
 		}
+		// Allow a first observation halfway between ordinary polls.
+		gap := w.interval
+		if last == nil {
+			gap /= 2
+		}
 		ch := w.group.DoChan(key, func() (any, error) {
-			if err := w.reads.waitFor(ctx, readScope, w.interval); err != nil {
+			// With shared admission only the database reserves the selector.
+			if err := w.reads.waitFor(ctx, readScope, gap, w.interval, w.claimRead == nil); err != nil {
 				return nil, err
 			}
 			if w.claimRead != nil {
-				claimed, err := w.claimRead(ctx, identity.Identity, readScope, w.interval, exp)
-				if err != nil || !claimed {
-					return nil, err
+				delay, err := w.claimRead(ctx, identity.Identity, readScope, gap, exp)
+				if err != nil || delay > 0 {
+					return delay, err
 				}
-				// Start the next interval after the DB claim. Network jitter must not
-				// make the next tick arrive just early and skip a whole interval.
-				w.reads.mu.Lock()
-				w.reads.recent[readScope] = time.Now().Add(w.interval)
-				w.reads.mu.Unlock()
-				// A previous read may have published a later floor during admission.
-				if checkClock {
-					saved, err := ownerClock()
-					if err != nil || saved.Due.After(time.Now()) {
-						return saved, err
-					}
+			}
+			// A previous read may have published a later floor during admission.
+			if checkClock {
+				saved, err := ownerClock()
+				if err != nil || saved.Due.After(time.Now()) {
+					return saved, err
 				}
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, err
 			}
 			return t.run(ctx, &read)
 		})
@@ -528,8 +532,8 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				}
 				return waitResult(false, last, w.signer.Postpone(binding, ref, saved.Due, exp))
 			}
-			if response.Val == nil && response.Err == nil {
-				// Another replica already owns this tick of the signed wait.
+			if retry, ok := response.Val.(time.Duration); ok && response.Err == nil {
+				timer.Reset(retry)
 				continue
 			}
 			result, ok := response.Val.(*mcp.CallToolResult)

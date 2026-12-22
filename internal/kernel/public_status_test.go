@@ -31,8 +31,8 @@ func (s statusBundle) FetchActive(context.Context) (authorization.ActivePolicyBu
 
 type statusAdmission struct{ calls atomic.Int32 }
 
-func (*statusAdmission) ClaimWaitRead(context.Context, orchestration.Identity, string, time.Duration, time.Time) (bool, error) {
-	return true, nil
+func (*statusAdmission) ClaimWaitRead(context.Context, orchestration.Identity, string, time.Duration, time.Time) (time.Duration, error) {
+	return 0, nil
 }
 
 func (s *statusAdmission) ChargeWait(context.Context, orchestration.Identity, string, int) error {

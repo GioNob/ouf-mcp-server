@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -18,6 +19,104 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestStaggeredWaitReads(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		t.Run(map[bool]string{true: "local", false: "replicas"}[local], func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := context.WithValue(context.Background(), identityKey{}, requestIdentity{Identity: orchestration.Identity{PrincipalID: "reader", TenantID: "tenant", Delegation: "fixture-proof"}})
+				snapshot, err := manifest.Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				newServer := func() *workflowServer {
+					s, err := newWorkflowServer(nil, snapshot, make([]byte, 32))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return s
+				}
+				a := newServer()
+				b := a
+				const interval = 5 * time.Second
+				start := time.Now()
+				var mu sync.Mutex
+				var last time.Time
+				var attempts [2][]time.Duration
+				type readerKey struct{}
+				if !local {
+					b = newServer()
+					claim := func(ctx context.Context, _ orchestration.Identity, _ string, gap time.Duration, _ time.Time) (time.Duration, error) {
+						mu.Lock()
+						defer mu.Unlock()
+						i := ctx.Value(readerKey{}).(int)
+						attempts[i] = append(attempts[i], time.Since(start))
+						if time.Since(last) < gap {
+							return gap - time.Since(last), nil
+						}
+						last = time.Now()
+						return 0, nil
+					}
+					a.waits.claimRead, b.waits.claimRead = claim, claim
+				}
+				const name = "source.onboarding.read"
+				version := "sha256:" + strings.Repeat("a", 64)
+				var times []time.Duration
+				var counts [2]int
+				for _, c := range snapshot.ToolEligible() {
+					if c.ToolName != name {
+						continue
+					}
+					var schema jsonschema.Schema
+					if err := json.Unmarshal(c.InputSchema, &schema); err != nil {
+						t.Fatal(err)
+					}
+					input, err := schema.Resolve(nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					a.tools[name] = registeredTool{capability: c, input: input, run: func(ctx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+						mu.Lock()
+						defer mu.Unlock()
+						counts[ctx.Value(readerKey{}).(int)]++
+						times = append(times, time.Since(start))
+						return &mcp.CallToolResult{StructuredContent: nextstep.Object{"unchanged": true, "observationVersion": version}}, nil
+					}}
+				}
+				b.tools = a.tools
+				done := make(chan *mcp.CallToolResult, 2)
+				for i, s := range []*workflowServer{a, b} {
+					owner := nextstep.Object{"reviewUrl": "https://fixture.invalid/review", "expiresAt": start.Add(time.Hour).Format(time.RFC3339), "lockVersion": 1, "observationVersion": version}
+					next := s.waits.signer.Issue(waitBinding(ctx), manifest.Rule{Tool: name, Reason: "SOURCE_REVIEW", Decision: "APPROVE_OR_REJECT"}, nextstep.Object{"sourceId": "teatri", "onboardingVersionId": "11111111-1111-4111-8111-111111111111"}, owner, nextstep.LinkResult{}, time.Now())
+					token := next["arguments"].(nextstep.Object)["waitRef"].(string)
+					var req mcp.CallToolRequest
+					if err := json.Unmarshal([]byte(`{"params":{"name":"ouf.wait","arguments":{}}}`), &req); err != nil {
+						t.Fatal(err)
+					}
+					go func() { done <- s.wait(context.WithValue(ctx, readerKey{}, i), &req, token) }()
+					if i == 0 {
+						time.Sleep(time.Second)
+					}
+				}
+				for range 2 {
+					if (<-done).IsError {
+						t.Error("wait failed")
+					}
+				}
+				t.Log("attempts", attempts, "reads", times, counts)
+				if counts[0] == 0 || counts[1] == 0 || times[1] != interval/2 {
+					t.Fatal("starved wait")
+				}
+				for i := 1; i < len(times); i++ {
+					gap := times[i] - times[i-1]
+					if gap < interval/2 || i > 1 && gap != interval {
+						t.Fatal("unexpected spacing", gap)
+					}
+				}
+			})
+		})
+	}
+}
 
 func TestWaitRateFor100DistinctReaders(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -224,12 +323,15 @@ func TestPickerWaitOwnerTransitions(t *testing.T) {
 		}
 		// The local selector is still busy. A replica then wins the next slot.
 		claims := 0
-		s.waits.claimRead = func(context.Context, orchestration.Identity, string, time.Duration, time.Time) (bool, error) {
+		s.waits.claimRead = func(context.Context, orchestration.Identity, string, time.Duration, time.Time) (time.Duration, error) {
 			claims++
-			return claims == 2, nil
+			if claims == 2 {
+				return 0, nil
+			}
+			return s.waits.interval / 2, nil
 		}
 		next = checkNext(t, contract, s.wait(ctx, &req, token))
-		if claims != 2 || reads != 2 || time.Since(start) != 2*s.waits.interval || next["tool"] != "source.file.profile" {
+		if claims != 2 || reads != 2 || time.Since(start) != s.waits.interval || next["tool"] != "source.file.profile" {
 			t.Fatal("missed the next available read", claims, reads, time.Since(start))
 		}
 		next = checkNext(t, contract, s.wait(ctx, &req, token))
@@ -258,9 +360,9 @@ func TestPickerWaitOwnerTransitions(t *testing.T) {
 		}
 		replica.tools = s.tools
 		replica.analysisService = &orchestration.Service{Admission: clock}
-		replica.waits.claimRead = func(context.Context, orchestration.Identity, string, time.Duration, time.Time) (bool, error) {
+		replica.waits.claimRead = func(context.Context, orchestration.Identity, string, time.Duration, time.Time) (time.Duration, error) {
 			clock.due = time.Now().Add(time.Minute)
-			return true, nil
+			return 0, nil
 		}
 		postponed := checkNext(t, contract, replica.wait(ctx, &req, token))
 		if reads != 3 || postponed["action"] != "WAIT_FOR_HUMAN" {
@@ -275,16 +377,16 @@ func TestPickerWaitOwnerTransitions(t *testing.T) {
 				t.Fatal(err)
 			}
 			replica.tools = s.tools
-			replica.waits.claimRead = func(_ context.Context, _ orchestration.Identity, key string, interval time.Duration, _ time.Time) (bool, error) {
+			replica.waits.claimRead = func(_ context.Context, _ orchestration.Identity, key string, interval time.Duration, _ time.Time) (time.Duration, error) {
 				if time.Now().Before(slots[key]) {
-					return false, nil
+					return time.Until(slots[key]), nil
 				}
 				slots[key] = time.Now().Add(interval)
-				return true, nil
+				return 0, nil
 			}
 			checkNext(t, contract, replica.wait(ctx, &req, reference))
 		}
-		if len(slots) != 1 || reads != 5 || time.Since(resume) != time.Minute+s.waits.interval {
+		if len(slots) != 1 || reads != 5 || time.Since(resume) != time.Minute+s.waits.interval/2 {
 			t.Fatal("references did not share the interval", len(slots), reads, time.Since(resume))
 		}
 		time.Sleep(time.Hour)

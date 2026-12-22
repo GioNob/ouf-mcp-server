@@ -887,9 +887,9 @@ func (s *Store) ChargeWait(ctx context.Context, identity orchestration.Identity,
 
 // ClaimWaitRead shares the last tick across references for the same principal
 // and read. Each reference keeps its own deadline; window_end is for retention.
-func (s *Store) ClaimWaitRead(ctx context.Context, identity orchestration.Identity, readScope string, interval time.Duration, deadline time.Time) (bool, error) {
+func (s *Store) ClaimWaitRead(ctx context.Context, identity orchestration.Identity, readScope string, interval time.Duration, deadline time.Time) (time.Duration, error) {
 	if len(readScope) != 64 || interval <= 0 {
-		return false, errors.New("invalid wait read interval")
+		return 0, errors.New("invalid wait read interval")
 	}
 	// Keep the primary key stable when window_start advances. No bearer token
 	// or owner URL is stored. No transaction survives the returned claim.
@@ -905,5 +905,14 @@ func (s *Store) ClaimWaitRead(ctx context.Context, identity orchestration.Identi
 		and w.principal_id=excluded.principal_id and w.tenant_id=excluded.tenant_id
 		and w.window_start <= excluded.window_start - $7::bigint * interval '1 microsecond'`,
 		id, identity.ServicePrincipalID, identity.PrincipalID, identity.TenantID, policy, deadline, interval.Microseconds())
-	return tag.RowsAffected() == 1, err
+	if err != nil || tag.RowsAffected() == 1 {
+		return 0, err
+	}
+	// A competing insert may have committed after the first statement's snapshot.
+	var remaining int64
+	err = s.pool.QueryRow(ctx, `select $2::bigint - floor(extract(epoch from (statement_timestamp()-window_start))*1000000)::bigint
+        from ouf_mcp.budget_window where budget_window_id=$1 and policy_ref=$3 and statement_timestamp()<$4`,
+		id, interval.Microseconds(), policy, deadline).Scan(&remaining)
+	// If the slot opened between statements, retry without reporting a win.
+	return time.Duration(max(1, remaining)) * time.Microsecond, err
 }

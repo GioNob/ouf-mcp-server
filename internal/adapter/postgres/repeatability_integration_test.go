@@ -196,11 +196,11 @@ func TestWaitAndStatusShareOrdinaryAdmission(t *testing.T) {
 	claims := make(chan bool, 2)
 	for _, deadline := range []time.Time{end, end.Add(time.Minute)} {
 		go func() {
-			ok, err := store.ClaimWaitRead(ctx, identity, readScope, 5*time.Second, deadline)
+			delay, err := store.ClaimWaitRead(ctx, identity, readScope, 5*time.Second, deadline)
 			if err != nil {
 				t.Error(err)
 			}
-			claims <- ok
+			claims <- delay == 0
 		}()
 	}
 	if first, second := <-claims, <-claims; first == second {
@@ -208,16 +208,16 @@ func TestWaitAndStatusShareOrdinaryAdmission(t *testing.T) {
 	}
 	other := identity
 	other.PrincipalID = uuid.NewString()
-	if ok, err := store.ClaimWaitRead(ctx, other, readScope, 5*time.Second, end); err != nil || !ok {
+	if delay, err := store.ClaimWaitRead(ctx, other, readScope, 5*time.Second, end); err != nil || delay != 0 {
 		t.Fatal("blocked another principal", err)
 	}
-	if ok, err := store.ClaimWaitRead(ctx, identity, hash64(uuid.NewString()), 5*time.Second, end); err != nil || !ok {
+	if delay, err := store.ClaimWaitRead(ctx, identity, hash64(uuid.NewString()), 5*time.Second, end); err != nil || delay != 0 {
 		t.Fatal("blocked another handoff", err)
 	}
 	if _, err := store.Pool().Exec(ctx, `update ouf_mcp.budget_window set window_start=window_start-interval '6 seconds' where policy_ref=$1 and principal_id=$2`, "ouf.wait-read.v2:"+readScope, identity.PrincipalID); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := store.ClaimWaitRead(ctx, identity, readScope, 5*time.Second, end.Add(2*time.Minute)); err != nil || !ok {
+	if delay, err := store.ClaimWaitRead(ctx, identity, readScope, 5*time.Second, end.Add(2*time.Minute)); err != nil || delay != 0 {
 		t.Fatal("changed deadline blocked the next interval", err)
 	}
 	const limit = orchestration.DefaultAdmissionCallsPerMinute
