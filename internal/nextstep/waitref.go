@@ -24,7 +24,7 @@ import (
 )
 
 type WaitRef struct {
-	FirstLink      bool     `json:"fl,omitempty"`
+	FirstLink      int64    `json:"fl,omitempty"` // Unix second until which the link may still be unread in chat.
 	NotBefore      string   `json:"n,omitempty"`
 	Terminal       []string `json:"t,omitempty"`
 	ArgsHash       string   `json:"h,omitempty"`
@@ -44,6 +44,10 @@ type WaitRef struct {
 	RevisionParent string   `json:"rp,omitempty"`
 	Attempt        int      `json:"ra,omitempty"` // Retries of the same step already waited (D-155).
 }
+
+// A wait started right after a link was issued returns early, so the chat can show it.
+// Later waits follow an answer of the person and keep the normal length.
+func firstLink() int64 { return time.Now().Add(15 * time.Second).Unix() }
 
 type Signer struct {
 	cipher            cipher.AEAD
@@ -288,7 +292,7 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 	ref := WaitRef{
 		Read: r.Tool, Args: args, Version: version, Resource: Resource(obs),
 		Deadline: deadline.UTC().Format(time.RFC3339Nano), URL: link,
-		Decision: r.Decision, Reason: r.Reason, LinkEnd: linkEnd, FirstLink: true,
+		Decision: r.Decision, Reason: r.Reason, LinkEnd: linkEnd, FirstLink: firstLink(),
 	}
 	if r.Tool == apiDelta || r.Tool == apiRead {
 		// These read selectors identify the practice or incident. The run can
@@ -585,7 +589,7 @@ func (s *Signer) TableReview(binding []byte, id string, revision int64, phase, l
 		Read: "source.analysis.read", Args: Object{"analysisId": id, "view": "STATUS"},
 		Version: TableObservationVersion(id, revision, phase), URL: link,
 		Deadline: expiry.UTC().Format(time.RFC3339Nano), Reason: analysis.TableReviewRequired,
-		Decision: "APPROVE_EACH_ROW", FirstLink: true,
+		Decision: "APPROVE_EACH_ROW", FirstLink: firstLink(),
 	}
 	token, err := s.sealWait(ref, binding, true)
 	if err != nil {
