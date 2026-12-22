@@ -356,7 +356,8 @@ func (c Coordinator) CSVPublishedDataURL(ctx context.Context, i orchestration.Id
 		Next                                                          json.RawMessage
 	}
 	if json.Unmarshal(result.Body, &reply) != nil || reply.AnalysisID != start.ID || reply.PracticeRef != practice ||
-		reply.State != "VISIBLE" || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) ||
+		// ROW_MODEL keeps the verification state; Onboarding adds the link only once the publication is visible.
+		reply.State != "PASS" || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) ||
 		reply.PublicationRef != "" && reply.PublicationRef != publication || reply.CanonicalType != "" && reply.CanonicalType != canonical {
 		return ""
 	}

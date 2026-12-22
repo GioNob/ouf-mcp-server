@@ -69,7 +69,7 @@ func checkPublishedDataPostgres(t *testing.T, ctx context.Context, i orchestrati
 			t.Fatal("unexpected owner call")
 		}
 		reads++
-		body := map[string]any{"analysisId": id, "practiceRef": p.PracticeRef, "state": "VISIBLE", "version": head.OwnerVersion, "next": map[string]string{"action": "DONE", "contract": "ouf.next-step.v1"}}
+		body := map[string]any{"analysisId": id, "practiceRef": p.PracticeRef, "state": "PASS", "version": head.OwnerVersion, "next": map[string]string{"action": "DONE", "contract": "ouf.next-step.v1"}}
 		if reads == 1 {
 			body["publishedDataUrl"] = link
 		}
