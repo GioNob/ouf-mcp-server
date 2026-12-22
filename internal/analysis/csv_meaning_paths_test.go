@@ -286,6 +286,16 @@ func TestCSVLegacyMeaningAtHandoff(t *testing.T) {
 	}
 }
 
+func TestCSVTechnicalReasons(t *testing.T) {
+	c := TableCandidate{TableAssessment: TableAssessment{ReasonCodes: []string{"RANGE_MISMATCH", "ROSSI_MISMATCH", "DOMAIN_MISMATCH"}}}
+	d := TableDisposition{Preferred: &c, Alternatives: []TableCandidate{c}}.SafeMeanings()
+	for _, candidate := range []TableCandidate{*d.Preferred, d.Alternatives[0]} {
+		if strings.Join(candidate.ReasonCodes, ",") != "RANGE_MISMATCH,DOMAIN_MISMATCH" {
+			t.Errorf("unexpected reasons %v", candidate.ReasonCodes)
+		}
+	}
+}
+
 func TestCSVMeaningDiscoveryBank(t *testing.T) {
 	w := linkedWorlds()["luogo"]
 	run := linkedRunWithKey(t, w, true, "intitolazione")

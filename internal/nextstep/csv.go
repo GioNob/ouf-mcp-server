@@ -263,7 +263,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		msg += csvLinkedNotice
 	}
 	if next["action"] != "BLOCKED" {
-		next["userMessage"] = msg + csvConfirmed(r)
+		setWaitMessage(next, msg+csvConfirmed(r))
 	}
 	return station, next
 }
@@ -890,10 +890,11 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 	if j.Stage == "REVIEW" && e.Issue != nil && e.clock().Before(j.ChallengeEnd) {
 		step := e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: CSVTermsWait, Decision: "APPROVE_EACH_ROW", Actor: "HUMAN_THS", Tool: "source.analysis.read"}, read, Object{"challengeId": j.BatchID, "expiresAt": j.ChallengeEnd.UTC().Format(time.RFC3339Nano), "waitUntil": end.UTC().Format(time.RFC3339Nano), "observationVersion": r.BasisHash})
 		if step["action"] == "WAIT_FOR_HUMAN" {
-			step["userMessage"] = fmt.Sprintf("Apri nella THS la scheda %d di %d per decidere sui termini mancanti. La pratica CSV avrà una conferma separata.", j.BatchNumber, j.Batches())
+			msg := fmt.Sprintf("Apri nella THS la scheda %d di %d per decidere sui termini mancanti. La pratica CSV avrà una conferma separata.", j.BatchNumber, j.Batches())
 			if j.Command.Reading.HasLinked() {
-				step["userMessage"] = step["userMessage"].(string) + csvLinkedNotice
+				msg += csvLinkedNotice
 			}
+			setWaitMessage(step, msg)
 		}
 		return step
 	}
