@@ -167,7 +167,7 @@ func tableBody(d analysis.TableDraft) nextstep.Object {
 		state = "COMPLETE"
 	}
 	body := nextstep.Object{"analysisId": d.AnalysisID, "mode": analysis.BatchMode, "view": tableDraftView,
-		"revision": d.Revision, "phase": d.Phase, "state": state, "counts": d.Counts, "tableDraft": projectTableDraft(d), "batchId": d.ReviewID,
+		"revisionScope": "TABLE_DRAFT", "revision": d.Revision, "phase": d.Phase, "state": state, "counts": d.Counts, "tableDraft": projectTableDraft(d), "batchId": d.ReviewID,
 		"observationVersion": tableObservationVersion(d.AnalysisID, d.Revision, d.Phase)}
 	if d.Reason == analysis.TableBatchDisabled {
 		body["code"], body["retryable"] = d.Reason, false
@@ -511,7 +511,7 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 		if ordinal >= 0 {
 			detail["ordinal"] = ordinal
 		}
-		body := nextstep.Object{"analysisId": id, "revision": d.Revision, "view": tableDetailView, "tableDetail": detail}
+		body := nextstep.Object{"analysisId": id, "revisionScope": "TABLE_DRAFT", "revision": d.Revision, "view": tableDetailView, "tableDetail": detail}
 		if offset+n < len(rs) {
 			p := analysis.Position{Seq: d.Revision, Limit: max(1, ordinal+1),
 				Expires: time.Now().Add(time.Duration(s.summaryLimits.SummaryCursorSeconds) * time.Second).Unix()}
@@ -615,7 +615,7 @@ func (s *workflowServer) tableDecide(ctx context.Context, c analysis.Coordinator
 		return s.tableMCPError(ctx, start.ID, err)
 	}
 	body := nextstep.Object{"analysisId": receipt.AnalysisID, "batchId": receipt.ReviewID,
-		"revision": receipt.Revision, "phase": receipt.Phase, "decisions": receipt.Outcomes}
+		"revisionScope": "TABLE_DRAFT", "revision": receipt.Revision, "phase": receipt.Phase, "decisions": receipt.Outcomes}
 	next := s.tableNext(ctx, d)
 	if start.CSV != nil && slices.ContainsFunc(receipt.Outcomes, func(o analysis.TableChangeOutcome) bool { return len(o.SearchedIntents) > 0 }) {
 		if next["action"] == "CALL_TOOL" {

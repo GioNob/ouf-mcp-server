@@ -18,6 +18,27 @@ type planWorkInput struct {
 	Hint struct{ OriginalName string } `json:"intentHint"`
 }
 
+// Extend only the published output, preserving the manifest binding of stored plans.
+func scopeAnalysisOutput(schema *jsonschema.Schema) {
+	for _, branch := range schema.OneOf {
+		scopeAnalysisOutput(branch)
+	}
+	props := schema.Properties
+	if props["revision"] == nil {
+		return
+	}
+	scopes := []any{"ANALYSIS"}
+	switch {
+	case props["station"] != nil:
+		scopes = []any{"ROW_MODEL"}
+	case props["tableDraft"] != nil || props["tableDetail"] != nil:
+		scopes = []any{"TABLE_DRAFT"}
+	case props["decisions"] != nil:
+		scopes = append(scopes, "TABLE_DRAFT")
+	}
+	props["revisionScope"] = &jsonschema.Schema{Type: "string", Enum: scopes}
+}
+
 func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
 	var schema jsonschema.Schema
 	if e := json.Unmarshal(c.InputSchema, &schema); e != nil {
@@ -32,6 +53,7 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 		if err := json.Unmarshal(c.OutputSchema, &output); err != nil {
 			panic(err)
 		}
+		scopeAnalysisOutput(&output)
 		tool.OutputSchema = &output
 	}
 	addWorkflowTool(server, tool, func(ctx context.Context, req *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {

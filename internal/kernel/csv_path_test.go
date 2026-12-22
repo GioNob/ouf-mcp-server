@@ -305,6 +305,9 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 				t.Fatalf("step %d %s: %v %v", n, tool, err, res)
 			}
 			body := ownerObject(res)
+			if body["analysisId"] != nil && body["basisHash"] != nil && body["revision"] != nil && body["revisionScope"] != "ROW_MODEL" {
+				t.Fatal("missing row model revision scope", tool)
+			}
 			if search && proposals == 1 {
 				if tool != "source.analysis.decide" || store.items[0].Search.Reformulations != 1 {
 					t.Fatal("proposal without search")

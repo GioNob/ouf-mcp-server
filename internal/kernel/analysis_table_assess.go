@@ -19,7 +19,7 @@ func (s *workflowServer) tableAttemptWait(ctx context.Context, draft analysis.Ta
 		return nil
 	}
 	next := s.engine(ctx).TableAttemptWait(d, args, adopt)
-	return localBatchResult(nextstep.Object{"analysisId": draft.AnalysisID, "revision": draft.Revision}, next)
+	return localBatchResult(nextstep.Object{"analysisId": draft.AnalysisID, "revisionScope": "TABLE_DRAFT", "revision": draft.Revision}, next)
 }
 
 func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orchestration.Service, args nextstep.Object) *mcp.CallToolResult {
@@ -168,7 +168,7 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 			if err != nil {
 				return s.tableMCPError(ctx, in.AnalysisID, err), nil, nil
 			}
-			body := nextstep.Object{"analysisId": draft.AnalysisID, "revision": draft.Revision, "targetOrdinal": in.Target.Ordinal, "assessment": assessed}
+			body := nextstep.Object{"analysisId": draft.AnalysisID, "revisionScope": "TABLE_DRAFT", "revision": draft.Revision, "targetOrdinal": in.Target.Ordinal, "assessment": assessed}
 			next := s.tableNext(ctx, draft)
 			if !batchFits(body, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
 				assessed.Evidence, assessed.Gaps = nil, nil

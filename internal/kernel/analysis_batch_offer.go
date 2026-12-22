@@ -99,7 +99,7 @@ func (s *workflowServer) readAnalysisBatch(ctx context.Context, c analysis.Coord
 	} else {
 		next = batchHeadNext(engine, id, read, false)
 	}
-	body := nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "revision": read.Revision, "phase": read.Phase, "counts": read.Counts}
+	body := nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "revisionScope": "ANALYSIS", "revision": read.Revision, "phase": read.Phase, "counts": read.Counts}
 	if read.Usage != nil {
 		body["budget"] = read.Usage
 	}

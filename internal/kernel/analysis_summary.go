@@ -245,7 +245,7 @@ func (s *workflowServer) summaryPage(ctx context.Context, id, view string, scope
 		if batch != nil {
 			delete(body, "contract")
 			delete(body, "state")
-			body["mode"], body["view"], body["phase"], body["revision"] = analysis.BatchMode, "SUMMARY", batch.Phase, batch.Revision
+			body["mode"], body["view"], body["phase"], body["revision"], body["revisionScope"] = analysis.BatchMode, "SUMMARY", batch.Phase, batch.Revision, "ANALYSIS"
 			if batch.Usage != nil {
 				body["budget"] = batch.Usage
 			}
@@ -369,7 +369,7 @@ func (s *workflowServer) batchSummaryDetail(ctx context.Context, id string, scop
 	part := batchTextPrefix(string(runes[offset:]), min(3000, s.batchPageBytes()-2300))
 	delete(row, "semanticId")
 	row["semanticIdPart"], row["semanticIdOffset"] = part, offset
-	body := nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "view": "SUMMARY", "phase": head.Phase, "revision": head.Revision,
+	body := nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "view": "SUMMARY", "phase": head.Phase, "revisionScope": "ANALYSIS", "revision": head.Revision,
 		"changeSeq": strconv.FormatInt(summary.Seq, 10), "counts": summary.Counts, "items": []any{row}}
 	if head.Usage != nil {
 		body["budget"] = head.Usage

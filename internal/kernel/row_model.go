@@ -67,7 +67,7 @@ func (s *workflowServer) projectRow(ctx context.Context, start analysis.BatchSta
 	}
 	receipt := result.Receipt
 	data := nextstep.Object{}
-	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "revision": receipt.Revision, "basisHash": receipt.BasisHash, "station": receipt.Station, "data": data}
+	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "revisionScope": "ROW_MODEL", "revision": receipt.Revision, "basisHash": receipt.BasisHash, "station": receipt.Station, "data": data}
 	if receipt.ReadingHash != "" {
 		data["readingHash"] = receipt.ReadingHash
 	}

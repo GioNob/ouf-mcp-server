@@ -56,9 +56,16 @@ func TestTransientStatusWaitKeepsTheProjectedStep(t *testing.T) {
 				}
 				tool := s.tools[read]
 				want := c.next(s.engine(ctx))
+				scope := "ANALYSIS"
+				if c.phase == "DRAFT" {
+					// STATUS returned a model even though next reads TABLE_DRAFT.
+					scope = "ROW_MODEL"
+				} else if c.phase == "CLASS_CHOICE" {
+					scope = "TABLE_DRAFT"
+				}
 				tool.run = func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 					return localBatchResult(nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "phase": c.phase, "revision": 1,
-						"counts": nextstep.Object{}, "tableDraft": nextstep.Object{}}, c.next(s.engine(ctx))), nil
+						"revisionScope": scope, "counts": nextstep.Object{}, "tableDraft": nextstep.Object{}}, c.next(s.engine(ctx))), nil
 				}
 				s.tools[read] = tool
 				s.waits.charge = func(context.Context, orchestration.Identity) error { return nil }
@@ -75,6 +82,10 @@ func TestTransientStatusWaitKeepsTheProjectedStep(t *testing.T) {
 					t.Fatal(err)
 				}
 				result := s.wait(ctx, req, token)
+				obs, _ := ownerObject(result)["observation"].(nextstep.Object)
+				if obs["revisionScope"] != scope || obs["revision"] == nil {
+					t.Fatal("lost revision scope", obs)
+				}
 				got, _ := ownerObject(result)["next"].(nextstep.Object)
 				if c.phase == "CLASS_CHOICE" {
 					want = s.engine(ctx).BatchPageNext(tableReadArgs(id), false)

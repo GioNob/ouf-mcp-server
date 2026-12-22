@@ -141,7 +141,7 @@ func TestBatchPreviewStartAndLegacyWire(t *testing.T) {
 	plan := call(session, "source.analysis.plan", args)
 	body = assertBatchWire(t, contract, plan)
 	id := analysis.BatchAnalysisID(scope, pin, mandateTestEpoch)
-	if plan.IsError || id == legacyID || body["analysisId"] != id || body["phase"] != "RUNNING" || body["mode"] != analysis.BatchMode {
+	if plan.IsError || body["revisionScope"] != "ANALYSIS" || id == legacyID || body["analysisId"] != id || body["phase"] != "RUNNING" || body["mode"] != analysis.BatchMode {
 		t.Fatal("batch start was not retained independently", body)
 	}
 	planWire, _ := json.Marshal(plan)

@@ -478,7 +478,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				if body["revision"] == nil && projected["action"] == "POLL" {
 					return waitResult(false, last, projected)
 				}
-				last = nextstep.Object{"analysisId": body["analysisId"], "phase": body["phase"], "revision": body["revision"], "counts": body["counts"]}
+				last = nextstep.Object{"analysisId": body["analysisId"], "phase": body["phase"], "revisionScope": body["revisionScope"], "revision": body["revision"], "counts": body["counts"]}
 				if body["budget"] != nil {
 					last["budget"] = body["budget"]
 				}
@@ -521,7 +521,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 					return waitResult(false, last, projected)
 				}
 				data, _ := body["data"].(nextstep.Object)
-				last = nextstep.Object{"analysisId": body["analysisId"], "revision": body["revision"], "station": body["station"], "status": data["status"]}
+				last = nextstep.Object{"analysisId": body["analysisId"], "revisionScope": body["revisionScope"], "revision": body["revision"], "station": body["station"], "status": data["status"]}
 				if !machine && body["basisHash"] == ref.Version && projected["action"] == "WAIT_FOR_HUMAN" {
 					continue
 				}
@@ -544,7 +544,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				if !ok || body["analysisId"] != ref.Args["analysisId"] || body["basisHash"] == nil {
 					return stop("WAIT_RESOURCE_CHANGED")
 				}
-				last = nextstep.Object{"analysisId": body["analysisId"], "revision": body["revision"], "station": body["station"]}
+				last = nextstep.Object{"analysisId": body["analysisId"], "revisionScope": body["revisionScope"], "revision": body["revision"], "station": body["station"]}
 				if body["basisHash"] == ref.Version && body["station"] == "THS" {
 					continue
 				}

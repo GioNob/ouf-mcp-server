@@ -164,10 +164,15 @@ type View struct {
 
 func (v View) MarshalJSON() ([]byte, error) {
 	type plainView View
+	type scopedView struct {
+		plainView
+		RevisionScope string `json:"revisionScope"`
+	}
+	scoped := scopedView{plainView(v), "ANALYSIS"}
 	// The store omits task arguments and owner keys from views. Keep the
 	// legacy arguments:null field when serializing those projected tasks.
 	if !slices.ContainsFunc(v.Tasks, func(t Task) bool { return t.Predecessor != nil }) {
-		return json.Marshal(plainView(v))
+		return json.Marshal(scoped)
 	}
 	type pageTask struct {
 		Task
@@ -178,9 +183,9 @@ func (v View) MarshalJSON() ([]byte, error) {
 		tasks[n] = pageTask{Task: task, Predecessor: task.Predecessor}
 	}
 	return json.Marshal(struct {
-		plainView
+		scopedView
 		Tasks []pageTask `json:"tasks"`
-	}{plainView(v), tasks})
+	}{scoped, tasks})
 }
 
 type Plan struct {

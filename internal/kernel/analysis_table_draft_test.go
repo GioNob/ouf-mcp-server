@@ -374,7 +374,7 @@ func TestTableDraftPostgresPlanAndReplayRecordUsage(t *testing.T) {
 	id := analysis.BatchIDForVersion(scope, pin, mandateTestEpoch, 1)
 	for range 2 {
 		body := callBatchDecisionFixture(t, session, "source.analysis.plan", args, false)
-		if body["analysisId"] != id || body["phase"] != "ROW_CLASSES" || body["tableDraft"] == nil {
+		if body["analysisId"] != id || body["phase"] != "ROW_CLASSES" || body["tableDraft"] == nil || body["revisionScope"] != "TABLE_DRAFT" {
 			t.Fatal(body)
 		}
 	}
