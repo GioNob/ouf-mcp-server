@@ -258,7 +258,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.BatchMandate.Key":                    `BatchMandate`,
 	"analysis.BatchMandate.BoundView":              `BatchMandate`,
 	"analysis.BatchMandateError.Error":             `BatchMandateError Code Diagnosis`,
-	"analysis.BatchMandateError.Unwrap":            `BatchMandateError Denied Diagnosis`,
+	"analysis.BatchMandateError.Unwrap":            `Action BatchMandateError Denied Diagnosis`,
 	"analysis.attemptFailure":                      `Action BatchMandateError Decision Diagnosis`,
 	"analysis.mandateDecision":                     `Decision OwnerObservation ownerDecision`,
 	"analysis.BatchMandate.tableVersion":           `BatchMandate`,

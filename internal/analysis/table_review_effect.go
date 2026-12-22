@@ -541,11 +541,11 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		cap.OperationClass = "COMMAND"
 	}
 	if !ok {
-		return orchestration.Result{}, ErrUnavailable
+		return orchestration.Result{}, ErrSemanticBinding
 	}
 	var cost struct{ HardMaxResultBytes, HardMaxDistinctObjects, HardMaxElapsedMs int64 }
 	if json.Unmarshal(cap.BaseCostEnvelope, &cost) != nil || cost.HardMaxResultBytes < 1 || cost.HardMaxElapsedMs < 1 {
-		return orchestration.Result{}, ErrUnavailable
+		return orchestration.Result{}, ErrSemanticCost
 	}
 	var budgetProfile string
 	if tool == "semantic.proposal.read" && (args["reviewBatchId"] != nil || args["reviewContextRef"] != nil) {
@@ -608,6 +608,9 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		return orchestration.Result{Decision: gate, Observation: saved}, attemptFailure(gate, err)
 	}
 	result, err := w.Service.Call(ctx, invocation)
+	if tool == TableAssess && start.CSV == nil && result.Problem != nil && result.Problem.Status != 403 && result.Problem.Status != 401 {
+		historicalReadFailure = ErrUnavailable
+	}
 	result.Decision = orchestration.DecideAttempt(orchestration.AttemptEvent{
 		Operation: orchestration.ReadOwner, Result: result, Err: err, Clock: w.now,
 		TermsReceipt: w.termsReceipt && tool == "semantic.proposal.read",

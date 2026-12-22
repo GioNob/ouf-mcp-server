@@ -120,8 +120,8 @@ func (c Coordinator) csvAttempt(ctx context.Context, i orchestration.Identity, c
 		tool := map[string]string{csvOpen: "source.onboarding.create", csvReview: "source.onboarding.review.prepare", csvRead: "source.onboarding.read"}[id]
 		cap, ok := Find(c.Manifest, tool)
 		if !ok || cap.PublicationState != "ACTIVE" {
-			slog.WarnContext(ctx, ErrUnavailable.Error(), "capability", id, "route", binding, "status", 0, "correlationId", correlation)
-			return zero, ErrUnavailable
+			slog.WarnContext(ctx, ErrOnboardingBinding.Error(), "capability", id, "route", binding, "status", 0, "correlationId", correlation)
+			return zero, ErrOnboardingBinding
 		}
 		if cap.Owner != "onboarding" || cap.OperationClass != class || cap.CapabilityID != id || cap.RequiredAuthorization != id {
 			return zero, ErrScope

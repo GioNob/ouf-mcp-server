@@ -46,6 +46,11 @@ var ErrCSVClassNotOffered = errors.New("CSV_ROW_CLASS_NOT_OFFERED")
 var ErrCSVLocalTerm = errors.New("CSV_LOCAL_TERM_UNAVAILABLE")
 var ErrCSVClassReason = errors.New("CSV_ROW_CLASS_REASON_INVALID")
 var ErrCSVClassRepeated = errors.New("CSV_ROW_CLASS_SEARCH_REPEATED")
+var ErrAttemptStopped = errors.New("ANALYSIS_ATTEMPT_STOPPED_WITHOUT_DIAGNOSIS")
+var ErrPreviewBinding = errors.New("ANALYSIS_PREVIEW_NOT_ACTIVE")
+var ErrSemanticBinding = errors.New("ANALYSIS_SEMANTIC_BINDING_INVALID")
+var ErrSemanticCost = errors.New("ANALYSIS_SEMANTIC_COST_ENVELOPE_INVALID")
+var ErrOnboardingBinding = errors.New("ANALYSIS_ONBOARDING_TOOL_NOT_ACTIVE")
 var ErrUnavailable = orchestration.ErrCapabilityInactive
 var ErrFenced = errors.New("ANALYSIS_STALE_EXECUTION")
 
@@ -456,7 +461,7 @@ func SafeError(err error) string {
 		}
 		return "ANALYSIS_OPERATION_HELD"
 	}
-	for _, e := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired, ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrCSVClassNotOffered, ErrCSVClassReason, ErrCSVClassRepeated, ErrCSVLocalTerm, ErrCSVKeyExcluded, ErrCSVPropertyRepeated, ErrCSVNodeKey, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, orchestration.ErrOwnerReadRejected, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
+	for _, e := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired, ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrCSVClassNotOffered, ErrCSVClassReason, ErrCSVClassRepeated, ErrCSVLocalTerm, ErrCSVKeyExcluded, ErrCSVPropertyRepeated, ErrCSVNodeKey, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, orchestration.ErrOwnerReadRejected, ErrAttemptStopped, ErrPreviewBinding, ErrSemanticBinding, ErrSemanticCost, ErrOnboardingBinding, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
 		if errors.Is(err, e) {
 			return e.Error()
 		}

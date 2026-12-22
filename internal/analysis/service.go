@@ -116,7 +116,7 @@ func (c Coordinator) Epoch(ctx context.Context, i orchestration.Identity, unitRe
 func (c Coordinator) epochFor(ctx context.Context, i orchestration.Identity, tool string) (string, error) {
 	preview, ok := Find(c.Manifest, tool)
 	if !ok || preview.PublicationState != "ACTIVE" {
-		return "", ErrUnavailable
+		return "", ErrPreviewBinding
 	}
 	d, err := c.decision(ctx, i, preview)
 	return decisionEpoch(d), err

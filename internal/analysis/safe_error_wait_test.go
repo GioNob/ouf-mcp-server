@@ -18,8 +18,8 @@ func TestSafeErrorKeepsOwnerWaitTransient(t *testing.T) {
 		t.Fatal("fixture is not a wait", wait.Action())
 	}
 	err := fmt.Errorf("start: %w", &BatchMandateError{wait})
-	if !errors.Is(err, ErrUnavailable) {
-		t.Fatal("fixture no longer unwraps to the stable diagnosis")
+	if errors.Is(err, ErrUnavailable) {
+		t.Fatal("wait misclassified as inactive")
 	}
 	if code := SafeError(err); code != "ANALYSIS_CLOCK_UNVERIFIED" {
 		t.Fatal("an owner wait must keep its transient code", code)
