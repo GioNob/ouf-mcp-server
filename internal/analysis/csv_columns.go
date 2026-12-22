@@ -15,6 +15,9 @@ const (
 // role is the only classification of a CSV column. A verified property that
 // still needs THS approval is a property of the row, not a missing one.
 func (b *CSVBinding) role(d TableDisposition, field CSVField) csvColumnRole {
+	if d.NeedsMeaning() {
+		return csvNoProperty
+	}
 	if d.Kind == "EXCLUDE" {
 		return csvExcluded
 	}

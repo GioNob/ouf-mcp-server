@@ -133,6 +133,13 @@ func enableRowModel(s *Snapshot) error {
 				{"properties": object{"rowAction": object{"const": "VERIFY"}, "expectedRevision": revision}, "required": []string{"rowAction", "basisHash"}, "maxProperties": 5},
 			}
 			if RowModelV2Enabled() {
+				changes := props["decisions"].(object)["items"].(object)["oneOf"].([]any)
+				for _, change := range changes {
+					fields := change.(object)["properties"].(object)
+					if fields["assessRef"] != nil || fields["intent"] != nil {
+						fields["reason"] = object{"type": "string", "minLength": 1, "maxLength": 400, "pattern": `\S`}
+					}
+				}
 				reading, err := contracts.CSVReadingDocument(CSVLocalKeyEnabled())
 				if err != nil {
 					return err

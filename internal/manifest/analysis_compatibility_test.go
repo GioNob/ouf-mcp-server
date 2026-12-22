@@ -29,8 +29,25 @@ func TestCSVLocalManifest(t *testing.T) {
 			if sum == historical || !slices.Contains(AnalysisManifests(sum), historical) || AnalysisCSVWriteManifest(sum) != AnalysisCSVWriteManifest(historical) {
 				t.Fatal(sum)
 			}
-		} else if sum != historical {
+		} else if sum != "7e5e99531f11c79a86cdb67596c7b220cec0d9251a0e947fac5fdae4ca40b440" || !slices.Contains(AnalysisManifests(sum), historical) {
 			t.Fatal("disabled", sum)
+		}
+	}
+}
+
+func TestCSVMeaningPreviousPractice(t *testing.T) {
+	t.Setenv(RowModelSetting, "true")
+	t.Setenv(RowModelV2Setting, "true")
+	t.Setenv(CSVMissingTermsSetting, "true")
+	for local, prior := range map[string]string{"false": "4f7ab4c5170c28c1e2b5d53def999a7717bf24a9c8601d2c737e9ce05a6af3ea", "true": "0ea36a7adaeecf965740e84a3af2f0f7af4de57477fd6cea05e6e2c2c79fe3eb"} {
+		t.Setenv(CSVLocalKeySetting, local)
+		m, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, err := m.Checksum()
+		if err != nil || !slices.Contains(AnalysisManifests(sum), prior) {
+			t.Fatal(sum, err)
 		}
 	}
 }

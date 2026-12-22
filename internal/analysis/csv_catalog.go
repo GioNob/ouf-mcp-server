@@ -129,6 +129,9 @@ func (w TableWorkState) RepinCSV(item TableReviewItem, pin CSVPin) TableWorkStat
 		wanted := *pub
 		wanted.PublicationSetID = pin.Catalog.PublicationSetID
 		option.Publication = &wanted
+		if item.Disposition.ReasonCode == CSVMeaningChosen {
+			option.MeaningReason = item.Disposition.Reason
+		}
 	} else if option.RequestID == "" || option.CandidateID == "" {
 		return next
 	}

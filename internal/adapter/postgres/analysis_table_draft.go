@@ -193,7 +193,7 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 			return draft, err
 		}
 	}
-	rows, err := tx.Query(ctx, `select ordinal,name,metadata,disposition,`+tableSearchSQL+`,coalesce(work->>'discoveryBinding','')<>''
+	rows, err := tx.Query(ctx, `select ordinal,name,metadata,disposition,`+tableSearchSQL+`||jsonb_build_object('sources',case when disposition->>'reasonCode'='CSV_MEANING_LOOKUP' then work->'sources' end),coalesce(work->>'discoveryBinding','')<>''
  from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal>$2 order by ordinal limit $3`, draft.AnalysisID, after, limit)
 	if err != nil {
 		return draft, err
@@ -206,6 +206,7 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 		if err := row.Scan(&item.Ordinal, &item.Name, &metadata, &item.Disposition, &state, &requested); err != nil {
 			return item, err
 		}
+		item.OriginalIntent, item.Sources = metadata.Intent, state.Sources
 		item.DataType = metadata.DataType
 		item.Examples = metadata.Examples
 		if item.Examples == nil {
@@ -485,6 +486,10 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			draft.AnalysisID, ordinal).Scan(&disposition, &state, &name); err != nil {
 			return nil, err
 		}
+		meaning := disposition.NeedsMeaning()
+		if meaning && (disposition.ReasonCode != analysis.CSVMeaningRequired || strings.TrimSpace(c.Reason) == "" || len([]rune(c.Reason)) > 400 || c.Action != "ADOPT" && c.Action != "REFORMULATE" && c.Action != "EXCLUDE") {
+			return nil, analysis.ErrInvalid
+		}
 		if disposition.Kind == "GROUP" {
 			if c.Action != "REOPEN" || disposition.Group == nil {
 				return nil, analysis.ErrConflict
@@ -499,6 +504,14 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 		outcome := analysis.TableChangeOutcome{Ordinal: ordinal, Status: "RECORDED"}
 		switch c.Action {
 		case "ADOPT", "SELECT_ALTERNATIVE":
+			if meaning {
+				selected, ok := disposition.ChooseMeaning(state, draft.Terms, c, now)
+				if !ok {
+					return nil, analysis.ErrConflict
+				}
+				disposition = selected
+				break
+			}
 			if j := draft.Terms; j != nil && !j.Active() && manifest.CSVMissingTermsEnabled() {
 				var ok bool
 				if len(j.CatalogChoices()) > 0 {
@@ -588,6 +601,9 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 				targets[target] = true
 			}
 			disposition = analysis.TableDisposition{Kind: "EXCLUDE", ReasonCode: "EXCLUDED_BY_REVIEW", Reason: c.Reason, TargetOrdinals: c.TargetOrdinals}
+			if meaning {
+				disposition.ReasonCode = analysis.CSVMeaningExcluded
+			}
 		case "REOPEN":
 			disposition = analysis.TableDisposition{Kind: "OPEN", ReasonCode: "CHANGES_REQUESTED", Reason: c.Reason}
 		case "PROPOSE":
@@ -628,7 +644,7 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			}
 			due = &now
 			draft.Phase, draft.Due, draft.Counts.Pending = "DISCOVERY", now, draft.Counts.Pending+1
-			disposition = analysis.TableDisposition{Kind: "OPEN", ReasonCode: "EVIDENCE_PENDING"}
+			disposition = analysis.TableDisposition{Kind: "OPEN", ReasonCode: "EVIDENCE_PENDING", Reason: c.Reason}
 		default:
 			return nil, analysis.ErrInvalid
 		}

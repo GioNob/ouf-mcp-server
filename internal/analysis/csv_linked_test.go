@@ -176,7 +176,7 @@ func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
 			// The wider discovery found nothing else.
 			res.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE", Alternatives: state.Assessments}
 		}
-		items[n].Search, items[n].Disposition, items[n].InvalidCount = state, res.Disposition, new(int64)
+		items[n].Search, items[n].Disposition, items[n].InvalidCount = state, matchingLabel(t, d, items[n].Name, res.Disposition, state.Sources), new(int64)
 	}
 	run.store = &liveStore{draft: d, items: items}
 	run.cmd = &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: linkedPlan(w, items, "[]")}
@@ -643,6 +643,7 @@ func TestCSVReformulationKeepsUnverifiableTermOutAtSamePin(t *testing.T) {
 	}
 	raw, _ := json.Marshal(liveAssessment(w.root, alt.SemanticID, r.active))
 	item.Disposition = tableAssessResult(job, TableWorkItem{Ordinal: item.Ordinal, State: state}, raw, now).Disposition
+	item.Disposition = matchingLabel(t, d, item.Name, item.Disposition, state.Sources)
 	if item.Disposition.Kind != "PUBLISHED" {
 		t.Fatal(item.Disposition.Kind)
 	}

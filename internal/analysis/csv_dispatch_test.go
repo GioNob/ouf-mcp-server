@@ -270,7 +270,7 @@ func TestCSVWorkerClassAndAssessment(t *testing.T) {
 	}
 	assessment := csvObject{"verdict": "FIT", "assessRef": uuid.NewString(), "bindingHash": strings.Repeat("f", 64), "expiresAt": now.Add(time.Hour), "evidence": []any{csvObject{"code": "IDENTITY_TRANSFORM", "ordinal": 0, "details": csvObject{"version": 1}}}, "gaps": []any{}, "reasonCodes": []string{}}
 	res = run(col, assessment)
-	if res.Disposition.Kind != "PUBLISHED" || res.Disposition.Preferred.Origin.TermRef != pub.RevisionID {
+	if res.Disposition.ReasonCode != CSVMeaningLookup || res.Disposition.Preferred.Origin.TermRef != pub.RevisionID {
 		t.Fatal("assessment", res.BlockCode)
 	}
 	if res.State.AssessmentPending || !store.recorded.Columns[0].State.AssessmentPending {

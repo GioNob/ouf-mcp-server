@@ -130,7 +130,7 @@ func TestCSVSearchPublishedBeforeDiscovery(t *testing.T) {
 	job.Columns[0].State = found.State
 	fit, _ := json.Marshal(TableAssessment{Verdict: "FIT", AssessRef: "urn:assessment:0", BindingHash: strings.Repeat("c", 64), ExpiresAt: now.Add(time.Hour), Evidence: []json.RawMessage{json.RawMessage(`"verified-range"`)}})
 	checked := tableAssessResult(job, job.Columns[0], fit, now)
-	items[0].Disposition, items[0].Search = checked.Disposition, checked.State
+	items[0].Disposition, items[0].Search = matchingLabel(t, d, items[0].Name, checked.Disposition, checked.State.Sources), checked.State
 	if _, err := BuildCSV(d, items, reading, nil); err != nil {
 		t.Fatal("new result cannot be proposed", err)
 	}

@@ -585,6 +585,9 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 		return BatchBlock(BatchUnavailable)
 	}
 	if d.Phase != "CLASS_CHOICE" && d.RowClass.ClassRef != "" {
+		if step := e.CSVMeaningDecision(d); step != nil {
+			return step
+		}
 		if len(d.CSVReviewColumns) > 0 {
 			var ordinals []int
 			var names []string

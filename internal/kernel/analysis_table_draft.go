@@ -83,6 +83,9 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 			if len(d.Items) == 0 {
 				return engine.BatchPageNext(tableReadArgs(d.AnalysisID), false)
 			}
+			if step := engine.CSVMeaningDecision(d); step != nil {
+				return step
+			}
 			if d.Terms != nil && !d.Terms.Active() && (d.Terms.Command.ExpectedRevision == d.Revision || d.Terms.Search != nil || d.Terms.Reason == "CSV_TERM_PROOF_REQUIRED") {
 				return engine.CSVTermAlternatives(d)
 			}
@@ -314,6 +317,14 @@ func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor 
 		return false
 	}
 	for _, item := range rows[:min(limit, len(rows))] {
+		// The choice list already carries every selectable reference. Keep
+		// full assessment evidence in TABLE_DETAIL, outside the decision page.
+		if item.Disposition.ReasonCode == analysis.CSVMeaningRequired {
+			item.Disposition.Preferred = nil
+			item.Disposition.Alternatives = nil
+			item.EvidenceRefs = []string{}
+			item.Truncated = true
+		}
 		minimalItem := false
 		for attempt := 0; ; attempt++ {
 			previous := d.NextCursor
@@ -333,7 +344,15 @@ func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor 
 			case compactHead():
 			case !minimalItem:
 				minimalItem = true
-				item.Disposition = analysis.TableDisposition{Kind: item.Disposition.Kind}
+				item.Disposition = analysis.TableDisposition{Kind: item.Disposition.Kind, ReasonCode: item.Disposition.ReasonCode, MeaningOptions: slices.Clone(item.Disposition.MeaningOptions)}
+				for n := range item.Disposition.MeaningOptions {
+					o := &item.Disposition.MeaningOptions[n]
+					o.AssessRef = analysis.MeaningHandle(o.AssessRef)
+					o.TermRef = batchTextPrefix(o.TermRef, 48)
+					o.Label = batchTextPrefix(o.Label, 20)
+					o.Definition = batchTextPrefix(o.Definition, 24)
+					o.Truncated = true
+				}
 				item.EvidenceRefs = []string{}
 			default:
 				return d, analysis.ErrCapacity
@@ -380,6 +399,11 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	if d, err = c.CheckCSVRowRanges(ctx, i, s.manifestChecksum, d); err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
+	if view == tableDraftView && d.Start.Mandate.State == "ACTIVE" && time.Now().UnixMilli() < d.Start.Mandate.BoundView().ExpiresAtMs {
+		if d, err = c.CheckCSVMeanings(ctx, i, s.manifestChecksum, d); err != nil {
+			return s.tableMCPError(ctx, id, err)
+		}
+	}
 	if d.Start.CSV != nil && d.Phase == "DRAFT" && d.CSVState != "" && view == "STATUS" {
 		return s.csvStation(ctx, c, i, d.Start, nil, nil)
 	}
@@ -401,7 +425,7 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	}
 	termsCorrection := manifest.CSVMissingTermsEnabled() && j != nil && !j.Active()
 	reviewCorrection := d.Start.CSV != nil && d.CSVState == "CHANGES_REQUESTED"
-	if limit > 0 && len(d.Items) <= limit && d.Phase == "DRAFT" && (termsCorrection || reviewCorrection) {
+	if limit > 0 && len(d.Items) <= limit && d.Phase == "DRAFT" && (termsCorrection || reviewCorrection) && !slices.ContainsFunc(d.Items, func(item analysis.TableItem) bool { return item.Disposition.NeedsMeaning() }) {
 		csv, ok := c.Store.(analysis.CSVStore)
 		if !ok {
 			return batchUnavailable(id)
@@ -431,6 +455,11 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 		d.ProposalKey = s.engine(ctx).CSVPlanKey(d)
 	}
 	pageNext := func(p analysis.TableDraft) nextstep.Object {
+		if next["reasonCode"] == analysis.CSVMeaningRequired {
+			if step := s.engine(ctx).CSVMeaningDecision(p); step != nil {
+				return step
+			}
+		}
 		if p.Start.CSV == nil || p.NextCursor == "" {
 			return next
 		}

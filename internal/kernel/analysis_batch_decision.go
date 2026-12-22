@@ -72,10 +72,10 @@ func validBatchDecisionEnvelope(args nextstep.Object, raw []byte) bool {
 				if !analysis.ValidTableReference(value) {
 					return false
 				}
-				fields = []string{"assessRef"}
+				fields = []string{"assessRef", "reason"}
 			}
 		case "REFORMULATE":
-			fields = []string{"intent"}
+			fields = []string{"intent", "reason"}
 		case "EXCLUDE":
 			fields = []string{"reason"}
 		case "PROPOSE":
