@@ -577,6 +577,9 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					}
 					s, _, _, _ := csvSearchFixture(t)
 					bound = context.WithValue(bound, identityKey{}, requestIdentity{Identity: identity})
+					if scenario == "excluded" {
+						testCSVKeyOffers(t, s, bound, coordinator, identity, store, cmd)
+					}
 					result := s.csvStation(bound, coordinator, identity, start, &cmd, nil)
 					step := result.Meta[batchNextMeta].(nextstep.Object)
 					opts, _ := step["alternatives"].([]nextstep.Object)
@@ -615,6 +618,26 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					leaf := model.Plan.Leaves[1]
 					if leaf.Field != item.Name || leaf.Target["role"] != "LOCAL_KEY" || leaf.DataAccessLabel != "RESTRICTED" || !strings.Contains(leaf.Reason, item.Disposition.Reason) {
 						t.Fatal(leaf)
+					}
+					prev := *store.head
+					prev.State, prev.Feedback = "CHANGES_REQUESTED", first.Feedback
+					if scenario == "excluded" {
+						store.head = &prev
+						cmd.CommandKey, cmd.ExpectedRevision = uuid.NewString(), store.draft.Revision
+						t.Run("previous-local", func(t *testing.T) {
+							testCSVKeyOffers(t, s, bound, coordinator, identity, store, cmd)
+						})
+					}
+					t.Setenv(manifest.CSVMissingTermsSetting, "true")
+					var reading analysis.CSVReading
+					encoded, _ := json.Marshal(input["csvPlan"])
+					if err := json.Unmarshal(encoded, &reading); err != nil {
+						t.Fatal(err)
+					}
+					reading.Fields = map[string]analysis.CSVField{item.Name: {Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}}
+					prev.Reading = &reading
+					if got := store.draft.WithCSVReviewCorrection(store.items, prev); got.CSVPlan != nil || len(got.CSVReviewColumns) != 1 {
+						t.Error("unchanged excluded local key treated as corrected")
 					}
 					return
 				}

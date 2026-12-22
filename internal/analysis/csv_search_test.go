@@ -23,7 +23,7 @@ func TestCSVSearchEffectiveProperty(t *testing.T) {
 		t.Fatal(err)
 	}
 	var key CSVKeyPropertyError
-	key.searchOptions(d, items)
+	key.searchOptions(d, items, nil)
 	if !key.Search.HasProperty || len(key.Search.Open) != 0 {
 		t.Fatal(key.Search)
 	}

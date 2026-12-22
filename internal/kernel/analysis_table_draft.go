@@ -211,7 +211,21 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 	return out
 }
 
+// Preview approval alone cannot authorize a CSV sample. D-169 starts every
+// leaf restricted and the draft carries no verified THS opening.
+func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.TableItem {
+	if d.Start.CSV != nil || item.Disposition.Kind == "EXCLUDE" ||
+		(item.AccessLabel != "OPEN" && item.AccessLabel != "ANONYMOUS") || item.Examples == nil {
+		item.Examples = []json.RawMessage{}
+	}
+	return item
+}
+
 func projectTableDraft(d analysis.TableDraft) any {
+	d.Items = slices.Clone(d.Items)
+	for n, item := range d.Items {
+		d.Items[n] = projectTableItem(d, item)
+	}
 	type draftFields analysis.TableDraft
 	return struct {
 		draftFields
@@ -519,7 +533,7 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 		if len(d.Items) != 1 || d.Items[0].Ordinal != ordinal {
 			return batchReadFailure(id, analysis.ErrInvalid)
 		}
-		value = d.Items[0]
+		value = projectTableItem(d, d.Items[0])
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {

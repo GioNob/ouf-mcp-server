@@ -209,10 +209,7 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 		item.OriginalIntent, item.Sources = metadata.Intent, state.Sources
 		item.RejectedMeanings = state.RejectedMeanings
 		item.DataType = metadata.DataType
-		item.Examples = metadata.Examples
-		if item.Examples == nil {
-			item.Examples = []json.RawMessage{}
-		}
+		item.AccessLabel, item.Examples = metadata.AccessLabel, metadata.Examples
 		item.RemainingAttempts = max(0, analysis.MaxColumnReformulations-state.Reformulations)
 		if state.Reformulations == 0 && !requested {
 			item.RemainingAttempts = analysis.MaxColumnReformulations + 1

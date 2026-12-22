@@ -10,8 +10,41 @@ import (
 // AllowsTableChanges applies the field perimeter of the current review.
 // The store calls it while holding the same draft lock as the command.
 func (r CSVRevision) AllowsTableChanges(choice *TableClassChoice, changes []TableChange) bool {
-	if r.State != "CHANGES_REQUESTED" {
+	scope := r.tableScope()
+	if scope == nil {
 		return true
+	}
+	if scope.ordinals == nil || choice != nil && !scope.grain {
+		return false
+	}
+	for _, change := range changes {
+		if change.Ordinal == nil {
+			if !scope.grain || change.Action != "SELECT_ROW_CLASS" {
+				return false
+			}
+			continue
+		}
+		// Reopening a group may change every member.
+		if !scope.allows(*change.Ordinal) || change.Action == "REOPEN" || len(change.TargetOrdinals) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// Compile the same perimeter once for all columns in a snapshot.
+type csvReviewScope struct {
+	grain    bool
+	ordinals map[int]bool
+}
+
+func (s *csvReviewScope) allows(n int) bool {
+	return s == nil || s.ordinals[n]
+}
+
+func (r CSVRevision) tableScope() *csvReviewScope {
+	if r.State != "CHANGES_REQUESTED" {
+		return nil
 	}
 	fields := map[string]bool{}
 	other := false
@@ -23,37 +56,25 @@ func (r CSVRevision) AllowsTableChanges(choice *TableClassChoice, changes []Tabl
 		}
 	}
 	if len(fields) == 0 {
-		return true
-	}
-	if choice != nil && !other {
-		return false
+		return nil
 	}
 	var basis struct{ Plan struct{ Leaves []RowLeaf } }
 	if json.Unmarshal(r.Basis, &basis) != nil {
-		return false
+		return &csvReviewScope{}
 	}
-	for _, change := range changes {
-		if change.Ordinal == nil {
-			if !other || change.Action != "SELECT_ROW_CLASS" {
-				return false
-			}
-			continue
-		}
-		n := *change.Ordinal
-		if n < 0 || n >= len(basis.Plan.Leaves) || !fields[basis.Plan.Leaves[n].Field] {
-			return false
-		}
-		// Reopening a group may change every member.
-		if change.Action == "REOPEN" || len(change.TargetOrdinals) > 0 {
-			return false
+	scope := &csvReviewScope{grain: other, ordinals: map[int]bool{}}
+	for n, leaf := range basis.Plan.Leaves {
+		if fields[leaf.Field] {
+			scope.ordinals[n] = true
 		}
 	}
-	return true
+	return scope
 }
 
 // Keep the owner revision and its feedback while the table draft changes.
 // The original plan can be reused after the indicated properties change.
 func (d TableDraft) WithCSVReviewCorrection(items []TableReviewItem, previous CSVRevision) TableDraft {
+	d.reviewScope = previous.tableScope()
 	if previous.State != "CHANGES_REQUESTED" {
 		return d
 	}
@@ -84,11 +105,12 @@ func (d TableDraft) WithCSVReviewCorrection(items []TableReviewItem, previous CS
 		// A local key can already have a catalog match. Reusing the
 		// reading would keep the local key, regardless of that match.
 		changedProperty := old.Target["role"] != "LOCAL_KEY" && role.hasProperty() && term != "" && term != old.Target["propertyIri"]
-		if item.Disposition.Kind == "EXCLUDE" && old.Action == "INCLUDE" || changedProperty {
+		changedExclusion := role == csvExcluded && old.Action == "INCLUDE" && old.Target["role"] != "LOCAL_KEY"
+		if changedExclusion || changedProperty {
 			continue
 		}
 		reuse = false
-		if item.Search.RemainingSearches(time.Now()) > 0 {
+		if d.reviewScope.allows(item.Ordinal) && item.Search.RemainingSearches(time.Now()) > 0 {
 			d.CSVReviewColumns = append(d.CSVReviewColumns, CSVColumnRef{item.Ordinal, item.Name})
 		}
 	}

@@ -271,6 +271,9 @@ func TestCSVSearchPageCombinations(t *testing.T) {
 								}
 								if !exhausted && (a <= 1 || b <= 1) {
 									args := opt["arguments"].(nextstep.Object)
+									if opt["action"] != "WAIT_FOR_HUMAN" {
+										t.Fatal("incomplete search", opt)
+									}
 									for _, change := range args["decisions"].([]any) {
 										change.(nextstep.Object)["intent"] = "nuova ricerca"
 									}
@@ -302,7 +305,7 @@ func TestCSVReviewCompactPage(t *testing.T) {
 	for n := range 8 {
 		name := fmt.Sprintf("%d%s", n, strings.Repeat("&", 24))
 		item := analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: analysis.TableDisposition{Kind: "EXCLUDE", Reason: "Uso interno"}}
-		leaf := analysis.RowLeaf{Action: "EXCLUDE"}
+		leaf := analysis.RowLeaf{Field: name, Action: "EXCLUDE"}
 		if n == 0 {
 			// A catalog match can coexist with an explicit local key.
 			item.Disposition = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &analysis.PublishedMatch{SemanticID: "urn:fixture:Codice", SemanticVersion: "1", RevisionID: uuid.NewString()}}
@@ -371,7 +374,7 @@ func TestCSVCorrectionSchemas(t *testing.T) {
 						change["assessRef"] = "urn:fit"
 					}
 				}
-				if change["action"] == "REFORMULATE" && (o["intentHint"] != nil || o["action"] == "WAIT_FOR_HUMAN") {
+				if change["action"] == "REFORMULATE" && o["action"] == "WAIT_FOR_HUMAN" {
 					change["intent"] = "riferimento"
 				}
 			}
@@ -410,6 +413,9 @@ func TestCSVCorrectionSchemas(t *testing.T) {
 	d.Items = nil
 	d.CSVReviewColumns = cols
 	d.ProposalKey = uuid.NewString()
+	// Without a publishable property the server would refuse the plan.
+	check(e.CSVDecision(d), 1)
+	d.CSVPrevious.HasProperty = true
 	review := e.CSVDecision(d)
 	check(review, 2)
 	if opts := review["alternatives"].([]nextstep.Object); len(opts) == 2 {
@@ -424,4 +430,99 @@ func TestCSVCorrectionSchemas(t *testing.T) {
 	check(e.CSVDecision(d), 2)
 	d.CSVPlan = &plan
 	check(e.CSVDecision(d), 1)
+}
+
+func TestCSVStoredExamples(t *testing.T) {
+	s, ctx, i, store := csvSearchFixture(t)
+	for _, label := range []string{"OPEN", "ANONYMOUS", "RESTRICTED", "PERSONAL", ""} {
+		item := analysis.TableItem{AccessLabel: label, Examples: []json.RawMessage{json.RawMessage(`"sample"`)}}
+		got := projectTableItem(analysis.TableDraft{}, item)
+		if got.Examples == nil || (len(got.Examples) > 0) != (label == "OPEN" || label == "ANONYMOUS") {
+			t.Errorf("unexpected preview visibility for %q", label)
+		}
+		item.Disposition.Kind = "EXCLUDE"
+		if len(projectTableItem(analysis.TableDraft{}, item).Examples) != 0 {
+			t.Error("excluded preview")
+		}
+	}
+	for _, kind := range []string{"OPEN", "EXCLUDE", "PUBLISHED"} {
+		d := store.draft
+		d.Items = []analysis.TableItem{{AccessLabel: "OPEN", Name: "id", Examples: []json.RawMessage{json.RawMessage(`"private"`)}, Disposition: analysis.TableDisposition{Kind: kind}}}
+		c := analysis.Coordinator{Store: tableReadFixture{draft: d}}
+		draft := s.readTableMCP(ctx, c, i, d.AnalysisID, tableDraftView, "")
+		detail := s.readTableDetail(ctx, c, i, d.AnalysisID, 0, "")
+		raw, _ := json.Marshal(draft.StructuredContent)
+		fragment := detail.StructuredContent.(nextstep.Object)["tableDetail"].(nextstep.Object)["text"].(string)
+		for view, body := range map[string]string{tableDraftView: string(raw), tableDetailView: fragment} {
+			if strings.Contains(body, "private") || !strings.Contains(body, `"examples":[]`) {
+				t.Errorf("%s %s did not suppress saved examples", view, kind)
+			}
+		}
+	}
+}
+
+func testCSVKeyOffers(t *testing.T, s *workflowServer, ctx context.Context, c analysis.Coordinator, i orchestration.Identity, store *csvStore, cmd analysis.CSVCommand) {
+	item := &store.items[1]
+	saved, head := *item, store.head
+	defer func() { *item, store.head = saved, head }()
+	for _, kind := range []string{"EXCLUDE", "OPEN", "CANDIDATE"} {
+		for _, used := range []int{0, 3, analysis.MaxColumnReformulations} {
+			for _, target := range []string{item.Name, store.items[0].Name} {
+				t.Run(fmt.Sprintf("%s/%d/%s", kind, used, target), func(t *testing.T) {
+					*item = saved
+					item.Disposition.Kind = kind
+					item.Search.Reformulations = used
+					if used >= 3 {
+						item.Search.SearchedIntents = []string{"identificativo", "codice identificativo", "identifier"}
+					}
+					prev := *head
+					prev.Feedback = []analysis.CSVFeedback{{Section: "FIELD", Target: target, Comment: "Verifica."}}
+					store.head = &prev
+					_, err := c.CSVStep(ctx, i, store.draft.Start, &cmd)
+					key, ok := err.(*analysis.CSVKeyPropertyError)
+					if !ok {
+						t.Fatal(err)
+					}
+					step := s.engine(ctx).CSVKeyDecision(cmd, key, false)
+					found := false
+					for _, opt := range step["alternatives"].([]nextstep.Object) {
+						args, _ := opt["arguments"].(nextstep.Object)
+						if opt["action"] == "CALL_TOOL" && !s.valid(opt["tool"].(string), args) {
+							t.Error("invalid call", opt)
+						}
+						var command struct {
+							Choice  *analysis.TableClassChoice `json:"rowClassChoice"`
+							Changes []analysis.TableChange     `json:"decisions"`
+						}
+						raw, _ := json.Marshal(args)
+						if err := json.Unmarshal(raw, &command); err != nil {
+							t.Fatal(err)
+						}
+						if !prev.AllowsTableChanges(command.Choice, command.Changes) {
+							t.Error("outside review", opt)
+						}
+						if args["decisions"] != nil {
+							found = true
+							if len(command.Changes) == 0 {
+								t.Fatal("missing decisions")
+							}
+							for _, change := range command.Changes {
+								if change.Ordinal == nil || *change.Ordinal != item.Ordinal || change.Action != "REFORMULATE" {
+									t.Fatal("wrong search target", change)
+								}
+								outcome := analysis.TableChangeOutcome{Status: "RECORDED"}
+								item.Search.CSVReformulate(item.Name, change.Intent, time.Now(), &outcome)
+								if opt["action"] == "CALL_TOOL" && outcome.Status != "RECORDED" {
+									t.Error("unavailable intent", change)
+								}
+							}
+						}
+					}
+					if found != (target == item.Name && used < analysis.MaxColumnReformulations) {
+						t.Error("unexpected search availability", found)
+					}
+				})
+			}
+		}
+	}
 }
