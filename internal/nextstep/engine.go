@@ -411,12 +411,6 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 	if !failed && c.ToolName == "ouf.operations.summary" && obs["updates"] != nil && e.Valid != nil && e.Valid("ouf.operations.updates.list", Object{}) {
 		offerUpdates(next)
 	}
-	if next["reasonCode"] == "UPDATE_RECONCILE" {
-		// The failed write's backoff belongs to prepare. Check the independent
-		// read against its own saved observation and admission window.
-		e.Observed = orchestration.OwnerObservation{}
-		obs = nil
-	}
 	if !failed && c.ToolName == "urban.object.search" {
 		next = e.apiSearchNext(input, owner, next)
 	}
@@ -684,8 +678,25 @@ func (e Engine) blockedRule(r manifest.Rule, obs, input Object) Object {
 }
 
 func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, obs Object, failed bool) Object {
-	if c.ToolName == "ouf.operations.updates.review.prepare" && (failed || obs["reconcile"] == true) && e.Valid != nil && e.Valid(policy.Read, Object{"noticeId": input["noticeId"]}) {
-		return call("CALL_TOOL", "UPDATE_RECONCILE", "ouf.operations.updates.read", Object{"noticeId": input["noticeId"]})
+	updateRecovery := func(command Object, offer bool) Object {
+		state, delay, block := e.updateRecovery(command, failed)
+		if block != nil {
+			return block
+		}
+		if offer && state == updateReadNow {
+			return nil
+		}
+		args := Object{"noticeId": command["noticeId"]}
+		if state == updateReadLater {
+			n := call("POLL", "UPDATE_RECONCILE", "ouf.operations.updates.read", args)
+			n["pollAfterSeconds"] = delay
+			n["terminalStates"] = []string{"IN_REVIEW", "BLOCKED", "SUPERSEDED"}
+			return n
+		}
+		return call("CALL_TOOL", "UPDATE_RECONCILE", "ouf.operations.updates.read", args)
+	}
+	if c.ToolName == orchestration.UpdatePrepare && (failed || obs["reconcile"] == true) {
+		return updateRecovery(input, false)
 	}
 	if c.ToolName == apiNotices && !failed {
 		return e.apiNoticePage(input, obs)
@@ -806,6 +817,11 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			return s
 		}
 		args := e.project(r, obs, input)
+		if r.Tool == orchestration.UpdatePrepare {
+			if guard := updateRecovery(args, true); guard != nil {
+				return guard
+			}
+		}
 		if c.ToolName == "source.analysis.plan" && r.Reason == "ANALYSIS_NEXT_PAGE" {
 			tasks, _ := obs["tasks"].([]any)
 			if len(tasks) > AnalysisPlanPageSize {

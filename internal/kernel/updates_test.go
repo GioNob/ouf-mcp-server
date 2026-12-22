@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -18,6 +19,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+type updateAdmission struct{ statusAdmission }
+
+func (*updateAdmission) UpdateAttempts(context.Context, orchestration.Identity, string) (orchestration.OwnerObservation, error) {
+	return orchestration.OwnerObservation{}, nil
+}
 
 func updateSession(t *testing.T, upstream *httptest.Server, scopes string) *mcp.ClientSession {
 	t.Helper()
@@ -38,7 +45,7 @@ func updateSession(t *testing.T, upstream *httptest.Server, scopes string) *mcp.
 			m.Capabilities[i].PublicationState = "ACTIVE"
 		}
 	}
-	svc := &orchestration.Service{Admission: &statusAdmission{}, Auth: analysisSDKAuth{}, Gateway: g, FingerprintKey: make([]byte, 32)}
+	svc := &orchestration.Service{Admission: &updateAdmission{}, Auth: analysisSDKAuth{}, Gateway: g, FingerprintKey: make([]byte, 32)}
 	h, err := handlerWithManifest(slog.Default(), svc, nil, false, "", m)
 	if err != nil {
 		t.Fatal(err)
@@ -62,6 +69,7 @@ func TestUpdateRail(t *testing.T) {
 	id, challenge := uuid.NewString(), uuid.NewString()
 	var stage atomic.Int32
 	var down atomic.Bool
+	var refusal atomic.Int32
 	var commands, calls atomic.Int32
 	until := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -84,6 +92,13 @@ func TestUpdateRail(t *testing.T) {
 			json.NewEncoder(w).Encode(railObject{"notices": []any{row}, "partial": false, "hasMore": false})
 			return
 		case updatePrepare:
+			if status := refusal.Load(); status != 0 {
+				w.WriteHeader(int(status))
+				if status == 503 {
+					json.NewEncoder(w).Encode(railObject{"retryAfterSeconds": 30})
+				}
+				return
+			}
 			if down.Load() {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
@@ -176,11 +191,29 @@ func TestUpdateRail(t *testing.T) {
 	if repeat["arguments"].(railObject)["commandKey"] == next["arguments"].(railObject)["commandKey"] {
 		t.Error("reused command key")
 	}
+	for _, tc := range []struct {
+		status int32
+		action string
+	}{{403, "BLOCKED"}, {409, "CALL_TOOL"}, {503, "POLL"}} {
+		refusal.Store(tc.status)
+		n := invokeTool(admin, updatePrepare, next["arguments"], true)
+		if n["action"] != tc.action || tc.status == 503 && n["pollAfterSeconds"].(float64) < 30 {
+			t.Error(tc.status, n)
+		}
+		if tc.status == 409 && n["tool"] != updateRead {
+			t.Error(n)
+		}
+		next = invokeTool(admin, updateRead, readArgs, false)
+	}
+	refusal.Store(0)
 	down.Store(true)
 	failedArgs := next["arguments"].(railObject)
 	next = invokeTool(admin, updatePrepare, failedArgs, true)
 	down.Store(false)
-	next = follow(updateRead)
+	if next["action"] != "POLL" {
+		t.Fatal(next)
+	}
+	next = follow("ouf.wait")
 	if next["arguments"].(railObject)["commandKey"] == failedArgs["commandKey"] {
 		t.Fatal("replayed failed prepare")
 	}

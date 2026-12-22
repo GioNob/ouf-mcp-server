@@ -60,3 +60,15 @@ func TestOwnerDueLatestBoundSurvivesReceiptReplay(t *testing.T) {
 		t.Fatal("invalid receipt shortened to a known bound")
 	}
 }
+
+func TestUpdateAttemptSelector(t *testing.T) {
+	selector := func(args string) string {
+		return observationSelector(make([]byte, 32), UpdatePrepare, "COMMAND", []byte(args))
+	}
+	first := selector(`{"noticeId":"n","expectedRevision":1,"commandKey":"a"}`)
+	if first == "" || first != selector(`{"noticeId":"n","expectedRevision":1,"commandKey":"b"}`) ||
+		first == selector(`{"noticeId":"n","expectedRevision":2,"commandKey":"b"}`) ||
+		first == selector(`{"noticeId":"m","expectedRevision":1,"commandKey":"b"}`) {
+		t.Fatal("attempt history must follow the notice revision across offers")
+	}
+}

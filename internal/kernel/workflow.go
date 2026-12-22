@@ -405,7 +405,7 @@ func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
 			return orchestration.OwnerObservation{}, nil
 		}
 		c := s.tools[tool].capability
-		if c.OperationClass != "READ" && c.OperationClass != "SEARCH" {
+		if tool != updatePrepare && c.OperationClass != "READ" && c.OperationClass != "SEARCH" {
 			return orchestration.OwnerObservation{}, nil
 		}
 		identity, _ := ctx.Value(identityKey{}).(requestIdentity)
