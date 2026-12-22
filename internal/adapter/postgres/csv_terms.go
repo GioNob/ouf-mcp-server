@@ -69,13 +69,14 @@ func (s *Store) SaveCSVTerms(ctx context.Context, scope analysis.Scope, sum stri
 			if !j.NeedsTerm(item) {
 				continue
 			}
-			if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3,work=work-ARRAY['stage','requestId','requestHash','discoveryBinding','completedCount','ownerEnd','options','assessments','sources','assessmentPending','assessmentRevision','assessmentDigest'] where analysis_id=$1 and ordinal=$2`, id, item.Ordinal, item.Disposition); err != nil {
+			if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3,work=(work-ARRAY['stage','requestId','requestHash','discoveryBinding','completedCount','ownerEnd','options','assessments','sources','assessmentPending','assessmentRevision','assessmentDigest']) || jsonb_build_object('meaningOrigin',$4::jsonb) where analysis_id=$1 and ordinal=$2`, id, item.Ordinal, item.Disposition, item.Search.MeaningOrigin); err != nil {
 				return err
 			}
 		}
 		j.Refreshed, j.Linked = nil, nil
 	}
-	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set csv_terms=$2,row_class=$3,catalog_hash=$4 where analysis_id=$1`, id, j, head.RowClass, head.CatalogHash)
+	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set csv_terms=$2,row_class=$3,catalog_hash=$4,
+ semantic_required=case when $5 then (select count(*) from ouf_mcp.analysis_table_item where analysis_id=$1 and disposition->>'kind' in ('CANDIDATE','PROPOSE')) else semantic_required end where analysis_id=$1`, id, j, head.RowClass, head.CatalogHash, j.Installs(head.Terms))
 	if err != nil {
 		return err
 	}

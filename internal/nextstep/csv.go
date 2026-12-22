@@ -857,6 +857,9 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		if j.Reason == "NO_FIT_CANDIDATE" {
 			step["userMessage"] = "Alcune colonne non hanno una proprietà adatta. Le rileggo per decidere in una volta sola."
 		}
+		if j.Reason == analysis.CSVMeaningLookup {
+			step["userMessage"] = "Rileggo le definizioni delle colonne prima di proporre il piano."
+		}
 		if j.Reason == analysis.CSVLinkedChoice {
 			step["userMessage"] = "Ho verificato più interpretazioni. Rileggo le definizioni per chiarire il significato della colonna."
 		}

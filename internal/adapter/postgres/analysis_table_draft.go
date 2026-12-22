@@ -149,7 +149,7 @@ func readTableHead(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, rev
 }
 
 const tableSearchSQL = `jsonb_build_object('intent',work->'intent','reformulations',work->'reformulations','attempts',work->'attempts',
- 'started',work->'started','searchCatalog',work->'searchCatalog','publishedSearch',work->'publishedSearch','searchedIntents',work->'searchedIntents')`
+ 'started',work->'started','meaningOrigin',work->'meaningOrigin','rejectedMeanings',work->'rejectedMeanings','searchCatalog',work->'searchCatalog','publishedSearch',work->'publishedSearch','searchedIntents',work->'searchedIntents')`
 
 func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, review, checksum string, after, limit int, revision int64) (analysis.TableDraft, error) {
 	if !scope.Valid() || after < -1 || after >= 1024 || limit < 0 || limit > analysis.BatchMaxItems+1 {
@@ -495,7 +495,7 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			draft.AnalysisID, ordinal).Scan(&disposition, &state, &name); err != nil {
 			return nil, err
 		}
-		meaning := disposition.NeedsMeaning()
+		meaning := draft.Start.CSV != nil && disposition.NeedsMeaning()
 		if meaning && (disposition.ReasonCode != analysis.CSVMeaningRequired || strings.TrimSpace(c.Reason) == "" || len([]rune(c.Reason)) > 400 || c.Action != "ADOPT" && c.Action != "REFORMULATE" && c.Action != "EXCLUDE") {
 			return nil, analysis.ErrInvalid
 		}
@@ -584,6 +584,14 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 				}
 				break
 			}
+			if draft.Start.CSV != nil {
+				selected, ok := (analysis.CSVTerms{}).SelectFIT(state, ordinal, c.AssessRef, now)
+				if !ok {
+					return nil, analysis.ErrConflict
+				}
+				disposition = selected
+				break
+			}
 			options := make([]analysis.TableCandidate, 0, len(state.Assessments))
 			for _, a := range state.Assessments {
 				if a.AssessRef != c.AssessRef {
@@ -592,7 +600,7 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			}
 			disposition = analysis.TableDisposition{Kind: "CANDIDATE", Preferred: found, Alternatives: options}
 			for _, source := range state.Sources {
-				if found.Origin.TermRef != "" && (draft.Start.CSV == nil && source.TermRef == found.Origin.TermRef || draft.Start.CSV != nil && source.Publication != nil && source.Publication.RevisionID == found.Origin.TermRef) &&
+				if found.Origin.TermRef != "" && source.TermRef == found.Origin.TermRef &&
 					source.RequestID == "" && source.Publication != nil {
 					disposition.Kind, disposition.Publication = "PUBLISHED", source.Publication
 					break

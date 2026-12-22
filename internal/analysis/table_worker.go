@@ -395,6 +395,9 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		for _, candidate := range parsed.Candidates[:min(5, len(parsed.Candidates))] {
 			if ValidTableReference(candidate.Term) && !col.State.excludesCSVTerm(candidate.Term) {
 				option := TableWorkOption{TermRef: candidate.Term, RequestID: col.State.RequestID, CandidateID: candidate.ID}
+				if csv != nil {
+					option.Meaning = discoveryMeaning(candidate)
+				}
 				col.State.Options = append(col.State.Options, option)
 				col.State.Sources = append(col.State.Sources, option)
 			}
@@ -547,12 +550,8 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 	}
 	result.State.Assessments = append(result.State.Assessments, candidate)
 	if job.Start.CSV != nil && option.Publication != nil {
-		// Older checkpoints only stored a reason for an explicit choice.
-		if option.MeaningIRI == "" && option.MeaningReason != "" {
-			option.MeaningIRI, option.MeaningCode = option.Publication.SemanticID, CSVMeaningChosen
-		}
-		if option.MeaningIRI == candidate.TermRef && option.MeaningIRI == option.Publication.SemanticID && option.Target != nil && candidate.Verdict == "FIT" && candidate.Group == nil && candidate.Codelist == nil {
-			result.Disposition = TableDisposition{Kind: "PUBLISHED", Preferred: &candidate, Publication: option.Publication, ReasonCode: option.MeaningCode, Reason: option.MeaningReason}
+		if selected, ok := option.renewMeaning(candidate); ok {
+			result.Disposition = selected
 			return result
 		}
 		// Finish the published batch before choosing among compatible meanings.
@@ -598,7 +597,7 @@ func tableNextOption(csv *CSVBinding, result TableWorkResult, option TableWorkOp
 		// A group or vocabulary has its own decision path. It must not hide
 		// direct published alternatives later in the same ranked batch.
 		if plain := slices.IndexFunc(result.State.Assessments, func(c TableCandidate) bool {
-			return c.Verdict == "FIT" && now.Before(c.ExpiresAt) && c.Origin.TermRef != "" && c.Group == nil && c.Codelist == nil
+			return c.Verdict == "FIT" && now.Before(c.ExpiresAt) && c.Group == nil && c.Codelist == nil
 		}); plain >= 0 {
 			best = plain
 		}
@@ -611,7 +610,7 @@ func tableNextOption(csv *CSVBinding, result TableWorkResult, option TableWorkOp
 		preferred := result.State.Assessments[best]
 		options := slices.Delete(slices.Clone(result.State.Assessments), best, best+1)
 		result.Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &preferred, Alternatives: options}
-		if csv != nil && preferred.Origin.TermRef != "" && preferred.Group == nil && preferred.Codelist == nil {
+		if csv != nil && preferred.Group == nil && preferred.Codelist == nil {
 			result.Disposition.ReasonCode = CSVMeaningLookup
 		}
 		if csv != nil && preferred.Codelist != nil {

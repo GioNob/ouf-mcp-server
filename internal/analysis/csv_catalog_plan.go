@@ -331,6 +331,13 @@ func (j *CSVTerms) ApplyCatalogChoice(ordinal int, ref, selection string) bool {
 			if err := j.commitCatalogFit(fit); err != nil {
 				return false
 			}
+			var p PublishedMatch
+			if json.Unmarshal(fit.Candidate.Published, &p) == nil && p.SemanticID == fit.Candidate.TermRef {
+				if j.Chosen == nil {
+					j.Chosen = map[int]string{}
+				}
+				j.Chosen[ordinal] = meaningVersion(p)
+			}
 			j.transitionTerms(acceptCatalogChoice)
 			j.Serial++
 			return true

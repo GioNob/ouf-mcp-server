@@ -653,7 +653,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if work.enqueue(ctx, i, s.ID) {
 			return work.progress(d), nil
 		}
-		if work.transitionTerms(resumeTerms) == prepareCSV && work.needsAssessment(items) {
+		if work.transitionTerms(resumeTerms) == prepareCSV && (pendingMeaning(items) || work.needsAssessment(items)) {
 			work.transitionTerms(reconcileTerms)
 		}
 		if work.transitionTerms(resumeTerms) != prepareCSV {

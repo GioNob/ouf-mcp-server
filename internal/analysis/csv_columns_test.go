@@ -47,6 +47,7 @@ func unpublishedCSV(t *testing.T) (TableDraft, []TableReviewItem, CSVReading, in
 		}
 		items[n].Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &TableCandidate{TermRef: p.SemanticID, SubjectRef: root, Path: []string{p.SemanticID}, Transform: TableTransform{ID: "IDENTITY", Version: 1, Args: json.RawMessage(`{}`)},
 			TableAssessment: liveAssessment(root, p.SemanticID, nil), Origin: TableCandidateRef{RequestID: uuid.NewString(), CandidateID: uuid.NewString()}, AssessmentBinding: tableAssessmentBinding(d.Start, root, d.CatalogHash)}}
+		fixtureMeaning(&items[n])
 	}
 	if local < 0 {
 		t.Fatal("fixture without a local key")

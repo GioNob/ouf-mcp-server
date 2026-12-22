@@ -166,6 +166,9 @@ func (j CSVTerms) withLinked(items []TableReviewItem) []TableReviewItem {
 	items = slices.Clone(items)
 	for n, c := range j.Linked {
 		if n < len(items) {
+			if items[n].Disposition.hasMeaning() && items[n].Disposition.Preferred != nil && items[n].Disposition.Preferred.TermRef == c.TermRef {
+				continue
+			}
 			items[n].Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &c}
 		}
 	}
@@ -203,7 +206,13 @@ func (j *CSVTerms) tryLinked(d TableDraft, items []TableReviewItem, options []Ta
 		if j.Linked == nil {
 			j.Linked = map[int]TableCandidate{}
 		}
-		j.Linked[j.Index], j.Refreshed[j.Index] = usable[0], usable[0]
+		// Keep the discovery identity of the selected path. Reassessment
+		// after adoption uses the publication as its new proof source.
+		fit := usable[0]
+		if old, ok := j.Linked[j.Index]; !ok || old.Origin.RequestID == "" || old.TermRef != fit.TermRef || !slices.Equal(old.Path, fit.Path) {
+			j.Linked[j.Index] = fit
+		}
+		j.Refreshed[j.Index] = fit
 		j.transitionTerms(fitChoice)
 	default:
 		j.Fits = usable

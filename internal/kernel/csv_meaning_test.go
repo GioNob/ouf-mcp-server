@@ -86,10 +86,10 @@ func (s *meaningPageStore) SaveCSVMeanings(_ context.Context, _ analysis.Scope, 
 	return nil
 }
 
-func TestCSVMeaningPagesWithoutLabels(t *testing.T) {
+func TestCSVMeaningPagesWithConfirmedAbsence(t *testing.T) {
 	server, ctx, i, base := csvSearchFixture(t)
 	store := &meaningPageStore{csvStore: base}
-	// The missing semantic capability makes every label search fail.
+	// A pinned publication without a label is reviewable by definition.
 	i.Scopes = []string{"ouf.semantic.search"}
 	coord := analysis.Coordinator{Store: store, Service: &orchestration.Service{}, Manifest: &manifest.Snapshot{}}
 	pub := &analysis.PublishedMatch{SemanticID: "urn:term", SemanticVersion: "1", RevisionID: uuid.NewString(), PublicationSetID: uuid.NewString()}
@@ -107,7 +107,7 @@ func TestCSVMeaningPagesWithoutLabels(t *testing.T) {
 			t.Fatal(err)
 		}
 		for n := range d.Items {
-			d.Items[n].Sources = []analysis.TableWorkOption{{TermRef: pub.SemanticID, Publication: pub}}
+			d.Items[n].Sources = []analysis.TableWorkOption{{TermRef: pub.SemanticID, Publication: pub, Meaning: &analysis.CSVMeaningText{Label: "Etichetta assente · urn:term", Definition: "Nome ufficiale"}}}
 		}
 		d, err = coord.CheckCSVMeanings(ctx, i, "", d)
 		if err != nil || store.writes != 1 || d.Revision != store.draft.Revision {

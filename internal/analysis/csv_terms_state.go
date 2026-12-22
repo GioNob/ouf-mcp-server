@@ -320,6 +320,9 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		}
 		j.Renew = false
 		j.Stage = "READY"
+		if j.Reason == CSVMeaningLookup {
+			j.Stage = "CHANGE"
+		}
 		if event == needContext {
 			j.Stage, j.Index = "CONTEXT", j.Added
 		}

@@ -169,6 +169,14 @@ type csvAuth struct{}
 func (csvAuth) Authorize(_ context.Context, r orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
 	return orchestration.AuthorizationDecision{Allowed: slices.Contains(r.Identity.Scopes, r.CapabilityID), DecisionRef: "fixture"}, nil
 }
+func fixtureCSVProperty(name string, p *analysis.PublishedMatch, c *analysis.TableCandidate) analysis.TableDisposition {
+	o := analysis.CSVMeaningOption{TermRef: p.SemanticID, CSVMeaningText: analysis.CSVMeaningText{Label: name}}
+	if c != nil {
+		o.AssessRef = c.AssessRef
+	}
+	return analysis.TableDisposition{Kind: "PUBLISHED", Publication: p, Preferred: c, ReasonCode: "CSV_LABEL_MATCH", Reason: "Etichetta verificata.", MeaningOptions: []analysis.CSVMeaningOption{o}}
+}
+
 func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 	t.Setenv(manifest.RowModelSetting, "true")
 	t.Setenv(manifest.RowModelV2Setting, "true")
@@ -546,7 +554,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				for n, name := range src.Projection.Header {
 					disp := analysis.TableDisposition{Kind: "OPEN"}
 					if n == 0 {
-						disp = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &prop}
+						disp = fixtureCSVProperty(name, &prop, nil)
 					}
 					store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp})
 				}
@@ -652,7 +660,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					term.SemanticID, term.RevisionID = "urn:fixture:prisma:codice", uuid.NewString()
 					fit := &analysis.TableCandidate{TermRef: term.SemanticID, SubjectRef: class.SemanticID, Path: []string{term.SemanticID}, Origin: analysis.TableCandidateRef{TermRef: term.RevisionID},
 						TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: "urn:assessment:2", BindingHash: strings.Repeat("a", 64), ExpiresAt: time.Now().Add(time.Hour)}}
-					store.items[1].Disposition = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &term, Preferred: fit}
+					store.items[1].Disposition = fixtureCSVProperty(store.items[1].Name, &term, fit)
 					fit.AssessmentBinding = analysis.TableAssessmentBinding{ProfileDigest: strings.TrimPrefix(pin.ProfileHash, "sha256:"), CatalogHash: store.draft.CatalogHash, RowClassRef: class.SemanticID, AuthorizationGeneration: start.Mandate.Generation}
 					fit.Transform.ID = "IDENTITY"
 					cmd.Reading.Nodes = json.RawMessage(`[{"id":"ente","parent":"record","portion":"","reason":"Ente","evidenceRefs":["file"],"path":[{"propertyIri":"urn:prop:ente","classIri":"urn:class:Ente","direction":"FORWARD","key":["lista"],"optionalKey":true}]}]`)

@@ -241,7 +241,7 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 		f.Seed++
 		f.SeedTruncated, f.Truncated = f.SeedTruncated || f.Truncated, false
 		for _, t := range terms {
-			if !t.literal() || !t.reviewable() || t.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(t.SemanticID) {
+			if !t.literal() || t.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(t.SemanticID) {
 				continue
 			}
 			if !slices.ContainsFunc(f.Seeds, func(prop csvCatalogTerm) bool { return prop.SemanticID == t.SemanticID }) {
@@ -309,7 +309,7 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 		return err
 	}
 	for n, term := range terms {
-		if !term.reviewable() || term.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(term.SemanticID) {
+		if !term.reviewable() && !term.literal() || term.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(term.SemanticID) {
 			continue
 		}
 		j.rememberCatalogTerm(term)
@@ -399,7 +399,7 @@ func (j *CSVTerms) rememberCatalogTerm(t csvCatalogTerm) {
 	if j.CatalogMeanings == nil {
 		j.CatalogMeanings = map[string]string{}
 	}
-	j.CatalogLabels[t.SemanticID] = tablePrefix(strings.Join(strings.Fields(t.Label["it"]), " "), 90)
+	j.CatalogLabels[t.SemanticID] = t.meaning().Label
 	j.CatalogMeanings[t.SemanticID] = tablePrefix(strings.Join(strings.Fields(t.Definition.Text), " "), 130)
 }
 

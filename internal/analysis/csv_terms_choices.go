@@ -287,14 +287,21 @@ func (j CSVTerms) selectFIT(state TableWorkState, ref string, now time.Time, ter
 		if j.refuses(c) {
 			return TableDisposition{}, false
 		}
-		disp := TableDisposition{Kind: "CANDIDATE", Preferred: &c, Alternatives: slices.Delete(slices.Clone(state.Assessments), n, n+1)}
+		var pub *PublishedMatch
 		for _, s := range state.Sources {
-			if s.Publication != nil && s.RequestID == "" && s.Publication.RevisionID == c.Origin.TermRef {
-				disp.Kind, disp.Publication = "PUBLISHED", s.Publication
+			if s.Publication != nil && s.TermRef == c.TermRef && s.Publication.SemanticID == c.TermRef && s.Publication.RevisionID == c.Origin.TermRef {
+				pub = s.Publication
 				break
 			}
 		}
-		return disp, true
+		if pub == nil && c.Origin.RequestID != "" {
+			var p PublishedMatch
+			if json.Unmarshal(c.Published, &p) == nil && p.SemanticID == c.TermRef {
+				pub = &p
+			}
+		}
+		m := sourceMeaning(c, pub, state.Sources)
+		return csvChoice(c, pub, slices.Delete(slices.Clone(state.Assessments), n, n+1), m, CSVMeaningChosen, "La persona ha scelto questa definizione tra le alternative della colonna."), true
 	}
 	return TableDisposition{}, false
 }

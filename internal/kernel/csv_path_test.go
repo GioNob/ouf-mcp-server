@@ -96,7 +96,7 @@ func (s *csvStore) ApplyTableCommand(_ context.Context, scope analysis.Scope, id
 				return analysis.TableReceipt{}, analysis.ErrInvalid
 			}
 			if item.Name == "sigla" && c.Intent == "abbreviazione" {
-				item.Disposition = analysis.TableDisposition{Kind: "PUBLISHED", Publication: s.searchHit}
+				item.Disposition = fixtureCSVProperty(item.Name, s.searchHit, nil)
 			}
 			item.Search.PublishedSearch = true
 		}
@@ -121,7 +121,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 		for n, name := range header {
 			disp := analysis.TableDisposition{Kind: "OPEN"}
 			if n == 0 && !search {
-				disp = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &prop}
+				disp = fixtureCSVProperty(name, &prop, nil)
 			}
 			store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp})
 		}

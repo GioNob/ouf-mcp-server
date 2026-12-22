@@ -52,6 +52,7 @@ func TestCSVReviewMixedCorrections(t *testing.T) {
 	hit := *code.Disposition.Publication
 	hit.SemanticID, hit.RevisionID = "urn:fixture:CodiceSede", uuid.NewString()
 	code.Disposition.Publication = &hit
+	fixtureMeaning(code)
 	d.Revision++
 	got := d.WithCSVReviewCorrection(items, first)
 	if len(got.CSVReviewColumns) != 1 || got.CSVReviewColumns[0].Name != items[1].Name || got.CSVPlan != nil {
@@ -86,6 +87,7 @@ func TestCSVReviewCorrectionReusesPlanAfterPropertyChange(t *testing.T) {
 	newProperty := *items[0].Disposition.Publication
 	newProperty.SemanticID, newProperty.RevisionID = "urn:fixture:CodiceAlternativo", uuid.NewString()
 	items[0].Disposition.Publication = &newProperty
+	fixtureMeaning(&items[0])
 	d.Revision++
 	corrected := d.WithCSVReviewCorrection(items, previous)
 	if len(corrected.CSVReviewColumns) != 0 || corrected.CSVPlan == nil {

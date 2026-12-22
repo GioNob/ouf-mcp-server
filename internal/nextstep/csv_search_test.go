@@ -9,10 +9,10 @@ import (
 )
 
 func TestCSVMeaningWithoutLabel(t *testing.T) {
-	disp := analysis.TableDisposition{Kind: "CANDIDATE", ReasonCode: analysis.CSVMeaningRequired, MeaningOptions: []analysis.CSVMeaningOption{{TermRef: "urn:term", AssessRef: "urn:fit"}}}
+	disp := analysis.TableDisposition{Kind: "CANDIDATE", ReasonCode: analysis.CSVMeaningRequired, MeaningOptions: []analysis.CSVMeaningOption{{TermRef: "urn:term", AssessRef: "urn:fit", CSVMeaningText: analysis.CSVMeaningText{Label: "Etichetta assente · urn:term", Definition: "Nome ufficiale"}}}}
 	d := analysis.TableDraft{Items: []analysis.TableItem{{Disposition: disp, RemainingAttempts: 1}}}
 	step := csvTestEngine(t).CSVMeaningDecision(d)
-	if step["action"] != "BLOCKED" || len(step["alternatives"].([]Object)) != 3 || !strings.Contains(step["userMessage"].(string), "rileggere la bozza") {
+	if step["action"] != "BLOCKED" || len(step["alternatives"].([]Object)) != 3 || !strings.Contains(step["alternatives"].([]Object)[0]["userMessage"].(string), "Etichetta assente · urn:term» Nome ufficiale") {
 		t.Fatal(step)
 	}
 }

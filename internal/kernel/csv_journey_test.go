@@ -321,6 +321,8 @@ func newJourney(t *testing.T, published string, size int) journeyTable {
 			}
 			item.Disposition.Preferred = &analysis.TableCandidate{TermRef: iri, SubjectRef: root, Path: []string{iri}, Transform: analysis.TableTransform{ID: "IDENTITY", Version: 1, Args: json.RawMessage(`{}`)}, TableAssessment: assess(iri), Origin: origin,
 				AssessmentBinding: analysis.TableAssessmentBinding{ProfileDigest: strings.TrimPrefix(pin.ProfileHash, "sha256:"), CatalogHash: catalog, RowClassRef: root, AuthorizationGeneration: start.Mandate.Generation}}
+			item.Disposition.ReasonCode, item.Disposition.Reason = "CSV_LABEL_MATCH", "Etichetta verificata."
+			item.Disposition.MeaningOptions = []analysis.CSVMeaningOption{{TermRef: iri, AssessRef: item.Disposition.Preferred.AssessRef, CSVMeaningText: analysis.CSVMeaningText{Label: item.Name}}}
 		}
 		store.items = append(store.items, item)
 	}

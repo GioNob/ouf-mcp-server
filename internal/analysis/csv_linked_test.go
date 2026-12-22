@@ -165,7 +165,7 @@ func linkedRunWithKey(t *testing.T, w linkedWorld, published bool, keyName strin
 		state := TableWorkState{Stage: TableAssess, Started: time.Now()}
 		for _, term := range terms {
 			p := run.active[term]
-			state.Options = append(state.Options, TableWorkOption{TermRef: term, Publication: &p})
+			state.Options = append(state.Options, TableWorkOption{TermRef: term, Publication: &p, Meaning: &CSVMeaningText{Label: items[n].Name}})
 		}
 		state.Sources = slices.Clone(state.Options)
 		for range terms {
@@ -324,7 +324,7 @@ func TestCSVUnverifiablePublishedPropertyIsReplacedBeforeDelivery(t *testing.T) 
 		if args["q"] != "codice" {
 			return []csvCatalogTerm{}
 		}
-		term := testCSVTermDetail(pin, "PROPERTY", "Codice ufficiale")
+		term := testCSVTermDetail(pin, "PROPERTY", "Codice")
 		term.Definition.DomainRefs = []string{w.root}
 		return []csvCatalogTerm{term}
 	}
@@ -415,7 +415,7 @@ func TestCSVUnknownEvidenceBeforeCatalog(t *testing.T) {
 	d := &r.store.draft
 	r.alternateKey = "urn:l:latitudine"
 	r.catalog = func(args csvObject) []csvCatalogTerm {
-		term := testCSVTermDetail(r.active[r.alternateKey], "PROPERTY", "Latitudine")
+		term := testCSVTermDetail(r.active[r.alternateKey], "PROPERTY", "lat")
 		term.Definition.DomainRefs = []string{d.RowClass.ClassRef}
 		return []csvCatalogTerm{term}
 	}
