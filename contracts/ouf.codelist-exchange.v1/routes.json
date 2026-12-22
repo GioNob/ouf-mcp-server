@@ -653,6 +653,48 @@
       "responseBytes": 2097152,
       "idempotencyKey": "none",
       "pending": false
+    },
+    "OPEN_MIXED": {
+      "from": "M",
+      "to": "O",
+      "method": "POST",
+      "path": "/api/internal/v1/onboarding/managed-file-mcp/create",
+      "scope": "ouf.managed-source.onboarding.create",
+      "request": "open",
+      "response": "opened",
+      "success": 200,
+      "requestBytes": 65536,
+      "responseBytes": 65536,
+      "idempotencyKey": "none",
+      "pending": false
+    },
+    "PIN_CHAT_MIXED": {
+      "from": "M",
+      "to": "O",
+      "method": "GET",
+      "path": "/api/internal/v2/onboarding/row-model/pin",
+      "scope": "ouf.onboarding.row-model.pin.read",
+      "request": "selectorWithReaders",
+      "response": "pinChatWithReaders",
+      "success": 200,
+      "requestBytes": 0,
+      "responseBytes": 65536,
+      "idempotencyKey": "none",
+      "pending": false
+    },
+    "SOURCE_CHAT_MIXED": {
+      "from": "M",
+      "to": "O",
+      "method": "GET",
+      "path": "/api/internal/v2/onboarding/row-model/source",
+      "scope": "ouf.onboarding.row-model.pin.read",
+      "request": "selector",
+      "response": "sourceWithReaders",
+      "success": 200,
+      "requestBytes": 0,
+      "responseBytes": 2097152,
+      "idempotencyKey": "none",
+      "pending": false
     }
   }
 }

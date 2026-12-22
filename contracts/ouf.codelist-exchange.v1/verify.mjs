@@ -34,6 +34,34 @@ function checkReaders(message,pin,evidence) {
     assert.equal(evidence.basis,'CSV_FILE');
   }
 }
+function checkOpeningContext(args,opened,query,pin) {
+  assert.equal(args.readerProofsContract,pin.typedColumns.contract);
+  assert.equal(opened.onboardingVersionId,pin.practiceRef);
+  assert.deepEqual(readerContext(query),{practiceRef:opened.onboardingVersionId,...readerContext(args)});
+}
+function checkReaderSource(envelope,pin) {
+  const {source,readerProofs:proof}=envelope;
+  assert.equal(envelope.contract,pin.typedColumns.contract);
+  assert.equal(proof.contract,envelope.contract);
+  assert(Buffer.byteLength(canonical(proof))<=262144);
+  assert.equal(hash(proof),pin.typedColumns.proofHash);
+  assert.equal(proof.profileHash,pin.profileHash);
+  assert.equal(source.sourceId,pin.sourceId);
+  for (const x of [source,proof]) assert.deepEqual(x.unitProfileRef,pin.unitProfileRef);
+  // schemaHash covers the full projection, including descriptions removed for MCP.
+  const {projection,observed}=source;
+  assert.equal(proof.rowCount,observed.rowCount);
+  assert.equal(proof.columns.length,projection.header.length);
+  for (const [i,c] of proof.columns.entries()) {
+    assert.equal(c.ordinal,i);
+    assert.equal(c.nullCount,observed.columns[projection.header[i]]?.nullCount);
+    assert.equal(c.nullCount+c.blankCount+c.nonNullCount,proof.rowCount);
+    const integer=c.INTEGER_V1,date=c.DATE_ISO_V1;
+    for (const reader of [integer,date]) assert.equal(reader.validCount+reader.invalidCount,c.nonNullCount);
+    assert(integer.validCount+date.validCount<=c.nonNullCount);
+    assert(Math.max(integer.leadingZeroCount,integer.outsideIntCount,integer.overLimitCount)<=integer.validCount);
+  }
+}
 const checked = request('CHECK_I'), mapping = checked.mapping;
 const published = mapping.include.find(leaf=>leaf.codelist).codelist;
 const verified = response('VERIFY_FINAL');
@@ -148,7 +176,10 @@ function check(name,{request:q,response:s,history}) {
     responseHeaders['OUF-Ready-Epoch']=s.headers['OUF-Ready-Epoch'];
   }
   assert.deepEqual(s.headers,responseHeaders);
-  if (r.method==='GET') for (const k of ['profileId','profileVersion']) assert.equal(q.query[k],b.unitProfileRef[k]);
+  if (r.method==='GET') {
+    const unit=(name==='SOURCE_CHAT_MIXED'?b.source:b).unitProfileRef;
+    for (const k of ['profileId','profileVersion']) assert.equal(q.query[k],unit[k]);
+  }
   if (name==='PROPOSE_MIXED') {
     const args=a.Arguments, basis=args.basis, verify=request('VERIFY_MIXED'), pin=response('PIN_CSV_MIXED');
     assert.deepEqual(readerContext(args),readerContext(verify));
@@ -169,8 +200,12 @@ function check(name,{request:q,response:s,history}) {
     assert.equal(basis.evidence.find(x=>x.id==='reader-'+ordinal).detail,pin.readerProofs.columns[ordinal].columnHash);
     assert.equal(basis.evidence.find(x=>x.id==='csv-typed-v1').detail,pin.typedColumns.proofHash);
   }
-  if (name==='OPEN') {
-    const pin=response('PIN_CSV');
+  if (name==='OPEN' || name==='OPEN_MIXED') {
+    const pin=response(name==='OPEN'?'PIN_CHAT':'PIN_CHAT_MIXED');
+    assert.equal(a.IdempotencyKey,a.Arguments.commandKey);
+    assert.equal(Object.hasOwn(a.Arguments,'readerProofsContract'),name==='OPEN_MIXED');
+    if (name==='OPEN_MIXED')
+      checkOpeningContext(a.Arguments,b,cases.PIN_CHAT_MIXED.request.query,pin);
     for (const k of ['sourceId','profileHash']) assert.equal(b[k],pin[k]);
     assert.equal(b.onboardingVersionId,pin.practiceRef);
     assert.equal(a.Identity.TenantID,pin.tenant);
@@ -178,6 +213,18 @@ function check(name,{request:q,response:s,history}) {
   }
   if (name==='PIN_CHAT')
     assert.deepEqual(b,omit(response('PIN_CSV'),'practiceState','evidenceHashes','points','sharedLists','fileHash'));
+  if (name==='PIN_CHAT_MIXED') {
+    assert.equal(r.responseBytes,65536);
+    checkOpeningContext(request('OPEN_MIXED').Arguments,response('OPEN_MIXED'),q.query,b);
+    checkReaderSource(response('SOURCE_CHAT_MIXED'),b);
+    for (const k of ['catalog','generation','extensions']) assert.deepEqual(b[k],response('CATALOG_CSV')[k]);
+  }
+  if (name==='SOURCE_CHAT_MIXED') {
+    checkReaderSource(b,response('PIN_CHAT_MIXED'));
+    // Same frozen CSV fixture as the proposal, in an independent practice.
+    assert.deepEqual(b.source,request('PROPOSE_MIXED').Arguments.basis.source);
+    assert.deepEqual(b.readerProofs,response('PIN_CSV_MIXED').readerProofs);
+  }
   if (name==='SOURCE_CHAT') assert.deepEqual(b,request('PROPOSE').Arguments.basis.source);
   if (name==='PROPOSE' || name==='SUMMARY') {
     const pin=response('PIN_CSV'), args=a.Arguments, proposal=request('PROPOSE').Arguments;
@@ -472,16 +519,53 @@ for (const [name,{publication,accept,reject}] of Object.entries(native)) {
 }
 
 // All non-empty strict subsets must fail the schema, even without an owner lookup.
-for (const name of ['VERIFY_MIXED','VERIFY_PAGE_MIXED','VERIFY_FINAL_MIXED','PIN_CSV_MIXED']) {
+for (const name of ['VERIFY_MIXED','VERIFY_PAGE_MIXED','VERIFY_FINAL_MIXED','PIN_CSV_MIXED','PIN_CHAT_MIXED','OPEN_MIXED']) {
   const q=cases[name].request;
   const shape=schema.$defs[routes[name].request];
+  const keys=name==='OPEN_MIXED'?['readerProofsContract',...readerKeys.slice(1)]:readerKeys;
   for (let mask=1;mask<15;mask++) {
-    const partial=omit(q.body ?? q.query,...readerKeys.filter((_,i)=>mask & (1<<i)));
-    assert(!matches(shape,partial),name);
+    const partial=omit(q.body?.Arguments ?? q.body ?? q.query,...keys.filter((_,i)=>mask & (1<<i)));
+    assert(!matches(shape,name==='OPEN_MIXED'?{...q.body,Arguments:partial}:partial),name);
     negatives++;
   }
 }
+for (const name of ['PIN_CHAT','PIN_CHAT_MIXED','SOURCE_CHAT','SOURCE_CHAT_MIXED']) {
+  const other=name.endsWith('_MIXED')?name.slice(0,-6):name+'_MIXED';
+  const shape=schema.$defs[routes[name].response];
+  assert(!matches(shape,response(other)),name);
+  if (name.endsWith('_MIXED')) for (const key of Object.keys(response(name))) {
+    if (key==='accessPolicyRef') continue;
+    assert(!matches(shape,omit(response(name),key)),name+' '+key);
+    negatives++;
+  }
+  negatives++;
+}
 const selectors=readerContext(request('VERIFY_MIXED'));
+const opening=schema.$defs.open.properties.Arguments;
+const args=request('OPEN_MIXED').Arguments;
+const chatQuery=cases.PIN_CHAT_MIXED.request.query;
+const extended=schema.$defs[routes.PIN_CHAT_MIXED.request];
+const chatPin=response('PIN_CHAT_MIXED');
+assert(matches(schema.$defs[routes.PIN_CHAT_MIXED.response],omit(chatPin,'accessPolicyRef')));
+assert.equal(chatPin.accessPolicyRef,'urn:ouf:csv:access:v1');
+assert.equal(args.expectedRevision,0);
+assert(!matches(opening,{...args,unitProfileRef:{...args.unitProfileRef,unitRef:'collection:0'}}));
+negatives++;
+assert(matches(opening,{...args,expectedRevision:2147483647}));
+assert(matches(extended,{...chatQuery,expectedRevision:2147483647}));
+for (const expectedRevision of [-1,2147483648,'0',null]) {
+  assert(!matches(opening,{...args,expectedRevision}));
+  assert(!matches(extended,{...chatQuery,expectedRevision}));
+  negatives+=2;
+}
+assert(!matches(extended,cases.SOURCE_CHAT_MIXED.request.query));
+assert(!matches(schema.$defs[routes.SOURCE_CHAT_MIXED.request],chatQuery));
+assert(!matches(schema.$defs[routes.PIN_CHAT.request],chatQuery));
+assert(!matches(opening,{...args,practiceRef:chatQuery.practiceRef}));
+assert(!matches(opening,{...args,readerProofsContract:'ouf.csv-reader-proofs.v2'}));
+assert(!matches(opening,{...args,batchId:args.batchId.toUpperCase()}));
+assert(!matches(opening,{...args,analysisId:'invalid'}));
+negatives+=7;
 assert(!matches(schema.$defs.verify,{...request('VERIFY'),...selectors}));
 assert(!matches(schema.$defs.selector,{...cases.PIN_API.request.query,...selectors}));
 assert.throws(()=>checkReaders(selectors,response('PIN_CSV'),request('VERIFY_FINAL').context),assert.AssertionError);

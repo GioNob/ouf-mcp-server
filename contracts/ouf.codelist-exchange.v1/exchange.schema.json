@@ -9915,30 +9915,76 @@
           "const": "COMMAND"
         },
         "Arguments": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": [
-            "assetId",
-            "commandKey",
-            "contract",
-            "unitProfileRef"
-          ],
-          "properties": {
-            "assetId": {
-              "type": "string",
-              "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "assetId",
+                "commandKey",
+                "contract",
+                "unitProfileRef"
+              ],
+              "properties": {
+                "assetId": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+                },
+                "commandKey": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+                },
+                "contract": {
+                  "const": "ouf.row-model.v2"
+                },
+                "unitProfileRef": {
+                  "$ref": "#/$defs/unit"
+                }
+              }
             },
-            "commandKey": {
-              "type": "string",
-              "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
-            },
-            "contract": {
-              "const": "ouf.row-model.v2"
-            },
-            "unitProfileRef": {
-              "$ref": "#/$defs/unit"
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "assetId",
+                "commandKey",
+                "contract",
+                "unitProfileRef",
+                "readerProofsContract",
+                "batchId",
+                "analysisId",
+                "expectedRevision"
+              ],
+              "properties": {
+                "assetId": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+                },
+                "commandKey": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+                },
+                "contract": {
+                  "const": "ouf.row-model.v2"
+                },
+                "unitProfileRef": {
+                  "$ref": "#/$defs/readerProofs/properties/unitProfileRef"
+                },
+                "readerProofsContract": {
+                  "$ref": "#/$defs/readerProofs/properties/contract"
+                },
+                "batchId": {
+                  "$ref": "#/$defs/readerBatch"
+                },
+                "analysisId": {
+                  "$ref": "#/$defs/selector/properties/profileId"
+                },
+                "expectedRevision": {
+                  "$ref": "#/$defs/readerRevision"
+                }
+              }
             }
-          }
+          ]
         },
         "Identity": {
           "type": "object",
@@ -16461,6 +16507,111 @@
               "pattern": "^[0-9a-f]{64}$"
             }
           }
+        }
+      }
+    },
+    "selectorWithReaders": {
+      "$ref": "#/$defs/selectorCsv/oneOf/1"
+    },
+    "pinChatWithReaders": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tenant",
+        "sourceId",
+        "practiceRef",
+        "unitProfileRef",
+        "profileHash",
+        "contracts",
+        "catalog",
+        "generation",
+        "version",
+        "state",
+        "eligibleFrom",
+        "classifications",
+        "extensions",
+        "assetId",
+        "typedColumns"
+      ],
+      "properties": {
+        "tenant": {
+          "$ref": "#/$defs/pinChat/properties/tenant"
+        },
+        "sourceId": {
+          "$ref": "#/$defs/pinChat/properties/sourceId"
+        },
+        "practiceRef": {
+          "$ref": "#/$defs/pinChat/properties/practiceRef"
+        },
+        "unitProfileRef": {
+          "$ref": "#/$defs/readerProofs/properties/unitProfileRef"
+        },
+        "profileHash": {
+          "$ref": "#/$defs/pinChat/properties/profileHash"
+        },
+        "contracts": {
+          "$ref": "#/$defs/pinChat/properties/contracts"
+        },
+        "catalog": {
+          "$ref": "#/$defs/pinChat/properties/catalog"
+        },
+        "generation": {
+          "$ref": "#/$defs/pinChat/properties/generation"
+        },
+        "version": {
+          "$ref": "#/$defs/pinChat/properties/version"
+        },
+        "state": {
+          "$ref": "#/$defs/pinChat/properties/state"
+        },
+        "eligibleFrom": {
+          "$ref": "#/$defs/pinChat/properties/eligibleFrom"
+        },
+        "classifications": {
+          "$ref": "#/$defs/pinChat/properties/classifications"
+        },
+        "extensions": {
+          "$ref": "#/$defs/pinChat/properties/extensions"
+        },
+        "assetId": {
+          "$ref": "#/$defs/pinChat/properties/assetId"
+        },
+        "accessPolicyRef": {
+          "$ref": "#/$defs/pinChat/properties/accessPolicyRef"
+        },
+        "typedColumns": {
+          "$ref": "#/$defs/pinCsv/properties/typedColumns"
+        }
+      }
+    },
+    "sourceWithReaders": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "source",
+        "readerProofs"
+      ],
+      "properties": {
+        "contract": {
+          "$ref": "#/$defs/readerProofs/properties/contract"
+        },
+        "source": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/source"
+            },
+            {
+              "properties": {
+                "unitProfileRef": {
+                  "$ref": "#/$defs/readerProofs/properties/unitProfileRef"
+                }
+              }
+            }
+          ]
+        },
+        "readerProofs": {
+          "$ref": "#/$defs/readerProofs"
         }
       }
     }

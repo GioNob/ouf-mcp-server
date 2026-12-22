@@ -7085,5 +7085,584 @@
         }
       }
     ]
+  },
+  "OPEN_MIXED": {
+    "request": {
+      "method": "POST",
+      "path": "/api/internal/v1/onboarding/managed-file-mcp/create",
+      "scope": "ouf.managed-source.onboarding.create",
+      "headers": {
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "GatewayBindingRef": "capability://ouf.managed-source.onboarding.create",
+        "CapabilityID": "ouf.managed-source.onboarding.create",
+        "Owner": "onboarding",
+        "OperationClass": "COMMAND",
+        "Arguments": {
+          "analysisId": "6089dbdb-a4af-5317-b8ec-165250b90b79",
+          "assetId": "00000000-0000-4000-8000-000000000021",
+          "batchId": "6b14a282373754e6bc1703cfef7cb1b8b2e584c86da4c490d2ff09ca17bd3434",
+          "commandKey": "92ff87e3-76df-5d53-870e-59711eaceb12",
+          "contract": "ouf.row-model.v2",
+          "expectedRevision": 0,
+          "readerProofsContract": "ouf.csv-reader-proofs.v1",
+          "unitProfileRef": {
+            "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+            "profileVersion": 1,
+            "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+            "unitRef": "table:0"
+          }
+        },
+        "Identity": {
+          "ServicePrincipalID": "mcp",
+          "PrincipalID": "operator",
+          "TenantID": "9872343b-fad8-59d7-a048-8d39e2462db5",
+          "ActorType": "HUMAN",
+          "AuthenticationContextRef": "session"
+        },
+        "AuthorizationDecisionRef": "verified",
+        "CorrelationID": "6f6d8166-e34b-4f61-b58b-22bba04ec158",
+        "IdempotencyKey": "92ff87e3-76df-5d53-870e-59711eaceb12",
+        "AttemptID": "9ea3829d-b2c4-4ffc-b0a0-e9108afbb3fc",
+        "RequestHash": "c2408fbb99d00c6ac2f161013c12260deff4d0b2f31ebd6654a288fa488320fa",
+        "MaxResultBytes": 65536
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "next": {
+          "action": "DONE",
+          "contract": "ouf.next-step.v1",
+          "outcome": "SUCCEEDED",
+          "reasonCode": "ROW_DRAFT_OPEN",
+          "userMessage": "Pratica aperta. Avvia la verifica della tabella."
+        },
+        "onboardingVersionId": "10000000-0000-4000-8000-000000000023",
+        "profileHash": "sha256:8f8d1d68fc5cf09fc68443e1db6bcf28ffe9cb58e46f2f816b9e4dc09ff6f73a",
+        "sourceId": "prisma-csv",
+        "state": "DRAFT",
+        "version": 1
+      }
+    },
+    "reject": [
+      {
+        "path": "/request/scope",
+        "set": "ouf.invalid"
+      },
+      {
+        "path": "/request/body/unknown",
+        "set": {}
+      },
+      {
+        "path": "/response/body/original",
+        "set": "forbidden"
+      },
+      {
+        "path": "/response/status",
+        "set": 201
+      },
+      {
+        "path": "/request/body/RequestHash",
+        "set": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+      },
+      {
+        "path": "/response/status",
+        "set": 202
+      },
+      {
+        "path": "/request/body/Arguments/readerProofsContract",
+        "set": "ouf.csv-reader-proofs.v2"
+      },
+      {
+        "path": "/request/body/Arguments/batchId",
+        "set": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      {
+        "path": "/request/body/Arguments/analysisId",
+        "set": "invalid"
+      },
+      {
+        "path": "/request/body/Arguments/expectedRevision",
+        "set": -1
+      },
+      {
+        "path": "/request/body/Arguments/practiceRef",
+        "set": "10000000-0000-4000-8000-000000000023"
+      },
+      {
+        "path": "/request/body/IdempotencyKey",
+        "set": "10000000-0000-4000-8000-000000000022"
+      },
+      {
+        "path": "/request/body/Arguments",
+        "set": {
+          "assetId": "00000000-0000-4000-8000-000000000021",
+          "batchId": "6b14a282373754e6bc1703cfef7cb1b8b2e584c86da4c490d2ff09ca17bd3434",
+          "commandKey": "92ff87e3-76df-5d53-870e-59711eaceb12",
+          "contract": "ouf.row-model.v2",
+          "expectedRevision": 0,
+          "readerProofsContract": "ouf.csv-reader-proofs.v1",
+          "unitProfileRef": {
+            "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+            "profileVersion": 1,
+            "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+            "unitRef": "table:0"
+          }
+        }
+      },
+      {
+        "path": "/response/body/onboardingVersionId",
+        "set": "10000000-0000-4000-8000-000000000022"
+      },
+      {
+        "path": "/response/body/typedColumns",
+        "set": {
+          "contract": "ouf.csv-reader-proofs.v1",
+          "proofHash": "sha256:729bb14ba24bd6fc7488e1279ffea25241452cc360d38fd094fc169e0e71341d"
+        }
+      },
+      {
+        "path": "/request/body/Arguments/unitProfileRef/unitRef",
+        "set": "collection:0"
+      }
+    ]
+  },
+  "PIN_CHAT_MIXED": {
+    "request": {
+      "method": "GET",
+      "path": "/api/internal/v2/onboarding/row-model/pin",
+      "scope": "ouf.onboarding.row-model.pin.read",
+      "headers": {},
+      "body": null,
+      "query": {
+        "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+        "profileVersion": 1,
+        "practiceRef": "10000000-0000-4000-8000-000000000023",
+        "batchId": "6b14a282373754e6bc1703cfef7cb1b8b2e584c86da4c490d2ff09ca17bd3434",
+        "analysisId": "6089dbdb-a4af-5317-b8ec-165250b90b79",
+        "expectedRevision": 0
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "accessPolicyRef": "urn:ouf:csv:access:v1",
+        "assetId": "00000000-0000-4000-8000-000000000021",
+        "catalog": {
+          "hash": "sha256:f79eedf0d350e6fd01b276a041f517be5a76f1f8ecdf244d28d63e4cd56efc1b",
+          "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "version": "prisma-2"
+        },
+        "classifications": [],
+        "contracts": [
+          "ouf.row-model.v2",
+          "ouf.mapping-bundle.v1",
+          "ouf.lot-outcome.v1"
+        ],
+        "eligibleFrom": "2026-03-01T10:00:00Z",
+        "extensions": [
+          "ouf.codelist.v1"
+        ],
+        "generation": "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+        "practiceRef": "10000000-0000-4000-8000-000000000023",
+        "profileHash": "sha256:8f8d1d68fc5cf09fc68443e1db6bcf28ffe9cb58e46f2f816b9e4dc09ff6f73a",
+        "sourceId": "prisma-csv",
+        "state": "ACTIVE",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "typedColumns": {
+          "contract": "ouf.csv-reader-proofs.v1",
+          "proofHash": "sha256:729bb14ba24bd6fc7488e1279ffea25241452cc360d38fd094fc169e0e71341d"
+        },
+        "unitProfileRef": {
+          "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+          "profileVersion": 1,
+          "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+          "unitRef": "table:0"
+        },
+        "version": 1
+      }
+    },
+    "reject": [
+      {
+        "path": "/request/scope",
+        "set": "ouf.invalid"
+      },
+      {
+        "path": "/request/query/extra",
+        "set": {}
+      },
+      {
+        "path": "/response/body/original",
+        "set": "forbidden"
+      },
+      {
+        "path": "/response/status",
+        "set": 201
+      },
+      {
+        "path": "/request/query/profileVersion",
+        "set": 2
+      },
+      {
+        "path": "/response/status",
+        "set": 202
+      },
+      {
+        "path": "/response/body/fileHash",
+        "set": "sha256:74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
+      },
+      {
+        "path": "/request/query/practiceRef",
+        "set": "10000000-0000-4000-8000-000000000022"
+      },
+      {
+        "path": "/request/query/batchId",
+        "set": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      {
+        "path": "/request/query/analysisId",
+        "set": "f64c0941-e660-5d24-afb9-3f61f3fae522"
+      },
+      {
+        "path": "/request/query/expectedRevision",
+        "set": 17
+      },
+      {
+        "path": "/request/query",
+        "set": {
+          "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+          "profileVersion": 1
+        }
+      },
+      {
+        "path": "/response/body/readerProofs",
+        "set": {
+          "columns": [
+            {
+              "DATE_ISO_V1": {
+                "invalidCount": 2,
+                "validCount": 0
+              },
+              "INTEGER_V1": {
+                "invalidCount": 2,
+                "leadingZeroCount": 0,
+                "outsideIntCount": 0,
+                "overLimitCount": 0,
+                "validCount": 0
+              },
+              "blankCount": 0,
+              "columnHash": "sha256:2ccea8845ba9683d407f498368db6f5365e551209a472fe27abb5499fa163b18",
+              "nonNullCount": 2,
+              "nullCount": 0,
+              "ordinal": 0
+            },
+            {
+              "DATE_ISO_V1": {
+                "invalidCount": 2,
+                "validCount": 0
+              },
+              "INTEGER_V1": {
+                "invalidCount": 2,
+                "leadingZeroCount": 0,
+                "outsideIntCount": 0,
+                "overLimitCount": 0,
+                "validCount": 0
+              },
+              "blankCount": 0,
+              "columnHash": "sha256:2b7b6029d021a20341977337ee623e920c1ff70944d38545e2e676345a2a6f80",
+              "nonNullCount": 2,
+              "nullCount": 0,
+              "ordinal": 1
+            },
+            {
+              "DATE_ISO_V1": {
+                "invalidCount": 2,
+                "validCount": 0
+              },
+              "INTEGER_V1": {
+                "invalidCount": 0,
+                "leadingZeroCount": 0,
+                "outsideIntCount": 0,
+                "overLimitCount": 0,
+                "validCount": 2
+              },
+              "blankCount": 0,
+              "columnHash": "sha256:9b0c52d11bcb843a7b5a5cc7d8d46de05f1882f79722ccc47d3de373e0c952f0",
+              "nonNullCount": 2,
+              "nullCount": 0,
+              "ordinal": 2
+            }
+          ],
+          "contract": "ouf.csv-reader-proofs.v1",
+          "fileHash": "sha256:bd77180096ec1b745b7cb8b5ef4a482078cbf538ac6480caf4113f5bf4efdcb0",
+          "profileHash": "sha256:8f8d1d68fc5cf09fc68443e1db6bcf28ffe9cb58e46f2f816b9e4dc09ff6f73a",
+          "rowCount": 2,
+          "unitProfileRef": {
+            "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+            "profileVersion": 1,
+            "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+            "unitRef": "table:0"
+          }
+        }
+      },
+      {
+        "path": "/response/body/typedColumns",
+        "set": {
+          "contract": "ouf.csv-reader-proofs.v1"
+        }
+      },
+      {
+        "path": "/response/body/typedColumns/proofHash",
+        "set": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      {
+        "path": "/response/body/typedColumns/contract",
+        "set": "ouf.csv-reader-proofs.v2"
+      },
+      {
+        "path": "/response/body/practiceRef",
+        "set": "10000000-0000-4000-8000-000000000022"
+      },
+      {
+        "path": "/response/body/unitProfileRef/unitRef",
+        "set": "collection:0"
+      }
+    ]
+  },
+  "SOURCE_CHAT_MIXED": {
+    "request": {
+      "method": "GET",
+      "path": "/api/internal/v2/onboarding/row-model/source",
+      "scope": "ouf.onboarding.row-model.pin.read",
+      "headers": {},
+      "body": null,
+      "query": {
+        "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+        "profileVersion": 1
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json"
+      },
+      "body": {
+        "contract": "ouf.csv-reader-proofs.v1",
+        "readerProofs": {
+          "columns": [
+            {
+              "DATE_ISO_V1": {
+                "invalidCount": 2,
+                "validCount": 0
+              },
+              "INTEGER_V1": {
+                "invalidCount": 2,
+                "leadingZeroCount": 0,
+                "outsideIntCount": 0,
+                "overLimitCount": 0,
+                "validCount": 0
+              },
+              "blankCount": 0,
+              "columnHash": "sha256:2ccea8845ba9683d407f498368db6f5365e551209a472fe27abb5499fa163b18",
+              "nonNullCount": 2,
+              "nullCount": 0,
+              "ordinal": 0
+            },
+            {
+              "DATE_ISO_V1": {
+                "invalidCount": 2,
+                "validCount": 0
+              },
+              "INTEGER_V1": {
+                "invalidCount": 2,
+                "leadingZeroCount": 0,
+                "outsideIntCount": 0,
+                "overLimitCount": 0,
+                "validCount": 0
+              },
+              "blankCount": 0,
+              "columnHash": "sha256:2b7b6029d021a20341977337ee623e920c1ff70944d38545e2e676345a2a6f80",
+              "nonNullCount": 2,
+              "nullCount": 0,
+              "ordinal": 1
+            },
+            {
+              "DATE_ISO_V1": {
+                "invalidCount": 2,
+                "validCount": 0
+              },
+              "INTEGER_V1": {
+                "invalidCount": 0,
+                "leadingZeroCount": 0,
+                "outsideIntCount": 0,
+                "overLimitCount": 0,
+                "validCount": 2
+              },
+              "blankCount": 0,
+              "columnHash": "sha256:9b0c52d11bcb843a7b5a5cc7d8d46de05f1882f79722ccc47d3de373e0c952f0",
+              "nonNullCount": 2,
+              "nullCount": 0,
+              "ordinal": 2
+            }
+          ],
+          "contract": "ouf.csv-reader-proofs.v1",
+          "fileHash": "sha256:bd77180096ec1b745b7cb8b5ef4a482078cbf538ac6480caf4113f5bf4efdcb0",
+          "profileHash": "sha256:8f8d1d68fc5cf09fc68443e1db6bcf28ffe9cb58e46f2f816b9e4dc09ff6f73a",
+          "rowCount": 2,
+          "unitProfileRef": {
+            "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+            "profileVersion": 1,
+            "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+            "unitRef": "table:0"
+          }
+        },
+        "source": {
+          "mode": "CSV",
+          "observed": {
+            "columns": {
+              "numero": {
+                "distinctCount": 2,
+                "nullCount": 0
+              },
+              "sigla": {
+                "distinctCount": 2,
+                "nullCount": 0
+              },
+              "titolo": {
+                "distinctCount": 2,
+                "nullCount": 0
+              }
+            },
+            "rowCount": 2
+          },
+          "projection": {
+            "columns": {
+              "numero": {
+                "nullable": false,
+                "type": "string"
+              },
+              "sigla": {
+                "nullable": false,
+                "type": "string"
+              },
+              "titolo": {
+                "nullable": false,
+                "type": "string"
+              }
+            },
+            "delimiter": ";",
+            "encoding": "UTF-8",
+            "header": [
+              "sigla",
+              "titolo",
+              "numero"
+            ],
+            "quote": "\""
+          },
+          "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+          "schemaVersion": "prisma-projection-1",
+          "sourceId": "prisma-csv",
+          "unitProfileRef": {
+            "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+            "profileVersion": 1,
+            "schemaHash": "sha256:6c7f3c573c51eafda72b5e8d6f17a2292730405ad0ffddefc2361469b2a01fd8",
+            "unitRef": "table:0"
+          }
+        }
+      }
+    },
+    "reject": [
+      {
+        "path": "/request/scope",
+        "set": "ouf.invalid"
+      },
+      {
+        "path": "/request/query/extra",
+        "set": {}
+      },
+      {
+        "path": "/response/body/original",
+        "set": "forbidden"
+      },
+      {
+        "path": "/response/status",
+        "set": 201
+      },
+      {
+        "path": "/response/status",
+        "set": 202
+      },
+      {
+        "path": "/request/query",
+        "set": {
+          "profileId": "618219ff-8a6f-5e44-bb7b-495d40297922",
+          "profileVersion": 1,
+          "practiceRef": "10000000-0000-4000-8000-000000000023",
+          "batchId": "6b14a282373754e6bc1703cfef7cb1b8b2e584c86da4c490d2ff09ca17bd3434",
+          "analysisId": "6089dbdb-a4af-5317-b8ec-165250b90b79",
+          "expectedRevision": 0
+        }
+      },
+      {
+        "path": "/response/body/contract",
+        "set": "ouf.csv-reader-proofs.v2"
+      },
+      {
+        "path": "/response/body/source/observed/fileHash",
+        "set": "sha256:bd77180096ec1b745b7cb8b5ef4a482078cbf538ac6480caf4113f5bf4efdcb0"
+      },
+      {
+        "path": "/response/body/source/observed/columns/numero/values",
+        "set": [
+          "12"
+        ]
+      },
+      {
+        "path": "/response/body/source/sourceId",
+        "set": "other"
+      },
+      {
+        "path": "/response/body/source/unitProfileRef/profileVersion",
+        "set": 2
+      },
+      {
+        "path": "/response/body/readerProofs/profileHash",
+        "set": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      {
+        "path": "/response/body/readerProofs/fileHash",
+        "set": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      {
+        "path": "/response/body/readerProofs/columns/2/INTEGER_V1/min",
+        "set": "12"
+      },
+      {
+        "path": "/response/body/readerProofs/columns/2/nonNullCount",
+        "set": 1
+      },
+      {
+        "path": "/response/body/typedColumns",
+        "set": {
+          "contract": "ouf.csv-reader-proofs.v1",
+          "proofHash": "sha256:729bb14ba24bd6fc7488e1279ffea25241452cc360d38fd094fc169e0e71341d"
+        }
+      },
+      {
+        "path": "/response/body/source/unitProfileRef/unitRef",
+        "set": "collection:0"
+      }
+    ]
   }
 }
