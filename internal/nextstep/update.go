@@ -9,6 +9,8 @@ import (
 
 type updateState int
 
+const updateRetryPause = 5 * time.Minute
+
 const (
 	updateBlocked updateState = iota
 	updateReadNow
@@ -36,13 +38,14 @@ func (e Engine) updateRecovery(input Object, failed bool) (updateState, int, Obj
 	switch {
 	case o.Status == 409:
 		return updateReadNow, 0, nil
-	case o.Status >= 400 && o.Status < 500 && !o.UpdateTransient():
+	case failed && o.Status >= 400 && o.Status < 500 && !o.UpdateTransient():
 		return updateBlocked, 0, ManualBlock("UPDATE_REFUSED", fmt.Sprintf("Onboarding ha rifiutato la preparazione (HTTP %d). Verifica i permessi, la configurazione THS e i dati della scheda.", o.Status), "OPERATOR")
 	case o.UpdateTransient():
-		if saved.Failures >= orchestration.UpdateAttemptLimit {
-			return updateBlocked, 0, ManualBlock("UPDATE_RETRIES_EXHAUSTED", "Tentativi esauriti per questa revisione. Verifica la disponibilità di Onboarding e lo stato della scheda.", "OPERATOR")
+		due := saved.Due
+		if pauseUntil := saved.At.Add(updateRetryPause); saved.Failures >= orchestration.UpdateAttemptLimit && pauseUntil.After(due) {
+			due = pauseUntil
 		}
-		if left := saved.Due.Sub(e.clock()); failed || left > 0 {
+		if left := due.Sub(e.clock()); failed || left > 0 {
 			return updateReadLater, int((max(left, 0) + time.Second - 1) / time.Second), nil
 		}
 	case failed:

@@ -465,8 +465,9 @@ type ownerObservationQueryer interface {
 func (s *Store) UpdateAttempts(ctx context.Context, identity orchestration.Identity, selector string) (orchestration.OwnerObservation, error) {
 	scope := analysis.IdentityScope(identity)
 	var latest orchestration.OwnerObservation
-	rows, err := s.pool.Query(ctx, `select coalesce(owner_due,admitted_at),owner_due_reason,owner_code,owner_status`+ownerObservationScope+`$4
-		order by coalesce(completed_at,started_at,admitted_at) desc,attempt_id desc limit $5`,
+	rows, err := s.pool.Query(ctx, `select coalesce(completed_at,started_at,admitted_at) as attempt_at,
+		coalesce(owner_due,admitted_at),owner_due_reason,owner_code,owner_status`+ownerObservationScope+`$4
+		order by attempt_at desc,attempt_id desc limit $5`,
 		scope.Service, scope.Principal, scope.Tenant, selector, orchestration.UpdateAttemptLimit)
 	if err != nil {
 		return latest, err
@@ -474,7 +475,7 @@ func (s *Store) UpdateAttempts(ctx context.Context, identity orchestration.Ident
 	defer rows.Close()
 	for rows.Next() {
 		var o orchestration.OwnerObservation
-		if err := rows.Scan(&o.Due, &o.Reason, &o.Code, &o.Status); err != nil {
+		if err := rows.Scan(&o.At, &o.Due, &o.Reason, &o.Code, &o.Status); err != nil {
 			return latest, err
 		}
 		if latest.Failures == 0 {
