@@ -157,6 +157,8 @@ func testCSVCheckpoint(t *testing.T, access bool) {
 		items := make([]analysis.TableReviewItem, len(model.Plan.Leaves))
 		for i, leaf := range model.Plan.Leaves {
 			items[i] = analysis.TableReviewItem{Ordinal: i, Name: leaf.Field, Disposition: analysis.TableDisposition{Kind: "PUBLISHED", Publication: &analysis.PublishedMatch{SemanticID: leaf.Target["propertyIri"].(string), RevisionID: uuid.NewString(), PublicationSetID: model.Catalog.PublicationSetID, SemanticVersion: "1"}}}
+			items[i].Disposition.ReasonCode, items[i].Disposition.Reason = analysis.CSVMeaningChosen, "Confermato dalla persona."
+			items[i].Disposition.MeaningOptions = []analysis.CSVMeaningOption{{TermRef: items[i].Disposition.Publication.SemanticID, CSVMeaningText: analysis.CSVMeaningText{Label: leaf.Field}}}
 		}
 		reading := analysis.CSVReading{Grain: model.Plan.Grain, Key: []string{items[0].Name}, Reason: "Chiave."}
 		if manifest.CSVLocalKeyEnabled() {
@@ -178,6 +180,18 @@ func testCSVCheckpoint(t *testing.T, access bool) {
 				page, err := store.ReadTableDraft(ctx, scope, start.ID, "", sum, 1, 2, d.Revision)
 				if err != nil || !page.CSVPrevious.HasProperty {
 					t.Fatal("lost original value", err)
+				}
+				// A confirmed discovery candidate keeps its meaning on the last page.
+				c := analysis.TableCandidate{TermRef: preferred.TermRef, Verdict: "FIT", AssessRef: uuid.NewString(), Origin: analysis.TableCandidateRef{TermRef: items[1].Disposition.Publication.RevisionID}}
+				chosen := analysis.TableDisposition{Kind: "PUBLISHED", Preferred: &c, Publication: items[1].Disposition.Publication,
+					ReasonCode: analysis.CSVMeaningChosen, Reason: "Confermato dalla persona.",
+					MeaningOptions: []analysis.CSVMeaningOption{{TermRef: c.TermRef, AssessRef: c.AssessRef, CSVMeaningText: analysis.CSVMeaningText{Label: "nome"}}}}
+				if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$2 where analysis_id=$1 and ordinal=1`, start.ID, chosen); err != nil {
+					t.Fatal(err)
+				}
+				page, err = store.ReadTableDraft(ctx, scope, start.ID, "", sum, 1, 2, d.Revision)
+				if err != nil || !page.CSVPrevious.HasProperty {
+					t.Fatal("lost confirmed meaning", err)
 				}
 			})
 			items[0].Disposition = analysis.TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
