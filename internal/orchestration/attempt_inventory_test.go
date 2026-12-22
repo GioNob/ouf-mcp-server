@@ -13,7 +13,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVTerms.beginCatalogSearch":        `TableDraft`,
 	"analysis.CSVTerms.catalogSearchStep":         `TableDraft`,
 	"analysis.CSVTerms.catalogAssessStep":         `TableDraft`,
-	"analysis.CSVTerms.discoverCatalogRelation":   `Action*2 DecideAttempt Due*3 TableDraft attemptFailure batchCandidateResult batchDiscoveryResult executeTableReview`,
+	"analysis.CSVTerms.discoverCatalogRelation":   `Action*3 DecideAttempt Due*3 State TableDraft attemptFailure batchCandidateResult batchDiscoveryResult executeTableReview`,
 	"analysis.CSVRevision.AllowsTableChanges":     `CSVRevision`,
 	"postgres.queueCSVClassSearch":                `Due TableDraft`,
 	"analysis.TableDraft.WithCSVReviewCorrection": `CSVRevision TableDraft*2`,
@@ -67,7 +67,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVTerms.semantic":              `Action*3 BatchMandateError DecideAttempt*3 Decision Denied Observation State*3 TableDraft Uncertain*3 attemptFailure executeTableReview reviewRequestFor`,
 	"analysis.TableDraft.CSVCorrection":       `CSVKeyPropertyError CSVRevision TableDraft*2`,
 	"analysis.CSVTerms.progress":              `CSVRevision*2 Due*2 TableDraft`,
-	"analysis.Coordinator.csvTermsFailure":    `Action BatchMandateError CSVRevision*3 DecideAttempt Due*2 TableDraft TableErrorCode checkDeadline mandateDecision`,
+	"analysis.Coordinator.csvTermsFailure":    `Action*2 BatchMandateError CSVRevision*3 DecideAttempt*2 Due*3 SavedDue TableDraft TableErrorCode checkDeadline mandateDecision`,
 	"analysis.Coordinator.csvTermsStep":       `Action*2 CSVRevision*6 Code DecideAttempt Due*2 SavedDue TableDraft VerifyTableMandate csvPin*2`,
 	"analysis.CSVTerms.reassess":              `TableDraft checkCSV`,
 	"analysis.Coordinator.csvPracticeVersion": `BatchStart csvCall`,
@@ -376,6 +376,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.deliverCSV":     `Action*4 BatchMandateError CSVRevision*21 DecideAttempt*3 Decision Diagnosis*5 Due*5 Observation*4 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*3 csvAttempt csvCall ownerDecision verifyTableMapping`,
 
 	// Legacy profile and plan projection | TestAttemptDecisionBoundary
+	"analysis.operationHeld":           `Action*2 Code DecisionFromError`,
 	"analysis.SafeError":               `Action CSVKeyPropertyError Code DecisionFromError`,
 	"analysis.buildWork":               `Observation*4`,
 	"analysis.intentOverrides":         `Observation`,
@@ -650,6 +651,7 @@ var reviewedConsumers = map[string]string{
 	"orchestration.Decision.Observation":     `Decision OwnerObservation`,
 	"orchestration.Decision.Due":             `Decision Due`,
 	"orchestration.Decision.Reason":          `Decision`,
+	"orchestration.Decision.Operation":       `Decision`,
 	"orchestration.Decision.Code":            `Decision`,
 	"orchestration.Decision.BlockCode":       `Code Decision`,
 	"orchestration.DecideAttempt":            `Decision*5 DecisionFromError Due*9 Observation*3 decideAttempt`,

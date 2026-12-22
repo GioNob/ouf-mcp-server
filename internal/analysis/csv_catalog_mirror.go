@@ -105,6 +105,17 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 	result, err := w.executeTableReview(ctx, i, sum, &d.Start, tool, args, "", ErrUnavailable, false)
 	if m.Stage == BatchRequest {
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Result: result, Err: err})
+		// Different properties can share one path. A successful admission
+		// retains the request ID, not the response body. Resume the owner
+		// read under the original terms deadline, including after a crash.
+		if err == nil && result.Replay && decision.Action() == orchestration.Retry && decision.State() == orchestration.Succeeded {
+			if result.ResultID == nil || !CanonicalUUID(result.ResultID.String()) {
+				return ErrConflict
+			}
+			m.Stage, m.RequestID = BatchStatus, result.ResultID.String()
+			m.OwnerEnd = j.progress(d).Deadline(d.Start)
+			return nil
+		}
 		if decision.Action() != orchestration.Accept && decision.Action() != orchestration.Proceed {
 			return attemptFailure(decision, err)
 		}

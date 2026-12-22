@@ -118,6 +118,7 @@ type AttemptEvent struct {
 // Decision is immutable outside the transition table. The zero value grants
 // no action. The observation is the body-free projection used by the ledger.
 type Decision struct {
+	operation                                  AttemptOperation
 	state                                      AttemptState
 	action                                     AttemptAction
 	observation                                OwnerObservation
@@ -127,8 +128,9 @@ type Decision struct {
 	diagnosis                                  error
 }
 
-func (d Decision) Valid() bool               { return d.action != "" }
-func (d Decision) attemptDecision() Decision { return d }
+func (d Decision) Valid() bool                 { return d.action != "" }
+func (d Decision) Operation() AttemptOperation { return d.operation }
+func (d Decision) attemptDecision() Decision   { return d }
 
 // DecisionFromError also recognizes wrapped errors embedding a Decision.
 // Never infer a new owner outcome from their fallback Unwrap diagnosis.
@@ -195,6 +197,9 @@ func DecideAttempt(e AttemptEvent) Decision {
 		e.Result.Observation = previous.Observation()
 	}
 	d := decideAttempt(e, now)
+	if d.operation == "" {
+		d.operation = e.Operation
+	}
 	d.admissionWait = d.action == Wait && (e.Result.Decision.admissionWait || errors.As(e.Err, new(*WindowBudgetExhaustedError)))
 	if e.Operation == ReadOwner && e.Historical && d.state == Rejected && e.Result.Problem != nil && e.Err == nil {
 		d.diagnosis = e.HistoricalReadFailure

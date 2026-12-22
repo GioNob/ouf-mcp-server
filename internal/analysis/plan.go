@@ -463,11 +463,22 @@ func operationHeld(err error) string {
 			break
 		}
 	}
-	slog.Warn("ANALYSIS_OPERATION_HELD", "operation", op, "errorType", kind)
+	attrs := []any{"operation", op, "errorType", kind}
+	if d := orchestration.DecisionFromError(err); d.Valid() {
+		code := d.Code()
+		if !rowReasonCode.MatchString(code) {
+			code = string(d.Action())
+		}
+		attrs = append(attrs, "decisionOperation", d.Operation(), "decisionCode", code, "decisionAction", d.Action())
+	}
+	slog.Warn("ANALYSIS_OPERATION_HELD", attrs...)
 	return "ANALYSIS_OPERATION_HELD"
 }
 
 func SafeError(err error) string {
+	if err == nil {
+		return ""
+	}
 	var key *CSVKeyPropertyError
 	if errors.As(err, &key) {
 		return key.Error()

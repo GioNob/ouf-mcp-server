@@ -117,10 +117,14 @@ func (c Coordinator) csvTermsFailure(ctx context.Context, i orchestration.Identi
 		}
 	}
 	decision := mandateDecision(err)
+	// An immediate same-key retry must also cross a durable checkpoint.
+	if decision.Action() == orchestration.Retry {
+		decision = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, SavedDue: decision.Due()})
+	}
 	if decision.Action() == orchestration.Wait {
 		j.transitionTerms(pauseTerms)
 		r := j.progress(d)
-		r.wait(time.Now(), decision)
+		r.pause(time.Now(), decision)
 		r.checkDeadline(d.Start)
 		j.Attempts, j.ConsecutiveFailures, j.Due = r.Attempts, r.ConsecutiveFailures, r.Due
 		if r.State == "HELD" {

@@ -24,6 +24,18 @@ func TestOperationHeldLogOmitsValues(t *testing.T) {
 		record["operation"] != err.operation || record["errorType"] != fmt.Sprintf("%T", err.error) || strings.Contains(out.String(), "private") {
 		t.Fatal("missing or unsafe diagnostic")
 	}
+	out.Reset()
+	if SafeError(nil) != "" || out.Len() != 0 {
+		t.Fatal("nil error emitted a diagnostic")
+	}
+	for _, code := range []string{"SUCCEEDED", "private row contents"} {
+		out.Reset()
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Result: orchestration.Result{Replay: true, AttemptState: "SUCCEEDED", Observation: orchestration.OwnerObservation{Code: code}}})
+		record = nil
+		if SafeError(&BatchMandateError{d}) != "ANALYSIS_OPERATION_HELD" || json.Unmarshal(out.Bytes(), &record) != nil || record["decisionOperation"] != "MANDATE" || record["decisionAction"] != "SAME_KEY" || code == "SUCCEEDED" && record["decisionCode"] != code || strings.Contains(out.String(), "private") {
+			t.Fatal("unsafe or missing decision")
+		}
+	}
 }
 
 // Voce 111 (D-155): an owner that asks to wait stays a temporary
