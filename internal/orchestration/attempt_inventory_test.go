@@ -51,6 +51,7 @@ var reviewedConsumers = map[string]string{
 	"postgres.refuseCSVCandidate":             `Due*2 TableDraft due_at*4`,
 	"analysis.Coordinator.ResumeCSVCatalog":   `Action*3 BatchMandateError CSVRevision Code DecideAttempt*2 Due*10 SavedDue TableDraft*2 TableErrorCode checkDeadline csvAuthority csvPin mandateDecision`,
 	"analysis.Coordinator.CheckCSVMeanings":   `TableDraft*2`,
+	"analysis.meaningSearch":                  `Action mandateDecision`,
 	"analysis.TableDraft.resolveMeanings":     `TableDraft`,
 	"analysis.Coordinator.CheckCSVRowRanges":  `TableDraft*2`,
 	"analysis.CSVTerms.collect":               `TableDraft`,
