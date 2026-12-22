@@ -100,7 +100,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 					if args["view"] != "ROW_MODEL" || args["practiceRef"] != p.PracticeRef || args["batchId"] != start.ID || args["analysisId"] != start.CSV.ModelID {
 						t.Fatal("unbound publication read")
 					}
-					body := nextstep.Object{"state": state, "version": version, "practiceRef": p.PracticeRef, "analysisId": start.ID, "next": nextstep.Object{"action": "DONE", "contract": "ouf.next-step.v1"}}
+					body := nextstep.Object{"state": "PASS", "version": version, "practiceRef": p.PracticeRef, "analysisId": start.ID, "evidenceVerified": true, "next": nextstep.Object{"action": "DONE", "contract": "ouf.next-step.v1"}}
 					if published != nil {
 						body["publishedDataUrl"] = published
 					}
