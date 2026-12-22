@@ -74,6 +74,8 @@ var reviewedConsumers = map[string]string{
 	"analysis.TableDraft.CSVCorrection":       `CSVKeyPropertyError CSVRevision TableDraft*2`,
 	"analysis.CSVTerms.progress":              `CSVRevision*2 Due*2 TableDraft`,
 	"analysis.Coordinator.csvTermsFailure":    `Action*2 BatchMandateError CSVRevision*3 DecideAttempt*2 Due*3 SavedDue TableDraft TableErrorCode checkDeadline mandateDecision`,
+	"analysis.CSVTerms.endLinkSearch":         `Due`,
+	"analysis.BatchWorker.runCSVLink":         `Action CSVRevision CSVSnapshot DecideAttempt Due*3 SavedDue`,
 	"analysis.Coordinator.csvTermsStep":       `Action*2 CSVRevision*6 Code DecideAttempt Due*2 SavedDue TableDraft VerifyTableMandate csvPin*2`,
 	"analysis.CSVTerms.reassess":              `TableDraft checkCSV`,
 	"analysis.Coordinator.csvPracticeVersion": `BatchStart csvCall`,

@@ -115,7 +115,7 @@ func (c Coordinator) CheckCSVRowRanges(ctx context.Context, i orchestration.Iden
 		// class hint or an existing choice bypasses the domain check.
 		if ref != row.ClassRef && !candidate.namedBy(row.Hint) && !candidate.hasClassHint() {
 			probe := csvCatalogProbe{Query: csvCatalogQuery(ref), Range: ref}
-			terms, err := w.csvSearchCatalog(ctx, i, sum, d, probe.arguments())
+			terms, err := w.csvSearchCatalog(ctx, i, sum, d, probe.arguments(), "")
 			if err != nil {
 				return d, err
 			}

@@ -131,7 +131,7 @@ func (c Coordinator) csvTermsFailure(ctx context.Context, i orchestration.Identi
 			j.transitionTerms(stopTerms)
 			j.Reason = r.Reasons[0]
 		}
-	} else if errors.Is(err, ErrConflict) || errors.Is(err, ErrEpochChanged) || errors.Is(err, ErrProfile) || errors.Is(err, orchestration.ErrAttemptBudget) {
+	} else if j.LinkWork() || errors.Is(err, ErrConflict) || errors.Is(err, ErrEpochChanged) || errors.Is(err, ErrProfile) || errors.Is(err, orchestration.ErrAttemptBudget) {
 		j.transitionTerms(stopTerms)
 		j.Reason = TableErrorCode(err)
 		if errors.Is(err, orchestration.ErrAttemptBudget) {
@@ -151,16 +151,23 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 	}
 	items = j.withLinked(items)
 	s := d.Start
+	checkpoint := ctx
 	persist := func() (CSVRevision, error) {
 		j.Serial++
-		return j.progress(d), store.SaveCSVTerms(ctx, IdentityScope(i), sum, d, j)
+		return j.progress(d), store.SaveCSVTerms(checkpoint, IdentityScope(i), sum, d, j)
 	}
 	effect := j.transitionTerms(resumeTerms)
 	watch := effect == returnProgress && j.WatchesCatalog(d.Revision) && slices.Contains(i.Scopes, "ouf.semantic.search")
 	if effect == returnProgress && !watch {
 		return j.progress(d), nil
 	}
-	fail := func(err error) (CSVRevision, error) { return c.csvTermsFailure(ctx, i, sum, d, j, err) }
+	fail := func(err error) (CSVRevision, error) {
+		if errors.Is(err, context.DeadlineExceeded) && checkpoint.Err() == nil && j.linkExpired(time.Now()) {
+			j.endLinkSearch()
+			return persist()
+		}
+		return c.csvTermsFailure(checkpoint, i, sum, d, j, err)
+	}
 	end := j.progress(d).Deadline(s)
 	gate := j.budget(d)
 	if gate.Action() == orchestration.Stop {
@@ -168,10 +175,31 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		j.Reason = gate.Code()
 		return persist()
 	}
+	if j.linkExpired(time.Now()) {
+		j.endLinkSearch()
+		return persist()
+	}
+	if f := j.Frontier; f != nil && j.LinkWork() && j.Stage != "PIN" {
+		if f.End.IsZero() {
+			f.End = time.Now().UTC().Add(csvLinkWindow)
+		}
+		if j.Index < 0 || j.Index >= len(items) {
+			return fail(ErrProfile)
+		}
+		if !j.Command.Reading.requestsLink(items[j.Index]) && !f.DirectOnly {
+			j.endLinkSearch()
+			return persist()
+		}
+		end = minTime(end, f.End)
+	}
 	if orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: j.Due}).Action() == orchestration.Wait {
 		return j.progress(d), nil
 	}
 	j.Due = time.Time{}
+	if j.Frontier != nil && j.LinkWork() {
+		j.Frontier.Turns++
+	}
+	// Keep the checkpoint context alive when the search clock expires.
 	ctx, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
 	if err := VerifyTableMandate(ctx, s); err != nil {
@@ -294,7 +322,11 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 			err = j.discoverCatalogRelation(ctx, w, i, sum, d)
 		} else {
 			err = j.catalogSearchStep(d, items[j.Index], func(args csvObject) ([]csvCatalogTerm, error) {
-				return w.csvSearchCatalog(ctx, i, sum, d, args)
+				if !CanonicalUUID(j.Command.CommandKey) {
+					return nil, ErrProfile
+				}
+				key := batchReviewKey(j.Command.CommandKey, Digest([]any{"CSV_CATALOG_SEARCH", s.ID, d.Revision, j.Serial, j.Stage, args}))
+				return w.csvSearchCatalog(ctx, i, sum, d, args, key)
 			})
 		}
 	case querySemantic, reconcileTerm:
@@ -475,6 +507,14 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 		slices.ContainsFunc(item.Disposition.Preferred.Terms, func(term CSVTerm) bool { return term.SemanticID == j.Unverifiable }))
 	if j.CatalogDiscovery && (bad || item.Disposition.Preferred == nil && csvCatalogSearchable(d, j.Command.Reading, item)) {
 		j.beginCatalogSearch(d, item, items...)
+		if !j.Command.Reading.requestsLink(item) {
+			j.Frontier.DirectOnly = true
+			j.Frontier.Seed = len(j.Frontier.Queries)
+		}
+		return nil
+	}
+	if !j.Command.Reading.requestsLink(item) && item.Disposition.Preferred == nil {
+		j.transitionTerms(noFit)
 		return nil
 	}
 	if options := d.linkedOptions(j.Command.Reading, items[j.Index]); len(options) > 0 {
@@ -487,7 +527,7 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 		return err
 	}
 	if !fit {
-		if j.CatalogDiscovery && j.NeedsTerm(item) {
+		if j.CatalogDiscovery && j.Command.Reading.requestsLink(item) {
 			j.beginCatalogSearch(d, item, items...)
 			return nil
 		}

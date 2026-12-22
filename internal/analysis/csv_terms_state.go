@@ -225,7 +225,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		}
 		j.Stage = "SEARCH"
 	case expandCatalog, incompleteCatalog, discoverRelation:
-		if stage != "ASSESS" {
+		if stage != "ASSESS" && !(stage == "PIN" && event == incompleteCatalog && j.Frontier != nil) {
 			return rejectEvent
 		}
 		switch event {

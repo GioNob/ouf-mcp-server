@@ -12,6 +12,22 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestCatalogLinkRequiresPlan(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	d, items, _ := csvFixture(t)
+	item := items[0]
+	item.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
+	item.Search.PublishedSearch = true
+	for node, want := range map[string]bool{"": false, "record": false, "linked": true} {
+		r := CSVReading{Fields: map[string]CSVField{item.Name: {Reason: "motivazione", Node: node}}}
+		if !csvCatalogSearchable(d, r, item) || r.requestsLink(item) != want {
+			t.Errorf("node %q: want search %v", node, want)
+		}
+	}
+}
+
 func TestCatalogLinkUsesPublishedHistoryAndFullWindow(t *testing.T) {
 	d, items, reading := csvFixture(t)
 	item := items[0]
@@ -195,6 +211,12 @@ func TestCSVCatalogFrontierKeepsAlternativePaths(t *testing.T) {
 		}
 		if both && (trial.Stage != "CHOICE" || len(trial.CatalogChoices()) != 2 || trial.Linked != nil) {
 			t.Fatal("due percorsi validi richiedono una scelta di significato")
+		}
+		if both {
+			choice := trial.CatalogChoices()[0]
+			if !trial.ApplyCatalogChoice(trial.Index, choice.AssessRef, choice.Selection) || len(trial.Linked) != 1 {
+				t.Fatal("valid choice rejected")
+			}
 		}
 	}
 }

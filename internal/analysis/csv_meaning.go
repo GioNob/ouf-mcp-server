@@ -235,7 +235,7 @@ func (c Coordinator) CheckCSVMeanings(ctx context.Context, i orchestration.Ident
 		limited, cancel := context.WithTimeout(ctx, csvMeaningBudget)
 		defer cancel()
 		search = meaningSearch(limited, func(args csvObject) ([]csvCatalogTerm, error) {
-			return w.csvSearchCatalog(limited, i, sum, d, args)
+			return w.csvSearchCatalog(limited, i, sum, d, args, "")
 		})
 	}
 	if ordinals := d.resolveMeanings(search); len(ordinals) > 0 {

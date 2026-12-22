@@ -224,7 +224,7 @@ func (j *CSVTerms) catalogAssessStep(d TableDraft, items []TableReviewItem, asse
 		return nil
 	}
 	f.Truncated = f.Truncated || f.Checked < len(f.Options)
-	if f.Direct && len(f.Fits) == 0 {
+	if f.Direct && !f.DirectOnly && len(f.Fits) == 0 {
 		f.PlanIndex = 0
 		f.Direct, f.Head, f.Probe, f.Checked, f.Options = false, 0, 0, 0, nil
 		f.Truncated = f.Truncated || f.SeedTruncated
