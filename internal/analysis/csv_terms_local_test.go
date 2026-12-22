@@ -55,6 +55,7 @@ func TestCSVLiveLocalKey(t *testing.T) {
 				active[p.SemanticID] = *p
 				a := liveAssessment(root, p.SemanticID, active)
 				items[n].Disposition.Preferred = &TableCandidate{TermRef: p.SemanticID, SubjectRef: root, Path: []string{p.SemanticID}, Transform: TableTransform{ID: "IDENTITY", Version: 1, Args: json.RawMessage(`{}`)}, TableAssessment: a, Origin: TableCandidateRef{TermRef: p.RevisionID}, AssessmentBinding: tableAssessmentBinding(d.Start, root, d.CatalogHash)}
+				fixtureMeaning(&items[n])
 			}
 			if local < 0 {
 				t.Fatal("fixture without a local key")

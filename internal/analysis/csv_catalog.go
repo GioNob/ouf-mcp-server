@@ -129,11 +129,9 @@ func (w TableWorkState) RepinCSV(item TableReviewItem, pin CSVPin) TableWorkStat
 		wanted := *pub
 		wanted.PublicationSetID = pin.Catalog.PublicationSetID
 		option.Publication = &wanted
-		// Installed plans and direct adoptions may have no reason code.
-		if item.Disposition.Kind == "PUBLISHED" {
-			option.MeaningIRI = c.TermRef
-			option.MeaningCode = item.Disposition.ReasonCode
-			option.MeaningReason = item.Disposition.Reason
+		option.retainMeaning(item.Disposition)
+		if option.Meaning != nil {
+			next.MeaningOrigin = w.MeaningOrigin
 		}
 	} else if option.RequestID == "" || option.CandidateID == "" {
 		return next

@@ -146,6 +146,7 @@ func TestCSVLivePathAndPin(t *testing.T) {
 	a.Terms = []CSVTerm{a.Terms[0], middle(link, "PROPERTY", "LINK"), middle(entity, "CLASS", "RANGE_CLASS"), a.Terms[1]}
 	c := TableCandidate{TermRef: property, SubjectRef: root, Path: []string{link, property}, TableAssessment: a, AssessmentBinding: tableAssessmentBinding(d.Start, root, d.CatalogHash)}
 	items[0].Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &c}
+	fixtureMeaning(&items[0])
 	reading.Nodes = json.RawMessage(`[{"id":"scene","parent":"record","path":[{"direction":"FORWARD","propertyIri":"urn:teatro:haScena","classIri":"urn:teatro:Scena"}]}]`)
 	reading.Fields = map[string]CSVField{items[0].Name: {Node: "scene"}}
 	j, err := collectCSVTerms(d, items[:1], CSVCommand{Reading: reading})

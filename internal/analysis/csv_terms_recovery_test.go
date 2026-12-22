@@ -611,6 +611,7 @@ func TestCSVLiveReadyResume(t *testing.T) {
 				if p := items[n].Disposition.Publication; p != nil {
 					proof := liveAssessment(d.RowClass.ClassRef, p.SemanticID, map[string]PublishedMatch{p.SemanticID: *p, class.SemanticID: class})
 					items[n].Disposition.Preferred = &TableCandidate{TableAssessment: proof, TermRef: p.SemanticID, SubjectRef: d.RowClass.ClassRef, Path: []string{p.SemanticID}, AssessmentBinding: tableAssessmentBinding(d.Start, d.RowClass.ClassRef, d.CatalogHash)}
+					fixtureMeaning(&items[n])
 				} else {
 					items[n].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "Nota tecnica"}
 				}

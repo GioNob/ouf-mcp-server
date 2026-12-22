@@ -12,12 +12,12 @@ import (
 )
 
 type TableReviewItem struct {
-	InvalidCount      *int64 `json:"-"`
-	Ordinal           int
-	Name, AccessLabel string
-	Disposition       TableDisposition
-	Effect            TableReviewEffect
-	Search            TableWorkState `json:"-"`
+	InvalidCount                      *int64 `json:"-"`
+	Ordinal                           int
+	Name, AccessLabel, OriginalIntent string
+	Disposition                       TableDisposition
+	Effect                            TableReviewEffect
+	Search                            TableWorkState `json:"-"`
 }
 
 func (s TableWorkState) CanReformulate(intent string, now time.Time) bool {
@@ -119,7 +119,9 @@ func (w BatchWorker) verifyTableMapping(ctx context.Context, i orchestration.Ide
 			if !samePublication(&p, &publication) || term.ArtifactType != typ || term.Status != "ACTIVE" {
 				return ErrProfile
 			}
-			if !term.reviewable() {
+			if !term.reviewable() && !slices.ContainsFunc(items, func(item TableReviewItem) bool {
+				return item.Ordinal == ordinal && item.Disposition.confirmedAbsent(p)
+			}) {
 				return &csvUnverifiableTerm{ordinal, p.SemanticID}
 			}
 		}

@@ -461,6 +461,84 @@ func TestCSVStoredExamples(t *testing.T) {
 	}
 }
 
+func checkCSVReviewOffers(t *testing.T, prev analysis.CSVRevision, step nextstep.Object) {
+	t.Helper()
+	options, _ := step["alternatives"].([]nextstep.Object)
+	if len(options) == 0 {
+		t.Fatal("no way forward", step)
+	}
+	for _, opt := range options {
+		var command struct {
+			Choice  *analysis.TableClassChoice `json:"rowClassChoice"`
+			Changes []analysis.TableChange     `json:"decisions"`
+		}
+		raw, _ := json.Marshal(opt["arguments"])
+		if err := json.Unmarshal(raw, &command); err != nil {
+			t.Fatal(err)
+		}
+		if !prev.AllowsTableChanges(command.Choice, command.Changes) {
+			t.Error("outside review", opt)
+		}
+	}
+}
+
+func TestCSVReviewOffers(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	s, ctx, _, store := csvSearchFixture(t)
+	e := s.engine(ctx)
+	prev := analysis.CSVRevision{State: "CHANGES_REQUESTED", Basis: json.RawMessage(`{"plan":{"leaves":[{"field":"A"},{"field":"B","target":{"role":"LOCAL_KEY"}}]}}`), Feedback: []analysis.CSVFeedback{{Section: "FIELD", Target: "A"}}}
+	items := []analysis.TableReviewItem{{Name: "A", Disposition: analysis.TableDisposition{Kind: "EXCLUDE", Reason: "Scelta"}}, {Name: "B", Ordinal: 1, Disposition: analysis.TableDisposition{Kind: "OPEN"}}}
+	d := store.draft
+	d.CSVState = prev.State
+	d.Terms = &analysis.CSVTerms{Stage: "CHANGE", Reason: "NO_FIT_CANDIDATE", Index: 1, Command: analysis.CSVCommand{ExpectedRevision: d.Revision}}
+	d = d.CSVCorrection(items, &prev)
+	check := func(name string, step nextstep.Object) {
+		t.Run(name, func(t *testing.T) {
+			checkCSVReviewOffers(t, prev, step)
+			if step["actor"] != "HUMAN_THS" || !strings.Contains(fmt.Sprint(step["userMessage"]), "«B»") {
+				t.Error("missing actionable THS note for B", step)
+			}
+		})
+	}
+	check("missing", e.CSVTermAlternatives(d))
+	d.Terms.Reason = analysis.CSVSearchIncomplete
+	check("incomplete", e.CSVTermAlternatives(d))
+	d.Terms.Reason = analysis.CSVLinkedChoice
+	d.Terms.Fits = []analysis.TableCandidate{{Verdict: "FIT", AssessRef: "urn:fit", TermRef: "urn:term"}}
+	d.Items[0].Disposition.Alternatives = d.Terms.Fits
+	check("fit", e.CSVTermAlternatives(d))
+	check("catalog", e.CSVCatalogChoicePage(d.AnalysisID, d.ReviewID, d.Revision, *d.Terms, []analysis.CSVCatalogChoice{{AssessRef: "urn:fit", Selection: "scelta", Meaning: "Nome"}}, 0))
+	d.Terms = nil
+	d = d.WithCSVReviewCorrection(items, prev)
+	check("local", e.CSVLocalTermRefused(d, 1))
+	d.Items[0].Disposition.ReasonCode = analysis.CSVMeaningRequired
+	d.Items[0].Disposition.MeaningOptions = []analysis.CSVMeaningOption{{TermRef: "urn:term", Label: "Nome"}}
+	check("meaning", e.CSVMeaningDecision(d))
+	check("draft", e.CSVDecision(d))
+	checkCSVReviewOffers(t, prev, e.CSVClassRefused(d, analysis.ErrCSVClassReason.Error()))
+
+	// Retain the complete proposal and the authorized search. Test the
+	// same producer with and without a separate note on the row class.
+	d.Items = nil
+	d.CSVPrevious.HasProperty = true
+	for _, grain := range []bool{false, true} {
+		if grain {
+			prev.Feedback = append(prev.Feedback, analysis.CSVFeedback{Section: "SEMANTIC", Target: "grain"})
+		}
+		d.ReviewScope = prev.TableScope()
+		d.CSVReviewColumns = []analysis.CSVColumnRef{{Name: "A"}}
+		checkCSVReviewOffers(t, prev, e.CSVDecision(d))
+		d.CSVReviewColumns = nil
+		d.CSVPlan = &analysis.CSVReading{Grain: "Riga", Reason: "Identità", Key: []string{"B"}, Answer: "Confermo."}
+		step := e.CSVDecision(d)
+		checkCSVReviewOffers(t, prev, step)
+		opts := step["alternatives"].([]nextstep.Object)
+		if opts[0]["arguments"].(nextstep.Object)["csvPlan"] == nil || (len(opts) == 2) != grain {
+			t.Fatal("proposal or class search lost", step)
+		}
+	}
+}
+
 func testCSVKeyOffers(t *testing.T, s *workflowServer, ctx context.Context, c analysis.Coordinator, i orchestration.Identity, store *csvStore, cmd analysis.CSVCommand) {
 	item := &store.items[1]
 	saved, head := *item, store.head
@@ -484,6 +562,17 @@ func testCSVKeyOffers(t *testing.T, s *workflowServer, ctx context.Context, c an
 						t.Fatal(err)
 					}
 					step := s.engine(ctx).CSVKeyDecision(cmd, key, false)
+					checkCSVReviewOffers(t, prev, step)
+					if kind == "OPEN" && used == 0 {
+						repeated := *key
+						repeated.Cause = analysis.ErrCSVPropertyRepeated
+						repeated.Repeated = []analysis.CSVColumnRef{{Ordinal: 0, Name: store.items[0].Name}, {Ordinal: 1, Name: item.Name}}
+						offer := s.engine(ctx).CSVKeyDecision(cmd, &repeated, false)
+						checkCSVReviewOffers(t, prev, offer)
+						if opts := offer["alternatives"].([]nextstep.Object); len(opts) != 1 || opts[0]["tool"] != "source.analysis.decide" {
+							t.Error("expected only the allowed exclusion", offer)
+						}
+					}
 					found := false
 					for _, opt := range step["alternatives"].([]nextstep.Object) {
 						args, _ := opt["arguments"].(nextstep.Object)
@@ -497,9 +586,6 @@ func testCSVKeyOffers(t *testing.T, s *workflowServer, ctx context.Context, c an
 						raw, _ := json.Marshal(args)
 						if err := json.Unmarshal(raw, &command); err != nil {
 							t.Fatal(err)
-						}
-						if !prev.AllowsTableChanges(command.Choice, command.Changes) {
-							t.Error("outside review", opt)
 						}
 						if args["decisions"] != nil {
 							found = true

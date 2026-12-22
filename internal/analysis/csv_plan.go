@@ -287,6 +287,7 @@ const CSVKeyPropertyRequired = "CSV_KEY_PROPERTY_REQUIRED"
 // Keep the diagnostic separate from profile drift. Only the column and
 // executable corrections may leave the authorized snapshot.
 type CSVKeyPropertyError struct {
+	ReviewScope                  *CSVReviewScope `json:"-"`
 	Cause                        error
 	AlternativeFailures          []string
 	Search                       CSVSearchSummary
@@ -312,9 +313,9 @@ func (e *CSVKeyPropertyError) Error() string {
 	return CSVKeyPropertyRequired
 }
 
-func (e *CSVKeyPropertyError) searchOptions(d TableDraft, items []TableReviewItem, prev *CSVRevision) *csvReviewScope {
+func (e *CSVKeyPropertyError) searchOptions(d TableDraft, items []TableReviewItem, prev *CSVRevision) *CSVReviewScope {
 	if prev != nil {
-		d.reviewScope = prev.tableScope()
+		d.ReviewScope = prev.TableScope()
 	}
 	e.ReviewID = d.ReviewID
 	e.OtherClass = d.CSVAlternativeClass()
@@ -322,12 +323,12 @@ func (e *CSVKeyPropertyError) searchOptions(d TableDraft, items []TableReviewIte
 	now := time.Now()
 	for _, item := range items {
 		remaining := item.Search.RemainingSearches(now)
-		if !d.reviewScope.allows(item.Ordinal) {
+		if !d.ReviewScope.allows(item.Ordinal) {
 			remaining = 0
 		}
 		e.Search.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, remaining)
 	}
-	return d.reviewScope
+	return d.ReviewScope
 }
 
 func (e *CSVKeyPropertyError) localAlternative(d TableDraft, items []TableReviewItem, item TableReviewItem, reading CSVReading, prev *CSVRevision) {
@@ -517,7 +518,8 @@ func (b CSVBinding) resolvedLeaf(item TableReviewItem, d TableDisposition, publi
 			return nil, ErrProfile
 		}
 		if reason == "" {
-			reason = "Proprietà pubblicata selezionata dalla discovery."
+			// Only the internal shape preview can lack a selected meaning.
+			reason = "Verifica preliminare della struttura."
 		}
 		leaf["action"], leaf["verdict"], leaf["reader"] = "INCLUDE", "FIT", "IDENTITY"
 		if f.Reader != "" {
@@ -562,6 +564,10 @@ func (b CSVBinding) OriginalProperty(c TableCandidate, sources []TableWorkOption
 		if p := s.Publication; p != nil && b.accepts(*p) && p.SemanticID == s.TermRef && s.TermRef == c.TermRef && c.Origin.TermRef == p.RevisionID {
 			return p
 		}
+	}
+	if c.Origin.RequestID != "" && c.Origin.CandidateID != "" {
+		p, _ := b.livePublication(c.Published, c.TermRef)
+		return p
 	}
 	return nil
 }
@@ -734,6 +740,17 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		}
 		if err != nil {
 			return out, err
+		}
+		if !preview && leaf["action"] == "INCLUDE" {
+			target := leaf["target"].(csvObject)
+			// A native list always has the protocol-defined local identifier.
+			if previewObject(field.NativeList)["kind"] != "LIST" {
+				v := item.Disposition
+				if !v.hasMeaning() || v.MeaningOptions[0].TermRef != target["propertyIri"] {
+					return out, ErrConflict
+				}
+				leaf["reason"] = v.meaningPrefix() + leaf["reason"].(string)
+			}
 		}
 		if c := item.Disposition.Preferred; c != nil && leaf["action"] == "INCLUDE" && len(leaf["evidenceRefs"].([]string)) > 1 {
 			evidence = append(evidence, csvObject{"id": fmt.Sprintf("assessment-%d", n), "kind": "DECLARED", "ref": c.AssessRef, "detail": c.BindingHash})

@@ -3,6 +3,7 @@ package analysis
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 )
@@ -165,6 +166,9 @@ func (j CSVTerms) withLinked(items []TableReviewItem) []TableReviewItem {
 	items = slices.Clone(items)
 	for n, c := range j.Linked {
 		if n < len(items) {
+			if items[n].Disposition.hasMeaning() && items[n].Disposition.Preferred != nil && items[n].Disposition.Preferred.TermRef == c.TermRef {
+				continue
+			}
 			items[n].Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &c}
 		}
 	}
@@ -202,7 +206,13 @@ func (j *CSVTerms) tryLinked(d TableDraft, items []TableReviewItem, options []Ta
 		if j.Linked == nil {
 			j.Linked = map[int]TableCandidate{}
 		}
-		j.Linked[j.Index], j.Refreshed[j.Index] = usable[0], usable[0]
+		// Keep the discovery identity of the selected path. Reassessment
+		// after adoption uses the publication as its new proof source.
+		fit := usable[0]
+		if old, ok := j.Linked[j.Index]; !ok || old.Origin.RequestID == "" || old.TermRef != fit.TermRef || !slices.Equal(old.Path, fit.Path) {
+			j.Linked[j.Index] = fit
+		}
+		j.Refreshed[j.Index] = fit
 		j.transitionTerms(fitChoice)
 	default:
 		j.Fits = usable
@@ -228,16 +238,28 @@ func (e candidateExpired) Unwrap() error { return e.error }
 
 var ErrCSVNodeEvidence = errors.New("CSV_NODE_EVIDENCE_INVALID")
 
-// Resolve column names only against evidence emitted for this basis. Keep
-// explicit evidence IDs authoritative and never change the submitted intent.
+// Before discovery a missing FIT cannot supply a leaf yet. Check the
+// possible references without rewriting names or inventing any receipts.
+func (r CSVReading) checkNodeEvidence(items []TableReviewItem) error {
+	if len(r.Nodes) == 0 {
+		return nil
+	}
+	ids := map[string]bool{"file": true}
+	for _, item := range items {
+		field := r.Fields[item.Name]
+		if field.Target != nil || len(field.NativeList) != 0 && previewObject(field.NativeList)["kind"] == "LIST" {
+			ids[item.Name] = true
+		} else if item.Disposition.Kind != "EXCLUDE" {
+			ids[item.Name] = true
+			ids[fmt.Sprintf("assessment-%d", item.Ordinal)] = true
+		}
+	}
+	_, err := r.resolveNodeEvidence(ids, nil)
+	return err
+}
+
+// Resolve column names only against evidence emitted for this basis.
 func (r CSVReading) nodeEvidence(leaves, evidence []csvObject) (json.RawMessage, error) {
-	var nodes []csvObject
-	if json.Unmarshal(r.Nodes, &nodes) != nil {
-		return nil, ErrInvalid
-	}
-	if len(nodes) == 0 {
-		return r.Nodes, nil
-	}
 	ids := map[string]bool{}
 	for _, e := range evidence {
 		ids[e["id"].(string)] = true
@@ -248,6 +270,17 @@ func (r CSVReading) nodeEvidence(leaves, evidence []csvObject) (json.RawMessage,
 		if leaf["action"] == "INCLUDE" && len(refs) > 0 {
 			columns[leaf["field"].(string)] = refs[len(refs)-1]
 		}
+	}
+	return r.resolveNodeEvidence(ids, columns)
+}
+
+func (r CSVReading) resolveNodeEvidence(ids map[string]bool, columns map[string]string) (json.RawMessage, error) {
+	var nodes []csvObject
+	if json.Unmarshal(r.Nodes, &nodes) != nil {
+		return nil, ErrInvalid
+	}
+	if len(nodes) == 0 {
+		return r.Nodes, nil
 	}
 	invalid := false
 	for _, node := range nodes {

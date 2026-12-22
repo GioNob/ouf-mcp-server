@@ -35,7 +35,7 @@ func (s *CSVSearchSummary) Observe(b *CSVBinding, ordinal int, name string, disp
 }
 
 func (d TableDraft) CSVAlternativeClass() string {
-	if d.reviewScope != nil && !d.reviewScope.grain {
+	if d.ReviewScope != nil && !d.ReviewScope.grain {
 		return ""
 	}
 	for _, c := range d.RowClass.Candidates {
@@ -50,7 +50,7 @@ func (d TableDraft) CSVAlternativeClass() string {
 // search now. It mirrors the checks of ApplyTableCommand, so that next never
 // offers a command that the locked draft would refuse.
 func (d TableDraft) CSVClassSearch() bool {
-	if d.reviewScope != nil && !d.reviewScope.grain {
+	if d.ReviewScope != nil && !d.ReviewScope.grain {
 		return false
 	}
 	return manifest.CSVMissingTermsEnabled() && d.Start.CSV != nil && (d.Phase == "CLASS_CHOICE" || d.Phase == "DRAFT") &&
@@ -62,8 +62,8 @@ func (d TableDraft) CSVSearchOptions() CSVSearchSummary {
 	for _, item := range d.Items {
 		search.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, item.RemainingAttempts)
 	}
-	if d.reviewScope != nil {
-		search.Open = slices.DeleteFunc(slices.Clone(search.Open), func(n int) bool { return !d.reviewScope.allows(n) })
+	if d.ReviewScope != nil {
+		search.Open = slices.DeleteFunc(slices.Clone(search.Open), func(n int) bool { return !d.ReviewScope.allows(n) })
 	}
 	return search
 }

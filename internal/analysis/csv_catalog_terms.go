@@ -116,6 +116,23 @@ const (
 	csvLinkWindow = 45 * time.Second
 )
 
+// Search results belong to a pin. The time and turns already spent on
+// the column survive even if reassessment revisits other columns first.
+type csvLinkBudget struct {
+	End   time.Time
+	Turns int
+}
+
+func (j *CSVTerms) discardFrontier() {
+	if f := j.Frontier; f != nil {
+		if j.LinkBudgets == nil {
+			j.LinkBudgets = map[int]csvLinkBudget{}
+		}
+		j.LinkBudgets[f.Ordinal] = csvLinkBudget{End: f.End, Turns: f.Turns}
+	}
+	j.Frontier, j.Mirror = nil, nil
+}
+
 type csvCatalogFrontier struct {
 	DirectOnly                       bool `json:",omitempty"`
 	End                              time.Time
@@ -162,7 +179,11 @@ func (j *CSVTerms) beginCatalogSearch(d TableDraft, item TableReviewItem, column
 			j.CatalogDepth = depth
 		}
 	}
-	f := &csvCatalogFrontier{End: time.Now().UTC().Add(csvLinkWindow), Ordinal: item.Ordinal, Column: item.Name, Root: d.RowClass.ClassRef, Direct: true}
+	budget := j.LinkBudgets[item.Ordinal]
+	if budget.End.IsZero() {
+		budget.End = time.Now().UTC().Add(csvLinkWindow)
+	}
+	f := &csvCatalogFrontier{End: budget.End, Turns: budget.Turns, Ordinal: item.Ordinal, Column: item.Name, Root: d.RowClass.ClassRef, Direct: true}
 	// A batch miss on the row class says nothing about a linked domain.
 	// Reuse authored wording only from the current publication.
 	queries := []string{item.Search.Intent, ColumnIntent(item.Name)}
@@ -220,7 +241,7 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 		f.Seed++
 		f.SeedTruncated, f.Truncated = f.SeedTruncated || f.Truncated, false
 		for _, t := range terms {
-			if !t.literal() || !t.reviewable() || t.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(t.SemanticID) {
+			if !t.literal() || t.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(t.SemanticID) {
 				continue
 			}
 			if !slices.ContainsFunc(f.Seeds, func(prop csvCatalogTerm) bool { return prop.SemanticID == t.SemanticID }) {
@@ -288,7 +309,7 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 		return err
 	}
 	for n, term := range terms {
-		if !term.reviewable() || term.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(term.SemanticID) {
+		if !term.reviewable() && !term.literal() || term.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(term.SemanticID) {
 			continue
 		}
 		j.rememberCatalogTerm(term)
@@ -378,7 +399,7 @@ func (j *CSVTerms) rememberCatalogTerm(t csvCatalogTerm) {
 	if j.CatalogMeanings == nil {
 		j.CatalogMeanings = map[string]string{}
 	}
-	j.CatalogLabels[t.SemanticID] = tablePrefix(strings.Join(strings.Fields(t.Label["it"]), " "), 90)
+	j.CatalogLabels[t.SemanticID] = t.meaning().Label
 	j.CatalogMeanings[t.SemanticID] = tablePrefix(strings.Join(strings.Fields(t.Definition.Text), " "), 130)
 }
 

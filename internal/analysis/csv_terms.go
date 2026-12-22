@@ -115,6 +115,10 @@ type CSVTermUse struct {
 // This journal precedes the first Onboarding revision. The original intent,
 // term order, owner receipts and retry clock survive process replacement.
 type CSVTerms struct {
+	Chosen                                                        map[int]string              `json:",omitempty"`
+	ReviewScope                                                   *CSVReviewScope             `json:"-"`
+	PinColumn                                                     *int                        `json:",omitempty"`
+	LinkBudgets                                                   map[int]csvLinkBudget       `json:",omitempty"`
 	CatalogLabels                                                 map[string]string           `json:",omitempty"`
 	CatalogMeanings                                               map[string]string           `json:",omitempty"`
 	Frontier                                                      *csvCatalogFrontier         `json:",omitempty"`
@@ -255,6 +259,9 @@ func csvPlanTerms(m RowModel, groups []CSVGroup) ([]string, map[string]string, e
 }
 
 func collectCSVTerms(d TableDraft, items []TableReviewItem, cmd CSVCommand) (*CSVTerms, error) {
+	if pendingMeaning(items) {
+		return nil, ErrConflict
+	}
 	j := newCSVTerms(cmd, d.Start.CSV.Pin, time.Now().UTC(), 0)
 	return j.collect(d, items)
 }
@@ -288,9 +295,6 @@ func (j CSVTerms) IsKey(name string) bool {
 }
 
 func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, error) {
-	if pendingMeaning(items) {
-		return nil, ErrConflict
-	}
 	j.RowClass = d.RowClass.ClassRef
 	b := d.Start.CSV
 	var m RowModel
@@ -397,7 +401,7 @@ func matchesTermKind(kind, typ string) bool {
 // Installs reports whether saving j puts fresh proofs in the draft. A wait in
 // READY saves only its clock, because the proofs are already there.
 func (j CSVTerms) Installs(saved *CSVTerms) bool {
-	return j.Stage == "READY" && (saved == nil || saved.Stage != "READY")
+	return (j.Stage == "READY" || j.Stage == "CHANGE" && j.Reason == CSVMeaningLookup) && (saved == nil || saved.Stage != j.Stage || saved.Reason != j.Reason)
 }
 
 // Install is applied only under the draft fence after fresh FITs for the
@@ -443,7 +447,7 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 		if pub == nil || c.Origin.TermRef != "" && c.Origin.TermRef != pub.RevisionID {
 			return ErrProfile
 		}
-		items[n].Disposition = TableDisposition{Kind: "PUBLISHED", Preferred: &c, Publication: pub, Reason: item.Disposition.Reason, ReasonCode: item.Disposition.ReasonCode}
+		items[n].Disposition = j.installedMeaning(&items[n], c, pub)
 	}
 	if len(verified) != len(j.Required) {
 		return ErrProfile
@@ -620,8 +624,12 @@ func (j *CSVTerms) finishAssessment(d TableDraft, items []TableReviewItem) error
 			return nil
 		}
 	}
-	if err := j.Install(&d, slices.Clone(items)); err != nil {
+	installed := slices.Clone(items)
+	if err := j.Install(&d, installed); err != nil {
 		return err
+	}
+	if pendingMeaning(installed) {
+		j.Reason = CSVMeaningLookup
 	}
 	j.transitionTerms(proofsComplete)
 	return nil

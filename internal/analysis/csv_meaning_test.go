@@ -22,6 +22,8 @@ func TestCSVMeaningExpired(t *testing.T) {
 	item.Search.Assessments = []TableCandidate{c}
 	d := r.store.draft
 	d.Items = []TableItem{{Name: item.Name, Sources: item.Search.Sources, Disposition: TableDisposition{Kind: "CANDIDATE", ReasonCode: CSVMeaningLookup, Preferred: &c}}}
+	d.Items[0].Sources = slices.Clone(d.Items[0].Sources)
+	d.Items[0].Sources[0].Meaning = &CSVMeaningText{Label: "Codice della fonte"}
 	d.resolveMeanings(nil)
 	if len(d.Items[0].Disposition.MeaningOptions) != 1 {
 		t.Error("expired FIT missing from offer")
@@ -153,12 +155,12 @@ func TestCSVMeaningRefresh(t *testing.T) {
 		item.Ordinal = n
 		d.Items = append(d.Items, item)
 	}
-	if len(d.resolveMeanings(fail)) != 6 || calls != 1 {
+	if len(d.resolveMeanings(fail)) != 0 || calls != 1 {
 		t.Fatal("initial lookup", calls)
 	}
 	for _, item := range d.Items {
 		v := item.Disposition
-		if v.ReasonCode != CSVMeaningRequired || !slices.Equal(v.MeaningOptions, []CSVMeaningOption{{TermRef: c.TermRef, AssessRef: c.AssessRef}}) {
+		if v.ReasonCode != CSVMeaningLookup || len(v.MeaningOptions) != 0 {
 			t.Fatal(v)
 		}
 	}
@@ -213,12 +215,19 @@ func matchingLabel(t *testing.T, d TableDraft, name string, disp TableDispositio
 	}
 	p := d.Start.CSV.OriginalProperty(*disp.Preferred, sources)
 	if p == nil {
-		t.Fatal("missing publication")
+		sources = slices.Clone(sources)
+		for n := range sources {
+			if sources[n].Meaning == nil {
+				sources[n].Meaning = &CSVMeaningText{Label: name}
+			}
+		}
 	}
 	d.Items = []TableItem{{Name: name, Disposition: disp, Sources: sources}}
-	d.RowClass.MeaningCache = map[string]CSVMeaningText{meaningKey(*p): {Label: name}}
+	if p != nil {
+		d.RowClass.MeaningCache = map[string]CSVMeaningText{meaningKey(*p): {Label: name}}
+	}
 	d.resolveMeanings(func(csvObject) ([]csvCatalogTerm, error) { t.Fatal("redundant catalog call"); return nil, nil })
-	if d.Items[0].Disposition.Kind != "PUBLISHED" {
+	if !d.Items[0].Disposition.hasMeaning() {
 		t.Fatal("label not accepted", name)
 	}
 	return d.Items[0].Disposition
@@ -306,7 +315,7 @@ func TestCSVMeaningGeneric(t *testing.T) {
 	}
 	d.Items = []TableItem{item}
 	d.RowClass.MeaningCache = nil
-	if len(d.resolveMeanings(func(csvObject) ([]csvCatalogTerm, error) { return nil, ErrUnavailable })) == 0 || d.Items[0].Disposition.ReasonCode != CSVMeaningRequired {
+	if len(d.resolveMeanings(func(csvObject) ([]csvCatalogTerm, error) { return nil, ErrUnavailable })) != 0 || d.Items[0].Disposition.ReasonCode != CSVMeaningLookup {
 		t.Fatal("no label")
 	}
 	item.Name = "codicePlesso"

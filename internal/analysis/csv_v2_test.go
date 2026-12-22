@@ -11,6 +11,21 @@ import (
 	"github.com/google/uuid"
 )
 
+// Downstream fixtures start after the column decision. Keep the historical
+// wording for tests that compare byte-for-byte plan fingerprints.
+func fixtureMeaning(item *TableReviewItem) {
+	v := &item.Disposition
+	o := CSVMeaningOption{CSVMeaningText: CSVMeaningText{Label: item.Name}}
+	if v.Preferred != nil {
+		o.TermRef, o.AssessRef = v.Preferred.TermRef, v.Preferred.AssessRef
+	} else if v.Publication != nil {
+		o.TermRef = v.Publication.SemanticID
+	} else {
+		return
+	}
+	v.ReasonCode, v.Reason, v.MeaningOptions = csvLabelMatch, "Proprietà pubblicata selezionata dalla discovery.", []CSVMeaningOption{o}
+}
+
 func csvFixture(t *testing.T) (TableDraft, []TableReviewItem, CSVReading) {
 	t.Helper()
 	t.Setenv(manifest.RowModelSetting, "true")
@@ -36,6 +51,7 @@ func csvFixture(t *testing.T) (TableDraft, []TableReviewItem, CSVReading) {
 			disp = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
 		}
 		items = append(items, TableReviewItem{Ordinal: n, Name: l.Field, Disposition: disp})
+		fixtureMeaning(&items[n])
 	}
 	return d, items, CSVReading{Grain: m.Plan.Grain, Key: []string{items[0].Name}, Reason: "Identità osservata nel lotto"}
 }
@@ -344,7 +360,9 @@ func TestCSVVocabularyGap(t *testing.T) {
 			t.Error("not an explicit vocabulary gap")
 		}
 	}
-	items[1].Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &TableCandidate{TableAssessment: TableAssessment{Codelist: &TableCodelist{Property: items[1].Disposition.Publication}}}}
+	items[1].Disposition.Kind = "CANDIDATE"
+	items[1].Disposition.Preferred = &TableCandidate{TermRef: items[1].Disposition.Publication.SemanticID, TableAssessment: TableAssessment{AssessRef: "urn:fit", Codelist: &TableCodelist{Property: items[1].Disposition.Publication}}}
+	fixtureMeaning(&items[1])
 	if rev, err := BuildCSV(d, items, r, nil); err != nil || !strings.Contains(string(rev.Basis), "vocabolario non ancora verificato") {
 		t.Error("lost vocabulary candidate", err)
 	}

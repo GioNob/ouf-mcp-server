@@ -246,7 +246,7 @@ func (j *CSVTerms) catalogAssessStep(d TableDraft, items []TableReviewItem, asse
 		if err := j.commitCatalogFit(f.Fits[0]); err != nil {
 			return err
 		}
-		j.Frontier, j.Mirror = nil, nil
+		j.discardFrontier()
 		j.transitionTerms(fitChoice)
 	default:
 		j.transitionTerms(severalFits)
@@ -330,6 +330,13 @@ func (j *CSVTerms) ApplyCatalogChoice(ordinal int, ref, selection string) bool {
 		if fit.Candidate.AssessRef == ref && j.catalogSelection(fit) == selection {
 			if err := j.commitCatalogFit(fit); err != nil {
 				return false
+			}
+			var p PublishedMatch
+			if json.Unmarshal(fit.Candidate.Published, &p) == nil && p.SemanticID == fit.Candidate.TermRef {
+				if j.Chosen == nil {
+					j.Chosen = map[int]string{}
+				}
+				j.Chosen[ordinal] = meaningVersion(p)
 			}
 			j.transitionTerms(acceptCatalogChoice)
 			j.Serial++

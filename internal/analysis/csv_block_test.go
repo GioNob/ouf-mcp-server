@@ -9,7 +9,9 @@ func TestCSVExecutionReason(t *testing.T) {
 	for _, tc := range []struct{ code, message, want string }{
 		{"CSV_BLOCKED", "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida.", "DUPLICATE"},
 		{"CSV_BLOCKED", "Caricamento fermato: dopo la tua approvazione il vocabolario condiviso è cambiato.", "VOCABULARY"},
-		{"CSV_NEW_STOP", "private@example.org", "CSV_NEW_STOP"},
+		{"CSV_NEW_STOP", "private@example.org", ""},
+		{"RSSMRA80A01H501U", "", ""},
+		{"CSV_CONFLICT", "", "CSV_CONFLICT"},
 		{"private@example.org", "private@example.org", ""},
 	} {
 		r := CSVRevision{State: "APPROVED", Receipt: "r"}
