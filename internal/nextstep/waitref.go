@@ -528,12 +528,22 @@ func (r WaitRef) Next(token string) Object {
 	if r.Reason == "HUMAN_ACTIVATION_REQUIRED" {
 		s["userMessage"] = "Apri la revisione della fonte nella THS e conferma l’attivazione. La chat attenderà il nuovo stato."
 	}
+	setWaitMessage(s, s["userMessage"].(string))
+	return s
+}
+
+func setWaitMessage(s Object, message string) {
+	s["userMessage"] = message
+	if s["action"] != "WAIT_FOR_HUMAN" {
+		return
+	}
+	human, _ := s["human"].(Object)
+	link, _ := human["reviewUrl"].(string)
 	// A chat that only relays this message and then waits must still show the link.
 	// The contract allows 400 characters; a longer link stays in human.reviewUrl.
-	if shown := s["userMessage"].(string) + "\nLink: " + r.URL; r.URL != "" && utf8.RuneCountInString(shown) <= 400 {
+	if shown := message + "\nLink: " + link; link != "" && utf8.RuneCountInString(shown) <= 400 {
 		s["userMessage"] = shown
 	}
-	return s
 }
 
 func TableObservationVersion(id string, revision int64, phase string) string {
