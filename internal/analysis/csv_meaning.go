@@ -200,6 +200,22 @@ func (d TableDisposition) ChooseMeaning(state TableWorkState, j *CSVTerms, chang
 	return selected, true
 }
 
+const csvMeaningBudget = 4 * time.Second
+
+// meaningSearch stops at the first outage or at the end of the budget. The next
+// read asks again. A refusal of one query does not stop the others.
+func meaningSearch(ctx context.Context, call func(csvObject) ([]csvCatalogTerm, error)) func(csvObject) ([]csvCatalogTerm, error) {
+	down := false
+	return func(args csvObject) ([]csvCatalogTerm, error) {
+		if down || ctx.Err() != nil {
+			return nil, ErrUnavailable
+		}
+		terms, err := call(args)
+		down = err != nil && mandateDecision(err).Action() == orchestration.Wait
+		return terms, err
+	}
+}
+
 type csvMeaningStore interface {
 	SaveCSVMeanings(context.Context, Scope, string, TableDraft, []int) error
 }
@@ -211,7 +227,12 @@ func (c Coordinator) CheckCSVMeanings(ctx context.Context, i orchestration.Ident
 	var search func(csvObject) ([]csvCatalogTerm, error)
 	if c.Service != nil && slices.Contains(i.Scopes, "ouf.semantic.search") {
 		w := BatchWorker{Service: c.Service, Manifest: c.Manifest}
-		search = func(args csvObject) ([]csvCatalogTerm, error) { return w.csvSearchCatalog(ctx, i, sum, d, args) }
+		// Labels are optional: they never hold a read beyond this budget. The write keeps the caller context.
+		limited, cancel := context.WithTimeout(ctx, csvMeaningBudget)
+		defer cancel()
+		search = meaningSearch(limited, func(args csvObject) ([]csvCatalogTerm, error) {
+			return w.csvSearchCatalog(limited, i, sum, d, args)
+		})
 	}
 	if ordinals := d.resolveMeanings(search); len(ordinals) > 0 {
 		store, ok := c.Store.(csvMeaningStore)

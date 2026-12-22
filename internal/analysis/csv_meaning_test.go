@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -178,6 +179,29 @@ func TestCSVMeaningRefresh(t *testing.T) {
 		if len(page.resolveMeanings(fail)) != 0 {
 			t.Fatal("completed lookup repeated")
 		}
+	}
+}
+
+func TestCSVMeaningSearchBudget(t *testing.T) {
+	outage := &BatchMandateError{orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule})}
+	for name, tc := range map[string]struct {
+		err  error
+		want int
+	}{"outage": {outage, 1}, "refused query": {ErrProfile, 9}, "ok": {nil, 9}} {
+		calls := 0
+		search := meaningSearch(context.Background(), func(csvObject) ([]csvCatalogTerm, error) { calls++; return nil, tc.err })
+		for range 9 {
+			search(nil)
+		}
+		if calls != tc.want {
+			t.Fatal(name, calls)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	search := meaningSearch(ctx, func(csvObject) ([]csvCatalogTerm, error) { cancel(); return nil, nil })
+	search(nil)
+	if _, err := search(nil); err != ErrUnavailable {
+		t.Fatal("budget ignored", err)
 	}
 }
 

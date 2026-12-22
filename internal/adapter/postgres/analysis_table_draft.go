@@ -193,7 +193,7 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 			return draft, err
 		}
 	}
-	rows, err := tx.Query(ctx, `select ordinal,name,metadata,disposition,`+tableSearchSQL+`||jsonb_build_object('sources',case when disposition->>'reasonCode'='CSV_MEANING_LOOKUP' then work->'sources' end),coalesce(work->>'discoveryBinding','')<>''
+	rows, err := tx.Query(ctx, `select ordinal,name,metadata,disposition,`+tableSearchSQL+`||jsonb_build_object('sources',case when `+csvMeaningOpenSQL+` then work->'sources' end),coalesce(work->>'discoveryBinding','')<>''
  from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal>$2 order by ordinal limit $3`, draft.AnalysisID, after, limit)
 	if err != nil {
 		return draft, err
