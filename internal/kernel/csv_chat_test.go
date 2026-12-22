@@ -49,6 +49,10 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		r.Started, r.OwnerVersion, r.State, r.PublicationRef, r.CanonicalType = time.Now(), 3, "PASS", "", ""
 		pub := uuid.NewString() + ":1:sha256:" + strings.Repeat("b", 64)
 		missing := true
+		count := 1
+		lotID := uuid.NewString()
+		var receipt []byte
+		var published any
 		state := "PASS"
 		version := 3
 		progress := func() (orchestration.GatewayResponse, error) {
@@ -92,6 +96,16 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 				raw, _ := json.Marshal(p)
 				return orchestration.GatewayResponse{Body: raw, Status: 200}, nil
 			case "ouf.managed-source.onboarding.read":
+				if req.RowOperation == orchestration.RowRead && state == "VISIBLE" {
+					if args["view"] != "ROW_MODEL" || args["practiceRef"] != p.PracticeRef || args["batchId"] != start.ID || args["analysisId"] != start.CSV.ModelID {
+						t.Fatal("unbound publication read")
+					}
+					body := nextstep.Object{"state": "PASS", "version": version, "practiceRef": p.PracticeRef, "analysisId": start.ID, "evidenceVerified": true, "next": nextstep.Object{"action": "DONE", "contract": "ouf.next-step.v1"}}
+					if published != nil {
+						body["publishedDataUrl"] = published
+					}
+					return batchDecisionOwnerReply(body)
+				}
 				if len(args) != 2 || args["sourceId"] != p.SourceID || args["onboardingVersionId"] != p.PracticeRef {
 					t.Error("read")
 				}
@@ -112,7 +126,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 					missing = false
 					return orchestration.GatewayResponse{Status: 404, Problem: &orchestration.Problem{Status: 404, Code: "PRIVATE"}}, nil
 				}
-				return batchDecisionOwnerReply(nextstep.Object{"publicationRef": pub, "lotId": uuid.NewString(), "sequenceNo": 3, "count": 1, "visibleHash": "sha256:" + strings.Repeat("a", 64), "state": "VISIBLE"})
+				return batchDecisionOwnerReply(nextstep.Object{"publicationRef": pub, "lotId": lotID, "sequenceNo": 3, "count": count, "visibleHash": "sha256:" + strings.Repeat("a", 64), "state": "VISIBLE"})
 			}
 			t.Error("unexpected operation", req.CapabilityID)
 			return orchestration.GatewayResponse{}, analysis.ErrScope
@@ -136,6 +150,12 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 				t.Fatalf("%v %v", state, ownerObject(res))
 			}
 			next = checkNext(t, contract, res)
+			if next["reasonCode"] == "READ_VERIFIED" {
+				receipt, err = json.Marshal(res)
+				if err != nil {
+					t.Fatal("cannot serialize receipt")
+				}
+			}
 			if next["action"] != want || next["userMessage"] == "" {
 				t.Fatal(state, want, next["action"], next["reasonCode"])
 			}
@@ -267,8 +287,35 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		next = nextstep.Object{"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"}}
 		call("CALL_TOOL")
 		call("DONE")
-		if next["reasonCode"] != "READ_VERIFIED" || !strings.Contains(next["userMessage"].(string), "1 elemento") {
-			t.Fatal(next)
+		const prefix = "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere "
+		if next["reasonCode"] != "READ_VERIFIED" || next["userMessage"] != prefix+"1 elemento." {
+			t.Fatal("changed legacy receipt")
 		}
+		legacy := string(receipt)
+		link := "https://review.invalid/trusted-human/published-data/?practice=" + p.PracticeRef
+		for _, tc := range []struct {
+			field any
+			n     int
+			want  string
+		}{
+			{strings.Replace(link, "review.invalid", "other.invalid", 1), 1, "1 elemento."},
+			{link + strings.Repeat("x", 401), 1, "1 elemento."},
+			{true, 1, "1 elemento."},
+			{strings.Replace(link, p.PracticeRef, uuid.NewString(), 1), 1, "1 elemento."},
+			{link, 1, "1 elemento. Puoi vedere i dati qui: " + link},
+			{link, 240, "240 elementi. Puoi vedere i dati qui: " + link},
+			{nil, 1, "1 elemento."},
+		} {
+			session.Close()
+			session = open()
+			published, count = tc.field, tc.n
+			next = nextstep.Object{"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"}}
+			call("CALL_TOOL")
+			call("DONE")
+			if next["reasonCode"] != "READ_VERIFIED" || next["userMessage"] != prefix+tc.want || tc.want == "1 elemento." && string(receipt) != legacy {
+				t.Error("unexpected published data receipt")
+			}
+		}
+		session.Close()
 	})
 }

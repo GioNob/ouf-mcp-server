@@ -327,6 +327,53 @@ func (s BatchStart) CSVSuccessor(pin CSVPin) bool {
 // search cannot read it. The saved state is enough while the permissions are
 // the same. Otherwise the practice is read again. Nothing is saved.
 func (c Coordinator) CSVLoaded(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) (CSVRevision, error) {
+	return c.csvLoaded(ctx, i, practice, source, publication, canonical, nil)
+}
+
+// CSVPublishedDataURL reads the private projection only for a verified UDP
+// receipt. The optional URL never enters a revision or a tool argument.
+func (c Coordinator) CSVPublishedDataURL(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) string {
+	var start BatchStart
+	r, err := c.csvLoaded(ctx, i, practice, source, publication, canonical, &start)
+	if err != nil {
+		return ""
+	}
+	sum, err := c.Manifest.Checksum()
+	if err != nil {
+		return ""
+	}
+	epoch, err := c.Epoch(ctx, i, start.Profile.UnitRef)
+	if err != nil {
+		return ""
+	}
+	result, err := c.csvRowRead(ctx, i, sum, epoch, start)
+	if err != nil || result.Replay {
+		return ""
+	}
+	var reply struct {
+		AnalysisID, PracticeRef, State, PublicationRef, CanonicalType string
+		Version                                                       int64
+		Next                                                          json.RawMessage
+	}
+	if json.Unmarshal(result.Body, &reply) != nil || reply.AnalysisID != start.ID || reply.PracticeRef != practice ||
+		// ROW_MODEL keeps the verification state; Onboarding adds the link only once the publication is visible.
+		reply.State != "PASS" || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) ||
+		reply.PublicationRef != "" && reply.PublicationRef != publication || reply.CanonicalType != "" && reply.CanonicalType != canonical {
+		return ""
+	}
+	var fields map[string]json.RawMessage
+	var link string
+	if json.Unmarshal(result.Body, &fields) != nil || json.Unmarshal(fields["publishedDataUrl"], &link) != nil {
+		return ""
+	}
+	return link
+}
+
+func (c Coordinator) csvRowRead(ctx context.Context, i orchestration.Identity, sum, epoch string, s BatchStart) (orchestration.Result, error) {
+	return c.csvCall(ctx, i, sum, epoch, csvRead, orchestration.RowRead, csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "practiceRef": s.CSV.Pin.PracticeRef, "unitProfileRef": s.Profile.unitProfileRef(), "view": "ROW_MODEL", "contract": rowV2}, s.CSV.Pin)
+}
+
+func (c Coordinator) csvLoaded(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string, start *BatchStart) (CSVRevision, error) {
 	var zero CSVRevision
 	store, ok := c.Store.(interface {
 		BatchStore
@@ -364,6 +411,9 @@ func (c Coordinator) CSVLoaded(ctx context.Context, i orchestration.Identity, pr
 	}
 	if r.State != "VISIBLE" || r.PublicationRef != publication || r.CanonicalType != canonical {
 		return zero, ErrScope
+	}
+	if start != nil {
+		*start = s
 	}
 	return r, nil
 }
@@ -851,7 +901,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		return rev, save(rev)
 	}
 	readModel := func() (orchestration.Result, error) {
-		return c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowRead, csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "practiceRef": s.CSV.Pin.PracticeRef, "unitProfileRef": s.Profile.unitProfileRef(), "view": "ROW_MODEL", "contract": rowV2}, s.CSV.Pin)
+		return c.csvRowRead(ctx, i, sum, s.Epoch, s)
 	}
 	switch stage {
 	case "VERIFYING":

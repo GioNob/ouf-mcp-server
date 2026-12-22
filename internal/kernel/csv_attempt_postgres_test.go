@@ -52,7 +52,42 @@ func csvFenceStore(t *testing.T, ctx context.Context, snapshot *manifest.Snapsho
 	return pg, sum
 }
 
-func testPostgresFence(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, pg *postgres.Store, sum string, d analysis.TableDraft, preview []analysis.BatchPreviewColumn, uncertain bool) {
+func checkPublishedDataPostgres(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, store *csvStore) {
+	pg, sum := csvFenceStore(t, ctx, snapshot)
+	i, id, _ := seedCSVPractice(t, ctx, i, pg, sum, store.draft, store.preview)
+	head := *store.head
+	head.CommandKey = uuid.NewString()
+	if _, err := pg.Pool().Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) values($1,$2,$3,$4)`, id, head.Revision, head.CommandKey, head); err != nil {
+		t.Fatal(err)
+	}
+	p := store.draft.Start.CSV.Pin
+	link := "https://review.invalid/trusted-human/published-data/?practice=" + p.PracticeRef
+	reads := 0
+	service.Admission = pg
+	service.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if r.RowOperation != orchestration.RowRead {
+			t.Fatal("unexpected owner call")
+		}
+		reads++
+		body := map[string]any{"analysisId": id, "practiceRef": p.PracticeRef, "state": "PASS", "version": head.OwnerVersion, "next": map[string]string{"action": "DONE", "contract": "ouf.next-step.v1"}}
+		if reads == 1 {
+			body["publishedDataUrl"] = link
+		}
+		return batchDecisionOwnerReply(body)
+	})
+	for _, want := range []string{link, ""} {
+		c := analysis.Coordinator{Service: &service, Store: pg, Manifest: snapshot}
+		if c.CSVPublishedDataURL(ctx, i, p.PracticeRef, p.SourceID, head.PublicationRef, head.CanonicalType) != want {
+			t.Fatal("stale or missing projection")
+		}
+	}
+	var unchanged bool
+	if err := pg.Pool().QueryRow(ctx, `select checkpoint=$2::jsonb from ouf_mcp.csv_row_revision where analysis_id=$1`, id, head).Scan(&unchanged); err != nil || !unchanged || reads != 2 {
+		t.Fatal("publication read changed checkpoint or skipped refresh", err)
+	}
+}
+
+func seedCSVPractice(t *testing.T, ctx context.Context, i orchestration.Identity, pg *postgres.Store, sum string, d analysis.TableDraft, preview []analysis.BatchPreviewColumn) (orchestration.Identity, string, analysis.BatchMandateView) {
 	if pg == nil {
 		t.Skip("requires isolated PostgreSQL")
 	}
@@ -79,7 +114,19 @@ func testPostgresFence(t *testing.T, ctx context.Context, i orchestration.Identi
 	_, err := pg.SaveBatchMandateStart(ctx, scope, sum, b.CommandKey, analysis.Digest(b), start, pending)
 	check(err)
 	check(pg.CommitBatchMandate(ctx, id, pending, view, time.Now()))
-	_, err = pg.Pool().Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='DRAFT',pending=0,due_at=null,row_class=$2 where analysis_id=$1`, id, d.RowClass)
+	return i, id, view
+}
+
+func testPostgresFence(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, pg *postgres.Store, sum string, d analysis.TableDraft, preview []analysis.BatchPreviewColumn, uncertain bool) {
+	i, id, view := seedCSVPractice(t, ctx, i, pg, sum, d, preview)
+	start := d.Start
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := pg.Pool().Exec(ctx, `update ouf_mcp.analysis_table_draft set phase='DRAFT',pending=0,due_at=null,row_class=$2 where analysis_id=$1`, id, d.RowClass)
 	check(err)
 	c := analysis.TableCandidate{TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: "urn:assess:1", ExpiresAt: time.Now().Add(time.Hour)}, AssessmentBinding: analysis.TableAssessmentBinding{ProfileDigest: strings.TrimPrefix(start.CSV.Pin.ProfileHash, "sha256:"), CatalogHash: d.CatalogHash, RowClassRef: d.RowClass.ClassRef, AuthorizationGeneration: 1}}
 	_, err = pg.Pool().Exec(ctx, `update ouf_mcp.analysis_table_item set work=$2 where analysis_id=$1 and ordinal=0`, id, analysis.TableWorkState{Assessments: []analysis.TableCandidate{c}})
