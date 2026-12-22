@@ -152,6 +152,7 @@ func linkedRunWithKey(t *testing.T, w linkedWorld, published bool, keyName strin
 	d.RowClass = TableRowClass{ClassRef: w.root, State: "SELECT", Candidates: []TableClassCandidate{{ClassRef: w.root, Definition: json.RawMessage(`{"text":"Un oggetto."}`), Publication: &root, Published: publicationJSON(root)}}}
 	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
 	d.Start.Epoch = decisionEpoch(bridge.decision)
+	d.RowClass.MeaningCache = map[string]CSVMeaningText{}
 	job := TableWork{ClassRef: w.root, Start: d.Start, CatalogHash: d.CatalogHash}
 	incompatible := func() csvObject {
 		return csvObject{"verdict": "INCOMPATIBLE", "assessRef": uuid.NewString(), "bindingHash": Digest(w.root), "expiresAt": time.Now().UTC().Add(time.Hour), "gaps": []string{"DOMAIN"}, "reasonCodes": []string{"DOMAIN_MISMATCH"}}
@@ -165,7 +166,13 @@ func linkedRunWithKey(t *testing.T, w linkedWorld, published bool, keyName strin
 		state := TableWorkState{Stage: TableAssess, Started: time.Now()}
 		for _, term := range terms {
 			p := run.active[term]
-			state.Options = append(state.Options, TableWorkOption{TermRef: term, Publication: &p, Meaning: &CSVMeaningText{Label: items[n].Name}})
+			// Published receipts have no text. Simulate a prior consultation
+			// for unambiguous linked properties only.
+			if n > 0 && (w.columns[n-1].class == w.root || len(w.columns[n-1].fits) == 1 && term == w.columns[n-1].fits[0]) {
+				detail := testCSVTermDetail(p, "PROPERTY", items[n].Name)
+				d.RowClass.MeaningCache[meaningKey(p)] = detail.meaning()
+			}
+			state.Options = append(state.Options, TableWorkOption{TermRef: term, Publication: &p})
 		}
 		state.Sources = slices.Clone(state.Options)
 		for range terms {
@@ -510,8 +517,31 @@ func TestCSVLinkedChoice(t *testing.T) {
 	if !ok || disp.Kind != "PUBLISHED" || disp.Preferred.TermRef != w.columns[0].found[1] {
 		t.Fatal(disp, ok)
 	}
+	if disp.ReasonCode != CSVMeaningChosen || !disp.NeedsMeaning() {
+		t.Fatal("lost explicit choice or delivered before consultation")
+	}
 	disp.Preferred.ExpiresAt = time.Now().Add(-time.Hour)
 	r.store.items[1].Disposition = disp
+	r.store.restart(t)
+	d := r.store.draft
+	item := r.store.items[1]
+	d.Items = []TableItem{{Ordinal: 1, Name: item.Name, Disposition: item.Disposition, Sources: item.Search.Sources}}
+	other := r.active[w.columns[0].found[0]]
+	d.RowClass.MeaningCache[meaningKey(other)] = testCSVTermDetail(other, "PROPERTY", item.Name).meaning()
+	if len(d.resolveMeanings(nil)) != 0 {
+		t.Fatal("another label replaced the choice during outage")
+	}
+	d.lookupMeanings(nil, func(p PublishedMatch) (csvCatalogTerm, error) {
+		if p.SemanticID != disp.Preferred.TermRef {
+			t.Fatal("looked up an alternative")
+		}
+		return testCSVTermDetail(p, "PROPERTY", "Indirizzo scelto"), nil
+	})
+	resolved := d.Items[0].Disposition
+	if resolved.NeedsMeaning() || resolved.ReasonCode != CSVMeaningChosen || resolved.Preferred.AssessRef != ref || resolved.MeaningOptions[0].Label != "Indirizzo scelto" {
+		t.Fatal("choice not completed")
+	}
+	r.store.items[1].Disposition = resolved
 	r.store.draft.Revision++
 	view = r.store.draft.CSVCorrection(r.store.items, nil)
 	if view.CSVPlan == nil {
@@ -789,6 +819,9 @@ func TestCSVLinkedColumnEvidence(t *testing.T) {
 	items := r.store.items
 	// Both columns initially matched the same property on the row class.
 	items[2].Disposition = items[1].Disposition
+	// Both uses of l0:name have the same catalog label. The person
+	// explicitly selected it for the city column.
+	items[2].Disposition.ReasonCode, items[2].Disposition.Reason = CSVMeaningChosen, "Nome della città."
 	items[1].Disposition.Kind = "CANDIDATE"
 	items[1].Disposition.Publication = nil
 	t.Run("exclude after proposal", func(t *testing.T) {

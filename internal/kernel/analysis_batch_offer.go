@@ -144,7 +144,10 @@ func (s *workflowServer) batchOfferBody(engine nextstep.Engine, scope analysis.S
 	ordinal, cursor := 0, ""
 	for n, evidence := range offer.Items {
 		item := evidence.Item
-		item.Candidates = item.Candidates[:min(3, len(item.Candidates))]
+		item.Candidates = slices.Clone(item.Candidates[:min(3, len(item.Candidates))])
+		for n := range item.Candidates {
+			item.Candidates[n].Reason = analysis.SafeMatchDescription(item.Candidates[n].Reason)
+		}
 		pos, more := batchColumnStart(item)
 		if more {
 			item.CandidateCursor = s.batchColumnToken(scope, offer, evidence, pos, expires)
@@ -472,6 +475,7 @@ func batchCandidatePage(body nextstep.Object, item, frozen analysis.BatchItem, p
 	items := make([]analysis.BatchCandidate, 0, 3)
 	var next nextstep.Object
 	for n, candidate := range item.Candidates[:min(len(item.Candidates), 3)] {
+		candidate.Reason = analysis.SafeMatchDescription(candidate.Reason)
 		index := pos.index + n
 		after, more := batchColumnPosition{kind: batchCandidateList, index: index + 1}, index+1 < item.CandidateCount
 		if !more {

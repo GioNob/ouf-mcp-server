@@ -75,6 +75,8 @@ func (r CSVRevision) RevisionScope() string {
 }
 
 type CSVRevision struct {
+	// Keep search expenditure through automatic revalidation of a prepared proposal.
+	CatalogBudgets                map[string]csvCatalogBudget `json:",omitempty"`
 	fromTableDraft                bool
 	TableReviewID                 string                  `json:"-"`
 	TermHistory                   map[string]CSVTermBatch `json:",omitempty"`

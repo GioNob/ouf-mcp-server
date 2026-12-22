@@ -70,9 +70,35 @@ func discoveryMeaning(c BatchCandidate) *CSVMeaningText {
 	if c.Label == c.Term || strings.TrimSpace(c.Label) == "" {
 		return nil
 	}
-	m := meaningText(c.Label, c.Reason)
+	m := meaningText(c.Label, SafeMatchDescription(c.Reason))
 	m.Truncated = m.Truncated || slices.Contains(c.TruncatedFields, "label")
 	return &m
+}
+
+// Discovery descriptions saved before filtering may still contain match
+// reasons. Do not treat them as definitions on draft or detail pages.
+func (d TableDisposition) SafeMeanings() TableDisposition {
+	if len(d.MeaningOptions) == 0 {
+		return d
+	}
+	d.MeaningOptions = slices.Clone(d.MeaningOptions)
+	sanitize := func(c TableCandidate) {
+		if c.Origin.RequestID == "" {
+			return
+		}
+		for n, o := range d.MeaningOptions {
+			if o.AssessRef == c.AssessRef {
+				d.MeaningOptions[n].Definition = SafeMatchDescription(o.Definition)
+			}
+		}
+	}
+	if d.Preferred != nil {
+		sanitize(*d.Preferred)
+	}
+	for _, c := range d.Alternatives {
+		sanitize(c)
+	}
+	return d
 }
 
 func (d TableDisposition) hasMeaning() bool {
@@ -113,6 +139,15 @@ func pendingMeaning(items []TableReviewItem) bool {
 // description and reason to the precise candidate and current receipt.
 func csvChoice(c TableCandidate, p *PublishedMatch, alternatives []TableCandidate, m CSVMeaningText, code, reason string) TableDisposition {
 	v := TableDisposition{Kind: "CANDIDATE", Preferred: &c, Publication: p, Alternatives: alternatives, ReasonCode: CSVMeaningLookup}
+	// A person's choice already binds the FIT. The missing label blocks
+	// delivery, but cannot reopen the competition among candidates.
+	if code == CSVMeaningChosen && strings.TrimSpace(reason) != "" && strings.TrimSpace(m.Label) == "" {
+		v.ReasonCode, v.Reason = code, strings.TrimSpace(reason)
+		if p != nil {
+			v.Kind = "PUBLISHED"
+		}
+		return v
+	}
 	if strings.TrimSpace(m.Label) == "" || code == "" {
 		return v
 	}
@@ -153,7 +188,7 @@ func sameMeaningVersion(p, q *PublishedMatch) bool {
 	return p != nil && q != nil && p.SemanticID == q.SemanticID && p.RevisionID == q.RevisionID && p.SemanticVersion == q.SemanticVersion
 }
 
-func (j CSVTerms) installedMeaning(item *TableReviewItem, c TableCandidate, p *PublishedMatch) TableDisposition {
+func (j CSVTerms) installedMeaning(item *TableReviewItem, c TableCandidate, p *PublishedMatch, cache map[string]CSVMeaningText) TableDisposition {
 	prior := item.Disposition
 	// A mirror candidate gains its first publication through the approved
 	// receipt, which replaces requestId/candidateId in the renewed proof.
@@ -169,6 +204,9 @@ func (j CSVTerms) installedMeaning(item *TableReviewItem, c TableCandidate, p *P
 	if prev := prior.Preferred; prev != nil && (same || adopted) && prev.Origin.RequestID != "" {
 		item.Search.MeaningOrigin = &prev.Origin
 	}
+	if prior.ReasonCode == CSVMeaningChosen && !prior.hasMeaning() && (same || adopted) {
+		return csvChoice(c, p, nil, cache[meaningKey(*p)], CSVMeaningChosen, prior.Reason)
+	}
 	if prior.hasMeaning() && (same || adopted) {
 		return csvChoice(c, p, nil, prior.MeaningOptions[0].CSVMeaningText, prior.ReasonCode, prior.Reason)
 	}
@@ -179,6 +217,9 @@ func (j CSVTerms) installedMeaning(item *TableReviewItem, c TableCandidate, p *P
 				return j.singleMeaning(*item, c, p, t.meaning())
 			}
 		}
+	}
+	if m, ok := cache[meaningKey(*p)]; ok {
+		return j.singleMeaning(*item, c, p, m)
 	}
 	var m CSVMeaningText
 	if prior.Publication == nil || sameMeaningVersion(prior.Publication, p) {
@@ -216,7 +257,11 @@ func sourceMeaning(c TableCandidate, p *PublishedMatch, sources []TableWorkOptio
 			continue
 		}
 		if c.Origin.RequestID != "" && c.Origin.RequestID == s.RequestID && c.Origin.CandidateID != "" && c.Origin.CandidateID == s.CandidateID || samePublication(p, s.Publication) && p != nil && c.Origin.TermRef == p.RevisionID {
-			return *s.Meaning
+			m := *s.Meaning
+			if s.RequestID != "" {
+				m.Definition = SafeMatchDescription(m.Definition)
+			}
+			return m
 		}
 	}
 	return CSVMeaningText{}
@@ -275,6 +320,10 @@ func (d *TableDraft) lookupMeanings(search func(csvObject) ([]csvCatalogTerm, er
 			remember(j.CatalogCache[key])
 		}
 		candidates := append([]TableCandidate{*v.Preferred}, v.Alternatives...)
+		chosen := v.ReasonCode == CSVMeaningChosen && strings.TrimSpace(v.Reason) != ""
+		if chosen {
+			candidates = candidates[:1]
+		}
 		var options []CSVMeaningOption
 		var fit []int
 		var matched CSVMeaningText
@@ -320,9 +369,8 @@ func (d *TableDraft) lookupMeanings(search func(csvObject) ([]csvCatalogTerm, er
 				incomplete = true
 				continue
 			}
-			// Old explicit choices kept the human reason but lost their label.
 			// Rehydrate only from the same pinned publication and FIT.
-			if index == 0 && v.ReasonCode == CSVMeaningChosen && strings.TrimSpace(v.Reason) != "" && sameMeaningVersion(p, v.Publication) {
+			if chosen && (sameMeaningVersion(p, v.Publication) || p == nil && v.Publication == nil) {
 				v = csvChoice(c, p, v.Alternatives, desc, CSVMeaningChosen, v.Reason)
 				break
 			}
@@ -338,8 +386,10 @@ func (d *TableDraft) lookupMeanings(search func(csvObject) ([]csvCatalogTerm, er
 		}
 		switch {
 		case v.hasMeaning():
+		case chosen:
+			continue
 		case incomplete:
-			if v.ReasonCode == CSVMeaningLookup && len(v.MeaningOptions) == 0 || v.ReasonCode == CSVMeaningChosen && strings.TrimSpace(v.Reason) != "" {
+			if v.ReasonCode == CSVMeaningLookup && len(v.MeaningOptions) == 0 {
 				continue
 			}
 			v.Kind, v.ReasonCode, v.Reason, v.MeaningOptions = "CANDIDATE", CSVMeaningLookup, "", nil

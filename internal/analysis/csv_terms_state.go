@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"maps"
 	"slices"
 	"time"
 )
@@ -104,7 +105,79 @@ const (
 	recollect
 	walkCatalog
 	findMirrorLink
+	finishCatalog
 )
+
+// A search belongs to one accepted proposal and one catalog version.
+// Reconciliation parks the interrupted column before PIN. A newer pin
+// can refer to an already visited publication, even after a restart.
+func (j *CSVTerms) discardFrontier() {
+	if f := j.Frontier; f != nil {
+		j.saveLinkBudget(f)
+	}
+	j.Frontier, j.Mirror = nil, nil
+}
+
+func (j *CSVTerms) saveLinkBudget(f *csvCatalogFrontier) {
+	if j.LinkBudgets == nil {
+		j.LinkBudgets = map[int]csvLinkBudget{}
+	}
+	j.LinkBudgets[f.Ordinal] = f.csvLinkBudget
+}
+
+func (j CSVTerms) catalogBudgets(pin CSVPin) map[string]csvCatalogBudget {
+	history := maps.Clone(j.PastCatalogs)
+	if len(j.LinkBudgets) > 0 || j.CatalogReads > 0 || j.CatalogChecks > 0 {
+		if history == nil {
+			history = map[string]csvCatalogBudget{}
+		}
+		history[pin.SearchVersion()] = csvCatalogBudget{j.LinkBudgets, j.CatalogReads, j.CatalogChecks}
+	}
+	return history
+}
+
+// Restore only expenditure. Results from another publication cannot be reused.
+func (j *CSVTerms) resumeCatalog(history map[string]csvCatalogBudget, pin CSVPin) {
+	j.PastCatalogs = maps.Clone(history)
+	version := pin.SearchVersion()
+	b := j.PastCatalogs[version]
+	delete(j.PastCatalogs, version)
+	j.LinkBudgets, j.CatalogReads, j.CatalogChecks = maps.Clone(b.Columns), b.Reads, b.Checks
+}
+
+func (j *CSVTerms) bindCatalog(previous, pin CSVPin) {
+	before, after := previous.SearchVersion(), pin.SearchVersion()
+	if before != after {
+		j.discardFrontier()
+		j.resumeCatalog(j.catalogBudgets(previous), pin)
+		j.CatalogCache, j.CatalogLabels, j.CatalogMeanings = nil, nil, nil
+		j.Unverifiable = ""
+	}
+	j.Pin = &pin
+}
+
+func (j *CSVTerms) endLinkSearch() {
+	j.Due = time.Time{}
+	if j.Stage != "ASSESS" {
+		j.transitionTerms(assessCatalog)
+	}
+	j.transitionTerms(incompleteCatalog)
+}
+
+func (j CSVTerms) linkExpired() bool {
+	f := j.Frontier
+	return f != nil && j.Stage != "PIN" && j.LinkWork() && (f.Turns >= csvLinkTurns || f.Spent >= csvLinkWindow)
+}
+
+// Charge successful search, discovery and assessment steps only. A FIT
+// can have retired its frontier during the step.
+func (j *CSVTerms) worked(f *csvCatalogFrontier, elapsed time.Duration) {
+	f.Turns++
+	f.Spent += elapsed
+	if j.Frontier == nil {
+		j.saveLinkBudget(f)
+	}
+}
 
 // transitionTerms is the single writer of the journal phase after creation.
 // The receiver is the working copy of the checkpoint. No clock, I/O, attempt
@@ -120,6 +193,9 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		return returnProgress
 	}
 	if event == resumeTerms {
+		if j.linkExpired() {
+			return finishCatalog
+		}
 		switch stage {
 		case "CHANGE", "CHOICE", "HELD":
 			return returnProgress
@@ -177,8 +253,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		case "ASSESS", "SEARCH", "EXPAND", "DISCOVERY", "CHANGE", "CHOICE":
 			j.Refreshed = nil
 			j.Index = 0
-			// While waiting for PIN keep the interrupted column's clock
-			// live for the worker, but no results from the stale catalog.
+			// PIN must verify the version even after exhausting the old one.
 			if f := j.Frontier; f != nil {
 				j.PinColumn = new(f.Ordinal)
 			}
@@ -229,19 +304,23 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		if stage != "ASSESS" {
 			return rejectEvent
 		}
+		if f := j.Frontier; f != nil && f.Outcome != "" {
+			j.Stage, j.Reason = "CHANGE", f.Outcome
+			return saveTerms
+		}
 		j.Stage = "SEARCH"
 	case expandCatalog, incompleteCatalog, discoverRelation:
-		if stage != "ASSESS" && !(stage == "PIN" && event == incompleteCatalog && (j.Frontier != nil || j.PinColumn != nil)) {
+		if stage != "ASSESS" {
 			return rejectEvent
 		}
 		switch event {
 		case expandCatalog:
 			j.Stage = "EXPAND"
 		case incompleteCatalog:
-			if j.PinColumn != nil {
-				j.Index, j.PinColumn = *j.PinColumn, nil
-			}
 			j.Stage, j.Reason = "CHANGE", CSVSearchIncomplete
+			if j.Frontier != nil {
+				j.Frontier.Outcome = j.Reason
+			}
 		case discoverRelation:
 			j.Stage = "DISCOVERY"
 		}
@@ -331,6 +410,9 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 			return rejectEvent
 		}
 		j.Stage, j.Reason = "CHANGE", "NO_FIT_CANDIDATE"
+		if event == noFit && j.Frontier != nil {
+			j.Frontier.Outcome = j.Reason
+		}
 		if j.Unverifiable != "" {
 			j.Reason = CSVTermUnverifiable
 		}
@@ -523,8 +605,10 @@ func (j *CSVTerms) restoreCollection(terms, collected []CSVTermUse) error {
 func (j *CSVTerms) inherit(old CSVTerms) error {
 	j.History, j.Recoveries = old.History, old.Recoveries
 	j.Started, j.Attempts, j.Serial = old.Started, old.Attempts, old.Serial
-	j.CatalogDepth, j.CatalogReads, j.CatalogChecks = old.CatalogDepth, old.CatalogReads, old.CatalogChecks
-	j.CatalogCache = old.CatalogCache
+	// Only a newly admitted explicit command reaches inherit. Replays and
+	// automatic reassessments keep the existing journal. Renew the search
+	// as a whole, independently of the incident budget above.
+	j.CatalogDepth = old.CatalogDepth
 	j.AssessmentRevision = max(old.AssessmentRevision, j.AssessmentRevision)
 	j.PreviousApprovals = slices.Clone(old.PreviousApprovals)
 	j.ExpiredID, j.ExpiredVersion, j.Expired = old.ExpiredID, old.ExpiredVersion, slices.Clone(old.Expired)

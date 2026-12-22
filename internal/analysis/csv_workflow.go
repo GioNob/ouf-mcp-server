@@ -748,6 +748,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					rev.Started, rev.Attempts = j.Started, j.Attempts
 					rev.AssessmentRevision = j.AssessmentRevision
 					rev.TermHistory, rev.Recoveries = j.History, j.Recoveries
+					rev.CatalogBudgets = j.catalogBudgets(s.CSV.Pin)
 					rev.OwnerVersion = max(rev.OwnerVersion, j.OwnerVersion)
 				}
 			}
@@ -912,6 +913,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					key := csvCommandKey([]any{"CSV_STALE", s.ID, rev.CommandKey, pin.Catalog, pin.Generation})
 					rev.Terms = newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
 					rev.Terms.restoreRevision(rev)
+					rev.Terms.resumeCatalog(rev.CatalogBudgets, s.CSV.Pin)
 					rev.Terms.Serial = 1
 					rev.Terms.transitionTerms(reconcileTerms)
 				}
@@ -1279,6 +1281,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			key := csvCommandKey([]any{CSVTermUnverifiable, s.ID, rev.CommandKey, unverified.term})
 			j := newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
 			j.restoreRevision(rev)
+			j.resumeCatalog(rev.CatalogBudgets, s.CSV.Pin)
 			j.Serial, j.Index, j.RowClass, j.Unverifiable = 1, unverified.ordinal, d.RowClass.ClassRef, unverified.term
 			if unverified.ordinal < 0 || !slices.Contains(i.Scopes, "ouf.semantic.search") {
 				j.transitionTerms(noFit)
@@ -1308,6 +1311,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			key := csvCommandKey([]any{"CSV_UNSENT", s.ID, rev.CommandKey, rev.BasisHash})
 			rev.Terms = newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
 			rev.Terms.restoreRevision(rev)
+			rev.Terms.resumeCatalog(rev.CatalogBudgets, s.CSV.Pin)
 			rev.Terms.Serial = 1
 			rev.Terms.RequireSuccessor = errors.Is(verifyErr, errCSVPublicationGone)
 			rev.Terms.transitionTerms(reconcileTerms)

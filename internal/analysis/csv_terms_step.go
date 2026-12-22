@@ -162,10 +162,6 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		return j.progress(d), nil
 	}
 	fail := func(err error) (CSVRevision, error) {
-		if errors.Is(err, context.DeadlineExceeded) && checkpoint.Err() == nil && j.linkExpired(time.Now()) {
-			j.endLinkSearch()
-			return persist()
-		}
 		return c.csvTermsFailure(checkpoint, i, sum, d, j, err)
 	}
 	end := j.progress(d).Deadline(s)
@@ -175,14 +171,11 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		j.Reason = gate.Code()
 		return persist()
 	}
-	if j.linkExpired(time.Now()) {
+	if effect == finishCatalog {
 		j.endLinkSearch()
 		return persist()
 	}
 	if f := j.Frontier; f != nil && j.LinkWork() && j.Stage != "PIN" {
-		if f.End.IsZero() {
-			f.End = time.Now().UTC().Add(csvLinkWindow)
-		}
 		if j.Index < 0 || j.Index >= len(items) {
 			return fail(ErrProfile)
 		}
@@ -190,26 +183,11 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 			j.endLinkSearch()
 			return persist()
 		}
-		end = minTime(end, f.End)
 	}
 	if orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: j.Due}).Action() == orchestration.Wait {
 		return j.progress(d), nil
 	}
 	j.Due = time.Time{}
-	if j.Frontier != nil && j.LinkWork() {
-		j.Frontier.Turns++
-	} else if j.Stage == "PIN" && j.PinColumn != nil {
-		b, ok := j.LinkBudgets[*j.PinColumn]
-		if !ok {
-			return fail(ErrProfile)
-		}
-		b.Turns++
-		j.LinkBudgets[*j.PinColumn] = b
-		if !b.End.IsZero() {
-			end = minTime(end, b.End)
-		}
-	}
-	// Keep the checkpoint context alive when the search clock expires.
 	ctx, cancel := context.WithDeadline(ctx, end)
 	defer cancel()
 	if err := VerifyTableMandate(ctx, s); err != nil {
@@ -226,7 +204,7 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 			base = j.pinned(d).Start
 		}
 		previous := base.CSV.Pin
-		if previous.Generation == pin.Generation && previous.Catalog.PublicationSetID == pin.Catalog.PublicationSetID {
+		if previous.SearchVersion() == pin.SearchVersion() {
 			if j.ConsecutiveFailures == 0 {
 				return j.progress(d), nil
 			}
@@ -247,6 +225,8 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		j.transitionTerms(reconcileTerms)
 		return persist()
 	}
+	frontier := j.Frontier
+	started := time.Now()
 	var err error
 	switch effect {
 	case readPin:
@@ -280,7 +260,7 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		// be matched to the local proposal before a new one is prepared.
 		checkHead := j.Renew || !sameCSVPin(pin, s.CSV.Pin) || prev != nil && prev.OwnerVersion < s.CSV.PracticeVersion
 		if j.Submitted == 0 && !checkHead && len(j.Missing) > 0 && !j.needsAssessment(items) {
-			j.Pin = &pin
+			j.bindCatalog(base.CSV.Pin, pin)
 			j.transitionTerms(pinCurrent)
 			break
 		}
@@ -302,14 +282,9 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 				j.transitionTerms(pinCurrent)
 				break
 			}
-			if j.Pin == nil || pin.Generation != j.Pin.Generation || pin.Catalog.PublicationSetID != j.Pin.Catalog.PublicationSetID {
-				j.CatalogCache = nil
-			}
-			if pin.Generation != base.CSV.Pin.Generation || pin.Catalog.PublicationSetID != base.CSV.Pin.Catalog.PublicationSetID {
-				j.Unverifiable = ""
-			}
-			j.Pin, j.OwnerVersion = &pin, version
-			j.CatalogChanged = pin.Generation != s.CSV.Pin.Generation || pin.Catalog.PublicationSetID != s.CSV.Pin.Catalog.PublicationSetID
+			j.bindCatalog(base.CSV.Pin, pin)
+			j.OwnerVersion = version
+			j.CatalogChanged = pin.SearchVersion() != s.CSV.Pin.SearchVersion()
 			if j.CatalogChanged && slices.Contains(i.Scopes, "ouf.semantic.search") {
 				j.CatalogDiscovery = j.CatalogDiscovery || slices.ContainsFunc(items, func(item TableReviewItem) bool {
 					return csvCatalogSearchable(d, j.Command.Reading, item)
@@ -358,6 +333,9 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 	}
 	if err != nil {
 		return fail(err)
+	}
+	if frontier != nil && (effect == walkCatalog || effect == findMirrorLink || effect == assessChoice) {
+		j.worked(frontier, time.Since(started))
 	}
 	if effect != readPin {
 		j.ConsecutiveFailures = 0

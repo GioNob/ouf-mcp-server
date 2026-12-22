@@ -260,6 +260,8 @@ type TableItem struct {
 }
 
 type TableDraft struct {
+	// Pending meanings outside Items, read under the same revision fence.
+	OtherMeanings           []TableItem       `json:"-"`
 	ReviewScope             *CSVReviewScope   `json:"-"`
 	Terms                   *CSVTerms         `json:"-"`
 	CatalogCheck            *CSVCatalogCheck  `json:"-"`
