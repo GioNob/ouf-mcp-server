@@ -1215,6 +1215,9 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 						t.Errorf("a finished load waits for a mandate: %v %v", err, rev.State)
 					}
 				})
+				t.Run("PublishedDataPostgres", func(t *testing.T) {
+					checkPublishedDataPostgres(t, bound, identity, *service, snapshot, store)
+				})
 				t.Run("next-only", func(t *testing.T) { checkCSVChat(t, service, store, identity) })
 
 			}
