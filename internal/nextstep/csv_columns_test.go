@@ -182,6 +182,17 @@ func TestCSVLinkedObjectDecisions(t *testing.T) {
 		}
 	}
 
+	key.Cause = analysis.ErrCSVNodeEvidence
+	for _, omit := range []bool{false, true} {
+		key.OmitOther = omit
+		step := e.CSVKeyDecision(cmd, key, omit)
+		option := step["alternatives"].([]Object)[0]
+		args := option["arguments"].(Object)
+		if step["reasonCode"] != "CSV_NODE_EVIDENCE_INVALID" || !strings.Contains(step["userMessage"].(string), "evidenceRefs") || args["commandKey"] == nil || (args["csvPlan"] == nil) != omit || !strings.Contains(option["userMessage"].(string), "file") {
+			t.Fatal(step)
+		}
+	}
+
 	// A column without a property can also describe another object.
 	d := analysis.TableDraft{AnalysisID: cmd.AnalysisID, ReviewID: uuid.NewString(), Revision: 3, Terms: &analysis.CSVTerms{Stage: "CHANGE", Reason: "NO_FIT_CANDIDATE"}, Items: []analysis.TableItem{{Ordinal: 2, Name: "via"}}}
 	step := e.CSVTermAlternatives(d)

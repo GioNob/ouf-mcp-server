@@ -339,6 +339,9 @@ func (e *CSVKeyPropertyError) localAlternative(d TableDraft, items []TableReview
 }
 
 func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem, reading CSVReading, prev *CSVRevision) {
+	if e.NodePlan != nil {
+		return
+	}
 	*e = CSVKeyPropertyError{Column: e.Column, Ordinal: e.Ordinal, Excluded: e.Excluded}
 	e.searchOptions(d, items)
 	item := items[e.Ordinal]
@@ -744,6 +747,10 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		if err = repeatedProperty(items, leaves); err != nil {
 			return out, err
 		}
+	}
+	r.Nodes, err = r.nodeEvidence(leaves, evidence)
+	if err != nil {
+		return out, err
 	}
 	plan := csvObject{"grain": r.Grain, "roots": map[string]string{"record": d.RowClass.ClassRef, "dataset": csvDataset}, "groups": groups, "nodes": r.Nodes, "leaves": leaves, "valueMaps": r.ValueMaps}
 	out.Revision = 1

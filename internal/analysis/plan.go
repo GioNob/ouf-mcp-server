@@ -499,7 +499,7 @@ func SafeError(err error) string {
 		}
 		return operationHeld(err)
 	}
-	for _, e := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired, ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrCSVClassNotOffered, ErrCSVClassReason, ErrCSVClassRepeated, ErrCSVLocalTerm, ErrCSVKeyExcluded, ErrCSVPropertyRepeated, ErrCSVNodeKey, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, orchestration.ErrOwnerReadRejected, ErrAttemptStopped, ErrPreviewBinding, ErrSemanticBinding, ErrSemanticCost, ErrOnboardingBinding, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
+	for _, e := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired, ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrCSVClassNotOffered, ErrCSVClassReason, ErrCSVClassRepeated, ErrCSVLocalTerm, ErrCSVKeyExcluded, ErrCSVPropertyRepeated, ErrCSVNodeKey, ErrCSVNodeEvidence, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, orchestration.ErrOwnerReadRejected, ErrAttemptStopped, ErrPreviewBinding, ErrSemanticBinding, ErrSemanticCost, ErrOnboardingBinding, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
 		if errors.Is(err, e) {
 			return e.Error()
 		}

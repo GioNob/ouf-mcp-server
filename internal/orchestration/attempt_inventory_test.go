@@ -59,6 +59,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.HasLinked":          `CSVRevision`,
 	"analysis.TableDraft.provisional":         `TableDraft`,
 	"analysis.CSVTerms.tryLinked":             `TableDraft`,
+	"analysis.CSVReading.nodeEvidence":        `CSVKeyPropertyError`,
 	"analysis.CSVReading.unkeyed":             `Observed*5`,
 	"analysis.catalogConflict":                `OwnerObservation`,
 	"postgres.readCSVTerms":                   `TableDraft`,

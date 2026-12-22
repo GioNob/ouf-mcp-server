@@ -575,15 +575,22 @@ func (e Engine) csvPlanCorrection(cmd analysis.CSVCommand, key *analysis.CSVKeyP
 			names = append(names, c.Name)
 		}
 		msg := "Un oggetto collegato usa come chiave " + csvColumnNames(names, 3) + ", ma i valori si ripetono, mancano o servono solo a distinguere le righe. Più righe indicherebbero lo stesso oggetto e il caricamento resterebbe fermo. Posso creare un oggetto collegato separato per ogni riga."
+		label := "Crea un oggetto collegato per ogni riga, se la persona conferma."
+		instruction := "Se la persona conferma, riproponi il csvPlan precedente con key [] e optionalKey false nei nodi che usano queste colonne."
+		if key.Cause == analysis.ErrCSVNodeEvidence {
+			msg = "Un riferimento in nodes[].evidenceRefs non identifica una prova disponibile o una colonna inclusa. Posso usare il file come prova per i riferimenti mancanti."
+			label = "Usa il file per i riferimenti mancanti, se la persona conferma."
+			instruction = "Se la persona conferma, riproponi il csvPlan con evidenceRefs [\"file\"] nei nodi con riferimenti mancanti."
+		}
 		args := Object{"rowAction": "PROPOSE", "csvPlan": key.NodePlan}
 		if !key.OmitOther {
-			add(args, "Crea un oggetto collegato per ogni riga, se la persona conferma.")
+			add(args, label)
 		}
 		if len(options) == 0 {
 			delete(args, "csvPlan")
 			args["analysisId"], args["expectedRevision"] = cmd.AnalysisID, cmd.ExpectedRevision
 			args["commandKey"] = e.CommandKey(tool, args, nil, nil)
-			options = append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": "Se la persona conferma, riproponi il csvPlan precedente con key [] e optionalKey false nei nodi che usano queste colonne."})
+			options = append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": instruction})
 		}
 		return draftDecision(code, msg, options)
 	}
