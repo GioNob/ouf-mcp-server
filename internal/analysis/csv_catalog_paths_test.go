@@ -22,7 +22,7 @@ func TestCatalogLinkRequiresPlan(t *testing.T) {
 	item.Search.PublishedSearch = true
 	for node, want := range map[string]bool{"": false, "record": false, "linked": true} {
 		r := CSVReading{Fields: map[string]CSVField{item.Name: {Reason: "motivazione", Node: node}}}
-		if csvCatalogSearchable(d, r, item) != want {
+		if !csvCatalogSearchable(d, r, item) || r.requestsLink(item) != want {
 			t.Errorf("node %q: want search %v", node, want)
 		}
 	}

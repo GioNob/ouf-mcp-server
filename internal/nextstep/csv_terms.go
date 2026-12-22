@@ -26,8 +26,13 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 		}
 	}
 	if key := j.RecoveryKey(); key != "" {
+		if code == "MANDATE_REVOKED" || code == "MANDATE_EXPIRED" || code == orchestration.ErrUnauthorized.Error() {
+			return ManualBlock(code, "Il mandato non autorizza la ricerca. Il lavoro è salvato. Verifica le autorizzazioni nella THS.", "HUMAN_THS")
+		}
 		msg := "I tentativi o il tempo disponibili sono esauriti. Puoi confermare la ripresa con le stesse scelte e un nuovo limite di tentativi entro il mandato attivo."
-		if code != orchestration.AttemptBudgetCode {
+		if j.Frontier != nil && code != orchestration.AttemptBudgetCode {
+			msg = "La ricerca si è fermata. Le scelte sono salvate. Verifica il motivo prima di confermare la ripresa."
+		} else if code != orchestration.AttemptBudgetCode {
 			msg = "Il lavoro si è fermato perché i dati o il catalogo sono cambiati. Le scelte sono conservate. Puoi confermare la ripresa: rileggo lo stato prima di ogni invio. Se si ferma ancora, serve una nuova analisi del file."
 		}
 		args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": key, "rowAction": "PROPOSE", "csvPlan": j.Command.Reading.Offer()}

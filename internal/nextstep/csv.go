@@ -295,7 +295,9 @@ func (e Engine) csvSearchOption(id, review string, revision int64, code string, 
 	}
 	args := Object{"analysisId": id, "batchId": review, "expectedRevision": revision, "decisions": changes}
 	args["commandKey"] = e.CommandKey(tool, args, nil, nil)
-	return reformulationOption(tool, args, code, "Scegli fino a otto colonne aperte con ricerche disponibili, anche dalle pagine precedenti. Per ciascuna inserisci in intent un nuovo termine di 1–3 parole (massimo 256 byte UTF-8) in base al nome, al profilo, agli esempi e alle risposte della persona.")
+	option := csvPlanTemplate(args, code, "Scegli fino a otto colonne aperte con ricerche disponibili, anche dalle pagine precedenti. Per ciascuna inserisci in intent un nuovo termine di 1–3 parole (massimo 256 byte UTF-8) in base al nome, al profilo e alle risposte della persona.")
+	option["intentHint"] = reformulationIntentHint
+	return option
 }
 
 // The offered classes may all be wrong for the row. The contract allows at
@@ -660,6 +662,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 			}
 			return Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": key, "rowAction": "PROPOSE"}
 		}
+		search := d.CSVSearchOptions()
 		if len(d.CSVReviewColumns) > 0 {
 			var ordinals []int
 			var names []string
@@ -670,13 +673,14 @@ func (e Engine) CSVDecision(d analysis.TableDraft) Object {
 			const code = "CSV_REVIEW_COLUMNS"
 			option := e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, ordinals)
 			option["userMessage"] = "Tieni in decisions solo le colonne per cui serve un’altra definizione e completa intent per ciascuna."
+			if !search.HasProperty {
+				// The server refuses a plan without a publishable property.
+				msg := "Note su " + csvColumnNames(names, 3) + ". Ora nessuna colonna ha una proprietà pubblicabile: serve almeno una definizione prima di ripresentare il piano."
+				return draftDecision(code, msg, []Object{option})
+			}
 			plan := csvPlanTemplate(planArgs(), code, "Invia il csvPlan completo e aggiornato con la risposta a tutte le note in answer.")
 			msg := "Note su " + csvColumnNames(names, 3) + ". Se il significato è sbagliato, cerca un’altra definizione. Se è giusto, aggiorna solo il dettaglio richiesto (lettore, trasformazioni, dipendenze, motivo o chiave) e ripresenta il piano."
 			return draftDecision(code, msg, []Object{option, plan})
-		}
-		search := d.CSVPrevious
-		for _, item := range d.Items {
-			search.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, item.RemainingAttempts)
 		}
 		if !search.HasProperty {
 			return e.csvNoProperty(d.AnalysisID, d.ReviewID, d.Revision, analysis.ErrRecordPropertyRequired.Error(), search, d.CSVAlternativeClass(), d.CSVClassSearch())
@@ -817,7 +821,8 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		msg = "I termini sono stati approvati. Controllo il nuovo catalogo e verifico di nuovo le scelte salvate."
 	}
 	var step Object
-	if r.Due.IsZero() && !j.LinkWork() {
+	paused := !r.Due.IsZero()
+	if !paused && !j.Background {
 		// ROW_MODEL resumes saved work within the same draft revision.
 		step = e.batchCall("ANALYSIS_CONTINUE", "source.analysis.read", read, nil)
 		if j.Serial > 0 {
@@ -826,10 +831,14 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 	} else {
 		step = e.ownerPoll(CSVProgress, "source.analysis.read", read, Object{"deadline": end.UTC().Format(time.RFC3339Nano), "notBefore": r.Due.UTC().Format(time.RFC3339Nano)}, []string{"PASS", "HELD", "REJECTED"})
 	}
-	if j.LinkWork() {
+	if j.LinkWork() && paused {
+		msg = fmt.Sprintf("Ricerca sospesa fino al prossimo tentativo. Passaggio salvato %d.", j.Serial)
+	} else if j.LinkWork() && !j.Background {
+		msg = fmt.Sprintf("Passaggio salvato %d. La prossima lettura continuerà la ricerca.", j.Serial)
+	} else if j.LinkWork() {
 		msg += fmt.Sprintf(" Passaggio salvato %d. %s", j.Serial, j.LinkProgress())
 	}
-	if j.ColumnsReady+j.ColumnsLeft > 0 {
+	if j.ColumnsReady+j.ColumnsLeft > 0 && !paused && (!j.LinkWork() || j.Background) {
 		msg += fmt.Sprintf(" Colonne verificate %d, ancora da verificare %d. La pratica non è ferma. Le verifiche concluse sono salvate.", j.ColumnsReady, j.ColumnsLeft)
 	}
 	switch j.Stage {

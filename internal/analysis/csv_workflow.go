@@ -449,7 +449,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		return zero, err
 	}
 	defer func() {
-		if result.Terms != nil {
+		if stepErr == nil && result.Terms != nil {
 			result.Terms.countColumns(items)
 			result.Terms.enqueue(ctx, i, s.ID)
 		}
@@ -590,7 +590,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			j, err = collectCSVTerms(d, items, resolved)
 			if errors.Is(err, ErrRecordPropertyRequired) {
 				key := &CSVKeyPropertyError{Cause: err}
-				key.searchOptions(d, items)
+				key.searchOptions(d, items, prev)
 				return zero, key
 			}
 			if err != nil {
@@ -608,7 +608,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					}
 				} else if errors.As(e, &same) {
 					key = &CSVKeyPropertyError{Cause: e, Repeated: same.columns}
-					key.searchOptions(d, items)
+					key.searchOptions(d, items, prev)
 					return zero, key
 				} else if e != nil && j.Stage != "CHANGE" {
 					return zero, e
@@ -723,7 +723,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					key.alternatives(d, items, cmd.Reading, prev)
 				} else if errors.Is(e, ErrRecordPropertyRequired) {
 					key = &CSVKeyPropertyError{Cause: e}
-					key.searchOptions(d, items)
+					key.searchOptions(d, items, prev)
 					return zero, key
 				}
 				return zero, e

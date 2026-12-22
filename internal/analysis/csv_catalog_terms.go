@@ -44,8 +44,8 @@ func (t csvCatalogTerm) publication() PublishedMatch {
 	return PublishedMatch{SemanticID: t.SemanticID, SemanticVersion: t.SemanticVersion, RevisionID: t.RevisionID, PublicationSetID: t.PublicationSetID}
 }
 
-func (w BatchWorker) csvSearchCatalog(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, args csvObject) ([]csvCatalogTerm, error) {
-	result, err := w.executeTableReview(ctx, i, sum, &d.Start, "semantic.search", args, "", ErrUnavailable, false)
+func (w BatchWorker) csvSearchCatalog(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, args csvObject, key string) ([]csvCatalogTerm, error) {
+	result, err := w.executeTableReview(ctx, i, sum, &d.Start, "semantic.search", args, key, ErrUnavailable, false)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +147,7 @@ type csvCatalogFit struct {
 }
 
 func csvCatalogSearchable(d TableDraft, reading CSVReading, item TableReviewItem) bool {
-	return reading.requestsLink(item) && liveCSV(d.Start.CSV) && d.Start.CSV.Searchable(item.Disposition) && item.Search.PublishedSearch
+	return reading.Fields[item.Name].Target == nil && liveCSV(d.Start.CSV) && d.Start.CSV.Searchable(item.Disposition) && item.Search.PublishedSearch
 }
 
 func (r CSVReading) requestsLink(item TableReviewItem) bool {

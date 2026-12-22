@@ -35,6 +35,9 @@ func (s *CSVSearchSummary) Observe(b *CSVBinding, ordinal int, name string, disp
 }
 
 func (d TableDraft) CSVAlternativeClass() string {
+	if d.reviewScope != nil && !d.reviewScope.grain {
+		return ""
+	}
 	for _, c := range d.RowClass.Candidates {
 		if c.ClassRef != d.RowClass.ClassRef && !slices.Contains(d.RowClass.TriedClasses, c.ClassRef) && d.Start.CSV.UsableClass(c) {
 			return c.ClassRef
@@ -47,8 +50,22 @@ func (d TableDraft) CSVAlternativeClass() string {
 // search now. It mirrors the checks of ApplyTableCommand, so that next never
 // offers a command that the locked draft would refuse.
 func (d TableDraft) CSVClassSearch() bool {
+	if d.reviewScope != nil && !d.reviewScope.grain {
+		return false
+	}
 	return manifest.CSVMissingTermsEnabled() && d.Start.CSV != nil && (d.Phase == "CLASS_CHOICE" || d.Phase == "DRAFT") &&
 		!d.AdoptionPending && (d.Terms == nil || !d.Terms.Active()) && (d.CSVState == "" || CSVEditable(d.CSVState))
+}
+
+func (d TableDraft) CSVSearchOptions() CSVSearchSummary {
+	search := d.CSVPrevious
+	for _, item := range d.Items {
+		search.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, item.RemainingAttempts)
+	}
+	if d.reviewScope != nil {
+		search.Open = slices.DeleteFunc(slices.Clone(search.Open), func(n int) bool { return !d.reviewScope.allows(n) })
+	}
+	return search
 }
 
 // The class with this name is already offered. Without it the search may run
@@ -98,7 +115,7 @@ func (c Coordinator) CheckCSVRowRanges(ctx context.Context, i orchestration.Iden
 		// class hint or an existing choice bypasses the domain check.
 		if ref != row.ClassRef && !candidate.namedBy(row.Hint) && !candidate.hasClassHint() {
 			probe := csvCatalogProbe{Query: csvCatalogQuery(ref), Range: ref}
-			terms, err := w.csvSearchCatalog(ctx, i, sum, d, probe.arguments())
+			terms, err := w.csvSearchCatalog(ctx, i, sum, d, probe.arguments(), "")
 			if err != nil {
 				return d, err
 			}

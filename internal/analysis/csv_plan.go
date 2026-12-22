@@ -312,14 +312,22 @@ func (e *CSVKeyPropertyError) Error() string {
 	return CSVKeyPropertyRequired
 }
 
-func (e *CSVKeyPropertyError) searchOptions(d TableDraft, items []TableReviewItem) {
+func (e *CSVKeyPropertyError) searchOptions(d TableDraft, items []TableReviewItem, prev *CSVRevision) *csvReviewScope {
+	if prev != nil {
+		d.reviewScope = prev.tableScope()
+	}
 	e.ReviewID = d.ReviewID
 	e.OtherClass = d.CSVAlternativeClass()
 	e.ClassSearch = d.CSVClassSearch()
 	now := time.Now()
 	for _, item := range items {
-		e.Search.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, item.Search.RemainingSearches(now))
+		remaining := item.Search.RemainingSearches(now)
+		if !d.reviewScope.allows(item.Ordinal) {
+			remaining = 0
+		}
+		e.Search.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, remaining)
 	}
+	return d.reviewScope
 }
 
 func (e *CSVKeyPropertyError) localAlternative(d TableDraft, items []TableReviewItem, item TableReviewItem, reading CSVReading, prev *CSVRevision) {
@@ -344,11 +352,11 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 		return
 	}
 	*e = CSVKeyPropertyError{Column: e.Column, Ordinal: e.Ordinal, Excluded: e.Excluded}
-	e.searchOptions(d, items)
+	scope := e.searchOptions(d, items, prev)
 	item := items[e.Ordinal]
 	item.Search.SearchedIntents = item.Search.CSVHistory(item.Name)
 	e.localAlternative(d, items, item, reading, prev)
-	if (e.Cause == nil || e.Excluded) && d.RowClass.ClassRef != "" {
+	if (e.Cause == nil || e.Excluded) && d.RowClass.ClassRef != "" && scope.allows(item.Ordinal) {
 		e.CanSearch = item.Search.RemainingSearches(time.Now()) > 0
 		for _, intent := range []string{"identificativo", "codice identificativo", "identifier"} {
 			if item.Search.CanReformulate(intent, time.Now()) {

@@ -243,6 +243,7 @@ type TableDisposition struct {
 }
 
 type TableItem struct {
+	AccessLabel       string            `json:"-"`
 	RejectedMeanings  []string          `json:"-"`
 	OriginalIntent    string            `json:"-"`
 	Sources           []TableWorkOption `json:"-"`
@@ -258,6 +259,7 @@ type TableItem struct {
 }
 
 type TableDraft struct {
+	reviewScope             *csvReviewScope
 	Terms                   *CSVTerms         `json:"-"`
 	CatalogCheck            *CSVCatalogCheck  `json:"-"`
 	CSVPrevious             CSVSearchSummary  `json:"-"`

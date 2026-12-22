@@ -259,7 +259,11 @@ func TestCSVLinkedColumnsDiscoveredBeforeProposal(t *testing.T) {
 	w := linkedWorlds()["luogo"]
 	w.columns = append(w.columns, linkedColumn{"long", w.columns[1].link, w.columns[1].class, []string{"urn:l:longitudine"}, []string{"urn:l:longitudine"}})
 	run := newLinkedRun(t, w, true)
+	directOnly := true
 	run.catalog = func(args csvObject) []csvCatalogTerm {
+		if directOnly && (args["type"] != "PROPERTY" || args["domain"] != w.root) {
+			t.Fatal("unexpected linked search", args)
+		}
 		for _, column := range w.columns {
 			if args["q"] == column.name && (args["domain"] == nil || args["domain"] == column.class) {
 				term := testCSVTermDetail(run.active[column.fits[0]], "PROPERTY", column.name)
@@ -277,13 +281,14 @@ func TestCSVLinkedColumnsDiscoveredBeforeProposal(t *testing.T) {
 	for n := range w.columns {
 		run.store.items[n+1].Search.PublishedSearch = true
 	}
-	// No link in the submitted plan: ask for a decision before discovery.
+	// Without a link, only properties on the row class are eligible.
 	plain := *run.cmd
 	plain.Reading.Nodes, plain.Reading.Fields = nil, nil
-	if j := run.assess(t, &plain); j.Stage != "CHANGE" || j.Reason != "NO_FIT_CANDIDATE" || j.CatalogReads != 0 || len(run.paths) != 0 {
+	if j := run.assess(t, &plain); j.Stage != "CHANGE" || j.Reason != "NO_FIT_CANDIDATE" || j.CatalogReads == 0 || j.Frontier == nil || !j.Frontier.DirectOnly {
 		t.Fatal("unexpected automatic discovery", j.Stage, j.Reason, j.CatalogReads)
 	}
 	// The revised plan requests links and names the shared object.
+	directOnly = false
 	run.cmd.CommandKey = uuid.NewString()
 	run.cmd.Reading.Fields[w.columns[2].name] = run.cmd.Reading.Fields[w.columns[1].name]
 	run.cmd.Reading = run.cmd.Reading.withoutUnusedNodes(map[string]bool{"n3": true})

@@ -120,6 +120,7 @@ func (d *TableDraft) resolveMeanings(search func(csvObject) ([]csvCatalogTerm, e
 			remember(j.CatalogCache[key])
 		}
 		var fit []int
+		var matched CSVMeaningOption
 		for index, c := range candidates {
 			if c.Verdict != "FIT" || c.Group != nil || c.Codelist != nil || d.Terms != nil && d.Terms.refuses(c) {
 				continue
@@ -151,6 +152,7 @@ func (d *TableDraft) resolveMeanings(search func(csvObject) ([]csvCatalogTerm, e
 			}
 			if desc.matches(item.Name, item.OriginalIntent) {
 				fit = append(fit, index)
+				matched = CSVMeaningOption{c.TermRef, c.AssessRef, desc}
 			}
 			options = append(options, CSVMeaningOption{c.TermRef, c.AssessRef, desc})
 		}
@@ -162,7 +164,9 @@ func (d *TableDraft) resolveMeanings(search func(csvObject) ([]csvCatalogTerm, e
 		if len(fit) == 1 {
 			idx := fit[0]
 			c := candidates[idx]
-			*disp = TableDisposition{Kind: "PUBLISHED", Preferred: &c, Publication: d.Start.CSV.OriginalProperty(c, item.Sources), Alternatives: slices.Delete(candidates, idx, idx+1), ReasonCode: "CSV_LABEL_MATCH", Reason: "Etichetta uguale al nome o al significato originale della colonna."}
+			*disp = TableDisposition{Kind: "PUBLISHED", Preferred: &c, Publication: d.Start.CSV.OriginalProperty(c, item.Sources), Alternatives: slices.Delete(candidates, idx, idx+1), ReasonCode: "CSV_LABEL_MATCH", Reason: "Etichetta uguale al nome o al significato originale della colonna.",
+				// Report the meaning chosen without a question.
+				MeaningOptions: []CSVMeaningOption{matched}}
 		}
 	}
 	d.RowClass.MeaningCache = saved
@@ -231,7 +235,7 @@ func (c Coordinator) CheckCSVMeanings(ctx context.Context, i orchestration.Ident
 		limited, cancel := context.WithTimeout(ctx, csvMeaningBudget)
 		defer cancel()
 		search = meaningSearch(limited, func(args csvObject) ([]csvCatalogTerm, error) {
-			return w.csvSearchCatalog(limited, i, sum, d, args)
+			return w.csvSearchCatalog(limited, i, sum, d, args, "")
 		})
 	}
 	if ordinals := d.resolveMeanings(search); len(ordinals) > 0 {
