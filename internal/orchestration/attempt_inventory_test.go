@@ -393,7 +393,6 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.csvRowRead":          `BatchStart Result csvCall`,
 	"analysis.TableDraft.LinkedSearchClass":    `TableDraft`,
 	"kernel.waitService.pickerMessage":         `Decision Open`,
-	"nextstep.Signer.ContinueLink":             `WaitRef`,
 	"analysis.CSVRevision.publicColumns":       `CSVRevision`,
 	"analysis.CSVRevision.AllReserved":         `CSVRevision`,
 	// proposalVersion reads checkpoint versions only. CSVStep preserves Wait and
@@ -607,7 +606,7 @@ var reviewedConsumers = map[string]string{
 
 	// Wait verification and observation propagation | TestMachineWaitOwnerFloor
 	"kernel.workflowServer.registerWait":   `WaitRef*2`,
-	"kernel.workflowServer.wait":           `"notBefore" Decision*3 Due*2 NotBefore Observation Open OwnerDue*2 Postpone*5 ReadBatchStart SavedObservation governedCallErrorResult`,
+	"kernel.workflowServer.wait":           `"notBefore" Decision*3 Due*4 NotBefore Observation Open OwnerDue*2 OwnerObservation*2 Postpone*6 ReadBatchStart SavedObservation governedCallErrorResult`,
 	"kernel.newWorkflowServer":             `Read`,
 	"kernel.workflowServer.register":       `admitPublishedStep analysisReadError*2 summaryFailure`,
 	"kernel.attachObservation":             `"ouf/ownerNotBefore" "ouf/ownerObservation"*2 Due*4 OwnerObservation*2`,
@@ -654,7 +653,7 @@ var reviewedConsumers = map[string]string{
 	// Sign, verify and postpone waits | TestMachineWaitOwnerFloor
 	"nextstep.WaitRef.MatchesResource": `WaitRef`,
 	"nextstep.WaitRef.Block":           `WaitRef`,
-	"nextstep.Signer.Issue":            `Decision*8 NotBefore OwnerDue*2 RetryAfter WaitRef*2`,
+	"nextstep.Signer.Issue":            `Decision*7 NotBefore OwnerDue*2 RetryAfter WaitRef*2`,
 	"nextstep.Signer.seal":             `WaitRef`,
 	"nextstep.Signer.sealWait":         `Read WaitRef`,
 	"nextstep.WaitRef.RestoreArgs":     `WaitRef`,

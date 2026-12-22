@@ -24,7 +24,6 @@ import (
 )
 
 type WaitRef struct {
-	FirstLink      int64    `json:"fl,omitempty"` // Unix second until which the link may still be unread in chat.
 	NotBefore      string   `json:"n,omitempty"`
 	Terminal       []string `json:"t,omitempty"`
 	ArgsHash       string   `json:"h,omitempty"`
@@ -44,10 +43,6 @@ type WaitRef struct {
 	RevisionParent string   `json:"rp,omitempty"`
 	Attempt        int      `json:"ra,omitempty"` // Retries of the same step already waited (D-155).
 }
-
-// A wait started right after a link was issued returns early, so the chat can show it.
-// Later waits follow an answer of the person and keep the normal length.
-func firstLink() int64 { return time.Now().Add(15 * time.Second).Unix() }
 
 type Signer struct {
 	cipher            cipher.AEAD
@@ -292,7 +287,7 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 	ref := WaitRef{
 		Read: r.Tool, Args: args, Version: version, Resource: Resource(obs),
 		Deadline: deadline.UTC().Format(time.RFC3339Nano), URL: link,
-		Decision: r.Decision, Reason: r.Reason, LinkEnd: linkEnd, FirstLink: firstLink(),
+		Decision: r.Decision, Reason: r.Reason, LinkEnd: linkEnd,
 	}
 	if r.Tool == apiDelta || r.Tool == apiRead {
 		// These read selectors identify the practice or incident. The run can
@@ -320,9 +315,6 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 	if !valid {
 		return manual("RETRY_WINDOW_UNAVAILABLE", "Verifica la finestra di ripresa.")
 	}
-	if r.Decision == "CHOOSE_FILE" {
-		at = PickerCheckAt(obs, now, at, deadline)
-	}
 	if at.After(now) {
 		ref.NotBefore = at.UTC().Format(time.RFC3339Nano)
 	}
@@ -337,9 +329,8 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 	return ref.Next(token)
 }
 
-// Checks of an open file picker (voce 108): the first about 30 seconds after
-// the link, then half of the time already waited, at most 5 minutes apart,
-// never past the link expiry.
+// After a pending observation, space further checks by half the elapsed
+// time, between 30 seconds and 5 minutes.
 const (
 	pickerFirstCheck   = 30 * time.Second
 	pickerLongestCheck = 5 * time.Minute
@@ -364,11 +355,6 @@ func PickerCheckAt(obs Object, now, owner, deadline time.Time) time.Time {
 		at = deadline.Add(-time.Second)
 	}
 	return at
-}
-
-// ContinueLink retains all owner bounds and the identity binding.
-func (s *Signer) ContinueLink(binding []byte, ref WaitRef) (string, error) {
-	return s.sealWait(ref, binding, true)
 }
 
 func (s *Signer) seal(ref WaitRef, binding []byte) (string, error) {
@@ -589,7 +575,7 @@ func (s *Signer) TableReview(binding []byte, id string, revision int64, phase, l
 		Read: "source.analysis.read", Args: Object{"analysisId": id, "view": "STATUS"},
 		Version: TableObservationVersion(id, revision, phase), URL: link,
 		Deadline: expiry.UTC().Format(time.RFC3339Nano), Reason: analysis.TableReviewRequired,
-		Decision: "APPROVE_EACH_ROW", FirstLink: firstLink(),
+		Decision: "APPROVE_EACH_ROW",
 	}
 	token, err := s.sealWait(ref, binding, true)
 	if err != nil {

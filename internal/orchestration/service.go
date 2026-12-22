@@ -666,7 +666,13 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		response = exchangeResponse(response)
 	}
 	observation := ObserveOwner(response, callErr, time.Now())
-	selector := observationSelector(s.FingerprintKey, in.CapabilityID, in.OperationClass, in.Arguments)
+	// A status read can use a public COMMAND envelope (picker handoff).
+	// Match the wait lookup without changing authorization or dispatch.
+	observationClass := in.OperationClass
+	if statusRead {
+		observationClass = "READ"
+	}
+	selector := observationSelector(s.FingerprintKey, in.CapabilityID, observationClass, in.Arguments)
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	csvMutation := in.RowOperation == RowPropose && in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" || len(in.TableContext) != 0 && in.CapabilityID == "ouf.semantic.discovery.assess"

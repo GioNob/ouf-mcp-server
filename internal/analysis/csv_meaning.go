@@ -216,6 +216,11 @@ func (j CSVTerms) installedMeaning(item *TableReviewItem, c TableCandidate, p *P
 	if prev := prior.Preferred; prev != nil && (same || adopted) && prev.Origin.RequestID != "" {
 		item.Search.MeaningOrigin = &prev.Origin
 	}
+	if prior.ReasonCode == CSVMeaningChosen && (same || adopted) {
+		if reason := strings.TrimSpace(j.Command.Reading.Fields[item.Name].Reason); reason != "" {
+			prior.Reason = reason
+		}
+	}
 	if prior.ReasonCode == CSVMeaningChosen && !prior.hasMeaning() && (same || adopted) {
 		return csvChoice(c, p, nil, cache[meaningKey(*p)], CSVMeaningChosen, prior.Reason)
 	}
