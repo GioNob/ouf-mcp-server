@@ -14,6 +14,7 @@ import (
 )
 
 type batchProfile struct {
+	ReaderOpening         bool                  `json:"readerOpening,omitempty"`
 	StartExpiresAtMs      int64                 `json:"startExpiresAtMs,omitempty"`
 	CSV                   *analysis.CSVBinding  `json:"csv,omitempty"`
 	FileContracts         analysis.RowContracts `json:"fileContracts,omitzero"`
@@ -79,7 +80,7 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 	if pin.CSV != nil && (pin.TableDiscoveryVersion != 1 || pin.FileContracts.Model != "ouf.row-model.v2" || pin.CSV.Validate(scope.Tenant, pin.Profile) != nil) {
 		return analysis.BatchStart{}, analysis.ErrProfile
 	}
-	if pin.CSV != nil && m.State == "PENDING" {
+	if (pin.CSV != nil || pin.ReaderOpening) && m.State == "PENDING" {
 		m.StartExpiresAtMs = pin.StartExpiresAtMs
 	}
 	if id != expected {
@@ -92,7 +93,7 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 		}
 		m.Version = view.Version
 	}
-	return analysis.BatchStart{ID: id, CSV: pin.CSV, Profile: pin.Profile, CreatedAt: createdAt, Epoch: pin.Epoch, Authority: pin.Authority,
+	return analysis.BatchStart{ID: id, ReaderOpening: pin.ReaderOpening, CSV: pin.CSV, Profile: pin.Profile, CreatedAt: createdAt, Epoch: pin.Epoch, Authority: pin.Authority,
 		FileContracts: pin.FileContracts, Row: pin.Row, TableDiscoveryVersion: pin.TableDiscoveryVersion, Revision: revision, Seeded: seeded, Mandate: m, CompactSummary: pin.CompactSummary || pin.UnitRef == "table:0"}, nil
 }
 
@@ -141,7 +142,7 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		if start.Row != nil {
 			mode = analysis.SchemaMode
 		}
-		raw, err := json.Marshal(batchProfile{CSV: start.CSV, StartExpiresAtMs: mandate.StartExpiresAtMs, FileContracts: start.FileContracts, Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.Epoch,
+		raw, err := json.Marshal(batchProfile{ReaderOpening: start.ReaderOpening, CSV: start.CSV, StartExpiresAtMs: mandate.StartExpiresAtMs, FileContracts: start.FileContracts, Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.Epoch,
 			Authority: start.Authority, CompactSummary: start.CompactSummary})
 		if err != nil {
 			return analysis.View{}, err
@@ -161,6 +162,24 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		if err != nil {
 			return analysis.View{}, err
 		}
+		if retained.ReaderOpening && !start.ReaderOpening {
+			// Serialize completion with mandate revocation and competing replays.
+			if retained.Seeded || start.CSV == nil || start.CSV.ReaderRevision == nil || start.CSV.Validate(scope.Tenant, start.Profile) != nil || mandate.Ref == "" || mandate.State != "ACTIVE" {
+				return analysis.View{}, analysis.ErrConflict
+			}
+			var active bool
+			err = tx.QueryRow(ctx, `select true from ouf_mcp.analysis_batch_mandate where analysis_id=$1 and state='ACTIVE' and mandate_ref=$2 and generation=$3 and mandate_binding=$4 and extract(epoch from clock_timestamp())*1000<$5 for share`, start.ID, mandate.Ref, mandate.Generation, mandate.Binding, mandate.BoundView().ExpiresAtMs).Scan(&active)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return analysis.View{}, analysis.ErrConflict
+			}
+			if err != nil {
+				return analysis.View{}, err
+			}
+			if _, err = tx.Exec(ctx, `update ouf_mcp.profile_analysis set profile=$2 where analysis_id=$1`, start.ID, raw); err != nil {
+				return analysis.View{}, err
+			}
+			retained.CSV = start.CSV
+		}
 		if (retained.CSV == nil) != (start.CSV == nil) || start.CSV != nil && (retained.CSV.Pin.ProfileHash != start.CSV.Pin.ProfileHash || retained.CSV.Pin.PracticeRef != start.CSV.Pin.PracticeRef || retained.CSV.Pin.Catalog != start.CSV.Pin.Catalog || retained.CSV.Pin.Generation != start.CSV.Pin.Generation || retained.CSV.Pin.Version != start.CSV.Pin.Version) {
 			return analysis.View{}, analysis.ErrConflict
 		}
@@ -171,7 +190,7 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		if retained.Authority != "" && retained.Authority != start.Authority {
 			return analysis.View{}, analysis.ErrScope
 		}
-		if !retained.Seeded {
+		if !retained.Seeded && !start.ReaderOpening {
 			seed := seedBatchColumns
 			if start.TableDiscoveryVersion == 1 {
 				seed = seedTableDraft
@@ -180,7 +199,7 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 				return analysis.View{}, err
 			}
 		}
-		if !retained.Seeded && analysis.FileBatchUnit(start.Profile.UnitRef) {
+		if !retained.Seeded && !start.ReaderOpening && analysis.FileBatchUnit(start.Profile.UnitRef) {
 			limit := start.ProviderDispatchLimit
 			if limit == 0 {
 				limit = analysis.DefaultBatchProviderDispatches

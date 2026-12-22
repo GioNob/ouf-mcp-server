@@ -1101,7 +1101,7 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 	}
 	if len(known) > 0 {
 		known, err := r.boundProposals(b)
-		if err != nil || reply.State != "PASS" && reply.State != "BLOCKED" || reply.Version == r.OwnerVersion && !b.Pin.HasColumnAccess() && r.State == "VERIFYING" {
+		if err != nil || reply.State != "PASS" && reply.State != "BLOCKED" {
 			return ErrProfile
 		}
 		catalog, _ := json.Marshal(fields["verifiedCatalog"])
@@ -1497,9 +1497,8 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		query := csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "operation": "PROPOSE", "commandKey": rev.CommandKey, "requestHash": rev.RequestHash}
 		result, e := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowReconcile, query, s.CSV.Pin)
 		if e != nil {
-			// RowCsvPractice.reconcile uses the same 403 for no binding and a
-			// real denial. Retain uncertainty. Only a scoped UNKNOWN can
-			// authorize the original command, never this response.
+			// A denial cannot establish absence. Only a scoped UNKNOWN
+			// authorizes another dispatch of the original command.
 			code := result.Observation.Code
 			if result.Observation.Status == 403 && orchestration.SafeDenialReason(code, "") == "" && !errors.Is(e, orchestration.ErrServiceCredential) &&
 				rev.Revision == 1 && rev.HasProposals() && !hasReaderProofs(rev.Basis) {
@@ -1537,7 +1536,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	// a response. Reopen that slot first. A recorded pre-effect rejection
 	// remains a refusal across restarts.
 	if action != orchestration.Lookup {
-		rev.EarlierUnknown = rev.State == CSVUncertain
+		// Reaching a new dispatch via ReadReceipt requires an authenticated
+		// UNKNOWN for this command and request hash. The prior effect is ruled out.
+		rev.EarlierUnknown = rev.State == CSVUncertain && action != orchestration.ReadReceipt
 		rev.Dispatches++
 	}
 	rev.DispatchOpen = true

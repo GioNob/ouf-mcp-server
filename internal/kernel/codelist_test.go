@@ -38,6 +38,7 @@ func TestCodelistV34V35(t *testing.T) {
 }
 
 func TestCodelistCachedFragments(t *testing.T) {
+	enableCodelist255(t)
 	for _, key := range []string{"detail", "tableDetail"} {
 		page := nextstep.Object{key: nextstep.Object{"field": "examples", "text": "PRIVATE_FRAGMENT"}, "nextCursor": "OLD_CURSOR"}
 		result := &mcp.CallToolResult{StructuredContent: nextstep.Object{"observation": page}}
@@ -50,6 +51,7 @@ func TestCodelistCachedFragments(t *testing.T) {
 }
 
 func TestCodelistCachedPlainText(t *testing.T) {
+	enableCodelist255(t)
 	result := &mcp.CallToolResult{StructuredContent: nextstep.Object{"count": 3}, Content: []mcp.Content{&mcp.TextContent{Text: "PRIVATE_TEXT"}}}
 	projectCachedChat(result)
 	if len(result.Content) != 1 || result.Content[0].(*mcp.TextContent).Text != `{"count":3}` {

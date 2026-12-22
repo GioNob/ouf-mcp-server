@@ -590,7 +590,9 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 		}
 		if batchFits(body, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
 			result := localBatchResult(body, next)
-			result.Meta[tableProjectionMeta] = safeTableProjection{}
+			if manifest.CodelistEnabled() {
+				result.Meta[tableProjectionMeta] = safeTableProjection{}
+			}
 			return result
 		}
 	}

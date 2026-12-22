@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/reprocessing"
 	"github.com/GioNob/ouf-mcp-server/internal/statusview"
 	"github.com/google/uuid"
@@ -396,7 +397,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	decision, err := s.Auth.Authorize(ctx, AuthorizationRequest{Identity: in.Identity, Resource: resource, CapabilityID: authorizationCapability, Owner: in.Owner, OperationClass: in.OperationClass})
 	if err != nil {
-		if in.CodelistExchange {
+		if in.CodelistExchange || manifest.CodelistEnabled() && (in.Owner == "semantic" || in.Owner == "onboarding") {
 			if obs, ok := authorizationWait(err); ok {
 				return Result{Observation: obs}, err
 			}
@@ -659,6 +660,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		Upload: in.Upload,
 	}, in.Timeout)
 	if in.CodelistExchange {
+		response = exchangeResponse(response)
+	} else if manifest.CodelistEnabled() && (in.Owner == "semantic" || in.Owner == "onboarding") && ExchangeTransient(response.Status, nil) {
+		// Keep the native wire protocol for UNIT, REVISION and Semantic.
 		response = exchangeResponse(response)
 	}
 	observation := ObserveOwner(response, callErr, time.Now())

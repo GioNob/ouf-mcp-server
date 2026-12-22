@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -176,7 +177,12 @@ func (s *ClientCredentialsTokenSource) tokenFor(ctx context.Context, identity or
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusRequestTimeout || res.StatusCode >= 500 && res.StatusCode < 600 {
+		if !manifest.CodelistEnabled() {
+			switch res.StatusCode {
+			case http.StatusTooManyRequests, http.StatusRequestTimeout, http.StatusServiceUnavailable:
+				return "", &csvTokenWait{res.StatusCode, res.Header.Get("Retry-After")}
+			}
+		} else if orchestration.ExchangeTransient(res.StatusCode, nil) {
 			delay := ""
 			if len(res.Header.Values("Retry-After")) == 1 {
 				delay = res.Header.Get("Retry-After")

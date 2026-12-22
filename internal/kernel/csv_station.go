@@ -180,7 +180,9 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 		items = append(items, summary)
 	}
 	for _, f := range rev.Feedback {
-		f.Comment = "Quale modifica richiede questa parte della proposta?"
+		if manifest.CodelistEnabled() {
+			f.Comment = "Quale modifica richiede questa parte della proposta?"
+		}
 		items = append(items, f)
 	}
 	for _, code := range rev.Reasons {

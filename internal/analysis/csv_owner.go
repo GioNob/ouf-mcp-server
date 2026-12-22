@@ -36,8 +36,21 @@ type CSVOpeningWait struct{ orchestration.Decision }
 
 func (*CSVOpeningWait) Error() string { return "CSV_OPENING_WAIT" }
 
-func openingFailure(err error, csv bool) error {
-	if csv {
+func openingFailure(err error, managed bool) error {
+	if managed {
+		// A managed API profile read has already consumed and scheduled its
+		// admission. Forward the same due time without resampling the backoff.
+		var budget *orchestration.SourceAPIReadBudget
+		if errors.As(err, &budget) {
+			if budget.Exhausted || budget.NotBefore.IsZero() || !budget.NotBefore.Before(budget.Deadline) {
+				return err
+			}
+			d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, SavedDue: budget.NotBefore, Deadline: budget.Deadline})
+			if d.Action() == orchestration.Wait {
+				return &CSVOpeningWait{d}
+			}
+			return err
+		}
 		// openCSVCommand already stored the jittered clock on this admission.
 		var saved *CSVOpeningWait
 		if errors.As(err, &saved) {

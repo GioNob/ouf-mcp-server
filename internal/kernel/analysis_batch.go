@@ -16,6 +16,9 @@ import (
 type safeBatchProjection struct{}
 
 func freshBatch(result *mcp.CallToolResult) bool {
+	if !manifest.CodelistEnabled() {
+		return result.Meta[batchResultMeta] == true
+	}
 	_, ok := result.Meta[batchResultMeta].(safeBatchProjection)
 	return ok
 }
@@ -105,7 +108,10 @@ func markBatchResult(result *mcp.CallToolResult) *mcp.CallToolResult {
 	if result.Meta == nil {
 		result.Meta = mcp.Meta{}
 	}
-	result.Meta[batchResultMeta] = safeBatchProjection{}
+	result.Meta[batchResultMeta] = true
+	if manifest.CodelistEnabled() {
+		result.Meta[batchResultMeta] = safeBatchProjection{}
+	}
 	return result
 }
 

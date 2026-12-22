@@ -17,7 +17,7 @@ const (
 // fingerprint. Use it only for plans that citedPlan can find again.
 func (r CSVReading) Offer() CSVReading {
 	// Never replay historical mapping entries or literal selectors in next.
-	if len(r.ValueMaps) > 0 || hasLiteralConditions(r.Groups) {
+	if manifest.CodelistEnabled() && (len(r.ValueMaps) > 0 || hasLiteralConditions(r.Groups)) {
 		return r.cited()
 	}
 	raw, err := json.Marshal(r)

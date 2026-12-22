@@ -22,7 +22,7 @@ var separateProtocol = map[string]bool{
 	"postgres.ClaimAnalysisTask": true, "postgres.Reconcile": true, "nextstep.CSVNext": true, "nextstep.ownerNext": true,
 	"analysis.batchOwnerCode": true, "analysis.batchOwnerFailure": true, "analysis.decisionEffect": true, "analysis.rowCall": true, "analysis.Step": true, "analysis.batchFinish": true,
 	"kernel.callDiscoveryAdoption": true, "kernel.callSourceAPI": true, "kernel.permissionApplicationRejection": true, "kernel.classifyLink": true,
-	"orchestration.ObserveOwner": true, "orchestration.AdoptionRefusal": true, "orchestration.Schedule": true, "orchestration.SourceAPITransient": true, "orchestration.sourceAPIReceiptUncertain": true,
+	"orchestration.ExchangeTransient": true, "orchestration.ObserveOwner": true, "orchestration.AdoptionRefusal": true, "orchestration.Schedule": true, "orchestration.SourceAPITransient": true, "orchestration.sourceAPIReceiptUncertain": true,
 	"orchestration.DecideAttempt": true, "orchestration.decideAttempt": true, "orchestration.RateLimited": true, "orchestration.exhausted": true,
 }
 var attemptSignals = regexp.MustCompile(`^(408|429|502|503|504|StatusTooManyRequests|StatusServiceUnavailable|StatusBadGateway|StatusGatewayTimeout|StatusRequestTimeout|ErrIdempotencyOutcomeUnknown|MaxRetryAttempts|batchBudget|"(OWNER_TIMEOUT|TRANSIENT_OWNER_WAIT|RETRY_WINDOW_UNAVAILABLE|OWNER_OUTCOME_UNCERTAIN|CREDENTIAL_WAIT|ANALYSIS_CLOCK_UNVERIFIED|RETRY_BUDGET_EXHAUSTED)")$`)
@@ -43,7 +43,7 @@ var attemptNames = func() map[string]bool {
 		BatchDiscoveryReceipt BatchDecisionAttempt ReadTableDraft readTableHead tablePage
 		ReadBatchStart batchStartForRead CSVSnapshot csvHead SaveCSV CSVLoaded CSVObserve CSVStep
 		BindFileReview checkCSV csvAuthority csvPin csvCall csvAttempt openCSV openCSVCommand
-		deliverCSV openingFailure StartBatch issueBatchMandate prepareBatchProfile readOwnedProfilePage
+		deliverCSV openingFailure StartBatch finishReaderStart issueBatchMandate prepareBatchProfile readOwnedProfilePage
 		VerifyTableMandate verifyTableMandate mandateDecision attemptFailure ownerDecision
 		batchDecision delayEffect decisionEffect checkBatchMandate dispatchMandate mandateFailure
 		ResolveTableAdoption AdoptTableAssessment ReconcileTableAdoption readTableReceipt

@@ -111,7 +111,7 @@ func SourceAPITransient(p *Problem) bool {
 	switch p.Code {
 	case "SOURCE_UNAVAILABLE":
 		if p.exchange {
-			return p.Status == 408 || p.Status == 429 || p.Status >= 500 && p.Status < 600
+			return ExchangeTransient(p.Status, nil)
 		}
 		fallthrough
 	case "ONB_API_SOURCE_UNAVAILABLE", "SOURCE_RATE_LIMITED":

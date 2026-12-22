@@ -48,13 +48,8 @@ func (s *workflowServer) rowStation(ctx context.Context, c analysis.Coordinator,
 		return page
 	}
 	if err != nil {
-		var wait *orchestration.SourceAPIReadBudget
-		if len(start.Row.CodelistProposals) > 0 && errors.As(err, &wait) && !wait.Exhausted {
-			end := wait.Deadline
-			if expires := time.UnixMilli(start.Mandate.BoundView().ExpiresAtMs); expires.Before(end) {
-				end = expires
-			}
-			return localBatchResult(nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "state": "RUNNING"}, s.engine(ctx).CSVSentWait(id, wait.NotBefore, end))
+		if due, end, ok := start.RowWait(err); ok {
+			return localBatchResult(nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "state": "RUNNING"}, s.engine(ctx).CSVSentWait(id, due, end))
 		}
 		var refusal *analysis.CodelistAbstention
 		if errors.As(err, &refusal) {

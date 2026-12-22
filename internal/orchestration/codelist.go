@@ -1,16 +1,36 @@
 package orchestration
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"net/http"
 	"strconv"
+	"syscall"
 )
 
-// AuthorityTransient uses the private exchange status profile. It does
-// not grant permission to dispatch the protected request.
-func AuthorityTransient(status int) bool {
-	return SourceAPITransient(&Problem{exchange: true, Code: "SOURCE_UNAVAILABLE", Status: status})
+// ExchangeTransient is the private exchange profile, shared by HTTP,
+// admission, historical observations and mandated Semantic dispatches.
+// It classifies availability only. DecideAttempt still owns delivery,
+// reconciliation, leases and finite retry budgets.
+func ExchangeTransient(status int, err error) bool {
+	if errors.Is(err, ErrTransportPermanent) || errors.Is(err, context.Canceled) || errors.Is(err, ErrServiceCredential) {
+		return false
+	}
+	if status != 0 {
+		return status == http.StatusRequestTimeout || status == http.StatusTooEarly || status == http.StatusTooManyRequests || status >= 500 && status < 600
+	}
+	var timeout net.Error
+	var unavailable *AuthorityUnavailable
+	return errors.Is(err, ErrPolicyUnavailable) || errors.As(err, &unavailable) || errors.Is(err, ErrIdempotencyOutcomeUnknown) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() ||
+		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.EPIPE)
 }
+
+var ErrPolicyUnavailable = errors.New("authorization policy bundle unavailable")
+
 func pendingRowProblem() *Problem {
 	return &Problem{Status: http.StatusServiceUnavailable, Code: "SOURCE_UNAVAILABLE"}
 }
@@ -26,13 +46,13 @@ func exchangeResponse(r GatewayResponse) GatewayResponse {
 	if r.Status == 0 && r.Problem != nil {
 		r.Status = r.Problem.Status
 	}
-	if AuthorityTransient(r.Status) {
+	if ExchangeTransient(r.Status, nil) {
 		delay := r.RetryAfter
 		if delay == "" && r.Problem != nil {
 			delay = r.Problem.RetryAfter
 		}
 		if seconds, err := strconv.ParseUint(delay, 10, 63); err != nil || seconds == 0 || seconds > uint64((1<<63-1)/1000000000) {
-			if _, dateErr := http.ParseTime(delay); !r.CredentialWait || dateErr != nil {
+			if _, dateErr := http.ParseTime(delay); dateErr != nil {
 				delay = ""
 			}
 		}

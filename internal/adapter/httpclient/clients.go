@@ -50,7 +50,7 @@ func (c *AuthorizationClient) Authorize(ctx context.Context, in orchestration.Au
 	token, e := c.TokenSource.Token(ctx)
 	if e != nil {
 		var wait *csvTokenWait
-		if errors.As(e, &wait) {
+		if manifest.CodelistEnabled() && errors.As(e, &wait) {
 			return orchestration.AuthorizationDecision{}, &orchestration.AuthorityUnavailable{RetryAfter: wait.retryAfter}
 		}
 		return orchestration.AuthorizationDecision{}, e
@@ -65,14 +65,14 @@ func (c *AuthorizationClient) Authorize(ctx context.Context, in orchestration.Au
 	if len(res.Header.Values("Retry-After")) == 1 {
 		unavailable.RetryAfter = res.Header.Get("Retry-After")
 	}
-	if orchestration.AuthorityTransient(res.StatusCode) {
+	if manifest.CodelistEnabled() && orchestration.ExchangeTransient(res.StatusCode, nil) {
 		return orchestration.AuthorizationDecision{}, unavailable
 	}
 	if res.StatusCode/100 != 2 {
 		return orchestration.AuthorizationDecision{}, errors.New("authorization service denied request")
 	}
 	var out orchestration.AuthorizationDecision
-	if manifest.CodelistEnabled() && (in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" || in.CapabilityID == "ouf.managed-source.onboarding.create" || in.CapabilityID == "ouf.managed-source.onboarding.read" || in.CapabilityID == "ouf.managed-source.preview") {
+	if manifest.CodelistEnabled() && (in.Owner == "semantic" || in.Owner == "onboarding" || in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" || in.CapabilityID == "ouf.managed-source.onboarding.create" || in.CapabilityID == "ouf.managed-source.onboarding.read" || in.CapabilityID == "ouf.managed-source.preview") {
 		// A missing decision is different from a valid, explicit refusal.
 		raw, err := io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
 		if err != nil {
@@ -513,7 +513,7 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		if len(res.Header.Values("Retry-After")) != 1 {
 			out.RetryAfter = ""
 		}
-		if out.Status == 408 || out.Status == 429 || out.Status >= 500 && out.Status < 600 {
+		if orchestration.ExchangeTransient(out.Status, nil) {
 			out.Body = nil
 			out.Problem = &orchestration.Problem{Status: out.Status, RetryAfter: out.RetryAfter}
 			return out, nil

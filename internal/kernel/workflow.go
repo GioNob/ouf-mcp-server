@@ -295,7 +295,7 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			decoder.UseNumber()
 			_ = decoder.Decode(&args)
 		}
-		if (name == "ouf.wait" || manifest.CodelistEnabled() && summaryInput(name, args)) && (result.StructuredContent != nil || !result.IsError) {
+		if manifest.CodelistEnabled() && (name == "ouf.wait" || summaryInput(name, args)) && (result.StructuredContent != nil || !result.IsError) {
 			projectCachedChat(result)
 		}
 		batch := batchInput(name, args) || freshBatch(result)

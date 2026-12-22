@@ -1,16 +1,19 @@
 package analysis
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/attemptledger"
 	"github.com/google/uuid"
 )
 
@@ -58,6 +61,21 @@ func TestProjected255(t *testing.T) {
 		t.Fatal("unit drift")
 	}
 }
+
+type apiFault255 struct{ *rowTimeoutBridge }
+
+func (b apiFault255) Reserve(ctx context.Context, r orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
+	d, err := b.rowTimeoutBridge.Reserve(ctx, r)
+	if d.SourceAPIRead != nil {
+		d.SourceAPIRead.Deadline = time.Now().Add(time.Hour)
+	}
+	return d, err
+}
+func (b apiFault255) AdvanceSourceAPI(context.Context, orchestration.Identity, string, string, time.Time) error {
+	return nil
+}
+func (b apiFault255) PauseRowProject(context.Context, uuid.UUID, time.Time) error { return nil }
+
 func TestSummaryBudget255(t *testing.T) {
 	v := owner255(t)
 	q := v["PROJECT"].(csvObject)["request"].(csvObject)["body"].(csvObject)["Arguments"].(csvObject)
@@ -110,6 +128,47 @@ func TestSummaryBudget255(t *testing.T) {
 	body, err := start.Row.MutationArguments(start)
 	if err != nil {
 		t.Fatal(err)
+	}
+	t.Run("policy_before_project", func(t *testing.T) {
+		co := c
+		st := &readerStart255{}
+		co.Store = st
+		co.Service = &orchestration.Service{Auth: unavailable255{orchestration.ErrPolicyUnavailable}}
+		_, err := co.StartBatch(WithBatchMandateGateway(ctx, st), i, "", "", "", uuid.NewString(), "proof", &unit, BatchDiscoveryContext{DiscoveryKind: SchemaDiscovery, DiscoveryVersion: 1, CodelistProposals: start.Row.CodelistProposals})
+		var pause *CSVOpeningWait
+		if !errors.As(err, &pause) || pause.Action() != orchestration.Wait {
+			t.Errorf("plan: %v", err)
+		}
+	})
+	for route, op := range map[string]orchestration.RowOperation{"UNIT_API": 0, "SUMMARY_API": orchestration.RowRead, "PROJECT": orchestration.RowProject, "RECONCILE_API": orchestration.RowReconcile} {
+		t.Run("transient255d-"+route, func(t *testing.T) {
+			b := &rowTimeoutBridge{}
+			b.decision = bridge.decision
+			co := c
+			for name, f := range faults255() {
+				co.Service = f.service(&b.tableAdoptionBridge, apiFault255{b})
+				b.intent = orchestration.SourceAPIIntent{Arguments: body, AdmissionKey: start.Row.ModelID, Deadline: time.Now().Add(time.Hour)}
+				var input any = args
+				if op == orchestration.RowProject {
+					input = json.RawMessage(body)
+				}
+				if op == orchestration.RowReconcile {
+					input = start.Row.reconcileArgs(start.ID)
+				}
+				if route == "UNIT_API" {
+					err := co.pinAPIProposals(ctx, i, "sum", start.Profile, start.Row.CodelistProposals, new(RowProgress))
+					var pause *CSVOpeningWait
+					if !errors.As(openingFailure(err, true), &pause) || pause.Action() != orchestration.Wait || !pause.Due().After(time.Now()) {
+						t.Fatalf("%s: %v", name, err)
+					}
+					continue
+				}
+				_, err := co.rowCall(ctx, i, start, op, input, start.Row.ModelID)
+				if due, _, ok := start.RowWait(err); !ok || !due.After(time.Now()) {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+		})
 	}
 	refusal := wire255(v["PROJECT"].(csvObject)["abstention"].(csvObject)["body"])
 	bridge.intent = orchestration.SourceAPIIntent{Arguments: body, AdmissionKey: start.Row.ModelID, Deadline: time.Now().Add(time.Hour), HasAttempt: true}
@@ -210,6 +269,29 @@ func TestReconciliation255(t *testing.T) {
 			}
 			return prior(r)
 		}
+		t.Run("unknown_then_422_255d", func(t *testing.T) {
+			defer func() { calls = 0 }()
+			r := refused
+			r.DispatchOpen = false
+			original := rev
+			rev = r
+			defer func() { rev = original }()
+			var checkpoint CSVRevision
+			got, err := c.deliverCSV(ctx, i, sum, d, nil, r, func(s CSVRevision) error {
+				if s.DispatchOpen {
+					checkpoint = s
+				}
+				return nil
+			})
+			if err != nil || calls != 1 || got.State != CSVRefused || len(got.CodelistSummaries) != 1 {
+				t.Errorf("after UNKNOWN: %v %s %d", err, got.State, calls)
+			}
+			checkpoint.Due = time.Time{}
+			got, err = c.deliverCSV(ctx, i, sum, d, nil, checkpoint, func(CSVRevision) error { return nil })
+			if err != nil || calls != 1 || got.State != CSVRefused || len(got.CodelistSummaries) != 1 {
+				t.Errorf("after restart: %v %s %d", err, got.State, calls)
+			}
+		})
 		if _, err := c.csvAttempt(ctx, i, sum, d.Start.Epoch, csvReview, orchestration.RowPropose, refused.proposal(d.Start), refused.Dispatches, b.Pin); err != nil {
 			t.Fatal(err)
 		}
@@ -265,6 +347,68 @@ func TestReaderOpen255(t *testing.T) {
 		reply["sourceId"], reply["onboardingVersionId"], reply["profileHash"] = pin["sourceId"], pin["practiceRef"], pin["profileHash"]
 		return liveResponse(reply), nil
 	}
+	t.Run("mandate_before_open255d", func(t *testing.T) {
+		t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://fixture.invalid")
+		bridge.decision.BundleID = "policy"
+		bridge.decision.BundleVersion = 1
+		i.Issuer = "issuer"
+		i.Audience = "aud"
+		slices.Sort(i.Scopes)
+		key := uuid.NewString()
+		p := d.Start.Profile
+		hash := strings.TrimPrefix(p.SchemaHash, "sha256:")
+		ref := uuid.NewString()
+		binding := BatchStartBinding{Installation: "fixture", Issuer: i.Issuer, Audience: i.Audience, Workload: "mcp", Scope: i.Scopes, TableDiscoveryVersion: 1, TableMandate: true, StartRef: ref, Mode: BatchMode, AssetID: p.AssetID, ProfileID: p.ProfileID, SchemaHash: hash, CommandKey: key, Subject: i.PrincipalID, Tenant: i.TenantID, Client: i.ServicePrincipalID, UnitProfileRef: &unit}
+		st := &readerStart255{prepared: BatchMandateView{Ref: ref, Generation: 1, State: "PENDING", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli(), StartBinding: base64.RawURLEncoding.EncodeToString(wire255(binding)) + "." + strings.Repeat("A", 43)}}
+		orig := bridge.execute
+		defer func() { bridge.execute = orig; bridge.calls = nil; bridge.Ledger = attemptledger.Ledger{} }()
+		opens := 0
+		bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			if r.CapabilityID == csvOpen {
+				opens++
+				if st.saved.Mandate.State != "ACTIVE" {
+					t.Fatal("OPEN before ACTIVE")
+				}
+			}
+			if r.CapabilityID == "ouf.managed-source.preview" && previewObject(r.Arguments)["limit"].(json.Number).String() != "1" {
+				res, _ := orig(r)
+				obj := previewObject(res.Body)
+				cols := []any{}
+				for n, name := range source.(csvObject)["projection"].(csvObject)["header"].([]any) {
+					cols = append(cols, csvObject{"ordinal": n, "name": name})
+				}
+				obj["columns"], obj["hasMore"] = cols, false
+				delete(obj, "nextOffset")
+				return liveResponse(obj), nil
+			}
+			return orig(r)
+		}
+		run := func() (BatchStart, error) {
+			co := c
+			co.Store = st
+			co.PreviewPageSize = 3
+			return co.StartBatch(WithBatchMandateGateway(ctx, st), i, p.AssetID, p.ProfileID, hash, key, "proof", &unit, BatchDiscoveryContext{TableDiscoveryVersion: 1})
+		}
+		t.Run("policy_before_open", func(t *testing.T) {
+			auth := c.Service.Auth
+			defer func() { c.Service.Auth = auth }()
+			c.Service.Auth = unavailable255{orchestration.ErrPolicyUnavailable}
+			_, err := run()
+			var pause *CSVOpeningWait
+			if !errors.As(err, &pause) || pause.Action() != orchestration.Wait || st.prepares != 0 {
+				t.Errorf("opening: %v", err)
+			}
+		})
+		if _, err := run(); !errors.Is(err, context.Canceled) || opens != 0 || st.saved.Mandate.State != "ACTIVE" || st.saved.Seeded {
+			t.Fatalf("crash: %v opens %d", err, opens)
+		}
+		for range 2 {
+			start, err := run()
+			if err != nil || start.CSV == nil || !start.Seeded || opens != 1 || st.issues != 1 || st.prepares != 1 {
+				t.Fatalf("restart: %v opens %d issues %d prepares %d", err, opens, st.issues, st.prepares)
+			}
+		}
+	})
 	b, err := c.openCSV(ctx, i, d.Start.Profile, decisionEpoch(bridge.decision), "sum")
 	if err != nil || b == nil || b.ModelID != open["analysisId"] || len(bridge.calls) != 4 {
 		t.Error("OPEN", len(bridge.calls), err)
@@ -353,4 +497,57 @@ func TestMixed255(t *testing.T) {
 	if rev.proposal(d.Start)["expectedRevision"] != int64(17) {
 		t.Error("must retain OPEN revision")
 	}
+}
+
+type readerStart255 struct {
+	Store
+	BatchStore
+	BatchMandateStartStore
+	BatchMandateGateway
+	saved            BatchStart
+	prepared, active BatchMandateView
+	issues, prepares int
+}
+
+func (s *readerStart255) Prepare(context.Context, string) (BatchMandateView, error) {
+	s.prepares++
+	return s.prepared, nil
+}
+func (s *readerStart255) Issue(_ context.Context, in BatchMandateIssue) (BatchMandateView, error) {
+	s.issues++
+	m := s.saved.Mandate
+	m.Ref = uuid.NewString()
+	m.Binding = testCSVActiveBinding(m, in.AnalysisID, time.Now())
+	s.active = m.BoundView()
+	s.active.MandateBinding = m.Binding
+	return s.active, nil
+}
+func (s *readerStart255) Read(context.Context, BatchMandateKey) (BatchMandateView, error) {
+	return s.active, nil
+}
+func (s *readerStart255) CommitBatchMandate(_ context.Context, _ string, m BatchMandate, v BatchMandateView, _ time.Time) error {
+	m.Ref, m.Binding, m.Version, m.State = v.Ref, v.MandateBinding, v.Version, v.State
+	s.saved.Mandate = m
+	return context.Canceled
+}
+func (s *readerStart255) LookupBatchStartCommand(context.Context, Scope, string, string, string) (BatchStart, bool, error) {
+	return s.saved, s.saved.ID != "", nil
+}
+func (s *readerStart255) ReadBatchStart(context.Context, Scope, string, string) (BatchStart, error) {
+	return s.saved, nil
+}
+func (s *readerStart255) SaveBatchMandateStart(_ context.Context, _ Scope, _, _, _ string, b BatchStart, m BatchMandate) (BatchStart, error) {
+	if s.saved.ID != "" {
+		m = s.saved.Mandate
+	}
+	b.Seeded = b.CSV != nil
+	b.Mandate = m
+	s.saved = b
+	return b, nil
+}
+func (s *readerStart255) BatchPreviewProgress(context.Context, Scope, string, string, string) (Profile, int, error) {
+	return Profile{}, 0, nil
+}
+func (s *readerStart255) SaveBatchPreviewPage(context.Context, Scope, string, string, string, Profile, int, []BatchPreviewColumn) error {
+	return nil
 }

@@ -45,7 +45,10 @@ func TestIAM255(t *testing.T) {
 }
 
 func TestIssuer255(t *testing.T) {
-	for _, status := range []int{429, 500, 501, 502, 503, 504, 599} {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	for _, status := range []int{408, 425, 429, 500, 501, 502, 503, 504, 599} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Retry-After", "<?>")
 			w.WriteHeader(status)
@@ -62,5 +65,23 @@ func TestIssuer255(t *testing.T) {
 		if !errors.As(err, &wait) || wait.status != status {
 			t.Error(status, err)
 		}
+	}
+}
+
+func TestMandateTransient255d(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Add("Retry-After", "35")
+		w.Header().Add("Retry-After", "invalid")
+		w.WriteHeader(501)
+		w.Write([]byte(strings.Repeat("x", 17000)))
+	}))
+	defer server.Close()
+	c := BatchMandateClient{endpoint: server.URL + "/", client: server.Client()}
+	resp, _, err := c.post(t.Context(), "dispatch", nil, 16384)
+	if err != nil || resp.Status != 501 || resp.Problem == nil || resp.RetryAfter != "" || len(resp.Body) > 0 {
+		t.Error(resp.Status, err)
 	}
 }

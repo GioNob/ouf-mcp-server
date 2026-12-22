@@ -1,11 +1,8 @@
 package orchestration
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"net"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -17,13 +14,13 @@ import (
 func authorizationWait(err error) (OwnerObservation, bool) {
 	var syntax *json.SyntaxError
 	var mismatch *json.UnmarshalTypeError
-	var timeout net.Error
+
 	var unavailable *AuthorityUnavailable
 	var delay string
 	switch {
 	case errors.As(err, &unavailable):
 		delay = unavailable.RetryAfter
-	case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF), errors.As(err, &syntax), errors.As(err, &mismatch), errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
+	case ExchangeTransient(0, err), errors.As(err, &syntax), errors.As(err, &mismatch):
 	default:
 		return OwnerObservation{}, false
 	}

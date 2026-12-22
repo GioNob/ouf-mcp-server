@@ -8,7 +8,7 @@ package orchestration
 var reviewedConsumers = map[string]string{
 	"httpclient.AuthorizationClient.Authorize": `"Retry-After"*2 RetryAfter*2 csvTokenWait`,
 	"analysis.CSVBinding.readers":              `Observed*2`,
-	"kernel.restrictHistory":                   `notBefore*2`,
+	"kernel.restrictHistory":                   `notBefore`,
 	"orchestration.authorizationWait":          `ObserveOwner OwnerObservation*2 RetryAfter*2`,
 	// Proposal field binding and aggregate verification only | TestCodelistV01V16V37
 	"analysis.CSVRevision.proposedFields":  `CSVRevision`,
@@ -99,12 +99,12 @@ var reviewedConsumers = map[string]string{
 	"httpclient.BatchMandateClient.Expire":             `command`,
 	"httpclient.BatchMandateClient.command":            `BatchMandateError DecideAttempt Decision Observation ObserveOwner Result post`,
 	"httpclient.BatchMandateClient.Dispatch":           `post`,
-	"httpclient.BatchMandateClient.post":               `"Retry-After" RetryAfter*3`,
+	"httpclient.BatchMandateClient.post":               `"Retry-After"*2 RetryAfter*6`,
 	"httpclient.RecoveryClient.QueryOutcome":           `csvTokenWait`,
 	"httpclient.GatewayClient.Execute":                 `"Retry-After"*2 RetryAfter*8 csvTokenWait tokenFor`,
 	"httpclient.csvTokenWait.Error":                    `csvTokenWait`,
 	"httpclient.ClientCredentialsTokenSource.Token":    `tokenFor`,
-	"httpclient.ClientCredentialsTokenSource.tokenFor": `"Retry-After"*2 csvTokenWait`,
+	"httpclient.ClientCredentialsTokenSource.tokenFor": `"Retry-After"*3 csvTokenWait*2`,
 
 	// Restore start and seed the first due date | TestPostgresInitialMandateControl
 	"postgres.readBatchStart":                `BatchMandate BatchStart*9 ControlDue control_due`,
@@ -134,6 +134,7 @@ var reviewedConsumers = map[string]string{
 	"postgres.Store.RecordBatchMandateAttempt":     `BatchWork due_at`,
 	"postgres.Store.RecordBatchMandatePause":       `BatchWork Decision Due PauseRoute due_at*5`,
 	"postgres.Store.RecordBatchMandateObservation": `BatchWork due_at mandate_not_before*2`,
+	"postgres.mandateEvidenceReady":                `BatchStart`,
 	"postgres.Store.BatchMandateEvidence":          `readBatchStart`,
 	"postgres.batchDispatchEvidence":               `due_at*2`,
 
@@ -254,9 +255,11 @@ var reviewedConsumers = map[string]string{
 
 	// Opening and preview propagation | TestCSVStartWithoutEnvironmentAndLostCreate/page
 	"analysis.Coordinator.pinAPIProposals":      `readOwnedProfilePage`,
-	"analysis.Coordinator.StartBatch":           `BatchMandate BatchStart*28 LookupBatchStartCommand Prepare ReadBatchStart SaveBatchMandateStart issueBatchMandate*2 openCSV openingFailure*3 prepareBatchProfile`,
+	"analysis.Coordinator.finishReaderStart":    `BatchStart*2 SaveBatchMandateStart VerifyTableMandate issueBatchMandate openCSV openingFailure*3 prepareBatchProfile`,
+	"analysis.Coordinator.decision":             `attemptFailure mandateDecision`,
+	"analysis.Coordinator.StartBatch":           `BatchMandate*2 BatchStart*31 LookupBatchStartCommand Prepare ReadBatchStart SaveBatchMandateStart*2 finishReaderStart*2 issueBatchMandate*2 openCSV openingFailure*6 prepareBatchProfile readOwnedProfilePage`,
 	"analysis.Coordinator.prepareBatchProfile":  `Observed*2 readOwnedProfilePage`,
-	"analysis.Coordinator.readOwnedProfilePage": `Action BatchMandateError Call Observation ownerDecision`,
+	"analysis.Coordinator.readOwnedProfilePage": `Action BatchMandateError Call Observation*2 attemptFailure ownerDecision*2`,
 
 	// Application receipt validation and delayed read | TestBatchIncompleteAdoptionReadsOnce
 	"analysis.BatchWorker.decisionEffect":    `Action*2 BatchDecisionAttempt BatchWork BatchWorkResult*12 Decision*5 Due*5 Observation*21 Result SavedObservation batchEffectResult*9 batchReviewEffect callBatchDecision delayEffect*4 ownerDecision`,
@@ -326,7 +329,7 @@ var reviewedConsumers = map[string]string{
 
 	// Opening and idempotent admission | TestCSVOpeningRetainsScheduledClock
 	"analysis.CSVOpeningWait.Error":       `CSVOpeningWait`,
-	"analysis.openingFailure":             `Action CSVOpeningWait*2 DecideAttempt Decision Result mandateDecision`,
+	"analysis.openingFailure":             `Action*2 CSVOpeningWait*3 DecideAttempt*2 Decision NotBefore*3 Result SavedDue SourceAPIReadBudget mandateDecision`,
 	"analysis.Coordinator.openCSVCommand": `Action CSVOpeningWait Call DecideAttempt Observation Result attemptFailure`,
 	"analysis.Coordinator.csvCall":        `Result csvAttempt`,
 	"analysis.Coordinator.csvAttempt":     `Call DecideAttempt Result*3 attemptFailure openCSVCommand`,
@@ -423,7 +426,8 @@ var reviewedConsumers = map[string]string{
 	"analysis.RowProgress.MutationArguments":   `BatchStart`,
 	"analysis.RowProgress.PinMutation":         `BatchStart`,
 	"analysis.Coordinator.checkPrepare":        `BatchStart`,
-	"analysis.Coordinator.rowCall":             `BatchStart Call NotBefore Result*2 SourceAPIIntent*3 SourceAPIReadBudget VerifyTableMandate*2`,
+	"analysis.BatchStart.RowWait":              `Action BatchStart DecisionFromError Due NotBefore SourceAPIReadBudget`,
+	"analysis.Coordinator.rowCall":             `BatchStart Call NotBefore Observation*3 Result*2 SourceAPIIntent*3 SourceAPIReadBudget VerifyTableMandate*2 attemptFailure*2 ownerDecision*2`,
 	"analysis.Coordinator.dispatchRowMutation": `BatchStart rowCall`,
 	"analysis.Coordinator.projectRow":          `BatchStart rowCall`,
 	"analysis.Coordinator.proposeRow":          `BatchStart rowCall`,
@@ -591,7 +595,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.classifyLink":                `Result RetryAfter*3 RetryAfterSeconds`,
 	"kernel.workflowServer.bindTHSLinks": `Call`,
 	"kernel.replayResult":                `Result`,
-	"kernel.workflowServer.rowStation":   `BatchStart NotBefore RowStep SourceAPIReadBudget batchReadFailure*3 projectRow*2`,
+	"kernel.workflowServer.rowStation":   `BatchStart RowStep batchReadFailure*3 projectRow*2`,
 	"kernel.workflowServer.projectRow":   `BatchStart batchReadFailure*3`,
 	"kernel.windowAdmissionErrorResult":  `RetryAfterSeconds`,
 

@@ -13,6 +13,27 @@ import (
 	"github.com/google/uuid"
 )
 
+// RowWait carries both durable API budgets and pre-dispatch waits to the chat.
+func (s BatchStart) RowWait(err error) (due, end time.Time, ok bool) {
+	if s.Row == nil || len(s.Row.CodelistProposals) == 0 {
+		return
+	}
+	end = time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
+	var b *orchestration.SourceAPIReadBudget
+	if errors.As(err, &b) {
+		if b.Exhausted {
+			return
+		}
+		if b.Deadline.Before(end) {
+			end = b.Deadline
+		}
+		due = b.NotBefore
+	} else if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
+		due = d.Due()
+	}
+	return due, end, !due.IsZero() && due.Before(end)
+}
+
 // Private owner calls still pass through the normal authorization, admission,
 // command intent and bounded read recovery paths. No owner I/O under SQL locks.
 func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, start BatchStart, op orchestration.RowOperation, args any, key string) (orchestration.Result, error) {
@@ -83,6 +104,9 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 		return zero, ErrKeyReuse
 	}
 	if err != nil {
+		if exchange && !errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) && orchestration.ExchangeTransient(r.Observation.Status, err) {
+			return zero, attemptFailure(ownerDecision(orchestration.ReadOwner, r.Observation, err, time.Now()), err)
+		}
 		return zero, err
 	}
 	if err = c.CheckEpoch(ctx, i, start.Epoch, start.Profile.UnitRef); err != nil {
@@ -125,6 +149,9 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 				}
 			}
 			return zero, &b
+		}
+		if exchange && orchestration.SourceAPITransient(p) {
+			return zero, attemptFailure(ownerDecision(orchestration.ReadOwner, r.Observation, nil, time.Now()), nil)
 		}
 		return zero, ErrUnavailable
 	}

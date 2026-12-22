@@ -84,6 +84,9 @@ func (c Coordinator) decision(ctx context.Context, i orchestration.Identity, cap
 	}
 	d, e := c.Service.Auth.Authorize(ctx, orchestration.AuthorizationRequest{Identity: i, Resource: orchestration.ResourceContext{ResourceType: "capability", TenantID: i.TenantID}, CapabilityID: cap.RequiredAuthorization, Owner: cap.Owner, OperationClass: cap.OperationClass})
 	if e != nil {
+		if manifest.CodelistEnabled() && orchestration.ExchangeTransient(0, e) {
+			return orchestration.AuthorizationDecision{}, attemptFailure(mandateDecision(e), e)
+		}
 		return orchestration.AuthorizationDecision{}, e
 	}
 	if !d.Allowed || d.DecisionRef == "" {

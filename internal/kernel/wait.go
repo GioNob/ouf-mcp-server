@@ -217,12 +217,18 @@ type safeWaitProjection struct{}
 
 const waitProjectionMeta = "ouf/internalWaitProjection"
 
+func waitProjection() mcp.Meta {
+	if manifest.CodelistEnabled() {
+		return mcp.Meta{waitProjectionMeta: safeWaitProjection{}}
+	}
+	return nil
+}
 func waitResult(changed bool, observation, next nextstep.Object) *mcp.CallToolResult {
 	out := nextstep.Object{"changed": changed, "observation": observation, "next": next}
 	// The structured result is authoritative. Text-only clients can also
 	// consume the same envelope, subject to the serialized result budget.
 	b, _ := json.Marshal(out)
-	return &mcp.CallToolResult{Meta: mcp.Meta{waitProjectionMeta: safeWaitProjection{}}, Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}, StructuredContent: out}
+	return &mcp.CallToolResult{Meta: waitProjection(), Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}, StructuredContent: out}
 }
 
 func waitError(result *mcp.CallToolResult, next nextstep.Object) *mcp.CallToolResult {
@@ -237,7 +243,7 @@ func waitError(result *mcp.CallToolResult, next nextstep.Object) *mcp.CallToolRe
 		}
 	}
 	wire, _ := json.Marshal(body)
-	return &mcp.CallToolResult{Meta: mcp.Meta{waitProjectionMeta: safeWaitProjection{}}, IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: string(wire)}}}
+	return &mcp.CallToolResult{Meta: waitProjection(), IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: string(wire)}}}
 }
 
 func (s *workflowServer) registerWait(c manifest.Capability) {

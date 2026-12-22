@@ -159,6 +159,25 @@ func TestCodelistExchange(t *testing.T) {
 				rev.State, rev.Revision, rev.OwnerVersion = "VERIFYING", 2, 6
 				rev.BasisHash, _ = rowHash(previewObject(rev.Basis))
 				summary := vectors["SUMMARY"].Response.Body
+				t.Run("synchronous255d", func(t *testing.T) {
+					syncRev := rev
+					syncRev.State = CSVUncertain
+					var r reconcileReply
+					if err := json.Unmarshal(summary, &r); err != nil {
+						t.Fatal(err)
+					}
+					if err := syncRev.accept(start, r); err != nil {
+						t.Fatal("PROPOSE", err)
+					}
+					older := previewObject(summary)
+					older["version"] = r.Version - 1
+					if syncRev.verified(start, wire255(older)) == nil {
+						t.Fatal("older summary accepted")
+					}
+					if err := syncRev.verified(start, summary); err != nil {
+						t.Fatal("same version", err)
+					}
+				})
 				for range 2 {
 					if err := rev.verified(start, summary); err != nil || rev.ValidateSummaries(start.CSV) != nil {
 						t.Fatal("SUMMARY", err)

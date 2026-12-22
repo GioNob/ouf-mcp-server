@@ -196,17 +196,28 @@ func DecideAttempt(e AttemptEvent) Decision {
 	if previous := e.Result.Decision; previous.Valid() {
 		e.Result.Observation = previous.Observation()
 	}
-	// Historical observations may predate normalization at the gateway.
-	if manifest.CodelistEnabled() && (e.Operation == ReadOwner || e.Operation == Propose || e.Operation == OpenCSV) {
-		o := &e.Result.Observation
-		if o.Code == "ANALYSIS_AUTHORIZATION_RESPONSE_INVALID" && o.Status == 502 {
-			o.Code, o.Reason = "ANALYSIS_AUTHORITY_UNAVAILABLE", CredentialWait
-		}
-		if o.Reason == CredentialClockInvalid && (o.Status == 408 || o.Status == 429 || o.Status >= 500 && o.Status < 600) {
-			o.Reason = CredentialWait
-		}
-		if o.Reason == InvalidWindow && (o.Status == 408 || o.Status == 429 || o.Status >= 500 && o.Status < 600 || errors.Is(e.Err, ErrIdempotencyOutcomeUnknown)) {
-			o.Reason = "TRANSIENT_OWNER_WAIT"
+	// Normalize historical observations too, before interpreting a malformed
+	// owner window or a status that was permanent in the legacy protocol.
+	if manifest.CodelistEnabled() {
+		switch e.Operation {
+		case ReadOwner, Propose, OpenCSV, Assess, Mandate, MandateReceipt, ReviewEffect, Adopt:
+			o := &e.Result.Observation
+			var unavailable *AuthorityUnavailable
+			if o.Status == 0 && (errors.Is(e.Err, ErrPolicyUnavailable) || errors.As(e.Err, &unavailable)) {
+				*o, _ = authorizationWait(e.Err)
+			}
+			if o.Code == "ANALYSIS_AUTHORIZATION_RESPONSE_INVALID" && o.Status == 502 {
+				o.Code, o.Reason = "ANALYSIS_AUTHORITY_UNAVAILABLE", CredentialWait
+			}
+			if ExchangeTransient(o.Status, e.Err) {
+				switch o.Reason {
+				case CredentialClockInvalid:
+					o.Reason = CredentialWait
+				case CredentialWait, "NOT_DISPATCHED", "OWNER_TIMEOUT":
+				default:
+					o.Reason = "TRANSIENT_OWNER_WAIT"
+				}
+			}
 		}
 	}
 	d := decideAttempt(e, now)
@@ -574,8 +585,7 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		op = RowPropose
 	}
 	refusal := CSVRejection(op, o.Status, o.Code)
-	exchange := manifest.CodelistEnabled() && (e.Operation == ReadOwner || e.Operation == Propose || e.Operation == OpenCSV)
-	if exchange && o.Status == 501 {
+	if manifest.CodelistEnabled() && ExchangeTransient(o.Status, err) && (o.Reason == "TRANSIENT_OWNER_WAIT" || o.Reason == CredentialWait) {
 		refusal = nil
 	}
 	if o.Status == 409 && o.Code == ErrStaleBinding.Error() {
@@ -628,8 +638,7 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		}
 		return d
 	}
-	exchangeWait := exchange && (o.Status >= 500 && o.Status < 600 || o.Code == "OWNER_OUTCOME_UNCERTAIN" || o.Code == "ANALYSIS_OWNER_OUTCOME_UNCERTAIN")
-	transient := exchangeWait || unsent || o.Status == 429 || o.Status == 408 || o.Status == 503 || o.Status == 502 || o.Status == 504 ||
+	transient := unsent || o.Status == 429 || o.Status == 408 || o.Status == 503 || o.Status == 502 || o.Status == 504 ||
 		o.Reason == "TRANSIENT_OWNER_WAIT" || o.Reason == "OWNER_TIMEOUT" ||
 		errors.Is(err, ErrIdempotencyOutcomeUnknown) && o.Status < 400 || unresolved && o.Status == 0
 	if control {

@@ -98,6 +98,9 @@ func projectChatText(result *mcp.CallToolResult) {
 }
 
 func projectCachedChat(result *mcp.CallToolResult) {
+	if !manifest.CodelistEnabled() {
+		return
+	}
 	body := ownerObject(result)
 	if body == nil {
 		result.StructuredContent = nil
@@ -105,11 +108,11 @@ func projectCachedChat(result *mcp.CallToolResult) {
 		return
 	}
 	before, _ := json.Marshal(body)
+	structured, _ := result.StructuredContent.(nextstep.Object)
+	original, _ := structured["next"].(nextstep.Object)
 	_, fresh := result.Meta[waitProjectionMeta].(safeWaitProjection)
 	delete(result.Meta, waitProjectionMeta)
-	if fresh && !manifest.CodelistEnabled() {
-		return
-	}
+
 	projectChatPage(body, freshTableDetail(result))
 	// Rebuild cached observations using closed structures, including nested
 	// profile pages. A future field cannot become a channel for examples.
@@ -127,7 +130,18 @@ func projectCachedChat(result *mcp.CallToolResult) {
 		restrictHistory(body, "page")
 	}
 	after, _ := json.Marshal(body)
-	// Keep typed continuation evidence when only the text needs replacing.
+	// A JSON round trip strips the private owner-clock witness. Restore it
+	// only from the actual local call and only for unchanged arguments.
+	if nextstep.CheckedOwnerCall(original) {
+		projected, _ := body["next"].(nextstep.Object)
+		if projected != nil {
+			proof := projected["contract"]
+			projected["contract"] = original["contract"]
+			if !nextstep.CheckedOwnerCall(projected) {
+				projected["contract"] = proof
+			}
+		}
+	}
 	if !bytes.Equal(before, after) {
 		result.StructuredContent = body
 	}
@@ -138,6 +152,14 @@ func projectCachedChat(result *mcp.CallToolResult) {
 // containers and scalars separate so a nested value under a scalar key
 // cannot evade the projection.
 func restrictHistory(obj nextstep.Object, kind string) {
+	if kind == "next" {
+		controlTypes().next.project(obj)
+		return
+	}
+	if (kind == "page" || kind == "observation" || kind == "summary") && obj["changeSeq"] != nil {
+		controlTypes().summary.project(obj)
+		return
+	}
 	const structure = "assetId profileId profileVersion jobId status resultRef errorCode diagnosticCategory format rows recordModel proposalStatus strategy view schemaHash schemaVersion columnCount rowCount nullCount distinctCount offset limit hasMore nextOffset limitsProfile unitRef unitCount layer name field dataType baseType type nullable index ordinal discoveryKind discoveryVersion metadataTruncated kind position required columnName"
 	const status = "analysisId batchId state phase version revision revisionScope observationVersion mode station code retryable count total pending completed failed matched ready blocked matchedPublished candidatesReady noCandidates requestId practiceRef sourceId onboardingVersionId lockVersion receiptRef challengeStatus challengeExpired challengeRenewable humanReviewPending expiresAt reviewUrl publicationRef canonicalType nextCursor cursor notBefore pollAfterSeconds retryAfterSeconds reasonCode nextCommandKey hasMore"
 	scalars := structure + " " + status
@@ -148,12 +170,6 @@ func restrictHistory(obj nextstep.Object, kind string) {
 		groups = "observation next columns"
 	case "page":
 		groups += " next items tableDraft profileRef summary"
-	case "next":
-		scalars = "contract action reasonCode actor tool userMessage outcome waitRef pollAfterSeconds notBefore expiresAt url"
-		groups = "arguments resumeArguments alternatives"
-	case "arguments", "resumeArguments":
-		scalars = status + " " + structure + " commandKey expectedRevision expectedVersion waitRef"
-		groups = "unitProfileRef"
 	case "diagnostics":
 		scalars = "code column expected actual"
 		groups = ""
