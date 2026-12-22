@@ -230,6 +230,7 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 		Version, LockVersion, Revision                               int64
 		ChallengeRenewable, HumanReviewPending                       bool
 		ReviewURL, PublicationRef, CanonicalType                     string
+		Message                                                      string
 		ExpiresAt                                                    time.Time
 		Next                                                         json.RawMessage
 	}
@@ -250,6 +251,9 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	}
 	if reply.State == "BLOCKED" && blocked {
 		r.State = CSVExecutionBlocked
+	}
+	if r.State == CSVExecutionBlocked || r.State == "HELD" {
+		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
 	}
 	if reply.State == "IN_REVIEW" && reply.HumanReviewPending {
 		r.ReviewURL, r.ReviewEnd = reply.ReviewURL, reply.ExpiresAt
@@ -971,6 +975,38 @@ func (r *CSVRevision) review(p CSVPin, body []byte) error {
 	return r.reviewProgress(p, body, false)
 }
 
+var csvStopCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
+
+func csvExecutionReason(raw json.RawMessage, message string) string {
+	var step struct{ Action, ReasonCode, UserMessage string }
+	if json.Unmarshal(raw, &step) != nil || step.Action != "BLOCKED" {
+		return ""
+	}
+	code := step.ReasonCode
+	// RowCsvExecution uses CSV_BLOCKED for multiple closures. Recognize
+	// fixed owner phrases only. Never persist or forward free text.
+	if message == "" {
+		message = step.UserMessage
+	}
+	switch {
+	case strings.HasPrefix(message, "Da questa pratica non è stato pubblicato nulla, perché i dati erano già pubblicati da una tua pratica precedente. Quella pubblicazione è stata ritirata"):
+		code = "DUPLICATE_WITHDRAWN"
+	case strings.HasPrefix(message, "Questa pratica è stata sostituita da una più recente con lo stesso file, che poi si è fermata"):
+		code = "SUPERSEDED_STOPPED"
+	case code == "CSV_BLOCKED" || code == "":
+		switch {
+		case strings.HasPrefix(message, "I dati di questo file sono già pubblicati da una tua pratica precedente"):
+			code = "DUPLICATE"
+		case strings.HasPrefix(message, "Caricamento fermato: dopo la tua approvazione il vocabolario condiviso è cambiato"):
+			code = "VOCABULARY"
+		}
+	}
+	if !csvStopCode.MatchString(code) {
+		return ""
+	}
+	return code
+}
+
 func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) error {
 	var reply struct {
 		AccessRevision                                           json.RawMessage
@@ -983,6 +1019,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		ProfileHash, BasisHash, ReceiptRef                       string
 		PublicationRef, CanonicalType, ReviewURL                 string
 		ReviewFeedback                                           []CSVFeedback
+		Message                                                  string
 		Next                                                     json.RawMessage
 	}
 	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &reply) != nil || reply.LockVersion != reply.Version || reply.ProfileHash != p.ProfileHash || reply.SourceID != p.SourceID || reply.OnboardingVersionID != p.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) {
@@ -1026,6 +1063,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	}
 	if reply.State == "BLOCKED" && r.Receipt != "" && r.transition(CSVExecutionBlocked) && (justVerified || r.State != "PASS" || reply.Version > r.OwnerVersion) {
 		r.State, r.OwnerVersion, r.ChallengeRenewable = CSVExecutionBlocked, reply.Version, false
+		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
 		return nil
 	}
 	if reply.State == "HELD" && (r.transition("HELD") || r.State == "HELD" && r.observing()) {
@@ -1033,6 +1071,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 			r.LastPublication = r.State
 		}
 		r.State, r.OwnerVersion, r.ChallengeRenewable = "HELD", reply.Version, false
+		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
 		return nil
 	}
 	if slices.Contains(csvPublicationStates, reply.State) {

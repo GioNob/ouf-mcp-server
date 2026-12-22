@@ -110,6 +110,7 @@ type CSVRevision struct {
 	State, CommandKey, Intent, BasisHash, RequestHash string
 	Basis                                             json.RawMessage
 	Feedback                                          []CSVFeedback
+	ExecutionStop                                     string `json:",omitempty"`
 	Recheck, Nodes, Reasons                           []string
 	Receipt                                           string
 }

@@ -61,6 +61,34 @@ func CSVCorrection(code string) string {
 	}
 }
 
+func csvStopMessage(code string) string {
+	switch strings.TrimPrefix(code, "CSV_") {
+	case "DUPLICATE":
+		return "I dati di questo file sono già pubblicati e puoi leggerli dalla pratica precedente. Per aggiornarli, carica un file con contenuto nuovo."
+	case "DUPLICATE_WITHDRAWN":
+		return "La pubblicazione precedente è stata ritirata. Puoi ricaricare il file per aprire una nuova pratica."
+	case "VOCABULARY":
+		return "Il vocabolario è cambiato dopo l’approvazione. Ricarica il file per approvare il piano aggiornato."
+	case "SUPERSEDED":
+		return "Una pratica più recente ha sostituito questa. Segui la pratica più recente."
+	case "SUPERSEDED_STOPPED":
+		return "Anche la pratica che ha sostituito questa si è fermata. Ricarica il file per aprire una nuova pratica."
+	case "REVOKED":
+		return "L’autorizzazione è stata revocata o la fonte è stata disattivata. Chiedi una nuova approvazione."
+	case "CONSENT_EXPIRED":
+		return "Il consenso è scaduto. Chiedi di rinnovarlo prima di riprovare."
+	case "CONTENT_CHANGED":
+		return "Il file è diverso da quello approvato. Verifica il contenuto e chiedi una nuova approvazione."
+	case "VETO_CONFIRMED", "CSV_INCOMPATIBLE", "INCOMPATIBLE":
+		return "Il destinatario ha rifiutato il caricamento. Chiedi al responsabile della fonte di verificare la compatibilità del file."
+	case "INVALID":
+		return "Il contenuto non è valido. Chiedi al responsabile della fonte di verificare il file."
+	case "CONFLICT":
+		return "Un conflitto impedisce il caricamento. Chiedi al responsabile della fonte di verificare la pratica nella THS."
+	}
+	return "Caricamento bloccato (" + code + "). Comunica questo codice al responsabile della fonte per verificare la pratica nella THS."
+}
+
 // Only the checkpoint bound to this batch supplies the final selectors.
 func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (string, Object) {
 	if r.State == "HELD" && r.Terms != nil && r.Terms.RecoveryKey() != "" {
@@ -79,6 +107,9 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	switch {
 	case r.State == analysis.CSVExecutionBlocked || r.State == "HELD" && len(r.Reasons) > 0 || r.State == "REJECTED" || r.State == "CANCELLED" || r.State == "REVOKED":
 		reason := r.State
+		if r.State == analysis.CSVExecutionBlocked && r.ExecutionStop != "" {
+			msg = csvStopMessage(r.ExecutionStop)
+		}
 		if r.State == "HELD" && len(r.Reasons) > 0 {
 			switch r.Reasons[0] {
 			case analysis.ErrServiceCredential.Error(), analysis.ErrUnavailable.Error():
@@ -97,6 +128,9 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		return "BLOCKED", ManualBlock("WAIT_DEADLINE_EXPIRED", "Il tempo disponibile è scaduto. Verifica la pratica nella THS.", "HUMAN_THS")
 	case r.State == "HELD":
 		msg = "Un servizio è temporaneamente indisponibile. Ricontrollo la stessa pratica appena possibile."
+		if r.ExecutionStop != "" {
+			msg = csvStopMessage(r.ExecutionStop)
+		}
 	case r.Access != nil && (r.State == "VERIFYING" || r.State == "PASS"):
 		station = "VERIFY"
 		msg = "La THS sta verificando gli accessi scelti. Attendo la nuova scheda."
