@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"testing"
@@ -37,6 +38,24 @@ func linkDispatch(t *testing.T, ttl time.Duration) (*linkedRun, BatchWorker, *Ba
 	return r, w, q, WithCSVLinks(WithBatchMandateGateway(t.Context(), w.Mandates), q)
 }
 
+func TestLinkPauseDoesNotSpendWork(t *testing.T) {
+	r, _, _, ctx := linkDispatch(t, batchCallTime-time.Second)
+	d := &r.store.draft
+	// A persisted legacy deadline elapsed during a catalog outage.
+	if err := json.Unmarshal([]byte(`{"End":"2000-01-01T00:00:00Z"}`), d.Terms.Frontier); err != nil {
+		t.Fatal(err)
+	}
+	d.Terms.Due = time.Now().Add(time.Minute)
+	r.store.restart(t)
+	if _, err := r.c.CSVStep(ctx, r.i, d.Start, nil); err != nil || d.Terms.Stage != "SEARCH" || d.Terms.Frontier.Turns != 0 {
+		t.Fatal(err, d.Terms.Stage, d.Terms.Reason)
+	}
+	d.Terms.Due = time.Now().Add(-time.Second)
+	if _, err := r.c.CSVStep(ctx, r.i, d.Start, nil); err != nil || d.Terms.CatalogReads != 1 || d.Terms.Frontier.Turns != 1 {
+		t.Fatal(err, d.Terms.Stage, d.Terms.Reason)
+	}
+}
+
 func TestLinkDispatchShort(t *testing.T) {
 	r, _, q, ctx := linkDispatch(t, batchCallTime-time.Second)
 	d := &r.store.draft
@@ -59,15 +78,12 @@ func TestLinkDispatchShortAfterLong(t *testing.T) {
 }
 
 func TestLinkDispatchLimits(t *testing.T) {
-	for _, limit := range []string{"time", "turns", "pin"} {
+	for _, limit := range []string{"time", "turns"} {
 		t.Run(limit, func(t *testing.T) {
 			r, _, _, ctx := linkDispatch(t, 55*time.Second)
 			d := &r.store.draft
-			if limit == "pin" {
-				d.Terms.Stage = "PIN"
-			}
 			if limit != "turns" {
-				d.Terms.Frontier.End = time.Now().Add(-time.Second)
+				d.Terms.Frontier.Spent = csvLinkWindow
 			} else {
 				d.Terms.Frontier.Turns = csvLinkTurns
 			}
@@ -83,7 +99,7 @@ func TestLinkDispatchLimits(t *testing.T) {
 func TestLinkBudgetAcrossCatalogChanges(t *testing.T) {
 	r, _, _, _ := linkDispatch(t, time.Minute)
 	d := &r.store.draft
-	end := d.Terms.Frontier.End
+	d.Terms.Frontier.Spent = csvLinkWindow - time.Second
 	d.Terms.Frontier.Turns = csvLinkTurns - 2
 	for turns := csvLinkTurns - 2; turns <= csvLinkTurns; turns++ {
 		d.Terms.transitionTerms(reconcileTerms)
@@ -92,10 +108,84 @@ func TestLinkBudgetAcrossCatalogChanges(t *testing.T) {
 		j.transitionTerms(pinAssess)
 		j.Index = 1
 		j.beginCatalogSearch(*d, r.store.items[1])
-		if f := j.Frontier; !f.End.Equal(end) || f.Turns != turns || !j.linkExpired(end) || j.linkExpired(end.Add(-time.Second)) != (turns == csvLinkTurns) {
-			t.Fatalf("column budget reset after restart: %d / %d, deadline %v / %v", f.Turns, turns, f.End, end)
+		if f := j.Frontier; f.Spent != csvLinkWindow-time.Second || f.Turns != turns || j.linkExpired() != (turns == csvLinkTurns) {
+			t.Fatal("column budget reset after restart", f.csvLinkBudget)
 		}
 		j.Frontier.Turns++
+	}
+}
+
+func TestLinkBudgetVersionAndRequest(t *testing.T) {
+	r, _, _, _ := linkDispatch(t, time.Minute)
+	d := r.store.draft
+	j := d.Terms
+	a, b := *j.Pin, *j.Pin
+	b.Catalog.PublicationSetID = uuid.NewString()
+	j.CatalogReads, j.CatalogChecks = csvCatalogReadLimit, csvCatalogCheckLimit
+	j.worked(j.Frontier, csvLinkWindow)
+	j.transitionTerms(reconcileTerms)
+	j.bindCatalog(a, b)
+	j.transitionTerms(pinAssess)
+	j.Index = 1
+	j.beginCatalogSearch(d, r.store.items[1])
+	if j.linkExpired() || j.CatalogReads != 0 || j.CatalogChecks != 0 {
+		t.Fatal("new version blocked")
+	}
+	j.transitionTerms(reconcileTerms)
+	saved := reloadTerms(t, *j)
+	saved.bindCatalog(b, a)
+	saved.transitionTerms(pinAssess)
+	saved.Index = 1
+	saved.beginCatalogSearch(d, r.store.items[1])
+	if !saved.linkExpired() || saved.CatalogReads != csvCatalogReadLimit || saved.CatalogChecks != csvCatalogCheckLimit {
+		t.Fatal("second budget on the same publication")
+	}
+	saved.endLinkSearch()
+	saved.transitionTerms(reconcileTerms)
+	checkpoint, err := json.Marshal(CSVRevision{CatalogBudgets: saved.catalogBudgets(a)})
+	var rev CSVRevision
+	if err != nil || json.Unmarshal(checkpoint, &rev) != nil {
+		t.Fatal("revision checkpoint")
+	}
+	recheck := newCSVTerms(saved.Command, a, time.Now(), 0)
+	recheck.resumeCatalog(rev.CatalogBudgets, a)
+	if recheck.LinkBudgets[1].Outcome != CSVSearchIncomplete || recheck.CatalogReads != csvCatalogReadLimit {
+		t.Fatal("automatic reassessment renewed the search")
+	}
+	saved.transitionTerms(pinAssess)
+	saved.Index = 1
+	saved.beginCatalogSearch(d, r.store.items[1])
+	if saved.Stage != "CHANGE" || saved.Reason != CSVSearchIncomplete {
+		t.Fatal("repeated terminal search")
+	}
+	saved.Attempts = 7
+	cmd := saved.Command
+	cmd.CommandKey = uuid.NewString()
+	cmd.ExpectedRevision++
+	next := newCSVTerms(cmd, a, time.Now(), 0)
+	if saved.transitionTerms(changeColumn) != recollect || next.inherit(saved) != nil || next.Attempts != 7 || next.CatalogReads != 0 || next.CatalogChecks != 0 || len(next.LinkBudgets) != 0 || len(next.PastCatalogs) != 0 {
+		t.Fatal("explicit request did not renew just the search")
+	}
+}
+
+func TestLinkOutageAtLastTurn(t *testing.T) {
+	r, _, _, ctx := linkDispatch(t, batchCallTime-time.Second)
+	d := &r.store.draft
+	d.Terms.Frontier.Turns = csvLinkTurns - 1
+	before := d.Terms.Frontier.csvLinkBudget
+	bridge := r.c.Service.Gateway.(*tableAdoptionBridge)
+	ok := bridge.execute
+	bridge.execute = func(orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		return semanticProblem(504, "GATEWAY_TIMEOUT"), nil
+	}
+	if _, err := r.c.CSVStep(ctx, r.i, d.Start, nil); err != nil || d.Terms.Stage != "SEARCH" || d.Terms.Due.IsZero() || d.Terms.Frontier.csvLinkBudget != before {
+		t.Fatal("outage consumed work", err, d.Terms.Stage, d.Terms.Reason)
+	}
+	r.store.restart(t)
+	d.Terms.Due = time.Now().Add(-time.Second)
+	bridge.execute = ok
+	if _, err := r.c.CSVStep(ctx, r.i, d.Start, nil); err != nil || d.Terms.CatalogReads != 1 || !d.Terms.linkExpired() {
+		t.Fatal("last turn not available", err, d.Terms.Stage)
 	}
 }
 
@@ -112,16 +202,22 @@ func TestLinkStaleReplyAtLastTurn(t *testing.T) {
 		t.Fatal(err, d.Terms.Stage, reads)
 	}
 	r.store.restart(t)
+	// A stale reply proves neither progress nor a new publication. The
+	// same pin retains precisely the one remaining turn.
+	if b := d.Terms.LinkBudgets[1]; b.Turns != csvLinkTurns-1 || b.Spent != 0 || d.Terms.CatalogReads != 0 {
+		t.Fatal("stale response changed the search budget", b)
+	}
+	d.Terms.Due = time.Now().Add(-time.Second)
 	rev, err := r.c.CSVStep(ctx, r.i, d.Start, nil)
-	if err != nil || rev.Terms.Reason != CSVSearchIncomplete || rev.Terms.Index != 1 || reads != 1 {
-		t.Fatal("stale response bypassed the column limit", err, d.Terms.Stage, d.Terms.Index, reads)
+	if err != nil || rev.Terms.Stage != "ASSESS" || rev.Terms.LinkBudgets[1].Turns != csvLinkTurns-1 || reads != 1 {
+		t.Fatal("same pin bypassed the column limit", err, d.Terms.Stage, reads)
 	}
 }
 
 func TestLinkDispatchWorkerLimit(t *testing.T) {
 	r, w, q, ctx := linkDispatch(t, batchCallTime-time.Second)
 	d := &r.store.draft
-	d.Terms.Frontier.End = time.Now().Add(-time.Second)
+	d.Terms.Frontier.Spent = csvLinkWindow
 	q.Observe(d.Start.ID, r.i)
 	if ok, err := w.runCSVLink(ctx, q); err != nil || !ok || d.Terms.Reason != CSVSearchIncomplete || d.Terms.CatalogReads != 0 {
 		t.Fatal(ok, err, d.Terms.Stage)

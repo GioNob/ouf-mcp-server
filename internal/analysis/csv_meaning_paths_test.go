@@ -137,7 +137,7 @@ func TestCSVMeaningPaths(t *testing.T) {
 			now := time.Now()
 			source := TableWorkOption{TermRef: p.SemanticID, Publication: p}
 			if path == "discovery" {
-				source = TableWorkOption{TermRef: p.SemanticID, RequestID: uuid.NewString(), CandidateID: uuid.NewString(), Meaning: discoveryMeaning(BatchCandidate{Term: p.SemanticID, Label: "denominazione", Reason: "Nome ufficiale"})}
+				source = TableWorkOption{TermRef: p.SemanticID, RequestID: uuid.NewString(), CandidateID: uuid.NewString(), Meaning: discoveryMeaning(BatchCandidate{Term: p.SemanticID, Label: "denominazione", Reason: "LEXICAL_MATCH"})}
 			}
 			state := TableWorkState{Sources: []TableWorkOption{source}, Options: []TableWorkOption{source}}
 			raw, _ := json.Marshal(TableAssessment{Verdict: "FIT", AssessRef: "urn:fit", BindingHash: strings.Repeat("c", 64), ExpiresAt: now.Add(time.Hour), Published: publicationJSON(*p), Evidence: []json.RawMessage{json.RawMessage("{}")}})
@@ -174,7 +174,11 @@ func TestCSVMeaningPaths(t *testing.T) {
 				return []csvCatalogTerm{term}, nil
 			})
 			v = d.Items[0].Disposition
-			if v.ReasonCode != CSVMeaningRequired || len(v.MeaningOptions) != 1 || !strings.Contains(v.MeaningOptions[0].Definition, "Nome ufficiale") {
+			want := "Nome ufficiale"
+			if path == "discovery" {
+				want = "Corrispondenza lessicale"
+			}
+			if v.ReasonCode != CSVMeaningRequired || len(v.MeaningOptions) != 1 || v.MeaningOptions[0].Definition != want {
 				t.Fatal("missing question", v)
 			}
 			selected, ok := v.ChooseMeaning(got.State, nil, TableChange{Action: "ADOPT", AssessRef: "urn:fit", Reason: "Nome verificato dalla persona"}, now)

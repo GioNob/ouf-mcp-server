@@ -202,12 +202,9 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 			return draft, err
 		}
 	}
-	rows, err := tx.Query(ctx, `select ordinal,name,metadata,disposition,`+tableSearchSQL+`||jsonb_build_object('sources',case when `+csvMeaningOpenSQL+` then work->'sources' end),coalesce(work->>'discoveryBinding','')<>''
- from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal>$2 order by ordinal limit $3`, draft.AnalysisID, after, limit)
-	if err != nil {
-		return draft, err
-	}
-	draft.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (analysis.TableItem, error) {
+	const itemSQL = `select ordinal,name,metadata,disposition,` + tableSearchSQL + `||jsonb_build_object('sources',case when ` + csvMeaningOpenSQL + ` then work->'sources' end),coalesce(work->>'discoveryBinding','')<>''
+ from ouf_mcp.analysis_table_item where analysis_id=$1`
+	scanItem := func(row pgx.CollectableRow) (analysis.TableItem, error) {
 		var item analysis.TableItem
 		var metadata analysis.BatchPreviewColumn
 		var state analysis.TableWorkState
@@ -235,7 +232,24 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 			item.EvidenceRefs = append(item.EvidenceRefs, item.Disposition.Preferred.AssessRef)
 		}
 		return item, nil
-	})
+	}
+	rows, err := tx.Query(ctx, itemSQL+` and ordinal>$2 order by ordinal limit $3`, draft.AnalysisID, after, limit)
+	if err != nil {
+		return draft, err
+	}
+	draft.Items, err = pgx.CollectRows(rows, scanItem)
+	if err == nil && draft.Start.CSV != nil && draft.Phase == "DRAFT" && limit > 0 && len(draft.Items) < draft.Counts.Total {
+		// Decision scope is the revision, independent of the display cursor.
+		// Fetch whole dispositions, including the FITs needed for consultation.
+		rows, err = tx.Query(ctx, itemSQL+` and (ordinal<=$2 or ordinal>$3)
+		 and (disposition->>'reasonCode' in ($4,$5) or
+		      (disposition->>'reasonCode'=$6 and not (disposition ? 'meaningOptions')))
+		 order by ordinal limit $7`, draft.AnalysisID, after, after+limit, analysis.CSVMeaningRequired, analysis.CSVMeaningLookup, analysis.CSVMeaningChosen, analysis.BatchMaxItems)
+		if err != nil {
+			return draft, err
+		}
+		draft.OtherMeanings, err = pgx.CollectRows(rows, scanItem)
+	}
 	if err == nil {
 		err = tx.Commit(ctx)
 	}

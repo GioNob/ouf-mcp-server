@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -29,13 +30,11 @@ func (s *Store) SaveCSVMeanings(ctx context.Context, scope analysis.Scope, sum s
 		return analysis.ErrConflict
 	}
 	for _, ordinal := range ordinals {
-		if len(d.Items) == 0 || ordinal < d.Items[0].Ordinal || ordinal-d.Items[0].Ordinal >= len(d.Items) {
+		idx := slices.IndexFunc(d.Items, func(item analysis.TableItem) bool { return item.Ordinal == ordinal })
+		if idx < 0 {
 			return analysis.ErrConflict
 		}
-		item := d.Items[ordinal-d.Items[0].Ordinal]
-		if item.Ordinal != ordinal {
-			return analysis.ErrConflict
-		}
+		item := d.Items[idx]
 		tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3 where analysis_id=$1 and ordinal=$2 and `+csvMeaningOpenSQL, d.AnalysisID, ordinal, item.Disposition)
 		if err != nil {
 			return err

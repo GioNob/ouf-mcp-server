@@ -119,6 +119,7 @@ type CSVTerms struct {
 	ReviewScope                                                   *CSVReviewScope             `json:"-"`
 	PinColumn                                                     *int                        `json:",omitempty"`
 	LinkBudgets                                                   map[int]csvLinkBudget       `json:",omitempty"`
+	PastCatalogs                                                  map[string]csvCatalogBudget `json:",omitempty"`
 	CatalogLabels                                                 map[string]string           `json:",omitempty"`
 	CatalogMeanings                                               map[string]string           `json:",omitempty"`
 	Frontier                                                      *csvCatalogFrontier         `json:",omitempty"`
@@ -447,7 +448,7 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 		if pub == nil || c.Origin.TermRef != "" && c.Origin.TermRef != pub.RevisionID {
 			return ErrProfile
 		}
-		items[n].Disposition = j.installedMeaning(&items[n], c, pub)
+		items[n].Disposition = j.installedMeaning(&items[n], c, pub, d.RowClass.MeaningCache)
 	}
 	if len(verified) != len(j.Required) {
 		return ErrProfile

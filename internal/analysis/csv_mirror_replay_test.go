@@ -75,7 +75,7 @@ func TestCSVLinkWorkerLimit(t *testing.T) {
 	d, items, snap, i, ctx := interactiveCSV(t)
 	store := &liveStore{draft: d, items: items}
 	c := Coordinator{Store: store, Manifest: snap}
-	for _, f := range []*csvCatalogFrontier{{Turns: csvLinkTurns}, {End: time.Now().Add(-time.Second)}} {
+	for _, f := range []*csvCatalogFrontier{{csvLinkBudget: csvLinkBudget{Turns: csvLinkTurns}}, {csvLinkBudget: csvLinkBudget{Spent: csvLinkWindow}}} {
 		j := CSVTerms{Stage: "DISCOVERY", Started: time.Now(), Frontier: f, Due: time.Now().Add(time.Minute), Command: CSVCommand{Reading: CSVReading{Fields: map[string]CSVField{items[0].Name: {Node: "linked"}}}}}
 		store.draft.Terms = &j
 		result, err := c.csvTermsStep(ctx, i, "sum", d, items, j, nil)

@@ -116,27 +116,22 @@ const (
 	csvLinkWindow = 45 * time.Second
 )
 
-// Search results belong to a pin. The time and turns already spent on
-// the column survive even if reassessment revisits other columns first.
+// The old absolute End field is intentionally ignored on restore. Only
+// completed work is measurable across checkpoints.
 type csvLinkBudget struct {
-	End   time.Time
-	Turns int
+	Outcome string `json:",omitempty"`
+	Spent   time.Duration
+	Turns   int
 }
 
-func (j *CSVTerms) discardFrontier() {
-	if f := j.Frontier; f != nil {
-		if j.LinkBudgets == nil {
-			j.LinkBudgets = map[int]csvLinkBudget{}
-		}
-		j.LinkBudgets[f.Ordinal] = csvLinkBudget{End: f.End, Turns: f.Turns}
-	}
-	j.Frontier, j.Mirror = nil, nil
+type csvCatalogBudget struct {
+	Columns       map[int]csvLinkBudget
+	Reads, Checks int
 }
 
 type csvCatalogFrontier struct {
-	DirectOnly                       bool `json:",omitempty"`
-	End                              time.Time
-	Turns                            int
+	DirectOnly bool `json:",omitempty"`
+	csvLinkBudget
 	Relations                        map[string][]BatchCandidate `json:",omitempty"`
 	Ordinal                          int
 	Root, Destination, Column        string
@@ -179,11 +174,7 @@ func (j *CSVTerms) beginCatalogSearch(d TableDraft, item TableReviewItem, column
 			j.CatalogDepth = depth
 		}
 	}
-	budget := j.LinkBudgets[item.Ordinal]
-	if budget.End.IsZero() {
-		budget.End = time.Now().UTC().Add(csvLinkWindow)
-	}
-	f := &csvCatalogFrontier{End: budget.End, Turns: budget.Turns, Ordinal: item.Ordinal, Column: item.Name, Root: d.RowClass.ClassRef, Direct: true}
+	f := &csvCatalogFrontier{csvLinkBudget: j.LinkBudgets[item.Ordinal], Ordinal: item.Ordinal, Column: item.Name, Root: d.RowClass.ClassRef, Direct: true}
 	// A batch miss on the row class says nothing about a linked domain.
 	// Reuse authored wording only from the current publication.
 	queries := []string{item.Search.Intent, ColumnIntent(item.Name)}
