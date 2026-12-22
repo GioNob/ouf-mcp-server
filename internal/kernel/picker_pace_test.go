@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -74,7 +75,7 @@ func TestPickerPendingIsPacedUntilTheLinkExpires(t *testing.T) {
 		}{{start, 30}, {start.Add(-2 * time.Minute), 60}, {start.Add(-10 * time.Minute), 300}} {
 			next = project(read, nextstep.Object{"handoffId": id}, pending(c.issued))
 			deadline, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(next["deadline"]))
-			if next["action"] != "POLL" || next["tool"] != "ouf.wait" || next["pollAfterSeconds"] != c.after || !deadline.Equal(start.Add(10*time.Minute).Truncate(time.Second)) {
+			if !strings.Contains(next["userMessage"].(string), link) || next["action"] != "POLL" || next["tool"] != "ouf.wait" || next["pollAfterSeconds"] != c.after || !deadline.Equal(start.Add(10*time.Minute).Truncate(time.Second)) {
 				t.Fatal("a pending selection must be checked again with ouf.wait", c.after, next)
 			}
 		}
@@ -97,7 +98,7 @@ func TestPickerPendingIsPacedUntilTheLinkExpires(t *testing.T) {
 			result := s.wait(ctx, &req, token)
 			next = checkNext(t, contract, result)
 			human, _ = next["human"].(nextstep.Object)
-			if next["action"] != "WAIT_FOR_HUMAN" || human["reviewUrl"] != link {
+			if next["action"] != "WAIT_FOR_HUMAN" || human["reviewUrl"] != link || !strings.Contains(next["userMessage"].(string), link) {
 				t.Fatal("the pending wait must keep the picker link", next)
 			}
 			after, _ = next["pollAfterSeconds"].(float64)
@@ -124,7 +125,7 @@ func TestPickerPendingIsPacedUntilTheLinkExpires(t *testing.T) {
 				break
 			}
 		}
-		if len(reads) != before+1 || next["action"] != "POLL" || next["tool"] != "ouf.wait" || next["reasonCode"] != "FILE_SELECTION_PENDING" {
+		if !strings.Contains(next["userMessage"].(string), link) || len(reads) != before+1 || next["action"] != "POLL" || next["tool"] != "ouf.wait" || next["reasonCode"] != "FILE_SELECTION_PENDING" {
 			t.Fatal("a pending status wait must be followed by another wait", next)
 		}
 	})

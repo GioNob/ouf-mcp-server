@@ -266,6 +266,33 @@ const csvLinkedQuestion = "Se resta un dubbio, chiedi quale oggetto descrive la 
 // that the confirmation leaves out, so long names shorten the page.
 func (e Engine) csvMissingProperties(d analysis.TableDraft) Object {
 	const tool, code = "source.analysis.decide", "NO_FIT_CANDIDATE"
+	for _, item := range d.Items {
+		if item.RemainingAttempts <= 0 {
+			continue
+		}
+		class := d.LinkedSearchClass(item.Name)
+		if class == "" {
+			continue
+		}
+		for _, term := range []string{"nome", "name", "etichetta"} {
+			if slices.ContainsFunc(item.SearchedIntents, func(s string) bool { return strings.EqualFold(strings.TrimSpace(s), term) }) {
+				continue
+			}
+			msg := fmt.Sprintf("Per %s manca una proprietà dell’oggetto collegato (%s). Se la colonna indica come si chiama, posso cercare «%s» per questa classe.", csvColumnNames([]string{item.Name}, 1), class, term)
+			if utf8.RuneCountInString(msg) > 400 {
+				msg = fmt.Sprintf("Per la colonna %d posso cercare «%s» nella classe dell’oggetto collegato, se indica come si chiama.", item.Ordinal+1, term)
+			}
+			args := Object{"analysisId": d.AnalysisID, "batchId": d.ReviewID, "expectedRevision": d.Revision, "decisions": []Object{{"ordinal": item.Ordinal, "action": "REFORMULATE", "intent": term}}}
+			args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+			if e.Valid != nil && e.Valid(tool, args) {
+				options := []Object{alternative(tool, args, code, msg), e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, []int{item.Ordinal})}
+				if !d.Terms.IsKey(item.Name) {
+					options = append(options, e.csvExcludeOption(d.AnalysisID, d.ReviewID, d.Revision, code, item.Ordinal))
+				}
+				return draftDecision(code, msg, options)
+			}
+		}
+	}
 	var open []analysis.TableItem
 	var search []int
 	key := ""

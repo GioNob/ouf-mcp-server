@@ -97,6 +97,12 @@ func TestWaitUnchangedCoalescesAndExpires(t *testing.T) {
 		if err := json.Unmarshal([]byte(`{"params":{"name":"ouf.wait","arguments":{}}}`), &req); err != nil || req.Params == nil {
 			t.Fatal("invalid SDK request fixture")
 		}
+		issuedAt := time.Now()
+		first := checkNext(t, contract, s.wait(ctx, &req, token))
+		if time.Since(issuedAt) > 3*time.Second || reads.Load() != 1 || !strings.Contains(first["userMessage"].(string), owner["reviewUrl"].(string)) {
+			t.Fatal(first)
+		}
+		token = first["arguments"].(nextstep.Object)["waitRef"].(string)
 		start := time.Now()
 		results := make(chan *mcp.CallToolResult, 2)
 		for range 2 {
@@ -110,7 +116,7 @@ func TestWaitUnchangedCoalescesAndExpires(t *testing.T) {
 				t.Fatal("wait extended or replaced an unchanged reference")
 			}
 		}
-		if time.Since(start) != 45*time.Second || reads.Load() != 8 || charges.Load() != 2 {
+		if time.Since(start) != 45*time.Second || reads.Load() != 9 || charges.Load() != 3 {
 			t.Fatalf("duration %s, shared reads %d", time.Since(start), reads.Load())
 		}
 		// Interrupt a live tranche after an owner read, then reconnect to a new server.
@@ -119,7 +125,7 @@ func TestWaitUnchangedCoalescesAndExpires(t *testing.T) {
 		go func() { disconnected <- s.wait(inFlight, &req, token) }()
 		time.Sleep(s.waits.interval + time.Second)
 		interrupt()
-		if stopped := checkNext(t, contract, <-disconnected); stopped["reasonCode"] != "WAIT_OBSERVATION_UNAVAILABLE" || reads.Load() != 9 {
+		if stopped := checkNext(t, contract, <-disconnected); stopped["reasonCode"] != "WAIT_OBSERVATION_UNAVAILABLE" || reads.Load() != 10 {
 			t.Fatal("disconnect did not cancel the in-flight tranche", stopped)
 		}
 		restarted, err := newWorkflowServer(nil, snapshot, make([]byte, 32))
@@ -130,12 +136,12 @@ func TestWaitUnchangedCoalescesAndExpires(t *testing.T) {
 		restarted.waits.charge = s.waits.charge
 		s = restarted
 		again := checkNext(t, contract, s.wait(ctx, &req, token))
-		if time.Since(start) != 96*time.Second || again["action"] != "WAIT_FOR_HUMAN" || again["arguments"].(nextstep.Object)["waitRef"] != token || charges.Load() != 4 || reads.Load() != 17 {
+		if time.Since(start) != 96*time.Second || again["action"] != "WAIT_FOR_HUMAN" || again["arguments"].(nextstep.Object)["waitRef"] != token || charges.Load() != 5 || reads.Load() != 18 {
 			t.Fatal("restart or minute rollover changed the wait", again)
 		}
-		time.Sleep(time.Hour - time.Since(start) - time.Second)
+		time.Sleep(time.Hour - time.Since(issuedAt) - time.Second)
 		expired := checkNext(t, contract, s.wait(ctx, &req, token))
-		if expired["reasonCode"] != "WAIT_DEADLINE_EXPIRED" || time.Since(start) != time.Hour || reads.Load() != 17 {
+		if expired["reasonCode"] != "WAIT_DEADLINE_EXPIRED" || time.Since(issuedAt) != time.Hour || reads.Load() != 18 {
 			t.Fatal("expired reference made another owner read")
 		}
 	})
@@ -217,7 +223,13 @@ func TestPickerWaitOwnerTransitions(t *testing.T) {
 		}
 		result := s.wait(ctx, &req, token)
 		next = checkNext(t, contract, result)
-		// Voce 108: the first check of an open picker comes after 30 seconds.
+		if reads != 0 || time.Since(start) > 3*time.Second || !strings.Contains(next["userMessage"].(string), issued["pickerUrl"].(string)) {
+			t.Fatal("missing quick link", next)
+		}
+		token = next["arguments"].(nextstep.Object)["waitRef"].(string)
+		result = s.wait(ctx, &req, token)
+		next = checkNext(t, contract, result)
+		// The first actual owner check still comes after 30 seconds.
 		if reads != 1 || time.Since(start) != 30*time.Second || next["tool"] != "source.file.profile" || ownerObject(result)["changed"] != true {
 			t.Fatal("did not observe the change at the first check", next)
 		}

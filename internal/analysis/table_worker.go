@@ -157,6 +157,9 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		groups := make(map[string][]int)
 		for _, item := range job.Columns {
 			in := Intent{Text: item.Metadata.Intent, Type: "PROPERTY", Languages: limits.Languages, Context: map[string]string{"domain": job.ClassRef}}
+			if liveCSV(csv) && csvRowClass(item.State.SearchDomain) {
+				in.Context["domain"] = item.State.SearchDomain
+			}
 			if item.State.Intent != "" {
 				in.Text = item.State.Intent
 			}

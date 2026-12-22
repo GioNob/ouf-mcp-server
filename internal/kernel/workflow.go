@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -619,7 +620,19 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 			publication, _ := args["publicationRef"].(string)
 			canonical, _ := args["canonicalType"].(string)
 			if verified {
-				link := coordinator.CSVPublishedDataURL(ctx, i.Identity, practice, source, publication, canonical)
+				link, count := coordinator.CSVPublishedSummary(ctx, i.Identity, practice, source, publication, canonical)
+				if count != nil {
+					msg := next["userMessage"].(string)
+					switch *count {
+					case 0:
+						msg += " Nessuna colonna è pubblica."
+					case 1:
+						msg += " Una colonna è pubblica."
+					default:
+						msg += fmt.Sprintf(" Le colonne pubbliche sono %d.", *count)
+					}
+					next["userMessage"] = msg
+				}
 				nextstep.AddPublishedDataLink(next, practice, link)
 			} else if rev, err := coordinator.CSVLoaded(ctx, i.Identity, practice, source, publication, canonical); err == nil {
 				next = nextstep.CSVReserved(rev.AllReserved())
@@ -651,6 +664,13 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 			wire, _ := json.Marshal(structured)
 			result.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
 		}
+	}
+	if c.ToolName == "source.file.upload" || c.ToolName == "source.file.upload.status" {
+		id, _ := obs["handoffId"].(string)
+		if id == "" {
+			id, _ = args["handoffId"].(string)
+		}
+		s.waits.pickerMessage(waitBinding(ctx), id, next)
 	}
 	issueSourceAPICommandKey(structured, next)
 	structured["next"] = next

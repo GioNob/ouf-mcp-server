@@ -216,6 +216,29 @@ func (s TableWorkState) excludesCSVTerm(id string) bool {
 	return slices.Contains(s.UnverifiableTerms, id)
 }
 
+// LinkedSearchClass binds a new lexical search to the final node of the
+// current plan. A hit is still subject to the normal path assessment.
+func (d TableDraft) LinkedSearchClass(name string) string {
+	j := d.Terms
+	if j == nil || j.Command.ExpectedRevision != d.Revision || j.Reason != "NO_FIT_CANDIDATE" || j.SearchExhausted() {
+		return ""
+	}
+	r := j.Command.Reading
+	f := r.Fields[name]
+	if f.Target != nil || f.Node == "" || f.Node == "record" || f.Node == "dataset" {
+		return ""
+	}
+	model, err := r.catalogModel(d.RowClass.ClassRef)
+	if err == nil {
+		if path := model.Paths[f.Node]; len(path) > 0 {
+			if class, _ := path[len(path)-1]["classIri"].(string); csvRowClass(class) {
+				return class
+			}
+		}
+	}
+	return ""
+}
+
 // Executed under the draft revision lock. A new term must search the
 // published catalogue again before falling back to remote discovery.
 func (s TableWorkState) CSVReformulate(name, intent string, now time.Time, outcome *TableChangeOutcome) TableWorkState {
