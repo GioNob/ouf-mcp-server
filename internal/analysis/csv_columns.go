@@ -18,11 +18,11 @@ func (b *CSVBinding) role(d TableDisposition, field CSVField) csvColumnRole {
 	if d.NeedsMeaning() {
 		return csvNoProperty
 	}
-	if d.Kind == "EXCLUDE" {
-		return csvExcluded
-	}
 	if field.Target != nil {
 		return csvLocalKey
+	}
+	if d.Kind == "EXCLUDE" {
+		return csvExcluded
 	}
 	resolved, published := b.csvColumn(d)
 	if published {

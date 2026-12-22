@@ -211,7 +211,22 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 	return out
 }
 
+// Preview approval alone cannot authorize a CSV sample. D-169 starts every
+// leaf restricted and the draft carries no verified THS opening.
+func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.TableItem {
+	item.Disposition = item.Disposition.SafeMeanings()
+	if d.Start.CSV != nil || item.Disposition.Kind == "EXCLUDE" ||
+		(item.AccessLabel != "OPEN" && item.AccessLabel != "ANONYMOUS") || item.Examples == nil {
+		item.Examples = []json.RawMessage{}
+	}
+	return item
+}
+
 func projectTableDraft(d analysis.TableDraft) any {
+	d.Items = slices.Clone(d.Items)
+	for n, item := range d.Items {
+		d.Items[n] = projectTableItem(d, item)
+	}
 	type draftFields analysis.TableDraft
 	return struct {
 		draftFields
@@ -400,14 +415,21 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 		return s.tableMCPError(ctx, id, err)
 	}
 	if view == tableDraftView && d.Start.Mandate.State == "ACTIVE" && time.Now().UnixMilli() < d.Start.Mandate.BoundView().ExpiresAtMs {
+		pageSize := len(d.Items)
+		d.Items = append(d.Items, d.OtherMeanings...)
 		if d, err = c.CheckCSVMeanings(ctx, i, s.manifestChecksum, d); err != nil {
 			return s.tableMCPError(ctx, id, err)
 		}
+		d.OtherMeanings, d.Items = d.Items[pageSize:], d.Items[:pageSize]
 	}
 	if d.Start.CSV != nil && d.Phase == "DRAFT" && d.CSVState != "" && view == "STATUS" {
 		return s.csvStation(ctx, c, i, d.Start, nil, nil)
 	}
 	decision := d
+	if len(d.OtherMeanings) > 0 {
+		decision.Items = slices.Concat(d.Items, d.OtherMeanings)
+		slices.SortFunc(decision.Items, func(a, b analysis.TableItem) int { return a.Ordinal - b.Ordinal })
+	}
 	if len(d.Items) > limit && d.Terms != nil && !d.Terms.Active() {
 		// Reserve room for navigation, never for a page-local subset of
 		// decisions that would be replaced by the continuation cursor.
@@ -425,7 +447,7 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	}
 	termsCorrection := manifest.CSVMissingTermsEnabled() && j != nil && !j.Active()
 	reviewCorrection := d.Start.CSV != nil && d.CSVState == "CHANGES_REQUESTED"
-	if limit > 0 && len(d.Items) <= limit && d.Phase == "DRAFT" && (termsCorrection || reviewCorrection) && !slices.ContainsFunc(d.Items, func(item analysis.TableItem) bool { return item.Disposition.NeedsMeaning() }) {
+	if limit > 0 && len(d.Items) <= limit && d.Phase == "DRAFT" && (termsCorrection || reviewCorrection) && !slices.ContainsFunc(decision.Items, func(item analysis.TableItem) bool { return item.Disposition.NeedsMeaning() }) {
 		csv, ok := c.Store.(analysis.CSVStore)
 		if !ok {
 			return batchUnavailable(id)
@@ -449,16 +471,14 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 		decision.ProposalKey = uuid.NewString()
 	}
 	next := s.tableNext(ctx, decision)
-	if next["reasonCode"] == "CSV_PLAN_REQUIRED" {
+	if next["reasonCode"] == "CSV_PLAN_REQUIRED" || next["reasonCode"] == "CSV_REVIEW_COLUMNS" {
 		d.ProposalKey = decision.ProposalKey
 	} else if next["reasonCode"] == "CSV_TERM_PROOF_REQUIRED" {
 		d.ProposalKey = s.engine(ctx).CSVPlanKey(d)
 	}
 	pageNext := func(p analysis.TableDraft) nextstep.Object {
-		if next["reasonCode"] == analysis.CSVMeaningRequired {
-			if step := s.engine(ctx).CSVMeaningDecision(p); step != nil {
-				return step
-			}
+		if next["reasonCode"] == analysis.CSVMeaningRequired || next["reasonCode"] == analysis.CSVMeaningLookup {
+			return next
 		}
 		if p.Start.CSV == nil || p.NextCursor == "" {
 			return next
@@ -475,6 +495,12 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 		})
 	}
 	page, err := pack()
+	// First shorten definitions and combine the action templates. Only
+	// split the question if even the minimal page exceeds the wire limit.
+	for n := analysis.BatchMaxItems; n > 0 && errors.Is(err, analysis.ErrCapacity) && next["reasonCode"] == analysis.CSVMeaningRequired; n-- {
+		next = s.engine(ctx).CSVMeaningDecision(decision, n)
+		page, err = pack()
+	}
 	if errors.Is(err, analysis.ErrCapacity) && nextstep.WithoutClassSearch(next) {
 		page, err = pack()
 	}
@@ -519,7 +545,7 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 		if len(d.Items) != 1 || d.Items[0].Ordinal != ordinal {
 			return batchReadFailure(id, analysis.ErrInvalid)
 		}
-		value = d.Items[0]
+		value = projectTableItem(d, d.Items[0])
 	}
 	raw, err := json.Marshal(value)
 	if err != nil {

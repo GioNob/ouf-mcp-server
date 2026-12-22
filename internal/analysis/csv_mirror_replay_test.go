@@ -1,6 +1,8 @@
 package analysis
 
 import (
+	"encoding/base64"
+	"fmt"
 	"testing"
 	"time"
 
@@ -8,6 +10,80 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
+
+type linkWorkerStore struct {
+	*liveStore
+	BatchWorkerStore
+}
+
+func TestCSVLinkWorker(t *testing.T) {
+	r := newLinkedRun(t, linkedWorlds()["evento"], true)
+	i := r.i
+	i.Delegation = base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"v":1,"purpose":"mcp-execute","exp":%d}`, time.Now().Add(55*time.Second).Unix()))) + ".mac"
+	d := &r.store.draft
+	d.Start.Authority = BatchAuthorityBinding(i)
+	for n := 1; n < len(r.store.items); n++ {
+		item := &r.store.items[n]
+		item.Search.PublishedSearch = true
+		item.Search.Assessments = nil
+		item.Disposition.Alternatives = nil
+	}
+	seen := map[string]bool{}
+	r.catalog = func(args csvObject) []csvCatalogTerm {
+		k := Digest(args)
+		if seen[k] {
+			t.Fatal("query repeated after restart")
+		}
+		seen[k] = true
+		return []csvCatalogTerm{}
+	}
+	w := BatchWorker{Store: &linkWorkerStore{liveStore: r.store}, Manifest: r.c.Manifest, Service: r.c.Service, Mandates: tableReviewMandateCheck{view: d.Start.Mandate.BoundView(), onRead: func() {}}}
+	q := new(BatchDecisionAuthorities)
+	ctx := WithCSVLinks(WithBatchMandateGateway(t.Context(), w.Mandates), q)
+	rev, err := r.c.CSVStep(ctx, i, d.Start, r.cmd)
+	if err != nil || rev.Terms == nil || !rev.Terms.Background {
+		t.Fatal("dispatch", err, rev.State)
+	}
+	restarted := false
+	for range 64 {
+		if !d.Terms.LinkWork() {
+			break
+		}
+		before := d.Terms.Serial
+		if ok, err := w.runCSVLink(t.Context(), q); err != nil || !ok || d.Terms.Serial <= before {
+			t.Fatal("worker", d.Terms.Stage, ok, err)
+		}
+		r.store.restart(t)
+		if !restarted && len(seen) > 0 {
+			// Losing the process loses credentials. A fresh authorized observation
+			// reattaches to the saved cursor without executing the next query.
+			q = new(BatchDecisionAuthorities)
+			ctx = WithCSVLinks(ctx, q)
+			resumed, err := r.c.CSVAdvance(ctx, i, d.Start)
+			if err != nil || resumed.Terms.Serial != d.Terms.Serial || !resumed.Terms.Background {
+				t.Fatal("restart", err)
+			}
+			restarted = true
+		}
+	}
+	if d.Terms.Stage != "CHANGE" || len(seen) == 0 || len(q.proofs) > 0 || r.proposals != 0 {
+		t.Fatal(d.Terms.Stage, len(seen), len(q.proofs))
+	}
+}
+
+func TestCSVLinkWorkerLimit(t *testing.T) {
+	d, items, snap, i, ctx := interactiveCSV(t)
+	store := &liveStore{draft: d, items: items}
+	c := Coordinator{Store: store, Manifest: snap}
+	for _, f := range []*csvCatalogFrontier{{csvLinkBudget: csvLinkBudget{Turns: csvLinkTurns}}, {csvLinkBudget: csvLinkBudget{Spent: csvLinkWindow}}} {
+		j := CSVTerms{Stage: "DISCOVERY", Started: time.Now(), Frontier: f, Due: time.Now().Add(time.Minute), Command: CSVCommand{Reading: CSVReading{Fields: map[string]CSVField{items[0].Name: {Node: "linked"}}}}}
+		store.draft.Terms = &j
+		result, err := c.csvTermsStep(ctx, i, "sum", d, items, j, nil)
+		if err != nil || result.Terms.Stage != "CHANGE" || result.Terms.Reason != CSVSearchIncomplete || !result.Due.IsZero() {
+			t.Fatal(err, result)
+		}
+	}
+}
 
 func TestCSVMirrorReplayResumesStatus(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
@@ -30,6 +106,14 @@ func TestCSVMirrorReplayResumesStatus(t *testing.T) {
 	if err := j.discoverCatalogRelation(ctx, w, i, sum, d); err != nil || j.Mirror.Gap != 1 {
 		t.Fatal(err)
 	}
+	// Completed negative evidence serves every property on the same path.
+	j = reloadTerms(t, j)
+	if err := j.discoverCatalogRelation(ctx, w, i, sum, d); err != nil || j.Mirror.Gap != 2 || len(bridge.calls) != 1 {
+		t.Fatal("repeated completed lookup", err, j.Mirror, len(bridge.calls))
+	}
+	// A legacy checkpoint with no outcome still reconciles the receipt.
+	j.Mirror.Gap = 1
+	j.Frontier.Relations = nil
 	saved := bridge.Attempt(uuid.MustParse(bridge.calls[0].AttemptID))
 	saved.Observation.Due = time.Now().Add(-time.Minute)
 	j = reloadTerms(t, j)

@@ -230,6 +230,7 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 		Version, LockVersion, Revision                               int64
 		ChallengeRenewable, HumanReviewPending                       bool
 		ReviewURL, PublicationRef, CanonicalType                     string
+		Message                                                      string
 		ExpiresAt                                                    time.Time
 		Next                                                         json.RawMessage
 	}
@@ -250,6 +251,9 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	}
 	if reply.State == "BLOCKED" && blocked {
 		r.State = CSVExecutionBlocked
+	}
+	if r.State == CSVExecutionBlocked || r.State == "HELD" {
+		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
 	}
 	if reply.State == "IN_REVIEW" && reply.HumanReviewPending {
 		r.ReviewURL, r.ReviewEnd = reply.ReviewURL, reply.ExpiresAt
@@ -445,8 +449,19 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		return zero, err
 	}
 	defer func() {
-		if result.Terms != nil {
+		// Include early plan diagnostics as well as paged catalog choices.
+		// Scope is a projection of this snapshot, never a saved grant.
+		if prev != nil {
+			var key *CSVKeyPropertyError
+			if errors.As(stepErr, &key) {
+				key.ReviewScope = prev.TableScope()
+			} else if result.Terms != nil && !result.Terms.Active() {
+				result.Terms.ReviewScope = prev.TableScope()
+			}
+		}
+		if stepErr == nil && result.Terms != nil {
 			result.Terms.countColumns(items)
+			result.Terms.enqueue(ctx, i, s.ID)
 		}
 	}()
 	if d.Start.CSV == nil || d.Start.CSV.ModelID != s.CSV.ModelID || !s.CurrentCatalog(d.CatalogHash) {
@@ -556,6 +571,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				prior := j.Command
 				prior.CommandKey = cmd.CommandKey
 				if prior.intentHash(s.CSV.Pin, true) == intent && j.Reason != "CSV_TERMS_EXPIRED" {
+					if j.SearchExhausted() {
+						return j.progress(d), nil
+					}
 					return zero, ErrConflict
 				}
 			} else if j.RowClass != d.RowClass.ClassRef {
@@ -579,13 +597,16 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				}
 			}
 			resolved.Reading = resolved.Reading.detached(items)
+			if err := resolved.Reading.checkNodeEvidence(items); err != nil {
+				return zero, err
+			}
 			if columns, plan := resolved.Reading.unkeyed(s.CSV.snapshot(), items); columns != nil {
 				return zero, &CSVKeyPropertyError{Cause: ErrCSVNodeKey, NodeColumns: columns, NodePlan: plan}
 			}
 			j, err = collectCSVTerms(d, items, resolved)
 			if errors.Is(err, ErrRecordPropertyRequired) {
 				key := &CSVKeyPropertyError{Cause: err}
-				key.searchOptions(d, items)
+				key.searchOptions(d, items, prev)
 				return zero, key
 			}
 			if err != nil {
@@ -603,7 +624,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					}
 				} else if errors.As(e, &same) {
 					key = &CSVKeyPropertyError{Cause: e, Repeated: same.columns}
-					key.searchOptions(d, items)
+					key.searchOptions(d, items, prev)
 					return zero, key
 				} else if e != nil && j.Stage != "CHANGE" {
 					return zero, e
@@ -611,14 +632,23 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 			if prev != nil {
 				j.restoreRevision(*prev)
+				if d.Terms == nil {
+					j.renewCatalog(prev.CatalogBudgets, s.CSV.Pin)
+				}
 			}
 			if old := d.Terms; old != nil {
+				// Changing just the proposal cannot reopen an exhausted
+				// column or discard the FITs offered on this revision.
+				if old.SearchExhausted() && old.Command.ExpectedRevision == d.Revision &&
+					j.Reason == "NO_FIT_CANDIDATE" && j.Index == old.Index {
+					return old.progress(d), nil
+				}
 				if err = j.inherit(*old); err != nil {
 					return zero, err
 				}
 			}
 			if j.Stage == "CHANGE" && j.Reason == "NO_FIT_CANDIDATE" && slices.Contains(i.Scopes, "ouf.semantic.search") &&
-				slices.ContainsFunc(items, func(item TableReviewItem) bool { return csvCatalogSearchable(d, resolved.Reading, item) }) {
+				j.Index >= 0 && j.Index < len(items) && csvCatalogSearchable(d, resolved.Reading, items[j.Index]) {
 				j.transitionTerms(discoverCatalog)
 			}
 			store, ok := c.Store.(CSVTermsStore)
@@ -632,7 +662,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			return j.progress(d), nil
 		}
 		work := *j
-		if work.transitionTerms(resumeTerms) == prepareCSV && work.needsAssessment(items) {
+		if work.enqueue(ctx, i, s.ID) {
+			return work.progress(d), nil
+		}
+		if work.transitionTerms(resumeTerms) == prepareCSV && (pendingMeaning(items) || work.needsAssessment(items)) {
 			work.transitionTerms(reconcileTerms)
 		}
 		if work.transitionTerms(resumeTerms) != prepareCSV {
@@ -715,7 +748,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					key.alternatives(d, items, cmd.Reading, prev)
 				} else if errors.Is(e, ErrRecordPropertyRequired) {
 					key = &CSVKeyPropertyError{Cause: e}
-					key.searchOptions(d, items)
+					key.searchOptions(d, items, prev)
 					return zero, key
 				}
 				return zero, e
@@ -727,6 +760,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					rev.Started, rev.Attempts = j.Started, j.Attempts
 					rev.AssessmentRevision = j.AssessmentRevision
 					rev.TermHistory, rev.Recoveries = j.History, j.Recoveries
+					rev.CatalogBudgets = j.catalogBudgets(s.CSV.Pin)
 					rev.OwnerVersion = max(rev.OwnerVersion, j.OwnerVersion)
 				}
 			}
@@ -891,6 +925,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					key := csvCommandKey([]any{"CSV_STALE", s.ID, rev.CommandKey, pin.Catalog, pin.Generation})
 					rev.Terms = newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
 					rev.Terms.restoreRevision(rev)
+					rev.Terms.resumeCatalog(rev.CatalogBudgets, s.CSV.Pin)
 					rev.Terms.Serial = 1
 					rev.Terms.transitionTerms(reconcileTerms)
 				}
@@ -971,6 +1006,38 @@ func (r *CSVRevision) review(p CSVPin, body []byte) error {
 	return r.reviewProgress(p, body, false)
 }
 
+func csvExecutionReason(raw json.RawMessage, message string) string {
+	var step struct{ Action, ReasonCode, UserMessage string }
+	if json.Unmarshal(raw, &step) != nil || step.Action != "BLOCKED" {
+		return ""
+	}
+	code := step.ReasonCode
+	// RowCsvExecution uses CSV_BLOCKED for multiple closures. Recognize
+	// fixed owner phrases only. Never persist or forward free text.
+	if message == "" {
+		message = step.UserMessage
+	}
+	switch {
+	case strings.HasPrefix(message, "Da questa pratica non è stato pubblicato nulla, perché i dati erano già pubblicati da una tua pratica precedente. Quella pubblicazione è stata ritirata"):
+		code = "DUPLICATE_WITHDRAWN"
+	case strings.HasPrefix(message, "Questa pratica è stata sostituita da una più recente con lo stesso file, che poi si è fermata"):
+		code = "SUPERSEDED_STOPPED"
+	case code == "CSV_BLOCKED" || code == "":
+		switch {
+		case strings.HasPrefix(message, "I dati di questo file sono già pubblicati da una tua pratica precedente"):
+			code = "DUPLICATE"
+		case strings.HasPrefix(message, "Caricamento fermato: dopo la tua approvazione il vocabolario condiviso è cambiato"):
+			code = "VOCABULARY"
+		}
+	}
+	switch strings.TrimPrefix(code, "CSV_") {
+	case "BLOCKED", "DUPLICATE", "DUPLICATE_WITHDRAWN", "VOCABULARY", "SUPERSEDED", "SUPERSEDED_STOPPED",
+		"REVOKED", "CONSENT_EXPIRED", "CONTENT_CHANGED", "VETO_CONFIRMED", "INCOMPATIBLE", "INVALID", "CONFLICT":
+		return code
+	}
+	return ""
+}
+
 func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) error {
 	var reply struct {
 		AccessRevision                                           json.RawMessage
@@ -983,6 +1050,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		ProfileHash, BasisHash, ReceiptRef                       string
 		PublicationRef, CanonicalType, ReviewURL                 string
 		ReviewFeedback                                           []CSVFeedback
+		Message                                                  string
 		Next                                                     json.RawMessage
 	}
 	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &reply) != nil || reply.LockVersion != reply.Version || reply.ProfileHash != p.ProfileHash || reply.SourceID != p.SourceID || reply.OnboardingVersionID != p.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) {
@@ -1026,6 +1094,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	}
 	if reply.State == "BLOCKED" && r.Receipt != "" && r.transition(CSVExecutionBlocked) && (justVerified || r.State != "PASS" || reply.Version > r.OwnerVersion) {
 		r.State, r.OwnerVersion, r.ChallengeRenewable = CSVExecutionBlocked, reply.Version, false
+		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
 		return nil
 	}
 	if reply.State == "HELD" && (r.transition("HELD") || r.State == "HELD" && r.observing()) {
@@ -1033,6 +1102,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 			r.LastPublication = r.State
 		}
 		r.State, r.OwnerVersion, r.ChallengeRenewable = "HELD", reply.Version, false
+		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
 		return nil
 	}
 	if slices.Contains(csvPublicationStates, reply.State) {
@@ -1223,6 +1293,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			key := csvCommandKey([]any{CSVTermUnverifiable, s.ID, rev.CommandKey, unverified.term})
 			j := newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
 			j.restoreRevision(rev)
+			j.resumeCatalog(rev.CatalogBudgets, s.CSV.Pin)
 			j.Serial, j.Index, j.RowClass, j.Unverifiable = 1, unverified.ordinal, d.RowClass.ClassRef, unverified.term
 			if unverified.ordinal < 0 || !slices.Contains(i.Scopes, "ouf.semantic.search") {
 				j.transitionTerms(noFit)
@@ -1252,6 +1323,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			key := csvCommandKey([]any{"CSV_UNSENT", s.ID, rev.CommandKey, rev.BasisHash})
 			rev.Terms = newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
 			rev.Terms.restoreRevision(rev)
+			rev.Terms.resumeCatalog(rev.CatalogBudgets, s.CSV.Pin)
 			rev.Terms.Serial = 1
 			rev.Terms.RequireSuccessor = errors.Is(verifyErr, errCSVPublicationGone)
 			rev.Terms.transitionTerms(reconcileTerms)

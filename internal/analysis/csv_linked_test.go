@@ -86,13 +86,18 @@ func linkedPlan(w linkedWorld, items []TableReviewItem, key string) CSVReading {
 
 func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
 	t.Helper()
+	return linkedRunWithKey(t, w, published, "codice")
+}
+
+func linkedRunWithKey(t *testing.T, w linkedWorld, published bool, keyName string) *linkedRun {
+	t.Helper()
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	d, items, snap, i, ctx := interactiveCSV(t)
 	i.Scopes = append(i.Scopes, csvRead, csvOpen, csvReview, "ouf.semantic.search", "ouf.semantic.consultation.read")
 	d.Start.Authority = BatchAuthorityBinding(i)
 	src := previewObject(d.Start.CSV.Source)
 	projection, observed := src["projection"].(csvObject), src["observed"].(csvObject)
-	names := []string{"codice"}
+	names := []string{keyName}
 	for _, column := range w.columns {
 		names = append(names, column.name)
 	}
@@ -147,6 +152,7 @@ func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
 	d.RowClass = TableRowClass{ClassRef: w.root, State: "SELECT", Candidates: []TableClassCandidate{{ClassRef: w.root, Definition: json.RawMessage(`{"text":"Un oggetto."}`), Publication: &root, Published: publicationJSON(root)}}}
 	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
 	d.Start.Epoch = decisionEpoch(bridge.decision)
+	d.RowClass.MeaningCache = map[string]CSVMeaningText{}
 	job := TableWork{ClassRef: w.root, Start: d.Start, CatalogHash: d.CatalogHash}
 	incompatible := func() csvObject {
 		return csvObject{"verdict": "INCOMPATIBLE", "assessRef": uuid.NewString(), "bindingHash": Digest(w.root), "expiresAt": time.Now().UTC().Add(time.Hour), "gaps": []string{"DOMAIN"}, "reasonCodes": []string{"DOMAIN_MISMATCH"}}
@@ -160,6 +166,12 @@ func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
 		state := TableWorkState{Stage: TableAssess, Started: time.Now()}
 		for _, term := range terms {
 			p := run.active[term]
+			// Published receipts have no text. Simulate a prior consultation
+			// for unambiguous linked properties only.
+			if n > 0 && (w.columns[n-1].class == w.root || len(w.columns[n-1].fits) == 1 && term == w.columns[n-1].fits[0]) {
+				detail := testCSVTermDetail(p, "PROPERTY", items[n].Name)
+				d.RowClass.MeaningCache[meaningKey(p)] = detail.meaning()
+			}
 			state.Options = append(state.Options, TableWorkOption{TermRef: term, Publication: &p})
 		}
 		state.Sources = slices.Clone(state.Options)
@@ -167,12 +179,15 @@ func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
 			if raw, _ = json.Marshal(liveAssessment(w.root, w.key, run.active)); n > 0 {
 				raw, _ = json.Marshal(incompatible())
 			}
+			if n > 0 && w.columns[n-1].class == w.root {
+				raw, _ = json.Marshal(liveAssessment(w.root, terms[0], run.active))
+			}
 			if res = tableAssessResult(job, TableWorkItem{Ordinal: n, State: state}, raw, time.Now()); res.BlockCode != "" {
 				t.Fatal(res.BlockCode)
 			}
 			state = res.State
 		}
-		if n > 0 {
+		if n > 0 && w.columns[n-1].class != w.root {
 			// The wider discovery found nothing else.
 			res.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE", Alternatives: state.Assessments}
 		}
@@ -195,7 +210,7 @@ func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
 		case r.CapabilityID == "ouf.semantic.consultation.read":
 			id, _ := previewObject(r.Arguments)["semanticId"].(string)
 			kind := "PROPERTY"
-			if id == w.root || id == w.columns[0].class || id == w.columns[1].class {
+			if id == w.root || slices.ContainsFunc(w.columns, func(c linkedColumn) bool { return c.class == id }) {
 				kind = "CLASS"
 			}
 			label := "Definizione di prova"
@@ -251,7 +266,11 @@ func TestCSVLinkedColumnsDiscoveredBeforeProposal(t *testing.T) {
 	w := linkedWorlds()["luogo"]
 	w.columns = append(w.columns, linkedColumn{"long", w.columns[1].link, w.columns[1].class, []string{"urn:l:longitudine"}, []string{"urn:l:longitudine"}})
 	run := newLinkedRun(t, w, true)
+	directOnly := true
 	run.catalog = func(args csvObject) []csvCatalogTerm {
+		if directOnly && (args["type"] != "PROPERTY" || args["domain"] != w.root) {
+			t.Fatal("unexpected linked search", args)
+		}
 		for _, column := range w.columns {
 			if args["q"] == column.name && (args["domain"] == nil || args["domain"] == column.class) {
 				term := testCSVTermDetail(run.active[column.fits[0]], "PROPERTY", column.name)
@@ -269,18 +288,23 @@ func TestCSVLinkedColumnsDiscoveredBeforeProposal(t *testing.T) {
 	for n := range w.columns {
 		run.store.items[n+1].Search.PublishedSearch = true
 	}
-	run.cmd.Reading.Nodes, run.cmd.Reading.Fields = nil, nil
+	// Without a link, only properties on the row class are eligible.
+	plain := *run.cmd
+	plain.Reading.Nodes, plain.Reading.Fields = nil, nil
+	if j := run.assess(t, &plain); j.Stage != "CHANGE" || j.Reason != "NO_FIT_CANDIDATE" || j.CatalogReads == 0 || j.Frontier == nil || !j.Frontier.DirectOnly {
+		t.Fatal("unexpected automatic discovery", j.Stage, j.Reason, j.CatalogReads)
+	}
+	// The revised plan requests links and names the shared object.
+	directOnly = false
+	run.cmd.CommandKey = uuid.NewString()
+	run.cmd.Reading.Fields[w.columns[2].name] = run.cmd.Reading.Fields[w.columns[1].name]
+	run.cmd.Reading = run.cmd.Reading.withoutUnusedNodes(map[string]bool{"n3": true})
+	for n := range w.columns {
+		item := &run.store.items[n+1]
+		item.Search.Assessments = nil
+		item.Disposition.Alternatives = nil
+	}
 	j := run.assess(t, run.cmd)
-	if j.Reason != CSVLinkedChoice || len(j.CatalogChoices()) != 2 {
-		t.Fatal("manca la domanda sul significato delle coordinate", j.Stage, j.Reason)
-	}
-	same := j.CatalogChoices()[0]
-	if !j.ApplyCatalogChoice(j.Index, same.AssessRef, same.Selection) {
-		t.Fatal("scelta sullo stesso oggetto rifiutata")
-	}
-	run.store.draft.Terms = &j
-	run.store.draft.Revision++
-	j = run.assess(t, nil)
 	if j.Stage != "READY" || !j.Command.Reading.HasLinked() {
 		t.Fatal(j.Stage, j.Reason, run.paths)
 	}
@@ -307,7 +331,7 @@ func TestCSVUnverifiablePublishedPropertyIsReplacedBeforeDelivery(t *testing.T) 
 		if args["q"] != "codice" {
 			return []csvCatalogTerm{}
 		}
-		term := testCSVTermDetail(pin, "PROPERTY", "Codice ufficiale")
+		term := testCSVTermDetail(pin, "PROPERTY", "Codice")
 		term.Definition.DomainRefs = []string{w.root}
 		return []csvCatalogTerm{term}
 	}
@@ -377,6 +401,70 @@ func TestCSVLinkedMissingTerms(t *testing.T) {
 	}
 }
 
+func TestCSVUnknownEvidenceBeforeCatalog(t *testing.T) {
+	r := newLinkedRun(t, linkedWorlds()["luogo"], true)
+	item := &r.store.items[2]
+	item.Search = TableWorkState{PublishedSearch: true}
+	item.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
+	delete(r.cmd.Reading.Fields, item.Name)
+	r.cmd.Reading = r.cmd.Reading.withoutUnusedNodes(map[string]bool{"n2": true})
+	r.cmd.Reading.Nodes = json.RawMessage(strings.Replace(string(r.cmd.Reading.Nodes), `"file"`, `"unknown"`, 1))
+	_, err := r.step(r.cmd)
+	var correction *CSVKeyPropertyError
+	if !errors.As(err, &correction) || correction.Cause != ErrCSVNodeEvidence || correction.NodePlan == nil || r.store.draft.Terms != nil {
+		t.Fatal("expected immediate evidence correction before discovery", err)
+	}
+	r.cmd.Reading = *correction.NodePlan
+	r.cmd.CommandKey = uuid.NewString()
+	if _, err := r.step(r.cmd); err != nil || r.store.draft.Terms == nil || !r.store.draft.Terms.CatalogDiscovery {
+		t.Fatal("corrected reading did not reach discovery", err)
+	}
+	d := &r.store.draft
+	r.alternateKey = "urn:l:latitudine"
+	r.catalog = func(args csvObject) []csvCatalogTerm {
+		term := testCSVTermDetail(r.active[r.alternateKey], "PROPERTY", "lat")
+		term.Definition.DomainRefs = []string{d.RowClass.ClassRef}
+		return []csvCatalogTerm{term}
+	}
+	j := r.assess(t, nil)
+	if j.Stage != "READY" || j.CatalogReads == 0 {
+		t.Fatal(j.Stage, j.Reason, r.paths)
+	}
+	if _, err := BuildCSV(*d, r.store.items, j.Command.Reading, nil); err != nil {
+		t.Fatal("corrected plan refused after discovery", err)
+	}
+}
+
+func TestCSVLabelMatchRenewal(t *testing.T) {
+	r := newLinkedRun(t, linkedWorlds()["luogo"], true)
+	d := &r.store.items[0].Disposition
+	o := CSVMeaningOption{TermRef: d.Preferred.TermRef, AssessRef: d.Preferred.AssessRef, CSVMeaningText: CSVMeaningText{Label: "Codice", Definition: "Codice del luogo"}}
+	d.ReasonCode, d.MeaningOptions = "CSV_LABEL_MATCH", []CSVMeaningOption{o}
+	j := r.assess(t, r.cmd)
+	if j.Stage != "READY" {
+		t.Fatal(j.Stage)
+	}
+	d = &r.store.items[0].Disposition
+	o.AssessRef = d.Preferred.AssessRef
+	if d.ReasonCode != "CSV_LABEL_MATCH" || !slices.Equal(d.MeaningOptions, []CSVMeaningOption{o}) {
+		t.Error("lost meaning", d.MeaningOptions)
+	}
+	// Reinstall the same proofs over a disposition from an older version.
+	j.Refreshed = map[int]TableCandidate{}
+	for n, item := range r.store.items {
+		j.Refreshed[n] = *item.Disposition.Preferred
+	}
+	p := *d.Publication
+	p.SemanticVersion = "0.9.0"
+	d.Publication = &p
+	if err := j.Install(&r.store.draft, r.store.items); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.MeaningOptions) != 0 || d.ReasonCode == "CSV_LABEL_MATCH" {
+		t.Error("stale label retained")
+	}
+}
+
 func TestCSVLinkedPublishedPlan(t *testing.T) {
 	for name, w := range linkedWorlds() {
 		t.Run(name, func(t *testing.T) {
@@ -429,8 +517,31 @@ func TestCSVLinkedChoice(t *testing.T) {
 	if !ok || disp.Kind != "PUBLISHED" || disp.Preferred.TermRef != w.columns[0].found[1] {
 		t.Fatal(disp, ok)
 	}
+	if disp.ReasonCode != CSVMeaningChosen || !disp.NeedsMeaning() {
+		t.Fatal("lost explicit choice or delivered before consultation")
+	}
 	disp.Preferred.ExpiresAt = time.Now().Add(-time.Hour)
 	r.store.items[1].Disposition = disp
+	r.store.restart(t)
+	d := r.store.draft
+	item := r.store.items[1]
+	d.Items = []TableItem{{Ordinal: 1, Name: item.Name, Disposition: item.Disposition, Sources: item.Search.Sources}}
+	other := r.active[w.columns[0].found[0]]
+	d.RowClass.MeaningCache[meaningKey(other)] = testCSVTermDetail(other, "PROPERTY", item.Name).meaning()
+	if len(d.resolveMeanings(nil)) != 0 {
+		t.Fatal("another label replaced the choice during outage")
+	}
+	d.lookupMeanings(nil, func(p PublishedMatch) (csvCatalogTerm, error) {
+		if p.SemanticID != disp.Preferred.TermRef {
+			t.Fatal("looked up an alternative")
+		}
+		return testCSVTermDetail(p, "PROPERTY", "Indirizzo scelto"), nil
+	})
+	resolved := d.Items[0].Disposition
+	if resolved.NeedsMeaning() || resolved.ReasonCode != CSVMeaningChosen || resolved.Preferred.AssessRef != ref || resolved.MeaningOptions[0].Label != "Indirizzo scelto" {
+		t.Fatal("choice not completed")
+	}
+	r.store.items[1].Disposition = resolved
 	r.store.draft.Revision++
 	view = r.store.draft.CSVCorrection(r.store.items, nil)
 	if view.CSVPlan == nil {
@@ -666,5 +777,123 @@ func TestCSVItalianDetailAllowsPublishedTerm(t *testing.T) {
 	step, err := r.step(nil)
 	if err != nil || r.proposals != 1 || step.State != "VERIFYING" {
 		t.Fatal(step.State, err)
+	}
+}
+
+// Proposal 571 of the live session, with session identifiers supplied by the store.
+func TestCSVLinkedColumnEvidence(t *testing.T) {
+	const root = "https://w3id.org/italia/onto/School/PuntoDiErogazioneDelServizio"
+	const clv = "https://w3id.org/italia/onto/CLV/"
+	const name = "https://w3id.org/italia/onto/l0/name"
+	w := linkedWorld{root, "urn:ouf:banco:scuole:codicePlessoComunale", []linkedColumn{
+		{"denominazione", "", root, []string{name}, nil},
+		{"comune", clv + "hasCity", clv + "City", []string{name}, nil},
+		{"indirizzo", clv + "hasAddress", clv + "Address", []string{clv + "fullAddress"}, []string{clv + "fullAddress"}},
+		{"cap", clv + "hasAddress", clv + "Address", []string{clv + "postalCode"}, []string{clv + "postalCode"}},
+		{"ordine", "", "", nil, nil},
+	}}
+	r := linkedRunWithKey(t, w, true, "codice_plesso")
+	r.cmd.Reading = CSVReading{}
+	if err := json.Unmarshal([]byte(`{
+  "rowAction": "PROPOSE",
+  "csvPlan": {
+    "grain": "Ogni riga è un plesso scolastico, cioè il luogo fisico in cui si svolge il servizio, identificato dal proprio codice.",
+    "reason": "La persona conferma che ogni riga è un plesso, anche quando più righe hanno la stessa denominazione. Il profilo mostra 24 codici distinti su 24 righe.",
+    "key": ["codice_plesso"],
+    "nodes": [
+      {"id":"indirizzo","parent":"record","portion":"","path":[{"propertyIri":"https://w3id.org/italia/onto/CLV/hasAddress","direction":"FORWARD","classIri":"https://w3id.org/italia/onto/CLV/Address","key":[],"optionalKey":false}],"reason":"Ogni plesso ha il proprio indirizzo. La persona vuole sapere dove sono le scuole.","evidenceRefs":["indirizzo","cap"]},
+      {"id":"citta","parent":"indirizzo","portion":"","path":[{"propertyIri":"https://w3id.org/italia/onto/CLV/hasCity","direction":"FORWARD","classIri":"https://w3id.org/italia/onto/CLV/City","key":[],"optionalKey":false}],"reason":"La colonna comune indica la città dell'indirizzo. La persona conferma che i due comuni sono distinti e accetta un oggetto città per ogni riga.","evidenceRefs":["comune"]}
+    ],
+    "fields": {
+      "codice_plesso": {"node":"record","reader":"IDENTITY","reason":"Codice interno del Comune che identifica il plesso. La persona vuole che sia pubblicato. Termine approvato: urn:ouf:banco:scuole:codicePlessoComunale"},
+      "denominazione": {"node":"record","reader":"IDENTITY","reason":"Nome del plesso."},
+      "indirizzo": {"node":"indirizzo","reader":"IDENTITY","reason":"Indirizzo completo del plesso. Termine candidato: https://w3id.org/italia/onto/CLV/fullAddress"},
+      "cap": {"node":"indirizzo","reader":"IDENTITY","reason":"Codice di avviamento postale dell'indirizzo, mantenuto come testo. Termine candidato: https://w3id.org/italia/onto/CLV/postalCode"},
+      "comune": {"node":"citta","reader":"IDENTITY","reason":"Nome della città dell'indirizzo. Termine candidato: https://w3id.org/italia/onto/l0/name"},
+      "ordine": {"reason":"Non ho trovato una proprietà adatta. I dati restano nel file."}
+    }
+  }
+}`), r.cmd); err != nil {
+		t.Fatal(err)
+	}
+	items := r.store.items
+	// Both columns initially matched the same property on the row class.
+	items[2].Disposition = items[1].Disposition
+	// Both uses of l0:name have the same catalog label. The person
+	// explicitly selected it for the city column.
+	items[2].Disposition.ReasonCode, items[2].Disposition.Reason = CSVMeaningChosen, "Nome della città."
+	items[1].Disposition.Kind = "CANDIDATE"
+	items[1].Disposition.Publication = nil
+	t.Run("exclude after proposal", func(t *testing.T) {
+		saved := r.store.draft
+		defer func() { r.store.draft = saved }()
+		cmd := *r.cmd
+		cmd.CommandKey = uuid.NewString()
+		cmd.Reading.Fields = maps.Clone(cmd.Reading.Fields)
+		cmd.Reading.Fields["ordine"] = CSVField{Node: "record", Reader: "IDENTITY", Reason: "Livello scolastico."}
+		if _, err := r.step(&cmd); err != nil || r.store.draft.Terms.Reason != "NO_FIT_CANDIDATE" {
+			t.Fatal(err)
+		}
+		r.store.items[5].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: CSVUnmatchedReason}
+		r.store.draft.Revision++
+		cmd.ExpectedRevision++
+		cmd.CommandKey = uuid.NewString()
+		if _, err := r.step(&cmd); err != nil || r.store.draft.Terms.Reason == "NO_FIT_CANDIDATE" {
+			t.Fatal(err)
+		}
+	})
+	items = r.store.items
+	items[5].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: r.cmd.Reading.Fields["ordine"].Reason}
+	t.Run("last column removed", func(t *testing.T) {
+		subset := slices.Clone(items)
+		subset[2].Disposition = items[5].Disposition
+		plan := r.cmd.Reading.detached(subset)
+		if strings.Contains(string(plan.Nodes), "hasCity") || !strings.Contains(string(plan.Nodes), "hasAddress") {
+			t.Fatal(string(plan.Nodes))
+		}
+		if _, err := buildCSV(r.store.draft, subset, plan, nil, true); err != nil {
+			t.Fatal(err)
+		}
+	})
+	r.alternateKey = name
+	r.refuse = func(term string) *orchestration.GatewayResponse {
+		if r.paths[len(r.paths)-1] != clv+"hasAddress "+clv+"hasCity "+name {
+			return nil
+		}
+		a := liveAssessment(root, term, r.active)
+		addr := liveAssessment(clv+"Address", clv+"hasAddress", r.active).Terms
+		city := liveAssessment(clv+"City", clv+"hasCity", r.active).Terms
+		addr[1].Role, city[1].Role = "LINK", "LINK"
+		addr[0].Role, city[0].Role = "RANGE_CLASS", "RANGE_CLASS"
+		a.Terms = []CSVTerm{a.Terms[0], addr[1], addr[0], city[1], city[0], a.Terms[1]}
+		resp := liveResponse(a)
+		return &resp
+	}
+	bad := *r.cmd
+	bad.CommandKey = uuid.NewString()
+	bad.Reading.Nodes = json.RawMessage(strings.Replace(string(bad.Reading.Nodes), `"comune"`, `"unknown"`, 1))
+	_, err := r.step(&bad)
+	var correction *CSVKeyPropertyError
+	if !errors.As(err, &correction) || correction.Error() != "CSV_NODE_EVIDENCE_INVALID" || correction.NodePlan == nil || r.store.draft.Terms != nil {
+		t.Fatal(err)
+	}
+	if _, err := buildCSV(r.store.draft, items, *correction.NodePlan, nil, true); err != nil {
+		t.Fatal("correction", err)
+	}
+	if _, err := r.step(r.cmd); err != nil {
+		t.Fatal(err)
+	}
+	serial := r.store.draft.Terms.Serial
+	if _, err := r.step(r.cmd); err != nil || r.store.draft.Terms.Serial != serial {
+		t.Fatal("replay", err)
+	}
+	if j := r.assess(t, nil); j.Stage != "READY" {
+		t.Fatal(j.Stage, j.Reason, r.paths)
+	}
+	if _, err := r.step(nil); err != nil {
+		t.Fatal(err)
+	}
+	if r.store.rev == nil || !strings.Contains(string(r.store.rev.Basis), `"evidenceRefs":["assessment-3","assessment-4"]`) || !strings.Contains(string(r.store.rev.Basis), `"evidenceRefs":["assessment-2"]`) {
+		t.Fatal("node evidence", r.paths)
 	}
 }

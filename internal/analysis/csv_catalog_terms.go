@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
@@ -43,8 +44,8 @@ func (t csvCatalogTerm) publication() PublishedMatch {
 	return PublishedMatch{SemanticID: t.SemanticID, SemanticVersion: t.SemanticVersion, RevisionID: t.RevisionID, PublicationSetID: t.PublicationSetID}
 }
 
-func (w BatchWorker) csvSearchCatalog(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, args csvObject) ([]csvCatalogTerm, error) {
-	result, err := w.executeTableReview(ctx, i, sum, &d.Start, "semantic.search", args, "", ErrUnavailable, false)
+func (w BatchWorker) csvSearchCatalog(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, args csvObject, key string) ([]csvCatalogTerm, error) {
+	result, err := w.executeTableReview(ctx, i, sum, &d.Start, "semantic.search", args, key, ErrUnavailable, false)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +110,50 @@ const (
 	CSVSearchIncomplete    = "CSV_LINK_SEARCH_INCOMPLETE"
 )
 
+// One saved turn makes at most one search, discovery or assessment.
+const (
+	csvLinkTurns    = 192
+	csvLinkWindow   = 45 * time.Second
+	csvLinkRenewals = 4
+)
+
+// The old absolute End field is intentionally ignored on restore. Only
+// completed work is measurable across checkpoints.
+type csvLinkBudget struct {
+	Renewals     int    `json:",omitempty"`
+	RenewPending bool   `json:",omitempty"`
+	Outcome      string `json:",omitempty"`
+	Spent        time.Duration
+	Turns        int
+}
+
+// Charge a new proposal only when it actually searches this column.
+// Replaying or resuming a checkpoint never grants another window.
+func (b csvLinkBudget) startSearch() csvLinkBudget {
+	if !b.RenewPending {
+		return b
+	}
+	if b.Renewals >= csvLinkRenewals {
+		b.RenewPending, b.Outcome = false, CSVSearchIncomplete
+		return b
+	}
+	return csvLinkBudget{Renewals: b.Renewals + 1}
+}
+
+func (j CSVTerms) SearchExhausted() bool {
+	return j.Frontier != nil && j.Frontier.Renewals >= csvLinkRenewals &&
+		(j.Reason == CSVSearchIncomplete || j.Reason == "NO_FIT_CANDIDATE")
+}
+
+type csvCatalogBudget struct {
+	Columns       map[int]csvLinkBudget
+	Reads, Checks int
+}
+
 type csvCatalogFrontier struct {
+	DirectOnly bool `json:",omitempty"`
+	csvLinkBudget
+	Relations                        map[string][]BatchCandidate `json:",omitempty"`
 	Ordinal                          int
 	Root, Destination, Column        string
 	Queries, Targets                 []string
@@ -136,8 +180,12 @@ type csvCatalogFit struct {
 }
 
 func csvCatalogSearchable(d TableDraft, reading CSVReading, item TableReviewItem) bool {
-	return liveCSV(d.Start.CSV) && d.Start.CSV.Searchable(item.Disposition) && item.Search.PublishedSearch &&
-		reading.Fields[item.Name].Target == nil
+	return reading.Fields[item.Name].Target == nil && liveCSV(d.Start.CSV) && d.Start.CSV.Searchable(item.Disposition) && item.Search.PublishedSearch
+}
+
+func (r CSVReading) requestsLink(item TableReviewItem) bool {
+	field := r.Fields[item.Name]
+	return item.Disposition.Kind != "EXCLUDE" && field.Target == nil && field.Node != "" && field.Node != "record" && field.Node != "dataset"
 }
 
 func (j *CSVTerms) beginCatalogSearch(d TableDraft, item TableReviewItem, columns ...TableReviewItem) {
@@ -147,7 +195,7 @@ func (j *CSVTerms) beginCatalogSearch(d TableDraft, item TableReviewItem, column
 			j.CatalogDepth = depth
 		}
 	}
-	f := &csvCatalogFrontier{Ordinal: item.Ordinal, Column: item.Name, Root: d.RowClass.ClassRef, Direct: true}
+	f := &csvCatalogFrontier{csvLinkBudget: j.LinkBudgets[item.Ordinal].startSearch(), Ordinal: item.Ordinal, Column: item.Name, Root: d.RowClass.ClassRef, Direct: true}
 	// A batch miss on the row class says nothing about a linked domain.
 	// Reuse authored wording only from the current publication.
 	queries := []string{item.Search.Intent, ColumnIntent(item.Name)}
@@ -205,7 +253,7 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 		f.Seed++
 		f.SeedTruncated, f.Truncated = f.SeedTruncated || f.Truncated, false
 		for _, t := range terms {
-			if !t.literal() || !t.reviewable() || t.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(t.SemanticID) {
+			if !t.literal() || t.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(t.SemanticID) {
 				continue
 			}
 			if !slices.ContainsFunc(f.Seeds, func(prop csvCatalogTerm) bool { return prop.SemanticID == t.SemanticID }) {
@@ -273,7 +321,7 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 		return err
 	}
 	for n, term := range terms {
-		if !term.reviewable() || term.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(term.SemanticID) {
+		if !term.reviewable() && !term.literal() || term.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(term.SemanticID) {
 			continue
 		}
 		j.rememberCatalogTerm(term)
@@ -363,7 +411,7 @@ func (j *CSVTerms) rememberCatalogTerm(t csvCatalogTerm) {
 	if j.CatalogMeanings == nil {
 		j.CatalogMeanings = map[string]string{}
 	}
-	j.CatalogLabels[t.SemanticID] = tablePrefix(strings.Join(strings.Fields(t.Label["it"]), " "), 90)
+	j.CatalogLabels[t.SemanticID] = t.meaning().Label
 	j.CatalogMeanings[t.SemanticID] = tablePrefix(strings.Join(strings.Fields(t.Definition.Text), " "), 130)
 }
 

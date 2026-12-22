@@ -149,7 +149,7 @@ func readTableHead(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, rev
 }
 
 const tableSearchSQL = `jsonb_build_object('intent',work->'intent','reformulations',work->'reformulations','attempts',work->'attempts',
- 'started',work->'started','searchCatalog',work->'searchCatalog','publishedSearch',work->'publishedSearch','searchedIntents',work->'searchedIntents')`
+ 'started',work->'started','meaningOrigin',work->'meaningOrigin','rejectedMeanings',work->'rejectedMeanings','searchCatalog',work->'searchCatalog','publishedSearch',work->'publishedSearch','searchedIntents',work->'searchedIntents')`
 
 func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, review, checksum string, after, limit int, revision int64) (analysis.TableDraft, error) {
 	if !scope.Valid() || after < -1 || after >= 1024 || limit < 0 || limit > analysis.BatchMaxItems+1 {
@@ -164,18 +164,27 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 	if err != nil {
 		return draft, err
 	}
+	if draft.CSVState == "CHANGES_REQUESTED" || draft.Start.CSV != nil && draft.Phase == "CLASS_CHOICE" {
+		head, err := csvHead(ctx, tx, id)
+		if err != nil {
+			return draft, err
+		}
+		if head != nil {
+			draft.ReviewScope = head.TableScope()
+		} else if draft.CSVState == "CHANGES_REQUESTED" {
+			return draft, analysis.ErrExpired
+		}
+	}
 	if revision != 0 && draft.Revision != revision {
 		return draft, analysis.ErrExpired
 	}
 	now := time.Now()
-	// The last page decides for the entire revision. Read only the small
-	// search projection of previous pages in this same repeatable snapshot.
+	// The last page decides for the entire revision. Read previous pages in this
+	// same repeatable snapshot without their bulk. Remove what is large instead of
+	// listing what is needed: a rule that reads one more field must not see it empty.
 	if draft.Start.CSV != nil && draft.Phase == "DRAFT" && limit > 0 && after >= 0 && after+limit >= draft.Counts.Total {
 		rows, err := tx.Query(ctx, `select ordinal,name,
-		 jsonb_build_object('kind',disposition->'kind','publicationRef',disposition->'publicationRef',
-		   'preferred',case when disposition->>'preferred' is not null then
-		     jsonb_build_object('termRef',disposition#>'{preferred,termRef}','origin',disposition#>'{preferred,origin}',
-		       'verdict',disposition#>'{preferred,verdict}','group',disposition#>'{preferred,group}','codelist',disposition#>'{preferred,codelist}') end),
+		 (disposition-'alternatives')#-'{preferred,evidence}',
 		 jsonb_build_object('reformulations',work->'reformulations','attempts',work->'attempts','started',work->'started')
 		 from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal<=$2 order by ordinal`, draft.AnalysisID, after)
 		if err != nil {
@@ -193,12 +202,9 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 			return draft, err
 		}
 	}
-	rows, err := tx.Query(ctx, `select ordinal,name,metadata,disposition,`+tableSearchSQL+`||jsonb_build_object('sources',case when `+csvMeaningOpenSQL+` then work->'sources' end),coalesce(work->>'discoveryBinding','')<>''
- from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal>$2 order by ordinal limit $3`, draft.AnalysisID, after, limit)
-	if err != nil {
-		return draft, err
-	}
-	draft.Items, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (analysis.TableItem, error) {
+	const itemSQL = `select ordinal,name,metadata,disposition,` + tableSearchSQL + `||jsonb_build_object('sources',case when ` + csvMeaningOpenSQL + ` then work->'sources' end),coalesce(work->>'discoveryBinding','')<>''
+ from ouf_mcp.analysis_table_item where analysis_id=$1`
+	scanItem := func(row pgx.CollectableRow) (analysis.TableItem, error) {
 		var item analysis.TableItem
 		var metadata analysis.BatchPreviewColumn
 		var state analysis.TableWorkState
@@ -209,10 +215,7 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 		item.OriginalIntent, item.Sources = metadata.Intent, state.Sources
 		item.RejectedMeanings = state.RejectedMeanings
 		item.DataType = metadata.DataType
-		item.Examples = metadata.Examples
-		if item.Examples == nil {
-			item.Examples = []json.RawMessage{}
-		}
+		item.AccessLabel, item.Examples = metadata.AccessLabel, metadata.Examples
 		item.RemainingAttempts = max(0, analysis.MaxColumnReformulations-state.Reformulations)
 		if state.Reformulations == 0 && !requested {
 			item.RemainingAttempts = analysis.MaxColumnReformulations + 1
@@ -229,7 +232,24 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 			item.EvidenceRefs = append(item.EvidenceRefs, item.Disposition.Preferred.AssessRef)
 		}
 		return item, nil
-	})
+	}
+	rows, err := tx.Query(ctx, itemSQL+` and ordinal>$2 order by ordinal limit $3`, draft.AnalysisID, after, limit)
+	if err != nil {
+		return draft, err
+	}
+	draft.Items, err = pgx.CollectRows(rows, scanItem)
+	if err == nil && draft.Start.CSV != nil && draft.Phase == "DRAFT" && limit > 0 && len(draft.Items) < draft.Counts.Total {
+		// Decision scope is the revision, independent of the display cursor.
+		// Fetch whole dispositions, including the FITs needed for consultation.
+		rows, err = tx.Query(ctx, itemSQL+` and (ordinal<=$2 or ordinal>$3)
+		 and (disposition->>'reasonCode' in ($4,$5) or
+		      (disposition->>'reasonCode'=$6 and not (disposition ? 'meaningOptions')))
+		 order by ordinal limit $7`, draft.AnalysisID, after, after+limit, analysis.CSVMeaningRequired, analysis.CSVMeaningLookup, analysis.CSVMeaningChosen, analysis.BatchMaxItems)
+		if err != nil {
+			return draft, err
+		}
+		draft.OtherMeanings, err = pgx.CollectRows(rows, scanItem)
+	}
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
@@ -487,7 +507,7 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			draft.AnalysisID, ordinal).Scan(&disposition, &state, &name); err != nil {
 			return nil, err
 		}
-		meaning := disposition.NeedsMeaning()
+		meaning := draft.Start.CSV != nil && disposition.NeedsMeaning()
 		if meaning && (disposition.ReasonCode != analysis.CSVMeaningRequired || strings.TrimSpace(c.Reason) == "" || len([]rune(c.Reason)) > 400 || c.Action != "ADOPT" && c.Action != "REFORMULATE" && c.Action != "EXCLUDE") {
 			return nil, analysis.ErrInvalid
 		}
@@ -576,6 +596,14 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 				}
 				break
 			}
+			if draft.Start.CSV != nil {
+				selected, ok := (analysis.CSVTerms{}).SelectFIT(state, ordinal, c.AssessRef, now)
+				if !ok {
+					return nil, analysis.ErrConflict
+				}
+				disposition = selected
+				break
+			}
 			options := make([]analysis.TableCandidate, 0, len(state.Assessments))
 			for _, a := range state.Assessments {
 				if a.AssessRef != c.AssessRef {
@@ -584,7 +612,7 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			}
 			disposition = analysis.TableDisposition{Kind: "CANDIDATE", Preferred: found, Alternatives: options}
 			for _, source := range state.Sources {
-				if found.Origin.TermRef != "" && (draft.Start.CSV == nil && source.TermRef == found.Origin.TermRef || draft.Start.CSV != nil && source.Publication != nil && source.Publication.RevisionID == found.Origin.TermRef) &&
+				if found.Origin.TermRef != "" && source.TermRef == found.Origin.TermRef &&
 					source.RequestID == "" && source.Publication != nil {
 					disposition.Kind, disposition.Publication = "PUBLISHED", source.Publication
 					break

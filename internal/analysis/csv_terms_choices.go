@@ -10,8 +10,52 @@ import (
 // AllowsTableChanges applies the field perimeter of the current review.
 // The store calls it while holding the same draft lock as the command.
 func (r CSVRevision) AllowsTableChanges(choice *TableClassChoice, changes []TableChange) bool {
-	if r.State != "CHANGES_REQUESTED" {
+	return r.TableScope().AllowsTableChanges(choice, changes)
+}
+
+func (scope *CSVReviewScope) AllowsTableChanges(choice *TableClassChoice, changes []TableChange) bool {
+	if scope == nil {
 		return true
+	}
+	if scope.ordinals == nil || choice != nil && !scope.grain {
+		return false
+	}
+	for _, change := range changes {
+		if change.Ordinal == nil {
+			if !scope.grain || change.Action != "SELECT_ROW_CLASS" {
+				return false
+			}
+			continue
+		}
+		// Reopening a group may change every member.
+		if !scope.allows(*change.Ordinal) || change.Action == "REOPEN" || len(change.TargetOrdinals) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// Compile the same perimeter once for all columns in a snapshot.
+type CSVReviewScope struct {
+	grain    bool
+	ordinals map[int]bool
+	columns  []string
+}
+
+func (s *CSVReviewScope) allows(n int) bool {
+	return s == nil || s.ordinals[n]
+}
+
+func (s *CSVReviewScope) Column(n int) string {
+	if s == nil || n < 0 || n >= len(s.columns) {
+		return ""
+	}
+	return s.columns[n]
+}
+
+func (r CSVRevision) TableScope() *CSVReviewScope {
+	if r.State != "CHANGES_REQUESTED" {
+		return nil
 	}
 	fields := map[string]bool{}
 	other := false
@@ -23,37 +67,26 @@ func (r CSVRevision) AllowsTableChanges(choice *TableClassChoice, changes []Tabl
 		}
 	}
 	if len(fields) == 0 {
-		return true
-	}
-	if choice != nil && !other {
-		return false
+		return nil
 	}
 	var basis struct{ Plan struct{ Leaves []RowLeaf } }
 	if json.Unmarshal(r.Basis, &basis) != nil {
-		return false
+		return &CSVReviewScope{}
 	}
-	for _, change := range changes {
-		if change.Ordinal == nil {
-			if !other || change.Action != "SELECT_ROW_CLASS" {
-				return false
-			}
-			continue
-		}
-		n := *change.Ordinal
-		if n < 0 || n >= len(basis.Plan.Leaves) || !fields[basis.Plan.Leaves[n].Field] {
-			return false
-		}
-		// Reopening a group may change every member.
-		if change.Action == "REOPEN" || len(change.TargetOrdinals) > 0 {
-			return false
+	scope := &CSVReviewScope{grain: other, ordinals: map[int]bool{}}
+	for n, leaf := range basis.Plan.Leaves {
+		scope.columns = append(scope.columns, leaf.Field)
+		if fields[leaf.Field] {
+			scope.ordinals[n] = true
 		}
 	}
-	return true
+	return scope
 }
 
 // Keep the owner revision and its feedback while the table draft changes.
 // The original plan can be reused after the indicated properties change.
 func (d TableDraft) WithCSVReviewCorrection(items []TableReviewItem, previous CSVRevision) TableDraft {
+	d.ReviewScope = previous.TableScope()
 	if previous.State != "CHANGES_REQUESTED" {
 		return d
 	}
@@ -81,11 +114,15 @@ func (d TableDraft) WithCSVReviewCorrection(items []TableReviewItem, previous CS
 		} else if item.Disposition.Publication != nil {
 			term = item.Disposition.Publication.SemanticID
 		}
-		if item.Disposition.Kind == "EXCLUDE" && old.Action == "INCLUDE" || role.hasProperty() && term != "" && term != old.Target["propertyIri"] {
+		// A local key can already have a catalog match. Reusing the
+		// reading would keep the local key, regardless of that match.
+		changedProperty := old.Target["role"] != "LOCAL_KEY" && role.hasProperty() && term != "" && term != old.Target["propertyIri"]
+		changedExclusion := role == csvExcluded && old.Action == "INCLUDE" && old.Target["role"] != "LOCAL_KEY"
+		if changedExclusion || changedProperty {
 			continue
 		}
 		reuse = false
-		if item.Search.RemainingSearches(time.Now()) > 0 {
+		if d.ReviewScope.allows(item.Ordinal) && item.Search.RemainingSearches(time.Now()) > 0 {
 			d.CSVReviewColumns = append(d.CSVReviewColumns, CSVColumnRef{item.Ordinal, item.Name})
 		}
 	}
@@ -103,7 +140,11 @@ func (d TableDraft) WithCSVReviewCorrection(items []TableReviewItem, previous CS
 // A new draft revision can resolve one ordinal while others still need a
 // decision. Do not copy the other columns into the public page.
 func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision) TableDraft {
+	if previous != nil {
+		d.ReviewScope = previous.TableScope()
+	}
 	j := *d.Terms
+	j.ReviewScope = d.ReviewScope
 	d.Terms = &j
 	rejected := map[string]bool{}
 	for _, t := range j.Missing {
@@ -145,7 +186,7 @@ func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision
 	column := func(item TableReviewItem) TableItem {
 		return TableItem{Ordinal: item.Ordinal, Name: item.Name, Disposition: item.Disposition, RemainingAttempts: item.Search.RemainingSearches(now)}
 	}
-	if j.Reason == "NO_FIT_CANDIDATE" {
+	if j.Reason == "NO_FIT_CANDIDATE" && !j.SearchExhausted() {
 		// One decision covers every column without a property. A fresh
 		// assessment can also refuse a property that the draft still shows.
 		j.PlanOption = nil
@@ -246,14 +287,21 @@ func (j CSVTerms) selectFIT(state TableWorkState, ref string, now time.Time, ter
 		if j.refuses(c) {
 			return TableDisposition{}, false
 		}
-		disp := TableDisposition{Kind: "CANDIDATE", Preferred: &c, Alternatives: slices.Delete(slices.Clone(state.Assessments), n, n+1)}
+		var pub *PublishedMatch
 		for _, s := range state.Sources {
-			if s.Publication != nil && s.RequestID == "" && s.Publication.RevisionID == c.Origin.TermRef {
-				disp.Kind, disp.Publication = "PUBLISHED", s.Publication
+			if s.Publication != nil && s.TermRef == c.TermRef && s.Publication.SemanticID == c.TermRef && s.Publication.RevisionID == c.Origin.TermRef {
+				pub = s.Publication
 				break
 			}
 		}
-		return disp, true
+		if pub == nil && c.Origin.RequestID != "" {
+			var p PublishedMatch
+			if json.Unmarshal(c.Published, &p) == nil && p.SemanticID == c.TermRef {
+				pub = &p
+			}
+		}
+		m := sourceMeaning(c, pub, state.Sources)
+		return csvChoice(c, pub, slices.Delete(slices.Clone(state.Assessments), n, n+1), m, CSVMeaningChosen, "La persona ha scelto questa definizione tra le alternative della colonna."), true
 	}
 	return TableDisposition{}, false
 }

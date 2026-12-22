@@ -25,6 +25,7 @@ func repeatedDraft(t *testing.T) (TableDraft, []TableReviewItem, CSVReading) {
 			Verdict: "FIT", AssessRef: "urn:assessment:3", BindingHash: strings.Repeat("a", 64), ExpiresAt: time.Now().Add(time.Hour)}}
 	fit.Transform.ID = "IDENTITY"
 	items[2].Disposition.Preferred = fit
+	fixtureMeaning(&items[2])
 	p.Nodes = json.RawMessage(`[{"id":"ente","parent":"record","portion":"","reason":"Ente","evidenceRefs":["file"],"path":[{"propertyIri":"urn:prop:ente","classIri":"urn:class:Ente","direction":"FORWARD","key":["voce"],"optionalKey":true}]}]`)
 	p.Fields = map[string]CSVField{"voce": {Node: "ente", Reason: "Nome dell’ente"}}
 	return d, items, p
@@ -147,6 +148,7 @@ func TestCSVRepeatedReferences(t *testing.T) {
 				pub := *items[0].Disposition.Publication
 				pub.SemanticID = "urn:prop:position"
 				items[1].Disposition = TableDisposition{Kind: "PUBLISHED", Publication: &pub}
+				fixtureMeaning(&items[1])
 				f := CSVField{DependsOn: []string{"voce"}}
 				if use == "point" {
 					f.Constructor = json.RawMessage(`{"constructorId":"POINT_FROM_LAT_LON_V1","params":{},"inputs":[{"role":"lat","fieldName":"lista","reader":"DECIMAL_DOT_V1"},{"role":"lon","fieldName":"voce","reader":"DECIMAL_DOT_V1"}]}`)

@@ -110,6 +110,7 @@ func (r CSVRevision) nodeChoices(d TableDraft, items []TableReviewItem) *CSVNode
 		if target["role"] == "LOCAL_KEY" {
 			f = CSVField{Target: f.Target, Reason: f.Reason}
 		} else {
+			f.Reason = strings.TrimPrefix(f.Reason, items[i].Disposition.meaningPrefix())
 			f.Node, _ = target["node"].(string)
 			f.Target = nil
 			if f.Node == "record" {

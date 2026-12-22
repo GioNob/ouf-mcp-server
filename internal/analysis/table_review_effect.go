@@ -49,12 +49,24 @@ type TableReviewEffects interface {
 }
 
 func (w BatchWorker) RunTableReviewEffects(ctx context.Context, logger *slog.Logger, authorities *BatchDecisionAuthorities) {
+	links := csvQueue(ctx)
 	w.runLoop(ctx, logger, func(ctx context.Context) (bool, error) {
-		id, identity, expiry := authorities.next(w.now())
-		if id == "" {
-			return false, nil
+		// A delegation can outlive its ready reviews. Check each at most
+		// once per pass before spending the shared worker on catalog work.
+		pass := w.now()
+		for ctx.Err() == nil {
+			id, identity, expiry := authorities.nextBefore(w.now(), pass)
+			if id == "" {
+				break
+			}
+			if worked, err := w.runTableReviewEffect(ctx, id, identity, expiry); worked || err != nil {
+				return worked, err
+			}
 		}
-		return w.runTableReviewEffect(ctx, id, identity, expiry)
+		if links != nil && ctx.Err() == nil {
+			return w.runCSVLink(ctx, links)
+		}
+		return false, nil
 	}, 1)
 }
 

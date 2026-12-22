@@ -321,6 +321,8 @@ func newJourney(t *testing.T, published string, size int) journeyTable {
 			}
 			item.Disposition.Preferred = &analysis.TableCandidate{TermRef: iri, SubjectRef: root, Path: []string{iri}, Transform: analysis.TableTransform{ID: "IDENTITY", Version: 1, Args: json.RawMessage(`{}`)}, TableAssessment: assess(iri), Origin: origin,
 				AssessmentBinding: analysis.TableAssessmentBinding{ProfileDigest: strings.TrimPrefix(pin.ProfileHash, "sha256:"), CatalogHash: catalog, RowClassRef: root, AuthorizationGeneration: start.Mandate.Generation}}
+			item.Disposition.ReasonCode, item.Disposition.Reason = "CSV_LABEL_MATCH", "Etichetta verificata."
+			item.Disposition.MeaningOptions = []analysis.CSVMeaningOption{{TermRef: iri, AssessRef: item.Disposition.Preferred.AssessRef, CSVMeaningText: analysis.CSVMeaningText{Label: item.Name}}}
 		}
 		store.items = append(store.items, item)
 	}
@@ -780,6 +782,76 @@ func (o *journeyOwner) fit(property string, context json.RawMessage) nextstep.Ob
 		triple("ASSERTED_PROPERTY_TYPE", "http://www.w3.org/1999/02/22-rdf-syntax-ns#type", "http://www.w3.org/2002/07/owl#DatatypeProperty"),
 	}
 	return out
+}
+
+func TestCSVReviewDetailAfterRestart(t *testing.T) {
+	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, analysis.FileUnitBatchSetting} {
+		t.Setenv(k, "true")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		type obj = nextstep.Object
+		table := newJourney(t, "tutti", 2)
+		store := table.store
+		store.items[0].Disposition = analysis.TableDisposition{Kind: "EXCLUDE", Reason: "Codice interno"}
+		plan := analysis.CSVReading{Grain: "Una riga per sede", Reason: "Identificativo della sede", Key: []string{"campo_0"}}
+		first, err := analysis.BuildCSV(store.draft, store.items, plan, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first.CommandKey, first.Started, first.Delivery = uuid.NewString(), time.Now(), analysis.CSVReceived
+		first.State, first.OwnerVersion = "CHANGES_REQUESTED", 4
+		first.Feedback = []analysis.CSVFeedback{{Section: "FIELD", Target: "campo_1", Comment: "Togli gli spazi superflui."}}
+		store.head, store.draft.Revision = &first, 81
+		table.owner.version, table.owner.state = 4, first.State
+		session := table.connect(t)
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.analysis.read", Arguments: obj{"analysisId": table.id, "view": "TABLE_DRAFT"}})
+		session.Close()
+		if err != nil || res.IsError {
+			t.Fatal(err, res)
+		}
+		next := checkNext(t, nextContract(t), res)
+		opts, _ := next["alternatives"].([]any)
+		if next["reasonCode"] != "CSV_REVIEW_COLUMNS" || len(opts) != 2 {
+			t.Fatal(next)
+		}
+		propose := opts[1].(obj)
+		args := propose["arguments"].(obj)
+		key := ownerObject(res)["tableDraft"].(obj)["proposalKey"]
+		if key == nil || args["commandKey"] != key || args["expectedRevision"] != float64(81) || args["rowAction"] != "PROPOSE" {
+			t.Fatal(args)
+		}
+		plan.Fields = map[string]analysis.CSVField{"campo_1": {Transformations: []string{"SPACES_V1"}}}
+		if _, err := analysis.BuildCSV(store.draft, store.items, plan, &first); err == nil {
+			t.Fatal("accepted correction without answer")
+		}
+		plan.Answer = "Ho tolto gli spazi superflui."
+		args["csvPlan"] = plan
+		session = table.connect(t)
+		defer session.Close()
+		step := propose
+		for range 30 {
+			res, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: step["tool"].(string), Arguments: step["arguments"]})
+			synctest.Wait()
+			if err != nil || res.IsError {
+				t.Fatal(err, res)
+			}
+			if store.head.Revision == 2 {
+				break
+			}
+			step = checkStep(t, res)
+			if step["tool"] != "source.analysis.read" && step["tool"] != "ouf.wait" {
+				t.Fatal(step)
+			}
+		}
+		head := store.head
+		if head.Revision != 2 || head.CommandKey != key || store.items[2].Search.Reformulations != 0 {
+			t.Fatal(head.Revision, head.CommandKey, ownerObject(res))
+		}
+		var model analysis.RowModel
+		if json.Unmarshal(head.Basis, &model) != nil || model.Plan.Leaves[2].Target["propertyIri"] != store.items[2].Disposition.Publication.SemanticID || !strings.Contains(string(head.Basis), "SPACES_V1") {
+			t.Fatal("lost property or transformation")
+		}
+	})
 }
 
 func TestCSVCorrectionWaitForPredecessor(t *testing.T) {

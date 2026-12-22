@@ -224,7 +224,7 @@ func (j *CSVTerms) catalogAssessStep(d TableDraft, items []TableReviewItem, asse
 		return nil
 	}
 	f.Truncated = f.Truncated || f.Checked < len(f.Options)
-	if f.Direct && len(f.Fits) == 0 {
+	if f.Direct && !f.DirectOnly && len(f.Fits) == 0 {
 		f.PlanIndex = 0
 		f.Direct, f.Head, f.Probe, f.Checked, f.Options = false, 0, 0, 0, nil
 		f.Truncated = f.Truncated || f.SeedTruncated
@@ -246,7 +246,7 @@ func (j *CSVTerms) catalogAssessStep(d TableDraft, items []TableReviewItem, asse
 		if err := j.commitCatalogFit(f.Fits[0]); err != nil {
 			return err
 		}
-		j.Frontier, j.Mirror = nil, nil
+		j.discardFrontier()
 		j.transitionTerms(fitChoice)
 	default:
 		j.transitionTerms(severalFits)
@@ -300,8 +300,12 @@ type CSVCatalogChoice struct {
 	AssessRef, Selection, Meaning, Role string
 }
 
+func (j CSVTerms) canChooseCatalog() bool {
+	return j.Frontier != nil && (j.Reason == CSVLinkedChoice || j.SearchExhausted() && len(j.Frontier.Fits) > 0)
+}
+
 func (j CSVTerms) CatalogChoices() []CSVCatalogChoice {
-	if j.Reason != CSVLinkedChoice || j.Frontier == nil {
+	if !j.canChooseCatalog() {
 		return nil
 	}
 	var choices []CSVCatalogChoice
@@ -323,13 +327,20 @@ func (j CSVTerms) catalogSelection(fit csvCatalogFit) string {
 }
 
 func (j *CSVTerms) ApplyCatalogChoice(ordinal int, ref, selection string) bool {
-	if j.Index != ordinal || j.Reason != CSVLinkedChoice || j.Frontier == nil {
+	if j.Index != ordinal || !j.canChooseCatalog() {
 		return false
 	}
 	for _, fit := range j.Frontier.Fits {
 		if fit.Candidate.AssessRef == ref && j.catalogSelection(fit) == selection {
 			if err := j.commitCatalogFit(fit); err != nil {
 				return false
+			}
+			var p PublishedMatch
+			if json.Unmarshal(fit.Candidate.Published, &p) == nil && p.SemanticID == fit.Candidate.TermRef {
+				if j.Chosen == nil {
+					j.Chosen = map[int]string{}
+				}
+				j.Chosen[ordinal] = meaningVersion(p)
 			}
 			j.transitionTerms(acceptCatalogChoice)
 			j.Serial++

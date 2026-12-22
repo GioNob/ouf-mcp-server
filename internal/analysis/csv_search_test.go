@@ -15,6 +15,8 @@ func TestCSVSearchEffectiveProperty(t *testing.T) {
 	option := &TableCandidate{TermRef: pub.SemanticID}
 	option.Codelist = &TableCodelist{Property: pub}
 	items[0].Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: option}
+	option.AssessRef = "urn:fit"
+	fixtureMeaning(&items[0])
 	items[1].Disposition = TableDisposition{Kind: "OPEN"}
 	for n := range items {
 		items[n].Search.Reformulations = MaxColumnReformulations
@@ -23,7 +25,7 @@ func TestCSVSearchEffectiveProperty(t *testing.T) {
 		t.Fatal(err)
 	}
 	var key CSVKeyPropertyError
-	key.searchOptions(d, items)
+	key.searchOptions(d, items, nil)
 	if !key.Search.HasProperty || len(key.Search.Open) != 0 {
 		t.Fatal(key.Search)
 	}

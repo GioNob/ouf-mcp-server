@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -26,6 +25,41 @@ type batchOwnerCandidate struct {
 }
 
 var batchGapCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{2,79}$`)
+
+// Match reasons can contain values copied from the file. Only render
+// translations of recognized owner codes, including for legacy receipts.
+var matchDescriptions = map[string]string{
+	"EXACT_LABEL":        "Etichetta identica",
+	"PREFERRED_LANGUAGE": "Lingua preferita",
+	"EXACT_LOCAL_NAME":   "Nome locale identico",
+	"LABEL_PREFIX":       "Inizio dell’etichetta coincidente",
+	"CONTEXT_MATCH":      "Contesto corrispondente",
+	"LEXICAL_MATCH":      "Corrispondenza lessicale",
+}
+
+func (row batchOwnerCandidate) matchDescription() string {
+	for _, code := range row.MatchReasons {
+		if text := matchDescriptions[code]; text != "" {
+			return text
+		}
+	}
+	for _, raw := range []json.RawMessage{row.ScoreReason, row.LegacyScoreReason, row.MatchReason, row.Reason} {
+		var code string
+		if json.Unmarshal(raw, &code) == nil && matchDescriptions[code] != "" {
+			return matchDescriptions[code]
+		}
+	}
+	return ""
+}
+
+func SafeMatchDescription(value string) string {
+	for _, text := range matchDescriptions {
+		if value == text {
+			return text
+		}
+	}
+	return matchDescriptions[value]
+}
 
 func batchCandidateResult(col BatchWorkColumn, raw []byte, now time.Time) BatchWorkResult {
 	var receipt struct {
@@ -75,24 +109,7 @@ func batchCandidateResult(col BatchWorkColumn, raw []byte, now time.Time) BatchW
 			*row.Score < 0 || *row.Score > 1 || (row.OwnerExpiry != nil && !row.OwnerExpiry.After(now)) {
 			return blocked
 		}
-		var reason string
-		for _, value := range row.MatchReasons {
-			if reason = strings.Join(strings.Fields(value), " "); reason != "" {
-				break
-			}
-		}
-		if reason == "" {
-			for _, raw := range []json.RawMessage{row.ScoreReason, row.LegacyScoreReason, row.MatchReason, row.Reason} {
-				if json.Unmarshal(raw, &reason) == nil {
-					reason = strings.Join(strings.Fields(reason), " ")
-					if reason != "" {
-						break
-					}
-				}
-			}
-		}
-		runes := []rune(reason)
-		reason = string(runes[:min(120, len(runes))])
+		reason := row.matchDescription()
 		var ownerGaps, gaps []string
 		_ = json.Unmarshal(row.Gaps, &ownerGaps)
 		for _, gap := range ownerGaps {

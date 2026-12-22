@@ -21,6 +21,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/httpclient"
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/GioNob/ouf-mcp-server/internal/testutil/attemptledger"
 	"github.com/google/jsonschema-go/jsonschema"
@@ -168,6 +169,14 @@ type csvAuth struct{}
 func (csvAuth) Authorize(_ context.Context, r orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
 	return orchestration.AuthorizationDecision{Allowed: slices.Contains(r.Identity.Scopes, r.CapabilityID), DecisionRef: "fixture"}, nil
 }
+func fixtureCSVProperty(name string, p *analysis.PublishedMatch, c *analysis.TableCandidate) analysis.TableDisposition {
+	o := analysis.CSVMeaningOption{TermRef: p.SemanticID, CSVMeaningText: analysis.CSVMeaningText{Label: name}}
+	if c != nil {
+		o.AssessRef = c.AssessRef
+	}
+	return analysis.TableDisposition{Kind: "PUBLISHED", Publication: p, Preferred: c, ReasonCode: "CSV_LABEL_MATCH", Reason: "Etichetta verificata.", MeaningOptions: []analysis.CSVMeaningOption{o}}
+}
+
 func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 	t.Setenv(manifest.RowModelSetting, "true")
 	t.Setenv(manifest.RowModelV2Setting, "true")
@@ -185,12 +194,13 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"matrix", "page", "normal", "lost", "pinned", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres", "access", "local-path", "search", "search-off", "search-local", "node", "wide-local"} {
+	for _, scenario := range []string{"matrix", "page", "normal", "lost", "pinned", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres", "access", "local-path", "search", "search-off", "search-local", "node", "wide-local", "excluded", "excluded-wide"} {
 		t.Run(scenario, func(t *testing.T) {
 			snapshot := snapshot
+			excluded := scenario == "excluded" || scenario == "excluded-wide"
 			localPath := scenario == "local-path" || scenario == "search-local"
 			pinned := scenario == "pinned"
-			if localPath || pinned || scenario == "wide-local" {
+			if localPath || pinned || scenario == "wide-local" || excluded {
 				setting := manifest.CSVLocalKeySetting
 				if pinned {
 					setting = manifest.CSVMissingTermsSetting
@@ -241,7 +251,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			var createBody, firstBody, firstKey string
 			var progress map[string]any
 			var attestation map[string]any
-			if scenario == "access" || localPath || scenario == "wide-local" {
+			if scenario == "access" || localPath || scenario == "wide-local" || excluded {
 				pin.AccessPolicyRef = "urn:ouf:csv:access:v1"
 			}
 			sources, modelReads := 0, 0
@@ -364,7 +374,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					if lost && proposals == 1 {
 						return orchestration.GatewayResponse{}, io.ErrUnexpectedEOF
 					}
-					return batchDecisionOwnerReply(map[string]any{"practiceRef": practice, "version": 2, "state": "VERIFYING", "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE"}})
+					return batchDecisionOwnerReply(map[string]any{"practiceRef": practice, "version": store.head.OwnerVersion + 1, "state": "VERIFYING", "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE"}})
 				case scopes[3]:
 					if r.RowOperation == orchestration.RowReconcile {
 						check("batchId", "analysisId", "commandKey", "operation", "requestHash")
@@ -544,12 +554,101 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				for n, name := range src.Projection.Header {
 					disp := analysis.TableDisposition{Kind: "OPEN"}
 					if n == 0 {
-						disp = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &prop}
+						disp = fixtureCSVProperty(name, &prop, nil)
 					}
 					store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp})
 				}
 				cmd := analysis.CSVCommand{Action: "PROPOSE", AnalysisID: start.ID, ExpectedRevision: 1, CommandKey: uuid.NewString(), Reading: analysis.CSVReading{Grain: doc.Plan.Grain, Key: src.Projection.Header[:1], Reason: "unique"}}
 				bound := analysis.WithBatchMandateGateway(ctx, csvMandate{&mandateTestIssuer{}, start.Mandate.BoundView()})
+				if excluded {
+					store.draft.ReviewID = uuid.NewString()
+					item := &store.items[1]
+					item.Search.PublishedSearch = true
+					item.Disposition = analysis.TableDisposition{Kind: "EXCLUDE", Reason: "Codice interno, non pubblicato"}
+					first, err := coordinator.CSVStep(bound, identity, start, &cmd)
+					if err != nil || first.Revision != 1 || first.State != "VERIFYING" || proposals != 1 {
+						t.Fatal(err, first.State)
+					}
+					reads = 0
+					cmd.CommandKey = uuid.NewString()
+					first.State = "CHANGES_REQUESTED"
+					first.Feedback = []analysis.CSVFeedback{{Section: "FIELD", Target: item.Name, Comment: "Usare come chiave."}}
+					store.head = &first
+					cmd.ExpectedRevision = store.draft.Revision
+					cmd.Reading.Key = []string{item.Name}
+					cmd.Reading.Answer = "Distinguo le righe senza pubblicare il codice."
+					if scenario == "excluded-wide" {
+						cmd.Reading.Fields = map[string]analysis.CSVField{}
+						for _, col := range store.items {
+							cmd.Reading.Fields[col.Name] = analysis.CSVField{Reason: strings.Repeat("&", 240)}
+						}
+					}
+					s, _, _, _ := csvSearchFixture(t)
+					bound = context.WithValue(bound, identityKey{}, requestIdentity{Identity: identity})
+					if scenario == "excluded" {
+						testCSVKeyOffers(t, s, bound, coordinator, identity, store, cmd)
+					}
+					result := s.csvStation(bound, coordinator, identity, start, &cmd, nil)
+					step := result.Meta[batchNextMeta].(nextstep.Object)
+					opts, _ := step["alternatives"].([]nextstep.Object)
+					if len(opts) < 2 || !strings.Contains(step["userMessage"].(string), "senza pubblicarla") {
+						t.Fatal(step)
+					}
+					args := opts[0]["arguments"].(nextstep.Object)
+					search := opts[1]["arguments"].(nextstep.Object)
+					if !s.valid("source.analysis.decide", search) || search["decisions"].([]nextstep.Object)[0]["ordinal"] != item.Ordinal {
+						t.Fatal(search)
+					}
+					if scenario == "excluded-wide" {
+						if args["rowAction"] != manifest.CSVProposeLocal || args["csvPlan"] != nil {
+							t.Fatal(step)
+						}
+						args["csvPlan"] = cmd.Reading
+					} else if args["csvPlan"] == nil {
+						t.Fatal(step)
+					}
+					raw, _ := json.Marshal(args)
+					var input nextstep.Object
+					if json.Unmarshal(raw, &input) != nil || !s.valid("source.analysis.decide", input) {
+						t.Fatal(args)
+					}
+					got := s.decideAnalysisBatch(bound, coordinator, identity, input, raw)
+					if got.IsError || store.head.Revision != 2 || proposals != 2 || store.head.State != "VERIFYING" {
+						t.Fatal(got.StructuredContent, store.head.State)
+					}
+					if !strings.Contains(string(store.head.Basis), `"previousBasisHash":"`+first.BasisHash+`"`) {
+						t.Fatal("lost original revision")
+					}
+					var model analysis.RowModel
+					if json.Unmarshal(store.head.Basis, &model) != nil || item.Disposition.Kind != "EXCLUDE" || len(model.Plan.Leaves) != len(store.items) {
+						t.Fatal("lost exclusion")
+					}
+					leaf := model.Plan.Leaves[1]
+					if leaf.Field != item.Name || leaf.Target["role"] != "LOCAL_KEY" || leaf.DataAccessLabel != "RESTRICTED" || !strings.Contains(leaf.Reason, item.Disposition.Reason) {
+						t.Fatal(leaf)
+					}
+					prev := *store.head
+					prev.State, prev.Feedback = "CHANGES_REQUESTED", first.Feedback
+					if scenario == "excluded" {
+						store.head = &prev
+						cmd.CommandKey, cmd.ExpectedRevision = uuid.NewString(), store.draft.Revision
+						t.Run("previous-local", func(t *testing.T) {
+							testCSVKeyOffers(t, s, bound, coordinator, identity, store, cmd)
+						})
+					}
+					t.Setenv(manifest.CSVMissingTermsSetting, "true")
+					var reading analysis.CSVReading
+					encoded, _ := json.Marshal(input["csvPlan"])
+					if err := json.Unmarshal(encoded, &reading); err != nil {
+						t.Fatal(err)
+					}
+					reading.Fields = map[string]analysis.CSVField{item.Name: {Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}}
+					prev.Reading = &reading
+					if got := store.draft.WithCSVReviewCorrection(store.items, prev); got.CSVPlan != nil || len(got.CSVReviewColumns) != 1 {
+						t.Error("unchanged excluded local key treated as corrected")
+					}
+					return
+				}
 				if scenario == "wide-local" {
 					testWideLocal(t, bound, identity, store, coordinator, cmd)
 					return
@@ -561,7 +660,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					term.SemanticID, term.RevisionID = "urn:fixture:prisma:codice", uuid.NewString()
 					fit := &analysis.TableCandidate{TermRef: term.SemanticID, SubjectRef: class.SemanticID, Path: []string{term.SemanticID}, Origin: analysis.TableCandidateRef{TermRef: term.RevisionID},
 						TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: "urn:assessment:2", BindingHash: strings.Repeat("a", 64), ExpiresAt: time.Now().Add(time.Hour)}}
-					store.items[1].Disposition = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &term, Preferred: fit}
+					store.items[1].Disposition = fixtureCSVProperty(store.items[1].Name, &term, fit)
 					fit.AssessmentBinding = analysis.TableAssessmentBinding{ProfileDigest: strings.TrimPrefix(pin.ProfileHash, "sha256:"), CatalogHash: store.draft.CatalogHash, RowClassRef: class.SemanticID, AuthorizationGeneration: start.Mandate.Generation}
 					fit.Transform.ID = "IDENTITY"
 					cmd.Reading.Nodes = json.RawMessage(`[{"id":"ente","parent":"record","portion":"","reason":"Ente","evidenceRefs":["file"],"path":[{"propertyIri":"urn:prop:ente","classIri":"urn:class:Ente","direction":"FORWARD","key":["lista"],"optionalKey":true}]}]`)

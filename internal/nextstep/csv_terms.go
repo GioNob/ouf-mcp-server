@@ -10,7 +10,17 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
-func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
+func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
+	var required []int
+	if d.ReviewScope != nil {
+		switch d.Terms.Reason {
+		case "NO_FIT_CANDIDATE", analysis.CSVSearchIncomplete:
+			for _, item := range d.Items {
+				required = append(required, item.Ordinal)
+			}
+		}
+	}
+	defer csvReviewExit(d.ReviewScope, &next, required...)
 	if e.CommandKey == nil {
 		return BatchBlock(BatchUnavailable)
 	}
@@ -26,8 +36,13 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 		}
 	}
 	if key := j.RecoveryKey(); key != "" {
+		if code == "MANDATE_REVOKED" || code == "MANDATE_EXPIRED" || code == orchestration.ErrUnauthorized.Error() {
+			return ManualBlock(code, "Il mandato non autorizza la ricerca. Il lavoro è salvato. Verifica le autorizzazioni nella THS.", "HUMAN_THS")
+		}
 		msg := "I tentativi o il tempo disponibili sono esauriti. Puoi confermare la ripresa con le stesse scelte e un nuovo limite di tentativi entro il mandato attivo."
-		if code != orchestration.AttemptBudgetCode {
+		if j.Frontier != nil && code != orchestration.AttemptBudgetCode {
+			msg = "La ricerca si è fermata. Le scelte sono salvate. Verifica il motivo prima di confermare la ripresa."
+		} else if code != orchestration.AttemptBudgetCode {
 			msg = "Il lavoro si è fermato perché i dati o il catalogo sono cambiati. Le scelte sono conservate. Puoi confermare la ripresa: rileggo lo stato prima di ogni invio. Se si ferma ancora, serve una nuova analisi del file."
 		}
 		args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": key, "rowAction": "PROPOSE", "csvPlan": j.Command.Reading.Offer()}
@@ -99,10 +114,11 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 		}
 		return draftDecision(code, msg, e.draftClassSearch(d, options, code))
 	}
-	if code == "NO_FIT_CANDIDATE" {
+	exhausted := j.SearchExhausted()
+	if !exhausted && code == "NO_FIT_CANDIDATE" {
 		return e.csvMissingProperties(d)
 	}
-	if code == analysis.CSVSearchIncomplete {
+	if !exhausted && code == analysis.CSVSearchIncomplete {
 		msg := "La ricerca ha trovato troppe possibilità per verificare tutte le definizioni. Chiedi che cosa descrive la colonna nella pratica."
 		for _, item := range d.Items {
 			if item.Ordinal == ordinal && item.RemainingAttempts > 0 {
@@ -150,6 +166,13 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 				}
 			}
 		}
+		if exhausted {
+			if item.RemainingAttempts > 0 {
+				options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, []int{ordinal}))
+			}
+			options = append(options, e.csvExcludeOption(d.AnalysisID, d.ReviewID, d.Revision, code, ordinal))
+			return draftDecision(code, exhaustedSearchMessage(item.Name), options)
+		}
 		if code == analysis.CSVTermUnverifiable && item.RemainingAttempts > 0 {
 			options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, []int{ordinal}))
 		} else if j.IsKey(item.Name) {
@@ -170,14 +193,31 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 	return draftDecision(code, msg, options)
 }
 
-func (e Engine) CSVCatalogChoicePage(id, review string, revision int64, j analysis.CSVTerms, choices []analysis.CSVCatalogChoice, offset int) Object {
-	const tool, code, pageSize = "source.analysis.decide", analysis.CSVLinkedChoice, 3
+func exhaustedSearchMessage(name string) string {
+	return "Per la colonna " + csvColumnNames([]string{name}, 1) + " hai esaurito i quattro rinnovi su questo catalogo. Puoi scegliere fra i candidati già trovati, se disponibili, escludere la colonna dalla pubblicazione oppure cambiarne il significato."
+}
+
+func (e Engine) csvExcludeOption(id, review string, revision int64, code string, ordinal int) Object {
+	args := Object{"analysisId": id, "batchId": review, "expectedRevision": revision,
+		"decisions": []Object{{"ordinal": ordinal, "action": "EXCLUDE"}}}
+	args["commandKey"] = e.CommandKey("source.analysis.decide", args, nil, nil)
+	return csvPlanTemplate(args, code, "Solo su richiesta esplicita, escludi questa colonna dalla pubblicazione e indica il motivo in reason. Puoi riaprirla.")
+}
+
+func (e Engine) CSVCatalogChoicePage(id, review string, revision int64, j analysis.CSVTerms, choices []analysis.CSVCatalogChoice, offset int) (next Object) {
+	defer csvReviewExit(j.ReviewScope, &next, j.Index)
+	const tool, code = "source.analysis.decide", analysis.CSVLinkedChoice
+	pageSize := 3
 	msg := "Chiedi quale significato descrive la colonna."
 	if optionsDescribeSamePath(choices) {
 		msg = "Queste colonne descrivono lo stesso oggetto oppure oggetti diversi?"
 	}
 	if name := j.CatalogChoiceColumn(); name != "" {
 		msg += " Colonna " + csvColumnNames([]string{name}, 1) + "."
+	}
+	if j.SearchExhausted() {
+		msg = exhaustedSearchMessage(j.CatalogChoiceColumn())
+		pageSize = 2 // leave space for exclusion and navigation
 	}
 	if e.CommandKey == nil || offset < 0 || offset >= len(choices) {
 		return e.BatchPageNext(Object{"analysisId": id, "view": "TABLE_DRAFT"}, true)
@@ -200,6 +240,12 @@ func (e Engine) CSVCatalogChoicePage(id, review string, revision int64, j analys
 		args := Object{"analysisId": id, "view": "ROW_MODEL", "offset": end, "expectedRevision": revision}
 		options = append(options, e.BatchPageNext(args, false))
 		options[len(options)-1]["userMessage"] = "Leggi anche le altre interpretazioni verificate."
+	}
+	if j.SearchExhausted() {
+		options = append(options, e.csvExcludeOption(id, review, revision, code, j.Index))
+		if len(options) < 4 && j.Search != nil && j.Search.RemainingSearches(e.clock()) > 0 {
+			options = append(options, e.csvSearchOption(id, review, revision, code, []int{j.Index}))
+		}
 	}
 	if len(options) == 0 {
 		return Object{"action": "WAIT_FOR_HUMAN", "reasonCode": code, "userMessage": msg}

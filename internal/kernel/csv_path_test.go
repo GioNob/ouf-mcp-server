@@ -67,6 +67,11 @@ func (s *csvStore) ReadTableDraft(ctx context.Context, scope analysis.Scope, id,
 				d.CSVPrevious.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, item.Search.RemainingSearches(time.Now()))
 			}
 		}
+		for _, item := range s.items {
+			if (item.Ordinal <= after || item.Ordinal > after+limit) && item.Disposition.NeedsMeaning() && len(d.OtherMeanings) < analysis.BatchMaxItems {
+				d.OtherMeanings = append(d.OtherMeanings, analysis.TableItem{Ordinal: item.Ordinal, Name: item.Name, Disposition: item.Disposition, Sources: item.Search.Sources, RemainingAttempts: item.Search.RemainingSearches(time.Now())})
+			}
+		}
 		for _, item := range s.items[after+1 : min(len(s.items), after+1+limit)] {
 			d.Items = append(d.Items, analysis.TableItem{Ordinal: item.Ordinal, Name: item.Name, Disposition: item.Disposition, RemainingAttempts: item.Search.RemainingSearches(time.Now()), SearchedIntents: item.Search.CSVHistory(item.Name)})
 		}
@@ -96,7 +101,7 @@ func (s *csvStore) ApplyTableCommand(_ context.Context, scope analysis.Scope, id
 				return analysis.TableReceipt{}, analysis.ErrInvalid
 			}
 			if item.Name == "sigla" && c.Intent == "abbreviazione" {
-				item.Disposition = analysis.TableDisposition{Kind: "PUBLISHED", Publication: s.searchHit}
+				item.Disposition = fixtureCSVProperty(item.Name, s.searchHit, nil)
 			}
 			item.Search.PublishedSearch = true
 		}
@@ -121,7 +126,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 		for n, name := range header {
 			disp := analysis.TableDisposition{Kind: "OPEN"}
 			if n == 0 && !search {
-				disp = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &prop}
+				disp = fixtureCSVProperty(name, &prop, nil)
 			}
 			store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp})
 		}

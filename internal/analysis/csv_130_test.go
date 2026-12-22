@@ -67,6 +67,7 @@ func vectorDraft(t *testing.T, v csvObject) (TableDraft, []TableReviewItem, CSVR
 			disp = TableDisposition{Kind: "PUBLISHED", Publication: &PublishedMatch{SemanticID: iri, SemanticVersion: "1", RevisionID: uuid.NewString(), PublicationSetID: m.Catalog.PublicationSetID}}
 		}
 		items = append(items, TableReviewItem{Ordinal: n, Name: l.Field, Disposition: disp, Search: TableWorkState{PublishedSearch: true}})
+		fixtureMeaning(&items[n])
 	}
 	var reading CSVReading
 	command, _ := json.Marshal(v["csvPlan"])
@@ -324,6 +325,7 @@ func TestCSV130CompoundOffer(t *testing.T) {
 		pub := *items[2].Disposition.Publication
 		pub.SemanticID = "urn:fixture:prisma:" + items[i].Name
 		resolved[i].Disposition = TableDisposition{Kind: "PUBLISHED", Publication: &pub}
+		fixtureMeaning(&resolved[i])
 	}
 	if _, err := BuildCSV(d, resolved, r, nil); err != ErrProfile {
 		t.Error("resolved components lost minimality check", err)
@@ -346,6 +348,13 @@ func TestCSV130CompoundOffer(t *testing.T) {
 	key.alternatives(d, items, r, nil)
 	if key.LocalPlan == nil || len(key.LocalPlan.Fields) != 2 {
 		t.Fatal("missing compound choice")
+	}
+	items[1].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "Uso interno"}
+	r.Groups = []CSVGroup{{ID: "all", Action: "INCLUDE", Key: r.Key, Scope: "LOT", ClassIRI: d.RowClass.ClassRef, Reason: r.Reason, When: []CSVCondition{}}}
+	r.Key = nil
+	key.alternatives(d, items, r, nil)
+	if key.LocalPlan == nil || len(key.LocalPlan.Fields) != 2 {
+		t.Fatal("missing excluded part of group key", key.Error())
 	}
 	items[1].Search.PublishedSearch = false
 	key.LocalPlan = nil
@@ -434,6 +443,7 @@ func TestCSV130MixedAndCorrection(t *testing.T) {
 	pub := *items[2].Disposition.Publication
 	pub.SemanticID = "urn:fixture:prisma:zona"
 	items[0].Disposition = TableDisposition{Kind: "PUBLISHED", Publication: &pub}
+	fixtureMeaning(&items[0])
 	field := r.Fields["zona"]
 	delete(r.Fields, "zona")
 	first, e := BuildCSV(d, items, r, nil)

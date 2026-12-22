@@ -77,7 +77,8 @@ func (r CSVReading) withLocalKeys(b *CSVBinding, items []TableReviewItem) (CSVRe
 		if !keys[item.Name] || r.Fields[item.Name].Target != nil {
 			continue
 		}
-		if b.role(item.Disposition, CSVField{}) == csvNoProperty && (item.Disposition.Kind == "OPEN" || item.Disposition.Kind == "CANDIDATE") {
+		role := b.role(item.Disposition, CSVField{})
+		if role == csvExcluded || role == csvNoProperty && (item.Disposition.Kind == "OPEN" || item.Disposition.Kind == "CANDIDATE") {
 			local.Fields[item.Name] = CSVField{Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}
 			changed = true
 		}
@@ -97,6 +98,8 @@ func canChooseLocal(item TableReviewItem) bool {
 	switch d.Kind {
 	case "PUBLISHED":
 		return d.Publication != nil
+	case "EXCLUDE":
+		return item.Search.PublishedSearch && strings.TrimSpace(d.Reason) != "" && d.Group == nil && d.GroupRef == "" && d.CodelistRef == "" && len(d.TargetOrdinals) == 0
 	case "CANDIDATE", "OPEN":
 		return item.Search.PublishedSearch
 	}
@@ -115,7 +118,9 @@ func localLeaf(item TableReviewItem, f CSVField, key bool) (csvObject, error) {
 	default:
 		return nil, ErrLocalKeyInvalid
 	}
-	if f.Reason == "" {
+	if item.Disposition.Kind == "EXCLUDE" {
+		f.Reason = item.Disposition.Reason
+	} else if f.Reason == "" {
 		f.Reason = "Solo uso locale."
 	}
 	return csvObject{

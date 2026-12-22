@@ -47,6 +47,7 @@ func unpublishedCSV(t *testing.T) (TableDraft, []TableReviewItem, CSVReading, in
 		}
 		items[n].Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &TableCandidate{TermRef: p.SemanticID, SubjectRef: root, Path: []string{p.SemanticID}, Transform: TableTransform{ID: "IDENTITY", Version: 1, Args: json.RawMessage(`{}`)},
 			TableAssessment: liveAssessment(root, p.SemanticID, nil), Origin: TableCandidateRef{RequestID: uuid.NewString(), CandidateID: uuid.NewString()}, AssessmentBinding: tableAssessmentBinding(d.Start, root, d.CatalogHash)}}
+		fixtureMeaning(&items[n])
 	}
 	if local < 0 {
 		t.Fatal("fixture without a local key")
@@ -100,8 +101,17 @@ func TestCSVPlanWithEveryTermToApprove(t *testing.T) {
 	}
 	excluded := slices.Clone(items)
 	excluded[local].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "errore"}
-	if key := refused(excluded); !key.Excluded || key.Error() != ErrCSVKeyExcluded.Error() || key.LocalPlan != nil || key.Intent != "" {
+	if key := refused(excluded); !key.Excluded || key.Error() != ErrCSVKeyExcluded.Error() || key.LocalPlan == nil || key.Intent == "" {
 		t.Fatal("excluded key", key.Error(), key.Intent)
+	}
+	excluded[local].Search.SearchedIntents = []string{"identificativo", "codice identificativo", "identifier"}
+	excluded[local].Disposition.CodelistRef = "urn:list"
+	if key := refused(excluded); key.LocalPlan != nil || key.Intent != "" || !key.CanSearch {
+		t.Fatal("codelist or repeated intent", key)
+	}
+	excluded[local].Search.Reformulations = MaxColumnReformulations
+	if key := refused(excluded); key.CanSearch || key.Intent != "" {
+		t.Fatal("exhausted search", key)
 	}
 	var same []int
 	for n, item := range items {

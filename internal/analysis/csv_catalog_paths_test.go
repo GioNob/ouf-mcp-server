@@ -12,6 +12,22 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestCatalogLinkRequiresPlan(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	d, items, _ := csvFixture(t)
+	item := items[0]
+	item.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
+	item.Search.PublishedSearch = true
+	for node, want := range map[string]bool{"": false, "record": false, "linked": true} {
+		r := CSVReading{Fields: map[string]CSVField{item.Name: {Reason: "motivazione", Node: node}}}
+		if !csvCatalogSearchable(d, r, item) || r.requestsLink(item) != want {
+			t.Errorf("node %q: want search %v", node, want)
+		}
+	}
+}
+
 func TestCatalogLinkUsesPublishedHistoryAndFullWindow(t *testing.T) {
 	d, items, reading := csvFixture(t)
 	item := items[0]
@@ -196,6 +212,24 @@ func TestCSVCatalogFrontierKeepsAlternativePaths(t *testing.T) {
 		if both && (trial.Stage != "CHOICE" || len(trial.CatalogChoices()) != 2 || trial.Linked != nil) {
 			t.Fatal("due percorsi validi richiedono una scelta di significato")
 		}
+		if both {
+			last := reloadTerms(t, trial)
+			last.Stage, last.Reason = "ASSESS", ""
+			last.Frontier.Renewals = 4
+			last.Frontier.Fits = last.Frontier.Fits[:1]
+			last.endLinkSearch()
+			last = reloadTerms(t, last)
+			choices := last.CatalogChoices()
+			if len(choices) != 1 || last.ApplyCatalogChoice(last.Index, choices[0].AssessRef, "wrong") ||
+				!last.ApplyCatalogChoice(last.Index, choices[0].AssessRef, choices[0].Selection) ||
+				last.Stage != "ASSESS" || last.LinkBudgets[0].Renewals != 4 {
+				t.Fatal("exhaustion lost the explicit, fenced choice")
+			}
+			choice := trial.CatalogChoices()[0]
+			if !trial.ApplyCatalogChoice(trial.Index, choice.AssessRef, choice.Selection) || len(trial.Linked) != 1 {
+				t.Fatal("valid choice rejected")
+			}
+		}
 	}
 }
 
@@ -235,10 +269,13 @@ func TestCSVCatalogChangeObservesSuccessorAndKeepsBudget(t *testing.T) {
 	i.Scopes = append(i.Scopes, csvRead, "ouf.semantic.search")
 	d.Start.Authority = BatchAuthorityBinding(i)
 	pin := d.Start.CSV.Pin
-	j := newCSVTerms(CSVCommand{ExpectedRevision: d.Revision}, pin, time.Now(), 12)
+	items[0].Disposition = TableDisposition{Kind: "EXCLUDE"}
+	items[1].Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
+	items[1].Search.PublishedSearch = true
+	j := newCSVTerms(CSVCommand{CommandKey: uuid.NewString(), ExpectedRevision: d.Revision}, pin, time.Now(), 12)
 	j.Stage, j.Reason, j.Pin, j.Serial, j.Index = "CHANGE", "NO_FIT_CANDIDATE", &pin, 1, 1
 	j.CatalogReads, j.CatalogChecks = 5, 6
-	j.Frontier = &csvCatalogFrontier{Ordinal: 1}
+	j.Frontier = &csvCatalogFrontier{Ordinal: 1, csvLinkBudget: csvLinkBudget{Spent: csvLinkWindow, Turns: 42}}
 	store := &liveStore{draft: d, items: items}
 	store.draft.Terms = j
 	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
@@ -263,8 +300,42 @@ func TestCSVCatalogChangeObservesSuccessorAndKeepsBudget(t *testing.T) {
 	store.restart(t)
 	resumed, err := c.csvTermsStep(ctx, i, sum, store.draft, items, *store.draft.Terms, nil)
 	if err != nil || reads != 2 || resumed.Terms.Stage != "PIN" || resumed.Terms.Frontier != nil ||
+		resumed.Terms.LinkBudgets[1].Spent != csvLinkWindow || resumed.Terms.LinkBudgets[1].Turns != 42 ||
 		resumed.Attempts != 12 || resumed.Terms.CatalogReads != 5 || resumed.Terms.CatalogChecks != 6 {
 		t.Fatal(resumed, reads, err)
+	}
+	bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if r.RowOperation == orchestration.RowPin {
+			reads++
+			return liveResponse(successor), nil
+		}
+		if r.CapabilityID != csvRead {
+			t.Fatal(r.CapabilityID)
+		}
+		version := d.Start.CSV.PracticeVersion + 1
+		return liveResponse(csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef, "profileHash": pin.ProfileHash, "version": version, "lockVersion": version, "revision": 0, "state": "STALE", "next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}), nil
+	}
+	store.restart(t)
+	fresh, err := c.csvTermsStep(ctx, i, sum, store.draft, items, *store.draft.Terms, nil)
+	if err != nil || reads != 3 || fresh.Terms.Stage != "ASSESS" || fresh.Terms.CatalogReads != 0 || fresh.Terms.CatalogChecks != 0 || len(fresh.Terms.LinkBudgets) != 0 {
+		t.Fatal("successor did not get a search", err, reads, fresh.Terms)
+	}
+	searchCalls := 0
+	bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if r.CapabilityID != "ouf.semantic.search" {
+			t.Fatal(r.CapabilityID)
+		}
+		searchCalls++
+		return liveResponse([]csvCatalogTerm{}), nil
+	}
+	for range 2 {
+		store.restart(t)
+		if _, err := c.csvTermsStep(ctx, i, sum, store.draft, items, *store.draft.Terms, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if searchCalls != 1 || store.draft.Terms.CatalogReads != 1 || store.draft.Terms.Frontier.Turns != 1 {
+		t.Fatal("no real search on successor", searchCalls, store.draft.Terms.Stage, store.draft.Terms.Reason)
 	}
 }
 

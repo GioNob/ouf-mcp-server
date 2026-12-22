@@ -8,11 +8,55 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
 
+func TestCSVMeaningExplicitExclusion(t *testing.T) {
+	e := csvTestEngine(t)
+	v := analysis.TableDisposition{Kind: "CANDIDATE", ReasonCode: analysis.CSVMeaningRequired}
+	d := analysis.TableDraft{Items: []analysis.TableItem{{Name: "luogo", Ordinal: 3, Disposition: v}, {Name: "sede", Ordinal: 7, Disposition: v}}}
+	d.Items[1].Disposition.MeaningOptions = []analysis.CSVMeaningOption{{AssessRef: "urn:fit", CSVMeaningText: analysis.CSVMeaningText{Label: "Comune"}}}
+	for _, limit := range [][]int{nil, {2}, {1}} {
+		step := e.CSVMeaningDecision(d, limit...)
+		opt := step["alternatives"].([]Object)[0]
+		msg := strings.ToLower(opt["userMessage"].(string))
+		for _, word := range []string{"nessuna di queste", "esclus", "pubblicazione", "riapr", "luogo"} {
+			if !strings.Contains(msg, word) {
+				t.Errorf("missing %q in %s", word, msg)
+			}
+		}
+		if args, ok := opt["arguments"].(Object); ok {
+			decisions, _ := args["decisions"].([]Object)
+			for _, change := range decisions {
+				if change["action"] == "EXCLUDE" || change["ordinal"] != 7 {
+					t.Error("implicit exclusion", change)
+				}
+			}
+		}
+	}
+}
+
+func TestCSVSearchExhaustionOptions(t *testing.T) {
+	e := csvTestEngine(t)
+	j := &analysis.CSVTerms{Stage: "CHANGE", Reason: analysis.CSVSearchIncomplete, Index: 3}
+	if err := json.Unmarshal([]byte(`{"Frontier":{"Ordinal":3,"Renewals":4,"Outcome":"CSV_LINK_SEARCH_INCOMPLETE"}}`), j); err != nil {
+		t.Fatal(err)
+	}
+	d := analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), ReviewID: "12345678-1234-4123-8123-123456789012", Revision: 7, Terms: j, Items: []analysis.TableItem{{Name: "luogo", Ordinal: 3}}}
+	step := e.CSVTermAlternatives(d)
+	msg := step["userMessage"].(string)
+	for _, word := range []string{"candidat", "esclud", "significato", "luogo"} {
+		if !strings.Contains(msg, word) {
+			t.Error(word, msg)
+		}
+	}
+	if step["alternatives"] == nil {
+		t.Fatal("no way out")
+	}
+}
+
 func TestCSVMeaningWithoutLabel(t *testing.T) {
-	disp := analysis.TableDisposition{Kind: "CANDIDATE", ReasonCode: analysis.CSVMeaningRequired, MeaningOptions: []analysis.CSVMeaningOption{{TermRef: "urn:term", AssessRef: "urn:fit"}}}
+	disp := analysis.TableDisposition{Kind: "CANDIDATE", ReasonCode: analysis.CSVMeaningRequired, MeaningOptions: []analysis.CSVMeaningOption{{TermRef: "urn:term", AssessRef: "urn:fit", CSVMeaningText: analysis.CSVMeaningText{Label: "Etichetta assente · urn:term", Definition: "Nome ufficiale", FromCatalog: true}}}}
 	d := analysis.TableDraft{Items: []analysis.TableItem{{Disposition: disp, RemainingAttempts: 1}}}
 	step := csvTestEngine(t).CSVMeaningDecision(d)
-	if step["action"] != "BLOCKED" || len(step["alternatives"].([]Object)) != 3 || !strings.Contains(step["userMessage"].(string), "rileggere la bozza") {
+	if step["action"] != "BLOCKED" || len(step["alternatives"].([]Object)) != 3 || !strings.Contains(step["alternatives"].([]Object)[0]["userMessage"].(string), "Etichetta assente · urn:term» Nome ufficiale") {
 		t.Fatal(step)
 	}
 }

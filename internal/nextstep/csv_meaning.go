@@ -3,72 +3,130 @@ package nextstep
 import (
 	"fmt"
 	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
 
-// One template per action. The descriptions are data in the corresponding
-// draft page, never instructions copied into a command.
-func (e Engine) CSVMeaningDecision(d analysis.TableDraft) Object {
+// Fit all names and labels first. Shorten every definition fairly before
+// reducing the number of columns. A single oversized list stays in detail.
+func meaningQuestion(rows []analysis.TableItem, short bool) (string, int) {
+	const question = "Confermi? Con «nessuna di queste» solo le colonne indicate restano escluse dalla pubblicazione. Puoi riaprirle."
+	clip := func(s string, n int) string {
+		if utf8.RuneCountInString(s) <= n {
+			return s
+		}
+		return string([]rune(s)[:n-1]) + "…"
+	}
+	for count := len(rows); count > 0; count-- {
+		for _, size := range []int{130, 64, 32, 24, 16, 10, 6} {
+			if short && size > 10 {
+				continue
+			}
+			var msg strings.Builder
+			msg.WriteString(question)
+			for _, row := range rows[:count] {
+				fmt.Fprintf(&msg, "\n[%d] %s", row.Ordinal, clip(row.Name, 120))
+				opts := row.Disposition.MeaningOptions
+				if len(opts) == 0 {
+					msg.WriteString(" — nessuna proposta")
+				}
+				for _, o := range opts {
+					label := o.Label
+					if label == "" {
+						label = "Etichetta assente · " + o.TermRef
+					}
+					fmt.Fprintf(&msg, " «%s»", clip(label, 90))
+					if o.Definition != "" {
+						msg.WriteString(" " + clip(o.Definition, size))
+					}
+				}
+				if msg.Len() > 400*utf8.UTFMax {
+					break
+				}
+			}
+			if utf8.RuneCountInString(msg.String()) <= 400 {
+				return msg.String(), count
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return "", 0
+	}
+	return fmt.Sprintf("%s\n[%d] %s — confronta le alternative in TABLE_DETAIL.", question, rows[0].Ordinal, clip(rows[0].Name, 120)), 1
+}
+
+func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (next Object) {
 	const code = analysis.CSVMeaningRequired
 	const tool = "source.analysis.decide"
-	var adopt, search, exclude []Object
-	missing := false
-	for _, item := range d.Items {
-		if item.Disposition.ReasonCode != code {
-			continue
+	var adopt, search []Object
+	if retry := d.RowClass.MeaningRetry; retry != nil && slices.ContainsFunc(d.Items, func(item analysis.TableItem) bool {
+		return item.Disposition.NeedsMeaning() && item.Disposition.ReasonCode != code
+	}) {
+		if retry.Stop != "" {
+			return ManualBlock(retry.Stop, "La verifica delle etichette è sospesa. Verifica il catalogo e le autorizzazioni.", "AGENT")
 		}
-		if len(item.Disposition.MeaningOptions) > 0 {
-			missing = missing || slices.ContainsFunc(item.Disposition.MeaningOptions, func(o analysis.CSVMeaningOption) bool { return o.Label == "" })
-			adopt = append(adopt, Object{"ordinal": item.Ordinal, "action": "ADOPT"})
+		next := e.batchCall(analysis.CSVMeaningLookup, "source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, Object{"notBefore": retry.Due.UTC().Format(time.RFC3339Nano), "deadline": retry.Deadline.UTC().Format(time.RFC3339Nano)})
+		next["userMessage"] = "Attendo il catalogo per verificare le etichette delle colonne."
+		return next
+	}
+	limit := analysis.BatchMaxItems
+	short := len(compactLimit) > 0
+	if short {
+		limit = min(limit, max(1, compactLimit[0]))
+	}
+	var rows []analysis.TableItem
+	for _, item := range d.Items {
+		if item.Disposition.ReasonCode == code {
+			item.Disposition = item.Disposition.SafeMeanings()
+			rows = append(rows, item)
+			if len(rows) == limit {
+				break
+			}
+		}
+	}
+	message, count := meaningQuestion(rows, short)
+	var required []int
+	for _, item := range rows[:count] {
+		required = append(required, item.Ordinal)
+		opts := item.Disposition.MeaningOptions
+		if len(opts) > 0 {
+			change := Object{"ordinal": item.Ordinal, "action": "ADOPT"}
+			if len(opts) == 1 {
+				change["assessRef"] = analysis.MeaningHandle(opts[0].AssessRef)
+			}
+			adopt = append(adopt, change)
 		}
 		if item.RemainingAttempts > 0 {
 			search = append(search, Object{"ordinal": item.Ordinal, "action": "REFORMULATE"})
 		}
-		exclude = append(exclude, Object{"ordinal": item.Ordinal, "action": "EXCLUDE"})
-		if len(exclude) == analysis.BatchMaxItems {
-			break
-		}
 	}
-	if len(exclude) == 0 {
+	if count == 0 {
 		return nil
 	}
+	defer csvReviewExit(d.ReviewScope, &next, required...)
 	if e.CommandKey == nil {
 		return BatchBlock(BatchUnavailable)
 	}
 	var options []Object
 	add := func(changes []Object, msg string) {
-		if len(changes) == 0 {
-			return
+		args := Object{"analysisId": d.AnalysisID, "batchId": d.ReviewID, "expectedRevision": d.Revision}
+		if len(changes) > 0 {
+			args["decisions"] = changes
 		}
-		args := Object{"analysisId": d.AnalysisID, "batchId": d.ReviewID, "expectedRevision": d.Revision, "decisions": changes}
 		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
-		options = append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": msg})
+		options = append(options, csvPlanTemplate(args, code, msg))
 	}
-	message := "Confronta disposition.meaningOptions e aggiungi assessRef e reason. Dati del catalogo per colonna"
-	for _, item := range d.Items {
-		for _, o := range item.Disposition.MeaningOptions {
-			label := o.Label
-			if label == "" {
-				label = "etichetta non disponibile"
-			}
-			text := fmt.Sprintf(" [%d] «%s»", item.Ordinal, label)
-			if o.Definition != "" {
-				text += " " + o.Definition
-			}
-			if len([]rune(message+text)) > 390 {
-				message += " …"
-				break
-			}
-			message += text
-		}
-	}
+	// With no offers, leave decisions blank until the person answers.
 	add(adopt, message)
-	add(search, "Nessuno di questi. Inserisci in intent un nuovo termine di 1–3 parole (massimo 256 byte UTF-8) e in reason il motivo.")
-	add(exclude, "Escludi la colonna indicando il motivo in reason.")
-	hint := "Scegli per ogni colonna in dubbio. Combina le decisioni in un solo comando con una motivazione per ciascuna. Se manca il contesto chiedi un chiarimento."
-	if missing {
-		hint += " Se un'etichetta non è al momento disponibile, rileggere la bozza può completarla."
+	hint := "Chiedi una sola conferma. In decisions invia solo le scelte esplicite con reason per colonna. EXCLUDE solo per le colonne nominate dalla persona, mai per silenzio o assenza di proposte. Combina con ADOPT (assessRef da TABLE_DETAIL se manca) o REFORMULATE (intent di 1–3 parole, massimo 256 byte UTF-8)."
+	if !short && len(search) > 0 {
+		add(search, "Per cercare di nuovo inserisci in intent 1–3 parole (massimo 256 byte UTF-8) e in reason il motivo.")
+	}
+	if !short && count == 1 && len(adopt) == 1 {
+		options = append(options, e.csvExcludeOption(d.AnalysisID, d.ReviewID, d.Revision, code, rows[0].Ordinal))
 	}
 	return draftDecision(code, hint, options)
 }

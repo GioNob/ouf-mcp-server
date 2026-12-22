@@ -267,8 +267,13 @@ func runCSVLive(t *testing.T, trace termTrace) {
 						t.Fatal("missing alternative", res.BlockCode)
 					}
 				}
+				option.Meaning = &CSVMeaningText{Label: items[n].Name}
+				res.State.Sources = []TableWorkOption{option}
+				for _, alt := range res.Disposition.Alternatives {
+					res.State.Sources = append(res.State.Sources, TableWorkOption{TermRef: alt.TermRef, RequestID: alt.Origin.RequestID, CandidateID: alt.Origin.CandidateID, Meaning: &CSVMeaningText{Label: "Altra proprietà"}})
+				}
 				items[n].Search = res.State
-				items[n].Disposition = matchingLabel(t, d, items[n].Name, res.Disposition, []TableWorkOption{option})
+				items[n].Disposition = matchingLabel(t, d, items[n].Name, res.Disposition, res.State.Sources)
 				items[n].InvalidCount = new(int64)
 			}
 			items[2].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "Nota tecnica di esportazione"}
@@ -1181,7 +1186,7 @@ func runCSVLive(t *testing.T, trace termTrace) {
 					raw, _ := json.Marshal(liveAssessment(root, props[1], active))
 					item := tableAssessResult(TableWork{ClassRef: root, Start: store.draft.Start, CatalogHash: store.draft.CatalogHash}, TableWorkItem{Ordinal: 1, State: TableWorkState{Options: []TableWorkOption{opt}}}, raw, time.Now())
 					items = store.items
-					items[1].Disposition, items[1].Search = item.Disposition, item.State
+					items[1].Disposition, items[1].Search = matchingLabel(t, store.draft, items[1].Name, item.Disposition, []TableWorkOption{opt}), item.State
 					batch, oldBatch, firstDecision = uuid.NewString(), "", nil
 					approved = false
 					store.draft.Revision++
@@ -1202,6 +1207,7 @@ func runCSVLive(t *testing.T, trace termTrace) {
 					opt := TableWorkOption{TermRef: props[1], RequestID: uuid.NewString(), CandidateID: uuid.NewString()}
 					raw, _ := json.Marshal(liveAssessment(root, props[1], active))
 					items[1].Disposition = tableAssessResult(TableWork{ClassRef: root, Start: store.draft.Start, CatalogHash: store.draft.CatalogHash}, TableWorkItem{Ordinal: 1, State: TableWorkState{Options: []TableWorkOption{opt}}}, raw, time.Now()).Disposition
+					items[1].Disposition = matchingLabel(t, store.draft, items[1].Name, items[1].Disposition, []TableWorkOption{opt})
 					batch = uuid.NewString()
 					store.draft.Revision++
 					cmd = &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: store.draft.Revision, CommandKey: uuid.NewString(), Reading: reading}
