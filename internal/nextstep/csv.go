@@ -767,7 +767,8 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		msg = "I termini sono stati approvati. Controllo il nuovo catalogo e verifico di nuovo le scelte salvate."
 	}
 	var step Object
-	if r.Due.IsZero() && !j.LinkWork() {
+	paused := !r.Due.IsZero()
+	if !paused && !j.Background {
 		// ROW_MODEL resumes saved work within the same draft revision.
 		step = e.batchCall("ANALYSIS_CONTINUE", "source.analysis.read", read, nil)
 		if j.Serial > 0 {
@@ -776,10 +777,14 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 	} else {
 		step = e.ownerPoll(CSVProgress, "source.analysis.read", read, Object{"deadline": end.UTC().Format(time.RFC3339Nano), "notBefore": r.Due.UTC().Format(time.RFC3339Nano)}, []string{"PASS", "HELD", "REJECTED"})
 	}
-	if j.LinkWork() {
+	if j.LinkWork() && paused {
+		msg = fmt.Sprintf("Ricerca sospesa fino al prossimo tentativo. Passaggio salvato %d.", j.Serial)
+	} else if j.LinkWork() && !j.Background {
+		msg = fmt.Sprintf("Passaggio salvato %d. La prossima lettura continuerà la ricerca.", j.Serial)
+	} else if j.LinkWork() {
 		msg += fmt.Sprintf(" Passaggio salvato %d. %s", j.Serial, j.LinkProgress())
 	}
-	if j.ColumnsReady+j.ColumnsLeft > 0 {
+	if j.ColumnsReady+j.ColumnsLeft > 0 && !paused && (!j.LinkWork() || j.Background) {
 		msg += fmt.Sprintf(" Colonne verificate %d, ancora da verificare %d. La pratica non è ferma. Le verifiche concluse sono salvate.", j.ColumnsReady, j.ColumnsLeft)
 	}
 	switch j.Stage {

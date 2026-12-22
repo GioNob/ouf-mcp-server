@@ -445,7 +445,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		return zero, err
 	}
 	defer func() {
-		if result.Terms != nil {
+		if stepErr == nil && result.Terms != nil {
 			result.Terms.countColumns(items)
 			result.Terms.enqueue(ctx, i, s.ID)
 		}

@@ -38,7 +38,7 @@ func (j CSVTerms) linkExpired(now time.Time) bool {
 
 func (j *CSVTerms) endLinkSearch() {
 	j.Due = time.Time{}
-	if j.Stage != "ASSESS" {
+	if j.Stage != "ASSESS" && j.Stage != "PIN" {
 		j.transitionTerms(assessCatalog)
 	}
 	j.transitionTerms(incompleteCatalog)
@@ -75,14 +75,11 @@ func (j CSVTerms) LinkProgress() string {
 
 func (j *CSVTerms) enqueue(ctx context.Context, i orchestration.Identity, id string) bool {
 	q := csvQueue(ctx)
-	if q == nil || !j.LinkWork() {
+	j.Background = false
+	if q == nil || !j.LinkWork() || j.linkExpired(time.Now()) {
 		return false
 	}
-	q.Observe(id, i)
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	p, ok := q.proofs[id]
-	j.Background = ok && BatchAuthorityBinding(p.identity) == BatchAuthorityBinding(i)
+	j.Background = q.observe(id, i, batchCallTime)
 	return j.Background
 }
 
@@ -106,9 +103,6 @@ func (w BatchWorker) runCSVLink(ctx context.Context, q *BatchDecisionAuthorities
 			}
 		}
 	}()
-	if !expiry.After(w.now().Add(batchCallTime)) {
-		return false, nil
-	}
 	store, ok := w.Store.(CSVStore)
 	base, valid := w.Store.(Store)
 	if !ok || !valid || w.Mandates == nil {
@@ -125,15 +119,23 @@ func (w BatchWorker) runCSVLink(ctx context.Context, q *BatchDecisionAuthorities
 		return false, err
 	}
 	j := *d.Terms
+	if !expiry.After(w.now().Add(batchCallTime)) && !j.linkExpired(w.now()) {
+		return false, nil
+	}
 	if gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, Clock: w.now, SavedDue: j.Due}); gate.Action() == orchestration.Wait && !j.linkExpired(w.now()) {
 		next = j.linkWake(gate.Due())
 		return false, nil
 	}
 	c := Coordinator{Store: base, Service: w.Service, Manifest: w.Manifest}
+	var r CSVRevision
 	if err = c.csvLocalAuthority(ctx, i, d.Start); err != nil {
-		return false, err
+		if err == ErrScope || ctx.Err() != nil {
+			return false, err
+		}
+		r, err = c.csvTermsFailure(ctx, i, sum, d, j, err)
+	} else {
+		r, err = c.csvTermsStep(ctx, i, sum, d, items, j, prev)
 	}
-	r, err := c.csvTermsStep(ctx, i, sum, d, items, j, prev)
 	if err == nil && r.Terms != nil && r.Terms.LinkWork() {
 		next = r.Terms.linkWake(maxTime(w.now(), r.Due))
 	}

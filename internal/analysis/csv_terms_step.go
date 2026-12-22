@@ -131,7 +131,7 @@ func (c Coordinator) csvTermsFailure(ctx context.Context, i orchestration.Identi
 			j.transitionTerms(stopTerms)
 			j.Reason = r.Reasons[0]
 		}
-	} else if errors.Is(err, ErrConflict) || errors.Is(err, ErrEpochChanged) || errors.Is(err, ErrProfile) || errors.Is(err, orchestration.ErrAttemptBudget) {
+	} else if j.LinkWork() || errors.Is(err, ErrConflict) || errors.Is(err, ErrEpochChanged) || errors.Is(err, ErrProfile) || errors.Is(err, orchestration.ErrAttemptBudget) {
 		j.transitionTerms(stopTerms)
 		j.Reason = TableErrorCode(err)
 		if errors.Is(err, orchestration.ErrAttemptBudget) {
@@ -175,6 +175,10 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		j.Reason = gate.Code()
 		return persist()
 	}
+	if j.linkExpired(time.Now()) {
+		j.endLinkSearch()
+		return persist()
+	}
 	if f := j.Frontier; f != nil && j.LinkWork() && j.Stage != "PIN" {
 		if f.End.IsZero() {
 			f.End = time.Now().UTC().Add(csvLinkWindow)
@@ -182,7 +186,7 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		if j.Index < 0 || j.Index >= len(items) {
 			return fail(ErrProfile)
 		}
-		if (!j.Command.Reading.requestsLink(items[j.Index]) && !f.DirectOnly) || j.linkExpired(time.Now()) {
+		if !j.Command.Reading.requestsLink(items[j.Index]) && !f.DirectOnly {
 			j.endLinkSearch()
 			return persist()
 		}
@@ -318,7 +322,11 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 			err = j.discoverCatalogRelation(ctx, w, i, sum, d)
 		} else {
 			err = j.catalogSearchStep(d, items[j.Index], func(args csvObject) ([]csvCatalogTerm, error) {
-				return w.csvSearchCatalog(ctx, i, sum, d, args)
+				if !CanonicalUUID(j.Command.CommandKey) {
+					return nil, ErrProfile
+				}
+				key := batchReviewKey(j.Command.CommandKey, Digest([]any{"CSV_CATALOG_SEARCH", s.ID, d.Revision, j.Serial, j.Stage, args}))
+				return w.csvSearchCatalog(ctx, i, sum, d, args, key)
 			})
 		}
 	case querySemantic, reconcileTerm:
@@ -497,16 +505,16 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 	item := items[j.Index]
 	bad := item.Disposition.Preferred != nil && (item.Disposition.Preferred.TermRef == j.Unverifiable ||
 		slices.ContainsFunc(item.Disposition.Preferred.Terms, func(term CSVTerm) bool { return term.SemanticID == j.Unverifiable }))
-	if !j.Command.Reading.requestsLink(item) && item.Disposition.Preferred == nil {
-		j.transitionTerms(noFit)
-		return nil
-	}
 	if j.CatalogDiscovery && (bad || item.Disposition.Preferred == nil && csvCatalogSearchable(d, j.Command.Reading, item)) {
 		j.beginCatalogSearch(d, item, items...)
-		if bad && !j.Command.Reading.requestsLink(item) {
+		if !j.Command.Reading.requestsLink(item) {
 			j.Frontier.DirectOnly = true
 			j.Frontier.Seed = len(j.Frontier.Queries)
 		}
+		return nil
+	}
+	if !j.Command.Reading.requestsLink(item) && item.Disposition.Preferred == nil {
+		j.transitionTerms(noFit)
 		return nil
 	}
 	if options := d.linkedOptions(j.Command.Reading, items[j.Index]); len(options) > 0 {

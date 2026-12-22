@@ -280,7 +280,7 @@ func TestCSVLinkPoll(t *testing.T) {
 	e.Signer, _ = NewSigner(make([]byte, 32))
 	e.Binding = []byte("fixture")
 	id := strings.Repeat("a", 64)
-	j := &analysis.CSVTerms{Stage: "PIN", CatalogDiscovery: true, Serial: 1, ColumnsLeft: 2}
+	j := &analysis.CSVTerms{Stage: "PIN", CatalogDiscovery: true, Serial: 1, ColumnsLeft: 2, Background: true}
 	r := analysis.CSVRevision{State: "CSV_TERMS", Terms: j}
 	_, step := e.CSVNext(id, analysis.CSVPin{}, r, time.Now().Add(time.Hour))
 	if step["action"] != "POLL" || step["tool"] != "ouf.wait" || !strings.Contains(step["userMessage"].(string), "salvato 1") {
@@ -291,10 +291,25 @@ func TestCSVLinkPoll(t *testing.T) {
 	if next["userMessage"] == step["userMessage"] {
 		t.Fatal(next)
 	}
+	j.Background = false
+	_, next = e.CSVNext(id, analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+	if next["action"] != "CALL_TOOL" || next["tool"] != "source.analysis.read" {
+		t.Fatal(next)
+	}
 	j.Stage, j.Reason = "CHANGE", analysis.CSVSearchIncomplete
 	_, next = e.CSVNext(id, analysis.CSVPin{}, r, time.Now().Add(time.Hour))
 	if next["action"] == "POLL" || next["tool"] == "ouf.wait" {
 		t.Fatal(next)
+	}
+}
+
+func TestCSVLinkDenied(t *testing.T) {
+	e := csvTestEngine(t)
+	j := &analysis.CSVTerms{Stage: "HELD", Reason: "MANDATE_REVOKED", Command: analysis.CSVCommand{CommandKey: uuid.NewString()}}
+	r := analysis.CSVRevision{State: "HELD", Terms: j, Reasons: []string{j.Reason}}
+	_, step := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+	if step["action"] != "BLOCKED" || step["reasonCode"] != j.Reason || !strings.Contains(step["userMessage"].(string), "mandato") {
+		t.Fatal(step)
 	}
 }
 
