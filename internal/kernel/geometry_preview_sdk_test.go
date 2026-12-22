@@ -33,6 +33,7 @@ func (g *geometryPreviewGateway) Execute(_ context.Context, req orchestration.Ga
 }
 
 func TestGeoPackageGeometrySDKSubjectAndValidation(t *testing.T) {
+	enableCodelist255(t)
 	gateway := &geometryPreviewGateway{t: t}
 	service := &orchestration.Service{Auth: mandateTestAuth{analysisSDKAuth{}}, Admission: &analysisSDKStore{},
 		Gateway: gateway, RequireDelegation: true, FingerprintKey: make([]byte, 32)}

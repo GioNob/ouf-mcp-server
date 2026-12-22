@@ -57,7 +57,49 @@ func (g worksheetBatchGateway) Execute(_ context.Context, in orchestration.Gatew
 	return g(in)
 }
 
+func TestDisabledFileUnitPreviewDistinctValuesOnlyForSheetsWithBatchDisabled(t *testing.T) {
+	t.Setenv(analysis.FileUnitBatchSetting, "false")
+	for unit, kind := range map[string]string{"table:0": "TABLE", "sheet:1": "SHEET"} {
+		t.Run(unit, func(t *testing.T) {
+			ref := fixtureUnit(unit)
+			const cursor = "opaque-distinct-values-page"
+			gateway := worksheetBatchGateway(func(in orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				return batchDecisionOwnerReply(nextstep.Object{"schema": "ouf.source-unit-profile.v1", "view": "UNIT",
+					"sourceKind": "FILE", "status": "READY", "origin": nextstep.Object{"assetId": unitAsset},
+					"unitRef": unit, "unitKind": kind, "profileId": ref.ProfileID, "profileVersion": ref.Version,
+					"schemaHash": ref.SchemaHash, "columnCount": 1, "offset": 0, "hasMore": false,
+					"columns": []nextstep.Object{{"ordinal": 0, "name": "category", "distinctCount": 2,
+						"distinctValues": []string{"A"}, "distinctValuesComplete": false, "distinctValuesCursor": cursor}}})
+			})
+			service := &orchestration.Service{Auth: analysisSDKAuth{}, Admission: &analysisSDKStore{}, Gateway: gateway,
+				RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+			session := revisionSession(t, service, "ouf.managed-source.preview")
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.file.preview",
+				Arguments: nextstep.Object{"view": "UNIT", "unitRef": unit, "profileId": ref.ProfileID}})
+			if err != nil || result == nil || result.IsError {
+				t.Fatal(result, err)
+			}
+			next := checkNext(t, nextContract(t), result)
+			if next["reasonCode"] != "PLAN_UNIT_DISCOVERY" || next["arguments"].(nextstep.Object)["work"] == nil {
+				t.Fatal("missing legacy unit plan", next)
+			}
+			columns := ownerObject(result)["columns"].([]any)
+			column := columns[0].(nextstep.Object)
+			if unit == "table:0" {
+				if len(column) != 3 || column["distinctCount"] == nil {
+					t.Fatal("unsafe CSV metadata")
+				}
+				return
+			}
+			values, _ := column["distinctValues"].([]any)
+			if column["distinctValuesCursor"] != cursor || column["distinctValuesComplete"] != false || len(values) != 1 || values[0] != "A" {
+				t.Fatal("legacy UNIT projection lost the distinct-values page", column)
+			}
+		})
+	}
+}
 func TestFileUnitPreviewDistinctValuesOnlyForSheetsWithBatchDisabled(t *testing.T) {
+	enableCodelist255(t)
 	t.Setenv(analysis.FileUnitBatchSetting, "false")
 	for unit, kind := range map[string]string{"table:0": "TABLE", "sheet:1": "SHEET"} {
 		t.Run(unit, func(t *testing.T) {
@@ -323,6 +365,7 @@ func TestFileUnitPreviewPlansCompactBatchWithBoundAsset(t *testing.T) {
 }
 
 func TestCSVPreview(t *testing.T) {
+	enableCodelist255(t)
 	for _, cursor := range []string{"", "page"} {
 		t.Setenv(analysis.FileUnitBatchSetting, "true")
 		args, _ := json.Marshal(nextstep.Object{"view": "UNIT", "unitRef": "table:0", "profileId": unitProfile, "distinctValuesCursor": cursor})

@@ -13,6 +13,13 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+type safeBatchProjection struct{}
+
+func freshBatch(result *mcp.CallToolResult) bool {
+	_, ok := result.Meta[batchResultMeta].(safeBatchProjection)
+	return ok
+}
+
 const batchResultMeta = "ouf/internalBatchResult"
 const batchNextMeta = "ouf/internalBatchNext"
 const batchLimitMeta = "ouf/internalBatchLimit"
@@ -54,7 +61,7 @@ func workflowResultWire(next mcp.MethodHandler) mcp.MethodHandler {
 		if err != nil || !ok || out == nil {
 			return result, err
 		}
-		if call, ok := req.(*mcp.CallToolRequest); ok && out.Meta[batchResultMeta] == true {
+		if call, ok := req.(*mcp.CallToolRequest); ok && freshBatch(out) {
 			maximum, _ := out.Meta[batchLimitMeta].(int)
 			delete(out.Meta, batchLimitMeta)
 			delete(out.Meta, batchResultMeta)
@@ -98,7 +105,7 @@ func markBatchResult(result *mcp.CallToolResult) *mcp.CallToolResult {
 	if result.Meta == nil {
 		result.Meta = mcp.Meta{}
 	}
-	result.Meta[batchResultMeta] = true
+	result.Meta[batchResultMeta] = safeBatchProjection{}
 	return result
 }
 

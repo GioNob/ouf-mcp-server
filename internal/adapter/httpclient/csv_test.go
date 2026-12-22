@@ -274,7 +274,11 @@ func TestCSVPrivatePin(t *testing.T) {
 		if n == 2 {
 			path = "source"
 		}
-		if r.Method != "GET" || r.RequestURI != "/api/internal/v2/onboarding/row-model/"+path+"?profileId=712728fc-c3a1-5aa3-b1aa-86233a324f76&profileVersion=1" || r.ContentLength != 0 || r.Header.Get("X-Correlation-ID") != "corr" || r.Header.Get("X-OUF-Delegation") != "proof" || r.Header.Get("Authorization") != "Bearer "+bearer.Load().(string) {
+		suffix := ""
+		if n == 5 {
+			suffix = "&practiceRef=10000000-0000-4000-8000-000000000022&batchId=" + strings.Repeat("c", 64) + "&analysisId=f64c0941-e660-5d24-afb9-3f61f3fae522&expectedRevision=17"
+		}
+		if r.Method != "GET" || r.RequestURI != "/api/internal/v2/onboarding/row-model/"+path+"?profileId=712728fc-c3a1-5aa3-b1aa-86233a324f76&profileVersion=1"+suffix || r.ContentLength != 0 || r.Header.Get("X-Correlation-ID") != "corr" || r.Header.Get("X-OUF-Delegation") != "proof" || r.Header.Get("Authorization") != "Bearer "+bearer.Load().(string) {
 			t.Error("wrong delegated GET")
 		}
 		for _, k := range []string{"Content-Type", "Idempotency-Key", "X-Tool-Attempt-ID", "X-OUF-Source-Api-Receipt"} {
@@ -343,6 +347,12 @@ func TestCSVPrivatePin(t *testing.T) {
 	unavailable.Store(false)
 	if out, err := c.Execute(t.Context(), privateRead(orchestration.RowPin), time.Second); err != nil || out.Status != 200 || grants.Load() != 3 {
 		t.Error("could not resume", err)
+	}
+	typed := privateRead(orchestration.RowPin)
+	typed.CodelistExchange = true
+	typed.Arguments = []byte(`{"profileId":"712728fc-c3a1-5aa3-b1aa-86233a324f76","profileVersion":1,"practiceRef":"10000000-0000-4000-8000-000000000022","batchId":"` + strings.Repeat("c", 64) + `","analysisId":"f64c0941-e660-5d24-afb9-3f61f3fae522","expectedRevision":17}`)
+	if out, e := c.Execute(t.Context(), typed, time.Second); e != nil || out.Status != 200 {
+		t.Error("typed GET", e)
 	}
 	if err := c.EnableCSVPrivate(server.URL, ca, ca, keyFile, "gateway"); err == nil {
 		t.Error("accepted a different workload certificate")

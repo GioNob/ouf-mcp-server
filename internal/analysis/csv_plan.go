@@ -722,10 +722,23 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	usedMaps := map[string]bool{}
 	leaves := make([]csvObject, len(items))
 	detail := b.Pin.FileHash
-	if b.Pin.reduced() {
+	proofs, err := b.readers(src)
+	if err != nil {
+		return out, err
+	}
+	if b.Pin.TypedColumns != nil {
+		detail = proofs.FileHash
+	} else if b.Pin.reduced() {
+		if local {
+			return out, ErrLocalKeyInvalid
+		}
 		detail = b.Pin.ProfileHash
 	}
 	evidence := []csvObject{{"id": "file", "kind": "OBSERVED", "ref": b.Pin.Unit.UnitRef, "detail": detail}}
+	if b.Pin.TypedColumns != nil {
+		evidence = append(evidence, csvObject{"id": readerMarker, "kind": "DECLARED", "ref": readerContract, "detail": b.Pin.TypedColumns.ProofHash})
+	}
+	receipts := map[string]bool{}
 	for n, item := range items {
 		item.Disposition = item.Disposition.SafeMeanings()
 		field := r.Fields[item.Name]
@@ -775,6 +788,20 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		}
 		if c := item.Disposition.Preferred; c != nil && leaf["action"] == "INCLUDE" && len(leaf["evidenceRefs"].([]string)) > 1 {
 			evidence = append(evidence, csvObject{"id": fmt.Sprintf("assessment-%d", n), "kind": "DECLARED", "ref": c.AssessRef, "detail": c.BindingHash})
+		}
+		if b.Pin.reduced() && (leaf["reader"] == "INTEGER_V1" || leaf["reader"] == "DATE_ISO_V1") {
+			assessment := item.Disposition.Preferred
+			if b.Pin.TypedColumns == nil {
+				return out, ErrProfile
+			}
+			if !preview {
+				proof, e := proofs.evidence(n, leaf, assessment)
+				if e != nil || receipts[assessment.AssessRef] {
+					return out, ErrProfile
+				}
+				receipts[assessment.AssessRef] = true
+				evidence = append(evidence, proof)
+			}
 		}
 		if ref, ok := leaf["valueMapRef"].(string); ok {
 			if item.Disposition.Kind != "CODELIST" || maps[ref] != item.Disposition.Preferred.Codelist.ValueMap.RevisionID {
@@ -914,7 +941,8 @@ func validateCSVGraph(m RowModel) error {
 			}
 			for _, k := range keys {
 				field, ok := k.(string)
-				if !ok || fields[field].Action != "INCLUDE" {
+				reader := fields[field].Reader
+				if !ok || fields[field].Action != "INCLUDE" || manifest.CodelistEnabled() && (reader == "INTEGER_V1" || reader == "DATE_ISO_V1") {
 					return ErrProfile
 				}
 			}

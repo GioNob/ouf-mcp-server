@@ -21,6 +21,7 @@ import (
 )
 
 func TestManagedFileDistinctValuesRedaction(t *testing.T) {
+	enableCodelist255(t)
 	const asset = "00000000-0000-4000-8000-000000000001"
 	const job = "00000000-0000-4000-8000-000000000002"
 	const direct = `{"columns":[{"name":"code","distinctValues":["A","a","é"]},{"name":"legacy","distinctValues":2}]}`

@@ -213,6 +213,13 @@ func (c Coordinator) recoverRow(ctx context.Context, i orchestration.Identity, s
 			return p, cmd, 0, ErrKeyReuse
 		}
 	}
+	if mut.Operation == "PROJECT" && len(p.CodelistProposals) > 0 && intent.AdmissionKey != "" && intent.HasAttempt && len(intent.CodelistAbstention) > 0 {
+		refusal, err := abstention(intent.CodelistAbstention, apiFields(p.CodelistProposals, nil))
+		if err != nil {
+			return p, cmd, 0, err
+		}
+		return p, cmd, 0, refusal
+	}
 	var receipt reconcileReply
 	if intent.AdmissionKey != "" && !intent.HasAttempt {
 		// Crash before admission, or a fresh generation after a definitive

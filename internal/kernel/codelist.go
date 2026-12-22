@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -99,17 +100,110 @@ func projectChatText(result *mcp.CallToolResult) {
 func projectCachedChat(result *mcp.CallToolResult) {
 	body := ownerObject(result)
 	if body == nil {
+		result.StructuredContent = nil
 		result.Content = nil
 		return
 	}
 	before, _ := json.Marshal(body)
+	_, fresh := result.Meta[waitProjectionMeta].(safeWaitProjection)
+	delete(result.Meta, waitProjectionMeta)
+	if fresh && !manifest.CodelistEnabled() {
+		return
+	}
 	projectChatPage(body, freshTableDetail(result))
+	// Rebuild cached observations using closed structures, including nested
+	// profile pages. A future field cannot become a channel for examples.
+	if _, wait := body["observation"]; wait {
+		structured, _ := result.StructuredContent.(nextstep.Object)
+		next := structured["next"]
+		if fresh {
+			delete(body, "next")
+		}
+		restrictHistory(body, "wait")
+		if fresh {
+			body["next"] = next
+		}
+	} else if !freshTableDetail(result) && !freshBatch(result) {
+		restrictHistory(body, "page")
+	}
 	after, _ := json.Marshal(body)
 	// Keep typed continuation evidence when only the text needs replacing.
 	if !bytes.Equal(before, after) {
 		result.StructuredContent = body
 	}
 	result.Content = []mcp.Content{&mcp.TextContent{Text: string(after)}}
+}
+
+// Historical JSON does not carry the local producer's Go types. Keep
+// containers and scalars separate so a nested value under a scalar key
+// cannot evade the projection.
+func restrictHistory(obj nextstep.Object, kind string) {
+	const structure = "assetId profileId profileVersion jobId status resultRef errorCode diagnosticCategory format rows recordModel proposalStatus strategy view schemaHash schemaVersion columnCount rowCount nullCount distinctCount offset limit hasMore nextOffset limitsProfile unitRef unitCount layer name field dataType baseType type nullable index ordinal discoveryKind discoveryVersion metadataTruncated kind position required columnName"
+	const status = "analysisId batchId state phase version revision revisionScope observationVersion mode station code retryable count total pending completed failed matched ready blocked matchedPublished candidatesReady noCandidates requestId practiceRef sourceId onboardingVersionId lockVersion receiptRef challengeStatus challengeExpired challengeRenewable humanReviewPending expiresAt reviewUrl publicationRef canonicalType nextCursor cursor notBefore pollAfterSeconds retryAfterSeconds reasonCode nextCommandKey hasMore"
+	scalars := structure + " " + status
+	groups := "origin metadata layers units columns unitProfileRef unitSummary identityProposal diagnostics counts"
+	switch kind {
+	case "wait":
+		scalars = "changed code retryable analysisId"
+		groups = "observation next columns"
+	case "page":
+		groups += " next items tableDraft profileRef summary"
+	case "next":
+		scalars = "contract action reasonCode actor tool userMessage outcome waitRef pollAfterSeconds notBefore expiresAt url"
+		groups = "arguments resumeArguments alternatives"
+	case "arguments", "resumeArguments":
+		scalars = status + " " + structure + " commandKey expectedRevision expectedVersion waitRef"
+		groups = "unitProfileRef"
+	case "diagnostics":
+		scalars = "code column expected actual"
+		groups = ""
+	case "columns":
+		scalars = "ordinal name nativeType dataType inferredType inferredDataType type baseType nullable distinctCount nullCount distinctValueCount distinctValuesCount role dataAccessLabel accessLabel redacted"
+		groups = ""
+	case "origin":
+		scalars = "assetId"
+		groups = ""
+	case "unitProfileRef", "profileRef":
+		scalars = "assetId profileId profileVersion unitRef schemaHash columnCount"
+		groups = ""
+	case "metadata", "layers", "units", "unitSummary", "identityProposal":
+		scalars = structure
+	}
+	fields := strings.Fields(scalars)
+	children := strings.Fields(groups)
+	for key, value := range obj {
+		switch v := value.(type) {
+		case nil:
+			if !slices.Contains(fields, key) && !slices.Contains(children, key) {
+				delete(obj, key)
+			}
+		case bool, string, json.Number, float64:
+			if !slices.Contains(fields, key) {
+				delete(obj, key)
+			}
+		case nextstep.Object:
+			if !slices.Contains(children, key) {
+				delete(obj, key)
+				continue
+			}
+			restrictHistory(v, key)
+		case []any:
+			if !slices.Contains(children, key) {
+				delete(obj, key)
+				continue
+			}
+			list := []any{}
+			for _, raw := range v {
+				if child, ok := raw.(nextstep.Object); ok {
+					restrictHistory(child, key)
+					list = append(list, child)
+				}
+			}
+			obj[key] = list
+		default:
+			delete(obj, key)
+		}
+	}
 }
 
 // Only the local producer can supply this type. Decoded cache entries cannot.
@@ -124,6 +218,11 @@ func freshTableDetail(result *mcp.CallToolResult) bool {
 
 func chatProjection(value any) {
 	projectChatPage(value, false)
+	if body, ok := value.(nextstep.Object); ok {
+		if _, wait := body["observation"]; wait {
+			restrictHistory(body, "wait")
+		}
+	}
 }
 
 func projectChatPage(value any, freshDetail bool) {

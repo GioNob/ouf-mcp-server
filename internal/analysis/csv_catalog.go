@@ -43,7 +43,7 @@ func (c Coordinator) ResumeCSVCatalog(ctx context.Context, i orchestration.Ident
 		err := c.csvAuthority(call, i, d.Start)
 		var pin CSVPin
 		if err == nil {
-			pin, err = c.csvPin(call, i, d.Start.Profile, d.Start.Epoch, sum)
+			pin, err = c.csvPin(call, i, d.Start.Profile, d.Start.Epoch, sum, d.Start)
 			err = propagationDelay(err)
 		}
 		refused := false

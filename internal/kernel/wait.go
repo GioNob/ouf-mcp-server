@@ -213,12 +213,16 @@ func (w *waitService) release(scope string) {
 	}
 }
 
+type safeWaitProjection struct{}
+
+const waitProjectionMeta = "ouf/internalWaitProjection"
+
 func waitResult(changed bool, observation, next nextstep.Object) *mcp.CallToolResult {
 	out := nextstep.Object{"changed": changed, "observation": observation, "next": next}
 	// The structured result is authoritative. Text-only clients can also
 	// consume the same envelope, subject to the serialized result budget.
 	b, _ := json.Marshal(out)
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}, StructuredContent: out}
+	return &mcp.CallToolResult{Meta: mcp.Meta{waitProjectionMeta: safeWaitProjection{}}, Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}, StructuredContent: out}
 }
 
 func waitError(result *mcp.CallToolResult, next nextstep.Object) *mcp.CallToolResult {
@@ -233,7 +237,7 @@ func waitError(result *mcp.CallToolResult, next nextstep.Object) *mcp.CallToolRe
 		}
 	}
 	wire, _ := json.Marshal(body)
-	return &mcp.CallToolResult{IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: string(wire)}}}
+	return &mcp.CallToolResult{Meta: mcp.Meta{waitProjectionMeta: safeWaitProjection{}}, IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: string(wire)}}}
 }
 
 func (s *workflowServer) registerWait(c manifest.Capability) {
@@ -535,7 +539,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			if response.Err != nil || !ok || result == nil {
 				return finish()
 			}
-			batch = batch || result.Meta[batchResultMeta] == true
+			batch = batch || freshBatch(result)
 			body := ownerObject(result)
 			obs := nextstep.Observation(ref.Read, ref.Args, body)
 			if batchStatus {

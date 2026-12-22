@@ -31,13 +31,14 @@ const (
 // The owner deduplicates commandKey. A fresh admission key is allowed only
 // after a typed transient refusal or an authorized negative receipt lookup.
 type SourceAPIIntent struct {
-	Arguments    json.RawMessage
-	AdmissionKey string
-	Deadline     time.Time
-	NotBefore    time.Time
-	Generation   int
-	HasAttempt   bool
-	Recoverable  bool
+	CodelistAbstention []byte
+	Arguments          json.RawMessage
+	AdmissionKey       string
+	Deadline           time.Time
+	NotBefore          time.Time
+	Generation         int
+	HasAttempt         bool
+	Recoverable        bool
 }
 
 var ErrSourceAPIBudget = errors.New("source API command recovery budget exhausted")

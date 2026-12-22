@@ -40,9 +40,6 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 	exchange := len(start.Row.CodelistProposals) > 0
 	if exchange && err == nil {
 		body, err = canonicalCSVArguments(body)
-		if op == orchestration.RowRead {
-			limit = 2 << 20
-		}
 	}
 	if err != nil || len(body) > 65536 {
 		return zero, ErrInvalid
@@ -99,7 +96,7 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 			return zero, err
 		}
 	}
-	if r.Replay && (intent == nil || r.AttemptState != "SUCCEEDED") {
+	if r.Replay && r.Problem == nil && (intent == nil || r.AttemptState != "SUCCEEDED") {
 		return zero, ErrUnavailable
 	}
 	if p := r.Problem; p != nil {

@@ -199,6 +199,12 @@ func DecideAttempt(e AttemptEvent) Decision {
 	// Historical observations may predate normalization at the gateway.
 	if manifest.CodelistEnabled() && (e.Operation == ReadOwner || e.Operation == Propose || e.Operation == OpenCSV) {
 		o := &e.Result.Observation
+		if o.Code == "ANALYSIS_AUTHORIZATION_RESPONSE_INVALID" && o.Status == 502 {
+			o.Code, o.Reason = "ANALYSIS_AUTHORITY_UNAVAILABLE", CredentialWait
+		}
+		if o.Reason == CredentialClockInvalid && (o.Status == 408 || o.Status == 429 || o.Status >= 500 && o.Status < 600) {
+			o.Reason = CredentialWait
+		}
 		if o.Reason == InvalidWindow && (o.Status == 408 || o.Status == 429 || o.Status >= 500 && o.Status < 600 || errors.Is(e.Err, ErrIdempotencyOutcomeUnknown)) {
 			o.Reason = "TRANSIENT_OWNER_WAIT"
 		}

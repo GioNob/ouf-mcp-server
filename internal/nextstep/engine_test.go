@@ -296,7 +296,7 @@ func TestOwnerTransitionsAndTargetArguments(t *testing.T) {
 	t.Run("next only from upload to candidate selection", func(t *testing.T) {
 		tool := "source.file.upload"
 		args := Object{}
-		for _, name := range []string{"uploaded asset", "profile queued", "job has immutable profile", "preview incomplete second column", "durable plan", "planned discovery submitted", "owner requests poll", "discovery candidates", "candidate selection"} {
+		for _, name := range []string{"uploaded asset", "profile queued", "job has immutable profile", "preview incomplete second column", "column cursor exhausted", "durable plan", "planned discovery submitted", "owner requests poll", "discovery candidates", "candidate selection"} {
 			found := false
 			for _, tc := range cases {
 				if tc.Name != name {

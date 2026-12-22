@@ -83,7 +83,7 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	if json.Unmarshal(args, &q) != nil {
 		return nil, analysis.ErrInvalid
 	}
-	if q.DistinctValuesCursor != "" {
+	if manifest.CodelistEnabled() && q.DistinctValuesCursor != "" {
 		return nil, analysis.ErrCursor
 	}
 	if q.View == "GEOMETRY" {
@@ -107,6 +107,15 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	d.UseNumber()
 	if !analysis.ValidEvidenceJSON(body) || json.Unmarshal(body, &meta) != nil || meta.ProfileVersion < 1 || meta.HasMore == nil || d.Decode(&obj) != nil {
 		return nil, analysis.ErrProfile
+	}
+	if !api && manifest.CodelistEnabled() && obj["sourceKind"] == nil && obj["schema"] == nil {
+		obj["sourceKind"] = "FILE"
+		switch q.View {
+		case "UNIT":
+			obj["schema"] = "ouf.source-unit-profile.v1"
+		case "UNITS":
+			obj["schema"] = "ouf.source-unit-inventory.v1"
+		}
 	}
 	origin := unitFields(obj["origin"], "assetId mediaType")
 	asset, _ := origin["assetId"].(string)
@@ -168,6 +177,9 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 		}
 		out["readParameters"] = params
 		field, keys = "columns", "ordinal name nativeType dataType baseType nullable distinctCount role"
+		if !manifest.CodelistEnabled() {
+			field, keys = "columns", "ordinal name nativeType dataType baseType nullable distinctCount distinctValues distinctValuesComplete distinctValuesCursor role"
+		}
 		if csv || params["csv"] != nil {
 			csv = true
 			keys = csvPreviewColumns
@@ -189,12 +201,12 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 		return nil, analysis.ErrProfile
 	}
 
-	if field == "columns" {
+	if field == "columns" && q.DistinctValuesCursor == "" {
 		if meta.Offset == nil || *meta.Offset != q.Offset || len(rows) == 0 || end > meta.ColumnCount || meta.ColumnCount > 1024 || *meta.HasMore != (end < meta.ColumnCount) {
 			return nil, analysis.ErrProfile
 		}
 	}
-	compact := !api && q.View == "UNIT" && analysis.FileBatchUnit(q.UnitRef) && analysis.FileUnitBatchEnabled()
+	compact := !api && q.View == "UNIT" && analysis.FileBatchUnit(q.UnitRef) && analysis.FileUnitBatchEnabled() && q.DistinctValuesCursor == ""
 	if api && manifest.RowModelEnabled() && q.PracticeRef != "" && q.View == "UNIT" {
 		compact = true
 		rows = rows[:min(len(rows), analysis.BatchMaxItems)]
@@ -232,6 +244,11 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 					row[key] = batchTextPrefix(value, 160)
 				}
 			}
+			if !api && !csv {
+				if examples := analysis.PreviewExamples(obj, item.(map[string]any), 5); len(examples) != 0 {
+					row["examples"] = examples
+				}
+			}
 		}
 		rows[i] = row
 	}
@@ -256,7 +273,11 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 				return raw, err
 			}
 			if len(rows) == 1 {
-				if _, ok := out["keys"]; ok {
+				row := rows[0].(map[string]any)
+				_, examples := row["examples"]
+				_, keyDetails := out["keys"]
+				if examples || keyDetails {
+					delete(row, "examples")
 					delete(out, "keys")
 					continue
 				}

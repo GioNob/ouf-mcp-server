@@ -6,6 +6,11 @@ import (
 	"strconv"
 )
 
+// AuthorityTransient uses the private exchange status profile. It does
+// not grant permission to dispatch the protected request.
+func AuthorityTransient(status int) bool {
+	return SourceAPITransient(&Problem{exchange: true, Code: "SOURCE_UNAVAILABLE", Status: status})
+}
 func pendingRowProblem() *Problem {
 	return &Problem{Status: http.StatusServiceUnavailable, Code: "SOURCE_UNAVAILABLE"}
 }
@@ -18,22 +23,25 @@ func pendingRowReceipt(args, body []byte) bool {
 // D-174 normalizes only the private exchange. Owner prose and body clocks
 // cannot turn a temporary outage into a permanent rejection.
 func exchangeResponse(r GatewayResponse) GatewayResponse {
-	if r.CredentialWait {
-		return r
-	}
 	if r.Status == 0 && r.Problem != nil {
 		r.Status = r.Problem.Status
 	}
-	if SourceAPITransient(&Problem{exchange: true, Code: "SOURCE_UNAVAILABLE", Status: r.Status}) {
+	if AuthorityTransient(r.Status) {
 		delay := r.RetryAfter
 		if delay == "" && r.Problem != nil {
 			delay = r.Problem.RetryAfter
 		}
 		if seconds, err := strconv.ParseUint(delay, 10, 63); err != nil || seconds == 0 || seconds > uint64((1<<63-1)/1000000000) {
-			delay = ""
+			if _, dateErr := http.ParseTime(delay); !r.CredentialWait || dateErr != nil {
+				delay = ""
+			}
 		}
 		r.Body = nil
-		r.Problem = &Problem{exchange: true, Status: r.Status, Code: "SOURCE_UNAVAILABLE", RetryAfter: delay}
+		code := "SOURCE_UNAVAILABLE"
+		if r.CredentialWait {
+			code = "ANALYSIS_AUTHORITY_UNAVAILABLE"
+		}
+		r.Problem = &Problem{exchange: true, Status: r.Status, Code: code, RetryAfter: delay}
 		r.RetryAfter = delay
 	} else if r.Status == 422 {
 		r.Problem = &Problem{Status: 422, Code: "CODELIST_ABSTAIN"}

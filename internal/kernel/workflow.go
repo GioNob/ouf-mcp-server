@@ -182,7 +182,7 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 	// Keep the owner manifest pinned, but retire value-bearing input
 	// forms from both tools/list and the validator used for next.
 	schema := tool.InputSchema.(*jsonschema.Schema)
-	if name == "source.file.preview" || name == "semantic.discovery.request" {
+	if manifest.CodelistEnabled() && (name == "source.file.preview" || name == "semantic.discovery.request") {
 		public := *schema
 		public.Properties = maps.Clone(schema.Properties)
 		delete(public.Properties, "distinctValuesCursor")
@@ -295,10 +295,10 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			decoder.UseNumber()
 			_ = decoder.Decode(&args)
 		}
-		if (name == "ouf.wait" || summaryInput(name, args)) && result.StructuredContent != nil {
+		if (name == "ouf.wait" || manifest.CodelistEnabled() && summaryInput(name, args)) && (result.StructuredContent != nil || !result.IsError) {
 			projectCachedChat(result)
 		}
-		batch := batchInput(name, args) || result.Meta[batchResultMeta] == true
+		batch := batchInput(name, args) || freshBatch(result)
 		delete(result.Meta, batchResultMeta)
 		if batch {
 			if name != "ouf.wait" || result.StructuredContent == nil {
@@ -556,14 +556,16 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, args map[string]any, result *mcp.CallToolResult, batch bool) *mcp.CallToolResult {
 	c := t.capability
 	obs := ownerObject(result)
-	if result.IsError && (c.ToolName == "source.file.profile" || c.ToolName == "source.file.preview") {
+	if manifest.CodelistEnabled() && result.IsError && (c.ToolName == "source.file.profile" || c.ToolName == "source.file.preview") {
 		delete(obs, "message")
 		delete(obs, "detail")
 		delete(obs, "error")
 	}
 	freshDetail := freshTableDetail(result)
 	delete(result.Meta, tableProjectionMeta)
-	projectChatPage(obs, freshDetail)
+	if manifest.CodelistEnabled() {
+		projectChatPage(obs, freshDetail)
+	}
 	csvRead := false
 	if manifest.RowModelV2Enabled() && c.ToolName == "source.onboarding.read" && !result.IsError {
 		hash, _ := obs["profileHash"].(string)
@@ -714,7 +716,9 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	if c.ToolName == "ouf.wait" {
 		structured["changed"], structured["observation"] = false, nil
 	}
-	projectChatPage(structured, freshDetail)
+	if manifest.CodelistEnabled() {
+		projectChatPage(structured, freshDetail)
+	}
 	result.StructuredContent = structured
 	if batch {
 		return result
@@ -728,21 +732,25 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		if message == nil {
 			message = nextstep.Object{"code": structured["code"]}
 		}
-		if c.ToolName == "source.file.profile" || c.ToolName == "source.file.preview" {
+		if manifest.CodelistEnabled() && (c.ToolName == "source.file.profile" || c.ToolName == "source.file.preview") {
 			message = structured
 		}
-		chatProjection(message)
+		if manifest.CodelistEnabled() {
+			chatProjection(message)
+		}
 		message["next"] = structured["next"]
 		if key := structured["nextCommandKey"]; key != nil {
 			message["nextCommandKey"] = key
 		}
 		wire, _ := json.Marshal(message)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
-	} else if pickerIssued || conversation || strings.HasPrefix(c.ToolName, "source.file.") || strings.HasPrefix(c.ToolName, "urban.object.") {
+	} else if pickerIssued || conversation || manifest.CodelistEnabled() && (strings.HasPrefix(c.ToolName, "source.file.") || strings.HasPrefix(c.ToolName, "urban.object.")) {
 		body, _ := json.Marshal(structured)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(body)}}
 	}
-	projectChatText(result)
+	if manifest.CodelistEnabled() {
+		projectChatText(result)
+	}
 	out := s.boundedResult(result, t)
 	if out != result && (pickerIssued || conversation) && !result.IsError {
 		compact := *result
@@ -758,13 +766,31 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		// A wave-2 column page can occupy 768 KiB on its own. Keep the
 		// complete structured page when duplicating it as text exceeds the
 		// wire limit. Older, unpaged owner receipts keep their text form.
-		if args["view"] == "UNIT" || args["view"] == "UNITS" || args["view"] == "COLUMNS" {
+		if !manifest.CodelistEnabled() {
+			next := structured["next"].(nextstep.Object)
+			if args["view"] == "UNIT" || args["view"] == "UNITS" || args["distinctValuesCursor"] != nil || next["reasonCode"] == "DISTINCT_VALUES_PAGE" || hasPagedValues(obs) {
+				page := *result
+				page.Content = []mcp.Content{&mcp.TextContent{Text: "La pagina completa dei valori e il passo successivo sono in structuredContent."}}
+				return s.boundedResult(&page, t)
+			}
+		} else if args["view"] == "UNIT" || args["view"] == "UNITS" || args["view"] == "COLUMNS" {
 			page := *result
 			page.Content = []mcp.Content{&mcp.TextContent{Text: "La pagina del profilo e il passo successivo sono in structuredContent."}}
 			return s.boundedResult(&page, t)
 		}
 	}
 	return out
+}
+
+func hasPagedValues(obs nextstep.Object) bool {
+	columns, _ := obs["columns"].([]any)
+	for _, item := range columns {
+		column, _ := item.(nextstep.Object)
+		if _, ok := column["distinctValuesComplete"].(bool); ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Measure the final wire result (including escaping and legacy text) before

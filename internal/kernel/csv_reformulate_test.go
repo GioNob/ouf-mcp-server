@@ -433,6 +433,7 @@ func TestCSVCorrectionSchemas(t *testing.T) {
 }
 
 func TestCSVStoredExamples(t *testing.T) {
+	enableCodelist255(t)
 	s, ctx, i, store := csvSearchFixture(t)
 	for _, label := range []string{"OPEN", "ANONYMOUS", "RESTRICTED", "PERSONAL", ""} {
 		item := analysis.TableItem{AccessLabel: label, Examples: []json.RawMessage{json.RawMessage(`"sample"`)}}

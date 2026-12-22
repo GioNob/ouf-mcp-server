@@ -195,7 +195,7 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 	}
 	w := BatchWorker{Service: c.Service, Manifest: c.Manifest}
 	if watch {
-		pin, err := c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
+		pin, err := c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
 		if err != nil {
 			return fail(err)
 		}
@@ -231,7 +231,7 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 	switch effect {
 	case readPin:
 		var pin CSVPin
-		pin, err = c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
+		pin, err = c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
 		if err != nil {
 			break
 		}

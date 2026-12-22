@@ -3,16 +3,20 @@ package nextstep
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/google/uuid"
 )
 
 const planIntentMessage = "Prima di chiamare source.analysis.plan, usa intentHint per riformulare ogni intent in italiano. Descrivi che cosa rappresenta la colonna senza copiare i valori di esempio."
 const reformulationIntentHint = "Scegli un termine di 1–3 parole. Prova la parola che esprime il concetto, un sinonimo, un concetto più generale o l’equivalente inglese."
 
-// Use structural hints and aggregate counts only.
+// Copy only scalar examples from the owner's filtered distinct list. Never
+// unwrap redaction objects, rows or cursor data.
 func intentHint(page, column Object, name string) Object {
 	hint := Object{"originalName": name}
 	if typ, ok := get(column, nil, "dataType|inferredType|inferredDataType|type").(string); ok && utf8.RuneCountInString(typ) <= 80 {
@@ -24,12 +28,41 @@ func intentHint(page, column Object, name string) Object {
 		switch v := column["distinctValues"].(type) {
 		case json.Number, float64, int:
 			count = v
+		case []any:
+			if analysis.PreviewAllowsExamples(page, column) && column["distinctValuesComplete"] == true && page["offset"] == nil && page["view"] != "COLUMNS" {
+				count = len(v)
+			}
 		}
 	}
 	if n, err := strconv.Atoi(fmt.Sprint(count)); err == nil && n >= 0 {
 		hint["distinctCount"] = n
 	}
-
+	if !analysis.PreviewAllowsExamples(page, column) {
+		return hint
+	}
+	var examples []any
+	values, _ := column["distinctValues"].([]any)
+	for _, value := range values {
+		switch v := value.(type) {
+		case string:
+			marker := strings.ToUpper(strings.Trim(v, " []<>*"))
+			if marker == "" || marker == "REDACTED" || marker == "MASKED" || utf8.RuneCountInString(v) > 256 {
+				continue
+			}
+		case bool, json.Number, float64, int:
+		default:
+			continue
+		}
+		if !slices.ContainsFunc(examples, func(sample any) bool { return sameJSON(sample, value) }) {
+			examples = append(examples, value)
+			if len(examples) == 5 {
+				break
+			}
+		}
+	}
+	if len(examples) > 0 {
+		hint["distinctValues"] = examples
+	}
 	return hint
 }
 

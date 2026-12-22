@@ -6,6 +6,10 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
+	"httpclient.AuthorizationClient.Authorize": `"Retry-After"*2 RetryAfter*2 csvTokenWait`,
+	"analysis.CSVBinding.readers":              `Observed*2`,
+	"kernel.restrictHistory":                   `notBefore*2`,
+	"orchestration.authorizationWait":          `ObserveOwner OwnerObservation*2 RetryAfter*2`,
 	// Proposal field binding and aggregate verification only | TestCodelistV01V16V37
 	"analysis.CSVRevision.proposedFields":  `CSVRevision`,
 	"analysis.CSVRevision.HasProposals":    `CSVRevision`,
@@ -100,7 +104,7 @@ var reviewedConsumers = map[string]string{
 	"httpclient.GatewayClient.Execute":                 `"Retry-After"*2 RetryAfter*8 csvTokenWait tokenFor`,
 	"httpclient.csvTokenWait.Error":                    `csvTokenWait`,
 	"httpclient.ClientCredentialsTokenSource.Token":    `tokenFor`,
-	"httpclient.ClientCredentialsTokenSource.tokenFor": `"Retry-After" csvTokenWait`,
+	"httpclient.ClientCredentialsTokenSource.tokenFor": `"Retry-After"*2 csvTokenWait`,
 
 	// Restore start and seed the first due date | TestPostgresInitialMandateControl
 	"postgres.readBatchStart":                `BatchMandate BatchStart*9 ControlDue control_due`,
@@ -326,9 +330,9 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.openCSVCommand": `Action CSVOpeningWait Call DecideAttempt Observation Result attemptFailure`,
 	"analysis.Coordinator.csvCall":        `Result csvAttempt`,
 	"analysis.Coordinator.csvAttempt":     `Call DecideAttempt Result*3 attemptFailure openCSVCommand`,
-	"analysis.Coordinator.csvPin":         `Observation csvCall`,
+	"analysis.Coordinator.csvPin":         `BatchStart Observation csvCall`,
 	"analysis.csvVersionError":            `Due OwnerObservation`,
-	"analysis.Coordinator.openCSV":        `csvCall*3 csvPin readOwnedProfilePage`,
+	"analysis.Coordinator.openCSV":        `BatchStart csvCall*3 csvPin readOwnedProfilePage`,
 
 	// Revision invariants and local planning | TestCSVKeyRequiresPublishedProperty
 	"analysis.CSVRevision.NewProposal":              `CSVRevision`,
@@ -399,7 +403,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.verified":          `BatchStart CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress":    `CSVRevision`,
-	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*22 DecideAttempt*3 Decision Diagnosis*5 Due*5 Observation*4 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*3 csvAttempt csvCall ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*22 DecideAttempt*4 Decision Diagnosis*5 Due*5 Observation*6 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*3 csvAttempt csvCall ownerDecision verifyTableMapping`,
 
 	// Legacy profile and plan projection | TestAttemptDecisionBoundary
 	"analysis.operationHeld":           `Action*2 Code DecisionFromError`,
@@ -692,7 +696,7 @@ var reviewedConsumers = map[string]string{
 	"orchestration.OwnerDue":                   `"Retry-After"*2 "notBefore" "transportNotBefore"`,
 	"orchestration.AttemptOutcome.Observation": `AttemptOutcome Decision*2 Observation OwnerObservation`,
 	"orchestration.exchangeResponse":           `RetryAfter*4`,
-	"orchestration.Service.Call":               `AttemptOutcome*2 BindFileReview*2 DecideAttempt*2 Decision*5 Diagnosis*2 Dispatch NotBefore*3 Observation*14 ObserveOwner Reconcile*2 Reserve RetryAfter*6 SourceAPIIntent*5 SourceAPIReadBudget Uncertain`,
+	"orchestration.Service.Call":               `AttemptOutcome*2 BindFileReview*2 DecideAttempt*2 Decision*5 Diagnosis*2 Dispatch NotBefore*3 Observation*17 ObserveOwner Reconcile*2 Reserve RetryAfter*6 SourceAPIIntent*5 SourceAPIReadBudget Uncertain`,
 
 	// Independent read and admission budgets | TestSourceAPIReadScheduleIncludesAttemptDuration
 	"orchestration.SourceAPIReadBudget.Error":    `SourceAPIReadBudget`,

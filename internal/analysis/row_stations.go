@@ -3,12 +3,13 @@ package analysis
 import (
 	"context"
 	"encoding/json"
-
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
@@ -498,13 +499,23 @@ func (r RowResult) Items(a RowAction) []map[string]any {
 			}
 		}
 		item := map[string]any{"field": l.Field, "declaration": map[string]any{"type": field["type"], "nullable": field["nullable"]}, "key": slices.Contains(m.Source.Projection.Key, l.Field), "dataAccessLabel": l.DataAccessLabel}
+		if !manifest.CodelistEnabled() {
+			item["declaration"] = field
+		}
 		if a.View == "SEARCH" {
 			item["target"] = l.Target
 		} else {
 			item["primary"] = map[string]any{"target": l.Target, "path": m.path(l.Target), "reader": l.Reader, "action": l.Action, "scope": m.Plan.Grain}
+			if !manifest.CodelistEnabled() {
+				primary := item["primary"].(map[string]any)
+				primary["reason"], primary["accessReason"] = l.Reason, l.AccessReason
+			}
 			item["dependsOn"] = l.DependsOn
 			if a.Alternative >= 0 && a.Alternative < len(l.Alternatives) {
 				alt := map[string]any{"target": l.Alternatives[a.Alternative]["target"]}
+				if !manifest.CodelistEnabled() {
+					alt = maps.Clone(l.Alternatives[a.Alternative])
+				}
 				alt["path"] = m.path(alt["target"].(map[string]any))
 				item["alternative"] = alt
 			}

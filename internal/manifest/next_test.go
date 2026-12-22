@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 
@@ -62,7 +61,7 @@ func TestInputConstraintMatchesPublishedOneOfBranches(t *testing.T) {
 			continue
 		}
 		forms := InputForms(c.InputSchema)
-		if !reflect.DeepEqual(forms, want[c.ToolName]) || !strings.Contains(desc, "Input constraint: "+strings.Join(slices.DeleteFunc(forms, func(s string) bool { return strings.Contains(s, "distinctValuesCursor") }), " or ")+".") {
+		if !reflect.DeepEqual(forms, want[c.ToolName]) || !strings.Contains(desc, "Input constraint: "+strings.Join(forms, " or ")+".") {
 			t.Errorf("%s: %v", c.ToolName, forms)
 		}
 		delete(want, c.ToolName)

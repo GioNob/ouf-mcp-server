@@ -172,6 +172,13 @@ func (r CSVRevision) proposal(s BatchStart) csvObject {
 	// SaveCSV increments the discovery revision exactly once on preparation.
 	// Never take this selector from the current practice or a later draft.
 	if manifest.CodelistEnabled() && hasReaderProofs(r.Basis) {
+		if s.CSV.ReaderRevision != nil {
+			if *s.CSV.ReaderRevision < 0 || *s.CSV.ReaderRevision > 2147483647 {
+				return nil
+			}
+			args["expectedRevision"] = *s.CSV.ReaderRevision
+			return args
+		}
 		if r.DraftRevision < 1 || r.DraftRevision > 1<<31 {
 			return nil
 		}
@@ -320,7 +327,7 @@ func (c Coordinator) checkCSV(ctx context.Context, i orchestration.Identity, s B
 	if err := c.csvAuthority(ctx, i, s); err != nil {
 		return err
 	}
-	pin, err := c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
+	pin, err := c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
 	if err != nil {
 		return err
 	}
@@ -924,7 +931,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	}
 	var changed *CSVPin
 	if prev.State == "VERIFYING" && !s.CSV.Pin.HasColumnAccess() {
-		pin, e := c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
+		pin, e := c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
 		if e != nil {
 			return readFailure(e, orchestration.OwnerObservation{})
 		}
@@ -1001,7 +1008,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if p.HasColumnAccess() && (prev.State == "VERIFYING" || rev.Revision != prev.Revision) {
 			switch rev.State {
 			case "VERIFYING", "PASS", "BLOCKED", "IN_REVIEW", "CHANGES_REQUESTED":
-				pin, e := c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
+				pin, e := c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
 				if e != nil {
 					return readFailure(e, orchestration.OwnerObservation{})
 				}
@@ -1018,7 +1025,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if changed != nil {
 				pin = *changed
 			} else {
-				pin, err = c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
+				pin, err = c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
 			}
 			if err != nil {
 				return readFailure(err, orchestration.OwnerObservation{})
@@ -1490,6 +1497,14 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		query := csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "operation": "PROPOSE", "commandKey": rev.CommandKey, "requestHash": rev.RequestHash}
 		result, e := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowReconcile, query, s.CSV.Pin)
 		if e != nil {
+			// RowCsvPractice.reconcile uses the same 403 for no binding and a
+			// real denial. Retain uncertainty. Only a scoped UNKNOWN can
+			// authorize the original command, never this response.
+			code := result.Observation.Code
+			if result.Observation.Status == 403 && orchestration.SafeDenialReason(code, "") == "" && !errors.Is(e, orchestration.ErrServiceCredential) &&
+				rev.Revision == 1 && rev.HasProposals() && !hasReaderProofs(rev.Basis) {
+				return pause(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule}))
+			}
 			return failure(e, result.Observation)
 		}
 		e = rev.reconcile(s, result.Body)

@@ -332,6 +332,9 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 			payload["rowClass"] = col.Discovery.RowClass
 		}
 
+		if !manifest.CodelistEnabled() && len(col.Discovery.SampleValues) > 0 {
+			payload["sampleValues"] = col.Discovery.SampleValues
+		}
 		args, _ = json.Marshal(payload)
 		admissionKey = job.Fence
 		if job.PreviousFence != "" && !mandated {

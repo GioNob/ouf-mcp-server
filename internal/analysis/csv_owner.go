@@ -136,7 +136,7 @@ func (c Coordinator) csvAttempt(ctx context.Context, i orchestration.Identity, c
 		return zero, ErrInvalid
 	}
 	maxBytes := int64(65536)
-	if op == orchestration.RowRead || op == orchestration.RowReconcile || op == orchestration.RowSource || op == orchestration.RowPin && manifest.CodelistEnabled() {
+	if op == orchestration.RowRead || op == orchestration.RowReconcile || op == orchestration.RowSource || op == orchestration.RowPin && manifest.CodelistEnabled() && len(args) == 2 {
 		maxBytes = 2 << 20
 	}
 	timeout := 3 * time.Second
@@ -187,9 +187,16 @@ func csvVersionError(obs orchestration.OwnerObservation, err error) error {
 	return err
 }
 
-func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Profile, epoch, sum string) (CSVPin, error) {
+func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Profile, epoch, sum string, starts ...BatchStart) (CSVPin, error) {
 	var pin CSVPin
-	res, err := c.csvCall(ctx, i, sum, epoch, pinRead, orchestration.RowPin, map[string]any{"profileId": p.ProfileID, "profileVersion": p.Version})
+	args := csvObject{"profileId": p.ProfileID, "profileVersion": p.Version}
+	typed := len(starts) == 1 && starts[0].CSV != nil && starts[0].CSV.ReaderRevision != nil
+	if typed {
+		for k, v := range starts[0].CSV.readerContext(starts[0].ID) {
+			args[k] = v
+		}
+	}
+	res, err := c.csvCall(ctx, i, sum, epoch, pinRead, orchestration.RowPin, args)
 	if err != nil {
 		return pin, csvVersionError(res.Observation, err)
 	}
@@ -203,12 +210,23 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 		}
 		keys = []string{"tenant", "sourceId", "practiceRef", "assetId", "unitProfileRef", "profileHash", "contracts", "catalog", "generation", "version", "state", "eligibleFrom", "classifications", "extensions"}
 	}
+	if typed {
+		if pin.TypedColumns == nil || pin.TypedColumns.Contract != readerContract || !unitHash.MatchString(pin.TypedColumns.ProofHash) || !pin.reduced() || len(res.Body) > 65536 {
+			return CSVPin{}, ErrProfile
+		}
+		keys = append(keys, "typedColumns")
+	}
 	if pin.AccessPolicyRef != "" {
 		keys = append(keys, "accessPolicyRef")
 	}
 	fields, ok := closedFields(res.Body, keys...)
 	if !ok {
 		return pin, ErrProfile
+	}
+	if typed {
+		if _, ok = closedFields(fields["typedColumns"], "contract", "proofHash"); !ok {
+			return CSVPin{}, ErrProfile
+		}
 	}
 	if _, ok = closedFields(fields["unitProfileRef"], "profileId", "profileVersion", "unitRef", "schemaHash"); !ok {
 		return pin, ErrProfile
@@ -220,6 +238,15 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 }
 func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Profile, epoch, sum string) (*CSVBinding, error) {
 	args := csvCreate(p, i.TenantID)
+	batch := BatchIDForVersion(IdentityScope(i), p, epoch, 1)
+	b := &CSVBinding{}
+	if negotiateReaders() {
+		b.ModelID = csvCommandKey([]any{readerContract, batch, p.unitProfileRef()})
+		b.ReaderRevision = new(int64)
+		args["readerProofsContract"] = readerContract
+		args["batchId"], args["analysisId"], args["expectedRevision"] = batch, b.ModelID, *b.ReaderRevision
+		args["commandKey"] = csvCommandKey([]any{csvOpen, readerContract, args["commandKey"], batch, b.ModelID, *b.ReaderRevision})
+	}
 	result, err := c.csvCall(ctx, i, sum, epoch, csvOpen, 0, args)
 	if err != nil {
 		return nil, err
@@ -239,7 +266,16 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 	}
 	// The pin read is scoped by the immutable owner profile and delegation.
 	// Never allocate a replacement key on an ambiguous create.
-	pin, err := c.csvPin(ctx, i, p, epoch, sum)
+	if b.ReaderRevision != nil {
+		b.Pin.PracticeRef = draft.OnboardingVersionID
+		if !direct && result.ResultID != nil {
+			b.Pin.PracticeRef = result.ResultID.String()
+		}
+		if !CanonicalUUID(b.Pin.PracticeRef) {
+			return nil, ErrConflict
+		}
+	}
+	pin, err := c.csvPin(ctx, i, p, epoch, sum, BatchStart{ID: batch, CSV: b})
 	if err != nil {
 		return nil, err
 	}
@@ -277,7 +313,17 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 	if err != nil {
 		return nil, err
 	}
-	b := &CSVBinding{PracticeVersion: draft.Version, Pin: pin, ModelID: uuid.NewString(), Source: frozen.Body}
+	b.PracticeVersion, b.Pin, b.Source = draft.Version, pin, frozen.Body
+	if b.ReaderRevision != nil {
+		f, ok := closedFields(frozen.Body, "contract", "source", "readerProofs")
+		var contract string
+		if !ok || json.Unmarshal(f["contract"], &contract) != nil || contract != readerContract {
+			return nil, ErrProfile
+		}
+		b.Source, b.ReaderProofs = f["source"], f["readerProofs"]
+	} else {
+		b.ModelID = uuid.NewString()
+	}
 	if err = b.Validate(i.TenantID, page); err != nil {
 		return nil, err
 	}

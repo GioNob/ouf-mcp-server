@@ -49,13 +49,32 @@ func (p RowContracts) contract() string {
 // Never include observations, source rows, mapping entries or private arguments.
 func (m *RowModel) describeLeaf(l RowLeaf, item map[string]any) {
 	leaf := m.LeafByField[l.Field]
-	for _, k := range []string{"verdict", "nativeList", "constructor", "transformations"} {
+	keys := []string{"verdict", "nativeList", "constructor", "transformations"}
+	if !manifest.CodelistEnabled() {
+		keys = append(keys, "codelist", "valueMapRef")
+	}
+	for _, k := range keys {
 		if v, ok := leaf[k]; ok {
 			item[k] = v
 		}
 	}
 	if item["primary"] == nil {
 		item["path"], item["dependsOn"] = m.path(l.Target), l.DependsOn
+	}
+	if !manifest.CodelistEnabled() {
+		if item["primary"] == nil {
+			item["reason"], item["accessReason"] = l.Reason, l.AccessReason
+		}
+		refs, _ := leaf["evidenceRefs"].([]any)
+		evidence := make([]map[string]any, 0, len(refs))
+		for _, ref := range refs {
+			e := m.EvidenceByID[ref.(string)]
+			if e["kind"] == "OBSERVED" {
+				e = map[string]any{"id": e["id"], "kind": e["kind"]}
+			}
+			evidence = append(evidence, e)
+		}
+		item["evidence"] = evidence
 	}
 	if ch := m.Plan.Change; ch != nil {
 		item["requested"] = slices.Contains(ch.Fields, l.Field)

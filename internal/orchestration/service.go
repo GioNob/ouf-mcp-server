@@ -130,6 +130,7 @@ type AdmissionRequest struct {
 	Maximum                                                                         Cost
 }
 type AdmissionDecision struct {
+	CodelistAbstention  []byte
 	SourceAPIRead       *SourceAPIReadBudget
 	Observation         OwnerObservation
 	AdoptionRefusalCode string
@@ -140,6 +141,7 @@ type AdmissionDecision struct {
 	Replay              bool
 }
 type AttemptOutcome struct {
+	CodelistAbstention  []byte
 	SourceAPIRead       *SourceAPIReadBudget
 	legacyObservation   OwnerObservation
 	BatchRoute          string
@@ -394,6 +396,11 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	decision, err := s.Auth.Authorize(ctx, AuthorizationRequest{Identity: in.Identity, Resource: resource, CapabilityID: authorizationCapability, Owner: in.Owner, OperationClass: in.OperationClass})
 	if err != nil {
+		if in.CodelistExchange {
+			if obs, ok := authorizationWait(err); ok {
+				return Result{Observation: obs}, err
+			}
+		}
 		return Result{}, err
 	}
 	if !decision.Allowed || decision.DecisionRef == "" {
@@ -609,7 +616,12 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		return Result{AttemptState: admitted.AttemptState, Observation: admitted.Observation, AttemptID: admitted.AttemptID}, err
 	}
 	if admitted.Replay {
-		return Result{Observation: admitted.Observation, AttemptID: admitted.AttemptID, Replay: true, AttemptState: admitted.AttemptState, ResultID: admitted.ResultID, AdoptionRefusalCode: admitted.AdoptionRefusalCode}, nil
+		result := Result{Observation: admitted.Observation, AttemptID: admitted.AttemptID, Replay: true, AttemptState: admitted.AttemptState, ResultID: admitted.ResultID, AdoptionRefusalCode: admitted.AdoptionRefusalCode}
+		if in.CodelistExchange && admitted.AttemptState == "FAILED" && admitted.Observation.Status == 422 && admitted.Observation.Code == "CODELIST_ABSTAIN" {
+			result.Problem = &Problem{Status: 422, Code: "CODELIST_ABSTAIN"}
+			result.Body = aggregateReceipt(admitted.CodelistAbstention, in.Arguments)
+		}
+		return result, nil
 	}
 	if in.LookupOnly {
 		return Result{}, ErrAttemptNotFound
@@ -810,6 +822,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if outcome.Success {
 		outcome.ColumnDecision = choice
 		outcome.ResultID = replayResultID(in, response.Body)
+	}
+	if callErr == nil && in.CodelistExchange && (in.RowOperation == RowPropose || in.RowOperation == RowProject) && response.Status == 422 {
+		outcome.CodelistAbstention = aggregateReceipt(response.Body, in.Arguments)
 	}
 	if err := s.Admission.Reconcile(finishCtx, admitted.AttemptID, actual, outcome); err != nil {
 		return Result{Observation: observation, AttemptID: admitted.AttemptID}, err

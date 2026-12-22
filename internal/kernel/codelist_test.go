@@ -10,7 +10,14 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 )
 
+func enableCodelist255(t *testing.T) {
+	t.Helper()
+	t.Setenv("OUF_ANALYSIS_ROW_MODEL_ENABLED", "true")
+	t.Setenv("OUF_ANALYSIS_ROW_MODEL_V2_ENABLED", "true")
+	t.Setenv("OUF_MCP_CODELIST_V1_ENABLED", "true")
+}
 func TestCodelistV34V35(t *testing.T) {
+	enableCodelist255(t)
 	const private = "ZZ_PRIVATE_173"
 	sample := json.RawMessage(`"ZZ_PRIVATE_173"`)
 	item := analysis.TableItem{Name: "f1", Examples: []json.RawMessage{sample}, EvidenceRefs: []string{private},

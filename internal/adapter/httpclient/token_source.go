@@ -176,9 +176,12 @@ func (s *ClientCredentialsTokenSource) tokenFor(ctx context.Context, identity or
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		switch res.StatusCode {
-		case http.StatusTooManyRequests, http.StatusRequestTimeout, http.StatusServiceUnavailable:
-			return "", &csvTokenWait{res.StatusCode, res.Header.Get("Retry-After")}
+		if res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusRequestTimeout || res.StatusCode >= 500 && res.StatusCode < 600 {
+			delay := ""
+			if len(res.Header.Values("Retry-After")) == 1 {
+				delay = res.Header.Get("Retry-After")
+			}
+			return "", &csvTokenWait{res.StatusCode, delay}
 		}
 		return "", credentialRejection{res.StatusCode}
 	}

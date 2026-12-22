@@ -1,7 +1,7 @@
 {
   "version": "ouf.codelist-exchange.v1",
   "files": {
-    "CONTRATTO.md": "sha256:9ac4c74ebfffca36182f60f16ac293850d00ca8aeb9d217b62e5222581523438",
+    "CONTRATTO.md": "sha256:6cc681e44bb51a7eaedfcd91b23f217dc8ff6d58113f40f61adcbfc8dc0999f4",
     "exchange.schema.json": "sha256:6e0c3392aeec666127a1a70b5d98f540d6d0c648756de72d56082c94a00887d2",
     "routes.json": "sha256:c3a9478d34bd85d91be553f9e122d771cc523baf3c7cb767a2ca4a73b0f5abf5",
     "vectors.json": "sha256:775441c3bc333ca4f51f9fa6d481e6e40998b747518f042bae7e7b62eca2e068",

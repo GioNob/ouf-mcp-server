@@ -294,7 +294,9 @@ func testFileBatchSchools(t *testing.T, labeled bool) {
 			t.Fatalf("verified header missing for column %d", ordinal)
 		}
 		var want []string
-
+		if labeled && ordinal < 2 {
+			want = []string{"esempio_0", "esempio_1", "esempio_2", "esempio_3", "esempio_4"}
+		}
 		if !reflect.DeepEqual(got.SampleValues, want) {
 			t.Fatalf("unexpected samples for column %d: %v", ordinal, got.SampleValues)
 		}

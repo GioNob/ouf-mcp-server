@@ -16,6 +16,7 @@ import (
 const CSVMaxColumns = 512
 
 type CSVPin struct {
+	TypedColumns    *readerPin        `json:"typedColumns,omitempty"`
 	Extensions      []string          `json:"extensions,omitempty"`
 	AccessPolicyRef string            `json:"accessPolicyRef,omitempty"`
 	Tenant          string            `json:"tenant"`
@@ -39,6 +40,8 @@ type CSVPin struct {
 // Only the canonical source is retained. Neither a sample nor a user supplied
 // summary can prove the counts or the file behind the owner's pin.
 type CSVBinding struct {
+	ReaderProofs    json.RawMessage `json:"readerProofs,omitempty"`
+	ReaderRevision  *int64          `json:"readerRevision,omitempty"`
 	PracticeVersion int64           `json:"practiceVersion"`
 	Pin             CSVPin          `json:"pin"`
 	ModelID         string          `json:"analysisId"`
@@ -112,20 +115,26 @@ func (b CSVBinding) Validate(tenant string, p Profile) error {
 	if err != nil || json.Unmarshal(b.Source, &obj) != nil || schema.Validate(obj) != nil || json.Unmarshal(b.Source, &src) != nil {
 		return ErrProfile
 	}
-	doc := previewObject(b.Source)
 	// profileHash covers the owner's complete source, including private
-	// frequencies and column descriptions. PIN_CHAT binds the reduced
-	// projection to the native schema hash of the same unit.
-	schemaHash := pin.Unit.SchemaHash
+	// frequencies and column descriptions. Its projection hash and the
+	// native unit hash cover different material. Only compare like with like.
+	if !unitHash.MatchString(src.SchemaHash) || src.UnitProfileRef != pin.Unit || src.SourceID != pin.SourceID || src.Mode != "CSV" || src.Observed.FileHash != pin.FileHash {
+		return ErrProfile
+	}
 	if !pin.reduced() {
+		doc := previewObject(b.Source)
 		hash, err := rowHash(doc)
 		if err != nil || hash != pin.ProfileHash {
 			return ErrProfile
 		}
-		schemaHash, err = rowHash(map[string]any{"schemaVersion": doc["schemaVersion"], "projection": doc["projection"]})
+		schemaHash, err := rowHash(map[string]any{"schemaVersion": doc["schemaVersion"], "projection": doc["projection"]})
+		if err != nil || src.SchemaHash != schemaHash {
+			return ErrProfile
+		}
+
 	}
-	if err != nil || src.SchemaHash != schemaHash || src.UnitProfileRef != pin.Unit || src.SourceID != pin.SourceID || src.Mode != "CSV" || src.Observed.FileHash != pin.FileHash {
-		return ErrProfile
+	if _, err = b.readers(src); err != nil {
+		return err
 	}
 	n := len(src.Projection.Header)
 	if n > CSVMaxColumns {

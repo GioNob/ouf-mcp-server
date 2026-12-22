@@ -54,9 +54,11 @@ func (s *Store) SourceAPIIntent(ctx context.Context, i orchestration.Identity, k
 		 and a.capability_id='ouf.source.api.prepare' and a.idempotency_key=intent.admission_key::text
 		 and ((a.state='RUNNING' and a.outcome_code='SOURCE_API_RECEIPT_REQUIRED') or a.state='UNRESOLVED' or (a.state='FAILED' and a.outcome_code in
 		 ('ONB_API_SOURCE_UNAVAILABLE','SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED','SOURCE_API_RECEIPT_ABSENT','DISPATCH_NOT_STARTED')))),
+		(select a.codelist_abstention from ouf_mcp.tool_attempt a where a.service_principal_id=$1 and a.principal_id=$2 and a.tenant_id=$3
+		 and a.capability_id='ouf.source.api.prepare' and a.idempotency_key=intent.admission_key::text and a.state='FAILED' and a.owner_status=422),
 		($5::jsonb is null or arguments=$5::jsonb) from ouf_mcp.source_api_intent intent
 		where service_principal_id=$1 and principal_id=$2 and tenant_id=$3 and command_key=$4`,
-		append(scope, args)...).Scan(&out.Arguments, &out.AdmissionKey, &out.Deadline, &out.NotBefore, &out.Generation, &out.HasAttempt, &out.Recoverable, &matches)
+		append(scope, args)...).Scan(&out.Arguments, &out.AdmissionKey, &out.Deadline, &out.NotBefore, &out.Generation, &out.HasAttempt, &out.Recoverable, &out.CodelistAbstention, &matches)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, nil
 	}

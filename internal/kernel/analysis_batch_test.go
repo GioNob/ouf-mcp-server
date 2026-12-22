@@ -274,7 +274,114 @@ func assertBatchWire(t *testing.T, contract *jsonschema.Resolved, result *mcp.Ca
 	return ownerObject(result)
 }
 
+func TestDisabledPackBatchOfferKeepsFirstExampleWhenSecondDoesNotFit(t *testing.T) {
+	s := &workflowServer{key: make([]byte, 32)}
+	engine := nextstep.Engine{}
+	scope := analysis.Scope{Service: "test", Principal: "user", Tenant: "tenant"}
+	expires := time.Now().Add(time.Minute).Unix()
+	first := json.RawMessage(`"via Roma 1"`)
+	second, err := json.Marshal(strings.Repeat("<", 256))
+	if err != nil {
+		t.Fatal(err)
+	}
+	label := strings.Repeat("x", 5800)
+	full := analysis.BatchOffer{
+		ID: "11111111-1111-4111-8111-111111111111", AnalysisID: strings.Repeat("a", 64),
+		Items: []analysis.BatchOfferItem{{Item: analysis.BatchItem{
+			Name: "Address", Intent: "address", Attempt: 1, RemainingAttempts: 7,
+			RequestID: "22222222-2222-4222-8222-222222222222", CandidateCount: 1,
+			BatchColumnMetadata: analysis.BatchColumnMetadata{
+				DataType: "string",
+				Examples: []json.RawMessage{first, second},
+			},
+			Candidates: []analysis.BatchCandidate{{
+				ID: "33333333-3333-4333-8333-333333333333", Label: label, Term: "urn:example:address", Score: 0.9,
+			}},
+			Allowed: []string{"ADOPT", "REFORMULATE", "EXCLUDE", "PROPOSE"},
+		}}},
+	}
+	wireSize := func(offer analysis.BatchOffer) int {
+		t.Helper()
+		body, next := s.batchOfferBody(engine, scope, offer, expires)
+		body["next"] = next
+		wire, err := json.Marshal(nextstep.Object{
+			"_meta":             mcp.Meta{mcp.MetaKeyServerInfo: &mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}},
+			"content":           []mcp.Content{&mcp.TextContent{Text: batchResultText}},
+			"structuredContent": body,
+			"resultType":        "complete",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(wire)
+	}
+	if size := wireSize(full); size <= analysis.BatchMaxResultBytes {
+		t.Fatalf("fixture unexpectedly fits with both examples: %d bytes", size)
+	}
+	packed, err := s.packBatchOffer(engine, scope, full, expires)
+	if err != nil || len(packed) != 1 {
+		t.Fatalf("pack batch offer: items=%d err=%v", len(packed), err)
+	}
+	item := packed[0].Item
+	if len(item.Examples) != 1 || !bytes.Equal(item.Examples[0], first) || item.Candidates[0].Label != label {
+		t.Fatalf("unexpected packed examples or candidate label: examples=%d labelBytes=%d", len(item.Examples), len(item.Candidates[0].Label))
+	}
+	if pos, more := batchColumnStart(item); !more || pos != (batchColumnPosition{kind: batchExampleDetail, index: 1}) {
+		t.Fatalf("continuation did not point to the omitted example: %+v, %t", pos, more)
+	}
+	full.Items = packed
+	if size := wireSize(full); size > analysis.BatchMaxResultBytes {
+		t.Fatalf("packed result exceeds the batch budget: %d bytes", size)
+	}
+}
+
+func TestDisabledPackBatchOfferUsesSpaceReleasedByExampleCursor(t *testing.T) {
+	server := &workflowServer{key: make([]byte, 32)}
+	scope := analysis.Scope{Service: "s", Principal: "p", Tenant: "t"}
+	expires := time.Now().Add(time.Hour).Unix()
+	engine := nextstep.Engine{CommandKey: func(string, nextstep.Object, nextstep.Object, nextstep.Object) string {
+		return "11111111-1111-4111-8111-111111111111"
+	}}
+	long, _ := json.Marshal(strings.Repeat("&", 40))
+	offer := analysis.BatchOffer{AnalysisID: strings.Repeat("a", 64), ID: "22222222-2222-4222-8222-222222222222",
+		Items: []analysis.BatchOfferItem{{Item: analysis.BatchItem{
+			Name: "Address", Intent: "address", Attempt: 1, RemainingAttempts: 7,
+			RequestID: "33333333-3333-4333-8333-333333333333", CandidateCount: 1,
+			Allowed:             []string{"ADOPT", "REFORMULATE", "EXCLUDE", "PROPOSE"},
+			BatchColumnMetadata: analysis.BatchColumnMetadata{DataType: "string", Examples: []json.RawMessage{long, json.RawMessage(`"ok"`)}},
+			Candidates:          []analysis.BatchCandidate{{ID: "44444444-4444-4444-8444-444444444444", Label: "label", Term: "urn:item", Score: 0.8}},
+		}}}}
+	item := &offer.Items[0].Item
+	all := item.Examples
+	fits := func() bool {
+		body, next := server.batchOfferBody(engine, scope, offer, expires)
+		return batchFits(body, next)
+	}
+	for labelSize := 900; labelSize <= 1300; labelSize++ {
+		item.Candidates[0].Label = strings.Repeat("&", labelSize)
+		item.Examples, item.TruncatedFields = all, nil
+		if !fits() {
+			continue
+		}
+		item.Examples, item.TruncatedFields = all[:1], []string{"examples"}
+		if fits() {
+			continue
+		}
+		item.Examples = all[:0]
+		if !fits() {
+			continue
+		}
+		item.Examples, item.TruncatedFields = all, nil
+		packed, err := server.packBatchOffer(engine, scope, offer, expires)
+		if err != nil || len(packed) != 1 || len(packed[0].Item.Examples) != 2 {
+			t.Fatalf("the released cursor budget did not fit both examples: %v %v", len(packed), err)
+		}
+		return
+	}
+	t.Fatal("failed to find the cursor boundary")
+}
 func TestPackBatchOfferOmitsAllExamples(t *testing.T) {
+	enableCodelist255(t)
 	s := &workflowServer{key: make([]byte, 32)}
 	engine := nextstep.Engine{}
 	scope := analysis.Scope{Service: "test", Principal: "user", Tenant: "tenant"}
@@ -334,6 +441,7 @@ func TestPackBatchOfferOmitsAllExamples(t *testing.T) {
 }
 
 func TestBatchNoHistoricalExampleCursor(t *testing.T) {
+	enableCodelist255(t)
 	item := analysis.BatchItem{TruncatedFields: []string{"examples"}}
 	if _, more := batchColumnStart(item); more {
 		t.Fatal("example cursor")

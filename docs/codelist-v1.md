@@ -2,13 +2,15 @@
 
 ## Attivazione
 
-Applicare la migrazione 035 prima della nuova versione. La migrazione aggiorna le offerte con esempi o riferimenti a pagine di esempi. Mantiene ordine, appartenenza al lotto, revisione, checkpoint e budget. I metadati storici privati restano nella persistenza e vengono filtrati anche quando si riprende una chat. Un vecchio cursore per un esempio non dà accesso al dato.
+Applicare le migrazioni fino alla 036 prima della nuova versione. La 035 ha rimosso gli esempi dalle offerte già migrate. Spegnere la funzione non ricrea quei dati. La 036 conserva il rifiuto aggregato e validato insieme al tentativo fallito. Non recupera il corpo dei vecchi 422 già persi.
 
-La proiezione sicura è sempre attiva. Le nuove proposte richiedono `OUF_MCP_CODELIST_V1_ENABLED=true` insieme a `OUF_ANALYSIS_ROW_MODEL_ENABLED=true` e `OUF_ANALYSIS_ROW_MODEL_V2_ENABLED=true`. Il valore predefinito è false. La chiave locale mantiene il proprio accordo e interruttore. Abilitare in prova dopo la verifica di compatibilità con Onboarding. La disattivazione ferma i nuovi invii senza riaprire gli esempi o trasformare i lettori installati. La riconciliazione di un esito incerto usa la richiesta salvata.
+Per attivare i vocabolari impostare `OUF_MCP_CODELIST_V1_ENABLED=true`, `OUF_ANALYSIS_ROW_MODEL_ENABLED=true` e `OUF_ANALYSIS_ROW_MODEL_V2_ENABLED=true`. A funzione spenta tornano gli strumenti e le proiezioni di 248, compresi gli esempi ammessi da quel ramo. Le risposte storiche di attesa passano per una selezione strutturale. Le proposte salvate richiedono la configurazione originaria per proseguire.
+
+Per lettori misti e chiavi locali su pin ridotto impostare anche `OUF_MCP_CSV_READER_PROOFS_V1_ENABLED=true` e abilitare `ouf.onboarding.row-model.csv-reader-proofs-v1` in Onboarding prima di OPEN. La chiave locale conserva il proprio interruttore e la politica di accesso per colonna.
 
 ## Scambio con Onboarding da qualificare
 
-Il contratto congelato in `contracts/ouf.codelist.v1` proviene da `ouf-source-onboarding` a `344b292`. I test controllano le impronte del manifesto e l'identità delle copie incorporate degli schemi proposal e summary. La busta di trasporto seguente è una scelta locale per i test sintetici. Il contratto comune definisce i due documenti interni.
+I test usano gli scambi congelati in `contracts/ouf.codelist-exchange.v1` e le proiezioni del codice Onboarding a `ca11071`. Le varianti con prove dei lettori richiedono la verifica congiunta di Gateway e Onboarding.
 
 1. Con `CSV_PLAN_REQUIRED`, il chatbot usa `source.analysis.decide`, `rowAction=PROPOSE` e `csvPlan.fields[nome].codelist` con un documento `ouf.codelist.proposal.v1`. Il nome deve coincidere con il campo. Le dipendenze identificano le eventuali colonne di descrizione e data. Una classificazione preesistente non è richiesta.
 2. MCP lega l'ipotesi alla foglia CONCEPT del comando CSV, con lettore VALUE_MAP_V2 e senza verdetto o riferimento a una mappa finale. L'impronta della base comprende l'ipotesi. La validazione strutturale locale usa una copia temporanea. La classificazione e la verifica delle osservazioni competono ai servizi proprietari.

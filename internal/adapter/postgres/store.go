@@ -210,11 +210,12 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 		var state, outcomeCode string
 		var resultID *uuid.UUID
 		var obs orchestration.OwnerObservation
+		var abstention []byte
 		var due *time.Time
 		var admittedAt time.Time
 		if err = tx.QueryRow(ctx, `select state,replay_result_id,coalesce(outcome_code,''),owner_due,
-			case when state='FAILED' and dispatch_state='NOT_DISPATCHED' then 'NOT_DISPATCHED' else owner_due_reason end,owner_code,owner_status,admitted_at
-			from ouf_mcp.tool_attempt where attempt_id=$1`, existingID).Scan(&state, &resultID, &outcomeCode, &due, &obs.Reason, &obs.Code, &obs.Status, &admittedAt); err != nil {
+			case when state='FAILED' and dispatch_state='NOT_DISPATCHED' then 'NOT_DISPATCHED' else owner_due_reason end,owner_code,owner_status,admitted_at,codelist_abstention
+			from ouf_mcp.tool_attempt where attempt_id=$1`, existingID).Scan(&state, &resultID, &outcomeCode, &due, &obs.Reason, &obs.Code, &obs.Status, &admittedAt, &abstention); err != nil {
 			return orchestration.AdmissionDecision{}, err
 		}
 		if in.CapabilityID == "ouf.managed-source.onboarding.create" || in.CapabilityID == "ouf.semantic.discovery.assess" || in.CapabilityID == "ouf.semantic.discovery.adopt" {
@@ -233,7 +234,7 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 		if in.Reprocessing != nil {
 			return s.reserveSemanticReprocessing(ctx, tx, in, existingID)
 		}
-		replay := orchestration.AdmissionDecision{Observation: obs, AttemptID: existingID, Replay: true, AttemptState: state, ResultID: resultID}
+		replay := orchestration.AdmissionDecision{CodelistAbstention: abstention, Observation: obs, AttemptID: existingID, Replay: true, AttemptState: state, ResultID: resultID}
 		// A predecessor could save the successful command while its column
 		// was still blocked on the empty page. The matching request hash
 		// above proves the replay carries the original mapping fields.
@@ -428,12 +429,12 @@ func (s *Store) Reconcile(ctx context.Context, id uuid.UUID, actual orchestratio
 		_, err = tx.Exec(ctx, `update ouf_mcp.budget_reservation set state='RECONCILED',actual_tool_calls=$2,actual_result_bytes=$3,actual_distinct_objects=$4,reconciled_at=transaction_timestamp() where attempt_id=$1`, id, actual.ToolCalls, actual.ResultBytes, actual.DistinctObjects)
 	}
 	if err == nil {
-		_, err = tx.Exec(ctx, `update ouf_mcp.tool_attempt set state=$2,dispatch_state='ACKNOWLEDGED',backend_request_id=coalesce(backend_request_id,$3),replay_result_id=$4,
+		_, err = tx.Exec(ctx, `update ouf_mcp.tool_attempt set state=$2,dispatch_state='ACKNOWLEDGED',backend_request_id=coalesce(backend_request_id,$3),replay_result_id=$4,codelist_abstention=$7,
 			outcome_code=case when capability_id like 'ouf.source.api.%' then
 				case when $5::text in ('ONB_API_SOURCE_UNAVAILABLE','SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED','SOURCE_API_RECEIPT_ABSENT','SUCCEEDED')
 					then $5 else 'OWNER_REQUEST_REJECTED' end
 				else coalesce(nullif($6, ''),outcome_code) end,
-			lease_until=null,completed_at=transaction_timestamp(),lock_version=lock_version+1 where attempt_id=$1`, id, final, outcome.BackendRequestID, outcome.ResultID, outcome.Code, outcome.AdoptionRefusalCode)
+			lease_until=null,completed_at=transaction_timestamp(),lock_version=lock_version+1 where attempt_id=$1`, id, final, outcome.BackendRequestID, outcome.ResultID, outcome.Code, outcome.AdoptionRefusalCode, outcome.CodelistAbstention)
 	}
 	if err != nil {
 		return err

@@ -49,6 +49,10 @@ func (c *AuthorizationClient) Authorize(ctx context.Context, in orchestration.Au
 	}
 	token, e := c.TokenSource.Token(ctx)
 	if e != nil {
+		var wait *csvTokenWait
+		if errors.As(e, &wait) {
+			return orchestration.AuthorizationDecision{}, &orchestration.AuthorityUnavailable{RetryAfter: wait.retryAfter}
+		}
 		return orchestration.AuthorizationDecision{}, e
 	}
 	headers(req, token, "", "", "")
@@ -57,10 +61,29 @@ func (c *AuthorizationClient) Authorize(ctx context.Context, in orchestration.Au
 		return orchestration.AuthorizationDecision{}, e
 	}
 	defer res.Body.Close()
+	unavailable := &orchestration.AuthorityUnavailable{}
+	if len(res.Header.Values("Retry-After")) == 1 {
+		unavailable.RetryAfter = res.Header.Get("Retry-After")
+	}
+	if orchestration.AuthorityTransient(res.StatusCode) {
+		return orchestration.AuthorizationDecision{}, unavailable
+	}
 	if res.StatusCode/100 != 2 {
 		return orchestration.AuthorizationDecision{}, errors.New("authorization service denied request")
 	}
 	var out orchestration.AuthorizationDecision
+	if manifest.CodelistEnabled() && (in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" || in.CapabilityID == "ouf.managed-source.onboarding.create" || in.CapabilityID == "ouf.managed-source.onboarding.read" || in.CapabilityID == "ouf.managed-source.preview") {
+		// A missing decision is different from a valid, explicit refusal.
+		raw, err := io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
+		if err != nil {
+			return out, err
+		}
+		var wire struct{ Allowed *bool }
+		if len(raw) > 64<<10 || !analysis.ValidEvidenceJSON(raw) || json.Unmarshal(raw, &wire) != nil || wire.Allowed == nil || json.Unmarshal(raw, &out) != nil || out.Allowed && strings.TrimSpace(out.DecisionRef) == "" {
+			return orchestration.AuthorizationDecision{}, unavailable
+		}
+		return out, nil
+	}
 	e = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&out)
 	return out, e
 }
@@ -185,6 +208,9 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		body = append(body, '}')
 	} else {
 		body, _ = json.Marshal(in)
+	}
+	if in.CodelistExchange && in.CapabilityID == "ouf.managed-source.onboarding.create" && len(body) > 65536 {
+		return orchestration.GatewayResponse{}, orchestration.ErrResultLimit
 	}
 	if in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" {
 		var review struct{ RowModelBinding json.RawMessage }
@@ -332,11 +358,13 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		case orchestration.RowPin, orchestration.RowSource:
 
 			var q struct {
-				ProfileID      string
-				ProfileVersion int
+				ProfileID                        string
+				ProfileVersion                   int
+				PracticeRef, BatchID, AnalysisID string
+				ExpectedRevision                 *int32
 			}
 			var fields map[string]json.RawMessage
-			if !analysis.ValidEvidenceJSON(in.Arguments) || json.Unmarshal(in.Arguments, &fields) != nil || len(fields) != 2 || fields["profileId"] == nil || fields["profileVersion"] == nil || json.Unmarshal(in.Arguments, &q) != nil || !analysis.CanonicalUUID(q.ProfileID) || q.ProfileVersion < 1 || q.ProfileVersion > 2147483647 {
+			if !analysis.ValidEvidenceJSON(in.Arguments) || json.Unmarshal(in.Arguments, &fields) != nil || len(fields) != 2 && len(fields) != 6 || fields["profileId"] == nil || fields["profileVersion"] == nil || json.Unmarshal(in.Arguments, &q) != nil || !analysis.CanonicalUUID(q.ProfileID) || q.ProfileVersion < 1 || q.ProfileVersion > 2147483647 {
 				return orchestration.GatewayResponse{}, analysis.ErrInvalid
 			}
 			endpoint.Path = root + "pin"
@@ -344,6 +372,15 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 				endpoint.Path = root + "source"
 			}
 			endpoint.RawQuery = url.Values{"profileId": {q.ProfileID}, "profileVersion": {fmt.Sprint(q.ProfileVersion)}}.Encode()
+			if len(fields) == 6 {
+				if !in.CodelistExchange || in.RowOperation != orchestration.RowPin || fields["practiceRef"] == nil || fields["batchId"] == nil || fields["analysisId"] == nil || fields["expectedRevision"] == nil || !analysis.CanonicalUUID(q.PracticeRef) || !analysis.CanonicalUUID(q.AnalysisID) || !analysis.ValidBatchHash(q.BatchID) || q.ExpectedRevision == nil || *q.ExpectedRevision < 0 {
+					return orchestration.GatewayResponse{}, analysis.ErrInvalid
+				}
+				endpoint.RawQuery += fmt.Sprintf("&practiceRef=%s&batchId=%s&analysisId=%s&expectedRevision=%d", q.PracticeRef, q.BatchID, q.AnalysisID, *q.ExpectedRevision)
+				if len(endpoint.RawQuery) > 270 {
+					return orchestration.GatewayResponse{}, analysis.ErrInvalid
+				}
+			}
 			method, reader = http.MethodGet, nil
 		case orchestration.RowRead:
 			endpoint.Path = root + "read"
