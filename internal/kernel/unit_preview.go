@@ -49,8 +49,28 @@ func unitProblem(p *orchestration.Problem, body []byte) *mcp.CallToolResult {
 	return errorResult(p.Code, false)
 }
 
-// The tabular UNIT view shows a compact profile. An explicit distinct-values
-// continuation retains its existing owner contract.
+const csvPreviewColumns = "ordinal name nativeType dataType baseType nullable distinctCount role nullCount invalidCount"
+
+func projectLegacyCSV(body []byte) ([]byte, error) {
+	var obj map[string]any
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.UseNumber()
+	if d.Decode(&obj) != nil || obj["format"] != "CSV" {
+		return body, nil
+	}
+	if !analysis.ValidEvidenceJSON(body) {
+		return nil, analysis.ErrProfile
+	}
+	out := unitFields(obj, "schema assetId profileId profileVersion format view workflowState status schemaHash columnsHash recordCount rowCount sizeBytes columnCount offset limit hasMore nextOffset")
+	if rows, ok := obj["columns"].([]any); ok {
+		for n, col := range rows {
+			rows[n] = unitFields(col, csvPreviewColumns)
+		}
+		out["columns"] = rows
+	}
+	return json.Marshal(out)
+}
+
 func projectUnitPreview(args, body []byte) ([]byte, error) {
 	return projectSchemaPreview(args, body, false)
 }
@@ -67,6 +87,9 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 		return projectGeometryPreview(body, q.ProfileID, q.UnitRef, q.Limit)
 	}
 	if q.View != "UNIT" && q.View != "UNITS" {
+		if !api {
+			return projectLegacyCSV(body)
+		}
 		return body, nil
 	}
 	var meta struct {
@@ -99,6 +122,7 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	}
 	out := unitFields(obj, "schema sourceKind profileId profileVersion nextOffset hasMore")
 	out["origin"] = origin
+	csv := !api && q.View == "UNIT" && (q.UnitRef == "table:0" || obj["format"] == "CSV")
 	var field, keys string
 	switch q.View {
 	case "UNITS":
@@ -141,6 +165,10 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 		}
 		out["readParameters"] = params
 		field, keys = "columns", "ordinal name nativeType dataType baseType nullable distinctCount distinctValues distinctValuesComplete distinctValuesCursor role"
+		if csv || params["csv"] != nil {
+			csv = true
+			keys = csvPreviewColumns
+		}
 		if api {
 			keys = "ordinal name nativeType dataType baseType nullable role"
 			out["recordCount"] = nil
@@ -200,7 +228,7 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 					row[key] = batchTextPrefix(value, 160)
 				}
 			}
-			if !api {
+			if !api && !csv {
 				if examples := analysis.PreviewExamples(obj, item.(map[string]any), 5); len(examples) != 0 {
 					row["examples"] = examples
 				}

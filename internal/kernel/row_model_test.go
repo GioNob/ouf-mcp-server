@@ -726,7 +726,7 @@ func runRowStations(t *testing.T, v2, direct bool) {
 		if first == nil {
 			first = args
 		}
-		if again := call(decide, args, false); again["basisHash"] != proposal["basisHash"] || again["station"] != "VERIFY" {
+		if again := call(decide, args, false); again["basisHash"] != proposal["basisHash"] || again["station"] != "VERIFY" || again["revisionScope"] != "ROW_MODEL" {
 			t.Fatal(again)
 		}
 		mismatch := maps.Clone(args)

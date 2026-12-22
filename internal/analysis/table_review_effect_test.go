@@ -407,7 +407,7 @@ func TestTableOwnerReadMatrix(t *testing.T) {
 		{"tableBatchPublications", refusals{conflict, conflict, conflict, conflict, conflict}, csv},
 		{"VerifyTableReviewAvailability", historical, csv},
 		{"TableReviewCanResubmit", historical, csv},
-		{"AssessTableTarget", refusals{inactive, "authorization denied", inactive, inactive, inactive}, refusals{shape, "authorization denied", inactive, inactive, inactive}},
+		{"AssessTableTarget", refusals{inactive, "authorization denied", inactive, inactive, inactive}, refusals{shape, "authorization denied", inactive, ErrAttemptStopped.Error(), ErrAttemptStopped.Error()}},
 		{"runTableReviewEffect/context", historical, csv},
 		{"runTableReviewEffect/receipt", historical, csv},
 		{"readTableReceipt/reconcile", proof, proof},

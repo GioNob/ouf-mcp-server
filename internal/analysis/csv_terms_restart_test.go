@@ -281,6 +281,11 @@ func runCSVLive(t *testing.T, trace termTrace) {
 				reading.Nodes = json.RawMessage(`[{"id":"parte","parent":"record","portion":"","reason":"Una parte.","evidenceRefs":["file"],"path":[{"propertyIri":"` + root + `:link","classIri":"` + root + `:Parte","direction":"FORWARD","key":[],"optionalKey":false}]}]`)
 				reading.Fields = map[string]CSVField{items[1].Name: {Node: "parte"}}
 			}
+			if domain == "Ordinaria" {
+				items[0].Search = TableWorkState{Intent: "descrizione", Attempts: 2, Reformulations: 1}.onCSVCatalog(d.Start.CSV.Pin)
+				items[0].Search.SearchedIntents = []string{"descrizione"}
+				items[0].Search.PublishedSearch = true
+			}
 			store := &liveStore{draft: d, items: items}
 			cmd := &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: reading}
 			batch := uuid.NewString()
@@ -539,6 +544,9 @@ func runCSVLive(t *testing.T, trace termTrace) {
 					}
 					v := previewObject(publicationJSON(active[id]))
 					v["artifactType"], v["status"] = typ, "ACTIVE"
+					if !r.CSVPublication {
+						return reply(testCSVTermDetail(active[id], typ, "Definizione di prova"))
+					}
 					return reply(v)
 				}
 				if j == nil {
@@ -1110,7 +1118,11 @@ func runCSVLive(t *testing.T, trace termTrace) {
 					items[0].Disposition.Preferred.ExpiresAt = time.Now().Add(-time.Minute)
 				}
 				if inFlight && stalePins > 0 && (priorStage(before) == "PIN" || domain == "AssessDue409") {
-					if rev.Terms.Stage != "PIN" || rev.Attempts != stalePins || !rev.Due.After(time.Now()) {
+					wantAttempts := stalePins
+					if domain == "Conflitto" || domain == "AssessDue409" {
+						wantAttempts += conflicts
+					}
+					if rev.Terms.Stage != "PIN" || rev.Attempts != wantAttempts || !rev.Due.After(time.Now()) {
 						t.Fatal("not paused")
 					}
 					store.restart(t)
@@ -1118,6 +1130,13 @@ func runCSVLive(t *testing.T, trace termTrace) {
 					if r, e := c.CSVStep(ctx, i, store.draft.Start, nil); e != nil || !r.Due.Equal(rev.Due) || pins != count {
 						t.Fatal("early pin retry")
 					}
+					store.draft.Terms.Due = time.Time{}
+				}
+				if (domain == "Conflitto" || domain == "AssessDue409") && rev.Terms != nil && rev.Terms.Stage == "PIN" && !store.draft.Terms.Due.IsZero() {
+					if rev.Attempts == 0 || !rev.Due.After(time.Now()) {
+						t.Fatal("il conflitto deve spendere un tentativo e rinviare la lettura")
+					}
+					store.restart(t)
 					store.draft.Terms.Due = time.Time{}
 				}
 				if delayed && !paused {
@@ -1208,14 +1227,14 @@ func runCSVLive(t *testing.T, trace termTrace) {
 						}
 						return
 					}
-					if domain == "GroupOverlap" && rev.Revision != 1 || domain == "AssessDue409" && (stalePins != 2 || rev.Attempts != 2) {
+					if domain == "GroupOverlap" && rev.Revision != 1 || domain == "AssessDue409" && (stalePins != 2 || rev.Attempts != 3) {
 						t.Fatal("lost budget or revision", rev.Revision, rev.Attempts, stalePins)
 					}
 
 					if domain == "Bloccata" && rev.Revision != 2 || domain == "Scaduta" && renewals != 1 || domain == "Rinnovata" && renewals != 0 || domain == "Avviso" && stalePins != 1 {
 						t.Fatal("owner effect", rev.Revision, renewals, stalePins)
 					}
-					if domain == "Conflitto" && (conflicts != 3 || rev.Attempts != 3) {
+					if domain == "Conflitto" && (conflicts != 3 || rev.Attempts != conflicts+stalePins) {
 						t.Fatal("conflict budget", conflicts, rev.Attempts)
 					}
 					if domain == "Sismogramma" && !repinned {
@@ -1284,6 +1303,14 @@ func runCSVLive(t *testing.T, trace termTrace) {
 							t.Fatal("removal not reconciled")
 						}
 					}
+					if domain == "Ordinaria" {
+						state := store.items[0].Search
+						var out TableChangeOutcome
+						next := state.CSVReformulate("descrizione", "descrizione", time.Now(), &out)
+						if !state.PublishedSearch || out.ReasonCode != "" || next.Attempts != 2 || next.Reformulations != 2 || state.SearchCatalog != store.draft.Start.CSV.Pin.SearchVersion() {
+							t.Fatal("history after publication", out.ReasonCode)
+						}
+					}
 					if adopts != want || adds != wantAdds || submits != wantSubmits || proposals != wantProposals || store.draft.Start.CSV.Pin.Catalog != catalog || !strings.Contains(string(rev.Basis), props[0]) {
 						t.Fatal(adopts, adds, submits, proposals)
 					}
@@ -1292,5 +1319,20 @@ func runCSVLive(t *testing.T, trace termTrace) {
 			}
 			t.Fatal("no progress")
 		})
+	}
+}
+
+func TestCSVRevisionScopeByProducer(t *testing.T) {
+	for _, stage := range []string{"ASSESS", "HELD"} {
+		j := CSVTerms{Stage: stage}
+		draft := TableDraft{Revision: 65}
+		draft.Start.CSV = &CSVBinding{}
+		if r := j.progress(draft); r.Revision != 65 || r.RevisionScope() != "TABLE_DRAFT" {
+			t.Fatal(stage, r.Revision, r.RevisionScope())
+		}
+		model := CSVRevision{Revision: 1, Terms: &j}
+		if model.RevisionScope() != "ROW_MODEL" {
+			t.Fatal(stage, model.RevisionScope())
+		}
 	}
 }

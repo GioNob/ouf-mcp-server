@@ -51,11 +51,19 @@ func (s *Store) SaveCSVTerms(ctx context.Context, scope analysis.Scope, sum stri
 		if err != nil {
 			return err
 		}
+		previous := head.Start.CSV.Pin
 		if err = j.Install(&head, items); err != nil {
 			return err
 		}
 		if _, err = tx.Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{csv}',$2::jsonb) where analysis_id=$1`, id, head.Start.CSV); err != nil {
 			return err
+		}
+		if previous.SearchVersion() != j.Pin.SearchVersion() {
+			if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item
+                set work=(work-'searchedIntents') || jsonb_build_object('searchCatalog',$2::text)
+                where analysis_id=$1`, id, j.Pin.SearchVersion()); err != nil {
+				return err
+			}
 		}
 		for _, item := range items {
 			if !j.NeedsTerm(item) {

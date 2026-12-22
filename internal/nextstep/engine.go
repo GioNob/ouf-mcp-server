@@ -46,7 +46,8 @@ type Engine struct {
 	Now                 func() time.Time
 	AnalysisID          func(string, string) string
 	CommandKey          func(string, Object, Object, Object) string
-	RetryAttempt        int // Retries of the same step already waited (D-155).
+	RetryAttempt        int       // Retries of the same step already waited (D-155).
+	RetryDeadline       time.Time // Original cutoff from the signed read.
 	batchPollStart      time.Time
 }
 
@@ -921,6 +922,12 @@ func (e Engine) ownerCall(reason, tool string, args, obs Object) Object {
 
 func (e Engine) ownerPoll(reason, tool string, args, obs Object, terminal []string) Object {
 	next := call("POLL", reason, tool, args)
+	if class, _, _ := ClassifyFailure(reason); class == FailureRetry {
+		next["pollAfterSeconds"] = int(RetryWait(e.RetryAttempt) / time.Second)
+		if !e.RetryDeadline.IsZero() {
+			next["deadline"] = e.RetryDeadline.UTC().Format(time.RFC3339Nano)
+		}
+	}
 	next["terminalStates"] = terminal
 	return e.ownerNext(next, tool, obs)
 }

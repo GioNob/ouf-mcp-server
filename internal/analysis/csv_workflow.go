@@ -396,7 +396,10 @@ const csvPassTime = 4 * time.Second
 func (c Coordinator) CSVAdvance(ctx context.Context, i orchestration.Identity, s BatchStart) (CSVRevision, error) {
 	end := time.Now().Add(csvPassTime)
 	rev, err := c.CSVStep(ctx, i, s, nil)
-	for err == nil && rev.Terms != nil && rev.State == "CSV_TERMS" && rev.Due.IsZero() && rev.Terms.continues() && time.Now().Before(end) && ctx.Err() == nil {
+	if err != nil {
+		return rev, heldOperation{"source.analysis.read/ROW_MODEL", err}
+	}
+	for rev.Terms != nil && rev.State == "CSV_TERMS" && rev.Due.IsZero() && rev.Terms.continues() && time.Now().Before(end) && ctx.Err() == nil {
 		next, e := c.CSVStep(ctx, i, s, nil)
 		if e != nil {
 			// The saved progress stands. The next read reports the cause.
@@ -406,6 +409,25 @@ func (c Coordinator) CSVAdvance(ctx context.Context, i orchestration.Identity, s
 	}
 	return rev, err
 }
+
+// A draft edit, a terms checkpoint and an owner checkpoint have independent
+// fences. Only a change to one of them can make the same resolved plan progress.
+type csvProposalVersion struct {
+	draft, terms, revision, serial int64
+}
+
+func proposalVersion(d TableDraft, prev *CSVRevision) csvProposalVersion {
+	v := csvProposalVersion{draft: d.Revision}
+	if d.Terms != nil {
+		v.terms = d.Terms.Serial
+	}
+	if prev != nil {
+		v.revision, v.serial = prev.Revision, prev.Serial
+	}
+	return v
+}
+
+var ErrCSVProposalUnchanged = errors.New("CSV proposal checkpoint unchanged")
 
 func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s BatchStart, cmd *CSVCommand) (result CSVRevision, stepErr error) {
 	var zero CSVRevision
@@ -451,6 +473,30 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		}
 		if cmd.Reading.Dataset != "" {
 			return zero, ErrInvalid
+		}
+		// A stale citation or revision needs a fresh offer. For a current,
+		// resolved command, check a lost race after the transaction closes.
+		// Never publish a failed save as progress or retry the mutation here.
+		if cmd.ExpectedRevision == d.Revision && (prev == nil || prev.CommandKey != cmd.CommandKey) {
+			before := proposalVersion(d, prev)
+			defer func() {
+				// Once prepared, delivery and reconciliation own the outcome.
+				if d.Revision != before.draft || result.State != "" {
+					return
+				}
+				if !errors.Is(stepErr, ErrConflict) && !errors.Is(stepErr, ErrExpired) && !errors.Is(stepErr, ErrCursor) {
+					return
+				}
+				if orchestration.DecisionFromError(stepErr).Action() == orchestration.Wait {
+					return
+				}
+				head, _, latest, err := store.CSVSnapshot(ctx, scope, s.ID, sum)
+				if err != nil {
+					stepErr = err
+				} else if before == proposalVersion(head, latest) {
+					stepErr = errors.Join(stepErr, ErrCSVProposalUnchanged)
+				}
+			}()
 		}
 		intent = cmd.intentHash(s.CSV.Pin, liveCSV(s.CSV))
 		if prev != nil {
@@ -571,12 +617,19 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					return zero, err
 				}
 			}
+			if j.Stage == "CHANGE" && j.Reason == "NO_FIT_CANDIDATE" && slices.Contains(i.Scopes, "ouf.semantic.search") &&
+				slices.ContainsFunc(items, func(item TableReviewItem) bool { return csvCatalogSearchable(d, resolved.Reading, item) }) {
+				j.transitionTerms(discoverCatalog)
+			}
 			store, ok := c.Store.(CSVTermsStore)
 			if !ok {
 				return zero, ErrScope
 			}
 			j.Serial++
-			return j.progress(d), store.SaveCSVTerms(ctx, scope, sum, d, *j)
+			if err = store.SaveCSVTerms(ctx, scope, sum, d, *j); err != nil {
+				return zero, err
+			}
+			return j.progress(d), nil
 		}
 		work := *j
 		if work.transitionTerms(resumeTerms) == prepareCSV && work.needsAssessment(items) {
@@ -1163,6 +1216,24 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		if errors.Is(err, ErrCSVShape) {
 			rev.refuse(ErrCSVShape.Error())
 			return persist()
+		}
+		var unverified *csvUnverifiableTerm
+		if errors.As(err, &unverified) && rev.Reading != nil && !rev.DispatchOpen && !rev.EarlierUnknown {
+			rev.refuse(CSVTermUnverifiable)
+			key := csvCommandKey([]any{CSVTermUnverifiable, s.ID, rev.CommandKey, unverified.term})
+			j := newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
+			j.restoreRevision(rev)
+			j.Serial, j.Index, j.RowClass, j.Unverifiable = 1, unverified.ordinal, d.RowClass.ClassRef, unverified.term
+			if unverified.ordinal < 0 || !slices.Contains(i.Scopes, "ouf.semantic.search") {
+				j.transitionTerms(noFit)
+			} else {
+				j.CatalogDiscovery = true
+			}
+			rev.Terms = j
+			if _, e := persist(); e != nil {
+				return CSVRevision{}, e
+			}
+			return j.progress(d), nil
 		}
 		if err != nil && !errors.Is(err, errCSVPublicationGone) {
 			return failure(err, orchestration.OwnerObservation{})

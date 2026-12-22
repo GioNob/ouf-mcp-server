@@ -190,7 +190,7 @@ func (s *workflowServer) decideAnalysisBatch(ctx context.Context, c analysis.Coo
 		c.Service.ObserveBatchDecision(id, i)
 	}
 	body := nextstep.Object{"analysisId": receipt.AnalysisID, "batchId": receipt.BatchID,
-		"revision": receipt.Revision, "decisions": receipt.Decisions}
+		"revisionScope": "ANALYSIS", "revision": receipt.Revision, "decisions": receipt.Decisions}
 	return localBatchResult(body, engine.BatchDecisionReadNext(id, "ANALYSIS_CONTINUE"))
 }
 

@@ -139,6 +139,10 @@ func csvRowClass(ref string) bool {
 	return len(ref) <= 512 && ValidTableReference(ref) && strings.Contains(ref, ":")
 }
 
+func ValidCSVClassIRI(ref string) bool {
+	return csvRowClass(ref)
+}
+
 func (b CSVBinding) classes(id string) (json.RawMessage, error) {
 	src := b.snapshot()
 	cols := make([]map[string]any, len(src.Projection.Header))

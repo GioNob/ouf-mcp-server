@@ -40,7 +40,7 @@ func TestCSVInactiveCapability(t *testing.T) {
 	c := Coordinator{Manifest: m}
 	i := orchestration.Identity{PrincipalID: "holder", ActorType: "HUMAN", TenantID: "tenant", Delegation: "proof", Scopes: []string{csvOpen}}
 	_, err = c.csvCall(t.Context(), i, "sum", "epoch", csvOpen, 0, csvObject{"commandKey": uuid.NewString()})
-	if !errors.Is(err, ErrUnavailable) {
+	if !errors.Is(err, ErrOnboardingBinding) {
 		t.Fatalf("inactive create: %v", err)
 	}
 }

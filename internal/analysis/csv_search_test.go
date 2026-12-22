@@ -83,7 +83,7 @@ func TestCSVSearchLocalFailure(t *testing.T) {
 
 func TestCSVSearchHistory(t *testing.T) {
 	var s TableWorkState
-	if err := json.Unmarshal([]byte(`{"intent":"identifier","searchedIntents":["id sede","codice identificativo"],"reformulations":2}`), &s); err != nil {
+	if err := json.Unmarshal([]byte(`{"intent":"identifier","searchedIntents":["id sede","codice identificativo","identifier"],"reformulations":2}`), &s); err != nil {
 		t.Fatal(err)
 	}
 	for _, term := range []string{" ID   sede ", "codice IDENTIFICATIVO", " identifier "} {
@@ -112,11 +112,13 @@ func TestCSVSearchPublishedBeforeDiscovery(t *testing.T) {
 		if err := json.Unmarshal(raw, &state); err != nil {
 			t.Fatal(err)
 		}
+		job := TableWork{Start: d.Start, Columns: []TableWorkItem{{State: state}}}
+		state = tablePublishedResults(job, map[int][]PublishedMatch{0: nil}, now)[0].State
 	}
-	for _, term := range []string{" RIFERIMENTO   breve ", items[0].Name, "Abbreviazione"} {
+	for _, term := range []string{" RIFERIMENTO   breve ", "Abbreviazione"} {
 		out := TableChangeOutcome{}
 		got := state.CSVReformulate(items[0].Name, term, now, &out)
-		if got.Reformulations != 2 || out.Status != "REJECTED" || out.ReasonCode != "CSV_SEARCH_REPEATED" || !slices.Equal(out.SearchedIntents, []string{items[0].Name, "riferimento breve", "abbreviazione"}) {
+		if got.Reformulations != 2 || out.Status != "REJECTED" || out.ReasonCode != "CSV_SEARCH_REPEATED" || !slices.Equal(out.SearchedIntents, []string{"riferimento breve", "abbreviazione"}) {
 			t.Fatal(out, got)
 		}
 	}
@@ -156,5 +158,48 @@ func TestCSVSearchUnmatchedReason(t *testing.T) {
 	leaf, err := b.csvLeaf(item, CSVField{}, false)
 	if err != nil || leaf["reason"] == "" || strings.Contains(leaf["reason"].(string), "NO_FIT") {
 		t.Fatal("unreadable reason on card", leaf, err)
+	}
+}
+
+func TestCSVSearchIsScopedToPublication(t *testing.T) {
+	now := time.Now()
+	state := TableWorkState{Intent: "descrizione", SearchedIntents: []string{"descrizione", "testo breve"}, Attempts: 6, Reformulations: 2, Started: now.Add(-time.Hour)}
+	initial := CSVPin{Generation: "initial", Catalog: RowCatalog{PublicationSetID: "initial-set"}}
+	state = state.onCSVCatalog(initial)
+	state.SearchedIntents = []string{"descrizione", "testo breve"}
+	var outcome TableChangeOutcome
+	state.CSVReformulate("testo", "testo breve", now, &outcome)
+	if outcome.ReasonCode != "CSV_SEARCH_REPEATED" {
+		t.Fatal("lo stesso catalogo deve fermare la ricerca ripetuta")
+	}
+	item := TableReviewItem{Name: "testo", Disposition: TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}, Search: state}
+	state = state.RepinCSV(item, CSVPin{Generation: "successor", Catalog: RowCatalog{PublicationSetID: "new-set"}})
+	if state.Stage != BatchPublished || state.Intent != "descrizione" || state.Attempts != 6 || state.Reformulations != 2 || !state.Started.Equal(item.Search.Started) {
+		t.Fatalf("ricerca non ripresa: %+v", state)
+	}
+	if !state.CanReformulate("testo breve", now) {
+		t.Fatal("il catalogo nuovo conserva un rifiuto della ricerca precedente")
+	}
+}
+
+func TestCSVRowClassNeedsEvidenceBeyondOneColumn(t *testing.T) {
+	column := json.RawMessage(`{"code":"COLUMN_CLASS_LABEL","ordinal":0}`)
+	other := json.RawMessage(`{"code":"COLUMN_CLASS_LABEL_CONTAINED","ordinal":1}`)
+	hint := json.RawMessage(`{"code":"HINT_CLASS_LABEL","details":{"match":"EXACT"}}`)
+	for _, v := range []struct {
+		name     string
+		evidence []json.RawMessage
+		want     bool
+	}{
+		{"solo una colonna", []json.RawMessage{column}, false},
+		{"due colonne", []json.RawMessage{column, other}, true},
+		{"significato della riga", []json.RawMessage{column, hint}, true},
+	} {
+		t.Run(v.name, func(t *testing.T) {
+			candidate := TableClassCandidate{ClassRef: "urn:test:Classe", Evidence: v.evidence}
+			if candidate.describesCSVRow("Una cosa distinta") != v.want {
+				t.Fatalf("classe offerta: %t", !v.want)
+			}
+		})
 	}
 }

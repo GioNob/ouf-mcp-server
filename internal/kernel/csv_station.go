@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,43 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func projectCSVOnboarding(raw []byte) []byte {
+	var body nextstep.Object
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&body) != nil || body == nil {
+		return raw
+	}
+	if missing, ok := body["missingSections"].([]any); ok {
+		filtered := make([]any, 0, len(missing))
+		for _, section := range missing {
+			switch section {
+			case "udp.resolution", "udp.materialization":
+			default:
+				filtered = append(filtered, section)
+			}
+		}
+		if len(filtered) == len(missing) && body["reasonCode"] != "EXECUTION_PROPOSAL_REQUIRED" {
+			return raw
+		}
+		delete(body, "next")
+		if len(filtered) == 0 {
+			delete(body, "missingSections")
+			body["executionProposalRequired"] = false
+			if body["reasonCode"] == "EXECUTION_PROPOSAL_REQUIRED" {
+				body["reasonCode"] = "CSV_REQUIREMENTS_COMPILED"
+			}
+		} else {
+			body["missingSections"] = filtered
+			if body["reasonCode"] == "EXECUTION_PROPOSAL_REQUIRED" {
+				body["reasonCode"] = "CSV_REQUIREMENTS_REMAIN"
+			}
+		}
+	}
+	clean, _ := json.Marshal(body)
+	return clean
+}
 
 func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart, cmd *analysis.CSVCommand, input nextstep.Object) *mcp.CallToolResult {
 	id := start.ID
@@ -74,6 +112,12 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 		result.Meta[batchNextMeta] = step
 		return result
 	}
+	if errors.Is(err, analysis.ErrCSVProposalUnchanged) {
+		result := batchReadFailure(id, err)
+		result.Meta[batchNextMeta] = nextstep.ManualBlock(analysis.SafeError(err),
+			"La proposta è in conflitto con la bozza. La revisione e lo stato della verifica sono invariati. Verifica le scelte prima di ripresentare il piano.", "AGENT")
+		return result
+	}
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
@@ -83,7 +127,7 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 // csvSentPage shows the practice of a closed analysis, or says why it cannot.
 func (s *workflowServer) csvSentPage(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart, sent analysis.CSVRevision, input nextstep.Object) *mcp.CallToolResult {
 	rev, err := c.CSVObserve(ctx, i, start, sent)
-	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": start.ID, "station": "ATTESA_LOTTO", "revision": rev.Revision, "basisHash": rev.BasisHash}
+	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": start.ID, "station": "ATTESA_LOTTO", "revisionScope": rev.RevisionScope(), "revision": rev.Revision, "basisHash": rev.BasisHash}
 	if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
 		return localBatchResult(body, s.engine(ctx).CSVSentWait(start.ID, d.Due(), sent.Deadline(start)))
 	}
@@ -112,9 +156,15 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 	engine := s.engine(ctx)
 	station, next := engine.CSVNext(id, start.CSV.Pin, rev, rev.Deadline(start))
 	data := nextstep.Object{"modelId": start.CSV.ModelID, "batchId": id, "status": rev.State, "version": rev.OwnerVersion, "sourceId": start.CSV.Pin.SourceID, "practiceRef": start.CSV.Pin.PracticeRef}
-	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": station, "revision": rev.Revision, "basisHash": rev.BasisHash, "data": data}
+	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": station, "revisionScope": rev.RevisionScope(), "revision": rev.Revision, "basisHash": rev.BasisHash, "data": data}
 	if j := rev.Terms; j != nil {
 		data["missingTerms"], data["batches"], data["batchNumber"] = len(j.Missing), j.Batches(), j.BatchNumber
+		if !j.Active() && rev.Due.IsZero() {
+			if choices := j.CatalogChoices(); len(choices) > 0 {
+				step := engine.CSVCatalogChoicePage(id, rev.TableReviewID, rev.Revision, *j, choices, args.Offset)
+				return localBatchResult(body, step)
+			}
+		}
 		if j.ColumnsReady+j.ColumnsLeft > 0 {
 			data["columnsVerified"], data["columnsToVerify"] = j.ColumnsReady, j.ColumnsLeft
 		}

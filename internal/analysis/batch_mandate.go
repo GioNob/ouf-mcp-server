@@ -145,7 +145,11 @@ func (e *BatchMandateError) Unwrap() error {
 	if e.Denied() {
 		return orchestration.ErrUnauthorized
 	}
-	return ErrUnavailable
+	if e.Action() == orchestration.Stop {
+		// A stopped checkpoint alone says nothing about route availability.
+		return ErrAttemptStopped
+	}
+	return nil
 }
 
 func attemptFailure(d orchestration.Decision, cause error) error {

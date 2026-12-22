@@ -365,6 +365,11 @@ func TestCSV130Choice(t *testing.T) {
 	plain := reading
 	plain.Fields = map[string]CSVField{}
 	cmd := CSVCommand{Reading: plain}
+	draftOffer := func() *CSVReading {
+		draft := d
+		draft.Terms = &CSVTerms{Stage: "CHANGE", Reason: "NO_FIT_CANDIDATE", Command: cmd}
+		return draft.CSVCorrection(items, nil).Terms.PlanOption
+	}
 	offer := func() *CSVReading {
 		t.Helper()
 		_, err := BuildCSV(d, items, plain, nil)
@@ -375,7 +380,7 @@ func TestCSV130Choice(t *testing.T) {
 		key.alternatives(d, items, plain, nil)
 		return key.LocalPlan
 	}
-	if offer() != nil {
+	if offer() != nil || draftOffer() != nil {
 		t.Fatal("premature suggestion")
 	}
 	work := TableWork{Start: d.Start, Columns: []TableWorkItem{{Ordinal: 0}}}
@@ -388,6 +393,14 @@ func TestCSV130Choice(t *testing.T) {
 		t.Fatal("empty search lost reformulation or budget")
 	}
 	proposed := offer()
+	if plan := draftOffer(); plan == nil || Digest(plan) != Digest(proposed) {
+		t.Fatal("draft and decide must offer the same local key")
+	}
+	t.Setenv(localSetting, "false")
+	if draftOffer() != nil {
+		t.Fatal("local key disabled")
+	}
+	t.Setenv(localSetting, "true")
 	if proposed == nil || len(plain.Fields) != 0 || cmd.intentHash(d.Start.CSV.Pin, false) == (CSVCommand{Reading: *proposed}).intentHash(d.Start.CSV.Pin, false) {
 		t.Fatal("missing explicit choice")
 	}

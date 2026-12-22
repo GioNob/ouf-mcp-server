@@ -22,6 +22,67 @@ func csvTestEngine(t *testing.T) Engine {
 	return Engine{Valid: func(string, Object) bool { return true }, CommandKey: func(string, Object, Object, Object) string { return uuid.NewString() }}
 }
 
+func TestCSVCorrectionNextOffersResolvedColumnWithoutOperator(t *testing.T) {
+	e := csvTestEngine(t)
+	d := analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), ReviewID: uuid.NewString(), Revision: 7, Phase: "DRAFT",
+		RowClass: analysis.TableRowClass{ClassRef: "urn:test:Cosa"}, CSVState: "CHANGES_REQUESTED",
+		CSVReviewColumns: []analysis.CSVColumnRef{{Ordinal: 5, Name: "nome"}}}
+	check := func(next Object) {
+		t.Helper()
+		if next["actor"] == "OPERATOR" {
+			t.Fatal("rinvio all’operatore", next)
+		}
+		for _, option := range next["alternatives"].([]Object) {
+			args, _ := option["arguments"].(Object)
+			decisions, _ := args["decisions"].([]Object)
+			if len(decisions) > 0 && decisions[0]["action"] == "REFORMULATE" && decisions[0]["ordinal"] == 5 {
+				return
+			}
+		}
+		t.Fatal("manca la ricerca per la colonna segnalata", next)
+	}
+	check(e.CSVDecision(d))
+	d.Terms = &analysis.CSVTerms{Stage: "CHANGE", Reason: analysis.CSVTermUnverifiable, Index: 5}
+	d.Items = []analysis.TableItem{{Ordinal: 5, Name: "nome", RemainingAttempts: 2, Disposition: analysis.TableDisposition{Kind: "PUBLISHED"}}}
+	check(e.CSVTermAlternatives(d))
+}
+
+func TestCSVMissingKeyOption(t *testing.T) {
+	e := csvTestEngine(t)
+	j := &analysis.CSVTerms{Stage: "CHANGE", Reason: "NO_FIT_CANDIDATE"}
+	j.Command.Reading.Key = []string{"denominazione", "ordine"}
+	d := analysis.TableDraft{AnalysisID: "draft", Revision: 3, Terms: j, Items: []analysis.TableItem{{Name: "ordine", Ordinal: 1, RemainingAttempts: 1}}}
+	check := func(action string) {
+		t.Helper()
+		step := e.CSVTermAlternatives(d)
+		var local, search bool
+		for _, option := range step["alternatives"].([]Object) {
+			args := option["arguments"].(Object)
+			if changes, ok := args["decisions"].([]Object); ok {
+				search = changes[0]["action"] == "REFORMULATE"
+			}
+			if args["rowAction"] != nil {
+				local = true
+				if args["rowAction"] != action || args["expectedRevision"] != d.Revision || action == "PROPOSE" && args["csvPlan"] != j.PlanOption {
+					t.Fatal(step)
+				}
+			}
+		}
+		if !search || local != (action != "") || strings.Contains(step["userMessage"].(string), "senza pubblicarli") != local {
+			t.Fatal(step)
+		}
+	}
+	check("")
+	plan := j.Command.Reading
+	plan.Fields = map[string]analysis.CSVField{"ordine": {Target: json.RawMessage(`{"role":"LOCAL_KEY"}`)}}
+	j.PlanOption = &plan
+	check("PROPOSE")
+	e.Valid = func(_ string, args Object) bool { return args["csvPlan"] == nil }
+	check(manifest.CSVProposeLocal)
+	t.Setenv(manifest.CSVLocalKeySetting, "false")
+	check("")
+}
+
 func TestCSVOneDecisionForMissingProperties(t *testing.T) {
 	e := csvTestEngine(t)
 	j := &analysis.CSVTerms{Stage: "CHANGE", Reason: "NO_FIT_CANDIDATE", Command: analysis.CSVCommand{Reading: analysis.CSVReading{Key: []string{"codice"}}}}
@@ -119,8 +180,13 @@ func TestCSVLinkedObjectDecisions(t *testing.T) {
 	step := e.CSVTermAlternatives(d)
 	options := step["alternatives"].([]Object)
 	example := options[len(options)-1]["userMessage"].(string)
-	if !strings.Contains(step["userMessage"].(string), "«via»") || !strings.Contains(step["userMessage"].(string), "oggetto collegato") || !strings.Contains(example, `"key":[]`) || utf8.RuneCountInString(example) > 400 {
+	if !strings.Contains(step["userMessage"].(string), "«via»") || !strings.Contains(step["userMessage"].(string), "oggetto collegato") || !strings.Contains(example, "quale oggetto descrive la colonna") || strings.Contains(example, "csvPlan") || utf8.RuneCountInString(example) > 400 {
 		t.Fatal(utf8.RuneCountInString(example), step)
+	}
+	for _, option := range options {
+		if option["tool"] == "semantic.discovery.request" || option["tool"] == "semantic.propose" {
+			t.Fatal("ricerca staccata dalla pratica CSV", step)
+		}
 	}
 
 	// Several proven properties: the person chooses, also after the expiry.
@@ -175,6 +241,30 @@ func TestCSVStoppedProposalOffersResume(t *testing.T) {
 	r.Reasons = []string{"GROUP_OVERLAP"}
 	if _, step = e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, time.Now().Add(time.Hour)); step["actor"] != "HUMAN_THS" {
 		t.Fatal("unsafe resume", step)
+	}
+}
+
+func TestCSVTermsResumeSameRevision(t *testing.T) {
+	e := csvTestEngine(t)
+	id := strings.Repeat("a", 64)
+	end := time.Now().Add(time.Hour)
+	j := &analysis.CSVTerms{Stage: "ASSESS", ColumnsReady: 1, ColumnsLeft: 2}
+	r := analysis.CSVRevision{Revision: 64, State: "CSV_TERMS", Terms: j}
+	seen := map[string]bool{}
+	for serial := int64(1); serial <= 6; serial++ {
+		j.Serial = serial
+		station, step := e.CSVNext(id, analysis.CSVPin{}, r, end)
+		args, _ := step["arguments"].(Object)
+		msg, _ := step["userMessage"].(string)
+		if station != "TERMS" || step["action"] != "CALL_TOOL" || step["reasonCode"] != "ANALYSIS_CONTINUE" ||
+			step["tool"] != "source.analysis.read" || args["view"] != "ROW_MODEL" || args["analysisId"] != id || msg == "" || seen[msg] {
+			t.Fatal(step)
+		}
+		seen[msg] = true
+		_, replay := e.CSVNext(id, analysis.CSVPin{}, r, end)
+		if replay["userMessage"] != msg {
+			t.Fatal("unchanged checkpoint reported progress")
+		}
 	}
 }
 

@@ -300,7 +300,7 @@ func bypassesOwnerTiming(site string, n ast.Node) bool {
 		case *ast.Ident:
 			if callee.Name == "alternative" {
 				switch site {
-				case "csv_terms.go/CSVTermAlternatives", "csv.go/CSVDecision", "csv.go/CSVKeyDecision", "csv.go/withClassSearch", "csv.go/CSVClassRefused", "csv.go/CSVLocalTermRefused", "csv.go/csvNoProperty", "csv.go/csvResume", "csv.go/csvPlanCorrection", "csv.go/withOtherPlan", "csv_terms.go/csvMissingProperties", "batch.go/BatchDecisionNext", "discovery.go/discoveryDecisions", "discovery.go/reformulationOption", "draft.go/draftCreateDecision", "draft.go/draftFailure",
+				case "csv_terms.go/CSVTermAlternatives", "csv_terms.go/CSVCatalogChoicePage", "csv.go/CSVDecision", "csv.go/CSVKeyDecision", "csv.go/csvLocalOption", "csv.go/withClassSearch", "csv.go/CSVClassRefused", "csv.go/CSVLocalTermRefused", "csv.go/csvNoProperty", "csv.go/csvResume", "csv.go/csvPlanCorrection", "csv.go/withOtherPlan", "csv_terms.go/csvMissingProperties", "batch.go/BatchDecisionNext", "discovery.go/discoveryDecisions", "discovery.go/reformulationOption", "draft.go/draftCreateDecision", "draft.go/draftFailure",
 					"draft.go/afterDraftRecoveryRead", "draft.go/installationLimitDecision", "engine.go/failure",
 					"summary.go/SummaryNext", "summary.go/ReplanNext", "summary.go/permissionHold",
 					"source_api.go/apiFailure", "source_api_conversation.go/apiPractices",

@@ -590,7 +590,7 @@ func TestCSVLiveFiniteCheckpoints(t *testing.T) {
 // epoch, pin and practice version before it prepares a proposal.
 func TestCSVLiveReadyResume(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
-	for _, change := range []string{"", "limit", "catalog", "practice", "expired", "older", "mandate", "epoch"} {
+	for _, change := range []string{"", "limit", "catalog", "practice", "expired", "older", "mandate", "epoch", "correction", "draft after correction"} {
 		t.Run("resume "+change, func(t *testing.T) {
 			d, items, snap, i, ctx := interactiveCSV(t)
 			_, _, reading := csvFixture(t)
@@ -598,6 +598,9 @@ func TestCSVLiveReadyResume(t *testing.T) {
 			d.Start.Authority = BatchAuthorityBinding(i)
 			d.Start.CSV.Pin.AccessPolicyRef = testPolicy
 			b := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+			if change == "correction" || change == "draft after correction" {
+				b.decision.BundleVersion = 1
+			}
 			d.Start.Epoch = decisionEpoch(b.decision)
 			mandates, view := 0, d.Start.Mandate.BoundView()
 			cmd := CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, CommandKey: uuid.NewString(), ExpectedRevision: d.Revision, Reading: reading}
@@ -612,6 +615,18 @@ func TestCSVLiveReadyResume(t *testing.T) {
 					items[n].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "Nota tecnica"}
 				}
 			}
+			var first *CSVRevision
+			if change == "correction" || change == "draft after correction" {
+				r1, err := BuildCSV(d, items, reading, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r1.State, r1.OwnerVersion = "CHANGES_REQUESTED", 3
+				r1.Feedback = []CSVFeedback{{Section: "FIELD", Target: items[0].Name, Comment: "Verifica la chiave."}}
+				first, version = &r1, r1.OwnerVersion
+				d.Revision, cmd.ExpectedRevision = 81, 81
+				cmd.Reading.Answer = "Ho ricontrollato la chiave."
+			}
 			j := newCSVTerms(cmd, pin, time.Now().UTC(), 1)
 			j.Stage, j.Serial, j.Due, j.OwnerVersion, j.Pin = "READY", 1, time.Now().Add(time.Minute), version, &pin
 			j.Required = []string{d.RowClass.ClassRef}
@@ -621,7 +636,7 @@ func TestCSVLiveReadyResume(t *testing.T) {
 				}
 			}
 			slices.Sort(j.Required)
-			store := &liveStore{draft: d, items: items}
+			store := &liveStore{draft: d, items: items, rev: first}
 			store.draft.Terms = j
 			b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 				switch {
@@ -629,6 +644,8 @@ func TestCSVLiveReadyResume(t *testing.T) {
 					return semanticProblem(429, "RATE_LIMITED"), nil
 				case r.RowOperation == orchestration.RowPin:
 					return liveResponse(pin), nil
+				case r.CapabilityID == csvRead && first != nil && change != "draft after correction":
+					return liveResponse(csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef, "profileHash": pin.ProfileHash, "version": version, "lockVersion": version, "revision": first.Revision, "basisHash": first.BasisHash, "state": first.State, "next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}), nil
 				case r.CapabilityID == csvRead:
 					return liveResponse(csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef, "profileHash": pin.ProfileHash, "version": version, "lockVersion": 1, "revision": 0, "state": "DRAFT", "next": practiceDone("ROW_DRAFT_OPEN", "Pratica aperta. Avvia la verifica della tabella.")}), nil
 				}
@@ -636,7 +653,7 @@ func TestCSVLiveReadyResume(t *testing.T) {
 			}
 			c := Coordinator{Manifest: snap, Store: store, Service: &orchestration.Service{Auth: b, Admission: b, Gateway: b, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
 			step := func() (CSVRevision, error) {
-				return c.CSVStep(WithBatchMandateGateway(ctx, tableReviewMandateCheck{view: view, onRead: func() { mandates++ }}), i, store.draft.Start, nil)
+				return c.CSVAdvance(WithBatchMandateGateway(ctx, tableReviewMandateCheck{view: view, onRead: func() { mandates++ }}), i, store.draft.Start)
 			}
 			// Status reads before the due time cost no attempt and no call.
 			for range 3 {
@@ -665,9 +682,42 @@ func TestCSVLiveReadyResume(t *testing.T) {
 				b.decision.DecisionRef, b.decision.BundleVersion = "other", 9
 			}
 			mandates = 0
+			if first != nil {
+				store.restart(t)
+				copyManifest := *snap
+				copyManifest.Capabilities = slices.Clone(snap.Capabilities)
+				for n, cap := range copyManifest.Capabilities {
+					if cap.ToolName == previewTool(d.Start.Profile.UnitRef) {
+						copyManifest.Capabilities[n].PublicationState = "REVOKED"
+					}
+				}
+				c.Manifest = &copyManifest
+				if _, err := step(); SafeError(err) != ErrPreviewBinding.Error() || len(b.calls) != 0 {
+					t.Fatal("local preview gate", err, len(b.calls))
+				}
+				c.Manifest = snap
+			}
+			if change == "draft after correction" {
+				version = 1
+				r, err := step()
+				if err != nil || r.Revision != 81 || r.RevisionScope() != "TABLE_DRAFT" || !r.Due.After(time.Now()) || store.rev.Revision != 1 || store.draft.Terms.Attempts != 2 {
+					t.Fatalf("draft after correction: err=%v revision=%d due=%v attempts=%d", err, r.Revision, r.Due, r.Attempts)
+				}
+				store.restart(t)
+				if store.draft.Terms.Stage != "READY" || store.draft.Terms.Command.CommandKey != cmd.CommandKey {
+					t.Fatal("lost proof or command while waiting for R1")
+				}
+				store.draft.Terms.Due = time.Now().Add(-time.Second)
+				change, version = "correction", first.OwnerVersion
+			}
 			_, err := step()
 			saved := store.draft.Terms
 			switch change {
+			case "correction":
+				if err != nil || store.rev.Revision != 2 || store.rev.Correction == nil || store.rev.Due.IsZero() {
+					t.Fatal("correction after wait", err, store.rev.Revision, store.rev.State)
+				}
+				return
 			case "", "expired":
 				if err != nil || store.rev == nil || saved != nil || mandates == 0 || len(b.calls) < 2 || b.calls[0].RowOperation != orchestration.RowPin || b.calls[1].CapabilityID != csvRead {
 					t.Fatal("not prepared from fresh checks", err, mandates, len(b.calls))

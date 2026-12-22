@@ -520,8 +520,9 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		tc = contexts[0]
 	}
 	cap, ok := w.semanticCapability(tool, i.ActorType)
-	csvPublication := tool == "semantic.get" && start.CSV != nil
-	if csvPublication && !slices.Contains(i.Scopes, "ouf.semantic.consultation.read") {
+	csvGet := tool == "semantic.get" && start.CSV != nil
+	csvPublication := csvGet && !w.csvTermDetail
+	if csvGet && !slices.Contains(i.Scopes, "ouf.semantic.consultation.read") {
 		return orchestration.Result{}, ErrScope
 	}
 	if tool == TableAssess && len(tc) == 0 {
@@ -540,11 +541,11 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		cap.OperationClass = "COMMAND"
 	}
 	if !ok {
-		return orchestration.Result{}, ErrUnavailable
+		return orchestration.Result{}, ErrSemanticBinding
 	}
 	var cost struct{ HardMaxResultBytes, HardMaxDistinctObjects, HardMaxElapsedMs int64 }
 	if json.Unmarshal(cap.BaseCostEnvelope, &cost) != nil || cost.HardMaxResultBytes < 1 || cost.HardMaxElapsedMs < 1 {
-		return orchestration.Result{}, ErrUnavailable
+		return orchestration.Result{}, ErrSemanticCost
 	}
 	var budgetProfile string
 	if tool == "semantic.proposal.read" && (args["reviewBatchId"] != nil || args["reviewContextRef"] != nil) {
@@ -580,6 +581,16 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 			return nil
 		},
 	}
+	if tool == "semantic.search" && start.CSV != nil {
+		invocation.Resource = orchestration.ResourceContext{ResourceType: "semantic.artifact", TenantID: i.TenantID}
+	}
+	switch tool {
+	case "semantic.discovery.request", "semantic.discovery.status", "semantic.discovery.candidates":
+		invocation.Resource = orchestration.ResourceContext{}
+	}
+	if csvGet && w.csvTermDetail {
+		invocation.Resource = orchestration.ResourceContext{ResourceType: "semantic.validation", TenantID: i.TenantID}
+	}
 	if tool == TableAssess && len(tc) > 0 {
 		return w.semanticAttempt(ctx, invocation, orchestration.Assess)
 	}
@@ -597,6 +608,9 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		return orchestration.Result{Decision: gate, Observation: saved}, attemptFailure(gate, err)
 	}
 	result, err := w.Service.Call(ctx, invocation)
+	if tool == TableAssess && start.CSV == nil && result.Problem != nil && result.Problem.Status != 403 && result.Problem.Status != 401 {
+		historicalReadFailure = ErrUnavailable
+	}
 	result.Decision = orchestration.DecideAttempt(orchestration.AttemptEvent{
 		Operation: orchestration.ReadOwner, Result: result, Err: err, Clock: w.now,
 		TermsReceipt: w.termsReceipt && tool == "semantic.proposal.read",

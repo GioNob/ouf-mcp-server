@@ -200,17 +200,20 @@ func (s *Store) FinishTableWork(ctx context.Context, job analysis.TableWork, res
 	} else if job.Phase == "ROW_CLASSES" {
 		result := results[0]
 		if result.RowClass != nil {
+			exactLookup := result.State.ClassLookup != ""
+			keepClass := job.ClassRef != "" && exactLookup && len(result.RowClass.Candidates) == 0
+			result.State.ClassLookup = ""
 			phase := "CLASS_CHOICE"
-			if result.RowClass.ClassRef != "" && result.RowClass.ClassRef == job.ClassRef && job.Start.CSV != nil {
+			if !exactLookup && result.RowClass.ClassRef != "" && result.RowClass.ClassRef == job.ClassRef && job.Start.CSV != nil {
 				phase = "DISCOVERY"
 			} else if len(result.RowClass.Candidates) == 0 {
 				phase = "DRAFT"
 			}
-			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase=$2,catalog_hash=$3,row_class=$4,
+			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set phase=$2,catalog_hash=$3,row_class=case when $6 then row_class else $4 end,
    pending=case when $2='DRAFT' then 0 else pending end,revision=revision+1,row_work=$5,
    fence=null,lease_until=null,due_at=case when $2='DISCOVERY' then clock_timestamp() end,arguments_hash=null,current_ordinals=null where analysis_id=$1`,
-				id, phase, result.CatalogHash, result.RowClass, result.State)
-			if err == nil && phase == "DRAFT" {
+				id, phase, result.CatalogHash, result.RowClass, result.State, keepClass)
+			if err == nil && phase == "DRAFT" && !keepClass {
 				err = reopenWithoutClass(ctx, tx, id, job.ClassRef, job.Start.CSV != nil && manifest.CSVMissingTermsEnabled())
 			}
 		} else {

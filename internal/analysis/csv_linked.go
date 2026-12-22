@@ -86,22 +86,32 @@ func (r CSVReading) repeats(items []TableReviewItem, item TableReviewItem, term 
 	})
 }
 
-// detached drops the link of the columns left out after the plan was written.
+// detached drops links and dependencies of columns excluded after planning.
 // An object that loses its last column goes too, with those leading only to it.
 func (r CSVReading) detached(items []TableReviewItem) CSVReading {
 	left := map[string]bool{}
 	fields := maps.Clone(r.Fields)
 	for _, item := range items {
 		f := fields[item.Name]
-		if item.Disposition.Kind == "EXCLUDE" && f.Target == nil && f.Node != "" && f.Node != "record" {
+		if item.Disposition.Kind != "EXCLUDE" || f.Target != nil {
+			continue
+		}
+		if f.Node != "" && f.Node != "record" {
 			left[f.Node] = true
 			delete(fields, item.Name)
+		} else if len(f.DependsOn) > 0 {
+			f.DependsOn = nil
+			fields[item.Name] = f
 		}
 	}
+	r.Fields = fields
 	if len(left) == 0 {
 		return r
 	}
-	r.Fields = fields
+	return r.withoutUnusedNodes(left)
+}
+
+func (r CSVReading) withoutUnusedNodes(left map[string]bool) CSVReading {
 	var nodes []json.RawMessage
 	if json.Unmarshal(r.Nodes, &nodes) != nil {
 		return r
@@ -115,7 +125,7 @@ func (r CSVReading) detached(items []TableReviewItem) CSVReading {
 			var other struct{ Parent string }
 			return json.Unmarshal(raw, &other) == nil && other.Parent == node.ID
 		})
-		for _, f := range fields {
+		for _, f := range r.Fields {
 			used = used || f.Node == node.ID
 		}
 		if !used {
@@ -167,7 +177,7 @@ func (j *CSVTerms) tryLinked(d TableDraft, items []TableReviewItem, options []Ta
 		trial[j.Index].Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &option}
 		fresh, fit, err := assess(trial)
 		if err != nil && !errors.As(err, new(candidateExpired)) {
-			return j.staleRetry(err)
+			return err
 		}
 		j.Tried++
 		if err == nil && fit && !j.Command.Reading.repeats(items, items[j.Index], fresh.TermRef) {
@@ -178,7 +188,7 @@ func (j *CSVTerms) tryLinked(d TableDraft, items []TableReviewItem, options []Ta
 		}
 	}
 	usable := slices.DeleteFunc(slices.Clone(j.Fits), j.refuses)
-	if len(usable) == 0 {
+	if len(usable) == 0 && j.Unverifiable == "" {
 		// Only refused terms are left. The collection names them.
 		usable = j.Fits[:min(1, len(j.Fits))]
 	}
@@ -201,6 +211,9 @@ func (j *CSVTerms) tryLinked(d TableDraft, items []TableReviewItem, options []Ta
 }
 
 func (j CSVTerms) refuses(c TableCandidate) bool {
+	if j.Unverifiable != "" && (c.TermRef == j.Unverifiable || slices.ContainsFunc(c.Terms, func(term CSVTerm) bool { return term.SemanticID == j.Unverifiable })) {
+		return true
+	}
 	return slices.ContainsFunc(slices.Concat(j.Missing, j.Refused), func(t CSVTermUse) bool {
 		return (t.Outcome == "REJECTED" || t.Outcome == "CHANGES_REQUESTED") && (t.SemanticID == c.TermRef || slices.ContainsFunc(c.Terms, func(v CSVTerm) bool { return v.SemanticID == t.SemanticID }))
 	})

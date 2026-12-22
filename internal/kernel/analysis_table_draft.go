@@ -18,6 +18,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -82,7 +83,7 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 			if len(d.Items) == 0 {
 				return engine.BatchPageNext(tableReadArgs(d.AnalysisID), false)
 			}
-			if d.Terms != nil && d.Terms.Stage == "CHANGE" && (d.Terms.Command.ExpectedRevision == d.Revision || d.Terms.Search != nil || d.Terms.Reason == "CSV_TERM_PROOF_REQUIRED") {
+			if d.Terms != nil && !d.Terms.Active() && (d.Terms.Command.ExpectedRevision == d.Revision || d.Terms.Search != nil || d.Terms.Reason == "CSV_TERM_PROOF_REQUIRED") {
 				return engine.CSVTermAlternatives(d)
 			}
 			return engine.CSVDecision(d)
@@ -166,7 +167,7 @@ func tableBody(d analysis.TableDraft) nextstep.Object {
 		state = "COMPLETE"
 	}
 	body := nextstep.Object{"analysisId": d.AnalysisID, "mode": analysis.BatchMode, "view": tableDraftView,
-		"revision": d.Revision, "phase": d.Phase, "state": state, "counts": d.Counts, "tableDraft": projectTableDraft(d), "batchId": d.ReviewID,
+		"revisionScope": "TABLE_DRAFT", "revision": d.Revision, "phase": d.Phase, "state": state, "counts": d.Counts, "tableDraft": projectTableDraft(d), "batchId": d.ReviewID,
 		"observationVersion": tableObservationVersion(d.AnalysisID, d.Revision, d.Phase)}
 	if d.Reason == analysis.TableBatchDisabled {
 		body["code"], body["retryable"] = d.Reason, false
@@ -376,16 +377,31 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 			}
 		}
 	}
+	if d, err = c.CheckCSVRowRanges(ctx, i, s.manifestChecksum, d); err != nil {
+		return s.tableMCPError(ctx, id, err)
+	}
 	if d.Start.CSV != nil && d.Phase == "DRAFT" && d.CSVState != "" && view == "STATUS" {
 		return s.csvStation(ctx, c, i, d.Start, nil, nil)
 	}
 	decision := d
-	if len(d.Items) > limit && d.Terms != nil && d.Terms.Stage == "CHANGE" {
+	if len(d.Items) > limit && d.Terms != nil && !d.Terms.Active() {
 		// Reserve room for navigation, never for a page-local subset of
 		// decisions that would be replaced by the continuation cursor.
 		decision.Terms = nil
 	}
-	if j := d.Terms; manifest.CSVMissingTermsEnabled() && limit > 0 && d.Phase == "DRAFT" && j != nil && j.Stage == "CHANGE" && len(d.Items) <= limit {
+	j := d.Terms
+	if cursor == "" && j != nil && j.WatchesCatalog(d.Revision) && slices.Contains(i.Scopes, "ouf.semantic.search") {
+		progress, e := c.CSVStep(ctx, i, d.Start, nil)
+		if e != nil {
+			return s.tableMCPError(ctx, id, e)
+		}
+		if progress.Terms != nil && (progress.Terms.Active() || !progress.Due.IsZero()) {
+			return s.csvPage(ctx, d.Start, progress, nil)
+		}
+	}
+	termsCorrection := manifest.CSVMissingTermsEnabled() && j != nil && !j.Active()
+	reviewCorrection := d.Start.CSV != nil && d.CSVState == "CHANGES_REQUESTED"
+	if limit > 0 && len(d.Items) <= limit && d.Phase == "DRAFT" && (termsCorrection || reviewCorrection) {
 		csv, ok := c.Store.(analysis.CSVStore)
 		if !ok {
 			return batchUnavailable(id)
@@ -394,13 +410,24 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 		if e != nil {
 			return s.tableMCPError(ctx, id, e)
 		}
-		if head.Revision != d.Revision || head.Terms == nil || head.Terms.Serial != j.Serial {
+		if head.Revision != d.Revision || termsCorrection && (head.Terms == nil || head.Terms.Serial != j.Serial) || reviewCorrection && prev == nil {
 			return s.tableMCPError(ctx, id, analysis.ErrExpired)
 		}
-		decision = d.CSVCorrection(items, prev)
+		if termsCorrection {
+			decision = d.CSVCorrection(items, prev)
+		} else if reviewCorrection {
+			decision = d.WithCSVReviewCorrection(items, *prev)
+		}
+	}
+	// A refused proposal can leave the revision unchanged. Issue once per
+	// offer, before packing, so the draft and the command share one key.
+	if decision.Start.CSV != nil && decision.Phase == "DRAFT" {
+		decision.ProposalKey = uuid.NewString()
 	}
 	next := s.tableNext(ctx, decision)
-	if next["reasonCode"] == "CSV_PLAN_REQUIRED" || next["reasonCode"] == "CSV_TERM_PROOF_REQUIRED" {
+	if next["reasonCode"] == "CSV_PLAN_REQUIRED" {
+		d.ProposalKey = decision.ProposalKey
+	} else if next["reasonCode"] == "CSV_TERM_PROOF_REQUIRED" {
 		d.ProposalKey = s.engine(ctx).CSVPlanKey(d)
 	}
 	pageNext := func(p analysis.TableDraft) nextstep.Object {
@@ -484,7 +511,7 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 		if ordinal >= 0 {
 			detail["ordinal"] = ordinal
 		}
-		body := nextstep.Object{"analysisId": id, "revision": d.Revision, "view": tableDetailView, "tableDetail": detail}
+		body := nextstep.Object{"analysisId": id, "revisionScope": "TABLE_DRAFT", "revision": d.Revision, "view": tableDetailView, "tableDetail": detail}
 		if offset+n < len(rs) {
 			p := analysis.Position{Seq: d.Revision, Limit: max(1, ordinal+1),
 				Expires: time.Now().Add(time.Duration(s.summaryLimits.SummaryCursorSeconds) * time.Second).Unix()}
@@ -508,7 +535,7 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 
 func (s *workflowServer) tableMCPError(ctx context.Context, id string, err error) *mcp.CallToolResult {
 	if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
-		return localBatchResult(nextstep.Object{"analysisId": id}, s.engine(ctx).TableReadWait(id, d))
+		return localBatchResult(nextstep.Object{"analysisId": id, "mode": analysis.BatchMode}, s.engine(ctx).TableReadWait(id, d))
 	}
 	if errors.Is(err, analysis.ErrCSVVocabulary) {
 		result := batchReadFailure(id, err)
@@ -588,7 +615,7 @@ func (s *workflowServer) tableDecide(ctx context.Context, c analysis.Coordinator
 		return s.tableMCPError(ctx, start.ID, err)
 	}
 	body := nextstep.Object{"analysisId": receipt.AnalysisID, "batchId": receipt.ReviewID,
-		"revision": receipt.Revision, "phase": receipt.Phase, "decisions": receipt.Outcomes}
+		"revisionScope": "TABLE_DRAFT", "revision": receipt.Revision, "phase": receipt.Phase, "decisions": receipt.Outcomes}
 	next := s.tableNext(ctx, d)
 	if start.CSV != nil && slices.ContainsFunc(receipt.Outcomes, func(o analysis.TableChangeOutcome) bool { return len(o.SearchedIntents) > 0 }) {
 		if next["action"] == "CALL_TOOL" {

@@ -50,8 +50,15 @@ const (
 	confirmedTermReceipt
 	termNotApplied
 	noTransferableTerms
+	discoverCatalog
 	pauseTerms
 	stopTerms
+	searchCatalog
+	expandCatalog
+	assessCatalog
+	incompleteCatalog
+	discoverRelation
+	acceptCatalogChoice
 )
 
 type termEffect uint8
@@ -95,6 +102,8 @@ const (
 	reconcileTerm
 	prepareCSV
 	recollect
+	walkCatalog
+	findMirrorLink
 )
 
 // transitionTerms is the single writer of the journal phase after creation.
@@ -103,7 +112,7 @@ const (
 func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 	stage := j.Stage
 	switch stage {
-	case "PIN", "ASSESS", "CONTEXT", "ADOPT", "VALIDATE", "ADD", "CHECK", "REMOVE", "SUBMIT", "RESUBMIT", "REVIEW", "READY", "CHANGE", "HELD":
+	case "PIN", "SEARCH", "EXPAND", "ASSESS", "CHOICE", "DISCOVERY", "CONTEXT", "ADOPT", "VALIDATE", "ADD", "CHECK", "REMOVE", "SUBMIT", "RESUBMIT", "REVIEW", "READY", "CHANGE", "HELD":
 	default:
 		return rejectEvent
 	}
@@ -112,10 +121,14 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 	}
 	if event == resumeTerms {
 		switch stage {
-		case "CHANGE", "HELD":
+		case "CHANGE", "CHOICE", "HELD":
 			return returnProgress
 		case "PIN":
 			return readPin
+		case "SEARCH", "EXPAND":
+			return walkCatalog
+		case "DISCOVERY":
+			return findMirrorLink
 		case "ASSESS":
 			return assessChoice
 		case "READY":
@@ -161,9 +174,11 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 			if j.Effect.Sent || j.LookupAdoption || j.Effect.CommandKey != "" {
 				j.Pending = stage
 			}
-		case "ASSESS":
+		case "ASSESS", "SEARCH", "EXPAND", "DISCOVERY", "CHANGE", "CHOICE":
 			j.Refreshed = nil
 			j.Index = 0
+			j.Frontier, j.Mirror = nil, nil
+			j.Tried, j.Fits = 0, nil
 		}
 		j.Stage, j.Renew = "PIN", true
 		return saveTerms
@@ -171,8 +186,32 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 	if stage == "HELD" {
 		return rejectEvent
 	}
-	if stage == "CHANGE" {
+	if !j.Active() {
 		switch event {
+		case acceptCatalogChoice:
+			if j.Reason != CSVLinkedChoice || j.Frontier == nil {
+				return rejectEvent
+			}
+			j.Command.ExpectedRevision++
+			j.Frontier, j.Mirror, j.Fits = nil, nil, nil
+			j.Stage, j.Reason = "ASSESS", ""
+			j.Index++
+			return saveTerms
+		case stopTerms, pauseTerms:
+			if !j.WatchesCatalog(j.Command.ExpectedRevision) {
+				return rejectEvent
+			}
+			if event == stopTerms {
+				j.StoppedAt, j.Stage = "CHANGE", "HELD"
+			}
+			return saveTerms
+		case discoverCatalog:
+			if j.Reason != "NO_FIT_CANDIDATE" {
+				return rejectEvent
+			}
+			j.CatalogDiscovery = true
+			j.Stage, j.Reason = "PIN", ""
+			return saveTerms
 		case changeColumn, changeClass, changePlan:
 			return recollect
 		default:
@@ -180,6 +219,28 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		}
 	}
 	switch event {
+	case searchCatalog:
+		if stage != "ASSESS" {
+			return rejectEvent
+		}
+		j.Stage = "SEARCH"
+	case expandCatalog, incompleteCatalog, discoverRelation:
+		if stage != "ASSESS" {
+			return rejectEvent
+		}
+		switch event {
+		case expandCatalog:
+			j.Stage = "EXPAND"
+		case incompleteCatalog:
+			j.Stage, j.Reason = "CHANGE", CSVSearchIncomplete
+		case discoverRelation:
+			j.Stage = "DISCOVERY"
+		}
+	case assessCatalog:
+		if stage != "SEARCH" && stage != "EXPAND" && stage != "DISCOVERY" {
+			return rejectEvent
+		}
+		j.Stage = "ASSESS"
 	case stopTerms:
 		if stage == "ADOPT" && !j.Effect.Sent {
 			j.LookupAdoption = true
@@ -256,12 +317,18 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 			return rejectEvent
 		}
 		j.Stage, j.Reason = "CHANGE", "NO_FIT_CANDIDATE"
+		if j.Unverifiable != "" {
+			j.Reason = CSVTermUnverifiable
+		}
 		if event == unprovenTerm {
 			j.Reason, j.Index = "CSV_TERM_PROOF_REQUIRED", -1
 		} else if event == stillRefused {
 			j.Reason = "CSV_TERMS_REJECTED"
 		} else if event == severalFits {
 			j.Reason = CSVLinkedChoice
+			if j.Frontier != nil {
+				j.Stage = "CHOICE"
+			}
 		}
 	case continuePage:
 		if stage != "CHECK" && stage != "REVIEW" {
@@ -442,6 +509,8 @@ func (j *CSVTerms) restoreCollection(terms, collected []CSVTermUse) error {
 func (j *CSVTerms) inherit(old CSVTerms) error {
 	j.History, j.Recoveries = old.History, old.Recoveries
 	j.Started, j.Attempts, j.Serial = old.Started, old.Attempts, old.Serial
+	j.CatalogDepth, j.CatalogReads, j.CatalogChecks = old.CatalogDepth, old.CatalogReads, old.CatalogChecks
+	j.CatalogCache = old.CatalogCache
 	j.AssessmentRevision = max(old.AssessmentRevision, j.AssessmentRevision)
 	j.PreviousApprovals = slices.Clone(old.PreviousApprovals)
 	j.ExpiredID, j.ExpiredVersion, j.Expired = old.ExpiredID, old.ExpiredVersion, slices.Clone(old.Expired)

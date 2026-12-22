@@ -63,6 +63,8 @@ func (j CSVTerms) progress(d TableDraft) CSVRevision {
 		state = "HELD"
 	}
 	r := CSVRevision{Recoveries: j.Recoveries, State: state, Terms: &j, Started: j.Started, Attempts: j.Attempts, ConsecutiveFailures: j.ConsecutiveFailures, Due: j.Due, Revision: d.Revision, OwnerVersion: d.Start.CSV.PracticeVersion, BasisHash: "sha256:" + Digest([]any{j.Command.CommandKey, j.BatchID, j.Stage})}
+	r.fromTableDraft = true
+	r.TableReviewID = d.ReviewID
 	if scan := j.Recheck; j.Stage == "CONTEXT" && scan != nil && !scan.ChallengeEnd.IsZero() {
 		// Only expose a verified live challenge, and keep the original clock.
 		r.Terms = scan
@@ -103,11 +105,10 @@ func (c Coordinator) csvTermsFailure(ctx context.Context, i orchestration.Identi
 		return CSVRevision{}, ErrScope
 	}
 	var stale *staleCSVPin
-	if errors.As(err, &stale) || errors.Is(err, ErrTableAssessBindingStale) || errors.Is(err, ErrTableAssessmentExpired) || errors.Is(err, errTermsChanged) {
-		j.transitionTerms(reconcileTerms)
-		if stale == nil && !errors.Is(err, errTermsChanged) {
-			j.Serial++
-			return j.progress(d), store.SaveCSVTerms(ctx, IdentityScope(i), sum, d, j)
+	pending := errors.Is(err, errCSVPredecessorPending)
+	if pending || errors.As(err, &stale) || errors.Is(err, ErrTableAssessBindingStale) || errors.Is(err, ErrTableAssessmentExpired) || errors.Is(err, errTermsChanged) {
+		if !pending && j.Active() {
+			j.transitionTerms(reconcileTerms)
 		}
 		if stale != nil {
 			err = propagationDelay(err)
@@ -116,10 +117,14 @@ func (c Coordinator) csvTermsFailure(ctx context.Context, i orchestration.Identi
 		}
 	}
 	decision := mandateDecision(err)
+	// An immediate same-key retry must also cross a durable checkpoint.
+	if decision.Action() == orchestration.Retry {
+		decision = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, SavedDue: decision.Due()})
+	}
 	if decision.Action() == orchestration.Wait {
 		j.transitionTerms(pauseTerms)
 		r := j.progress(d)
-		r.wait(time.Now(), decision)
+		r.pause(time.Now(), decision)
 		r.checkDeadline(d.Start)
 		j.Attempts, j.ConsecutiveFailures, j.Due = r.Attempts, r.ConsecutiveFailures, r.Due
 		if r.State == "HELD" {
@@ -151,7 +156,8 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		return j.progress(d), store.SaveCSVTerms(ctx, IdentityScope(i), sum, d, j)
 	}
 	effect := j.transitionTerms(resumeTerms)
-	if effect == returnProgress {
+	watch := effect == returnProgress && j.WatchesCatalog(d.Revision) && slices.Contains(i.Scopes, "ouf.semantic.search")
+	if effect == returnProgress && !watch {
 		return j.progress(d), nil
 	}
 	fail := func(err error) (CSVRevision, error) { return c.csvTermsFailure(ctx, i, sum, d, j, err) }
@@ -172,6 +178,37 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		return fail(err)
 	}
 	w := BatchWorker{Service: c.Service, Manifest: c.Manifest}
+	if watch {
+		pin, err := c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
+		if err != nil {
+			return fail(err)
+		}
+		base := s
+		if j.Pin != nil {
+			base = j.pinned(d).Start
+		}
+		previous := base.CSV.Pin
+		if previous.Generation == pin.Generation && previous.Catalog.PublicationSetID == pin.Catalog.PublicationSetID {
+			if j.ConsecutiveFailures == 0 {
+				return j.progress(d), nil
+			}
+			j.ConsecutiveFailures = 0
+			return persist()
+		}
+		if !base.CSVSuccessor(pin) {
+			older := base
+			binding := *base.CSV
+			binding.Pin = pin
+			older.CSV = &binding
+			if older.CSVSuccessor(previous) {
+				return fail(errTermsChanged)
+			}
+			return fail(ErrEpochChanged)
+		}
+		j.CatalogDiscovery = true
+		j.transitionTerms(reconcileTerms)
+		return persist()
+	}
 	var err error
 	switch effect {
 	case readPin:
@@ -227,7 +264,19 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 				j.transitionTerms(pinCurrent)
 				break
 			}
+			if j.Pin == nil || pin.Generation != j.Pin.Generation || pin.Catalog.PublicationSetID != j.Pin.Catalog.PublicationSetID {
+				j.Frontier, j.Mirror, j.CatalogCache = nil, nil, nil
+			}
+			if pin.Generation != base.CSV.Pin.Generation || pin.Catalog.PublicationSetID != base.CSV.Pin.Catalog.PublicationSetID {
+				j.Unverifiable = ""
+			}
 			j.Pin, j.OwnerVersion = &pin, version
+			j.CatalogChanged = pin.Generation != s.CSV.Pin.Generation || pin.Catalog.PublicationSetID != s.CSV.Pin.Catalog.PublicationSetID
+			if j.CatalogChanged && slices.Contains(i.Scopes, "ouf.semantic.search") {
+				j.CatalogDiscovery = j.CatalogDiscovery || slices.ContainsFunc(items, func(item TableReviewItem) bool {
+					return csvCatalogSearchable(d, j.Command.Reading, item)
+				})
+			}
 			// Persist a new logical operation before the first call. A retry in
 			// ASSESS reuses this number, including after an admission replay.
 			j.AssessmentRevision = max(d.Revision, j.AssessmentRevision) + 1
@@ -236,6 +285,18 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 	case assessChoice:
 		w.termsPinned = true
 		err = j.reassess(ctx, w, i, sum, d, items)
+	case walkCatalog, findMirrorLink:
+		if j.Pin == nil || j.Index < 0 || j.Index >= len(items) {
+			return fail(ErrProfile)
+		}
+		d = j.pinned(d)
+		if effect == findMirrorLink {
+			err = j.discoverCatalogRelation(ctx, w, i, sum, d)
+		} else {
+			err = j.catalogSearchStep(d, items[j.Index], func(args csvObject) ([]csvCatalogTerm, error) {
+				return w.csvSearchCatalog(ctx, i, sum, d, args)
+			})
+		}
 	case querySemantic, reconcileTerm:
 		if j.Pin == nil {
 			return fail(ErrProfile)
@@ -256,7 +317,9 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 	if err != nil {
 		return fail(err)
 	}
-	j.ConsecutiveFailures = 0
+	if effect != readPin {
+		j.ConsecutiveFailures = 0
+	}
 	return persist()
 }
 
@@ -276,6 +339,8 @@ func propagationDelay(err error) error {
 	}
 	return err
 }
+
+var errCSVPredecessorPending = errors.New("CSV_PREDECESSOR_NOT_VISIBLE")
 
 // Commit the owner's STALE observation against the old revision first.
 // After a crash the same pin read can continue from that checkpoint.
@@ -299,6 +364,14 @@ func (c Coordinator) termsPracticeVersion(ctx context.Context, i orchestration.I
 	expected := int64(0)
 	if prev != nil {
 		expected = prev.NextRevision() - 1
+	}
+	// An empty practice snapshot cannot disprove a recorded correction.
+	// Keep READY and reread the pin and practice. Only the exact predecessor
+	// below can authorize the proposal. No Semantic proof has changed.
+	if prev != nil && prev.State == "CHANGES_REQUESTED" && expected > 0 &&
+		*owner.Revision == 0 && owner.BasisHash == "" && (owner.State == "DRAFT" || owner.State == "PINNED") &&
+		owner.LockVersion == owner.Version && owner.Version <= prev.OwnerVersion && sameCSVPin(p, s.CSV.Pin) {
+		return 0, errCSVPredecessorPending
 	}
 	if prev != nil && *owner.Revision >= 0 && *owner.Revision < expected && owner.Version <= prev.OwnerVersion {
 		return 0, errTermsChanged
@@ -392,6 +465,18 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 		*j = next
 		return nil
 	}
+	if j.Frontier != nil {
+		return j.catalogAssessStep(d, items, func(trial CSVTerms, trialItems []TableReviewItem) (TableCandidate, bool, error) {
+			return trial.assess(ctx, w, i, sum, d, trialItems, j.Index)
+		})
+	}
+	item := items[j.Index]
+	bad := item.Disposition.Preferred != nil && (item.Disposition.Preferred.TermRef == j.Unverifiable ||
+		slices.ContainsFunc(item.Disposition.Preferred.Terms, func(term CSVTerm) bool { return term.SemanticID == j.Unverifiable }))
+	if j.CatalogDiscovery && (bad || item.Disposition.Preferred == nil && csvCatalogSearchable(d, j.Command.Reading, item)) {
+		j.beginCatalogSearch(d, item, items...)
+		return nil
+	}
 	if options := d.linkedOptions(j.Command.Reading, items[j.Index]); len(options) > 0 {
 		return j.tryLinked(d, items, options, func(trial []TableReviewItem) (TableCandidate, bool, error) {
 			return j.assess(ctx, w, i, sum, d, trial, j.Index)
@@ -399,9 +484,13 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 	}
 	fresh, fit, err := j.assess(ctx, w, i, sum, d, items, j.Index)
 	if err != nil {
-		return j.staleRetry(err)
+		return err
 	}
 	if !fit {
+		if j.CatalogDiscovery && j.NeedsTerm(item) {
+			j.beginCatalogSearch(d, item, items...)
+			return nil
+		}
 		j.transitionTerms(noFit)
 		return nil
 	}
@@ -418,16 +507,6 @@ func (j CSVTerms) pinned(d TableDraft) TableDraft {
 	return d
 }
 
-// A lost answer is asked again under its own key. If that receipt expired
-// meanwhile, ask anew for this column and keep all the others.
-func (j *CSVTerms) staleRetry(err error) error {
-	if errors.Is(err, ErrTableAssessBindingStale) && j.ConsecutiveFailures > 0 {
-		j.AssessmentRevision++
-		return nil
-	}
-	return err
-}
-
 // renewProof replaces the expired receipt of the next term to adopt. The
 // proofs of the other columns and the collected terms stay as they are.
 func (j *CSVTerms) renewProof(ctx context.Context, w BatchWorker, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem) error {
@@ -437,7 +516,7 @@ func (j *CSVTerms) renewProof(ctx context.Context, w BatchWorker, i orchestratio
 	n := j.Missing[j.Index].Ordinal
 	fresh, fit, err := j.assess(ctx, w, i, sum, d, items, n)
 	if err != nil {
-		return j.staleRetry(err)
+		return err
 	}
 	missing := slices.Clone(j.Missing)
 	for k := j.Index; fit && k < len(missing); k++ {

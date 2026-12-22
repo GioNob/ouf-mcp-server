@@ -181,6 +181,11 @@ func waitError(result *mcp.CallToolResult, next nextstep.Object) *mcp.CallToolRe
 		body = nextstep.Object{}
 	}
 	body["changed"], body["observation"], body["next"] = false, nil, next
+	if code, _ := body["code"].(string); code != "" {
+		if class, _, _ := nextstep.ClassifyFailure(code); class == nextstep.FailureRetry {
+			body["retryable"] = next["action"] == "POLL"
+		}
+	}
 	wire, _ := json.Marshal(body)
 	return &mcp.CallToolResult{IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: string(wire)}}}
 }
@@ -228,7 +233,8 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	}
 	batchStatus := machine && nextstep.IsBatchStatusPoll(ref.Reason) && ref.Read == "source.analysis.read" && ref.Args["view"] == "STATUS"
 	batchReview := ref.Read == "semantic.proposal.read" && ref.Args["projection"] == analysis.BatchMode
-	csvWait := ref.Read == "source.analysis.read" && ref.Args["view"] == "ROW_MODEL" && (ref.Reason == nextstep.CSVProgress || ref.Reason == nextstep.CSVReviewWait || ref.Reason == nextstep.CSVTermsWait)
+	class, _, _ := nextstep.ClassifyFailure(ref.Reason)
+	csvWait := ref.Read == "source.analysis.read" && ref.Args["view"] == "ROW_MODEL" && (ref.Reason == nextstep.CSVProgress || ref.Reason == nextstep.CSVReviewWait || ref.Reason == nextstep.CSVTermsWait || machine && class == nextstep.FailureRetry)
 	batch := batchStatus || s.batchReadSelector(ctx, ref.Read, ref.Args)
 	defer func() {
 		if batch {
@@ -372,6 +378,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	ctx = context.WithValue(ctx, machineWaitReadKey{}, machine)
 	// A failed read after this wait is one more retry of the same step (D-155).
 	ctx = context.WithValue(ctx, retryAttemptKey{}, ref.Attempt+1)
+	if batch && machine && ref.Deadline != "" {
+		ctx = context.WithValue(ctx, retryDeadlineKey{}, exp)
+	}
 	authority, _ := json.Marshal([]any{scope, i.Delegation, i.AuthenticationContextRef, i.Claims, i.Scopes, token, ref.Read, args})
 	key := fmt.Sprintf("%x", sha256.Sum256(authority))
 
@@ -467,10 +476,18 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 					}
 					return waitError(result, s.engine(ctx).BatchNext(ref.Read, args, body, true))
 				}
-				if body["mode"] != analysis.BatchMode || body["analysisId"] != ref.Args["analysisId"] || projected == nil {
+				if body["analysisId"] != ref.Args["analysisId"] {
 					return stop("WAIT_RESOURCE_CHANGED")
 				}
-				last = nextstep.Object{"analysisId": body["analysisId"], "phase": body["phase"], "revision": body["revision"], "counts": body["counts"]}
+				if body["mode"] != analysis.BatchMode || projected == nil {
+					return stop("WAIT_OBSERVATION_UNAVAILABLE")
+				}
+				// A deferred STATUS has no new snapshot. Honor its signed clock
+				// instead of polling again on the previous interval.
+				if body["revision"] == nil && projected["action"] == "POLL" {
+					return waitResult(false, last, projected)
+				}
+				last = nextstep.Object{"analysisId": body["analysisId"], "phase": body["phase"], "revisionScope": body["revisionScope"], "revision": body["revision"], "counts": body["counts"]}
 				if body["budget"] != nil {
 					last["budget"] = body["budget"]
 				}
@@ -513,7 +530,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 					return waitResult(false, last, projected)
 				}
 				data, _ := body["data"].(nextstep.Object)
-				last = nextstep.Object{"analysisId": body["analysisId"], "revision": body["revision"], "station": body["station"], "status": data["status"]}
+				last = nextstep.Object{"analysisId": body["analysisId"], "revisionScope": body["revisionScope"], "revision": body["revision"], "station": body["station"], "status": data["status"]}
 				if !machine && body["basisHash"] == ref.Version && projected["action"] == "WAIT_FOR_HUMAN" {
 					continue
 				}
@@ -536,7 +553,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 				if !ok || body["analysisId"] != ref.Args["analysisId"] || body["basisHash"] == nil {
 					return stop("WAIT_RESOURCE_CHANGED")
 				}
-				last = nextstep.Object{"analysisId": body["analysisId"], "revision": body["revision"], "station": body["station"]}
+				last = nextstep.Object{"analysisId": body["analysisId"], "revisionScope": body["revisionScope"], "revision": body["revision"], "station": body["station"]}
 				if body["basisHash"] == ref.Version && body["station"] == "THS" {
 					continue
 				}

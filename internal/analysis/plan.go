@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"sort"
@@ -46,6 +47,11 @@ var ErrCSVClassNotOffered = errors.New("CSV_ROW_CLASS_NOT_OFFERED")
 var ErrCSVLocalTerm = errors.New("CSV_LOCAL_TERM_UNAVAILABLE")
 var ErrCSVClassReason = errors.New("CSV_ROW_CLASS_REASON_INVALID")
 var ErrCSVClassRepeated = errors.New("CSV_ROW_CLASS_SEARCH_REPEATED")
+var ErrAttemptStopped = errors.New("ANALYSIS_ATTEMPT_STOPPED_WITHOUT_DIAGNOSIS")
+var ErrPreviewBinding = errors.New("ANALYSIS_PREVIEW_NOT_ACTIVE")
+var ErrSemanticBinding = errors.New("ANALYSIS_SEMANTIC_BINDING_INVALID")
+var ErrSemanticCost = errors.New("ANALYSIS_SEMANTIC_COST_ENVELOPE_INVALID")
+var ErrOnboardingBinding = errors.New("ANALYSIS_ONBOARDING_TOOL_NOT_ACTIVE")
 var ErrUnavailable = orchestration.ErrCapabilityInactive
 var ErrFenced = errors.New("ANALYSIS_STALE_EXECUTION")
 
@@ -164,10 +170,15 @@ type View struct {
 
 func (v View) MarshalJSON() ([]byte, error) {
 	type plainView View
+	type scopedView struct {
+		plainView
+		RevisionScope string `json:"revisionScope"`
+	}
+	scoped := scopedView{plainView(v), "ANALYSIS"}
 	// The store omits task arguments and owner keys from views. Keep the
 	// legacy arguments:null field when serializing those projected tasks.
 	if !slices.ContainsFunc(v.Tasks, func(t Task) bool { return t.Predecessor != nil }) {
-		return json.Marshal(plainView(v))
+		return json.Marshal(scoped)
 	}
 	type pageTask struct {
 		Task
@@ -178,9 +189,9 @@ func (v View) MarshalJSON() ([]byte, error) {
 		tasks[n] = pageTask{Task: task, Predecessor: task.Predecessor}
 	}
 	return json.Marshal(struct {
-		plainView
+		scopedView
 		Tasks []pageTask `json:"tasks"`
-	}{plainView(v), tasks})
+	}{scoped, tasks})
 }
 
 type Plan struct {
@@ -430,7 +441,44 @@ func ValidateID(id string) error {
 	}
 	return nil
 }
+
+// heldOperation is supplied by the code, never by a request or an owner.
+type heldOperation struct {
+	operation string
+	error
+}
+
+func (e heldOperation) Unwrap() error { return e.error }
+
+func operationHeld(err error) string {
+	op := "analysis"
+	var at heldOperation
+	if errors.As(err, &at) {
+		op, err = at.operation, at.error
+	}
+	kind := fmt.Sprintf("%T", err)
+	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded, orchestration.ErrIdempotencyOutcomeUnknown, orchestration.ErrIdempotencyConflict, orchestration.ErrResultLimit, errTermsChanged} {
+		if errors.Is(err, sentinel) {
+			kind = sentinel.Error()
+			break
+		}
+	}
+	attrs := []any{"operation", op, "errorType", kind}
+	if d := orchestration.DecisionFromError(err); d.Valid() {
+		code := d.Code()
+		if !rowReasonCode.MatchString(code) {
+			code = string(d.Action())
+		}
+		attrs = append(attrs, "decisionOperation", d.Operation(), "decisionCode", code, "decisionAction", d.Action())
+	}
+	slog.Warn("ANALYSIS_OPERATION_HELD", attrs...)
+	return "ANALYSIS_OPERATION_HELD"
+}
+
 func SafeError(err error) string {
+	if err == nil {
+		return ""
+	}
 	var key *CSVKeyPropertyError
 	if errors.As(err, &key) {
 		return key.Error()
@@ -449,19 +497,19 @@ func SafeError(err error) string {
 		if code := d.Code(); rowReasonCode.MatchString(code) {
 			return code
 		}
-		return "ANALYSIS_OPERATION_HELD"
+		return operationHeld(err)
 	}
-	for _, e := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired, ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrCSVClassNotOffered, ErrCSVClassReason, ErrCSVClassRepeated, ErrCSVLocalTerm, ErrCSVKeyExcluded, ErrCSVPropertyRepeated, ErrCSVNodeKey, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
+	for _, e := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired, ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrCSVClassNotOffered, ErrCSVClassReason, ErrCSVClassRepeated, ErrCSVLocalTerm, ErrCSVKeyExcluded, ErrCSVPropertyRepeated, ErrCSVNodeKey, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, orchestration.ErrOwnerReadRejected, ErrAttemptStopped, ErrPreviewBinding, ErrSemanticBinding, ErrSemanticCost, ErrOnboardingBinding, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
 		if errors.Is(err, e) {
 			return e.Error()
 		}
 	}
-	for _, known := range []error{ErrProfile, ErrCursor, ErrExpired} {
+	for _, known := range []error{ErrProfile, ErrCursor, ErrExpired, ErrTableAssessmentExpired, ErrTableAssessBindingStale, ErrTableAdoptionReceiptRequired, ErrTableMappingUnsupported, orchestration.ErrTransportPermanent, orchestration.ErrRecoveryRoute} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
 	}
-	return "ANALYSIS_OPERATION_HELD"
+	return operationHeld(err)
 }
 func (p Profile) String() string {
 	return fmt.Sprintf("%s:%s:%d:%s:%d", p.AssetID, p.ProfileID, p.Version, p.SchemaHash, p.ColumnCount)

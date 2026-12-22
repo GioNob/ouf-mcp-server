@@ -409,11 +409,13 @@ func ownerObject(result *mcp.CallToolResult) nextstep.Object {
 
 // retryAttemptKey carries the retries of a step already waited by ouf.wait.
 type retryAttemptKey struct{}
+type retryDeadlineKey struct{}
 
 func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
 	waitRead, _ := ctx.Value(internalWaitReadKey{}).(bool)
 	attempt, _ := ctx.Value(retryAttemptKey{}).(int)
-	return nextstep.Engine{WaitRead: waitRead, RetryAttempt: attempt, SavedObservation: func(tool string, args nextstep.Object) (orchestration.OwnerObservation, error) {
+	deadline, _ := ctx.Value(retryDeadlineKey{}).(time.Time)
+	return nextstep.Engine{WaitRead: waitRead, RetryAttempt: attempt, RetryDeadline: deadline, SavedObservation: func(tool string, args nextstep.Object) (orchestration.OwnerObservation, error) {
 		if s.analysisService == nil {
 			return orchestration.OwnerObservation{}, nil
 		}
@@ -535,6 +537,18 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, args map[string]any, result *mcp.CallToolResult, batch bool) *mcp.CallToolResult {
 	c := t.capability
 	obs := ownerObject(result)
+	csvRead := false
+	if manifest.RowModelV2Enabled() && c.ToolName == "source.onboarding.read" && !result.IsError {
+		hash, _ := obs["profileHash"].(string)
+		version, versionOK := obs["version"].(json.Number)
+		lock, lockOK := obs["lockVersion"].(json.Number)
+		csvRead = csvVisibleHash.MatchString(hash) && obs["revision"] != nil && versionOK && lockOK && lock == version
+		if csvRead {
+			raw, _ := json.Marshal(obs)
+			obs = nil
+			_ = json.Unmarshal(projectCSVOnboarding(raw), &obs)
+		}
+	}
 	structured := map[string]any{}
 	for k, v := range obs {
 		structured[k] = v
@@ -614,6 +628,17 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 			}
 		}
 	}
+	if code, _ := obs["reasonCode"].(string); csvRead && (code == "CSV_REQUIREMENTS_REMAIN" || code == "CSV_REQUIREMENTS_COMPILED") {
+		message := "Restano da verificare i requisiti indicati nella pratica. Riprendi la scheda CSV dall’analisi del file."
+		if code == "CSV_REQUIREMENTS_COMPILED" {
+			message = "L’Onboarding compila i dati richiesti per il caricamento. Riprendi la scheda CSV dall’analisi del file."
+		}
+		next = nextstep.ManualBlock(code, message, "AGENT")
+		if id, _ := args["analysisId"].(string); analysis.ValidateID(id) == nil {
+			next = engine.BatchPageNext(nextstep.Object{"analysisId": id, "view": "ROW_MODEL"}, false)
+			next["userMessage"] = "Rileggo la scheda CSV per continuare la pratica."
+		}
+	}
 	if !result.IsError && !batch && c.ToolName == "source.analysis.plan" {
 		if tasks, _ := structured["tasks"].([]any); len(tasks) > nextstep.AnalysisPlanPageSize {
 			// Use the full predecessor-sized page for task selection. Publish
@@ -625,6 +650,9 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	}
 	issueSourceAPICommandKey(structured, next)
 	structured["next"] = next
+	if batch && result.IsError && c.ToolName == "source.analysis.read" {
+		structured["retryable"] = next["action"] == "POLL"
+	}
 	if batch && structured["analysisId"] == nil {
 		if id, _ := args["analysisId"].(string); analysis.ValidateID(id) == nil {
 			structured["analysisId"] = id
@@ -641,7 +669,7 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		return result
 	}
 	pickerIssued := c.ToolName == "source.file.upload" && obs["pickerUrl"] != nil
-	conversation := manifest.RowModelV2Enabled() && c.ToolName == "source.file.preview" && args["view"] == "ASSETS" || csvID != "" || c.NextPolicy == "sourceAPI" || obs["schema"] == sourceAPIConversation || c.ToolName == "urban.object.search" && args["practiceRef"] != nil
+	conversation := csvRead || manifest.RowModelV2Enabled() && c.ToolName == "source.file.preview" && args["view"] == "ASSETS" || csvID != "" || c.NextPolicy == "sourceAPI" || obs["schema"] == sourceAPIConversation || c.ToolName == "urban.object.search" && args["practiceRef"] != nil
 	if result.IsError {
 		// Keep the original public text projection. Only the validated
 		// continuation is needed by clients that omit structured content.

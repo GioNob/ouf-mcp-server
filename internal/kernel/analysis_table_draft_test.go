@@ -314,7 +314,7 @@ func TestTableDraftStatusFitsWithMaximumClassRefs(t *testing.T) {
 			if next["reasonCode"] != "CSV_CLASS_UNAVAILABLE" || opts[0]["action"] != "WAIT_FOR_HUMAN" {
 				t.Fatal("unpublished candidates", next)
 			}
-		} else if opts[0]["tool"] != "source.analysis.read" || opts[0]["arguments"].(nextstep.Object)["analysisId"] != id || server.engine(ctx).CSVPlanKey(draft) == "" {
+		} else if opts[0]["tool"] != "source.analysis.decide" || opts[0]["arguments"].(nextstep.Object)["analysisId"] != id || opts[0]["arguments"].(nextstep.Object)["commandKey"] != server.engine(ctx).CSVPlanKey(draft) {
 			t.Error("draft binding", next)
 		}
 	}
@@ -374,7 +374,7 @@ func TestTableDraftPostgresPlanAndReplayRecordUsage(t *testing.T) {
 	id := analysis.BatchIDForVersion(scope, pin, mandateTestEpoch, 1)
 	for range 2 {
 		body := callBatchDecisionFixture(t, session, "source.analysis.plan", args, false)
-		if body["analysisId"] != id || body["phase"] != "ROW_CLASSES" || body["tableDraft"] == nil {
+		if body["analysisId"] != id || body["phase"] != "ROW_CLASSES" || body["tableDraft"] == nil || body["revisionScope"] != "TABLE_DRAFT" {
 			t.Fatal(body)
 		}
 	}

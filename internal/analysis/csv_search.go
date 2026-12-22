@@ -1,12 +1,14 @@
 package analysis
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 // Only the first batch of ordinals travels in next. Individual histories
@@ -74,29 +76,127 @@ func (c TableClassCandidate) namedBy(hint string) bool {
 	})
 }
 
+type csvRowRangeStore interface {
+	SaveCSVRowRanges(context.Context, Scope, string, TableDraft) error
+}
+
+// CheckCSVRowRanges uses only the delegation of the current reader.
+func (c Coordinator) CheckCSVRowRanges(ctx context.Context, i orchestration.Identity, sum string, d TableDraft) (TableDraft, error) {
+	row := d.RowClass
+	if !liveCSV(d.Start.CSV) || d.Phase != "CLASS_CHOICE" || row.RangesChecked || len(row.Candidates) == 0 || !slices.Contains(i.Scopes, "ouf.semantic.search") {
+		return d, nil
+	}
+	store, ok := c.Store.(csvRowRangeStore)
+	if !ok || c.Service == nil {
+		return d, ErrUnavailable
+	}
+	w := BatchWorker{Service: c.Service, Manifest: c.Manifest}
+	kept := make([]TableClassCandidate, 0, len(row.Candidates))
+	for _, candidate := range row.Candidates {
+		ref := candidate.ClassRef
+		// Several columns can describe the same linked object. Only a
+		// class hint or an existing choice bypasses the domain check.
+		if ref != row.ClassRef && !candidate.namedBy(row.Hint) && !candidate.hasClassHint() {
+			probe := csvCatalogProbe{Query: csvCatalogQuery(ref), Range: ref}
+			terms, err := w.csvSearchCatalog(ctx, i, sum, d, probe.arguments())
+			if err != nil {
+				return d, err
+			}
+			if slices.ContainsFunc(terms, func(t csvCatalogTerm) bool {
+				return t.relation() && slices.Contains(t.Definition.RangeRefs, ref) &&
+					slices.ContainsFunc(row.Candidates, func(source TableClassCandidate) bool {
+						return source.ClassRef != ref && slices.Contains(t.Definition.DomainRefs, source.ClassRef)
+					})
+			}) {
+				continue
+			}
+		}
+		kept = append(kept, candidate)
+	}
+	row.Candidates, row.RangesChecked = kept, true
+	if !slices.ContainsFunc(kept, func(c TableClassCandidate) bool { return c.ClassRef == row.RecommendedRef }) {
+		row.RecommendedRef = ""
+	}
+	next := d
+	next.RowClass = row
+	if err := store.SaveCSVRowRanges(ctx, IdentityScope(i), sum, next); err != nil {
+		return d, err
+	}
+	next.Revision++
+	return next, nil
+}
+
+func (c TableClassCandidate) hasClassHint() bool {
+	return slices.ContainsFunc(c.Evidence, func(raw json.RawMessage) bool {
+		var e struct{ Code string }
+		return json.Unmarshal(raw, &e) == nil && e.Code == "HINT_CLASS_LABEL"
+	})
+}
+
+func (c TableClassCandidate) describesCSVRow(hint string) bool {
+	if hint == "" || c.namedBy(hint) || c.hasClassHint() {
+		return true
+	}
+	var column *int
+	for _, raw := range c.Evidence {
+		var e struct {
+			Ordinal *int
+		}
+		if json.Unmarshal(raw, &e) != nil {
+			continue
+		}
+		if e.Ordinal != nil && column != nil && *e.Ordinal != *column {
+			return true
+		}
+		if e.Ordinal != nil {
+			column = e.Ordinal
+		}
+	}
+	return column == nil
+}
+
 const CSVUnmatchedReason = "Non ho trovato una proprietà adatta. I dati restano nel file."
 
 func (s TableWorkState) csvRepeated(text string) bool {
 	term := NormalizeBatchIntent(text)
-	return strings.EqualFold(NormalizeBatchIntent(s.Intent), term) || slices.ContainsFunc(s.SearchedIntents, func(previous string) bool {
+	return slices.ContainsFunc(s.SearchedIntents, func(previous string) bool {
 		return strings.EqualFold(NormalizeBatchIntent(previous), term)
 	})
 }
 
-// An older checkpoint may only have the initial header and the last query.
+// Old checkpoints with a completed published search can recover its intent.
 func (s TableWorkState) CSVHistory(name string) []string {
 	history := slices.Clone(s.SearchedIntents)
-	if len(history) == 0 {
-		if first := ColumnIntent(name); first != "" {
-			history = append(history, first)
+	if s.SearchCatalog == "" && s.PublishedSearch {
+		intent := s.Intent
+		if intent == "" {
+			intent = ColumnIntent(name)
+		}
+		if intent = NormalizeBatchIntent(intent); intent != "" && !s.csvRepeated(intent) {
+			history = append(history, intent)
 		}
 	}
-	if s.Intent != "" && !slices.ContainsFunc(history, func(term string) bool {
-		return strings.EqualFold(NormalizeBatchIntent(term), NormalizeBatchIntent(s.Intent))
-	}) {
-		history = append(history, NormalizeBatchIntent(s.Intent))
-	}
 	return history
+}
+
+// Preserve negative detail evidence when a column command replaces the terms journal.
+func (s TableWorkState) WithCSVExclusions(pin CSVPin, j *CSVTerms) TableWorkState {
+	if j == nil || j.Unverifiable == "" || j.Pin != nil && j.Pin.SearchVersion() != pin.SearchVersion() {
+		return s
+	}
+	if s.SearchCatalog == "" {
+		s.SearchedIntents = s.CSVHistory("")
+		s.SearchCatalog = pin.SearchVersion()
+	}
+	s = s.onCSVCatalog(pin)
+	if !s.excludesCSVTerm(j.Unverifiable) {
+		s.UnverifiableTerms = append(slices.Clone(s.UnverifiableTerms), j.Unverifiable)
+	}
+	return s
+}
+
+func (s TableWorkState) excludesCSVTerm(id string) bool {
+	return slices.Contains(s.UnverifiableTerms, id)
 }
 
 // Executed under the draft revision lock. A new term must search the
@@ -110,10 +210,26 @@ func (s TableWorkState) CSVReformulate(name, intent string, now time.Time, outco
 		outcome.Status, outcome.ReasonCode = "REJECTED", "TABLE_REFORMULATION_UNAVAILABLE"
 	} else {
 		return TableWorkState{
-			Stage: BatchPublished, Intent: term, SearchedIntents: append(s.SearchedIntents, term),
-			Attempts: s.Attempts, Started: s.Started, Reformulations: s.Reformulations + 1,
+			Stage: BatchPublished, Intent: term, SearchedIntents: s.SearchedIntents,
+			UnverifiableTerms: s.UnverifiableTerms,
+			Attempts:          s.Attempts, Started: s.Started, Reformulations: s.Reformulations + 1, SearchCatalog: s.SearchCatalog,
 		}
 	}
+	return s
+}
+
+func (pin CSVPin) SearchVersion() string {
+	return Digest([]string{pin.Generation, pin.Catalog.PublicationSetID})
+}
+
+func (s TableWorkState) onCSVCatalog(pin CSVPin) TableWorkState {
+	version := pin.SearchVersion()
+	if s.SearchCatalog != version {
+		s.UnverifiableTerms = nil
+		s.SearchedIntents = nil
+		s.PublishedSearch = false
+	}
+	s.SearchCatalog = version
 	return s
 }
 

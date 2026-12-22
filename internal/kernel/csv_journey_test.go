@@ -34,12 +34,13 @@ type journeyStore struct {
 // calendar minute the third equal read is refused, and so is a call over the
 // budget of its policy. A replay of the same command costs nothing.
 type journeyWindow struct {
-	start   time.Time
-	equal   map[string]int
-	calls   map[string]int64
-	seen    map[string]bool
-	refused int
-	stopAt  string // Stop once at this stage, as a spent budget would.
+	beforeTermsSave func() error
+	start           time.Time
+	equal           map[string]int
+	calls           map[string]int64
+	seen            map[string]bool
+	refused         int
+	stopAt          string // Stop once at this stage, as a spent budget would.
 }
 
 func (s journeyStore) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
@@ -101,6 +102,12 @@ func (s journeyStore) ApplyTableCommand(_ context.Context, _ analysis.Scope, id,
 }
 
 func (s journeyStore) SaveCSVTerms(_ context.Context, _ analysis.Scope, _ string, d analysis.TableDraft, j analysis.CSVTerms) error {
+	if f := s.window.beforeTermsSave; f != nil {
+		s.window.beforeTermsSave = nil
+		if err := f(); err != nil {
+			return err
+		}
+	}
 	if old := s.draft.Terms; d.Revision != s.draft.Revision || old != nil && j.Serial != old.Serial+1 {
 		return analysis.ErrConflict
 	}
@@ -394,6 +401,7 @@ func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			checkTermScope(t, ownerObject(res))
 			// Any read may show the card. The person decides from there.
 			if next, _ := ownerObject(res)["next"].(obj); next["reasonCode"] == "CSV_TERMS_WAIT" && !owner.decided {
 				owner.approve()
@@ -421,6 +429,7 @@ func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 		// A wait can answer at its limit while its last read is still saving.
 		synctest.Wait()
 		body := ownerObject(res)
+		checkTermScope(t, body)
 		if res.IsError {
 			// A refused command must carry its own way out.
 			wire, _ := json.Marshal(body["next"])
@@ -444,11 +453,15 @@ func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 		switch step["action"] {
 		case "BLOCKED":
 			options, _ := step["alternatives"].([]any)
-			if step["reasonCode"] == "CSV_PLAN_REQUIRED" && options[0].(obj)["tool"] != "source.analysis.decide" && composed < 2 {
+			if step["reasonCode"] == "CSV_PLAN_REQUIRED" && options[0].(obj)["action"] == "WAIT_FOR_HUMAN" && composed < 2 {
 				composed++
 				draft := body["tableDraft"].(obj)
-				step = obj{"tool": "source.analysis.decide", "arguments": obj{"analysisId": id, "expectedRevision": body["revision"], "commandKey": draft["proposalKey"], "rowAction": "PROPOSE",
-					"csvPlan": plan}}
+				step = options[0].(obj)
+				args := step["arguments"].(obj)
+				if args["commandKey"] != draft["proposalKey"] {
+					t.Fatal("inconsistent proposal key")
+				}
+				args["csvPlan"] = plan
 				continue
 			}
 			if step["actor"] != "AGENT" || len(options) == 0 || options[0].(obj)["tool"] != "source.analysis.decide" {
@@ -686,6 +699,10 @@ func (o *journeyOwner) execute(r orchestration.GatewayRequest) (orchestration.Ga
 		if !strings.Contains(strings.TrimPrefix(id, "urn:specimen:"), ":") {
 			kind = "CLASS"
 		}
+		if !r.CSVPublication {
+			return batchDecisionOwnerReply(obj{"semantic_id": id, "semantic_version": pub.SemanticVersion, "revision_id": pub.RevisionID,
+				"publication_set_id": pub.PublicationSetID, "artifact_type": kind, "status": "ACTIVE", "label": obj{"it": "Definizione di prova"}})
+		}
 		return batchDecisionOwnerReply(obj{"semanticId": id, "semanticVersion": pub.SemanticVersion, "revisionId": pub.RevisionID, "publicationSetId": pub.PublicationSetID, "artifactType": kind, "status": "ACTIVE"})
 	}
 	if j == nil {
@@ -763,4 +780,253 @@ func (o *journeyOwner) fit(property string, context json.RawMessage) nextstep.Ob
 		triple("ASSERTED_PROPERTY_TYPE", "http://www.w3.org/1999/02/22-rdf-syntax-ns#type", "http://www.w3.org/2002/07/owl#DatatypeProperty"),
 	}
 	return out
+}
+
+func TestCSVCorrectionWaitForPredecessor(t *testing.T) {
+	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, analysis.FileUnitBatchSetting} {
+		t.Setenv(k, "true")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		type obj = nextstep.Object
+		table := newJourney(t, "tutti", 2)
+		store, owner := table.store, table.owner
+		store.items[0].Disposition = analysis.TableDisposition{Kind: "EXCLUDE", Reason: "Codice interno"}
+		plan := analysis.CSVReading{Grain: "Una riga per sede", Reason: "Identificativo della sede", Key: []string{"campo_0"}}
+		store.draft.Revision = 75
+		first, err := analysis.BuildCSV(store.draft, store.items, plan, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first.CommandKey, first.Started, first.Delivery = uuid.NewString(), time.Now(), analysis.CSVReceived
+		first.State, first.OwnerVersion = "CHANGES_REQUESTED", 4
+		first.Feedback = []analysis.CSVFeedback{{Section: "IDENTITY", Target: "all", Comment: "Verificare la chiave"}}
+		store.head, store.draft.Revision = &first, 81
+		plan.Answer, plan.Key = "Uso il codice stabile", []string{"campo_1"}
+		owner.version, owner.state = 4, first.State
+		empty, busy := true, true
+		table.svc.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			if busy && r.RowOperation == orchestration.RowPin {
+				busy = false
+				return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: "OWNER_UNAVAILABLE"}}, nil
+			}
+			if empty && r.CapabilityID == "ouf.managed-source.onboarding.read" {
+				p := owner.pin
+				return batchDecisionOwnerReply(obj{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "profileHash": p.ProfileHash, "version": 1, "lockVersion": 1, "revision": 0, "state": "DRAFT", "next": owner.done})
+			}
+			return owner.execute(r)
+		})
+		session := table.connect(t)
+		defer session.Close()
+		key := uuid.NewString()
+		var args any = analysis.CSVCommand{AnalysisID: table.id, ExpectedRevision: 81, Action: "PROPOSE", Reading: plan, CommandKey: key}
+		tool := "source.analysis.decide"
+		waited, reread := false, false
+		for range 30 {
+			// A mandate read can time out before any owner dispatch.
+			if waited && !reread && tool == "source.analysis.read" {
+				store.mandateErr = context.DeadlineExceeded
+			}
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			body := ownerObject(result)
+			if store.mandateErr != nil {
+				store.mandateErr, reread = nil, true
+				next := body["next"].(obj)
+				if !result.IsError || body["code"] != "ANALYSIS_OPERATION_HELD" || body["retryable"] != true || next["action"] != "POLL" || next["tool"] != "ouf.wait" {
+					t.Fatal("lost read retry", body["code"], next["action"], next["reasonCode"])
+				}
+				tool, args = "ouf.wait", next["arguments"]
+				continue
+			}
+			if result.IsError {
+				t.Fatalf("%s: %v", tool, body["code"])
+			}
+			next := checkStep(t, result)
+			if tool == "ouf.wait" {
+				waited = true
+				if next["action"] == "CALL_TOOL" {
+					time.Sleep(time.Minute) // Start the direct read in a fresh admission window.
+				}
+			}
+			if j := store.draft.Terms; empty && j != nil && j.Attempts > 1 {
+				if tool == "ouf.wait" {
+					body, _ = body["observation"].(obj)
+				}
+				if j.Stage != "READY" || owner.proposals != 0 || body["revisionScope"] != "TABLE_DRAFT" || fmt.Sprint(body["revision"]) != "81" || next["action"] != "POLL" {
+					t.Fatal("lost draft while waiting", j.Stage, body["revisionScope"], next["reasonCode"])
+				}
+				empty = false
+			}
+			if owner.proposals > 0 {
+				var model analysis.RowModel
+				if json.Unmarshal(store.head.Basis, &model) != nil || model.Plan.Change == nil || model.Plan.Change.PreviousBasisHash != first.BasisHash ||
+					!waited || !reread || empty || owner.proposals != 1 || store.head.Revision != 2 || store.head.CommandKey != key {
+					t.Fatal("invalid correction", waited, reread, empty, store.head.Revision)
+				}
+				return
+			}
+			tool, _ = next["tool"].(string)
+			args = next["arguments"]
+			if tool == "" {
+				t.Fatal(next["reasonCode"])
+			}
+		}
+		t.Fatal("correction did not resume")
+	})
+}
+
+func TestCSVProposalAfterExclusionAndExpiredCursor(t *testing.T) {
+	testCSVProposalConflict(t, "citation")
+}
+
+func TestCSVProposalAfterExclusionAndConcurrentCheckpoint(t *testing.T) {
+	testCSVProposalConflict(t, "concurrent")
+}
+
+func TestCSVProposalConflictDoesNotConsumeKey(t *testing.T) {
+	testCSVProposalConflict(t, "unchanged")
+}
+
+func testCSVProposalConflict(t *testing.T, conflict string) {
+	t.Helper()
+	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, analysis.FileUnitBatchSetting} {
+		t.Setenv(k, "true")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		type obj = nextstep.Object
+		table := newJourney(t, "tutti", 12)
+		d := &table.store.draft
+		d.Revision = 77
+		item := &table.store.items[2]
+		item.Disposition = analysis.TableDisposition{Kind: "OPEN"}
+		item.Search.Reformulations = analysis.MaxColumnReformulations
+		plan := analysis.CSVReading{Grain: "Sede", Reason: strings.Repeat("motivo ", 100), Key: []string{"codice"}, Fields: map[string]analysis.CSVField{
+			"codice":  {Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)},
+			item.Name: {DependsOn: []string{"campo_0"}, Reason: "dipendenza"},
+		}}
+		old := uuid.NewString()
+		session := table.connect(t)
+		defer session.Close()
+		contract := nextContract(t)
+		call := func(step obj, failure bool) (obj, obj) {
+			t.Helper()
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: step["tool"].(string), Arguments: step["arguments"]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			body := ownerObject(res)
+			if res.IsError != failure {
+				t.Fatalf("unexpected result: %v", body)
+			}
+			if failure {
+				return body, body["next"].(obj)
+			}
+			return body, checkNext(t, contract, res)
+		}
+		read := func(step obj, code string) obj {
+			t.Helper()
+			for page := 0; page < 20; page++ {
+				body, next := call(step, false)
+				if next["reasonCode"] == code {
+					opt := next["alternatives"].([]any)[0].(obj)
+					args := opt["arguments"].(obj)
+					if code == "CSV_PLAN_REQUIRED" && (page == 0 || opt["action"] != "CALL_TOOL" || args["rowAction"] != "PROPOSE" || args["commandKey"] != body["tableDraft"].(obj)["proposalKey"]) {
+						t.Fatal(page, next)
+					}
+					return opt
+				}
+				if next["tool"] != "source.analysis.read" {
+					t.Fatal(next)
+				}
+				step = next
+			}
+			t.Fatal("pagination loop")
+			return nil
+		}
+		call(obj{"tool": "source.analysis.decide", "arguments": analysis.CSVCommand{AnalysisID: table.id, ExpectedRevision: d.Revision, Action: "PROPOSE", Reading: plan, CommandKey: old}}, false)
+		if d.Terms == nil || d.Terms.Intent == "" || d.Terms.Reason != "NO_FIT_CANDIDATE" {
+			t.Fatal("initial proposal not recorded")
+		}
+		exclude := read(obj{"tool": "source.analysis.read", "arguments": obj{"analysisId": table.id, "view": "TABLE_DRAFT"}}, "NO_FIT_CANDIDATE")
+		_, next := call(exclude, false)
+		if item.Disposition.Kind != "EXCLUDE" || d.Revision != 78 {
+			t.Fatal(exclude)
+		}
+		first := read(next, "CSV_PLAN_REQUIRED")
+		args := first["arguments"].(obj)
+		if args["expectedRevision"] != float64(78) {
+			t.Fatal(args)
+		}
+		serial := d.Terms.Serial
+		switch conflict {
+		case "citation":
+			args["csvPlan"].(obj)["reason"] = "sha256:" + strings.Repeat("0", 64)
+		case "concurrent":
+			// A competing save wins the serial fence, without editing the draft.
+			table.store.window.beforeTermsSave = func() error {
+				winner := *d.Terms
+				winner.Serial++
+				d.Terms = &winner
+				serial++
+				return nil
+			}
+		case "unchanged":
+			table.store.window.beforeTermsSave = func() error { return analysis.ErrConflict }
+		}
+		body, next := call(first, true)
+		if body["code"] != "ANALYSIS_REVISION_CONFLICT" || d.Revision != 78 || d.Terms.Serial != serial || d.Terms.Command.CommandKey != old || d.Terms.PriorIntents[args["commandKey"].(string)] != "" {
+			t.Fatal(body)
+		}
+		if conflict == "unchanged" {
+			if next["action"] != "BLOCKED" || next["reasonCode"] != body["code"] || contract.Validate(next) != nil {
+				t.Fatal(next)
+			}
+			for _, alt := range next["alternatives"].([]any) {
+				if alt.(obj)["action"] == "CALL_TOOL" {
+					t.Fatal("unchanged conflict offered another call", next)
+				}
+			}
+			// After the obstacle clears, an explicit resubmission must run.
+			call(first, false)
+			if d.Terms.Serial != serial+1 || d.Terms.Command.CommandKey != args["commandKey"] {
+				t.Fatal("conflict consumed the key")
+			}
+			call(first, false)
+			if d.Terms.Serial != serial+1 {
+				t.Fatal("accepted proposal executed twice")
+			}
+			return
+		}
+		if next["action"] != "CALL_TOOL" || next["reasonCode"] != "ANALYSIS_CURSOR_EXPIRED" || next["arguments"].(obj)["view"] != "TABLE_DRAFT" {
+			t.Fatal(next)
+		}
+		retry := read(next, "CSV_PLAN_REQUIRED")
+		if retry["arguments"].(obj)["expectedRevision"] != float64(78) || conflict == "concurrent" && analysis.Digest(retry["arguments"].(obj)["csvPlan"]) != analysis.Digest(args["csvPlan"]) {
+			t.Fatal("unexpected revision or plan", retry)
+		}
+		key := retry["arguments"].(obj)["commandKey"].(string)
+		body, next = call(retry, false)
+		if body["station"] != "TERMS" || next["reasonCode"] == "ANALYSIS_CURSOR_EXPIRED" || d.Terms == nil || !d.Terms.Active() || d.Terms.Serial != serial+1 || d.Terms.Command.CommandKey != key || len(d.Terms.Command.Reading.Fields[item.Name].DependsOn) != 0 {
+			t.Fatal("corrected plan not accepted", body)
+		}
+		if uuid.MustParse(key).Version() != 4 || key == old || key == args["commandKey"] || key == exclude["arguments"].(obj)["commandKey"] {
+			t.Fatal("proposal key reused")
+		}
+	})
+}
+
+func checkTermScope(t *testing.T, body nextstep.Object) {
+	t.Helper()
+	type obj = nextstep.Object
+	data, _ := body["data"].(obj)
+	if obs, ok := body["observation"].(obj); ok {
+		body, data = obs, obs
+	}
+	if data["status"] == "CSV_TERMS" && body["revisionScope"] != "TABLE_DRAFT" {
+		t.Fatal("wrong term revision scope", body["revisionScope"])
+	}
 }

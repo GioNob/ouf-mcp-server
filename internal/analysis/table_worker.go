@@ -128,9 +128,13 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		if csv != nil {
 			var err error
 			args, err = csv.classes(job.Start.ID)
-			if err == nil && liveCSV(csv) && col.State.Intent != "" {
+			hint := col.State.Intent
+			if col.State.ClassLookup != "" {
+				hint = col.State.ClassLookup
+			}
+			if err == nil && liveCSV(csv) && hint != "" {
 				req := previewObject(args)
-				req["hints"] = []string{col.State.Intent}
+				req["hints"] = []string{hint}
 				args, err = json.Marshal(req)
 			}
 			if err != nil {
@@ -326,7 +330,12 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			if liveCSV(csv) {
 				// One unusable candidate cannot stop the others. The person
 				// can repeat the search if none is left.
-				reply.Candidates = slices.DeleteFunc(reply.Candidates, func(c TableClassCandidate) bool { return !csvRowClass(c.ClassRef) || !csv.UsableClass(c) })
+				reply.Candidates = slices.DeleteFunc(reply.Candidates, func(c TableClassCandidate) bool {
+					if col.State.ClassLookup != "" {
+						return c.ClassRef != col.State.ClassLookup || !csv.UsableClass(c)
+					}
+					return !csvRowClass(c.ClassRef) || !csv.UsableClass(c) || c.ClassRef != job.ClassRef && !c.describesCSVRow(col.State.Intent)
+				})
 				if !slices.ContainsFunc(reply.Candidates, func(c TableClassCandidate) bool { return c.ClassRef == reply.RecommendedRef }) {
 					reply.RecommendedRef = ""
 				}
@@ -344,11 +353,18 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 				reply.RecommendedRef = ""
 			}
 		}
+		reply.RangesChecked = col.State.ClassLookup != ""
 		reply.TriedClasses = nil
 		reply.State, reply.ClassRef, reply.Reason = "", "", ""
 		reply.Hint, reply.HintExact = "", false
 		if liveCSV(csv) && col.State.Intent != "" {
 			reply.Hint, reply.HintExact = col.State.Intent, slices.ContainsFunc(reply.Candidates, func(c TableClassCandidate) bool { return c.namedBy(col.State.Intent) })
+		}
+		if liveCSV(csv) && col.State.ClassLookup != "" {
+			reply.HintExact = len(reply.Candidates) == 1
+			if reply.HintExact {
+				reply.Hint = col.State.ClassLookup
+			}
 		}
 		if liveCSV(csv) && job.ClassRef != "" && slices.ContainsFunc(reply.Candidates, func(c TableClassCandidate) bool { return c.ClassRef == job.ClassRef }) {
 			reply.State, reply.ClassRef = "SELECT", job.ClassRef
@@ -377,7 +393,7 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			return tableBlocked(job, parsed.Outcome.Reason), nil
 		}
 		for _, candidate := range parsed.Candidates[:min(5, len(parsed.Candidates))] {
-			if ValidTableReference(candidate.Term) {
+			if ValidTableReference(candidate.Term) && !col.State.excludesCSVTerm(candidate.Term) {
 				option := TableWorkOption{TermRef: candidate.Term, RequestID: col.State.RequestID, CandidateID: candidate.ID}
 				col.State.Options = append(col.State.Options, option)
 				col.State.Sources = append(col.State.Sources, option)
@@ -475,10 +491,20 @@ func tablePublishedResults(job TableWork, byOrdinal map[int][]PublishedMatch, no
 	for _, col := range job.Columns {
 		col.State.Stage = BatchRequest
 		if job.Start.CSV != nil {
+			col.State = col.State.onCSVCatalog(job.Start.CSV.Pin)
 			_, col.State.PublishedSearch = byOrdinal[col.Ordinal]
+			if col.State.PublishedSearch {
+				intent := col.State.Intent
+				if intent == "" {
+					intent = col.Metadata.Intent
+				}
+				if intent = NormalizeBatchIntent(intent); intent != "" && !col.State.csvRepeated(intent) {
+					col.State.SearchedIntents = append(col.State.SearchedIntents, intent)
+				}
+			}
 		}
 		for _, match := range byOrdinal[col.Ordinal] {
-			if ValidTableReference(match.SemanticID) {
+			if ValidTableReference(match.SemanticID) && !col.State.excludesCSVTerm(match.SemanticID) {
 				option := TableWorkOption{TermRef: match.SemanticID, Publication: &match}
 				col.State.Options = append(col.State.Options, option)
 				col.State.Sources = append(col.State.Sources, option)
@@ -516,6 +542,9 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 		return result
 	}
 	result.State.Options = result.State.Options[1:]
+	if result.State.excludesCSVTerm(candidate.TermRef) || slices.ContainsFunc(candidate.Terms, func(t CSVTerm) bool { return result.State.excludesCSVTerm(t.SemanticID) }) {
+		return tableNextOption(job.Start.CSV, result, option, CSVTermUnverifiable, now)
+	}
 	result.State.Assessments = append(result.State.Assessments, candidate)
 	if candidate.Verdict == "FIT" && option.Publication != nil && candidate.Group == nil && candidate.Codelist == nil {
 		result.Disposition = TableDisposition{Kind: "PUBLISHED", Publication: option.Publication, Preferred: &candidate}

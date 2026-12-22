@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 // Voce 111 (D-155): a refused step reaches the operator only for a fault
@@ -39,6 +41,25 @@ func TestFailureTableRoutesEveryRefusal(t *testing.T) {
 			t.Errorf("%s: a fault must be described to the operator: %v", code, next)
 		}
 		if entry.class == FailureRetry {
+			args := Object{"analysisId": id, "view": "ROW_MODEL", "offset": 3, "expectedRevision": 2}
+			obs := Object{"code": code, "retryable": false}
+			e := engine(2)
+			retry := pollTarget(t, e, e.BatchNext(c.ToolName, args, obs, true))
+			due, _ := time.Parse(time.RFC3339Nano, retry.NotBefore)
+			if retry.Read != c.ToolName || argumentDigest(retry.Args) != argumentDigest(args) || retry.Reason != code || retry.Attempt != 2 || due.Before(now.Add(RetryWait(2))) {
+				t.Fatal("lost batch read or retry floor", retry)
+			}
+			stop := engine(analysis.MaxRetryAttempts).BatchNext(c.ToolName, args, obs, true)
+			if stop["reasonCode"] != orchestration.AttemptBudgetCode || stop["action"] != "BLOCKED" || !strings.Contains(stop["userMessage"].(string), code) {
+				t.Fatal("missing exhaustion diagnosis", stop)
+			}
+			if e.BatchNext("source.analysis.decide", args, obs, true)["action"] == "POLL" {
+				t.Fatal("command replay")
+			}
+			e.RetryDeadline = now.Add(time.Second)
+			if e.BatchNext(c.ToolName, args, obs, true)["reasonCode"] != orchestration.AttemptBudgetCode {
+				t.Fatal("extended the signed cutoff")
+			}
 			ref := pollTarget(t, engine(0), next)
 			if ref.Read != "source.analysis.read" || ref.Args["view"] != "STATUS" || ref.Reason != code {
 				t.Errorf("%s: an unavailability must resume the same read: %v", code, ref)
