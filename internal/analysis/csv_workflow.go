@@ -396,7 +396,10 @@ const csvPassTime = 4 * time.Second
 func (c Coordinator) CSVAdvance(ctx context.Context, i orchestration.Identity, s BatchStart) (CSVRevision, error) {
 	end := time.Now().Add(csvPassTime)
 	rev, err := c.CSVStep(ctx, i, s, nil)
-	for err == nil && rev.Terms != nil && rev.State == "CSV_TERMS" && rev.Due.IsZero() && rev.Terms.continues() && time.Now().Before(end) && ctx.Err() == nil {
+	if err != nil {
+		return rev, heldOperation{"source.analysis.read/ROW_MODEL", err}
+	}
+	for rev.Terms != nil && rev.State == "CSV_TERMS" && rev.Due.IsZero() && rev.Terms.continues() && time.Now().Before(end) && ctx.Err() == nil {
 		next, e := c.CSVStep(ctx, i, s, nil)
 		if e != nil {
 			// The saved progress stands. The next read reports the cause.

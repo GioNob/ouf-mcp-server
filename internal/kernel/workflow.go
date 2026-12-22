@@ -409,11 +409,13 @@ func ownerObject(result *mcp.CallToolResult) nextstep.Object {
 
 // retryAttemptKey carries the retries of a step already waited by ouf.wait.
 type retryAttemptKey struct{}
+type retryDeadlineKey struct{}
 
 func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
 	waitRead, _ := ctx.Value(internalWaitReadKey{}).(bool)
 	attempt, _ := ctx.Value(retryAttemptKey{}).(int)
-	return nextstep.Engine{WaitRead: waitRead, RetryAttempt: attempt, SavedObservation: func(tool string, args nextstep.Object) (orchestration.OwnerObservation, error) {
+	deadline, _ := ctx.Value(retryDeadlineKey{}).(time.Time)
+	return nextstep.Engine{WaitRead: waitRead, RetryAttempt: attempt, RetryDeadline: deadline, SavedObservation: func(tool string, args nextstep.Object) (orchestration.OwnerObservation, error) {
 		if s.analysisService == nil {
 			return orchestration.OwnerObservation{}, nil
 		}
@@ -648,6 +650,9 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	}
 	issueSourceAPICommandKey(structured, next)
 	structured["next"] = next
+	if batch && result.IsError && c.ToolName == "source.analysis.read" {
+		structured["retryable"] = next["action"] == "POLL"
+	}
 	if batch && structured["analysisId"] == nil {
 		if id, _ := args["analysisId"].(string); analysis.ValidateID(id) == nil {
 			structured["analysisId"] = id

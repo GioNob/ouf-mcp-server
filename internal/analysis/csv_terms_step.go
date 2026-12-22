@@ -105,8 +105,9 @@ func (c Coordinator) csvTermsFailure(ctx context.Context, i orchestration.Identi
 		return CSVRevision{}, ErrScope
 	}
 	var stale *staleCSVPin
-	if errors.As(err, &stale) || errors.Is(err, ErrTableAssessBindingStale) || errors.Is(err, ErrTableAssessmentExpired) || errors.Is(err, errTermsChanged) {
-		if j.Active() {
+	pending := errors.Is(err, errCSVPredecessorPending)
+	if pending || errors.As(err, &stale) || errors.Is(err, ErrTableAssessBindingStale) || errors.Is(err, ErrTableAssessmentExpired) || errors.Is(err, errTermsChanged) {
+		if !pending && j.Active() {
 			j.transitionTerms(reconcileTerms)
 		}
 		if stale != nil {
@@ -335,6 +336,8 @@ func propagationDelay(err error) error {
 	return err
 }
 
+var errCSVPredecessorPending = errors.New("CSV_PREDECESSOR_NOT_VISIBLE")
+
 // Commit the owner's STALE observation against the old revision first.
 // After a crash the same pin read can continue from that checkpoint.
 func (c Coordinator) termsPracticeVersion(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, p CSVPin, prev *CSVRevision) (int64, error) {
@@ -357,6 +360,14 @@ func (c Coordinator) termsPracticeVersion(ctx context.Context, i orchestration.I
 	expected := int64(0)
 	if prev != nil {
 		expected = prev.NextRevision() - 1
+	}
+	// An empty practice snapshot cannot disprove a recorded correction.
+	// Keep READY and reread the pin and practice. Only the exact predecessor
+	// below can authorize the proposal. No Semantic proof has changed.
+	if prev != nil && prev.State == "CHANGES_REQUESTED" && expected > 0 &&
+		*owner.Revision == 0 && owner.BasisHash == "" && (owner.State == "DRAFT" || owner.State == "PINNED") &&
+		owner.LockVersion == owner.Version && owner.Version <= prev.OwnerVersion && sameCSVPin(p, s.CSV.Pin) {
+		return 0, errCSVPredecessorPending
 	}
 	if prev != nil && *owner.Revision >= 0 && *owner.Revision < expected && owner.Version <= prev.OwnerVersion {
 		return 0, errTermsChanged

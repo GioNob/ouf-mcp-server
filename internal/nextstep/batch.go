@@ -292,6 +292,20 @@ func (e Engine) BatchNext(tool string, input, obs Object, failed bool) Object {
 		return e.BatchReviewNext(tool, input, obs, failed)
 	}
 	if failed {
+		// Batch reads bypass evaluate. Keep the same signed read and retry
+		// count here too. Never construct a replay of a failed command.
+		code, _ := get(obs, nil, "reasonCode|code|Code").(string)
+		if class, _, _ := ClassifyFailure(code); tool == "source.analysis.read" && class == FailureRetry && e.Valid != nil && e.Valid(tool, input) {
+			if e.RetryDeadline.IsZero() {
+				e.RetryDeadline = e.clock().Add(24 * time.Hour)
+			}
+			gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Clock: e.clock,
+				Number: e.RetryAttempt, Limit: analysis.MaxRetryAttempts, Deadline: e.RetryDeadline, Timeout: RetryWait(e.RetryAttempt)})
+			if gate.Action() == orchestration.Stop {
+				return ManualBlock(orchestration.AttemptBudgetCode, "Esaurito il tempo o il numero di tentativi di lettura dell’analisi per "+code+". Verifica il punto di ripresa nella THS.", "HUMAN_THS")
+			}
+			return e.ownerPoll(code, tool, input, obs, []string{"SUCCEEDED", "FAILED", "CANCELLED"})
+		}
 		return e.batchFailure(obs)
 	}
 	if tool != "source.file.preview" {

@@ -583,8 +583,9 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.BatchStatusNext":  `"notBefore"`,
 	"nextstep.Engine.TableReadWait":    `"notBefore" Action Decision Due Observation Observed Reason`,
 	"nextstep.Engine.TableAttemptWait": `"notBefore" Action Decision Due Observation Observed Reason`,
-	"nextstep.Engine.BatchNext":        `Observed OwnerObservation`,
-	"nextstep.Engine.BatchReviewNext":  `Decision*2 Issue*2`,
+	// Failed analysis reads consult the shared budget before signing the same read.
+	"nextstep.Engine.BatchNext":       `Action DecideAttempt Observed OwnerObservation`,
+	"nextstep.Engine.BatchReviewNext": `Decision*2 Issue*2`,
 
 	// CSV continuations and explicit choices | TestCSVStartWithoutEnvironmentAndLostCreate/path
 	"nextstep.Engine.CSVNext":              `"notBefore" BatchStatusNext CSVRevision Decision Due*3 Issue TableDraft`,

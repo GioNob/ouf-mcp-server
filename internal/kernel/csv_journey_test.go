@@ -782,6 +782,102 @@ func (o *journeyOwner) fit(property string, context json.RawMessage) nextstep.Ob
 	return out
 }
 
+func TestCSVCorrectionWaitForPredecessor(t *testing.T) {
+	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, analysis.FileUnitBatchSetting} {
+		t.Setenv(k, "true")
+	}
+	synctest.Test(t, func(t *testing.T) {
+		type obj = nextstep.Object
+		table := newJourney(t, "tutti", 2)
+		store, owner := table.store, table.owner
+		store.items[0].Disposition = analysis.TableDisposition{Kind: "EXCLUDE", Reason: "Codice interno"}
+		plan := analysis.CSVReading{Grain: "Una riga per sede", Reason: "Identificativo della sede", Key: []string{"campo_0"}}
+		store.draft.Revision = 75
+		first, err := analysis.BuildCSV(store.draft, store.items, plan, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first.CommandKey, first.Started, first.Delivery = uuid.NewString(), time.Now(), analysis.CSVReceived
+		first.State, first.OwnerVersion = "CHANGES_REQUESTED", 4
+		first.Feedback = []analysis.CSVFeedback{{Section: "IDENTITY", Target: "all", Comment: "Verificare la chiave"}}
+		store.head, store.draft.Revision = &first, 81
+		plan.Answer, plan.Key = "Uso il codice stabile", []string{"campo_1"}
+		owner.version, owner.state = 4, first.State
+		empty, busy := true, true
+		table.svc.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			if busy && r.RowOperation == orchestration.RowPin {
+				busy = false
+				return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: "OWNER_UNAVAILABLE"}}, nil
+			}
+			if empty && r.CapabilityID == "ouf.managed-source.onboarding.read" {
+				p := owner.pin
+				return batchDecisionOwnerReply(obj{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "profileHash": p.ProfileHash, "version": 1, "lockVersion": 1, "revision": 0, "state": "DRAFT", "next": owner.done})
+			}
+			return owner.execute(r)
+		})
+		session := table.connect(t)
+		defer session.Close()
+		key := uuid.NewString()
+		var args any = analysis.CSVCommand{AnalysisID: table.id, ExpectedRevision: 81, Action: "PROPOSE", Reading: plan, CommandKey: key}
+		tool := "source.analysis.decide"
+		waited, reread := false, false
+		for range 30 {
+			// A mandate read can time out before any owner dispatch.
+			if waited && !reread && tool == "source.analysis.read" {
+				store.mandateErr = context.DeadlineExceeded
+			}
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			synctest.Wait()
+			body := ownerObject(result)
+			if store.mandateErr != nil {
+				store.mandateErr, reread = nil, true
+				next := body["next"].(obj)
+				if !result.IsError || body["code"] != "ANALYSIS_OPERATION_HELD" || body["retryable"] != true || next["action"] != "POLL" || next["tool"] != "ouf.wait" {
+					t.Fatal("lost read retry", body["code"], next["action"], next["reasonCode"])
+				}
+				tool, args = "ouf.wait", next["arguments"]
+				continue
+			}
+			if result.IsError {
+				t.Fatalf("%s: %v", tool, body["code"])
+			}
+			next := checkStep(t, result)
+			if tool == "ouf.wait" {
+				waited = true
+				if next["action"] == "CALL_TOOL" {
+					time.Sleep(time.Minute) // Start the direct read in a fresh admission window.
+				}
+			}
+			if j := store.draft.Terms; empty && j != nil && j.Attempts > 1 {
+				if tool == "ouf.wait" {
+					body, _ = body["observation"].(obj)
+				}
+				if j.Stage != "READY" || owner.proposals != 0 || body["revisionScope"] != "TABLE_DRAFT" || fmt.Sprint(body["revision"]) != "81" || next["action"] != "POLL" {
+					t.Fatal("lost draft while waiting", j.Stage, body["revisionScope"], next["reasonCode"])
+				}
+				empty = false
+			}
+			if owner.proposals > 0 {
+				var model analysis.RowModel
+				if json.Unmarshal(store.head.Basis, &model) != nil || model.Plan.Change == nil || model.Plan.Change.PreviousBasisHash != first.BasisHash ||
+					!waited || !reread || empty || owner.proposals != 1 || store.head.Revision != 2 || store.head.CommandKey != key {
+					t.Fatal("invalid correction", waited, reread, empty, store.head.Revision)
+				}
+				return
+			}
+			tool, _ = next["tool"].(string)
+			args = next["arguments"]
+			if tool == "" {
+				t.Fatal(next["reasonCode"])
+			}
+		}
+		t.Fatal("correction did not resume")
+	})
+}
+
 func TestCSVProposalAfterExclusionAndExpiredCursor(t *testing.T) {
 	testCSVProposalConflict(t, "citation")
 }

@@ -181,6 +181,11 @@ func waitError(result *mcp.CallToolResult, next nextstep.Object) *mcp.CallToolRe
 		body = nextstep.Object{}
 	}
 	body["changed"], body["observation"], body["next"] = false, nil, next
+	if code, _ := body["code"].(string); code != "" {
+		if class, _, _ := nextstep.ClassifyFailure(code); class == nextstep.FailureRetry {
+			body["retryable"] = next["action"] == "POLL"
+		}
+	}
 	wire, _ := json.Marshal(body)
 	return &mcp.CallToolResult{IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: string(wire)}}}
 }
@@ -228,7 +233,8 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	}
 	batchStatus := machine && nextstep.IsBatchStatusPoll(ref.Reason) && ref.Read == "source.analysis.read" && ref.Args["view"] == "STATUS"
 	batchReview := ref.Read == "semantic.proposal.read" && ref.Args["projection"] == analysis.BatchMode
-	csvWait := ref.Read == "source.analysis.read" && ref.Args["view"] == "ROW_MODEL" && (ref.Reason == nextstep.CSVProgress || ref.Reason == nextstep.CSVReviewWait || ref.Reason == nextstep.CSVTermsWait)
+	class, _, _ := nextstep.ClassifyFailure(ref.Reason)
+	csvWait := ref.Read == "source.analysis.read" && ref.Args["view"] == "ROW_MODEL" && (ref.Reason == nextstep.CSVProgress || ref.Reason == nextstep.CSVReviewWait || ref.Reason == nextstep.CSVTermsWait || machine && class == nextstep.FailureRetry)
 	batch := batchStatus || s.batchReadSelector(ctx, ref.Read, ref.Args)
 	defer func() {
 		if batch {
@@ -372,6 +378,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	ctx = context.WithValue(ctx, machineWaitReadKey{}, machine)
 	// A failed read after this wait is one more retry of the same step (D-155).
 	ctx = context.WithValue(ctx, retryAttemptKey{}, ref.Attempt+1)
+	if batch && machine && ref.Deadline != "" {
+		ctx = context.WithValue(ctx, retryDeadlineKey{}, exp)
+	}
 	authority, _ := json.Marshal([]any{scope, i.Delegation, i.AuthenticationContextRef, i.Claims, i.Scopes, token, ref.Read, args})
 	key := fmt.Sprintf("%x", sha256.Sum256(authority))
 

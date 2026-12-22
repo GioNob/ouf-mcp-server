@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"sort"
@@ -440,6 +441,32 @@ func ValidateID(id string) error {
 	}
 	return nil
 }
+
+// heldOperation is supplied by the code, never by a request or an owner.
+type heldOperation struct {
+	operation string
+	error
+}
+
+func (e heldOperation) Unwrap() error { return e.error }
+
+func operationHeld(err error) string {
+	op := "analysis"
+	var at heldOperation
+	if errors.As(err, &at) {
+		op, err = at.operation, at.error
+	}
+	kind := fmt.Sprintf("%T", err)
+	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded, orchestration.ErrIdempotencyOutcomeUnknown, orchestration.ErrIdempotencyConflict, orchestration.ErrResultLimit, errTermsChanged} {
+		if errors.Is(err, sentinel) {
+			kind = sentinel.Error()
+			break
+		}
+	}
+	slog.Warn("ANALYSIS_OPERATION_HELD", "operation", op, "errorType", kind)
+	return "ANALYSIS_OPERATION_HELD"
+}
+
 func SafeError(err error) string {
 	var key *CSVKeyPropertyError
 	if errors.As(err, &key) {
@@ -459,19 +486,19 @@ func SafeError(err error) string {
 		if code := d.Code(); rowReasonCode.MatchString(code) {
 			return code
 		}
-		return "ANALYSIS_OPERATION_HELD"
+		return operationHeld(err)
 	}
 	for _, e := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired, ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrCSVClassNotOffered, ErrCSVClassReason, ErrCSVClassRepeated, ErrCSVLocalTerm, ErrCSVKeyExcluded, ErrCSVPropertyRepeated, ErrCSVNodeKey, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, orchestration.ErrOwnerReadRejected, ErrAttemptStopped, ErrPreviewBinding, ErrSemanticBinding, ErrSemanticCost, ErrOnboardingBinding, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
 		if errors.Is(err, e) {
 			return e.Error()
 		}
 	}
-	for _, known := range []error{ErrProfile, ErrCursor, ErrExpired} {
+	for _, known := range []error{ErrProfile, ErrCursor, ErrExpired, ErrTableAssessmentExpired, ErrTableAssessBindingStale, ErrTableAdoptionReceiptRequired, ErrTableMappingUnsupported, orchestration.ErrTransportPermanent, orchestration.ErrRecoveryRoute} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
 	}
-	return "ANALYSIS_OPERATION_HELD"
+	return operationHeld(err)
 }
 func (p Profile) String() string {
 	return fmt.Sprintf("%s:%s:%d:%s:%d", p.AssetID, p.ProfileID, p.Version, p.SchemaHash, p.ColumnCount)

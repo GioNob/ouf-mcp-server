@@ -1,13 +1,30 @@
 package analysis
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
+
+func TestOperationHeldLogOmitsValues(t *testing.T) {
+	var out bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&out, nil)))
+	defer slog.SetDefault(old)
+	err := heldOperation{"source.analysis.read/ROW_MODEL", errors.New("private row contents")}
+	var record map[string]any
+	if SafeError(err) != "ANALYSIS_OPERATION_HELD" || json.Unmarshal(out.Bytes(), &record) != nil ||
+		record["operation"] != err.operation || record["errorType"] != fmt.Sprintf("%T", err.error) || strings.Contains(out.String(), "private") {
+		t.Fatal("missing or unsafe diagnostic")
+	}
+}
 
 // Voce 111 (D-155): an owner that asks to wait stays a temporary
 // unavailability. It never becomes an inactive capability for the operator.
