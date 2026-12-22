@@ -371,3 +371,89 @@ func TestAdmissionConfigurationRejectsInvalidValues(t *testing.T) {
 		t.Fatalf("configured budget missing: %v", err)
 	}
 }
+
+func TestUpdateWaitTranches(t *testing.T) {
+	t.Setenv("UPDATE_READ_ROLE", "admin")
+	t.Setenv("UPDATE_TENANT", "tenant")
+	t.Setenv("UPDATE_ISSUER", "issuer")
+	t.Setenv("UPDATE_INSTALLATION_REF", "fixture")
+	t.Setenv("UPDATE_TOOLS_ENABLED", "true")
+	t.Setenv("UPDATE_WAIT_ENABLED", "true")
+	for _, tc := range []struct {
+		name     string
+		failures int
+		delay    time.Duration
+	}{
+		{"retryAfter", 1, 60 * time.Second}, {"backoff", 3, 300 * time.Second}, {"missing", 1, 60 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := context.WithValue(context.Background(), identityKey{}, requestIdentity{Identity: orchestration.Identity{
+					ActorType: "HUMAN", PrincipalID: "reader", TenantID: "tenant", Issuer: "issuer", Delegation: "proof", Scopes: []string{updateScope},
+					Claims: &orchestration.IdentityClaims{ExternalRoleRefs: []string{"admin"}},
+				}})
+				m, err := manifest.Load()
+				if err != nil {
+					t.Fatal(err)
+				}
+				s, err := newWorkflowServer(mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil), m, make([]byte, 32))
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.analysisService = &orchestration.Service{Admission: &updateAdmission{}}
+				for _, c := range m.Capabilities {
+					if isUpdate(c.ToolName) {
+						c.PublicationState = "ACTIVE"
+						registerUpdate(s, c, s.analysisService)
+					}
+				}
+				const id = "11111111-1111-4111-8111-111111111111"
+				start := time.Now()
+				reads := 0
+				reg := s.tools[updateRead]
+				reg.run = func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					reads++
+					return sourceAPIResult(nextstep.Object{"noticeId": id, "revision": float64(1), "state": "READY_FOR_REVIEW"}), nil
+				}
+				s.tools[updateRead] = reg
+				if tc.name == "missing" {
+					s.waits.claimRead = func(context.Context, orchestration.Identity, string, time.Duration, time.Time) (bool, error) {
+						return false, nil
+					}
+				}
+				e := s.engine(ctx)
+				e.Observed = orchestration.ObserveOwner(orchestration.GatewayResponse{Status: 503, Body: []byte(`{"retryAfterSeconds":60}`)}, nil, start)
+				e.Observed.Failures = tc.failures
+				e.SavedObservation = func(string, nextstep.Object) (orchestration.OwnerObservation, error) {
+					return e.Observed, nil
+				}
+				c := s.tools[updatePrepare].capability
+				next := e.Evaluate(c, m.NextPolicies[c.NextPolicy], nextstep.Object{"noticeId": id, "expectedRevision": float64(1), "commandKey": id}, nil, true)
+				if next["pollAfterSeconds"] != int(tc.delay/time.Second) {
+					t.Fatal(next)
+				}
+				var req mcp.CallToolRequest
+				if err := json.Unmarshal([]byte(`{"params":{"name":"ouf.wait","arguments":{}}}`), &req); err != nil {
+					t.Fatal(err)
+				}
+				contract := nextContract(t)
+				for elapsed := time.Duration(0); elapsed < tc.delay; elapsed += 45 * time.Second {
+					if next["action"] != "POLL" || next["tool"] != "ouf.wait" || reads != 0 || time.Since(start) != elapsed {
+						t.Fatal(elapsed, reads, next)
+					}
+					token := next["arguments"].(nextstep.Object)["waitRef"].(string)
+					next = checkNext(t, contract, s.wait(ctx, &req, token))
+				}
+				if tc.name == "missing" {
+					if time.Since(start) <= tc.delay || reads != 0 || next["action"] != "BLOCKED" || next["actor"] != "OPERATOR" || next["reasonCode"] != "WAIT_OBSERVATION_UNAVAILABLE" {
+						t.Fatal(next)
+					}
+					return
+				}
+				if reads != 1 || time.Since(start) != tc.delay || next["action"] != "CALL_TOOL" || next["tool"] != updatePrepare {
+					t.Fatal(time.Since(start), reads, next)
+				}
+			})
+		})
+	}
+}

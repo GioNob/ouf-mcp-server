@@ -382,7 +382,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		if batchStatus {
 			return waitResult(false, last, w.signer.Postpone(binding, ref, time.Now().Add(w.interval), exp))
 		}
-		if isUpdate(ref.Read) && last == nil {
+		if isUpdate(ref.Read) && last == nil && !time.Now().Before(due) {
 			return stop("WAIT_OBSERVATION_UNAVAILABLE")
 		}
 		return waitResult(false, last, ref.Next(token))
