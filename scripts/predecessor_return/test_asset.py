@@ -36,6 +36,7 @@ class AssetTest(unittest.TestCase):
         self.work = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.dest = self.work / "download.zip"
         self.enterContext(patch.dict(os.environ, GITHUB_REPOSITORY="owner/repo",
+                                     GITHUB_EVENT_NAME="push", GITHUB_REF="refs/heads/main",
                                      SOURCE_SHA=SHA, RUN_ID="42", PREDECESSOR_RELEASE_TAG=TAG,
                                      PREDECESSOR_RELEASE_ASSET=NAME + ".zip",
                                      PREDECESSOR_ARTIFACT_ID="7",
@@ -124,7 +125,23 @@ class AssetTest(unittest.TestCase):
                 asset.publish(Path(work))
         self.assertEqual(self.commands, ["actions", "actions"])
 
-    def test_missing_release_or_asset(self):
+    def test_release_required_on_pr_and_non_main_push(self):
+        for event, ref in [("pull_request", "refs/pull/159/merge"), ("push", "refs/heads/topic")]:
+            with self.subTest(event=event), patch.dict(os.environ, GITHUB_EVENT_NAME=event,
+                                                       GITHUB_REF=ref), patch.object(asset, "api") as api:
+                self.commands.clear()
+                with self.assertRaises(subprocess.CalledProcessError):
+                    asset.download(self.dest)
+                api.assert_not_called()
+                self.assertEqual(self.commands, ["download"])
+
+    @patch.dict(os.environ, GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/topic")
+    def test_dispatch_allows_actions(self):
+        asset.download(self.dest)
+        self.assertEqual(self.dest.read_bytes(), self.data)
+        self.assertEqual(self.commands, ["actions"])
+
+    def test_missing_release_or_asset_on_main_push(self):
         for self.info in [None, dict(prerelease=True, draft=False, assets=[])]:
             asset.download(self.dest)
             self.assertEqual(self.dest.read_bytes(), self.data)

@@ -26,7 +26,7 @@ jobs:
       # Source predecessor for the schema 30 to 31 table-draft check.
       DT2_PREDECESSOR_COMMIT: '4478e5b79a835d9e6dc21dc4d0805e0805725029'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
@@ -35,7 +35,7 @@ jobs:
         run: node --test scripts/predecessor_return/test_pins.mjs
       - name: Test predecessor publication and retrieval offline
         run: python3 scripts/predecessor_return/test_asset.py
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@44694675825211faa026b3c33043df3e48a5fa00 # v6
         with: {go-version: '1.27.5', cache: true}
       - name: Build candidate Source API probe
         run: |

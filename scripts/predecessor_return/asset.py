@@ -43,6 +43,12 @@ def fetch_asset(info, tag, name, dest):
 def download(dest):
     env = os.environ
     tag = env["PREDECESSOR_RELEASE_TAG"]
+    event = env.get("GITHUB_EVENT_NAME")
+    if not (event == "workflow_dispatch" or
+            (event == "push" and env.get("GITHUB_REF") == "refs/heads/main")):
+        release("download", tag, "--pattern", env["PREDECESSOR_RELEASE_ASSET"],
+                "--output", str(dest))
+        return
     info = api(f"releases/tags/{tag}", optional=True)
     if fetch_asset(info, tag, env["PREDECESSOR_RELEASE_ASSET"], dest):
         source = "prerelease"
