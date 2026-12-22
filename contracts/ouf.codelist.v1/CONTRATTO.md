@@ -124,10 +124,14 @@ tentativi e scadenza, attese 5/15/60/300/900 s senza lock, jitter fino al 20%,
 Retry-After, massimo 128 tentativi o 24 ore incluse le esecuzioni. Al riavvio
 riconciliare. Esaurito uno dei due limiti, sospendere i tentativi e mantenere
 un unico incidente OPEN senza fermare il servizio o i lotti indipendenti (D-155).
-Una sonda positiva non rinnova il budget, n? lo rinnovano un riavvio, una nuova
-pubblicazione o un nuovo indice. Per lo stesso incidente avviare una nuova
-sessione finita solo con autorizzazione HUMAN persistita (attore, motivo,
-decisionRef e limiti), conservando storico e tentativi cumulativi. Limitare ammissione prima della saturazione, preservare
+Una sonda positiva di una dipendenza diversa non rinnova il budget, né lo rinnovano
+da soli un riavvio, una nuova pubblicazione o un nuovo indice. A budget esaurito
+una sonda leggera al massimo ogni ora verifica la stessa dipendenza e la stessa
+operazione che hanno causato il guasto. Solo se è positiva il servizio avvia da
+solo una nuova sessione finita per lo stesso incidente, senza attendere una
+persona (D-155, D-174), conservando storico e tentativi cumulativi. Una persona
+autorizzata può anticiparla, con attore, motivo, decisionRef e limiti persistiti.
+Limitare ammissione prima della saturazione, preservare
 input e attività indipendenti, correlare solo cause equivalenti autorizzate.
 
 ## Vettori

@@ -1,7 +1,7 @@
 {
   "version": "ouf.codelist.v1",
   "files": {
-    "CONTRATTO.md": "sha256:3bbc45e92d8da2d8400cd59c3ff75313229cbd78132f4714f9e98d620ff1de94",
+    "CONTRATTO.md": "sha256:2dc0c29b59f33da58d5a55119081118491426c9537b61d580b5f73e71cbabc3a",
     "ouf.codelist.evidence.v1.schema.json": "sha256:28f734adb6e1a05fc83156469afed6374c07711aa9818c2561841f5ca50aa70b",
     "ouf.codelist.index.v1.schema.json": "sha256:05535fa14bc4e80983588f933193d2b78411609ac1c4019beb60695174e31ab8",
     "ouf.codelist.pending.v1.schema.json": "sha256:f3e20e7b69af9ac83e209ba38a0077e05fdf29462b3445fbc0e12649bf82d23e",
