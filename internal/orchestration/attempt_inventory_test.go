@@ -373,12 +373,17 @@ var reviewedConsumers = map[string]string{
 	"analysis.BatchStart.CSVSuccessor":       `BatchStart`,
 	"analysis.Coordinator.csvAuthority":      `BatchStart VerifyTableMandate`,
 	"analysis.Coordinator.checkCSV":          `BatchStart csvAuthority csvPin`,
-	"analysis.Coordinator.CSVLoaded":         `CSVObserve CSVRevision*3 ReadBatchStart`, // Read only | TestCSVLoadedButReserved
-	"analysis.CSVRevision.AllReserved":       `CSVRevision`,
+	// Publication evidence only. csvRowRead delegates to csvCall and returns
+	// its error unchanged. An unavailable optional link schedules no work.
+	"analysis.Coordinator.CSVLoaded":           `CSVRevision`,
+	"analysis.Coordinator.csvLoaded":           `BatchStart CSVObserve CSVRevision*3 ReadBatchStart`,
+	"analysis.Coordinator.CSVPublishedDataURL": `BatchStart`,
+	"analysis.Coordinator.csvRowRead":          `BatchStart Result csvCall`,
+	"analysis.CSVRevision.AllReserved":         `CSVRevision`,
 	// proposalVersion reads checkpoint versions only. CSVStep preserves Wait and
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
 	"analysis.proposalVersion":            `CSVRevision TableDraft`,
-	"analysis.Coordinator.CSVStep":        `Action*8 BatchStart BuildCSV CSVKeyPropertyError*7 CSVRevision*6 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis*2 Due*8 Observation*5 OwnerObservation*5 Result*3 SaveCSV*5 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*2 csvCall*2 csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.Coordinator.CSVStep":        `Action*8 BatchStart BuildCSV CSVKeyPropertyError*7 CSVRevision*6 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis*2 Due*8 Observation*5 OwnerObservation*5 Result*3 SaveCSV*5 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*2 csvCall csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	"analysis.CSVRevision.nodeChoices":    `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
 	"analysis.CSVRevision.verified":       `BatchStart CSVRevision`,
 	"analysis.CSVRevision.review":         `CSVRevision`,
