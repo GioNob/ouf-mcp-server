@@ -355,10 +355,10 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	if !machine && w.interval >= duration {
 		return stop("WAIT_TRANSPORT_WINDOW_TOO_SHORT")
 	}
-	firstLink := ref.FirstLink && !machine
+	firstLink := time.Now().Unix() < ref.FirstLink && !machine
 	if firstLink {
 		duration = min(duration, 3*time.Second)
-		ref.FirstLink = false
+		ref.FirstLink = 0
 		token, err = w.signer.ContinueLink(binding, ref)
 		if err != nil {
 			return stop("WAIT_REFERENCE_LIMIT")
