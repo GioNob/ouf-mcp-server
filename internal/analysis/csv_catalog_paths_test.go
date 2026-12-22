@@ -260,7 +260,8 @@ func TestCSVCatalogChangeObservesSuccessorAndKeepsBudget(t *testing.T) {
 	j := newCSVTerms(CSVCommand{ExpectedRevision: d.Revision}, pin, time.Now(), 12)
 	j.Stage, j.Reason, j.Pin, j.Serial, j.Index = "CHANGE", "NO_FIT_CANDIDATE", &pin, 1, 1
 	j.CatalogReads, j.CatalogChecks = 5, 6
-	j.Frontier = &csvCatalogFrontier{Ordinal: 1}
+	end := time.Now().UTC().Add(csvLinkWindow)
+	j.Frontier = &csvCatalogFrontier{Ordinal: 1, End: end, Turns: 42}
 	store := &liveStore{draft: d, items: items}
 	store.draft.Terms = j
 	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
@@ -285,6 +286,7 @@ func TestCSVCatalogChangeObservesSuccessorAndKeepsBudget(t *testing.T) {
 	store.restart(t)
 	resumed, err := c.csvTermsStep(ctx, i, sum, store.draft, items, *store.draft.Terms, nil)
 	if err != nil || reads != 2 || resumed.Terms.Stage != "PIN" || resumed.Terms.Frontier != nil ||
+		!resumed.Terms.LinkBudgets[1].End.Equal(end) || resumed.Terms.LinkBudgets[1].Turns != 42 ||
 		resumed.Attempts != 12 || resumed.Terms.CatalogReads != 5 || resumed.Terms.CatalogChecks != 6 {
 		t.Fatal(resumed, reads, err)
 	}

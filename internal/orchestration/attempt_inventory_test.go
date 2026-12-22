@@ -15,7 +15,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVTerms.catalogAssessStep":         `TableDraft`,
 	"analysis.CSVTerms.discoverCatalogRelation":   `Action*3 DecideAttempt Due*3 State TableDraft attemptFailure batchCandidateResult batchDiscoveryResult executeTableReview`,
 	"analysis.CSVRevision.AllowsTableChanges":     `CSVRevision`,
-	"analysis.CSVRevision.tableScope":             `CSVRevision`,
+	"analysis.CSVRevision.TableScope":             `CSVRevision`,
 	"postgres.queueCSVClassSearch":                `Due TableDraft`,
 	"analysis.TableDraft.WithCSVReviewCorrection": `CSVRevision TableDraft*2`,
 	// Wait, proposal lookup and failure routing already present in the CSV baseline.
@@ -60,7 +60,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.HasLinked":          `CSVRevision`,
 	"analysis.TableDraft.provisional":         `TableDraft`,
 	"analysis.CSVTerms.tryLinked":             `TableDraft`,
-	"analysis.CSVReading.nodeEvidence":        `CSVKeyPropertyError`,
+	"analysis.CSVReading.resolveNodeEvidence": `CSVKeyPropertyError`,
 	"analysis.CSVReading.unkeyed":             `Observed*5`,
 	"analysis.catalogConflict":                `OwnerObservation`,
 	"postgres.readCSVTerms":                   `TableDraft`,
@@ -175,7 +175,7 @@ var reviewedConsumers = map[string]string{
 	"postgres.seedTableDraft":          `BatchStart due_at`,
 	"postgres.tableHeadSQL":            `due_at semantic_due tableHeadSQL`,
 	"postgres.readTableHead":           `Due TableDraft*2 readBatchStart tableHeadSQL`,
-	"postgres.Store.ReadTableDraft":    `TableDraft*3 readTableHead`,
+	"postgres.Store.ReadTableDraft":    `TableDraft*3 csvHead readTableHead`,
 	"postgres.Store.ApplyTableCommand": `CSVRevision Due csvHead due_at readTableHead`,
 	"postgres.applyTableClass":         `Due*3 TableDraft due_at*2`,
 	"postgres.applyTableChanges":       `CSVRevision Due TableDraft due_at`,
@@ -377,7 +377,7 @@ var reviewedConsumers = map[string]string{
 	// proposalVersion reads checkpoint versions only. CSVStep preserves Wait and
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
 	"analysis.proposalVersion":            `CSVRevision TableDraft`,
-	"analysis.Coordinator.CSVStep":        `Action*8 BatchStart BuildCSV CSVKeyPropertyError*6 CSVRevision*6 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis*2 Due*8 Observation*5 OwnerObservation*5 Result*3 SaveCSV*5 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*2 csvCall*2 csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.Coordinator.CSVStep":        `Action*8 BatchStart BuildCSV CSVKeyPropertyError*7 CSVRevision*6 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis*2 Due*8 Observation*5 OwnerObservation*5 Result*3 SaveCSV*5 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*2 csvCall*2 csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	"analysis.CSVRevision.nodeChoices":    `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
 	"analysis.CSVRevision.verified":       `BatchStart CSVRevision`,
 	"analysis.CSVRevision.review":         `CSVRevision`,

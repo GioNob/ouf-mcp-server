@@ -259,7 +259,7 @@ type TableItem struct {
 }
 
 type TableDraft struct {
-	reviewScope             *csvReviewScope
+	ReviewScope             *CSVReviewScope   `json:"-"`
 	Terms                   *CSVTerms         `json:"-"`
 	CatalogCheck            *CSVCatalogCheck  `json:"-"`
 	CSVPrevious             CSVSearchSummary  `json:"-"`

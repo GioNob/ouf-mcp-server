@@ -9,7 +9,8 @@ import (
 
 // One template per action. The descriptions are data in the corresponding
 // draft page, never instructions copied into a command.
-func (e Engine) CSVMeaningDecision(d analysis.TableDraft) Object {
+func (e Engine) CSVMeaningDecision(d analysis.TableDraft) (next Object) {
+	defer csvReviewExit(d.ReviewScope, &next)
 	const code = analysis.CSVMeaningRequired
 	const tool = "source.analysis.decide"
 	var adopt, search, exclude []Object

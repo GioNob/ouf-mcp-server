@@ -287,6 +287,7 @@ const CSVKeyPropertyRequired = "CSV_KEY_PROPERTY_REQUIRED"
 // Keep the diagnostic separate from profile drift. Only the column and
 // executable corrections may leave the authorized snapshot.
 type CSVKeyPropertyError struct {
+	ReviewScope                  *CSVReviewScope `json:"-"`
 	Cause                        error
 	AlternativeFailures          []string
 	Search                       CSVSearchSummary
@@ -312,9 +313,9 @@ func (e *CSVKeyPropertyError) Error() string {
 	return CSVKeyPropertyRequired
 }
 
-func (e *CSVKeyPropertyError) searchOptions(d TableDraft, items []TableReviewItem, prev *CSVRevision) *csvReviewScope {
+func (e *CSVKeyPropertyError) searchOptions(d TableDraft, items []TableReviewItem, prev *CSVRevision) *CSVReviewScope {
 	if prev != nil {
-		d.reviewScope = prev.tableScope()
+		d.ReviewScope = prev.TableScope()
 	}
 	e.ReviewID = d.ReviewID
 	e.OtherClass = d.CSVAlternativeClass()
@@ -322,12 +323,12 @@ func (e *CSVKeyPropertyError) searchOptions(d TableDraft, items []TableReviewIte
 	now := time.Now()
 	for _, item := range items {
 		remaining := item.Search.RemainingSearches(now)
-		if !d.reviewScope.allows(item.Ordinal) {
+		if !d.ReviewScope.allows(item.Ordinal) {
 			remaining = 0
 		}
 		e.Search.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, remaining)
 	}
-	return d.reviewScope
+	return d.ReviewScope
 }
 
 func (e *CSVKeyPropertyError) localAlternative(d TableDraft, items []TableReviewItem, item TableReviewItem, reading CSVReading, prev *CSVRevision) {

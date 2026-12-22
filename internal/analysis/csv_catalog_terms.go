@@ -116,6 +116,23 @@ const (
 	csvLinkWindow = 45 * time.Second
 )
 
+// Search results belong to a pin. The time and turns already spent on
+// the column survive even if reassessment revisits other columns first.
+type csvLinkBudget struct {
+	End   time.Time
+	Turns int
+}
+
+func (j *CSVTerms) discardFrontier() {
+	if f := j.Frontier; f != nil {
+		if j.LinkBudgets == nil {
+			j.LinkBudgets = map[int]csvLinkBudget{}
+		}
+		j.LinkBudgets[f.Ordinal] = csvLinkBudget{End: f.End, Turns: f.Turns}
+	}
+	j.Frontier, j.Mirror = nil, nil
+}
+
 type csvCatalogFrontier struct {
 	DirectOnly                       bool `json:",omitempty"`
 	End                              time.Time
@@ -162,7 +179,11 @@ func (j *CSVTerms) beginCatalogSearch(d TableDraft, item TableReviewItem, column
 			j.CatalogDepth = depth
 		}
 	}
-	f := &csvCatalogFrontier{End: time.Now().UTC().Add(csvLinkWindow), Ordinal: item.Ordinal, Column: item.Name, Root: d.RowClass.ClassRef, Direct: true}
+	budget := j.LinkBudgets[item.Ordinal]
+	if budget.End.IsZero() {
+		budget.End = time.Now().UTC().Add(csvLinkWindow)
+	}
+	f := &csvCatalogFrontier{End: budget.End, Turns: budget.Turns, Ordinal: item.Ordinal, Column: item.Name, Root: d.RowClass.ClassRef, Direct: true}
 	// A batch miss on the row class says nothing about a linked domain.
 	// Reuse authored wording only from the current publication.
 	queries := []string{item.Search.Intent, ColumnIntent(item.Name)}

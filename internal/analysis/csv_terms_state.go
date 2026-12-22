@@ -177,7 +177,12 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		case "ASSESS", "SEARCH", "EXPAND", "DISCOVERY", "CHANGE", "CHOICE":
 			j.Refreshed = nil
 			j.Index = 0
-			j.Frontier, j.Mirror = nil, nil
+			// While waiting for PIN keep the interrupted column's clock
+			// live for the worker, but no results from the stale catalog.
+			if f := j.Frontier; f != nil {
+				j.PinColumn = new(f.Ordinal)
+			}
+			j.discardFrontier()
 			j.Tried, j.Fits = 0, nil
 		}
 		j.Stage, j.Renew = "PIN", true
@@ -193,7 +198,8 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 				return rejectEvent
 			}
 			j.Command.ExpectedRevision++
-			j.Frontier, j.Mirror, j.Fits = nil, nil, nil
+			j.discardFrontier()
+			j.Fits = nil
 			j.Stage, j.Reason = "ASSESS", ""
 			j.Index++
 			return saveTerms
@@ -225,13 +231,16 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		}
 		j.Stage = "SEARCH"
 	case expandCatalog, incompleteCatalog, discoverRelation:
-		if stage != "ASSESS" && !(stage == "PIN" && event == incompleteCatalog && j.Frontier != nil) {
+		if stage != "ASSESS" && !(stage == "PIN" && event == incompleteCatalog && (j.Frontier != nil || j.PinColumn != nil)) {
 			return rejectEvent
 		}
 		switch event {
 		case expandCatalog:
 			j.Stage = "EXPAND"
 		case incompleteCatalog:
+			if j.PinColumn != nil {
+				j.Index, j.PinColumn = *j.PinColumn, nil
+			}
 			j.Stage, j.Reason = "CHANGE", CSVSearchIncomplete
 		case discoverRelation:
 			j.Stage = "DISCOVERY"
@@ -287,6 +296,8 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		if stage != "PIN" {
 			return rejectEvent
 		}
+		j.PinColumn = nil
+		j.discardFrontier()
 		j.RequireSuccessor, j.AwaitPin = false, false
 		if j.Pending != "" {
 			j.Stage, j.Pending = j.Pending, ""

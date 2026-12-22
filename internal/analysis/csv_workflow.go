@@ -449,6 +449,16 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		return zero, err
 	}
 	defer func() {
+		// Include early plan diagnostics as well as paged catalog choices.
+		// Scope is a projection of this snapshot, never a saved grant.
+		if prev != nil {
+			var key *CSVKeyPropertyError
+			if errors.As(stepErr, &key) {
+				key.ReviewScope = prev.TableScope()
+			} else if result.Terms != nil && !result.Terms.Active() {
+				result.Terms.ReviewScope = prev.TableScope()
+			}
+		}
 		if stepErr == nil && result.Terms != nil {
 			result.Terms.countColumns(items)
 			result.Terms.enqueue(ctx, i, s.ID)
@@ -584,6 +594,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				}
 			}
 			resolved.Reading = resolved.Reading.detached(items)
+			if err := resolved.Reading.checkNodeEvidence(items); err != nil {
+				return zero, err
+			}
 			if columns, plan := resolved.Reading.unkeyed(s.CSV.snapshot(), items); columns != nil {
 				return zero, &CSVKeyPropertyError{Cause: ErrCSVNodeKey, NodeColumns: columns, NodePlan: plan}
 			}
@@ -979,8 +992,6 @@ func (r *CSVRevision) review(p CSVPin, body []byte) error {
 	return r.reviewProgress(p, body, false)
 }
 
-var csvStopCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
-
 func csvExecutionReason(raw json.RawMessage, message string) string {
 	var step struct{ Action, ReasonCode, UserMessage string }
 	if json.Unmarshal(raw, &step) != nil || step.Action != "BLOCKED" {
@@ -1005,10 +1016,12 @@ func csvExecutionReason(raw json.RawMessage, message string) string {
 			code = "VOCABULARY"
 		}
 	}
-	if !csvStopCode.MatchString(code) {
-		return ""
+	switch strings.TrimPrefix(code, "CSV_") {
+	case "BLOCKED", "DUPLICATE", "DUPLICATE_WITHDRAWN", "VOCABULARY", "SUPERSEDED", "SUPERSEDED_STOPPED",
+		"REVOKED", "CONSENT_EXPIRED", "CONTENT_CHANGED", "VETO_CONFIRMED", "INCOMPATIBLE", "INVALID", "CONFLICT":
+		return code
 	}
-	return code
+	return ""
 }
 
 func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) error {

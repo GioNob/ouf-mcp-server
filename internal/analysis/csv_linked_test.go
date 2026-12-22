@@ -394,6 +394,70 @@ func TestCSVLinkedMissingTerms(t *testing.T) {
 	}
 }
 
+func TestCSVUnknownEvidenceBeforeCatalog(t *testing.T) {
+	r := newLinkedRun(t, linkedWorlds()["luogo"], true)
+	item := &r.store.items[2]
+	item.Search = TableWorkState{PublishedSearch: true}
+	item.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE"}
+	delete(r.cmd.Reading.Fields, item.Name)
+	r.cmd.Reading = r.cmd.Reading.withoutUnusedNodes(map[string]bool{"n2": true})
+	r.cmd.Reading.Nodes = json.RawMessage(strings.Replace(string(r.cmd.Reading.Nodes), `"file"`, `"unknown"`, 1))
+	_, err := r.step(r.cmd)
+	var correction *CSVKeyPropertyError
+	if !errors.As(err, &correction) || correction.Cause != ErrCSVNodeEvidence || correction.NodePlan == nil || r.store.draft.Terms != nil {
+		t.Fatal("expected immediate evidence correction before discovery", err)
+	}
+	r.cmd.Reading = *correction.NodePlan
+	r.cmd.CommandKey = uuid.NewString()
+	if _, err := r.step(r.cmd); err != nil || r.store.draft.Terms == nil || !r.store.draft.Terms.CatalogDiscovery {
+		t.Fatal("corrected reading did not reach discovery", err)
+	}
+	d := &r.store.draft
+	r.alternateKey = "urn:l:latitudine"
+	r.catalog = func(args csvObject) []csvCatalogTerm {
+		term := testCSVTermDetail(r.active[r.alternateKey], "PROPERTY", "Latitudine")
+		term.Definition.DomainRefs = []string{d.RowClass.ClassRef}
+		return []csvCatalogTerm{term}
+	}
+	j := r.assess(t, nil)
+	if j.Stage != "READY" || j.CatalogReads == 0 {
+		t.Fatal(j.Stage, j.Reason, r.paths)
+	}
+	if _, err := BuildCSV(*d, r.store.items, j.Command.Reading, nil); err != nil {
+		t.Fatal("corrected plan refused after discovery", err)
+	}
+}
+
+func TestCSVLabelMatchRenewal(t *testing.T) {
+	r := newLinkedRun(t, linkedWorlds()["luogo"], true)
+	d := &r.store.items[0].Disposition
+	o := CSVMeaningOption{TermRef: d.Preferred.TermRef, AssessRef: d.Preferred.AssessRef, CSVMeaningText: CSVMeaningText{Label: "Codice", Definition: "Codice del luogo"}}
+	d.ReasonCode, d.MeaningOptions = "CSV_LABEL_MATCH", []CSVMeaningOption{o}
+	j := r.assess(t, r.cmd)
+	if j.Stage != "READY" {
+		t.Fatal(j.Stage)
+	}
+	d = &r.store.items[0].Disposition
+	o.AssessRef = d.Preferred.AssessRef
+	if d.ReasonCode != "CSV_LABEL_MATCH" || !slices.Equal(d.MeaningOptions, []CSVMeaningOption{o}) {
+		t.Error("lost meaning", d.MeaningOptions)
+	}
+	// Reinstall the same proofs over a disposition from an older version.
+	j.Refreshed = map[int]TableCandidate{}
+	for n, item := range r.store.items {
+		j.Refreshed[n] = *item.Disposition.Preferred
+	}
+	p := *d.Publication
+	p.SemanticVersion = "0.9.0"
+	d.Publication = &p
+	if err := j.Install(&r.store.draft, r.store.items); err != nil {
+		t.Fatal(err)
+	}
+	if len(d.MeaningOptions) != 0 || d.ReasonCode == "CSV_LABEL_MATCH" {
+		t.Error("stale label retained")
+	}
+}
+
 func TestCSVLinkedPublishedPlan(t *testing.T) {
 	for name, w := range linkedWorlds() {
 		t.Run(name, func(t *testing.T) {

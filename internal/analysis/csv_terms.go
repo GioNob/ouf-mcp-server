@@ -115,6 +115,9 @@ type CSVTermUse struct {
 // This journal precedes the first Onboarding revision. The original intent,
 // term order, owner receipts and retry clock survive process replacement.
 type CSVTerms struct {
+	ReviewScope                                                   *CSVReviewScope             `json:"-"`
+	PinColumn                                                     *int                        `json:",omitempty"`
+	LinkBudgets                                                   map[int]csvLinkBudget       `json:",omitempty"`
 	CatalogLabels                                                 map[string]string           `json:",omitempty"`
 	CatalogMeanings                                               map[string]string           `json:",omitempty"`
 	Frontier                                                      *csvCatalogFrontier         `json:",omitempty"`
@@ -443,7 +446,18 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 		if pub == nil || c.Origin.TermRef != "" && c.Origin.TermRef != pub.RevisionID {
 			return ErrProfile
 		}
-		items[n].Disposition = TableDisposition{Kind: "PUBLISHED", Preferred: &c, Publication: pub, Reason: item.Disposition.Reason, ReasonCode: item.Disposition.ReasonCode}
+		prior := items[n].Disposition
+		next := TableDisposition{Kind: "PUBLISHED", Preferred: &c, Publication: pub, Reason: item.Disposition.Reason, ReasonCode: item.Disposition.ReasonCode}
+		if prior.ReasonCode == "CSV_LABEL_MATCH" {
+			next.ReasonCode, next.Reason = "", ""
+			if p := prior.Publication; p != nil && p.SemanticID == pub.SemanticID && p.SemanticVersion == pub.SemanticVersion && p.RevisionID == pub.RevisionID &&
+				len(prior.MeaningOptions) == 1 && prior.MeaningOptions[0].TermRef == pub.SemanticID {
+				next.ReasonCode, next.Reason = prior.ReasonCode, prior.Reason
+				next.MeaningOptions = slices.Clone(prior.MeaningOptions)
+				next.MeaningOptions[0].AssessRef = c.AssessRef
+			}
+		}
+		items[n].Disposition = next
 	}
 	if len(verified) != len(j.Required) {
 		return ErrProfile

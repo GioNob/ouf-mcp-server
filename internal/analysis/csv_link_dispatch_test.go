@@ -80,6 +80,44 @@ func TestLinkDispatchLimits(t *testing.T) {
 	}
 }
 
+func TestLinkBudgetAcrossCatalogChanges(t *testing.T) {
+	r, _, _, _ := linkDispatch(t, time.Minute)
+	d := &r.store.draft
+	end := d.Terms.Frontier.End
+	d.Terms.Frontier.Turns = csvLinkTurns - 2
+	for turns := csvLinkTurns - 2; turns <= csvLinkTurns; turns++ {
+		d.Terms.transitionTerms(reconcileTerms)
+		r.store.restart(t)
+		j := d.Terms
+		j.transitionTerms(pinAssess)
+		j.Index = 1
+		j.beginCatalogSearch(*d, r.store.items[1])
+		if f := j.Frontier; !f.End.Equal(end) || f.Turns != turns || !j.linkExpired(end) || j.linkExpired(end.Add(-time.Second)) != (turns == csvLinkTurns) {
+			t.Fatalf("column budget reset after restart: %d / %d, deadline %v / %v", f.Turns, turns, f.End, end)
+		}
+		j.Frontier.Turns++
+	}
+}
+
+func TestLinkStaleReplyAtLastTurn(t *testing.T) {
+	r, _, _, ctx := linkDispatch(t, batchCallTime-time.Second)
+	d := &r.store.draft
+	d.Terms.Frontier.Turns = csvLinkTurns - 1
+	reads := 0
+	r.catalog = func(csvObject) []csvCatalogTerm {
+		reads++
+		return []csvCatalogTerm{{Status: "ACTIVE", PublicationSetID: uuid.NewString()}}
+	}
+	if _, err := r.c.CSVStep(ctx, r.i, d.Start, nil); err != nil || d.Terms.Stage != "PIN" || reads != 1 {
+		t.Fatal(err, d.Terms.Stage, reads)
+	}
+	r.store.restart(t)
+	rev, err := r.c.CSVStep(ctx, r.i, d.Start, nil)
+	if err != nil || rev.Terms.Reason != CSVSearchIncomplete || rev.Terms.Index != 1 || reads != 1 {
+		t.Fatal("stale response bypassed the column limit", err, d.Terms.Stage, d.Terms.Index, reads)
+	}
+}
+
 func TestLinkDispatchWorkerLimit(t *testing.T) {
 	r, w, q, ctx := linkDispatch(t, batchCallTime-time.Second)
 	d := &r.store.draft

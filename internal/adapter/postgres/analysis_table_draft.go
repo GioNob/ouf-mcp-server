@@ -164,6 +164,17 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 	if err != nil {
 		return draft, err
 	}
+	if draft.CSVState == "CHANGES_REQUESTED" || draft.Start.CSV != nil && draft.Phase == "CLASS_CHOICE" {
+		head, err := csvHead(ctx, tx, id)
+		if err != nil {
+			return draft, err
+		}
+		if head != nil {
+			draft.ReviewScope = head.TableScope()
+		} else if draft.CSVState == "CHANGES_REQUESTED" {
+			return draft, analysis.ErrExpired
+		}
+	}
 	if revision != 0 && draft.Revision != revision {
 		return draft, analysis.ErrExpired
 	}

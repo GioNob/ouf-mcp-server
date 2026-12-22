@@ -10,7 +10,17 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
-func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
+func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
+	var required []int
+	if d.ReviewScope != nil {
+		switch d.Terms.Reason {
+		case "NO_FIT_CANDIDATE", analysis.CSVSearchIncomplete:
+			for _, item := range d.Items {
+				required = append(required, item.Ordinal)
+			}
+		}
+	}
+	defer csvReviewExit(d.ReviewScope, &next, required...)
 	if e.CommandKey == nil {
 		return BatchBlock(BatchUnavailable)
 	}
@@ -175,7 +185,8 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) Object {
 	return draftDecision(code, msg, options)
 }
 
-func (e Engine) CSVCatalogChoicePage(id, review string, revision int64, j analysis.CSVTerms, choices []analysis.CSVCatalogChoice, offset int) Object {
+func (e Engine) CSVCatalogChoicePage(id, review string, revision int64, j analysis.CSVTerms, choices []analysis.CSVCatalogChoice, offset int) (next Object) {
+	defer csvReviewExit(j.ReviewScope, &next, j.Index)
 	const tool, code, pageSize = "source.analysis.decide", analysis.CSVLinkedChoice, 3
 	msg := "Chiedi quale significato descrive la colonna."
 	if optionsDescribeSamePath(choices) {

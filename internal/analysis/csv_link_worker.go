@@ -24,16 +24,26 @@ func csvQueue(ctx context.Context) *BatchDecisionAuthorities {
 func (j CSVTerms) LinkWork() bool {
 	switch j.Stage {
 	case "PIN", "ASSESS":
-		return j.CatalogDiscovery || j.Frontier != nil
+		return j.CatalogDiscovery || j.Frontier != nil || j.PinColumn != nil
 	case "SEARCH", "EXPAND", "DISCOVERY":
 		return j.Frontier != nil
 	}
 	return false
 }
 
+func (j CSVTerms) linkBudget() csvLinkBudget {
+	if f := j.Frontier; f != nil {
+		return csvLinkBudget{End: f.End, Turns: f.Turns}
+	}
+	if j.PinColumn != nil {
+		return j.LinkBudgets[*j.PinColumn]
+	}
+	return csvLinkBudget{}
+}
+
 func (j CSVTerms) linkExpired(now time.Time) bool {
-	f := j.Frontier
-	return f != nil && j.LinkWork() && (f.Turns >= csvLinkTurns || !f.End.IsZero() && !now.Before(f.End))
+	b := j.linkBudget()
+	return j.LinkWork() && (b.Turns >= csvLinkTurns || !b.End.IsZero() && !now.Before(b.End))
 }
 
 func (j *CSVTerms) endLinkSearch() {
@@ -45,8 +55,8 @@ func (j *CSVTerms) endLinkSearch() {
 }
 
 func (j CSVTerms) linkWake(next time.Time) time.Time {
-	if f := j.Frontier; f != nil && !f.End.IsZero() {
-		return minTime(next, f.End)
+	if b := j.linkBudget(); !b.End.IsZero() {
+		return minTime(next, b.End)
 	}
 	return next
 }

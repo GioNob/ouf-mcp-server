@@ -44,6 +44,72 @@ var csvMessages = map[string]string{
 	"CANCELLED":                  "La pratica è stata annullata.",
 }
 
+// Check the final arguments, including templates and compact responses, with
+// the same rule as the locked store. Never trim a signed batch of decisions:
+// its key and the description of the affected columns refer to the whole batch.
+func csvReviewExit(scope *analysis.CSVReviewScope, next *Object, required ...int) {
+	if scope == nil || *next == nil {
+		return
+	}
+	step := *next
+	code, _ := step["reasonCode"].(string)
+	note := func(n int) Object {
+		target := "la classe della riga"
+		if n >= 0 {
+			target = fmt.Sprintf("la colonna %d", n+1)
+			if name := scope.Column(n); name != "" {
+				target += " " + csvColumnNames([]string{name}, 1)
+			}
+		}
+		return ManualBlock(code, "La richiesta di modifica non comprende "+target+". Mantieni la scelta del piano precedente oppure chiedi nella THS una nota di modifica specifica per questa scelta.", "HUMAN_THS")
+	}
+	for _, n := range required {
+		if !scope.AllowsTableChanges(nil, []analysis.TableChange{{Ordinal: &n}}) {
+			*next = note(n)
+			return
+		}
+	}
+	options, _ := step["alternatives"].([]Object)
+	var kept []Object
+	column := -1
+	actionable, class := false, false
+	for _, opt := range options {
+		if opt["tool"] == "source.analysis.decide" {
+			args, _ := opt["arguments"].(Object)
+			var cmd struct {
+				Choice  *analysis.TableClassChoice `json:"rowClassChoice"`
+				Changes []analysis.TableChange     `json:"decisions"`
+			}
+			raw, err := json.Marshal(Object{"rowClassChoice": args["rowClassChoice"], "decisions": args["decisions"]})
+			if err != nil || json.Unmarshal(raw, &cmd) != nil {
+				*next = BatchBlock(BatchUnavailable)
+				return
+			}
+			if !scope.AllowsTableChanges(cmd.Choice, cmd.Changes) {
+				for _, change := range cmd.Changes {
+					if change.Ordinal != nil && !scope.AllowsTableChanges(nil, []analysis.TableChange{change}) {
+						column = *change.Ordinal
+						break
+					}
+				}
+				continue
+			}
+			actionable = actionable || len(cmd.Changes) > 0 || args["csvPlan"] != nil
+			class = class || cmd.Choice != nil
+		}
+		kept = append(kept, opt)
+	}
+	if len(kept) == len(options) {
+		return
+	}
+	if !actionable && (!class || column >= 0) {
+		*next = note(column)
+		return
+	}
+	step["alternatives"] = kept
+	step["userMessage"] = "La THS consente solo le modifiche indicate nelle note. Scegli tra le alternative disponibili."
+}
+
 func CSVCorrection(code string) string {
 	switch code {
 	case "CSV_RECORD_PROPERTY_REQUIRED":
@@ -86,11 +152,12 @@ func csvStopMessage(code string) string {
 	case "CONFLICT":
 		return "Un conflitto impedisce il caricamento. Chiedi al responsabile della fonte di verificare la pratica nella THS."
 	}
-	return "Caricamento bloccato (" + code + "). Comunica questo codice al responsabile della fonte per verificare la pratica nella THS."
+	return csvMessages[analysis.CSVExecutionBlocked]
 }
 
 // Only the checkpoint bound to this batch supplies the final selectors.
-func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (string, Object) {
+func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (station string, next Object) {
+	defer csvReviewExit(r.TableScope(), &next)
 	if r.State == "HELD" && r.Terms != nil && r.Terms.RecoveryKey() != "" {
 		return "BLOCKED", e.CSVTermAlternatives(analysis.TableDraft{AnalysisID: id, Revision: r.Revision, Terms: r.Terms})
 	}
@@ -102,8 +169,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		return "BLOCKED", BatchBlock(BatchUnavailable)
 	}
 	read := Object{"analysisId": id, "view": "ROW_MODEL"}
-	station := "ATTESA_LOTTO"
-	var next Object
+	station = "ATTESA_LOTTO"
 	switch {
 	case r.State == analysis.CSVExecutionBlocked || r.State == "HELD" && len(r.Reasons) > 0 || r.State == "REJECTED" || r.State == "CANCELLED" || r.State == "REVOKED":
 		reason := r.State
@@ -365,7 +431,8 @@ func csvClassLabel(offered []analysis.TableClassCandidate, c analysis.TableClass
 
 // CSVClassRefused keeps the practice on its current draft after a class
 // outside the offered list or a reason that cannot start a search.
-func (e Engine) CSVClassRefused(d analysis.TableDraft, code string) Object {
+func (e Engine) CSVClassRefused(d analysis.TableDraft, code string) (next Object) {
+	defer csvReviewExit(d.ReviewScope, &next)
 	if e.CommandKey == nil {
 		return BatchBlock(BatchUnavailable)
 	}
@@ -380,7 +447,8 @@ func (e Engine) CSVClassRefused(d analysis.TableDraft, code string) Object {
 	return draftDecision(code, msg, append(e.draftClassSearch(d, nil, code), read))
 }
 
-func (e Engine) CSVLocalTermRefused(d analysis.TableDraft, ordinal int) Object {
+func (e Engine) CSVLocalTermRefused(d analysis.TableDraft, ordinal int) (next Object) {
+	defer csvReviewExit(d.ReviewScope, &next)
 	code := analysis.ErrCSVLocalTerm.Error()
 	const tool = "source.analysis.decide"
 	var options []Object
@@ -469,7 +537,12 @@ func (e Engine) csvLocalOption(cmd analysis.CSVCommand, plan *analysis.CSVReadin
 	return options, message
 }
 
-func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyError, compact bool) Object {
+func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyError, compact bool) (next Object) {
+	var required []int
+	if key.Column != "" && key.LocalPlan == nil && key.OtherPlan == nil && key.Repeated == nil && key.NodePlan == nil {
+		required = []int{key.Ordinal}
+	}
+	defer csvReviewExit(key.ReviewScope, &next, required...)
 	const tool = "source.analysis.decide"
 	code := key.Error()
 	if e.CommandKey == nil {
@@ -647,7 +720,8 @@ func csvPlanTemplate(args Object, code, message string) Object {
 	return Object{"action": "WAIT_FOR_HUMAN", "tool": "source.analysis.decide", "arguments": args, "reasonCode": code, "userMessage": message}
 }
 
-func (e Engine) CSVDecision(d analysis.TableDraft) Object {
+func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
+	defer csvReviewExit(d.ReviewScope, &next)
 	if e.CommandKey == nil {
 		return BatchBlock(BatchUnavailable)
 	}

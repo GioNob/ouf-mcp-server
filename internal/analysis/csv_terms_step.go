@@ -198,6 +198,16 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 	j.Due = time.Time{}
 	if j.Frontier != nil && j.LinkWork() {
 		j.Frontier.Turns++
+	} else if j.Stage == "PIN" && j.PinColumn != nil {
+		b, ok := j.LinkBudgets[*j.PinColumn]
+		if !ok {
+			return fail(ErrProfile)
+		}
+		b.Turns++
+		j.LinkBudgets[*j.PinColumn] = b
+		if !b.End.IsZero() {
+			end = minTime(end, b.End)
+		}
 	}
 	// Keep the checkpoint context alive when the search clock expires.
 	ctx, cancel := context.WithDeadline(ctx, end)
@@ -293,7 +303,7 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 				break
 			}
 			if j.Pin == nil || pin.Generation != j.Pin.Generation || pin.Catalog.PublicationSetID != j.Pin.Catalog.PublicationSetID {
-				j.Frontier, j.Mirror, j.CatalogCache = nil, nil, nil
+				j.CatalogCache = nil
 			}
 			if pin.Generation != base.CSV.Pin.Generation || pin.Catalog.PublicationSetID != base.CSV.Pin.Catalog.PublicationSetID {
 				j.Unverifiable = ""

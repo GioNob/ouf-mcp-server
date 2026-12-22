@@ -246,7 +246,7 @@ func (j *CSVTerms) catalogAssessStep(d TableDraft, items []TableReviewItem, asse
 		if err := j.commitCatalogFit(f.Fits[0]); err != nil {
 			return err
 		}
-		j.Frontier, j.Mirror = nil, nil
+		j.discardFrontier()
 		j.transitionTerms(fitChoice)
 	default:
 		j.transitionTerms(severalFits)
