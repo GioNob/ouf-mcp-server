@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -36,9 +35,9 @@ func main() {
 		logger.Error("missing command", "allowed", "server, maintenance-worker, migrate")
 		os.Exit(2)
 	}
-	databaseURL := os.Getenv("MCP_DATABASE_URL")
-	if databaseURL == "" {
-		logger.Error("MCP_DATABASE_URL is required")
+	databaseURL, installer, err := databaseConfig()
+	if err != nil {
+		logger.Error(err.Error())
 		os.Exit(2)
 	}
 	switch os.Args[1] {
@@ -46,12 +45,24 @@ func main() {
 		flags := flag.NewFlagSet("server", flag.ExitOnError)
 		addr := flags.String("http", ":8080", "HTTP listen address")
 		_ = flags.Parse(os.Args[2:])
+		if installer {
+			if err := validateInstallRuntime("server", *addr); err != nil {
+				logger.Error(err.Error())
+				os.Exit(2)
+			}
+		}
 		runServer(ctx, logger, databaseURL, *addr)
 	case "maintenance-worker":
 		flags := flag.NewFlagSet("maintenance-worker", flag.ExitOnError)
 		once := flags.Bool("once", false, "run one maintenance cycle")
 		interval := flags.Duration("interval", 30*time.Second, "maintenance interval")
 		_ = flags.Parse(os.Args[2:])
+		if installer {
+			if err := validateInstallRuntime("maintenance-worker", ""); err != nil {
+				logger.Error(err.Error())
+				os.Exit(2)
+			}
+		}
 		runMaintenance(ctx, logger, databaseURL, *interval, *once)
 	case "migrate-semantic-reprocessing":
 		if err := runSemanticReprocessingMigration(ctx, databaseURL); err != nil {
@@ -62,7 +73,7 @@ func main() {
 	case "migrate":
 		runMigrate(ctx, logger, databaseURL)
 	default:
-		logger.Error("unsupported command", "command", os.Args[1])
+		logger.Error("unsupported command")
 		os.Exit(2)
 	}
 }
@@ -70,7 +81,7 @@ func main() {
 func openStore(ctx context.Context, logger *slog.Logger, databaseURL string) *pg.Store {
 	store, err := pg.Open(ctx, databaseURL)
 	if err != nil {
-		logger.Error("database connection failed", "error", err)
+		logger.Error("database connection failed")
 		os.Exit(1)
 	}
 	return store
@@ -80,7 +91,7 @@ func runMigrate(ctx context.Context, logger *slog.Logger, databaseURL string) {
 	store := openStore(ctx, logger, databaseURL)
 	defer store.Close()
 	if err := pg.Migrate(ctx, store.Pool()); err != nil {
-		logger.Error("database migration failed", "error", err)
+		logger.Error("database migration failed")
 		os.Exit(1)
 	}
 	logger.Info("database migrations applied")
@@ -141,25 +152,6 @@ func workloadTokenSource() (httpadapter.TokenSource, error) {
 	return nil, errors.New("workload identity is not configured")
 }
 
-func fingerprintKey() ([]byte, error) {
-	if path := os.Getenv("MCP_FINGERPRINT_KEY_FILE"); path != "" {
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return nil, errors.New("MCP fingerprint key file cannot be read")
-		}
-		key := []byte(strings.TrimSpace(string(raw)))
-		if len(key) < 32 {
-			return nil, errors.New("MCP fingerprint key must contain at least 32 bytes")
-		}
-		return key, nil
-	}
-	key := []byte(os.Getenv("MCP_FINGERPRINT_KEY"))
-	if len(key) < 32 {
-		return nil, errors.New("MCP fingerprint key must contain at least 32 bytes")
-	}
-	return key, nil
-}
-
 func runMaintenance(ctx context.Context, logger *slog.Logger, databaseURL string, interval time.Duration, once bool) {
 	if interval <= 0 {
 		logger.Error("maintenance interval must be positive")
@@ -173,7 +165,7 @@ func runMaintenance(ctx context.Context, logger *slog.Logger, databaseURL string
 	store := openStore(ctx, logger, databaseURL)
 	defer store.Close()
 	if err := store.Ready(ctx); err != nil {
-		logger.Error("database schema is not ready", "error", err)
+		logger.Error("database schema is not ready")
 		os.Exit(1)
 	}
 	tokenSource, err := workloadTokenSource()
@@ -208,7 +200,7 @@ func runMaintenance(ctx context.Context, logger *slog.Logger, databaseURL string
 		}
 		cancel()
 		if cycleErr != nil {
-			logger.Error("maintenance cycle failed", "error", cycleErr)
+			logger.Error("maintenance cycle failed")
 		} else {
 			logger.Info("maintenance cycle completed", "orphansMarkedUnknown", result.OrphansMarkedUnknown, "expiredSessionsDeleted", result.ExpiredSessionsDeleted, "recoveryClaimed", recovered.Claimed, "reconciled", recovered.Reconciled, "stillUnknown", recovered.StillUnknown, "unresolved", recovered.Unresolved, "debtCachesChecked", debt.Checked, "debtCachesRepaired", debt.Repaired, "debtCacheDelta", debt.Delta)
 		}
@@ -230,7 +222,12 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 	store := openStore(ctx, logger, databaseURL)
 	defer store.Close()
 	if err := store.Ready(ctx); err != nil {
-		logger.Error("database schema is not ready; run the migration role first", "error", err)
+		logger.Error("database schema is not ready; run the migration role first")
+		os.Exit(1)
+	}
+	fingerprintKey, err := fingerprintKey()
+	if err != nil {
+		logger.Error("fingerprint key initialization failed", "error", err)
 		os.Exit(1)
 	}
 	snapshot, err := manifest.Load()
@@ -249,7 +246,7 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 		os.Exit(1)
 	}
 	if err := store.EnsureManifest(ctx, checksum, snapshot.Version, "mcp-manifest-v1", payload); err != nil {
-		logger.Error("manifest persistence failed", "error", err)
+		logger.Error("manifest persistence failed")
 		os.Exit(1)
 	}
 	tokenSource, err := workloadTokenSource()
@@ -276,7 +273,7 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 	err = authCache.Refresh(bootstrapCtx)
 	bootstrapCancel()
 	if err != nil {
-		logger.Error("authorization policy bundle bootstrap failed", "error", err)
+		logger.Error("authorization policy bundle bootstrap failed")
 		os.Exit(1)
 	}
 	refreshInterval, err := positiveDurationEnv("MCP_AUTHORIZATION_BUNDLE_REFRESH", 30*time.Second)
@@ -296,7 +293,7 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 				refreshErr := authCache.Refresh(refreshCtx)
 				cancel()
 				if refreshErr != nil {
-					logger.Error("authorization policy bundle refresh failed; retaining last known good bundle", "error", refreshErr)
+					logger.Error("authorization policy bundle refresh failed; retaining last known good bundle")
 				}
 			}
 		}
@@ -304,11 +301,6 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 	gatewayClient, err := httpadapter.NewGatewayWithTokenSource(os.Getenv("MCP_GATEWAY_ENDPOINT"), tokenSource)
 	if err != nil {
 		logger.Error("Gateway client initialization failed", "error", err)
-		os.Exit(1)
-	}
-	fingerprintKey, err := fingerprintKey()
-	if err != nil {
-		logger.Error("fingerprint key initialization failed", "error", err)
 		os.Exit(1)
 	}
 	routedGateway := operational.RoutingGateway{Remote: gatewayClient}
