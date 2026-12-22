@@ -49,6 +49,26 @@ func TestCSVLiveClassAndSignedWait(t *testing.T) {
 	if _, err = signer.Open(token, []byte("altro")); err == nil {
 		t.Fatal("cross principal")
 	}
+	// A correction resumes the same draft after each transient read.
+	engine.Signer, engine.Binding = signer, binding
+	correction := analysis.CSVRevision{Revision: 81, State: "CSV_TERMS", Terms: &analysis.CSVTerms{Stage: "ASSESS", Serial: 2}}
+	for range 2 {
+		correction.Due = now.Add(90 * time.Second)
+		_, poll := engine.CSVNext(id, analysis.CSVPin{}, correction, end)
+		if poll["action"] != "POLL" {
+			t.Fatal(poll)
+		}
+		ref, err := signer.Open(poll["arguments"].(Object)["waitRef"].(string), binding)
+		if err != nil || ref.Read != "source.analysis.read" || ref.Args["view"] != "ROW_MODEL" || ref.Args["analysisId"] != id {
+			t.Fatal(ref, err)
+		}
+		now = correction.Due
+		correction.Due = time.Time{}
+		_, next := engine.CSVNext(id, analysis.CSVPin{}, correction, end)
+		if next["action"] != "CALL_TOOL" || next["arguments"].(Object)["view"] != "ROW_MODEL" {
+			t.Fatal(next)
+		}
+	}
 	// The next human decision belongs to the practice, after verification.
 	pin := analysis.CSVPin{PracticeRef: uuid.NewString(), SourceID: "csv"}
 	r = analysis.CSVRevision{State: "PASS", OwnerVersion: 9, BasisHash: "sha256:" + analysis.Digest("verified")}

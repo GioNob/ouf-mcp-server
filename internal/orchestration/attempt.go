@@ -83,6 +83,7 @@ func localRefusal(code string) error {
 	return nil
 }
 
+var ErrOwnerReadRejected = errors.New("ANALYSIS_OWNER_READ_REJECTED")
 var ErrCapabilityInactive = errors.New("ANALYSIS_CAPABILITY_INACTIVE")
 var ErrRecoveryRoute = errors.New("RECOVERY_ROUTE_UNAVAILABLE")
 var ErrAttemptBudget = errors.New("ANALYSIS_CAPACITY_HELD")
@@ -215,6 +216,10 @@ func DecideAttempt(e AttemptEvent) Decision {
 		}
 	}
 	d.denied = o.Status == 401 || o.Status == 403 && d.action != Wait && d.action != AwaitProof || o.Code == "MANDATE_GENERATION_CHANGED" || o.Code == "MANDATE_VERSION_CHANGED" || o.Code == "MANDATE_NOT_FOUND"
+	if e.Operation == ReadOwner && !e.Historical && d.action == Stop && d.diagnosis == nil && !d.denied && e.Err == nil && (o.Code == "" || e.Result.Replay) {
+		// A bodyless refusal without a typed diagnosis cannot prove route inactivity.
+		d.diagnosis = ErrOwnerReadRejected
+	}
 	if e.Operation == Adopt || e.Operation == AdoptionProof || e.Operation == ResumeAdoption {
 		d.holdBinding = d.uncertain || d.action == ReadReceipt
 		if d.holdBinding && d.diagnosis == nil && (d.action == ReadReceipt || d.action == Stop || e.Historical && d.action == Wait) {
@@ -505,7 +510,10 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		d.state, d.uncertain = Running, true
 		return d
 	}
-	if r.Replay && e.Operation == ReadOwner {
+	// A failed read can retain a transient owner observation without a
+	// response body. Classify that evidence before rejecting bodyless reads.
+	replayedRead := r.Replay && e.Operation == ReadOwner
+	if replayedRead && r.AttemptState != "FAILED" {
 		d.action = Stop
 		return d
 	}
@@ -605,7 +613,7 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		if transient {
 			return wait()
 		}
-		if err != nil || o.Status >= 400 {
+		if replayedRead || err != nil || o.Status >= 400 {
 			d.state, d.action = Rejected, Stop
 		}
 		return d
