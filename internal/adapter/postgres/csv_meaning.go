@@ -34,7 +34,7 @@ func (s *Store) SaveCSVMeanings(ctx context.Context, scope analysis.Scope, sum s
 		if item.Disposition.Kind == "PUBLISHED" {
 			published++
 		}
-		tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3 where analysis_id=$1 and ordinal=$2 and disposition->>'reasonCode'='CSV_MEANING_LOOKUP'`, d.AnalysisID, ordinal, item.Disposition)
+		tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3 where analysis_id=$1 and ordinal=$2 and disposition->>'reasonCode' in ('CSV_MEANING_LOOKUP','CSV_MEANING_REQUIRED')`, d.AnalysisID, ordinal, item.Disposition)
 		if err != nil {
 			return err
 		}

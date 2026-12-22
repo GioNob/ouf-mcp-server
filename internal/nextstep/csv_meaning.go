@@ -2,7 +2,7 @@ package nextstep
 
 import (
 	"fmt"
-	"time"
+	"slices"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
@@ -13,15 +13,13 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft) Object {
 	const code = analysis.CSVMeaningRequired
 	const tool = "source.analysis.decide"
 	var adopt, search, exclude []Object
-	var due time.Time
+	missing := false
 	for _, item := range d.Items {
-		if retry := item.Disposition.MeaningRetry; retry != nil && (due.IsZero() || retry.Due.Before(due)) {
-			due = retry.Due
-		}
 		if item.Disposition.ReasonCode != code {
 			continue
 		}
 		if len(item.Disposition.MeaningOptions) > 0 {
+			missing = missing || slices.ContainsFunc(item.Disposition.MeaningOptions, func(o analysis.CSVMeaningOption) bool { return o.Label == "" })
 			adopt = append(adopt, Object{"ordinal": item.Ordinal, "action": "ADOPT"})
 		}
 		if item.RemainingAttempts > 0 {
@@ -33,9 +31,6 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft) Object {
 		}
 	}
 	if len(exclude) == 0 {
-		if !due.IsZero() {
-			return e.batchCall("ANALYSIS_NEXT_PAGE", "source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, Object{"notBefore": due.UTC().Format(time.RFC3339Nano)})
-		}
 		return nil
 	}
 	if e.CommandKey == nil {
@@ -71,5 +66,9 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft) Object {
 	add(adopt, message)
 	add(search, "Nessuno di questi. Inserisci in intent un nuovo termine di 1–3 parole (massimo 256 byte UTF-8) e in reason il motivo.")
 	add(exclude, "Escludi la colonna indicando il motivo in reason.")
-	return draftDecision(code, "Scegli per ogni colonna in dubbio. Combina le decisioni in un solo comando con una motivazione per ciascuna. Se manca il contesto chiedi un chiarimento.", options)
+	hint := "Scegli per ogni colonna in dubbio. Combina le decisioni in un solo comando con una motivazione per ciascuna. Se manca il contesto chiedi un chiarimento."
+	if missing {
+		hint += " Se un'etichetta non è al momento disponibile, rileggere la bozza può completarla."
+	}
+	return draftDecision(code, hint, options)
 }

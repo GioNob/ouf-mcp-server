@@ -11,7 +11,7 @@ import (
 )
 
 // LOOKUP is a worker checkpoint. Only a pinned full label may promote a FIT.
-// REQUIRED survives reads until a revision-bound decision replaces it.
+// A later read may complete missing labels and promote a unique match.
 const (
 	CSVMeaningLookup   = "CSV_MEANING_LOOKUP"
 	CSVMeaningRequired = "CSV_MEANING_REQUIRED"
@@ -23,26 +23,6 @@ type CSVMeaningText struct {
 	Label      string `json:"label"`
 	Definition string `json:"definition"`
 	Truncated  bool   `json:"truncated,omitempty"`
-}
-
-type CSVMeaningRetry struct {
-	Started  time.Time `json:"started"`
-	Due      time.Time `json:"due"`
-	Attempts int       `json:"attempts"`
-}
-
-func (r CSVMeaningRetry) pause(now time.Time, err error) *CSVMeaningRetry {
-	decision := mandateDecision(err)
-	if decision.Action() != orchestration.Wait {
-		return nil
-	}
-	clock := CSVRevision{Started: r.Started, Due: r.Due, Attempts: r.Attempts, ConsecutiveFailures: r.Attempts}
-	clock.wait(now, decision)
-	if clock.State == "HELD" {
-		return nil
-	}
-	r.Due, r.Attempts = clock.Due, clock.Attempts
-	return &r
 }
 
 func (s *TableWorkState) RejectMeanings(options []CSVMeaningOption) {
@@ -88,12 +68,14 @@ func meaningKey(p PublishedMatch) string {
 	return Digest([]string{p.SemanticID, p.RevisionID, p.SemanticVersion, p.PublicationSetID})
 }
 
-func (d *TableDraft) resolveMeanings(now time.Time, search func(csvObject) ([]csvCatalogTerm, error)) bool {
+func (d *TableDraft) resolveMeanings(search func(csvObject) ([]csvCatalogTerm, error)) []int {
 	// Keep only descriptions for publications actually offered. A broad
 	// search must not fill the durable cache with unrelated results.
 	cache := map[string]CSVMeaningText{}
 	for k, v := range d.RowClass.MeaningCache {
-		cache[k] = v
+		if v.Label != "" {
+			cache[k] = v
+		}
 	}
 	saved := d.RowClass.MeaningCache
 	if saved == nil {
@@ -105,29 +87,24 @@ func (d *TableDraft) resolveMeanings(now time.Time, search func(csvObject) ([]cs
 				continue
 			}
 			label := strings.Join(strings.Fields(t.Label["it"]), " ")
+			if label == "" {
+				continue
+			}
 			short := tablePrefix(label, 90)
 			cache[meaningKey(t.publication())] = CSVMeaningText{short, tablePrefix(strings.Join(strings.Fields(t.Definition.Text), " "), 130), label != short}
 		}
 	}
-	changed := false
-	queried := map[string]error{}
+	var changed []int
+	queried := map[string]bool{}
 	for n := range d.Items {
 		item := &d.Items[n]
 		disp := &item.Disposition
-		if !disp.NeedsMeaning() || disp.ReasonCode != CSVMeaningLookup || disp.Preferred == nil {
+		if !disp.NeedsMeaning() || disp.Preferred == nil {
 			continue
 		}
-		clock := CSVMeaningRetry{Started: now}
-		exhausted := false
-		if retry := disp.MeaningRetry; retry != nil {
-			clock = *retry
-			exhausted = retryBudget(func() time.Time { return now }, clock.Attempts, clock.Started).Action() == orchestration.Stop
-			if !exhausted && now.Before(clock.Due) {
-				continue
-			}
+		if disp.ReasonCode == CSVMeaningRequired && !slices.ContainsFunc(disp.MeaningOptions, func(o CSVMeaningOption) bool { return o.Label == "" }) {
+			continue
 		}
-		changed = true
-		disp.MeaningRetry = nil
 		var options []CSVMeaningOption
 		candidates := append([]TableCandidate{*disp.Preferred}, disp.Alternatives...)
 		query := item.OriginalIntent
@@ -151,28 +128,22 @@ func (d *TableDraft) resolveMeanings(now time.Time, search func(csvObject) ([]cs
 			var desc CSVMeaningText
 			if p != nil {
 				k := meaningKey(*p)
-				if _, ok := cache[k]; !ok && !exhausted && search != nil && probe.Query != "" {
-					err, done := queried[key]
-					if !done {
-						var terms []csvCatalogTerm
-						terms, err = search(probe.arguments())
-						queried[key] = err
-						if err == nil {
-							remember(terms)
-						}
-					}
-					if err != nil {
-						if disp.MeaningRetry = clock.pause(now, err); disp.MeaningRetry != nil {
-							break
-						}
-						exhausted = true
+				if cache[k].Label == "" && search != nil && probe.Query != "" && !queried[key] {
+					queried[key] = true
+					if terms, err := search(probe.arguments()); err == nil {
+						remember(terms)
 					}
 				}
-				if text, ok := cache[k]; ok {
-					desc = text
-					if len(saved) < 512*BatchMaxItems {
-						saved[k] = text
-					}
+				desc = cache[k]
+				if desc.Label != "" && len(saved) < 512*BatchMaxItems {
+					saved[k] = desc
+				}
+			}
+			// Keep previously offered labels even when the bounded cache is full.
+			for _, old := range disp.MeaningOptions {
+				if old.TermRef == c.TermRef && old.AssessRef == c.AssessRef && old.Label != "" {
+					desc = old.CSVMeaningText
+					break
 				}
 			}
 			if slices.Contains(item.RejectedMeanings, c.TermRef) && !desc.matches(query, "") {
@@ -183,9 +154,10 @@ func (d *TableDraft) resolveMeanings(now time.Time, search func(csvObject) ([]cs
 			}
 			options = append(options, CSVMeaningOption{c.TermRef, c.AssessRef, desc})
 		}
-		if disp.MeaningRetry != nil {
+		if disp.ReasonCode == CSVMeaningRequired && slices.Equal(disp.MeaningOptions, options) {
 			continue
 		}
+		changed = append(changed, item.Ordinal)
 		disp.ReasonCode, disp.MeaningOptions = CSVMeaningRequired, options
 		if len(fit) == 1 {
 			idx := fit[0]
@@ -236,25 +208,16 @@ func (c Coordinator) CheckCSVMeanings(ctx context.Context, i orchestration.Ident
 	if d.Start.CSV == nil || d.Terms != nil && d.Terms.Active() || d.Phase != "DRAFT" || d.Reason != "" || d.CSVState != "" && !CSVEditable(d.CSVState) || d.AdoptionPending {
 		return d, nil
 	}
-	var ordinals []int
-	for _, item := range d.Items {
-		if item.Disposition.ReasonCode == CSVMeaningLookup {
-			ordinals = append(ordinals, item.Ordinal)
-		}
-	}
-	if len(ordinals) == 0 {
-		return d, nil
-	}
-	store, ok := c.Store.(csvMeaningStore)
-	if !ok {
-		return d, ErrUnavailable
-	}
 	var search func(csvObject) ([]csvCatalogTerm, error)
 	if c.Service != nil && slices.Contains(i.Scopes, "ouf.semantic.search") {
 		w := BatchWorker{Service: c.Service, Manifest: c.Manifest}
 		search = func(args csvObject) ([]csvCatalogTerm, error) { return w.csvSearchCatalog(ctx, i, sum, d, args) }
 	}
-	if d.resolveMeanings(time.Now(), search) {
+	if ordinals := d.resolveMeanings(search); len(ordinals) > 0 {
+		store, ok := c.Store.(csvMeaningStore)
+		if !ok {
+			return d, ErrUnavailable
+		}
 		if err := store.SaveCSVMeanings(ctx, IdentityScope(i), sum, d, ordinals); err != nil {
 			return d, err
 		}

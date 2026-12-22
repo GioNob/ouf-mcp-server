@@ -219,7 +219,6 @@ func (c TableCodelist) Executable() bool {
 }
 
 type TableDisposition struct {
-	MeaningRetry    *CSVMeaningRetry   `json:"meaningRetry,omitempty"`
 	MeaningOptions  []CSVMeaningOption `json:"meaningOptions,omitempty"`
 	Kind            string             `json:"kind"`
 	Publication     *PublishedMatch    `json:"publicationRef,omitempty"`

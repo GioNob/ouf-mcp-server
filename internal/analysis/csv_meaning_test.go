@@ -21,7 +21,7 @@ func TestCSVMeaningExpired(t *testing.T) {
 	item.Search.Assessments = []TableCandidate{c}
 	d := r.store.draft
 	d.Items = []TableItem{{Name: item.Name, Sources: item.Search.Sources, Disposition: TableDisposition{Kind: "CANDIDATE", ReasonCode: CSVMeaningLookup, Preferred: &c}}}
-	d.resolveMeanings(now, nil)
+	d.resolveMeanings(nil)
 	if len(d.Items[0].Disposition.MeaningOptions) != 1 {
 		t.Error("expired FIT missing from offer")
 	}
@@ -136,45 +136,48 @@ func TestCSVMeaningCorrection(t *testing.T) {
 	}
 }
 
-func TestCSVMeaningRetry(t *testing.T) {
+func TestCSVMeaningRefresh(t *testing.T) {
 	d, items, _ := csvFixture(t)
 	pub := items[0].Disposition.Publication
 	c := TableCandidate{TermRef: pub.SemanticID, Origin: TableCandidateRef{TermRef: pub.RevisionID}, TableAssessment: TableAssessment{Verdict: "FIT", ExpiresAt: time.Now().Add(time.Hour)}}
 	d.Items = []TableItem{{Name: "nome", Sources: []TableWorkOption{{TermRef: c.TermRef, Publication: pub}}, Disposition: TableDisposition{Kind: "CANDIDATE", ReasonCode: CSVMeaningLookup, Preferred: &c}}}
-	now := time.Now()
 	calls := 0
 	fail := func(csvObject) ([]csvCatalogTerm, error) {
 		calls++
 		return nil, &BatchMandateError{orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule})}
 	}
-	if !d.resolveMeanings(now, fail) || d.Items[0].Disposition.ReasonCode != CSVMeaningLookup {
-		t.Fatal("lost retry")
+	c.AssessRef = "urn:fit"
+	for n := 1; n < 6; n++ {
+		item := d.Items[0]
+		item.Ordinal = n
+		d.Items = append(d.Items, item)
 	}
-	raw, _ := json.Marshal(d.Items[0].Disposition)
-	d.Items[0].Disposition = TableDisposition{}
-	if json.Unmarshal(raw, &d.Items[0].Disposition) != nil || d.resolveMeanings(now.Add(time.Second), fail) || calls != 1 {
-		t.Fatal("early retry")
+	if len(d.resolveMeanings(fail)) != 6 || calls != 1 {
+		t.Fatal("initial lookup", calls)
 	}
-	exhausted := d
-	exhausted.Items = slices.Clone(d.Items)
-	if retry := exhausted.Items[0].Disposition.MeaningRetry; retry == nil || retry.Attempts != 1 {
-		t.Fatal("missing durable counter")
+	for _, item := range d.Items {
+		v := item.Disposition
+		if v.ReasonCode != CSVMeaningRequired || !slices.Equal(v.MeaningOptions, []CSVMeaningOption{{TermRef: c.TermRef, AssessRef: c.AssessRef}}) {
+			t.Fatal(v)
+		}
 	}
-	last := *exhausted.Items[0].Disposition.MeaningRetry
-	if !exhausted.resolveMeanings(now.Add(25*time.Hour), fail) || calls != 1 || exhausted.Items[0].Disposition.ReasonCode != CSVMeaningRequired || len(exhausted.Items[0].Disposition.MeaningOptions) != 1 {
-		t.Fatal("deadline fallback")
-	}
-	last.Attempts = MaxRetryAttempts - 1
-	exhausted.Items = slices.Clone(d.Items)
-	exhausted.Items[0].Disposition.MeaningRetry = &last
-	if !exhausted.resolveMeanings(now.Add(time.Minute), fail) || calls != 2 || exhausted.Items[0].Disposition.ReasonCode != CSVMeaningRequired || len(exhausted.Items[0].Disposition.MeaningOptions) != 1 {
-		t.Fatal("attempt fallback")
-	}
-	d.resolveMeanings(now.Add(time.Minute), func(csvObject) ([]csvCatalogTerm, error) {
-		return []csvCatalogTerm{testCSVTermDetail(*pub, "PROPERTY", "nome")}, nil
-	})
-	if d.Items[0].Disposition.Kind != "PUBLISHED" {
-		t.Fatal("retry failed")
+	for _, label := range []string{"altro", "nome"} {
+		page := d
+		page.RowClass.MeaningCache = nil
+		page.Items = slices.Clone(d.Items)
+		if label == "nome" && (len(page.resolveMeanings(fail)) != 0 || calls != 2) {
+			t.Fatal("unchanged", calls)
+		}
+		changed := page.resolveMeanings(func(csvObject) ([]csvCatalogTerm, error) {
+			return []csvCatalogTerm{testCSVTermDetail(*pub, "PROPERTY", label)}, nil
+		})
+		v := page.Items[0].Disposition
+		if len(changed) != 6 || label == "nome" && v.Kind != "PUBLISHED" || label != "nome" && v.MeaningOptions[0].Label != label {
+			t.Fatal(v)
+		}
+		if len(page.resolveMeanings(fail)) != 0 {
+			t.Fatal("completed lookup repeated")
+		}
 	}
 }
 
@@ -190,7 +193,7 @@ func matchingLabel(t *testing.T, d TableDraft, name string, disp TableDispositio
 	}
 	d.Items = []TableItem{{Name: name, Disposition: disp, Sources: sources}}
 	d.RowClass.MeaningCache = map[string]CSVMeaningText{meaningKey(*p): {Label: name}}
-	d.resolveMeanings(time.Now(), func(csvObject) ([]csvCatalogTerm, error) { t.Fatal("redundant catalog call"); return nil, nil })
+	d.resolveMeanings(func(csvObject) ([]csvCatalogTerm, error) { t.Fatal("redundant catalog call"); return nil, nil })
 	if d.Items[0].Disposition.Kind != "PUBLISHED" {
 		t.Fatal("label not accepted", name)
 	}
@@ -225,7 +228,7 @@ func TestCSVMeaningGeneric(t *testing.T) {
 		term.Definition.Text = "Affiliazione in Scopus"
 		return []csvCatalogTerm{term}, nil
 	}
-	if !d.resolveMeanings(now, search) || calls != 1 || d.resolveMeanings(now, search) {
+	if len(d.resolveMeanings(search)) == 0 || calls != 1 || len(d.resolveMeanings(search)) != 0 {
 		t.Fatal("lookup replay", calls)
 	}
 	for _, v := range d.Items {
@@ -279,13 +282,13 @@ func TestCSVMeaningGeneric(t *testing.T) {
 	}
 	d.Items = []TableItem{item}
 	d.RowClass.MeaningCache = nil
-	if !d.resolveMeanings(now, func(csvObject) ([]csvCatalogTerm, error) { return nil, ErrUnavailable }) || d.Items[0].Disposition.ReasonCode != CSVMeaningRequired {
+	if len(d.resolveMeanings(func(csvObject) ([]csvCatalogTerm, error) { return nil, ErrUnavailable })) == 0 || d.Items[0].Disposition.ReasonCode != CSVMeaningRequired {
 		t.Fatal("no label")
 	}
 	item.Name = "codicePlesso"
 	d.Items = []TableItem{item}
 	d.RowClass.MeaningCache = map[string]CSVMeaningText{meaningKey(*p): {Label: "Codice plesso"}}
-	if !d.resolveMeanings(now, search) || calls != 1 || d.Items[0].Disposition.Kind != "PUBLISHED" {
+	if len(d.resolveMeanings(search)) == 0 || calls != 1 || d.Items[0].Disposition.Kind != "PUBLISHED" {
 		t.Fatal("matching label")
 	}
 }
@@ -309,13 +312,13 @@ func TestCSVMeaningKeepsAllFits(t *testing.T) {
 	item := TableItem{Name: col.Name, Sources: got.State.Sources, Disposition: got.Disposition}
 	d.Items = []TableItem{item}
 	d.RowClass.MeaningCache = map[string]CSVMeaningText{meaningKey(a): {Label: "nome di terzi"}, meaningKey(b): {Label: "nome"}}
-	d.resolveMeanings(now, nil)
+	d.resolveMeanings(nil)
 	if v := d.Items[0].Disposition; v.Kind != "PUBLISHED" || v.Preferred.TermRef != b.SemanticID || len(v.Alternatives) != 1 {
 		t.Fatal(v)
 	}
 	d.Items = []TableItem{item}
 	d.RowClass.MeaningCache[meaningKey(a)] = CSVMeaningText{Label: "nome"}
-	d.resolveMeanings(now, nil)
+	d.resolveMeanings(nil)
 	if v := d.Items[0].Disposition; v.ReasonCode != CSVMeaningRequired || len(v.MeaningOptions) != 2 {
 		t.Fatal(v)
 	}
@@ -328,7 +331,7 @@ func TestCSVMeaningKeepsAllFits(t *testing.T) {
 	item.RejectedMeanings = state.RejectedMeanings
 	d.RowClass.MeaningCache[meaningKey(b)] = CSVMeaningText{Label: "indirizzo"}
 	d.Items = []TableItem{item}
-	d.resolveMeanings(now, nil)
+	d.resolveMeanings(nil)
 	if v := d.Items[0].Disposition; v.ReasonCode != CSVMeaningRequired || len(v.MeaningOptions) != 1 || v.MeaningOptions[0].TermRef != b.SemanticID {
 		t.Fatal("rejected meaning offered again")
 	}

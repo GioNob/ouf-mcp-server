@@ -1,9 +1,13 @@
 package kernel
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"strings"
 	"testing"
@@ -65,4 +69,83 @@ func TestCSVMeaningPage(t *testing.T) {
 			t.Fatal(string(raw))
 		}
 	}
+}
+
+// Simulate saving only the changed columns and applying the offered choices.
+type meaningPageStore struct {
+	*csvStore
+	writes int
+}
+
+func (s *meaningPageStore) SaveCSVMeanings(_ context.Context, _ analysis.Scope, _ string, d analysis.TableDraft, ordinals []int) error {
+	s.writes++
+	for _, n := range ordinals {
+		s.items[n].Disposition = d.Items[n].Disposition
+	}
+	s.draft.Revision++
+	return nil
+}
+
+func TestCSVMeaningPagesWithoutLabels(t *testing.T) {
+	server, ctx, i, base := csvSearchFixture(t)
+	store := &meaningPageStore{csvStore: base}
+	// The missing semantic capability makes every label search fail.
+	i.Scopes = []string{"ouf.semantic.search"}
+	coord := analysis.Coordinator{Store: store, Service: &orchestration.Service{}, Manifest: &manifest.Snapshot{}}
+	pub := &analysis.PublishedMatch{SemanticID: "urn:term", SemanticVersion: "1", RevisionID: uuid.NewString(), PublicationSetID: uuid.NewString()}
+	store.draft.Start.CSV.Pin.Catalog.PublicationSetID = pub.PublicationSetID
+	for n := range 6 {
+		candidate := &analysis.TableCandidate{TermRef: pub.SemanticID, Origin: analysis.TableCandidateRef{TermRef: pub.RevisionID}, TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: "urn:fit"}}
+		store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: fmt.Sprintf("campo_%d", n), Disposition: analysis.TableDisposition{Kind: "CANDIDATE", Preferred: candidate, ReasonCode: analysis.CSVMeaningLookup}})
+	}
+	id := store.draft.AnalysisID
+	cursor := ""
+	pages, chosen := 0, 0
+	for range 20 {
+		d, err := store.ReadTableDraft(ctx, store.scope, id, "", "", -1, 6, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for n := range d.Items {
+			d.Items[n].Sources = []analysis.TableWorkOption{{TermRef: pub.SemanticID, Publication: pub}}
+		}
+		d, err = coord.CheckCSVMeanings(ctx, i, "", d)
+		if err != nil || store.writes != 1 || d.Revision != store.draft.Revision {
+			t.Fatal(err, store.writes, d.Revision)
+		}
+		result := server.readTableMCP(ctx, coord, i, id, tableDraftView, cursor)
+		if result.IsError {
+			t.Fatal(result.StructuredContent)
+		}
+		next := result.Meta[batchNextMeta].(nextstep.Object)
+		switch next["reasonCode"] {
+		case analysis.CSVMeaningRequired:
+			pages++
+			args := next["alternatives"].([]nextstep.Object)[0]["arguments"].(nextstep.Object)
+			if args["expectedRevision"] != d.Revision {
+				t.Fatal(args)
+			}
+			for _, change := range args["decisions"].([]nextstep.Object) {
+				n := change["ordinal"].(int)
+				item := &store.items[n]
+				if change["action"] != "ADOPT" || item.Disposition.ReasonCode != analysis.CSVMeaningRequired {
+					t.Fatal(change)
+				}
+				item.Disposition = analysis.TableDisposition{Kind: "PUBLISHED", ReasonCode: analysis.CSVMeaningChosen, Publication: pub}
+				chosen++
+			}
+			store.draft.Revision++
+			cursor = ""
+		case "ANALYSIS_NEXT_PAGE":
+			cursor = next["arguments"].(nextstep.Object)["cursor"].(string)
+		case "CSV_PLAN_REQUIRED":
+			if chosen != 6 || pages < 2 {
+				t.Fatal(chosen, pages)
+			}
+			return
+		default:
+			t.Fatal(next)
+		}
+	}
+	t.Fatal("plan never offered")
 }
