@@ -547,8 +547,12 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 	}
 	result.State.Assessments = append(result.State.Assessments, candidate)
 	if job.Start.CSV != nil && option.Publication != nil {
-		if option.MeaningReason != "" && option.Target != nil && candidate.Verdict == "FIT" && candidate.Group == nil && candidate.Codelist == nil {
-			result.Disposition = TableDisposition{Kind: "PUBLISHED", Preferred: &candidate, Publication: option.Publication, ReasonCode: CSVMeaningChosen, Reason: option.MeaningReason}
+		// Older checkpoints only stored a reason for an explicit choice.
+		if option.MeaningIRI == "" && option.MeaningReason != "" {
+			option.MeaningIRI, option.MeaningCode = option.Publication.SemanticID, CSVMeaningChosen
+		}
+		if option.MeaningIRI == candidate.TermRef && option.MeaningIRI == option.Publication.SemanticID && option.Target != nil && candidate.Verdict == "FIT" && candidate.Group == nil && candidate.Codelist == nil {
+			result.Disposition = TableDisposition{Kind: "PUBLISHED", Preferred: &candidate, Publication: option.Publication, ReasonCode: option.MeaningCode, Reason: option.MeaningReason}
 			return result
 		}
 		// Finish the published batch before choosing among compatible meanings.

@@ -34,6 +34,10 @@ func TestCSVMeaningPage(t *testing.T) {
 		t.Fatal(step)
 	}
 	options := step["alternatives"].([]nextstep.Object)
+	hint := options[1]["userMessage"].(string)
+	if !strings.Contains(hint, "1–3 parole") || !strings.Contains(hint, "256 byte") {
+		t.Error("missing intent limits", hint)
+	}
 	if len(options) != 3 {
 		t.Fatal(options)
 	}

@@ -25,6 +25,34 @@ type CSVMeaningText struct {
 	Truncated  bool   `json:"truncated,omitempty"`
 }
 
+type CSVMeaningRetry struct {
+	Started  time.Time `json:"started"`
+	Due      time.Time `json:"due"`
+	Attempts int       `json:"attempts"`
+}
+
+func (r CSVMeaningRetry) pause(now time.Time, err error) *CSVMeaningRetry {
+	decision := mandateDecision(err)
+	if decision.Action() != orchestration.Wait {
+		return nil
+	}
+	clock := CSVRevision{Started: r.Started, Due: r.Due, Attempts: r.Attempts, ConsecutiveFailures: r.Attempts}
+	clock.wait(now, decision)
+	if clock.State == "HELD" {
+		return nil
+	}
+	r.Due, r.Attempts = clock.Due, clock.Attempts
+	return &r
+}
+
+func (s *TableWorkState) RejectMeanings(options []CSVMeaningOption) {
+	for _, o := range options {
+		if !slices.Contains(s.RejectedMeanings, o.TermRef) {
+			s.RejectedMeanings = append(s.RejectedMeanings, o.TermRef)
+		}
+	}
+}
+
 type CSVMeaningOption struct {
 	TermRef   string `json:"termRef"`
 	AssessRef string `json:"assessRef"`
@@ -82,15 +110,25 @@ func (d *TableDraft) resolveMeanings(now time.Time, search func(csvObject) ([]cs
 		}
 	}
 	changed := false
-	queried := map[string]bool{}
+	queried := map[string]error{}
 	for n := range d.Items {
 		item := &d.Items[n]
 		disp := &item.Disposition
 		if !disp.NeedsMeaning() || disp.ReasonCode != CSVMeaningLookup || disp.Preferred == nil {
 			continue
 		}
+		clock := CSVMeaningRetry{Started: now}
+		exhausted := false
+		if retry := disp.MeaningRetry; retry != nil {
+			clock = *retry
+			exhausted = retryBudget(func() time.Time { return now }, clock.Attempts, clock.Started).Action() == orchestration.Stop
+			if !exhausted && now.Before(clock.Due) {
+				continue
+			}
+		}
 		changed = true
-		disp.ReasonCode = CSVMeaningRequired
+		disp.MeaningRetry = nil
+		var options []CSVMeaningOption
 		candidates := append([]TableCandidate{*disp.Preferred}, disp.Alternatives...)
 		query := item.OriginalIntent
 		if l := len(item.SearchedIntents); l > 0 {
@@ -106,17 +144,28 @@ func (d *TableDraft) resolveMeanings(now time.Time, search func(csvObject) ([]cs
 		}
 		var fit []int
 		for index, c := range candidates {
-			if c.Verdict != "FIT" || c.Group != nil || c.Codelist != nil || d.Terms != nil && d.Terms.refuses(c) || !now.Before(c.ExpiresAt) {
+			if c.Verdict != "FIT" || c.Group != nil || c.Codelist != nil || d.Terms != nil && d.Terms.refuses(c) {
 				continue
 			}
 			p := d.Start.CSV.OriginalProperty(c, item.Sources)
 			var desc CSVMeaningText
 			if p != nil {
 				k := meaningKey(*p)
-				if _, ok := cache[k]; !ok && !queried[key] && search != nil && probe.Query != "" {
-					queried[key] = true
-					if terms, err := search(probe.arguments()); err == nil {
-						remember(terms)
+				if _, ok := cache[k]; !ok && !exhausted && search != nil && probe.Query != "" {
+					err, done := queried[key]
+					if !done {
+						var terms []csvCatalogTerm
+						terms, err = search(probe.arguments())
+						queried[key] = err
+						if err == nil {
+							remember(terms)
+						}
+					}
+					if err != nil {
+						if disp.MeaningRetry = clock.pause(now, err); disp.MeaningRetry != nil {
+							break
+						}
+						exhausted = true
 					}
 				}
 				if text, ok := cache[k]; ok {
@@ -125,12 +174,19 @@ func (d *TableDraft) resolveMeanings(now time.Time, search func(csvObject) ([]cs
 						saved[k] = text
 					}
 				}
-				if desc.matches(item.Name, item.OriginalIntent) {
-					fit = append(fit, index)
-				}
 			}
-			disp.MeaningOptions = append(disp.MeaningOptions, CSVMeaningOption{c.TermRef, c.AssessRef, desc})
+			if slices.Contains(item.RejectedMeanings, c.TermRef) && !desc.matches(query, "") {
+				continue
+			}
+			if desc.matches(item.Name, item.OriginalIntent) {
+				fit = append(fit, index)
+			}
+			options = append(options, CSVMeaningOption{c.TermRef, c.AssessRef, desc})
 		}
+		if disp.MeaningRetry != nil {
+			continue
+		}
+		disp.ReasonCode, disp.MeaningOptions = CSVMeaningRequired, options
 		if len(fit) == 1 {
 			idx := fit[0]
 			c := candidates[idx]
@@ -163,7 +219,8 @@ func (d TableDisposition) ChooseMeaning(state TableWorkState, j *CSVTerms, chang
 		journal.Refused = j.Refused
 		journal.Unverifiable = j.Unverifiable
 	}
-	selected, ok := journal.SelectFIT(state, 0, offered.AssessRef, now)
+	// This chooses a property only. The plan must renew expired evidence.
+	selected, ok := journal.selectFIT(state, offered.AssessRef, now, true)
 	if !ok || selected.Kind != "PUBLISHED" || selected.Preferred.TermRef != offered.TermRef {
 		return TableDisposition{}, false
 	}

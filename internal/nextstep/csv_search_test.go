@@ -4,9 +4,28 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
+
+func TestCSVMeaningRetryWait(t *testing.T) {
+	e := csvTestEngine(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	e.Now, e.Binding = func() time.Time { return now }, []byte("person")
+	e.Signer, _ = NewSigner(make([]byte, 32))
+	due := now.Add(90 * time.Second)
+	disp := analysis.TableDisposition{Kind: "CANDIDATE", ReasonCode: analysis.CSVMeaningLookup, MeaningRetry: &analysis.CSVMeaningRetry{Due: due}}
+	d := analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), Items: []analysis.TableItem{{Disposition: disp}}}
+	step := e.CSVMeaningDecision(d)
+	if step["action"] != "POLL" || step["tool"] != "ouf.wait" {
+		t.Fatal(step)
+	}
+	ref, err := e.Signer.Open(step["arguments"].(Object)["waitRef"].(string), e.Binding)
+	if err != nil || ref.NotBefore != due.Format(time.RFC3339Nano) || ref.Args["view"] != "TABLE_DRAFT" || ref.Args["analysisId"] != d.AnalysisID {
+		t.Fatal(ref, err)
+	}
+}
 
 func TestCSVSearchCandidatesWithoutProperty(t *testing.T) {
 	e := Engine{CommandKey: func(string, Object, Object, Object) string { return "key" }}

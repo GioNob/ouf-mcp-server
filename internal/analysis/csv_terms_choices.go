@@ -235,8 +235,12 @@ func (j CSVTerms) SelectFIT(state TableWorkState, ordinal int, ref string, now t
 	if linked {
 		state.Assessments = j.Fits
 	}
+	return j.selectFIT(state, ref, now, linked)
+}
+
+func (j CSVTerms) selectFIT(state TableWorkState, ref string, now time.Time, termOnly bool) (TableDisposition, bool) {
 	for n, c := range state.Assessments {
-		if c.AssessRef != ref || c.Verdict != "FIT" || !linked && !now.Before(c.ExpiresAt) || c.Group != nil || c.Codelist != nil {
+		if c.AssessRef != ref || c.Verdict != "FIT" || !termOnly && !now.Before(c.ExpiresAt) || c.Group != nil || c.Codelist != nil {
 			continue
 		}
 		if j.refuses(c) {

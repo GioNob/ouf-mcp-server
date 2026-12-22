@@ -207,6 +207,7 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 			return item, err
 		}
 		item.OriginalIntent, item.Sources = metadata.Intent, state.Sources
+		item.RejectedMeanings = state.RejectedMeanings
 		item.DataType = metadata.DataType
 		item.Examples = metadata.Examples
 		if item.Examples == nil {
@@ -633,6 +634,9 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			} else if draft.Start.CSV != nil {
 				state = state.WithCSVExclusions(draft.Start.CSV.Pin, draft.Terms)
 				state = state.CSVReformulate(name, c.Intent, now, &outcome)
+				if meaning && outcome.Status == "RECORDED" {
+					state.RejectMeanings(disposition.MeaningOptions)
+				}
 			} else if !state.CanReformulate(c.Intent, now) {
 				outcome.Status, outcome.ReasonCode = "REJECTED", "TABLE_REFORMULATION_UNAVAILABLE"
 			} else {

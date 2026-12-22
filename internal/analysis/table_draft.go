@@ -219,6 +219,7 @@ func (c TableCodelist) Executable() bool {
 }
 
 type TableDisposition struct {
+	MeaningRetry    *CSVMeaningRetry   `json:"meaningRetry,omitempty"`
 	MeaningOptions  []CSVMeaningOption `json:"meaningOptions,omitempty"`
 	Kind            string             `json:"kind"`
 	Publication     *PublishedMatch    `json:"publicationRef,omitempty"`
@@ -243,6 +244,7 @@ type TableDisposition struct {
 }
 
 type TableItem struct {
+	RejectedMeanings  []string          `json:"-"`
 	OriginalIntent    string            `json:"-"`
 	Sources           []TableWorkOption `json:"-"`
 	SearchedIntents   []string          `json:"searchedIntents,omitempty"`
@@ -364,6 +366,7 @@ type TableWorkItem struct {
 }
 
 type TableWorkState struct {
+	RejectedMeanings    []string          `json:"rejectedMeanings,omitempty"`
 	ClassLookup         string            `json:"classLookup,omitempty"`
 	SearchCatalog       string            `json:"searchCatalog,omitempty"`
 	UnverifiableTerms   []string          `json:"unverifiableTerms,omitempty"`
@@ -389,6 +392,8 @@ type TableWorkState struct {
 }
 
 type TableWorkOption struct {
+	MeaningIRI    string          `json:"meaningIri,omitempty"`
+	MeaningCode   string          `json:"meaningCode,omitempty"`
 	MeaningReason string          `json:"meaningReason,omitempty"`
 	TermRef       string          `json:"termRef"`
 	RequestID     string          `json:"requestId,omitempty"`
