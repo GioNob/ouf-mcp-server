@@ -94,30 +94,6 @@ func lookup(obj Object, path string) any {
 	return value
 }
 
-func incompleteColumn(obs Object) Object {
-	find := func(container Object) Object {
-		columns, _ := container["columns"].([]any)
-		for _, item := range columns {
-			column, _ := item.(Object)
-			if column["distinctValuesComplete"] == false {
-				return column
-			}
-		}
-		return nil
-	}
-	if column := find(obs); column != nil {
-		return column
-	}
-	layers, _ := lookup(obs, "metadata.layers").([]any)
-	for _, item := range layers {
-		layer, _ := item.(Object)
-		if column := find(layer); column != nil {
-			return column
-		}
-	}
-	return nil
-}
-
 func resumablePlanTask(item any) Object {
 	task, _ := item.(Object)
 	if predecessor, blocked := task["predecessor"].(Object); blocked {
@@ -145,26 +121,15 @@ func get(obs, input Object, paths string) any {
 		request, _ := input["requestId"].(string)
 		raw, err := json.Marshal(obs)
 		return err == nil && analysis.EmptyCandidatePage(request, raw)
+
+		// Historical manifests carry a values-page rule. It is never actionable.
 	case "#incompleteColumn":
-		return incompleteColumn(obs) != nil
+		return false
 	case "#fileUnitBatchEnabled":
 		return analysis.FileUnitBatchEnabled()
 	case "#tableDiscoveryEnabled":
 		return (analysis.ValidTableCatalogHash(analysis.TableCatalogHash()) || manifest.RowModelV2Enabled() && obs["unitRef"] == "table:0") && analysis.TableReviewOrigin() != ""
-	case "#distinctCursor":
-		// An absent continuation must fail the cursor branch even though
-		// a fresh COLUMNS request would otherwise validate without it.
-		cursor, _ := incompleteColumn(obs)["distinctValuesCursor"].(string)
-		return cursor
-	case "#afterCursorColumn":
-		// A distinct-values page always reports hasMore=false, even when
-		// subsequent columns remain in the immutable flat profile.
-		offset, e1 := strconv.Atoi(fmt.Sprint(obs["offset"]))
-		count, e2 := strconv.Atoi(fmt.Sprint(obs["columnCount"]))
-		if e1 == nil && e2 == nil && offset >= 0 && count > 0 && count <= 1024 && offset < count-1 {
-			return offset + 1
-		}
-		return nil
+
 	case "#readyTask", "#timedTask":
 		tasks, _ := obs["tasks"].([]any)
 		for _, item := range tasks {

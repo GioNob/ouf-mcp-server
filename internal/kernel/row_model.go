@@ -86,11 +86,9 @@ func (s *workflowServer) projectRow(ctx context.Context, start analysis.BatchSta
 	if p.Contracts.Model != "" {
 		data["contract"] = p.Contracts.Model
 	}
-	if p.Reason != "" {
-		data["proposalComment"] = p.Reason
-	}
+
 	if ch := m.Plan.Change; ch != nil {
-		data["change"] = nextstep.Object{"previousRevision": ch.PreviousRevision, "kind": ch.Kind, "question": ch.Question, "answer": ch.Answer, "source": ch.Source}
+		data["change"] = nextstep.Object{"previousRevision": ch.PreviousRevision, "kind": ch.Kind, "source": ch.Source}
 		if p.Contracts.Model != "" {
 			change := data["change"].(nextstep.Object)
 			change["previousBasisHash"] = ch.PreviousBasisHash
@@ -104,9 +102,9 @@ func (s *workflowServer) projectRow(ctx context.Context, start analysis.BatchSta
 	for _, rule := range m.Result.Rules {
 		switch rule.Status {
 		case "DEFERRED":
-			obligations = append(obligations, nextstep.Object{"owner": rule.Owner, "phase": rule.Phase, "code": rule.Code, "obligation": rule.Obligation})
+			obligations = append(obligations, nextstep.Object{"owner": rule.Owner, "phase": rule.Phase, "code": rule.Code})
 		case "FAIL":
-			failures = append(failures, nextstep.Object{"code": rule.Code, "counterexample": rule.Counterexample})
+			failures = append(failures, nextstep.Object{"code": rule.Code})
 		}
 	}
 	data["obligations"] = obligations

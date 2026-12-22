@@ -201,6 +201,7 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 		preferred = row.RecommendedRef
 	}
 	for _, candidate := range row.Candidates {
+		candidate.Evidence, candidate.Gaps, candidate.Published = nil, nil, nil
 		if candidate.ClassRef == preferred {
 			out.Preferred = &candidate
 		}
@@ -214,6 +215,9 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 // Preview approval alone cannot authorize a CSV sample. D-169 starts every
 // leaf restricted and the draft carries no verified THS opening.
 func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.TableItem {
+	if d.Start.CSV != nil && manifest.CodelistEnabled() {
+		item = chatTableItem(item)
+	}
 	item.Disposition = item.Disposition.SafeMeanings()
 	if d.Start.CSV != nil || item.Disposition.Kind == "EXCLUDE" ||
 		(item.AccessLabel != "OPEN" && item.AccessLabel != "ANONYMOUS") || item.Examples == nil {
@@ -520,7 +524,7 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 		return batchReadFailure(id, analysis.ErrInvalid)
 	}
 	scope := analysis.IdentityScope(i)
-	binding := tableDraftBinding(id, tableDetailView+"/"+strconv.Itoa(ordinal))
+	binding := tableDraftBinding(id, tableDetailView+"/safe-v1/"+strconv.Itoa(ordinal))
 	var position analysis.Position
 	if cursor != "" {
 		var err error
@@ -582,7 +586,9 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 			}
 		}
 		if batchFits(body, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
-			return localBatchResult(body, next)
+			result := localBatchResult(body, next)
+			result.Meta[tableProjectionMeta] = safeTableProjection{}
+			return result
 		}
 	}
 	return batchReadFailure(id, analysis.ErrCapacity)

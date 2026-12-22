@@ -191,6 +191,9 @@ func (r *CSVRevision) reconcile(s BatchStart, raw []byte) error {
 	return r.accept(s, reply)
 }
 func (r *CSVRevision) accept(s BatchStart, reply reconcileReply) error {
+	if r.HasProposals() {
+		reply.State = codelistPhase(reply.State)
+	}
 	if reply.State != "VERIFYING" && reply.State != "VERIFIED" && reply.State != "PASS" && reply.State != "BLOCKED" {
 		return ErrConflict
 	}
@@ -238,6 +241,9 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 		reply.State == "VISIBLE" && (len(reply.PublicationRef) > 128 || !csvBundle.MatchString(reply.PublicationRef) || !csvType.MatchString(reply.CanonicalType)) {
 		return r, ErrProfile
 	}
+	if r.HasProposals() {
+		reply.State = codelistPhase(reply.State)
+	}
 	blocked := r.State == CSVExecutionBlocked || r.transition(CSVExecutionBlocked)
 	r.Due, r.Reasons, r.Feedback, r.Recheck, r.Nodes = time.Time{}, nil, nil, nil, nil
 	if r.Delivery != CSVReceived && reply.Revision < r.Revision {
@@ -246,7 +252,8 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	}
 	r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, reply.ChallengeRenewable
 	r.PublicationRef, r.CanonicalType, r.ReviewURL = reply.PublicationRef, reply.CanonicalType, ""
-	if reply.Revision != r.Revision {
+	if reply.Revision != r.Revision || r.HasProposals() && reply.BasisHash != r.BasisHash {
+		r.CodelistSummaries = nil
 		r.Basis = nil // The card opened other columns after the saved read.
 	}
 	if reply.State == "BLOCKED" && blocked {
@@ -1023,8 +1030,14 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 
 func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 	var reply rowReadReply
-	for key := range previewObject(body) {
+	fields := previewObject(body)
+	known := r.proposedFields()
+	for key := range fields {
 		switch key {
+		case "basisHash", "revision", "codelistSummaries":
+			if len(known) == 0 {
+				return ErrProfile
+			}
 		case "analysisId", "state", "practiceRef", "version", "next", "model", "evidenceVerified", "verifiedReceiptRef", "verifiedCatalog":
 		default:
 			return ErrProfile
@@ -1034,11 +1047,17 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &reply) != nil || reply.AnalysisID != s.ID || reply.PracticeRef != b.Pin.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) {
 		return ErrProfile
 	}
-	if reply.State == "VERIFYING" && reply.Version == r.OwnerVersion && len(reply.Model) == 0 && len(previewObject(body)) == 5 {
+	if len(known) > 0 {
+		reply.State = codelistPhase(reply.State)
+	}
+	if reply.State == "VERIFYING" && reply.Version == r.OwnerVersion && len(reply.Model) == 0 && len(fields) == 5 {
 		return nil
 	}
 	if !CanonicalUUID(reply.VerifiedReceiptRef) || !reply.EvidenceVerified || reply.VerifiedCatalog != b.Pin.Catalog || reply.State != "PASS" && reply.State != "VERIFIED" && reply.State != "BLOCKED" {
 		return ErrProfile
+	}
+	if len(known) > 0 {
+		return r.verifySummaries(body, reply, known)
 	}
 	m, err := parseBoundedRowModel(reply.Model, reply.VerifiedCatalog, rowV2, 2<<20)
 	if err != nil || m.AnalysisID != b.ModelID || m.Tenant != b.Pin.Tenant || m.Revision != r.Revision || m.Result.Binding.BasisHash != r.BasisHash || m.Result.Binding.ProfileHash != b.Pin.ProfileHash || !r.transition(m.Result.Status) {
@@ -1125,6 +1144,9 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	}
 	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &reply) != nil || reply.LockVersion != reply.Version || reply.ProfileHash != p.ProfileHash || reply.SourceID != p.SourceID || reply.OnboardingVersionID != p.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) {
 		return ErrProfile
+	}
+	if r.HasProposals() {
+		reply.State = codelistPhase(reply.State)
 	}
 	if reply.State == "STALE" && p.HasColumnAccess() && reply.ReceiptRef != "" {
 		return ErrProfile
@@ -1314,6 +1336,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		if local && (!s.CSV.allowsLocal() || len(frozen.Plan.Leaves) != len(items) || validateLocalPlan(previewObject(rev.Basis)) != nil) {
 			return CSVRevision{}, ErrLocalKeyInvalid
 		}
+		proposals := rev.proposedFields()
 		used := make([]TableReviewItem, 0, len(items))
 		for n, item := range items {
 			if n < len(frozen.Plan.Leaves) && frozen.Plan.Leaves[n].Target["propertyIri"] == csvListIdentifier && frozen.Plan.Roots["dataset"] == csvDataset {
@@ -1333,6 +1356,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 				if leaf.Target["role"] == "LOCAL_KEY" || leaf.Action != "INCLUDE" {
 					continue
 				}
+			}
+			if proposals[item.Name] && item.Disposition.Kind != "PUBLISHED" {
+				continue
 			}
 			item.Disposition = s.CSV.originalValue(item.Disposition)
 			if local && item.Disposition.Kind != "CODELIST" && (item.Disposition.Kind != "PUBLISHED" || item.Disposition.Publication == nil || item.Disposition.Publication.SemanticID != frozen.Plan.Leaves[n].Target["propertyIri"]) {
@@ -1434,6 +1460,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			}
 			return CSVRevision{}, proof.Diagnosis()
 		}
+	}
+	if rev.HasProposals() && !manifest.CodelistEnabled() {
+		return CSVRevision{}, ErrCSVVocabulary
 	}
 	now := time.Now().UTC()
 	if action == orchestration.Stop {

@@ -173,7 +173,11 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 	}
 	// Never return the source, histogram or private verification document.
 	items := []any{}
+	for _, summary := range rev.CodelistSummaries {
+		items = append(items, summary)
+	}
 	for _, f := range rev.Feedback {
+		f.Comment = "Quale modifica richiede questa parte della proposta?"
 		items = append(items, f)
 	}
 	for _, code := range rev.Reasons {

@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ouf:contract:codelist:summary:v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "field",
+    "status",
+    "distinct",
+    "rows"
+  ],
+  "properties": {
+    "contract": {
+      "const": "ouf.codelist.summary.v1"
+    },
+    "field": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "enum": [
+        "VERIFIED",
+        "VERIFIED_PARTIAL",
+        "NO_EVIDENCE",
+        "NO_MATCH",
+        "AMBIGUOUS_SCHEME",
+        "INCOMPATIBLE",
+        "STALE"
+      ]
+    },
+    "distinct": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total",
+        "matched",
+        "unmatched",
+        "ambiguous"
+      ],
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "matched": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "unmatched": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "ambiguous": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "rows": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total",
+        "matched",
+        "unmatched",
+        "ambiguous",
+        "missing"
+      ],
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "matched": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "unmatched": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "ambiguous": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "missing": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "VERIFIED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "rows": {
+            "properties": {
+              "matched": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "unmatched": {
+                "const": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "VERIFIED_PARTIAL"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "rows": {
+            "properties": {
+              "matched": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "unmatched": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "NO_MATCH"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "rows": {
+            "properties": {
+              "matched": {
+                "const": 0
+              },
+              "unmatched": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "NO_EVIDENCE"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "rows": {
+            "properties": {
+              "matched": {
+                "const": 0
+              },
+              "unmatched": {
+                "const": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

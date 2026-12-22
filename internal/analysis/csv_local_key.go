@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/GioNob/ouf-mcp-server/contracts"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
@@ -37,7 +36,7 @@ func ValidateCSVPlanInput(plan any) error {
 	if !manifest.CSVLocalKeyEnabled() {
 		return ErrInvalid
 	}
-	schema, err := contracts.LocalReadingSchema()
+	schema, err := manifest.ReadingSchema(true)
 	if err != nil || schema.Validate(plan) != nil {
 		return ErrLocalKeyInvalid
 	}

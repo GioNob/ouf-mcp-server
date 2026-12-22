@@ -92,8 +92,8 @@ func TestFileUnitPreviewDistinctValuesOnlyForSheetsWithBatchDisabled(t *testing.
 				return
 			}
 			values, _ := column["distinctValues"].([]any)
-			if column["distinctValuesCursor"] != cursor || column["distinctValuesComplete"] != false || len(values) != 1 || values[0] != "A" {
-				t.Fatal("legacy UNIT projection lost the distinct-values page", column)
+			if column["distinctValuesCursor"] != nil || column["distinctValuesComplete"] != nil || len(values) != 0 {
+				t.Fatal("legacy UNIT projection exposed values", column)
 			}
 		})
 	}

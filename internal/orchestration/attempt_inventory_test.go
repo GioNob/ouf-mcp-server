@@ -6,6 +6,10 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
+	// Proposal field binding and aggregate verification only | TestCodelistV01V16V37
+	"analysis.CSVRevision.proposedFields":  `CSVRevision`,
+	"analysis.CSVRevision.HasProposals":    `CSVRevision`,
+	"analysis.CSVRevision.verifySummaries": `CSVRevision`,
 	// Published path lookup and passive revision feedback | TestCSVLinkedColumnsDiscoveredBeforeProposal,
 	// TestCSVReviewCorrectionReusesPlanAfterPropertyChange.
 	"analysis.BatchWorker.csvSearchCatalog":       `TableDraft executeTableReview`,
@@ -483,7 +487,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.tableRetry":                  `Action Code DecideAttempt Decision*2 Due*2 Result TableWork TableWorkResult*3 tableBlocked`,
 	"analysis.tableFailure":                `OwnerObservation TableWork TableWorkResult tableBlocked`,
 	"analysis.tablePublishedResults":       `Due TableWork TableWorkResult*3`,
-	"analysis.tableAssessResult":           `BlockCode*2 TableWork TableWorkResult*2`,
+	"analysis.tableAssessResult":           `BlockCode*3 TableWork TableWorkResult*2`,
 	"orchestration.Decision.AdmissionWait": `Decision`,
 	"analysis.Coordinator.CSVAdvance":      `BatchStart CSVRevision CSVStep*2 Due`,
 	"analysis.CSVRevision.Publishing":      `CSVRevision`,

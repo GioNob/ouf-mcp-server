@@ -49,24 +49,14 @@ func (p RowContracts) contract() string {
 // Never include observations, source rows, mapping entries or private arguments.
 func (m *RowModel) describeLeaf(l RowLeaf, item map[string]any) {
 	leaf := m.LeafByField[l.Field]
-	for _, k := range []string{"verdict", "nativeList", "constructor", "transformations", "codelist", "valueMapRef"} {
+	for _, k := range []string{"verdict", "nativeList", "constructor", "transformations"} {
 		if v, ok := leaf[k]; ok {
 			item[k] = v
 		}
 	}
 	if item["primary"] == nil {
-		item["reason"], item["accessReason"], item["path"], item["dependsOn"] = l.Reason, l.AccessReason, m.path(l.Target), l.DependsOn
+		item["path"], item["dependsOn"] = m.path(l.Target), l.DependsOn
 	}
-	refs, _ := leaf["evidenceRefs"].([]any)
-	evidence := make([]map[string]any, 0, len(refs))
-	for _, ref := range refs {
-		e := m.EvidenceByID[ref.(string)]
-		if e["kind"] == "OBSERVED" {
-			e = map[string]any{"id": e["id"], "kind": e["kind"]}
-		}
-		evidence = append(evidence, e)
-	}
-	item["evidence"] = evidence
 	if ch := m.Plan.Change; ch != nil {
 		item["requested"] = slices.Contains(ch.Fields, l.Field)
 		for _, group := range ch.NewCollisions {
@@ -253,6 +243,16 @@ func (m *RowModel) validateV2(doc map[string]any) error {
 			}
 		}
 		if c, ok := l["codelist"].(map[string]any); ok {
+			if c["contract"] == proposalContract {
+				if doc["result"] != nil || !text || c["field"] != f || c["node"] != leaf.Target["node"] || c["propertyIri"] != leaf.Target["propertyIri"] || l["valueMapRef"] != nil {
+					return ErrProfile
+				}
+				match := c["match"].(map[string]any)
+				if desc, ok := match["descriptionField"].(string); ok && (!same(desc) || m.Fields[desc]["type"] != "string") {
+					return ErrProfile
+				}
+				continue
+			}
 			ref := l["valueMapRef"].(string)
 			pin := pins[ref]
 			pub := "@" + m.Catalog.PublicationSetID

@@ -274,7 +274,7 @@ func assertBatchWire(t *testing.T, contract *jsonschema.Resolved, result *mcp.Ca
 	return ownerObject(result)
 }
 
-func TestPackBatchOfferKeepsFirstExampleWhenSecondDoesNotFit(t *testing.T) {
+func TestPackBatchOfferOmitsAllExamples(t *testing.T) {
 	s := &workflowServer{key: make([]byte, 32)}
 	engine := nextstep.Engine{}
 	scope := analysis.Scope{Service: "test", Principal: "user", Tenant: "tenant"}
@@ -315,18 +315,16 @@ func TestPackBatchOfferKeepsFirstExampleWhenSecondDoesNotFit(t *testing.T) {
 		}
 		return len(wire)
 	}
-	if size := wireSize(full); size <= analysis.BatchMaxResultBytes {
-		t.Fatalf("fixture unexpectedly fits with both examples: %d bytes", size)
-	}
+
 	packed, err := s.packBatchOffer(engine, scope, full, expires)
 	if err != nil || len(packed) != 1 {
 		t.Fatalf("pack batch offer: items=%d err=%v", len(packed), err)
 	}
 	item := packed[0].Item
-	if len(item.Examples) != 1 || !bytes.Equal(item.Examples[0], first) || item.Candidates[0].Label != label {
+	if len(item.Examples) != 0 || item.Candidates[0].Label != label {
 		t.Fatalf("unexpected packed examples or candidate label: examples=%d labelBytes=%d", len(item.Examples), len(item.Candidates[0].Label))
 	}
-	if pos, more := batchColumnStart(item); !more || pos != (batchColumnPosition{kind: batchExampleDetail, index: 1}) {
+	if pos, more := batchColumnStart(item); more && pos.kind == batchExampleDetail {
 		t.Fatalf("continuation did not point to the omitted example: %+v, %t", pos, more)
 	}
 	full.Items = packed
@@ -335,50 +333,14 @@ func TestPackBatchOfferKeepsFirstExampleWhenSecondDoesNotFit(t *testing.T) {
 	}
 }
 
-func TestPackBatchOfferUsesSpaceReleasedByExampleCursor(t *testing.T) {
-	server := &workflowServer{key: make([]byte, 32)}
-	scope := analysis.Scope{Service: "s", Principal: "p", Tenant: "t"}
-	expires := time.Now().Add(time.Hour).Unix()
-	engine := nextstep.Engine{CommandKey: func(string, nextstep.Object, nextstep.Object, nextstep.Object) string {
-		return "11111111-1111-4111-8111-111111111111"
-	}}
-	long, _ := json.Marshal(strings.Repeat("&", 40))
-	offer := analysis.BatchOffer{AnalysisID: strings.Repeat("a", 64), ID: "22222222-2222-4222-8222-222222222222",
-		Items: []analysis.BatchOfferItem{{Item: analysis.BatchItem{
-			Name: "Address", Intent: "address", Attempt: 1, RemainingAttempts: 7,
-			RequestID: "33333333-3333-4333-8333-333333333333", CandidateCount: 1,
-			Allowed:             []string{"ADOPT", "REFORMULATE", "EXCLUDE", "PROPOSE"},
-			BatchColumnMetadata: analysis.BatchColumnMetadata{DataType: "string", Examples: []json.RawMessage{long, json.RawMessage(`"ok"`)}},
-			Candidates:          []analysis.BatchCandidate{{ID: "44444444-4444-4444-8444-444444444444", Label: "label", Term: "urn:item", Score: 0.8}},
-		}}}}
-	item := &offer.Items[0].Item
-	all := item.Examples
-	fits := func() bool {
-		body, next := server.batchOfferBody(engine, scope, offer, expires)
-		return batchFits(body, next)
+func TestBatchNoHistoricalExampleCursor(t *testing.T) {
+	item := analysis.BatchItem{TruncatedFields: []string{"examples"}}
+	if _, more := batchColumnStart(item); more {
+		t.Fatal("example cursor")
 	}
-	for labelSize := 900; labelSize <= 1300; labelSize++ {
-		item.Candidates[0].Label = strings.Repeat("&", labelSize)
-		item.Examples, item.TruncatedFields = all, nil
-		if !fits() {
-			continue
-		}
-		item.Examples, item.TruncatedFields = all[:1], []string{"examples"}
-		if fits() {
-			continue
-		}
-		item.Examples = all[:0]
-		if !fits() {
-			continue
-		}
-		item.Examples, item.TruncatedFields = all, nil
-		packed, err := server.packBatchOffer(engine, scope, offer, expires)
-		if err != nil || len(packed) != 1 || len(packed[0].Item.Examples) != 2 {
-			t.Fatalf("the released cursor budget did not fit both examples: %v %v", len(packed), err)
-		}
-		return
+	if _, err := batchDetailPage(nextstep.Object{}, item, item, batchColumnPosition{kind: batchExampleDetail}, nil); err != analysis.ErrCursor {
+		t.Fatal(err)
 	}
-	t.Fatal("failed to find the cursor boundary")
 }
 
 func TestBatchResultBudgetCountsEscapingAndWaitEnvelope(t *testing.T) {

@@ -121,6 +121,9 @@ func CSVCorrection(code string) string {
 	case "CSV_LOCAL_KEY_USAGE":
 		return "Usa il codice locale solo nella chiave del gruppo. Controlla le colonne e i collegamenti del piano."
 	case "CSV_VOCABULARY_UNVERIFIED":
+		if manifest.CodelistEnabled() {
+			return "Proponi campo, proprietà, vocabolario e criterio senza mappe, conteggi o esempi."
+		}
 		return "Il vocabolario non è ancora verificato. Mantieni il valore originale della colonna, senza trasformarlo."
 	default:
 		return "Correggi la scelta della chiave locale. Usa solo colonne di testo già esaminate e lascia il codice riservato."
@@ -258,6 +261,24 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 			obs["notBefore"] = r.Due.UTC().Format(time.RFC3339Nano)
 		}
 		next = e.ownerPoll(CSVProgress, "source.analysis.read", read, obs, []string{"VISIBLE", analysis.CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED"})
+	}
+	if station == "VERIFY" && r.HasProposals() {
+		msg = "Attendo la verifica del vocabolario. Rileggo lo stato senza richiedere i valori."
+	}
+	if station == "PROPOSE" && len(r.CodelistSummaries) > 0 {
+		for _, s := range r.CodelistSummaries {
+			switch s.Status {
+			case "AMBIGUOUS_SCHEME":
+				return station, draftDecision("CSV_PLAN_REQUIRED", "Che cosa rappresenta il campo "+s.Field+"? Servono chiarimenti per distinguere i vocabolari.", []Object{next})
+			case "NO_MATCH", "INCOMPATIBLE":
+				msg = "Rivedi il criterio o proponi un vocabolario locale governato per " + s.Field + "."
+			case "NO_EVIDENCE", "STALE":
+				msg = "Occorre una nuova verifica delle evidenze per " + s.Field + "."
+			}
+		}
+	}
+	if station == "THS" && slices.ContainsFunc(r.CodelistSummaries, func(s analysis.CodelistSummary) bool { return s.Status == "VERIFIED_PARTIAL" }) {
+		msg = "Copertura parziale. Mostra i conteggi di righe e distinti. La persona decide nella THS se accettare gli irrisolti. " + msg
 	}
 	if station == "THS" && r.HasLinked() {
 		msg += csvLinkedNotice
@@ -777,6 +798,9 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		}
 		if slices.ContainsFunc(d.Items, func(i analysis.TableItem) bool { return i.Disposition.ReasonCode == analysis.CSVCandidateRefused }) {
 			msg += " Per una colonna il servizio semantico ha rifiutato la valutazione, ma il catalogo non è cambiato: cerca un’altra proprietà o escludila."
+		}
+		if manifest.CodelistEnabled() {
+			msg += " Per ogni campo codificato proponi in csvPlan.fields[nome].codelist la proprietà, la classe, il vocabolario e il criterio di ouf.codelist.proposal.v1. Non inserire esempi. Attendi la verifica in ROW_MODEL."
 		}
 		const code = "CSV_PLAN_REQUIRED"
 		args := planArgs()
