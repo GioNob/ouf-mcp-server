@@ -405,7 +405,7 @@ func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
 			return orchestration.OwnerObservation{}, nil
 		}
 		c := s.tools[tool].capability
-		if c.OperationClass != "READ" && c.OperationClass != "SEARCH" {
+		if tool != updatePrepare && c.OperationClass != "READ" && c.OperationClass != "SEARCH" {
 			return orchestration.OwnerObservation{}, nil
 		}
 		identity, _ := ctx.Value(identityKey{}).(requestIdentity)
@@ -505,10 +505,20 @@ func (s *workflowServer) observedEngine(ctx context.Context, result *mcp.CallToo
 }
 
 func (s *workflowServer) evaluateNext(engine nextstep.Engine, c manifest.Capability, args, obs nextstep.Object, failed, batch bool) nextstep.Object {
+	if isUpdate(c.ToolName) && !updatesEnabled("UPDATE_WAIT_ENABLED") {
+		engine.Issue = nil
+		if !failed && (obs["state"] == "APPROVED" || obs["state"] == "DISPATCH_PENDING" || obs["state"] == "RELEASE_RUNNING") {
+			return (nextstep.WaitRef{Read: updateRead, Args: nextstep.Object{"noticeId": obs["noticeId"]}}).Block("UPDATE_WAIT_DISABLED", "Consulta lo stato registrato del rilascio.")
+		}
+	}
 	if batch {
 		return engine.BatchNext(c.ToolName, args, obs, failed)
 	}
-	return engine.Evaluate(c, s.manifest.NextPolicies[c.NextPolicy], args, obs, failed)
+	next := engine.Evaluate(c, s.manifest.NextPolicies[c.NextPolicy], args, obs, failed)
+	if isUpdate(c.ToolName) && next["tool"] == "ouf.wait" && !updatesEnabled("UPDATE_WAIT_ENABLED") {
+		return nextstep.ManualBlock("UPDATE_WAIT_DISABLED", "Consulta gli avvisi dopo la verifica del servizio.", "OPERATOR")
+	}
+	return next
 }
 
 func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args map[string]any, result *mcp.CallToolResult) *mcp.CallToolResult {
@@ -616,7 +626,7 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		}
 		wire, _ := json.Marshal(message)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
-	} else if pickerIssued || conversation {
+	} else if pickerIssued || conversation || isUpdate(c.ToolName) || structured["updates"] != nil {
 		body, _ := json.Marshal(structured)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(body)}}
 	}

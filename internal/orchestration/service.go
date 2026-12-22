@@ -335,7 +335,13 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if in.AuthorizationCapabilityID != "" {
 		authorizationCapability = in.AuthorizationCapabilityID
 	}
-	decision, err := s.Auth.Authorize(ctx, AuthorizationRequest{Identity: in.Identity, Resource: resource, CapabilityID: authorizationCapability, Owner: in.Owner, OperationClass: in.OperationClass})
+	authorizationOperation := in.OperationClass
+	// Creating the review is a command for admission and idempotency, but
+	// Onboarding checks the consultation grant. Only THS can decide.
+	if in.CapabilityID == "ouf.operations.updates.review.prepare" && in.Owner == "onboarding" && authorizationCapability == "ouf.updates.read" && in.OperationClass == "COMMAND" {
+		authorizationOperation = "READ"
+	}
+	decision, err := s.Auth.Authorize(ctx, AuthorizationRequest{Identity: in.Identity, Resource: resource, CapabilityID: authorizationCapability, Owner: in.Owner, OperationClass: authorizationOperation})
 	if err != nil {
 		return Result{}, err
 	}
@@ -506,6 +512,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		Upload: in.Upload,
 	}, in.Timeout)
 	observation := ObserveOwner(response, callErr, time.Now())
+	if in.CapabilityID == UpdatePrepare && observation.UpdateTransient() && observation.Reason != "RETRY_WINDOW_UNAVAILABLE" && observation.Due.IsZero() {
+		observation.Due = observation.At.Add(time.Duration(PollIntervalSeconds) * time.Second)
+	}
 	selector := observationSelector(s.FingerprintKey, in.CapabilityID, in.OperationClass, in.Arguments)
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
@@ -534,7 +543,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		if permit != nil && s.Audit != nil {
 			_ = s.Audit.Audit(ctx, AuditEvent{EventType: "SEMANTIC_REPROCESSING_OUTCOME_UNCERTAIN", Identity: in.Identity, AttemptID: admitted.AttemptID, ManifestChecksum: in.ManifestChecksum, OutcomeCode: "OWNER_OUTCOME_UNCERTAIN", AuthorizationDecisionRef: decision.DecisionRef, PermittedDetailLevel: decision.PermittedDetailLevel})
 		}
-		if in.CapabilityID == "ouf.semantic.discovery.adopt" || in.BatchEffectFence != "" {
+		if in.CapabilityID == "ouf.semantic.discovery.adopt" || in.CapabilityID == UpdatePrepare || in.BatchEffectFence != "" {
 			if err := s.Admission.Reconcile(finishCtx, admitted.AttemptID, Cost{}, AttemptOutcome{Uncertain: true, Observation: observation, ObservationSelector: selector, BatchRoute: in.BatchRoute}); err != nil {
 				return Result{Observation: observation, AttemptID: admitted.AttemptID}, err
 			}

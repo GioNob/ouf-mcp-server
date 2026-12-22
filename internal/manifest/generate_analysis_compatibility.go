@@ -61,19 +61,19 @@ func main() {
 	if m.Version != "1.23.0-source-api-schema-change-v1" || m.PredecessorVersion != "1.21.0-extraction-unit-batch-v1" {
 		panic("unexpected analysis baseline")
 	}
-	current := batchChecksums(m)
+	updates := batchChecksums(m)
 	staged, err := manifest.Load()
 	if err != nil {
 		panic(err)
 	}
 	activateSourceAPI(staged, false)
-	conversation := batchChecksums(staged)
+	updatesConversation := batchChecksums(staged)
 	active, err := manifest.Load()
 	if err != nil {
 		panic(err)
 	}
 	activateSourceAPI(active, true)
-	released := batchChecksums(active)
+	updatesReleased := batchChecksums(active)
 	previousBatch := func(commit string, activation int) [3]string {
 		prior := historical(commit, m.Version)
 		if activation > 0 {
@@ -81,6 +81,8 @@ func main() {
 		}
 		return batchChecksums(prior)
 	}
+	const beforeUpdates = "6d0cb85535a8a740864e44c179a93fd598174fef"
+	current, conversation, released := previousBatch(beforeUpdates, 0), previousBatch(beforeUpdates, 1), previousBatch(beforeUpdates, 2)
 	const beforeCompactAsset = "085611c93fe0a81dd4a33dcb8a32bb549647fab1"
 	dt7BeforeAsset, dt7BeforeAssetConversation, dt7BeforeAssetReleased := previousBatch(beforeCompactAsset, 0), previousBatch(beforeCompactAsset, 1), previousBatch(beforeCompactAsset, 2)
 	const beforeTableDraftReview = "cc791bf1e240552abd95d17f2f0f9ebf803d0822"
@@ -131,6 +133,9 @@ func AnalysisManifests(current string) []string {
 		source += "}\n"
 	}
 	for i, geo := range geoPackage {
+		for _, pair := range [][2]string{{updates[i], current[i]}, {updatesConversation[i], conversation[i]}, {updatesReleased[i], released[i]}} {
+			source += fmt.Sprintf("\tcase %q:\n\t\treturn append([]string{current, %q, %q}, AnalysisManifests(%q)[2:]...)\n", pair[0], extractionUnit[i], pair[1], pair[1])
+		}
 		older := []string{service[i], batchMandate[i], batchDecide[i], discovery[i], history[i], onboarding[i], previous[i], legacy}
 		add(current[i], append([]string{extractionUnit[i], dt7BeforeAsset[i], dt7FullAssess[i], dt7[i], dt2[i], fileBatch[i], prior[i], geo}, older...))
 		add(conversation[i], append([]string{extractionUnit[i], dt7BeforeAssetConversation[i], dt7FullAssessConversation[i], dt7Conversation[i], dt2Conversation[i], fileBatchConversation[i], priorConversation[i], geo}, older...))

@@ -211,6 +211,12 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		return errorResult("WAIT_REFERENCE_INVALID", false)
 	}
 	t, ok := s.tools[ref.Read]
+	if isUpdate(ref.Read) {
+		i, _ := ctx.Value(identityKey{}).(requestIdentity)
+		if !updatesEnabled("UPDATE_WAIT_ENABLED") || !updateReader(i) || ref.Read == updatePrepare {
+			return errorResult("WAIT_REFERENCE_INVALID", false)
+		}
+	}
 	machine := len(ref.Terminal) != 0
 	if !ok || (!machine && t.capability.OperationClass != "READ") || ref.Read == "ouf.wait" || !s.valid(ref.Read, ref.Args) {
 		return errorResult("WAIT_REFERENCE_INVALID", false)
@@ -375,6 +381,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		}
 		if batchStatus {
 			return waitResult(false, last, w.signer.Postpone(binding, ref, time.Now().Add(w.interval), exp))
+		}
+		if isUpdate(ref.Read) && last == nil && !time.Now().Before(due) {
+			return stop("WAIT_OBSERVATION_UNAVAILABLE")
 		}
 		return waitResult(false, last, ref.Next(token))
 	}

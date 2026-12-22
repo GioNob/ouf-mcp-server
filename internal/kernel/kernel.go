@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -126,9 +127,11 @@ func newHTTPHandlerMode(logger *slog.Logger, service *orchestration.Service, fet
 func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fetcher *hostfiles.Fetcher, originProbe bool, pickerURL string, snapshot *manifest.Snapshot) (http.Handler, error) {
 	instructions := "For acquisition from a vertical API, begin with source.api.read and view OPEN when available. Ask only for the public endpoint. Tell the user never to paste credentials in chat and to enter them exclusively in the authenticated THS form. Governed OUF capabilities only. No SQL or arbitrary network access. Operational awareness exposes bounded semantic state, never raw logs. "
 	for _, capability := range snapshot.ToolEligible() {
+		if capability.ToolName == updateList && updatesEnabled("UPDATE_TOOLS_ENABLED") {
+			instructions = "For 'Ci sono avvisi?' start with ouf.operations.updates.list. Only a human in THS can confirm. " + instructions
+		}
 		if capability.ToolName == sourceNoticesTool {
 			instructions = "At the start of a conversation and before working on a source, call source.onboarding.notices.read. Show the user any open notices and their available next steps. " + instructions
-			break
 		}
 	}
 	sdk := mcp.NewServer(&mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, Instructions: instructions + manifest.FollowNext, Logger: logger})
@@ -159,6 +162,9 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 		}
 	}
 	for _, capability := range snapshot.ToolEligible() {
+		if isUpdate(capability.ToolName) && !updatesEnabled("UPDATE_TOOLS_ENABLED") {
+			continue
+		}
 		if capability.ToolName == "ouf.wait" {
 			server.registerWait(capability)
 			continue
@@ -387,6 +393,10 @@ type requestIdentity struct {
 }
 
 func registerGovernedTool(server *workflowServer, c manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
+	if isUpdate(c.ToolName) {
+		registerUpdate(server, c, service)
+		return
+	}
 	if c.ToolName == analysis.TableAssess {
 		registerTableAssess(server, c, snapshot, service)
 		return
@@ -558,6 +568,9 @@ func registerOperationalTool(server *workflowServer, c manifest.Capability, serv
 			return invoke(ctx, c, server.manifestChecksum, args, service, 1, 128<<10)
 		}
 		result, structured, err := invoke(ctx, c, server.manifestChecksum, args, service, 200, 512<<10)
+		if c.ToolName == "ouf.operations.summary" && err == nil && result != nil && !result.IsError {
+			return server.updateSummary(ctx, result), nil, nil
+		}
 		if c.ToolName != "ouf.ingestion.status" || err != nil || result == nil || result.IsError {
 			return result, structured, err
 		}
@@ -623,6 +636,17 @@ func invoke(ctx context.Context, c manifest.Capability, checksum string, args []
 		return errorResult("OWNER_COMMAND_ARGUMENTS_TOO_LARGE", false), nil, nil
 	}
 	authorizationCapability, resource, err := ingestionReadAuthorization(c, args, identity.TenantID)
+	if isUpdate(c.ToolName) {
+		var selector struct{ NoticeID, CommandKey string }
+		if json.Unmarshal(args, &selector) != nil || !updateReader(identity) {
+			return errorResult("UPDATE_ACCESS_DENIED", false), nil, nil
+		}
+		authorizationCapability = updateScope
+		resource = orchestration.ResourceContext{TenantID: identity.TenantID, ResourceType: "capability", ResourceID: os.Getenv("UPDATE_INSTALLATION_REF")}
+		if c.ToolName == updatePrepare {
+			identity.IdempotencyKey = selector.CommandKey
+		}
+	}
 	if c.CapabilityID == orchestration.HandoffIssueCapability {
 		authorizationCapability = c.RequiredAuthorization
 	}

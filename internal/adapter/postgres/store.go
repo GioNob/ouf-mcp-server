@@ -461,6 +461,37 @@ type ownerObservationQueryer interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
+// Only the latest consecutive failures of this notice revision count.
+func (s *Store) UpdateAttempts(ctx context.Context, identity orchestration.Identity, selector string) (orchestration.OwnerObservation, error) {
+	scope := analysis.IdentityScope(identity)
+	var latest orchestration.OwnerObservation
+	rows, err := s.pool.Query(ctx, `select coalesce(completed_at,started_at,admitted_at) as attempt_at,
+		coalesce(owner_due,admitted_at),owner_due_reason,owner_code,owner_status`+ownerObservationScope+`$4
+		order by attempt_at desc,attempt_id desc limit $5`,
+		scope.Service, scope.Principal, scope.Tenant, selector, orchestration.UpdateAttemptLimit)
+	if err != nil {
+		return latest, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var o orchestration.OwnerObservation
+		if err := rows.Scan(&o.At, &o.Due, &o.Reason, &o.Code, &o.Status); err != nil {
+			return latest, err
+		}
+		if latest.Failures == 0 {
+			latest = o
+		}
+		if !o.UpdateTransient() {
+			break
+		}
+		latest.Failures++
+		if o.Due.After(latest.Due) {
+			latest.Due = o.Due
+		}
+	}
+	return latest, rows.Err()
+}
+
 func (s *Store) ReadOwnerObservation(ctx context.Context, identity orchestration.Identity, selector string) (orchestration.OwnerObservation, error) {
 	return readOwnerObservation(ctx, s.pool, analysis.IdentityScope(identity), selector)
 }

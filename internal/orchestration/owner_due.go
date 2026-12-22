@@ -21,11 +21,12 @@ import (
 // OwnerObservation is the body-free record retained with an attempt. A zero
 // Due means the owner supplied no lower bound for the next observation.
 type OwnerObservation struct {
-	At     time.Time
-	Due    time.Time
-	Reason string
-	Code   string
-	Status int
+	Failures int
+	At       time.Time
+	Due      time.Time
+	Reason   string
+	Code     string
+	Status   int
 }
 
 // DiscoveryObservationSelector uses the same key for status and candidates.
@@ -78,6 +79,8 @@ func observationReference(key []byte, capability, class string, args []byte) (se
 		delete(fields, "expectedVersion")
 	}
 	switch capability {
+	case UpdatePrepare:
+		delete(fields, "commandKey")
 	case "ouf.semantic.discovery.status", "ouf.semantic.discovery.candidates":
 		if raw, ok := fields["requestId"].(string); ok {
 			return discoveryObservationReference(key, raw)
@@ -114,6 +117,12 @@ type discoveryObservationReader interface {
 
 func (s Service) SavedObservation(ctx context.Context, id Identity, capability, class string, args []byte) (OwnerObservation, error) {
 	selector, legacySelector, request := observationReference(s.FingerprintKey, capability, class, args)
+	if capability == UpdatePrepare {
+		if reader, ok := s.Admission.(UpdateAttemptReader); ok {
+			return reader.UpdateAttempts(ctx, id, selector)
+		}
+		return OwnerObservation{}, errors.New("update history unavailable")
+	}
 	if reader, ok := s.Admission.(discoveryObservationReader); ok && request != "" {
 		return reader.ReadDiscoveryObservation(ctx, id, selector, legacySelector, request)
 	}
@@ -122,6 +131,17 @@ func (s Service) SavedObservation(ctx context.Context, id Identity, capability, 
 		return OwnerObservation{}, nil
 	}
 	return reader.ReadOwnerObservation(ctx, id, selector)
+}
+
+const UpdatePrepare = "ouf.operations.updates.review.prepare"
+const UpdateAttemptLimit = 3
+
+type UpdateAttemptReader interface {
+	UpdateAttempts(context.Context, Identity, string) (OwnerObservation, error)
+}
+
+func (o OwnerObservation) UpdateTransient() bool {
+	return o.Status == 408 || o.Status == 429 || o.Status >= 500 && o.Status <= 599 || o.Status == 0 && o.Reason == "OWNER_TIMEOUT"
 }
 
 var observationCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,79}$`)

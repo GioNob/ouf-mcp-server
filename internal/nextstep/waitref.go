@@ -107,6 +107,10 @@ func (r WaitRef) MatchesResource(obs Object) bool {
 	if obs == nil {
 		return false
 	}
+	if r.Read == "ouf.operations.updates.read" {
+		return r.Args["noticeId"] != nil && obs["noticeId"] == r.Args["noticeId"] &&
+			(r.Resource == "" || r.Resource == fmt.Sprint(obs["revision"]))
+	}
 	if r.Incident != "" && obs["incidentKey"] != r.Incident {
 		return false
 	}
@@ -271,6 +275,9 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 		Deadline: deadline.UTC().Format(time.RFC3339Nano), URL: link,
 		Decision: r.Decision, Reason: r.Reason, LinkEnd: linkEnd,
 	}
+	if r.Tool == "ouf.operations.updates.read" {
+		ref.Resource = fmt.Sprint(obs["revision"])
+	}
 	if r.Tool == apiDelta || r.Tool == apiRead {
 		// These read selectors identify the practice or incident. The run can
 		// legitimately change when the human decision is applied.
@@ -382,6 +389,9 @@ func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time)
 	if read == "ouf.ingestion.status" {
 		ref.Resource = Resource(obs)
 	}
+	if read == "ouf.operations.updates.read" && obs["revision"] != nil {
+		ref.Resource = fmt.Sprint(obs["revision"])
+	}
 	token, err := s.sealWait(ref, binding, stable)
 	if err != nil && s != nil && len(binding) != 0 {
 		ref.ArgsHash, ref.Args = argumentDigest(args), nil
@@ -469,6 +479,9 @@ func (r WaitRef) Next(token string) Object {
 		s["human"].(Object)["expiresAt"] = r.LinkEnd
 	}
 	s["userMessage"] = "Apri il collegamento di revisione. La chat attenderà la decisione."
+	if r.Read == "ouf.operations.updates.read" {
+		s["userMessage"] = "Esamina la scheda nella THS. Solo lì puoi confermare. Restano le approvazioni GitHub delle fasi privilegiate."
+	}
 	if r.Decision == "CHOOSE_FILE" {
 		s["userMessage"] = "Apri il selettore OUF e scegli il file. La chat attende l’esito."
 	}

@@ -163,6 +163,16 @@ func get(obs, input Object, paths string) any {
 			return offset + 1
 		}
 		return nil
+	case "#actionableNotice":
+		rows, _ := obs["notices"].([]any)
+		for _, raw := range rows {
+			row, _ := raw.(Object)
+			switch row["state"] {
+			case "READY_FOR_REVIEW", "EXPIRED", "IN_REVIEW", "APPROVED", "DISPATCH_PENDING", "RELEASE_RUNNING":
+				return row["noticeId"]
+			}
+		}
+		return nil
 	case "#readyTask", "#timedTask":
 		tasks, _ := obs["tasks"].([]any)
 		for _, item := range tasks {
@@ -398,6 +408,9 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		}
 	}
 	next := e.evaluate(c, policy, input, obs, failed)
+	if !failed && c.ToolName == "ouf.operations.summary" && obs["updates"] != nil && e.Valid != nil && e.Valid("ouf.operations.updates.list", Object{}) {
+		offerUpdates(next)
+	}
 	if !failed && c.ToolName == "urban.object.search" {
 		next = e.apiSearchNext(input, owner, next)
 	}
@@ -409,6 +422,11 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		e.Observed = orchestration.OwnerObservation{}
 	}
 	return ensureProgress(c.ToolName, input, e.ownerNext(next, policy.Read, obs))
+}
+
+func offerUpdates(next Object) {
+	options, _ := next["alternatives"].([]Object)
+	next["alternatives"] = append(options, alternative("ouf.operations.updates.list", Object{}, "UPDATE_LIST", "Consulta gli avvisi di aggiornamento."))
 }
 
 func (e Engine) AnalysisSuccessorFallback(id string) Object {
@@ -512,6 +530,8 @@ func readReference(tool string, obs, input Object) Object {
 	args := Object{}
 	var fields []string
 	switch tool {
+	case "ouf.operations.updates.read":
+		fields = []string{"noticeId"}
 	case "source.analysis.read":
 		fields = []string{"analysisId"}
 	case "semantic.proposal.read":
@@ -658,6 +678,26 @@ func (e Engine) blockedRule(r manifest.Rule, obs, input Object) Object {
 }
 
 func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, obs Object, failed bool) Object {
+	updateRecovery := func(command Object, offer bool) Object {
+		state, delay, block := e.updateRecovery(command, failed)
+		if block != nil {
+			return block
+		}
+		if offer && state == updateReadNow {
+			return nil
+		}
+		args := Object{"noticeId": command["noticeId"]}
+		if state == updateReadLater {
+			n := call("POLL", "UPDATE_RECONCILE", "ouf.operations.updates.read", args)
+			n["pollAfterSeconds"] = delay
+			n["terminalStates"] = []string{"IN_REVIEW", "BLOCKED", "SUPERSEDED"}
+			return n
+		}
+		return call("CALL_TOOL", "UPDATE_RECONCILE", "ouf.operations.updates.read", args)
+	}
+	if c.ToolName == orchestration.UpdatePrepare && (failed || obs["reconcile"] == true) {
+		return updateRecovery(input, false)
+	}
 	if c.ToolName == apiNotices && !failed {
 		return e.apiNoticePage(input, obs)
 	}
@@ -777,6 +817,11 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			return s
 		}
 		args := e.project(r, obs, input)
+		if r.Tool == orchestration.UpdatePrepare {
+			if guard := updateRecovery(args, true); guard != nil {
+				return guard
+			}
+		}
 		if c.ToolName == "source.analysis.plan" && r.Reason == "ANALYSIS_NEXT_PAGE" {
 			tasks, _ := obs["tasks"].([]any)
 			if len(tasks) > AnalysisPlanPageSize {

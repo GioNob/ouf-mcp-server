@@ -73,8 +73,9 @@ func TestAnalysisManifestCompatibilityIsPinnedPerPublicationState(t *testing.T) 
 				m.Capabilities[i].PublicationState = tc.state
 			}
 			sum, err := m.Checksum()
-			want := []string{sum, tc.f2, tc.dt7BeforeAsset, tc.dt7FullAssess, tc.dt7, tc.dt2, tc.fileBatch, tc.previous, tc.current, tc.service, tc.mandate, tc.batch, tc.discovery, tc.history, tc.onboarding, tc.predecessor, "01d00a53be5614115924b4775e0d098938ebae2e8e713ef8dd5b4c772e520c24"}
-			if err != nil || sum != tc.checksum || AnalysisPredecessor(sum) != tc.f2 || AnalysisCSVWriteManifest(sum) != tc.service || !reflect.DeepEqual(AnalysisManifests(sum), want) {
+			pins := map[string]string{"ACTIVE": "ededb68b4d6c3f42b9bdfb1ab5cf70eb52fab5ee41afa1ddbe92985b3ce329b3", "INACTIVE": "99e95cb93d56364408bb62c0a4814029cad295379f4c9eabdb705fa44932ef08", "ABSENT": "1a970c6eb680e54984464371aef90bf014b6e9d14b703ce79ab7dfe10756cc43"}
+			want := []string{sum, tc.f2, tc.checksum, tc.dt7BeforeAsset, tc.dt7FullAssess, tc.dt7, tc.dt2, tc.fileBatch, tc.previous, tc.current, tc.service, tc.mandate, tc.batch, tc.discovery, tc.history, tc.onboarding, tc.predecessor, "01d00a53be5614115924b4775e0d098938ebae2e8e713ef8dd5b4c772e520c24"}
+			if err != nil || sum != pins[tc.state] || AnalysisPredecessor(sum) != tc.f2 || AnalysisCSVWriteManifest(sum) != tc.service || !reflect.DeepEqual(AnalysisManifests(sum), want) {
 				t.Fatal(tc.state, sum, err)
 			}
 		}
