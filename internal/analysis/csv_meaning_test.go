@@ -173,7 +173,7 @@ func TestCSVMeaningRefresh(t *testing.T) {
 			return []csvCatalogTerm{testCSVTermDetail(*pub, "PROPERTY", label)}, nil
 		})
 		v := page.Items[0].Disposition
-		if len(changed) != 6 || label == "nome" && v.Kind != "PUBLISHED" || label != "nome" && v.MeaningOptions[0].Label != label {
+		if len(changed) != 6 || label == "nome" && (v.Kind != "PUBLISHED" || len(v.MeaningOptions) != 1) || v.MeaningOptions[0].Label != label {
 			t.Fatal(v)
 		}
 		if len(page.resolveMeanings(fail)) != 0 {
