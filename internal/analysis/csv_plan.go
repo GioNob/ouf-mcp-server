@@ -459,7 +459,7 @@ func (b CSVBinding) resolvedLeaf(item TableReviewItem, d TableDisposition, publi
 	if d.Kind == "EXCLUDE" && strings.TrimSpace(d.Reason) == "" {
 		return nil, ErrInvalid
 	}
-	if f.Reason != "" && d.ReasonCode != CSVMeaningChosen && d.ReasonCode != CSVMeaningExcluded {
+	if strings.TrimSpace(f.Reason) != "" && d.ReasonCode != CSVMeaningExcluded {
 		reason = f.Reason
 	}
 	leaf := csvObject{"field": item.Name, "dependsOn": f.DependsOn, "dataAccessLabel": label, "accessReason": "Classificazione del profilo o restrizione cautelativa.", "evidenceRefs": []string{"file"}}

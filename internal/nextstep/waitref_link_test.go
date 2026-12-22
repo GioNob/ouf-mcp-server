@@ -1,10 +1,28 @@
 package nextstep
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestWaitRefAcceptsLegacyLinkField(t *testing.T) {
+	s, err := NewSigner(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := []byte("reader")
+	nonce := make([]byte, s.cipher.NonceSize())
+	rand.Read(nonce)
+	body := []byte(`{"fl":2000000000,"r":"source.file.upload.status","n":"2030-01-01T00:00:00Z"}`)
+	token := base64.RawURLEncoding.EncodeToString(s.cipher.Seal(nonce, nonce, body, binding))
+	ref, err := s.Open(token, binding)
+	if err != nil || ref.Read != "source.file.upload.status" || ref.NotBefore != "2030-01-01T00:00:00Z" {
+		t.Fatal("legacy reference lost its owner bound", err)
+	}
+}
 
 // A chat may relay only userMessage before ouf.wait: without the link the person is stuck.
 func TestHumanWaitMessageCarriesTheLink(t *testing.T) {
