@@ -355,15 +355,6 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	if !machine && w.interval >= duration {
 		return stop("WAIT_TRANSPORT_WINDOW_TOO_SHORT")
 	}
-	firstLink := time.Now().Unix() < ref.FirstLink && !machine
-	if firstLink {
-		duration = min(duration, 3*time.Second)
-		ref.FirstLink = 0
-		token, err = w.signer.ContinueLink(binding, ref)
-		if err != nil {
-			return stop("WAIT_REFERENCE_LIMIT")
-		}
-	}
 	until := time.Now().Add(duration)
 	if exp.Before(until) {
 		until = exp
@@ -460,7 +451,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		if !time.Now().Before(exp) {
 			return expired(last)
 		}
-		if ctx.Err() == context.Canceled || time.Now().Before(until) {
+		if ctx.Err() == context.Canceled || time.Now().Before(until) || !machine && last == nil && due.Before(until) {
 			return stop("WAIT_OBSERVATION_UNAVAILABLE")
 		}
 		if ref.URL == "" && batchReview || refreshLink() && !time.Now().Before(due) {
@@ -471,14 +462,8 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		}
 		return waitResult(false, last, ref.Next(token))
 	}
-	delay := w.interval
-	if firstLink {
-		delay = min(delay, time.Second)
-	}
-	if machine {
-		delay = 0
-	}
-	timer := time.NewTimer(max(delay, time.Until(due)))
+	// Resume immediately unless the owner or a previous check set a floor.
+	timer := time.NewTimer(time.Until(due))
 	defer timer.Stop()
 	for {
 		select {

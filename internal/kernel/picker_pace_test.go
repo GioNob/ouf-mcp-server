@@ -15,8 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// Voce 108: after the picker link the chat keeps checking by itself. The
-// first check comes after about 30 seconds, the next ones are spaced more
+// The first check on resume is immediate, the next ones are spaced more
 // and more, until the link expires. A direct status read of a pending
 // selection never asks the person to come back and write in the chat.
 func TestPickerPendingIsPacedUntilTheLinkExpires(t *testing.T) {
@@ -63,8 +62,8 @@ func TestPickerPendingIsPacedUntilTheLinkExpires(t *testing.T) {
 		issued["pickerUrl"] = link
 		next := project("source.file.upload", nextstep.Object{}, issued)
 		human, _ := next["human"].(nextstep.Object)
-		if next["action"] != "WAIT_FOR_HUMAN" || next["tool"] != "ouf.wait" || human["reviewUrl"] != link || next["pollAfterSeconds"] != float64(30) {
-			t.Fatal("the link must be shown before a wait whose first check is after 30 seconds", next)
+		if next["action"] != "WAIT_FOR_HUMAN" || next["tool"] != "ouf.wait" || human["reviewUrl"] != link || next["pollAfterSeconds"] != nil {
+			t.Fatal("unexpected initial picker delay", next)
 		}
 		token := next["arguments"].(nextstep.Object)["waitRef"].(string)
 
@@ -104,8 +103,8 @@ func TestPickerPendingIsPacedUntilTheLinkExpires(t *testing.T) {
 			after, _ = next["pollAfterSeconds"].(float64)
 			token = next["arguments"].(nextstep.Object)["waitRef"].(string)
 		}
-		if len(reads) == 0 || reads[0] < 30*time.Second {
-			t.Fatal("the first check must come after 30 seconds", reads)
+		if len(reads) != 3 || reads[0] != 0 || reads[1] != 30*time.Second {
+			t.Fatal("unexpected picker cadence", reads)
 		}
 		for i := 2; i < len(reads); i++ {
 			if reads[i]-reads[i-1] < reads[i-1]-reads[i-2] {

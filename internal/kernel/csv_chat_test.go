@@ -163,7 +163,6 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		call("CALL_TOOL")
 		call("CALL_TOOL")
 		call("WAIT_FOR_HUMAN")
-		call("WAIT_FOR_HUMAN") // consume the short first wait before branching
 		func() {
 			saved, head, draft := p, *store.head, store.draft
 			defer func() { p, store.head, store.draft = saved, &head, draft; state = "IN_REVIEW"; version-- }()

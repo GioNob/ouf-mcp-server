@@ -98,6 +98,9 @@ func TestCSVMeaningCorrection(t *testing.T) {
 	d.RowClass.Candidates[0].Publication, d.RowClass.Candidates[0].Published = &root, publicationJSON(root)
 	for n := range r.store.items {
 		item := &r.store.items[n]
+		if item.Name == "via" {
+			item.Disposition.ReasonCode, item.Disposition.Reason = CSVMeaningChosen, "Motivo precedente."
+		}
 		state := item.Search.RepinCSV(*item, p)
 		old := item.Disposition.Preferred
 		a := liveAssessment(w.root, old.TermRef, r.active)
@@ -116,6 +119,7 @@ func TestCSVMeaningCorrection(t *testing.T) {
 	}
 	bridge := r.c.Service.Gateway.(*tableAdoptionBridge)
 	original := bridge.execute
+	var proposal []byte
 	bridge.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		switch {
 		case req.RowOperation == orchestration.RowPin:
@@ -123,17 +127,38 @@ func TestCSVMeaningCorrection(t *testing.T) {
 		case req.CapabilityID == csvRead:
 			return liveResponse(review), nil
 		case req.RowOperation == orchestration.RowPropose:
+			proposal = req.Arguments
 			r.proposals++
 			return liveResponse(csvObject{"practiceRef": p.PracticeRef, "state": "VERIFYING", "version": prev.OwnerVersion + 1, "next": review["next"]}), nil
 		}
 		return original(req)
 	}
 	cmd := *r.cmd
+	const correction = "Indica la via della sede."
+	field := cmd.Reading.Fields["via"]
+	field.Reason = correction
+	cmd.Reading.Fields["via"] = field
 	cmd.ExpectedRevision, cmd.CommandKey, cmd.Reading.Answer = d.Revision, uuid.NewString(), "Confermo la via."
 	if j := r.assess(t, &cmd); j.Stage != "READY" {
 		t.Fatal(j.Stage, j.Reason)
 	}
 	requireMeaningDelivery(t, r, 2)
+	if !slices.ContainsFunc(r.store.items, func(item TableReviewItem) bool {
+		return item.Name == "via" && item.Disposition.ReasonCode == CSVMeaningChosen && item.Disposition.Reason == correction
+	}) {
+		t.Fatal("corrected reason missing from the confirmed decision")
+	}
+	var sent struct {
+		Basis struct{ Plan struct{ Leaves []RowLeaf } }
+	}
+	if err := json.Unmarshal(proposal, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(sent.Basis.Plan.Leaves, func(l RowLeaf) bool {
+		return l.Field == "via" && l.Reason == "«via» "+correction
+	}) {
+		t.Fatal("missing corrected field reason")
+	}
 	if r.store.rev.Revision != prev.Revision+1 || previewObject(r.store.rev.Basis)["plan"].(csvObject)["change"] == nil {
 		t.Fatal("missing THS correction")
 	}
@@ -309,9 +334,11 @@ func TestCSVMeaningGeneric(t *testing.T) {
 	if other := tableAssessResult(job, TableWorkItem{State: resumed}, fit, now); other.Disposition.ReasonCode != CSVMeaningLookup {
 		t.Fatal("choice transferred to a different property")
 	}
-	leaf, err := d.Start.CSV.csvLeaf(items[0], CSVField{Reason: "generico"}, true)
-	if err != nil || leaf["reason"] != choice.Reason {
-		t.Fatal(err, leaf)
+	for reason, want := range map[string]string{"": choice.Reason, "  ": choice.Reason, "Motivo aggiornato.": "Motivo aggiornato."} {
+		leaf, err := d.Start.CSV.csvLeaf(items[0], CSVField{Reason: reason}, true)
+		if err != nil || leaf["reason"] != want {
+			t.Fatal(err, leaf["reason"], want)
+		}
 	}
 	d.Items = []TableItem{item}
 	d.RowClass.MeaningCache = nil
