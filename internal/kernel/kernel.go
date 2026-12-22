@@ -131,7 +131,7 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 			break
 		}
 	}
-	instructions += "Mostra subito per intero human.reviewUrl prima di chiamare ouf.wait, anche se il link ricompare. Segui POLL e CALL_TOOL fino al cambio di azione o alla scadenza, anche dopo diversi minuti. Non chiedere di scrivere per continuare. Comunica solo le novità, senza ripetere le stime né segnalare errori interni se next prosegue automaticamente. "
+	instructions += "Quando una risposta contiene un link per la persona, rispondi subito con il link per intero e concludi il turno: non chiamare altri strumenti, neanche ouf.wait. Riprendi con ouf.wait quando la persona scrive. Senza link da mostrare segui POLL e CALL_TOOL fino al cambio di azione o alla scadenza, anche dopo diversi minuti, senza chiedere di scrivere per continuare. Comunica solo le novità, senza ripetere le stime né segnalare errori interni se next prosegue automaticamente. "
 	sdk := mcp.NewServer(&mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, Instructions: instructions + manifest.FollowNext, Logger: logger})
 	var installationKey []byte
 	if service != nil {
