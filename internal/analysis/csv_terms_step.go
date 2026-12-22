@@ -63,6 +63,7 @@ func (j CSVTerms) progress(d TableDraft) CSVRevision {
 		state = "HELD"
 	}
 	r := CSVRevision{Recoveries: j.Recoveries, State: state, Terms: &j, Started: j.Started, Attempts: j.Attempts, ConsecutiveFailures: j.ConsecutiveFailures, Due: j.Due, Revision: d.Revision, OwnerVersion: d.Start.CSV.PracticeVersion, BasisHash: "sha256:" + Digest([]any{j.Command.CommandKey, j.BatchID, j.Stage})}
+	r.fromTableDraft = true
 	r.TableReviewID = d.ReviewID
 	if scan := j.Recheck; j.Stage == "CONTEXT" && scan != nil && !scan.ChallengeEnd.IsZero() {
 		// Only expose a verified live challenge, and keep the original clock.

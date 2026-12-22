@@ -30,7 +30,7 @@ func scopeAnalysisOutput(schema *jsonschema.Schema) {
 	scopes := []any{"ANALYSIS"}
 	switch {
 	case props["station"] != nil:
-		scopes = []any{"ROW_MODEL"}
+		scopes = []any{"TABLE_DRAFT", "ROW_MODEL"}
 	case props["tableDraft"] != nil || props["tableDetail"] != nil:
 		scopes = []any{"TABLE_DRAFT"}
 	case props["decisions"] != nil:

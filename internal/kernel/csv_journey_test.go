@@ -401,6 +401,7 @@ func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			checkTermScope(t, ownerObject(res))
 			// Any read may show the card. The person decides from there.
 			if next, _ := ownerObject(res)["next"].(obj); next["reasonCode"] == "CSV_TERMS_WAIT" && !owner.decided {
 				owner.approve()
@@ -428,6 +429,7 @@ func csvJourney(t *testing.T, published string, wide bool, size, reads int) {
 		// A wait can answer at its limit while its last read is still saving.
 		synctest.Wait()
 		body := ownerObject(res)
+		checkTermScope(t, body)
 		if res.IsError {
 			// A refused command must carry its own way out.
 			wire, _ := json.Marshal(body["next"])
@@ -919,4 +921,16 @@ func testCSVProposalConflict(t *testing.T, conflict string) {
 			t.Fatal("proposal key reused")
 		}
 	})
+}
+
+func checkTermScope(t *testing.T, body nextstep.Object) {
+	t.Helper()
+	type obj = nextstep.Object
+	data, _ := body["data"].(obj)
+	if obs, ok := body["observation"].(obj); ok {
+		body, data = obs, obs
+	}
+	if data["status"] == "CSV_TERMS" && body["revisionScope"] != "TABLE_DRAFT" {
+		t.Fatal("wrong term revision scope", body["revisionScope"])
+	}
 }

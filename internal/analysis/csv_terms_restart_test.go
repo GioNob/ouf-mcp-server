@@ -1321,3 +1321,18 @@ func runCSVLive(t *testing.T, trace termTrace) {
 		})
 	}
 }
+
+func TestCSVRevisionScopeByProducer(t *testing.T) {
+	for _, stage := range []string{"ASSESS", "HELD"} {
+		j := CSVTerms{Stage: stage}
+		draft := TableDraft{Revision: 65}
+		draft.Start.CSV = &CSVBinding{}
+		if r := j.progress(draft); r.Revision != 65 || r.RevisionScope() != "TABLE_DRAFT" {
+			t.Fatal(stage, r.Revision, r.RevisionScope())
+		}
+		model := CSVRevision{Revision: 1, Terms: &j}
+		if model.RevisionScope() != "ROW_MODEL" {
+			t.Fatal(stage, model.RevisionScope())
+		}
+	}
+}

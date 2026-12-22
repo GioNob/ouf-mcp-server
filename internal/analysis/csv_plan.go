@@ -66,7 +66,16 @@ const (
 	CSVExecutionBlocked = "EXECUTION_BLOCKED"
 )
 
+// RevisionScope follows the source of Revision. A model can also carry Terms.
+func (r CSVRevision) RevisionScope() string {
+	if r.fromTableDraft {
+		return "TABLE_DRAFT"
+	}
+	return "ROW_MODEL"
+}
+
 type CSVRevision struct {
+	fromTableDraft                bool
 	TableReviewID                 string                  `json:"-"`
 	TermHistory                   map[string]CSVTermBatch `json:",omitempty"`
 	Recoveries                    []CSVTermRecovery       `json:",omitempty"`
