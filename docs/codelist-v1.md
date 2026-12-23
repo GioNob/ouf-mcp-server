@@ -6,6 +6,8 @@ Applicare le migrazioni fino alla 036 prima della nuova versione. La 035 ha rimo
 
 Per attivare i vocabolari impostare `OUF_MCP_CODELIST_V1_ENABLED=true`, `OUF_ANALYSIS_ROW_MODEL_ENABLED=true` e `OUF_ANALYSIS_ROW_MODEL_V2_ENABLED=true`. A funzione spenta tornano gli strumenti e le proiezioni di 248, compresi gli esempi ammessi da quel ramo. Le risposte storiche di attesa passano per una selezione strutturale. Le proposte salvate richiedono la configurazione originaria per proseguire.
 
+Con i vocabolari attivi impostare obbligatoriamente `MCP_CODELIST_GATEWAY_ENDPOINT` sul nome HTTPS del Gateway per gli scambi. Le richieste in uscita da MCP nella [matrice](../contracts/ouf.codelist-exchange.v1/routes.json) usano questo indirizzo. La riconciliazione e le altre rotte private restano su `MCP_GATEWAY_PRIVATE_ENDPOINT`. Entrambi usano la stessa configurazione mTLS (`MCP_GATEWAY_PRIVATE_CA_FILE`, `MCP_GATEWAY_PRIVATE_CERT_FILE`, `MCP_GATEWAY_PRIVATE_KEY_FILE`) e le stesse credenziali workload rinnovabili. A funzione spenta MCP ignora il nuovo indirizzo.
+
 Per lettori misti e chiavi locali su pin ridotto impostare anche `OUF_MCP_CSV_READER_PROOFS_V1_ENABLED=true` e abilitare `ouf.onboarding.row-model.csv-reader-proofs-v1` in Onboarding prima di OPEN. La chiave locale conserva il proprio interruttore e la politica di accesso per colonna.
 
 ## Scambio con Onboarding da qualificare

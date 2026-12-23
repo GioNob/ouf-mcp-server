@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/contracts"
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/hostfiles"
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -89,11 +90,13 @@ func (c *AuthorizationClient) Authorize(ctx context.Context, in orchestration.Au
 }
 
 type GatewayClient struct {
-	Endpoint        *url.URL
-	Client          *http.Client
-	TokenSource     TokenSource
-	privateEndpoint *url.URL
-	csvTokens       map[string]*ClientCredentialsTokenSource
+	Endpoint         *url.URL
+	Client           *http.Client
+	TokenSource      TokenSource
+	privateEndpoint  *url.URL
+	exchangeEndpoint *url.URL
+	exchangeRoutes   map[string]contracts.ExchangeRoute
+	csvTokens        map[string]*ClientCredentialsTokenSource
 }
 
 var uploadID = regexp.MustCompile(`^file_[A-Za-z0-9_-]{1,128}$`)
@@ -165,6 +168,19 @@ func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuer
 	var out recovery.OwnerEvidence
 	e = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&out)
 	return out, recoveryTransport(e)
+}
+
+func (c *GatewayClient) EnableCodelistGateway(raw string) error {
+	u, err := governed(raw)
+	if err != nil || u.Scheme != "https" || u.ForceQuery {
+		return errors.New("MCP_CODELIST_GATEWAY_ENDPOINT requires a private HTTPS endpoint")
+	}
+	routes, err := contracts.MCPExchangeRoutes()
+	if err != nil {
+		return err
+	}
+	c.exchangeEndpoint, c.exchangeRoutes = u, routes
+	return nil
 }
 
 func NewGateway(endpoint string, token string) (*GatewayClient, error) {
@@ -395,6 +411,14 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 			return orchestration.GatewayResponse{}, errors.New("invalid governed upload")
 		}
 		reader = in.Upload.Reader
+	}
+	if in.CodelistExchange && scope != "" {
+		for _, route := range c.exchangeRoutes {
+			if route.Method == method && route.Path == endpoint.Path && route.Scope == scope {
+				endpoint.Host = c.exchangeEndpoint.Host
+				break
+			}
+		}
 	}
 	req, e := http.NewRequestWithContext(callCtx, method, endpoint.String(), reader)
 	if e != nil {
