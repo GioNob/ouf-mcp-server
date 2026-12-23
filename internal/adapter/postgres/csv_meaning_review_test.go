@@ -3,6 +3,7 @@ package postgres
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -104,5 +105,41 @@ func TestCSVPostgresMeaningReviewRestart(t *testing.T) {
 	head, err = store.CSVHead(ctx, scope, id)
 	if err != nil || head == nil || head.Revision != 3 || head.Meaning == nil || head.Meaning.OriginBasisHash != r.BasisHash || head.Meaning.Columns != nil {
 		t.Fatal("refresh restart", err)
+	}
+
+	// The person confirms the provisional plan at the same revision.
+	columns := []map[string]any{}
+	for n, col := range head.MeaningOffers.Columns {
+		choice := map[string]any{"ordinal": n, "action": "KEEP", "open": false}
+		if col.Use != "KEY" {
+			choice["action"], choice["optionId"] = "SELECT", col.Options[0].OptionID
+		}
+		columns = append(columns, choice)
+	}
+	confirm := func(columns []map[string]any) analysis.CSVRevision {
+		out := *head
+		meaning := *head.Meaning
+		out.Meaning = &meaning
+		raw, _ := json.Marshal(columns)
+		if err := json.Unmarshal(raw, &out.Meaning.Columns); err != nil {
+			t.Fatal(err)
+		}
+		out.MeaningReview = &analysis.CSVMeaningProgress{Total: len(columns), Confirmed: len(columns), Settled: true}
+		out.State, out.Receipt = "PASS", uuid.NewString()
+		out.Serial++
+		out.OwnerVersion++
+		return out
+	}
+	wrong := slices.Clone(columns)
+	wrong[1] = map[string]any{"ordinal": 1, "action": "EXCLUDE", "open": false}
+	if err = store.SaveCSV(ctx, scope, sum, d, head, confirm(wrong)); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("another selection", err)
+	}
+	if err = store.SaveCSV(ctx, scope, sum, d, head, confirm(columns)); err != nil {
+		t.Fatal("confirmation", err)
+	}
+	head, err = store.CSVHead(ctx, scope, id)
+	if err != nil || head.Revision != 3 || head.State != "PASS" || len(head.Meaning.Columns) != len(columns) || head.MeaningRefreshing() {
+		t.Fatal("confirmation restart", err)
 	}
 }

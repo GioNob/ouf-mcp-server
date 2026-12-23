@@ -3,6 +3,7 @@ package analysis
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -260,6 +261,74 @@ func TestMeaningPinRace(t *testing.T) {
 	o.attest(t, "IN_REVIEW")
 	if step, err := o.next(); err != nil || step.State != "IN_REVIEW" || step.Revision != 3 {
 		t.Fatal("final card", err, step.State)
+	}
+}
+
+// The person confirms the provisional plan. The owner keeps the revision
+// and its receipt, and shows the complete selection from then on.
+func (o *cardOwner) confirm(state string, columns []meaningSelection) {
+	version := o.page["version"].(int) + 1
+	m := maps.Clone(o.page["meaningRefresh"].(map[string]any))
+	delete(m, "retired")
+	m["columns"] = columns
+	delete(o.page, "meaningRefresh")
+	o.page["meaningChange"] = m
+	o.page["state"], o.page["version"], o.page["lockVersion"] = state, version, version
+	o.page["meaningReview"] = CSVMeaningProgress{len(columns), len(columns), true}
+	o.verdict["version"] = version
+}
+
+func TestMeaningConfirmsProvisional(t *testing.T) {
+	for _, seen := range []string{"VERIFYING", "IN_REVIEW"} {
+		for _, state := range []string{"IN_REVIEW", "APPROVED"} {
+			t.Run(seen+"/"+state, func(t *testing.T) {
+				o := newCardOwner(t, true)
+				o.publish()
+				o.recheck(previewObject(o.origin.Basis), nil)
+				if seen == "VERIFYING" {
+					if _, err := o.step(nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				o.attest(t, "IN_REVIEW")
+				if seen == "IN_REVIEW" {
+					if _, err := o.step(nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				receipt := o.page["receiptRef"]
+				page := maps.Clone(o.page)
+				wrong := o.keep()
+				wrong[1] = meaningSelection{Ordinal: new(1), Action: "EXCLUDE", Open: new(false)}
+				o.confirm(state, wrong)
+				if _, err := o.next(); err == nil || o.store.rev.Meaning.Columns != nil {
+					t.Fatal("selection of another plan", err)
+				}
+				o.page = maps.Clone(page)
+				o.confirm(state, o.keep())
+				observed, err := o.c.CSVObserve(o.ctx, o.i, o.store.draft.Start, *o.store.rev)
+				if err != nil || observed.State != state || observed.Meaning.Columns == nil {
+					t.Fatal("not observed", err)
+				}
+				step, err := o.next()
+				if err != nil || step.State != state || step.Revision != 2 || step.Receipt != receipt {
+					t.Fatal("not confirmed", err, step.State)
+				}
+				saved := o.store.rev
+				if saved.MeaningRefreshing() || len(saved.Meaning.Columns) != 4 || !saved.MeaningReview.Settled || saved.State != state {
+					t.Fatal("choice lost at restart")
+				}
+				if step, err = o.next(); err != nil || step.State != state {
+					t.Fatal("repeated read", err)
+				}
+				// A confirmed selection never becomes provisional again.
+				o.page = page
+				o.page["version"], o.page["lockVersion"] = 99, 99
+				if _, err = o.next(); err == nil {
+					t.Fatal("selection withdrawn at the same revision")
+				}
+			})
+		}
 	}
 }
 
