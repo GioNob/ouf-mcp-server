@@ -139,6 +139,10 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 			}
 			d.Revision++
 		}
+		if calls > 0 {
+			// Backoff grows only across reads that complete nothing.
+			p.Retry.Attempts = 0
+		}
 		if err != nil && calls > 0 && callCtx.Err() != nil && ctx.Err() == nil && time.Now().Before(p.Retry.Deadline) {
 			// Our own window interrupted the last call after others had
 			// succeeded. The owner did not fail, so repeat it on the next read.
