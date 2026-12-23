@@ -99,22 +99,21 @@ func (p *CSVPipeline) receiveColumns(ordinals []int, results []columnResult, err
 		return err
 	}
 	p.Journal.CatalogReads++
-	incomplete := false
 	for k, n := range ordinals {
 		s := p.Columns[n]
-		if !results[k].Complete {
-			incomplete = true
+		if !results[k].Complete && len(ordinals) > 1 {
+			// The batch shares one traversal, so a column may still finish alone.
 			s.Batch.Split = 1
 			continue
 		}
+		// The same question has the same bounded answer. Keep its proposals
+		// and report the limit instead of waiting for a different one.
 		s.Batch.Result = &results[k]
-		if results[k].State == "NONE" {
+		s.Truncated = !results[k].Complete
+		if len(results[k].Hits) == 0 {
 			s.Stage = 8
 			s.Cause = "Nessuna corrispondenza trovata"
 		}
-	}
-	if incomplete {
-		return ErrUnavailable
 	}
 	return nil
 }
@@ -258,6 +257,9 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 					v := s.disposition(item)
 					if len(s.Fits) == 0 {
 						v = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE", Reason: s.Cause}
+						if s.Truncated {
+							v.ReasonCode = CSVSearchIncomplete
+						}
 					}
 					d.Items = append(d.Items, TableItem{Ordinal: n, Disposition: v})
 					changed = append(changed, n)

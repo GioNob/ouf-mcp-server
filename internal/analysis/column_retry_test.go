@@ -29,7 +29,7 @@ func TestColumnMeaningWaitRestart(t *testing.T) {
 		case 4:
 			return orchestration.GatewayResponse{Status: 429, Problem: &orchestration.Problem{Status: 429, RetryAfter: "1800"}}, nil
 		}
-		if calls == 6 && len(q.Intents) != 1 {
+		if calls == 6 && len(q.Intents) != 1 || calls > 6 {
 			t.Fatal("repeated complete results")
 		}
 		var rows []columnResult
@@ -43,7 +43,7 @@ func TestColumnMeaningWaitRestart(t *testing.T) {
 		}
 		return columnReply(q, rows), nil
 	}
-	for n, wait := range []time.Duration{48 * time.Hour, 15 * time.Second, time.Minute, 1800 * time.Second, 15 * time.Minute, 0} {
+	for n, wait := range []time.Duration{48 * time.Hour, 15 * time.Second, time.Minute, 1800 * time.Second, 0} {
 		before := time.Now()
 		changed, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft)
 		if err != nil || !changed {
@@ -51,7 +51,12 @@ func TestColumnMeaningWaitRestart(t *testing.T) {
 		}
 		p := restartPipeline(t, s.draft.RowClass.Pipeline)
 		s.draft.RowClass.Pipeline = p
-		if calls != n+1 || p.Retry.Stop != "" || p.Pending() != (wait != 0) {
+		want := n + 1
+		if wait == 0 {
+			// The divided batch finishes without another wait.
+			want = 6
+		}
+		if calls != want || p.Retry.Stop != "" || p.Pending() != (wait != 0) {
 			t.Fatal(n, calls, p.Retry.Stop)
 		}
 		if wait > 0 {

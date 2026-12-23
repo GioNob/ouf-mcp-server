@@ -21,7 +21,7 @@ func TestColumnMeaningPostgresRestartAndFence(t *testing.T) {
 	if err != nil || head.Start.CSV.ColumnMeaningRule != binding.ColumnMeaningRule {
 		t.Fatal("rule", err)
 	}
-	raw := []byte(`{"Stage":4,"Columns":{"0":{"Stage":4,"Batch":{"ID":"c0","Checked":1,"Revision":12,"Slot":129,"Result":{"intentId":"c0","state":"PROPOSALS","complete":true,"hasMore":false,"hits":[{"path":["urn:test:a","urn:test:p"]},{"path":["urn:test:b","urn:test:p"]}]}},"Fits":[{"Label":"Proposta","Search":{"Reasons":["LINK_LABEL"],"PathLabel":"a → Proposta"}}]}}}`)
+	raw := []byte(`{"Stage":4,"Columns":{"0":{"Stage":4,"Truncated":true,"Batch":{"ID":"c0","Checked":1,"Revision":12,"Slot":129,"Result":{"intentId":"c0","state":"PROPOSALS","complete":true,"hasMore":false,"hits":[{"path":["urn:test:a","urn:test:p"]},{"path":["urn:test:b","urn:test:p"]}]}},"Fits":[{"Label":"Proposta","Search":{"Reasons":["LINK_LABEL"],"PathLabel":"a → Proposta"}}]}}}`)
 	if err = json.Unmarshal(raw, &head.RowClass.Pipeline); err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestColumnMeaningPostgresRestartAndFence(t *testing.T) {
 		t.Fatal("checkpoint", err)
 	}
 	s := d.RowClass.Pipeline.Columns[0]
-	if s == nil || s.Batch == nil || s.Batch.Checked != 1 || s.Batch.Revision != 12 || s.Batch.Slot != 129 || s.Batch.Result == nil || len(s.Batch.Result.Hits) != 2 || s.Batch.Result.Hits[1].Path[0] != "urn:test:b" || len(s.Fits) != 1 || s.Fits[0].Search == nil || s.Fits[0].Search.PathLabel != "a → Proposta" {
+	if s == nil || !s.Truncated || s.Batch == nil || s.Batch.Checked != 1 || s.Batch.Revision != 12 || s.Batch.Slot != 129 || s.Batch.Result == nil || len(s.Batch.Result.Hits) != 2 || s.Batch.Result.Hits[1].Path[0] != "urn:test:b" || len(s.Fits) != 1 || s.Fits[0].Search == nil || s.Fits[0].Search.PathLabel != "a → Proposta" {
 		t.Fatal("lost batch evidence")
 	}
 	if err = store.SaveCSVMeanings(ctx, scope, sum, head, nil); !errors.Is(err, analysis.ErrConflict) {
