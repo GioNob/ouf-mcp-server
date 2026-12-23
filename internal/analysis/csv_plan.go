@@ -81,6 +81,8 @@ type CSVRevision struct {
 	MeaningReview     *CSVMeaningProgress `json:",omitempty"`
 	// One durable open incident for this revision, cleared on recovery.
 	VocabularyIncident time.Time `json:",omitzero"`
+	// Vocabularies that did not recognize the values of a column.
+	VocabularyMisses []vocabularyMiss `json:",omitempty"`
 	// Keep search expenditure through automatic revalidation of a prepared proposal.
 	CatalogBudgets                map[string]csvCatalogBudget `json:",omitempty"`
 	fromTableDraft                bool
@@ -675,6 +677,7 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		}
 		items, r = meanings.items, meanings.reading
 		out.MeaningOffers = meanings.offers
+		out.VocabularyMisses = meanings.misses
 		out.MeaningOffersHash, err = meaningHash(out.MeaningOffers)
 		if err != nil {
 			return CSVRevision{}, err

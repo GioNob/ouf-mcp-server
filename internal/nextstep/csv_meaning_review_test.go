@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/codelistv2"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
@@ -59,5 +60,20 @@ func TestCSVMeaningReviewChat(t *testing.T) {
 	_, step = e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, end)
 	if !strings.Contains(step["userMessage"].(string), "scheda è pronta") {
 		t.Fatal(step["userMessage"])
+	}
+}
+
+func TestCSVMeaningUnrecognizedVocabulary(t *testing.T) {
+	e := csvTestEngine(t)
+	r := analysis.CSVRevision{MeaningOffers: &analysis.CSVMeaningOffers{}, MeaningReview: &analysis.CSVMeaningProgress{Total: 2}, State: analysis.CSVRefused}
+	for reason, want := range map[string]bool{"INCOMPATIBLE": true, "STALE": false} {
+		s := analysis.CodelistSummary{Contract: codelistv2.ContractV3, Field: "sede", Status: "ABSTAINED"}
+		s.ThreeClasses.Status, s.ThreeClasses.Reason = s.Status, reason
+		r.CodelistSummaries = []analysis.CodelistSummary{s}
+		station, step := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+		msg, _ := step["userMessage"].(string)
+		if station != "PROPOSE" || step["action"] == "BLOCKED" || strings.Contains(msg, "non riconosce i valori della colonna sede") != want {
+			t.Fatal(reason, station, msg)
+		}
 	}
 }

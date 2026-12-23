@@ -15,6 +15,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.attestedState":    `CSVRevision`,
 	"analysis.CSVRevision.humanRevision":    `CSVRevision`,
 	"analysis.CSVRevision.validOffers":      `CSVRevision`,
+	"analysis.CSVRevision.vocabularyMisses": `CSVRevision`,
 	"analysis.CSVRevision.matchReview":      `CSVRevision`,
 	"analysis.CSVRevision.adoptMeaning":     `CSVRevision`,
 	"analysis.CSVRevision.meaningAdvance":   `CSVRevision*2`,
@@ -485,6 +486,8 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*22 DecideAttempt*4 Decision Diagnosis*6 Due*5 Observation*6 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*3 csvAttempt csvCall ownerDecision verifyTableMapping`,
 	"analysis.CSVRevision.boundProposals":    `CSVRevision`,
 	"analysis.CSVRevision.ValidateSummaries": `CSVRevision`,
+	// Reads a refusal already recorded and only names its column.
+	"analysis.CSVRevision.UnrecognizedVocabulary": `CSVRevision`,
 
 	// Legacy profile and plan projection | TestAttemptDecisionBoundary
 	"analysis.operationHeld":           `Action*2 Code DecisionFromError`,
