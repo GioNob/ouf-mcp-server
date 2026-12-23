@@ -329,7 +329,7 @@ func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id,
 	} else {
 		switch command.Action {
 		case "decide", "patch":
-			if draft.Phase != "DRAFT" || len(command.Changes) == 0 {
+			if draft.Phase != "DRAFT" || len(command.Changes) == 0 || draft.RowClass.Pipeline.Pending() {
 				return receipt, analysis.ErrConflict
 			}
 			receipt.Outcomes, err = applyTableChanges(ctx, tx, &draft, current, command.Changes, now)
@@ -429,7 +429,14 @@ func applyTableClass(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraft,
 		}
 		return queueCSVClassSearch(ctx, tx, draft, hint, "intent", now)
 	}
+	if live {
+		draft.RowClass.SelectCSVClass(choice.ClassRef)
+	}
 	previous := draft.RowClass.ClassRef
+	if previous != choice.ClassRef {
+		draft.RowClass.Pipeline = nil
+		draft.RowClass.MeaningRetry = nil
+	}
 	if draft.Start.CSV != nil && previous != "" && previous != choice.ClassRef && !slices.Contains(draft.RowClass.TriedClasses, previous) {
 		draft.RowClass.TriedClasses = append(draft.RowClass.TriedClasses, previous)
 	}
@@ -530,7 +537,7 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			return nil, err
 		}
 		meaning := draft.Start.CSV != nil && disposition.NeedsMeaning()
-		if meaning && (disposition.ReasonCode != analysis.CSVMeaningRequired || strings.TrimSpace(c.Reason) == "" || len([]rune(c.Reason)) > 400 || c.Action != "ADOPT" && c.Action != "REFORMULATE" && c.Action != "EXCLUDE") {
+		if meaning && (disposition.ReasonCode != analysis.CSVMeaningRequired || strings.TrimSpace(c.Reason) == "" || len([]rune(c.Reason)) > 400 || c.Action != "ADOPT" && c.Action != "REFORMULATE" && c.Action != "EXCLUDE" && c.Action != "REOPEN") {
 			return nil, analysis.ErrInvalid
 		}
 		if columns != nil {
@@ -657,6 +664,9 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 				disposition.ReasonCode = analysis.CSVMeaningExcluded
 			}
 		case "REOPEN":
+			if meaning && !draft.RowClass.Pipeline.Reject(ordinal, &state, disposition) {
+				return nil, analysis.ErrConflict
+			}
 			disposition = analysis.TableDisposition{Kind: "OPEN", ReasonCode: "CHANGES_REQUESTED", Reason: c.Reason}
 		case "PROPOSE":
 			if draft.Start.CSV != nil {

@@ -28,7 +28,7 @@ func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Ti
 	var id string
 	var rowWork analysis.TableWorkState
 	err = tx.QueryRow(ctx, `select d.analysis_id,p.service_principal_id,p.principal_id,p.tenant_id,
-   d.revision,d.phase,d.catalog_hash,coalesce(d.row_class->>'classRef',''),d.row_work
+   d.revision,d.phase,d.catalog_hash,coalesce(d.row_class->>'classRef',''),d.row_work,d.csv_terms is null and not exists(select from ouf_mcp.csv_row_revision cr where cr.analysis_id=d.analysis_id)
  from ouf_mcp.analysis_table_draft d
  join ouf_mcp.profile_analysis p using(analysis_id)
  join ouf_mcp.analysis_batch_mandate m using(analysis_id)
@@ -37,7 +37,7 @@ func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Ti
  and (d.lease_until is null or d.lease_until<=$1) and m.state<>'PENDING'
  and not exists(select from ouf_mcp.analysis_table_draft live where live.lease_until>$1 and live.phase<>'DRAFT')
  order by d.due_at,d.analysis_id limit 1 for update of d skip locked`, now).Scan(
-		&id, &job.Scope.Service, &job.Scope.Principal, &job.Scope.Tenant, &job.Revision, &job.Phase, &job.CatalogHash, &job.ClassRef, &rowWork)
+		&id, &job.Scope.Service, &job.Scope.Principal, &job.Scope.Tenant, &job.Revision, &job.Phase, &job.CatalogHash, &job.ClassRef, &rowWork, &job.BeforePlan)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return job, nil
 	}
@@ -223,6 +223,10 @@ func (s *Store) FinishTableWork(ctx context.Context, job analysis.TableWork, res
 	} else {
 		resolved, semantic := 0, 0
 		for _, r := range results {
+			if job.BeforePlan && job.Start.CSV != nil && manifest.CSVMissingTermsEnabled() && r.State.Stage == analysis.BatchRequest && r.State.PublishedSearch && r.State.RequestID == "" && r.State.ConsecutiveFailures == 0 && !r.Due.IsZero() && job.Columns[0].State.Stage != analysis.BatchRequest {
+				r.Due = time.Time{}
+				r.Disposition = analysis.TableDisposition{Kind: "OPEN", ReasonCode: analysis.CSVLocalMiss, Alternatives: r.State.Assessments}
+			}
 			if r.Due.IsZero() {
 				resolved++
 			}

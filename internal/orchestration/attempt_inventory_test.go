@@ -6,6 +6,19 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
+	// D-179. Passive draft projections and review partition | TestD179SharedReads,
+	// TestD179SeparateReviews, TestD179CollectSharedRelation.
+	"analysis.newPipeline":              `TableDraft`,
+	"analysis.csvColumnSearch.direct":   `TableDraft`,
+	"analysis.CSVPipeline.startColumn":  `TableDraft`,
+	"analysis.CSVTerms.partitionReview": `TableDraft`,
+	// Mandate preflight, catalog successor and one pinned assessment per
+	// checkpoint. Only DecideAttempt schedules retries. SaveCSVMeanings
+	// hands off stage 6 under the draft fence. TestD179NoMatchRestart,
+	// TestD179Pause, TestCSVRowClassRelationRanges.
+	"analysis.CSVMeaningRetry.pause":        `Action Code DecideAttempt Decision*2 Due*2 Result`,
+	"analysis.Coordinator.AdvanceCSVSearch": `Action*2 CSVSnapshot Due*3 TableDraft TableErrorCode VerifyTableMandate csvPin mandateDecision`,
+	"analysis.CSVPipeline.step":             `AssessTableTarget Due*4 TableDraft`,
 	// Independent CSV columns and THS scope | TestCSV265Group, TestCSV265Catalog, TestCSVPlanWideProperty.
 	// Historical refusal, read only | TestCSVHeldPropertyRead.
 	"postgres.csvPropertyRefused":             `BatchStart CSVRevision`,
@@ -48,7 +61,7 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.CSVSentWait":        `"notBefore"`,
 	// CSV live catalog | TestCSVLiveRestart, TestCSVLiveCatalogCheck, TestCSVLiveWorkerConflict
 	"postgres.Store.SaveCSVCatalogCheck":      `Due*5 TableDraft due_at*3 readTableHead`,
-	"postgres.Store.SaveCSVMeanings":          `TableDraft readTableHead`,
+	"postgres.Store.SaveCSVMeanings":          `TableDraft due_at*4 readTableHead`,
 	"postgres.Store.SaveCSVRowRanges":         `TableDraft`,
 	"nextstep.csvConfirmed":                   `CSVRevision`,
 	"nextstep.Engine.withOtherPlan":           `CSVKeyPropertyError`,
@@ -63,7 +76,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.meaningSearch":                  `Action mandateDecision`,
 	"analysis.TableDraft.lookupMeanings":      `TableDraft`,
 	"analysis.TableDraft.resolveMeanings":     `TableDraft`,
-	"analysis.Coordinator.CheckCSVRowRanges":  `TableDraft*2`,
+	"analysis.Coordinator.CheckCSVRowRanges":  `Action*2 Due TableDraft*2 mandateDecision`,
 	"analysis.CSVTerms.collect":               `TableDraft`,
 	"analysis.TableDraft.linkedOptions":       `TableDraft`,
 	"analysis.CSVRevision.HasLinked":          `CSVRevision`,
@@ -210,7 +223,7 @@ var reviewedConsumers = map[string]string{
 	"postgres.tableFence":                `TableWork`,
 	"postgres.Store.BeginTableDispatch":  `TableWork`,
 	"postgres.Store.ClaimTableWork":      `TableWork*2 due_at*4 readBatchStart`,
-	"postgres.Store.FinishTableWork":     `BlockCode*2 Due*4 TableWork TableWorkResult due_at*9`,
+	"postgres.Store.FinishTableWork":     `BlockCode*2 Due*6 TableWork TableWorkResult due_at*9`,
 
 	// CSV snapshot and compare-and-swap | TestCSVPostgresProposalRestartAndCorrection
 	"postgres.csvCanSave":        `CSVRevision*2`,
@@ -551,7 +564,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.projectTableItem":                 `TableDraft`,
 	"kernel.compactTableHeader":               `TableDraft`,
 	"kernel.workflowServer.packTablePage":     `TableDraft*3`,
-	"kernel.workflowServer.readTableMCP":      `CSVSnapshot CSVStep Due TableDraft*3 csvStation tableBody*2 tableMCPError*9 tableNext tablePage*2`,
+	"kernel.workflowServer.readTableMCP":      `CSVSnapshot CSVStep Due TableDraft*3 csvStation tableBody*2 tableMCPError*11 tableNext tablePage*3`,
 	"kernel.workflowServer.batchStartForRead": `BatchStart*5 ReadBatchStart`,
 	"kernel.workflowServer.readTableDetail":   `CSVSnapshot ReadTableDraft batchReadFailure*4 tableMCPError*6 tableNext`,
 	"kernel.workflowServer.tableMCPError":     `Action DecisionFromError TableReadWait batchReadFailure*3`,
@@ -623,8 +636,8 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.CSVPlanKey":           `TableDraft`,
 	"nextstep.Engine.CSVKeyDecision":       `CSVKeyPropertyError`,
 	"nextstep.Engine.repeatedNodeDecision": `CSVRevision`,
-	"nextstep.Engine.CSVMeaningDecision":   `"notBefore" Due TableDraft`,
-	"nextstep.Engine.CSVDecision":          `TableDraft`,
+	"nextstep.Engine.CSVMeaningDecision":   `"notBefore"*2 Due*2 TableDraft`,
+	"nextstep.Engine.CSVDecision":          `"notBefore" Due TableDraft`,
 	"nextstep.Engine.draftClassSearch":     `TableDraft`,
 	"nextstep.Engine.CSVClassRefused":      `TableDraft`,
 

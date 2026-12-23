@@ -91,6 +91,13 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 		intent = m.ActiveIntent
 	}
 	key := csvCommandKey([]any{"CSV_MIRROR_LINK_V2", d.AnalysisID, d.Revision, d.Start.CSV.Pin, f.Ordinal, gap.Path, intent})
+	if f.Shared {
+		from := f.Root
+		if len(gap.Path) > 1 {
+			from = gap.Path[len(gap.Path)-2].Class
+		}
+		key = csvCommandKey([]any{"CSV_SHARED_LINK_V1", d.AnalysisID, d.Start.CSV.Pin, from, intent})
+	}
 	if candidates, found := f.Relations[key]; found && m.Stage == BatchRequest {
 		j.completeRelation(key, candidates)
 		return nil
@@ -113,7 +120,7 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 	} else if m.Stage == BatchCandidates {
 		args["includeState"] = true
 	}
-	result, err := w.executeTableReview(ctx, i, sum, &d.Start, tool, args, "", ErrUnavailable, false)
+	result, err := w.executeTableReview(ctx, i, sum, &d.Start, tool, args, csvMirrorRequestKey(f, m, key), ErrUnavailable, false)
 	if m.Stage == BatchRequest {
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Result: result, Err: err})
 		// Different properties can share one path. A successful admission
@@ -167,6 +174,13 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 	return nil
 }
 
+func csvMirrorRequestKey(f *csvCatalogFrontier, m *csvCatalogMirror, key string) string {
+	if f.Shared && m.Stage == BatchRequest {
+		return key
+	}
+	return ""
+}
+
 func (j *CSVTerms) completeRelation(key string, candidates []BatchCandidate) {
 	f, m := j.Frontier, j.Mirror
 	gap := f.Gaps[m.Gap]
@@ -203,7 +217,7 @@ func (j *CSVTerms) needsRelationLabel() bool {
 func (j *CSVTerms) lookupRelationLabel(search func(csvObject) ([]csvCatalogTerm, error)) error {
 	path := j.Frontier.Gaps[j.Mirror.Gap].Path
 	class := path[len(path)-1].Class
-	if j.CatalogLabels[class] == "" {
+	if class != "" && j.CatalogLabels[class] == "" {
 		terms, err := j.readCatalog(csvCatalogProbe{Type: "CLASS", Query: csvCatalogQuery(class)}, search)
 		if err != nil {
 			return err
@@ -249,7 +263,7 @@ func (j CSVTerms) RelationMessage() string {
 
 func (j *CSVTerms) addRelationCandidates(gap csvCatalogOption, candidates []BatchCandidate) {
 	for _, c := range candidates {
-		if !ValidCSVClassIRI(c.Term) || c.Term == j.Unverifiable ||
+		if !ValidCSVClassIRI(c.Term) || c.Term == gap.Property.TermRef || c.Term == j.Unverifiable ||
 			slices.ContainsFunc(gap.Path[:len(gap.Path)-1], func(h csvCatalogHop) bool { return h.Relation == c.Term }) {
 			continue
 		}
@@ -267,6 +281,9 @@ func (j *CSVTerms) addRelationCandidates(gap csvCatalogOption, candidates []Batc
 }
 
 func (j *CSVTerms) relationIntents(class string) []string {
+	if f := j.Frontier; class == "" && f != nil && f.Shared && len(f.Queries) > 0 {
+		return []string{tablePrefix(f.Queries[0], 100)}
+	}
 	local := class[strings.LastIndexAny(class, "/#:")+1:]
 	words := strings.ToLower(ColumnIntent(strings.NewReplacer("-", " ", ".", " ").Replace(local)))
 	label := tablePrefix(strings.TrimSpace(j.CatalogLabels[class]), 100)

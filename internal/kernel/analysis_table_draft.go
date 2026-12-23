@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -218,6 +219,9 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 // leaf restricted and the draft carries no verified THS opening.
 func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.TableItem {
 	item.Disposition = item.Disposition.SafeMeanings()
+	if stage, cause := d.RowClass.Pipeline.Outcome(item.Ordinal); stage > 0 && cause != "" && (item.Disposition.Kind == "OPEN" || item.Disposition.ReasonCode == analysis.CSVMeaningRequired) {
+		item.Disposition.Reason = fmt.Sprintf("Punto %d · %s", stage, cause)
+	}
 	if d.Start.CSV != nil || item.Disposition.Kind == "EXCLUDE" ||
 		(item.AccessLabel != "OPEN" && item.AccessLabel != "ANONYMOUS") || item.Examples == nil {
 		item.Examples = []json.RawMessage{}
@@ -424,6 +428,14 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 			return s.tableMCPError(ctx, id, err)
 		}
 		d.OtherMeanings, d.Items = d.Items[pageSize:], d.Items[:pageSize]
+		if changed, e := c.AdvanceCSVSearch(ctx, i, s.manifestChecksum, d); e != nil {
+			return s.tableMCPError(ctx, id, e)
+		} else if changed {
+			d, err = s.tablePage(ctx, store, scope, id, "", view, "", limit)
+			if err != nil {
+				return s.tableMCPError(ctx, id, err)
+			}
+		}
 	}
 	if d.Start.CSV != nil && d.Phase == "DRAFT" && d.CSVState != "" && view == "STATUS" {
 		return s.csvStation(ctx, c, i, d.Start, nil, nil)

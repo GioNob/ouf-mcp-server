@@ -108,29 +108,59 @@ func (c Coordinator) CheckCSVRowRanges(ctx context.Context, i orchestration.Iden
 		return d, ErrUnavailable
 	}
 	w := BatchWorker{Service: c.Service, Manifest: c.Manifest}
+	now := time.Now()
+	if r := row.ClassRetry; r != nil && (r.Stop != "" || now.Before(r.Due)) {
+		return d, nil
+	}
+	if row.Probed == nil {
+		row.Probed = map[string]bool{}
+	}
 	kept := make([]TableClassCandidate, 0, len(row.Candidates))
 	for _, candidate := range row.Candidates {
 		ref := candidate.ClassRef
 		// Several columns can describe the same linked object. Only a
 		// class hint or an existing choice bypasses the domain check.
 		if ref != row.ClassRef && !candidate.namedBy(row.Hint) && !candidate.hasClassHint() {
+			if keep, ok := row.Probed[ref]; ok {
+				if keep {
+					kept = append(kept, candidate)
+				}
+				continue
+			}
 			probe := csvCatalogProbe{Query: csvCatalogQuery(ref), Range: ref}
 			terms, err := w.csvSearchCatalog(ctx, i, sum, d, probe.arguments(), "")
 			if err != nil {
-				return d, err
+				dec := mandateDecision(err)
+				if dec.Action() != orchestration.Wait && dec.Action() != orchestration.Retry && err != ErrUnavailable {
+					return d, err
+				}
+				if row.ClassRetry == nil {
+					row.ClassRetry = &CSVMeaningRetry{Started: now, Deadline: minTime(now.Add(batchBudget), time.UnixMilli(d.Start.Mandate.BoundView().ExpiresAtMs))}
+				}
+				row.ClassRetry.pause(dec)
+				d.RowClass = row
+				if e := store.SaveCSVRowRanges(ctx, IdentityScope(i), sum, d); e != nil {
+					return d, e
+				}
+				d.Revision++
+				return d, nil
 			}
+			row.Probed[ref] = true
 			if slices.ContainsFunc(terms, func(t csvCatalogTerm) bool {
 				return t.relation() && slices.Contains(t.Definition.RangeRefs, ref) &&
 					slices.ContainsFunc(row.Candidates, func(source TableClassCandidate) bool {
 						return source.ClassRef != ref && slices.Contains(t.Definition.DomainRefs, source.ClassRef)
 					})
 			}) {
+				row.Probed[ref] = false
 				continue
 			}
 		}
 		kept = append(kept, candidate)
 	}
 	row.Candidates, row.RangesChecked = kept, true
+	row.ClassRetry, row.Probed = nil, nil
+	row.stageClasses()
 	if !slices.ContainsFunc(kept, func(c TableClassCandidate) bool { return c.ClassRef == row.RecommendedRef }) {
 		row.RecommendedRef = ""
 	}

@@ -62,6 +62,14 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 	const code = analysis.CSVMeaningRequired
 	const tool = "source.analysis.decide"
 	var adopt, search []Object
+	if p := d.RowClass.Pipeline; p.Pending() && d.RowClass.MeaningRetry == nil {
+		if p.Retry.Stop != "" {
+			return ManualBlock(p.Retry.Stop, "Ricerca sospesa. Verifica il catalogo e le autorizzazioni.", "AGENT")
+		}
+		next := e.batchCall(analysis.CSVMeaningLookup, "source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, Object{"notBefore": p.Retry.Due.UTC().Format(time.RFC3339Nano), "deadline": p.Retry.Deadline.UTC().Format(time.RFC3339Nano)})
+		next["userMessage"] = fmt.Sprintf("OUF verifica le proprietà e i collegamenti delle colonne. Punto %d di 8.", p.Stage)
+		return next
+	}
 	if retry := d.RowClass.MeaningRetry; retry != nil && slices.ContainsFunc(d.Items, func(item analysis.TableItem) bool {
 		return item.Disposition.NeedsMeaning() && item.Disposition.ReasonCode != code
 	}) {
@@ -79,7 +87,8 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 	}
 	var rows []analysis.TableItem
 	for _, item := range d.Items {
-		if item.Disposition.ReasonCode == code {
+		_, cause := d.RowClass.Pipeline.Outcome(item.Ordinal)
+		if item.Disposition.ReasonCode == code || cause != "" && item.Disposition.Kind == "OPEN" {
 			item.Disposition = item.Disposition.SafeMeanings()
 			rows = append(rows, item)
 			if len(rows) == limit {
@@ -88,6 +97,10 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 		}
 	}
 	message, count := meaningQuestion(rows, short)
+	if p := d.RowClass.Pipeline; p != nil && len(rows) > 0 {
+		count = len(rows)
+		message = "Chiedi in una sola volta quali significati e percorsi confermare per tutte le colonne della bozza. Per le colonne senza esito chiedi se riformulare o escludere."
+	}
 	var required []int
 	for _, item := range rows[:count] {
 		required = append(required, item.Ordinal)
@@ -122,6 +135,9 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 	// With no offers, leave decisions blank until the person answers.
 	add(adopt, message)
 	hint := "Chiedi una sola conferma. In decisions invia solo le scelte esplicite con reason per colonna. EXCLUDE solo per le colonne nominate dalla persona, mai per silenzio o assenza di proposte. Combina con ADOPT (assessRef da TABLE_DETAIL se manca) o REFORMULATE (intent di 1–3 parole, massimo 256 byte UTF-8)."
+	if d.RowClass.Pipeline != nil {
+		hint = "Una sola domanda per tutte le colonne. Invia le scelte esplicite e il motivo in reason. ADOPT per confermare un percorso, REOPEN per rifiutare tutte le proposte di una colonna e continuare, REFORMULATE con intent per precisare, EXCLUDE solo su richiesta. Leggi le alternative in TABLE_DETAIL se necessario."
+	}
 	if !short && len(search) > 0 {
 		add(search, "Per cercare di nuovo inserisci in intent 1–3 parole (massimo 256 byte UTF-8) e in reason il motivo.")
 	}

@@ -389,7 +389,7 @@ func (e Engine) withClassSearch(allowed bool, options []Object, id, review strin
 	if !e.Valid(tool, args) {
 		return options
 	}
-	return append(options, alternative(tool, args, code, fmt.Sprintf("Se nessuna classe descrive la riga, non scegliere la meno sbagliata. Ripeti la ricerca aggiungendo reason a rowClassChoice, con una breve descrizione della riga o il nome trovato con semantic.search, al massimo %d byte.", manifest.CSVClassReasonBytes)))
+	return append(options, alternative(tool, args, code, fmt.Sprintf("Se nessuna classe descrive la riga, non scegliere la meno sbagliata. Ripeti la ricerca aggiungendo reason a rowClassChoice, con una breve descrizione della riga o il nome della categoria, al massimo %d byte.", manifest.CSVClassReasonBytes)))
 }
 
 func (e Engine) draftClassSearch(d analysis.TableDraft, options []Object, code string) []Object {
@@ -411,7 +411,7 @@ func WithoutClassSearch(next Object) bool {
 	return true
 }
 
-const csvClassMissing = " Scegline una solo se descrive la riga. Altrimenti usa parole diverse o cerca il nome con semantic.search. Se la classe manca nel catalogo, deve aggiungerla il responsabile del catalogo."
+const csvClassMissing = " Scegline una solo se descrive la riga. Altrimenti descrivi la riga con altre parole. OUF verifica il catalogo locale e OntoPiA."
 
 // csvClassQuestion tells what became of the words of the person.
 func csvClassQuestion(r analysis.TableRowClass, msg string) string {
@@ -747,6 +747,14 @@ func csvPlanTemplate(args Object, code, message string) Object {
 }
 
 func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
+	if retry := d.RowClass.ClassRetry; retry != nil && d.Phase == "CLASS_CHOICE" {
+		if retry.Stop != "" {
+			return ManualBlock(retry.Stop, "La ricerca della categoria è sospesa. Verifica le autorizzazioni e il catalogo.", "AGENT")
+		}
+		next = e.batchCall(analysis.CSVMeaningLookup, "source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, Object{"notBefore": retry.Due.UTC().Format(time.RFC3339Nano), "deadline": retry.Deadline.UTC().Format(time.RFC3339Nano)})
+		next["userMessage"] = "Attendo il catalogo per verificare le categorie della riga."
+		return next
+	}
 	defer csvReviewExit(d.ReviewScope, &next)
 	if e.CommandKey == nil {
 		return BatchBlock(BatchUnavailable)
@@ -840,7 +848,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 			}
 		}
 		add(Object{"action": "SELECT", "classRef": c.ClassRef}, label)
-		if len(options) == 1 && d.RowClass.HintExact && c.ClassRef == d.RowClass.Hint && analysis.ValidCSVClassIRI(c.ClassRef) {
+		if c.Publication != nil && len(options) == 1 && d.RowClass.HintExact && c.ClassRef == d.RowClass.Hint && analysis.ValidCSVClassIRI(c.ClassRef) {
 			options[0]["userMessage"] = "Continua usando la classe già indicata e verificata."
 			return draftDecision(code, "La classe indicata è pubblicata e verificata.", options)
 		}

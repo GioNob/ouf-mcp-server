@@ -139,7 +139,7 @@ func classSearchReason(next Object) bool {
 		args, _ := o["arguments"].(Object)
 		choice, _ := args["rowClassChoice"].(Object)
 		msg := o["userMessage"].(string)
-		if choice["action"] == "ABSTAIN" && strings.Contains(msg, "meno sbagliata") && strings.Contains(msg, "reason") && strings.Contains(msg, "semantic.search") && len(options) <= 4 {
+		if choice["action"] == "ABSTAIN" && strings.Contains(msg, "meno sbagliata") && strings.Contains(msg, "reason") && !strings.Contains(msg, "semantic.search") && len(options) <= 4 {
 			return true
 		}
 	}
@@ -264,7 +264,7 @@ func TestCSVClassHintSaysWhatToDo(t *testing.T) {
 					if (next["reasonCode"] == "TABLE_ROW_CLASS_REQUIRED") != (msg != "" && !strings.Contains(msg, "Ho già cercato")) || len([]rune(msg)) > 400 || !classSearchReason(next) {
 						t.Fatal(msg)
 					}
-					told := strings.Contains(msg, "responsabile del catalogo")
+					told := strings.Contains(msg, "OntoPiA")
 					if want := !exact && hint != "" && !strings.Contains(msg, "Ho già cercato"); told != want {
 						t.Fatal(hint, exact, msg)
 					}

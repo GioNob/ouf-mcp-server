@@ -457,6 +457,12 @@ func (d TableDisposition) ChooseMeaning(state TableWorkState, j *CSVTerms, chang
 	}
 	c := *selected.Preferred
 	p := selected.Publication
+	if p == nil && len(c.Path) > 1 {
+		var pub PublishedMatch
+		if json.Unmarshal(c.Published, &pub) == nil && pub.SemanticID == c.TermRef && pub.RevisionID == c.Origin.TermRef {
+			p = &pub
+		}
+	}
 	if p == nil && d.Publication != nil && d.Publication.SemanticID == c.TermRef {
 		p = d.Publication
 	}

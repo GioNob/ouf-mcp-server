@@ -21,9 +21,14 @@ func (s *Store) SaveCSVCatalogCheck(ctx context.Context, scope analysis.Scope, s
 	if err != nil {
 		return err
 	}
-	if head.Revision != d.Revision || head.Reason != analysis.CSVCheckCatalog || head.CatalogCheck == nil || d.CatalogCheck == nil ||
+	pipeline := b != nil && head.Phase == "DRAFT" && head.Reason == "" && head.Terms == nil && head.CSVState == "" && !head.AdoptionPending && head.RowClass.Pipeline.Pending()
+	if head.Revision != d.Revision || d.CatalogCheck == nil ||
 		head.Start.CSV == nil || head.Start.CSV.ModelID != d.Start.CSV.ModelID || head.Start.Mandate.Binding != d.Start.Mandate.Binding ||
-		!head.CatalogCheck.Started.Equal(d.CatalogCheck.Started) || head.CatalogCheck.Attempts > d.CatalogCheck.Attempts || time.Now().Before(head.LeaseUntil) {
+		head.Start.Mandate.Generation != d.Start.Mandate.Generation || time.Now().Before(head.LeaseUntil) {
+		return analysis.ErrConflict
+	}
+	if !pipeline && (head.Reason != analysis.CSVCheckCatalog || head.CatalogCheck == nil ||
+		!head.CatalogCheck.Started.Equal(d.CatalogCheck.Started) || head.CatalogCheck.Attempts > d.CatalogCheck.Attempts) {
 		return analysis.ErrConflict
 	}
 	if b == nil && d.Reason == "" {

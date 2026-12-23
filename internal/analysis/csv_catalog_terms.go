@@ -151,6 +151,7 @@ type csvCatalogBudget struct {
 }
 
 type csvCatalogFrontier struct {
+	Shared                                 bool `json:",omitempty"`
 	PlanChecked, HintsChecked, HadRelation bool
 	DirectOnly                             bool `json:",omitempty"`
 	csvLinkBudget

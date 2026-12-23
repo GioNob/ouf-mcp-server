@@ -61,6 +61,10 @@ type TableClassCandidate struct {
 }
 
 type TableRowClass struct {
+	SearchStage    int                       `json:"searchStage,omitempty"`
+	ClassRetry     *CSVMeaningRetry          `json:"classRetry,omitempty"`
+	Probed         map[string]bool           `json:"probed,omitempty"`
+	Pipeline       *CSVPipeline              `json:"pipeline,omitempty"`
 	MeaningRetry   *CSVMeaningRetry          `json:"meaningRetry,omitempty"`
 	MeaningCache   map[string]CSVMeaningText `json:"meaningCache,omitempty"`
 	RangesChecked  bool                      `json:"rangesChecked,omitempty"`
@@ -356,6 +360,7 @@ type TableReviewContextStore interface {
 }
 
 type TableWork struct {
+	BeforePlan                   bool
 	Start                        BatchStart
 	Scope                        Scope
 	Fence                        string

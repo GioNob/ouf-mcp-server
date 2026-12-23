@@ -115,6 +115,7 @@ type CSVTermUse struct {
 // This journal precedes the first Onboarding revision. The original intent,
 // term order, owner receipts and retry clock survive process replacement.
 type CSVTerms struct {
+	ClassReview                                                   bool                        `json:",omitempty"`
 	Repeated                                                      []CSVColumnRef              `json:",omitempty"`
 	Chosen                                                        map[int]string              `json:",omitempty"`
 	ReviewScope                                                   *CSVReviewScope             `json:"-"`
@@ -393,7 +394,24 @@ func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, er
 			j.Missing = append(j.Missing, t)
 		}
 	}
+	j.partitionReview(d)
 	return j, nil
+}
+
+// The current adoption contract supplies a ROW_CLASS receipt only as
+// part of a column FIT. Never manufacture a standalone proof from a hint.
+// Re-collect fields on the successor pin after the category is approved.
+func (j *CSVTerms) partitionReview(d TableDraft) {
+	if d.RowClass.Pipeline == nil || d.RowClass.Pipeline.Pending() || len(j.Missing) < 2 {
+		return
+	}
+	for _, term := range j.Missing {
+		if term.Role == "ROW_CLASS" && term.SemanticID == d.RowClass.ClassRef {
+			j.ClassReview = true
+			j.Missing = []CSVTermUse{term}
+			return
+		}
+	}
 }
 
 func matchesTermKind(kind, typ string) bool {
@@ -593,6 +611,7 @@ func (j *CSVTerms) finishAssessment(d TableDraft, items []TableReviewItem) error
 			return err
 		}
 		j.Required = fresh.Required
+		j.ClassReview = fresh.ClassReview
 		if fresh.Stage == "CHANGE" {
 			j.Unproven, j.Index = fresh.Unproven, fresh.Index
 			if fresh.Unproven != "" {

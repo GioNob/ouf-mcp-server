@@ -273,6 +273,9 @@ const csvLinkedQuestion = "Se resta un dubbio, chiedi quale oggetto descrive la 
 func (e Engine) csvMissingProperties(d analysis.TableDraft) Object {
 	const tool, code = "source.analysis.decide", "NO_FIT_CANDIDATE"
 	for _, item := range d.Items {
+		if len(d.Items) > 1 {
+			break
+		}
 		if item.RemainingAttempts <= 0 {
 			continue
 		}

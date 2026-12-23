@@ -712,6 +712,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					return zero, ErrLocalKeyInvalid
 				}
 			}
+			if err := resolved.Reading.applyCSVPaths(items); err != nil {
+				return zero, err
+			}
 			resolved.Reading = resolved.Reading.detached(items)
 			if err := resolved.Reading.checkNodeEvidence(items); err != nil {
 				return zero, err

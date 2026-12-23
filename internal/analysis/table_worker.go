@@ -331,6 +331,11 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 				}
 			}
 			if liveCSV(csv) {
+				reply.Pipeline, reply.ClassRetry, reply.Probed = nil, nil, nil
+				reply.SearchStage = 1
+				slices.SortStableFunc(reply.Candidates, func(a, b TableClassCandidate) int {
+					return csvClassPriority(a, col.State.Intent) - csvClassPriority(b, col.State.Intent)
+				})
 				// One unusable candidate cannot stop the others. The person
 				// can repeat the search if none is left.
 				reply.Candidates = slices.DeleteFunc(reply.Candidates, func(c TableClassCandidate) bool {
@@ -351,10 +356,22 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 					break
 				}
 			}
+			// Reserve a national alternative when no local meaning
+			// exactly covers the hint. A page of weak local hits is not a match.
+			if job.ClassRef == "" && !slices.ContainsFunc(reply.Candidates[:3], func(c TableClassCandidate) bool {
+				return c.Publication == nil || col.State.Intent != "" && c.namedBy(col.State.Intent)
+			}) {
+				if k := slices.IndexFunc(reply.Candidates[3:], func(c TableClassCandidate) bool { return c.Publication == nil }); k >= 0 {
+					reply.Candidates[2] = reply.Candidates[3+k]
+				}
+			}
 			reply.Candidates = reply.Candidates[:3]
 			if !slices.ContainsFunc(reply.Candidates, func(c TableClassCandidate) bool { return c.ClassRef == reply.RecommendedRef }) {
 				reply.RecommendedRef = ""
 			}
+		}
+		if liveCSV(csv) {
+			reply.stageClasses()
 		}
 		reply.RangesChecked = col.State.ClassLookup != ""
 		reply.TriedClasses = nil

@@ -35,7 +35,7 @@ func (s *Store) SaveCSVMeanings(ctx context.Context, scope analysis.Scope, sum s
 			return analysis.ErrConflict
 		}
 		item := d.Items[idx]
-		tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3 where analysis_id=$1 and ordinal=$2 and `+csvMeaningOpenSQL, d.AnalysisID, ordinal, item.Disposition)
+		tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3 where analysis_id=$1 and ordinal=$2 and (`+csvMeaningOpenSQL+` or disposition->>'kind'='OPEN')`, d.AnalysisID, ordinal, item.Disposition)
 		if err != nil {
 			return err
 		}
@@ -43,7 +43,23 @@ func (s *Store) SaveCSVMeanings(ctx context.Context, scope analysis.Scope, sum s
 			return analysis.ErrConflict
 		}
 	}
-	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set revision=revision+1,row_class=$2,semantic_required=$3 where analysis_id=$1`, d.AnalysisID, d.RowClass, d.SemanticCount)
+	pending := 0
+	if p := d.RowClass.Pipeline; p != nil {
+		for _, n := range p.Dispatch {
+			tag, e := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set work=work||jsonb_build_object('stage',$3::text),due_at=clock_timestamp()
+        where analysis_id=$1 and ordinal=$2 and due_at is null and disposition->>'kind' in ('OPEN','CANDIDATE','PUBLISHED')`, d.AnalysisID, n, analysis.BatchRequest)
+			if e != nil {
+				return e
+			}
+			if tag.RowsAffected() != 1 {
+				return analysis.ErrConflict
+			}
+			pending++
+		}
+	}
+	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set revision=revision+1,row_class=$2,
+    semantic_required=(select count(*) from ouf_mcp.analysis_table_item where analysis_id=$1 and due_at is null and disposition->>'kind' in ('CANDIDATE','PROPOSE')),
+    phase=case when $3>0 then 'DISCOVERY' else phase end,pending=$3,due_at=case when $3>0 then clock_timestamp() end where analysis_id=$1`, d.AnalysisID, d.RowClass, pending)
 	if err != nil {
 		return err
 	}

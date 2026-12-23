@@ -568,6 +568,14 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		} else {
 			j.Submitted = len(j.Missing) - j.Remaining
 			j.Stage, j.AwaitPin = "PIN", true
+			if j.ClassReview && len(j.Missing) == 1 && j.Missing[0].Approved && j.Remaining == 0 {
+				j.PreviousApprovals = append(j.PreviousApprovals, j.Missing[0])
+				j.Missing, j.Retained, j.ReviewIDs = nil, nil, nil
+				j.ClassReview, j.Renew = false, true
+				j.BatchID, j.RemainingBatchID = "", ""
+				j.Submitted, j.Added, j.Index = 0, 0, 0
+				j.Effect = TableReviewEffect{}
+			}
 			if j.Remaining > 0 {
 				j.Stage, j.BatchID = "CHECK", j.RemainingBatchID
 			}
