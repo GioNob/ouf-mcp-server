@@ -41,10 +41,10 @@ func validProposal(raw json.RawMessage) bool {
 }
 
 type hypothesis struct {
-	Field, Node, PropertyIri string
-	DependsOn                []string
-	Match                    struct{ DescriptionField string }
-	Validity                 struct{ Field, Date, From, Until string }
+	Field, Node, PropertyIri, RangeIri, SchemeIri string
+	DependsOn                                     []string
+	Match                                         struct{ DescriptionField string }
+	Validity                                      struct{ Field, Date, From, Until string }
 }
 
 func (b CSVBinding) proposalLeaf(item TableReviewItem, f CSVField, key, final bool) (csvObject, error) {
@@ -55,6 +55,11 @@ func (b CSVBinding) proposalLeaf(item TableReviewItem, f CSVField, key, final bo
 		len(f.NativeList)+len(f.Transformations)+len(f.Constructor)+len(f.Target) > 0 ||
 		len(f.DependsOn) > 0 && !slices.Equal(f.DependsOn, p.DependsOn) {
 		return nil, ErrCSVVocabulary
+	}
+	if c := item.Disposition.Preferred; c.requiresCodelist() {
+		if p.Node != "record" || p.PropertyIri != c.TermRef || !slices.ContainsFunc(c.Codelist.Schemes, func(s CodelistScheme) bool { return s.RangeIri == p.RangeIri && s.SchemeIri == p.SchemeIri }) {
+			return nil, ErrCSVVocabulary
+		}
 	}
 	v := p.Validity
 	for _, date := range []string{v.Date, v.From, v.Until} {

@@ -745,6 +745,9 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	for n, item := range items {
 		item.Disposition = item.Disposition.SafeMeanings()
 		field := r.Fields[item.Name]
+		if c := item.Disposition.Preferred; item.Disposition.Kind != "EXCLUDE" && c.requiresCodelist() && (!field.proposed() || field.Target != nil) {
+			return out, ErrCSVVocabulary
+		}
 		if field.Target != nil {
 			leaves[n], err = localLeaf(item, field, keys[item.Name])
 			if err != nil {

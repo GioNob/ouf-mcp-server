@@ -248,12 +248,9 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 	}
 	out := TableCandidate{TermRef: source.TermRef, SubjectRef: in.Target.SubjectRef, Path: in.Target.Path, Transform: in.Target.Transform,
 		Origin: in.Candidate}
-	if !ValidEvidenceJSON(response.Body) || json.Unmarshal(response.Body, &out.TableAssessment) != nil || !validTableAssessment(out.TableAssessment, w.now()) {
+	if !out.decodeAssessment(response.Body, d.Start.CSV, in.Target.Ordinal, col.Name, source.Publication, w.now()) {
 		return TableCandidate{}, ErrProfile
 	}
 	out.AssessmentBinding = binding
-	if liveCSV(d.Start.CSV) && !d.Start.CSV.validTerms(out, source.Publication) {
-		return TableCandidate{}, ErrProfile
-	}
 	return out, nil
 }

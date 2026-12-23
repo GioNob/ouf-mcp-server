@@ -606,7 +606,7 @@ func (j *CSVTerms) assess(ctx context.Context, w BatchWorker, i orchestration.Id
 	} else if j.Submitted > 0 {
 		return zero, false, ErrConflict
 	}
-	col := TableWorkItem{Ordinal: item.Ordinal, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}
+	col := TableWorkItem{Ordinal: item.Ordinal, Name: item.Name, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}
 	fresh, err := w.AssessTableTarget(ctx, i, sum, d, col, source, in)
 	if errors.As(err, new(definitionDiffers)) {
 		return zero, false, nil

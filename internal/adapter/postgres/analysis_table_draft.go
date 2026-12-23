@@ -611,7 +611,7 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 				outcomes = append(outcomes, outcome)
 				continue
 			}
-			if list := found.Codelist; list != nil {
+			if list := found.Codelist; list != nil && !list.Hypothesis() {
 				if !list.Valid() {
 					return nil, analysis.ErrInvalid
 				}

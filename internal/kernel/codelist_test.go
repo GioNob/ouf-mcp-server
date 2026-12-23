@@ -85,3 +85,56 @@ func TestChat255i(t *testing.T) {
 		}
 	}
 }
+
+func vocabularyDraft(t *testing.T) analysis.TableDraft {
+	t.Helper()
+	var item analysis.TableItem
+	if err := json.Unmarshal([]byte(`{"name":"finitura","examples":["SECRET"],"disposition":{"kind":"CANDIDATE","reasonCode":"CSV_MEANING_CHOSEN","reason":"Confermo","preferred":{"termRef":"urn:p","assessRef":"urn:a","verdict":"FIT","evidence":[{"value":"SECRET"}],"codelist":{"schemes":[{"rangeIri":"urn:r","schemeIri":"urn:s","label":"Finiture"},{"rangeIri":"urn:r","schemeIri":"urn:t","label":"Materiali"}],"proposal":{"contract":"ouf.codelist.proposal.v1","field":"finitura","node":"record","propertyIri":"urn:p","rangeIri":"urn:r","schemeIri":"urn:s","match":{"criterion":"NOTATION"},"normalization":{"spaces":"PRESERVE","case":"PRESERVE","leadingZeros":"PRESERVE"},"validity":{"clock":"OBSERVED_AT"},"dependsOn":[]}}}}}`), &item); err != nil {
+		t.Fatal(err)
+	}
+	item.Disposition.ReasonCode = analysis.CSVMeaningChosen
+	item.Disposition.MeaningOptions = []analysis.CSVMeaningOption{{TermRef: "urn:p", AssessRef: "urn:a", CSVMeaningText: analysis.CSVMeaningText{Label: "Finitura"}}}
+	return analysis.TableDraft{Phase: "DRAFT", RowClass: analysis.TableRowClass{ClassRef: "urn:root"}, Start: analysis.BatchStart{CSV: &analysis.CSVBinding{}}, Items: []analysis.TableItem{item}}
+}
+
+func TestVocabularyChat(t *testing.T) {
+	enableCodelist255(t)
+	d := vocabularyDraft(t)
+	item := d.Items[0]
+	e := nextstep.Engine{CommandKey: func(string, nextstep.Object, nextstep.Object, nextstep.Object) string { return "key" }}
+	step := e.CSVDecision(d)
+	msg, _ := step["userMessage"].(string)
+	if !strings.Contains(msg, "csvPlan.fields[finitura].codelist") || !strings.Contains(msg, "Materiali") || strings.Contains(msg, "SECRET") {
+		t.Error(msg)
+	}
+	again := d
+	again.CSVPlan = &analysis.CSVReading{Grain: "riga", Fields: map[string]analysis.CSVField{"finitura": {Codelist: item.Disposition.Preferred.Codelist.Proposal}}}
+	if m, _ := e.CSVDecision(again)["userMessage"].(string); strings.Contains(m, "Copia") {
+		t.Error("complete plan asked again", m)
+	}
+	pending := d
+	pending.Items = []analysis.TableItem{item}
+	pending.Items[0].Disposition.ReasonCode = analysis.CSVMeaningRequired
+	packed, err := (&workflowServer{}).packTablePage(pending, 1, func(int) string { return "" }, func(analysis.TableDraft) bool { return true })
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := d
+	later.Items = nil
+	later.CSVPrevious.Observe(d.Start.CSV, 0, item.Name, item.Disposition, 0)
+	if e.CSVDecision(later)["userMessage"] != msg {
+		t.Error("earlier page lost")
+	}
+	for _, v := range []any{tableBody(packed), tableBody(d), projectTableItem(d, item), nextstep.Object{"columns": []any{item}}, nextstep.Object{"observation": tableBody(d)}} {
+		raw, _ := json.Marshal(v)
+		var obj nextstep.Object
+		json.Unmarshal(raw, &obj)
+		if obj["columns"] != nil || obj["observation"] != nil {
+			chatProjection(obj)
+			raw, _ = json.Marshal(obj)
+		}
+		if strings.Contains(string(raw), "SECRET") || !strings.Contains(string(raw), "Materiali") || !strings.Contains(string(raw), "NOTATION") {
+			t.Error(string(raw))
+		}
+	}
+}
