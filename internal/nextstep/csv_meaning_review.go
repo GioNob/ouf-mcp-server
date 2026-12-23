@@ -46,6 +46,9 @@ func meaningMessage(r analysis.CSVRevision, station string, next Object) string 
 		if r.State == "CHANGES_REQUESTED" {
 			return "Rivedo le colonne indicate e preparo la nuova scheda."
 		}
+		if field := r.UnrecognizedVocabulary(); field != "" {
+			return fmt.Sprintf("L’elenco proposto non riconosce i valori della colonna %s. Preparo la scheda con le altre proposte.", field)
+		}
 	}
 	return ""
 }

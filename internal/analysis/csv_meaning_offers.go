@@ -276,6 +276,7 @@ type meaningPlan struct {
 	items    []TableReviewItem
 	reading  CSVReading
 	selected map[int]meaningOption
+	misses   []vocabularyMiss
 }
 
 func (d TableDraft) prepareMeanings(items []TableReviewItem, r CSVReading, prev *CSVRevision, preview bool) (meaningPlan, error) {
@@ -293,7 +294,7 @@ func (d TableDraft) prepareMeanings(items []TableReviewItem, r CSVReading, prev 
 		return out, err
 	}
 	a := &CSVMeaningOffers{Contract: meaningContract, PublicationSetID: b.Pin.Catalog.PublicationSetID, RuleVersion: b.Pin.SearchVersion(), RowClassRef: d.RowClass.ClassRef}
-	out = meaningPlan{offers: a, items: slices.Clone(items), reading: r, selected: map[int]meaningOption{}}
+	out = meaningPlan{offers: a, items: slices.Clone(items), reading: r, selected: map[int]meaningOption{}, misses: prev.vocabularyMisses(a.PublicationSetID)}
 	out.reading.Nodes = nil
 	out.reading.Fields = map[string]CSVField{}
 	pieces := make([][]meaningPiece, len(items))
@@ -336,6 +337,7 @@ func (d TableDraft) prepareMeanings(items []TableReviewItem, r CSVReading, prev 
 		if e != nil {
 			return out, e
 		}
+		choices = withoutMissed(choices, n, out.misses)
 		col.Complete = complete
 		if field.Target != nil {
 			local := item.Disposition
