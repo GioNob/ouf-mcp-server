@@ -104,10 +104,16 @@ func (c Coordinator) BindFileReview(ctx context.Context, i orchestration.Identit
 	if err != nil {
 		return nil, err
 	}
-	if !ValidBatchAttempt(modelID) || modelID == version {
+	if !validReviewModel(modelID, version, start.CSV != nil) {
 		return nil, ErrProfile
 	}
 	body := previewObject(raw)
 	body["rowModelBinding"] = map[string]string{"contract": selected.Model, "batchId": id, "analysisId": modelID}
 	return json.Marshal(body)
+}
+
+// A CSV practice opened with reader proofs derives its model identifier from
+// the unit, while the file path still allocates a random one.
+func validReviewModel(id, version string, csv bool) bool {
+	return id != version && id != uuid.Nil.String() && (ValidBatchAttempt(id) || csv && CanonicalUUID(id))
 }
