@@ -42,6 +42,9 @@ func AdmissionWindowBudget(in AdmissionRequest) (string, Cost, error) {
 	if in.BudgetProfile == ManagedSchemaBudgetProfile {
 		return managedSchemaWindowBudget(in)
 	}
+	if in.BudgetProfile == SemanticAssessmentBudgetProfile {
+		return semanticAssessmentWindowBudget(in)
+	}
 	if in.BudgetProfile == SemanticReadBudgetProfile {
 		return semanticReadWindowBudget(in)
 	}

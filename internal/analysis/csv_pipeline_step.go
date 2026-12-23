@@ -70,6 +70,10 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 		if done || err != nil {
 			return false, err
 		}
+	} else if d.Start.CSV.ColumnMeaningRule == columnRule {
+		// A person refused the offers of the first search. The wider catalog
+		// search below looks further, only on the columns sent back.
+		return c.advanceColumns(ctx, i, sum, d, items, save, until, cut)
 	}
 	// The page and the work queue have independent bounds. Use the
 	// revision-fenced snapshot to finish lookups outside the visible page.

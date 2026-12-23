@@ -1,0 +1,278 @@
+package analysis
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/authorization"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+)
+
+var errSplitColumns = errors.New("SEM_BATCH_SIZE_LIMIT")
+
+func (w BatchWorker) searchColumns(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, q columnRequest, limits BatchLimits) ([]columnResult, error) {
+	raw, err := json.Marshal(q)
+	if err != nil || len(q.Intents) < 1 || len(q.Intents) > columnWidth {
+		return nil, ErrProfile
+	}
+	if len(raw) > limits.RequestBytes {
+		return nil, errSplitColumns
+	}
+	const capability = "ouf.semantic.search.batch"
+	saved, err := w.Service.SavedObservation(ctx, i, capability, "READ", raw)
+	gate := ownerDecision(orchestration.Resume, saved, err, w.now())
+	if gate.Action() != orchestration.Proceed {
+		return nil, attemptFailure(gate, err)
+	}
+	r, err := w.call(ctx, i, sum, BatchWork{Epoch: d.Start.Epoch, Stage: BatchPublished}, BatchTool, raw, "", limits.RequestBytes, limits.ResponseBytes, int64(len(q.Intents)*columnHits))
+	obs := r.Observation
+	switch {
+	case obs.Status == 413 || obs.Status == 422 && obs.Code == "SEM_BATCH_RESULT_TOO_LARGE" || errors.Is(err, orchestration.ErrResultLimit) || int64(len(r.Body)) > limits.ResponseBytes:
+		return nil, errSplitColumns
+	case catalogConflict(obs) || obs.Status == 409 && (obs.Code == "SEM_BATCH_CATALOG_CHANGED" || obs.Code == "CATALOG_CHANGED"):
+		return nil, ErrTableAssessBindingStale
+	case err != nil || r.Problem != nil || obs.Status >= 400:
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ColumnSearch, Result: r, Err: err})
+		return nil, attemptFailure(decision, err)
+	case len(r.Body) == 0:
+		return nil, io.ErrUnexpectedEOF
+	}
+	return q.decode(r.Body, limits.ResponseBytes)
+}
+
+func (p *CSVPipeline) prepareColumns(q columnRequest, items []TableReviewItem, revision int64) bool {
+	dirty := false
+	for n, item := range items {
+		v := item.Disposition
+		if !item.Search.PublishedSearch || v.Kind == "EXCLUDE" || v.Kind == "NATIVE_KEY" || v.Kind == "CODELIST" || v.ReasonCode == CSVMeaningChosen {
+			delete(p.Columns, n)
+			continue
+		}
+		in := q.Intents[n]
+		if old := p.Columns[n]; old != nil && old.Batch != nil && old.Batch.ID == in.ID {
+			continue
+		}
+		p.Columns[n] = &csvColumnSearch{Intent: in.Title, Stage: 4, Reached: 4, Batch: &columnProgress{ID: in.ID, Revision: revision}}
+		dirty = true
+	}
+	if dirty {
+		p.Stage = 4
+	}
+	return dirty
+}
+
+// Finish the current batch before admitting the next. A smaller split or
+// an interrupted verification remains bound to its original ordinals.
+func (p *CSVPipeline) nextColumns(items []TableReviewItem, width int) (search, check []int) {
+	for n := range items {
+		s := p.Columns[n]
+		if s == nil || s.Stage == 8 {
+			continue
+		}
+		if s.Batch.Result != nil {
+			if len(check) < width {
+				check = append(check, n)
+			}
+			continue
+		}
+		if s.Batch.Split > 0 {
+			width = min(width, s.Batch.Split)
+		}
+		if len(search) < width {
+			search = append(search, n)
+		}
+	}
+	return search, check
+}
+
+func (p *CSVPipeline) receiveColumns(ordinals []int, results []columnResult, err error) error {
+	if errors.Is(err, errSplitColumns) && len(ordinals) > 1 {
+		for _, n := range ordinals {
+			p.Columns[n].Batch.Split = len(ordinals) / 2
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	p.Journal.CatalogReads++
+	incomplete := false
+	for k, n := range ordinals {
+		s := p.Columns[n]
+		if !results[k].Complete {
+			incomplete = true
+			s.Batch.Split = 1
+			continue
+		}
+		s.Batch.Result = &results[k]
+		if results[k].State == "NONE" {
+			s.Stage = 8
+			s.Cause = "Nessuna corrispondenza trovata"
+		}
+	}
+	if incomplete {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+// One durable clock for the active batch. Do not turn a prolonged outage
+// into an intervention. Mandate expiry and permanent refusals still fence it.
+func (p *CSVPipeline) columnFailures(now time.Time, errs []error) bool {
+	var due time.Time
+	failed := false
+	for _, err := range errs {
+		if err == nil {
+			continue
+		}
+		failed = true
+		if errors.Is(err, ErrTableAssessBindingStale) {
+			p.Journal.CatalogChanged = true
+			continue
+		}
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ColumnSearch, Err: err})
+		if d.Action() != orchestration.Wait && d.Action() != orchestration.Retry && !errors.Is(err, ErrUnavailable) && !errors.Is(err, authorization.ErrPolicyUnavailable) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+			p.Retry.Stop = TableErrorCode(err)
+			return true
+		}
+		due = maxTime(due, d.Due())
+	}
+	if failed {
+		p.Retry.Attempts++
+		p.Retry.Due = maxTime(due, now.Add(batchBackoff(p.Retry.Attempts)))
+	}
+	return failed
+}
+
+func (c Coordinator) refreshColumns(ctx context.Context, i orchestration.Identity, sum string, d TableDraft) (bool, error) {
+	p := d.RowClass.Pipeline
+	pin, err := c.csvPin(ctx, i, d.Start.Profile, d.Start.Epoch, sum, d.Start)
+	if err != nil {
+		return false, err
+	}
+	if sameCSVPin(pin, d.Start.CSV.Pin) {
+		return false, ErrUnavailable
+	}
+	if !d.Start.CSVSuccessor(pin) {
+		return false, ErrEpochChanged
+	}
+	version, err := c.csvPracticeVersion(ctx, i, sum, d.Start, pin)
+	if err != nil {
+		return false, err
+	}
+	store, ok := c.Store.(csvCatalogStore)
+	if !ok {
+		return false, ErrScope
+	}
+	b := *d.Start.CSV
+	b.Pin, b.PracticeVersion = pin, version
+	d.RowClass = TableRowClass{ClassRef: p.Root}
+	d.CatalogHash, d.Due = b.catalog(), time.Now().UTC()
+	d.CatalogCheck = &CSVCatalogCheck{Ordinal: p.Journal.Index, Started: p.Retry.Started}
+	return true, store.SaveCSVCatalogCheck(ctx, IdentityScope(i), sum, d, &b)
+}
+
+func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem, save csvMeaningStore, until, cut time.Time) (bool, error) {
+	p := d.RowClass.Pipeline
+	cap, ok := Find(c.Manifest, BatchTool)
+	if !ok || cap.PublicationState != "ACTIVE" {
+		return false, ErrSemanticBinding
+	}
+	limits, err := PublishedLimits(cap)
+	if err != nil {
+		return false, err
+	}
+	q, err := d.Start.CSV.columnInputs(p.Root, items, limits.Languages)
+	if err != nil {
+		return false, err
+	}
+	dirty := p.prepareColumns(q, items, d.Revision)
+	if !p.Pending() {
+		return false, nil
+	}
+	p.Retry.Deadline = time.UnixMilli(d.Start.Mandate.BoundView().ExpiresAtMs).UTC()
+	p.Retry.Due = time.Now().UTC()
+	callCtx, cancel := context.WithDeadline(orchestration.WithColumnSearchRetry(ctx), minTime(cut, p.Retry.Deadline))
+	defer cancel()
+	w := BatchWorker{Service: c.Service, Manifest: c.Manifest, termsPinned: true}
+	assess := func(ctx context.Context, item TableReviewItem, opt TableWorkOption, in TableAssessInput) (TableCandidate, error) {
+		col := TableWorkItem{Ordinal: item.Ordinal, Name: item.Name, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}
+		return w.AssessTableTarget(ctx, i, sum, d, col, opt, in)
+	}
+	checkpoint := func(changed []int) error {
+		if err := save.SaveCSVMeanings(ctx, IdentityScope(i), sum, d, changed); err != nil {
+			return err
+		}
+		d.Revision++
+		return nil
+	}
+	// Establish the exact revision and pin before a first dispatch. A crash
+	// after dispatch reuses the saved revision in the assessment command key.
+	if dirty {
+		if err = checkpoint(nil); err != nil {
+			return false, err
+		}
+	}
+	if err = c.csvAuthority(callCtx, i, d.Start); err == nil && p.Journal.CatalogChanged {
+		var saved bool
+		saved, err = c.refreshColumns(callCtx, i, sum, d)
+		if saved {
+			return true, err
+		}
+	}
+	if err != nil {
+		p.columnFailures(time.Now().UTC(), []error{err})
+		return true, checkpoint(nil)
+	}
+	for remaining := csvAdvanceCalls; remaining > 0 && time.Now().Before(until); {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		search, check := p.nextColumns(items, min(columnWidth, limits.MaxIntents))
+		var errs []error
+		switch {
+		case len(check) > 0:
+			check = check[:min(len(check), remaining)]
+			remaining -= len(check)
+			p.Journal.Index = check[0]
+			errs = p.assessColumns(callCtx, d, items, check, assess)
+		case len(search) > 0:
+			remaining--
+			p.Journal.Index = search[0]
+			batch := q
+			batch.Intents = nil
+			for _, n := range search {
+				batch.Intents = append(batch.Intents, q.Intents[n])
+			}
+			rows, e := w.searchColumns(callCtx, i, sum, d, batch, limits)
+			errs = []error{p.receiveColumns(search, rows, e)}
+		default:
+			p.Stage = 8
+			d.Items = nil
+			var changed []int
+			for n, item := range items {
+				if s := p.Columns[n]; s != nil && item.Disposition.ReasonCode == CSVLocalMiss {
+					v := s.disposition(item)
+					if len(s.Fits) == 0 {
+						v = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE", Reason: s.Cause}
+					}
+					d.Items = append(d.Items, TableItem{Ordinal: n, Disposition: v})
+					changed = append(changed, n)
+				}
+			}
+			return true, checkpoint(changed)
+		}
+		if p.columnFailures(time.Now().UTC(), errs) {
+			return true, checkpoint(nil)
+		}
+		p.Retry.Attempts = 0
+		if err = checkpoint(nil); err != nil {
+			return false, err
+		}
+		dirty = true
+	}
+	return dirty, nil
+}

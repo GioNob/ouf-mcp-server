@@ -48,6 +48,7 @@ const (
 	ReviewEffect     AttemptOperation = "REVIEW_EFFECT"
 	CSVReview        AttemptOperation = "CSV_REVIEW"
 	CSVSearch        AttemptOperation = "CSV_SEARCH"
+	ColumnSearch     AttemptOperation = "CSV_COLUMN_SEARCH"
 	MandateIssue     AttemptOperation = "MANDATE_ISSUE"
 	MandateReceipt   AttemptOperation = "MANDATE_RECEIPT"
 	MandateExpire    AttemptOperation = "MANDATE_EXPIRE"
@@ -201,7 +202,8 @@ func DecideAttempt(e AttemptEvent) Decision {
 	if previous := e.Result.Decision; previous.Valid() {
 		e.Result.Observation = previous.Observation()
 	}
-	if e.Operation == CSVSearch {
+	if e.Operation == CSVSearch || e.Operation == ColumnSearch {
+		column := e.Operation == ColumnSearch
 		// Pipeline reads and idempotent link discovery share the mandate
 		// control flow. A broken delay is not a refusal of the request.
 		e.Operation = Mandate
@@ -210,7 +212,7 @@ func DecideAttempt(e AttemptEvent) Decision {
 		lost := o.Status < 400 && (interrupted(e.Err) || errors.Is(e.Err, ErrIdempotencyOutcomeUnknown))
 		if (transient || lost) && e.Result.Decision.Diagnosis() != ErrAttemptBudget {
 			e.Result.Decision = Decision{}
-			if o.Reason == InvalidWindow || o.Reason == CredentialClockInvalid || !o.Due.Before(now.Add(24*time.Hour)) {
+			if o.Reason == InvalidWindow || o.Reason == CredentialClockInvalid || !column && !o.Due.Before(now.Add(24*time.Hour)) {
 				o.Due = time.Time{}
 			}
 			if o.Reason != CredentialWait && o.Reason != "OWNER_TIMEOUT" {

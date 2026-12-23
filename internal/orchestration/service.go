@@ -345,17 +345,7 @@ type Service struct {
 }
 
 func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
-	if in.BudgetProfile == "" {
-		if IsSemanticRead(in.CapabilityID, in.OperationClass) {
-			in.BudgetProfile = SemanticReadBudgetProfile
-		} else if isDiscoveryOperation(in.CapabilityID, in.OperationClass) {
-			in.BudgetProfile = DiscoveryBudgetProfile
-		} else if isManagedSchemaPage(in) {
-			in.BudgetProfile = ManagedSchemaBudgetProfile
-		} else if IsOperationalControlRead(in.CapabilityID, in.OperationClass) {
-			in.BudgetProfile = OperationalControlBudgetProfile
-		}
-	}
+	in.BudgetProfile = in.budgetProfile()
 	if _, _, err := AdmissionWindowBudget(AdmissionRequest{BudgetProfile: in.BudgetProfile, CapabilityID: in.CapabilityID, OperationClass: in.OperationClass, ManifestChecksum: in.ManifestChecksum, Window: in.Window, RetryThreshold: in.RetryThreshold, Maximum: in.Maximum}); err != nil {
 		return Result{}, err
 	}
@@ -556,7 +546,8 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if n := in.CSVSemanticAttempt; n != 0 {
 		// Slot two retains the pre-existing receipt key. These local keys
 		// never replace the owner key or the canonical fingerprint.
-		if n < 1 || n > 128 || len(in.TableContext) == 0 || in.IdempotencyKey == "" {
+		column := ColumnAssessmentSlot(ctx) != nil && in.CapabilityID == "ouf.semantic.discovery.assess"
+		if n < 1 || n > 128 && !column || len(in.TableContext) == 0 || in.IdempotencyKey == "" {
 			return Result{}, ErrUnauthorized
 		}
 		if n > 1 {
@@ -695,7 +686,11 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	observation := ObserveOwner(response, callErr, time.Now())
 	if link || ctx.Value(csvSearchRetry{}) == true {
 		// Persist the usable delay before a read or assessment can replay it.
-		search := DecideAttempt(AttemptEvent{Operation: CSVSearch, Result: Result{Observation: observation}, Err: callErr})
+		op := CSVSearch
+		if ctx.Value(columnSearchKey{}) == true {
+			op = ColumnSearch
+		}
+		search := DecideAttempt(AttemptEvent{Operation: op, Result: Result{Observation: observation}, Err: callErr})
 		if search.Action() == Wait {
 			observation = search.Observation()
 		}

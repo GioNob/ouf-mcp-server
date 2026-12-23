@@ -179,6 +179,19 @@ func (d TableDraft) meaningChoices(item TableReviewItem, key bool) ([]TableDispo
 	return choices, complete, nil
 }
 
+// The ranked column search already explains each proposal in plain words.
+func (p *CSVPipeline) explanation(n int, c *TableCandidate) *columnExplanation {
+	if p == nil || p.Columns[n] == nil {
+		return nil
+	}
+	for _, fit := range p.Columns[n].Fits {
+		if fit.Candidate.TermRef == c.TermRef && slices.Equal(fit.Candidate.Path, c.Path) {
+			return fit.Search
+		}
+	}
+	return nil
+}
+
 type meaningPiece struct {
 	disposition TableDisposition
 	field       CSVField
@@ -201,7 +214,12 @@ func (d TableDraft) compileMeaning(item TableReviewItem, field CSVField, key, pr
 	}
 	if c := v.Preferred; c != nil && field.Target == nil {
 		o.Reasons = append(o.Reasons, c.ReasonCodes...)
-		if p := d.RowClass.Pipeline; p != nil {
+		if e := d.RowClass.Pipeline.explanation(item.Ordinal, c); e != nil {
+			o.Reasons = slices.Clone(e.Reasons)
+			for _, label := range e.Path {
+				o.Path = append(o.Path, tablePrefix(label, 90))
+			}
+		} else if p := d.RowClass.Pipeline; p != nil {
 			for i := 0; i+1 < len(c.Path); i++ {
 				label := p.Journal.CatalogLabels[c.Path[i]]
 				if label == "" {

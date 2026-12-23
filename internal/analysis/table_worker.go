@@ -68,6 +68,9 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		return tableBlocked(job, code), nil
 	}
 	end := time.UnixMilli(bound.ExpiresAtMs)
+	if job.BeforePlan && job.Start.CSV != nil && job.Start.CSV.ColumnMeaningRule == columnRule && job.Columns[0].State.Stage == BatchPublished {
+		return columnHandoff(job), nil
+	}
 	for _, col := range job.Columns {
 		if gate := retryBudget(w.now, col.State.Attempts, col.State.Started); gate.Action() == orchestration.Stop {
 			return tableBlocked(job, gate.Code()), nil
