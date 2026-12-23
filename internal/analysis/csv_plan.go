@@ -742,11 +742,10 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		evidence = append(evidence, csvObject{"id": readerMarker, "kind": "DECLARED", "ref": readerContract, "detail": b.Pin.TypedColumns.ProofHash})
 	}
 	receipts := map[string]bool{}
-	var pendingKey error
 	for n, item := range items {
 		item.Disposition = item.Disposition.SafeMeanings()
 		field := r.Fields[item.Name]
-		if c := item.Disposition.Preferred; item.Disposition.Kind != "EXCLUDE" && c.requiresCodelist() && (!field.proposed() || field.Target != nil) {
+		if field.missingCodelist(item) {
 			return out, ErrCSVVocabulary
 		}
 		if field.Target != nil {
@@ -762,19 +761,13 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 				return out, ErrCSVVocabulary
 			}
 			leaf, err = b.proposalLeaf(item, field, keys[item.Name], !preview)
-		} else if preview && item.Disposition.Kind != "EXCLUDE" && (item.Disposition.Preferred != nil || liveCSV(b) && !keys[item.Name]) {
+		} else if preview && item.Disposition.Kind != "EXCLUDE" && item.Disposition.Preferred != nil {
 			// Validate shape, graph and key before any adoption. No provisional
 			// publication or basis may escape this dry run.
-			c := item.Disposition.Preferred
+			c := *item.Disposition.Preferred
 			provisional := b.originalValue(item.Disposition)
 			provisional.Kind = "PUBLISHED"
-			if c == nil {
-				// Search has not selected a property yet. Keep the node and
-				// reader in the shape check without equating two open fields.
-				provisional.Publication = &PublishedMatch{SemanticID: fmt.Sprintf("urn:ouf:preview:%d", n)}
-			} else {
-				provisional.Publication = &PublishedMatch{SemanticID: c.TermRef, RevisionID: c.Origin.TermRef}
-			}
+			provisional.Publication = &PublishedMatch{SemanticID: c.TermRef, RevisionID: c.Origin.TermRef}
 			leaf, err = b.resolvedLeaf(item, provisional, true, field, keys[item.Name])
 		} else {
 			if c := item.Disposition.Preferred; liveCSV(b) && item.Disposition.Kind != "EXCLUDE" && c != nil && c.Verdict == "FIT" {
@@ -786,13 +779,6 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			leaf, err = b.csvLeaf(item, field, keys[item.Name])
 		}
 		if err != nil {
-			// A searchable key must not hide an error in a later field.
-			if _, pending := err.(*CSVKeyPropertyError); preview && pending {
-				if pendingKey == nil {
-					pendingKey = err
-				}
-				continue
-			}
 			return out, err
 		}
 		if !preview && leaf["action"] == "INCLUDE" {
@@ -830,9 +816,6 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			usedMaps[ref] = true
 		}
 		leaves[n] = leaf
-	}
-	if pendingKey != nil {
-		return out, pendingKey
 	}
 	if keyErr != nil {
 		return out, keyErr

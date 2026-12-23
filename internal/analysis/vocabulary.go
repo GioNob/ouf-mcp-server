@@ -108,3 +108,8 @@ func (c TableCandidate) WithoutVocabularyOffer() TableCandidate {
 func (c *TableCandidate) requiresCodelist() bool {
 	return c != nil && c.Codelist != nil && len(c.Codelist.Schemes) > 0
 }
+
+// A confirmed vocabulary hypothesis needs its proposal in the plan.
+func (f CSVField) missingCodelist(item TableReviewItem) bool {
+	return item.Disposition.Kind != "EXCLUDE" && item.Disposition.Preferred.requiresCodelist() && (!f.proposed() || f.Target != nil)
+}
