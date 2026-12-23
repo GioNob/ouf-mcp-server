@@ -189,7 +189,10 @@ func restrictHistory(obj nextstep.Object, kind string) {
 	case "unitProfileRef", "profileRef":
 		scalars = "assetId profileId profileVersion unitRef schemaHash columnCount"
 		groups = ""
-	case "metadata", "layers", "units", "unitSummary", "identityProposal":
+	case "unitSummary":
+		// The next step after profiling depends on these two fields.
+		scalars = structure + " readyUnits singleReadyUnitRef"
+	case "metadata", "layers", "units", "identityProposal":
 		scalars = structure
 	}
 	fields := strings.Fields(scalars)
