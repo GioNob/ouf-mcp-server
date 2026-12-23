@@ -67,14 +67,18 @@ func (p *CSVPipeline) prepareColumns(q columnRequest, items []TableReviewItem, r
 // Finish the current batch before admitting the next. A smaller split or
 // an interrupted verification remains bound to its original ordinals.
 func (p *CSVPipeline) nextColumns(items []TableReviewItem, width int) (search, check []int) {
+	var again []int
+	wave := width
 	for n := range items {
 		s := p.Columns[n]
 		if s == nil || s.Stage == 8 {
 			continue
 		}
 		if s.Batch.Result != nil {
-			if len(check) < width {
+			if s.Batch.Slot == 0 {
 				check = append(check, n)
+			} else {
+				again = append(again, n)
 			}
 			continue
 		}
@@ -85,7 +89,10 @@ func (p *CSVPipeline) nextColumns(items []TableReviewItem, width int) (search, c
 			search = append(search, n)
 		}
 	}
-	return search, check
+	// A column refused earlier may still hold its admission. Let the others
+	// proceed first, or one of them could keep a narrow round idle.
+	check = append(check, again...)
+	return search, check[:min(len(check), wave)]
 }
 
 func (p *CSVPipeline) receiveColumns(ordinals []int, results []columnResult, err error) error {
@@ -120,11 +127,16 @@ func (p *CSVPipeline) receiveColumns(ordinals []int, results []columnResult, err
 
 // One durable clock for the active batch. Do not turn a prolonged outage
 // into an intervention. Mandate expiry and permanent refusals still fence it.
+// The delay grows only across rounds that receive nothing. A mixed round
+// honors the owner's own delay and admits no more than the owner served.
+// Rereading an admission still held by our own ledger is not a new failure.
 func (p *CSVPipeline) columnFailures(now time.Time, errs []error) bool {
 	var due time.Time
-	failed := false
+	failed, refused := false, false
+	served := 0
 	for _, err := range errs {
 		if err == nil {
+			served++
 			continue
 		}
 		failed = true
@@ -138,10 +150,21 @@ func (p *CSVPipeline) columnFailures(now time.Time, errs []error) bool {
 			return true
 		}
 		due = maxTime(due, d.Due())
+		refused = refused || orchestration.DecisionFromError(err).State() != orchestration.Running
 	}
 	if failed {
-		p.Retry.Attempts++
-		p.Retry.Due = maxTime(due, now.Add(batchBackoff(p.Retry.Attempts)))
+		delay := batchBackoff(1)
+		switch {
+		case served > 0:
+			p.Retry.Attempts = 0
+			if refused {
+				p.Wave = served
+			}
+		case refused || p.Journal.CatalogChanged:
+			p.Retry.Attempts++
+			delay = batchBackoff(p.Retry.Attempts)
+		}
+		p.Retry.Due = maxTime(due, now.Add(delay))
 	}
 	return failed
 }
@@ -235,6 +258,9 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 		switch {
 		case len(check) > 0:
 			check = check[:min(len(check), remaining)]
+			if p.Wave > 0 {
+				check = check[:min(len(check), p.Wave)]
+			}
 			remaining -= len(check)
 			p.Journal.Index = check[0]
 			errs = p.assessColumns(callCtx, d, items, check, assess)

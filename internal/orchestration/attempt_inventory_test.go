@@ -34,11 +34,13 @@ var reviewedConsumers = map[string]string{
 	// checks authority and fences each wave. Owner observations, delays and
 	// receipt replays are exercised by TestColumnMeaningWaitRestart,
 	// TestColumnMeaningPublicationChange and TestColumnMeaningLostAssessment.
+	// A partial round keeps the short wait, and rereading our own open
+	// admission is not a new failure. TestColumnMeaningBusyOwner.
 	"analysis.columnHandoff":              `TableWork TableWorkResult*3 tableBlocked`,
 	"analysis.CSVBinding.columnInputs":    `Observed*2`,
 	"analysis.CSVPipeline.assessColumns":  `TableDraft`,
 	"analysis.BatchWorker.searchColumns":  `Action BatchWork DecideAttempt Observation SavedObservation TableDraft attemptFailure*2 call ownerDecision`,
-	"analysis.CSVPipeline.columnFailures": `Action*2 DecideAttempt Due*2 TableErrorCode`,
+	"analysis.CSVPipeline.columnFailures": `Action*2 DecideAttempt DecisionFromError Due*2 State TableErrorCode`,
 	"analysis.Coordinator.refreshColumns": `Due TableDraft csvPin`,
 	"analysis.Coordinator.advanceColumns": `AssessTableTarget Due TableDraft csvAuthority`,
 	// Reader selection uses the locked plan, and a type refusal schedules

@@ -3,7 +3,10 @@ package analysis
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,6 +87,112 @@ func TestColumnMeaningIncomplete(t *testing.T) {
 		choices, complete, err := s.draft.meaningChoices(item, false)
 		if err != nil || complete != (n != partial && n != empty) || n != empty && len(choices) != 1 || p.Columns[n].Truncated == complete {
 			t.Fatal("wrong completeness", n, complete, err)
+		}
+	}
+}
+
+// The owner admits one assessment at a time and refuses its siblings.
+func TestColumnMeaningBusyOwner(t *testing.T) {
+	for _, delay := range []string{"", "7"} {
+		t.Run("retry-after "+delay, func(t *testing.T) {
+			c, s, i, ctx, b := columnRun(t, 3)
+			pub := PublishedMatch{SemanticID: "urn:test:p", RevisionID: uuid.NewString(), SemanticVersion: "1", PublicationSetID: s.draft.Start.CSV.Pin.Catalog.PublicationSetID}
+			var busy atomic.Bool
+			var refused atomic.Int32
+			var waits sync.Map
+			var wave sync.WaitGroup
+			wave.Add(3)
+			var started atomic.Int32
+			b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				if r.CapabilityID == "ouf.semantic.search.batch" {
+					var q columnRequest
+					_ = json.Unmarshal(r.Arguments, &q)
+					rows := make([]columnResult, len(q.Intents))
+					for n, in := range q.Intents {
+						rows[n] = columnResult{ID: in.ID, State: "PROPOSALS", Complete: true}
+						for k := range 5 {
+							h := columnProposal(pub)
+							h.Path, h.Score = []string{fmt.Sprintf("urn:test:r%d", k), pub.SemanticID}, 100-k
+							rows[n].Hits = append(rows[n].Hits, h)
+						}
+					}
+					return columnReply(q, rows), nil
+				}
+				if !busy.CompareAndSwap(false, true) {
+					refused.Add(1)
+					waits.Store(r.AttemptID, true)
+					if started.Add(1) <= 3 {
+						wave.Done()
+					}
+					return orchestration.GatewayResponse{Status: 503, RetryAfter: delay, Problem: &orchestration.Problem{Status: 503, RetryAfter: delay}}, nil
+				}
+				defer busy.Store(false)
+				if started.Add(1) <= 3 {
+					wave.Done()
+					wave.Wait()
+				} else {
+					time.Sleep(5 * time.Millisecond)
+				}
+				var in TableAssessInput
+				_ = json.Unmarshal(r.Arguments, &in)
+				a := liveAssessment(s.draft.RowClass.ClassRef, pub.SemanticID, map[string]PublishedMatch{pub.SemanticID: pub})
+				hop := liveAssessment("urn:test:node", in.Target.Path[0], nil)
+				hop.Terms[1].Role, hop.Terms[0].Role = "LINK", "RANGE_CLASS"
+				a.Terms = []CSVTerm{a.Terms[0], hop.Terms[1], hop.Terms[0], a.Terms[1]}
+				return liveResponse(a), nil
+			}
+			var waited time.Duration
+			finishColumns(ctx, t, c, s, i, func(p *CSVPipeline) {
+				if p.Retry.Attempts != 0 || p.Retry.Stop != "" {
+					t.Fatal("progress counted as an outage", p.Retry)
+				}
+				if left := time.Until(p.Retry.Due); left > 0 {
+					first := waited == 0
+					waited += left
+					if first && delay != "" && left < 6*time.Second {
+						t.Fatal("ignored the owner's delay", left)
+					}
+				}
+				// Maintenance closes the refused admissions one turn later.
+				waits.Range(func(id, seen any) bool {
+					a := b.Attempt(uuid.MustParse(id.(string)))
+					a.Observation.Due = time.Now().Add(-time.Second)
+					if seen == true {
+						waits.Store(id, false)
+					} else if a.AttemptState == "RUNNING" {
+						a.AttemptState = "UNKNOWN"
+					}
+					return true
+				})
+			})
+			if refused.Load() != 2 || waited == 0 || waited > 30*time.Second {
+				t.Fatal("long search", refused.Load(), waited)
+			}
+			t.Log("total wait", waited)
+			for n, col := range s.draft.RowClass.Pipeline.Columns {
+				if len(col.Fits) != 5 {
+					t.Fatal("lost offer", n, len(col.Fits))
+				}
+			}
+		})
+	}
+}
+
+// Every round serves one column, whatever the owner did before.
+func TestColumnMeaningProgressKeepsShortWait(t *testing.T) {
+	p := &CSVPipeline{Stage: 4}
+	now := time.Now()
+	for range 12 {
+		if !p.columnFailures(now, []error{ErrUnavailable, nil, ErrUnavailable}) || p.Retry.Attempts != 0 || p.Retry.Due.Sub(now) > 10*time.Second {
+			t.Fatal("growing wait", p.Retry)
+		}
+		p = restartPipeline(t, p)
+		now = p.Retry.Due
+	}
+	for n := range 3 {
+		p.columnFailures(now, []error{ErrUnavailable, ErrUnavailable})
+		if p.Retry.Attempts != n+1 {
+			t.Fatal("outage not counted")
 		}
 	}
 }
