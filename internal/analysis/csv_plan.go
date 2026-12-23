@@ -775,7 +775,7 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if len(usedMaps) != len(maps) {
 		return out, ErrProfile
 	}
-	if err = repeatedProperty(items, leaves); err != nil {
+	if err = repeatedProperty(items, leaves, src); err != nil {
 		return out, err
 	}
 	r.Nodes, err = r.nodeEvidence(leaves, evidence)

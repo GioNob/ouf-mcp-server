@@ -1,9 +1,11 @@
 package analysis
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -305,28 +307,107 @@ func TestCSVUnusableClassDoesNotStopTheOthers(t *testing.T) {
 	}
 }
 
-func TestCSVPlanWideProperty(t *testing.T) {
+func TestCSVSharedPropertyPlan(t *testing.T) {
+	d, items, r := csvFixture(t)
+	d.Start.CSV.Pin.AccessPolicyRef = csvAccessPolicy
+	items[2].Disposition = items[1].Disposition
+	r.Nodes = json.RawMessage(`[{"id":"child","portion":"","parent":"record","evidenceRefs":["file"],"reason":"relation","path":[{"direction":"FORWARD","propertyIri":"urn:test:relation","classIri":"urn:test:entity","key":[],"optionalKey":false}]}]`)
+	r.Fields = map[string]CSVField{items[2].Name: {Node: "child", DependsOn: []string{items[0].Name}}}
+	rev, err := BuildCSV(d, items, r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := BuildCSV(d, items, r, nil)
+	if err != nil || rev.BasisHash != again.BasisHash || !slices.Equal(rev.Basis, again.Basis) {
+		t.Fatal("unstable plan", err)
+	}
+	var model RowModel
+	if json.Unmarshal(rev.Basis, &model) != nil || len(model.Plan.Leaves[1].DependsOn) != 0 || !slices.Equal(model.Plan.Leaves[2].DependsOn, []string{items[0].Name}) {
+		t.Fatal("dependencies crossed nodes")
+	}
+	for _, open := range [][]int{{1}, {0, 2}} {
+		if _, _, err := rev.accessBasis(2, open); !errors.Is(err, ErrCSVPropertyAccess) {
+			t.Error("partial grant", open, err)
+		}
+	}
+	if _, _, err := rev.accessBasis(2, []int{0, 1, 2}); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCSVSharedPropertyRules(t *testing.T) {
+	for _, domain := range []struct{ field, linked, term string }{
+		{"autore", "editore", "urn:books:label"},
+		{"porto", "nave", "urn:fleet:code"},
+	} {
+		items := []TableReviewItem{{Name: domain.field}, {Name: domain.linked, Ordinal: 1}}
+		leaf := func(node string) csvObject {
+			return csvObject{"action": "INCLUDE", "reader": "IDENTITY", "dataAccessLabel": "RESTRICTED",
+				"target": csvObject{"node": node, "propertyIri": domain.term, "role": "PROPERTY"}}
+		}
+		a, b := leaf("record"), leaf(domain.linked)
+		leaves := []csvObject{a, b}
+		var src csvSource
+		src.Projection.Columns = map[string]struct{ Type string }{domain.field: {"string"}, domain.linked: {"number"}}
+		if err := repeatedProperty(items, leaves, src); !errors.Is(err, ErrCSVPropertyType) {
+			t.Error(domain, err)
+		}
+		if err := repeatedProperty(items, leaves, csvSource{}); err != nil {
+			t.Error(domain, err)
+		}
+		for key, change := range map[string]any{"reader": "VALUE_MAP_V2", "transformations": json.RawMessage(`[{"id":"trim"}]`), "dataAccessLabel": "OPEN"} {
+			b = leaf(domain.linked)
+			b[key] = change
+			want := "CSV_PROPERTY_RULE_CONFLICT"
+			if key == "dataAccessLabel" {
+				want = "CSV_PROPERTY_ACCESS_CONFLICT"
+			}
+			if err := repeatedProperty(items, []csvObject{a, b}, csvSource{}); err == nil || err.Error() != want {
+				t.Error(domain, key, err)
+			}
+		}
+	}
+}
+
+func TestCSVLegacyPropertyBytes(t *testing.T) {
+	t.Setenv(localSetting, "true")
+	d, items, r := vectorDraft(t, previewObject(csv130File(t, "csv-130/"+vectors["V1"])))
+	rev, err := BuildCSV(d, items, r, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprintf("%x", sha256.Sum256(rev.Basis)); got != "bb6c4b4f065af7dbb9d1a8a71dc837969df2b67c2abbf7b7d5766220b3c6ab7d" {
+		t.Fatal(got)
+	}
+}
+
+func TestCSVNodeProperty(t *testing.T) {
 	items := []TableReviewItem{{Name: "a"}, {Name: "b", Ordinal: 1}}
 	items[0].Disposition = TableDisposition{Kind: "PUBLISHED", Publication: &PublishedMatch{SemanticID: "urn:p"}}
 	r := CSVReading{Fields: map[string]CSVField{"a": {Node: "record"}, "b": {Node: "other"}}}
 	var scope *CSVReviewScope
 	blocked := func(n int) bool { return scope.BlocksProperty(r.PropertyUse(items, items[n], "urn:p"), n) }
-	if !blocked(1) {
-		t.Error("offered occupied property")
+	if blocked(1) {
+		t.Error("blocked independent node")
 	}
 	leaves := []csvObject{{"action": "INCLUDE", "target": csvObject{"node": "record", "propertyIri": "urn:p"}}, {"action": "INCLUDE", "target": csvObject{"node": "other", "propertyIri": "urn:p"}}}
-	if !errors.Is(repeatedProperty(items, leaves), ErrCSVPropertyRepeated) {
-		t.Error("accepted duplicate across nodes")
+	if err := repeatedProperty(items, leaves, csvSource{}); err != nil {
+		t.Error(err)
 	}
 	if CSVRejection(orchestration.RowPropose, 422, "CSV_NATIVE_PROPERTY") == nil {
 		t.Error("uncertain refusal")
 	}
 	items[1].Disposition = items[0].Disposition
-	if pair := r.PropertyConflict(items, 0, items[0].Disposition); len(pair) != 2 || pair[1].Name != "b" {
+	if pair := r.PropertyConflict(items, 0, items[0].Disposition); pair != nil {
 		t.Fatal(pair)
 	}
 	if blocked(0) {
 		t.Error("linked choice displaced row")
+	}
+	r.Fields["b"] = CSVField{}
+	leaves[1]["target"].(csvObject)["node"] = "record"
+	if !blocked(1) || !errors.Is(repeatedProperty(items, leaves, csvSource{}), ErrCSVPropertyRepeated) {
+		t.Fatal("duplicate on record")
 	}
 	for _, action := range []string{"EXCLUDE", "LOCAL_KEY"} {
 		if action == "EXCLUDE" {
@@ -339,7 +420,7 @@ func TestCSVPlanWideProperty(t *testing.T) {
 			r.Fields["a"] = CSVField{Target: raw}
 			items[0].Disposition.Kind = "PUBLISHED"
 		}
-		if repeatedProperty(items, leaves) != nil || blocked(1) {
+		if repeatedProperty(items, leaves, csvSource{}) != nil || blocked(1) {
 			t.Fatal(action)
 		}
 	}
@@ -365,13 +446,13 @@ func TestCSVPropertyOffersAcrossPages(t *testing.T) {
 	}
 }
 
-func TestCSVRowPropertyReopensLinkedChoice(t *testing.T) {
+func TestCSVRowPropertyKeepsLinkedChoice(t *testing.T) {
 	items := []TableReviewItem{{Name: "first"}, {Name: "last", Ordinal: 1}}
 	c := TableCandidate{TermRef: "urn:p", TableAssessment: TableAssessment{Verdict: "FIT"}}
 	j := CSVTerms{Stage: "ASSESS", Index: 1, Linked: map[int]TableCandidate{0: c}}
 	j.Command.Reading.Fields = map[string]CSVField{"first": {Node: "linked"}}
 	j.acceptProperty(j.withLinked(items), 1, c)
-	if j.Stage != "CHANGE" || j.Index != 0 || j.Reason != ErrCSVPropertyRepeated.Error() || j.Repeated[0].Name != "last" {
+	if j.Stage == "CHANGE" || j.Repeated != nil {
 		t.Fatal(j.Stage, j.Index, j.Repeated)
 	}
 }

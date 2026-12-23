@@ -130,6 +130,19 @@ func applyAccessSelection(raw json.RawMessage, doc csvObject, open []int) error 
 	if len(entries) != len(header) || validateProposalAccess(plan) != nil {
 		return ErrProfile
 	}
+	// A grant for an IRI cannot distinguish its nodes. Reject a partial
+	// selection before changing any leaf, keeping the restricted revision.
+	byProperty := map[string]bool{}
+	for _, l := range leaves {
+		iri, _ := l.Target["propertyIri"].(string)
+		if l.Action != "INCLUDE" || iri == "" || l.Target["role"] == "LOCAL_KEY" {
+			continue
+		}
+		if opened, ok := byProperty[iri]; ok && opened != selected[l.Field] {
+			return ErrCSVPropertyAccess
+		}
+		byProperty[iri] = selected[l.Field]
+	}
 	for n, l := range leaves {
 		if l.Field != header[n] {
 			return ErrProfile
@@ -210,6 +223,9 @@ func (r *CSVRevision) applyAccess(revision, version int64, hash string, open []i
 		return ErrConflict
 	}
 	body, expected, err := r.accessBasis(revision, open)
+	if errors.Is(err, ErrCSVPropertyAccess) {
+		return err
+	}
 	if err != nil || hash != expected {
 		return ErrProfile
 	}

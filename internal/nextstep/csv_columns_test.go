@@ -161,6 +161,13 @@ func TestCSVPlanCorrections(t *testing.T) {
 			t.Fatal(c)
 		}
 	}
+	for _, cause := range []error{analysis.ErrCSVPropertyType, analysis.ErrCSVPropertyRule, analysis.ErrCSVPropertyAccess} {
+		step = e.CSVKeyDecision(cmd, &analysis.CSVKeyPropertyError{Cause: cause, ReviewID: uuid.NewString(), Repeated: []analysis.CSVColumnRef{{Name: "titolo", Node: "record"}, {Name: "serie", Node: "raccolta", Ordinal: 1}}}, false)
+		msg := step["userMessage"].(string)
+		if step["reasonCode"] != cause.Error() || !strings.Contains(msg, "riga") || !strings.Contains(msg, "raccolta") || !strings.Contains(msg, CSVCorrection(cause.Error())) {
+			t.Error(step)
+		}
+	}
 }
 
 // A linked object without a usable key: the same plan with separate objects.
