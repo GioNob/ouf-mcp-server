@@ -828,6 +828,14 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			}
 		}
 	}
+	// A CSV page can identify the profile through the job result or request.
+	// Keep the same reference when skipping the private distinct-values page.
+	if (c.NextPolicy == "profile" || c.NextPolicy == "preview") && obs["format"] == "CSV" && obs["columns"] != nil && get(obs, input, "profileId") == nil {
+		if id := get(obs, input, "resultRef|@profileId"); id != nil {
+			obs = maps.Clone(obs)
+			obs["profileId"] = id
+		}
+	}
 	for _, r := range policy.Rules {
 		if !matches(r.When, obs, input) {
 			continue

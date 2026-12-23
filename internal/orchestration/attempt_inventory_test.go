@@ -17,7 +17,7 @@ var reviewedConsumers = map[string]string{
 	"httpclient.AuthorizationClient.Authorize": `"Retry-After"*2 RetryAfter*2 csvTokenWait`,
 	"analysis.CSVBinding.readers":              `Observed*2`,
 	"kernel.projectChatPage":                   `"notBefore" "transportNotBefore"`,
-	"kernel.restrictHistory":                   `notBefore`,
+	"kernel.restrictHistory":                   `notBefore*2`,
 	"orchestration.authorizationWait":          `ObserveOwner OwnerObservation*2 RetryAfter*2`,
 	"analysis.CSVRevision.proposedFields":      `CSVRevision`,
 	"analysis.CSVRevision.HasProposals":        `CSVRevision`,

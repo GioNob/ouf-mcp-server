@@ -61,6 +61,11 @@ func chatColumns(input any) []any {
 	for _, value := range columns {
 		col := unitFields(value, "ordinal name nativeType dataType inferredType inferredDataType type baseType nullable distinctCount nullCount distinctValueCount distinctValuesCount role dataAccessLabel accessLabel redacted")
 		if col != nil {
+			// Older profiles used the same key for a count and for cell values.
+			raw, _ := value.(nextstep.Object)
+			if count, ok := raw["distinctValues"].(json.Number); ok && col["distinctCount"] == nil && col["distinctValueCount"] == nil && col["distinctValuesCount"] == nil {
+				col["distinctCount"] = count
+			}
 			for key, val := range col {
 				switch val.(type) {
 				case []any, nextstep.Object:
@@ -170,10 +175,43 @@ func restrictHistory(obj nextstep.Object, kind string) {
 	case "wait":
 		scalars = "changed code retryable analysisId"
 		groups = "observation next columns"
-	case "page":
-		groups += " next items tableDraft profileRef summary"
-	case "observation":
-		groups += " obligations"
+	case "page", "observation":
+		scalars += " workflowState unitKind handoffId nextAfterAssetId taskId changed unchanged historicalSnapshot legacyList partial outcome nextLineageId nextHandoffId lifecycle_state lifecycleState classification" +
+			" recoveryState candidateCount completedCandidateCount lifecycleStatus revisionStatus proposalId revisionId commandKey rowVersion row_version expectedRowVersion validated_row_version currentValidationRunId validationRunId validation_run_id" +
+			" executionProposalRequired candidateDisposition recoveryAction runState run_state udpHandoffConfirmed source_ref error_code semanticId semantic_id schema basisHash profileHash" +
+			" waitUntil deadline decisionDeadline budgetDeadline createdAt startedAt transportNotBefore nextAttemptAt"
+		groups += " items tasks budget result profile selection activationProgress assets hits candidates readiness data assetRef deferredReaderChecks"
+		if kind == "page" {
+			groups += " next tableDraft profileRef summary"
+		} else {
+			groups += " obligations"
+		}
+	case "items":
+		scalars += " semanticId semantic_id revisionId revision_id publicationSetId publication_set_id"
+	case "tasks", "predecessor":
+		scalars, groups = "taskId state retryable notBefore retryAfterSeconds pollAfterSeconds nextAttemptAt", "predecessor"
+	case "budget":
+		scalars, groups = "plannedCalls completedTasks", ""
+	case "result":
+		scalars, groups = "requestId deadline waitUntil expiresAt decisionDeadline budgetDeadline createdAt startedAt", ""
+	case "profile", "assetRef":
+		scalars, groups = "assetId profileId profileVersion unitRef schemaHash", ""
+	case "selection":
+		scalars, groups = "", "unitProfileRef"
+	case "activationProgress":
+		scalars, groups = "readiness_phase requiresAuthenticatedHumanResume humanRecheckAllowed budgetExpiresAt", ""
+	case "readiness":
+		scalars, groups = "status", ""
+	case "data":
+		scalars, groups = "modelId batchId status version sourceId practiceRef missingTerms batches batchNumber columnsVerified columnsToVerify", ""
+	case "assets", "hits", "candidates", "deferredReaderChecks":
+		// Only presence is needed. The payload can include examples or free text.
+		_, field := obj["fieldName"]
+		clear(obj)
+		if kind == "deferredReaderChecks" && field {
+			obj["fieldName"] = true
+		}
+		return
 	case "obligations":
 		scalars = "owner phase code obligation"
 		groups = ""
@@ -198,6 +236,24 @@ func restrictHistory(obj nextstep.Object, kind string) {
 	fields := strings.Fields(scalars)
 	children := strings.Fields(groups)
 	for key, value := range obj {
+		// Only action codes participate in the policy. Never copy arbitrary lists.
+		if key == "allowedActions" && (kind == "page" || kind == "observation") {
+			allowed := strings.Fields("CREATE_REVISION REDRAFT_SAME_FILE HUMAN_ACTIVATE HUMAN_GRANT_BUDGET HUMAN_RECHECK LIST_CANDIDATES NONE POLL_DISCOVERY PREPARE_REVIEW READ_AGAIN RENEW_REVIEW REQUEST_APPROVAL REVISE_PROPOSAL WAIT_HUMAN_DECISION WAIT_HUMAN_REVIEW WITHDRAW_CANDIDATE")
+			switch actions := value.(type) {
+			case []any:
+				obj[key] = slices.DeleteFunc(actions, func(v any) bool {
+					s, _ := v.(string)
+					return !slices.Contains(allowed, s)
+				})
+			case string:
+				if !slices.Contains(allowed, actions) {
+					delete(obj, key)
+				}
+			default:
+				delete(obj, key)
+			}
+			continue
+		}
 		switch v := value.(type) {
 		case nil:
 			if !slices.Contains(fields, key) && !slices.Contains(children, key) {
