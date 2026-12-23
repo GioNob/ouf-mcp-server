@@ -75,6 +75,10 @@ func (r CSVRevision) RevisionScope() string {
 }
 
 type CSVRevision struct {
+	MeaningOffers     *CSVMeaningOffers   `json:",omitempty"`
+	MeaningOffersHash string              `json:",omitempty"`
+	Meaning           *csvMeaningHistory  `json:",omitempty"`
+	MeaningReview     *CSVMeaningProgress `json:",omitempty"`
 	// One durable open incident for this revision, cleared on recovery.
 	VocabularyIncident time.Time `json:",omitzero"`
 	// Keep search expenditure through automatic revalidation of a prepared proposal.
@@ -132,6 +136,9 @@ func (r CSVRevision) NextRevision() int64 {
 }
 
 func (r CSVRevision) CanAdvance(next CSVRevision) bool {
+	if !r.validOffers() || !next.validOffers() || r.MeaningOffersHash != next.MeaningOffersHash {
+		return false
+	}
 	if r.State == "HELD" && next.State == CSVRefused {
 		return r.heldProposal() && Digest(r.propertyRefusal()) == Digest(next)
 	}
@@ -199,15 +206,26 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 		return false
 	}
 	if next.Revision != r.Revision {
+		if r.MeaningOffers != nil {
+			return r.meaningAdvance(next)
+		}
 		return r.accessAdvance(next)
+	}
+	if r.MeaningOffers != nil {
+		if Digest(r.Meaning) != Digest(next.Meaning) {
+			return false
+		}
+		if r.Receipt != "" && next.Receipt != r.Receipt {
+			return false
+		}
 	}
 	if !r.sameAccess(next) {
 		return false
 	}
-	if r.State == "VERIFYING" && r.Access != nil && next.State != "VERIFYING" && next.State != "HELD" && next.State != "STALE" {
+	if r.State == "VERIFYING" && r.humanRevision() && next.State != "VERIFYING" && next.State != "HELD" && next.State != "STALE" {
 		progress = next.OwnerVersion > r.OwnerVersion && next.attestedProgress()
 	}
-	if next.State == r.State && (r.State == "VERIFYING" || r.State == "PASS" && r.Access != nil) && next.Due.After(r.Due) {
+	if next.State == r.State && (r.State == "VERIFYING" || r.State == "PASS" && r.humanRevision()) && next.Due.After(r.Due) {
 		progress = true
 	}
 	// A useful answer in the same phase only clears the failure ladder.
@@ -648,6 +666,21 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if b == nil || d.Phase != "DRAFT" || d.Reason != "" || d.AdoptionPending || !d.Start.CurrentCatalog(d.CatalogHash) || d.Start.ID != d.AnalysisID || strings.TrimSpace(r.Grain) == "" || strings.TrimSpace(r.Reason) == "" {
 		return out, ErrConflict
 	}
+	var meanings meaningPlan
+	if b.ReviewMeanings() && !preview {
+		var err error
+		meanings, err = d.prepareMeanings(items, r, previous, false)
+		if err != nil {
+			return out, err
+		}
+		items, r = meanings.items, meanings.reading
+		out.MeaningOffers = meanings.offers
+		out.MeaningOffersHash, err = meaningHash(out.MeaningOffers)
+		if err != nil {
+			return CSVRevision{}, err
+		}
+		out.MeaningReview = &CSVMeaningProgress{Total: len(items)}
+	}
 	if d.RowClass.Pipeline.planPending(items) || pendingMeaning(items) {
 		return out, ErrConflict
 	}
@@ -754,78 +787,23 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	}
 	receipts := map[string]bool{}
 	for n, item := range items {
-		item.Disposition = item.Disposition.SafeMeanings()
-		field := r.Fields[item.Name]
-		if field.missingCodelist(item) {
-			return out, ErrCSVVocabulary
-		}
-		if field.Target != nil {
-			leaves[n], err = localLeaf(item, field, keys[item.Name])
-			if err != nil {
-				return out, err
-			}
-			continue
-		}
-		var leaf csvObject
-		if field.proposed() {
-			if len(r.ValueMaps) != 0 || d.RowClass.Pipeline != nil && b.Pin.reduced() && !item.Disposition.Preferred.requiresCodelist() {
-				return out, ErrCSVVocabulary
-			}
-			binding := tableAssessmentBinding(d.Start, d.RowClass.ClassRef, d.CatalogHash)
-			leaf, err = b.proposalLeaf(item, r, binding, keys[item.Name], !preview, d.SnapshotDate())
-		} else if preview && item.Disposition.Kind != "EXCLUDE" && item.Disposition.Preferred != nil {
-			// Validate shape, graph and key before any adoption. No provisional
-			// publication or basis may escape this dry run.
-			c := *item.Disposition.Preferred
-			provisional := b.originalValue(item.Disposition)
-			provisional.Kind = "PUBLISHED"
-			provisional.Publication = &PublishedMatch{SemanticID: c.TermRef, RevisionID: c.Origin.TermRef}
-			leaf, err = b.resolvedLeaf(item, provisional, true, field, keys[item.Name])
-		} else {
-			if c := item.Disposition.Preferred; liveCSV(b) && item.Disposition.Kind != "EXCLUDE" && c != nil && c.Verdict == "FIT" {
-				original := b.originalValue(item.Disposition)
-				if original.Kind == "OPEN" || original.Kind == "CANDIDATE" || !b.completeTerms(*c) {
-					return out, ErrTableAssessmentExpired
-				}
-			}
-			leaf, err = b.csvLeaf(item, field, keys[item.Name])
-		}
+		leaf, extra, err := d.planLeaf(r, item, keys[item.Name], preview, proofs, receipts)
 		if err != nil {
 			return out, err
 		}
-		if !preview && leaf["action"] == "INCLUDE" {
-			target := leaf["target"].(csvObject)
-			// A native list always has the protocol-defined local identifier.
-			if previewObject(field.NativeList)["kind"] != "LIST" {
-				v := item.Disposition
-				if !v.hasMeaning() || v.MeaningOptions[0].TermRef != target["propertyIri"] {
-					return out, ErrConflict
+		if option, ok := meanings.selected[n]; ok {
+			// A field correction reuses the previously offered proof byte for byte.
+			// Current proof and publication checks above still apply to this path.
+			leaf = previewObject(option.Leaf)
+			extra = nil
+			for _, raw := range option.Evidence {
+				e := previewObject(raw)
+				if e["id"] != readerMarker {
+					extra = append(extra, e)
 				}
-				leaf["reason"] = v.meaningPrefix() + leaf["reason"].(string)
 			}
 		}
-		if c := item.Disposition.Preferred; c != nil && leaf["action"] == "INCLUDE" && len(leaf["evidenceRefs"].([]string)) > 1 {
-			evidence = append(evidence, csvObject{"id": fmt.Sprintf("assessment-%d", n), "kind": "DECLARED", "ref": c.AssessRef, "detail": c.receiptHash()})
-		}
-		if b.Pin.reduced() && (leaf["reader"] == "INTEGER_V1" || leaf["reader"] == "DATE_ISO_V1") {
-			assessment := item.Disposition.Preferred
-			if b.Pin.TypedColumns == nil {
-				return out, ErrProfile
-			}
-			if !preview {
-				path, pathErr := r.assessmentPath(item, assessment)
-				if pathErr != nil || assessment == nil || assessment.SubjectRef != d.RowClass.ClassRef ||
-					!slices.Equal(path, assessment.Path) || r.TextOnly(item) {
-					return out, ErrProfile
-				}
-				proof, e := proofs.evidence(n, leaf, assessment, b.Pin.TypedColumns.ProofHash)
-				if e != nil || receipts[assessment.AssessRef] {
-					return out, ErrProfile
-				}
-				receipts[assessment.AssessRef] = true
-				evidence = append(evidence, proof)
-			}
-		}
+		evidence = append(evidence, extra...)
 		if ref, ok := leaf["valueMapRef"].(string); ok {
 			if item.Disposition.Kind != "CODELIST" || maps[ref] != item.Disposition.Preferred.Codelist.ValueMap.RevisionID {
 				return out, ErrProfile

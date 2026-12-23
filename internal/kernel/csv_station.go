@@ -20,6 +20,9 @@ func projectCSVOnboarding(raw []byte) []byte {
 	if decoder.Decode(&body) != nil || body == nil {
 		return raw
 	}
+	if projectMeaningReview(body) {
+		raw, _ = json.Marshal(body)
+	}
 	if missing, ok := body["missingSections"].([]any); ok {
 		filtered := make([]any, 0, len(missing))
 		for _, section := range missing {
@@ -175,7 +178,7 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 	station, next := engine.CSVNext(id, start.CSV.Pin, rev, rev.Deadline(start))
 	data := nextstep.Object{"modelId": start.CSV.ModelID, "batchId": id, "status": rev.State, "version": rev.OwnerVersion, "sourceId": start.CSV.Pin.SourceID, "practiceRef": start.CSV.Pin.PracticeRef}
 	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": station, "revisionScope": rev.RevisionScope(), "revision": rev.Revision, "basisHash": rev.BasisHash, "data": data}
-	if start.CSV.Pin.CodelistV2() {
+	if start.CSV.Pin.CodelistV2() || start.CSV.ReviewMeanings() {
 		if !rev.VocabularyIncident.IsZero() {
 			data["incident"] = "OPEN"
 		}
@@ -184,9 +187,12 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 		delete(data, "sourceId")
 		delete(data, "modelId")
 	}
+	if rev.MeaningReview != nil {
+		data["meaningReview"] = rev.MeaningReview
+	}
 	if j := rev.Terms; j != nil {
 		data["missingTerms"], data["batches"], data["batchNumber"] = len(j.Missing), j.Batches(), j.BatchNumber
-		if !j.Active() && rev.Due.IsZero() {
+		if !start.CSV.ReviewMeanings() && !j.Active() && rev.Due.IsZero() {
 			if choices := j.CatalogChoices(); len(choices) > 0 {
 				step := engine.CSVCatalogChoicePage(id, rev.TableReviewID, rev.Revision, *j, choices, args.Offset)
 				return localBatchResult(body, step)
@@ -202,6 +208,9 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 		items = append(items, chatSummary(summary))
 	}
 	for _, f := range rev.Feedback {
+		if start.CSV.ReviewMeanings() {
+			continue
+		}
 		if manifest.CodelistEnabled() {
 			f.Comment = "Quale modifica richiede questa parte della proposta?"
 		}
@@ -213,11 +222,13 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 	for _, f := range rev.Recheck {
 		items = append(items, nextstep.Object{"field": f})
 	}
-	for _, n := range rev.Nodes {
-		items = append(items, nextstep.Object{"node": n})
-	}
-	for _, reading := range start.CSV.PlanReadings(rev.Basis) {
-		items = append(items, reading)
+	if !start.CSV.ReviewMeanings() {
+		for _, n := range rev.Nodes {
+			items = append(items, nextstep.Object{"node": n})
+		}
+		for _, reading := range start.CSV.PlanReadings(rev.Basis) {
+			items = append(items, reading)
+		}
 	}
 	// Historical feedback stays on the revision. After a replacement
 	// pin the current draft is already rebuilding its classes.

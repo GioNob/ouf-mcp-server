@@ -29,13 +29,32 @@ func (s *Store) SaveCSVMeanings(ctx context.Context, scope analysis.Scope, sum s
 	if head.Terms != nil && head.Terms.Active() || head.CSVState != "" && !analysis.CSVEditable(head.CSVState) || head.Revision != d.Revision || head.CatalogHash != d.CatalogHash || head.Start.CSV == nil || head.Phase != "DRAFT" || head.Reason != "" || head.AdoptionPending || time.Now().Before(head.LeaseUntil) || m.State != "ACTIVE" || m.Binding != d.Start.Mandate.Binding || m.Generation != d.Start.Mandate.Generation || time.Now().UnixMilli() >= m.BoundView().ExpiresAtMs {
 		return analysis.ErrConflict
 	}
+	// A correction can reopen even an excluded column. Check the owner
+	// version and the field perimeter again under the draft lock.
+	correction := false
+	if p := d.RowClass.Pipeline; head.Start.CSV.ReviewMeanings() && head.CSVState == "CHANGES_REQUESTED" && p != nil && p.Review != nil {
+		prev, e := csvHead(ctx, tx, d.AnalysisID)
+		if e != nil {
+			return e
+		}
+		if prev == nil || prev.OwnerVersion != p.Review.Version || prev.TableScope() == nil {
+			return analysis.ErrConflict
+		}
+		perimeter := prev.TableScope()
+		for _, n := range slices.Concat(ordinals, p.Dispatch) {
+			if !perimeter.AllowsTableChanges(nil, []analysis.TableChange{{Ordinal: &n}}) {
+				return analysis.ErrConflict
+			}
+		}
+		correction = true
+	}
 	for _, ordinal := range ordinals {
 		idx := slices.IndexFunc(d.Items, func(item analysis.TableItem) bool { return item.Ordinal == ordinal })
 		if idx < 0 {
 			return analysis.ErrConflict
 		}
 		item := d.Items[idx]
-		tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3 where analysis_id=$1 and ordinal=$2 and (`+csvMeaningOpenSQL+` or disposition->>'kind'='OPEN')`, d.AnalysisID, ordinal, item.Disposition)
+		tag, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3 where analysis_id=$1 and ordinal=$2 and (`+csvMeaningOpenSQL+` or disposition->>'kind'='OPEN' or ($4 and disposition->>'kind'='EXCLUDE'))`, d.AnalysisID, ordinal, item.Disposition, correction)
 		if err != nil {
 			return err
 		}
@@ -47,7 +66,7 @@ func (s *Store) SaveCSVMeanings(ctx context.Context, scope analysis.Scope, sum s
 	if p := d.RowClass.Pipeline; p != nil {
 		for _, n := range p.Dispatch {
 			tag, e := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set work=work||jsonb_build_object('stage',$3::text),due_at=clock_timestamp()
-        where analysis_id=$1 and ordinal=$2 and due_at is null and disposition->>'kind' in ('OPEN','CANDIDATE','PUBLISHED')`, d.AnalysisID, n, analysis.BatchRequest)
+        where analysis_id=$1 and ordinal=$2 and due_at is null and (disposition->>'kind' in ('OPEN','CANDIDATE','PUBLISHED') or ($4 and disposition->>'kind'='EXCLUDE'))`, d.AnalysisID, n, analysis.BatchRequest, correction)
 			if e != nil {
 				return e
 			}

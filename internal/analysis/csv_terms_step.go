@@ -375,7 +375,7 @@ var errCSVPredecessorPending = errors.New("CSV_PREDECESSOR_NOT_VISIBLE")
 // After a crash the same pin read can continue from that checkpoint.
 func (c Coordinator) termsPracticeVersion(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, p CSVPin, prev *CSVRevision) (int64, error) {
 	s := d.Start
-	result, err := c.csvCall(ctx, i, sum, s.Epoch, csvRead, 0, csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}, p)
+	result, err := c.csvPracticeRead(ctx, i, sum, s.Epoch, p, s.CSV.ReviewMeanings())
 	if err != nil {
 		return 0, csvVersionError(result.Observation, err)
 	}

@@ -87,6 +87,7 @@ func csvClassPriority(c TableClassCandidate, hint string) int {
 // graph or the raw candidates. Dispatch is consumed by the same transaction
 // that saves stage 6, before handing back to the fenced mandate worker.
 type CSVPipeline struct {
+	Review        *meaningReopen `json:",omitempty"`
 	Root, Version string
 	Stage         int
 	Journal       CSVTerms
@@ -472,7 +473,7 @@ func (r *CSVReading) applyCSVPaths(items []TableReviewItem) error {
 		v := item.Disposition
 		c := v.Preferred
 		field := r.Fields[item.Name]
-		if v.ReasonCode != CSVMeaningChosen || c == nil || field.Target != nil {
+		if v.ReasonCode != CSVMeaningChosen && v.ReasonCode != csvMeaningProvisional || c == nil || field.Target != nil {
 			continue
 		}
 		if len(c.Path) > 1 && field.Node == "" {

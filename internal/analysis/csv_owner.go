@@ -96,6 +96,15 @@ func (c Coordinator) csvCall(ctx context.Context, i orchestration.Identity, chec
 	return c.csvAttempt(ctx, i, checksum, epoch, id, op, args, 0, pins...)
 }
 func (c Coordinator) csvAttempt(ctx context.Context, i orchestration.Identity, checksum, epoch, id string, op orchestration.RowOperation, args map[string]any, attempt int, pins ...CSVPin) (orchestration.Result, error) {
+	return c.csvRequest(ctx, i, checksum, epoch, id, op, args, attempt, false, pins...)
+}
+
+// A practice with column choices may carry the entire attested basis.
+func (c Coordinator) csvPracticeRead(ctx context.Context, i orchestration.Identity, sum, epoch string, p CSVPin, meanings bool) (orchestration.Result, error) {
+	return c.csvRequest(ctx, i, sum, epoch, csvRead, 0, csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}, 0, meanings, p)
+}
+
+func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, checksum, epoch, id string, op orchestration.RowOperation, args map[string]any, attempt int, meanings bool, pins ...CSVPin) (orchestration.Result, error) {
 	var zero orchestration.Result
 	// Keep the HUMAN profile authorization and the service-only dispatch separate.
 	authorization := id
@@ -150,7 +159,7 @@ func (c Coordinator) csvAttempt(ctx context.Context, i orchestration.Identity, c
 	}
 	v2 := len(pins) == 1 && pins[0].CodelistV2()
 	maxBytes := int64(65536)
-	if v2 || op == orchestration.RowRead || op == orchestration.RowReconcile || op == orchestration.RowSource || op == orchestration.RowPin && manifest.CodelistEnabled() && len(args) == 2 {
+	if v2 || meanings || op == orchestration.RowRead || op == orchestration.RowReconcile || op == orchestration.RowSource || op == orchestration.RowPin && manifest.CodelistEnabled() && len(args) == 2 {
 		maxBytes = 2 << 20
 	}
 	timeout := 3 * time.Second
@@ -263,7 +272,7 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Profile, epoch, sum string) (*CSVBinding, error) {
 	args := csvCreate(p, i.TenantID)
 	batch := BatchIDForVersion(IdentityScope(i), p, epoch, 1)
-	b := &CSVBinding{}
+	b := &CSVBinding{MeaningReview: MeaningReviewEnabled()}
 	if negotiateReaders() {
 		b.ModelID = csvCommandKey([]any{readerContract, batch, p.unitProfileRef()})
 		// The typed assess schema starts at one. Semantic binds all typed
@@ -362,7 +371,7 @@ func csvDraftState(state string, revision int64) bool {
 
 // Pin version and practice lock version have independent sequences.
 func (c Coordinator) csvPracticeVersion(ctx context.Context, i orchestration.Identity, sum string, s BatchStart, p CSVPin) (int64, error) {
-	result, err := c.csvCall(ctx, i, sum, s.Epoch, csvRead, 0, csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}, p)
+	result, err := c.csvPracticeRead(ctx, i, sum, s.Epoch, p, s.CSV.ReviewMeanings())
 	if err != nil {
 		return 0, err
 	}

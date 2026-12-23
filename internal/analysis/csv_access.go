@@ -251,6 +251,9 @@ func (r CSVRevision) accessAdvance(next CSVRevision) bool {
 	if r.applyAccess(next.Revision, next.OwnerVersion, next.BasisHash, changes[len(changes)-1].OpenOrdinals) != nil || !r.sameAccess(next) {
 		return false
 	}
+	return next.attestedState()
+}
+func (next CSVRevision) attestedState() bool {
 	if next.State == "STALE" {
 		// A correction can keep its pin. For catalog replacement SaveCSV
 		// also verifies the complete successor against the locked practice.
@@ -264,7 +267,11 @@ func (r CSVRevision) accessAdvance(next CSVRevision) bool {
 }
 
 func (r CSVRevision) attestedProgress() bool {
-	if r.Access == nil || slices.ContainsFunc(r.Access.Changes, func(c csvAccessChange) bool { return c.PreviousReceipt == r.Receipt }) {
+	if r.Meaning != nil {
+		if slices.Contains(r.Meaning.PreviousReceipts, r.Receipt) {
+			return false
+		}
+	} else if r.Access == nil || slices.ContainsFunc(r.Access.Changes, func(c csvAccessChange) bool { return c.PreviousReceipt == r.Receipt }) {
 		return false
 	}
 	switch r.State {

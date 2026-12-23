@@ -539,6 +539,9 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			draft.AnalysisID, ordinal).Scan(&disposition, &state, &name); err != nil {
 			return nil, err
 		}
+		if draft.Start.CSV.ReviewMeanings() && c.Action != "REFORMULATE" {
+			return nil, analysis.ErrInvalid
+		}
 		meaning := draft.Start.CSV != nil && disposition.NeedsMeaning()
 		if meaning && (disposition.ReasonCode != analysis.CSVMeaningRequired || strings.TrimSpace(c.Reason) == "" || len([]rune(c.Reason)) > 400 || c.Action != "ADOPT" && c.Action != "REFORMULATE" && c.Action != "EXCLUDE" && c.Action != "REOPEN") {
 			return nil, analysis.ErrInvalid

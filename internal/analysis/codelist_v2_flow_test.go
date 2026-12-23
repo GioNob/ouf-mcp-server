@@ -47,6 +47,7 @@ func testAutomaticFlow(t *testing.T, profile, contract string) {
 		item.Disposition = chosen
 	}
 	reading := r.cmd.Reading
+	t.Run("MeaningReviewAutomatic", func(t *testing.T) { checkMeaningAutomatic(t, *d, items, reading) })
 	set := func(s string) { reading.Fields = map[string]CSVField{"Comune": {Codelist: json.RawMessage(s)}} }
 	for _, bad := range []string{`{}`, `{"date":"2026-02-29"}`, `{"date":"2026-02-01","dateField":"CAP"}`, `{"dateField":"Comune"}`, `{"sourceCurrent":true,"auxiliaryFields":["CAP","CAP"]}`, `{"dateField":"inesistente"}`, `{"dateField":"CAP","auxiliaryFields":["CAP"]}`, `{"sourceCurrent":true,"placeholders":{"indirizzo":["-"]}}`, `{"sourceCurrent":true,"rangeIri":"urn:wrong"}`, `{"sourceCurrent":true,"schemeIri":"urn:x"}`} {
 		set(bad)

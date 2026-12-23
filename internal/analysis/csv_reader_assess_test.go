@@ -284,6 +284,7 @@ func TestCSVReaderOpenToProposal(t *testing.T) {
 	if err != nil {
 		t.Fatal("proposal", err)
 	}
+	t.Run("MeaningReviewTypedEvidence", func(t *testing.T) { checkMeaningReaders(t, d, items, reading) })
 	proposal := rev.proposal(d.Start)
 	if proposal["expectedRevision"] != int64(1) || proposal["batchId"] != d.AnalysisID {
 		t.Fatal("selectors")

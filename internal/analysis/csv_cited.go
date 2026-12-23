@@ -39,6 +39,9 @@ func (pin CSVPin) PlanOffer(r CSVReading) CSVReading {
 }
 
 func (d TableDraft) PlanOffer(r CSVReading) CSVReading {
+	if d.meaningCorrection() && liveCSV(d.Start.CSV) && d.ReviewScope != nil && !d.ReviewScope.grain && d.Terms == nil {
+		return meaningContinuation()
+	}
 	if d.Start.CSV != nil {
 		return d.Start.CSV.Pin.PlanOffer(r)
 	}
@@ -72,6 +75,15 @@ func (r CSVReading) cited() CSVReading {
 func (d TableDraft) citedPlan(ref CSVReading, items []TableReviewItem, prev *CSVRevision) (CSVReading, error) {
 	if ref.Grain != csvCitedGrain {
 		return ref, nil
+	}
+	if d.Start.CSV.ReviewMeanings() && Digest(ref) == Digest(meaningContinuation()) {
+		if prev != nil && d.Terms == nil && prev.State == "CHANGES_REQUESTED" {
+			correction := d.WithCSVReviewCorrection(items, *prev)
+			if correction.ReviewScope != nil && !correction.ReviewScope.grain && correction.CSVPlan != nil {
+				return *correction.CSVPlan, nil
+			}
+		}
+		return ref, ErrConflict
 	}
 	var plans []*CSVReading
 	if j := d.Terms; j != nil {

@@ -223,6 +223,12 @@ func (r CSVRevision) transition(next string) bool {
 }
 func (r CSVRevision) proposal(s BatchStart) csvObject {
 	args := csvObject{"practiceRef": s.CSV.Pin.PracticeRef, "analysisId": s.CSV.ModelID, "batchId": s.ID, "expectedVersion": r.OwnerVersion, "commandKey": r.CommandKey, "basis": r.Basis}
+	if s.CSV.ReviewMeanings() != (r.MeaningOffers != nil) || !r.validOffers() {
+		return nil
+	}
+	if r.MeaningOffers != nil {
+		args["meaningOffers"] = r.MeaningOffers
+	}
 	// SaveCSV increments the discovery revision exactly once on preparation.
 	// Never take this selector from the current practice or a later draft.
 	if manifest.CodelistEnabled() && hasReaderProofs(r.Basis) {
@@ -309,11 +315,12 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 		return r, err
 	}
 	p := s.CSV.Pin
-	result, err := c.csvCall(ctx, i, sum, epoch, csvRead, 0, csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}, p)
+	result, err := c.csvPracticeRead(ctx, i, sum, epoch, p, s.CSV.ReviewMeanings())
 	if err != nil {
 		return r, err
 	}
 	var reply struct {
+		AccessRevision, MeaningChange, MeaningReview                 json.RawMessage
 		SourceID, OnboardingVersionID, ProfileHash, BasisHash, State string
 		Version, LockVersion, Revision                               int64
 		ChallengeRenewable, HumanReviewPending                       bool
@@ -325,6 +332,14 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	if !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &reply) != nil || reply.LockVersion != reply.Version || reply.ProfileHash != p.ProfileHash || reply.SourceID != p.SourceID || reply.OnboardingVersionID != p.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) ||
 		reply.State == "VISIBLE" && (len(reply.PublicationRef) > 128 || !csvBundle.MatchString(reply.PublicationRef) || !csvType.MatchString(reply.CanonicalType)) {
 		return r, ErrProfile
+	}
+	if s.CSV.ReviewMeanings() {
+		if r.MeaningOffers == nil {
+			return r, ErrProfile
+		}
+		if err = r.matchReview(p, reply.AccessRevision, reply.MeaningChange, reply.MeaningReview, reply.Revision, reply.Version, reply.BasisHash); err != nil {
+			return r, err
+		}
 	}
 	if r.HasProposals() {
 		if reply.Revision != r.Revision || reply.BasisHash != r.BasisHash || r.ValidateSummaries(s.CSV) != nil {
@@ -640,7 +655,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	if d.Start.CSV == nil || d.Start.CSV.ModelID != s.CSV.ModelID || !s.CurrentCatalog(d.CatalogHash) {
 		return zero, ErrProfile
 	}
-	if !sameCSVPin(s.CSV.Pin, d.Start.CSV.Pin) {
+	if s.CSV.ReviewMeanings() != d.Start.CSV.ReviewMeanings() || !sameCSVPin(s.CSV.Pin, d.Start.CSV.Pin) {
 		return zero, ErrEpochChanged
 	}
 	s = d.Start
@@ -772,7 +787,13 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					return zero, ErrLocalKeyInvalid
 				}
 			}
-			if err := resolved.Reading.applyCSVPaths(items); err != nil {
+			if s.CSV.ReviewMeanings() {
+				plan, e := d.prepareMeanings(items, resolved.Reading, prev, true)
+				if e != nil {
+					return zero, e
+				}
+				items, resolved.Reading = plan.items, plan.reading
+			} else if err := resolved.Reading.applyCSVPaths(items); err != nil {
 				return zero, err
 			}
 			resolved.Reading = resolved.Reading.detached(items)
@@ -792,6 +813,11 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				return zero, err
 			}
 			j.Intent = intent
+			if s.CSV.ReviewMeanings() {
+				for _, item := range items {
+					j.Provisional = append(j.Provisional, item.Disposition)
+				}
+			}
 			for n, item := range items {
 				// A search on another column would close the plan before this
 				// omission is reported. The searched column can still change.
@@ -848,6 +874,17 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			return j.progress(d), nil
 		}
 		work := *j
+		if s.CSV.ReviewMeanings() && j.Stage == "READY" {
+			if len(j.Provisional) > 0 && len(j.Provisional) != len(items) {
+				return zero, ErrProfile
+			}
+			items = slices.Clone(items)
+			for n, v := range j.Provisional {
+				if !j.NeedsTerm(TableReviewItem{Name: items[n].Name, Disposition: v}) {
+					items[n].Disposition = v
+				}
+			}
+		}
 		if work.enqueue(ctx, i, s.ID) {
 			return work.progress(d), nil
 		}
@@ -1096,7 +1133,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		}
 	default:
 		p := s.CSV.Pin
-		result, err := c.csvCall(ctx, i, sum, s.Epoch, csvRead, 0, csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}, p)
+		result, err := c.csvPracticeRead(ctx, i, sum, s.Epoch, p, s.CSV.ReviewMeanings())
 		if err != nil {
 			return readFailure(err, result.Observation)
 		}
@@ -1135,7 +1172,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				}
 			}
 		}
-		if rev.State == "VERIFYING" || rev.Access != nil && rev.State == "PASS" {
+		if rev.State == "VERIFYING" || rev.humanRevision() && rev.State == "PASS" {
 			return inProgress(result)
 		}
 		if rev.State == "STALE" {
@@ -1298,7 +1335,7 @@ func csvExecutionReason(raw json.RawMessage, message string) string {
 
 func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) error {
 	var reply struct {
-		AccessRevision                                           json.RawMessage
+		AccessRevision, MeaningChange, MeaningReview             json.RawMessage
 		SourceID, OnboardingVersionID, State                     string
 		Version, LockVersion                                     int64
 		ChallengeRenewable, ChallengeExpired, HumanReviewPending bool
@@ -1321,7 +1358,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		return ErrProfile
 	}
 	previous := r.Revision
-	if err := r.matchAccess(p, reply.AccessRevision, reply.Revision, reply.Version, reply.BasisHash); err != nil {
+	if err := r.matchReview(p, reply.AccessRevision, reply.MeaningChange, reply.MeaningReview, reply.Revision, reply.Version, reply.BasisHash); err != nil {
 		return err
 	}
 	if r.State == "VERIFYING" && p.AccessPolicyRef == csvAccessPolicy && reply.State != "STALE" {
@@ -1332,12 +1369,12 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 			r.OwnerVersion = reply.Version
 			return nil
 		}
-		if !CanonicalUUID(reply.ReceiptRef) || r.Access != nil && reply.Version == r.OwnerVersion {
+		if !CanonicalUUID(reply.ReceiptRef) || r.humanRevision() && reply.Version == r.OwnerVersion {
 			return ErrProfile
 		}
 		// A rejected practice exposes neither ROW_MODEL nor the private pin.
 		// Record only the terminal refusal, never infer a successful check.
-		if reply.State == "REJECTED" && r.Access != nil {
+		if reply.State == "REJECTED" && r.humanRevision() {
 			r.State, r.OwnerVersion, r.Receipt = reply.State, reply.Version, reply.ReceiptRef
 			if !r.attestedProgress() {
 				return ErrConflict
@@ -1445,7 +1482,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		default:
 			return ErrProfile
 		}
-		if strings.TrimSpace(f.Comment) == "" {
+		if r.MeaningOffers != nil || strings.TrimSpace(f.Comment) == "" {
 			reply.ReviewFeedback[n].Comment = question
 		}
 	}

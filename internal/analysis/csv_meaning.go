@@ -141,7 +141,7 @@ func (d TableDisposition) SafeMeanings() TableDisposition {
 }
 
 func (d TableDisposition) hasMeaning() bool {
-	if d.ReasonCode != CSVMeaningChosen || strings.TrimSpace(d.Reason) == "" || len(d.MeaningOptions) != 1 {
+	if d.ReasonCode != CSVMeaningChosen && d.ReasonCode != csvMeaningProvisional || strings.TrimSpace(d.Reason) == "" || len(d.MeaningOptions) != 1 {
 		return false
 	}
 	o := d.MeaningOptions[0]

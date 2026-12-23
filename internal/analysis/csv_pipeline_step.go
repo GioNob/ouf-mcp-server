@@ -31,7 +31,7 @@ const (
 // Run from TABLE_DRAFT with the current reader's authority. Each external
 // operation is followed by a revision-fenced checkpoint. Never wait in a TX.
 func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Identity, sum string, d TableDraft) (bool, error) {
-	if !liveCSV(d.Start.CSV) || d.Phase != "DRAFT" || d.Reason != "" || d.RowClass.ClassRef == "" || d.Terms != nil || d.CSVState != "" || d.AdoptionPending || d.RowClass.MeaningRetry != nil {
+	if !liveCSV(d.Start.CSV) || d.Phase != "DRAFT" || d.Reason != "" || d.RowClass.ClassRef == "" || d.Terms != nil || d.CSVState != "" && !d.meaningCorrection() || d.AdoptionPending || d.RowClass.MeaningRetry != nil {
 		return false, nil
 	}
 	store, ok := c.Store.(CSVStore)
@@ -51,7 +51,7 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 	if err != nil {
 		return false, err
 	}
-	if prev != nil || head.Revision != d.Revision || head.CatalogHash != d.CatalogHash {
+	if (prev != nil) != d.meaningCorrection() || head.Revision != d.Revision || head.CatalogHash != d.CatalogHash {
 		return false, ErrConflict
 	}
 	now := time.Now().UTC()
@@ -64,6 +64,13 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 	if p.Retry.Stop != "" || now.Before(p.Retry.Due) {
 		return false, nil
 	}
+	if d.meaningCorrection() {
+		var done bool
+		items, done, err = p.reopenMeanings(items, prev)
+		if done || err != nil {
+			return false, err
+		}
+	}
 	// The page and the work queue have independent bounds. Use the
 	// revision-fenced snapshot to finish lookups outside the visible page.
 	if batch := lookupBatch(items); len(batch) > 0 {
@@ -75,6 +82,9 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 	for n, item := range items {
 		if item.Ordinal != n {
 			return false, ErrProfile
+		}
+		if d.meaningCorrection() {
+			continue
 		}
 		v := item.Disposition
 		if v.Kind == "EXCLUDE" || v.Kind == "NATIVE_KEY" || v.ReasonCode == CSVMeaningChosen || v.Kind == "CODELIST" || !item.Search.PublishedSearch {
@@ -129,7 +139,7 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 			if ctx.Err() != nil {
 				return false, ctx.Err()
 			}
-			changed, err = p.step(callCtx, w, i, sum, d, items, until)
+			changed, err = p.scopedStep(callCtx, w, i, sum, d, items, until)
 			if err != nil || !p.Pending() || len(p.Dispatch) > 0 || time.Now().Before(p.Retry.Due) || calls+1 == csvAdvanceCalls || !time.Now().Before(until) {
 				break
 			}

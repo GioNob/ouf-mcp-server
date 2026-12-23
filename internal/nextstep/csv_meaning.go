@@ -82,6 +82,9 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 		}
 		next := e.batchCall(analysis.CSVMeaningLookup, "source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, Object{"notBefore": p.Retry.Due.UTC().Format(time.RFC3339Nano), "deadline": p.Retry.Deadline.UTC().Format(time.RFC3339Nano)})
 		next["userMessage"] = p.Progress()
+		if d.Start.CSV.ReviewMeanings() {
+			next["userMessage"] = meaningPreparation
+		}
 		return next
 	}
 	if retry := d.RowClass.MeaningRetry; retry != nil && slices.ContainsFunc(d.Items, func(item analysis.TableItem) bool {
@@ -93,6 +96,9 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 		next := e.batchCall(analysis.CSVMeaningLookup, "source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, Object{"notBefore": retry.Due.UTC().Format(time.RFC3339Nano), "deadline": retry.Deadline.UTC().Format(time.RFC3339Nano)})
 		next["userMessage"] = "Attendo il catalogo per verificare le etichette delle colonne."
 		return next
+	}
+	if d.Start.CSV.ReviewMeanings() {
+		return nil
 	}
 	limit := analysis.BatchMaxItems
 	short := len(compactLimit) > 0

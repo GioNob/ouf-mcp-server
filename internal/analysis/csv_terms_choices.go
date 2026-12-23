@@ -94,6 +94,14 @@ func (d TableDraft) WithCSVReviewCorrection(items []TableReviewItem, previous CS
 	if json.Unmarshal(previous.Basis, &basis) != nil || len(basis.Plan.Leaves) != len(items) {
 		return d
 	}
+	if d.Start.CSV.ReviewMeanings() && previous.Reading != nil && d.ReviewScope != nil && !d.ReviewScope.grain {
+		if p := d.RowClass.Pipeline; p != nil && !p.Pending() && p.Review != nil && p.Review.Version == previous.OwnerVersion {
+			plan := *previous.Reading
+			plan.Answer = "Ho rinnovato le proposte per le colonne indicate."
+			d.CSVPlan = &plan
+		}
+		return d
+	}
 	reuse := len(previous.Feedback) > 0
 	for _, feedback := range previous.Feedback {
 		if feedback.Section != "FIELD" {

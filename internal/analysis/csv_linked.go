@@ -152,6 +152,12 @@ func (r CSVRevision) HasLinked() bool {
 // withLinked shows the properties proved on their linked object as chosen.
 // The draft keeps its own state until Install writes the final proofs.
 func (j CSVTerms) withLinked(items []TableReviewItem) []TableReviewItem {
+	if len(j.Provisional) > 0 && len(j.Provisional) == len(items) {
+		items = slices.Clone(items)
+		for n, v := range j.Provisional {
+			items[n].Disposition = v
+		}
+	}
 	if len(j.Linked) == 0 {
 		return items
 	}

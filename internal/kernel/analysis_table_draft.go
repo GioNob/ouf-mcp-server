@@ -84,13 +84,13 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 			if len(d.Items) == 0 {
 				return engine.BatchPageNext(tableReadArgs(d.AnalysisID), false)
 			}
-			if d.CSVRepeated != nil {
+			if d.CSVRepeated != nil && !d.Start.CSV.ReviewMeanings() {
 				return engine.CSVKeyDecision(analysis.CSVCommand{AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision}, &analysis.CSVKeyPropertyError{ReviewID: d.ReviewID, Cause: analysis.ErrCSVPropertyRepeated, Repeated: d.CSVRepeated, ReviewScope: d.ReviewScope}, false)
 			}
 			if step := engine.CSVMeaningDecision(d); step != nil {
 				return step
 			}
-			if d.Terms != nil && !d.Terms.Active() && (d.Terms.Command.ExpectedRevision == d.Revision || d.Terms.Search != nil || d.Terms.Reason == "CSV_TERM_PROOF_REQUIRED") {
+			if !d.Start.CSV.ReviewMeanings() && d.Terms != nil && !d.Terms.Active() && (d.Terms.Command.ExpectedRevision == d.Revision || d.Terms.Search != nil || d.Terms.Reason == "CSV_TERM_PROOF_REQUIRED") {
 				return engine.CSVTermAlternatives(d)
 			}
 			return engine.CSVDecision(d)
@@ -221,6 +221,14 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 // Preview approval alone cannot authorize a CSV sample. D-169 starts every
 // leaf restricted and the draft carries no verified THS opening.
 func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.TableItem {
+	if d.Start.CSV.ReviewMeanings() {
+		item.Disposition = analysis.TableDisposition{Kind: "OPEN"}
+		item.EvidenceRefs = []string{}
+		item.Examples = []json.RawMessage{}
+		item.Reading = ""
+		item.SearchedIntents = nil
+		return item
+	}
 	if manifest.CodelistEnabled() {
 		if item.Reading == "" && item.Disposition.Preferred != nil {
 			item = d.Start.CSV.CSVReadings([]analysis.TableItem{item})[0]
@@ -543,7 +551,7 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 		if prev != nil {
 			decision.ReviewScope = prev.TableScope()
 		}
-		if len(d.Items) <= limit && !slices.ContainsFunc(decision.Items, func(item analysis.TableItem) bool { return item.Disposition.NeedsMeaning() }) {
+		if len(d.Items) <= limit && (d.Start.CSV.ReviewMeanings() || !slices.ContainsFunc(decision.Items, func(item analysis.TableItem) bool { return item.Disposition.NeedsMeaning() })) {
 			if termsCorrection {
 				decision = d.CSVCorrection(items, prev)
 			} else if reviewCorrection {

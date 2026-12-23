@@ -1,0 +1,48 @@
+package nextstep
+
+import (
+	"fmt"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+)
+
+const meaningPreparation = "Sto preparando le proposte di significato per le colonne."
+
+func (e Engine) meaningPlan(d analysis.TableDraft, args Object) Object {
+	const code = "CSV_PLAN_REQUIRED"
+	msg := "Preparo la scheda con le alternative per ogni colonna."
+	if d.CSVPlan != nil {
+		args["csvPlan"] = d.PlanOffer(*d.CSVPlan)
+		if e.Valid != nil && e.Valid("source.analysis.decide", args) {
+			return draftDecision(code, "Rivedo le colonne indicate e preparo la nuova scheda.", []Object{alternative("source.analysis.decide", args, code, "Riprendi la proposta aggiornata.")})
+		}
+		delete(args, "csvPlan")
+	}
+	opt := csvPlanTemplate(args, code, "Chiarisci solo che cosa rappresenta una riga e come distinguerla dalle altre.")
+	return draftDecision(code, msg, e.draftClassSearch(d, []Object{opt}, code))
+}
+func meaningMessage(r analysis.CSVRevision, station string, next Object) string {
+	switch station {
+	case "VERIFY":
+		if r.State == "VERIFYING" || r.State == "PASS" {
+			return "Sto verificando la proposta per la scheda."
+		}
+		return meaningPreparation
+	case "THS":
+		if next["action"] == "WAIT_FOR_HUMAN" {
+			if s := r.MeaningReview; s != nil && s.Confirmed > 0 {
+				if s.Confirmed == 1 {
+					return fmt.Sprintf("Hai confermato una colonna su %d. La scelta è salvata.", s.Total)
+				}
+				return fmt.Sprintf("Hai confermato %d colonne su %d. Le tue scelte sono salvate.", s.Confirmed, s.Total)
+			}
+			return "La scheda è pronta. Aprila per scegliere il significato di ogni colonna."
+		}
+		return "Sto preparando la scheda."
+	case "PROPOSE":
+		if r.State == "CHANGES_REQUESTED" {
+			return "Rivedo le colonne indicate e preparo la nuova scheda."
+		}
+	}
+	return ""
+}

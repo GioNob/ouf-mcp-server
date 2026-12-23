@@ -115,6 +115,7 @@ type CSVTermUse struct {
 // This journal precedes the first Onboarding revision. The original intent,
 // term order, owner receipts and retry clock survive process replacement.
 type CSVTerms struct {
+	Provisional                                                   []TableDisposition          `json:",omitempty"`
 	ClassReview                                                   bool                        `json:",omitempty"`
 	Repeated                                                      []CSVColumnRef              `json:",omitempty"`
 	Chosen                                                        map[int]string              `json:",omitempty"`
@@ -445,6 +446,9 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 	d.CatalogHash = b.catalog()
 	verified := map[string]*PublishedMatch{}
 	for n, item := range j.withLinked(items) {
+		if len(j.Provisional) > 0 {
+			items[n].Disposition = item.Disposition
+		}
 		if !j.NeedsTerm(item) {
 			continue
 		}
@@ -669,6 +673,9 @@ func (j *CSVTerms) finishAssessment(d TableDraft, items []TableReviewItem) error
 
 // CSVCanSave compares the caller's snapshot with the latest checkpoint under the draft lock.
 func CSVCanSave(head, prev *CSVRevision, next CSVRevision) bool {
+	if !next.validOffers() || next.NewProposal() && next.Meaning != nil {
+		return false
+	}
 	if head == nil {
 		return prev == nil && next.NewProposal() && next.Revision == 1
 	}

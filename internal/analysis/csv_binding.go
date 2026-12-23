@@ -40,6 +40,7 @@ type CSVPin struct {
 // Only the canonical source is retained. Neither a sample nor a user supplied
 // summary can prove the counts or the file behind the owner's pin.
 type CSVBinding struct {
+	MeaningReview   bool            `json:"meaningReview,omitempty"`
 	ReaderProofs    json.RawMessage `json:"readerProofs,omitempty"`
 	ReaderRevision  *int64          `json:"readerRevision,omitempty"`
 	PracticeVersion int64           `json:"practiceVersion"`

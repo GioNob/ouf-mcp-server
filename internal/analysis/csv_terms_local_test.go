@@ -15,7 +15,7 @@ import (
 // A technical key has no property by definition. With both options on it
 // must reach the proposal through every step of the terms journal.
 func TestCSVLiveLocalKey(t *testing.T) {
-	for _, mode := range []string{"target", "confirmed"} {
+	for _, mode := range []string{"target", "confirmed", "meaning-review"} {
 		t.Run(mode, func(t *testing.T) {
 			base, _, snap, i, ctx := interactiveCSV(t)
 			t.Setenv(localSetting, "true")
@@ -89,7 +89,10 @@ func TestCSVLiveLocalKey(t *testing.T) {
 			store := &liveStore{draft: d, items: items}
 			c := Coordinator{Manifest: snap, Store: store, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
 			cmd := &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: reading}
-			if mode == "confirmed" {
+			if mode == "meaning-review" {
+				d.Start.CSV.MeaningReview = true
+			}
+			if mode == "confirmed" || mode == "meaning-review" {
 				// The plain plan asks the person, then the confirmation is enough.
 				cmd.Reading.Fields = nil
 				_, err := c.CSVStep(ctx, i, d.Start, cmd)
@@ -111,6 +114,15 @@ func TestCSVLiveLocalKey(t *testing.T) {
 				if step = nil; store.rev != nil {
 					if replay, err := c.CSVStep(ctx, i, store.draft.Start, cmd); err != nil || replay.CommandKey != cmd.CommandKey {
 						t.Fatal("replay", err)
+					}
+					if mode == "meaning-review" {
+						if !store.rev.validOffers() || store.rev.MeaningOffers == nil {
+							t.Fatal("missing offers")
+						}
+						col := store.rev.MeaningOffers.Columns[local]
+						if col.Use != "KEY" || len(col.Options) != 1 || propertyTarget(previewObject(col.Options[0].Leaf))["role"] != "LOCAL_KEY" {
+							t.Fatal("local key offer")
+						}
 					}
 					if !strings.Contains(string(store.rev.Basis), "LOCAL_KEY") || !store.rev.Reading.hasLocalChoice() || store.items[local].Disposition.Kind != "OPEN" {
 						t.Fatal("lost local key", string(store.rev.Basis))

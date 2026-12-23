@@ -134,6 +134,9 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 			return analysis.ErrConflict
 		}
 	}
+	if current.Start.CSV.ReviewMeanings() != (next.MeaningOffers != nil) {
+		return analysis.ErrConflict
+	}
 	if next.Access != nil && (!current.Start.CSV.Pin.HasColumnAccess() || next.NewProposal()) {
 		return analysis.ErrConflict
 	}

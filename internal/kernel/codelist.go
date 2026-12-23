@@ -715,6 +715,7 @@ func projectChatPage(value any, freshDetail bool) {
 			chatProjection(child)
 		}
 	case nextstep.Object:
+		projectMeaningReview(obj)
 		// The generic owner problem carries only status, approved codes and clocks.
 		_, httpStatus := obj["status"].(json.Number)
 		code, _ := obj["code"].(string)

@@ -174,7 +174,11 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		return "BLOCKED", e.CSVTermAlternatives(analysis.TableDraft{AnalysisID: id, Revision: r.Revision, Terms: r.Terms})
 	}
 	if r.State == "CSV_TERMS" && r.Terms != nil {
-		return "TERMS", e.csvTermsNext(id, r, end)
+		step := e.csvTermsNext(id, r, end)
+		if len(r.Terms.Provisional) > 0 && step["action"] != "WAIT_FOR_HUMAN" && step["action"] != "BLOCKED" {
+			step["userMessage"] = meaningPreparation
+		}
+		return "TERMS", step
 	}
 	msg := csvMessages[r.State]
 	if msg == "" {
@@ -209,7 +213,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		if r.ExecutionStop != "" {
 			msg = csvStopMessage(r.ExecutionStop)
 		}
-	case r.Access != nil && (r.State == "VERIFYING" || r.State == "PASS"):
+	case (r.Access != nil || r.Meaning != nil) && (r.State == "VERIFYING" || r.State == "PASS"):
 		station = "VERIFY"
 		msg = "La THS sta verificando gli accessi scelti. Attendo la nuova scheda."
 	case r.Due.After(e.clock()) || r.State == "VERIFYING" || r.State == analysis.CSVPrepared || r.State == analysis.CSVUncertain:
@@ -272,6 +276,12 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 			obs["notBefore"] = r.Due.UTC().Format(time.RFC3339Nano)
 		}
 		next = e.ownerPoll(CSVProgress, "source.analysis.read", read, obs, []string{"VISIBLE", analysis.CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED"})
+	}
+	if r.MeaningOffers != nil && next["action"] != "BLOCKED" {
+		if message := meaningMessage(r, station, next); message != "" {
+			setWaitMessage(next, message)
+			return station, next
+		}
 	}
 	if station == "VERIFY" && r.HasProposals() {
 		msg = "Attendo la verifica del vocabolario. Rileggo lo stato senza richiedere i valori."
@@ -868,6 +878,9 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 				key = e.CSVPlanKey(d)
 			}
 			return Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": key, "rowAction": "PROPOSE"}
+		}
+		if d.Start.CSV.ReviewMeanings() {
+			return e.meaningPlan(d, planArgs())
 		}
 		search := d.CSVSearchOptions()
 		// A plan that already names the vocabulary is replayed as it is.
