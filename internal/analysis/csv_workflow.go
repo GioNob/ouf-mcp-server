@@ -320,7 +320,7 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 		return r, err
 	}
 	var reply struct {
-		AccessRevision, MeaningChange, MeaningReview                 json.RawMessage
+		AccessRevision, MeaningChange, MeaningRefresh, MeaningReview json.RawMessage
 		SourceID, OnboardingVersionID, ProfileHash, BasisHash, State string
 		Version, LockVersion, Revision                               int64
 		ChallengeRenewable, HumanReviewPending                       bool
@@ -333,11 +333,14 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 		reply.State == "VISIBLE" && (len(reply.PublicationRef) > 128 || !csvBundle.MatchString(reply.PublicationRef) || !csvType.MatchString(reply.CanonicalType)) {
 		return r, ErrProfile
 	}
+	if reply.MeaningRefresh != nil && !s.CSV.ReviewMeanings() {
+		return r, ErrProfile
+	}
 	if s.CSV.ReviewMeanings() {
 		if r.MeaningOffers == nil {
 			return r, ErrProfile
 		}
-		if err = r.matchReview(p, reply.AccessRevision, reply.MeaningChange, reply.MeaningReview, reply.Revision, reply.Version, reply.BasisHash); err != nil {
+		if err = r.matchReview(p, reply.AccessRevision, reply.MeaningChange, reply.MeaningRefresh, reply.MeaningReview, reply.Revision, reply.Version, reply.BasisHash); err != nil {
 			return r, err
 		}
 	}
@@ -1335,18 +1338,18 @@ func csvExecutionReason(raw json.RawMessage, message string) string {
 
 func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) error {
 	var reply struct {
-		AccessRevision, MeaningChange, MeaningReview             json.RawMessage
-		SourceID, OnboardingVersionID, State                     string
-		Version, LockVersion                                     int64
-		ChallengeRenewable, ChallengeExpired, HumanReviewPending bool
-		ChallengeStatus                                          string
-		ExpiresAt                                                time.Time
-		Revision                                                 int64
-		ProfileHash, BasisHash, ReceiptRef                       string
-		PublicationRef, CanonicalType, ReviewURL                 string
-		ReviewFeedback                                           []CSVFeedback
-		Message                                                  string
-		Next                                                     json.RawMessage
+		AccessRevision, MeaningChange, MeaningRefresh, MeaningReview json.RawMessage
+		SourceID, OnboardingVersionID, State                         string
+		Version, LockVersion                                         int64
+		ChallengeRenewable, ChallengeExpired, HumanReviewPending     bool
+		ChallengeStatus                                              string
+		ExpiresAt                                                    time.Time
+		Revision                                                     int64
+		ProfileHash, BasisHash, ReceiptRef                           string
+		PublicationRef, CanonicalType, ReviewURL                     string
+		ReviewFeedback                                               []CSVFeedback
+		Message                                                      string
+		Next                                                         json.RawMessage
 	}
 	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &reply) != nil || reply.LockVersion != reply.Version || reply.ProfileHash != p.ProfileHash || reply.SourceID != p.SourceID || reply.OnboardingVersionID != p.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) {
 		return ErrProfile
@@ -1358,7 +1361,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		return ErrProfile
 	}
 	previous := r.Revision
-	if err := r.matchReview(p, reply.AccessRevision, reply.MeaningChange, reply.MeaningReview, reply.Revision, reply.Version, reply.BasisHash); err != nil {
+	if err := r.matchReview(p, reply.AccessRevision, reply.MeaningChange, reply.MeaningRefresh, reply.MeaningReview, reply.Revision, reply.Version, reply.BasisHash); err != nil {
 		return err
 	}
 	if r.State == "VERIFYING" && p.AccessPolicyRef == csvAccessPolicy && reply.State != "STALE" {

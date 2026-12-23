@@ -25,6 +25,9 @@ func meaningMessage(r analysis.CSVRevision, station string, next Object) string 
 	switch station {
 	case "VERIFY":
 		if r.State == "VERIFYING" || r.State == "PASS" {
+			if r.MeaningRefreshing() {
+				return "Il catalogo nazionale è cambiato: sto riverificando la scheda. Le tue scelte ancora valide restano."
+			}
 			return "Sto verificando la proposta per la scheda."
 		}
 		return meaningPreparation

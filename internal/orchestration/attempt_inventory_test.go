@@ -6,6 +6,8 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
+	// TestMeaningRefreshReview covers automatic catalog changes without new reads.
+	"analysis.CSVRevision.MeaningRefreshing": `CSVRevision`,
 	// D-188. Column offers and the person's revision are validated in
 	// memory. csvPracticeRead is the former single owner read with a wider
 	// result limit, and csvRequest is the former body of csvAttempt.

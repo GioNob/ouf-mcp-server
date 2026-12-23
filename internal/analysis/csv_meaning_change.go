@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -33,11 +34,24 @@ type csvMeaningChange struct {
 	Basis           json.RawMessage    `json:"basis"`
 	Columns         []meaningSelection `json:"columns"`
 }
+type retiredColumn struct {
+	Ordinal   int      `json:"ordinal"`
+	OptionIDs []string `json:"optionIds"`
+}
+
 type csvMeaningHistory struct {
+	EarlierRetired   map[string]bool `json:",omitempty"`
+	OriginBasis      json.RawMessage `json:",omitempty"`
+	Retired          []retiredColumn `json:",omitempty"`
 	OriginRevision   int64
 	OriginBasisHash  string
 	PreviousReceipts []string
 	Columns          []meaningSelection
+}
+
+// MeaningRefreshing distinguishes automatic verification from a completed selection.
+func (r CSVRevision) MeaningRefreshing() bool {
+	return r.Meaning != nil && r.Meaning.Columns == nil && (r.State == "VERIFYING" || r.State == "PASS")
 }
 
 func (r CSVRevision) humanRevision() bool { return r.Access != nil || r.Meaning != nil }
@@ -56,12 +70,12 @@ func (r CSVRevision) validOffers() bool {
 	sum, err := rowHash(previewObject(r.Basis))
 	return err == nil && sum == r.BasisHash
 }
-func (r *CSVRevision) matchReview(pin CSVPin, access, change, progress json.RawMessage, rev, version int64, hash string) error {
+func (r *CSVRevision) matchReview(pin CSVPin, access, change, refresh, progress json.RawMessage, rev, version int64, hash string) error {
 	if !r.validOffers() {
 		return ErrProfile
 	}
 	if r.MeaningOffers == nil {
-		if change != nil || progress != nil {
+		if refresh != nil || change != nil || progress != nil {
 			return ErrProfile
 		}
 		return r.matchAccess(pin, access, rev, version, hash)
@@ -70,13 +84,32 @@ func (r *CSVRevision) matchReview(pin CSVPin, access, change, progress json.RawM
 		return ErrProfile
 	}
 	next := *r
-	if change == nil {
+	if refresh != nil {
+		if change != nil {
+			return ErrProfile
+		}
+		fields, ok := closedFields(refresh, "originRevision", "originBasisHash", "revision", "basisHash", "basis", "retired")
+		var m csvMeaningChange
+		var entries []json.RawMessage
+		if !ok || json.Unmarshal(refresh, &m) != nil || m.Revision != rev || m.BasisHash != hash || json.Unmarshal(fields["retired"], &entries) != nil {
+			return ErrProfile
+		}
+		retired := make([]retiredColumn, len(entries))
+		for i, entry := range entries {
+			if _, ok := closedFields(entry, "ordinal", "optionIds"); !ok || json.Unmarshal(entry, &retired[i]) != nil {
+				return ErrProfile
+			}
+		}
+		if err := next.adoptMeaning(m, version, retired); err != nil {
+			return err
+		}
+	} else if change == nil {
 		if r.Meaning != nil || rev != r.Revision || hash != r.BasisHash {
 			return ErrProfile
 		}
 	} else {
 		var m csvMeaningChange
-		if _, ok := closedFields(change, "originRevision", "originBasisHash", "revision", "basisHash", "basis", "columns"); !ok || json.Unmarshal(change, &m) != nil || m.Revision != rev || m.BasisHash != hash {
+		if _, ok := closedFields(change, "originRevision", "originBasisHash", "revision", "basisHash", "basis", "columns"); !ok || json.Unmarshal(change, &m) != nil || m.Columns == nil || m.Revision != rev || m.BasisHash != hash {
 			return ErrProfile
 		}
 		var fields struct{ Columns []json.RawMessage }
@@ -90,7 +123,7 @@ func (r *CSVRevision) matchReview(pin CSVPin, access, change, progress json.RawM
 				}
 			}
 		}
-		if err := next.adoptMeaning(m, version); err != nil {
+		if err := next.adoptMeaning(m, version, nil); err != nil {
 			return err
 		}
 	}
@@ -109,9 +142,15 @@ func (r *CSVRevision) matchReview(pin CSVPin, access, change, progress json.RawM
 // Validate membership directly on the owner's immutable document. No
 // local composition, order assumptions on shared proofs, or re-hashing
 // of a reconstructed basis is used to attest the owner revision.
-func (r *CSVRevision) adoptMeaning(m csvMeaningChange, version int64) error {
+func (r *CSVRevision) adoptMeaning(m csvMeaningChange, version int64, retired []retiredColumn) error {
 	origin, hash := r.Revision, r.BasisHash
+	proposal := r.Basis
+	refresh := m.Columns == nil
 	if r.Meaning != nil {
+		proposal = r.Meaning.OriginBasis
+		if !refresh {
+			retired = r.Meaning.Retired
+		}
 		origin, hash = r.Meaning.OriginRevision, r.Meaning.OriginBasisHash
 	}
 	if m.OriginRevision != origin || m.OriginBasisHash != hash || m.Revision <= origin || m.Revision < r.Revision || version < r.OwnerVersion || r.Delivery != CSVReceived {
@@ -125,8 +164,11 @@ func (r *CSVRevision) adoptMeaning(m csvMeaningChange, version int64) error {
 	if e != nil || h != m.BasisHash || doc["revision"] != json.Number(strconv.FormatInt(m.Revision, 10)) {
 		return ErrProfile
 	}
+	if len(retired) == 0 {
+		retired = nil
+	}
 	if m.Revision == r.Revision {
-		if r.Meaning == nil || h != r.BasisHash || !reflect.DeepEqual(r.Meaning.Columns, m.Columns) {
+		if r.Meaning == nil || h != r.BasisHash || !reflect.DeepEqual(r.Meaning.Columns, m.Columns) || !reflect.DeepEqual(r.Meaning.Retired, retired) {
 			return ErrProfile
 		}
 		return nil
@@ -138,11 +180,47 @@ func (r *CSVRevision) adoptMeaning(m csvMeaningChange, version int64) error {
 	if sum, err := rowHash(old); err != nil || sum != r.BasisHash {
 		return ErrProfile
 	}
-	if err := r.MeaningOffers.verifyChange(old, doc, m.Columns); err != nil {
-		return err
+	if refresh {
+		base := previewObject(proposal)
+		if sum, err := rowHash(base); err != nil || sum != hash {
+			return ErrProfile
+		}
+		if err := r.MeaningOffers.verifyRefresh(base, doc, retired); err != nil {
+			return err
+		}
+	} else {
+		if r.Meaning != nil {
+			for _, choice := range m.Columns {
+				if r.Meaning.EarlierRetired[choice.OptionID] {
+					return ErrProfile
+				}
+			}
+		}
+		for _, col := range retired {
+			if col.Ordinal < 0 || col.Ordinal >= len(m.Columns) || slices.Contains(col.OptionIDs, m.Columns[col.Ordinal].OptionID) {
+				return ErrProfile
+			}
+		}
+		if err := r.MeaningOffers.verifyChange(old, doc, m.Columns); err != nil {
+			return err
+		}
 	}
-	history := &csvMeaningHistory{OriginRevision: origin, OriginBasisHash: hash, Columns: m.Columns}
+	history := &csvMeaningHistory{OriginBasis: proposal, Retired: retired, OriginRevision: origin, OriginBasisHash: hash, Columns: m.Columns}
 	if r.Meaning != nil {
+		// The latest list binds duplicate reads. Keep earlier withdrawals
+		// separately so a later catalog cannot silently restore a choice.
+		history.EarlierRetired = r.Meaning.EarlierRetired
+		if refresh && len(r.Meaning.Retired) > 0 {
+			history.EarlierRetired = maps.Clone(history.EarlierRetired)
+			if history.EarlierRetired == nil {
+				history.EarlierRetired = make(map[string]bool)
+			}
+			for _, col := range r.Meaning.Retired {
+				for _, id := range col.OptionIDs {
+					history.EarlierRetired[id] = true
+				}
+			}
+		}
 		history.PreviousReceipts = slices.Clone(r.Meaning.PreviousReceipts)
 	}
 	if r.Receipt != "" {
@@ -152,7 +230,7 @@ func (r *CSVRevision) adoptMeaning(m csvMeaningChange, version int64) error {
 	r.Basis, r.BasisHash, r.Revision = m.Basis, h, m.Revision
 	r.State, r.Receipt, r.ReviewURL, r.ReviewEnd, r.ChallengeRenewable = "VERIFYING", "", "", time.Time{}, false
 	r.CodelistSummaries = nil
-	r.MeaningReview = &CSVMeaningProgress{Total: len(m.Columns), Confirmed: len(m.Columns)}
+	r.MeaningReview = &CSVMeaningProgress{Total: len(r.MeaningOffers.Columns), Confirmed: len(m.Columns)}
 	return nil
 }
 
@@ -314,6 +392,9 @@ func (r CSVRevision) meaningAdvance(next CSVRevision) bool {
 	if r.MeaningOffers == nil || h == nil || next.Revision <= r.Revision || next.Dispatches != r.Dispatches || next.Attempts != r.Attempts && !(next.State == "HELD" && next.Attempts == r.Attempts+1) {
 		return false
 	}
+	if next.MeaningRefreshing() && next.State == "VERIFYING" && (next.ReviewURL != "" || !next.ReviewEnd.IsZero() || next.ChallengeRenewable || len(next.CodelistSummaries) != 0) {
+		return false
+	}
 	m := csvMeaningChange{h.OriginRevision, h.OriginBasisHash, next.Revision, next.BasisHash, next.Basis, h.Columns}
-	return r.adoptMeaning(m, next.OwnerVersion) == nil && reflect.DeepEqual(r.Meaning, h) && next.attestedState()
+	return r.adoptMeaning(m, next.OwnerVersion, h.Retired) == nil && reflect.DeepEqual(r.Meaning, h) && next.attestedState()
 }

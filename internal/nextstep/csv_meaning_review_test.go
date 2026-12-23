@@ -48,4 +48,16 @@ func TestCSVMeaningReviewChat(t *testing.T) {
 			t.Fatal("missing or unsafe message", check.state)
 		}
 	}
+	if err := json.Unmarshal([]byte(`{"Meaning":{"OriginRevision":1}}`), &r); err != nil {
+		t.Fatal(err)
+	}
+	_, step := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, end)
+	if step["userMessage"] != "Il catalogo nazionale è cambiato: sto riverificando la scheda. Le tue scelte ancora valide restano." {
+		t.Fatal(step["userMessage"])
+	}
+	r.State = "IN_REVIEW"
+	_, step = e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, end)
+	if !strings.Contains(step["userMessage"].(string), "scheda è pronta") {
+		t.Fatal(step["userMessage"])
+	}
 }

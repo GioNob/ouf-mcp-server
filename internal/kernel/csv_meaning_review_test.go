@@ -9,7 +9,7 @@ import (
 )
 
 func TestCSVMeaningReviewProjection(t *testing.T) {
-	raw := []byte(`{"meaningReview":{"total":9,"confirmed":4,"settled":false,"columns":[{"optionId":"hidden"}]},"meaningChange":{"basis":"hidden"},"meaningOffers":"hidden","reviewFeedback":[{"comment":"hidden"}]}`)
+	raw := []byte(`{"meaningReview":{"total":9,"confirmed":4,"settled":false,"columns":[{"optionId":"hidden"}]},"meaningChange":{"basis":"hidden"},"meaningOffers":"hidden","meaningRefresh":{"basis":"hidden"},"reviewFeedback":[{"comment":"hidden"}]}`)
 	got := string(projectCSVOnboarding(raw))
 	if got != `{"meaningReview":{"total":9,"confirmed":4,"settled":false}}` {
 		t.Fatal("private review leaked or counts lost")

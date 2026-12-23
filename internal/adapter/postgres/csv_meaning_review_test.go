@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -52,5 +53,56 @@ func TestCSVPostgresMeaningReviewRestart(t *testing.T) {
 	}
 	if err = store.SaveCSV(ctx, scope, sum, d, head, next); !errors.Is(err, analysis.ErrConflict) {
 		t.Fatal("stale worker", err)
+	}
+
+	received := next
+	received.State, received.Delivery = "VERIFYING", analysis.CSVReceived
+	received.Serial++
+	received.OwnerVersion++
+	if err = store.SaveCSV(ctx, scope, sum, d, &next, received); err != nil {
+		t.Fatal("received", err)
+	}
+	for revision := int64(2); revision <= 3; revision++ {
+		head, err = store.CSVHead(ctx, scope, id)
+		if err != nil || head == nil || head.Revision != revision-1 {
+			t.Fatal("resume", err)
+		}
+		advanced := *head
+		advanced.Serial++
+		advanced.OwnerVersion++
+		advanced.Revision = revision
+		if head.Meaning == nil {
+			if err = json.Unmarshal([]byte("{}"), &advanced.Meaning); err != nil {
+				t.Fatal(err)
+			}
+			advanced.Meaning.OriginRevision = head.Revision
+			advanced.Meaning.OriginBasisHash = head.BasisHash
+			advanced.Meaning.OriginBasis = head.Basis
+		}
+		var doc map[string]any
+		if err = json.Unmarshal(advanced.Meaning.OriginBasis, &doc); err != nil {
+			t.Fatal(err)
+		}
+		// This fixture has only integer numbers and ASCII member names.
+		doc["revision"] = revision
+		advanced.Basis, _ = json.Marshal(doc)
+		advanced.BasisHash = "sha256:" + analysis.Digest(doc)
+		bad := advanced
+		doc["tenant"] = "changed"
+		bad.Basis, _ = json.Marshal(doc)
+		bad.BasisHash = "sha256:" + analysis.Digest(doc)
+		if err = store.SaveCSV(ctx, scope, sum, d, head, bad); !errors.Is(err, analysis.ErrConflict) {
+			t.Fatal("altered refresh", err)
+		}
+		if err = store.SaveCSV(ctx, scope, sum, d, head, advanced); err != nil {
+			t.Fatal("refresh", revision, err)
+		}
+		if err = store.SaveCSV(ctx, scope, sum, d, head, advanced); !errors.Is(err, analysis.ErrConflict) {
+			t.Fatal("lost save response", err)
+		}
+	}
+	head, err = store.CSVHead(ctx, scope, id)
+	if err != nil || head == nil || head.Revision != 3 || head.Meaning == nil || head.Meaning.OriginBasisHash != r.BasisHash || head.Meaning.Columns != nil {
+		t.Fatal("refresh restart", err)
 	}
 }
