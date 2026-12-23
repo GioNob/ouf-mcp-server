@@ -14,6 +14,10 @@ func TestCSVMeaningReviewProjection(t *testing.T) {
 	if got != `{"meaningReview":{"total":9,"confirmed":4,"settled":false}}` {
 		t.Fatal("private review leaked or counts lost")
 	}
+	refused := string(projectCSVOnboarding([]byte(`{"state":"BLOCKED","vocabularyRefusal":{"revision":2,"basisHash":"hidden","columns":[1,4]},"reviewFeedback":[{"comment":"kept"}]}`)))
+	if refused != `{"reviewFeedback":[{"comment":"kept"}],"state":"BLOCKED"}` {
+		t.Fatal("private refusal leaked or feedback lost", refused)
+	}
 	var cached map[string]any
 	if json.Unmarshal(raw, &cached) != nil {
 		t.Fatal("fixture")

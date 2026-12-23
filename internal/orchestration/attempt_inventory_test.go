@@ -488,6 +488,14 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.ValidateSummaries": `CSVRevision`,
 	// Reads a refusal already recorded and only names its column.
 	"analysis.CSVRevision.UnrecognizedVocabulary": `CSVRevision`,
+	"analysis.CSVRevision.refusedVocabulary":      `CSVRevision`,
+	// One optional read after a recorded refusal. Its failure schedules no
+	// work and the refusal stands with the column of the answer.
+	// TestEveryRefusedColumn, TestRefusedColumnsDelivery.
+	"analysis.Coordinator.readRefusedColumns": `BatchStart CSVRevision`,
+	"analysis.CSVRevision.refusedColumns":     `CSVRevision`,
+	// A content already published | TestCSVDuplicateHold, TestCSVDuplicateResumesByItself
+	"analysis.CSVRevision.Duplicate": `CSVRevision`,
 
 	// Legacy profile and plan projection | TestAttemptDecisionBoundary
 	"analysis.operationHeld":           `Action*2 Code DecisionFromError`,

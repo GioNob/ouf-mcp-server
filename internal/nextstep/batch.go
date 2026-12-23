@@ -152,14 +152,21 @@ func (e Engine) BatchDecisionNext(id, batchID string, revision int64, ordinal in
 	return next
 }
 
-func (e Engine) CSVReview(id string, p analysis.CSVPin, version int64) Object {
+// A preparation answered while the practice was held produced no card. After
+// each release the command needs another key, or the ledger would repeat that
+// answer without asking the owner.
+func (e Engine) CSVReview(id string, p analysis.CSVPin, version int64, releases int) Object {
 	const tool = "source.onboarding.review.prepare"
 	raw, _ := json.Marshal(p.Unit)
 	var ref Object
 	_ = json.Unmarshal(raw, &ref)
 	args := Object{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "analysisId": id, "unitProfileRef": ref, "expectedVersion": version}
 	if e.CommandKey != nil {
-		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+		var held Object
+		if releases > 0 {
+			held = Object{"commandKey": fmt.Sprintf("release:%d", releases)}
+		}
+		args["commandKey"] = e.CommandKey(tool, args, nil, held)
 	}
 	if e.Valid != nil && e.Valid(tool, args) {
 		return e.ownerCall("ROW_MODEL_VERIFIED", tool, args, nil)

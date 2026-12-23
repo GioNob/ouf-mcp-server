@@ -233,7 +233,7 @@ func (r *CSVRevision) adoptMeaning(m csvMeaningChange, version int64, retired []
 	r.Meaning = history
 	r.Basis, r.BasisHash, r.Revision = m.Basis, h, m.Revision
 	r.State, r.Receipt, r.ReviewURL, r.ReviewEnd, r.ChallengeRenewable = "VERIFYING", "", "", time.Time{}, false
-	r.CodelistSummaries = nil
+	r.CodelistSummaries, r.UnrecognizedColumns = nil, nil
 	r.MeaningReview = &CSVMeaningProgress{Total: len(r.MeaningOffers.Columns), Confirmed: len(m.Columns)}
 	return nil
 }
@@ -427,7 +427,7 @@ func (r CSVRevision) meaningAdvance(next CSVRevision) bool {
 	if r.MeaningOffers == nil || h == nil || next.Revision <= r.Revision || next.Dispatches != r.Dispatches || next.Attempts != r.Attempts && !(next.State == "HELD" && next.Attempts == r.Attempts+1) {
 		return false
 	}
-	if next.MeaningRefreshing() && next.State == "VERIFYING" && (next.ReviewURL != "" || !next.ReviewEnd.IsZero() || next.ChallengeRenewable || len(next.CodelistSummaries) != 0) {
+	if next.MeaningRefreshing() && next.State == "VERIFYING" && (next.ReviewURL != "" || !next.ReviewEnd.IsZero() || next.ChallengeRenewable || len(next.CodelistSummaries)+len(next.UnrecognizedColumns) != 0) {
 		return false
 	}
 	m := csvMeaningChange{h.OriginRevision, h.OriginBasisHash, next.Revision, next.BasisHash, next.Basis, h.Columns}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"math/bits"
@@ -199,7 +200,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"matrix", "page", "normal", "lost", "pinned", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres", "access", "local-path", "search", "search-off", "search-local", "node", "wide-local", "excluded", "excluded-wide"} {
+	for _, scenario := range []string{"matrix", "page", "duplicate", "normal", "lost", "pinned", "path", "prepared", "claimed", "oversize", "refused", "refused-after-crash", "iam", "uncertain-iam", "window", "postgres", "access", "local-path", "search", "search-off", "search-local", "node", "wide-local", "excluded", "excluded-wide"} {
 		t.Run(scenario, func(t *testing.T) {
 			snapshot := snapshot
 			excluded := scenario == "excluded" || scenario == "excluded-wide"
@@ -298,6 +299,9 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					}
 					if lost && creates == 1 {
 						return orchestration.GatewayResponse{}, io.ErrUnexpectedEOF
+					}
+					if scenario == "duplicate" {
+						return batchDecisionOwnerReply(map[string]any{"sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 1, "state": "DRAFT", "profileHash": pin.ProfileHash, "next": map[string]any{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "OPERATOR", "alternatives": []any{}, "reasonCode": "CSV_DUPLICATE", "userMessage": "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida."}})
 					}
 					return batchDecisionOwnerReply(map[string]any{"sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 1, "state": "DRAFT", "profileHash": pin.ProfileHash, "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE", "outcome": "SUCCEEDED", "reasonCode": "ROW_DRAFT_OPEN", "userMessage": "Pratica aperta. Avvia la verifica della tabella."}})
 				case scopes[4]:
@@ -469,7 +473,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 			b := analysis.BatchStartBinding{Mode: analysis.BatchMode, TableDiscoveryVersion: 1, CommandKey: key, StartRef: key, Installation: "fixture", Workload: "mcp", Issuer: identity.Issuer, Audience: identity.Audience, Subject: identity.PrincipalID, Tenant: doc.Tenant, Client: identity.ServicePrincipalID, Scope: signedScopes, AssetID: unitAsset, UnitProfileRef: &u, ProfileID: u.ProfileID, SchemaHash: strings.TrimPrefix(u.SchemaHash, "sha256:")}
 			b.TableMandate = true
 			ctx := analysis.WithBatchMandateGateway(t.Context(), &mandateTestIssuer{})
-			if scenario == "page" {
+			if scenario == "page" || scenario == "duplicate" {
 				server, err := newWorkflowServer(mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil), snapshot, make([]byte, 32))
 				if err != nil {
 					t.Fatal(err)
@@ -481,6 +485,18 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				raw, _ := json.Marshal(map[string]any{"assetId": unitAsset, "unitProfileRef": u, "mode": analysis.BatchMode, "commandKey": key, "tableDiscoveryVersion": 1})
 				floor := time.Now().Add(120 * time.Second)
 				result, err := server.tools[cap.ToolName].run(call, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: raw}})
+				if scenario == "duplicate" {
+					// Stop at the opening. The same command is the way back.
+					next, _ := result.Meta[batchNextMeta].(nextstep.Object)
+					alts, _ := next["alternatives"].([]nextstep.Object)
+					if err != nil || result.IsError || sources != 0 || creates != 1 || next["action"] != "BLOCKED" || next["reasonCode"] != "CSV_DUPLICATE" || !strings.Contains(fmt.Sprint(next["userMessage"]), "puoi leggerli") || len(alts) != 1 {
+						t.Fatalf("duplicate: %v, sources %d, creates %d, next %v", err, sources, creates, next)
+					}
+					if args, _ := alts[0]["arguments"].(nextstep.Object); alts[0]["tool"] != cap.ToolName || args["commandKey"] != key || !server.valid(cap.ToolName, args) {
+						t.Fatal("way back", alts)
+					}
+					return
+				}
 				if err != nil || len(store.preview) != 1 || sources != 1 || creates != 1 {
 					t.Fatalf("page setup: %v, pages %d, sources %d, creates %d, result %+v", err, len(store.preview), sources, creates, result)
 				}
@@ -1538,7 +1554,7 @@ func testReviewWaits(t *testing.T, ctx context.Context, i orchestration.Identity
 				}
 				return fixtureGateway.Execute(ctx, r, time.Second)
 			})
-			next := server.engine(ctx).CSVReview(store.start.ID, store.start.CSV.Pin, 3)
+			next := server.engine(ctx).CSVReview(store.start.ID, store.start.CSV.Pin, 3, 0)
 			raw, _ := json.Marshal(next["arguments"])
 			floor := time.Now().Add(90 * time.Second)
 			for range 2 {

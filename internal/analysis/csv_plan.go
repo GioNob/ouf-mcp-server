@@ -87,6 +87,7 @@ type CSVRevision struct {
 	CatalogBudgets                map[string]csvCatalogBudget `json:",omitempty"`
 	fromTableDraft                bool
 	CodelistSummaries             []CodelistSummary       `json:",omitempty"`
+	UnrecognizedColumns           []int                   `json:",omitempty"` // Every ordinal of the same refusal. The summary names one.
 	TableReviewID                 string                  `json:"-"`
 	TermHistory                   map[string]CSVTermBatch `json:",omitempty"`
 	Recoveries                    []CSVTermRecovery       `json:",omitempty"`
@@ -103,6 +104,7 @@ type CSVRevision struct {
 	Verified                      []string
 	AssessmentRevision            int64 `json:",omitempty"`
 	LastPublication               string
+	Releases                      int          `json:",omitempty"`
 	Confirmed                     time.Time    `json:",omitzero"` // First read that showed the approval.
 	StoppedAt                     string       `json:",omitempty"`
 	StoppedReasons                []string     `json:",omitempty"`

@@ -504,7 +504,7 @@ func SafeError(err error) string {
 			return e.Error()
 		}
 	}
-	for _, known := range []error{ErrProfile, ErrCursor, ErrExpired, ErrTableAssessmentExpired, ErrTableAssessBindingStale, ErrTableAdoptionReceiptRequired, ErrTableMappingUnsupported, orchestration.ErrTransportPermanent, orchestration.ErrRecoveryRoute} {
+	for _, known := range []error{ErrProfile, ErrCursor, ErrExpired, ErrTableAssessmentExpired, ErrTableAssessBindingStale, ErrTableAdoptionReceiptRequired, ErrTableMappingUnsupported, orchestration.ErrTransportPermanent, orchestration.ErrRecoveryRoute, ErrCSVDuplicate} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}

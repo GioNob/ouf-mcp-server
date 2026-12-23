@@ -409,6 +409,53 @@ func TestReaderOpen255(t *testing.T) {
 			}
 		}
 	})
+	t.Run("already published", func(t *testing.T) {
+		orig, scopes, held := bridge.execute, i.Scopes, true
+		defer func() {
+			bridge.execute, i.Scopes = orig, scopes
+			bridge.calls, bridge.Ledger = nil, attemptledger.Ledger{}
+		}()
+		i.Scopes = append(slices.Clone(i.Scopes), csvRead)
+		var calls []string
+		bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			calls = append(calls, r.CapabilityID)
+			if r.CapabilityID != csvOpen && (r.CapabilityID != csvRead || r.RowOperation != 0) {
+				return orig(r)
+			}
+			sent := open
+			res, err := orig(orchestration.GatewayRequest{CapabilityID: csvOpen, Arguments: json.RawMessage(`{"readerProofsContract":"ouf.csv-reader-proofs.v1","batchId":"b","analysisId":"a","expectedRevision":1,"a":1,"b":1,"c":1,"d":1}`)})
+			if open = sent; r.CapabilityID == csvOpen {
+				open = previewObject(r.Arguments)
+			}
+			body := previewObject(res.Body)
+			if held {
+				body["next"] = duplicateNext()
+			}
+			if r.CapabilityID == csvRead {
+				body["lockVersion"], body["revision"] = body["version"], 0
+				if held {
+					body["message"] = duplicateNext()["userMessage"]
+				}
+			}
+			return liveResponse(body), err
+		}
+		step := func() (*CSVBinding, error) {
+			calls = nil
+			return c.openCSV(ctx, i, d.Start.Profile, decisionEpoch(bridge.decision), "sum")
+		}
+		// Nothing else is asked: no pin, no profile, no source.
+		if b, err := step(); b != nil || !errors.Is(err, ErrCSVDuplicate) || !slices.Equal(calls, []string{csvOpen}) {
+			t.Fatal("opening", err, calls)
+		}
+		// The same command reads the practice, not its old answer.
+		if b, err := step(); b != nil || !errors.Is(err, ErrCSVDuplicate) || !slices.Equal(calls, []string{pinRead, csvRead}) {
+			t.Fatal("still published", err, calls)
+		}
+		held = false
+		if b, err := step(); err != nil || b == nil || len(calls) != 4 || slices.Contains(calls, csvOpen) {
+			t.Fatal("withdrawn", err, calls)
+		}
+	})
 	b, err := c.openCSV(ctx, i, d.Start.Profile, decisionEpoch(bridge.decision), "sum")
 	if err != nil || b == nil || b.ModelID != open["analysisId"] || len(bridge.calls) != 4 {
 		t.Error("OPEN", len(bridge.calls), err)

@@ -2,6 +2,8 @@ package nextstep
 
 import (
 	"fmt"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
@@ -46,9 +48,28 @@ func meaningMessage(r analysis.CSVRevision, station string, next Object) string 
 		if r.State == "CHANGES_REQUESTED" {
 			return "Rivedo le colonne indicate e preparo la nuova scheda."
 		}
-		if field := r.UnrecognizedVocabulary(); field != "" {
-			return fmt.Sprintf("L’elenco proposto non riconosce i valori della colonna %s. Preparo la scheda con le altre proposte.", field)
+		if fields := r.UnrecognizedVocabulary(); len(fields) > 0 {
+			return unrecognizedMessage(fields)
 		}
 	}
 	return ""
+}
+
+// The contract allows 400 characters. Shorten the names before leaving any
+// column out, and always tell how many are missing.
+func unrecognizedMessage(fields []string) string {
+	const end = " Preparo la scheda con le altre proposte."
+	if len(fields) == 1 {
+		name := fields[0]
+		if utf8.RuneCountInString(name) > 200 {
+			name = csvColumnNames(fields, 1)
+		}
+		return fmt.Sprintf("L’elenco proposto non riconosce i valori della colonna %s.", name) + end
+	}
+	const start = "Gli elenchi proposti non riconoscono i valori delle colonne "
+	msg := start + "«" + strings.Join(fields, "», «") + "»." + end
+	for limit := len(fields); utf8.RuneCountInString(msg) > 400 && limit > 0; limit-- {
+		msg = start + csvColumnNames(fields, limit) + "." + end
+	}
+	return msg
 }
