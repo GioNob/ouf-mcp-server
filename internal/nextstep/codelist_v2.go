@@ -2,6 +2,7 @@ package nextstep
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"unicode"
 
@@ -26,7 +27,10 @@ func automaticTitle(field string, schemes []analysis.CodelistScheme) string {
 	return subject + " può essere collegata all’elenco ufficiale «" + schemes[0].Label + "»."
 }
 
+// automaticInstruction asks once for every column still without a reference date.
+// A date column is only offered: it may describe something else, such as an opening day.
 func automaticInstruction(d analysis.TableDraft, offers []analysis.CSVVocabularyOffer) string {
+	var msg []string
 	for _, o := range offers {
 		if d.CSVPlan != nil {
 			var answer struct {
@@ -37,22 +41,29 @@ func automaticInstruction(d analysis.TableDraft, offers []analysis.CSVVocabulary
 				continue
 			}
 		}
-		msg := automaticTitle(o.Name, o.Schemes)
-		dates := d.Start.CSV.DateFields(d.CSVPlan)
-		switch len(dates) {
-		case 0:
-			if date := d.SnapshotDate(); date != "" {
-				return msg + " Il file descrive la situazione attuale al " + date + "?"
-			}
-			return msg + " A quale data si riferisce il file?"
-		case 1:
-			return msg + " Uso l’unica data del file come riferimento."
-		default:
-			if len(dates) == 2 && plainTitle(dates[0]) && plainTitle(dates[1]) {
-				return msg + " Quale data devo usare, «" + dates[0] + "» o «" + dates[1] + "»?"
-			}
-			return msg + " Quale colonna contiene la data da usare come riferimento?"
+		msg = append(msg, automaticTitle(o.Name, o.Schemes))
+	}
+	if len(msg) == 0 {
+		return ""
+	}
+	if len(msg) > 5 {
+		msg = append(msg[:5], fmt.Sprintf("Altre colonne con un elenco ufficiale %d.", len(msg)-5))
+	}
+	var dates []string
+	for _, name := range d.Start.CSV.DateFields(d.CSVPlan) {
+		if plainTitle(name) && len(dates) < 5 {
+			dates = append(dates, "«"+name+"»")
 		}
 	}
-	return ""
+	question := "A quale data si riferisce il file?"
+	today := d.SnapshotDate()
+	switch {
+	case len(dates) == 0 && today != "":
+		question = "Il file descrive la situazione attuale al " + today + "?"
+	case len(dates) != 0 && today != "":
+		question = "Questi valori descrivono la situazione attuale al " + today + ", oppure quella alla data scritta in " + strings.Join(dates, " o ") + "?"
+	case len(dates) != 0:
+		question = "Questi valori si riferiscono alla data scritta in " + strings.Join(dates, " o ") + ", oppure a un’altra data?"
+	}
+	return strings.Join(append(msg, question), " ")
 }

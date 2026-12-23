@@ -106,18 +106,13 @@ func (b CSVBinding) vocabularyV2(item TableReviewItem, r CSVReading, snapshotDat
 		}
 		validity["clock"], validity["date"] = "FIXED_DATE", v.Date
 	case v.SourceCurrent:
-		if len(dates) != 0 || v.DateField != "" {
-			return nil, p, ErrCSVVocabulary
-		}
-		if snapshotDate == "" {
+		// A date column may describe something else, such as an opening day. The person says which date applies.
+		if v.DateField != "" || snapshotDate == "" {
 			return nil, p, ErrCSVVocabulary
 		}
 		validity["clock"], validity["date"] = "FIXED_DATE", snapshotDate
 	default:
-		if v.DateField == "" && len(dates) == 1 {
-			v.DateField = dates[0]
-		}
-		if v.DateField == "" || seen[v.DateField] || !slices.Contains(src.Projection.Header, v.DateField) || r.Fields[v.DateField].Target != nil || len(dates) > 0 && !slices.Contains(dates, v.DateField) {
+		if v.DateField == "" || seen[v.DateField] || !slices.Contains(src.Projection.Header, v.DateField) || r.Fields[v.DateField].Target != nil || (len(dates) > 0 || b.Pin.TypedColumns != nil) && !slices.Contains(dates, v.DateField) {
 			return nil, p, ErrCSVVocabulary
 		}
 		validity["clock"], validity["field"] = "FIELD_DATE", v.DateField
