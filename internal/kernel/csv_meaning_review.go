@@ -29,5 +29,8 @@ func projectMeaningReview(body nextstep.Object) bool {
 	if changed {
 		delete(body, "reviewFeedback")
 	}
-	return changed
+	// Ordinals of a refused proposal. Only the message built here names them.
+	_, refused := body["vocabularyRefusal"]
+	delete(body, "vocabularyRefusal")
+	return changed || refused
 }

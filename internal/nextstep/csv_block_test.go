@@ -4,8 +4,10 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/google/uuid"
 )
 
 func TestCSVExecutionMessage(t *testing.T) {
@@ -15,5 +17,48 @@ func TestCSVExecutionMessage(t *testing.T) {
 		if !strings.Contains(msg, want) || strings.Contains(msg, code) || code == "DUPLICATE" && !strings.Contains(msg, "contenuto nuovo") {
 			t.Error(code, msg)
 		}
+	}
+}
+
+// A duplicate is a stop explained to the person, never an endless poll, and
+// the offered read finds the practice again after a withdrawal.
+func TestCSVDuplicateStops(t *testing.T) {
+	e := csvTestEngine(t)
+	id := strings.Repeat("a", 64)
+	now := time.Now()
+	for _, end := range []time.Time{now.Add(time.Hour), now.Add(-time.Hour)} {
+		station, next := e.CSVNext(id, analysis.CSVPin{}, analysis.CSVRevision{State: "HELD", ExecutionStop: "CSV_DUPLICATE", Due: now.Add(time.Minute)}, end)
+		msg, _ := next["userMessage"].(string)
+		alts, _ := next["alternatives"].([]Object)
+		if station != "BLOCKED" || next["action"] != "BLOCKED" || next["reasonCode"] != "CSV_DUPLICATE" || next["actor"] == "OPERATOR" || msg != csvStopMessage("DUPLICATE") || utf8.RuneCountInString(msg) > 400 {
+			t.Fatal(station, next)
+		}
+		if len(alts) != 1 || alts[0]["tool"] != "source.analysis.read" || alts[0]["arguments"].(Object)["analysisId"] != id || alts[0]["arguments"].(Object)["view"] != "ROW_MODEL" {
+			t.Fatal("no way back", alts)
+		}
+	}
+	// Other holds still move by themselves.
+	if station, next := e.CSVNext(id, analysis.CSVPin{}, analysis.CSVRevision{State: "HELD", ExecutionStop: "CSV_VOCABULARY"}, now.Add(time.Hour)); station == "BLOCKED" || next["reasonCode"] == "CSV_DUPLICATE" {
+		t.Fatal(next)
+	}
+	args := Object{"assetId": uuid.NewString(), "mode": analysis.BatchMode, "commandKey": uuid.NewString(), "tableDiscoveryVersion": 1,
+		"unitProfileRef": Object{"unitRef": "table:0", "profileId": uuid.NewString(), "profileVersion": 1, "schemaHash": "sha256:" + strings.Repeat("a", 64)}}
+	next := e.CSVOpeningDuplicate(args)
+	if alts, _ := next["alternatives"].([]Object); next["action"] != "BLOCKED" || next["reasonCode"] != "CSV_DUPLICATE" || len(alts) != 1 || alts[0]["tool"] != "source.analysis.plan" || alts[0]["arguments"].(Object)["commandKey"] != args["commandKey"] {
+		t.Fatal(next)
+	}
+	// A preparation refused during the hold must not be answered by the ledger.
+	keys := map[string]bool{}
+	e.Valid = func(string, Object) bool { return true }
+	e.CommandKey = func(_ string, _, _, input Object) string {
+		key, _ := input["commandKey"].(string)
+		return "key" + key
+	}
+	for releases := range 3 {
+		args := e.CSVReview(id, analysis.CSVPin{}, 3, releases)["arguments"].(Object)
+		keys[args["commandKey"].(string)] = true
+	}
+	if len(keys) != 3 || !keys["key"] {
+		t.Fatal(keys)
 	}
 }

@@ -191,6 +191,11 @@ func (r CSVRevision) observing() bool {
 	return slices.Contains(csvPublicationStates, r.State)
 }
 
+// Duplicate reports a practice held because its content is already published.
+func (r CSVRevision) Duplicate() bool {
+	return r.State == "HELD" && len(r.Reasons) == 0 && strings.TrimPrefix(r.ExecutionStop, "CSV_") == "DUPLICATE"
+}
+
 // Publishing covers the approved work that runs without the person.
 func (r CSVRevision) Publishing() bool { return slices.Contains(csvPublicationStates, r.State) }
 
@@ -206,6 +211,11 @@ func (r CSVRevision) transition(next string) bool {
 		return from >= 0 || r.State == "PASS" || r.State == "IN_REVIEW" || r.State == "HELD" && r.observing()
 	}
 	if r.State == "HELD" && r.observing() {
+		// Before the approval the owner holds a checked practice without
+		// moving it: the card, or the person, can still go on from there.
+		if r.LastPublication == "" && slices.Contains([]string{"PASS", "IN_REVIEW", "CHANGES_REQUESTED", "REJECTED"}, next) {
+			return true
+		}
 		return to >= 0 && to >= slices.Index(csvPublicationStates, r.LastPublication) || next == "REVOKED" || next == "CANCELLED" || next == "STALE"
 	}
 	if from >= 0 {
@@ -364,7 +374,7 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, reply.ChallengeRenewable
 	r.PublicationRef, r.CanonicalType, r.ReviewURL = reply.PublicationRef, reply.CanonicalType, ""
 	if reply.Revision != r.Revision || r.HasProposals() && reply.BasisHash != r.BasisHash {
-		r.CodelistSummaries = nil
+		r.CodelistSummaries, r.UnrecognizedColumns = nil, nil
 		r.Basis = nil // The card opened other columns after the saved read.
 	}
 	if reply.State == "BLOCKED" && blocked {
@@ -1179,7 +1189,11 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		// Closed practices no longer expose a pin. For an open practice
 		// validate it after the observation, including skipped revisions.
 		if p.HasColumnAccess() && (prev.State == "VERIFYING" || rev.Revision != prev.Revision) {
-			switch rev.State {
+			state := rev.State
+			if rev.Duplicate() {
+				state = "PASS" // Held before the approval: still open.
+			}
+			switch state {
 			case "VERIFYING", "PASS", "BLOCKED", "IN_REVIEW", "CHANGES_REQUESTED":
 				pin, e := c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
 				if e != nil {
@@ -1231,11 +1245,13 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 		}
 		if rev.State == "HELD" || rev.State == prev.State && slices.Contains(csvPublicationStates, rev.State) && rev.State != "VISIBLE" {
-			if rev.State == "HELD" {
+			if rev.State == "HELD" && !rev.Duplicate() {
 				// Still stopped at the owner: keep slowing down.
 				rev.ConsecutiveFailures = prev.ConsecutiveFailures
 				rev.pause(time.Now(), orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result}))
 			} else {
+				// Also a duplicate. Nobody works on it and looking again costs
+				// no attempt, so it resumes whenever the owner releases it.
 				rev.observed(time.Now(), result, rev.Deadline(s))
 			}
 			return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)
@@ -1464,6 +1480,13 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	if reply.State == "VERIFYING" {
 		r.observeWait(reply.Next)
 	}
+	if r.State == "HELD" && reply.State != "HELD" {
+		r.ExecutionStop = ""
+		if r.LastPublication == "" {
+			// The next preparation of the card is a new command.
+			r.Releases++
+		}
+	}
 	previous := r.Revision
 	if err := r.matchReview(p, reply.AccessRevision, reply.MeaningChange, reply.MeaningRefresh, reply.MeaningReview, reply.Revision, reply.Version, reply.BasisHash); err != nil {
 		return err
@@ -1555,6 +1578,11 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		}
 		return nil
 	case "VERIFIED", "PASS", "BLOCKED":
+		if r.State == "HELD" && reply.State != "BLOCKED" && r.transition("PASS") && r.Receipt != "" {
+			// Released before the approval. The checks that passed stand.
+			r.State, r.OwnerVersion, r.ChallengeRenewable = "PASS", reply.Version, false
+			return nil
+		}
 		if r.State != "PASS" && r.State != "BLOCKED" || reply.Version != r.OwnerVersion || (reply.State == "BLOCKED") != (r.State == "BLOCKED") {
 			return ErrConflict
 		}
@@ -1859,6 +1887,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 				return rev, e
 			}
 			rev.CodelistSummaries = []CodelistSummary{refusal.Summary}
+			rev.UnrecognizedColumns = c.readRefusedColumns(ctx, i, sum, s, rev, known)
 			rev.refuse(ErrCSVVocabulary.Error())
 			return persist()
 		}

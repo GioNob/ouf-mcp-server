@@ -2,9 +2,11 @@ package nextstep
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/codelistv2"
@@ -76,4 +78,37 @@ func TestCSVMeaningUnrecognizedVocabulary(t *testing.T) {
 			t.Fatal(reason, station, msg)
 		}
 	}
+}
+
+// One message names every refused column within the limit of the contract.
+func TestCSVMeaningEveryUnrecognizedColumn(t *testing.T) {
+	message := func(names ...string) string {
+		e := csvTestEngine(t)
+		var leaves []Object
+		var columns []int
+		for n, name := range names {
+			leaves, columns = append(leaves, Object{"field": name}), append(columns, n)
+		}
+		basis, _ := json.Marshal(Object{"plan": Object{"leaves": leaves}})
+		r := analysis.CSVRevision{MeaningOffers: &analysis.CSVMeaningOffers{}, MeaningReview: &analysis.CSVMeaningProgress{Total: 2}, State: analysis.CSVRefused, Basis: basis, UnrecognizedColumns: columns}
+		station, step := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+		msg, _ := step["userMessage"].(string)
+		if station != "PROPOSE" || step["action"] == "BLOCKED" || utf8.RuneCountInString(msg) > 400 || !strings.HasSuffix(msg, "Preparo la scheda con le altre proposte.") {
+			t.Fatal(station, utf8.RuneCountInString(msg), msg)
+		}
+		return msg
+	}
+	if msg := message("sede", "stato", "categoria"); !strings.Contains(msg, "delle colonne «sede», «stato», «categoria».") {
+		t.Fatal(msg)
+	}
+	var names []string
+	for n := range 60 {
+		names = append(names, fmt.Sprintf("%02d denominazione molto lunga della colonna", n))
+	}
+	msg := message(names...)
+	if named := strings.Count(msg, "«"); named < 5 || !strings.Contains(msg, fmt.Sprintf(" e altre %d.", len(names)-named)) {
+		t.Fatal(msg)
+	}
+	message(strings.Repeat("è", 900))
+	message(strings.Repeat("è", 900), strings.Repeat("ò", 900))
 }

@@ -146,7 +146,7 @@ func CSVCorrection(code string) string {
 func csvStopMessage(code string) string {
 	switch strings.TrimPrefix(code, "CSV_") {
 	case "DUPLICATE":
-		return "I dati di questo file sono già pubblicati e puoi leggerli dalla pratica precedente. Per aggiornarli, carica un file con contenuto nuovo."
+		return "I dati di questo file sono già pubblicati: li hai caricati in precedenza e puoi leggerli qui in chat, basta chiedermi di mostrarli. Per aggiornarli, carica un file con contenuto nuovo. Per cambiare il significato delle colonne, chiedi prima a un amministratore di ritirare la pubblicazione."
 	case "DUPLICATE_WITHDRAWN":
 		return "La pubblicazione precedente è stata ritirata. Puoi ricaricare il file per aprire una nuova pratica."
 	case "VOCABULARY":
@@ -197,6 +197,22 @@ func csvRefusalTopic(code string) string {
 	return "va rivisto il significato o la trasformazione di alcune colonne"
 }
 
+// The person has nothing to do on this file and polling would never end. The
+// same call goes on by itself once the earlier publication is withdrawn.
+func (e Engine) csvDuplicate(tool string, args Object) Object {
+	code := analysis.ErrCSVDuplicate.Error()
+	msg := csvStopMessage(code)
+	if e.Valid == nil || !e.Valid(tool, args) {
+		return ManualBlock(code, msg, "HUMAN_THS")
+	}
+	return Block(code, "", msg, manualOption{tool: tool, args: args, reason: code, message: "Solo se la pubblicazione precedente è stata ritirata, ricontrolla e prosegui con questo file."})
+}
+
+// CSVOpeningDuplicate offers the original command, which has saved nothing.
+func (e Engine) CSVOpeningDuplicate(args Object) Object {
+	return e.csvDuplicate("source.analysis.plan", args)
+}
+
 // Only the checkpoint bound to this batch supplies the final selectors.
 func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (station string, next Object) {
 	defer csvReviewExit(r.TableScope(), &next)
@@ -217,6 +233,8 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	read := Object{"analysisId": id, "view": "ROW_MODEL"}
 	station = "ATTESA_LOTTO"
 	switch {
+	case r.Duplicate():
+		return "BLOCKED", e.csvDuplicate("source.analysis.read", read)
 	case r.State == analysis.CSVExecutionBlocked || r.State == "HELD" && len(r.Reasons) > 0 || r.State == "REJECTED" || r.State == "CANCELLED" || r.State == "REVOKED":
 		reason := r.State
 		if r.State == analysis.CSVExecutionBlocked && r.ExecutionStop != "" {
@@ -287,7 +305,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		if r.State == "IN_REVIEW" {
 			msg = "La scheda è scaduta. Preparo una nuova scheda per la decisione nella THS."
 		}
-		next = e.CSVReview(id, p, r.OwnerVersion)
+		next = e.CSVReview(id, p, r.OwnerVersion, r.Releases)
 	case r.State == "IN_REVIEW":
 		station = "THS"
 		if e.Issue != nil && r.ReviewURL != "" && e.clock().Before(r.ReviewEnd) {

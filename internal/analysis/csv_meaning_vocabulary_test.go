@@ -13,6 +13,7 @@ import (
 )
 
 // The links and the texts found by the column search, verified by Semantic.
+// A negative code is a list behind the column's own property.
 func vocabularyRun(t *testing.T, codes ...int) *linkedRun {
 	t.Helper()
 	enable336(t)
@@ -40,7 +41,18 @@ func vocabularyRun(t *testing.T, codes ...int) *linkedRun {
 		link.Terms[1].Role, link.Terms[0].Role = "LINK", "RANGE_CLASS"
 		a.Terms = []CSVTerm{a.Terms[0], link.Terms[1], link.Terms[0], a.Terms[1]}
 		if list {
-			a.Evidence = []json.RawMessage{json.RawMessage(strings.Replace(string(cityProof(root, r.active).Evidence[0]), `"ordinal":3`, `"ordinal":`+string(rune('0'+n)), 1))}
+			proof := strings.Replace(string(cityProof(root, r.active).Evidence[0]), `"ordinal":3`, `"ordinal":`+string(rune('0'+n)), 1)
+			a.Evidence = []json.RawMessage{json.RawMessage(strings.Replace(proof, cityProperty, term, 1))}
+			if term != cityProperty {
+				before := r.refuse
+				r.refuse = func(asked string) *orchestration.GatewayResponse {
+					if asked != term {
+						return before(asked)
+					}
+					v := liveResponse(a)
+					return &v
+				}
+			}
 		}
 		c := TableCandidate{TermRef: term, SubjectRef: root, Path: h.Path, Origin: TableCandidateRef{TermRef: h.Revision}, AssessmentBinding: tableAssessmentBinding(d.Start, root, d.CatalogHash), Transform: opt.Target.Transform}
 		raw, _ := json.Marshal(a)
@@ -63,6 +75,10 @@ func vocabularyRun(t *testing.T, codes ...int) *linkedRun {
 		own := items[n].Search.Sources[0]
 		if slices.Contains(codes, n) {
 			hit(n, city, true)
+		}
+		if slices.Contains(codes, -n) {
+			hit(n, own, true)
+			own = items[1].Search.Sources[0]
 		}
 		if n == 3 {
 			own = items[1].Search.Sources[0]
@@ -187,7 +203,7 @@ func TestInterruptedVocabularyIsAskedAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, reason := range []string{"STALE", "NO_EVIDENCE", "UNVERIFIED"} {
+	for _, reason := range []string{"STALE", "NO_EVIDENCE", "UNVERIFIED", "CODELIST_ABSTENTION", "A_FUTURE_REASON"} {
 		next, err := BuildCSV(d, items, r, vocabularyAbstained(t, first, items[3].Name, reason))
 		if err != nil {
 			t.Fatal(err)
@@ -245,7 +261,7 @@ func TestVocabularyRefusalDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(CSVRefused)
-	if len(readers) != 2 || readers[0] != "VALUE_MAP_V2" || readers[1] != "VALUE_MAP_V2" || r.store.rev.UnrecognizedVocabulary() != name {
+	if len(readers) != 2 || readers[0] != "VALUE_MAP_V2" || readers[1] != "VALUE_MAP_V2" || !slices.Equal(r.store.rev.UnrecognizedVocabulary(), []string{name}) {
 		t.Fatal("wait or refusal", readers, r.store.rev.UnrecognizedVocabulary())
 	}
 	again := *r.cmd
@@ -256,5 +272,121 @@ func TestVocabularyRefusalDelivery(t *testing.T) {
 	run("VERIFYING")
 	if len(readers) != 3 || readers[2] != textReader || r.proposals != 1 || r.store.rev.HasProposals() || len(r.store.rev.VocabularyMisses) != 1 {
 		t.Fatal("no text variant", readers)
+	}
+}
+
+func TestEveryRefusedColumn(t *testing.T) {
+	d, items, reading := vocabularyReview(t, 3, -2)
+	first, err := BuildCSV(d, items, reading, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	known, err := first.boundProposals(d.Start.CSV)
+	if err != nil || len(known) != 2 {
+		t.Fatal("control", known, err)
+	}
+	p := d.Start.CSV.Pin
+	page := func(change func(body, refusal csvObject)) []int {
+		refusal := csvObject{"revision": first.Revision, "basisHash": first.BasisHash, "columns": []int{2, 3}}
+		body := csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "profileHash": p.ProfileHash, "vocabularyRefusal": refusal}
+		if change != nil {
+			change(body, refusal)
+		}
+		raw, _ := json.Marshal(body)
+		return first.refusedColumns(p, known, raw)
+	}
+	if got := page(nil); !slices.Equal(got, []int{2, 3}) {
+		t.Fatal(got)
+	}
+	for name, change := range map[string]func(body, refusal csvObject){
+		"absent":         func(body, _ csvObject) { delete(body, "vocabularyRefusal") },
+		"other practice": func(body, _ csvObject) { body["onboardingVersionId"] = uuid.NewString() },
+		"other file":     func(body, _ csvObject) { body["profileHash"] = "sha256:" + Digest("other") },
+		"other revision": func(_, v csvObject) { v["revision"] = first.Revision + 1 },
+		"other proposal": func(_, v csvObject) { v["basisHash"] = "sha256:" + Digest("other") },
+		"repeated":       func(_, v csvObject) { v["columns"] = []int{2, 2} },
+		"unordered":      func(_, v csvObject) { v["columns"] = []int{3, 2} },
+		"negative":       func(_, v csvObject) { v["columns"] = []int{-1, 3} },
+		"outside":        func(_, v csvObject) { v["columns"] = []int{3, 4} },
+		"no vocabulary":  func(_, v csvObject) { v["columns"] = []int{1, 3} },
+		"text":           func(_, v csvObject) { v["columns"] = []string{"2"} },
+	} {
+		if got := page(change); len(got) != 0 {
+			t.Error(name, got)
+		}
+	}
+	// One refusal, one new plan without either vocabulary.
+	prev := vocabularyAbstained(t, first, items[2].Name, "INCOMPATIBLE")
+	prev.UnrecognizedColumns = []int{2, 3}
+	if got := prev.UnrecognizedVocabulary(); !slices.Equal(got, []string{items[2].Name, items[3].Name}) {
+		t.Fatal("names", got)
+	}
+	next, err := BuildCSV(d, items, reading, prev)
+	if err != nil || next.HasProposals() || len(next.UnrecognizedColumns) != 0 || len(next.VocabularyMisses) != 2 {
+		t.Fatal("next plan", next.VocabularyMisses, next.UnrecognizedColumns, err)
+	}
+	// The column of the answer may be inconclusive while another one is not.
+	prev = vocabularyAbstained(t, first, items[2].Name, "CODELIST_ABSTENTION")
+	prev.UnrecognizedColumns = []int{3}
+	if got := prev.UnrecognizedVocabulary(); !slices.Equal(got, []string{items[3].Name}) {
+		t.Fatal("inconclusive column named", got)
+	}
+}
+
+// The refusal names one column. The practice names them all, and when it does
+// not answer the work goes on with that column alone.
+func TestRefusedColumnsDelivery(t *testing.T) {
+	for answer, misses := range map[string]int{"both": 2, "busy": 1, "previous": 1} {
+		t.Run(answer, func(t *testing.T) {
+			r := vocabularyRun(t, 3, -2)
+			first, reads, refused := r.store.items[2].Name, 0, false
+			bridge := r.c.Service.Gateway.(*tableAdoptionBridge)
+			send := bridge.execute
+			bridge.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				args := previewObject(req.Arguments)
+				switch {
+				case req.RowOperation == orchestration.RowPropose && r.store.rev.HasProposals() && !refused:
+					refused = true
+					body := `{"code":"CODELIST_ABSTAIN","next":{"action":"BLOCKED","actor":"AGENT","alternatives":[],"contract":"ouf.next-step.v1","reasonCode":"CODELIST_ABSTAIN","userMessage":"Rivedi la proposta e richiedi una nuova verifica."},"codelistSummaries":[` + abstained(first, "INCOMPATIBLE") + `]}`
+					return orchestration.GatewayResponse{Status: 422, Body: json.RawMessage(body), Problem: &orchestration.Problem{Status: 422, Code: "CODELIST_ABSTAIN"}}, nil
+				case req.CapabilityID == csvRead && refused && args["onboardingVersionId"] != nil && r.store.rev.State == CSVUncertain:
+					reads++
+					if answer == "busy" {
+						return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: "OWNER_UNAVAILABLE"}}, nil
+					}
+					p, rev := r.store.draft.Start.CSV.Pin, *r.store.rev
+					if answer == "previous" {
+						rev.BasisHash = "sha256:" + Digest("previous")
+					}
+					return liveResponse(csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "profileHash": p.ProfileHash,
+						"vocabularyRefusal": csvObject{"revision": rev.Revision, "basisHash": rev.BasisHash, "columns": []int{2, 3}}}), nil
+				}
+				return send(req)
+			}
+			if _, err := r.step(r.cmd); err != nil {
+				t.Fatal(err)
+			}
+			for n := 0; r.store.rev == nil || r.store.rev.State != CSVRefused; n++ {
+				if step, err := r.step(nil); err != nil || n > 60 {
+					t.Fatal(n, step.State, err)
+				}
+			}
+			if reads != 1 || len(r.store.rev.UnrecognizedVocabulary()) != misses {
+				t.Fatal("refusal", reads, r.store.rev.UnrecognizedVocabulary())
+			}
+			again := *r.cmd
+			again.CommandKey, again.ExpectedRevision = uuid.NewString(), r.store.draft.Revision
+			if _, err := r.step(&again); err != nil {
+				t.Fatal("next plan", err)
+			}
+			for n := 0; r.store.rev.CommandKey != again.CommandKey; n++ {
+				if step, err := r.step(nil); err != nil || n > 60 {
+					t.Fatal(n, step.State, err)
+				}
+			}
+			if rev := r.store.rev; len(rev.VocabularyMisses) != misses || rev.HasProposals() != (misses == 1) {
+				t.Fatal("next proposal", rev.VocabularyMisses)
+			}
+		})
 	}
 }

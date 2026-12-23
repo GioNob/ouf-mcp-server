@@ -125,6 +125,10 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 					input["commandKey"] = key
 					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "code": opening.Error()}, server.engine(ctx).CSVOpening(input, opening.Decision)), nil, nil
 				}
+				if errors.Is(startErr, analysis.ErrCSVDuplicate) {
+					input["commandKey"] = key
+					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "code": analysis.ErrCSVDuplicate.Error()}, server.engine(ctx).CSVOpeningDuplicate(input)), nil, nil
+				}
 				err = startErr
 				break
 			}

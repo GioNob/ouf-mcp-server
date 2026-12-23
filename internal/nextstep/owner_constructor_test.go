@@ -89,7 +89,7 @@ func init() {
 	registerOwnerProducer(Engine.CSVAssetPage, ownerProducerCase{target: "source.file.preview", run: func(e Engine) Object { return e.CSVAssetPage("asset") }})
 	registerOwnerProducer(Engine.CSVReview, ownerProducerCase{target: "source.onboarding.review.prepare", run: func(e Engine) Object {
 		e.CommandKey = func(string, Object, Object, Object) string { return "key" }
-		return e.CSVReview("analysis", analysis.CSVPin{SourceID: "source", PracticeRef: "practice"}, 3)
+		return e.CSVReview("analysis", analysis.CSVPin{SourceID: "source", PracticeRef: "practice"}, 3, 0)
 	}})
 	registerOwnerProducer(Engine.RowNext, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
 		return e.RowNext("analysis", analysis.RowProgress{Current: analysis.RowReceipt{Station: "COMPARE", Revision: 1}}, time.Time{})

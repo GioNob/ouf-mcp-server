@@ -36,7 +36,19 @@ type CSVOpeningWait struct{ orchestration.Decision }
 
 func (*CSVOpeningWait) Error() string { return "CSV_OPENING_WAIT" }
 
+// ErrCSVDuplicate stops the opening before any search: the person has already
+// published the content of this file. Nothing is saved, so the same command
+// goes on by itself once the earlier publication is withdrawn.
+var ErrCSVDuplicate = errors.New("CSV_DUPLICATE")
+
+func csvDuplicate(next json.RawMessage) bool {
+	return csvExecutionReason(next, "") == ErrCSVDuplicate.Error()
+}
+
 func openingFailure(err error, managed bool) error {
+	if errors.Is(err, ErrCSVDuplicate) {
+		return err
+	}
 	if managed {
 		// A managed API profile read has already consumed and scheduled its
 		// admission. Forward the same due time without resampling the backoff.
@@ -310,6 +322,9 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 		if !ok || json.Unmarshal(result.Body, &draft) != nil || draft.Version != 1 || draft.State != "DRAFT" || !rowOwnerNext(draft.Next) {
 			return nil, ErrProfile
 		}
+		if csvDuplicate(draft.Next) {
+			return nil, ErrCSVDuplicate
+		}
 	}
 	// The pin read is scoped by the immutable owner profile and delegation.
 	// Never allocate a replacement key on an ambiguous create.
@@ -339,6 +354,9 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 		}
 		if json.Unmarshal(actual.Body, &draft) != nil || draft.ProfileHash != pin.ProfileHash || draft.SourceID != pin.SourceID || draft.OnboardingVersionID != pin.PracticeRef || !rowOwnerNext(draft.Next) {
 			return nil, ErrConflict
+		}
+		if csvDuplicate(draft.Next) {
+			return nil, ErrCSVDuplicate
 		}
 		if manifest.CSVMissingTermsEnabled() {
 			if draft.Version < 1 || draft.LockVersion != draft.Version || draft.Revision == nil || *draft.Revision != 0 || !csvDraftState(draft.State, *draft.Revision) {

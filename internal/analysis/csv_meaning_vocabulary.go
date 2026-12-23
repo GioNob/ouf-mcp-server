@@ -1,8 +1,11 @@
 package analysis
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
+
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 // A verified negative answer about one column. It holds no value and lasts
@@ -29,41 +32,98 @@ func (r *CSVRevision) vocabularyMisses(publication string) []vocabularyMiss {
 	if json.Unmarshal(r.Basis, &basis) != nil {
 		return misses
 	}
-	for _, s := range r.CodelistSummaries {
-		if !s.unrecognized() {
-			continue
-		}
-		for n, leaf := range basis.Plan.Leaves {
-			iri, _ := leaf.Target["propertyIri"].(string)
-			m := vocabularyMiss{publication, n, iri}
-			if leaf.Field == s.Field && iri != "" && !slices.Contains(misses, m) {
-				misses = append(misses, m)
-			}
+	for n, leaf := range basis.Plan.Leaves {
+		iri, _ := leaf.Target["propertyIri"].(string)
+		m := vocabularyMiss{publication, n, iri}
+		if r.refusedVocabulary(n, leaf.Field) && iri != "" && !slices.Contains(misses, m) {
+			misses = append(misses, m)
 		}
 	}
 	return misses
 }
 
+// The refusal carries the summary of one column. The practice adds the
+// ordinals of all the columns that the same verification did not recognize.
+func (r CSVRevision) refusedVocabulary(ordinal int, field string) bool {
+	return slices.Contains(r.UnrecognizedColumns, ordinal) ||
+		slices.ContainsFunc(r.CodelistSummaries, func(s CodelistSummary) bool { return s.Field == field && s.unrecognized() })
+}
+
+// Only these reasons are a verdict on the values. Any other one, also a
+// reason that this version does not know, says nothing about the vocabulary.
 func (s CodelistSummary) unrecognized() bool {
 	reason := s.Aggregate.Reason
 	if s.V3() {
 		reason = s.ThreeClasses.Reason
 	}
-	return s.V2() && s.Status == "ABSTAINED" && reason != "STALE" && reason != "NO_EVIDENCE" && reason != "UNVERIFIED"
+	switch reason {
+	case "INCOMPATIBLE", "NO_MATCH", "NO_COMPATIBLE_SCHEME", "AMBIGUOUS_SCHEME", "INSUFFICIENT_SUPPORT", "DIVERGENT_IRIS", "LIMIT":
+		return s.V2() && s.Status == "ABSTAINED"
+	}
+	return false
 }
 
-// UnrecognizedVocabulary names the column whose first proposal was refused
-// by its own values. The next plan goes on without that vocabulary.
-func (r CSVRevision) UnrecognizedVocabulary() string {
+// UnrecognizedVocabulary names the columns whose first proposal was refused
+// by their own values, in file order. The next plan goes on without those
+// vocabularies.
+func (r CSVRevision) UnrecognizedVocabulary() (fields []string) {
 	if r.State != CSVRefused || r.MeaningOffers == nil {
-		return ""
+		return nil
 	}
-	for _, s := range r.CodelistSummaries {
-		if s.unrecognized() {
-			return s.Field
+	var basis struct{ Plan struct{ Leaves []RowLeaf } }
+	_ = json.Unmarshal(r.Basis, &basis)
+	for n, leaf := range basis.Plan.Leaves {
+		if r.refusedVocabulary(n, leaf.Field) {
+			fields = append(fields, leaf.Field)
 		}
 	}
-	return ""
+	for _, s := range r.CodelistSummaries {
+		if s.unrecognized() && !slices.Contains(fields, s.Field) {
+			fields = append(fields, s.Field) // The answer alone is enough to name it.
+		}
+	}
+	return fields
+}
+
+// readRefusedColumns asks the practice for the rest of a refusal. The answer
+// already received stands alone: a missing or different list changes nothing.
+func (c Coordinator) readRefusedColumns(ctx context.Context, i orchestration.Identity, sum string, s BatchStart, r CSVRevision, known map[string]bool) []int {
+	if r.MeaningOffers == nil {
+		return nil // Only the plan with alternatives remembers a refusal.
+	}
+	result, err := c.csvPracticeRead(ctx, i, sum, s.Epoch, s.CSV.Pin, s.CSV.ReviewMeanings())
+	if err != nil {
+		return nil
+	}
+	return r.refusedColumns(s.CSV.Pin, known, result.Body)
+}
+
+func (r CSVRevision) refusedColumns(p CSVPin, known map[string]bool, body []byte) []int {
+	var reply struct {
+		SourceID, OnboardingVersionID, ProfileHash string
+		VocabularyRefusal                          struct {
+			Revision  int64
+			BasisHash string
+			Columns   []int
+		}
+	}
+	var basis struct{ Plan struct{ Leaves []RowLeaf } }
+	if json.Unmarshal(body, &reply) != nil || json.Unmarshal(r.Basis, &basis) != nil ||
+		reply.SourceID != p.SourceID || reply.OnboardingVersionID != p.PracticeRef || reply.ProfileHash != p.ProfileHash {
+		return nil
+	}
+	refusal := reply.VocabularyRefusal
+	if refusal.Revision != r.Revision || refusal.BasisHash != r.BasisHash {
+		return nil
+	}
+	last := -1
+	for _, n := range refusal.Columns {
+		if n <= last || n >= len(basis.Plan.Leaves) || !known[basis.Plan.Leaves[n].Field] {
+			return nil
+		}
+		last = n
+	}
+	return refusal.Columns
 }
 
 // The same vocabularies on another path, or behind another property, would
