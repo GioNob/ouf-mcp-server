@@ -66,6 +66,23 @@ func TestPlainModelAttestation(t *testing.T) {
 			t.Error("accepted", name)
 		}
 	}
+	// The owner may check the same plan again under a later release.
+	before := b.Pin.Catalog.PublicationSetID
+	old := origin
+	doc := previewObject(old.Basis)
+	leaf := doc["plan"].(csvObject)["leaves"].([]any)[1].(csvObject)
+	leaf["valueMapRef"] = "urn:test:map@" + before
+	old.Basis, _ = json.Marshal(doc)
+	later := *b
+	later.Pin.Catalog.PublicationSetID = uuid.NewString()
+	leaf["valueMapRef"] = "urn:test:map@" + later.Pin.Catalog.PublicationSetID
+	next := old
+	next.Basis, _ = json.Marshal(doc)
+	raw, _ := json.Marshal(plainAnswer(t, d.AnalysisID, next, &later, "PASS"))
+	var reply rowReadReply
+	if json.Unmarshal(raw, &reply) != nil || old.verifyPlain(b, reply) != nil {
+		t.Error("later release")
+	}
 	t.Setenv(manifest.CodelistSetting, "false")
 	if _, err := read(nil); err == nil {
 		t.Error("accepted while disabled")
