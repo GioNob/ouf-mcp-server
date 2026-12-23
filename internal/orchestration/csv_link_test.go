@@ -184,3 +184,52 @@ func TestCSVSearchBoundaries(t *testing.T) {
 		}
 	}
 }
+
+type heldOwner struct{}
+
+func (*heldOwner) Execute(ctx context.Context, _ GatewayRequest, _ time.Duration) (GatewayResponse, error) {
+	<-ctx.Done()
+	return GatewayResponse{}, ctx.Err()
+}
+
+// The page's own window may cut a search. Only an owner that stays silent
+// for its whole timeout leaves a wait for the next reader.
+func TestCSVSearchWindowLeavesNoOwnerWait(t *testing.T) {
+	for _, own := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			a := &waitClockAdmission{}
+			s := Service{Auth: &fakeAuth{true}, Gateway: &heldOwner{}, Admission: a, FingerprintKey: make([]byte, 32)}
+			in := invocation()
+			in.Identity.ActorType, in.Identity.Delegation = "HUMAN", "proof"
+			ctx := WithCSVSearchRetry(t.Context())
+			if own {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, time.Second)
+				defer cancel()
+			} else {
+				in.Timeout = 3 * time.Second
+				s.Gateway = &timedOutOwner{}
+			}
+			if _, err := s.Call(ctx, in); err == nil {
+				t.Fatal("cut call accepted")
+			}
+			saved, err := s.SavedObservation(t.Context(), in.Identity, in.CapabilityID, in.OperationClass, in.Arguments)
+			if err != nil || saved.Code != "OWNER_NETWORK_INTERRUPTED" {
+				t.Fatal(saved, err)
+			}
+			gate := DecideAttempt(AttemptEvent{Operation: Resume, Result: Result{Observation: saved}})
+			if want := map[bool]AttemptAction{true: Proceed, false: Wait}[own]; gate.Action() != want {
+				t.Fatal(own, gate.Action(), saved)
+			}
+		})
+	}
+}
+
+type timedOutOwner struct{}
+
+func (*timedOutOwner) Execute(ctx context.Context, _ GatewayRequest, d time.Duration) (GatewayResponse, error) {
+	call, cancel := context.WithTimeout(ctx, d)
+	defer cancel()
+	<-call.Done()
+	return GatewayResponse{}, call.Err()
+}

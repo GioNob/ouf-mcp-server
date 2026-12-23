@@ -694,6 +694,11 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		if search.Action() == Wait {
 			observation = search.Observation()
 		}
+		if callErr != nil && ctx.Value(csvSearchRetry{}) == true && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// The caller's own window closed, not the owner. Leave no saved
+			// wait behind, or the next read would charge it as an outage.
+			observation.Due = observation.At
+		}
 	}
 	// A status read can use a public COMMAND envelope (picker handoff).
 	// Match the wait lookup without changing authorization or dispatch.
