@@ -91,6 +91,46 @@ func TestColumnMeaningIncomplete(t *testing.T) {
 	}
 }
 
+// Only five proposals travel. The person must know that others exist.
+func TestColumnMeaningMoreProposals(t *testing.T) {
+	c, s, i, ctx, b := columnRun(t, 3)
+	pub := PublishedMatch{SemanticID: "urn:test:p", RevisionID: uuid.NewString(), SemanticVersion: "1", PublicationSetID: s.draft.Start.CSV.Pin.Catalog.PublicationSetID}
+	calls := 0
+	b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if r.CapabilityID != "ouf.semantic.search.batch" {
+			var in TableAssessInput
+			_ = json.Unmarshal(r.Arguments, &in)
+			a := liveAssessment(s.draft.RowClass.ClassRef, pub.SemanticID, map[string]PublishedMatch{pub.SemanticID: pub})
+			hop := liveAssessment("urn:test:node", in.Target.Path[0], nil)
+			hop.Terms[1].Role, hop.Terms[0].Role = "LINK", "RANGE_CLASS"
+			a.Terms = []CSVTerm{a.Terms[0], hop.Terms[1], hop.Terms[0], a.Terms[1]}
+			return liveResponse(a), nil
+		}
+		calls++
+		var q columnRequest
+		_ = json.Unmarshal(r.Arguments, &q)
+		rows := make([]columnResult, len(q.Intents))
+		for n, in := range q.Intents {
+			rows[n] = columnResult{ID: in.ID, State: "PROPOSALS", Complete: true, More: n == 1}
+			for k := range 5 {
+				h := columnProposal(pub)
+				h.Path, h.Score = []string{fmt.Sprintf("urn:test:r%d", k), pub.SemanticID}, 100-k
+				rows[n].Hits = append(rows[n].Hits, h)
+			}
+		}
+		return columnReply(q, rows), nil
+	}
+	finishColumns(ctx, t, c, s, i, func(*CSVPipeline) {})
+	for n, item := range s.items {
+		if _, complete, err := s.draft.meaningChoices(item, false); err != nil || complete != (n != 1) || item.Disposition.ReasonCode != CSVMeaningRequired {
+			t.Fatal("hidden proposals", n, complete, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatal("repeated question", calls)
+	}
+}
+
 // The owner admits one assessment at a time and refuses its siblings.
 func TestColumnMeaningBusyOwner(t *testing.T) {
 	for _, delay := range []string{"", "7"} {
