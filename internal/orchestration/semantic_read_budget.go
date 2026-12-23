@@ -11,7 +11,14 @@ import (
 const SemanticReadBudgetProfile = "ouf.semantic-read-budget.v1"
 
 func IsSemanticRead(capability, operation string) bool {
-	return operation == "READ" && (capability == "ouf.semantic.search" || capability == "ouf.semantic.search.batch" || capability == "ouf.semantic.consultation.read")
+	switch capability {
+	case "ouf.semantic.search", "ouf.semantic.search.batch", "ouf.semantic.consultation.read",
+		// Checking a target reads the same local catalog as finding it. Charging
+		// it to the conversation starved both the search and the person's chat.
+		"ouf.semantic.discovery.assess", "ouf.semantic.discovery.row-classes":
+		return operation == "READ"
+	}
+	return false
 }
 
 func semanticReadWindowBudget(in AdmissionRequest) (string, Cost, error) {
