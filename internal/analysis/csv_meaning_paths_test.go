@@ -64,7 +64,7 @@ func TestCSVMeaningPauseResume(t *testing.T) {
 	}
 	d.RowClass.MeaningRetry.Due = time.Now().Add(-time.Second)
 	read()
-	if calls != 2 || d.RowClass.MeaningRetry != nil || !d.Items[0].Disposition.hasMeaning() {
+	if calls != 2 || d.RowClass.MeaningRetry != nil || d.Items[0].Disposition.ReasonCode != CSVMeaningRequired {
 		t.Fatal("no recovery", calls, d.RowClass.MeaningRetry, d.Items[0].Disposition)
 	}
 }

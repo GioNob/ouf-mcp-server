@@ -592,6 +592,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	}
 	var intent string
 	if cmd != nil {
+		if d.csvPlanPending(items) {
+			return zero, ErrConflict
+		}
 		if cmd.Action != "PROPOSE" && !(cmd.Action == manifest.CSVProposeLocal && s.CSV.allowsLocal()) || cmd.AnalysisID != s.ID || !CanonicalUUID(cmd.CommandKey) {
 			return zero, ErrInvalid
 		}

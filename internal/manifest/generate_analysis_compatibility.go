@@ -161,6 +161,15 @@ func AnalysisManifests(current string) []string {
 		{"21accb85e4fe1149ba93dbab57e5d380fb8995e1c888557d9bb2d14944c8f475", "ebba22879171cfe2694c5db013173d59a29681d4b3a21a07a5f43ff76c8308ca", "b338718abc0cfe0db47488d6427734f95df62254688b4ec674e9eda2354471ec"},
 		{"282c51f84ee937575b65c951cb71b93c8cb593defdd334c3a7c6d564f1474a97", "4db1a2b601e7b1d05d4b019bbd5a53b97678833cc63035a4c388b0e5752fe0de", "38b01402583b4181c61b95c8be73dc74f9237aa02534564bd82a9d1a2a5a3d36"},
 	}
+	// The previous missing-terms snapshots only lacked the REOPEN variant.
+	beforeReopen := [6][3]string{
+		{"dc981bac90f53ea18201314630aeaa6b804040f5d77c65099281837bdeb78762", "04ed813d1ab9df84828264579334fa8a532dd5fb433188dba3ad34109e24bb6a", "1b590c8ae3cd105f4dcc920a0bf30d7e7d97243af3e0fcba9707c788287879c7"},
+		{"567c815f53e8520aad6f42a5afb5aea6055c8c4d1efa120aa437bf661a7f4b8d", "1b0261755c34ec6eeba2987a8bf5fcc8b785347edc231a8e47eeac4efa7543e2", "962f870d7e0abe957a4fca04ea8a0b323d2fb036539ab3827991feb5c2f13116"},
+		{"6a31d5e700561cde92c4e2e929962e3de120ee0363143807447a66627a41b1c6", "ffa4e7221828c6982b76fc446d45ec1946bb820296d1c8a8f9b59cb41b0fd546", "dcdc7a48c3ea81bf75d9f328ca9d0d3768c734cda8436cd0454452ae05199a1c"},
+		{"810d47bba81420d6dbe0661d19399912dec166db2313ed06a4e597a4a4abc098", "d64f518463fe3a1f749343dc0fca6a6612d0896ebf3fb734d97d19ee73a058eb", "42ce36991c3ea4a1650f1903de7ddf762632b656cac5a327887d5b57f76c7392"},
+		{"d370e7d1f7fe52df00f691a2418f3d95f6a3e28a2afc634d4a408832a15468f1", "0ee28c0165bae0d73d09cf6da346aa27697ff10176eb990a83351d03837fda16", "116ac0f2b55367c1da1f58d5d3b2c728c6e485c01a87105fd6d8550993d27335"},
+		{"58e334950681c9edb4065afd1a7865c1220c746353d2994cdbc78e6f4e73080f", "0935bf05f27489e78d4c9cce353a30c8ae45ef4a33624fd5f011d5296f70fe13", "a76648661328fbfbb5e3d0f7ed1185c45f8a907abc96f3a801c81ca39051e8ef"},
+	}
 	// Snapshots at 368caed, in activation/local-key/missing-terms order.
 	beforeMeaning := [][3]string{
 		{"0be58047812bd36528314d0adea0f4d1d5884ac62b052a867b30684807f95499", "0d9f58d5a71d4c05bc6fcbb79fcbe401c7157f9eb4a3487f21a5f5b659d7751d", "f120e0f3b132b2b6b148b8c17eea64eb309cbb6a762747e54878d4d21270112b"},
@@ -229,7 +238,9 @@ func AnalysisManifests(current string) []string {
 				}
 				for i, sum := range batchChecksums(live) {
 					prior := beforeMeaning[offset][i]
-					source += fmt.Sprintf("\tcase %q:\n\t\treturn []string{current,%q}\n", sum, prior)
+					previous := beforeReopen[offset/2][i]
+					source += fmt.Sprintf("\tcase %q:\n\t\treturn []string{current,%q}\n", previous, prior)
+					source += fmt.Sprintf("\tcase %q:\n\t\treturn []string{current,%q,%q}\n", sum, prior, previous)
 				}
 			}
 			base = sums

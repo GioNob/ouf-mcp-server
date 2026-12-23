@@ -628,7 +628,7 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if b == nil || d.Phase != "DRAFT" || d.Reason != "" || d.AdoptionPending || !d.Start.CurrentCatalog(d.CatalogHash) || d.Start.ID != d.AnalysisID || strings.TrimSpace(r.Grain) == "" || strings.TrimSpace(r.Reason) == "" {
 		return out, ErrConflict
 	}
-	if pendingMeaning(items) {
+	if d.csvPlanPending(items) || pendingMeaning(items) {
 		return out, ErrConflict
 	}
 	local := r.hasLocalChoice()

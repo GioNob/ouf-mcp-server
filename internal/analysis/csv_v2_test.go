@@ -23,7 +23,7 @@ func fixtureMeaning(item *TableReviewItem) {
 	} else {
 		return
 	}
-	v.ReasonCode, v.Reason, v.MeaningOptions = csvLabelMatch, "Proprietà pubblicata selezionata dalla discovery.", []CSVMeaningOption{o}
+	v.ReasonCode, v.Reason, v.MeaningOptions = CSVMeaningChosen, "Proprietà pubblicata selezionata dalla discovery.", []CSVMeaningOption{o}
 }
 
 func csvFixture(t *testing.T) (TableDraft, []TableReviewItem, CSVReading) {

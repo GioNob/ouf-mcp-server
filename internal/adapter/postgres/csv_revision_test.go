@@ -237,6 +237,57 @@ func TestCSVPostgresMeaningAcrossPages(t *testing.T) {
 	}
 }
 
+func TestCSVPostgresMixedPipelineDecision(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	ctx, store, scope, sum, id, _, _, _ := csvDraftFixture(t, false, true)
+	d, items, _, err := store.CSVSnapshot(ctx, scope, id, sum)
+	if err != nil || len(items) != 3 {
+		t.Fatal(err)
+	}
+	// Reload the private checkpoint exactly as the reader would.
+	if err = json.Unmarshal([]byte(`{"Stage":8,"Columns":{"0":{"Stage":8,"Reached":4},"1":{"Stage":8,"Reached":4},"2":{"Stage":8,"Reached":5}}}`), &d.RowClass.Pipeline); err != nil {
+		t.Fatal(err)
+	}
+	cmd := analysis.TableCommand{Key: uuid.NewString(), Revision: d.Revision + 1, Action: "decide"}
+	for n := range items {
+		const name = "urn:festival:name"
+		c := &analysis.TableCandidate{TermRef: name, Path: []string{name}, TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: uuid.NewString()}}
+		action := "ADOPT"
+		if n == 2 {
+			c.Path = []string{"urn:festival:heldAt", name}
+			c.Terms = []analysis.CSVTerm{{Role: "ROW_CLASS"}, {Role: "LINK", SemanticID: c.Path[0]}, {Role: "RANGE_CLASS", SemanticID: "urn:festival:Venue"}, {Role: "COLUMN", SemanticID: name}}
+		}
+		opt := analysis.CSVMeaningOption{TermRef: name, AssessRef: c.AssessRef, CSVMeaningText: analysis.CSVMeaningText{Label: "Nome"}}
+		v := analysis.TableDisposition{Kind: "CANDIDATE", Preferred: c, ReasonCode: analysis.CSVMeaningRequired, MeaningOptions: []analysis.CSVMeaningOption{opt}}
+		if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3 where analysis_id=$1 and ordinal=$2`, id, n, v); err != nil {
+			t.Fatal(err)
+		}
+		ref := c.AssessRef
+		if n == 0 {
+			action, ref = "REOPEN", ""
+		}
+		cmd.Changes = append(cmd.Changes, analysis.TableChange{Ordinal: new(n), Action: action, AssessRef: ref, Reason: "Scelta esplicita."})
+	}
+	if err = store.SaveCSVMeanings(ctx, scope, sum, d, nil); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		receipt, err := store.ApplyTableCommand(ctx, scope, id, "", sum, cmd, time.Now())
+		if err != nil || len(receipt.Outcomes) != 3 || len(receipt.Repeated) != 0 {
+			t.Fatal(err, receipt)
+		}
+		for _, o := range receipt.Outcomes {
+			if o.Status != "RECORDED" {
+				t.Fatal(o)
+			}
+		}
+	}
+	head, items, _, err := store.CSVSnapshot(ctx, scope, id, sum)
+	if err != nil || head.RowClass.Pipeline.Stage != 5 || len(items[0].Search.RejectedMeanings) != 1 || items[0].Disposition.Kind != "OPEN" || items[1].Disposition.ReasonCode != analysis.CSVMeaningChosen || items[2].Disposition.ReasonCode != analysis.CSVMeaningChosen {
+		t.Fatal("mixed decisions did not survive replay", err)
+	}
+}
+
 func TestCSVPostgresProposalRestartAndCorrection(t *testing.T) {
 	testCSVCheckpoint(t, false)
 }

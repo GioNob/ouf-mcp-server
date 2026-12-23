@@ -342,8 +342,8 @@ func TestCSVUnverifiablePublishedPropertyIsReplacedBeforeDelivery(t *testing.T) 
 	if err != nil || step.Terms == nil || step.Terms.Unverifiable != w.key || run.proposals != 0 {
 		t.Fatal("scheda anticipata o correzione assente", step.State, run.proposals, err)
 	}
-	for range 15 {
-		step, err = run.step(nil)
+	for range 30 {
+		step, err = run.step(run.store.confirmOffers(t, 0))
 		if err != nil {
 			t.Fatal(step.State, err)
 		}
@@ -357,6 +357,41 @@ func TestCSVUnverifiablePublishedPropertyIsReplacedBeforeDelivery(t *testing.T) 
 	t.Fatal("proposta corretta non inviata", step.State)
 }
 
+// These scenarios exercise delivery after the operator has reviewed
+// each newly discovered single FIT. Submit the real offer, then resume
+// with a new command at the resulting revision.
+func (s *liveStore) confirmOffers(t *testing.T, first int) *CSVCommand {
+	t.Helper()
+	d := &s.draft
+	j := d.Terms
+	if j == nil || j.Stage != "CHANGE" || j.Reason != CSVMeaningLookup {
+		return nil
+	}
+	changed := false
+	for n := first; n < len(s.items); n++ {
+		item := &s.items[n]
+		v := item.Disposition
+		if v.ReasonCode != CSVMeaningRequired || len(v.MeaningOptions) != 1 {
+			continue
+		}
+		choice := TableChange{Ordinal: &item.Ordinal, Action: "ADOPT", AssessRef: v.MeaningOptions[0].AssessRef, Reason: "Confermato sulla fonte."}
+		selected, ok := v.ChooseMeaning(item.Search, j, choice, time.Now())
+		if !ok {
+			t.Fatal("unusable offer", item.Name)
+		}
+		item.Disposition = selected
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	d.Revision++
+	if pendingMeaning(s.items) {
+		return nil
+	}
+	return &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: j.Command.Reading}
+}
+
 // assess sends the plan and goes on, with a restart before every step, until
 // the verification of the columns is over.
 func (r *linkedRun) assess(t *testing.T, cmd *CSVCommand) CSVTerms {
@@ -367,6 +402,12 @@ func (r *linkedRun) assess(t *testing.T, cmd *CSVCommand) CSVTerms {
 		}
 	}
 	for range 160 {
+		if confirmation := r.store.confirmOffers(t, 1); confirmation != nil {
+			if _, err := r.step(confirmation); err != nil {
+				t.Fatal(err)
+			}
+			continue
+		}
 		if j := r.store.draft.Terms; j.Stage != "PIN" && j.Stage != "ASSESS" && j.Stage != "SEARCH" && j.Stage != "EXPAND" && j.Stage != "DISCOVERY" {
 			return *j
 		}
@@ -421,13 +462,15 @@ func TestCSVUnknownEvidenceBeforeCatalog(t *testing.T) {
 	}
 	d := &r.store.draft
 	r.alternateKey = "urn:l:latitudine"
+	reads := 0
 	r.catalog = func(args csvObject) []csvCatalogTerm {
+		reads++
 		term := testCSVTermDetail(r.active[r.alternateKey], "PROPERTY", "lat")
 		term.Definition.DomainRefs = []string{d.RowClass.ClassRef}
 		return []csvCatalogTerm{term}
 	}
 	j := r.assess(t, nil)
-	if j.Stage != "READY" || j.CatalogReads == 0 {
+	if j.Stage != "READY" || reads == 0 {
 		t.Fatal(j.Stage, j.Reason, r.paths)
 	}
 	if _, err := BuildCSV(*d, r.store.items, j.Command.Reading, nil); err != nil {
@@ -435,18 +478,18 @@ func TestCSVUnknownEvidenceBeforeCatalog(t *testing.T) {
 	}
 }
 
-func TestCSVLabelMatchRenewal(t *testing.T) {
+func TestCSVChosenLabelRenewal(t *testing.T) {
 	r := newLinkedRun(t, linkedWorlds()["luogo"], true)
 	d := &r.store.items[0].Disposition
 	o := CSVMeaningOption{TermRef: d.Preferred.TermRef, AssessRef: d.Preferred.AssessRef, CSVMeaningText: CSVMeaningText{Label: "Codice", Definition: "Codice del luogo"}}
-	d.ReasonCode, d.MeaningOptions = "CSV_LABEL_MATCH", []CSVMeaningOption{o}
+	d.ReasonCode, d.MeaningOptions = CSVMeaningChosen, []CSVMeaningOption{o}
 	j := r.assess(t, r.cmd)
 	if j.Stage != "READY" {
 		t.Fatal(j.Stage)
 	}
 	d = &r.store.items[0].Disposition
 	o.AssessRef = d.Preferred.AssessRef
-	if d.ReasonCode != "CSV_LABEL_MATCH" || !slices.Equal(d.MeaningOptions, []CSVMeaningOption{o}) {
+	if d.ReasonCode != CSVMeaningChosen || !slices.Equal(d.MeaningOptions, []CSVMeaningOption{o}) {
 		t.Error("lost meaning", d.MeaningOptions)
 	}
 	// Reinstall the same proofs over a disposition from an older version.
@@ -460,7 +503,7 @@ func TestCSVLabelMatchRenewal(t *testing.T) {
 	if err := j.Install(&r.store.draft, r.store.items); err != nil {
 		t.Fatal(err)
 	}
-	if len(d.MeaningOptions) != 0 || d.ReasonCode == "CSV_LABEL_MATCH" {
+	if len(d.MeaningOptions) != 0 || d.ReasonCode == CSVMeaningChosen {
 		t.Error("stale label retained")
 	}
 }

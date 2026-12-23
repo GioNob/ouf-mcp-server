@@ -136,6 +136,10 @@ func enableRowModel(s *Snapshot) error {
 				changes := props["decisions"].(object)["items"].(object)["oneOf"].([]any)
 				for _, change := range changes {
 					fields := change.(object)["properties"].(object)
+					// REOPEN rejects all paths offered for this column.
+					if CSVMissingTermsEnabled() && fields["action"].(object)["const"] == "EXCLUDE" {
+						fields["action"] = object{"enum": []string{"EXCLUDE", "REOPEN"}}
+					}
 					if fields["assessRef"] != nil || fields["intent"] != nil {
 						fields["reason"] = object{"type": "string", "minLength": 1, "maxLength": 400, "pattern": `\S`}
 					}

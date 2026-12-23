@@ -1046,6 +1046,13 @@ func runCSVLive(t *testing.T, trace termTrace) {
 					store.draft.Terms.Due = time.Time{}
 				}
 				if rev.Terms != nil && rev.Terms.Stage == "CHANGE" {
+					if domain == "Collegata" && rev.Terms.Reason == CSVMeaningLookup {
+						cmd = store.confirmOffers(t, 1)
+						if cmd == nil {
+							t.Fatal("missing linked offer")
+						}
+						continue
+					}
 					if domain == "ScadutaPoiBlocked" && rev.Terms.Reason == "CSV_TERMS_EXPIRED" {
 						items[1].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "misura non pertinente"}
 						approved = true

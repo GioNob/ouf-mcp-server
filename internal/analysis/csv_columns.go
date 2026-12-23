@@ -122,17 +122,43 @@ func (r CSVReading) chosen(name string, v TableDisposition) string {
 	return ""
 }
 
+// A named node distinguishes even two instances reached by the same
+// links. Before a plan exists, equal FIT prefixes identify one object.
+// Resolve both operands on every comparison so earlier choices in the
+// same command immediately participate.
+func (r CSVReading) propertySubject(name string, path []string) string {
+	if node := r.Fields[name].Node; node != "" {
+		return node
+	}
+	if len(path) < 2 {
+		return "record"
+	}
+	return "collegato-" + Digest(path[:len(path)-1])
+}
+
+func candidatePath(c *TableCandidate) []string {
+	if c == nil || c.Verdict != "FIT" {
+		return nil
+	}
+	return c.Path
+}
+
 // PropertyUse reports the winner and the column requiring a new choice.
 func (r CSVReading) PropertyUse(items []TableReviewItem, item TableReviewItem, term string) []CSVColumnRef {
+	return r.PropertyPathUse(items, item, term, candidatePath(item.Disposition.Preferred))
+}
+
+func (r CSVReading) PropertyPathUse(items []TableReviewItem, item TableReviewItem, term string, path []string) []CSVColumnRef {
 	if term == "" || r.Fields[item.Name].Target != nil {
 		return nil
 	}
+	node := r.propertySubject(item.Name, path)
 	for _, other := range items {
-		if propertyNode(r.Fields[other.Name].Node) != propertyNode(r.Fields[item.Name].Node) {
+		if other.Ordinal == item.Ordinal || other.Disposition.ReasonCode == CSVMeaningRequired || other.Disposition.ReasonCode == CSVMeaningLookup || other.Disposition.ReasonCode == csvLabelMatch || r.chosen(other.Name, other.Disposition) != term {
 			continue
 		}
-		if other.Ordinal != item.Ordinal && other.Disposition.ReasonCode != CSVMeaningRequired && other.Disposition.ReasonCode != CSVMeaningLookup && r.chosen(other.Name, other.Disposition) == term {
-			return propertyPair(propertyRef(other), propertyRef(item), r.Fields[other.Name].Node, r.Fields[item.Name].Node)
+		if r.propertySubject(other.Name, candidatePath(other.Disposition.Preferred)) == node {
+			return propertyPair(propertyRef(other), propertyRef(item), node, node)
 		}
 	}
 	return nil
@@ -156,7 +182,7 @@ func (d TableDraft) CSVProperties(items []TableReviewItem, prev *CSVRevision) (C
 // PropertyConflict returns the column to retain followed by the one to reopen.
 func (r CSVReading) PropertyConflict(items []TableReviewItem, n int, v TableDisposition) []CSVColumnRef {
 	item := items[n]
-	return r.PropertyUse(items, item, r.chosen(item.Name, v))
+	return r.PropertyPathUse(items, item, r.chosen(item.Name, v), candidatePath(v.Preferred))
 }
 
 // Recompute time and search limits on read, including for older journals.
@@ -209,17 +235,17 @@ func (d *TableDraft) FilterCSVProperties(items []TableReviewItem, prev *CSVRevis
 			item.EvidenceRefs = []string{}
 		}
 		self := items[item.Ordinal]
-		blocked := func(term string) bool {
-			pair := r.PropertyUse(items, self, term)
+		blocked := func(term string, c *TableCandidate) bool {
+			pair := r.PropertyPathUse(items, self, term, candidatePath(c))
 			return d.ReviewScope.BlocksProperty(pair, item.Ordinal)
 		}
 		v.Alternatives = slices.DeleteFunc(v.Alternatives, func(c TableCandidate) bool {
-			return blocked(c.TermRef)
+			return blocked(c.TermRef, &c)
 		})
 		if v.NeedsMeaning() {
-			v.MeaningOptions = slices.DeleteFunc(slices.Clone(v.MeaningOptions), func(o CSVMeaningOption) bool { return blocked(o.TermRef) })
+			v.MeaningOptions = slices.DeleteFunc(slices.Clone(v.MeaningOptions), func(o CSVMeaningOption) bool { return blocked(o.TermRef, self.Disposition.meaningCandidate(o)) })
 			if len(v.MeaningOptions) > 0 {
-				if v.Preferred != nil && blocked(v.Preferred.TermRef) {
+				if v.Preferred != nil && blocked(v.Preferred.TermRef, v.Preferred) {
 					v.Preferred, v.Publication = nil, nil
 					item.EvidenceRefs = []string{}
 				}

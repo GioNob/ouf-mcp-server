@@ -200,7 +200,7 @@ func TestCSVMeaningRefresh(t *testing.T) {
 			return []csvCatalogTerm{testCSVTermDetail(*pub, "PROPERTY", label)}, nil
 		})
 		v := page.Items[0].Disposition
-		if len(changed) != 6 || label == "nome" && (v.Kind != "PUBLISHED" || len(v.MeaningOptions) != 1) || v.MeaningOptions[0].Label != label {
+		if len(changed) != 6 || v.ReasonCode != CSVMeaningRequired || len(v.MeaningOptions) != 1 || v.MeaningOptions[0].Label != label {
 			t.Fatal(v)
 		}
 		if len(page.resolveMeanings(fail)) != 0 {
@@ -232,7 +232,7 @@ func TestCSVMeaningSearchBudget(t *testing.T) {
 	}
 }
 
-// Downstream workflow fixtures start with a verified, matching published label.
+// Downstream workflow fixtures start after the person confirms the offer.
 func matchingLabel(t *testing.T, d TableDraft, name string, disp TableDisposition, sources []TableWorkOption) TableDisposition {
 	t.Helper()
 	if !disp.NeedsMeaning() {
@@ -252,10 +252,12 @@ func matchingLabel(t *testing.T, d TableDraft, name string, disp TableDispositio
 		d.RowClass.MeaningCache = map[string]CSVMeaningText{meaningKey(*p): {Label: name}}
 	}
 	d.resolveMeanings(func(csvObject) ([]csvCatalogTerm, error) { t.Fatal("redundant catalog call"); return nil, nil })
-	if !d.Items[0].Disposition.hasMeaning() {
-		t.Fatal("label not accepted", name)
+	v := d.Items[0].Disposition
+	selected, ok := v.ChooseMeaning(TableWorkState{Sources: sources}, nil, TableChange{Action: "ADOPT", AssessRef: v.Preferred.AssessRef, Reason: "Confermato sulla fonte."}, time.Now())
+	if !ok {
+		t.Fatal("missing offer", name)
 	}
-	return d.Items[0].Disposition
+	return selected
 }
 
 func TestCSVMeaningGeneric(t *testing.T) {
@@ -348,7 +350,7 @@ func TestCSVMeaningGeneric(t *testing.T) {
 	item.Name = "codicePlesso"
 	d.Items = []TableItem{item}
 	d.RowClass.MeaningCache = map[string]CSVMeaningText{meaningKey(*p): {Label: "Codice plesso"}}
-	if len(d.resolveMeanings(search)) == 0 || calls != 1 || d.Items[0].Disposition.Kind != "PUBLISHED" {
+	if len(d.resolveMeanings(search)) == 0 || calls != 1 || d.Items[0].Disposition.ReasonCode != CSVMeaningRequired {
 		t.Fatal("matching label")
 	}
 }
@@ -373,7 +375,7 @@ func TestCSVMeaningKeepsAllFits(t *testing.T) {
 	d.Items = []TableItem{item}
 	d.RowClass.MeaningCache = map[string]CSVMeaningText{meaningKey(a): {Label: "nome di terzi"}, meaningKey(b): {Label: "nome"}}
 	d.resolveMeanings(nil)
-	if v := d.Items[0].Disposition; v.Kind != "PUBLISHED" || v.Preferred.TermRef != b.SemanticID || len(v.Alternatives) != 1 {
+	if v := d.Items[0].Disposition; v.ReasonCode != CSVMeaningRequired || v.Preferred.TermRef != b.SemanticID || len(v.MeaningOptions) != 2 || len(v.Alternatives) != 1 {
 		t.Fatal(v)
 	}
 	d.Items = []TableItem{item}
@@ -383,7 +385,7 @@ func TestCSVMeaningKeepsAllFits(t *testing.T) {
 		t.Fatal(v)
 	}
 	state := got.State.CSVReformulate(item.Name, "indirizzo", now, &TableChangeOutcome{})
-	state.RejectMeanings(d.Items[0].Disposition.MeaningOptions)
+	state.RejectMeanings(d.Items[0].Disposition)
 	col.State = state
 	job.Columns = []TableWorkItem{col}
 	state = tablePublishedResults(job, map[int][]PublishedMatch{0: {a, b}}, now)[0].State
@@ -392,7 +394,7 @@ func TestCSVMeaningKeepsAllFits(t *testing.T) {
 	d.RowClass.MeaningCache[meaningKey(b)] = CSVMeaningText{Label: "indirizzo"}
 	d.Items = []TableItem{item}
 	d.resolveMeanings(nil)
-	if v := d.Items[0].Disposition; v.ReasonCode != CSVMeaningRequired || len(v.MeaningOptions) != 1 || v.MeaningOptions[0].TermRef != b.SemanticID {
+	if v := d.Items[0].Disposition; v.ReasonCode != CSVMeaningRequired || len(v.MeaningOptions) != 0 {
 		t.Fatal("rejected meaning offered again")
 	}
 }

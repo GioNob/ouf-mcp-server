@@ -262,7 +262,7 @@ func csvPlanTerms(m RowModel, groups []CSVGroup) ([]string, map[string]string, e
 }
 
 func collectCSVTerms(d TableDraft, items []TableReviewItem, cmd CSVCommand) (*CSVTerms, error) {
-	if pendingMeaning(items) {
+	if d.csvPlanPending(items) || pendingMeaning(items) {
 		return nil, ErrConflict
 	}
 	j := newCSVTerms(cmd, d.Start.CSV.Pin, time.Now().UTC(), 0)

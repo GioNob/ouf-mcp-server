@@ -163,7 +163,7 @@ func (s *Store) ReadTableAssessmentTarget(ctx context.Context, scope analysis.Sc
 		if previous != nil {
 			draft.ReviewScope = previous.TableScope()
 		}
-		if pair := r.PropertyUse(items, items[ordinal], term); draft.ReviewScope.BlocksProperty(pair, ordinal) {
+		if pair := r.PropertyPathUse(items, items[ordinal], term, in.Target.Path); draft.ReviewScope.BlocksProperty(pair, ordinal) {
 			draft.CSVRepeated = pair
 		}
 	}

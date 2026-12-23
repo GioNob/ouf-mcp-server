@@ -243,11 +243,11 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 	draft.Items, err = pgx.CollectRows(rows, scanItem)
 	if err == nil && draft.Start.CSV != nil && draft.Phase == "DRAFT" && limit > 0 && len(draft.Items) < draft.Counts.Total {
 		// Decision scope is the revision, independent of the display cursor.
-		// Fetch whole dispositions, including the FITs needed for consultation.
+		// Consult unfinished labels before returning further ready offers.
 		rows, err = tx.Query(ctx, itemSQL+` and (ordinal<=$2 or ordinal>$3)
-		 and (disposition->>'reasonCode' in ($4,$5) or
+		 and (disposition->>'reasonCode' in ($4,$5,'CSV_LABEL_MATCH') or
 		      (disposition->>'reasonCode'=$6 and not (disposition ? 'meaningOptions')))
-		 order by ordinal limit $7`, draft.AnalysisID, after, after+limit, analysis.CSVMeaningRequired, analysis.CSVMeaningLookup, analysis.CSVMeaningChosen, analysis.BatchMaxItems)
+		 order by (disposition->>'reasonCode'=$4),ordinal limit $7`, draft.AnalysisID, after, after+limit, analysis.CSVMeaningRequired, analysis.CSVMeaningLookup, analysis.CSVMeaningChosen, analysis.BatchMaxItems)
 		if err != nil {
 			return draft, err
 		}
@@ -699,7 +699,7 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 					state.SearchDomain = draft.LinkedSearchClass(name)
 				}
 				if meaning && outcome.Status == "RECORDED" {
-					state.RejectMeanings(disposition.MeaningOptions)
+					state.RejectMeanings(disposition)
 				}
 			} else if !state.CanReformulate(c.Intent, now) {
 				outcome.Status, outcome.ReasonCode = "REJECTED", "TABLE_REFORMULATION_UNAVAILABLE"

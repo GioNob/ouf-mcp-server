@@ -179,7 +179,7 @@ func (j *CSVTerms) tryLinked(d TableDraft, items []TableReviewItem, options []Ta
 			return err
 		}
 		j.Tried++
-		if err == nil && fit && !j.occupied(j.Command.Reading, items, items[j.Index], fresh.TermRef) {
+		if err == nil && fit && !rejectedMeaning(items[j.Index].Search.RejectedMeanings, fresh.TermRef, fresh.Path) && !j.occupied(j.Command.Reading, items, items[j.Index], fresh.TermRef) {
 			j.Fits = append(j.Fits, fresh)
 		}
 		if j.Tried < len(options) {

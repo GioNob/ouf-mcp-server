@@ -238,3 +238,36 @@ func TestCSVMeaningPagesWithConfirmedAbsence(t *testing.T) {
 	}
 	t.Fatal("plan never offered")
 }
+
+func TestCSVReopenEnvelope(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	s, _, _, store := csvSearchFixture(t)
+	reject := nextstep.Object{"ordinal": 0, "action": "REOPEN", "reason": "Non è il titolo del volume."}
+	adopt := nextstep.Object{"ordinal": 1, "action": "ADOPT", "assessRef": "urn:proof", "reason": "È il nome del curatore."}
+	args := nextstep.Object{"analysisId": store.draft.AnalysisID, "batchId": uuid.NewString(), "expectedRevision": 3, "commandKey": uuid.NewString(), "decisions": []any{reject, adopt}}
+	check := func(want bool) {
+		t.Helper()
+		raw, _ := json.Marshal(args)
+		var input nextstep.Object
+		if err := json.Unmarshal(raw, &input); err != nil {
+			t.Fatal(err)
+		}
+		if validBatchDecisionEnvelope(input, raw) != want {
+			t.Errorf("envelope, want %v for %v", want, reject)
+		}
+		if s.valid("source.analysis.decide", input) != want {
+			t.Errorf("tool schema, want %v for %v", want, reject)
+		}
+	}
+	check(true)
+	reject["assessRef"] = "urn:proof"
+	check(false)
+	delete(reject, "assessRef")
+	reject["reason"] = " "
+	check(false)
+	delete(reject, "reason")
+	check(false)
+	delete(reject, "ordinal")
+	reject["reason"] = "Rifiuto"
+	check(false)
+}

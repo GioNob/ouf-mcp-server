@@ -45,6 +45,13 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 	if p.Retry.Stop != "" || now.Before(p.Retry.Due) {
 		return false, nil
 	}
+	// The page and the work queue have independent bounds. Use the
+	// revision-fenced snapshot to finish lookups outside the visible page.
+	if batch := lookupBatch(items); len(batch) > 0 {
+		d.Items = batch
+		updated, err := c.CheckCSVMeanings(ctx, i, sum, d)
+		return updated.Revision != d.Revision, err
+	}
 	dirty := false
 	for n, item := range items {
 		if item.Ordinal != n {
@@ -53,9 +60,6 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 		v := item.Disposition
 		if v.Kind == "EXCLUDE" || v.Kind == "NATIVE_KEY" || v.ReasonCode == CSVMeaningChosen || v.Kind == "CODELIST" || !item.Search.PublishedSearch {
 			continue
-		}
-		if v.NeedsMeaning() && v.ReasonCode != CSVMeaningRequired {
-			return false, nil
 		}
 		intent := csvIntent(item)
 		if intent == "" {
@@ -140,13 +144,24 @@ func (p *CSVPipeline) step(ctx context.Context, w BatchWorker, i orchestration.I
 	search := func(a csvObject) ([]csvCatalogTerm, error) {
 		return w.csvSearchCatalog(ctx, i, sum, d, a, "")
 	}
+	// Stage five has a barrier between collecting headings and following
+	// their links. Save each seed with its own charged frontier.
+	seedOnly := false
+	if p.Stage <= 5 {
+		for _, s := range p.Columns {
+			if s.Stage == 5 && s.Frontier == nil && (j.Frontier == nil || j.Frontier.Seed == 0) {
+				seedOnly = true
+				break
+			}
+		}
+	}
 	for n, item := range items {
 		s := p.Columns[n]
 		if item.Disposition.Kind == "EXCLUDE" || item.Disposition.ReasonCode == CSVMeaningChosen {
 			delete(p.Columns, n)
 			continue
 		}
-		if s == nil || s.Stage == 8 {
+		if s == nil || s.Stage == 8 || seedOnly && s.Frontier != nil {
 			continue
 		}
 		if s.Stage == 6 {
@@ -172,7 +187,7 @@ func (p *CSVPipeline) step(ctx context.Context, w BatchWorker, i orchestration.I
 		}
 		p.Stage = s.Stage
 		if j.Frontier == nil {
-			if s.Stage == 5 {
+			if s.Stage == 5 && s.Frontier == nil {
 				p.startColumn(d, item)
 			} else {
 				j.Index = n
@@ -182,7 +197,9 @@ func (p *CSVPipeline) step(ctx context.Context, w BatchWorker, i orchestration.I
 				}
 				j.Frontier.Relations = p.Relations
 				j.Stage = "ASSESS"
-				p.national(items)
+				if s.Stage == 7 {
+					p.national(items)
+				}
 			}
 		}
 		f := j.Frontier
@@ -231,6 +248,10 @@ func (p *CSVPipeline) step(ctx context.Context, w BatchWorker, i orchestration.I
 		}
 		if err == nil {
 			j.worked(f, time.Since(start))
+			if seedOnly {
+				s.Frontier, j.Frontier = f, nil
+				f.Relations = nil
+			}
 			if f.Relations != nil {
 				p.Relations = f.Relations
 			}

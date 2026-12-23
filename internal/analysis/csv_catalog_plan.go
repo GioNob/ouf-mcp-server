@@ -214,7 +214,7 @@ func (j *CSVTerms) catalogAssessStep(d TableDraft, items []TableReviewItem, asse
 		if j.CatalogChecks == csvCatalogCheckLimit && f.Checked < len(f.Options) {
 			f.Truncated = true
 		}
-		if fit && fresh.Group == nil && fresh.Codelist == nil && !j.refuses(fresh) && !j.occupied(plan.Reading, items, item, fresh.TermRef) {
+		if fit && fresh.Group == nil && fresh.Codelist == nil && !rejectedMeaning(item.Search.RejectedMeanings, fresh.TermRef, fresh.Path) && !j.refuses(fresh) && !j.occupied(plan.Reading, items, item, fresh.TermRef) {
 			plan.Candidate = fresh
 			plan.Path = option.Path
 			plan.Reading = CSVReading{}
@@ -370,7 +370,7 @@ func (j *CSVTerms) ApplyCatalogChoice(ordinal int, ref, selection string, column
 				if j.Chosen == nil {
 					j.Chosen = map[int]string{}
 				}
-				j.Chosen[ordinal] = meaningVersion(p)
+				j.Chosen[ordinal] = meaningVersion(p, fit.Candidate.Path)
 			}
 			j.transitionTerms(acceptCatalogChoice)
 			if ordinal >= 0 && ordinal < len(columns) {

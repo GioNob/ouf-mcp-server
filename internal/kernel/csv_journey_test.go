@@ -200,8 +200,6 @@ type journeyTable struct {
 // newJourney prepares a table in its draft, with the assessments returned by
 // the worker. size replaces the table with a code and that many columns.
 func newJourney(t *testing.T, published string, size int) journeyTable {
-	type obj = nextstep.Object
-	const root = "urn:specimen:Sede"
 	// A code without a property, two telephones, leading zeros, one personal
 	// column, one empty column and three without a property.
 	columns := []journeyColumn{
@@ -218,6 +216,12 @@ func newJourney(t *testing.T, published string, size int) journeyTable {
 			columns = append(columns, c)
 		}
 	}
+	return journeyWithColumns(t, published, columns)
+}
+
+func journeyWithColumns(t *testing.T, published string, columns []journeyColumn) journeyTable {
+	type obj = nextstep.Object
+	const root = "urn:specimen:Sede"
 	data, err := os.ReadFile("../../contracts/ouf.row-model.v2/esempi/liste.json")
 	if err != nil {
 		t.Fatal(err)
@@ -321,7 +325,7 @@ func newJourney(t *testing.T, published string, size int) journeyTable {
 			}
 			item.Disposition.Preferred = &analysis.TableCandidate{TermRef: iri, SubjectRef: root, Path: []string{iri}, Transform: analysis.TableTransform{ID: "IDENTITY", Version: 1, Args: json.RawMessage(`{}`)}, TableAssessment: assess(iri), Origin: origin,
 				AssessmentBinding: analysis.TableAssessmentBinding{ProfileDigest: strings.TrimPrefix(pin.ProfileHash, "sha256:"), CatalogHash: catalog, RowClassRef: root, AuthorizationGeneration: start.Mandate.Generation}}
-			item.Disposition.ReasonCode, item.Disposition.Reason = "CSV_LABEL_MATCH", "Etichetta verificata."
+			item.Disposition.ReasonCode, item.Disposition.Reason = analysis.CSVMeaningChosen, "Etichetta verificata."
 			item.Disposition.MeaningOptions = []analysis.CSVMeaningOption{{TermRef: iri, AssessRef: item.Disposition.Preferred.AssessRef, CSVMeaningText: analysis.CSVMeaningText{Label: item.Name}}}
 		}
 		store.items = append(store.items, item)

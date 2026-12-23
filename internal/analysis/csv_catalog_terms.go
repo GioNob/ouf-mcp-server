@@ -258,17 +258,37 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 			if !t.literal() || t.SemanticID == j.Unverifiable || searchState.excludesCSVTerm(t.SemanticID) {
 				continue
 			}
-			if !slices.ContainsFunc(f.Seeds, func(prop csvCatalogTerm) bool { return prop.SemanticID == t.SemanticID }) {
-				f.Seeds = append(f.Seeds, t)
-			}
-			for _, target := range t.Definition.DomainRefs {
-				if ValidCSVClassIRI(target) && target != f.Root && !slices.Contains(f.Targets, target) {
-					f.Targets = append(f.Targets, target)
-				}
-			}
+			f.addSeed(t)
 		}
 		return nil
 	}
+	return j.expandCatalog(searchState, search)
+}
+
+const owlThing = "http://www.w3.org/2002/07/owl#Thing"
+
+func (f *csvCatalogFrontier) addSeed(t csvCatalogTerm) {
+	if slices.ContainsFunc(f.Seeds, func(prop csvCatalogTerm) bool { return prop.SemanticID == t.SemanticID }) {
+		return
+	}
+	f.Seeds = append(f.Seeds, t)
+	for _, target := range t.Definition.DomainRefs {
+		if ValidCSVClassIRI(target) && target != owlThing && target != f.Root && !slices.Contains(f.Targets, target) {
+			f.Targets = append(f.Targets, target)
+		}
+	}
+}
+
+// Unconstrained hits need a compatible subject. Domain-filtered pages
+// already carry Semantic's decision, including applicableVia.
+func (f *csvCatalogFrontier) applies(t csvCatalogTerm, class string) bool {
+	return slices.ContainsFunc(t.Definition.DomainRefs, func(d string) bool {
+		return d == class || d == owlThing || slices.Contains(f.Ancestors[class], d)
+	})
+}
+
+func (j *CSVTerms) expandCatalog(searchState TableWorkState, search func(csvObject) ([]csvCatalogTerm, error)) error {
+	f := j.Frontier
 	if f.Head >= len(f.Queue) {
 		j.orderCatalogOptions()
 		j.transitionTerms(assessCatalog)
@@ -281,7 +301,7 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 	if f.Probe == 0 {
 		leaf := f.Destination == "" || f.Destination == current.Class
 		f.Probes = nil
-		if leaf && (f.Direct || len(current.Hops) > 0) {
+		if leaf && (f.Direct || len(current.Hops) > 0) && (!f.Shared || len(f.Seeds) > 0) {
 			queries := f.Queries
 			if len(current.Hops) > 0 {
 				queries = slices.Concat(queries, f.LeafQueries)
@@ -290,31 +310,29 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 				f.Probes = append(f.Probes, csvCatalogProbe{Query: q, Type: "PROPERTY", Domain: current.Class})
 			}
 		}
-		if !f.Direct && len(current.Hops) < j.CatalogDepth {
+		if !f.Direct && (len(current.Hops) < j.CatalogDepth || f.Shared) {
 			// Domain compatibility is a filter, not a textual match. A
 			// relation may mention the intent but not the subject IRI.
-			for _, q := range f.Queries {
-				f.Probes = append(f.Probes, csvCatalogProbe{Query: q, Domain: current.Class})
+			if !f.Shared {
+				for _, q := range f.Queries {
+					f.Probes = append(f.Probes, csvCatalogProbe{Query: q, Domain: current.Class})
+				}
 			}
-			if !targeted {
+			if !targeted || f.Shared {
 				f.Probes = append(f.Probes, csvCatalogProbe{Query: csvCatalogQuery(current.Class), Domain: current.Class})
 				for _, via := range f.Ancestors[current.Class] {
 					f.Probes = append(f.Probes, csvCatalogProbe{Query: csvCatalogQuery(via), Domain: current.Class})
 				}
 			}
 			for _, target := range f.Targets {
-				if !current.contains(f.Root, target) {
+				if len(current.Hops) < j.CatalogDepth && !current.contains(f.Root, target) {
 					f.Probes = append(f.Probes, csvCatalogProbe{Query: csvCatalogQuery(target), Domain: current.Class, Range: target})
 				}
 			}
 		}
 	}
 	if f.Probe >= len(f.Probes) {
-		if !f.Direct && len(current.Hops) < j.CatalogDepth {
-			j.noteCatalogGaps(current)
-		}
-		f.Head++
-		f.Probe = 0
+		j.finishDomain(current)
 		return nil
 	}
 	probe := f.Probes[f.Probe]
@@ -339,33 +357,78 @@ func (j *CSVTerms) catalogSearchStep(d TableDraft, item TableReviewItem, search 
 				}
 			}
 		}
-		if probe.Type == "PROPERTY" && term.literal() && !term.relation() {
+		if term.literal() && !term.relation() && (probe.Type == "PROPERTY" || f.Shared && len(current.Hops) > 0 && (f.seedLink(current) || term.meaning().matches(f.Queries[0], f.Column))) {
 			pub := term.publication()
 			j.addCatalogOption(current.Hops, TableWorkOption{TermRef: pub.SemanticID, Publication: &pub}, n+f.Probe*csvCatalogPage)
 		} else if probe.Type == "" && term.relation() {
-			ranges := term.Definition.RangeRefs
-			if probe.Range != "" {
-				// Semantic has proved this destination compatible, including
-				// descendants of the declared range.
-				ranges = []string{probe.Range}
-			}
-			for _, target := range ranges {
-				if !ValidCSVClassIRI(target) || current.contains(f.Root, target) || slices.ContainsFunc(current.Hops, func(h csvCatalogHop) bool { return h.Relation == term.SemanticID }) {
-					continue
-				}
-				hops := append(slices.Clone(current.Hops), csvCatalogHop{term.SemanticID, target})
-				if !slices.ContainsFunc(f.Queue, func(path csvCatalogPath) bool { return slices.Equal(path.Hops, hops) }) {
-					if len(f.Queue) == csvCatalogPathLimit {
-						f.Truncated = true
-						break
-					}
-					f.Queue = append(f.Queue, csvCatalogPath{Class: target, Hops: hops})
-				}
-			}
+			j.follow(current, term, probe.Range)
 		}
 	}
 	f.Probe++
+	if f.Shared && f.Probe == len(f.Probes) {
+		j.finishDomain(current)
+	}
 	return nil
+}
+
+func (f *csvCatalogFrontier) seedLink(current csvCatalogPath) bool {
+	return slices.ContainsFunc(f.Seeds, func(t csvCatalogTerm) bool {
+		return t.relation() && t.SemanticID == current.Hops[len(current.Hops)-1].Relation
+	})
+}
+
+func (j *CSVTerms) finishDomain(current csvCatalogPath) {
+	f := j.Frontier
+	if f.Shared && len(current.Hops) > 0 {
+		for _, t := range f.Seeds {
+			if !t.relation() && f.applies(t, current.Class) {
+				pub := t.publication()
+				j.addCatalogOption(current.Hops, TableWorkOption{TermRef: t.SemanticID, Publication: &pub}, 0)
+			}
+		}
+	}
+	if !f.Direct && len(current.Hops) < j.CatalogDepth {
+		// Only missing named leaf domains need a national bridge.
+		seeds := f.Seeds
+		if f.Shared {
+			f.Seeds = slices.DeleteFunc(slices.Clone(seeds), func(t csvCatalogTerm) bool {
+				return t.relation() || slices.Contains(t.Definition.DomainRefs, owlThing)
+			})
+		}
+		j.noteCatalogGaps(current)
+		f.Seeds = seeds
+	}
+	f.Head++
+	f.Probe = 0
+	if f.Shared && f.Head == len(f.Queue) {
+		j.orderCatalogOptions()
+	}
+}
+
+func (j *CSVTerms) follow(current csvCatalogPath, term csvCatalogTerm, requested string) {
+	f := j.Frontier
+	if len(current.Hops) >= j.CatalogDepth {
+		return
+	}
+	ranges := term.Definition.RangeRefs
+	if requested != "" {
+		// Semantic has proved this destination compatible, including
+		// descendants of the declared range.
+		ranges = []string{requested}
+	}
+	for _, target := range ranges {
+		if !ValidCSVClassIRI(target) || current.contains(f.Root, target) || slices.ContainsFunc(current.Hops, func(h csvCatalogHop) bool { return h.Relation == term.SemanticID }) {
+			continue
+		}
+		hops := append(slices.Clone(current.Hops), csvCatalogHop{term.SemanticID, target})
+		if !slices.ContainsFunc(f.Queue, func(path csvCatalogPath) bool { return slices.Equal(path.Hops, hops) }) {
+			if len(f.Queue) == csvCatalogPathLimit {
+				f.Truncated = true
+				break
+			}
+			f.Queue = append(f.Queue, csvCatalogPath{Class: target, Hops: hops})
+		}
+	}
 }
 
 func (j *CSVTerms) readCatalog(probe csvCatalogProbe, search func(csvObject) ([]csvCatalogTerm, error)) ([]csvCatalogTerm, error) {

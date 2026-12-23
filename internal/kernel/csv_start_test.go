@@ -179,7 +179,7 @@ func fixtureCSVProperty(name string, p *analysis.PublishedMatch, c *analysis.Tab
 	if c != nil {
 		o.AssessRef = c.AssessRef
 	}
-	return analysis.TableDisposition{Kind: "PUBLISHED", Publication: p, Preferred: c, ReasonCode: "CSV_LABEL_MATCH", Reason: "Etichetta verificata.", MeaningOptions: []analysis.CSVMeaningOption{o}}
+	return analysis.TableDisposition{Kind: "PUBLISHED", Publication: p, Preferred: c, ReasonCode: analysis.CSVMeaningChosen, Reason: "Etichetta verificata.", MeaningOptions: []analysis.CSVMeaningOption{o}}
 }
 
 func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {

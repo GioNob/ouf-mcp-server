@@ -76,6 +76,12 @@ func validBatchDecisionEnvelope(args nextstep.Object, raw []byte) bool {
 			}
 		case "REFORMULATE":
 			fields = []string{"intent", "reason"}
+		case "REOPEN":
+			reason, _ := item["reason"].(string)
+			if strings.TrimSpace(reason) == "" || utf8.RuneCountInString(reason) > 400 || strings.ContainsRune(reason, 0) {
+				return false
+			}
+			fields = []string{"reason"}
 		case "EXCLUDE":
 			fields = []string{"reason"}
 		case "PROPOSE":
@@ -141,7 +147,8 @@ func (s *workflowServer) decideAnalysisBatch(ctx context.Context, c analysis.Coo
 	if start.Row != nil && input["rowAction"] != nil {
 		return s.rowStation(ctx, c, i, start, input, false)
 	}
-	if start.Row != nil || input["rowAction"] != nil {
+	decisions, _ := input["decisions"].([]any)
+	if start.Row != nil || input["rowAction"] != nil || start.CSV == nil && slices.ContainsFunc(decisions, func(raw any) bool { return raw.(nextstep.Object)["action"] == "REOPEN" }) {
 		return batchReadFailure(id, analysis.ErrScope)
 	}
 	if start.TableDiscoveryVersion == 1 {

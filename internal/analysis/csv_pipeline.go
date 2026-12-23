@@ -92,6 +92,7 @@ type CSVPipeline struct {
 	Journal       CSVTerms
 	Columns       map[int]*csvColumnSearch
 	Relations     map[string][]BatchCandidate
+	Links         []csvCatalogTerm `json:",omitempty"`
 	Retry         CSVMeaningRetry
 	Dispatch      []int `json:"-"`
 }
@@ -115,7 +116,7 @@ func (p *CSVPipeline) Reject(n int, state *TableWorkState, v TableDisposition) b
 	if s == nil || s.Stage != 8 || len(v.MeaningOptions) == 0 {
 		return false
 	}
-	state.RejectMeanings(v.MeaningOptions)
+	state.RejectMeanings(v)
 	s.Fits = nil
 	s.Cause = "Proposte rifiutate"
 	switch s.Reached {
@@ -180,7 +181,7 @@ func (s *csvColumnSearch) direct(d TableDraft, item TableReviewItem) bool {
 	}
 	precise := false
 	for _, c := range append([]TableCandidate{*v.Preferred}, v.Alternatives...) {
-		if c.Verdict != "FIT" || len(c.Path) != 1 || slices.Contains(item.Search.RejectedMeanings, c.TermRef) || item.Search.excludesCSVTerm(c.TermRef) {
+		if c.Verdict != "FIT" || len(c.Path) != 1 || rejectedMeaning(item.Search.RejectedMeanings, c.TermRef, c.Path) || item.Search.excludesCSVTerm(c.TermRef) {
 			continue
 		}
 		pub := d.Start.CSV.OriginalProperty(c, item.Search.Sources)
@@ -242,76 +243,47 @@ func (s *csvColumnSearch) disposition(item TableReviewItem) TableDisposition {
 	return v
 }
 
-// A domain page is independent of the heading and of the path used to
-// reach the class. The only heading-specific read is the unconstrained seed.
+// Gather matching links before expanding any column. A relationship
+// found by one heading can lead to another heading's property.
 func (p *CSVPipeline) local(item TableReviewItem, search func(csvObject) ([]csvCatalogTerm, error)) error {
 	j := &p.Journal
 	f := j.Frontier
 	s := p.Columns[item.Ordinal]
 	if f.Seed == 0 {
-		terms, err := j.readCatalog(csvCatalogProbe{Query: s.Intent, Type: "PROPERTY"}, search)
+		terms, err := j.readCatalog(csvCatalogProbe{Query: s.Intent}, search)
 		if err != nil {
 			return err
 		}
 		for _, t := range terms {
-			if !t.literal() || t.relation() || item.Search.excludesCSVTerm(t.SemanticID) || slices.Contains(item.Search.RejectedMeanings, t.SemanticID) {
+			if (!t.literal() && !t.relation()) || item.Search.excludesCSVTerm(t.SemanticID) {
 				continue
 			}
 			if !t.reviewable() {
 				s.Cause = "Significato non leggibile"
 				continue
 			}
-			f.Seeds = append(f.Seeds, t)
 			j.rememberCatalogTerm(t)
+			f.addSeed(t)
+			if t.relation() && !slices.ContainsFunc(p.Links, func(link csvCatalogTerm) bool { return link.SemanticID == t.SemanticID }) {
+				if len(p.Links) >= csvCatalogPathLimit {
+					f.Truncated = true
+					continue
+				}
+				p.Links = append(p.Links, t)
+			}
 		}
 		f.Seed++
 		return nil
 	}
-	if f.Head >= len(f.Queue) {
-		return nil
-	}
-	path := f.Queue[f.Head]
-	terms, err := j.readCatalog(csvCatalogProbe{Query: csvCatalogQuery(path.Class), Domain: path.Class}, search)
-	if err != nil {
-		return err
-	}
-	f.Head++
-	for _, t := range terms {
-		if !t.reviewable() || item.Search.excludesCSVTerm(t.SemanticID) {
-			continue
-		}
-		j.rememberCatalogTerm(t)
-		if t.relation() && len(path.Hops) < j.CatalogDepth {
-			for _, target := range t.Definition.RangeRefs {
-				if !ValidCSVClassIRI(target) || path.contains(f.Root, target) {
-					continue
-				}
-				hops := append(slices.Clone(path.Hops), csvCatalogHop{t.SemanticID, target})
-				if len(f.Queue) >= csvCatalogPathLimit {
-					f.Truncated = true
-					break
-				}
-				if !slices.ContainsFunc(f.Queue, func(q csvCatalogPath) bool { return slices.Equal(q.Hops, hops) }) {
-					f.Queue = append(f.Queue, csvCatalogPath{Class: target, Hops: hops})
-				}
-			}
-		} else if len(path.Hops) > 0 && t.literal() && !t.relation() && t.meaning().matches(s.Intent, item.Name) && !slices.Contains(item.Search.RejectedMeanings, t.SemanticID) {
-			pub := t.publication()
-			j.addCatalogOption(path.Hops, TableWorkOption{TermRef: t.SemanticID, Publication: &pub}, 0)
-		}
-	}
-	if len(path.Hops) > 0 {
-		for _, t := range f.Seeds {
-			if slices.Contains(t.Definition.DomainRefs, path.Class) {
-				pub := t.publication()
-				j.addCatalogOption(path.Hops, TableWorkOption{TermRef: t.SemanticID, Publication: &pub}, 0)
+	if f.Head < len(f.Queue) && f.Probe == 0 {
+		current := f.Queue[f.Head]
+		for _, link := range p.Links {
+			if f.applies(link, current.Class) && !item.Search.excludesCSVTerm(link.SemanticID) {
+				j.follow(current, link, "")
 			}
 		}
 	}
-	if len(path.Hops) < j.CatalogDepth {
-		j.noteCatalogGaps(path)
-	}
-	return nil
+	return j.expandCatalog(item.Search, search)
 }
 
 func (p *CSVPipeline) startColumn(d TableDraft, item TableReviewItem) {
@@ -328,6 +300,8 @@ func (p *CSVPipeline) startColumn(d TableDraft, item TableReviewItem) {
 	}
 	f := j.Frontier
 	f.Shared, f.Relations = true, p.Relations
+	f.Direct = false
+	f.Queries = []string{p.Columns[item.Ordinal].Intent}
 }
 
 func (p *CSVPipeline) national(items []TableReviewItem) {
@@ -340,7 +314,7 @@ func (p *CSVPipeline) national(items []TableReviewItem) {
 	// Discovery does not expose ranges. Only a complete Semantic receipt
 	// may supply a missing class, never the label or an inferred IRI.
 	for _, src := range item.Search.Sources {
-		if src.RequestID == "" || src.Meaning == nil || slices.Contains(item.Search.RejectedMeanings, src.TermRef) || item.Search.excludesCSVTerm(src.TermRef) {
+		if src.RequestID == "" || src.Meaning == nil || item.Search.excludesCSVTerm(src.TermRef) {
 			continue
 		}
 		j.CatalogLabels[src.TermRef] = src.Meaning.Label
@@ -366,7 +340,7 @@ edges:
 					continue
 				}
 				for _, leaf := range item.Search.Sources {
-					if leaf.RequestID != "" && leaf.Meaning != nil && leaf.TermRef != edge.TermRef && !item.Search.excludesCSVTerm(leaf.TermRef) && !slices.Contains(item.Search.RejectedMeanings, leaf.TermRef) {
+					if leaf.RequestID != "" && leaf.Meaning != nil && leaf.TermRef != edge.TermRef && !item.Search.excludesCSVTerm(leaf.TermRef) {
 						j.addCatalogOption(append(slices.Clone(q.Hops), csvCatalogHop{Relation: edge.TermRef}), leaf, 1)
 					}
 				}
@@ -377,7 +351,7 @@ edges:
 	// local search. Ask for relationships with the same intent once on
 	// the root. Resolve their ranges exclusively from the FIT.
 	for _, leaf := range item.Search.Sources {
-		if leaf.RequestID == "" || leaf.Meaning == nil || item.Search.excludesCSVTerm(leaf.TermRef) || slices.Contains(item.Search.RejectedMeanings, leaf.TermRef) {
+		if leaf.RequestID == "" || leaf.Meaning == nil || item.Search.excludesCSVTerm(leaf.TermRef) {
 			continue
 		}
 		if len(f.Gaps) >= csvCatalogPathLimit {
@@ -388,7 +362,7 @@ edges:
 	}
 	j.relationHints(items)
 	f.Options = slices.DeleteFunc(f.Options, func(o csvCatalogOption) bool {
-		return slices.Contains(item.Search.RejectedMeanings, o.Property.TermRef) || item.Search.excludesCSVTerm(o.Property.TermRef)
+		return item.Search.excludesCSVTerm(o.Property.TermRef)
 	})
 	j.orderCatalogOptions()
 }
@@ -410,6 +384,10 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 		target.Path = append(target.Path, h.Relation)
 	}
 	target.Path = append(target.Path, src.TermRef)
+	if rejectedMeaning(item.Search.RejectedMeanings, src.TermRef, target.Path) {
+		f.Checked++
+		return nil
+	}
 	ref := tableWorkCandidateRef(src)
 	if src.Publication != nil {
 		ref.TermRef = src.Publication.RevisionID
@@ -435,7 +413,7 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 		if relation.Role != "LINK" || relation.SemanticID != h.Relation || cl.Role != "RANGE_CLASS" || h.Class != "" && cl.SemanticID != h.Class || item.Search.excludesCSVTerm(cl.SemanticID) || item.Search.excludesCSVTerm(h.Relation) {
 			return nil
 		}
-		if !ValidCSVClassIRI(cl.SemanticID) || cl.SemanticID == f.Root || slices.Contains(item.Search.RejectedMeanings, src.TermRef) {
+		if !ValidCSVClassIRI(cl.SemanticID) || cl.SemanticID == f.Root {
 			return nil
 		}
 		opt.Path[n].Class = cl.SemanticID
