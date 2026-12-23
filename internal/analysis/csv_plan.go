@@ -212,7 +212,7 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 		return r.accessAdvance(next)
 	}
 	if r.MeaningOffers != nil {
-		if Digest(r.Meaning) != Digest(next.Meaning) {
+		if !r.sameMeaning(next) {
 			return false
 		}
 		if r.Receipt != "" && next.Receipt != r.Receipt {

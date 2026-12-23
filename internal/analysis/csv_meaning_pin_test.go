@@ -3,6 +3,8 @@ package analysis
 import (
 	"encoding/json"
 	"errors"
+	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +20,8 @@ type cardOwner struct {
 	pin     csvObject
 	page    csvObject
 	verdict csvObject
+	// The basis and the offers of the last command, as the owner reads them.
+	proposal csvObject
 }
 
 func newCardOwner(t *testing.T, vocabulary bool) *cardOwner {
@@ -77,6 +81,12 @@ func newCardOwner(t *testing.T, vocabulary bool) *cardOwner {
 			return liveResponse(o.pin), nil
 		case req.RowOperation == orchestration.RowRead:
 			return liveResponse(o.verdict), nil
+		case req.RowOperation == orchestration.RowPropose && o.page != nil:
+			r.proposals++
+			o.proposal = previewObject(req.Arguments)
+			version := o.page["version"].(int) + 1
+			return liveResponse(csvObject{"practiceRef": o.pin["practiceRef"], "state": "VERIFYING", "version": version,
+				"next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}), nil
 		case req.CapabilityID == csvRead:
 			return liveResponse(o.page), nil
 		}
@@ -263,6 +273,101 @@ func TestMeaningPinRace(t *testing.T) {
 	}
 }
 
+// The person confirms the provisional plan. The owner keeps the revision
+// and its receipt, and shows the complete selection from then on.
+func (o *cardOwner) confirm(state string, columns []meaningSelection) {
+	version := o.page["version"].(int) + 1
+	m := maps.Clone(o.page["meaningRefresh"].(map[string]any))
+	delete(m, "retired")
+	m["columns"] = columns
+	delete(o.page, "meaningRefresh")
+	o.page["meaningChange"] = m
+	o.page["state"], o.page["version"], o.page["lockVersion"] = state, version, version
+	o.page["meaningReview"] = CSVMeaningProgress{len(columns), len(columns), true}
+	o.verdict["version"] = version
+}
+
+func TestMeaningConfirmsProvisional(t *testing.T) {
+	for _, seen := range []string{"VERIFYING", "IN_REVIEW"} {
+		for _, state := range []string{"IN_REVIEW", "APPROVED"} {
+			t.Run(seen+"/"+state, func(t *testing.T) {
+				o := newCardOwner(t, true)
+				o.publish()
+				o.recheck(previewObject(o.origin.Basis), nil)
+				if seen == "VERIFYING" {
+					if _, err := o.step(nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				o.attest(t, "IN_REVIEW")
+				if seen == "IN_REVIEW" {
+					if _, err := o.step(nil); err != nil {
+						t.Fatal(err)
+					}
+				}
+				receipt := o.page["receiptRef"]
+				page := maps.Clone(o.page)
+				wrong := o.keep()
+				wrong[1] = meaningSelection{Ordinal: new(1), Action: "EXCLUDE", Open: new(false)}
+				o.confirm(state, wrong)
+				if _, err := o.next(); err == nil || o.store.rev.Meaning.Columns != nil {
+					t.Fatal("selection of another plan", err)
+				}
+				o.page = maps.Clone(page)
+				o.confirm(state, o.keep())
+				observed, err := o.c.CSVObserve(o.ctx, o.i, o.store.draft.Start, *o.store.rev)
+				if err != nil || observed.State != state || observed.Meaning.Columns == nil {
+					t.Fatal("not observed", err)
+				}
+				step, err := o.next()
+				if err != nil || step.State != state || step.Revision != 2 || step.Receipt != receipt {
+					t.Fatal("not confirmed", err, step.State)
+				}
+				saved := o.store.rev
+				if saved.MeaningRefreshing() || len(saved.Meaning.Columns) != 4 || !saved.MeaningReview.Settled || saved.State != state {
+					t.Fatal("choice lost at restart")
+				}
+				if step, err = o.next(); err != nil || step.State != state {
+					t.Fatal("repeated read", err)
+				}
+				// A confirmed selection never becomes provisional again.
+				o.page = page
+				o.page["version"], o.page["lockVersion"] = 99, 99
+				if _, err = o.next(); err == nil {
+					t.Fatal("selection withdrawn at the same revision")
+				}
+			})
+		}
+	}
+}
+
+// The owner removes the note of an earlier correction from its own check.
+func TestMeaningRefreshAfterCorrection(t *testing.T) {
+	o := newCardOwner(t, true)
+	doc := previewObject(o.origin.Basis)
+	doc["plan"].(csvObject)["change"] = csvObject{"previousRevision": 1, "kind": "UNKNOWN", "source": "HUMAN"}
+	raw, _ := json.Marshal(doc)
+	o.origin.Basis = raw
+	o.origin.BasisHash, _ = rowHash(previewObject(raw))
+	saved := o.origin
+	o.store.rev = &saved
+	o.publish()
+	doc = previewObject(raw)
+	doc["plan"].(csvObject)["change"].(csvObject)["kind"] = "ERROR"
+	o.recheck(doc, nil)
+	if _, err := o.step(nil); err == nil {
+		t.Fatal("altered note")
+	}
+	o.page = nil
+	doc = previewObject(raw)
+	delete(doc["plan"].(csvObject), "change")
+	o.recheck(doc, nil)
+	o.attest(t, "IN_REVIEW")
+	if step, err := o.step(nil); err != nil || step.State != "IN_REVIEW" || step.Revision != 2 {
+		t.Fatal("not adopted", err, step.State)
+	}
+}
+
 // A closed practice no longer exposes its pin.
 func TestMeaningPinClosedPractice(t *testing.T) {
 	o := newCardOwner(t, true)
@@ -272,5 +377,72 @@ func TestMeaningPinClosedPractice(t *testing.T) {
 	o.pin = csvObject{}
 	if step, err := o.step(nil); err != nil || step.State != "APPROVED" || step.Revision != 2 {
 		t.Fatal(err, step.State)
+	}
+}
+
+// A new catalog arrives while one column is being corrected. The columns
+// that nobody reopened get fresh offers, not the ones of the old catalog.
+func TestMeaningCorrectionNewCatalog(t *testing.T) {
+	for _, vocabulary := range []bool{true, false} {
+		t.Run(map[bool]string{true: "vocabulary", false: "literal"}[vocabulary], func(t *testing.T) {
+			o := newCardOwner(t, vocabulary)
+			o.publish()
+			o.recheck(previewObject(o.origin.Basis), nil)
+			o.attest(t, "CHANGES_REQUESTED")
+			target := o.store.items[2].Name
+			o.page["reviewFeedback"] = []csvObject{{"section": "FIELD", "target": target, "reason": "CHANGES_REQUESTED"}}
+			rev, err := o.step(nil)
+			if err != nil || rev.State != "CHANGES_REQUESTED" || rev.TableScope() == nil {
+				t.Fatal("request", err, rev.State)
+			}
+			d := &o.store.draft
+			d.CSVState = rev.State
+			d.RowClass.Pipeline.Review = &meaningReopen{Version: rev.OwnerVersion, Rejected: map[int][]string{2: {}}}
+			// An alternative that the correction does not verify again.
+			first := d.RowClass.Pipeline.Columns[1]
+			other := first.Fits[0].Candidate
+			other.TermRef, other.AssessRef = "urn:geo:other", uuid.NewString()
+			other.Path = []string{addressLink, other.TermRef}
+			old := o.active["urn:geo:key"]
+			old.SemanticID = other.TermRef
+			other.Published = publicationJSON(old)
+			first.addFit(other, "Altra proposta", []csvCatalogHop{{addressLink, addressClass}})
+			if len(first.Fits) != 2 {
+				t.Fatal("fixture")
+			}
+			// Semantic now answers only from the current publication.
+			set := o.pin["catalog"].(csvObject)["publicationSetId"].(string)
+			for id, p := range o.active {
+				p.PublicationSetID = set
+				o.active[id] = p
+			}
+			cmd := &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: meaningContinuation()}
+			step, err := o.step(cmd)
+			for range 40 {
+				if err != nil || o.proposals == 2 {
+					break
+				}
+				if j := o.store.draft.Terms; j != nil {
+					j.Due = time.Time{}
+				}
+				step, err = o.next()
+			}
+			if err != nil || o.proposals != 2 || step.State != "VERIFYING" {
+				t.Fatal("correction not sent", err, step.State, step.Reasons, o.proposals)
+			}
+			saved := o.store.rev
+			if saved.Revision != 3 || saved.MeaningOffers.PublicationSetID != set || d.Start.CSV.Pin.Catalog.PublicationSetID != set {
+				t.Fatal("offers of another catalog", saved.Revision)
+			}
+			raw, _ := json.Marshal(o.proposal)
+			if strings.Contains(string(raw), o.origin.MeaningOffers.PublicationSetID) {
+				t.Fatal("proof of the old catalog")
+			}
+			for n, col := range saved.MeaningOffers.Columns {
+				if len(col.Options) != 1 || col.Complete != (n != 1) {
+					t.Fatal("wrong offers", n, len(col.Options), col.Complete)
+				}
+			}
+		})
 	}
 }

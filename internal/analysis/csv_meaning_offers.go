@@ -126,6 +126,15 @@ func meaningReading(item TableReviewItem, field CSVField) (CSVReading, error) {
 	return r, err
 }
 
+// offers accepts a term still to publish or published in this very catalog.
+func (b *CSVBinding) offers(raw json.RawMessage, iri string) bool {
+	if len(raw) == 0 {
+		return true
+	}
+	_, ok := b.livePublication(raw, iri)
+	return ok
+}
+
 func (d TableDraft) meaningChoices(item TableReviewItem, key bool) ([]TableDisposition, bool, error) {
 	v := item.Disposition
 	var search *csvColumnSearch
@@ -169,6 +178,12 @@ func (d TableDraft) meaningChoices(item TableReviewItem, key bool) ([]TableDispo
 			if pub, ok := d.Start.CSV.livePublication(c.Published, c.TermRef); ok && pub != nil {
 				sel.Kind, sel.Publication = "PUBLISHED", pub
 			}
+		}
+		if p := sel.Publication; p != nil && !d.Start.CSV.accepts(*p) || p == nil && !d.Start.CSV.offers(c.Published, c.TermRef) {
+			// This proof belongs to a previous catalog. Say that the search
+			// left something out rather than offer it unverified.
+			complete = false
+			continue
 		}
 		sel.ReasonCode = csvMeaningProvisional
 		choices = append(choices, sel)
@@ -331,10 +346,12 @@ func (d TableDraft) prepareMeanings(items []TableReviewItem, r CSVReading, prev 
 		}
 		if !scope.allows(n) && !scope.grain {
 			old := prev.MeaningOffers
-			if old.RuleVersion != a.RuleVersion || old.RowClassRef != a.RowClassRef || old.PublicationSetID != a.PublicationSetID || len(old.Columns) != len(items) || old.Columns[n].Use != col.Use {
+			if old.RowClassRef != a.RowClassRef || len(old.Columns) != len(items) || old.Columns[n].Use != col.Use {
 				return out, ErrConflict
 			}
-			locked[n] = true
+			// The offers of another catalog cannot be sent again. Prepare
+			// them from the proofs that this draft renewed.
+			locked[n] = old.RuleVersion == a.RuleVersion && old.PublicationSetID == a.PublicationSetID
 		}
 		for _, v := range choices {
 			candidate := item

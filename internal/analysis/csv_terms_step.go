@@ -425,7 +425,10 @@ func (c Coordinator) termsPracticeVersion(ctx context.Context, i orchestration.I
 	if owner.State != "STALE" {
 		draft := csvDraftState(owner.State, expected)
 		current := prev != nil && owner.Version == prev.OwnerVersion && CSVEditable(owner.State) && (owner.State == prev.State || prev.State == CSVRefused)
-		if !same || !draft && !current {
+		// The owner checks a card again without closing it. A correction
+		// asked on that card starts from the pin of its last check.
+		rechecked := current && s.CSV.ReviewMeanings() && owner.State == "CHANGES_REQUESTED"
+		if !same && !rechecked || !draft && !current {
 			return 0, errTermsChanged
 		}
 		if prev == nil || prev.State != CSVRefused {

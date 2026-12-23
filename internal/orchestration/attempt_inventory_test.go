@@ -472,6 +472,9 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.CSVStep":     `Action*8 BatchStart BuildCSV CSVKeyPropertyError*8 CSVRevision*7 CSVSnapshot*2 Code DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*9 Observation*5 OwnerObservation*5 Result*4 SaveCSV*6 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	"analysis.CSVRevision.nodeChoices": `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
 	"analysis.CSVRevision.verified":    `BatchStart CSVRevision`,
+	// Pure comparisons of the owner's selection with the saved offers.
+	"analysis.CSVRevision.verifySelection": `CSVRevision`,
+	"analysis.CSVRevision.sameMeaning":     `CSVRevision*2`,
 	// The catalog of a repeated check. Neither chooses a wait or a retry.
 	"analysis.CSVRevision.verifiedIn":        `BatchStart CSVRevision`,
 	"analysis.BatchStart.attestedCatalog":    `BatchStart`,

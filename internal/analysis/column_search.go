@@ -116,7 +116,7 @@ func (p *CSVPipeline) receiveColumns(ordinals []int, results []columnResult, err
 		// The same question has the same bounded answer. Keep its proposals
 		// and report the limit instead of waiting for a different one.
 		s.Batch.Result = &results[k]
-		s.Truncated = !results[k].Complete
+		s.Truncated = !results[k].Complete || results[k].More
 		if len(results[k].Hits) == 0 {
 			s.Stage = 8
 			s.Cause = "Nessuna corrispondenza trovata"

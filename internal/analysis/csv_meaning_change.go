@@ -168,9 +168,24 @@ func (r *CSVRevision) adoptMeaning(m csvMeaningChange, version int64, retired []
 		retired = nil
 	}
 	if m.Revision == r.Revision {
-		if r.Meaning == nil || h != r.BasisHash || !reflect.DeepEqual(r.Meaning.Columns, m.Columns) || !reflect.DeepEqual(r.Meaning.Retired, retired) {
+		if r.Meaning == nil || h != r.BasisHash || !reflect.DeepEqual(r.Meaning.Retired, retired) {
 			return ErrProfile
 		}
+		if reflect.DeepEqual(r.Meaning.Columns, m.Columns) {
+			return nil
+		}
+		// Confirming the provisional plan as it stands needs no new check:
+		// the owner keeps the revision, its basis and its receipt.
+		if r.Meaning.Columns != nil || refresh || version <= r.OwnerVersion {
+			return ErrProfile
+		}
+		if err := r.verifySelection(previewObject(r.Basis), doc, m.Columns, retired); err != nil {
+			return err
+		}
+		history := *r.Meaning
+		history.Columns = m.Columns
+		r.Meaning = &history
+		r.MeaningReview = &CSVMeaningProgress{Total: len(r.MeaningOffers.Columns), Confirmed: len(m.Columns)}
 		return nil
 	}
 	if version <= r.OwnerVersion || r.State != "VERIFYING" && r.State != "IN_REVIEW" && r.State != "PASS" {
@@ -188,22 +203,8 @@ func (r *CSVRevision) adoptMeaning(m csvMeaningChange, version int64, retired []
 		if err := r.MeaningOffers.verifyRefresh(base, doc, retired); err != nil {
 			return err
 		}
-	} else {
-		if r.Meaning != nil {
-			for _, choice := range m.Columns {
-				if r.Meaning.EarlierRetired[choice.OptionID] {
-					return ErrProfile
-				}
-			}
-		}
-		for _, col := range retired {
-			if col.Ordinal < 0 || col.Ordinal >= len(m.Columns) || slices.Contains(col.OptionIDs, m.Columns[col.Ordinal].OptionID) {
-				return ErrProfile
-			}
-		}
-		if err := r.MeaningOffers.verifyChange(old, doc, m.Columns); err != nil {
-			return err
-		}
+	} else if err := r.verifySelection(old, doc, m.Columns, retired); err != nil {
+		return err
 	}
 	history := &csvMeaningHistory{OriginBasis: proposal, Retired: retired, OriginRevision: origin, OriginBasisHash: hash, Columns: m.Columns}
 	if r.Meaning != nil {
@@ -232,6 +233,23 @@ func (r *CSVRevision) adoptMeaning(m csvMeaningChange, version int64, retired []
 	r.CodelistSummaries = nil
 	r.MeaningReview = &CSVMeaningProgress{Total: len(r.MeaningOffers.Columns), Confirmed: len(m.Columns)}
 	return nil
+}
+
+// A complete selection never contains an option withdrawn by the catalog.
+func (r CSVRevision) verifySelection(old, doc csvObject, columns []meaningSelection, retired []retiredColumn) error {
+	if r.Meaning != nil {
+		for _, choice := range columns {
+			if r.Meaning.EarlierRetired[choice.OptionID] {
+				return ErrProfile
+			}
+		}
+	}
+	for _, col := range retired {
+		if col.Ordinal < 0 || col.Ordinal >= len(columns) || slices.Contains(col.OptionIDs, columns[col.Ordinal].OptionID) {
+			return ErrProfile
+		}
+	}
+	return r.MeaningOffers.verifyChange(old, doc, columns)
 }
 
 func indexedMeaningObjects(v any) (map[string]csvObject, error) {
@@ -385,6 +403,20 @@ func (a CSVMeaningOffers) verifyChange(old, doc csvObject, choices []meaningSele
 		return ErrProfile
 	}
 	return nil
+}
+
+// sameMeaning keeps the history of a revision. Its only step forward is the
+// confirmation of the provisional plan, checked again on the saved basis.
+func (r CSVRevision) sameMeaning(next CSVRevision) bool {
+	if Digest(r.Meaning) == Digest(next.Meaning) {
+		return true
+	}
+	h := next.Meaning
+	if r.Meaning == nil || h == nil || h.Columns == nil {
+		return false
+	}
+	m := csvMeaningChange{h.OriginRevision, h.OriginBasisHash, next.Revision, next.BasisHash, next.Basis, h.Columns}
+	return r.adoptMeaning(m, next.OwnerVersion, nil) == nil && Digest(r.Meaning) == Digest(h)
 }
 
 func (r CSVRevision) meaningAdvance(next CSVRevision) bool {
