@@ -126,7 +126,7 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 	}
 	result, err := w.executeTableReview(ctx, i, sum, &d.Start, tool, args, csvMirrorRequestKey(f, m, key), ErrUnavailable, false)
 	if m.Stage == BatchRequest {
-		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.CSVSearch, Result: result, Err: err})
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.CSVSearch, Result: result, Err: passing(result, err)})
 		// Different properties can share one path. A successful admission
 		// retains the request ID, not the response body. Resume the owner
 		// read under the original terms deadline, including after a crash.

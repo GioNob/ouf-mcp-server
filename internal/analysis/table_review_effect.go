@@ -173,7 +173,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		if mutating {
 			op = orchestration.ReviewEffect
 		}
-		decision = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, PriorUnknown: prior.Sent, Clock: func() time.Time { return at }, Result: result, Err: callErr})
+		decision = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, PriorUnknown: prior.Sent, Clock: func() time.Time { return at }, Result: result, Err: passing(result, callErr)})
 	}
 	if decision.Action() != orchestration.Accept && decision.Action() != orchestration.Proceed {
 		if mutating {
@@ -624,7 +624,7 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		historicalReadFailure = ErrUnavailable
 	}
 	result.Decision = orchestration.DecideAttempt(orchestration.AttemptEvent{
-		Operation: orchestration.ReadOwner, Result: result, Err: err, Clock: w.now,
+		Operation: orchestration.ReadOwner, Result: result, Err: passing(result, err), Clock: w.now,
 		TermsReceipt: w.termsReceipt && tool == "semantic.proposal.read",
 		Historical:   start.CSV == nil, HistoricalReadFailure: historicalReadFailure,
 	})
@@ -673,7 +673,7 @@ func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invoc
 			end = obs.At.Add(batchBudget)
 		}
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{
-			Operation: op, Result: result, Err: err, Clock: w.now, LeaseUntil: w.AdoptionLeaseUntil, Historical: len(in.TableContext) == 0, Reopening: in.LookupOnly,
+			Operation: op, Result: result, Err: passing(result, err), Clock: w.now, LeaseUntil: w.AdoptionLeaseUntil, Historical: len(in.TableContext) == 0, Reopening: in.LookupOnly,
 			TermsLookup: w.termsLookup,
 			Number:      n, Limit: limit, Deadline: end, Timeout: in.Timeout,
 		})

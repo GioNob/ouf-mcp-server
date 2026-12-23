@@ -77,6 +77,9 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 			args, _ = json.Marshal(map[string]string{"commandKey": col.EffectKey})
 		}
 		saved, err := w.Service.SavedObservation(ctx, i, "ouf.semantic.proposal.read", "READ", args)
+		if fault, _ := orchestration.StoreFault(err); fault {
+			return w.delayEffect(job, orchestration.Result{}, err, time.Time{})
+		}
 		if err != nil {
 			return hold("RETRY_WINDOW_UNAVAILABLE")
 		}
@@ -171,6 +174,10 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 		if r.Problem.Status != http.StatusRequestTimeout {
 			return hold("OWNER_REQUEST_REJECTED")
 		}
+	}
+	if fault, _ := orchestration.StoreFault(err); fault {
+		// The next claim looks for this admission before sending anything.
+		return w.delayEffect(job, r, err, time.Time{})
 	}
 	if r.AttemptID == uuid.Nil && r.Observation.At.IsZero() {
 		return hold(batchOwnerFailure(r.Observation, err))

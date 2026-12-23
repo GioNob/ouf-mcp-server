@@ -167,7 +167,7 @@ func TestTableAdoptionBridgePreservesBindingStaleWithoutReceiptRead(t *testing.T
 		FingerprintKey: make([]byte, 32), RequireDelegation: true}}
 	i := orchestration.Identity{ServicePrincipalID: "service", PrincipalID: "human", TenantID: "tenant", ActorType: "HUMAN", Delegation: "fixture"}
 	key := uuid.NewString()
-	if _, err := w.AdoptTableAssessment(t.Context(), i, sum, draft, 13, candidate, key); !errors.Is(err, ErrTableAssessBindingStale) {
+	if _, err = w.AdoptTableAssessment(t.Context(), i, sum, draft, 13, candidate, key); !errors.Is(err, ErrTableAssessBindingStale) {
 		t.Fatal(err)
 	}
 	bridge.reply = orchestration.GatewayResponse{Status: 429, RetryAfter: "20", Problem: &orchestration.Problem{Status: 429, Code: "RATE_LIMITED"}}
@@ -286,7 +286,9 @@ func TestTableAdoptionTimeoutAndFailedReceiptReadRequireReconciliation(t *testin
 		}
 		return orchestration.GatewayResponse{Status: http.StatusOK, Body: receipt}, nil
 	}
-	if _, err := w.AdoptTableAssessment(t.Context(), i, sum, draft, 13, candidate, key); !errors.Is(err, ErrTableAdoptionReceiptRequired) || len(bridge.calls) != 2 {
+	// An unknown fault of the read waits like an unavailable owner. The binding stays held.
+	_, err = w.AdoptTableAssessment(t.Context(), i, sum, draft, 13, candidate, key)
+	if held := orchestration.DecisionFromError(err); held.Action() != orchestration.Wait || !held.HoldBinding() || len(bridge.calls) != 2 {
 		t.Fatal("failed receipt read settled the fence", err, len(bridge.calls))
 	}
 	candidate.ExpiresAt = time.Now().Add(-time.Hour)

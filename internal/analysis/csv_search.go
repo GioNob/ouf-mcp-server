@@ -121,8 +121,13 @@ func (c Coordinator) CheckCSVRowRanges(ctx context.Context, i orchestration.Iden
 	}
 	w := BatchWorker{Service: c.Service, Manifest: c.Manifest}
 	now := time.Now()
-	if r := row.ClassRetry; r != nil && (r.Stop != "" || now.Before(r.Due)) {
-		return d, nil
+	if r := row.ClassRetry; r != nil {
+		again := *r
+		again.reopen(now, d.Start)
+		row.ClassRetry = &again
+		if again.Stop != "" || now.Before(again.Due) {
+			return d, nil
+		}
 	}
 	if row.Probed == nil {
 		row.Probed = map[string]bool{}

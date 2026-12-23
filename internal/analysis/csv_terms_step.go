@@ -62,7 +62,7 @@ func (j CSVTerms) progress(d TableDraft) CSVRevision {
 	if j.Stage == "HELD" {
 		state = "HELD"
 	}
-	r := CSVRevision{Recoveries: j.Recoveries, State: state, Terms: &j, Started: j.Started, Attempts: j.Attempts, ConsecutiveFailures: j.ConsecutiveFailures, Due: j.Due, Revision: d.Revision, OwnerVersion: d.Start.CSV.PracticeVersion, BasisHash: "sha256:" + Digest([]any{j.Command.CommandKey, j.BatchID, j.Stage})}
+	r := CSVRevision{Recoveries: j.Recoveries, State: state, Terms: &j, Started: j.Started, Attempts: j.Attempts, ConsecutiveFailures: j.ConsecutiveFailures, ServiceWait: j.ServiceWait, Due: j.Due, Revision: d.Revision, OwnerVersion: d.Start.CSV.PracticeVersion, BasisHash: "sha256:" + Digest([]any{j.Command.CommandKey, j.BatchID, j.Stage})}
 	r.fromTableDraft = true
 	r.TableReviewID = d.ReviewID
 	if scan := j.Recheck; j.Stage == "CONTEXT" && scan != nil && !scan.ChallengeEnd.IsZero() {
@@ -78,7 +78,11 @@ func (j CSVTerms) progress(d TableDraft) CSVRevision {
 
 func (j CSVTerms) budget(d TableDraft) orchestration.Decision {
 	r := j.progress(d)
-	return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Number: r.sessionAttempts(), Limit: MaxRetryAttempts, Deadline: r.Deadline(d.Start), Timeout: 3 * time.Second})
+	limit := MaxRetryAttempts
+	if j.ServiceWait {
+		limit = 0
+	}
+	return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Number: r.sessionAttempts(), Limit: limit, Deadline: r.Deadline(d.Start), Timeout: 3 * time.Second})
 }
 
 // Slots are cumulative for one frozen command. Use a distinct local
@@ -126,7 +130,7 @@ func (c Coordinator) csvTermsFailure(ctx context.Context, i orchestration.Identi
 		r := j.progress(d)
 		r.pause(time.Now(), decision)
 		r.checkDeadline(d.Start)
-		j.Attempts, j.ConsecutiveFailures, j.Due = r.Attempts, r.ConsecutiveFailures, r.Due
+		j.Attempts, j.ConsecutiveFailures, j.ServiceWait, j.Due = r.Attempts, r.ConsecutiveFailures, r.ServiceWait, r.Due
 		if r.State == "HELD" {
 			j.transitionTerms(stopTerms)
 			j.Reason = r.Reasons[0]
@@ -159,6 +163,12 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 	persist := func() (CSVRevision, error) {
 		j.Serial++
 		return j.progress(d), store.SaveCSVTerms(checkpoint, IdentityScope(i), sum, d, j)
+	}
+	if j.Stage == "HELD" && j.Reason == unnamedCode {
+		// A previous version stopped here on a fault that nobody had named.
+		j.transitionTerms(reconcileTerms)
+		j.ServiceWait, j.ConsecutiveFailures, j.Due = true, 0, time.Time{}
+		return persist()
 	}
 	effect := j.transitionTerms(resumeTerms)
 	watch := effect == returnProgress && j.WatchesCatalog(d.Revision) && slices.Contains(i.Scopes, "ouf.semantic.search")

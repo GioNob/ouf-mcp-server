@@ -15,6 +15,8 @@ type CSVCatalogCheck struct {
 	Ordinal  int
 	Started  time.Time
 	Attempts int
+	// The check waited for a service of ours, as in CSVRevision.
+	ServiceWait bool `json:",omitempty"`
 	// Prior is the column's saved count, which the check never changes.
 	Prior int `json:"-"`
 	// What the person refused in the current correction. The new catalog
@@ -33,8 +35,12 @@ func (c Coordinator) ResumeCSVCatalog(ctx context.Context, i orchestration.Ident
 	}
 	check := *d.CatalogCheck
 	check.Rejected = d.RowClass.Pipeline.refusals()
-	clock := CSVRevision{Started: check.Started, Attempts: check.Attempts, Due: d.Due}
-	gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: d.Due, Deadline: clock.Deadline(d.Start), Number: clock.Attempts, Limit: MaxRetryAttempts, Timeout: 3 * time.Second})
+	clock := CSVRevision{Started: check.Started, Attempts: check.Attempts, ServiceWait: check.ServiceWait, Due: d.Due}
+	limit := MaxRetryAttempts
+	if check.ServiceWait {
+		limit = 0
+	}
+	gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: d.Due, Deadline: clock.Deadline(d.Start), Number: clock.Attempts, Limit: limit, Timeout: 3 * time.Second})
 	if gate.Action() == orchestration.Wait {
 		return d, nil
 	}
@@ -83,7 +89,7 @@ func (c Coordinator) ResumeCSVCatalog(ctx context.Context, i orchestration.Ident
 			if decision.Action() == orchestration.Wait {
 				clock.pauseAfter(time.Now(), decision, check.Attempts-check.Prior+1)
 				clock.checkDeadline(d.Start)
-				check.Attempts, d.Due = clock.Attempts, clock.Due
+				check.Attempts, check.ServiceWait, d.Due = clock.Attempts, clock.ServiceWait, clock.Due
 				d.CatalogCheck = &check
 				if clock.State == "HELD" {
 					d.Phase, d.Reason, d.Due = "BLOCKED", clock.Reasons[0], time.Time{}

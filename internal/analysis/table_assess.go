@@ -63,7 +63,7 @@ func (w BatchWorker) AdoptTableAssessment(ctx context.Context, i orchestration.I
 // result. Reopening can inspect an expired assessment but cannot dispatch it.
 func (w BatchWorker) ResolveTableAdoption(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, ordinal int, candidate TableCandidate, commandKey string, pending bool) (json.RawMessage, orchestration.Decision, error) {
 	resume := func(err error) orchestration.Decision {
-		return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeAdoption, PriorUnknown: pending, Err: err, Clock: w.now})
+		return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeAdoption, PriorUnknown: pending, Err: passing(orchestration.Result{}, err), Clock: w.now})
 	}
 	if !d.Start.CurrentCatalog(d.CatalogHash) {
 		return nil, resume(ErrEpochChanged), ErrEpochChanged
@@ -102,7 +102,7 @@ func (w BatchWorker) ResolveTableAdoption(ctx context.Context, i orchestration.I
 	}
 	if decision.Action() == orchestration.ReadReceipt {
 		raw, readErr := w.readTableReceipt(ctx, i, sum, job, commandKey)
-		proof := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.AdoptionProof, Clock: w.now, LeaseUntil: w.AdoptionLeaseUntil, Err: readErr})
+		proof := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.AdoptionProof, Clock: w.now, LeaseUntil: w.AdoptionLeaseUntil, Err: passing(orchestration.Result{}, readErr)})
 		if proof.Action() == orchestration.Wait {
 			return nil, proof, &BatchMandateError{proof}
 		}

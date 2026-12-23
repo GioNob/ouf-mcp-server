@@ -8,7 +8,8 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
-// A proposal stops only through stop and starts again only through resume.
+// A proposal stops only through stop and starts again only through resume, or
+// by itself when it had stopped on an unexplained refusal (csv_settle.go).
 //
 //	PREPARED, SENT_UNCERTAIN, VERIFYING, owner states --stop--> HELD
 //	HELD --resume, confirmed by a person--> the state where it stopped

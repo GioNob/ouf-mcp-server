@@ -77,7 +77,7 @@ func (c Coordinator) openCSVCommand(ctx context.Context, in orchestration.Invoca
 		if n == 1 && !obs.At.IsZero() {
 			deadline = obs.At.Add(batchBudget)
 		}
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.OpenCSV, Clock: time.Now, Number: n, Limit: MaxRetryAttempts, Deadline: deadline, Timeout: in.Timeout, Result: result, Err: err})
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.OpenCSV, Clock: time.Now, Number: n, Limit: MaxRetryAttempts, Deadline: deadline, Timeout: in.Timeout, Result: result, Err: passing(result, err)})
 		switch d.Action() {
 		case orchestration.Wait:
 			return result, &CSVOpeningWait{d}
@@ -190,7 +190,7 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 		return result, err
 	}
 	if err != nil || result.Problem != nil || result.Replay && result.AttemptState == "FAILED" {
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReadOwner, Result: result, Err: err})
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReadOwner, Result: result, Err: passing(result, err)})
 		return result, attemptFailure(d, err)
 	}
 	if !result.Replay && (!ValidEvidenceJSON(result.Body) || int64(len(result.Body)) > maxBytes) {

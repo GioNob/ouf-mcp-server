@@ -24,6 +24,9 @@ func (e Engine) meaningPlan(d analysis.TableDraft, args Object) Object {
 func meaningMessage(r analysis.CSVRevision, station string, next Object) string {
 	switch station {
 	case "VERIFY":
+		if r.Waiting() {
+			return csvServiceWait
+		}
 		if r.State == "VERIFYING" || r.State == "PASS" {
 			if r.MeaningRefreshing() {
 				return "Il catalogo nazionale è cambiato: sto riverificando la scheda. Le tue scelte ancora valide restano."
@@ -45,6 +48,9 @@ func meaningMessage(r analysis.CSVRevision, station string, next Object) string 
 	case "PROPOSE":
 		if r.State == "CHANGES_REQUESTED" {
 			return "Rivedo le colonne indicate e preparo la nuova scheda."
+		}
+		if r.State == "STALE" {
+			return csvRefusal(r)
 		}
 	}
 	return ""

@@ -1,0 +1,162 @@
+package analysis
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+)
+
+// What a refused dispatch means for the proposal.
+//
+//	SENT_UNCERTAIN --known code on the content--------> REFUSED, the agent proposes again
+//	SENT_UNCERTAIN --refusal without a usable reason--> SENT_UNCERTAIN, ServiceWait
+//	SENT_UNCERTAIN, ServiceWait --the owner has it----> VERIFYING
+//	SENT_UNCERTAIN, ServiceWait --it never arrived----> PREPARED, same command after a growing wait
+//	SENT_UNCERTAIN, ServiceWait --the practice moved--> HELD
+//	SENT_UNCERTAIN --authorization withdrawn----------> HELD
+//	HELD on an unexplained refusal, no ServiceWait ---> SENT_UNCERTAIN, ServiceWait
+//
+// ServiceWait is never cleared, so a closed proposal opens again only once.
+// A status alone never proves that a proposal is wrong. The owner receipt
+// always precedes another dispatch of the same command.
+
+// CSVCorrectable lists the owner codes that name a defect of the proposal.
+// Pins, authority and bindings are not here: a person cannot correct them.
+func CSVCorrectable(code string) bool {
+	switch orchestration.CSVRejection(orchestration.RowPropose, 422, code) {
+	case orchestration.ErrCSVShape, orchestration.ErrLocalKeyInvalid, orchestration.ErrLocalKeyUsage, orchestration.ErrRecordPropertyRequired:
+		return true
+	}
+	return false
+}
+
+// unexplained reports a refusal that does not say what to change.
+func (r CSVRevision) unexplained(s BatchStart, d orchestration.Decision) bool {
+	if !liveCSV(s.CSV) || r.Reading == nil {
+		return false
+	}
+	o := d.Observation()
+	switch o.Status {
+	case 400, 413, 422:
+		if d.Action() == orchestration.Stop {
+			// Also a known code, while an earlier dispatch has no outcome.
+			return d.Diagnosis() == nil || d.Diagnosis() == orchestration.ErrCSVShape || CSVCorrectable(o.Code)
+		}
+		return d.Action() == orchestration.Correct && d.Diagnosis() == orchestration.ErrCSVShape && !CSVCorrectable(o.Code)
+	case 409:
+		return d.Action() == orchestration.Stop && d.Diagnosis() == orchestration.ErrRevisionConflict
+	}
+	return false
+}
+
+// reopens finds a proposal that a previous version closed on an unexplained
+// refusal. What was closed after settling is never opened again.
+func (r CSVRevision) reopens() bool {
+	return r.State == "HELD" && r.StoppedAt == CSVUncertain && r.Reading != nil && !r.ServiceWait && !r.DispatchOpen && CanonicalUUID(r.CommandKey) &&
+		(slices.Equal(r.Reasons, []string{ErrConflict.Error()}) || slices.Equal(r.Reasons, []string{unnamedCode}))
+}
+
+func (r CSVRevision) reopened() CSVRevision {
+	r.State, r.Delivery, r.Reasons = CSVUncertain, DeliveryUncertain, nil
+	r.StoppedAt, r.StoppedReasons, r.Due, r.ConsecutiveFailures = "", nil, time.Time{}, 0
+	r.ServiceWait = true
+	r.Serial++
+	return r
+}
+
+// Waiting tells the person that a service, and not a choice, holds the work.
+func (r CSVRevision) Waiting() bool {
+	switch r.State {
+	case CSVPrepared, CSVUncertain, "VERIFYING":
+		return r.OwnerWait || r.ServiceWait && r.ConsecutiveFailures > 0
+	}
+	return false
+}
+
+// Waiting is the same wait while the terms are collected.
+func (j CSVTerms) Waiting() bool {
+	return j.ServiceWait && j.ConsecutiveFailures > 0 || j.Stage == "HELD" && j.Reason == unnamedCode
+}
+
+const csvServiceWait = "CSV_SERVICE_WAIT"
+
+// observeWait reads the wait that the owner declares for its own check.
+func (r *CSVRevision) observeWait(raw json.RawMessage) {
+	var step struct{ Action, ReasonCode string }
+	r.OwnerWait = json.Unmarshal(raw, &step) == nil && step.Action == "POLL" && step.ReasonCode == csvServiceWait
+	r.ServiceWait = r.ServiceWait || r.OwnerWait
+}
+
+// settle finds out what the owner did with a dispatch that it refused without
+// a reason. It only reads.
+func (c Coordinator) settle(ctx context.Context, i orchestration.Identity, sum string, s BatchStart, rev CSVRevision) (next CSVRevision, wait orchestration.Decision, obs orchestration.OwnerObservation, err error) {
+	later := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule})
+	if err = c.csvAuthority(ctx, i, s); err != nil {
+		return rev, wait, obs, err
+	}
+	query := csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "operation": "PROPOSE", "commandKey": rev.CommandKey, "requestHash": rev.RequestHash}
+	result, err := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowReconcile, query, s.CSV.Pin)
+	if err == nil {
+		if err = rev.reconcile(s, result.Body); err == nil {
+			rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
+			return rev, wait, obs, nil
+		}
+		if !errors.Is(err, ErrUnavailable) {
+			return rev, wait, obs, err
+		}
+		if status, _ := previewObject(result.Body)["status"].(string); status != "UNKNOWN" {
+			return rev, later, obs, nil
+		}
+	} else if result.Observation.Status != 409 {
+		return rev, wait, result.Observation, err
+	}
+	// No receipt proves the delivery. The practice tells whether the command
+	// can still be sent.
+	p := s.CSV.Pin
+	result, err = c.csvPracticeRead(ctx, i, sum, s.Epoch, p, s.CSV.ReviewMeanings())
+	if err != nil {
+		return rev, wait, result.Observation, err
+	}
+	var owner struct {
+		State, BasisHash, SourceID, OnboardingVersionID, ProfileHash string
+		Version, LockVersion                                         int64
+		Revision                                                     *int64
+		Next                                                         json.RawMessage
+	}
+	if !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &owner) != nil || owner.Revision == nil || owner.LockVersion != owner.Version || owner.ProfileHash != p.ProfileHash ||
+		owner.SourceID != p.SourceID || owner.OnboardingVersionID != p.PracticeRef || owner.Version < rev.OwnerVersion || !rowOwnerNext(owner.Next) {
+		return rev, wait, obs, ErrProfile
+	}
+	switch *owner.Revision {
+	case rev.Revision:
+		if owner.BasisHash == rev.BasisHash && owner.State != "REJECTED" && owner.Version > rev.OwnerVersion {
+			// The practice holds exactly this proposal.
+			if err = rev.accept(s, reconcileReply{Status: "SUCCEEDED", PracticeRef: p.PracticeRef, Version: owner.Version, State: "VERIFYING"}); err != nil {
+				return rev, wait, obs, err
+			}
+			rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
+			return rev, wait, obs, nil
+		}
+	case rev.Revision - 1:
+		free := owner.Version == rev.OwnerVersion
+		if !free {
+			// Only a new catalog can move the version of the same revision.
+			// The prepared proposal is then checked again before it is sent.
+			pin, e := c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
+			if e != nil {
+				return rev, wait, obs, propagationDelay(e)
+			}
+			free = s.CSVSuccessor(pin)
+		}
+		if free {
+			rev.State, rev.Delivery, rev.EarlierUnknown = CSVPrepared, DeliveryPrepared, false
+			return rev, later, obs, nil
+		}
+	}
+	rev.stop(ErrConflict.Error())
+	return rev, wait, obs, nil
+}

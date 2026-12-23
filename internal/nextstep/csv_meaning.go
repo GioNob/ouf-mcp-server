@@ -77,7 +77,7 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 	const tool = "source.analysis.decide"
 	var adopt, search []Object
 	if p := d.RowClass.Pipeline; p.Pending() && d.RowClass.MeaningRetry == nil {
-		if p.Retry.Stop != "" {
+		if p.Retry.Stopped() {
 			return ManualBlock(p.Retry.Stop, "Ricerca sospesa. Verifica il catalogo e le autorizzazioni.", "AGENT")
 		}
 		next := e.batchCall(analysis.CSVMeaningLookup, "source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, Object{"notBefore": p.Retry.Due.UTC().Format(time.RFC3339Nano), "deadline": p.Retry.Deadline.UTC().Format(time.RFC3339Nano)})
@@ -85,16 +85,22 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 		if d.Start.CSV.ReviewMeanings() {
 			next["userMessage"] = meaningPreparation
 		}
+		if p.Retry.Waiting() {
+			next["userMessage"] = csvServiceWait
+		}
 		return next
 	}
 	if retry := d.RowClass.MeaningRetry; retry != nil && slices.ContainsFunc(d.Items, func(item analysis.TableItem) bool {
 		return item.Disposition.NeedsMeaning() && item.Disposition.ReasonCode != code
 	}) {
-		if retry.Stop != "" {
+		if retry.Stopped() {
 			return ManualBlock(retry.Stop, "La verifica delle etichette è sospesa. Verifica il catalogo e le autorizzazioni.", "AGENT")
 		}
 		next := e.batchCall(analysis.CSVMeaningLookup, "source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, Object{"notBefore": retry.Due.UTC().Format(time.RFC3339Nano), "deadline": retry.Deadline.UTC().Format(time.RFC3339Nano)})
 		next["userMessage"] = "Attendo il catalogo per verificare le etichette delle colonne."
+		if retry.Waiting() {
+			next["userMessage"] = csvServiceWait
+		}
 		return next
 	}
 	if d.Start.CSV.ReviewMeanings() {
