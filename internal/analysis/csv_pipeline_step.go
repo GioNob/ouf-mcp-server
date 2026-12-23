@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/authorization"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -87,6 +88,7 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 		p.Retry.Stop = orchestration.AttemptBudgetCode
 	}
 	p.Retry.Due = now
+	ctx = orchestration.WithCSVSearchRetry(ctx)
 	var changed []int
 	if !dirty && p.Retry.Stop == "" {
 		w := BatchWorker{Service: c.Service, Manifest: c.Manifest, termsPinned: true}
@@ -124,8 +126,12 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 			}
 		}
 		if err != nil {
-			decision := mandateDecision(err)
-			if decision.Action() != orchestration.Wait && decision.Action() != orchestration.Retry && !errors.Is(err, ErrUnavailable) {
+			decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.CSVSearch, Err: err})
+			if errors.Is(err, orchestration.ErrAttemptBudget) {
+				p.Retry.Stop = orchestration.AttemptBudgetCode
+			} else if (errors.Is(err, ErrUnavailable) || errors.Is(err, authorization.ErrPolicyUnavailable)) && decision.Action() == orchestration.Stop {
+				p.Retry.pause(orchestration.Decision{})
+			} else if decision.Action() != orchestration.Wait && decision.Action() != orchestration.Retry {
 				p.Retry.Stop = TableErrorCode(err)
 			} else {
 				p.Retry.pause(decision)

@@ -18,6 +18,7 @@ type csvCatalogMirror struct {
 	Intent            int
 	Gap, OptionsStart int
 	Stage, RequestID  string
+	FailedRequests    orchestration.CSVLinkFailures `json:",omitempty"`
 	CompletedCount    *int
 	OwnerEnd          time.Time
 }
@@ -115,6 +116,7 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 			return nil
 		}
 		tool = "semantic.discovery.request"
+		ctx = m.FailedRequests.Context(ctx)
 		args = csvObject{"intent": intent, "rowClass": from,
 			"requestedArtifactType": "RELATIONSHIP", "preferredLanguages": []string{"it"}, "idempotencyKey": "csv-link:" + key}
 	} else if m.Stage == BatchCandidates {
@@ -122,7 +124,7 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 	}
 	result, err := w.executeTableReview(ctx, i, sum, &d.Start, tool, args, csvMirrorRequestKey(f, m, key), ErrUnavailable, false)
 	if m.Stage == BatchRequest {
-		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Mandate, Result: result, Err: err})
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.CSVSearch, Result: result, Err: err})
 		// Different properties can share one path. A successful admission
 		// retains the request ID, not the response body. Resume the owner
 		// read under the original terms deadline, including after a crash.
@@ -135,6 +137,7 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 			return nil
 		}
 		if decision.Action() != orchestration.Accept && decision.Action() != orchestration.Proceed {
+			m.FailedRequests.Record(result, decision)
 			return attemptFailure(decision, err)
 		}
 		j.CatalogReads++
