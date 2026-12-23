@@ -160,11 +160,11 @@ func (s *Store) ReadTableAssessmentTarget(ctx context.Context, scope analysis.Sc
 			return draft, item, source, analysis.ErrConflict
 		}
 		term := in.Target.Path[len(in.Target.Path)-1]
-		if pair := r.PropertyUse(items, items[ordinal], term); pair != nil && pair[1].Ordinal == ordinal {
+		if previous != nil {
+			draft.ReviewScope = previous.TableScope()
+		}
+		if pair := r.PropertyUse(items, items[ordinal], term); draft.ReviewScope.BlocksProperty(pair, ordinal) {
 			draft.CSVRepeated = pair
-			if previous != nil {
-				draft.ReviewScope = previous.TableScope()
-			}
 		}
 	}
 	if err = tx.Commit(ctx); err == nil {

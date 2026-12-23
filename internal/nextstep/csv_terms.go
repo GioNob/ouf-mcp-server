@@ -155,7 +155,7 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 					continue
 				}
 			}
-			if a.Verdict == "FIT" && (linked || e.clock().Before(a.ExpiresAt)) && !rejected[a.TermRef] && !slices.ContainsFunc(a.Terms, func(t analysis.CSVTerm) bool { return rejected[t.SemanticID] }) {
+			if a.Group == nil && a.Verdict == "FIT" && (linked || e.clock().Before(a.ExpiresAt)) && !rejected[a.TermRef] && !slices.ContainsFunc(a.Terms, func(t analysis.CSVTerm) bool { return rejected[t.SemanticID] }) {
 				label := "Valuta la definizione proposta per la colonna."
 				if meaning := j.CatalogLabels[a.TermRef]; meaning != "" {
 					label = "Usa la definizione «" + meaning + "» se corrisponde al significato della colonna."

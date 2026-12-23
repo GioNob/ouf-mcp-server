@@ -595,12 +595,16 @@ func tableNextOption(csv *CSVBinding, result TableWorkResult, option TableWorkOp
 		result.Due = now
 		return result
 	}
-	best := slices.IndexFunc(result.State.Assessments, func(c TableCandidate) bool { return c.Verdict == "FIT" && now.Before(c.ExpiresAt) })
+	assessments := result.State.Assessments
+	if csv != nil {
+		assessments = slices.DeleteFunc(slices.Clone(assessments), func(c TableCandidate) bool { return c.Group != nil })
+	}
+	best := slices.IndexFunc(assessments, func(c TableCandidate) bool { return c.Verdict == "FIT" && now.Before(c.ExpiresAt) })
 	if csv != nil && best >= 0 {
-		// A group or vocabulary has its own decision path. It must not hide
+		// A vocabulary has its own decision path. It must not hide
 		// direct published alternatives later in the same ranked batch.
-		if plain := slices.IndexFunc(result.State.Assessments, func(c TableCandidate) bool {
-			return c.Verdict == "FIT" && now.Before(c.ExpiresAt) && c.Group == nil && c.Codelist == nil
+		if plain := slices.IndexFunc(assessments, func(c TableCandidate) bool {
+			return c.Verdict == "FIT" && now.Before(c.ExpiresAt) && c.Codelist == nil
 		}); plain >= 0 {
 			best = plain
 		}
@@ -610,17 +614,17 @@ func tableNextOption(csv *CSVBinding, result TableWorkResult, option TableWorkOp
 		return result
 	}
 	if best >= 0 {
-		preferred := result.State.Assessments[best]
-		options := slices.Delete(slices.Clone(result.State.Assessments), best, best+1)
+		preferred := assessments[best]
+		options := slices.Delete(slices.Clone(assessments), best, best+1)
 		result.Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &preferred, Alternatives: options}
-		if csv != nil && preferred.Group == nil && preferred.Codelist == nil {
+		if csv != nil && preferred.Codelist == nil {
 			result.Disposition.ReasonCode = CSVMeaningLookup
 		}
 		if csv != nil && preferred.Codelist != nil {
 			result.Disposition.Publication = csv.OriginalProperty(preferred, result.State.Sources)
 		}
 	} else {
-		result.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: reason, Alternatives: result.State.Assessments}
+		result.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: reason, Alternatives: assessments}
 	}
 	return result
 }

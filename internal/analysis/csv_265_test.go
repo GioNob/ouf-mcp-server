@@ -3,7 +3,6 @@ package analysis
 import (
 	"encoding/json"
 	"errors"
-	"reflect"
 	"testing"
 	"time"
 
@@ -13,68 +12,54 @@ import (
 )
 
 func TestCSV265Group(t *testing.T) {
-	for _, tc := range []struct{ node, id string }{{"record", "POINT_FROM_LAT_LON_V1"}, {"ente", "POINT_FROM_LAT_LON_V1"}, {"record", "TEXT_JOIN_V1"}} {
-		node := tc.node
-		t.Run(tc.id+"/"+node, func(t *testing.T) {
-			d, items, r := repeatedDraft(t)
-			if node == "record" {
-				r.Fields = nil
-				r.Nodes = nil
-			}
-			before, err := BuildCSV(d, items, r, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			before.State, before.Feedback = "CHANGES_REQUESTED", []CSVFeedback{{Section: "SEMANTIC", Comment: "Unisci le colonne."}}
-			pub := items[2].Disposition.Publication
-			g := &TableGroup{Ref: "urn:group", Kind: "GEOMETRY", SubjectRef: d.RowClass.ClassRef, Path: []string{pub.SemanticID}, Publication: pub, Members: []TableGroupMember{{1, "lat", "DECIMAL_DOT_V1"}, {2, "lon", "DECIMAL_DOT_V1"}}, Transform: TableTransform{ID: "POINT_FROM_LAT_LON_V1", Version: 1}, Evidence: []json.RawMessage{json.RawMessage(`"valid"`)}}
-			if tc.id == "TEXT_JOIN_V1" {
-				g.Kind = "ADDRESS"
-				g.Transform = TableTransform{ID: tc.id, Version: 1, Args: json.RawMessage(`{"separator":" "}`)}
-				g.Members = []TableGroupMember{{1, "street", "IDENTITY"}, {2, "number", "IDENTITY"}}
-			}
-			r.Fields = map[string]CSVField{}
-			c := items[2].Disposition.Preferred
-			c.Group, c.Transform = g, g.Transform
-			for _, m := range g.Members {
-				i := &items[m.Ordinal]
-				i.Disposition = TableDisposition{Kind: "GROUP", GroupRef: g.Ref, Group: g, Role: m.Role, Preferred: c}
-				r.Fields[i.Name] = CSVField{Node: node}
-			}
-			for _, i := range items {
-				d.Items = append(d.Items, TableItem{Ordinal: i.Ordinal, Name: i.Name, Disposition: i.Disposition})
-			}
-			d.FilterCSVProperties(items, &CSVRevision{Reading: &r})
-			if d.CSVRepeated != nil || r.PropertyConflict(items, 1, items[1].Disposition) != nil {
-				t.Error("group conflict")
-			}
-			if _, err := buildCSV(d, items, r, nil, true); err != nil {
-				t.Error("preview", err)
-			}
-			rev, err := BuildCSV(d, items, r, nil)
-			if err != nil {
-				t.Fatal("plan", err)
-			}
-			leaves := previewObject(rev.Basis)["plan"].(csvObject)["leaves"].([]any)
-			if leaves[1].(csvObject)["constructor"] == nil || leaves[2].(csvObject)["constructor"] != nil {
-				t.Fatal(leaves)
-			}
-			r.Answer = "Un unico valore."
-			corrected, err := BuildCSV(d, items, r, &before)
-			if err != nil {
-				t.Fatal("correction", err)
-			}
-			change := previewObject(corrected.Basis)["plan"].(csvObject)["change"].(csvObject)
-			// RowModel.collisions counts the pair because the targets differed before.
-			if want := []any{[]any{items[1].Name, items[2].Name}}; !reflect.DeepEqual(change["newCollisions"], want) {
-				t.Errorf("newCollisions = %v, want %v", change["newCollisions"], want)
-			}
-			items[0].Disposition = TableDisposition{Kind: "PUBLISHED", Publication: pub}
-			fixtureMeaning(&items[0])
-			if _, err = BuildCSV(d, items, r, nil); !errors.Is(err, ErrCSVPropertyRepeated) {
-				t.Fatal("outside", err)
-			}
-		})
+	d, items, r := repeatedDraft(t)
+	c := *items[2].Disposition.Preferred
+	c.Group = &TableGroup{Ref: "urn:group"}
+	work := TableWorkResult{State: TableWorkState{Assessments: []TableCandidate{c}}}
+	choose := func(b *CSVBinding) TableDisposition {
+		return tableNextOption(b, work, TableWorkOption{RequestID: uuid.NewString()}, "NO_FIT_CANDIDATE", time.Now()).Disposition
+	}
+	if v := choose(d.Start.CSV); v.Kind != "OPEN" || len(v.Alternatives) > 0 || choose(nil).Preferred == nil {
+		t.Error("wrong group eligibility")
+	}
+	for n := 1; n <= 2; n++ {
+		v := TableDisposition{Kind: "GROUP", Group: c.Group, Preferred: &c}
+		items[n].Disposition = v
+		d.Items = append(d.Items, TableItem{Ordinal: n, Name: items[n].Name, Disposition: v})
+	}
+	d.Items = append(d.Items, TableItem{Name: items[0].Name, Disposition: TableDisposition{Kind: "CANDIDATE", Preferred: &c, Alternatives: []TableCandidate{c}}})
+	d.FilterCSVProperties(items, &CSVRevision{Reading: &r})
+	for _, i := range d.Items {
+		if v := i.Disposition; v.Kind != "OPEN" || v.Preferred != nil || len(v.Alternatives) > 0 {
+			t.Errorf("column %d still grouped: %s", i.Ordinal, v.Kind)
+		}
+	}
+}
+
+func TestCSV265Catalog(t *testing.T) {
+	d, items, r := repeatedDraft(t)
+	c := *items[2].Disposition.Preferred
+	free := c
+	free.TermRef, free.AssessRef = "urn:free", "urn:free:proof"
+	j := &CSVTerms{
+		ReviewScope: &CSVReviewScope{ordinals: map[int]bool{0: true}},
+		Command:     CSVCommand{Reading: r}, Reason: CSVLinkedChoice,
+		Frontier: &csvCatalogFrontier{Root: d.RowClass.ClassRef, Column: items[0].Name, Fits: []csvCatalogFit{{Candidate: c, Node: "record"}, {Candidate: free, Node: "record"}}},
+	}
+	if !j.occupied(r, items, items[0], c.TermRef) {
+		t.Error("protected property admitted")
+	}
+	trial := *j
+
+	if trial.ApplyCatalogChoice(0, c.AssessRef, j.catalogSelection(j.Frontier.Fits[0]), items...) {
+		t.Error("protected choice accepted")
+	}
+	d.Terms = j
+	d.ReviewScope = j.ReviewScope
+	d.FilterCSVProperties(items, nil)
+	choices := d.Terms.CatalogChoices()
+	if len(choices) != 1 || choices[0].AssessRef != free.AssessRef || !j.ApplyCatalogChoice(0, free.AssessRef, choices[0].Selection, items...) {
+		t.Fatal("protected choice displayed", len(choices))
 	}
 }
 
@@ -107,7 +92,12 @@ func TestCSV265Protected(t *testing.T) {
 }
 
 func TestCSV265Configuration(t *testing.T) {
-	for _, code := range []string{"ROW_AUTHORITY_REQUIRED", "ROW_EXECUTION_PINS", "ACCESS_POLICY_REQUIRED", "CSV_ACCESS_LABEL_UNSUPPORTED"} {
+	for _, code := range []string{"ACCESS_POLICY_REQUIRED", "CSV_ACCESS_LABEL_UNSUPPORTED"} {
+		if err := CSVRejection(orchestration.RowPropose, 422, code); err != ErrCSVShape {
+			t.Error(code, err)
+		}
+	}
+	for _, code := range []string{"ROW_AUTHORITY_REQUIRED", "ROW_EXECUTION_PINS"} {
 		if err := CSVRejection(orchestration.RowPropose, 422, code); err == nil || errors.Is(err, ErrCSVShape) {
 			t.Error(code, err)
 		}
@@ -141,7 +131,7 @@ func TestCSV265Legacy(t *testing.T) {
 	}
 }
 
-func TestCSV265LinkedDelivery(t *testing.T) {
+func TestCSV265ConstructorDuplicate(t *testing.T) {
 	w := linkedWorlds()["luogo"]
 	w.columns[0] = w.columns[1]
 	w.columns[1].name = "lon"
@@ -155,6 +145,13 @@ func TestCSV265LinkedDelivery(t *testing.T) {
 	f.DependsOn = []string{"lon"}
 	f.Constructor = json.RawMessage(`{"constructorId":"POINT_FROM_LAT_LON_V1","params":{},"inputs":[{"role":"lat","fieldName":"lat","reader":"DECIMAL_DOT_V1"},{"role":"lon","fieldName":"lon","reader":"DECIMAL_DOT_V1"}]}`)
 	p.Fields["lat"] = f
+	if _, err := run.step(run.cmd); !errors.Is(err, ErrCSVPropertyRepeated) {
+		t.Fatal(err)
+	}
+}
+
+func TestCSV265LinkedDelivery(t *testing.T) {
+	run := newLinkedRun(t, linkedWorlds()["luogo"], true)
 	j := run.assess(t, run.cmd)
 	if j.Stage != "READY" {
 		t.Fatal(j.Stage, j.Reason, run.paths)
@@ -179,34 +176,5 @@ func TestCSV265LinkedDelivery(t *testing.T) {
 	got, err := run.step(nil)
 	if err != nil || got.State != "VERIFYING" || got.RequestHash != rev.RequestHash || got.CommandKey != rev.CommandKey || run.proposals != 1 || len(got.Reasons) != 0 {
 		t.Fatal("resume", got.State, got.Reasons, err)
-	}
-}
-
-func TestCSV265StoredGroupDelivery(t *testing.T) {
-	w := linkedWorlds()["luogo"]
-	w.columns[0] = w.columns[1]
-	w.columns[1].name = "lon"
-	w.columns[1].fits = nil
-	run := newLinkedRun(t, w, true)
-	p := &run.cmd.Reading
-	p.Fields["lon"] = p.Fields["lat"]
-	*p = p.withoutUnusedNodes(map[string]bool{"n2": true})
-	pub := run.active[w.columns[0].found[0]]
-	g := &TableGroup{Ref: "urn:group", Kind: "GEOMETRY", SubjectRef: w.root, Path: []string{pub.SemanticID}, Publication: &pub, Members: []TableGroupMember{{1, "lat", "DECIMAL_DOT_V1"}, {2, "lon", "DECIMAL_DOT_V1"}}, Transform: TableTransform{ID: "POINT_FROM_LAT_LON_V1", Version: 1, Args: json.RawMessage(`{}`)}, Evidence: []json.RawMessage{json.RawMessage(`"valid"`)}}
-	c := *run.store.items[0].Disposition.Preferred
-	c.TableAssessment = liveAssessment(w.root, pub.SemanticID, run.active)
-	c.Origin = TableCandidateRef{TermRef: pub.RevisionID}
-	c.Group, c.Transform, c.TermRef, c.Path = g, g.Transform, pub.SemanticID, g.Path
-	for _, m := range g.Members {
-		run.store.items[m.Ordinal].Disposition = TableDisposition{Kind: "GROUP", GroupRef: g.Ref, Group: g, Role: m.Role, Preferred: &c}
-	}
-	j := run.assess(t, run.cmd)
-	if j.Stage != "READY" {
-		t.Fatal(j.Stage, j.Reason, run.paths)
-	}
-	requireMeaningDelivery(t, run, 1)
-	leaves := previewObject(run.store.rev.Basis)["plan"].(csvObject)["leaves"].([]any)
-	if leaves[1].(csvObject)["constructor"] == nil || leaves[2].(csvObject)["constructor"] != nil {
-		t.Fatal("lost group")
 	}
 }
