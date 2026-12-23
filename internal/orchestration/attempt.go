@@ -66,6 +66,7 @@ var ErrAnalysisScope = errors.New("ANALYSIS_NOT_FOUND_OR_SCOPE_CHANGED")
 var ErrStaleBinding = errors.New("SEM_ASSESS_BINDING_STALE")
 var ErrReceiptRequired = errors.New("SEMANTIC_RECEIPT_READ_REQUIRED")
 var ErrTransportPermanent = errors.New("ANALYSIS_TRANSPORT_UNVERIFIED")
+var ErrCSVConfiguration = errors.New("CSV_SERVICE_CONFIGURATION")
 var ErrServiceCredential = errors.New("SERVICE_CREDENTIAL_REJECTED")
 var ErrCSVShape = errors.New("CSV_REQUEST_SHAPE_REJECTED")
 var ErrLocalKeyInvalid = errors.New("CSV_LOCAL_KEY_INVALID")
@@ -581,6 +582,10 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 	if refusal == nil && err == ErrCSVShape {
 		refusal = ErrCSVShape
 	}
+	if refusal == ErrCSVConfiguration && !invalidWindow && !permanent {
+		d.diagnosis = refusal
+		return wait()
+	}
 	if refusal != nil {
 		d.state, d.action, d.diagnosis = Rejected, Stop, refusal
 		if (refusal == ErrCSVShape || localRefusal(o.Code) == refusal) && e.Operation == Propose {
@@ -686,10 +691,11 @@ func CSVRejection(op RowOperation, status int, code string) error {
 			switch code {
 			// RowCsvPractice.propose validates the draft, its change set,
 			// frozen columns and codelist decisions before saveRevision.
+			case "ROW_AUTHORITY_REQUIRED", "ROW_EXECUTION_PINS", "ACCESS_POLICY_REQUIRED", "CSV_ACCESS_LABEL_UNSUPPORTED":
+				return ErrCSVConfiguration
 			case "CSV_NATIVE_PROPERTY", "CSV_NATIVE_READER", "CSV_CONCEPT_REQUIRES_MAP_OR_LIST",
 				"CSV_CONSTRUCTOR", "CSV_CONSTRUCTOR_INPUTS", "CSV_POINT_REQUIRES_LAT_LON", "LIST_TARGET",
-				"ACCESS_POLICY_REQUIRED", "CSV_ACCESS_LABEL_UNSUPPORTED", "ROW_DATASET", "ROW_EXECUTION_PINS",
-				"ROW_ID", "ROW_PENDING_BASIS", "ROW_AUTHORITY_REQUIRED", "VALUE_EVIDENCE_MISSING", "LEAF_COVERAGE", "ROW_LEAF",
+				"ROW_DATASET", "ROW_ID", "ROW_PENDING_BASIS", "VALUE_EVIDENCE_MISSING", "LEAF_COVERAGE", "ROW_LEAF",
 				"PREVIOUS_BASIS", "RECHECK_COLLISIONS", "UNKNOWN_CHANGE", "CODELIST_PIN", "PAIR_FIELD", "CODELIST_DECISION_REQUIRED", "CODELIST_COVERAGE":
 				return ErrCSVShape
 			case "DUPLICATE_DEFAULT", "GROUP_REASON", "GROUP_MISSING", "GROUP_OVERLAP", "NO_RECORD_GROUP",

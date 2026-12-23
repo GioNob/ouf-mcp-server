@@ -600,6 +600,18 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 						return nil, analysis.ErrConflict
 					}
 				}
+				if columns != nil {
+					// Stage all members together before checking the composite property.
+					for _, member := range found.Group.Members {
+						if member.Ordinal < 0 || member.Ordinal >= len(columns) {
+							return nil, analysis.ErrInvalid
+						}
+						columns[member.Ordinal].Disposition = analysis.TableDisposition{Kind: "GROUP", GroupRef: found.Group.Ref, Group: found.Group, Role: member.Role, Preferred: found}
+					}
+					if reading.PropertyConflict(columns, ordinal, columns[ordinal].Disposition) != nil {
+						return nil, analysis.ErrCSVPropertyRepeated
+					}
+				}
 				if err := applyTableGroup(ctx, tx, *draft, ordinal, *found, seen); err != nil {
 					return nil, err
 				}
@@ -708,7 +720,7 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			if pair := reading.PropertyConflict(columns, ordinal, disposition); pair != nil {
 				draft.CSVRepeated = pair
 				loser := pair[1].Ordinal
-				if loser == ordinal {
+				if loser == ordinal || pair[1].Grouped {
 					outcome.Status, outcome.ReasonCode = "REJECTED", analysis.ErrCSVPropertyRepeated.Error()
 					outcomes = append(outcomes, outcome)
 					continue

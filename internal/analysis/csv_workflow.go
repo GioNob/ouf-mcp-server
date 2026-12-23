@@ -23,7 +23,10 @@ type CSVStore interface {
 // A legacy 422 left the attempt uncertain. Only the exact admission
 // observation can close it without dispatch or a new recovery session.
 func (r CSVRevision) heldProposal() bool {
-	return r.State == "HELD" && r.StoppedAt == CSVUncertain && r.Delivery == DeliveryUncertain && !r.EarlierUnknown && !r.DispatchOpen && r.Dispatches > 0 && CanonicalUUID(r.CommandKey) && len(r.Reasons) == 1 && r.Reasons[0] != orchestration.AttemptBudgetCode
+	legacy := r.Reading == nil && r.StoppedAt == ""
+	return r.State == "HELD" && (r.StoppedAt == CSVUncertain || legacy) &&
+		r.Delivery == DeliveryUncertain && !r.EarlierUnknown && !r.DispatchOpen && r.Dispatches > 0 &&
+		CanonicalUUID(r.CommandKey) && len(r.Reasons) == 1 && r.Reasons[0] != orchestration.AttemptBudgetCode
 }
 
 func (r CSVRevision) propertyRefusal() CSVRevision {
@@ -568,6 +571,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 		}
 		if stepErr == nil && result.Terms != nil {
+			result.Terms.Repeated = result.Terms.repeatedColumns(items)
 			result.Terms.countColumns(items)
 			result.Terms.enqueue(ctx, i, s.ID)
 		}
@@ -1396,13 +1400,16 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 				}
 			}
 			item.Disposition = s.CSV.originalValue(item.Disposition)
-			if local && item.Disposition.Kind != "CODELIST" && (item.Disposition.Kind != "PUBLISHED" || item.Disposition.Publication == nil || item.Disposition.Publication.SemanticID != frozen.Plan.Leaves[n].Target["propertyIri"]) {
-				return CSVRevision{}, ErrProfile
+			if local && item.Disposition.Kind != "CODELIST" {
+				v, ok := s.CSV.csvColumn(item.Disposition)
+				if !ok || (v.Kind != "PUBLISHED" && v.Kind != "GROUP") || v.Publication.SemanticID != frozen.Plan.Leaves[n].Target["propertyIri"] {
+					return CSVRevision{}, ErrProfile
+				}
 			}
 			switch item.Disposition.Kind {
 			case "NATIVE_KEY":
 				item.Disposition.Kind = "PUBLISHED"
-			case "PUBLISHED", "CODELIST":
+			case "PUBLISHED", "CODELIST", "GROUP":
 			default:
 				continue
 			}
@@ -1509,6 +1516,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	}
 	rev.DispatchOpen = true
 	rev.State, rev.Delivery = CSVUncertain, DeliveryUncertain
+	rev.Reasons = nil
 	// If the process disappears after this commit, wait out the attempt lease.
 	rev.Due = now.Add(11 * time.Second)
 	if _, err = persist(); err != nil {
@@ -1533,6 +1541,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		}
 		if !decision.Uncertain() {
 			rev.State, rev.Delivery = CSVPrepared, DeliveryPrepared
+			if decision.Diagnosis() == orchestration.ErrCSVConfiguration {
+				rev.Reasons = []string{orchestration.ErrCSVConfiguration.Error()}
+			}
 		}
 		return pause(decision)
 	case orchestration.Stop:
