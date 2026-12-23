@@ -695,7 +695,7 @@ func (s *workflowServer) tableDecide(ctx context.Context, c analysis.Coordinator
 	}
 	if errors.Is(err, analysis.ErrCSVLocalTerm) {
 		ordinal := slices.IndexFunc(cmd.Changes, func(c analysis.TableChange) bool { return c.Action == "PROPOSE" && c.Ordinal != nil })
-		result := localBatchResult(nextstep.Object{"analysisId": start.ID, "retryable": false, "code": err.Error()}, s.engine(ctx).CSVLocalTermRefused(d, *cmd.Changes[ordinal].Ordinal))
+		result := localBatchResult(nextstep.Object{"analysisId": start.ID, "retryable": false, "code": err.Error()}, s.engine(ctx).CSVColumnRefused(d, *cmd.Changes[ordinal].Ordinal, err.Error()))
 		result.IsError = true
 		return result
 	}
@@ -709,6 +709,14 @@ func (s *workflowServer) tableDecide(ctx context.Context, c analysis.Coordinator
 	body := nextstep.Object{"analysisId": receipt.AnalysisID, "batchId": receipt.ReviewID,
 		"revisionScope": "TABLE_DRAFT", "revision": receipt.Revision, "phase": receipt.Phase, "decisions": receipt.Outcomes}
 	next := s.tableNext(ctx, d)
+	if start.CSV != nil && d.Phase == "DRAFT" && receipt.Revision == d.Revision {
+		for _, o := range receipt.Outcomes {
+			if o.Status == "REJECTED" && o.ReasonCode == "TABLE_ASSESSMENT_REQUIRED" {
+				next = s.engine(ctx).CSVColumnRefused(d, o.Ordinal, o.ReasonCode)
+				break
+			}
+		}
+	}
 	if len(receipt.Repeated) == 2 && receipt.Revision == d.Revision {
 		next = s.engine(ctx).CSVKeyDecision(analysis.CSVCommand{AnalysisID: start.ID, ExpectedRevision: d.Revision}, &analysis.CSVKeyPropertyError{ReviewID: d.ReviewID, Cause: analysis.ErrCSVPropertyRepeated, Repeated: receipt.Repeated, ReviewScope: d.ReviewScope}, false)
 	}

@@ -600,6 +600,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	if err != nil {
 		return zero, err
 	}
+	for n := range items {
+		items[n].Disposition = items[n].Disposition.CSVDisposition()
+	}
 	defer func() {
 		// Include early plan diagnostics as well as paged catalog choices.
 		// Scope is a projection of this snapshot, never a saved grant.
@@ -612,6 +615,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 		}
 		if stepErr == nil && result.Terms != nil {
+			result.Terms.filterCatalog(result.Terms.withLinked(items), result.Terms.ReviewScope)
 			result.Terms.Repeated = result.Terms.repeatedColumns(items)
 			result.Terms.countColumns(items)
 			result.Terms.enqueue(ctx, i, s.ID)
@@ -1483,16 +1487,13 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 				}
 			}
 			item.Disposition = s.CSV.originalValue(item.Disposition)
-			if local && item.Disposition.Kind != "CODELIST" {
-				v, ok := s.CSV.csvColumn(item.Disposition)
-				if !ok || (v.Kind != "PUBLISHED" && v.Kind != "GROUP") || v.Publication.SemanticID != frozen.Plan.Leaves[n].Target["propertyIri"] {
-					return CSVRevision{}, ErrProfile
-				}
+			if local && item.Disposition.Kind != "CODELIST" && (item.Disposition.Kind != "PUBLISHED" || item.Disposition.Publication == nil || item.Disposition.Publication.SemanticID != frozen.Plan.Leaves[n].Target["propertyIri"]) {
+				return CSVRevision{}, ErrProfile
 			}
 			switch item.Disposition.Kind {
 			case "NATIVE_KEY":
 				item.Disposition.Kind = "PUBLISHED"
-			case "PUBLISHED", "CODELIST", "GROUP":
+			case "PUBLISHED", "CODELIST":
 			default:
 				continue
 			}

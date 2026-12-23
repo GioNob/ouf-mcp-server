@@ -231,7 +231,7 @@ func TestCSVClassSearchOffer(t *testing.T) {
 
 func TestCSVLocalTermRefused(t *testing.T) {
 	e := Engine{CommandKey: func(string, Object, Object, Object) string { return "dac047ab-7213-4679-9503-d43d8913dc55" }, Valid: func(string, Object) bool { return true }}
-	next := e.CSVLocalTermRefused(analysis.TableDraft{AnalysisID: "a", ReviewID: "b", Revision: 3}, 2)
+	next := e.CSVColumnRefused(analysis.TableDraft{AnalysisID: "a", ReviewID: "b", Revision: 3}, 2, analysis.ErrCSVLocalTerm.Error())
 	raw, _ := json.Marshal(next)
 	if msg, _ := next["userMessage"].(string); len([]rune(msg)) > 400 || !strings.Contains(msg, "termine nuovo") || !strings.Contains(string(raw), `"ordinal":2`) || !strings.Contains(string(raw), "EXCLUDE") || strings.Contains(string(raw), `"PROPOSE"`) {
 		t.Fatal(string(raw))

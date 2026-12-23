@@ -304,6 +304,21 @@ func (j CSVTerms) canChooseCatalog() bool {
 	return j.Frontier != nil && (j.Reason == CSVLinkedChoice || j.SearchExhausted() && len(j.Frontier.Fits) > 0)
 }
 
+// Recheck saved trials against the current review before display or adoption.
+func (j *CSVTerms) filterCatalog(items []TableReviewItem, scope *CSVReviewScope) {
+	j.ReviewScope = scope
+	if j.Frontier == nil || j.Index < 0 || j.Index >= len(items) {
+		return
+	}
+	f := *j.Frontier
+	item := items[j.Index]
+	f.Fits = slices.DeleteFunc(slices.Clone(f.Fits), func(fit csvCatalogFit) bool {
+		r := j.Command.Reading.catalogRebind(item.Name, "", fit.Node)
+		return fit.Candidate.Group != nil || scope.BlocksProperty(r.PropertyUse(items, item, fit.Candidate.TermRef), item.Ordinal)
+	})
+	j.Frontier = &f
+}
+
 func (j CSVTerms) CatalogChoices() []CSVCatalogChoice {
 	if !j.canChooseCatalog() {
 		return nil
@@ -327,6 +342,7 @@ func (j CSVTerms) catalogSelection(fit csvCatalogFit) string {
 }
 
 func (j *CSVTerms) ApplyCatalogChoice(ordinal int, ref, selection string, columns ...TableReviewItem) bool {
+	j.filterCatalog(columns, j.ReviewScope)
 	if j.Index != ordinal || !j.canChooseCatalog() {
 		return false
 	}

@@ -516,7 +516,7 @@ func TestCSVReviewOffers(t *testing.T) {
 	check("catalog", e.CSVCatalogChoicePage(d.AnalysisID, d.ReviewID, d.Revision, *d.Terms, []analysis.CSVCatalogChoice{{AssessRef: "urn:fit", Selection: "scelta", Meaning: "Nome"}}, 0))
 	d.Terms = nil
 	d = d.WithCSVReviewCorrection(items, prev)
-	check("local", e.CSVLocalTermRefused(d, 1))
+	check("local", e.CSVColumnRefused(d, 1, analysis.ErrCSVLocalTerm.Error()))
 	d.Items[0].Disposition.ReasonCode = analysis.CSVMeaningRequired
 	d.Items[0].Disposition.MeaningOptions = []analysis.CSVMeaningOption{{TermRef: "urn:term", Label: "Nome"}}
 	check("meaning", e.CSVMeaningDecision(d))
