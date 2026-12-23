@@ -118,7 +118,7 @@ type TableCandidate struct {
 	TermRef    string         `json:"termRef"`
 	SubjectRef string         `json:"subjectRef"`
 	Path       []string       `json:"path"`
-	Transform  TableTransform `json:"transform"`
+	Transform  TableTransform `json:"transform,omitzero"`
 	TableAssessment
 	Origin            TableCandidateRef      `json:"origin,omitzero"`
 	AssessmentBinding TableAssessmentBinding `json:"assessmentBinding,omitzero"`
@@ -263,6 +263,7 @@ type TableItem struct {
 	Ordinal           int               `json:"ordinal"`
 	Name              string            `json:"name"`
 	DataType          string            `json:"dataType"`
+	Reading           string            `json:"reading,omitempty"`
 	Examples          []json.RawMessage `json:"examples"`
 	RemainingAttempts int               `json:"remainingAttempts"`
 	Disposition       TableDisposition  `json:"disposition"`
@@ -414,6 +415,7 @@ type TableWorkState struct {
 }
 
 type TableWorkOption struct {
+	RangeIRI      string          `json:"rangeIri,omitempty"`
 	Meaning       *CSVMeaningText `json:"meaning,omitempty"`
 	MeaningIRI    string          `json:"meaningIri,omitempty"`
 	MeaningCode   string          `json:"meaningCode,omitempty"`

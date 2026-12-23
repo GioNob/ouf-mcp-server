@@ -271,7 +271,6 @@ func (p *CSVPipeline) project(item TableReviewItem, current csvCatalogPath, page
 		}
 		// Once the class supplies a potential property, let Semantic
 		// check every incoming alternative, including unlabelled matches.
-		pub := t.publication()
 		g.paths(current.Class, item.Search, func(path []csvCatalogHop) bool {
 			// A receipt cannot use the same term as a bridge and its leaf.
 			if slices.ContainsFunc(path, func(h csvCatalogHop) bool { return h.Relation == t.SemanticID }) {
@@ -281,7 +280,7 @@ func (p *CSVPipeline) project(item TableReviewItem, current csvCatalogPath, page
 				f.Truncated = true
 				return false
 			}
-			j.queueOption(csvCatalogOption{Path: path, Property: TableWorkOption{TermRef: pub.SemanticID, Publication: &pub}, Rank: p.pathRank(f, path), ObjectProperty: t.relation()})
+			j.queueOption(csvCatalogOption{Path: path, Property: t.option(), Rank: p.pathRank(f, path), ObjectProperty: t.relation()})
 			return true
 		})
 	}
@@ -372,9 +371,8 @@ func (p *CSVPipeline) nationalLevel(item TableReviewItem, level int) {
 					f.Truncated = true
 					break
 				}
-				pub := t.publication()
 				path := append(slices.Clone(q.Hops), csvCatalogHop{Class: target})
-				f.Gaps = append(f.Gaps, csvCatalogOption{Path: path, Property: TableWorkOption{TermRef: t.SemanticID, Publication: &pub}, ObjectProperty: t.relation()})
+				f.Gaps = append(f.Gaps, csvCatalogOption{Path: path, Property: t.option(), ObjectProperty: t.relation()})
 			}
 		}
 	}

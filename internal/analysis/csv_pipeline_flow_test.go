@@ -208,7 +208,7 @@ func TestPipelineReformulatePath(t *testing.T) {
 				t.Fatalf("retried refused path %v", in.Target.Path)
 			}
 			return alternative, nil
-		}, d.AnalysisID)
+		}, d)
 		if err != nil {
 			t.Fatal(err)
 		}

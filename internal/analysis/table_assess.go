@@ -151,6 +151,9 @@ var ErrTableAdoptionReceiptRequired = orchestration.ErrReceiptRequired
 func (in TableAssessInput) CSVTransformValid() bool {
 	t := in.Target.Transform
 	var args map[string]json.RawMessage
+	if t.typedCSV() {
+		return t.Version == 1 && in.Target.Ordinal >= 0 && in.Target.Ordinal < CSVMaxColumns && ValidEvidenceJSON(t.Args) && t.proofHash() != ""
+	}
 	return t.ID == "IDENTITY" && t.Version == 1 && json.Unmarshal(t.Args, &args) == nil && args != nil && len(args) == 0
 }
 

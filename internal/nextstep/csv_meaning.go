@@ -58,6 +58,20 @@ func meaningQuestion(rows []analysis.TableItem, short bool) (string, int) {
 	return fmt.Sprintf("%s\n[%d] %s — confronta le alternative in TABLE_DETAIL.", question, rows[0].Ordinal, clip(rows[0].Name, 120)), 1
 }
 
+func readingMessage(d analysis.TableDraft, items []analysis.TableItem, message string) string {
+	for _, item := range d.Start.CSV.CSVReadings(items) {
+		if item.Reading == "" {
+			continue
+		}
+		line := fmt.Sprintf(" Colonna %d — %s.", item.Ordinal+1, item.Reading)
+		if utf8.RuneCountInString(message+line) > 400 {
+			break
+		}
+		message += line
+	}
+	return message
+}
+
 func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (next Object) {
 	const code = analysis.CSVMeaningRequired
 	const tool = "source.analysis.decide"
@@ -152,5 +166,5 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 			}
 		}
 	}
-	return draftDecision(code, hint, options)
+	return draftDecision(code, readingMessage(d, rows[:count], hint), options)
 }

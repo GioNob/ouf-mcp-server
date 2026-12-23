@@ -222,7 +222,18 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 // leaf restricted and the draft carries no verified THS opening.
 func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.TableItem {
 	if manifest.CodelistEnabled() {
+		if item.Reading == "" && item.Disposition.Preferred != nil {
+			item = d.Start.CSV.CSVReadings([]analysis.TableItem{item})[0]
+		}
 		item = chatTableItem(item)
+		if d.Start.CSV != nil && d.Start.CSV.Pin.TypedColumns != nil {
+			if p := item.Disposition.Preferred; p != nil {
+				p.Transform = analysis.TableTransform{}
+			}
+			for n := range item.Disposition.Alternatives {
+				item.Disposition.Alternatives[n].Transform = analysis.TableTransform{}
+			}
+		}
 	} else {
 		item.Examples = []json.RawMessage{}
 	}
@@ -316,7 +327,7 @@ func compactTableItem(item *analysis.TableItem, short bool) {
 }
 
 func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor func(int) string, fits func(analysis.TableDraft) bool) (analysis.TableDraft, error) {
-	rows := d.Items
+	rows := d.Start.CSV.CSVReadings(d.Items)
 	d.Items = []analysis.TableItem{}
 	setCursor := func(last int) {
 		if last < d.Counts.Total-1 {

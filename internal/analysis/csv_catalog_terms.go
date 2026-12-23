@@ -31,6 +31,15 @@ type csvCatalogTerm struct {
 	} `json:"definition"`
 }
 
+func (t csvCatalogTerm) option() TableWorkOption {
+	pub := t.publication()
+	o := TableWorkOption{TermRef: pub.SemanticID, Publication: &pub}
+	if len(t.Definition.RangeRefs) == 1 {
+		o.RangeIRI = t.Definition.RangeRefs[0]
+	}
+	return o
+}
+
 func (t csvCatalogTerm) reviewable() bool { return strings.TrimSpace(t.Label["it"]) != "" }
 
 func (t csvCatalogTerm) inheritedVia(domain string) string {
@@ -152,6 +161,7 @@ type csvCatalogBudget struct {
 }
 
 type csvCatalogFrontier struct {
+	TextFallback                           bool `json:",omitempty"`
 	Shared                                 bool `json:",omitempty"`
 	PlanChecked, HintsChecked, HadRelation bool
 	DirectOnly                             bool `json:",omitempty"`
@@ -357,8 +367,7 @@ func (j *CSVTerms) expandCatalog(searchState TableWorkState, search func(csvObje
 			}
 		}
 		if term.literal() && !term.relation() && probe.Type == "PROPERTY" {
-			pub := term.publication()
-			j.addCatalogOption(current.Hops, TableWorkOption{TermRef: pub.SemanticID, Publication: &pub}, n+f.Probe*csvCatalogPage)
+			j.addCatalogOption(current.Hops, term.option(), n+f.Probe*csvCatalogPage)
 		} else if probe.Type == "" && term.relation() {
 			j.follow(current, term, probe.Range)
 		}

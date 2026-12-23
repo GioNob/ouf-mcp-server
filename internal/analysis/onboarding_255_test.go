@@ -428,6 +428,7 @@ func TestRevision255(t *testing.T) {
 	}
 }
 func TestMixed255(t *testing.T) {
+	t.Setenv(readerSetting, "true")
 	d, items, reading := csvFixture(t)
 	v := owner255(t)
 	q := v["PROPOSE_MIXED"].(csvObject)["request"].(csvObject)["body"].(csvObject)["Arguments"].(csvObject)
@@ -456,9 +457,24 @@ func TestMixed255(t *testing.T) {
 	proof := basis["evidence"].([]any)[2].(csvObject)
 	items[2].Disposition.Preferred = &TableCandidate{TermRef: items[2].Disposition.Publication.SemanticID, TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: proof["ref"].(string), BindingHash: proof["detail"].(string)}}
 	items[2].Disposition.Preferred.Origin.TermRef = items[2].Disposition.Publication.RevisionID
+	candidate := items[2].Disposition.Preferred
+	candidate.SubjectRef, candidate.Path = d.RowClass.ClassRef, []string{candidate.TermRef}
+	candidate.Transform = TableTransform{ID: "INTEGER_V1", Version: 1, Args: wire255(csvObject{"proofHash": b.Pin.TypedColumns.ProofHash})}
+	candidate.Evidence = []json.RawMessage{wire255(csvObject{
+		"code": "CSV_READER_PROVEN", "ordinal": 2, "details": csvObject{
+			"contract": readerContract, "reader": "INTEGER_V1", "readerVersion": 1,
+			"physicalType": "string", "dataType": "INTEGER", "nonNullCount": 2, "validCount": 2, "invalidCount": 0,
+			"rangeIri":   basis["evidence"].([]any)[3].(csvObject)["ref"],
+			"columnHash": basis["evidence"].([]any)[3].(csvObject)["detail"], "proofHash": b.Pin.TypedColumns.ProofHash,
+		},
+	})}
+	option := TableWorkOption{TermRef: candidate.TermRef, Publication: items[2].Disposition.Publication}
+	if _, _, err := b.assessment(candidate.AssessmentInput(d.AnalysisID, 17, 2), option, nil); err != nil {
+		t.Fatal("intero con prova completa", err)
+	}
 	fixtureMeaning(&items[2])
 	reading.Key = []string{"sigla"}
-	reading.Fields = map[string]CSVField{"titolo": {Codelist: wire255(leaves[1].(csvObject)["codelist"])}, "numero": {Reader: "INTEGER_V1"}}
+	reading.Fields = map[string]CSVField{"titolo": {Codelist: wire255(leaves[1].(csvObject)["codelist"])}}
 	rev, err := BuildCSV(d, items, reading, nil)
 	if err != nil {
 		t.Fatal(err)

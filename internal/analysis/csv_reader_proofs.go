@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -16,6 +18,70 @@ const readerSetting = "OUF_MCP_CSV_READER_PROOFS_V1_ENABLED"
 type readerPin struct {
 	Contract  string `json:"contract"`
 	ProofHash string `json:"proofHash"`
+}
+
+// CSVReadings exposes counts from the frozen source, never cells or proof material.
+func (b *CSVBinding) CSVReadings(items []TableItem) []TableItem {
+	if b == nil || b.Pin.TypedColumns == nil || !negotiateReaders() {
+		return items
+	}
+	var p readerProofs
+	if json.Unmarshal(b.ReaderProofs, &p) != nil {
+		return items
+	}
+	out := slices.Clone(items)
+	for i, item := range out {
+		n := item.Ordinal
+		if n < 0 || n >= len(p.Columns) || item.Reading != "" {
+			continue
+		}
+		c := item.Disposition.Preferred
+		if c != nil && c.Verdict == "FIT" && item.Disposition.Kind != "EXCLUDE" {
+			out[i].Reading = p.Columns[n].description(c.Transform.ID)
+		}
+	}
+	return out
+}
+
+func (c readerColumn) description(id string) string {
+	name := "testo"
+	switch id {
+	case integerReader:
+		name = "numero intero"
+	case dateReader:
+		name = "data"
+	}
+	if c.NonNullCount == 1 {
+		return name + ", 1 riga letta"
+	}
+	return fmt.Sprintf("%s, %d righe lette", name, c.NonNullCount)
+}
+
+type CSVReadingSummary struct {
+	Ordinal int    `json:"ordinal"`
+	Reading string `json:"reading"`
+}
+
+func (b *CSVBinding) PlanReadings(basis json.RawMessage) []CSVReadingSummary {
+	if b == nil || b.Pin.TypedColumns == nil || !negotiateReaders() {
+		return nil
+	}
+	var p readerProofs
+	var model struct {
+		Plan struct {
+			Leaves []struct{ Action, Reader string }
+		}
+	}
+	if json.Unmarshal(b.ReaderProofs, &p) != nil || json.Unmarshal(basis, &model) != nil || len(p.Columns) != len(model.Plan.Leaves) {
+		return nil
+	}
+	var out []CSVReadingSummary
+	for n, leaf := range model.Plan.Leaves {
+		if leaf.Action == "INCLUDE" && (leaf.Reader == textReader || leaf.Reader == integerReader || leaf.Reader == dateReader) {
+			out = append(out, CSVReadingSummary{n, p.Columns[n].description(leaf.Reader)})
+		}
+	}
+	return out
 }
 
 type readerColumn struct {
@@ -92,10 +158,150 @@ func (b CSVBinding) readers(src csvSource) (readerProofs, error) {
 	return p, nil
 }
 
-func (p readerProofs) evidence(n int, leaf csvObject, assessment *TableCandidate) (csvObject, error) {
-	const xsd = "http://www.w3.org/2001/XMLSchema#"
+const (
+	integerReader = "INTEGER_V1"
+	dateReader    = "DATE_ISO_V1"
+	textReader    = "IDENTITY"
+	readerXSD     = "http://www.w3.org/2001/XMLSchema#"
+)
+
+func (c readerColumn) reader() string {
+	i := c.Integer
+	integer := i.InvalidCount == 0 && i.ValidCount == c.NonNullCount && i.LeadingZeroCount == 0 && i.OverLimitCount == 0
+	date := c.Date.InvalidCount == 0 && c.Date.ValidCount == c.NonNullCount
+	switch {
+	case c.NonNullCount == 0 || integer == date:
+		return textReader
+	case integer:
+		return integerReader
+	default:
+		return dateReader
+	}
+}
+
+func (c readerColumn) accepts(iri string) bool {
+	switch c.reader() {
+	case integerReader:
+		return iri == readerXSD+"integer" || iri == readerXSD+"int" && c.Integer.OutsideIntCount == 0
+	case dateReader:
+		return iri == readerXSD+"date"
+	}
+	return false
+}
+
+func (t TableTransform) typedCSV() bool { return t.ID == integerReader || t.ID == dateReader }
+
+func (t TableTransform) proofHash() string {
+	var hash string
+	if args, ok := closedFields(t.Args, "proofHash"); ok && json.Unmarshal(args["proofHash"], &hash) == nil && unitHash.MatchString(hash) {
+		return hash
+	}
+	return ""
+}
+
+func (t TableTransform) csvType() string {
+	if t.ID == integerReader {
+		return "INTEGER"
+	}
+	return "DATE"
+}
+
+func csvText() TableTransform {
+	return TableTransform{ID: textReader, Version: 1, Args: json.RawMessage("{}")}
+}
+
+// Names, sample values and uniqueness are deliberately absent. A known
+// incompatible range saves a call but never establishes compatibility.
+func (b *CSVBinding) csvTransform(n int, option TableWorkOption, textOnly bool) TableTransform {
+	if option.Target != nil && (liveCSV(b) || b != nil && b.Pin.TypedColumns != nil) {
+		return option.Target.Transform
+	}
+	if b == nil || b.Pin.TypedColumns == nil || !negotiateReaders() || textOnly {
+		return csvText()
+	}
+	var p readerProofs
+	if json.Unmarshal(b.ReaderProofs, &p) != nil || n < 0 || n >= len(p.Columns) {
+		return TableTransform{}
+	}
+	c := p.Columns[n]
+	if c.reader() == textReader || option.RangeIRI != "" && !c.accepts(option.RangeIRI) {
+		return csvText()
+	}
+	args, _ := json.Marshal(csvObject{"proofHash": b.Pin.TypedColumns.ProofHash})
+	return TableTransform{ID: c.reader(), Version: 1, Args: args}
+}
+
+func (r CSVReading) textOnly(item TableReviewItem) bool {
+	name := item.Name
+	f := r.Fields[name]
+	if item.Disposition.KeyPosition != nil || item.Disposition.KeyRef != "" || item.Disposition.Role == "IDENTITY" || item.Disposition.Kind == "NATIVE_KEY" ||
+		slices.Contains(r.Key, name) || f.Node == "dataset" || len(f.Target)+len(f.Constructor)+len(f.NativeList)+len(f.Codelist)+len(f.Transformations) != 0 {
+		return true
+	}
+	for _, g := range r.Groups {
+		if slices.Contains(g.Key, name) {
+			return true
+		}
+	}
+	var nodes []struct{ Path []struct{ Key []string } }
+	if len(r.Nodes) != 0 && json.Unmarshal(r.Nodes, &nodes) != nil {
+		return true
+	}
+	for _, node := range nodes {
+		for _, step := range node.Path {
+			if slices.Contains(step.Key, name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Only a type refusal permits a different question. A failed proof,
+// an out-of-range integer or a transport error is never a text fallback.
+func (c TableCandidate) retryAsText() bool {
+	if !c.Transform.typedCSV() || c.Verdict == "FIT" || len(c.ReasonCodes) == 0 {
+		return false
+	}
+	for _, code := range c.ReasonCodes {
+		if code != "RANGE_TYPE_INCOMPATIBLE" && code != "DATATYPE_RANGE_UNSUPPORTED" {
+			return false
+		}
+	}
+	return true
+}
+
+// Recheck the receipt after restore too. Small integers can fit either XSD
+// range, so only Semantic can say which range this property actually has.
+func (c readerColumn) provenRange(a TableCandidate, hash string) string {
+	if a.Verdict != "FIT" || !a.Transform.typedCSV() || a.Transform.Version != 1 || a.Transform.ID != c.reader() ||
+		a.Transform.proofHash() != hash || hash == "" || a.Group != nil || a.Codelist != nil {
+		return ""
+	}
+	var iri string
+	for _, raw := range a.Evidence {
+		e := previewObject(raw)
+		if e["code"] != "CSV_READER_PROVEN" {
+			continue
+		}
+		d, _ := e["details"].(csvObject)
+		if iri != "" || e["ordinal"] != json.Number(strconv.Itoa(c.Ordinal)) || d["contract"] != readerContract ||
+			d["reader"] != a.Transform.ID || d["readerVersion"] != json.Number("1") || d["physicalType"] != "string" ||
+			d["dataType"] != a.Transform.csvType() || d["columnHash"] != c.ColumnHash || d["proofHash"] != hash ||
+			d["nonNullCount"] != json.Number(strconv.Itoa(c.NonNullCount)) || d["validCount"] != d["nonNullCount"] || d["invalidCount"] != json.Number("0") {
+			return ""
+		}
+		iri, _ = d["rangeIri"].(string)
+		if !c.accepts(iri) {
+			return ""
+		}
+	}
+	return iri
+}
+
+func (p readerProofs) evidence(n int, leaf csvObject, assessment *TableCandidate, hash string) (csvObject, error) {
 	target, _ := leaf["target"].(csvObject)
-	if n >= len(p.Columns) || assessment == nil || strings.TrimSpace(assessment.AssessRef) == "" || !unitHash.MatchString(assessment.BindingHash) || target["role"] != "PROPERTY" || target["direction"] != "FORWARD" || leaf["action"] != "INCLUDE" || leaf["verdict"] != "FIT" {
+	if n >= len(p.Columns) || assessment == nil || strings.TrimSpace(assessment.AssessRef) == "" || target["propertyIri"] != assessment.TermRef || leaf["reader"] != assessment.Transform.ID || !unitHash.MatchString(assessment.receiptHash()) || target["role"] != "PROPERTY" || target["direction"] != "FORWARD" || leaf["action"] != "INCLUDE" || leaf["verdict"] != "FIT" {
 		return nil, ErrProfile
 	}
 	for _, k := range []string{"constructor", "transformations", "nativeList", "codelist", "valueMapRef", "transformParams"} {
@@ -104,24 +310,20 @@ func (p readerProofs) evidence(n int, leaf csvObject, assessment *TableCandidate
 		}
 	}
 	c := p.Columns[n]
-	if c.NonNullCount == 0 {
-		return nil, ErrProfile
-	}
-	datatype := xsd + "date"
-	if leaf["reader"] == "INTEGER_V1" {
-		if c.Integer.InvalidCount != 0 || c.Integer.LeadingZeroCount != 0 || c.Integer.OverLimitCount != 0 {
-			return nil, ErrProfile
-		}
-		datatype = xsd + "int"
-		if c.Integer.OutsideIntCount > 0 {
-			datatype = xsd + "integer"
-		}
-	} else if c.Date.InvalidCount != 0 {
+	datatype := c.provenRange(*assessment, hash)
+	if datatype == "" {
 		return nil, ErrProfile
 	}
 	id := fmt.Sprintf("reader-%d", n)
 	leaf["evidenceRefs"] = []string{"file", readerMarker, fmt.Sprintf("assessment-%d", n), id}
 	return csvObject{"id": id, "kind": "DECLARED", "ref": datatype, "detail": c.ColumnHash}, nil
+}
+
+func (c TableCandidate) receiptHash() string {
+	if c.Transform.typedCSV() && ValidBatchHash(c.BindingHash) {
+		return "sha256:" + c.BindingHash
+	}
+	return c.BindingHash
 }
 
 // Use the selectors frozen at OPEN, also after a practice revision.

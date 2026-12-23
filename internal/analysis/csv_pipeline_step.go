@@ -313,7 +313,7 @@ func (p *CSVPipeline) step(ctx context.Context, w BatchWorker, i orchestration.I
 			err = p.assess(item, func(o TableWorkOption, in TableAssessInput) (TableCandidate, error) {
 				called = true
 				return w.AssessTableTarget(ctx, i, sum, d, TableWorkItem{Ordinal: n, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}, o, in)
-			}, d.AnalysisID)
+			}, d)
 		case stage == 7 && len(f.Gaps) > 0 && !manifest.CSVLocalLinksEnabled() && (j.Mirror == nil || j.Mirror.Gap < len(f.Gaps)):
 			if !slices.Contains(i.Scopes, "ouf.semantic.discovery") {
 				return nil, ErrScope

@@ -65,7 +65,7 @@ func TestPipelineCachedCategoriesAndNationalLevels(t *testing.T) {
 		err := p.assess(items[0], func(o TableWorkOption, in TableAssessInput) (TableCandidate, error) {
 			path := in.Target.Path
 			return TableCandidate{TermRef: o.TermRef, Path: path, TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: path[0], Terms: []CSVTerm{{Role: "ROW_CLASS"}, {Role: "LINK", SemanticID: path[0]}, {Role: "RANGE_CLASS", SemanticID: bobbin}, {Role: "COLUMN"}}}}, nil
-		}, d.AnalysisID)
+		}, d)
 		if err != nil {
 			t.Fatal(err)
 		}

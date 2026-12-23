@@ -119,7 +119,7 @@ func TestD179TwoFieldsOneObject(t *testing.T) {
 			}
 			return TableCandidate{SubjectRef: d.RowClass.ClassRef, TermRef: o.TermRef, Path: in.Target.Path, Origin: in.Candidate, TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: "proof", Terms: []CSVTerm{{Role: "ROW_CLASS"}, {Role: "LINK", SemanticID: in.Target.Path[0]}, {Role: "RANGE_CLASS", SemanticID: "urn:marine:Port"}, {Role: "COLUMN"}}}}, nil
 		}
-		if e := p.assess(item, assess, d.AnalysisID); e != nil {
+		if e := p.assess(item, assess, d); e != nil {
 			t.Fatal(e)
 		}
 		p = restartPipeline(t, p)

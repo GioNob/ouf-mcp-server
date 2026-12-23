@@ -195,8 +195,8 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			Target: tableTarget(col.Ordinal, job.ClassRef, option.TermRef)}
 		if csv != nil {
 			var err error
-			input.Target.Transform.ID = "IDENTITY"
-			if option.Target != nil && liveCSV(csv) {
+			input.Target.Transform = csv.csvTransform(col.Ordinal, option, false)
+			if option.Target != nil && (liveCSV(csv) || csv.Pin.TypedColumns != nil) {
 				input.Target = *option.Target
 			}
 			if col.State.AssessmentPending && col.State.AssessmentRevision > 0 {
@@ -548,8 +548,8 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 	candidate := TableCandidate{TermRef: option.TermRef, SubjectRef: target.SubjectRef, Path: target.Path, Transform: target.Transform,
 		Origin: tableWorkCandidateRef(option), AssessmentBinding: tableAssessmentBinding(job.Start, job.ClassRef, job.CatalogHash)}
 	if job.Start.CSV != nil {
-		candidate.Transform.ID = "IDENTITY"
-		if option.Target != nil && liveCSV(job.Start.CSV) {
+		candidate.Transform = job.Start.CSV.csvTransform(col.Ordinal, option, false)
+		if option.Target != nil && (liveCSV(job.Start.CSV) || job.Start.CSV.Pin.TypedColumns != nil) {
 			candidate.Path, candidate.Transform = option.Target.Path, option.Target.Transform
 		}
 		if option.Publication != nil {
@@ -558,6 +558,15 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 	}
 	if !candidate.decodeAssessment(raw, job.Start.CSV, col.Ordinal, col.Name, option.Publication, now) {
 		result.BlockCode = InvalidOwner
+		return result
+	}
+	if job.Start.CSV != nil && option.Target == nil && candidate.retryAsText() {
+		// Checkpoint the second question before dispatch. Retained targets
+		// (including renewals) must never be reclassified.
+		target.Transform = csvText()
+		result.State.Options = slices.Clone(result.State.Options)
+		result.State.Options[0].Target = &target
+		result.Due = now
 		return result
 	}
 	if list := candidate.Codelist; list != nil && len(list.Schemes) == 0 && list.Hypothesis() {

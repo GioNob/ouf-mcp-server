@@ -29,6 +29,17 @@ func (c *TableCandidate) decodeAssessment(raw []byte, b *CSVBinding, ordinal int
 	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &c.TableAssessment) != nil || !validTableAssessment(c.TableAssessment, now) || c.Codelist != nil && (c.Codelist.Automatic || c.Codelist.Schemes != nil || c.Codelist.Truncated || c.Codelist.OmittedSchemes != 0 || c.Codelist.Notice != "") {
 		return false
 	}
+	if b != nil && b.Pin.TypedColumns != nil && c.Verdict == "FIT" {
+		if c.Transform.typedCSV() {
+			var p readerProofs
+			if !negotiateReaders() || json.Unmarshal(b.ReaderProofs, &p) != nil || ordinal < 0 || ordinal >= len(p.Columns) ||
+				p.Columns[ordinal].provenRange(*c, b.Pin.TypedColumns.ProofHash) == "" {
+				return false
+			}
+		} else if slices.ContainsFunc(c.Evidence, func(e json.RawMessage) bool { return previewObject(e)["code"] == "CSV_READER_PROVEN" }) {
+			return false
+		}
+	}
 	if liveCSV(b) && !b.validTerms(*c, source) {
 		return false
 	}

@@ -266,7 +266,9 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 	b := &CSVBinding{}
 	if negotiateReaders() {
 		b.ModelID = csvCommandKey([]any{readerContract, batch, p.unitProfileRef()})
-		b.ReaderRevision = new(int64)
+		// The typed assess schema starts at one. Semantic binds all typed
+		// receipts to this same OPEN selector, independently of draft edits.
+		b.ReaderRevision = new(int64(1))
 		args["readerProofsContract"] = readerContract
 		args["batchId"], args["analysisId"], args["expectedRevision"] = batch, b.ModelID, *b.ReaderRevision
 		args["commandKey"] = csvCommandKey([]any{csvOpen, readerContract, args["commandKey"], batch, b.ModelID, *b.ReaderRevision})

@@ -388,7 +388,7 @@ edges:
 	j.orderCatalogOptions()
 }
 
-func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, TableAssessInput) (TableCandidate, error), id string) error {
+func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, TableAssessInput) (TableCandidate, error), d TableDraft) error {
 	j := &p.Journal
 	f := j.Frontier
 	opt := f.Options[f.Checked]
@@ -399,7 +399,7 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 	}
 	src := opt.Property
 	target := tableTarget(item.Ordinal, f.Root, src.TermRef)
-	target.Transform.ID = "IDENTITY"
+	target.Transform = d.Start.CSV.csvTransform(item.Ordinal, src, f.TextFallback || opt.ObjectProperty || j.Command.Reading.textOnly(item))
 	target.Path = nil
 	for _, h := range opt.Path {
 		target.Path = append(target.Path, h.Relation)
@@ -408,6 +408,7 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 	if rejectedMeaning(item.Search.RejectedMeanings, src.TermRef, target.Path) ||
 		slices.ContainsFunc(p.Columns[item.Ordinal].Fits, func(fit csvCatalogFit) bool { return slices.Equal(fit.Candidate.Path, target.Path) }) ||
 		slices.ContainsFunc(opt.Path, func(h csvCatalogHop) bool { return h.Class == owlThing || item.Search.excludesCSVTerm(h.Relation) }) {
+		f.TextFallback = false
 		f.Checked++
 		return nil
 	}
@@ -415,12 +416,17 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 	if src.Publication != nil {
 		ref.TermRef = src.Publication.RevisionID
 	}
-	c, err := assess(src, TableAssessInput{AnalysisID: id, ExpectedRevision: j.AssessmentRevision, Candidate: ref, Target: target})
+	c, err := assess(src, TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: j.AssessmentRevision, Candidate: ref, Target: target})
 	if err != nil && !errors.As(err, new(definitionDiffers)) {
 		return err
 	}
-	f.Checked++
 	j.CatalogChecks++
+	if !f.TextFallback && c.retryAsText() {
+		f.TextFallback = true
+		return nil
+	}
+	f.TextFallback = false
+	f.Checked++
 	s := p.Columns[item.Ordinal]
 	if c.Verdict != "FIT" {
 		if unavailableVocabulary(c) && len(s.Fits) == 0 {

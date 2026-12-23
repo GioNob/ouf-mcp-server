@@ -216,6 +216,9 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 	for _, n := range rev.Nodes {
 		items = append(items, nextstep.Object{"node": n})
 	}
+	for _, reading := range start.CSV.PlanReadings(rev.Basis) {
+		items = append(items, reading)
+	}
 	// Historical feedback stays on the revision. After a replacement
 	// pin the current draft is already rebuilding its classes.
 	if rev.State == "STALE" && rev.ReplacementPin != nil {

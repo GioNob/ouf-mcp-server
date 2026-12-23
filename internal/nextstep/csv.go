@@ -942,7 +942,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 				options[0]["userMessage"] = "Completa il piano. In codelist indica solo il significato confermato, le eventuali colonne dello stesso oggetto e i segnaposto dichiarati. Usa dateField per la colonna della data, date per una data precisa o sourceCurrent solo dopo conferma."
 			}
 		}
-		return draftDecision(code, msg, e.draftClassSearch(d, options, code))
+		return draftDecision(code, readingMessage(d, d.Items, msg), e.draftClassSearch(d, options, code))
 	}
 	const tool = "source.analysis.decide"
 	const code = "TABLE_ROW_CLASS_REQUIRED"

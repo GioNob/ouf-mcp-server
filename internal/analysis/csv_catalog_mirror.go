@@ -49,9 +49,8 @@ func (j *CSVTerms) noteCatalogGaps(current csvCatalogPath) {
 				return
 			}
 			hops := append(slices.Clone(current.Hops), csvCatalogHop{Class: target})
-			pub := t.publication()
 			j.rememberCatalogTerm(t)
-			f.Gaps = append(f.Gaps, csvCatalogOption{Path: hops, Property: TableWorkOption{TermRef: pub.SemanticID, Publication: &pub}})
+			f.Gaps = append(f.Gaps, csvCatalogOption{Path: hops, Property: t.option()})
 		}
 	}
 }

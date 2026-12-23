@@ -538,7 +538,14 @@ func (b CSVBinding) resolvedLeaf(item TableReviewItem, d TableDisposition, publi
 			reason = "Verifica preliminare della struttura."
 		}
 		leaf["action"], leaf["verdict"], leaf["reader"] = "INCLUDE", "FIT", "IDENTITY"
-		if f.Reader != "" {
+		if c := d.Preferred; b.Pin.TypedColumns != nil && negotiateReaders() && c != nil && c.Verdict == "FIT" {
+			if f.Reader != "" && f.Reader != c.Transform.ID || c.Transform.typedCSV() && key {
+				return nil, ErrProfile
+			}
+			if c.Transform.typedCSV() {
+				leaf["reader"] = c.Transform.ID
+			}
+		} else if f.Reader != "" {
 			leaf["reader"] = f.Reader
 		}
 		if len(f.NativeList) > 0 {
@@ -796,7 +803,7 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			}
 		}
 		if c := item.Disposition.Preferred; c != nil && leaf["action"] == "INCLUDE" && len(leaf["evidenceRefs"].([]string)) > 1 {
-			evidence = append(evidence, csvObject{"id": fmt.Sprintf("assessment-%d", n), "kind": "DECLARED", "ref": c.AssessRef, "detail": c.BindingHash})
+			evidence = append(evidence, csvObject{"id": fmt.Sprintf("assessment-%d", n), "kind": "DECLARED", "ref": c.AssessRef, "detail": c.receiptHash()})
 		}
 		if b.Pin.reduced() && (leaf["reader"] == "INTEGER_V1" || leaf["reader"] == "DATE_ISO_V1") {
 			assessment := item.Disposition.Preferred
@@ -804,7 +811,12 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 				return out, ErrProfile
 			}
 			if !preview {
-				proof, e := proofs.evidence(n, leaf, assessment)
+				path, pathErr := r.assessmentPath(item, assessment)
+				if pathErr != nil || assessment == nil || assessment.SubjectRef != d.RowClass.ClassRef ||
+					!slices.Equal(path, assessment.Path) || r.textOnly(item) {
+					return out, ErrProfile
+				}
+				proof, e := proofs.evidence(n, leaf, assessment, b.Pin.TypedColumns.ProofHash)
 				if e != nil || receipts[assessment.AssessRef] {
 					return out, ErrProfile
 				}

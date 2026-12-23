@@ -193,7 +193,20 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 			if err != nil {
 				return s.tableMCPError(ctx, in.AnalysisID, err), nil, nil
 			}
+			reading := ""
+			if draft.Start.CSV != nil && draft.Start.CSV.Pin.TypedColumns != nil {
+				item := projectTableItem(draft, analysis.TableItem{Ordinal: in.Target.Ordinal, Disposition: analysis.TableDisposition{Preferred: &assessed}})
+				reading = item.Reading
+				if item.Disposition.Preferred != nil {
+					assessed = *item.Disposition.Preferred
+				} else {
+					assessed = analysis.TableCandidate{TableAssessment: analysis.TableAssessment{Verdict: assessed.Verdict}}
+				}
+			}
 			body := nextstep.Object{"analysisId": draft.AnalysisID, "revisionScope": "TABLE_DRAFT", "revision": draft.Revision, "targetOrdinal": in.Target.Ordinal, "assessment": assessed}
+			if reading != "" {
+				body["reading"] = reading
+			}
 			next := s.tableNext(ctx, draft)
 			if !batchFits(body, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
 				assessed.Evidence, assessed.Gaps = nil, nil

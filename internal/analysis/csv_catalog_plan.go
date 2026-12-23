@@ -194,7 +194,6 @@ func (j *CSVTerms) catalogAssessStep(d TableDraft, items []TableReviewItem, asse
 			return err
 		}
 		target := tableTarget(item.Ordinal, d.RowClass.ClassRef, option.Property.TermRef)
-		target.Transform.ID = "IDENTITY"
 		c := TableCandidate{TermRef: option.Property.TermRef, SubjectRef: target.SubjectRef, Path: target.Path, Transform: target.Transform,
 			Origin: TableCandidateRef{TermRef: option.Property.Publication.RevisionID}, TableAssessment: TableAssessment{Published: publicationJSON(*option.Property.Publication)}}
 		trialItems := slices.Clone(items)
@@ -205,11 +204,17 @@ func (j *CSVTerms) catalogAssessStep(d TableDraft, items []TableReviewItem, asse
 		}
 		plan := plans[f.PlanIndex]
 		trial.Command.Reading = plan.Reading
+		c.Transform = d.Start.CSV.csvTransform(item.Ordinal, option.Property, f.TextFallback || plan.Reading.textOnly(item))
 		fresh, fit, err := assess(trial, trialItems)
 		if err != nil {
 			return err
 		}
 		j.CatalogChecks++
+		if !f.TextFallback && fresh.retryAsText() {
+			f.TextFallback = true
+			return nil
+		}
+		f.TextFallback = false
 		f.PlanIndex++
 		if f.PlanIndex == len(plans) {
 			f.Checked++

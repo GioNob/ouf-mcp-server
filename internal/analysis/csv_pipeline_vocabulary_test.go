@@ -230,7 +230,7 @@ func TestD181UnavailableVocabulary(t *testing.T) {
 		p.Journal.addCatalogOption([]csvCatalogHop{{addressLink, addressClass}}, item.Search.Sources[0], 0)
 		err := p.assess(item, func(o TableWorkOption, in TableAssessInput) (TableCandidate, error) {
 			return TableCandidate{TermRef: o.TermRef, Path: in.Target.Path, TableAssessment: TableAssessment{Verdict: "INSUFFICIENT_EVIDENCE", ReasonCodes: []string{code}}}, nil
-		}, d.AnalysisID)
+		}, d)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -298,7 +298,7 @@ func TestD181NationalBridgeToVocabulary(t *testing.T) {
 			return TableCandidate{}, ErrProfile
 		}
 		return c, nil
-	}, d.AnalysisID)
+	}, d)
 	if err != nil || len(p.Columns[3].Fits) != 1 {
 		t.Fatal("national fit", err)
 	}
@@ -360,7 +360,7 @@ func TestD181VocabularyDiscovery(t *testing.T) {
 			return TableCandidate{}, ErrProfile
 		}
 		return c, nil
-	}, d.AnalysisID)
+	}, d)
 	if err != nil || len(p.Columns[3].Fits) != 1 || p.Journal.CatalogChecks != 1 {
 		t.Fatal("linked fit", err)
 	}
