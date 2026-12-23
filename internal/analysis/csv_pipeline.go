@@ -97,6 +97,9 @@ type CSVPipeline struct {
 	Links         []csvCatalogTerm `json:",omitempty"`
 	Retry         CSVMeaningRetry
 	Dispatch      []int `json:"-"`
+	// Column assessments in flight. Zero is the full width. A round served
+	// only in part lowers it for the rest of this search.
+	Wave int `json:",omitempty"`
 }
 
 type csvColumnSearch struct {

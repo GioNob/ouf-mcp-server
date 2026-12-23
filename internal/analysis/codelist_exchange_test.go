@@ -174,11 +174,11 @@ func testCodelistExchange(t *testing.T, dir string, v2 bool) {
 				if v2 {
 					foreign := previewObject(summary)
 					foreign["basisHash"] = "sha256:" + strings.Repeat("a", 64)
-					if !rev.foreignDigest(start, wire255(foreign)) || rev.State != "VERIFYING" || len(rev.CodelistSummaries) != 0 {
+					if !rev.foreignDigest(start, start.CSV.Pin.Catalog, wire255(foreign)) || rev.State != "VERIFYING" || len(rev.CodelistSummaries) != 0 {
 						t.Fatal("integrity classification changed revision")
 					}
 					foreign["original"] = "PRIVATE"
-					if rev.foreignDigest(start, wire255(foreign)) {
+					if rev.foreignDigest(start, start.CSV.Pin.Catalog, wire255(foreign)) {
 						t.Fatal("foreign schema misclassified as temporary")
 					}
 				}

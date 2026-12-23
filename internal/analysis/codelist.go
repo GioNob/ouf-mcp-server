@@ -257,7 +257,7 @@ func (r CSVRevision) hasV2Proposal() bool {
 // proposals there are no summaries either: Onboarding answers with the identity,
 // revision, verdict and hashes of the checked model. Its basis hash covers the
 // private source, so compare the hashes of the plan and of the pinned source.
-func (r *CSVRevision) verifyPlain(b *CSVBinding, reply rowReadReply) error {
+func (r *CSVRevision) verifyPlain(b *CSVBinding, attested RowCatalog, reply rowReadReply) error {
 	var model struct {
 		Contract, AnalysisID string
 		Revision             int64
@@ -277,7 +277,11 @@ func (r *CSVRevision) verifyPlain(b *CSVBinding, reply rowReadReply) error {
 	if _, ok := closedFields(result.Binding, "basisHash", "planHash", "profileHash"); !ok || json.Unmarshal(result.Binding, &binding) != nil || !unitHash.MatchString(binding.BasisHash) {
 		return ErrProfile
 	}
-	plan, err := rowHash(previewObject(r.Basis)["plan"])
+	basis, err := r.modelBasis(b.Pin.Catalog, attested)
+	if err != nil {
+		return err
+	}
+	plan, err := rowHash(basis["plan"])
 	if err != nil || model.Contract != rowV2 || model.AnalysisID != b.ModelID || model.Revision != r.Revision ||
 		binding.PlanHash != plan || binding.ProfileHash != b.Pin.ProfileHash || result.Status != reply.State || !r.transition(result.Status) {
 		return ErrConflict
@@ -286,7 +290,7 @@ func (r *CSVRevision) verifyPlain(b *CSVBinding, reply rowReadReply) error {
 	return nil
 }
 
-func (r CSVRevision) foreignDigest(s BatchStart, raw []byte) bool {
+func (r CSVRevision) foreignDigest(s BatchStart, attested RowCatalog, raw []byte) bool {
 	var w struct {
 		BasisHash string
 		Revision  int64
@@ -299,7 +303,7 @@ func (r CSVRevision) foreignDigest(s BatchStart, raw []byte) bool {
 	doc := previewObject(raw)
 	doc["basisHash"] = r.BasisHash
 	check, _ := json.Marshal(doc)
-	return r.verified(s, check) == nil
+	return r.verifiedIn(s, attested, check) == nil
 }
 
 // Validate both the saved selector and its target before using an owner
