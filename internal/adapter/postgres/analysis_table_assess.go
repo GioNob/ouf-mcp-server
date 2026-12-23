@@ -146,6 +146,27 @@ func (s *Store) ReadTableAssessmentTarget(ctx context.Context, scope analysis.Sc
 	if err != nil {
 		return draft, item, source, err
 	}
+	if draft.Start.CSV != nil && draft.Phase == "DRAFT" {
+		items, e := tableReviewItems(ctx, tx, draft.AnalysisID)
+		if e != nil {
+			return draft, item, source, e
+		}
+		previous, e := csvHead(ctx, tx, draft.AnalysisID)
+		if e != nil {
+			return draft, item, source, e
+		}
+		r, items := draft.CSVProperties(items, previous)
+		if ordinal < 0 || ordinal >= len(items) || len(in.Target.Path) == 0 {
+			return draft, item, source, analysis.ErrConflict
+		}
+		term := in.Target.Path[len(in.Target.Path)-1]
+		if pair := r.PropertyUse(items, items[ordinal], term); pair != nil && pair[1].Ordinal == ordinal {
+			draft.CSVRepeated = pair
+			if previous != nil {
+				draft.ReviewScope = previous.TableScope()
+			}
+		}
+	}
 	if err = tx.Commit(ctx); err == nil {
 		*input = in
 	}

@@ -214,7 +214,7 @@ func (j *CSVTerms) catalogAssessStep(d TableDraft, items []TableReviewItem, asse
 		if j.CatalogChecks == csvCatalogCheckLimit && f.Checked < len(f.Options) {
 			f.Truncated = true
 		}
-		if fit && fresh.Group == nil && fresh.Codelist == nil && !j.refuses(fresh) && !plan.Reading.repeats(items, item, fresh.TermRef) {
+		if fit && fresh.Group == nil && fresh.Codelist == nil && !j.refuses(fresh) && !j.occupied(plan.Reading, items, item, fresh.TermRef) {
 			plan.Candidate = fresh
 			plan.Path = option.Path
 			plan.Reading = CSVReading{}
@@ -247,7 +247,7 @@ func (j *CSVTerms) catalogAssessStep(d TableDraft, items []TableReviewItem, asse
 			return err
 		}
 		j.discardFrontier()
-		j.transitionTerms(fitChoice)
+		j.acceptProperty(items, j.Index, f.Fits[0].Candidate)
 	default:
 		j.transitionTerms(severalFits)
 	}
@@ -326,7 +326,7 @@ func (j CSVTerms) catalogSelection(fit csvCatalogFit) string {
 	return Digest([]any{j.Pin, j.Index, fit.Candidate.AssessRef, fit.Path, fit.Node, fit.Role})
 }
 
-func (j *CSVTerms) ApplyCatalogChoice(ordinal int, ref, selection string) bool {
+func (j *CSVTerms) ApplyCatalogChoice(ordinal int, ref, selection string, columns ...TableReviewItem) bool {
 	if j.Index != ordinal || !j.canChooseCatalog() {
 		return false
 	}
@@ -343,6 +343,12 @@ func (j *CSVTerms) ApplyCatalogChoice(ordinal int, ref, selection string) bool {
 				j.Chosen[ordinal] = meaningVersion(p)
 			}
 			j.transitionTerms(acceptCatalogChoice)
+			if ordinal >= 0 && ordinal < len(columns) {
+				if pair := j.Command.Reading.PropertyUse(columns, columns[ordinal], fit.Candidate.TermRef); pair != nil {
+					j.Repeated = pair
+					j.transitionTerms(noFit)
+				}
+			}
 			j.Serial++
 			return true
 		}

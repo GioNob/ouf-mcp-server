@@ -32,8 +32,8 @@ func (*csvStore) PinFileRowModel(context.Context, analysis.Scope, string, analys
 	panic("CSV already has a model")
 }
 func (*csvStore) ChargeWait(context.Context, orchestration.Identity, string, int) error { return nil }
-func (*csvStore) ClaimWaitRead(context.Context, orchestration.Identity, string, time.Duration, time.Time) (bool, error) {
-	return true, nil
+func (*csvStore) ClaimWaitRead(context.Context, orchestration.Identity, string, time.Duration, time.Time) (time.Duration, error) {
+	return 0, nil
 }
 
 func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i orchestration.Identity) {

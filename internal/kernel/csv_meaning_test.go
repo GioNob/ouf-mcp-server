@@ -176,7 +176,13 @@ func TestCSVMeaningPagesWithConfirmedAbsence(t *testing.T) {
 	coord := analysis.Coordinator{Store: store, Service: &orchestration.Service{}, Manifest: &manifest.Snapshot{}}
 	pub := &analysis.PublishedMatch{SemanticID: "urn:term", SemanticVersion: "1", RevisionID: uuid.NewString(), PublicationSetID: uuid.NewString()}
 	store.draft.Start.CSV.Pin.Catalog.PublicationSetID = pub.PublicationSetID
+	var publications []*analysis.PublishedMatch
 	for n := range 6 {
+		p := *pub
+		p.SemanticID += fmt.Sprint(n)
+		p.RevisionID = uuid.NewString()
+		publications = append(publications, &p)
+		pub := &p
 		candidate := &analysis.TableCandidate{TermRef: pub.SemanticID, Origin: analysis.TableCandidateRef{TermRef: pub.RevisionID}, TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: "urn:fit"}}
 		store.items = append(store.items, analysis.TableReviewItem{Ordinal: n, Name: fmt.Sprintf("campo_%d", n), Disposition: analysis.TableDisposition{Kind: "CANDIDATE", Preferred: candidate, ReasonCode: analysis.CSVMeaningLookup}})
 	}
@@ -189,6 +195,7 @@ func TestCSVMeaningPagesWithConfirmedAbsence(t *testing.T) {
 			t.Fatal(err)
 		}
 		for n := range d.Items {
+			pub := publications[n]
 			d.Items[n].Sources = []analysis.TableWorkOption{{TermRef: pub.SemanticID, Publication: pub, Meaning: &analysis.CSVMeaningText{Label: "Etichetta assente · urn:term", Definition: "Nome ufficiale"}}}
 		}
 		d, err = coord.CheckCSVMeanings(ctx, i, "", d)
@@ -213,7 +220,7 @@ func TestCSVMeaningPagesWithConfirmedAbsence(t *testing.T) {
 				if change["action"] != "ADOPT" || item.Disposition.ReasonCode != analysis.CSVMeaningRequired {
 					t.Fatal(change)
 				}
-				item.Disposition = analysis.TableDisposition{Kind: "PUBLISHED", ReasonCode: analysis.CSVMeaningChosen, Publication: pub}
+				item.Disposition = analysis.TableDisposition{Kind: "PUBLISHED", ReasonCode: analysis.CSVMeaningChosen, Publication: publications[n]}
 				chosen++
 			}
 			store.draft.Revision++
