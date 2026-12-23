@@ -65,7 +65,9 @@ func (d TableDraft) provisional(r CSVReading, items []TableReviewItem) []TableRe
 		if len(options) == 0 {
 			continue
 		}
-		if n := slices.IndexFunc(options, func(c TableCandidate) bool { return !r.repeats(out, item, c.TermRef) }); n > 0 {
+		if n := slices.IndexFunc(options, func(c TableCandidate) bool {
+			return !d.ReviewScope.BlocksProperty(r.PropertyUse(out, item, c.TermRef), item.Ordinal)
+		}); n > 0 {
 			options = options[n:]
 		}
 		if &out[0] == &items[0] {
@@ -75,12 +77,6 @@ func (d TableDraft) provisional(r CSVReading, items []TableReviewItem) []TableRe
 		out[n].Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &options[0]}
 	}
 	return out
-}
-
-// A linked option cannot take a property from the row.
-func (r CSVReading) repeats(items []TableReviewItem, item TableReviewItem, term string) bool {
-	pair := r.PropertyUse(items, item, term)
-	return pair != nil && pair[1].Ordinal == item.Ordinal
 }
 
 // detached drops links and dependencies of columns excluded after planning.

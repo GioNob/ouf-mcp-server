@@ -194,6 +194,9 @@ type classRefusal struct {
 }
 
 func (s classRefusal) ApplyTableCommand(context.Context, analysis.Scope, string, string, string, analysis.TableCommand, time.Time) (analysis.TableReceipt, error) {
+	if s.err == nil {
+		return analysis.TableReceipt{Revision: s.draft.Revision, Phase: "DRAFT", Outcomes: []analysis.TableChangeOutcome{{Ordinal: 1, Status: "REJECTED", ReasonCode: "TABLE_ASSESSMENT_REQUIRED"}}}, nil
+	}
 	return analysis.TableReceipt{}, s.err
 }
 
@@ -225,6 +228,15 @@ func TestCSVClassRefusalKeepsTheSearch(t *testing.T) {
 				t.Fatal(phase, next)
 			}
 		}
+	}
+	delete(args, "rowClassChoice")
+	args["decisions"] = []nextstep.Object{{"ordinal": 1, "action": "ADOPT", "assessRef": "urn:group"}}
+	raw, _ = json.Marshal(args)
+	r := s.tableDecide(ctx, analysis.Coordinator{Store: classRefusal{store, nil}}, i, store.start, args, raw)
+	wire, _ := json.Marshal(r.Meta[batchNextMeta])
+	var next nextstep.Object
+	if json.Unmarshal(wire, &next) != nil || nextContract(t).Validate(next) != nil || !strings.Contains(string(wire), `"action":"EXCLUDE"`) || !strings.Contains(string(wire), `"ordinal":1`) {
+		t.Fatal(string(wire))
 	}
 	// The advertised text explains reason without altering the manifest that
 	// the Gateway catalogue and the saved practices are bound to.

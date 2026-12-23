@@ -309,11 +309,13 @@ func TestCSVPlanWideProperty(t *testing.T) {
 	items := []TableReviewItem{{Name: "a"}, {Name: "b", Ordinal: 1}}
 	items[0].Disposition = TableDisposition{Kind: "PUBLISHED", Publication: &PublishedMatch{SemanticID: "urn:p"}}
 	r := CSVReading{Fields: map[string]CSVField{"a": {Node: "record"}, "b": {Node: "other"}}}
-	if !r.repeats(items, items[1], "urn:p") {
+	var scope *CSVReviewScope
+	blocked := func(n int) bool { return scope.BlocksProperty(r.PropertyUse(items, items[n], "urn:p"), n) }
+	if !blocked(1) {
 		t.Error("offered occupied property")
 	}
 	leaves := []csvObject{{"action": "INCLUDE", "target": csvObject{"node": "record", "propertyIri": "urn:p"}}, {"action": "INCLUDE", "target": csvObject{"node": "other", "propertyIri": "urn:p"}}}
-	if !errors.Is(r.repeatedProperty(items, leaves), ErrCSVPropertyRepeated) {
+	if !errors.Is(repeatedProperty(items, leaves), ErrCSVPropertyRepeated) {
 		t.Error("accepted duplicate across nodes")
 	}
 	if CSVRejection(orchestration.RowPropose, 422, "CSV_NATIVE_PROPERTY") == nil {
@@ -323,7 +325,7 @@ func TestCSVPlanWideProperty(t *testing.T) {
 	if pair := r.PropertyConflict(items, 0, items[0].Disposition); len(pair) != 2 || pair[1].Name != "b" {
 		t.Fatal(pair)
 	}
-	if r.repeats(items, items[0], "urn:p") {
+	if blocked(0) {
 		t.Error("linked choice displaced row")
 	}
 	for _, action := range []string{"EXCLUDE", "LOCAL_KEY"} {
@@ -337,7 +339,7 @@ func TestCSVPlanWideProperty(t *testing.T) {
 			r.Fields["a"] = CSVField{Target: raw}
 			items[0].Disposition.Kind = "PUBLISHED"
 		}
-		if r.repeatedProperty(items, leaves) != nil || r.repeats(items, items[1], "urn:p") {
+		if repeatedProperty(items, leaves) != nil || blocked(1) {
 			t.Fatal(action)
 		}
 	}

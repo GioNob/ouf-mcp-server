@@ -437,3 +437,12 @@ func TestCSV265Wait(t *testing.T) {
 		t.Fatal(next)
 	}
 }
+
+func TestCSV265GroupChat(t *testing.T) {
+	c := analysis.TableCandidate{TableAssessment: analysis.TableAssessment{Group: &analysis.TableGroup{}, Verdict: "FIT", AssessRef: "urn:group"}}
+	d := analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), ReviewID: uuid.NewString(), Revision: 1, Terms: &analysis.CSVTerms{Reason: analysis.CSVLinkedChoice}, Items: []analysis.TableItem{{Name: "lat", Disposition: analysis.TableDisposition{Alternatives: []analysis.TableCandidate{c}}}}}
+	step := csvTestEngine(t).CSVTermAlternatives(d)
+	if strings.Contains(fmt.Sprint(step), "ADOPT") || !strings.Contains(fmt.Sprint(step), "EXCLUDE") {
+		t.Fatal(step)
+	}
+}

@@ -6,7 +6,8 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
-	// Plan-wide choices and read-only proof of a historical refusal | TestCSVPlanWideProperty, TestCSVHeldPropertyRead.
+	// Independent CSV columns and THS scope | TestCSV265Group, TestCSV265Catalog, TestCSVPlanWideProperty.
+	// Historical refusal, read only | TestCSVHeldPropertyRead.
 	"postgres.csvPropertyRefused":             `BatchStart CSVRevision`,
 	"analysis.TableDraft.CSVProperties":       `CSVRevision TableDraft`,
 	"analysis.TableDraft.FilterCSVProperties": `CSVRevision TableDraft`,
@@ -55,7 +56,7 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.csvPlanCorrection":       `CSVKeyPropertyError`,
 	"nextstep.Engine.csvResume":               `CSVRevision`,
 	"postgres.reopenWithoutClass":             `due_at*2`,
-	"nextstep.Engine.CSVLocalTermRefused":     `TableDraft`,
+	"nextstep.Engine.CSVColumnRefused":        `TableDraft`,
 	"postgres.refuseCSVCandidate":             `Due*2 TableDraft due_at*4`,
 	"analysis.Coordinator.ResumeCSVCatalog":   `Action*3 BatchMandateError CSVRevision Code DecideAttempt*2 Due*10 SavedDue TableDraft*2 TableErrorCode checkDeadline csvAuthority csvPin mandateDecision`,
 	"analysis.Coordinator.CheckCSVMeanings":   `Action*3 Code DecideAttempt Decision Due*3 Result TableDraft*2 TableErrorCode executeTableReview mandateDecision`,
