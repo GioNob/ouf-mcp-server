@@ -11,6 +11,11 @@ import (
 	"github.com/google/uuid"
 )
 
+// openedPractice is the first read of a practice that nobody has worked on.
+func openedPractice(pin csvObject) csvObject {
+	return csvObject{"sourceId": pin["sourceId"], "onboardingVersionId": pin["practiceRef"], "profileHash": pin["profileHash"], "version": 1, "lockVersion": 1, "revision": 0, "state": "DRAFT", "next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}
+}
+
 func duplicateNext() csvObject {
 	return csvObject{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "OPERATOR", "alternatives": []any{}, "reasonCode": "CSV_DUPLICATE",
 		"userMessage": "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida."}

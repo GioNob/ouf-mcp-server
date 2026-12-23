@@ -300,9 +300,6 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					if lost && creates == 1 {
 						return orchestration.GatewayResponse{}, io.ErrUnexpectedEOF
 					}
-					if scenario == "duplicate" {
-						return batchDecisionOwnerReply(map[string]any{"sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 1, "state": "DRAFT", "profileHash": pin.ProfileHash, "next": map[string]any{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "OPERATOR", "alternatives": []any{}, "reasonCode": "CSV_DUPLICATE", "userMessage": "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida."}})
-					}
 					return batchDecisionOwnerReply(map[string]any{"sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 1, "state": "DRAFT", "profileHash": pin.ProfileHash, "next": map[string]string{"contract": "ouf.next-step.v1", "action": "DONE", "outcome": "SUCCEEDED", "reasonCode": "ROW_DRAFT_OPEN", "userMessage": "Pratica aperta. Avvia la verifica della tabella."}})
 				case scopes[4]:
 					if !r.CSVPublication {
@@ -414,8 +411,11 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 						}
 						return batchDecisionOwnerReply(progress)
 					}
-					if !lost && !pinned || args["sourceId"] != pin.SourceID || args["onboardingVersionId"] != practice {
+					if args["sourceId"] != pin.SourceID || args["onboardingVersionId"] != practice {
 						t.Fatal("recovery")
+					}
+					if scenario == "duplicate" {
+						return batchDecisionOwnerReply(map[string]any{"sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 1, "lockVersion": 1, "revision": 0, "state": "DRAFT", "profileHash": pin.ProfileHash, "next": map[string]any{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "OPERATOR", "alternatives": []any{}, "reasonCode": "CSV_DUPLICATE", "userMessage": "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida."}})
 					}
 					state := "DRAFT"
 					if pinned {

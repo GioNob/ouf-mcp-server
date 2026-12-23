@@ -181,7 +181,7 @@ func TestCSVReaderOpenToProposal(t *testing.T) {
 	json.Unmarshal(wire255(pin["unitProfileRef"]), &unit)
 	d.Start.Profile = Profile{AssetID: pin["assetId"].(string), ProfileID: unit.ProfileID, Version: unit.Version, SchemaHash: unit.SchemaHash, UnitRef: "table:0", ColumnCount: len(header)}
 	i.TenantID = pin["tenant"].(string)
-	i.Scopes = append(i.Scopes, csvOpen)
+	i.Scopes = append(i.Scopes, csvOpen, csvRead)
 	d.Start.Authority = BatchAuthorityBinding(i)
 	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
 	co := Coordinator{Manifest: snap, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32)}}
@@ -191,6 +191,8 @@ func TestCSVReaderOpenToProposal(t *testing.T) {
 		switch {
 		case r.RowOperation == orchestration.RowPin:
 			return liveResponse(pin), nil
+		case r.CapabilityID == csvRead:
+			return liveResponse(openedPractice(pin)), nil
 		case r.RowOperation == orchestration.RowSource:
 			return liveResponse(csvObject{"contract": readerContract, "readerProofs": proofs, "source": source}), nil
 		case r.CapabilityID == "ouf.managed-source.preview":

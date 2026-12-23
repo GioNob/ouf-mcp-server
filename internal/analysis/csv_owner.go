@@ -322,9 +322,6 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 		if !ok || json.Unmarshal(result.Body, &draft) != nil || draft.Version != 1 || draft.State != "DRAFT" || !rowOwnerNext(draft.Next) {
 			return nil, ErrProfile
 		}
-		if csvDuplicate(draft.Next) {
-			return nil, ErrCSVDuplicate
-		}
 	}
 	// The pin read is scoped by the immutable owner profile and delegation.
 	// Never allocate a replacement key on an ambiguous create.
@@ -347,24 +344,24 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 	if direct && (pin.SourceID != draft.SourceID || pin.PracticeRef != draft.OnboardingVersionID || pin.ProfileHash != draft.ProfileHash) {
 		return nil, ErrConflict
 	}
-	if !direct {
-		actual, e := c.csvCall(ctx, i, sum, epoch, csvRead, 0, csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef}, pin)
-		if e != nil {
-			return nil, e
-		}
-		if json.Unmarshal(actual.Body, &draft) != nil || draft.ProfileHash != pin.ProfileHash || draft.SourceID != pin.SourceID || draft.OnboardingVersionID != pin.PracticeRef || !rowOwnerNext(draft.Next) {
+	// The opening answer is closed and never tells about earlier publications.
+	// The practice does, so read it before the profile and before any search.
+	actual, err := c.csvCall(ctx, i, sum, epoch, csvRead, 0, csvObject{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef}, pin)
+	if err != nil {
+		return nil, err
+	}
+	if json.Unmarshal(actual.Body, &draft) != nil || draft.ProfileHash != pin.ProfileHash || draft.SourceID != pin.SourceID || draft.OnboardingVersionID != pin.PracticeRef || !rowOwnerNext(draft.Next) {
+		return nil, ErrConflict
+	}
+	if csvDuplicate(draft.Next) {
+		return nil, ErrCSVDuplicate
+	}
+	if manifest.CSVMissingTermsEnabled() {
+		if draft.Version < 1 || draft.LockVersion != draft.Version || draft.Revision == nil || *draft.Revision != 0 || !csvDraftState(draft.State, *draft.Revision) {
 			return nil, ErrConflict
 		}
-		if csvDuplicate(draft.Next) {
-			return nil, ErrCSVDuplicate
-		}
-		if manifest.CSVMissingTermsEnabled() {
-			if draft.Version < 1 || draft.LockVersion != draft.Version || draft.Revision == nil || *draft.Revision != 0 || !csvDraftState(draft.State, *draft.Revision) {
-				return nil, ErrConflict
-			}
-		} else if draft.Version != 1 || draft.State != "DRAFT" {
-			return nil, ErrConflict
-		}
+	} else if draft.Version != 1 || draft.State != "DRAFT" {
+		return nil, ErrConflict
 	}
 	body, err := c.readOwnedProfilePage(ctx, i, sum, p.AssetID, p.ProfileID, p.unitProfileRef(), 0, 1)
 	if err != nil {

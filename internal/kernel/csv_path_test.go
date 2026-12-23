@@ -153,6 +153,9 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 			var a obj
 			json.Unmarshal(r.Arguments, &a)
 			h := store.head
+			if h == nil {
+				h = &analysis.CSVRevision{} // The opening reads the practice before any proposal.
+			}
 			switch r.CapabilityID {
 			case orchestration.HandoffIssueCapability:
 				return batchDecisionOwnerReply(obj{"handoffId": handoff, "state": "PENDING", "pickerUrl": "https://picker.invalid/choose", "issuedAt": issued, "waitUntil": issued.Add(time.Hour), "observationVersion": "1"})

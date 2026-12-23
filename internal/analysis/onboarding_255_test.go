@@ -309,7 +309,7 @@ func TestReaderOpen255(t *testing.T) {
 	v := owner255(t)
 	t.Setenv("OUF_MCP_CSV_READER_PROOFS_V1_ENABLED", "true")
 	d, _, m, i, ctx := interactiveCSV(t)
-	i.Scopes = append(i.Scopes, csvOpen)
+	i.Scopes = append(i.Scopes, csvOpen, csvRead)
 	pin := response255(v, "PIN_CSV_MIXED")
 	proofs := pin["readerProofs"]
 	for _, k := range []string{"fileHash", "sharedLists", "points", "readerProofs", "observedDate", "evidenceHashes", "practiceState"} {
@@ -331,6 +331,8 @@ func TestReaderOpen255(t *testing.T) {
 				t.Error("reader selector")
 			}
 			return liveResponse(pin), nil
+		case r.CapabilityID == csvRead && r.RowOperation == 0:
+			return liveResponse(openedPractice(pin)), nil
 		case r.RowOperation == orchestration.RowSource:
 			if len(args) != 2 {
 				t.Error("unexpected selector")
@@ -410,41 +412,27 @@ func TestReaderOpen255(t *testing.T) {
 		}
 	})
 	t.Run("already published", func(t *testing.T) {
-		orig, scopes, held := bridge.execute, i.Scopes, true
+		orig, held := bridge.execute, true
 		defer func() {
-			bridge.execute, i.Scopes = orig, scopes
+			bridge.execute = orig
 			bridge.calls, bridge.Ledger = nil, attemptledger.Ledger{}
 		}()
-		i.Scopes = append(slices.Clone(i.Scopes), csvRead)
 		var calls []string
 		bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 			calls = append(calls, r.CapabilityID)
-			if r.CapabilityID != csvOpen && (r.CapabilityID != csvRead || r.RowOperation != 0) {
+			if r.CapabilityID != csvRead || r.RowOperation != 0 || !held {
 				return orig(r)
 			}
-			sent := open
-			res, err := orig(orchestration.GatewayRequest{CapabilityID: csvOpen, Arguments: json.RawMessage(`{"readerProofsContract":"ouf.csv-reader-proofs.v1","batchId":"b","analysisId":"a","expectedRevision":1,"a":1,"b":1,"c":1,"d":1}`)})
-			if open = sent; r.CapabilityID == csvOpen {
-				open = previewObject(r.Arguments)
-			}
-			body := previewObject(res.Body)
-			if held {
-				body["next"] = duplicateNext()
-			}
-			if r.CapabilityID == csvRead {
-				body["lockVersion"], body["revision"] = body["version"], 0
-				if held {
-					body["message"] = duplicateNext()["userMessage"]
-				}
-			}
-			return liveResponse(body), err
+			body := openedPractice(pin)
+			body["next"], body["message"] = duplicateNext(), duplicateNext()["userMessage"]
+			return liveResponse(body), nil
 		}
 		step := func() (*CSVBinding, error) {
 			calls = nil
 			return c.openCSV(ctx, i, d.Start.Profile, decisionEpoch(bridge.decision), "sum")
 		}
-		// Nothing else is asked: no pin, no profile, no source.
-		if b, err := step(); b != nil || !errors.Is(err, ErrCSVDuplicate) || !slices.Equal(calls, []string{csvOpen}) {
+		// The opening answer is closed by the exchange: the practice tells. No profile and no source.
+		if b, err := step(); b != nil || !errors.Is(err, ErrCSVDuplicate) || !slices.Equal(calls, []string{csvOpen, pinRead, csvRead}) {
 			t.Fatal("opening", err, calls)
 		}
 		// The same command reads the practice, not its old answer.
@@ -457,7 +445,7 @@ func TestReaderOpen255(t *testing.T) {
 		}
 	})
 	b, err := c.openCSV(ctx, i, d.Start.Profile, decisionEpoch(bridge.decision), "sum")
-	if err != nil || b == nil || b.ModelID != open["analysisId"] || len(bridge.calls) != 4 {
+	if err != nil || b == nil || b.ModelID != open["analysisId"] || len(bridge.calls) != 5 {
 		t.Error("OPEN", len(bridge.calls), err)
 	}
 }
