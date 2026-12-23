@@ -23,6 +23,7 @@ func (r *CSVMeaningRetry) pause(decision orchestration.Decision) {
 // page projection. Each admitted call still uses the owner's own limits.
 const (
 	csvAdvanceWindow = 2 * time.Second
+	csvAdvanceGrace  = 750 * time.Millisecond
 	csvAdvanceCalls  = 24
 )
 
@@ -38,8 +39,12 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 		return false, nil
 	}
 	until := time.Now().Add(csvAdvanceWindow)
+	// The window closes admissions. A call already admitted may use the
+	// margin left by the tool before the final save.
+	cut := until.Add(csvAdvanceGrace)
 	if end, ok := ctx.Deadline(); ok {
-		until = minTime(until, end.Add(-250*time.Millisecond))
+		cut = minTime(cut, end.Add(-250*time.Millisecond))
+		until = minTime(until, cut)
 	}
 	head, items, prev, err := store.CSVSnapshot(ctx, IdentityScope(i), d.AnalysisID, sum)
 	if err != nil {
@@ -111,13 +116,15 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 	var changed []int
 	if p.Retry.Stop == "" {
 		until = minTime(until, p.Retry.Deadline)
-		callCtx, cancel := context.WithDeadline(ctx, until)
+		cut = minTime(cut, p.Retry.Deadline)
+		callCtx, cancel := context.WithDeadline(ctx, cut)
 		defer cancel()
 		w := BatchWorker{Service: c.Service, Manifest: c.Manifest, termsPinned: true}
 		if err = VerifyTableMandate(ctx, d.Start); err == nil {
 			err = c.csvLocalAuthority(ctx, i, d.Start)
 		}
-		for calls := 0; err == nil && calls < csvAdvanceCalls && time.Now().Before(until); calls++ {
+		calls := 0
+		for ; err == nil && calls < csvAdvanceCalls && time.Now().Before(until); calls++ {
 			if ctx.Err() != nil {
 				return false, ctx.Err()
 			}
@@ -131,6 +138,11 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 				return false, e
 			}
 			d.Revision++
+		}
+		if err != nil && calls > 0 && callCtx.Err() != nil && ctx.Err() == nil && time.Now().Before(p.Retry.Deadline) {
+			// Our own window interrupted the last call after others had
+			// succeeded. The owner did not fail, so repeat it on the next read.
+			err = nil
 		}
 		if errors.Is(err, ErrTableAssessBindingStale) {
 			// A concurrent publication invalidates every assessment. Reuse

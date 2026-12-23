@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -25,10 +26,27 @@ func (s interruptedJourney) SaveCSVMeanings(ctx context.Context, scope analysis.
 	return analysis.ErrConflict
 }
 
+// Holds one owner call until the caller's own deadline interrupts it.
+type heldGateway struct {
+	next interface {
+		Execute(context.Context, orchestration.GatewayRequest, time.Duration) (orchestration.GatewayResponse, error)
+	}
+	calls, hold int
+}
+
+func (g *heldGateway) Execute(ctx context.Context, in orchestration.GatewayRequest, d time.Duration) (orchestration.GatewayResponse, error) {
+	g.calls++
+	if g.calls == g.hold {
+		<-ctx.Done()
+		return orchestration.GatewayResponse{}, ctx.Err()
+	}
+	return g.next.Execute(ctx, in, d)
+}
+
 // Each SaveCSVMeanings in pipelineJourney round trips the private journal.
 // Count actual owner calls, including any repeats after a checkpoint.
 func TestPipelineDenseCatalog(t *testing.T) {
-	for _, mode := range []string{"immediate", "bridge", "restart", "quota"} {
+	for _, mode := range []string{"immediate", "bridge", "restart", "quota", "cut", "stalled"} {
 		t.Run(mode, func(t *testing.T) { denseCatalog(t, mode) })
 	}
 }
@@ -129,6 +147,12 @@ func denseCatalog(t *testing.T, mode string) {
 		}
 		return owner.execute(r)
 	})
+	switch mode {
+	case "cut":
+		table.svc.Gateway = &heldGateway{next: table.svc.Gateway, hold: 10}
+	case "stalled":
+		table.svc.Gateway = &heldGateway{next: table.svc.Gateway, hold: 1}
+	}
 	advances, limit := 0, 6
 	if mode == "restart" {
 		limit = 65
@@ -148,6 +172,16 @@ func denseCatalog(t *testing.T, mode string) {
 		}
 		if p == nil || p.Retry.Stop != "" {
 			t.Fatal("stopped", advances)
+		}
+		if mode == "stalled" {
+			// Nothing completed in the whole window: this is an owner outage.
+			if p.Retry.Attempts != 1 || !p.Retry.Due.After(time.Now()) {
+				t.Fatal("stalled owner without backoff", p.Retry)
+			}
+			return
+		}
+		if p.Retry.Attempts != 0 || p.Retry.Due.After(time.Now()) {
+			t.Fatal("the window's own cut was charged to the owner", p.Retry)
 		}
 		if p.Stage == 5 {
 			progress := p.Progress()
