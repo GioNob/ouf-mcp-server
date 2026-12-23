@@ -62,7 +62,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVPipeline.Progress":         `Due`,
 	"orchestration.CSVLinkFailures.Record":  `Decision`,
 	"analysis.CSVMeaningRetry.pause":        `Action Code DecideAttempt Decision*2 Due*2 Result`,
-	"analysis.Coordinator.AdvanceCSVSearch": `Action*3 CSVSnapshot DecideAttempt Decision Due*4 TableDraft TableErrorCode VerifyTableMandate csvPin`,
+	"analysis.Coordinator.AdvanceCSVSearch": `Action*3 CSVSnapshot CSVStep DecideAttempt Decision Due*5 TableDraft TableErrorCode VerifyTableMandate csvPin`,
 	"analysis.CSVPipeline.step":             `AssessTableTarget Due*5 TableDraft`,
 	// Independent CSV columns and THS scope | TestCSV265Group, TestCSV265Catalog, TestCSVPlanWideProperty.
 	// Historical refusal, read only | TestCSVHeldPropertyRead.
@@ -118,7 +118,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.workflowServer.csvSentPage":  `Action BatchStart CSVObserve CSVRevision DecisionFromError Due batchReadFailure`,
 	"nextstep.Engine.CSVSentWait":        `"notBefore"`,
 	// CSV live catalog | TestCSVLiveRestart, TestCSVLiveCatalogCheck, TestCSVLiveWorkerConflict
-	"postgres.Store.SaveCSVCatalogCheck":      `Due*5 TableDraft due_at*3 readTableHead`,
+	"postgres.Store.SaveCSVCatalogCheck":      `Due*5 TableDraft due_at*4 readTableHead`,
 	"postgres.Store.SaveCSVMeanings":          `TableDraft csvHead due_at*4 readTableHead`,
 	"postgres.Store.SaveCSVRowRanges":         `TableDraft`,
 	"nextstep.csvConfirmed":                   `CSVRevision`,

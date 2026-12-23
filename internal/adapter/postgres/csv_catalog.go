@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -21,7 +22,14 @@ func (s *Store) SaveCSVCatalogCheck(ctx context.Context, scope analysis.Scope, s
 	if err != nil {
 		return err
 	}
-	pipeline := b != nil && head.Phase == "DRAFT" && head.Reason == "" && head.Terms == nil && head.CSVState == "" && !head.AdoptionPending && head.RowClass.Pipeline.Pending()
+	// The head has no practice state while the proofs are being renewed, and
+	// the catalog can change again in that window.
+	state, err := csvState(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	correction := head.Start.CSV.ReviewMeanings() && state == "CHANGES_REQUESTED"
+	pipeline := b != nil && head.Phase == "DRAFT" && head.Reason == "" && head.Terms == nil && !head.AdoptionPending && (correction || head.CSVState == "" && head.RowClass.Pipeline.Pending())
 	if head.Revision != d.Revision || d.CatalogCheck == nil ||
 		head.Start.CSV == nil || head.Start.CSV.ModelID != d.Start.CSV.ModelID || head.Start.Mandate.Binding != d.Start.Mandate.Binding ||
 		head.Start.Mandate.Generation != d.Start.Mandate.Generation || time.Now().Before(head.LeaseUntil) {
@@ -53,9 +61,23 @@ func (s *Store) SaveCSVCatalogCheck(ctx context.Context, scope analysis.Scope, s
 			if item.Disposition.Kind == "EXCLUDE" {
 				continue
 			}
+			for _, path := range d.CatalogCheck.Rejected[item.Ordinal] {
+				if !slices.Contains(item.Search.RejectedMeanings, path) {
+					item.Search.RejectedMeanings = append(item.Search.RejectedMeanings, path)
+				}
+			}
 			state := item.Search.RepinCSV(item, b.Pin)
 			if item.Ordinal == d.CatalogCheck.Ordinal {
 				state.Attempts = max(d.CatalogCheck.Attempts, state.Attempts)
+			}
+			if correction && item.Disposition.Kind == "OPEN" && item.Disposition.ReasonCode != "EVIDENCE_PENDING" {
+				// There is no proof to renew. A correction searches again only
+				// for the requested columns, once the others are verified.
+				state.PublishedSearch = item.Search.PublishedSearch
+				if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set work=$3,due_at=null where analysis_id=$1 and ordinal=$2`, id, item.Ordinal, state); err != nil {
+					return err
+				}
+				continue
 			}
 			if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set work=$3,due_at=$4,
  disposition='{"kind":"OPEN","reasonCode":"EVIDENCE_PENDING"}' where analysis_id=$1 and ordinal=$2`, id, item.Ordinal, state, d.Due); err != nil {

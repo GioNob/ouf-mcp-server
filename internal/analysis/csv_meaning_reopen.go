@@ -77,6 +77,13 @@ func (p *CSVPipeline) reopenMeanings(items []TableReviewItem, prev *CSVRevision)
 	return items, false, nil
 }
 
+func (p *CSVPipeline) refusals() map[int][]string {
+	if p == nil || p.Review == nil {
+		return nil
+	}
+	return p.Review.Rejected
+}
+
 // The collective search may prune already resolved columns. Only hand
 // it the requested frontiers, retaining the shared catalog and budgets.
 func (p *CSVPipeline) scopedStep(ctx context.Context, w BatchWorker, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem, until time.Time) ([]int, error) {

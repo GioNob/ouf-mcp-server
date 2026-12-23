@@ -80,7 +80,10 @@ func (r *CSVRevision) matchReview(pin CSVPin, access, change, refresh, progress 
 		}
 		return r.matchAccess(pin, access, rev, version, hash)
 	}
-	if access != nil || !pin.HasColumnAccess() || r.MeaningOffers.PublicationSetID != pin.Catalog.PublicationSetID || r.MeaningOffers.RuleVersion != pin.SearchVersion() {
+	// The draft of a correction may already use a newer catalog than the
+	// card it answers. That card stays bound to its own saved basis.
+	same := r.MeaningOffers.PublicationSetID == pin.Catalog.PublicationSetID && r.MeaningOffers.RuleVersion == pin.SearchVersion()
+	if access != nil || !pin.HasColumnAccess() || !same && r.State != "CHANGES_REQUESTED" {
 		return ErrProfile
 	}
 	next := *r
