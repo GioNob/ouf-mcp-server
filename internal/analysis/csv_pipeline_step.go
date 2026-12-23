@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/authorization"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -313,7 +314,7 @@ func (p *CSVPipeline) step(ctx context.Context, w BatchWorker, i orchestration.I
 				called = true
 				return w.AssessTableTarget(ctx, i, sum, d, TableWorkItem{Ordinal: n, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}, o, in)
 			}, d.AnalysisID)
-		case stage == 7 && len(f.Gaps) > 0 && (j.Mirror == nil || j.Mirror.Gap < len(f.Gaps)):
+		case stage == 7 && len(f.Gaps) > 0 && !manifest.CSVLocalLinksEnabled() && (j.Mirror == nil || j.Mirror.Gap < len(f.Gaps)):
 			if !slices.Contains(i.Scopes, "ouf.semantic.discovery") {
 				return nil, ErrScope
 			}
