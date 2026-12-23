@@ -22,7 +22,7 @@ type CSVTermBatch struct {
 
 func (j *CSVTerms) restoreRevision(r CSVRevision) {
 	j.Started, j.Attempts, j.AssessmentRevision = r.Started, r.Attempts, r.AssessmentRevision
-	j.History, j.Recoveries = maps.Clone(r.TermHistory), r.Recoveries
+	j.History, j.Recoveries, j.ServiceWait = maps.Clone(r.TermHistory), r.Recoveries, r.ServiceWait
 	for _, batch := range j.History {
 		for _, t := range batch.Items {
 			switch t.Outcome {
@@ -753,7 +753,7 @@ func (j *CSVTerms) semantic(ctx context.Context, w BatchWorker, i orchestration.
 	}
 	decision := result.Decision
 	if !decision.Valid() {
-		decision = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Result: result, Err: err})
+		decision = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Result: result, Err: passing(result, err)})
 	}
 	switch decision.Action() {
 	case orchestration.Retry:

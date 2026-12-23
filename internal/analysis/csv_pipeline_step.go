@@ -13,10 +13,40 @@ import (
 
 func (r *CSVMeaningRetry) pause(decision orchestration.Decision) {
 	r.Attempts++
-	next := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(r.Attempts), Number: r.Attempts, Limit: MaxRetryAttempts, Deadline: r.Deadline})
+	r.ServiceWait = r.ServiceWait || serviceFault(decision)
+	limit, deadline := MaxRetryAttempts, r.Deadline
+	if r.ServiceWait {
+		limit, deadline = 0, time.Time{}
+	}
+	next := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(r.Attempts), Number: r.Attempts, Limit: limit, Deadline: deadline})
 	r.Due = next.Due()
 	if next.Action() == orchestration.Stop {
 		r.Stop = next.Code()
+	}
+}
+
+// Waiting tells whether a service of ours, and not the catalog, holds the search.
+func (r CSVMeaningRetry) Waiting() bool {
+	return r.Stop == unnamedCode || r.Stop == "" && r.ServiceWait && r.Attempts > 0
+}
+
+// Stopped excludes a stop on an unnamed fault: the next read opens it again.
+func (r CSVMeaningRetry) Stopped() bool {
+	return r.Stop != "" && r.Stop != unnamedCode
+}
+
+// serviceFault tells our own unavailable service from an answer of an owner.
+func serviceFault(d orchestration.Decision) bool {
+	return d.Action() == orchestration.Wait && d.Code() == orchestration.StoreUnavailable
+}
+
+// reopen starts again what a previous version stopped on a fault that nobody
+// had named, and gives a new day to a search that a service of ours held up.
+// Every other cause stays closed.
+func (r *CSVMeaningRetry) reopen(now time.Time, s BatchStart) {
+	end := time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
+	if r.Stop == unnamedCode || r.Stop == "" && r.ServiceWait && !now.Before(r.Deadline) && now.Before(end) {
+		*r = CSVMeaningRetry{Started: now, Deadline: minTime(now.Add(batchBudget), end), ServiceWait: true}
 	}
 }
 
@@ -61,6 +91,7 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 		p = newPipeline(d, now)
 		d.RowClass.Pipeline = p
 	}
+	p.Retry.reopen(now, d.Start)
 	if p.Retry.Stop != "" || now.Before(p.Retry.Due) {
 		return false, nil
 	}
@@ -203,7 +234,7 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 			}
 		}
 		if err != nil {
-			decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.CSVSearch, Err: err})
+			decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.CSVSearch, Err: passing(orchestration.Result{}, err)})
 			if errors.Is(err, orchestration.ErrAttemptBudget) {
 				p.Retry.Stop = orchestration.AttemptBudgetCode
 			} else if (errors.Is(err, ErrUnavailable) || errors.Is(err, authorization.ErrPolicyUnavailable)) && decision.Action() == orchestration.Stop {

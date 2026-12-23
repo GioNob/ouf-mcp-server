@@ -959,7 +959,8 @@ func TestCSVCorrectionWaitForPredecessor(t *testing.T) {
 			if store.mandateErr != nil {
 				store.mandateErr, reread = nil, true
 				next := body["next"].(obj)
-				if !result.IsError || body["code"] != "ANALYSIS_OPERATION_HELD" || body["retryable"] != true || next["action"] != "POLL" || next["tool"] != "ouf.wait" {
+				// The fault is saved as a wait of the same draft: no error reaches the chat.
+				if result.IsError || store.draft.Terms == nil || store.draft.Terms.Stage != "READY" || owner.proposals != 0 || next["action"] != "POLL" || next["tool"] != "ouf.wait" {
 					t.Fatal("lost read retry", body["code"], next["action"], next["reasonCode"])
 				}
 				tool, args = "ouf.wait", next["arguments"]

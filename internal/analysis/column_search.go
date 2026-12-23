@@ -35,7 +35,7 @@ func (w BatchWorker) searchColumns(ctx context.Context, i orchestration.Identity
 	case catalogConflict(obs) || obs.Status == 409 && (obs.Code == "SEM_BATCH_CATALOG_CHANGED" || obs.Code == "CATALOG_CHANGED"):
 		return nil, ErrTableAssessBindingStale
 	case err != nil || r.Problem != nil || obs.Status >= 400:
-		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ColumnSearch, Result: r, Err: err})
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ColumnSearch, Result: r, Err: passing(r, err)})
 		return nil, attemptFailure(decision, err)
 	case len(r.Body) == 0:
 		return nil, io.ErrUnexpectedEOF
@@ -144,11 +144,12 @@ func (p *CSVPipeline) columnFailures(now time.Time, errs []error) bool {
 			p.Journal.CatalogChanged = true
 			continue
 		}
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ColumnSearch, Err: err})
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ColumnSearch, Err: passing(orchestration.Result{}, err)})
 		if d.Action() != orchestration.Wait && d.Action() != orchestration.Retry && !errors.Is(err, ErrUnavailable) && !errors.Is(err, authorization.ErrPolicyUnavailable) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
 			p.Retry.Stop = TableErrorCode(err)
 			return true
 		}
+		p.Retry.ServiceWait = p.Retry.ServiceWait || serviceFault(d)
 		due = maxTime(due, d.Due())
 		refused = refused || orchestration.DecisionFromError(err).State() != orchestration.Running
 	}

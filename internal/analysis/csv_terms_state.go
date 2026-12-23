@@ -634,7 +634,7 @@ func (j *CSVTerms) restoreCollection(terms, collected []CSVTermUse) error {
 // Keep receipts across repeated clarifications, even when the new plan
 // itself still needs clarification and collection has not finished yet.
 func (j *CSVTerms) inherit(old CSVTerms) error {
-	j.History, j.Recoveries = old.History, old.Recoveries
+	j.History, j.Recoveries, j.ServiceWait = old.History, old.Recoveries, old.ServiceWait
 	j.Started, j.Attempts, j.Serial = old.Started, old.Attempts, old.Serial
 	// Only a newly admitted explicit command reaches inherit.
 	if old.Pin != nil {

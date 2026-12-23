@@ -24,6 +24,9 @@ func (e Engine) meaningPlan(d analysis.TableDraft, args Object) Object {
 func meaningMessage(r analysis.CSVRevision, station string, next Object) string {
 	switch station {
 	case "VERIFY":
+		if r.Waiting() {
+			return csvServiceWait
+		}
 		if r.State == "VERIFYING" || r.State == "PASS" {
 			if r.MeaningRefreshing() {
 				return "Il catalogo nazionale è cambiato: sto riverificando la scheda. Le tue scelte ancora valide restano."
@@ -48,6 +51,9 @@ func meaningMessage(r analysis.CSVRevision, station string, next Object) string 
 		}
 		if field := r.UnrecognizedVocabulary(); field != "" {
 			return fmt.Sprintf("L’elenco proposto non riconosce i valori della colonna %s. Preparo la scheda con le altre proposte.", field)
+		}
+		if r.State == "STALE" {
+			return csvRefusal(r)
 		}
 	}
 	return ""

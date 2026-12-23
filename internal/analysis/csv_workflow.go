@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strconv"
@@ -87,7 +88,7 @@ func (r CSVRevision) sessionAttempts() int {
 }
 
 func (r CSVRevision) Deadline(s BatchStart) time.Time {
-	if !r.ownWork() || s.CSV != nil && s.CSV.Pin.CodelistV2() && r.hasV2Proposal() {
+	if !r.ownWork() || r.ServiceWait || s.CSV != nil && s.CSV.Pin.CodelistV2() && r.hasV2Proposal() {
 		// A decision in THS or a load can take days. Only the mandate ends it.
 		return time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
 	}
@@ -116,6 +117,7 @@ func (r *CSVRevision) wait(now time.Time, decision orchestration.Decision) {
 // The ladder follows consecutive failures. Number keeps enforcing the total budget.
 func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision, failures int) {
 	r.Attempts++
+	r.ServiceWait = r.ServiceWait || serviceFault(decision)
 	deadline := r.Started.Add(batchBudget)
 	if n := len(r.Recoveries); n > 0 {
 		deadline = r.Recoveries[n-1].Deadline
@@ -124,6 +126,9 @@ func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision,
 		deadline = time.Time{}
 	}
 	limit := MaxRetryAttempts
+	if r.ServiceWait {
+		limit, deadline = 0, time.Time{}
+	}
 	if r.hasV2Proposal() {
 		// D-155 turns the old ceiling into an escalation threshold.
 		// checkDeadline still enforces the active mandate.
@@ -945,6 +950,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			result.NodeChoices = result.nodeChoices(d, items)
 		}
 	}()
+	if prev != nil && prev.reopens() && liveCSV(s.CSV) && (cmd == nil || cmd.CommandKey == prev.CommandKey) && !(prev.heldProposal() && d.CSVPropertyRefused) {
+		next := prev.reopened()
+		return next, store.SaveCSV(ctx, scope, sum, d, prev, next)
+	}
 	if cmd != nil {
 		if prev != nil && prev.CommandKey == cmd.CommandKey && prev.State == "HELD" && len(prev.Reasons) == 1 {
 			decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: prev.Delivery == DeliveryUncertain, Result: orchestration.Result{Observation: orchestration.OwnerObservation{Code: prev.Reasons[0]}}})
@@ -1005,7 +1014,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				if j := d.Terms; j != nil {
 					rev.Started, rev.Attempts = j.Started, j.Attempts
 					rev.AssessmentRevision = j.AssessmentRevision
-					rev.TermHistory, rev.Recoveries = j.History, j.Recoveries
+					rev.TermHistory, rev.Recoveries, rev.ServiceWait = j.History, j.Recoveries, j.ServiceWait
 					rev.CatalogBudgets = j.catalogBudgets(s.CSV.Pin)
 					rev.OwnerVersion = max(rev.OwnerVersion, j.OwnerVersion)
 				}
@@ -1451,6 +1460,10 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	if reply.State == "STALE" && p.HasColumnAccess() && reply.ReceiptRef != "" {
 		return ErrProfile
 	}
+	r.OwnerWait = false
+	if reply.State == "VERIFYING" {
+		r.observeWait(reply.Next)
+	}
 	previous := r.Revision
 	if err := r.matchReview(p, reply.AccessRevision, reply.MeaningChange, reply.MeaningRefresh, reply.MeaningReview, reply.Revision, reply.Version, reply.BasisHash); err != nil {
 		return err
@@ -1534,6 +1547,12 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 			return ErrConflict
 		}
 		r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, reply.ChallengeRenewable
+		if reply.State == "STALE" {
+			var step struct{ ReasonCode string }
+			if json.Unmarshal(reply.Next, &step) == nil && CSVCorrectable(step.ReasonCode) {
+				r.Reasons = []string{step.ReasonCode}
+			}
+		}
 		return nil
 	case "VERIFIED", "PASS", "BLOCKED":
 		if r.State != "PASS" && r.State != "BLOCKED" || reply.Version != r.OwnerVersion || (reply.State == "BLOCKED") != (r.State == "BLOCKED") {
@@ -1626,6 +1645,21 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	hash, err := mutationHash("PROPOSE", args)
 	if err != nil || hash != rev.RequestHash {
 		return CSVRevision{}, ErrKeyReuse
+	}
+	if rev.State == CSVUncertain && rev.ServiceWait && !rev.DispatchOpen && liveCSV(s.CSV) && rev.Reading != nil {
+		next, decision, obs, e := c.settle(ctx, i, sum, s, rev)
+		if e != nil {
+			return failure(e, obs)
+		}
+		rev = next
+		if decision.Valid() {
+			return pause(decision)
+		}
+		saved, e := persist()
+		if e == nil && rev.State == "HELD" {
+			e = ErrConflict
+		}
+		return saved, e
 	}
 	if rev.State == CSVPrepared {
 		var frozen RowModel
@@ -1740,7 +1774,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		return failure(verifyErr, orchestration.OwnerObservation{})
 	}
 	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1 || rev.HasProposals(), Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.sessionAttempts()+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}
-	if s.CSV.Pin.CodelistV2() && rev.hasV2Proposal() {
+	if s.CSV.Pin.CodelistV2() && rev.hasV2Proposal() || rev.ServiceWait {
 		gate.Limit = 0
 	}
 	dispatch := orchestration.DecideAttempt(gate)
@@ -1805,9 +1839,14 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	rev.Due = time.Time{}
 	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{
 		Operation: orchestration.Propose, Clock: time.Now, PriorUnknown: rev.EarlierUnknown,
-		Reopening: head.DispatchOpen, Result: result, Err: err,
+		Reopening: head.DispatchOpen, Result: result, Err: passing(result, err),
 	})
 	rev.DispatchOpen = decision.State() == orchestration.Running
+	if rev.unexplained(s, decision) {
+		slog.Warn("CSV_PROPOSAL_WAITING", "cause", "UNEXPLAINED_REFUSAL", "status", decision.Observation().Status)
+		rev.ServiceWait = true
+		return pause(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule}))
+	}
 	switch decision.Action() {
 	case orchestration.Correct:
 		if rev.HasProposals() && result.Problem != nil && result.Problem.Code == "CODELIST_ABSTAIN" {
@@ -1823,10 +1862,14 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			rev.refuse(ErrCSVVocabulary.Error())
 			return persist()
 		}
-		rev.refuse(decision.Diagnosis().Error())
+		reason := decision.Diagnosis().Error()
+		if code := decision.Code(); decision.Diagnosis() == orchestration.ErrCSVShape && CSVCorrectable(code) {
+			reason = code
+		}
+		rev.refuse(reason)
 		return persist()
 	case orchestration.Wait:
-		if rev.DispatchOpen {
+		if rev.DispatchOpen && !serviceFault(decision) {
 			rev.Due = decision.Due()
 			rev.checkDeadline(s)
 			return persist()

@@ -116,7 +116,9 @@ type CSVRevision struct {
 	ChallengeRenewable                                bool
 	Started, Due                                      time.Time
 	Attempts                                          int
-	ConsecutiveFailures                               int `json:",omitempty"`
+	ConsecutiveFailures                               int  `json:",omitempty"`
+	ServiceWait                                       bool `json:",omitempty"` // Held up by a service: only the mandate ends the work.
+	OwnerWait                                         bool `json:",omitempty"` // The owner declares the wait, see csv_settle.go.
 	Revision, OwnerVersion                            int64
 	State, CommandKey, Intent, BasisHash, RequestHash string
 	Basis                                             json.RawMessage
@@ -143,6 +145,9 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 	}
 	if r.State == "HELD" && next.State == CSVRefused {
 		return r.heldProposal() && Digest(r.propertyRefusal()) == Digest(next)
+	}
+	if r.reopens() && Digest(r.reopened()) == Digest(next) {
+		return true
 	}
 	// A confirmed resume restores the stopped state and nothing else.
 	if key := r.RecoveryKey(); key != "" && len(next.Recoveries) == len(r.Recoveries)+1 {

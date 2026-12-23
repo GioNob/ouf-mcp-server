@@ -537,16 +537,25 @@ func (c Coordinator) Step(ctx context.Context, i orchestration.Identity, id, tas
 	}
 	transient := r.Observation.Reason == "OWNER_TIMEOUT" || (r.Problem != nil &&
 		(r.Problem.Status == 429 || r.Problem.Status == 503 || r.Problem.Status == 408 || transientPolicyDenial(r.Problem, bundleVersion)))
-	if cap.OperationClass == "READ" && !r.Replay && r.AttemptID != uuid.Nil && transient {
-		delay := []time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}[min(task.Attempts-1, 4)]
+	// The admission ledger refused before anything was sent, or a read lost its record.
+	fault, uncertain := orchestration.StoreFault(callErr)
+	fault = fault && (cap.OperationClass == "READ" || r.AttemptID == uuid.Nil && !uncertain)
+	if cap.OperationClass == "READ" && !r.Replay && r.AttemptID != uuid.Nil && transient || fault {
+		delay := []time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}[min(max(task.Attempts-1, 0), 4)]
 		delay += time.Duration(rand.Int64N(int64(delay)/5 + 1))
-		f.Calls = 1
+		if r.AttemptID != uuid.Nil {
+			f.Calls = 1
+		}
 		var header string
 		if r.Problem != nil {
 			header = r.Problem.RetryAfter
 		}
 		var valid bool
-		f.NotBefore, valid = readRetryTime(r.Observation.At, delay, header, r.Body)
+		observed := r.Observation.At
+		if observed.IsZero() {
+			observed = time.Now()
+		}
+		f.NotBefore, valid = readRetryTime(observed, delay, header, r.Body)
 		if r.Observation.Due.After(f.NotBefore) {
 			f.NotBefore = r.Observation.Due
 		}

@@ -450,6 +450,44 @@ type heldOperation struct {
 
 func (e heldOperation) Unwrap() error { return e.error }
 
+const unnamedCode = "ANALYSIS_OPERATION_HELD"
+
+// unnamedFault is a program error that no rule names. It proves nothing about
+// an effect already sent, and it ends no work: the next attempt decides.
+type unnamedFault struct{ error }
+
+func (e unnamedFault) Unwrap() error   { return e.error }
+func (unnamedFault) SafeToRetry() bool { return false }
+
+// passing keeps every diagnosis that has a rule and every answer of an owner.
+// What is left is logged and waits like a missing service, within the budget
+// and the mandate.
+func passing(seen orchestration.Result, err error) error {
+	o := seen.Observation
+	if seen.Decision.Valid() || !o.At.IsZero() && (o.Status == 0 || o.Status >= 300) || o.At.IsZero() && o.Status != 0 {
+		return err
+	}
+	if err == nil || orchestration.DecisionFromError(err).Valid() || diagnosis(err) != "" {
+		return err
+	}
+	if found, _ := orchestration.StoreFault(err); found {
+		return err
+	}
+	for _, ruled := range []error{orchestration.ErrIdempotencyOutcomeUnknown, orchestration.ErrIdempotencyConflict, orchestration.ErrResultLimit, orchestration.ErrAttemptNotFound,
+		orchestration.ErrAttemptBudget, orchestration.ErrReceiptRequired, orchestration.ErrPolicyUnavailable, ErrObservationInterval, errTermsChanged, errCSVPredecessorPending, errCSVPublicationGone} {
+		if errors.Is(err, ruled) {
+			return err
+		}
+	}
+	var window *orchestration.WindowBudgetExhaustedError
+	var authority *orchestration.AuthorityUnavailable
+	if errors.As(err, &window) || errors.As(err, &authority) {
+		return err
+	}
+	operationHeld(err)
+	return unnamedFault{err}
+}
+
 func operationHeld(err error) string {
 	op := "analysis"
 	var at heldOperation
@@ -471,14 +509,31 @@ func operationHeld(err error) string {
 		}
 		attrs = append(attrs, "decisionOperation", d.Operation(), "decisionCode", code, "decisionAction", d.Action())
 	}
-	slog.Warn("ANALYSIS_OPERATION_HELD", attrs...)
-	return "ANALYSIS_OPERATION_HELD"
+	slog.Warn(unnamedCode, attrs...)
+	return unnamedCode
 }
 
 func SafeError(err error) string {
 	if err == nil {
 		return ""
 	}
+	if code := diagnosis(err); code != "" {
+		return code
+	}
+	if found, _ := orchestration.StoreFault(err); found {
+		var state interface{ SQLState() string }
+		attrs := []any{"errorType", fmt.Sprintf("%T", err)}
+		if errors.As(err, &state) {
+			attrs = append(attrs, "sqlState", state.SQLState())
+		}
+		slog.Warn(orchestration.StoreUnavailable, attrs...)
+		return orchestration.StoreUnavailable
+	}
+	return operationHeld(err)
+}
+
+// diagnosis is empty for an error that no rule names.
+func diagnosis(err error) string {
 	var key *CSVKeyPropertyError
 	if errors.As(err, &key) {
 		return key.Error()
@@ -497,7 +552,7 @@ func SafeError(err error) string {
 		if code := d.Code(); rowReasonCode.MatchString(code) {
 			return code
 		}
-		return operationHeld(err)
+		return ""
 	}
 	for _, e := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired, ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrCSVClassNotOffered, ErrCSVClassReason, ErrCSVClassRepeated, ErrCSVLocalTerm, ErrCSVKeyExcluded, ErrCSVPropertyRepeated, ErrCSVPropertyType, ErrCSVPropertyRule, ErrCSVPropertyAccess, ErrCSVNodeKey, ErrCSVNodeEvidence, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, orchestration.ErrOwnerReadRejected, ErrAttemptStopped, ErrPreviewBinding, ErrSemanticBinding, ErrSemanticCost, ErrOnboardingBinding, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
 		if errors.Is(err, e) {
@@ -509,7 +564,7 @@ func SafeError(err error) string {
 			return known.Error()
 		}
 	}
-	return operationHeld(err)
+	return ""
 }
 func (p Profile) String() string {
 	return fmt.Sprintf("%s:%s:%d:%s:%d", p.AssetID, p.ProfileID, p.Version, p.SchemaHash, p.ColumnCount)

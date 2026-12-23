@@ -44,6 +44,10 @@ var csvMessages = map[string]string{
 	"CANCELLED":                  "La pratica è stata annullata.",
 }
 
+// Nobody has to act on a fault between services: the wait names it and the
+// saved work goes on by itself.
+const csvServiceWait = "Sono in attesa di un servizio. Il lavoro è salvato e la pratica riparte da sola appena il servizio risponde."
+
 // Check the final arguments, including templates and compact responses, with
 // the same rule as the locked store. Never trim a signed batch of decisions:
 // its key and the description of the affected columns refer to the whole batch.
@@ -167,6 +171,32 @@ func csvStopMessage(code string) string {
 	return csvMessages[analysis.CSVExecutionBlocked]
 }
 
+// csvRefusal names what the verification refused. The choices are kept.
+func csvRefusal(r analysis.CSVRevision) string {
+	if r.State != analysis.CSVRefused && r.State != "STALE" || len(r.Reasons) != 1 || !analysis.CSVCorrectable(r.Reasons[0]) {
+		if r.State == analysis.CSVRefused {
+			return csvMessages[r.State]
+		}
+		return ""
+	}
+	return "La verifica ha respinto la proposta: " + strings.ToLower(csvRefusalTopic(r.Reasons[0])) + " (" + r.Reasons[0] + "). Le tue scelte sono conservate: rileggo la bozza e la correggo."
+}
+
+func csvRefusalTopic(code string) string {
+	switch code {
+	case "NODE_KEY", "NODE_SCOPE", "NODE_PORTION", "NODE_CYCLE", "UNKNOWN_PARENT", "ROOT_SHADOW":
+		return "vanno rivisti gli oggetti collegati alla riga"
+	case "ROW_SIZE":
+		return "è troppo grande per essere verificata"
+	}
+	for _, key := range []string{"GROUP", "KEY", "RECORD", "DUPLICATE_DEFAULT"} {
+		if strings.Contains(code, key) {
+			return "va rivisto come si raggruppano e si distinguono le righe"
+		}
+	}
+	return "va rivisto il significato o la trasformazione di alcune colonne"
+}
+
 // Only the checkpoint bound to this batch supplies the final selectors.
 func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (station string, next Object) {
 	defer csvReviewExit(r.TableScope(), &next)
@@ -175,7 +205,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	}
 	if r.State == "CSV_TERMS" && r.Terms != nil {
 		step := e.csvTermsNext(id, r, end)
-		if len(r.Terms.Provisional) > 0 && step["action"] != "WAIT_FOR_HUMAN" && step["action"] != "BLOCKED" {
+		if len(r.Terms.Provisional) > 0 && !(r.Terms.Waiting() && !r.Due.IsZero()) && step["action"] != "WAIT_FOR_HUMAN" && step["action"] != "BLOCKED" {
 			step["userMessage"] = meaningPreparation
 		}
 		return "TERMS", step
@@ -229,6 +259,8 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		}
 		if r.State == analysis.CSVPrepared && slices.Contains(r.Reasons, orchestration.ErrCSVConfiguration.Error()) {
 			msg = "Chi gestisce il servizio deve correggere la configurazione. La pratica riprenderà da sola appena il problema sarà risolto."
+		} else if r.Waiting() {
+			msg = csvServiceWait
 		} else if r.State == analysis.CSVPrepared && len(r.Verified) > 0 {
 			msg = fmt.Sprintf("Prima dell’invio ricontrollo le definizioni pubblicate: %d già fatte. Ogni rilettura ne controlla altre.", len(r.Verified))
 		}
@@ -243,7 +275,11 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 			switch r.Reasons[0] {
 			case "CSV_LOCAL_KEY_USAGE", "CSV_LOCAL_KEY_INVALID", "CSV_RECORD_PROPERTY_REQUIRED":
 				msg = CSVCorrection(r.Reasons[0])
+			default:
+				msg = csvRefusal(r)
 			}
+		} else if refusal := csvRefusal(r); refusal != "" {
+			msg = refusal
 		}
 		next = e.BatchPageNext(Object{"analysisId": id, "view": "TABLE_DRAFT"}, false)
 	case r.State == "PASS" || r.State == "IN_REVIEW" && r.ChallengeRenewable:
@@ -283,7 +319,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 			return station, next
 		}
 	}
-	if station == "VERIFY" && r.HasProposals() {
+	if station == "VERIFY" && r.HasProposals() && !r.Waiting() {
 		msg = "Attendo la verifica del vocabolario. Rileggo lo stato senza richiedere i valori."
 	}
 	if station == "PROPOSE" && len(r.CodelistSummaries) > 0 {
@@ -857,11 +893,14 @@ func vocabularyInstruction(offers []analysis.CSVVocabularyOffer) string {
 
 func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 	if retry := d.RowClass.ClassRetry; retry != nil && d.Phase == "CLASS_CHOICE" {
-		if retry.Stop != "" {
+		if retry.Stopped() {
 			return ManualBlock(retry.Stop, "La ricerca della categoria è sospesa. Verifica le autorizzazioni e il catalogo.", "AGENT")
 		}
 		next = e.batchCall(analysis.CSVMeaningLookup, "source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, Object{"notBefore": retry.Due.UTC().Format(time.RFC3339Nano), "deadline": retry.Deadline.UTC().Format(time.RFC3339Nano)})
 		next["userMessage"] = "Attendo il catalogo per verificare le categorie della riga."
+		if retry.Waiting() {
+			next["userMessage"] = csvServiceWait
+		}
 		return next
 	}
 	defer csvReviewExit(d.ReviewScope, &next)
@@ -1087,7 +1126,9 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 	} else {
 		step = e.ownerPoll(CSVProgress, "source.analysis.read", read, Object{"deadline": end.UTC().Format(time.RFC3339Nano), "notBefore": r.Due.UTC().Format(time.RFC3339Nano)}, []string{"PASS", "HELD", "REJECTED"})
 	}
-	if j.LinkWork() && paused {
+	if waiting := j.Waiting(); waiting && paused {
+		msg = csvServiceWait
+	} else if j.LinkWork() && paused {
 		msg = fmt.Sprintf("Ricerca sospesa fino al prossimo tentativo. Passaggio salvato %d.", j.Serial)
 	} else if j.LinkWork() && !j.Background {
 		msg = fmt.Sprintf("Passaggio salvato %d. La prossima lettura continuerà la ricerca.", j.Serial)
@@ -1102,7 +1143,7 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		msg += fmt.Sprintf(" Termini preparati %d su %d. La pratica non è ferma: ogni rilettura fa avanzare la raccolta.", j.Added, len(j.Missing))
 	}
 	if step["action"] != "BLOCKED" {
-		if detail := j.RelationMessage(); detail != "" {
+		if detail := j.RelationMessage(); detail != "" && !(j.Waiting() && paused) {
 			msg = detail
 		}
 		step["userMessage"] = msg

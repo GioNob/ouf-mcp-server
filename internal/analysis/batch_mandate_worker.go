@@ -147,7 +147,7 @@ func batchBackoff(attempts int) time.Duration {
 }
 
 func ownerDecision(op orchestration.AttemptOperation, obs orchestration.OwnerObservation, err error, now time.Time) orchestration.Decision {
-	return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Result: orchestration.Result{Observation: obs}, Err: err, Clock: func() time.Time { return now }})
+	return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Result: orchestration.Result{Observation: obs}, Err: passing(orchestration.Result{Observation: obs}, err), Clock: func() time.Time { return now }})
 }
 
 func (w BatchWorker) checkBatchMandate(ctx context.Context, job BatchWork) ([]BatchWorkResult, *orchestration.Decision, bool, error) {

@@ -54,10 +54,18 @@ La funzione [DecideAttempt](../internal/orchestration/attempt.go) decide usando 
 | Ammissione temporaneamente negata o registro con prova di mancato invio | Mai inviato con certezza oppure U | K, riprendi dopo la finestra | Nessun invio aggiuntivo durante la pausa | Attendo la prossima finestra. |
 | Titolare 429 | In attesa, conserva U | K, stessa richiesta | Rispetta T, un tentativo | Servizio temporaneamente occupato. |
 | XLSX storico, adopt 429 alla ripresa | Rifiuto registrato | K, nessuna nuova ammissione CSV | Nessun nuovo invio | Conserva il codice del titolare. |
-| PROPOSE, 409 o 403 del titolare | Sospeso, conserva U | K ferma, stessa diagnosi nel replay | Stop | Conflitto con rilettura della bozza o diniego di accesso. |
+| PROPOSE della riga, 409, oppure 400, 413 o 422 senza un codice sul contenuto | `SENT_UNCERTAIN` con `ServiceWait` | K ferma, leggi la ricevuta e poi la pratica | Attesa crescente fino alla scadenza del mandato | In attesa di un servizio, la pratica riparte da sola. |
+| Stessa attesa, il titolare ha la proposta | `VERIFYING` | K, nessun nuovo invio | Azzerata | Verifico la proposta. |
+| Stessa attesa, nessuna ricevuta e pratica invariata | `PREPARED` | K, un nuovo tentativo di ammissione | Attesa crescente | In attesa di un servizio. |
+| Stessa attesa, la pratica è avanzata con un'altra proposta | `HELD` | Nessun nuovo invio | Stop | Conflitto con rilettura della bozza. |
+| PROPOSE, 403 del titolare, oppure 409 negli altri percorsi | Sospeso, conserva U | K ferma, stessa diagnosi nel replay | Stop | Conflitto con rilettura della bozza o diniego di accesso. |
+| `HELD` di una versione precedente per 409 o errore senza nome, senza `ServiceWait` | `SENT_UNCERTAIN` con `ServiceWait` | K, leggi prima la ricevuta | Attesa crescente | Riprende una sola volta, alla lettura successiva. |
+| Database di MCP: conflitto, stallo, risorse esaurite, blocco, avvio, arresto o connessione assente | Stato salvato, in attesa | Stessa chiave | Attesa crescente, oltre il limite di 24 ore finché vale il mandato | In attesa di un servizio. |
+| Database di MCP: connessione persa durante la registrazione | Stesso tentativo ancora aperto | Prima la ricevuta, poi la stessa chiave | Attesa crescente, nessun invio | In attesa di un servizio. |
+| Errore interno senza nome | Stato salvato, in attesa | Stessa chiave, tipo dell'errore nei registri | Attesa crescente fino alla scadenza della pratica | In attesa di un servizio. |
 | Apertura CSV, M8 503 per orologio | In attesa | Stesso comando e stessa chiave | Almeno 5 secondi, rispetta T | CSV_OPENING_WAIT. |
 | Titolare indisponibile dopo l'invio, risposta interrotta o timeout | Inviato con esito ignoto | K, riconcilia la proposta se già legata al lotto, ripeti assess, leggi la ricevuta per adopt | T, un tentativo | Controllo l'esito della richiesta. |
-| PROPOSE, formato 400, 413 o 422 riconosciuto, anche `CSV_REQUEST_SHAPE_REJECTED` nel replay, senza U | Rifiutato prima dell'effetto | Correzione con nuova chiave, stessa revisione del titolare | Tentativo chiuso | Rileggo la bozza per correggerla. |
+| PROPOSE, 400, 413 o 422 con un codice sul contenuto, anche `CSV_REQUEST_SHAPE_REJECTED` nel replay, senza U | Rifiutato prima dell'effetto, codice e scelte conservati | Correzione con nuova chiave, stessa revisione del titolare | Tentativo chiuso | Rileggo la bozza per correggerla. |
 | Stesso rifiuto con U, oppure 422 generico | Esito ignoto conservato, sospeso | K bloccata, nessuna correzione automatica | Stop | Esito da verificare. |
 | Rotta inattiva o rifiuto definitivo, anche `FAILED` senza corpo | Rifiutato definitivamente, conserva U | Nessun nuovo invio o lettura automatica | Stop | Operazione inattiva o diagnosi del rifiuto. |
 | Registro `ADMITTED` o `RUNNING` | Ancora in corso | K, riapri la stessa ammissione | T o intervallo di controllo, zero nuovi invii | Attendo il tentativo in corso. |

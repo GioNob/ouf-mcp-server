@@ -165,6 +165,7 @@ type CSVTerms struct {
 	Started, Due                                                  time.Time
 	Attempts                                                      int
 	ConsecutiveFailures                                           int  `json:",omitempty"`
+	ServiceWait                                                   bool `json:",omitempty"` // as in CSVRevision
 	RenewProof                                                    bool `json:",omitempty"`
 	Stage, BatchID, RemainingBatchID, Reason                      string
 	Offset, Slot, Index, Limit, Submitted, Remaining, BatchNumber int

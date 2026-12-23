@@ -544,6 +544,8 @@ type CSVMeaningRetry struct {
 	Started, Due, Deadline time.Time
 	Attempts               int
 	Stop                   string
+	// The search waited for a service of ours. Only the mandate ends it.
+	ServiceWait bool `json:",omitempty"`
 }
 
 func (c Coordinator) CheckCSVMeanings(ctx context.Context, i orchestration.Identity, sum string, d TableDraft) (TableDraft, error) {
@@ -554,6 +556,7 @@ func (c Coordinator) CheckCSVMeanings(ctx context.Context, i orchestration.Ident
 	retry := CSVMeaningRetry{Started: now, Deadline: minTime(now.Add(batchBudget), time.UnixMilli(d.Start.Mandate.BoundView().ExpiresAtMs))}
 	if old := d.RowClass.MeaningRetry; old != nil {
 		retry = *old
+		retry.reopen(now, d.Start)
 		if retry.Stop != "" || now.Before(retry.Due) {
 			return d, nil
 		}
@@ -608,15 +611,11 @@ func (c Coordinator) CheckCSVMeanings(ctx context.Context, i orchestration.Ident
 	}
 	if waiting >= 0 {
 		decision := mandateDecision(failure)
-		retry.Attempts++
 		if failure != nil && limited.Err() == nil && failure != ErrUnavailable && decision.Action() != orchestration.Wait && decision.Action() != orchestration.Retry {
+			retry.Attempts++
 			retry.Stop = TableErrorCode(failure)
 		} else {
-			next := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(retry.Attempts), Number: retry.Attempts, Limit: MaxRetryAttempts, Deadline: retry.Deadline})
-			retry.Due = next.Due()
-			if next.Action() == orchestration.Stop {
-				retry.Stop = next.Code()
-			}
+			retry.pause(decision)
 		}
 		d.RowClass.MeaningRetry = &retry
 		if !slices.Contains(ordinals, waiting) {

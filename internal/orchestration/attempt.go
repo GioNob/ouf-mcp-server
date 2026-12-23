@@ -187,6 +187,8 @@ func (d Decision) BlockCode() string {
 // transient FAILED / UNKNOWN due  saved / same logical key  none / next slot / retry
 // success with body               SUCCEEDED / same          none / done / validate
 // success without body            receipt / same            T / bounded / recover
+// own database, nothing recorded  WAITING / same            max T / +1 / wait
+// own database, commit unknown    RUNNING / same slot       max T / 0 / receipt first
 // maintenance evidence            owner outcome / no send   existing hold / audit
 //
 // A new slot costs one admission. Reading the same slot never authorizes
@@ -198,6 +200,11 @@ func DecideAttempt(e AttemptEvent) Decision {
 	now := e.Clock()
 	if !e.Result.Decision.Valid() && e.Err != nil {
 		e.Result.Decision = DecisionFromError(e.Err)
+		// A lost request to an owner has been observed and keeps its own rule.
+		o := e.Result.Observation
+		if found, uncertain := StoreFault(e.Err); found && !e.Result.Decision.Valid() && (o.At.IsZero() || o.Status != 0) {
+			e.Result.Decision = storeWait(e, uncertain, now)
+		}
 	}
 	if previous := e.Result.Decision; previous.Valid() {
 		e.Result.Observation = previous.Observation()
@@ -333,7 +340,7 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 	// only the remaining constraints of the logical operation.
 	if previous := r.Decision; previous.Valid() && (previous.action != Wait || previous.Due().After(now)) {
 		switch e.Operation {
-		case Adopt, Assess, OpenCSV, Propose, Mandate, ReadOwner, ReviewEffect, Resume:
+		case Adopt, Assess, OpenCSV, Propose, Mandate, ReadOwner, ReviewEffect, Resume, ResumeReview, ResumeAdoption:
 			if e.PriorUnknown && previous.action != Accept {
 				previous.uncertain = true
 				if previous.action == Correct {
@@ -767,7 +774,11 @@ func CSVRejection(op RowOperation, status int, code string) error {
 				return ErrCSVShape
 			case "DUPLICATE_DEFAULT", "GROUP_REASON", "GROUP_MISSING", "GROUP_OVERLAP", "NO_RECORD_GROUP",
 				"RECORD_KEY", "KEY_INCOMPLETE", "KEY_UNIQUENESS_OR_MINIMALITY", "CSV_VOCABULARY_UNVERIFIED",
-				"CHANGE_NOT_REQUESTED", "RECHECK_DEPENDENCIES", "ROW_ARGUMENTS", "CSV_REQUEST_SHAPE_REJECTED":
+				"CHANGE_NOT_REQUESTED", "RECHECK_DEPENDENCIES", "ROW_ARGUMENTS", "CSV_REQUEST_SHAPE_REJECTED",
+				// Refusals of the check itself, passed on by the owner of the practice.
+				"GROUP_CONDITION", "RECORD_GROUP_REF", "KEY_SCOPE", "NODE_KEY", "NODE_SCOPE", "NODE_PORTION", "NODE_CYCLE", "UNKNOWN_PARENT", "ROOT_SHADOW",
+				"INPUT_DEPENDENCY", "EXCLUDED_DEPENDENCY", "EXCLUDED_CONDITION", "JOIN_TYPE", "TRANSFORM_TYPE", "LIST_TYPE", "LIST_DEPENDENCY",
+				"DECIMAL_CONSTRAINT", "CODELIST_CODES", "SEM_TERM_NOT_IN_RELEASE", "ROW_SIZE":
 				return ErrCSVShape
 			}
 		}
