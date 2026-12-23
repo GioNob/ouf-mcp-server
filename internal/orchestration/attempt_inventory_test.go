@@ -604,7 +604,9 @@ var reviewedConsumers = map[string]string{
 	"kernel.ownerObject":                   `"ouf/ownerNotBefore" "transportNotBefore"`,
 	"kernel.workflowServer.engine":         `Issue OwnerObservation*4 SavedObservation*2`,
 	"kernel.workflowServer.observedEngine": `"ouf/ownerObservation" Observed OwnerObservation`,
-	"kernel.workflowServer.decorateResult": `"ouf/ownerNotBefore" "ouf/ownerObservation" "transportNotBefore" CSVLoaded`,
+	"kernel.workflowServer.decorateResult": `"ouf/ownerNotBefore" "ouf/ownerObservation" "transportNotBefore"`,
+	// Moved from decorateResult: one next for direct calls and resumed reads.
+	"kernel.workflowServer.resultNext": `CSVLoaded`,
 
 	// Signed batch and table continuations | TestBatchStatusWaitFitsEveryConfiguredWindow
 	"nextstep.Engine.BatchStatusNext":  `"notBefore"`,
