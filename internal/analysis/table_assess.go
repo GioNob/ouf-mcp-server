@@ -150,11 +150,15 @@ var ErrTableAdoptionReceiptRequired = orchestration.ErrReceiptRequired
 
 func (in TableAssessInput) CSVTransformValid() bool {
 	t := in.Target.Transform
-	var args map[string]json.RawMessage
 	if t.typedCSV() {
 		return t.Version == 1 && in.Target.Ordinal >= 0 && in.Target.Ordinal < CSVMaxColumns && ValidEvidenceJSON(t.Args) && t.proofHash() != ""
 	}
-	return t.ID == "IDENTITY" && t.Version == 1 && json.Unmarshal(t.Args, &args) == nil && args != nil && len(args) == 0
+	return t.csvIdentity()
+}
+
+func (t TableTransform) csvIdentity() bool {
+	var args map[string]json.RawMessage
+	return t.ID == textReader && t.Version == 1 && json.Unmarshal(t.Args, &args) == nil && args != nil && len(args) == 0
 }
 
 func (in TableAssessInput) Valid() bool {
@@ -215,6 +219,9 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 	var tc json.RawMessage
 	var key string
 	if csv := d.Start.CSV; csv != nil {
+		if col.CSVTextOnly && in.Target.Transform.typedCSV() {
+			return TableCandidate{}, ErrProfile
+		}
 		c := Coordinator{Service: w.Service, Manifest: w.Manifest}
 		// The terms journal reads the pin before and after all its columns.
 		// Semantic fences the catalog on every one of them.
@@ -230,7 +237,13 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 			return TableCandidate{}, err
 		}
 		args, tc = previewObject(raw), context
-		key = csvCommandKey([]any{TableAssess, args, previewObject(tc)})
+		intent := []any{TableAssess, args, previewObject(tc)}
+		if in.Target.Transform.typedCSV() {
+			// Semantic binds the wire revision to OPEN. The persisted local
+			// revision distinguishes renewal from replay of an expired receipt.
+			intent = append(intent, in.ExpectedRevision)
+		}
+		key = csvCommandKey(intent)
 
 	}
 	response, err := w.callTableReview(ctx, i, sum, &d.Start, TableAssess, args, key, tc)

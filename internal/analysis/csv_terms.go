@@ -450,7 +450,7 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 		}
 		old, c := item.Disposition.Preferred, j.Refreshed[n]
 		path, err := j.path(item, &c)
-		if err != nil || old == nil || c.SubjectRef != d.RowClass.ClassRef || !slices.Equal(c.Path, path) || c.AssessmentBinding != tableAssessmentBinding(d.Start, c.SubjectRef, b.catalog()) || !b.completeTerms(c) || c.Verdict != "FIT" {
+		if err != nil || old == nil || !c.sameReader(*old) || c.SubjectRef != d.RowClass.ClassRef || !slices.Equal(c.Path, path) || c.AssessmentBinding != tableAssessmentBinding(d.Start, c.SubjectRef, b.catalog()) || !b.completeTerms(c) || c.Verdict != "FIT" {
 			return ErrProfile
 		}
 		if !j.proven(c) {

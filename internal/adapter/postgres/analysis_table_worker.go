@@ -74,6 +74,29 @@ func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Ti
 	if len(job.Columns) == 0 {
 		return job, analysis.ErrConflict
 	}
+	if b := job.Start.CSV; b != nil && b.Pin.TypedColumns != nil && job.Columns[0].State.Stage == analysis.TableAssess {
+		// Read declared identities under the same draft fence as the work.
+		col := &job.Columns[0]
+		item := analysis.TableReviewItem{Ordinal: col.Ordinal, Name: col.Name}
+		if err = tx.QueryRow(ctx, `select disposition from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal=$2`, id, col.Ordinal).Scan(&item.Disposition); err != nil {
+			return job, err
+		}
+		var reading analysis.CSVReading
+		if !job.BeforePlan {
+			draft := analysis.TableDraft{AnalysisID: id}
+			if err = readCSVTerms(ctx, tx, &draft); err != nil {
+				return job, err
+			}
+			if draft.Terms != nil {
+				reading = draft.Terms.Command.Reading
+			} else if prev, e := csvHead(ctx, tx, id); e != nil {
+				return job, e
+			} else if prev != nil && prev.Reading != nil {
+				reading = *prev.Reading
+			}
+		}
+		col.CSVTextOnly = reading.TextOnly(item)
+	}
 	job.Fence, job.Lease = uuid.NewString(), now.Add(analysis.BatchLease)
 	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set fence=$2,lease_until=$3,arguments_hash=null,current_ordinals=null
  where analysis_id=$1`, id, job.Fence, job.Lease)

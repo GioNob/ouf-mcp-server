@@ -36,7 +36,7 @@ func (c *TableCandidate) decodeAssessment(raw []byte, b *CSVBinding, ordinal int
 				p.Columns[ordinal].provenRange(*c, b.Pin.TypedColumns.ProofHash) == "" {
 				return false
 			}
-		} else if slices.ContainsFunc(c.Evidence, func(e json.RawMessage) bool { return previewObject(e)["code"] == "CSV_READER_PROVEN" }) {
+		} else if !c.textReceipt() {
 			return false
 		}
 	}

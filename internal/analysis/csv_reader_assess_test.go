@@ -38,7 +38,7 @@ func (g *readerSemantic) assess(args, tc json.RawMessage) orchestration.GatewayR
 	t := g.t
 	t.Helper()
 	var in TableAssessInput
-	if json.Unmarshal(args, &in) != nil {
+	if json.Unmarshal(args, &in) != nil || in.AnalysisID != g.view.AnalysisID || !in.Valid() {
 		t.Fatal("request")
 	}
 	n := in.Target.Ordinal
@@ -61,6 +61,9 @@ func (g *readerSemantic) assess(args, tc json.RawMessage) orchestration.GatewayR
 	reject := func(verdict, code string) orchestration.GatewayResponse {
 		return liveResponse(csvObject{"verdict": verdict, "reasonCodes": []string{code}, "gaps": []string{code}})
 	}
+	if tr.ID == "IDENTITY" && string(tr.Args) != "{}" {
+		t.Fatal("text with arguments")
+	}
 	if tr.ID != "IDENTITY" {
 		hash, _ := rowHash(previewObject(wire255(g.proofs)))
 		if in.ExpectedRevision != 1 || previewObject(tr.Args)["proofHash"] != hash || len(previewObject(tr.Args)) != 1 {
@@ -71,6 +74,9 @@ func (g *readerSemantic) assess(args, tc json.RawMessage) orchestration.GatewayR
 		proof := col[tr.ID].(csvObject)
 		if dataType == "" || count == 0 || proof["invalidCount"] != 0 || proof["validCount"] != count || profile["dataType"] != dataType || profile["nonNullCount"] != json.Number(strconv.Itoa(count)) {
 			t.Fatal("reader counts", n)
+		}
+		if tr.ID == "INTEGER_V1" && (proof["leadingZeroCount"] != 0 || proof["overLimitCount"] != 0) {
+			t.Fatal("ineligible integer", n)
 		}
 		if rangeName == "string" {
 			return reject("INSUFFICIENT_EVIDENCE", "DATATYPE_RANGE_UNSUPPORTED")
@@ -109,6 +115,7 @@ func TestCSVReaderOpenToProposal(t *testing.T) {
 		delete(pin, k)
 	}
 	source := v["PROPOSE_MIXED"].(csvObject)["request"].(csvObject)["body"].(csvObject)["Arguments"].(csvObject)["basis"].(csvObject)["source"].(csvObject)
+	proofs["fileHash"] = "sha256:" + BatchEvidenceHash([]byte(readerFile))
 	file := csv.NewReader(strings.NewReader(readerFile))
 	file.Comma = ';'
 	records, err := file.ReadAll()
@@ -123,6 +130,7 @@ func TestCSVReaderOpenToProposal(t *testing.T) {
 		stats[name] = csvObject{"nullCount": 0, "distinctCount": 2}
 		blank, ints, dates, zero, outside := 0, 0, 0, 0, 0
 		var low, high, first, last any
+		var minValue, maxValue int64
 		for _, row := range records[1:] {
 			s := strings.TrimSpace(row[n])
 			if s == "" {
@@ -131,25 +139,27 @@ func TestCSVReaderOpenToProposal(t *testing.T) {
 			}
 			if value, e := strconv.ParseInt(s, 10, 64); e == nil {
 				ints++
-				if len(s) > 1 && s[0] == '0' {
+				if digits := strings.TrimLeft(s, "+-"); len(digits) > 1 && digits[0] == '0' {
 					zero++
 				}
 				if value > 2147483647 || value < -2147483648 {
 					outside++
 				}
 				canonical := strconv.FormatInt(value, 10)
-				if low == nil || strings.HasPrefix(s, "-") {
-					low = canonical
+				if low == nil || value < minValue {
+					low, minValue = canonical, value
 				}
-				if high == nil || !strings.HasPrefix(s, "-") {
-					high = canonical
+				if high == nil || value > maxValue {
+					high, maxValue = canonical, value
 				}
 			} else if _, e := time.Parse("2006-01-02", s); e == nil {
 				dates++
-				if first == nil {
+				if first == nil || s < first.(string) {
 					first = s
 				}
-				last = s
+				if last == nil || s > last.(string) {
+					last = s
+				}
 			}
 		}
 		count := 2 - blank
@@ -176,6 +186,7 @@ func TestCSVReaderOpenToProposal(t *testing.T) {
 	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
 	co := Coordinator{Manifest: snap, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32)}}
 	g := &readerSemantic{t: t, proofs: proofs, calls: make([][]string, len(header))}
+	var assessKeys []string
 	bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		switch {
 		case r.RowOperation == orchestration.RowPin:
@@ -185,6 +196,7 @@ func TestCSVReaderOpenToProposal(t *testing.T) {
 		case r.CapabilityID == "ouf.managed-source.preview":
 			return liveResponse(csvObject{"origin": csvObject{"assetId": pin["assetId"]}, "profileId": unit.ProfileID, "profileVersion": unit.Version, "schemaHash": unit.SchemaHash, "unitRef": "table:0", "view": "UNIT", "status": "READY", "offset": 0, "columnCount": len(header), "columns": []any{csvObject{"ordinal": 0, "name": header[0]}}, "hasMore": true, "nextOffset": 1}), nil
 		case r.CapabilityID == "ouf.semantic.discovery.assess":
+			assessKeys = append(assessKeys, r.IdempotencyKey)
 			return g.assess(r.Arguments, r.TableContext), nil
 		}
 		open := previewObject(r.Arguments)
@@ -199,16 +211,18 @@ func TestCSVReaderOpenToProposal(t *testing.T) {
 	d.Start.Epoch = decisionEpoch(bridge.decision)
 	b, err := co.openCSV(ctx, i, d.Start.Profile, d.Start.Epoch, "sum")
 	if err != nil {
-		t.Fatal("opening",len(bridge.calls),err)
+		t.Fatal("opening", len(bridge.calls), err)
 	}
 	d.Start.CSV, d.AnalysisID, d.CatalogHash = b, d.Start.ID, b.catalog()
 	now := time.Now().UTC()
 	d.Start.Mandate.Binding = testCSVActiveBinding(d.Start.Mandate, d.Start.ID, now)
 	g.tableWorkerFixtureGateway = &tableWorkerFixtureGateway{view: d.Start.Mandate.BoundView()}
+	ctx = WithBatchMandateGateway(ctx, g)
 	publish := func(id string) PublishedMatch {
 		return PublishedMatch{SemanticID: id, SemanticVersion: "1", RevisionID: uuid.NewString(), PublicationSetID: b.Pin.Catalog.PublicationSetID}
 	}
 	g.root = publish(d.RowClass.ClassRef)
+	d.RowClass.Candidates = []TableClassCandidate{{ClassRef: g.root.SemanticID, Publication: &g.root, Published: publicationJSON(g.root), Definition: json.RawMessage(`{"text":"Classe della riga"}`)}}
 	items := make([]TableReviewItem, len(header))
 	reading := CSVReading{Grain: "unit", Key: header[:1], Reason: "Una riga per elemento."}
 	for n, name := range header {
@@ -321,10 +335,172 @@ func TestCSVReaderOpenToProposal(t *testing.T) {
 		}
 	}
 	c.Evidence[0] = original
+	tr := c.Transform
+	c.Transform = csvText()
+	if _, err := BuildCSV(d, items, reading, nil); err == nil {
+		t.Error("typed receipt reused as text")
+	}
+	c.Transform = tr
+	reading.Key = []string{header[1]}
+	if _, err := BuildCSV(d, items, reading, nil); err == nil {
+		t.Error("numeric key")
+	}
+	reading.Key = header[:1]
+	var restoredItems []TableReviewItem
+	if json.Unmarshal(wire255(items), &restoredItems) != nil {
+		t.Fatal("restart before renewal")
+	}
+	items = restoredItems
+	c = items[1].Disposition.Preferred
 	c.ExpiresAt = now.Add(-time.Hour)
 	j := CSVTerms{Command: CSVCommand{Reading: reading}, AssessmentRevision: 99, Started: now}
 	fresh, fit, err := j.assess(ctx, BatchWorker{Manifest: snap, Service: co.Service}, i, "sum", d, items, 1)
 	if err != nil || !fit || fresh.Transform.ID != c.Transform.ID || fresh.AssessRef == c.AssessRef {
 		t.Fatal("renewal", fit, err)
+	}
+	// Identical retries keep the operation key. Renewing a second time
+	// must not retrieve the previous expired receipt from admission.
+	for _, revision := range []int64{99, 100} {
+		j.AssessmentRevision = revision
+		if _, ok, e := j.assess(ctx, BatchWorker{Manifest: snap, Service: co.Service}, i, "sum", d, items, 1); e != nil || !ok {
+			t.Fatal("renewal retry", e)
+		}
+	}
+	if len(assessKeys) != 3 || assessKeys[0] == "" || assessKeys[0] != assessKeys[1] || assessKeys[1] == assessKeys[2] {
+		t.Error("renewal admission keys")
+	}
+	j.Pin, j.OwnerVersion = &b.Pin, b.PracticeVersion
+	j.Refreshed = map[int]TableCandidate{1: fresh}
+	j.Required = []string{g.root.SemanticID}
+	for n, item := range items {
+		if item.Disposition.Kind == "EXCLUDE" {
+			continue
+		}
+		if n != 1 {
+			j.Refreshed[n] = *item.Disposition.Preferred
+		}
+		j.Required = append(j.Required, g.properties[n].SemanticID)
+	}
+	if err := j.Install(&d, items); err != nil {
+		t.Fatal("install renewed receipts", err)
+	}
+	if items[1].Disposition.Preferred.AssessRef != fresh.AssessRef {
+		t.Fatal("old reference")
+	}
+	if _, err := BuildCSV(d, items, reading, nil); err != nil {
+		t.Fatal("renewed proposal", err)
+	}
+	// Run both alternative searches through the same owner checks. A
+	// restart between questions must not reset the path or its reader.
+	for _, pipeline := range []bool{false, true} {
+		for _, n := range []int{1, 2, 5, 6, 7, 8} {
+			item := items[n]
+			item.Disposition = TableDisposition{Kind: "OPEN"}
+			p := newPipeline(d, now)
+			p.Columns[n] = &csvColumnSearch{Intent: item.Name, Stage: 5}
+			p.startColumn(d, item)
+			pub := g.properties[n]
+			opt := TableWorkOption{TermRef: pub.SemanticID, Publication: &pub}
+			if n == 6 {
+				opt.RangeIRI = readerXSD + "int"
+			}
+			p.Journal.CatalogLabels[pub.SemanticID] = item.Name
+			p.Journal.addCatalogOption(nil, opt, 0)
+			g.calls[n] = nil
+			w := BatchWorker{Manifest: snap, Service: co.Service}
+			for attempt := 0; attempt < 2 && p.Journal.Frontier.Checked == 0; attempt++ {
+				if pipeline {
+					err = p.assess(item, func(o TableWorkOption, in TableAssessInput) (TableCandidate, error) {
+						return w.AssessTableTarget(ctx, i, "sum", d, TableWorkItem{Ordinal: n, Name: item.Name}, o, in)
+					}, d)
+				} else {
+					err = p.Journal.catalogAssessStep(d, items, func(j CSVTerms, trial []TableReviewItem) (TableCandidate, bool, error) {
+						return j.assess(ctx, w, i, "sum", d, trial, n)
+					})
+				}
+				if err != nil {
+					t.Fatal("alternative", pipeline, n, err)
+				}
+				p = restartPipeline(t, p)
+			}
+			f := p.Journal.Frontier
+			fits := f.Fits
+			if pipeline {
+				fits = p.Columns[n].Fits
+			}
+			sequence := []string{want[n]}
+			if n == 5 {
+				sequence = []string{"INTEGER_V1", "IDENTITY"}
+			}
+			if n == 6 {
+				sequence = []string{"INTEGER_V1"}
+			}
+			if !slices.Equal(g.calls[n], sequence) || f.Checked != 1 || f.TextFallback || n == 6 && len(fits) != 0 || n != 6 && (len(fits) != 1 || fits[0].Candidate.Transform.ID != want[n]) {
+				t.Fatal("alternative", pipeline, n, g.calls[n], len(fits))
+			}
+		}
+	}
+}
+
+func TestCSVReaderSelection(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	t.Setenv(readerSetting, "true")
+	var c readerColumn
+	c.NonNullCount, c.Integer.ValidCount, c.Date.InvalidCount = 1, 1, 1
+	if c.reader() != integerReader || (readerColumn{}).reader() != textReader {
+		t.Fatal("counts")
+	}
+	c.Integer.OverLimitCount = 1
+	if c.reader() != textReader {
+		t.Fatal("limit")
+	}
+	c.Integer.OverLimitCount, c.Date.ValidCount, c.Date.InvalidCount = 0, 1, 0
+	if c.reader() != textReader {
+		t.Fatal("ambiguous")
+	}
+	c.Date.ValidCount, c.Date.InvalidCount = 0, 1
+	b := &CSVBinding{ReaderProofs: wire255(readerProofs{Columns: []readerColumn{c}})}
+	if b.csvTransform(0, TableWorkOption{}, false).ID != textReader {
+		t.Fatal("legacy")
+	}
+	b.Pin.TypedColumns = &readerPin{Contract: readerContract, ProofHash: "sha256:" + Digest(1)}
+	for _, test := range []struct{ iri, want string }{
+		{readerXSD + "string", textReader}, {readerXSD + "integer", integerReader}, {readerXSD + "int", integerReader}, {"", integerReader},
+	} {
+		var term csvCatalogTerm
+		term.Definition.RangeRefs = []string{test.iri}
+		if got := b.csvTransform(0, term.option(), false); got.ID != test.want {
+			t.Error(test.iri, got.ID)
+		}
+	}
+	name := "x"
+	for _, r := range []CSVReading{{Key: []string{name}}, {Nodes: json.RawMessage(`[{"path":[{"key":["x"]}]}]`)}} {
+		if !r.TextOnly(TableReviewItem{Name: name}) {
+			t.Error("key")
+		}
+	}
+	if !(CSVReading{}).TextOnly(TableReviewItem{Disposition: TableDisposition{Role: "IDENTITY"}}) {
+		t.Error("identity")
+	}
+	job := TableWork{Start: BatchStart{CSV: b}}
+	col := TableWorkItem{CSVTextOnly: true, State: TableWorkState{Options: []TableWorkOption{{}}}}
+	if col.assessmentTarget(job).Transform.ID != textReader {
+		t.Error("worker identity")
+	}
+	for _, code := range []string{"RANGE_TYPE_INCOMPATIBLE", "DATATYPE_RANGE_UNSUPPORTED", "CSV_INT32_OUT_OF_RANGE", "CSV_READER_PROOF_MISMATCH", "TARGET_VALUES_INVALID", "DOMAIN_NOT_ESTABLISHED"} {
+		candidate := TableCandidate{Transform: b.csvTransform(0, TableWorkOption{}, false), TableAssessment: TableAssessment{Verdict: "INCOMPATIBLE", ReasonCodes: []string{code}}}
+		if candidate.retryAsText() != (code == "RANGE_TYPE_INCOMPATIBLE" || code == "DATATYPE_RANGE_UNSUPPORTED") {
+			t.Error(code)
+		}
+		candidate.Transform = csvText()
+		if candidate.retryAsText() {
+			t.Error("loop", code)
+		}
+	}
+	t.Setenv(readerSetting, "false")
+	if b.csvTransform(0, TableWorkOption{}, false).ID != textReader {
+		t.Fatal("disabled")
 	}
 }

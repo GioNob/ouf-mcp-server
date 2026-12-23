@@ -159,6 +159,7 @@ func (s *Store) ReadTableAssessmentTarget(ctx context.Context, scope analysis.Sc
 		if ordinal < 0 || ordinal >= len(items) || len(in.Target.Path) == 0 {
 			return draft, item, source, analysis.ErrConflict
 		}
+		item.CSVTextOnly = r.TextOnly(items[ordinal])
 		term := in.Target.Path[len(in.Target.Path)-1]
 		if previous != nil {
 			draft.ReviewScope = previous.TableScope()

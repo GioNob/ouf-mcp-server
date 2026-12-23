@@ -379,10 +379,11 @@ type TableWork struct {
 }
 
 type TableWorkItem struct {
-	Ordinal  int
-	Name     string
-	Metadata BatchPreviewColumn
-	State    TableWorkState
+	CSVTextOnly bool
+	Ordinal     int
+	Name        string
+	Metadata    BatchPreviewColumn
+	State       TableWorkState
 }
 
 type TableWorkState struct {

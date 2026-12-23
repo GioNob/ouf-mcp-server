@@ -246,11 +246,11 @@ func (b CSVBinding) assessment(in TableAssessInput, opt TableWorkOption, invalid
 	}
 	target := map[string]any{"ordinal": t.Ordinal, "subjectRef": t.SubjectRef, "dataType": strings.ToUpper(src.Projection.Columns[name].Type), "nonNullCount": src.Observed.RowCount - src.Observed.Columns[name].NullCount, "invalidCount": count}
 	if t.Transform.typedCSV() {
-		if !negotiateReaders() || b.Pin.TypedColumns == nil || t.Transform.proofHash() != b.Pin.TypedColumns.ProofHash || !CanonicalUUID(in.Candidate.TermRef) && in.Candidate.RequestID == "" {
+		if !negotiateReaders() || b.Pin.TypedColumns == nil || t.Transform.proofHash() != b.Pin.TypedColumns.ProofHash {
 			return nil, nil, ErrInvalid
 		}
 		p, err := b.readers(src)
-		if err != nil || *b.ReaderRevision < 1 || p.Columns[t.Ordinal].reader() != t.Transform.ID {
+		if err != nil || *b.ReaderRevision < 1 || p.Columns[t.Ordinal].reader() != t.Transform.ID || src.Projection.Columns[name].Type != "string" {
 			return nil, nil, ErrProfile
 		}
 		in.ExpectedRevision = *b.ReaderRevision

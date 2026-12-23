@@ -51,7 +51,7 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 		} else if code != orchestration.AttemptBudgetCode {
 			msg = "Il lavoro si è fermato perché i dati o il catalogo sono cambiati. Le scelte sono conservate. Puoi confermare la ripresa: rileggo lo stato prima di ogni invio. Se si ferma ancora, serve una nuova analisi del file."
 		}
-		args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": key, "rowAction": "PROPOSE", "csvPlan": j.Command.Reading.Offer()}
+		args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": key, "rowAction": "PROPOSE", "csvPlan": d.PlanOffer(j.Command.Reading)}
 		if e.Valid == nil || !e.Valid(tool, args) {
 			return ManualBlock(code, msg, "HUMAN_THS")
 		}
@@ -73,7 +73,7 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 	}
 	if code == "CSV_TERMS_EXPIRED" {
 		msg = "La scheda THS è scaduta senza una decisione. Puoi confermare di nuovo il piano o modificare la scelta."
-		args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": e.CSVPlanKey(d), "rowAction": "PROPOSE", "csvPlan": j.Command.Reading.Offer()}
+		args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": e.CSVPlanKey(d), "rowAction": "PROPOSE", "csvPlan": d.PlanOffer(j.Command.Reading)}
 		if e.Valid != nil && e.Valid(tool, args) {
 			options = append(options, alternative(tool, args, code, "Ripresenta il piano se la persona lo conferma."))
 		}
@@ -81,7 +81,7 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 	if code == "CSV_TERM_PROOF_REQUIRED" {
 		msg = "Manca una prova per " + j.Unproven + ". Chiarisci la classe del gruppo o il percorso del nodo. Correggi solo csvPlan e usa source.analysis.decide con rowAction PROPOSE, la revisione corrente e la nuova proposalKey della bozza."
 		if j.PlanOption != nil {
-			args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": e.CSVPlanKey(d), "rowAction": "PROPOSE", "csvPlan": j.PlanOption.Offer()}
+			args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": e.CSVPlanKey(d), "rowAction": "PROPOSE", "csvPlan": d.PlanOffer(*j.PlanOption)}
 			if e.Valid != nil && e.Valid(tool, args) {
 				options = append(options, alternative(tool, args, code, "Usa la classe della riga per il gruppo solo se la persona conferma che ha lo stesso significato."))
 			}

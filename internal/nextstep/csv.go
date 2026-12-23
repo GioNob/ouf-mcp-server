@@ -197,7 +197,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		if r.State == "HELD" && len(r.Reasons) > 0 && r.Reasons[0] == orchestration.AttemptBudgetCode {
 			reason = r.Reasons[0]
 			msg = "Il tempo o i tentativi disponibili sono esauriti. Una persona autorizzata può verificare la pratica nella THS."
-			if next := e.csvResume(id, r, reason); next != nil {
+			if next := e.csvResume(id, p, r, reason); next != nil {
 				return "BLOCKED", next
 			}
 		}
@@ -232,7 +232,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		msg = "Il catalogo è cambiato. Riprendo la verifica della tabella con la nuova versione."
 		next = e.BatchStatusNext(id, AnalysisRunning, r.Started)
 	case r.State == "BLOCKED" && slices.Contains(r.Reasons, analysis.CSVNodeKeyRepeated):
-		return "PROPOSE", e.repeatedNodeDecision(id, r)
+		return "PROPOSE", e.repeatedNodeDecision(id, p, r)
 	case analysis.CSVEditable(r.State):
 		station = "PROPOSE"
 		if r.State == analysis.CSVRefused && len(r.Reasons) == 1 {
@@ -355,7 +355,7 @@ func csvConfirmed(r analysis.CSVRevision) string {
 	return when + " Continuo a controllare senza che tu debba scrivere."
 }
 
-func (e Engine) repeatedNodeDecision(id string, r analysis.CSVRevision) Object {
+func (e Engine) repeatedNodeDecision(id string, p analysis.CSVPin, r analysis.CSVRevision) Object {
 	const code = analysis.CSVNodeKeyRepeated
 	const tool = "source.analysis.decide"
 	msg := "Più righe indicano lo stesso oggetto collegato. Per ora non possiamo creare un unico oggetto condiviso. La proposta va modificata prima della conferma."
@@ -375,10 +375,10 @@ func (e Engine) repeatedNodeDecision(id string, r analysis.CSVRevision) Object {
 			}
 		}
 		if c.Separate != nil {
-			add(Object{"rowAction": "PROPOSE", "csvPlan": c.Separate.Offer()}, "Crea un oggetto separato per ogni riga. Le modifiche resteranno indipendenti.")
+			add(Object{"rowAction": "PROPOSE", "csvPlan": p.PlanOffer(*c.Separate)}, "Crea un oggetto separato per ogni riga. Le modifiche resteranno indipendenti.")
 		}
 		if c.Property != nil {
-			add(Object{"rowAction": "PROPOSE", "csvPlan": c.Property.Offer()}, "Conserva i dati come proprietà della riga, senza creare il collegamento.")
+			add(Object{"rowAction": "PROPOSE", "csvPlan": p.PlanOffer(*c.Property)}, "Conserva i dati come proprietà della riga, senza creare il collegamento.")
 		}
 		if len(c.Exclude) > 0 {
 			var changes []Object
@@ -705,13 +705,13 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 }
 
 // csvResume offers the confirmation that restarts a stopped proposal.
-func (e Engine) csvResume(id string, r analysis.CSVRevision, code string) Object {
+func (e Engine) csvResume(id string, p analysis.CSVPin, r analysis.CSVRevision, code string) Object {
 	const tool = "source.analysis.decide"
 	key := r.RecoveryKey()
 	if key == "" {
 		return nil
 	}
-	args := Object{"analysisId": id, "expectedRevision": r.DraftRevision, "commandKey": key, "rowAction": "PROPOSE", "csvPlan": r.Reading.Offer()}
+	args := Object{"analysisId": id, "expectedRevision": r.DraftRevision, "commandKey": key, "rowAction": "PROPOSE", "csvPlan": p.PlanOffer(*r.Reading)}
 	if e.Valid == nil || !e.Valid(tool, args) {
 		return nil
 	}
@@ -923,7 +923,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		args := planArgs()
 		if d.CSVPlan != nil && instruction == "" {
 			const tool = "source.analysis.decide"
-			args["csvPlan"] = d.CSVPlan.Offer()
+			args["csvPlan"] = d.PlanOffer(*d.CSVPlan)
 			if e.Valid != nil && e.Valid(tool, args) {
 				return draftDecision(code, "Le colonne da chiarire sono risolte. Posso riprendere la stessa proposta con le scelte aggiornate.", e.draftClassSearch(d, []Object{alternative(tool, args, code, "Riprendi la proposta con la stessa chiave e le stesse scelte.")}, code))
 			}
@@ -942,7 +942,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 				options[0]["userMessage"] = "Completa il piano. In codelist indica solo il significato confermato, le eventuali colonne dello stesso oggetto e i segnaposto dichiarati. Usa dateField per la colonna della data, date per una data precisa o sourceCurrent solo dopo conferma."
 			}
 		}
-		return draftDecision(code, readingMessage(d, d.Items, msg), e.draftClassSearch(d, options, code))
+		return draftDecision(code, readingMessage(d.Start.CSV.CSVReadings(d.Items), msg), e.draftClassSearch(d, options, code))
 	}
 	const tool = "source.analysis.decide"
 	const code = "TABLE_ROW_CLASS_REQUIRED"

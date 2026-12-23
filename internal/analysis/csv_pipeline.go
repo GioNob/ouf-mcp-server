@@ -399,7 +399,7 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 	}
 	src := opt.Property
 	target := tableTarget(item.Ordinal, f.Root, src.TermRef)
-	target.Transform = d.Start.CSV.csvTransform(item.Ordinal, src, f.TextFallback || opt.ObjectProperty || j.Command.Reading.textOnly(item))
+	target.Transform = d.Start.CSV.csvTransform(item.Ordinal, src, f.TextFallback || opt.ObjectProperty || j.Command.Reading.TextOnly(item))
 	target.Path = nil
 	for _, h := range opt.Path {
 		target.Path = append(target.Path, h.Relation)

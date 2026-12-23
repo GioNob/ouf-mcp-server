@@ -192,12 +192,11 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			candidate.TermRef = option.Publication.RevisionID
 		}
 		input := TableAssessInput{AnalysisID: job.Start.ID, ExpectedRevision: job.Revision, Candidate: candidate,
-			Target: tableTarget(col.Ordinal, job.ClassRef, option.TermRef)}
+			Target: col.assessmentTarget(job)}
 		if csv != nil {
 			var err error
-			input.Target.Transform = csv.csvTransform(col.Ordinal, option, false)
-			if option.Target != nil && (liveCSV(csv) || csv.Pin.TypedColumns != nil) {
-				input.Target = *option.Target
+			if col.CSVTextOnly && input.Target.Transform.typedCSV() {
+				return tableBlocked(job, InvalidOwner), nil
 			}
 			if col.State.AssessmentPending && col.State.AssessmentRevision > 0 {
 				input.ExpectedRevision = col.State.AssessmentRevision
@@ -541,20 +540,28 @@ func tablePublishedResults(job TableWork, byOrdinal map[int][]PublishedMatch, no
 	return results
 }
 
+// Use the same target when dispatching and when binding the receipt.
+// A retained option already names the exact question, including a text retry.
+func (col TableWorkItem) assessmentTarget(job TableWork) TableTarget {
+	opt := col.State.Options[0]
+	target := tableTarget(col.Ordinal, job.ClassRef, opt.TermRef)
+	if b := job.Start.CSV; b != nil {
+		if opt.Target != nil && (liveCSV(b) || b.Pin.TypedColumns != nil) {
+			return *opt.Target
+		}
+		target.Transform = b.csvTransform(col.Ordinal, opt, col.CSVTextOnly)
+	}
+	return target
+}
+
 func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Time) TableWorkResult {
 	result := TableWorkResult{Ordinal: col.Ordinal, State: col.State}
 	option := col.State.Options[0]
-	target := tableTarget(col.Ordinal, job.ClassRef, option.TermRef)
+	target := col.assessmentTarget(job)
 	candidate := TableCandidate{TermRef: option.TermRef, SubjectRef: target.SubjectRef, Path: target.Path, Transform: target.Transform,
 		Origin: tableWorkCandidateRef(option), AssessmentBinding: tableAssessmentBinding(job.Start, job.ClassRef, job.CatalogHash)}
-	if job.Start.CSV != nil {
-		candidate.Transform = job.Start.CSV.csvTransform(col.Ordinal, option, false)
-		if option.Target != nil && (liveCSV(job.Start.CSV) || job.Start.CSV.Pin.TypedColumns != nil) {
-			candidate.Path, candidate.Transform = option.Target.Path, option.Target.Transform
-		}
-		if option.Publication != nil {
-			candidate.Origin.TermRef = option.Publication.RevisionID
-		}
+	if job.Start.CSV != nil && option.Publication != nil {
+		candidate.Origin.TermRef = option.Publication.RevisionID
 	}
 	if !candidate.decodeAssessment(raw, job.Start.CSV, col.Ordinal, col.Name, option.Publication, now) {
 		result.BlockCode = InvalidOwner

@@ -179,10 +179,10 @@ func (c readerColumn) reader() string {
 	}
 }
 
-func (c readerColumn) accepts(iri string) bool {
+func (c readerColumn) matchesType(iri string) bool {
 	switch c.reader() {
 	case integerReader:
-		return iri == readerXSD+"integer" || iri == readerXSD+"int" && c.Integer.OutsideIntCount == 0
+		return iri == readerXSD+"integer" || iri == readerXSD+"int"
 	case dateReader:
 		return iri == readerXSD+"date"
 	}
@@ -213,9 +213,6 @@ func csvText() TableTransform {
 // Names, sample values and uniqueness are deliberately absent. A known
 // incompatible range saves a call but never establishes compatibility.
 func (b *CSVBinding) csvTransform(n int, option TableWorkOption, textOnly bool) TableTransform {
-	if option.Target != nil && (liveCSV(b) || b != nil && b.Pin.TypedColumns != nil) {
-		return option.Target.Transform
-	}
 	if b == nil || b.Pin.TypedColumns == nil || !negotiateReaders() || textOnly {
 		return csvText()
 	}
@@ -224,14 +221,17 @@ func (b *CSVBinding) csvTransform(n int, option TableWorkOption, textOnly bool) 
 		return TableTransform{}
 	}
 	c := p.Columns[n]
-	if c.reader() == textReader || option.RangeIRI != "" && !c.accepts(option.RangeIRI) {
+	// A numeric range still needs Semantic's exact bounds check. In
+	// particular, an out-of-range int is not a request for text.
+	if c.reader() == textReader || option.RangeIRI != "" && !c.matchesType(option.RangeIRI) {
 		return csvText()
 	}
 	args, _ := json.Marshal(csvObject{"proofHash": b.Pin.TypedColumns.ProofHash})
 	return TableTransform{ID: c.reader(), Version: 1, Args: args}
 }
 
-func (r CSVReading) textOnly(item TableReviewItem) bool {
+// TextOnly identifies declared keys and fields reserved for other readers.
+func (r CSVReading) TextOnly(item TableReviewItem) bool {
 	name := item.Name
 	f := r.Fields[name]
 	if item.Disposition.KeyPosition != nil || item.Disposition.KeyRef != "" || item.Disposition.Role == "IDENTITY" || item.Disposition.Kind == "NATIVE_KEY" ||
@@ -260,7 +260,7 @@ func (r CSVReading) textOnly(item TableReviewItem) bool {
 // Only a type refusal permits a different question. A failed proof,
 // an out-of-range integer or a transport error is never a text fallback.
 func (c TableCandidate) retryAsText() bool {
-	if !c.Transform.typedCSV() || c.Verdict == "FIT" || len(c.ReasonCodes) == 0 {
+	if !c.Transform.typedCSV() || c.Verdict != "INCOMPATIBLE" && c.Verdict != "INSUFFICIENT_EVIDENCE" || len(c.ReasonCodes) == 0 {
 		return false
 	}
 	for _, code := range c.ReasonCodes {
@@ -269,6 +269,20 @@ func (c TableCandidate) retryAsText() bool {
 		}
 	}
 	return true
+}
+
+// A restored text receipt must not retain the evidence of a typed FIT.
+func (c TableCandidate) textReceipt() bool {
+	return c.Transform.csvIdentity() &&
+		!slices.ContainsFunc(c.Evidence, func(e json.RawMessage) bool { return previewObject(e)["code"] == "CSV_READER_PROVEN" })
+}
+
+func (c TableCandidate) sameReader(old TableCandidate) bool {
+	if !old.Transform.typedCSV() && !c.Transform.typedCSV() {
+		return true
+	}
+	return c.Transform.ID == old.Transform.ID && c.Transform.Version == old.Transform.Version &&
+		c.Transform.proofHash() != "" && c.Transform.proofHash() == old.Transform.proofHash()
 }
 
 // Recheck the receipt after restore too. Small integers can fit either XSD
@@ -288,11 +302,11 @@ func (c readerColumn) provenRange(a TableCandidate, hash string) string {
 		if iri != "" || e["ordinal"] != json.Number(strconv.Itoa(c.Ordinal)) || d["contract"] != readerContract ||
 			d["reader"] != a.Transform.ID || d["readerVersion"] != json.Number("1") || d["physicalType"] != "string" ||
 			d["dataType"] != a.Transform.csvType() || d["columnHash"] != c.ColumnHash || d["proofHash"] != hash ||
-			d["nonNullCount"] != json.Number(strconv.Itoa(c.NonNullCount)) || d["validCount"] != d["nonNullCount"] || d["invalidCount"] != json.Number("0") {
+			d["nonNullCount"] != json.Number(strconv.Itoa(c.NonNullCount)) || d["validCount"] != json.Number(strconv.Itoa(c.NonNullCount)) || d["invalidCount"] != json.Number("0") {
 			return ""
 		}
 		iri, _ = d["rangeIri"].(string)
-		if !c.accepts(iri) {
+		if !c.matchesType(iri) || iri == readerXSD+"int" && c.Integer.OutsideIntCount != 0 {
 			return ""
 		}
 	}

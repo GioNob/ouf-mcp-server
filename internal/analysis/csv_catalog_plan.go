@@ -204,7 +204,7 @@ func (j *CSVTerms) catalogAssessStep(d TableDraft, items []TableReviewItem, asse
 		}
 		plan := plans[f.PlanIndex]
 		trial.Command.Reading = plan.Reading
-		c.Transform = d.Start.CSV.csvTransform(item.Ordinal, option.Property, f.TextFallback || plan.Reading.textOnly(item))
+		c.Transform = d.Start.CSV.csvTransform(item.Ordinal, option.Property, f.TextFallback || option.ObjectProperty || plan.Reading.TextOnly(item))
 		fresh, fit, err := assess(trial, trialItems)
 		if err != nil {
 			return err

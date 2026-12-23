@@ -538,12 +538,14 @@ func (b CSVBinding) resolvedLeaf(item TableReviewItem, d TableDisposition, publi
 			reason = "Verifica preliminare della struttura."
 		}
 		leaf["action"], leaf["verdict"], leaf["reader"] = "INCLUDE", "FIT", "IDENTITY"
-		if c := d.Preferred; b.Pin.TypedColumns != nil && negotiateReaders() && c != nil && c.Verdict == "FIT" {
-			if f.Reader != "" && f.Reader != c.Transform.ID || c.Transform.typedCSV() && key {
+		if c := d.Preferred; b.Pin.TypedColumns != nil && c != nil && c.Verdict == "FIT" && (negotiateReaders() || c.Transform.typedCSV()) {
+			if f.Reader != "" && f.Reader != c.Transform.ID || c.Transform.typedCSV() && (key || !negotiateReaders()) {
 				return nil, ErrProfile
 			}
 			if c.Transform.typedCSV() {
 				leaf["reader"] = c.Transform.ID
+			} else if !c.textReceipt() {
+				return nil, ErrProfile
 			}
 		} else if f.Reader != "" {
 			leaf["reader"] = f.Reader
@@ -813,7 +815,7 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			if !preview {
 				path, pathErr := r.assessmentPath(item, assessment)
 				if pathErr != nil || assessment == nil || assessment.SubjectRef != d.RowClass.ClassRef ||
-					!slices.Equal(path, assessment.Path) || r.textOnly(item) {
+					!slices.Equal(path, assessment.Path) || r.TextOnly(item) {
 					return out, ErrProfile
 				}
 				proof, e := proofs.evidence(n, leaf, assessment, b.Pin.TypedColumns.ProofHash)

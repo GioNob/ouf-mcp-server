@@ -26,6 +26,25 @@ func (r CSVReading) PrivateVocabulary() bool {
 	return false
 }
 
+// PlanOffer keeps explicit reader IDs on the server with the receipt.
+func (pin CSVPin) PlanOffer(r CSVReading) CSVReading {
+	if pin.TypedColumns != nil && negotiateReaders() {
+		for _, field := range r.Fields {
+			if field.Reader == integerReader || field.Reader == dateReader || field.Reader == textReader {
+				return r.cited()
+			}
+		}
+	}
+	return r.Offer()
+}
+
+func (d TableDraft) PlanOffer(r CSVReading) CSVReading {
+	if d.Start.CSV != nil {
+		return d.Start.CSV.Pin.PlanOffer(r)
+	}
+	return r.Offer()
+}
+
 // Offer returns the plan for a next step. A wide plan is cited by its
 // fingerprint. Use it only for plans that citedPlan can find again.
 func (r CSVReading) Offer() CSVReading {
