@@ -25,10 +25,13 @@ var reviewedConsumers = map[string]string{
 	"analysis.TableWorkItem.assessmentTarget": `TableWork`,
 	// D-179. Passive draft projections and review partition | TestD179SharedReads,
 	// TestD179SeparateReviews, TestD179CollectSharedRelation.
-	"analysis.newPipeline":              `TableDraft`,
-	"analysis.csvColumnSearch.direct":   `TableDraft`,
-	"analysis.CSVPipeline.startColumn":  `TableDraft`,
-	"analysis.CSVTerms.partitionReview": `TableDraft`,
+	"analysis.newPipeline":                    `TableDraft`,
+	"analysis.csvColumnSearch.direct":         `TableDraft`,
+	"analysis.TableDraft.PlanOffer":           `TableDraft`,
+	"analysis.CSVPipeline.assess":             `TableDraft`,
+	"analysis.TableWorkItem.assessmentTarget": `TableWork`,
+	"analysis.CSVPipeline.startColumn":        `TableDraft`,
+	"analysis.CSVTerms.partitionReview":       `TableDraft`,
 	// Mandate preflight, catalog successor and one pinned operation per
 	// checkpoint. Only DecideAttempt schedules retries. SaveCSVMeanings
 	// hands off stage 6 under the draft fence. TestD179NoMatchRestart,

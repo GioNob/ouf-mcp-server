@@ -149,10 +149,7 @@ func (c Coordinator) csvAttempt(ctx context.Context, i orchestration.Identity, c
 		return zero, ErrInvalid
 	}
 	v2 := len(pins) == 1 && pins[0].CodelistV2()
-	maxBytes := int64(65536)
-	if v2 || op == orchestration.RowRead || op == orchestration.RowReconcile || op == orchestration.RowSource || op == orchestration.RowPin && manifest.CodelistEnabled() && len(args) == 2 {
-		maxBytes = 2 << 20
-	}
+	maxBytes := csvResultLimit(id, op, v2, len(args))
 	timeout := 3 * time.Second
 	if class == "COMMAND" {
 		timeout = 10 * time.Second
@@ -191,6 +188,18 @@ func (c Coordinator) csvAttempt(ctx context.Context, i orchestration.Identity, c
 		return zero, ErrProfile
 	}
 	return result, nil
+}
+
+// The public capability routes accept at most 1 MiB. Only the private row
+// exchange, which also carries the opening, accepts 2 MiB.
+func csvResultLimit(id string, op orchestration.RowOperation, v2 bool, args int) int64 {
+	if v2 && op == 0 && id != csvOpen {
+		return 1 << 20
+	}
+	if v2 || op == orchestration.RowRead || op == orchestration.RowReconcile || op == orchestration.RowSource || op == orchestration.RowPin && manifest.CodelistEnabled() && args == 2 {
+		return 2 << 20
+	}
+	return 65536
 }
 
 // Bind the owner's stale-version evidence and Retry-After to the error.
