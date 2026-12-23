@@ -14287,8 +14287,7 @@
               "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
             },
             "turtle": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "valueMaps": {
               "type": "array",
