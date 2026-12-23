@@ -12529,7 +12529,7 @@
             },
             "tenant": {
               "type": "string",
-              "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+              "minLength": 1, "maxLength": 4096
             },
             "typeCode": {
               "type": "string",
@@ -14377,7 +14377,7 @@
             },
             "tenant": {
               "type": "string",
-              "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+              "minLength": 1, "maxLength": 4096
             },
             "typeCode": {
               "type": "string",
