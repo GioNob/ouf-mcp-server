@@ -213,12 +213,22 @@ func (w *waitService) release(scope string) {
 	}
 }
 
+type safeWaitProjection struct{}
+
+const waitProjectionMeta = "ouf/internalWaitProjection"
+
+func waitProjection() mcp.Meta {
+	if manifest.CodelistEnabled() {
+		return mcp.Meta{waitProjectionMeta: safeWaitProjection{}}
+	}
+	return nil
+}
 func waitResult(changed bool, observation, next nextstep.Object) *mcp.CallToolResult {
 	out := nextstep.Object{"changed": changed, "observation": observation, "next": next}
 	// The structured result is authoritative. Text-only clients can also
 	// consume the same envelope, subject to the serialized result budget.
 	b, _ := json.Marshal(out)
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}, StructuredContent: out}
+	return &mcp.CallToolResult{Meta: waitProjection(), Content: []mcp.Content{&mcp.TextContent{Text: string(b)}}, StructuredContent: out}
 }
 
 func waitError(result *mcp.CallToolResult, next nextstep.Object) *mcp.CallToolResult {
@@ -233,7 +243,7 @@ func waitError(result *mcp.CallToolResult, next nextstep.Object) *mcp.CallToolRe
 		}
 	}
 	wire, _ := json.Marshal(body)
-	return &mcp.CallToolResult{IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: string(wire)}}}
+	return &mcp.CallToolResult{Meta: waitProjection(), IsError: true, StructuredContent: body, Content: []mcp.Content{&mcp.TextContent{Text: string(wire)}}}
 }
 
 func (s *workflowServer) registerWait(c manifest.Capability) {
@@ -269,7 +279,11 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	var input struct{ ResumeArguments nextstep.Object }
 	decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
 	decoder.UseNumber()
-	if err != nil || decoder.Decode(&input) != nil || !ref.RestoreArgs(input.ResumeArguments) {
+	decodeErr := decoder.Decode(&input)
+	if decodeErr == nil && err == nextstep.ErrPrivateInput && manifest.CodelistEnabled() && input.ResumeArguments == nil {
+		return waitResult(false, nil, ref.RecoverPrivate(s.engine(ctx)))
+	}
+	if err != nil || decodeErr != nil || !ref.RestoreArgs(input.ResumeArguments) {
 		return errorResult("WAIT_REFERENCE_INVALID", false)
 	}
 	t, ok := s.tools[ref.Read]
@@ -314,6 +328,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	}
 	requestCtx := ctx
 	expired := func(last nextstep.Object) *mcp.CallToolResult {
+		if ref.InputID != "" && manifest.CodelistEnabled() {
+			return waitResult(false, nil, ref.RecoverPrivate(s.engine(requestCtx)))
+		}
 		if csvWait && !machine {
 			return waitResult(true, last, s.engine(requestCtx).BatchPageNext(ref.Args, false))
 		}
@@ -459,6 +476,10 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		if batchStatus {
 			return waitResult(false, last, w.signer.Postpone(binding, ref, time.Now().Add(w.interval), exp))
 		}
+		if ref.ArgsHash != "" && nextstep.PrivateArguments(ref.Args) {
+			// Upgrade pre-enable digest waits without asking for the input again.
+			return waitResult(false, last, w.signer.Postpone(binding, ref, due, exp))
+		}
 		return waitResult(false, last, ref.Next(token))
 	}
 	// Resume immediately unless the owner or a previous check set a floor.
@@ -540,7 +561,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			if response.Err != nil || !ok || result == nil {
 				return finish()
 			}
-			batch = batch || result.Meta[batchResultMeta] == true
+			batch = batch || freshBatch(result)
 			body := ownerObject(result)
 			obs := nextstep.Observation(ref.Read, ref.Args, body)
 			readNext := func() nextstep.Object {

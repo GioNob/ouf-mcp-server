@@ -12,7 +12,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
-var ErrPolicyUnavailable = errors.New("authorization policy bundle unavailable")
+var ErrPolicyUnavailable = orchestration.ErrPolicyUnavailable
 
 type BundleSource interface {
 	FetchActive(context.Context) (ActivePolicyBundle, error)

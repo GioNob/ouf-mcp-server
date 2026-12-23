@@ -249,6 +249,37 @@ func journeyWithColumns(t *testing.T, published string, columns []journeyColumn)
 	pin := analysis.CSVPin{Tenant: doc.Tenant, SourceID: doc.Source.SourceID, PracticeRef: uuid.NewString(), AssetID: unitAsset, Unit: unit, ProfileHash: journeyHash(src), FileHash: src["observed"].(obj)["fileHash"].(string),
 		Contracts: []string{doc.Contract, "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1"}, Catalog: doc.Catalog, Generation: "generation", Version: 1, State: "ACTIVE", EligibleFrom: time.Now().UTC().Add(-time.Hour),
 		AccessPolicyRef: "urn:ouf:csv:access:v1", Classifications: []json.RawMessage{}, Points: []json.RawMessage{}, SharedLists: []json.RawMessage{}}
+	var readerProofs json.RawMessage
+	if manifest.CodelistEnabled() {
+		// The owner hashes the full source but only sends the reduced profile.
+
+		// A local key on a reduced profile needs the owner's typed reader proofs.
+		const contract = "ouf.csv-reader-proofs.v1"
+		var stats []obj
+		for n, col := range columns {
+			count := 40 - col.null
+			stats = append(stats, obj{"ordinal": n, "nullCount": col.null, "blankCount": 0, "nonNullCount": count, "columnHash": journeyHash(col.name),
+				"INTEGER_V1":  obj{"validCount": 0, "invalidCount": count, "leadingZeroCount": 0, "outsideIntCount": 0, "overLimitCount": 0},
+				"DATE_ISO_V1": obj{"validCount": 0, "invalidCount": count}})
+		}
+		readerProofs, _ = json.Marshal(obj{"contract": contract, "unitProfileRef": unit, "profileHash": pin.ProfileHash, "fileHash": pin.FileHash, "rowCount": 40, "columns": stats})
+		var proof obj
+		if err := json.Unmarshal(readerProofs, &proof); err != nil {
+			t.Fatal(err)
+		}
+		marker, _ := json.Marshal(obj{"contract": contract, "proofHash": journeyHash(proof)})
+		if err := json.Unmarshal(marker, &pin.TypedColumns); err != nil {
+			t.Fatal(err)
+		}
+		pin.Extensions = []string{"ouf.codelist.v1"}
+		pin.FileHash, pin.SharedLists, pin.Points, pin.Generation = "", nil, nil, "urn:release"
+		delete(src["observed"].(obj), "fileHash")
+		for name := range fields {
+			delete(fields[name].(obj), "description")
+			delete(observed[name].(obj), "frequenciesHash")
+		}
+		raw, _ = json.Marshal(src)
+	}
 	scopes := []string{"ouf.managed-source.onboarding.create", "ouf.managed-source.preview", "ouf.semantic.discovery", "ouf.managed-source.onboarding.read", "ouf.semantic.consultation.read", "ouf.managed-source.onboarding.review.prepare",
 		"ouf.semantic.proposal.read", "ouf.semantic.approval.request", "ouf.semantic.review.prepare", "ouf.onboarding.ths-links.semantic-review", "ouf.semantic.discovery.assess"}
 	slices.Sort(scopes)
@@ -294,6 +325,9 @@ func journeyWithColumns(t *testing.T, published string, columns []journeyColumn)
 	// Use the client that a person would use. The analysis is already in
 	// its draft, with the assessments returned by the worker.
 	start := analysis.BatchStart{CSV: &analysis.CSVBinding{Pin: pin, Source: raw, PracticeVersion: 1, ModelID: uuid.NewString()}, Seeded: true, CreatedAt: time.Now(), TableDiscoveryVersion: 1, FileContracts: analysis.RowContracts{Model: doc.Contract, Bundle: "ouf.mapping-bundle.v1", Outcome: "ouf.lot-outcome.v1"}}
+	if readerProofs != nil {
+		start.CSV.ReaderProofs, start.CSV.ReaderRevision = readerProofs, new(int64)
+	}
 	start.Profile.AssetID = unitAsset
 	start.Profile.ProfileID, start.Profile.Version, start.Profile.UnitRef, start.Profile.SchemaHash, start.Profile.ColumnCount = unit.ProfileID, unit.Version, unit.UnitRef, unit.SchemaHash, len(columns)
 	start.Epoch = analysis.Digest([]any{"fixture-bundle", 1})
@@ -651,6 +685,17 @@ func (o *journeyOwner) execute(r orchestration.GatewayRequest) (orchestration.Ga
 	p, h, j := o.pin, o.store.head, o.store.draft.Terms
 	switch r.RowOperation {
 	case orchestration.RowPin:
+		if manifest.CodelistEnabled() {
+			raw, _ := json.Marshal(p)
+			var reduced obj
+			if err := json.Unmarshal(raw, &reduced); err != nil {
+				o.t.Fatal(err)
+			}
+			delete(reduced, "fileHash")
+			delete(reduced, "sharedLists")
+			delete(reduced, "points")
+			return batchDecisionOwnerReply(reduced)
+		}
 		return batchDecisionOwnerReply(p)
 	case orchestration.RowPropose:
 		if a["expectedVersion"] != float64(o.version) {

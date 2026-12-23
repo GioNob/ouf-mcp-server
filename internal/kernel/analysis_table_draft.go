@@ -205,6 +205,9 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 		preferred = row.RecommendedRef
 	}
 	for _, candidate := range row.Candidates {
+		if manifest.CodelistEnabled() {
+			candidate.Evidence, candidate.Gaps, candidate.Published = nil, nil, nil
+		}
 		if candidate.ClassRef == preferred {
 			out.Preferred = &candidate
 		}
@@ -218,13 +221,24 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 // Preview approval alone cannot authorize a CSV sample. D-169 starts every
 // leaf restricted and the draft carries no verified THS opening.
 func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.TableItem {
+	if manifest.CodelistEnabled() {
+		item = chatTableItem(item)
+	} else {
+		item.Examples = []json.RawMessage{}
+	}
 	item.Disposition = item.Disposition.SafeMeanings()
 	if stage, cause := d.RowClass.Pipeline.Outcome(item.Ordinal); stage > 0 && cause != "" && (item.Disposition.Kind == "OPEN" || item.Disposition.ReasonCode == analysis.CSVMeaningRequired) {
 		item.Disposition.Reason = fmt.Sprintf("Punto %d · %s", stage, cause)
 	}
-	if d.Start.CSV != nil || item.Disposition.Kind == "EXCLUDE" ||
-		(item.AccessLabel != "OPEN" && item.AccessLabel != "ANONYMOUS") || item.Examples == nil {
-		item.Examples = []json.RawMessage{}
+	if !manifest.CodelistEnabled() {
+		// SafeMeanings already cloned the alternatives.
+		if p := item.Disposition.Preferred; p != nil {
+			c := p.WithoutVocabularyOffer()
+			item.Disposition.Preferred = &c
+		}
+		for i, c := range item.Disposition.Alternatives {
+			item.Disposition.Alternatives[i] = c.WithoutVocabularyOffer()
+		}
 	}
 	return item
 }
@@ -342,8 +356,14 @@ func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor 
 		// The choice list already carries every selectable reference. Keep
 		// full assessment evidence in TABLE_DETAIL, outside the decision page.
 		if item.Disposition.ReasonCode == analysis.CSVMeaningRequired {
-			item.Disposition.Preferred = nil
-			item.Disposition.Alternatives = nil
+			// Keep the structural offers beside the corresponding meanings.
+			offer := func(c analysis.TableCandidate) bool {
+				return manifest.CodelistEnabled() && c.Codelist != nil && len(c.Codelist.Schemes) > 0
+			}
+			if p := item.Disposition.Preferred; p != nil && !offer(*p) {
+				item.Disposition.Preferred = nil
+			}
+			item.Disposition.Alternatives = slices.DeleteFunc(slices.Clone(item.Disposition.Alternatives), func(c analysis.TableCandidate) bool { return !offer(c) })
 			item.EvidenceRefs = []string{}
 			item.Truncated = true
 		}
@@ -354,6 +374,18 @@ func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor 
 			setCursor(item.Ordinal)
 			if fits(d) {
 				break
+			}
+			if len(d.Items) == 1 && attempt == 0 && manifest.CodelistEnabled() {
+				d.Items[0] = chatTableItem(item)
+				choices := &d.Items[0].Disposition
+				candidates := []*analysis.TableCandidate{choices.Preferred}
+				for i := range choices.Alternatives {
+					candidates = append(candidates, &choices.Alternatives[i])
+				}
+				if fitSchemes(func() bool { return fits(d) }, candidates...) {
+					break
+				}
+				item = d.Items[0]
 			}
 			d.Items = d.Items[:len(d.Items)-1]
 			d.NextCursor = previous
@@ -545,6 +577,9 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 	}
 	scope := analysis.IdentityScope(i)
 	binding := tableDraftBinding(id, tableDetailView+"/"+strconv.Itoa(ordinal))
+	if manifest.CodelistEnabled() {
+		binding = tableDraftBinding(id, tableDetailView+"/safe-v1/"+strconv.Itoa(ordinal))
+	}
 	var position analysis.Position
 	if cursor != "" {
 		var err error
@@ -620,7 +655,11 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 			}
 		}
 		if batchFits(body, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
-			return localBatchResult(body, next)
+			result := localBatchResult(body, next)
+			if manifest.CodelistEnabled() {
+				result.Meta[tableProjectionMeta] = safeTableProjection{}
+			}
+			return result
 		}
 	}
 	return batchReadFailure(id, analysis.ErrCapacity)
@@ -635,6 +674,9 @@ func (s *workflowServer) tableMCPError(ctx context.Context, id string, err error
 		step := s.engine(ctx).BatchPageNext(tableReadArgs(id), false)
 		if step["action"] == "CALL_TOOL" {
 			step["userMessage"] = "Il vocabolario non è ancora verificato. Rileggo la bozza per mantenere il valore originale della colonna."
+			if manifest.CodelistEnabled() {
+				step["userMessage"] = nextstep.CSVCorrection(err.Error())
+			}
 		}
 		result.Meta[batchNextMeta] = step
 		return result

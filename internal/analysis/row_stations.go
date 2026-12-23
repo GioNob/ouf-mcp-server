@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
@@ -26,6 +27,11 @@ type RowPage struct {
 }
 
 type RowProgress struct {
+	CodelistCatalog   *RowCatalog       `json:",omitempty"`
+	CodelistProposals []json.RawMessage `json:",omitempty"`
+	CodelistSummaries []CodelistSummary `json:",omitempty"`
+	SchemaColumns     int               `json:",omitempty"`
+
 	Contracts                                                            RowContracts
 	Mutation                                                             *RowMutation `json:",omitempty"`
 	PracticeRef, Suspended                                               string
@@ -370,7 +376,7 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 		if a.RowAction != "" && p.Suspended != "DA_RIVEDERE" {
 			return out, ErrConflict
 		}
-		return RowResult{Progress: p}, nil
+		return RowResult{Progress: p, Receipt: p.Current}, nil
 	}
 	out = RowResult{Model: m, Progress: p, Receipt: p.Current}
 	var cmd RowCommand
@@ -492,14 +498,24 @@ func (r RowResult) Items(a RowAction) []map[string]any {
 				continue
 			}
 		}
-		item := map[string]any{"field": l.Field, "declaration": field, "key": slices.Contains(m.Source.Projection.Key, l.Field), "dataAccessLabel": l.DataAccessLabel}
+		item := map[string]any{"field": l.Field, "declaration": map[string]any{"type": field["type"], "nullable": field["nullable"]}, "key": slices.Contains(m.Source.Projection.Key, l.Field), "dataAccessLabel": l.DataAccessLabel}
+		if !manifest.CodelistEnabled() {
+			item["declaration"] = field
+		}
 		if a.View == "SEARCH" {
 			item["target"] = l.Target
 		} else {
-			item["primary"] = map[string]any{"target": l.Target, "path": m.path(l.Target), "reason": l.Reason, "reader": l.Reader, "action": l.Action, "accessReason": l.AccessReason, "scope": m.Plan.Grain}
+			item["primary"] = map[string]any{"target": l.Target, "path": m.path(l.Target), "reader": l.Reader, "action": l.Action, "scope": m.Plan.Grain}
+			if !manifest.CodelistEnabled() {
+				primary := item["primary"].(map[string]any)
+				primary["reason"], primary["accessReason"] = l.Reason, l.AccessReason
+			}
 			item["dependsOn"] = l.DependsOn
 			if a.Alternative >= 0 && a.Alternative < len(l.Alternatives) {
-				alt := maps.Clone(l.Alternatives[a.Alternative])
+				alt := map[string]any{"target": l.Alternatives[a.Alternative]["target"]}
+				if !manifest.CodelistEnabled() {
+					alt = maps.Clone(l.Alternatives[a.Alternative])
+				}
 				alt["path"] = m.path(alt["target"].(map[string]any))
 				item["alternative"] = alt
 			}

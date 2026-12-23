@@ -42,6 +42,12 @@ func (s pipelineJourney) SaveCSVMeanings(_ context.Context, _ analysis.Scope, _ 
 }
 
 func TestPipelineCollectiveDecisionToPlan(t *testing.T) {
+	for _, enabled := range []string{"false", "true"} {
+		t.Run("codelist="+enabled, func(t *testing.T) { t.Setenv(manifest.CodelistSetting, enabled); pipelineCollectiveDecisionToPlan(t) })
+	}
+}
+
+func pipelineCollectiveDecisionToPlan(t *testing.T) {
 	for _, setting := range []string{manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, manifest.RowModelSetting, manifest.RowModelV2Setting, analysis.FileUnitBatchSetting} {
 		t.Setenv(setting, "true")
 	}

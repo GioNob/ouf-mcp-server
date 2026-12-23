@@ -31,13 +31,14 @@ const (
 // The owner deduplicates commandKey. A fresh admission key is allowed only
 // after a typed transient refusal or an authorized negative receipt lookup.
 type SourceAPIIntent struct {
-	Arguments    json.RawMessage
-	AdmissionKey string
-	Deadline     time.Time
-	NotBefore    time.Time
-	Generation   int
-	HasAttempt   bool
-	Recoverable  bool
+	CodelistAbstention []byte
+	Arguments          json.RawMessage
+	AdmissionKey       string
+	Deadline           time.Time
+	NotBefore          time.Time
+	Generation         int
+	HasAttempt         bool
+	Recoverable        bool
 }
 
 var ErrSourceAPIBudget = errors.New("source API command recovery budget exhausted")
@@ -51,6 +52,12 @@ type SourceAPIIntents interface {
 // A broken intermediary may have forwarded prepare before losing its response.
 // Typed owner refusals have a known outcome, even with a 5xx status.
 func sourceAPIReceiptUncertain(response GatewayResponse) bool {
+	if response.CredentialWait {
+		return false
+	}
+	if response.Problem != nil && response.Problem.exchange && response.Status != 429 && SourceAPITransient(response.Problem) {
+		return true
+	}
 	if response.Status < 500 && response.Status != 429 {
 		return false
 	}
@@ -104,8 +111,11 @@ func SourceAPITransient(p *Problem) bool {
 	if p == nil {
 		return false
 	}
+	if p.exchange {
+		return ExchangeTransient(p.Status, nil)
+	}
 	switch p.Code {
-	case "ONB_API_SOURCE_UNAVAILABLE", "SOURCE_UNAVAILABLE", "SOURCE_RATE_LIMITED":
+	case "SOURCE_UNAVAILABLE", "ONB_API_SOURCE_UNAVAILABLE", "SOURCE_RATE_LIMITED":
 		return p.Status == 429 || p.Status == 503
 	}
 	return !typedSourceAPIProblem(p.Code) && (p.Status == 429 || p.Status == 502 || p.Status == 503 || p.Status == 504)

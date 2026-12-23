@@ -95,6 +95,9 @@ func lookup(obj Object, path string) any {
 }
 
 func incompleteColumn(obs Object) Object {
+	if manifest.CodelistEnabled() {
+		return nil
+	}
 	find := func(container Object) Object {
 		columns, _ := container["columns"].([]any)
 		for _, item := range columns {
@@ -825,6 +828,14 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			}
 		}
 	}
+	// A CSV page can identify the profile through the job result or request.
+	// Keep the same reference when skipping the private distinct-values page.
+	if manifest.CodelistEnabled() && (c.NextPolicy == "profile" || c.NextPolicy == "preview") && obs["format"] == "CSV" && obs["columns"] != nil && get(obs, input, "profileId") == nil {
+		if id := get(obs, input, "resultRef|@profileId"); id != nil {
+			obs = maps.Clone(obs)
+			obs["profileId"] = id
+		}
+	}
 	for _, r := range policy.Rules {
 		if !matches(r.When, obs, input) {
 			continue
@@ -1010,9 +1021,12 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	if !valid {
 		return ManualBlock("RETRY_WINDOW_UNAVAILABLE", "Verifica la finestra di ripresa con il proprietario.", "OPERATOR")
 	}
-	if action == "CALL_TOOL" && !due.After(now) {
+	if action == "CALL_TOOL" && !due.After(now) && !PrivateArguments(args) {
 		next["contract"] = checkedOwnerCall{tool: tool, arguments: argumentDigest(args)}
 		return next
+	}
+	if due.IsZero() {
+		due = now
 	}
 	// The signed batch reason selects the durable STATUS observation in ouf.wait.
 	if reason != AnalysisRunning && (ownerReason == "OWNER_TIMEOUT" || ownerReason == "TRANSIENT_OWNER_WAIT") && due.After(now) && !admission {
@@ -1241,6 +1255,11 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 		return ManualBlock(code, "Verifica il budget di ammissione e la disponibilità di una finestra di ripresa.", "OPERATOR")
 	}
 	retryable := obs["retryable"] == true || (obs["retryable"] == nil && (status == "503" || status == "429"))
+	if _, _, known := ClassifyFailure(code); !known && obs["retryable"] == nil && manifest.CodelistEnabled() &&
+		(PrivateArguments(args) || c.ToolName == "semantic.proposal.read" && args["commandKey"] != nil) {
+		httpStatus, _ := strconv.Atoi(status)
+		retryable = orchestration.ExchangeTransient(httpStatus, nil)
+	}
 	safe := c.OperationClass == "READ" || c.OperationClass == "SEARCH" || (args["commandKey"] != nil && args["commandKey"] != "")
 	flags := Object{}
 	maps.Copy(flags, obs)

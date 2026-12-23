@@ -36,12 +36,20 @@ func TestTransientStatusWaitKeepsTheProjectedStep(t *testing.T) {
 			return nextstep.ManualBlock("TABLE_ROW_CLASS_REQUIRED", "Scegli la classe.", "AGENT")
 		}},
 		{"DRAFT", func(e nextstep.Engine) nextstep.Object { return e.BatchPageNext(tableReadArgs(id), false) }},
+		{"DRAFT", func(e nextstep.Engine) nextstep.Object {
+			d := vocabularyDraft(t)
+			d.AnalysisID, d.Revision, d.ProposalKey = id, 1, "key"
+			return e.CSVDecision(d)
+		}},
 		{"DISCOVERY", func(e nextstep.Engine) nextstep.Object {
 			return e.BatchStatusNext(id, nextstep.AnalysisRunning, time.Time{})
 		}},
 		{"HELD", func(nextstep.Engine) nextstep.Object { return nextstep.BatchBlock("RETRY_BUDGET_EXHAUSTED") }},
 	} {
 		t.Run(c.phase, func(t *testing.T) {
+			if c.phase == "DRAFT" {
+				enableCodelist255(t)
+			}
 			synctest.Test(t, func(t *testing.T) {
 				ctx := context.WithValue(t.Context(), identityKey{}, requestIdentity{
 					Identity: orchestration.Identity{PrincipalID: "reader", TenantID: "tenant", Delegation: "fixture-proof"}})
@@ -89,6 +97,9 @@ func TestTransientStatusWaitKeepsTheProjectedStep(t *testing.T) {
 				got, _ := ownerObject(result)["next"].(nextstep.Object)
 				if c.phase == "CLASS_CHOICE" {
 					want = s.engine(ctx).BatchPageNext(tableReadArgs(id), false)
+				}
+				if want["reasonCode"] == "CSV_PLAN_REQUIRED" && (got["userMessage"] != want["userMessage"] || !strings.Contains(want["userMessage"].(string), "Materiali")) {
+					t.Fatal("lost offer after wait", got)
 				}
 				if result.IsError || got["action"] != want["action"] || got["reasonCode"] != want["reasonCode"] || got["tool"] != want["tool"] ||
 					got["tool"] == read && !reflect.DeepEqual(got["arguments"], want["arguments"]) {

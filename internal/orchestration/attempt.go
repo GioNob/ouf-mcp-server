@@ -218,6 +218,30 @@ func DecideAttempt(e AttemptEvent) Decision {
 			}
 		}
 	}
+	// Normalize historical observations too, before interpreting a malformed
+	// owner window or a status that was permanent in the legacy protocol.
+	if manifest.CodelistEnabled() {
+		switch e.Operation {
+		case ReadOwner, Propose, OpenCSV, Assess, Mandate, MandateReceipt, ReviewEffect, Adopt:
+			o := &e.Result.Observation
+			var unavailable *AuthorityUnavailable
+			if o.Status == 0 && (errors.Is(e.Err, ErrPolicyUnavailable) || errors.As(e.Err, &unavailable)) {
+				*o, _ = authorizationWait(e.Err)
+			}
+			if o.Code == "ANALYSIS_AUTHORIZATION_RESPONSE_INVALID" && o.Status == 502 {
+				o.Code, o.Reason = "ANALYSIS_AUTHORITY_UNAVAILABLE", CredentialWait
+			}
+			if ExchangeTransient(o.Status, e.Err) {
+				switch o.Reason {
+				case CredentialClockInvalid:
+					o.Reason = CredentialWait
+				case CredentialWait, "NOT_DISPATCHED", "OWNER_TIMEOUT":
+				default:
+					o.Reason = "TRANSIENT_OWNER_WAIT"
+				}
+			}
+		}
+	}
 	d := decideAttempt(e, now)
 	if d.operation == "" {
 		d.operation = e.Operation
@@ -590,6 +614,9 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		op = RowPropose
 	}
 	refusal := CSVRejection(op, o.Status, o.Code)
+	if manifest.CodelistEnabled() && ExchangeTransient(o.Status, err) && (o.Reason == "TRANSIENT_OWNER_WAIT" || o.Reason == CredentialWait) {
+		refusal = nil
+	}
 	if o.Status == 409 && o.Code == ErrStaleBinding.Error() {
 		refusal = ErrStaleBinding
 	}
@@ -630,6 +657,12 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 	control := e.Operation == Mandate || e.Operation == MandateIssue || e.Operation == MandateExpire || e.Operation == ReadOwner
 	unresolved := r.AttemptState == "UNKNOWN" || r.AttemptState == "UNRESOLVED"
 	unsent := o.Reason == CredentialWait || o.Reason == CredentialClockInvalid || o.Reason == "NOT_DISPATCHED"
+	if e.Operation == ReviewEffect && manifest.CodelistEnabled() && o.Status == 503 && err == nil && !r.Replay && r.Problem != nil && !r.Problem.exchange {
+		switch r.Problem.Code {
+		case "SOURCE_UNAVAILABLE", "RATE_LIMITED", "ADMISSION_WINDOW_BUDGET_EXHAUSTED":
+			unsent = true
+		}
+	}
 	unknown := !control && !unsent && o.Status != 429 && (invalidWindow && o.Status < 400 || unresolved || errors.Is(err, ErrIdempotencyOutcomeUnknown) ||
 		o.Reason == "OWNER_TIMEOUT" || o.Status == 408 || o.Status >= 500 || o.Code == "OWNER_OUTCOME_UNCERTAIN" ||
 		o.Code == "ANALYSIS_OWNER_OUTCOME_UNCERTAIN" || err != nil && r.AttemptID != uuid.Nil && o.Status < 400 ||
@@ -717,6 +750,10 @@ func CSVRejection(op RowOperation, status int, code string) error {
 				return err
 			}
 			switch code {
+			case "CODELIST_ABSTAIN":
+				if manifest.CodelistEnabled() {
+					return ErrCSVShape
+				}
 			// RowCsvPractice.propose validates the draft, its change set,
 			// frozen columns and codelist decisions before saveRevision.
 			case "ROW_AUTHORITY_REQUIRED", "ROW_EXECUTION_PINS":

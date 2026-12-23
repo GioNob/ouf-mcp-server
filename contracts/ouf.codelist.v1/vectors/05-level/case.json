@@ -1,0 +1,342 @@
+{
+  "schema": {
+    "fields": [
+      "f1"
+    ]
+  },
+  "profile": {
+    "schema": {
+      "fields": [
+        "f1"
+      ]
+    },
+    "normalization": {
+      "spaces": "TRIM_ASCII",
+      "case": "UPPER_ASCII",
+      "leadingZeros": "PRESERVE"
+    }
+  },
+  "catalog": {
+    "field": "f1",
+    "propertyIri": "urn:ouf:test:p",
+    "node": "record",
+    "rangeIri": "urn:ouf:test:range",
+    "schemeIri": "urn:ouf:test:s"
+  },
+  "input": {
+    "observations": [
+      {
+        "original": "X-A",
+        "frequency": 1,
+        "referenceDate": "2026-03-01"
+      }
+    ],
+    "observedAt": "2026-03-01T10:00:00Z"
+  },
+  "proposal": {
+    "contract": "ouf.codelist.proposal.v1",
+    "field": "f1",
+    "propertyIri": "urn:ouf:test:p",
+    "node": "record",
+    "rangeIri": "urn:ouf:test:range",
+    "schemeIri": "urn:ouf:test:s",
+    "match": {
+      "criterion": "NOTATION_LEVEL",
+      "level": "2"
+    },
+    "normalization": {
+      "spaces": "TRIM_ASCII",
+      "case": "UPPER_ASCII",
+      "leadingZeros": "PRESERVE"
+    },
+    "validity": {
+      "clock": "OBSERVED_AT"
+    },
+    "dependsOn": []
+  },
+  "evidence": {
+    "contract": "ouf.codelist.evidence.v1",
+    "tenant": "t1",
+    "sourceId": "src1",
+    "practiceRef": "00000000-0000-4000-8000-000000000004",
+    "analysisId": "00000000-0000-4000-8000-000000000005",
+    "revision": 1,
+    "field": "f1",
+    "profileHash": "sha256:d141ea6b413216e0020c7a2b3cae699a41e82b5228362adae3cd2e01895ea424",
+    "pinVersion": 1,
+    "catalogHash": "sha256:cc86083e4ff1577710c634a61c08ab5db1b2973a3b058693c16c40dc780a9ccf",
+    "generation": "urn:ouf:test:g4",
+    "basis": "CSV_FILE",
+    "evidenceRef": "urn:ouf:test:e",
+    "inputHash": "sha256:4a9722452c823843278208e2051aacfcc447a74cac89501d672c15c972b9fb39",
+    "schemaHash": "sha256:47669616b293d4f212d1b2d66e29b749bda1419e993f5f3afb2a416bb9020585",
+    "observations": [
+      {
+        "original": "X-A",
+        "frequency": 1,
+        "referenceDate": "2026-03-01"
+      }
+    ]
+  },
+  "index": {
+    "contract": "ouf.codelist.index.v1",
+    "indexRef": "urn:ouf:test:index",
+    "schemeIri": "urn:ouf:test:s",
+    "edition": "test4",
+    "revisionId": "00000000-0000-4000-8000-000000000002",
+    "publicationSetId": "00000000-0000-4000-8000-000000000001",
+    "normalizerVersion": 1,
+    "complete": true,
+    "conceptCount": 4,
+    "concepts": [
+      {
+        "iri": "urn:ouf:test:k1",
+        "notations": [
+          "X-A"
+        ],
+        "levels": [
+          "2"
+        ],
+        "branches": [
+          "urn:ouf:test:s"
+        ],
+        "labels": [
+          {
+            "kind": "PREF",
+            "language": "it",
+            "text": "T1"
+          }
+        ],
+        "validity": {
+          "from": null,
+          "until": null
+        }
+      },
+      {
+        "iri": "urn:ouf:test:k2",
+        "notations": [
+          "X-B"
+        ],
+        "levels": [
+          "2"
+        ],
+        "branches": [
+          "urn:ouf:test:s"
+        ],
+        "labels": [
+          {
+            "kind": "PREF",
+            "language": "it",
+            "text": "T2"
+          }
+        ],
+        "validity": {
+          "from": null,
+          "until": null
+        }
+      },
+      {
+        "iri": "urn:ouf:test:k3",
+        "notations": [
+          "X-B"
+        ],
+        "levels": [
+          "1"
+        ],
+        "branches": [
+          "urn:ouf:test:s"
+        ],
+        "labels": [
+          {
+            "kind": "PREF",
+            "language": "it",
+            "text": "T3"
+          }
+        ],
+        "validity": {
+          "from": null,
+          "until": null
+        }
+      },
+      {
+        "iri": "urn:ouf:test:k4",
+        "notations": [
+          "X-C"
+        ],
+        "levels": [
+          "1"
+        ],
+        "branches": [
+          "urn:ouf:test:s"
+        ],
+        "labels": [
+          {
+            "kind": "PREF",
+            "language": "it",
+            "text": "T4"
+          }
+        ],
+        "validity": {
+          "from": null,
+          "until": null
+        }
+      }
+    ]
+  },
+  "descriptor": {
+    "valueMapRef": "urn:ouf:test:map@00000000-0000-4000-8000-000000000001",
+    "revisionId": "00000000-0000-4000-8000-000000000003",
+    "targetVocabulary": "urn:ouf:test:s@00000000-0000-4000-8000-000000000001",
+    "definition": {
+      "kind": "INDEX_REF",
+      "targetVocabulary": "urn:ouf:test:s@00000000-0000-4000-8000-000000000001",
+      "indexRef": "urn:ouf:test:index",
+      "indexHash": "sha256:4bf65680778de4487411d69440fa77fb2ee74e46ba0d4b0265f44e2dbac2e3a3"
+    },
+    "definitionSha256": "7102fed621ff50aaad768165a7d06034ddc7a8222eb7f361c42f1e5ca002970c"
+  },
+  "receipt": {
+    "contract": "ouf.codelist.receipt.v1",
+    "tenant": "t1",
+    "sourceId": "src1",
+    "practiceRef": "00000000-0000-4000-8000-000000000004",
+    "analysisId": "00000000-0000-4000-8000-000000000005",
+    "revision": 1,
+    "field": "f1",
+    "profileHash": "sha256:d141ea6b413216e0020c7a2b3cae699a41e82b5228362adae3cd2e01895ea424",
+    "pinVersion": 1,
+    "catalogHash": "sha256:cc86083e4ff1577710c634a61c08ab5db1b2973a3b058693c16c40dc780a9ccf",
+    "generation": "urn:ouf:test:g4",
+    "basis": "CSV_FILE",
+    "evidenceRef": "urn:ouf:test:e",
+    "assessmentRef": "00000000-0000-4000-8000-000000000006",
+    "evidenceHash": "sha256:c6af5b11ab990ee03ad0cc2acf65de58e254eb5e98faa3909b9b05caaa64f986",
+    "status": "VERIFIED",
+    "distinct": {
+      "total": 1,
+      "matched": 1,
+      "unmatched": 0,
+      "ambiguous": 0
+    },
+    "rows": {
+      "total": 1,
+      "matched": 1,
+      "unmatched": 0,
+      "ambiguous": 0,
+      "missing": 0
+    },
+    "ruleHash": "sha256:f8c260305ac4473289b7956f3e369777f83f1a3fde41bb116ba46afd48b1d7a6"
+  },
+  "summary": {
+    "contract": "ouf.codelist.summary.v1",
+    "field": "f1",
+    "status": "VERIFIED",
+    "distinct": {
+      "total": 1,
+      "matched": 1,
+      "unmatched": 0,
+      "ambiguous": 0
+    },
+    "rows": {
+      "total": 1,
+      "matched": 1,
+      "unmatched": 0,
+      "ambiguous": 0,
+      "missing": 0
+    }
+  },
+  "published": {
+    "contract": "ouf.codelist.rule.v1",
+    "rule": {
+      "ruleId": "urn:ouf:test:rule",
+      "ruleVersion": 4,
+      "field": "f1",
+      "propertyIri": "urn:ouf:test:p",
+      "node": "record",
+      "rangeIri": "urn:ouf:test:range",
+      "branchIri": "urn:ouf:test:s",
+      "publicationSetId": "00000000-0000-4000-8000-000000000001",
+      "valueMapRef": "urn:ouf:test:map@00000000-0000-4000-8000-000000000001",
+      "vocabulary": {
+        "schemeIri": "urn:ouf:test:s",
+        "edition": "test4",
+        "revisionId": "00000000-0000-4000-8000-000000000002",
+        "indexRef": "urn:ouf:test:index",
+        "indexHash": "sha256:4bf65680778de4487411d69440fa77fb2ee74e46ba0d4b0265f44e2dbac2e3a3",
+        "snapshotHash": "sha256:a2d1a310e47043a3f3480ce0d97f017ed24cacf2f8e0024dec3fee9a70cb2a64"
+      },
+      "match": {
+        "criterion": "NOTATION_LEVEL",
+        "level": "2"
+      },
+      "normalization": {
+        "spaces": "TRIM_ASCII",
+        "case": "UPPER_ASCII",
+        "leadingZeros": "PRESERVE"
+      },
+      "validity": {
+        "clock": "OBSERVED_AT"
+      },
+      "unmatchedPolicy": "KEEP_RAW"
+    },
+    "ruleHash": "sha256:f8c260305ac4473289b7956f3e369777f83f1a3fde41bb116ba46afd48b1d7a6",
+    "verification": {
+      "assessmentRef": "00000000-0000-4000-8000-000000000006",
+      "receiptHash": "sha256:cdc23893c878d16e963af8c979c27c6b1f4ce54eb87aaff6bba6d7c976b6de66"
+    },
+    "approval": {
+      "channel": "THS",
+      "decision": "APPROVE",
+      "decisionId": "00000000-0000-4000-8000-000000000007",
+      "receiptRef": "urn:ouf:test:ths",
+      "basisHash": "sha256:44f104dbcce6b4ce43505d0e88fe68578b34dd24d607e8bbd797b9db67e277fc",
+      "rulesHash": "sha256:7be3b7a7b02e04e31f843a6067ea8d50b91bd742fe938874f2b0dd8f6bd638e6",
+      "delegateAdditiveUpdates": false
+    }
+  },
+  "cases": [
+    {
+      "input": {
+        "original": "X-B",
+        "observedAt": "2026-03-01T10:00:00Z"
+      },
+      "expected": {
+        "contract": "ouf.codelist.value.v1",
+        "field": "f1",
+        "propertyIri": "urn:ouf:test:p",
+        "ruleId": "urn:ouf:test:rule",
+        "ruleVersion": 4,
+        "ruleHash": "sha256:f8c260305ac4473289b7956f3e369777f83f1a3fde41bb116ba46afd48b1d7a6",
+        "original": "X-B",
+        "referenceDate": "2026-03-01",
+        "status": "resolved",
+        "iri": "urn:ouf:test:k2"
+      }
+    },
+    {
+      "input": {
+        "original": "X-C",
+        "observedAt": "2026-03-01T10:00:00Z"
+      },
+      "expected": {
+        "contract": "ouf.codelist.value.v1",
+        "field": "f1",
+        "propertyIri": "urn:ouf:test:p",
+        "ruleId": "urn:ouf:test:rule",
+        "ruleVersion": 4,
+        "ruleHash": "sha256:f8c260305ac4473289b7956f3e369777f83f1a3fde41bb116ba46afd48b1d7a6",
+        "original": "X-C",
+        "referenceDate": "2026-03-01",
+        "status": "unresolved",
+        "reason": "LEVEL_MISMATCH"
+      }
+    }
+  ],
+  "reject": [
+    {
+      "path": "/proposal/match/level",
+      "remove": true,
+      "error": "schema"
+    }
+  ]
+}

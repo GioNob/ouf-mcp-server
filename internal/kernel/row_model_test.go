@@ -805,6 +805,17 @@ func runRowStations(t *testing.T, v2, direct bool) {
 	call(read, resume, true)
 	owner.alter = nil
 	complete := call("ouf.wait", newWait["arguments"], false)
+	if v2 {
+		t.Run("codelistWait", func(t *testing.T) {
+			t.Setenv(manifest.CodelistSetting, "true")
+			got := call("ouf.wait", newWait["arguments"], false)
+			wantRules, _ := json.Marshal(complete["observation"].(nextstep.Object)["obligations"])
+			gotRules, _ := json.Marshal(got["observation"].(nextstep.Object)["obligations"])
+			if string(gotRules) != string(wantRules) {
+				t.Fatalf("obligations changed: %s vs %s", gotRules, wantRules)
+			}
+		})
+	}
 	if complete["changed"] != true || complete["next"].(nextstep.Object)["action"] != "DONE" || len(complete["observation"].(nextstep.Object)["obligations"].([]any)) != 4 {
 		t.Fatal(complete)
 	}

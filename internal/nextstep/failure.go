@@ -46,6 +46,7 @@ var failureTable = map[string]failureEntry{
 	analysis.ErrReformulationTermTooLong.Error(): {class: FailureCorrect},
 	"HANDOFF_ID_INVALID":                         {class: FailureCorrect},
 	"WAIT_REFERENCE_INVALID":                     {class: FailureCorrect},
+	"PRIVATE_INPUT_REQUIRED":                     {class: FailureCorrect},
 
 	// Temporary unavailability.
 	"ANALYSIS_OPERATION_HELD":                  {class: FailureRetry}, // unrecognized analysis error

@@ -127,6 +127,9 @@ func CSVCorrection(code string) string {
 	case "CSV_LOCAL_KEY_USAGE":
 		return "Usa il codice locale solo nella chiave del gruppo. Controlla le colonne e i collegamenti del piano."
 	case "CSV_VOCABULARY_UNVERIFIED":
+		if manifest.CodelistEnabled() {
+			return "Copia la proposta in csvPlan.fields[nome].codelist e scegli un elenco offerto per la proprietà, oppure escludi la colonna. Non inserire valori, mappe, conteggi o esempi."
+		}
 		return "Il vocabolario non è ancora verificato. Mantieni il valore originale della colonna, senza trasformarlo."
 	default:
 		return "Correggi la scelta della chiave locale. Usa solo colonne di testo già esaminate e lascia il codice riservato."
@@ -266,6 +269,24 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 			obs["notBefore"] = r.Due.UTC().Format(time.RFC3339Nano)
 		}
 		next = e.ownerPoll(CSVProgress, "source.analysis.read", read, obs, []string{"VISIBLE", analysis.CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED"})
+	}
+	if station == "VERIFY" && r.HasProposals() {
+		msg = "Attendo la verifica del vocabolario. Rileggo lo stato senza richiedere i valori."
+	}
+	if station == "PROPOSE" && len(r.CodelistSummaries) > 0 {
+		for _, s := range r.CodelistSummaries {
+			switch s.Status {
+			case "AMBIGUOUS_SCHEME":
+				return station, draftDecision("CSV_PLAN_REQUIRED", "Che cosa rappresenta il campo "+s.Field+"? Servono chiarimenti per distinguere i vocabolari.", []Object{next})
+			case "NO_MATCH", "INCOMPATIBLE":
+				msg = "Rivedi il criterio o proponi un vocabolario locale governato per " + s.Field + "."
+			case "NO_EVIDENCE", "STALE":
+				msg = "Occorre una nuova verifica delle evidenze per " + s.Field + "."
+			}
+		}
+	}
+	if station == "THS" && slices.ContainsFunc(r.CodelistSummaries, func(s analysis.CodelistSummary) bool { return s.Status == "VERIFIED_PARTIAL" }) {
+		msg = "Copertura parziale. Mostra i conteggi di righe e distinti. La persona decide nella THS se accettare gli irrisolti. " + msg
 	}
 	if station == "THS" && r.HasLinked() {
 		msg += csvLinkedNotice
@@ -764,6 +785,34 @@ func csvPlanTemplate(args Object, code, message string) Object {
 	return Object{"action": "WAIT_FOR_HUMAN", "tool": "source.analysis.decide", "arguments": args, "reasonCode": code, "userMessage": message}
 }
 
+func vocabularyInstruction(offers []analysis.CSVVocabularyOffer) string {
+	if !manifest.CodelistEnabled() {
+		return ""
+	}
+	var messages []string
+	for _, item := range offers {
+		names := make([]string, 0, len(item.Schemes))
+		for _, s := range item.Schemes {
+			names = append(names, "«"+s.Label+"»")
+		}
+		msg := "La colonna " + item.Name + " contiene voci di un elenco ufficiale. "
+		if len(names) > 1 || item.Truncated {
+			msg += "Chiedi alla persona quale elenco usare tra " + strings.Join(names, ", ") + ". Copia preferred.codelist.proposal in csvPlan.fields[" + item.Name + "].codelist e imposta rangeIri e schemeIri della scelta."
+		} else {
+			msg += "Copia la proposta di " + names[0] + " da preferred.codelist.proposal in csvPlan.fields[" + item.Name + "].codelist."
+		}
+		messages = append(messages, msg)
+	}
+	if len(messages) == 0 {
+		return ""
+	}
+	msg := strings.Join(messages, " ") + " Non inserire valori. Attendi la verifica in ROW_MODEL."
+	if len([]rune(msg)) > 400 {
+		return "Per ogni colonna con un elenco ufficiale, leggi gli elenchi in preferred.codelist.schemes. Se sono più di uno chiedi alla persona quale usare. Copia preferred.codelist.proposal in csvPlan.fields[nome].codelist con rangeIri e schemeIri scelti. Non inserire valori. Attendi la verifica in ROW_MODEL."
+	}
+	return msg
+}
+
 func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 	if retry := d.RowClass.ClassRetry; retry != nil && d.Phase == "CLASS_CHOICE" {
 		if retry.Stop != "" {
@@ -789,6 +838,10 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 			return Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": key, "rowAction": "PROPOSE"}
 		}
 		search := d.CSVSearchOptions()
+		// A plan that already names the vocabulary is replayed as it is.
+		instruction := vocabularyInstruction(slices.DeleteFunc(slices.Clone(search.VocabularyOffers), func(o analysis.CSVVocabularyOffer) bool {
+			return d.CSVPlan != nil && len(d.CSVPlan.Fields[o.Name].Codelist) > 0
+		}))
 		if len(d.CSVReviewColumns) > 0 {
 			var ordinals []int
 			var names []string
@@ -806,6 +859,9 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 			}
 			plan := csvPlanTemplate(planArgs(), code, "Invia il csvPlan completo e aggiornato con la risposta a tutte le note in answer.")
 			msg := "Note su " + csvColumnNames(names, 3) + ". Se il significato è sbagliato, cerca un’altra definizione. Se è giusto, aggiorna solo il dettaglio richiesto (lettore, trasformazioni, dipendenze, motivo o chiave) e ripresenta il piano."
+			if instruction != "" {
+				plan["userMessage"] = instruction
+			}
 			return draftDecision(code, msg, []Object{option, plan})
 		}
 		if !search.HasProperty {
@@ -821,9 +877,12 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		if slices.ContainsFunc(d.Items, func(i analysis.TableItem) bool { return i.Disposition.ReasonCode == analysis.CSVCandidateRefused }) {
 			msg += " Per una colonna il servizio semantico ha rifiutato la valutazione, ma il catalogo non è cambiato: cerca un’altra proprietà o escludila."
 		}
+		if manifest.CodelistEnabled() {
+			msg += " Per ogni campo codificato proponi in csvPlan.fields[nome].codelist la proprietà, la classe, il vocabolario e il criterio di ouf.codelist.proposal.v1. Non inserire esempi. Attendi la verifica in ROW_MODEL."
+		}
 		const code = "CSV_PLAN_REQUIRED"
 		args := planArgs()
-		if d.CSVPlan != nil {
+		if d.CSVPlan != nil && instruction == "" {
 			const tool = "source.analysis.decide"
 			args["csvPlan"] = d.CSVPlan.Offer()
 			if e.Valid != nil && e.Valid(tool, args) {
@@ -837,6 +896,9 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		if len(search.Open) > 0 {
 			msg += " Posso anche cercare altre corrispondenze. Nella scheda vedrai quali colonne restano fuori e perché."
 			options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, search.Open))
+		}
+		if instruction != "" {
+			msg = instruction
 		}
 		return draftDecision(code, msg, e.draftClassSearch(d, options, code))
 	}

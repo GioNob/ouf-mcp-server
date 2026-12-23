@@ -23,6 +23,9 @@ var CSVClassChoiceGuidance = fmt.Sprintf("SELECT sceglie una classe offerta o ve
 // Keep the baseline snapshot and the API search form unchanged.
 func enableCSV(c *Capability) error {
 	if hint := csvGuidance[c.ToolName]; hint != "" {
+		if CodelistEnabled() && c.ToolName == "source.analysis.decide" {
+			hint = strings.Replace(hint, "Senza classificazione approvata mantieni i valori originali senza dichiarare vocabolari.", "Per un campo codificato proponi in fields[nome].codelist ouf.codelist.proposal.v1 con proprietà, classe, vocabolario e criterio, anche senza classificazioni. Attendi la verifica in ROW_MODEL. Non inserire valori o esempi.", 1)
+		}
 		c.UseWhen = []string{hint}
 	}
 	if CSVMissingTermsEnabled() {

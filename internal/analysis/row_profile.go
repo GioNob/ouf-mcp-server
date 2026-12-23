@@ -70,6 +70,12 @@ func selectedContracts(tenant string, unit UnitProfileRef) (RowContracts, error)
 
 func (start BatchStart) checkRowSelection(tenant string) error {
 	unit := start.Profile.unitProfileRef()
+	if start.ReaderOpening {
+		if !negotiateReaders() || start.CSV != nil || start.Row != nil || start.Seeded || start.FileContracts != rowV2Contracts() || start.TableDiscoveryVersion != 1 || unit == nil || unit.UnitRef != "table:0" {
+			return ErrProfile
+		}
+		return nil
+	}
 	if start.CSV != nil {
 		if start.Row != nil || start.TableDiscoveryVersion != 1 || start.FileContracts != rowV2Contracts() {
 			return ErrProfile
@@ -86,6 +92,9 @@ func (start BatchStart) checkRowSelection(tenant string) error {
 	pinned := start.FileContracts
 	if start.Row != nil {
 		pinned = start.Row.Contracts
+		if len(start.Row.CodelistProposals) > 0 && (!manifest.CodelistEnabled() || pinned != rowV2Contracts()) {
+			return ErrProfile
+		}
 	}
 	selected, err := selectedContracts(tenant, *unit)
 	if err != nil || pinned != selected {

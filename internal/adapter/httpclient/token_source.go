@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -86,7 +87,7 @@ func (c *GatewayClient) EnableCSVPrivate(endpoint, caFile, certFile, keyFile, au
 	u.Path, u.RawPath = "/internal/capabilities/v1/execute", ""
 	c.privateEndpoint = u
 	c.csvTokens = map[string]*ClientCredentialsTokenSource{}
-	for _, scope := range []string{csvPinScope, "ouf.managed-source.onboarding.create", "ouf.managed-source.onboarding.review.prepare", "ouf.managed-source.onboarding.read", "ouf.semantic.discovery", "ouf.semantic.consultation.read"} {
+	for _, scope := range []string{csvPinScope, "ouf.source.api.prepare", "ouf.source.api.read", "ouf.managed-source.onboarding.create", "ouf.managed-source.onboarding.review.prepare", "ouf.managed-source.onboarding.read", "ouf.semantic.discovery", "ouf.semantic.consultation.read"} {
 		c.csvTokens[scope] = &ClientCredentialsTokenSource{
 			endpoint: base.endpoint, clientID: base.clientID, secretFile: base.secretFile, clock: base.clock,
 			client: client, scope: scope, audience: audience, leafHash: base64.RawURLEncoding.EncodeToString(digest[:]),
@@ -176,9 +177,17 @@ func (s *ClientCredentialsTokenSource) tokenFor(ctx context.Context, identity or
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		switch res.StatusCode {
-		case http.StatusTooManyRequests, http.StatusRequestTimeout, http.StatusServiceUnavailable:
-			return "", &csvTokenWait{res.StatusCode, res.Header.Get("Retry-After")}
+		if !manifest.CodelistEnabled() {
+			switch res.StatusCode {
+			case http.StatusTooManyRequests, http.StatusRequestTimeout, http.StatusServiceUnavailable:
+				return "", &csvTokenWait{res.StatusCode, res.Header.Get("Retry-After")}
+			}
+		} else if orchestration.ExchangeTransient(res.StatusCode, nil) {
+			delay := ""
+			if len(res.Header.Values("Retry-After")) == 1 {
+				delay = res.Header.Get("Retry-After")
+			}
+			return "", &csvTokenWait{res.StatusCode, delay}
 		}
 		return "", credentialRejection{res.StatusCode}
 	}

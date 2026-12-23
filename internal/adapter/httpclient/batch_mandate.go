@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -118,6 +119,13 @@ func (c *BatchMandateClient) post(ctx context.Context, action string, input any,
 	}
 	defer res.Body.Close()
 	out := orchestration.GatewayResponse{Status: res.StatusCode, RetryAfter: res.Header.Get("Retry-After")}
+	if manifest.CodelistEnabled() && orchestration.ExchangeTransient(out.Status, nil) {
+		if len(res.Header.Values("Retry-After")) != 1 {
+			out.RetryAfter = ""
+		}
+		out.Problem = &orchestration.Problem{Status: out.Status, RetryAfter: out.RetryAfter}
+		return out, "", nil
+	}
 	readLimit := limit
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		readLimit = 16384
@@ -150,7 +158,11 @@ func transientTransport(err error) bool {
 
 func batchNetworkFailure(err error) (orchestration.GatewayResponse, string, error) {
 	// A local cancellation is no evidence of a permanent transport fault.
-	if transientTransport(err) || errors.Is(err, context.Canceled) {
+	temporary := transientTransport(err)
+	if manifest.CodelistEnabled() {
+		temporary = orchestration.ExchangeTransient(0, err)
+	}
+	if temporary || errors.Is(err, context.Canceled) {
 		p := &orchestration.Problem{Status: 503, Code: "MCP_BATCH_GATEWAY_INTERRUPTED"}
 		return orchestration.GatewayResponse{Status: p.Status, Problem: p}, "", nil
 	}

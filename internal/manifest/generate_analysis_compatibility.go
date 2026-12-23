@@ -55,6 +55,8 @@ func batchChecksums(m *manifest.Snapshot) [3]string {
 
 func main() {
 	os.Unsetenv(manifest.RowModelSetting)
+	os.Unsetenv(manifest.CodelistSetting)
+	os.Unsetenv(manifest.CSVMissingTermsSetting)
 	m, err := manifest.Load()
 	if err != nil {
 		panic(err)
@@ -170,6 +172,16 @@ func AnalysisManifests(current string) []string {
 		{"d370e7d1f7fe52df00f691a2418f3d95f6a3e28a2afc634d4a408832a15468f1", "0ee28c0165bae0d73d09cf6da346aa27697ff10176eb990a83351d03837fda16", "116ac0f2b55367c1da1f58d5d3b2c728c6e485c01a87105fd6d8550993d27335"},
 		{"58e334950681c9edb4065afd1a7865c1220c746353d2994cdbc78e6f4e73080f", "0935bf05f27489e78d4c9cce353a30c8ae45ef4a33624fd5f011d5296f70fe13", "a76648661328fbfbb5e3d0f7ed1185c45f8a907abc96f3a801c81ca39051e8ef"},
 	}
+	// Codelist + missing terms at 833236d, before D-179 REOPEN.
+	// Same activation, local key and batch order as beforeReopen.
+	codelistBeforeReopen := [6][3]string{
+		{"86fa028f11fc69434487ed0ac0dfe8d7505bd1f341b475af656d430c93580be6", "1676d6cd2e9bb67623387f65acd7d665a8cb0670883d8e46f96bbb4755ea531c", "97cc9507262edde508ee860272a823a15ccd5bf45ff60aa92ff279e689f8fc6b"},
+		{"59ced1af7b76da44e6c821ee4137c5cb4a8d8f68943e0c9efa02fdfaa913dda1", "2142e53bfc8c0367e12042a7463e91d7e7e1f4c19f22e2939a8b8b42a0e615a7", "3cf7798481df10fdb28d32950e398b69fe58735638f98132e1b188be2e05b10d"},
+		{"0bc735a18acfcca21a43885422cff0e84be207e7759ae9329be712ec311a3c89", "2780872594fc25ca3d56b1d6a8920481d438c56fa0beff0f3b61ca11a3971889", "b06c11bd3548ae1b093a0d213457398c5a0a103e357d73d18fea2208a4757071"},
+		{"26b720a152459be469cff6a7c2338b232562c947928a5fd94fe72805e428cbc0", "2bd79048d1840c48533978b5401a9e7a756ce0fed8f459f13d144493583fbeb4", "4a3af70947a46b694b838f8aedb8eefecf40f3529bdf011cf0fd8860c771f937"},
+		{"e2e6b8d1bc1617037bd9c7c9c61d163ec5ba57a7903ca6541865ed6208641803", "99f535852c2ea2ccca6f9a12a6e961fdcdf225d90f679d038be976da95bf798f", "cd5af1296e6fa1d93dde77720a3358eebdd15d80b843b1195836837bc349cb6c"},
+		{"fd1932893ea73dedfe351205201bf8fee202ae0ba83ff20813be091d84b6c45b", "68251accec229f9ba40c42a2c4b72add7d40544ee2ff0eb472e6b91eabed29bf", "980760bc98e95a42b7b472ef3450a81f941f744b8a9dc5da333ff690ccaea673"},
+	}
 	// Snapshots at 368caed, in activation/local-key/missing-terms order.
 	beforeMeaning := [][3]string{
 		{"0be58047812bd36528314d0adea0f4d1d5884ac62b052a867b30684807f95499", "0d9f58d5a71d4c05bc6fcbb79fcbe401c7157f9eb4a3487f21a5f5b659d7751d", "f120e0f3b132b2b6b148b8c17eea64eb309cbb6a762747e54878d4d21270112b"},
@@ -242,6 +254,29 @@ func AnalysisManifests(current string) []string {
 					source += fmt.Sprintf("\tcase %q:\n\t\treturn []string{current,%q}\n", previous, prior)
 					source += fmt.Sprintf("\tcase %q:\n\t\treturn []string{current,%q,%q}\n", sum, prior, previous)
 				}
+				// Codelist and missing-term variants read the corresponding unextended
+				// profile, never a sibling with a different local-key agreement.
+				for _, flags := range [][2]string{{"true", "false"}, {"true", "true"}} {
+					os.Setenv(manifest.CodelistSetting, flags[0])
+					os.Setenv(manifest.CSVMissingTermsSetting, flags[1])
+					extended, err := manifest.Load()
+					if err != nil {
+						panic(err)
+					}
+					if activation > 0 {
+						activateSourceAPI(extended, activation == 2)
+					}
+					for i, sum := range batchChecksums(extended) {
+						parent := sums[i]
+						if flags[1] == "true" {
+							parent = codelistBeforeReopen[offset/2][i]
+							source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", parent, sums[i])
+						}
+						source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", sum, parent)
+					}
+				}
+				os.Unsetenv(manifest.CodelistSetting)
+				os.Unsetenv(manifest.CSVMissingTermsSetting)
 			}
 			base = sums
 		}

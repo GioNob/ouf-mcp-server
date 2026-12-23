@@ -219,6 +219,9 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 		item.RejectedMeanings = state.RejectedMeanings
 		item.DataType = metadata.DataType
 		item.AccessLabel, item.Examples = metadata.AccessLabel, metadata.Examples
+		if manifest.CodelistEnabled() {
+			item.Examples = []json.RawMessage{}
+		}
 		item.RemainingAttempts = max(0, analysis.MaxColumnReformulations-state.Reformulations)
 		if state.Reformulations == 0 && !requested {
 			item.RemainingAttempts = analysis.MaxColumnReformulations + 1
@@ -615,7 +618,7 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 				outcomes = append(outcomes, outcome)
 				continue
 			}
-			if list := found.Codelist; list != nil {
+			if list := found.Codelist; list != nil && !list.Hypothesis() {
 				if !list.Valid() {
 					return nil, analysis.ErrInvalid
 				}

@@ -277,6 +277,93 @@ func TestWindowRefusalPreservesCommand(t *testing.T) {
 	}
 }
 
+func TestPrivateResumeRoutes(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	now := time.Now()
+	e := signedEngine(t, Engine{})
+	for _, size := range []int{1, 20} {
+		entries := make([]any, size)
+		for i := range entries {
+			entries[i] = Object{"code": "CELL-SECRET", "label": "value from a private cell"}
+		}
+		args := Object{"commandKey": uuid.NewString(), "definition": Object{"kind": "VALUE_MAP", "entries": entries}}
+		poll := call("POLL", "ADMISSION_WINDOW_BUDGET_EXHAUSTED", "semantic.propose", args)
+		poll["terminalStates"] = []string{"ADMITTED", "BLOCKED"}
+		first := e.Signer.issuePoll(e.Binding, poll, Object{}, now, now.Add(time.Second), 0)
+		ref := pollTarget(t, e, first)
+		if !reflect.DeepEqual(ref.Args, args) {
+			t.Fatal("lost input")
+		}
+		for route, next := range map[string]Object{
+			"initial": first, "repeat": ref.Next(first["arguments"].(Object)["waitRef"].(string)),
+			"postpone": e.Signer.Postpone(e.Binding, ref, now.Add(time.Minute), now.Add(time.Hour)),
+			"command":  ref.ResumeCommand(e), "refresh": ref.Refresh(e, Object{}),
+			"blocked": ref.Block("WAIT_DEADLINE_EXPIRED", "stop"),
+		} {
+			raw, _ := json.Marshal(next)
+			if strings.Contains(string(raw), "CELL-SECRET") {
+				t.Errorf("%s leaked %d entries", route, size)
+			}
+		}
+	}
+}
+
+func TestPrivateRecovery(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	e := signedEngine(t, Engine{})
+	now := time.Now()
+	id := strings.Repeat("a", 64)
+	args := Object{"analysisId": id, "commandKey": "same-key", "model": Object{"entries": "CELL-SECRET"}}
+	poll := call("POLL", "OWNER_TIMEOUT", "source.analysis.decide", args)
+	poll["terminalStates"] = []string{"SUCCEEDED", "FAILED"}
+	first := e.Signer.issuePoll(e.Binding, poll, Object{}, now, now, 0)
+	ref := pollTarget(t, e, first)
+	if !reflect.DeepEqual(ref.Args, args) {
+		t.Fatal("selector changed original command")
+	}
+	if _, err := e.Signer.ClaimCommand(first["arguments"].(Object)["waitRef"].(string), ref.Read, e.Binding); err == nil {
+		t.Fatal("wait used as a command")
+	}
+	replica := signedEngine(t, Engine{})
+	token := ref.ResumeCommand(e)["arguments"].(Object)["resumeRef"].(string)
+	missing, err := replica.Signer.ClaimCommand(token, ref.Read, e.Binding)
+	if err != ErrPrivateInput {
+		t.Fatal(err)
+	}
+	want := Object{"analysisId": id, "view": "ROW_MODEL"}
+	next := missing.RecoverPrivate(replica)
+	if next["tool"] != "source.analysis.read" || !reflect.DeepEqual(next["arguments"], want) || !CheckedOwnerCall(next) {
+		t.Fatal(next)
+	}
+	replica.Signer.inputs.bytes = 64 << 20
+	full := replica.Signer.issuePoll(e.Binding, poll, Object{}, now, now.Add(time.Minute), 0)
+	read := pollTarget(t, replica, full)
+	if read.Read != "source.analysis.read" || !reflect.DeepEqual(read.Args, want) || read.InputID != "" || read.NotBefore != now.Add(time.Minute).UTC().Format(time.RFC3339Nano) {
+		t.Fatal("full cache must wait for an authorized read")
+	}
+	delete(args, "analysisId")
+	fallback := replica.Signer.issuePoll(e.Binding, poll, Object{}, now, now, 0)
+	if fallback["actor"] != "AGENT" || !strings.Contains(fmt.Sprint(fallback["userMessage"]), ref.Read) {
+		t.Fatal(fallback)
+	}
+}
+
+func TestPrivateNestedProjections(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	for _, key := range []string{"model", "columns", "diagnostics", "disposition", "tableDetail", "detail", "codelistEvidence", "unresolved", "sampleValues", "entries"} {
+		args := Object{"payload": []Object{{key: Object{"raw": "CELL-SECRET"}}}}
+		if !PrivateArguments(args) {
+			t.Error(key)
+		}
+	}
+}
+
 func TestLargePollRetainsOnlyAuthenticatedArguments(t *testing.T) {
 	now := time.Unix(0, 0).UTC()
 	e := signedEngine(t, Engine{})

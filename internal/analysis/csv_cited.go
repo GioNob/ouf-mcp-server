@@ -16,6 +16,10 @@ const (
 // Offer returns the plan for a next step. A wide plan is cited by its
 // fingerprint. Use it only for plans that citedPlan can find again.
 func (r CSVReading) Offer() CSVReading {
+	// Never replay historical mapping entries or literal selectors in next.
+	if manifest.CodelistEnabled() && (len(r.ValueMaps) > 0 || hasLiteralConditions(r.Groups)) {
+		return r.cited()
+	}
 	raw, err := json.Marshal(r)
 	if err != nil || len(raw) <= csvOfferBytes || !manifest.CSVMissingTermsEnabled() {
 		return r
@@ -61,4 +65,13 @@ func (d TableDraft) citedPlan(ref CSVReading, items []TableReviewItem, prev *CSV
 		}
 	}
 	return ref, ErrConflict
+}
+
+func hasLiteralConditions(groups []CSVGroup) bool {
+	for _, g := range groups {
+		if len(g.When) > 0 {
+			return true
+		}
+	}
+	return false
 }

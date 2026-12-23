@@ -176,6 +176,7 @@ func TestCSVPrivateNoStaticFallback(t *testing.T) {
 }
 
 func TestCSVPrivatePin(t *testing.T) {
+	t.Setenv(manifest.CodelistSetting, "true")
 	t.Setenv(manifest.RowModelSetting, "true")
 	t.Setenv(manifest.RowModelV2Setting, "true")
 	dir := t.TempDir()
@@ -237,6 +238,19 @@ func TestCSVPrivatePin(t *testing.T) {
 			return
 		}
 		if route := expectedRoute.Load().(string); route != "" {
+			if route == "/api/internal/v1/onboarding/managed-file-mcp/create" || r.Header.Get("X-Correlation-ID") == "exchange" {
+				if len(r.Header.Values("Idempotency-Key")) != 0 {
+					t.Error("unexpected HTTP key")
+				}
+				var wire orchestration.GatewayRequest
+				want := "local"
+				if strings.HasSuffix(route, "/read") || strings.HasSuffix(route, "/reconcile") {
+					want = ""
+				}
+				if json.NewDecoder(r.Body).Decode(&wire) != nil || wire.IdempotencyKey != want || !bytes.Contains(wire.Arguments, []byte("a&b")) {
+					t.Error("changed private intent")
+				}
+			}
 			if r.Method != "POST" || r.URL.Path != route || r.Header.Get("X-OUF-Delegation") != "proof" {
 				t.Error("wrong private route", r.URL.Path)
 			}
@@ -260,7 +274,11 @@ func TestCSVPrivatePin(t *testing.T) {
 		if n == 2 {
 			path = "source"
 		}
-		if r.Method != "GET" || r.RequestURI != "/api/internal/v2/onboarding/row-model/"+path+"?profileId=712728fc-c3a1-5aa3-b1aa-86233a324f76&profileVersion=1" || r.ContentLength != 0 || r.Header.Get("X-Correlation-ID") != "corr" || r.Header.Get("X-OUF-Delegation") != "proof" || r.Header.Get("Authorization") != "Bearer "+bearer.Load().(string) {
+		suffix := ""
+		if n == 5 {
+			suffix = "&practiceRef=10000000-0000-4000-8000-000000000022&batchId=" + strings.Repeat("c", 64) + "&analysisId=f64c0941-e660-5d24-afb9-3f61f3fae522&expectedRevision=17"
+		}
+		if r.Method != "GET" || r.RequestURI != "/api/internal/v2/onboarding/row-model/"+path+"?profileId=712728fc-c3a1-5aa3-b1aa-86233a324f76&profileVersion=1"+suffix || r.ContentLength != 0 || r.Header.Get("X-Correlation-ID") != "corr" || r.Header.Get("X-OUF-Delegation") != "proof" || r.Header.Get("Authorization") != "Bearer "+bearer.Load().(string) {
 			t.Error("wrong delegated GET")
 		}
 		for _, k := range []string{"Content-Type", "Idempotency-Key", "X-Tool-Attempt-ID", "X-OUF-Source-Api-Receipt"} {
@@ -330,6 +348,12 @@ func TestCSVPrivatePin(t *testing.T) {
 	if out, err := c.Execute(t.Context(), privateRead(orchestration.RowPin), time.Second); err != nil || out.Status != 200 || grants.Load() != 3 {
 		t.Error("could not resume", err)
 	}
+	typed := privateRead(orchestration.RowPin)
+	typed.CodelistExchange = true
+	typed.Arguments = []byte(`{"profileId":"712728fc-c3a1-5aa3-b1aa-86233a324f76","profileVersion":1,"practiceRef":"10000000-0000-4000-8000-000000000022","batchId":"` + strings.Repeat("c", 64) + `","analysisId":"f64c0941-e660-5d24-afb9-3f61f3fae522","expectedRevision":17}`)
+	if out, e := c.Execute(t.Context(), typed, time.Second); e != nil || out.Status != 200 {
+		t.Error("typed GET", e)
+	}
 	if err := c.EnableCSVPrivate(server.URL, ca, ca, keyFile, "gateway"); err == nil {
 		t.Error("accepted a different workload certificate")
 	}
@@ -397,7 +421,35 @@ func TestCSVPrivatePin(t *testing.T) {
 	if strings.Count(log.String(), "\n") != 1 || strings.Contains(log.String(), "private-input") {
 		t.Error("unsafe diagnostic")
 	}
-	// Only Gateway has the verified API claim. Its refusal must reach the caller.
+	for _, op := range []orchestration.RowOperation{0, orchestration.RowPropose, orchestration.RowProject, orchestration.RowRead, orchestration.RowReconcile} {
+		req := privateRead(op)
+		req.OperationClass = "COMMAND"
+		req.CodelistExchange = true
+		req.CorrelationID = "exchange"
+		req.CapabilityID = "ouf.managed-source.onboarding.create"
+		expectedRoute.Store("/api/internal/v1/onboarding/managed-file-mcp/create")
+		switch op {
+		case orchestration.RowProject:
+			req.CapabilityID = "ouf.source.api.prepare"
+			expectedRoute.Store(row + "project")
+		case orchestration.RowRead, orchestration.RowReconcile:
+			req.CapabilityID, req.OperationClass = "ouf.source.api.read", "READ"
+			expectedRoute.Store(row + "read")
+			if op == orchestration.RowReconcile {
+				expectedRoute.Store(row + "reconcile")
+			}
+		case orchestration.RowPropose:
+			req.CapabilityID = "ouf.managed-source.onboarding.review.prepare"
+			expectedRoute.Store(row + "propose")
+		}
+		expectedScope.Store(req.CapabilityID)
+		req.Identity.Scopes = []string{req.CapabilityID}
+		req.Arguments = []byte(`{"contract":"ouf.row-model.v2","commandKey":"local","name":"a&b"}`)
+		if _, err := c.Execute(t.Context(), req, time.Second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Ordinary API reads retain the original Gateway binding.
 	c.Client.Transport = csvTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Method != "POST" || r.Header.Get("Authorization") != "Bearer generic" {
 			t.Fatal("API used CSV channel")

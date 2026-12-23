@@ -13,6 +13,16 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+type safeBatchProjection struct{}
+
+func freshBatch(result *mcp.CallToolResult) bool {
+	if !manifest.CodelistEnabled() {
+		return result.Meta[batchResultMeta] == true
+	}
+	_, ok := result.Meta[batchResultMeta].(safeBatchProjection)
+	return ok
+}
+
 const batchResultMeta = "ouf/internalBatchResult"
 const batchNextMeta = "ouf/internalBatchNext"
 const batchLimitMeta = "ouf/internalBatchLimit"
@@ -54,7 +64,7 @@ func workflowResultWire(next mcp.MethodHandler) mcp.MethodHandler {
 		if err != nil || !ok || out == nil {
 			return result, err
 		}
-		if call, ok := req.(*mcp.CallToolRequest); ok && out.Meta[batchResultMeta] == true {
+		if call, ok := req.(*mcp.CallToolRequest); ok && freshBatch(out) {
 			maximum, _ := out.Meta[batchLimitMeta].(int)
 			delete(out.Meta, batchLimitMeta)
 			delete(out.Meta, batchResultMeta)
@@ -99,6 +109,9 @@ func markBatchResult(result *mcp.CallToolResult) *mcp.CallToolResult {
 		result.Meta = mcp.Meta{}
 	}
 	result.Meta[batchResultMeta] = true
+	if manifest.CodelistEnabled() {
+		result.Meta[batchResultMeta] = safeBatchProjection{}
+	}
 	return result
 }
 
@@ -121,7 +134,18 @@ func (s *workflowServer) finalizeBatch(tool string, result *mcp.CallToolResult) 
 		})
 		result.Content = []mcp.Content{&mcp.TextContent{Text: text}}
 	}
-	if wire, err := json.Marshal(result); err == nil && len(wire) <= s.batchPageBytes() {
+	fits := func(limit int) bool {
+		wire, err := json.Marshal(result)
+		return err == nil && len(wire) <= limit
+	}
+	if tool == "semantic.discovery.assess" && !result.IsError && manifest.CodelistEnabled() {
+		// Leave room for the SDK framing added after this middleware.
+		withEnvelope := func() bool { return fits(s.batchPageBytes() - summaryEnvelopeReserve) }
+		if !withEnvelope() {
+			fitAssessment(body, withEnvelope)
+		}
+	}
+	if fits(s.batchPageBytes()) {
 		if result.Meta != nil {
 			result.Meta[batchLimitMeta] = s.batchPageBytes()
 		}

@@ -13,6 +13,27 @@ import (
 	"github.com/google/uuid"
 )
 
+// RowWait carries both durable API budgets and pre-dispatch waits to the chat.
+func (s BatchStart) RowWait(err error) (due, end time.Time, ok bool) {
+	if s.Row == nil || len(s.Row.CodelistProposals) == 0 {
+		return
+	}
+	end = time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
+	var b *orchestration.SourceAPIReadBudget
+	if errors.As(err, &b) {
+		if b.Exhausted {
+			return
+		}
+		if b.Deadline.Before(end) {
+			end = b.Deadline
+		}
+		due = b.NotBefore
+	} else if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
+		due = d.Due()
+	}
+	return due, end, !due.IsZero() && due.Before(end)
+}
+
 // Private owner calls still pass through the normal authorization, admission,
 // command intent and bounded read recovery paths. No owner I/O under SQL locks.
 func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, start BatchStart, op orchestration.RowOperation, args any, key string) (orchestration.Result, error) {
@@ -37,6 +58,10 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 		return zero, err
 	}
 	body, err := json.Marshal(args)
+	exchange := len(start.Row.CodelistProposals) > 0
+	if exchange && err == nil {
+		body, err = canonicalCSVArguments(body)
+	}
 	if err != nil || len(body) > 65536 {
 		return zero, ErrInvalid
 	}
@@ -64,7 +89,7 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 		}
 	}
 	r, err := c.Service.Call(ctx, orchestration.Invocation{
-		RowOperation: op, RowProjectRef: projectRef, SourceAPIIntent: intent, BudgetProfile: budget, Identity: i, CapabilityID: cap.CapabilityID, Owner: cap.Owner, OperationClass: class,
+		CodelistExchange: exchange, RowOperation: op, RowProjectRef: projectRef, SourceAPIIntent: intent, BudgetProfile: budget, Identity: i, CapabilityID: cap.CapabilityID, Owner: cap.Owner, OperationClass: class,
 		GatewayBindingRef: cap.GatewayBindingRef, ManifestChecksum: checksum, Arguments: body, IdempotencyKey: key, CorrelationID: uuid.NewString(),
 		Window: orchestration.AdmissionWindow, Timeout: 10 * time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold,
 		Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: limit},
@@ -79,6 +104,9 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 		return zero, ErrKeyReuse
 	}
 	if err != nil {
+		if exchange && !errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) && orchestration.ExchangeTransient(r.Observation.Status, err) {
+			return zero, attemptFailure(ownerDecision(orchestration.ReadOwner, r.Observation, err, time.Now()), err)
+		}
 		return zero, err
 	}
 	if err = c.CheckEpoch(ctx, i, start.Epoch, start.Profile.UnitRef); err != nil {
@@ -92,10 +120,17 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 			return zero, err
 		}
 	}
-	if r.Replay && (intent == nil || r.AttemptState != "SUCCEEDED") {
+	if r.Replay && r.Problem == nil && (intent == nil || r.AttemptState != "SUCCEEDED") {
 		return zero, ErrUnavailable
 	}
 	if p := r.Problem; p != nil {
+		if exchange && op == orchestration.RowProject && p.Status == 422 {
+			refusal, err := abstention(r.Body, apiFields(start.Row.CodelistProposals, nil))
+			if err != nil {
+				return zero, err
+			}
+			return zero, refusal
+		}
 		switch {
 		case p.Status == 401 || p.Status == 403:
 			return zero, ErrScope
@@ -114,6 +149,9 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 				}
 			}
 			return zero, &b
+		}
+		if exchange && orchestration.SourceAPITransient(p) {
+			return zero, attemptFailure(ownerDecision(orchestration.ReadOwner, r.Observation, nil, time.Now()), nil)
 		}
 		return zero, ErrUnavailable
 	}
@@ -165,7 +203,7 @@ func (c Coordinator) dispatchRowMutation(ctx context.Context, i orchestration.Id
 
 func (c Coordinator) projectRow(ctx context.Context, i orchestration.Identity, start BatchStart) (string, error) {
 	// Model UUID is immutable across attempts and doubles as the transport
-	// idempotency key. The four Arguments are the entire project contract.
+	// idempotency key. The saved proposals are part of the same intent.
 	r, err := c.rowCall(ctx, i, start, orchestration.RowProject, projectArgs(start), start.Row.ModelID)
 	if err != nil {
 		return "", err
@@ -231,6 +269,10 @@ func (c Coordinator) readRow(ctx context.Context, i orchestration.Identity, star
 		return nil, p, ErrProfile
 	}
 	if p.Contracts.Model == rowV2 {
+		if len(p.CodelistProposals) > 0 {
+			err := p.readSummaries(r.Body, reply)
+			return nil, p, err
+		}
 		// Reject unexpected data on this metadata-only boundary. Owner next is
 		// checked for presence and never interpreted as an MCP instruction.
 		var fields map[string]json.RawMessage

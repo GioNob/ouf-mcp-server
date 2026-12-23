@@ -95,7 +95,7 @@ func CheckTargets(next Object, valid func(string, Object, bool) bool) Object {
 		if args == nil {
 			args = Object{}
 		}
-		return valid(name, args, decision)
+		return !PrivateArguments(args) && valid(name, args, decision)
 	}
 	reason, _ := next["reasonCode"].(string)
 	if next["action"] != "BLOCKED" {

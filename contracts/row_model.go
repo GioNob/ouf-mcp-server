@@ -40,10 +40,33 @@ var RowModelV2Schema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
 var CSVSourceSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return producerSchema(rowModelV2JSON, true) })
 var RowBasisSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return producerSchema(rowModelV2JSON, false) })
 
+// The chat projection retains counts. The owner alone can reconstruct
+// fileHash and frequenciesHash. Keep both legacy schemas unchanged.
+var ChatSourceSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveProducer(rowModelV2JSON, true, true) })
+var ChatBasisSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveProducer(rowModelV2JSON, false, true) })
+var ChatLocalBasisSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveProducer(localRowJSON, false, true) })
+
 func producerSchema(document []byte, source bool) (*jsonschema.Resolved, error) {
+	return resolveProducer(document, source, false)
+}
+
+func resolveProducer(document []byte, source, chat bool) (*jsonschema.Resolved, error) {
 	var root map[string]any
 	if err := json.Unmarshal(document, &root); err != nil {
 		return nil, err
+	}
+	if chat {
+		type obj = map[string]any
+		defs := root["$defs"].(obj)
+		defs["scalar"] = obj{"type": "object", "additionalProperties": false, "required": []string{"type", "nullable"}, "properties": obj{"type": obj{"const": "string"}, "nullable": obj{"type": "boolean"}}}
+		observed := defs["observed"].(obj)
+		observed["required"] = []string{"rowCount", "columns"}
+		props := observed["properties"].(obj)
+		delete(props, "fileHash")
+		props["rowCount"].(obj)["maximum"] = 10000
+		col := props["columns"].(obj)["additionalProperties"].(obj)
+		col["required"] = []string{"nullCount", "distinctCount"}
+		delete(col["properties"].(obj), "frequenciesHash")
 	}
 	doc := root["oneOf"].([]any)[1].(map[string]any)
 	if source {

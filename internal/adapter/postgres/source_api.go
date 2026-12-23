@@ -20,6 +20,21 @@ func (s *Store) SourceAPIDispatchReturned(ctx context.Context, id uuid.UUID) err
 	return err
 }
 
+// Record the returned attempt and its earliest authorized receipt read
+// together. A late worker cannot postpone a different admission generation.
+func (s *Store) PauseRowProject(ctx context.Context, id uuid.UUID, until time.Time) error {
+	tag, err := s.pool.Exec(ctx, `with returned as (
+ update ouf_mcp.tool_attempt set outcome_code='SOURCE_API_RECEIPT_REQUIRED'
+ where attempt_id=$1 and capability_id='ouf.source.api.prepare' and state='RUNNING'
+ returning service_principal_id,principal_id,tenant_id,idempotency_key)
+ update ouf_mcp.source_api_intent i set not_before=greatest(i.not_before,$2)
+ from returned a where (i.service_principal_id,i.principal_id,i.tenant_id,i.admission_key::text)=
+ (a.service_principal_id,a.principal_id,a.tenant_id,a.idempotency_key)`, id, until)
+	if err == nil && tag.RowsAffected() != 1 {
+		return orchestration.ErrIdempotencyOutcomeUnknown
+	}
+	return err
+}
 func (s *Store) SourceAPIIntent(ctx context.Context, i orchestration.Identity, key string, args json.RawMessage) (orchestration.SourceAPIIntent, error) {
 	var out orchestration.SourceAPIIntent
 	scope := []any{i.ServicePrincipalID, i.PrincipalID, i.TenantID, key}
@@ -39,9 +54,11 @@ func (s *Store) SourceAPIIntent(ctx context.Context, i orchestration.Identity, k
 		 and a.capability_id='ouf.source.api.prepare' and a.idempotency_key=intent.admission_key::text
 		 and ((a.state='RUNNING' and a.outcome_code='SOURCE_API_RECEIPT_REQUIRED') or a.state='UNRESOLVED' or (a.state='FAILED' and a.outcome_code in
 		 ('ONB_API_SOURCE_UNAVAILABLE','SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED','SOURCE_API_RECEIPT_ABSENT','DISPATCH_NOT_STARTED')))),
+		(select a.codelist_abstention from ouf_mcp.tool_attempt a where a.service_principal_id=$1 and a.principal_id=$2 and a.tenant_id=$3
+		 and a.capability_id='ouf.source.api.prepare' and a.idempotency_key=intent.admission_key::text and a.state='FAILED' and a.owner_status=422),
 		($5::jsonb is null or arguments=$5::jsonb) from ouf_mcp.source_api_intent intent
 		where service_principal_id=$1 and principal_id=$2 and tenant_id=$3 and command_key=$4`,
-		append(scope, args)...).Scan(&out.Arguments, &out.AdmissionKey, &out.Deadline, &out.NotBefore, &out.Generation, &out.HasAttempt, &out.Recoverable, &matches)
+		append(scope, args)...).Scan(&out.Arguments, &out.AdmissionKey, &out.Deadline, &out.NotBefore, &out.Generation, &out.HasAttempt, &out.Recoverable, &out.CodelistAbstention, &matches)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, nil
 	}

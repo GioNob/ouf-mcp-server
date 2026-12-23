@@ -556,13 +556,16 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 			candidate.Origin.TermRef = option.Publication.RevisionID
 		}
 	}
-	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &candidate.TableAssessment) != nil || !validTableAssessment(candidate.TableAssessment, now) {
+	if !candidate.decodeAssessment(raw, job.Start.CSV, col.Ordinal, col.Name, option.Publication, now) {
 		result.BlockCode = InvalidOwner
 		return result
 	}
-	if liveCSV(job.Start.CSV) && !job.Start.CSV.validTerms(candidate, option.Publication) {
-		result.BlockCode = InvalidOwner
-		return result
+	if list := candidate.Codelist; list != nil && len(list.Schemes) == 0 && list.Hypothesis() {
+		var p hypothesis
+		if job.Start.CSV == nil || json.Unmarshal(list.Proposal, &p) != nil || p.Field != col.Name || p.PropertyIri != candidate.TermRef {
+			result.BlockCode = InvalidOwner
+			return result
+		}
 	}
 	result.State.Options = result.State.Options[1:]
 	if result.State.excludesCSVTerm(candidate.TermRef) || slices.ContainsFunc(candidate.Terms, func(t CSVTerm) bool { return result.State.excludesCSVTerm(t.SemanticID) }) {
@@ -634,10 +637,10 @@ func tableNextOption(csv *CSVBinding, result TableWorkResult, option TableWorkOp
 		preferred := assessments[best]
 		options := slices.Delete(slices.Clone(assessments), best, best+1)
 		result.Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &preferred, Alternatives: options}
-		if csv != nil && preferred.Codelist == nil {
+		if csv != nil && preferred.needsPropertyChoice() {
 			result.Disposition.ReasonCode = CSVMeaningLookup
 		}
-		if csv != nil && preferred.Codelist != nil {
+		if csv != nil && preferred.Codelist != nil && !preferred.Codelist.Hypothesis() {
 			result.Disposition.Publication = csv.OriginalProperty(preferred, result.State.Sources)
 		}
 	} else {
@@ -671,7 +674,7 @@ func validTableClasses(c TableRowClass) bool {
 func validTableAssessment(a TableAssessment, now time.Time) bool {
 	switch a.Verdict {
 	case "FIT":
-		if a.Group != nil && a.Codelist != nil || a.Codelist != nil && !a.Codelist.Valid() {
+		if a.Group != nil && a.Codelist != nil || a.Codelist != nil && !a.Codelist.Valid() && !a.Codelist.Hypothesis() {
 			return false
 		}
 		return ValidTableReference(a.AssessRef) && (unitHash.MatchString(a.BindingHash) || ValidBatchHash(a.BindingHash)) &&
