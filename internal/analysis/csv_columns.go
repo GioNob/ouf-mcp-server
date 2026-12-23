@@ -182,7 +182,8 @@ func (d TableDraft) CSVProperties(items []TableReviewItem, prev *CSVRevision) (C
 // PropertyConflict returns the column to retain followed by the one to reopen.
 func (r CSVReading) PropertyConflict(items []TableReviewItem, n int, v TableDisposition) []CSVColumnRef {
 	item := items[n]
-	return r.PropertyPathUse(items, item, r.chosen(item.Name, v), candidatePath(v.Preferred))
+	item.Disposition = v
+	return r.PropertyUse(items, item, r.chosen(item.Name, v))
 }
 
 // Recompute time and search limits on read, including for older journals.
@@ -271,8 +272,8 @@ func (d *TableDraft) FilterCSVProperties(items []TableReviewItem, prev *CSVRevis
 }
 
 // Remember a refused candidate while looking for an unused alternative.
-func (j *CSVTerms) occupied(r CSVReading, items []TableReviewItem, item TableReviewItem, term string) bool {
-	pair := r.PropertyUse(items, item, term)
+func (j *CSVTerms) occupied(r CSVReading, items []TableReviewItem, item TableReviewItem, c TableCandidate) bool {
+	pair := r.PropertyPathUse(items, item, c.TermRef, c.Path)
 	if !j.ReviewScope.BlocksProperty(pair, item.Ordinal) {
 		return false
 	}
@@ -281,7 +282,7 @@ func (j *CSVTerms) occupied(r CSVReading, items []TableReviewItem, item TableRev
 }
 
 func (j *CSVTerms) acceptProperty(items []TableReviewItem, n int, c TableCandidate) {
-	j.Repeated = j.Command.Reading.PropertyUse(items, items[n], c.TermRef)
+	j.Repeated = j.Command.Reading.PropertyPathUse(items, items[n], c.TermRef, c.Path)
 	if j.Repeated == nil {
 		j.transitionTerms(fitChoice)
 		return

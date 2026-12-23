@@ -66,7 +66,7 @@ func (d TableDraft) provisional(r CSVReading, items []TableReviewItem) []TableRe
 			continue
 		}
 		if n := slices.IndexFunc(options, func(c TableCandidate) bool {
-			return !d.ReviewScope.BlocksProperty(r.PropertyUse(out, item, c.TermRef), item.Ordinal)
+			return !d.ReviewScope.BlocksProperty(r.PropertyPathUse(out, item, c.TermRef, c.Path), item.Ordinal)
 		}); n > 0 {
 			options = options[n:]
 		}
@@ -158,7 +158,8 @@ func (j CSVTerms) withLinked(items []TableReviewItem) []TableReviewItem {
 	items = slices.Clone(items)
 	for n, c := range j.Linked {
 		if n < len(items) {
-			if items[n].Disposition.hasMeaning() && items[n].Disposition.Preferred != nil && items[n].Disposition.Preferred.TermRef == c.TermRef {
+			v := items[n].Disposition
+			if v.hasMeaning() && v.Preferred != nil && v.Preferred.TermRef == c.TermRef && slices.Equal(v.Preferred.Path, c.Path) {
 				continue
 			}
 			items[n].Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &c}
@@ -179,7 +180,7 @@ func (j *CSVTerms) tryLinked(d TableDraft, items []TableReviewItem, options []Ta
 			return err
 		}
 		j.Tried++
-		if err == nil && fit && !rejectedMeaning(items[j.Index].Search.RejectedMeanings, fresh.TermRef, fresh.Path) && !j.occupied(j.Command.Reading, items, items[j.Index], fresh.TermRef) {
+		if err == nil && fit && !rejectedMeaning(items[j.Index].Search.RejectedMeanings, fresh.TermRef, fresh.Path) && !j.occupied(j.Command.Reading, items, items[j.Index], fresh) {
 			j.Fits = append(j.Fits, fresh)
 		}
 		if j.Tried < len(options) {

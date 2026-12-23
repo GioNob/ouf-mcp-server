@@ -284,7 +284,7 @@ func (j CSVTerms) selectFIT(state TableWorkState, ref string, now time.Time, ter
 		if c.AssessRef != ref || c.Verdict != "FIT" || !termOnly && !now.Before(c.ExpiresAt) || c.Group != nil || c.Codelist != nil {
 			continue
 		}
-		if j.refuses(c) {
+		if j.refuses(c) || rejectedMeaning(state.RejectedMeanings, c.TermRef, c.Path) {
 			return TableDisposition{}, false
 		}
 		var pub *PublishedMatch

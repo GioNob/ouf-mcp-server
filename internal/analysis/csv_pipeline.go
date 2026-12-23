@@ -132,6 +132,15 @@ func (p *CSVPipeline) Reject(n int, state *TableWorkState, v TableDisposition) b
 }
 
 func (p *CSVPipeline) Pending() bool { return p != nil && p.Stage != 8 }
+
+// A local miss is a worker handoff. It may precede the very first
+// TABLE_DRAFT read, before the pipeline has a persisted stage.
+func (p *CSVPipeline) planPending(items []TableReviewItem) bool {
+	return p.Pending() || slices.ContainsFunc(items, func(item TableReviewItem) bool {
+		return item.Disposition.ReasonCode == CSVLocalMiss
+	})
+}
+
 func (p *CSVPipeline) Outcome(n int) (int, string) {
 	if p != nil && p.Columns[n] != nil {
 		return p.Columns[n].Reached, p.Columns[n].Cause

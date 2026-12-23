@@ -47,7 +47,7 @@ func TestCSV265Catalog(t *testing.T) {
 		Command:     CSVCommand{Reading: r}, Reason: CSVLinkedChoice,
 		Frontier: &csvCatalogFrontier{Root: d.RowClass.ClassRef, Column: items[0].Name, Fits: []csvCatalogFit{{Candidate: c, Node: "record"}, {Candidate: free, Node: "record"}}},
 	}
-	if !j.occupied(r, items, items[0], c.TermRef) {
+	if !j.occupied(r, items, items[0], c) {
 		t.Error("protected property admitted")
 	}
 	trial := *j

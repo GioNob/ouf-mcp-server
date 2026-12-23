@@ -170,12 +170,6 @@ func (d TableDisposition) NeedsMeaning() bool {
 	return (d.Kind == "PUBLISHED" || d.Kind == "CANDIDATE") && c != nil && c.Verdict == "FIT" && c.Group == nil && c.Codelist == nil && !d.hasMeaning()
 }
 
-// A local miss is a worker handoff. It may precede the very first
-// TABLE_DRAFT read, before the pipeline has a persisted stage.
-func (d TableDraft) csvPlanPending(items []TableReviewItem) bool {
-	return d.RowClass.Pipeline.Pending() || slices.ContainsFunc(items, func(item TableReviewItem) bool { return item.Disposition.ReasonCode == CSVLocalMiss })
-}
-
 func pendingMeaning(items []TableReviewItem) bool {
 	return slices.ContainsFunc(items, func(i TableReviewItem) bool { return i.Disposition.NeedsMeaning() })
 }
@@ -216,7 +210,7 @@ func (o *TableWorkOption) retainMeaning(v TableDisposition) {
 }
 
 func (o TableWorkOption) renewMeaning(c TableCandidate) (TableDisposition, bool) {
-	if o.Target == nil || o.Meaning == nil || o.MeaningIRI != c.TermRef || o.Publication.SemanticID != c.TermRef || c.Verdict != "FIT" || c.Group != nil || c.Codelist != nil {
+	if o.Target == nil || !slices.Equal(o.Target.Path, c.Path) || o.Meaning == nil || o.MeaningIRI != c.TermRef || o.Publication.SemanticID != c.TermRef || c.Verdict != "FIT" || c.Group != nil || c.Codelist != nil {
 		return TableDisposition{}, false
 	}
 	v := csvChoice(c, o.Publication, nil, *o.Meaning, o.MeaningCode, o.MeaningReason)
@@ -383,7 +377,7 @@ func (d *TableDraft) lookupMeanings(search func(csvObject) ([]csvCatalogTerm, er
 		var publication *PublishedMatch
 		incomplete := false
 		for index, c := range candidates {
-			if c.Verdict != "FIT" || c.Group != nil || c.Codelist != nil || d.Terms != nil && d.Terms.refuses(c) {
+			if c.Verdict != "FIT" || c.Group != nil || c.Codelist != nil || rejectedMeaning(item.RejectedMeanings, c.TermRef, c.Path) || d.Terms != nil && d.Terms.refuses(c) {
 				continue
 			}
 			p := d.Start.CSV.OriginalProperty(c, item.Sources)
@@ -426,9 +420,6 @@ func (d *TableDraft) lookupMeanings(search func(csvObject) ([]csvCatalogTerm, er
 			if chosen && (sameMeaningVersion(p, v.Publication) || p == nil && v.Publication == nil) {
 				v = csvChoice(c, p, v.Alternatives, desc, CSVMeaningChosen, v.Reason)
 				break
-			}
-			if rejectedMeaning(item.RejectedMeanings, c.TermRef, c.Path) {
-				continue
 			}
 			if desc.matches(item.Name, item.OriginalIntent) {
 				fit = append(fit, index)
@@ -494,7 +485,7 @@ func (d TableDisposition) ChooseMeaning(state TableWorkState, j *CSVTerms, chang
 	// Install can discard work.assessments. The fenced offer retains the full FIT.
 	state.Assessments = append([]TableCandidate{*d.Preferred}, d.Alternatives...)
 	selected, ok := journal.selectFIT(state, offered.AssessRef, now, true)
-	if !ok || selected.Preferred.TermRef != offered.TermRef || rejectedMeaning(state.RejectedMeanings, offered.TermRef, selected.Preferred.Path) {
+	if !ok || selected.Preferred.TermRef != offered.TermRef {
 		return TableDisposition{}, false
 	}
 	c := *selected.Preferred

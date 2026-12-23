@@ -214,7 +214,7 @@ func (j *CSVTerms) catalogAssessStep(d TableDraft, items []TableReviewItem, asse
 		if j.CatalogChecks == csvCatalogCheckLimit && f.Checked < len(f.Options) {
 			f.Truncated = true
 		}
-		if fit && fresh.Group == nil && fresh.Codelist == nil && !rejectedMeaning(item.Search.RejectedMeanings, fresh.TermRef, fresh.Path) && !j.refuses(fresh) && !j.occupied(plan.Reading, items, item, fresh.TermRef) {
+		if fit && fresh.Group == nil && fresh.Codelist == nil && !rejectedMeaning(item.Search.RejectedMeanings, fresh.TermRef, fresh.Path) && !j.refuses(fresh) && !j.occupied(plan.Reading, items, item, fresh) {
 			plan.Candidate = fresh
 			plan.Path = option.Path
 			plan.Reading = CSVReading{}
@@ -328,7 +328,8 @@ func (j *CSVTerms) filterCatalog(items []TableReviewItem, scope *CSVReviewScope)
 	item := items[j.Index]
 	f.Fits = slices.DeleteFunc(slices.Clone(f.Fits), func(fit csvCatalogFit) bool {
 		r := j.Command.Reading.catalogRebind(item.Name, "", fit.Node)
-		return fit.Candidate.Group != nil || scope.BlocksProperty(r.PropertyUse(items, item, fit.Candidate.TermRef), item.Ordinal)
+		c := fit.Candidate
+		return c.Group != nil || rejectedMeaning(item.Search.RejectedMeanings, c.TermRef, c.Path) || scope.BlocksProperty(r.PropertyPathUse(items, item, c.TermRef, c.Path), item.Ordinal)
 	})
 	j.Frontier = &f
 }
@@ -374,7 +375,7 @@ func (j *CSVTerms) ApplyCatalogChoice(ordinal int, ref, selection string, column
 			}
 			j.transitionTerms(acceptCatalogChoice)
 			if ordinal >= 0 && ordinal < len(columns) {
-				if pair := j.Command.Reading.PropertyUse(columns, columns[ordinal], fit.Candidate.TermRef); pair != nil {
+				if pair := j.Command.Reading.PropertyPathUse(columns, columns[ordinal], fit.Candidate.TermRef, fit.Candidate.Path); pair != nil {
 					j.Repeated = pair
 					j.transitionTerms(noFit)
 				}

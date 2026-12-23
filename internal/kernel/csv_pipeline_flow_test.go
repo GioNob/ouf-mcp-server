@@ -73,7 +73,7 @@ func TestPipelineCollectiveDecisionToPlan(t *testing.T) {
 	item.Disposition.ReasonCode = analysis.CSVMeaningLookup
 	item.Disposition.Reason = ""
 	item.Disposition.MeaningOptions = nil
-	item.Search.Sources = []analysis.TableWorkOption{{TermRef: name, Publication: item.Disposition.Publication, Meaning: &analysis.CSVMeaningText{Label: item.Name, Definition: "Nome ufficiale"}}}
+	item.Search.Sources = []analysis.TableWorkOption{{TermRef: name, Publication: item.Disposition.Publication}}
 	term := func(id, label, domain, target string) obj {
 		p := owner.active[id]
 		definition := obj{"domainRefs": []string{domain}}
@@ -88,6 +88,11 @@ func TestPipelineCollectiveDecisionToPlan(t *testing.T) {
 		var a obj
 		if err := json.Unmarshal(r.Arguments, &a); err != nil {
 			t.Fatal(err)
+		}
+		if !r.CSVPublication && a["semanticId"] == name && a["revisionId"] == owner.active[name].RevisionID && a["publicationSetId"] == owner.pin.Catalog.PublicationSetID {
+			detail := term(name, "nome ente", universal, "")
+			detail["definition"].(obj)["text"] = "Nome ufficiale"
+			return batchDecisionOwnerReply(detail)
 		}
 		switch r.CapabilityID {
 		case "ouf.semantic.search":
@@ -157,29 +162,74 @@ func TestPipelineCollectiveDecisionToPlan(t *testing.T) {
 			if store.draft.RowClass.Pipeline.Pending() {
 				t.Fatal("early question")
 			}
-			changes := next["alternatives"].([]obj)[0]["arguments"].(obj)["decisions"].([]obj)
-			if len(changes) != 3 {
-				t.Fatal("incomplete question", changes)
+			args := next["alternatives"].([]obj)[0]["arguments"].(obj)
+			if proposed := args["decisions"].([]obj); len(proposed) != 3 {
+				t.Fatal("incomplete question", proposed)
+			}
+			// Choose only from the public, revision-bound offers. The private
+			// assessment paths are checked after the decision.
+			var rows []analysis.TableItem
+			for {
+				var page struct{ TableDraft analysis.TableDraft }
+				raw, err := json.Marshal(res.StructuredContent)
+				if err != nil || res.IsError {
+					t.Fatal("draft page", err)
+				}
+				if err := json.Unmarshal(raw, &page); err != nil {
+					t.Fatal(err)
+				}
+				rows = append(rows, page.TableDraft.Items...)
+				if page.TableDraft.NextCursor == "" {
+					break
+				}
+				if page.TableDraft.NextCursor == cursor || reads >= 100 {
+					t.Fatal("stalled while reading the offers")
+				}
+				cursor = page.TableDraft.NextCursor
+				reads++
+				res = server.readTableMCP(ctx, c, i, table.id, tableDraftView, cursor)
+			}
+			if len(rows) != 5 {
+				t.Fatal("incomplete public draft", len(rows))
+			}
+			labels := []string{"", "nome ente", "recapito → città → nome", "recapito → testo completo", ""}
+			var changes []obj
+			for _, row := range rows {
+				if len(row.Examples) != 0 {
+					t.Fatal("cell values in draft")
+				}
+				change := obj{"ordinal": row.Ordinal, "action": "EXCLUDE", "reason": "Solo per uso interno"}
+				if label := labels[row.Ordinal]; label != "" {
+					options := row.Disposition.MeaningOptions
+					n := slices.IndexFunc(options, func(o analysis.CSVMeaningOption) bool { return o.Label == label })
+					if n < 0 {
+						t.Fatal("missing public offer", label, options)
+					}
+					change = obj{"ordinal": row.Ordinal, "action": "ADOPT", "assessRef": analysis.MeaningHandle(options[n].AssessRef), "reason": "Confermo il significato."}
+				}
+				changes = append(changes, change)
+			}
+			args["decisions"] = changes
+			raw, err := json.Marshal(args)
+			var input obj
+			var answer struct{ Decisions []analysis.TableChange }
+			if err != nil || json.Unmarshal(raw, &input) != nil || !validBatchDecisionEnvelope(input, raw) || !server.valid("source.analysis.decide", input) || json.Unmarshal(raw, &answer) != nil {
+				t.Fatal("collective response rejected")
 			}
 			reading, items := store.draft.CSVProperties(store.items, nil)
 			for n, path := range [][]string{nil, {name}, {at, in, name}, {at, text}, nil} {
 				item := &items[n]
 				v := item.Disposition
+				change := answer.Decisions[n]
 				if path == nil {
-					if v.Kind != "OPEN" {
+					if v.Kind != "OPEN" || change.Action != "EXCLUDE" {
 						t.Fatal(n, v.Kind)
 					}
-					item.Disposition = analysis.TableDisposition{Kind: "EXCLUDE", Reason: "Solo per uso interno"}
+					item.Disposition = analysis.TableDisposition{Kind: "EXCLUDE", Reason: change.Reason}
 					continue
 				}
-				var ref string
-				for _, fit := range append([]analysis.TableCandidate{*v.Preferred}, v.Alternatives...) {
-					if slices.Equal(fit.Path, path) {
-						ref = fit.AssessRef
-					}
-				}
-				choice, ok := v.ChooseMeaning(item.Search, nil, analysis.TableChange{Action: "ADOPT", AssessRef: ref, Reason: "Confermo il significato."}, time.Now())
-				if !ok || reading.PropertyConflict(items, n, choice) != nil {
+				choice, ok := v.ChooseMeaning(item.Search, nil, change, time.Now())
+				if !ok || !slices.Equal(choice.Preferred.Path, path) || reading.PropertyConflict(items, n, choice) != nil {
 					t.Fatal(n, path, v.MeaningOptions)
 				}
 				item.Disposition = choice

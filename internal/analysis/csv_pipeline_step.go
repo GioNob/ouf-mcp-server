@@ -39,6 +39,7 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 	}
 	now := time.Now().UTC()
 	p := d.RowClass.Pipeline
+	resuming := p.Pending()
 	if p == nil || p.Root != d.RowClass.ClassRef || p.Version != d.Start.CSV.Pin.SearchVersion() {
 		p = newPipeline(d, now)
 		d.RowClass.Pipeline = p
@@ -78,11 +79,18 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 		}
 		dirty = true
 	}
-	if len(p.Columns) == 0 || !dirty && p.Stage == 8 {
-		return false, nil
+	if len(p.Columns) == 0 {
+		if !resuming {
+			return false, nil
+		}
+		// Finishing an out-of-page lookup may leave no eligible search.
+		p.Stage = 8
+		return true, save.SaveCSVMeanings(ctx, IdentityScope(i), sum, d, nil)
 	}
 	if dirty {
 		p.Stage = 4
+	} else if !p.Pending() {
+		return false, nil
 	}
 	if !now.Before(p.Retry.Deadline) {
 		p.Retry.Stop = orchestration.AttemptBudgetCode

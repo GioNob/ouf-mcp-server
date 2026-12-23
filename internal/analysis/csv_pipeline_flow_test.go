@@ -34,6 +34,11 @@ func TestPipelineGuards(t *testing.T) {
 	if v.ReasonCode != CSVMeaningRequired || !v.NeedsMeaning() {
 		t.Error("label confirmed without consent")
 	}
+	hidden := pipelineName(d.RowClass.ClassRef, "urn:club:branch", "urn:hidden")
+	v.Alternatives = append(v.Alternatives, hidden)
+	if _, ok := v.ChooseMeaning(TableWorkState{Assessments: []TableCandidate{hidden}}, nil, TableChange{Action: "ADOPT", AssessRef: hidden.AssessRef, Reason: "Confermo"}, time.Now()); ok {
+		t.Error("an assessment outside the offer was accepted")
+	}
 	v.ReasonCode, v.Reason = csvLabelMatch, "Etichetta identica"
 	items[0].Disposition = v
 	if !pendingMeaning(items) {
@@ -116,9 +121,16 @@ func TestPipelineWideDraft(t *testing.T) {
 	coord := Coordinator{Store: store, Manifest: snap, Service: &orchestration.Service{}}
 	for n := range 43 {
 		c := pipelineName(p.Root, "", uuid.NewString())
-		item := TableReviewItem{Ordinal: n, Name: fmt.Sprintf("campo %d", n), Search: TableWorkState{PublishedSearch: true, RequestID: c.Origin.RequestID, Sources: []TableWorkOption{{TermRef: c.TermRef, RequestID: c.Origin.RequestID, CandidateID: c.Origin.CandidateID, Meaning: &CSVMeaningText{Label: "titolo"}}}}, Disposition: TableDisposition{Kind: "CANDIDATE", Preferred: &c, ReasonCode: CSVMeaningLookup}}
+		name := fmt.Sprintf("campo numero %d", n)
+		m := meaningText(name, "Descrizione del campo")
+		src := TableWorkOption{TermRef: c.TermRef, RequestID: c.Origin.RequestID, CandidateID: c.Origin.CandidateID, Meaning: &m}
+		item := TableReviewItem{
+			Ordinal: n, Name: name,
+			Search:      TableWorkState{PublishedSearch: true, RequestID: c.Origin.RequestID, Sources: []TableWorkOption{src}},
+			Disposition: TableDisposition{Kind: "CANDIDATE", Preferred: &c, ReasonCode: CSVMeaningLookup},
+		}
 		if n < 17 {
-			item.Disposition = csvChoice(c, nil, nil, meaningText("titolo", ""), CSVMeaningRequired, "")
+			item.Disposition = csvChoice(c, nil, nil, m, CSVMeaningRequired, "")
 		}
 		store.items = append(store.items, item)
 		p.Columns[n] = &csvColumnSearch{Stage: 6, Intent: csvIntent(item)}
@@ -136,6 +148,16 @@ func TestPipelineWideDraft(t *testing.T) {
 		}
 		remaining = left
 		store.draft.RowClass.Pipeline = restartPipeline(t, store.draft.RowClass.Pipeline)
+	}
+	p = store.draft.RowClass.Pipeline
+	changed, err := p.step(ctx, BatchWorker{}, i, "", store.draft, store.items)
+	if err != nil || p.Pending() || len(changed) != len(store.items) {
+		t.Fatal("incomplete collective offer", p.Stage, len(changed), err)
+	}
+	for _, item := range store.items {
+		if item.Disposition.ReasonCode != CSVMeaningRequired || len(item.Disposition.MeaningOptions) != 1 {
+			t.Fatal("missing confirmation", item.Ordinal)
+		}
 	}
 }
 
@@ -165,6 +187,13 @@ func TestPipelineReformulatePath(t *testing.T) {
 	if err != nil || json.Unmarshal(raw, &item.Search) != nil {
 		t.Fatal("checkpoint")
 	}
+	item.Search.Assessments = []TableCandidate{rejected, alternative}
+	if _, ok := (CSVTerms{}).SelectFIT(item.Search, item.Ordinal, rejected.AssessRef, now); ok {
+		t.Error("stored assessment bypassed refusal")
+	}
+	if _, ok := (CSVTerms{}).SelectFIT(item.Search, item.Ordinal, alternative.AssessRef, now); !ok {
+		t.Error("refusal hid a distinct path")
+	}
 	item.Search.Sources = []TableWorkOption{{TermRef: alternative.TermRef, RequestID: uuid.NewString(), CandidateID: uuid.NewString(), Meaning: &CSVMeaningText{Label: "nome"}}}
 	p = restartPipeline(t, p)
 	p.startColumn(d, item)
@@ -187,6 +216,37 @@ func TestPipelineReformulatePath(t *testing.T) {
 	v := p.Columns[0].disposition(item)
 	if len(v.MeaningOptions) != 1 || v.MeaningOptions[0].AssessRef != alternative.AssessRef {
 		t.Fatal("missing alternative", v.MeaningOptions)
+	}
+}
+
+func TestPipelineFreshPath(t *testing.T) {
+	const root = "urn:art:Gallery"
+	direct := pipelineName(root, "", "row")
+	linked := pipelineName(root, "urn:atlas:in", "town")
+	items := []TableReviewItem{
+		{Name: "titolo", Disposition: csvChoice(direct, nil, nil, meaningText("nome", ""), CSVMeaningChosen, "Confermo")},
+		{Ordinal: 1, Name: "località", Disposition: TableDisposition{Kind: "OPEN"}},
+	}
+	j := CSVTerms{Stage: "ASSESS", Index: 1}
+	j.acceptProperty(items, 1, linked)
+	if j.Repeated != nil {
+		t.Errorf("fresh FIT compared on the old object: %v", j.Repeated)
+	}
+	j.Linked = map[int]TableCandidate{0: linked}
+	if v := j.withLinked(items)[0].Disposition; !v.NeedsMeaning() || !slices.Equal(v.Preferred.Path, linked.Path) {
+		t.Error("old choice transferred to an unseen path")
+	}
+}
+
+func TestPipelineEmptyCheckpoint(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	d, _, snap, i, ctx := interactiveCSV(t)
+	d.RowClass.Pipeline = newPipeline(d, time.Now())
+	store := pipelineStore{&liveStore{draft: d, items: []TableReviewItem{{Name: "note", Disposition: TableDisposition{Kind: "EXCLUDE"}}}}}
+	c := Coordinator{Store: store, Manifest: snap, Service: &orchestration.Service{}}
+	changed, err := c.AdvanceCSVSearch(ctx, i, "", store.draft)
+	if err != nil || !changed || store.draft.RowClass.Pipeline.Pending() {
+		t.Fatal("pending checkpoint with no work left", changed, err)
 	}
 }
 
