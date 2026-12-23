@@ -99,13 +99,17 @@ func (r CSVReading) catalogReadings(root string, item TableReviewItem, path []cs
 	return append(choices, csvCatalogFit{Reading: separate, Node: separate.Fields[item.Name].Node, Role: role}), nil
 }
 
+func catalogNodeID(parent string, ordinal, n int, hop csvCatalogHop) string {
+	return "collegato-" + Digest([]any{parent, ordinal, n, hop})[:16]
+}
+
 func (r CSVReading) appendCatalogPath(item TableReviewItem, hops []csvCatalogHop, parent, old string) (CSVReading, error) {
 	var nodes []csvObject
 	if len(r.Nodes) > 0 && json.Unmarshal(r.Nodes, &nodes) != nil {
 		return r, ErrInvalid
 	}
 	for n, hop := range hops {
-		id := "collegato-" + Digest([]any{parent, item.Ordinal, n, hop})[:16]
+		id := catalogNodeID(parent, item.Ordinal, n, hop)
 		if !slices.ContainsFunc(nodes, func(node csvObject) bool { return node["id"] == id }) {
 			nodes = append(nodes, csvObject{"id": id, "parent": parent, "portion": "", "reason": "La colonna descrive un oggetto collegato.", "evidenceRefs": []string{"file"},
 				"path": []csvObject{{"propertyIri": hop.Relation, "classIri": hop.Class, "direction": "FORWARD", "key": []string{}, "optionalKey": false}}})

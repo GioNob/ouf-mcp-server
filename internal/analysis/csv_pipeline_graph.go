@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
 // The queue contains a single representative per category. Equal-length
@@ -244,29 +246,43 @@ func (s *csvColumnSearch) genericOnly(f *csvCatalogFrontier) bool {
 	return len(s.Fits) > 0
 }
 
+// A class-valued property can also be the last step. Only a conditional
+// Semantic receipt may turn that option into a vocabulary hypothesis.
+func (p *CSVPipeline) terminal(t csvCatalogTerm) bool {
+	if !t.relation() {
+		return t.literal()
+	}
+	pin := p.Journal.Pin
+	return pin != nil && pin.reduced() && manifest.CodelistEnabled()
+}
+
 func (p *CSVPipeline) project(item TableReviewItem, current csvCatalogPath, page []csvCatalogTerm, passive bool) {
 	j, g := &p.Journal, p.Walk
 	f := j.Frontier
 	add := func(t csvCatalogTerm, seed bool) {
-		if !t.literal() || t.relation() || !t.reviewable() || item.Search.excludesCSVTerm(t.SemanticID) {
+		if !p.terminal(t) || !t.reviewable() || item.Search.excludesCSVTerm(t.SemanticID) {
 			return
 		}
 		matches := t.meaning().matches(f.Queries[0], f.Column)
 		if !seed && !matches {
 			seed = slices.ContainsFunc(f.Seeds, func(hit csvCatalogTerm) bool { return hit.SemanticID == t.SemanticID })
 		}
-		if !seed && !matches && !slices.ContainsFunc(g.Incoming[current.Class], func(edge csvIncoming) bool { return p.linkRank(f, edge.Relation) < 2 }) {
+		if !seed && !matches && (t.relation() || !slices.ContainsFunc(g.Incoming[current.Class], func(edge csvIncoming) bool { return p.linkRank(f, edge.Relation) < 2 })) {
 			return
 		}
 		// Once the class supplies a potential property, let Semantic
 		// check every incoming alternative, including unlabelled matches.
 		pub := t.publication()
 		g.paths(current.Class, item.Search, func(path []csvCatalogHop) bool {
+			// A receipt cannot use the same term as a bridge and its leaf.
+			if slices.ContainsFunc(path, func(h csvCatalogHop) bool { return h.Relation == t.SemanticID }) {
+				return true
+			}
 			if len(f.Options) >= csvCatalogCheckLimit {
 				f.Truncated = true
 				return false
 			}
-			j.addCatalogOption(path, TableWorkOption{TermRef: pub.SemanticID, Publication: &pub}, p.pathRank(f, path))
+			j.queueOption(csvCatalogOption{Path: path, Property: TableWorkOption{TermRef: pub.SemanticID, Publication: &pub}, Rank: p.pathRank(f, path), ObjectProperty: t.relation()})
 			return true
 		})
 	}
@@ -318,7 +334,7 @@ func (p *CSVPipeline) nationalLevel(item TableReviewItem, level int) {
 		return o.RequestID != "" && o.Meaning != nil && !item.Search.excludesCSVTerm(o.TermRef)
 	})
 	hasGap := slices.ContainsFunc(f.Seeds, func(t csvCatalogTerm) bool {
-		return !t.relation() && !slices.Contains(t.Definition.DomainRefs, owlThing) && slices.ContainsFunc(t.Definition.DomainRefs, func(target string) bool { return !p.Walk.reached(target, level) })
+		return p.terminal(t) && !slices.Contains(t.Definition.DomainRefs, owlThing) && slices.ContainsFunc(t.Definition.DomainRefs, func(target string) bool { return !p.Walk.reached(target, level) })
 	})
 	if !hasLeaf && !hasGap {
 		return
@@ -345,7 +361,7 @@ func (p *CSVPipeline) nationalLevel(item TableReviewItem, level int) {
 			continue
 		}
 		for _, t := range f.Seeds {
-			if t.relation() || slices.Contains(t.Definition.DomainRefs, owlThing) {
+			if !p.terminal(t) || slices.Contains(t.Definition.DomainRefs, owlThing) || slices.ContainsFunc(q.Hops, func(h csvCatalogHop) bool { return h.Relation == t.SemanticID }) {
 				continue
 			}
 			for _, target := range t.Definition.DomainRefs {
@@ -359,7 +375,7 @@ func (p *CSVPipeline) nationalLevel(item TableReviewItem, level int) {
 				}
 				pub := t.publication()
 				path := append(slices.Clone(q.Hops), csvCatalogHop{Class: target})
-				f.Gaps = append(f.Gaps, csvCatalogOption{Path: path, Property: TableWorkOption{TermRef: t.SemanticID, Publication: &pub}})
+				f.Gaps = append(f.Gaps, csvCatalogOption{Path: path, Property: TableWorkOption{TermRef: t.SemanticID, Publication: &pub}, ObjectProperty: t.relation()})
 			}
 		}
 	}

@@ -14,6 +14,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+const vocabularyPending = "Copertura del vocabolario da verificare."
+
 // Project before making fragments or computing a cursor. Old checkpoints
 // may contain samples even when their access label was OPEN.
 func chatTableItem(item analysis.TableItem) analysis.TableItem {
@@ -21,7 +23,16 @@ func chatTableItem(item analysis.TableItem) analysis.TableItem {
 	item.EvidenceRefs = []string{}
 	d := &item.Disposition
 	d.Proposal = nil
-	d.Reason = ""
+	// A page can pass through this projection twice. Only fixed public
+	// messages survive, never the person's explanation or owner text.
+	switch {
+	case d.Kind == "EXCLUDE" && d.ReasonCode == analysis.ErrCSVVocabulary.Error():
+		d.Reason = "Vocabolario non disponibile."
+	case d.Reason == vocabularyPending && (d.ReasonCode == analysis.CSVMeaningRequired || d.ReasonCode == analysis.CSVMeaningChosen):
+		d.Reason = vocabularyPending
+	default:
+		d.Reason = ""
+	}
 	group := func(g *analysis.TableGroup) *analysis.TableGroup {
 		if g == nil {
 			return nil
@@ -36,6 +47,7 @@ func chatTableItem(item analysis.TableItem) analysis.TableItem {
 		c.Group = group(c.Group)
 		c.Transform.Args = nil
 		if c.Codelist != nil {
+			c.BindingHash, c.AssessmentBinding = "", analysis.TableAssessmentBinding{}
 			if c.Codelist.Hypothesis() {
 				c.Codelist = &analysis.TableCodelist{Proposal: c.Codelist.Proposal, Schemes: c.Codelist.Schemes, Truncated: c.Codelist.Truncated, OmittedSchemes: c.Codelist.OmittedSchemes}
 				if n := c.Codelist.OmittedSchemes; n > 0 {
@@ -481,6 +493,7 @@ var chatRuleCodes = map[string]struct{}{
 	"CSV_LOCAL_KEY_INVALID":                                {},
 	"CSV_LOCAL_KEY_USAGE":                                  {},
 	"CSV_LOCAL_TERM_UNAVAILABLE":                           {},
+	"CSV_MEANING_CHOSEN":                                   {},
 	"CSV_MEANING_LOOKUP":                                   {},
 	"CSV_MEANING_REQUIRED":                                 {},
 	"CSV_NATIVE_PROPERTY":                                  {},

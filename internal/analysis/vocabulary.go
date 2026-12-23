@@ -11,6 +11,12 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
+const vocabularyUnavailable = "Vocabolario non disponibile"
+
+func unavailableVocabulary(c TableCandidate) bool {
+	return c.Verdict != "FIT" && (slices.Contains(c.ReasonCodes, "OBJECT_RESOLUTION_REQUIRED") || slices.Contains(c.ReasonCodes, "CODELIST_UNAVAILABLE"))
+}
+
 type CodelistScheme struct {
 	RangeIri  string `json:"rangeIri"`
 	SchemeIri string `json:"schemeIri"`
@@ -23,6 +29,38 @@ func (c *TableCandidate) decodeAssessment(raw []byte, b *CSVBinding, ordinal int
 	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &c.TableAssessment) != nil || !validTableAssessment(c.TableAssessment, now) || c.Codelist != nil && (c.Codelist.Schemes != nil || c.Codelist.Truncated || c.Codelist.OmittedSchemes != 0 || c.Codelist.Notice != "") {
 		return false
 	}
+	if liveCSV(b) && !b.validTerms(*c, source) {
+		return false
+	}
+	list, ok := c.vocabularyEvidence(ordinal)
+	if !ok || list == nil {
+		return ok
+	}
+	if c.Codelist != nil {
+		return false
+	}
+	if !manifest.CodelistEnabled() || !liveCSV(b) || !b.Pin.reduced() || len(c.Terms) != 2*len(c.Path) {
+		*c = c.WithoutVocabularyOffer()
+		return true
+	}
+	var src csvSource
+	if json.Unmarshal(b.Source, &src) != nil || ordinal < 0 || ordinal >= len(src.Projection.Header) || name != "" && name != src.Projection.Header[ordinal] {
+		return false
+	}
+	// The draft has no shared nodes yet. Use the same path IDs as D-179
+	// until the confirmed columns are assembled into one reading.
+	node := "record"
+	for n, rel := range c.Path[:len(c.Path)-1] {
+		node = catalogNodeID(node, ordinal, n, csvCatalogHop{rel, c.Terms[2*n+2].SemanticID})
+	}
+	list.Proposal = vocabularyProposal(src.Projection.Header[ordinal], node, c.TermRef, list.Schemes[0])
+	c.Codelist = list
+	return list.Hypothesis()
+}
+
+// Read the conditional offer from the receipt, including after a checkpoint.
+// The derived list alone is not evidence for the range and scheme.
+func (c TableCandidate) vocabularyEvidence(ordinal int) (*TableCodelist, bool) {
 	var details csvObject
 	verified := false
 	for _, e := range c.Evidence {
@@ -32,24 +70,21 @@ func (c *TableCandidate) decodeAssessment(raw []byte, b *CSVBinding, ordinal int
 			verified = true
 		case "CODELIST_RESOLUTION_REQUIRED":
 			if details != nil || len(obj) != 3 || obj["ordinal"] != json.Number(strconv.Itoa(ordinal)) {
-				return false
+				return nil, false
 			}
 			details, _ = obj["details"].(csvObject)
 			if details == nil {
-				return false
+				return nil, false
 			}
 		}
 	}
-	if liveCSV(b) && !b.validTerms(*c, source) {
-		return false
-	}
 	if details == nil {
-		return true
+		return nil, true
 	}
 	offers, _ := details["schemes"].([]any)
 	truncated, ok := details["truncated"].(bool)
-	if !ok || len(details) != 3 || details["propertyIri"] != c.TermRef || len(offers) < 1 || len(offers) > 20 || verified || c.Verdict != "FIT" || c.Group != nil || c.Codelist != nil || len(c.Gaps) > 0 {
-		return false
+	if !ok || len(details) != 3 || details["propertyIri"] != c.TermRef || len(offers) < 1 || len(offers) > 20 || verified || c.Verdict != "FIT" || c.Group != nil || len(c.Gaps) > 0 {
+		return nil, false
 	}
 	list := &TableCodelist{Truncated: truncated}
 	for _, entry := range offers {
@@ -59,34 +94,37 @@ func (c *TableCandidate) decodeAssessment(raw []byte, b *CSVBinding, ordinal int
 		s.SchemeIri, _ = o["schemeIri"].(string)
 		s.Label, _ = o["label"].(string)
 		if len(o) != 3 || !generationIRI.MatchString(s.RangeIri) || !generationIRI.MatchString(s.SchemeIri) || strings.TrimSpace(s.Label) == "" || utf8.RuneCountInString(s.Label) > 256 {
-			return false
+			return nil, false
 		}
 		if n := len(list.Schemes); n > 0 {
 			prev := list.Schemes[n-1]
 			if prev.SchemeIri > s.SchemeIri || prev.SchemeIri == s.SchemeIri && prev.RangeIri >= s.RangeIri {
-				return false
+				return nil, false
 			}
 		}
 		list.Schemes = append(list.Schemes, s)
 	}
-	if !manifest.CodelistEnabled() || !liveCSV(b) || !b.Pin.reduced() || len(c.Path) != 1 {
-		*c = c.WithoutVocabularyOffer()
-		return true
-	}
-	var src csvSource
-	if json.Unmarshal(b.Source, &src) != nil || ordinal < 0 || ordinal >= len(src.Projection.Header) || name != "" && name != src.Projection.Header[ordinal] {
+	return list, true
+}
+
+func (c *TableCandidate) offers(ordinal int, p hypothesis) bool {
+	if !c.requiresCodelist() || !c.Codelist.Hypothesis() || c.TermRef != p.PropertyIri {
 		return false
 	}
-	first := list.Schemes[0]
-	list.Proposal, _ = json.Marshal(csvObject{
-		"contract": proposalContract, "field": src.Projection.Header[ordinal], "node": "record",
-		"propertyIri": c.TermRef, "rangeIri": first.RangeIri, "schemeIri": first.SchemeIri,
+	list, ok := c.vocabularyEvidence(ordinal)
+	return ok && list != nil && list.Truncated == c.Codelist.Truncated && slices.Equal(list.Schemes, c.Codelist.Schemes) &&
+		slices.ContainsFunc(list.Schemes, func(s CodelistScheme) bool { return s.RangeIri == p.RangeIri && s.SchemeIri == p.SchemeIri })
+}
+
+func vocabularyProposal(field, node, property string, first CodelistScheme) json.RawMessage {
+	raw, _ := json.Marshal(csvObject{
+		"contract": proposalContract, "field": field, "node": node,
+		"propertyIri": property, "rangeIri": first.RangeIri, "schemeIri": first.SchemeIri,
 		"match":         csvObject{"criterion": "NOTATION"},
 		"normalization": csvObject{"spaces": "PRESERVE", "case": "PRESERVE", "leadingZeros": "PRESERVE"},
 		"validity":      csvObject{"clock": "OBSERVED_AT"}, "dependsOn": []string{},
 	})
-	c.Codelist = list
-	return list.Hypothesis()
+	return raw
 }
 
 // WithoutVocabularyOffer also handles checkpoints saved before the feature

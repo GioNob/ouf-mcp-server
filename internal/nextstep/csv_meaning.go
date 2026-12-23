@@ -99,7 +99,7 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 	message, count := meaningQuestion(rows, short)
 	if p := d.RowClass.Pipeline; p != nil && len(rows) > 0 {
 		count = len(rows)
-		message = "Chiedi in una sola volta quali significati e percorsi confermare per tutte le colonne della bozza. Per le colonne senza esito chiedi se riformulare o escludere."
+		message = "Chiedi in una sola volta quali significati confermare per tutte le colonne della bozza. Per le colonne senza esito chiedi se riformulare o escludere."
 	}
 	var required []int
 	for _, item := range rows[:count] {
@@ -136,7 +136,7 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 	add(adopt, message)
 	hint := "Chiedi una sola conferma. In decisions invia solo le scelte esplicite con reason per colonna. EXCLUDE solo per le colonne nominate dalla persona, mai per silenzio o assenza di proposte. Combina con ADOPT (assessRef da TABLE_DETAIL se manca) o REFORMULATE (intent di 1–3 parole, massimo 256 byte UTF-8)."
 	if d.RowClass.Pipeline != nil {
-		hint = "Una sola domanda per tutte le colonne. Invia le scelte esplicite e il motivo in reason. ADOPT per confermare un percorso, REOPEN per rifiutare tutte le proposte di una colonna e continuare, REFORMULATE con intent per precisare, EXCLUDE solo su richiesta. Leggi le alternative in TABLE_DETAIL se necessario."
+		hint = "Una sola domanda per tutte le colonne. Invia le scelte esplicite e il motivo in reason. ADOPT per confermare un significato, REOPEN per rifiutare tutte le proposte di una colonna e continuare, REFORMULATE con intent per precisare, EXCLUDE solo su richiesta. Leggi le alternative in TABLE_DETAIL se necessario."
 	}
 	if !short && len(search) > 0 {
 		add(search, "Per cercare di nuovo inserisci in intent 1–3 parole (massimo 256 byte UTF-8) e in reason il motivo.")

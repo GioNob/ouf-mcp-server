@@ -757,10 +757,11 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		}
 		var leaf csvObject
 		if field.proposed() {
-			if len(r.ValueMaps) != 0 {
+			if len(r.ValueMaps) != 0 || d.RowClass.Pipeline != nil && b.Pin.reduced() && !item.Disposition.Preferred.requiresCodelist() {
 				return out, ErrCSVVocabulary
 			}
-			leaf, err = b.proposalLeaf(item, field, keys[item.Name], !preview)
+			binding := tableAssessmentBinding(d.Start, d.RowClass.ClassRef, d.CatalogHash)
+			leaf, err = b.proposalLeaf(item, r, binding, keys[item.Name], !preview)
 		} else if preview && item.Disposition.Kind != "EXCLUDE" && item.Disposition.Preferred != nil {
 			// Validate shape, graph and key before any adoption. No provisional
 			// publication or basis may escape this dry run.

@@ -516,19 +516,30 @@ func publicationJSON(p PublishedMatch) json.RawMessage {
 // Resolve the same parent chain as the model verifier. An assessment of a
 // direct property cannot stand in for the path declared in the reading.
 func (j CSVTerms) path(item TableReviewItem, proof *TableCandidate) ([]string, error) {
-	var m RowModel
-	if len(j.Command.Reading.Nodes) > 0 && json.Unmarshal(j.Command.Reading.Nodes, &m.Plan.Nodes) != nil {
-		return nil, ErrInvalid
-	}
+	return j.Command.Reading.assessmentPath(item, proof)
+}
+
+func (r CSVReading) assessmentPath(item TableReviewItem, proof *TableCandidate) ([]string, error) {
 	c := item.Disposition.Preferred
 	if c == nil {
 		return nil, ErrProfile
 	}
-	m.Plan.Roots = map[string]string{"record": c.SubjectRef, "dataset": csvDataset}
-	if err := m.validateProjection(); err != nil {
+	m, err := r.catalogModel(c.SubjectRef)
+	if err != nil {
 		return nil, err
 	}
-	node := j.Command.Reading.Fields[item.Name].Node
+	node := r.Fields[item.Name].Node
+	if proof.requiresCodelist() {
+		parents := map[string]string{}
+		for _, n := range m.Plan.Nodes {
+			parents[n.ID] = n.Parent
+		}
+		for parent := propertyNode(node); parent != "record"; parent = parents[parent] {
+			if parent == "" || parent == "dataset" {
+				return nil, ErrProfile
+			}
+		}
+	}
 	var path []string
 	for n, link := range m.Paths[node] {
 		p, ok := link["propertyIri"].(string)

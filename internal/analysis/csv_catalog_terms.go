@@ -74,9 +74,10 @@ type csvCatalogHop struct {
 }
 
 type csvCatalogOption struct {
-	Path     []csvCatalogHop
-	Property TableWorkOption
-	Rank     int
+	ObjectProperty bool `json:",omitempty"`
+	Path           []csvCatalogHop
+	Property       TableWorkOption
+	Rank           int
 }
 
 type csvCatalogPath struct {
@@ -466,9 +467,13 @@ func (p csvCatalogPath) contains(root, class string) bool {
 }
 
 func (j *CSVTerms) addCatalogOption(path []csvCatalogHop, property TableWorkOption, rank int) {
+	j.queueOption(csvCatalogOption{Path: path, Property: property, Rank: rank})
+}
+
+func (j *CSVTerms) queueOption(option csvCatalogOption) {
 	f := j.Frontier
 	if slices.ContainsFunc(f.Options, func(o csvCatalogOption) bool {
-		return o.Property.TermRef == property.TermRef && slices.Equal(o.Path, path)
+		return o.Property.TermRef == option.Property.TermRef && slices.Equal(o.Path, option.Path)
 	}) {
 		return
 	}
@@ -476,7 +481,7 @@ func (j *CSVTerms) addCatalogOption(path []csvCatalogHop, property TableWorkOpti
 		f.Truncated = true
 		return
 	}
-	f.Options = append(f.Options, csvCatalogOption{Path: path, Property: property, Rank: rank})
+	f.Options = append(f.Options, option)
 }
 
 func (j *CSVTerms) orderCatalogOptions() {

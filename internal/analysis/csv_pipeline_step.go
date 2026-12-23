@@ -250,7 +250,7 @@ func (p *CSVPipeline) step(ctx context.Context, w BatchWorker, i orchestration.I
 				}
 				s.Reached = 6
 				fit := s.direct(d, item)
-				if item.Disposition.Preferred != nil && item.Disposition.Preferred.Codelist != nil {
+				if c := item.Disposition.Preferred; c != nil && c.Codelist != nil && !c.requiresCodelist() {
 					delete(p.Columns, n)
 					continue
 				}

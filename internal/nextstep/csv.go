@@ -839,9 +839,12 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		}
 		search := d.CSVSearchOptions()
 		// A plan that already names the vocabulary is replayed as it is.
-		instruction := vocabularyInstruction(slices.DeleteFunc(slices.Clone(search.VocabularyOffers), func(o analysis.CSVVocabularyOffer) bool {
-			return d.CSVPlan != nil && len(d.CSVPlan.Fields[o.Name].Codelist) > 0
-		}))
+		instruction := ""
+		if d.RowClass.Pipeline == nil {
+			instruction = vocabularyInstruction(slices.DeleteFunc(slices.Clone(search.VocabularyOffers), func(o analysis.CSVVocabularyOffer) bool {
+				return d.CSVPlan != nil && len(d.CSVPlan.Fields[o.Name].Codelist) > 0
+			}))
+		}
 		if len(d.CSVReviewColumns) > 0 {
 			var ordinals []int
 			var names []string
@@ -877,7 +880,9 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		if slices.ContainsFunc(d.Items, func(i analysis.TableItem) bool { return i.Disposition.ReasonCode == analysis.CSVCandidateRefused }) {
 			msg += " Per una colonna il servizio semantico ha rifiutato la valutazione, ma il catalogo non è cambiato: cerca un’altra proprietà o escludila."
 		}
-		if manifest.CodelistEnabled() {
+		if d.RowClass.Pipeline != nil && len(search.VocabularyOffers) > 0 {
+			msg += " La copertura del vocabolario è da verificare. La controllerò dopo la proposta."
+		} else if manifest.CodelistEnabled() && d.RowClass.Pipeline == nil {
 			msg += " Per ogni campo codificato proponi in csvPlan.fields[nome].codelist la proprietà, la classe, il vocabolario e il criterio di ouf.codelist.proposal.v1. Non inserire esempi. Attendi la verifica in ROW_MODEL."
 		}
 		const code = "CSV_PLAN_REQUIRED"

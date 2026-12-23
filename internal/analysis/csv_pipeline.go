@@ -170,13 +170,16 @@ func (s *csvColumnSearch) addFit(c TableCandidate, label string, path []csvCatal
 	if c.Verdict != "FIT" || c.Group != nil {
 		return
 	}
-	if c.Codelist != nil {
-		s.Cause = "Vocabolario su oggetto collegato non supportato"
+	if c.Codelist != nil && (!c.requiresCodelist() || !c.Codelist.Hypothesis() || c.Codelist.Truncated || len(c.Codelist.Schemes) != 1) {
+		s.Cause = vocabularyUnavailable
 		return
 	}
 	if label == "" || strings.HasPrefix(label, absentLabel) {
 		s.Cause = "Significato non leggibile"
 		return
+	}
+	if s.Cause == vocabularyUnavailable {
+		s.Cause = ""
 	}
 	if !slices.ContainsFunc(s.Fits, func(f csvCatalogFit) bool {
 		return slices.Equal(f.Candidate.Path, c.Path) && f.Candidate.TermRef == c.TermRef
@@ -187,6 +190,9 @@ func (s *csvColumnSearch) addFit(c TableCandidate, label string, path []csvCatal
 
 func (s *csvColumnSearch) direct(d TableDraft, item TableReviewItem) bool {
 	v := item.Disposition
+	if d.Start.CSV != nil && d.Start.CSV.Pin.reduced() && len(s.Fits) == 0 && (slices.ContainsFunc(item.Search.Assessments, unavailableVocabulary) || slices.ContainsFunc(v.Alternatives, unavailableVocabulary)) {
+		s.Cause = vocabularyUnavailable
+	}
 	if v.Preferred == nil {
 		return len(s.Fits) > 0
 	}
@@ -204,7 +210,7 @@ func (s *csvColumnSearch) direct(d TableDraft, item TableReviewItem) bool {
 				m = o.CSVMeaningText
 			}
 		}
-		if c.Codelist != nil {
+		if c.Codelist != nil && !c.requiresCodelist() {
 			return true
 		}
 		s.addFit(c, m.Label, nil)
@@ -220,6 +226,9 @@ func (s *csvColumnSearch) disposition(item TableReviewItem) TableDisposition {
 		v.ReasonCode = CSVSearchIncomplete
 	}
 	if len(s.Fits) == 0 {
+		if s.Cause == vocabularyUnavailable {
+			return TableDisposition{Kind: "EXCLUDE", Reason: s.Cause, ReasonCode: ErrCSVVocabulary.Error()}
+		}
 		if s.Cause == "" {
 			switch {
 			case len(item.Search.RejectedMeanings) > 0:
@@ -414,13 +423,21 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 	j.CatalogChecks++
 	s := p.Columns[item.Ordinal]
 	if c.Verdict != "FIT" {
-		if s.Cause == "" {
+		if unavailableVocabulary(c) && len(s.Fits) == 0 {
+			s.Cause = vocabularyUnavailable
+		} else if s.Cause == "" {
 			s.Cause = "Percorso incompatibile"
 		}
 		return nil
 	}
-	if len(c.Terms) != 2*len(c.Path) || !slices.Equal(c.Path, target.Path) {
+	if len(c.Terms) != 2*len(c.Path) || !slices.Equal(c.Path, target.Path) || c.TermRef != src.TermRef {
 		return ErrProfile
+	}
+	if opt.ObjectProperty && !c.requiresCodelist() {
+		if len(s.Fits) == 0 {
+			s.Cause = vocabularyUnavailable
+		}
+		return nil
 	}
 	for n, h := range opt.Path {
 		relation, cl := c.Terms[1+2*n], c.Terms[2+2*n]
@@ -449,36 +466,54 @@ func (r *CSVReading) applyCSVPaths(items []TableReviewItem) error {
 		v := item.Disposition
 		c := v.Preferred
 		field := r.Fields[item.Name]
-		if v.ReasonCode != CSVMeaningChosen || c == nil || len(c.Path) < 2 || field.Node != "" || field.Target != nil {
+		if v.ReasonCode != CSVMeaningChosen || c == nil || field.Target != nil {
 			continue
 		}
-		if len(c.Terms) != 2*len(c.Path) {
+		if len(c.Path) > 1 && field.Node == "" {
+			if err := r.attachCSVPath(item, c); err != nil {
+				return err
+			}
+			field = r.Fields[item.Name]
+		}
+		if c.requiresCodelist() && len(field.Codelist) == 0 && len(c.Codelist.Schemes) == 1 && !c.Codelist.Truncated {
+			// Only the confirmed plan knows which columns share a node.
+			node := propertyNode(field.Node)
+			*r = r.catalogRebind(item.Name, field.Node, node)
+			field.Node = node
+			field.Codelist = vocabularyProposal(item.Name, node, c.TermRef, c.Codelist.Schemes[0])
+			r.Fields[item.Name] = field
+		}
+	}
+	return nil
+}
+
+func (r *CSVReading) attachCSVPath(item TableReviewItem, c *TableCandidate) error {
+	if len(c.Terms) != 2*len(c.Path) {
+		return ErrProfile
+	}
+	var hops []csvCatalogHop
+	for n, iri := range c.Path[:len(c.Path)-1] {
+		rel, cl := c.Terms[2*n+1], c.Terms[2*n+2]
+		if rel.Role != "LINK" || rel.SemanticID != iri || cl.Role != "RANGE_CLASS" {
 			return ErrProfile
 		}
-		var hops []csvCatalogHop
-		for n, iri := range c.Path[:len(c.Path)-1] {
-			rel, cl := c.Terms[2*n+1], c.Terms[2*n+2]
-			if rel.Role != "LINK" || rel.SemanticID != iri || cl.Role != "RANGE_CLASS" {
-				return ErrProfile
-			}
-			hops = append(hops, csvCatalogHop{iri, cl.SemanticID})
-		}
-		model, err := r.catalogModel(c.SubjectRef)
-		if err != nil {
-			return err
-		}
-		parent, k := "record", 0
-		for _, node := range model.Plan.Nodes {
-			steps := model.Paths[node.ID]
-			if len(steps) > k && len(steps) <= len(hops) && catalogHopsMatch(steps, hops[:len(steps)], true) {
-				parent, k = node.ID, len(steps)
-			}
-		}
-		next, err := r.appendCatalogPath(item, hops[k:], parent, "")
-		if err != nil {
-			return err
-		}
-		*r = next
+		hops = append(hops, csvCatalogHop{iri, cl.SemanticID})
 	}
+	model, err := r.catalogModel(c.SubjectRef)
+	if err != nil {
+		return err
+	}
+	parent, k := "record", 0
+	for _, node := range model.Plan.Nodes {
+		steps := model.Paths[node.ID]
+		if len(steps) > k && len(steps) <= len(hops) && catalogHopsMatch(steps, hops[:len(steps)], true) {
+			parent, k = node.ID, len(steps)
+		}
+	}
+	next, err := r.appendCatalogPath(item, hops[k:], parent, "")
+	if err != nil {
+		return err
+	}
+	*r = next
 	return nil
 }

@@ -282,7 +282,7 @@ func (j *CSVTerms) addRelationCandidates(gap csvCatalogOption, candidates []Batc
 			j.CatalogLabels[c.Term] = tablePrefix(c.Label, 90)
 		}
 		j.Frontier.HadRelation = true
-		j.addCatalogOption(hops, gap.Property, 0)
+		j.queueOption(csvCatalogOption{Path: hops, Property: gap.Property, ObjectProperty: gap.ObjectProperty})
 	}
 }
 

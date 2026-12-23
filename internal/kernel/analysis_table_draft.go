@@ -227,7 +227,25 @@ func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.T
 		item.Examples = []json.RawMessage{}
 	}
 	item.Disposition = item.Disposition.SafeMeanings()
-	if stage, cause := d.RowClass.Pipeline.Outcome(item.Ordinal); stage > 0 && cause != "" && (item.Disposition.Kind == "OPEN" || item.Disposition.ReasonCode == analysis.CSVMeaningRequired) {
+	if d.RowClass.Pipeline != nil && manifest.CodelistEnabled() {
+		// D-179 asks for the meaning only. Keep the receipt and selector
+		// in the private checkpoint, including on TABLE_DETAIL.
+		hide := func(c *analysis.TableCandidate) {
+			if c == nil {
+				return
+			}
+			c.BindingHash, c.AssessmentBinding = "", analysis.TableAssessmentBinding{}
+			if c.Codelist != nil {
+				c.Codelist = nil
+				item.Disposition.Reason = vocabularyPending
+			}
+		}
+		hide(item.Disposition.Preferred)
+		for i := range item.Disposition.Alternatives {
+			hide(&item.Disposition.Alternatives[i])
+		}
+	}
+	if stage, cause := d.RowClass.Pipeline.Outcome(item.Ordinal); stage > 0 && cause != "" && (item.Disposition.Kind == "OPEN" || item.Disposition.ReasonCode == analysis.CSVMeaningRequired && item.Disposition.Reason != vocabularyPending) {
 		item.Disposition.Reason = fmt.Sprintf("Punto %d · %s", stage, cause)
 	}
 	if !manifest.CodelistEnabled() {

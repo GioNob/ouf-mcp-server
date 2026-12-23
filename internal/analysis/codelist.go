@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"time"
 
@@ -47,7 +48,8 @@ type hypothesis struct {
 	Validity                                      struct{ Field, Date, From, Until string }
 }
 
-func (b CSVBinding) proposalLeaf(item TableReviewItem, f CSVField, key, final bool) (csvObject, error) {
+func (b CSVBinding) proposalLeaf(item TableReviewItem, r CSVReading, binding TableAssessmentBinding, key, final bool) (csvObject, error) {
+	f := r.Fields[item.Name]
 	var p hypothesis
 	if !manifest.CodelistEnabled() || !validProposal(f.Codelist) || json.Unmarshal(f.Codelist, &p) != nil ||
 		p.Field != item.Name || key || item.Disposition.Kind == "EXCLUDE" || p.Node == "dataset" ||
@@ -56,8 +58,16 @@ func (b CSVBinding) proposalLeaf(item TableReviewItem, f CSVField, key, final bo
 		len(f.DependsOn) > 0 && !slices.Equal(f.DependsOn, p.DependsOn) {
 		return nil, ErrCSVVocabulary
 	}
-	if c := item.Disposition.Preferred; c.requiresCodelist() {
-		if p.Node != "record" || p.PropertyIri != c.TermRef || !slices.ContainsFunc(c.Codelist.Schemes, func(s CodelistScheme) bool { return s.RangeIri == p.RangeIri && s.SchemeIri == p.SchemeIri }) {
+	c := item.Disposition.Preferred
+	if c.requiresCodelist() || p.Node != "record" || c != nil && len(c.Path) > 1 {
+		if !c.requiresCodelist() || !b.Pin.reduced() || !liveCSV(&b) || !item.Disposition.hasMeaning() ||
+			c.SubjectRef != binding.RowClassRef || c.AssessmentBinding != binding ||
+			c.Verdict != "FIT" || !b.validTerms(*c, item.Disposition.Publication) || len(c.Terms) != 2*len(c.Path) ||
+			propertyNode(f.Node) != p.Node || !c.offers(item.Ordinal, p) {
+			return nil, ErrCSVVocabulary
+		}
+		path, err := r.assessmentPath(item, c)
+		if err != nil || !slices.Equal(path, c.Path) || (p.Node == "record") != (len(path) == 1) {
 			return nil, ErrCSVVocabulary
 		}
 	}
@@ -86,7 +96,7 @@ func (b CSVBinding) proposalLeaf(item TableReviewItem, f CSVField, key, final bo
 			return nil, ErrCSVVocabulary
 		}
 	}
-	if liveCSV(&b) && (item.Disposition.Preferred == nil || item.Disposition.Preferred.TermRef != p.PropertyIri || final && !b.completeTerms(*item.Disposition.Preferred)) {
+	if liveCSV(&b) && (c == nil || c.TermRef != p.PropertyIri || final && !b.completeTerms(*c)) {
 		return nil, ErrTableAssessmentExpired
 	}
 	item.AccessLabel = "RESTRICTED"
@@ -99,6 +109,9 @@ func (b CSVBinding) proposalLeaf(item TableReviewItem, f CSVField, key, final bo
 	leaf["reason"] = "Ipotesi di vocabolario da verificare."
 	leaf["alternatives"] = []csvObject{}
 	leaf["codelist"] = f.Codelist
+	if c.requiresCodelist() {
+		leaf["evidenceRefs"] = []string{"file", fmt.Sprintf("assessment-%d", item.Ordinal)}
+	}
 	return leaf, nil
 }
 
