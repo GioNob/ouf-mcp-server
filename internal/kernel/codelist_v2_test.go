@@ -40,7 +40,7 @@ func TestCodelistV2Chat336(t *testing.T) {
 		d.Start.CSV.Source = json.RawMessage(`{"projection":{"header":["inizio","fine"],"columns":` + dates + `}}`)
 		step := e.CSVDecision(d)
 		msg, _ := step["userMessage"].(string)
-		if strings.Count(msg, "?") != []int{1, 0, 1}[n] || !strings.Contains(msg, "Finiture") || !strings.Contains(msg, []string{"2026-03-07", "unica data", "fine"}[n]) {
+		if strings.Count(msg, "?") != 1 || !strings.Contains(msg, "Finiture") || !strings.Contains(msg, []string{"2026-03-07", "«inizio»", "«fine»"}[n]) {
 			t.Error(msg)
 		}
 		raw, _ := json.Marshal([]any{tableBody(d), step})
