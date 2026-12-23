@@ -205,8 +205,10 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 			return orchestration.GatewayResponse{}, errors.New("managed upload requires a verified stream or exact handoff")
 		}
 	}
+	// The receipt lookup has no exchange route. The ordinary one requires the attempt key.
+	keyless := in.CodelistExchange && in.RowOperation != orchestration.RowReconcile
 	var body []byte
-	if in.CodelistExchange && in.OperationClass == "READ" {
+	if keyless && in.OperationClass == "READ" {
 		in.IdempotencyKey = ""
 	}
 	if in.CodelistExchange || orchestration.IsValueMapProposal(in.CapabilityID, in.Arguments) {
@@ -458,7 +460,7 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		return orchestration.GatewayResponse{}, e
 	}
 	headers(req, token, in.CorrelationID, in.IdempotencyKey, in.AttemptID)
-	if in.CodelistExchange {
+	if keyless {
 		req.Header.Del("Idempotency-Key")
 	}
 	if method == http.MethodGet {
