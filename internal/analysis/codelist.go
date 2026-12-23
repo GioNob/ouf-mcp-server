@@ -329,6 +329,16 @@ func (r CSVRevision) ValidateSummaries(b *CSVBinding) error {
 	if len(r.CodelistSummaries) == 0 {
 		return nil
 	}
+	if b != nil && b.ReviewMeanings() && r.State == "CHANGES_REQUESTED" {
+		// The draft may have moved to a newer catalog for the correction.
+		var basis struct{ Catalog RowCatalog }
+		if json.Unmarshal(r.Basis, &basis) != nil {
+			return ErrProfile
+		}
+		own := *b
+		own.Pin.Catalog = basis.Catalog
+		b = &own
+	}
 	known, err := r.boundProposals(b)
 	if err != nil {
 		return err

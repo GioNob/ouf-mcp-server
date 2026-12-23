@@ -393,7 +393,7 @@ func (c Coordinator) csvPracticeVersion(ctx context.Context, i orchestration.Ide
 		Revision                                          *int64
 		Next                                              json.RawMessage
 	}
-	if json.Unmarshal(result.Body, &draft) != nil || draft.SourceID != p.SourceID || draft.OnboardingVersionID != p.PracticeRef || draft.ProfileHash != p.ProfileHash || draft.Version < s.CSV.PracticeVersion || draft.LockVersion != draft.Version || !rowOwnerNext(draft.Next) || draft.Revision == nil || !csvDraftState(draft.State, *draft.Revision) {
+	if json.Unmarshal(result.Body, &draft) != nil || draft.SourceID != p.SourceID || draft.OnboardingVersionID != p.PracticeRef || draft.ProfileHash != p.ProfileHash || draft.Version < s.CSV.PracticeVersion || draft.LockVersion != draft.Version || !rowOwnerNext(draft.Next) || draft.Revision == nil || !csvDraftState(draft.State, *draft.Revision) && !(s.CSV.ReviewMeanings() && draft.State == "CHANGES_REQUESTED") {
 		return 0, ErrConflict
 	}
 	return draft.Version, nil

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/google/uuid"
 )
 
@@ -141,5 +142,129 @@ func TestCSVPostgresMeaningReviewRestart(t *testing.T) {
 	head, err = store.CSVHead(ctx, scope, id)
 	if err != nil || head.Revision != 3 || head.State != "PASS" || len(head.Meaning.Columns) != len(columns) || head.MeaningRefreshing() {
 		t.Fatal("confirmation restart", err)
+	}
+}
+
+// The catalog changes while a correction is searching. The refresh keeps the
+// refusals of the person and renews only the columns that have a proof.
+func TestCSVPostgresMeaningCorrectionCatalog(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	ctx, store, scope, sum, id, model, binding, _ := csvDraftFixture(t, true, true)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := store.pool.Exec(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	binding.MeaningReview = true
+	exec(`update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{csv}',$2::jsonb) where analysis_id=$1`, id, binding)
+	d, _, _, err := store.CSVSnapshot(ctx, scope, id, sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.RowClass.ClassRef = model.Plan.Roots["record"]
+	d.CatalogHash = binding.Pin.Catalog.Hash[len("sha256:"):]
+	var items []analysis.TableReviewItem
+	for i, l := range model.Plan.Leaves {
+		p := &analysis.PublishedMatch{SemanticID: l.Target["propertyIri"].(string), RevisionID: uuid.NewString(), PublicationSetID: model.Catalog.PublicationSetID, SemanticVersion: "1"}
+		v := analysis.TableDisposition{Kind: "PUBLISHED", Publication: p, ReasonCode: analysis.CSVMeaningChosen, Reason: "Proposta.", MeaningOptions: []analysis.CSVMeaningOption{{TermRef: p.SemanticID, CSVMeaningText: analysis.CSVMeaningText{Label: l.Field}}}}
+		items = append(items, analysis.TableReviewItem{Ordinal: i, Name: l.Field, Disposition: v})
+		exec(`update ouf_mcp.analysis_table_item set disposition=$3,due_at=null where analysis_id=$1 and ordinal=$2`, id, i, v)
+	}
+	r, err := analysis.BuildCSV(d, items, analysis.CSVReading{Grain: model.Plan.Grain, Key: []string{items[0].Name}, Reason: "Chiave."}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.State, r.Delivery, r.CommandKey, r.Started = analysis.CSVPrepared, analysis.DeliveryPrepared, uuid.NewString(), time.Now().UTC()
+	if err = store.SaveCSV(ctx, scope, sum, d, nil, r); err != nil {
+		t.Fatal(err)
+	}
+	last := len(items) - 1
+	exec(`update ouf_mcp.analysis_table_item set disposition='{"kind":"OPEN","reasonCode":"NO_FIT_CANDIDATE"}',work='{"stage":"","attempts":3,"reformulations":0,"publishedSearch":true}' where analysis_id=$1 and ordinal=$2`, id, last)
+	read := func() (analysis.TableDraft, []analysis.TableReviewItem) {
+		t.Helper()
+		d, items, _, err := store.CSVSnapshot(ctx, scope, id, sum)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d, items
+	}
+	next := binding
+	next.Pin.Version++
+	next.Pin.Generation = "next"
+	next.Pin.Catalog = analysis.RowCatalog{Hash: "sha256:" + analysis.Digest("next"), Version: "next", PublicationSetID: uuid.NewString()}
+	next.PracticeVersion++
+	refresh := func() error {
+		d, _ := read()
+		d.RowClass = analysis.TableRowClass{ClassRef: d.RowClass.ClassRef}
+		d.CatalogHash, d.Due = next.Pin.Catalog.Hash[len("sha256:"):], time.Now().UTC()
+		d.CatalogCheck = &analysis.CSVCatalogCheck{Ordinal: 1, Started: time.Now().UTC(), Rejected: map[int][]string{1: {"refused"}}}
+		return store.SaveCSVCatalogCheck(ctx, scope, sum, d, &next)
+	}
+	// Any other open practice keeps its proposal.
+	if err = refresh(); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("refresh without a correction", err)
+	}
+	exec(`update ouf_mcp.csv_row_revision set checkpoint=jsonb_set(checkpoint,'{State}','"CHANGES_REQUESTED"') where analysis_id=$1`, id)
+	before, _ := read()
+	if before.CSVState != "CHANGES_REQUESTED" {
+		t.Fatal("fixture", before.CSVState)
+	}
+	if err = refresh(); err != nil {
+		t.Fatal(err)
+	}
+	requireRenewal := func() analysis.TableDraft {
+		t.Helper()
+		d, err := store.ReadTableDraft(ctx, scope, id, "", sum, -1, len(items), 0)
+		if err != nil || d.Phase != "ROW_CLASSES" || d.Reason != "" || d.CatalogCheck != nil || d.Start.CSV.Pin.Version != next.Pin.Version || d.Counts.Pending != last {
+			t.Fatal("wrong draft", d.Phase, d.Reason, d.Counts.Pending, err)
+		}
+		for n := range items {
+			var v analysis.TableDisposition
+			var work analysis.TableWorkState
+			var due *time.Time
+			if err := store.pool.QueryRow(ctx, `select disposition,work,due_at from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal=$2`, id, n).Scan(&v, &work, &due); err != nil {
+				t.Fatal(err)
+			}
+			if want := map[bool]string{false: "EVIDENCE_PENDING", true: "NO_FIT_CANDIDATE"}[n == last]; v.ReasonCode != want || (due == nil) != (n == last) {
+				t.Fatal("wrong column", n, v.ReasonCode, due)
+			}
+			if n == last && !work.PublishedSearch {
+				t.Fatal("open column searched again")
+			}
+			if refused := slices.Contains(work.RejectedMeanings, "refused"); refused != (n == 1) || len(work.RejectedMeanings) > 1 {
+				t.Fatal("refusal", n, work.RejectedMeanings)
+			}
+		}
+		return d
+	}
+	if d := requireRenewal(); d.Revision != before.Revision+1 {
+		t.Fatal("revision", d.Revision)
+	}
+	// The catalog changes again before the first proof is renewed.
+	started := time.Now().UTC().Truncate(time.Microsecond)
+	exec(`update ouf_mcp.analysis_table_draft set reason_code=$2,row_work=jsonb_set(row_work,'{catalogCheck}',$3::jsonb) where analysis_id=$1`, id, analysis.CSVCheckCatalog, analysis.CSVCatalogCheck{Ordinal: 1, Started: started})
+	d, err = store.ReadTableDraft(ctx, scope, id, "", sum, -1, len(items), 0)
+	if err != nil || d.CatalogCheck == nil {
+		t.Fatal("fixture", err)
+	}
+	next.Pin.Version++
+	next.Pin.Generation = "later"
+	next.Pin.Catalog = analysis.RowCatalog{Hash: "sha256:" + analysis.Digest("later"), Version: "later", PublicationSetID: uuid.NewString()}
+	d.Phase, d.Reason, d.Due = "ROW_CLASSES", "", time.Now().UTC()
+	d.CatalogHash, d.RowClass = next.Pin.Catalog.Hash[len("sha256:"):], analysis.TableRowClass{ClassRef: d.RowClass.ClassRef}
+	if err = store.SaveCSVCatalogCheck(ctx, scope, sum, d, &next); err != nil {
+		t.Fatal("second change", err)
+	}
+	requireRenewal()
+	// The worker takes the class first, on the new catalog.
+	job, err := store.ClaimTableWork(ctx, sum, time.Now().Add(time.Second), 1)
+	if err != nil || job.Phase != "ROW_CLASSES" || job.Start.CSV.Pin.Version != next.Pin.Version {
+		t.Fatal("not resumed", job.Phase, err)
+	}
+	// Back in DRAFT the correction is still the current work of the practice.
+	exec(`update ouf_mcp.analysis_table_draft set phase='DRAFT',pending=0,due_at=null,fence=null,lease_until=null where analysis_id=$1`, id)
+	if d, _ = read(); d.CSVState != "CHANGES_REQUESTED" {
+		t.Fatal("correction lost", d.CSVState)
 	}
 }

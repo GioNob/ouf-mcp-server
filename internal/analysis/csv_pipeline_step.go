@@ -166,6 +166,18 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 		if errors.Is(err, ErrTableAssessBindingStale) {
 			// A concurrent publication invalidates every assessment. Reuse
 			// the existing fenced catalog refresh before offering any FIT.
+			if d.meaningCorrection() {
+				// The owner speaks first. When it closed the card, its own
+				// observation renews the whole proposal instead. While that
+				// read waits, this search waits with it.
+				rev, e := c.CSVStep(ctx, i, d.Start, nil)
+				if e != nil {
+					return false, e
+				}
+				if rev.Due.After(time.Now()) || rev.State != prev.State || rev.Revision != prev.Revision || rev.OwnerVersion != prev.OwnerVersion {
+					return true, nil
+				}
+			}
 			pin, e := c.csvPin(ctx, i, d.Start.Profile, d.Start.Epoch, sum, d.Start)
 			if e != nil {
 				err = e
@@ -180,7 +192,7 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 					b.Pin, b.PracticeVersion = pin, version
 					d.RowClass = TableRowClass{ClassRef: p.Root}
 					d.CatalogHash, d.Due = b.catalog(), now
-					d.CatalogCheck = &CSVCatalogCheck{Ordinal: p.Journal.Index, Started: p.Retry.Started, Attempts: p.Retry.Attempts}
+					d.CatalogCheck = &CSVCatalogCheck{Ordinal: p.Journal.Index, Started: p.Retry.Started, Attempts: p.Retry.Attempts, Rejected: p.refusals()}
 					return true, refresh.SaveCSVCatalogCheck(ctx, IdentityScope(i), sum, d, &b)
 				}
 				err = e

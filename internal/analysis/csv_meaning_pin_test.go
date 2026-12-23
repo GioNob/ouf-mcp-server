@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -16,12 +17,15 @@ import (
 // practice page and the attestation that the real step reads.
 type cardOwner struct {
 	*linkedRun
-	origin  CSVRevision
-	pin     csvObject
-	page    csvObject
-	verdict csvObject
+	vocabulary bool
+	origin     CSVRevision
+	pin        csvObject
+	page       csvObject
+	verdict    csvObject
 	// The basis and the offers of the last command, as the owner reads them.
 	proposal csvObject
+	// The next reads of the practice that find the owner unavailable.
+	down int
 }
 
 func newCardOwner(t *testing.T, vocabulary bool) *cardOwner {
@@ -37,6 +41,7 @@ func newCardOwner(t *testing.T, vocabulary bool) *cardOwner {
 		r = newLinkedRun(t, w, true)
 		r.cmd.Reading.Nodes, r.cmd.Reading.Fields = nil, nil
 	}
+	o := &cardOwner{linkedRun: r, vocabulary: vocabulary}
 	d := &r.store.draft
 	d.Start.CSV.MeaningReview = true
 	p := newPipeline(*d, time.Now())
@@ -45,19 +50,7 @@ func newCardOwner(t *testing.T, vocabulary bool) *cardOwner {
 	for n := 1; n <= 3; n++ {
 		item := &r.store.items[n]
 		src := item.Search.Sources[0]
-		a := liveAssessment(p.Root, src.TermRef, r.active)
-		h := liveAssessment(addressClass, addressLink, r.active)
-		h.Terms[1].Role, h.Terms[0].Role = "LINK", "RANGE_CLASS"
-		a.Terms = []CSVTerm{a.Terms[0], h.Terms[1], h.Terms[0], a.Terms[1]}
-		if vocabulary && n == 3 {
-			a = cityProof(p.Root, r.active)
-		}
-		c := TableCandidate{TermRef: src.TermRef, SubjectRef: p.Root, Path: []string{addressLink, src.TermRef}, Origin: TableCandidateRef{TermRef: src.Publication.RevisionID}, AssessmentBinding: tableAssessmentBinding(d.Start, p.Root, d.CatalogHash), Transform: tableTarget(n, p.Root, src.TermRef).Transform}
-		c.Transform.ID = "IDENTITY"
-		raw, _ := json.Marshal(a)
-		if !c.decodeAssessment(raw, d.Start.CSV, n, item.Name, src.Publication, time.Now()) {
-			t.Fatal("assessment")
-		}
+		c := o.candidate(t, n, src.Publication)
 		s := &csvColumnSearch{Stage: 8, Reached: 5, Intent: item.Name}
 		s.addFit(c, item.Name, []csvCatalogHop{{addressLink, addressClass}})
 		p.Columns[n] = s
@@ -67,7 +60,7 @@ func newCardOwner(t *testing.T, vocabulary bool) *cardOwner {
 		t.Fatal(err)
 	}
 	requireMeaningDelivery(t, r, 1)
-	o := &cardOwner{linkedRun: r, origin: *r.store.rev}
+	o.origin = *r.store.rev
 	bridge := r.c.Service.Gateway.(*tableAdoptionBridge)
 	send := bridge.execute
 	first, err := send(orchestration.GatewayRequest{RowOperation: orchestration.RowPin})
@@ -87,12 +80,46 @@ func newCardOwner(t *testing.T, vocabulary bool) *cardOwner {
 			version := o.page["version"].(int) + 1
 			return liveResponse(csvObject{"practiceRef": o.pin["practiceRef"], "state": "VERIFYING", "version": version,
 				"next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}), nil
+		case req.CapabilityID == csvRead && o.down > 0:
+			o.down--
+			return orchestration.GatewayResponse{Status: 503}, nil
 		case req.CapabilityID == csvRead:
 			return liveResponse(o.page), nil
+		case req.CapabilityID == "ouf.semantic.discovery.assess" && o.alternateKey != "":
+			path := previewObject(req.Arguments)["target"].(csvObject)["path"].([]any)
+			if pub := o.active[o.alternateKey]; len(path) == 2 && path[0] == addressLink && path[1] == o.alternateKey {
+				return orchestration.GatewayResponse{Status: 200, Body: o.assessment(2, &pub)}, nil
+			}
 		}
 		return send(req)
 	}
 	return o
+}
+
+func (o *cardOwner) assessment(n int, pub *PublishedMatch) []byte {
+	root := o.store.draft.RowClass.ClassRef
+	a := liveAssessment(root, pub.SemanticID, o.active)
+	h := liveAssessment(addressClass, addressLink, o.active)
+	h.Terms[1].Role, h.Terms[0].Role = "LINK", "RANGE_CLASS"
+	a.Terms = []CSVTerm{a.Terms[0], h.Terms[1], h.Terms[0], a.Terms[1]}
+	if o.vocabulary && n == 3 {
+		a = cityProof(root, o.active)
+	}
+	raw, _ := json.Marshal(a)
+	return raw
+}
+
+// candidate is a proven destination through the address of the record.
+func (o *cardOwner) candidate(t *testing.T, n int, pub *PublishedMatch) TableCandidate {
+	t.Helper()
+	d := o.store.draft
+	root := d.RowClass.ClassRef
+	c := TableCandidate{TermRef: pub.SemanticID, SubjectRef: root, Path: []string{addressLink, pub.SemanticID}, Origin: TableCandidateRef{TermRef: pub.RevisionID}, AssessmentBinding: tableAssessmentBinding(d.Start, root, d.CatalogHash), Transform: tableTarget(n, root, pub.SemanticID).Transform}
+	c.Transform.ID = "IDENTITY"
+	if !c.decodeAssessment(o.assessment(n, pub), d.Start.CSV, n, o.store.items[n].Name, pub, time.Now()) {
+		t.Fatal("assessment", n)
+	}
+	return c
 }
 
 // next is a later read, after any saved wait.
@@ -380,23 +407,58 @@ func TestMeaningPinClosedPractice(t *testing.T) {
 	}
 }
 
+// request asks for another meaning of the third column, on a card that the
+// owner has already checked with a newer catalog.
+func (o *cardOwner) request(t *testing.T) CSVRevision {
+	t.Helper()
+	o.publish()
+	o.recheck(previewObject(o.origin.Basis), nil)
+	o.attest(t, "CHANGES_REQUESTED")
+	o.page["reviewFeedback"] = []csvObject{{"section": "FIELD", "target": o.store.items[2].Name, "reason": "CHANGES_REQUESTED"}}
+	rev, err := o.step(nil)
+	if err != nil || rev.State != "CHANGES_REQUESTED" || rev.TableScope() == nil {
+		t.Fatal("request", err, rev.State)
+	}
+	o.store.draft.CSVState = rev.State
+	return rev
+}
+
+// serve makes Semantic answer only from the current publication.
+func (o *cardOwner) serve() string {
+	set := o.pin["catalog"].(csvObject)["publicationSetId"].(string)
+	for id, p := range o.active {
+		p.PublicationSetID = set
+		o.active[id] = p
+	}
+	return set
+}
+
+func (o *cardOwner) deliver(t *testing.T, reading CSVReading) {
+	t.Helper()
+	d := o.store.draft
+	step, err := o.step(&CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: reading})
+	for range 60 {
+		if err != nil || o.proposals == 2 {
+			break
+		}
+		if j := o.store.draft.Terms; j != nil {
+			j.Due = time.Time{}
+		}
+		step, err = o.next()
+	}
+	if err != nil || o.proposals != 2 || step.State != "VERIFYING" {
+		t.Fatal("correction not sent", err, step.State, step.Reasons, o.proposals)
+	}
+}
+
 // A new catalog arrives while one column is being corrected. The columns
 // that nobody reopened get fresh offers, not the ones of the old catalog.
 func TestMeaningCorrectionNewCatalog(t *testing.T) {
 	for _, vocabulary := range []bool{true, false} {
 		t.Run(map[bool]string{true: "vocabulary", false: "literal"}[vocabulary], func(t *testing.T) {
 			o := newCardOwner(t, vocabulary)
-			o.publish()
-			o.recheck(previewObject(o.origin.Basis), nil)
-			o.attest(t, "CHANGES_REQUESTED")
-			target := o.store.items[2].Name
-			o.page["reviewFeedback"] = []csvObject{{"section": "FIELD", "target": target, "reason": "CHANGES_REQUESTED"}}
-			rev, err := o.step(nil)
-			if err != nil || rev.State != "CHANGES_REQUESTED" || rev.TableScope() == nil {
-				t.Fatal("request", err, rev.State)
-			}
+			rev := o.request(t)
 			d := &o.store.draft
-			d.CSVState = rev.State
 			d.RowClass.Pipeline.Review = &meaningReopen{Version: rev.OwnerVersion, Rejected: map[int][]string{2: {}}}
 			// An alternative that the correction does not verify again.
 			first := d.RowClass.Pipeline.Columns[1]
@@ -410,26 +472,8 @@ func TestMeaningCorrectionNewCatalog(t *testing.T) {
 			if len(first.Fits) != 2 {
 				t.Fatal("fixture")
 			}
-			// Semantic now answers only from the current publication.
-			set := o.pin["catalog"].(csvObject)["publicationSetId"].(string)
-			for id, p := range o.active {
-				p.PublicationSetID = set
-				o.active[id] = p
-			}
-			cmd := &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: meaningContinuation()}
-			step, err := o.step(cmd)
-			for range 40 {
-				if err != nil || o.proposals == 2 {
-					break
-				}
-				if j := o.store.draft.Terms; j != nil {
-					j.Due = time.Time{}
-				}
-				step, err = o.next()
-			}
-			if err != nil || o.proposals != 2 || step.State != "VERIFYING" {
-				t.Fatal("correction not sent", err, step.State, step.Reasons, o.proposals)
-			}
+			set := o.serve()
+			o.deliver(t, meaningContinuation())
 			saved := o.store.rev
 			if saved.Revision != 3 || saved.MeaningOffers.PublicationSetID != set || d.Start.CSV.Pin.Catalog.PublicationSetID != set {
 				t.Fatal("offers of another catalog", saved.Revision)
@@ -439,8 +483,160 @@ func TestMeaningCorrectionNewCatalog(t *testing.T) {
 				t.Fatal("proof of the old catalog")
 			}
 			for n, col := range saved.MeaningOffers.Columns {
-				if len(col.Options) != 1 || col.Complete != (n != 1) {
+				if len(col.Options) != 1 || col.Complete != (n == 0 || n == 2) {
 					t.Fatal("wrong offers", n, len(col.Options), col.Complete)
+				}
+			}
+		})
+	}
+}
+
+// correctionStore applies the catalog refresh and the worker that proves
+// the retained destinations again.
+type correctionStore struct {
+	pipelineStore
+	o     *cardOwner
+	t     *testing.T
+	moved bool
+}
+
+// The national search of a dispatched column ends without candidates.
+func (s *correctionStore) SaveCSVMeanings(ctx context.Context, scope Scope, sum string, d TableDraft, changed []int) error {
+	for _, n := range d.RowClass.Pipeline.Dispatch {
+		s.items[n].Search.RequestID = uuid.NewString()
+	}
+	return s.pipelineStore.SaveCSVMeanings(ctx, scope, sum, d, changed)
+}
+
+func (s *correctionStore) SaveCSVCatalogCheck(_ context.Context, _ Scope, _ string, d TableDraft, b *CSVBinding) error {
+	if s.moved || b == nil || !s.draft.Start.CSVSuccessor(b.Pin) {
+		s.t.Error("second refresh")
+		return ErrConflict
+	}
+	s.moved = true
+	s.draft.Start.CSV, s.draft.CatalogHash = b, d.CatalogHash
+	s.draft.RowClass.Pipeline = nil
+	s.draft.Revision++
+	set := s.o.serve()
+	// The worker reads the class again from the new catalog.
+	for n := range s.draft.RowClass.Candidates {
+		if p := s.draft.RowClass.Candidates[n].Publication; p != nil {
+			fresh := *p
+			fresh.PublicationSetID = set
+			s.draft.RowClass.Candidates[n].Publication, s.draft.RowClass.Candidates[n].Published = &fresh, publicationJSON(fresh)
+		}
+	}
+	for n := range s.items {
+		item := &s.items[n]
+		item.Search.RejectedMeanings = append(item.Search.RejectedMeanings, d.CatalogCheck.Rejected[n]...)
+		item.Search = item.Search.RepinCSV(*item, b.Pin)
+		pub := s.o.active[item.Search.Options[0].TermRef]
+		raw := s.o.assessment(n, &pub)
+		if n == 0 {
+			raw, _ = json.Marshal(liveAssessment(s.draft.RowClass.ClassRef, pub.SemanticID, s.o.active))
+		}
+		job := TableWork{ClassRef: s.draft.RowClass.ClassRef, Start: s.draft.Start, CatalogHash: s.draft.CatalogHash}
+		res := tableAssessResult(job, TableWorkItem{Ordinal: n, Name: item.Name, State: item.Search}, raw, time.Now())
+		item.Disposition, item.Search = res.Disposition, res.State
+		if res.BlockCode != "" || !item.Disposition.hasMeaning() {
+			s.t.Error("proof not renewed", n, res.BlockCode)
+		}
+	}
+	return nil
+}
+
+// The search for the reopened column meets the new catalog by itself.
+func TestMeaningCorrectionSearchNewCatalog(t *testing.T) {
+	for _, state := range []string{"CHANGES_REQUESTED", "STALE"} {
+		t.Run(state, func(t *testing.T) {
+			o := newCardOwner(t, true)
+			o.request(t)
+			before := o.store.draft.Start.CSV.Pin
+			rejected := o.store.draft.RowClass.Pipeline.Columns[2].Fits[0].Candidate
+			o.alternateKey = "urn:geo:newCode"
+			o.active[o.alternateKey] = PublishedMatch{SemanticID: o.alternateKey, SemanticVersion: "1.0.0", RevisionID: uuid.NewString()}
+			if state == "STALE" {
+				o.publish()
+				version := o.page["version"].(int) + 1
+				o.page["state"], o.page["version"], o.page["lockVersion"] = state, version, version
+				delete(o.page, "receiptRef")
+				delete(o.page, "reviewFeedback")
+			}
+			set := o.serve()
+			o.down = 3
+			o.catalog = func(args csvObject) []csvCatalogTerm {
+				link := testCSVTermDetail(o.active[addressLink], "RELATIONSHIP", "ha indirizzo")
+				link.Definition.DomainRefs, link.Definition.RangeRefs = []string{o.store.draft.RowClass.ClassRef}, []string{addressClass}
+				term := testCSVTermDetail(o.active[o.alternateKey], "PROPERTY", o.store.items[2].Name)
+				term.Definition.DomainRefs = []string{addressClass}
+				switch {
+				case args["type"] == "CLASS":
+					return []csvCatalogTerm{}
+				case args["domain"] == o.store.draft.RowClass.ClassRef:
+					return []csvCatalogTerm{link}
+				}
+				return []csvCatalogTerm{term}
+			}
+			c := o.c
+			store := &correctionStore{pipelineStore: pipelineStore{o.store}, o: o, t: t}
+			c.Store = store
+			sum, _ := c.Manifest.Checksum()
+			for range 40 {
+				o.store.restart(t)
+				o.store.rev.Due = time.Time{}
+				d := o.store.draft
+				if _, err := c.AdvanceCSVSearch(o.ctx, o.i, sum, d); err != nil {
+					t.Fatal(err)
+				}
+				p := o.store.draft.RowClass.Pipeline
+				if p == nil {
+					continue
+				}
+				if o.store.rev.State != "CHANGES_REQUESTED" || !p.Pending() {
+					break
+				}
+				if p.Retry.Stop != "" || p.Retry.Attempts > 1 {
+					t.Fatal("search stopped", p.Retry)
+				}
+				p.Retry.Due = time.Time{}
+			}
+			if o.store.rev.State != state || store.moved != (state != "STALE") {
+				t.Fatal("wrong owner state", o.store.rev.State)
+			}
+			if o.down != 0 {
+				t.Fatal("owner not read")
+			}
+			if state == "STALE" {
+				if o.store.draft.Terms == nil || o.store.draft.Start.CSV.Pin.Version != before.Version {
+					t.Fatal("proposal not renewed")
+				}
+				return
+			}
+			p := o.store.draft.RowClass.Pipeline
+			if p.Review == nil || !rejectedMeaning(p.Review.Rejected[2], rejected.TermRef, rejected.Path) {
+				t.Fatal("refusal forgotten")
+			}
+			// The card in progress is still readable with the newer draft.
+			if step, err := o.next(); err != nil || step.State != state {
+				t.Fatal("card lost", err, step.State)
+			}
+			if seen, err := o.c.CSVObserve(o.ctx, o.i, o.store.draft.Start, *o.store.rev); err != nil || seen.State != state {
+				t.Fatal("card not observed", err)
+			}
+			o.deliver(t, meaningContinuation())
+			offers := o.store.rev.MeaningOffers
+			if offers.PublicationSetID != set || len(offers.Columns[2].Options) == 0 {
+				t.Fatal("reopened column without offers")
+			}
+			for n, col := range offers.Columns {
+				if n > 0 && n != 2 && col.Complete {
+					t.Fatal("new catalog not searched", n)
+				}
+				for _, option := range col.Options {
+					iri := propertyTarget(previewObject(option.Leaf))["propertyIri"]
+					if iri == rejected.TermRef || (iri == o.alternateKey) != (n == 2) {
+						t.Fatal("wrong offer", n, iri)
+					}
 				}
 			}
 		})

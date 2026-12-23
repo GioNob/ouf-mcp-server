@@ -352,6 +352,8 @@ func (d TableDraft) prepareMeanings(items []TableReviewItem, r CSVReading, prev 
 			// The offers of another catalog cannot be sent again. Prepare
 			// them from the proofs that this draft renewed.
 			locked[n] = old.RuleVersion == a.RuleVersion && old.PublicationSetID == a.PublicationSetID
+			// Nobody searched the new catalog for this column.
+			col.Complete = col.Complete && (locked[n] || key)
 		}
 		for _, v := range choices {
 			candidate := item

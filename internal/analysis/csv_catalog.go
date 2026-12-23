@@ -17,6 +17,9 @@ type CSVCatalogCheck struct {
 	Attempts int
 	// Prior is the column's saved count, which the check never changes.
 	Prior int `json:"-"`
+	// What the person refused in the current correction. The new catalog
+	// starts another search, which must not offer it again.
+	Rejected map[int][]string `json:"-"`
 }
 
 type csvCatalogStore interface {
@@ -29,6 +32,7 @@ func (c Coordinator) ResumeCSVCatalog(ctx context.Context, i orchestration.Ident
 		return d, ErrConflict
 	}
 	check := *d.CatalogCheck
+	check.Rejected = d.RowClass.Pipeline.refusals()
 	clock := CSVRevision{Started: check.Started, Attempts: check.Attempts, Due: d.Due}
 	gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: d.Due, Deadline: clock.Deadline(d.Start), Number: clock.Attempts, Limit: MaxRetryAttempts, Timeout: 3 * time.Second})
 	if gate.Action() == orchestration.Wait {
@@ -70,6 +74,7 @@ func (c Coordinator) ResumeCSVCatalog(ctx context.Context, i orchestration.Ident
 				binding = &b
 				d.Phase, d.Reason, d.Due = "ROW_CLASSES", "", time.Now().UTC()
 				d.CatalogHash = b.catalog()
+				d.CatalogCheck = &check
 				d.RowClass = TableRowClass{ClassRef: d.RowClass.ClassRef}
 			}
 		}
