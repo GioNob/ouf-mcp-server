@@ -649,7 +649,9 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 	} else {
 		next = s.evaluateNext(engine, c, args, obs, result.IsError, batch)
 		verified := !result.IsError && next["reasonCode"] == "READ_VERIFIED" && manifest.RowModelV2Enabled()
-		if c.ToolName == "urban.object.search" && s.analysisService != nil && (verified || result.IsError && obs["code"] == "CSV_GENERATION_NOT_VISIBLE") {
+		links := manifest.CSVPublicLinksEnabled() && c.ToolName == "urban.object.related_search" && args["canonicalType"] != nil
+		rows := c.ToolName == "urban.object.search"
+		if s.analysisService != nil && (verified && (rows || links) || rows && result.IsError && obs["code"] == "CSV_GENERATION_NOT_VISIBLE") {
 			i, _ := ctx.Value(identityKey{}).(requestIdentity)
 			store, _ := s.analysisService.Admission.(analysis.Store)
 			coordinator := analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}
@@ -658,8 +660,8 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 			publication, _ := args["publicationRef"].(string)
 			canonical, _ := args["canonicalType"].(string)
 			if verified {
-				link, count := coordinator.CSVPublishedSummary(ctx, i.Identity, practice, source, publication, canonical)
-				if count != nil {
+				link, count, linked := coordinator.CSVPublishedSummary(ctx, i.Identity, practice, source, publication, canonical)
+				if count != nil && !links {
 					msg := next["userMessage"].(string)
 					switch *count {
 					case 0:
@@ -672,6 +674,9 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 					next["userMessage"] = msg
 				}
 				nextstep.AddPublishedDataLink(next, practice, link)
+				if linked && rows {
+					next = engine.CSVLinkCount(args, next)
+				}
 			} else if rev, err := coordinator.CSVLoaded(ctx, i.Identity, practice, source, publication, canonical); err == nil {
 				next = nextstep.CSVReserved(rev.AllReserved())
 			}
@@ -777,6 +782,7 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	}
 	pickerIssued := c.ToolName == "source.file.upload" && obs["pickerUrl"] != nil
 	conversation := csvRead || manifest.RowModelV2Enabled() && c.ToolName == "source.file.preview" && args["view"] == "ASSETS" || csvID != "" || c.NextPolicy == "sourceAPI" || obs["schema"] == sourceAPIConversation || c.ToolName == "urban.object.search" && args["practiceRef"] != nil
+	conversation = conversation || manifest.CSVPublicLinksEnabled() && c.ToolName == "urban.object.related_search" && args["canonicalType"] != nil
 	if result.IsError {
 		// Keep the original public text projection. Only the validated
 		// continuation is needed by clients that omit structured content.

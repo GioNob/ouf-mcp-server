@@ -407,7 +407,29 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 	if failed && obs["code"] == analysis.ErrCSVShape.Error() {
 		next = BatchBlock(analysis.ErrCSVShape.Error())
 	}
-	if c.ToolName == "urban.object.search" && input["canonicalType"] != nil {
+	if c.ToolName == "urban.object.related_search" && input["canonicalType"] != nil && manifest.CSVPublicLinksEnabled() {
+		if !failed {
+			number, ok := owner["count"].(json.Number)
+			count, err := number.Int64()
+			if !ok || err != nil || count < 0 || owner["unit"] != "LINKS" {
+				return ManualBlock("OWNER_RESULT_INVALID", "Non posso verificare il numero di collegamenti.", "OPERATOR")
+			}
+			msg := "In «I tuoi dati pubblicati» trovi le righe e gli elementi collegati che puoi vedere. "
+			switch count {
+			case 0:
+				msg += "Non ci sono collegamenti pubblici. Per rendere pubblici quelli riservati, avvia una nuova pubblicazione e sceglili nella scheda di approvazione."
+			case 1:
+				msg += "C’è un collegamento pubblico."
+			default:
+				msg += fmt.Sprintf("Ci sono %d collegamenti pubblici.", count)
+			}
+			next = apiDone("READ_VERIFIED", msg, "SUCCEEDED")
+		} else if owner["code"] == "CSV_GENERATION_CHANGED" {
+			next = ManualBlock("CSV_GENERATION_CHANGED", "La pubblicazione è cambiata. Riapri la pratica per vedere i dati aggiornati.", "USER")
+		} else if owner["code"] == "CSV_GENERATION_NOT_VISIBLE" {
+			next = ManualBlock("CSV_GENERATION_NOT_VISIBLE", "La pubblicazione non è visibile. Riapri la pratica per verificare i dati disponibili.", "USER")
+		}
+	} else if c.ToolName == "urban.object.search" && input["canonicalType"] != nil {
 		if !failed && owner["publicationRef"] == input["publicationRef"] && owner["state"] == "VISIBLE" {
 			count := fmt.Sprint(owner["count"])
 			noun := " elementi."

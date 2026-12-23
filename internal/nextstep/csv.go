@@ -289,7 +289,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		msg = "Copertura parziale. Mostra i conteggi di righe e distinti. La persona decide nella THS se accettare gli irrisolti. " + msg
 	}
 	if station == "THS" && r.HasLinked() {
-		msg += csvLinkedNotice
+		msg += csvLinkedNotice()
 	}
 	if next["action"] != "BLOCKED" {
 		setWaitMessage(next, msg+csvConfirmed(r))
@@ -297,9 +297,26 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	return station, next
 }
 
-// Onboarding and UDP always keep the link between the row and the object
-// reserved. Say it before the person opens a card, not after the load.
-const csvLinkedNotice = " I dati collegati sono pubblicati come oggetti separati e il collegamento alla riga resta riservato."
+func (e Engine) CSVLinkCount(input, verified Object) Object {
+	const tool = "urban.object.related_search"
+	args := Object{}
+	for _, k := range []string{"sourceId", "canonicalType", "practiceRef", "publicationRef"} {
+		args[k] = input[k]
+	}
+	if e.Valid == nil || !e.Valid(tool, args) {
+		return verified
+	}
+	next := e.ownerCall("READ_VERIFIED", tool, args, nil)
+	next["userMessage"] = verified["userMessage"]
+	return next
+}
+
+func csvLinkedNotice() string {
+	if manifest.CSVPublicLinksEnabled() {
+		return " Solo nella scheda di approvazione della pubblicazione puoi scegliere se rendere pubblici i collegamenti."
+	}
+	return " I dati collegati sono pubblicati come oggetti separati e il collegamento alla riga resta riservato."
+}
 
 // Elapsed time alone is no fault. Say what is known and what to expect, so
 // that a normal load is not reported as a problem.
@@ -1017,7 +1034,7 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		if step["action"] == "WAIT_FOR_HUMAN" {
 			msg := fmt.Sprintf("Apri nella THS la scheda %d di %d per decidere sui termini mancanti. La pratica CSV avrà una conferma separata.", j.BatchNumber, j.Batches())
 			if j.Command.Reading.HasLinked() {
-				msg += csvLinkedNotice
+				msg += csvLinkedNotice()
 			}
 			setWaitMessage(step, msg)
 		}

@@ -8,6 +8,11 @@ import (
 )
 
 const CSVMissingTermsSetting = "OUF_ANALYSIS_CSV_MISSING_TERMS_ENABLED"
+const CSVPublicLinksSetting = "OUF_ANALYSIS_CSV_PUBLIC_LINKS_ENABLED"
+
+func CSVPublicLinksEnabled() bool {
+	return RowModelV2Enabled() && strings.EqualFold(os.Getenv(CSVPublicLinksSetting), "true")
+}
 
 func CSVMissingTermsEnabled() bool {
 	return RowModelV2Enabled() && strings.EqualFold(os.Getenv(CSVMissingTermsSetting), "true")
@@ -36,7 +41,8 @@ func enableCSV(c *Capability) error {
 			c.ResultSemantics += " Per CSV segui next su ROW_MODEL. Mostra il numero di lotti e un solo link THS per volta. Dopo la pubblicazione riprendi lo stesso piano senza ripetere le domande. La conferma della pratica segue la verifica."
 		}
 	}
-	if c.ToolName != "urban.object.search" {
+	links := c.ToolName == "urban.object.related_search" && CSVPublicLinksEnabled()
+	if !links && c.ToolName != "urban.object.search" {
 		return nil
 	}
 	type object = map[string]any
@@ -46,6 +52,22 @@ func enableCSV(c *Capability) error {
 	}
 	props := schema["properties"].(object)
 	selector := object{"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*$"}
+	if links {
+		keys := []string{"sourceId", "canonicalType", "practiceRef", "publicationRef"}
+		var excluded []object
+		for _, k := range keys {
+			excluded = append(excluded, object{"required": []string{k}})
+		}
+		props["sourceId"], props["canonicalType"] = selector, selector
+		props["practiceRef"] = object{"type": "string", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"}
+		props["publicationRef"] = object{"type": "string", "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:-]*:[A-Za-z0-9][A-Za-z0-9_.-]*:sha256:[0-9a-f]{64}$"}
+		schema["oneOf"] = []object{{"required": schema["required"], "not": object{"anyOf": excluded}}, {"required": keys, "maxProperties": len(keys)}}
+		delete(schema, "required")
+		c.ResultSemantics += " Per una pubblicazione CSV conta solo i collegamenti visibili. La scelta di renderli pubblici avviene solo nella scheda di approvazione."
+		raw, err := json.Marshal(schema)
+		c.InputSchema = raw
+		return err
+	}
 	props["sourceId"], props["canonicalType"], props["limit"] = selector, selector, object{"type": "integer", "const": 1}
 	legacy := object{"required": schema["required"], "not": object{"anyOf": []object{
 		{"required": []string{"sourceId"}}, {"required": []string{"canonicalType"}}, {"required": []string{"limit"}},

@@ -85,6 +85,36 @@ func checkPublishedDataPostgres(t *testing.T, ctx context.Context, i orchestrati
 	if err := pg.Pool().QueryRow(ctx, `select checkpoint=$2::jsonb from ouf_mcp.csv_row_revision where analysis_id=$1`, id, head).Scan(&unchanged); err != nil || !unchanged || reads != 2 {
 		t.Fatal("publication read changed checkpoint or skipped refresh", err)
 	}
+	t.Run("PublicLinksRevision", func(t *testing.T) {
+		t.Setenv(manifest.CSVPublicLinksSetting, "true")
+		current, err := manifest.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		db, checksum := csvFenceStore(t, ctx, current)
+		user, batch, _ := seedCSVPractice(t, ctx, i, db, checksum, store.draft, store.preview)
+		head.Basis = []byte(`{"plan":{"nodes":[{}]}}`)
+		head.CommandKey = uuid.NewString()
+		if _, err := db.Pool().Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) values($1,$2,$3,$4)`, batch, head.Revision, head.CommandKey, head); err != nil {
+			t.Fatal(err)
+		}
+		service.Admission = db
+		version := head.OwnerVersion
+		service.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			if r.RowOperation != orchestration.RowRead {
+				t.Fatal("unexpected owner read")
+			}
+			return batchDecisionOwnerReply(map[string]any{"analysisId": batch, "practiceRef": p.PracticeRef, "state": "PASS", "version": version, "publishedDataUrl": link, "next": map[string]string{"action": "DONE", "contract": "ouf.next-step.v1"}})
+		})
+		c := analysis.Coordinator{Service: &service, Store: db, Manifest: current}
+		for _, expected := range []bool{true, false} {
+			url, _, linked := c.CSVPublishedSummary(ctx, user, p.PracticeRef, p.SourceID, head.PublicationRef, head.CanonicalType)
+			if linked != expected || (url == link) != expected {
+				t.Fatal("stale publication projection")
+			}
+			version++
+		}
+	})
 }
 
 func seedCSVPractice(t *testing.T, ctx context.Context, i orchestration.Identity, pg *postgres.Store, sum string, d analysis.TableDraft, preview []analysis.BatchPreviewColumn) (orchestration.Identity, string, analysis.BatchMandateView) {

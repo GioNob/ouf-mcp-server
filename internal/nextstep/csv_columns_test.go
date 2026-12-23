@@ -251,6 +251,16 @@ func TestCSVLinkedNoticeBeforeTheCard(t *testing.T) {
 			if msg == "" || strings.Contains(msg, "resta riservato") != strings.Contains(nodes, "n1") || utf8.RuneCountInString(msg) > 400 {
 				t.Fatal(nodes, r.State, step)
 			}
+			t.Run("public-choice", func(t *testing.T) {
+				for _, key := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVPublicLinksSetting} {
+					t.Setenv(key, "true")
+				}
+				_, step := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, end)
+				text, _ := step["userMessage"].(string)
+				if strings.Contains(text, "rendere pubblici i collegamenti") != reading.HasLinked() || strings.Contains(text, "resta riservato") {
+					t.Fatal("approval guidance")
+				}
+			})
 		}
 	}
 }

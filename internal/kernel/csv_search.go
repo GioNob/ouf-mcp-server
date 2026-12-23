@@ -9,6 +9,15 @@ import (
 
 var csvVisibleHash = regexp.MustCompile("^sha256:[0-9a-f]{64}$")
 
+func validCSVLinks(raw []byte) bool {
+	var fields map[string]json.RawMessage
+	var unit string
+	var count *int64
+	return len(raw) <= 4096 && analysis.ValidEvidenceJSON(raw) && json.Unmarshal(raw, &fields) == nil && len(fields) == 2 &&
+		json.Unmarshal(fields["unit"], &unit) == nil && unit == "LINKS" &&
+		json.Unmarshal(fields["count"], &count) == nil && count != nil && *count >= 0
+}
+
 func validCSVReceipt(raw []byte, publication string) bool {
 	var fields map[string]json.RawMessage
 	var receipt struct {

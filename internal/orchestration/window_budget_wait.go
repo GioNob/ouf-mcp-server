@@ -69,6 +69,8 @@ func isPollRead(in Invocation) bool {
 		return in.OperationClass == "READ"
 	case "urban.object.search":
 		return in.OperationClass == "SEARCH" || in.OperationClass == "READ"
+	case "urban.object.related_search":
+		return in.OperationClass == "SEARCH" && selector.SourceID != "" && selector.PracticeRef != ""
 	}
 	return false
 }

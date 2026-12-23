@@ -9,6 +9,61 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
+func TestCSVLinksSwitch(t *testing.T) {
+	t.Setenv(RowModelSetting, "true")
+	t.Setenv(RowModelV2Setting, "true")
+	var baseline string
+	for _, flag := range []string{"", "false", "true"} {
+		t.Setenv(CSVPublicLinksSetting, flag)
+		m, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, err := m.Checksum()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if flag == "" {
+			baseline = sum
+		}
+		if (sum != baseline) != (flag == "true") {
+			t.Fatal("manifest switch")
+		}
+		for _, c := range m.Capabilities {
+			if c.ToolName != "urban.object.related_search" {
+				continue
+			}
+			var schema jsonschema.Schema
+			if json.Unmarshal(c.InputSchema, &schema) != nil {
+				t.Fatal("schema")
+			}
+			s, err := schema.Resolve(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := "712728fc-c3a1-4aa3-b1aa-86233a324f76"
+			args := map[string]any{"sourceId": "s", "canonicalType": "M", "practiceRef": id, "publicationRef": id + ":1:sha256:" + strings.Repeat("a", 64)}
+			if (s.Validate(args) == nil) != (flag == "true") {
+				t.Fatal("selector")
+			}
+			for k, v := range args {
+				delete(args, k)
+				if s.Validate(args) == nil {
+					t.Fatal("missing field")
+				}
+				args[k] = v
+			}
+			for k, v := range map[string]any{"limit": float64(1), "openLinksV1": true, "anchorObjectId": id} {
+				args[k] = v
+				if s.Validate(args) == nil {
+					t.Fatal("mixed selector")
+				}
+				delete(args, k)
+			}
+		}
+	}
+}
+
 func TestCSVSearchSwitch(t *testing.T) {
 	for _, on := range []string{"false", "true"} {
 		t.Setenv(RowModelSetting, "true")
@@ -108,6 +163,11 @@ func TestCSVDecisionSwitch(t *testing.T) {
 			if (s.Validate(args) == nil) != (on == "true") {
 				t.Fatal(on, s.Validate(args))
 			}
+			args["openLinksV1"] = true
+			if s.Validate(args) == nil {
+				t.Fatal("approval from chat")
+			}
+			delete(args, "openLinksV1")
 			plan := args["csvPlan"].(map[string]any)
 			for k, v := range map[string]any{"approval": true, "dataset": "urn:test:dataset", "openOrdinals": []any{0}, "accessPolicyRef": "urn:ouf:csv:access:v1"} {
 				plan[k] = v

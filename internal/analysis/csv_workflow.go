@@ -413,29 +413,29 @@ func (c Coordinator) CSVLoaded(ctx context.Context, i orchestration.Identity, pr
 }
 
 func (c Coordinator) CSVPublishedDataURL(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) string {
-	link, _ := c.CSVPublishedSummary(ctx, i, practice, source, publication, canonical)
+	link, _, _ := c.CSVPublishedSummary(ctx, i, practice, source, publication, canonical)
 	return link
 }
 
 // CSVPublishedSummary reads the private projection only for a verified UDP
 // receipt. The optional URL never enters a revision or a tool argument.
-func (c Coordinator) CSVPublishedSummary(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) (string, *int) {
+func (c Coordinator) CSVPublishedSummary(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) (string, *int, bool) {
 	var start BatchStart
 	r, err := c.csvLoaded(ctx, i, practice, source, publication, canonical, &start)
 	if err != nil {
-		return "", nil
+		return "", nil, false
 	}
 	sum, err := c.Manifest.Checksum()
 	if err != nil {
-		return "", nil
+		return "", nil, false
 	}
 	epoch, err := c.Epoch(ctx, i, start.Profile.UnitRef)
 	if err != nil {
-		return "", nil
+		return "", nil, false
 	}
 	result, err := c.csvRowRead(ctx, i, sum, epoch, start)
 	if err != nil || result.Replay {
-		return "", nil
+		return "", nil, false
 	}
 	var reply struct {
 		AnalysisID, PracticeRef, State, PublicationRef, CanonicalType string
@@ -446,14 +446,17 @@ func (c Coordinator) CSVPublishedSummary(ctx context.Context, i orchestration.Id
 		// ROW_MODEL keeps the verification state; Onboarding adds the link only once the publication is visible.
 		reply.State != "PASS" || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) ||
 		reply.PublicationRef != "" && reply.PublicationRef != publication || reply.CanonicalType != "" && reply.CanonicalType != canonical {
-		return "", nil
+		return "", nil, false
 	}
 	var link string
 	_ = json.Unmarshal(reply.PublishedDataURL, &link)
 	if reply.Version != r.OwnerVersion {
-		return link, nil
+		if manifest.CSVPublicLinksEnabled() {
+			return "", nil, false
+		}
+		return link, nil, false
 	}
-	return link, r.publicColumns()
+	return link, r.publicColumns(), manifest.CSVPublicLinksEnabled() && r.HasLinked()
 }
 
 func (c Coordinator) csvRowRead(ctx context.Context, i orchestration.Identity, sum, epoch string, s BatchStart) (orchestration.Result, error) {

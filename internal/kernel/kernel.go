@@ -566,7 +566,17 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 	if err := json.Unmarshal(c.InputSchema, &inputSchema); err != nil {
 		panic(err)
 	}
-	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema}, func(ctx context.Context, _ *mcp.CallToolRequest, input relatedSearchInput) (*mcp.CallToolResult, any, error) {
+	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema}, func(ctx context.Context, req *mcp.CallToolRequest, input relatedSearchInput) (*mcp.CallToolResult, any, error) {
+		if manifest.CSVPublicLinksEnabled() {
+			raw := req.Params.Arguments
+			var fields map[string]json.RawMessage
+			if !analysis.ValidEvidenceJSON(raw) || json.Unmarshal(raw, &fields) != nil {
+				return errorResult("INVALID_TOOL_ARGUMENTS", false), nil, nil
+			}
+			if fields["canonicalType"] != nil {
+				return invoke(ctx, c, server.manifestChecksum, raw, service, 1, 4096)
+			}
+		}
 		args, _ := json.Marshal(input)
 		return invoke(ctx, c, server.manifestChecksum, args, service, 200, 1<<20)
 	})
@@ -673,10 +683,13 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 		return errorResult("OWNER_COMMAND_ARGUMENTS_TOO_LARGE", false), nil, nil
 	}
 	authorizationCapability, resource, err := ingestionReadAuthorization(c, args, identity.TenantID)
-	if c.ToolName == "urban.object.search" && manifest.RowModelV2Enabled() {
+	csvLinks := c.ToolName == "urban.object.related_search" && manifest.CSVPublicLinksEnabled()
+	if c.ToolName == "urban.object.search" && manifest.RowModelV2Enabled() || csvLinks {
 		var selector struct{ SourceID, CanonicalType string }
 		if json.Unmarshal(args, &selector) == nil && selector.CanonicalType != "" {
 			resource = orchestration.ResourceContext{TenantID: identity.TenantID, Attributes: map[string]string{"sourceRef": selector.SourceID}}
+		} else {
+			csvLinks = false
 		}
 	}
 	if c.CapabilityID == orchestration.HandoffIssueCapability {
@@ -754,7 +767,31 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 		return governedCallErrorResult(err), nil, nil
 	}
 	if result.Replay {
+		if csvLinks {
+			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+		}
 		return replayResult(c, args, result), nil, nil
+	}
+	if csvLinks {
+		if p := result.Problem; p != nil {
+			code := "OWNER_RESULT_INVALID"
+			switch {
+			case p.Status == 400:
+				code = "INVALID_TOOL_ARGUMENTS"
+			case p.Status == 403:
+				return errorResult("NOT_AUTHORIZED", false), nil, nil
+			case p.Status == 404:
+				code = "CSV_GENERATION_NOT_VISIBLE"
+			case p.Status == 409:
+				code = "CSV_GENERATION_CHANGED"
+			case p.Status >= 500 && p.Status < 600:
+				code = "OWNER_REQUEST_FAILED"
+			}
+			return ownerProblemAt(&orchestration.Problem{Status: p.Status, Code: code, RetryAfter: p.RetryAfter}, nil, result.Observation.At), nil, nil
+		}
+		if !validCSVLinks(result.Body) {
+			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+		}
 	}
 	if c.CapabilityID == "ouf.managed-source.onboarding.review.prepare" && len(result.Body) != 0 {
 		var reply struct{ RowModelBinding json.RawMessage }
