@@ -173,3 +173,62 @@ func TestStoreFaultWaitsOnEveryOwnerRoute(t *testing.T) {
 		}
 	}
 }
+
+// A collection that a previous version stopped on an unnamed fault goes on by
+// itself. A database fault during it is a wait, and the next step resumes.
+func TestTermsStoppedByAFaultGoOn(t *testing.T) {
+	t.Setenv("OUF_ANALYSIS_CSV_MISSING_TERMS_ENABLED", "true")
+	d, items, snap, i, ctx := interactiveCSV(t)
+	i.Scopes = append(i.Scopes, csvRead, "ouf.semantic.proposal.read", "ouf.semantic.approval.request", "ouf.semantic.review.prepare")
+	d.Start.Authority = BatchAuthorityBinding(i)
+	sum, _ := snap.Checksum()
+	p := d.Start.CSV.Pin
+	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
+	bridge.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if req.RowOperation == orchestration.RowPin {
+			return liveResponse(p), nil
+		}
+		return liveResponse(csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "profileHash": p.ProfileHash, "version": 1, "lockVersion": 1, "revision": 0, "state": "PINNED", "next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}), nil
+	}
+	d.Start.Epoch = decisionEpoch(bridge.decision)
+	ledger := &faultyLedger{tableAdoptionBridge: bridge}
+	store := &liveStore{draft: d, items: items}
+	c := Coordinator{Manifest: snap, Store: store, Service: &orchestration.Service{Auth: bridge, Admission: ledger, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
+	step := func() CSVRevision {
+		t.Helper()
+		store.restart(t)
+		store.draft.Terms.Due = time.Time{}
+		r, err := c.csvTermsStep(ctx, i, sum, store.draft, items, *store.draft.Terms, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, reason := range []string{unnamedCode, orchestration.AttemptBudgetCode} {
+		store.draft.Terms = &CSVTerms{Stage: "HELD", StoppedAt: "ASSESS", Reason: reason, Started: time.Now().UTC().Add(-30 * time.Hour), Attempts: MaxRetryAttempts, Pin: &p, Command: CSVCommand{CommandKey: uuid.NewString()}}
+		r := step()
+		if reason != unnamedCode {
+			if r.State != "HELD" {
+				t.Fatal("another cause opened again", r.State)
+			}
+			continue
+		}
+		if r.Terms.Stage != "PIN" || !r.Terms.ServiceWait {
+			t.Fatal(r.Terms.Stage, r.Terms.Reason)
+		}
+		ledger.reserve = sqlFault("57P03")
+		var last time.Duration
+		for range 4 {
+			r = step()
+			if wait := time.Until(r.Due); r.State == "HELD" || !r.Terms.Waiting() || wait <= last {
+				t.Fatal(r.State, r.Terms.Reason, last, wait)
+			} else {
+				last = wait
+			}
+		}
+		ledger.reserve = nil
+		if r = step(); r.Terms.Stage != "ASSESS" || !r.Due.IsZero() {
+			t.Fatal("the database is back", r.Terms.Stage, r.Terms.Reason)
+		}
+	}
+}

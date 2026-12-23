@@ -205,7 +205,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	}
 	if r.State == "CSV_TERMS" && r.Terms != nil {
 		step := e.csvTermsNext(id, r, end)
-		if len(r.Terms.Provisional) > 0 && !r.Terms.Waiting() && step["action"] != "WAIT_FOR_HUMAN" && step["action"] != "BLOCKED" {
+		if len(r.Terms.Provisional) > 0 && !(r.Terms.Waiting() && !r.Due.IsZero()) && step["action"] != "WAIT_FOR_HUMAN" && step["action"] != "BLOCKED" {
 			step["userMessage"] = meaningPreparation
 		}
 		return "TERMS", step

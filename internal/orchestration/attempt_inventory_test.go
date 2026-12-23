@@ -719,7 +719,7 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.BatchReviewNext": `Decision*2 Issue*2`,
 
 	// CSV continuations and explicit choices | TestCSVStartWithoutEnvironmentAndLostCreate/path
-	"nextstep.Engine.CSVNext":              `"notBefore" BatchStatusNext CSVRevision Decision Due*3 Issue TableDraft`,
+	"nextstep.Engine.CSVNext":              `"notBefore" BatchStatusNext CSVRevision Decision Due*4 Issue TableDraft`,
 	"nextstep.Engine.CSVOpening":           `"notBefore" Action Decision Due`,
 	"nextstep.Engine.CSVPlanKey":           `TableDraft`,
 	"nextstep.Engine.CSVKeyDecision":       `CSVKeyPropertyError`,
