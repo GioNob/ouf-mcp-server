@@ -343,7 +343,7 @@ func (r CSVReading) unkeyed(src csvSource, items []TableReviewItem) ([]CSVColumn
 					return nil, nil
 				}
 				col := src.Observed.Columns[items[n].Name]
-				refs = append(refs, CSVColumnRef{n, items[n].Name})
+				refs = append(refs, CSVColumnRef{Ordinal: n, Name: items[n].Name})
 				unusable = unusable || r.Fields[items[n].Name].Target != nil || items[n].Disposition.Kind == "EXCLUDE"
 				missing = missing || col.NullCount != 0
 				unique = unique || col.DistinctCount == src.Observed.RowCount

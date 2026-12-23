@@ -400,3 +400,40 @@ func TestCSVConfirmedWait(t *testing.T) {
 		t.Error("only a confirmed load is waiting")
 	}
 }
+
+func TestCSV265Exhausted(t *testing.T) {
+	e := csvTestEngine(t)
+	items := []analysis.TableReviewItem{{Name: "a"}, {Name: "b", Ordinal: 1}}
+	for n := range items {
+		items[n].Disposition = analysis.TableDisposition{Kind: "PUBLISHED", Publication: &analysis.PublishedMatch{SemanticID: "urn:p"}}
+		items[n].Search.Reformulations = analysis.MaxColumnReformulations
+	}
+	d := analysis.TableDraft{Items: []analysis.TableItem{{Name: "b", Ordinal: 1, Disposition: items[1].Disposition}}}
+	d.FilterCSVProperties(items, nil)
+	step := e.CSVKeyDecision(analysis.CSVCommand{AnalysisID: strings.Repeat("a", 64), ExpectedRevision: 3}, &analysis.CSVKeyPropertyError{Cause: analysis.ErrCSVPropertyRepeated, ReviewID: uuid.NewString(), Repeated: d.CSVRepeated, ClassSearch: true}, false)
+	opts := step["alternatives"].([]Object)
+	if len(opts) != 1 || opts[0]["arguments"].(Object)["decisions"].([]Object)[0]["action"] != "EXCLUDE" {
+		t.Fatal(step)
+	}
+	change := opts[0]["arguments"].(Object)["decisions"].([]Object)[0]
+	n := change["ordinal"].(int)
+	items[n].Disposition = analysis.TableDisposition{Kind: change["action"].(string), Reason: change["reason"].(string)}
+	d = analysis.TableDraft{Items: []analysis.TableItem{{Name: items[n].Name, Ordinal: n, Disposition: items[n].Disposition}}}
+	d.FilterCSVProperties(items, nil)
+	if d.CSVRepeated != nil || items[n].Disposition.Reason == "" {
+		t.Fatal("exclusion did not resolve conflict")
+	}
+}
+
+func TestCSV265Wait(t *testing.T) {
+	e := csvTestEngine(t)
+	now := time.Now()
+	e.Now, e.Binding, e.PollIntervalSeconds = func() time.Time { return now }, []byte("person"), 5
+	e.Signer, _ = NewSigner(make([]byte, 32))
+	r := analysis.CSVRevision{State: analysis.CSVPrepared, Reasons: []string{orchestration.ErrCSVConfiguration.Error()}, Due: now.Add(time.Minute)}
+	station, next := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, now.Add(time.Hour))
+	msg := fmt.Sprint(next["userMessage"])
+	if station != "VERIFY" || next["action"] != "POLL" || !strings.Contains(msg, "gestisce il servizio") || !strings.Contains(msg, "da sola") {
+		t.Fatal(next)
+	}
+}

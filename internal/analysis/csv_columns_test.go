@@ -313,7 +313,7 @@ func TestCSVPlanWideProperty(t *testing.T) {
 		t.Error("offered occupied property")
 	}
 	leaves := []csvObject{{"action": "INCLUDE", "target": csvObject{"node": "record", "propertyIri": "urn:p"}}, {"action": "INCLUDE", "target": csvObject{"node": "other", "propertyIri": "urn:p"}}}
-	if !errors.Is(repeatedProperty(items, leaves), ErrCSVPropertyRepeated) {
+	if !errors.Is(r.repeatedProperty(items, leaves), ErrCSVPropertyRepeated) {
 		t.Error("accepted duplicate across nodes")
 	}
 	if CSVRejection(orchestration.RowPropose, 422, "CSV_NATIVE_PROPERTY") == nil {
@@ -337,7 +337,7 @@ func TestCSVPlanWideProperty(t *testing.T) {
 			r.Fields["a"] = CSVField{Target: raw}
 			items[0].Disposition.Kind = "PUBLISHED"
 		}
-		if repeatedProperty(items, leaves) != nil || r.repeats(items, items[1], "urn:p") {
+		if r.repeatedProperty(items, leaves) != nil || r.repeats(items, items[1], "urn:p") {
 			t.Fatal(action)
 		}
 	}

@@ -590,6 +590,11 @@ func (j *CSVTerms) assess(ctx context.Context, w BatchWorker, i orchestration.Id
 	}
 	pub.PublicationSetID = b.Pin.Catalog.PublicationSetID
 	in := old.AssessmentInput(d.AnalysisID, j.AssessmentRevision, item.Ordinal)
+	// The constructor belongs to the group. Semantic assesses the individual
+	// source field and the full path, just as for an explicit CSV constructor.
+	if item.Disposition.Kind == "GROUP" {
+		in.Target.Transform = TableTransform{ID: "IDENTITY", Version: 1, Args: json.RawMessage(`{}`)}
+	}
 	path, err := j.path(item, nil)
 	if err != nil {
 		return zero, false, err
