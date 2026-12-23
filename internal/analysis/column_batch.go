@@ -145,7 +145,8 @@ func (h columnHit) valid(depth int) bool {
 		return false
 	}
 	for _, word := range strings.Fields(h.Label) {
-		if columnIRI(strings.Trim(word, "()<>«»")) || columnReasons[word] != "" {
+		id := strings.ToLower(strings.Trim(word, "()<>«»"))
+		if strings.Contains(id, "://") || strings.HasPrefix(id, "urn:") || columnReasons[word] != "" {
 			return false
 		}
 	}
