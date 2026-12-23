@@ -239,12 +239,13 @@ func TestCSVPrivatePin(t *testing.T) {
 		}
 		if route := expectedRoute.Load().(string); route != "" {
 			if route == "/api/internal/v1/onboarding/managed-file-mcp/create" || r.Header.Get("X-Correlation-ID") == "exchange" {
-				if len(r.Header.Values("Idempotency-Key")) != 0 {
+				// The ordinary receipt lookup requires the key. The exchange routes refuse it.
+				if (len(r.Header.Values("Idempotency-Key")) != 0) != strings.HasSuffix(route, "/reconcile") {
 					t.Error("unexpected HTTP key")
 				}
 				var wire orchestration.GatewayRequest
 				want := "local"
-				if strings.HasSuffix(route, "/read") || strings.HasSuffix(route, "/reconcile") {
+				if strings.HasSuffix(route, "/read") {
 					want = ""
 				}
 				if json.NewDecoder(r.Body).Decode(&wire) != nil || wire.IdempotencyKey != want || !bytes.Contains(wire.Arguments, []byte("a&b")) {
