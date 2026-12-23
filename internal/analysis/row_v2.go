@@ -263,7 +263,7 @@ func (m *RowModel) validateV2(doc map[string]any) error {
 			}
 		}
 		if c, ok := l["codelist"].(map[string]any); ok {
-			if c["contract"] == codelistv2.Proposal {
+			if automaticProposal(c["contract"]) {
 				raw, _ := json.Marshal(c)
 				p, deps, ok := codelistv2.ReadProposal(raw)
 				if !manifest.CodelistV2Enabled() || !ok || doc["result"] != nil || !text || p.Field != f || p.Target.Node != leaf.Target["node"] || p.Target.PropertyIri != leaf.Target["propertyIri"] || l["valueMapRef"] != nil || !slices.Equal(deps, leaf.DependsOn) {

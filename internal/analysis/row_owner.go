@@ -129,7 +129,7 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 	}
 	if p := r.Problem; p != nil {
 		if exchange && op == orchestration.RowProject && p.Status == 422 {
-			refusal, err := abstention(r.Body, apiFields(start.Row.CodelistProposals, nil), apiV2(start.Row.CodelistProposals))
+			refusal, err := abstention(r.Body, apiFields(start.Row.CodelistProposals, nil), apiV2(start.Row.CodelistProposals), apiV3(start.Row.CodelistProposals))
 			if err != nil {
 				return zero, err
 			}

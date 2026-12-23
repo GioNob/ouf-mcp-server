@@ -17,6 +17,9 @@ import (
 const vocabularyPending = "Copertura del vocabolario da verificare."
 
 func chatSummary(s analysis.CodelistSummary) any {
+	if s.V3() {
+		return nextstep.Object{"field": s.Field, "status": s.Status, "rows": s.ThreeClasses.Rows, "distinct": s.ThreeClasses.Distinct, "explanation": s.VocabularyMessage()}
+	}
 	if !s.V2() {
 		return s
 	}
@@ -759,7 +762,7 @@ func projectChatPage(value any, freshDetail bool) {
 			obj["status"] = "unresolved"
 			return
 		}
-		if obj["contract"] == "ouf.codelist.proposal.v2" || obj["contract"] == "ouf.codelist.summary.v2" {
+		if manifest.CodelistV3Enabled() && (obj["contract"] == "ouf.codelist.proposal.v3" || obj["contract"] == "ouf.codelist.summary.v3") || obj["contract"] == "ouf.codelist.proposal.v2" || obj["contract"] == "ouf.codelist.summary.v2" {
 			clear(obj)
 			return
 		}

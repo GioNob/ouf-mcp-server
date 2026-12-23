@@ -92,7 +92,7 @@ func (start BatchStart) checkRowSelection(tenant string) error {
 	pinned := start.FileContracts
 	if start.Row != nil {
 		pinned = start.Row.Contracts
-		if apiV2(start.Row.CodelistProposals) && !manifest.CodelistV2Enabled() {
+		if apiV3(start.Row.CodelistProposals) && !manifest.CodelistV3Enabled() || apiV2(start.Row.CodelistProposals) && !manifest.CodelistV2Enabled() {
 			return ErrProfile
 		}
 		if len(start.Row.CodelistProposals) > 0 && (!manifest.CodelistEnabled() || pinned != rowV2Contracts()) {

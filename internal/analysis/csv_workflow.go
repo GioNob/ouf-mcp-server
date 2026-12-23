@@ -1226,7 +1226,7 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 		if _, ok := closedFields(catalog, "hash", "version", "publicationSetId"); !ok {
 			return ErrProfile
 		}
-		return r.verifySummaries(body, reply, known, b.Pin.CodelistV2())
+		return r.verifySummaries(body, reply, known, b.Pin)
 	}
 	m, err := parseBoundedRowModel(reply.Model, reply.VerifiedCatalog, rowV2, 2<<20)
 	if err != nil || m.AnalysisID != b.ModelID || m.Tenant != b.Pin.Tenant || m.Revision != r.Revision || m.Result.Binding.BasisHash != r.BasisHash || m.Result.Binding.ProfileHash != b.Pin.ProfileHash || !r.transition(m.Result.Status) {
@@ -1684,7 +1684,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			if e != nil {
 				return rev, e
 			}
-			refusal, e := abstention(result.Body, known, s.CSV.Pin.CodelistV2())
+			refusal, e := abstention(result.Body, known, s.CSV.Pin.CodelistV2(), s.CSV.Pin.CodelistV3())
 			if e != nil {
 				return rev, e
 			}

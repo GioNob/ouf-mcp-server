@@ -7,10 +7,28 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/codelistv2"
 )
 
-func (s CodelistSummary) V2() bool { return s.Contract == codelistv2.Contract }
+func (s CodelistSummary) V3() bool { return s.Contract == codelistv2.ContractV3 }
+func (s CodelistSummary) V2() bool { return s.V3() || s.Contract == codelistv2.Contract }
 
 // Text is built from checked counts and closed codes, never owner prose.
 func (s CodelistSummary) VocabularyMessage() string {
+	if s.V3() {
+		v := s.ThreeClasses
+		counts := func(label string, c codelistv2.CountsV3) string {
+			word := func(n int64, one, many string) string {
+				if n == 1 {
+					return one
+				}
+				return many
+			}
+			return fmt.Sprintf("%s (%d) — %d %s, %d non %s nell’elenco, %d da decidere, %d %s.", label, c.Total, c.Positive, word(c.Positive, "riconosciuto", "riconosciuti"), c.Negative, word(c.Negative, "presente", "presenti"), c.Doubt, c.Missing, word(c.Missing, "mancante", "mancanti"))
+		}
+		prefix := ""
+		if v.Status == "ABSTAINED" || v.Status == "UNVERIFIED" {
+			prefix = "Non ho potuto verificare il collegamento. "
+		}
+		return prefix + counts("Righe per esito dei valori", v.Rows) + " " + counts("Valori distinti", v.Distinct) + " I valori da decidere non bloccano il caricamento. I valori non sono visibili in chat."
+	}
 	if !s.V2() {
 		return ""
 	}

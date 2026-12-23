@@ -74,8 +74,13 @@ func (pin CSVPin) HasColumnAccess() bool {
 
 var generationIRI = regexp.MustCompile("^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^\x60]+$")
 
+func (pin CSVPin) CodelistV3() bool {
+	return manifest.CodelistV3Enabled() && slices.Equal(pin.Extensions, []string{"ouf.codelist.v3"})
+}
+
+// CodelistV2 reports use of the shared automatic exchange (v2 or v3).
 func (pin CSVPin) CodelistV2() bool {
-	return manifest.CodelistV2Enabled() && slices.Equal(pin.Extensions, []string{"ouf.codelist.v2"})
+	return pin.CodelistV3() || manifest.CodelistV2Enabled() && slices.Equal(pin.Extensions, []string{"ouf.codelist.v2"})
 }
 
 func (pin CSVPin) reduced() bool {

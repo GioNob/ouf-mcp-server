@@ -145,7 +145,7 @@ func structuralBasis(doc csvObject) csvObject {
 	for _, raw := range plan["leaves"].([]any) {
 		leaf := raw.(csvObject)
 		c, _ := leaf["codelist"].(csvObject)
-		if c["contract"] != proposalContract && c["contract"] != codelistv2.Proposal {
+		if c["contract"] != proposalContract && !automaticProposal(c["contract"]) {
 			continue
 		}
 
@@ -163,12 +163,13 @@ type Coverage struct {
 	Ambiguous int64 `json:"ambiguous"`
 }
 type CodelistSummary struct {
-	Aggregate codelistv2.Summary `json:"aggregate,omitzero"`
-	Contract  string             `json:"contract"`
-	Field     string             `json:"field"`
-	Status    string             `json:"status"`
-	Distinct  Coverage           `json:"distinct"`
-	Rows      struct {
+	ThreeClasses codelistv2.SummaryV3 `json:"threeClasses,omitzero"`
+	Aggregate    codelistv2.Summary   `json:"aggregate,omitzero"`
+	Contract     string               `json:"contract"`
+	Field        string               `json:"field"`
+	Status       string               `json:"status"`
+	Distinct     Coverage             `json:"distinct"`
+	Rows         struct {
 		Coverage
 		Missing int64 `json:"missing"`
 	} `json:"rows"`
@@ -176,6 +177,14 @@ type CodelistSummary struct {
 
 func parseSummary(raw json.RawMessage, known map[string]bool) (CodelistSummary, error) {
 	var s CodelistSummary
+	if manifest.CodelistV3Enabled() && previewObject(raw)["contract"] == codelistv2.ContractV3 {
+		v, ok := codelistv2.ParseV3(raw)
+		if !ok || !known[v.Field] {
+			return s, ErrProfile
+		}
+		s.Contract, s.Field, s.Status, s.ThreeClasses = v.Contract, v.Field, v.Status, v
+		return s, nil
+	}
 	if manifest.CodelistV2Enabled() && previewObject(raw)["contract"] == codelistv2.Contract {
 		v, ok := codelistv2.Parse(raw)
 		if !ok || !known[v.Field] {
@@ -214,7 +223,7 @@ func (r CSVRevision) proposedFields() map[string]bool {
 	known := map[string]bool{}
 	if json.Unmarshal(r.Basis, &basis) == nil {
 		for _, l := range basis.Plan.Leaves {
-			if l.Codelist.Contract == proposalContract || l.Codelist.Contract == codelistv2.Proposal {
+			if l.Codelist.Contract == proposalContract || automaticProposal(l.Codelist.Contract) {
 				known[l.Field] = true
 			}
 		}
@@ -237,7 +246,7 @@ func (r CSVRevision) hasV2Proposal() bool {
 		return false
 	}
 	for _, l := range basis.Plan.Leaves {
-		if l.Codelist.Contract == codelistv2.Proposal {
+		if automaticProposal(l.Codelist.Contract) {
 			return true
 		}
 	}
@@ -293,7 +302,7 @@ func (r CSVRevision) boundProposals(b *CSVBinding) (map[string]bool, error) {
 			return nil, ErrProfile
 		}
 		contract := previewObject(l.Codelist)["contract"]
-		if contract == codelistv2.Proposal {
+		if automaticProposal(contract) {
 			if !b.Pin.CodelistV2() || fields[l.Field] || l.Reader != "VALUE_MAP_V2" || l.Action != "INCLUDE" || l.Target.Role != "CONCEPT" || !b.savedV2(l.Codelist, l.Field, l.Target.Node, l.Target.PropertyIri, l.DependsOn) {
 				return nil, ErrProfile
 			}
@@ -329,7 +338,9 @@ func (r CSVRevision) ValidateSummaries(b *CSVBinding) error {
 	}
 	for _, s := range r.CodelistSummaries {
 		raw, _ := json.Marshal(s)
-		if b.Pin.CodelistV2() {
+		if b.Pin.CodelistV3() {
+			raw, _ = json.Marshal(s.ThreeClasses)
+		} else if b.Pin.CodelistV2() {
 			raw, _ = json.Marshal(s.Aggregate)
 		}
 		if parsed, err := parseSummary(raw, known); err != nil || parsed != s {
@@ -342,7 +353,7 @@ func (r CSVRevision) ValidateSummaries(b *CSVBinding) error {
 
 // A protected model is never required in the chat-facing verification reply.
 // Bind the aggregate attestation to the same immutable proposal and catalog.
-func (r *CSVRevision) verifySummaries(body []byte, reply rowReadReply, known map[string]bool, v2 bool) error {
+func (r *CSVRevision) verifySummaries(body []byte, reply rowReadReply, known map[string]bool, pin CSVPin) error {
 	var wire struct {
 		BasisHash         string
 		Revision          int64
@@ -351,7 +362,7 @@ func (r *CSVRevision) verifySummaries(body []byte, reply rowReadReply, known map
 	if json.Unmarshal(body, &wire) != nil || wire.BasisHash != r.BasisHash || wire.Revision != r.Revision || len(reply.Model) != 0 || len(wire.CodelistSummaries) != len(known) {
 		return ErrProfile
 	}
-	summaries, blocked, err := decodeSummaries(wire.CodelistSummaries, known, v2)
+	summaries, blocked, err := decodeSummaries(wire.CodelistSummaries, known, pin.CodelistV2(), pin.CodelistV3())
 	if err != nil {
 		return err
 	}

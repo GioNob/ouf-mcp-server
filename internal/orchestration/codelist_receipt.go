@@ -53,21 +53,32 @@ func aggregateReceipt(raw, args []byte) []byte {
 	}
 	summary := body.CodelistSummaries[0]
 	proposal := "ouf.codelist.proposal.v1"
-	if summary["contract"] == codelistv2.Contract && manifest.CodelistV2Enabled() {
+	v3 := manifest.CodelistV3Enabled() && summary["contract"] == codelistv2.ContractV3
+	if v3 || summary["contract"] == codelistv2.Contract && manifest.CodelistV2Enabled() {
 		var original struct{ CodelistSummaries []json.RawMessage }
 		if json.Unmarshal(raw, &original) != nil || len(original.CodelistSummaries) != 1 {
 			return nil
 		}
-		s, ok := codelistv2.Parse(original.CodelistSummaries[0])
-		if !ok || (s.Status != "ABSTAINED" && s.Status != "UNVERIFIED") {
-			return nil
+		var clean []byte
+		if v3 {
+			s, ok := codelistv2.ParseV3(original.CodelistSummaries[0])
+			if !ok || (s.Status != "ABSTAINED" && s.Status != "UNVERIFIED") {
+				return nil
+			}
+			clean, _ = json.Marshal(s)
+			proposal = codelistv2.ProposalV3
+		} else {
+			s, ok := codelistv2.Parse(original.CodelistSummaries[0])
+			if !ok || (s.Status != "ABSTAINED" && s.Status != "UNVERIFIED") {
+				return nil
+			}
+			clean, _ = json.Marshal(s)
+			proposal = codelistv2.Proposal
 		}
-		clean, _ := json.Marshal(s)
 		body.CodelistSummaries[0] = nil
 		if json.Unmarshal(clean, &body.CodelistSummaries[0]) != nil {
 			return nil
 		}
-		proposal = codelistv2.Proposal
 	} else {
 		schema, err := manifest.CodelistSummarySchema()
 		if len(raw) > 65536 || err != nil || schema.Validate(summary) != nil {

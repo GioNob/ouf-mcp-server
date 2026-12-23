@@ -41,8 +41,16 @@ func (c Coordinator) pinAPIProposals(ctx context.Context, i orchestration.Identi
 	return nil
 }
 
+func automaticProposal(contract any) bool {
+	return contract == codelistv2.Proposal || manifest.CodelistV3Enabled() && contract == codelistv2.ProposalV3
+}
+
+func apiV3(proposals []json.RawMessage) bool {
+	return len(proposals) > 0 && previewObject(proposals[0])["contract"] == codelistv2.ProposalV3
+}
+
 func apiV2(proposals []json.RawMessage) bool {
-	return len(proposals) > 0 && previewObject(proposals[0])["contract"] == codelistv2.Proposal
+	return len(proposals) > 0 && automaticProposal(previewObject(proposals[0])["contract"])
 }
 
 func apiFields(proposals []json.RawMessage, fields map[string]bool) map[string]bool {
@@ -51,7 +59,7 @@ func apiFields(proposals []json.RawMessage, fields map[string]bool) map[string]b
 	for _, raw := range proposals {
 		if v2 {
 			doc, deps, ok := codelistv2.ReadProposal(raw)
-			if !manifest.CodelistV2Enabled() || !ok || known[doc.Field] || fields != nil && !fields[doc.Field] {
+			if !manifest.CodelistV2Enabled() || !ok || doc.Contract != previewObject(proposals[0])["contract"] || known[doc.Field] || fields != nil && !fields[doc.Field] {
 				return nil
 			}
 			for _, dep := range deps {
@@ -127,7 +135,7 @@ func (p *RowProgress) readSummaries(body []byte, reply rowReadReply) error {
 		return ErrProfile
 	}
 	known := apiFields(p.CodelistProposals, nil)
-	summaries, blocked, err := decodeSummaries(wire.CodelistSummaries, known, apiV2(p.CodelistProposals))
+	summaries, blocked, err := decodeSummaries(wire.CodelistSummaries, known, apiV2(p.CodelistProposals), apiV3(p.CodelistProposals))
 	if err != nil || blocked {
 		return ErrProfile
 	}
@@ -171,7 +179,7 @@ func decodeSummaries(raw []json.RawMessage, known map[string]bool, v2 ...bool) (
 	blocked := false
 	for _, item := range raw {
 		s, err := parseSummary(item, known)
-		if err != nil || s.V2() != (len(v2) > 0 && v2[0]) {
+		if err != nil || !s.matchesProfile(v2) {
 			return nil, false, ErrProfile
 		}
 		delete(known, s.Field)
@@ -200,8 +208,12 @@ func abstention(raw []byte, known map[string]bool, v2 ...bool) (*CodelistAbstent
 		return nil, ErrProfile
 	}
 	s, err := parseSummary(wire.CodelistSummaries[0], known)
-	if err != nil || s.V2() != (len(v2) > 0 && v2[0]) || s.Status == "VERIFIED" || s.Status == "VERIFIED_PARTIAL" {
+	if err != nil || !s.matchesProfile(v2) || s.Status == "VERIFIED" || s.Status == "VERIFIED_PARTIAL" {
 		return nil, ErrProfile
 	}
 	return &CodelistAbstention{s}, nil
+}
+
+func (s CodelistSummary) matchesProfile(flags []bool) bool {
+	return s.V2() == (len(flags) > 0 && flags[0]) && s.V3() == (len(flags) > 1 && flags[1])
 }

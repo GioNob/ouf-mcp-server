@@ -119,7 +119,7 @@ func (b CSVBinding) vocabularyV2(item TableReviewItem, r CSVReading, snapshotDat
 		p.DependsOn = append(p.DependsOn, v.DateField)
 	}
 	raw, err := json.Marshal(csvObject{
-		"contract": codelistv2.Proposal, "field": p.Field,
+		"contract": b.Pin.proposalContract(), "field": p.Field,
 		"target":   csvObject{"node": p.Node, "propertyIri": p.PropertyIri, "rangeIri": p.RangeIri, "schemeIri": p.SchemeIri, "level": nil, "branchIri": nil},
 		"validity": validity, "labelPolicy": csvObject{"languages": []any{"it", nil}, "kinds": []string{"PREF"}},
 		"fields": fields, "ignoreEmpty": []string{},
@@ -130,7 +130,7 @@ func (b CSVBinding) vocabularyV2(item TableReviewItem, r CSVReading, snapshotDat
 // Revalidate the closed proposal, selector and dependencies on restart.
 func (b CSVBinding) savedV2(raw json.RawMessage, field, node, property string, deps []string) bool {
 	doc, needed, ok := codelistv2.ReadProposal(raw)
-	if !ok || doc.Field != field || doc.Target.Node != node || doc.Target.PropertyIri != property || !slices.Equal(deps, needed) {
+	if !ok || doc.Contract != b.Pin.proposalContract() || doc.Field != field || doc.Target.Node != node || doc.Target.PropertyIri != property || !slices.Equal(deps, needed) {
 		return false
 	}
 	header := b.snapshot().Projection.Header
@@ -140,4 +140,14 @@ func (b CSVBinding) savedV2(raw json.RawMessage, field, node, property string, d
 		}
 	}
 	return true
+}
+
+func (pin CSVPin) proposalContract() string {
+	if pin.CodelistV3() {
+		return codelistv2.ProposalV3
+	}
+	if pin.CodelistV2() {
+		return codelistv2.Proposal
+	}
+	return proposalContract
 }

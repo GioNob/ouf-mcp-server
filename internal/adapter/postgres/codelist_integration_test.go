@@ -21,6 +21,11 @@ func TestCodelistV2AbstentionReplay336(t *testing.T) {
 	testCodelistReplay(t, []byte(`{"code":"CODELIST_ABSTAIN","next":{"action":"BLOCKED","actor":"AGENT","alternatives":[],"contract":"ouf.next-step.v1","reasonCode":"CODELIST_ABSTAIN","userMessage":"Rivedi la proposta e richiedi una nuova verifica."},"codelistSummaries":[{"contract":"ouf.codelist.summary.v2","field":"f","status":"ABSTAINED","reason":"INCOMPATIBLE","distinct":{"total":1,"matched":0,"unmatched":1,"missing":0,"ambiguous":0,"conflicting":0,"outOfPeriod":0},"rows":{"total":1,"matched":0,"unmatched":1,"missing":0,"ambiguous":0,"conflicting":0,"outOfPeriod":0},"route":"OTHER","meaning":"Collegamento al vocabolario","explanation":"Esito aggregato."}]}`))
 }
 
+func TestCodelistV3AbstentionReplay357(t *testing.T) {
+	t.Setenv(manifest.CodelistV3Setting, "true")
+	testCodelistReplay(t, []byte(`{"code":"CODELIST_ABSTAIN","next":{"action":"BLOCKED","actor":"AGENT","alternatives":[],"contract":"ouf.next-step.v1","reasonCode":"CODELIST_ABSTAIN","userMessage":"Rivedi la proposta e richiedi una nuova verifica."},"codelistSummaries":[{"contract":"ouf.codelist.summary.v3","field":"f","status":"ABSTAINED","reason":"INCOMPATIBLE","distinct":{"total":1,"positive":0,"negative":1,"doubt":0,"missing":0},"rows":{"total":1,"positive":0,"negative":1,"doubt":0,"missing":0},"route":"OTHER","meaning":"Collegamento al vocabolario","explanation":"Esito aggregato."}]}`))
+}
+
 func testCodelistReplay(t *testing.T, refusal []byte) {
 	t.Setenv(manifest.RowModelSetting, "true")
 	t.Setenv(manifest.RowModelV2Setting, "true")

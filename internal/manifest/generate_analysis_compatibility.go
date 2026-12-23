@@ -54,6 +54,7 @@ func batchChecksums(m *manifest.Snapshot) [3]string {
 }
 
 func main() {
+	os.Unsetenv(manifest.CodelistV3Setting)
 	os.Unsetenv(manifest.CodelistV2Setting)
 	os.Unsetenv(manifest.RowModelSetting)
 	os.Unsetenv(manifest.CodelistSetting)

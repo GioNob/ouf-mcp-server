@@ -74,9 +74,18 @@ func TestCodelistV2Summary336(t *testing.T) {
 }
 
 func TestCodelistV2Wait336(t *testing.T) {
+	testAutomaticWait(t, "ouf.codelist.v2", "ouf.codelist.proposal.v2")
+}
+
+func TestCodelistV3Wait357(t *testing.T) {
+	t.Setenv(manifest.CodelistV3Setting, "true")
+	testAutomaticWait(t, "ouf.codelist.v3", "ouf.codelist.proposal.v3")
+}
+
+func testAutomaticWait(t *testing.T, profile, contract string) {
 	enable336(t)
 	now := time.Now().UTC()
-	r := CSVRevision{Started: now, State: "VERIFYING", Delivery: CSVReceived, Basis: json.RawMessage(`{"plan":{"leaves":[{"codelist":{"contract":"ouf.codelist.proposal.v2"}}]}}`)}
+	r := CSVRevision{Started: now, State: "VERIFYING", Delivery: CSVReceived, Basis: json.RawMessage(`{"plan":{"leaves":[{"codelist":{"contract":"` + contract + `"}}]}}`)}
 	var opened time.Time
 	for n := 1; n <= 140; n++ {
 		prior := r
@@ -101,7 +110,7 @@ func TestCodelistV2Wait336(t *testing.T) {
 	if opened.IsZero() {
 		t.Fatal("no incident")
 	}
-	r.checkDeadline(BatchStart{CSV: &CSVBinding{Pin: CSVPin{Extensions: []string{"ouf.codelist.v2"}}}})
+	r.checkDeadline(BatchStart{CSV: &CSVBinding{Pin: CSVPin{Extensions: []string{profile}}}})
 	if r.State != "HELD" {
 		t.Fatal("absent mandate")
 	}

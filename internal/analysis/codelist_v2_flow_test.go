@@ -10,12 +10,21 @@ import (
 )
 
 func TestCodelistV2Flow336(t *testing.T) {
+	testAutomaticFlow(t, "ouf.codelist.v2", codelistv2.Proposal)
+}
+
+func TestCodelistV3Flow357(t *testing.T) {
+	t.Setenv("OUF_MCP_CODELIST_V3_ENABLED", "true")
+	testAutomaticFlow(t, "ouf.codelist.v3", codelistv2.ProposalV3)
+}
+
+func testAutomaticFlow(t *testing.T, profile, contract string) {
 	enable336(t)
 	r := cityRun(t, addressClass)
 	d, items := &r.store.draft, r.store.items
 	d.Start.CreatedAt = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	b := d.Start.CSV
-	b.Pin.Extensions = []string{"ouf.codelist.v2"}
+	b.Pin.Extensions = []string{profile}
 	for i := 1; i <= 3; i++ {
 		item := &items[i]
 		src := item.Search.Sources[0]
@@ -65,14 +74,20 @@ func TestCodelistV2Flow336(t *testing.T) {
 	leaf := previewObject(rev.Basis)["plan"].(csvObject)["leaves"].([]any)[3].(csvObject)
 	raw, _ := json.Marshal(leaf["codelist"])
 	p, deps, ok := codelistv2.ReadProposal(raw)
-	if !ok || p.Target.SchemeIri != "urn:geo:cities" || p.Validity.Date != "2026-01-01" || p.Fields[0].Field != "Comune" || p.Fields[0].Placeholders[0] != "-" || len(deps) != 1 || deps[0] != "CAP" || len(p.IgnoreEmpty) != 0 {
+	if !ok || p.Contract != contract || p.Target.SchemeIri != "urn:geo:cities" || p.Validity.Date != "2026-01-01" || p.Fields[0].Field != "Comune" || p.Fields[0].Placeholders[0] != "-" || len(deps) != 1 || deps[0] != "CAP" || len(p.IgnoreEmpty) != 0 {
 		t.Fatal("proposal shape")
+	}
+	if contract == codelistv2.ProposalV3 {
+		b.Pin.Extensions = []string{"ouf.codelist.v2"}
+		if _, err = rev.boundProposals(b); err == nil {
+			t.Fatal("mixed profile")
+		}
 	}
 	b.Pin.Extensions = []string{"ouf.codelist.v1"}
 	if _, err = rev.boundProposals(b); err == nil {
 		t.Fatal("downgrade")
 	}
-	b.Pin.Extensions = []string{"ouf.codelist.v2"}
+	b.Pin.Extensions = []string{profile}
 	r.cmd.Reading = reading
 	j := r.assess(t, r.cmd)
 	if j.Stage != "READY" {

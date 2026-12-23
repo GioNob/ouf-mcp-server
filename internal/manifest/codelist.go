@@ -13,8 +13,15 @@ import (
 const CodelistSetting = "OUF_MCP_CODELIST_V1_ENABLED"
 const CodelistV2Setting = "OUF_MCP_CODELIST_V2_ENABLED"
 
+const CodelistV3Setting = "OUF_MCP_CODELIST_V3_ENABLED"
+
+func CodelistV3Enabled() bool {
+	return RowModelV2Enabled() && strings.EqualFold(os.Getenv(CodelistV3Setting), "true")
+}
+
+// V3 also enables the v2 exchange for owners that fall back at OPEN.
 func CodelistV2Enabled() bool {
-	return RowModelV2Enabled() && strings.EqualFold(os.Getenv(CodelistV2Setting), "true")
+	return CodelistV3Enabled() || RowModelV2Enabled() && strings.EqualFold(os.Getenv(CodelistV2Setting), "true")
 }
 
 func CodelistEnabled() bool {

@@ -3,6 +3,7 @@ package codelistv2
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -328,13 +329,21 @@ const proposalSchema = `{
   }
 }`
 
-var schema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
-	var s jsonschema.Schema
-	if err := json.Unmarshal([]byte(proposalSchema), &s); err != nil {
-		return nil, err
-	}
-	return s.Resolve(nil)
-})
+const ProposalV3 = "ouf.codelist.proposal.v3"
+
+// The v3 projection shares all proposal constraints except the discriminator.
+var schema = resolveProposal(proposalSchema)
+var schemaV3 = resolveProposal(strings.Replace(proposalSchema, Proposal, ProposalV3, 1))
+
+func resolveProposal(raw string) func() (*jsonschema.Resolved, error) {
+	return sync.OnceValues(func() (*jsonschema.Resolved, error) {
+		var s jsonschema.Schema
+		if err := json.Unmarshal([]byte(raw), &s); err != nil {
+			return nil, err
+		}
+		return s.Resolve(nil)
+	})
+}
 
 type Document struct {
 	Contract, Field string
@@ -351,8 +360,15 @@ type Document struct {
 func ReadProposal(raw []byte) (Document, []string, bool) {
 	var d Document
 	var obj map[string]any
-	s, err := schema()
-	if err != nil || !strictjson.Valid(raw) || json.Unmarshal(raw, &obj) != nil || s.Validate(obj) != nil || json.Unmarshal(raw, &d) != nil || d.Target.Node == "dataset" || d.Fields[0].Field != d.Field {
+	if !strictjson.Valid(raw) || json.Unmarshal(raw, &obj) != nil {
+		return d, nil, false
+	}
+	resolve := schema
+	if obj["contract"] == ProposalV3 {
+		resolve = schemaV3
+	}
+	s, err := resolve()
+	if err != nil || s.Validate(obj) != nil || json.Unmarshal(raw, &d) != nil || d.Target.Node == "dataset" || d.Fields[0].Field != d.Field {
 		return d, nil, false
 	}
 	seen := map[string]bool{}
