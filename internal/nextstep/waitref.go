@@ -376,7 +376,8 @@ func (s *Signer) sealWait(ref WaitRef, binding []byte, stable bool) (string, err
 				return "", err
 			}
 		}
-		ref.Args, ref.ArgsHash = nil, ""
+		_, ref.Args = ref.selector()
+		ref.ArgsHash = ""
 	}
 	body, err := json.Marshal(ref)
 	if err != nil {
@@ -444,6 +445,9 @@ func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time,
 		ref.Resource = Resource(obs)
 	}
 	token, err := s.sealWait(ref, binding, stable)
+	if errors.Is(err, ErrPrivateInput) {
+		return ref.RecoverPrivate(Engine{Signer: s, Binding: binding})
+	}
 	if err != nil && s != nil && len(binding) != 0 && !PrivateArguments(args) {
 		ref.ArgsHash, ref.Args = argumentDigest(args), nil
 		token, err = s.sealWait(ref, binding, stable)
@@ -471,6 +475,9 @@ func (s *Signer) Postpone(binding []byte, ref WaitRef, due, expiry time.Time) Ob
 		ref.Args = nil
 	}
 	token, err := s.seal(ref, binding)
+	if errors.Is(err, ErrPrivateInput) {
+		return ref.RecoverPrivate(Engine{Signer: s, Binding: binding})
+	}
 	if err != nil {
 		return ManualBlock("WAIT_REFERENCE_LIMIT", "Verifica la finestra di ammissione.", "OPERATOR")
 	}
@@ -610,7 +617,11 @@ func (r WaitRef) Refresh(e Engine, obs Object) Object {
 func (r WaitRef) ResumeCommand(e Engine) Object {
 	args := r.Args
 	if r.InputID != "" {
-		args = Object{"resumeRef": r.InputID}
+		token, err := e.Signer.seal(r, privateBinding(r.Read, e.Binding))
+		if err != nil {
+			return r.RecoverPrivate(e)
+		}
+		args = Object{"resumeRef": token}
 	}
 	next := e.ownerCall(r.Reason, r.Read, args, Object{"notBefore": r.NotBefore})
 	if next["action"] == "CALL_TOOL" {
@@ -620,6 +631,14 @@ func (r WaitRef) ResumeCommand(e Engine) Object {
 }
 
 func (s *Signer) Open(token string, binding []byte) (WaitRef, error) {
+	ref, err := s.open(token, binding)
+	if err == nil && ref.InputID != "" {
+		err = s.restore(&ref, binding, false)
+	}
+	return ref, err
+}
+
+func (s *Signer) open(token string, binding []byte) (WaitRef, error) {
 	var ref WaitRef
 	if s == nil || len(binding) == 0 || len(token) < 32 || len(token) > 1024 {
 		return ref, errors.New("invalid wait reference")
@@ -634,11 +653,6 @@ func (s *Signer) Open(token string, binding []byte) (WaitRef, error) {
 	decoder.UseNumber()
 	if err != nil || decoder.Decode(&ref) != nil {
 		return WaitRef{}, errors.New("invalid wait reference")
-	}
-	if ref.InputID != "" {
-		if err := s.restore(&ref, binding); err != nil {
-			return WaitRef{}, err
-		}
 	}
 	return ref, nil
 }

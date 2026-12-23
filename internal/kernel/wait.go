@@ -279,7 +279,11 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	var input struct{ ResumeArguments nextstep.Object }
 	decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
 	decoder.UseNumber()
-	if err != nil || decoder.Decode(&input) != nil || !ref.RestoreArgs(input.ResumeArguments) {
+	decodeErr := decoder.Decode(&input)
+	if decodeErr == nil && err == nextstep.ErrPrivateInput && manifest.CodelistEnabled() && input.ResumeArguments == nil {
+		return waitResult(false, nil, ref.RecoverPrivate(s.engine(ctx)))
+	}
+	if err != nil || decodeErr != nil || !ref.RestoreArgs(input.ResumeArguments) {
 		return errorResult("WAIT_REFERENCE_INVALID", false)
 	}
 	t, ok := s.tools[ref.Read]
@@ -324,6 +328,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	}
 	requestCtx := ctx
 	expired := func(last nextstep.Object) *mcp.CallToolResult {
+		if ref.InputID != "" && manifest.CodelistEnabled() {
+			return waitResult(false, nil, ref.RecoverPrivate(s.engine(requestCtx)))
+		}
 		if csvWait && !machine {
 			return waitResult(true, last, s.engine(requestCtx).BatchPageNext(ref.Args, false))
 		}

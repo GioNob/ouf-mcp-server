@@ -34,6 +34,12 @@ func TestPrivateAdmissionResume(t *testing.T) {
 		c, _ := analysis.Find(m, "semantic.propose")
 		w, _ := analysis.Find(m, "ouf.wait")
 		s.registerWait(w)
+		receipt, _ := analysis.Find(m, "semantic.proposal.read")
+		var readSchema jsonschema.Schema
+		if err := json.Unmarshal(receipt.InputSchema, &readSchema); err != nil {
+			t.Fatal(err)
+		}
+		s.register(&mcp.Tool{Name: receipt.ToolName, InputSchema: &readSchema}, nil)
 		var schema jsonschema.Schema
 		if err := json.Unmarshal(c.InputSchema, &schema); err != nil {
 			t.Fatal(err)
@@ -53,6 +59,7 @@ func TestPrivateAdmissionResume(t *testing.T) {
 		args["definition"] = nextstep.Object{"targetVocabulary": "urn:example:vocabulary@00000000-0000-4000-8000-000000000001", "entries": entries, "labels": map[string]string{"it": "Codici"}}
 		want, _ := json.Marshal(args)
 		calls := 0
+		var failure nextstep.Object
 		due := time.Now().Add(2 * time.Second)
 		s.register(&mcp.Tool{Name: c.ToolName, InputSchema: &schema}, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			calls++
@@ -64,6 +71,9 @@ func TestPrivateAdmissionResume(t *testing.T) {
 			}
 			if time.Now().Before(due) {
 				t.Fatal("early dispatch")
+			}
+			if failure != nil {
+				return workflowError(failure), nil
 			}
 			return workflowError(nextstep.Object{"code": "SEMANTIC_VALUE_MAP_INVALID"}), nil
 		})
@@ -132,9 +142,55 @@ func TestPrivateAdmissionResume(t *testing.T) {
 		}
 		call(c.ToolName, command)
 		call(w.ToolName, wait)
-		if calls != 2 {
-			t.Fatal("replayed private command")
+		if calls != 3 {
+			t.Error("lost response must allow the identical keyed command")
 		}
+		for _, problem := range []nextstep.Object{
+			{"code": "OWNER_TIMEOUT"},
+			{"code": "BAD_GATEWAY", "status": 502},
+			{"code": "RATE_LIMITED", "status": 429, "retryAfterSeconds": 15},
+		} {
+			failure = problem
+			retry := call(c.ToolName, command)["next"].(nextstep.Object)
+			if retry["tool"] != w.ToolName {
+				t.Fatal(retry)
+			}
+			if problem["status"] == 429 {
+				due = time.Now().Add(15 * time.Second)
+			}
+			step := call(w.ToolName, retry["arguments"])["next"].(nextstep.Object)
+			if step["tool"] != c.ToolName {
+				t.Fatal(step)
+			}
+			failure = nil
+			before := calls
+			call(c.ToolName, step["arguments"])
+			if calls != before+1 {
+				t.Fatal("retry lost the command")
+			}
+		}
+		checkRecovery := func() {
+			for tool, input := range map[string]any{c.ToolName: command, w.ToolName: wait} {
+				next, _ := call(tool, input)["next"].(nextstep.Object)
+				read, _ := next["arguments"].(nextstep.Object)
+				if next["tool"] != receipt.ToolName || read["commandKey"] != args["commandKey"] {
+					t.Errorf("%s recovery: %v", tool, next)
+				}
+			}
+		}
+		old := s.waits
+		s.waits, err = configuredWait(make([]byte, 32))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkRecovery()
+		legacyCommand := call(c.ToolName, nextstep.Object{"resumeRef": strings.Repeat("A", 26)})["next"].(nextstep.Object)
+		if legacyCommand["actor"] != "AGENT" || !strings.Contains(fmt.Sprint(legacyCommand["userMessage"]), c.ToolName) {
+			t.Fatal(legacyCommand)
+		}
+		s.waits = old
+		time.Sleep(25 * time.Hour)
+		checkRecovery()
 	})
 }
 

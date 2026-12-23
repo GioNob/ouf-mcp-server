@@ -665,7 +665,11 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Signer.TableReview":      `Decision WaitRef`,
 	"nextstep.WaitRef.Refresh":         `WaitRef`,
 	"nextstep.WaitRef.ResumeCommand":   `"notBefore" NotBefore WaitRef`,
-	"nextstep.Signer.Open":             `WaitRef*4`,
+	"nextstep.Signer.Open":             `WaitRef`,
+	"nextstep.Signer.open":             `WaitRef*3`,
+	"nextstep.Signer.ClaimCommand":     `WaitRef*3`,
+	"nextstep.WaitRef.selector":        `WaitRef`,
+	"nextstep.WaitRef.RecoverPrivate":  `"notBefore" NotBefore*2 WaitRef*2`,
 	"nextstep.Signer.retain":           `NotBefore Read WaitRef`,
 	"nextstep.Signer.restore":          `WaitRef`,
 

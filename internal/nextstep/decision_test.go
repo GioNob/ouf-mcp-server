@@ -310,6 +310,48 @@ func TestPrivateResumeRoutes(t *testing.T) {
 	}
 }
 
+func TestPrivateRecovery(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	e := signedEngine(t, Engine{})
+	now := time.Now()
+	id := strings.Repeat("a", 64)
+	args := Object{"analysisId": id, "commandKey": "same-key", "model": Object{"entries": "CELL-SECRET"}}
+	poll := call("POLL", "OWNER_TIMEOUT", "source.analysis.decide", args)
+	poll["terminalStates"] = []string{"SUCCEEDED", "FAILED"}
+	first := e.Signer.issuePoll(e.Binding, poll, Object{}, now, now, 0)
+	ref := pollTarget(t, e, first)
+	if !reflect.DeepEqual(ref.Args, args) {
+		t.Fatal("selector changed original command")
+	}
+	if _, err := e.Signer.ClaimCommand(first["arguments"].(Object)["waitRef"].(string), ref.Read, e.Binding); err == nil {
+		t.Fatal("wait used as a command")
+	}
+	replica := signedEngine(t, Engine{})
+	token := ref.ResumeCommand(e)["arguments"].(Object)["resumeRef"].(string)
+	missing, err := replica.Signer.ClaimCommand(token, ref.Read, e.Binding)
+	if err != ErrPrivateInput {
+		t.Fatal(err)
+	}
+	want := Object{"analysisId": id, "view": "ROW_MODEL"}
+	next := missing.RecoverPrivate(replica)
+	if next["tool"] != "source.analysis.read" || !reflect.DeepEqual(next["arguments"], want) || !CheckedOwnerCall(next) {
+		t.Fatal(next)
+	}
+	replica.Signer.inputs.bytes = 64 << 20
+	full := replica.Signer.issuePoll(e.Binding, poll, Object{}, now, now.Add(time.Minute), 0)
+	read := pollTarget(t, replica, full)
+	if read.Read != "source.analysis.read" || !reflect.DeepEqual(read.Args, want) || read.InputID != "" || read.NotBefore != now.Add(time.Minute).UTC().Format(time.RFC3339Nano) {
+		t.Fatal("full cache must wait for an authorized read")
+	}
+	delete(args, "analysisId")
+	fallback := replica.Signer.issuePoll(e.Binding, poll, Object{}, now, now, 0)
+	if fallback["actor"] != "AGENT" || !strings.Contains(fmt.Sprint(fallback["userMessage"]), ref.Read) {
+		t.Fatal(fallback)
+	}
+}
+
 func TestPrivateNestedProjections(t *testing.T) {
 	t.Setenv(manifest.RowModelSetting, "true")
 	t.Setenv(manifest.RowModelV2Setting, "true")

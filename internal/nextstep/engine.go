@@ -1247,6 +1247,11 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 		return ManualBlock(code, "Verifica il budget di ammissione e la disponibilità di una finestra di ripresa.", "OPERATOR")
 	}
 	retryable := obs["retryable"] == true || (obs["retryable"] == nil && (status == "503" || status == "429"))
+	if _, _, known := ClassifyFailure(code); !known && obs["retryable"] == nil && len(status) == 3 && status[0] == '5' && PrivateArguments(args) {
+		if _, err := strconv.Atoi(status); err == nil {
+			retryable = true
+		}
+	}
 	safe := c.OperationClass == "READ" || c.OperationClass == "SEARCH" || (args["commandKey"] != nil && args["commandKey"] != "")
 	flags := Object{}
 	maps.Copy(flags, obs)

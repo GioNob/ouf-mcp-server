@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
@@ -75,8 +76,8 @@ func containsCells(value any) bool {
 	return false
 }
 
-// Keep ciphertext only. The signed wait carries a random lookup key, bound
-// to the same principal. Missing, expired or consumed entries fail closed.
+// The cache preserves exact inputs (including proposals refused before
+// admission). Only a read selector survives eviction in the signed token.
 type privateInput struct {
 	sealed []byte
 	end    time.Time
@@ -87,7 +88,44 @@ type privateInputs struct {
 	bytes int
 }
 
-var errPrivateInput = errors.New("private wait input unavailable")
+var ErrPrivateInput = errors.New("private wait input unavailable")
+
+func (r WaitRef) selector() (string, Object) {
+	id, _ := r.Args["analysisId"].(string)
+	key, _ := r.Args["commandKey"].(string)
+	if r.Read == "semantic.propose" && key != "" {
+		args := Object{"commandKey": key}
+		if analysis.ValidateID(id) == nil {
+			args["analysisId"] = id
+		}
+		return "semantic.proposal.read", args
+	}
+	if analysis.ValidateID(id) == nil {
+		return "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}
+	}
+	return "", nil
+}
+
+func (r WaitRef) RecoverPrivate(e Engine) Object {
+	tool, args := r.selector()
+	message := "Ripeti la richiesta originale a " + r.Read + " con gli stessi argomenti e la stessa chiave, senza usare il riferimento scaduto."
+	if tool == "" || e.Valid != nil && !e.Valid(tool, args) {
+		return Block("PRIVATE_INPUT_REQUIRED", r.Read, message)
+	}
+	var obs Object
+	if r.NotBefore != "" {
+		obs = Object{"notBefore": r.NotBefore}
+	}
+	next := (WaitRef{Read: tool, Args: args}).Refresh(e, obs)
+	if next["action"] == "BLOCKED" {
+		return next
+	}
+	next["userMessage"] = "Rileggi lo stato della pratica e segui il passo indicato dal server."
+	if tool == "semantic.proposal.read" {
+		next["userMessage"] = "Verifica la ricevuta e segui il passo indicato. Se il servizio conferma che la proposta manca, ripeti la richiesta originale a semantic.propose con la stessa chiave."
+	}
+	return next
+}
 
 func (s *Signer) retain(ref *WaitRef, binding []byte) error {
 	raw, err := json.Marshal(ref.Args)
@@ -118,7 +156,7 @@ func (s *Signer) retain(ref *WaitRef, binding []byte) error {
 		}
 	}
 	if len(p.items) >= 1024 || p.bytes+len(sealed) > 64<<20 || !now.Before(end) {
-		return errPrivateInput
+		return ErrPrivateInput
 	}
 	p.items[id] = privateInput{sealed, end}
 	p.bytes += len(sealed)
@@ -135,45 +173,53 @@ func (p *privateInputs) remove(id string) {
 	delete(p.items, id)
 }
 
-func (s *Signer) restore(ref *WaitRef, binding []byte) error {
-	raw, err := s.input(ref.InputID, ref.Read, binding, false)
-	if err != nil {
-		return err
+// A wait cannot be used as a command. Only ResumeCommand issues a token
+// under this binding, after the admission floor. Keyed commands can be
+// repeated with identical input through the normal owner deduplication.
+func (s *Signer) ClaimCommand(token, tool string, binding []byte) (WaitRef, error) {
+	if len(binding) == 0 || !manifest.CodelistEnabled() {
+		return WaitRef{}, errors.New("invalid command reference")
 	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	return d.Decode(&ref.Args)
+	ref, err := s.open(token, privateBinding(tool, binding))
+	if err != nil || ref.Read != tool || ref.InputID == "" {
+		return WaitRef{}, errors.New("invalid command reference")
+	}
+	err = s.restore(&ref, binding, true)
+	return ref, err
 }
 
-// Only the due command exposes the random ID. Authenticate both tool and
-// principal before consuming it. Competing callers cannot dispatch twice.
-func (s *Signer) ClaimCommand(id, tool string, binding []byte) ([]byte, error) {
-	return s.input(id, tool, binding, true)
-}
-
-func (s *Signer) input(id, tool string, binding []byte, consume bool) ([]byte, error) {
+func (s *Signer) restore(ref *WaitRef, binding []byte, command bool) error {
 	if s == nil || len(binding) == 0 || !manifest.CodelistEnabled() {
-		return nil, errPrivateInput
+		return ErrPrivateInput
 	}
+	id, tool := ref.InputID, ref.Read
 	p := &s.inputs
 	p.Lock()
 	item, ok := p.items[id]
 	p.Unlock()
 	if !ok || !time.Now().Before(item.end) {
-		return nil, errPrivateInput
+		return ErrPrivateInput
 	}
 	n := s.cipher.NonceSize()
 	raw, err := s.cipher.Open(nil, item.sealed[:n], item.sealed[n:], privateBinding(id+tool, binding))
 	if err != nil {
-		return nil, errPrivateInput
+		return err
 	}
-	if consume {
+	// Decode into a fresh map: the recovery selector is not command input.
+	var args Object
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	if err := d.Decode(&args); err != nil {
+		return err
+	}
+	if key, _ := args["commandKey"].(string); command && key == "" {
 		p.Lock()
 		defer p.Unlock()
 		if _, ok := p.items[id]; !ok || !time.Now().Before(item.end) {
-			return nil, errPrivateInput
+			return ErrPrivateInput
 		}
 		p.remove(id)
 	}
-	return raw, nil
+	ref.Args = args
+	return nil
 }

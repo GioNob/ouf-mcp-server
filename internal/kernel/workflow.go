@@ -120,7 +120,7 @@ func (s *workflowServer) valid(name string, args nextstep.Object) bool {
 	}
 	if manifest.CodelistEnabled() && t.capability.OperationClass == "COMMAND" && len(args) == 1 {
 		if id, ok := args["resumeRef"].(string); ok {
-			return len(id) == 26
+			return len(id) == 26 || len(id) >= 32 && len(id) <= 1024
 		}
 	}
 	// Validate JSON values, including nested typed slices built by the planner.
@@ -222,7 +222,7 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 	if privateCommands {
 		closed := &jsonschema.Schema{Not: &jsonschema.Schema{}}
 		resume := &jsonschema.Schema{Type: "object", Required: []string{"resumeRef"}, AdditionalProperties: closed,
-			Properties: map[string]*jsonschema.Schema{"resumeRef": {Type: "string", Pattern: "^[A-Z2-7]{26}$"}}}
+			Properties: map[string]*jsonschema.Schema{"resumeRef": {Type: "string", Pattern: "^([A-Z2-7]{26}|[A-Za-z0-9_-]{32,1024})$"}}}
 		tool.InputSchema = &jsonschema.Schema{Type: "object", Defs: schema.Defs, AnyOf: []*jsonschema.Schema{schema, resume}}
 	}
 	t := registeredTool{c, compiled.input, compiled.decision, compiled.forms, budget.HardMaxResultBytes, run, nil}
@@ -238,16 +238,30 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			var envelope map[string]json.RawMessage
 			if json.Unmarshal(req.Params.Arguments, &envelope) == nil && envelope["resumeRef"] != nil {
 				var id string
-				if len(envelope) != 1 || json.Unmarshal(envelope["resumeRef"], &id) != nil || len(id) != 26 || !validJCSInput(req.Params.Arguments) {
+				if len(envelope) != 1 || json.Unmarshal(envelope["resumeRef"], &id) != nil || !validJCSInput(req.Params.Arguments) {
 					return s.validateNext(name, s.decorate(ctx, t, nil, errorResult("INVALID_TOOL_ARGUMENTS", false))), nil
 				}
-				raw, err := s.waits.signer.ClaimCommand(id, name, waitBinding(ctx))
+				ref, err := s.waits.signer.ClaimCommand(id, name, waitBinding(ctx))
+				if len(id) == 26 {
+					// Legacy opaque IDs carry no selector. They can only
+					// name the original tool, never authorize dispatch.
+					ref.Read, err = name, nextstep.ErrPrivateInput
+				}
+				if err == nextstep.ErrPrivateInput {
+					return s.validateNext(name, workflowError(nextstep.Object{"code": "PRIVATE_INPUT_REQUIRED", "next": ref.RecoverPrivate(s.engine(ctx))})), nil
+				}
 				if err != nil {
 					return s.validateNext(name, s.decorate(ctx, t, nil, errorResult("WAIT_REFERENCE_INVALID", false))), nil
 				}
 				// Original input still traverses schema, authorization and admission.
 				request, params := *req, *req.Params
-				params.Arguments = raw
+				params.Arguments, _ = json.Marshal(ref.Args)
+				if class, _, _ := nextstep.ClassifyFailure(ref.Reason); class == nextstep.FailureRetry {
+					ctx = context.WithValue(ctx, retryAttemptKey{}, ref.Attempt+1)
+					if end, err := time.Parse(time.RFC3339Nano, ref.Deadline); err == nil {
+						ctx = context.WithValue(ctx, retryDeadlineKey{}, end)
+					}
+				}
 				request.Params = &params
 				req = &request
 			}
