@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,6 +61,7 @@ func linkedWorlds() map[string]linkedWorld {
 }
 
 type linkedRun struct {
+	ctx                      context.Context
 	c                        Coordinator
 	store                    *liveStore
 	i                        orchestration.Identity
@@ -133,7 +135,7 @@ func linkedRunWithKey(t *testing.T, w linkedWorld, published bool, keyName strin
 	d.Start.CSV.Source, _ = json.Marshal(src)
 	d.Start.CSV.Pin.AccessPolicyRef = testPolicy
 	pin := d.Start.CSV.Pin
-	run := &linkedRun{i: i, active: map[string]PublishedMatch{}}
+	run := &linkedRun{ctx: ctx, i: i, active: map[string]PublishedMatch{}}
 	publish := func(id string) {
 		run.active[id] = PublishedMatch{SemanticID: id, SemanticVersion: "1.0.0", RevisionID: uuid.NewString(), PublicationSetID: pin.Catalog.PublicationSetID}
 	}

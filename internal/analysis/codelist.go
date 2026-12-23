@@ -253,7 +253,7 @@ func (r CSVRevision) hasV2Proposal() bool {
 	return false
 }
 
-func (r CSVRevision) foreignDigest(s BatchStart, raw []byte) bool {
+func (r CSVRevision) foreignDigest(s BatchStart, attested RowCatalog, raw []byte) bool {
 	var w struct {
 		BasisHash string
 		Revision  int64
@@ -266,7 +266,7 @@ func (r CSVRevision) foreignDigest(s BatchStart, raw []byte) bool {
 	doc := previewObject(raw)
 	doc["basisHash"] = r.BasisHash
 	check, _ := json.Marshal(doc)
-	return r.verified(s, check) == nil
+	return r.verifiedIn(s, attested, check) == nil
 }
 
 // Validate both the saved selector and its target before using an owner

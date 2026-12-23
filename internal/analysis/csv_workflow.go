@@ -1104,11 +1104,14 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		rev.Due = decision.Due()
 		return rev, save(rev)
 	}
+	// The proposal keeps its original catalog through every new check.
+	// Only the attestation names the catalog that the owner used.
+	attested := s.CSV.Pin.Catalog
 	readModel := func() (orchestration.Result, error) {
 		return c.csvRowRead(ctx, i, sum, s.Epoch, s)
 	}
 	invalidModel := func(result orchestration.Result, err error) (CSVRevision, error) {
-		if s.CSV.Pin.CodelistV2() && rev.foreignDigest(s, result.Body) {
+		if s.CSV.Pin.CodelistV2() && rev.foreignDigest(s, attested, result.Body) {
 			// Never use a mismatched document, even on a later read.
 			rev = *prev
 			rev.Serial++
@@ -1147,7 +1150,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				return readFailure(e, model.Observation)
 			}
 			version := rev.OwnerVersion
-			if e = rev.verified(s, model.Body); e != nil {
+			if rev.Meaning != nil {
+				attested = s.attestedCatalog(model.Body)
+			}
+			if e = rev.verifiedIn(s, attested, model.Body); e != nil {
 				return invalidModel(model, ErrConflict)
 			}
 			if rev.State == "VERIFYING" || rev.OwnerVersion != version {
@@ -1170,8 +1176,20 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				if e != nil {
 					return readFailure(e, orchestration.OwnerObservation{})
 				}
-				if !sameCSVPin(pin, p) {
+				same := sameCSVPin(pin, p)
+				if !same && (!s.CSV.ReviewMeanings() || !s.CSVSuccessor(pin)) {
 					return zero, ErrEpochChanged
+				}
+				if !same && rev.Meaning == nil || rev.State != "VERIFYING" && pin.Catalog != attested {
+					// The owner published again between these reads. The next
+					// page carries the revision checked with this pin.
+					rev = *prev
+					if rev.State != "VERIFYING" {
+						return rev, nil
+					}
+					rev.Serial++
+					rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
+					return inProgress(result)
 				}
 			}
 		}
@@ -1223,7 +1241,55 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)
 }
 
+// attestedCatalog reads the catalog of a new check. An open practice must
+// also show it in its current pin, a closed one no longer exposes the pin.
+func (s BatchStart) attestedCatalog(body []byte) RowCatalog {
+	pin := s.CSV.Pin
+	var reply struct{ VerifiedCatalog RowCatalog }
+	if json.Unmarshal(body, &reply) != nil || reply.VerifiedCatalog == pin.Catalog {
+		return pin.Catalog
+	}
+	next := pin
+	next.Version++
+	next.Catalog = reply.VerifiedCatalog
+	if !s.CSVSuccessor(next) {
+		return pin.Catalog
+	}
+	return next.Catalog
+}
+
+// modelHash is the basis that the owner verified: this proposal with the
+// catalog of the check, also in its versioned value maps.
+func (r CSVRevision) modelHash(from, to RowCatalog) (string, error) {
+	if from == to {
+		return r.BasisHash, nil
+	}
+	doc := previewObject(r.Basis)
+	plan, _ := doc["plan"].(csvObject)
+	for _, section := range []string{"valueMaps", "leaves"} {
+		entries, _ := plan[section].([]any)
+		for _, v := range entries {
+			entry, _ := v.(csvObject)
+			ref, ok := entry["valueMapRef"].(string)
+			if !ok {
+				continue
+			}
+			id, found := strings.CutSuffix(ref, "@"+from.PublicationSetID)
+			if !found {
+				return "", ErrProfile
+			}
+			entry["valueMapRef"] = id + "@" + to.PublicationSetID
+		}
+	}
+	doc["catalog"] = csvObject{"hash": to.Hash, "version": to.Version, "publicationSetId": to.PublicationSetID}
+	return rowHash(doc)
+}
+
 func (r *CSVRevision) verified(s BatchStart, body []byte) error {
+	return r.verifiedIn(s, s.CSV.Pin.Catalog, body)
+}
+
+func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte) error {
 	var reply rowReadReply
 	fields := previewObject(body)
 	known := r.proposedFields()
@@ -1254,7 +1320,7 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 	if reply.State == "VERIFYING" && reply.Version == r.OwnerVersion && len(reply.Model) == 0 && len(fields) == 5 {
 		return nil
 	}
-	if !CanonicalUUID(reply.VerifiedReceiptRef) || !reply.EvidenceVerified || reply.VerifiedCatalog != b.Pin.Catalog || reply.State != "PASS" && reply.State != "VERIFIED" && reply.State != "BLOCKED" {
+	if !CanonicalUUID(reply.VerifiedReceiptRef) || !reply.EvidenceVerified || reply.VerifiedCatalog != attested || reply.State != "PASS" && reply.State != "VERIFIED" && reply.State != "BLOCKED" {
 		return ErrProfile
 	}
 	if len(known) > 0 {
@@ -1268,8 +1334,12 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 		}
 		return r.verifySummaries(body, reply, known, b.Pin)
 	}
-	m, err := parseBoundedRowModel(reply.Model, reply.VerifiedCatalog, rowV2, 2<<20)
-	if err != nil || m.AnalysisID != b.ModelID || m.Tenant != b.Pin.Tenant || m.Revision != r.Revision || m.Result.Binding.BasisHash != r.BasisHash || m.Result.Binding.ProfileHash != b.Pin.ProfileHash || !r.transition(m.Result.Status) {
+	basis, err := r.modelHash(b.Pin.Catalog, attested)
+	if err != nil {
+		return err
+	}
+	m, err := parseBoundedRowModel(reply.Model, attested, rowV2, 2<<20)
+	if err != nil || m.AnalysisID != b.ModelID || m.Tenant != b.Pin.Tenant || m.Revision != r.Revision || m.Result.Binding.BasisHash != basis || m.Result.Binding.ProfileHash != b.Pin.ProfileHash || !r.transition(m.Result.Status) {
 		return ErrConflict
 	}
 	if m.Result.Approval != nil {
