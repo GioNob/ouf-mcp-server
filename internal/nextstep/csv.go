@@ -907,6 +907,9 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		if j.Reason == "CSV_TERMS_REJECTED" {
 			step["userMessage"] = "La scheda non è stata approvata per intero. Rileggo le alternative senza ripresentare il lotto."
 		}
+		if detail := j.RelationMessage(); detail != "" {
+			step["userMessage"] = detail
+		}
 		return step
 	}
 	msg := "Verifico i termini scelti nel catalogo della pratica."
@@ -956,6 +959,9 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		msg += fmt.Sprintf(" Termini preparati %d su %d. La pratica non è ferma: ogni rilettura fa avanzare la raccolta.", j.Added, len(j.Missing))
 	}
 	if step["action"] != "BLOCKED" {
+		if detail := j.RelationMessage(); detail != "" {
+			msg = detail
+		}
 		step["userMessage"] = msg
 	}
 	return step

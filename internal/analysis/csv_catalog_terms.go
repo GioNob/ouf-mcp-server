@@ -151,7 +151,8 @@ type csvCatalogBudget struct {
 }
 
 type csvCatalogFrontier struct {
-	DirectOnly bool `json:",omitempty"`
+	PlanChecked, HintsChecked, HadRelation bool
+	DirectOnly                             bool `json:",omitempty"`
 	csvLinkBudget
 	Relations                        map[string][]BatchCandidate `json:",omitempty"`
 	Ordinal                          int

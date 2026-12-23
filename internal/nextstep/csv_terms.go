@@ -25,6 +25,12 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 		return BatchBlock(BatchUnavailable)
 	}
 	j := d.Terms
+	defer func() {
+		if detail := j.RelationMessage(); detail != "" && next != nil {
+			msg, _ := next["userMessage"].(string)
+			next["userMessage"] = detail + " " + msg
+		}
+	}()
 	const tool = "source.analysis.decide"
 	code := j.Reason
 	var options []Object

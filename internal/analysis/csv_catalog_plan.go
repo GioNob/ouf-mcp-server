@@ -238,6 +238,20 @@ func (j *CSVTerms) catalogAssessStep(d TableDraft, items []TableReviewItem, asse
 	switch len(f.Fits) {
 	case 0:
 		if len(f.Gaps) > 0 && j.Mirror == nil {
+			if !f.PlanChecked {
+				f.PlanChecked = true
+				j.planRelations()
+				if f.Checked < len(f.Options) {
+					return nil
+				}
+			}
+			if !f.HintsChecked {
+				f.HintsChecked = true
+				j.relationHints(items)
+				if f.Checked < len(f.Options) {
+					return nil
+				}
+			}
 			j.transitionTerms(discoverRelation)
 			return nil
 		}

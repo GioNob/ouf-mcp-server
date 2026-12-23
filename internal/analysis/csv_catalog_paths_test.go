@@ -339,6 +339,42 @@ func TestCSVCatalogChangeObservesSuccessorAndKeepsBudget(t *testing.T) {
 	}
 }
 
+func TestCSV288Hints(t *testing.T) {
+	d, items, _, _, _ := interactiveCSV(t)
+	const target = "urn:fixture:MusicAlbum"
+	for _, source := range []string{"plan", "column"} {
+		t.Run(source, func(t *testing.T) {
+			j := CSVTerms{}
+			if source == "plan" {
+				j.Command.Reading.Nodes = json.RawMessage(`[{"id":"album","parent":"record","path":[{"propertyIri":"urn:fixture:onAlbum","classIri":"urn:fixture:MusicAlbum","direction":"FORWARD","key":[]}]}]`)
+				j.Command.Reading.Fields = map[string]CSVField{items[1].Name: {Node: "album"}}
+			} else {
+				items[0].Search.Options = []TableWorkOption{{TermRef: "urn:fixture:onAlbum", CandidateID: uuid.NewString(), RequestID: uuid.NewString()}}
+			}
+			j.beginCatalogSearch(d, items[1], items...)
+			j.Stage, j.Index = "ASSESS", 1
+			pub := &PublishedMatch{SemanticID: "urn:fixture:title"}
+			j.Frontier.Gaps = []csvCatalogOption{{Path: []csvCatalogHop{{Class: target}}, Property: TableWorkOption{TermRef: pub.SemanticID, Publication: pub}}}
+			j.Frontier.Direct = false
+			if err := j.catalogAssessStep(d, items, nil); err != nil || len(j.Frontier.Options) == 0 || j.Frontier.Options[0].Path[0].Relation != "urn:fixture:onAlbum" || j.Stage != "ASSESS" {
+				t.Fatal(err, j.Stage, j.Frontier.Options)
+			}
+			j = reloadTerms(t, j)
+			called := false
+			err := j.catalogAssessStep(d, items, func(trial CSVTerms, _ []TableReviewItem) (TableCandidate, bool, error) {
+				called = true
+				if !strings.Contains(string(trial.Command.Reading.Nodes), "urn:fixture:onAlbum") {
+					t.Fatal("missing link")
+				}
+				return TableCandidate{}, false, nil
+			})
+			if err != nil || !called || len(j.Frontier.Fits) != 0 || len(j.Missing) != 0 {
+				t.Fatal(err, j.Frontier.Fits)
+			}
+		})
+	}
+}
+
 func TestCSVCatalogMirrorKeepsPartialPathOnRestart(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	d, items, snap, i, ctx := interactiveCSV(t)
@@ -348,13 +384,22 @@ func TestCSVCatalogMirrorKeepsPartialPathOnRestart(t *testing.T) {
 	d.Start.Epoch = decisionEpoch(bridge.decision)
 	w := BatchWorker{Manifest: snap, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32), RequireDelegation: true}}
 	requestID, candidateID := uuid.NewString(), uuid.NewString()
-	const link, first, mid, target = "urn:fixture:mirror", "urn:fixture:parent", "urn:fixture:Intermediate", "urn:fixture:Destination"
+	const link, first, mid, target = "urn:fixture:mirror", "urn:fixture:parent", "urn:fixture:Intermediate", "urn:fixture:MusicAlbum"
 	calls := 0
 	bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		calls++
 		args := previewObject(r.Arguments)
 		switch r.CapabilityID {
 		case "ouf.semantic.discovery":
+			if calls == 1 {
+				if args["intent"] != "Disco" {
+					t.Fatal(args)
+				}
+				return liveResponse(csvObject{"requestId": uuid.NewString(), "state": "SUCCEEDED", "completedCandidateCount": 0}), nil
+			}
+			if args["intent"] != "music album" {
+				t.Fatal(args)
+			}
 			if args["rowClass"] != mid || args["requestedArtifactType"] != "RELATIONSHIP" || args["idempotencyKey"] == "" || len(args) != 5 {
 				t.Fatal(args)
 			}
@@ -374,13 +419,24 @@ func TestCSVCatalogMirrorKeepsPartialPathOnRestart(t *testing.T) {
 	sum, _ := snap.Checksum()
 	j := CSVTerms{Stage: "DISCOVERY", Pin: &d.Start.CSV.Pin, Frontier: &csvCatalogFrontier{Ordinal: 1,
 		Root: d.RowClass.ClassRef, Column: items[1].Name, Gaps: []csvCatalogOption{{Path: []csvCatalogHop{{first, mid}, {"", target}}}}}}
-	for range 3 {
+	if !j.needsRelationLabel() {
+		t.Fatal("expected class lookup")
+	}
+	if err := j.lookupRelationLabel(func(args csvObject) ([]csvCatalogTerm, error) {
+		if args["type"] != "CLASS" {
+			t.Fatal(args)
+		}
+		return []csvCatalogTerm{{SemanticID: target, ArtifactType: "CLASS", Label: map[string]string{"it": "Disco"}}}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for range 4 {
 		if err := j.discoverCatalogRelation(ctx, w, i, sum, d); err != nil {
 			t.Fatal(j.Mirror, err)
 		}
 		j = reloadTerms(t, j)
 	}
-	if j.Stage != "ASSESS" || calls != 2 || len(j.Frontier.Options) != 1 ||
+	if j.Stage != "ASSESS" || calls != 3 || len(j.Frontier.Options) != 1 ||
 		!slices.Equal(j.Frontier.Options[0].Path, []csvCatalogHop{{first, mid}, {link, target}}) {
 		t.Fatal(j.Stage, calls, j.Frontier)
 	}

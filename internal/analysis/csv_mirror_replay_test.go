@@ -103,9 +103,31 @@ func TestCSVMirrorReplayResumesStatus(t *testing.T) {
 		}}}
 	bridge.reply = liveResponse(csvObject{"requestId": requestID, "state": "SUCCEEDED", "completedCandidateCount": 0})
 
+	store := &liveStore{draft: d}
+	coordinator := Coordinator{Store: store}
+	now := time.Now()
+	j.Mirror = &csvCatalogMirror{Stage: BatchRequest}
+	wait := orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "ADMISSION_WINDOW_WAIT", "TOOL_CALLS", now, now.Add(time.Minute))
+	paused, err := coordinator.csvTermsFailure(ctx, i, sum, d, j, wait)
+	if err != nil || paused.State != "CSV_TERMS" || !paused.Due.After(now) || paused.Terms.RelationMessage() == "" {
+		t.Fatal(err, paused.State)
+	}
+	store.restart(t)
+	j = *store.draft.Terms
+	j.Due = time.Time{}
+	j.ConsecutiveFailures = 0
+
 	if err := j.discoverCatalogRelation(ctx, w, i, sum, d); err != nil || j.Mirror.Gap != 1 {
 		t.Fatal(err)
 	}
+	empty := j
+	empty.Stage, empty.Reason = "CHANGE", "NO_FIT_CANDIDATE"
+	none := empty.RelationMessage()
+	empty.Frontier.HadRelation = true
+	if none == "" || empty.RelationMessage() == none {
+		t.Fatal(none)
+	}
+	empty.Frontier.HadRelation = false
 	// Completed negative evidence serves every property on the same path.
 	j = reloadTerms(t, j)
 	if err := j.discoverCatalogRelation(ctx, w, i, sum, d); err != nil || j.Mirror.Gap != 2 || len(bridge.calls) != 1 {

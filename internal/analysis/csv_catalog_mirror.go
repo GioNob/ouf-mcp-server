@@ -13,6 +13,9 @@ import (
 // Each discovery belongs to the practice, revision, pin, column and exact
 // partial path. Only the ordinary discovery arguments leave MCP.
 type csvCatalogMirror struct {
+	LabelChecked      bool
+	ActiveIntent      string
+	Intent            int
 	Gap, OptionsStart int
 	Stage, RequestID  string
 	CompletedCount    *int
@@ -76,21 +79,25 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 		return nil
 	}
 	gap := f.Gaps[m.Gap]
-	key := csvCommandKey([]any{"CSV_MIRROR_LINK", d.AnalysisID, d.Revision, d.Start.CSV.Pin, f.Ordinal, gap.Path})
+	last := gap.Path[len(gap.Path)-1]
+	intents := j.relationIntents(last.Class)
+	if m.Intent >= len(intents) {
+		return ErrConflict
+	}
+	intent := intents[m.Intent]
+	if m.Stage == BatchRequest {
+		m.ActiveIntent = intent
+	} else if m.ActiveIntent != "" {
+		intent = m.ActiveIntent
+	}
+	key := csvCommandKey([]any{"CSV_MIRROR_LINK_V2", d.AnalysisID, d.Revision, d.Start.CSV.Pin, f.Ordinal, gap.Path, intent})
 	if candidates, found := f.Relations[key]; found && m.Stage == BatchRequest {
 		j.completeRelation(key, candidates)
 		return nil
 	}
-	last := gap.Path[len(gap.Path)-1]
 	from := f.Root
 	if len(gap.Path) > 1 {
 		from = gap.Path[len(gap.Path)-2].Class
-	}
-	// The catalog may identify the destination by IRI. The normal discovery
-	// request accepts a human-readable intent and the immediate subject.
-	name := last.Class[strings.LastIndexAny(last.Class, "/#:")+1:]
-	if name == "" {
-		name = last.Class
 	}
 	args := csvObject{"requestId": m.RequestID}
 	tool := "semantic.discovery." + strings.ToLower(m.Stage)
@@ -101,7 +108,7 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 			return nil
 		}
 		tool = "semantic.discovery.request"
-		args = csvObject{"intent": "Relazione verso " + tablePrefix(name, 100), "rowClass": from,
+		args = csvObject{"intent": intent, "rowClass": from,
 			"requestedArtifactType": "RELATIONSHIP", "preferredLanguages": []string{"it"}, "idempotencyKey": "csv-link:" + key}
 	} else if m.Stage == BatchCandidates {
 		args["includeState"] = true
@@ -163,10 +170,84 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 func (j *CSVTerms) completeRelation(key string, candidates []BatchCandidate) {
 	f, m := j.Frontier, j.Mirror
 	gap := f.Gaps[m.Gap]
+	// Drain a pre-upgrade request under its original receipt. Its empty
+	// result says nothing about the new wording.
+	if m.ActiveIntent == "" && len(candidates) == 0 {
+		j.Mirror = &csvCatalogMirror{Stage: BatchRequest, Gap: m.Gap, OptionsStart: m.OptionsStart}
+		return
+	}
 	if f.Relations == nil {
 		f.Relations = map[string][]BatchCandidate{}
 	}
 	f.Relations[key] = candidates
+	next := csvCatalogMirror{Stage: BatchRequest, Gap: m.Gap + 1, OptionsStart: m.OptionsStart}
+	if len(candidates) == 0 && m.Intent+1 < len(j.relationIntents(gap.Path[len(gap.Path)-1].Class)) {
+		next.Gap, next.Intent = m.Gap, m.Intent+1
+		next.LabelChecked = true
+	}
+	j.Mirror = &next
+	j.addRelationCandidates(gap, candidates)
+}
+
+func (j *CSVTerms) needsRelationLabel() bool {
+	if j.Frontier == nil || len(j.Frontier.Gaps) == 0 {
+		return false
+	}
+	if j.Mirror == nil {
+		j.Mirror = &csvCatalogMirror{Stage: BatchRequest, OptionsStart: len(j.Frontier.Options)}
+	}
+	m := j.Mirror
+	return m.Stage == BatchRequest && !m.LabelChecked && m.Gap < len(j.Frontier.Gaps)
+}
+
+func (j *CSVTerms) lookupRelationLabel(search func(csvObject) ([]csvCatalogTerm, error)) error {
+	path := j.Frontier.Gaps[j.Mirror.Gap].Path
+	class := path[len(path)-1].Class
+	if j.CatalogLabels[class] == "" {
+		terms, err := j.readCatalog(csvCatalogProbe{Type: "CLASS", Query: csvCatalogQuery(class)}, search)
+		if err != nil {
+			return err
+		}
+		for _, term := range terms {
+			if term.SemanticID == class && term.ArtifactType == "CLASS" && term.reviewable() {
+				j.rememberCatalogTerm(term)
+				break
+			}
+		}
+	}
+	j.Mirror.LabelChecked = true
+	return nil
+}
+
+func (j CSVTerms) RelationMessage() string {
+	f := j.Frontier
+	if f == nil || len(f.Gaps) == 0 || j.Mirror == nil {
+		return ""
+	}
+	n := j.Mirror.Gap
+	if n >= len(f.Gaps) {
+		n = 0
+	}
+	path := f.Gaps[n].Path
+	from := f.Root
+	if len(path) > 1 {
+		from = path[len(path)-2].Class
+	}
+	name := func(iri string) string { return tablePrefix(iri[strings.LastIndexAny(iri, "/#:")+1:], 60) }
+	link := name(from) + " → " + name(path[len(path)-1].Class)
+	if j.Stage == "DISCOVERY" && j.ConsecutiveFailures > 0 {
+		return "Servizio temporaneamente non disponibile per " + link + ". La ricerca riprenderà automaticamente."
+	}
+	if j.Reason != "NO_FIT_CANDIDATE" {
+		return ""
+	}
+	if f.HadRelation {
+		return "Nessun collegamento compatibile con il percorso " + link + "."
+	}
+	return "Nessuna relazione trovata per " + link + "."
+}
+
+func (j *CSVTerms) addRelationCandidates(gap csvCatalogOption, candidates []BatchCandidate) {
 	for _, c := range candidates {
 		if !ValidCSVClassIRI(c.Term) || c.Term == j.Unverifiable ||
 			slices.ContainsFunc(gap.Path[:len(gap.Path)-1], func(h csvCatalogHop) bool { return h.Relation == c.Term }) {
@@ -174,13 +255,76 @@ func (j *CSVTerms) completeRelation(key string, candidates []BatchCandidate) {
 		}
 		hops := slices.Clone(gap.Path)
 		hops[len(hops)-1].Relation = c.Term
-		if c.Label != c.Term {
+		if c.Label != "" && c.Label != c.Term {
 			if j.CatalogLabels == nil {
 				j.CatalogLabels = map[string]string{}
 			}
 			j.CatalogLabels[c.Term] = tablePrefix(c.Label, 90)
 		}
+		j.Frontier.HadRelation = true
 		j.addCatalogOption(hops, gap.Property, 0)
 	}
-	j.Mirror = &csvCatalogMirror{Stage: BatchRequest, Gap: m.Gap + 1, OptionsStart: m.OptionsStart}
+}
+
+func (j *CSVTerms) relationIntents(class string) []string {
+	local := class[strings.LastIndexAny(class, "/#:")+1:]
+	words := strings.ToLower(ColumnIntent(strings.NewReplacer("-", " ", ".", " ").Replace(local)))
+	label := tablePrefix(strings.TrimSpace(j.CatalogLabels[class]), 100)
+	words = tablePrefix(words, 100)
+	if label == "" || label == class || strings.EqualFold(label, words) {
+		return []string{words}
+	}
+	if words == "" {
+		return []string{label}
+	}
+	return []string{label, words}
+}
+
+// Hints supply only an IRI. The normal pinned assessment must prove the
+// entire path before any term can enter the review collection.
+func (j *CSVTerms) planRelations() {
+	f, r := j.Frontier, j.Command.Reading
+	model, err := r.catalogModel(f.Root)
+	if err != nil {
+		return
+	}
+	path := model.Paths[r.Fields[f.Column].Node]
+	for _, gap := range f.Gaps {
+		if len(path) > 0 && catalogHopsMatch(path, gap.Path, false) && catalogHopsMatch(path[:len(path)-1], gap.Path[:len(path)-1], true) {
+			iri, _ := path[len(path)-1]["propertyIri"].(string)
+			j.addRelationCandidates(gap, []BatchCandidate{{Term: iri}})
+		}
+	}
+}
+
+func (j *CSVTerms) relationHints(items []TableReviewItem) {
+	f := j.Frontier
+	var candidates []BatchCandidate
+	seen := map[string]bool{}
+	add := func(term, id string) {
+		if id != "" && !seen[term] && ValidCSVClassIRI(term) {
+			seen[term] = true
+			candidates = append(candidates, BatchCandidate{Term: term})
+		}
+	}
+	for _, item := range items {
+		for _, o := range item.Search.Options {
+			add(o.TermRef, o.CandidateID)
+		}
+		for _, c := range item.Search.Assessments {
+			add(c.TermRef, c.Origin.CandidateID)
+		}
+		if c := item.Disposition.Preferred; c != nil {
+			add(c.TermRef, c.Origin.CandidateID)
+		}
+		for _, c := range item.Disposition.Alternatives {
+			add(c.TermRef, c.Origin.CandidateID)
+		}
+	}
+	for _, gap := range f.Gaps {
+		j.addRelationCandidates(gap, candidates)
+		if f.Truncated {
+			break
+		}
+	}
 }

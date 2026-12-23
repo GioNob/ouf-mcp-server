@@ -307,16 +307,21 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 			return fail(ErrProfile)
 		}
 		d = j.pinned(d)
+		search := func(args csvObject) ([]csvCatalogTerm, error) {
+			if !CanonicalUUID(j.Command.CommandKey) {
+				return nil, ErrProfile
+			}
+			key := batchReviewKey(j.Command.CommandKey, Digest([]any{"CSV_CATALOG_SEARCH", s.ID, d.Revision, j.Serial, j.Stage, args}))
+			return w.csvSearchCatalog(ctx, i, sum, d, args, key)
+		}
 		if effect == findMirrorLink {
-			err = j.discoverCatalogRelation(ctx, w, i, sum, d)
+			if slices.Contains(i.Scopes, "ouf.semantic.search") && j.needsRelationLabel() {
+				err = j.lookupRelationLabel(search)
+			} else {
+				err = j.discoverCatalogRelation(ctx, w, i, sum, d)
+			}
 		} else {
-			err = j.catalogSearchStep(d, items[j.Index], func(args csvObject) ([]csvCatalogTerm, error) {
-				if !CanonicalUUID(j.Command.CommandKey) {
-					return nil, ErrProfile
-				}
-				key := batchReviewKey(j.Command.CommandKey, Digest([]any{"CSV_CATALOG_SEARCH", s.ID, d.Revision, j.Serial, j.Stage, args}))
-				return w.csvSearchCatalog(ctx, i, sum, d, args, key)
-			})
+			err = j.catalogSearchStep(d, items[j.Index], search)
 		}
 	case querySemantic, reconcileTerm:
 		if j.Pin == nil {
