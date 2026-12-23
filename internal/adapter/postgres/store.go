@@ -41,6 +41,8 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	config.MaxConnIdleTime = 5 * time.Minute
 	config.MaxConnLifetime = 30 * time.Minute
 	config.ConnConfig.ConnectTimeout = 500 * time.Millisecond
+	// Short queries only: compiling one can take seconds, running it takes milliseconds.
+	config.ConnConfig.RuntimeParams["jit"] = "off"
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, err
