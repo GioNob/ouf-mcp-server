@@ -523,7 +523,7 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 		return nil
 	}
 	j.Refreshed[j.Index] = fresh
-	j.transitionTerms(fitChoice)
+	j.acceptProperty(items, j.Index, fresh)
 	return nil
 }
 

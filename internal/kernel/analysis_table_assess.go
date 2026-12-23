@@ -139,6 +139,12 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 			}
 			var assessed analysis.TableCandidate
 			if err = analysis.VerifyTableMandate(ctx, draft.Start); err == nil {
+				if len(draft.CSVRepeated) == 2 {
+					step := s.engine(ctx).CSVKeyDecision(analysis.CSVCommand{AnalysisID: draft.AnalysisID, ExpectedRevision: draft.Revision}, &analysis.CSVKeyPropertyError{Cause: analysis.ErrCSVPropertyRepeated, Repeated: draft.CSVRepeated, ReviewID: draft.ReviewID, ReviewScope: draft.ReviewScope}, false)
+					res := localBatchResult(nextstep.Object{"analysisId": draft.AnalysisID, "retryable": false, "code": analysis.ErrCSVPropertyRepeated.Error()}, step)
+					res.IsError = true
+					return res, nil, nil
+				}
 				worker := analysis.BatchWorker{Manifest: snapshot, Service: service}
 				assessed, err = worker.AssessTableTarget(ctx, i.Identity, s.manifestChecksum, draft, col, option, in)
 			}

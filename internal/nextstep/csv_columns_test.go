@@ -156,8 +156,8 @@ func TestCSVPlanCorrections(t *testing.T) {
 	if step["reasonCode"] != "CSV_PROPERTY_REPEATED" || len(options) != 2 || !strings.Contains(step["userMessage"].(string), "«tel», «fax»") {
 		t.Fatal(step)
 	}
-	for n, ordinal := range []int{2, 5} {
-		if c := options[n]["arguments"].(Object)["decisions"].([]Object)[0]; c["action"] != "EXCLUDE" || c["ordinal"] != ordinal || c["reason"] == "" {
+	for n, action := range []string{"EXCLUDE", "REFORMULATE"} {
+		if c := options[n]["arguments"].(Object)["decisions"].([]Object)[0]; c["action"] != action || c["ordinal"] != 5 || c["intent"] != nil {
 			t.Fatal(c)
 		}
 	}

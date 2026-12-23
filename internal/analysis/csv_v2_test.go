@@ -397,13 +397,9 @@ func TestCSVNewCollisions(t *testing.T) {
 	prev.Feedback = []CSVFeedback{{Section: "SEMANTIC", Comment: "verifica"}}
 	items[1].Disposition, items[2].Disposition = pub, pub
 	r.Answer = "stessa proprietà"
-	got, err := BuildCSV(d, items, r, &prev)
-	if err != nil {
+	_, err = BuildCSV(d, items, r, &prev)
+	if err == nil || err.Error() != ErrCSVPropertyRepeated.Error() {
 		t.Fatal(err)
-	}
-	pairs := previewObject(got.Basis)["plan"].(csvObject)["change"].(csvObject)["newCollisions"]
-	if Digest(pairs) != Digest([][]string{{items[1].Name, items[2].Name}}) {
-		t.Error(pairs)
 	}
 }
 func TestCSVIncompleteNode(t *testing.T) {
