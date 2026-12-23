@@ -82,6 +82,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.proposedFields":      `CSVRevision`,
 	"analysis.CSVRevision.HasProposals":        `CSVRevision`,
 	"analysis.CSVRevision.verifySummaries":     `CSVRevision`,
+	"analysis.CSVRevision.verifyPlain":         `CSVRevision`,
 	// Published path lookup and passive revision feedback | TestCSVLinkedColumnsDiscoveredBeforeProposal,
 	// TestCSVReviewCorrectionReusesPlanAfterPropertyChange.
 	"analysis.BatchWorker.csvSearchCatalog":       `TableDraft executeTableReview`,

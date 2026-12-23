@@ -1234,6 +1234,12 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 				return ErrProfile
 			}
 		case "analysisId", "state", "practiceRef", "version", "next", "model", "evidenceVerified", "verifiedReceiptRef", "verifiedCatalog":
+		case "publishedDataUrl":
+			// Publication may finish before this first read of the attestation.
+			// The link is never retained. CSVPublishedSummary reads it again.
+			if _, ok := fields[key].(string); !ok || fields["verifiedReceiptRef"] == nil {
+				return ErrProfile
+			}
 		default:
 			return ErrProfile
 		}
@@ -1267,6 +1273,9 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 			return ErrProfile
 		}
 		return r.verifySummaries(body, reply, known, b.Pin)
+	}
+	if _, ok := closedFields(reply.Model, "contract", "analysisId", "revision", "result"); ok && manifest.CodelistEnabled() {
+		return r.verifyPlain(b, reply)
 	}
 	m, err := parseBoundedRowModel(reply.Model, reply.VerifiedCatalog, rowV2, 2<<20)
 	if err != nil || m.AnalysisID != b.ModelID || m.Tenant != b.Pin.Tenant || m.Revision != r.Revision || m.Result.Binding.BasisHash != r.BasisHash || m.Result.Binding.ProfileHash != b.Pin.ProfileHash || !r.transition(m.Result.Status) {
