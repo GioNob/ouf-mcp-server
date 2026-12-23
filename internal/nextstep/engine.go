@@ -730,6 +730,9 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 	if c.ToolName == apiNotices && !failed {
 		return e.apiNoticePage(input, obs)
 	}
+	if c.ToolName == manifest.CodelistDoubtsTool && !failed {
+		return doubtsNext(input, obs)
+	}
 	if conversation := apiConversationObservation(c.ToolName, input, obs); conversation != nil {
 		next := e.apiConversationResult(c.ToolName, input, conversation)
 		if failed && obs["code"] == "ONB_API_PLAINTEXT_FORBIDDEN" && next["action"] == "WAIT_FOR_HUMAN" {

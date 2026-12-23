@@ -249,6 +249,12 @@ func evaluate(bundle PolicyBundle, principal orchestration.Identity, resource or
 		if grant.ServicePrincipalID != "" && grant.ServicePrincipalID != principal.ServicePrincipalID {
 			continue
 		}
+		if resource.OwnerFiltered && grant.Constraints != nil {
+			grant.Constraints = grant.Constraints.identityOnly()
+			if grant.Constraints == nil {
+				continue
+			}
+		}
 		if grant.Constraints != nil {
 			if !grant.Constraints.matches(principal, resource, now) {
 				continue

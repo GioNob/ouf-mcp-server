@@ -90,6 +90,8 @@ type ResourceContext struct {
 	TenantID       string            `json:"-"`
 	OrganizationID string            `json:"-"`
 	Attributes     map[string]string `json:"-"`
+	// The request names no resource: the owner filters each one. Resource limits of a grant are left to it.
+	OwnerFiltered bool `json:"-"`
 }
 
 type AuthorizationRequest struct {

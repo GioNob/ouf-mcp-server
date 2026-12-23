@@ -37,6 +37,17 @@ func (c GrantConstraints) validate() error {
 	}
 	return nil
 }
+
+// The part of a grant that concerns the person. Nil when a denial covers only some resources: the owner applies it.
+func (c GrantConstraints) identityOnly() *GrantConstraints {
+	limited := c.ResourceType != "" || c.ResourceID != "" || len(c.ResourceAttributes)+len(c.AllowedDataLabels)+len(c.AllowedDetailLevels) > 0
+	if limited && c.Effect == "DENY" {
+		return nil
+	}
+	c.ResourceType, c.ResourceID, c.ResourceAttributes, c.AllowedDataLabels, c.AllowedDetailLevels = "", "", nil, nil, nil
+	return &c
+}
+
 func (c GrantConstraints) matches(p orchestration.Identity, r orchestration.ResourceContext, now time.Time) bool {
 	claims := p.Claims
 	if c.ExternalRoleRef != "" && (claims == nil || !contains(claims.ExternalRoleRefs, c.ExternalRoleRef)) {
