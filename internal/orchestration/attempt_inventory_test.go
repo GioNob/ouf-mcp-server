@@ -8,10 +8,13 @@ package orchestration
 var reviewedConsumers = map[string]string{
 	// D-179. Passive draft projections and review partition | TestD179SharedReads,
 	// TestD179SeparateReviews, TestD179CollectSharedRelation.
-	"analysis.newPipeline":              `TableDraft`,
-	"analysis.csvColumnSearch.direct":   `TableDraft`,
-	"analysis.CSVPipeline.startColumn":  `TableDraft`,
-	"analysis.CSVTerms.partitionReview": `TableDraft`,
+	"analysis.newPipeline":                    `TableDraft`,
+	"analysis.csvColumnSearch.direct":         `TableDraft`,
+	"analysis.TableDraft.PlanOffer":           `TableDraft`,
+	"analysis.CSVPipeline.assess":             `TableDraft`,
+	"analysis.TableWorkItem.assessmentTarget": `TableWork`,
+	"analysis.CSVPipeline.startColumn":        `TableDraft`,
+	"analysis.CSVTerms.partitionReview":       `TableDraft`,
 	// Mandate preflight, catalog successor and one pinned operation per
 	// checkpoint. Only DecideAttempt schedules retries. SaveCSVMeanings
 	// hands off stage 6 under the draft fence. TestD179NoMatchRestart,
@@ -237,7 +240,7 @@ var reviewedConsumers = map[string]string{
 	"postgres.Store.TableProfileSummary": `TableWork`,
 	"postgres.tableFence":                `TableWork`,
 	"postgres.Store.BeginTableDispatch":  `TableWork`,
-	"postgres.Store.ClaimTableWork":      `TableWork*2 due_at*4 readBatchStart`,
+	"postgres.Store.ClaimTableWork":      `TableDraft TableWork*2 csvHead due_at*4 readBatchStart`,
 	"postgres.Store.FinishTableWork":     `BlockCode*2 Due*6 TableWork TableWorkResult due_at*9`,
 
 	// CSV snapshot and compare-and-swap | TestCSVPostgresProposalRestartAndCorrection
@@ -521,11 +524,11 @@ var reviewedConsumers = map[string]string{
 	"analysis.csvRemote":                   `TableWork`,
 	"analysis.BatchWorker.RunTableDue":     `ClaimTableWork FinishTableWork tableWork`,
 	"analysis.tableBlocked":                `BlockCode TableWork TableWorkResult*3`,
-	"analysis.BatchWorker.tableWork":       `Action*5 Code*3 DecideAttempt Dispatch Due*6 Observation*2 ObserveOwner Result*2 TableErrorCode TableWork TableWorkResult*10 attemptBudget*2 batchCandidateResult batchDiscoveryResult mandateDecision retryBudget tableAssessResult tableBlocked*23 tableFailure tablePublishedResults*2 tableRetry*2 verifyTableMandate`,
+	"analysis.BatchWorker.tableWork":       `Action*5 Code*3 DecideAttempt Dispatch Due*6 Observation*2 ObserveOwner Result*2 TableErrorCode TableWork TableWorkResult*10 attemptBudget*2 batchCandidateResult batchDiscoveryResult mandateDecision retryBudget tableAssessResult tableBlocked*24 tableFailure tablePublishedResults*2 tableRetry*2 verifyTableMandate`,
 	"analysis.tableRetry":                  `Action Code DecideAttempt Decision*2 Due*2 Result TableWork TableWorkResult*3 tableBlocked`,
 	"analysis.tableFailure":                `OwnerObservation TableWork TableWorkResult tableBlocked`,
 	"analysis.tablePublishedResults":       `Due TableWork TableWorkResult*3`,
-	"analysis.tableAssessResult":           `BlockCode*2 TableWork TableWorkResult*2`,
+	"analysis.tableAssessResult":           `BlockCode*2 Due TableWork TableWorkResult*2`,
 	"orchestration.Decision.AdmissionWait": `Decision`,
 	"analysis.Coordinator.CSVAdvance":      `BatchStart CSVRevision CSVStep*2 Due`,
 	"analysis.CSVRevision.Publishing":      `CSVRevision`,
@@ -735,7 +738,7 @@ var reviewedConsumers = map[string]string{
 	"orchestration.AttemptOutcome.Observation": `AttemptOutcome Decision*2 Observation OwnerObservation`,
 	"orchestration.exchangeResponse":           `RetryAfter*4`,
 	// The page window drops its own saved wait | TestCSVSearchWindowLeavesNoOwnerWait
-	"orchestration.Service.Call":               `Action*2 AttemptOutcome*2 BindFileReview*2 DecideAttempt*4 Decision*5 Diagnosis*2 Dispatch Due NotBefore*3 Observation*20 ObserveOwner Reconcile*2 Reserve RetryAfter*6 SourceAPIIntent*6 SourceAPIReadBudget Uncertain*2`,
+	"orchestration.Service.Call": `Action*2 AttemptOutcome*2 BindFileReview*2 DecideAttempt*4 Decision*5 Diagnosis*2 Dispatch Due NotBefore*3 Observation*20 ObserveOwner Reconcile*2 Reserve RetryAfter*6 SourceAPIIntent*6 SourceAPIReadBudget Uncertain*2`,
 
 	// Independent read and admission budgets | TestSourceAPIReadScheduleIncludesAttemptDuration
 	"orchestration.SourceAPIReadBudget.Error":    `SourceAPIReadBudget`,
