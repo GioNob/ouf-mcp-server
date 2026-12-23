@@ -301,7 +301,7 @@ func (j *CSVTerms) expandCatalog(searchState TableWorkState, search func(csvObje
 	if f.Probe == 0 {
 		leaf := f.Destination == "" || f.Destination == current.Class
 		f.Probes = nil
-		if leaf && (f.Direct || len(current.Hops) > 0) && (!f.Shared || len(f.Seeds) > 0) {
+		if leaf && (f.Direct || len(current.Hops) > 0) {
 			queries := f.Queries
 			if len(current.Hops) > 0 {
 				queries = slices.Concat(queries, f.LeafQueries)
@@ -310,15 +310,13 @@ func (j *CSVTerms) expandCatalog(searchState TableWorkState, search func(csvObje
 				f.Probes = append(f.Probes, csvCatalogProbe{Query: q, Type: "PROPERTY", Domain: current.Class})
 			}
 		}
-		if !f.Direct && (len(current.Hops) < j.CatalogDepth || f.Shared) {
+		if !f.Direct && len(current.Hops) < j.CatalogDepth {
 			// Domain compatibility is a filter, not a textual match. A
 			// relation may mention the intent but not the subject IRI.
-			if !f.Shared {
-				for _, q := range f.Queries {
-					f.Probes = append(f.Probes, csvCatalogProbe{Query: q, Domain: current.Class})
-				}
+			for _, q := range f.Queries {
+				f.Probes = append(f.Probes, csvCatalogProbe{Query: q, Domain: current.Class})
 			}
-			if !targeted || f.Shared {
+			if !targeted {
 				f.Probes = append(f.Probes, csvCatalogProbe{Query: csvCatalogQuery(current.Class), Domain: current.Class})
 				for _, via := range f.Ancestors[current.Class] {
 					f.Probes = append(f.Probes, csvCatalogProbe{Query: csvCatalogQuery(via), Domain: current.Class})
@@ -357,7 +355,7 @@ func (j *CSVTerms) expandCatalog(searchState TableWorkState, search func(csvObje
 				}
 			}
 		}
-		if term.literal() && !term.relation() && (probe.Type == "PROPERTY" || f.Shared && len(current.Hops) > 0 && (f.seedLink(current) || term.meaning().matches(f.Queries[0], f.Column))) {
+		if term.literal() && !term.relation() && probe.Type == "PROPERTY" {
 			pub := term.publication()
 			j.addCatalogOption(current.Hops, TableWorkOption{TermRef: pub.SemanticID, Publication: &pub}, n+f.Probe*csvCatalogPage)
 		} else if probe.Type == "" && term.relation() {
@@ -365,44 +363,16 @@ func (j *CSVTerms) expandCatalog(searchState TableWorkState, search func(csvObje
 		}
 	}
 	f.Probe++
-	if f.Shared && f.Probe == len(f.Probes) {
-		j.finishDomain(current)
-	}
 	return nil
-}
-
-func (f *csvCatalogFrontier) seedLink(current csvCatalogPath) bool {
-	return slices.ContainsFunc(f.Seeds, func(t csvCatalogTerm) bool {
-		return t.relation() && t.SemanticID == current.Hops[len(current.Hops)-1].Relation
-	})
 }
 
 func (j *CSVTerms) finishDomain(current csvCatalogPath) {
 	f := j.Frontier
-	if f.Shared && len(current.Hops) > 0 {
-		for _, t := range f.Seeds {
-			if !t.relation() && f.applies(t, current.Class) {
-				pub := t.publication()
-				j.addCatalogOption(current.Hops, TableWorkOption{TermRef: t.SemanticID, Publication: &pub}, 0)
-			}
-		}
-	}
 	if !f.Direct && len(current.Hops) < j.CatalogDepth {
-		// Only missing named leaf domains need a national bridge.
-		seeds := f.Seeds
-		if f.Shared {
-			f.Seeds = slices.DeleteFunc(slices.Clone(seeds), func(t csvCatalogTerm) bool {
-				return t.relation() || slices.Contains(t.Definition.DomainRefs, owlThing)
-			})
-		}
 		j.noteCatalogGaps(current)
-		f.Seeds = seeds
 	}
 	f.Head++
 	f.Probe = 0
-	if f.Shared && f.Head == len(f.Queue) {
-		j.orderCatalogOptions()
-	}
 }
 
 func (j *CSVTerms) follow(current csvCatalogPath, term csvCatalogTerm, requested string) {
@@ -417,7 +387,7 @@ func (j *CSVTerms) follow(current csvCatalogPath, term csvCatalogTerm, requested
 		ranges = []string{requested}
 	}
 	for _, target := range ranges {
-		if !ValidCSVClassIRI(target) || current.contains(f.Root, target) || slices.ContainsFunc(current.Hops, func(h csvCatalogHop) bool { return h.Relation == term.SemanticID }) {
+		if target == owlThing || !ValidCSVClassIRI(target) || current.contains(f.Root, target) || slices.ContainsFunc(current.Hops, func(h csvCatalogHop) bool { return h.Relation == term.SemanticID }) {
 			continue
 		}
 		hops := append(slices.Clone(current.Hops), csvCatalogHop{term.SemanticID, target})

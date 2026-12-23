@@ -56,7 +56,7 @@ func (j *CSVTerms) noteCatalogGaps(current csvCatalogPath) {
 	}
 }
 
-func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i orchestration.Identity, sum string, d TableDraft) error {
+func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i orchestration.Identity, sum string, d TableDraft, onCall ...func()) error {
 	f := j.Frontier
 	if f == nil || j.Pin == nil {
 		return ErrConflict
@@ -121,6 +121,9 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 			"requestedArtifactType": "RELATIONSHIP", "preferredLanguages": []string{"it"}, "idempotencyKey": "csv-link:" + key}
 	} else if m.Stage == BatchCandidates {
 		args["includeState"] = true
+	}
+	if len(onCall) > 0 {
+		onCall[0]()
 	}
 	result, err := w.executeTableReview(ctx, i, sum, &d.Start, tool, args, csvMirrorRequestKey(f, m, key), ErrUnavailable, false)
 	if m.Stage == BatchRequest {

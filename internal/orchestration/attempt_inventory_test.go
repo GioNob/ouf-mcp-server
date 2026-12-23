@@ -12,14 +12,15 @@ var reviewedConsumers = map[string]string{
 	"analysis.csvColumnSearch.direct":   `TableDraft`,
 	"analysis.CSVPipeline.startColumn":  `TableDraft`,
 	"analysis.CSVTerms.partitionReview": `TableDraft`,
-	// Mandate preflight, catalog successor and one pinned assessment per
+	// Mandate preflight, catalog successor and one pinned operation per
 	// checkpoint. Only DecideAttempt schedules retries. SaveCSVMeanings
 	// hands off stage 6 under the draft fence. TestD179NoMatchRestart,
-	// TestD179Pause, TestCSVRowClassRelationRanges.
+	// TestD179Pause, TestCSVRowClassRelationRanges, TestPipelineDenseCatalog.
+	"analysis.CSVPipeline.Progress":         `Due`,
 	"orchestration.CSVLinkFailures.Record":  `Decision`,
 	"analysis.CSVMeaningRetry.pause":        `Action Code DecideAttempt Decision*2 Due*2 Result`,
-	"analysis.Coordinator.AdvanceCSVSearch": `Action*3 CSVSnapshot DecideAttempt Decision Due*3 TableDraft TableErrorCode VerifyTableMandate csvPin`,
-	"analysis.CSVPipeline.step":             `AssessTableTarget Due*4 TableDraft`,
+	"analysis.Coordinator.AdvanceCSVSearch": `Action*3 CSVSnapshot DecideAttempt Decision Due*4 TableDraft TableErrorCode VerifyTableMandate csvPin`,
+	"analysis.CSVPipeline.step":             `AssessTableTarget Due*5 TableDraft`,
 	// Independent CSV columns and THS scope | TestCSV265Group, TestCSV265Catalog, TestCSVPlanWideProperty.
 	// Historical refusal, read only | TestCSVHeldPropertyRead.
 	"postgres.csvPropertyRefused":             `BatchStart CSVRevision`,

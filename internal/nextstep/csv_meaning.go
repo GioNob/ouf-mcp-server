@@ -67,7 +67,7 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 			return ManualBlock(p.Retry.Stop, "Ricerca sospesa. Verifica il catalogo e le autorizzazioni.", "AGENT")
 		}
 		next := e.batchCall(analysis.CSVMeaningLookup, "source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, Object{"notBefore": p.Retry.Due.UTC().Format(time.RFC3339Nano), "deadline": p.Retry.Deadline.UTC().Format(time.RFC3339Nano)})
-		next["userMessage"] = fmt.Sprintf("OUF verifica le proprietà e i collegamenti delle colonne. Punto %d di 8.", p.Stage)
+		next["userMessage"] = p.Progress()
 		return next
 	}
 	if retry := d.RowClass.MeaningRetry; retry != nil && slices.ContainsFunc(d.Items, func(item analysis.TableItem) bool {

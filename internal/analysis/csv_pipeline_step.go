@@ -19,6 +19,13 @@ func (r *CSVMeaningRetry) pause(decision orchestration.Decision) {
 	}
 }
 
+// source.analysis.read allows 3s. Leave a second for the final fence and
+// page projection. Each admitted call still uses the owner's own limits.
+const (
+	csvAdvanceWindow = 2 * time.Second
+	csvAdvanceCalls  = 24
+)
+
 // Run from TABLE_DRAFT with the current reader's authority. Each external
 // operation is followed by a revision-fenced checkpoint. Never wait in a TX.
 func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Identity, sum string, d TableDraft) (bool, error) {
@@ -29,6 +36,10 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 	save, canSave := c.Store.(csvMeaningStore)
 	if !ok || !canSave || c.Service == nil {
 		return false, nil
+	}
+	until := time.Now().Add(csvAdvanceWindow)
+	if end, ok := ctx.Deadline(); ok {
+		until = minTime(until, end.Add(-250*time.Millisecond))
 	}
 	head, items, prev, err := store.CSVSnapshot(ctx, IdentityScope(i), d.AnalysisID, sum)
 	if err != nil {
@@ -98,13 +109,28 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 	p.Retry.Due = now
 	ctx = orchestration.WithCSVSearchRetry(ctx)
 	var changed []int
-	if !dirty && p.Retry.Stop == "" {
+	if p.Retry.Stop == "" {
+		until = minTime(until, p.Retry.Deadline)
+		callCtx, cancel := context.WithDeadline(ctx, until)
+		defer cancel()
 		w := BatchWorker{Service: c.Service, Manifest: c.Manifest, termsPinned: true}
 		if err = VerifyTableMandate(ctx, d.Start); err == nil {
 			err = c.csvLocalAuthority(ctx, i, d.Start)
 		}
-		if err == nil {
-			changed, err = p.step(ctx, w, i, sum, d, items)
+		for calls := 0; err == nil && calls < csvAdvanceCalls && time.Now().Before(until); calls++ {
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			changed, err = p.step(callCtx, w, i, sum, d, items, until)
+			if err != nil || !p.Pending() || len(p.Dispatch) > 0 || time.Now().Before(p.Retry.Due) || calls+1 == csvAdvanceCalls || !time.Now().Before(until) {
+				break
+			}
+			// A concurrent edit, lease, changed mandate or generation stops the
+			// burst at the next save. No transaction spans two owner calls.
+			if e := save.SaveCSVMeanings(ctx, IdentityScope(i), sum, d, nil); e != nil {
+				return false, e
+			}
+			d.Revision++
 		}
 		if errors.Is(err, ErrTableAssessBindingStale) {
 			// A concurrent publication invalidates every assessment. Reuse
@@ -153,89 +179,125 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 	return true, save.SaveCSVMeanings(ctx, IdentityScope(i), sum, d, changed)
 }
 
-func (p *CSVPipeline) step(ctx context.Context, w BatchWorker, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem) ([]int, error) {
+// Drain free transitions, including cached pages, up to one owner call.
+// The coordinator checkpoints that result before the next admission.
+func (p *CSVPipeline) step(ctx context.Context, w BatchWorker, i orchestration.Identity, sum string, d TableDraft, items []TableReviewItem, limit ...time.Time) ([]int, error) {
 	j := &p.Journal
+	called := false
 	search := func(a csvObject) ([]csvCatalogTerm, error) {
+		called = true
 		return w.csvSearchCatalog(ctx, i, sum, d, a, "")
 	}
-	// Stage five has a barrier between collecting headings and following
-	// their links. Save each seed with its own charged frontier.
-	seedOnly := false
-	if p.Stage <= 5 {
-		for _, s := range p.Columns {
-			if s.Stage == 5 && s.Frontier == nil && (j.Frontier == nil || j.Frontier.Seed == 0) {
-				seedOnly = true
-				break
-			}
+	p.Dispatch = nil
+	// Old checkpoints may have parked the current column in the journal.
+	if f := j.Frontier; f != nil {
+		s := p.Columns[f.Ordinal]
+		if s == nil {
+			return nil, ErrConflict
+		}
+		s.Frontier, j.Frontier = f, nil
+		if p.Walk == nil && s.Stage == 5 && f.Checked == 0 {
+			// Before the category walk, Head counted paths. Rebuild from
+			// charged pages and the saved seeds, retaining the original budget.
+			f.Head, f.Probe = 0, 0
+			f.Queue, f.Probes, f.Gaps = nil, nil, nil
+			f.Options = slices.DeleteFunc(f.Options, func(o csvCatalogOption) bool {
+				return slices.ContainsFunc(o.Path, func(h csvCatalogHop) bool { return h.Class == owlThing })
+			})
+		}
+		if s.Stage == 7 {
+			f.PlanChecked = true
 		}
 	}
 	for n, item := range items {
-		s := p.Columns[n]
 		if item.Disposition.Kind == "EXCLUDE" || item.Disposition.ReasonCode == CSVMeaningChosen {
 			delete(p.Columns, n)
-			continue
 		}
-		if s == nil || s.Stage == 8 || seedOnly && s.Frontier != nil {
-			continue
+	}
+	for {
+		if len(limit) > 0 && !time.Now().Before(limit[0]) {
+			return nil, nil
 		}
-		if s.Stage == 6 {
-			if p.Stage < 6 {
-				continue
-			}
-			if item.Search.RequestID == "" && !slices.ContainsFunc(item.Search.Sources, func(o TableWorkOption) bool { return o.RequestID != "" }) {
-				p.Dispatch = append(p.Dispatch, n)
-				continue
-			}
-			s.Reached = 6
-			s.Stage = csvNextStage(6, s.direct(d, item))
-			if item.Disposition.Preferred != nil && item.Disposition.Preferred.Codelist != nil {
-				delete(p.Columns, n)
-				continue
-			}
-			if s.Stage == 8 {
-				continue
-			}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
-		if s.Stage == 7 && p.Stage < 7 {
-			continue
+		n := p.nextColumn(items)
+		stage := p.Stage
+		if stage == 8 {
+			break
 		}
-		p.Stage = s.Stage
-		if j.Frontier == nil {
-			if s.Stage == 5 && s.Frontier == nil {
-				p.startColumn(d, item)
-			} else {
-				j.Index = n
-				j.Frontier, s.Frontier = s.Frontier, nil
-				if j.Frontier == nil {
-					return nil, ErrConflict
+		if stage == 6 {
+			for n, item := range items {
+				s := p.Columns[n]
+				if s == nil || s.Stage != 6 {
+					continue
 				}
-				j.Frontier.Relations = p.Relations
-				j.Stage = "ASSESS"
-				if s.Stage == 7 {
-					p.national(items)
+				if item.Search.RequestID == "" && !slices.ContainsFunc(item.Search.Sources, func(o TableWorkOption) bool { return o.RequestID != "" }) {
+					p.Dispatch = append(p.Dispatch, n)
+					continue
+				}
+				s.Reached = 6
+				fit := s.direct(d, item)
+				if item.Disposition.Preferred != nil && item.Disposition.Preferred.Codelist != nil {
+					delete(p.Columns, n)
+					continue
+				}
+				s.Stage = csvNextStage(6, fit)
+				s.Level = 1
+				if p.Walk == nil || s.Frontier != nil && len(s.Frontier.Queue) > 1 {
+					s.Level = 0
 				}
 			}
+			if len(p.Dispatch) > 0 {
+				return nil, nil
+			}
+			continue
 		}
-		f := j.Frontier
-		if f.Ordinal != n {
+		if stage != 5 && stage != 7 {
 			return nil, ErrConflict
 		}
-		s.Reached = s.Stage
+		if n < 0 {
+			return nil, ErrConflict
+		}
+		s, item := p.Columns[n], items[n]
+		s.Reached = stage
+		if s.Frontier == nil {
+			if stage != 5 {
+				return nil, ErrConflict
+			}
+			p.startColumn(d, item)
+			s.Frontier = j.Frontier
+		}
+		f := s.Frontier
+		j.Index, j.Frontier = n, f
+		if f.Ordinal != n || f.Root != p.Root {
+			return nil, ErrConflict
+		}
 		if f.Turns >= csvLinkTurns || f.Spent >= csvLinkWindow || f.Outcome != "" {
-			s.Stage, s.Truncated = 8, true
+			s.Stage, s.Truncated, s.Frontier = 8, true, nil
 			j.discardFrontier()
-			return nil, nil
+			continue
 		}
 		start := time.Now()
 		var err error
+		if stage == 7 && !f.PlanChecked {
+			j.Stage = "ASSESS"
+			p.national(items)
+			f.PlanChecked = true
+		}
 		switch {
-		case s.Stage == 5 && (f.Seed == 0 || f.Head < len(f.Queue)):
-			err = p.local(item, search)
+		case stage == 5 && p.needsCategory(f, s.Level):
+			err = p.local(item, search, items...)
+			f.Queue = nil
 		case f.Checked < len(f.Options):
+			if f.Checked == 0 {
+				j.orderCatalogOptions()
+			}
 			err = p.assess(item, func(o TableWorkOption, in TableAssessInput) (TableCandidate, error) {
+				called = true
 				return w.AssessTableTarget(ctx, i, sum, d, TableWorkItem{Ordinal: n, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}, o, in)
 			}, d.AnalysisID)
-		case s.Stage == 7 && len(f.Gaps) > 0 && (j.Mirror == nil || j.Mirror.Gap < len(f.Gaps)):
+		case stage == 7 && len(f.Gaps) > 0 && (j.Mirror == nil || j.Mirror.Gap < len(f.Gaps)):
 			if !slices.Contains(i.Scopes, "ouf.semantic.discovery") {
 				return nil, ErrScope
 			}
@@ -244,56 +306,26 @@ func (p *CSVPipeline) step(ctx context.Context, w BatchWorker, i orchestration.I
 				err = j.lookupRelationLabel(search)
 			} else {
 				j.Due = time.Time{}
-				err = j.discoverCatalogRelation(ctx, w, i, sum, d)
+				f.Relations = p.Relations
+				err = j.discoverCatalogRelation(ctx, w, i, sum, d, func() { called = true })
+				p.Relations, f.Relations = f.Relations, nil
 				p.Retry.Due = maxTime(p.Retry.Due, j.Due)
 			}
 		default:
-			s.Truncated = s.Truncated || f.Truncated
-			s.Stage = csvNextStage(s.Stage, len(s.Fits) > 0)
-			j.saveLinkBudget(f)
-			if s.Stage == 6 {
-				f.Options = nil
-				f.Checked = 0
-				f.Relations = nil
-				s.Frontier = f
-			}
-			j.Frontier, j.Mirror = nil, nil
-			continue
+			p.finishLevel(s)
 		}
-		if err == nil {
+		if called && err == nil {
 			j.worked(f, time.Since(start))
-			if seedOnly {
-				s.Frontier, j.Frontier = f, nil
-				f.Relations = nil
-			}
-			if f.Relations != nil {
-				p.Relations = f.Relations
-			}
 		}
-		return nil, err
-	}
-	if p.Stage < 6 {
-		for _, s := range p.Columns {
-			if s.Stage == 6 {
-				p.Stage = 6
-				return nil, nil
-			}
-		}
-	}
-	if len(p.Dispatch) > 0 {
-		p.Stage = 6
-		return nil, nil
-	}
-	for _, s := range p.Columns {
-		if s.Stage == 7 {
-			p.Stage = 7
-			return nil, nil
+		j.Frontier = nil
+		if called || err != nil || time.Now().Before(p.Retry.Due) {
+			return nil, err
 		}
 	}
 	var changed []int
 	for n, item := range items {
 		s := p.Columns[n]
-		if s == nil || item.Disposition.Kind == "EXCLUDE" || item.Disposition.ReasonCode == CSVMeaningChosen {
+		if s == nil {
 			continue
 		}
 		items[n].Disposition = s.disposition(item)
@@ -302,6 +334,61 @@ func (p *CSVPipeline) step(ctx context.Context, w BatchWorker, i orchestration.I
 			s.Frontier = nil
 		}
 	}
-	p.Stage = 8
 	return changed, nil
+}
+
+// Choose a stage and breadth-first level before breaking ties by ordinal.
+// This order also binds an in-flight national request to its saved column.
+func (p *CSVPipeline) nextColumn(items []TableReviewItem) int {
+	stage, level := 8, 0
+	for _, s := range p.Columns {
+		if s.Stage < stage || s.Stage == stage && s.Level < level {
+			stage, level = s.Stage, s.Level
+		}
+	}
+	p.Stage = stage
+	// All headings must contribute their links before opening the root.
+	n := -1
+	for k := range items {
+		s := p.Columns[k]
+		if s == nil || s.Stage != stage || s.Level != level {
+			continue
+		}
+		if n < 0 {
+			n = k
+		}
+		if stage == 5 && (s.Frontier == nil || s.Frontier.Seed == 0) {
+			n = k
+			break
+		}
+	}
+
+	return n
+}
+
+func (p *CSVPipeline) needsCategory(f *csvCatalogFrontier, level int) bool {
+	if f.Seed == 0 {
+		return true
+	}
+	if p.Walk == nil {
+		// A pre-upgrade column with checked options already finished collection.
+		return f.Checked == 0
+	}
+	return f.Head < len(p.Walk.Queue) && len(p.Walk.Queue[f.Head].Hops) == level
+}
+
+func (p *CSVPipeline) finishLevel(s *csvColumnSearch) {
+	f, j, stage := s.Frontier, &p.Journal, s.Stage
+	s.Truncated = s.Truncated || f.Truncated
+	f.Options, f.Gaps, f.Checked, f.PlanChecked = nil, nil, 0, false
+	j.Mirror = nil
+	s.Level++
+	more := p.Walk != nil && f.Head < len(p.Walk.Queue)
+	if stage == 7 {
+		more = s.Level > 1 && p.Walk != nil && s.Level <= j.CatalogDepth && slices.ContainsFunc(p.Walk.Queue[:p.Walk.Expanded], func(q csvCatalogPath) bool { return len(q.Hops) == s.Level-1 })
+	}
+	if !more || len(s.Fits) > 0 {
+		s.Stage = csvNextStage(stage, len(s.Fits) > 0)
+		j.saveLinkBudget(f)
+	}
 }
