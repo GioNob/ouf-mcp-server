@@ -40,12 +40,13 @@ type CSVPin struct {
 // Only the canonical source is retained. Neither a sample nor a user supplied
 // summary can prove the counts or the file behind the owner's pin.
 type CSVBinding struct {
-	ReaderProofs    json.RawMessage `json:"readerProofs,omitempty"`
-	ReaderRevision  *int64          `json:"readerRevision,omitempty"`
-	PracticeVersion int64           `json:"practiceVersion"`
-	Pin             CSVPin          `json:"pin"`
-	ModelID         string          `json:"analysisId"`
-	Source          json.RawMessage `json:"source"`
+	ColumnMeaningRule string          `json:"columnMeaningRule,omitempty"`
+	ReaderProofs      json.RawMessage `json:"readerProofs,omitempty"`
+	ReaderRevision    *int64          `json:"readerRevision,omitempty"`
+	PracticeVersion   int64           `json:"practiceVersion"`
+	Pin               CSVPin          `json:"pin"`
+	ModelID           string          `json:"analysisId"`
+	Source            json.RawMessage `json:"source"`
 }
 
 type csvSource struct {
@@ -111,6 +112,9 @@ func (pin CSVPin) validFor(tenant string, p Profile) bool {
 }
 
 func (b CSVBinding) Validate(tenant string, p Profile) error {
+	if b.ColumnMeaningRule != "" && b.ColumnMeaningRule != columnRule {
+		return ErrProfile
+	}
 	pin := b.Pin
 	if !manifest.RowModelV2Enabled() || !(ValidBatchAttempt(b.ModelID) || pin.reduced() && CanonicalUUID(b.ModelID) && b.ModelID != uuid.Nil.String()) || b.ModelID == pin.PracticeRef ||
 		b.PracticeVersion < 1 || !pin.validFor(tenant, p) || len(b.Source) > 2<<20 || !ValidEvidenceJSON(b.Source) {

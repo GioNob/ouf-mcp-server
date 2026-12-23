@@ -264,6 +264,9 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 	args := csvCreate(p, i.TenantID)
 	batch := BatchIDForVersion(IdentityScope(i), p, epoch, 1)
 	b := &CSVBinding{}
+	if manifest.ColumnMeaningEnabled() {
+		b.ColumnMeaningRule = columnRule
+	}
 	if negotiateReaders() {
 		b.ModelID = csvCommandKey([]any{readerContract, batch, p.unitProfileRef()})
 		// The typed assess schema starts at one. Semantic binds all typed

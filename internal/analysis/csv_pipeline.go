@@ -99,6 +99,7 @@ type CSVPipeline struct {
 }
 
 type csvColumnSearch struct {
+	Batch          *columnProgress `json:",omitempty"`
 	Intent         string
 	Stage, Reached int
 	Level          int `json:",omitempty"`
@@ -121,6 +122,9 @@ func (p *CSVPipeline) Reject(n int, state *TableWorkState, v TableDisposition) b
 	state.RejectMeanings(v)
 	s.Fits = nil
 	s.Cause = "Proposte rifiutate"
+	if s.Batch != nil {
+		return true
+	}
 	switch s.Reached {
 	case 4:
 		s.Stage = csvNextStage(8, false)

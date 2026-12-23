@@ -643,7 +643,19 @@ func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invoc
 	// A negative receipt advances the journal past an uncertain admission.
 	// Keep the existing adoption namespace, including older 429 chains.
 	first := max(1, in.CSVReviewAttempt)
+	limit := MaxRetryAttempts
+	slot := orchestration.ColumnAssessmentSlot(ctx)
+	if slot != nil && op == orchestration.Assess {
+		first = max(1, *slot)
+		limit, end = 0, time.Time{}
+	}
 	for n := first; ; n++ {
+		if slot != nil && op == orchestration.Assess {
+			*slot = n
+			if err := ctx.Err(); err != nil {
+				return orchestration.Result{}, err
+			}
+		}
 		if len(in.TableContext) > 0 {
 			if in.CSVReviewRecovery != "" {
 				in.CSVReviewAttempt = n
@@ -657,18 +669,22 @@ func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invoc
 		obs := result.Observation
 		// A renewed journal already bounds its read-only lookup by the
 		// current session. A historic dispatch deadline governs sends.
-		if n == first && !obs.At.IsZero() && !w.termsLookup {
+		if n == first && !obs.At.IsZero() && !w.termsLookup && limit != 0 {
 			end = obs.At.Add(batchBudget)
 		}
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{
 			Operation: op, Result: result, Err: err, Clock: w.now, LeaseUntil: w.AdoptionLeaseUntil, Historical: len(in.TableContext) == 0, Reopening: in.LookupOnly,
 			TermsLookup: w.termsLookup,
-			Number:      n, Limit: MaxRetryAttempts, Deadline: end, Timeout: in.Timeout,
+			Number:      n, Limit: limit, Deadline: end, Timeout: in.Timeout,
 		})
 		result.Decision = decision
 		result.Observation = decision.Observation()
 		switch decision.Action() {
 		case orchestration.Accept:
+			if slot != nil && op == orchestration.Assess && len(result.Body) == 0 {
+				// Reconcile the recorded delivery under the same command key.
+				return result, ErrUnavailable
+			}
 			return result, nil
 		case orchestration.Retry:
 			in.CorrelationID = uuid.NewString()

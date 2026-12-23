@@ -184,6 +184,7 @@ type csvCatalogFrontier struct {
 }
 
 type csvCatalogFit struct {
+	Search    *columnExplanation `json:",omitempty"`
 	Candidate TableCandidate
 	Path      []csvCatalogHop
 	Reading   CSVReading `json:"-"`

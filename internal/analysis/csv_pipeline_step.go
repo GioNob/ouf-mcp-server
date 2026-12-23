@@ -64,6 +64,9 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 	if p.Retry.Stop != "" || now.Before(p.Retry.Due) {
 		return false, nil
 	}
+	if d.Start.CSV.ColumnMeaningRule == columnRule {
+		return c.advanceColumns(ctx, i, sum, d, items, save, until, cut)
+	}
 	// The page and the work queue have independent bounds. Use the
 	// revision-fenced snapshot to finish lookups outside the visible page.
 	if batch := lookupBatch(items); len(batch) > 0 {

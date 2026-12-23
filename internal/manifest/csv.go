@@ -9,6 +9,11 @@ import (
 
 const CSVMissingTermsSetting = "OUF_ANALYSIS_CSV_MISSING_TERMS_ENABLED"
 const CSVPublicLinksSetting = "OUF_ANALYSIS_CSV_PUBLIC_LINKS_ENABLED"
+const ColumnMeaningSetting = "OUF_MCP_COLUMN_MEANING_ENABLED"
+
+func ColumnMeaningEnabled() bool {
+	return CSVMissingTermsEnabled() && strings.EqualFold(os.Getenv(ColumnMeaningSetting), "true")
+}
 
 func CSVPublicLinksEnabled() bool {
 	return RowModelV2Enabled() && strings.EqualFold(os.Getenv(CSVPublicLinksSetting), "true")

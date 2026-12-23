@@ -6,6 +6,23 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
+	// Published column batches. Handoff and counts are passive. The draft
+	// checks authority and fences each wave. Owner observations, delays and
+	// receipt replays are exercised by TestColumnMeaningWaitRestart,
+	// TestColumnMeaningPublicationChange and TestColumnMeaningLostAssessment.
+	"analysis.columnHandoff":              `TableWork TableWorkResult*3 tableBlocked`,
+	"analysis.CSVBinding.columnInputs":    `Observed*2`,
+	"analysis.CSVPipeline.assessColumns":  `TableDraft`,
+	"analysis.BatchWorker.searchColumns":  `Action BatchWork DecideAttempt Observation SavedObservation TableDraft attemptFailure*2 call ownerDecision`,
+	"analysis.CSVPipeline.columnFailures": `Action*2 DecideAttempt Due*2 TableErrorCode`,
+	"analysis.Coordinator.refreshColumns": `Due TableDraft csvPin`,
+	"analysis.Coordinator.advanceColumns": `AssessTableTarget Due TableDraft csvAuthority`,
+	// Reader selection uses the locked plan, and a type refusal schedules
+	// the retained text target. PlanOffer only projects the plan.
+	// TestCSVReaderOpenToProposal and TestCSVReaderSelection.
+	"analysis.TableDraft.PlanOffer":           `TableDraft`,
+	"analysis.CSVPipeline.assess":             `TableDraft`,
+	"analysis.TableWorkItem.assessmentTarget": `TableWork`,
 	// D-179. Passive draft projections and review partition | TestD179SharedReads,
 	// TestD179SeparateReviews, TestD179CollectSharedRelation.
 	"analysis.newPipeline":              `TableDraft`,
@@ -237,7 +254,7 @@ var reviewedConsumers = map[string]string{
 	"postgres.Store.TableProfileSummary": `TableWork`,
 	"postgres.tableFence":                `TableWork`,
 	"postgres.Store.BeginTableDispatch":  `TableWork`,
-	"postgres.Store.ClaimTableWork":      `TableWork*2 due_at*4 readBatchStart`,
+	"postgres.Store.ClaimTableWork":      `TableDraft TableWork*2 csvHead due_at*4 readBatchStart`,
 	"postgres.Store.FinishTableWork":     `BlockCode*2 Due*6 TableWork TableWorkResult due_at*9`,
 
 	// CSV snapshot and compare-and-swap | TestCSVPostgresProposalRestartAndCorrection
@@ -515,17 +532,17 @@ var reviewedConsumers = map[string]string{
 	"analysis.adoptionContext":                           `TableReviewJob`,
 	"analysis.BatchWorker.callTableReview":               `BatchStart Result executeTableReview`,
 	"analysis.BatchWorker.executeTableReview":            `Action*2 BatchStart Call*2 DecideAttempt Decision*4 Observation Result*7 SavedObservation attemptFailure*2 ownerDecision semanticAttempt*2`,
-	"analysis.BatchWorker.semanticAttempt":               `Action Call DecideAttempt Decision Observation*3 Result attemptFailure`,
+	"analysis.BatchWorker.semanticAttempt":               `Action Call DecideAttempt Decision Observation*3 Result*2 attemptFailure`,
 
 	// Discovery decisions and retry scheduling | TestCSVClockAndEvidenceResume
 	"analysis.csvRemote":                   `TableWork`,
 	"analysis.BatchWorker.RunTableDue":     `ClaimTableWork FinishTableWork tableWork`,
 	"analysis.tableBlocked":                `BlockCode TableWork TableWorkResult*3`,
-	"analysis.BatchWorker.tableWork":       `Action*5 Code*3 DecideAttempt Dispatch Due*6 Observation*2 ObserveOwner Result*2 TableErrorCode TableWork TableWorkResult*10 attemptBudget*2 batchCandidateResult batchDiscoveryResult mandateDecision retryBudget tableAssessResult tableBlocked*23 tableFailure tablePublishedResults*2 tableRetry*2 verifyTableMandate`,
+	"analysis.BatchWorker.tableWork":       `Action*5 Code*3 DecideAttempt Dispatch Due*6 Observation*2 ObserveOwner Result*2 TableErrorCode TableWork TableWorkResult*10 attemptBudget*2 batchCandidateResult batchDiscoveryResult mandateDecision retryBudget tableAssessResult tableBlocked*24 tableFailure tablePublishedResults*2 tableRetry*2 verifyTableMandate`,
 	"analysis.tableRetry":                  `Action Code DecideAttempt Decision*2 Due*2 Result TableWork TableWorkResult*3 tableBlocked`,
 	"analysis.tableFailure":                `OwnerObservation TableWork TableWorkResult tableBlocked`,
 	"analysis.tablePublishedResults":       `Due TableWork TableWorkResult*3`,
-	"analysis.tableAssessResult":           `BlockCode*2 TableWork TableWorkResult*2`,
+	"analysis.tableAssessResult":           `BlockCode*2 Due TableWork TableWorkResult*2`,
 	"orchestration.Decision.AdmissionWait": `Decision`,
 	"analysis.Coordinator.CSVAdvance":      `BatchStart CSVRevision CSVStep*2 Due`,
 	"analysis.CSVRevision.Publishing":      `CSVRevision`,
@@ -735,7 +752,7 @@ var reviewedConsumers = map[string]string{
 	"orchestration.AttemptOutcome.Observation": `AttemptOutcome Decision*2 Observation OwnerObservation`,
 	"orchestration.exchangeResponse":           `RetryAfter*4`,
 	// The page window drops its own saved wait | TestCSVSearchWindowLeavesNoOwnerWait
-	"orchestration.Service.Call":               `Action*2 AttemptOutcome*2 BindFileReview*2 DecideAttempt*4 Decision*5 Diagnosis*2 Dispatch Due NotBefore*3 Observation*20 ObserveOwner Reconcile*2 Reserve RetryAfter*6 SourceAPIIntent*6 SourceAPIReadBudget Uncertain*2`,
+	"orchestration.Service.Call": `Action*2 AttemptOutcome*2 BindFileReview*2 DecideAttempt*4 Decision*5 Diagnosis*2 Dispatch Due NotBefore*3 Observation*20 ObserveOwner Reconcile*2 Reserve RetryAfter*6 SourceAPIIntent*6 SourceAPIReadBudget Uncertain*2`,
 
 	// Independent read and admission budgets | TestSourceAPIReadScheduleIncludesAttemptDuration
 	"orchestration.SourceAPIReadBudget.Error":    `SourceAPIReadBudget`,

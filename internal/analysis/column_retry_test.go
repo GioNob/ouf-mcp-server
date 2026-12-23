@@ -1,0 +1,179 @@
+package analysis
+
+import (
+	"encoding/json"
+	"io"
+	"testing"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
+)
+
+func TestColumnMeaningWaitRestart(t *testing.T) {
+	c, s, i, ctx, b := columnRun(t, 3)
+	calls := 0
+	b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		calls++
+		var q columnRequest
+		if r.CapabilityID != "ouf.semantic.search.batch" || json.Unmarshal(r.Arguments, &q) != nil {
+			t.Fatal("unexpected fallback")
+		}
+		switch calls {
+		case 1:
+			return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: "INDEX_BUILDING"}, RetryAfter: "172800"}, nil
+		case 2:
+			return orchestration.GatewayResponse{}, io.ErrUnexpectedEOF
+		case 3:
+			return orchestration.GatewayResponse{Status: 500, Problem: &orchestration.Problem{Status: 500}}, nil
+		case 4:
+			return orchestration.GatewayResponse{Status: 429, Problem: &orchestration.Problem{Status: 429, RetryAfter: "1800"}}, nil
+		}
+		if calls == 6 && len(q.Intents) != 1 {
+			t.Fatal("repeated complete results")
+		}
+		var rows []columnResult
+		for n, in := range q.Intents {
+			row := columnResult{ID: in.ID, Complete: true, State: "NONE", Hits: []columnHit{}}
+			if calls == 5 && n == 1 {
+				row.Complete = false
+				row.State = "INCOMPLETE"
+			}
+			rows = append(rows, row)
+		}
+		return columnReply(q, rows), nil
+	}
+	for n, wait := range []time.Duration{48 * time.Hour, 15 * time.Second, time.Minute, 1800 * time.Second, 15 * time.Minute, 0} {
+		before := time.Now()
+		changed, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft)
+		if err != nil || !changed {
+			t.Fatal(n, err)
+		}
+		p := restartPipeline(t, s.draft.RowClass.Pipeline)
+		s.draft.RowClass.Pipeline = p
+		if calls != n+1 || p.Retry.Stop != "" || p.Pending() != (wait != 0) {
+			t.Fatal(n, calls, p.Retry.Stop)
+		}
+		if wait > 0 {
+			if p.Retry.Due.Before(before.Add(wait)) {
+				t.Fatal(n, "short retry", p.Retry.Due.Sub(before))
+			}
+			if changed, err = c.AdvanceCSVSearch(ctx, i, "sum", s.draft); changed || err != nil || calls != n+1 {
+				t.Fatal("early dispatch")
+			}
+			p.Retry.Due = time.Time{}
+		}
+	}
+	for _, item := range s.items {
+		if item.Disposition.Kind != "OPEN" || item.Disposition.ReasonCode != "NO_FIT_CANDIDATE" || item.Disposition.Preferred != nil {
+			t.Fatal("empty result")
+		}
+	}
+	if changed, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft); err != nil || changed || calls != 6 {
+		t.Fatal("fallback after NONE")
+	}
+}
+
+func TestColumnMeaningLongPauseAndRevocation(t *testing.T) {
+	p := &CSVPipeline{Stage: 4}
+	now := time.Now()
+	for n := range 160 {
+		p.columnFailures(now, []error{ErrUnavailable})
+		p = restartPipeline(t, p)
+		if p.Retry.Attempts != n+1 || p.Retry.Stop != "" || !p.Retry.Due.After(now) {
+			t.Fatal(n)
+		}
+		now = p.Retry.Due
+	}
+	p.columnFailures(now, []error{orchestration.ErrUnauthorized})
+	if p.Retry.Stop == "" {
+		t.Fatal("revocation ignored")
+	}
+}
+
+func TestColumnMeaningPublicationChange(t *testing.T) {
+	c, s, i, ctx, b := columnRun(t, 3)
+	i.Scopes = append(i.Scopes, csvRead, csvOpen)
+	s.draft.Start.Authority = BatchAuthorityBinding(i)
+	next := s.draft.Start.CSV.Pin
+	next.Version++
+	next.Catalog.PublicationSetID = uuid.NewString()
+	next.Generation = "urn:test:next"
+	next.Catalog.Hash = "sha256:" + Digest(next.Generation)
+	next.Catalog.Version = "next"
+	batches := 0
+	b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		switch r.RowOperation {
+		case orchestration.RowPin:
+			return liveResponse(next), nil
+		case 0:
+			if r.CapabilityID != csvRead {
+				break
+			}
+			return liveResponse(csvObject{"sourceId": next.SourceID, "onboardingVersionId": next.PracticeRef, "profileHash": next.ProfileHash, "version": 2, "lockVersion": 2, "revision": 0, "state": "DRAFT", "next": csvObject{"action": "WAIT", "contract": "ouf.next-step.v1"}}), nil
+		}
+		batches++
+		return orchestration.GatewayResponse{Status: 409, Problem: &orchestration.Problem{Status: 409, Code: TableAssessBindingStale}}, nil
+	}
+	if _, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft); err != nil {
+		t.Fatal(err)
+	}
+	p := restartPipeline(t, s.draft.RowClass.Pipeline)
+	if !p.Journal.CatalogChanged || p.Retry.Stop != "" {
+		t.Fatal("missing refresh", p.Retry.Stop)
+	}
+	p.Retry.Due = time.Time{}
+	s.draft.RowClass.Pipeline = p
+	changed, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft)
+	if !changed || err != nil || batches != 1 || s.draft.Start.CSV.Pin.Catalog != next.Catalog || s.draft.RowClass.Pipeline != nil || s.draft.Start.CSV.ColumnMeaningRule != columnRule {
+		t.Fatal("catalog restart", changed, err, batches, p.Retry.Stop)
+	}
+}
+
+func TestColumnMeaningLostAssessment(t *testing.T) {
+	c, s, i, ctx, b := columnRun(t, 3)
+	pub := PublishedMatch{SemanticID: "urn:test:p", SemanticVersion: "1", RevisionID: uuid.NewString(), PublicationSetID: s.draft.Start.CSV.Pin.Catalog.PublicationSetID}
+	var previous orchestration.GatewayRequest
+	var attempt uuid.UUID
+	b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if r.CapabilityID == "ouf.semantic.search.batch" {
+			var q columnRequest
+			_ = json.Unmarshal(r.Arguments, &q)
+			rows := make([]columnResult, len(q.Intents))
+			for n, in := range q.Intents {
+				rows[n] = columnResult{ID: in.ID, State: "NONE", Complete: true, Hits: []columnHit{}}
+			}
+			rows[0].State = "PROPOSALS"
+			rows[0].Hits = []columnHit{{SemanticID: pub.SemanticID, Revision: pub.RevisionID, Version: pub.SemanticVersion, Path: []string{pub.SemanticID}, Label: "Proposta", Reasons: []string{"PROPERTY_LABEL"}, Reader: textReader}}
+			return columnReply(q, rows), nil
+		}
+		if previous.IdempotencyKey == "" {
+			previous = r
+			attempt, _ = uuid.Parse(r.AttemptID)
+			return orchestration.GatewayResponse{}, io.ErrUnexpectedEOF
+		}
+		if r.IdempotencyKey != previous.IdempotencyKey || r.RequestHash != previous.RequestHash {
+			t.Error("new logical command")
+		}
+		return liveResponse(liveAssessment(s.draft.RowClass.ClassRef, pub.SemanticID, map[string]PublishedMatch{pub.SemanticID: pub})), nil
+	}
+	if _, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft); err != nil {
+		t.Fatal(err)
+	}
+	p := restartPipeline(t, s.draft.RowClass.Pipeline)
+	if attempt == uuid.Nil || p.Retry.Stop != "" || !p.Pending() || p.Columns[0].Batch.Checked != 0 {
+		t.Fatal("uncertain assessment", p.Retry.Stop)
+	}
+	// Maintenance has reconciled the lost delivery. The ledger has no body.
+	a := b.Attempt(attempt)
+	a.AttemptState = "SUCCEEDED"
+	a.Observation.Due = time.Time{}
+	p.Retry.Due = time.Time{}
+	s.draft.RowClass.Pipeline = p
+	if _, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft); err != nil || p.Pending() || len(p.Columns[0].Fits) != 1 || p.Journal.CatalogReads != 1 {
+		t.Fatal("resume", err, p.Retry.Stop)
+	}
+	if s.items[0].Disposition.ReasonCode != CSVMeaningRequired {
+		t.Fatal("single fit requires confirmation")
+	}
+}
