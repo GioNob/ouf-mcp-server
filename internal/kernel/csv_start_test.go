@@ -30,6 +30,7 @@ import (
 )
 
 type csvStore struct {
+	delayRead      string
 	delayStatus    bool
 	searchHit      *analysis.PublishedMatch
 	mandateErr     error
@@ -56,6 +57,10 @@ func (s *csvStore) SaveBatchPreviewPage(_ context.Context, _ analysis.Scope, _, 
 	return nil
 }
 func (s *csvStore) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
+	if s.delayRead != "" && in.CapabilityID == s.delayRead {
+		s.delayRead = ""
+		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "TOOL_SELECTION_STALL", "EQUIVALENT_ATTEMPTS", time.Now(), time.Now().Add(time.Second))
+	}
 	if in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" {
 		s.proposalID = in.AttemptID
 	}

@@ -449,6 +449,14 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 		if pub == nil || c.Origin.TermRef != "" && c.Origin.TermRef != pub.RevisionID {
 			return ErrProfile
 		}
+		if v := item.Disposition; v.Kind == "GROUP" {
+			if v.Group == nil || !samePublication(v.Group.Publication, pub) {
+				return ErrProfile
+			}
+			v.Preferred = &c
+			items[n].Disposition = v
+			continue
+		}
 		items[n].Disposition = j.installedMeaning(&items[n], c, pub, d.RowClass.MeaningCache)
 	}
 	if len(verified) != len(j.Required) {

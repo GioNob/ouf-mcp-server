@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 )
 
 type csvColumnRole uint8
@@ -50,8 +51,18 @@ var ErrCSVPropertyRepeated = errors.New("CSV_PROPERTY_REPEATED")
 
 // CSVColumnRef names a column in a decision, never its values.
 type CSVColumnRef struct {
-	Ordinal int
-	Name    string
+	Ordinal         int
+	Name            string
+	SearchExhausted bool `json:",omitempty"`
+	Grouped         bool `json:",omitempty"`
+}
+
+func propertyRef(item TableReviewItem) CSVColumnRef {
+	return CSVColumnRef{
+		Ordinal: item.Ordinal, Name: item.Name,
+		SearchExhausted: item.Search.RemainingSearches(time.Now()) == 0,
+		Grouped:         item.Disposition.Kind == "GROUP",
+	}
 }
 
 type csvRepeatedProperty struct{ columns []CSVColumnRef }
@@ -94,8 +105,8 @@ func (r CSVReading) PropertyUse(items []TableReviewItem, item TableReviewItem, t
 		return nil
 	}
 	for _, other := range items {
-		if other.Ordinal != item.Ordinal && other.Disposition.ReasonCode != CSVMeaningRequired && other.Disposition.ReasonCode != CSVMeaningLookup && r.chosen(other.Name, other.Disposition) == term {
-			return propertyPair(CSVColumnRef{other.Ordinal, other.Name}, CSVColumnRef{item.Ordinal, item.Name}, r.Fields[other.Name].Node, r.Fields[item.Name].Node)
+		if other.Ordinal != item.Ordinal && other.Disposition.ReasonCode != CSVMeaningRequired && other.Disposition.ReasonCode != CSVMeaningLookup && r.chosen(other.Name, other.Disposition) == term && !r.sameValue(item, other) {
+			return propertyPair(propertyRef(other), propertyRef(item), r.Fields[other.Name].Node, r.Fields[item.Name].Node)
 		}
 	}
 	return nil
@@ -119,15 +130,30 @@ func (d TableDraft) CSVProperties(items []TableReviewItem, prev *CSVRevision) (C
 // PropertyConflict returns the column to retain followed by the one to reopen.
 func (r CSVReading) PropertyConflict(items []TableReviewItem, n int, v TableDisposition) []CSVColumnRef {
 	item := items[n]
+	item.Disposition = v
 	return r.PropertyUse(items, item, r.chosen(item.Name, v))
+}
+
+// Recompute time and search limits on read, including for older journals.
+func (j CSVTerms) repeatedColumns(items []TableReviewItem) []CSVColumnRef {
+	refs := slices.Clone(j.Repeated)
+	for k, ref := range refs {
+		if ref.Ordinal >= 0 && ref.Ordinal < len(items) {
+			refs[k] = propertyRef(items[ref.Ordinal])
+		}
+	}
+	return refs
 }
 
 // FilterCSVProperties removes occupied alternatives from the displayed page.
 // The saved proofs remain intact for a subsequent change of plan.
 func (d *TableDraft) FilterCSVProperties(items []TableReviewItem, prev *CSVRevision) {
 	r, items := d.CSVProperties(items, prev)
+	if prev != nil && prev.State == "CHANGES_REQUESTED" {
+		d.ReviewScope = prev.TableScope()
+	}
 	if j := d.Terms; j != nil && j.Command.ExpectedRevision == d.Revision && j.Reason == ErrCSVPropertyRepeated.Error() {
-		d.CSVRepeated = j.Repeated
+		d.CSVRepeated = j.repeatedColumns(items)
 	}
 	for n := range d.Items {
 		item := &d.Items[n]
@@ -136,8 +162,20 @@ func (d *TableDraft) FilterCSVProperties(items []TableReviewItem, prev *CSVRevis
 			continue
 		}
 		self := items[item.Ordinal]
-		blocked := func(term string) bool { return r.repeats(items, self, term) }
-		v.Alternatives = slices.DeleteFunc(slices.Clone(v.Alternatives), func(c TableCandidate) bool { return blocked(c.TermRef) })
+		blocked := func(term string) bool {
+			pair := r.PropertyUse(items, self, term)
+			return pair != nil && (pair[1].Ordinal == item.Ordinal || pair[1].Grouped || !d.ReviewScope.allows(pair[1].Ordinal))
+		}
+		v.Alternatives = slices.DeleteFunc(slices.Clone(v.Alternatives), func(c TableCandidate) bool {
+			if g := c.Group; g != nil {
+				for _, member := range g.Members {
+					if !d.ReviewScope.allows(member.Ordinal) {
+						return true
+					}
+				}
+			}
+			return blocked(c.TermRef)
+		})
 		if v.NeedsMeaning() {
 			v.MeaningOptions = slices.DeleteFunc(slices.Clone(v.MeaningOptions), func(o CSVMeaningOption) bool { return blocked(o.TermRef) })
 			if len(v.MeaningOptions) > 0 {
@@ -149,16 +187,22 @@ func (d *TableDraft) FilterCSVProperties(items []TableReviewItem, prev *CSVRevis
 			}
 		}
 		pair := r.PropertyConflict(items, item.Ordinal, *v)
+		if pair != nil && pair[0].Ordinal == item.Ordinal && (!d.ReviewScope.allows(pair[1].Ordinal) || pair[1].Grouped) && v.Kind != "GROUP" {
+			pair[0], pair[1] = pair[1], pair[0]
+		}
 		if pair == nil || pair[1].Ordinal != item.Ordinal {
 			continue
 		}
 		// When both choices were automatic, break equal-priority ties
 		// by file order, independent of the page being displayed.
 		sameRank := rowNode(r.Fields[item.Name].Node) == rowNode(r.Fields[pair[0].Name].Node)
-		if sameRank && !v.NeedsMeaning() && item.Ordinal < pair[0].Ordinal {
+		if sameRank && !pair[0].Grouped && d.ReviewScope.allows(pair[0].Ordinal) && !v.NeedsMeaning() && item.Ordinal < pair[0].Ordinal {
 			continue
 		}
 		d.CSVRepeated = pair
+		if v.Kind == "GROUP" {
+			continue
+		}
 		*v = TableDisposition{Kind: "OPEN", ReasonCode: ErrCSVPropertyRepeated.Error()}
 		item.EvidenceRefs = []string{}
 	}
@@ -184,7 +228,7 @@ func (j *CSVTerms) acceptProperty(items []TableReviewItem, n int, c TableCandida
 	j.transitionTerms(noFit)
 }
 
-func repeatedProperty(items []TableReviewItem, leaves []csvObject) error {
+func (r CSVReading) repeatedProperty(items []TableReviewItem, leaves []csvObject) error {
 	first := map[string]int{}
 	for n, leaf := range leaves {
 		target, _ := leaf["target"].(csvObject)
@@ -204,9 +248,12 @@ func repeatedProperty(items []TableReviewItem, leaves []csvObject) error {
 			first[iri] = n
 			continue
 		}
+		if r.sameValue(items[old], items[n]) {
+			continue
+		}
 		previous, _ := leaves[old]["target"].(csvObject)
 		prev, _ := previous["node"].(string)
-		return &csvRepeatedProperty{propertyPair(CSVColumnRef{old, items[old].Name}, CSVColumnRef{n, items[n].Name}, prev, node)}
+		return &csvRepeatedProperty{propertyPair(propertyRef(items[old]), propertyRef(items[n]), prev, node)}
 	}
 	return nil
 }

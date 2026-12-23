@@ -398,7 +398,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.verified":       `BatchStart CSVRevision`,
 	"analysis.CSVRevision.review":         `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress": `CSVRevision`,
-	"analysis.Coordinator.deliverCSV":     `Action*4 BatchMandateError CSVRevision*21 DecideAttempt*3 Decision Diagnosis*5 Due*5 Observation*4 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*3 csvAttempt csvCall ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":     `Action*4 BatchMandateError CSVRevision*21 DecideAttempt*3 Decision Diagnosis*6 Due*5 Observation*4 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*3 csvAttempt csvCall ownerDecision verifyTableMapping`,
 
 	// Legacy profile and plan projection | TestAttemptDecisionBoundary
 	"analysis.operationHeld":           `Action*2 Code DecisionFromError`,
@@ -604,7 +604,9 @@ var reviewedConsumers = map[string]string{
 	"kernel.ownerObject":                   `"ouf/ownerNotBefore" "transportNotBefore"`,
 	"kernel.workflowServer.engine":         `Issue OwnerObservation*4 SavedObservation*2`,
 	"kernel.workflowServer.observedEngine": `"ouf/ownerObservation" Observed OwnerObservation`,
-	"kernel.workflowServer.decorateResult": `"ouf/ownerNotBefore" "ouf/ownerObservation" "transportNotBefore" CSVLoaded`,
+	"kernel.workflowServer.decorateResult": `"ouf/ownerNotBefore" "ouf/ownerObservation" "transportNotBefore"`,
+	// Moved from decorateResult: one next for direct calls and resumed reads.
+	"kernel.workflowServer.resultNext": `CSVLoaded`,
 
 	// Signed batch and table continuations | TestBatchStatusWaitFitsEveryConfiguredWindow
 	"nextstep.Engine.BatchStatusNext":  `"notBefore"`,
