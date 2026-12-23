@@ -730,7 +730,8 @@ var reviewedConsumers = map[string]string{
 	"orchestration.OwnerDue":                   `"Retry-After"*2 "notBefore" "transportNotBefore"`,
 	"orchestration.AttemptOutcome.Observation": `AttemptOutcome Decision*2 Observation OwnerObservation`,
 	"orchestration.exchangeResponse":           `RetryAfter*4`,
-	"orchestration.Service.Call":               `Action*2 AttemptOutcome*2 BindFileReview*2 DecideAttempt*4 Decision*5 Diagnosis*2 Dispatch NotBefore*3 Observation*20 ObserveOwner Reconcile*2 Reserve RetryAfter*6 SourceAPIIntent*6 SourceAPIReadBudget Uncertain*2`,
+	// The page window drops its own saved wait | TestCSVSearchWindowLeavesNoOwnerWait
+	"orchestration.Service.Call":               `Action*2 AttemptOutcome*2 BindFileReview*2 DecideAttempt*4 Decision*5 Diagnosis*2 Dispatch Due NotBefore*3 Observation*20 ObserveOwner Reconcile*2 Reserve RetryAfter*6 SourceAPIIntent*6 SourceAPIReadBudget Uncertain*2`,
 
 	// Independent read and admission budgets | TestSourceAPIReadScheduleIncludesAttemptDuration
 	"orchestration.SourceAPIReadBudget.Error":    `SourceAPIReadBudget`,
