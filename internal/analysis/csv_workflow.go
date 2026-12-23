@@ -1341,6 +1341,9 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 	if !CanonicalUUID(reply.VerifiedReceiptRef) || !reply.EvidenceVerified || reply.VerifiedCatalog != attested || reply.State != "PASS" && reply.State != "VERIFIED" && reply.State != "BLOCKED" {
 		return ErrProfile
 	}
+	if _, ok := closedFields(reply.Model, "contract", "analysisId", "revision", "result"); ok && len(known) == 0 && manifest.CodelistEnabled() {
+		return r.verifyPlain(b, reply)
+	}
 	if len(known) > 0 {
 		known, err := r.boundProposals(b)
 		if err != nil || reply.State != "PASS" && reply.State != "BLOCKED" {
@@ -1351,9 +1354,6 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 			return ErrProfile
 		}
 		return r.verifySummaries(body, reply, known, b.Pin)
-	}
-	if _, ok := closedFields(reply.Model, "contract", "analysisId", "revision", "result"); ok && manifest.CodelistEnabled() {
-		return r.verifyPlain(b, attested, reply)
 	}
 	basis, err := r.modelHash(b.Pin.Catalog, attested)
 	if err != nil {
