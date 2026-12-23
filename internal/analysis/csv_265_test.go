@@ -38,6 +38,7 @@ func TestCSV265Group(t *testing.T) {
 
 func TestCSV265Catalog(t *testing.T) {
 	d, items, r := repeatedDraft(t)
+	r.Fields, r.Nodes = nil, nil // Both choices refer to the record.
 	c := *items[2].Disposition.Preferred
 	free := c
 	free.TermRef, free.AssessRef = "urn:free", "urn:free:proof"
@@ -65,6 +66,7 @@ func TestCSV265Catalog(t *testing.T) {
 
 func TestCSV265Protected(t *testing.T) {
 	d, items, r := repeatedDraft(t)
+	r.Fields, r.Nodes = nil, nil
 	c := *items[2].Disposition.Preferred
 	free := *items[2].Disposition.Preferred
 	free.TermRef, free.AssessRef = "urn:free", uuid.NewString()

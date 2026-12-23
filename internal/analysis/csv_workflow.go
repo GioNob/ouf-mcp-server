@@ -864,7 +864,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if e != nil {
 				var same *csvRepeatedProperty
 				if errors.As(e, &same) {
-					// READY may have been saved before the global check existed.
+					// READY may have been saved before property validation.
 					// Release the edit fence even when a read completed the work.
 					if j := d.Terms; j != nil && j.Stage == "READY" {
 						terms, ok := store.(CSVTermsStore)
@@ -874,6 +874,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 						next := *j
 						next.Repeated = same.columns
 						next.transitionTerms(noFit)
+						next.Reason = same.Error()
 						next.Serial++
 						return next.progress(d), terms.SaveCSVTerms(ctx, scope, sum, d, next)
 					}

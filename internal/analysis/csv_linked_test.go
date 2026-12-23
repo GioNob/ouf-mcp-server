@@ -817,11 +817,16 @@ func TestCSVLinkedColumnEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := r.store.items
-	// Refuse the repeated choice before starting assessment. Continue the
-	// evidence scenario with a distinct property on the linked object.
+	// Only the same-object variant must stop before assessment.
 	cityChoice := items[2].Disposition
 	items[2].Disposition = items[1].Disposition
-	_, conflict := r.step(r.cmd)
+	if pair := r.cmd.Reading.PropertyConflict(items, 2, items[2].Disposition); pair != nil {
+		t.Fatal(pair)
+	}
+	same := *r.cmd
+	same.Reading.Fields = maps.Clone(same.Reading.Fields)
+	same.Reading.Fields[items[2].Name] = CSVField{Node: "record"}
+	_, conflict := r.step(&same)
 	var repeated *CSVKeyPropertyError
 	if !errors.As(conflict, &repeated) || len(repeated.Repeated) != 2 || repeated.Repeated[1].Ordinal != 2 || r.store.draft.Terms != nil || r.proposals != 0 {
 		t.Fatal(conflict)

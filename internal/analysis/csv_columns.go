@@ -46,14 +46,30 @@ func (r csvColumnRole) hasProperty() bool { return r == csvPublished || r == csv
 // ErrCSVKeyExcluded is a plan that identifies rows with a column left out.
 var ErrCSVKeyExcluded = errors.New("CSV_KEY_EXCLUDED")
 
-// ErrCSVPropertyRepeated identifies a property assigned to two columns.
+// ErrCSVPropertyRepeated identifies two assignments on one object.
 var ErrCSVPropertyRepeated = errors.New("CSV_PROPERTY_REPEATED")
+
+var (
+	ErrCSVPropertyType   = errors.New("CSV_PROPERTY_TYPE_CONFLICT")
+	ErrCSVPropertyRule   = errors.New("CSV_PROPERTY_RULE_CONFLICT")
+	ErrCSVPropertyAccess = errors.New("CSV_PROPERTY_ACCESS_CONFLICT")
+)
+
+func CSVPropertyError(code string) error {
+	for _, err := range []error{ErrCSVPropertyRepeated, ErrCSVPropertyType, ErrCSVPropertyRule, ErrCSVPropertyAccess} {
+		if code == err.Error() {
+			return err
+		}
+	}
+	return nil
+}
 
 // CSVColumnRef names a column in a decision, never its values.
 type CSVColumnRef struct {
 	Ordinal         int
 	Name            string
-	SearchExhausted bool `json:",omitempty"`
+	Node            string `json:",omitempty"`
+	SearchExhausted bool   `json:",omitempty"`
 }
 
 func propertyRef(item TableReviewItem) CSVColumnRef {
@@ -63,16 +79,25 @@ func propertyRef(item TableReviewItem) CSVColumnRef {
 	}
 }
 
-type csvRepeatedProperty struct{ columns []CSVColumnRef }
+type csvRepeatedProperty struct {
+	columns []CSVColumnRef
+	cause   error
+}
 
-func (*csvRepeatedProperty) Error() string { return ErrCSVPropertyRepeated.Error() }
-func (*csvRepeatedProperty) Unwrap() error { return ErrCSVPropertyRepeated }
+func (e *csvRepeatedProperty) Error() string { return e.cause.Error() }
+func (e *csvRepeatedProperty) Unwrap() error { return e.cause }
 
 // Keep the row property first even when its column follows a linked one.
-func rowNode(node string) bool { return node == "" || node == "record" }
+func propertyNode(node string) string {
+	if node == "" {
+		return "record"
+	}
+	return node
+}
 
 func propertyPair(a, b CSVColumnRef, firstNode, secondNode string) []CSVColumnRef {
-	if !rowNode(firstNode) && rowNode(secondNode) {
+	a.Node, b.Node = propertyNode(firstNode), propertyNode(secondNode)
+	if a.Node != "record" && b.Node == "record" {
 		return []CSVColumnRef{b, a}
 	}
 	return []CSVColumnRef{a, b}
@@ -103,6 +128,9 @@ func (r CSVReading) PropertyUse(items []TableReviewItem, item TableReviewItem, t
 		return nil
 	}
 	for _, other := range items {
+		if propertyNode(r.Fields[other.Name].Node) != propertyNode(r.Fields[item.Name].Node) {
+			continue
+		}
 		if other.Ordinal != item.Ordinal && other.Disposition.ReasonCode != CSVMeaningRequired && other.Disposition.ReasonCode != CSVMeaningLookup && r.chosen(other.Name, other.Disposition) == term {
 			return propertyPair(propertyRef(other), propertyRef(item), r.Fields[other.Name].Node, r.Fields[item.Name].Node)
 		}
@@ -137,12 +165,13 @@ func (j CSVTerms) repeatedColumns(items []TableReviewItem) []CSVColumnRef {
 	for k, ref := range refs {
 		if ref.Ordinal >= 0 && ref.Ordinal < len(items) {
 			refs[k] = propertyRef(items[ref.Ordinal])
+			refs[k].Node = propertyNode(j.Command.Reading.Fields[ref.Name].Node)
 		}
 	}
 	return refs
 }
 
-// BlocksProperty keeps a protected column even when the row would normally win.
+// BlocksProperty keeps a protected column on the same node.
 func (s *CSVReviewScope) BlocksProperty(pair []CSVColumnRef, ordinal int) bool {
 	return pair != nil && (pair[1].Ordinal == ordinal || !s.allows(pair[1].Ordinal))
 }
@@ -206,8 +235,7 @@ func (d *TableDraft) FilterCSVProperties(items []TableReviewItem, prev *CSVRevis
 		}
 		// When both choices were automatic, break equal-priority ties
 		// by file order, independent of the page being displayed.
-		sameRank := rowNode(r.Fields[item.Name].Node) == rowNode(r.Fields[pair[0].Name].Node)
-		if sameRank && d.ReviewScope.allows(pair[0].Ordinal) && !v.NeedsMeaning() && item.Ordinal < pair[0].Ordinal {
+		if d.ReviewScope.allows(pair[0].Ordinal) && !v.NeedsMeaning() && item.Ordinal < pair[0].Ordinal {
 			continue
 		}
 		d.CSVRepeated = pair
@@ -217,7 +245,6 @@ func (d *TableDraft) FilterCSVProperties(items []TableReviewItem, prev *CSVRevis
 }
 
 // Remember a refused candidate while looking for an unused alternative.
-// If the row wins, retain its proof and ask about the linked column.
 func (j *CSVTerms) occupied(r CSVReading, items []TableReviewItem, item TableReviewItem, term string) bool {
 	pair := r.PropertyUse(items, item, term)
 	if !j.ReviewScope.BlocksProperty(pair, item.Ordinal) {
@@ -236,13 +263,19 @@ func (j *CSVTerms) acceptProperty(items []TableReviewItem, n int, c TableCandida
 	j.transitionTerms(noFit)
 }
 
-func repeatedProperty(items []TableReviewItem, leaves []csvObject) error {
+func propertyTarget(leaf csvObject) csvObject {
+	if raw, ok := leaf["target"].(json.RawMessage); ok {
+		return previewObject(raw)
+	}
+	target, _ := leaf["target"].(csvObject)
+	return target
+}
+
+func repeatedProperty(items []TableReviewItem, leaves []csvObject, src csvSource) error {
 	first := map[string]int{}
+	seen := map[[2]string]int{}
 	for n, leaf := range leaves {
-		target, _ := leaf["target"].(csvObject)
-		if raw, ok := leaf["target"].(json.RawMessage); ok {
-			target = previewObject(raw)
-		}
+		target := propertyTarget(leaf)
 		iri, _ := target["propertyIri"].(string)
 		if leaf["action"] != "INCLUDE" || target["role"] == "LOCAL_KEY" {
 			continue
@@ -251,14 +284,55 @@ func repeatedProperty(items []TableReviewItem, leaves []csvObject) error {
 			return ErrInvalid
 		}
 		node, _ := target["node"].(string)
-		old, seen := first[iri]
-		if !seen {
+		node = propertyNode(node)
+		pair := [2]string{node, iri}
+		conflict := func(old int, cause error) error {
+			previous := propertyTarget(leaves[old])
+			prev, _ := previous["node"].(string)
+			return &csvRepeatedProperty{propertyPair(propertyRef(items[old]), propertyRef(items[n]), prev, node), cause}
+		}
+		if old, ok := seen[pair]; ok {
+			return conflict(old, ErrCSVPropertyRepeated)
+		}
+		seen[pair] = n
+		old, exists := first[iri]
+		if !exists {
 			first[iri] = n
 			continue
 		}
-		previous, _ := leaves[old]["target"].(csvObject)
-		prev, _ := previous["node"].(string)
-		return &csvRepeatedProperty{propertyPair(propertyRef(items[old]), propertyRef(items[n]), prev, node)}
+		if src.Projection.Columns[items[old].Name].Type != src.Projection.Columns[items[n].Name].Type {
+			return conflict(old, ErrCSVPropertyType)
+		}
+		if leaves[old]["dataAccessLabel"] != leaf["dataAccessLabel"] {
+			return conflict(old, ErrCSVPropertyAccess)
+		}
+		a, errA := propertyRule(leaves[old])
+		b, errB := propertyRule(leaf)
+		if errA != nil || errB != nil || a != b {
+			return conflict(old, ErrCSVPropertyRule)
+		}
 	}
 	return nil
+}
+
+// Keep field dependencies and assessment provenance on their own leaves.
+func propertyRule(leaf csvObject) (string, error) {
+	target := propertyTarget(leaf)
+	rule := csvObject{"role": target["role"], "direction": target["direction"]}
+	if raw, ok := leaf["codelist"].(json.RawMessage); ok {
+		meta := previewObject(raw)
+		delete(meta, "assessmentRef")
+		delete(meta, "evidenceRef")
+		rule["codelist"] = meta
+	}
+	for _, k := range []string{"reader", "constructor", "transformations", "nativeList", "valueMapRef"} {
+		if v, ok := leaf[k]; ok {
+			rule[k] = v
+		}
+	}
+	raw, err := json.Marshal(rule)
+	if err != nil {
+		return "", err
+	}
+	return rowHash(previewObject(raw))
 }
