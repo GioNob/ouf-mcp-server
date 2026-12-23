@@ -17,9 +17,11 @@ func (a CSVMeaningOffers) verifyRefresh(base, doc csvObject, retired []retiredCo
 	leaves, _ := plan["leaves"].([]any)
 	before, hadChange := original["change"]
 	after, hasChange := plan["change"]
-	if len(prior) != len(a.Columns) || len(leaves) != len(prior) || hadChange != hasChange || !reflect.DeepEqual(before, after) {
+	if len(prior) != len(a.Columns) || len(leaves) != len(prior) || hasChange && (!hadChange || !reflect.DeepEqual(before, after)) {
 		return ErrProfile
 	}
+	// The note belongs to the correction that MCP sent. The owner's own
+	// check may leave it out, but can neither add nor alter it.
 	delete(plan, "change")
 	affected := map[string]bool{}
 	dependents := map[string][]string{}

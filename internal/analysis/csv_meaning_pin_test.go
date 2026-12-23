@@ -332,6 +332,33 @@ func TestMeaningConfirmsProvisional(t *testing.T) {
 	}
 }
 
+// The owner removes the note of an earlier correction from its own check.
+func TestMeaningRefreshAfterCorrection(t *testing.T) {
+	o := newCardOwner(t, true)
+	doc := previewObject(o.origin.Basis)
+	doc["plan"].(csvObject)["change"] = csvObject{"previousRevision": 1, "kind": "UNKNOWN", "source": "HUMAN"}
+	raw, _ := json.Marshal(doc)
+	o.origin.Basis = raw
+	o.origin.BasisHash, _ = rowHash(previewObject(raw))
+	saved := o.origin
+	o.store.rev = &saved
+	o.publish()
+	doc = previewObject(raw)
+	doc["plan"].(csvObject)["change"].(csvObject)["kind"] = "ERROR"
+	o.recheck(doc, nil)
+	if _, err := o.step(nil); err == nil {
+		t.Fatal("altered note")
+	}
+	o.page = nil
+	doc = previewObject(raw)
+	delete(doc["plan"].(csvObject), "change")
+	o.recheck(doc, nil)
+	o.attest(t, "IN_REVIEW")
+	if step, err := o.step(nil); err != nil || step.State != "IN_REVIEW" || step.Revision != 2 {
+		t.Fatal("not adopted", err, step.State)
+	}
+}
+
 // A closed practice no longer exposes its pin.
 func TestMeaningPinClosedPractice(t *testing.T) {
 	o := newCardOwner(t, true)
