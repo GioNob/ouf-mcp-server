@@ -39,7 +39,7 @@ func TestCSVMeaningReviewChat(t *testing.T) {
 	for _, check := range []struct {
 		state, want string
 		count       int
-	}{{"IN_REVIEW", "scheda è pronta", 0}, {"IN_REVIEW", "4 colonne su 9", 4}, {"VERIFYING", "verificando", 0}} {
+	}{{"IN_REVIEW", "scheda è pronta", 0}, {"IN_REVIEW", "Approva il caricamento", 0}, {"IN_REVIEW", "4 colonne su 9", 4}, {"VERIFYING", "verificando", 0}} {
 		r.State = check.state
 		r.MeaningReview.Confirmed = check.count
 		_, step := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, end)

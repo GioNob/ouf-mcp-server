@@ -39,7 +39,7 @@ func meaningMessage(r analysis.CSVRevision, station string, next Object) string 
 				}
 				return fmt.Sprintf("Hai confermato %d colonne su %d. Le tue scelte sono salvate.", s.Confirmed, s.Total)
 			}
-			return "La scheda è pronta. Aprila per scegliere il significato di ogni colonna."
+			return "La scheda è pronta. Conferma o escludi ogni colonna. Restano riservate: scegli «Rendi pubblica» prima dell’approvazione per quelle da vedere alla fine. Poi premi «Approva il caricamento»."
 		}
 		return "Sto preparando la scheda."
 	case "PROPOSE":
