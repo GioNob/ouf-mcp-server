@@ -131,6 +131,9 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 			break
 		}
 	}
+	if manifest.CodelistDoubtsEnabled() {
+		instructions += "All’inizio di una conversazione chiama una sola volta source.values.doubts.read con view NOTICE. Se notice è true riporta l’avviso in una frase e prosegui con la richiesta. Se è false non parlarne. "
+	}
 	instructions += "Quando una risposta contiene un link per la persona, rispondi subito con il link per intero e concludi il turno: non chiamare altri strumenti, neanche ouf.wait. Riprendi con ouf.wait quando la persona scrive. Senza link da mostrare segui POLL e CALL_TOOL fino al cambio di azione o alla scadenza, anche dopo diversi minuti, senza chiedere di scrivere per continuare. Comunica solo le novità, senza ripetere le stime né segnalare errori interni se next prosegue automaticamente. "
 	sdk := mcp.NewServer(&mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, Instructions: instructions + manifest.FollowNext, Logger: logger})
 	var installationKey []byte
@@ -406,6 +409,10 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 	}
 	if strings.HasPrefix(c.ToolName, "source.analysis.") {
 		registerAnalysisTool(server, c, snapshot, service)
+		return
+	}
+	if c.ToolName == manifest.CodelistDoubtsTool {
+		registerCodelistDoubts(server, c, service)
 		return
 	}
 	if isAcquisitionRead(c.CapabilityID) {
@@ -698,6 +705,11 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 	if c.CapabilityID == "ouf.managed-source.preview" {
 		authorizationCapability, resource, err = managedProfileJobAuthorization(c, args, identity.TenantID)
 	}
+	if c.CapabilityID == doubtsCapability {
+		// No single source here. The owner applies source and label to every column.
+		authorizationCapability = c.RequiredAuthorization
+		resource = orchestration.ResourceContext{ResourceType: "codelist-doubt", TenantID: identity.TenantID, OwnerFiltered: true}
+	}
 	if isAcquisitionRead(c.CapabilityID) {
 		authorizationCapability, resource, err = acquisitionReadAuthorization(c, args, identity.TenantID)
 	}
@@ -742,7 +754,7 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 		return errorResult(code, false), nil, nil
 	}
 	timeout := 3 * time.Second
-	if isAcquisitionRead(c.CapabilityID) {
+	if isAcquisitionRead(c.CapabilityID) || c.CapabilityID == doubtsCapability {
 		timeout = 12 * time.Second
 	}
 	if isSourcePreparationCapability(c.CapabilityID) || c.CapabilityID == "ouf.managed-source.preview" || c.CapabilityID == "ouf.managed-source.onboarding.create" {

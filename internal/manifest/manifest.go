@@ -64,6 +64,11 @@ func Load() (*Snapshot, error) {
 			return nil, err
 		}
 	}
+	if CodelistDoubtsEnabled() {
+		if err := enableCodelistDoubts(&s); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.Validate(); err != nil {
 		return nil, err
 	}
