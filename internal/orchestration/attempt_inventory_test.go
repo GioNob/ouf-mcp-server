@@ -7,12 +7,12 @@ package orchestration
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
 	// Plan-wide choices and read-only proof of a historical refusal | TestCSVPlanWideProperty, TestCSVHeldPropertyRead.
-	"postgres.csvPropertyRefused":             `BatchStart CSVRevision`,
-	"analysis.TableDraft.CSVProperties":       `CSVRevision TableDraft`,
-	"analysis.TableDraft.FilterCSVProperties": `CSVRevision TableDraft`,
-	"analysis.CSVRevision.heldProposal":       `CSVRevision`,
-	"analysis.CSVRevision.propertyRefusal":    `CSVRevision*2`,
-	"analysis.CSVRevision.HeldProposalClaim":  `BatchStart CSVRevision`,
+	"postgres.csvPropertyRefused":              `BatchStart CSVRevision`,
+	"analysis.TableDraft.CSVProperties":        `CSVRevision TableDraft`,
+	"analysis.TableDraft.FilterCSVProperties":  `CSVRevision TableDraft`,
+	"analysis.CSVRevision.heldProposal":        `CSVRevision`,
+	"analysis.CSVRevision.propertyRefusal":     `CSVRevision*2`,
+	"analysis.CSVRevision.HeldProposalClaim":   `BatchStart CSVRevision`,
 	"httpclient.AuthorizationClient.Authorize": `"Retry-After"*2 RetryAfter*2 csvTokenWait`,
 	"analysis.CSVBinding.readers":              `Observed*2`,
 	"kernel.restrictHistory":                   `notBefore`,
@@ -404,13 +404,13 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.AllReserved":         `CSVRevision`,
 	// proposalVersion reads checkpoint versions only. CSVStep preserves Wait and
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
-	"analysis.proposalVersion":            `CSVRevision TableDraft`,
-	"analysis.Coordinator.CSVStep":        `Action*8 BatchStart BuildCSV CSVKeyPropertyError*8 CSVRevision*6 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis*2 Due*8 Observation*5 OwnerObservation*5 Result*3 SaveCSV*6 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*2 csvCall csvPin*3 deliverCSV mandateDecision ownerDecision`,
-	"analysis.CSVRevision.nodeChoices":    `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
-	"analysis.CSVRevision.verified":       `BatchStart CSVRevision`,
-	"analysis.CSVRevision.review":         `CSVRevision`,
-	"analysis.CSVRevision.reviewProgress": `CSVRevision`,
-	"analysis.Coordinator.deliverCSV":     `Action*4 BatchMandateError CSVRevision*22 DecideAttempt*4 Decision Diagnosis*6 Due*5 Observation*6 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*3 csvAttempt csvCall ownerDecision verifyTableMapping`,
+	"analysis.proposalVersion":               `CSVRevision TableDraft`,
+	"analysis.Coordinator.CSVStep":           `Action*8 BatchStart BuildCSV CSVKeyPropertyError*8 CSVRevision*6 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis*2 Due*8 Observation*5 OwnerObservation*5 Result*3 SaveCSV*6 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*2 csvCall csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.CSVRevision.nodeChoices":       `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
+	"analysis.CSVRevision.verified":          `BatchStart CSVRevision`,
+	"analysis.CSVRevision.review":            `CSVRevision`,
+	"analysis.CSVRevision.reviewProgress":    `CSVRevision`,
+	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*22 DecideAttempt*4 Decision Diagnosis*6 Due*5 Observation*6 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*3 csvAttempt csvCall ownerDecision verifyTableMapping`,
 	"analysis.CSVRevision.boundProposals":    `CSVRevision`,
 	"analysis.CSVRevision.ValidateSummaries": `CSVRevision`,
 
