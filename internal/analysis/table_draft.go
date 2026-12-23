@@ -138,6 +138,9 @@ type TableGroupMember struct {
 }
 
 type TableCodelist struct {
+	// Only populated on a copy for the chat response.
+	OmittedSchemes  int              `json:"omittedSchemes,omitempty"`
+	Notice          string           `json:"notice,omitempty"`
 	Schemes         []CodelistScheme `json:"schemes,omitempty"`
 	Truncated       bool             `json:"truncated,omitempty"`
 	Proposal        json.RawMessage  `json:"proposal,omitempty"`

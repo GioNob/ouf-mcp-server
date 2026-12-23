@@ -134,7 +134,18 @@ func (s *workflowServer) finalizeBatch(tool string, result *mcp.CallToolResult) 
 		})
 		result.Content = []mcp.Content{&mcp.TextContent{Text: text}}
 	}
-	if wire, err := json.Marshal(result); err == nil && len(wire) <= s.batchPageBytes() {
+	fits := func(limit int) bool {
+		wire, err := json.Marshal(result)
+		return err == nil && len(wire) <= limit
+	}
+	if tool == "semantic.discovery.assess" && !result.IsError && manifest.CodelistEnabled() {
+		// Leave room for the SDK framing added after this middleware.
+		withEnvelope := func() bool { return fits(s.batchPageBytes() - summaryEnvelopeReserve) }
+		if !withEnvelope() {
+			fitAssessment(body, withEnvelope)
+		}
+	}
+	if fits(s.batchPageBytes()) {
 		if result.Meta != nil {
 			result.Meta[batchLimitMeta] = s.batchPageBytes()
 		}

@@ -771,7 +771,8 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 			j.Intent = intent
 			if j.Stage != "CHANGE" || j.Reason == "NO_FIT_CANDIDATE" {
-				// Check the key before asking for another term.
+				// An unresolved property can defer a key choice, but cannot
+				// repair independent plan errors after the edit fence closes.
 				_, e := buildCSV(d, items, resolved.Reading, prev, true)
 				var key *CSVKeyPropertyError
 				var same *csvRepeatedProperty
@@ -783,7 +784,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					key = &CSVKeyPropertyError{Cause: e, Repeated: same.columns}
 					key.searchOptions(d, items, prev)
 					return zero, key
-				} else if e != nil && j.Stage != "CHANGE" {
+				} else if e != nil {
 					return zero, e
 				}
 			}

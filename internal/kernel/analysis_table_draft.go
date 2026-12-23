@@ -226,6 +226,16 @@ func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.T
 		item.Examples = []json.RawMessage{}
 	}
 	item.Disposition = item.Disposition.SafeMeanings()
+	if !manifest.CodelistEnabled() {
+		// SafeMeanings already cloned the alternatives.
+		if p := item.Disposition.Preferred; p != nil {
+			c := p.WithoutVocabularyOffer()
+			item.Disposition.Preferred = &c
+		}
+		for i, c := range item.Disposition.Alternatives {
+			item.Disposition.Alternatives[i] = c.WithoutVocabularyOffer()
+		}
+	}
 	return item
 }
 
@@ -360,6 +370,18 @@ func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor 
 			setCursor(item.Ordinal)
 			if fits(d) {
 				break
+			}
+			if len(d.Items) == 1 && attempt == 0 && manifest.CodelistEnabled() {
+				d.Items[0] = chatTableItem(item)
+				choices := &d.Items[0].Disposition
+				candidates := []*analysis.TableCandidate{choices.Preferred}
+				for i := range choices.Alternatives {
+					candidates = append(candidates, &choices.Alternatives[i])
+				}
+				if fitSchemes(func() bool { return fits(d) }, candidates...) {
+					break
+				}
+				item = d.Items[0]
 			}
 			d.Items = d.Items[:len(d.Items)-1]
 			d.NextCursor = previous

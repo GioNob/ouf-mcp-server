@@ -37,7 +37,10 @@ func chatTableItem(item analysis.TableItem) analysis.TableItem {
 		c.Transform.Args = nil
 		if c.Codelist != nil {
 			if c.Codelist.Hypothesis() {
-				c.Codelist = &analysis.TableCodelist{Proposal: c.Codelist.Proposal, Schemes: c.Codelist.Schemes, Truncated: c.Codelist.Truncated}
+				c.Codelist = &analysis.TableCodelist{Proposal: c.Codelist.Proposal, Schemes: c.Codelist.Schemes, Truncated: c.Codelist.Truncated, OmittedSchemes: c.Codelist.OmittedSchemes}
+				if n := c.Codelist.OmittedSchemes; n > 0 {
+					c.Codelist.Notice = omissionNotice(n)
+				}
 			} else {
 				c.Codelist = nil
 			}
@@ -56,6 +59,52 @@ func chatTableItem(item analysis.TableItem) analysis.TableItem {
 	return item
 }
 
+func omissionNotice(n int) string {
+	return "Altri elenchi compatibili non mostrati: " + strconv.Itoa(n) + "."
+}
+
+// Keep the owner's order and exact IRIs. The caller measures the entire
+// response, including the next step and JSON escaping, after each change.
+func fitSchemes(fits func() bool, candidates ...*analysis.TableCandidate) bool {
+	var lists []*analysis.TableCodelist
+	for _, c := range candidates {
+		if c == nil || c.Codelist == nil || len(c.Codelist.Schemes) == 0 || !c.Codelist.Hypothesis() {
+			continue
+		}
+		list := *c.Codelist
+		list.Schemes = slices.Clone(list.Schemes)
+		c.Codelist = &list
+		lists = append(lists, &list)
+	}
+	if len(lists) == 0 {
+		return false
+	}
+	for _, limit := range []int{128, 64, 32, 16, 8, 1} {
+		for _, list := range lists {
+			for i, s := range list.Schemes {
+				runes := []rune(s.Label)
+				list.Schemes[i].Label = string(runes[:min(limit, len(runes))])
+			}
+		}
+		if fits() {
+			return true
+		}
+	}
+	// Trim alternatives first, retaining the proposed pair for each.
+	for _, list := range slices.Backward(lists) {
+		for len(list.Schemes) > 1 {
+			list.Schemes = list.Schemes[:len(list.Schemes)-1]
+			list.Truncated = true
+			list.OmittedSchemes++
+			list.Notice = omissionNotice(list.OmittedSchemes)
+			if fits() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Cached pages have lost the owner types. Rebuild only the structural
 // offer, never the evidence, examples or mapping results.
 func chatOffers(value any) nextstep.Object {
@@ -72,7 +121,11 @@ func chatOffers(value any) nextstep.Object {
 		if l == nil || len(l.Schemes) == 0 || !l.Hypothesis() {
 			return nil
 		}
-		return nextstep.Object{"termRef": c.TermRef, "codelist": nextstep.Object{"proposal": l.Proposal, "schemes": l.Schemes, "truncated": l.Truncated}}
+		list := nextstep.Object{"proposal": l.Proposal, "schemes": l.Schemes, "truncated": l.Truncated}
+		if n := l.OmittedSchemes; n > 0 {
+			list["omittedSchemes"], list["notice"] = n, omissionNotice(n)
+		}
+		return nextstep.Object{"termRef": c.TermRef, "codelist": list}
 	}
 	out := nextstep.Object{}
 	if d.Preferred != nil {

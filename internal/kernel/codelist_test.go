@@ -2,12 +2,13 @@ package kernel
 
 import (
 	"encoding/json"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func enableCodelist255(t *testing.T) {
@@ -136,5 +137,78 @@ func TestVocabularyChat(t *testing.T) {
 		if strings.Contains(string(raw), "SECRET") || !strings.Contains(string(raw), "Materiali") || !strings.Contains(string(raw), "NOTATION") {
 			t.Error(string(raw))
 		}
+	}
+}
+
+func TestVocabularyResponseBudget(t *testing.T) {
+	enableCodelist255(t)
+	s := newRailTestServer(t)
+	id := strings.Repeat("a", 64)
+	for _, width := range []int{0, 450} {
+		d := vocabularyDraft(t)
+		c := d.Items[0].Disposition.Preferred
+		list := c.Codelist
+		list.Schemes = nil
+		for i := range 20 {
+			list.Schemes = append(list.Schemes, analysis.CodelistScheme{RangeIri: "urn:r" + strings.Repeat("r", width), SchemeIri: "urn:s" + string(rune('a'+i)), Label: strings.Repeat("è", 256)})
+		}
+		list.Schemes[0].RangeIri, list.Schemes[0].SchemeIri = "urn:r", "urn:s"
+		c.Evidence = nil
+		next := s.engine(t.Context()).BatchPageNext(tableReadArgs(id), false)
+		body := nextstep.Object{"analysisId": id, "assessment": *c, "next": next}
+		out := s.finalizeBatch("semantic.discovery.assess", &mcp.CallToolResult{StructuredContent: body})
+		wire, _ := json.Marshal(out)
+		if out.IsError || len(wire) > analysis.BatchMaxResultBytes || !strings.Contains(string(wire), "source.analysis.read") {
+			t.Errorf("width %d: %s", width, wire)
+			continue
+		}
+		pack := func() analysis.TableDisposition {
+			t.Helper()
+			packed, err := s.packTablePage(d, 1, func(int) string { return "" }, func(p analysis.TableDraft) bool { return batchFits(tableBody(p), next) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			return packed.Items[0].Disposition
+		}
+		preferred := pack().Preferred
+		d.Items[0].Disposition.Preferred = nil
+		d.Items[0].Disposition.Alternatives = []analysis.TableCandidate{*c}
+		alternatives := pack().Alternatives
+		if len(alternatives) != 1 {
+			t.Fatal("lost alternative")
+		}
+		for _, v := range []any{body["assessment"], preferred, alternatives[0]} {
+			raw, _ := json.Marshal(v)
+			var shown analysis.TableCandidate
+			if json.Unmarshal(raw, &shown) != nil || shown.Codelist == nil {
+				t.Fatal("missing offer")
+			}
+			l := shown.Codelist
+			n := len(l.Schemes)
+			if n == 0 || width == 0 && n != 20 || width > 0 && (n == 20 || !l.Truncated || l.OmittedSchemes != 20-n || !strings.Contains(l.Notice, strconv.Itoa(20-n))) {
+				t.Fatal("wrong offer", width, n)
+			}
+			for i, s := range l.Schemes {
+				if s.SchemeIri != list.Schemes[i].SchemeIri || s.Label == "" || !strings.HasPrefix(list.Schemes[i].Label, s.Label) {
+					t.Fatal("changed IRI or broken UTF-8")
+				}
+			}
+		}
+		if len(list.Schemes) != 20 || list.Schemes[0].Label != strings.Repeat("\u00e8", 256) {
+			t.Fatal("mutated checkpoint")
+		}
+	}
+}
+
+func TestVocabularyDisabledDetail(t *testing.T) {
+	t.Setenv("OUF_MCP_CODELIST_V1_ENABLED", "false")
+	d := vocabularyDraft(t)
+	item := d.Items[0]
+	p := item.Disposition.Preferred
+	p.Evidence = []json.RawMessage{json.RawMessage(`{"code":"CODELIST_RESOLUTION_REQUIRED"}`), json.RawMessage(`{"code":"OTHER"}`)}
+	item.Disposition.Alternatives = []analysis.TableCandidate{*p}
+	raw, _ := json.Marshal(projectTableItem(d, item))
+	if strings.Contains(string(raw), "CODELIST_RESOLUTION_REQUIRED") || strings.Contains(string(raw), "schemes") || strings.Count(string(raw), "OTHER") != 2 || len(p.Evidence) != 2 {
+		t.Fatal(string(raw))
 	}
 }

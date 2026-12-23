@@ -30,7 +30,11 @@ func TestVocabularyEvidence(t *testing.T) {
 		return tableAssessResult(TableWork{ClassRef: "urn:root", Start: d.Start}, TableWorkItem{Name: name, Ordinal: 1, State: TableWorkState{Options: []TableWorkOption{{TermRef: "urn:p", RequestID: "request"}}}}, raw, time.Now())
 	}
 	t.Setenv(manifest.CodelistSetting, "false")
-	if run(vocabularyAssessment(nil, offerA)).Disposition.Preferred != nil {
+	off := run(vocabularyAssessment(nil, offerA))
+	if wire, _ := json.Marshal(off); strings.Contains(string(wire), "CODELIST_RESOLUTION_REQUIRED") || strings.Contains(string(wire), "Finiture") {
+		t.Error("disabled evidence retained")
+	}
+	if off.Disposition.Preferred != nil {
 		t.Error("FIT without extension")
 	}
 	if run(liveAssessment("urn:root", "urn:p", nil)).Disposition.Preferred == nil {
@@ -146,6 +150,18 @@ func TestVocabularyRenewAndDeliver(t *testing.T) {
 		}
 	}
 	check(ErrCSVVocabulary)
+	t.Run("open neighbour", func(t *testing.T) {
+		for _, n := range []int{2, 0} {
+			saved := r.store.items[n].Disposition
+			r.store.items[n].Disposition = TableDisposition{Kind: "OPEN"}
+			_, err := r.step(r.cmd)
+			r.store.items[n].Disposition = saved
+			item = &r.store.items[1]
+			if err != ErrCSVVocabulary || d.Terms != nil {
+				t.Fatalf("open column %d: plan admitted before correction: %v", n, err)
+			}
+		}
+	})
 	old := item.Disposition
 	item.Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "Non pertinente."}
 	check(nil)

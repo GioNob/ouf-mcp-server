@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,7 +20,7 @@ type CodelistScheme struct {
 // Validate Semantic's original FIT (including its terms) before applying
 // local eligibility. Offers can only originate in the bound evidence.
 func (c *TableCandidate) decodeAssessment(raw []byte, b *CSVBinding, ordinal int, name string, source *PublishedMatch, now time.Time) bool {
-	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &c.TableAssessment) != nil || !validTableAssessment(c.TableAssessment, now) || c.Codelist != nil && (c.Codelist.Schemes != nil || c.Codelist.Truncated) {
+	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &c.TableAssessment) != nil || !validTableAssessment(c.TableAssessment, now) || c.Codelist != nil && (c.Codelist.Schemes != nil || c.Codelist.Truncated || c.Codelist.OmittedSchemes != 0 || c.Codelist.Notice != "") {
 		return false
 	}
 	var details csvObject
@@ -69,9 +70,7 @@ func (c *TableCandidate) decodeAssessment(raw []byte, b *CSVBinding, ordinal int
 		list.Schemes = append(list.Schemes, s)
 	}
 	if !manifest.CodelistEnabled() || !liveCSV(b) || !b.Pin.reduced() || len(c.Path) != 1 {
-		c.Verdict = "INSUFFICIENT_EVIDENCE"
-		c.ReasonCodes = []string{"OBJECT_RESOLUTION_REQUIRED"}
-		c.Terms = nil
+		*c = c.WithoutVocabularyOffer()
 		return true
 	}
 	var src csvSource
@@ -88,6 +87,22 @@ func (c *TableCandidate) decodeAssessment(raw []byte, b *CSVBinding, ordinal int
 	})
 	c.Codelist = list
 	return list.Hypothesis()
+}
+
+// WithoutVocabularyOffer also handles checkpoints saved before the feature
+// was disabled. Preserve unrelated evidence and legacy codelists.
+func (c TableCandidate) WithoutVocabularyOffer() TableCandidate {
+	offer := func(e json.RawMessage) bool {
+		return previewObject(e)["code"] == "CODELIST_RESOLUTION_REQUIRED"
+	}
+	if !c.requiresCodelist() && !slices.ContainsFunc(c.Evidence, offer) {
+		return c
+	}
+	c.Evidence = slices.DeleteFunc(slices.Clone(c.Evidence), offer)
+	c.Codelist, c.Terms = nil, nil
+	c.Verdict = "INSUFFICIENT_EVIDENCE"
+	c.ReasonCodes = []string{"OBJECT_RESOLUTION_REQUIRED"}
+	return c
 }
 
 func (c *TableCandidate) requiresCodelist() bool {
