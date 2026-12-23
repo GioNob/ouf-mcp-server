@@ -1,7 +1,10 @@
 package orchestration
 
 import (
+	"context"
 	"errors"
+	"io"
+	"net"
 	"strings"
 	"time"
 
@@ -44,6 +47,7 @@ const (
 	ReadOwner        AttemptOperation = "READ_OWNER"
 	ReviewEffect     AttemptOperation = "REVIEW_EFFECT"
 	CSVReview        AttemptOperation = "CSV_REVIEW"
+	CSVSearch        AttemptOperation = "CSV_SEARCH"
 	MandateIssue     AttemptOperation = "MANDATE_ISSUE"
 	MandateReceipt   AttemptOperation = "MANDATE_RECEIPT"
 	MandateExpire    AttemptOperation = "MANDATE_EXPIRE"
@@ -197,6 +201,23 @@ func DecideAttempt(e AttemptEvent) Decision {
 	if previous := e.Result.Decision; previous.Valid() {
 		e.Result.Observation = previous.Observation()
 	}
+	if e.Operation == CSVSearch {
+		// Pipeline reads and idempotent link discovery share the mandate
+		// control flow. A broken delay is not a refusal of the request.
+		e.Operation = Mandate
+		o := &e.Result.Observation
+		transient := o.Status == 408 || o.Status == 425 || o.Status == 429 || o.Status >= 500 && o.Status < 600
+		lost := o.Status < 400 && (interrupted(e.Err) || errors.Is(e.Err, ErrIdempotencyOutcomeUnknown))
+		if (transient || lost) && e.Result.Decision.Diagnosis() != ErrAttemptBudget {
+			e.Result.Decision = Decision{}
+			if o.Reason == InvalidWindow || o.Reason == CredentialClockInvalid || !o.Due.Before(now.Add(24*time.Hour)) {
+				o.Due = time.Time{}
+			}
+			if o.Reason != CredentialWait && o.Reason != "OWNER_TIMEOUT" {
+				o.Reason = "TRANSIENT_OWNER_WAIT"
+			}
+		}
+	}
 	d := decideAttempt(e, now)
 	if d.operation == "" {
 		d.operation = e.Operation
@@ -265,6 +286,13 @@ func DecideAttempt(e AttemptEvent) Decision {
 	d.pauseRoute = d.action == Wait && (o.Status == 429 || o.Status == 503)
 	d.observation = o
 	return d
+}
+
+func interrupted(err error) bool {
+	var op *net.OpError
+	var dns *net.DNSError
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, context.DeadlineExceeded) || errors.As(err, &op) || errors.As(err, &dns)
 }
 
 func (e AttemptEvent) exhausted(next time.Time) bool {

@@ -16,8 +16,9 @@ var reviewedConsumers = map[string]string{
 	// checkpoint. Only DecideAttempt schedules retries. SaveCSVMeanings
 	// hands off stage 6 under the draft fence. TestD179NoMatchRestart,
 	// TestD179Pause, TestCSVRowClassRelationRanges.
+	"orchestration.CSVLinkFailures.Record":  `Decision`,
 	"analysis.CSVMeaningRetry.pause":        `Action Code DecideAttempt Decision*2 Due*2 Result`,
-	"analysis.Coordinator.AdvanceCSVSearch": `Action*2 CSVSnapshot Due*3 TableDraft TableErrorCode VerifyTableMandate csvPin mandateDecision`,
+	"analysis.Coordinator.AdvanceCSVSearch": `Action*3 CSVSnapshot DecideAttempt Decision Due*3 TableDraft TableErrorCode VerifyTableMandate csvPin`,
 	"analysis.CSVPipeline.step":             `AssessTableTarget Due*4 TableDraft`,
 	// Independent CSV columns and THS scope | TestCSV265Group, TestCSV265Catalog, TestCSVPlanWideProperty.
 	// Historical refusal, read only | TestCSVHeldPropertyRead.
@@ -697,7 +698,7 @@ var reviewedConsumers = map[string]string{
 	"orchestration.Decision.Operation":       `Decision`,
 	"orchestration.Decision.Code":            `Decision`,
 	"orchestration.Decision.BlockCode":       `Code Decision`,
-	"orchestration.DecideAttempt":            `Decision*5 DecisionFromError Due*9 Observation*3 decideAttempt`,
+	"orchestration.DecideAttempt":            `Decision*8 DecisionFromError Diagnosis Due*11 Observation*4 decideAttempt`,
 	"orchestration.decideAttempt":            `Action Decision*17 Due*23 Observation OwnerObservation SavedDue*3 State Uncertain decideAttempt`,
 
 	// Saved clocks, observation and ledger | TestOwnerDueLatestBoundSurvivesReceiptReplay
@@ -705,7 +706,7 @@ var reviewedConsumers = map[string]string{
 	"orchestration.ObserveOwner":               `Due*4 OwnerDue OwnerObservation*2 RetryAfter*2`,
 	"orchestration.OwnerDue":                   `"Retry-After"*2 "notBefore" "transportNotBefore"`,
 	"orchestration.AttemptOutcome.Observation": `AttemptOutcome Decision*2 Observation OwnerObservation`,
-	"orchestration.Service.Call":               `AttemptOutcome*2 BindFileReview*2 DecideAttempt*2 Decision*5 Diagnosis*2 Dispatch NotBefore Observation*14 ObserveOwner Reconcile*2 Reserve RetryAfter*4 SourceAPIIntent*3 Uncertain`,
+	"orchestration.Service.Call":               `Action AttemptOutcome*2 BindFileReview*2 DecideAttempt*3 Decision*5 Diagnosis*2 Dispatch NotBefore Observation*16 ObserveOwner Reconcile*2 Reserve RetryAfter*4 SourceAPIIntent*3 Uncertain`,
 
 	// Independent read and admission budgets | TestSourceAPIReadScheduleIncludesAttemptDuration
 	"orchestration.SourceAPIReadBudget.Error":    `SourceAPIReadBudget`,

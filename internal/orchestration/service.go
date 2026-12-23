@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/reprocessing"
@@ -493,6 +494,20 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		}
 	}
 	admissionKey := in.IdempotencyKey
+	linkSlot, link := ctx.Value(csvLinkSlot{}).(int)
+	if link {
+		if !discoveryCommand || in.Owner != "semantic" || in.Identity.ActorType != "HUMAN" ||
+			in.Identity.Delegation == "" || in.DiscoveryAdmissionKey != "" || permit != nil ||
+			!strings.HasPrefix(admissionKey, "csv-link:") || uuid.Validate(strings.TrimPrefix(admissionKey, "csv-link:")) != nil || linkSlot < 1 {
+			return Result{}, ErrUnauthorized
+		}
+		if linkSlot > 128 {
+			return Result{}, ErrAttemptBudget
+		}
+		if linkSlot > 1 {
+			admissionKey = "csv-link-retry:" + strconv.Itoa(linkSlot) + ":" + admissionKey
+		}
+	}
 	if n := in.CSVReviewAttempt; n != 0 {
 		var a struct{ CommandKey string }
 		if n < 1 || n > csvReviewSlots || in.Owner != "semantic" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &a) != nil || a.CommandKey != in.IdempotencyKey || uuid.Validate(a.CommandKey) != nil {
@@ -593,7 +608,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	admitted, err := s.Admission.Reserve(ctx, AdmissionRequest{
 		LookupOnly: in.LookupOnly, SourceAPIReadKey: readKey,
-		BatchDiscovery: in.DiscoveryAdmissionKey != "",
+		BatchDiscovery: in.DiscoveryAdmissionKey != "" || linkSlot > 1,
 		CallsPerMinute: s.AdmissionCallsPerMinute, StatusRead: statusRead, InternalWaitRead: in.InternalWaitRead,
 		Reprocessing: permit, AttemptTimeout: in.Timeout, ColumnDecision: choice,
 		BudgetProfile: in.BudgetProfile,
@@ -644,6 +659,13 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		Upload: in.Upload,
 	}, in.Timeout)
 	observation := ObserveOwner(response, callErr, time.Now())
+	if link || ctx.Value(csvSearchRetry{}) == true {
+		// Persist the usable delay before a read or assessment can replay it.
+		search := DecideAttempt(AttemptEvent{Operation: CSVSearch, Result: Result{Observation: observation}, Err: callErr})
+		if search.Action() == Wait {
+			observation = search.Observation()
+		}
+	}
 	// A status read can use a public COMMAND envelope (picker handoff).
 	// Match the wait lookup without changing authorization or dispatch.
 	observationClass := in.OperationClass
