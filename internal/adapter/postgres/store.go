@@ -144,33 +144,42 @@ func (s *Store) Admit(ctx context.Context, in Admission) (Attempt, error) {
 	return out, nil
 }
 
+// contended turns a confirmed abort into the wait that every caller of an
+// admission already knows: nothing was reserved and nothing left MCP.
+func contended(err error) error {
+	now := time.Now()
+	return orchestration.NewWindowBudgetError(err, "ADMISSION_WINDOW_WAIT", "CONCURRENT_ADMISSIONS", now, now.Add(time.Second))
+}
+
 // Retry only database-confirmed aborts, never an unknown commit or owner call.
 // reserveOnce returns after its rollback; timers hold no transaction or lock.
+// The calls of one person share the window row, so a burst needs many turns.
 func (s *Store) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	turn, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	var decision orchestration.AdmissionDecision
-	var err error
-	for attempt := 0; attempt < 3; attempt++ {
-		decision, err = s.reserveOnce(ctx, in)
-		if err == nil {
-			return decision, nil
-		}
+	var aborted error
+	for pause := 10 * time.Millisecond; ; pause = min(2*pause, 160*time.Millisecond) {
+		decision, err := s.reserveOnce(turn, in)
 		var databaseError *pgconn.PgError
-		if !errors.As(err, &databaseError) || (databaseError.Code != "40001" && databaseError.Code != "40P01") || attempt == 2 {
+		if errors.As(err, &databaseError) && (databaseError.Code == "40001" || databaseError.Code == "40P01") {
+			aborted = err
+		} else if err == nil || ctx.Err() != nil || turn.Err() == nil {
 			return decision, err
 		}
-		pause := time.Duration(5+10*attempt) * time.Millisecond
-		pause += time.Duration(rand.Int64N(int64(pause)/5+1)) - pause/10
-		timer := time.NewTimer(pause)
+		timer := time.NewTimer(pause/2 + time.Duration(rand.Int64N(int64(pause))))
 		select {
-		case <-ctx.Done():
+		case <-turn.Done():
 			timer.Stop()
-			return orchestration.AdmissionDecision{}, ctx.Err()
+			if ctx.Err() != nil {
+				return orchestration.AdmissionDecision{}, ctx.Err()
+			}
+			if aborted == nil {
+				aborted = turn.Err()
+			}
+			return orchestration.AdmissionDecision{}, contended(aborted)
 		case <-timer.C:
 		}
 	}
-	return decision, err
 }
 
 func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
