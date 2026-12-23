@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -140,6 +141,26 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		session := open()
 		contract := nextContract(t)
 		next := nextstep.Object{"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"}}
+		checkDelayed := func(client *mcp.ClientSession, capability, tool string, args any, direct nextstep.Object) {
+			t.Helper()
+			store.delayRead = capability
+
+			res, err := client.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			poll := checkNext(t, contract, res)
+			if poll["tool"] != "ouf.wait" {
+				t.Fatal(poll)
+			}
+			res, err = client.CallTool(t.Context(), &mcp.CallToolParams{Name: "ouf.wait", Arguments: poll["arguments"]})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := checkNext(t, contract, res); !reflect.DeepEqual(got, direct) {
+				t.Errorf("wait %v, direct %v", got, direct)
+			}
+		}
 		call := func(want string) {
 			t.Helper()
 			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: next["tool"].(string), Arguments: next["arguments"]})
@@ -237,6 +258,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 			if step["tool"] != "source.analysis.read" || args["analysisId"] != start.ID || args["view"] != "STATUS" {
 				t.Error("no resume", step)
 			}
+			checkDelayed(fresh, "ouf.managed-source.preview", "source.file.preview", nextstep.Object{"view": "ASSETS"}, step)
 			differentProfile = true
 			res, err = fresh.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.file.preview", Arguments: nextstep.Object{"view": "ASSETS"}})
 			if err != nil || res.IsError {
@@ -278,8 +300,11 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		state = "VISIBLE"
 		version++
 		call("CALL_TOOL")
+		search := next
 		call("BLOCKED")
-		if !strings.Contains(next["userMessage"].(string), "è terminato") || !store.head.Due.IsZero() {
+		missing = true
+		checkDelayed(session, "urban.object.search", "urban.object.search", search["arguments"], next)
+		if next["reasonCode"] != "CSV_DATA_RESERVED" || !strings.Contains(next["userMessage"].(string), "è terminato") || !store.head.Due.IsZero() {
 			t.Fatal(next)
 		}
 		session.Close()
@@ -324,6 +349,9 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 			next = nextstep.Object{"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"}}
 			call("CALL_TOOL")
 			call("DONE")
+			if tc.field == link {
+				checkDelayed(session, "urban.object.search", "urban.object.search", search["arguments"], next)
+			}
 			if next["reasonCode"] != "READ_VERIFIED" || next["userMessage"] != prefix+strings.Replace(tc.want, ".", "."+reserved, 1) || tc.want == "1 elemento." && string(receipt) != legacy {
 				t.Error("unexpected published data receipt")
 			}
