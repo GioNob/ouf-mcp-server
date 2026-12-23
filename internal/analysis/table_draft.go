@@ -138,16 +138,18 @@ type TableGroupMember struct {
 }
 
 type TableCodelist struct {
-	Proposal        json.RawMessage `json:"proposal,omitempty"`
-	Property        *PublishedMatch `json:"propertyPublication,omitempty"`
-	Vocabulary      *PublishedMatch `json:"vocabularyPublication,omitempty"`
-	ValueMap        *PublishedMatch `json:"valueMapPublication,omitempty"`
-	CodelistRef     string          `json:"codelistRef"`
-	ValueMapRef     string          `json:"valueMapRef"`
-	Matched         *int            `json:"matched"`
-	Unmatched       *int            `json:"unmatched"`
-	Ambiguous       *int            `json:"ambiguous"`
-	UnmatchedPolicy string          `json:"unmatchedPolicy"`
+	Schemes         []CodelistScheme `json:"schemes,omitempty"`
+	Truncated       bool             `json:"truncated,omitempty"`
+	Proposal        json.RawMessage  `json:"proposal,omitempty"`
+	Property        *PublishedMatch  `json:"propertyPublication,omitempty"`
+	Vocabulary      *PublishedMatch  `json:"vocabularyPublication,omitempty"`
+	ValueMap        *PublishedMatch  `json:"valueMapPublication,omitempty"`
+	CodelistRef     string           `json:"codelistRef"`
+	ValueMapRef     string           `json:"valueMapRef"`
+	Matched         *int             `json:"matched"`
+	Unmatched       *int             `json:"unmatched"`
+	Ambiguous       *int             `json:"ambiguous"`
+	UnmatchedPolicy string           `json:"unmatchedPolicy"`
 }
 
 func (g TableGroup) Valid(anchor int, subject string) bool {

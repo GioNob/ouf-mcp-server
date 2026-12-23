@@ -276,7 +276,13 @@ func (j CSVTerms) SelectFIT(state TableWorkState, ordinal int, ref string, now t
 	if linked {
 		state.Assessments = j.Fits
 	}
-	return j.selectFIT(state, ref, now, linked)
+	d, ok := j.selectFIT(state, ref, now, linked)
+	if ok && d.Preferred.requiresCodelist() {
+		// A direct selection identifies the candidate. Confirm its meaning
+		// through the same lookup as a freshly assessed column.
+		d.Kind, d.ReasonCode, d.Reason, d.MeaningOptions = "CANDIDATE", CSVMeaningLookup, "", nil
+	}
+	return d, ok
 }
 
 func (j CSVTerms) selectFIT(state TableWorkState, ref string, now time.Time, termOnly bool) (TableDisposition, bool) {

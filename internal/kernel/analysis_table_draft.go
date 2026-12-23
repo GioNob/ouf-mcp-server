@@ -342,8 +342,14 @@ func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor 
 		// The choice list already carries every selectable reference. Keep
 		// full assessment evidence in TABLE_DETAIL, outside the decision page.
 		if item.Disposition.ReasonCode == analysis.CSVMeaningRequired {
-			item.Disposition.Preferred = nil
-			item.Disposition.Alternatives = nil
+			// Keep the structural offers beside the corresponding meanings.
+			offer := func(c analysis.TableCandidate) bool {
+				return manifest.CodelistEnabled() && c.Codelist != nil && len(c.Codelist.Schemes) > 0
+			}
+			if p := item.Disposition.Preferred; p != nil && !offer(*p) {
+				item.Disposition.Preferred = nil
+			}
+			item.Disposition.Alternatives = slices.DeleteFunc(slices.Clone(item.Disposition.Alternatives), func(c analysis.TableCandidate) bool { return !offer(c) })
 			item.EvidenceRefs = []string{}
 			item.Truncated = true
 		}
@@ -634,6 +640,9 @@ func (s *workflowServer) tableMCPError(ctx context.Context, id string, err error
 		step := s.engine(ctx).BatchPageNext(tableReadArgs(id), false)
 		if step["action"] == "CALL_TOOL" {
 			step["userMessage"] = "Il vocabolario non è ancora verificato. Rileggo la bozza per mantenere il valore originale della colonna."
+			if manifest.CodelistEnabled() {
+				step["userMessage"] = nextstep.CSVCorrection(err.Error())
+			}
 		}
 		result.Meta[batchNextMeta] = step
 		return result

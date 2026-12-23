@@ -37,7 +37,7 @@ func chatTableItem(item analysis.TableItem) analysis.TableItem {
 		c.Transform.Args = nil
 		if c.Codelist != nil {
 			if c.Codelist.Hypothesis() {
-				c.Codelist = &analysis.TableCodelist{Proposal: c.Codelist.Proposal}
+				c.Codelist = &analysis.TableCodelist{Proposal: c.Codelist.Proposal, Schemes: c.Codelist.Schemes, Truncated: c.Codelist.Truncated}
 			} else {
 				c.Codelist = nil
 			}
@@ -56,6 +56,42 @@ func chatTableItem(item analysis.TableItem) analysis.TableItem {
 	return item
 }
 
+// Cached pages have lost the owner types. Rebuild only the structural
+// offer, never the evidence, examples or mapping results.
+func chatOffers(value any) nextstep.Object {
+	if value == nil {
+		return nil
+	}
+	raw, err := json.Marshal(value)
+	var d analysis.TableDisposition
+	if err != nil || json.Unmarshal(raw, &d) != nil || d.Kind == "EXCLUDE" {
+		return nil
+	}
+	offer := func(c analysis.TableCandidate) nextstep.Object {
+		l := c.Codelist
+		if l == nil || len(l.Schemes) == 0 || !l.Hypothesis() {
+			return nil
+		}
+		return nextstep.Object{"termRef": c.TermRef, "codelist": nextstep.Object{"proposal": l.Proposal, "schemes": l.Schemes, "truncated": l.Truncated}}
+	}
+	out := nextstep.Object{}
+	if d.Preferred != nil {
+		if p := offer(*d.Preferred); p != nil {
+			out["preferred"] = p
+		}
+	}
+	var alternatives []nextstep.Object
+	for _, c := range d.Alternatives {
+		if a := offer(c); a != nil {
+			alternatives = append(alternatives, a)
+		}
+	}
+	if len(alternatives) > 0 {
+		out["alternatives"] = alternatives
+	}
+	return out
+}
+
 func chatColumns(input any) []any {
 	columns, _ := input.([]any)
 	out := make([]any, 0, len(columns))
@@ -72,6 +108,9 @@ func chatColumns(input any) []any {
 				case []any, nextstep.Object:
 					delete(col, key)
 				}
+			}
+			if offers := chatOffers(raw["disposition"]); len(offers) > 0 {
+				col["disposition"] = offers
 			}
 			out = append(out, col)
 		}
@@ -197,14 +236,16 @@ func restrictHistory(obj nextstep.Object, kind string) {
 			" recoveryState candidateCount completedCandidateCount lifecycleStatus revisionStatus proposalId revisionId commandKey rowVersion row_version expectedRowVersion validated_row_version currentValidationRunId validationRunId validation_run_id" +
 			" executionProposalRequired candidateDisposition recoveryAction runState run_state udpHandoffConfirmed source_ref error_code semanticId semantic_id schema basisHash profileHash" +
 			" waitUntil deadline decisionDeadline budgetDeadline createdAt startedAt transportNotBefore nextAttemptAt"
-		groups += " items tasks budget result profile selection activationProgress assets hits candidates readiness data assetRef deferredReaderChecks"
+		groups += " tableDraft items tasks budget result profile selection activationProgress assets hits candidates readiness data assetRef deferredReaderChecks"
 		if kind == "page" {
-			groups += " next tableDraft profileRef summary"
+			groups += " next profileRef summary"
 		} else {
 			groups += " obligations"
 		}
 	case "reviewItem":
 		scalars, groups = "revisionId validationRunId discoveryRequestId rowVersion expectedRowVersion position itemState reason", ""
+	case "tableDraft":
+		scalars, groups = structure+" "+status, "items columns"
 	case "items":
 		scalars += " semanticId semantic_id revisionId revision_id publicationSetId publication_set_id"
 	case "tasks", "predecessor":
@@ -255,6 +296,14 @@ func restrictHistory(obj nextstep.Object, kind string) {
 	fields := strings.Fields(scalars)
 	children := strings.Fields(groups)
 	for key, value := range obj {
+		if key == "disposition" && (kind == "columns" || kind == "items") {
+			if offers := chatOffers(value); len(offers) > 0 {
+				obj[key] = offers
+			} else {
+				delete(obj, key)
+			}
+			continue
+		}
 		// Only action codes participate in the policy. Never copy arbitrary lists.
 		if key == "allowedActions" && (kind == "page" || kind == "observation") {
 			allowed := strings.Fields("CREATE_REVISION REDRAFT_SAME_FILE HUMAN_ACTIVATE HUMAN_GRANT_BUDGET HUMAN_RECHECK LIST_CANDIDATES NONE POLL_DISCOVERY PREPARE_REVIEW READ_AGAIN RENEW_REVIEW REQUEST_APPROVAL REVISE_PROPOSAL WAIT_HUMAN_DECISION WAIT_HUMAN_REVIEW WITHDRAW_CANDIDATE")

@@ -539,20 +539,16 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 			candidate.Origin.TermRef = option.Publication.RevisionID
 		}
 	}
-	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &candidate.TableAssessment) != nil || !validTableAssessment(candidate.TableAssessment, now) {
+	if !candidate.decodeAssessment(raw, job.Start.CSV, col.Ordinal, col.Name, option.Publication, now) {
 		result.BlockCode = InvalidOwner
 		return result
 	}
-	if list := candidate.Codelist; list != nil && list.Hypothesis() {
+	if list := candidate.Codelist; list != nil && len(list.Schemes) == 0 && list.Hypothesis() {
 		var p hypothesis
 		if job.Start.CSV == nil || json.Unmarshal(list.Proposal, &p) != nil || p.Field != col.Name || p.PropertyIri != candidate.TermRef {
 			result.BlockCode = InvalidOwner
 			return result
 		}
-	}
-	if liveCSV(job.Start.CSV) && !job.Start.CSV.validTerms(candidate, option.Publication) {
-		result.BlockCode = InvalidOwner
-		return result
 	}
 	result.State.Options = result.State.Options[1:]
 	if result.State.excludesCSVTerm(candidate.TermRef) || slices.ContainsFunc(candidate.Terms, func(t CSVTerm) bool { return result.State.excludesCSVTerm(t.SemanticID) }) {

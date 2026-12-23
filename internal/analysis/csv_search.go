@@ -14,15 +14,26 @@ import (
 // Only the first batch of ordinals travels in next. Individual histories
 // and remaining budgets travel with the corresponding draft items.
 type CSVSearchSummary struct {
-	OpenCount   int
-	Open        []int
-	HasProperty bool
-	Missing     []string
+	// The final page also needs the structural offers from earlier pages.
+	VocabularyOffers []CSVVocabularyOffer `json:"-"`
+	OpenCount        int
+	Open             []int
+	HasProperty      bool
+	Missing          []string
+}
+
+type CSVVocabularyOffer struct {
+	Name      string
+	Schemes   []CodelistScheme
+	Truncated bool
 }
 
 func (s *CSVSearchSummary) Observe(b *CSVBinding, ordinal int, name string, disposition TableDisposition, remaining int) {
 	if b.role(disposition, CSVField{}).hasProperty() {
 		s.HasProperty = true
+		if c := disposition.Preferred; c.requiresCodelist() && c.Codelist.Hypothesis() {
+			s.VocabularyOffers = append(s.VocabularyOffers, CSVVocabularyOffer{Name: name, Schemes: c.Codelist.Schemes, Truncated: c.Codelist.Truncated})
+		}
 	} else if b.Searchable(disposition) {
 		s.OpenCount++
 		if len(s.Missing) < 6 {
@@ -59,6 +70,7 @@ func (d TableDraft) CSVClassSearch() bool {
 
 func (d TableDraft) CSVSearchOptions() CSVSearchSummary {
 	search := d.CSVPrevious
+	search.VocabularyOffers = slices.Clip(search.VocabularyOffers)
 	for _, item := range d.Items {
 		search.Observe(d.Start.CSV, item.Ordinal, item.Name, item.Disposition, item.RemainingAttempts)
 	}
