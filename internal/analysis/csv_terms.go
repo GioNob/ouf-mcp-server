@@ -115,6 +115,7 @@ type CSVTermUse struct {
 // This journal precedes the first Onboarding revision. The original intent,
 // term order, owner receipts and retry clock survive process replacement.
 type CSVTerms struct {
+	Repeated                                                      []CSVColumnRef              `json:",omitempty"`
 	Chosen                                                        map[int]string              `json:",omitempty"`
 	ReviewScope                                                   *CSVReviewScope             `json:"-"`
 	PinColumn                                                     *int                        `json:",omitempty"`

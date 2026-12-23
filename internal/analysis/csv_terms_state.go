@@ -288,6 +288,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 				return rejectEvent
 			}
 			j.Command.ExpectedRevision++
+			j.Repeated = nil
 			j.discardFrontier()
 			j.Fits = nil
 			j.Stage, j.Reason = "ASSESS", ""
@@ -399,6 +400,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		}
 		j.Stage = "CONTEXT"
 		if event == pinAssess {
+			j.Repeated = nil
 			j.Stage, j.Index = "ASSESS", 0
 			j.Refreshed = map[int]TableCandidate{}
 			j.Tried, j.Fits = 0, nil
@@ -421,10 +423,16 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 			j.Stage, j.Index = "CONTEXT", j.Added
 		}
 	case noFit, unprovenTerm, stillRefused, severalFits:
-		if stage != "ASSESS" && (stage != "PIN" || event == severalFits) {
+		finalConflict := stage == "READY" && event == noFit && len(j.Repeated) == 2
+		if !finalConflict && stage != "ASSESS" && (stage != "PIN" || event == severalFits) {
 			return rejectEvent
 		}
 		j.Stage, j.Reason = "CHANGE", "NO_FIT_CANDIDATE"
+		if event == noFit && len(j.Repeated) == 2 {
+			j.Index, j.Reason = j.Repeated[1].Ordinal, ErrCSVPropertyRepeated.Error()
+			j.discardFrontier()
+			return saveTerms
+		}
 		if event == noFit && j.Frontier != nil {
 			j.Frontier.Outcome = j.Reason
 		}

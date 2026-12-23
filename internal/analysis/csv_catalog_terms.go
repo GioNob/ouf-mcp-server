@@ -210,7 +210,7 @@ func (j *CSVTerms) beginCatalogSearch(d TableDraft, item TableReviewItem, column
 	// its published wording only for the value on a linked subject.
 	for _, other := range columns {
 		heading := strings.ToLower(NormalizeBatchIntent(ColumnIntent(other.Name)))
-		if heading == "" || other.Name == item.Name || !slices.ContainsFunc(f.Queries, func(q string) bool {
+		if j.Command.Reading.chosen(other.Name, other.Disposition) != "" || heading == "" || other.Name == item.Name || !slices.ContainsFunc(f.Queries, func(q string) bool {
 			return strings.HasPrefix(strings.ToLower(q), heading+" ")
 		}) {
 			continue

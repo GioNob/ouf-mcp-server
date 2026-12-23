@@ -117,7 +117,7 @@ func CSVCorrection(code string) string {
 	case "CSV_KEY_EXCLUDED":
 		return "La colonna esclusa può distinguere le righe solo come chiave locale riservata."
 	case "CSV_PROPERTY_REPEATED":
-		return "Due colonne hanno la stessa proprietà. Con una chiave locale ogni proprietà può comparire una volta sola."
+		return "Due colonne hanno la stessa proprietà. Ogni proprietà può comparire una volta sola nel piano."
 	case "CSV_LOCAL_KEY_USAGE":
 		return "Usa il codice locale solo nella chiave del gruppo. Controlla le colonne e i collegamenti del piano."
 	case "CSV_VOCABULARY_UNVERIFIED":
@@ -211,7 +211,9 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		if r.State != "VERIFYING" && r.State != analysis.CSVPrepared && r.State != analysis.CSVUncertain {
 			station = "ATTESA_LOTTO"
 		}
-		if r.State == analysis.CSVPrepared && len(r.Verified) > 0 {
+		if r.State == analysis.CSVPrepared && slices.Contains(r.Reasons, orchestration.ErrCSVConfiguration.Error()) {
+			msg = "Chi gestisce il servizio deve correggere la configurazione. La pratica riprenderà da sola appena il problema sarà risolto."
+		} else if r.State == analysis.CSVPrepared && len(r.Verified) > 0 {
 			msg = fmt.Sprintf("Prima dell’invio ricontrollo le definizioni pubblicate: %d già fatte. Ogni rilettura ne controlla altre.", len(r.Verified))
 		}
 	case r.State == "STALE" && r.ReplacementPin != nil:
@@ -456,12 +458,15 @@ func (e Engine) CSVClassRefused(d analysis.TableDraft, code string) (next Object
 	return draftDecision(code, msg, append(e.draftClassSearch(d, nil, code), read))
 }
 
-func (e Engine) CSVLocalTermRefused(d analysis.TableDraft, ordinal int) (next Object) {
+func (e Engine) CSVColumnRefused(d analysis.TableDraft, ordinal int, code string) (next Object) {
 	defer csvReviewExit(d.ReviewScope, &next)
-	code := analysis.ErrCSVLocalTerm.Error()
+	msg := "Ogni colonna CSV richiede una proprietà distinta. Scegli una proprietà valida per questa colonna oppure escludila."
+	if code == analysis.ErrCSVLocalTerm.Error() {
+		msg = "Non posso registrare un termine nuovo per una colonna CSV. La bozza è rimasta invariata. Scegli una proprietà trovata dalla ricerca, cerca con altre parole oppure escludi la colonna."
+	}
 	const tool = "source.analysis.decide"
 	var options []Object
-	args := Object{"analysisId": d.AnalysisID, "batchId": d.ReviewID, "expectedRevision": d.Revision, "decisions": []Object{{"ordinal": ordinal, "action": "EXCLUDE", "reason": "Nessun termine pubblicato descrive la colonna."}}}
+	args := Object{"analysisId": d.AnalysisID, "batchId": d.ReviewID, "expectedRevision": d.Revision, "decisions": []Object{{"ordinal": ordinal, "action": "EXCLUDE", "reason": "La persona ha scelto di lasciare la colonna nel file senza pubblicarla."}}}
 	if e.CommandKey != nil {
 		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
 	}
@@ -469,7 +474,7 @@ func (e Engine) CSVLocalTermRefused(d analysis.TableDraft, ordinal int) (next Ob
 		options = append(options, alternative(tool, args, code, "Escludi la colonna, se la persona conferma che non serve al modello."))
 	}
 	options = append(options, alternative("source.analysis.read", Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, code, "Rileggi la bozza per cercare un’altra proprietà con altre parole."))
-	return draftDecision(code, "Non posso registrare un termine nuovo per una colonna CSV: la THS non ha ancora un percorso per approvarlo. La bozza è rimasta invariata. Scegli una proprietà trovata dalla ricerca, cerca con altre parole oppure escludi la colonna.", options)
+	return draftDecision(code, msg, options)
 }
 
 func (e Engine) csvNoProperty(id, review string, revision int64, code string, search analysis.CSVSearchSummary, other string, classSearch bool) Object {
@@ -557,7 +562,7 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 	if e.CommandKey == nil {
 		return BatchBlock(BatchUnavailable)
 	}
-	if key.Repeated != nil || key.NodePlan != nil {
+	if len(key.Repeated) == 2 || key.NodePlan != nil {
 		return e.csvPlanCorrection(cmd, key)
 	}
 	if !key.Excluded && !key.Search.HasProperty && key.LocalPlan == nil && (code == analysis.ErrRecordPropertyRequired.Error() || code == analysis.CSVKeyPropertyRequired) {
@@ -715,10 +720,22 @@ func (e Engine) csvPlanCorrection(cmd analysis.CSVCommand, key *analysis.CSVKeyP
 	names := make([]string, 0, len(key.Repeated))
 	for _, c := range key.Repeated {
 		names = append(names, c.Name)
-		add(Object{"batchId": key.ReviewID, "decisions": []Object{{"ordinal": c.Ordinal, "action": "EXCLUDE", "reason": "Un’altra colonna ha la stessa proprietà. I dati restano nel file."}}}, "Lascia fuori la colonna "+csvColumnNames([]string{c.Name}, 1)+" e tieni l’altra.")
 	}
-	msg := "Le colonne " + csvColumnNames(names, 3) + " hanno la stessa proprietà. Con una chiave locale ogni proprietà può comparire una volta sola. Quale vuoi tenere?"
-	options = e.withClassSearch(key.ClassSearch, options, cmd.AnalysisID, key.ReviewID, cmd.ExpectedRevision, code)
+	c := key.Repeated[1]
+	if !key.ReviewScope.AllowsTableChanges(nil, []analysis.TableChange{{Ordinal: &c.Ordinal}}) {
+		c = key.Repeated[0]
+	}
+	add(Object{"batchId": key.ReviewID, "decisions": []Object{{"ordinal": c.Ordinal, "action": "EXCLUDE", "reason": "Un’altra colonna ha la stessa proprietà. I dati restano nel file."}}}, "Se la persona conferma, lascia "+csvColumnNames([]string{c.Name}, 1)+" nel file senza pubblicarla.")
+	search := e.csvSearchOption(cmd.AnalysisID, key.ReviewID, cmd.ExpectedRevision, code, []int{c.Ordinal})
+	search["userMessage"] = "Cerca un’altra proprietà per questa colonna. Indica un nuovo termine in intent e il motivo in reason."
+	if key.ReviewScope == nil && !c.SearchExhausted {
+		options = append(options, search)
+	}
+	msg := "Le colonne " + csvColumnNames(names, 2) + " hanno la stessa proprietà. Per " + csvColumnNames([]string{c.Name}, 1) + " scegli un’altra proprietà oppure lascia la colonna nel file senza pubblicarla."
+	if c.SearchExhausted || key.ReviewScope != nil {
+		msg = "Le colonne " + csvColumnNames(names, 2) + " hanno la stessa proprietà. Puoi lasciare " + csvColumnNames([]string{c.Name}, 1) + " nel file senza pubblicarla."
+	}
+	options = e.withClassSearch(key.ClassSearch && !c.SearchExhausted, options, cmd.AnalysisID, key.ReviewID, cmd.ExpectedRevision, code)
 	if len(options) == 0 {
 		return ManualBlock(code, msg, "AGENT")
 	}
@@ -861,6 +878,9 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 	j := r.Terms
 	read := Object{"analysisId": id, "view": "ROW_MODEL"}
 	if !j.Active() && r.Due.IsZero() {
+		if j.Reason == analysis.ErrCSVPropertyRepeated.Error() && len(j.Repeated) == 2 {
+			return e.CSVKeyDecision(analysis.CSVCommand{AnalysisID: id, ExpectedRevision: r.Revision}, &analysis.CSVKeyPropertyError{ReviewID: r.TableReviewID, Repeated: j.Repeated, Cause: analysis.ErrCSVPropertyRepeated, ReviewScope: j.ReviewScope}, false)
+		}
 		step := e.BatchPageNext(Object{"analysisId": id, "view": "TABLE_DRAFT"}, false)
 		step["userMessage"] = "Il termine non è disponibile. Rileggo la bozza per scegliere un’altra definizione o motivare l’esclusione."
 		if j.Reason == "NO_FIT_CANDIDATE" {

@@ -150,6 +150,10 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		return CSVRevision{}, ErrScope
 	}
 	items = j.withLinked(items)
+	if prev != nil {
+		j.ReviewScope = prev.TableScope()
+	}
+	j.filterCatalog(items, j.ReviewScope)
 	s := d.Start
 	checkpoint := ctx
 	persist := func() (CSVRevision, error) {
@@ -523,7 +527,7 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 		return nil
 	}
 	j.Refreshed[j.Index] = fresh
-	j.transitionTerms(fitChoice)
+	j.acceptProperty(items, j.Index, fresh)
 	return nil
 }
 

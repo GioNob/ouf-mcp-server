@@ -129,6 +129,9 @@ func (r CSVRevision) NextRevision() int64 {
 }
 
 func (r CSVRevision) CanAdvance(next CSVRevision) bool {
+	if r.State == "HELD" && next.State == CSVRefused {
+		return r.heldProposal() && Digest(r.propertyRefusal()) == Digest(next)
+	}
 	// A confirmed resume restores the stopped state and nothing else.
 	if key := r.RecoveryKey(); key != "" && len(next.Recoveries) == len(r.Recoveries)+1 {
 		session := next.Recoveries[len(r.Recoveries)]
@@ -772,10 +775,8 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if len(usedMaps) != len(maps) {
 		return out, ErrProfile
 	}
-	if local && liveCSV(b) {
-		if err = repeatedProperty(items, leaves); err != nil {
-			return out, err
-		}
+	if err = repeatedProperty(items, leaves); err != nil {
+		return out, err
 	}
 	r.Nodes, err = r.nodeEvidence(leaves, evidence)
 	if err != nil {

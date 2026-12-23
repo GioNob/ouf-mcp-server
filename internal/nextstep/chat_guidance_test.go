@@ -16,16 +16,12 @@ func TestLinkedSearchGuidance(t *testing.T) {
 	d := analysis.TableDraft{RowClass: analysis.TableRowClass{ClassRef: "urn:test:root"}, AnalysisID: strings.Repeat("a", 64), ReviewID: "11111111-1111-4111-8111-111111111111", Revision: 1, Terms: j, Items: []analysis.TableItem{{Name: "x", Ordinal: 2, RemainingAttempts: 1, SearchedIntents: []string{"x", "y"}}}}
 	step := e.csvMissingProperties(d)
 	o := step["alternatives"].([]Object)[0]
-	if !strings.Contains(step["userMessage"].(string), "https://example.org/B") || !strings.Contains(o["userMessage"].(string), "nome") || o["arguments"].(Object)["decisions"].([]Object)[0]["action"] != "REFORMULATE" {
+	if !strings.Contains(step["userMessage"].(string), "https://example.org/B") {
 		t.Fatal(step)
 	}
 	dec := o["arguments"].(Object)["decisions"].([]Object)[0]
-	if dec["intent"] != "nome" || dec["ordinal"] != 2 {
+	if dec["intent"] != nil || dec["ordinal"] != 2 || dec["action"] != "REFORMULATE" {
 		t.Fatal(dec)
-	}
-	d.Items[0].SearchedIntents = append(d.Items[0].SearchedIntents, "NOME")
-	if next := e.csvMissingProperties(d); strings.Contains(next["userMessage"].(string), "«nome»") {
-		t.Fatal(next)
 	}
 	d.Revision++
 	if d.LinkedSearchClass("x") != "" {
