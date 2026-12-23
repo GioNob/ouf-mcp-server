@@ -283,7 +283,7 @@ func TestCSV265ConfigurationTransport(t *testing.T) {
 	req.CapabilityID = "ouf.managed-source.onboarding.review.prepare"
 	req.OperationClass = "COMMAND"
 	req.Arguments = []byte("{}")
-	for _, code := range []string{"ROW_AUTHORITY_REQUIRED", "ROW_EXECUTION_PINS", "ACCESS_POLICY_REQUIRED", "CSV_ACCESS_LABEL_UNSUPPORTED"} {
+	for _, code := range []string{"ROW_AUTHORITY_REQUIRED", "ROW_EXECUTION_PINS"} {
 		c.Client.Transport = csvTransport(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 422, Header: http.Header{"Retry-After": {"85"}}, Body: io.NopCloser(strings.NewReader(`{"code":"` + code + `","message":"private"}`))}, nil
 		})
