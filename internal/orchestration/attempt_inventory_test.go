@@ -24,6 +24,10 @@ var reviewedConsumers = map[string]string{
 	// Independent CSV columns and THS scope | TestCSV265Group, TestCSV265Catalog, TestCSVPlanWideProperty.
 	// Historical refusal, read only | TestCSVHeldPropertyRead.
 	"postgres.csvPropertyRefused":              `BatchStart CSVRevision`,
+	"analysis.TableDraft.SnapshotDate":         `TableDraft`,
+	"analysis.CSVRevision.hasV2Proposal":       `CSVRevision`,
+	"analysis.CSVRevision.foreignDigest":       `BatchStart CSVRevision`,
+	"nextstep.automaticInstruction":            `TableDraft`,
 	"analysis.TableDraft.CSVProperties":        `CSVRevision TableDraft`,
 	"analysis.TableDraft.FilterCSVProperties":  `CSVRevision TableDraft`,
 	"analysis.CSVRevision.heldProposal":        `CSVRevision`,
@@ -124,7 +128,7 @@ var reviewedConsumers = map[string]string{
 	"httpclient.BatchMandateClient.Dispatch":           `post`,
 	"httpclient.BatchMandateClient.post":               `"Retry-After"*2 RetryAfter*6`,
 	"httpclient.RecoveryClient.QueryOutcome":           `csvTokenWait`,
-	"httpclient.GatewayClient.Execute":                 `"Retry-After"*2 RetryAfter*8 csvTokenWait tokenFor`,
+	"httpclient.GatewayClient.Execute":                 `"Retry-After"*2 RetryAfter*10 csvTokenWait tokenFor`,
 	"httpclient.csvTokenWait.Error":                    `csvTokenWait`,
 	"httpclient.ClientCredentialsTokenSource.Token":    `tokenFor`,
 	"httpclient.ClientCredentialsTokenSource.tokenFor": `"Retry-After"*3 csvTokenWait*2`,
@@ -393,7 +397,7 @@ var reviewedConsumers = map[string]string{
 	// State, deadline and durable proposal transitions | TestCSVWaitFiniteOnRestart
 	"analysis.CSVRevision.Deadline":      `BatchStart CSVRevision`,
 	"analysis.CSVRevision.pause":         `CSVRevision Decision`,
-	"analysis.CSVRevision.pauseAfter":    `Action CSVRevision Code DecideAttempt Decision*2 Due*3 Result SavedDue`,
+	"analysis.CSVRevision.pauseAfter":    `Action*2 CSVRevision Code DecideAttempt*2 Decision*2 Due*3 Result SavedDue`,
 	"analysis.CSVRevision.observed":      `Action CSVRevision Code DecideAttempt Due*2 Result SavedDue`,
 	"analysis.CSVRevision.checkDeadline": `Action BatchStart CSVRevision Code DecideAttempt Due*2 SavedDue`,
 	"analysis.CSVRevision.observing":     `CSVRevision`,
@@ -421,7 +425,7 @@ var reviewedConsumers = map[string]string{
 	// proposalVersion reads checkpoint versions only. CSVStep preserves Wait and
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
 	"analysis.proposalVersion":               `CSVRevision TableDraft`,
-	"analysis.Coordinator.CSVStep":           `Action*8 BatchStart BuildCSV CSVKeyPropertyError*8 CSVRevision*6 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis*2 Due*8 Observation*5 OwnerObservation*5 Result*3 SaveCSV*6 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*2 csvCall csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.Coordinator.CSVStep":           `Action*8 BatchStart BuildCSV CSVKeyPropertyError*8 CSVRevision*7 CSVSnapshot*2 Code DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*8 Observation*5 OwnerObservation*5 Result*4 SaveCSV*6 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvCall csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	"analysis.CSVRevision.nodeChoices":       `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
 	"analysis.CSVRevision.verified":          `BatchStart CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
@@ -606,7 +610,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.handlerWithManifest":     `ClaimWaitRead`,
 	"kernel.registerUploadTool":      `Call Observation RetryAfter attachObservation governedCallErrorResult`,
 	"kernel.registerGovernedTool":    `Action BindFileReview Decision DecisionFromError TableReadWait analysisReadError*2 batchReadFailure*6 batchStartForRead*2 publishedHint recordAnalysisRead`,
-	"kernel.invokeBound":             `BindFileReview Call Observation*3 RetryAfter*3 analysisReadError attachObservation governedCallErrorResult*3`,
+	"kernel.invokeBound":             `BindFileReview Call Observation*4 RetryAfter*5 analysisReadError attachObservation governedCallErrorResult*3`,
 	"kernel.projectAcquisitionLimit": `Observed*6`,
 	"kernel.ownerContent":            `"ouf/ownerNotBefore" OwnerDue`,
 	"kernel.ownerProblemAt":          `NotBefore*2 OwnerDue RetryAfter RetryAfterSeconds notBefore`,

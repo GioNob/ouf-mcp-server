@@ -108,7 +108,7 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 		if len(opts) > 0 {
 			change := Object{"ordinal": item.Ordinal, "action": "ADOPT"}
 			if len(opts) == 1 {
-				change["assessRef"] = analysis.MeaningHandle(opts[0].AssessRef)
+				change["assessRef"] = item.Disposition.MeaningChoice(0)
 			}
 			adopt = append(adopt, change)
 		}
@@ -143,6 +143,14 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 	}
 	if !short && count == 1 && len(adopt) == 1 {
 		options = append(options, e.csvExcludeOption(d.AnalysisID, d.ReviewID, d.Revision, code, rows[0].Ordinal))
+	}
+	if d.Start.CSV != nil && d.Start.CSV.Pin.CodelistV2() {
+		for _, row := range rows[:count] {
+			if c := row.Disposition.Preferred; c != nil && c.Codelist != nil && c.Codelist.Automatic {
+				hint = automaticTitle(row.Name, c.Codelist.Schemes) + " Chiedi una sola conferma dei significati. Escludi solo le colonne indicate esplicitamente."
+				break
+			}
+		}
 	}
 	return draftDecision(code, hint, options)
 }

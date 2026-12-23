@@ -40,6 +40,27 @@ func pendingRowReceipt(args, body []byte) bool {
 	return json.Unmarshal(args, &q) == nil && q.RequestHash != "" && json.Unmarshal(body, &r) == nil && len(r) == 2 && r["requestHash"] == q.RequestHash && r["status"] == "PENDING"
 }
 
+// D-155 is scoped to the negotiated exchange. Leave explicit denials
+// intact. Malformed success on a command is ambiguous and must enter
+// the same receipt reconciliation as a lost response.
+func vocabularyAvailability(r GatewayResponse) GatewayResponse {
+	status := r.Status
+	if r.Problem != nil {
+		if status == 0 {
+			status = r.Problem.Status
+		}
+		code := r.Problem.Code
+		if SafeDenialReason(code, "") != "" || code == "REVOKED" || code == "MANDATE_REVOKED" || code == "MANDATE_EXPIRED" {
+			return r
+		}
+	}
+	if status == 401 || status == 403 || status == 404 || status == 200 && !json.Valid(r.Body) {
+		r.Status = 503
+		r.Body = nil
+	}
+	return r
+}
+
 // D-174 normalizes only the private exchange. Owner prose and body clocks
 // cannot turn a temporary outage into a permanent rejection.
 func exchangeResponse(r GatewayResponse) GatewayResponse {

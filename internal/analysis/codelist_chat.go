@@ -1,0 +1,66 @@
+package analysis
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/GioNob/ouf-mcp-server/internal/codelistv2"
+)
+
+func (s CodelistSummary) V2() bool { return s.Contract == codelistv2.Contract }
+
+// Text is built from checked counts and closed codes, never owner prose.
+func (s CodelistSummary) VocabularyMessage() string {
+	if !s.V2() {
+		return ""
+	}
+	v := s.Aggregate
+	if v.Status == "ABSTAINED" || v.Status == "UNVERIFIED" {
+		why := "Non ho potuto verificare il collegamento."
+		switch v.Reason {
+		case "DIVERGENT_IRIS", "AMBIGUOUS_SCHEME":
+			why = "Ci sono più interpretazioni possibili."
+		case "INSUFFICIENT_SUPPORT":
+			why = "Le corrispondenze sono troppo poche per scegliere con sicurezza."
+		case "INCOMPATIBLE", "NO_MATCH", "NO_COMPATIBLE_SCHEME":
+			why = "Non ho trovato corrispondenze compatibili."
+		case "LIMIT":
+			why = "L’elenco supera i limiti di verifica."
+		case "STALE":
+			why = "L’elenco è cambiato durante la verifica."
+		}
+		return why + " La colonna può restare come testo o essere lasciata fuori. Proseguo con le altre colonne."
+	}
+	r := v.Rows
+	route := map[string]string{"LABEL": " per nome", "NOTATION": " per codice", "IDENTIFIER": " per identificativo"}[v.Route]
+	msg := fmt.Sprintf("%d righe su %d riconosciute%s.", r.Matched, r.Total, route)
+	if r.Matched == 1 {
+		msg = fmt.Sprintf("1 riga su %d riconosciuta%s.", r.Total, route)
+	}
+	var details []string
+	add := func(n int64, one, many string) {
+		if n == 1 {
+			details = append(details, "1 "+one)
+		} else if n > 1 {
+			details = append(details, fmt.Sprintf("%d %s", n, many))
+		}
+	}
+	add(r.Unmatched-r.Ambiguous-r.Conflicting-r.OutOfPeriod, "non trovata", "non trovate")
+	add(r.Ambiguous, "ambigua", "ambigue")
+	add(r.Conflicting, "con dati discordanti", "con dati discordanti")
+	add(r.OutOfPeriod, "fuori periodo", "fuori periodo")
+	if r.Unmatched > 0 {
+		msg += " " + strings.Join(details, ", ")
+		if r.Unmatched == 1 {
+			msg += ": resta riservata."
+		} else {
+			msg += ": restano riservate."
+		}
+	}
+	if r.Missing == 1 {
+		msg += " Una riga senza dato."
+	} else if r.Missing > 1 {
+		msg += fmt.Sprintf(" %d righe senza dato.", r.Missing)
+	}
+	return msg
+}

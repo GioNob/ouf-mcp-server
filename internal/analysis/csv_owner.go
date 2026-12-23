@@ -148,8 +148,9 @@ func (c Coordinator) csvAttempt(ctx context.Context, i orchestration.Identity, c
 	if err != nil || len(raw) > 2<<20 || !ValidEvidenceJSON(raw) {
 		return zero, ErrInvalid
 	}
+	v2 := len(pins) == 1 && pins[0].CodelistV2()
 	maxBytes := int64(65536)
-	if op == orchestration.RowRead || op == orchestration.RowReconcile || op == orchestration.RowSource || op == orchestration.RowPin && manifest.CodelistEnabled() && len(args) == 2 {
+	if v2 || op == orchestration.RowRead || op == orchestration.RowReconcile || op == orchestration.RowSource || op == orchestration.RowPin && manifest.CodelistEnabled() && len(args) == 2 {
 		maxBytes = 2 << 20
 	}
 	timeout := 3 * time.Second
@@ -157,6 +158,7 @@ func (c Coordinator) csvAttempt(ctx context.Context, i orchestration.Identity, c
 		timeout = 10 * time.Second
 	}
 	invocation := orchestration.Invocation{
+		CodelistV2:                v2,
 		CodelistExchange:          manifest.CodelistEnabled() && (op != 0 || id == csvOpen),
 		AuthorizationCapabilityID: authorization,
 		CSVProposalAttempt:        attempt, Resource: resource, Identity: i, CapabilityID: id, Owner: "onboarding", OperationClass: class, RowOperation: op, GatewayBindingRef: binding, ManifestChecksum: checksum,
@@ -209,7 +211,11 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 			args[k] = v
 		}
 	}
-	res, err := c.csvCall(ctx, i, sum, epoch, pinRead, orchestration.RowPin, args)
+	var frozen []CSVPin
+	if len(starts) == 1 && starts[0].CSV != nil {
+		frozen = []CSVPin{starts[0].CSV.Pin}
+	}
+	res, err := c.csvCall(ctx, i, sum, epoch, pinRead, orchestration.RowPin, args, frozen...)
 	if err != nil {
 		return pin, csvVersionError(res.Observation, err)
 	}
@@ -218,13 +224,18 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 		return pin, ErrProfile
 	}
 	if manifest.CodelistEnabled() {
+		// OPEN accepts the owner's single selected extension. Subsequent
+		// reads, including catalog refreshes, must keep it.
+		if len(starts) == 1 && starts[0].CSV != nil && starts[0].CSV.Pin.Extensions != nil && !slices.Equal(starts[0].CSV.Pin.Extensions, pin.Extensions) {
+			return CSVPin{}, ErrEpochChanged
+		}
 		if !pin.reduced() {
 			return CSVPin{}, ErrProfile
 		}
 		keys = []string{"tenant", "sourceId", "practiceRef", "assetId", "unitProfileRef", "profileHash", "contracts", "catalog", "generation", "version", "state", "eligibleFrom", "classifications", "extensions"}
 	}
 	if typed {
-		if pin.TypedColumns == nil || pin.TypedColumns.Contract != readerContract || !unitHash.MatchString(pin.TypedColumns.ProofHash) || !pin.reduced() || len(res.Body) > 65536 {
+		if pin.TypedColumns == nil || pin.TypedColumns.Contract != readerContract || !unitHash.MatchString(pin.TypedColumns.ProofHash) || !pin.reduced() || !pin.CodelistV2() && len(res.Body) > 65536 {
 			return CSVPin{}, ErrProfile
 		}
 		keys = append(keys, "typedColumns")

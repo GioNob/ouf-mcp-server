@@ -62,7 +62,11 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 	if exchange && err == nil {
 		body, err = canonicalCSVArguments(body)
 	}
-	if err != nil || len(body) > 65536 {
+	maxRequest := 65536
+	if apiV2(start.Row.CodelistProposals) {
+		maxRequest, limit = 2<<20, 2<<20
+	}
+	if err != nil || len(body) > maxRequest {
 		return zero, ErrInvalid
 	}
 	if err = c.CheckEpoch(ctx, i, start.Epoch, start.Profile.UnitRef); err != nil {
@@ -89,7 +93,7 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 		}
 	}
 	r, err := c.Service.Call(ctx, orchestration.Invocation{
-		CodelistExchange: exchange, RowOperation: op, RowProjectRef: projectRef, SourceAPIIntent: intent, BudgetProfile: budget, Identity: i, CapabilityID: cap.CapabilityID, Owner: cap.Owner, OperationClass: class,
+		CodelistV2: apiV2(start.Row.CodelistProposals), CodelistExchange: exchange, RowOperation: op, RowProjectRef: projectRef, SourceAPIIntent: intent, BudgetProfile: budget, Identity: i, CapabilityID: cap.CapabilityID, Owner: cap.Owner, OperationClass: class,
 		GatewayBindingRef: cap.GatewayBindingRef, ManifestChecksum: checksum, Arguments: body, IdempotencyKey: key, CorrelationID: uuid.NewString(),
 		Window: orchestration.AdmissionWindow, Timeout: 10 * time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold,
 		Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: limit},
@@ -125,7 +129,7 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 	}
 	if p := r.Problem; p != nil {
 		if exchange && op == orchestration.RowProject && p.Status == 422 {
-			refusal, err := abstention(r.Body, apiFields(start.Row.CodelistProposals, nil))
+			refusal, err := abstention(r.Body, apiFields(start.Row.CodelistProposals, nil), apiV2(start.Row.CodelistProposals))
 			if err != nil {
 				return zero, err
 			}

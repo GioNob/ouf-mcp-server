@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/codelistv2"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/strictjson"
 )
@@ -35,7 +36,7 @@ func (*AuthorityUnavailable) Error() string { return "ANALYSIS_AUTHORITY_UNAVAIL
 // Store only the schema-checked aggregate, with the fixed owner response.
 // The workflow rechecks field, revision and coverage before displaying it.
 func aggregateReceipt(raw, args []byte) []byte {
-	if len(raw) == 0 || len(raw) > 65536 || !strictjson.Valid(raw) {
+	if len(raw) == 0 || len(raw) > 2<<20 || len(raw) > 65536 && !manifest.CodelistV2Enabled() || !strictjson.Valid(raw) {
 		return nil
 	}
 	var body struct {
@@ -51,9 +52,27 @@ func aggregateReceipt(raw, args []byte) []byte {
 		return nil
 	}
 	summary := body.CodelistSummaries[0]
-	schema, err := manifest.CodelistSummarySchema()
-	if err != nil || schema.Validate(summary) != nil {
-		return nil
+	proposal := "ouf.codelist.proposal.v1"
+	if summary["contract"] == codelistv2.Contract && manifest.CodelistV2Enabled() {
+		var original struct{ CodelistSummaries []json.RawMessage }
+		if json.Unmarshal(raw, &original) != nil || len(original.CodelistSummaries) != 1 {
+			return nil
+		}
+		s, ok := codelistv2.Parse(original.CodelistSummaries[0])
+		if !ok || (s.Status != "ABSTAINED" && s.Status != "UNVERIFIED") {
+			return nil
+		}
+		clean, _ := json.Marshal(s)
+		body.CodelistSummaries[0] = nil
+		if json.Unmarshal(clean, &body.CodelistSummaries[0]) != nil {
+			return nil
+		}
+		proposal = codelistv2.Proposal
+	} else {
+		schema, err := manifest.CodelistSummarySchema()
+		if len(raw) > 65536 || err != nil || schema.Validate(summary) != nil {
+			return nil
+		}
 	}
 	var intent struct {
 		Basis struct {
@@ -64,19 +83,19 @@ func aggregateReceipt(raw, args []byte) []byte {
 				}
 			}
 		}
-		CodelistProposals []struct{ Field string }
+		CodelistProposals []struct{ Field, Contract string }
 	}
 	if json.Unmarshal(args, &intent) != nil {
 		return nil
 	}
 	known := false
 	for _, l := range intent.Basis.Plan.Leaves {
-		if l.Codelist.Contract == "ouf.codelist.proposal.v1" && l.Field == summary["field"] {
+		if l.Codelist.Contract == proposal && l.Field == summary["field"] {
 			known = true
 		}
 	}
 	for _, p := range intent.CodelistProposals {
-		if p.Field == summary["field"] {
+		if p.Contract == proposal && p.Field == summary["field"] {
 			known = true
 		}
 	}

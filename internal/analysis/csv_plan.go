@@ -75,6 +75,8 @@ func (r CSVRevision) RevisionScope() string {
 }
 
 type CSVRevision struct {
+	// One durable open incident for this revision, cleared on recovery.
+	VocabularyIncident time.Time `json:",omitzero"`
 	// Keep search expenditure through automatic revalidation of a prepared proposal.
 	CatalogBudgets                map[string]csvCatalogBudget `json:",omitempty"`
 	fromTableDraft                bool
@@ -761,7 +763,7 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 				return out, ErrCSVVocabulary
 			}
 			binding := tableAssessmentBinding(d.Start, d.RowClass.ClassRef, d.CatalogHash)
-			leaf, err = b.proposalLeaf(item, r, binding, keys[item.Name], !preview)
+			leaf, err = b.proposalLeaf(item, r, binding, keys[item.Name], !preview, d.SnapshotDate())
 		} else if preview && item.Disposition.Kind != "EXCLUDE" && item.Disposition.Preferred != nil {
 			// Validate shape, graph and key before any adoption. No provisional
 			// publication or basis may escape this dry run.

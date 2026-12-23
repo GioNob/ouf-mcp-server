@@ -16,6 +16,13 @@ import (
 
 const vocabularyPending = "Copertura del vocabolario da verificare."
 
+func chatSummary(s analysis.CodelistSummary) any {
+	if !s.V2() {
+		return s
+	}
+	return nextstep.Object{"field": s.Field, "status": s.Status, "rows": s.Aggregate.Rows, "distinct": s.Aggregate.Distinct, "explanation": s.VocabularyMessage()}
+}
+
 // Project before making fragments or computing a cursor. Old checkpoints
 // may contain samples even when their access label was OPEN.
 func chatTableItem(item analysis.TableItem) analysis.TableItem {
@@ -23,6 +30,15 @@ func chatTableItem(item analysis.TableItem) analysis.TableItem {
 	item.EvidenceRefs = []string{}
 	d := &item.Disposition
 	d.Proposal = nil
+	if d.AutomaticVocabulary() {
+		opts := slices.Clone(d.MeaningOptions)
+		for i := range opts {
+			opts[i].AssessRef = d.MeaningChoice(i)
+			opts[i].TermRef = ""
+		}
+		*d = analysis.TableDisposition{Kind: d.Kind, ReasonCode: d.ReasonCode, Reason: vocabularyPending, MeaningOptions: opts}
+		return item
+	}
 	// A page can pass through this projection twice. Only fixed public
 	// messages survive, never the person's explanation or owner text.
 	switch {
@@ -130,7 +146,7 @@ func chatOffers(value any) nextstep.Object {
 	}
 	offer := func(c analysis.TableCandidate) nextstep.Object {
 		l := c.Codelist
-		if l == nil || len(l.Schemes) == 0 || !l.Hypothesis() {
+		if l == nil || l.Automatic || len(l.Schemes) == 0 || !l.Hypothesis() {
 			return nil
 		}
 		list := nextstep.Object{"proposal": l.Proposal, "schemes": l.Schemes, "truncated": l.Truncated}
@@ -483,6 +499,7 @@ var chatRuleCodes = map[string]struct{}{
 	"CSV_CSV_INCOMPATIBLE":                                 {},
 	"CSV_DUPLICATE":                                        {},
 	"CSV_DUPLICATE_WITHDRAWN":                              {},
+	"CSV_GENERATION_CHANGED":                               {},
 	"CSV_GENERATION_NOT_VISIBLE":                           {},
 	"CSV_INCOMPATIBLE":                                     {},
 	"CSV_INVALID":                                          {},
@@ -740,6 +757,10 @@ func projectChatPage(value any, freshDetail bool) {
 		if status, _ := obj["status"].(string); strings.EqualFold(status, "unresolved") || obj["unresolved"] == true {
 			clear(obj)
 			obj["status"] = "unresolved"
+			return
+		}
+		if obj["contract"] == "ouf.codelist.proposal.v2" || obj["contract"] == "ouf.codelist.summary.v2" {
+			clear(obj)
 			return
 		}
 		for key, child := range obj {

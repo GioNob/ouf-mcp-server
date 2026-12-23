@@ -13,6 +13,15 @@ import (
 )
 
 func TestCodelistAbstentionReplay255(t *testing.T) {
+	testCodelistReplay(t, nil)
+}
+
+func TestCodelistV2AbstentionReplay336(t *testing.T) {
+	t.Setenv(manifest.CodelistV2Setting, "true")
+	testCodelistReplay(t, []byte(`{"code":"CODELIST_ABSTAIN","next":{"action":"BLOCKED","actor":"AGENT","alternatives":[],"contract":"ouf.next-step.v1","reasonCode":"CODELIST_ABSTAIN","userMessage":"Rivedi la proposta e richiedi una nuova verifica."},"codelistSummaries":[{"contract":"ouf.codelist.summary.v2","field":"f","status":"ABSTAINED","reason":"INCOMPATIBLE","distinct":{"total":1,"matched":0,"unmatched":1,"missing":0,"ambiguous":0,"conflicting":0,"outOfPeriod":0},"rows":{"total":1,"matched":0,"unmatched":1,"missing":0,"ambiguous":0,"conflicting":0,"outOfPeriod":0},"route":"OTHER","meaning":"Collegamento al vocabolario","explanation":"Esito aggregato."}]}`))
+}
+
+func testCodelistReplay(t *testing.T, refusal []byte) {
 	t.Setenv(manifest.RowModelSetting, "true")
 	t.Setenv(manifest.RowModelV2Setting, "true")
 	t.Setenv(manifest.CodelistSetting, "true")
@@ -27,7 +36,9 @@ func TestCodelistAbstentionReplay255(t *testing.T) {
 	if err = json.Unmarshal(raw, &vectors); err != nil {
 		t.Fatal(err)
 	}
-	refusal := vectors["PROPOSE"].Abstention.Body
+	if refusal == nil {
+		refusal = vectors["PROPOSE"].Abstention.Body
+	}
 	request := controlRequest(sum, uuid.NewString())
 	request.BudgetProfile = ""
 	request.CapabilityID, request.Owner, request.OperationClass = "ouf.managed-source.onboarding.review.prepare", "onboarding", "COMMAND"

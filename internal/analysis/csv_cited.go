@@ -13,11 +13,24 @@ const (
 	csvCitedGrain = "Piano conservato. Invia questo riferimento senza modificarlo."
 )
 
+// PrivateVocabulary reports whether a plan requires a private continuation,
+// including short plans with person-declared placeholders.
+func (r CSVReading) PrivateVocabulary() bool {
+	if manifest.CodelistV2Enabled() {
+		for _, f := range r.Fields {
+			if len(f.Codelist) > 0 && previewObject(f.Codelist)["contract"] != proposalContract {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Offer returns the plan for a next step. A wide plan is cited by its
 // fingerprint. Use it only for plans that citedPlan can find again.
 func (r CSVReading) Offer() CSVReading {
 	// Never replay historical mapping entries or literal selectors in next.
-	if manifest.CodelistEnabled() && (len(r.ValueMaps) > 0 || hasLiteralConditions(r.Groups)) {
+	if r.PrivateVocabulary() || manifest.CodelistEnabled() && (len(r.ValueMaps) > 0 || hasLiteralConditions(r.Groups)) {
 		return r.cited()
 	}
 	raw, err := json.Marshal(r)
@@ -28,6 +41,9 @@ func (r CSVReading) Offer() CSVReading {
 }
 
 func (r CSVReading) cited() CSVReading {
+	if r.PrivateVocabulary() {
+		return CSVReading{Grain: csvCitedGrain, Reason: "Riprendi il piano confermato.", Key: []string{"csvPlan"}}
+	}
 	raw, _ := json.Marshal(r)
 	return CSVReading{Grain: csvCitedGrain, Reason: "sha256:" + Digest(previewObject(raw)), Key: []string{"csvPlan"}}
 }
@@ -59,10 +75,19 @@ func (d TableDraft) citedPlan(ref CSVReading, items []TableReviewItem, prev *CSV
 			plans = append(plans, c.Separate, c.Property)
 		}
 	}
+	var match *CSVReading
 	for _, p := range plans {
 		if p != nil && Digest(p.cited()) == Digest(ref) {
-			return *p, nil
+			// A private continuation has no public digest. Require a unique
+			// plan within the fenced draft before resolving the choice.
+			if match != nil && Digest(*match) != Digest(*p) {
+				return ref, ErrConflict
+			}
+			match = p
 		}
+	}
+	if match != nil {
+		return *match, nil
 	}
 	return ref, ErrConflict
 }

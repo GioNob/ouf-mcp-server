@@ -240,9 +240,9 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		in.RowOperation == orchestration.RowPropose && in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" && in.OperationClass == "COMMAND" ||
 		(in.RowOperation == orchestration.RowRead || in.RowOperation == orchestration.RowReconcile) && in.CapabilityID == "ouf.managed-source.onboarding.read" && in.OperationClass == "READ")
 	maxEnvelope := 65536
-	// Only propose carries the basis. Gateway caps read and reconcile
-	// requests at 64 KiB even when their result budget is 2 MiB.
-	if csv && in.RowOperation == orchestration.RowPropose {
+	// The historical gateway caps read and reconcile requests at 64 KiB.
+	// The private v2 exchange uses 2 MiB for both directions.
+	if csv && in.RowOperation == orchestration.RowPropose || in.CodelistV2 && in.CodelistExchange {
 		maxEnvelope = 2 << 20
 	}
 	if csv && in.MaxResultBytes > 2<<20 {
@@ -536,6 +536,12 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	if in.CodelistExchange {
 		if len(res.Header.Values("Retry-After")) != 1 {
 			out.RetryAfter = ""
+		}
+		if in.CodelistV2 && (out.Status == 401 || out.Status == 403 || out.Status == 404) {
+			p := decodeOwnerProblem(out.Body, out.Status)
+			out.Body = nil
+			out.Problem = &orchestration.Problem{Status: out.Status, Code: p.Code, RetryAfter: out.RetryAfter}
+			return out, nil
 		}
 		if orchestration.ExchangeTransient(out.Status, nil) {
 			out.Body = nil

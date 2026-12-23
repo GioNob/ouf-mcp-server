@@ -127,6 +127,9 @@ func CSVCorrection(code string) string {
 	case "CSV_LOCAL_KEY_USAGE":
 		return "Usa il codice locale solo nella chiave del gruppo. Controlla le colonne e i collegamenti del piano."
 	case "CSV_VOCABULARY_UNVERIFIED":
+		if manifest.CodelistV2Enabled() {
+			return "Verifica il significato della colonna e la data di riferimento. Puoi anche cercare una proprietà di testo o lasciare fuori la colonna."
+		}
 		if manifest.CodelistEnabled() {
 			return "Copia la proposta in csvPlan.fields[nome].codelist e scegli un elenco offerto per la proprietà, oppure escludi la colonna. Non inserire valori, mappe, conteggi o esempi."
 		}
@@ -287,6 +290,18 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	}
 	if station == "THS" && slices.ContainsFunc(r.CodelistSummaries, func(s analysis.CodelistSummary) bool { return s.Status == "VERIFIED_PARTIAL" }) {
 		msg = "Copertura parziale. Mostra i conteggi di righe e distinti. La persona decide nella THS se accettare gli irrisolti. " + msg
+	}
+	if p.CodelistV2() && (station == "THS" || station == "PROPOSE") {
+		for _, s := range r.CodelistSummaries {
+			if s.V2() && (station == "THS" || s.Status == "ABSTAINED" || s.Status == "UNVERIFIED") {
+				if station == "THS" {
+					msg = s.VocabularyMessage() + " " + csvMessages[r.State]
+				} else {
+					msg = s.VocabularyMessage()
+				}
+				break
+			}
+		}
 	}
 	if station == "THS" && r.HasLinked() {
 		msg += csvLinkedNotice()
@@ -576,7 +591,7 @@ func (e Engine) csvLocalOption(cmd analysis.CSVCommand, plan *analysis.CSVReadin
 	var options []Object
 	var message string
 	if plan != nil && manifest.CSVLocalKeyEnabled() {
-		if !compact {
+		if !compact && !plan.PrivateVocabulary() {
 			args := Object{"analysisId": cmd.AnalysisID, "expectedRevision": cmd.ExpectedRevision, "rowAction": "PROPOSE", "csvPlan": plan}
 			args["commandKey"] = e.CommandKey(tool, args, nil, nil)
 			if e.Valid != nil && e.Valid(tool, args) {
@@ -716,7 +731,7 @@ func (e Engine) withOtherPlan(cmd analysis.CSVCommand, key *analysis.CSVKeyPrope
 	if !e.Valid(tool, args) {
 		return options
 	}
-	if !key.OmitOther {
+	if !key.OmitOther && !key.OtherPlan.PrivateVocabulary() {
 		return append(options, alternative(tool, args, code, "Usa la chiave alternativa se identifica la riga."))
 	}
 	delete(args, "csvPlan")
@@ -750,7 +765,7 @@ func (e Engine) csvPlanCorrection(cmd analysis.CSVCommand, key *analysis.CSVKeyP
 			instruction = "Se la persona conferma, riproponi il csvPlan con evidenceRefs [\"file\"] nei nodi con riferimenti mancanti."
 		}
 		args := Object{"rowAction": "PROPOSE", "csvPlan": key.NodePlan}
-		if !key.OmitOther {
+		if !key.OmitOther && !key.NodePlan.PrivateVocabulary() {
 			add(args, label)
 		}
 		if len(options) == 0 {
@@ -857,7 +872,9 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		search := d.CSVSearchOptions()
 		// A plan that already names the vocabulary is replayed as it is.
 		instruction := ""
-		if d.RowClass.Pipeline == nil {
+		if d.Start.CSV != nil && d.Start.CSV.Pin.CodelistV2() {
+			instruction = automaticInstruction(d, search.VocabularyOffers)
+		} else if d.RowClass.Pipeline == nil {
 			instruction = vocabularyInstruction(slices.DeleteFunc(slices.Clone(search.VocabularyOffers), func(o analysis.CSVVocabularyOffer) bool {
 				return d.CSVPlan != nil && len(d.CSVPlan.Fields[o.Name].Codelist) > 0
 			}))
@@ -899,7 +916,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		}
 		if d.RowClass.Pipeline != nil && len(search.VocabularyOffers) > 0 {
 			msg += " La copertura del vocabolario è da verificare. La controllerò dopo la proposta."
-		} else if manifest.CodelistEnabled() && d.RowClass.Pipeline == nil {
+		} else if manifest.CodelistEnabled() && d.RowClass.Pipeline == nil && (d.Start.CSV == nil || !d.Start.CSV.Pin.CodelistV2()) {
 			msg += " Per ogni campo codificato proponi in csvPlan.fields[nome].codelist la proprietà, la classe, il vocabolario e il criterio di ouf.codelist.proposal.v1. Non inserire esempi. Attendi la verifica in ROW_MODEL."
 		}
 		const code = "CSV_PLAN_REQUIRED"
@@ -921,6 +938,9 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		}
 		if instruction != "" {
 			msg = instruction
+			if d.Start.CSV != nil && d.Start.CSV.Pin.CodelistV2() {
+				options[0]["userMessage"] = "Completa il piano. In codelist indica solo il significato confermato, le eventuali colonne dello stesso oggetto e i segnaposto dichiarati. Usa dateField per la colonna della data, date per una data precisa o sourceCurrent solo dopo conferma."
+			}
 		}
 		return draftDecision(code, msg, e.draftClassSearch(d, options, code))
 	}

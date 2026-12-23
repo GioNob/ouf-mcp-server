@@ -82,14 +82,26 @@ func AnalysisManifests(current string) []string {
 		return []string{current, "0ac8063932fc0b70a3ac0361269d2255f28c94dcee8e599003c6af8140a5fc4b"}
 	case "122a7b5465ea805c8b8b37b9616128ba54d7797661526b62a980aff783cfdd6b":
 		return []string{current, "0ac8063932fc0b70a3ac0361269d2255f28c94dcee8e599003c6af8140a5fc4b", "1b590c8ae3cd105f4dcc920a0bf30d7e7d97243af3e0fcba9707c788287879c7"}
+	case "e88bae2426f23c334c0c8cafb42430d9944f3b078e4f4431600b54f60f870022":
+		previous := AnalysisManifests("e97129a287d7c208972dd097b5a26ab376076d5d244c5b8d6ba0813f7352db73")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "e97129a287d7c208972dd097b5a26ab376076d5d244c5b8d6ba0813f7352db73":
 		previous := AnalysisManifests("7e5e99531f11c79a86cdb67596c7b220cec0d9251a0e947fac5fdae4ca40b440")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "eea1f7c3104b310d1bd31add8cbce0649adfcf0bf1bfb17db967b31c045253b1":
+		previous := AnalysisManifests("c597f7c8ba18197156e017b14ed9936d66ea5c647115a2e30905349523ce63f2")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "c597f7c8ba18197156e017b14ed9936d66ea5c647115a2e30905349523ce63f2":
 		previous := AnalysisManifests("3b2843f25bdd3d1405a595c4a950b4bfc077c640de790ca5d2bc6d03b8708124")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "b7b0de9b25646cea63d80f0daa515d650589bdba152ac79d5c13201ab7716259":
+		previous := AnalysisManifests("b7a9236ddd49043c808b88c5ff86af8b65843467a53afe6fc94dc5a6e9f23963")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "b7a9236ddd49043c808b88c5ff86af8b65843467a53afe6fc94dc5a6e9f23963":
 		previous := AnalysisManifests("126b6faab238b7f13b732b1c00ef2c141f4277c7de0a779e0693ed12ab10fbbf")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "2d22ad0b7039e2e0fb5c6b3fa2e9ab938e421e0d6fb9762760e10c0fe8da8a13":
+		previous := AnalysisManifests("cbfb28487f4b854270e1b1c90b0722d32be0b41b4f5b7e72f7ae2b963b2c8a81")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "86fa028f11fc69434487ed0ac0dfe8d7505bd1f341b475af656d430c93580be6":
 		previous := AnalysisManifests("7e5e99531f11c79a86cdb67596c7b220cec0d9251a0e947fac5fdae4ca40b440")
@@ -97,11 +109,17 @@ func AnalysisManifests(current string) []string {
 	case "cbfb28487f4b854270e1b1c90b0722d32be0b41b4f5b7e72f7ae2b963b2c8a81":
 		previous := AnalysisManifests("86fa028f11fc69434487ed0ac0dfe8d7505bd1f341b475af656d430c93580be6")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "c77f307f87f00e835e9778db84246f00c141046a6c553184f0d33f9f6797d39d":
+		previous := AnalysisManifests("1d5ea6d7d764ac55f6c13e675fd14b796d153ecac00c39fb30bd327842a9d765")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "1676d6cd2e9bb67623387f65acd7d665a8cb0670883d8e46f96bbb4755ea531c":
 		previous := AnalysisManifests("3b2843f25bdd3d1405a595c4a950b4bfc077c640de790ca5d2bc6d03b8708124")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "1d5ea6d7d764ac55f6c13e675fd14b796d153ecac00c39fb30bd327842a9d765":
 		previous := AnalysisManifests("1676d6cd2e9bb67623387f65acd7d665a8cb0670883d8e46f96bbb4755ea531c")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "efd5b75cf68465c88e5a5d9108dddc4b7e5a13be8551b95220c80c00ab800fa6":
+		previous := AnalysisManifests("57ee5090eae7f522287e2eca3fc62ec1668d84cdbb5ae4dfd0cf80cd9b941f42")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "97cc9507262edde508ee860272a823a15ccd5bf45ff60aa92ff279e689f8fc6b":
 		previous := AnalysisManifests("126b6faab238b7f13b732b1c00ef2c141f4277c7de0a779e0693ed12ab10fbbf")
@@ -157,14 +175,26 @@ func AnalysisManifests(current string) []string {
 		return []string{current, "81a1278f2d2a8640ee66f92a5d3524cdfad918804440c016abe6296a3e7ca65c"}
 	case "38b1f0cd38a098fe76fba71e0080c0b2114dd0e248d3e8b3f474fb6988866364":
 		return []string{current, "81a1278f2d2a8640ee66f92a5d3524cdfad918804440c016abe6296a3e7ca65c", "962f870d7e0abe957a4fca04ea8a0b323d2fb036539ab3827991feb5c2f13116"}
+	case "ab641b2497eed03aba597e39f94d42b7cf0853bebe5c1a897e7e9f8cbe8d8673":
+		previous := AnalysisManifests("28e569e931e4014f62c54311732c7cd2df46e464722be2116c7e7ca88ee39b84")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "28e569e931e4014f62c54311732c7cd2df46e464722be2116c7e7ca88ee39b84":
 		previous := AnalysisManifests("4292c91cdbe92a0c985820415b1b0aee75dc9f620f74fdc064cc709c9235e79f")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "0604c742b53f6acfd6c4bda8490b6902a5893674ff1c83863fd39d45ce368336":
+		previous := AnalysisManifests("97ff465bf65df56fb809c6d14cdf37ad4dc21f4cef3a96ead149d5ed936d68f6")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "97ff465bf65df56fb809c6d14cdf37ad4dc21f4cef3a96ead149d5ed936d68f6":
 		previous := AnalysisManifests("a1773565055bc5bb4580c806923236705a9a2a6f5da6585615d0cd51cca7eb68")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "f776d0f3bc6e83cfc64d9d3fe2f4bf2cc638ed2883a317f48a29a9e87b453fa0":
+		previous := AnalysisManifests("7cf5fe1121affbc64e505473c3af7d2699088df9362150a586eef3e72c1cbe2f")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "7cf5fe1121affbc64e505473c3af7d2699088df9362150a586eef3e72c1cbe2f":
 		previous := AnalysisManifests("9629004ae60ef776374b04949a0930c27d9cf97e5b19917092706dcd6e9a040d")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "5968e866fe7d49555259e74e3214c270cd3efedfee4543bc71345e0907431bf7":
+		previous := AnalysisManifests("d21f4f761dad38678903b22d2835713aa3f2f589e68db01f63e0ee171db31a35")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "59ced1af7b76da44e6c821ee4137c5cb4a8d8f68943e0c9efa02fdfaa913dda1":
 		previous := AnalysisManifests("4292c91cdbe92a0c985820415b1b0aee75dc9f620f74fdc064cc709c9235e79f")
@@ -172,11 +202,17 @@ func AnalysisManifests(current string) []string {
 	case "d21f4f761dad38678903b22d2835713aa3f2f589e68db01f63e0ee171db31a35":
 		previous := AnalysisManifests("59ced1af7b76da44e6c821ee4137c5cb4a8d8f68943e0c9efa02fdfaa913dda1")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "1020a3cbd4c7633f684e27179ac722a876feaaae8735e8060dd2d88e34ad53e5":
+		previous := AnalysisManifests("0e6ad5664a2fe6a1e5bc32c7f7f0a175d0e4d140b59facfe33d8e0479eeb8080")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "2142e53bfc8c0367e12042a7463e91d7e7e1f4c19f22e2939a8b8b42a0e615a7":
 		previous := AnalysisManifests("a1773565055bc5bb4580c806923236705a9a2a6f5da6585615d0cd51cca7eb68")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "0e6ad5664a2fe6a1e5bc32c7f7f0a175d0e4d140b59facfe33d8e0479eeb8080":
 		previous := AnalysisManifests("2142e53bfc8c0367e12042a7463e91d7e7e1f4c19f22e2939a8b8b42a0e615a7")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "c3ad9f220930c65149127e0d7b79117a1d7cdf6ecaa723570543ac0d90dac827":
+		previous := AnalysisManifests("ae88e301910a6383b11a5d8dfb4e1e61953cb14a91e8ee1d9d654e84e4a9fa43")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "3cf7798481df10fdb28d32950e398b69fe58735638f98132e1b188be2e05b10d":
 		previous := AnalysisManifests("9629004ae60ef776374b04949a0930c27d9cf97e5b19917092706dcd6e9a040d")
@@ -250,14 +286,26 @@ func AnalysisManifests(current string) []string {
 		return []string{current, "246d445a5eaa46a2cdcb5a844dc746f92653998e5f78baa31d3ea3baa0827565"}
 	case "ea42a379fa9190638e2a4848ee7357bd4c956a3ae42110e2fac6dc9de5a501c4":
 		return []string{current, "246d445a5eaa46a2cdcb5a844dc746f92653998e5f78baa31d3ea3baa0827565", "dcdc7a48c3ea81bf75d9f328ca9d0d3768c734cda8436cd0454452ae05199a1c"}
+	case "ffb5a3f5659edf05b60b7eb835189ec30ce9d069d3bd596039c6776d34de2057":
+		previous := AnalysisManifests("1758a6c2cca962d3d87649c050daf77bc61cc0c9cd83cb2886d64a402edab52e")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "1758a6c2cca962d3d87649c050daf77bc61cc0c9cd83cb2886d64a402edab52e":
 		previous := AnalysisManifests("aee92ce5eb45a1ce88f98a5f32c7102b0acd2447c68348a0bdc9cbf7a3c68f10")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "6bef2133779cf12d6758c73186cdf72e9faf28b4b099d511f5810aa5b5324a96":
+		previous := AnalysisManifests("214bb2381038a7d437abc3f8849530442b91f99abc2d3c6c10dcbaa5ca4744e8")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "214bb2381038a7d437abc3f8849530442b91f99abc2d3c6c10dcbaa5ca4744e8":
 		previous := AnalysisManifests("7a484127d5501cfbbafbfa1180e32849f5e2c7ae1be30a570742f8794a34eb3c")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "cca3a9928b4266ca674dc045fa4ba4f6d07261ebe9da6f3764aca8d6bd7ba3f8":
+		previous := AnalysisManifests("28d90c60544b25f5d5d5181c2bd5557225ba1b17887ee1e12945488ea70bf8bc")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "28d90c60544b25f5d5d5181c2bd5557225ba1b17887ee1e12945488ea70bf8bc":
 		previous := AnalysisManifests("98c84c190f551373cdbf81e1c06aa1f0058da3b4a9ec33f3dceb2eeaca7821f9")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "47858fe38a8f19e7b3fb0d9dcc513dbd5233213ed24503f5579ae6756d0d31c2":
+		previous := AnalysisManifests("ff2ff81cc10fa30894557146f3a73cfc7d9eb623bf8cdee5293145b6727bb5f5")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "0bc735a18acfcca21a43885422cff0e84be207e7759ae9329be712ec311a3c89":
 		previous := AnalysisManifests("aee92ce5eb45a1ce88f98a5f32c7102b0acd2447c68348a0bdc9cbf7a3c68f10")
@@ -265,11 +313,17 @@ func AnalysisManifests(current string) []string {
 	case "ff2ff81cc10fa30894557146f3a73cfc7d9eb623bf8cdee5293145b6727bb5f5":
 		previous := AnalysisManifests("0bc735a18acfcca21a43885422cff0e84be207e7759ae9329be712ec311a3c89")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "2707dddd50d275cde76f3c5586db4eda013152ef1cc9ef9c8c6d3bd5db73c008":
+		previous := AnalysisManifests("aea1f591e0570b9d1b6e530c0509cc1f14d9a36e1b692cfaed2578e24897344b")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "2780872594fc25ca3d56b1d6a8920481d438c56fa0beff0f3b61ca11a3971889":
 		previous := AnalysisManifests("7a484127d5501cfbbafbfa1180e32849f5e2c7ae1be30a570742f8794a34eb3c")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "aea1f591e0570b9d1b6e530c0509cc1f14d9a36e1b692cfaed2578e24897344b":
 		previous := AnalysisManifests("2780872594fc25ca3d56b1d6a8920481d438c56fa0beff0f3b61ca11a3971889")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "25e2149095b8d8f9dc05387db7d5adeac6783fa652c988e434b02f9ead58df20":
+		previous := AnalysisManifests("2201c1cb3959763b2e42f52a3c82fb6a11beabf8fc9d4bec29c33a8808d6b506")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "b06c11bd3548ae1b093a0d213457398c5a0a103e357d73d18fea2208a4757071":
 		previous := AnalysisManifests("98c84c190f551373cdbf81e1c06aa1f0058da3b4a9ec33f3dceb2eeaca7821f9")
@@ -325,14 +379,26 @@ func AnalysisManifests(current string) []string {
 		return []string{current, "ac37adaf4a638fc24e9046864a34c2437fb5f54e9cbad48fab8f8531adde9760"}
 	case "9778532f989f24e293067741e20d2105c6fdb6c28352a1243707d96f78f958c1":
 		return []string{current, "ac37adaf4a638fc24e9046864a34c2437fb5f54e9cbad48fab8f8531adde9760", "42ce36991c3ea4a1650f1903de7ddf762632b656cac5a327887d5b57f76c7392"}
+	case "158592a028221973d71f369d48fe0a9fe2dd4de378daebfe52f338c666164e72":
+		previous := AnalysisManifests("d22b3cb6a386f247aced0e60b5140e38372d17b08279073d6b4e7ddc97ea4a4b")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "d22b3cb6a386f247aced0e60b5140e38372d17b08279073d6b4e7ddc97ea4a4b":
 		previous := AnalysisManifests("b88da088d3fb5decf025a66268df61c947f6bda4eb21f7ee9097cf34ce9bdd60")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "259dd75cdc843bb6081e79bd84d3453b3d754efb1d7529c2d170cce9ed93b664":
+		previous := AnalysisManifests("912203e4f1cf6b22641c9119b534bd4842676445decc10ca6e5f245a5fb617a7")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "912203e4f1cf6b22641c9119b534bd4842676445decc10ca6e5f245a5fb617a7":
 		previous := AnalysisManifests("136f06b741dc451c159785145db5c0b497934b14d5cb9ee2ba616cd5e56acf71")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "f1afb68c52ba01cb05e376808ba397fda32f9a267e924a821b507d22a34a8e38":
+		previous := AnalysisManifests("bc4e1964b9bd3b99037269d7bcc8a548af2747077589c0d1ff5f0db24ed92ecd")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "bc4e1964b9bd3b99037269d7bcc8a548af2747077589c0d1ff5f0db24ed92ecd":
 		previous := AnalysisManifests("60a58a1126f4722316db05f299cf242ddc596930fcc62f6572b84e51b81655d0")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "38399155acb267dea77630dbcd7548ba8ece10d449eb4ba1b895f2d0506ec64c":
+		previous := AnalysisManifests("8ab5994d9b44d7fdfa0cd47ee6490585930f0de1175aa92b170eebf2cbdeb9ef")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "26b720a152459be469cff6a7c2338b232562c947928a5fd94fe72805e428cbc0":
 		previous := AnalysisManifests("b88da088d3fb5decf025a66268df61c947f6bda4eb21f7ee9097cf34ce9bdd60")
@@ -340,11 +406,17 @@ func AnalysisManifests(current string) []string {
 	case "8ab5994d9b44d7fdfa0cd47ee6490585930f0de1175aa92b170eebf2cbdeb9ef":
 		previous := AnalysisManifests("26b720a152459be469cff6a7c2338b232562c947928a5fd94fe72805e428cbc0")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "0a8135da8615b07f00503a2828eb77b61fe78315fddc07f41c08232dc9c9c0f4":
+		previous := AnalysisManifests("8e56402735dd93272831d5daf6708093d1a33f3eaaba5e4628149a93faa49171")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "2bd79048d1840c48533978b5401a9e7a756ce0fed8f459f13d144493583fbeb4":
 		previous := AnalysisManifests("136f06b741dc451c159785145db5c0b497934b14d5cb9ee2ba616cd5e56acf71")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "8e56402735dd93272831d5daf6708093d1a33f3eaaba5e4628149a93faa49171":
 		previous := AnalysisManifests("2bd79048d1840c48533978b5401a9e7a756ce0fed8f459f13d144493583fbeb4")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "687232302a28b73cc44a371121bcfbffb0f470f47995659eb406357dcdc0e0a6":
+		previous := AnalysisManifests("e2e752e6ce7d3ed44646ea5213af9dce2f6b1a0425a34ac78ba382c0da5c9307")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "4a3af70947a46b694b838f8aedb8eefecf40f3529bdf011cf0fd8860c771f937":
 		previous := AnalysisManifests("60a58a1126f4722316db05f299cf242ddc596930fcc62f6572b84e51b81655d0")
@@ -418,14 +490,26 @@ func AnalysisManifests(current string) []string {
 		return []string{current, "0d09337f25c3ea170b7e9784f47cd987975e0cb8c29f7c3c1b93a566607f74b4"}
 	case "e39ca213389809ceb25240a53e488789a7434a12c2dac335385ccbefac946ffd":
 		return []string{current, "0d09337f25c3ea170b7e9784f47cd987975e0cb8c29f7c3c1b93a566607f74b4", "116ac0f2b55367c1da1f58d5d3b2c728c6e485c01a87105fd6d8550993d27335"}
+	case "4011a6d2d8630949dd36dd105700636c9e297d398aace870c497db278cdaac29":
+		previous := AnalysisManifests("40a14a9a2a11dfd3bde0a1fa7bc7bfabe224450df7851a86b81bce756b0f69dc")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "40a14a9a2a11dfd3bde0a1fa7bc7bfabe224450df7851a86b81bce756b0f69dc":
 		previous := AnalysisManifests("65e8d79ef1b7fc410918d6db628a823715af1bb6abb95b6f260fb1b4016e3653")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "8e0577b0e56d487f7f4bcbcf55856af46bc553865c3d7e11b3d03c7eca381d0c":
+		previous := AnalysisManifests("d724f235a311a643aede5abaaf01302ad85df02a75b531cd27a3aed33c10de87")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "d724f235a311a643aede5abaaf01302ad85df02a75b531cd27a3aed33c10de87":
 		previous := AnalysisManifests("70169173d3d5c586022610ed2b6543710f320d7c68075a70ef880d368475fd53")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "a6272208eeba1a4b2d82bf212d2cefef033a4b529210ffa1860fbdcc7374829a":
+		previous := AnalysisManifests("ffc6a9a3d1c0ae00c35d13373b5fe3d6f478ab793cee940d0461bb45a7512a80")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "ffc6a9a3d1c0ae00c35d13373b5fe3d6f478ab793cee940d0461bb45a7512a80":
 		previous := AnalysisManifests("b389230b60d9ed051aed31ad968ec279c42d0cd3b20f3ab2943b14b292e8a526")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "1846af371fffdca242eb33c4faaf850b45a145b7f32c9fa165dfced3bb8de455":
+		previous := AnalysisManifests("3991dc039feee5665b5407cc3870365708338897d2265b6eb34ebfd7b2344893")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "e2e6b8d1bc1617037bd9c7c9c61d163ec5ba57a7903ca6541865ed6208641803":
 		previous := AnalysisManifests("65e8d79ef1b7fc410918d6db628a823715af1bb6abb95b6f260fb1b4016e3653")
@@ -433,11 +517,17 @@ func AnalysisManifests(current string) []string {
 	case "3991dc039feee5665b5407cc3870365708338897d2265b6eb34ebfd7b2344893":
 		previous := AnalysisManifests("e2e6b8d1bc1617037bd9c7c9c61d163ec5ba57a7903ca6541865ed6208641803")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "8f70465b63ac96b40d4c9a2aae84524eacb5d94e7ed64491c3f0daec48d54fb5":
+		previous := AnalysisManifests("e6d269b8922cc7d81dd8f78d83fe8dec378a718e673295e2b2a1c735db49d89f")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "99f535852c2ea2ccca6f9a12a6e961fdcdf225d90f679d038be976da95bf798f":
 		previous := AnalysisManifests("70169173d3d5c586022610ed2b6543710f320d7c68075a70ef880d368475fd53")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "e6d269b8922cc7d81dd8f78d83fe8dec378a718e673295e2b2a1c735db49d89f":
 		previous := AnalysisManifests("99f535852c2ea2ccca6f9a12a6e961fdcdf225d90f679d038be976da95bf798f")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "aa83a5d4a6a8a439de439cf291f11779752ef090c74717a1838909333083cabc":
+		previous := AnalysisManifests("96458e5a3ec469bcaeed42642003670b5cd6468806522018a37ebc46b15fc9c9")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "cd5af1296e6fa1d93dde77720a3358eebdd15d80b843b1195836837bc349cb6c":
 		previous := AnalysisManifests("b389230b60d9ed051aed31ad968ec279c42d0cd3b20f3ab2943b14b292e8a526")
@@ -493,14 +583,26 @@ func AnalysisManifests(current string) []string {
 		return []string{current, "8a4ceb45cc3f0c1973759c924108b62b06d43bebb7887d0129d2e28d36fdfeab"}
 	case "99f304a1ff6d5bf9f1dc8f66a74764da08c6acaefbbe86026fbf2675aaae41ce":
 		return []string{current, "8a4ceb45cc3f0c1973759c924108b62b06d43bebb7887d0129d2e28d36fdfeab", "a76648661328fbfbb5e3d0f7ed1185c45f8a907abc96f3a801c81ca39051e8ef"}
+	case "de9b9aa37f96253e4f3b207317d2e15553f20ce4ef0059739255ae5f1a642a40":
+		previous := AnalysisManifests("d37913bbd220ea03cf9be425e73b56c7b853d78cc99c6499f51380943433b676")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "d37913bbd220ea03cf9be425e73b56c7b853d78cc99c6499f51380943433b676":
 		previous := AnalysisManifests("9cc7ca8cbf753c51ab844516c30c175685d046205289c3c1a613bb9481a9f23a")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "97fbd0ac7afea0bc905dffc1f194f721398f363561943bcb7a71597b67229e46":
+		previous := AnalysisManifests("4dac3353c1f834b1dfd204b899675addaac21bead665c3866734e74528203299")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "4dac3353c1f834b1dfd204b899675addaac21bead665c3866734e74528203299":
 		previous := AnalysisManifests("307473a89cc2d60607a4d2c5a6c3aa0b59d6071f027cdeacf123842bf5ea420d")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "41779acf81c0ffd55eca99fc7b6c033fb4ad5b6aeb4825f5a9d23d444ad5fc1b":
+		previous := AnalysisManifests("e0892ff9175fe3bf52f23360de5e838169cc688df15837d63e764a7f418d1465")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "e0892ff9175fe3bf52f23360de5e838169cc688df15837d63e764a7f418d1465":
 		previous := AnalysisManifests("78bba530652c62b05811fc599a25636f2c4a3fd8f2b745f1fb5699bcecd68574")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "6725dfffa9e78fe3c0ba54d735b0cefcdcff34c26e69ae5adc39f5f24026e23e":
+		previous := AnalysisManifests("9e2204be9900363c5108e6a9ad90a0b57f6e64f0a0d35e6ac9bf374b8fe1cf67")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "fd1932893ea73dedfe351205201bf8fee202ae0ba83ff20813be091d84b6c45b":
 		previous := AnalysisManifests("9cc7ca8cbf753c51ab844516c30c175685d046205289c3c1a613bb9481a9f23a")
@@ -508,11 +610,17 @@ func AnalysisManifests(current string) []string {
 	case "9e2204be9900363c5108e6a9ad90a0b57f6e64f0a0d35e6ac9bf374b8fe1cf67":
 		previous := AnalysisManifests("fd1932893ea73dedfe351205201bf8fee202ae0ba83ff20813be091d84b6c45b")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "4d5e3c6031ba6d2801c044eccc3053b4d76b8366d1ebdc9b4897ffa1e822dc04":
+		previous := AnalysisManifests("62319eea0c5fa3698d215e4013683523448008f9609b2a6fc30d808f402b93b3")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "68251accec229f9ba40c42a2c4b72add7d40544ee2ff0eb472e6b91eabed29bf":
 		previous := AnalysisManifests("307473a89cc2d60607a4d2c5a6c3aa0b59d6071f027cdeacf123842bf5ea420d")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "62319eea0c5fa3698d215e4013683523448008f9609b2a6fc30d808f402b93b3":
 		previous := AnalysisManifests("68251accec229f9ba40c42a2c4b72add7d40544ee2ff0eb472e6b91eabed29bf")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "5810a17437b3204c20c6921fc2c2a4d1d030922e1e9d02275f3b61935105f749":
+		previous := AnalysisManifests("95e29e7a61d8cc316abacee533732ee878cbf617fb3fa8c1941dad2e92b36876")
 		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "980760bc98e95a42b7b472ef3450a81f941f744b8a9dc5da333ff690ccaea673":
 		previous := AnalysisManifests("78bba530652c62b05811fc599a25636f2c4a3fd8f2b745f1fb5699bcecd68574")

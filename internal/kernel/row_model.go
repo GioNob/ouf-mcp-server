@@ -53,6 +53,9 @@ func (s *workflowServer) rowStation(ctx context.Context, c analysis.Coordinator,
 		}
 		var refusal *analysis.CodelistAbstention
 		if errors.As(err, &refusal) {
+			if refusal.Summary.V2() {
+				return localBatchResult(nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "items": []any{chatSummary(refusal.Summary)}}, s.engine(ctx).BatchPageNext(nextstep.Object{"analysisId": id, "view": "ROW_MODEL"}, false))
+			}
 			return localBatchResult(nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "code": refusal.Error(), "items": []analysis.CodelistSummary{refusal.Summary}}, nextstep.ManualBlock(refusal.Error(), "Rivedi la proposta e richiedi una nuova verifica.", "AGENT"))
 		}
 		return batchReadFailure(id, err)
@@ -75,9 +78,17 @@ func (s *workflowServer) projectRow(ctx context.Context, start analysis.BatchSta
 			data := nextstep.Object{"status": p.Status, "version": p.OwnerVersion, "readingHash": p.Current.ReadingHash}
 			body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": p.Current.Station, "revision": p.Current.Revision, "basisHash": p.Current.BasisHash, "data": data}
 			engine := s.engine(ctx)
+			items := make([]any, len(p.CodelistSummaries))
+			for n, summary := range p.CodelistSummaries {
+				items[n] = chatSummary(summary)
+				if summary.V2() {
+					projectVocabularyBasis(ctx, body)
+					delete(data, "readingHash")
+				}
+			}
 			for end := min(len(p.CodelistSummaries), a.Offset+analysis.BatchMaxItems); end > a.Offset; end-- {
 				next := engine.RowNext(id, p, time.UnixMilli(start.Mandate.BoundView().ExpiresAtMs))
-				data["items"], data["hasMore"] = p.CodelistSummaries[a.Offset:end], end < len(p.CodelistSummaries)
+				data["items"], data["hasMore"] = items[a.Offset:end], end < len(p.CodelistSummaries)
 				if end < len(p.CodelistSummaries) {
 					next = engine.BatchPageNext(nextstep.Object{"analysisId": id, "view": "ROW_MODEL", "offset": end, "expectedRevision": p.Current.Revision}, false)
 				}

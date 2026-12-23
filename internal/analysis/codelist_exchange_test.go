@@ -34,8 +34,20 @@ func TestCodelistReaderRevision(t *testing.T) {
 	}
 }
 
+func TestCodelistExchangeV2_336(t *testing.T) {
+	dir := os.Getenv("OUF_CODELIST_EXCHANGE_V2_TEST_DIR")
+	if dir == "" {
+		t.Skip("set OUF_CODELIST_EXCHANGE_V2_TEST_DIR to the Onboarding export")
+	}
+	enable336(t)
+	testCodelistExchange(t, dir, true)
+}
+
 func TestCodelistExchange(t *testing.T) {
-	dir := os.Getenv("OUF_CODELIST_EXCHANGE_TEST_DIR")
+	testCodelistExchange(t, os.Getenv("OUF_CODELIST_EXCHANGE_TEST_DIR"), false)
+}
+
+func testCodelistExchange(t *testing.T, dir string, v2 bool) {
 	if dir == "" {
 		dir = "../../contracts/ouf.codelist-exchange.v1"
 		if _, err := os.Stat(dir); os.IsNotExist(err) {
@@ -102,7 +114,7 @@ func TestCodelistExchange(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if _, err := abstention(vectors["PROJECT"].Abstention.Body, apiFields(in.CodelistProposals, nil)); err != nil {
+		if _, err := abstention(vectors["PROJECT"].Abstention.Body, apiFields(in.CodelistProposals, nil), v2); err != nil {
 			t.Fatal(err)
 		}
 		if err := row.readSummaries(body, reply); err != nil {
@@ -153,12 +165,23 @@ func TestCodelistExchange(t *testing.T) {
 				if err := start.CSV.Validate(pin.Tenant, p); err != nil {
 					t.Error("reduced pin/source", err)
 				}
-				if _, err := abstention(vectors[name].Abstention.Body, rev.proposedFields()); err != nil {
+				if _, err := abstention(vectors[name].Abstention.Body, rev.proposedFields(), v2); err != nil {
 					t.Fatal(err)
 				}
 				rev.State, rev.Revision, rev.OwnerVersion = "VERIFYING", 2, 6
 				rev.BasisHash, _ = rowHash(previewObject(rev.Basis))
 				summary := vectors["SUMMARY"].Response.Body
+				if v2 {
+					foreign := previewObject(summary)
+					foreign["basisHash"] = "sha256:" + strings.Repeat("a", 64)
+					if !rev.foreignDigest(start, wire255(foreign)) || rev.State != "VERIFYING" || len(rev.CodelistSummaries) != 0 {
+						t.Fatal("integrity classification changed revision")
+					}
+					foreign["original"] = "PRIVATE"
+					if rev.foreignDigest(start, wire255(foreign)) {
+						t.Fatal("foreign schema misclassified as temporary")
+					}
+				}
 				t.Run("synchronous255d", func(t *testing.T) {
 					syncRev := rev
 					syncRev.State = CSVUncertain

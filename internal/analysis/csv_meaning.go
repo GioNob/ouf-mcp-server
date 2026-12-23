@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -456,13 +457,26 @@ func (d TableDisposition) confirmedAbsent(p PublishedMatch) bool {
 	return d.hasMeaning() && d.ReasonCode == CSVMeaningChosen && samePublication(d.Publication, &p) && strings.HasPrefix(d.MeaningOptions[0].Label, absentLabel)
 }
 
+// The number is scoped by the locked draft revision and the column.
+// It reveals neither the assessment receipt nor its digest.
+func (d TableDisposition) AutomaticVocabulary() bool {
+	automatic := func(c TableCandidate) bool { return c.Codelist != nil && c.Codelist.Automatic }
+	return d.Preferred != nil && automatic(*d.Preferred) || slices.ContainsFunc(d.Alternatives, automatic)
+}
+func (d TableDisposition) MeaningChoice(i int) string {
+	if d.AutomaticVocabulary() {
+		return "scelta-" + strconv.Itoa(i+1)
+	}
+	return MeaningHandle(d.MeaningOptions[i].AssessRef)
+}
+
 func (d TableDisposition) ChooseMeaning(state TableWorkState, j *CSVTerms, change TableChange, now time.Time) (TableDisposition, bool) {
 	if d.ReasonCode != CSVMeaningRequired || change.Action != "ADOPT" || strings.TrimSpace(change.Reason) == "" {
 		return TableDisposition{}, false
 	}
 	var offered CSVMeaningOption
-	for _, o := range d.MeaningOptions {
-		if o.AssessRef == change.AssessRef || MeaningHandle(o.AssessRef) == change.AssessRef {
+	for i, o := range d.MeaningOptions {
+		if o.AssessRef == change.AssessRef || d.MeaningChoice(i) == change.AssessRef {
 			if offered.AssessRef != "" {
 				return TableDisposition{}, false
 			}

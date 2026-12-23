@@ -76,6 +76,9 @@ func init() {
 	registerOwnerProducer(Engine.CSVSentWait, ownerProducerCase{target: "source.analysis.read", poll: true, run: func(e Engine) Object {
 		return e.CSVSentWait("analysis", e.clock().Add(time.Second), e.clock().Add(time.Hour))
 	}})
+	registerOwnerProducer(Engine.CSVLinkCount, ownerProducerCase{target: "urban.object.related_search", run: func(e Engine) Object {
+		return e.CSVLinkCount(Object{"sourceId": "source", "canonicalType": "type", "practiceRef": "practice", "publicationRef": "publication"}, Object{"userMessage": "Verifica."})
+	}})
 	registerOwnerProducer(Engine.CSVNext, ownerProducerCase{target: "urban.object.search", run: func(e Engine) Object {
 		_, next := e.CSVNext("analysis", analysis.CSVPin{SourceID: "source", PracticeRef: "practice"}, analysis.CSVRevision{State: "VISIBLE", PublicationRef: "publication", CanonicalType: "type"}, e.clock().Add(time.Hour))
 		return next

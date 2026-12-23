@@ -16,6 +16,9 @@ import (
 
 // CellField is shared by live continuations, cached schemas and chat projection.
 func CellField(name string) bool {
+	if manifest.CodelistV2Enabled() && strings.EqualFold(name, "placeholders") {
+		return true
+	}
 	switch strings.ToLower(name) {
 	case "entries", "values", "cells", "when", "evidence", "examples", "evidencerefs", "rows", "valuemaps", "localmap", "typedcolumns", "readerproofs", "codelistproposals",
 		"sampledata", "samplerows", "distinctvalues", "distinctvaluescomplete", "distinctvaluescursor", "samplevalues", "samples", "sample", "counterexample", "sentinels", "enum", "original", "originalvalue",

@@ -74,7 +74,13 @@ func (pin CSVPin) HasColumnAccess() bool {
 
 var generationIRI = regexp.MustCompile("^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^\x60]+$")
 
-func (pin CSVPin) reduced() bool { return slices.Equal(pin.Extensions, []string{"ouf.codelist.v1"}) }
+func (pin CSVPin) CodelistV2() bool {
+	return manifest.CodelistV2Enabled() && slices.Equal(pin.Extensions, []string{"ouf.codelist.v2"})
+}
+
+func (pin CSVPin) reduced() bool {
+	return pin.CodelistV2() || slices.Equal(pin.Extensions, []string{"ouf.codelist.v1"})
+}
 
 func (pin CSVPin) validFor(tenant string, p Profile) bool {
 	if pin.AccessPolicyRef != "" && !pin.HasColumnAccess() {

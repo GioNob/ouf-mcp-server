@@ -147,7 +147,7 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 		if errors.Is(err, ErrTableAssessBindingStale) {
 			// A concurrent publication invalidates every assessment. Reuse
 			// the existing fenced catalog refresh before offering any FIT.
-			pin, e := c.csvPin(ctx, i, d.Start.Profile, d.Start.Epoch, sum)
+			pin, e := c.csvPin(ctx, i, d.Start.Profile, d.Start.Epoch, sum, d.Start)
 			if e != nil {
 				err = e
 			} else if d.Start.CSVSuccessor(pin) && !sameCSVPin(pin, d.Start.CSV.Pin) {

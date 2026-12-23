@@ -186,6 +186,7 @@ func IsValueMapProposal(capabilityID string, args json.RawMessage) bool {
 }
 
 type GatewayRequest struct {
+	CodelistV2                                                                      bool            `json:"-"`
 	CodelistExchange                                                                bool            `json:"-"`
 	CSVPublication                                                                  bool            `json:"-"`
 	TableContext                                                                    json.RawMessage `json:"TableContext,omitempty"`
@@ -268,6 +269,7 @@ func CSVReviewSlot(position, recoveries int) (number, session int, ok bool) {
 }
 
 type Invocation struct {
+	CodelistV2         bool
 	CodelistExchange   bool
 	LookupOnly         bool
 	CSVPublication     bool
@@ -544,7 +546,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			CommandKey string
 			Basis      struct{ Contract string }
 		}
-		if in.CSVProposalAttempt < 1 || in.CSVProposalAttempt > 128 || in.RowOperation != RowPropose || in.CapabilityID != "ouf.managed-source.onboarding.review.prepare" || in.Owner != "onboarding" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &proposal) != nil || proposal.Basis.Contract != "ouf.row-model.v2" || proposal.CommandKey != in.IdempotencyKey || uuid.Validate(proposal.CommandKey) != nil {
+		if in.CSVProposalAttempt < 1 || in.CSVProposalAttempt > 128 && !(in.CodelistV2 && in.CodelistExchange && manifest.CodelistV2Enabled()) || in.RowOperation != RowPropose || in.CapabilityID != "ouf.managed-source.onboarding.review.prepare" || in.Owner != "onboarding" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &proposal) != nil || proposal.Basis.Contract != "ouf.row-model.v2" || proposal.CommandKey != in.IdempotencyKey || uuid.Validate(proposal.CommandKey) != nil {
 			return Result{}, ErrUnauthorized
 		}
 		if in.CSVProposalAttempt > 1 {
@@ -671,7 +673,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		return Result{}, err
 	}
 	response, callErr := s.Gateway.Execute(dispatchCtx, GatewayRequest{
-		CodelistExchange: in.CodelistExchange, RowOperation: in.RowOperation, TableContext: in.TableContext, CSVPublication: in.CSVPublication,
+		CodelistV2: in.CodelistV2, CodelistExchange: in.CodelistExchange, RowOperation: in.RowOperation, TableContext: in.TableContext, CSVPublication: in.CSVPublication,
 		GatewayBindingRef: in.GatewayBindingRef, CapabilityID: in.CapabilityID, Owner: in.Owner, OperationClass: in.OperationClass,
 		Arguments: in.Arguments, Identity: in.Identity, AuthorizationDecisionRef: decision.DecisionRef,
 		CorrelationID: in.CorrelationID, IdempotencyKey: in.IdempotencyKey, AttemptID: admitted.AttemptID.String(), RequestHash: hex.EncodeToString(requestHash[:]),
@@ -681,6 +683,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	// Only the original typed refusal can attest non-delivery. Normalization
 	// maps even an ambiguous upstream failure to SOURCE_UNAVAILABLE.
 	originalProblem := response.Problem
+	if in.CodelistV2 && in.CodelistExchange && callErr == nil {
+		response = vocabularyAvailability(response)
+	}
 	if in.CodelistExchange {
 		response = exchangeResponse(response)
 	} else if manifest.CodelistEnabled() && (in.Owner == "semantic" || in.Owner == "onboarding") && ExchangeTransient(response.Status, nil) {

@@ -54,6 +54,7 @@ func batchChecksums(m *manifest.Snapshot) [3]string {
 }
 
 func main() {
+	os.Unsetenv(manifest.CodelistV2Setting)
 	os.Unsetenv(manifest.RowModelSetting)
 	os.Unsetenv(manifest.CodelistSetting)
 	os.Unsetenv(manifest.CSVMissingTermsSetting)
@@ -266,7 +267,18 @@ func AnalysisManifests(current string) []string {
 					if activation > 0 {
 						activateSourceAPI(extended, activation == 2)
 					}
+					os.Setenv(manifest.CodelistV2Setting, "true")
+					automatic, err := manifest.Load()
+					os.Unsetenv(manifest.CodelistV2Setting)
+					if err != nil {
+						panic(err)
+					}
+					if activation > 0 {
+						activateSourceAPI(automatic, activation == 2)
+					}
+					vocabulary := batchChecksums(automatic)
 					for i, sum := range batchChecksums(extended) {
+						source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", vocabulary[i], sum)
 						parent := sums[i]
 						if flags[1] == "true" {
 							parent = codelistBeforeReopen[offset/2][i]

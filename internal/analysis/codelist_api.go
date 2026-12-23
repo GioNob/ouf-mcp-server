@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/codelistv2"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -39,9 +41,27 @@ func (c Coordinator) pinAPIProposals(ctx context.Context, i orchestration.Identi
 	return nil
 }
 
+func apiV2(proposals []json.RawMessage) bool {
+	return len(proposals) > 0 && previewObject(proposals[0])["contract"] == codelistv2.Proposal
+}
+
 func apiFields(proposals []json.RawMessage, fields map[string]bool) map[string]bool {
 	known := map[string]bool{}
+	v2 := apiV2(proposals)
 	for _, raw := range proposals {
+		if v2 {
+			doc, deps, ok := codelistv2.ReadProposal(raw)
+			if !manifest.CodelistV2Enabled() || !ok || known[doc.Field] || fields != nil && !fields[doc.Field] {
+				return nil
+			}
+			for _, dep := range deps {
+				if fields != nil && !fields[dep] {
+					return nil
+				}
+			}
+			known[doc.Field] = true
+			continue
+		}
 		var p hypothesis
 		if !validProposal(raw) || json.Unmarshal(raw, &p) != nil || known[p.Field] || fields != nil && !fields[p.Field] || p.Node == "dataset" {
 			return nil
@@ -107,7 +127,7 @@ func (p *RowProgress) readSummaries(body []byte, reply rowReadReply) error {
 		return ErrProfile
 	}
 	known := apiFields(p.CodelistProposals, nil)
-	summaries, blocked, err := decodeSummaries(wire.CodelistSummaries, known)
+	summaries, blocked, err := decodeSummaries(wire.CodelistSummaries, known, apiV2(p.CodelistProposals))
 	if err != nil || blocked {
 		return ErrProfile
 	}
@@ -143,7 +163,7 @@ func sameSummaries(a, b []CodelistSummary) bool {
 	return true
 }
 
-func decodeSummaries(raw []json.RawMessage, known map[string]bool) ([]CodelistSummary, bool, error) {
+func decodeSummaries(raw []json.RawMessage, known map[string]bool, v2 ...bool) ([]CodelistSummary, bool, error) {
 	if len(raw) == 0 || len(raw) != len(known) {
 		return nil, false, ErrProfile
 	}
@@ -151,8 +171,8 @@ func decodeSummaries(raw []json.RawMessage, known map[string]bool) ([]CodelistSu
 	blocked := false
 	for _, item := range raw {
 		s, err := parseSummary(item, known)
-		if err != nil {
-			return nil, false, err
+		if err != nil || s.V2() != (len(v2) > 0 && v2[0]) {
+			return nil, false, ErrProfile
 		}
 		delete(known, s.Field)
 		out = append(out, s)
@@ -165,7 +185,7 @@ type CodelistAbstention struct{ Summary CodelistSummary }
 
 func (*CodelistAbstention) Error() string { return "CODELIST_ABSTAIN" }
 
-func abstention(raw []byte, known map[string]bool) (*CodelistAbstention, error) {
+func abstention(raw []byte, known map[string]bool, v2 ...bool) (*CodelistAbstention, error) {
 	fields, ok := closedFields(raw, "code", "next", "codelistSummaries")
 	var wire struct {
 		Code              string
@@ -180,7 +200,7 @@ func abstention(raw []byte, known map[string]bool) (*CodelistAbstention, error) 
 		return nil, ErrProfile
 	}
 	s, err := parseSummary(wire.CodelistSummaries[0], known)
-	if err != nil || s.Status == "VERIFIED" || s.Status == "VERIFIED_PARTIAL" {
+	if err != nil || s.V2() != (len(v2) > 0 && v2[0]) || s.Status == "VERIFIED" || s.Status == "VERIFIED_PARTIAL" {
 		return nil, ErrProfile
 	}
 	return &CodelistAbstention{s}, nil

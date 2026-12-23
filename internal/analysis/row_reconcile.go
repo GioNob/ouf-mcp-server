@@ -214,7 +214,7 @@ func (c Coordinator) recoverRow(ctx context.Context, i orchestration.Identity, s
 		}
 	}
 	if mut.Operation == "PROJECT" && len(p.CodelistProposals) > 0 && intent.AdmissionKey != "" && intent.HasAttempt && len(intent.CodelistAbstention) > 0 {
-		refusal, err := abstention(intent.CodelistAbstention, apiFields(p.CodelistProposals, nil))
+		refusal, err := abstention(intent.CodelistAbstention, apiFields(p.CodelistProposals, nil), apiV2(p.CodelistProposals))
 		if err != nil {
 			return p, cmd, 0, err
 		}

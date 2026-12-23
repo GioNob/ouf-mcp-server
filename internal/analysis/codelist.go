@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/codelistv2"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
@@ -22,11 +23,15 @@ func codelistPhase(state string) string {
 const proposalContract = "ouf.codelist.proposal.v1"
 
 func (f CSVField) proposed() bool {
-	return len(f.Codelist) > 0 && previewObject(f.Codelist)["contract"] == proposalContract
+	if len(f.Codelist) == 0 {
+		return false
+	}
+	obj := previewObject(f.Codelist)
+	return obj["contract"] == proposalContract || manifest.CodelistV2Enabled() && obj != nil && obj["contract"] == nil
 }
 
 func (c TableCodelist) Hypothesis() bool {
-	return manifest.CodelistEnabled() && len(c.Proposal) > 0 && validProposal(c.Proposal) &&
+	return manifest.CodelistEnabled() && (c.Automatic && manifest.CodelistV2Enabled() && len(c.Schemes) > 0 && len(c.Proposal) == 0 || !c.Automatic && len(c.Proposal) > 0 && validProposal(c.Proposal)) &&
 		c.ValueMap == nil && c.ValueMapRef == "" && c.Matched == nil && c.Unmatched == nil && c.Ambiguous == nil
 }
 
@@ -48,10 +53,20 @@ type hypothesis struct {
 	Validity                                      struct{ Field, Date, From, Until string }
 }
 
-func (b CSVBinding) proposalLeaf(item TableReviewItem, r CSVReading, binding TableAssessmentBinding, key, final bool) (csvObject, error) {
+func (b CSVBinding) proposalLeaf(item TableReviewItem, r CSVReading, binding TableAssessmentBinding, key, final bool, snapshotDate string) (csvObject, error) {
 	f := r.Fields[item.Name]
 	var p hypothesis
-	if !manifest.CodelistEnabled() || !validProposal(f.Codelist) || json.Unmarshal(f.Codelist, &p) != nil ||
+	proposal := f.Codelist
+	if b.Pin.CodelistV2() {
+		var err error
+		proposal, p, err = b.vocabularyV2(item, r, snapshotDate)
+		if err != nil {
+			return nil, err
+		}
+	} else if !validProposal(f.Codelist) || json.Unmarshal(f.Codelist, &p) != nil {
+		return nil, ErrCSVVocabulary
+	}
+	if !manifest.CodelistEnabled() ||
 		p.Field != item.Name || key || item.Disposition.Kind == "EXCLUDE" || p.Node == "dataset" ||
 		f.Node != "" && f.Node != p.Node || f.Reader != "" && f.Reader != "VALUE_MAP_V2" ||
 		len(f.NativeList)+len(f.Transformations)+len(f.Constructor)+len(f.Target) > 0 ||
@@ -71,30 +86,8 @@ func (b CSVBinding) proposalLeaf(item TableReviewItem, r CSVReading, binding Tab
 			return nil, ErrCSVVocabulary
 		}
 	}
-	v := p.Validity
-	for _, date := range []string{v.Date, v.From, v.Until} {
-		if date != "" {
-			if _, err := time.Parse(time.DateOnly, date); err != nil {
-				return nil, ErrCSVVocabulary
-			}
-		}
-	}
-	if v.From != "" && v.Until != "" && v.From >= v.Until {
+	if !b.Pin.CodelistV2() && !p.validV1Dependencies() {
 		return nil, ErrCSVVocabulary
-	}
-	needed := map[string]bool{}
-	for _, dep := range []string{p.Match.DescriptionField, v.Field} {
-		if dep != "" {
-			needed[dep] = true
-		}
-	}
-	if len(needed) != len(p.DependsOn) {
-		return nil, ErrCSVVocabulary
-	}
-	for _, dep := range p.DependsOn {
-		if !needed[dep] || dep == p.Field {
-			return nil, ErrCSVVocabulary
-		}
 	}
 	if liveCSV(&b) && (c == nil || c.TermRef != p.PropertyIri || final && !b.completeTerms(*c)) {
 		return nil, ErrTableAssessmentExpired
@@ -108,11 +101,40 @@ func (b CSVBinding) proposalLeaf(item TableReviewItem, r CSVReading, binding Tab
 	leaf["target"] = csvTarget(p.Node, "CONCEPT", p.PropertyIri)
 	leaf["reason"] = "Ipotesi di vocabolario da verificare."
 	leaf["alternatives"] = []csvObject{}
-	leaf["codelist"] = f.Codelist
+	leaf["codelist"] = proposal
 	if c.requiresCodelist() {
 		leaf["evidenceRefs"] = []string{"file", fmt.Sprintf("assessment-%d", item.Ordinal)}
 	}
 	return leaf, nil
+}
+
+func (p hypothesis) validV1Dependencies() bool {
+	v := p.Validity
+	for _, date := range []string{v.Date, v.From, v.Until} {
+		if date != "" {
+			if _, err := time.Parse(time.DateOnly, date); err != nil {
+				return false
+			}
+		}
+	}
+	if v.From != "" && v.Until != "" && v.From >= v.Until {
+		return false
+	}
+	needed := map[string]bool{}
+	for _, dep := range []string{p.Match.DescriptionField, v.Field} {
+		if dep != "" {
+			needed[dep] = true
+		}
+	}
+	if len(needed) != len(p.DependsOn) {
+		return false
+	}
+	for _, dep := range p.DependsOn {
+		if !needed[dep] || dep == p.Field {
+			return false
+		}
+	}
+	return true
 }
 
 // The owner command is a proposal, not a published map. Validate all common
@@ -123,7 +145,7 @@ func structuralBasis(doc csvObject) csvObject {
 	for _, raw := range plan["leaves"].([]any) {
 		leaf := raw.(csvObject)
 		c, _ := leaf["codelist"].(csvObject)
-		if c["contract"] != proposalContract {
+		if c["contract"] != proposalContract && c["contract"] != codelistv2.Proposal {
 			continue
 		}
 
@@ -141,11 +163,12 @@ type Coverage struct {
 	Ambiguous int64 `json:"ambiguous"`
 }
 type CodelistSummary struct {
-	Contract string   `json:"contract"`
-	Field    string   `json:"field"`
-	Status   string   `json:"status"`
-	Distinct Coverage `json:"distinct"`
-	Rows     struct {
+	Aggregate codelistv2.Summary `json:"aggregate,omitzero"`
+	Contract  string             `json:"contract"`
+	Field     string             `json:"field"`
+	Status    string             `json:"status"`
+	Distinct  Coverage           `json:"distinct"`
+	Rows      struct {
 		Coverage
 		Missing int64 `json:"missing"`
 	} `json:"rows"`
@@ -153,6 +176,17 @@ type CodelistSummary struct {
 
 func parseSummary(raw json.RawMessage, known map[string]bool) (CodelistSummary, error) {
 	var s CodelistSummary
+	if manifest.CodelistV2Enabled() && previewObject(raw)["contract"] == codelistv2.Contract {
+		v, ok := codelistv2.Parse(raw)
+		if !ok || !known[v.Field] {
+			return s, ErrProfile
+		}
+		s.Contract, s.Field, s.Status, s.Aggregate = v.Contract, v.Field, v.Status, v
+		s.Distinct = Coverage{v.Distinct.Total, v.Distinct.Matched, v.Distinct.Unmatched, v.Distinct.Ambiguous}
+		s.Rows.Coverage = Coverage{v.Rows.Total, v.Rows.Matched, v.Rows.Unmatched, v.Rows.Ambiguous}
+		s.Rows.Missing = v.Rows.Missing
+		return s, nil
+	}
 	var obj csvObject
 	schema, err := manifest.CodelistSummarySchema()
 	if err != nil || !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &obj) != nil || schema.Validate(obj) != nil || json.Unmarshal(raw, &s) != nil || !known[s.Field] {
@@ -180,7 +214,7 @@ func (r CSVRevision) proposedFields() map[string]bool {
 	known := map[string]bool{}
 	if json.Unmarshal(r.Basis, &basis) == nil {
 		for _, l := range basis.Plan.Leaves {
-			if l.Codelist.Contract == proposalContract {
+			if l.Codelist.Contract == proposalContract || l.Codelist.Contract == codelistv2.Proposal {
 				known[l.Field] = true
 			}
 		}
@@ -189,6 +223,42 @@ func (r CSVRevision) proposedFields() map[string]bool {
 }
 
 func (r CSVRevision) HasProposals() bool { return len(r.proposedFields()) > 0 }
+
+func (r CSVRevision) hasV2Proposal() bool {
+	if !manifest.CodelistV2Enabled() {
+		return false
+	}
+	var basis struct {
+		Plan struct {
+			Leaves []struct{ Codelist struct{ Contract string } }
+		}
+	}
+	if json.Unmarshal(r.Basis, &basis) != nil {
+		return false
+	}
+	for _, l := range basis.Plan.Leaves {
+		if l.Codelist.Contract == codelistv2.Proposal {
+			return true
+		}
+	}
+	return false
+}
+
+func (r CSVRevision) foreignDigest(s BatchStart, raw []byte) bool {
+	var w struct {
+		BasisHash string
+		Revision  int64
+	}
+	if !r.hasV2Proposal() || json.Unmarshal(raw, &w) != nil || w.Revision != r.Revision || !unitHash.MatchString(w.BasisHash) || w.BasisHash == r.BasisHash {
+		return false
+	}
+	// Check the remaining envelope and the exact summary schema on a
+	// disposable copy before attributing the failure to integrity alone.
+	doc := previewObject(raw)
+	doc["basisHash"] = r.BasisHash
+	check, _ := json.Marshal(doc)
+	return r.verified(s, check) == nil
+}
 
 // Validate both the saved selector and its target before using an owner
 // summary. A field in another leaf, even of this file, is not a match.
@@ -201,6 +271,7 @@ func (r CSVRevision) boundProposals(b *CSVBinding) (map[string]bool, error) {
 		Plan       struct {
 			Leaves []struct {
 				Field, Reader, Action string
+				DependsOn             []string
 				Target                struct{ PropertyIri, Node, Role string }
 				Codelist              json.RawMessage
 			}
@@ -221,7 +292,18 @@ func (r CSVRevision) boundProposals(b *CSVBinding) (map[string]bool, error) {
 		if header[n] != l.Field {
 			return nil, ErrProfile
 		}
-		if previewObject(l.Codelist)["contract"] != proposalContract {
+		contract := previewObject(l.Codelist)["contract"]
+		if contract == codelistv2.Proposal {
+			if !b.Pin.CodelistV2() || fields[l.Field] || l.Reader != "VALUE_MAP_V2" || l.Action != "INCLUDE" || l.Target.Role != "CONCEPT" || !b.savedV2(l.Codelist, l.Field, l.Target.Node, l.Target.PropertyIri, l.DependsOn) {
+				return nil, ErrProfile
+			}
+			fields[l.Field] = true
+			continue
+		}
+		if b.Pin.CodelistV2() && len(l.Codelist) > 0 {
+			return nil, ErrProfile
+		}
+		if contract != proposalContract {
 			continue
 		}
 		var p hypothesis
@@ -247,8 +329,11 @@ func (r CSVRevision) ValidateSummaries(b *CSVBinding) error {
 	}
 	for _, s := range r.CodelistSummaries {
 		raw, _ := json.Marshal(s)
-		if _, err := parseSummary(raw, known); err != nil {
-			return err
+		if b.Pin.CodelistV2() {
+			raw, _ = json.Marshal(s.Aggregate)
+		}
+		if parsed, err := parseSummary(raw, known); err != nil || parsed != s {
+			return ErrProfile
 		}
 		delete(known, s.Field)
 	}
@@ -257,7 +342,7 @@ func (r CSVRevision) ValidateSummaries(b *CSVBinding) error {
 
 // A protected model is never required in the chat-facing verification reply.
 // Bind the aggregate attestation to the same immutable proposal and catalog.
-func (r *CSVRevision) verifySummaries(body []byte, reply rowReadReply, known map[string]bool) error {
+func (r *CSVRevision) verifySummaries(body []byte, reply rowReadReply, known map[string]bool, v2 bool) error {
 	var wire struct {
 		BasisHash         string
 		Revision          int64
@@ -266,7 +351,7 @@ func (r *CSVRevision) verifySummaries(body []byte, reply rowReadReply, known map
 	if json.Unmarshal(body, &wire) != nil || wire.BasisHash != r.BasisHash || wire.Revision != r.Revision || len(reply.Model) != 0 || len(wire.CodelistSummaries) != len(known) {
 		return ErrProfile
 	}
-	summaries, blocked, err := decodeSummaries(wire.CodelistSummaries, known)
+	summaries, blocked, err := decodeSummaries(wire.CodelistSummaries, known, v2)
 	if err != nil {
 		return err
 	}

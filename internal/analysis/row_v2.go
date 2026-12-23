@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
+	"github.com/GioNob/ouf-mcp-server/internal/codelistv2"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
@@ -262,6 +263,19 @@ func (m *RowModel) validateV2(doc map[string]any) error {
 			}
 		}
 		if c, ok := l["codelist"].(map[string]any); ok {
+			if c["contract"] == codelistv2.Proposal {
+				raw, _ := json.Marshal(c)
+				p, deps, ok := codelistv2.ReadProposal(raw)
+				if !manifest.CodelistV2Enabled() || !ok || doc["result"] != nil || !text || p.Field != f || p.Target.Node != leaf.Target["node"] || p.Target.PropertyIri != leaf.Target["propertyIri"] || l["valueMapRef"] != nil || !slices.Equal(deps, leaf.DependsOn) {
+					return ErrProfile
+				}
+				for _, dep := range deps {
+					if !same(dep) {
+						return ErrProfile
+					}
+				}
+				continue
+			}
 			if c["contract"] == proposalContract {
 				if doc["result"] != nil || !text || c["field"] != f || c["node"] != leaf.Target["node"] || c["propertyIri"] != leaf.Target["propertyIri"] || l["valueMapRef"] != nil {
 					return ErrProfile

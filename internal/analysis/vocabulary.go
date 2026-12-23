@@ -26,7 +26,7 @@ type CodelistScheme struct {
 // Validate Semantic's original FIT (including its terms) before applying
 // local eligibility. Offers can only originate in the bound evidence.
 func (c *TableCandidate) decodeAssessment(raw []byte, b *CSVBinding, ordinal int, name string, source *PublishedMatch, now time.Time) bool {
-	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &c.TableAssessment) != nil || !validTableAssessment(c.TableAssessment, now) || c.Codelist != nil && (c.Codelist.Schemes != nil || c.Codelist.Truncated || c.Codelist.OmittedSchemes != 0 || c.Codelist.Notice != "") {
+	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &c.TableAssessment) != nil || !validTableAssessment(c.TableAssessment, now) || c.Codelist != nil && (c.Codelist.Automatic || c.Codelist.Schemes != nil || c.Codelist.Truncated || c.Codelist.OmittedSchemes != 0 || c.Codelist.Notice != "") {
 		return false
 	}
 	if liveCSV(b) && !b.validTerms(*c, source) {
@@ -53,7 +53,10 @@ func (c *TableCandidate) decodeAssessment(raw []byte, b *CSVBinding, ordinal int
 	for n, rel := range c.Path[:len(c.Path)-1] {
 		node = catalogNodeID(node, ordinal, n, csvCatalogHop{rel, c.Terms[2*n+2].SemanticID})
 	}
-	list.Proposal = vocabularyProposal(src.Projection.Header[ordinal], node, c.TermRef, list.Schemes[0])
+	list.Automatic = b.Pin.CodelistV2()
+	if !list.Automatic {
+		list.Proposal = vocabularyProposal(src.Projection.Header[ordinal], node, c.TermRef, list.Schemes[0])
+	}
 	c.Codelist = list
 	return list.Hypothesis()
 }

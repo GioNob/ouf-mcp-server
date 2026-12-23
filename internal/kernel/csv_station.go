@@ -126,10 +126,23 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 	return s.csvPage(ctx, start, rev, input)
 }
 
+// The wait engine compares the private observation with its signed
+// revision. It projects only station, status and revision to the caller.
+func projectVocabularyBasis(ctx context.Context, body nextstep.Object) {
+	human, _ := ctx.Value(internalWaitReadKey{}).(bool)
+	machine, _ := ctx.Value(machineWaitReadKey{}).(bool)
+	if !human && !machine {
+		delete(body, "basisHash")
+	}
+}
+
 // csvSentPage shows the practice of a closed analysis, or says why it cannot.
 func (s *workflowServer) csvSentPage(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart, sent analysis.CSVRevision, input nextstep.Object) *mcp.CallToolResult {
 	rev, err := c.CSVObserve(ctx, i, start, sent)
 	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": start.ID, "station": "ATTESA_LOTTO", "revisionScope": rev.RevisionScope(), "revision": rev.Revision, "basisHash": rev.BasisHash}
+	if start.CSV != nil && start.CSV.Pin.CodelistV2() {
+		projectVocabularyBasis(ctx, body)
+	}
 	if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
 		return localBatchResult(body, s.engine(ctx).CSVSentWait(start.ID, d.Due(), sent.Deadline(start)))
 	}
@@ -162,6 +175,15 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 	station, next := engine.CSVNext(id, start.CSV.Pin, rev, rev.Deadline(start))
 	data := nextstep.Object{"modelId": start.CSV.ModelID, "batchId": id, "status": rev.State, "version": rev.OwnerVersion, "sourceId": start.CSV.Pin.SourceID, "practiceRef": start.CSV.Pin.PracticeRef}
 	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": station, "revisionScope": rev.RevisionScope(), "revision": rev.Revision, "basisHash": rev.BasisHash, "data": data}
+	if start.CSV.Pin.CodelistV2() {
+		if !rev.VocabularyIncident.IsZero() {
+			data["incident"] = "OPEN"
+		}
+		projectVocabularyBasis(ctx, body)
+		delete(data, "practiceRef")
+		delete(data, "sourceId")
+		delete(data, "modelId")
+	}
 	if j := rev.Terms; j != nil {
 		data["missingTerms"], data["batches"], data["batchNumber"] = len(j.Missing), j.Batches(), j.BatchNumber
 		if !j.Active() && rev.Due.IsZero() {
@@ -177,7 +199,7 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 	// Never return the source, histogram or private verification document.
 	items := []any{}
 	for _, summary := range rev.CodelistSummaries {
-		items = append(items, summary)
+		items = append(items, chatSummary(summary))
 	}
 	for _, f := range rev.Feedback {
 		if manifest.CodelistEnabled() {

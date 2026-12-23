@@ -262,6 +262,9 @@ func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.T
 }
 
 func projectTableDraft(d analysis.TableDraft) any {
+	if d.Start.CSV != nil && d.Start.CSV.Pin.CodelistV2() {
+		d.CatalogHash, d.MappingHash, d.ProfileRef = "", "", nil
+	}
 	d.Items = slices.Clone(d.Items)
 	for n, item := range d.Items {
 		d.Items[n] = projectTableItem(d, item)

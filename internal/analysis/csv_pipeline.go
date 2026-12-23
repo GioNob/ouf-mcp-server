@@ -170,7 +170,7 @@ func (s *csvColumnSearch) addFit(c TableCandidate, label string, path []csvCatal
 	if c.Verdict != "FIT" || c.Group != nil {
 		return
 	}
-	if c.Codelist != nil && (!c.requiresCodelist() || !c.Codelist.Hypothesis() || c.Codelist.Truncated || len(c.Codelist.Schemes) != 1) {
+	if c.Codelist != nil && (!c.requiresCodelist() || !c.Codelist.Hypothesis() || !c.Codelist.Automatic && (c.Codelist.Truncated || len(c.Codelist.Schemes) != 1)) {
 		s.Cause = vocabularyUnavailable
 		return
 	}
@@ -475,7 +475,12 @@ func (r *CSVReading) applyCSVPaths(items []TableReviewItem) error {
 			}
 			field = r.Fields[item.Name]
 		}
-		if c.requiresCodelist() && len(field.Codelist) == 0 && len(c.Codelist.Schemes) == 1 && !c.Codelist.Truncated {
+		if c.requiresCodelist() && c.Codelist.Automatic && len(field.Codelist) == 0 {
+			*r = r.catalogRebind(item.Name, field.Node, propertyNode(field.Node))
+			field = r.Fields[item.Name]
+			field.Codelist = []byte("{}")
+			r.Fields[item.Name] = field
+		} else if c.requiresCodelist() && len(field.Codelist) == 0 && len(c.Codelist.Schemes) == 1 && !c.Codelist.Truncated {
 			// Only the confirmed plan knows which columns share a node.
 			node := propertyNode(field.Node)
 			*r = r.catalogRebind(item.Name, field.Node, node)

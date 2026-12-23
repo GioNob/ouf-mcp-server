@@ -87,7 +87,7 @@ func (r CSVRevision) sessionAttempts() int {
 }
 
 func (r CSVRevision) Deadline(s BatchStart) time.Time {
-	if !r.ownWork() {
+	if !r.ownWork() || s.CSV != nil && s.CSV.Pin.CodelistV2() && r.hasV2Proposal() {
 		// A decision in THS or a load can take days. Only the mandate ends it.
 		return time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
 	}
@@ -123,7 +123,20 @@ func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision,
 	if !r.ownWork() {
 		deadline = time.Time{}
 	}
-	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(failures), Number: r.sessionAttempts(), Limit: MaxRetryAttempts, Deadline: deadline})
+	limit := MaxRetryAttempts
+	if r.hasV2Proposal() {
+		// D-155 turns the old ceiling into an escalation threshold.
+		// checkDeadline still enforces the active mandate.
+		threshold := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Clock: func() time.Time { return now }, Number: failures, Limit: limit, Deadline: r.Started.Add(batchBudget)})
+		if r.VocabularyIncident.IsZero() && threshold.Action() == orchestration.Stop {
+			r.VocabularyIncident = now
+		}
+		if !r.VocabularyIncident.IsZero() {
+			failures = MaxRetryAttempts
+		}
+		limit, deadline = 0, time.Time{}
+	}
+	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(failures), Number: r.sessionAttempts(), Limit: limit, Deadline: deadline})
 	r.Due = d.Due()
 	if d.Action() == orchestration.Stop {
 		r.stop(d.Code())
@@ -1031,6 +1044,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	rev := *prev
 	rev.Serial++
 	rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
+	rev.VocabularyIncident = time.Time{}
 	stage := rev.State
 	if stage == "VERIFYING" && s.CSV.Pin.AccessPolicyRef == csvAccessPolicy {
 		// THS may have advanced while chat was closed. Read the owner's
@@ -1053,6 +1067,21 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	readModel := func() (orchestration.Result, error) {
 		return c.csvRowRead(ctx, i, sum, s.Epoch, s)
 	}
+	invalidModel := func(result orchestration.Result, err error) (CSVRevision, error) {
+		if s.CSV.Pin.CodelistV2() && rev.foreignDigest(s, result.Body) {
+			// Never use a mismatched document, even on a later read.
+			rev = *prev
+			rev.Serial++
+			now := time.Now().UTC()
+			if rev.VocabularyIncident.IsZero() {
+				rev.VocabularyIncident = now
+			}
+			rev.pause(now, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result}))
+			rev.checkDeadline(s)
+			return rev, save(rev)
+		}
+		return zero, err
+	}
 	switch stage {
 	case "VERIFYING":
 		result, err := readModel()
@@ -1060,7 +1089,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			return readFailure(err, result.Observation)
 		}
 		if err = rev.verified(s, result.Body); err != nil {
-			return zero, err
+			return invalidModel(result, err)
 		}
 		if rev.State == "VERIFYING" {
 			return inProgress(result)
@@ -1078,7 +1107,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				return readFailure(e, model.Observation)
 			}
 			version := rev.OwnerVersion
-			if e = rev.verified(s, model.Body); e != nil || rev.State == "VERIFYING" || rev.OwnerVersion != version {
+			if e = rev.verified(s, model.Body); e != nil {
+				return invalidModel(model, ErrConflict)
+			}
+			if rev.State == "VERIFYING" || rev.OwnerVersion != version {
 				return zero, ErrConflict
 			}
 			err = rev.reviewProgress(p, result.Body, true)
@@ -1194,7 +1226,7 @@ func (r *CSVRevision) verified(s BatchStart, body []byte) error {
 		if _, ok := closedFields(catalog, "hash", "version", "publicationSetId"); !ok {
 			return ErrProfile
 		}
-		return r.verifySummaries(body, reply, known)
+		return r.verifySummaries(body, reply, known, b.Pin.CodelistV2())
 	}
 	m, err := parseBoundedRowModel(reply.Model, reply.VerifiedCatalog, rowV2, 2<<20)
 	if err != nil || m.AnalysisID != b.ModelID || m.Tenant != b.Pin.Tenant || m.Revision != r.Revision || m.Result.Binding.BasisHash != r.BasisHash || m.Result.Binding.ProfileHash != b.Pin.ProfileHash || !r.transition(m.Result.Status) {
@@ -1577,6 +1609,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		return failure(verifyErr, orchestration.OwnerObservation{})
 	}
 	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1 || rev.HasProposals(), Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.sessionAttempts()+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}
+	if s.CSV.Pin.CodelistV2() && rev.hasV2Proposal() {
+		gate.Limit = 0
+	}
 	dispatch := orchestration.DecideAttempt(gate)
 	action := dispatch.Action()
 	if action == orchestration.ReadReceipt {
@@ -1649,7 +1684,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			if e != nil {
 				return rev, e
 			}
-			refusal, e := abstention(result.Body, known)
+			refusal, e := abstention(result.Body, known, s.CSV.Pin.CodelistV2())
 			if e != nil {
 				return rev, e
 			}
@@ -1702,5 +1737,6 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		return CSVRevision{}, err
 	}
 	rev.ConsecutiveFailures = 0
+	rev.VocabularyIncident = time.Time{}
 	return persist()
 }

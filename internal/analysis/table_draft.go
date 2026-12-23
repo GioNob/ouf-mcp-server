@@ -142,6 +142,7 @@ type TableGroupMember struct {
 }
 
 type TableCodelist struct {
+	Automatic bool `json:"automatic,omitempty"`
 	// Only populated on a copy for the chat response.
 	OmittedSchemes  int              `json:"omittedSchemes,omitempty"`
 	Notice          string           `json:"notice,omitempty"`

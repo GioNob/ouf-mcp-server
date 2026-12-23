@@ -11,9 +11,14 @@ import (
 )
 
 const CodelistSetting = "OUF_MCP_CODELIST_V1_ENABLED"
+const CodelistV2Setting = "OUF_MCP_CODELIST_V2_ENABLED"
+
+func CodelistV2Enabled() bool {
+	return RowModelV2Enabled() && strings.EqualFold(os.Getenv(CodelistV2Setting), "true")
+}
 
 func CodelistEnabled() bool {
-	return RowModelV2Enabled() && strings.EqualFold(os.Getenv(CodelistSetting), "true")
+	return CodelistV2Enabled() || RowModelV2Enabled() && strings.EqualFold(os.Getenv(CodelistSetting), "true")
 }
 
 // Keep the frozen directory identical to the owner export. The vector test
@@ -36,7 +41,23 @@ func readingDocument(local bool) (map[string]any, error) {
 		field = field["oneOf"].([]object)[0]
 	}
 	fields := field["properties"].(object)
-	fields["codelist"] = object{"oneOf": []any{fields["codelist"], proposal}}
+	forms := []any{fields["codelist"], proposal}
+	if CodelistV2Enabled() {
+		// A single tool also serves practices pinned to v1.
+		name := object{"type": "string", "minLength": 1, "maxLength": 256}
+		iri := object{"type": "string", "minLength": 1, "maxLength": 4096}
+		forms = append(forms, object{
+			"type": "object", "additionalProperties": false,
+			"properties": object{
+				"propertyIri": iri, "rangeIri": iri,
+				"auxiliaryFields": object{"type": "array", "uniqueItems": true, "maxItems": 31, "items": name},
+				"placeholders":    object{"type": "object", "maxProperties": 256, "additionalProperties": object{"type": "array", "uniqueItems": true, "maxItems": 256, "items": name}},
+				"dateField":       name, "date": object{"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+				"sourceCurrent": object{"const": true},
+			},
+		})
+	}
+	fields["codelist"] = object{"oneOf": forms}
 	return doc, nil
 }
 
@@ -64,7 +85,16 @@ var localCodelistReading = sync.OnceValues(func() (*jsonschema.Resolved, error) 
 var CodelistSummarySchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveCodelist(summarySchema) })
 var CodelistProposalSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveCodelist(proposalSchema) })
 
+var v2Reading = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveReading(false) })
+var localV2Reading = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveReading(true) })
+
 func ReadingSchema(local bool) (*jsonschema.Resolved, error) {
+	if CodelistV2Enabled() {
+		if local {
+			return localV2Reading()
+		}
+		return v2Reading()
+	}
 	if CodelistEnabled() {
 		if local {
 			return localCodelistReading()
