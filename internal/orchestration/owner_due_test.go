@@ -6,6 +6,16 @@ import (
 	"time"
 )
 
+func TestOnboardingObservationVersionSharesFloor(t *testing.T) {
+	key := make([]byte, 32)
+	selector := func(id, version string) string {
+		return observationSelector(key, "ouf.managed-source.onboarding.read", "READ", []byte(`{"sourceId":"`+id+`","ifObservationVersion":"`+version+`"}`))
+	}
+	if a := selector("one", "v1"); a == "" || a != selector("one", "v2") || a == selector("two", "v1") {
+		t.Fatal("conditional reads must share one clock per practice")
+	}
+}
+
 func TestDiscoveryObservationSelectorCanonicalizesUUID(t *testing.T) {
 	key := make([]byte, 32)
 	const request = "abcdef01-2345-4abc-8def-0123456789ab"

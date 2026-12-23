@@ -24,6 +24,7 @@ import (
 )
 
 type WaitRef struct {
+	InputID        string   `json:"pi,omitempty"`
 	NotBefore      string   `json:"n,omitempty"`
 	Terminal       []string `json:"t,omitempty"`
 	ArgsHash       string   `json:"h,omitempty"`
@@ -45,6 +46,7 @@ type WaitRef struct {
 }
 
 type Signer struct {
+	inputs            privateInputs
 	cipher            cipher.AEAD
 	batchPollNonceKey []byte
 }
@@ -132,6 +134,9 @@ func (r WaitRef) MatchesResource(obs Object) bool {
 }
 
 func (r WaitRef) Block(reason, message string) Object {
+	if PrivateArguments(r.Args) {
+		return ManualBlock(reason, message, "OPERATOR")
+	}
 	s := Block(reason, r.Read, message)
 	s["alternatives"].([]Object)[0]["arguments"] = r.Args
 	if reason == "WAIT_DEADLINE_EXPIRED" && r.Read == "source.file.upload.status" {
@@ -365,6 +370,14 @@ func (s *Signer) sealWait(ref WaitRef, binding []byte, stable bool) (string, err
 	if s == nil || len(binding) == 0 {
 		return "", errors.New("missing wait configuration")
 	}
+	if ref.InputID != "" || PrivateArguments(ref.Args) {
+		if ref.InputID == "" {
+			if err := s.retain(&ref, binding); err != nil {
+				return "", err
+			}
+		}
+		ref.Args, ref.ArgsHash = nil, ""
+	}
 	body, err := json.Marshal(ref)
 	if err != nil {
 		return "", err
@@ -431,7 +444,7 @@ func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time,
 		ref.Resource = Resource(obs)
 	}
 	token, err := s.sealWait(ref, binding, stable)
-	if err != nil && s != nil && len(binding) != 0 {
+	if err != nil && s != nil && len(binding) != 0 && !PrivateArguments(args) {
 		ref.ArgsHash, ref.Args = argumentDigest(args), nil
 		token, err = s.sealWait(ref, binding, stable)
 		ref.Args = args
@@ -454,7 +467,7 @@ func (s *Signer) Postpone(binding []byte, ref WaitRef, due, expiry time.Time) Ob
 	ref.NotBefore = due.UTC().Format(time.RFC3339Nano)
 	ref.Deadline = expiry.UTC().Format(time.RFC3339Nano)
 	args := ref.Args
-	if ref.ArgsHash != "" {
+	if ref.ArgsHash != "" && !PrivateArguments(args) {
 		ref.Args = nil
 	}
 	token, err := s.seal(ref, binding)
@@ -467,7 +480,7 @@ func (s *Signer) Postpone(binding []byte, ref WaitRef, due, expiry time.Time) Ob
 
 func (r WaitRef) pollNext(token string, now time.Time) Object {
 	args := Object{"waitRef": token}
-	if r.ArgsHash != "" {
+	if r.ArgsHash != "" && !PrivateArguments(r.Args) {
 		args["resumeArguments"] = r.Args
 	}
 	next := call("POLL", r.Reason, "ouf.wait", args)
@@ -595,7 +608,11 @@ func (r WaitRef) Refresh(e Engine, obs Object) Object {
 }
 
 func (r WaitRef) ResumeCommand(e Engine) Object {
-	next := e.ownerCall(r.Reason, r.Read, r.Args, Object{"notBefore": r.NotBefore})
+	args := r.Args
+	if r.InputID != "" {
+		args = Object{"resumeRef": r.InputID}
+	}
+	next := e.ownerCall(r.Reason, r.Read, args, Object{"notBefore": r.NotBefore})
 	if next["action"] == "CALL_TOOL" {
 		next["userMessage"] = "La finestra è aperta. Riprendi il passo indicato."
 	}
@@ -617,6 +634,11 @@ func (s *Signer) Open(token string, binding []byte) (WaitRef, error) {
 	decoder.UseNumber()
 	if err != nil || decoder.Decode(&ref) != nil {
 		return WaitRef{}, errors.New("invalid wait reference")
+	}
+	if ref.InputID != "" {
+		if err := s.restore(&ref, binding); err != nil {
+			return WaitRef{}, err
+		}
 	}
 	return ref, nil
 }

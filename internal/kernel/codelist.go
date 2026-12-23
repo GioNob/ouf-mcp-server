@@ -111,20 +111,20 @@ func projectCachedChat(result *mcp.CallToolResult) {
 	structured, _ := result.StructuredContent.(nextstep.Object)
 	original, _ := structured["next"].(nextstep.Object)
 	_, fresh := result.Meta[waitProjectionMeta].(safeWaitProjection)
+	// Local provenance proves the clock, never permission to copy input.
+	fresh = fresh && !nextstep.PrivateArguments(original)
 	delete(result.Meta, waitProjectionMeta)
 
 	projectChatPage(body, freshTableDetail(result))
 	// Rebuild cached observations using closed structures, including nested
 	// profile pages. A future field cannot become a channel for examples.
 	if _, wait := body["observation"]; wait {
-		structured, _ := result.StructuredContent.(nextstep.Object)
-		next := structured["next"]
 		if fresh {
 			delete(body, "next")
 		}
 		restrictHistory(body, "wait")
 		if fresh {
-			body["next"] = next
+			body["next"] = original
 		}
 	} else if !freshTableDetail(result) && !freshBatch(result) {
 		restrictHistory(body, "page")
@@ -170,6 +170,11 @@ func restrictHistory(obj nextstep.Object, kind string) {
 		groups = "observation next columns"
 	case "page":
 		groups += " next items tableDraft profileRef summary"
+	case "observation":
+		groups += " obligations"
+	case "obligations":
+		scalars = "owner phase code obligation"
+		groups = ""
 	case "diagnostics":
 		scalars = "code column expected actual"
 		groups = ""
@@ -314,7 +319,8 @@ func projectChatPage(value any, freshDetail bool) {
 						continue
 					}
 				}
-			case "valuemaps", "localmap", "typedcolumns", "readerproofs", "codelistproposals", "sampledata", "samplerows", "distinctvalues", "distinctvaluescomplete", "distinctvaluescursor", "samplevalues", "samples", "sample", "counterexample", "sentinels", "enum", "original", "originalvalue", "coderesolutions", "codehash", "frequencies", "histogram", "diagnostic", "evidenceref", "observations", "unresolvedvalues", "residualcodes":
+			}
+			if nextstep.CellField(key) && !strings.EqualFold(key, "rows") {
 				delete(obj, key)
 				continue
 			}

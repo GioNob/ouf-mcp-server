@@ -1013,9 +1013,12 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	if !valid {
 		return ManualBlock("RETRY_WINDOW_UNAVAILABLE", "Verifica la finestra di ripresa con il proprietario.", "OPERATOR")
 	}
-	if action == "CALL_TOOL" && !due.After(now) {
+	if action == "CALL_TOOL" && !due.After(now) && !PrivateArguments(args) {
 		next["contract"] = checkedOwnerCall{tool: tool, arguments: argumentDigest(args)}
 		return next
+	}
+	if due.IsZero() {
+		due = now
 	}
 	// The signed batch reason selects the durable STATUS observation in ouf.wait.
 	if reason != AnalysisRunning && (ownerReason == "OWNER_TIMEOUT" || ownerReason == "TRANSIENT_OWNER_WAIT") && due.After(now) && !admission {

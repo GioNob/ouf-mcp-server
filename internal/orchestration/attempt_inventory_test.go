@@ -606,7 +606,7 @@ var reviewedConsumers = map[string]string{
 
 	// Wait verification and observation propagation | TestMachineWaitOwnerFloor
 	"kernel.workflowServer.registerWait":   `WaitRef*2`,
-	"kernel.workflowServer.wait":           `"notBefore" Decision*3 Due*4 NotBefore Observation Open OwnerDue*2 OwnerObservation*2 Postpone*6 ReadBatchStart SavedObservation governedCallErrorResult`,
+	"kernel.workflowServer.wait":           `"notBefore" Decision*3 Due*4 NotBefore Observation Open OwnerDue*2 OwnerObservation*2 Postpone*7 ReadBatchStart SavedObservation governedCallErrorResult`,
 	"kernel.newWorkflowServer":             `Read`,
 	"kernel.workflowServer.register":       `admitPublishedStep analysisReadError*2 summaryFailure`,
 	"kernel.attachObservation":             `"ouf/ownerNotBefore" "ouf/ownerObservation"*2 Due*4 OwnerObservation*2`,
@@ -665,7 +665,9 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Signer.TableReview":      `Decision WaitRef`,
 	"nextstep.WaitRef.Refresh":         `WaitRef`,
 	"nextstep.WaitRef.ResumeCommand":   `"notBefore" NotBefore WaitRef`,
-	"nextstep.Signer.Open":             `WaitRef*3`,
+	"nextstep.Signer.Open":             `WaitRef*4`,
+	"nextstep.Signer.retain":           `NotBefore Read WaitRef`,
+	"nextstep.Signer.restore":          `WaitRef`,
 
 	// Unrelated transport and identity reads | TestAttemptDecisionBoundary
 	"operational.Aggregator.callProducer": `Call`,

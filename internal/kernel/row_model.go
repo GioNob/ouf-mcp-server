@@ -137,10 +137,7 @@ func (s *workflowServer) projectRow(ctx context.Context, start analysis.BatchSta
 	for _, rule := range m.Result.Rules {
 		switch rule.Status {
 		case "DEFERRED":
-			obligations = append(obligations, nextstep.Object{"owner": rule.Owner, "phase": rule.Phase, "code": rule.Code})
-			if !manifest.CodelistEnabled() {
-				obligations[len(obligations)-1]["obligation"] = rule.Obligation
-			}
+			obligations = append(obligations, nextstep.Object{"owner": rule.Owner, "phase": rule.Phase, "code": rule.Code, "obligation": rule.Obligation})
 		case "FAIL":
 			failures = append(failures, nextstep.Object{"code": rule.Code})
 			if !manifest.CodelistEnabled() {

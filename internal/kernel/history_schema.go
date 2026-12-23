@@ -44,6 +44,12 @@ var controlTypes = sync.OnceValue(func() *historyTypes {
 		if json.Unmarshal(cap.InputSchema, &input) == nil {
 			shape := &historyShape{}
 			shape.include(input, input, 0)
+			if cap.OperationClass == "COMMAND" {
+				if shape.fields == nil {
+					shape.fields = make(map[string]*historyShape)
+				}
+				shape.fields["resumeRef"] = &historyShape{scalar: true}
+			}
 			types.inputs[cap.ToolName] = shape
 			types.resume.include(input, input, 0)
 		}
@@ -102,8 +108,7 @@ func (s *historyShape) include(root, def nextstep.Object, depth int) {
 	}
 	props, _ := def["properties"].(nextstep.Object)
 	for name, raw := range props {
-		switch strings.ToLower(name) {
-		case "samplevalues", "examples", "entries", "values", "valuemaps", "distinctvalues", "distinctvaluescursor", "sample", "rows", "cells", "enum", "when", "codelistproposals", "counterexample", "evidence", "original", "originalvalue", "typedcolumns", "readerproofs":
+		if nextstep.CellField(name) {
 			continue
 		}
 		if s.fields == nil {

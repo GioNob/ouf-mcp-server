@@ -32,6 +32,7 @@ type registeredTool struct {
 	forms      []string
 	limit      int
 	run        rawTool
+	invoke     rawTool
 }
 
 type workflowServer struct {
@@ -116,6 +117,11 @@ func (s *workflowServer) valid(name string, args nextstep.Object) bool {
 	t, ok := s.tools[name]
 	if !ok || args == nil {
 		return false
+	}
+	if manifest.CodelistEnabled() && t.capability.OperationClass == "COMMAND" && len(args) == 1 {
+		if id, ok := args["resumeRef"].(string); ok {
+			return len(id) == 26
+		}
 	}
 	// Validate JSON values, including nested typed slices built by the planner.
 	raw, err := json.Marshal(args)
@@ -212,15 +218,39 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		// The predecessor Gateway route uses the upload envelope. Its bound handoff operation is read-only.
 		c.OperationClass = "READ"
 	}
-	t := registeredTool{c, compiled.input, compiled.decision, compiled.forms, budget.HardMaxResultBytes, run}
-	s.tools[name] = t
-	s.Server.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	privateCommands := manifest.CodelistEnabled() && c.OperationClass == "COMMAND"
+	if privateCommands {
+		closed := &jsonschema.Schema{Not: &jsonschema.Schema{}}
+		resume := &jsonschema.Schema{Type: "object", Required: []string{"resumeRef"}, AdditionalProperties: closed,
+			Properties: map[string]*jsonschema.Schema{"resumeRef": {Type: "string", Pattern: "^[A-Z2-7]{26}$"}}}
+		tool.InputSchema = &jsonschema.Schema{Type: "object", Defs: schema.Defs, AnyOf: []*jsonschema.Schema{schema, resume}}
+	}
+	t := registeredTool{c, compiled.input, compiled.decision, compiled.forms, budget.HardMaxResultBytes, run, nil}
+	t.invoke = func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var args map[string]any
 		var result *mcp.CallToolResult
 		var finish func(context.Context, int, int, bool) error
 		var invalid nextstep.Object // names of the rejected arguments, never their values
 		if len(req.Params.Arguments) == 0 {
 			req.Params.Arguments = json.RawMessage("{}")
+		}
+		if privateCommands {
+			var envelope map[string]json.RawMessage
+			if json.Unmarshal(req.Params.Arguments, &envelope) == nil && envelope["resumeRef"] != nil {
+				var id string
+				if len(envelope) != 1 || json.Unmarshal(envelope["resumeRef"], &id) != nil || len(id) != 26 || !validJCSInput(req.Params.Arguments) {
+					return s.validateNext(name, s.decorate(ctx, t, nil, errorResult("INVALID_TOOL_ARGUMENTS", false))), nil
+				}
+				raw, err := s.waits.signer.ClaimCommand(id, name, waitBinding(ctx))
+				if err != nil {
+					return s.validateNext(name, s.decorate(ctx, t, nil, errorResult("WAIT_REFERENCE_INVALID", false))), nil
+				}
+				// Original input still traverses schema, authorization and admission.
+				request, params := *req, *req.Params
+				params.Arguments = raw
+				request.Params = &params
+				req = &request
+			}
 		}
 		decide := name == "source.analysis.decide"
 		validArgs := !exceedsOnboardingArgumentLimit(c, len(req.Params.Arguments)) &&
@@ -321,7 +351,9 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			}
 		}
 		return result, nil
-	})
+	}
+	s.tools[name] = t
+	s.Server.AddTool(tool, mcp.ToolHandler(t.invoke))
 }
 
 func (s *workflowServer) validateNext(name string, result *mcp.CallToolResult) *mcp.CallToolResult {

@@ -469,6 +469,10 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		if batchStatus {
 			return waitResult(false, last, w.signer.Postpone(binding, ref, time.Now().Add(w.interval), exp))
 		}
+		if ref.ArgsHash != "" && nextstep.PrivateArguments(ref.Args) {
+			// Upgrade pre-enable digest waits without asking for the input again.
+			return waitResult(false, last, w.signer.Postpone(binding, ref, due, exp))
+		}
 		return waitResult(false, last, ref.Next(token))
 	}
 	// Resume immediately unless the owner or a previous check set a floor.

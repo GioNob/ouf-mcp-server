@@ -277,6 +277,51 @@ func TestWindowRefusalPreservesCommand(t *testing.T) {
 	}
 }
 
+func TestPrivateResumeRoutes(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	now := time.Now()
+	e := signedEngine(t, Engine{})
+	for _, size := range []int{1, 20} {
+		entries := make([]any, size)
+		for i := range entries {
+			entries[i] = Object{"code": "CELL-SECRET", "label": "value from a private cell"}
+		}
+		args := Object{"commandKey": uuid.NewString(), "definition": Object{"kind": "VALUE_MAP", "entries": entries}}
+		poll := call("POLL", "ADMISSION_WINDOW_BUDGET_EXHAUSTED", "semantic.propose", args)
+		poll["terminalStates"] = []string{"ADMITTED", "BLOCKED"}
+		first := e.Signer.issuePoll(e.Binding, poll, Object{}, now, now.Add(time.Second), 0)
+		ref := pollTarget(t, e, first)
+		if !reflect.DeepEqual(ref.Args, args) {
+			t.Fatal("lost input")
+		}
+		for route, next := range map[string]Object{
+			"initial": first, "repeat": ref.Next(first["arguments"].(Object)["waitRef"].(string)),
+			"postpone": e.Signer.Postpone(e.Binding, ref, now.Add(time.Minute), now.Add(time.Hour)),
+			"command":  ref.ResumeCommand(e), "refresh": ref.Refresh(e, Object{}),
+			"blocked": ref.Block("WAIT_DEADLINE_EXPIRED", "stop"),
+		} {
+			raw, _ := json.Marshal(next)
+			if strings.Contains(string(raw), "CELL-SECRET") {
+				t.Errorf("%s leaked %d entries", route, size)
+			}
+		}
+	}
+}
+
+func TestPrivateNestedProjections(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	for _, key := range []string{"model", "columns", "diagnostics", "disposition", "tableDetail", "detail", "codelistEvidence", "unresolved", "sampleValues", "entries"} {
+		args := Object{"payload": []Object{{key: Object{"raw": "CELL-SECRET"}}}}
+		if !PrivateArguments(args) {
+			t.Error(key)
+		}
+	}
+}
+
 func TestLargePollRetainsOnlyAuthenticatedArguments(t *testing.T) {
 	now := time.Unix(0, 0).UTC()
 	e := signedEngine(t, Engine{})
