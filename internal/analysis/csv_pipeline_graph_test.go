@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -80,5 +81,33 @@ func TestPipelineCachedCategoriesAndNationalLevels(t *testing.T) {
 	}
 	if p.Stage != 8 || len(items[0].Disposition.MeaningOptions) != 2 || p.Journal.CatalogChecks != 2 || p.Journal.LinkBudgets[0].Turns != 17 || p.Columns[0].Truncated {
 		t.Fatal("national level did not stop or repeated discovery", p.Stage)
+	}
+}
+
+// With the whole of OntoPiA in the local catalogue the walk has already read
+// every link. Only a partial catalogue asks the mirror to fill the gap.
+func TestPipelineLocalLinksSkipMirror(t *testing.T) {
+	for _, local := range []bool{false, true} {
+		t.Setenv("OUF_ANALYSIS_ROW_MODEL_ENABLED", "true")
+		t.Setenv(manifest.RowModelV2Setting, "true")
+		t.Setenv(manifest.CSVMissingTermsSetting, "true")
+		t.Setenv(manifest.CSVLocalLinksSetting, map[bool]string{true: "true", false: "false"}[local])
+		d, _, _ := csvFixture(t)
+		d.RowClass.ClassRef = "urn:loom:Weave"
+		item := TableReviewItem{Name: "filo", Disposition: TableDisposition{Kind: "OPEN"}}
+		p := newPipeline(d, time.Now())
+		s := &csvColumnSearch{Stage: 7, Intent: item.Name}
+		p.Columns[0] = s
+		p.startColumn(d, item)
+		s.Frontier = p.Journal.Frontier
+		s.Frontier.PlanChecked = true
+		s.Frontier.Gaps = []csvCatalogOption{{Path: []csvCatalogHop{{}}, Property: TableWorkOption{TermRef: "urn:loom:hue"}}}
+		_, err := p.step(t.Context(), BatchWorker{}, orchestration.Identity{}, "", d, []TableReviewItem{item})
+		if !local && err != ErrScope {
+			t.Fatal("partial catalogue did not ask the mirror", err)
+		}
+		if local && (err != nil || p.Pending()) {
+			t.Fatal("complete catalogue asked the mirror", err, p.Stage)
+		}
 	}
 }

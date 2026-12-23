@@ -13,6 +13,15 @@ func CSVMissingTermsEnabled() bool {
 	return RowModelV2Enabled() && strings.EqualFold(os.Getenv(CSVMissingTermsSetting), "true")
 }
 
+// CSVLocalLinksSetting declares that the whole of OntoPiA is published in the
+// local catalogue. The category walk has then read every published link, and
+// asking the mirror for the same links again can only repeat the answer.
+const CSVLocalLinksSetting = "OUF_ANALYSIS_CSV_LOCAL_LINKS_ENABLED"
+
+func CSVLocalLinksEnabled() bool {
+	return CSVMissingTermsEnabled() && strings.EqualFold(os.Getenv(CSVLocalLinksSetting), "true")
+}
+
 // CSVClassReasonBytes bounds the normalized text sent as a class search hint.
 const CSVClassReasonBytes = 160
 
