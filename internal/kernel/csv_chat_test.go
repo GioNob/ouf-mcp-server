@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
@@ -301,11 +302,15 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		version++
 		call("CALL_TOOL")
 		search := next
-		call("BLOCKED")
-		missing = true
-		checkDelayed(session, "urban.object.search", "urban.object.search", search["arguments"], next)
-		if next["reasonCode"] != "CSV_DATA_RESERVED" || !strings.Contains(next["userMessage"].(string), "è terminato") || !store.head.Due.IsZero() {
-			t.Fatal(next)
+		for _, setting := range []string{"true", "false"} {
+			t.Setenv(manifest.CodelistSetting, setting)
+			next, missing = search, true
+			call("BLOCKED")
+			missing = true
+			checkDelayed(session, "urban.object.search", "urban.object.search", search["arguments"], next)
+			if next["reasonCode"] != "CSV_DATA_RESERVED" || !strings.Contains(next["userMessage"].(string), "è terminato") || !store.head.Due.IsZero() {
+				t.Fatal(next)
+			}
 		}
 		session.Close()
 		session = open()

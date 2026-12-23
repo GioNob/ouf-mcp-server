@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -176,6 +177,22 @@ func restrictHistory(obj nextstep.Object, kind string) {
 		scalars = "changed code retryable analysisId"
 		groups = "observation next columns"
 	case "page", "observation":
+		scalars += " Code"
+		if text, ok := obj["Status"].(string); ok {
+			if n, err := strconv.Atoi(text); err == nil && len(text) == 3 && n >= 100 && n <= 599 {
+				obj["Status"] = json.Number(text)
+			}
+		}
+		if _, ok := obj["Status"].(json.Number); ok {
+			scalars += " Status"
+		}
+		if _, ok := obj["applicationRejection"].(bool); ok {
+			scalars += " applicationRejection"
+		}
+		if code, _ := obj["code"].(string); strings.HasPrefix(code, "SEM_REVIEW_BATCH_") {
+			// projectChatPage has already validated each row and reference.
+			scalars += " reviewContextRef reviewBatchId successorBatchId artifactType"
+		}
 		scalars += " workflowState unitKind handoffId nextAfterAssetId taskId changed unchanged historicalSnapshot legacyList partial outcome nextLineageId nextHandoffId lifecycle_state lifecycleState classification" +
 			" recoveryState candidateCount completedCandidateCount lifecycleStatus revisionStatus proposalId revisionId commandKey rowVersion row_version expectedRowVersion validated_row_version currentValidationRunId validationRunId validation_run_id" +
 			" executionProposalRequired candidateDisposition recoveryAction runState run_state udpHandoffConfirmed source_ref error_code semanticId semantic_id schema basisHash profileHash" +
@@ -186,6 +203,8 @@ func restrictHistory(obj nextstep.Object, kind string) {
 		} else {
 			groups += " obligations"
 		}
+	case "reviewItem":
+		scalars, groups = "revisionId validationRunId discoveryRequestId rowVersion expectedRowVersion position itemState reason", ""
 	case "items":
 		scalars += " semanticId semantic_id revisionId revision_id publicationSetId publication_set_id"
 	case "tasks", "predecessor":
@@ -259,7 +278,7 @@ func restrictHistory(obj nextstep.Object, kind string) {
 			if !slices.Contains(fields, key) && !slices.Contains(children, key) {
 				delete(obj, key)
 			}
-		case bool, string, json.Number, float64:
+		case bool, string, json.Number, float64, int64:
 			if !slices.Contains(fields, key) {
 				delete(obj, key)
 			}
@@ -277,7 +296,11 @@ func restrictHistory(obj nextstep.Object, kind string) {
 			list := []any{}
 			for _, raw := range v {
 				if child, ok := raw.(nextstep.Object); ok {
-					restrictHistory(child, key)
+					kind := key
+					if code, _ := obj["code"].(string); key == "items" && strings.HasPrefix(code, "SEM_REVIEW_BATCH_") {
+						kind = "reviewItem"
+					}
+					restrictHistory(child, kind)
 					list = append(list, child)
 				}
 			}
@@ -307,12 +330,238 @@ func chatProjection(value any) {
 	}
 }
 
+// Only exact rule operands supplement the typed owner registries. A routing
+// prefix or suffix alone cannot establish that a value is safe to disclose.
+var chatRuleCodes = map[string]struct{}{
+	"ACCESS_POLICY_REQUIRED":                               {},
+	"ACTOR_NOT_ALLOWED":                                    {},
+	"ADMISSION_WINDOW_BUDGET_EXHAUSTED":                    {},
+	"ADMISSION_WINDOW_WAIT":                                {},
+	"ANALYSIS_AUTHORITY_UNAVAILABLE":                       {},
+	"ANALYSIS_BATCH_NOT_AVAILABLE":                         {},
+	"ANALYSIS_BATCH_RESULT_LIMIT":                          {},
+	"ANALYSIS_OWNER_OUTCOME_UNCERTAIN":                     {},
+	"ANALYSIS_OWNER_RESPONSE_INVALID":                      {},
+	"ANALYSIS_START_PROOF_DENIED":                          {},
+	"ASSET_AVAILABLE":                                      {},
+	"ATTEMPT_FAILED":                                       {},
+	"ATTEMPT_IN_PROGRESS":                                  {},
+	"AUTH_GRANT_CONSTRAINTS_INAPPLICABLE":                  {},
+	"AUTH_ROLE_CAPABILITY_INVALID":                         {},
+	"BAD_GATEWAY":                                          {},
+	"CANDIDATE_ASSESSMENT_REFUSED":                         {},
+	"CAPABILITY_NOT_DECLARED":                              {},
+	"CHANGE_NOT_REQUESTED":                                 {},
+	"CODELIST_ABSTAIN":                                     {},
+	"CODELIST_COVERAGE":                                    {},
+	"CODELIST_DECISION_REQUIRED":                           {},
+	"CODELIST_PIN":                                         {},
+	"CONFLICT":                                             {},
+	"CONSENT_EXPIRED":                                      {},
+	"CONTENT_CHANGED":                                      {},
+	"CSV_ACCESS_LABEL_UNSUPPORTED":                         {},
+	"CSV_CONCEPT_REQUIRES_MAP_OR_LIST":                     {},
+	"CSV_CONFLICT":                                         {},
+	"CSV_CONSENT_EXPIRED":                                  {},
+	"CSV_CONSTRUCTOR":                                      {},
+	"CSV_CONSTRUCTOR_INPUTS":                               {},
+	"CSV_CONTENT_CHANGED":                                  {},
+	"CSV_CSV_INCOMPATIBLE":                                 {},
+	"CSV_DUPLICATE":                                        {},
+	"CSV_DUPLICATE_WITHDRAWN":                              {},
+	"CSV_GENERATION_NOT_VISIBLE":                           {},
+	"CSV_INCOMPATIBLE":                                     {},
+	"CSV_INVALID":                                          {},
+	"CSV_KEY_EXCLUDED":                                     {},
+	"CSV_KEY_PROPERTY_REQUIRED":                            {},
+	"CSV_LINKED_PROPERTY_CHOICE":                           {},
+	"CSV_LINK_SEARCH_INCOMPLETE":                           {},
+	"CSV_LOCAL_KEY_INVALID":                                {},
+	"CSV_LOCAL_KEY_USAGE":                                  {},
+	"CSV_LOCAL_TERM_UNAVAILABLE":                           {},
+	"CSV_MEANING_LOOKUP":                                   {},
+	"CSV_MEANING_REQUIRED":                                 {},
+	"CSV_NATIVE_PROPERTY":                                  {},
+	"CSV_NATIVE_READER":                                    {},
+	"CSV_PLAN_REQUIRED":                                    {},
+	"CSV_POINT_REQUIRES_LAT_LON":                           {},
+	"CSV_PROPERTY_REPEATED":                                {},
+	"CSV_RECORD_PROPERTY_REQUIRED":                         {},
+	"CSV_REQUEST_SHAPE_REJECTED":                           {},
+	"CSV_REQUIREMENTS_COMPILED":                            {},
+	"CSV_REQUIREMENTS_REMAIN":                              {},
+	"CSV_REVIEW_COLUMNS":                                   {},
+	"CSV_REVOKED":                                          {},
+	"CSV_ROW_CLASS_REASON_INVALID":                         {},
+	"CSV_ROW_CLASS_SEARCH_REPEATED":                        {},
+	"CSV_SUPERSEDED":                                       {},
+	"CSV_SUPERSEDED_STOPPED":                               {},
+	"CSV_TERMS_EXPIRED":                                    {},
+	"CSV_TERMS_REJECTED":                                   {},
+	"CSV_TERM_PROOF_REQUIRED":                              {},
+	"CSV_TERM_UNVERIFIABLE":                                {},
+	"CSV_VETO_CONFIRMED":                                   {},
+	"CSV_VOCABULARY":                                       {},
+	"CSV_VOCABULARY_UNVERIFIED":                            {},
+	"DATA_LABEL_REQUIRED":                                  {},
+	"DELEGATION_REQUIRED":                                  {},
+	"DISTINCT_VALUES_PAGE":                                 {},
+	"DUPLICATE":                                            {},
+	"DUPLICATE_DEFAULT":                                    {},
+	"DUPLICATE_WITHDRAWN":                                  {},
+	"EPOCH_CHANGED":                                        {},
+	"EXECUTION_PROPOSAL_REQUIRED":                          {},
+	"EXPLICIT_DENY":                                        {},
+	"FAILED":                                               {},
+	"FILE_SELECTION_PENDING":                               {},
+	"GPKG_CRS_UNDECLARED":                                  {},
+	"GPKG_GEOMETRY_3D":                                     {},
+	"GPKG_METADATA_MISSING":                                {},
+	"GPKG_MULTIPLE_GEOMETRY_COLUMNS":                       {},
+	"GPKG_PRIMARY_KEY_INVALID":                             {},
+	"GRAPH_RECONCILIATION":                                 {},
+	"GROUP_MISSING":                                        {},
+	"GROUP_OVERLAP":                                        {},
+	"GROUP_REASON":                                         {},
+	"HANDOFF_DEADLINE_REQUIRED":                            {},
+	"HUMAN_PROOF_REQUIRED":                                 {},
+	"HUMAN_REQUIRED":                                       {},
+	"IDEMPOTENCY_KEY_REUSE":                                {},
+	"INCOMPATIBLE":                                         {},
+	"INSTANCE_CARDINALITY":                                 {},
+	"INVALID":                                              {},
+	"INVALID_TOKEN":                                        {},
+	"INVALID_VALUE":                                        {},
+	"KEY_COMPLETENESS_UNIQUENESS":                          {},
+	"KEY_INCOMPLETE":                                       {},
+	"KEY_UNIQUENESS_OR_MINIMALITY":                         {},
+	"LEAF_COVERAGE":                                        {},
+	"LIST_TARGET":                                          {},
+	"MANDATE_EXPIRED":                                      {},
+	"MANDATE_GENERATION_CHANGED":                           {},
+	"MANDATE_NOT_FOUND":                                    {},
+	"MANDATE_REVOKED":                                      {},
+	"MANDATE_VERSION_CHANGED":                              {},
+	"NEW_PUBLICATION_REQUIRED":                             {},
+	"NODE_KEY_REPEATED":                                    {},
+	"NOT_DISPATCHED":                                       {},
+	"NO_FIT_CANDIDATE":                                     {},
+	"NO_OBJECTS":                                           {},
+	"NO_POLICY_BUNDLE":                                     {},
+	"NO_RECORD_GROUP":                                      {},
+	"OBSERVATION_INTERVAL":                                 {},
+	"ONB_ACQUISITION_LIMIT_BELOW_PROFILE":                  {},
+	"ONB_ACQUISITION_LIMIT_INSTALLATION_EXCEEDED":          {},
+	"ONB_API_SCHEMA_OBSERVATION_CHANGED":                   {},
+	"ONB_BAD_REQUEST":                                      {},
+	"ONB_DATATYPE_UNRESOLVED":                              {},
+	"ONB_EXECUTION_PROPOSAL_REQUIRED":                      {},
+	"ONB_FILE_LIMIT_EXCEEDED":                              {},
+	"ONB_FILE_MEDIA_TYPE_MISMATCH":                         {},
+	"ONB_FILE_MEDIA_TYPE_UNSUPPORTED":                      {},
+	"ONB_GOVERNED_IDENTITY_INVALID":                        {},
+	"ONB_HANDOFF_UNKNOWN":                                  {},
+	"ONB_READER_UNSUPPORTED":                               {},
+	"ONB_READ_OPTIONS_UNSUPPORTED":                         {},
+	"ONB_REVIEW_INTERNAL_ERROR":                            {},
+	"ONB_REVIEW_STALE_VERSION":                             {},
+	"ONB_REVISION_ASSET_SOURCE_CONFLICT":                   {},
+	"ONB_REVISION_CSV_INCOMPATIBLE":                        {},
+	"ONB_REVISION_PARENT_DRIFT":                            {},
+	"ONB_SCHEMA_ISSUE_NOT_OPEN":                            {},
+	"ONB_SEMANTIC_REF_FORM_INVALID":                        {},
+	"ONB_SEMANTIC_REF_VERSION_MISMATCH":                    {},
+	"ONB_UNIT_ASSET_ALREADY_BOUND":                         {},
+	"ONB_UNIT_FORMAT_UNSUPPORTED":                          {},
+	"ONB_UNIT_SELECTION_CHANGED":                           {},
+	"OUTCOME_REQUIRES_RECONCILIATION":                      {},
+	"OWNER_OUTCOME_UNCERTAIN":                              {},
+	"OWNER_REVIEW_LINK_UNAVAILABLE":                        {},
+	"PAIR_FIELD":                                           {},
+	"PLAN_COLUMN_DISCOVERY":                                {},
+	"PREVIOUS_BASIS":                                       {},
+	"PROPOSAL_RECEIPT_NOT_FOUND":                           {},
+	"READ_VERIFIED":                                        {},
+	"RECHECK_COLLISIONS":                                   {},
+	"RECHECK_DEPENDENCIES":                                 {},
+	"RECORD_KEY":                                           {},
+	"RECOVERY_ROUTE_UNAVAILABLE":                           {},
+	"RETRY_BUDGET_EXHAUSTED":                               {},
+	"REVOKED":                                              {},
+	"ROW_ARGUMENTS":                                        {},
+	"ROW_AUTHORITY_REQUIRED":                               {},
+	"ROW_DATASET":                                          {},
+	"ROW_EXECUTION_PINS":                                   {},
+	"ROW_ID":                                               {},
+	"ROW_LEAF":                                             {},
+	"ROW_PENDING_BASIS":                                    {},
+	"SCOPE_MISSING":                                        {},
+	"SEMANTIC_ADOPTION_REJECTED":                           {},
+	"SEMANTIC_ADOPTION_UNAVAILABLE":                        {},
+	"SEMANTIC_IDENTITY_MISMATCH":                           {},
+	"SEMANTIC_READ_WINDOW_BUDGET_EXHAUSTED":                {},
+	"SEMANTIC_RECEIPT_READ_REQUIRED":                       {},
+	"SEMANTIC_VALUE_MAP_INVALID":                           {},
+	"SEM_ASSESS_BINDING_STALE":                             {},
+	"SEM_CAPABILITY_REQUIRED:ouf.semantic.discovery.adopt": {},
+	"SEM_DISCOVERY_POLICY_DENIED":                          {},
+	"SEM_DISCOVERY_RECEIPT_INVALID":                        {},
+	"SEM_PROPOSAL_RECEIPT_INVALID":                         {},
+	"SEM_READ_POLICY_DENIED":                               {},
+	"SEM_READ_RECEIPT_INVALID":                             {},
+	"SEM_REVIEW_BATCH_ALREADY_DECIDED":                     {},
+	"SEM_REVIEW_BATCH_ALREADY_RESUBMITTED":                 {},
+	"SEM_REVIEW_BATCH_COLLECTING_LIMIT":                    {},
+	"SEM_REVIEW_BATCH_DECISION_REQUIRED":                   {},
+	"SEM_REVIEW_BATCH_DEPENDENCY_NOT_APPROVED":             {},
+	"SEM_REVIEW_BATCH_DISABLED":                            {},
+	"SEM_REVIEW_BATCH_EMPTY":                               {},
+	"SEM_REVIEW_BATCH_ITEMS_NOT_READY":                     {},
+	"SEM_REVIEW_BATCH_ITEM_DUPLICATE_ARTIFACT":             {},
+	"SEM_REVIEW_BATCH_ITEM_NOT_OWNED":                      {},
+	"SEM_REVIEW_BATCH_ITEM_TYPE_UNSUPPORTED":               {},
+	"SEM_REVIEW_BATCH_ITEM_UNDER_REVIEW":                   {},
+	"SEM_REVIEW_BATCH_NOT_COLLECTING":                      {},
+	"SEM_REVIEW_BATCH_NOT_FOUND":                           {},
+	"SEM_REVIEW_BATCH_STALE_CARD":                          {},
+	"SOURCE_API_CADENCE_REQUIRED":                          {},
+	"SOURCE_API_COLLECTION_SELECTION_REQUIRED":             {},
+	"SOURCE_API_ENDPOINT_REQUIRED":                         {},
+	"SOURCE_API_PRACTICE_SELECTION_REQUIRED":               {},
+	"SOURCE_API_RECEIPT_REQUIRED":                          {},
+	"SOURCE_REVIEW_READ_REQUIRED":                          {},
+	"SOURCE_UNAVAILABLE":                                   {},
+	"SOURCE_UNIT_READY":                                    {},
+	"STALE_POLICY_BUNDLE":                                  {},
+	"SUCCEEDED":                                            {},
+	"SUPERSEDED":                                           {},
+	"SUPERSEDED_STOPPED":                                   {},
+	"TABLE_ASSESSMENT_EXPIRED":                             {},
+	"TABLE_ASSESSMENT_REQUIRED":                            {},
+	"TABLE_ROW_CLASS_REQUIRED":                             {},
+	"TENANT_MISMATCH":                                      {},
+	"TOOL_SELECTION_STALL":                                 {},
+	"UNKNOWN":                                              {},
+	"UNKNOWN_CHANGE":                                       {},
+	"VALUE_COVERAGE":                                       {},
+	"VALUE_EVIDENCE_MISSING":                               {},
+	"VETO_CONFIRMED":                                       {},
+	"VOCABULARY":                                           {},
+	"XLSX_CELL_ERROR":                                      {},
+	"XLSX_COLUMN_LIMIT":                                    {},
+	"XLSX_DATA_OUTSIDE_HEADER":                             {},
+	"XLSX_DATE_OUT_OF_RANGE":                               {},
+	"XLSX_EMPTY_SHEET":                                     {},
+	"XLSX_FORMULA_WITHOUT_CACHED_VALUE":                    {},
+	"XLSX_HEADER_INVALID":                                  {},
+	"XLSX_MERGED_CELLS":                                    {},
+	"XLSX_ROW_LIMIT":                                       {},
+	"XLSX_TIME_ZONE_UNDECLARED":                            {},
+}
+
 func chatProblemCode(value any) string {
 	code, _ := value.(string)
-	switch code {
-	case "KEY_COMPLETENESS_UNIQUENESS", "VALUE_COVERAGE", "INSTANCE_CARDINALITY", "GRAPH_RECONCILIATION":
-		return code
-	case "INVALID_VALUE", "SOURCE_UNAVAILABLE", "BAD_GATEWAY", "CODELIST_ABSTAIN", "ANALYSIS_AUTHORITY_UNAVAILABLE", "SEMANTIC_RECEIPT_READ_REQUIRED", "SEMANTIC_VALUE_MAP_INVALID", "IDEMPOTENCY_KEY_REUSE", "ATTEMPT_IN_PROGRESS", "ATTEMPT_FAILED", "TOOL_SELECTION_STALL", "ADMISSION_WINDOW_BUDGET_EXHAUSTED", "SEMANTIC_READ_WINDOW_BUDGET_EXHAUSTED":
+	if _, ok := chatRuleCodes[code]; ok {
 		return code
 	}
 	if _, _, known := nextstep.ClassifyFailure(code); known || orchestration.RecordedAdoptionRefusal(code) != "" {
@@ -330,7 +579,24 @@ func projectChatPage(value any, freshDetail bool) {
 	case nextstep.Object:
 		// The generic owner problem carries only status, approved codes and clocks.
 		_, httpStatus := obj["status"].(json.Number)
-		if obj["Status"] != nil && obj["Code"] != nil || httpStatus && obj["code"] != nil {
+		code, _ := obj["code"].(string)
+		if strings.HasPrefix(code, "SEM_REVIEW_BATCH_") && chatProblemCode(code) == code {
+			// A cached problem has no owner provenance. Rebuild it with the
+			// same closed diagnostic schema as a fresh review response.
+			raw, _ := json.Marshal(obj)
+			next, _ := obj["next"].(nextstep.Object)
+			status := obj["status"]
+			clear(obj)
+			obj["code"] = code
+			switch status.(type) {
+			case json.Number, int, float64:
+				obj["status"] = status
+			}
+			if next != nil {
+				obj["next"] = next
+			}
+			projectReviewProblem(obj, raw)
+		} else if obj["Status"] != nil && obj["Code"] != nil || httpStatus && obj["code"] != nil {
 			for key := range obj {
 				switch key {
 				case "Status", "status", "Code", "code", "RetryAfter", "policyVersion", "retryable", "pollAfterSeconds", "retryAfterSeconds", "notBefore", "nextAttemptAt", "waitUntil", "deadline", "expiresAt", "createdAt", "startedAt", "budgetDeadline", "transportNotBefore", "next":

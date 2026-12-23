@@ -223,6 +223,82 @@ func TestNextProjection255l(t *testing.T) {
 	}
 }
 
+func TestErrorProjection255n(t *testing.T) {
+	enableCodelist255(t)
+	s := newRailTestServer(t)
+	type obj = nextstep.Object
+	e := s.engine(t.Context())
+	e.Valid = func(string, obj) bool { return true }
+	e.CommandKey = func(string, obj, obj, obj) string { return parityID }
+	for i, r := range s.manifest.NextErrors {
+		if r.When["code"] == "" {
+			continue
+		}
+		for _, tool := range strings.Split(r.When["tool"], "|") {
+			if tool == "" {
+				tool = "source.file.preview"
+			}
+			t.Run(fmt.Sprintf("%d_%s/%s", i, r.When["code"], tool), func(t *testing.T) {
+				e.Errors = []manifest.Rule{r}
+				for variant := 0; ; variant++ {
+					input, body, variants := ruleObservation(t, r, variant)
+					delete(body, "tool")
+					if strings.HasPrefix(r.When["code"], "SEM_REVIEW_BATCH_") {
+						input["analysisId"] = strings.Repeat("a", 64)
+						body["status"], body["reviewContextRef"] = 409, input["analysisId"]
+						body["revisionId"], body["validationRunId"], body["expectedRowVersion"] = parityID, parityID, 4
+						body["reviewBatchId"], body["successorBatchId"] = parityID, parityID
+						body["items"] = []any{obj{"revisionId": parityID, "rowVersion": 4, "position": 1, "itemState": "NOT_READY", "reason": "VALIDATION_NOT_CURRENT", "note": paritySecret}}
+					}
+					checkProjection255(t, e, body, func(obs obj, wait bool) obj {
+						e.WaitRead = wait
+						if obs["code"] != r.When["code"] {
+							t.Fatal(obs)
+						}
+						if obs["code"] == "SEM_REVIEW_BATCH_ITEMS_NOT_READY" {
+							item := obs["items"].([]any)[0].(obj)
+							if item["itemState"] != "NOT_READY" || fmt.Sprint(item["position"]) != "1" || item["revisionId"] != parityID || item["reason"] != "VALIDATION_NOT_CURRENT" || obs["reviewContextRef"] != input["analysisId"] || obs["reviewBatchId"] != parityID {
+								t.Fatal(obs)
+							}
+						}
+						n := e.Evaluate(manifest.Capability{ToolName: tool}, manifest.Policy{Read: tool}, input, obs, true)
+						// Fresh, unsubmitted decision keys differ on every evaluation.
+						alts, _ := n["alternatives"].([]obj)
+						for _, option := range append(alts, n) {
+							args, _ := option["arguments"].(obj)
+							if key, ok := args["commandKey"].(string); ok && key != input["commandKey"] && analysis.CanonicalUUID(key) {
+								args["commandKey"] = parityID
+							}
+						}
+						if obs["code"] == "SEM_REVIEW_BATCH_ITEMS_NOT_READY" && (len(alts) != 2 || alts[0]["tool"] != "semantic.review.prepare" || alts[1]["tool"] != "semantic.approval.request") {
+							t.Fatal(n)
+						}
+						return n
+					})
+					if variant+1 >= variants {
+						break
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestCSVPreviewRequestProfile255n(t *testing.T) {
+	enableCodelist255(t)
+	s := newRailTestServer(t)
+	c := s.tools["source.file.preview"].capability
+	for _, enabled := range []bool{false, true} {
+		t.Setenv(manifest.CodelistSetting, fmt.Sprint(enabled))
+		input := nextstep.Object{"assetId": parityID, "profileId": parityID}
+		body := nextstep.Object{"workflowState": "PROFILE_AVAILABLE", "format": "CSV", "columns": []any{nextstep.Object{"name": "sigla", "dataType": "STRING"}}}
+		n := s.engine(t.Context()).Evaluate(c, s.manifest.NextPolicies[c.NextPolicy], input, body, false)
+		if enabled && n["tool"] != "source.analysis.plan" || !enabled && (n["action"] != "BLOCKED" || n["actor"] != "OPERATOR" || n["reasonCode"] != "PLAN_COLUMN_DISCOVERY") {
+			t.Fatal(enabled, n)
+		}
+	}
+}
+
 func checkProjection255(t *testing.T, e nextstep.Engine, body nextstep.Object, step func(nextstep.Object, bool) nextstep.Object) {
 	t.Helper()
 	type obj = nextstep.Object
@@ -272,6 +348,9 @@ func checkProjection255(t *testing.T, e nextstep.Engine, body nextstep.Object, s
 				args["waitRef"] = []any{ref.Read, ref.Args}
 			}
 			raw, _ := json.Marshal([]any{n["action"], n["reasonCode"], n["tool"], n["arguments"], n["alternatives"]})
+			if body["code"] != nil {
+				raw, _ = json.Marshal(n)
+			}
 			if !enabled && !wait {
 				want = string(raw)
 			} else if string(raw) != want && !(enabled && strings.HasPrefix(want, `["CALL_TOOL","DISTINCT_VALUES_PAGE",`)) {

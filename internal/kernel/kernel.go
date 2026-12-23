@@ -958,9 +958,14 @@ func reviewBatchProblem(tool string, p *orchestration.Problem, body []byte) *mcp
 		return errorResult("OWNER_PROBLEM_INVALID", false)
 	}
 	out := map[string]any{"code": p.Code, "status": p.Status}
+	projectReviewProblem(out, body)
+	return workflowError(out)
+}
+
+func projectReviewProblem(out nextstep.Object, body []byte) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(body, &fields) != nil {
-		return workflowError(out)
+		return
 	}
 	readString := func(raw json.RawMessage) string {
 		var value string
@@ -998,7 +1003,7 @@ func reviewBatchProblem(tool string, p *orchestration.Problem, body []byte) *mcp
 	}
 	var rows []json.RawMessage
 	if json.Unmarshal(fields["items"], &rows) == nil && rows != nil && len(rows) <= 100 {
-		items := make([]map[string]any, 0, len(rows))
+		items := make([]any, 0, len(rows))
 		for _, raw := range rows {
 			var row map[string]json.RawMessage
 			if json.Unmarshal(raw, &row) != nil {
@@ -1011,12 +1016,26 @@ func reviewBatchProblem(tool string, p *orchestration.Problem, body []byte) *mcp
 			}
 			switch reason := readString(row["reason"]); reason {
 			case "ROW_VERSION_CHANGED", "VALIDATION_NOT_CURRENT", "NOT_DRAFT", "UNRESOLVED_DEPENDENCY":
-				items = append(items, map[string]any{"revisionId": id, "reason": reason, "rowVersion": n})
+				item := nextstep.Object{"revisionId": id, "reason": reason, "rowVersion": n}
+				for _, key := range []string{"position", "expectedRowVersion"} {
+					if value, ok := version(row[key]); ok {
+						item[key] = value
+					}
+				}
+				for _, key := range []string{"validationRunId", "discoveryRequestId"} {
+					if value := readString(row[key]); isID(value) {
+						item[key] = value
+					}
+				}
+				switch state := readString(row["itemState"]); state {
+				case "COLLECTED", "NOT_READY", "UNDER_REVIEW", "PUBLISHED", "CHANGES_REQUESTED", "REJECTED", "EXPIRED":
+					item["itemState"] = state
+				}
+				items = append(items, item)
 			}
 		}
 		out["items"] = items
 	}
-	return workflowError(out)
 }
 
 // Each Onboarding refusal has its own public diagnostic. Never include the

@@ -20,6 +20,16 @@ import (
 )
 
 func TestD109CredentialBoundarySDK(t *testing.T) {
+	for _, setting := range []string{"false", "true"} {
+		t.Run(setting, func(t *testing.T) {
+			enableCodelist255(t)
+			t.Setenv(manifest.CodelistSetting, setting)
+			checkCredentialBoundarySDK(t)
+		})
+	}
+}
+
+func checkCredentialBoundarySDK(t *testing.T) {
 	ctx := context.Background()
 	const read, registration, selectTool = "source.api.read", "source.api.registration.prepare", "source.api.collections.select"
 	const practice, binding = "practice-a", "gateway://sources/d109-fixture"
@@ -127,7 +137,7 @@ func TestD109CredentialBoundarySDK(t *testing.T) {
 		t.Fatal(next)
 	}
 	_, next = call(registration, railObject{"endpoint": endpoint, "commandKey": original}, true)
-	if next["reasonCode"] != "SOURCE_API_RECEIPT_REQUIRED" || next["tool"] != read {
+	if next["reasonCode"] != "SOURCE_API_RECEIPT_REQUIRED" || next["tool"] != read || next["arguments"].(railObject)["commandKey"] != original {
 		t.Fatal(next)
 	}
 	_, next = call(read, next["arguments"].(railObject), false)
