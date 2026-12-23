@@ -27,9 +27,6 @@ var reviewedConsumers = map[string]string{
 	// TestD179SeparateReviews, TestD179CollectSharedRelation.
 	"analysis.newPipeline":                    `TableDraft`,
 	"analysis.csvColumnSearch.direct":         `TableDraft`,
-	"analysis.TableDraft.PlanOffer":           `TableDraft`,
-	"analysis.CSVPipeline.assess":             `TableDraft`,
-	"analysis.TableWorkItem.assessmentTarget": `TableWork`,
 	"analysis.CSVPipeline.startColumn":        `TableDraft`,
 	"analysis.CSVTerms.partitionReview":       `TableDraft`,
 	// Mandate preflight, catalog successor and one pinned operation per
