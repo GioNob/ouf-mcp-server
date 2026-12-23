@@ -58,3 +58,30 @@ func TestCodelistCachedPlainText(t *testing.T) {
 		t.Fatal("cached text was not rebuilt")
 	}
 }
+
+func TestChat255i(t *testing.T) {
+	enableCodelist255(t)
+	s := newRailTestServer(t)
+	if len(s.tools) == 0 {
+		t.Fatal("empty registry")
+	}
+	for _, raw := range []string{
+		`{"Status":422,"Code":"INVALID_VALUE","Detail":"SECRET","mEsSaGe":"SECRET","Title":"SECRET","extra":"SECRET"}`,
+		`{"status":422,"code":"SECRET","reasonCode":"SECRET","detail":"SECRET","future":"SECRET"}`,
+		`{"items":[{"diagnostics":[{"actual":{"eRrOr":"SECRET","TITLE":"SECRET"}}],"nested":[{"MESSAGE":"SECRET","detail":"SECRET","code":"SECRET"}]}]}`,
+	} {
+		for name, tool := range s.tools {
+			r := &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: raw}}}
+			wait := &mcp.CallToolResult{StructuredContent: nextstep.Object{"observation": ownerObject(r)}}
+			projectCachedChat(wait)
+			out := s.decorate(t.Context(), tool, nextstep.Object{}, r)
+			for _, v := range []any{out.Content, out.StructuredContent, wait.Content, wait.StructuredContent} {
+				b, err := json.Marshal(v)
+				if err != nil || strings.Contains(string(b), "SECRET") {
+					t.Errorf("%s leaked", name)
+					break
+				}
+			}
+		}
+	}
+}

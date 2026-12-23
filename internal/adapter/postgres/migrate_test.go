@@ -55,7 +55,7 @@ func TestMigrationHistory(t *testing.T) {
 		// 034: proposals of a practice (voce 110).
 		"530fb3abe96f4d2fe4f978db9cf7e62341e2de0309ad447c6ff6f3e4915ed1bd",
 		// 035: safe historical batch projections.
-		"f8c27650cfd18612f61d9de8e0925e9cb5d50fec8975da158ace99fb439b8906",
+		"9319508dc2c45a56a5478a882adfc4f58a647c1686526cbafe71ac4200a378d0",
 		// 036: aggregate refusal on restart.
 		"97ec19b9c1eac88e5cd595d1262d4249a35876eeae4fe17d17e6f1e8e5247ab0",
 	}

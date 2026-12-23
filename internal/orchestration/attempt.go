@@ -629,6 +629,12 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 	control := e.Operation == Mandate || e.Operation == MandateIssue || e.Operation == MandateExpire || e.Operation == ReadOwner
 	unresolved := r.AttemptState == "UNKNOWN" || r.AttemptState == "UNRESOLVED"
 	unsent := o.Reason == CredentialWait || o.Reason == CredentialClockInvalid || o.Reason == "NOT_DISPATCHED"
+	if e.Operation == ReviewEffect && manifest.CodelistEnabled() && o.Status == 503 && err == nil && !r.Replay && r.Problem != nil && !r.Problem.exchange {
+		switch r.Problem.Code {
+		case "SOURCE_UNAVAILABLE", "RATE_LIMITED", "ADMISSION_WINDOW_BUDGET_EXHAUSTED":
+			unsent = true
+		}
+	}
 	unknown := !control && !unsent && o.Status != 429 && (invalidWindow && o.Status < 400 || unresolved || errors.Is(err, ErrIdempotencyOutcomeUnknown) ||
 		o.Reason == "OWNER_TIMEOUT" || o.Status == 408 || o.Status >= 500 || o.Code == "OWNER_OUTCOME_UNCERTAIN" ||
 		o.Code == "ANALYSIS_OWNER_OUTCOME_UNCERTAIN" || err != nil && r.AttemptID != uuid.Nil && o.Status < 400 ||

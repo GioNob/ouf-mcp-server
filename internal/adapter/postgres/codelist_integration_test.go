@@ -52,3 +52,42 @@ func TestCodelistAbstentionReplay255(t *testing.T) {
 		t.Fatal("missing aggregate on replay", err)
 	}
 }
+
+func TestMigration255i(t *testing.T) {
+	b, err := os.ReadFile("migrations/035_codelist_projection.sql")
+	if err != nil || bytes.Contains(bytes.ToLower(b), []byte("update ouf_mcp.analysis_batch_offer")) {
+		t.Fatal("migration rewrites offers", err)
+	}
+}
+
+func TestSameKey255i(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	ctx, s, sum := controlStore(t)
+	in := controlRequest(sum, uuid.NewString())
+	in.BudgetProfile, in.Owner, in.CapabilityID, in.OperationClass = "", "semantic", "ouf.semantic.propose", "COMMAND"
+	first, err := s.Reserve(ctx, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Dispatch(ctx, first.AttemptID, uuid.NewString(), time.Second, first.LockVersion); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Reconcile(ctx, first.AttemptID, orchestration.Cost{ToolCalls: 1}, orchestration.AttemptOutcome{RetryRefused: true, Code: orchestration.RetryNotExecuted}); err != nil {
+		t.Fatal(err)
+	}
+	in.AttemptID = uuid.New()
+	second, err := s.Reserve(ctx, in)
+	if err != nil || second.Replay || second.AttemptID != in.AttemptID {
+		t.Fatal(second, err)
+	}
+	if err = s.Dispatch(ctx, second.AttemptID, uuid.NewString(), time.Minute, second.LockVersion); err != nil {
+		t.Fatal(err)
+	}
+	in.AttemptID = uuid.New()
+	again, err := s.Reserve(ctx, in)
+	if err != nil || !again.Replay || again.AttemptID != second.AttemptID {
+		t.Fatal("unconfirmed dispatch", again, err)
+	}
+}

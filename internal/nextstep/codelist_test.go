@@ -28,3 +28,23 @@ func TestCodelistV16V17(t *testing.T) {
 		}
 	}
 }
+
+func TestProposalRead255i(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	m, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, _ := analysis.Find(m, "semantic.proposal.read")
+	e := signedEngine(t, Engine{Errors: m.NextErrors, Valid: func(string, Object) bool { return true }})
+	args := Object{"commandKey": "fixture"}
+	for _, status := range []int{408, 425, 502, 599} {
+		n := e.Evaluate(c, m.NextPolicies[c.NextPolicy], args, Object{"Status": status, "Code": "SOURCE_UNAVAILABLE"}, true)
+		ref := pollTarget(t, e, n)
+		if ref.Read != c.ToolName || ref.Args["commandKey"] != "fixture" || ref.NotBefore == "" {
+			t.Fatal(status, n)
+		}
+	}
+}

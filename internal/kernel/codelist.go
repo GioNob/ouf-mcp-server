@@ -9,6 +9,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -78,6 +79,7 @@ func projectChatText(result *mcp.CallToolResult) {
 	for i, content := range result.Content {
 		t, ok := content.(*mcp.TextContent)
 		if !ok || !json.Valid([]byte(t.Text)) {
+			result.Content[i] = &mcp.TextContent{Text: "{}"}
 			continue
 		}
 		var body any
@@ -246,6 +248,20 @@ func chatProjection(value any) {
 	}
 }
 
+func chatProblemCode(value any) string {
+	code, _ := value.(string)
+	switch code {
+	case "KEY_COMPLETENESS_UNIQUENESS", "VALUE_COVERAGE", "INSTANCE_CARDINALITY", "GRAPH_RECONCILIATION":
+		return code
+	case "INVALID_VALUE", "SOURCE_UNAVAILABLE", "BAD_GATEWAY", "CODELIST_ABSTAIN", "ANALYSIS_AUTHORITY_UNAVAILABLE", "SEMANTIC_RECEIPT_READ_REQUIRED", "SEMANTIC_VALUE_MAP_INVALID", "IDEMPOTENCY_KEY_REUSE", "ATTEMPT_IN_PROGRESS", "ATTEMPT_FAILED", "TOOL_SELECTION_STALL", "ADMISSION_WINDOW_BUDGET_EXHAUSTED", "SEMANTIC_READ_WINDOW_BUDGET_EXHAUSTED":
+		return code
+	}
+	if _, _, known := nextstep.ClassifyFailure(code); known || orchestration.RecordedAdoptionRefusal(code) != "" {
+		return code
+	}
+	return orchestration.SafeSourceAPIProblem(code)
+}
+
 func projectChatPage(value any, freshDetail bool) {
 	switch obj := value.(type) {
 	case []any:
@@ -253,6 +269,17 @@ func projectChatPage(value any, freshDetail bool) {
 			chatProjection(child)
 		}
 	case nextstep.Object:
+		// The generic owner problem carries only status, approved codes and clocks.
+		_, httpStatus := obj["status"].(json.Number)
+		if obj["Status"] != nil && obj["Code"] != nil || httpStatus && obj["code"] != nil {
+			for key := range obj {
+				switch key {
+				case "Status", "status", "Code", "code", "RetryAfter", "policyVersion", "retryable", "pollAfterSeconds", "retryAfterSeconds", "notBefore", "nextAttemptAt", "waitUntil", "deadline", "expiresAt", "createdAt", "startedAt", "budgetDeadline", "transportNotBefore", "next":
+				default:
+					delete(obj, key)
+				}
+			}
+		}
 		// Fragments can split a JSON value. Invalidate the page and its cursor together.
 		for key, child := range obj {
 			detail, ok := child.(nextstep.Object)
@@ -274,11 +301,18 @@ func projectChatPage(value any, freshDetail bool) {
 		}
 		for key, child := range obj {
 			switch strings.ToLower(key) {
+			case "message", "detail", "error", "title":
+				delete(obj, key)
+				continue
+			case "code", "errorcode":
+				obj[key] = chatProblemCode(child)
+				continue
 			case "diagnostics":
 				rows, _ := child.([]any)
 				safe := []any{}
 				for _, row := range rows {
 					if d := unitFields(row, "code column expected actual"); d != nil {
+						chatProjection(d)
 						safe = append(safe, d)
 					}
 				}

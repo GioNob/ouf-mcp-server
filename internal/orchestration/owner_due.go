@@ -73,9 +73,6 @@ func observationReference(key []byte, capability, class string, args []byte) (se
 		return "", "", ""
 	}
 	delete(fields, "analysisId")
-	if capability == "ouf.managed-source.onboarding.read" {
-		delete(fields, "ifObservationVersion")
-	}
 	if capability == "ouf.semantic.proposal.read" && fields["projection"] == "BATCH_V1" {
 		delete(fields, "projection")
 		delete(fields, "expectedVersion")

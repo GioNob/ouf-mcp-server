@@ -141,7 +141,11 @@ type AdmissionDecision struct {
 	LockVersion         int64
 	Replay              bool
 }
+
+const RetryNotExecuted = "RETRY_NOT_EXECUTED"
+
 type AttemptOutcome struct {
+	RetryRefused        bool
 	CodelistAbstention  []byte
 	SourceAPIRead       *SourceAPIReadBudget
 	legacyObservation   OwnerObservation
@@ -659,6 +663,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		MaxResultBytes: in.Maximum.ResultBytes, MaxRequestBytes: in.MaxRequestBytes,
 		Upload: in.Upload,
 	}, in.Timeout)
+	// Only the original typed refusal can attest non-delivery. Normalization
+	// maps even an ambiguous upstream failure to SOURCE_UNAVAILABLE.
+	originalProblem := response.Problem
 	if in.CodelistExchange {
 		response = exchangeResponse(response)
 	} else if manifest.CodelistEnabled() && (in.Owner == "semantic" || in.Owner == "onboarding") && ExchangeTransient(response.Status, nil) {
@@ -835,6 +842,19 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	if callErr == nil && in.CodelistExchange && (in.RowOperation == RowPropose || in.RowOperation == RowProject) && response.Status == 422 {
 		outcome.CodelistAbstention = aggregateReceipt(response.Body, in.Arguments)
+	}
+	if callErr == nil && permit == nil && in.OperationClass == "COMMAND" && response.Problem != nil && response.Problem.exchange {
+		if in.SourceAPIIntent != nil {
+			// AdvanceSourceAPI owns the next admission key for this intent.
+			outcome.Code = "SOURCE_UNAVAILABLE"
+		} else {
+			if !delivery.Valid() {
+				delivery = DecideAttempt(AttemptEvent{Operation: ReviewEffect, Result: Result{Observation: observation, Problem: originalProblem}})
+			}
+			if delivery.Action() == Wait && !delivery.Uncertain() {
+				outcome.RetryRefused, outcome.Code = true, RetryNotExecuted
+			}
+		}
 	}
 	if err := s.Admission.Reconcile(finishCtx, admitted.AttemptID, actual, outcome); err != nil {
 		return Result{Observation: observation, AttemptID: admitted.AttemptID}, err

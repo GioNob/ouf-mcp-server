@@ -603,11 +603,6 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 // through singleflight, so only the direct caller consumes its metadata.
 func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine, c manifest.Capability, args, obs nextstep.Object, result *mcp.CallToolResult, batch bool) (nextstep.Object, nextstep.Object, bool) {
 	if manifest.CodelistEnabled() {
-		if result.IsError && (c.ToolName == "source.file.profile" || c.ToolName == "source.file.preview") {
-			delete(obs, "message")
-			delete(obs, "detail")
-			delete(obs, "error")
-		}
 		projectChatPage(obs, freshTableDetail(result))
 	}
 	csvRead := false
@@ -789,11 +784,8 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		if message == nil {
 			message = nextstep.Object{"code": structured["code"]}
 		}
-		if manifest.CodelistEnabled() && (c.ToolName == "source.file.profile" || c.ToolName == "source.file.preview") {
-			message = structured
-		}
 		if manifest.CodelistEnabled() {
-			chatProjection(message)
+			message = structured
 		}
 		message["next"] = structured["next"]
 		if key := structured["nextCommandKey"]; key != nil {

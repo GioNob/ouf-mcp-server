@@ -16,6 +16,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.HeldProposalClaim":   `BatchStart CSVRevision`,
 	"httpclient.AuthorizationClient.Authorize": `"Retry-After"*2 RetryAfter*2 csvTokenWait`,
 	"analysis.CSVBinding.readers":              `Observed*2`,
+	"kernel.projectChatPage":                   `"notBefore" "transportNotBefore"`,
 	"kernel.restrictHistory":                   `notBefore`,
 	"orchestration.authorizationWait":          `ObserveOwner OwnerObservation*2 RetryAfter*2`,
 	"analysis.CSVRevision.proposedFields":      `CSVRevision`,
@@ -247,7 +248,7 @@ var reviewedConsumers = map[string]string{
 
 	// Admission and durable observation clocks | TestBatchWorkerPostgresPublishedRetryAfterSurvivesInterruptedCheckpoint
 	"postgres.Store.Reserve":                  `AdmissionDecision*3`,
-	"postgres.Store.reserveOnce":              `AdmissionDecision*30 Due*2 Observation*3 OwnerObservation SourceAPIReadBudget*2 not_before owner_due readDiscoveryObservation`,
+	"postgres.Store.reserveOnce":              `AdmissionDecision*31 Due*3 Observation*3 OwnerObservation SourceAPIReadBudget*2 not_before owner_due readDiscoveryObservation`,
 	"postgres.Store.Reconcile":                `AttemptOutcome Decision Due*2 NotBefore Observation Uncertain extendBatchRoutePause not_before owner_due`,
 	"postgres.latestOwnerDue":                 `owner_due*2`,
 	"postgres.ownerObservationColumns":        `owner_due`,
@@ -714,7 +715,7 @@ var reviewedConsumers = map[string]string{
 	"orchestration.OwnerDue":                   `"Retry-After"*2 "notBefore" "transportNotBefore"`,
 	"orchestration.AttemptOutcome.Observation": `AttemptOutcome Decision*2 Observation OwnerObservation`,
 	"orchestration.exchangeResponse":           `RetryAfter*4`,
-	"orchestration.Service.Call":               `AttemptOutcome*2 BindFileReview*2 DecideAttempt*2 Decision*5 Diagnosis*2 Dispatch NotBefore*3 Observation*17 ObserveOwner Reconcile*2 Reserve RetryAfter*6 SourceAPIIntent*5 SourceAPIReadBudget Uncertain`,
+	"orchestration.Service.Call":               `Action AttemptOutcome*2 BindFileReview*2 DecideAttempt*3 Decision*5 Diagnosis*2 Dispatch NotBefore*3 Observation*18 ObserveOwner Reconcile*2 Reserve RetryAfter*6 SourceAPIIntent*6 SourceAPIReadBudget Uncertain*2`,
 
 	// Independent read and admission budgets | TestSourceAPIReadScheduleIncludesAttemptDuration
 	"orchestration.SourceAPIReadBudget.Error":    `SourceAPIReadBudget`,

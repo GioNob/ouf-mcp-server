@@ -6,13 +6,19 @@ import (
 	"time"
 )
 
-func TestOnboardingObservationVersionSharesFloor(t *testing.T) {
+func TestOnboardingObservationVersionSeparatesFloors(t *testing.T) {
 	key := make([]byte, 32)
 	selector := func(id, version string) string {
 		return observationSelector(key, "ouf.managed-source.onboarding.read", "READ", []byte(`{"sourceId":"`+id+`","ifObservationVersion":"`+version+`"}`))
 	}
-	if a := selector("one", "v1"); a == "" || a != selector("one", "v2") || a == selector("two", "v1") {
-		t.Fatal("conditional reads must share one clock per practice")
+	t.Setenv("OUF_ANALYSIS_ROW_MODEL_ENABLED", "true")
+	t.Setenv("OUF_ANALYSIS_ROW_MODEL_V2_ENABLED", "true")
+	for _, enabled := range []string{"false", "true"} {
+		t.Setenv("OUF_MCP_CODELIST_V1_ENABLED", enabled)
+		want := observationHMAC(key, "ouf.managed-source.onboarding.read", map[string]any{"sourceId": "one", "ifObservationVersion": "v1"})
+		if a := selector("one", "v1"); a != want || a == selector("one", "v2") || a == selector("two", "v1") {
+			t.Fatal("conditional reads must retain the base selector", enabled)
+		}
 	}
 }
 

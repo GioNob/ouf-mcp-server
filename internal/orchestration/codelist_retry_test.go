@@ -102,3 +102,81 @@ func TestResume255(t *testing.T) {
 		}
 	}
 }
+
+func TestCredential255i(t *testing.T) {
+	for _, status := range []int{408, 425, 429, 500, 502, 503, 599} {
+		r := exchangeResponse(GatewayResponse{Status: status, CredentialWait: true})
+		if !SourceAPITransient(r.Problem) || sourceAPIReceiptUncertain(r) {
+			t.Errorf("credential %d", status)
+		}
+	}
+}
+
+func TestRefusal255i(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	in := invocation()
+	in.Owner, in.CapabilityID, in.OperationClass = "semantic", "ouf.semantic.propose", "COMMAND"
+	in.Arguments = json.RawMessage(`{"artifactType":"VALUE_MAP","commandKey":"idem"}`)
+	for _, tc := range []struct {
+		status int
+		code   string
+		retry  bool
+	}{
+		{429, "RATE_LIMITED", true}, {503, "SOURCE_UNAVAILABLE", true}, {503, "ADMISSION_WINDOW_BUDGET_EXHAUSTED", true}, {503, "", false}, {502, "SOURCE_UNAVAILABLE", false}, {422, "INVALID_VALUE", false},
+	} {
+		status := tc.status
+		a := new(replay255)
+		g := &fakeGateway{response: GatewayResponse{Status: status, Problem: &Problem{Status: status, Code: tc.code}}}
+		s := Service{Auth: &fakeAuth{true}, Gateway: g, Admission: a, FingerprintKey: make([]byte, 32)}
+		_, err := s.Call(t.Context(), in)
+		if g.calls != 1 || a.last.RetryRefused != tc.retry || a.last.RetryRefused != (a.last.Code == RetryNotExecuted) {
+			t.Errorf("%d: %s %v", status, a.last.Code, err)
+		}
+	}
+}
+
+type api255i struct {
+	replay255
+	SourceAPIIntents
+}
+
+func (a *api255i) Reserve(ctx context.Context, in AdmissionRequest) (AdmissionDecision, error) {
+	d, err := a.replay255.Reserve(ctx, in)
+	if in.SourceAPIReadKey != "" {
+		d.SourceAPIRead = &SourceAPIReadBudget{Attempts: 1, Deadline: time.Now().Add(time.Hour)}
+	}
+	return d, err
+}
+
+func (*api255i) SourceAPIIntent(context.Context, Identity, string, json.RawMessage) (SourceAPIIntent, error) {
+	return SourceAPIIntent{AdmissionKey: uuid.NewString(), Deadline: time.Now().Add(time.Hour), Generation: 1}, nil
+}
+
+func TestProjectCredential255i(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	in := invocation()
+	in.Owner, in.CapabilityID, in.OperationClass = "onboarding", "ouf.source.api.prepare", "COMMAND"
+	in.RowOperation, in.CodelistExchange, in.SourceAPIIntent = RowProject, true, new(SourceAPIIntent)
+	a := new(api255i)
+	g := &fakeGateway{response: GatewayResponse{Status: 500, CredentialWait: true}}
+	s := Service{Auth: &fakeAuth{true}, Gateway: g, Admission: a, FingerprintKey: make([]byte, 32)}
+	r, err := s.Call(t.Context(), in)
+	if err != nil || !SourceAPITransient(r.Problem) || a.last.Code != "SOURCE_UNAVAILABLE" {
+		t.Fatal("intent cannot advance", err, a.last.Code)
+	}
+	in.SourceAPIIntent = nil
+	in.OperationClass, in.CapabilityID = "READ", "ouf.source.api.read"
+	for _, op := range []RowOperation{RowRead, RowReconcile} {
+		in.RowOperation = op
+		s.Admission = new(api255i)
+		_, err = s.Call(t.Context(), in)
+		b, ok := err.(*SourceAPIReadBudget)
+		if !ok || b.Exhausted || !b.NotBefore.After(time.Now()) {
+			t.Errorf("read %d: %v", op, err)
+		}
+	}
+}
