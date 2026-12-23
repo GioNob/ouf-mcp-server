@@ -141,7 +141,7 @@ func (d TableDisposition) NeedsMeaning() bool {
 		return true
 	}
 	c := d.Preferred
-	return (d.Kind == "PUBLISHED" || d.Kind == "CANDIDATE") && c != nil && c.Verdict == "FIT" && c.Group == nil && c.Codelist == nil && !d.hasMeaning()
+	return (d.Kind == "PUBLISHED" || d.Kind == "CANDIDATE") && c != nil && c.Verdict == "FIT" && c.needsPropertyChoice() && !d.hasMeaning()
 }
 func pendingMeaning(items []TableReviewItem) bool {
 	return slices.ContainsFunc(items, func(i TableReviewItem) bool { return i.Disposition.NeedsMeaning() })
@@ -189,7 +189,7 @@ func (o *TableWorkOption) retainMeaning(v TableDisposition) {
 }
 
 func (o TableWorkOption) renewMeaning(c TableCandidate) (TableDisposition, bool) {
-	if o.Target == nil || o.Meaning == nil || o.MeaningIRI != c.TermRef || o.Publication.SemanticID != c.TermRef || c.Verdict != "FIT" || c.Group != nil || c.Codelist != nil {
+	if o.Target == nil || o.Meaning == nil || o.MeaningIRI != c.TermRef || o.Publication.SemanticID != c.TermRef || c.Verdict != "FIT" || !c.needsPropertyChoice() {
 		return TableDisposition{}, false
 	}
 	v := csvChoice(c, o.Publication, nil, *o.Meaning, o.MeaningCode, o.MeaningReason)
@@ -343,7 +343,7 @@ func (d *TableDraft) lookupMeanings(search func(csvObject) ([]csvCatalogTerm, er
 		var publication *PublishedMatch
 		incomplete := false
 		for index, c := range candidates {
-			if c.Verdict != "FIT" || c.Group != nil || c.Codelist != nil || d.Terms != nil && d.Terms.refuses(c) {
+			if c.Verdict != "FIT" || !c.needsPropertyChoice() || d.Terms != nil && d.Terms.refuses(c) {
 				continue
 			}
 			p := d.Start.CSV.OriginalProperty(c, item.Sources)

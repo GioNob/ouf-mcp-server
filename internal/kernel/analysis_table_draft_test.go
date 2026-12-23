@@ -279,6 +279,7 @@ func TestTableDraftStatusFitsWithMaximumClassRefs(t *testing.T) {
 	var full strings.Builder
 	for cursor := ""; ; {
 		result := server.readTableDetail(ctx, c, scope, id, -1, cursor)
+		projectCachedChat(result)
 		body := ownerObject(result)
 		step := result.Meta[batchNextMeta].(nextstep.Object)
 		if result.IsError {

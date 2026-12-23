@@ -277,7 +277,7 @@ type BatchEvidence struct {
 
 func (q BatchEvidenceRequest) Matches(start BatchStart, scope Scope) bool {
 	b, ok := DecodeBatchStartBinding(start.Mandate.StartBinding)
-	if b.TableMandate != (start.CSV != nil) || b.TableMandate && b.TableDiscoveryVersion != 1 ||
+	if b.TableMandate != (start.CSV != nil || start.ReaderOpening) || b.TableMandate && b.TableDiscoveryVersion != 1 ||
 		q.TableDiscoveryVersion != b.mandateVersion() || b.TableDiscoveryVersion != 0 && (b.TableDiscoveryVersion != 1 || start.TableDiscoveryVersion != 1 || b.UnitProfileRef == nil || start.Profile.unitProfileRef() == nil || *b.UnitProfileRef != *start.Profile.unitProfileRef()) || q.Action == "dispatch" && !mandateOperation(q.TableDiscoveryVersion, q.Operation) {
 		return false
 	}
@@ -390,6 +390,7 @@ func BatchArgumentsHash(raw []byte) (string, error) {
 }
 
 func (c Coordinator) issueBatchMandate(ctx context.Context, store BatchMandateStartStore, gateway BatchMandateGateway, start BatchStart, proof string) (BatchStart, error) {
+	csv := start.CSV != nil || start.ReaderOpening
 	m := start.Mandate
 	if m.Ref != "" {
 		if m.State == "ACTIVE" {
@@ -419,7 +420,7 @@ func (c Coordinator) issueBatchMandate(ctx context.Context, store BatchMandateSt
 			if gate.Action() != orchestration.Wait {
 				gate = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule})
 			}
-			if start.CSV != nil {
+			if csv {
 				return start, &CSVOpeningWait{gate}
 			}
 			return start, ErrUnavailable
@@ -431,20 +432,20 @@ func (c Coordinator) issueBatchMandate(ctx context.Context, store BatchMandateSt
 		if saveErr := store.FinishBatchMandateControl(checkpoint, job, d); saveErr != nil {
 			return start, saveErr
 		}
-		if d.Action() == orchestration.Wait && start.CSV != nil {
+		if d.Action() == orchestration.Wait && csv {
 			return start, &CSVOpeningWait{d}
 		}
 		return start, attemptFailure(d, cause)
 	}
 	end := job.deadline()
-	if gate := job.admission(time.Now, start.CSV != nil); gate.Action() == orchestration.Stop {
+	if gate := job.admission(time.Now, csv); gate.Action() == orchestration.Stop {
 		return finish(gate, nil)
 	}
 	issueEnd := job.issueDeadline()
 	in := BatchMandateIssue{m.StartRef, m.Generation, m.CommandKey, start.ID, start.Epoch, m.StartBinding, proof}
 	var view BatchMandateView
 	var err error
-	if start.CSV != nil && !time.Now().Before(issueEnd) {
+	if csv && !time.Now().Before(issueEnd) {
 		job.ReceiptOnly = true
 		call, cancel := context.WithDeadline(ctx, end)
 		view, err = job.readReceipt(call, gateway)
@@ -468,7 +469,7 @@ func (c Coordinator) issueBatchMandate(ctx context.Context, store BatchMandateSt
 			// settles the issue. A failed probe can extend, never erase, its wait.
 			var receipt BatchMandateView
 			var readErr error
-			if start.CSV != nil && m.tableVersion() == 1 {
+			if csv && m.tableVersion() == 1 {
 				if reserveErr := store.ReserveBatchMandateReceipt(call, job); reserveErr != nil {
 					return start, reserveErr
 				}

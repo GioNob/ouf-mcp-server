@@ -138,15 +138,21 @@ type TableGroupMember struct {
 }
 
 type TableCodelist struct {
-	Property        *PublishedMatch `json:"propertyPublication,omitempty"`
-	Vocabulary      *PublishedMatch `json:"vocabularyPublication,omitempty"`
-	ValueMap        *PublishedMatch `json:"valueMapPublication,omitempty"`
-	CodelistRef     string          `json:"codelistRef"`
-	ValueMapRef     string          `json:"valueMapRef"`
-	Matched         *int            `json:"matched"`
-	Unmatched       *int            `json:"unmatched"`
-	Ambiguous       *int            `json:"ambiguous"`
-	UnmatchedPolicy string          `json:"unmatchedPolicy"`
+	// Only populated on a copy for the chat response.
+	OmittedSchemes  int              `json:"omittedSchemes,omitempty"`
+	Notice          string           `json:"notice,omitempty"`
+	Schemes         []CodelistScheme `json:"schemes,omitempty"`
+	Truncated       bool             `json:"truncated,omitempty"`
+	Proposal        json.RawMessage  `json:"proposal,omitempty"`
+	Property        *PublishedMatch  `json:"propertyPublication,omitempty"`
+	Vocabulary      *PublishedMatch  `json:"vocabularyPublication,omitempty"`
+	ValueMap        *PublishedMatch  `json:"valueMapPublication,omitempty"`
+	CodelistRef     string           `json:"codelistRef"`
+	ValueMapRef     string           `json:"valueMapRef"`
+	Matched         *int             `json:"matched"`
+	Unmatched       *int             `json:"unmatched"`
+	Ambiguous       *int             `json:"ambiguous"`
+	UnmatchedPolicy string           `json:"unmatchedPolicy"`
 }
 
 func (g TableGroup) Valid(anchor int, subject string) bool {
@@ -167,7 +173,7 @@ func (g TableGroup) Valid(anchor int, subject string) bool {
 }
 
 func (c TableCodelist) Valid() bool {
-	return ValidTableReference(c.CodelistRef) && ValidTableReference(c.ValueMapRef) &&
+	return len(c.Proposal) == 0 && ValidTableReference(c.CodelistRef) && ValidTableReference(c.ValueMapRef) &&
 		c.Matched != nil && c.Unmatched != nil && c.Ambiguous != nil && *c.Matched >= 0 && *c.Unmatched >= 0 &&
 		*c.Ambiguous >= 0 && *c.Ambiguous <= *c.Unmatched && (c.UnmatchedPolicy == "KEEP_RAW" || c.UnmatchedPolicy == "BLOCK")
 }
@@ -260,7 +266,9 @@ type TableItem struct {
 }
 
 type TableDraft struct {
+	CSVPropertyRefused bool `json:"-"`
 	// Pending meanings outside Items, read under the same revision fence.
+	CSVRepeated             []CSVColumnRef    `json:"-"`
 	OtherMeanings           []TableItem       `json:"-"`
 	ReviewScope             *CSVReviewScope   `json:"-"`
 	Terms                   *CSVTerms         `json:"-"`
@@ -327,6 +335,7 @@ type TableCommand struct {
 }
 
 type TableReceipt struct {
+	Repeated                []CSVColumnRef       `json:"repeated,omitempty"`
 	AnalysisID              string               `json:"analysisId"`
 	ReviewID                string               `json:"tableReviewId"`
 	Revision                int64                `json:"revision"`

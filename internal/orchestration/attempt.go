@@ -66,6 +66,7 @@ var ErrAnalysisScope = errors.New("ANALYSIS_NOT_FOUND_OR_SCOPE_CHANGED")
 var ErrStaleBinding = errors.New("SEM_ASSESS_BINDING_STALE")
 var ErrReceiptRequired = errors.New("SEMANTIC_RECEIPT_READ_REQUIRED")
 var ErrTransportPermanent = errors.New("ANALYSIS_TRANSPORT_UNVERIFIED")
+var ErrCSVConfiguration = errors.New("CSV_SERVICE_CONFIGURATION")
 var ErrServiceCredential = errors.New("SERVICE_CREDENTIAL_REJECTED")
 var ErrCSVShape = errors.New("CSV_REQUEST_SHAPE_REJECTED")
 var ErrLocalKeyInvalid = errors.New("CSV_LOCAL_KEY_INVALID")
@@ -195,6 +196,30 @@ func DecideAttempt(e AttemptEvent) Decision {
 	}
 	if previous := e.Result.Decision; previous.Valid() {
 		e.Result.Observation = previous.Observation()
+	}
+	// Normalize historical observations too, before interpreting a malformed
+	// owner window or a status that was permanent in the legacy protocol.
+	if manifest.CodelistEnabled() {
+		switch e.Operation {
+		case ReadOwner, Propose, OpenCSV, Assess, Mandate, MandateReceipt, ReviewEffect, Adopt:
+			o := &e.Result.Observation
+			var unavailable *AuthorityUnavailable
+			if o.Status == 0 && (errors.Is(e.Err, ErrPolicyUnavailable) || errors.As(e.Err, &unavailable)) {
+				*o, _ = authorizationWait(e.Err)
+			}
+			if o.Code == "ANALYSIS_AUTHORIZATION_RESPONSE_INVALID" && o.Status == 502 {
+				o.Code, o.Reason = "ANALYSIS_AUTHORITY_UNAVAILABLE", CredentialWait
+			}
+			if ExchangeTransient(o.Status, e.Err) {
+				switch o.Reason {
+				case CredentialClockInvalid:
+					o.Reason = CredentialWait
+				case CredentialWait, "NOT_DISPATCHED", "OWNER_TIMEOUT":
+				default:
+					o.Reason = "TRANSIENT_OWNER_WAIT"
+				}
+			}
+		}
 	}
 	d := decideAttempt(e, now)
 	if d.operation == "" {
@@ -561,6 +586,9 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		op = RowPropose
 	}
 	refusal := CSVRejection(op, o.Status, o.Code)
+	if manifest.CodelistEnabled() && ExchangeTransient(o.Status, err) && (o.Reason == "TRANSIENT_OWNER_WAIT" || o.Reason == CredentialWait) {
+		refusal = nil
+	}
 	if o.Status == 409 && o.Code == ErrStaleBinding.Error() {
 		refusal = ErrStaleBinding
 	}
@@ -581,6 +609,10 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 	if refusal == nil && err == ErrCSVShape {
 		refusal = ErrCSVShape
 	}
+	if refusal == ErrCSVConfiguration && !invalidWindow && !permanent {
+		d.diagnosis = refusal
+		return wait()
+	}
 	if refusal != nil {
 		d.state, d.action, d.diagnosis = Rejected, Stop, refusal
 		if (refusal == ErrCSVShape || localRefusal(o.Code) == refusal) && e.Operation == Propose {
@@ -597,6 +629,12 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 	control := e.Operation == Mandate || e.Operation == MandateIssue || e.Operation == MandateExpire || e.Operation == ReadOwner
 	unresolved := r.AttemptState == "UNKNOWN" || r.AttemptState == "UNRESOLVED"
 	unsent := o.Reason == CredentialWait || o.Reason == CredentialClockInvalid || o.Reason == "NOT_DISPATCHED"
+	if e.Operation == ReviewEffect && manifest.CodelistEnabled() && o.Status == 503 && err == nil && !r.Replay && r.Problem != nil && !r.Problem.exchange {
+		switch r.Problem.Code {
+		case "SOURCE_UNAVAILABLE", "RATE_LIMITED", "ADMISSION_WINDOW_BUDGET_EXHAUSTED":
+			unsent = true
+		}
+	}
 	unknown := !control && !unsent && o.Status != 429 && (invalidWindow && o.Status < 400 || unresolved || errors.Is(err, ErrIdempotencyOutcomeUnknown) ||
 		o.Reason == "OWNER_TIMEOUT" || o.Status == 408 || o.Status >= 500 || o.Code == "OWNER_OUTCOME_UNCERTAIN" ||
 		o.Code == "ANALYSIS_OWNER_OUTCOME_UNCERTAIN" || err != nil && r.AttemptID != uuid.Nil && o.Status < 400 ||
@@ -684,6 +722,19 @@ func CSVRejection(op RowOperation, status int, code string) error {
 				return err
 			}
 			switch code {
+			case "CODELIST_ABSTAIN":
+				if manifest.CodelistEnabled() {
+					return ErrCSVShape
+				}
+			// RowCsvPractice.propose validates the draft, its change set,
+			// frozen columns and codelist decisions before saveRevision.
+			case "ROW_AUTHORITY_REQUIRED", "ROW_EXECUTION_PINS":
+				return ErrCSVConfiguration
+			case "CSV_NATIVE_PROPERTY", "CSV_NATIVE_READER", "CSV_CONCEPT_REQUIRES_MAP_OR_LIST",
+				"CSV_CONSTRUCTOR", "CSV_CONSTRUCTOR_INPUTS", "CSV_POINT_REQUIRES_LAT_LON", "LIST_TARGET",
+				"ACCESS_POLICY_REQUIRED", "CSV_ACCESS_LABEL_UNSUPPORTED", "ROW_DATASET", "ROW_ID", "ROW_PENDING_BASIS", "VALUE_EVIDENCE_MISSING", "LEAF_COVERAGE", "ROW_LEAF",
+				"PREVIOUS_BASIS", "RECHECK_COLLISIONS", "UNKNOWN_CHANGE", "CODELIST_PIN", "PAIR_FIELD", "CODELIST_DECISION_REQUIRED", "CODELIST_COVERAGE":
+				return ErrCSVShape
 			case "DUPLICATE_DEFAULT", "GROUP_REASON", "GROUP_MISSING", "GROUP_OVERLAP", "NO_RECORD_GROUP",
 				"RECORD_KEY", "KEY_INCOMPLETE", "KEY_UNIQUENESS_OR_MINIMALITY", "CSV_VOCABULARY_UNVERIFIED",
 				"CHANGE_NOT_REQUESTED", "RECHECK_DEPENDENCIES", "ROW_ARGUMENTS", "CSV_REQUEST_SHAPE_REJECTED":

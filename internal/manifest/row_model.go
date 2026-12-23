@@ -5,8 +5,6 @@ import (
 	"os"
 	"slices"
 	"strings"
-
-	"github.com/GioNob/ouf-mcp-server/contracts"
 )
 
 const RowModelSetting = "OUF_ANALYSIS_ROW_MODEL_ENABLED"
@@ -92,9 +90,34 @@ func enableRowModel(s *Snapshot) error {
 		case "source.analysis.plan":
 			props["discoveryKind"] = object{"const": "API_SCHEMA"}
 			props["discoveryVersion"] = object{"type": "integer", "const": 1}
+			maxFields := 5
+			if CodelistEnabled() {
+				var proposal object
+				if err := json.Unmarshal([]byte(proposalSchema), &proposal); err != nil {
+					return err
+				}
+				delete(proposal, "$id")
+				delete(proposal, "$schema")
+				props["codelistProposals"] = object{"type": "array", "minItems": 1, "maxItems": 1024, "items": proposal}
+				schema["allOf"] = append(schema["allOf"].([]any), object{"if": object{"required": []string{"codelistProposals"}}, "then": object{"required": []string{"discoveryKind", "discoveryVersion"}}})
+				// Increase only the API_SCHEMA form that carries the optional array.
+				for _, raw := range forms {
+					form := raw.(object)
+					p, _ := form["properties"].(object)
+					u, _ := p["unitProfileRef"].(object)
+					nested, _ := u["properties"].(object)
+					ref, _ := nested["unitRef"].(object)
+					if ref["const"] == "collection:0" {
+						form["maxProperties"] = 6
+						form["if"] = object{"not": object{"required": []string{"codelistProposals"}}}
+						form["then"] = object{"maxProperties": 5}
+					}
+				}
+				maxFields++
+			}
 			schema["allOf"] = append(schema["allOf"].([]any), object{
 				"if": object{"anyOf": []object{{"required": []string{"discoveryKind"}}, {"required": []string{"discoveryVersion"}}}},
-				"then": object{"required": []string{"mode", "commandKey", "unitProfileRef", "discoveryKind", "discoveryVersion"}, "maxProperties": 5,
+				"then": object{"required": []string{"mode", "commandKey", "unitProfileRef", "discoveryKind", "discoveryVersion"}, "maxProperties": maxFields,
 					"properties": object{"unitProfileRef": object{"properties": object{"unitRef": object{"const": "collection:0"}}}}},
 			})
 			c.ResultSemantics += " API_SCHEMA discoveryVersion 1 starts metadata-only row analysis."
@@ -140,7 +163,7 @@ func enableRowModel(s *Snapshot) error {
 						fields["reason"] = object{"type": "string", "minLength": 1, "maxLength": 400, "pattern": `\S`}
 					}
 				}
-				reading, err := contracts.CSVReadingDocument(CSVLocalKeyEnabled())
+				reading, err := readingDocument(CSVLocalKeyEnabled())
 				if err != nil {
 					return err
 				}

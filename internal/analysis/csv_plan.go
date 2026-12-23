@@ -78,6 +78,7 @@ type CSVRevision struct {
 	// Keep search expenditure through automatic revalidation of a prepared proposal.
 	CatalogBudgets                map[string]csvCatalogBudget `json:",omitempty"`
 	fromTableDraft                bool
+	CodelistSummaries             []CodelistSummary       `json:",omitempty"`
 	TableReviewID                 string                  `json:"-"`
 	TermHistory                   map[string]CSVTermBatch `json:",omitempty"`
 	Recoveries                    []CSVTermRecovery       `json:",omitempty"`
@@ -129,6 +130,9 @@ func (r CSVRevision) NextRevision() int64 {
 }
 
 func (r CSVRevision) CanAdvance(next CSVRevision) bool {
+	if r.State == "HELD" && next.State == CSVRefused {
+		return r.heldProposal() && Digest(r.propertyRefusal()) == Digest(next)
+	}
 	// A confirmed resume restores the stopped state and nothing else.
 	if key := r.RecoveryKey(); key != "" && len(next.Recoveries) == len(r.Recoveries)+1 {
 		session := next.Recoveries[len(r.Recoveries)]
@@ -418,14 +422,25 @@ func (b CSVBinding) csvLeaf(item TableReviewItem, f CSVField, key bool) (csvObje
 	return b.resolvedLeaf(item, d, published, f, key)
 }
 
+func (b CSVBinding) leafAccess(item TableReviewItem, deps []string) (csvObject, error) {
+	policy, label := b.Pin.AccessPolicyRef, item.AccessLabel
+	if label == "" {
+		label = "RESTRICTED"
+	}
+	leaf := csvObject{"field": item.Name, "dependsOn": deps, "dataAccessLabel": label, "accessReason": "Classificazione del profilo o restrizione cautelativa.", "evidenceRefs": []string{"file"}}
+	if policy != "" {
+		if policy != csvAccessPolicy || label != "RESTRICTED" && label != "OPEN" && label != "ANONYMOUS" {
+			return nil, ErrInvalid
+		}
+		leaf["dataAccessLabel"], leaf["accessReason"], leaf["policyRef"] = "RESTRICTED", csvRestrictedReason, policy
+	}
+	return leaf, nil
+}
+
 // resolvedLeaf receives the disposition already decided by csvLeaf, or the
 // provisional one of a dry run that precedes adoption.
 func (b CSVBinding) resolvedLeaf(item TableReviewItem, d TableDisposition, published bool, f CSVField, key bool) (csvObject, error) {
 	policy := b.Pin.AccessPolicyRef
-	label := item.AccessLabel
-	if label == "" {
-		label = "RESTRICTED"
-	}
 	if f.DependsOn == nil {
 		f.DependsOn = []string{}
 	}
@@ -462,12 +477,9 @@ func (b CSVBinding) resolvedLeaf(item TableReviewItem, d TableDisposition, publi
 	if strings.TrimSpace(f.Reason) != "" && d.ReasonCode != CSVMeaningExcluded {
 		reason = f.Reason
 	}
-	leaf := csvObject{"field": item.Name, "dependsOn": f.DependsOn, "dataAccessLabel": label, "accessReason": "Classificazione del profilo o restrizione cautelativa.", "evidenceRefs": []string{"file"}}
-	if policy != "" {
-		if policy != csvAccessPolicy || label != "RESTRICTED" && label != "OPEN" && label != "ANONYMOUS" {
-			return nil, ErrInvalid
-		}
-		leaf["dataAccessLabel"], leaf["accessReason"], leaf["policyRef"] = "RESTRICTED", csvRestrictedReason, policy
+	leaf, err := b.leafAccess(item, f.DependsOn)
+	if err != nil {
+		return nil, err
 	}
 	alternatives := []csvObject{}
 	seen := map[string]bool{}
@@ -640,7 +652,7 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			return out, ErrCSVVocabulary
 		}
 		for _, f := range r.Fields {
-			if len(f.Codelist) > 0 || f.Reader == "VALUE_MAP_V2" {
+			if !f.proposed() && (len(f.Codelist) > 0 || f.Reader == "VALUE_MAP_V2") {
 				return out, ErrCSVVocabulary
 			}
 		}
@@ -651,7 +663,7 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			return out, ErrLocalKeyInvalid
 		}
 	} else {
-		schemaInput, e := contracts.CSVReadingSchema()
+		schemaInput, e := manifest.ReadingSchema(false)
 		if err != nil || e != nil || !ValidEvidenceJSON(raw) || schemaInput.Validate(previewObject(raw)) != nil {
 			return out, ErrInvalid
 		}
@@ -712,10 +724,30 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	}
 	usedMaps := map[string]bool{}
 	leaves := make([]csvObject, len(items))
-	evidence := []csvObject{{"id": "file", "kind": "OBSERVED", "ref": b.Pin.Unit.UnitRef, "detail": b.Pin.FileHash}}
+	detail := b.Pin.FileHash
+	proofs, err := b.readers(src)
+	if err != nil {
+		return out, err
+	}
+	if b.Pin.TypedColumns != nil {
+		detail = proofs.FileHash
+	} else if b.Pin.reduced() {
+		if local {
+			return out, ErrLocalKeyInvalid
+		}
+		detail = b.Pin.ProfileHash
+	}
+	evidence := []csvObject{{"id": "file", "kind": "OBSERVED", "ref": b.Pin.Unit.UnitRef, "detail": detail}}
+	if b.Pin.TypedColumns != nil {
+		evidence = append(evidence, csvObject{"id": readerMarker, "kind": "DECLARED", "ref": readerContract, "detail": b.Pin.TypedColumns.ProofHash})
+	}
+	receipts := map[string]bool{}
 	for n, item := range items {
 		item.Disposition = item.Disposition.SafeMeanings()
 		field := r.Fields[item.Name]
+		if field.missingCodelist(item) {
+			return out, ErrCSVVocabulary
+		}
 		if field.Target != nil {
 			leaves[n], err = localLeaf(item, field, keys[item.Name])
 			if err != nil {
@@ -724,7 +756,12 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			continue
 		}
 		var leaf csvObject
-		if preview && item.Disposition.Kind != "EXCLUDE" && item.Disposition.Preferred != nil {
+		if field.proposed() {
+			if len(r.ValueMaps) != 0 {
+				return out, ErrCSVVocabulary
+			}
+			leaf, err = b.proposalLeaf(item, field, keys[item.Name], !preview)
+		} else if preview && item.Disposition.Kind != "EXCLUDE" && item.Disposition.Preferred != nil {
 			// Validate shape, graph and key before any adoption. No provisional
 			// publication or basis may escape this dry run.
 			c := *item.Disposition.Preferred
@@ -758,6 +795,20 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		if c := item.Disposition.Preferred; c != nil && leaf["action"] == "INCLUDE" && len(leaf["evidenceRefs"].([]string)) > 1 {
 			evidence = append(evidence, csvObject{"id": fmt.Sprintf("assessment-%d", n), "kind": "DECLARED", "ref": c.AssessRef, "detail": c.BindingHash})
 		}
+		if b.Pin.reduced() && (leaf["reader"] == "INTEGER_V1" || leaf["reader"] == "DATE_ISO_V1") {
+			assessment := item.Disposition.Preferred
+			if b.Pin.TypedColumns == nil {
+				return out, ErrProfile
+			}
+			if !preview {
+				proof, e := proofs.evidence(n, leaf, assessment)
+				if e != nil || receipts[assessment.AssessRef] {
+					return out, ErrProfile
+				}
+				receipts[assessment.AssessRef] = true
+				evidence = append(evidence, proof)
+			}
+		}
 		if ref, ok := leaf["valueMapRef"].(string); ok {
 			if item.Disposition.Kind != "CODELIST" || maps[ref] != item.Disposition.Preferred.Codelist.ValueMap.RevisionID {
 				return out, ErrProfile
@@ -772,10 +823,8 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if len(usedMaps) != len(maps) {
 		return out, ErrProfile
 	}
-	if local && liveCSV(b) {
-		if err = repeatedProperty(items, leaves); err != nil {
-			return out, err
-		}
+	if err = repeatedProperty(items, leaves); err != nil {
+		return out, err
 	}
 	r.Nodes, err = r.nodeEvidence(leaves, evidence)
 	if err != nil {
@@ -808,9 +857,15 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if local {
 		resolve = contracts.LocalBasisSchema
 	}
+	if b.Pin.reduced() {
+		resolve = contracts.ChatBasisSchema
+		if local {
+			resolve = contracts.ChatLocalBasisSchema
+		}
+	}
 	schema, e := resolve()
 	var obj csvObject
-	if e != nil || err != nil || !ValidEvidenceJSON(body) || json.Unmarshal(body, &obj) != nil || schema.Validate(obj) != nil {
+	if e != nil || err != nil || !ValidEvidenceJSON(body) || json.Unmarshal(body, &obj) != nil || schema.Validate(structuralBasis(obj)) != nil {
 		if local {
 			return CSVRevision{}, ErrLocalKeyInvalid
 		}
@@ -890,7 +945,8 @@ func validateCSVGraph(m RowModel) error {
 			}
 			for _, k := range keys {
 				field, ok := k.(string)
-				if !ok || fields[field].Action != "INCLUDE" {
+				reader := fields[field].Reader
+				if !ok || fields[field].Action != "INCLUDE" || manifest.CodelistEnabled() && (reader == "INTEGER_V1" || reader == "DATE_ISO_V1") {
 					return ErrProfile
 				}
 			}

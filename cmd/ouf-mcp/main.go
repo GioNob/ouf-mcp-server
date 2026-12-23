@@ -146,7 +146,11 @@ func configuredWorkload(setting, required string) (httpadapter.TokenSource, erro
 
 func serverGateway(source httpadapter.TokenSource) (*httpadapter.GatewayClient, error) {
 	g, err := httpadapter.NewGatewayWithTokenSource(os.Getenv("MCP_GATEWAY_ENDPOINT"), source)
-	if err == nil && manifest.RowModelV2Enabled() && analysis.FileUnitBatchEnabled() {
+	exchange := manifest.CodelistEnabled()
+	if err == nil && exchange {
+		err = g.EnableCodelistGateway(os.Getenv("MCP_CODELIST_GATEWAY_ENDPOINT"))
+	}
+	if err == nil && manifest.RowModelV2Enabled() && (analysis.FileUnitBatchEnabled() || exchange) {
 		endpoint, ca, cert, key := os.Getenv("MCP_GATEWAY_PRIVATE_ENDPOINT"), os.Getenv("MCP_GATEWAY_PRIVATE_CA_FILE"), os.Getenv("MCP_GATEWAY_PRIVATE_CERT_FILE"), os.Getenv("MCP_GATEWAY_PRIVATE_KEY_FILE")
 		audience := os.Getenv("MCP_CSV_GATEWAY_AUDIENCE")
 		if audience == "" {
@@ -154,7 +158,7 @@ func serverGateway(source httpadapter.TokenSource) (*httpadapter.GatewayClient, 
 		}
 		if endpoint != "" || ca != "" || cert != "" || key != "" {
 			err = g.EnableCSVPrivate(endpoint, ca, cert, key, audience)
-		} else if os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_ENDPOINT") != "" {
+		} else if exchange || os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_ENDPOINT") != "" {
 			err = g.EnableCSVPrivate(os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_ENDPOINT"), os.Getenv("MCP_ANALYSIS_BATCH_GATEWAY_CA_FILE"), os.Getenv("MCP_ANALYSIS_BATCH_WORKLOAD_CERT_FILE"), os.Getenv("MCP_ANALYSIS_BATCH_WORKLOAD_KEY_FILE"), audience)
 		}
 	}

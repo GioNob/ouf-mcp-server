@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	httpadapter "github.com/GioNob/ouf-mcp-server/internal/adapter/httpclient"
@@ -80,6 +81,16 @@ func TestCSVGatewayContext(t *testing.T) {
 	t.Setenv("MCP_GATEWAY_PRIVATE_CERT_FILE", cert)
 	t.Setenv("MCP_GATEWAY_PRIVATE_KEY_FILE", os.Getenv("MCP_ANALYSIS_BATCH_WORKLOAD_KEY_FILE"))
 	build(source)
+	t.Setenv(manifest.CodelistSetting, "true")
+	for _, endpoint := range []string{"", "http://localhost", "https://user@exchange.invalid", "https://exchange.invalid?"} {
+		t.Setenv("MCP_CODELIST_GATEWAY_ENDPOINT", endpoint)
+		if _, err := serverGateway(source); err == nil || !strings.Contains(err.Error(), "MCP_CODELIST_GATEWAY_ENDPOINT") {
+			t.Errorf("endpoint %q: %v", endpoint, err)
+		}
+	}
+	t.Setenv("MCP_CODELIST_GATEWAY_ENDPOINT", "https://exchange.invalid")
+	build(source)
+	t.Setenv(manifest.CodelistSetting, "false")
 	t.Setenv("MCP_GATEWAY_PRIVATE_ENDPOINT", "http://127.0.0.1")
 	if _, err := serverGateway(source); err == nil {
 		t.Error("accepted plaintext")

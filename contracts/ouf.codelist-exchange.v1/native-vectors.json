@@ -1,0 +1,769 @@
+{
+  "nativeApi": {
+    "publication": {
+      "activatedAt": "2026-01-15T09:00:00.000000000Z",
+      "bindingRef": "gateway://sources/synthetic",
+      "bundleId": "c6599295-18f9-5351-89b1-af222e421242",
+      "bundleVersion": "1",
+      "changeRepresentationProfile": {
+        "mode": "FULL_SNAPSHOT"
+      },
+      "checksum": "sha256:b7c3882dafa485cc73bb260835dcd8cec0555e85602f7599fd931a9d830982c5",
+      "configurationHash": "sha256:3289aeed74c84b550c15c689e1dba0586c66c2119122216890cde26a87a75408",
+      "createdFromOnboardingVersion": "10000000-0000-4000-8000-000000000001",
+      "dataAccessPolicies": [
+        {
+          "label": "OPEN",
+          "scope": "PROPERTY",
+          "target": "urn:fixture:prisma:sigla"
+        },
+        {
+          "label": "OPEN",
+          "scope": "PROPERTY",
+          "target": "urn:fixture:prisma:tono"
+        },
+        {
+          "label": "OPEN",
+          "scope": "PROPERTY",
+          "target": "urn:fixture:prisma:codiceEnte"
+        },
+        {
+          "label": "OPEN",
+          "scope": "PROPERTY",
+          "target": "urn:fixture:prisma:nomeEnte"
+        },
+        {
+          "label": "OPEN",
+          "scope": "RELATIONSHIP",
+          "target": "urn:fixture:prisma:gestitoDa"
+        }
+      ],
+      "effectiveFrom": "2026-01-15T09:00:00.000000000Z",
+      "environment": "synthetic",
+      "extensions": [
+        "ouf.codelist.v1"
+      ],
+      "extractionProfile": {
+        "profileId": "synthetic-profile",
+        "projection": {
+          "MOD": [
+            "/sigla",
+            "/tono",
+            "/codice",
+            "/nome"
+          ]
+        },
+        "runtime": {
+          "execution": {
+            "acquisitionMode": "VERTICAL_SOURCE_V1",
+            "adapterId": "vertical-source-v1",
+            "adapterProfileRef": "adapter://vertical-source/1",
+            "adapterRuntimeVersion": "1.0.0",
+            "authorityPolicyRef": "synthetic:policy",
+            "mappingRefs": [
+              "synthetic"
+            ],
+            "maxCellChars": 65536,
+            "maxColumns": 1024,
+            "maxRows": 10000,
+            "observationPolicy": "ACQUISITION_TIME",
+            "readParameters": {
+              "api": {
+                "collection": "moduli",
+                "deltaMode": "SNAPSHOT",
+                "fieldsSha256": "12257b12d49b6229ca337f46915541c1891ede10fb98d67f1ee9332221b10319",
+                "pageSize": 1,
+                "schemaVersion": "prisma-projection-1"
+              }
+            },
+            "semanticPublicationSetRef": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+            "sourceSchemaId": "prisma-gestione",
+            "sourceSchemaRef": "synthetic:schema:attesa",
+            "sourceSchemaVersion": "prisma-projection-1"
+          },
+          "readParameters": {
+            "api": {
+              "collection": "moduli",
+              "deltaMode": "SNAPSHOT",
+              "fieldsSha256": "12257b12d49b6229ca337f46915541c1891ede10fb98d67f1ee9332221b10319",
+              "pageSize": 1,
+              "schemaVersion": "prisma-projection-1"
+            }
+          },
+          "recordModel": "ONE_ITEM_ONE_SOURCE_OBJECT",
+          "udp": {
+            "materialization": {
+              "bitemporalProperties": [],
+              "checkpointInterval": 1,
+              "policyRef": "synthetic:policy",
+              "properties": [
+                {
+                  "accessLabel": "OPEN",
+                  "authorityOrder": [
+                    "prisma-gestione"
+                  ],
+                  "datatype": "http://www.w3.org/2001/XMLSchema#string",
+                  "propertyIri": "urn:fixture:prisma:sigla",
+                  "sourceField": "urn:fixture:prisma:sigla"
+                },
+                {
+                  "accessLabel": "OPEN",
+                  "authorityOrder": [
+                    "prisma-gestione"
+                  ],
+                  "datatype": "http://www.w3.org/2001/XMLSchema#string",
+                  "propertyIri": "urn:fixture:prisma:tono",
+                  "sourceField": "urn:fixture:prisma:tono"
+                },
+                {
+                  "accessLabel": "OPEN",
+                  "authorityOrder": [
+                    "prisma-gestione"
+                  ],
+                  "datatype": "http://www.w3.org/2001/XMLSchema#string",
+                  "propertyIri": "urn:fixture:prisma:codiceEnte",
+                  "sourceField": "urn:fixture:prisma:codiceEnte"
+                },
+                {
+                  "accessLabel": "OPEN",
+                  "authorityOrder": [
+                    "prisma-gestione"
+                  ],
+                  "datatype": "http://www.w3.org/2001/XMLSchema#string",
+                  "propertyIri": "urn:fixture:prisma:nomeEnte",
+                  "sourceField": "urn:fixture:prisma:nomeEnte"
+                }
+              ]
+            }
+          },
+          "unitKind": "COLLECTION",
+          "unitRef": "collection:0"
+        },
+        "selection": {
+          "apiProfileId": "a1f0ebe3-d01f-5132-9bbc-379e87f73c1c",
+          "bindingRef": "gateway://sources/synthetic",
+          "collection": "moduli",
+          "unitProfileRef": {
+            "profileId": "a1f0ebe3-d01f-5132-9bbc-379e87f73c1c",
+            "profileVersion": 1,
+            "schemaHash": "sha256:c4b727d89182c79f0f658dd94bbb9c72733c7af8c09eb25839de83548ef1e962",
+            "unitRef": "collection:0"
+          }
+        },
+        "sourceId": "prisma-gestione",
+        "sync": {
+          "bootstrap": "SNAPSHOT",
+          "clockMargin": "PT0S",
+          "deletions": "EXPLICIT",
+          "deltaModes": [
+            "SNAPSHOT"
+          ],
+          "epoch": "synthetic",
+          "fieldsSha256": "12257b12d49b6229ca337f46915541c1891ede10fb98d67f1ee9332221b10319",
+          "lookback": null,
+          "massDeletionGuard": 10,
+          "maxInFlightPages": 1,
+          "maxLateness": "PT1M",
+          "mode": "SNAPSHOT",
+          "pageSize": 1,
+          "pollInterval": "PT1H",
+          "reconcileEvery": null,
+          "retainedFrom": null,
+          "retention": "P1D",
+          "revisionFrom": "REVISION",
+          "schemaVersion": "prisma-projection-1"
+        },
+        "version": "1"
+      },
+      "extractionProfileRef": "onboarding://extraction-profiles/synthetic-profile/versions/1",
+      "objectTypes": [
+        {
+          "schemaRef": "synthetic:schema:attesa",
+          "semanticMappingRef": "onboarding://semantic-mappings/synthetic",
+          "typeCode": "MOD"
+        }
+      ],
+      "semanticMapping": {
+        "mappingId": "synthetic",
+        "propertyMappings": [
+          {
+            "sourceField": "/sigla",
+            "targetPropertyIri": "urn:fixture:prisma:sigla"
+          },
+          {
+            "sourceField": "/tono",
+            "targetPropertyIri": "urn:fixture:prisma:tono"
+          },
+          {
+            "sourceField": "/codice",
+            "targetPropertyIri": "urn:fixture:prisma:codiceEnte"
+          },
+          {
+            "sourceField": "/nome",
+            "targetPropertyIri": "urn:fixture:prisma:nomeEnte"
+          }
+        ],
+        "semanticRefs": [
+          "urn:fixture:prisma:Modulo@1.0.0",
+          "urn:fixture:prisma:sigla@1.0.0",
+          "urn:fixture:prisma:titolo@1.0.0",
+          "urn:ns:dcat:Dataset@1.0.0"
+        ],
+        "sourceType": {
+          "sourceId": "prisma-gestione",
+          "typeCode": "MOD"
+        },
+        "targetClasses": [
+          {
+            "classIri": "urn:fixture:prisma:Modulo",
+            "ontologyId": "prisma",
+            "ontologyVersion": "1"
+          }
+        ]
+      },
+      "semanticReferenceBindings": [
+        {
+          "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "revisionId": "4960894c-5e47-3f4d-8e3a-92be65adcac4",
+          "semanticId": "urn:fixture:prisma:Modulo",
+          "semanticVersion": "1.0.0"
+        },
+        {
+          "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "revisionId": "3b6e036b-8f94-3fc9-97c4-d4b816eca04b",
+          "semanticId": "urn:fixture:prisma:sigla",
+          "semanticVersion": "1.0.0"
+        },
+        {
+          "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "revisionId": "22f4bd10-0393-35e1-84cd-67bc2e8ade4b",
+          "semanticId": "urn:fixture:prisma:titolo",
+          "semanticVersion": "1.0.0"
+        },
+        {
+          "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "revisionId": "bd16628b-9034-322e-abe5-5f485c30a4bb",
+          "semanticId": "urn:ns:dcat:Dataset",
+          "semanticVersion": "1.0.0"
+        }
+      ],
+      "semanticRefs": [
+        "urn:fixture:prisma:Modulo@1.0.0",
+        "urn:fixture:prisma:sigla@1.0.0",
+        "urn:fixture:prisma:titolo@1.0.0",
+        "urn:ns:dcat:Dataset@1.0.0"
+      ],
+      "source": {
+        "acquisitionMode": "PULL",
+        "sourceId": "prisma-gestione",
+        "sourceKind": "EXTERNAL_API"
+      },
+      "sourceObjectIdentityPolicy": {
+        "sourceFields": [
+          "id"
+        ]
+      },
+      "status": "ACTIVE",
+      "syncProfile": {
+        "bootstrap": "FULL_SNAPSHOT",
+        "incremental": "SNAPSHOT_DIFF",
+        "operationalPolicy": {
+          "incidentDedupWindowSeconds": 3600,
+          "maxRetryAttempts": 100,
+          "maxRetryElapsedSeconds": 86400,
+          "misfireToleranceSeconds": 60,
+          "operationalRetentionDays": 30,
+          "operationalVisibilityClass": "TENANT_OPERATIONAL",
+          "sourceTimeoutSeconds": 20,
+          "timeZone": "Europe/Rome"
+        },
+        "pageSize": 1,
+        "pollInterval": "PT1H",
+        "retryBackoffSeconds": 5
+      }
+    },
+    "accept": [
+      {
+        "/syncProfile/retryBackoffSeconds": 1
+      },
+      {
+        "/syncProfile/retryBackoffSeconds": 86400
+      },
+      {
+        "/syncProfile/operationalPolicy/maxRetryAttempts": 0
+      },
+      {
+        "/extractionProfile/sync/reconcileEvery": "P1D",
+        "/extractionProfile/sync/retainedFrom": "2026-01-01T00:00:00Z"
+      },
+      {
+        "/extractionProfile/sync/mode": "WATERMARK",
+        "/extractionProfile/sync/lookback": "PT2M",
+        "/extractionProfile/sync/deltaModes": [
+          "WATERMARK",
+          "SNAPSHOT"
+        ],
+        "/extractionProfile/runtime/readParameters/api/deltaMode": "WATERMARK",
+        "/extractionProfile/runtime/execution/readParameters/api/deltaMode": "WATERMARK",
+        "/syncProfile/incremental": "LAST_MODIFIED"
+      }
+    ],
+    "reject": [
+      {
+        "path": "/sourceObjectIdentityPolicy"
+      },
+      {
+        "path": "/sourceObjectIdentityPolicy/sourceFields",
+        "set": []
+      },
+      {
+        "path": "/semanticReferenceBindings"
+      },
+      {
+        "path": "/semanticReferenceBindings",
+        "set": []
+      },
+      {
+        "path": "/semanticReferenceBindings/0/revisionId",
+        "set": "bad"
+      },
+      {
+        "path": "/semanticReferenceBindings/0/unknown",
+        "set": true
+      },
+      {
+        "path": "/dataAccessPolicies",
+        "set": []
+      },
+      {
+        "path": "/semanticMapping/propertyMappings",
+        "set": []
+      },
+      {
+        "path": "/extractionProfile/runtime/execution/mappingRefs",
+        "set": []
+      },
+      {
+        "path": "/extractionProfile/runtime/execution/maxRows",
+        "set": 0
+      },
+      {
+        "path": "/extractionProfile/runtime/unknown",
+        "set": true
+      },
+      {
+        "path": "/unknown",
+        "set": true
+      },
+      {
+        "path": "/syncProfile/retryBackoffSeconds"
+      },
+      {
+        "path": "/syncProfile/retryBackoffSeconds",
+        "set": [
+          5,
+          15
+        ]
+      },
+      {
+        "path": "/syncProfile/retryBackoffSeconds",
+        "set": 0
+      },
+      {
+        "path": "/syncProfile/retryBackoffSeconds",
+        "set": 86401
+      },
+      {
+        "path": "/syncProfile/retryBackoffSeconds",
+        "set": "5"
+      },
+      {
+        "path": "/syncProfile/retryBackoffSeconds",
+        "set": 1.5
+      },
+      {
+        "path": "/syncProfile/operationalPolicy/sourceTimeoutSeconds",
+        "set": 301
+      },
+      {
+        "path": "/syncProfile/operationalPolicy/maxRetryAttempts",
+        "set": 101
+      },
+      {
+        "path": "/syncProfile/operationalPolicy/operationalRetentionDays",
+        "set": 29
+      },
+      {
+        "path": "/syncProfile/operationalPolicy/maxRetryElapsedSeconds",
+        "set": 86401
+      },
+      {
+        "path": "/syncProfile/operationalPolicy/misfireToleranceSeconds",
+        "set": 0
+      },
+      {
+        "path": "/syncProfile/operationalPolicy/incidentDedupWindowSeconds",
+        "set": 0
+      },
+      {
+        "path": "/syncProfile/operationalPolicy/operationalVisibilityClass",
+        "set": "UNKNOWN"
+      },
+      {
+        "path": "/extractionProfile/sync/maxLateness"
+      },
+      {
+        "path": "/extractionProfile/sync/massDeletionGuard",
+        "set": 101
+      },
+      {
+        "path": "/extractionProfile/sync/maxInFlightPages",
+        "set": 17
+      },
+      {
+        "path": "/extractionProfile/sync/pageSize",
+        "set": 1001
+      },
+      {
+        "path": "/extractionProfile/sync/lookback",
+        "set": "PT1M"
+      },
+      {
+        "path": "/extractionProfile/sync/fieldsSha256",
+        "set": "bad"
+      },
+      {
+        "path": "/extractionProfile/runtime/execution/readParameters/api/pageSize",
+        "set": 0
+      },
+      {
+        "path": "/bindingRef",
+        "set": "http://example.invalid"
+      },
+      {
+        "path": "/sourceObjectIdentityPolicy/sourceFields",
+        "set": [
+          "$managedRowOrdinal"
+        ]
+      },
+      {
+        "path": "/extractionProfile/sync/maxLateness",
+        "set": null
+      },
+      {
+        "path": "/extractionProfile/sync/retention",
+        "set": "bad"
+      },
+      {
+        "path": "/semanticMapping/targetClasses/0/ontologyId"
+      },
+      {
+        "path": "/syncProfile/operationalPolicy/operationalRetentionDays",
+        "set": 3651
+      }
+    ]
+  },
+  "nativeCsv": {
+    "publication": {
+      "activatedAt": "2026-01-15T09:00:00.000000000Z",
+      "bundleId": "10000000-0000-4000-8000-000000000001",
+      "bundleVersion": "1",
+      "changeRepresentationProfile": {
+        "mode": "FULL_SNAPSHOT"
+      },
+      "checksum": "sha256:e5f749f3354d3a7d2dfb6f948054308d0542c43f49aa3482d7d679529b2718c1",
+      "configurationHash": "sha256:e29ec69900a674777dcb3432f8103092a147edbf3503d340ac8ead54625b8ca7",
+      "createdFromOnboardingVersion": "10000000-0000-4000-8000-000000000001",
+      "dataAccessPolicies": [
+        {
+          "label": "OPEN",
+          "scope": "PROPERTY",
+          "target": "urn:fixture:prisma:sigla"
+        },
+        {
+          "label": "OPEN",
+          "scope": "PROPERTY",
+          "target": "urn:fixture:prisma:titolo"
+        }
+      ],
+      "effectiveFrom": "2026-01-15T09:00:00.000000000Z",
+      "environment": "test",
+      "extensions": [
+        "ouf.codelist.v1"
+      ],
+      "extractionProfile": {
+        "profileId": "10000000-0000-4000-8000-000000000001",
+        "projection": {
+          "CSV_29779D5C0E08108B": [
+            "sigla",
+            "titolo"
+          ]
+        },
+        "runtime": {
+          "contentHash": "sha256:c262c17aeb666a0628bf30b1b81d3256038c10574009357ea6abcb943452c370",
+          "csvDelimiter": ";",
+          "execution": {
+            "acquisitionMode": "INTERNAL_MANAGED_CSV",
+            "adapterId": "managed-tabular-v1",
+            "adapterProfileRef": "adapter://managed-tabular/1",
+            "adapterRuntimeVersion": "1.0.0",
+            "authorityPolicyRef": "policy:fixture",
+            "expectedSize": 29,
+            "mappingRefs": [
+              "10000000-0000-4000-8000-000000000001"
+            ],
+            "maxCellChars": 1000000,
+            "maxColumns": 1024,
+            "maxRows": 10000,
+            "observationPolicy": "ACQUISITION_TIME",
+            "semanticPublicationSetRef": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+            "sourceSchemaId": "prisma-csv",
+            "sourceSchemaRef": "onboarding://sources/prisma-csv/schemas/CSV_29779D5C0E08108B",
+            "sourceSchemaVersion": "prisma-projection-1"
+          },
+          "stagingRef": "staging://fixture/approved",
+          "udp": {
+            "materialization": {
+              "bitemporalProperties": [],
+              "checkpointInterval": 100,
+              "policyRef": "policy:fixture",
+              "properties": [
+                {
+                  "accessLabel": "OPEN",
+                  "authorityOrder": [
+                    "prisma-csv"
+                  ],
+                  "datatype": "http://www.w3.org/2001/XMLSchema#string",
+                  "propertyIri": "urn:fixture:prisma:sigla",
+                  "sourceField": "urn:fixture:prisma:sigla"
+                },
+                {
+                  "accessLabel": "OPEN",
+                  "authorityOrder": [
+                    "prisma-csv"
+                  ],
+                  "datatype": "http://www.w3.org/2001/XMLSchema#anyURI",
+                  "propertyIri": "urn:fixture:prisma:titolo",
+                  "sourceField": "urn:fixture:prisma:titolo"
+                }
+              ]
+            },
+            "resolution": {
+              "canonicalKeyProperty": "urn:fixture:prisma:sigla",
+              "canonicalType": "urn:fixture:prisma:Modulo",
+              "matchProperty": "urn:fixture:prisma:sigla",
+              "policyRef": "policy:fixture",
+              "strategyId": "SOURCE",
+              "strategyVersion": "1"
+            }
+          }
+        },
+        "selection": {
+          "unitProfileRef": {
+            "profileId": "618219ff-8a6f-5e44-bb7b-495d40297959",
+            "profileVersion": 1,
+            "schemaHash": "sha256:d2661e842880c0189eba486270263f5c3c6e30a76c9c22a40fb315ee10d30439",
+            "unitRef": "table:0"
+          }
+        },
+        "version": "1"
+      },
+      "extractionProfileRef": "onboarding://extraction-profiles/10000000-0000-4000-8000-000000000001/versions/1",
+      "objectTypes": [
+        {
+          "schemaRef": "onboarding://sources/prisma-csv/schemas/CSV_29779D5C0E08108B",
+          "semanticMappingRef": "onboarding://semantic-mappings/10000000-0000-4000-8000-000000000001",
+          "typeCode": "CSV_29779D5C0E08108B"
+        }
+      ],
+      "semanticMapping": {
+        "mappingId": "10000000-0000-4000-8000-000000000001",
+        "propertyMappings": [
+          {
+            "sourceField": "sigla",
+            "targetPropertyIri": "urn:fixture:prisma:sigla",
+            "transform": "IDENTITY"
+          },
+          {
+            "sourceField": "titolo",
+            "targetPropertyIri": "urn:fixture:prisma:titolo",
+            "transform": "VALUE_MAP_V2",
+            "valueMapRef": "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1"
+          }
+        ],
+        "semanticRefs": [
+          "urn:fixture:prisma:Modulo@1.0.0",
+          "urn:fixture:prisma:sigla@1.0.0",
+          "urn:fixture:prisma:titolo@1.0.0",
+          "urn:ns:dcat:Dataset@1.0.0",
+          "urn:ouf:test:map@1.0.0"
+        ],
+        "sourceType": {
+          "sourceId": "prisma-csv",
+          "typeCode": "CSV_29779D5C0E08108B"
+        },
+        "targetClasses": [
+          {
+            "classIri": "urn:fixture:prisma:Modulo"
+          },
+          {
+            "classIri": "urn:ns:dcat:Dataset"
+          }
+        ]
+      },
+      "semanticReferenceBindings": [
+        {
+          "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "revisionId": "4960894c-5e47-3f4d-8e3a-92be65adcac4",
+          "semanticId": "urn:fixture:prisma:Modulo",
+          "semanticVersion": "1.0.0"
+        },
+        {
+          "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "revisionId": "3b6e036b-8f94-3fc9-97c4-d4b816eca04b",
+          "semanticId": "urn:fixture:prisma:sigla",
+          "semanticVersion": "1.0.0"
+        },
+        {
+          "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "revisionId": "22f4bd10-0393-35e1-84cd-67bc2e8ade4b",
+          "semanticId": "urn:fixture:prisma:titolo",
+          "semanticVersion": "1.0.0"
+        },
+        {
+          "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "revisionId": "bd16628b-9034-322e-abe5-5f485c30a4bb",
+          "semanticId": "urn:ns:dcat:Dataset",
+          "semanticVersion": "1.0.0"
+        },
+        {
+          "definition": {
+            "indexHash": "sha256:9ccc63c503573a53770d7fb52a15f3ca56fe95e3d4d5909d7252c689db26c12d",
+            "indexRef": "urn:ouf:test:index",
+            "kind": "INDEX_REF",
+            "targetVocabulary": "urn:ouf:test:s@6c17967c-8b18-5c63-beb0-1f7064735cb1"
+          },
+          "definitionSha256": "e4b35fb0dad2ec0ee27c97e031b678d3d9de2462bb6adafe512f599f691f678d",
+          "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "revisionId": "00000000-0000-4000-8000-000000000002",
+          "semanticId": "urn:ouf:test:map",
+          "semanticVersion": "1.0.0",
+          "targetVocabulary": "urn:ouf:test:s@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "valueMapRef": "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1"
+        }
+      ],
+      "semanticRefs": [
+        "urn:fixture:prisma:Modulo@1.0.0",
+        "urn:fixture:prisma:sigla@1.0.0",
+        "urn:fixture:prisma:titolo@1.0.0",
+        "urn:ns:dcat:Dataset@1.0.0",
+        "urn:ouf:test:map@1.0.0"
+      ],
+      "source": {
+        "acquisitionMode": "MANAGED",
+        "sourceId": "prisma-csv",
+        "sourceKind": "INTERNAL_MANAGED"
+      },
+      "sourceObjectIdentityPolicy": {
+        "sourceFields": [
+          "$managedRowOrdinal"
+        ]
+      },
+      "status": "ACTIVE",
+      "syncProfile": {}
+    },
+    "accept": [
+      {
+        "/extractionProfile/runtime/csvDelimiter": ","
+      }
+    ],
+    "reject": [
+      {
+        "path": "/sourceObjectIdentityPolicy"
+      },
+      {
+        "path": "/sourceObjectIdentityPolicy/sourceFields",
+        "set": []
+      },
+      {
+        "path": "/semanticReferenceBindings"
+      },
+      {
+        "path": "/semanticReferenceBindings",
+        "set": []
+      },
+      {
+        "path": "/semanticReferenceBindings/0/revisionId",
+        "set": "bad"
+      },
+      {
+        "path": "/semanticReferenceBindings/0/unknown",
+        "set": true
+      },
+      {
+        "path": "/dataAccessPolicies",
+        "set": []
+      },
+      {
+        "path": "/semanticMapping/propertyMappings",
+        "set": []
+      },
+      {
+        "path": "/extractionProfile/runtime/execution/mappingRefs",
+        "set": []
+      },
+      {
+        "path": "/extractionProfile/runtime/execution/maxRows",
+        "set": 0
+      },
+      {
+        "path": "/extractionProfile/runtime/unknown",
+        "set": true
+      },
+      {
+        "path": "/unknown",
+        "set": true
+      },
+      {
+        "path": "/extractionProfile/runtime/csvDelimiter",
+        "set": "|"
+      },
+      {
+        "path": "/extractionProfile/runtime/execution/expectedSize",
+        "set": 10485761
+      },
+      {
+        "path": "/extractionProfile/runtime/execution/maxCellChars",
+        "set": 1000001
+      },
+      {
+        "path": "/extractionProfile/runtime/execution/maxColumns",
+        "set": 1025
+      },
+      {
+        "path": "/extractionProfile/runtime/execution/adapterId",
+        "set": "vertical-source-v1"
+      },
+      {
+        "path": "/semanticReferenceBindings/4/definitionSha256"
+      },
+      {
+        "path": "/semanticReferenceBindings/4/definition/unknown",
+        "set": true
+      },
+      {
+        "path": "/semanticMapping/propertyMappings/0/transform"
+      },
+      {
+        "path": "/sourceObjectIdentityPolicy/sourceFields",
+        "set": [
+          "id"
+        ]
+      },
+      {
+        "path": "/syncProfile/retryBackoffSeconds",
+        "set": 5
+      }
+    ]
+  }
+}

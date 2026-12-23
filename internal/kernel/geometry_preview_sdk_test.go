@@ -33,6 +33,7 @@ func (g *geometryPreviewGateway) Execute(_ context.Context, req orchestration.Ga
 }
 
 func TestGeoPackageGeometrySDKSubjectAndValidation(t *testing.T) {
+	enableCodelist255(t)
 	gateway := &geometryPreviewGateway{t: t}
 	service := &orchestration.Service{Auth: mandateTestAuth{analysisSDKAuth{}}, Admission: &analysisSDKStore{},
 		Gateway: gateway, RequireDelegation: true, FingerprintKey: make([]byte, 32)}
@@ -76,8 +77,7 @@ func TestGeoPackageGeometrySDKSubjectAndValidation(t *testing.T) {
 				t.Fatal(out)
 			}
 			body := ownerObject(out)
-			samples, ok := body["samples"].([]any)
-			if !ok || (len(samples) == 1) != (subject == "user-a") {
+			if body["samples"] != nil {
 				t.Fatal("campioni inattesi", body)
 			}
 		})

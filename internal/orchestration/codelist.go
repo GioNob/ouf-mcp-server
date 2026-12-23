@@ -1,0 +1,74 @@
+package orchestration
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"syscall"
+)
+
+// ExchangeTransient is the private exchange profile, shared by HTTP,
+// admission, historical observations and mandated Semantic dispatches.
+// It classifies availability only. DecideAttempt still owns delivery,
+// reconciliation, leases and finite retry budgets.
+func ExchangeTransient(status int, err error) bool {
+	if errors.Is(err, ErrTransportPermanent) || errors.Is(err, context.Canceled) || errors.Is(err, ErrServiceCredential) {
+		return false
+	}
+	if status != 0 {
+		return status == http.StatusRequestTimeout || status == http.StatusTooEarly || status == http.StatusTooManyRequests || status >= 500 && status < 600
+	}
+	var timeout net.Error
+	var unavailable *AuthorityUnavailable
+	return errors.Is(err, ErrPolicyUnavailable) || errors.As(err, &unavailable) || errors.Is(err, ErrIdempotencyOutcomeUnknown) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() ||
+		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.EPIPE)
+}
+
+var ErrPolicyUnavailable = errors.New("authorization policy bundle unavailable")
+
+func pendingRowProblem() *Problem {
+	return &Problem{Status: http.StatusServiceUnavailable, Code: "SOURCE_UNAVAILABLE"}
+}
+func pendingRowReceipt(args, body []byte) bool {
+	var q struct{ RequestHash string }
+	var r map[string]string
+	return json.Unmarshal(args, &q) == nil && q.RequestHash != "" && json.Unmarshal(body, &r) == nil && len(r) == 2 && r["requestHash"] == q.RequestHash && r["status"] == "PENDING"
+}
+
+// D-174 normalizes only the private exchange. Owner prose and body clocks
+// cannot turn a temporary outage into a permanent rejection.
+func exchangeResponse(r GatewayResponse) GatewayResponse {
+	if r.Status == 0 && r.Problem != nil {
+		r.Status = r.Problem.Status
+	}
+	if ExchangeTransient(r.Status, nil) {
+		delay := r.RetryAfter
+		if delay == "" && r.Problem != nil {
+			delay = r.Problem.RetryAfter
+		}
+		if seconds, err := strconv.ParseUint(delay, 10, 63); err != nil || seconds == 0 || seconds > uint64((1<<63-1)/1000000000) {
+			if _, dateErr := http.ParseTime(delay); dateErr != nil {
+				delay = ""
+			}
+		}
+		r.Body = nil
+		code := "SOURCE_UNAVAILABLE"
+		if r.CredentialWait {
+			code = "ANALYSIS_AUTHORITY_UNAVAILABLE"
+		}
+		r.Problem = &Problem{exchange: true, Status: r.Status, Code: code, RetryAfter: delay}
+		r.RetryAfter = delay
+	} else if r.Status == 422 {
+		r.Problem = &Problem{Status: 422, Code: "CODELIST_ABSTAIN"}
+	} else if r.Status >= 200 && r.Status < 300 && r.Status != 200 {
+		r.Body = nil
+		r.Problem = &Problem{Status: 400, Code: "CSV_REQUEST_SHAPE_REJECTED"}
+		r.Status = 400
+	}
+	return r
+}

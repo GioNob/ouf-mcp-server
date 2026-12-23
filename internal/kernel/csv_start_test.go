@@ -30,6 +30,7 @@ import (
 )
 
 type csvStore struct {
+	delayRead      string
 	delayStatus    bool
 	searchHit      *analysis.PublishedMatch
 	mandateErr     error
@@ -56,6 +57,10 @@ func (s *csvStore) SaveBatchPreviewPage(_ context.Context, _ analysis.Scope, _, 
 	return nil
 }
 func (s *csvStore) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
+	if s.delayRead != "" && in.CapabilityID == s.delayRead {
+		s.delayRead = ""
+		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "TOOL_SELECTION_STALL", "EQUIVALENT_ATTEMPTS", time.Now(), time.Now().Add(time.Second))
+	}
 	if in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" {
 		s.proposalID = in.AttemptID
 	}
@@ -1686,6 +1691,19 @@ func testInteractivePreflight(t *testing.T, ctx context.Context, i orchestration
 			t.Fatal(err)
 		}
 		server.tools[preview.ToolName] = registeredTool{capability: preview, input: input}
+		t.Run("projection255l", func(t *testing.T) {
+			type obj = nextstep.Object
+			p := store.start.Profile
+			item := obj{"assetId": p.AssetID, "profileId": p.ProfileID, "sourceId": store.start.CSV.Pin.SourceID}
+			page := obj{"items": []any{item}, "hasMore": true, "nextAfterAssetId": p.AssetID}
+			checkProjection255(t, server.engine(ctx), page, func(obs obj, wait bool) obj {
+				next := server.csvResume(ctx, obj{"view": "ASSETS"}, obs, nil)
+				if next["action"] != "CALL_TOOL" || next["tool"] != preview.ToolName {
+					t.Fatalf("inventory: %v", next)
+				}
+				return next
+			})
+		})
 		call := analysis.WithBatchMandateGateway(ctx, &pausedMandate{})
 		floor := time.Now().Add(time.Minute)
 		item := map[string]any{"assetId": store.start.Profile.AssetID}
@@ -1699,8 +1717,11 @@ func testInteractivePreflight(t *testing.T, ctx context.Context, i orchestration
 		call := analysis.WithBatchMandateGateway(ctx, &pausedMandate{})
 		floor := time.Now().Add(time.Minute)
 		c := analysis.Coordinator{Service: &service, Store: store, Manifest: snapshot}
-		result := server.csvStation(call, c, i, store.draft.Start, nil, nil)
-		checkAttemptWait(t, call, server, result.Meta[batchNextMeta], floor, read.ToolName)
+		checkProjection255(t, server.engine(call), nextstep.Object{"analysisId": store.draft.Start.ID, "view": "ROW_MODEL", "offset": 0}, func(input nextstep.Object, wait bool) nextstep.Object {
+			result := server.csvStation(call, c, i, store.draft.Start, nil, input)
+			checkAttemptWait(t, call, server, result.Meta[batchNextMeta], floor, read.ToolName)
+			return result.Meta[batchNextMeta].(nextstep.Object)
+		})
 	})
 	gateway := service.Gateway
 	for _, saved := range []bool{false, true} {

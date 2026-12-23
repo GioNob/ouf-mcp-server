@@ -156,6 +156,9 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 		return s.tableMCPError(ctx, id, analysis.ErrCursor)
 	}
 	engine := s.engine(ctx)
+	if err := rev.ValidateSummaries(start.CSV); err != nil {
+		return s.tableMCPError(ctx, id, err)
+	}
 	station, next := engine.CSVNext(id, start.CSV.Pin, rev, rev.Deadline(start))
 	data := nextstep.Object{"modelId": start.CSV.ModelID, "batchId": id, "status": rev.State, "version": rev.OwnerVersion, "sourceId": start.CSV.Pin.SourceID, "practiceRef": start.CSV.Pin.PracticeRef}
 	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": station, "revisionScope": rev.RevisionScope(), "revision": rev.Revision, "basisHash": rev.BasisHash, "data": data}
@@ -173,7 +176,13 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 	}
 	// Never return the source, histogram or private verification document.
 	items := []any{}
+	for _, summary := range rev.CodelistSummaries {
+		items = append(items, summary)
+	}
 	for _, f := range rev.Feedback {
+		if manifest.CodelistEnabled() {
+			f.Comment = "Quale modifica richiede questa parte della proposta?"
+		}
 		items = append(items, f)
 	}
 	for _, code := range rev.Reasons {

@@ -8,6 +8,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -30,6 +32,7 @@ type registeredTool struct {
 	forms      []string
 	limit      int
 	run        rawTool
+	invoke     rawTool
 }
 
 type workflowServer struct {
@@ -115,6 +118,11 @@ func (s *workflowServer) valid(name string, args nextstep.Object) bool {
 	if !ok || args == nil {
 		return false
 	}
+	if manifest.CodelistEnabled() && t.capability.OperationClass == "COMMAND" && len(args) == 1 {
+		if id, ok := args["resumeRef"].(string); ok {
+			return len(id) == 26 || len(id) >= 32 && len(id) <= 1024
+		}
+	}
 	// Validate JSON values, including nested typed slices built by the planner.
 	raw, err := json.Marshal(args)
 	var v map[string]any
@@ -177,7 +185,19 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			break
 		}
 	}
-	compiled := s.toolInputs.compile(tool.InputSchema.(*jsonschema.Schema))
+	// Keep the owner manifest pinned, but retire value-bearing input
+	// forms from both tools/list and the validator used for next.
+	schema := tool.InputSchema.(*jsonschema.Schema)
+	if manifest.CodelistEnabled() && (name == "source.file.preview" || name == "semantic.discovery.request") {
+		public := *schema
+		public.Properties = maps.Clone(schema.Properties)
+		delete(public.Properties, "distinctValuesCursor")
+		delete(public.Properties, "sampleValues")
+		public.OneOf = slices.DeleteFunc(slices.Clone(schema.OneOf), func(branch *jsonschema.Schema) bool { return slices.Contains(branch.Required, "distinctValuesCursor") })
+		tool.InputSchema = &public
+		schema = &public
+	}
+	compiled := s.toolInputs.compile(schema)
 	var budget struct{ HardMaxResultBytes int }
 	if json.Unmarshal(c.BaseCostEnvelope, &budget) != nil || budget.HardMaxResultBytes < 1024 {
 		panic("missing result budget: " + name)
@@ -198,9 +218,15 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		// The predecessor Gateway route uses the upload envelope. Its bound handoff operation is read-only.
 		c.OperationClass = "READ"
 	}
-	t := registeredTool{c, compiled.input, compiled.decision, compiled.forms, budget.HardMaxResultBytes, run}
-	s.tools[name] = t
-	s.Server.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	privateCommands := manifest.CodelistEnabled() && c.OperationClass == "COMMAND"
+	if privateCommands {
+		closed := &jsonschema.Schema{Not: &jsonschema.Schema{}}
+		resume := &jsonschema.Schema{Type: "object", Required: []string{"resumeRef"}, AdditionalProperties: closed,
+			Properties: map[string]*jsonschema.Schema{"resumeRef": {Type: "string", Pattern: "^([A-Z2-7]{26}|[A-Za-z0-9_-]{32,1024})$"}}}
+		tool.InputSchema = &jsonschema.Schema{Type: "object", Defs: schema.Defs, AnyOf: []*jsonschema.Schema{schema, resume}}
+	}
+	t := registeredTool{c, compiled.input, compiled.decision, compiled.forms, budget.HardMaxResultBytes, run, nil}
+	t.invoke = func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		var args map[string]any
 		var result *mcp.CallToolResult
 		var finish func(context.Context, int, int, bool) error
@@ -208,10 +234,43 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		if len(req.Params.Arguments) == 0 {
 			req.Params.Arguments = json.RawMessage("{}")
 		}
+		if privateCommands {
+			var envelope map[string]json.RawMessage
+			if json.Unmarshal(req.Params.Arguments, &envelope) == nil && envelope["resumeRef"] != nil {
+				var id string
+				if len(envelope) != 1 || json.Unmarshal(envelope["resumeRef"], &id) != nil || !validJCSInput(req.Params.Arguments) {
+					return s.validateNext(name, s.decorate(ctx, t, nil, errorResult("INVALID_TOOL_ARGUMENTS", false))), nil
+				}
+				ref, err := s.waits.signer.ClaimCommand(id, name, waitBinding(ctx))
+				if len(id) == 26 {
+					// Legacy opaque IDs carry no selector. They can only
+					// name the original tool, never authorize dispatch.
+					ref.Read, err = name, nextstep.ErrPrivateInput
+				}
+				if err == nextstep.ErrPrivateInput {
+					return s.validateNext(name, workflowError(nextstep.Object{"code": "PRIVATE_INPUT_REQUIRED", "next": ref.RecoverPrivate(s.engine(ctx))})), nil
+				}
+				if err != nil {
+					return s.validateNext(name, s.decorate(ctx, t, nil, errorResult("WAIT_REFERENCE_INVALID", false))), nil
+				}
+				// Original input still traverses schema, authorization and admission.
+				request, params := *req, *req.Params
+				params.Arguments, _ = json.Marshal(ref.Args)
+				if class, _, _ := nextstep.ClassifyFailure(ref.Reason); class == nextstep.FailureRetry {
+					ctx = context.WithValue(ctx, retryAttemptKey{}, ref.Attempt+1)
+					if end, err := time.Parse(time.RFC3339Nano, ref.Deadline); err == nil {
+						ctx = context.WithValue(ctx, retryDeadlineKey{}, end)
+					}
+				}
+				request.Params = &params
+				req = &request
+			}
+		}
 		decide := name == "source.analysis.decide"
 		validArgs := !exceedsOnboardingArgumentLimit(c, len(req.Params.Arguments)) &&
 			(!decide || len(req.Params.Arguments) <= maxBatchDecisionArgumentsBytes) &&
 			json.Unmarshal(req.Params.Arguments, &args) == nil && args != nil
+
 		if validArgs {
 			if decide && args["rowAction"] == nil {
 				validArgs = validBatchDecisionEnvelope(args, req.Params.Arguments)
@@ -280,7 +339,10 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			decoder.UseNumber()
 			_ = decoder.Decode(&args)
 		}
-		batch := batchInput(name, args) || result.Meta[batchResultMeta] == true
+		if manifest.CodelistEnabled() && (name == "ouf.wait" || summaryInput(name, args)) && (result.StructuredContent != nil || !result.IsError) {
+			projectCachedChat(result)
+		}
+		batch := batchInput(name, args) || freshBatch(result)
 		delete(result.Meta, batchResultMeta)
 		if batch {
 			if name != "ouf.wait" || result.StructuredContent == nil {
@@ -303,7 +365,9 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			}
 		}
 		return result, nil
-	})
+	}
+	s.tools[name] = t
+	s.Server.AddTool(tool, mcp.ToolHandler(t.invoke))
 }
 
 func (s *workflowServer) validateNext(name string, result *mcp.CallToolResult) *mcp.CallToolResult {
@@ -535,9 +599,12 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 	return s.decorateResult(ctx, t, args, result, false)
 }
 
-func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, args map[string]any, result *mcp.CallToolResult, batch bool) *mcp.CallToolResult {
-	c := t.capability
-	obs := ownerObject(result)
+// resultNext uses a private owner observation. Wait readers may share result
+// through singleflight, so only the direct caller consumes its metadata.
+func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine, c manifest.Capability, args, obs nextstep.Object, result *mcp.CallToolResult, batch bool) (nextstep.Object, nextstep.Object, bool) {
+	if manifest.CodelistEnabled() {
+		projectChatPage(obs, freshTableDetail(result))
+	}
 	csvRead := false
 	if manifest.RowModelV2Enabled() && c.ToolName == "source.onboarding.read" && !result.IsError {
 		hash, _ := obs["profileHash"].(string)
@@ -554,39 +621,8 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	for k, v := range obs {
 		structured[k] = v
 	}
-	// The transport clock guides next without changing the owner output schema.
-	engine := s.observedEngine(ctx, result)
 	engine.AnalysisSuccessor, _ = result.Meta["ouf/analysisSuccessor"].(*analysis.TaskResume)
 	successorUnavailable, _ := result.Meta["ouf/analysisSuccessorUnavailable"].(bool)
-	delete(result.Meta, "ouf/analysisSuccessor")
-	delete(result.Meta, "ouf/analysisSuccessorUnavailable")
-	delete(result.Meta, "ouf/ownerObservation")
-	if result.Meta["ouf/ownerNotBefore"] != nil {
-		delete(structured, "transportNotBefore")
-	}
-	if result.IsError && obs["reasonCode"] == "NO_APPLICABLE_GRANT" {
-		if structured["requiredCapability"] == nil {
-			structured["requiredCapability"] = c.RequiredAuthorization
-		}
-		if isAcquisitionRead(c.CapabilityID) {
-			identity, _ := ctx.Value(identityKey{}).(requestIdentity)
-			raw, _ := json.Marshal(args)
-			_, resource, err := acquisitionReadAuthorization(c, raw, identity.TenantID)
-			if err == nil {
-				structured["requestedConstraints"] = map[string]any{
-					"resourceType": resource.ResourceType, "resourceId": resource.ResourceID,
-					"resourceAttributes": resource.Attributes,
-				}
-			}
-		}
-	}
-	if result.IsError && obs["code"] == "INVALID_TOOL_ARGUMENTS" {
-		forms := t.forms
-		if !batch {
-			forms = legacyInputForms(forms)
-		}
-		structured["allowedForms"] = forms
-	}
 	if !result.IsError && c.NextPolicy == "sourceAPI" && c.ToolName != sourceNoticesTool && args["practiceRef"] == nil {
 		obs = s.sourceAPIPlanObservation(ctx, obs)
 	}
@@ -595,9 +631,11 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	}
 	var next nextstep.Object
 	localBatchNext, _ := result.Meta[batchNextMeta].(nextstep.Object)
-	delete(result.Meta, batchNextMeta)
+	// Legacy waits predate the row-model projection and use BatchNext.
+	if _, waiting := ctx.Value(machineWaitReadKey{}).(bool); waiting && !manifest.RowModelV2Enabled() && args["projection"] != analysis.BatchMode {
+		localBatchNext = nil
+	}
 	csvID, _ := result.Meta["ouf/csvReview"].(string)
-	delete(result.Meta, "ouf/csvReview")
 	if csvID != "" {
 		next = engine.BatchPageNext(nextstep.Object{"analysisId": csvID, "view": "ROW_MODEL"}, false)
 		if next["action"] == "CALL_TOOL" {
@@ -656,6 +694,55 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 			next["userMessage"] = "Rileggo la scheda CSV per continuare la pratica."
 		}
 	}
+	if c.ToolName == "source.file.upload" || c.ToolName == "source.file.upload.status" {
+		id, _ := obs["handoffId"].(string)
+		if id == "" {
+			id, _ = args["handoffId"].(string)
+		}
+		s.waits.pickerMessage(waitBinding(ctx), id, next)
+	}
+	return next, structured, csvRead
+}
+
+func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, args map[string]any, result *mcp.CallToolResult, batch bool) *mcp.CallToolResult {
+	c := t.capability
+	obs := ownerObject(result)
+	engine := s.observedEngine(ctx, result)
+	next, structured, csvRead := s.resultNext(ctx, engine, c, args, obs, result, batch)
+	freshDetail := freshTableDetail(result)
+	delete(result.Meta, tableProjectionMeta)
+	delete(result.Meta, "ouf/analysisSuccessor")
+	delete(result.Meta, "ouf/analysisSuccessorUnavailable")
+	delete(result.Meta, "ouf/ownerObservation")
+	delete(result.Meta, batchNextMeta)
+	csvID, _ := result.Meta["ouf/csvReview"].(string)
+	delete(result.Meta, "ouf/csvReview")
+	if result.Meta["ouf/ownerNotBefore"] != nil {
+		delete(structured, "transportNotBefore")
+	}
+	if result.IsError && obs["reasonCode"] == "NO_APPLICABLE_GRANT" {
+		if structured["requiredCapability"] == nil {
+			structured["requiredCapability"] = c.RequiredAuthorization
+		}
+		if isAcquisitionRead(c.CapabilityID) {
+			identity, _ := ctx.Value(identityKey{}).(requestIdentity)
+			raw, _ := json.Marshal(args)
+			_, resource, err := acquisitionReadAuthorization(c, raw, identity.TenantID)
+			if err == nil {
+				structured["requestedConstraints"] = map[string]any{
+					"resourceType": resource.ResourceType, "resourceId": resource.ResourceID,
+					"resourceAttributes": resource.Attributes,
+				}
+			}
+		}
+	}
+	if result.IsError && obs["code"] == "INVALID_TOOL_ARGUMENTS" {
+		forms := t.forms
+		if !batch {
+			forms = legacyInputForms(forms)
+		}
+		structured["allowedForms"] = forms
+	}
 	if !result.IsError && !batch && c.ToolName == "source.analysis.plan" {
 		if tasks, _ := structured["tasks"].([]any); len(tasks) > nextstep.AnalysisPlanPageSize {
 			// Use the full predecessor-sized page for task selection. Publish
@@ -664,13 +751,6 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 			wire, _ := json.Marshal(structured)
 			result.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
 		}
-	}
-	if c.ToolName == "source.file.upload" || c.ToolName == "source.file.upload.status" {
-		id, _ := obs["handoffId"].(string)
-		if id == "" {
-			id, _ = args["handoffId"].(string)
-		}
-		s.waits.pickerMessage(waitBinding(ctx), id, next)
 	}
 	issueSourceAPICommandKey(structured, next)
 	structured["next"] = next
@@ -688,6 +768,9 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	if c.ToolName == "ouf.wait" {
 		structured["changed"], structured["observation"] = false, nil
 	}
+	if manifest.CodelistEnabled() {
+		projectChatPage(structured, freshDetail)
+	}
 	result.StructuredContent = structured
 	if batch {
 		return result
@@ -701,15 +784,21 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		if message == nil {
 			message = nextstep.Object{"code": structured["code"]}
 		}
+		if manifest.CodelistEnabled() {
+			message = structured
+		}
 		message["next"] = structured["next"]
 		if key := structured["nextCommandKey"]; key != nil {
 			message["nextCommandKey"] = key
 		}
 		wire, _ := json.Marshal(message)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
-	} else if pickerIssued || conversation {
+	} else if pickerIssued || conversation || manifest.CodelistEnabled() && (strings.HasPrefix(c.ToolName, "source.file.") || strings.HasPrefix(c.ToolName, "urban.object.")) {
 		body, _ := json.Marshal(structured)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(body)}}
+	}
+	if manifest.CodelistEnabled() {
+		projectChatText(result)
 	}
 	out := s.boundedResult(result, t)
 	if out != result && (pickerIssued || conversation) && !result.IsError {
@@ -726,10 +815,16 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		// A wave-2 column page can occupy 768 KiB on its own. Keep the
 		// complete structured page when duplicating it as text exceeds the
 		// wire limit. Older, unpaged owner receipts keep their text form.
-		next := structured["next"].(nextstep.Object)
-		if args["view"] == "UNIT" || args["view"] == "UNITS" || args["distinctValuesCursor"] != nil || next["reasonCode"] == "DISTINCT_VALUES_PAGE" || hasPagedValues(obs) {
+		if !manifest.CodelistEnabled() {
+			next := structured["next"].(nextstep.Object)
+			if args["view"] == "UNIT" || args["view"] == "UNITS" || args["distinctValuesCursor"] != nil || next["reasonCode"] == "DISTINCT_VALUES_PAGE" || hasPagedValues(obs) {
+				page := *result
+				page.Content = []mcp.Content{&mcp.TextContent{Text: "La pagina completa dei valori e il passo successivo sono in structuredContent."}}
+				return s.boundedResult(&page, t)
+			}
+		} else if args["view"] == "UNIT" || args["view"] == "UNITS" || args["view"] == "COLUMNS" {
 			page := *result
-			page.Content = []mcp.Content{&mcp.TextContent{Text: "La pagina completa dei valori e il passo successivo sono in structuredContent."}}
+			page.Content = []mcp.Content{&mcp.TextContent{Text: "La pagina del profilo e il passo successivo sono in structuredContent."}}
 			return s.boundedResult(&page, t)
 		}
 	}

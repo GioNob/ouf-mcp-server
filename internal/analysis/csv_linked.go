@@ -65,7 +65,9 @@ func (d TableDraft) provisional(r CSVReading, items []TableReviewItem) []TableRe
 		if len(options) == 0 {
 			continue
 		}
-		if n := slices.IndexFunc(options, func(c TableCandidate) bool { return !r.repeats(out, item, c.TermRef) }); n > 0 {
+		if n := slices.IndexFunc(options, func(c TableCandidate) bool {
+			return !d.ReviewScope.BlocksProperty(r.PropertyUse(out, item, c.TermRef), item.Ordinal)
+		}); n > 0 {
 			options = options[n:]
 		}
 		if &out[0] == &items[0] {
@@ -75,16 +77,6 @@ func (d TableDraft) provisional(r CSVReading, items []TableReviewItem) []TableRe
 		out[n].Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &options[0]}
 	}
 	return out
-}
-
-// repeats reports a property that another column already gives to the same
-// object. Only a plan with a local key refuses it.
-func (r CSVReading) repeats(items []TableReviewItem, item TableReviewItem, term string) bool {
-	node := r.Fields[item.Name].Node
-	return r.hasLocalChoice() && slices.ContainsFunc(items, func(other TableReviewItem) bool {
-		c := other.Disposition.Preferred
-		return other.Ordinal != item.Ordinal && other.Disposition.Kind != "EXCLUDE" && c != nil && c.Verdict == "FIT" && c.TermRef == term && r.Fields[other.Name].Node == node
-	})
 }
 
 // detached drops links and dependencies of columns excluded after planning.
@@ -187,7 +179,7 @@ func (j *CSVTerms) tryLinked(d TableDraft, items []TableReviewItem, options []Ta
 			return err
 		}
 		j.Tried++
-		if err == nil && fit && !j.Command.Reading.repeats(items, items[j.Index], fresh.TermRef) {
+		if err == nil && fit && !j.occupied(j.Command.Reading, items, items[j.Index], fresh.TermRef) {
 			j.Fits = append(j.Fits, fresh)
 		}
 		if j.Tried < len(options) {
@@ -213,7 +205,7 @@ func (j *CSVTerms) tryLinked(d TableDraft, items []TableReviewItem, options []Ta
 			j.Linked[j.Index] = fit
 		}
 		j.Refreshed[j.Index] = fit
-		j.transitionTerms(fitChoice)
+		j.acceptProperty(items, j.Index, fit)
 	default:
 		j.Fits = usable
 		j.transitionTerms(severalFits)
@@ -347,7 +339,7 @@ func (r CSVReading) unkeyed(src csvSource, items []TableReviewItem) ([]CSVColumn
 					return nil, nil
 				}
 				col := src.Observed.Columns[items[n].Name]
-				refs = append(refs, CSVColumnRef{n, items[n].Name})
+				refs = append(refs, CSVColumnRef{Ordinal: n, Name: items[n].Name})
 				unusable = unusable || r.Fields[items[n].Name].Target != nil || items[n].Disposition.Kind == "EXCLUDE"
 				missing = missing || col.NullCount != 0
 				unique = unique || col.DistinctCount == src.Observed.RowCount

@@ -212,6 +212,11 @@ func TestCSVSearchPageCombinations(t *testing.T) {
 										name = strings.Repeat("x", 150)
 									}
 								}
+								if disp.Publication != nil {
+									p := *disp.Publication
+									p.SemanticID += fmt.Sprint(n)
+									disp.Publication = &p
+								}
 								item := analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp}
 								if exhausted {
 									item.Search.Reformulations = analysis.MaxColumnReformulations
@@ -433,11 +438,12 @@ func TestCSVCorrectionSchemas(t *testing.T) {
 }
 
 func TestCSVStoredExamples(t *testing.T) {
+	enableCodelist255(t)
 	s, ctx, i, store := csvSearchFixture(t)
 	for _, label := range []string{"OPEN", "ANONYMOUS", "RESTRICTED", "PERSONAL", ""} {
 		item := analysis.TableItem{AccessLabel: label, Examples: []json.RawMessage{json.RawMessage(`"sample"`)}}
 		got := projectTableItem(analysis.TableDraft{}, item)
-		if got.Examples == nil || (len(got.Examples) > 0) != (label == "OPEN" || label == "ANONYMOUS") {
+		if got.Examples == nil || len(got.Examples) != 0 {
 			t.Errorf("unexpected preview visibility for %q", label)
 		}
 		item.Disposition.Kind = "EXCLUDE"
@@ -510,7 +516,7 @@ func TestCSVReviewOffers(t *testing.T) {
 	check("catalog", e.CSVCatalogChoicePage(d.AnalysisID, d.ReviewID, d.Revision, *d.Terms, []analysis.CSVCatalogChoice{{AssessRef: "urn:fit", Selection: "scelta", Meaning: "Nome"}}, 0))
 	d.Terms = nil
 	d = d.WithCSVReviewCorrection(items, prev)
-	check("local", e.CSVLocalTermRefused(d, 1))
+	check("local", e.CSVColumnRefused(d, 1, analysis.ErrCSVLocalTerm.Error()))
 	d.Items[0].Disposition.ReasonCode = analysis.CSVMeaningRequired
 	d.Items[0].Disposition.MeaningOptions = []analysis.CSVMeaningOption{{TermRef: "urn:term", Label: "Nome"}}
 	check("meaning", e.CSVMeaningDecision(d))

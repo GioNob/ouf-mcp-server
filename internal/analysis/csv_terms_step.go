@@ -150,6 +150,10 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		return CSVRevision{}, ErrScope
 	}
 	items = j.withLinked(items)
+	if prev != nil {
+		j.ReviewScope = prev.TableScope()
+	}
+	j.filterCatalog(items, j.ReviewScope)
 	s := d.Start
 	checkpoint := ctx
 	persist := func() (CSVRevision, error) {
@@ -195,7 +199,7 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 	}
 	w := BatchWorker{Service: c.Service, Manifest: c.Manifest}
 	if watch {
-		pin, err := c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
+		pin, err := c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
 		if err != nil {
 			return fail(err)
 		}
@@ -231,7 +235,7 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 	switch effect {
 	case readPin:
 		var pin CSVPin
-		pin, err = c.csvPin(ctx, i, s.Profile, s.Epoch, sum)
+		pin, err = c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
 		if err != nil {
 			break
 		}
@@ -523,7 +527,7 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 		return nil
 	}
 	j.Refreshed[j.Index] = fresh
-	j.transitionTerms(fitChoice)
+	j.acceptProperty(items, j.Index, fresh)
 	return nil
 }
 
@@ -602,7 +606,7 @@ func (j *CSVTerms) assess(ctx context.Context, w BatchWorker, i orchestration.Id
 	} else if j.Submitted > 0 {
 		return zero, false, ErrConflict
 	}
-	col := TableWorkItem{Ordinal: item.Ordinal, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}
+	col := TableWorkItem{Ordinal: item.Ordinal, Name: item.Name, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}
 	fresh, err := w.AssessTableTarget(ctx, i, sum, d, col, source, in)
 	if errors.As(err, new(definitionDiffers)) {
 		return zero, false, nil

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
@@ -144,6 +145,11 @@ func (s *workflowServer) batchOfferBody(engine nextstep.Engine, scope analysis.S
 	ordinal, cursor := 0, ""
 	for n, evidence := range offer.Items {
 		item := evidence.Item
+		if manifest.CodelistEnabled() {
+			item.Examples = []json.RawMessage{}
+			item.TruncatedFields = withoutBatchField(item.TruncatedFields, "examples")
+			item.CandidateCursor = ""
+		}
 		item.Candidates = slices.Clone(item.Candidates[:min(3, len(item.Candidates))])
 		for n := range item.Candidates {
 			item.Candidates[n].Reason = analysis.SafeMatchDescription(item.Candidates[n].Reason)
@@ -193,7 +199,9 @@ func (s *workflowServer) packBatchOffer(engine nextstep.Engine, scope analysis.S
 	for _, evidence := range full.Items {
 		item := &evidence.Item
 		item.TruncatedFields = nil
-		if len(item.Examples) != 0 {
+		if manifest.CodelistEnabled() {
+			item.Examples = []json.RawMessage{}
+		} else if len(item.Examples) != 0 {
 			item.Examples = []json.RawMessage{}
 			item.TruncatedFields = append(item.TruncatedFields, "examples")
 		}
@@ -235,16 +243,19 @@ func (s *workflowServer) packBatchOffer(engine nextstep.Engine, scope analysis.S
 				item.Candidates[0] = short
 			}
 		}
-		// The complete set can fit when it removes the detail cursor.
-		fields := item.TruncatedFields
-		item.Examples, item.TruncatedFields = source.Examples, withoutBatchField(fields, "examples")
-		if !fits() {
-			item.Examples, item.TruncatedFields = []json.RawMessage{}, fields
-			for index, example := range source.Examples {
-				item.Examples = append(item.Examples, example)
-				if !fits() {
-					item.Examples = item.Examples[:index]
-					break
+
+		if !manifest.CodelistEnabled() {
+			// The complete set can fit when it removes the detail cursor.
+			fields := item.TruncatedFields
+			item.Examples, item.TruncatedFields = source.Examples, withoutBatchField(fields, "examples")
+			if !fits() {
+				item.Examples, item.TruncatedFields = []json.RawMessage{}, fields
+				for index, example := range source.Examples {
+					item.Examples = append(item.Examples, example)
+					if !fits() {
+						item.Examples = item.Examples[:index]
+						break
+					}
 				}
 			}
 		}
@@ -343,7 +354,8 @@ func nextBatchDetail(item analysis.BatchItem, after batchColumnPosition, example
 	if after.kind < batchIntentDetail && slices.Contains(item.TruncatedFields, "intent") {
 		return batchColumnPosition{kind: batchIntentDetail}, true
 	}
-	if slices.Contains(item.TruncatedFields, "examples") {
+
+	if !manifest.CodelistEnabled() && slices.Contains(item.TruncatedFields, "examples") {
 		if after.kind < batchExampleDetail {
 			return batchColumnPosition{kind: batchExampleDetail, index: len(item.Examples)}, true
 		}
@@ -512,6 +524,9 @@ func batchDetailPage(body nextstep.Object, item, frozen analysis.BatchItem, pos 
 	case batchIntentDetail:
 		detail["field"], text = "intent", item.Intent
 	case batchExampleDetail:
+		if manifest.CodelistEnabled() {
+			return nil, analysis.ErrCursor
+		}
 		if pos.index >= len(item.Examples) {
 			return nil, analysis.ErrCursor
 		}

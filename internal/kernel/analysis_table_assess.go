@@ -101,6 +101,25 @@ func (s *workflowServer) adoptTableAssessment(ctx context.Context, service *orch
 	return localBatchResult(body, s.tableNext(ctx, draft))
 }
 
+// Decoration may have converted the typed assessment to a JSON object.
+// Measure the final wire with the checked next step still in place.
+func fitAssessment(body nextstep.Object, fits func() bool) {
+	var c analysis.TableCandidate
+	raw, err := json.Marshal(body["assessment"])
+	if err != nil || json.Unmarshal(raw, &c) != nil || c.Codelist == nil || len(c.Codelist.Schemes) == 0 {
+		return
+	}
+	c.Evidence, c.Gaps, c.Terms, c.Published = nil, nil, nil, nil
+	body["assessment"], body["truncated"] = &c, true
+	if fits() || fitSchemes(fits, &c) {
+		return
+	}
+	// Even a single IRI or the proposal may exceed the page. The draft
+	// retains the full assessment for paginated TABLE_DETAIL.
+	n := c.Codelist.OmittedSchemes + len(c.Codelist.Schemes)
+	body["assessment"] = nextstep.Object{"verdict": c.Verdict, "omittedSchemes": n, "notice": omissionNotice(n)}
+}
+
 func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
 	var schema jsonschema.Schema
 	if err := json.Unmarshal(cap.InputSchema, &schema); err != nil {
@@ -139,6 +158,12 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 			}
 			var assessed analysis.TableCandidate
 			if err = analysis.VerifyTableMandate(ctx, draft.Start); err == nil {
+				if len(draft.CSVRepeated) == 2 {
+					step := s.engine(ctx).CSVKeyDecision(analysis.CSVCommand{AnalysisID: draft.AnalysisID, ExpectedRevision: draft.Revision}, &analysis.CSVKeyPropertyError{Cause: analysis.ErrCSVPropertyRepeated, Repeated: draft.CSVRepeated, ReviewID: draft.ReviewID, ReviewScope: draft.ReviewScope}, false)
+					res := localBatchResult(nextstep.Object{"analysisId": draft.AnalysisID, "retryable": false, "code": analysis.ErrCSVPropertyRepeated.Error()}, step)
+					res.IsError = true
+					return res, nil, nil
+				}
 				worker := analysis.BatchWorker{Manifest: snapshot, Service: service}
 				assessed, err = worker.AssessTableTarget(ctx, i.Identity, s.manifestChecksum, draft, col, option, in)
 			}
@@ -173,6 +198,9 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 			if !batchFits(body, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
 				assessed.Evidence, assessed.Gaps = nil, nil
 				body["assessment"], body["truncated"] = assessed, true
+				if manifest.CodelistEnabled() && assessed.Codelist != nil && len(assessed.Codelist.Schemes) > 0 && !batchFits(nextstep.Object{"analysisId": draft.AnalysisID}, next, s.batchPageBytes()-summaryEnvelopeReserve) {
+					next = s.engine(ctx).BatchPageNext(tableReadArgs(draft.AnalysisID), false)
+				}
 			}
 			return localBatchResult(body, next), nil, nil
 		})

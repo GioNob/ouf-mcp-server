@@ -219,6 +219,7 @@ func (r *CSVRevision) applyAccess(revision, version int64, hash string, open []i
 		history.Changes = slices.Clone(r.Access.Changes)
 	}
 	history.Changes = append(history.Changes, csvAccessChange{r.Revision, r.OwnerVersion, r.BasisHash, r.Receipt, open})
+	r.CodelistSummaries = nil
 	r.Access, r.Basis, r.BasisHash, r.Revision = history, body, hash, revision
 	r.State, r.Receipt, r.ReviewURL, r.ReviewEnd, r.ChallengeRenewable = "VERIFYING", "", "", time.Time{}, false
 	return nil

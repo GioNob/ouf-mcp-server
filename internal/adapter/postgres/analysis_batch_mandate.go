@@ -117,12 +117,12 @@ func (s *Store) claimMandateControl(ctx context.Context, now time.Time, fence st
 	}
 	err := s.pool.QueryRow(ctx, `with due as (
 		select m.analysis_id,p.profile->>'policyEpoch' epoch,m.control_attempts+1 ordinal,
-			($5 and $6 and $7 and m.state='PENDING' and m.mandate_ref is null and p.profile ? 'csv') receipt_only,
-			case when $5 and $6 and m.state='PENDING' and p.profile ? 'csv'
+			($5 and $6 and $7 and m.state='PENDING' and m.mandate_ref is null and (p.profile ? 'csv' or p.profile ? 'readerOpening')) receipt_only,
+			case when $5 and $6 and m.state='PENDING' and (p.profile ? 'csv' or p.profile ? 'readerOpening')
 				then coalesce((p.profile->>'startExpiresAtMs')::bigint,0) else 0 end start_expiry
 		from ouf_mcp.analysis_batch_mandate m`+batchMandateHead+`
 		join ouf_mcp.profile_analysis p on p.analysis_id=m.analysis_id
-		where m.control_due<=$1 and (d.analysis_id is not null or h.stopped is not null or (rp.analysis_id is not null and $4
+		where m.control_due<=$1 and (($5 and $6 and m.state='PENDING' and p.profile ? 'readerOpening') or d.analysis_id is not null or h.stopped is not null or (rp.analysis_id is not null and $4
 			and (coalesce(rp.profile#>>'{row,Contracts,Model}','')='' or ($5 and rp.profile#>>'{row,Contracts,Model}'='ouf.row-model.v2'))))
 		and (m.state='PENDING' or (m.state='ACTIVE' and `+batchMandatePhase+`<>'FIRST_ROUND'))`+filter+`
 		order by m.control_due,m.analysis_id limit 1 for update of m skip locked
@@ -222,6 +222,10 @@ func (s *Store) RecordBatchMandateObservation(ctx context.Context, job analysis.
 	return err
 }
 
+func mandateEvidenceReady(start analysis.BatchStart, action string) bool {
+	return start.Seeded || start.ReaderOpening && start.TableDiscoveryVersion == 1 && start.Profile.UnitRef == "table:0" && action == "issue"
+}
+
 func (s *Store) BatchMandateEvidence(ctx context.Context, q analysis.BatchEvidenceRequest, checksum string, now time.Time) (analysis.BatchEvidence, error) {
 	var proof analysis.BatchEvidence
 	scope := analysis.Scope{Service: q.Client, Principal: q.Subject, Tenant: q.Tenant}
@@ -237,8 +241,12 @@ func (s *Store) BatchMandateEvidence(ctx context.Context, q analysis.BatchEviden
 	if err != nil {
 		return proof, err
 	}
-	if !start.Seeded || !q.Matches(start, scope) || !analysis.ValidBatchHash(start.Epoch) {
+	if !mandateEvidenceReady(start, q.Action) || !q.Matches(start, scope) || !analysis.ValidBatchHash(start.Epoch) {
 		return proof, nil
+	}
+	if start.ReaderOpening {
+		// The empty work queue here is not evidence of a finished first round.
+		return analysis.BatchEvidence{AnalysisID: start.ID, PolicyEpoch: start.Epoch, Phase: "FIRST_ROUND", Bound: q.Version == 0}, nil
 	}
 	err = tx.QueryRow(ctx, `select `+batchMandatePhase+` from ouf_mcp.analysis_batch_mandate m`+
 		batchMandateHead+` where m.analysis_id=$1`, start.ID).Scan(&proof.Phase)

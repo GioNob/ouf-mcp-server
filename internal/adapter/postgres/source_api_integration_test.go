@@ -102,6 +102,43 @@ func TestSourceAPIIntentRecovery(t *testing.T) {
 	}
 }
 
+func TestCodelistProjectPauseRestart(t *testing.T) {
+	if os.Getenv("MCP_TEST_DATABASE_URL") == "" {
+		t.Skip("MCP_TEST_DATABASE_URL required")
+	}
+	ctx, store, manifest := controlStore(t)
+	i := orchestration.Identity{ServicePrincipalID: "mcp", PrincipalID: "reader", TenantID: uuid.NewString(), ActorType: "HUMAN"}
+	key := uuid.NewString()
+	args, _ := json.Marshal(map[string]any{"analysisId": key, "codelistProposals": []any{map[string]string{"field": "f1"}}})
+	intent, err := store.SourceAPIIntent(ctx, i, key, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := controlRequest(manifest, i.TenantID)
+	req.Identity = i
+	req.BudgetProfile, req.CapabilityID, req.Owner, req.OperationClass, req.IdempotencyKey = "", "ouf.source.api.prepare", "onboarding", "COMMAND", key
+	a, err := store.Reserve(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Dispatch(ctx, a.AttemptID, uuid.NewString(), time.Second, a.LockVersion); err != nil {
+		t.Fatal(err)
+	}
+	due := time.Now().Add(2 * time.Hour).Truncate(time.Microsecond)
+	if err = store.PauseRowProject(ctx, a.AttemptID, due); err != nil {
+		t.Fatal(err)
+	}
+	other, err := Open(ctx, os.Getenv("MCP_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	saved, err := other.SourceAPIIntent(ctx, i, key, args)
+	if err != nil || !saved.Recoverable || saved.AdmissionKey != key || !saved.NotBefore.Equal(due) || !saved.Deadline.Equal(intent.Deadline) {
+		t.Fatal("lost recovery checkpoint", err)
+	}
+}
+
 func TestSourceAPITransientReadBudget(t *testing.T) {
 	ctx, store, manifest := controlStore(t)
 	req := controlRequest(manifest, uuid.NewString())

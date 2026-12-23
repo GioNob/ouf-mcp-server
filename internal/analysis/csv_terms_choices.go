@@ -123,7 +123,7 @@ func (d TableDraft) WithCSVReviewCorrection(items []TableReviewItem, previous CS
 		}
 		reuse = false
 		if d.ReviewScope.allows(item.Ordinal) && item.Search.RemainingSearches(time.Now()) > 0 {
-			d.CSVReviewColumns = append(d.CSVReviewColumns, CSVColumnRef{item.Ordinal, item.Name})
+			d.CSVReviewColumns = append(d.CSVReviewColumns, CSVColumnRef{Ordinal: item.Ordinal, Name: item.Name})
 		}
 	}
 	if reuse && previous.Reading != nil {
@@ -276,12 +276,18 @@ func (j CSVTerms) SelectFIT(state TableWorkState, ordinal int, ref string, now t
 	if linked {
 		state.Assessments = j.Fits
 	}
-	return j.selectFIT(state, ref, now, linked)
+	d, ok := j.selectFIT(state, ref, now, linked)
+	if ok && d.Preferred.requiresCodelist() {
+		// A direct selection identifies the candidate. Confirm its meaning
+		// through the same lookup as a freshly assessed column.
+		d.Kind, d.ReasonCode, d.Reason, d.MeaningOptions = "CANDIDATE", CSVMeaningLookup, "", nil
+	}
+	return d, ok
 }
 
 func (j CSVTerms) selectFIT(state TableWorkState, ref string, now time.Time, termOnly bool) (TableDisposition, bool) {
 	for n, c := range state.Assessments {
-		if c.AssessRef != ref || c.Verdict != "FIT" || !termOnly && !now.Before(c.ExpiresAt) || c.Group != nil || c.Codelist != nil {
+		if c.AssessRef != ref || c.Verdict != "FIT" || !termOnly && !now.Before(c.ExpiresAt) || !c.needsPropertyChoice() {
 			continue
 		}
 		if j.refuses(c) {

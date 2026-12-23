@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -188,6 +189,9 @@ func (in TableAssessInput) RecoveryInput() TableAssessInput {
 
 func tableAssessmentArgs(in TableAssessInput, start BatchStart, binding TableAssessmentBinding, col TableWorkItem) map[string]any {
 	context := map[string]any{"ordinal": col.Ordinal, "name": col.Name, "dataType": col.Metadata.DataType, "examples": col.Metadata.Examples}
+	if manifest.CodelistEnabled() {
+		context["examples"] = []string{}
+	}
 	return map[string]any{"analysisId": in.AnalysisID, "expectedRevision": in.ExpectedRevision, "candidate": in.Candidate,
 		"target": in.Target, "profileRef": start.Profile.unitProfileRef(), "profileDigest": binding.ProfileDigest,
 		"rowClassRef": binding.RowClassRef, "catalogHash": binding.CatalogHash, "authorizationGeneration": binding.AuthorizationGeneration,
@@ -244,12 +248,9 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 	}
 	out := TableCandidate{TermRef: source.TermRef, SubjectRef: in.Target.SubjectRef, Path: in.Target.Path, Transform: in.Target.Transform,
 		Origin: in.Candidate}
-	if !ValidEvidenceJSON(response.Body) || json.Unmarshal(response.Body, &out.TableAssessment) != nil || !validTableAssessment(out.TableAssessment, w.now()) {
+	if !out.decodeAssessment(response.Body, d.Start.CSV, in.Target.Ordinal, col.Name, source.Publication, w.now()) {
 		return TableCandidate{}, ErrProfile
 	}
 	out.AssessmentBinding = binding
-	if liveCSV(d.Start.CSV) && !d.Start.CSV.validTerms(out, source.Publication) {
-		return TableCandidate{}, ErrProfile
-	}
 	return out, nil
 }

@@ -539,13 +539,16 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 			candidate.Origin.TermRef = option.Publication.RevisionID
 		}
 	}
-	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &candidate.TableAssessment) != nil || !validTableAssessment(candidate.TableAssessment, now) {
+	if !candidate.decodeAssessment(raw, job.Start.CSV, col.Ordinal, col.Name, option.Publication, now) {
 		result.BlockCode = InvalidOwner
 		return result
 	}
-	if liveCSV(job.Start.CSV) && !job.Start.CSV.validTerms(candidate, option.Publication) {
-		result.BlockCode = InvalidOwner
-		return result
+	if list := candidate.Codelist; list != nil && len(list.Schemes) == 0 && list.Hypothesis() {
+		var p hypothesis
+		if job.Start.CSV == nil || json.Unmarshal(list.Proposal, &p) != nil || p.Field != col.Name || p.PropertyIri != candidate.TermRef {
+			result.BlockCode = InvalidOwner
+			return result
+		}
 	}
 	result.State.Options = result.State.Options[1:]
 	if result.State.excludesCSVTerm(candidate.TermRef) || slices.ContainsFunc(candidate.Terms, func(t CSVTerm) bool { return result.State.excludesCSVTerm(t.SemanticID) }) {
@@ -595,12 +598,16 @@ func tableNextOption(csv *CSVBinding, result TableWorkResult, option TableWorkOp
 		result.Due = now
 		return result
 	}
-	best := slices.IndexFunc(result.State.Assessments, func(c TableCandidate) bool { return c.Verdict == "FIT" && now.Before(c.ExpiresAt) })
+	assessments := result.State.Assessments
+	if csv != nil {
+		assessments = slices.DeleteFunc(slices.Clone(assessments), func(c TableCandidate) bool { return c.Group != nil })
+	}
+	best := slices.IndexFunc(assessments, func(c TableCandidate) bool { return c.Verdict == "FIT" && now.Before(c.ExpiresAt) })
 	if csv != nil && best >= 0 {
-		// A group or vocabulary has its own decision path. It must not hide
+		// A vocabulary has its own decision path. It must not hide
 		// direct published alternatives later in the same ranked batch.
-		if plain := slices.IndexFunc(result.State.Assessments, func(c TableCandidate) bool {
-			return c.Verdict == "FIT" && now.Before(c.ExpiresAt) && c.Group == nil && c.Codelist == nil
+		if plain := slices.IndexFunc(assessments, func(c TableCandidate) bool {
+			return c.Verdict == "FIT" && now.Before(c.ExpiresAt) && c.Codelist == nil
 		}); plain >= 0 {
 			best = plain
 		}
@@ -610,17 +617,17 @@ func tableNextOption(csv *CSVBinding, result TableWorkResult, option TableWorkOp
 		return result
 	}
 	if best >= 0 {
-		preferred := result.State.Assessments[best]
-		options := slices.Delete(slices.Clone(result.State.Assessments), best, best+1)
+		preferred := assessments[best]
+		options := slices.Delete(slices.Clone(assessments), best, best+1)
 		result.Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &preferred, Alternatives: options}
-		if csv != nil && preferred.Group == nil && preferred.Codelist == nil {
+		if csv != nil && preferred.needsPropertyChoice() {
 			result.Disposition.ReasonCode = CSVMeaningLookup
 		}
-		if csv != nil && preferred.Codelist != nil {
+		if csv != nil && preferred.Codelist != nil && !preferred.Codelist.Hypothesis() {
 			result.Disposition.Publication = csv.OriginalProperty(preferred, result.State.Sources)
 		}
 	} else {
-		result.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: reason, Alternatives: result.State.Assessments}
+		result.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: reason, Alternatives: assessments}
 	}
 	return result
 }
@@ -650,7 +657,7 @@ func validTableClasses(c TableRowClass) bool {
 func validTableAssessment(a TableAssessment, now time.Time) bool {
 	switch a.Verdict {
 	case "FIT":
-		if a.Group != nil && a.Codelist != nil || a.Codelist != nil && !a.Codelist.Valid() {
+		if a.Group != nil && a.Codelist != nil || a.Codelist != nil && !a.Codelist.Valid() && !a.Codelist.Hypothesis() {
 			return false
 		}
 		return ValidTableReference(a.AssessRef) && (unitHash.MatchString(a.BindingHash) || ValidBatchHash(a.BindingHash)) &&

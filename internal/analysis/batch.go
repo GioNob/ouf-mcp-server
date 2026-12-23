@@ -46,6 +46,7 @@ func BatchPreviewUsageKey(scope Scope, p Profile) string {
 }
 
 type BatchStart struct {
+	ReaderOpening         bool         `json:"-"`
 	CSV                   *CSVBinding  `json:"-"`
 	FileContracts         RowContracts `json:"-"`
 	Row                   *RowProgress `json:"-"`
@@ -82,6 +83,7 @@ type BatchColumnMetadata struct {
 }
 
 type BatchDiscoveryContext struct {
+	CodelistProposals     []json.RawMessage `json:"codelistProposals,omitempty"`
 	DiscoveryKind         string            `json:"discoveryKind,omitempty"`
 	DiscoveryVersion      int               `json:"discoveryVersion,omitempty"`
 	TableDiscoveryVersion int               `json:"tableDiscoveryVersion,omitempty"`
@@ -168,6 +170,9 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		discovery = contexts[0]
 	}
 	schema := discovery.DiscoveryKind != "" || discovery.DiscoveryVersion != 0
+	if discovery.CodelistProposals != nil && (!schema || !manifest.CodelistEnabled() || len(discovery.CodelistProposals) == 0 || len(discovery.CodelistProposals) > 1024) {
+		return BatchStart{}, ErrInvalid
+	}
 	if schema && (!manifest.RowModelEnabled() || discovery.DiscoveryKind != SchemaDiscovery || discovery.DiscoveryVersion != 1 ||
 		unit == nil || unit.UnitRef != "collection:0" || discovery.TableDiscoveryVersion != 0 || discovery.RowClass != "" || discovery.Descriptions != nil) {
 		return BatchStart{}, ErrInvalid
@@ -203,9 +208,11 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if schema || discovery.TableDiscoveryVersion != 0 || discovery.RowClass != "" || len(discovery.Descriptions) != 0 {
 		intentParts = append(intentParts, discovery)
 	}
+	dynamic := manifest.RowModelV2Enabled() && discovery.TableDiscoveryVersion == 1 && requested.UnitRef == "table:0"
+	vocabulary := discovery.CodelistProposals != nil || manifest.CodelistEnabled() && dynamic
 	epoch, err := c.Epoch(ctx, i, requested.UnitRef)
 	if err != nil {
-		return BatchStart{}, err
+		return BatchStart{}, openingFailure(err, vocabulary)
 	}
 	checksum, err := c.Manifest.Checksum()
 	if err != nil {
@@ -230,6 +237,9 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		if err != nil {
 			return start, err
 		}
+		if start.ReaderOpening {
+			return c.finishReaderStart(ctx, i, start, checksum, key, intent, proof, discovery, sendDescription)
+		}
 		if start.Seeded && start.Mandate.StartRef != "" {
 			return c.issueBatchMandate(ctx, mandates, gateway, start, proof)
 		}
@@ -245,7 +255,6 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if start.Mandate.StartRef != "" {
 		return BatchStart{}, ErrConflict
 	}
-	dynamic := manifest.RowModelV2Enabled() && discovery.TableDiscoveryVersion == 1 && requested.UnitRef == "table:0"
 	catalogHash, reviewOrigin := "", ""
 	if schema || discovery.TableDiscoveryVersion == 1 {
 		if !dynamic || !manifest.CSVMissingTermsEnabled() {
@@ -261,7 +270,7 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	}
 	prepared, err := gateway.Prepare(ctx, proof)
 	if err != nil {
-		return BatchStart{}, openingFailure(err, dynamic)
+		return BatchStart{}, openingFailure(err, dynamic || vocabulary)
 	}
 	binding, valid := DecodeBatchStartBinding(prepared.StartBinding)
 	if !ValidBatchHash(epoch) || !ValidBatchAttempt(prepared.Ref) || prepared.Generation != 1 || prepared.Version != 0 ||
@@ -277,6 +286,25 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if dynamic {
 		if binding.TableDiscoveryVersion != 1 || time.Now().UnixMilli() >= prepared.ExpiresAtMs || !FileUnitBatchEnabled() {
 			return BatchStart{}, ErrScope
+		}
+		if negotiateReaders() {
+			// Persist only the verified identity until OPEN has supplied the frozen
+			// source. No draft or dispatchable columns exist at this checkpoint.
+			body, e := c.readOwnedProfilePage(ctx, i, checksum, asset, profile, unit, 0, 1)
+			if e != nil {
+				return BatchStart{}, openingFailure(e, true)
+			}
+			pin, _, e := verifiedProfilePage(body, asset, profile, unit, Profile{}, 0, 1, true)
+			if e != nil || !matchesBatchProfile(pin, requested) {
+				return BatchStart{}, ErrProfile
+			}
+			pending := BatchMandate{StartRef: prepared.Ref, StartBinding: prepared.StartBinding, CommandKey: key, Generation: prepared.Generation, StartExpiresAtMs: prepared.ExpiresAtMs}
+			start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority, TableDiscoveryVersion: 1, FileContracts: rowV2Contracts(), ReaderOpening: true, CompactSummary: true}
+			saved, e := mandates.SaveBatchMandateStart(ctx, scope, checksum, key, intent, start, pending)
+			if e != nil {
+				return saved, e
+			}
+			return c.finishReaderStart(ctx, i, saved, checksum, key, intent, proof, discovery, sendDescription)
 		}
 		csv, err = c.openCSV(ctx, i, requested, epoch, checksum)
 		if err != nil {
@@ -298,6 +326,14 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		progress := RowProgress{ModelID: uuid.NewString(), ReviewOrigin: reviewOrigin,
 			CatalogHash: "sha256:" + strings.TrimPrefix(catalogHash, "sha256:")}
 		progress.Contracts = contracts
+		if discovery.CodelistProposals != nil {
+			if contracts != rowV2Contracts() {
+				return BatchStart{}, ErrInvalid
+			}
+			if err := c.pinAPIProposals(ctx, i, checksum, requested, discovery.CodelistProposals, &progress); err != nil {
+				return BatchStart{}, openingFailure(err, true)
+			}
+		}
 		start = BatchStart{ID: id, Profile: requested, Epoch: epoch, Authority: authority, Row: &progress}
 	} else if !start.Seeded {
 		pin, err := c.prepareBatchProfile(ctx, i, store, checksum, id, epoch, requested, unit, start.Profile, discovery, sendDescription, csv)
@@ -332,6 +368,43 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		return saved, err
 	}
 	return c.issueBatchMandate(ctx, mandates, gateway, saved, proof)
+}
+
+func (c Coordinator) finishReaderStart(ctx context.Context, i orchestration.Identity, start BatchStart, sum, key, intent, proof string, discovery BatchDiscoveryContext, sendDescription bool) (BatchStart, error) {
+	scope := IdentityScope(i)
+	origin := TableReviewOrigin()
+	if !negotiateReaders() || !FileUnitBatchEnabled() || origin == "" || start.Authority != BatchAuthorityBinding(i) || start.Mandate.CommandKey != key || start.TableDiscoveryVersion != 1 || start.FileContracts != rowV2Contracts() || start.Profile.UnitRef != "table:0" || start.ID != BatchIDForVersion(scope, start.Profile, start.Epoch, 1) {
+		return start, ErrScope
+	}
+	if start.Seeded && start.CSV != nil && start.CSV.ReaderRevision != nil {
+		return start, start.checkRowSelection(i.TenantID)
+	}
+	if !start.ReaderOpening || start.Seeded || start.CSV != nil {
+		return start, ErrConflict
+	}
+	mandates := c.Store.(BatchMandateStartStore)
+	gateway := ctx.Value(batchMandateContextKey{}).(BatchMandateGateway)
+	active, err := c.issueBatchMandate(ctx, mandates, gateway, start, proof)
+	if err != nil {
+		return active, err
+	}
+	if err = VerifyTableMandate(ctx, active); err != nil {
+		return active, openingFailure(err, true)
+	}
+	b, err := c.openCSV(ctx, i, start.Profile, start.Epoch, sum)
+	if err != nil {
+		return active, openingFailure(err, true)
+	}
+	if b.ReaderRevision == nil {
+		return active, ErrProfile
+	}
+	_, err = c.prepareBatchProfile(ctx, i, c.Store.(BatchStore), sum, start.ID, start.Epoch, start.Profile, start.Profile.unitProfileRef(), start.Profile, discovery, sendDescription, b)
+	if err != nil {
+		return active, openingFailure(err, true)
+	}
+	active.ReaderOpening, active.CSV = false, b
+	active.TableCatalogHash, active.TableReviewOrigin, active.ProviderDispatchLimit = b.catalog(), origin, c.BatchProviderDispatchLimit
+	return mandates.SaveBatchMandateStart(ctx, scope, sum, key, intent, active, active.Mandate)
 }
 
 func matchesBatchProfile(pin, requested Profile) bool {
@@ -395,6 +468,7 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 				return Profile{}, ErrInvalid
 			}
 		}
+
 		pageObject := previewObject(body)
 		columns := make([]BatchPreviewColumn, len(cols))
 		for n, col := range cols {
@@ -436,9 +510,6 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 			if contextHash != "" {
 				columns[n].Discovery = BatchDiscoveryInput{RowClass: discovery.RowClass}
 				columns[n].SamplesApproved = PreviewAllowsExamples(pageObject, metadata)
-				if sendDescription {
-					columns[n].Discovery.Description = strings.TrimSpace(discovery.Descriptions[strconv.Itoa(offset+n)])
-				}
 				for _, value := range PreviewExamples(pageObject, metadata, 5) {
 					var sample string
 					if json.Unmarshal(value, &sample) != nil {
@@ -446,6 +517,10 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 					}
 					columns[n].Discovery.SampleValues = append(columns[n].Discovery.SampleValues, sample)
 				}
+				if sendDescription {
+					columns[n].Discovery.Description = strings.TrimSpace(discovery.Descriptions[strconv.Itoa(offset+n)])
+				}
+
 			}
 		}
 		if err = store.SaveBatchPreviewPage(ctx, scope, id, checksum, epoch, page, offset, columns); err != nil {
@@ -488,6 +563,9 @@ func (c Coordinator) readOwnedProfilePage(ctx context.Context, i orchestration.I
 	}
 	r, err := c.Service.Call(ctx, orchestration.Invocation{BudgetProfile: budget, Identity: i, CapabilityID: preview.CapabilityID, Owner: preview.Owner, OperationClass: "READ", GatewayBindingRef: preview.GatewayBindingRef, ManifestChecksum: checksum, Arguments: raw, IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, Timeout: 10 * time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 1 << 20}})
 	if err != nil {
+		if manifest.CodelistEnabled() {
+			return nil, attemptFailure(ownerDecision(orchestration.ReadOwner, r.Observation, err, time.Now()), err)
+		}
 		return nil, err
 	}
 	if r.Problem != nil {
@@ -510,14 +588,6 @@ func (c Coordinator) readOwnedProfilePage(ctx context.Context, i orchestration.I
 	return r.Body, nil
 }
 
-func previewObject(raw []byte) map[string]any {
-	var out map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
-	_ = decoder.Decode(&out)
-	return out
-}
-
 func previewExamplePolicy(metadata map[string]any) (allowed, labeled bool) {
 	for _, key := range []string{"redacted", "valuesRedacted", "distinctValuesRedacted"} {
 		if flag, present := metadata[key]; present && flag != false {
@@ -536,6 +606,9 @@ func previewExamplePolicy(metadata map[string]any) (allowed, labeled bool) {
 }
 
 func PreviewAllowsExamples(page, column map[string]any) bool {
+	if manifest.CodelistEnabled() {
+		return false
+	}
 	pageAllowed, _ := previewExamplePolicy(page)
 	columnAllowed, columnLabeled := previewExamplePolicy(column)
 	return pageAllowed && columnAllowed && columnLabeled
@@ -568,4 +641,12 @@ func PreviewExamples(page, column map[string]any, limit int) []json.RawMessage {
 		}
 	}
 	return examples
+}
+
+func previewObject(raw []byte) map[string]any {
+	var out map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	_ = decoder.Decode(&out)
+	return out
 }

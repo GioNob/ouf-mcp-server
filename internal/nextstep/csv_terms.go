@@ -155,7 +155,7 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 					continue
 				}
 			}
-			if a.Verdict == "FIT" && (linked || e.clock().Before(a.ExpiresAt)) && !rejected[a.TermRef] && !slices.ContainsFunc(a.Terms, func(t analysis.CSVTerm) bool { return rejected[t.SemanticID] }) {
+			if a.Group == nil && a.Verdict == "FIT" && (linked || e.clock().Before(a.ExpiresAt)) && !rejected[a.TermRef] && !slices.ContainsFunc(a.Terms, func(t analysis.CSVTerm) bool { return rejected[t.SemanticID] }) {
 				label := "Valuta la definizione proposta per la colonna."
 				if meaning := j.CatalogLabels[a.TermRef]; meaning != "" {
 					label = "Usa la definizione «" + meaning + "» se corrisponde al significato della colonna."
@@ -274,24 +274,15 @@ func (e Engine) csvMissingProperties(d analysis.TableDraft) Object {
 		if class == "" {
 			continue
 		}
-		for _, term := range []string{"nome", "name", "etichetta"} {
-			if slices.ContainsFunc(item.SearchedIntents, func(s string) bool { return strings.EqualFold(strings.TrimSpace(s), term) }) {
-				continue
-			}
-			msg := fmt.Sprintf("Per %s manca una proprietà dell’oggetto collegato (%s). Se la colonna indica come si chiama, posso cercare «%s» per questa classe.", csvColumnNames([]string{item.Name}, 1), class, term)
-			if utf8.RuneCountInString(msg) > 400 {
-				msg = fmt.Sprintf("Per la colonna %d posso cercare «%s» nella classe dell’oggetto collegato, se indica come si chiama.", item.Ordinal+1, term)
-			}
-			args := Object{"analysisId": d.AnalysisID, "batchId": d.ReviewID, "expectedRevision": d.Revision, "decisions": []Object{{"ordinal": item.Ordinal, "action": "REFORMULATE", "intent": term}}}
-			args["commandKey"] = e.CommandKey(tool, args, nil, nil)
-			if e.Valid != nil && e.Valid(tool, args) {
-				options := []Object{alternative(tool, args, code, msg), e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, []int{item.Ordinal})}
-				if !d.Terms.IsKey(item.Name) {
-					options = append(options, e.csvExcludeOption(d.AnalysisID, d.ReviewID, d.Revision, code, item.Ordinal))
-				}
-				return draftDecision(code, msg, options)
-			}
+		msg := fmt.Sprintf("Per %s scegli un’altra proprietà dell’oggetto collegato (%s) oppure lascia la colonna nel file.", csvColumnNames([]string{item.Name}, 1), class)
+		if utf8.RuneCountInString(msg) > 400 {
+			msg = fmt.Sprintf("Scegli un’altra proprietà per la colonna %d dell’oggetto collegato oppure lasciala nel file.", item.Ordinal+1)
 		}
+		options := []Object{e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, []int{item.Ordinal})}
+		if !d.Terms.IsKey(item.Name) {
+			options = append(options, e.csvExcludeOption(d.AnalysisID, d.ReviewID, d.Revision, code, item.Ordinal))
+		}
+		return draftDecision(code, msg, options)
 	}
 	var open []analysis.TableItem
 	var search []int

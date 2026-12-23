@@ -193,7 +193,7 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 		var item analysis.TableItem
 		var state analysis.TableWorkState
 		_, err = pgx.ForEachRow(rows, []any{&item.Ordinal, &item.Name, &item.Disposition, &state}, func() error {
-			draft.CSVPrevious.Observe(draft.Start.CSV, item.Ordinal, item.Name, item.Disposition, state.RemainingSearches(now))
+			draft.CSVPrevious.Observe(draft.Start.CSV, item.Ordinal, item.Name, item.Disposition.CSVDisposition(), state.RemainingSearches(now))
 			item.Disposition = analysis.TableDisposition{}
 			state = analysis.TableWorkState{}
 			return nil
@@ -212,10 +212,16 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 		if err := row.Scan(&item.Ordinal, &item.Name, &metadata, &item.Disposition, &state, &requested); err != nil {
 			return item, err
 		}
+		if draft.Start.CSV != nil {
+			item.Disposition = item.Disposition.CSVDisposition()
+		}
 		item.OriginalIntent, item.Sources = metadata.Intent, state.Sources
 		item.RejectedMeanings = state.RejectedMeanings
 		item.DataType = metadata.DataType
 		item.AccessLabel, item.Examples = metadata.AccessLabel, metadata.Examples
+		if manifest.CodelistEnabled() {
+			item.Examples = []json.RawMessage{}
+		}
 		item.RemainingAttempts = max(0, analysis.MaxColumnReformulations-state.Reformulations)
 		if state.Reformulations == 0 && !requested {
 			item.RemainingAttempts = analysis.MaxColumnReformulations + 1
@@ -363,6 +369,7 @@ func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id,
 	if err != nil {
 		return receipt, err
 	}
+	receipt.Repeated = draft.CSVRepeated
 	receipt.AnalysisID, receipt.ReviewID, receipt.Revision, receipt.Phase = draft.AnalysisID, draft.ReviewID, draft.Revision+1, draft.Phase
 	tag, err := tx.Exec(ctx, `insert into ouf_mcp.analysis_table_receipt
  (service_principal_id,principal_id,tenant_id,command_key,analysis_id,fingerprint,receipt)
@@ -493,6 +500,24 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 		return nil, applyTableClass(ctx, tx, draft, analysis.TableClassChoice{Action: "SELECT", ClassRef: changes[0].ClassRef}, now)
 	}
 	outcomes := make([]analysis.TableChangeOutcome, 0, len(changes))
+	var columns []analysis.TableReviewItem
+	var reading analysis.CSVReading
+	if draft.Start.CSV != nil {
+		items, err := tableReviewItems(ctx, tx, draft.AnalysisID)
+		if err != nil {
+			return nil, err
+		}
+		reading, columns = draft.CSVProperties(items, review)
+		if review != nil {
+			draft.ReviewScope = review.TableScope()
+		}
+		if draft.Terms != nil {
+			draft.Terms.ReviewScope = draft.ReviewScope
+		}
+		if len(columns) != draft.Counts.Total {
+			return nil, analysis.ErrConflict
+		}
+	}
 	seen := make(map[int]bool, len(changes))
 	for _, c := range changes {
 		if c.Ordinal == nil || *c.Ordinal < 0 || *c.Ordinal >= draft.Counts.Total || seen[*c.Ordinal] || len(c.Reason) > 2048 {
@@ -511,7 +536,9 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 		if meaning && (disposition.ReasonCode != analysis.CSVMeaningRequired || strings.TrimSpace(c.Reason) == "" || len([]rune(c.Reason)) > 400 || c.Action != "ADOPT" && c.Action != "REFORMULATE" && c.Action != "EXCLUDE") {
 			return nil, analysis.ErrInvalid
 		}
-		if disposition.Kind == "GROUP" {
+		if columns != nil {
+			disposition = disposition.CSVDisposition()
+		} else if disposition.Kind == "GROUP" {
 			if c.Action != "REOPEN" || disposition.Group == nil {
 				return nil, analysis.ErrConflict
 			}
@@ -539,8 +566,16 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 					if j.Command.ExpectedRevision != draft.Revision || len(changes) != 1 {
 						return nil, analysis.ErrConflict
 					}
-					ok = j.ApplyCatalogChoice(ordinal, c.AssessRef, c.Reason)
+					ok = j.ApplyCatalogChoice(ordinal, c.AssessRef, c.Reason, columns...)
 					if ok {
+						if len(j.Repeated) == 2 {
+							draft.CSVRepeated = j.Repeated
+							if j.Repeated[1].Ordinal == ordinal {
+								outcome.Status, outcome.ReasonCode = "REJECTED", analysis.ErrCSVPropertyRepeated.Error()
+								outcomes = append(outcomes, outcome)
+								continue
+							}
+						}
 						if _, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set csv_terms=$2 where analysis_id=$1`, draft.AnalysisID, j); err != nil {
 							return nil, err
 						}
@@ -564,28 +599,19 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 					break
 				}
 			}
-			if found == nil {
+			if found == nil || columns != nil && found.Group != nil {
 				outcome.Status, outcome.ReasonCode = "REJECTED", "TABLE_ASSESSMENT_REQUIRED"
 				outcomes = append(outcomes, outcome)
 				continue
 			}
 			if found.Group != nil {
-				if review != nil {
-					var members []analysis.TableChange
-					for _, member := range found.Group.Members {
-						members = append(members, analysis.TableChange{Ordinal: &member.Ordinal, Action: c.Action})
-					}
-					if !review.AllowsTableChanges(nil, members) {
-						return nil, analysis.ErrConflict
-					}
-				}
 				if err := applyTableGroup(ctx, tx, *draft, ordinal, *found, seen); err != nil {
 					return nil, err
 				}
 				outcomes = append(outcomes, outcome)
 				continue
 			}
-			if list := found.Codelist; list != nil {
+			if list := found.Codelist; list != nil && !list.Hypothesis() {
 				if !list.Valid() {
 					return nil, analysis.ErrInvalid
 				}
@@ -682,6 +708,28 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 			disposition = analysis.TableDisposition{Kind: "OPEN", ReasonCode: "EVIDENCE_PENDING", Reason: c.Reason}
 		default:
 			return nil, analysis.ErrInvalid
+		}
+		if columns != nil {
+			if pair := reading.PropertyConflict(columns, ordinal, disposition); pair != nil {
+				draft.CSVRepeated = pair
+				loser := pair[1].Ordinal
+				if draft.ReviewScope.BlocksProperty(pair, ordinal) {
+					outcome.Status, outcome.ReasonCode = "REJECTED", analysis.ErrCSVPropertyRepeated.Error()
+					outcomes = append(outcomes, outcome)
+					continue
+				}
+				open := analysis.TableDisposition{Kind: "OPEN", ReasonCode: analysis.ErrCSVPropertyRepeated.Error()}
+				if _, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3 where analysis_id=$1 and ordinal=$2`, draft.AnalysisID, loser, open); err != nil {
+					return nil, err
+				}
+				columns[loser].Disposition = open
+				for n := range outcomes {
+					if outcomes[n].Ordinal == loser {
+						outcomes[n].Status, outcomes[n].ReasonCode = "REJECTED", analysis.ErrCSVPropertyRepeated.Error()
+					}
+				}
+			}
+			columns[ordinal].Disposition = disposition
 		}
 		if _, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$3,work=$4,due_at=$5 where analysis_id=$1 and ordinal=$2`,
 			draft.AnalysisID, ordinal, disposition, state, due); err != nil {

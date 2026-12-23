@@ -276,3 +276,24 @@ func TestCSVBaseServiceCredentialRejection(t *testing.T) {
 	}
 	checkCSVDiagnostic(t, logs.String(), "create", "/recovery", 401)
 }
+
+func TestCSV265ConfigurationTransport(t *testing.T) {
+	c, _ := NewGateway("https://gw.invalid/execute", "synthetic")
+	req := privateRead(orchestration.RowPropose)
+	req.CapabilityID = "ouf.managed-source.onboarding.review.prepare"
+	req.OperationClass = "COMMAND"
+	req.Arguments = []byte("{}")
+	for _, code := range []string{"ROW_AUTHORITY_REQUIRED", "ROW_EXECUTION_PINS"} {
+		c.Client.Transport = csvTransport(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 422, Header: http.Header{"Retry-After": {"85"}}, Body: io.NopCloser(strings.NewReader(`{"code":"` + code + `","message":"private"}`))}, nil
+		})
+		out, err := c.Execute(t.Context(), req, time.Second)
+		if err != nil || out.Problem == nil || out.Problem.Code != code || out.RetryAfter != "85" || len(out.Body) != 0 {
+			t.Fatal("lost service wait", code, err, out.Problem)
+		}
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Propose, Result: orchestration.Result{Replay: true, AttemptState: "FAILED", Observation: orchestration.OwnerObservation{Status: out.Status, Code: out.Problem.Code}}})
+		if d.Action() != orchestration.Wait || d.Uncertain() || d.Diagnosis() != orchestration.ErrCSVConfiguration {
+			t.Fatal(code, d)
+		}
+	}
+}

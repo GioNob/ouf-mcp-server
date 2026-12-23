@@ -318,6 +318,6 @@ func (s *workflowServer) sourceAPIPlanObservation(ctx context.Context, obs nexts
 		return nil
 	}
 	out := maps.Clone(obs)
-	out["columns"] = unit["columns"]
+	out["columns"] = chatColumns(unit["columns"])
 	return out
 }

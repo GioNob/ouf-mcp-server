@@ -55,6 +55,8 @@ func batchChecksums(m *manifest.Snapshot) [3]string {
 
 func main() {
 	os.Unsetenv(manifest.RowModelSetting)
+	os.Unsetenv(manifest.CodelistSetting)
+	os.Unsetenv(manifest.CSVMissingTermsSetting)
 	m, err := manifest.Load()
 	if err != nil {
 		panic(err)
@@ -231,6 +233,24 @@ func AnalysisManifests(current string) []string {
 					prior := beforeMeaning[offset][i]
 					source += fmt.Sprintf("\tcase %q:\n\t\treturn []string{current,%q}\n", sum, prior)
 				}
+				// Codelist and missing-term variants read the corresponding unextended
+				// profile, never a sibling with a different local-key agreement.
+				for _, flags := range [][2]string{{"true", "false"}, {"true", "true"}} {
+					os.Setenv(manifest.CodelistSetting, flags[0])
+					os.Setenv(manifest.CSVMissingTermsSetting, flags[1])
+					extended, err := manifest.Load()
+					if err != nil {
+						panic(err)
+					}
+					if activation > 0 {
+						activateSourceAPI(extended, activation == 2)
+					}
+					for i, sum := range batchChecksums(extended) {
+						source += fmt.Sprintf("\tcase %q:\n\t\tprevious:=AnalysisManifests(%q)\n\t\treturn append([]string{current,previous[1],previous[0]},previous[2:]...)\n", sum, sums[i])
+					}
+				}
+				os.Unsetenv(manifest.CodelistSetting)
+				os.Unsetenv(manifest.CSVMissingTermsSetting)
 			}
 			base = sums
 		}

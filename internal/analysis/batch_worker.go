@@ -331,7 +331,8 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 		if col.Discovery.RowClass != "" {
 			payload["rowClass"] = col.Discovery.RowClass
 		}
-		if len(col.Discovery.SampleValues) > 0 {
+
+		if !manifest.CodelistEnabled() && len(col.Discovery.SampleValues) > 0 {
 			payload["sampleValues"] = col.Discovery.SampleValues
 		}
 		args, _ = json.Marshal(payload)

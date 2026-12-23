@@ -35,6 +35,10 @@ func BatchBlock(code string) Object {
 	case "CSV_REQUEST_SHAPE_REJECTED":
 		message = "Il servizio ha rifiutato il formato della richiesta. L’operatore può controllare il collegamento tra i servizi."
 	case "CSV_VOCABULARY_UNVERIFIED":
+		if manifest.CodelistEnabled() {
+			message = CSVCorrection(code)
+			break
+		}
 		message = "Il vocabolario non è ancora verificato. Posso mantenere il valore originale della colonna."
 	case BatchUnavailable:
 		message = "Questa operazione non è disponibile. L’operatore può verificare il servizio."
