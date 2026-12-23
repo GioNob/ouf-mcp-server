@@ -123,7 +123,7 @@ func (d TableDraft) WithCSVReviewCorrection(items []TableReviewItem, previous CS
 		}
 		reuse = false
 		if d.ReviewScope.allows(item.Ordinal) && item.Search.RemainingSearches(time.Now()) > 0 {
-			d.CSVReviewColumns = append(d.CSVReviewColumns, CSVColumnRef{item.Ordinal, item.Name})
+			d.CSVReviewColumns = append(d.CSVReviewColumns, CSVColumnRef{Ordinal: item.Ordinal, Name: item.Name})
 		}
 	}
 	if reuse && previous.Reading != nil {

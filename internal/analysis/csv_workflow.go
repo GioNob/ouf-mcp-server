@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,6 +19,46 @@ type CSVStore interface {
 	CSVSnapshot(context.Context, Scope, string, string) (TableDraft, []TableReviewItem, *CSVRevision, error)
 	SaveCSV(context.Context, Scope, string, TableDraft, *CSVRevision, CSVRevision) error
 }
+
+// A legacy 422 left the attempt uncertain. Only the exact admission
+// observation can close it without dispatch or a new recovery session.
+func (r CSVRevision) heldProposal() bool {
+	legacy := r.Reading == nil && r.StoppedAt == ""
+	return r.State == "HELD" && (r.StoppedAt == CSVUncertain || legacy) &&
+		r.Delivery == DeliveryUncertain && !r.EarlierUnknown && !r.DispatchOpen && r.Dispatches > 0 &&
+		CanonicalUUID(r.CommandKey) && len(r.Reasons) == 1 && r.Reasons[0] != orchestration.AttemptBudgetCode
+}
+
+func (r CSVRevision) propertyRefusal() CSVRevision {
+	r.refuse(ErrCSVPropertyRepeated.Error())
+	r.StoppedAt, r.StoppedReasons = "", nil
+	r.Serial++
+	return r
+}
+
+func (r CSVRevision) HeldProposalClaim(s BatchStart) (key, hash string) {
+	if !r.heldProposal() {
+		return "", ""
+	}
+	args := r.proposal(s)
+	if expected, err := mutationHash("PROPOSE", args); err != nil || expected != r.RequestHash {
+		return "", ""
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return "", ""
+	}
+	hash, err = csvArgumentsHash(raw)
+	if err != nil {
+		return "", ""
+	}
+	key = r.CommandKey
+	if r.Dispatches > 1 {
+		key = "csv-propose:" + strconv.Itoa(r.Dispatches) + ":" + key
+	}
+	return key, hash
+}
+
 type CSVCommand struct {
 	AnalysisID       string     `json:"analysisId"`
 	Action           string     `json:"rowAction"`
@@ -571,6 +612,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 		}
 		if stepErr == nil && result.Terms != nil {
+			result.Terms.Repeated = result.Terms.repeatedColumns(items)
 			result.Terms.countColumns(items)
 			result.Terms.enqueue(ctx, i, s.ID)
 		}
@@ -854,6 +896,25 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 			rev, e := BuildCSV(d, items, reading, prev)
 			if e != nil {
+				var same *csvRepeatedProperty
+				if errors.As(e, &same) {
+					// READY may have been saved before the global check existed.
+					// Release the edit fence even when a read completed the work.
+					if j := d.Terms; j != nil && j.Stage == "READY" {
+						terms, ok := store.(CSVTermsStore)
+						if !ok {
+							return zero, ErrScope
+						}
+						next := *j
+						next.Repeated = same.columns
+						next.transitionTerms(noFit)
+						next.Serial++
+						return next.progress(d), terms.SaveCSVTerms(ctx, scope, sum, d, next)
+					}
+					key := &CSVKeyPropertyError{Cause: e, Repeated: same.columns}
+					key.ReviewScope = key.searchOptions(d, items, prev)
+					return zero, key
+				}
 				var key *CSVKeyPropertyError
 				if errors.As(e, &key) {
 					key.alternatives(d, items, cmd.Reading, prev)
@@ -896,6 +957,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	}
 	if prev == nil {
 		return zero, ErrConflict
+	}
+	if cmd == nil && prev.heldProposal() && d.CSVPropertyRefused {
+		next := prev.propertyRefusal()
+		return next, store.SaveCSV(ctx, scope, sum, d, prev, next)
 	}
 	if !prev.observing() {
 		return *prev, nil
@@ -1418,13 +1483,16 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 				}
 			}
 			item.Disposition = s.CSV.originalValue(item.Disposition)
-			if local && item.Disposition.Kind != "CODELIST" && (item.Disposition.Kind != "PUBLISHED" || item.Disposition.Publication == nil || item.Disposition.Publication.SemanticID != frozen.Plan.Leaves[n].Target["propertyIri"]) {
-				return CSVRevision{}, ErrProfile
+			if local && item.Disposition.Kind != "CODELIST" {
+				v, ok := s.CSV.csvColumn(item.Disposition)
+				if !ok || (v.Kind != "PUBLISHED" && v.Kind != "GROUP") || v.Publication.SemanticID != frozen.Plan.Leaves[n].Target["propertyIri"] {
+					return CSVRevision{}, ErrProfile
+				}
 			}
 			switch item.Disposition.Kind {
 			case "NATIVE_KEY":
 				item.Disposition.Kind = "PUBLISHED"
-			case "PUBLISHED", "CODELIST":
+			case "PUBLISHED", "CODELIST", "GROUP":
 			default:
 				continue
 			}
@@ -1543,6 +1611,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	}
 	rev.DispatchOpen = true
 	rev.State, rev.Delivery = CSVUncertain, DeliveryUncertain
+	rev.Reasons = nil
 	// If the process disappears after this commit, wait out the attempt lease.
 	rev.Due = now.Add(11 * time.Second)
 	if _, err = persist(); err != nil {
@@ -1580,6 +1649,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		}
 		if !decision.Uncertain() {
 			rev.State, rev.Delivery = CSVPrepared, DeliveryPrepared
+			if decision.Diagnosis() == orchestration.ErrCSVConfiguration {
+				rev.Reasons = []string{orchestration.ErrCSVConfiguration.Error()}
+			}
 		}
 		return pause(decision)
 	case orchestration.Stop:

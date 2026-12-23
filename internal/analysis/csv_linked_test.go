@@ -787,7 +787,7 @@ func TestCSVLinkedColumnEvidence(t *testing.T) {
 	const name = "https://w3id.org/italia/onto/l0/name"
 	w := linkedWorld{root, "urn:ouf:banco:scuole:codicePlessoComunale", []linkedColumn{
 		{"denominazione", "", root, []string{name}, nil},
-		{"comune", clv + "hasCity", clv + "City", []string{name}, nil},
+		{"comune", clv + "hasCity", clv + "City", []string{clv + "cityName"}, []string{clv + "cityName"}},
 		{"indirizzo", clv + "hasAddress", clv + "Address", []string{clv + "fullAddress"}, []string{clv + "fullAddress"}},
 		{"cap", clv + "hasAddress", clv + "Address", []string{clv + "postalCode"}, []string{clv + "postalCode"}},
 		{"ordine", "", "", nil, nil},
@@ -809,7 +809,7 @@ func TestCSVLinkedColumnEvidence(t *testing.T) {
       "denominazione": {"node":"record","reader":"IDENTITY","reason":"Nome del plesso."},
       "indirizzo": {"node":"indirizzo","reader":"IDENTITY","reason":"Indirizzo completo del plesso. Termine candidato: https://w3id.org/italia/onto/CLV/fullAddress"},
       "cap": {"node":"indirizzo","reader":"IDENTITY","reason":"Codice di avviamento postale dell'indirizzo, mantenuto come testo. Termine candidato: https://w3id.org/italia/onto/CLV/postalCode"},
-      "comune": {"node":"citta","reader":"IDENTITY","reason":"Nome della città dell'indirizzo. Termine candidato: https://w3id.org/italia/onto/l0/name"},
+      "comune": {"node":"citta","reader":"IDENTITY","reason":"Nome della città dell'indirizzo. Termine candidato: https://w3id.org/italia/onto/CLV/cityName"},
       "ordine": {"reason":"Non ho trovato una proprietà adatta. I dati restano nel file."}
     }
   }
@@ -817,11 +817,17 @@ func TestCSVLinkedColumnEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	items := r.store.items
-	// Both columns initially matched the same property on the row class.
+	// Refuse the repeated choice before starting assessment. Continue the
+	// evidence scenario with a distinct property on the linked object.
+	cityChoice := items[2].Disposition
 	items[2].Disposition = items[1].Disposition
-	// Both uses of l0:name have the same catalog label. The person
-	// explicitly selected it for the city column.
-	items[2].Disposition.ReasonCode, items[2].Disposition.Reason = CSVMeaningChosen, "Nome della città."
+	_, conflict := r.step(r.cmd)
+	var repeated *CSVKeyPropertyError
+	if !errors.As(conflict, &repeated) || len(repeated.Repeated) != 2 || repeated.Repeated[1].Ordinal != 2 || r.store.draft.Terms != nil || r.proposals != 0 {
+		t.Fatal(conflict)
+	}
+	items = r.store.items
+	items[2].Disposition = cityChoice
 	items[1].Disposition.Kind = "CANDIDATE"
 	items[1].Disposition.Publication = nil
 	t.Run("exclude after proposal", func(t *testing.T) {
@@ -857,7 +863,7 @@ func TestCSVLinkedColumnEvidence(t *testing.T) {
 	})
 	r.alternateKey = name
 	r.refuse = func(term string) *orchestration.GatewayResponse {
-		if r.paths[len(r.paths)-1] != clv+"hasAddress "+clv+"hasCity "+name {
+		if r.paths[len(r.paths)-1] != clv+"hasAddress "+clv+"hasCity "+clv+"cityName" {
 			return nil
 		}
 		a := liveAssessment(root, term, r.active)

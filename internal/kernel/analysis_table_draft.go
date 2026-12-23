@@ -83,6 +83,9 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 			if len(d.Items) == 0 {
 				return engine.BatchPageNext(tableReadArgs(d.AnalysisID), false)
 			}
+			if d.CSVRepeated != nil {
+				return engine.CSVKeyDecision(analysis.CSVCommand{AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision}, &analysis.CSVKeyPropertyError{ReviewID: d.ReviewID, Cause: analysis.ErrCSVPropertyRepeated, Repeated: d.CSVRepeated, ReviewScope: d.ReviewScope}, false)
+			}
 			if step := engine.CSVMeaningDecision(d); step != nil {
 				return step
 			}
@@ -451,7 +454,9 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	}
 	termsCorrection := manifest.CSVMissingTermsEnabled() && j != nil && !j.Active()
 	reviewCorrection := d.Start.CSV != nil && d.CSVState == "CHANGES_REQUESTED"
-	if limit > 0 && len(d.Items) <= limit && d.Phase == "DRAFT" && (termsCorrection || reviewCorrection) && !slices.ContainsFunc(decision.Items, func(item analysis.TableItem) bool { return item.Disposition.NeedsMeaning() }) {
+	multiple := d.Counts.Total > 1 || len(decision.Items) > 1 || d.CSVPrevious.HasProperty
+	editable := d.CSVState == "" || analysis.CSVEditable(d.CSVState)
+	if d.Start.CSV != nil && d.Phase == "DRAFT" && editable && limit > 0 && (termsCorrection || reviewCorrection || multiple && d.Terms == nil) {
 		csv, ok := c.Store.(analysis.CSVStore)
 		if !ok {
 			return batchUnavailable(id)
@@ -460,17 +465,24 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 		if e != nil {
 			return s.tableMCPError(ctx, id, e)
 		}
-		if head.Revision != d.Revision || termsCorrection && (head.Terms == nil || head.Terms.Serial != j.Serial) || reviewCorrection && prev == nil {
+		if head.Revision != d.Revision || (head.Terms == nil) != (j == nil) || termsCorrection && (head.Terms == nil || head.Terms.Serial != j.Serial) || reviewCorrection && prev == nil {
 			return s.tableMCPError(ctx, id, analysis.ErrExpired)
 		}
-		if termsCorrection {
-			decision = d.CSVCorrection(items, prev)
-		} else if reviewCorrection {
-			decision = d.WithCSVReviewCorrection(items, *prev)
+		if prev != nil {
+			decision.ReviewScope = prev.TableScope()
+		}
+		if len(d.Items) <= limit && !slices.ContainsFunc(decision.Items, func(item analysis.TableItem) bool { return item.Disposition.NeedsMeaning() }) {
+			if termsCorrection {
+				decision = d.CSVCorrection(items, prev)
+			} else if reviewCorrection {
+				decision = d.WithCSVReviewCorrection(items, *prev)
+			}
+		}
+		decision.FilterCSVProperties(items, prev)
+		if len(d.OtherMeanings) > 0 || termsCorrection || reviewCorrection {
+			d.FilterCSVProperties(items, prev)
 		}
 	}
-	// A refused proposal can leave the revision unchanged. Issue once per
-	// offer, before packing, so the draft and the command share one key.
 	if decision.Start.CSV != nil && decision.Phase == "DRAFT" {
 		decision.ProposalKey = uuid.NewString()
 	}
@@ -551,6 +563,20 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 	if ordinal >= 0 {
 		if len(d.Items) != 1 || d.Items[0].Ordinal != ordinal {
 			return batchReadFailure(id, analysis.ErrInvalid)
+		}
+		if d.Start.CSV != nil && d.Phase == "DRAFT" && d.Counts.Total > 1 {
+			csv, ok := c.Store.(analysis.CSVStore)
+			if !ok {
+				return batchUnavailable(id)
+			}
+			head, items, prev, e := csv.CSVSnapshot(ctx, scope, id, s.manifestChecksum)
+			if e != nil {
+				return s.tableMCPError(ctx, id, e)
+			}
+			if head.Revision != d.Revision || (head.Terms == nil) != (d.Terms == nil) || d.Terms != nil && head.Terms.Serial != d.Terms.Serial {
+				return s.tableMCPError(ctx, id, analysis.ErrExpired)
+			}
+			d.FilterCSVProperties(items, prev)
 		}
 		value = projectTableItem(d, d.Items[0])
 	}
@@ -683,6 +709,9 @@ func (s *workflowServer) tableDecide(ctx context.Context, c analysis.Coordinator
 	body := nextstep.Object{"analysisId": receipt.AnalysisID, "batchId": receipt.ReviewID,
 		"revisionScope": "TABLE_DRAFT", "revision": receipt.Revision, "phase": receipt.Phase, "decisions": receipt.Outcomes}
 	next := s.tableNext(ctx, d)
+	if len(receipt.Repeated) == 2 && receipt.Revision == d.Revision {
+		next = s.engine(ctx).CSVKeyDecision(analysis.CSVCommand{AnalysisID: start.ID, ExpectedRevision: d.Revision}, &analysis.CSVKeyPropertyError{ReviewID: d.ReviewID, Cause: analysis.ErrCSVPropertyRepeated, Repeated: receipt.Repeated, ReviewScope: d.ReviewScope}, false)
+	}
 	if start.CSV != nil && slices.ContainsFunc(receipt.Outcomes, func(o analysis.TableChangeOutcome) bool { return len(o.SearchedIntents) > 0 }) {
 		if next["action"] == "CALL_TOOL" {
 			next["userMessage"] = "Alcune ricerche erano già state fatte. Controllo le parole già usate e le possibilità rimaste."

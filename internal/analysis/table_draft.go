@@ -261,7 +261,9 @@ type TableItem struct {
 }
 
 type TableDraft struct {
+	CSVPropertyRefused bool `json:"-"`
 	// Pending meanings outside Items, read under the same revision fence.
+	CSVRepeated             []CSVColumnRef    `json:"-"`
 	OtherMeanings           []TableItem       `json:"-"`
 	ReviewScope             *CSVReviewScope   `json:"-"`
 	Terms                   *CSVTerms         `json:"-"`
@@ -328,6 +330,7 @@ type TableCommand struct {
 }
 
 type TableReceipt struct {
+	Repeated                []CSVColumnRef       `json:"repeated,omitempty"`
 	AnalysisID              string               `json:"analysisId"`
 	ReviewID                string               `json:"tableReviewId"`
 	Revision                int64                `json:"revision"`

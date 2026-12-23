@@ -599,18 +599,16 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 	return s.decorateResult(ctx, t, args, result, false)
 }
 
-func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, args map[string]any, result *mcp.CallToolResult, batch bool) *mcp.CallToolResult {
-	c := t.capability
-	obs := ownerObject(result)
-	if manifest.CodelistEnabled() && result.IsError && (c.ToolName == "source.file.profile" || c.ToolName == "source.file.preview") {
-		delete(obs, "message")
-		delete(obs, "detail")
-		delete(obs, "error")
-	}
-	freshDetail := freshTableDetail(result)
-	delete(result.Meta, tableProjectionMeta)
+// resultNext uses a private owner observation. Wait readers may share result
+// through singleflight, so only the direct caller consumes its metadata.
+func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine, c manifest.Capability, args, obs nextstep.Object, result *mcp.CallToolResult, batch bool) (nextstep.Object, nextstep.Object, bool) {
 	if manifest.CodelistEnabled() {
-		projectChatPage(obs, freshDetail)
+		if result.IsError && (c.ToolName == "source.file.profile" || c.ToolName == "source.file.preview") {
+			delete(obs, "message")
+			delete(obs, "detail")
+			delete(obs, "error")
+		}
+		projectChatPage(obs, freshTableDetail(result))
 	}
 	csvRead := false
 	if manifest.RowModelV2Enabled() && c.ToolName == "source.onboarding.read" && !result.IsError {
@@ -628,39 +626,8 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	for k, v := range obs {
 		structured[k] = v
 	}
-	// The transport clock guides next without changing the owner output schema.
-	engine := s.observedEngine(ctx, result)
 	engine.AnalysisSuccessor, _ = result.Meta["ouf/analysisSuccessor"].(*analysis.TaskResume)
 	successorUnavailable, _ := result.Meta["ouf/analysisSuccessorUnavailable"].(bool)
-	delete(result.Meta, "ouf/analysisSuccessor")
-	delete(result.Meta, "ouf/analysisSuccessorUnavailable")
-	delete(result.Meta, "ouf/ownerObservation")
-	if result.Meta["ouf/ownerNotBefore"] != nil {
-		delete(structured, "transportNotBefore")
-	}
-	if result.IsError && obs["reasonCode"] == "NO_APPLICABLE_GRANT" {
-		if structured["requiredCapability"] == nil {
-			structured["requiredCapability"] = c.RequiredAuthorization
-		}
-		if isAcquisitionRead(c.CapabilityID) {
-			identity, _ := ctx.Value(identityKey{}).(requestIdentity)
-			raw, _ := json.Marshal(args)
-			_, resource, err := acquisitionReadAuthorization(c, raw, identity.TenantID)
-			if err == nil {
-				structured["requestedConstraints"] = map[string]any{
-					"resourceType": resource.ResourceType, "resourceId": resource.ResourceID,
-					"resourceAttributes": resource.Attributes,
-				}
-			}
-		}
-	}
-	if result.IsError && obs["code"] == "INVALID_TOOL_ARGUMENTS" {
-		forms := t.forms
-		if !batch {
-			forms = legacyInputForms(forms)
-		}
-		structured["allowedForms"] = forms
-	}
 	if !result.IsError && c.NextPolicy == "sourceAPI" && c.ToolName != sourceNoticesTool && args["practiceRef"] == nil {
 		obs = s.sourceAPIPlanObservation(ctx, obs)
 	}
@@ -669,9 +636,11 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	}
 	var next nextstep.Object
 	localBatchNext, _ := result.Meta[batchNextMeta].(nextstep.Object)
-	delete(result.Meta, batchNextMeta)
+	// Legacy waits predate the row-model projection and use BatchNext.
+	if _, waiting := ctx.Value(machineWaitReadKey{}).(bool); waiting && !manifest.RowModelV2Enabled() && args["projection"] != analysis.BatchMode {
+		localBatchNext = nil
+	}
 	csvID, _ := result.Meta["ouf/csvReview"].(string)
-	delete(result.Meta, "ouf/csvReview")
 	if csvID != "" {
 		next = engine.BatchPageNext(nextstep.Object{"analysisId": csvID, "view": "ROW_MODEL"}, false)
 		if next["action"] == "CALL_TOOL" {
@@ -730,6 +699,55 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 			next["userMessage"] = "Rileggo la scheda CSV per continuare la pratica."
 		}
 	}
+	if c.ToolName == "source.file.upload" || c.ToolName == "source.file.upload.status" {
+		id, _ := obs["handoffId"].(string)
+		if id == "" {
+			id, _ = args["handoffId"].(string)
+		}
+		s.waits.pickerMessage(waitBinding(ctx), id, next)
+	}
+	return next, structured, csvRead
+}
+
+func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, args map[string]any, result *mcp.CallToolResult, batch bool) *mcp.CallToolResult {
+	c := t.capability
+	obs := ownerObject(result)
+	engine := s.observedEngine(ctx, result)
+	next, structured, csvRead := s.resultNext(ctx, engine, c, args, obs, result, batch)
+	freshDetail := freshTableDetail(result)
+	delete(result.Meta, tableProjectionMeta)
+	delete(result.Meta, "ouf/analysisSuccessor")
+	delete(result.Meta, "ouf/analysisSuccessorUnavailable")
+	delete(result.Meta, "ouf/ownerObservation")
+	delete(result.Meta, batchNextMeta)
+	csvID, _ := result.Meta["ouf/csvReview"].(string)
+	delete(result.Meta, "ouf/csvReview")
+	if result.Meta["ouf/ownerNotBefore"] != nil {
+		delete(structured, "transportNotBefore")
+	}
+	if result.IsError && obs["reasonCode"] == "NO_APPLICABLE_GRANT" {
+		if structured["requiredCapability"] == nil {
+			structured["requiredCapability"] = c.RequiredAuthorization
+		}
+		if isAcquisitionRead(c.CapabilityID) {
+			identity, _ := ctx.Value(identityKey{}).(requestIdentity)
+			raw, _ := json.Marshal(args)
+			_, resource, err := acquisitionReadAuthorization(c, raw, identity.TenantID)
+			if err == nil {
+				structured["requestedConstraints"] = map[string]any{
+					"resourceType": resource.ResourceType, "resourceId": resource.ResourceID,
+					"resourceAttributes": resource.Attributes,
+				}
+			}
+		}
+	}
+	if result.IsError && obs["code"] == "INVALID_TOOL_ARGUMENTS" {
+		forms := t.forms
+		if !batch {
+			forms = legacyInputForms(forms)
+		}
+		structured["allowedForms"] = forms
+	}
 	if !result.IsError && !batch && c.ToolName == "source.analysis.plan" {
 		if tasks, _ := structured["tasks"].([]any); len(tasks) > nextstep.AnalysisPlanPageSize {
 			// Use the full predecessor-sized page for task selection. Publish
@@ -738,13 +756,6 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 			wire, _ := json.Marshal(structured)
 			result.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
 		}
-	}
-	if c.ToolName == "source.file.upload" || c.ToolName == "source.file.upload.status" {
-		id, _ := obs["handoffId"].(string)
-		if id == "" {
-			id, _ = args["handoffId"].(string)
-		}
-		s.waits.pickerMessage(waitBinding(ctx), id, next)
 	}
 	issueSourceAPICommandKey(structured, next)
 	structured["next"] = next

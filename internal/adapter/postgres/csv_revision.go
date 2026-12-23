@@ -10,6 +10,20 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func csvPropertyRefused(ctx context.Context, tx pgx.Tx, scope analysis.Scope, start analysis.BatchStart, r analysis.CSVRevision) (bool, error) {
+	key, hash := r.HeldProposalClaim(start)
+	if key == "" {
+		return false, nil
+	}
+	var proven bool
+	err := tx.QueryRow(ctx, `select exists(select from ouf_mcp.idempotency_claim c join ouf_mcp.tool_attempt a on a.attempt_id=c.attempt_id
+		where c.service_principal_id=$1 and c.principal_id=$2 and c.tenant_id=$3 and c.owner='onboarding'
+		and c.capability_id='ouf.managed-source.onboarding.review.prepare' and c.operation_class='COMMAND'
+		and c.idempotency_key=$4 and c.request_hash=$5 and a.owner_status=422 and a.owner_code='CSV_NATIVE_PROPERTY'
+		and a.state<>'SUCCEEDED')`, scope.Service, scope.Principal, scope.Tenant, key, hash).Scan(&proven)
+	return proven, err
+}
+
 func csvState(ctx context.Context, tx pgx.Tx, id string) (string, error) {
 	var state string
 	err := tx.QueryRow(ctx, `select checkpoint->>'State' from ouf_mcp.csv_row_revision where analysis_id=$1 order by revision desc limit 1`, id).Scan(&state)
@@ -83,6 +97,12 @@ func (s *Store) CSVSnapshot(ctx context.Context, scope analysis.Scope, id, sum s
 	if err != nil {
 		return d, nil, nil, err
 	}
+	if rev != nil && rev.State == "HELD" {
+		d.CSVPropertyRefused, err = csvPropertyRefused(ctx, tx, scope, d.Start, *rev)
+		if err != nil {
+			return d, nil, nil, err
+		}
+	}
 	return d, items, rev, tx.Commit(ctx)
 }
 
@@ -104,6 +124,15 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 	head, err := csvHead(ctx, tx, id)
 	if err != nil {
 		return err
+	}
+	if head != nil && head.State == "HELD" && next.State == analysis.CSVRefused {
+		proven, e := csvPropertyRefused(ctx, tx, scope, current.Start, *head)
+		if e != nil {
+			return e
+		}
+		if !proven {
+			return analysis.ErrConflict
+		}
 	}
 	if next.Access != nil && (!current.Start.CSV.Pin.HasColumnAccess() || next.NewProposal()) {
 		return analysis.ErrConflict

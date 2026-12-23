@@ -304,3 +304,123 @@ func TestCSVUnusableClassDoesNotStopTheOthers(t *testing.T) {
 		t.Fatalf("no way to search again %+v", got)
 	}
 }
+
+func TestCSVPlanWideProperty(t *testing.T) {
+	items := []TableReviewItem{{Name: "a"}, {Name: "b", Ordinal: 1}}
+	items[0].Disposition = TableDisposition{Kind: "PUBLISHED", Publication: &PublishedMatch{SemanticID: "urn:p"}}
+	r := CSVReading{Fields: map[string]CSVField{"a": {Node: "record"}, "b": {Node: "other"}}}
+	if !r.repeats(items, items[1], "urn:p") {
+		t.Error("offered occupied property")
+	}
+	leaves := []csvObject{{"action": "INCLUDE", "target": csvObject{"node": "record", "propertyIri": "urn:p"}}, {"action": "INCLUDE", "target": csvObject{"node": "other", "propertyIri": "urn:p"}}}
+	if !errors.Is(r.repeatedProperty(items, leaves), ErrCSVPropertyRepeated) {
+		t.Error("accepted duplicate across nodes")
+	}
+	if CSVRejection(orchestration.RowPropose, 422, "CSV_NATIVE_PROPERTY") == nil {
+		t.Error("uncertain refusal")
+	}
+	items[1].Disposition = items[0].Disposition
+	if pair := r.PropertyConflict(items, 0, items[0].Disposition); len(pair) != 2 || pair[1].Name != "b" {
+		t.Fatal(pair)
+	}
+	if r.repeats(items, items[0], "urn:p") {
+		t.Error("linked choice displaced row")
+	}
+	for _, action := range []string{"EXCLUDE", "LOCAL_KEY"} {
+		if action == "EXCLUDE" {
+			leaves[0]["action"] = "EXCLUDE"
+			items[0].Disposition.Kind = "EXCLUDE"
+		} else {
+			leaves[0]["action"] = "INCLUDE"
+			raw := json.RawMessage(`{"node":"record","role":"LOCAL_KEY"}`)
+			leaves[0]["target"] = raw
+			r.Fields["a"] = CSVField{Target: raw}
+			items[0].Disposition.Kind = "PUBLISHED"
+		}
+		if r.repeatedProperty(items, leaves) != nil || r.repeats(items, items[1], "urn:p") {
+			t.Fatal(action)
+		}
+	}
+}
+
+func TestCSVPropertyOffersAcrossPages(t *testing.T) {
+	items := []TableReviewItem{{Name: "a", Disposition: TableDisposition{Kind: "PUBLISHED", Publication: &PublishedMatch{SemanticID: "urn:used"}}}, {Ordinal: 1, Name: "b"}}
+	used := TableCandidate{TermRef: "urn:used", TableAssessment: TableAssessment{Verdict: "FIT"}}
+	v := TableDisposition{Kind: "CANDIDATE", Preferred: &used, ReasonCode: CSVMeaningRequired,
+		Alternatives: []TableCandidate{used, {TermRef: "urn:free"}}, MeaningOptions: []CSVMeaningOption{{TermRef: "urn:used"}, {TermRef: "urn:free"}}}
+	items[1].Disposition = v
+	d := TableDraft{Items: []TableItem{{Ordinal: 1, Name: "b", Disposition: v}}}
+	d.FilterCSVProperties(items, nil)
+	got := d.Items[0].Disposition
+	if got.Preferred != nil || len(got.MeaningOptions) != 1 || got.MeaningOptions[0].TermRef != "urn:free" || len(got.Alternatives) != 1 || got.Alternatives[0].TermRef != "urn:free" || len(v.MeaningOptions) != 2 {
+		t.Fatal(got)
+	}
+	v.MeaningOptions = v.MeaningOptions[:1]
+	d.Items[0].Disposition = v
+	d.FilterCSVProperties(items, nil)
+	if len(d.CSVRepeated) != 2 || d.Items[0].Disposition.Kind != "OPEN" {
+		t.Fatal(d.CSVRepeated)
+	}
+}
+
+func TestCSVRowPropertyReopensLinkedChoice(t *testing.T) {
+	items := []TableReviewItem{{Name: "first"}, {Name: "last", Ordinal: 1}}
+	c := TableCandidate{TermRef: "urn:p", TableAssessment: TableAssessment{Verdict: "FIT"}}
+	j := CSVTerms{Stage: "ASSESS", Index: 1, Linked: map[int]TableCandidate{0: c}}
+	j.Command.Reading.Fields = map[string]CSVField{"first": {Node: "linked"}}
+	j.acceptProperty(j.withLinked(items), 1, c)
+	if j.Stage != "CHANGE" || j.Index != 0 || j.Reason != ErrCSVPropertyRepeated.Error() || j.Repeated[0].Name != "last" {
+		t.Fatal(j.Stage, j.Index, j.Repeated)
+	}
+}
+
+func TestCSVRepeatedPropertyUnlocksReady(t *testing.T) {
+	j := CSVTerms{Stage: "READY", Repeated: []CSVColumnRef{{Ordinal: 1}, {Ordinal: 0}}}
+	j.transitionTerms(noFit)
+	if j.Active() || j.Index != 0 || j.Reason != ErrCSVPropertyRepeated.Error() {
+		t.Fatal(j.Stage, j.Index, j.Reason)
+	}
+}
+
+func TestCSVHeldPropertyRead(t *testing.T) {
+	run := newLinkedRun(t, linkedWorlds()["luogo"], true)
+	r := CSVRevision{CommandKey: uuid.NewString(), State: CSVUncertain, Delivery: DeliveryUncertain, Reading: &run.cmd.Reading, Dispatches: 1, Serial: 4, Basis: json.RawMessage(`{"contract":"ouf.row-model.v2"}`)}
+	r.RequestHash, _ = mutationHash("PROPOSE", r.proposal(run.store.draft.Start))
+	r.stop("OWNER_REQUEST_FAILED")
+	run.store.rev = &r
+	if got, err := run.step(nil); err != nil || got.State != "HELD" {
+		t.Fatal(got.State, err)
+	}
+	run.store.draft.CSVPropertyRefused = true
+	for range 2 {
+		got, err := run.step(nil)
+		if err != nil || got.State != CSVRefused || got.Serial != 5 || run.proposals != 0 || !CSVEditable(got.State) {
+			t.Fatal(got.State, got.Serial, err)
+		}
+	}
+}
+
+func TestCSVHeldPropertyEvidence(t *testing.T) {
+	d, _, reading := csvFixture(t)
+	r := CSVRevision{CommandKey: uuid.NewString(), State: CSVUncertain, Delivery: DeliveryUncertain, Reading: &reading, Dispatches: 1, Serial: 4, Basis: json.RawMessage(`{"contract":"ouf.row-model.v2"}`)}
+	r.RequestHash, _ = mutationHash("PROPOSE", r.proposal(d.Start))
+	r.stop("OWNER_REQUEST_FAILED")
+	key, hash := r.HeldProposalClaim(d.Start)
+	if key != r.CommandKey || len(hash) != 64 || !r.CanAdvance(r.propertyRefusal()) {
+		t.Fatal(key, hash)
+	}
+	stale := r.propertyRefusal()
+	stale.Serial++
+	if r.CanAdvance(stale) {
+		t.Fatal("stale refusal")
+	}
+	r.EarlierUnknown = true
+	if k, _ := r.HeldProposalClaim(d.Start); k != "" || r.CanAdvance(r.propertyRefusal()) {
+		t.Fatal("prior unknown")
+	}
+	r.EarlierUnknown = false
+	r.OwnerVersion++
+	if k, _ := r.HeldProposalClaim(d.Start); k != "" {
+		t.Fatal("different proposal")
+	}
+}

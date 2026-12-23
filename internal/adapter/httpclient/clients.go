@@ -562,7 +562,13 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 				len(in.TableContext) > 0 && in.CapabilityID == "ouf.semantic.discovery.assess" && p.Code == "SEM_ASSESS_PUBLISHED_TERM_NOT_FOUND")
 		if !missing && (scope != "" || csv || in.CapabilityID == "ouf.managed-source.onboarding.read" && manifest.RowModelV2Enabled()) {
 			if reason := analysis.CSVRejection(in.RowOperation, res.StatusCode, p.Code); reason != nil {
-				return rejectedRequest(ctx, in, endpoint.Path, res.StatusCode, res.StatusCode, reason), nil
+				if reason != orchestration.ErrCSVConfiguration {
+					return rejectedRequest(ctx, in, endpoint.Path, res.StatusCode, res.StatusCode, reason), nil
+				}
+				// Preserve the allowlisted pre-effect code and Retry-After for the
+				// admission ledger. Discard all other owner content.
+				out.Body = nil
+				p = orchestration.Problem{Code: p.Code}
 			}
 		}
 		if replacingAsset && res.StatusCode == http.StatusServiceUnavailable {

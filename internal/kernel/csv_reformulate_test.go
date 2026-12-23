@@ -212,6 +212,11 @@ func TestCSVSearchPageCombinations(t *testing.T) {
 										name = strings.Repeat("x", 150)
 									}
 								}
+								if disp.Publication != nil {
+									p := *disp.Publication
+									p.SemanticID += fmt.Sprint(n)
+									disp.Publication = &p
+								}
 								item := analysis.TableReviewItem{Ordinal: n, Name: name, Disposition: disp}
 								if exhausted {
 									item.Search.Reformulations = analysis.MaxColumnReformulations

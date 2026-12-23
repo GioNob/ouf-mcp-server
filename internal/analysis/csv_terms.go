@@ -115,6 +115,7 @@ type CSVTermUse struct {
 // This journal precedes the first Onboarding revision. The original intent,
 // term order, owner receipts and retry clock survive process replacement.
 type CSVTerms struct {
+	Repeated                                                      []CSVColumnRef              `json:",omitempty"`
 	Chosen                                                        map[int]string              `json:",omitempty"`
 	ReviewScope                                                   *CSVReviewScope             `json:"-"`
 	PinColumn                                                     *int                        `json:",omitempty"`
@@ -447,6 +448,14 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 		pub := verified[c.TermRef]
 		if pub == nil || c.Origin.TermRef != "" && c.Origin.TermRef != pub.RevisionID {
 			return ErrProfile
+		}
+		if v := item.Disposition; v.Kind == "GROUP" {
+			if v.Group == nil || !samePublication(v.Group.Publication, pub) {
+				return ErrProfile
+			}
+			v.Preferred = &c
+			items[n].Disposition = v
+			continue
 		}
 		items[n].Disposition = j.installedMeaning(&items[n], c, pub, d.RowClass.MeaningCache)
 	}

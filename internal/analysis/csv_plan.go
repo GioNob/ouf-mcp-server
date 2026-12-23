@@ -130,6 +130,9 @@ func (r CSVRevision) NextRevision() int64 {
 }
 
 func (r CSVRevision) CanAdvance(next CSVRevision) bool {
+	if r.State == "HELD" && next.State == CSVRefused {
+		return r.heldProposal() && Digest(r.propertyRefusal()) == Digest(next)
+	}
 	// A confirmed resume restores the stopped state and nothing else.
 	if key := r.RecoveryKey(); key != "" && len(next.Recoveries) == len(r.Recoveries)+1 {
 		session := next.Recoveries[len(r.Recoveries)]
@@ -524,9 +527,12 @@ func (b CSVBinding) resolvedLeaf(item TableReviewItem, d TableDisposition, publi
 		if reason == "" {
 			reason = "Vocabolario controllato verificato dalla discovery."
 		}
-	case "PUBLISHED", "NATIVE_KEY":
+	case "PUBLISHED", "NATIVE_KEY", "GROUP":
 		if !published {
 			return nil, ErrProfile
+		}
+		if reason == "" && d.Kind == "GROUP" {
+			reason = "Valore composto dalle colonne del gruppo confermato."
 		}
 		if reason == "" {
 			// Only the internal shape preview can lack a selected meaning.
@@ -588,6 +594,11 @@ func (b CSVBinding) OriginalProperty(c TableCandidate, sources []TableWorkOption
 func (b CSVBinding) csvColumn(d TableDisposition) (TableDisposition, bool) {
 	d = b.originalValue(d)
 	switch d.Kind {
+	case "GROUP":
+		if g := d.Group; g != nil && g.Executable() && d.Preferred != nil && d.Preferred.Verdict == "FIT" && d.Preferred.TermRef == g.Publication.SemanticID {
+			d.Publication = g.Publication
+			return d, b.accepts(*g.Publication)
+		}
 	case "PUBLISHED", "NATIVE_KEY":
 		p, c := d.Publication, d.Preferred
 		return d, p != nil && b.accepts(*p) && (c == nil || c.Verdict == "FIT" && c.TermRef == p.SemanticID && (c.Origin.TermRef == p.RevisionID || c.matchesCSVPublication(p)))
@@ -687,6 +698,10 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			return out, ErrProfile
 		}
 	}
+	r, err = r.constructors(items, b, d.RowClass.ClassRef)
+	if err != nil {
+		return out, err
+	}
 	keys, keyErr := src.groupKeys(groups, local)
 	if keyErr != nil && (keys == nil || local) {
 		if local {
@@ -777,8 +792,9 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		}
 		if !preview && leaf["action"] == "INCLUDE" {
 			target := leaf["target"].(csvObject)
-			// A native list always has the protocol-defined local identifier.
-			if previewObject(field.NativeList)["kind"] != "LIST" {
+			// The group binds its publication once, and a native list has
+			// the protocol-defined local identifier.
+			if item.Disposition.Kind != "GROUP" && previewObject(field.NativeList)["kind"] != "LIST" {
 				v := item.Disposition
 				if !v.hasMeaning() || v.MeaningOptions[0].TermRef != target["propertyIri"] {
 					return out, ErrConflict
@@ -817,10 +833,8 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if len(usedMaps) != len(maps) {
 		return out, ErrProfile
 	}
-	if local && liveCSV(b) {
-		if err = repeatedProperty(items, leaves); err != nil {
-			return out, err
-		}
+	if err = r.repeatedProperty(items, leaves); err != nil {
+		return out, err
 	}
 	r.Nodes, err = r.nodeEvidence(leaves, evidence)
 	if err != nil {
@@ -973,6 +987,7 @@ func (r *CSVRevision) rectify(prev CSVRevision, plan csvObject, header []string,
 	if err != nil {
 		return err
 	}
+	// Onboarding recomputes this list, constructor inputs included.
 	before, err := impactView(old, header)
 	if err != nil {
 		return err
