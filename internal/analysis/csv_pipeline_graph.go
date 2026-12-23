@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -313,11 +312,11 @@ func (p *CSVPipeline) Progress() string {
 		activity = "Verifico le proprietà e i collegamenti nel catalogo nazionale."
 	} else if p.Walk != nil && p.Walk.Expanded > 0 {
 		class := p.Walk.Queue[p.Walk.Expanded-1].Class
-		name := p.Journal.CatalogLabels[class]
-		if name == "" {
-			name = ColumnIntent(class[strings.LastIndexAny(class, "/#:")+1:])
+		activity = fmt.Sprintf("Categorie esaminate %d.", p.Walk.Expanded)
+		// Without a catalog label only a technical name remains, which must not reach the person.
+		if name := p.Journal.CatalogLabels[class]; name != "" {
+			activity = fmt.Sprintf("Ultima categoria esaminata «%s». %s", tablePrefix(name, 60), activity)
 		}
-		activity = fmt.Sprintf("Ultima categoria esaminata «%s». Categorie esaminate %d.", tablePrefix(name, 60), p.Walk.Expanded)
 	}
 	return fmt.Sprintf("Ho trovato un possibile significato per %d colonne su %d. Senza proposta %d. %s Ho fatto %d letture e %d verifiche.", found, len(p.Columns), len(p.Columns)-found, activity, p.Journal.CatalogReads, p.Journal.CatalogChecks)
 }
