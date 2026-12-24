@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -51,6 +52,49 @@ func TestCacheFailsClosedBeforeBootstrap(t *testing.T) {
 	if !errors.Is(err, ErrPolicyUnavailable) {
 		t.Fatalf("expected policy unavailable, got %v", err)
 	}
+}
+
+// The owner of the policies may start later than this server, or restart with it.
+func TestKeepWaitsForTheFirstBundle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		source := &lateSource{until: time.Now().Add(20 * time.Second)}
+		cache := NewCache(source)
+		var refused, retained int
+		go cache.Keep(ctx, 30*time.Second, func(_ error, loaded bool) {
+			if loaded {
+				retained++
+			} else {
+				refused++
+			}
+		})
+		time.Sleep(19 * time.Second)
+		synctest.Wait()
+		if cache.Loaded() || refused != 5 { // 0, 1, 3, 7 and 15 seconds
+			t.Fatal("before the first bundle", cache.Loaded(), refused)
+		}
+		time.Sleep(12 * time.Second) // The next one is due after 16 seconds.
+		synctest.Wait()
+		if !cache.Loaded() || refused != 5 {
+			t.Fatal("first bundle", cache.Loaded(), refused)
+		}
+		source.until = time.Now().Add(40 * time.Second)
+		time.Sleep(35 * time.Second)
+		synctest.Wait()
+		if !cache.Loaded() || refused != 5 || retained != 1 {
+			t.Fatal("last known good", cache.Loaded(), refused, retained)
+		}
+	})
+}
+
+type lateSource struct{ until time.Time }
+
+func (s *lateSource) FetchActive(context.Context) (ActivePolicyBundle, error) {
+	if time.Now().Before(s.until) {
+		return ActivePolicyBundle{}, errors.New("bad gateway")
+	}
+	return validBundle(time.Now()), nil
 }
 
 func TestCacheEvaluatesExactBundleAndDecisionRef(t *testing.T) {

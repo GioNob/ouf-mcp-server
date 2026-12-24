@@ -296,35 +296,18 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 		logger.Error("invalid policy max staleness", "error", err)
 		os.Exit(2)
 	}
-	bootstrapCtx, bootstrapCancel := context.WithTimeout(ctx, 5*time.Second)
-	err = authCache.Refresh(bootstrapCtx)
-	bootstrapCancel()
-	if err != nil {
-		logger.Error("authorization policy bundle bootstrap failed", "error", err)
-		os.Exit(1)
-	}
 	refreshInterval, err := positiveDurationEnv("MCP_AUTHORIZATION_BUNDLE_REFRESH", 30*time.Second)
 	if err != nil || refreshInterval >= maxStaleness {
 		logger.Error("invalid authorization bundle refresh configuration", "error", err)
 		os.Exit(2)
 	}
-	go func() {
-		ticker := time.NewTicker(refreshInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				refreshCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				refreshErr := authCache.Refresh(refreshCtx)
-				cancel()
-				if refreshErr != nil {
-					logger.Error("authorization policy bundle refresh failed; retaining last known good bundle", "error", refreshErr)
-				}
-			}
+	go authCache.Keep(ctx, refreshInterval, func(err error, loaded bool) {
+		if loaded {
+			logger.Error("authorization policy bundle refresh failed; retaining last known good bundle", "error", err)
+		} else {
+			logger.Warn("authorization policy bundle not available yet; every request is refused until it is", "error", err)
 		}
-	}()
+	})
 	gatewayClient, err := serverGateway(tokenSource)
 	if err != nil {
 		logger.Error("Gateway client initialization failed", "error", err)
@@ -410,7 +393,7 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 	mux.HandleFunc("GET /health/ready", func(w http.ResponseWriter, r *http.Request) {
 		readyCtx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
 		defer cancel()
-		if err := store.Ready(readyCtx); err != nil {
+		if err := store.Ready(readyCtx); err != nil || !authCache.Loaded() {
 			http.Error(w, "not ready", http.StatusServiceUnavailable)
 			return
 		}

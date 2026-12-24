@@ -91,6 +91,35 @@ func (c *Cache) Refresh(ctx context.Context) error {
 	return nil
 }
 
+// Loaded reports whether any bundle has ever been accepted. Until then every
+// decision is refused and the server is not ready.
+func (c *Cache) Loaded() bool { return c != nil && c.active.Load() != nil }
+
+// Keep refreshes the bundle until the context ends. A source that is not there
+// yet is a wait, at startup too: nobody has to start the server again.
+func (c *Cache) Keep(ctx context.Context, interval time.Duration, failed func(err error, loaded bool)) {
+	first := min(time.Second, interval)
+	for wait := time.Duration(0); ; {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := c.Refresh(attempt)
+		cancel()
+		loaded := c.Loaded()
+		if err != nil && ctx.Err() == nil {
+			failed(err, loaded)
+		}
+		if loaded {
+			wait = interval
+		} else {
+			wait = min(max(2*wait, first), interval)
+		}
+	}
+}
+
 func (c *Cache) Authorize(_ context.Context, in orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
 	if c == nil {
 		return orchestration.AuthorizationDecision{}, ErrPolicyUnavailable

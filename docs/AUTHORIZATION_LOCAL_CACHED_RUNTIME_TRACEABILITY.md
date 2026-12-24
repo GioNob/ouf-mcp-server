@@ -11,7 +11,7 @@ The implementation remains IAM scenario-neutral. Selection of IAM scenario A/B/C
 - Source Onboarding main `fb2dd51dfc204577a47c1e702f17531dd0709b3c` exposes the protected active bundle projection at `/api/internal/v1/authorization/policy-bundle/active`.
 - Distribution requires a validated `SERVICE` principal with `authorization.bundle.read`.
 - MCP uses `MCP_AUTHORIZATION_BUNDLE_ENDPOINT` only for bootstrap and background refresh; it does not call Authorization on each governed invocation.
-- MCP startup is fail-closed when no valid active policy bundle can be bootstrapped.
+- MCP starts without a policy bundle, refuses every request, is not ready, and keeps asking for it (1 s, doubling up to the refresh interval). No manual restart is needed.
 - Refresh uses atomic snapshot replacement; failed refresh retains the last known good bundle.
 - Cache ordering follows the authoritative registry activation timestamp. A stale distribution snapshot is rejected, while a newer authoritative activation may legitimately point to a lower bundle version or a different bundleId.
 - Local evaluation enforces tenant equality, capability/operation declaration, allowed actor, required scope, grant validity interval, subject/service binding, and organization binding when present.
