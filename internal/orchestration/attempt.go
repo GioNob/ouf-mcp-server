@@ -652,7 +652,9 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 	}
 	if refusal != nil {
 		d.state, d.action, d.diagnosis = Rejected, Stop, refusal
-		if (refusal == ErrCSVShape || localRefusal(o.Code) == refusal) && e.Operation == Propose {
+		// The owner checks the proofs again before it saves the revision. An
+		// outdated one changes nothing there and asks for a new proposal.
+		if (refusal == ErrCSVShape || refusal == ErrStaleBinding || localRefusal(o.Code) == refusal) && e.Operation == Propose {
 			if d.uncertain {
 				d.state = OutcomeUnknown
 			} else {
@@ -767,6 +769,9 @@ func CSVRejection(op RowOperation, status int, code string) error {
 			// frozen columns and codelist decisions before saveRevision.
 			case "ROW_AUTHORITY_REQUIRED", "ROW_EXECUTION_PINS":
 				return ErrCSVConfiguration
+			// A proof of the columns, never the content, is out of date.
+			case "SEM_ASSESS_BINDING_STALE":
+				return ErrStaleBinding
 			case "CSV_NATIVE_PROPERTY", "CSV_NATIVE_READER", "CSV_CONCEPT_REQUIRES_MAP_OR_LIST",
 				"CSV_CONSTRUCTOR", "CSV_CONSTRUCTOR_INPUTS", "CSV_POINT_REQUIRES_LAT_LON", "LIST_TARGET",
 				"ACCESS_POLICY_REQUIRED", "CSV_ACCESS_LABEL_UNSUPPORTED", "ROW_DATASET", "ROW_ID", "ROW_PENDING_BASIS", "VALUE_EVIDENCE_MISSING", "LEAF_COVERAGE", "ROW_LEAF",
@@ -778,7 +783,7 @@ func CSVRejection(op RowOperation, status int, code string) error {
 				// Refusals of the check itself, passed on by the owner of the practice.
 				"GROUP_CONDITION", "RECORD_GROUP_REF", "KEY_SCOPE", "NODE_KEY", "NODE_SCOPE", "NODE_PORTION", "NODE_CYCLE", "UNKNOWN_PARENT", "ROOT_SHADOW",
 				"INPUT_DEPENDENCY", "EXCLUDED_DEPENDENCY", "EXCLUDED_CONDITION", "JOIN_TYPE", "TRANSFORM_TYPE", "LIST_TYPE", "LIST_DEPENDENCY",
-				"DECIMAL_CONSTRAINT", "CODELIST_CODES", "SEM_TERM_NOT_IN_RELEASE", "ROW_SIZE":
+				"DECIMAL_CONSTRAINT", "CODELIST_CODES", "CODELIST_PERIOD", "SEM_TERM_NOT_IN_RELEASE", "ROW_SIZE":
 				return ErrCSVShape
 			}
 		}

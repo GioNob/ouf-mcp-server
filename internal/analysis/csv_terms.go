@@ -166,7 +166,9 @@ type CSVTerms struct {
 	Attempts                                                      int
 	ConsecutiveFailures                                           int  `json:",omitempty"`
 	ServiceWait                                                   bool `json:",omitempty"` // as in CSVRevision
+	StaleProofs                                                   int  `json:",omitempty"` // as in CSVRevision
 	RenewProof                                                    bool `json:",omitempty"`
+	RenewAll                                                      bool `json:",omitempty"` // see renewFits
 	Stage, BatchID, RemainingBatchID, Reason                      string
 	Offset, Slot, Index, Limit, Submitted, Remaining, BatchNumber int
 	Missing                                                       []CSVTermUse
@@ -177,6 +179,7 @@ type CSVTerms struct {
 	Renew                                                         bool
 	Refreshed                                                     map[int]TableCandidate
 	Linked                                                        map[int]TableCandidate `json:",omitempty"`
+	Renewed                                                       []renewedFit           `json:",omitempty"`
 	Fits                                                          []TableCandidate       `json:",omitempty"`
 	Tried                                                         int                    `json:",omitempty"`
 	ChallengeEnd                                                  time.Time              `json:"-"`
@@ -445,6 +448,7 @@ func (j CSVTerms) Install(d *TableDraft, items []TableReviewItem) error {
 	b.Pin, b.PracticeVersion = *j.Pin, j.OwnerVersion
 	d.Start.CSV = &b
 	d.CatalogHash = b.catalog()
+	j.installFits(d)
 	verified := map[string]*PublishedMatch{}
 	for n, item := range j.withLinked(items) {
 		if len(j.Provisional) > 0 {

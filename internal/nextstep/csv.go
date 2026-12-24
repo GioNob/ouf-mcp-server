@@ -167,12 +167,17 @@ func csvStopMessage(code string) string {
 		return "Il contenuto non è valido. Chiedi al responsabile della fonte di verificare il file."
 	case "CONFLICT":
 		return "Un conflitto impedisce il caricamento. Chiedi al responsabile della fonte di verificare la pratica nella THS."
+	case "OUTCOME_SCHEMA", "OUTCOME_HASH", "OUTCOME_COVERAGE", "OUTCOME_PENDING_SUMMARY", "OUTCOME_ROWS", "OUTCOME_INVALID":
+		return "Gli esiti del caricamento non sono coerenti con le righe attese e la pratica si è fermata. Chiedi all’amministratore di verificare la ricevuta di Ingestion."
 	}
 	return csvMessages[analysis.CSVExecutionBlocked]
 }
 
 // csvRefusal names what the verification refused. The choices are kept.
 func csvRefusal(r analysis.CSVRevision) string {
+	if r.StaleProof() {
+		return csvProofRecheck
+	}
 	if r.State != analysis.CSVRefused && r.State != "STALE" || len(r.Reasons) != 1 || !analysis.CSVCorrectable(r.Reasons[0]) {
 		if r.State == analysis.CSVRefused {
 			return csvMessages[r.State]
@@ -221,7 +226,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	}
 	if r.State == "CSV_TERMS" && r.Terms != nil {
 		step := e.csvTermsNext(id, r, end)
-		if len(r.Terms.Provisional) > 0 && !(r.Terms.Waiting() && !r.Due.IsZero()) && step["action"] != "WAIT_FOR_HUMAN" && step["action"] != "BLOCKED" {
+		if len(r.Terms.Provisional) > 0 && !r.Terms.Rechecking() && !(r.Terms.Waiting() && !r.Due.IsZero()) && step["action"] != "WAIT_FOR_HUMAN" && step["action"] != "BLOCKED" {
 			step["userMessage"] = meaningPreparation
 		}
 		return "TERMS", step
@@ -235,6 +240,8 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	switch {
 	case r.Duplicate():
 		return "BLOCKED", e.csvDuplicate("source.analysis.read", read)
+	case r.OwnerStopped():
+		return "BLOCKED", e.csvOwnerStop(id, r.ExecutionStop)
 	case r.State == analysis.CSVExecutionBlocked || r.State == "HELD" && len(r.Reasons) > 0 || r.State == "REJECTED" || r.State == "CANCELLED" || r.State == "REVOKED":
 		reason := r.State
 		if r.State == analysis.CSVExecutionBlocked && r.ExecutionStop != "" {
@@ -257,10 +264,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	case !e.clock().Before(end):
 		return "BLOCKED", ManualBlock("WAIT_DEADLINE_EXPIRED", "Il tempo disponibile è scaduto. Verifica la pratica nella THS.", "HUMAN_THS")
 	case r.State == "HELD":
-		msg = "Ricontrollo la pratica al prossimo aggiornamento."
-		if r.ExecutionStop != "" {
-			msg = csvStopMessage(r.ExecutionStop)
-		}
+		msg = csvHoldMessage(r.OwnerCause)
 	case (r.Access != nil || r.Meaning != nil) && (r.State == "VERIFYING" || r.State == "PASS"):
 		station = "VERIFY"
 		msg = "La THS sta verificando gli accessi scelti. Attendo la nuova scheda."
@@ -1113,6 +1117,9 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		return step
 	}
 	msg := "Verifico i termini scelti nel catalogo della pratica."
+	if j.Rechecking() {
+		msg = csvProofRecheck
+	}
 	if len(j.Missing) > 0 {
 		msg = fmt.Sprintf("Termini da approvare nella THS %d. Lotti previsti %d. Dopo la pubblicazione verificherò la pratica.", len(j.Missing), j.Batches())
 		if j.Batches() == 1 {
@@ -1146,6 +1153,8 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 	}
 	if waiting := j.Waiting(); waiting && paused {
 		msg = csvServiceWait
+	} else if j.StaleAgain() && paused {
+		msg = csvProofAgain
 	} else if j.LinkWork() && paused {
 		msg = fmt.Sprintf("Ricerca sospesa fino al prossimo tentativo. Passaggio salvato %d.", j.Serial)
 	} else if j.LinkWork() && !j.Background {

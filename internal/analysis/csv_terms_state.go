@@ -161,6 +161,7 @@ func (j *CSVTerms) resumeCatalog(history map[string]csvCatalogBudget, pin CSVPin
 }
 
 func (j *CSVTerms) bindCatalog(previous, pin CSVPin) {
+	j.pinChanged(previous, pin)
 	before, after := previous.SearchVersion(), pin.SearchVersion()
 	if before != after {
 		j.discardFrontier()
@@ -402,7 +403,7 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		if event == pinAssess {
 			j.Repeated = nil
 			j.Stage, j.Index = "ASSESS", 0
-			j.Refreshed = map[int]TableCandidate{}
+			j.Refreshed, j.Renewed = map[int]TableCandidate{}, nil
 			j.Tried, j.Fits = 0, nil
 		}
 	case fitChoice:

@@ -178,7 +178,7 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 		}
 	}
 	if next.Terms != nil {
-		if current.Terms != nil || next.ReplacementPin == nil && (head == nil || head.State != analysis.CSVPrepared || head.DispatchOpen || head.EarlierUnknown || next.State != analysis.CSVRefused) {
+		if current.Terms != nil || !analysis.CSVOpensTerms(head, next) {
 			return analysis.ErrConflict
 		}
 		// Preserve the selected paths until the exact published revisions

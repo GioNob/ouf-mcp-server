@@ -41,7 +41,7 @@ func (s *liveStore) SaveCSVTerms(_ context.Context, _ Scope, _ string, d TableDr
 		if err := j.Install(&s.draft, s.items); err != nil {
 			return err
 		}
-		j.Refreshed, j.Linked = nil, nil
+		j.Refreshed, j.Linked, j.Renewed = nil, nil, nil
 	}
 	raw, _ := json.Marshal(j)
 	s.draft.Terms = nil
@@ -55,6 +55,9 @@ func (s *liveStore) SaveCSV(_ context.Context, _ Scope, _ string, d TableDraft, 
 		return ErrConflict
 	}
 	if next.Terms != nil {
+		if s.draft.Terms != nil || !CSVOpensTerms(s.rev, next) {
+			return ErrConflict
+		}
 		s.draft.Terms = next.Terms
 	}
 	if next.NewProposal() {

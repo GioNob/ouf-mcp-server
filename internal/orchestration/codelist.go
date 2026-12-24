@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strconv"
 	"syscall"
+
+	"github.com/GioNob/ouf-mcp-server/internal/strictjson"
 )
 
 // ExchangeTransient is the private exchange profile, shared by HTTP,
@@ -58,6 +60,26 @@ func vocabularyAvailability(r GatewayResponse) GatewayResponse {
 		r.Status = 503
 		r.Body = nil
 	}
+	return r
+}
+
+// presentationRefusal keeps what a refused CSV proposal says about itself.
+// The exchange answers 422 for an abstention of the vocabularies and for every
+// other refusal of the content. Only the code is read, from a closed list. The
+// rest of the body is owner text. Without a known code there is no abstention
+// to show either, so the owner's receipt decides.
+func presentationRefusal(in Invocation, r GatewayResponse) GatewayResponse {
+	if r.Status != 422 || in.RowOperation != RowPropose || in.CapabilityID != "ouf.managed-source.onboarding.review.prepare" {
+		return r
+	}
+	var body struct{ Code string }
+	if strictjson.Valid(r.Body) && json.Unmarshal(r.Body, &body) == nil && body.Code == "CODELIST_ABSTAIN" {
+		return r
+	}
+	if CSVRejection(RowPropose, 422, body.Code) == nil {
+		body.Code = ""
+	}
+	r.Body, r.Problem = nil, &Problem{Status: 422, Code: body.Code}
 	return r
 }
 

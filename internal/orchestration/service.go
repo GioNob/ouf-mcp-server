@@ -680,7 +680,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		response = vocabularyAvailability(response)
 	}
 	if in.CodelistExchange {
-		response = exchangeResponse(response)
+		response = presentationRefusal(in, exchangeResponse(response))
 	} else if manifest.CodelistEnabled() && (in.Owner == "semantic" || in.Owner == "onboarding") && ExchangeTransient(response.Status, nil) {
 		// Keep the native wire protocol for UNIT, REVISION and Semantic.
 		response = exchangeResponse(response)

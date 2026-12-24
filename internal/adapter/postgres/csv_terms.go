@@ -73,7 +73,7 @@ func (s *Store) SaveCSVTerms(ctx context.Context, scope analysis.Scope, sum stri
 				return err
 			}
 		}
-		j.Refreshed, j.Linked = nil, nil
+		j.Refreshed, j.Linked, j.Renewed = nil, nil, nil
 	}
 	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set csv_terms=$2,row_class=$3,catalog_hash=$4,
  semantic_required=case when $5 then (select count(*) from ouf_mcp.analysis_table_item where analysis_id=$1 and disposition->>'kind' in ('CANDIDATE','PROPOSE')) else semantic_required end where analysis_id=$1`, id, j, head.RowClass, head.CatalogHash, j.Installs(head.Terms))

@@ -493,6 +493,9 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 		j.Index++
 	}
 	if j.Index == len(items) {
+		if more, err := j.renewFits(ctx, w, i, sum, d, items); more || err != nil {
+			return err
+		}
 		next := *j
 		if err := next.finishAssessment(d, items); err != nil {
 			return err
@@ -549,6 +552,30 @@ func (j *CSVTerms) reassess(ctx context.Context, w BatchWorker, i orchestration.
 	return nil
 }
 
+// assessmentOf asks again for the proof of one destination, on the exact path
+// given and on the publication that the current catalog holds.
+func (j CSVTerms) assessmentOf(old TableCandidate, d TableDraft, ordinal int, path []string) (TableWorkOption, TableAssessInput, error) {
+	var pub PublishedMatch
+	if json.Unmarshal(old.Published, &pub) != nil {
+		return TableWorkOption{}, TableAssessInput{}, ErrProfile
+	}
+	for _, t := range slices.Concat(j.PreviousApprovals, j.Missing) {
+		if t.SemanticID == old.TermRef && t.Approved {
+			pub = PublishedMatch{SemanticID: t.SemanticID, RevisionID: t.RevisionID, SemanticVersion: t.Version}
+		}
+	}
+	b := d.Start.CSV
+	pub.PublicationSetID = b.Pin.Catalog.PublicationSetID
+	in := old.AssessmentInput(d.AnalysisID, j.AssessmentRevision, ordinal)
+	in.Target.Path = path
+	source := TableWorkOption{TermRef: old.TermRef, RequestID: old.Origin.RequestID, CandidateID: old.Origin.CandidateID}
+	if b.accepts(pub) {
+		source = TableWorkOption{TermRef: pub.SemanticID, Publication: &pub}
+		in.Candidate = TableCandidateRef{TermRef: pub.RevisionID}
+	}
+	return source, in, nil
+}
+
 func (j CSVTerms) pinned(d TableDraft) TableDraft {
 	b := *d.Start.CSV
 	b.Pin = *j.Pin
@@ -601,27 +628,15 @@ func (j *CSVTerms) assess(ctx context.Context, w BatchWorker, i orchestration.Id
 	if old == nil {
 		return zero, false, ErrProfile
 	}
-	var pub PublishedMatch
-	if json.Unmarshal(old.Published, &pub) != nil {
-		return zero, false, ErrProfile
-	}
-	for _, t := range slices.Concat(j.PreviousApprovals, j.Missing) {
-		if t.SemanticID == old.TermRef && t.Approved {
-			pub = PublishedMatch{SemanticID: t.SemanticID, RevisionID: t.RevisionID, SemanticVersion: t.Version}
-		}
-	}
-	pub.PublicationSetID = b.Pin.Catalog.PublicationSetID
-	in := old.AssessmentInput(d.AnalysisID, j.AssessmentRevision, item.Ordinal)
 	path, err := j.path(item, nil)
 	if err != nil {
 		return zero, false, err
 	}
-	in.Target.Path = path
-	source := TableWorkOption{TermRef: old.TermRef, RequestID: old.Origin.RequestID, CandidateID: old.Origin.CandidateID}
-	if b.accepts(pub) {
-		source = TableWorkOption{TermRef: pub.SemanticID, Publication: &pub}
-		in.Candidate = TableCandidateRef{TermRef: pub.RevisionID}
-	} else if j.Submitted > 0 {
+	source, in, err := j.assessmentOf(*old, d, item.Ordinal, path)
+	if err != nil {
+		return zero, false, err
+	}
+	if source.Publication == nil && j.Submitted > 0 {
 		return zero, false, ErrConflict
 	}
 	col := TableWorkItem{Ordinal: item.Ordinal, Name: item.Name, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}, CSVTextOnly: j.Command.Reading.TextOnly(item)}

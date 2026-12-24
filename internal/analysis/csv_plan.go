@@ -121,11 +121,13 @@ type CSVRevision struct {
 	ConsecutiveFailures                               int  `json:",omitempty"`
 	ServiceWait                                       bool `json:",omitempty"` // Held up by a service: only the mandate ends the work.
 	OwnerWait                                         bool `json:",omitempty"` // The owner declares the wait, see csv_settle.go.
+	StaleProofs                                       int  `json:",omitempty"` // Outdated proofs in a row before this proposal, see csv_stale_proof.go.
 	Revision, OwnerVersion                            int64
 	State, CommandKey, Intent, BasisHash, RequestHash string
 	Basis                                             json.RawMessage
 	Feedback                                          []CSVFeedback
-	ExecutionStop                                     string `json:",omitempty"`
+	ExecutionStop                                     string `json:",omitempty"` // Set only while the owner declares a stop, see csv_owner_stop.go.
+	OwnerCause                                        string `json:",omitempty"` // What a held practice waits for, as a code.
 	Recheck, Nodes, Reasons                           []string
 	Receipt                                           string
 }
