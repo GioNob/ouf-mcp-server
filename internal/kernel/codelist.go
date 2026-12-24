@@ -3,6 +3,7 @@ package kernel
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -744,6 +745,15 @@ func chatProblemCode(value any) string {
 	return orchestration.SafeSourceAPIProblem(code)
 }
 
+// The whole sentence is fixed: only its numbers and the thing counted change.
+var fileLimitText = regexp.MustCompile(`\AIl file CSV ha [0-9.]{1,15} (?:righe|celle, contate come righe per colonne), ma questa installazione ne accetta al massimo [0-9.]{1,10}\. ` +
+	`Dividilo in file più piccoli e caricali uno alla volta, oppure chiedi all'amministratore di aumentare il limite\.\z`)
+
+func fileLimitReason(obj nextstep.Object) bool {
+	text, ok := obj["message"].(string)
+	return ok && obj["errorCode"] == "ONB_FILE_LIMIT_EXCEEDED" && fileLimitText.MatchString(text)
+}
+
 func projectChatPage(value any, freshDetail bool) {
 	switch obj := value.(type) {
 	case []any:
@@ -806,7 +816,9 @@ func projectChatPage(value any, freshDetail bool) {
 		for key, child := range obj {
 			switch strings.ToLower(key) {
 			case "message", "detail", "error", "title":
-				delete(obj, key)
+				if key != "message" || !fileLimitReason(obj) {
+					delete(obj, key)
+				}
 				continue
 			case "code", "errorcode":
 				obj[key] = chatProblemCode(child)
