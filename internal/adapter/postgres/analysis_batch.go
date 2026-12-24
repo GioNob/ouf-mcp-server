@@ -15,6 +15,7 @@ import (
 
 type batchProfile struct {
 	ReaderOpening         bool                  `json:"readerOpening,omitempty"`
+	ReaderContract        string                `json:"readerProofsContract,omitempty"`
 	StartExpiresAtMs      int64                 `json:"startExpiresAtMs,omitempty"`
 	CSV                   *analysis.CSVBinding  `json:"csv,omitempty"`
 	FileContracts         analysis.RowContracts `json:"fileContracts,omitzero"`
@@ -93,7 +94,7 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 		}
 		m.Version = view.Version
 	}
-	return analysis.BatchStart{ID: id, ReaderOpening: pin.ReaderOpening, CSV: pin.CSV, Profile: pin.Profile, CreatedAt: createdAt, Epoch: pin.Epoch, Authority: pin.Authority,
+	return analysis.BatchStart{ID: id, ReaderOpening: pin.ReaderOpening, ReaderContract: pin.ReaderContract, CSV: pin.CSV, Profile: pin.Profile, CreatedAt: createdAt, Epoch: pin.Epoch, Authority: pin.Authority,
 		FileContracts: pin.FileContracts, Row: pin.Row, TableDiscoveryVersion: pin.TableDiscoveryVersion, Revision: revision, Seeded: seeded, Mandate: m, CompactSummary: pin.CompactSummary || pin.UnitRef == "table:0"}, nil
 }
 
@@ -142,7 +143,7 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		if start.Row != nil {
 			mode = analysis.SchemaMode
 		}
-		raw, err := json.Marshal(batchProfile{ReaderOpening: start.ReaderOpening, CSV: start.CSV, StartExpiresAtMs: mandate.StartExpiresAtMs, FileContracts: start.FileContracts, Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.Epoch,
+		raw, err := json.Marshal(batchProfile{ReaderOpening: start.ReaderOpening, ReaderContract: start.ReaderContract, CSV: start.CSV, StartExpiresAtMs: mandate.StartExpiresAtMs, FileContracts: start.FileContracts, Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.Epoch,
 			Authority: start.Authority, CompactSummary: start.CompactSummary})
 		if err != nil {
 			return analysis.View{}, err

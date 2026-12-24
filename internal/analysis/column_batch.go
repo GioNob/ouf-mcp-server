@@ -42,6 +42,7 @@ type columnRequest struct {
 	Depth       int            `json:"maxDepth"`
 	Limit       int            `json:"limitPerIntent"`
 	Intents     []columnIntent `json:"intents"`
+	readers     []csvReader
 }
 
 type columnIntent struct {
@@ -79,16 +80,17 @@ type columnHit struct {
 }
 
 // Only the counts in the verified proof belong on the wire.
-func columnCounts(c readerColumn) csvObject {
-	i, d := c.Integer, c.Date
-	return csvObject{"blankCount": c.BlankCount, "nonNullCount": c.NonNullCount,
-		integerReader: csvObject{"validCount": i.ValidCount, "invalidCount": i.InvalidCount, "leadingZeroCount": i.LeadingZeroCount, "outsideIntCount": i.OutsideIntCount, "overLimitCount": i.OverLimitCount},
-		dateReader:    csvObject{"validCount": d.ValidCount, "invalidCount": d.InvalidCount}}
+func columnCounts(readers []csvReader, c readerColumn) csvObject {
+	out := csvObject{"blankCount": c.BlankCount, "nonNullCount": c.NonNullCount}
+	for _, r := range readers {
+		out[r.ID] = r.wire(c)
+	}
+	return out
 }
 
 func (b CSVBinding) columnInputs(root string, items []TableReviewItem, languages []string) (columnRequest, error) {
 	src := b.snapshot()
-	req := columnRequest{Contract: columnContract, Publication: b.Pin.Catalog.PublicationSetID, Class: root, Rows: src.Observed.RowCount, Depth: columnDepth, Limit: columnHits}
+	req := columnRequest{Contract: columnContract, Publication: b.Pin.Catalog.PublicationSetID, Class: root, Rows: src.Observed.RowCount, Depth: columnDepth, Limit: columnHits, readers: b.Pin.readers()}
 	proofs, err := b.readers(src)
 	if err != nil || !CanonicalUUID(req.Publication) || !csvRowClass(root) || !columnIRI(root) || req.Rows < 0 || req.Rows >= 1<<53 || len(items) != len(src.Projection.Header) {
 		return req, ErrProfile
@@ -109,7 +111,7 @@ func (b CSVBinding) columnInputs(root string, items []TableReviewItem, languages
 			return req, ErrProfile
 		}
 		if proofs.Columns != nil {
-			summary.Readers = columnCounts(proofs.Columns[n])
+			summary.Readers = columnCounts(req.readers, proofs.Columns[n])
 		}
 		in := columnIntent{Title: title, Languages: languages, Type: "PROPERTY", Summary: summary}
 		// Ordinal also disambiguates two physically distinct, identical projections.
@@ -138,10 +140,11 @@ var columnReasons = map[string]string{
 	"ABBREVIATION":            "Il titolo contiene un’abbreviazione riconosciuta.",
 }
 
-func (h columnHit) valid(depth int) bool {
+func (h columnHit) valid(depth int, readers []csvReader) bool {
+	_, typed := findReader(readers, h.Reader)
 	if !CanonicalUUID(h.Revision) || h.Version == "" || utf8.RuneCountInString(h.Version) > 128 || len(h.Path) < 1 || len(h.Path) > depth+1 || h.Path[len(h.Path)-1] != h.SemanticID ||
 		strings.TrimSpace(h.Label) == "" || utf8.RuneCountInString(h.Label) > 90 || strings.ContainsFunc(h.Label, unicode.IsControl) ||
-		h.Score < 0 || h.Score > 13000 || len(h.Reasons) < 1 || len(h.Reasons) > 6 || h.Reader != textReader && h.Reader != integerReader && h.Reader != dateReader {
+		h.Score < 0 || h.Score > 13000 || len(h.Reasons) < 1 || len(h.Reasons) > 6 || h.Reader != textReader && !typed {
 		return false
 	}
 	for _, word := range strings.Fields(h.Label) {
@@ -213,7 +216,7 @@ func (q columnRequest) decode(raw []byte, limit int64) ([]columnResult, error) {
 			return nil, ErrProfile
 		}
 		for k, h := range r.Hits {
-			if _, ok := closedFields(hits[k], "semanticId", "semanticVersion", "revisionId", "path", "label", "score", "reasons", "reader"); !ok || !h.valid(q.Depth) || k > 0 && h.before(r.Hits[k-1]) {
+			if _, ok := closedFields(hits[k], "semanticId", "semanticVersion", "revisionId", "path", "label", "score", "reasons", "reader"); !ok || !h.valid(q.Depth, q.readers) || k > 0 && h.before(r.Hits[k-1]) {
 				return nil, ErrProfile
 			}
 			for _, prev := range r.Hits[:k] {

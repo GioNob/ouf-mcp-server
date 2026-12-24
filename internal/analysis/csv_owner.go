@@ -265,7 +265,7 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 		keys = []string{"tenant", "sourceId", "practiceRef", "assetId", "unitProfileRef", "profileHash", "contracts", "catalog", "generation", "version", "state", "eligibleFrom", "classifications", "extensions"}
 	}
 	if typed {
-		if pin.TypedColumns == nil || pin.TypedColumns.Contract != readerContract || !unitHash.MatchString(pin.TypedColumns.ProofHash) || !pin.reduced() || !pin.CodelistV2() && len(res.Body) > 65536 {
+		if pin.TypedColumns == nil || pin.TypedColumns.Contract != starts[0].CSV.Pin.readerContract() || !unitHash.MatchString(pin.TypedColumns.ProofHash) || !pin.reduced() || !pin.CodelistV2() && len(res.Body) > 65536 {
 			return CSVPin{}, ErrProfile
 		}
 		keys = append(keys, "typedColumns")
@@ -290,21 +290,28 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 	}
 	return pin, nil
 }
-func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Profile, epoch, sum string) (*CSVBinding, error) {
+
+// openCSV asks for typed columns under the given contract, or for none.
+func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Profile, epoch, sum, contract string) (*CSVBinding, error) {
 	args := csvCreate(p, i.TenantID)
 	batch := BatchIDForVersion(IdentityScope(i), p, epoch, 1)
 	b := &CSVBinding{MeaningReview: MeaningReviewEnabled()}
 	if manifest.ColumnMeaningEnabled() {
 		b.ColumnMeaningRule = columnRule
 	}
-	if negotiateReaders() {
-		b.ModelID = csvCommandKey([]any{readerContract, batch, p.unitProfileRef()})
+	if contract != "" {
+		if !negotiateReaders() || csvReaders[contract] == nil {
+			return nil, ErrProfile
+		}
+		// The owner must answer in the version it was asked for.
+		b.Pin.TypedColumns = &readerPin{Contract: contract}
+		b.ModelID = csvCommandKey([]any{contract, batch, p.unitProfileRef()})
 		// The typed assess schema starts at one. Semantic binds all typed
 		// receipts to this same OPEN selector, independently of draft edits.
 		b.ReaderRevision = new(int64(1))
-		args["readerProofsContract"] = readerContract
+		args["readerProofsContract"] = contract
 		args["batchId"], args["analysisId"], args["expectedRevision"] = batch, b.ModelID, *b.ReaderRevision
-		args["commandKey"] = csvCommandKey([]any{csvOpen, readerContract, args["commandKey"], batch, b.ModelID, *b.ReaderRevision})
+		args["commandKey"] = csvCommandKey([]any{csvOpen, contract, args["commandKey"], batch, b.ModelID, *b.ReaderRevision})
 	}
 	result, err := c.csvCall(ctx, i, sum, epoch, csvOpen, 0, args)
 	if err != nil {
@@ -378,8 +385,8 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 	b.PracticeVersion, b.Pin, b.Source = draft.Version, pin, frozen.Body
 	if b.ReaderRevision != nil {
 		f, ok := closedFields(frozen.Body, "contract", "source", "readerProofs")
-		var contract string
-		if !ok || json.Unmarshal(f["contract"], &contract) != nil || contract != readerContract {
+		var version string
+		if !ok || json.Unmarshal(f["contract"], &version) != nil || version != contract {
 			return nil, ErrProfile
 		}
 		b.Source, b.ReaderProofs = f["source"], f["readerProofs"]

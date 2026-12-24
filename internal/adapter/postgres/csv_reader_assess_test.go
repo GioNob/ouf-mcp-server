@@ -13,7 +13,7 @@ import (
 
 // Replace the historical full source with the reduced projection used by
 // negotiated practices. All objects in the proof have ASCII keys.
-func readerBinding(t *testing.T, b analysis.CSVBinding) analysis.CSVBinding {
+func readerBinding(t *testing.T, b analysis.CSVBinding, contract string) analysis.CSVBinding {
 	t.Helper()
 	type object = map[string]any
 	var src object
@@ -29,16 +29,22 @@ func readerBinding(t *testing.T, b analysis.CSVBinding) analysis.CSVBinding {
 		delete(column.(object), "description")
 	}
 	b.Source, _ = json.Marshal(src)
-	const contract = "ouf.csv-reader-proofs.v1"
+	italian := contract == "ouf.csv-reader-proofs.v2"
 	var columns []object
 	for n := range 3 {
 		integers, dates := 2, 0
 		if n == 1 {
 			integers, dates = 0, 2
 		}
-		columns = append(columns, object{"ordinal": n, "columnHash": "sha256:" + analysis.Digest(n), "nullCount": 0, "blankCount": 0, "nonNullCount": 2,
+		column := object{"ordinal": n, "columnHash": "sha256:" + analysis.Digest(n), "nullCount": 0, "blankCount": 0, "nonNullCount": 2,
 			"INTEGER_V1":  object{"validCount": integers, "invalidCount": 2 - integers, "outsideIntCount": 0, "leadingZeroCount": 0, "overLimitCount": 0},
-			"DATE_ISO_V1": object{"validCount": dates, "invalidCount": 2 - dates}})
+			"DATE_ISO_V1": object{"validCount": dates, "invalidCount": 2 - dates}}
+		if italian {
+			column["DATE_ISO_V1"] = object{"validCount": 0, "invalidCount": 2}
+			column["DATE_DMY_V1"] = object{"validCount": dates, "invalidCount": 2 - dates, "ambiguousCount": dates}
+			column["DATE_DMY_DASH_V1"] = object{"validCount": 0, "invalidCount": 2, "ambiguousCount": 0}
+		}
+		columns = append(columns, column)
 	}
 	b.ReaderProofs, _ = json.Marshal(object{"contract": contract, "columns": columns, "rowCount": 2, "unitProfileRef": src["unitProfileRef"], "profileHash": b.Pin.ProfileHash, "fileHash": b.Pin.FileHash})
 	b.ReaderRevision = new(int64(1))
@@ -52,11 +58,18 @@ func readerBinding(t *testing.T, b analysis.CSVBinding) analysis.CSVBinding {
 }
 
 func TestCSVPostgresReaderAssessmentRestart(t *testing.T) {
+	// The v2 switch stays off: an open practice does not need it.
+	for contract, date := range map[string]string{"ouf.csv-reader-proofs.v1": "DATE_ISO_V1", "ouf.csv-reader-proofs.v2": "DATE_DMY_V1"} {
+		t.Run(contract, func(t *testing.T) { readerAssessmentRestart(t, contract, date) })
+	}
+}
+
+func readerAssessmentRestart(t *testing.T, contract, date string) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	t.Setenv(manifest.CodelistSetting, "true")
 	t.Setenv("OUF_MCP_CSV_READER_PROOFS_V1_ENABLED", "true")
 	ctx, store, scope, sum, id, _, binding, _ := csvDraftFixture(t, false, true)
-	binding = readerBinding(t, binding)
+	binding = readerBinding(t, binding, contract)
 	if _, err := store.pool.Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{csv}',$2::jsonb) where analysis_id=$1`, id, binding); err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +88,7 @@ func TestCSVPostgresReaderAssessmentRestart(t *testing.T) {
 	j.AssessmentRevision, j.Index, j.CatalogChecks = 17, 2, 3
 	j.Due = time.Now().Add(time.Hour)
 	j.Refreshed = map[int]analysis.TableCandidate{}
-	for n, reader := range []string{"INTEGER_V1", "DATE_ISO_V1"} {
+	for n, reader := range []string{"INTEGER_V1", date} {
 		evidence, _ := json.Marshal(map[string]any{"code": "CSV_READER_PROVEN", "ordinal": n, "details": map[string]string{"reader": reader, "proofHash": hash, "columnHash": "sha256:" + analysis.Digest(n)}})
 		c := analysis.TableCandidate{Transform: analysis.TableTransform{ID: reader, Version: 1, Args: args}, TableAssessment: analysis.TableAssessment{Verdict: "FIT", AssessRef: uuid.NewString(), BindingHash: analysis.Digest(n), ExpiresAt: time.Now().Add(-time.Hour), Evidence: []json.RawMessage{evidence}}}
 		j.Refreshed[n] = c
@@ -109,7 +122,7 @@ func TestCSVPostgresReaderKeyRestart(t *testing.T) {
 	t.Setenv(manifest.CodelistSetting, "true")
 	t.Setenv("OUF_MCP_CSV_READER_PROOFS_V1_ENABLED", "true")
 	ctx, store, scope, sum, id, _, binding, _ := csvDraftFixture(t, true, true)
-	binding = readerBinding(t, binding)
+	binding = readerBinding(t, binding, "ouf.csv-reader-proofs.v1")
 	if _, err := store.pool.Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{csv}',$2::jsonb) where analysis_id=$1`, id, binding); err != nil {
 		t.Fatal(err)
 	}

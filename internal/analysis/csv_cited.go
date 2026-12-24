@@ -30,7 +30,7 @@ func (r CSVReading) PrivateVocabulary() bool {
 func (pin CSVPin) PlanOffer(r CSVReading) CSVReading {
 	if pin.TypedColumns != nil && negotiateReaders() {
 		for _, field := range r.Fields {
-			if field.Reader == integerReader || field.Reader == dateReader || field.Reader == textReader {
+			if field.Reader == textReader || pin.typedReader(field.Reader) {
 				return r.cited()
 			}
 		}

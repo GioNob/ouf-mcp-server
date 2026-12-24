@@ -795,7 +795,7 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	}
 	evidence := []csvObject{{"id": "file", "kind": "OBSERVED", "ref": b.Pin.Unit.UnitRef, "detail": detail}}
 	if b.Pin.TypedColumns != nil {
-		evidence = append(evidence, csvObject{"id": readerMarker, "kind": "DECLARED", "ref": readerContract, "detail": b.Pin.TypedColumns.ProofHash})
+		evidence = append(evidence, csvObject{"id": readerMarker, "kind": "DECLARED", "ref": b.Pin.readerContract(), "detail": b.Pin.TypedColumns.ProofHash})
 	}
 	receipts := map[string]bool{}
 	for n, item := range items {
@@ -944,6 +944,7 @@ func validateCSVGraph(m RowModel) error {
 		state[f] = 2
 		return true
 	}
+	readers := m.csvReaders()
 	for _, n := range m.Plan.Nodes {
 		for _, step := range n.Path {
 			keys, ok := step["key"].([]any)
@@ -952,8 +953,8 @@ func validateCSVGraph(m RowModel) error {
 			}
 			for _, k := range keys {
 				field, ok := k.(string)
-				reader := fields[field].Reader
-				if !ok || fields[field].Action != "INCLUDE" || manifest.CodelistEnabled() && (reader == "INTEGER_V1" || reader == "DATE_ISO_V1") {
+				_, typed := findReader(readers, fields[field].Reader)
+				if !ok || fields[field].Action != "INCLUDE" || manifest.CodelistEnabled() && typed {
 					return ErrProfile
 				}
 			}

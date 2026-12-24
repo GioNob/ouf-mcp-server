@@ -261,7 +261,7 @@ func (d TableDraft) compileMeaning(item TableReviewItem, field CSVField, key, pr
 		return o, meaningPiece{}, ErrProfile
 	}
 	if refs, _ := leaf["evidenceRefs"].([]string); slices.Contains(refs, readerMarker) {
-		marker, _ := json.Marshal(csvObject{"id": readerMarker, "kind": "DECLARED", "ref": readerContract, "detail": d.Start.CSV.Pin.TypedColumns.ProofHash})
+		marker, _ := json.Marshal(csvObject{"id": readerMarker, "kind": "DECLARED", "ref": d.Start.CSV.Pin.readerContract(), "detail": d.Start.CSV.Pin.TypedColumns.ProofHash})
 		o.Evidence = append(o.Evidence, marker)
 	}
 	for _, e := range extra {

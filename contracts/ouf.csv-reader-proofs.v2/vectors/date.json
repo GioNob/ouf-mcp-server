@@ -1,0 +1,286 @@
+{
+  "contract": "ouf.csv-reader-proofs.v2",
+  "profileHash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "vectors": [
+    {
+      "id": 1,
+      "name": "giorno oltre 12, barra",
+      "cells": ["22/10/1999", "03/04/2026"],
+      "class": "CERTA",
+      "completeReader": "DATE_DMY_V1",
+      "dates": [{"reader":"DATE_DMY_V1","value":"1999-10-22"},{"reader":"DATE_DMY_V1","value":"2026-04-03"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"max":"2026-04-03","min":"1999-10-22","validCount":2},"DATE_ISO_V1":{"invalidCount":2,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"validCount":2},"DATE_ISO_V1":{"invalidCount":2,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:0be9b04b12a6c6120f5a2dcdde7be96c6ac69ff54714aa3aebe925130bd3e4b3","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 2,
+      "name": "giorno oltre 12, trattino",
+      "cells": ["22-10-1999", "03-04-2026"],
+      "class": "CERTA",
+      "completeReader": "DATE_DMY_DASH_V1",
+      "dates": [{"reader":"DATE_DMY_DASH_V1","value":"1999-10-22"},{"reader":"DATE_DMY_DASH_V1","value":"2026-04-03"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":0,"max":"2026-04-03","min":"1999-10-22","validCount":2},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_ISO_V1":{"invalidCount":2,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":0,"validCount":2},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_ISO_V1":{"invalidCount":2,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:78b8616393a470679e15efc74b59e9935e6fac75f18df4d02dca45674a533130","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 3,
+      "name": "ISO",
+      "cells": ["1999-10-22", "2026-04-03"],
+      "class": "CERTA",
+      "completeReader": "DATE_ISO_V1",
+      "dates": [{"reader":"DATE_ISO_V1","value":"1999-10-22"},{"reader":"DATE_ISO_V1","value":"2026-04-03"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_ISO_V1":{"invalidCount":0,"max":"2026-04-03","min":"1999-10-22","validCount":2},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_ISO_V1":{"invalidCount":0,"validCount":2},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:6800cae272c6037e2a2cc1f39f6bfee1f1e620b7015a91863b7d8b98109b9b37","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 4,
+      "name": "un solo valore certo",
+      "cells": ["22/10/1999"],
+      "class": "CERTA",
+      "completeReader": "DATE_DMY_V1",
+      "dates": [{"reader":"DATE_DMY_V1","value":"1999-10-22"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"max":"1999-10-22","min":"1999-10-22","validCount":1},"DATE_ISO_V1":{"invalidCount":1,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":1,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"validCount":1},"DATE_ISO_V1":{"invalidCount":1,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:abf7706275f0eabc7e74caa9abf7eb07c0375ab6a8797c9aed9d44cca252924d","nonNullCount":1,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 5,
+      "name": "un solo valore dubbio",
+      "cells": ["03/04/2026"],
+      "class": "DUBBIA",
+      "completeReader": "DATE_DMY_V1",
+      "dates": [{"reader":"DATE_DMY_V1","value":"2026-04-03"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":1,"invalidCount":0,"max":"2026-04-03","min":"2026-04-03","validCount":1},"DATE_ISO_V1":{"invalidCount":1,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":1,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":1,"invalidCount":0,"validCount":1},"DATE_ISO_V1":{"invalidCount":1,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:5099b58bfaddb026806948c3a23aeb8a4522ee1dd567ca5214991b8d35c9ef55","nonNullCount":1,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 6,
+      "name": "tutti dubbi",
+      "cells": ["03/04/2026", "05/06/2026"],
+      "class": "DUBBIA",
+      "completeReader": "DATE_DMY_V1",
+      "dates": [{"reader":"DATE_DMY_V1","value":"2026-04-03"},{"reader":"DATE_DMY_V1","value":"2026-06-05"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":2,"invalidCount":0,"max":"2026-06-05","min":"2026-04-03","validCount":2},"DATE_ISO_V1":{"invalidCount":2,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":2,"invalidCount":0,"validCount":2},"DATE_ISO_V1":{"invalidCount":2,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:a9e9dad8801c1064bf610d0860a940a4348b8a6d1283d0a7245e7e89a2c3cabf","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 7,
+      "name": "primi del mese",
+      "cells": ["01/01/2026", "01/02/2026", "01/03/2026"],
+      "class": "DUBBIA",
+      "completeReader": "DATE_DMY_V1",
+      "dates": [{"reader":"DATE_DMY_V1","value":"2026-01-01"},{"reader":"DATE_DMY_V1","value":"2026-02-01"},{"reader":"DATE_DMY_V1","value":"2026-03-01"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":3,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":2,"invalidCount":0,"max":"2026-03-01","min":"2026-01-01","validCount":3},"DATE_ISO_V1":{"invalidCount":3,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":3,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":3,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":3,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":2,"invalidCount":0,"validCount":3},"DATE_ISO_V1":{"invalidCount":3,"validCount":0},"INTEGER_V1":{"invalidCount":3,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:d4d63cb55b9e126730d797fd28df47f5a5a46538017818905a189e364a570a2e","nonNullCount":3,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 8,
+      "name": "giorno uguale al mese",
+      "cells": ["01/01/2026", "02/02/2026"],
+      "class": "CERTA",
+      "completeReader": "DATE_DMY_V1",
+      "dates": [{"reader":"DATE_DMY_V1","value":"2026-01-01"},{"reader":"DATE_DMY_V1","value":"2026-02-02"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"max":"2026-02-02","min":"2026-01-01","validCount":2},"DATE_ISO_V1":{"invalidCount":2,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"validCount":2},"DATE_ISO_V1":{"invalidCount":2,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:f8ae5f2436e34f29b621e6bd0bb17b63fb10bcc104d32a075e5cae48c399943d","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 9,
+      "name": "giorno uguale al mese e un dubbio",
+      "cells": ["01/01/2026", "03/04/2026"],
+      "class": "DUBBIA",
+      "completeReader": "DATE_DMY_V1",
+      "dates": [{"reader":"DATE_DMY_V1","value":"2026-01-01"},{"reader":"DATE_DMY_V1","value":"2026-04-03"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":1,"invalidCount":0,"max":"2026-04-03","min":"2026-01-01","validCount":2},"DATE_ISO_V1":{"invalidCount":2,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":1,"invalidCount":0,"validCount":2},"DATE_ISO_V1":{"invalidCount":2,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:32f28fd10443b8fdd69a0d6fb021bfa37433c58e680e8411c8fbf566a49508ce","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 10,
+      "name": "giorno inesistente",
+      "cells": ["22/10/1999", "31/02/2026"],
+      "class": "NO",
+      "completeReader": null,
+      "dates": [{"reader":"DATE_DMY_V1","value":"1999-10-22"},null],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"max":"1999-10-22","min":"1999-10-22","validCount":1},"DATE_ISO_V1":{"invalidCount":2,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":1},"DATE_ISO_V1":{"invalidCount":2,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:a48ee40fb3334483ee61956348d0710d730d120a93c92b30baad9c397712c340","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 11,
+      "name": "bisestili",
+      "cells": ["29/02/2000", "29/02/2024"],
+      "class": "CERTA",
+      "completeReader": "DATE_DMY_V1",
+      "dates": [{"reader":"DATE_DMY_V1","value":"2000-02-29"},{"reader":"DATE_DMY_V1","value":"2024-02-29"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"max":"2024-02-29","min":"2000-02-29","validCount":2},"DATE_ISO_V1":{"invalidCount":2,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"validCount":2},"DATE_ISO_V1":{"invalidCount":2,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:23ff296d574000830857142d7326bee9309e14d737c88ffda9f0dedbc81808e4","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 12,
+      "name": "1900 non bisestile",
+      "cells": ["29/02/1900"],
+      "class": "NO",
+      "completeReader": null,
+      "dates": [null],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":1,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:9be6a42ae5bf7ca2fb6ff45a7f9cd28bc82f63e261768f8ba66a6a2392da21e8","nonNullCount":1,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 13,
+      "name": "mese/giorno",
+      "cells": ["10/22/1999", "03/04/2026"],
+      "class": "NO",
+      "completeReader": null,
+      "dates": [null,{"reader":"DATE_DMY_V1","value":"2026-04-03"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":1,"invalidCount":1,"max":"2026-04-03","min":"2026-04-03","validCount":1},"DATE_ISO_V1":{"invalidCount":2,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":1,"invalidCount":1,"validCount":1},"DATE_ISO_V1":{"invalidCount":2,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:1681b75d0c402c0f936ae01d4a433b2438403bc7f936ebcef6d55c83d2d229d1","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 14,
+      "name": "anno a due cifre",
+      "cells": ["22/10/99"],
+      "class": "NO",
+      "completeReader": null,
+      "dates": [null],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":1,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:9be6a42ae5bf7ca2fb6ff45a7f9cd28bc82f63e261768f8ba66a6a2392da21e8","nonNullCount":1,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 15,
+      "name": "giorno e mese a una cifra",
+      "cells": ["3/4/2026"],
+      "class": "NO",
+      "completeReader": null,
+      "dates": [null],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":1,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:9be6a42ae5bf7ca2fb6ff45a7f9cd28bc82f63e261768f8ba66a6a2392da21e8","nonNullCount":1,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 16,
+      "name": "punto",
+      "cells": ["22.10.1999"],
+      "class": "NO",
+      "completeReader": null,
+      "dates": [null],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":1,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:9be6a42ae5bf7ca2fb6ff45a7f9cd28bc82f63e261768f8ba66a6a2392da21e8","nonNullCount":1,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 17,
+      "name": "spazi Unicode ai bordi",
+      "cells": ["\u002022/10/1999\u0020", "\u00a003/04/2026"],
+      "class": "CERTA",
+      "completeReader": "DATE_DMY_V1",
+      "dates": [{"reader":"DATE_DMY_V1","value":"1999-10-22"},{"reader":"DATE_DMY_V1","value":"2026-04-03"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"max":"2026-04-03","min":"1999-10-22","validCount":2},"DATE_ISO_V1":{"invalidCount":2,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"validCount":2},"DATE_ISO_V1":{"invalidCount":2,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:0be9b04b12a6c6120f5a2dcdde7be96c6ac69ff54714aa3aebe925130bd3e4b3","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 18,
+      "name": "spazio interno",
+      "cells": ["22/\u002010/1999"],
+      "class": "NO",
+      "completeReader": null,
+      "dates": [null],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":1,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:9be6a42ae5bf7ca2fb6ff45a7f9cd28bc82f63e261768f8ba66a6a2392da21e8","nonNullCount":1,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 19,
+      "name": "nulli e soli spazi con una data",
+      "cells": ["", "\u0020\u0020", "22/10/1999"],
+      "class": "CERTA",
+      "completeReader": "DATE_DMY_V1",
+      "dates": [null,null,{"reader":"DATE_DMY_V1","value":"1999-10-22"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"max":"1999-10-22","min":"1999-10-22","validCount":1},"DATE_ISO_V1":{"invalidCount":1,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":1,"nonNullCount":1,"nullCount":1,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"validCount":1},"DATE_ISO_V1":{"invalidCount":1,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":1,"columnHash":"sha256:cfbdab6582a5cb3dc63fdba300673ea5884d88ff7369c3705ade43712942530d","nonNullCount":1,"nullCount":1,"ordinal":0}
+    },
+    {
+      "id": 20,
+      "name": "nessun valore",
+      "cells": ["", "\u0020\u0020"],
+      "class": "NO",
+      "completeReader": null,
+      "dates": [null,null],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":0,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"max":null,"min":null,"validCount":0},"DATE_ISO_V1":{"invalidCount":0,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":0,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":1,"nonNullCount":0,"nullCount":1,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":0,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"validCount":0},"DATE_ISO_V1":{"invalidCount":0,"validCount":0},"INTEGER_V1":{"invalidCount":0,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":1,"columnHash":"sha256:101ff88e775d39d205688bd084799da55319580b3783d1a9d0703ad58851f114","nonNullCount":0,"nullCount":1,"ordinal":0}
+    },
+    {
+      "id": 21,
+      "name": "valore rotto",
+      "cells": ["22/10/1999", "n.d."],
+      "class": "NO",
+      "completeReader": null,
+      "dates": [{"reader":"DATE_DMY_V1","value":"1999-10-22"},null],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"max":"1999-10-22","min":"1999-10-22","validCount":1},"DATE_ISO_V1":{"invalidCount":2,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":1},"DATE_ISO_V1":{"invalidCount":2,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:a48ee40fb3334483ee61956348d0710d730d120a93c92b30baad9c397712c340","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 22,
+      "name": "formati misti",
+      "cells": ["22/10/1999", "1999-10-22"],
+      "class": "NO",
+      "completeReader": null,
+      "dates": [{"reader":"DATE_DMY_V1","value":"1999-10-22"},{"reader":"DATE_ISO_V1","value":"1999-10-22"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"max":"1999-10-22","min":"1999-10-22","validCount":1},"DATE_ISO_V1":{"invalidCount":1,"max":"1999-10-22","min":"1999-10-22","validCount":1},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":1},"DATE_ISO_V1":{"invalidCount":1,"validCount":1},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:d46a775e6319d6c93825e78ba07501eb34ae09e5e59dda8c45fcbb8a022089d9","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 23,
+      "name": "separatori misti",
+      "cells": ["22/10/1999", "22-10-1999"],
+      "class": "NO",
+      "completeReader": null,
+      "dates": [{"reader":"DATE_DMY_V1","value":"1999-10-22"},{"reader":"DATE_DMY_DASH_V1","value":"1999-10-22"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"max":"1999-10-22","min":"1999-10-22","validCount":1},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"max":"1999-10-22","min":"1999-10-22","validCount":1},"DATE_ISO_V1":{"invalidCount":2,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":1},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":1},"DATE_ISO_V1":{"invalidCount":2,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:224cc17c32db8b00d952ca98a2bb3e2ce723be7af4f2a6b522800f14e6c91cf8","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 24,
+      "name": "data e ora",
+      "cells": ["22/10/1999\u002000:00"],
+      "class": "NO",
+      "completeReader": null,
+      "dates": [null],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":1,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:9be6a42ae5bf7ca2fb6ff45a7f9cd28bc82f63e261768f8ba66a6a2392da21e8","nonNullCount":1,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 25,
+      "name": "anno 0000",
+      "cells": ["01/01/0000", "01-01-0000"],
+      "class": "NO",
+      "completeReader": null,
+      "dates": [null,null],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_ISO_V1":{"invalidCount":2,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_ISO_V1":{"invalidCount":2,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:addeed071cb325ed986b14421538fd6eb00e3988be0fae4cfa6d0cb454b592d7","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 26,
+      "name": "estremi degli anni",
+      "cells": ["31/12/9999", "01/01/0001"],
+      "class": "CERTA",
+      "completeReader": "DATE_DMY_V1",
+      "dates": [{"reader":"DATE_DMY_V1","value":"9999-12-31"},{"reader":"DATE_DMY_V1","value":"0001-01-01"}],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"max":"9999-12-31","min":"0001-01-01","validCount":2},"DATE_ISO_V1":{"invalidCount":2,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":2,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":2,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":0,"validCount":2},"DATE_ISO_V1":{"invalidCount":2,"validCount":0},"INTEGER_V1":{"invalidCount":2,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:a094e5e967004aca2161541364b1314e1ff018832cf76437c4787cdf8c9a934c","nonNullCount":2,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 27,
+      "name": "cifre non ASCII",
+      "cells": ["\u0662\u0662/\u0661\u0660/\u0661\u0669\u0669\u0669"],
+      "class": "NO",
+      "completeReader": null,
+      "dates": [null],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"max":null,"min":null,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"nonNullCount":1,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"validCount":0},"INTEGER_V1":{"invalidCount":1,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":0},"blankCount":0,"columnHash":"sha256:9be6a42ae5bf7ca2fb6ff45a7f9cd28bc82f63e261768f8ba66a6a2392da21e8","nonNullCount":1,"nullCount":0,"ordinal":0}
+    },
+    {
+      "id": 28,
+      "name": "intero di otto cifre",
+      "cells": ["22101999"],
+      "class": "NO",
+      "completeReader": "INTEGER_V1",
+      "dates": [null],
+      "proofsColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"max":null,"min":null,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"max":null,"min":null,"validCount":0},"INTEGER_V1":{"invalidCount":0,"leadingZeroCount":0,"max":"22101999","min":"22101999","outsideIntCount":0,"overLimitCount":0,"validCount":1},"blankCount":0,"nonNullCount":1,"nullCount":0,"ordinal":0},
+      "transportColumn": {"DATE_DMY_DASH_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_DMY_V1":{"ambiguousCount":0,"invalidCount":1,"validCount":0},"DATE_ISO_V1":{"invalidCount":1,"validCount":0},"INTEGER_V1":{"invalidCount":0,"leadingZeroCount":0,"outsideIntCount":0,"overLimitCount":0,"validCount":1},"blankCount":0,"columnHash":"sha256:8a7c8397e22f4461d01dfa9a7e1d240a42fd18f1cd4f3465e5d17256ba0f41b6","nonNullCount":1,"nullCount":0,"ordinal":0}
+    }
+  ]
+}
