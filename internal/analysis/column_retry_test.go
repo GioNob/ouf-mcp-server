@@ -3,6 +3,7 @@ package analysis
 import (
 	"encoding/json"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -132,6 +133,71 @@ func TestColumnMeaningPublicationChange(t *testing.T) {
 	changed, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft)
 	if !changed || err != nil || batches != 1 || s.draft.Start.CSV.Pin.Catalog != next.Catalog || s.draft.RowClass.Pipeline != nil || s.draft.Start.CSV.ColumnMeaningRule != columnRule {
 		t.Fatal("catalog restart", changed, err, batches, p.Retry.Stop)
+	}
+}
+
+// Seen live: the receipt expired while the practice was stopped. The same
+// question finds the same expired receipt, and the catalog had not changed.
+func TestAnExpiredProofIsAskedAgain(t *testing.T) {
+	for _, forever := range []bool{false, true} {
+		c, s, i, ctx, b := columnRun(t, 2)
+		i.Scopes = append(i.Scopes, csvRead, csvOpen)
+		s.draft.Start.Authority = BatchAuthorityBinding(i)
+		root, pub := s.draft.RowClass.ClassRef, PublishedMatch{SemanticID: "urn:test:p", SemanticVersion: "1", RevisionID: uuid.NewString(), PublicationSetID: s.draft.Start.CSV.Pin.Catalog.PublicationSetID}
+		first := int64(0)
+		var mutex sync.Mutex
+		b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			if r.RowOperation == orchestration.RowPin {
+				return liveResponse(s.draft.Start.CSV.Pin), nil
+			}
+			if r.CapabilityID == "ouf.semantic.search.batch" {
+				var q columnRequest
+				if json.Unmarshal(r.Arguments, &q) != nil {
+					t.Error("wrong query")
+				}
+				var rows []columnResult
+				for _, in := range q.Intents {
+					rows = append(rows, columnResult{ID: in.ID, Complete: true, State: "PROPOSALS", Hits: []columnHit{{SemanticID: pub.SemanticID, Revision: pub.RevisionID, Version: pub.SemanticVersion, Path: []string{pub.SemanticID}, Score: 100, Label: "Proposta", Reasons: []string{"PROPERTY_LABEL"}, Reader: textReader}}})
+				}
+				return columnReply(q, rows), nil
+			}
+			var in TableAssessInput
+			if json.Unmarshal(r.Arguments, &in) != nil {
+				t.Error("unexpected", r.CapabilityID)
+			}
+			mutex.Lock()
+			defer mutex.Unlock()
+			if first == 0 {
+				first = in.ExpectedRevision
+			}
+			if in.Target.Ordinal == 1 && (forever || in.ExpectedRevision == first) {
+				return orchestration.GatewayResponse{Status: 409, Problem: &orchestration.Problem{Status: 409, Code: TableAssessBindingStale}}, nil
+			}
+			return liveResponse(liveAssessment(root, pub.SemanticID, map[string]PublishedMatch{pub.SemanticID: pub})), nil
+		}
+		for range 40 {
+			if _, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft); err != nil {
+				t.Fatal(err)
+			}
+			p := restartPipeline(t, s.draft.RowClass.Pipeline)
+			s.draft.RowClass.Pipeline = p
+			if p.Retry.Stop != "" {
+				t.Fatal("stopped", p.Retry.Stop)
+			}
+			if !p.Pending() {
+				break
+			}
+			p.Retry.Due = time.Time{}
+		}
+		p := s.draft.RowClass.Pipeline
+		// An owner that never proves this proposal cannot hold the others.
+		want := 1
+		if forever {
+			want = 0
+		}
+		if p.Pending() || len(p.Columns[0].Fits) != 1 || len(p.Columns[1].Fits) != want || p.Columns[1].Truncated != forever {
+			t.Fatal(forever, p.Pending(), len(p.Columns[0].Fits), len(p.Columns[1].Fits), p.Columns[1].Truncated)
+		}
 	}
 }
 

@@ -24,6 +24,7 @@ type columnProgress struct {
 	Revision int64
 	Slot     int
 	Split    int
+	Stale    int `json:",omitempty"` // refusals of the current proposal under an unchanged pin
 }
 
 type columnExplanation struct {

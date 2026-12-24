@@ -182,7 +182,19 @@ func (c Coordinator) refreshColumns(ctx context.Context, i orchestration.Identit
 		return false, err
 	}
 	if sameCSVPin(pin, d.Start.CSV.Pin) {
-		return false, ErrUnavailable
+		// The catalog did not change: the receipt expired, or its owner could
+		// not confirm it. The same question would find the same receipt.
+		asked := false
+		for _, s := range p.Columns {
+			if s.Stage != 8 && s.Batch != nil && s.Batch.Result != nil && s.Batch.Slot > 0 {
+				s.Batch.Revision, s.Batch.Slot, asked = d.Revision, 0, true
+			}
+		}
+		if !asked {
+			return false, ErrUnavailable
+		}
+		p.Journal.CatalogChanged = false
+		return false, nil
 	}
 	if !d.Start.CSVSuccessor(pin) {
 		return false, ErrEpochChanged
@@ -249,6 +261,12 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 		saved, err = c.refreshColumns(callCtx, i, sum, d)
 		if saved {
 			return true, err
+		}
+		if err == nil {
+			err = checkpoint(nil)
+			if err != nil {
+				return false, err
+			}
 		}
 	}
 	if err != nil {

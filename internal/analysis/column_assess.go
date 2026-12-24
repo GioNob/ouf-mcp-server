@@ -94,6 +94,10 @@ func (s *csvColumnSearch) record(item TableReviewItem, h columnHit, c TableCandi
 	return nil
 }
 
+// maxStaleProofs bounds the new questions about one proposal. The catalog is
+// the same on each of them, so a further refusal concerns the proposal alone.
+const maxStaleProofs = 5
+
 type columnAssessFunc func(context.Context, TableReviewItem, TableWorkOption, TableAssessInput) (TableCandidate, error)
 
 // Only one proposal per column in flight. Join before saving the revision,
@@ -121,14 +125,20 @@ func (p *CSVPipeline) assessColumns(ctx context.Context, d TableDraft, items []T
 			if err == nil {
 				err = s.record(item, h, c)
 			}
+			if errors.Is(err, ErrTableAssessBindingStale) && progress.Stale == maxStaleProofs {
+				err = unreadableProof{err}
+			}
 			if err != nil && !withoutVerdict(err) {
+				if errors.Is(err, ErrTableAssessBindingStale) {
+					progress.Stale++
+				}
 				errs[k] = err
 				return
 			}
 			// The card must not present an incomplete list as a complete one.
 			s.Truncated = s.Truncated || errors.As(err, new(unreadableProof))
 			progress.Checked++
-			progress.Slot = 0
+			progress.Slot, progress.Stale = 0, 0
 			if progress.Checked == len(progress.Result.Hits) {
 				s.Stage = 8
 			}
