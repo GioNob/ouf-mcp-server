@@ -55,7 +55,14 @@ func validBatchDecisionEnvelope(args nextstep.Object, raw []byte) bool {
 	}
 	if len(args) != 5 || analysis.ValidateID(id) != nil || id != strings.ToLower(id) || !analysis.CanonicalUUID(batchID) || !hasKey ||
 		!ok || revision < 0 || revision > (1<<53)-1 || math.Trunc(revision) != revision ||
-		len(items) < 1 || len(items) > analysis.BatchMaxItems {
+		len(items) < 1 || len(items) > analysis.OtherWordsWidth {
+		return false
+	}
+	// The store admits a wide command only in a meaning review.
+	if len(items) > analysis.BatchMaxItems && (!analysis.MeaningReviewEnabled() || slices.ContainsFunc(items, func(raw any) bool {
+		item, _ := raw.(map[string]any)
+		return item["action"] != "REFORMULATE"
+	})) {
 		return false
 	}
 	exact, err := batchDecisionItems(raw)

@@ -39,6 +39,16 @@ func scopeAnalysisOutput(schema *jsonschema.Schema) {
 	props["revisionScope"] = &jsonschema.Schema{Type: "string", Enum: scopes}
 }
 
+// One command may carry other words for many columns, with one outcome each.
+func widenDecisions(output *jsonschema.Schema) {
+	for _, branch := range output.OneOf {
+		widenDecisions(branch)
+	}
+	if v := output.Properties["decisions"]; v != nil && v.MaxItems != nil {
+		v.MaxItems = new(analysis.OtherWordsWidth)
+	}
+}
+
 func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
 	var schema jsonschema.Schema
 	if e := json.Unmarshal(c.InputSchema, &schema); e != nil {
@@ -50,6 +60,7 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 	tool := &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: c.ToolName == "source.analysis.read"}}
 	if c.ToolName == "source.analysis.decide" && analysis.MeaningReviewEnabled() {
 		tool.Description = meaningReviewGuidance
+		schema.Properties["decisions"].MaxItems = new(analysis.OtherWordsWidth)
 	}
 	if len(c.OutputSchema) > 0 {
 		var output jsonschema.Schema
@@ -57,6 +68,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 			panic(err)
 		}
 		scopeAnalysisOutput(&output)
+		if c.ToolName == "source.analysis.decide" && analysis.MeaningReviewEnabled() {
+			widenDecisions(&output)
+		}
 		tool.OutputSchema = &output
 	}
 	addWorkflowTool(server, tool, func(ctx context.Context, req *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {

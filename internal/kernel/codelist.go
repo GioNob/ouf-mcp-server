@@ -519,6 +519,7 @@ var chatRuleCodes = map[string]struct{}{
 	"CSV_MEANING_REQUIRED":                        {},
 	"CSV_NATIVE_PROPERTY":                         {},
 	"CSV_NATIVE_READER":                           {},
+	"CSV_OTHER_WORDS":                             {},
 	"CSV_PLAN_REQUIRED":                           {},
 	"CSV_POINT_REQUIRES_LAT_LON":                  {},
 	"CSV_PROPERTY_ACCESS_CONFLICT":                {},

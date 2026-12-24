@@ -243,6 +243,7 @@ func (d TableDraft) compileMeaning(item TableReviewItem, field CSVField, key, pr
 				o.Path = append(o.Path, tablePrefix(label, 90))
 			}
 		}
+		o.foundByOtherWords(item.Search)
 	}
 	leaf, extra, err := d.planLeaf(r, item, key, false, proofs, map[string]bool{})
 	if preview && err == ErrTableAssessmentExpired {

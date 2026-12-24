@@ -52,10 +52,15 @@ func (p *CSVPipeline) prepareColumns(q columnRequest, items []TableReviewItem, r
 			continue
 		}
 		in := q.Intents[n]
-		if old := p.Columns[n]; old != nil && old.Batch != nil && old.Batch.ID == in.ID {
+		old := p.Columns[n]
+		if old != nil && old.Batch != nil && old.Batch.ID == in.ID {
 			continue
 		}
-		p.Columns[n] = &csvColumnSearch{Intent: in.Title, Stage: 4, Reached: 4, Batch: &columnProgress{ID: in.ID, Revision: revision}}
+		s := &csvColumnSearch{Intent: in.Title, Stage: 4, Reached: 4, Batch: &columnProgress{ID: in.ID, Revision: revision}}
+		if old != nil {
+			s.Asked = old.Asked
+		}
+		p.Columns[n] = s
 		dirty = true
 	}
 	if dirty {
