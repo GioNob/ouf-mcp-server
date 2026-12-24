@@ -3,9 +3,12 @@ package analysis
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/codelistv2"
 )
 
 type csvColumnRole uint8
@@ -345,24 +348,56 @@ func repeatedProperty(items []TableReviewItem, leaves []csvObject, src csvSource
 	return nil
 }
 
-// Keep field dependencies and assessment provenance on their own leaves.
+// propertyRule is what two leaves of one property must share, as the owner
+// decides it (RowCsvCompiler.PropertyIndex.mismatch, property-rule-v1.json).
+// The same property may identify one object and describe another. Fields,
+// dependencies and provenance stay on their own leaves.
 func propertyRule(leaf csvObject) (string, error) {
-	target := propertyTarget(leaf)
-	rule := csvObject{"role": target["role"], "direction": target["direction"]}
-	if raw, ok := leaf["codelist"].(json.RawMessage); ok {
-		meta := previewObject(raw)
-		delete(meta, "assessmentRef")
-		delete(meta, "evidenceRef")
-		rule["codelist"] = meta
-	}
-	for _, k := range []string{"reader", "constructor", "transformations", "nativeList", "valueMapRef"} {
-		if v, ok := leaf[k]; ok {
-			rule[k] = v
-		}
-	}
-	raw, err := json.Marshal(rule)
+	raw, err := json.Marshal(leaf)
 	if err != nil {
 		return "", err
 	}
-	return rowHash(previewObject(raw))
+	leaf = previewObject(raw)
+	rule := csvObject{"reader": leaf["reader"], "transformations": leaf["transformations"]}
+	if list, ok := leaf["nativeList"].(csvObject); ok {
+		rule["nativeList"] = []any{list["kind"], list["scope"]}
+	}
+	if build, ok := leaf["constructor"].(csvObject); ok {
+		inputs, _ := build["inputs"].([]any)
+		roles := make([]any, len(inputs))
+		for n, entry := range inputs {
+			in, _ := entry.(csvObject)
+			roles[n] = []any{in["role"], in["reader"]}
+		}
+		rule["constructor"] = []any{build["constructorId"], build["params"], roles}
+	}
+	if codes, ok := leaf["codelist"].(csvObject); ok && ownCodelistRule(codes["contract"]) {
+		rule["codelist"] = sharedTerms(codes)
+	} else {
+		rule["valueMapRef"] = leaf["valueMapRef"]
+	}
+	return rowHash(rule)
+}
+
+// From v2 every column has its own rule: the map takes its name from it.
+func ownCodelistRule(contract any) bool {
+	return slices.Contains([]any{codelistv2.Proposal, codelistv2.ProposalV3, "ouf.codelist.rule.v2", "ouf.codelist.rule.v3"}, contract)
+}
+
+// sharedTerms are the terms that a vocabulary column can give, whatever the
+// column that is read and the object that receives them.
+func sharedTerms(codes csvObject) csvObject {
+	shared := csvObject{"target": codes["target"]}
+	if published, ok := codes["rule"].(csvObject); ok {
+		shared = maps.Clone(published)
+		for _, own := range []string{"ruleId", "ruleVersion", "field", "dependsOn", "valueMapRef", "routes", "combination", "validity"} {
+			delete(shared, own)
+		}
+	}
+	if target, ok := shared["target"].(csvObject); ok {
+		target = maps.Clone(target)
+		delete(target, "node")
+		shared["target"] = target
+	}
+	return shared
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -505,5 +506,36 @@ func TestCSVHeldPropertyEvidence(t *testing.T) {
 	r.OwnerVersion++
 	if k, _ := r.HeldProposalClaim(d.Start); k != "" {
 		t.Fatal("different proposal")
+	}
+}
+
+// The owner reads the same file in PropertyRuleAgreementTest. A stricter copy
+// here refuses a card that the owner has already accepted and published.
+func TestPropertyRuleAgreesWithTheOwner(t *testing.T) {
+	raw, err := os.ReadFile("testdata/property-rule-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Cases []struct {
+			Name        string
+			Left, Right csvObject
+			Conflict    string
+		}
+	}
+	if err = json.Unmarshal(raw, &file); err != nil || len(file.Cases) == 0 {
+		t.Fatal("cases", err)
+	}
+	items := []TableReviewItem{{Name: "a"}, {Name: "b", Ordinal: 1}}
+	for _, c := range file.Cases {
+		for _, pair := range [][]csvObject{{c.Left, c.Right}, {c.Right, c.Left}} {
+			got := ""
+			if err := repeatedProperty(items, pair, csvSource{}); err != nil {
+				got = err.Error()
+			}
+			if got != c.Conflict {
+				t.Errorf("%s: %q, want %q", c.Name, got, c.Conflict)
+			}
+		}
 	}
 }
