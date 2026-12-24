@@ -69,7 +69,7 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 	if err != nil || len(body) > maxRequest {
 		return zero, ErrInvalid
 	}
-	if err = c.CheckEpoch(ctx, i, start.Epoch, start.Profile.UnitRef); err != nil {
+	if err = c.steadyEpoch(ctx, i, start); err != nil {
 		return zero, err
 	}
 	if err = VerifyTableMandate(ctx, start); err != nil {
@@ -98,8 +98,8 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 		Window: orchestration.AdmissionWindow, Timeout: 10 * time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold,
 		Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: limit},
 		CheckDecision: func(d orchestration.AuthorizationDecision) error {
-			if decisionEpoch(d) != start.Epoch {
-				return ErrEpochChanged
+			if err := steadyDecision(start.Epoch)(d); err != nil {
+				return err
 			}
 			return start.checkRowSelection(i.TenantID)
 		},
@@ -113,7 +113,7 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 		}
 		return zero, err
 	}
-	if err = c.CheckEpoch(ctx, i, start.Epoch, start.Profile.UnitRef); err != nil {
+	if err = c.steadyEpoch(ctx, i, start); err != nil {
 		return zero, err
 	}
 	if err = VerifyTableMandate(ctx, start); err != nil {

@@ -246,14 +246,14 @@ func (s *Store) BatchMandateEvidence(ctx context.Context, q analysis.BatchEviden
 	}
 	if start.ReaderOpening {
 		// The empty work queue here is not evidence of a finished first round.
-		return analysis.BatchEvidence{AnalysisID: start.ID, PolicyEpoch: start.Epoch, Phase: "FIRST_ROUND", Bound: q.Version == 0}, nil
+		return analysis.BatchEvidence{AnalysisID: start.ID, PolicyEpoch: start.OpeningEpoch(), Phase: "FIRST_ROUND", Bound: q.Version == 0}, nil
 	}
 	err = tx.QueryRow(ctx, `select `+batchMandatePhase+` from ouf_mcp.analysis_batch_mandate m`+
 		batchMandateHead+` where m.analysis_id=$1`, start.ID).Scan(&proof.Phase)
 	if err != nil {
 		return analysis.BatchEvidence{}, err
 	}
-	proof.AnalysisID, proof.PolicyEpoch = start.ID, start.Epoch
+	proof.AnalysisID, proof.PolicyEpoch = start.ID, start.OpeningEpoch()
 	m := start.Mandate
 	switch q.Action {
 	case "issue":

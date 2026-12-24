@@ -103,10 +103,7 @@ func (c Coordinator) checkPrepare(ctx context.Context, i orchestration.Identity,
 	if err != nil {
 		return err
 	}
-	if decisionEpoch(d) != start.Epoch {
-		return ErrEpochChanged
-	}
-	return nil
+	return steadyDecision(start.Epoch)(d)
 }
 
 type reconcileReply struct {

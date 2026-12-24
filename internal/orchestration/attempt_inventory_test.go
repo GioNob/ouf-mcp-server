@@ -6,6 +6,31 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
+	// D-155. SettleEpoch is the only decision on a changed policy version. Its
+	// loop is bounded and reads the policy, never an owner; policyMoving is the
+	// shared wait for a version that changes halfway. The others project saved
+	// state. epoch_test.go, csv_epoch_test.go, analysis_epoch_test.go.
+	"analysis.Coordinator.SettleEpoch":    `BatchStart*2`,
+	"analysis.Coordinator.settleRight":    `Action DecisionFromError`,
+	"analysis.Coordinator.epochRights":    `BatchStart`,
+	"analysis.Coordinator.steadyEpoch":    `BatchStart`,
+	"analysis.Coordinator.openBatch":      `BatchStart*5 ReadBatchStart`,
+	"analysis.policyMoving":               `attemptFailure`,
+	"analysis.policyMovingDecision":       `Decision OwnerObservation ownerDecision`,
+	"analysis.BatchStart.OpeningEpoch":    `BatchStart`,
+	"analysis.BatchStart.Started":         `BatchStart`,
+	"analysis.BatchStart.epochClosed":     `BatchStart`,
+	"analysis.EpochStage.onlyWatched":     `CSVRevision`,
+	"analysis.TableRowClass.ReopenRights": `BatchStart`,
+	"analysis.CSVTerms.ReopenRights":      `Due`,
+	"analysis.CSVRevision.ReopenRights":   `CSVRevision*2`,
+	"analysis.BatchWorker.settledEpoch":   `BatchWork ReadBatchStart`,
+	"analysis.BatchWorker.delayWork":      `BatchWork BatchWorkResult Decision*3 Result delay delayEffect`,
+	"postgres.Store.MoveBatchEpoch":       `BatchStart*2 readBatchStart*2`,
+	"postgres.reopenRights":               `BatchStart csvHead due_at*2`,
+	// startFailure only maps the typed fault to the shared wait or refusal.
+	"kernel.workflowServer.startFailure": `Action DecisionFromError batchReadFailure tableMCPError`,
+	"kernel.resumedPlan":                 `BatchStart`,
 	// D-155. A refusal without a reason and a store fault are waits. settle only
 	// reads the receipt and the practice; passing and storeWait map the typed
 	// fault to the shared wait. csv_settle_test.go and store_fault_test.go.
@@ -359,13 +384,13 @@ var reviewedConsumers = map[string]string{
 	// Opening and preview propagation | TestCSVStartWithoutEnvironmentAndLostCreate/page
 	"analysis.Coordinator.pinAPIProposals":      `readOwnedProfilePage`,
 	"analysis.Coordinator.finishReaderStart":    `BatchStart*2 SaveBatchMandateStart VerifyTableMandate issueBatchMandate openCSV openingFailure*3 prepareBatchProfile`,
-	"analysis.Coordinator.decision":             `attemptFailure mandateDecision`,
+	"analysis.Coordinator.decisionOn":           `attemptFailure mandateDecision`,
 	"analysis.Coordinator.StartBatch":           `BatchMandate*2 BatchStart*31 LookupBatchStartCommand Prepare ReadBatchStart SaveBatchMandateStart*2 finishReaderStart*2 issueBatchMandate*2 openCSV openingFailure*6 prepareBatchProfile readOwnedProfilePage`,
 	"analysis.Coordinator.prepareBatchProfile":  `Observed*2 readOwnedProfilePage`,
 	"analysis.Coordinator.readOwnedProfilePage": `Action BatchMandateError Call Observation*2 attemptFailure ownerDecision*2`,
 
 	// Application receipt validation and delayed read | TestBatchIncompleteAdoptionReadsOnce
-	"analysis.BatchWorker.decisionEffect":    `Action*2 BatchDecisionAttempt BatchWork BatchWorkResult*12 Decision*5 Due*5 Observation*21 Result*2 SavedObservation batchEffectResult*9 batchReviewEffect callBatchDecision delayEffect*6 ownerDecision`,
+	"analysis.BatchWorker.decisionEffect":    `Action*3 BatchDecisionAttempt BatchWork BatchWorkResult*12 Decision*6 DecisionFromError Due*5 Observation*22 Result*3 SavedObservation batchEffectResult*9 batchReviewEffect callBatchDecision delayEffect*7 ownerDecision`,
 	"analysis.BatchWorker.callBatchDecision": `BatchWork Call Result*4`,
 	"analysis.BatchWorker.delayEffect":       `BatchWork BatchWorkResult DecideAttempt Decision Result SavedDue batchDecision delay`,
 	"analysis.batchEffectResult":             `BatchWorkResult*2`,
@@ -410,7 +435,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.batchReviewEffect":          `BatchWork BatchWorkResult*7 batchEffectResult*3`,
 	"analysis.BatchWorker.runInteractive": `BatchWork ClaimBatchDecisionWork*2 ClaimBatchWork`,
 	"analysis.BatchWorker.runClaim":       `BatchWork Due FinishBatchWork batchBlock execute`,
-	"analysis.BatchWorker.execute":        `Action*4 BatchDiscoveryReceipt BatchWork BatchWorkResult*4 Code*3 DecideAttempt Decision Due*2 Observation*10 OwnerObservation Result batchBlock*12 batchBlocked batchCandidateResult batchDecision*2 batchDiscoveryResult batchPending call checkBatchMandate decisionEffect delay*2 dispatchMandate mandateFailure ownerDecision published retryBudget*3`,
+	"analysis.BatchWorker.execute":        `Action*5 BatchDiscoveryReceipt BatchWork BatchWorkResult*4 Code*3 DecideAttempt Decision DecisionFromError Due*2 Observation*10 OwnerObservation Result batchBlock*11 batchBlocked batchCandidateResult batchDecision*2 batchDiscoveryResult batchPending call checkBatchMandate decisionEffect delay*3 dispatchMandate mandateFailure ownerDecision published retryBudget*3`,
 	"analysis.BatchWorker.call":           `BatchWork Call Result*3`,
 	"analysis.BatchWorker.published":      `Action*2 BatchWork*2 BatchWorkResult*3 Code*2 Decision Due Observation*3 OwnerObservation Result batchBlock*2 batchBlocked*3 batchDecision*2 batchPending*2 batchPublishedSplit*2 call delay dispatchMandate mandateFailure retryBudget*2`,
 	"analysis.batchPublishedSplit":        `BatchWork BatchWorkResult*3 batchBlocked batchPending`,
@@ -614,7 +639,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.csvRemote":                   `TableWork`,
 	"analysis.BatchWorker.RunTableDue":     `ClaimTableWork FinishTableWork tableWork`,
 	"analysis.tableBlocked":                `BlockCode TableWork TableWorkResult*3`,
-	"analysis.BatchWorker.tableWork":       `Action*5 Code*3 DecideAttempt Dispatch Due*6 Observation*2 ObserveOwner Result*2 TableErrorCode TableWork TableWorkResult*10 attemptBudget*2 batchCandidateResult batchDiscoveryResult mandateDecision retryBudget tableAssessResult tableBlocked*24 tableFailure tablePublishedResults*2 tableRetry*2 verifyTableMandate`,
+	"analysis.BatchWorker.tableWork":       `Action*5 Code*3 DecideAttempt Dispatch Due*6 Observation*2 ObserveOwner Result*2 TableErrorCode TableWork TableWorkResult*10 attemptBudget*2 batchCandidateResult batchDiscoveryResult mandateDecision retryBudget tableAssessResult tableBlocked*24 tableFailure tablePublishedResults*2 tableRetry*3 verifyTableMandate`,
 	"analysis.tableRetry":                  `Action Code DecideAttempt Decision*2 Due*2 Result TableWork TableWorkResult*3 tableBlocked`,
 	"analysis.tableFailure":                `OwnerObservation TableWork TableWorkResult tableBlocked`,
 	"analysis.tablePublishedResults":       `Due TableWork TableWorkResult*3`,
@@ -646,7 +671,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.admitAnalysisCall":                     `AttemptOutcome Dispatch Reconcile Reserve`,
 	"kernel.workflowServer.batchPreview":           `analysisReadError*3`,
 	"kernel.workflowServer.batchReadSelector":      `ReadBatchStart`,
-	"kernel.workflowServer.decideAnalysisBatch":    `batchReadFailure*9 batchStartForRead csvStation rowStation`,
+	"kernel.workflowServer.decideAnalysisBatch":    `batchReadFailure*8 batchStartForRead csvStation rowStation`,
 	"kernel.workflowServer.batchDecisionCommand":   `SafeError`,
 	"kernel.batchReadFailure":                      `analysisReadError`,
 	"kernel.workflowServer.readAnalysisBatch":      `BatchRead BatchStart BatchStatusNext ReadBatch ReadBatchPage batchReadFailure*3`,
@@ -669,7 +694,7 @@ var reviewedConsumers = map[string]string{
 	// Binding, adoption and assessment waits | TestCSVStartWithoutEnvironmentAndLostCreate/matrix
 	"kernel.workflowServer.tableAttemptWait":     `Action Decision TableAttemptWait TableDraft`,
 	"kernel.workflowServer.adoptTableAssessment": `BatchMandateError Decision HoldBinding ReadTableAdoptionCandidate ResolveTableAdoption TableErrorCode VerifyTableMandate batchReadFailure tableAttemptWait*2 tableMCPError*5 tableNext`,
-	"kernel.registerTableAssess":                 `AssessTableTarget BatchMandateError CSVKeyPropertyError Decision ReadTableAssessmentTarget RecordTableAssessment TableErrorCode VerifyTableMandate batchReadFailure*2 batchStartForRead tableAttemptWait tableMCPError*4 tableNext*2`,
+	"kernel.registerTableAssess":                 `AssessTableTarget BatchMandateError CSVKeyPropertyError Decision ReadTableAssessmentTarget RecordTableAssessment TableErrorCode VerifyTableMandate batchReadFailure*2 batchStartForRead tableAttemptWait tableMCPError*3 tableNext*2`,
 
 	// Draft reads and reason priority | TestCSVStartWithoutEnvironmentAndLostCreate/matrix/review
 	"kernel.workflowServer.tableNext":         `BatchStatusNext*4 CSVKeyPropertyError Due*4 TableDraft tableNext`,
@@ -689,7 +714,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.workflowServer.tableReviewHTTP": `"Retry-After" "notBefore" Action DecisionFromError Due ReadTableDraft Reason SafeError TableConfirmationItems TableDraft*2 TableErrorCode TableReviewCanResubmit*2 VerifyTableMandate*2 VerifyTableMapping VerifyTableReviewAvailability tableNext tablePage`,
 
 	// CSV routing and safe inventory | TestCSVStartWithoutEnvironmentAndLostCreate/path
-	"kernel.workflowServer.loadConfirmedTableOnboarding": `batchReadFailure*4 batchStartForRead`,
+	"kernel.workflowServer.loadConfirmedTableOnboarding": `batchReadFailure*3 batchStartForRead`,
 	"kernel.workflowServer.csvPage":                      `BatchStart CSVNext CSVRevision Due batchReadFailure tableMCPError*3`,
 	// An unchanged conflict gets a safe manual block, with no local retry.
 	"kernel.workflowServer.csvStation": `BatchStart CSVKeyPropertyError CSVRevision CSVStep SafeError batchReadFailure*2 tableMCPError`,
@@ -702,7 +727,7 @@ var reviewedConsumers = map[string]string{
 	// Governed command binding and response clocks | TestCSVStartWithoutEnvironmentAndLostCreate/matrix/review
 	"kernel.handlerWithManifest":     `ClaimWaitRead`,
 	"kernel.registerUploadTool":      `Call Observation RetryAfter attachObservation governedCallErrorResult`,
-	"kernel.registerGovernedTool":    `Action BindFileReview Decision DecisionFromError TableReadWait analysisReadError*2 batchReadFailure*6 batchStartForRead*2 publishedHint recordAnalysisRead`,
+	"kernel.registerGovernedTool":    `Action BindFileReview Decision DecisionFromError TableReadWait analysisReadError*2 batchReadFailure*4 batchStartForRead*2 publishedHint recordAnalysisRead`,
 	"kernel.invokeBound":             `BindFileReview Call Observation*4 RetryAfter*5 analysisReadError attachObservation governedCallErrorResult*3`,
 	"kernel.projectAcquisitionLimit": `Observed*6`,
 	"kernel.ownerContent":            `"ouf/ownerNotBefore" OwnerDue`,
@@ -710,11 +735,11 @@ var reviewedConsumers = map[string]string{
 	"kernel.verifiedGatewayIdentity": `Read`,
 
 	// Plan, history, links and admission | TestAttemptDecisionBoundary
-	"kernel.registerAnalysisTool":        `CSVOpening CSVOpeningWait Decision NotBefore*2 PlanUnit Read RetryAfterSeconds SafeError StartBatch analysisReadError batchReadFailure*8 batchStartForRead*2 csvStation governedCallErrorResult readTableDetail readTableMCP*3 rowStation*2 summaryFailure*4`,
+	"kernel.registerAnalysisTool":        `Action CSVOpening CSVOpeningWait Decision DecisionFromError NotBefore*2 PlanUnit Read RetryAfterSeconds SafeError StartBatch analysisReadError batchReadFailure*6 batchStartForRead*2 csvStation governedCallErrorResult readTableDetail readTableMCP*3 rowStation*2 summaryFailure*4`,
 	"kernel.classifyLink":                `Result RetryAfter*3 RetryAfterSeconds`,
 	"kernel.workflowServer.bindTHSLinks": `Call`,
 	"kernel.replayResult":                `Result`,
-	"kernel.workflowServer.rowStation":   `BatchStart RowStep batchReadFailure*3 projectRow*2`,
+	"kernel.workflowServer.rowStation":   `BatchStart RowStep batchReadFailure*2 projectRow*2`,
 	"kernel.workflowServer.projectRow":   `BatchStart batchReadFailure*3`,
 	"kernel.windowAdmissionErrorResult":  `RetryAfterSeconds`,
 

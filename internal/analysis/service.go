@@ -73,6 +73,11 @@ func (c Coordinator) authorization(ctx context.Context, i orchestration.Identity
 }
 
 func (c Coordinator) decision(ctx context.Context, i orchestration.Identity, cap manifest.Capability) (orchestration.AuthorizationDecision, error) {
+	return c.decisionOn(ctx, i, cap, orchestration.ResourceContext{})
+}
+
+// decisionOn asks about one resource. Empty means the capability as a whole.
+func (c Coordinator) decisionOn(ctx context.Context, i orchestration.Identity, cap manifest.Capability, resource orchestration.ResourceContext) (orchestration.AuthorizationDecision, error) {
 	if i.Delegation == "" {
 		return orchestration.AuthorizationDecision{}, &orchestration.AuthorizationDeniedError{ReasonCode: "DELEGATION_REQUIRED"}
 	}
@@ -82,7 +87,10 @@ func (c Coordinator) decision(ctx context.Context, i orchestration.Identity, cap
 	if !IdentityScope(i).Valid() {
 		return orchestration.AuthorizationDecision{}, orchestration.ErrUnauthorized
 	}
-	d, e := c.Service.Auth.Authorize(ctx, orchestration.AuthorizationRequest{Identity: i, Resource: orchestration.ResourceContext{ResourceType: "capability", TenantID: i.TenantID}, CapabilityID: cap.RequiredAuthorization, Owner: cap.Owner, OperationClass: cap.OperationClass})
+	if resource.ResourceType == "" {
+		resource = orchestration.ResourceContext{ResourceType: "capability", TenantID: i.TenantID}
+	}
+	d, e := c.Service.Auth.Authorize(ctx, orchestration.AuthorizationRequest{Identity: i, Resource: resource, CapabilityID: cap.RequiredAuthorization, Owner: cap.Owner, OperationClass: cap.OperationClass})
 	if e != nil {
 		if manifest.CodelistEnabled() && orchestration.ExchangeTransient(0, e) {
 			return orchestration.AuthorizationDecision{}, attemptFailure(mandateDecision(e), e)

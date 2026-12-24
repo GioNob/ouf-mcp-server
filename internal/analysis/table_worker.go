@@ -314,6 +314,10 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			}
 			return results, nil
 		}
+		if csv != nil && !job.BeforePlan && obs.Status == http.StatusForbidden && RightsMoved(obs.Code) {
+			// Choices and proposals depend on this search: keep its place.
+			return tableRetry(job, policyMovingDecision(observed), observed), nil
+		}
 		return tableFailure(job, obs, callErr), nil
 	}
 	switch tool {

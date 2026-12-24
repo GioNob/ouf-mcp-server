@@ -58,7 +58,7 @@ func (s *workflowServer) rowStation(ctx context.Context, c analysis.Coordinator,
 			}
 			return localBatchResult(nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "code": refusal.Error(), "items": []analysis.CodelistSummary{refusal.Summary}}, nextstep.ManualBlock(refusal.Error(), "Rivedi la proposta e richiedi una nuova verifica.", "AGENT"))
 		}
-		return batchReadFailure(id, err)
+		return s.startFailure(ctx, id, err)
 	}
 	if page != nil {
 		page.StructuredContent.(nextstep.Object)["station"] = result.Progress.Current.Station

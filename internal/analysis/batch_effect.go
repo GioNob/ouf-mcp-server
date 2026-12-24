@@ -102,6 +102,10 @@ func (w BatchWorker) decisionEffect(ctx context.Context, i orchestration.Identit
 		// The owner refused ADD before collection; retain the validated item for single review.
 		return []BatchWorkResult{batchEffectResult(col, "APPLIED", r.Problem.Code, col.EffectRevision)}, nil, nil
 	}
+	if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait && r.Observation.At.IsZero() {
+		// The policy changed before the dispatch: nothing left MCP.
+		return w.delayEffect(job, orchestration.Result{Decision: d}, err, time.Time{})
+	}
 	if errors.Is(err, orchestration.ErrUnauthorized) || errors.Is(err, ErrEpochChanged) ||
 		r.Observation.Status == http.StatusUnauthorized || r.Observation.Status == http.StatusForbidden {
 		return hold(batchOwnerFailure(r.Observation, err))
@@ -224,12 +228,7 @@ func (w BatchWorker) callBatchDecision(ctx context.Context, i orchestration.Iden
 		Window: orchestration.AdmissionWindow, Timeout: min(batchCallTime, time.Duration(cost.HardMaxElapsedMs)*time.Millisecond),
 		RetryThreshold: orchestration.AdmissionRetryThreshold,
 		Maximum:        orchestration.Cost{ToolCalls: 1, DistinctObjects: cost.HardMaxDistinctObjects, ResultBytes: cost.HardMaxResultBytes},
-		CheckDecision: func(d orchestration.AuthorizationDecision) error {
-			if decisionEpoch(d) != job.Epoch {
-				return ErrEpochChanged
-			}
-			return nil
-		},
+		CheckDecision:  steadyDecision(job.Epoch),
 	})
 }
 

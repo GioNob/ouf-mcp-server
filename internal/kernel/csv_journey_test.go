@@ -197,6 +197,9 @@ type journeyTable struct {
 	id       string
 }
 
+// journeyPolicy replaces the policy service of the next journeys.
+var journeyPolicy func(orchestration.AuthorizationPort) orchestration.AuthorizationPort
+
 // newJourney prepares a table in its draft, with the assessments returned by
 // the worker. size replaces the table with a code and that many columns.
 func newJourney(t *testing.T, published string, size int) journeyTable {
@@ -368,6 +371,9 @@ func journeyWithColumns(t *testing.T, published string, columns []journeyColumn)
 	done := obj{"action": "DONE", "contract": "ouf.next-step.v1", "reasonCode": "ROW_MODEL_RECORDED", "userMessage": "Stato della pratica aggiornato.", "outcome": "SUCCEEDED"}
 	owner := &journeyOwner{t: t, store: store, pin: &pin, active: active, assess: assess, done: done, version: 1, state: "PINNED", batch: uuid.NewString(), proofs: proofs, runs: map[string]string{}, pending: map[string]analysis.PublishedMatch{}}
 	svc := &orchestration.Service{Auth: mandateTestAuth{csvAuth{}}, Admission: store, Gateway: worksheetBatchGateway(owner.execute), RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+	if journeyPolicy != nil {
+		svc.Auth = journeyPolicy(svc.Auth)
+	}
 	return journeyTable{columns, store, owner, svc, identity, scope, scopes, id}
 }
 

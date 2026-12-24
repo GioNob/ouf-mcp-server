@@ -129,7 +129,7 @@ func (s *workflowServer) decideAnalysisBatch(ctx context.Context, c analysis.Coo
 	id, _ := input["analysisId"].(string)
 	start, batch, err := s.batchStartForRead(ctx, c, i, id)
 	if err != nil {
-		return batchReadFailure(id, err)
+		return s.startFailure(ctx, id, err)
 	}
 	if !batch {
 		return batchReadFailure(id, analysis.ErrScope)

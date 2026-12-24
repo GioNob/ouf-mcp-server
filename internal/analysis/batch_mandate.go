@@ -402,7 +402,7 @@ func (c Coordinator) issueBatchMandate(ctx context.Context, store BatchMandateSt
 		return start, ErrUnavailable
 	}
 	now := time.Now().UTC()
-	job := BatchMandateControl{AnalysisID: start.ID, Epoch: start.Epoch, Mandate: m, Fence: m.ControlFence, Attempts: 1, Started: now}
+	job := BatchMandateControl{AnalysisID: start.ID, Epoch: start.OpeningEpoch(), Mandate: m, Fence: m.ControlFence, Attempts: 1, Started: now}
 	if !m.ControlDue.IsZero() && m.ControlFence == "" {
 		gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: m.ControlDue})
 		if gate.Action() == orchestration.Proceed && proof != "" {
@@ -442,7 +442,7 @@ func (c Coordinator) issueBatchMandate(ctx context.Context, store BatchMandateSt
 		return finish(gate, nil)
 	}
 	issueEnd := job.issueDeadline()
-	in := BatchMandateIssue{m.StartRef, m.Generation, m.CommandKey, start.ID, start.Epoch, m.StartBinding, proof}
+	in := BatchMandateIssue{m.StartRef, m.Generation, m.CommandKey, start.ID, start.OpeningEpoch(), m.StartBinding, proof}
 	var view BatchMandateView
 	var err error
 	if csv && !time.Now().Before(issueEnd) {

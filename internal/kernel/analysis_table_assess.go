@@ -145,7 +145,7 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 				if err == nil {
 					err = analysis.ErrScope
 				}
-				return s.tableMCPError(ctx, in.AnalysisID, err), nil, nil
+				return s.startFailure(ctx, in.AnalysisID, err), nil, nil
 			}
 			if start.CSV != nil && in.Target.TargetRef == "" && !start.CSV.Pin.TransformValid(in) {
 				return batchReadFailure(in.AnalysisID, analysis.ErrInvalid), nil, nil

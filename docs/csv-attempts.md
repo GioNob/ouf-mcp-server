@@ -49,6 +49,7 @@ La funzione [DecideAttempt](../internal/orchestration/attempt.go) decide usando 
 | In attesa, T raggiunto | Stato di consegna salvato | K, ricontrolla autorità e mandato | Nessun rinnovo | Riprendo la verifica. |
 | Proposta salvata, verifica del mandato temporaneamente indisponibile, anche 503 per orologio | In attesa, conserva U | K, nessun effetto | Salva il massimo T e una pausa | Ho salvato la proposta. |
 | Mandato revocato, scaduto o incoerente | Rifiutato definitivamente | Nessun invio | Stop | Diagnosi di autorizzazione o versione. |
+| Versione dei permessi cambiata fra la lettura e l'invio | Stato salvato, in attesa | K, nessun invio | Almeno 5 secondi | La lettura successiva decide sulla versione nuova, vedi [ripresa](csv-access-resume.md#cambio-della-versione-dei-permessi). |
 | Credenziale 400 o 401 | Rifiutato definitivamente, conserva U | K ferma, nessuna lettura della ricevuta | Stop | La credenziale del servizio è stata rifiutata. |
 | Credenziale 429, 503 o timeout accertato prima dell'invio | Mai inviato con certezza oppure U, in attesa | K, stessa richiesta dopo T | Un tentativo, conserva T | Attendo la disponibilità del servizio. |
 | Ammissione temporaneamente negata o registro con prova di mancato invio | Mai inviato con certezza oppure U | K, riprendi dopo la finestra | Nessun invio aggiuntivo durante la pausa | Attendo la prossima finestra. |

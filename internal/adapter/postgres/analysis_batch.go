@@ -23,7 +23,8 @@ type batchProfile struct {
 	TableDiscoveryVersion int                   `json:"tableDiscoveryVersion,omitempty"`
 	analysis.Profile
 	Mode           string `json:"mode"`
-	Epoch          string `json:"policyEpoch,omitempty"`
+	Epoch          string `json:"policyEpoch,omitempty"`  // Names the analysis and its mandate.
+	Current        string `json:"currentEpoch,omitempty"` // Set by MoveBatchEpoch.
 	Authority      string `json:"authorityBinding,omitempty"`
 	CompactSummary bool   `json:"compactSummary,omitempty"`
 }
@@ -94,7 +95,11 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 		}
 		m.Version = view.Version
 	}
-	return analysis.BatchStart{ID: id, ReaderOpening: pin.ReaderOpening, ReaderContract: pin.ReaderContract, CSV: pin.CSV, Profile: pin.Profile, CreatedAt: createdAt, Epoch: pin.Epoch, Authority: pin.Authority,
+	epoch, opened := pin.Epoch, ""
+	if pin.Current != "" {
+		epoch, opened = pin.Current, pin.Epoch
+	}
+	return analysis.BatchStart{ID: id, Opened: opened, ReaderOpening: pin.ReaderOpening, ReaderContract: pin.ReaderContract, CSV: pin.CSV, Profile: pin.Profile, CreatedAt: createdAt, Epoch: epoch, Authority: pin.Authority,
 		FileContracts: pin.FileContracts, Row: pin.Row, TableDiscoveryVersion: pin.TableDiscoveryVersion, Revision: revision, Seeded: seeded, Mandate: m, CompactSummary: pin.CompactSummary || pin.UnitRef == "table:0"}, nil
 }
 
@@ -124,12 +129,12 @@ func (s *Store) SaveBatchMandateStart(ctx context.Context, scope analysis.Scope,
 }
 
 func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checksum, key, intent string, start analysis.BatchStart, mandate analysis.BatchMandate) (analysis.BatchStart, error) {
-	expected := analysis.BatchIDForVersion(scope, start.Profile, start.Epoch, start.TableDiscoveryVersion)
+	expected := analysis.BatchIDForVersion(scope, start.Profile, start.OpeningEpoch(), start.TableDiscoveryVersion)
 	if start.Row != nil {
 		if !start.Row.Contracts.Enabled() || start.Profile.UnitRef != "collection:0" || start.TableDiscoveryVersion != 0 || mandate.StartRef == "" {
 			return analysis.BatchStart{}, analysis.ErrInvalid
 		}
-		expected = analysis.SchemaBatchID(scope, start.Profile, start.Epoch)
+		expected = analysis.SchemaBatchID(scope, start.Profile, start.OpeningEpoch())
 	}
 	if !scope.Valid() || !validStoredProfile(start.Profile, start.Row) || start.ID != expected {
 		return analysis.BatchStart{}, analysis.ErrInvalid
@@ -143,7 +148,11 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		if start.Row != nil {
 			mode = analysis.SchemaMode
 		}
-		raw, err := json.Marshal(batchProfile{ReaderOpening: start.ReaderOpening, ReaderContract: start.ReaderContract, CSV: start.CSV, StartExpiresAtMs: mandate.StartExpiresAtMs, FileContracts: start.FileContracts, Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.Epoch,
+		current := ""
+		if start.Opened != "" {
+			current = start.Epoch
+		}
+		raw, err := json.Marshal(batchProfile{Current: current, ReaderOpening: start.ReaderOpening, ReaderContract: start.ReaderContract, CSV: start.CSV, StartExpiresAtMs: mandate.StartExpiresAtMs, FileContracts: start.FileContracts, Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.OpeningEpoch(),
 			Authority: start.Authority, CompactSummary: start.CompactSummary})
 		if err != nil {
 			return analysis.View{}, err
