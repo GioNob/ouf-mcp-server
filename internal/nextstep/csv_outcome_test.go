@@ -13,9 +13,21 @@ func TestCSVOutcomeMessages(t *testing.T) {
 	for _, all := range []bool{false, true} {
 		plain := CSVReserved(all, nil)["userMessage"].(string)
 		told := CSVReserved(all, largest)["userMessage"].(string)
-		if !strings.HasPrefix(plain, "Il caricamento è terminato. ") || strings.Contains(plain, "Righe") || strings.Replace(told, csvOutcomeMessage(largest), "", 1) != plain || utf8.RuneCountInString(told) > 400 {
+		if !strings.HasPrefix(plain, "Il caricamento è terminato. ") || strings.Contains(plain, "Righe") || strings.Replace(told, csvOutcomeMessage(largest, 0), "", 1) != plain || utf8.RuneCountInString(told) > 400 {
 			t.Error(plain, told)
 		}
+	}
+	few := &analysis.CSVOutcome{Unreadable: 7, Columns: []analysis.CSVUnreadable{{Name: "data", Cells: 5}, {Name: strings.Repeat("è", 90), Cells: 2}}}
+	named := " Celle illeggibili lasciate vuote: 7 («data» 5, «" + strings.Repeat("è", 39) + "…» 2)."
+	for size, want := range map[int]string{0: named, 200: named, 300: " Celle illeggibili lasciate vuote: 7."} {
+		next := apiDone("READ_VERIFIED", "Dati.", "SUCCEEDED")
+		AddCSVOutcome(next, few, strings.Repeat("l", size))
+		if next["userMessage"] != "Dati."+want {
+			t.Error(size, next["userMessage"])
+		}
+	}
+	if told := CSVReserved(true, few)["userMessage"].(string); !strings.Contains(told, "illeggibili lasciate vuote: 7") || utf8.RuneCountInString(told) > 400 {
+		t.Error(told)
 	}
 	for _, base := range []string{"Dati.", "Dati." + csvLinksAdvice} {
 		for want, o := range map[string]*analysis.CSVOutcome{
@@ -25,7 +37,7 @@ func TestCSVOutcomeMessages(t *testing.T) {
 			"Dati. Codici in attesa di conferma: 3.":     {Pending: 3},
 		} {
 			next := apiDone("READ_VERIFIED", base, "SUCCEEDED")
-			AddCSVOutcome(next, o)
+			AddCSVOutcome(next, o, "")
 			if next["userMessage"] != want {
 				t.Error(next["userMessage"], want)
 			}

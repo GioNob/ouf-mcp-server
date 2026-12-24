@@ -45,9 +45,44 @@ func (b *CSVBinding) CSVReadings(items []TableItem) []TableItem {
 		c := item.Disposition.Preferred
 		if c != nil && c.Verdict == "FIT" && item.Disposition.Kind != "EXCLUDE" {
 			out[i].Reading = p.Columns[n].description(c.Transform.ID)
+		} else if c == nil && item.Disposition.Kind != "EXCLUDE" {
+			out[i].Reading = p.Columns[n].missed()
 		}
 	}
 	return out
+}
+
+// CSVMissedReading tells why a column that looks typed is read as text.
+func (b *CSVBinding) CSVMissedReading(n int) string {
+	if b == nil || b.Pin.TypedColumns == nil || !negotiateReaders() {
+		return ""
+	}
+	var p readerProofs
+	if json.Unmarshal(b.ReaderProofs, &p) != nil || n < 0 || n >= len(p.Columns) {
+		return ""
+	}
+	return p.Columns[n].missed()
+}
+
+// missed applies no threshold: the owner's rule already left the column as
+// text. It only says which reader most of the cells suit, and how many do not.
+// Leading zeros and oversized numbers make a code, not a number with mistakes.
+func (c readerColumn) missed() string {
+	if c.reader() != textReader {
+		return ""
+	}
+	for _, r := range allReaders {
+		n := r.counts(c)
+		if n.InvalidCount == 0 || n.ValidCount <= c.NonNullCount/2 || n.LeadingZeroCount > 0 || n.OverLimitCount > 0 {
+			continue
+		}
+		wrong := c.NonNullCount - n.ValidCount
+		if wrong == 1 {
+			return fmt.Sprintf("testo: 1 cella su %d non si legge come %s, correggendola nel file la colonna può avere questo tipo", c.NonNullCount, r.Name)
+		}
+		return fmt.Sprintf("testo: %d celle su %d non si leggono come %s, correggendole nel file la colonna può avere questo tipo", wrong, c.NonNullCount, r.Name)
+	}
+	return ""
 }
 
 func (c readerColumn) description(id string) string {

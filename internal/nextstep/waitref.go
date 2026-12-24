@@ -181,7 +181,7 @@ func AddPublishedDataLink(next Object, practice, link string) {
 	if !ok || next["action"] != "DONE" || next["reasonCode"] != "READ_VERIFIED" && next["reasonCode"] != "CSV_VISIBLE" || !publishedDataLink(practice, link) {
 		return
 	}
-	if shown := message + " Puoi vedere i dati qui: " + link; utf8.RuneCountInString(shown) <= 400 {
+	if shown := message + publishedDataSentence + link; utf8.RuneCountInString(shown) <= csvMessageMax {
 		next["userMessage"] = shown
 	}
 }

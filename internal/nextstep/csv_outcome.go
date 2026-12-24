@@ -5,6 +5,7 @@ import (
 	"maps"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -12,8 +13,14 @@ import (
 
 const csvLinksAdvice = " Per rendere pubblici quelli riservati, avvia una nuova pubblicazione e sceglili nella scheda di approvazione."
 
-// csvOutcomeMessage tells only what is missing from the published data.
-func csvOutcomeMessage(o *analysis.CSVOutcome) string {
+const (
+	csvMessageMax         = 400
+	publishedDataSentence = " Puoi vedere i dati qui: "
+)
+
+// csvOutcomeMessage tells only what is missing from the published data. The
+// names of the columns are told when they fit in the space that is left.
+func csvOutcomeMessage(o *analysis.CSVOutcome, space int) string {
 	if o == nil {
 		return ""
 	}
@@ -26,18 +33,38 @@ func csvOutcomeMessage(o *analysis.CSVOutcome) string {
 			fmt.Fprintf(&msg, " %s: %d.", part.label, part.count)
 		}
 	}
-	return msg.String()
+	counts := msg.String()
+	if o.Unreadable == 0 || len(o.Columns) == 0 {
+		return counts
+	}
+	var names strings.Builder
+	for n, c := range o.Columns {
+		if n > 0 {
+			names.WriteString(", ")
+		}
+		name := []rune(c.Name)
+		if len(name) > 40 {
+			name = append(name[:39:39], '…')
+		}
+		fmt.Fprintf(&names, "«%s» %d", string(name), c.Cells)
+	}
+	told := fmt.Sprintf("Celle illeggibili lasciate vuote: %d", o.Unreadable)
+	if named := strings.Replace(counts, told, told+" ("+names.String()+")", 1); utf8.RuneCountInString(named) <= space {
+		return named
+	}
+	return counts
 }
 
 // AddCSVOutcome completes the message on a finished load. The general advice
 // on links gives way to the counts, so that the link to the data still fits.
-func AddCSVOutcome(next Object, o *analysis.CSVOutcome) {
+func AddCSVOutcome(next Object, o *analysis.CSVOutcome, link string) {
 	message, ok := next["userMessage"].(string)
-	told := csvOutcomeMessage(o)
+	message = strings.Replace(message, csvLinksAdvice, "", 1)
+	told := csvOutcomeMessage(o, csvMessageMax-utf8.RuneCountInString(message+publishedDataSentence+link))
 	if !ok || told == "" || next["action"] != "DONE" {
 		return
 	}
-	next["userMessage"] = strings.Replace(message, csvLinksAdvice, "", 1) + told
+	next["userMessage"] = message + told
 }
 
 // CSVPracticeNext replaces the step of the generic policy when the owner
@@ -55,7 +82,7 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 			return next
 		}
 		done := apiDone("CSV_VISIBLE", "Il caricamento è concluso e i dati sono pubblicati.", "SUCCEEDED")
-		AddCSVOutcome(done, state.Outcome)
+		AddCSVOutcome(done, state.Outcome, state.Link)
 		AddPublishedDataLink(done, practice, state.Link)
 		return done
 	case state.Stop != "":

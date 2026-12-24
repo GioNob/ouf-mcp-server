@@ -230,12 +230,12 @@ func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.T
 		item.Disposition = analysis.TableDisposition{Kind: "OPEN"}
 		item.EvidenceRefs = []string{}
 		item.Examples = []json.RawMessage{}
-		item.Reading = ""
+		item.Reading = d.Start.CSV.CSVMissedReading(item.Ordinal)
 		item.SearchedIntents = nil
 		return item
 	}
 	if manifest.CodelistEnabled() {
-		if item.Reading == "" && item.Disposition.Preferred != nil {
+		if item.Reading == "" {
 			item = d.Start.CSV.CSVReadings([]analysis.TableItem{item})[0]
 		}
 		item = chatTableItem(item)

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 	_ "time/tzdata" // The runtime image has no zone files.
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -1264,14 +1265,15 @@ func CSVSentStop(state string) Object {
 // The card opens columns only before the confirmation. Afterwards the only way
 // is a permission, which a person grants in the THS.
 func CSVReserved(all bool, outcome *analysis.CSVOutcome) Object {
-	msg := "Il caricamento è terminato." + csvOutcomeMessage(outcome) + " "
+	const begin, end = "Il caricamento è terminato.", " Attendere non serve. Dopo la conferma le colonne non si aprono più dalla scheda: chi amministra i permessi può autorizzarti nella THS."
+	msg := " "
 	if all {
 		msg += "Tutte le colonne sono rimaste riservate, quindi con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
 	} else {
 		msg += "Con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
 	}
 	next := PermissionDenied("la lettura dei dati riservati", "CSV_DATA_RESERVED")
-	next["userMessage"] = msg + " Attendere non serve. Dopo la conferma le colonne non si aprono più dalla scheda: chi amministra i permessi può autorizzarti nella THS."
+	next["userMessage"] = begin + csvOutcomeMessage(outcome, csvMessageMax-utf8.RuneCountInString(begin+msg+end)) + msg + end
 	next["alternatives"].([]Object)[0]["userMessage"] = "Se amministri i permessi, verifica quale permesso consente di leggere i dati riservati."
 	next["alternatives"].([]Object)[1]["userMessage"] = "Se amministri i permessi, leggi ruoli e assegnazioni per preparare la modifica con authorization.permissions.propose. La conferma resta nella THS."
 	return next

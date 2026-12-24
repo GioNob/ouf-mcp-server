@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -26,7 +27,13 @@ func TestCSVOutcomeOfTheOwner(t *testing.T) {
 		"zero":        {csvObject{"excluded": 0, "unreadable": 0, "pendingSummary": csvObject{"codes": 0}}, nil},
 		"anomalies":   {csvObject{"anomalies": 9, "represented": 300, "message": "celle illeggibili lasciate vuote: 9."}, nil},
 		"unreadable":  {csvObject{"unreadable": 2}, &CSVOutcome{Unreadable: 2}},
-		"all":         {csvObject{"excluded": 1, "unreadable": 2, "pendingSummary": csvObject{"codes": 3, "occurrences": 9}}, &CSVOutcome{1, 2, 3}},
+		"all":         {csvObject{"excluded": 1, "unreadable": 2, "pendingSummary": csvObject{"codes": 3, "occurrences": 9}}, &CSVOutcome{Excluded: 1, Unreadable: 2, Pending: 3}},
+		"columns": {csvObject{"unreadable": 9, "unreadableColumns": []any{csvObject{"name": "a", "count": 1}, csvObject{"name": "b", "count": 5}, csvObject{"name": "c", "count": 1}, csvObject{"name": "d", "count": 2}}},
+			&CSVOutcome{Unreadable: 9, Columns: []CSVUnreadable{{"b", 5}, {"d", 2}, {"a", 1}}}},
+		"bad columns": {csvObject{"unreadable": 2, "unreadableColumns": []any{"PRIVATE", csvObject{"name": "PRIVATE"}}}, &CSVOutcome{Unreadable: 2}},
+		"bad names": {csvObject{"unreadable": 2, "unreadableColumns": []any{csvObject{"name": "PRIVATE\nx", "count": 1}, csvObject{"name": "", "count": 1}, csvObject{"name": "PRIVATE", "count": 3}, csvObject{"name": "ok", "count": 1}}},
+			&CSVOutcome{Unreadable: 2, Columns: []CSVUnreadable{{"ok", 1}}}},
+		"names without cells": {csvObject{"unreadable": 0, "unreadableColumns": []any{csvObject{"name": "PRIVATE", "count": 1}}}, nil},
 		"partly bad":  {csvObject{"excluded": "PRIVATE", "unreadable": 2, "pendingSummary": "PRIVATE"}, &CSVOutcome{Unreadable: 2}},
 		"no counts":   {csvObject{"excluded": -1, "unreadable": 1.5, "pendingSummary": csvObject{"codes": 1e12}}, nil},
 	} {
@@ -45,7 +52,7 @@ func TestCSVOutcomeOfTheOwner(t *testing.T) {
 		if json.Unmarshal(saved, &back) != nil || strings.Contains(string(saved), "PRIVATE") || strings.Contains(string(saved), "Outcome\":{") != (tc.want != nil) {
 			t.Fatal(name, "checkpoint")
 		}
-		if (back.Outcome == nil) != (tc.want == nil) || tc.want != nil && *back.Outcome != *tc.want {
+		if (back.Outcome == nil) != (tc.want == nil) || !reflect.DeepEqual(back.Outcome, tc.want) {
 			t.Error(name, back.Outcome)
 		}
 	}

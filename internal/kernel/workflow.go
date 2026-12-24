@@ -678,7 +678,7 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 					}
 					next["userMessage"] = msg
 				}
-				nextstep.AddCSVOutcome(next, outcome)
+				nextstep.AddCSVOutcome(next, outcome, link)
 				nextstep.AddPublishedDataLink(next, practice, link)
 				if linked && rows {
 					next = engine.CSVLinkCount(args, next)

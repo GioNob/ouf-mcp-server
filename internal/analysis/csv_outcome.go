@@ -3,15 +3,26 @@ package analysis
 import (
 	"encoding/json"
 	"slices"
+	"strings"
+	"unicode"
 )
 
 // CSVOutcome counts what the published data of a finished load do not show.
-// These are counts of the owner, never values or names of the file.
+// These are counts of the owner and names of columns, never values of the file.
 type CSVOutcome struct {
 	Excluded   int64 `json:",omitempty"` // Rows of the file that were left out.
 	Unreadable int64 `json:",omitempty"` // Cells published empty because their value was not readable.
 	Pending    int64 `json:",omitempty"` // Codes that still wait for a confirmation.
+	// The columns with most unreadable cells. An older owner does not name them.
+	Columns []CSVUnreadable `json:",omitempty"`
 }
+
+type CSVUnreadable struct {
+	Name  string
+	Cells int64
+}
+
+const csvUnreadableColumns = 3
 
 // A larger count is no count of a file. Nine digits also keep every message
 // within the length of the contract.
@@ -21,7 +32,7 @@ const csvOutcomeMax = 999_999_999
 // missing or malformed one is not told and never stops the publication.
 // Nothing to tell is nil, so the saved checkpoint is the same as before.
 func csvOutcome(body []byte) *CSVOutcome {
-	var reply struct{ Excluded, Unreadable, PendingSummary json.RawMessage }
+	var reply struct{ Excluded, Unreadable, UnreadableColumns, PendingSummary json.RawMessage }
 	if json.Unmarshal(body, &reply) != nil {
 		return nil
 	}
@@ -35,9 +46,23 @@ func csvOutcome(body []byte) *CSVOutcome {
 	var pending struct{ Codes json.RawMessage }
 	_ = json.Unmarshal(reply.PendingSummary, &pending)
 	out := CSVOutcome{Excluded: count(reply.Excluded), Unreadable: count(reply.Unreadable), Pending: count(pending.Codes)}
-	if out == (CSVOutcome{}) {
+	if out.Excluded == 0 && out.Unreadable == 0 && out.Pending == 0 {
 		return nil
 	}
+	var columns []struct{ Name, Count json.RawMessage }
+	if out.Unreadable == 0 || json.Unmarshal(reply.UnreadableColumns, &columns) != nil {
+		return &out
+	}
+	for _, c := range columns {
+		var name string
+		cells := count(c.Count)
+		if json.Unmarshal(c.Name, &name) != nil || cells == 0 || cells > out.Unreadable || !UsableColumnName(name) || strings.ContainsFunc(name, unicode.IsControl) {
+			continue
+		}
+		out.Columns = append(out.Columns, CSVUnreadable{name, cells})
+	}
+	slices.SortStableFunc(out.Columns, func(a, b CSVUnreadable) int { return int(b.Cells - a.Cells) })
+	out.Columns = out.Columns[:min(len(out.Columns), csvUnreadableColumns)]
 	return &out
 }
 
