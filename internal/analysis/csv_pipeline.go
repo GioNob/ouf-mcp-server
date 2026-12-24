@@ -111,6 +111,8 @@ type csvColumnSearch struct {
 	Fits           []csvCatalogFit
 	Frontier       *csvCatalogFrontier
 	Truncated      bool
+	// Rounds in which the agent was asked for other words.
+	Asked int `json:",omitempty"`
 }
 
 // REOPEN on a pending offer means "none of these". Keep the pin, quota,

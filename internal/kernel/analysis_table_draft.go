@@ -536,7 +536,7 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	reviewCorrection := d.Start.CSV != nil && d.CSVState == "CHANGES_REQUESTED"
 	multiple := d.Counts.Total > 1 || len(decision.Items) > 1 || d.CSVPrevious.HasProperty
 	editable := d.CSVState == "" || analysis.CSVEditable(d.CSVState)
-	if d.Start.CSV != nil && d.Phase == "DRAFT" && editable && limit > 0 && (termsCorrection || reviewCorrection || multiple && d.Terms == nil) {
+	if d.Start.CSV != nil && d.Phase == "DRAFT" && editable && limit > 0 && (termsCorrection || reviewCorrection || (multiple || d.CSVState == "" && d.Start.CSV.ReviewMeanings()) && d.Terms == nil) {
 		csv, ok := c.Store.(analysis.CSVStore)
 		if !ok {
 			return batchUnavailable(id)
@@ -558,6 +558,11 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 				decision = d.WithCSVReviewCorrection(items, *prev)
 			}
 		}
+		words := head
+		words.CSVState = d.CSVState
+		words.CSVPlan = d.CSVPlan
+		decision.OtherWordsColumns = words.OtherWords(items, time.Now())
+		decision.OtherWordsColumns = decision.OtherWordsColumns[:min(len(decision.OtherWordsColumns), analysis.OtherWordsWidth)]
 		decision.FilterCSVProperties(items, prev)
 		if len(d.OtherMeanings) > 0 || termsCorrection || reviewCorrection {
 			d.FilterCSVProperties(items, prev)
@@ -567,13 +572,13 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 		decision.ProposalKey = uuid.NewString()
 	}
 	next := s.tableNext(ctx, decision)
-	if next["reasonCode"] == "CSV_PLAN_REQUIRED" || next["reasonCode"] == "CSV_REVIEW_COLUMNS" {
+	if next["reasonCode"] == "CSV_PLAN_REQUIRED" || next["reasonCode"] == "CSV_REVIEW_COLUMNS" || next["reasonCode"] == nextstep.CSVOtherWords {
 		d.ProposalKey = decision.ProposalKey
 	} else if next["reasonCode"] == "CSV_TERM_PROOF_REQUIRED" {
 		d.ProposalKey = s.engine(ctx).CSVPlanKey(d)
 	}
 	pageNext := func(p analysis.TableDraft) nextstep.Object {
-		if next["reasonCode"] == analysis.CSVMeaningRequired || next["reasonCode"] == analysis.CSVMeaningLookup {
+		if next["reasonCode"] == analysis.CSVMeaningRequired || next["reasonCode"] == analysis.CSVMeaningLookup || next["reasonCode"] == nextstep.CSVOtherWords {
 			return next
 		}
 		if p.Start.CSV == nil || p.NextCursor == "" {
@@ -595,6 +600,12 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 	// split the question if even the minimal page exceeds the wire limit.
 	for n := analysis.BatchMaxItems; n > 0 && errors.Is(err, analysis.ErrCapacity) && next["reasonCode"] == analysis.CSVMeaningRequired; n-- {
 		next = s.engine(ctx).CSVMeaningDecision(decision, n)
+		page, err = pack()
+	}
+	// The columns left out are asked at the next step.
+	for errors.Is(err, analysis.ErrCapacity) && next["reasonCode"] == nextstep.CSVOtherWords && len(decision.OtherWordsColumns) > 1 {
+		decision.OtherWordsColumns = decision.OtherWordsColumns[:len(decision.OtherWordsColumns)*3/4]
+		next = s.tableNext(ctx, decision)
 		page, err = pack()
 	}
 	if errors.Is(err, analysis.ErrCapacity) && nextstep.WithoutClassSearch(next) {
@@ -823,6 +834,10 @@ func (s *workflowServer) tableDecide(ctx context.Context, c analysis.Coordinator
 				}
 			}
 		}
+	}
+	if len(receipt.Outcomes) > analysis.BatchMaxItems && !batchFits(body, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
+		// The command is recorded and the next step reads the columns again.
+		body["decisions"] = nil
 	}
 	return localBatchResult(body, next)
 }

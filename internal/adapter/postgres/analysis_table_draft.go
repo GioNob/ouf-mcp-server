@@ -264,7 +264,7 @@ func (s *Store) ReadTableDraft(ctx context.Context, scope analysis.Scope, id, re
 
 func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id, review, checksum string, command analysis.TableCommand, now time.Time) (analysis.TableReceipt, error) {
 	var receipt analysis.TableReceipt
-	if !scope.Valid() || !analysis.ValidTableCommandKey(command.Key) || command.Revision < 1 || len(command.Changes) > analysis.BatchMaxItems {
+	if !scope.Valid() || !analysis.ValidTableCommandKey(command.Key) || command.Revision < 1 || len(command.Changes) > analysis.OtherWordsWidth {
 		return receipt, analysis.ErrInvalid
 	}
 	tx, err := s.pool.Begin(ctx)
@@ -278,6 +278,9 @@ func (s *Store) ApplyTableCommand(ctx context.Context, scope analysis.Scope, id,
 	}
 	if (draft.Start.Mandate.State != "ACTIVE" || now.UnixMilli() >= draft.Start.Mandate.BoundView().ExpiresAtMs) && draft.Phase != "CONFIRMED" {
 		return receipt, analysis.ErrScope
+	}
+	if !command.ValidWidth(draft.Start.CSV) {
+		return receipt, analysis.ErrInvalid
 	}
 	fingerprintInput, err := json.Marshal(struct {
 		AnalysisID, Action string
@@ -523,6 +526,9 @@ func applyTableChanges(ctx context.Context, tx pgx.Tx, draft *analysis.TableDraf
 		}
 		if len(columns) != draft.Counts.Total {
 			return nil, analysis.ErrConflict
+		}
+		if review == nil {
+			draft.AskedOtherWords(items, changes, now)
 		}
 	}
 	seen := make(map[int]bool, len(changes))

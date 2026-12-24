@@ -1,0 +1,203 @@
+package kernel
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/google/uuid"
+)
+
+// wordingFixture is a draft whose meaning search has ended. Columns named in
+// found have a proposal, the others have none.
+func wordingFixture(t *testing.T, names []string, found ...int) (*workflowServer, context.Context, func() nextstep.Object, *csvStore) {
+	t.Helper()
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	t.Setenv(manifest.CodelistSetting, "true")
+	t.Setenv("OUF_MCP_CSV_MEANING_REVIEW_ENABLED", "true")
+	s, ctx, i, store := csvSearchFixture(t)
+	s.summaryLimits.BatchMaxResultBytes = analysis.BatchMaxResultBytes
+	b := store.draft.Start.CSV
+	b.MeaningReview, b.ColumnMeaningRule = true, "D187-v1"
+	hits := map[int]bool{}
+	for _, n := range found {
+		hits[n] = true
+	}
+	columns := map[string]any{}
+	for n, name := range names {
+		item := analysis.TableReviewItem{Ordinal: n, Name: name, Search: analysis.TableWorkState{PublishedSearch: true, SearchedIntents: []string{name}},
+			Disposition: analysis.TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE", Reason: "Nessuna corrispondenza trovata"}}
+		s := map[string]any{"Intent": name, "Stage": 8, "Reached": 4, "Batch": map[string]any{"ID": fmt.Sprint(n)}}
+		if hits[n] {
+			s["Fits"] = []any{map[string]any{"Label": "Trovata"}}
+			item.Disposition = analysis.TableDisposition{Kind: "CANDIDATE", ReasonCode: analysis.CSVMeaningRequired}
+		}
+		columns[fmt.Sprint(n)] = s
+		store.items = append(store.items, item)
+	}
+	raw, _ := json.Marshal(map[string]any{"Root": "urn:class", "Version": b.Pin.SearchVersion(), "Stage": 8, "Columns": columns})
+	if err := json.Unmarshal(raw, &store.draft.RowClass.Pipeline); err != nil {
+		t.Fatal(err)
+	}
+	store.draft.RowClass.Candidates = []analysis.TableClassCandidate{{ClassRef: "urn:class", Definition: json.RawMessage(`{"text":"Struttura ricettiva"}`)}}
+	read := func() nextstep.Object {
+		t.Helper()
+		result := s.readTableMCP(ctx, analysis.Coordinator{Store: store}, i, store.draft.AnalysisID, tableDraftView, "")
+		body := result.StructuredContent.(nextstep.Object)
+		body["next"] = result.Meta[batchNextMeta]
+		result.Meta = nil
+		result = s.finalizeBatch("source.analysis.read", result)
+		wire, _ := json.Marshal(result)
+		if result.IsError || len(wire) > s.batchPageBytes() {
+			t.Fatal(len(wire), string(wire))
+		}
+		return checkNext(t, nextContract(t), result)
+	}
+	return s, ctx, read, store
+}
+
+func wordingOption(next nextstep.Object) (nextstep.Object, []any) {
+	options, _ := next["alternatives"].([]any)
+	for _, raw := range options {
+		option := raw.(nextstep.Object)
+		args, _ := option["arguments"].(nextstep.Object)
+		if changes, ok := args["decisions"].([]any); ok {
+			return option, changes
+		}
+	}
+	return nil, nil
+}
+
+func TestCSVOtherWordsBeforeTheCard(t *testing.T) {
+	s, _, read, _ := wordingFixture(t, []string{"codice", "posti_letto", "data_apertura"}, 0)
+	next := read()
+	option, changes := wordingOption(next)
+	if option == nil || option["action"] != "CALL_TOOL" || option["tool"] != "source.analysis.decide" || len(changes) != 2 {
+		t.Fatal("the chatbot is not asked for other words", next)
+	}
+	for n, want := range []string{"posti_letto", "data_apertura"} {
+		change := changes[n].(nextstep.Object)
+		if change["ordinal"] != float64(n+1) || change["action"] != "REFORMULATE" || change["intent"] != want {
+			t.Fatal(change)
+		}
+		change["intent"] = "altre parole"
+	}
+	if !s.valid("source.analysis.decide", option["arguments"].(nextstep.Object)) {
+		t.Fatal("offered command refused")
+	}
+	msg := option["userMessage"].(string)
+	if utf8.RuneCountInString(msg) > 400 || !strings.Contains(msg, "senza chiedere") {
+		t.Fatal(msg)
+	}
+	// There is always a way on without other words.
+	options := next["alternatives"].([]any)
+	plan := options[len(options)-1].(nextstep.Object)["arguments"].(nextstep.Object)
+	if len(options) != 2 || plan["rowAction"] != "PROPOSE" || plan["commandKey"] == nil {
+		t.Fatal(options)
+	}
+	raw, _ := json.MarshalIndent(next, "", " ")
+	t.Log(string(raw))
+}
+
+func TestCSVOtherWordsNotNeeded(t *testing.T) {
+	_, _, read, _ := wordingFixture(t, []string{"codice", "nome"}, 0, 1)
+	if next := read(); next["reasonCode"] != "CSV_PLAN_REQUIRED" {
+		t.Fatal("one more step", next)
+	}
+}
+
+func TestCSVOtherWordsManyColumns(t *testing.T) {
+	names := make([]string, 60)
+	for n := range names {
+		names[n] = fmt.Sprintf("colonna_numero_%02d", n)
+	}
+	s, _, read, _ := wordingFixture(t, names)
+	next := read()
+	option, changes := wordingOption(next)
+	if len(changes) != 60 || !s.valid("source.analysis.decide", option["arguments"].(nextstep.Object)) {
+		t.Fatal("columns in one command", len(changes))
+	}
+	if msg := next["userMessage"].(string); utf8.RuneCountInString(msg) > 400 || !strings.Contains(msg, "altre 57") {
+		t.Fatal(msg)
+	}
+	// A narrow page asks for fewer columns, never for none.
+	s.summaryLimits.BatchMaxResultBytes = 4096
+	if _, changes = wordingOption(read()); len(changes) < 8 || len(changes) >= 60 {
+		t.Fatal("narrow page", len(changes))
+	}
+}
+
+type wideReceipt struct {
+	*csvStore
+	outcomes []analysis.TableChangeOutcome
+}
+
+func (s wideReceipt) ApplyTableCommand(_ context.Context, _ analysis.Scope, id, _, _ string, cmd analysis.TableCommand, _ time.Time) (analysis.TableReceipt, error) {
+	if len(cmd.Changes) != len(s.outcomes) {
+		return analysis.TableReceipt{}, analysis.ErrInvalid
+	}
+	s.draft.Revision++
+	return analysis.TableReceipt{AnalysisID: id, ReviewID: s.draft.ReviewID, Revision: s.draft.Revision, Phase: "DRAFT", Outcomes: s.outcomes}, nil
+}
+
+// A recorded command always has an answer, even when no word is usable.
+func TestCSVOtherWordsWideReceipt(t *testing.T) {
+	names := make([]string, 60)
+	for n := range names {
+		names[n] = fmt.Sprintf("colonna_numero_%02d", n)
+	}
+	s, ctx, read, store := wordingFixture(t, names)
+	ref := uuid.NewString()
+	view := testActiveMandate(analysis.BatchMandateIssue{Ref: ref, AnalysisID: store.draft.AnalysisID})
+	store.start.CSV = store.draft.Start.CSV
+	store.start.Mandate = analysis.BatchMandate{StartRef: ref, Ref: view.Ref, State: view.State, Version: view.Version, Generation: view.Generation, Binding: view.MandateBinding}
+	option, _ := wordingOption(read())
+	args := option["arguments"].(nextstep.Object)
+	store.draft.Start = store.start
+	ctx = analysis.WithBatchMandateGateway(ctx, pathMandate{store: store})
+	raw, _ := json.Marshal(args)
+	if !validBatchDecisionEnvelope(args, raw) {
+		t.Fatal("wide command")
+	}
+	wide := wideReceipt{csvStore: store}
+	for n := range names {
+		wide.outcomes = append(wide.outcomes, analysis.TableChangeOutcome{Ordinal: n, Status: "REJECTED", ReasonCode: "CSV_SEARCH_REPEATED", SearchedIntents: []string{names[n]}})
+	}
+	i := ctx.Value(identityKey{}).(requestIdentity).Identity
+	for _, limit := range []int{4096, analysis.BatchMaxResultBytes} {
+		s.summaryLimits.BatchMaxResultBytes = limit
+		result := s.tableDecide(ctx, analysis.Coordinator{Store: wide}, i, store.start, args, raw)
+		body := result.StructuredContent.(nextstep.Object)
+		if all, _ := body["decisions"].([]analysis.TableChangeOutcome); limit > 4096 && len(all) != 60 || limit == 4096 && all != nil {
+			t.Fatal(limit, len(all))
+		}
+		body["next"] = result.Meta[batchNextMeta]
+		result.Meta = nil
+		result = s.finalizeBatch("source.analysis.decide", result)
+		wire, _ := json.Marshal(result)
+		if result.IsError || len(wire) > limit || checkNext(t, nextContract(t), result)["tool"] != "source.analysis.read" {
+			t.Fatal(len(wire), string(wire))
+		}
+	}
+	// The wider limit is for other words only, and only in a meaning review.
+	changes := args["decisions"].([]any)
+	first := changes[0]
+	changes[0] = nextstep.Object{"ordinal": 0.0, "action": "EXCLUDE", "reason": "No"}
+	raw, _ = json.Marshal(args)
+	if validBatchDecisionEnvelope(args, raw) {
+		t.Fatal("mixed command")
+	}
+	changes[0] = first
+	raw, _ = json.Marshal(args)
+	t.Setenv("OUF_MCP_CSV_MEANING_REVIEW_ENABLED", "false")
+	if validBatchDecisionEnvelope(args, raw) {
+		t.Fatal("ordinary review")
+	}
+}

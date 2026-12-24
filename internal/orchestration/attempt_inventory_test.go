@@ -45,7 +45,11 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.csvRequest":       `Call DecideAttempt Result*3 attemptFailure openCSVCommand`,
 	"analysis.TableDraft.planLeaf":          `TableDraft`,
 	"nextstep.Engine.meaningPlan":           `TableDraft`,
-	"nextstep.meaningMessage":               `CSVRevision`,
+	// Other words: a bounded question to the agent, decided on saved state.
+	"analysis.TableDraft.OtherWords":      `TableDraft`,
+	"analysis.TableDraft.AskedOtherWords": `TableDraft`,
+	"nextstep.Engine.otherWords":          `TableDraft`,
+	"nextstep.meaningMessage":             `CSVRevision`,
 	// Published column batches. Handoff and counts are passive. The draft
 	// checks authority and fences each wave. Owner observations, delays and
 	// receipt replays are exercised by TestColumnMeaningWaitRestart,
@@ -663,7 +667,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.projectTableItem":                 `TableDraft`,
 	"kernel.compactTableHeader":               `TableDraft`,
 	"kernel.workflowServer.packTablePage":     `TableDraft*3`,
-	"kernel.workflowServer.readTableMCP":      `CSVSnapshot CSVStep Due TableDraft*3 csvStation tableBody*2 tableMCPError*11 tableNext tablePage*3`,
+	"kernel.workflowServer.readTableMCP":      `CSVSnapshot CSVStep Due TableDraft*3 csvStation tableBody*2 tableMCPError*11 tableNext*2 tablePage*3`,
 	"kernel.workflowServer.batchStartForRead": `BatchStart*5 ReadBatchStart`,
 	"kernel.workflowServer.readTableDetail":   `CSVSnapshot ReadTableDraft batchReadFailure*4 tableMCPError*6 tableNext`,
 	"kernel.workflowServer.tableMCPError":     `Action DecisionFromError TableReadWait batchReadFailure*3`,

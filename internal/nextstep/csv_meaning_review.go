@@ -21,6 +21,9 @@ func (e Engine) meaningPlan(d analysis.TableDraft, args Object) Object {
 		delete(args, "csvPlan")
 	}
 	opt := csvPlanTemplate(args, code, "Chiarisci solo che cosa rappresenta una riga e come distinguerla dalle altre.")
+	if len(d.OtherWordsColumns) > 0 {
+		return e.otherWords(d, opt)
+	}
 	return draftDecision(code, msg, e.draftClassSearch(d, []Object{opt}, code))
 }
 func meaningMessage(r analysis.CSVRevision, station string, next Object) string {
