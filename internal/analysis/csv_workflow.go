@@ -991,6 +991,18 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 			rev, e := BuildCSV(d, items, reading, prev)
 			if e != nil {
+				var moved *planMoved
+				if j := d.Terms; j != nil && s.CSV.ReviewMeanings() && errors.As(e, &moved) {
+					next := *j
+					if next.followPlan(moved) {
+						terms, ok := store.(CSVTermsStore)
+						if !ok {
+							return zero, ErrScope
+						}
+						next.Serial++
+						return next.progress(d), terms.SaveCSVTerms(ctx, scope, sum, d, next)
+					}
+				}
 				var same *csvRepeatedProperty
 				if errors.As(e, &same) {
 					// READY may have been saved before property validation.

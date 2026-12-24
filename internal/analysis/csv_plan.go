@@ -902,8 +902,11 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	}
 	if !preview && liveCSV(b) && d.Terms != nil {
 		ids, _, err := csvPlanTerms(m, groups)
-		if err != nil || !slices.Equal(ids, d.Terms.Required) {
+		if err != nil {
 			return CSVRevision{}, ErrProfile
+		}
+		if !slices.Equal(ids, d.Terms.Required) {
+			return CSVRevision{}, &planMoved{items: items, reading: r}
 		}
 	}
 	// SaveCSV increments the draft revision atomically with the new proposal.

@@ -484,7 +484,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.BuildCSV":                             `CSVRevision*2 TableDraft`,
 	"analysis.CSVRevision.rectify":                  `CSVRevision*2`,
 	"analysis.CSVRevision.impact":                   `CSVRevision*2`,
-	"analysis.buildCSV":                             `CSVRevision*13 TableDraft`,
+	"analysis.buildCSV":                             `CSVRevision*14 TableDraft`,
 
 	// Reconstructed THS selections, checkpoint and attestation | TestCSVAccessRevision
 	"analysis.CSVRevision.accessOrigin":     `CSVRevision`,
