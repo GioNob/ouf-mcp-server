@@ -285,7 +285,7 @@ func (r *CSVRevision) refuse(code string) {
 func (r *CSVRevision) reconcile(s BatchStart, raw []byte) error {
 	reply, err := ownerReceipt(raw, r.RequestHash)
 	if errors.Is(err, ErrConflict) && reply.Status == "REJECTED" && r.transition(CSVRefused) {
-		if r.HasProposals() {
+		if r.HasProposals() && reply.Code != TableAssessBindingStale {
 			reply.Code = ErrCSVVocabulary.Error()
 		}
 		r.refuse(reply.Code)
@@ -380,8 +380,11 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	if reply.State == "BLOCKED" && blocked {
 		r.State = CSVExecutionBlocked
 	}
-	if r.State == CSVExecutionBlocked || r.State == "HELD" {
+	switch r.State {
+	case CSVExecutionBlocked:
 		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
+	case "HELD":
+		r.observeHold(reply.Next, reply.Message)
 	}
 	if reply.State == "IN_REVIEW" && reply.HumanReviewPending {
 		r.ReviewURL, r.ReviewEnd = reply.ReviewURL, reply.ExpiresAt
@@ -1025,6 +1028,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					rev.Started, rev.Attempts = j.Started, j.Attempts
 					rev.AssessmentRevision = j.AssessmentRevision
 					rev.TermHistory, rev.Recoveries, rev.ServiceWait = j.History, j.Recoveries, j.ServiceWait
+					rev.StaleProofs = j.StaleProofs
 					rev.CatalogBudgets = j.catalogBudgets(s.CSV.Pin)
 					rev.OwnerVersion = max(rev.OwnerVersion, j.OwnerVersion)
 				}
@@ -1239,10 +1243,21 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					rev.Terms = newCSVTerms(CSVCommand{AnalysisID: s.ID, CommandKey: key, Action: "PROPOSE", ExpectedRevision: d.Revision, Reading: *rev.Reading}, s.CSV.Pin, rev.Started, rev.Attempts)
 					rev.Terms.restoreRevision(rev)
 					rev.Terms.resumeCatalog(rev.CatalogBudgets, s.CSV.Pin)
-					rev.Terms.Serial = 1
+					rev.Terms.Serial, rev.Terms.RenewAll = 1, rev.StaleProof()
 					rev.Terms.transitionTerms(reconcileTerms)
 				}
+			} else if rev.RecheckProofs(d, time.Now()) {
+				if err = store.SaveCSV(ctx, scope, sum, d, prev, rev); err != nil {
+					return zero, err
+				}
+				return rev.Terms.progress(d), nil
 			}
+		}
+		if rev.OwnerStopped() && !rev.Duplicate() {
+			if prev.OwnerStopped() && prev.ExecutionStop == rev.ExecutionStop && prev.OwnerVersion == rev.OwnerVersion && prev.Due.IsZero() {
+				return *prev, nil
+			}
+			return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)
 		}
 		if rev.State == "HELD" || rev.State == prev.State && slices.Contains(csvPublicationStates, rev.State) && rev.State != "VISIBLE" {
 			if rev.State == "HELD" && !rev.Duplicate() {
@@ -1446,7 +1461,8 @@ func csvExecutionReason(raw json.RawMessage, message string) string {
 	}
 	switch strings.TrimPrefix(code, "CSV_") {
 	case "BLOCKED", "DUPLICATE", "DUPLICATE_WITHDRAWN", "VOCABULARY", "SUPERSEDED", "SUPERSEDED_STOPPED",
-		"REVOKED", "CONSENT_EXPIRED", "CONTENT_CHANGED", "VETO_CONFIRMED", "INCOMPATIBLE", "INVALID", "CONFLICT":
+		"REVOKED", "CONSENT_EXPIRED", "CONTENT_CHANGED", "VETO_CONFIRMED", "INCOMPATIBLE", "CSV_INCOMPATIBLE", "INVALID", "CONFLICT",
+		"OUTCOME_SCHEMA", "OUTCOME_HASH", "OUTCOME_COVERAGE", "OUTCOME_PENDING_SUMMARY", "OUTCOME_ROWS", "OUTCOME_INVALID":
 		return code
 	}
 	return ""
@@ -1481,7 +1497,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		r.observeWait(reply.Next)
 	}
 	if r.State == "HELD" && reply.State != "HELD" {
-		r.ExecutionStop = ""
+		r.ExecutionStop, r.OwnerCause = "", ""
 		if r.LastPublication == "" {
 			// The next preparation of the card is a new command.
 			r.Releases++
@@ -1530,7 +1546,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 			r.LastPublication = r.State
 		}
 		r.State, r.OwnerVersion, r.ChallengeRenewable = "HELD", reply.Version, false
-		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
+		r.observeHold(reply.Next, reply.Message)
 		return nil
 	}
 	if slices.Contains(csvPublicationStates, reply.State) {
@@ -1572,7 +1588,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, reply.ChallengeRenewable
 		if reply.State == "STALE" {
 			var step struct{ ReasonCode string }
-			if json.Unmarshal(reply.Next, &step) == nil && CSVCorrectable(step.ReasonCode) {
+			if json.Unmarshal(reply.Next, &step) == nil && (CSVCorrectable(step.ReasonCode) || step.ReasonCode == TableAssessBindingStale) {
 				r.Reasons = []string{step.ReasonCode}
 			}
 		}
@@ -1651,6 +1667,14 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		err := save(rev)
 		return rev, err
 	}
+	// The refusal and the journal that repairs it cross the same checkpoint.
+	refused := func() (CSVRevision, error) {
+		recheck := rev.RecheckProofs(d, time.Now())
+		if saved, err := persist(); err != nil || !recheck {
+			return saved, err
+		}
+		return rev.Terms.progress(d), nil
+	}
 	pause := func(decision orchestration.Decision) (CSVRevision, error) {
 		now := time.Now().UTC()
 		rev.pause(now, decision)
@@ -1683,7 +1707,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		if decision.Valid() {
 			return pause(decision)
 		}
-		saved, e := persist()
+		saved, e := refused()
 		if e == nil && rev.State == "HELD" {
 			e = ErrConflict
 		}
@@ -1828,7 +1852,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		switch proof.Action() {
 		case orchestration.Accept:
 			rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
-			return persist()
+			return refused()
 		case orchestration.Wait:
 			return pause(proof)
 		case orchestration.Retry:
@@ -1896,7 +1920,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			reason = code
 		}
 		rev.refuse(reason)
-		return persist()
+		return refused()
 	case orchestration.Wait:
 		if rev.DispatchOpen && !serviceFault(decision) {
 			rev.Due = decision.Due()

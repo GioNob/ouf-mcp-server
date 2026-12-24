@@ -13,6 +13,7 @@ import (
 // What a refused dispatch means for the proposal.
 //
 //	SENT_UNCERTAIN --known code on the content--------> REFUSED, the agent proposes again
+//	SENT_UNCERTAIN --proof of a column out of date----> REFUSED, see csv_stale_proof.go
 //	SENT_UNCERTAIN --refusal without a usable reason--> SENT_UNCERTAIN, ServiceWait
 //	SENT_UNCERTAIN, ServiceWait --the owner has it----> VERIFYING
 //	SENT_UNCERTAIN, ServiceWait --it never arrived----> PREPARED, same command after a growing wait
@@ -44,7 +45,7 @@ func (r CSVRevision) unexplained(s BatchStart, d orchestration.Decision) bool {
 	case 400, 413, 422:
 		if d.Action() == orchestration.Stop {
 			// Also a known code, while an earlier dispatch has no outcome.
-			return d.Diagnosis() == nil || d.Diagnosis() == orchestration.ErrCSVShape || CSVCorrectable(o.Code)
+			return d.Diagnosis() == nil || d.Diagnosis() == orchestration.ErrCSVShape || d.Diagnosis() == orchestration.ErrStaleBinding || CSVCorrectable(o.Code)
 		}
 		return d.Action() == orchestration.Correct && d.Diagnosis() == orchestration.ErrCSVShape && !CSVCorrectable(o.Code)
 	case 409:

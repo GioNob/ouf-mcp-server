@@ -66,6 +66,9 @@ La funzione [DecideAttempt](../internal/orchestration/attempt.go) decide usando 
 | Apertura CSV, M8 503 per orologio | In attesa | Stesso comando e stessa chiave | Almeno 5 secondi, rispetta T | CSV_OPENING_WAIT. |
 | Titolare indisponibile dopo l'invio, risposta interrotta o timeout | Inviato con esito ignoto | K, riconcilia la proposta se già legata al lotto, ripeti assess, leggi la ricevuta per adopt | T, un tentativo | Controllo l'esito della richiesta. |
 | PROPOSE, 400, 413 o 422 con un codice sul contenuto, anche `CSV_REQUEST_SHAPE_REJECTED` nel replay, senza U | Rifiutato prima dell'effetto, codice e scelte conservati | Correzione con nuova chiave, stessa revisione del titolare | Tentativo chiuso | Rileggo la bozza per correggerla. |
+| PROPOSE, 422 `SEM_ASSESS_BINDING_STALE` senza U, oppure pratica `STALE` con lo stesso motivo e pin invariato | `REJECTED_BEFORE_EFFECT` o `STALE` con un nuovo giornale dei termini, nello stesso checkpoint | Nuova chiave dalla proposta superata, nuova verifica di tutte le colonne, stesse scelte | La prima ripetizione parte subito, le successive attendono sempre di più fino alla scadenza del mandato | Ricontrollo le colonne con i permessi aggiornati. |
+| Pratica `HELD` con `next.action` `POLL` | `HELD` con la causa dichiarata | Rileggi la pratica | Attesa crescente fino alla scadenza del mandato | Che cosa si attende. |
+| Pratica `HELD` con `next.action` `BLOCKED` | `HELD` con il motivo del fermo | Nessuna azione automatica, ogni lettura chiede lo stato alla pratica | Nessuna attesa e nessun tentativo | Il motivo e le alternative praticabili. |
 | Stesso rifiuto con U, oppure 422 generico | Esito ignoto conservato, sospeso | K bloccata, nessuna correzione automatica | Stop | Esito da verificare. |
 | Rotta inattiva o rifiuto definitivo, anche `FAILED` senza corpo | Rifiutato definitivamente, conserva U | Nessun nuovo invio o lettura automatica | Stop | Operazione inattiva o diagnosi del rifiuto. |
 | Registro `ADMITTED` o `RUNNING` | Ancora in corso | K, riapri la stessa ammissione | T o intervallo di controllo, zero nuovi invii | Attendo il tentativo in corso. |
@@ -76,6 +79,8 @@ La funzione [DecideAttempt](../internal/orchestration/attempt.go) decide usando 
 | Manutenzione, prova correlata `SUCCEEDED`, `FAILED` o `NOT_DISPATCHED` | Riuscito, rifiutato o mai inviato | Nessun nuovo comando | Registra prova e costi | Audit del titolare. |
 | Manutenzione, esito ignoto o errore temporaneo di lettura | Esito ignoto | Nessun nuovo comando | Conserva il limite di recupero | Audit `UNKNOWN`. |
 | Manutenzione, credenziale o rotta definitivamente rifiutata localmente | Recupero sospeso, comando ancora incerto | Nessun nuovo comando | Stop | Audit `UNRESOLVED` con diagnosi locale. |
+
+Una prova di colonna è superata quando i permessi, il catalogo o le regole cambiano dopo la verifica. La scheda offre anche i significati alternativi, ognuno con la propria prova. Il giornale li verifica tutti, perché la persona può averne scelto uno. Un significato non più confermato esce dalla scheda, che dichiara l’elenco incompleto. `StaleProofs` conta le proposte superate di seguito e riparte da zero con una ricevuta, un nuovo pin o un comando della persona.
 
 Il motivo locale `CREDENTIAL_WAIT` è distinto da un 503 del titolare anche a parità di codice. La verifica della credenziale non produce una ricevuta. Una ricevuta autentica documenta un fatto e non rinnova autorizzazioni. La macchina non concede promozione o consegna del lotto.
 

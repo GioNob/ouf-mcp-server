@@ -67,7 +67,7 @@ func newPracticeOwner(t *testing.T) *practiceOwner {
 }
 
 func (o *practiceOwner) accept(orchestration.GatewayRequest) {
-	o.state, o.revision, o.version, o.basis = "VERIFYING", 1, o.version+1, o.run.store.rev.BasisHash
+	o.state, o.revision, o.version, o.basis = "VERIFYING", o.run.store.rev.Revision, o.version+1, o.run.store.rev.BasisHash
 }
 
 func (o *practiceOwner) refuse(status int, code string) func() orchestration.GatewayResponse {

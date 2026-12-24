@@ -37,8 +37,9 @@ func TestCSVDuplicateStops(t *testing.T) {
 			t.Fatal("no way back", alts)
 		}
 	}
-	// Other holds still move by themselves.
-	if station, next := e.CSVNext(id, analysis.CSVPin{}, analysis.CSVRevision{State: "HELD", ExecutionStop: "CSV_VOCABULARY"}, now.Add(time.Hour)); station == "BLOCKED" || next["reasonCode"] == "CSV_DUPLICATE" {
+	// A hold that waits still moves by itself. See TestCSVOwnerStopIsTold for
+	// the other stops that the owner declares.
+	if station, next := e.CSVNext(id, analysis.CSVPin{}, analysis.CSVRevision{State: "HELD", OwnerWait: true}, now.Add(time.Hour)); station == "BLOCKED" || next["reasonCode"] == "CSV_DUPLICATE" {
 		t.Fatal(next)
 	}
 	args := Object{"assetId": uuid.NewString(), "mode": analysis.BatchMode, "commandKey": uuid.NewString(), "tableDiscoveryVersion": 1,

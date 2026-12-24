@@ -9,18 +9,29 @@ var reviewedConsumers = map[string]string{
 	// D-155. A refusal without a reason and a store fault are waits. settle only
 	// reads the receipt and the practice; passing and storeWait map the typed
 	// fault to the shared wait. csv_settle_test.go and store_fault_test.go.
-	"analysis.serviceFault":            `Action Code Decision`,
-	"analysis.CSVMeaningRetry.reopen":  `BatchStart`,
-	"analysis.CSVRevision.unexplained": `Action*3 BatchStart CSVRevision Decision Diagnosis*4 Observation`,
-	"analysis.CSVRevision.reopens":     `CSVRevision`,
-	"analysis.CSVRevision.reopened":    `CSVRevision*2 Due`,
-	"analysis.CSVRevision.Waiting":     `CSVRevision`,
-	"analysis.CSVRevision.observeWait": `CSVRevision`,
-	"analysis.Coordinator.settle":      `BatchStart CSVRevision*2 DecideAttempt Decision Due*2 Observation*3 OwnerObservation csvAuthority csvCall csvPin`,
-	"analysis.passing":                 `Decision DecisionFromError Observation Result`,
-	"analysis.diagnosis":               `Action CSVKeyPropertyError Code DecisionFromError`,
-	"nextstep.csvRefusal":              `CSVRevision`,
-	"orchestration.storeWait":          `Decision*2 Due OwnerObservation SavedDue`,
+	"analysis.CSVOpensTerms":               `CSVRevision*2`,
+	"analysis.CSVRevision.OwnerStopped":    `CSVRevision`,
+	"analysis.CSVRevision.observeHold":     `CSVRevision`,
+	"analysis.CSVRevision.proofRecheckKey": `CSVRevision`,
+	"analysis.CSVRevision.RecheckProofs":   `CSVRevision DecideAttempt Due*2 TableDraft`,
+	"analysis.CSVRevision.StaleProof":      `CSVRevision`,
+	"analysis.CSVTerms.StaleAgain":         `Due`,
+	"analysis.CSVTerms.assessmentOf":       `TableDraft`,
+	"analysis.CSVTerms.installFits":        `TableDraft`,
+	"analysis.CSVTerms.renewFit":           `AssessTableTarget TableDraft`,
+	"analysis.CSVTerms.renewFits":          `TableDraft`,
+	"analysis.serviceFault":                `Action Code Decision`,
+	"analysis.CSVMeaningRetry.reopen":      `BatchStart`,
+	"analysis.CSVRevision.unexplained":     `Action*3 BatchStart CSVRevision Decision Diagnosis*5 Observation`,
+	"analysis.CSVRevision.reopens":         `CSVRevision`,
+	"analysis.CSVRevision.reopened":        `CSVRevision*2 Due`,
+	"analysis.CSVRevision.Waiting":         `CSVRevision`,
+	"analysis.CSVRevision.observeWait":     `CSVRevision`,
+	"analysis.Coordinator.settle":          `BatchStart CSVRevision*2 DecideAttempt Decision Due*2 Observation*3 OwnerObservation csvAuthority csvCall csvPin`,
+	"analysis.passing":                     `Decision DecisionFromError Observation Result`,
+	"analysis.diagnosis":                   `Action CSVKeyPropertyError Code DecisionFromError`,
+	"nextstep.csvRefusal":                  `CSVRevision`,
+	"orchestration.storeWait":              `Decision*2 Due OwnerObservation SavedDue`,
 	// TestMeaningRefreshReview covers automatic catalog changes without new reads.
 	"analysis.CSVRevision.MeaningRefreshing": `CSVRevision`,
 	// D-188. Column offers and the person's revision are validated in
@@ -489,7 +500,7 @@ var reviewedConsumers = map[string]string{
 	// proposalVersion reads checkpoint versions only. CSVStep preserves Wait and
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
 	"analysis.proposalVersion":         `CSVRevision TableDraft`,
-	"analysis.Coordinator.CSVStep":     `Action*8 BatchStart BuildCSV CSVKeyPropertyError*8 CSVRevision*7 CSVSnapshot*2 Code DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*9 Observation*5 OwnerObservation*5 Result*4 SaveCSV*7 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.Coordinator.CSVStep":     `Action*8 BatchStart BuildCSV CSVKeyPropertyError*8 CSVRevision*7 CSVSnapshot*2 Code DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*10 Observation*5 OwnerObservation*5 Result*4 SaveCSV*9 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	"analysis.CSVRevision.nodeChoices": `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
 	"analysis.CSVRevision.verified":    `BatchStart CSVRevision`,
 	// Pure comparisons of the owner's selection with the saved offers.
@@ -502,7 +513,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.modelHash":         `CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress":    `CSVRevision`,
-	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*22 Code DecideAttempt*5 Decision Diagnosis*7 Due*5 Observation*7 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*3 csvAttempt csvCall ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*23 Code DecideAttempt*5 Decision Diagnosis*7 Due*5 Observation*7 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*3 csvAttempt csvCall ownerDecision verifyTableMapping`,
 	"analysis.CSVRevision.boundProposals":    `CSVRevision`,
 	"analysis.CSVRevision.ValidateSummaries": `CSVRevision`,
 	// Reads a refusal already recorded and only names its column.
