@@ -593,6 +593,7 @@ type journeyOwner struct {
 	decided             bool
 	proposals, approved int
 	receipt             nextstep.Object
+	relationships       map[string]bool
 }
 
 func (o *journeyOwner) approve() {
@@ -752,6 +753,9 @@ func (o *journeyOwner) execute(r orchestration.GatewayRequest) (orchestration.Ga
 		kind := "PROPERTY"
 		if !strings.Contains(strings.TrimPrefix(id, "urn:specimen:"), ":") {
 			kind = "CLASS"
+		}
+		if o.relationships[id] {
+			kind = "RELATIONSHIP"
 		}
 		if !r.CSVPublication {
 			return batchDecisionOwnerReply(obj{"semantic_id": id, "semantic_version": pub.SemanticVersion, "revision_id": pub.RevisionID,

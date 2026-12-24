@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -42,15 +43,27 @@ func (s pipelineJourney) SaveCSVMeanings(_ context.Context, _ analysis.Scope, _ 
 }
 
 func TestPipelineCollectiveDecisionToPlan(t *testing.T) {
+	for _, setting := range []string{manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, manifest.RowModelSetting, manifest.RowModelV2Setting, analysis.FileUnitBatchSetting} {
+		t.Setenv(setting, "true")
+	}
+	// Admission budgets follow the calendar minute. Start at every distance
+	// from its end that this flow can cross, one owner call (200 ms) apart.
+	// The last start leaves the whole flow within one minute.
 	for _, enabled := range []string{"false", "true"} {
-		t.Run("codelist="+enabled, func(t *testing.T) { t.Setenv(manifest.CodelistSetting, enabled); pipelineCollectiveDecisionToPlan(t) })
+		for calls := range 8 {
+			left := time.Millisecond + time.Duration(calls)*200*time.Millisecond
+			t.Run("codelist="+enabled+"/minuteLeft="+left.String(), func(t *testing.T) {
+				t.Setenv(manifest.CodelistSetting, enabled)
+				synctest.Test(t, func(t *testing.T) {
+					time.Sleep(time.Minute - left)
+					pipelineCollectiveDecisionToPlan(t)
+				})
+			})
+		}
 	}
 }
 
 func pipelineCollectiveDecisionToPlan(t *testing.T) {
-	for _, setting := range []string{manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, manifest.RowModelSetting, manifest.RowModelV2Setting, analysis.FileUnitBatchSetting} {
-		t.Setenv(setting, "true")
-	}
 	type obj = nextstep.Object
 	const (
 		name      = "urn:specimen:Sede:name"
@@ -69,6 +82,7 @@ func pipelineCollectiveDecisionToPlan(t *testing.T) {
 	for _, id := range []string{address, town, at, in, text} {
 		owner.active[id] = analysis.PublishedMatch{SemanticID: id, SemanticVersion: "1.0.0", RevisionID: uuid.NewString(), PublicationSetID: owner.pin.Catalog.PublicationSetID}
 	}
+	owner.relationships = map[string]bool{at: true, in: true}
 	i := table.identity
 	i.Scopes = append(i.Scopes, "ouf.semantic.search")
 	store.start.Authority = analysis.BatchAuthorityBinding(i)
@@ -278,6 +292,16 @@ func pipelineCollectiveDecisionToPlan(t *testing.T) {
 	leaves := model.Plan.Leaves
 	if leaves[0].Target["role"] != "LOCAL_KEY" || leaves[1].Target["node"] != "record" || leaves[2].Target["node"] == "record" || leaves[2].Target["node"] == leaves[3].Target["node"] || leaves[4].Action != "EXCLUDE" {
 		t.Fatal("wrong assignments")
+	}
+	// The plan is ready before all its terms are verified. Resume at each due
+	// time until the proposal leaves with every linked term confirmed.
+	for err == nil && owner.proposals == 0 && turns < 35 {
+		turns++
+		time.Sleep(time.Until(store.head.Due))
+		rev, err = c.CSVStep(ctx, i, store.start, nil)
+	}
+	if err != nil || owner.proposals != 1 {
+		t.Fatal("proposal not sent", err, rev.State, rev.Reasons, turns)
 	}
 	t.Logf("%d reads, %d questions, %d steps after key confirmation", reads, len(questions), turns)
 }
