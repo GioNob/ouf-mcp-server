@@ -450,6 +450,11 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			next["userMessage"] = csvEmptySearch
 		}
 	}
+	if !failed && c.ToolName == "source.file.upload.status" && owner["status"] == "REJECTED" {
+		if refused := uploadRefused(owner["code"]); refused != nil {
+			next = refused
+		}
+	}
 	if !failed && obs["schema"] == apiConversation && obs["state"] == "TIME_ZERO_COMPLETE" &&
 		next["action"] == "CALL_TOOL" && next["tool"] == "urban.object.search" {
 		// A confirmed UDP handoff ends the acquisition poll. Its last retry
@@ -470,6 +475,22 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		}
 	}
 	return ensureProgress(c.ToolName, input, pickerPending(e.ownerNext(next, policy.Read, obs)))
+}
+
+// uploadRefused gives the reason recorded with the refusal. The upload page has already shown the exact limit.
+func uploadRefused(code any) Object {
+	var reason, message string
+	switch code {
+	case "SIZE_INVALID":
+		reason, message = "FILE_SIZE_REFUSED", "Il file è vuoto oppure supera un limite di questa installazione: la pagina di caricamento dice quale. "+
+			"Se è troppo grande, dividilo in file più piccoli oppure chiedi all’amministratore di aumentare il limite. Poi carica il nuovo file."
+	case "FORMAT_UNSUPPORTED":
+		reason, message = "FILE_FORMAT_REFUSED", "Il formato del file non è fra quelli accettati: la pagina di caricamento li elenca. "+
+			"Salva il file in uno di quei formati, poi caricalo di nuovo."
+	default:
+		return nil
+	}
+	return Block(reason, "source.file.upload", message)
 }
 
 // pickerPending tells the person that the chat keeps checking by itself.
