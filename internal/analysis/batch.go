@@ -47,6 +47,7 @@ func BatchPreviewUsageKey(scope Scope, p Profile) string {
 
 type BatchStart struct {
 	ReaderOpening         bool         `json:"-"`
+	ReaderContract        string       `json:"-"`
 	CSV                   *CSVBinding  `json:"-"`
 	FileContracts         RowContracts `json:"-"`
 	Row                   *RowProgress `json:"-"`
@@ -299,14 +300,14 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 				return BatchStart{}, ErrProfile
 			}
 			pending := BatchMandate{StartRef: prepared.Ref, StartBinding: prepared.StartBinding, CommandKey: key, Generation: prepared.Generation, StartExpiresAtMs: prepared.ExpiresAtMs}
-			start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority, TableDiscoveryVersion: 1, FileContracts: rowV2Contracts(), ReaderOpening: true, CompactSummary: true}
+			start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority, TableDiscoveryVersion: 1, FileContracts: rowV2Contracts(), ReaderOpening: true, ReaderContract: openingContract(), CompactSummary: true}
 			saved, e := mandates.SaveBatchMandateStart(ctx, scope, checksum, key, intent, start, pending)
 			if e != nil {
 				return saved, e
 			}
 			return c.finishReaderStart(ctx, i, saved, checksum, key, intent, proof, discovery, sendDescription)
 		}
-		csv, err = c.openCSV(ctx, i, requested, epoch, checksum)
+		csv, err = c.openCSV(ctx, i, requested, epoch, checksum, "")
 		if err != nil {
 			return BatchStart{}, openingFailure(err, true)
 		}
@@ -391,7 +392,8 @@ func (c Coordinator) finishReaderStart(ctx context.Context, i orchestration.Iden
 	if err = VerifyTableMandate(ctx, active); err != nil {
 		return active, openingFailure(err, true)
 	}
-	b, err := c.openCSV(ctx, i, start.Profile, start.Epoch, sum)
+	// The saved choice, not the current switch: it is part of the command key.
+	b, err := c.openCSV(ctx, i, start.Profile, start.Epoch, sum, savedContract(start.ReaderContract))
 	if err != nil {
 		return active, openingFailure(err, true)
 	}
@@ -402,7 +404,7 @@ func (c Coordinator) finishReaderStart(ctx context.Context, i orchestration.Iden
 	if err != nil {
 		return active, openingFailure(err, true)
 	}
-	active.ReaderOpening, active.CSV = false, b
+	active.ReaderOpening, active.ReaderContract, active.CSV = false, "", b
 	active.TableCatalogHash, active.TableReviewOrigin, active.ProviderDispatchLimit = b.catalog(), origin, c.BatchProviderDispatchLimit
 	return mandates.SaveBatchMandateStart(ctx, scope, sum, key, intent, active, active.Mandate)
 }

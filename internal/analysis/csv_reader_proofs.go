@@ -11,9 +11,12 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
-const readerContract = "ouf.csv-reader-proofs.v1"
 const readerMarker = "csv-typed-v1"
 const readerSetting = "OUF_MCP_CSV_READER_PROOFS_V1_ENABLED"
+
+// This switch only picks the contract of a new opening. Open practices carry
+// their own, so turning it off leaves them running.
+const readerV2Setting = "OUF_MCP_CSV_READER_PROOFS_V2_ENABLED"
 
 type readerPin struct {
 	Contract  string `json:"contract"`
@@ -44,17 +47,17 @@ func (b *CSVBinding) CSVReadings(items []TableItem) []TableItem {
 }
 
 func (c readerColumn) description(id string) string {
-	name := "testo"
-	switch id {
-	case integerReader:
-		name = "numero intero"
-	case dateReader:
-		name = "data"
+	name, doubt := "testo", ""
+	if r, ok := findReader(allReaders, id); ok {
+		name = r.Name
+		if r.counts(c).AmbiguousCount > 0 {
+			doubt = ", da confermare"
+		}
 	}
 	if c.NonNullCount == 1 {
-		return name + ", 1 riga letta"
+		return name + ", 1 riga letta" + doubt
 	}
-	return fmt.Sprintf("%s, %d righe lette", name, c.NonNullCount)
+	return fmt.Sprintf("%s, %d righe lette%s", name, c.NonNullCount, doubt)
 }
 
 type CSVReadingSummary struct {
@@ -77,7 +80,7 @@ func (b *CSVBinding) PlanReadings(basis json.RawMessage) []CSVReadingSummary {
 	}
 	var out []CSVReadingSummary
 	for n, leaf := range model.Plan.Leaves {
-		if leaf.Action == "INCLUDE" && (leaf.Reader == textReader || leaf.Reader == integerReader || leaf.Reader == dateReader) {
+		if leaf.Action == "INCLUDE" && (leaf.Reader == textReader || b.Pin.typedReader(leaf.Reader)) {
 			out = append(out, CSVReadingSummary{n, p.Columns[n].description(leaf.Reader)})
 		}
 	}
@@ -87,8 +90,10 @@ func (b *CSVBinding) PlanReadings(basis json.RawMessage) []CSVReadingSummary {
 type readerColumn struct {
 	Ordinal, NullCount, BlankCount, NonNullCount int
 	ColumnHash                                   string
-	Integer                                      struct{ ValidCount, InvalidCount, LeadingZeroCount, OutsideIntCount, OverLimitCount int } `json:"INTEGER_V1"`
-	Date                                         struct{ ValidCount, InvalidCount int }                                                    `json:"DATE_ISO_V1"`
+	Integer                                      readerCounts `json:"INTEGER_V1"`
+	Date                                         readerCounts `json:"DATE_ISO_V1"`
+	Slash                                        readerCounts `json:"DATE_DMY_V1"`
+	Dash                                         readerCounts `json:"DATE_DMY_DASH_V1"`
 }
 type readerProofs struct {
 	Contract, FileHash, ProfileHash string
@@ -99,6 +104,23 @@ type readerProofs struct {
 
 func negotiateReaders() bool {
 	return manifest.CodelistEnabled() && strings.EqualFold(os.Getenv(readerSetting), "true")
+}
+
+// openingContract is empty for v1, the meaning of the field in openings saved
+// before it existed.
+func openingContract() string {
+	if strings.EqualFold(os.Getenv(readerV2Setting), "true") {
+		return readerContractV2
+	}
+	return ""
+}
+
+// savedContract reads the version kept with a pending opening.
+func savedContract(saved string) string {
+	if saved == "" {
+		return readerContract
+	}
+	return saved
 }
 
 // The transport omits the extrema. Its digest is reproducible, while the
@@ -112,11 +134,12 @@ func (b CSVBinding) readers(src csvSource) (readerProofs, error) {
 		}
 		return p, nil
 	}
-	if !b.Pin.reduced() || marker.Contract != readerContract || b.ReaderRevision == nil || *b.ReaderRevision < 0 || *b.ReaderRevision > 2147483647 || !ValidEvidenceJSON(b.ReaderProofs) {
+	readers := csvReaders[marker.Contract]
+	if !b.Pin.reduced() || readers == nil || b.ReaderRevision == nil || *b.ReaderRevision < 0 || *b.ReaderRevision > 2147483647 || !ValidEvidenceJSON(b.ReaderProofs) {
 		return p, ErrProfile
 	}
 	fields, ok := closedFields(b.ReaderProofs, "contract", "profileHash", "fileHash", "unitProfileRef", "rowCount", "columns")
-	if !ok || json.Unmarshal(b.ReaderProofs, &p) != nil || p.Contract != readerContract || p.ProfileHash != b.Pin.ProfileHash || p.UnitProfileRef != b.Pin.Unit || !unitHash.MatchString(p.FileHash) || p.RowCount != src.Observed.RowCount || p.RowCount < 1 || p.RowCount > 10000 || len(p.Columns) != len(src.Projection.Header) {
+	if !ok || json.Unmarshal(b.ReaderProofs, &p) != nil || p.Contract != marker.Contract || p.ProfileHash != b.Pin.ProfileHash || p.UnitProfileRef != b.Pin.Unit || !unitHash.MatchString(p.FileHash) || p.RowCount != src.Observed.RowCount || p.RowCount < 1 || p.RowCount > 10000 || len(p.Columns) != len(src.Projection.Header) {
 		return p, ErrProfile
 	}
 	canonical, err := canonicalCSVArguments(b.ReaderProofs)
@@ -134,62 +157,75 @@ func (b CSVBinding) readers(src csvSource) (readerProofs, error) {
 	if json.Unmarshal(fields["columns"], &cols) != nil {
 		return p, ErrProfile
 	}
+	names := []string{"ordinal", "nullCount", "blankCount", "nonNullCount", "columnHash"}
+	for _, r := range readers {
+		names = append(names, r.ID)
+	}
 	for n, c := range p.Columns {
-		f, ok := closedFields(cols[n], "ordinal", "nullCount", "blankCount", "nonNullCount", "columnHash", "INTEGER_V1", "DATE_ISO_V1")
+		f, ok := closedFields(cols[n], names...)
 		if !ok || c.Ordinal != n || !unitHash.MatchString(c.ColumnHash) || int64(c.NullCount) != src.Observed.Columns[src.Projection.Header[n]].NullCount {
 			return p, ErrProfile
 		}
-		if _, ok = closedFields(f["INTEGER_V1"], "validCount", "invalidCount", "leadingZeroCount", "outsideIntCount", "overLimitCount"); !ok {
-			return p, ErrProfile
-		}
-		if _, ok = closedFields(f["DATE_ISO_V1"], "validCount", "invalidCount"); !ok {
-			return p, ErrProfile
-		}
-		i, d := c.Integer, c.Date
-		for _, v := range []int{c.NullCount, c.BlankCount, c.NonNullCount, i.ValidCount, i.InvalidCount, d.ValidCount, d.InvalidCount, i.LeadingZeroCount, i.OutsideIntCount, i.OverLimitCount} {
+		for _, v := range []int{c.NullCount, c.BlankCount, c.NonNullCount} {
 			if v < 0 || int64(v) > p.RowCount {
 				return p, ErrProfile
 			}
 		}
-		if c.NullCount+c.BlankCount+c.NonNullCount != int(p.RowCount) || i.ValidCount+i.InvalidCount != c.NonNullCount || d.ValidCount+d.InvalidCount != c.NonNullCount || i.ValidCount+d.ValidCount > c.NonNullCount || max(i.LeadingZeroCount, i.OutsideIntCount, i.OverLimitCount) > i.ValidCount {
+		valid := 0
+		for _, r := range readers {
+			if _, ok = closedFields(f[r.ID], r.fields()...); !ok {
+				return p, ErrProfile
+			}
+			counts := r.wire(c)
+			for _, v := range counts {
+				if v < 0 || int64(v) > p.RowCount {
+					return p, ErrProfile
+				}
+			}
+			for _, k := range r.Counters {
+				if counts[k] > counts["validCount"] {
+					return p, ErrProfile
+				}
+			}
+			if counts["validCount"]+counts["invalidCount"] != c.NonNullCount {
+				return p, ErrProfile
+			}
+			valid += counts["validCount"]
+		}
+		// The accepted forms are disjoint: a value has one reader at most.
+		if c.NullCount+c.BlankCount+c.NonNullCount != int(p.RowCount) || valid > c.NonNullCount {
 			return p, ErrProfile
 		}
 	}
 	return p, nil
 }
 
-const (
-	integerReader = "INTEGER_V1"
-	dateReader    = "DATE_ISO_V1"
-	textReader    = "IDENTITY"
-	readerXSD     = "http://www.w3.org/2001/XMLSchema#"
-)
-
+// reader is the only one that applies to the whole column. A reader absent
+// from the practice's contract has no counts and never qualifies.
 func (c readerColumn) reader() string {
-	i := c.Integer
-	integer := i.InvalidCount == 0 && i.ValidCount == c.NonNullCount && i.LeadingZeroCount == 0 && i.OverLimitCount == 0
-	date := c.Date.InvalidCount == 0 && c.Date.ValidCount == c.NonNullCount
-	switch {
-	case c.NonNullCount == 0 || integer == date:
-		return textReader
-	case integer:
-		return integerReader
-	default:
-		return dateReader
+	found := textReader
+	for _, r := range allReaders {
+		if !r.complete(c) {
+			continue
+		}
+		if found != textReader {
+			return textReader
+		}
+		found = r.ID
 	}
+	return found
 }
 
 func (c readerColumn) matchesType(iri string) bool {
-	switch c.reader() {
-	case integerReader:
-		return iri == readerXSD+"integer" || iri == readerXSD+"int"
-	case dateReader:
-		return iri == readerXSD+"date"
-	}
-	return false
+	r, ok := findReader(allReaders, c.reader())
+	name, xsd := strings.CutPrefix(iri, readerXSD)
+	return ok && xsd && slices.Contains(r.Ranges, name)
 }
 
-func (t TableTransform) typedCSV() bool { return t.ID == integerReader || t.ID == dateReader }
+func (t TableTransform) typedCSV() bool {
+	_, ok := findReader(allReaders, t.ID)
+	return ok
+}
 
 func (t TableTransform) proofHash() string {
 	var hash string
@@ -200,10 +236,8 @@ func (t TableTransform) proofHash() string {
 }
 
 func (t TableTransform) csvType() string {
-	if t.ID == integerReader {
-		return "INTEGER"
-	}
-	return "DATE"
+	r, _ := findReader(allReaders, t.ID)
+	return r.Type
 }
 
 func csvText() TableTransform {
@@ -287,8 +321,10 @@ func (c TableCandidate) sameReader(old TableCandidate) bool {
 
 // Recheck the receipt after restore too. Small integers can fit either XSD
 // range, so only Semantic can say which range this property actually has.
-func (c readerColumn) provenRange(a TableCandidate, hash string) string {
-	if a.Verdict != "FIT" || !a.Transform.typedCSV() || a.Transform.Version != 1 || a.Transform.ID != c.reader() ||
+func (c readerColumn) provenRange(a TableCandidate, marker readerPin) string {
+	hash := marker.ProofHash
+	reader, known := findReader(csvReaders[marker.Contract], a.Transform.ID)
+	if !known || a.Verdict != "FIT" || a.Transform.Version != 1 || a.Transform.ID != c.reader() ||
 		a.Transform.proofHash() != hash || hash == "" || a.Group != nil || a.Codelist != nil {
 		return ""
 	}
@@ -299,11 +335,17 @@ func (c readerColumn) provenRange(a TableCandidate, hash string) string {
 			continue
 		}
 		d, _ := e["details"].(csvObject)
-		if iri != "" || e["ordinal"] != json.Number(strconv.Itoa(c.Ordinal)) || d["contract"] != readerContract ||
+		if iri != "" || e["ordinal"] != json.Number(strconv.Itoa(c.Ordinal)) || d["contract"] != marker.Contract ||
 			d["reader"] != a.Transform.ID || d["readerVersion"] != json.Number("1") || d["physicalType"] != "string" ||
-			d["dataType"] != a.Transform.csvType() || d["columnHash"] != c.ColumnHash || d["proofHash"] != hash ||
+			d["dataType"] != reader.Type || d["columnHash"] != c.ColumnHash || d["proofHash"] != hash ||
 			d["nonNullCount"] != json.Number(strconv.Itoa(c.NonNullCount)) || d["validCount"] != json.Number(strconv.Itoa(c.NonNullCount)) || d["invalidCount"] != json.Number("0") {
 			return ""
+		}
+		// A doubt about day and month must reach the person who confirms.
+		if doubt := reader.counts(c).AmbiguousCount; slices.Contains(reader.Counters, ambiguousCounter) {
+			if said, ok := d[ambiguousCounter]; ok && said != json.Number(strconv.Itoa(doubt)) || !ok && doubt > 0 {
+				return ""
+			}
 		}
 		iri, _ = d["rangeIri"].(string)
 		if !c.matchesType(iri) || iri == readerXSD+"int" && c.Integer.OutsideIntCount != 0 {
@@ -313,7 +355,7 @@ func (c readerColumn) provenRange(a TableCandidate, hash string) string {
 	return iri
 }
 
-func (p readerProofs) evidence(n int, leaf csvObject, assessment *TableCandidate, hash string) (csvObject, error) {
+func (p readerProofs) evidence(n int, leaf csvObject, assessment *TableCandidate, marker readerPin) (csvObject, error) {
 	target, _ := leaf["target"].(csvObject)
 	if n >= len(p.Columns) || assessment == nil || strings.TrimSpace(assessment.AssessRef) == "" || target["propertyIri"] != assessment.TermRef || leaf["reader"] != assessment.Transform.ID || !unitHash.MatchString(assessment.receiptHash()) || target["role"] != "PROPERTY" || target["direction"] != "FORWARD" || leaf["action"] != "INCLUDE" || leaf["verdict"] != "FIT" {
 		return nil, ErrProfile
@@ -324,7 +366,7 @@ func (p readerProofs) evidence(n int, leaf csvObject, assessment *TableCandidate
 		}
 	}
 	c := p.Columns[n]
-	datatype := c.provenRange(*assessment, hash)
+	datatype := c.provenRange(*assessment, marker)
 	if datatype == "" {
 		return nil, ErrProfile
 	}

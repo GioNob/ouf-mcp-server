@@ -234,7 +234,7 @@ func (b CSVBinding) assessment(in TableAssessInput, opt TableWorkOption, invalid
 	} else if opt.RequestID == "" || in.Candidate != tableWorkCandidateRef(opt) {
 		return nil, nil, ErrScope
 	}
-	if !in.CSVTransformValid() {
+	if !b.Pin.TransformValid(in) {
 		return nil, nil, ErrInvalid
 	}
 	name := src.Projection.Header[t.Ordinal]

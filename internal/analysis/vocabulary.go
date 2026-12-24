@@ -33,7 +33,7 @@ func (c *TableCandidate) decodeAssessment(raw []byte, b *CSVBinding, ordinal int
 		if c.Transform.typedCSV() {
 			var p readerProofs
 			if !negotiateReaders() || json.Unmarshal(b.ReaderProofs, &p) != nil || ordinal < 0 || ordinal >= len(p.Columns) ||
-				p.Columns[ordinal].provenRange(*c, b.Pin.TypedColumns.ProofHash) == "" {
+				p.Columns[ordinal].provenRange(*c, *b.Pin.TypedColumns) == "" {
 				return false
 			}
 		} else if !c.textReceipt() {

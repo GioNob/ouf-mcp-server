@@ -10,6 +10,8 @@ Con i vocabolari attivi impostare obbligatoriamente `MCP_CODELIST_GATEWAY_ENDPOI
 
 Per lettori misti e chiavi locali su pin ridotto impostare anche `OUF_MCP_CSV_READER_PROOFS_V1_ENABLED=true` e abilitare `ouf.onboarding.row-model.csv-reader-proofs-v1` in Onboarding prima di OPEN. La chiave locale conserva il proprio interruttore e la politica di accesso per colonna.
 
+Per leggere anche le date `gg/mm/aaaa` e `gg-mm-aaaa` impostare in più `OUF_MCP_CSV_READER_PROOFS_V2_ENABLED=true` ([contratto](../contracts/ouf.csv-reader-proofs.v2/CONTRATTO.md)). È spento per difetto e vale solo per le aperture nuove: MCP salva la versione scelta prima di chiamare Onboarding e la riusa nella ripresa. Le pratiche già aperte mantengono la propria versione, qualunque sia il valore attuale. Accenderlo in un rilascio successivo a quello che porta il codice, quando Semantic, Gateway e Onboarding accettano già la v2. La data di riferimento delle voci di vocabolario resta solo in formato ISO.
+
 ## Scambio con Onboarding da qualificare
 
 I test usano gli scambi congelati in `contracts/ouf.codelist-exchange.v1` e le proiezioni del codice Onboarding a `ca11071`. Le varianti con prove dei lettori richiedono la verifica congiunta di Gateway e Onboarding.

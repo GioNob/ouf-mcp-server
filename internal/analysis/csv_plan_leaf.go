@@ -62,7 +62,7 @@ func (d TableDraft) planLeaf(r CSVReading, item TableReviewItem, key, preview bo
 	if c := item.Disposition.Preferred; c != nil && leaf["action"] == "INCLUDE" && len(leaf["evidenceRefs"].([]string)) > 1 {
 		evidence = append(evidence, csvObject{"id": fmt.Sprintf("assessment-%d", n), "kind": "DECLARED", "ref": c.AssessRef, "detail": c.receiptHash()})
 	}
-	if b.Pin.reduced() && (leaf["reader"] == "INTEGER_V1" || leaf["reader"] == "DATE_ISO_V1") {
+	if b.Pin.reduced() && b.Pin.typedReader(leaf["reader"]) {
 		assessment := item.Disposition.Preferred
 		if b.Pin.TypedColumns == nil {
 			return nil, nil, ErrProfile
@@ -73,7 +73,7 @@ func (d TableDraft) planLeaf(r CSVReading, item TableReviewItem, key, preview bo
 				!slices.Equal(path, assessment.Path) || r.TextOnly(item) {
 				return nil, nil, ErrProfile
 			}
-			proof, e := proofs.evidence(n, leaf, assessment, b.Pin.TypedColumns.ProofHash)
+			proof, e := proofs.evidence(n, leaf, assessment, *b.Pin.TypedColumns)
 			if e != nil || receipts[assessment.AssessRef] {
 				return nil, nil, ErrProfile
 			}

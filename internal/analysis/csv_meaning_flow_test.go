@@ -158,11 +158,11 @@ func checkMeaningReaders(t *testing.T, d TableDraft, items []TableReviewItem, r 
 	leaves := previewObject(control.Basis)["plan"].(csvObject)["leaves"].([]any)
 	for n, col := range rev.MeaningOffers.Columns {
 		leaf := leaves[n].(csvObject)
-		if leaf["reader"] != integerReader && leaf["reader"] != dateReader {
+		if !b.Pin.typedReader(leaf["reader"]) {
 			continue
 		}
 		opt := col.Options[0]
-		if len(opt.Evidence) != 3 || previewObject(opt.Evidence[0])["id"] != readerMarker {
+		if len(opt.Evidence) != 3 || previewObject(opt.Evidence[0])["id"] != readerMarker || previewObject(opt.Evidence[0])["ref"] != b.Pin.TypedColumns.Contract {
 			t.Fatal("typed evidence incomplete")
 		}
 		if Digest(previewObject(opt.Leaf)) != Digest(leaf) {

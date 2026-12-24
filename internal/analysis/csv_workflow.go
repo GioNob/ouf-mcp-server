@@ -267,7 +267,7 @@ func hasReaderProofs(raw json.RawMessage) bool {
 		return false
 	}
 	for _, e := range basis.Evidence {
-		if e.ID == "csv-typed-v1" && e.Ref == "ouf.csv-reader-proofs.v1" {
+		if e.ID == readerMarker && csvReaders[e.Ref] != nil {
 			return true
 		}
 	}

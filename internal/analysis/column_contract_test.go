@@ -89,7 +89,7 @@ func TestColumnMeaningReaderCounts(t *testing.T) {
 		if n == 2 {
 			proof.Integer.LeadingZeroCount = 1
 		}
-		counts := columnCounts(proof)
+		counts := columnCounts(csvReaders[readerContract], proof)
 		counts["ordinal"], counts["nullCount"], counts["columnHash"] = n, 0, "sha256:"+Digest(n)
 		cols = append(cols, counts)
 		s.items[n].Search.Intent = "titolo"

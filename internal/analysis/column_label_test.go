@@ -15,7 +15,7 @@ func TestColumnLabels(t *testing.T) {
 		"urn:test:p": false, "Vedi https://example.invalid/p": false, "(URN:test:p)": false, "PROPERTY_LABEL": false, "a\nb": false, " ": false,
 	} {
 		h.Label = label
-		if h.valid(3) != want {
+		if h.valid(3, csvReaders[readerContract]) != want {
 			t.Error(label)
 		}
 	}
