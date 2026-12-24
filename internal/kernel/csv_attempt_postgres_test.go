@@ -57,6 +57,7 @@ func checkPublishedDataPostgres(t *testing.T, ctx context.Context, i orchestrati
 	i, id, _ := seedCSVPractice(t, ctx, i, pg, sum, store.draft, store.preview)
 	head := *store.head
 	head.CommandKey = uuid.NewString()
+	head.Outcome = &analysis.CSVOutcome{Unreadable: 2}
 	if _, err := pg.Pool().Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) values($1,$2,$3,$4)`, id, head.Revision, head.CommandKey, head); err != nil {
 		t.Fatal(err)
 	}
@@ -108,8 +109,8 @@ func checkPublishedDataPostgres(t *testing.T, ctx context.Context, i orchestrati
 		})
 		c := analysis.Coordinator{Service: &service, Store: db, Manifest: current}
 		for _, expected := range []bool{true, false} {
-			url, _, linked := c.CSVPublishedSummary(ctx, user, p.PracticeRef, p.SourceID, head.PublicationRef, head.CanonicalType)
-			if linked != expected || (url == link) != expected {
+			url, _, linked, outcome := c.CSVPublishedSummary(ctx, user, p.PracticeRef, p.SourceID, head.PublicationRef, head.CanonicalType)
+			if linked != expected || (url == link) != expected || outcome == nil || *outcome != *head.Outcome {
 				t.Fatal("stale publication projection")
 			}
 			version++

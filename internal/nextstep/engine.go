@@ -417,7 +417,7 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 				msg := "In «I tuoi dati pubblicati» trovi le righe e gli elementi collegati che puoi vedere. "
 				switch count {
 				case 0:
-					msg += "Non ci sono collegamenti pubblici. Per rendere pubblici quelli riservati, avvia una nuova pubblicazione e sceglili nella scheda di approvazione."
+					msg += "Non ci sono collegamenti pubblici." + csvLinksAdvice
 				case 1:
 					msg += "C’è un collegamento pubblico."
 				default:

@@ -373,6 +373,10 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	}
 	r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, reply.ChallengeRenewable
 	r.PublicationRef, r.CanonicalType, r.ReviewURL = reply.PublicationRef, reply.CanonicalType, ""
+	r.Outcome = nil
+	if r.State == "VISIBLE" {
+		r.Outcome = csvOutcome(result.Body)
+	}
 	if reply.Revision != r.Revision || r.HasProposals() && reply.BasisHash != r.BasisHash {
 		r.CodelistSummaries, r.UnrecognizedColumns = nil, nil
 		r.Basis = nil // The card opened other columns after the saved read.
@@ -462,29 +466,30 @@ func (c Coordinator) CSVLoaded(ctx context.Context, i orchestration.Identity, pr
 }
 
 func (c Coordinator) CSVPublishedDataURL(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) string {
-	link, _, _ := c.CSVPublishedSummary(ctx, i, practice, source, publication, canonical)
+	link, _, _, _ := c.CSVPublishedSummary(ctx, i, practice, source, publication, canonical)
 	return link
 }
 
 // CSVPublishedSummary reads the private projection only for a verified UDP
-// receipt. The optional URL never enters a revision or a tool argument.
-func (c Coordinator) CSVPublishedSummary(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) (string, *int, bool) {
+// receipt. The optional URL never enters a revision or a tool argument. The
+// counts of the load are known even when that projection does not answer.
+func (c Coordinator) CSVPublishedSummary(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) (string, *int, bool, *CSVOutcome) {
 	var start BatchStart
 	r, err := c.csvLoaded(ctx, i, practice, source, publication, canonical, &start)
 	if err != nil {
-		return "", nil, false
+		return "", nil, false, nil
 	}
 	sum, err := c.Manifest.Checksum()
 	if err != nil {
-		return "", nil, false
+		return "", nil, false, r.Outcome
 	}
 	epoch, err := c.Epoch(ctx, i, start.Profile.UnitRef)
 	if err != nil {
-		return "", nil, false
+		return "", nil, false, r.Outcome
 	}
 	result, err := c.csvRowRead(ctx, i, sum, epoch, start)
 	if err != nil || result.Replay {
-		return "", nil, false
+		return "", nil, false, r.Outcome
 	}
 	var reply struct {
 		AnalysisID, PracticeRef, State, PublicationRef, CanonicalType string
@@ -495,17 +500,17 @@ func (c Coordinator) CSVPublishedSummary(ctx context.Context, i orchestration.Id
 		// ROW_MODEL keeps the verification state; Onboarding adds the link only once the publication is visible.
 		reply.State != "PASS" || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) ||
 		reply.PublicationRef != "" && reply.PublicationRef != publication || reply.CanonicalType != "" && reply.CanonicalType != canonical {
-		return "", nil, false
+		return "", nil, false, r.Outcome
 	}
 	var link string
 	_ = json.Unmarshal(reply.PublishedDataURL, &link)
 	if reply.Version != r.OwnerVersion {
 		if manifest.CSVPublicLinksEnabled() {
-			return "", nil, false
+			return "", nil, false, r.Outcome
 		}
-		return link, nil, false
+		return link, nil, false, r.Outcome
 	}
-	return link, r.publicColumns(), manifest.CSVPublicLinksEnabled() && r.HasLinked()
+	return link, r.publicColumns(), manifest.CSVPublicLinksEnabled() && r.HasLinked(), r.Outcome
 }
 
 func (c Coordinator) csvRowRead(ctx context.Context, i orchestration.Identity, sum, epoch string, s BatchStart) (orchestration.Result, error) {
@@ -1573,6 +1578,9 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 				return ErrProfile
 			}
 			r.PublicationRef, r.CanonicalType = reply.PublicationRef, reply.CanonicalType
+		}
+		if reply.State == "VISIBLE" {
+			r.Outcome = csvOutcome(body)
 		}
 		r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, false
 		return nil

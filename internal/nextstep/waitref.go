@@ -169,15 +169,16 @@ func validReviewURL(link string) bool {
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
 }
 
+// publishedDataLink accepts only the page of this practice on our THS.
+func publishedDataLink(practice, link string) bool {
+	origin := analysis.TableReviewOrigin()
+	return origin != "" && analysis.CanonicalUUID(practice) && validReviewURL(link) && link == origin+"/trusted-human/published-data/?practice="+practice
+}
+
 // DONE has no dedicated data link. Keep the entire owner URL or omit it.
 func AddPublishedDataLink(next Object, practice, link string) {
 	message, ok := next["userMessage"].(string)
-	if !ok || next["action"] != "DONE" || next["reasonCode"] != "READ_VERIFIED" ||
-		!analysis.CanonicalUUID(practice) || !validReviewURL(link) {
-		return
-	}
-	origin := analysis.TableReviewOrigin()
-	if origin == "" || link != origin+"/trusted-human/published-data/?practice="+practice {
+	if !ok || next["action"] != "DONE" || next["reasonCode"] != "READ_VERIFIED" && next["reasonCode"] != "CSV_VISIBLE" || !publishedDataLink(practice, link) {
 		return
 	}
 	if shown := message + " Puoi vedere i dati qui: " + link; utf8.RuneCountInString(shown) <= 400 {

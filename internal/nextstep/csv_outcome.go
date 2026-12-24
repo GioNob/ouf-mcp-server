@@ -1,0 +1,90 @@
+package nextstep
+
+import (
+	"fmt"
+	"maps"
+	"strings"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+)
+
+const csvLinksAdvice = " Per rendere pubblici quelli riservati, avvia una nuova pubblicazione e sceglili nella scheda di approvazione."
+
+// csvOutcomeMessage tells only what is missing from the published data.
+func csvOutcomeMessage(o *analysis.CSVOutcome) string {
+	if o == nil {
+		return ""
+	}
+	var msg strings.Builder
+	for _, part := range []struct {
+		label string
+		count int64
+	}{{"Righe escluse", o.Excluded}, {"Celle illeggibili lasciate vuote", o.Unreadable}, {"Codici in attesa di conferma", o.Pending}} {
+		if part.count > 0 {
+			fmt.Fprintf(&msg, " %s: %d.", part.label, part.count)
+		}
+	}
+	return msg.String()
+}
+
+// AddCSVOutcome completes the message on a finished load. The general advice
+// on links gives way to the counts, so that the link to the data still fits.
+func AddCSVOutcome(next Object, o *analysis.CSVOutcome) {
+	message, ok := next["userMessage"].(string)
+	told := csvOutcomeMessage(o)
+	if !ok || told == "" || next["action"] != "DONE" {
+		return
+	}
+	next["userMessage"] = strings.Replace(message, csvLinksAdvice, "", 1) + told
+}
+
+// CSVPracticeNext replaces the step of the generic policy when the owner
+// declares how the CSV practice ended, or that its card is waiting. The policy
+// would look for an acquisition that a CSV does not have, or close a wait.
+func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeState, next Object) Object {
+	id, _ := input["analysisId"].(string)
+	if analysis.ValidateID(id) != nil {
+		id = ""
+	}
+	practice, _ := obs["onboardingVersionId"].(string)
+	switch {
+	case state.Published:
+		if !publishedDataLink(practice, state.Link) {
+			return next
+		}
+		done := apiDone("CSV_VISIBLE", "Il caricamento è concluso e i dati sono pubblicati.", "SUCCEEDED")
+		AddCSVOutcome(done, state.Outcome)
+		AddPublishedDataLink(done, practice, state.Link)
+		return done
+	case state.Stop != "":
+		return e.csvOwnerStop(id, state.Stop)
+	case state.Recheck:
+		const tool = "source.onboarding.read"
+		args := Object{"sourceId": obs["sourceId"], "onboardingVersionId": practice}
+		if id != "" {
+			args["analysisId"] = id
+		}
+		if e.Valid == nil || !e.Valid(tool, args) {
+			return next
+		}
+		const message = "La verifica dei termini è in attesa. Aggiorna la scheda nella THS quando il registro risponde."
+		card := maps.Clone(obs)
+		var wait Object
+		end, err := time.Parse(time.RFC3339Nano, fmt.Sprint(obs["expiresAt"]))
+		if err == nil && e.clock().Before(end) && e.Issue != nil && validReviewURL(state.Link) {
+			card["reviewUrl"] = state.Link
+			wait = e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: "DEPENDENCY_RECHECK", Decision: "RECHECK", Actor: "HUMAN_THS", Tool: tool}, args, card)
+		} else {
+			// The card expired, but its check is still open at the owner.
+			delete(card, "expiresAt")
+			wait = e.ownerPoll(CSVProgress, tool, args, card, []string{"ACTIVE", "REVOKED", "SUPERSEDED"})
+		}
+		if wait["action"] != "BLOCKED" {
+			setWaitMessage(wait, message)
+		}
+		return wait
+	}
+	return next
+}

@@ -110,8 +110,9 @@ type CSVRevision struct {
 	StoppedReasons                []string     `json:",omitempty"`
 	Correction                    *CSVRevision `json:",omitempty"`
 	PublicationRef, CanonicalType string
-	PreviousPin                   *CSVPin `json:",omitempty"`
-	ReplacementPin                *CSVPin `json:"-"`
+	Outcome                       *CSVOutcome `json:",omitempty"` // Counts of the finished load. An older checkpoint has none.
+	PreviousPin                   *CSVPin     `json:",omitempty"`
+	ReplacementPin                *CSVPin     `json:"-"`
 	// Links are obtained from a fresh owner read, never from a saved challenge.
 	ReviewURL                                         string    `json:"-"`
 	ReviewEnd                                         time.Time `json:"-"`

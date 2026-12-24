@@ -549,6 +549,7 @@ var chatRuleCodes = map[string]struct{}{
 	"CSV_TERM_PROOF_REQUIRED":                     {},
 	"CSV_TERM_UNVERIFIABLE":                       {},
 	"CSV_VETO_CONFIRMED":                          {},
+	"CSV_VISIBLE":                                 {},
 	"CSV_VOCABULARY":                              {},
 	"CSV_VOCABULARY_UNVERIFIED":                   {},
 	"DATA_LABEL_REQUIRED":                         {},

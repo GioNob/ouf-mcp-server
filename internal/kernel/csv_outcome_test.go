@@ -1,0 +1,234 @@
+package kernel
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+)
+
+func csvOutcomeSettings(t *testing.T, more ...string) {
+	for _, k := range append(more, manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, analysis.FileUnitBatchSetting) {
+		t.Setenv(k, "true")
+	}
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+}
+
+// Whoever loads a file is told, with the last message, what is missing from
+// the published data. An owner that sends no counts changes nothing.
+func TestCSVOutcomeReachesTheChat(t *testing.T) {
+	const loaded = "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere 300 elementi. Le colonne pubbliche sono 2."
+	for name, tc := range map[string]struct {
+		owner nextstep.Object
+		want  string
+	}{
+		"older owner": {nil, ""},
+		"clean":       {nextstep.Object{"represented": 300, "excluded": 0, "anomalies": 0, "blocks": 0, "unreadable": 0, "pendingSummary": nextstep.Object{"codes": 0, "occurrences": 0}}, ""},
+		"anomalies":   {nextstep.Object{"represented": 300, "excluded": 0, "anomalies": 7}, ""},
+		"unreadable":  {nextstep.Object{"represented": 300, "excluded": 0, "anomalies": 2, "unreadable": 2}, " Celle illeggibili lasciate vuote: 2."},
+		"all":         {nextstep.Object{"represented": 300, "excluded": 3, "unreadable": 2, "pendingSummary": nextstep.Object{"codes": 12, "occurrences": 40}}, " Righe escluse: 3. Celle illeggibili lasciate vuote: 2. Codici in attesa di conferma: 12."},
+		"malformed":   {nextstep.Object{"excluded": "RSSMRA80A01H501U", "unreadable": -1, "pendingSummary": []any{"RSSMRA80A01H501U"}}, ""},
+	} {
+		for _, links := range []bool{false, true} {
+			t.Run(name+map[bool]string{true: "/links"}[links], func(t *testing.T) {
+				csvOutcomeSettings(t)
+				if links {
+					t.Setenv(manifest.CSVPublicLinksSetting, "true")
+				}
+				synctest.Test(t, func(t *testing.T) {
+					const rows, related = "urban.object.search", "urban.object.related_search"
+					table := newJourney(t, "tutti", 1)
+					store, pin := table.store, table.store.start.CSV.Pin
+					basis := "sha256:" + analysis.Digest("basis")
+					store.head = &analysis.CSVRevision{State: "RUNNING", Delivery: analysis.CSVReceived, Receipt: unitAsset, Revision: 1, OwnerVersion: 2, BasisHash: basis, Started: time.Now(), Reading: &analysis.CSVReading{},
+						Basis: json.RawMessage(`{"plan":{"nodes":[{}],"leaves":[{"action":"INCLUDE","dataAccessLabel":"OPEN"},{"action":"INCLUDE","dataAccessLabel":"OPEN"},{"action":"INCLUDE","dataAccessLabel":"RESTRICTED"}]}}`)}
+					link := "https://review.invalid/trusted-human/published-data/?practice=" + pin.PracticeRef
+					practice := practiceReply(table, basis, "VISIBLE", 1)
+					practice["message"] = "RSSMRA80A01H501U"
+					for k, v := range tc.owner {
+						practice[k] = v
+					}
+					busy, denied := true, false
+					table.svc.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+						switch {
+						case r.CapabilityID == rows && denied:
+							return orchestration.GatewayResponse{Status: 404, Problem: &orchestration.Problem{Status: 404, Code: "PRIVATE"}}, nil
+						case r.CapabilityID == rows && busy:
+							busy = false
+							return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: "OWNER_UNAVAILABLE", RetryAfter: "8"}}, nil
+						case r.CapabilityID == rows:
+							return batchDecisionOwnerReply(nextstep.Object{"publicationRef": practice["publicationRef"], "lotId": uuid.NewString(), "sequenceNo": 1, "visibleHash": "sha256:" + strings.Repeat("f", 64), "count": 300, "state": "VISIBLE"})
+						case r.CapabilityID == related:
+							return batchDecisionOwnerReply(nextstep.Object{"unit": "LINKS", "count": 0})
+						case r.RowOperation == orchestration.RowRead:
+							return batchDecisionOwnerReply(nextstep.Object{"analysisId": store.start.ID, "practiceRef": pin.PracticeRef, "state": "PASS", "version": 3, "publishedDataUrl": link, "next": table.owner.done})
+						case r.CapabilityID == "ouf.managed-source.onboarding.read":
+							return batchDecisionOwnerReply(practice)
+						}
+						t.Fatal("unexpected work", r.CapabilityID)
+						return orchestration.GatewayResponse{}, nil
+					})
+					table.scopes = append(table.scopes, rows, related, "ouf.wait")
+					session := table.connect(t)
+					defer session.Close()
+					follow := func() nextstep.Object {
+						time.Sleep(2 * time.Minute) // A new admission window.
+						next := nextstep.Object{"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": table.id, "view": "ROW_MODEL"}}
+						for range 8 {
+							res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: next["tool"].(string), Arguments: next["arguments"]})
+							if err != nil {
+								t.Fatal(err)
+							}
+							if raw, _ := json.Marshal(res); strings.Contains(string(raw), "RSSMRA") {
+								t.Fatal("owner text in the chat")
+							}
+							next = checkStep(t, res)
+							if next["action"] == "DONE" || next["action"] == "BLOCKED" {
+								return next
+							}
+						}
+						t.Fatal("no end", next)
+						return nil
+					}
+					// The first round goes through ouf.wait, the second reads the saved state.
+					for range 2 {
+						next := follow()
+						msg := next["userMessage"].(string)
+						if next["action"] != "DONE" || utf8.RuneCountInString(msg) > 400 || !strings.HasSuffix(msg, " Puoi vedere i dati qui: "+link) {
+							t.Fatal(next)
+						}
+						if msg = strings.TrimSuffix(msg, " Puoi vedere i dati qui: "+link); !links && msg != loaded+tc.want {
+							t.Fatalf("got %q", msg)
+						}
+						if !strings.HasSuffix(msg, tc.want) || tc.want == "" && (strings.Contains(msg, "illeggibili") || strings.Contains(msg, "escluse")) {
+							t.Fatalf("got %q", msg)
+						}
+					}
+					// After a permission change the practice is read again, with its counts.
+					epoch, outcome := store.start.Epoch, store.head.Outcome
+					store.head.Outcome, store.start.Epoch = nil, strings.Repeat("e", 64)
+					time.Sleep(2 * time.Minute)
+					res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: rows, Arguments: nextstep.Object{"sourceId": pin.SourceID, "practiceRef": pin.PracticeRef, "publicationRef": practice["publicationRef"], "canonicalType": practice["canonicalType"], "limit": 1}})
+					if err != nil || !strings.Contains(checkStep(t, res)["userMessage"].(string), tc.want+" Puoi vedere") {
+						t.Fatal(err, ownerObject(res))
+					}
+					store.start.Epoch, store.head.Outcome = epoch, outcome
+					// Data that the person cannot read are still loaded with the same outcome.
+					denied = true
+					next := follow()
+					if msg := next["userMessage"].(string); next["reasonCode"] != "CSV_DATA_RESERVED" || !strings.Contains(msg, tc.want) || strings.Contains(msg, "illeggibili") != strings.Contains(tc.want, "illeggibili") || utf8.RuneCountInString(msg) > 400 {
+						t.Fatal(next)
+					}
+				})
+			})
+		}
+	}
+}
+
+// A direct read of the practice says how it ended, or that it is waiting.
+func TestCSVPracticeStateReachesTheChat(t *testing.T) {
+	stop := func(code, message string) nextstep.Object {
+		return nextstep.Object{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "OPERATOR", "alternatives": []any{}, "reasonCode": code, "userMessage": message}
+	}
+	const canary = " RSSMRA80A01H501U"
+	const revoked = "Caricamento fermato: l’autorizzazione è stata revocata o la fonte è stata disattivata."
+	const vocabulary = "Caricamento fermato: dopo la tua approvazione il vocabolario condiviso è cambiato."
+	const duplicate = "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida."
+	for name, tc := range map[string]struct {
+		state, workflow, reason, allowed string
+		more                             nextstep.Object
+		action, code, text               string
+	}{
+		"published":        {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"publishedDataUrl": "", "excluded": 1, "unreadable": 2}, "DONE", "CSV_VISIBLE", "Righe escluse: 1. Celle illeggibili lasciate vuote: 2. Puoi vedere i dati qui: https://review.invalid/trusted-human/published-data/?practice="},
+		"foreign link":     {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"publishedDataUrl": "https://other.invalid/"}, "CALL_TOOL", "SOURCE_ACTIVE", ""},
+		"no link":          {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nil, "CALL_TOOL", "SOURCE_ACTIVE", ""},
+		"vocabulary":       {"BLOCKED", "APPROVED", "READINESS_BLOCKED", "NONE", nextstep.Object{"message": vocabulary + canary, "next": stop("CSV_BLOCKED", vocabulary)}, "BLOCKED", "CSV_VOCABULARY", "vocabolario"},
+		"receipt":          {"HELD", "APPROVED", "READINESS_BLOCKED", "NONE", nextstep.Object{"message": "Le misure." + canary, "next": stop("CSV_OUTCOME_COVERAGE", "Le misure.")}, "BLOCKED", "CSV_OUTCOME_COVERAGE", "Ingestion"},
+		"unnamed":          {"BLOCKED", "APPROVED", "READINESS_BLOCKED", "NONE", nextstep.Object{"message": canary, "next": stop("CSV_SOMETHING_NEW", canary)}, "BLOCKED", "CSV_BLOCKED", "responsabile della fonte"},
+		"superseded":       {"HELD", "SUPERSEDED", "PUBLICATION_SUPERSEDED", "NONE", nextstep.Object{"next": stop("CSV_SUPERSEDED", "Questa pratica è stata sostituita.")}, "BLOCKED", "CSV_SUPERSEDED", "più recente"},
+		"duplicate":        {"BLOCKED", "SUPERSEDED", "PUBLICATION_SUPERSEDED", "NONE", nextstep.Object{"message": duplicate, "next": stop("CSV_BLOCKED", duplicate)}, "BLOCKED", "CSV_DUPLICATE", "già pubblicati"},
+		"revoked":          {"HELD", "REVOKED", "PUBLICATION_REVOKED", "NONE", nextstep.Object{"message": revoked + canary, "next": stop("CSV_REVOKED", revoked)}, "BLOCKED", "CSV_REVOKED", "revocata"},
+		"terms waiting":    {"IN_REVIEW", "IN_REVIEW", "DEPENDENCY_RECHECK_REQUIRED", "HUMAN_RECHECK READ_AGAIN", nextstep.Object{"humanReviewPending": false, "expiresAt": time.Hour, "termVerificationWaiting": true}, "WAIT_FOR_HUMAN", "DEPENDENCY_RECHECK", "https://review.invalid/card"},
+		"terms, no card":   {"IN_REVIEW", "IN_REVIEW", "DEPENDENCY_RECHECK_REQUIRED", "HUMAN_RECHECK READ_AGAIN", nextstep.Object{"humanReviewPending": false, "expiresAt": -time.Hour, "termVerificationWaiting": true}, "POLL", "ANALYSIS_RUNNING", "THS"},
+		"older owner held": {"HELD", "", "", "", nextstep.Object{"message": revoked, "next": stop("CSV_REVOKED", revoked)}, "BLOCKED", "OWNER_STATE_UNKNOWN", ""},
+	} {
+		for _, setting := range []string{"false", "true"} {
+			t.Run(name+"/"+setting, func(t *testing.T) {
+				csvOutcomeSettings(t)
+				t.Setenv(manifest.CodelistSetting, setting)
+				synctest.Test(t, func(t *testing.T) {
+					table := newJourney(t, "tutti", 1)
+					pin := table.store.start.CSV.Pin
+					body := practiceReply(table, "sha256:"+analysis.Digest("basis"), tc.state, 1)
+					for _, k := range []string{"reviewUrl", "expiresAt", "challengeStatus", "humanReviewPending"} {
+						delete(body, k)
+					}
+					if tc.workflow != "" {
+						body["workflowState"], body["reasonCode"], body["allowedActions"] = tc.workflow, tc.reason, strings.Fields(tc.allowed)
+					}
+					for k, v := range tc.more {
+						if end, ok := v.(time.Duration); ok {
+							v = time.Now().Add(end).UTC().Format(time.RFC3339)
+							if end > 0 {
+								body["next"] = nextstep.Object{"contract": "ouf.next-step.v1", "action": "WAIT_FOR_HUMAN", "reasonCode": "CSV_REVIEW_TERMS_WAITING", "userMessage": "Attesa.", "deadline": v, "tool": "ouf.wait",
+									"arguments": nextstep.Object{"view": "OPEN", "practiceRef": pin.PracticeRef}, "human": nextstep.Object{"reviewUrl": "https://review.invalid/card", "expiresAt": v, "decisionKind": "RECHECK"}}
+							}
+						}
+						if k == "publishedDataUrl" && v == "" {
+							v = "https://review.invalid/trusted-human/published-data/?practice=" + pin.PracticeRef
+						}
+						body[k] = v
+					}
+					table.svc.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+						if r.CapabilityID != "ouf.managed-source.onboarding.read" {
+							t.Fatal("unexpected work", r.CapabilityID)
+						}
+						return batchDecisionOwnerReply(body)
+					})
+					table.scopes = append(table.scopes, "ouf.wait")
+					session := table.connect(t)
+					defer session.Close()
+					read := func(tool string, args any) nextstep.Object {
+						t.Helper()
+						res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+						if err != nil || res.IsError {
+							t.Fatal(err, ownerObject(res))
+						}
+						return checkStep(t, res)
+					}
+					args := nextstep.Object{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef}
+					next := read("source.onboarding.read", args)
+					msg, _ := next["userMessage"].(string)
+					if next["action"] != tc.action || next["reasonCode"] != tc.code || !strings.Contains(msg, tc.text) || strings.Contains(msg, "RSSMRA") || utf8.RuneCountInString(msg) > 400 {
+						t.Fatal(next)
+					}
+					if tc.reason != "DEPENDENCY_RECHECK_REQUIRED" {
+						return
+					}
+					// Nothing changes: the same wait goes on. Then the terms are verified.
+					if next = read("ouf.wait", next["arguments"]); next["action"] != tc.action {
+						t.Fatal("wait closed", next)
+					}
+					body["allowedActions"], body["reasonCode"], body["humanReviewPending"] = []string{"WAIT_HUMAN_REVIEW", "READ_AGAIN"}, "HUMAN_DECISION_PENDING", true
+					body["reviewUrl"], body["expiresAt"], body["challengeStatus"] = "https://review.invalid/card", time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "CREATED"
+					for range 4 {
+						if next = read("ouf.wait", next["arguments"]); next["reasonCode"] == "SOURCE_REVIEW" {
+							return
+						}
+					}
+					t.Fatal("not resumed", next)
+				})
+			})
+		}
+	}
+}

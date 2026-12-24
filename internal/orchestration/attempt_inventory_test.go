@@ -762,6 +762,9 @@ var reviewedConsumers = map[string]string{
 	// Moved from decorateResult: one next for direct calls and resumed reads.
 	"kernel.workflowServer.resultNext": `CSVLoaded`,
 
+	// End or wait of a practice read directly | TestCSVPracticeStateReachesTheChat
+	"nextstep.Engine.CSVPracticeNext": `Decision Issue`,
+
 	// Signed batch and table continuations | TestBatchStatusWaitFitsEveryConfiguredWindow
 	"nextstep.Engine.BatchStatusNext":  `"notBefore"`,
 	"nextstep.Engine.TableReadWait":    `"notBefore" Action Decision Due Observation Observed Reason`,

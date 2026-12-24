@@ -86,6 +86,9 @@ func init() {
 		_, next := e.CSVNext("analysis", analysis.CSVPin{}, analysis.CSVRevision{State: "RUNNING"}, e.clock().Add(time.Hour))
 		return next
 	}})
+	registerOwnerProducer(Engine.CSVPracticeNext, ownerProducerCase{target: "source.onboarding.read", poll: true, run: func(e Engine) Object {
+		return e.CSVPracticeNext(Object{}, Object{"sourceId": "source", "onboardingVersionId": "practice", "expiresAt": "2020-01-01T00:00:00Z"}, analysis.CSVPracticeState{Recheck: true}, nil)
+	}})
 	registerOwnerProducer(Engine.CSVAssetPage, ownerProducerCase{target: "source.file.preview", run: func(e Engine) Object { return e.CSVAssetPage("asset") }})
 	registerOwnerProducer(Engine.CSVReview, ownerProducerCase{target: "source.onboarding.review.prepare", run: func(e Engine) Object {
 		e.CommandKey = func(string, Object, Object, Object) string { return "key" }

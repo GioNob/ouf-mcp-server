@@ -1263,8 +1263,8 @@ func CSVSentStop(state string) Object {
 // CSVReserved ends a search on a finished load that the person cannot read.
 // The card opens columns only before the confirmation. Afterwards the only way
 // is a permission, which a person grants in the THS.
-func CSVReserved(all bool) Object {
-	msg := "Il caricamento è terminato. "
+func CSVReserved(all bool, outcome *analysis.CSVOutcome) Object {
+	msg := "Il caricamento è terminato." + csvOutcomeMessage(outcome) + " "
 	if all {
 		msg += "Tutte le colonne sono rimaste riservate, quindi con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
 	} else {

@@ -602,6 +602,11 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 // resultNext uses a private owner observation. Wait readers may share result
 // through singleflight, so only the direct caller consumes its metadata.
 func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine, c manifest.Capability, args, obs nextstep.Object, result *mcp.CallToolResult, batch bool) (nextstep.Object, nextstep.Object, bool) {
+	var practiceState analysis.CSVPracticeState
+	if manifest.RowModelV2Enabled() && c.ToolName == "source.onboarding.read" && !result.IsError {
+		raw, _ := json.Marshal(obs)
+		practiceState = analysis.ReadCSVPracticeState(raw)
+	}
 	if manifest.CodelistEnabled() {
 		projectChatPage(obs, freshTableDetail(result))
 	}
@@ -660,7 +665,7 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 			publication, _ := args["publicationRef"].(string)
 			canonical, _ := args["canonicalType"].(string)
 			if verified {
-				link, count, linked := coordinator.CSVPublishedSummary(ctx, i.Identity, practice, source, publication, canonical)
+				link, count, linked, outcome := coordinator.CSVPublishedSummary(ctx, i.Identity, practice, source, publication, canonical)
 				if count != nil && !links {
 					msg := next["userMessage"].(string)
 					switch *count {
@@ -673,13 +678,17 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 					}
 					next["userMessage"] = msg
 				}
+				nextstep.AddCSVOutcome(next, outcome)
 				nextstep.AddPublishedDataLink(next, practice, link)
 				if linked && rows {
 					next = engine.CSVLinkCount(args, next)
 				}
 			} else if rev, err := coordinator.CSVLoaded(ctx, i.Identity, practice, source, publication, canonical); err == nil {
-				next = nextstep.CSVReserved(rev.AllReserved())
+				next = nextstep.CSVReserved(rev.AllReserved(), rev.Outcome)
 			}
+		}
+		if csvRead {
+			next = engine.CSVPracticeNext(args, obs, practiceState, next)
 		}
 		if !result.IsError && !batch {
 			next = s.publishedNext(ctx, c.ToolName, args, obs, next)
