@@ -53,7 +53,8 @@ func registerCodelistDoubts(server *workflowServer, c manifest.Capability, servi
 		})
 }
 
-// Closed projection. An owner that added a value could not reach the chat.
+// Closed projection. An owner that added a value could not reach the chat. The names say what each field counts:
+// chatProjection removes "values" and "columns" wherever they appear, because elsewhere they hold cells.
 func projectDoubts(raw nextstep.Object, notice bool) nextstep.Object {
 	due, ok := raw["notice"].(bool)
 	if raw["contract"] != doubtsContract || !ok || due && !notice {
@@ -69,16 +70,16 @@ func projectDoubts(raw nextstep.Object, notice bool) nextstep.Object {
 	columns := make([]any, 0, len(rows))
 	for _, row := range rows {
 		column, _ := row.(nextstep.Object)
-		out := unitFields(column, "source column values rows")
-		if !safeOwnerInteger(out["values"]) || !safeOwnerInteger(out["rows"]) {
+		if !safeOwnerInteger(column["values"]) || !safeOwnerInteger(column["rows"]) {
 			return nil
 		}
-		for _, field := range []string{"source", "column"} {
-			if !safeSchemaText(out[field], 512) {
-				delete(out, field)
+		out := nextstep.Object{"valueCount": column["values"], "rowCount": column["rows"]}
+		for from, to := range map[string]string{"source": "sourceId", "column": "columnTitle"} {
+			if safeSchemaText(column[from], 512) {
+				out[to] = column[from]
 			}
 		}
 		columns = append(columns, out)
 	}
-	return nextstep.Object{"notice": due, "values": raw["values"], "rows": raw["rows"], "columns": columns}
+	return nextstep.Object{"notice": due, "valueCount": raw["values"], "rowCount": raw["rows"], "doubts": columns}
 }

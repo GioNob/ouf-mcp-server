@@ -10,7 +10,7 @@ import (
 // The observation is already projected: only counts and column titles.
 func doubtsNext(input, obs Object) Object {
 	notice := input["view"] == "NOTICE"
-	values, rows := doubtCount(obs["values"]), doubtCount(obs["rows"])
+	values, rows := doubtCount(obs["valueCount"]), doubtCount(obs["rowCount"])
 	if notice && obs["notice"] != true || values == 0 {
 		message := "Non ci sono valori dubbi da decidere."
 		if notice {

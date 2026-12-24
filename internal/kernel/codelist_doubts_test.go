@@ -26,6 +26,10 @@ type doubtsFixture struct {
 func doubtsSession(t *testing.T, f *doubtsFixture, scope string) *mcp.ClientSession {
 	t.Helper()
 	t.Setenv(manifest.CodelistDoubtsSetting, "true")
+	// Doubts only exist with the official lists on: their chat filter must let the counts through.
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CodelistV3Setting, "true")
 	now := time.Now().UTC()
 	cache := authorization.NewCache(&ingestionBundleSource{authorization.ActivePolicyBundle{
 		BundleID: "doubts-test", BundleVersion: 1, ActivatedAt: now,
@@ -125,7 +129,7 @@ func TestDoubtsNoticeIsSilentUnlessDue(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			session := doubtsSession(t, &doubtsFixture{owner: owner}, doubtsScope)
 			body, next := callSchemaChangeTool(t, session, manifest.CodelistDoubtsTool, railObject{"view": "NOTICE"})
-			if next["action"] != "DONE" || next["reasonCode"] != "DOUBTS_NONE" || body["notice"] != false || body["values"] != nil {
+			if next["action"] != "DONE" || next["reasonCode"] != "DOUBTS_NONE" || body["notice"] != false || body["valueCount"] != nil {
 				t.Fatal("a notice that is not due must stay silent", body)
 			}
 		})
