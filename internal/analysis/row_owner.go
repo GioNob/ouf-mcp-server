@@ -1,0 +1,224 @@
+package analysis
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
+)
+
+// Private owner calls still pass through the normal authorization, admission,
+// command intent and bounded read recovery paths. No owner I/O under SQL locks.
+func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, start BatchStart, op orchestration.RowOperation, args map[string]any, key string) (orchestration.Result, error) {
+	var zero orchestration.Result
+	tool, class, limit := "source.api.prepare", "COMMAND", int64(65536)
+	var budget string
+	var intent *orchestration.SourceAPIIntent
+	if op == orchestration.RowRead {
+		tool, class, limit = "source.api.read", "READ", 1<<20
+		key, budget = uuid.NewString(), orchestration.ManagedSchemaBudgetProfile
+	} else {
+		intent = &orchestration.SourceAPIIntent{}
+	}
+	cap, ok := Find(c.Manifest, tool)
+	if !ok || cap.PublicationState != "ACTIVE" || cap.OperationClass != class || cap.Owner != "onboarding" ||
+		cap.CapabilityID != "ouf."+tool || cap.RequiredAuthorization != cap.CapabilityID ||
+		!slices.Contains(i.Scopes, cap.CapabilityID) || !manifest.RowModelEnabled() {
+		return zero, ErrScope
+	}
+	checksum, err := c.Manifest.Checksum()
+	if err != nil {
+		return zero, err
+	}
+	body, err := json.Marshal(args)
+	if err != nil || len(body) > 8192 {
+		return zero, ErrInvalid
+	}
+	if err = c.CheckEpoch(ctx, i, start.Epoch, start.Profile.UnitRef); err != nil {
+		return zero, err
+	}
+	if err = VerifyTableMandate(ctx, start); err != nil {
+		return zero, err
+	}
+	r, err := c.Service.Call(ctx, orchestration.Invocation{
+		RowOperation: op, RowProjectRef: rowProjectRef, SourceAPIIntent: intent, BudgetProfile: budget, Identity: i, CapabilityID: cap.CapabilityID, Owner: cap.Owner, OperationClass: class,
+		GatewayBindingRef: cap.GatewayBindingRef, ManifestChecksum: checksum, Arguments: body, IdempotencyKey: key, CorrelationID: uuid.NewString(),
+		Window: orchestration.AdmissionWindow, Timeout: 10 * time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold,
+		Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: limit},
+		CheckDecision: func(d orchestration.AuthorizationDecision) error {
+			if decisionEpoch(d) != start.Epoch {
+				return ErrEpochChanged
+			}
+			return nil
+		},
+	})
+	if errors.Is(err, orchestration.ErrIdempotencyConflict) {
+		return zero, ErrKeyReuse
+	}
+	if err != nil {
+		return zero, err
+	}
+	if err = c.CheckEpoch(ctx, i, start.Epoch, start.Profile.UnitRef); err != nil {
+		return zero, err
+	}
+	if err = VerifyTableMandate(ctx, start); err != nil {
+		return zero, err
+	}
+	if r.Replay && (intent == nil || r.AttemptState != "SUCCEEDED") {
+		return zero, ErrUnavailable
+	}
+	if p := r.Problem; p != nil {
+		switch {
+		case p.Status == 401 || p.Status == 403:
+			return zero, ErrScope
+		case p.Code == "ONB_COMMAND_KEY_CONFLICT" || p.Code == "IDEMPOTENCY_KEY_REUSE":
+			return zero, ErrKeyReuse
+		case p.Status == 409:
+			return zero, ErrConflict
+		case intent != nil && orchestration.SourceAPITransient(p):
+			// Only typed, definitive owner refusals can get here. Ambiguous
+			// dispatches remain fenced by the original admission for reconciliation.
+			b := orchestration.SourceAPIReadBudget{Attempts: intent.Generation, Deadline: intent.Deadline}
+			b.Schedule(time.Now(), 10*time.Second, p, r.Body)
+			if !b.Exhausted {
+				if err := c.Service.Admission.(orchestration.SourceAPIIntents).AdvanceSourceAPI(ctx, i, key, intent.AdmissionKey, b.NotBefore); err != nil {
+					return zero, err
+				}
+			}
+			return zero, &b
+		}
+		return zero, ErrUnavailable
+	}
+	return r, nil
+}
+
+func (c Coordinator) projectRow(ctx context.Context, i orchestration.Identity, start BatchStart) (string, error) {
+	// Model UUID is immutable across attempts and doubles as the transport
+	// idempotency key. The four Arguments are the entire project contract.
+	r, err := c.rowCall(ctx, i, start, orchestration.RowProject, map[string]any{
+		"batchId": start.ID, "analysisId": start.Row.ModelID, "unitProfileRef": start.Profile.unitProfileRef(), "expectedVersion": 0,
+	}, start.Row.ModelID)
+	if err != nil {
+		return "", err
+	}
+	if r.Replay {
+		if r.ResultID == nil || *r.ResultID == uuid.Nil {
+			return "", ErrConflict
+		}
+		return r.ResultID.String(), nil
+	}
+	ref := rowProjectRef(r.Body)
+	if ref == nil {
+		return "", ErrProfile
+	}
+	return ref.String(), nil
+}
+
+// Use the same validation before ordinary reconciliation and after dispatch.
+// A malformed success must never become a valid reference on the next call.
+func rowProjectRef(raw []byte) *uuid.UUID {
+	var reply map[string]json.RawMessage
+	var practice string
+	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &reply) != nil || json.Unmarshal(reply["practiceRef"], &practice) != nil {
+		return nil
+	}
+	id, err := uuid.Parse(practice)
+	if err != nil || id == uuid.Nil || id.String() != practice {
+		return nil
+	}
+	return &id
+}
+
+func (c Coordinator) proposeRow(ctx context.Context, i orchestration.Identity, start BatchStart, a RowAction) error {
+	p := start.Row
+	_, err := c.rowCall(ctx, i, start, orchestration.RowPropose, map[string]any{
+		"batchId": start.ID, "analysisId": p.ModelID, "practiceRef": p.PracticeRef, "expectedVersion": p.ProposalVersion,
+		"expectedRevision": a.ExpectedRevision, "basisHash": a.BasisHash, "commandKey": a.CommandKey, "readingHash": a.ReadingHash, "reason": a.Reason,
+	}, a.CommandKey)
+	return err
+}
+
+type rowReadReply struct {
+	AnalysisID, State, PracticeRef string
+	Version                        int64
+	Next, Model                    json.RawMessage
+	EvidenceVerified               bool
+	VerifiedReceiptRef             string
+	VerifiedCatalog                RowCatalog
+	ReviewURL                      string
+	ReviewExpiresAt                time.Time
+}
+
+func (c Coordinator) readRow(ctx context.Context, i orchestration.Identity, start BatchStart) (*RowModel, RowProgress, error) {
+	p := *start.Row
+	r, err := c.rowCall(ctx, i, start, orchestration.RowRead, map[string]any{
+		"batchId": start.ID, "analysisId": p.ModelID, "practiceRef": p.PracticeRef, "unitProfileRef": start.Profile.unitProfileRef(),
+		"view": "ROW_MODEL", "contract": "ouf.row-model.v1",
+	}, "")
+	if err != nil {
+		return nil, p, err
+	}
+	var reply rowReadReply
+	if !ValidEvidenceJSON(r.Body) || json.Unmarshal(r.Body, &reply) != nil || reply.AnalysisID != start.ID ||
+		reply.PracticeRef != "" && reply.PracticeRef != p.PracticeRef || reply.Version < 1 || reply.Version < p.OwnerVersion ||
+		reply.State == "" || len(reply.Next) == 0 {
+		return nil, p, ErrProfile
+	}
+	p.ReviewURL, p.ReviewExpires = "", time.Time{}
+	p.OwnerVersion = reply.Version
+	switch reply.State {
+	case "PROJECTED", "CHANGES_REQUESTED", "INVALIDATED":
+		if reply.ReviewURL != "" || !reply.ReviewExpiresAt.IsZero() || reply.VerifiedReceiptRef != "" {
+			return nil, p, ErrProfile
+		}
+		// Retain the previous pins solely to verify the next change, never
+		// return old fields, owner instructions, a receipt or a review link.
+		p.Suspended = reply.State
+		return nil, p, nil
+	}
+	if !reply.EvidenceVerified || reply.VerifiedCatalog.Hash != p.CatalogHash {
+		return nil, p, ErrProfile
+	}
+	m, err := ParseRowModel(reply.Model, reply.VerifiedCatalog)
+	if err != nil || m.Source.Mode != "SCHEMA" || m.Source.UnitProfileRef != *start.Profile.unitProfileRef() || m.Tenant != i.TenantID || m.AnalysisID != p.ModelID {
+		return nil, p, ErrProfile
+	}
+	for _, l := range m.Plan.Leaves {
+		if (l.DataAccessLabel != "OPEN" && l.DataAccessLabel != "ANONYMOUS") || strings.TrimSpace(l.AccessReason) == "" {
+			return nil, p, ErrScope
+		}
+	}
+	if m.Revision != start.Row.Current.Revision && reply.Version == start.Row.OwnerVersion {
+		return nil, p, ErrConflict
+	}
+	if (reply.State == "ATTESA_LOTTO") != (m.Result.Status == "ATTESA_LOTTO") {
+		return nil, p, ErrConflict
+	}
+	if a := m.Result.Approval; a != nil {
+		if strings.TrimSpace(a.ReceiptRef) == "" || a.ReceiptRef != reply.VerifiedReceiptRef || reply.ReviewURL != "" || !reply.ReviewExpiresAt.IsZero() {
+			return nil, p, ErrConflict
+		}
+	} else if reply.VerifiedReceiptRef != "" {
+		return nil, p, ErrConflict
+	}
+	if reply.ReviewURL != "" || !reply.ReviewExpiresAt.IsZero() {
+		u, err := url.Parse(reply.ReviewURL)
+		if m.Result.Status != "VERIFICATO_SU_SCHEMA" || err != nil || u.User != nil || u.Fragment != "" || u.Scheme != "https" || u.Scheme+"://"+u.Host != p.ReviewOrigin || !time.Now().Before(reply.ReviewExpiresAt) {
+			return nil, p, ErrProfile
+		}
+		m.ReviewURL, m.ReviewExpires = reply.ReviewURL, reply.ReviewExpiresAt
+	}
+	p, err = p.reconcile(m)
+	if err != nil {
+		return nil, p, err
+	}
+	p.ReviewURL, p.ReviewExpires = m.ReviewURL, m.ReviewExpires
+	return m, p, nil
+}

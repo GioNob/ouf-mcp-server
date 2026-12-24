@@ -1,0 +1,59 @@
+package httpclient
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+)
+
+type rowTransport func(*http.Request) (*http.Response, error)
+
+func (f rowTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestRowModelGatewayRoutes(t *testing.T) {
+	const root = "/api/internal/v2/onboarding/row-model/"
+	for _, tc := range []struct {
+		op                      orchestration.RowOperation
+		capability, class, path string
+	}{
+		{orchestration.RowProject, "ouf.source.api.prepare", "COMMAND", root + "project"},
+		{orchestration.RowPropose, "ouf.source.api.prepare", "COMMAND", root + "propose"},
+		{orchestration.RowRead, "ouf.source.api.read", "READ", root + "read"},
+		{0, "ouf.source.api.read", "READ", "/execute/source.api/read"},
+		{0, "ouf.source.api.prepare", "COMMAND", "/execute/source.api/prepare"},
+		{orchestration.RowRead, "ouf.source.api.prepare", "COMMAND", ""},
+		{orchestration.RowProject, "ouf.source.api.read", "READ", ""},
+	} {
+		// Same body on both routes. User-controlled keys cannot select a private POST.
+		args := json.RawMessage(`{"view":"ROW_MODEL"}`)
+		called := false
+		client := GatewayClient{Endpoint: &url.URL{Scheme: "https", Host: "fixture.invalid", Path: "/execute"}, TokenSource: StaticTokenSource("fixture")}
+		client.Client = &http.Client{Transport: rowTransport(func(req *http.Request) (*http.Response, error) {
+			called = true
+			var body map[string]json.RawMessage
+			if req.Method != "POST" || req.URL.Path != tc.path || req.URL.Host != client.Endpoint.Host || req.Header.Get("X-OUF-Delegation") != "fixture" ||
+				json.NewDecoder(req.Body).Decode(&body) != nil || string(body["Arguments"]) != string(args) || body["RowOperation"] != nil {
+				t.Fatalf("invalid envelope on %s", tc.path)
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		})}
+		in := orchestration.GatewayRequest{RowOperation: tc.op, CapabilityID: tc.capability, OperationClass: tc.class, Owner: "onboarding", Arguments: args, Identity: orchestration.Identity{ActorType: "HUMAN", Delegation: "fixture"}}
+		_, err := client.Execute(t.Context(), in, time.Second)
+		if (err == nil) != (tc.path != "") || called != (tc.path != "") {
+			t.Fatalf("route %v: %v", tc, err)
+		}
+		if tc.op != 0 {
+			called = false
+			in.Identity.Delegation = ""
+			if _, err = client.Execute(t.Context(), in, time.Second); err == nil || called {
+				t.Fatal("missing delegation")
+			}
+		}
+	}
+}

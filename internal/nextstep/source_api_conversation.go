@@ -4,6 +4,7 @@ import (
 	"maps"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
@@ -186,7 +187,11 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 		args["practiceRef"] = obs["practiceRef"]
 		return e.apiOwnerCommand(reason, apiPrepare, args, obs)
 	case "UNIT_REQUIRED":
-		return e.apiCall("SOURCE_API_UNIT_REQUIRED", apiRead, Object{"view": "UNIT", "practiceRef": obs["practiceRef"], "profileId": lookup(obs, "unitProfileRef.profileId"), "unitRef": "collection:0"})
+		args := Object{"view": "UNIT", "practiceRef": obs["practiceRef"], "profileId": lookup(obs, "unitProfileRef.profileId"), "unitRef": "collection:0"}
+		if manifest.RowModelEnabled() {
+			args["limit"] = analysis.BatchMaxItems
+		}
+		return e.apiCall("SOURCE_API_UNIT_REQUIRED", apiRead, args)
 	case "ANALYSIS_PENDING", "CHANGES_REQUESTED":
 		return e.apiCall("ANALYSIS_SUMMARY", "source.analysis.read", Object{"analysisId": obs["analysisId"], "view": "SUMMARY"})
 	case "REVIEW_REQUIRED":

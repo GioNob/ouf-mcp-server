@@ -84,6 +84,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 					startErr = server.recordBatchChatCall(ctx, i.Identity, start.ID, "plan")
 				}
 				if startErr == nil {
+					if start.Row != nil {
+						return server.rowStation(ctx, coordinator, i.Identity, start, nil, true), nil, nil
+					}
 					if start.TableDiscoveryVersion == 1 {
 						return server.readTableMCP(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil
 					}
@@ -133,6 +136,12 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 					return batchReadFailure(id, batchErr), nil, nil
 				}
 				if !batch {
+					return batchReadFailure(id, analysis.ErrScope), nil, nil
+				}
+				if start.Row != nil {
+					return server.rowStation(ctx, coordinator, i.Identity, start, input, false), nil, nil
+				}
+				if rowView(input["view"]) {
 					return batchReadFailure(id, analysis.ErrScope), nil, nil
 				}
 				if input["offset"] != nil || input["limit"] != nil {

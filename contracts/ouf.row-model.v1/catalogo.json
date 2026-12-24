@@ -1,0 +1,26 @@
+{
+  "publicationSetId": "a8e119d6-568b-5e8c-843d-38eeef7a95e3",
+  "turtle": "@prefix : <https://w3id.org/italia/onto/PrismaFittizio/> .\n@prefix v: <https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\n@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n:Modulo a owl:Class . :Punto a owl:Class . :Ente a owl:Class . :Rilievo a owl:Class .\n:Tono a owl:Class .\n:sigla a owl:DatatypeProperty ; rdfs:domain :Modulo ; rdfs:range xsd:string .\n:titolo a owl:DatatypeProperty ; rdfs:domain :Modulo ; rdfs:range xsd:string .\n:presso a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Punto .\n:gestitoDa a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Ente .\n:codicePunto a owl:DatatypeProperty ; rdfs:domain :Punto ; rdfs:range xsd:string .\n:nomePunto a owl:DatatypeProperty ; rdfs:domain :Punto ; rdfs:range xsd:string .\n:codiceEnte a owl:DatatypeProperty ; rdfs:domain :Ente ; rdfs:range xsd:string .\n:nomeEnte a owl:DatatypeProperty ; rdfs:domain :Ente ; rdfs:range xsd:string .\n:riguarda a owl:ObjectProperty ; rdfs:domain :Rilievo ; rdfs:range :Punto .\n:ora a owl:DatatypeProperty ; rdfs:domain :Rilievo ; rdfs:range xsd:dateTime .\n:tono a owl:ObjectProperty ; rdfs:domain :Modulo ; rdfs:range :Tono .\nv:toni a skos:ConceptScheme .\nv:blu a skos:Concept, :Tono ; skos:inScheme v:toni ; skos:notation \"B\" .\nv:rosso a skos:Concept, :Tono ; skos:inScheme v:toni ; skos:notation \"R\" .\n",
+  "valueMaps": [
+    {
+      "definition": {
+        "entries": [
+          {
+            "code": "B",
+            "concept": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/blu"
+          },
+          {
+            "code": "R",
+            "concept": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/rosso"
+          }
+        ],
+        "targetVocabulary": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/toni@a8e119d6-568b-5e8c-843d-38eeef7a95e3"
+      },
+      "definitionSha256": "eef3a216145167d0f9b2793a6e48fbe6f8ecca95faf47e3ec83a204240a7a388",
+      "revisionId": "3e1b5211-c45e-57ea-aaf7-b39112fff587",
+      "targetVocabulary": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/toni@a8e119d6-568b-5e8c-843d-38eeef7a95e3",
+      "valueMapRef": "https://w3id.org/italia/controlled-vocabulary/prisma-fittizio/mappa@a8e119d6-568b-5e8c-843d-38eeef7a95e3"
+    }
+  ],
+  "version": "prisma-1"
+}

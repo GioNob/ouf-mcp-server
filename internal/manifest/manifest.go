@@ -58,6 +58,11 @@ func Load() (*Snapshot, error) {
 	if err := json.Unmarshal(b, &s); err != nil {
 		return nil, err
 	}
+	if RowModelEnabled() {
+		if err := enableRowModel(&s); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.Validate(); err != nil {
 		return nil, err
 	}

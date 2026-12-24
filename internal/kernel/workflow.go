@@ -118,7 +118,7 @@ func (s *workflowServer) valid(name string, args nextstep.Object) bool {
 	raw, err := json.Marshal(args)
 	var v map[string]any
 	return err == nil && !exceedsOnboardingArgumentLimit(t.capability, len(raw)) && json.Unmarshal(raw, &v) == nil && t.input.Validate(v) == nil &&
-		(name != "source.analysis.decide" || validBatchDecisionEnvelope(v, raw))
+		(name != "source.analysis.decide" || v["rowAction"] != nil || validBatchDecisionEnvelope(v, raw))
 }
 
 // Keep argument diagnostics inside the tool result. Typed SDK registration
@@ -203,7 +203,7 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			(!decide || len(req.Params.Arguments) <= maxBatchDecisionArgumentsBytes) &&
 			json.Unmarshal(req.Params.Arguments, &args) == nil && args != nil
 		if validArgs {
-			if decide {
+			if decide && args["rowAction"] == nil {
 				validArgs = validBatchDecisionEnvelope(args, req.Params.Arguments)
 			} else {
 				validArgs = t.input.Validate(args) == nil

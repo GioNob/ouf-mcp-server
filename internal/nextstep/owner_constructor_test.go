@@ -64,6 +64,12 @@ func registerOwnerProducer(fn any, cases ...ownerProducerCase) {
 }
 
 func init() {
+	registerOwnerProducer(Engine.RowNext, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
+		return e.RowNext("analysis", analysis.RowProgress{Current: analysis.RowReceipt{Station: "COMPARE", Revision: 1}}, time.Time{})
+	}}, ownerProducerCase{target: "source.analysis.decide", run: func(e Engine) Object {
+		e.CommandKey = func(string, Object, Object, Object) string { return "key" }
+		return e.RowNext("analysis", analysis.RowProgress{Current: analysis.RowReceipt{Station: "VERIFY", Revision: 1}}, time.Time{})
+	}})
 	registerOwnerProducer(Engine.Evaluate, ownerProducerCase{target: "source.analysis.step", run: func(e Engine) Object {
 		p := manifest.Policy{Rules: []manifest.Rule{{Action: "CALL_TOOL", Tool: "source.analysis.step",
 			Reason: "ANALYSIS_CONTINUE", Args: map[string]string{"taskId": "#readyTask", "analysisId": "@analysisId"}}}}
