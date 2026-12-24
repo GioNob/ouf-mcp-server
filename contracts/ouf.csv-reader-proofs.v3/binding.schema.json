@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ouf.csv-reader-proofs.v3 R1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "analysisId",
+    "batchId",
+    "expectedRevision",
+    "practiceRef"
+  ],
+  "$defs": {
+    "uuid": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$"
+    }
+  },
+  "properties": {
+    "analysisId": {
+      "$ref": "#/$defs/uuid"
+    },
+    "batchId": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "expectedRevision": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2147483647
+    },
+    "practiceRef": {
+      "$ref": "#/$defs/uuid"
+    }
+  }
+}

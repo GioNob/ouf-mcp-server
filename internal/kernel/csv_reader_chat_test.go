@@ -20,6 +20,9 @@ func TestCSVReaderChat(t *testing.T) {
 			readerChat(t, "ouf.csv-reader-proofs.v2", []string{"DATE_DMY_V1", "DATE_DMY_V1", "DATE_DMY_DASH_V1"},
 				[]string{`{"nonNullCount":300,"DATE_DMY_V1":{"validCount":300}}`, `{"nonNullCount":2,"DATE_DMY_V1":{"validCount":2,"ambiguousCount":2}}`, `{"nonNullCount":1,"DATE_DMY_DASH_V1":{"validCount":1,"ambiguousCount":1}}`},
 				[]string{"data (giorno/mese/anno), 300 righe lette", "data (giorno/mese/anno), 2 righe lette, da confermare", "data (giorno-mese-anno), 1 riga letta, da confermare"})
+			readerChat(t, "ouf.csv-reader-proofs.v3", []string{"DATE_DMY_V1", "INTEGER_V1", "IDENTITY"},
+				[]string{`{"nonNullCount":300,"partial":true,"DATE_DMY_V1":{"validCount":297,"invalidCount":3}}`, `{"nonNullCount":300,"partial":true,"INTEGER_V1":{"validCount":299,"invalidCount":1}}`, `{"nonNullCount":300,"partial":true,"DATE_ISO_V1":{"validCount":298,"invalidCount":2}}`},
+				[]string{"data (giorno/mese/anno), 297 righe lette, 3 illeggibili resteranno vuote", "numero intero, 299 righe lette, 1 illeggibile resterà vuota", "testo, 300 righe lette"})
 		})
 	}
 }
@@ -57,7 +60,7 @@ func readerChat(t *testing.T, contract string, readers, counts, texts []string) 
 				t.Errorf("%s: manca %s", view, want)
 			}
 		}
-		for _, secret := range []string{"2147483648", "2024-02-29", "03/04/2026", "privatoA", "private", "proofHash", "columnHash", "INTEGER_V1", "DATE_ISO_V1", "DATE_DMY", "ambiguousCount", "IDENTITY", "CSV_READER_PROVEN"} {
+		for _, secret := range []string{"2147483648", "2024-02-29", "03/04/2026", "privatoA", "private", "proofHash", "columnHash", "INTEGER_V1", "DATE_ISO_V1", "DATE_DMY", "ambiguousCount", "invalidCount", "partialRule", "IDENTITY", "CSV_READER_PROVEN"} {
 			if strings.Contains(string(raw), secret) {
 				t.Errorf("%s: campo riservato %s", view, secret)
 			}

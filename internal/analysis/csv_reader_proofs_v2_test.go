@@ -93,7 +93,11 @@ func binding425(t *testing.T, contract, profile string, columns ...csvObject) *C
 		stats[name] = csvObject{"nullCount": c["nullCount"], "distinctCount": 0}
 	}
 	b.Source = wire255(csvObject{"unitProfileRef": b.Pin.Unit, "projection": csvObject{"header": header, "columns": types}, "observed": csvObject{"rowCount": rows, "columns": stats}})
-	b.seal425(t, contract, csvObject{"contract": contract, "fileHash": "sha256:" + Digest("file"), "profileHash": b.Pin.ProfileHash, "unitProfileRef": b.Pin.Unit, "rowCount": rows, "columns": cols})
+	proofs := csvObject{"contract": contract, "fileHash": "sha256:" + Digest("file"), "profileHash": b.Pin.ProfileHash, "unitProfileRef": b.Pin.Unit, "rowCount": rows, "columns": cols}
+	if contract == contract439 {
+		proofs["partialRule"] = csvObject{"minReadablePerMille": 990, "minValues": 100}
+	}
+	b.seal425(t, contract, proofs)
 	return b
 }
 
@@ -215,7 +219,7 @@ func TestReaderContractIsClosed425(t *testing.T) {
 			"two readers for a value": {contract425, column(), func(c csvObject) {
 				reader(c, "DATE_DMY_DASH_V1")["validCount"], reader(c, "DATE_DMY_DASH_V1")["invalidCount"] = 1, 1
 			}, false},
-			"unknown contract": {"ouf.csv-reader-proofs.v3", column(), func(csvObject) {}, false},
+			"unknown contract": {"ouf.csv-reader-proofs.unknown", column(), func(csvObject) {}, false},
 		} {
 			x.edit(x.column)
 			b := binding425(t, x.contract, profile, x.column)
@@ -362,7 +366,12 @@ func newOpening425(t *testing.T, profile string) *opening425 {
 			c.(csvObject)[id] = csvObject{"validCount": 0, "invalidCount": c.(csvObject)["nonNullCount"], "ambiguousCount": 0}
 		}
 	}
-	documents := map[string]csvObject{readerContract: proofs, contract425: italian}
+	tolerant := previewObject(wire255(italian))
+	tolerant["contract"], tolerant["partialRule"] = contract439, csvObject{"minReadablePerMille": 990, "minValues": 100}
+	for _, c := range tolerant["columns"].([]any) {
+		c.(csvObject)["partial"] = false
+	}
+	documents := map[string]csvObject{readerContract: proofs, contract425: italian, contract439: tolerant}
 	o := &opening425{tableAdoptionBridge: &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified", BundleID: "policy", BundleVersion: 1}}}
 	asset := pin["assetId"].(string)
 	key, ref := uuid.NewString(), uuid.NewString()

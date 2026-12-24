@@ -5,6 +5,7 @@ import "slices"
 const (
 	readerContract   = "ouf.csv-reader-proofs.v1"
 	readerContractV2 = "ouf.csv-reader-proofs.v2"
+	readerContractV3 = "ouf.csv-reader-proofs.v3"
 
 	integerReader = "INTEGER_V1"
 	dateReader    = "DATE_ISO_V1"
@@ -35,10 +36,15 @@ var (
 var csvReaders = map[string][]csvReader{
 	readerContract:   {integerProof, isoProof},
 	readerContractV2: {integerProof, isoProof, dmyProof, dashProof},
+	readerContractV3: {integerProof, isoProof, dmyProof, dashProof},
 }
 
 // Every contract keeps the readers of the previous one.
-var allReaders = csvReaders[readerContractV2]
+var allReaders = csvReaders[readerContractV3]
+
+// partialColumns tells whether the columns of a contract declare that a few
+// cells are unreadable. Onboarding decides it, and its rule stays with the proof.
+func partialColumns(contract string) bool { return contract == readerContractV3 }
 
 func findReader(readers []csvReader, id string) (csvReader, bool) {
 	n := slices.IndexFunc(readers, func(r csvReader) bool { return r.ID == id })
@@ -104,9 +110,10 @@ func (r csvReader) wire(c readerColumn) map[string]int {
 	return out
 }
 
-// complete means that the reader applies to every value of the column. A
-// leading zero or an oversized number can still be a code.
-func (r csvReader) complete(c readerColumn) bool {
+// applies means that the reader reads every value of the column, or all but
+// the unreadable cells of a partial one. A leading zero or an oversized number
+// can still be a code.
+func (r csvReader) applies(c readerColumn) bool {
 	n := r.counts(c)
-	return c.NonNullCount > 0 && n.InvalidCount == 0 && n.ValidCount == c.NonNullCount && n.LeadingZeroCount == 0 && n.OverLimitCount == 0
+	return n.ValidCount > 0 && n.ValidCount+n.InvalidCount == c.NonNullCount && (n.InvalidCount == 0 || c.Partial) && n.LeadingZeroCount == 0 && n.OverLimitCount == 0
 }

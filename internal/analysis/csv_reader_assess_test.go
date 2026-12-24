@@ -26,11 +26,31 @@ const readerFileV2 = `c0;c1;c2;c3;c4;c5;c6;c7;c8;c9;c10;c11
 privatoA;12;2024-02-29;001;12;37;2147483648;2147483648;23;22/10/1999;03/04/2026;22-10-1999
 privatoB; ;2024-03-01;002;misto;38;-2147483649;-2147483649;29;03/04/2026;05/06/2026;03-04-2026`
 
+// A hundred rows of the same kind. In the last two columns one cell is
+// unreadable, so the third version keeps them as a date and as an integer.
+func readerFileV3() string {
+	lines := strings.Split(readerFileV2, "\n")
+	rows := []string{lines[0] + ";c12;c13"}
+	for n := range 100 {
+		_, rest, _ := strings.Cut(lines[1+n%2], ";")
+		date, number := "22/10/1999", strconv.Itoa(n+1)
+		if n == 40 {
+			date = "31/02/2026"
+		}
+		if n == 41 {
+			number = "da definire"
+		}
+		rows = append(rows, fmt.Sprintf("privato%d;%s;%s;%s", n, rest, date, number))
+	}
+	return strings.Join(rows, "\n")
+}
+
 type readerSemantic struct {
 	*tableWorkerFixtureGateway
 	t          *testing.T
 	proofs     csvObject
 	root       PublishedMatch
+	rows       int
 	properties []PublishedMatch
 	calls      [][]string
 }
@@ -54,14 +74,14 @@ func (g *readerSemantic) assess(args, tc json.RawMessage) orchestration.GatewayR
 	tr := in.Target.Transform
 	g.calls[n] = append(g.calls[n], tr.ID)
 	if in.Candidate.TermRef != property.RevisionID || in.Target.SubjectRef != g.root.SemanticID || !slices.Equal(in.Target.Path, []string{property.SemanticID}) ||
-		profile["subjectRef"] != in.Target.SubjectRef || profile["ordinal"] != json.Number(strconv.Itoa(n)) || profile["invalidCount"] != json.Number("0") ||
+		profile["subjectRef"] != in.Target.SubjectRef || profile["ordinal"] != json.Number(strconv.Itoa(n)) ||
 		ctx["targetContextDigest"] != strings.TrimPrefix(digest, "sha256:") || tr.Version != 1 {
 		t.Fatal("target context", n)
 	}
 	col := g.proofs["columns"].([]csvObject)[n]
-	rangeName := []string{"string", "integer", "date", "string", "string", "string", "int", "integer", "int", "date", "date", "date"}[n]
+	rangeName := []string{"string", "integer", "date", "string", "string", "string", "int", "integer", "int", "date", "date", "date", "date", "int"}[n]
 	dataType := "STRING"
-	count := 2
+	count, invalid := g.rows, 0
 	evidence := csvObject{"code": "IDENTITY_TRANSFORM", "ordinal": n, "details": csvObject{"version": 1}}
 	reject := func(verdict, code string) orchestration.GatewayResponse {
 		return liveResponse(csvObject{"verdict": verdict, "reasonCodes": []string{code}, "gaps": []string{code}})
@@ -77,7 +97,8 @@ func (g *readerSemantic) assess(args, tc json.RawMessage) orchestration.GatewayR
 		dataType = map[string]string{"INTEGER_V1": "INTEGER", "DATE_ISO_V1": "DATE", "DATE_DMY_V1": "DATE", "DATE_DMY_DASH_V1": "DATE"}[tr.ID]
 		count = col["nonNullCount"].(int)
 		proof := col[tr.ID].(csvObject)
-		if dataType == "" || count == 0 || proof["invalidCount"] != 0 || proof["validCount"] != count || profile["dataType"] != dataType || profile["nonNullCount"] != json.Number(strconv.Itoa(count)) {
+		invalid = proof["invalidCount"].(int)
+		if dataType == "" || count == 0 || invalid != 0 && col["partial"] != true || proof["validCount"] != count-invalid || profile["dataType"] != dataType || profile["nonNullCount"] != json.Number(strconv.Itoa(count)) {
 			t.Fatal("reader counts", n)
 		}
 		if tr.ID == "INTEGER_V1" && (proof["leadingZeroCount"] != 0 || proof["overLimitCount"] != 0) {
@@ -94,7 +115,7 @@ func (g *readerSemantic) assess(args, tc json.RawMessage) orchestration.GatewayR
 		}
 		details := csvObject{
 			"reader": tr.ID, "contract": g.proofs["contract"], "readerVersion": 1, "physicalType": "string", "dataType": dataType,
-			"validCount": count, "nonNullCount": count, "invalidCount": 0, "proofHash": hash, "columnHash": col["columnHash"], "rangeIri": readerXSD + rangeName}
+			"validCount": count - invalid, "nonNullCount": count, "invalidCount": invalid, "proofHash": hash, "columnHash": col["columnHash"], "rangeIri": readerXSD + rangeName}
 		if doubt, ok := proof["ambiguousCount"]; ok {
 			details["ambiguousCount"] = doubt
 		}
@@ -102,7 +123,7 @@ func (g *readerSemantic) assess(args, tc json.RawMessage) orchestration.GatewayR
 	} else if rangeName != "string" {
 		return reject("INCOMPATIBLE", "RANGE_TYPE_INCOMPATIBLE")
 	}
-	if profile["dataType"] != dataType || profile["nonNullCount"] != json.Number(strconv.Itoa(count)) {
+	if profile["dataType"] != dataType || profile["nonNullCount"] != json.Number(strconv.Itoa(count)) || profile["invalidCount"] != json.Number(strconv.Itoa(invalid)) {
 		t.Fatal("profile", n)
 	}
 	term := func(p PublishedMatch, kind, role string) CSVTerm {
@@ -114,7 +135,7 @@ func (g *readerSemantic) assess(args, tc json.RawMessage) orchestration.GatewayR
 }
 
 func TestCSVReaderOpenToProposal(t *testing.T) {
-	for _, contract := range []string{readerContract, contract425} {
+	for _, contract := range []string{readerContract, contract425, contract439} {
 		t.Run(contract, func(t *testing.T) {
 			vocabularies425(t, func(t *testing.T, profile string) { readerOpenToProposal(t, contract, profile) })
 		})
@@ -123,11 +144,15 @@ func TestCSVReaderOpenToProposal(t *testing.T) {
 
 func readerOpenToProposal(t *testing.T, contract, profile string) {
 	v := owner255(t)
-	italian := contract == contract425
+	italian, tolerant := contract != readerContract, contract == contract439
 	content := readerFile
 	if italian {
 		content = readerFileV2
 		t.Setenv(setting425, "true")
+	}
+	if tolerant {
+		content = readerFileV3()
+		t.Setenv(setting439, "true")
 	}
 	t.Setenv(readerSetting, "true")
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
@@ -146,12 +171,12 @@ func readerOpenToProposal(t *testing.T, contract, profile string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	header := records[0]
+	header, rows := records[0], len(records)-1
 	fields, stats := csvObject{}, csvObject{}
 	var columns []csvObject
 	for n, name := range header {
 		fields[name] = csvObject{"type": "string", "nullable": false}
-		stats[name] = csvObject{"nullCount": 0, "distinctCount": 2}
+		stats[name] = csvObject{"nullCount": 0, "distinctCount": rows}
 		blank, ints, dates, zero, outside := 0, 0, 0, 0, 0
 		var low, high, first, last any
 		var minValue, maxValue int64
@@ -186,7 +211,7 @@ func readerOpenToProposal(t *testing.T, contract, profile string) {
 				}
 			}
 		}
-		count := 2 - blank
+		count := rows - blank
 		dmy := func(layout string) csvObject {
 			valid, doubt, sure := 0, 0, false
 			var first, last any
@@ -222,6 +247,9 @@ func readerOpenToProposal(t *testing.T, contract, profile string) {
 			col["DATE_DMY_V1"], col["DATE_DMY_DASH_V1"] = slash, dash
 			private = append(private, slash, dash)
 		}
+		if tolerant {
+			col["partial"] = n > 11
+		}
 		col["columnHash"], _ = rowHash([]any{contract, proofs["profileHash"], previewObject(wire255(col))})
 		for _, p := range private {
 			delete(p, "min")
@@ -229,7 +257,11 @@ func readerOpenToProposal(t *testing.T, contract, profile string) {
 		}
 		columns = append(columns, col)
 	}
-	proofs["columns"] = columns
+	proofs["columns"], proofs["rowCount"] = columns, rows
+	source["observed"].(csvObject)["rowCount"] = rows
+	if tolerant {
+		proofs["partialRule"] = csvObject{"minReadablePerMille": 990, "minValues": 100}
+	}
 	source["projection"].(csvObject)["header"], source["projection"].(csvObject)["columns"] = header, fields
 	source["observed"].(csvObject)["columns"] = stats
 	pin["typedColumns"].(csvObject)["proofHash"], _ = rowHash(previewObject(wire255(proofs)))
@@ -241,7 +273,7 @@ func readerOpenToProposal(t *testing.T, contract, profile string) {
 	d.Start.Authority = BatchAuthorityBinding(i)
 	bridge := &tableAdoptionBridge{decision: orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "verified"}}
 	co := Coordinator{Manifest: snap, Service: &orchestration.Service{Auth: bridge, Admission: bridge, Gateway: bridge, FingerprintKey: make([]byte, 32)}}
-	g := &readerSemantic{t: t, proofs: proofs, calls: make([][]string, len(header))}
+	g := &readerSemantic{t: t, rows: rows, proofs: proofs, calls: make([][]string, len(header))}
 	var assessKeys []string
 	bridge.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		switch {
@@ -273,6 +305,7 @@ func readerOpenToProposal(t *testing.T, contract, profile string) {
 	}
 	// From here on the practice speaks for itself.
 	t.Setenv(setting425, "false")
+	t.Setenv(setting439, "false")
 	d.Start.CSV, d.AnalysisID, d.CatalogHash = b, d.Start.ID, b.catalog()
 	now := time.Now().UTC()
 	d.Start.Mandate.Binding = testCSVActiveBinding(d.Start.Mandate, d.Start.ID, now)
@@ -332,6 +365,10 @@ func readerOpenToProposal(t *testing.T, contract, profile string) {
 	if italian {
 		want = append(want, "DATE_DMY_V1", "DATE_DMY_V1", "DATE_DMY_DASH_V1")
 		alternatives = append(alternatives, 9, 10, 11)
+	}
+	if tolerant {
+		want = append(want, "DATE_DMY_V1", "INTEGER_V1")
+		alternatives = append(alternatives, 12, 13)
 	}
 	for n, id := range want {
 		calls := []string{id}
@@ -403,7 +440,12 @@ func readerOpenToProposal(t *testing.T, contract, profile string) {
 			}
 		}
 		doubtful.Evidence[0] = original
-		readings := map[int]string{2: "data, 2 righe lette", 9: "data (giorno/mese/anno), 2 righe lette", 10: "data (giorno/mese/anno), 2 righe lette, da confermare", 11: "data (giorno-mese-anno), 2 righe lette"}
+		all := fmt.Sprintf(", %d righe lette", rows)
+		readings := map[int]string{2: "data" + all, 9: "data (giorno/mese/anno)" + all, 10: "data (giorno/mese/anno)" + all + ", da confermare", 11: "data (giorno-mese-anno)" + all}
+		if tolerant {
+			readings[12] = "data (giorno/mese/anno), 99 righe lette, 1 illeggibile resterà vuota"
+			readings[13] = "numero intero, 99 righe lette, 1 illeggibile resterà vuota"
+		}
 		for _, r := range b.PlanReadings(rev.Basis) {
 			if text, ok := readings[r.Ordinal]; ok && r.Reading != text {
 				t.Error(r)

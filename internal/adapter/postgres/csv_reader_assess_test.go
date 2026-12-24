@@ -29,7 +29,7 @@ func readerBinding(t *testing.T, b analysis.CSVBinding, contract string) analysi
 		delete(column.(object), "description")
 	}
 	b.Source, _ = json.Marshal(src)
-	italian := contract == "ouf.csv-reader-proofs.v2"
+	italian, tolerant := contract != "ouf.csv-reader-proofs.v1", contract == "ouf.csv-reader-proofs.v3"
 	var columns []object
 	for n := range 3 {
 		integers, dates := 2, 0
@@ -44,9 +44,16 @@ func readerBinding(t *testing.T, b analysis.CSVBinding, contract string) analysi
 			column["DATE_DMY_V1"] = object{"validCount": dates, "invalidCount": 2 - dates, "ambiguousCount": dates}
 			column["DATE_DMY_DASH_V1"] = object{"validCount": 0, "invalidCount": 2, "ambiguousCount": 0}
 		}
+		if tolerant {
+			column["partial"] = false
+		}
 		columns = append(columns, column)
 	}
-	b.ReaderProofs, _ = json.Marshal(object{"contract": contract, "columns": columns, "rowCount": 2, "unitProfileRef": src["unitProfileRef"], "profileHash": b.Pin.ProfileHash, "fileHash": b.Pin.FileHash})
+	proofs := object{"contract": contract, "columns": columns, "rowCount": 2, "unitProfileRef": src["unitProfileRef"], "profileHash": b.Pin.ProfileHash, "fileHash": b.Pin.FileHash}
+	if tolerant {
+		proofs["partialRule"] = object{"minReadablePerMille": 990, "minValues": 100}
+	}
+	b.ReaderProofs, _ = json.Marshal(proofs)
 	b.ReaderRevision = new(int64(1))
 	b.Pin.FileHash, b.Pin.Generation, b.Pin.SharedLists, b.Pin.Points = "", "urn:fixture:release", nil, nil
 	b.Pin.Extensions = []string{"ouf.codelist.v1"}
@@ -58,8 +65,8 @@ func readerBinding(t *testing.T, b analysis.CSVBinding, contract string) analysi
 }
 
 func TestCSVPostgresReaderAssessmentRestart(t *testing.T) {
-	// The v2 switch stays off: an open practice does not need it.
-	for contract, date := range map[string]string{"ouf.csv-reader-proofs.v1": "DATE_ISO_V1", "ouf.csv-reader-proofs.v2": "DATE_DMY_V1"} {
+	// The later switches stay off: an open practice does not need them.
+	for contract, date := range map[string]string{"ouf.csv-reader-proofs.v1": "DATE_ISO_V1", "ouf.csv-reader-proofs.v2": "DATE_DMY_V1", "ouf.csv-reader-proofs.v3": "DATE_DMY_V1"} {
 		t.Run(contract, func(t *testing.T) { readerAssessmentRestart(t, contract, date) })
 	}
 }

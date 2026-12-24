@@ -29,6 +29,10 @@ func (b CSVBinding) DateFields(r *CSVReading) []string {
 	}
 	var dates []string
 	for i, name := range src.Projection.Header {
+		// An unreadable cell would leave its row without a reference date.
+		if i < len(proofs.Columns) && proofs.Columns[i].Partial {
+			continue
+		}
 		typ := src.Projection.Columns[name].Type
 		if strings.EqualFold(typ, "date") || i < len(proofs.Columns) && proofs.Columns[i].Date.ValidCount > 0 && proofs.Columns[i].Date.InvalidCount == 0 || r != nil && r.Fields[name].Reader == "DATE_ISO_V1" {
 			dates = append(dates, name)

@@ -259,7 +259,9 @@ func (b CSVBinding) assessment(in TableAssessInput, opt TableWorkOption, invalid
 			return nil, nil, ErrProfile
 		}
 		in.ExpectedRevision = *b.ReaderRevision
-		target["dataType"], target["nonNullCount"], target["invalidCount"] = t.Transform.csvType(), p.Columns[t.Ordinal].NonNullCount, 0
+		c := p.Columns[t.Ordinal]
+		r, _ := findReader(b.Pin.readers(), t.Transform.ID)
+		target["dataType"], target["nonNullCount"], target["invalidCount"] = r.Type, c.NonNullCount, r.counts(c).InvalidCount
 	}
 	raw, _ := json.Marshal(target)
 	digest, err := rowHash(previewObject(raw))

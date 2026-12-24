@@ -1,0 +1,240 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "fileHash",
+    "profileHash",
+    "unitProfileRef",
+    "rowCount",
+    "partialRule",
+    "columns"
+  ],
+  "properties": {
+    "contract": {
+      "const": "ouf.csv-reader-proofs.v3"
+    },
+    "fileHash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "profileHash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "unitProfileRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profileId",
+        "profileVersion",
+        "unitRef",
+        "schemaHash"
+      ],
+      "properties": {
+        "profileId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "profileVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "unitRef": {
+          "const": "table:0"
+        },
+        "schemaHash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "rowCount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000
+    },
+    "partialRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "minReadablePerMille",
+        "minValues"
+      ],
+      "properties": {
+        "minReadablePerMille": {
+          "type": "integer",
+          "minimum": 900,
+          "maximum": 1000
+        },
+        "minValues": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        }
+      }
+    },
+    "columns": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 512,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ordinal",
+          "nullCount",
+          "blankCount",
+          "nonNullCount",
+          "partial",
+          "INTEGER_V1",
+          "DATE_ISO_V1",
+          "DATE_DMY_V1",
+          "DATE_DMY_DASH_V1",
+          "columnHash"
+        ],
+        "properties": {
+          "ordinal": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 511
+          },
+          "nullCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "blankCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "nonNullCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "INTEGER_V1": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "validCount",
+              "invalidCount",
+              "leadingZeroCount",
+              "outsideIntCount",
+              "overLimitCount"
+            ],
+            "properties": {
+              "validCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "invalidCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "leadingZeroCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "outsideIntCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "overLimitCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              }
+            }
+          },
+          "DATE_ISO_V1": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "validCount",
+              "invalidCount"
+            ],
+            "properties": {
+              "validCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "invalidCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              }
+            }
+          },
+          "DATE_DMY_V1": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "validCount",
+              "invalidCount",
+              "ambiguousCount"
+            ],
+            "properties": {
+              "validCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "invalidCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "ambiguousCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              }
+            }
+          },
+          "DATE_DMY_DASH_V1": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "validCount",
+              "invalidCount",
+              "ambiguousCount"
+            ],
+            "properties": {
+              "validCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "invalidCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "ambiguousCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              }
+            }
+          },
+          "columnHash": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
+        }
+      }
+    }
+  }
+}

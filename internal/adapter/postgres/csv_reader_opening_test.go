@@ -15,9 +15,10 @@ import (
 // The version of a pending opening is durable from the save that precedes the
 // owner's OPEN: a replay with another choice finds the first one.
 func TestCSVPostgresReaderOpeningVersion(t *testing.T) {
-	const v2 = "ouf.csv-reader-proofs.v2"
+	const v2, v3 = "ouf.csv-reader-proofs.v2", "ouf.csv-reader-proofs.v3"
 	for _, x := range []struct{ codelist, saved, later string }{
 		{manifest.CodelistSetting, v2, ""}, {manifest.CodelistSetting, "", v2}, {manifest.CodelistV3Setting, v2, ""}, {manifest.CodelistV3Setting, "", v2},
+		{manifest.CodelistV3Setting, v3, ""}, {manifest.CodelistV3Setting, v3, v2}, {manifest.CodelistV3Setting, v2, v3}, {manifest.CodelistV3Setting, "", v3},
 	} {
 		t.Run(x.codelist+" "+x.saved, func(t *testing.T) {
 			for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CodelistSetting, x.codelist, "OUF_MCP_CSV_READER_PROOFS_V1_ENABLED"} {
@@ -43,7 +44,7 @@ func TestCSVPostgresReaderOpeningVersion(t *testing.T) {
 				t.Fatal(err)
 			}
 			var stored map[string]json.RawMessage
-			if json.Unmarshal(raw, &stored) != nil || bytes.Contains(raw, []byte("readerProofsContract")) != (x.saved == v2) {
+			if json.Unmarshal(raw, &stored) != nil || bytes.Contains(raw, []byte("readerProofsContract")) != (x.saved != "") {
 				t.Fatal("stored choice", string(stored["readerProofsContract"]))
 			}
 			start.ReaderContract = x.later

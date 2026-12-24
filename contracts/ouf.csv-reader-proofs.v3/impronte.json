@@ -1,0 +1,32 @@
+{
+  "fileHash": "sha256:75eed9878b2d1ad956007f8e4eefb9af1f630e421cbac1df32c6cf71936d96a1",
+  "schemaHash": "sha256:0a27f01e5eb03d52d8c30c844355f5ea26d6ee8cf9774b809516b117589af7be",
+  "profileHash": "sha256:19a8d840ff8109a1891cb386b43419c1dce142884a628d97924e5cc2f7d7afab",
+  "columnHashes": [
+    "sha256:f00d524be8344f67f1d657bb746ebc94c090caf71f3ea12da41d8ca948e6a6f2",
+    "sha256:ffd6984f0bdee521e26a7224fe51372f848bd7e745b3a1e4231c83053ec34e1e",
+    "sha256:ccb979883418aed9e5912d9172cc964bea9d654d6e38efaa1f294bd51e95efdd",
+    "sha256:8ff661527f55e9e7075c1e525b71ef8b6a6f30a18ba2ac1a26a9a9a203a6c0a7",
+    "sha256:eaa472e1e09e1fa1ea5483be3f8ab04dc75559108eeff2c34184b165605fe543",
+    "sha256:d3d5ac0661814d8643638e8bd49e7d5597d6cc2c1f0c437d7aa84c641e88366f",
+    "sha256:a4558d2b2d8d0ba1cfb0788e2be0433c87d188288a8146807bae19475e2c20c9",
+    "sha256:c43bcfe1b648689fed62521571fcd2d017a5cc5e6a9bae722aefe88242a2445f",
+    "sha256:e6855c15d8d85847e987cc4a12f1ff0ecf2c98888658aed485af31f0a9adcf72",
+    "sha256:db2bb22268474bc130cebfbbd93cd3f952b08634d17951d8105e0a87d7310858"
+  ],
+  "fullHash": "sha256:b1f7cc9908d06e2d0132bab8b0fad19167a5a7f38a9e676a630461416ac4be51",
+  "proofHash": "sha256:e40753e84edda7d9359263607e39f39eef6bab05fa3839efaf76031a25910586",
+  "files": {
+    "binding.schema.json": "sha256:9508a994c97fe567f0cf7c3f1ffe5bff7b4ae52d5b989daefef1d0d921715d18",
+    "proofs.schema.json": "sha256:f408c61ef7cd8eb6cb73991743eabc55f848d0b6048304dd5b7dd3d8d5c1b8fe",
+    "transport.schema.json": "sha256:37ca868a0327f90b43bffae7fe2966fed5557a16be0c2b6388a83571aedffab4",
+    "01.json": "sha256:65a25475cdb925da82fd0cd822792b364640566bb367a2e33b7eb5e8c9c68c02",
+    "vectors/01-intero-data.csv": "sha256:75eed9878b2d1ad956007f8e4eefb9af1f630e421cbac1df32c6cf71936d96a1",
+    "vectors/01-proofs.json": "sha256:4989cde0d3ee2da1f0dd25b7d2f9cde6d737e523415fb7a34aba0e355f12d9a2",
+    "vectors/01-source.json": "sha256:0198c6569f7c82cf3b5234e3ffb032442d0d7e3fb393deb26f7d00110da5be7a",
+    "vectors/01-transport.json": "sha256:c552155e27f5fed81c1bba4c0af39648ef6b61b47f9089a255cb717f8c30f377",
+    "vectors/02-binding.json": "sha256:5890df31d8ebf445a89c9c06b810bc895eb55529aa131978a7838f3886a555f3",
+    "vectors/partial.json": "sha256:f2efa58b171749f6ca16a4f14550364ee0e26465e0ae01f0da741ca8d3e3a21d",
+    "vectors/v2-01.json": "sha256:9783d9d239b6918ea0b8a5c2c093ececa5d3c42aabe2f0e700bc491f6cbd2503"
+  }
+}

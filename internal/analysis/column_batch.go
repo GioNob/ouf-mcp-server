@@ -113,6 +113,9 @@ func (b CSVBinding) columnInputs(root string, items []TableReviewItem, languages
 		}
 		if proofs.Columns != nil {
 			summary.Readers = columnCounts(req.readers, proofs.Columns[n])
+			if partialColumns(proofs.Contract) {
+				summary.Readers["partial"] = proofs.Columns[n].Partial
+			}
 		}
 		in := columnIntent{Title: title, Languages: languages, Type: "PROPERTY", Summary: summary}
 		// Ordinal also disambiguates two physically distinct, identical projections.

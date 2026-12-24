@@ -18,6 +18,9 @@ const readerSetting = "OUF_MCP_CSV_READER_PROOFS_V1_ENABLED"
 // their own, so turning it off leaves them running.
 const readerV2Setting = "OUF_MCP_CSV_READER_PROOFS_V2_ENABLED"
 
+// Same rule as the second version, over which it prevails.
+const readerV3Setting = "OUF_MCP_CSV_READER_PROOFS_V3_ENABLED"
+
 type readerPin struct {
 	Contract  string `json:"contract"`
 	ProofHash string `json:"proofHash"`
@@ -47,17 +50,24 @@ func (b *CSVBinding) CSVReadings(items []TableItem) []TableItem {
 }
 
 func (c readerColumn) description(id string) string {
-	name, doubt := "testo", ""
+	name, read, note := "testo", c.NonNullCount, ""
 	if r, ok := findReader(allReaders, id); ok {
 		name = r.Name
-		if r.counts(c).AmbiguousCount > 0 {
-			doubt = ", da confermare"
+		n := r.counts(c)
+		if c.Partial {
+			read, note = n.ValidCount, fmt.Sprintf(", %d illeggibili resteranno vuote", n.InvalidCount)
+			if n.InvalidCount == 1 {
+				note = ", 1 illeggibile resterà vuota"
+			}
+		}
+		if n.AmbiguousCount > 0 {
+			note += ", da confermare"
 		}
 	}
-	if c.NonNullCount == 1 {
-		return name + ", 1 riga letta" + doubt
+	if read == 1 {
+		return name + ", 1 riga letta" + note
 	}
-	return fmt.Sprintf("%s, %d righe lette%s", name, c.NonNullCount, doubt)
+	return fmt.Sprintf("%s, %d righe lette%s", name, read, note)
 }
 
 type CSVReadingSummary struct {
@@ -90,6 +100,7 @@ func (b *CSVBinding) PlanReadings(basis json.RawMessage) []CSVReadingSummary {
 type readerColumn struct {
 	Ordinal, NullCount, BlankCount, NonNullCount int
 	ColumnHash                                   string
+	Partial                                      bool         // from the third contract on
 	Integer                                      readerCounts `json:"INTEGER_V1"`
 	Date                                         readerCounts `json:"DATE_ISO_V1"`
 	Slash                                        readerCounts `json:"DATE_DMY_V1"`
@@ -109,7 +120,10 @@ func negotiateReaders() bool {
 // openingContract is empty for v1, the meaning of the field in openings saved
 // before it existed.
 func openingContract() string {
-	if strings.EqualFold(os.Getenv(readerV2Setting), "true") {
+	switch {
+	case strings.EqualFold(os.Getenv(readerV3Setting), "true"):
+		return readerContractV3
+	case strings.EqualFold(os.Getenv(readerV2Setting), "true"):
 		return readerContractV2
 	}
 	return ""
@@ -138,8 +152,17 @@ func (b CSVBinding) readers(src csvSource) (readerProofs, error) {
 	if !b.Pin.reduced() || readers == nil || b.ReaderRevision == nil || *b.ReaderRevision < 0 || *b.ReaderRevision > 2147483647 || !ValidEvidenceJSON(b.ReaderProofs) {
 		return p, ErrProfile
 	}
-	fields, ok := closedFields(b.ReaderProofs, "contract", "profileHash", "fileHash", "unitProfileRef", "rowCount", "columns")
-	if !ok || json.Unmarshal(b.ReaderProofs, &p) != nil || p.Contract != marker.Contract || p.ProfileHash != b.Pin.ProfileHash || p.UnitProfileRef != b.Pin.Unit || !unitHash.MatchString(p.FileHash) || p.RowCount != src.Observed.RowCount || p.RowCount < 1 || p.RowCount > 10000 || len(p.Columns) != len(src.Projection.Header) {
+	partial := partialColumns(marker.Contract)
+	root := []string{"contract", "profileHash", "fileHash", "unitProfileRef", "rowCount", "columns"}
+	names := []string{"ordinal", "nullCount", "blankCount", "nonNullCount", "columnHash"}
+	if partial {
+		root, names = append(root, "partialRule"), append(names, "partial")
+	}
+	for _, r := range readers {
+		names = append(names, r.ID)
+	}
+	fields, ok := closedFields(b.ReaderProofs, root...)
+	if !ok || partial && !validPartialRule(fields["partialRule"]) || json.Unmarshal(b.ReaderProofs, &p) != nil || p.Contract != marker.Contract || p.ProfileHash != b.Pin.ProfileHash || p.UnitProfileRef != b.Pin.Unit || !unitHash.MatchString(p.FileHash) || p.RowCount != src.Observed.RowCount || p.RowCount < 1 || p.RowCount > 10000 || len(p.Columns) != len(src.Projection.Header) {
 		return p, ErrProfile
 	}
 	canonical, err := canonicalCSVArguments(b.ReaderProofs)
@@ -156,10 +179,6 @@ func (b CSVBinding) readers(src csvSource) (readerProofs, error) {
 	var cols []json.RawMessage
 	if json.Unmarshal(fields["columns"], &cols) != nil {
 		return p, ErrProfile
-	}
-	names := []string{"ordinal", "nullCount", "blankCount", "nonNullCount", "columnHash"}
-	for _, r := range readers {
-		names = append(names, r.ID)
 	}
 	for n, c := range p.Columns {
 		f, ok := closedFields(cols[n], names...)
@@ -200,12 +219,19 @@ func (b CSVBinding) readers(src csvSource) (readerProofs, error) {
 	return p, nil
 }
 
-// reader is the only one that applies to the whole column. A reader absent
-// from the practice's contract has no counts and never qualifies.
+// The rule is the owner's. MCP checks its form and never applies it.
+func validPartialRule(raw json.RawMessage) bool {
+	var rule struct{ MinReadablePerMille, MinValues int }
+	_, ok := closedFields(raw, "minReadablePerMille", "minValues")
+	return ok && json.Unmarshal(raw, &rule) == nil && rule.MinReadablePerMille >= 900 && rule.MinReadablePerMille <= 1000 && rule.MinValues >= 1 && rule.MinValues <= 10000
+}
+
+// reader is the only one that applies to the column. A reader absent from the
+// practice's contract has no counts and never qualifies.
 func (c readerColumn) reader() string {
 	found := textReader
 	for _, r := range allReaders {
-		if !r.complete(c) {
+		if !r.applies(c) {
 			continue
 		}
 		if found != textReader {
@@ -328,6 +354,7 @@ func (c readerColumn) provenRange(a TableCandidate, marker readerPin) string {
 		a.Transform.proofHash() != hash || hash == "" || a.Group != nil || a.Codelist != nil {
 		return ""
 	}
+	counts := reader.counts(c)
 	var iri string
 	for _, raw := range a.Evidence {
 		e := previewObject(raw)
@@ -338,11 +365,11 @@ func (c readerColumn) provenRange(a TableCandidate, marker readerPin) string {
 		if iri != "" || e["ordinal"] != json.Number(strconv.Itoa(c.Ordinal)) || d["contract"] != marker.Contract ||
 			d["reader"] != a.Transform.ID || d["readerVersion"] != json.Number("1") || d["physicalType"] != "string" ||
 			d["dataType"] != reader.Type || d["columnHash"] != c.ColumnHash || d["proofHash"] != hash ||
-			d["nonNullCount"] != json.Number(strconv.Itoa(c.NonNullCount)) || d["validCount"] != json.Number(strconv.Itoa(c.NonNullCount)) || d["invalidCount"] != json.Number("0") {
+			d["nonNullCount"] != json.Number(strconv.Itoa(c.NonNullCount)) || d["validCount"] != json.Number(strconv.Itoa(counts.ValidCount)) || d["invalidCount"] != json.Number(strconv.Itoa(counts.InvalidCount)) {
 			return ""
 		}
 		// A doubt about day and month must reach the person who confirms.
-		if doubt := reader.counts(c).AmbiguousCount; slices.Contains(reader.Counters, ambiguousCounter) {
+		if doubt := counts.AmbiguousCount; slices.Contains(reader.Counters, ambiguousCounter) {
 			if said, ok := d[ambiguousCounter]; ok && said != json.Number(strconv.Itoa(doubt)) || !ok && doubt > 0 {
 				return ""
 			}
