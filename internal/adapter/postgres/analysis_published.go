@@ -12,7 +12,7 @@ import (
 
 func publishedMetadata(ctx context.Context, tx pgx.Tx, v *analysis.View) error {
 	return tx.QueryRow(ctx, `select coalesce(p.seed_digest::text,''),coalesce(p.visibility_digest::text,''),coalesce(p.compatibility_reason,''),coalesce(p.stop_reason,''),
-		coalesce((select profile->>'policyEpoch' from ouf_mcp.profile_analysis where analysis_id=$1),'')
+		coalesce((select coalesce(profile->>'currentEpoch',profile->>'policyEpoch') from ouf_mcp.profile_analysis where analysis_id=$1),'')
 		from (values (1)) dummy(n) left join ouf_mcp.analysis_published_plan p on p.analysis_id=$1`, v.ID).
 		Scan(&v.Seed, &v.Visibility, &v.Compatibility, &v.StopReason, &v.Epoch)
 }
@@ -168,7 +168,7 @@ func (s *Store) PublishedHint(ctx context.Context, scope analysis.Scope, id, man
 	var timing []byte
 	var stepRequest *string
 	err := s.pool.QueryRow(ctx, `select m.visibility_digest,h.total,h.pending,h.blocked,h.matched,h.ready,h.zero_count,h.stopped,
-	coalesce(c.next_tool,''),coalesce(step.task_id,c.task_id::text,''),coalesce(c.request_id::text,''),m.stop_reason,coalesce(p.profile->>'policyEpoch',''),
+	coalesce(c.next_tool,''),coalesce(step.task_id,c.task_id::text,''),coalesce(c.request_id::text,''),m.stop_reason,coalesce(p.profile->>'currentEpoch',p.profile->>'policyEpoch',''),
 	`+summaryTimingSQL+`,step.request_id,coalesce(c.ordinal,0),
 	($6='' or exists(select from ouf_mcp.analysis_column where analysis_id=p.analysis_id and request_id=nullif($6,'')::uuid))
 	from ouf_mcp.analysis_published_plan m join ouf_mcp.profile_analysis p using(analysis_id)

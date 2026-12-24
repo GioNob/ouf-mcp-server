@@ -130,7 +130,8 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 						return server.rowStation(ctx, coordinator, i.Identity, start, nil, true), nil, nil
 					}
 					if start.TableDiscoveryVersion == 1 {
-						return server.readTableMCP(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil
+						result := server.readTableMCP(ctx, coordinator, i.Identity, start.ID, "STATUS", "")
+						return resumedPlan(start, result), nil, nil
 					}
 					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "", ""), nil, nil
 				}
@@ -142,6 +143,12 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				if errors.Is(startErr, analysis.ErrCSVDuplicate) {
 					input["commandKey"] = key
 					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "code": analysis.ErrCSVDuplicate.Error()}, server.engine(ctx).CSVOpeningDuplicate(input)), nil, nil
+				}
+				if start.ID != "" {
+					startErr = server.csvReopen(ctx, coordinator, i.Identity, start, startErr)
+					if errors.As(startErr, new(csvReopening)) || errors.As(startErr, new(*analysis.RightsHeldError)) || start.Started() && orchestration.DecisionFromError(startErr).Action() == orchestration.Wait {
+						return server.startFailure(ctx, start.ID, startErr), nil, nil
+					}
 				}
 				err = startErr
 				break
@@ -187,7 +194,7 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 					return server.csvSentPage(ctx, coordinator, i.Identity, start, *sent.sent, input), nil, nil
 				}
 				if batchErr != nil {
-					return batchReadFailure(id, batchErr), nil, nil
+					return server.startFailure(ctx, id, batchErr), nil, nil
 				}
 				if !batch {
 					return batchReadFailure(id, analysis.ErrScope), nil, nil
@@ -291,7 +298,7 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 					batchErr = server.recordBatchChatCall(ctx, i.Identity, start.ID, "step")
 				}
 				if batchErr != nil {
-					return batchReadFailure(start.ID, batchErr), nil, nil
+					return server.startFailure(ctx, start.ID, batchErr), nil, nil
 				}
 				return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil
 			}

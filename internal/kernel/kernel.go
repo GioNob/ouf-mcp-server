@@ -451,7 +451,7 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				}
 				start, batch, err := server.batchStartForRead(ctx, coordinator, i.Identity, id)
 				if err != nil {
-					return batchReadFailure(id, err), nil, nil
+					return server.startFailure(ctx, id, err), nil, nil
 				}
 				if !batch && contextReview && input["batchAction"] == "ADD" && analysis.ValidateID(reviewContext) == nil {
 					// The context stays reserved even when the caller uses a different client identity.
@@ -488,7 +488,7 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				if ok && store != nil {
 					start, batch, err := server.batchStartForRead(ctx, coordinator, i.Identity, analysisID)
 					if batch && err != nil {
-						return batchReadFailure(analysisID, err), nil, nil
+						return server.startFailure(ctx, analysisID, err), nil, nil
 					}
 					if batch && start.Seeded && i.ActorType == "HUMAN" && i.Delegation != "" {
 						return server.prepareBatchReview(ctx, c, server.manifestChecksum, input, service), nil, nil

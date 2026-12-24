@@ -277,12 +277,16 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 			return results, pause, err
 		}
 	} else {
-		epoch, err := c.Epoch(ctx, i, job.Profile.UnitRef)
-		if err != nil || epoch != job.Epoch {
+		epoch, err := w.settledEpoch(ctx, c, i, checksum, job)
+		job.Epoch = epoch
+		if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
+			return w.delayWork(job, d, err)
+		}
+		if err != nil {
 			code := "ANALYSIS_AUTHORITY_UNAVAILABLE"
 			if errors.Is(err, orchestration.ErrUnauthorized) {
 				code = "AUTHORIZATION_DENIED"
-			} else if err == nil {
+			} else if errors.Is(err, ErrEpochChanged) || errors.Is(err, ErrScope) {
 				code = ErrEpochChanged.Error()
 			}
 			results := batchBlock(job, code)
@@ -355,7 +359,7 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 					return batchBlock(job, batchOwnerFailure(orchestration.OwnerObservation{}, err)), nil, nil
 				}
 				if decisionEpoch(decision) != job.Epoch {
-					return batchBlock(job, ErrEpochChanged.Error()), nil, nil
+					return w.delay(job, policyMovingDecision(w.now()), nil, false)
 				}
 				next := batchPending(col, BatchStatus, maxTime(w.now(), prior.Observation.Due))
 				next.Outcome.RequestID = prior.ResultID.String()
@@ -494,12 +498,7 @@ func (w BatchWorker) call(ctx context.Context, i orchestration.Identity, checksu
 		Arguments: args, DiscoveryAdmissionKey: admissionKey, BatchRoute: job.Route(), IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(),
 		Window: orchestration.AdmissionWindow, Timeout: min(batchCallTime, time.Duration(cost.HardMaxElapsedMs)*time.Millisecond), RetryThreshold: orchestration.AdmissionRetryThreshold,
 		MaxRequestBytes: requestBytes, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: objects, ResultBytes: resultBytes},
-		CheckDecision: func(d orchestration.AuthorizationDecision) error {
-			if decisionEpoch(d) != job.Epoch {
-				return ErrEpochChanged
-			}
-			return nil
-		},
+		CheckDecision: steadyDecision(job.Epoch),
 	})
 }
 
@@ -684,6 +683,31 @@ func (w BatchWorker) batchDecision(r orchestration.Result, err error) orchestrat
 		return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: r, Clock: w.now})
 	}
 	return ownerDecision(orchestration.Mandate, r.Observation, err, w.now())
+}
+
+// settledEpoch applies the same decision as a read of the analysis. A worker
+// whose store keeps no analysis accepts only the version it was given.
+func (w BatchWorker) settledEpoch(ctx context.Context, c Coordinator, i orchestration.Identity, checksum string, job BatchWork) (string, error) {
+	current, err := c.Epoch(ctx, i, job.Profile.UnitRef)
+	if err != nil || current == job.Epoch {
+		return job.Epoch, err
+	}
+	starts, ok := w.Store.(BatchStore)
+	if c.Store, _ = w.Store.(Store); !ok || c.Store == nil {
+		return job.Epoch, ErrEpochChanged
+	}
+	start, err := starts.ReadBatchStart(ctx, IdentityScope(i), job.AnalysisID, checksum)
+	if err == nil {
+		start, err = c.SettleEpoch(ctx, i, start)
+	}
+	return start.Epoch, err
+}
+
+func (w BatchWorker) delayWork(job BatchWork, d orchestration.Decision, cause error) ([]BatchWorkResult, *orchestration.Decision, error) {
+	if BatchChoiceStage(job.Stage) {
+		return w.delayEffect(job, orchestration.Result{Decision: d}, cause, time.Time{})
+	}
+	return w.delay(job, d, cause, false)
 }
 
 func (w BatchWorker) delay(job BatchWork, decision orchestration.Decision, err error, scheduled bool) ([]BatchWorkResult, *orchestration.Decision, error) {

@@ -584,14 +584,9 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		Owner: cap.Owner, OperationClass: cap.OperationClass, GatewayBindingRef: cap.GatewayBindingRef, Arguments: raw, IdempotencyKey: key,
 		CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold,
 		BudgetProfile: budgetProfile, Timeout: min(batchCallTime, time.Duration(cost.HardMaxElapsedMs)*time.Millisecond),
-		Maximum:  orchestration.Cost{ToolCalls: 1, DistinctObjects: cost.HardMaxDistinctObjects, ResultBytes: cost.HardMaxResultBytes},
-		Resource: orchestration.ResourceContext{ResourceType: "semantic.proposalcommand", TenantID: i.TenantID, Attributes: map[string]string{"module": "SEMANTIC"}},
-		CheckDecision: func(d orchestration.AuthorizationDecision) error {
-			if decisionEpoch(d) != start.Epoch {
-				return ErrEpochChanged
-			}
-			return nil
-		},
+		Maximum:       orchestration.Cost{ToolCalls: 1, DistinctObjects: cost.HardMaxDistinctObjects, ResultBytes: cost.HardMaxResultBytes},
+		Resource:      orchestration.ResourceContext{ResourceType: "semantic.proposalcommand", TenantID: i.TenantID, Attributes: map[string]string{"module": "SEMANTIC"}},
+		CheckDecision: steadyDecision(start.Epoch),
 	}
 	if tool == "semantic.search" && start.CSV != nil {
 		invocation.Resource = orchestration.ResourceContext{ResourceType: "semantic.artifact", TenantID: i.TenantID}

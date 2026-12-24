@@ -728,7 +728,13 @@ func TestCSVLiveReadyResume(t *testing.T) {
 				if err != nil || saved.Stage != "READY" || saved.Attempts != 2 || !saved.Due.After(time.Now()) {
 					t.Fatal("limit discarded the proofs", err, saved.Stage)
 				}
-			case "mandate", "epoch":
+			case "epoch":
+				// The version changed under a settled start: nothing is sent and
+				// nothing is closed. The next read decides (SettleEpoch).
+				if err != nil || saved.Stage != "READY" || !saved.Due.After(time.Now()) || len(b.calls) != 0 {
+					t.Fatal("a new version closed the work", err, saved.Stage, len(b.calls))
+				}
+			case "mandate":
 				if err == nil && saved.Stage != "HELD" || len(b.calls) != 0 {
 					t.Fatal("authority not checked", err, saved.Stage)
 				}

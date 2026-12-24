@@ -287,7 +287,7 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 		!binding.matches(i, start.Mandate.StartRef, "", start.Profile.ProfileID, strings.TrimPrefix(start.Profile.SchemaHash, "sha256:"), start.Mandate.CommandKey) {
 		return out, ErrScope
 	}
-	if !CanonicalUUID(start.Row.ModelID) || start.Row.ModelID == uuid.Nil.String() || start.ID != SchemaBatchID(scope, start.Profile, start.Epoch) ||
+	if !CanonicalUUID(start.Row.ModelID) || start.Row.ModelID == uuid.Nil.String() || start.ID != SchemaBatchID(scope, start.Profile, start.OpeningEpoch()) ||
 		!ValidBatchHash(start.Epoch) || !binding.UnitProfileRef.Valid() || !ValidTableCatalogHash(TableCatalogHash()) ||
 		start.Row.CatalogHash != "sha256:"+strings.TrimPrefix(TableCatalogHash(), "sha256:") || start.Row.ReviewOrigin == "" || start.Row.ReviewOrigin != TableReviewOrigin() {
 		return out, ErrProfile

@@ -18,6 +18,25 @@ Per una pratica con `accessPolicyRef = urn:ouf:csv:access:v1` nel pin congelato,
 
 Una ricevuta già verificata resta vincolata alla stessa revisione. A ogni nuova selezione si azzera la ricevuta, si conserva il comando originario e si esclude il riuso delle ricevute precedenti. Il test `TestCSVStartWithoutEnvironmentAndLostCreate/access` riparte dai checkpoint serializzati.
 
+## Cambio della versione dei permessi
+
+La versione riguarda i permessi di tutti. Da sola non chiude un'analisi. `Coordinator.SettleEpoch` in [epoch.go](../internal/analysis/epoch.go) è l'unico punto che decide, a ogni lettura, comando o ripresa in background. Vale per i file CSV, i lotti e le API verticali.
+
+| Fatti | Esito |
+|---|---|
+| Versione invariata | Prosegue. |
+| Versione nuova, stessa autorità dell'apertura, permessi necessari ancora concessi | Salva la versione nuova e prosegue sulla stessa analisi. |
+| Un permesso necessario manca | Si ferma e nomina il permesso. Nulla viene salvato, quindi la prima lettura dopo il ritorno del permesso riprende. |
+| Servizio dei permessi senza risposta, o versione che cambia fra due risposte | Attesa con ripresa. |
+| Autorità non registrata, apertura non conclusa, mandato CSV scaduto o chiuso | L'analisi resta chiusa. Si riapre dal file salvato, oppure si segue soltanto la pratica già inviata. |
+| Persona, Ente, client o permessi della sessione diversi dall'apertura | Rifiuto. |
+
+I permessi necessari dipendono dalla fase. Durante la ricerca servono anteprima, lettura della pratica, invio della proposta e ricerca dei significati. Con una proposta in verifica, in scheda o in caricamento bastano anteprima e lettura della pratica. Un permesso che la sessione non aveva all'apertura non è richiesto.
+
+`profile.policyEpoch` resta la versione dell'apertura, perché identifica analisi e mandato. `profile.currentEpoch` contiene l'ultima versione accettata. `MoveBatchEpoch` la scrive sotto il blocco dell'analisi solo se quella salvata è ancora quella letta, e nella stessa transazione riapre i soli arresti dovuti ai permessi. Le prove di colonna della versione precedente seguono il rinnovo descritto in [csv-attempts.md](csv-attempts.md). Ogni chiamata a un titolare resta autorizzata al momento.
+
+`source.analysis.plan` su un file con un'analisi CSV ancora aperta della stessa persona riprende quell'analisi.
+
 ## Contenuto già pubblicato
 
 Onboarding lo segnala con `next` BLOCKED e `reasonCode` `CSV_DUPLICATE`. MCP non registra una chiusura definitiva: la pubblicazione precedente può essere ritirata.

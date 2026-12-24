@@ -181,13 +181,8 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 		AuthorizationCapabilityID: authorization,
 		CSVProposalAttempt:        attempt, Resource: resource, Identity: i, CapabilityID: id, Owner: "onboarding", OperationClass: class, RowOperation: op, GatewayBindingRef: binding, ManifestChecksum: checksum,
 		Arguments: raw, IdempotencyKey: key, CorrelationID: correlation, Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: timeout,
-		Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: maxBytes},
-		CheckDecision: func(d orchestration.AuthorizationDecision) error {
-			if decisionEpoch(d) != epoch {
-				return ErrEpochChanged
-			}
-			return nil
-		},
+		Maximum:       orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: maxBytes},
+		CheckDecision: steadyDecision(epoch),
 	}
 	var result orchestration.Result
 	if id == csvOpen {

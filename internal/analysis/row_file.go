@@ -67,7 +67,7 @@ func (c Coordinator) BindFileReview(ctx context.Context, i orchestration.Identit
 	b, valid := DecodeBatchStartBinding(start.Mandate.StartBinding)
 	if !FileUnitBatchEnabled() || !start.Seeded || start.Row != nil || !unit.Valid() || unit.UnitRef != "table:0" ||
 		start.Profile.unitProfileRef() == nil || *start.Profile.unitProfileRef() != unit || start.ID != id ||
-		id != BatchIDForVersion(scope, start.Profile, start.Epoch, start.TableDiscoveryVersion) ||
+		id != BatchIDForVersion(scope, start.Profile, start.OpeningEpoch(), start.TableDiscoveryVersion) ||
 		!CanonicalUUID(version) || version == uuid.Nil.String() || !ValidBatchHash(start.Epoch) ||
 		i.ActorType != "HUMAN" || i.Delegation == "" || !slices.Contains(i.Scopes, "ouf.managed-source.onboarding.review.prepare") ||
 		start.Authority != BatchAuthorityBinding(i) || !valid || b.UnitProfileRef == nil || *b.UnitProfileRef != unit ||
@@ -76,7 +76,7 @@ func (c Coordinator) BindFileReview(ctx context.Context, i orchestration.Identit
 		(start.Mandate.State != "ACTIVE" && start.Mandate.State != "EXPIRED") || start.Mandate.BoundView().AnalysisID != id {
 		return nil, ErrScope
 	}
-	if err := c.CheckEpoch(ctx, i, start.Epoch, unit.UnitRef); err != nil {
+	if start, err = c.SettleEpoch(ctx, i, start); err != nil {
 		return nil, err
 	}
 	var modelID string

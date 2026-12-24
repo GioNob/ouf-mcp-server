@@ -411,7 +411,7 @@ func (c Coordinator) csvLocalAuthority(ctx context.Context, i orchestration.Iden
 	if s.Mandate.State != "ACTIVE" || time.Now().UnixMilli() >= s.Mandate.BoundView().ExpiresAtMs {
 		return orchestration.ErrUnauthorized
 	}
-	return c.CheckEpoch(ctx, i, s.Epoch, s.Profile.UnitRef)
+	return c.steadyEpoch(ctx, i, s)
 }
 func (c Coordinator) checkCSV(ctx context.Context, i orchestration.Identity, s BatchStart, sum string) error {
 	if err := c.csvAuthority(ctx, i, s); err != nil {

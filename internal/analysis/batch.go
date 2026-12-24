@@ -57,12 +57,16 @@ type BatchStart struct {
 	ID                    string
 	Profile               Profile
 	CreatedAt             time.Time `json:"-"`
+	// Epoch follows the permissions (SettleEpoch). Opened keeps the version
+	// that names the analysis, once Epoch has moved.
 	Epoch                 string
+	Opened                string `json:"-"`
 	Authority             string
 	Mandate               BatchMandate `json:"-"`
 	Revision              int64
 	Seeded                bool
 	CompactSummary        bool `json:"-"`
+	Resumed               bool `json:"-"` // The plan found the open analysis of this file.
 	ProviderDispatchLimit int
 }
 
@@ -223,11 +227,14 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	authority := BatchAuthorityBinding(i)
 	intent := Digest(intentParts)
 	if start, found, err := store.LookupBatchStartCommand(ctx, scope, checksum, key, intent); found || err != nil {
-		if err == nil && start.Epoch != epoch {
-			err = ErrEpochChanged
+		if err == nil && start.ReaderOpening {
+			// The opening stopped halfway, maybe because of the open analysis.
+			if open, ok, e := c.openBatch(ctx, i, store, checksum, requested); ok || e != nil {
+				return open, e
+			}
 		}
-		if err == nil && start.Authority != "" && start.Authority != authority {
-			err = ErrScope
+		if err == nil {
+			start, err = c.SettleEpoch(ctx, i, start)
 		}
 		if err == nil && !matchesBatchProfile(start.Profile, requested) {
 			err = ErrProfile
@@ -243,6 +250,11 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		}
 		if start.Seeded && start.Mandate.StartRef != "" {
 			return c.issueBatchMandate(ctx, mandates, gateway, start, proof)
+		}
+	}
+	if discovery.TableDiscoveryVersion == 1 {
+		if open, ok, err := c.openBatch(ctx, i, store, checksum, requested); ok || err != nil {
+			return open, err
 		}
 	}
 	id := BatchIDForVersion(scope, requested, epoch, discovery.TableDiscoveryVersion)

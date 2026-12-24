@@ -60,6 +60,9 @@ func (s *csvStore) ReadTableDraft(ctx context.Context, scope analysis.Scope, id,
 	if s.head != nil {
 		d.CSVState = s.head.State
 	}
+	if d.Terms != nil && d.Terms.Active() {
+		d.CSVState = "TERMS" // As readCSVTerms does.
+	}
 	if d.Phase == "DRAFT" && limit > 0 {
 		d.Counts.Total = len(s.items)
 		if after >= 0 && after+limit >= len(s.items) {

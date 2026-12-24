@@ -1178,6 +1178,48 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 	return step
 }
 
+// rightNames says in plain words what a right allows. The code of the right
+// stays in the alternatives, for who administers the permissions.
+var rightNames = map[string]string{
+	"ouf.managed-source.preview":                   "leggere i file caricati",
+	"ouf.managed-source.onboarding.read":           "leggere lo stato della pratica",
+	"ouf.managed-source.onboarding.review.prepare": "inviare la proposta da confermare",
+	"ouf.source.api.read":                          "leggere la fonte collegata",
+	"ouf.source.api.prepare":                       "preparare la proposta per la fonte collegata",
+	"ouf.semantic.search":                          "cercare i significati pubblicati e verificarli sulle colonne",
+	"ouf.semantic.discovery":                       "cercare i significati delle colonne",
+	"ouf.semantic.discovery.status":                "seguire la ricerca dei significati",
+	"ouf.semantic.discovery.candidates":            "leggere i significati trovati",
+	"ouf.semantic.propose":                         "proporre termini nuovi",
+	"ouf.semantic.review.prepare":                  "inviare i termini nuovi alla conferma",
+}
+
+// RightsHeld stops an open analysis on a right that the person has lost. The
+// next read decides again, so nothing has to be reopened by hand.
+func (e Engine) RightsHeld(id, capability, reason string) Object {
+	name := rightNames[capability]
+	if name == "" {
+		name = "usare " + capability
+	}
+	next := PermissionDenied(capability, reason)
+	next["userMessage"] = "Ora manca il permesso di " + name + ", quindi mi fermo qui. Il file, le scelte e la proposta sono salvi: l’analisi riprende da sola dallo stesso punto quando il permesso torna. Chi amministra i permessi può verificarlo nella THS."
+	args := Object{"analysisId": id}
+	if e.Valid != nil && e.Valid("source.analysis.read", args) {
+		reread := Block(reason, "source.analysis.read", "Quando il permesso è tornato, rileggi l’analisi: riprende da sola.")["alternatives"].([]Object)
+		reread[0]["arguments"] = args
+		next["alternatives"] = append(reread, next["alternatives"].([]Object)...)
+	}
+	return next
+}
+
+// CSVResumed says that a plan found the analysis already open on the file.
+func CSVResumed(next any) {
+	if step, ok := next.(Object); ok {
+		msg, _ := step["userMessage"].(string)
+		step["userMessage"] = strings.TrimSpace("Questo file ha già un’analisi aperta: la riprendo dal punto in cui era. " + msg)
+	}
+}
+
 // CSVReopen reads the saved file again. Its own next opens a new analysis, so
 // the owner checks every permission and no earlier choice is carried over.
 func (e Engine) CSVReopen(p analysis.Profile) Object {

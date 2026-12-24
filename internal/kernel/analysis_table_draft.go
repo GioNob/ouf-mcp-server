@@ -53,6 +53,11 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 		if d.Reason == "MANDATE_REVOKED" || d.Reason == "MANDATE_EXPIRED" {
 			return nextstep.ManualBlock(d.Reason, "Verifica l’autorizzazione della revisione.", "HUMAN_THS")
 		}
+		if d.Start.CSV != nil && d.CSVState == "" && d.Start.Opened != "" && analysis.RightsMoved(d.Reason) {
+			// The mandate belongs to the previous permissions and nothing was
+			// sent: the saved file opens again under the ones of now.
+			return engine.CSVReopen(d.Start.Profile)
+		}
 		return engine.BatchStatusNext(d.AnalysisID, d.Reason, d.Created)
 	}
 	if d.Phase != "CONFIRMED" && m.State != "PENDING" && (m.State != "ACTIVE" || time.Now().UnixMilli() >= m.BoundView().ExpiresAtMs) {
@@ -1051,7 +1056,7 @@ func (s *workflowServer) loadConfirmedTableOnboarding(ctx context.Context, servi
 	c := analysis.Coordinator{Service: service, Manifest: s.manifest, Store: store}
 	start, batch, err := s.batchStartForRead(ctx, c, i.Identity, id)
 	if err != nil && batch {
-		return batchReadFailure(id, err)
+		return s.startFailure(ctx, id, err)
 	}
 	if !batch || start.TableDiscoveryVersion != 1 {
 		if args["targetClassIri"] == nil {

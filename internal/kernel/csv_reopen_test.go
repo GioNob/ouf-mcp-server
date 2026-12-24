@@ -18,8 +18,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// A permission granted or revoked closes the analysis. The client reaches a
-// new one from the saved file by following next, unless the owner refuses it.
+// A new policy version cannot carry on a file work whose mandate is over. The
+// client reaches a new one from the saved file by following next, unless the
+// owner refuses it. With a live mandate the work goes on (csv_epoch_test.go).
 func TestCSVReopensAfterPermissionChange(t *testing.T) {
 	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, analysis.FileUnitBatchSetting} {
 		t.Setenv(k, "true")
@@ -29,7 +30,7 @@ func TestCSVReopensAfterPermissionChange(t *testing.T) {
 			table := newJourney(t, "tutti", 1)
 			p := table.store.start.Profile
 			unit := table.store.start.CSV.Pin.Unit
-			table.store.start.Epoch = analysis.Digest("before")
+			table.store.start.Epoch, table.store.start.Mandate.State = analysis.Digest("before"), "EXPIRED"
 			table.store.draft.Start.Epoch = table.store.start.Epoch
 			table.svc.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 				if r.CapabilityID != "ouf.managed-source.preview" {
@@ -75,6 +76,7 @@ func TestCSVReopensAfterPermissionChange(t *testing.T) {
 	}
 }
 
+// The mandate is over here too. With a live one see csv_epoch_test.go.
 // Once a proposal may have reached the practice, a new analysis would only
 // conflict. The client reads the practice instead and never goes in circles.
 func TestCSVPermissionChangeByPhase(t *testing.T) {
@@ -128,7 +130,7 @@ func TestCSVPermissionChangeByPhase(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					table := newJourney(t, "tutti", 1)
 					store := table.store
-					store.start.Epoch = analysis.Digest("before")
+					store.start.Epoch, store.start.Mandate.State = analysis.Digest("before"), "EXPIRED"
 					store.draft.Start.Epoch = store.start.Epoch
 					basis := "sha256:" + analysis.Digest("basis")
 					if p.state != "" {
@@ -285,6 +287,7 @@ func TestCSVWaitMatchesRead(t *testing.T) {
 						}
 						if closed {
 							change()
+							store.start.Mandate.State = "EXPIRED"
 						}
 						basis := "sha256:" + analysis.Digest("basis")
 						state, answer := first, first

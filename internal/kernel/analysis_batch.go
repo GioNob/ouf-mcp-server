@@ -221,9 +221,10 @@ func (s *workflowServer) batchPreview(ctx context.Context, c manifest.Capability
 	return result, nil, nil
 }
 
-// csvReopening is an epoch change on a saved file. The old analysis stays
-// closed. A new one starts from the file, under the current permissions,
-// unless a proposal was already sent. Then only its practice can be read.
+// csvReopening is a policy change that analysis.SettleEpoch could not settle:
+// the file work has no live mandate. The old analysis stays closed. A new one
+// starts from the file, under the current permissions, unless a proposal was
+// already sent. Then only its practice can be read.
 type csvReopening struct {
 	next nextstep.Object
 	sent *analysis.CSVRevision
@@ -248,20 +249,35 @@ func (s *workflowServer) batchStartForRead(ctx context.Context, c analysis.Coord
 	if err != nil {
 		return analysis.BatchStart{}, false, err
 	}
-	epoch, err := c.Epoch(ctx, i, start.Profile.UnitRef)
-	if err == nil && epoch != start.Epoch {
-		err = analysis.ErrEpochChanged
-		if start.CSV != nil {
-			err = s.csvReopen(ctx, c, i, start)
-		}
-	}
-	if err == nil && start.Authority != "" && start.Authority != analysis.BatchAuthorityBinding(i) {
-		err = analysis.ErrScope
-	}
-	return start, true, err
+	start, err = c.SettleEpoch(ctx, i, start)
+	return start, true, s.csvReopen(ctx, c, i, start, err)
 }
 
-func (s *workflowServer) csvReopen(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart) error {
+// startFailure answers for every caller that could not open an analysis.
+func (s *workflowServer) startFailure(ctx context.Context, id string, err error) *mcp.CallToolResult {
+	if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
+		return s.tableMCPError(ctx, id, err)
+	}
+	result := batchReadFailure(id, err)
+	if held := (*analysis.RightsHeldError)(nil); errors.As(err, &held) {
+		result.Meta[batchNextMeta] = s.engine(ctx).RightsHeld(id, held.CapabilityID, held.Reason)
+	}
+	return result
+}
+
+// resumedPlan tells the person when a plan led to the work already open.
+func resumedPlan(start analysis.BatchStart, result *mcp.CallToolResult) *mcp.CallToolResult {
+	if start.Resumed {
+		nextstep.CSVResumed(result.Meta[batchNextMeta])
+	}
+	return result
+}
+
+// csvReopen gives a closed file work its way out, and leaves any other error.
+func (s *workflowServer) csvReopen(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart, err error) error {
+	if !errors.Is(err, analysis.ErrEpochChanged) || start.CSV == nil && !start.ReaderOpening {
+		return err
+	}
 	store, ok := c.Store.(interface {
 		CSVHead(context.Context, analysis.Scope, string) (*analysis.CSVRevision, error)
 	})

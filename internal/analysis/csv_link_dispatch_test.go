@@ -309,7 +309,8 @@ func TestLinkDispatchEpoch(t *testing.T) {
 	d := &r.store.draft
 	d.Start.Epoch = "previous"
 	q.Observe(d.Start.ID, r.i)
-	if _, err := w.runCSVLink(ctx, q); err != nil || d.Terms.Stage != "HELD" || d.Terms.Reason != ErrEpochChanged.Error() {
+	// The next read decides on the new version. The search keeps its place.
+	if _, err := w.runCSVLink(ctx, q); err != nil || d.Terms.Stage != "SEARCH" || d.Terms.Reason != "" || !d.Terms.Due.After(time.Now()) {
 		t.Fatal(err, d.Terms.Stage, d.Terms.Reason)
 	}
 }
