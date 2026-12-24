@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GioNob/ouf-mcp-server/contracts"
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
@@ -65,6 +66,13 @@ func TestCSVSearchReceipt(t *testing.T) {
 		return next
 	}
 	run(true)
+	for _, count := range []int{10_001, 100_000, contracts.MaxFileRows} {
+		receipt["count"] = count
+		run(true)
+	}
+	receipt["count"] = contracts.MaxFileRows + 1
+	run(false)
+	receipt["count"] = 2
 	for k, bad := range (nextstep.Object{"count": 0, "state": "COMPLETE", "visibleHash": "invalid", "sequenceNo": 1.5, "lotId": "invalid", "publicationRef": "other", "diagnostic": "PRIVATE"}) {
 		old, ok := receipt[k]
 		receipt[k] = bad

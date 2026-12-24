@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 
+	"github.com/GioNob/ouf-mcp-server/contracts"
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
 
@@ -32,5 +33,5 @@ func validCSVReceipt(raw []byte, publication string) bool {
 			return false
 		}
 	}
-	return publication != "" && receipt.PublicationRef == publication && analysis.CanonicalUUID(receipt.LotID) && receipt.LotID != "00000000-0000-0000-0000-000000000000" && receipt.SequenceNo > 0 && csvVisibleHash.MatchString(receipt.VisibleHash) && receipt.Count > 0 && receipt.Count <= 10000 && receipt.State == "VISIBLE"
+	return publication != "" && receipt.PublicationRef == publication && analysis.CanonicalUUID(receipt.LotID) && receipt.LotID != "00000000-0000-0000-0000-000000000000" && receipt.SequenceNo > 0 && csvVisibleHash.MatchString(receipt.VisibleHash) && receipt.Count > 0 && receipt.Count <= contracts.MaxFileRows && receipt.State == "VISIBLE"
 }

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/contracts"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
@@ -235,6 +236,45 @@ func TestReaderContractIsClosed425(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Onboarding decides how many rows a file may have. MCP only knows the contract.
+func TestLargeFile446(t *testing.T) {
+	vocabularies425(t, largeFile446)
+}
+
+func largeFile446(t *testing.T, profile string) {
+	schema, err := contracts.ChatSourceSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows, ok := range map[int]bool{10_000: true, 10_001: true, 100_000: true, contracts.MaxFileRows: true, contracts.MaxFileRows + 1: false} {
+		reader := func(valid int, extra ...string) csvObject {
+			c := csvObject{"validCount": valid, "invalidCount": rows - valid}
+			for _, name := range extra {
+				c[name] = 0
+			}
+			return c
+		}
+		b := binding425(t, contract425, profile, csvObject{"ordinal": 0, "nullCount": 0, "blankCount": 0, "nonNullCount": rows, "columnHash": "sha256:" + Digest("column"),
+			"INTEGER_V1": reader(rows, "leadingZeroCount", "outsideIntCount", "overLimitCount"), "DATE_ISO_V1": reader(0),
+			"DATE_DMY_V1": reader(0, "ambiguousCount"), "DATE_DMY_DASH_V1": reader(0, "ambiguousCount")})
+		if _, err := b.readers(b.snapshot()); (err == nil) != ok {
+			t.Error("reader proofs", rows, err)
+		}
+		hash := "sha256:" + Digest("schema")
+		source := csvObject{"mode": "CSV", "sourceId": "s-1", "schemaVersion": "1", "schemaHash": hash,
+			"unitProfileRef": csvObject{"profileId": uuid.NewString(), "profileVersion": 1, "unitRef": "table:0", "schemaHash": hash},
+			"projection": csvObject{"encoding": "UTF-8", "delimiter": ",", "quote": "\"", "header": []string{"a"}, "columns": csvObject{"a": csvObject{"type": "string", "nullable": false}}},
+			"observed":   csvObject{"rowCount": rows, "columns": csvObject{"a": csvObject{"nullCount": 0, "distinctCount": rows}}}}
+		var document map[string]any
+		if err = json.Unmarshal(wire255(source), &document); err != nil {
+			t.Fatal(err)
+		}
+		if err = schema.Validate(document); (err == nil) != ok {
+			t.Error("chat source", rows, err)
+		}
+	}
 }
 
 func columns425(t *testing.T, ids ...int) []csvObject {

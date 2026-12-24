@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/GioNob/ouf-mcp-server/contracts"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
@@ -162,7 +163,7 @@ func (b CSVBinding) readers(src csvSource) (readerProofs, error) {
 		names = append(names, r.ID)
 	}
 	fields, ok := closedFields(b.ReaderProofs, root...)
-	if !ok || partial && !validPartialRule(fields["partialRule"]) || json.Unmarshal(b.ReaderProofs, &p) != nil || p.Contract != marker.Contract || p.ProfileHash != b.Pin.ProfileHash || p.UnitProfileRef != b.Pin.Unit || !unitHash.MatchString(p.FileHash) || p.RowCount != src.Observed.RowCount || p.RowCount < 1 || p.RowCount > 10000 || len(p.Columns) != len(src.Projection.Header) {
+	if !ok || partial && !validPartialRule(fields["partialRule"]) || json.Unmarshal(b.ReaderProofs, &p) != nil || p.Contract != marker.Contract || p.ProfileHash != b.Pin.ProfileHash || p.UnitProfileRef != b.Pin.Unit || !unitHash.MatchString(p.FileHash) || p.RowCount != src.Observed.RowCount || p.RowCount < 1 || p.RowCount > contracts.MaxFileRows || len(p.Columns) != len(src.Projection.Header) {
 		return p, ErrProfile
 	}
 	canonical, err := canonicalCSVArguments(b.ReaderProofs)

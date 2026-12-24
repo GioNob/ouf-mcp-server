@@ -40,6 +40,10 @@ var RowModelV2Schema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
 var CSVSourceSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return producerSchema(rowModelV2JSON, true) })
 var RowBasisSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return producerSchema(rowModelV2JSON, false) })
 
+// MaxFileRows is the most rows a file may have in the contract between the
+// modules. Onboarding applies the lower ceiling of the installation.
+const MaxFileRows = 1_000_000
+
 // The chat projection retains counts. The owner alone can reconstruct
 // fileHash and frequenciesHash. Keep both legacy schemas unchanged.
 var ChatSourceSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) { return resolveProducer(rowModelV2JSON, true, true) })
@@ -63,7 +67,7 @@ func resolveProducer(document []byte, source, chat bool) (*jsonschema.Resolved, 
 		observed["required"] = []string{"rowCount", "columns"}
 		props := observed["properties"].(obj)
 		delete(props, "fileHash")
-		props["rowCount"].(obj)["maximum"] = 10000
+		props["rowCount"].(obj)["maximum"] = MaxFileRows
 		col := props["columns"].(obj)["additionalProperties"].(obj)
 		col["required"] = []string{"nullCount", "distinctCount"}
 		delete(col["properties"].(obj), "frequenciesHash")
