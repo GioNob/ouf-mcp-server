@@ -182,3 +182,96 @@ func TestColumnMeaningLostAssessment(t *testing.T) {
 		t.Fatal("single fit requires confirmation")
 	}
 }
+
+// A failed check of our own says nothing about the person's file. A release
+// that corrects it must not find the old practices closed forever.
+func TestASearchStoppedByOurOwnCheckOpensAgain(t *testing.T) {
+	c, s, i, ctx, b := columnRun(t, 1)
+	calls := 0
+	b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		calls++
+		var q columnRequest
+		if json.Unmarshal(r.Arguments, &q) != nil {
+			t.Fatal("wrong query")
+		}
+		var rows []columnResult
+		for _, in := range q.Intents {
+			rows = append(rows, columnResult{ID: in.ID, Complete: true, State: "NONE", Hits: []columnHit{}})
+		}
+		if calls == 1 {
+			rows[0].ID = "another"
+		}
+		return columnReply(q, rows), nil
+	}
+	for _, step := range []struct {
+		since time.Duration
+		calls int
+		stop  string
+	}{{0, 1, ErrProfile.Error()}, {time.Minute, 1, ErrProfile.Error()}, {ownCheckPause, 2, ""}} {
+		if p := s.draft.RowClass.Pipeline; p != nil {
+			p.Retry.Due = time.Now().Add(-step.since)
+		}
+		if _, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft); err != nil {
+			t.Fatal(err)
+		}
+		p := restartPipeline(t, s.draft.RowClass.Pipeline)
+		s.draft.RowClass.Pipeline = p
+		if calls != step.calls || p.Retry.Stop != step.stop || p.Pending() != (step.stop != "") {
+			t.Fatal(step.since, calls, p.Retry.Stop, p.Pending())
+		}
+	}
+}
+
+// Seen live: one path came back to the class it had started from, its terms
+// were not acceptable, and the whole practice stopped asking for a person.
+func TestOneUnreadableProofLosesOnlyItsProposal(t *testing.T) {
+	c, s, i, ctx, b := columnRun(t, 2)
+	root := s.draft.RowClass.ClassRef
+	pub := PublishedMatch{SemanticID: "urn:test:p", RevisionID: uuid.NewString(), SemanticVersion: "1", PublicationSetID: s.draft.Start.CSV.Pin.Catalog.PublicationSetID}
+	b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if r.CapabilityID == "ouf.semantic.search.batch" {
+			var q columnRequest
+			if json.Unmarshal(r.Arguments, &q) != nil {
+				t.Fatal("wrong query")
+			}
+			var rows []columnResult
+			for _, in := range q.Intents {
+				row := columnResult{ID: in.ID, Complete: true, State: "PROPOSALS"}
+				for k, relation := range []string{"urn:test:back", "urn:test:good"} {
+					row.Hits = append(row.Hits, columnHit{SemanticID: pub.SemanticID, Revision: pub.RevisionID, Version: pub.SemanticVersion, Path: []string{relation, pub.SemanticID}, Score: 100 - k, Label: "Proposta", Reasons: []string{"LINK_LABEL"}, Reader: textReader})
+				}
+				rows = append(rows, row)
+			}
+			return columnReply(q, rows), nil
+		}
+		var in TableAssessInput
+		if json.Unmarshal(r.Arguments, &in) != nil {
+			t.Fatal("wrong assessment")
+		}
+		node := "urn:test:node"
+		if in.Target.Path[0] == "urn:test:back" {
+			node = root
+		}
+		a := liveAssessment(root, pub.SemanticID, map[string]PublishedMatch{pub.SemanticID: pub})
+		hop := liveAssessment(node, in.Target.Path[0], nil)
+		hop.Terms[1].Role, hop.Terms[0].Role = "LINK", "RANGE_CLASS"
+		a.Terms = []CSVTerm{a.Terms[0], hop.Terms[1], hop.Terms[0], a.Terms[1]}
+		return liveResponse(a), nil
+	}
+	for range 6 {
+		if _, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft); err != nil {
+			t.Fatal(err)
+		}
+		s.draft.RowClass.Pipeline = restartPipeline(t, s.draft.RowClass.Pipeline)
+	}
+	p := s.draft.RowClass.Pipeline
+	if p.Retry.Stop != "" || p.Pending() {
+		t.Fatal("stopped", p.Retry.Stop)
+	}
+	for n, column := range p.Columns {
+		// The card says that the search is not complete.
+		if len(column.Fits) != 1 || column.Fits[0].Candidate.Path[0] != "urn:test:good" || !column.Truncated {
+			t.Fatal("proposals", n, len(column.Fits), column.Truncated)
+		}
+	}
+}

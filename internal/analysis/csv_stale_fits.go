@@ -68,7 +68,7 @@ func (j *CSVTerms) renewFit(ctx context.Context, w BatchWorker, i orchestration.
 	}
 	col := TableWorkItem{Ordinal: item.Ordinal, Name: item.Name, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}
 	fresh, err := w.AssessTableTarget(ctx, i, sum, d, col, source, in)
-	if errors.As(err, new(definitionDiffers)) || errors.As(err, new(candidateExpired)) {
+	if withoutVerdict(err) || errors.As(err, new(candidateExpired)) {
 		return TableCandidate{}, nil
 	}
 	return fresh, err

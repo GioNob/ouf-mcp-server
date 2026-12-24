@@ -70,7 +70,7 @@ func (s *csvColumnSearch) record(item TableReviewItem, h columnHit, c TableCandi
 		return nil
 	}
 	if c.TermRef != h.SemanticID || c.Origin.TermRef != h.Revision || !slices.Equal(c.Path, h.Path) || len(c.Terms) != 2*len(h.Path) {
-		return ErrProfile
+		return unreadableProof{ErrProfile}
 	}
 	if rejectedMeaning(item.Search.RejectedMeanings, h.SemanticID, h.Path) || item.Search.excludesCSVTerm(h.SemanticID) {
 		return nil
@@ -79,7 +79,7 @@ func (s *csvColumnSearch) record(item TableReviewItem, h columnHit, c TableCandi
 	for k, rel := range h.Path[:len(h.Path)-1] {
 		link, cl := c.Terms[1+2*k], c.Terms[2+2*k]
 		if link.Role != "LINK" || link.SemanticID != rel || cl.Role != "RANGE_CLASS" {
-			return ErrProfile
+			return unreadableProof{ErrProfile}
 		}
 		if !ValidCSVClassIRI(cl.SemanticID) || cl.SemanticID == owlThing || item.Search.excludesCSVTerm(cl.SemanticID) || item.Search.excludesCSVTerm(rel) {
 			return nil
@@ -121,10 +121,12 @@ func (p *CSVPipeline) assessColumns(ctx context.Context, d TableDraft, items []T
 			if err == nil {
 				err = s.record(item, h, c)
 			}
-			if err != nil && !errors.As(err, new(definitionDiffers)) {
+			if err != nil && !withoutVerdict(err) {
 				errs[k] = err
 				return
 			}
+			// The card must not present an incomplete list as a complete one.
+			s.Truncated = s.Truncated || errors.As(err, new(unreadableProof))
 			progress.Checked++
 			progress.Slot = 0
 			if progress.Checked == len(progress.Result.Hits) {

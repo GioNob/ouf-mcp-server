@@ -488,6 +488,17 @@ type definitionDiffers struct{ error }
 
 func (e definitionDiffers) Unwrap() error { return e.error }
 
+// unreadableProof is an answer that arrived but does not prove its candidate.
+// The same question has the same answer: the candidate is lost, not the search.
+type unreadableProof struct{ error }
+
+func (e unreadableProof) Unwrap() error { return e.error }
+
+// withoutVerdict reports a candidate that cannot be offered, for a reason of its own.
+func withoutVerdict(err error) bool {
+	return errors.As(err, new(definitionDiffers)) || errors.As(err, new(unreadableProof))
+}
+
 func catalogConflict(obs orchestration.OwnerObservation) bool {
 	switch obs.Status {
 	case http.StatusConflict:

@@ -265,7 +265,7 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 	out := TableCandidate{TermRef: source.TermRef, SubjectRef: in.Target.SubjectRef, Path: in.Target.Path, Transform: in.Target.Transform,
 		Origin: in.Candidate}
 	if !out.decodeAssessment(response.Body, d.Start.CSV, in.Target.Ordinal, col.Name, source.Publication, w.now()) {
-		return TableCandidate{}, ErrProfile
+		return TableCandidate{}, unreadableProof{ErrProfile}
 	}
 	out.AssessmentBinding = binding
 	return out, nil

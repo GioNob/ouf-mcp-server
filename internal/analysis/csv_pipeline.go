@@ -1,7 +1,6 @@
 package analysis
 
 import (
-	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -427,7 +426,7 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 		ref.TermRef = src.Publication.RevisionID
 	}
 	c, err := assess(src, TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: j.AssessmentRevision, Candidate: ref, Target: target})
-	if err != nil && !errors.As(err, new(definitionDiffers)) {
+	if err != nil && !withoutVerdict(err) {
 		return err
 	}
 	j.CatalogChecks++

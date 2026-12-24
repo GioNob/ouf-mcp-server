@@ -77,6 +77,9 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 	const tool = "source.analysis.decide"
 	var adopt, search []Object
 	if p := d.RowClass.Pipeline; p.Pending() && d.RowClass.MeaningRetry == nil {
+		if p.Retry.OwnCheck() {
+			return ManualBlock(p.Retry.Stop, "La ricerca dei significati si è fermata per un errore interno di OUF. Il file va bene e resta caricato: non serve inviarlo di nuovo. Tra un quarto d'ora scrivi «riprendi» e la ricerca riparte. Se si ferma ancora, segnala questo codice a chi gestisce OUF.", "AGENT")
+		}
 		if p.Retry.Stopped() {
 			return ManualBlock(p.Retry.Stop, "Ricerca sospesa. Verifica il catalogo e le autorizzazioni.", "AGENT")
 		}

@@ -30,6 +30,16 @@ func (r CSVMeaningRetry) Waiting() bool {
 	return r.Stop == unnamedCode || r.Stop == "" && r.ServiceWait && r.Attempts > 0
 }
 
+// ownCheckPause separates two attempts after a check of our own has failed.
+const ownCheckPause = 15 * time.Minute
+
+// OwnCheck reports a stop on an answer that this service could not accept.
+// Neither the file nor the person can correct it, a later release can: the
+// practice stays stopped, and a read after the pause tries again.
+func (r CSVMeaningRetry) OwnCheck() bool {
+	return r.Stop == ErrProfile.Error()
+}
+
 // Stopped excludes a stop on an unnamed fault: the next read opens it again.
 func (r CSVMeaningRetry) Stopped() bool {
 	return r.Stop != "" && r.Stop != unnamedCode
@@ -45,7 +55,7 @@ func serviceFault(d orchestration.Decision) bool {
 // Every other cause stays closed.
 func (r *CSVMeaningRetry) reopen(now time.Time, s BatchStart) {
 	end := time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
-	if r.Stop == unnamedCode || r.Stop == "" && r.ServiceWait && !now.Before(r.Deadline) && now.Before(end) {
+	if r.OwnCheck() && !now.Before(r.Due.Add(ownCheckPause)) && now.Before(end) || r.Stop == unnamedCode || r.Stop == "" && r.ServiceWait && !now.Before(r.Deadline) && now.Before(end) {
 		*r = CSVMeaningRetry{Started: now, Deadline: minTime(now.Add(batchBudget), end), ServiceWait: true}
 	}
 }
