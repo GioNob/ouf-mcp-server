@@ -223,6 +223,7 @@ func newJourney(t *testing.T, published string, size int) journeyTable {
 }
 
 func journeyWithColumns(t *testing.T, published string, columns []journeyColumn) journeyTable {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
 	type obj = nextstep.Object
 	const root = "urn:specimen:Sede"
 	data, err := os.ReadFile("../../contracts/ouf.row-model.v2/esempi/liste.json")
