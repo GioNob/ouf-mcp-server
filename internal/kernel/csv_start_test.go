@@ -415,7 +415,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 						t.Fatal("recovery")
 					}
 					if scenario == "duplicate" {
-						return batchDecisionOwnerReply(map[string]any{"sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 1, "lockVersion": 1, "revision": 0, "state": "DRAFT", "profileHash": pin.ProfileHash, "next": map[string]any{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "OPERATOR", "alternatives": []any{}, "reasonCode": "CSV_DUPLICATE", "userMessage": "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida."}})
+						return batchDecisionOwnerReply(map[string]any{"visibilityUrl": "https://review.invalid/trusted-human/published-data/?practice=" + practice, "sourceId": pin.SourceID, "onboardingVersionId": practice, "version": 1, "lockVersion": 1, "revision": 0, "state": "DRAFT", "profileHash": pin.ProfileHash, "next": map[string]any{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "OPERATOR", "alternatives": []any{}, "reasonCode": "CSV_DUPLICATE", "userMessage": "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida."}})
 					}
 					state := "DRAFT"
 					if pinned {
@@ -489,7 +489,7 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					// Stop at the opening. The same command is the way back.
 					next, _ := result.Meta[batchNextMeta].(nextstep.Object)
 					alts, _ := next["alternatives"].([]nextstep.Object)
-					if err != nil || result.IsError || sources != 0 || creates != 1 || next["action"] != "BLOCKED" || next["reasonCode"] != "CSV_DUPLICATE" || !strings.Contains(fmt.Sprint(next["userMessage"]), "puoi leggerli") || len(alts) != 1 {
+					if err != nil || result.IsError || sources != 0 || creates != 1 || next["action"] != "BLOCKED" || next["reasonCode"] != "CSV_DUPLICATE" || !strings.HasSuffix(fmt.Sprint(next["userMessage"]), "https://review.invalid/trusted-human/published-data/?practice="+practice) || len(alts) != 1 {
 						t.Fatalf("duplicate: %v, sources %d, creates %d, next %v", err, sources, creates, next)
 					}
 					if args, _ := alts[0]["arguments"].(nextstep.Object); alts[0]["tool"] != cap.ToolName || args["commandKey"] != key || !server.valid(cap.ToolName, args) {

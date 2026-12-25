@@ -58,6 +58,8 @@ var failureTable = map[string]failureEntry{
 	"OWNER_REQUEST_FAILED":                     {class: FailureRetry},
 	"OWNER_TIMEOUT":                            {class: FailureRetry},
 	"OWNER_CLOCK_UNAVAILABLE":                  {class: FailureRetry},
+	"CSV_GENERATION_CHANGED":                   {class: FailureRetry},
+	"CSV_GENERATION_NOT_VISIBLE":               {class: FailureRetry},
 	"TRANSIENT_OWNER_WAIT":                     {class: FailureRetry},
 	"RATE_LIMITED":                             {class: FailureRetry},
 	"TOOL_EXECUTION_FAILED":                    {class: FailureRetry},

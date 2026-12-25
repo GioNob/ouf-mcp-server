@@ -50,6 +50,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		r := store.head
 		r.Started, r.OwnerVersion, r.State, r.PublicationRef, r.CanonicalType = time.Now(), 3, "PASS", "", ""
 		pub := uuid.NewString() + ":1:sha256:" + strings.Repeat("b", 64)
+		openColumns := -1
 		missing := true
 		count := 1
 		lotID := uuid.NewString()
@@ -103,6 +104,13 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 						t.Fatal("unbound publication read")
 					}
 					body := nextstep.Object{"state": "PASS", "version": version, "practiceRef": p.PracticeRef, "analysisId": start.ID, "evidenceVerified": true, "next": nextstep.Object{"action": "DONE", "contract": "ouf.next-step.v1"}}
+					if openColumns >= 0 {
+						body["publicColumns"] = openColumns
+						body["visibilityUrl"] = published
+						if openColumns == 0 {
+							body["closedByOther"] = "2026-12-25T10:00:00Z"
+						}
+					}
 					if published != nil {
 						body["publishedDataUrl"] = published
 					}
@@ -305,36 +313,34 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		for _, setting := range []string{"true", "false"} {
 			t.Setenv(manifest.CodelistSetting, setting)
 			next, missing = search, true
-			call("BLOCKED")
-			missing = true
-			checkDelayed(session, "urban.object.search", "urban.object.search", search["arguments"], next)
-			if next["reasonCode"] != "CSV_DATA_RESERVED" || !strings.Contains(next["userMessage"].(string), "è terminato") || !store.head.Due.IsZero() {
+			call("DONE")
+			if missing || next["reasonCode"] != "READ_VERIFIED" {
 				t.Fatal(next)
 			}
 		}
+
 		session.Close()
 		session = open()
 		next = nextstep.Object{"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"}}
 		call("CALL_TOOL")
 		call("DONE")
 		const prefix = "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere "
-		const reserved = " Nessuna colonna è pubblica."
-		if next["reasonCode"] != "READ_VERIFIED" || next["userMessage"] != prefix+"1 elemento."+reserved {
-			t.Fatal("missing reserved column summary", next)
+		if next["userMessage"] != prefix+"1 elemento." {
+			t.Fatal("count inferred without owner", next)
 		}
 		legacy := string(receipt)
-		originalBasis := store.head.Basis
-		for label, want := range map[string]string{"OPEN": " Una colonna è pubblica.", "RESTRICTED": " Nessuna colonna è pubblica.", "": "", "UNKNOWN": ""} {
-			store.head.Basis = []byte(`{"plan":{"leaves":[{"action":"INCLUDE","dataAccessLabel":"` + label + `"},{"action":"EXCLUDE","dataAccessLabel":"RESTRICTED"}]}}`)
-			next = nextstep.Object{"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"}}
-			call("CALL_TOOL")
+
+		link := "https://review.invalid/trusted-human/published-data/?practice=" + p.PracticeRef
+		published = link
+		for _, openColumns = range []int{1, 0} {
+			next = search
 			call("DONE")
-			if next["userMessage"] != prefix+"1 elemento."+want {
-				t.Errorf("access label %q: %v", label, next["userMessage"])
+			msg := next["userMessage"].(string)
+			if strings.Contains(msg, "Una colonna è pubblica") != (openColumns == 1) || strings.Contains(msg, "Nessuna colonna è pubblica") != (openColumns == 0) || strings.Contains(msg, "Il 25/12 un collega autorizzato") != (openColumns == 0) || !strings.HasSuffix(msg, link) {
+				t.Fatal(msg)
 			}
 		}
-		store.head.Basis = originalBasis
-		link := "https://review.invalid/trusted-human/published-data/?practice=" + p.PracticeRef
+		openColumns = -1
 		for _, tc := range []struct {
 			field any
 			n     int
@@ -357,7 +363,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 			if tc.field == link {
 				checkDelayed(session, "urban.object.search", "urban.object.search", search["arguments"], next)
 			}
-			if next["reasonCode"] != "READ_VERIFIED" || next["userMessage"] != prefix+strings.Replace(tc.want, ".", "."+reserved, 1) || tc.want == "1 elemento." && string(receipt) != legacy {
+			if next["reasonCode"] != "READ_VERIFIED" || next["userMessage"] != prefix+tc.want || tc.want == "1 elemento." && string(receipt) != legacy {
 				t.Error("unexpected published data receipt")
 			}
 		}

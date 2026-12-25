@@ -299,9 +299,9 @@ func messageCases(t *testing.T, e Engine, s messageScale) (out []messageCase) {
 	for _, c := range refs {
 		outcome.Columns = append(outcome.Columns, analysis.CSVUnreadable{Name: c.Name, Cells: s.count})
 	}
-	for _, all := range []bool{false, true} {
-		add("reserved", "", CSVReserved(all, outcome))
-	}
+	done := apiDone("READ_VERIFIED", "Il caricamento è terminato.", "SUCCEEDED")
+	AddCSVSummary(done, "", analysis.CSVSummary{Outcome: outcome})
+	add("published", "", done)
 	for capability := range rightNames {
 		add("right "+capability, "", e.RightsHeld(id, capability, "AUTHORIZATION_DENIED"))
 	}

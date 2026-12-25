@@ -417,6 +417,7 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	if reply.State == "BLOCKED" && blocked {
 		r.State = CSVExecutionBlocked
 	}
+	r.DuplicateLink = duplicatePage(result.Body)
 	switch r.State {
 	case CSVExecutionBlocked:
 		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
@@ -499,51 +500,59 @@ func (c Coordinator) CSVLoaded(ctx context.Context, i orchestration.Identity, pr
 }
 
 func (c Coordinator) CSVPublishedDataURL(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) string {
-	link, _, _, _ := c.CSVPublishedSummary(ctx, i, practice, source, publication, canonical)
-	return link
+	summary := c.CSVPublishedSummary(ctx, i, practice, source, publication, canonical)
+	return summary.Link
 }
 
-// CSVPublishedSummary reads the private projection only for a verified UDP
-// receipt. The optional URL never enters a revision or a tool argument. The
-// counts of the load are known even when that projection does not answer.
-func (c Coordinator) CSVPublishedSummary(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) (string, *int, bool, *CSVOutcome) {
+// A summary belongs to this read only. Never checkpoint the URL or the notice.
+type CSVSummary struct {
+	CSVVisibility
+	Linked  bool
+	Outcome *CSVOutcome
+}
+
+func (c Coordinator) CSVPublishedSummary(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) CSVSummary {
 	var start BatchStart
 	r, err := c.csvLoaded(ctx, i, practice, source, publication, canonical, &start)
 	if err != nil {
-		return "", nil, false, nil
+		return CSVSummary{}
 	}
 	sum, err := c.Manifest.Checksum()
 	if err != nil {
-		return "", nil, false, r.Outcome
+		return CSVSummary{Outcome: r.Outcome}
 	}
 	epoch, err := c.Epoch(ctx, i, start.Profile.UnitRef)
 	if err != nil {
-		return "", nil, false, r.Outcome
+		return CSVSummary{Outcome: r.Outcome}
 	}
 	result, err := c.csvRowRead(ctx, i, sum, epoch, start)
 	if err != nil || result.Replay {
-		return "", nil, false, r.Outcome
+		return CSVSummary{Outcome: r.Outcome}
 	}
 	var reply struct {
 		AnalysisID, PracticeRef, State, PublicationRef, CanonicalType string
 		Version                                                       int64
-		Next, PublishedDataURL                                        json.RawMessage
+		Next                                                          json.RawMessage
 	}
-	if json.Unmarshal(result.Body, &reply) != nil || reply.AnalysisID != start.ID || reply.PracticeRef != practice ||
+	if !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &reply) != nil || reply.AnalysisID != start.ID || reply.PracticeRef != practice ||
 		// ROW_MODEL keeps the verification state; Onboarding adds the link only once the publication is visible.
 		reply.State != "PASS" || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) ||
 		reply.PublicationRef != "" && reply.PublicationRef != publication || reply.CanonicalType != "" && reply.CanonicalType != canonical {
-		return "", nil, false, r.Outcome
+		return CSVSummary{Outcome: r.Outcome}
 	}
-	var link string
-	_ = json.Unmarshal(reply.PublishedDataURL, &link)
-	if reply.Version != r.OwnerVersion {
-		if manifest.CSVPublicLinksEnabled() {
-			return "", nil, false, r.Outcome
+	fields := previewObject(result.Body)
+	for key := range fields {
+		switch key {
+		case "analysisId", "practiceRef", "state", "publicationRef", "canonicalType", "version", "next", "model", "evidenceVerified", "verifiedReceiptRef", "verifiedCatalog", "basisHash", "revision", "codelistSummaries", "publishedDataUrl", "visibilityUrl", "publicColumns", "closedByOther":
+		default:
+			return CSVSummary{Outcome: r.Outcome}
 		}
-		return link, nil, false, r.Outcome
 	}
-	return link, r.publicColumns(), manifest.CSVPublicLinksEnabled() && r.HasLinked(), r.Outcome
+	v, ok := r.visibility(fields, practice)
+	if !ok || (reply.Version != r.OwnerVersion && manifest.CSVPublicLinksEnabled() && v.VisibilityURL == "") {
+		return CSVSummary{Outcome: r.Outcome}
+	}
+	return CSVSummary{CSVVisibility: v, Linked: reply.Version == r.OwnerVersion && manifest.CSVPublicLinksEnabled() && r.HasLinked(), Outcome: r.Outcome}
 }
 
 func (c Coordinator) csvRowRead(ctx context.Context, i orchestration.Identity, sum, epoch string, s BatchStart) (orchestration.Result, error) {
@@ -595,42 +604,25 @@ func (c Coordinator) csvLoaded(ctx context.Context, i orchestration.Identity, pr
 	return r, nil
 }
 
-// AllReserved tells whether the THS card left every loaded column reserved.
-func (r CSVRevision) AllReserved() bool {
-	count := r.publicColumns()
-	return count != nil && *count == 0
-}
-
-func (r CSVRevision) publicColumns() *int {
+// The proposal bounds the number of loaded columns, never their visibility.
+func (r CSVRevision) loadedColumns() int {
 	var basis struct {
-		Plan struct {
-			Leaves []struct{ Action, DataAccessLabel string }
-		}
+		Plan struct{ Leaves []struct{ Action string } }
 	}
 	if json.Unmarshal(r.Basis, &basis) != nil {
-		return nil
+		return -1
 	}
-	loaded, open := 0, 0
+	n := 0
 	for _, l := range basis.Plan.Leaves {
-		if l.Action == "EXCLUDE" {
-			continue
-		}
-		if l.Action != "INCLUDE" {
-			return nil
-		}
-		switch l.DataAccessLabel {
-		case "OPEN":
-			open++
-		case "RESTRICTED":
+		switch l.Action {
+		case "INCLUDE":
+			n++
+		case "EXCLUDE":
 		default:
-			return nil
+			return -1
 		}
-		loaded++
 	}
-	if loaded == 0 {
-		return nil
-	}
-	return &open
+	return n
 }
 
 // The length of one verification pass. The call budget usually ends it first,
@@ -1422,15 +1414,18 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 				return ErrProfile
 			}
 		case "analysisId", "state", "practiceRef", "version", "next", "model", "evidenceVerified", "verifiedReceiptRef", "verifiedCatalog":
-		case "publishedDataUrl":
+		case "publishedDataUrl", "visibilityUrl", "closedByOther", "publicColumns":
 			// Publication may finish before this first read of the attestation.
 			// The link is never retained. CSVPublishedSummary reads it again.
-			if _, ok := fields[key].(string); !ok || fields["verifiedReceiptRef"] == nil {
+			if fields["verifiedReceiptRef"] == nil {
 				return ErrProfile
 			}
 		default:
 			return ErrProfile
 		}
+	}
+	if _, ok := r.visibility(fields, s.CSV.Pin.PracticeRef); !ok {
+		return ErrProfile
 	}
 	b := s.CSV
 	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &reply) != nil || reply.AnalysisID != s.ID || reply.PracticeRef != b.Pin.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) {
@@ -1523,7 +1518,7 @@ func csvExecutionReason(raw json.RawMessage, message string) string {
 		code = "SUPERSEDED_STOPPED"
 	case code == "CSV_BLOCKED" || code == "":
 		switch {
-		case strings.HasPrefix(message, "I dati di questo file sono già pubblicati da una tua pratica precedente"):
+		case strings.HasPrefix(message, "Questo file è già pubblicato."), strings.HasPrefix(message, "I dati di questo file sono già pubblicati da una tua pratica precedente"):
 			code = "DUPLICATE"
 		case strings.HasPrefix(message, "Caricamento fermato: dopo la tua approvazione il vocabolario condiviso è cambiato"):
 			code = "VOCABULARY"
@@ -1562,6 +1557,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	if reply.State == "STALE" && p.HasColumnAccess() && reply.ReceiptRef != "" {
 		return ErrProfile
 	}
+	r.DuplicateLink = duplicatePage(body)
 	r.OwnerWait = false
 	if reply.State == "VERIFYING" {
 		r.observeWait(reply.Next)

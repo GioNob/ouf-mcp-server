@@ -425,10 +425,6 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 				}
 				next = apiDone("READ_VERIFIED", msg, "SUCCEEDED")
 			}
-		} else if owner["code"] == "CSV_GENERATION_CHANGED" {
-			next = ManualBlock("CSV_GENERATION_CHANGED", "La pubblicazione è cambiata. Riapri la pratica per vedere i dati aggiornati.", "USER")
-		} else if owner["code"] == "CSV_GENERATION_NOT_VISIBLE" {
-			next = ManualBlock("CSV_GENERATION_NOT_VISIBLE", "La pubblicazione non è visibile. Riapri la pratica per verificare i dati disponibili.", "USER")
 		}
 	} else if c.ToolName == "urban.object.search" && input["canonicalType"] != nil {
 		if !failed && owner["publicationRef"] == input["publicationRef"] && owner["state"] == "VISIBLE" {
@@ -439,9 +435,6 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			}
 			next = apiDone("READ_VERIFIED", "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere "+count+noun, "SUCCEEDED")
 		}
-		if failed && owner["code"] == "CSV_GENERATION_NOT_VISIBLE" {
-			next = ManualBlock("CSV_GENERATION_NOT_VISIBLE", "La pubblicazione non è ancora leggibile. L’operatore può verificare a quale pratica corrisponde.", "OPERATOR")
-		}
 	} else if !failed && c.ToolName == "urban.object.search" {
 		next = e.apiSearchNext(input, owner, next)
 		if next["reasonCode"] == "NO_OBJECTS" && manifest.RowModelV2Enabled() {
@@ -449,6 +442,9 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			// that the person cannot see.
 			next["userMessage"] = csvEmptySearch
 		}
+	}
+	if failed && (owner["code"] == "CSV_GENERATION_CHANGED" || owner["code"] == "CSV_GENERATION_NOT_VISIBLE") && next["action"] == "POLL" {
+		next["userMessage"] = "I dati stanno cambiando. Attendo e riprovo da solo."
 	}
 	if !failed && c.ToolName == "source.file.upload.status" && owner["status"] == "REJECTED" {
 		if refused := uploadRefused(owner["code"]); refused != nil {

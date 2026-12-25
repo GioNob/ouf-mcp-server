@@ -110,8 +110,8 @@ func checkPublishedDataPostgres(t *testing.T, ctx context.Context, i orchestrati
 		})
 		c := analysis.Coordinator{Service: &service, Store: db, Manifest: current}
 		for _, expected := range []bool{true, false} {
-			url, _, linked, outcome := c.CSVPublishedSummary(ctx, user, p.PracticeRef, p.SourceID, head.PublicationRef, head.CanonicalType)
-			if linked != expected || (url == link) != expected || outcome == nil || !reflect.DeepEqual(outcome, head.Outcome) {
+			summary := c.CSVPublishedSummary(ctx, user, p.PracticeRef, p.SourceID, head.PublicationRef, head.CanonicalType)
+			if summary.Linked != expected || (summary.Link == link) != expected || summary.Outcome == nil || !reflect.DeepEqual(summary.Outcome, head.Outcome) {
 				t.Fatal("stale publication projection")
 			}
 			version++

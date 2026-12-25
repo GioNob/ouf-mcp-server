@@ -8,6 +8,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -145,7 +146,12 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				}
 				if errors.Is(startErr, analysis.ErrCSVDuplicate) {
 					input["commandKey"] = key
-					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "code": analysis.ErrCSVDuplicate.Error()}, server.engine(ctx).CSVOpeningDuplicate(input)), nil, nil
+					next := server.engine(ctx).CSVOpeningDuplicate(input)
+					var duplicate *analysis.CSVDuplicateError
+					if errors.As(startErr, &duplicate) {
+						nextstep.AddDuplicatePage(next, duplicate.Link)
+					}
+					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "code": analysis.ErrCSVDuplicate.Error()}, next), nil, nil
 				}
 				if start.ID != "" {
 					startErr = server.csvReopen(ctx, coordinator, i.Identity, start, startErr)

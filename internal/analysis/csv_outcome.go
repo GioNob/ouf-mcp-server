@@ -69,11 +69,12 @@ func csvOutcome(body []byte) *CSVOutcome {
 // CSVPracticeState is what a direct read of the practice declares about its
 // end or its wait. An owner that does not declare it leaves it empty.
 type CSVPracticeState struct {
-	Published bool   // The data are public and the owner sent their link.
-	Link      string // Of the published data, or of the card to refresh.
-	Stop      string // Why the practice does not go on, as a code.
-	Recheck   bool   // The card waits for a check of its terms.
-	Outcome   *CSVOutcome
+	Visibility CSVVisibility
+	Published  bool   // The data are public and the owner sent their link.
+	Link       string // Of the published data, or of the card to refresh.
+	Stop       string // Why the practice does not go on, as a code.
+	Recheck    bool   // The card waits for a check of its terms.
+	Outcome    *CSVOutcome
 }
 
 // ReadCSVPracticeState reads the owner's reply before the chat projection,
@@ -81,17 +82,31 @@ type CSVPracticeState struct {
 // stop. It is never forwarded.
 func ReadCSVPracticeState(body []byte) (state CSVPracticeState) {
 	var reply struct {
-		WorkflowState, ReasonCode string
-		AllowedActions            []string
-		PublishedDataURL, Message json.RawMessage
-		Next                      json.RawMessage
+		WorkflowState, ReasonCode, OnboardingVersionID string
+		AllowedActions                                 []string
+		Message                                        json.RawMessage
+		Next                                           json.RawMessage
 	}
 	if json.Unmarshal(body, &reply) != nil {
 		return state
 	}
 	switch reply.WorkflowState {
+	case "WITHDRAWN":
+		state.Stop = "DUPLICATE_WITHDRAWN"
+		return state
 	case "ACTIVE":
-		_ = json.Unmarshal(reply.PublishedDataURL, &state.Link)
+		fields := previewObject(body)
+		// The direct practice has no bound plan. Only ROW_MODEL can attest the count.
+		delete(fields, "publicColumns")
+		v, ok := (CSVRevision{}).visibility(fields, reply.OnboardingVersionID)
+		if !ok || !ValidEvidenceJSON(body) {
+			return state
+		}
+		state.Visibility = v
+		state.Link = v.Link
+		if v.VisibilityURL != "" {
+			state.Link = v.VisibilityURL
+		}
 		state.Published, state.Outcome = state.Link != "", csvOutcome(body)
 	case "IN_REVIEW":
 		var step struct{ Human struct{ ReviewURL string } }
@@ -109,6 +124,9 @@ func ReadCSVPracticeState(body []byte) (state CSVPracticeState) {
 		_ = json.Unmarshal(reply.Message, &message)
 		if reason := csvExecutionReason(reply.Next, message); reason != "" {
 			state.Stop = reason
+			if strings.TrimPrefix(reason, "CSV_") == "DUPLICATE" {
+				state.Link = duplicatePage(body)
+			}
 		}
 	}
 	return state

@@ -544,8 +544,9 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.csvRowRead":          `BatchStart Result csvCall`,
 	"analysis.TableDraft.LinkedSearchClass":    `TableDraft`,
 	"kernel.waitService.pickerMessage":         `Decision Open`,
-	"analysis.CSVRevision.publicColumns":       `CSVRevision`,
-	"analysis.CSVRevision.AllReserved":         `CSVRevision`,
+	"analysis.CSVRevision.loadedColumns":       `CSVRevision`,
+	"analysis.ReadCSVPracticeState":            `CSVRevision`,
+	"analysis.CSVRevision.visibility":          `CSVRevision`,
 	// proposalVersion reads checkpoint versions only. CSVStep preserves Wait and
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
 	"analysis.proposalVersion":         `CSVRevision TableDraft`,
@@ -754,7 +755,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.handlerWithManifest":     `ClaimWaitRead`,
 	"kernel.registerUploadTool":      `Call Observation RetryAfter attachObservation governedCallErrorResult`,
 	"kernel.registerGovernedTool":    `Action BindFileReview Decision DecisionFromError TableReadWait analysisReadError*2 batchReadFailure*4 batchStartForRead*2 publishedHint recordAnalysisRead`,
-	"kernel.invokeBound":             `BindFileReview Call Observation*4 RetryAfter*5 analysisReadError attachObservation governedCallErrorResult*3`,
+	"kernel.invokeBound":             `BindFileReview Call*2 Observation*5 RetryAfter*8 analysisReadError attachObservation governedCallErrorResult*3`,
 	"kernel.projectAcquisitionLimit": `Observed*6`,
 	"kernel.ownerContent":            `"ouf/ownerNotBefore" OwnerDue`,
 	"kernel.ownerProblemAt":          `NotBefore*2 OwnerDue RetryAfter RetryAfterSeconds notBefore`,
@@ -785,8 +786,6 @@ var reviewedConsumers = map[string]string{
 	"kernel.workflowServer.engine":         `Issue OwnerObservation*4 SavedObservation*2`,
 	"kernel.workflowServer.observedEngine": `"ouf/ownerObservation" Observed OwnerObservation`,
 	"kernel.workflowServer.decorateResult": `"ouf/ownerNotBefore" "ouf/ownerObservation" "transportNotBefore"`,
-	// Moved from decorateResult: one next for direct calls and resumed reads.
-	"kernel.workflowServer.resultNext": `CSVLoaded`,
 
 	// End or wait of a practice read directly | TestCSVPracticeStateReachesTheChat
 	"nextstep.Engine.CSVPracticeNext": `Decision Issue`,

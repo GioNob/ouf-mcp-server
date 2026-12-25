@@ -187,9 +187,7 @@ func reviewLinkFault(link string) string {
 
 // publishedDataLink accepts only the page of this practice on our THS.
 func publishedDataLink(practice, link string) bool {
-	u, err := url.Parse(link)
-	return err == nil && analysis.CanonicalUUID(practice) && analysis.AtReviewOrigin(analysis.TableReviewOrigin(), link) &&
-		!strings.Contains(link, "#") && u.RequestURI() == "/trusted-human/published-data/?practice="+practice
+	return analysis.PublishedDataLink(practice, link)
 }
 
 // DONE has no dedicated data link. Keep the entire owner URL or omit it.

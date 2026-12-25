@@ -356,7 +356,7 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 		return nil, ErrConflict
 	}
 	if csvDuplicate(draft.Next) {
-		return nil, ErrCSVDuplicate
+		return nil, &CSVDuplicateError{Link: duplicatePage(actual.Body)}
 	}
 	if manifest.CSVMissingTermsEnabled() {
 		if draft.Version < 1 || draft.LockVersion != draft.Version || draft.Revision == nil || *draft.Revision != 0 || !csvDraftState(draft.State, *draft.Revision) {

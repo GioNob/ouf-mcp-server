@@ -452,15 +452,15 @@ func TestCSVLoadedButReserved(t *testing.T) {
 	for _, c := range []struct {
 		name, saved, owner, basis string
 		revision                  int64
-		closed, loaded, all       bool
+		closed                    bool
 	}{
-		{"all reserved", "VISIBLE", "VISIBLE", reserved, 1, false, true, true},
-		{"some open", "VISIBLE", "VISIBLE", opened, 1, false, true, false},
-		{"seen by the owner only", "DELIVERED", "VISIBLE", reserved, 1, false, true, true},
-		{"opened after the last read", "DELIVERED", "VISIBLE", reserved, 2, false, true, false},
-		{"permission changed", "RUNNING", "VISIBLE", reserved, 1, true, true, true},
-		{"still loading", "DELIVERED", "DELIVERED", reserved, 1, false, false, false},
-		{"practice unreadable", "DELIVERED", "busy", reserved, 1, false, false, false},
+		{"all reserved", "VISIBLE", "VISIBLE", reserved, 1, false},
+		{"some open", "VISIBLE", "VISIBLE", opened, 1, false},
+		{"seen by the owner only", "DELIVERED", "VISIBLE", reserved, 1, false},
+		{"opened after the last read", "DELIVERED", "VISIBLE", reserved, 2, false},
+		{"permission changed", "RUNNING", "VISIBLE", reserved, 1, true},
+		{"still loading", "DELIVERED", "DELIVERED", reserved, 1, false},
+		{"practice unreadable", "DELIVERED", "busy", reserved, 1, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -489,7 +489,7 @@ func TestCSVLoadedButReserved(t *testing.T) {
 					t.Fatal("unexpected call", r.CapabilityID)
 					return orchestration.GatewayResponse{}, nil
 				})
-				table.scopes = append(table.scopes, "urban.object.search")
+				table.scopes = append(table.scopes, "urban.object.search", "ouf.wait")
 				session := table.connect(t)
 				defer session.Close()
 				for range 2 {
@@ -499,23 +499,12 @@ func TestCSVLoadedButReserved(t *testing.T) {
 					}
 					next := checkStep(t, res)
 					msg, _ := next["userMessage"].(string)
-					if next["action"] != "BLOCKED" || strings.Contains(msg, "è terminato") != c.loaded || strings.Contains(msg, "ancora leggibile") == c.loaded || strings.Contains(msg, "Tutte le colonne") != c.all || strings.Contains(msg, "decine di minuti") {
+					if next["action"] != "POLL" || next["tool"] != "ouf.wait" || strings.Contains(msg, "non pubblicato") || strings.Contains(msg, "colonn") {
 						t.Fatal(next)
 					}
-					tools := 0
-					for _, a := range next["alternatives"].([]any) {
-						switch tool := a.(nextstep.Object)["tool"]; tool {
-						case nil:
-						case "authorization.permissions.read":
-							tools++
-						default:
-							t.Fatal("not a way to a permission", tool)
-						}
-					}
-					if (tools > 0) != c.loaded {
-						t.Fatal("way to a permission", next)
-					}
+					time.Sleep(2 * time.Minute)
 				}
+
 				if analysis.Digest(store.head) != saved {
 					t.Fatal("a read changed the practice")
 				}

@@ -30,7 +30,8 @@ func TestCSVSearchReceipt(t *testing.T) {
 	pub := uuid.NewString() + ":1:sha256:" + strings.Repeat("a", 64)
 	args := nextstep.Object{"sourceId": "s-1", "practiceRef": uuid.NewString(), "canonicalType": "MOD", "limit": 1, "publicationRef": pub}
 	receipt := nextstep.Object{"publicationRef": pub, "lotId": "81d46c54-3483-5302-8db4-eb0a2c2e0346", "sequenceNo": 1, "visibleHash": "sha256:" + strings.Repeat("f", 64), "count": 2, "state": "VISIBLE"}
-	status := 200
+	status, calls := 200, 0
+	transient := false
 	gateway := worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		raw, _ := json.Marshal(args)
 		var got nextstep.Object
@@ -41,8 +42,13 @@ func TestCSVSearchReceipt(t *testing.T) {
 		if string(actual) != string(raw) {
 			t.Fatal(string(actual))
 		}
+		calls++
 		if status != 200 {
-			return orchestration.GatewayResponse{Status: status, Body: []byte(`{"detail":"PRIVATE"}`), Problem: &orchestration.Problem{Status: status, Code: "PRIVATE"}}, nil
+			failure := status
+			if transient {
+				status = 200
+			}
+			return orchestration.GatewayResponse{Status: failure, Body: []byte(`{"detail":"PRIVATE"}`), Problem: &orchestration.Problem{Status: failure, Code: "PRIVATE"}}, nil
 		}
 		return batchDecisionOwnerReply(receipt)
 	})
@@ -83,8 +89,16 @@ func TestCSVSearchReceipt(t *testing.T) {
 			delete(receipt, k)
 		}
 	}
-	status = 404
-	if next := run(false); !strings.Contains(next["userMessage"].(string), "ancora leggibile") {
-		t.Fatal(next)
+	for _, failure := range []int{404, 409} {
+		status, calls, transient = failure, 0, true
+		run(true)
+		if calls != 2 {
+			t.Fatal(calls)
+		}
+		status, calls, transient = failure, 0, false
+
+		if next := run(false); calls != 2 || next["tool"] != "ouf.wait" {
+			t.Fatal(calls, next)
+		}
 	}
 }

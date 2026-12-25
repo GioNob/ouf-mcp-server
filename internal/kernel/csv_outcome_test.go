@@ -71,7 +71,7 @@ func TestCSVOutcomeReachesTheChat(t *testing.T) {
 						case r.CapabilityID == related:
 							return batchDecisionOwnerReply(nextstep.Object{"unit": "LINKS", "count": 0})
 						case r.RowOperation == orchestration.RowRead:
-							return batchDecisionOwnerReply(nextstep.Object{"analysisId": store.start.ID, "practiceRef": pin.PracticeRef, "state": "PASS", "version": 3, "publishedDataUrl": link, "next": table.owner.done})
+							return batchDecisionOwnerReply(nextstep.Object{"analysisId": store.start.ID, "practiceRef": pin.PracticeRef, "state": "PASS", "version": 3, "publicColumns": 2, "publishedDataUrl": link, "next": table.owner.done})
 						case r.CapabilityID == "ouf.managed-source.onboarding.read":
 							return batchDecisionOwnerReply(practice)
 						}
@@ -123,12 +123,24 @@ func TestCSVOutcomeReachesTheChat(t *testing.T) {
 						t.Fatal(err, ownerObject(res))
 					}
 					store.start.Epoch, store.head.Outcome = epoch, outcome
-					// Data that the person cannot read are still loaded with the same outcome.
+					// Two consecutive misses pause the read. The wait obtains a new receipt.
 					denied = true
-					next := follow()
-					if msg := next["userMessage"].(string); next["reasonCode"] != "CSV_DATA_RESERVED" || !strings.Contains(msg, tc.want) || strings.Contains(msg, "illeggibili") != strings.Contains(tc.want, "illeggibili") || utf8.RuneCountInString(msg) > 400 {
-						t.Fatal(next)
+					time.Sleep(2 * time.Minute)
+					res, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: rows, Arguments: nextstep.Object{"sourceId": pin.SourceID, "practiceRef": pin.PracticeRef, "publicationRef": practice["publicationRef"], "canonicalType": practice["canonicalType"], "limit": 1}})
+					if err != nil {
+						t.Fatal(err)
 					}
+					pause := checkStep(t, res)
+					if pause["tool"] != "ouf.wait" {
+						t.Fatal(pause)
+					}
+					denied = false
+					time.Sleep(10 * time.Second)
+					res, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ouf.wait", Arguments: pause["arguments"]})
+					if err != nil || checkStep(t, res)["reasonCode"] != "READ_VERIFIED" {
+						t.Fatal(err, ownerObject(res))
+					}
+
 				})
 			})
 		}
@@ -150,13 +162,15 @@ func TestCSVPracticeStateReachesTheChat(t *testing.T) {
 		action, code, text               string
 	}{
 		"published":        {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"publishedDataUrl": "", "excluded": 1, "unreadable": 2}, "DONE", "CSV_VISIBLE", "Righe escluse: 1. Celle illeggibili lasciate vuote: 2. Puoi vedere i dati qui: https://review.invalid/trusted-human/published-data/?practice="},
+		"closure":          {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"visibilityUrl": "", "closedByOther": "2026-12-25T10:00:00Z"}, "DONE", "CSV_VISIBLE", "Il 25/12 un collega autorizzato"},
+		"withdrawn":        {"BLOCKED", "WITHDRAWN", "PUBLICATION_WITHDRAWN", "NONE", nil, "BLOCKED", "CSV_DUPLICATE_WITHDRAWN", "Puoi ricaricare il file"},
 		"foreign link":     {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"publishedDataUrl": "https://other.invalid/"}, "CALL_TOOL", "SOURCE_ACTIVE", ""},
 		"no link":          {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nil, "CALL_TOOL", "SOURCE_ACTIVE", ""},
 		"vocabulary":       {"BLOCKED", "APPROVED", "READINESS_BLOCKED", "NONE", nextstep.Object{"message": vocabulary + canary, "next": stop("CSV_BLOCKED", vocabulary)}, "BLOCKED", "CSV_VOCABULARY", "vocabolario"},
 		"receipt":          {"HELD", "APPROVED", "READINESS_BLOCKED", "NONE", nextstep.Object{"message": "Le misure." + canary, "next": stop("CSV_OUTCOME_COVERAGE", "Le misure.")}, "BLOCKED", "CSV_OUTCOME_COVERAGE", "Ingestion"},
 		"unnamed":          {"BLOCKED", "APPROVED", "READINESS_BLOCKED", "NONE", nextstep.Object{"message": canary, "next": stop("CSV_SOMETHING_NEW", canary)}, "BLOCKED", "CSV_BLOCKED", "responsabile della fonte"},
 		"superseded":       {"HELD", "SUPERSEDED", "PUBLICATION_SUPERSEDED", "NONE", nextstep.Object{"next": stop("CSV_SUPERSEDED", "Questa pratica è stata sostituita.")}, "BLOCKED", "CSV_SUPERSEDED", "più recente"},
-		"duplicate":        {"BLOCKED", "SUPERSEDED", "PUBLICATION_SUPERSEDED", "NONE", nextstep.Object{"message": duplicate, "next": stop("CSV_BLOCKED", duplicate)}, "BLOCKED", "CSV_DUPLICATE", "già pubblicati"},
+		"duplicate":        {"BLOCKED", "SUPERSEDED", "PUBLICATION_SUPERSEDED", "NONE", nextstep.Object{"visibilityUrl": "", "message": duplicate, "next": stop("CSV_BLOCKED", duplicate)}, "BLOCKED", "CSV_DUPLICATE", "Questo file è già pubblicato. Per cambiare che cosa è pubblico apri questa pagina: https://review.invalid/trusted-human/published-data/?practice="},
 		"revoked":          {"HELD", "REVOKED", "PUBLICATION_REVOKED", "NONE", nextstep.Object{"message": revoked + canary, "next": stop("CSV_REVOKED", revoked)}, "BLOCKED", "CSV_REVOKED", "revocata"},
 		"terms waiting":    {"IN_REVIEW", "IN_REVIEW", "DEPENDENCY_RECHECK_REQUIRED", "HUMAN_RECHECK READ_AGAIN", nextstep.Object{"humanReviewPending": false, "expiresAt": time.Hour, "termVerificationWaiting": true}, "WAIT_FOR_HUMAN", "DEPENDENCY_RECHECK", "https://review.invalid/card"},
 		"terms, no card":   {"IN_REVIEW", "IN_REVIEW", "DEPENDENCY_RECHECK_REQUIRED", "HUMAN_RECHECK READ_AGAIN", nextstep.Object{"humanReviewPending": false, "expiresAt": -time.Hour, "termVerificationWaiting": true}, "POLL", "ANALYSIS_RUNNING", "THS"},
@@ -184,7 +198,7 @@ func TestCSVPracticeStateReachesTheChat(t *testing.T) {
 									"arguments": nextstep.Object{"view": "OPEN", "practiceRef": pin.PracticeRef}, "human": nextstep.Object{"reviewUrl": "https://review.invalid/card", "expiresAt": v, "decisionKind": "RECHECK"}}
 							}
 						}
-						if k == "publishedDataUrl" && v == "" {
+						if (k == "publishedDataUrl" || k == "visibilityUrl") && v == "" {
 							v = "https://review.invalid/trusted-human/published-data/?practice=" + pin.PracticeRef
 						}
 						body[k] = v

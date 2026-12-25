@@ -149,9 +149,9 @@ func CSVCorrection(code string) string {
 func csvStopMessage(code string) string {
 	switch strings.TrimPrefix(code, "CSV_") {
 	case "DUPLICATE":
-		return "I dati di questo file sono già pubblicati: li hai caricati in precedenza e puoi leggerli qui in chat, basta chiedermi di mostrarli. Per aggiornarli, carica un file con contenuto nuovo. Per cambiare il significato delle colonne, chiedi prima a un amministratore di ritirare la pubblicazione."
+		return "Questo file è già pubblicato. Per cambiare che cosa è pubblico o ritirare il file, apri «I tuoi dati pubblicati»."
 	case "DUPLICATE_WITHDRAWN":
-		return "La pubblicazione precedente è stata ritirata. Puoi ricaricare il file per aprire una nuova pratica."
+		return "La pubblicazione è stata ritirata. Puoi ricaricare il file per aprire una nuova pratica."
 	case "VOCABULARY":
 		return "Il vocabolario è cambiato dopo l’approvazione. Ricarica il file per approvare il piano aggiornato."
 	case "SUPERSEDED":
@@ -241,8 +241,10 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	read := Object{"analysisId": id, "view": "ROW_MODEL"}
 	station = "ATTESA_LOTTO"
 	switch {
-	case r.Duplicate():
-		return "BLOCKED", e.csvDuplicate("source.analysis.read", read)
+	case r.Duplicate() || strings.TrimPrefix(r.ExecutionStop, "CSV_") == "DUPLICATE":
+		next = e.csvDuplicate("source.analysis.read", read)
+		AddDuplicatePage(next, r.DuplicateLink)
+		return "BLOCKED", next
 	case r.OwnerStopped():
 		return "BLOCKED", e.csvOwnerStop(id, r.ExecutionStop)
 	case r.State == analysis.CSVExecutionBlocked || r.State == "HELD" && len(r.Reasons) > 0 || r.State == "REJECTED" || r.State == "CANCELLED" || r.State == "REVOKED":
@@ -406,7 +408,7 @@ func (e Engine) CSVLinkCount(input, verified Object) Object {
 
 func csvLinkedNotice() string {
 	if manifest.CSVPublicLinksEnabled() {
-		return " Solo nella scheda di approvazione della pubblicazione puoi scegliere se rendere pubblici i collegamenti."
+		return " Puoi cambiare quali collegamenti sono pubblici in «I tuoi dati pubblicati»."
 	}
 	return " I dati collegati sono pubblicati come oggetti separati e il collegamento alla riga resta riservato."
 }
@@ -1289,24 +1291,6 @@ func CSVSentStop(state string) Object {
 		msg += "La proposta era già stata inviata e la pratica aspetta un passo che questa analisi non può più fare."
 	}
 	return ManualBlock(analysis.ErrEpochChanged.Error(), msg+" Da qui non posso proseguire né riaprire l’analisi: il responsabile della fonte può verificare la pratica nella THS.", "HUMAN_THS")
-}
-
-// CSVReserved ends a search on a finished load that the person cannot read.
-// The card opens columns only before the confirmation. Afterwards the only way
-// is a permission, which a person grants in the THS.
-func CSVReserved(all bool, outcome *analysis.CSVOutcome) Object {
-	const begin, end = "Il caricamento è terminato.", "Dopo la conferma le colonne non si aprono più dalla scheda: chi amministra i permessi può autorizzarti nella THS."
-	const wait = "Attendere non serve."
-	msg := "Con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
-	if all {
-		msg = "Tutte le colonne sono rimaste riservate, quindi con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
-	}
-	next := PermissionDenied("la lettura dei dati riservati", "CSV_DATA_RESERVED")
-	counts := csvOutcomeMessage(outcome, messageMax-runes(begin+msg+wait+end)-3)
-	next["userMessage"] = fitMessage(messageMax, need(begin), extra(counts), need(msg), extra(wait), need(end))
-	next["alternatives"].([]Object)[0]["userMessage"] = "Se amministri i permessi, verifica quale permesso consente di leggere i dati riservati."
-	next["alternatives"].([]Object)[1]["userMessage"] = "Se amministri i permessi, leggi ruoli e assegnazioni per preparare la modifica con authorization.permissions.propose. La conferma resta nella THS."
-	return next
 }
 
 func (e Engine) CSVAssetPage(after string) Object {

@@ -11,10 +11,10 @@ import (
 )
 
 func TestCSVExecutionMessage(t *testing.T) {
-	for code, want := range map[string]string{"DUPLICATE": "puoi leggerli", "CSV_NEW_STOP": "THS", "RSSMRA80A01H501U": "THS", "VOCABULARY": "vocabolario", "DUPLICATE_WITHDRAWN": "ritirata"} {
+	for code, want := range map[string]string{"DUPLICATE": "Questo file è già pubblicato.", "CSV_NEW_STOP": "THS", "RSSMRA80A01H501U": "THS", "VOCABULARY": "vocabolario", "DUPLICATE_WITHDRAWN": "ritirata"} {
 		_, next := (Engine{}).CSVNext("", analysis.CSVPin{}, analysis.CSVRevision{State: analysis.CSVExecutionBlocked, ExecutionStop: code}, time.Time{})
 		msg, _ := next["userMessage"].(string)
-		if !strings.Contains(msg, want) || strings.Contains(msg, code) || code == "DUPLICATE" && !strings.Contains(msg, "contenuto nuovo") {
+		if !strings.Contains(msg, want) || strings.Contains(msg, code) || code == "DUPLICATE" && !strings.Contains(msg, "cambiare che cosa è pubblico") {
 			t.Error(code, msg)
 		}
 	}

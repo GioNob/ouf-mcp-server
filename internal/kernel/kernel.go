@@ -690,13 +690,14 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 		return errorResult("OWNER_COMMAND_ARGUMENTS_TOO_LARGE", false), nil, nil
 	}
 	authorizationCapability, resource, err := ingestionReadAuthorization(c, args, identity.TenantID)
+	csvRows := c.ToolName == "urban.object.search" && manifest.RowModelV2Enabled()
 	csvLinks := c.ToolName == "urban.object.related_search" && manifest.CSVPublicLinksEnabled()
-	if c.ToolName == "urban.object.search" && manifest.RowModelV2Enabled() || csvLinks {
+	if csvRows || csvLinks {
 		var selector struct{ SourceID, CanonicalType string }
 		if json.Unmarshal(args, &selector) == nil && selector.CanonicalType != "" {
 			resource = orchestration.ResourceContext{TenantID: identity.TenantID, Attributes: map[string]string{"sourceRef": selector.SourceID}}
 		} else {
-			csvLinks = false
+			csvRows, csvLinks = false, false
 		}
 	}
 	if c.CapabilityID == orchestration.HandoffIssueCapability {
@@ -774,12 +775,18 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 	}
 	in.BindFileReview = bind
 	result, err := service.Call(ctx, in)
+	// Restart only a scoped UDP read. A resumed wait already spent its immediate retry.
+	if err == nil && !result.Replay && (csvRows || csvLinks) && !internalRead && !machineRead && result.Problem != nil && (result.Problem.Status == 404 || result.Problem.Status == 409) && result.Problem.RetryAfter == "" && ctx.Err() == nil {
+		// A new read needs a fresh admission. Replaying the failed receipt cannot observe a newer generation.
+		in.IdempotencyKey = uuid.NewString()
+		result, err = service.Call(ctx, in)
+	}
 	defer func() { attachObservation(out, result.Observation) }()
 	if err != nil {
 		return governedCallErrorResult(err), nil, nil
 	}
 	if result.Replay {
-		if csvLinks {
+		if csvLinks || csvRows {
 			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
 		}
 		return replayResult(c, args, result), nil, nil
@@ -814,8 +821,12 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 	if c.ToolName == "urban.object.search" && manifest.RowModelV2Enabled() {
 		var selector struct{ CanonicalType, PublicationRef string }
 		if json.Unmarshal(args, &selector) == nil && selector.CanonicalType != "" {
-			if result.Problem != nil && result.Problem.Status == http.StatusNotFound {
-				return errorResult("CSV_GENERATION_NOT_VISIBLE", false), nil, nil
+			if p := result.Problem; p != nil && (p.Status == 404 || p.Status == 409) {
+				code := "CSV_GENERATION_CHANGED"
+				if p.Status == 404 {
+					code = "CSV_GENERATION_NOT_VISIBLE"
+				}
+				return ownerProblemAt(&orchestration.Problem{Status: p.Status, Code: code, RetryAfter: p.RetryAfter}, nil, result.Observation.At), nil, nil
 			}
 			if result.Problem == nil && !validCSVReceipt(result.Body, selector.PublicationRef) {
 				return errorResult("OWNER_RESULT_INVALID", false), nil, nil

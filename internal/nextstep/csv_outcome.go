@@ -11,7 +11,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
-const csvLinksAdvice = " Per rendere pubblici quelli riservati, avvia una nuova pubblicazione e sceglili nella scheda di approvazione."
+const csvLinksAdvice = " Puoi cambiare quali collegamenti restano riservati in «I tuoi dati pubblicati»."
 
 const (
 	csvMessageMax         = messageMax
@@ -81,11 +81,16 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 			return next
 		}
 		done := apiDone("CSV_VISIBLE", "Il caricamento è concluso e i dati sono pubblicati.", "SUCCEEDED")
-		AddCSVOutcome(done, state.Outcome, state.Link)
-		AddPublishedDataLink(done, practice, state.Link)
+		v := state.Visibility
+		v.Link = state.Link
+		AddCSVSummary(done, practice, analysis.CSVSummary{CSVVisibility: v, Outcome: state.Outcome})
 		return done
 	case state.Stop != "":
-		return e.csvOwnerStop(id, state.Stop)
+		stop := e.csvOwnerStop(id, state.Stop)
+		if strings.TrimPrefix(state.Stop, "CSV_") == "DUPLICATE" {
+			AddDuplicatePage(stop, state.Link)
+		}
+		return stop
 	case state.Recheck:
 		const tool = "source.onboarding.read"
 		args := Object{"sourceId": obs["sourceId"], "onboardingVersionId": practice}
@@ -116,4 +121,49 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 		return wait
 	}
 	return next
+}
+
+func AddDuplicatePage(next Object, link string) {
+	if link == "" {
+		return
+	}
+	msg := "Questo file è già pubblicato. Per cambiare che cosa è pubblico apri questa pagina: " + link
+	if runes(msg) <= csvMessageMax {
+		next["userMessage"] = msg
+	}
+}
+
+// Reserve space for the whole URL and the current count before adding detail.
+func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
+	msg, _ := next["userMessage"].(string)
+	if n := s.PublicColumns; n != nil {
+		switch *n {
+		case 0:
+			msg += " Nessuna colonna è pubblica."
+		case 1:
+			msg += " Una colonna è pubblica."
+		default:
+			msg += fmt.Sprintf(" Le colonne pubbliche sono %d.", *n)
+		}
+	}
+	next["userMessage"] = msg
+	if !publishedDataLink(practice, s.VisibilityURL) {
+		AddCSVOutcome(next, s.Outcome, s.Link)
+		AddPublishedDataLink(next, practice, s.Link)
+		return
+	}
+	msg = strings.Replace(msg, csvLinksAdvice, "", 1)
+	end := " Per cambiare che cosa è pubblico o ritirare il file, apri questa pagina: " + s.VisibilityURL
+	if !s.ClosedByOther.IsZero() {
+		end = " Il " + s.ClosedByOther.Format("02/01") + " un collega autorizzato ha chiuso delle colonne di questo file. Per vedere quali o riaprirle: " + s.VisibilityURL
+	}
+	space := csvMessageMax - runes(msg+end)
+	if space < 0 {
+		return
+	}
+	detail := csvOutcomeMessage(s.Outcome, space)
+	if runes(detail) > space {
+		detail = ""
+	}
+	next["userMessage"] = msg + detail + end
 }

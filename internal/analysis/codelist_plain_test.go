@@ -25,6 +25,7 @@ func plainAnswer(t *testing.T, analysis string, r CSVRevision, b *CSVBinding, st
 
 func TestPlainModelAttestation(t *testing.T) {
 	t.Setenv(manifest.CodelistSetting, "true")
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.invalid")
 	d, items, reading := csvFixture(t)
 	origin, err := BuildCSV(d, items, reading, nil)
 	if err != nil {
@@ -44,9 +45,16 @@ func TestPlainModelAttestation(t *testing.T) {
 	binding := func(v csvObject) csvObject { return result(v)["binding"].(csvObject) }
 
 	for name, change := range map[string]func(csvObject){
-		"plain":     nil,
-		"published": func(v csvObject) { v["publishedDataUrl"] = "https://ths.invalid/trusted-human/published-data/" },
-		"blocked":   func(v csvObject) { v["state"], result(v)["status"] = "BLOCKED", "BLOCKED" },
+		"plain": nil,
+		"visibility": func(v csvObject) {
+			v["visibilityUrl"] = "https://ths.invalid/trusted-human/published-data/?practice=" + b.Pin.PracticeRef
+			v["publicColumns"] = 0
+			v["closedByOther"] = "2026-12-25T10:00:00Z"
+		},
+		"published": func(v csvObject) {
+			v["publishedDataUrl"] = "https://ths.invalid/trusted-human/published-data/?practice=" + b.Pin.PracticeRef
+		},
+		"blocked": func(v csvObject) { v["state"], result(v)["status"] = "BLOCKED", "BLOCKED" },
 	} {
 		if _, err := read(change); err != nil {
 			t.Error(name, err)
@@ -60,6 +68,14 @@ func TestPlainModelAttestation(t *testing.T) {
 		"revision": func(v csvObject) { v["model"].(csvObject)["revision"] = 9 },
 		"model":    func(v csvObject) { v["model"].(csvObject)["analysisId"] = uuid.NewString() },
 		"extra":    func(v csvObject) { result(v)["approval"] = csvObject{} },
+		"wrong origin": func(v csvObject) {
+			v["visibilityUrl"] = "https://other.invalid/trusted-human/published-data/?practice=" + b.Pin.PracticeRef
+		},
+		"negative": func(v csvObject) { v["publicColumns"] = -1 },
+		"too many": func(v csvObject) { v["publicColumns"] = origin.loadedColumns() + 1 },
+		"fraction": func(v csvObject) { v["publicColumns"] = 0.5 },
+		"unknown":  func(v csvObject) { v["unrecognized"] = true },
+		"date":     func(v csvObject) { v["closedByOther"] = "PRIVATE" },
 		"link":     func(v csvObject) { v["publishedDataUrl"] = 1 },
 	} {
 		if _, err := read(change); err == nil {
