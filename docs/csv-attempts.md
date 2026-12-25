@@ -15,6 +15,29 @@
 
 Il perimetro comprende le tabelle CSV e i rami XLSX condivisi. I protocolli autonomi delle decisioni per colonna (`decisionEffect`), di discovery senza bozza tabellare (`kernel/discovery_adoption.go`), di Source API e del modello di riga v1 hanno registri e contratti distinti.
 
+## Verifica delle attese residue (523b)
+
+### Lavoro sulle colonne
+
+[`tableWork`](../internal/analysis/table_worker.go) passa dal mandato M8. La ricerca di classi e pubblicati e le consultazioni di stato e candidati sono letture. Per i due comandi occorre distinguere le identità.
+
+| Comando verso Semantic | Identità conservata da MCP | Recupero disponibile |
+|---|---|---|
+| `semantic.discovery.request` | `csvRemote` invia `idempotencyKey = "batch:" + Digest(["table.v1", analysisId, classRef, ordinal, reformulations])`. | Stato e candidati richiedono il `requestId` restituito dalla richiesta. Se la risposta si perde mancano anche i dati per vincolare la ricerca al mandato. `BatchDiscoveryReceipt` consulta il registro locale del worker batch con chiave `analysis-batch:<fence>`, non quello di questo invio M8. |
+| `semantic.discovery.assess` CSV (`TableAssess`) | `AssessmentPending`, `AssessmentRevision` e `AssessmentDigest` conservano la domanda e verificano l'impronta di argomenti e contesto. Per le colonne tipizzate `CSVBinding.assessment` usa `ReaderRevision`. Il messaggio `BatchMandateDispatch` non espone una chiave di idempotenza separata per assess. `AttemptID` è il fence della singola acquisizione. | [Il client M8](../internal/adapter/httpclient/batch_mandate.go) ripete `dispatch`. `ReadStartReceipt` riguarda solo l'emissione del mandato. `TestCSVWorkerClassAndAssessment` verifica la stessa domanda dopo la perdita e usa una risposta simulata. Non verifica la registrazione atomica in Semantic. |
+
+Se l'esito resta ignoto e la decisione consente di attendere, `tableRetry` aumenta i guasti consecutivi. Alla scadenza il worker ricontrolla il mandato e ripete la fase. Prima della chiamata [`BeginTableDispatch`](../internal/adapter/postgres/analysis_table_worker.go) salva il tentativo e addebita un invio al limite del fornitore.
+
+### Apertura della pratica
+
+[`openCSV`](../internal/analysis/csv_owner.go) invia a Onboarding `ouf.managed-source.onboarding.create`. La chiave nel corpo e nell'invocazione è `csvCommandKey([csvOpen, tenant, assetId, unitProfileRef])`. Con lettori tipizzati diventa `csvCommandKey([csvOpen, contract, chiaveBase, batchId, modelId, readerRevision])`. La funzione include il dominio `rowV2`.
+
+Alla ripresa `openCSVCommand` ripercorre le ammissioni locali. Un successo registrato con `ResultID` permette di proseguire senza invio. Se la risposta è persa, una volta trascorsa l'attesa salvata con `CSVCreateBackoff`, la decisione `Retry` apre un'altra ammissione. [`Service.Call`](../internal/orchestration/service.go) usa `CSVCreateReceipt` per selezionare la chiave locale `csv-create-receipt:<chiave>` con suffisso numerico dal terzo tentativo. [Il client HTTP](../internal/adapter/httpclient/clients.go) invia ancora il POST di creazione con la chiave originale. Il pin per profilo non attesta quel comando, il pin tipizzato richiede già il riferimento della pratica e `RowReconcile` riguarda la proposta.
+
+### Scelta per entrambi i percorsi
+
+MCP non dispone qui di una lettura della ricevuta per chiave. Il codice locale dimostra la stabilità della richiesta, ma non che il destinatario restituisca l'esito registrato senza un secondo effetto anche con il primo invio ancora in corso. Per applicare `lookPause` serve tale garanzia verificabile dal lato Gateway e titolare, oppure una consultazione separata. Restano quindi la scala dei guasti e il costo dei reinvii, con il limite di 128 tentativi e 24 ore. L'attesa locale può ancora raggiungere 18 minuti con jitter.
+
 ## Esecuzione e riavvio
 
 Nella revisione differita delle tabelle (`runTableReviewEffect`) e nella raccolta dei termini CSV (`csvTermsStep`), dopo un invio senza risposta la prima lettura della ricevuta attende 5 secondi con jitter. Le successive usano `lookPause` senza spendere tentativi. Il checkpoint conserva il numero di letture e `ResendAt` anche al riavvio. Una ricevuta negativa prima di quella data lascia aperto lo stesso invio. Solo una prova di mancato effetto alla scadenza consente una nuova ammissione con la stessa chiave. Le risposte di guasto e i reinvii seguono la scala dei guasti. Restano validi `Retry-After`, mandato e limite temporale.
