@@ -128,13 +128,17 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 		return e.csvMissingProperties(d)
 	}
 	if !exhausted && code == analysis.CSVSearchIncomplete {
-		msg := "La ricerca ha trovato troppe possibilità per verificare tutte le definizioni. Chiedi che cosa descrive la colonna nella pratica."
+		msg := "La ricerca ha trovato troppe possibilità per verificare tutte le definizioni."
+		name := ""
 		for _, item := range d.Items {
-			if item.Ordinal == ordinal && item.RemainingAttempts > 0 {
-				return draftDecision(code, msg, []Object{e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, []int{ordinal})})
+			if item.Ordinal != ordinal {
+				continue
+			}
+			if name = item.Name; item.RemainingAttempts > 0 {
+				return draftDecision(code, msg+" Chiedi che cosa descrive la colonna nella pratica.", []Object{e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, []int{ordinal})})
 			}
 		}
-		return Object{"action": "WAIT_FOR_HUMAN", "reasonCode": code, "userMessage": msg}
+		return e.csvWaysOut(d, code, msg, ordinal, name)
 	}
 	if choices := j.CatalogChoices(); len(choices) > 0 {
 		return e.CSVCatalogChoicePage(d.AnalysisID, d.ReviewID, d.Revision, *j, choices, 0)
@@ -257,9 +261,36 @@ func (e Engine) CSVCatalogChoicePage(id, review string, revision int64, j analys
 		}
 	}
 	if len(options) == 0 {
-		return Object{"action": "WAIT_FOR_HUMAN", "reasonCode": code, "userMessage": msg}
+		d := analysis.TableDraft{AnalysisID: id, ReviewID: review, Revision: revision, Terms: &j}
+		return e.csvWaysOut(d, code, "I significati già trovati non si possono più scegliere.", j.Index, j.CatalogChoiceColumn())
 	}
 	return draftDecision(code, msg, options)
+}
+
+// csvWaysOut are the choices left for a column that cannot be searched again:
+// leave it out, give it another meaning, or read the draft again. The search
+// for a new meaning starts from the plan and has a budget of its own. A column
+// of the key cannot be left out: another key takes its place in the plan.
+func (e Engine) csvWaysOut(d analysis.TableDraft, code, cause string, ordinal int, name string) Object {
+	read := Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}
+	if name == "" {
+		// This page does not carry the column. The draft does.
+		return e.BatchPageNext(read, false)
+	}
+	msg := cause + " Per la colonna " + csvColumnNames([]string{name}, 1) + " non restano altre ricerche."
+	meaning := "Se la persona dà un altro significato alla colonna, riproponi il piano precedente cambiando solo quella colonna. Cerco nel catalogo come collegarla alla riga."
+	var options []Object
+	if d.Terms.IsKey(name) {
+		msg += " Distingue le righe del file: puoi dirmi che cosa descrive, oppure quale altra colonna identifica la riga."
+		meaning = "Quando la persona ha risposto, riproponi il piano precedente cambiando solo il significato di questa colonna oppure la chiave."
+	} else {
+		msg += " Puoi lasciarla fuori dalla pubblicazione oppure dirmi che cosa descrive."
+		options = append(options, e.csvExcludeOption(d.AnalysisID, d.ReviewID, d.Revision, code, ordinal))
+	}
+	args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "rowAction": "PROPOSE", "commandKey": e.CSVPlanKey(d)}
+	options = append(options, csvPlanTemplate(args, code, meaning),
+		alternative("source.analysis.read", read, code, "Rileggi la bozza per rivedere le scelte di tutte le colonne."))
+	return draftDecision(code, msg, e.draftClassSearch(d, options, code))
 }
 
 func optionsDescribeSamePath(choices []analysis.CSVCatalogChoice) bool {
@@ -371,8 +402,8 @@ func (e Engine) csvMissingProperties(d analysis.TableDraft) Object {
 	}
 	options = e.draftClassSearch(d, options, code)
 	if len(options) == 0 {
-		return Object{"action": "WAIT_FOR_HUMAN", "reasonCode": code,
-			"userMessage": msg + " Quale informazione permette di distinguere una riga dalle altre?"}
+		// Only columns of the key are left, without searches.
+		return e.csvWaysOut(d, code, "Non ho trovato una proprietà adatta.", d.Terms.Index, key)
 	}
 	return draftDecision(code, msg, options)
 }
