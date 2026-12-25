@@ -126,7 +126,7 @@ func TestPipelineGraphKeepsTheRefusal(t *testing.T) {
 		code, reason string
 	}{
 		"known cause":      {[]TableAssessment{unsupported, unknown}, "DATATYPE_RANGE_UNSUPPORTED", cause},
-		"unknown cause":    {[]TableAssessment{unknown, unknown}, NoFitCandidate, "non è compatibile con la colonna"},
+		"unknown cause":    {[]TableAssessment{unknown, unknown}, NoFitCandidate, "non ha superato la verifica"},
 		"another proposal": {[]TableAssessment{unsupported, fit}, CSVMeaningRequired, ""},
 	} {
 		d, _, _ := csvFixture(t)

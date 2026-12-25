@@ -328,6 +328,7 @@ func messagesOf(next Object) (out []string) {
 // values of every field. The test does not run the last check of the server:
 // each message must be complete before it.
 func TestCSVMessagesWithTheLongestValues(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://gateway.example.test")
 	check := contractCheck(t)
 	settings := map[string][]string{
 		"plain":            nil,
