@@ -20,6 +20,8 @@ const (
 
 // csvOutcomeMessage tells only what is missing from the published data. The
 // names of the columns are told when they fit in the space that is left.
+// The counts are those of the end of the load and never change: the doubts that
+// are still open are told by source.values.doubts.read.
 func csvOutcomeMessage(o *analysis.CSVOutcome, space int) string {
 	if o == nil {
 		return ""
@@ -28,7 +30,7 @@ func csvOutcomeMessage(o *analysis.CSVOutcome, space int) string {
 	for _, part := range []struct {
 		label string
 		count int64
-	}{{"Righe escluse", o.Excluded}, {"Celle illeggibili lasciate vuote", o.Unreadable}, {"Codici in attesa di conferma", o.Pending}} {
+	}{{"Righe escluse", o.Excluded}, {"Celle illeggibili lasciate vuote", o.Unreadable}, {"Valori dubbi al caricamento", o.Pending}} {
 		if part.count > 0 {
 			fmt.Fprintf(&msg, " %s: %d.", part.label, part.count)
 		}

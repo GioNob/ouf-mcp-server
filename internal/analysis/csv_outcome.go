@@ -12,7 +12,7 @@ import (
 type CSVOutcome struct {
 	Excluded   int64 `json:",omitempty"` // Rows of the file that were left out.
 	Unreadable int64 `json:",omitempty"` // Cells published empty because their value was not readable.
-	Pending    int64 `json:",omitempty"` // Codes that still wait for a confirmation.
+	Pending    int64 `json:",omitempty"` // Doubtful values at the end of the load: who decides them does not change this count.
 	// The columns with most unreadable cells. An older owner does not name them.
 	Columns []CSVUnreadable `json:",omitempty"`
 }

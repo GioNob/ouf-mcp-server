@@ -36,7 +36,7 @@ func TestCSVOutcomeReachesTheChat(t *testing.T) {
 		"clean":       {nextstep.Object{"represented": 300, "excluded": 0, "anomalies": 0, "blocks": 0, "unreadable": 0, "pendingSummary": nextstep.Object{"codes": 0, "occurrences": 0}}, ""},
 		"anomalies":   {nextstep.Object{"represented": 300, "excluded": 0, "anomalies": 7}, ""},
 		"unreadable":  {nextstep.Object{"represented": 300, "excluded": 0, "anomalies": 2, "unreadable": 2}, " Celle illeggibili lasciate vuote: 2."},
-		"all":         {nextstep.Object{"represented": 300, "excluded": 3, "unreadable": 2, "pendingSummary": nextstep.Object{"codes": 12, "occurrences": 40}}, " Righe escluse: 3. Celle illeggibili lasciate vuote: 2. Codici in attesa di conferma: 12."},
+		"all":         {nextstep.Object{"represented": 300, "excluded": 3, "unreadable": 2, "pendingSummary": nextstep.Object{"codes": 12, "occurrences": 40}}, " Righe escluse: 3. Celle illeggibili lasciate vuote: 2. Valori dubbi al caricamento: 12."},
 		"malformed":   {nextstep.Object{"excluded": "RSSMRA80A01H501U", "unreadable": -1, "pendingSummary": []any{"RSSMRA80A01H501U"}}, ""},
 	} {
 		for _, links := range []bool{false, true} {
