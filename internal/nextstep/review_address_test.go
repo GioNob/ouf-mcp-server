@@ -50,6 +50,11 @@ func TestReviewCardOnlyAtOurAddress(t *testing.T) {
 		{own, "https://a.ths.example.test/card", foreign},
 		{own, "https://ths-example.test/card", foreign},
 		{own, own + "/card\nhttps://evil.invalid", foreign},
+		// A capital letter outside A-Z is another name, even when its small form is ours.
+		{"https://ths-link.example.test", "https://ths-l\u0130nk.example.test/card", foreign},
+		{"https://ths-link.example.test", "https://ths-l%C4%B0nk.example.test/card", foreign},
+		{"https://ths-link.example.test", "https://ths-lin\u212a.example.test/card", foreign},
+		{"https://ths-link.example.test", "https://THS-LINK.example.test/card", shown},
 		{own + "/base", own + "/base/card", missing},
 		{"http://ths.example.test", own + "/card", missing},
 		{"", own + "/card", missing},

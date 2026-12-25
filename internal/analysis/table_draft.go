@@ -53,7 +53,14 @@ func AtReviewOrigin(origin, link string) bool {
 		if port == "" {
 			port = "443"
 		}
-		return net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+		// Only A-Z: outside ASCII a small letter may turn another name into ours.
+		host := strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' {
+				return r + 'a' - 'A'
+			}
+			return r
+		}, u.Hostname())
+		return net.JoinHostPort(host, port)
 	}
 	own := site(origin)
 	return own != "" && own == site(link)
