@@ -61,6 +61,17 @@ func (r *CSVRevision) look(now time.Time, decision orchestration.Decision) {
 
 func (r *CSVRevision) answered() { r.Looks, r.ResendAt = 0, time.Time{} }
 
+// receiptDue keeps the dispatch clock across restarts and negative reads.
+func (e *TableReviewEffect) receiptDue(now, ladder time.Time, decision orchestration.Decision) time.Time {
+	if !now.Before(e.ResendAt) {
+		e.ResendAt = maxTime(ladder, decision.Due())
+	}
+	r := CSVRevision{Looks: e.Looks, ResendAt: e.ResendAt}
+	r.look(now, decision)
+	e.Looks = r.Looks
+	return r.Due
+}
+
 // looksAgain admits the checkpoint of a look: only the clock moves.
 func (r CSVRevision) looksAgain(next CSVRevision) bool {
 	return r.awaiting() && next.awaiting() && (r.DispatchOpen || !next.DispatchOpen) && next.Dispatches == r.Dispatches && next.Attempts == r.Attempts &&

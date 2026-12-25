@@ -17,6 +17,8 @@ Il perimetro comprende le tabelle CSV e i rami XLSX condivisi. I protocolli auto
 
 ## Esecuzione e riavvio
 
+Nella revisione differita delle tabelle (`runTableReviewEffect`) e nella raccolta dei termini CSV (`csvTermsStep`), dopo un invio senza risposta la prima lettura della ricevuta attende 5 secondi con jitter. Le successive usano `lookPause` senza spendere tentativi. Il checkpoint conserva il numero di letture e `ResendAt` anche al riavvio. Una ricevuta negativa prima di quella data lascia aperto lo stesso invio. Solo una prova di mancato effetto alla scadenza consente una nuova ammissione con la stessa chiave. Le risposte di guasto e i reinvii seguono la scala dei guasti. Restano validi `Retry-After`, mandato e limite temporale.
+
 `orchestration.Decision` nasce nella macchina dei tentativi. Il valore zero è invalido. `Uncertain` conserva il dubbio sulla consegna. Ogni azione `Wait` porta un motivo e una scadenza futura. `Diagnosis` alimenta la chat. Lo stop annulla la programmazione e può coesistere con un invio incerto. Il kernel applica `HoldBinding` anche in quel caso.
 
 Il primo invio del mandato acquisisce il controllo alla creazione del record. I 65 secondi coprono l'interruzione prima del salvataggio. Una risposta sostituisce quel termine con la scadenza decisa oppure lascia il mandato in `HELD` senza controllo automatico. Una nuova acquisizione invalida la scrittura precedente.

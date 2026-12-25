@@ -91,7 +91,7 @@ func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
 	return linkedRunWithKey(t, w, published, "codice")
 }
 
-func linkedRunWithKey(t *testing.T, w linkedWorld, published bool, keyName string) *linkedRun {
+func linkedRunWithKey(t *testing.T, w linkedWorld, published bool, keyName string, compound ...string) *linkedRun {
 	t.Helper()
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	d, items, snap, i, ctx := interactiveCSV(t)
@@ -128,6 +128,12 @@ func linkedRunWithKey(t *testing.T, w linkedWorld, published bool, keyName strin
 		column["nullCount"], column["distinctCount"] = json.Number("0"), observed["rowCount"]
 		if n > 0 {
 			column["distinctCount"] = json.Number("1")
+		}
+	}
+	if len(compound) > 0 {
+		observed["rowCount"] = json.Number("4")
+		for _, name := range compound {
+			observed["columns"].(csvObject)[name].(csvObject)["distinctCount"] = json.Number("2")
 		}
 	}
 	src["schemaHash"], _ = rowHash(csvObject{"schemaVersion": src["schemaVersion"], "projection": projection})

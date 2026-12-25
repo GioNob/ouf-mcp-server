@@ -34,7 +34,7 @@ func newCardOwner(t *testing.T, vocabulary bool) *cardOwner {
 
 // cardOwnerWith changes the first proposal before it is sent. Its third column
 // describes the row itself.
-func cardOwnerWith(t *testing.T, vocabulary bool, prepare func(*cardOwner)) *cardOwner {
+func cardOwnerWith(t *testing.T, vocabulary bool, prepare func(*cardOwner), compound ...string) *cardOwner {
 	t.Helper()
 	var r *linkedRun
 	if vocabulary {
@@ -47,7 +47,7 @@ func cardOwnerWith(t *testing.T, vocabulary bool, prepare func(*cardOwner)) *car
 		if prepare != nil {
 			w.columns[2].class = w.root
 		}
-		r = newLinkedRun(t, w, true)
+		r = linkedRunWithKey(t, w, true, "codice", compound...)
 		r.cmd.Reading.Nodes, r.cmd.Reading.Fields = nil, nil
 	}
 	o := &cardOwner{linkedRun: r, vocabulary: vocabulary}

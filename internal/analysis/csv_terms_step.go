@@ -128,7 +128,14 @@ func (c Coordinator) csvTermsFailure(ctx context.Context, i orchestration.Identi
 	if decision.Action() == orchestration.Wait {
 		j.transitionTerms(pauseTerms)
 		r := j.progress(d)
-		r.pause(time.Now(), decision)
+		now := time.Now()
+		looking := j.Effect.Sent && decision.Observation().Status < 400
+		if !looking || !now.Before(j.Effect.ResendAt) {
+			r.pause(now, decision)
+		}
+		if looking && r.State != "HELD" {
+			r.Due = j.Effect.receiptDue(now, r.Due, decision)
+		}
 		r.checkDeadline(d.Start)
 		j.Attempts, j.ConsecutiveFailures, j.ServiceWait, j.Due = r.Attempts, r.ConsecutiveFailures, r.ServiceWait, r.Due
 		if r.State == "HELD" {
@@ -345,7 +352,30 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 			w.termsPinned = true
 			err = j.renewProof(ctx, w, i, sum, d, items)
 		} else {
+			before := j
 			err = j.semantic(ctx, w, i, sum, d, items)
+			if err == nil && !before.Effect.Sent && j.Effect.Sent && !j.Confirmed {
+				return fail(&BatchMandateError{orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule})})
+			}
+			if err == nil && before.Effect.Sent && !j.Effect.Sent && j.Slot > before.Slot {
+				// The collection still shows the pre-command state. Start
+				// the next observation at page one under the same slot.
+				now := time.Now()
+				if now.Before(before.Effect.ResendAt) {
+					j = before
+					j.discardPage()
+					j.Due = j.Effect.receiptDue(now, j.Effect.ResendAt, orchestration.Decision{})
+					if !j.Due.Before(end) {
+						return fail(orchestration.ErrAttemptBudget)
+					}
+				} else {
+					j.Effect.Looks, j.Effect.ResendAt = 0, time.Time{}
+				}
+				return persist()
+			}
+			if err == nil && !j.Effect.Sent {
+				j.Effect.Looks, j.Effect.ResendAt = 0, time.Time{}
+			}
 		}
 	default:
 		return CSVRevision{}, ErrConflict
@@ -356,7 +386,7 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 	if frontier != nil && (effect == walkCatalog || effect == findMirrorLink || effect == assessChoice) {
 		j.worked(frontier, time.Since(started))
 	}
-	if effect != readPin {
+	if effect != readPin && !j.Effect.Sent {
 		j.ConsecutiveFailures = 0
 	}
 	return persist()

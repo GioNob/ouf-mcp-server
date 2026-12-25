@@ -15,7 +15,7 @@ const keyProperty = "urn:geo:key"
 // localCard is a card whose key only tells the rows apart, by choice of the
 // person. The search may have found a property for it before. The second result
 // is that property, as the worker of the search records it.
-func localCard(t *testing.T, found bool) (*cardOwner, TableDisposition) {
+func localCard(t *testing.T, found bool, compound ...string) (*cardOwner, TableDisposition) {
 	t.Helper()
 	t.Setenv(localSetting, "true")
 	var known TableDisposition
@@ -35,7 +35,13 @@ func localCard(t *testing.T, found bool) (*cardOwner, TableDisposition) {
 		item.Disposition = s.disposition(*item)
 		o.store.draft.RowClass.Pipeline.Columns[0] = s
 		o.cmd.Reading.Fields = map[string]CSVField{item.Name: {Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}}
-	})
+		if len(compound) > 0 {
+			o.cmd.Reading.Key = compound
+			other := &o.store.items[3]
+			other.Search.PublishedSearch = true
+			o.cmd.Reading.Fields[other.Name] = o.cmd.Reading.Fields[item.Name]
+		}
+	}, compound...)
 	card.catalog = func(csvObject) []csvCatalogTerm { return []csvCatalogTerm{} }
 	return card, known
 }
@@ -98,6 +104,28 @@ func TestKeyGetsAMeaningAfterTheCard(t *testing.T) {
 				t.Fatal("the key has no meaning", got)
 			}
 		})
+	}
+}
+
+func TestCompoundKeyGetsOneMeaningAfterTheCard(t *testing.T) {
+	o, _ := localCard(t, true, "codice", "note")
+	other := func() csvObject {
+		return propertyTarget(previewObject(o.store.rev.MeaningOffers.Columns[3].Options[0].Leaf))
+	}
+	if o.proposed(t)["role"] != "LOCAL_KEY" || other()["role"] != "LOCAL_KEY" {
+		t.Fatal("expected two local components")
+	}
+	o.requestOn(t, 0)
+	o.search(t)
+	o.deliver(t, meaningContinuation())
+	if o.proposed(t)["propertyIri"] != keyProperty || other()["role"] != "LOCAL_KEY" {
+		t.Fatal("only codice should have changed", o.proposed(t), other())
+	}
+	var model struct {
+		Plan struct{ Groups []CSVGroup }
+	}
+	if json.Unmarshal(o.store.rev.Basis, &model) != nil || len(model.Plan.Groups) != 1 || Digest(model.Plan.Groups[0].Key) != Digest([]string{"codice", "note"}) {
+		t.Fatal("lost the joint key")
 	}
 }
 

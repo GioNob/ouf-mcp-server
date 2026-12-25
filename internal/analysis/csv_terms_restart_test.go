@@ -992,7 +992,10 @@ func runCSVLive(t *testing.T, trace termTrace) {
 						if !rev.Due.After(time.Now()) {
 							t.Fatal("invalid pause")
 						}
-						// Let the wait pass for the journal and for the saved attempt.
+						// Advance both journal clocks by the same simulated wait.
+						if e := &store.draft.Terms.Effect; !e.ResendAt.IsZero() {
+							e.ResendAt = e.ResendAt.Add(-time.Until(rev.Due))
+						}
 						store.draft.Terms.Due = time.Time{}
 						last := bridge.Attempt(uuid.MustParse(bridge.calls[len(bridge.calls)-1].AttemptID))
 						if last.Observation.Due.After(time.Now()) {
