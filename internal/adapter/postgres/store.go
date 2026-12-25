@@ -57,17 +57,26 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 }
 func (s *Store) Close()              { s.pool.Close() }
 func (s *Store) Pool() *pgxpool.Pool { return s.pool }
+
+// Ready accepts only a schema with every migration embedded in this binary.
 func (s *Store) Ready(ctx context.Context) error {
-	var ready bool
-	required := 31
-	if manifest.RowModelV2Enabled() {
-		required = 32
-	}
-	if err := s.pool.QueryRow(ctx, "select count(*)=$1::int from ouf_mcp.schema_migration where version between 1 and $1", required).Scan(&ready); err != nil {
+	migrations, err := embeddedMigrations()
+	if err != nil {
 		return err
 	}
-	if !ready {
-		return fmt.Errorf("table discovery migration through %03d is required", required)
+	versions := make([]int32, len(migrations))
+	for i, m := range migrations {
+		versions[i] = int32(m.version)
+	}
+	// Every query of this binary may use every migration it carries, whatever
+	// is switched on. A newer schema, left by a successor, is still ready.
+	var missing int
+	if err := s.pool.QueryRow(ctx, `select coalesce(min(wanted),0) from unnest($1::int[]) wanted
+		where not exists(select 1 from ouf_mcp.schema_migration where version=wanted)`, versions).Scan(&missing); err != nil {
+		return err
+	}
+	if missing != 0 {
+		return fmt.Errorf("database migration %03d is required", missing)
 	}
 	return nil
 }
