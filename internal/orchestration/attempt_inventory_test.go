@@ -27,6 +27,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.BatchWorker.settledEpoch":   `BatchWork ReadBatchStart`,
 	"analysis.BatchWorker.delayWork":      `BatchWork BatchWorkResult Decision*3 Result delay delayEffect`,
 	"postgres.Store.MoveBatchEpoch":       `BatchStart*2 readBatchStart*2`,
+	"postgres.Store.OpenTableAnalysis":    `BatchMandate`,
 	"postgres.reopenRights":               `BatchStart csvHead due_at*2`,
 	// startFailure only maps the typed fault to the shared wait or refusal.
 	"kernel.workflowServer.startFailure": `Action DecisionFromError batchReadFailure tableMCPError`,
