@@ -509,8 +509,18 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.sameAccess":       `CSVRevision*2`,
 
 	// State, deadline and durable proposal transitions | TestCSVWaitFiniteOnRestart
-	"analysis.CSVRevision.Deadline":      `BatchStart CSVRevision`,
-	"analysis.CSVRevision.pause":         `CSVRevision Decision`,
+	"analysis.CSVRevision.Deadline": `BatchStart CSVRevision`,
+	// A dispatch without an answer has two clocks: the next read of its receipt
+	// and the next dispatch. These only move them. DecideAttempt still decides,
+	// and the second read in deliverCSV only looks for a late receipt.
+	// csv_late_answer_test.go, csv_retry_test.go.
+	"analysis.CSVRevision.awaiting":      `CSVRevision`,
+	"analysis.CSVRevision.unanswered":    `CSVRevision Decision Due`,
+	"analysis.CSVRevision.look":          `CSVRevision Decision Due*6`,
+	"analysis.CSVRevision.answered":      `CSVRevision`,
+	"analysis.CSVRevision.looksAgain":    `CSVRevision*2 Due*2`,
+	"analysis.CSVRevision.climb":         `CSVRevision Decision`,
+	"analysis.CSVRevision.pause":         `Action CSVRevision Decision`,
 	"analysis.CSVRevision.pauseAfter":    `Action*2 CSVRevision Code DecideAttempt*2 Decision*2 Due*3 Result SavedDue`,
 	"analysis.CSVRevision.observed":      `Action CSVRevision Code DecideAttempt Due*2 Result SavedDue`,
 	"analysis.CSVRevision.checkDeadline": `Action BatchStart CSVRevision Code DecideAttempt Due*2 SavedDue`,
@@ -552,7 +562,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.modelHash":         `CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress":    `CSVRevision`,
-	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*23 Code DecideAttempt*5 Decision Diagnosis*7 Due*5 Observation*7 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*2 checkCSV checkDeadline*3 csvAttempt csvCall ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*23 Code DecideAttempt*5 Decision Diagnosis*7 Due*4 Observation*7 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*4 checkCSV checkDeadline*4 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
 	"analysis.CSVRevision.boundProposals":    `CSVRevision`,
 	"analysis.CSVRevision.ValidateSummaries": `CSVRevision`,
 	// Reads a refusal already recorded and only names its column.
