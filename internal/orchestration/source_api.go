@@ -59,7 +59,7 @@ func sourceAPIReceiptUncertain(response GatewayResponse) bool {
 	if response.Problem != nil && response.Problem.exchange && response.Status != 429 && SourceAPITransient(response.Problem) {
 		return true
 	}
-	if response.Status < 500 && response.Status != 429 {
+	if !ExchangeTransient(response.Status, nil) {
 		return false
 	}
 	if response.Problem == nil {

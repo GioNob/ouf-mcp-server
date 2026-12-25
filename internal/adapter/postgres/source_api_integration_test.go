@@ -1,6 +1,7 @@
 package postgres
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -296,5 +297,78 @@ func TestSourceAPIReadResumesAfterEvidenceRecovery(t *testing.T) {
 	}
 	if err := other.Reconcile(ctx, resumed.AttemptID, orchestration.Cost{ToolCalls: 1}, orchestration.AttemptOutcome{Success: true, Code: "SUCCEEDED"}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type apiFaultPort struct{ reply orchestration.GatewayResponse }
+
+func (p apiFaultPort) Execute(context.Context, orchestration.GatewayRequest, time.Duration) (orchestration.GatewayResponse, error) {
+	return p.reply, nil
+}
+func (apiFaultPort) Authorize(context.Context, orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
+	return orchestration.AuthorizationDecision{Allowed: true, DecisionRef: "test", BundleID: "test", BundleVersion: 1}, nil
+}
+
+// A brief fault of the road is never saved as a refusal of the owner.
+func TestSourceAPIBriefFaultIsNotARefusal(t *testing.T) {
+	if os.Getenv("MCP_TEST_DATABASE_URL") == "" {
+		t.Skip("MCP_TEST_DATABASE_URL required")
+	}
+	ctx, store, manifest := controlStore(t)
+	for status, refused := range map[int]bool{408: false, 425: false, 429: false, 500: false, 503: false, 400: true, 409: true} {
+		i := orchestration.Identity{ServicePrincipalID: "mcp", PrincipalID: "reader", TenantID: uuid.NewString(), ActorType: "HUMAN", Delegation: "test"}
+		key := uuid.NewString()
+		port := apiFaultPort{orchestration.GatewayResponse{Status: status, Problem: &orchestration.Problem{Status: status, Code: "OWNER_REQUEST_FAILED"}}}
+		s := orchestration.Service{Auth: port, Admission: store, Gateway: port, FingerprintKey: make([]byte, 32)}
+		var intent orchestration.SourceAPIIntent
+		_, _ = s.Call(ctx, orchestration.Invocation{RowOperation: orchestration.RowPropose, SourceAPIIntent: &intent, Identity: i, CapabilityID: "ouf.source.api.prepare", Owner: "onboarding", OperationClass: "COMMAND",
+			GatewayBindingRef: "capability://ouf.source.api.prepare", ManifestChecksum: manifest, Arguments: json.RawMessage(`{"commandKey":"` + key + `"}`), IdempotencyKey: key, CorrelationID: uuid.NewString(),
+			Window: time.Minute, Timeout: 10 * time.Second, RetryThreshold: 3, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 65536}})
+		got, err := store.SourceAPIIntent(ctx, i, key, nil)
+		if err != nil || !got.HasAttempt || got.Refused != refused || got.Recoverable == refused {
+			t.Error(status, "attempt", got.HasAttempt, "refused", got.Refused, "recoverable", got.Recoverable, err)
+		}
+	}
+}
+
+// MCP restarted in the middle of a command. When maintenance proves that it
+// never left, the command may leave again.
+func TestSourceAPICommandAfterRestart(t *testing.T) {
+	if os.Getenv("MCP_TEST_DATABASE_URL") == "" {
+		t.Skip("MCP_TEST_DATABASE_URL required")
+	}
+	ctx, store, manifest := controlStore(t)
+	evidence := recovery.OwnerEvidence{Outcome: "NOT_DISPATCHED", OutcomeCode: "OWNER_PROVES_NO_DISPATCH"}
+	i := orchestration.Identity{ServicePrincipalID: "mcp", PrincipalID: "reader", TenantID: uuid.NewString(), ActorType: "HUMAN"}
+	key := uuid.NewString()
+	if _, err := store.SourceAPIIntent(ctx, i, key, json.RawMessage(`{"commandKey":"`+key+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+	req := controlRequest(manifest, i.TenantID)
+	req.Identity, req.Maximum.DistinctObjects = i, 0
+	req.BudgetProfile, req.CapabilityID, req.Owner, req.OperationClass, req.IdempotencyKey = "", "ouf.source.api.prepare", "onboarding", "COMMAND", key
+	a, err := store.Reserve(ctx, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence.BackendRequestID = uuid.NewString()
+	if err = store.Dispatch(ctx, a.AttemptID, evidence.BackendRequestID, time.Second, a.LockVersion); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().Add(time.Minute)
+	if _, err = store.MarkStaleAndClaim(ctx, now, now.Add(-time.Hour), "restart", time.Minute, 500); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.SourceAPIIntent(ctx, i, key, nil); err != nil || got.Recoverable || got.Refused {
+		t.Fatal("closed before the evidence", got, err)
+	}
+	if err = store.ApplyOwnerEvidence(ctx, a.AttemptID, "restart", evidence); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.SourceAPIIntent(ctx, i, key, nil); err != nil || !got.Recoverable || got.Refused {
+		t.Error("refused", got.Refused, "recoverable", got.Recoverable, err)
+	}
+	if err = store.AdvanceSourceAPI(ctx, i, key, key, time.Now()); err != nil {
+		t.Error(err)
 	}
 }

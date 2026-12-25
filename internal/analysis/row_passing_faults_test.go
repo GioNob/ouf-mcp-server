@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -18,8 +19,11 @@ func rowWaits(start BatchStart, err error) bool {
 	return ok && due.After(time.Now())
 }
 
+// rowFaultStore closes an attempt with the same rule as the real store: only
+// the code saved by Reconcile, or a receipt still to be read, allows a retry.
 type rowFaultStore struct {
 	*rowTimeoutBridge
+	command  uuid.UUID
 	advanced []time.Time
 	settled  []orchestration.AttemptOutcome
 }
@@ -29,7 +33,17 @@ func (b *rowFaultStore) Reserve(ctx context.Context, r orchestration.AdmissionRe
 	if d.SourceAPIRead != nil {
 		d.SourceAPIRead.Deadline = time.Now().Add(time.Hour)
 	}
+	if err == nil && r.OperationClass == "COMMAND" {
+		b.command, b.intent.HasAttempt = d.AttemptID, true
+	}
 	return d, err
+}
+func (b *rowFaultStore) Reconcile(ctx context.Context, id uuid.UUID, cost orchestration.Cost, o orchestration.AttemptOutcome) error {
+	if id == b.command && !o.Success {
+		b.intent.Recoverable = slices.Contains([]string{"ONB_API_SOURCE_UNAVAILABLE", "SOURCE_UNAVAILABLE", "SOURCE_RATE_LIMITED"}, o.Code)
+		b.intent.Refused = !b.intent.Recoverable
+	}
+	return b.rowTimeoutBridge.Reconcile(ctx, id, cost, o)
 }
 func (b *rowFaultStore) SourceAPIIntent(context.Context, orchestration.Identity, string, json.RawMessage) (orchestration.SourceAPIIntent, error) {
 	return b.intent, nil
@@ -112,20 +126,23 @@ func TestRowFaultWithoutVocabulariesIsAWait(t *testing.T) {
 	c, b, start, i, ctx := plainRow(t)
 	body := b.intent.Arguments
 	faults := faults255()
-	for _, name := range []string{"network", "iam", "policy", "408", "429120", "500", "502", "503invalid", "504120"} {
+	for _, name := range []string{"network", "iam", "policy", "408", "425", "429120", "500", "502", "503invalid", "504120"} {
 		f, ok := faults[name]
 		if !ok {
 			t.Fatal(name)
 		}
 		for _, op := range []orchestration.RowOperation{orchestration.RowRead, orchestration.RowReconcile, orchestration.RowPropose} {
 			c.Service = f.service(&b.tableAdoptionBridge, b)
-			b.intent = orchestration.SourceAPIIntent{Arguments: body, AdmissionKey: start.Row.Proposal.Key, Deadline: time.Now().Add(time.Hour), Recoverable: true}
+			b.intent = orchestration.SourceAPIIntent{Arguments: body, AdmissionKey: start.Row.Proposal.Key, Deadline: time.Now().Add(time.Hour)}
 			var args any = json.RawMessage(body)
 			if op != orchestration.RowPropose {
 				args = start.Row.reconcileArgs(start.ID)
 			}
 			if _, err := c.rowCall(ctx, i, start, op, args, start.Row.Proposal.Key); !rowWaits(start, err) {
 				t.Errorf("%s, operation %d: %v", name, op, err)
+			}
+			if b.intent.Refused {
+				t.Errorf("%s, operation %d: taken as a refusal", name, op)
 			}
 		}
 	}
