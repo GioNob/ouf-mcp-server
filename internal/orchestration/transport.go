@@ -10,7 +10,7 @@ import (
 
 // ErrAnswerUnreadable marks an answer that arrived cut short or damaged. It
 // says nothing about the request, so it is a fault of the moment.
-var ErrAnswerUnreadable = errors.New("ANSWER_UNREADABLE")
+var ErrAnswerUnreadable = errors.New("unreadable answer")
 
 // TransientTransport is the only judge of a passing fault between MCP and
 // another service: the owner, the Gateway or the issuer of credentials.
@@ -24,7 +24,10 @@ func TransientTransport(err error) bool {
 	if err == nil || errors.Is(err, ErrTransportPermanent) || errors.Is(err, ErrServiceCredential) || errors.Is(err, context.Canceled) {
 		return false
 	}
-	for _, passing := range []error{ErrAnswerUnreadable, io.EOF, io.ErrUnexpectedEOF, context.DeadlineExceeded,
+	if errors.Is(err, ErrAnswerUnreadable) {
+		return true
+	}
+	for _, passing := range []error{io.EOF, io.ErrUnexpectedEOF, context.DeadlineExceeded,
 		syscall.EHOSTUNREACH, syscall.ENETUNREACH, syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.ECONNABORTED, syscall.ETIMEDOUT, syscall.EPIPE} {
 		if errors.Is(err, passing) {
 			return true

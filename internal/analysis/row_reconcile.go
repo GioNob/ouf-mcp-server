@@ -200,9 +200,9 @@ func (c Coordinator) recoverRow(ctx context.Context, i orchestration.Identity, s
 		if !time.Now().Add(10 * time.Second).Before(intent.Deadline) {
 			return p, cmd, 0, orchestration.ErrSourceAPIBudget
 		}
-		if time.Now().Before(intent.NotBefore) {
-			return p, cmd, 0, &orchestration.SourceAPIReadBudget{Attempts: intent.Generation, Deadline: intent.Deadline, NotBefore: intent.NotBefore}
-		}
+	}
+	if time.Now().Before(intent.NotBefore) {
+		return p, cmd, 0, &orchestration.SourceAPIReadBudget{Attempts: intent.Generation, Deadline: intent.Deadline, NotBefore: intent.NotBefore}
 	}
 	if intent.AdmissionKey != "" {
 		h, err := mutationHash(mut.Operation, previewObject(intent.Arguments))
@@ -257,7 +257,11 @@ func (c Coordinator) lookupRowReceipt(ctx context.Context, i orchestration.Ident
 		return reconcileReply{}, err
 	}
 	receipt, err := ownerReceipt(r.Body, mut.RequestHash)
-	if err == ErrUnavailable && receipt.Status == "UNKNOWN" && len(p.CodelistProposals) > 0 && intent.Recoverable {
+	if err == ErrUnavailable && receipt.Status == "UNKNOWN" && intent.AdmissionKey != "" && !intent.Recoverable {
+		// Our own dispatch may still be on its way: only maintenance can close it.
+		return receipt, start.rowPause(time.Time{})
+	}
+	if err == ErrUnavailable && receipt.Status == "UNKNOWN" && intent.Recoverable {
 		b := &orchestration.SourceAPIReadBudget{Attempts: intent.Generation, Deadline: intent.Deadline}
 		b.Schedule(time.Now(), 10*time.Second, &orchestration.Problem{}, nil)
 		if !b.Exhausted {

@@ -484,7 +484,8 @@ func runRowStations(t *testing.T, v2, direct bool) {
 		}
 		s = session()
 	}
-	call(plan, start, true)
+	// A lost answer is a wait with v2: the next read asks for the receipt.
+	call(plan, start, !v2)
 	s = session()
 	if v2 {
 		if owner.projects != 1 || store.start.Row.Mutation == nil {
@@ -505,7 +506,10 @@ func runRowStations(t *testing.T, v2, direct bool) {
 		installRowUnit(t, doc.Tenant, ref)
 		for _, status := range []string{"UNKNOWN", "PENDING", "CONFLICT"} {
 			owner.reconcileStatus = status
-			r := call(plan, start, true)
+			r := call(plan, start, status == "CONFLICT")
+			if status != "CONFLICT" && r["next"].(nextstep.Object)["action"] != "POLL" {
+				t.Fatal("no automatic resumption", r)
+			}
 			if status == "CONFLICT" && r["code"] != "IDEMPOTENCY_KEY_REUSE" {
 				t.Fatal(r)
 			}
@@ -696,14 +700,14 @@ func runRowStations(t *testing.T, v2, direct bool) {
 			if !v2 {
 				store.failCheckpoint = "proposal"
 			}
-			call(decide, args, true)
+			call(decide, args, !v2)
 			if store.start.Row.Current.Station != "PROPOSE" || store.start.Row.Proposal.Key != args["commandKey"] {
 				t.Fatal("lost proposal fence")
 			}
 			s = session()
 			if v2 {
 				owner.reconcileStatus = "PENDING"
-				call(read, resume, true)
+				call(read, resume, false)
 				conflict := maps.Clone(args)
 				conflict["reason"] = "changed"
 				if call(decide, conflict, true)["code"] != "IDEMPOTENCY_KEY_REUSE" {

@@ -130,7 +130,7 @@ func (b *rowTimeoutBridge) Reserve(ctx context.Context, req orchestration.Admiss
 		return d, err
 	}
 	if req.OperationClass == "READ" {
-		d.SourceAPIRead = &orchestration.SourceAPIReadBudget{}
+		d.SourceAPIRead = &orchestration.SourceAPIReadBudget{Deadline: time.Now().Add(time.Hour)}
 	}
 	return d, nil
 }
@@ -228,7 +228,7 @@ func testIntentTimeout(t *testing.T, start BatchStart, body json.RawMessage, exp
 		t.Fatal(err)
 	}
 	restore()
-	if _, _, _, err := c.recoverRow(ctx, i, bridge, start, RowAction{}); err != ErrUnavailable || len(bridge.calls) != 2 {
+	if _, _, _, err := c.recoverRow(ctx, i, bridge, start, RowAction{}); !rowWaits(start, err) || len(bridge.calls) != 2 {
 		t.Fatal("pending recovery", err)
 	}
 	revoked := i

@@ -571,8 +571,9 @@ var reviewedConsumers = map[string]string{
 	"analysis.RowProgress.PinMutation":         `BatchStart`,
 	"analysis.Coordinator.checkPrepare":        `BatchStart`,
 	"analysis.BatchStart.RowWait":              `Action BatchStart DecisionFromError Due NotBefore SourceAPIReadBudget`,
-	"analysis.Coordinator.rowCall":             `BatchStart Call NotBefore Observation*3 Result*2 SourceAPIIntent*3 SourceAPIReadBudget VerifyTableMandate*2 attemptFailure*2 ownerDecision*2`,
-	"analysis.Coordinator.dispatchRowMutation": `BatchStart rowCall`,
+	"analysis.BatchStart.rowPause":             `BatchStart NotBefore*2 SourceAPIReadBudget`,
+	"analysis.Coordinator.rowCall":             `BatchStart Call Due*3 NotBefore Observation*6 Result*2 SourceAPIIntent*3 SourceAPIReadBudget VerifyTableMandate*2 attemptFailure*2 ownerDecision*2`,
+	"analysis.Coordinator.dispatchRowMutation": `BatchStart Due Observation rowCall`,
 	"analysis.Coordinator.projectRow":          `BatchStart rowCall`,
 	"analysis.Coordinator.proposeRow":          `BatchStart rowCall`,
 	"analysis.Coordinator.readRow":             `BatchStart rowCall`,
@@ -856,7 +857,7 @@ var reviewedConsumers = map[string]string{
 	"orchestration.AttemptOutcome.Observation": `AttemptOutcome Decision*2 Observation OwnerObservation`,
 	"orchestration.exchangeResponse":           `RetryAfter*4`,
 	// The page window drops its own saved wait | TestCSVSearchWindowLeavesNoOwnerWait
-	"orchestration.Service.Call": `Action*2 AttemptOutcome*2 BindFileReview*2 DecideAttempt*4 Decision*5 Diagnosis*2 Dispatch Due NotBefore*3 Observation*20 ObserveOwner Reconcile*2 Reserve RetryAfter*6 SourceAPIIntent*6 SourceAPIReadBudget Uncertain*2`,
+	"orchestration.Service.Call": `Action*2 AttemptOutcome*2 BindFileReview*2 DecideAttempt*4 Decision*5 Diagnosis*2 Dispatch Due NotBefore*3 Observation*20 ObserveOwner Reconcile*2 Reserve RetryAfter*6 SourceAPIIntent*7 SourceAPIReadBudget Uncertain*2`,
 
 	// Independent read and admission budgets | TestSourceAPIReadScheduleIncludesAttemptDuration
 	"orchestration.SourceAPIReadBudget.Error":    `SourceAPIReadBudget`,

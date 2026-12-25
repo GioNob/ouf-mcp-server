@@ -756,7 +756,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if in.CapabilityID == "ouf.source.api.prepare" && callErr != nil {
 		// Keep the lease and reservation for native recovery. A later receipt
 		// lookup can now distinguish this returned call from an active worker.
-		if in.CodelistExchange && in.RowOperation == RowProject && !errors.Is(callErr, ErrTransportPermanent) && !errors.Is(callErr, ErrResultLimit) {
+		if in.RowOperation != 0 && !errors.Is(callErr, ErrTransportPermanent) && !errors.Is(callErr, ErrResultLimit) {
 			if store, ok := s.Admission.(interface {
 				PauseRowProject(context.Context, uuid.UUID, time.Time) error
 			}); ok {
@@ -807,6 +807,10 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			outcome.Code = "SOURCE_API_OWNER_ERROR"
 		}
 	}
+	if in.SourceAPIIntent != nil && response.CredentialWait {
+		// Nothing left MCP. The intent may move on without a receipt.
+		outcome.Code = "SOURCE_UNAVAILABLE"
+	}
 	if in.CapabilityID == "ouf.semantic.discovery.adopt" && response.Problem != nil {
 		outcome.Code = adoptionProblemCode(response.Problem.Code)
 		if response.Status == 403 && outcome.Code == "SEMANTIC_ADOPTION_REJECTED" {
@@ -856,7 +860,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if in.CapabilityID == "ouf.semantic.discovery.adopt" && callErr == nil && response.Problem != nil && response.Status != http.StatusForbidden && AdoptionRefusal(response.Status, outcome.Code) != "" {
 		outcome.AdoptionRefusalCode = outcome.Code
 	}
-	if in.CodelistExchange && in.RowOperation == RowReconcile && response.Status == 200 && callErr == nil && pendingRowReceipt(in.Arguments, response.Body) {
+	if (in.CodelistExchange || admitted.SourceAPIRead != nil) && in.RowOperation == RowReconcile && response.Status == 200 && callErr == nil && pendingRowReceipt(in.Arguments, response.Body) {
 		response.Problem = pendingRowProblem()
 		outcome.Success = false
 	}
