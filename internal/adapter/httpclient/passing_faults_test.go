@@ -95,9 +95,11 @@ func TestRecoveryResumesAfterPassingFault(t *testing.T) {
 
 func TestRecoveryKeepsRealRefusals(t *testing.T) {
 	for name, during := range map[string]func() (*http.Response, error){
-		"certificate":  func() (*http.Response, error) { return nil, x509.UnknownAuthorityError{} },
-		"TLS alert":    func() (*http.Response, error) { return nil, &net.OpError{Op: "remote error", Err: errors.New("tls")} },
-		"address":      func() (*http.Response, error) { return nil, &net.OpError{Op: "dial", Err: &net.AddrError{Err: "missing port"}} },
+		"certificate": func() (*http.Response, error) { return nil, x509.UnknownAuthorityError{} },
+		"TLS alert":   func() (*http.Response, error) { return nil, &net.OpError{Op: "remote error", Err: errors.New("tls")} },
+		"address": func() (*http.Response, error) {
+			return nil, &net.OpError{Op: "dial", Err: &net.AddrError{Err: "missing port"}}
+		},
 		"wrong shape":  func() (*http.Response, error) { return answer(200, `{"Outcome":7}`) },
 		"unrecognized": func() (*http.Response, error) { return nil, errors.New("unclassified") },
 		"denied":       func() (*http.Response, error) { return answer(403, "") },
