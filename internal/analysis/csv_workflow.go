@@ -108,6 +108,18 @@ func (r CSVRevision) WatchUntil(s BatchStart, now time.Time) time.Time {
 }
 
 func (r *CSVRevision) pause(now time.Time, decision orchestration.Decision) {
+	switch {
+	case !r.awaiting():
+		r.climb(now, decision)
+	case now.Before(r.ResendAt) && decision.Action() != orchestration.Stop:
+		r.ServiceWait = r.ServiceWait || serviceFault(decision)
+		r.look(now, decision)
+	default:
+		r.unanswered(now, decision)
+	}
+}
+
+func (r *CSVRevision) climb(now time.Time, decision orchestration.Decision) {
 	r.ConsecutiveFailures++
 	r.pauseAfter(now, decision, r.ConsecutiveFailures)
 }
@@ -296,6 +308,7 @@ func (r *CSVRevision) refuse(code string) {
 	r.State, r.Delivery, r.Reasons = CSVRefused, DeliveryRefused, []string{code}
 	r.DispatchOpen = false
 	r.Due = time.Time{}
+	r.answered()
 	if r.Correction != nil {
 		r.Feedback = r.Correction.Feedback
 		r.Recheck = r.Correction.Recheck
@@ -326,6 +339,7 @@ func (r *CSVRevision) accept(s BatchStart, reply reconcileReply) error {
 		return ErrConflict
 	}
 	r.State, r.Delivery, r.OwnerVersion = "VERIFYING", CSVReceived, reply.Version
+	r.answered()
 	r.Correction = nil
 	r.DispatchOpen = false
 	return nil
@@ -1884,14 +1898,14 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	if verifyErr != nil {
 		return failure(verifyErr, orchestration.OwnerObservation{})
 	}
-	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1 || rev.HasProposals(), Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.sessionAttempts()+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}
+	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1 || rev.HasProposals() || liveCSV(s.CSV) && rev.Reading != nil, Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.sessionAttempts()+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}
 	if s.CSV.Pin.CodelistV2() && rev.hasV2Proposal() || rev.ServiceWait {
 		gate.Limit = 0
 	}
 	dispatch := orchestration.DecideAttempt(gate)
 	action := dispatch.Action()
+	query := csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "operation": "PROPOSE", "commandKey": rev.CommandKey, "requestHash": rev.RequestHash}
 	if action == orchestration.ReadReceipt {
-		query := csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "operation": "PROPOSE", "commandKey": rev.CommandKey, "requestHash": rev.RequestHash}
 		result, e := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowReconcile, query, s.CSV.Pin)
 		if e != nil {
 			// A denial cannot establish absence. Only a scoped UNKNOWN
@@ -1915,6 +1929,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		case orchestration.Wait:
 			return pause(proof)
 		case orchestration.Retry:
+			if time.Now().Before(rev.ResendAt) {
+				return pause(proof)
+			}
 		default:
 			if proof.Diagnosis() == ErrCapacity {
 				return pause(proof)
@@ -1937,6 +1954,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		// UNKNOWN for this command and request hash. The prior effect is ruled out.
 		rev.EarlierUnknown = rev.State == CSVUncertain && action != orchestration.ReadReceipt
 		rev.Dispatches++
+	}
+	if action != orchestration.Lookup {
+		rev.answered()
 	}
 	rev.DispatchOpen = true
 	rev.State, rev.Delivery = CSVUncertain, DeliveryUncertain
@@ -1981,12 +2001,26 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		rev.refuse(reason)
 		return refused()
 	case orchestration.Wait:
+		if decision.Uncertain() && head.DispatchOpen && result.AttemptState != "" && liveCSV(s.CSV) {
+			// The slot is of an earlier step and its lease is over. The answer
+			// may be at the owner, whatever this ledger still says.
+			if found, e := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowReconcile, query, s.CSV.Pin); e == nil && rev.reconcile(s, found.Body) == nil {
+				rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
+				return refused()
+			}
+		}
 		if rev.DispatchOpen && !serviceFault(decision) {
-			rev.Due = decision.Due()
+			rev.look(time.Now().UTC(), decision)
+			rev.checkDeadline(s)
+			return persist()
+		}
+		if decision.Uncertain() && rev.Looks == 0 {
+			rev.unanswered(time.Now().UTC(), decision)
 			rev.checkDeadline(s)
 			return persist()
 		}
 		if !decision.Uncertain() {
+			rev.answered()
 			rev.State, rev.Delivery = CSVPrepared, DeliveryPrepared
 			if decision.Diagnosis() == orchestration.ErrCSVConfiguration {
 				rev.Reasons = []string{orchestration.ErrCSVConfiguration.Error()}

@@ -112,6 +112,9 @@ func (c Coordinator) settle(ctx context.Context, i orchestration.Identity, sum s
 		if status, _ := previewObject(result.Body)["status"].(string); status != "UNKNOWN" {
 			return rev, later, obs, nil
 		}
+		if time.Now().Before(rev.ResendAt) {
+			return rev, later, obs, nil // The answer may still arrive, see csv_receipt.go.
+		}
 	} else if result.Observation.Status != 409 {
 		return rev, wait, result.Observation, err
 	}
@@ -155,6 +158,7 @@ func (c Coordinator) settle(ctx context.Context, i orchestration.Identity, sum s
 		}
 		if free {
 			rev.State, rev.Delivery, rev.EarlierUnknown = CSVPrepared, DeliveryPrepared, false
+			rev.answered()
 			return rev, later, obs, nil
 		}
 	}

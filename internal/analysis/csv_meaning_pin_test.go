@@ -29,6 +29,12 @@ type cardOwner struct {
 }
 
 func newCardOwner(t *testing.T, vocabulary bool) *cardOwner {
+	return cardOwnerWith(t, vocabulary, nil)
+}
+
+// cardOwnerWith changes the first proposal before it is sent. Its third column
+// describes the row itself.
+func cardOwnerWith(t *testing.T, vocabulary bool, prepare func(*cardOwner)) *cardOwner {
 	t.Helper()
 	var r *linkedRun
 	if vocabulary {
@@ -37,6 +43,9 @@ func newCardOwner(t *testing.T, vocabulary bool) *cardOwner {
 		w := linkedWorld{root: "urn:geo:Office", key: "urn:geo:key"}
 		for n, p := range []string{"urn:geo:fullAddress", "urn:geo:postCode", "urn:geo:notes"} {
 			w.columns = append(w.columns, linkedColumn{[]string{"indirizzo", "CAP", "note"}[n], addressLink, addressClass, []string{p}, []string{p}})
+		}
+		if prepare != nil {
+			w.columns[2].class = w.root
 		}
 		r = newLinkedRun(t, w, true)
 		r.cmd.Reading.Nodes, r.cmd.Reading.Fields = nil, nil
@@ -50,11 +59,17 @@ func newCardOwner(t *testing.T, vocabulary bool) *cardOwner {
 	for n := 1; n <= 3; n++ {
 		item := &r.store.items[n]
 		src := item.Search.Sources[0]
-		c := o.candidate(t, n, src.Publication)
 		s := &csvColumnSearch{Stage: 8, Reached: 5, Intent: item.Name}
-		s.addFit(c, item.Name, []csvCatalogHop{{addressLink, addressClass}})
+		if prepare != nil && n == 3 {
+			s.addFit(*item.Disposition.Preferred, item.Name, nil)
+		} else {
+			s.addFit(o.candidate(t, n, src.Publication), item.Name, []csvCatalogHop{{addressLink, addressClass}})
+		}
 		p.Columns[n] = s
 		item.Disposition = s.disposition(*item)
+	}
+	if prepare != nil {
+		prepare(o)
 	}
 	if _, err := r.step(r.cmd); err != nil {
 		t.Fatal(err)
@@ -409,12 +424,14 @@ func TestMeaningPinClosedPractice(t *testing.T) {
 
 // request asks for another meaning of the third column, on a card that the
 // owner has already checked with a newer catalog.
-func (o *cardOwner) request(t *testing.T) CSVRevision {
+func (o *cardOwner) request(t *testing.T) CSVRevision { return o.requestOn(t, 2) }
+
+func (o *cardOwner) requestOn(t *testing.T, n int) CSVRevision {
 	t.Helper()
 	o.publish()
 	o.recheck(previewObject(o.origin.Basis), nil)
 	o.attest(t, "CHANGES_REQUESTED")
-	o.page["reviewFeedback"] = []csvObject{{"section": "FIELD", "target": o.store.items[2].Name, "reason": "CHANGES_REQUESTED"}}
+	o.page["reviewFeedback"] = []csvObject{{"section": "FIELD", "target": o.store.items[n].Name, "reason": "CHANGES_REQUESTED"}}
 	rev, err := o.step(nil)
 	if err != nil || rev.State != "CHANGES_REQUESTED" || rev.TableScope() == nil {
 		t.Fatal("request", err, rev.State)

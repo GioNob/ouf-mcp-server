@@ -115,7 +115,7 @@ func TestCSVStaleProofSlowsDown(t *testing.T) {
 			seen := map[string]bool{}
 			for range 400 {
 				if r := o.run.store.rev; r != nil {
-					r.Due = time.Time{}
+					r.Due, r.ResendAt = time.Time{}, time.Time{}
 				}
 				if j := o.run.store.draft.Terms; j != nil && !j.Due.IsZero() && !seen[j.Command.CommandKey] {
 					seen[j.Command.CommandKey] = true
@@ -154,14 +154,14 @@ func TestCSVStaleProofSlowsDown(t *testing.T) {
 // first, and only then the columns are examined again.
 func TestCSVStaleProofAfterALostDispatch(t *testing.T) {
 	o := newPracticeOwner(t)
-	o.propose = append(o.propose, o.refuse(503, ""), o.refuse(422, TableAssessBindingStale), o.refuse(422, TableAssessBindingStale))
+	o.propose = append(o.propose, o.refuse(503, ""), o.refuse(422, TableAssessBindingStale))
 	r := o.until(t, func(r CSVRevision) bool {
 		if r.State == "HELD" {
 			t.Fatal(r.Reasons)
 		}
 		return r.State == "VERIFYING"
 	})
-	if o.reads == 0 || r.Reading == nil || o.keys[0] != o.keys[2] || o.keys[3] == o.keys[0] {
+	if o.reads == 0 || r.Reading == nil || o.keys[0] != o.keys[1] || o.keys[2] == o.keys[0] {
 		t.Fatal(o.reads, o.keys)
 	}
 }

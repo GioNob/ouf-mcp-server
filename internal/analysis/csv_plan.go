@@ -119,10 +119,12 @@ type CSVRevision struct {
 	ChallengeRenewable                                bool
 	Started, Due                                      time.Time
 	Attempts                                          int
-	ConsecutiveFailures                               int  `json:",omitempty"`
-	ServiceWait                                       bool `json:",omitempty"` // Held up by a service: only the mandate ends the work.
-	OwnerWait                                         bool `json:",omitempty"` // The owner declares the wait, see csv_settle.go.
-	StaleProofs                                       int  `json:",omitempty"` // Outdated proofs in a row before this proposal, see csv_stale_proof.go.
+	ConsecutiveFailures                               int       `json:",omitempty"`
+	ServiceWait                                       bool      `json:",omitempty"` // Held up by a service: only the mandate ends the work.
+	OwnerWait                                         bool      `json:",omitempty"` // The owner declares the wait, see csv_settle.go.
+	Looks                                             int       `json:",omitempty"` // Waits since a dispatch without an answer, see csv_receipt.go.
+	ResendAt                                          time.Time `json:",omitzero"`  // The same command is not sent again before.
+	StaleProofs                                       int       `json:",omitempty"` // Outdated proofs in a row before this proposal, see csv_stale_proof.go.
 	Revision, OwnerVersion                            int64
 	State, CommandKey, Intent, BasisHash, RequestHash string
 	Basis                                             json.RawMessage
@@ -201,6 +203,7 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 			progress = sameSlot || len(next.Verified) > len(r.Verified) || next.Dispatches == r.Dispatches+1
 			// A full admission window before the first dispatch moves only the clock.
 			progress = progress || r.State == CSVPrepared && next.Attempts == r.Attempts && next.Due.After(r.Due)
+			progress = progress || r.looksAgain(next)
 		}
 	}
 	if r.State == "VISIBLE" && next.State == r.State && next.OwnerVersion > r.OwnerVersion {
@@ -867,6 +870,9 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if previous != nil && (previous.State == "BLOCKED" || previous.State == "STALE") {
 		out.Revision, out.OwnerVersion = previous.Revision+1, previous.OwnerVersion
 	} else if previous != nil {
+		if b.ReviewMeanings() && strings.TrimSpace(r.Answer) == "" {
+			r.Answer = csvReviewAnswer
+		}
 		if err = out.rectify(*previous, plan, src.Projection.Header, r.Answer); err != nil {
 			return CSVRevision{}, err
 		}
@@ -982,6 +988,10 @@ func validateCSVGraph(m RowModel) error {
 	}
 	return nil
 }
+
+// The person answers in the card. A plan written again without an answer is
+// still a complete correction.
+const csvReviewAnswer = "Ho rinnovato le proposte per le colonne indicate."
 
 func (r *CSVRevision) rectify(prev CSVRevision, plan csvObject, header []string, answer string) error {
 	if prev.State != "CHANGES_REQUESTED" || strings.TrimSpace(answer) == "" || len(prev.Feedback) == 0 {

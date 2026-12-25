@@ -41,7 +41,13 @@ func (p *CSVPipeline) reopenMeanings(items []TableReviewItem, prev *CSVRevision)
 			if p.Review != nil {
 				rejected = append(rejected, p.Review.Rejected[n]...)
 			}
+			column := &csvColumnSearch{Stage: 5, Reached: 4, Intent: csvIntent(item)}
 			if old := p.Columns[n]; old != nil {
+				if prev.MeaningOffers.localKey(n) {
+					// A key that only told the rows apart hid these proposals from
+					// the card. Nobody refused what nobody could see.
+					column.Fits, old.Fits = old.Fits, nil
+				}
 				for _, fit := range old.Fits {
 					c := fit.Candidate
 					if !rejectedMeaning(rejected, c.TermRef, c.Path) {
@@ -53,13 +59,14 @@ func (p *CSVPipeline) reopenMeanings(items []TableReviewItem, prev *CSVRevision)
 				}
 			}
 			review.Rejected[n] = rejected
-			p.Columns[n] = &csvColumnSearch{Stage: 5, Reached: 4, Intent: csvIntent(item)}
+			p.Columns[n] = column
 		}
 		if len(review.Rejected) == 0 {
 			return nil, false, ErrConflict
 		}
 		p.Stage, p.Review = 5, review
 	}
+	p.restartReworded(items)
 	if !p.Pending() {
 		return items, true, nil
 	}
@@ -75,6 +82,25 @@ func (p *CSVPipeline) reopenMeanings(items []TableReviewItem, prev *CSVRevision)
 		}
 	}
 	return items, false, nil
+}
+
+// restartReworded searches again the reopened columns that got other words
+// after their search had ended. What the person refused stays refused.
+func (p *CSVPipeline) restartReworded(items []TableReviewItem) {
+	for n := range p.Review.Rejected {
+		s, intent := p.Columns[n], csvIntent(items[n])
+		if s == nil || s.Stage != 8 || s.Intent == intent {
+			continue
+		}
+		p.Columns[n] = &csvColumnSearch{Stage: 5, Reached: 4, Intent: intent, Asked: s.Asked}
+		p.Stage = 5
+	}
+}
+
+// localKey tells whether the card showed the column only as a row identifier.
+func (a *CSVMeaningOffers) localKey(n int) bool {
+	options := a.Columns[n].Options
+	return len(options) == 1 && propertyTarget(previewObject(options[0].Leaf))["role"] == "LOCAL_KEY"
 }
 
 func (p *CSVPipeline) refusals() map[int][]string {

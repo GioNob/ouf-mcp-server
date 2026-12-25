@@ -78,7 +78,7 @@ func (o *practiceOwner) refuse(status int, code string) func() orchestration.Gat
 func (o *practiceOwner) step(t *testing.T) (CSVRevision, error) {
 	t.Helper()
 	if r := o.run.store.rev; r != nil {
-		r.Due = time.Time{}
+		r.Due, r.ResendAt = time.Time{}, time.Time{}
 	}
 	return o.run.step(nil)
 }
@@ -124,7 +124,7 @@ func TestUnexplainedRefusalWaitsAndGoesOn(t *testing.T) {
 					if answer.status != 503 && !r.Waiting() {
 						t.Fatal("the wait is not readable", r.State)
 					}
-					if wait := time.Until(r.Due); waited < 5 && wait <= last {
+					if wait := time.Until(maxTime(r.Due, r.ResendAt)); waited < 5 && wait <= last {
 						t.Fatal("the wait does not grow", last, wait)
 					} else {
 						last = wait

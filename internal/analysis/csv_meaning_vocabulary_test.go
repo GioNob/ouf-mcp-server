@@ -249,7 +249,7 @@ func TestVocabularyRefusalDelivery(t *testing.T) {
 				if rev.State == want {
 					return
 				}
-				rev.Due = time.Time{}
+				rev.Due, rev.ResendAt = time.Time{}, time.Time{}
 			}
 			if step, err := r.step(nil); err != nil {
 				t.Fatal(want, err, step.State)
