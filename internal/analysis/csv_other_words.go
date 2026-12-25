@@ -49,7 +49,7 @@ func (d TableDraft) OtherWords(items []TableReviewItem, now time.Time) []CSVColu
 			item.Disposition.Kind != "OPEN" || !d.Start.CSV.Searchable(item.Disposition) || item.Search.RemainingSearches(now) == 0 || !strings.ContainsFunc(item.Name, unicode.IsLetter) {
 			continue
 		}
-		out = append(out, CSVColumnRef{Ordinal: item.Ordinal, Name: item.Name, Refusal: s.refusal()})
+		out = append(out, CSVColumnRef{Ordinal: item.Ordinal, Name: item.Name, Refusal: s.refusal(item.Disposition)})
 	}
 	slices.SortStableFunc(out, func(a, b CSVColumnRef) int { return p.Columns[a.Ordinal].Asked - p.Columns[b.Ordinal].Asked })
 	return out
