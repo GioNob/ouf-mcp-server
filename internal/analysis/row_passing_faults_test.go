@@ -199,3 +199,29 @@ func TestRowRefusalWithoutVocabulariesStaysFinal(t *testing.T) {
 		}
 	}
 }
+
+// A proposal that the owner did not take ends alone: with the owner's reason,
+// or without any receipt when the owner refused before keeping one.
+func TestRefusedRowProposalEndsAlone(t *testing.T) {
+	c, b, start, i, ctx := plainRow(t)
+	reply := map[string]any{"requestHash": start.Row.Mutation.RequestHash}
+	b.execute = func(orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		raw, _ := json.Marshal(reply)
+		return orchestration.GatewayResponse{Status: 200, Body: raw}, nil
+	}
+	b.intent.HasAttempt, b.intent.Refused = true, true
+	for status, code := range map[string]string{"UNKNOWN": ErrConflict.Error(), "REJECTED": "ROW_STALE_VERSION"} {
+		reply["status"] = status
+		delete(reply, "code")
+		if status == "REJECTED" {
+			reply["code"] = code
+		}
+		_, _, _, err := c.recoverRow(ctx, i, b, start, RowAction{})
+		if !ProposalRefused(err) || SafeError(err) != code {
+			t.Fatal(status, err)
+		}
+	}
+	if p := start.Row.withoutProposal(); p.Mutation != nil || p.Proposal.Key != "" || p.ProposalVersion != 0 || p.Current != start.Row.Current || p.PracticeRef != start.Row.PracticeRef {
+		t.Fatal(p)
+	}
+}

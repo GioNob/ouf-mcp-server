@@ -39,6 +39,7 @@ type SourceAPIIntent struct {
 	Generation         int
 	HasAttempt         bool
 	Recoverable        bool
+	Refused            bool // The owner answered this generation with a definitive refusal.
 }
 
 var ErrSourceAPIBudget = errors.New("source API command recovery budget exhausted")
