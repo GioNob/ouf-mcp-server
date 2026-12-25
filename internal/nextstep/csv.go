@@ -560,7 +560,7 @@ func csvClassQuestion(r analysis.TableRowClass, msg string) string {
 // cannot: the service refused the request, whatever the person wrote.
 func csvClassRefused(r *analysis.OwnerRefusal) string {
 	if r != nil && r.Status == http.StatusConflict {
-		return "Il servizio semantico non ha accettato la ricerca della classe. Il nome che hai indicato non c’entra e il file resta caricato. Puoi ripetere la ricerca con lo stesso nome. Se succede ancora, segnala il codice " + r.Code + " a chi gestisce il servizio."
+		return "Il servizio semantico non ha accettato la ricerca della classe. Il nome non c’entra e il file resta caricato. Puoi ripetere la ricerca, anche con lo stesso nome. Se succede ancora, segnala il codice " + r.Code + " a chi gestisce il servizio."
 	}
 	return "Il servizio semantico ha rifiutato la ricerca della classe, ma il catalogo non è cambiato. Ripeti la ricerca con il nome dell’oggetto o dell’evento che la riga rappresenta."
 }

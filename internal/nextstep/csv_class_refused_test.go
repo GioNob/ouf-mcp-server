@@ -17,7 +17,7 @@ func TestCSVClassSearchRefused(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	e := csvTestEngine(t)
 	for refusal, want := range map[string]string{
-		`{"status":409,"code":"OWNER_REQUEST_FAILED"}`:         "Il nome che hai indicato non c’entra",
+		`{"status":409,"code":"OWNER_REQUEST_FAILED"}`:         "Il nome non c’entra e il file resta caricato",
 		`{"status":404,"code":"SEMANTIC_REFERENCE_NOT_FOUND"}`: "Ripeti la ricerca con il nome dell’oggetto",
 		`null`: "Ripeti la ricerca con il nome dell’oggetto",
 	} {
