@@ -283,6 +283,7 @@ type TableDraft struct {
 	CSVPlan                 *CSVReading       `json:"-"`
 	CSVReviewColumns        []CSVColumnRef    `json:"-"`
 	OtherWordsColumns       []CSVColumnRef    `json:"-"`
+	RefusedColumns          []CSVColumnRef    `json:"-"`
 	ProposalKey             string            `json:"proposalKey,omitempty"`
 	CSVState                string            `json:"-"`
 	AnalysisID              string            `json:"analysisId"`

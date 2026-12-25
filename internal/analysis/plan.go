@@ -554,7 +554,7 @@ func diagnosis(err error) string {
 		}
 		return ""
 	}
-	for _, e := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired, ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrCSVClassNotOffered, ErrCSVClassReason, ErrCSVClassRepeated, ErrCSVLocalTerm, ErrCSVKeyExcluded, ErrCSVPropertyRepeated, ErrCSVPropertyType, ErrCSVPropertyRule, ErrCSVPropertyAccess, ErrCSVNodeKey, ErrCSVNodeEvidence, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, orchestration.ErrOwnerReadRejected, ErrAttemptStopped, ErrPreviewBinding, ErrSemanticBinding, ErrSemanticCost, ErrOnboardingBinding, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
+	for _, e := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired, ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrCSVClassNotOffered, ErrCSVClassReason, ErrCSVClassRepeated, ErrCSVLocalTerm, ErrCSVKeyExcluded, ErrCSVPropertyRepeated, ErrCSVPropertyType, ErrCSVPropertyRule, ErrCSVPropertyAccess, ErrCSVNodeKey, ErrCSVRowKey, ErrCSVNodeEvidence, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, orchestration.ErrOwnerReadRejected, ErrAttemptStopped, ErrPreviewBinding, ErrSemanticBinding, ErrSemanticCost, ErrOnboardingBinding, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
 		if errors.Is(err, e) {
 			return e.Error()
 		}

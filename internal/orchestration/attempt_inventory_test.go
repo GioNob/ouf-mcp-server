@@ -83,10 +83,17 @@ var reviewedConsumers = map[string]string{
 	"analysis.TableDraft.planLeaf":          `TableDraft`,
 	"nextstep.Engine.meaningPlan":           `TableDraft`,
 	// Other words: a bounded question to the agent, decided on saved state.
-	"analysis.TableDraft.OtherWords":      `TableDraft`,
-	"analysis.TableDraft.AskedOtherWords": `TableDraft`,
-	"nextstep.Engine.otherWords":          `TableDraft`,
-	"nextstep.meaningMessage":             `CSVRevision`,
+	"analysis.TableDraft.OtherWords":        `TableDraft`,
+	"analysis.TableDraft.Refusals":          `TableDraft`,
+	"analysis.TableDraft.rowKeyError":       `CSVKeyPropertyError*2 CSVRevision TableDraft`,
+	"analysis.csvSource.rowKeyFault":        `Observed*5`,
+	"analysis.CSVKeyPropertyError.otherKey": `CSVKeyPropertyError CSVRevision Observed*2 SafeError TableDraft`,
+	"nextstep.Engine.csvRowKey":             `CSVKeyPropertyError`,
+	"analysis.CSVRevision.WatchUntil":       `BatchStart CSVRevision`,
+	"analysis.BatchStart.MandateOver":       `BatchStart`,
+	"analysis.TableDraft.AskedOtherWords":   `TableDraft`,
+	"nextstep.Engine.otherWords":            `TableDraft`,
+	"nextstep.meaningMessage":               `CSVRevision`,
 	// Published column batches. Handoff and counts are passive. The draft
 	// checks authority and fences each wave. Owner observations, delays and
 	// receipt replays are exercised by TestColumnMeaningWaitRestart,
@@ -171,7 +178,9 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.RevisionScope": `CSVRevision`,
 	"analysis.CSVRevision.Watchable":     `CSVRevision`,
 	"analysis.Coordinator.CSVObserve":    `BatchStart CSVRevision*2 Due`,
-	"kernel.workflowServer.csvReopen":    `BatchStart CSVRevision`,
+	"kernel.workflowServer.csvReopen":    `BatchStart csvHead`,
+	"kernel.csvOver":                     `BatchStart csvHead`,
+	"kernel.csvHead":                     `BatchStart CSVRevision*2`,
 	"kernel.workflowServer.csvSentPage":  `Action BatchStart CSVObserve CSVRevision DecisionFromError Due batchReadFailure`,
 	"nextstep.Engine.CSVSentWait":        `"notBefore"`,
 	// CSV live catalog | TestCSVLiveRestart, TestCSVLiveCatalogCheck, TestCSVLiveWorkerConflict
@@ -479,7 +488,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.TableDraft.CSVAlternativeClass":       `TableDraft`,
 	"analysis.TableDraft.CSVClassSearch":            `TableDraft`,
 	"analysis.CSVKeyPropertyError.localAlternative": `CSVKeyPropertyError CSVRevision TableDraft`,
-	"analysis.CSVKeyPropertyError.alternatives":     `CSVKeyPropertyError*2 CSVRevision Observed*2 SafeError TableDraft`,
+	"analysis.CSVKeyPropertyError.alternatives":     `CSVKeyPropertyError*2 CSVRevision TableDraft`,
 	"analysis.CSVBinding.resolvedLeaf":              `CSVKeyPropertyError`,
 	"analysis.BuildCSV":                             `CSVRevision*2 TableDraft`,
 	"analysis.CSVRevision.rectify":                  `CSVRevision*2`,
@@ -715,7 +724,8 @@ var reviewedConsumers = map[string]string{
 
 	// CSV routing and safe inventory | TestCSVStartWithoutEnvironmentAndLostCreate/path
 	"kernel.workflowServer.loadConfirmedTableOnboarding": `batchReadFailure*3 batchStartForRead`,
-	"kernel.workflowServer.csvPage":                      `BatchStart CSVNext CSVRevision Due batchReadFailure tableMCPError*3`,
+	"kernel.workflowServer.csvPage":                      `BatchStart CSVRevision`,
+	"kernel.workflowServer.csvPageUntil":                 `BatchStart CSVNext CSVRevision Due batchReadFailure tableMCPError*3`,
 	// An unchanged conflict gets a safe manual block, with no local retry.
 	"kernel.workflowServer.csvStation": `BatchStart CSVKeyPropertyError CSVRevision CSVStep SafeError batchReadFailure*2 tableMCPError`,
 	"kernel.workflowServer.csvResume":  `Action DecisionFromError Observation Observed VerifyTableMandate batchStartForRead`,

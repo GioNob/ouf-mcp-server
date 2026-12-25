@@ -60,6 +60,7 @@ const (
 	incompleteCatalog
 	discoverRelation
 	acceptCatalogChoice
+	refutedKey
 )
 
 type termEffect uint8
@@ -423,6 +424,12 @@ func (j *CSVTerms) transitionTerms(event termEvent) termEffect {
 		if event == needContext {
 			j.Stage, j.Index = "CONTEXT", j.Added
 		}
+	case refutedKey:
+		if stage != "READY" {
+			return rejectEvent
+		}
+		j.Stage, j.Reason, j.Index = "CHANGE", ErrCSVRowKey.Error(), -1
+		j.discardFrontier()
 	case noFit, unprovenTerm, stillRefused, severalFits:
 		finalConflict := stage == "READY" && event == noFit && len(j.Repeated) == 2
 		if !finalConflict && stage != "ASSESS" && (stage != "PIN" || event == severalFits) {

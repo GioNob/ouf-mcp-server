@@ -212,10 +212,15 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 // CSVForAssets only resolves files on the current owner-authorized page.
 // Ambiguous histories must never select an arbitrary analysis.
 func (s *Store) CSVForAssets(ctx context.Context, scope analysis.Scope, assets []string) (map[string]string, error) {
-	rows, err := s.pool.Query(ctx, `select profile#>>'{csv,pin,assetId}',min(analysis_id::text)
- from ouf_mcp.profile_analysis
- where service_principal_id=$1 and principal_id=$2 and tenant_id=$3
- and profile#>>'{csv,pin,assetId}'=any($4::text[])
+	// A file can be opened again once its analysis is closed: the last one is
+	// in use. Several worksheets are several works, and none stands for the file.
+	rows, err := s.pool.Query(ctx, `select asset,min(analysis_id) from (
+  select distinct on (asset,unit) asset,unit,analysis_id from (
+   select profile#>>'{csv,pin,assetId}' asset,profile#>>'{csv,pin,unitProfileRef,unitRef}' unit,analysis_id::text,created_at
+   from ouf_mcp.profile_analysis
+   where service_principal_id=$1 and principal_id=$2 and tenant_id=$3
+   and profile#>>'{csv,pin,assetId}'=any($4::text[])) work
+  order by asset,unit,created_at desc,analysis_id) used
  group by 1 having count(*)=1`, scope.Service, scope.Principal, scope.Tenant, assets)
 	if err != nil {
 		return nil, err

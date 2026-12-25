@@ -57,6 +57,9 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 		}
 		return draftDecision(code, msg, []Object{alternative(tool, args, code, "Riprendi solo su conferma esplicita della persona autorizzata.")})
 	}
+	if j.RowKey != nil {
+		return e.CSVKeyDecision(analysis.CSVCommand{AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision}, j.RowKey, false)
+	}
 	ordinal := j.Index
 	affected := map[int]bool{}
 	rejected := map[string]bool{}
@@ -283,10 +286,11 @@ func (e Engine) csvMissingProperties(d analysis.TableDraft) Object {
 		if class == "" {
 			continue
 		}
-		msg := fmt.Sprintf("Per %s scegli un’altra proprietà dell’oggetto collegato (%s) oppure lascia la colonna nel file.", csvColumnNames([]string{item.Name}, 1), class)
-		if utf8.RuneCountInString(msg) > 400 {
-			msg = fmt.Sprintf("Scegli un’altra proprietà per la colonna %d dell’oggetto collegato oppure lasciala nel file.", item.Ordinal+1)
+		title := d.Terms.ClassTitle(class)
+		if title != "" {
+			title = " " + title
 		}
+		msg := fmt.Sprintf("Per %s scegli un’altra proprietà dell’oggetto collegato%s oppure lascia la colonna nel file.", csvColumnNames([]string{item.Name}, 1), title)
 		options := []Object{e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, []int{item.Ordinal})}
 		if !d.Terms.IsKey(item.Name) {
 			options = append(options, e.csvExcludeOption(d.AnalysisID, d.ReviewID, d.Revision, code, item.Ordinal))

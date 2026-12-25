@@ -76,6 +76,7 @@ type CSVColumnRef struct {
 	Name            string
 	Node            string `json:",omitempty"`
 	SearchExhausted bool   `json:",omitempty"`
+	Refusal         string `json:",omitempty"` // Why the best proposal was refused.
 }
 
 func propertyRef(item TableReviewItem) CSVColumnRef {

@@ -278,6 +278,9 @@ func (s csvSource) identity(groups []CSVGroup) (map[string]bool, error) {
 func (s csvSource) groupKeys(groups []CSVGroup, local bool) (map[string]bool, error) {
 	keys, ids := map[string]bool{}, map[string]bool{}
 	var marginal error
+	if len(groups) == 1 && !local && s.rowKeyFault(groups, groups[0].Key) != 0 {
+		marginal = ErrCSVRowKey
+	}
 	for _, g := range groups {
 		if ids[g.ID] || strings.TrimSpace(g.Reason) == "" {
 			return nil, ErrInvalid
@@ -304,7 +307,7 @@ func (s csvSource) groupKeys(groups []CSVGroup, local bool) (map[string]bool, er
 			if !ok || seen[k] {
 				return nil, ErrProfile
 			}
-			if len(groups) == 1 && len(g.When) == 0 && (col.NullCount != 0 || invalidCount) {
+			if len(groups) == 1 && len(g.When) == 0 && (col.NullCount != 0 || invalidCount) && marginal == nil {
 				marginal = ErrProfile
 			}
 			keys[k], seen[k] = true, true
@@ -341,6 +344,7 @@ type CSVKeyPropertyError struct {
 	LocalPlan                    *CSVReading
 	NodeColumns                  []CSVColumnRef
 	NodePlan                     *CSVReading
+	RowKey                       *CSVRowKey
 }
 
 func (e *CSVKeyPropertyError) Unwrap() error { return e.Cause }
@@ -407,17 +411,24 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 	if e.Excluded && e.Cause == nil {
 		e.Cause = ErrCSVKeyExcluded
 	}
-	// Try one locally unique published field in place of the missing
-	// key. Never infer joint uniqueness or rewrite conditional groups.
 	if len(reading.Key) != 1 {
 		return
 	}
+	e.Combinable = d.Start.CSV.combinable(d.Start.CSV.snapshot(), items)
+	e.otherKey(d, items, reading, prev, e.Ordinal)
+}
+
+// otherKey tries one locally unique published field in place of the refused
+// key. Never infer joint uniqueness or rewrite conditional groups.
+func (e *CSVKeyPropertyError) otherKey(d TableDraft, items []TableReviewItem, reading CSVReading, prev *CSVRevision, refused int) {
+	if len(reading.Key) == 0 {
+		return
+	}
 	src := d.Start.CSV.snapshot()
-	e.Combinable = d.Start.CSV.combinable(src, items)
 	for _, candidate := range items {
 		col := src.Observed.Columns[candidate.Name]
 		disp, _ := d.Start.CSV.csvColumn(candidate.Disposition)
-		if candidate.Ordinal == e.Ordinal || !d.Start.CSV.role(candidate.Disposition, CSVField{}).hasProperty() || disp.Kind == "CODELIST" || col.NullCount != 0 || col.DistinctCount != src.Observed.RowCount {
+		if candidate.Ordinal == refused || !d.Start.CSV.role(candidate.Disposition, CSVField{}).hasProperty() || disp.Kind == "CODELIST" || col.NullCount != 0 || col.DistinctCount != src.Observed.RowCount {
 			continue
 		}
 		reading.Key = []string{candidate.Name}

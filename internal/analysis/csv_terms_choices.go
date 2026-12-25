@@ -167,6 +167,12 @@ func (d TableDraft) CSVCorrection(items []TableReviewItem, previous *CSVRevision
 		}
 		return d
 	}
+	if j.Reason == ErrCSVRowKey.Error() {
+		if j.RowKey = d.rowKeyError(items, j.Command.Reading, previous); j.RowKey != nil {
+			j.RowKey.ReviewScope = d.ReviewScope
+			return d
+		}
+	}
 	if j.Reason == "CSV_TERM_PROOF_REQUIRED" {
 		// Offer a complete proposal only if the existing row class is proven
 		// and the same plan passes the local preflight with that substitution.

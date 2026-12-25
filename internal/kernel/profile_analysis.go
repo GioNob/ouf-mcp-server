@@ -126,6 +126,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 					startErr = server.recordBatchChatCall(ctx, i.Identity, start.ID, "plan")
 				}
 				if startErr == nil {
+					startErr = csvOver(ctx, coordinator, i.Identity, start)
+				}
+				if startErr == nil {
 					if start.Row != nil {
 						return server.rowStation(ctx, coordinator, i.Identity, start, nil, true), nil, nil
 					}

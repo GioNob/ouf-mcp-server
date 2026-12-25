@@ -200,6 +200,10 @@ type journeyTable struct {
 // journeyPolicy replaces the policy service of the next journeys.
 var journeyPolicy func(orchestration.AuthorizationPort) orchestration.AuthorizationPort
 
+// journeyFile names another uploaded file, with its own profile, for the next
+// journeys. Empty means the file of every other fixture.
+var journeyFile string
+
 // newJourney prepares a table in its draft, with the assessments returned by
 // the worker. size replaces the table with a code and that many columns.
 func newJourney(t *testing.T, published string, size int) journeyTable {
@@ -244,12 +248,16 @@ func journeyWithColumns(t *testing.T, published string, columns []journeyColumn)
 	src["projection"].(obj)["header"], src["projection"].(obj)["columns"] = header, fields
 	src["observed"].(obj)["rowCount"], src["observed"].(obj)["columns"] = 40, observed
 	src["schemaHash"] = journeyHash(obj{"schemaVersion": src["schemaVersion"], "projection": src["projection"]})
-	unit := doc.Source.UnitProfileRef
+	unit, asset := doc.Source.UnitProfileRef, unitAsset
+	if journeyFile != "" {
+		asset, unit.ProfileID = journeyFile, uuid.NewString()
+		src["unitProfileRef"].(obj)["profileId"] = unit.ProfileID
+	}
 	unit.SchemaHash = src["schemaHash"].(string)
 	src["unitProfileRef"].(obj)["schemaHash"] = unit.SchemaHash
 	raw, _ := json.Marshal(src)
 
-	pin := analysis.CSVPin{Tenant: doc.Tenant, SourceID: doc.Source.SourceID, PracticeRef: uuid.NewString(), AssetID: unitAsset, Unit: unit, ProfileHash: journeyHash(src), FileHash: src["observed"].(obj)["fileHash"].(string),
+	pin := analysis.CSVPin{Tenant: doc.Tenant, SourceID: doc.Source.SourceID, PracticeRef: uuid.NewString(), AssetID: asset, Unit: unit, ProfileHash: journeyHash(src), FileHash: src["observed"].(obj)["fileHash"].(string),
 		Contracts: []string{doc.Contract, "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1"}, Catalog: doc.Catalog, Generation: "generation", Version: 1, State: "ACTIVE", EligibleFrom: time.Now().UTC().Add(-time.Hour),
 		AccessPolicyRef: "urn:ouf:csv:access:v1", Classifications: []json.RawMessage{}, Points: []json.RawMessage{}, SharedLists: []json.RawMessage{}}
 	var readerProofs json.RawMessage
@@ -331,14 +339,14 @@ func journeyWithColumns(t *testing.T, published string, columns []journeyColumn)
 	if readerProofs != nil {
 		start.CSV.ReaderProofs, start.CSV.ReaderRevision = readerProofs, new(int64)
 	}
-	start.Profile.AssetID = unitAsset
+	start.Profile.AssetID = asset
 	start.Profile.ProfileID, start.Profile.Version, start.Profile.UnitRef, start.Profile.SchemaHash, start.Profile.ColumnCount = unit.ProfileID, unit.Version, unit.UnitRef, unit.SchemaHash, len(columns)
 	start.Epoch = analysis.Digest([]any{"fixture-bundle", 1})
 	id := analysis.BatchIDForVersion(scope, start.Profile, start.Epoch, start.TableDiscoveryVersion)
 	start.ID = id
 	start.Mandate.CommandKey = uuid.NewString()
 	binding, _ := json.Marshal(analysis.BatchStartBinding{Installation: "fixture", Workload: "mcp-workload", Issuer: identity.Issuer, Audience: identity.Audience, Tenant: identity.TenantID, Subject: identity.PrincipalID, Client: identity.ServicePrincipalID,
-		StartRef: mandateRef, Mode: analysis.BatchMode, AssetID: unitAsset, ProfileID: unit.ProfileID, SchemaHash: strings.TrimPrefix(unit.SchemaHash, "sha256:"), CommandKey: start.Mandate.CommandKey, UnitProfileRef: &unit, Scope: scopes, TableDiscoveryVersion: 1, TableMandate: true})
+		StartRef: mandateRef, Mode: analysis.BatchMode, AssetID: asset, ProfileID: unit.ProfileID, SchemaHash: strings.TrimPrefix(unit.SchemaHash, "sha256:"), CommandKey: start.Mandate.CommandKey, UnitProfileRef: &unit, Scope: scopes, TableDiscoveryVersion: 1, TableMandate: true})
 	signed := testMandateBinding("start-binding", json.RawMessage(binding))
 	view := testActiveMandate(analysis.BatchMandateIssue{Ref: mandateRef, AnalysisID: id, StartBinding: signed})
 	start.Mandate = analysis.BatchMandate{CommandKey: start.Mandate.CommandKey, StartRef: mandateRef, StartBinding: signed, Ref: view.Ref, State: view.State, Version: view.Version, Generation: view.Generation, Binding: view.MandateBinding}

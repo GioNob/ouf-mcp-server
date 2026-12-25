@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -147,7 +148,7 @@ func (s *workflowServer) csvSentPage(ctx context.Context, c analysis.Coordinator
 		projectVocabularyBasis(ctx, body)
 	}
 	if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
-		return localBatchResult(body, s.engine(ctx).CSVSentWait(start.ID, d.Due(), sent.Deadline(start)))
+		return localBatchResult(body, s.engine(ctx).CSVSentWait(start.ID, d.Due(), sent.WatchUntil(start, time.Now())))
 	}
 	if err != nil {
 		result := batchReadFailure(start.ID, err)
@@ -158,10 +159,14 @@ func (s *workflowServer) csvSentPage(ctx context.Context, c analysis.Coordinator
 		body["station"], body["data"] = "BLOCKED", nextstep.Object{"status": rev.State}
 		return localBatchResult(body, nextstep.CSVSentStop(rev.State))
 	}
-	return s.csvPage(ctx, start, rev, input)
+	return s.csvPageUntil(ctx, start, rev, input, rev.WatchUntil(start, time.Now()))
 }
 
 func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart, rev analysis.CSVRevision, input nextstep.Object) *mcp.CallToolResult {
+	return s.csvPageUntil(ctx, start, rev, input, rev.Deadline(start))
+}
+
+func (s *workflowServer) csvPageUntil(ctx context.Context, start analysis.BatchStart, rev analysis.CSVRevision, input nextstep.Object, end time.Time) *mcp.CallToolResult {
 	id := start.ID
 	var args struct {
 		Offset           int
@@ -175,7 +180,7 @@ func (s *workflowServer) csvPage(ctx context.Context, start analysis.BatchStart,
 	if err := rev.ValidateSummaries(start.CSV); err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
-	station, next := engine.CSVNext(id, start.CSV.Pin, rev, rev.Deadline(start))
+	station, next := engine.CSVNext(id, start.CSV.Pin, rev, end)
 	data := nextstep.Object{"modelId": start.CSV.ModelID, "batchId": id, "status": rev.State, "version": rev.OwnerVersion, "sourceId": start.CSV.Pin.SourceID, "practiceRef": start.CSV.Pin.PracticeRef}
 	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": station, "revisionScope": rev.RevisionScope(), "revision": rev.Revision, "basisHash": rev.BasisHash, "data": data}
 	if start.CSV.Pin.CodelistV2() || start.CSV.ReviewMeanings() {
@@ -317,6 +322,18 @@ func (s *workflowServer) csvResume(ctx context.Context, input, body, fallback ne
 		return nextstep.BatchBlock(nextstep.BatchUnavailable)
 	}
 	c := analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}
+	// Retry only the authorized inventory page. The unverified analysis
+	// identifier must not enter the response or wait ref.
+	waits := func(err error) nextstep.Object {
+		d := orchestration.DecisionFromError(err)
+		if err == nil || d.Action() != orchestration.Wait {
+			return nil
+		}
+		engine := s.engine(ctx)
+		engine.Observed = d.Observation()
+		after, _ := input["afterAssetId"].(string)
+		return engine.CSVAssetPage(after)
+	}
 	var matches []string
 	for _, v := range items {
 		item, _ := v.(nextstep.Object)
@@ -326,7 +343,14 @@ func (s *workflowServer) csvResume(ctx context.Context, input, body, fallback ne
 			continue
 		}
 		start, batch, err := s.batchStartForRead(ctx, c, i.Identity, id)
-		if err != nil || !batch || start.CSV == nil || start.CSV.Pin.AssetID != asset || start.Profile.AssetID != asset || start.ID != id || start.CSV.Validate(i.TenantID, start.Profile) != nil {
+		if step := waits(err); step != nil {
+			return step
+		}
+		// A sent proposal lives in its practice. It is found without the
+		// mandate, which ended before it and cannot change it.
+		closed := csvReopening{}
+		followed := errors.As(err, &closed) && closed.sent != nil
+		if err != nil && !followed || !batch || start.CSV == nil || start.CSV.Pin.AssetID != asset || start.Profile.AssetID != asset || start.ID != id || start.CSV.Validate(i.TenantID, start.Profile) != nil {
 			continue
 		}
 		if profile, present := item["profileId"]; present && profile != start.Profile.ProfileID {
@@ -335,16 +359,13 @@ func (s *workflowServer) csvResume(ctx context.Context, input, body, fallback ne
 		if source, present := item["sourceId"]; present && source != start.CSV.Pin.SourceID {
 			continue
 		}
-		if err := analysis.VerifyTableMandate(ctx, start); err != nil {
-			if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
-				// Retry only the authorized inventory page. The unverified
-				// analysis identifier must not enter the response or wait ref.
-				engine := s.engine(ctx)
-				engine.Observed = d.Observation()
-				after, _ := input["afterAssetId"].(string)
-				return engine.CSVAssetPage(after)
+		if !followed {
+			if err := analysis.VerifyTableMandate(ctx, start); err != nil {
+				if step := waits(err); step != nil {
+					return step
+				}
+				continue
 			}
-			continue
 		}
 		item["analysisId"] = id
 		matches = append(matches, id)

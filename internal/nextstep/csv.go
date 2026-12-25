@@ -119,6 +119,8 @@ func CSVCorrection(code string) string {
 	switch code {
 	case "CSV_RECORD_PROPERTY_REQUIRED":
 		return "Scegli almeno una proprietà pubblicata che descriva ciò che rappresenta la riga."
+	case "CSV_KEY_NOT_UNIQUE":
+		return "La chiave scelta non distingue le righe del file. Scegli un’altra chiave."
 	case "CSV_KEY_EXCLUDED":
 		return "La colonna esclusa può distinguere le righe solo come chiave locale riservata."
 	case "CSV_PROPERTY_REPEATED":
@@ -690,6 +692,9 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 	if e.CommandKey == nil {
 		return BatchBlock(BatchUnavailable)
 	}
+	if key.RowKey != nil {
+		return e.csvRowKey(cmd, key)
+	}
 	if len(key.Repeated) == 2 || key.NodePlan != nil {
 		return e.csvPlanCorrection(cmd, key)
 	}
@@ -1091,6 +1096,9 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		if j.Reason == "NO_FIT_CANDIDATE" {
 			step["userMessage"] = "Alcune colonne non hanno una proprietà adatta. Le rileggo per decidere in una volta sola."
 		}
+		if j.Reason == analysis.ErrCSVRowKey.Error() {
+			step["userMessage"] = "La chiave scelta non distingue le righe del file. Rileggo la bozza per scegliere un’altra chiave."
+		}
 		if j.Reason == analysis.CSVMeaningLookup {
 			step["userMessage"] = "Rileggo le definizioni delle colonne prima di proporre il piano."
 		}
@@ -1229,11 +1237,15 @@ func (e Engine) CSVReopen(p analysis.Profile) Object {
 	return next
 }
 
+// The time given to the analysis is over, whether or not the permissions
+// changed too.
+const csvClosed = "Questa analisi è chiusa e le sue scelte non si possono più cambiare. "
+
 // CSVSentRead leads to the practice when a proposal may have reached it. A
 // new analysis of the same file would only conflict with it.
 func (e Engine) CSVSentRead(id string) Object {
 	next := e.ownerCall(analysis.ErrEpochChanged.Error(), "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, nil)
-	next["userMessage"] = "I permessi sono cambiati mentre lavoravi. La proposta era già stata inviata: leggo a che punto è la pratica."
+	next["userMessage"] = csvClosed + "La proposta era già stata inviata: leggo a che punto è la pratica."
 	return next
 }
 
@@ -1249,7 +1261,7 @@ func (e Engine) CSVSentWait(id string, due, end time.Time) Object {
 
 // CSVSentStop ends the chat's part. An empty state was not readable.
 func CSVSentStop(state string) Object {
-	msg := "I permessi sono cambiati mentre lavoravi. "
+	msg := csvClosed
 	switch state {
 	case "":
 		msg += "La proposta era già stata inviata, ma ora non riesco a leggere lo stato della pratica."

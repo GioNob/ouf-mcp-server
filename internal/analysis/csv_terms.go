@@ -134,6 +134,7 @@ type CSVTerms struct {
 	CatalogDiscovery, CatalogChanged                              bool                        `json:",omitempty"`
 	Search                                                        *TableWorkState             `json:"-"`
 	PlanOption                                                    *CSVReading                 `json:"-"`
+	RowKey                                                        *CSVKeyPropertyError        `json:"-"`
 	ColumnsReady, ColumnsLeft                                     int                         `json:"-"`
 	Detached                                                      bool
 	Pending, StoppedAt                                            string

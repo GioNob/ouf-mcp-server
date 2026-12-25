@@ -192,8 +192,14 @@ func (c Coordinator) steadyEpoch(ctx context.Context, i orchestration.Identity, 
 // was not issued yet, or the file work has none left. The file itself is safe
 // and can be opened again.
 func (s BatchStart) epochClosed(now time.Time) bool {
+	return s.Authority == "" || !s.Started() || s.MandateOver(now)
+}
+
+// MandateOver reports a file work that can no longer change. What it already
+// sent goes on without it, and can always be read.
+func (s BatchStart) MandateOver(now time.Time) bool {
 	m := s.Mandate
-	return s.Authority == "" || !s.Started() || s.CSV != nil && (m.State != "ACTIVE" || now.UnixMilli() >= m.BoundView().ExpiresAtMs)
+	return s.CSV != nil && s.Started() && (m.State != "ACTIVE" || now.UnixMilli() >= m.BoundView().ExpiresAtMs)
 }
 
 // Started reports an opening that finished. Before that only the same plan

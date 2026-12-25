@@ -67,6 +67,7 @@ func (s *csvColumnSearch) record(item TableReviewItem, h columnHit, c TableCandi
 		if unavailableVocabulary(c) && len(s.Fits) == 0 {
 			s.Cause = vocabularyUnavailable
 		}
+		s.refuse(h.Label, c)
 		return nil
 	}
 	if c.TermRef != h.SemanticID || c.Origin.TermRef != h.Revision || !slices.Equal(c.Path, h.Path) || len(c.Terms) != 2*len(h.Path) {

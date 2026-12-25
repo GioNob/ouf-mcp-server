@@ -679,6 +679,11 @@ func tableNextOption(csv *CSVBinding, result TableWorkResult, option TableWorkOp
 		}
 	} else {
 		result.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: reason, Alternatives: assessments}
+		if reason == NoFitCandidate && len(assessments) > 0 {
+			if r := refusalOf("", assessments[0].TableAssessment); r != nil {
+				result.Disposition.ReasonCode, result.Disposition.Reason = r.Code, r.Text()
+			}
+		}
 	}
 	return result
 }

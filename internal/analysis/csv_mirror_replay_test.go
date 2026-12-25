@@ -123,6 +123,16 @@ func TestCSVMirrorReplayResumesStatus(t *testing.T) {
 	empty := j
 	empty.Stage, empty.Reason = "CHANGE", "NO_FIT_CANDIDATE"
 	none := empty.RelationMessage()
+	// The class is named with the title read from the catalog, never with its
+	// technical name. Without a title the message stays neutral.
+	if none != "Nessuna relazione trovata tra la riga e l’oggetto collegato." {
+		t.Fatal(none)
+	}
+	titled := empty
+	titled.CatalogLabels = map[string]string{path[0].Class: "Livello di istruzione"}
+	if msg := titled.RelationMessage(); msg != "Nessuna relazione trovata tra la riga e «Livello di istruzione»." {
+		t.Fatal(msg)
+	}
 	empty.Frontier.HadRelation = true
 	if none == "" || empty.RelationMessage() == none {
 		t.Fatal(none)

@@ -111,7 +111,8 @@ type csvColumnSearch struct {
 	Frontier       *csvCatalogFrontier
 	Truncated      bool
 	// Rounds in which the agent was asked for other words.
-	Asked int `json:",omitempty"`
+	Asked   int            `json:",omitempty"`
+	Refused *ColumnRefusal `json:",omitempty"`
 }
 
 // REOPEN on a pending offer means "none of these". Keep the pin, quota,
@@ -125,7 +126,7 @@ func (p *CSVPipeline) Reject(n int, state *TableWorkState, v TableDisposition) b
 		return false
 	}
 	state.RejectMeanings(v)
-	s.Fits = nil
+	s.Fits, s.Refused = nil, nil // The person decided. That is the cause now.
 	s.Cause = "Proposte rifiutate"
 	if s.Batch != nil {
 		return true
@@ -247,6 +248,9 @@ func (s *csvColumnSearch) disposition(item TableReviewItem) TableDisposition {
 			default:
 				s.Cause = "Nessuna proprietà trovata"
 			}
+		}
+		if s.Refused != nil && !s.Truncated && (s.Cause == "Percorso incompatibile" || s.Cause == "Nessun percorso compatibile" || s.Cause == "Nessuna proprietà trovata") {
+			return s.missing()
 		}
 		v.Reason = s.Cause
 		return v
@@ -443,6 +447,7 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 		} else if s.Cause == "" {
 			s.Cause = "Percorso incompatibile"
 		}
+		s.refuse(j.catalogOptionMeaning(opt), c)
 		return nil
 	}
 	if len(c.Terms) != 2*len(c.Path) || !slices.Equal(c.Path, target.Path) || c.TermRef != src.TermRef {

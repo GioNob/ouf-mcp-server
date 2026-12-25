@@ -41,6 +41,13 @@ func answerWords(t *testing.T, store pipelineStore, words map[int]string) []Tabl
 
 func wordsRun(t *testing.T, count int, found func(title string) bool) (pipelineStore, func(), *[]string) {
 	t.Helper()
+	store, search, asked, _ := refusalRun(t, count, found)
+	return store, search, asked
+}
+
+// refusalRun also returns the owner, whose verdicts a test can change.
+func refusalRun(t *testing.T, count int, found func(title string) bool) (pipelineStore, func(), *[]string, *columnBridge) {
+	t.Helper()
 	c, store, i, ctx, b := columnRun(t, count)
 	store.draft.Start.CSV.MeaningReview = true
 	d := store.draft
@@ -78,7 +85,7 @@ func wordsRun(t *testing.T, count int, found func(title string) bool) (pipelineS
 		}
 		t.Fatal("search never ends", asked)
 	}
-	return store, search, &asked
+	return store, search, &asked, b
 }
 
 func TestOtherWordsFindProposal(t *testing.T) {

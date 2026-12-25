@@ -201,3 +201,33 @@ func TestCSVOtherWordsWideReceipt(t *testing.T) {
 		t.Fatal("ordinary review")
 	}
 }
+
+// The chat hears why a proposal cannot be used and what comes next, both
+// before the last search and before the card.
+func TestCSVRefusedProposalIsExplained(t *testing.T) {
+	const cause = "Nella colonna «data_apertura» non posso usare la proposta trovata: «Data di apertura» usa un tipo di dato che OUF non sa ancora verificare."
+	_, _, read, store := wordingFixture(t, []string{"codice", "data_apertura", "altra"}, 0, 2)
+	s := store.draft.RowClass.Pipeline.Columns[1]
+	s.Refused = &analysis.ColumnRefusal{Label: "Data di apertura", Code: "DATATYPE_RANGE_UNSUPPORTED"}
+	next := read()
+	if msg := next["userMessage"].(string); next["reasonCode"] != nextstep.CSVOtherWords || msg != cause+" Cerco una volta con altre parole, poi preparo la scheda. Non devi fare nulla." {
+		t.Fatal(next["reasonCode"], msg)
+	}
+	s.Asked = 1
+	next = read()
+	if msg := next["userMessage"].(string); next["reasonCode"] != "CSV_PLAN_REQUIRED" || msg != cause+" Preparo la scheda: lì decidi tu che cosa farne." {
+		t.Fatal(next["reasonCode"], msg)
+	}
+	long := strings.Repeat("Proprietà ", 40)
+	names := make([]string, 60)
+	for n := range names {
+		names[n] = strings.Repeat("colonna", 5) + fmt.Sprint(n)
+	}
+	_, _, read, store = wordingFixture(t, names)
+	for _, s := range store.draft.RowClass.Pipeline.Columns {
+		s.Refused = &analysis.ColumnRefusal{Label: string([]rune(long)[:80]), Code: "RANGE_TYPE_INCOMPATIBLE"}
+	}
+	if msg := read()["userMessage"].(string); utf8.RuneCountInString(msg) > 400 || !strings.Contains(msg, "altre 59 colonne") {
+		t.Fatal(utf8.RuneCountInString(msg), msg)
+	}
+}

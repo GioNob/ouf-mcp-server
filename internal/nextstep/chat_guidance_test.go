@@ -16,7 +16,7 @@ func TestLinkedSearchGuidance(t *testing.T) {
 	d := analysis.TableDraft{RowClass: analysis.TableRowClass{ClassRef: "urn:test:root"}, AnalysisID: strings.Repeat("a", 64), ReviewID: "11111111-1111-4111-8111-111111111111", Revision: 1, Terms: j, Items: []analysis.TableItem{{Name: "x", Ordinal: 2, RemainingAttempts: 1, SearchedIntents: []string{"x", "y"}}}}
 	step := e.csvMissingProperties(d)
 	o := step["alternatives"].([]Object)[0]
-	if !strings.Contains(step["userMessage"].(string), "https://example.org/B") {
+	if msg := step["userMessage"].(string); !strings.Contains(msg, "oggetto collegato") || strings.Contains(msg, "example.org") {
 		t.Fatal(step)
 	}
 	dec := o["arguments"].(Object)["decisions"].([]Object)[0]

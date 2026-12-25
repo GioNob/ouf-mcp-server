@@ -240,7 +240,8 @@ func linkedRunWithKey(t *testing.T, w linkedWorld, published bool, keyName strin
 				}
 			}
 			a := liveAssessment(w.root, term, run.active)
-			fit := len(path) == 1 && (term == w.key || term == run.alternateKey)
+			fit := len(path) == 1 && (term == w.key || term == run.alternateKey ||
+				slices.ContainsFunc(w.columns, func(c linkedColumn) bool { return c.class == w.root && slices.Contains(c.fits, term) }))
 			for _, c := range w.columns {
 				if len(path) == 2 && path[0] == c.link && slices.Contains(c.fits, term) {
 					link, class := liveAssessment(c.class, c.link, run.active).Terms[1], liveAssessment(c.class, c.link, run.active).Terms[0]

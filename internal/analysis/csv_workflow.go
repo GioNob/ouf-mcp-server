@@ -98,6 +98,15 @@ func (r CSVRevision) Deadline(s BatchStart) time.Time {
 	return minTime(r.Started.Add(batchBudget), time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs))
 }
 
+// WatchUntil is the time given to one follow-up of a practice whose analysis
+// is closed. Each new read gives it again: a load has no end of its own.
+func (r CSVRevision) WatchUntil(s BatchStart, now time.Time) time.Time {
+	if end := r.Deadline(s); now.Before(end) {
+		return end
+	}
+	return now.Add(batchBudget)
+}
+
 func (r *CSVRevision) pause(now time.Time, decision orchestration.Decision) {
 	r.ConsecutiveFailures++
 	r.pauseAfter(now, decision, r.ConsecutiveFailures)
@@ -829,6 +838,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if columns, plan := resolved.Reading.unkeyed(s.CSV.snapshot(), items); columns != nil {
 				return zero, &CSVKeyPropertyError{Cause: ErrCSVNodeKey, NodeColumns: columns, NodePlan: plan}
 			}
+			if key := d.rowKeyError(items, resolved.Reading, prev); key != nil {
+				return zero, key
+			}
 			j, err = collectCSVTerms(d, items, resolved)
 			if errors.Is(err, ErrRecordPropertyRequired) {
 				key := &CSVKeyPropertyError{Cause: err}
@@ -1006,6 +1018,23 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 						}
 						next.Serial++
 						return next.progress(d), terms.SaveCSVTerms(ctx, scope, sum, d, next)
+					}
+				}
+				// A plan saved before the key was checked can still be READY.
+				// Release it: the file is the same and another key can work.
+				if j := d.Terms; errors.Is(e, ErrCSVRowKey) && j != nil && j.Stage == "READY" {
+					terms, ok := store.(CSVTermsStore)
+					if !ok {
+						return zero, ErrScope
+					}
+					next := *j
+					next.transitionTerms(refutedKey)
+					next.Serial++
+					return next.progress(d), terms.SaveCSVTerms(ctx, scope, sum, d, next)
+				}
+				if errors.Is(e, ErrCSVRowKey) {
+					if key := d.rowKeyError(items, reading, prev); key != nil {
+						return zero, key
 					}
 				}
 				var same *csvRepeatedProperty

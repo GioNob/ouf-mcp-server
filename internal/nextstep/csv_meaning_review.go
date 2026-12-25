@@ -24,6 +24,9 @@ func (e Engine) meaningPlan(d analysis.TableDraft, args Object) Object {
 	if len(d.OtherWordsColumns) > 0 {
 		return e.otherWords(d, opt)
 	}
+	if cause := refusedColumns(d.RefusedColumns); cause != "" {
+		msg = cause + " Preparo la scheda: lì decidi tu che cosa farne."
+	}
 	return draftDecision(code, msg, e.draftClassSearch(d, []Object{opt}, code))
 }
 func meaningMessage(r analysis.CSVRevision, station string, next Object) string {

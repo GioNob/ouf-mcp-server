@@ -327,7 +327,7 @@ func TestCSV130CompoundOffer(t *testing.T) {
 		resolved[i].Disposition = TableDisposition{Kind: "PUBLISHED", Publication: &pub}
 		fixtureMeaning(&resolved[i])
 	}
-	if _, err := BuildCSV(d, resolved, r, nil); err != ErrProfile {
+	if _, err := BuildCSV(d, resolved, r, nil); err != ErrCSVRowKey {
 		t.Error("resolved components lost minimality check", err)
 	}
 	_, off := BuildCSV(d, items, r, nil)

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -221,8 +222,8 @@ func (s *workflowServer) batchPreview(ctx context.Context, c manifest.Capability
 	return result, nil, nil
 }
 
-// csvReopening is a policy change that analysis.SettleEpoch could not settle:
-// the file work has no live mandate. The old analysis stays closed. A new one
+// csvReopening is a file work without a live mandate, after a policy change
+// that analysis.SettleEpoch could not settle or once its time is over. The old analysis stays closed. A new one
 // starts from the file, under the current permissions, unless a proposal was
 // already sent. Then only its practice can be read.
 type csvReopening struct {
@@ -249,8 +250,33 @@ func (s *workflowServer) batchStartForRead(ctx context.Context, c analysis.Coord
 	if err != nil {
 		return analysis.BatchStart{}, false, err
 	}
-	start, err = c.SettleEpoch(ctx, i, start)
+	if start, err = c.SettleEpoch(ctx, i, start); err == nil {
+		err = csvOver(ctx, c, i, start)
+	}
 	return start, true, s.csvReopen(ctx, c, i, start, err)
+}
+
+// csvOver closes a file work whose time is over once its proposal was sent.
+// The practice goes on by itself, and a load can be looked for days later.
+func csvOver(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart) error {
+	if !start.MandateOver(time.Now()) {
+		return nil
+	}
+	head, err := csvHead(ctx, c, i, start)
+	if err == nil && head != nil && head.Sent() {
+		err = analysis.ErrEpochChanged
+	}
+	return err
+}
+
+func csvHead(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart) (*analysis.CSVRevision, error) {
+	store, ok := c.Store.(interface {
+		CSVHead(context.Context, analysis.Scope, string) (*analysis.CSVRevision, error)
+	})
+	if !ok {
+		return nil, analysis.ErrEpochChanged
+	}
+	return store.CSVHead(ctx, analysis.IdentityScope(i), start.ID)
 }
 
 // startFailure answers for every caller that could not open an analysis.
@@ -278,13 +304,7 @@ func (s *workflowServer) csvReopen(ctx context.Context, c analysis.Coordinator, 
 	if !errors.Is(err, analysis.ErrEpochChanged) || start.CSV == nil && !start.ReaderOpening {
 		return err
 	}
-	store, ok := c.Store.(interface {
-		CSVHead(context.Context, analysis.Scope, string) (*analysis.CSVRevision, error)
-	})
-	if !ok {
-		return analysis.ErrEpochChanged
-	}
-	head, err := store.CSVHead(ctx, analysis.IdentityScope(i), start.ID)
+	head, err := csvHead(ctx, c, i, start)
 	if err != nil {
 		return err
 	}

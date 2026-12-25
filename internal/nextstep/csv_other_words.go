@@ -1,12 +1,35 @@
 package nextstep
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
 
 const CSVOtherWords = "CSV_OTHER_WORDS"
+
+// refusedColumns says why a column is without a proposal although one was
+// found. It names the first and counts the others, whose cause may differ.
+func refusedColumns(columns []analysis.CSVColumnRef) string {
+	msg, others := "", 0
+	for _, c := range columns {
+		switch {
+		case c.Refusal == "":
+		case msg == "":
+			msg = "Nella colonna " + csvColumnNames([]string{c.Name}, 1) + " non posso usare la proposta trovata: " + c.Refusal + "."
+		default:
+			others++
+		}
+	}
+	switch others {
+	case 0:
+		return msg
+	case 1:
+		return msg + " Anche un’altra colonna ha una proposta che non posso usare."
+	}
+	return fmt.Sprintf("%s Anche altre %d colonne hanno una proposta che non posso usare.", msg, others)
+}
 
 // otherWords asks the agent, never the person, to name the listed columns in
 // another way. The second alternative always leads to the card.
@@ -27,5 +50,10 @@ func (e Engine) otherWords(d analysis.TableDraft, plan Object) Object {
 	words := reformulationOption(tool, args, CSVOtherWords, msg)
 	plan["reasonCode"] = CSVOtherWords
 	plan["userMessage"] = "Solo se non hai altre parole per nessuna colonna, passa alla scheda. Chiarisci che cosa rappresenta una riga e come distinguerla dalle altre."
-	return draftDecision(CSVOtherWords, "Non ho ancora trovato proposte per "+csvColumnNames(names, 3)+". Riprovo con altre parole, poi preparo la scheda. Non devi fare nulla.", []Object{words, plan})
+	msg = "Non ho ancora trovato proposte per " + csvColumnNames(names, 3) + ". Riprovo con altre parole, poi preparo la scheda. Non devi fare nulla."
+	if refusedColumns(columns) != "" {
+		cause := refusedColumns(d.RefusedColumns) // A narrow page lists fewer columns.
+		msg = cause + " Cerco una volta con altre parole, poi preparo la scheda. Non devi fare nulla."
+	}
+	return draftDecision(CSVOtherWords, msg, []Object{words, plan})
 }

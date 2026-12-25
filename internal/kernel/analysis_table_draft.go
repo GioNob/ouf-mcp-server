@@ -568,6 +568,7 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 		words.CSVPlan = d.CSVPlan
 		decision.OtherWordsColumns = words.OtherWords(items, time.Now())
 		decision.OtherWordsColumns = decision.OtherWordsColumns[:min(len(decision.OtherWordsColumns), analysis.OtherWordsWidth)]
+		decision.RefusedColumns = words.Refusals(items)
 		decision.FilterCSVProperties(items, prev)
 		if len(d.OtherMeanings) > 0 || termsCorrection || reviewCorrection {
 			d.FilterCSVProperties(items, prev)

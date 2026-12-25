@@ -238,6 +238,15 @@ func (j *CSVTerms) lookupRelationLabel(search func(csvObject) ([]csvCatalogTerm,
 	return nil
 }
 
+// ClassTitle is the title read from the catalog with the class, never the
+// technical name in its identifier. It is empty while the title is unknown.
+func (j CSVTerms) ClassTitle(class string) string {
+	if label := tablePrefix(strings.Join(strings.Fields(j.CatalogLabels[class]), " "), 60); label != "" && label != class {
+		return "«" + label + "»"
+	}
+	return ""
+}
+
 func (j CSVTerms) RelationMessage() string {
 	f := j.Frontier
 	if f == nil || len(f.Gaps) == 0 || j.Mirror == nil {
@@ -248,22 +257,26 @@ func (j CSVTerms) RelationMessage() string {
 		n = 0
 	}
 	path := f.Gaps[n].Path
-	from := f.Root
-	if len(path) > 1 {
-		from = path[len(path)-2].Class
+	from, to := "la riga", j.ClassTitle(path[len(path)-1].Class)
+	if to == "" {
+		to = "l’oggetto collegato"
 	}
-	name := func(iri string) string { return tablePrefix(iri[strings.LastIndexAny(iri, "/#:")+1:], 60) }
-	link := name(from) + " → " + name(path[len(path)-1].Class)
+	if len(path) > 1 {
+		if from = j.ClassTitle(path[len(path)-2].Class); from == "" {
+			from = "l’oggetto precedente"
+		}
+	}
+	link := "tra " + from + " e " + to
 	if j.Stage == "DISCOVERY" && j.ConsecutiveFailures > 0 {
-		return "Servizio temporaneamente non disponibile per " + link + ". La ricerca riprenderà automaticamente."
+		return "Il servizio che cerca il collegamento " + link + " non è disponibile in questo momento. La ricerca riprenderà automaticamente."
 	}
 	if j.Reason != "NO_FIT_CANDIDATE" {
 		return ""
 	}
 	if f.HadRelation {
-		return "Nessun collegamento compatibile con il percorso " + link + "."
+		return "Nessun collegamento compatibile " + link + "."
 	}
-	return "Nessuna relazione trovata per " + link + "."
+	return "Nessuna relazione trovata " + link + "."
 }
 
 func (j *CSVTerms) addRelationCandidates(gap csvCatalogOption, candidates []BatchCandidate) {

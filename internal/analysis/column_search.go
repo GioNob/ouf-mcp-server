@@ -58,7 +58,7 @@ func (p *CSVPipeline) prepareColumns(q columnRequest, items []TableReviewItem, r
 		}
 		s := &csvColumnSearch{Intent: in.Title, Stage: 4, Reached: 4, Batch: &columnProgress{ID: in.ID, Revision: revision}}
 		if old != nil {
-			s.Asked = old.Asked
+			s.Asked, s.Refused = old.Asked, old.Refused
 		}
 		p.Columns[n] = s
 		dirty = true
@@ -306,10 +306,7 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 				if s := p.Columns[n]; s != nil && item.Disposition.ReasonCode == CSVLocalMiss {
 					v := s.disposition(item)
 					if len(s.Fits) == 0 {
-						v = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE", Reason: s.Cause}
-						if s.Truncated {
-							v.ReasonCode = CSVSearchIncomplete
-						}
+						v = s.missing()
 					}
 					d.Items = append(d.Items, TableItem{Ordinal: n, Disposition: v})
 					changed = append(changed, n)
