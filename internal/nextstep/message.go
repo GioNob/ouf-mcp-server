@@ -24,7 +24,7 @@ func extra(text string) messagePart { return messagePart{text: text, extra: true
 
 // fitMessage is the only rule that shortens a message:
 //  1. the names between «» are shortened, never below 24 characters, so that
-//     the names of our own buttons stay whole;
+//     the names of our own buttons stay whole. Two names never look the same;
 //  2. the extra pieces leave, one sentence at a time, starting from the last;
 //  3. only for a text that nobody divided into pieces, the sentences in the
 //     middle leave: the first tells the cause and the last the thing to do.
@@ -81,16 +81,48 @@ func joinParts(parts []messagePart) string {
 
 // fitNames shortens only the names.
 func fitNames(limit int, parts ...messagePart) (string, bool) {
-	msg := joinParts(parts)
+	text := joinParts(parts)
+	msg, names := text, shownName.FindAllString(text, -1)
+	for n, name := range names {
+		names[n] = strings.Trim(name, "«»")
+	}
+	shown := names
 	for _, width := range []int{100, 60, 40, 24} {
 		if runes(msg) <= limit {
 			return msg, true
 		}
-		msg = shownName.ReplaceAllStringFunc(msg, func(name string) string {
-			return "«" + clip(strings.Trim(name, "«»"), width) + "»"
+		shown = shortNames(names, shown, width)
+		n := -1
+		msg = shownName.ReplaceAllStringFunc(text, func(string) string {
+			n++
+			return "«" + shown[n] + "»"
 		})
 	}
 	return msg, runes(msg) <= limit
+}
+
+// shortNames keeps the start and the end of each name: the columns of a file
+// often begin with the same words. Names that would still look the same stay
+// as they are shown now.
+func shortNames(names, shown []string, width int) []string {
+	short, whole, same := make([]string, len(names)), map[string]string{}, map[string]bool{}
+	for n, name := range names {
+		short[n] = name
+		if r := []rune(name); len(r) > width {
+			head := width / 2
+			short[n] = string(r[:head]) + "…" + string(r[len(r)-(width-1-head):])
+		}
+		if first, ok := whole[short[n]]; ok && first != name {
+			same[short[n]] = true
+		}
+		whole[short[n]] = name
+	}
+	for n := range short {
+		if same[short[n]] {
+			short[n] = shown[n]
+		}
+	}
+	return short
 }
 
 // withPremise puts a premise before a message that is already complete. Only

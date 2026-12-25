@@ -39,19 +39,16 @@ func csvOutcomeMessage(o *analysis.CSVOutcome, space int) string {
 	if o.Unreadable == 0 || len(o.Columns) == 0 {
 		return counts
 	}
-	var names strings.Builder
+	names := make([]string, len(o.Columns))
 	for n, c := range o.Columns {
-		if n > 0 {
-			names.WriteString(", ")
-		}
-		name := []rune(c.Name)
-		if len(name) > 40 {
-			name = append(name[:39:39], '…')
-		}
-		fmt.Fprintf(&names, "«%s» %d", string(name), c.Cells)
+		names[n] = c.Name
+	}
+	names = shortNames(names, names, 40)
+	for n, c := range o.Columns {
+		names[n] = fmt.Sprintf("«%s» %d", names[n], c.Cells)
 	}
 	told := fmt.Sprintf("Celle illeggibili lasciate vuote: %d", o.Unreadable)
-	if named := strings.Replace(counts, told, told+" ("+names.String()+")", 1); utf8.RuneCountInString(named) <= space {
+	if named := strings.Replace(counts, told, told+" ("+strings.Join(names, ", ")+")", 1); utf8.RuneCountInString(named) <= space {
 		return named
 	}
 	return counts

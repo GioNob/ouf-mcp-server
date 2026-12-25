@@ -647,13 +647,9 @@ func (e Engine) csvNoProperty(id, review string, revision int64, code string, se
 	if len(search.Missing) > 0 {
 		names := make([]string, 0, len(search.Missing))
 		for _, name := range search.Missing {
-			r := []rune(strings.Join(strings.Fields(name), " "))
-			if len(r) > 24 {
-				r = append(r[:23], '…')
-			}
-			names = append(names, "«"+string(r)+"»")
+			names = append(names, strings.Join(strings.Fields(name), " "))
 		}
-		msg += " Mancano proprietà per " + strings.Join(names, ", ")
+		msg += " Mancano proprietà per «" + strings.Join(shortNames(names, names, 24), "», «") + "»"
 		if search.OpenCount > len(names) {
 			msg += " e per le altre colonne aperte della bozza"
 		}

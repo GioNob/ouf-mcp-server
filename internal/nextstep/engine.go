@@ -593,6 +593,7 @@ func ManualBlock(reason, message, actor string) Object {
 	s := Block(reason, "", message)
 	s["actor"] = actor
 	s["alternatives"] = []Object{{"action": "WAIT_FOR_HUMAN", "reasonCode": reason, "userMessage": message}}
+	FitMessages(s)
 	return s
 }
 

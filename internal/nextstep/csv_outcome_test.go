@@ -18,7 +18,7 @@ func TestCSVOutcomeMessages(t *testing.T) {
 		}
 	}
 	few := &analysis.CSVOutcome{Unreadable: 7, Columns: []analysis.CSVUnreadable{{Name: "data", Cells: 5}, {Name: strings.Repeat("è", 90), Cells: 2}}}
-	named := " Celle illeggibili lasciate vuote: 7 («data» 5, «" + strings.Repeat("è", 39) + "…» 2)."
+	named := " Celle illeggibili lasciate vuote: 7 («data» 5, «" + strings.Repeat("è", 20) + "…" + strings.Repeat("è", 19) + "» 2)."
 	for size, want := range map[int]string{0: named, 200: named, 300: " Celle illeggibili lasciate vuote: 7."} {
 		next := apiDone("READ_VERIFIED", "Dati.", "SUCCEEDED")
 		AddCSVOutcome(next, few, strings.Repeat("l", size))

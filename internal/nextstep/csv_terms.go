@@ -454,11 +454,7 @@ func (e Engine) csvMissingProperties(d analysis.TableDraft) Object {
 func csvColumnNames(names []string, limit int) string {
 	out := make([]string, 0, limit)
 	for _, name := range names[:min(limit, len(names))] {
-		r := []rune(strings.Join(strings.Fields(name), " "))
-		if len(r) > 24 {
-			r = append(r[:23], '…')
-		}
-		out = append(out, "«"+string(r)+"»")
+		out = append(out, "«"+strings.Join(strings.Fields(name), " ")+"»")
 	}
 	list := strings.Join(out, ", ")
 	if len(names) > limit {

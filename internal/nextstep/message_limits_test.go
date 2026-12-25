@@ -410,7 +410,7 @@ func TestCSVRelationPremiseWithinTheLimit(t *testing.T) {
 func TestFitMessage(t *testing.T) {
 	name := "«" + strings.Repeat("Nome. Lungo ", 60) + "»"
 	msg := fitMessage(messageMax, need("Manca una proprietà per "+name+"."), extra(strings.Repeat("Un dettaglio. ", 40)), need("Scegli una colonna."))
-	if runes(msg) > messageMax || !strings.HasPrefix(msg, "Manca una proprietà per «Nome. Lungo") || !strings.HasSuffix(msg, "Scegli una colonna.") || !strings.Contains(msg, "…»") {
+	if runes(msg) > messageMax || !strings.HasPrefix(msg, "Manca una proprietà per «Nome. Lungo") || !strings.HasSuffix(msg, "Scegli una colonna.") || !strings.Contains(msg, "…ome. Lungo »") {
 		t.Fatal(msg)
 	}
 	next := Object{"userMessage": "Causa. " + strings.Repeat("Un dettaglio. ", 40) + "Azione.", "alternatives": []any{Object{"userMessage": strings.Repeat("x", 500)}}}
