@@ -17,7 +17,7 @@ func TestAuthorizationLocalRuntimeContract(t *testing.T) {
 		"MCP_AUTHORIZATION_BUNDLE_ENDPOINT",
 		"MCP_AUTHORIZATION_BUNDLE_REFRESH",
 		"authorization.NewCache",
-		"authCache.Refresh",
+		"authCache.Keep",
 		"retaining last known good bundle",
 		"Auth: authCache",
 	} {

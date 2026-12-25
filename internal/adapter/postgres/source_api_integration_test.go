@@ -139,6 +139,48 @@ func TestCodelistProjectPauseRestart(t *testing.T) {
 	}
 }
 
+// Only an answer that came back and said no counts as a refusal of the owner.
+func TestSourceAPIIntentRefused(t *testing.T) {
+	if os.Getenv("MCP_TEST_DATABASE_URL") == "" {
+		t.Skip("MCP_TEST_DATABASE_URL required")
+	}
+	ctx, store, manifest := controlStore(t)
+	i := orchestration.Identity{ServicePrincipalID: "mcp", PrincipalID: "reader", TenantID: uuid.NewString(), ActorType: "HUMAN"}
+	for code, refused := range map[string]bool{"SOURCE_API_OWNER_ERROR": true, "SOURCE_UNAVAILABLE": false} {
+		key := uuid.NewString()
+		read := func() orchestration.SourceAPIIntent {
+			t.Helper()
+			intent, err := store.SourceAPIIntent(ctx, i, key, json.RawMessage(`{"commandKey":"`+key+`"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return intent
+		}
+		if read().Refused {
+			t.Fatal("refused before leaving")
+		}
+		req := controlRequest(manifest, i.TenantID)
+		req.Identity = i
+		req.BudgetProfile, req.CapabilityID, req.Owner, req.OperationClass, req.IdempotencyKey = "", "ouf.source.api.prepare", "onboarding", "COMMAND", key
+		a, err := store.Reserve(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = store.Dispatch(ctx, a.AttemptID, uuid.NewString(), time.Second, a.LockVersion); err != nil {
+			t.Fatal(err)
+		}
+		if read().Refused {
+			t.Fatal("refused on its way")
+		}
+		if err = store.Reconcile(ctx, a.AttemptID, orchestration.Cost{ToolCalls: 1}, orchestration.AttemptOutcome{Code: code}); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(); got.Refused != refused || got.Recoverable == refused {
+			t.Fatal(code, got.Refused, got.Recoverable)
+		}
+	}
+}
+
 func TestSourceAPITransientReadBudget(t *testing.T) {
 	ctx, store, manifest := controlStore(t)
 	req := controlRequest(manifest, uuid.NewString())

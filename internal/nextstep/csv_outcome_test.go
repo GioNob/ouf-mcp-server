@@ -34,7 +34,7 @@ func TestCSVOutcomeMessages(t *testing.T) {
 			base: nil,
 			"Dati. Celle illeggibili lasciate vuote: 1.": {Unreadable: 1},
 			"Dati. Righe escluse: 2.":                    {Excluded: 2},
-			"Dati. Valori dubbi al caricamento: 3.":     {Pending: 3},
+			"Dati. Valori dubbi al caricamento: 3.":      {Pending: 3},
 		} {
 			next := apiDone("READ_VERIFIED", base, "SUCCEEDED")
 			AddCSVOutcome(next, o, "")

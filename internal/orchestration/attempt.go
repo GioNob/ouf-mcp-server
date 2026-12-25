@@ -1,10 +1,7 @@
 package orchestration
 
 import (
-	"context"
 	"errors"
-	"io"
-	"net"
 	"strings"
 	"time"
 
@@ -216,7 +213,7 @@ func DecideAttempt(e AttemptEvent) Decision {
 		e.Operation = Mandate
 		o := &e.Result.Observation
 		transient := o.Status == 408 || o.Status == 425 || o.Status == 429 || o.Status >= 500 && o.Status < 600
-		lost := o.Status < 400 && (interrupted(e.Err) || errors.Is(e.Err, ErrIdempotencyOutcomeUnknown))
+		lost := o.Status < 400 && (TransientTransport(e.Err) || errors.Is(e.Err, ErrIdempotencyOutcomeUnknown))
 		if (transient || lost) && e.Result.Decision.Diagnosis() != ErrAttemptBudget {
 			e.Result.Decision = Decision{}
 			if o.Reason == InvalidWindow || o.Reason == CredentialClockInvalid || !column && !o.Due.Before(now.Add(24*time.Hour)) {
@@ -319,13 +316,6 @@ func DecideAttempt(e AttemptEvent) Decision {
 	d.pauseRoute = d.action == Wait && (o.Status == 429 || o.Status == 503)
 	d.observation = o
 	return d
-}
-
-func interrupted(err error) bool {
-	var op *net.OpError
-	var dns *net.DNSError
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, context.DeadlineExceeded) || errors.As(err, &op) || errors.As(err, &dns)
 }
 
 func (e AttemptEvent) exhausted(next time.Time) bool {

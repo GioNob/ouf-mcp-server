@@ -379,6 +379,14 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	ctx, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
 
+	// Our own database did not answer once. The work goes on without this wait,
+	// so the same reference is asked again a little later, until its own end.
+	unread := func(code string, err error, last nextstep.Object) *mcp.CallToolResult {
+		if passing, _ := orchestration.StoreFault(err); !passing || !time.Now().Before(exp) {
+			return stop(code)
+		}
+		return waitResult(false, last, w.signer.Postpone(binding, ref, time.Now().Add(w.interval), exp))
+	}
 	windowRefusal := func(result *mcp.CallToolResult) *mcp.CallToolResult {
 		body := ownerObject(result)
 		end, err := time.Parse(time.RFC3339Nano, fmt.Sprint(body["windowEndsAt"]))
@@ -410,7 +418,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		if err := w.charge(ctx, identity.Identity); err != nil {
 			var refusal *orchestration.WindowBudgetExhaustedError
 			if !errors.As(err, &refusal) {
-				return stop("WAIT_ADMISSION_UNAVAILABLE")
+				return unread("WAIT_ADMISSION_UNAVAILABLE", err, nil)
 			}
 			return windowRefusal(governedCallErrorResult(err))
 		}
@@ -421,11 +429,11 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		if store != nil {
 			start, err := store.ReadBatchStart(ctx, analysis.IdentityScope(identity.Identity), id, s.manifestChecksum)
 			if err != nil {
-				return stop("WAIT_OBSERVATION_UNAVAILABLE")
+				return unread("WAIT_OBSERVATION_UNAVAILABLE", err, nil)
 			}
 			if analysis.FileBatchUnit(start.Profile.UnitRef) {
 				if err := s.recordBatchChatCall(ctx, identity.Identity, id, "wait"); err != nil {
-					return stop("WAIT_ADMISSION_UNAVAILABLE")
+					return unread("WAIT_ADMISSION_UNAVAILABLE", err, nil)
 				}
 			}
 		}
@@ -502,7 +510,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			// Do not reserve a tick while an owner delay is already known.
 			saved, err := ownerClock()
 			if err != nil {
-				return stop("OWNER_CLOCK_UNAVAILABLE")
+				return unread("OWNER_CLOCK_UNAVAILABLE", err, last)
 			}
 			if saved.Due.After(time.Now()) {
 				return waitResult(false, last, w.signer.Postpone(binding, ref, saved.Due, exp))
@@ -549,13 +557,16 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			}
 			if saved, ok := response.Val.(orchestration.OwnerObservation); ok {
 				if response.Err != nil {
-					return stop("OWNER_CLOCK_UNAVAILABLE")
+					return unread("OWNER_CLOCK_UNAVAILABLE", response.Err, last)
 				}
 				return waitResult(false, last, w.signer.Postpone(binding, ref, saved.Due, exp))
 			}
 			if retry, ok := response.Val.(time.Duration); ok && response.Err == nil {
 				timer.Reset(retry)
 				continue
+			}
+			if passing, _ := orchestration.StoreFault(response.Err); passing {
+				return unread("WAIT_OBSERVATION_UNAVAILABLE", response.Err, last)
 			}
 			result, ok := response.Val.(*mcp.CallToolResult)
 			if response.Err != nil || !ok || result == nil {

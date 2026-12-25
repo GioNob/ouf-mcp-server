@@ -102,7 +102,7 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 		card := maps.Clone(obs)
 		var wait Object
 		end, err := time.Parse(time.RFC3339Nano, fmt.Sprint(obs["expiresAt"]))
-		if err == nil && e.clock().Before(end) && e.Issue != nil && validReviewURL(state.Link) {
+		if err == nil && e.clock().Before(end) && e.Issue != nil && ownReviewURL(state.Link) {
 			card["reviewUrl"] = state.Link
 			wait = e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: "DEPENDENCY_RECHECK", Decision: "RECHECK", Actor: "HUMAN_THS", Tool: tool}, args, card)
 		} else {

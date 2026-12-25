@@ -19,7 +19,6 @@ type staleOwner struct {
 	stale    int
 	refuses  bool
 	assessed []string
-	refs     []map[string]bool
 }
 
 func newStaleOwner(t *testing.T, stale int, refuses bool) *staleOwner {

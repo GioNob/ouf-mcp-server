@@ -31,7 +31,7 @@ func classifyLink(capability string, response orchestration.Result, err error) n
 		if errors.As(err, &window) {
 			return nextstep.LinkResult{Status: nextstep.LinkTransient, RetryAfter: fmt.Sprint(window.RetryAfterSeconds)}
 		}
-		if transientNetworkError(err) {
+		if orchestration.TransientTransport(err) {
 			return nextstep.LinkResult{Status: nextstep.LinkTransient}
 		}
 		return nextstep.LinkResult{}

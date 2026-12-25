@@ -27,6 +27,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.BatchWorker.settledEpoch":   `BatchWork ReadBatchStart`,
 	"analysis.BatchWorker.delayWork":      `BatchWork BatchWorkResult Decision*3 Result delay delayEffect`,
 	"postgres.Store.MoveBatchEpoch":       `BatchStart*2 readBatchStart*2`,
+	"postgres.Store.OpenTableAnalysis":    `BatchMandate`,
 	"postgres.reopenRights":               `BatchStart csvHead due_at*2`,
 	// startFailure only maps the typed fault to the shared wait or refusal.
 	"kernel.workflowServer.startFailure": `Action DecisionFromError batchReadFailure tableMCPError`,
@@ -241,7 +242,7 @@ var reviewedConsumers = map[string]string{
 	"httpclient.GatewayClient.Execute":                 `"Retry-After"*2 RetryAfter*10 csvTokenWait tokenFor`,
 	"httpclient.csvTokenWait.Error":                    `csvTokenWait`,
 	"httpclient.ClientCredentialsTokenSource.Token":    `tokenFor`,
-	"httpclient.ClientCredentialsTokenSource.tokenFor": `"Retry-After"*3 csvTokenWait*2`,
+	"httpclient.ClientCredentialsTokenSource.tokenFor": `"Retry-After"*2 csvTokenWait*2`,
 
 	// Restore start and seed the first due date | TestPostgresInitialMandateControl
 	"postgres.readBatchStart":                `BatchMandate BatchStart*9 ControlDue control_due`,
@@ -580,8 +581,10 @@ var reviewedConsumers = map[string]string{
 	"analysis.RowProgress.PinMutation":         `BatchStart`,
 	"analysis.Coordinator.checkPrepare":        `BatchStart`,
 	"analysis.BatchStart.RowWait":              `Action BatchStart DecisionFromError Due NotBefore SourceAPIReadBudget`,
-	"analysis.Coordinator.rowCall":             `BatchStart Call NotBefore Observation*3 Result*2 SourceAPIIntent*3 SourceAPIReadBudget VerifyTableMandate*2 attemptFailure*2 ownerDecision*2`,
-	"analysis.Coordinator.dispatchRowMutation": `BatchStart rowCall`,
+	"analysis.CSVRevision.changeable":          `CSVRevision`,
+	"analysis.BatchStart.rowPause":             `BatchStart NotBefore*2 SourceAPIReadBudget`,
+	"analysis.Coordinator.rowCall":             `BatchStart Call Due*3 NotBefore Observation*6 Result*2 SourceAPIIntent*3 SourceAPIReadBudget VerifyTableMandate*2 attemptFailure*2 ownerDecision*2`,
+	"analysis.Coordinator.dispatchRowMutation": `BatchStart Due Observation rowCall`,
 	"analysis.Coordinator.projectRow":          `BatchStart rowCall`,
 	"analysis.Coordinator.proposeRow":          `BatchStart rowCall`,
 	"analysis.Coordinator.readRow":             `BatchStart rowCall`,
@@ -761,7 +764,7 @@ var reviewedConsumers = map[string]string{
 
 	// Wait verification and observation propagation | TestMachineWaitOwnerFloor
 	"kernel.workflowServer.registerWait":   `WaitRef*2`,
-	"kernel.workflowServer.wait":           `"notBefore" Decision*3 Due*4 NotBefore Observation Open OwnerDue*2 OwnerObservation*2 Postpone*7 ReadBatchStart SavedObservation governedCallErrorResult`,
+	"kernel.workflowServer.wait":           `"notBefore" Decision*3 Due*4 NotBefore Observation Open OwnerDue*2 OwnerObservation*2 Postpone*8 ReadBatchStart SavedObservation governedCallErrorResult`,
 	"kernel.newWorkflowServer":             `Read`,
 	"kernel.workflowServer.register":       `admitPublishedStep analysisReadError*2 summaryFailure`,
 	"kernel.attachObservation":             `"ouf/ownerNotBefore" "ouf/ownerObservation"*2 Due*4 OwnerObservation*2`,
@@ -800,7 +803,7 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.Evaluate":              `Observed OwnerObservation`,
 	"nextstep.Engine.blockedRule":           `Decision Issue`,
 	"nextstep.Engine.evaluate":              `Issue WaitRef*3`,
-	"nextstep.Engine.ownerNext":             `"notBefore" Due*4 NotBefore Observed*6 OwnerDue*2 SavedObservation*2 WaitRef`,
+	"nextstep.Engine.ownerNext":             `"notBefore" Due*5 NotBefore Observed*6 OwnerDue*2 OwnerObservation SavedObservation*2 WaitRef`,
 	"nextstep.observationAt":                `"transportNotBefore"*2 OwnerDue`,
 	"nextstep.Engine.failure":               `WaitRef`,
 	"nextstep.Engine.batchWait":             `Decision Issue`,
@@ -866,7 +869,7 @@ var reviewedConsumers = map[string]string{
 	"orchestration.AttemptOutcome.Observation": `AttemptOutcome Decision*2 Observation OwnerObservation`,
 	"orchestration.exchangeResponse":           `RetryAfter*4`,
 	// The page window drops its own saved wait | TestCSVSearchWindowLeavesNoOwnerWait
-	"orchestration.Service.Call": `Action*2 AttemptOutcome*2 BindFileReview*2 DecideAttempt*4 Decision*5 Diagnosis*2 Dispatch Due NotBefore*3 Observation*20 ObserveOwner Reconcile*2 Reserve RetryAfter*6 SourceAPIIntent*6 SourceAPIReadBudget Uncertain*2`,
+	"orchestration.Service.Call": `Action*2 AttemptOutcome*2 BindFileReview*2 DecideAttempt*4 Decision*5 Diagnosis*2 Dispatch Due NotBefore*3 Observation*20 ObserveOwner Reconcile*2 Reserve RetryAfter*6 SourceAPIIntent*7 SourceAPIReadBudget Uncertain*2`,
 
 	// Independent read and admission budgets | TestSourceAPIReadScheduleIncludesAttemptDuration
 	"orchestration.SourceAPIReadBudget.Error":    `SourceAPIReadBudget`,

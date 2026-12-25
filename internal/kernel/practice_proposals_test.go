@@ -77,6 +77,7 @@ func TestPracticeProposalsAreRecordedAndListedForTheOwner(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var reads []map[string]any
+	states := map[string]string{"draft-1": "APPROVED", "refused": "REJECTED", "active": "ACTIVE"}
 	gateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in orchestration.GatewayRequest
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
@@ -93,7 +94,11 @@ func TestPracticeProposalsAreRecordedAndListedForTheOwner(t *testing.T) {
 			if _, local := args["analysisId"]; local || args["commandKey"] == nil {
 				t.Error("the practice list reached the owner", args)
 			}
-			io.WriteString(w, `{"commandKey":"`+args["commandKey"].(string)+`","state":"APPROVED","revisionId":"11111111-1111-4111-8111-111111111111","semanticId":"urn:test:Place","artifactType":"CLASS"}`)
+			actions := ""
+			if args["commandKey"] == "refused" {
+				actions = `"allowedActions":["REVISE_PROPOSAL"],`
+			}
+			io.WriteString(w, `{`+actions+`"commandKey":"`+args["commandKey"].(string)+`","state":"`+states[args["commandKey"].(string)]+`","revisionId":"11111111-1111-4111-8111-111111111111","semanticId":"urn:test:Place","artifactType":"CLASS"}`)
 			return
 		}
 		io.WriteString(w, `{"status":"OWNER_RECEIPT_ONLY"}`)
@@ -148,6 +153,25 @@ func TestPracticeProposalsAreRecordedAndListedForTheOwner(t *testing.T) {
 	if item["commandKey"] != "draft-1" || item["state"] != "APPROVED" || !human {
 		t.Fatal("practice list content", body)
 	}
+
+	// A refused proposal, listed first, does not cover the one under way. It is
+	// told when nothing else is, also before what is already active.
+	for _, c := range []struct {
+		keys    []string
+		refused bool
+	}{{[]string{"refused", "draft-1"}, false}, {[]string{"active", "refused"}, true}} {
+		links.keys, reads = c.keys, nil
+		res, err = owner.CallTool(context.Background(), &mcp.CallToolParams{Name: "semantic.proposal.read", Arguments: map[string]any{"analysisId": id}})
+		if err != nil || res.IsError || len(reads) != 2 {
+			t.Fatal("practice list failed", err, res, reads)
+		}
+		body := res.StructuredContent.(map[string]any)
+		step, _ := body["next"].(map[string]any)
+		if c.refused != (step["reasonCode"] == "REVISE_PROPOSAL") || !c.refused && step["actor"] != next["actor"] || len(body["proposals"].([]any)) != 2 {
+			t.Fatal("wrong proposal followed", c.keys, step)
+		}
+	}
+	links.keys, reads = []string{"draft-1"}, []map[string]any{nil}
 
 	other := connect("HUMAN", "someone-else", "ouf.semantic.proposal.read")
 	res, err = other.CallTool(context.Background(), &mcp.CallToolParams{Name: "semantic.proposal.read", Arguments: map[string]any{"analysisId": id}})

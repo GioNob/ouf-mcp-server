@@ -314,6 +314,11 @@ func (c Coordinator) RowStep(ctx context.Context, i orchestration.Identity, star
 	if start.Row.Mutation != nil {
 		p, cmd, version, err := c.recoverRow(ctx, i, store, start, a)
 		if err != nil {
+			if ProposalRefused(err) {
+				if e := checkpoint(start.Row.withoutProposal()); e != nil {
+					return out, e
+				}
+			}
 			return out, err
 		}
 		start.Row = &p

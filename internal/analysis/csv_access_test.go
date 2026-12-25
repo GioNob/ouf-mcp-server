@@ -170,6 +170,7 @@ func TestCSVAccessRevision(t *testing.T) {
 	if err := next.review(*p, raw); err != nil || !origin.CanAdvance(next) || next.Receipt != "" || next.ReviewURL != "" || next.BasisHash != hash {
 		t.Fatal("open", err)
 	}
+	heldChange(t, origin, *p, raw)
 	saved, _ := json.Marshal(next)
 	var resumed CSVRevision
 	if json.Unmarshal(saved, &resumed) != nil {

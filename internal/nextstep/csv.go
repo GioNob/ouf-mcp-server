@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 	_ "time/tzdata" // The runtime image has no zone files.
+	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -315,7 +315,9 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		next = e.CSVReview(id, p, r.OwnerVersion, r.Releases)
 	case r.State == "IN_REVIEW":
 		station = "THS"
-		if e.Issue != nil && r.ReviewURL != "" && e.clock().Before(r.ReviewEnd) {
+		if r.ReviewURL != "" && !ownReviewURL(r.ReviewURL) {
+			msg = "L’indirizzo della scheda non è quello della nostra THS, quindi non lo mostro. Avvisa chi gestisce l’installazione: ricontrollo da solo."
+		} else if e.Issue != nil && r.ReviewURL != "" && e.clock().Before(r.ReviewEnd) {
 			next = e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: CSVReviewWait, Decision: "APPROVE_OR_REJECT", Actor: "HUMAN_THS", Tool: "source.analysis.read"}, read, Object{"reviewUrl": r.ReviewURL, "expiresAt": r.ReviewEnd.UTC().Format(time.RFC3339Nano), "waitUntil": end.UTC().Format(time.RFC3339Nano), "observationVersion": r.BasisHash})
 		} else {
 			msg = "Attendo che la scheda di revisione sia disponibile nella THS."

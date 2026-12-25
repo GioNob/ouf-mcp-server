@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
@@ -119,6 +120,23 @@ type rowRejection struct{ code string }
 func (e rowRejection) Error() string { return e.code }
 func (e rowRejection) Unwrap() error { return ErrConflict }
 
+// proposalRefused ends a proposal that the owner did not take. RowStep clears
+// it, so the practice stays readable and another proposal can follow.
+type proposalRefused struct{ error }
+
+func (e proposalRefused) Unwrap() error { return e.error }
+
+// ProposalRefused reports whether only the proposal ended, not the practice.
+func ProposalRefused(err error) bool {
+	var refused proposalRefused
+	return errors.As(err, &refused)
+}
+
+func (p RowProgress) withoutProposal() RowProgress {
+	p.Mutation, p.Proposal, p.ProposalVersion = nil, RowCommand{}, 0
+	return p
+}
+
 func ownerReceipt(raw []byte, hash string) (reconcileReply, error) {
 	var r reconcileReply
 	var fields map[string]json.RawMessage
@@ -200,9 +218,9 @@ func (c Coordinator) recoverRow(ctx context.Context, i orchestration.Identity, s
 		if !time.Now().Add(10 * time.Second).Before(intent.Deadline) {
 			return p, cmd, 0, orchestration.ErrSourceAPIBudget
 		}
-		if time.Now().Before(intent.NotBefore) {
-			return p, cmd, 0, &orchestration.SourceAPIReadBudget{Attempts: intent.Generation, Deadline: intent.Deadline, NotBefore: intent.NotBefore}
-		}
+	}
+	if time.Now().Before(intent.NotBefore) {
+		return p, cmd, 0, &orchestration.SourceAPIReadBudget{Attempts: intent.Generation, Deadline: intent.Deadline, NotBefore: intent.NotBefore}
 	}
 	if intent.AdmissionKey != "" {
 		h, err := mutationHash(mut.Operation, previewObject(intent.Arguments))
@@ -257,7 +275,18 @@ func (c Coordinator) lookupRowReceipt(ctx context.Context, i orchestration.Ident
 		return reconcileReply{}, err
 	}
 	receipt, err := ownerReceipt(r.Body, mut.RequestHash)
-	if err == ErrUnavailable && receipt.Status == "UNKNOWN" && len(p.CodelistProposals) > 0 && intent.Recoverable {
+	if err == ErrUnavailable && receipt.Status == "UNKNOWN" && intent.Refused {
+		// The answer came back and the owner kept nothing of it.
+		if mut.Operation == "PROPOSE" {
+			return receipt, proposalRefused{ErrConflict}
+		}
+		return receipt, ErrUnavailable
+	}
+	if err == ErrUnavailable && receipt.Status == "UNKNOWN" && intent.AdmissionKey != "" && !intent.Recoverable {
+		// Our own dispatch may still be on its way: only maintenance can close it.
+		return receipt, start.rowPause(time.Time{})
+	}
+	if err == ErrUnavailable && receipt.Status == "UNKNOWN" && intent.Recoverable {
 		b := &orchestration.SourceAPIReadBudget{Attempts: intent.Generation, Deadline: intent.Deadline}
 		b.Schedule(time.Now(), 10*time.Second, &orchestration.Problem{}, nil)
 		if !b.Exhausted {
@@ -289,10 +318,14 @@ func (c Coordinator) lookupRowReceipt(ctx context.Context, i orchestration.Ident
 		}
 	}
 	if err == ErrConflict && receipt.Status == "REJECTED" {
+		var refusal error = rowRejection{receipt.Code}
 		if len(p.CodelistProposals) > 0 {
-			return receipt, ErrCSVVocabulary
+			refusal = ErrCSVVocabulary
 		}
-		return receipt, rowRejection{receipt.Code}
+		if mut.Operation == "PROPOSE" {
+			refusal = proposalRefused{refusal}
+		}
+		return receipt, refusal
 	}
 	return receipt, err
 }
