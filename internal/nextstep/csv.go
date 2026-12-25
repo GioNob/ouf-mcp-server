@@ -151,7 +151,9 @@ func csvStopMessage(code string) string {
 	case "DUPLICATE":
 		return "Questo file è già pubblicato. Per cambiare che cosa è pubblico o ritirare il file, apri «I tuoi dati pubblicati»."
 	case "DUPLICATE_WITHDRAWN":
-		return "La pubblicazione è stata ritirata. Puoi ricaricare il file per aprire una nuova pratica."
+		return "La pubblicazione precedente è stata ritirata. Puoi ricaricare il file per aprire una nuova pratica."
+	case "WITHDRAWN":
+		return "La pubblicazione di questo file è stata ritirata e i dati non sono più visibili. Puoi ricaricare il file per aprire una nuova pratica."
 	case "VOCABULARY":
 		return "Il vocabolario è cambiato dopo l’approvazione. Ricarica il file per approvare il piano aggiornato."
 	case "SUPERSEDED":

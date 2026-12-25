@@ -16,7 +16,7 @@ func (e Engine) csvOwnerStop(id, stop string) Object {
 	}
 	add("source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, "Se qualcuno ha sbloccato la pratica, rileggila e prosegui da dove era.")
 	switch reason {
-	case "VOCABULARY", "DUPLICATE_WITHDRAWN", "SUPERSEDED_STOPPED", "CONSENT_EXPIRED", "REVOKED":
+	case "VOCABULARY", "WITHDRAWN", "DUPLICATE_WITHDRAWN", "SUPERSEDED_STOPPED", "CONSENT_EXPIRED", "REVOKED":
 		// Uploading the same content again opens a new practice.
 		add("source.file.upload", Object{}, "Ricarica lo stesso file per aprire una nuova pratica.")
 	case "INVALID", "CONTENT_CHANGED":

@@ -92,7 +92,7 @@ func ReadCSVPracticeState(body []byte) (state CSVPracticeState) {
 	}
 	switch reply.WorkflowState {
 	case "WITHDRAWN":
-		state.Stop = "DUPLICATE_WITHDRAWN"
+		state.Stop = "WITHDRAWN" // The person withdrew this publication. A duplicate names the earlier one.
 		return state
 	case "ACTIVE":
 		fields := previewObject(body)

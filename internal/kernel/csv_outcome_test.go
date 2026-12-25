@@ -163,7 +163,7 @@ func TestCSVPracticeStateReachesTheChat(t *testing.T) {
 	}{
 		"published":        {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"publishedDataUrl": "", "excluded": 1, "unreadable": 2}, "DONE", "CSV_VISIBLE", "Righe escluse: 1. Celle illeggibili lasciate vuote: 2. Puoi vedere i dati qui: https://review.invalid/trusted-human/published-data/?practice="},
 		"closure":          {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"visibilityUrl": "", "closedByOther": "2026-12-25T10:00:00Z"}, "DONE", "CSV_VISIBLE", "Il 25/12 un collega autorizzato"},
-		"withdrawn":        {"BLOCKED", "WITHDRAWN", "PUBLICATION_WITHDRAWN", "NONE", nil, "BLOCKED", "CSV_DUPLICATE_WITHDRAWN", "Puoi ricaricare il file"},
+		"withdrawn":        {"BLOCKED", "WITHDRAWN", "PUBLICATION_WITHDRAWN", "NONE", nextstep.Object{"next": stop("CSV_WITHDRAWN", "Ritirata.")}, "BLOCKED", "CSV_WITHDRAWN", "La pubblicazione di questo file è stata ritirata"},
 		"foreign link":     {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"publishedDataUrl": "https://other.invalid/"}, "CALL_TOOL", "SOURCE_ACTIVE", ""},
 		"no link":          {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nil, "CALL_TOOL", "SOURCE_ACTIVE", ""},
 		"vocabulary":       {"BLOCKED", "APPROVED", "READINESS_BLOCKED", "NONE", nextstep.Object{"message": vocabulary + canary, "next": stop("CSV_BLOCKED", vocabulary)}, "BLOCKED", "CSV_VOCABULARY", "vocabolario"},

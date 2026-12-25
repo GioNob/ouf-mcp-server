@@ -24,7 +24,8 @@ func TestCSVOwnerStopIsTold(t *testing.T) {
 		tools      []string
 	}{
 		"CSV_VOCABULARY":              {"CSV_VOCABULARY", "vocabolario", []string{"source.analysis.read", "source.file.upload"}},
-		"DUPLICATE_WITHDRAWN":         {"CSV_DUPLICATE_WITHDRAWN", "ritirata", []string{"source.analysis.read", "source.file.upload"}},
+		"DUPLICATE_WITHDRAWN":         {"CSV_DUPLICATE_WITHDRAWN", "La pubblicazione precedente è stata ritirata", []string{"source.analysis.read", "source.file.upload"}},
+		"CSV_WITHDRAWN":               {"CSV_WITHDRAWN", "La pubblicazione di questo file è stata ritirata", []string{"source.analysis.read", "source.file.upload"}},
 		"CSV_CONSENT_EXPIRED":         {"CSV_CONSENT_EXPIRED", "consenso", []string{"source.analysis.read", "source.file.upload"}},
 		"CSV_INVALID":                 {"CSV_INVALID", "non è valido", []string{"source.analysis.read", "source.file.upload"}},
 		"CSV_SUPERSEDED":              {"CSV_SUPERSEDED", "più recente", []string{"source.analysis.read", "source.file.preview"}},
