@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -16,7 +15,6 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
-	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -177,15 +175,10 @@ func (s *ClientCredentialsTokenSource) tokenFor(ctx context.Context, identity or
 	}
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
-		if !manifest.CodelistEnabled() {
-			switch res.StatusCode {
-			case http.StatusTooManyRequests, http.StatusRequestTimeout, http.StatusServiceUnavailable:
-				return "", &csvTokenWait{res.StatusCode, res.Header.Get("Retry-After")}
-			}
-		} else if orchestration.ExchangeTransient(res.StatusCode, nil) {
+		if orchestration.ExchangeTransient(res.StatusCode, nil) {
 			delay := ""
 			if len(res.Header.Values("Retry-After")) == 1 {
-				delay = res.Header.Get("Retry-After")
+				delay = orchestration.UsableDelay(res.Header.Get("Retry-After"))
 			}
 			return "", &csvTokenWait{res.StatusCode, delay}
 		}
@@ -197,8 +190,11 @@ func (s *ClientCredentialsTokenSource) tokenFor(ctx context.Context, identity or
 		TokenType   string          `json:"token_type"`
 		Scope       json.RawMessage `json:"scope"`
 	}
-	decoder := json.NewDecoder(io.LimitReader(res.Body, 64<<10))
-	if err := decoder.Decode(&payload); err != nil {
+	if err := readAnswer(res.Body, &payload); errors.Is(err, orchestration.ErrAnswerUnreadable) {
+		// The issuer refuses with a status or with a readable answer. A damaged
+		// one decides nothing about the credential.
+		return "", &csvTokenWait{status: http.StatusServiceUnavailable}
+	} else if err != nil {
 		return "", credentialRejection{res.StatusCode}
 	}
 	if strings.TrimSpace(payload.AccessToken) == "" || payload.ExpiresIn <= 0 {

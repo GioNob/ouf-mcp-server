@@ -444,25 +444,32 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		source := c.csvTokens[scope]
 		client = source.client
 		token, e = source.tokenFor(callCtx, in.Identity)
-		var wait *csvTokenWait
-		if errors.As(e, &wait) {
-			code := "ANALYSIS_AUTHORITY_UNAVAILABLE"
-			if wait.status == http.StatusRequestTimeout {
-				code = "ANALYSIS_REQUEST_TIMEOUT"
-			}
-			problem := &orchestration.Problem{Status: wait.status, Code: code, RetryAfter: wait.retryAfter}
-			return orchestration.GatewayResponse{CredentialWait: true, Status: wait.status, Problem: problem, RetryAfter: wait.retryAfter}, nil
-		}
-		if e != nil && !errors.Is(e, analysis.ErrServiceCredential) {
-			out, _, err := batchNetworkFailure(e)
-			if err != nil {
-				return rejectedRequest(ctx, in, endpoint.Path, 0, http.StatusUnauthorized, analysis.ErrServiceCredential), nil
-			}
-			out.CredentialWait = true
-			return out, err
-		}
 	} else {
 		token, e = c.TokenSource.Token(callCtx)
+	}
+	// Nothing was sent to the owner. Until the issuer answers again the
+	// request waits, whichever credential it needs.
+	var wait *csvTokenWait
+	if errors.As(e, &wait) {
+		status, code := http.StatusServiceUnavailable, "ANALYSIS_AUTHORITY_UNAVAILABLE"
+		switch wait.status {
+		case http.StatusRequestTimeout:
+			status, code = wait.status, "ANALYSIS_REQUEST_TIMEOUT"
+		case http.StatusTooManyRequests:
+			status = wait.status
+		}
+		problem := &orchestration.Problem{Status: status, Code: code, RetryAfter: wait.retryAfter}
+		return orchestration.GatewayResponse{CredentialWait: true, Status: status, Problem: problem, RetryAfter: wait.retryAfter}, nil
+	}
+	if e != nil && !errors.Is(e, analysis.ErrServiceCredential) {
+		out, _, err := batchNetworkFailure(e)
+		if err == nil {
+			out.CredentialWait, out.Problem.Code = true, "ANALYSIS_AUTHORITY_UNAVAILABLE"
+			return out, nil
+		}
+		if scope != "" {
+			return rejectedRequest(ctx, in, endpoint.Path, 0, http.StatusUnauthorized, analysis.ErrServiceCredential), nil
+		}
 	}
 	if e != nil {
 		var rejected credentialRejection
