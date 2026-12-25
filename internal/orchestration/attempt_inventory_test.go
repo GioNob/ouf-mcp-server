@@ -753,7 +753,7 @@ var reviewedConsumers = map[string]string{
 
 	// Wait verification and observation propagation | TestMachineWaitOwnerFloor
 	"kernel.workflowServer.registerWait":   `WaitRef*2`,
-	"kernel.workflowServer.wait":           `"notBefore" Decision*3 Due*4 NotBefore Observation Open OwnerDue*2 OwnerObservation*2 Postpone*7 ReadBatchStart SavedObservation governedCallErrorResult`,
+	"kernel.workflowServer.wait":           `"notBefore" Decision*3 Due*4 NotBefore Observation Open OwnerDue*2 OwnerObservation*2 Postpone*8 ReadBatchStart SavedObservation governedCallErrorResult`,
 	"kernel.newWorkflowServer":             `Read`,
 	"kernel.workflowServer.register":       `admitPublishedStep analysisReadError*2 summaryFailure`,
 	"kernel.attachObservation":             `"ouf/ownerNotBefore" "ouf/ownerObservation"*2 Due*4 OwnerObservation*2`,
@@ -792,7 +792,7 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.Evaluate":              `Observed OwnerObservation`,
 	"nextstep.Engine.blockedRule":           `Decision Issue`,
 	"nextstep.Engine.evaluate":              `Issue WaitRef*3`,
-	"nextstep.Engine.ownerNext":             `"notBefore" Due*4 NotBefore Observed*6 OwnerDue*2 SavedObservation*2 WaitRef`,
+	"nextstep.Engine.ownerNext":             `"notBefore" Due*5 NotBefore Observed*6 OwnerDue*2 OwnerObservation SavedObservation*2 WaitRef`,
 	"nextstep.observationAt":                `"transportNotBefore"*2 OwnerDue`,
 	"nextstep.Engine.failure":               `WaitRef`,
 	"nextstep.Engine.batchWait":             `Decision Issue`,
