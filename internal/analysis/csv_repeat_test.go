@@ -240,6 +240,94 @@ func TestCSVRepeatBudget(t *testing.T) {
 	}
 }
 
+type proposalWindow struct {
+	*tableAdoptionBridge
+	capability string
+	end        time.Time
+	keys       []string
+}
+
+func (w *proposalWindow) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
+	if in.CapabilityID == csvReview {
+		w.keys = append(w.keys, in.IdempotencyKey)
+	}
+	if in.CapabilityID == w.capability {
+		now := time.Now()
+		w.end = now.Add(30 * time.Second)
+		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "ADMISSION_WINDOW_WAIT", "EQUIVALENT_ATTEMPTS", now, w.end)
+	}
+	return w.tableAdoptionBridge.Reserve(ctx, in)
+}
+
+func TestCSVProposalAdmissionCheckpoint(t *testing.T) {
+	o := newPracticeOwner(t)
+	w := &proposalWindow{tableAdoptionBridge: o.run.c.Service.Admission.(*tableAdoptionBridge), capability: csvReview}
+	o.run.c.Service.Admission = w
+	first := o.until(t, state(CSVPrepared))
+	if len(w.keys) != 1 || len(o.keys) != 0 || !first.Due.Equal(w.end) || first.Dispatches != 0 || first.AdmissionWaits != 1 {
+		t.Fatal("unsent reservation", first.State, first.Dispatches, first.Due, w.end)
+	}
+	early, err := o.run.step(nil)
+	if err != nil || early.Serial != first.Serial || !early.Due.Equal(w.end) || len(w.keys) != 1 {
+		t.Fatal("early replay", err, early.Serial)
+	}
+	// A full window at the edge of the budget must still allow delivery.
+	r := o.run.store.rev
+	r.Attempts = MaxRetryAttempts - 2 + r.AdmissionWaits
+	r.ConsecutiveFailures = 4
+	for range 3 {
+		next, err := o.step(t)
+		if err != nil || next.State != CSVPrepared || !next.Due.Equal(w.end) || next.Dispatches != 0 || next.ConsecutiveFailures != 4 || next.sessionAttempts() != MaxRetryAttempts-2 {
+			t.Fatal("window", err, next.State, next.Dispatches, next.ConsecutiveFailures, next.sessionAttempts())
+		}
+	}
+	w.capability = ""
+	sent, err := o.step(t)
+	if err != nil || sent.State != "VERIFYING" || sent.Dispatches != 1 || len(o.keys) != 1 || len(w.keys) != 5 {
+		t.Fatal("resume", err, sent.State, sent.Dispatches, len(o.keys), len(w.keys))
+	}
+	for _, k := range w.keys {
+		if k != first.CommandKey {
+			t.Fatal("changed admission key")
+		}
+	}
+	w.capability = pinRead
+	read, err := o.step(t)
+	if err != nil || read.State != sent.State || read.Attempts != sent.Attempts+1 || read.sessionAttempts() != sent.sessionAttempts() || !read.Due.Equal(w.end) || read.ConsecutiveFailures != 0 {
+		t.Fatal("read checkpoint", err, read.State, read.Attempts, read.Due)
+	}
+	var j CSVTerms
+	j.restoreRevision(read)
+	if j.Attempts != read.chargedAttempts() {
+		t.Fatal("charged a wait during revalidation")
+	}
+}
+
+func TestCSVAdmissionKeepsUncertainDispatch(t *testing.T) {
+	now := time.Now().UTC()
+	open := CSVRevision{Started: now, State: CSVUncertain, Delivery: DeliveryUncertain, DispatchOpen: true, Dispatches: 2, EarlierUnknown: true, ConsecutiveFailures: 3}
+	window := orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "ADMISSION_WINDOW_WAIT", "TOOL_CALLS", now, now.Add(time.Minute))
+	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Propose, PriorUnknown: true, Reopening: true, Err: window})
+	wait := open
+	wait.pause(now, decision)
+	wait.Serial++
+	if !decision.Uncertain() || !open.CanAdvance(wait) || !wait.Due.Equal(now.Add(time.Minute)) || wait.sessionAttempts() != 0 {
+		t.Fatal("lost reservation", wait.State, wait.Due)
+	}
+	invalid := wait
+	invalid.State, invalid.Delivery = CSVPrepared, DeliveryPrepared
+	invalid.DispatchOpen, invalid.EarlierUnknown = false, false
+	invalid.Dispatches--
+	if open.CanAdvance(invalid) {
+		t.Fatal("returned an uncertain slot")
+	}
+	invalid = wait
+	invalid.AdmissionWaits++
+	if open.CanAdvance(invalid) {
+		t.Fatal("credited two waits for one checkpoint")
+	}
+}
+
 func TestCSVWindowBetweenLostReplies(t *testing.T) {
 	d, items, _, i, ctx := interactiveCSV(t)
 	store := &liveStore{draft: d, items: items}

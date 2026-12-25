@@ -36,6 +36,8 @@ Le [prove locali](../internal/analysis/csv_repeat_test.go) simulano titolari e r
 
 ## Esecuzione e riavvio
 
+Per una proposta, il checkpoint salva lo stato e l'ora di ripresa anche quando la finestra è piena. `Attempts` registra il passo che `CanAdvance` verifica al salvataggio. `AdmissionWaits` conta le pause di ammissione incluse in quel totale e vale zero nei checkpoint precedenti. Il budget usa la differenza, anche alla ripresa e nel passaggio al giornale dei termini. La pausa lascia invariato `ConsecutiveFailures`. Se la finestra ha impedito l'invio, la proposta torna a `PREPARED` e riutilizza lo stesso numero di ammissione. Se l'esito resta incerto, la prenotazione rimane aperta.
+
 Nella revisione differita delle tabelle (`runTableReviewEffect`) e nella raccolta dei termini CSV (`csvTermsStep`), dopo un invio senza risposta la prima lettura della ricevuta attende 5 secondi con jitter. Le successive usano `lookPause` senza spendere tentativi. Il checkpoint conserva il numero di letture e `ResendAt` anche al riavvio. Una ricevuta negativa prima di quella data lascia aperto lo stesso invio. Solo una prova di mancato effetto alla scadenza consente una nuova ammissione con la stessa chiave. Le risposte di guasto e i reinvii seguono la scala dei guasti. Restano validi `Retry-After`, mandato e limite temporale.
 
 `orchestration.Decision` nasce nella macchina dei tentativi. Il valore zero è invalido. `Uncertain` conserva il dubbio sulla consegna. Ogni azione `Wait` porta un motivo e una scadenza futura. `Diagnosis` alimenta la chat. Lo stop annulla la programmazione e può coesistere con un invio incerto. Il kernel applica `HoldBinding` anche in quel caso.

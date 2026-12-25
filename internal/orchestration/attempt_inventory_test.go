@@ -173,6 +173,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVCanSave":                       `CSVRevision*2 CanAdvance`,
 	"analysis.CSVTerms.budget":                  `DecideAttempt Decision TableDraft`,
 	"analysis.CSVTerms.restoreRevision":         `CSVRevision`,
+	"analysis.CSVRevision.chargedAttempts":      `CSVRevision`,
 	"analysis.CSVRevision.sessionAttempts":      `CSVRevision`,
 	"analysis.Coordinator.resumeCSVTerms":       `CSVRevision*4 TableDraft VerifyTableMandate`,
 	"analysis.propagationDelay":                 `BatchMandateError DecideAttempt SavedDue`,
@@ -482,7 +483,7 @@ var reviewedConsumers = map[string]string{
 	// Revision invariants and local planning | TestCSVKeyRequiresPublishedProperty
 	"analysis.CSVRevision.NewProposal":              `CSVRevision`,
 	"analysis.CSVRevision.NextRevision":             `CSVRevision`,
-	"analysis.CSVRevision.CanAdvance":               `CSVRevision*2 Due*7`,
+	"analysis.CSVRevision.CanAdvance":               `CSVRevision*2 Due*8`,
 	"analysis.CSVRevision.Admit":                    `CSVRevision`,
 	"analysis.validateLocalPlan":                    `Observed*2`,
 	"analysis.csvSource.groupKeys":                  `Observed*2`,
@@ -563,7 +564,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.modelHash":         `CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress":    `CSVRevision`,
-	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*23 Code DecideAttempt*5 Decision Diagnosis*7 Due*4 Observation*7 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*4 checkCSV checkDeadline*3 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*23 Code DecideAttempt*5 Decision Diagnosis*7 Due*4 Observation*7 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
 	"analysis.CSVRevision.boundProposals":    `CSVRevision`,
 	"analysis.CSVRevision.ValidateSummaries": `CSVRevision`,
 	// Reads a refusal already recorded and only names its column.

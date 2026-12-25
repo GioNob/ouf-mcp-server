@@ -80,11 +80,15 @@ func (cmd CSVCommand) intentHash(pin CSVPin, live bool) string {
 	return Digest(previewObject(raw))
 }
 
+func (r CSVRevision) chargedAttempts() int {
+	return r.Attempts - r.AdmissionWaits
+}
+
 func (r CSVRevision) sessionAttempts() int {
 	if n := len(r.Recoveries); n > 0 {
-		return r.Attempts - r.Recoveries[n-1].PriorAttempts
+		return r.chargedAttempts() - r.Recoveries[n-1].PriorAttempts
 	}
-	return r.Attempts
+	return r.chargedAttempts()
 }
 
 func (r CSVRevision) Deadline(s BatchStart) time.Time {
@@ -128,8 +132,15 @@ func (r *CSVRevision) climb(now time.Time, decision orchestration.Decision) {
 
 // The ladder follows consecutive failures. Number keeps enforcing the total budget.
 func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision, failures int) {
-	if decision.CSVWait() != orchestration.CSVFailure {
+	kind := decision.CSVWait()
+	if kind != orchestration.CSVFailure {
 		failures = 0
+		// Delivery checkpoints count pauses for CanAdvance, including a
+		// return to PREPARED. The terms and catalog clocks have no delivery.
+		if kind == orchestration.CSVAdmission && r.Delivery != "" {
+			r.Attempts++
+			r.AdmissionWaits++
+		}
 	} else {
 		r.Attempts++
 		r.ServiceWait = r.ServiceWait || serviceFault(decision)
@@ -2003,10 +2014,10 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 				return refused()
 			}
 		}
-		if rev.DispatchOpen && !serviceFault(decision) {
-			rev.look(time.Now().UTC(), decision)
-			rev.checkDeadline(s)
-			return persist()
+		if decision.CSVWait() == orchestration.CSVAdmission && decision.Uncertain() {
+			// A running or inaccessible slot still belongs to this dispatch.
+			rev.DispatchOpen = true
+			return pause(decision)
 		}
 		if decision.Uncertain() && rev.Looks == 0 {
 			rev.unanswered(time.Now().UTC(), decision)
@@ -2016,6 +2027,11 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		if !decision.Uncertain() {
 			rev.answered()
 			rev.State, rev.Delivery = CSVPrepared, DeliveryPrepared
+			if decision.AdmissionWait() {
+				// The window refused this reservation before admission. Reuse
+				// its number and idempotency key after the saved wait.
+				rev.Dispatches--
+			}
 			if decision.Diagnosis() == orchestration.ErrCSVConfiguration {
 				rev.Reasons = []string{orchestration.ErrCSVConfiguration.Error()}
 			}

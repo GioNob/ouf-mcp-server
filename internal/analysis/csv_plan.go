@@ -119,6 +119,7 @@ type CSVRevision struct {
 	ChallengeRenewable                                bool
 	Started, Due                                      time.Time
 	Attempts                                          int
+	AdmissionWaits                                    int       `json:",omitempty"` // Included in Attempts for the proposal fence, excluded from the retry budget.
 	ConsecutiveFailures                               int       `json:",omitempty"`
 	ServiceWait                                       bool      `json:",omitempty"` // Held up by a service: only the mandate ends the work.
 	OwnerWait                                         bool      `json:",omitempty"` // The owner declares the wait, see csv_settle.go.
@@ -159,7 +160,7 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 	// A confirmed resume restores the stopped state and nothing else.
 	if key := r.RecoveryKey(); key != "" && len(next.Recoveries) == len(r.Recoveries)+1 {
 		session := next.Recoveries[len(r.Recoveries)]
-		return session.DecisionRef == key && session.PriorAttempts == r.Attempts && Digest(r.resumed(session)) == Digest(next)
+		return session.DecisionRef == key && session.PriorAttempts == r.chargedAttempts() && Digest(r.resumed(session)) == Digest(next)
 	}
 	// A proven refusal consumes no owner revision. Rebinding its version
 	// must leave the refused command and its entire checkpoint intact.
@@ -168,8 +169,27 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 		return Digest(r) == Digest(next)
 	}
 	progress := r.transition(next.State)
+	if next.AdmissionWaits != r.AdmissionWaits {
+		if r.Delivery == "" || next.AdmissionWaits != r.AdmissionWaits+1 || next.Attempts != r.Attempts+1 ||
+			next.ConsecutiveFailures != r.ConsecutiveFailures || next.ServiceWait != r.ServiceWait ||
+			next.EarlierUnknown != r.EarlierUnknown || next.Due.IsZero() && next.State != "HELD" {
+			return false
+		}
+		// Only a closed window on an open reservation can return its unused
+		// slot. Never release an earlier dispatch whose outcome is unknown.
+		if next.Delivery != r.Delivery {
+			if r.State != CSVUncertain || !r.DispatchOpen || r.EarlierUnknown || next.DispatchOpen ||
+				next.Delivery != DeliveryPrepared || r.Dispatches < 1 || next.Dispatches != r.Dispatches-1 {
+				return false
+			}
+		} else if next.Dispatches != r.Dispatches || next.DispatchOpen != r.DispatchOpen || next.State != r.State && next.State != "HELD" {
+			return false
+		}
+	} else if r.Delivery != "" && (next.Dispatches < r.Dispatches || next.Dispatches > r.Dispatches+1) {
+		return false
+	}
 	if r.Delivery != "" {
-		if next.Serial != r.Serial+1 || !next.Started.Equal(r.Started) || next.Dispatches < r.Dispatches || next.Dispatches > r.Dispatches+1 || next.Attempts < r.Attempts || next.Attempts > r.Attempts+1 || len(next.Verified) < len(r.Verified) || !slices.Equal(next.Verified[:len(r.Verified)], r.Verified) {
+		if next.Serial != r.Serial+1 || !next.Started.Equal(r.Started) || next.Attempts < r.Attempts || next.Attempts > r.Attempts+1 || len(next.Verified) < len(r.Verified) || !slices.Equal(next.Verified[:len(r.Verified)], r.Verified) {
 			return false
 		}
 		// The verification phase can advance only after an owner receipt.
@@ -201,7 +221,7 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 			// same slot without consuming a second transport attempt.
 			sameSlot := r.DispatchOpen && next.DispatchOpen && r.State == CSVUncertain && next.Dispatches == r.Dispatches && next.EarlierUnknown == r.EarlierUnknown && !next.Due.IsZero()
 			progress = sameSlot || len(next.Verified) > len(r.Verified) || next.Dispatches == r.Dispatches+1
-			// A full admission window before the first dispatch moves only the clock.
+			// Also accept a clock-only checkpoint written before AdmissionWaits.
 			progress = progress || r.State == CSVPrepared && next.Attempts == r.Attempts && next.Due.After(r.Due)
 			progress = progress || r.looksAgain(next)
 		}

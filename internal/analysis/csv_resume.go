@@ -73,6 +73,6 @@ func (c Coordinator) resumeCSV(ctx context.Context, i orchestration.Identity, su
 	}
 	now := time.Now().UTC()
 	end := minTime(now.Add(batchBudget), time.UnixMilli(d.Start.Mandate.BoundView().ExpiresAtMs))
-	next := r.resumed(CSVTermRecovery{Intent: intent, Actor: i.PrincipalID, Reason: r.Reasons[0], DecisionRef: cmd.CommandKey, PriorAttempts: r.Attempts, Limit: MaxRetryAttempts, Started: now, Deadline: end})
+	next := r.resumed(CSVTermRecovery{Intent: intent, Actor: i.PrincipalID, Reason: r.Reasons[0], DecisionRef: cmd.CommandKey, PriorAttempts: r.chargedAttempts(), Limit: MaxRetryAttempts, Started: now, Deadline: end})
 	return next, store.SaveCSV(ctx, IdentityScope(i), sum, d, &r, next)
 }
