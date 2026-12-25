@@ -369,7 +369,7 @@ func (c Coordinator) readRow(ctx context.Context, i orchestration.Identity, star
 	}
 	if reply.ReviewURL != "" || !reply.ReviewExpiresAt.IsZero() {
 		u, err := url.Parse(reply.ReviewURL)
-		if m.Result.Status != "VERIFICATO_SU_SCHEMA" || err != nil || u.User != nil || u.Fragment != "" || u.Scheme != "https" || u.Scheme+"://"+u.Host != p.ReviewOrigin || !time.Now().Before(reply.ReviewExpiresAt) {
+		if m.Result.Status != "VERIFICATO_SU_SCHEMA" || err != nil || u.Fragment != "" || !AtReviewOrigin(p.ReviewOrigin, reply.ReviewURL) || !time.Now().Before(reply.ReviewExpiresAt) {
 			return nil, p, ErrProfile
 		}
 		m.ReviewURL, m.ReviewExpires = reply.ReviewURL, reply.ReviewExpiresAt

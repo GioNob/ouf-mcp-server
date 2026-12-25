@@ -121,7 +121,7 @@ func (p *RowProgress) readSummaries(body []byte, reply rowReadReply) error {
 			"human":    csvObject{"decisionKind": "APPROVE_OR_REJECT", "reviewUrl": reply.ReviewURL, "expiresAt": expiry},
 			"deadline": expiry, "tool": "ouf.wait", "arguments": csvObject{"view": "OPEN", "practiceRef": p.PracticeRef}}
 		u, err := url.Parse(reply.ReviewURL)
-		if err != nil || u.Scheme != "https" || u.Scheme+"://"+u.Host != p.ReviewOrigin || u.User != nil || u.Fragment != "" || !time.Now().Before(reply.ReviewExpiresAt) {
+		if err != nil || !AtReviewOrigin(p.ReviewOrigin, reply.ReviewURL) || u.Fragment != "" || !time.Now().Before(reply.ReviewExpiresAt) {
 			return ErrProfile
 		}
 	default:

@@ -98,11 +98,14 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 		if e.Valid == nil || !e.Valid(tool, args) {
 			return next
 		}
-		const message = "La verifica dei termini è in attesa. Aggiorna la scheda nella THS quando il registro risponde."
+		message, fault := "Aggiorna la scheda nella THS quando il registro risponde.", reviewLinkFault(state.Link)
+		if fault != "" {
+			message = fault
+		}
 		card := maps.Clone(obs)
 		var wait Object
 		end, err := time.Parse(time.RFC3339Nano, fmt.Sprint(obs["expiresAt"]))
-		if err == nil && e.clock().Before(end) && e.Issue != nil && ownReviewURL(state.Link) {
+		if err == nil && e.clock().Before(end) && e.Issue != nil && state.Link != "" && fault == "" {
 			card["reviewUrl"] = state.Link
 			wait = e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: "DEPENDENCY_RECHECK", Decision: "RECHECK", Actor: "HUMAN_THS", Tool: tool}, args, card)
 		} else {
@@ -111,7 +114,7 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 			wait = e.ownerPoll(CSVProgress, tool, args, card, []string{"ACTIVE", "REVOKED", "SUPERSEDED"})
 		}
 		if wait["action"] != "BLOCKED" {
-			setWaitMessage(wait, need(message))
+			setWaitMessage(wait, need("La verifica dei termini è in attesa. "+message))
 		}
 		return wait
 	}

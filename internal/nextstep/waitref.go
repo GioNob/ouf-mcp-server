@@ -169,18 +169,27 @@ func validReviewURL(link string) bool {
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
 }
 
-// ownReviewURL accepts only a card at the address of our own THS, taken from
-// the configuration of this installation. An owner could send any other site.
-func ownReviewURL(link string) bool {
-	origin := analysis.TableReviewOrigin()
-	u, err := url.Parse(link)
-	return err == nil && origin != "" && validReviewURL(link) && u.Scheme+"://"+u.Host == origin
+// reviewLinkFault tells why the link of a card cannot be shown, or nothing. A
+// card is shown only at the address of our own THS, taken from the
+// configuration of this installation: an owner could send any other site.
+func reviewLinkFault(link string) string {
+	const remedy = " Avvisa chi gestisce l’installazione: ricontrollo da solo."
+	switch origin := analysis.TableReviewOrigin(); {
+	case link == "":
+		return ""
+	case origin == "":
+		return "In questa installazione l’indirizzo della THS manca o non è valido, quindi non mostro la scheda." + remedy
+	case !analysis.AtReviewOrigin(origin, link):
+		return "L’indirizzo della scheda non è quello della nostra THS, quindi non lo mostro." + remedy
+	}
+	return ""
 }
 
 // publishedDataLink accepts only the page of this practice on our THS.
 func publishedDataLink(practice, link string) bool {
-	origin := analysis.TableReviewOrigin()
-	return origin != "" && analysis.CanonicalUUID(practice) && validReviewURL(link) && link == origin+"/trusted-human/published-data/?practice="+practice
+	u, err := url.Parse(link)
+	return err == nil && analysis.CanonicalUUID(practice) && analysis.AtReviewOrigin(analysis.TableReviewOrigin(), link) &&
+		!strings.Contains(link, "#") && u.RequestURI() == "/trusted-human/published-data/?practice="+practice
 }
 
 // DONE has no dedicated data link. Keep the entire owner URL or omit it.
