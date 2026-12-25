@@ -123,10 +123,22 @@ func NewRecoveryWithTokenSource(endpoint string, source TokenSource) (*RecoveryC
 	return &RecoveryClient{u, sharedClient(), source}, nil
 }
 func recoveryTransport(err error) error {
-	if err != nil && !transientTransport(err) {
+	// A worker that is stopping leaves the attempt to the next cycle.
+	if err != nil && !errors.Is(err, context.Canceled) && !orchestration.TransientTransport(err) {
 		return orchestration.ErrTransportPermanent
 	}
 	return err
+}
+
+// readAnswer separates an answer damaged on its way, which can be asked for
+// again, from a readable one of the wrong shape.
+func readAnswer(body io.Reader, out any) error {
+	err := json.NewDecoder(io.LimitReader(body, 64<<10)).Decode(out)
+	var shape *json.UnmarshalTypeError
+	if err == nil || errors.As(err, &shape) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", orchestration.ErrAnswerUnreadable, err)
 }
 
 func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuery) (recovery.OwnerEvidence, error) {
@@ -166,7 +178,7 @@ func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuer
 		return recovery.OwnerEvidence{}, errors.New("owner recovery query rejected")
 	}
 	var out recovery.OwnerEvidence
-	e = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&out)
+	e = readAnswer(res.Body, &out)
 	return out, recoveryTransport(e)
 }
 

@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -150,19 +149,9 @@ func (c *BatchMandateClient) post(ctx context.Context, action string, input any,
 	return out, binding, nil
 }
 
-func transientTransport(err error) bool {
-	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
-		errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.EPIPE)
-}
-
 func batchNetworkFailure(err error) (orchestration.GatewayResponse, string, error) {
 	// A local cancellation is no evidence of a permanent transport fault.
-	temporary := transientTransport(err)
-	if manifest.CodelistEnabled() {
-		temporary = orchestration.ExchangeTransient(0, err)
-	}
-	if temporary || errors.Is(err, context.Canceled) {
+	if orchestration.TransientTransport(err) || errors.Is(err, context.Canceled) {
 		p := &orchestration.Problem{Status: 503, Code: "MCP_BATCH_GATEWAY_INTERRUPTED"}
 		return orchestration.GatewayResponse{Status: p.Status, Problem: p}, "", nil
 	}
