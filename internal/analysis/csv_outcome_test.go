@@ -34,8 +34,8 @@ func TestCSVOutcomeOfTheOwner(t *testing.T) {
 		"bad names": {csvObject{"unreadable": 2, "unreadableColumns": []any{csvObject{"name": "PRIVATE\nx", "count": 1}, csvObject{"name": "", "count": 1}, csvObject{"name": "PRIVATE", "count": 3}, csvObject{"name": "ok", "count": 1}}},
 			&CSVOutcome{Unreadable: 2, Columns: []CSVUnreadable{{"ok", 1}}}},
 		"names without cells": {csvObject{"unreadable": 0, "unreadableColumns": []any{csvObject{"name": "PRIVATE", "count": 1}}}, nil},
-		"partly bad":  {csvObject{"excluded": "PRIVATE", "unreadable": 2, "pendingSummary": "PRIVATE"}, &CSVOutcome{Unreadable: 2}},
-		"no counts":   {csvObject{"excluded": -1, "unreadable": 1.5, "pendingSummary": csvObject{"codes": 1e12}}, nil},
+		"partly bad":          {csvObject{"excluded": "PRIVATE", "unreadable": 2, "pendingSummary": "PRIVATE"}, &CSVOutcome{Unreadable: 2}},
+		"no counts":           {csvObject{"excluded": -1, "unreadable": 1.5, "pendingSummary": csvObject{"codes": 1e12}}, nil},
 	} {
 		body := csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "profileHash": p.ProfileHash, "revision": built.Revision, "basisHash": built.BasisHash, "receiptRef": built.Receipt, "next": csvObject{"contract": "ouf.next-step.v1", "action": "DONE"},
 			"version": built.OwnerVersion + 1, "lockVersion": built.OwnerVersion + 1, "state": "VISIBLE", "publicationRef": uuid.NewString() + ":1:sha256:" + strings.Repeat("a", 64), "canonicalType": "MOD"}

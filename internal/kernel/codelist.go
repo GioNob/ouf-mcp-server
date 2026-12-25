@@ -700,7 +700,7 @@ var chatRuleCodes = map[string]struct{}{
 	"SEM_REVIEW_BATCH_NOT_FOUND":                           {},
 	"SEM_REVIEW_BATCH_STALE_CARD":                          {},
 	"SEM_TERM_NOT_IN_RELEASE":                              {},
-	"SIZE_INVALID":                                {},
+	"SIZE_INVALID":                                         {},
 	"SOURCE_API_CADENCE_REQUIRED":                          {},
 	"SOURCE_API_COLLECTION_SELECTION_REQUIRED":             {},
 	"SOURCE_API_ENDPOINT_REQUIRED":                         {},
