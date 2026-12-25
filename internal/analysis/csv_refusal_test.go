@@ -31,8 +31,8 @@ func refuse(t *testing.T, b *columnBridge, codes ...string) {
 }
 
 // Semantic says why a proposal cannot be used. The same reason reaches the
-// chat after the first search, and one more round is enough to look for a
-// different property. Before, the chat searched three times without knowing.
+// chat after the first search. The next rounds look for a different property
+// and keep the reason if they find none.
 func TestRefusedProposalKeepsItsReason(t *testing.T) {
 	const cause = "«Proposta» usa un tipo di dato che OUF non sa ancora verificare"
 	store, search, asked, b := refusalRun(t, 4, func(title string) bool { return title == "c3" })
@@ -50,15 +50,21 @@ func TestRefusedProposalKeepsItsReason(t *testing.T) {
 	if n < 0 || list[n].Refusal != cause {
 		t.Fatal("the chat is not told", list)
 	}
-	// Other words find nothing. The known cause remains, without a third round.
-	*asked = nil
-	answerWords(t, store, map[int]string{3: "capienza"})
-	search()
-	if len(*asked) != 1 {
-		t.Fatal(*asked)
+	// Other words find nothing. The known cause remains in both rounds.
+	for _, words := range []string{"capienza", "capacity"} {
+		list = store.draft.OtherWords(store.items, time.Now())
+		if !slices.ContainsFunc(list, func(c CSVColumnRef) bool { return c.Ordinal == 3 && c.Refusal == cause }) {
+			t.Fatal("no round for", words, list)
+		}
+		*asked = nil
+		answerWords(t, store, map[int]string{3: words})
+		search()
+		if len(*asked) != 1 {
+			t.Fatal(*asked)
+		}
 	}
 	if list = store.draft.OtherWords(store.items, time.Now()); slices.ContainsFunc(list, func(c CSVColumnRef) bool { return c.Ordinal == 3 }) {
-		t.Fatal("a third search for a known cause", list)
+		t.Fatal("the rounds never end", list)
 	}
 	if v = store.items[3].Disposition; v.ReasonCode != "DATATYPE_RANGE_UNSUPPORTED" || v.Reason != cause {
 		t.Fatal("the reason is lost after other words", v)
@@ -85,6 +91,78 @@ func TestOtherWordsAfterARefusal(t *testing.T) {
 	}
 }
 
+// The chat and the card give one explanation, whatever Semantic answers. An
+// unknown code gets no invented reason.
+func TestChatAndCardGiveTheSameCause(t *testing.T) {
+	const unknown = "«Proposta» non ha superato la verifica"
+	texts := map[string]string{
+		"CODELIST_UNAVAILABLE":       "«Proposta» richiede un vocabolario che ora non è disponibile",
+		"OBJECT_RESOLUTION_REQUIRED": "«Proposta» richiede un vocabolario che ora non è disponibile",
+	}
+	for _, code := range []string{"CODELIST_UNAVAILABLE", "OBJECT_RESOLUTION_REQUIRED", "DATATYPE_RANGE_UNSUPPORTED", "CSV_INT32_OUT_OF_RANGE", "TARGET_VALUES_INVALID",
+		"RANGE_TYPE_INCOMPATIBLE", "DOMAIN_NOT_ESTABLISHED", "VALUE_EVIDENCE_MISSING", "DOMAIN_MISMATCH", "CODELIST_RESOLUTION_REQUIRED", "CSV_READER_LIMIT", "PATH_STEP_UNRESOLVED",
+		"TRANSFORM_UNSUPPORTED", "UN_CODICE_NUOVO"} {
+		t.Run(code, func(t *testing.T) {
+			store, search, _, b := refusalRun(t, 4, func(title string) bool { return title == "c3" })
+			refuse(t, b, code)
+			search()
+			card := store.items[3].Disposition
+			_, cause := store.draft.RowClass.Pipeline.Outcome(3)
+			told := store.draft.Refusals(store.items)
+			words := store.draft.OtherWords(store.items, time.Now())
+			n := slices.IndexFunc(words, func(c CSVColumnRef) bool { return c.Ordinal == 3 })
+			if card.Kind != "OPEN" || card.Reason == "" || cause != card.Reason || len(told) != 1 || told[0].Refusal != card.Reason || n < 0 || words[n].Refusal != card.Reason {
+				t.Fatalf("card %q outcome %q chat %+v words %+v", card.Reason, cause, told, words)
+			}
+			want := texts[code]
+			if want == "" && card.ReasonCode == NoFitCandidate {
+				want = unknown
+			}
+			if want != "" && card.Reason != want {
+				t.Fatal(card.ReasonCode, card.Reason)
+			}
+		})
+	}
+	// An incomplete search is what the card tells. The chat adds no refusal.
+	store, search, _, b := refusalRun(t, 4, func(title string) bool { return title == "c3" })
+	refuse(t, b, "DATATYPE_RANGE_UNSUPPORTED")
+	search()
+	s := store.draft.RowClass.Pipeline.Columns[3]
+	s.Truncated = true
+	store.items[3].Disposition = s.disposition(store.items[3])
+	if v := store.items[3].Disposition; v.ReasonCode != CSVSearchIncomplete || len(store.draft.Refusals(store.items)) != 0 {
+		t.Fatal(v, store.draft.Refusals(store.items))
+	}
+}
+
+// The right property may come only with the second set of words. A refusal,
+// known or not, in the first search or in a round, takes no round away.
+func TestSecondRoundAfterARefusal(t *testing.T) {
+	for _, code := range []string{"DATATYPE_RANGE_UNSUPPORTED", "DOMAIN_NOT_ESTABLISHED", "CODELIST_UNAVAILABLE", "DOMAIN_MISMATCH"} {
+		for _, refused := range []string{"c3", "capienza"} {
+			t.Run(code+"/"+refused, func(t *testing.T) {
+				store, search, _, b := refusalRun(t, 4, func(title string) bool { return title == refused || title == "capacity" })
+				accepted := b.execute
+				refuse(t, b, code)
+				search()
+				for _, words := range []string{"capienza", "capacity"} {
+					if !slices.ContainsFunc(store.draft.OtherWords(store.items, time.Now()), func(c CSVColumnRef) bool { return c.Ordinal == 3 }) {
+						t.Fatal("no round for", words)
+					}
+					if words == "capacity" {
+						b.execute = accepted
+					}
+					answerWords(t, store, map[int]string{3: words})
+					search()
+				}
+				if v := store.items[3].Disposition; v.ReasonCode != CSVMeaningRequired || len(store.draft.Refusals(store.items)) != 0 {
+					t.Fatal(v)
+				}
+			})
+		}
+	}
+}
+
 func TestRefusalWords(t *testing.T) {
 	for _, c := range []struct {
 		codes      []string
@@ -92,8 +170,10 @@ func TestRefusalWords(t *testing.T) {
 	}{
 		{[]string{"DOMAIN_UNRESTRICTED", "TARGET_VALUES_INVALID"}, "TARGET_VALUES_INVALID", "«Data» non accetta alcuni valori della colonna"},
 		// A code without a text of its own is never shown to the person.
-		{[]string{"PATH_STEP_UNRESOLVED"}, NoFitCandidate, "«Data» non è compatibile con la colonna"},
-		{nil, NoFitCandidate, "«Data» non è compatibile con la colonna"},
+		{[]string{"PATH_STEP_UNRESOLVED"}, NoFitCandidate, "«Data» non ha superato la verifica"},
+		{nil, NoFitCandidate, "«Data» non ha superato la verifica"},
+		// The missing vocabulary explains the refusal better than the type.
+		{[]string{"RANGE_TYPE_INCOMPATIBLE", "CODELIST_UNAVAILABLE"}, "CODELIST_UNAVAILABLE", "«Data» richiede un vocabolario che ora non è disponibile"},
 	} {
 		if r := refusalOf("Data", TableAssessment{Verdict: "UNFIT", ReasonCodes: c.codes}); r.Code != c.code || r.Text() != c.text {
 			t.Error(c.codes, r.Code, r.Text())

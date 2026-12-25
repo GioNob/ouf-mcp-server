@@ -183,15 +183,13 @@ func (c Coordinator) refreshColumns(ctx context.Context, i orchestration.Identit
 	}
 	if sameCSVPin(pin, d.Start.CSV.Pin) {
 		// The catalog did not change: the receipt expired, or its owner could
-		// not confirm it. The same question would find the same receipt.
-		asked := false
+		// not confirm it. The same assessment would find the same receipt. A
+		// refused search has none, and is simply asked again: every further
+		// refusal lengthens the pause.
 		for _, s := range p.Columns {
 			if s.Stage != 8 && s.Batch != nil && s.Batch.Result != nil && s.Batch.Slot > 0 {
-				s.Batch.Revision, s.Batch.Slot, asked = d.Revision, 0, true
+				s.Batch.Revision, s.Batch.Slot = d.Revision, 0
 			}
-		}
-		if !asked {
-			return false, ErrUnavailable
 		}
 		p.Journal.CatalogChanged = false
 		return false, nil

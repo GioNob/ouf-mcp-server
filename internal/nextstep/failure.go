@@ -159,21 +159,18 @@ func Correction(code, tool string, problems Object) Object {
 		}
 		return strings.Join(list, ", ")
 	}
-	message := "La richiesta a " + tool + " non è nella forma ammessa."
+	parts := []messagePart{need("La richiesta a " + tool + " non è nella forma ammessa.")}
 	if names := text("missing"); names != "" {
-		message += " Manca: " + names + "."
+		parts = append(parts, extra("Manca: "+names+"."))
 	}
 	if names := text("invalid"); names != "" {
-		message += " Non valido: " + names + "."
+		parts = append(parts, extra("Non valido: "+names+"."))
 	}
 	if names := text("unexpected"); names != "" {
-		message += " Non ammesso: " + names + "."
+		parts = append(parts, extra("Non ammesso: "+names+"."))
 	}
-	message += " Correggi gli argomenti con le forme in allowedForms e ripeti la chiamata."
-	if len(message) > 400 {
-		message = "La richiesta a " + tool + " non è nella forma ammessa. Correggi gli argomenti con le forme in allowedForms e ripeti la chiamata."
-	}
-	return Block(code, tool, message)
+	parts = append(parts, need("Correggi gli argomenti con le forme in allowedForms e ripeti la chiamata."))
+	return Block(code, tool, fitMessage(messageMax, parts...))
 }
 
 func anySlice(v any) []any {

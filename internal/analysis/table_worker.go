@@ -310,7 +310,7 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			for _, col := range job.Columns {
 				col.State.Attempts--
 				col.State.ConsecutiveFailures = 0
-				results = append(results, TableWorkResult{Ordinal: col.Ordinal, State: col.State, Due: maxTime(observed, obs.Due), CheckCatalog: true})
+				results = append(results, TableWorkResult{Ordinal: col.Ordinal, State: col.State, Due: maxTime(observed, obs.Due), CheckCatalog: true, Refusal: &OwnerRefusal{Status: obs.Status, Code: obs.Code}})
 			}
 			return results, nil
 		}

@@ -18,16 +18,9 @@ import (
 // second for a broader concept or another language. Beyond that the agent
 // would only guess, and the person can still choose in the card.
 //
-// A refused proposal has a known cause, and a synonym would find it again. One
-// round looks for a different property, then the card tells the cause.
+// A refused proposal has the same rounds: the right property may come only with
+// the second. The chat tells the cause meanwhile.
 const otherWordsRounds = 2
-
-func (s csvColumnSearch) rounds() int {
-	if s.Refused != nil {
-		return 1
-	}
-	return otherWordsRounds
-}
 
 // OtherWordsWidth bounds the columns of one command. A wider table continues
 // with the remaining columns at the next step.
@@ -45,11 +38,11 @@ func (d TableDraft) OtherWords(items []TableReviewItem, now time.Time) []CSVColu
 	var out []CSVColumnRef
 	for _, item := range items {
 		s := p.Columns[item.Ordinal]
-		if s == nil || s.Stage != 8 || len(s.Fits) > 0 || s.Asked >= s.rounds() || item.Search.Reformulations >= s.rounds() ||
+		if s == nil || s.Stage != 8 || len(s.Fits) > 0 || s.Asked >= otherWordsRounds || item.Search.Reformulations >= otherWordsRounds ||
 			item.Disposition.Kind != "OPEN" || !d.Start.CSV.Searchable(item.Disposition) || item.Search.RemainingSearches(now) == 0 || !strings.ContainsFunc(item.Name, unicode.IsLetter) {
 			continue
 		}
-		out = append(out, CSVColumnRef{Ordinal: item.Ordinal, Name: item.Name, Refusal: s.refusal()})
+		out = append(out, CSVColumnRef{Ordinal: item.Ordinal, Name: item.Name, Refusal: s.refusal(item.Disposition)})
 	}
 	slices.SortStableFunc(out, func(a, b CSVColumnRef) int { return p.Columns[a.Ordinal].Asked - p.Columns[b.Ordinal].Asked })
 	return out

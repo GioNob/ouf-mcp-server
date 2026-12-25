@@ -213,7 +213,7 @@ func (s *Store) FinishTableWork(ctx context.Context, job analysis.TableWork, res
 			}
 		}
 		r := results[0]
-		check := analysis.CSVCatalogCheck{Ordinal: r.Ordinal, Started: r.State.Started, Attempts: r.State.Attempts}
+		check := analysis.CSVCatalogCheck{Ordinal: r.Ordinal, Started: r.State.Started, Attempts: r.State.Attempts, Refusal: r.Refusal}
 		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set reason_code=$2,revision=revision+1,
  row_work=jsonb_set(row_work,'{catalogCheck}',$3::jsonb),due_at=$4,
  fence=null,lease_until=null,arguments_hash=null,current_ordinals=null where analysis_id=$1`, id, analysis.CSVCheckCatalog, check, r.Due)

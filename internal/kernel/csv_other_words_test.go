@@ -209,11 +209,16 @@ func TestCSVRefusedProposalIsExplained(t *testing.T) {
 	_, _, read, store := wordingFixture(t, []string{"codice", "data_apertura", "altra"}, 0, 2)
 	s := store.draft.RowClass.Pipeline.Columns[1]
 	s.Refused = &analysis.ColumnRefusal{Label: "Data di apertura", Code: "DATATYPE_RANGE_UNSUPPORTED"}
+	store.items[1].Disposition.Reason = s.Refused.Text()
 	next := read()
-	if msg := next["userMessage"].(string); next["reasonCode"] != nextstep.CSVOtherWords || msg != cause+" Cerco una volta con altre parole, poi preparo la scheda. Non devi fare nulla." {
+	if msg := next["userMessage"].(string); next["reasonCode"] != nextstep.CSVOtherWords || msg != cause+" Cerco ancora con altre parole, poi preparo la scheda. Non devi fare nulla." {
 		t.Fatal(next["reasonCode"], msg)
 	}
 	s.Asked = 1
+	if next = read(); next["reasonCode"] != nextstep.CSVOtherWords {
+		t.Fatal("no second round", next["reasonCode"])
+	}
+	s.Asked = 2
 	next = read()
 	if msg := next["userMessage"].(string); next["reasonCode"] != "CSV_PLAN_REQUIRED" || msg != cause+" Preparo la scheda: lì decidi tu che cosa farne." {
 		t.Fatal(next["reasonCode"], msg)
@@ -224,8 +229,9 @@ func TestCSVRefusedProposalIsExplained(t *testing.T) {
 		names[n] = strings.Repeat("colonna", 5) + fmt.Sprint(n)
 	}
 	_, _, read, store = wordingFixture(t, names)
-	for _, s := range store.draft.RowClass.Pipeline.Columns {
+	for n, s := range store.draft.RowClass.Pipeline.Columns {
 		s.Refused = &analysis.ColumnRefusal{Label: string([]rune(long)[:80]), Code: "RANGE_TYPE_INCOMPATIBLE"}
+		store.items[n].Disposition.Reason = s.Refused.Text()
 	}
 	if msg := read()["userMessage"].(string); utf8.RuneCountInString(msg) > 400 || !strings.Contains(msg, "altre 59 colonne") {
 		t.Fatal(utf8.RuneCountInString(msg), msg)

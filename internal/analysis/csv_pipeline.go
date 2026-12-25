@@ -181,7 +181,7 @@ func (s *csvColumnSearch) addFit(c TableCandidate, label string, path []csvCatal
 		return
 	}
 	if c.Codelist != nil && (!c.requiresCodelist() || !c.Codelist.Hypothesis() || !c.Codelist.Automatic && (c.Codelist.Truncated || len(c.Codelist.Schemes) != 1)) {
-		s.Cause = vocabularyUnavailable
+		s.refuseVocabulary(label)
 		return
 	}
 	if label == "" || strings.HasPrefix(label, absentLabel) {

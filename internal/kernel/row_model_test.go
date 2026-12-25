@@ -50,7 +50,7 @@ func (s *rowFixtureStore) Reserve(ctx context.Context, in orchestration.Admissio
 }
 
 func (s *rowFixtureStore) SettleSourceAPIDispatch(ctx context.Context, i orchestration.Identity, key, previous string, outcome orchestration.AttemptOutcome) error {
-	if key != previous || !outcome.Success {
+	if key != previous || !outcome.Success && outcome.Code != "REJECTED" {
 		return analysis.ErrConflict
 	}
 	for id, k := range s.attempts {
@@ -132,6 +132,7 @@ type rowOwner struct {
 	lostOperation   string
 	reconciles      int
 	refuseSource    bool
+	refuseProposal  bool
 	mandateTestIssuer
 	model                      json.RawMessage
 	view                       analysis.BatchMandateView
@@ -195,6 +196,8 @@ func (o *rowOwner) Execute(_ context.Context, r orchestration.GatewayRequest, _ 
 		switch o.reconcileStatus {
 		case "SUCCEEDED":
 			reply["practiceRef"], reply["version"], reply["state"] = o.practice, o.version, doc.Result.Status
+		case "REJECTED":
+			reply["code"] = "ROW_STALE_VERSION"
 		case "CONFLICT":
 			return orchestration.GatewayResponse{Status: 409, Problem: &orchestration.Problem{Status: 409, Code: "IDEMPOTENCY_KEY_REUSE"}}, nil
 		}
@@ -227,6 +230,10 @@ func (o *rowOwner) Execute(_ context.Context, r orchestration.GatewayRequest, _ 
 		}
 		if args.ReadingHash != want {
 			panic("wrong reading")
+		}
+		if o.refuseProposal {
+			o.lostOperation = "PROPOSE"
+			return orchestration.GatewayResponse{Status: 409, Problem: &orchestration.Problem{Status: 409, Code: "ROW_STALE_VERSION"}}, nil
 		}
 		o.proposals++
 		o.version++
@@ -484,7 +491,8 @@ func runRowStations(t *testing.T, v2, direct bool) {
 		}
 		s = session()
 	}
-	call(plan, start, true)
+	// A lost answer is a wait with v2: the next read asks for the receipt.
+	call(plan, start, !v2)
 	s = session()
 	if v2 {
 		if owner.projects != 1 || store.start.Row.Mutation == nil {
@@ -505,7 +513,10 @@ func runRowStations(t *testing.T, v2, direct bool) {
 		installRowUnit(t, doc.Tenant, ref)
 		for _, status := range []string{"UNKNOWN", "PENDING", "CONFLICT"} {
 			owner.reconcileStatus = status
-			r := call(plan, start, true)
+			r := call(plan, start, status == "CONFLICT")
+			if status != "CONFLICT" && r["next"].(nextstep.Object)["action"] != "POLL" {
+				t.Fatal("no automatic resumption", r)
+			}
 			if status == "CONFLICT" && r["code"] != "IDEMPOTENCY_KEY_REUSE" {
 				t.Fatal(r)
 			}
@@ -695,15 +706,30 @@ func runRowStations(t *testing.T, v2, direct bool) {
 			args["readingHash"] = data["alternativeHash"]
 			if !v2 {
 				store.failCheckpoint = "proposal"
+			} else {
+				// The owner refuses a proposal. The person reads why, the
+				// practice stays readable and another proposal can follow.
+				owner.refuseProposal = true
+				refused := maps.Clone(args)
+				refused["commandKey"] = uuid.NewString()
+				call(decide, refused, true)
+				owner.refuseProposal, owner.reconcileStatus = false, "REJECTED"
+				told := call(read, resume, true)
+				if told["code"] != "ROW_STALE_VERSION" || store.start.Row.Mutation != nil || store.start.Row.Proposal.Key != "" {
+					t.Fatal("refusal", told)
+				}
+				if again := follow(told); again["basisHash"] != b["basisHash"] || owner.proposals != 0 {
+					t.Fatal("practice unreadable after a refusal", again)
+				}
 			}
-			call(decide, args, true)
+			call(decide, args, !v2)
 			if store.start.Row.Current.Station != "PROPOSE" || store.start.Row.Proposal.Key != args["commandKey"] {
 				t.Fatal("lost proposal fence")
 			}
 			s = session()
 			if v2 {
 				owner.reconcileStatus = "PENDING"
-				call(read, resume, true)
+				call(read, resume, false)
 				conflict := maps.Clone(args)
 				conflict["reason"] = "changed"
 				if call(decide, conflict, true)["code"] != "IDEMPOTENCY_KEY_REUSE" {

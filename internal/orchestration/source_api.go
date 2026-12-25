@@ -39,6 +39,7 @@ type SourceAPIIntent struct {
 	Generation         int
 	HasAttempt         bool
 	Recoverable        bool
+	Refused            bool // The owner answered this generation with a definitive refusal.
 }
 
 var ErrSourceAPIBudget = errors.New("source API command recovery budget exhausted")
@@ -58,7 +59,7 @@ func sourceAPIReceiptUncertain(response GatewayResponse) bool {
 	if response.Problem != nil && response.Problem.exchange && response.Status != 429 && SourceAPITransient(response.Problem) {
 		return true
 	}
-	if response.Status < 500 && response.Status != 429 {
+	if !ExchangeTransient(response.Status, nil) {
 		return false
 	}
 	if response.Problem == nil {
@@ -118,7 +119,7 @@ func SourceAPITransient(p *Problem) bool {
 	case "SOURCE_UNAVAILABLE", "ONB_API_SOURCE_UNAVAILABLE", "SOURCE_RATE_LIMITED":
 		return p.Status == 429 || p.Status == 503
 	}
-	return !typedSourceAPIProblem(p.Code) && (p.Status == 429 || p.Status == 502 || p.Status == 503 || p.Status == 504)
+	return !typedSourceAPIProblem(p.Code) && ExchangeTransient(p.Status, nil)
 }
 
 func IsSourceAPIRead(capability string) bool {
@@ -201,10 +202,7 @@ func (b *SourceAPIReadBudget) Schedule(now time.Time, timeout time.Duration, p *
 			delay = max(delay, n)
 		} else if at, err := http.ParseTime(p.RetryAfter); err == nil {
 			delay = max(delay, int((at.Sub(now)+time.Second-1)/time.Second))
-		} else {
-			b.Exhausted = true
-			return
-		}
+		} // A malformed delay says nothing: keep our own pace.
 	}
 	if delay > 86400 {
 		b.Exhausted = true

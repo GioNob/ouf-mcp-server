@@ -52,6 +52,17 @@ func (s csvSource) rowKeyFault(groups []CSVGroup, key []string) rowKeyFault {
 	return 0
 }
 
+// localKeyOpen tells whether a part of the key can still become local. The trim
+// can then make a unique column repeat, so the counts do not prove that the
+// other parts are useless: the person hears the offer and Semantic decides.
+func (b CSVBinding) localKeyOpen(r CSVReading, items []TableReviewItem) bool {
+	if !b.allowsLocal() {
+		return false
+	}
+	_, open := r.withLocalKeys(&b, items)
+	return open
+}
+
 // rowKeyError reports a refuted key when the plan arrives, before any search
 // or review. A local key is private and keeps its own diagnosis.
 func (d TableDraft) rowKeyError(items []TableReviewItem, r CSVReading, prev *CSVRevision) *CSVKeyPropertyError {

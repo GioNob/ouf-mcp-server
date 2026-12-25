@@ -53,7 +53,7 @@ func (e Engine) otherWords(d analysis.TableDraft, plan Object) Object {
 	msg = "Non ho ancora trovato proposte per " + csvColumnNames(names, 3) + ". Riprovo con altre parole, poi preparo la scheda. Non devi fare nulla."
 	if refusedColumns(columns) != "" {
 		cause := refusedColumns(d.RefusedColumns) // A narrow page lists fewer columns.
-		msg = cause + " Cerco una volta con altre parole, poi preparo la scheda. Non devi fare nulla."
+		msg = cause + " Cerco ancora con altre parole, poi preparo la scheda. Non devi fare nulla."
 	}
 	return draftDecision(CSVOtherWords, msg, []Object{words, plan})
 }

@@ -169,10 +169,27 @@ func validReviewURL(link string) bool {
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
 }
 
+// reviewLinkFault tells why the link of a card cannot be shown, or nothing. A
+// card is shown only at the address of our own THS, taken from the
+// configuration of this installation: an owner could send any other site.
+func reviewLinkFault(link string) string {
+	const remedy = " Avvisa chi gestisce l’installazione: ricontrollo da solo."
+	switch origin := analysis.TableReviewOrigin(); {
+	case link == "":
+		return ""
+	case origin == "":
+		return "In questa installazione l’indirizzo della THS manca o non è valido, quindi non mostro la scheda." + remedy
+	case !analysis.AtReviewOrigin(origin, link):
+		return "L’indirizzo della scheda non è quello della nostra THS, quindi non lo mostro." + remedy
+	}
+	return ""
+}
+
 // publishedDataLink accepts only the page of this practice on our THS.
 func publishedDataLink(practice, link string) bool {
-	origin := analysis.TableReviewOrigin()
-	return origin != "" && analysis.CanonicalUUID(practice) && validReviewURL(link) && link == origin+"/trusted-human/published-data/?practice="+practice
+	u, err := url.Parse(link)
+	return err == nil && analysis.CanonicalUUID(practice) && analysis.AtReviewOrigin(analysis.TableReviewOrigin(), link) &&
+		!strings.Contains(link, "#") && u.RequestURI() == "/trusted-human/published-data/?practice="+practice
 }
 
 // DONE has no dedicated data link. Keep the entire owner URL or omit it.
@@ -561,24 +578,25 @@ func (r WaitRef) Next(token string) Object {
 	if r.Reason == "HUMAN_ACTIVATION_REQUIRED" {
 		s["userMessage"] = "Apri la revisione della fonte nella THS e conferma l’attivazione. La chat attenderà il nuovo stato."
 	}
-	setWaitMessage(s, s["userMessage"].(string))
+	setWaitMessage(s, need(s["userMessage"].(string)))
 	return s
 }
 
-func setWaitMessage(s Object, message string) {
-	s["userMessage"] = message
+func setWaitMessage(s Object, parts ...messagePart) {
+	s["userMessage"] = fitMessage(messageMax, parts...)
 	if s["action"] != "WAIT_FOR_HUMAN" {
 		return
 	}
 	human, _ := s["human"].(Object)
 	link, _ := human["reviewUrl"].(string)
 	// A chat that only relays this message and then waits must still show the link.
-	// The contract allows 400 characters; a longer link stays in human.reviewUrl.
-	if shown := message + "\nLink: " + link; link != "" && utf8.RuneCountInString(shown) <= 400 {
-		s["userMessage"] = shown
-	} else if link != "" && utf8.RuneCountInString(link) <= 400 {
+	// A link that does not fit stays in human.reviewUrl.
+	shown := "\nLink: " + link
+	if message, ok := fitWhole(messageMax-runes(shown), parts...); link != "" && ok {
+		s["userMessage"] = message + shown
+	} else if link != "" && runes(link) <= messageMax {
 		s["userMessage"] = link
-		if short := "Apri il link per continuare.\n" + link; utf8.RuneCountInString(short) <= 400 {
+		if short := "Apri il link per continuare.\n" + link; runes(short) <= messageMax {
 			s["userMessage"] = short
 		}
 	}

@@ -6,9 +6,16 @@ import "slices"
 // Semantic gives no reason that the person can use.
 const NoFitCandidate = "NO_FIT_CANDIDATE"
 
+const (
+	codelistUnavailable = "CODELIST_UNAVAILABLE"
+	vocabularyMissing   = "richiede un vocabolario che ora non è disponibile"
+)
+
 // The reasons that explain to a person why a proposal was refused, from the
 // most to the least useful. The text follows the name of the proposal.
 var refusalTexts = []struct{ code, text string }{
+	{codelistUnavailable, vocabularyMissing},
+	{"OBJECT_RESOLUTION_REQUIRED", vocabularyMissing},
 	{"DATATYPE_RANGE_UNSUPPORTED", "usa un tipo di dato che OUF non sa ancora verificare"},
 	{"CSV_INT32_OUT_OF_RANGE", "non accetta numeri grandi come quelli della colonna"},
 	{"TARGET_VALUES_INVALID", "non accetta alcuni valori della colonna"},
@@ -41,7 +48,7 @@ func refusalOf(label string, c TableAssessment) *ColumnRefusal {
 
 // Text tells the cause in words. The longest one fits in half a message.
 func (r ColumnRefusal) Text() string {
-	name, reason := "La proprietà trovata", "non è compatibile con la colonna"
+	name, reason := "La proprietà trovata", "non ha superato la verifica"
 	if r.Label != "" {
 		name = "«" + r.Label + "»"
 	}
@@ -53,11 +60,26 @@ func (r ColumnRefusal) Text() string {
 	return name + " " + reason
 }
 
-// refuse keeps the first refusal of a search: proposals come best first.
+// refuse keeps the first refusal of a search: proposals come best first. A
+// missing vocabulary comes before any other, because it can become available.
 func (s *csvColumnSearch) refuse(label string, c TableCandidate) {
-	if s.Refused == nil {
+	if s.Refused == nil || unavailableVocabulary(c) && !s.Refused.vocabulary() {
 		s.Refused = refusalOf(label, c.TableAssessment)
 	}
+}
+
+// refuseVocabulary is for a verified proposal whose vocabulary OUF cannot use.
+func (s *csvColumnSearch) refuseVocabulary(label string) {
+	s.Cause = vocabularyUnavailable
+	if s.Refused == nil || !s.Refused.vocabulary() {
+		s.Refused = &ColumnRefusal{Label: tablePrefix(label, 80), Code: codelistUnavailable}
+	}
+}
+
+func (r ColumnRefusal) vocabulary() bool {
+	return slices.ContainsFunc(refusalTexts, func(v struct{ code, text string }) bool {
+		return v.code == r.Code && v.text == vocabularyMissing
+	})
 }
 
 // missing is the outcome of a finished search without proposals. An
@@ -67,7 +89,7 @@ func (s *csvColumnSearch) missing() TableDisposition {
 	switch {
 	case s.Truncated:
 		v.ReasonCode = CSVSearchIncomplete
-	case s.Refused != nil && s.Cause != vocabularyUnavailable:
+	case s.Refused != nil:
 		v.ReasonCode, s.Cause = s.Refused.Code, s.Refused.Text()
 		v.Reason = s.Cause
 	}
@@ -83,16 +105,20 @@ func (d TableDraft) Refusals(items []TableReviewItem) []CSVColumnRef {
 	}
 	var out []CSVColumnRef
 	for _, item := range items {
-		if s := p.Columns[item.Ordinal]; s != nil && len(s.Fits) == 0 && s.Refused != nil && item.Disposition.Kind == "OPEN" {
-			out = append(out, CSVColumnRef{Ordinal: item.Ordinal, Name: item.Name, Refusal: s.refusal()})
+		if s := p.Columns[item.Ordinal]; s != nil {
+			if cause := s.refusal(item.Disposition); cause != "" {
+				out = append(out, CSVColumnRef{Ordinal: item.Ordinal, Name: item.Name, Refusal: cause})
+			}
 		}
 	}
 	return out
 }
 
-func (s csvColumnSearch) refusal() string {
-	if s.Refused == nil {
+// refusal is the cause for the chat. The disposition is what the card shows:
+// when it tells something else, the chat must not give another explanation.
+func (s csvColumnSearch) refusal(card TableDisposition) string {
+	if s.Refused == nil || len(s.Fits) > 0 || card.Kind != "OPEN" || card.Reason != s.Refused.Text() {
 		return ""
 	}
-	return s.Refused.Text()
+	return card.Reason
 }

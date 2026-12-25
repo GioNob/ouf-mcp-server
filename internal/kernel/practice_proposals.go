@@ -20,7 +20,8 @@ var practiceProposalFields = []string{"state", "allowedActions", "semanticId", "
 // practiceProposals lists the term proposals of a practice with their state
 // (voce 110). It is local to MCP: the owner of the practice is checked by the
 // link store, each state is an ordinary owner read by commandKey, and next
-// follows the decision policy of the first proposal that still needs a step.
+// follows the decision policy of the first proposal that still needs a step. A
+// closed one, such as a refusal, is told only when nothing else is under way.
 func (s *workflowServer) practiceProposals(ctx context.Context, c manifest.Capability, service *orchestration.Service, id string) *mcp.CallToolResult {
 	i, ok := ctx.Value(identityKey{}).(requestIdentity)
 	if !ok {
@@ -37,7 +38,7 @@ func (s *workflowServer) practiceProposals(ctx context.Context, c manifest.Capab
 	engine := s.engine(ctx)
 	policy := s.manifest.NextPolicies[c.NextPolicy]
 	items := make([]any, 0, len(keys))
-	var next, settled nextstep.Object
+	var next, closed, settled nextstep.Object
 	reads := 0
 	for _, key := range keys {
 		item := nextstep.Object{"commandKey": key}
@@ -64,11 +65,22 @@ func (s *workflowServer) practiceProposals(ctx context.Context, c manifest.Capab
 				item[field] = v
 			}
 		}
-		if owner["state"] != "ACTIVE" {
-			next = engine.Evaluate(c, policy, input, owner, false)
-		} else if settled == nil {
-			settled = engine.Evaluate(c, policy, input, owner, false)
+		step := engine.Evaluate(c, policy, input, owner, false)
+		switch owner["state"] {
+		case "ACTIVE":
+			if settled == nil {
+				settled = step
+			}
+		case "REJECTED", "EXPIRED", "VALIDATION_FAILED", "DEPRECATED", "RETIRED":
+			if closed == nil {
+				closed = step
+			}
+		default:
+			next = step
 		}
+	}
+	if next == nil {
+		next = closed
 	}
 	if next == nil {
 		next = settled

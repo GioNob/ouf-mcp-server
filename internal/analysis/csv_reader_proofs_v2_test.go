@@ -265,8 +265,8 @@ func largeFile446(t *testing.T, profile string) {
 		hash := "sha256:" + Digest("schema")
 		source := csvObject{"mode": "CSV", "sourceId": "s-1", "schemaVersion": "1", "schemaHash": hash,
 			"unitProfileRef": csvObject{"profileId": uuid.NewString(), "profileVersion": 1, "unitRef": "table:0", "schemaHash": hash},
-			"projection": csvObject{"encoding": "UTF-8", "delimiter": ",", "quote": "\"", "header": []string{"a"}, "columns": csvObject{"a": csvObject{"type": "string", "nullable": false}}},
-			"observed":   csvObject{"rowCount": rows, "columns": csvObject{"a": csvObject{"nullCount": 0, "distinctCount": rows}}}}
+			"projection":     csvObject{"encoding": "UTF-8", "delimiter": ",", "quote": "\"", "header": []string{"a"}, "columns": csvObject{"a": csvObject{"type": "string", "nullable": false}}},
+			"observed":       csvObject{"rowCount": rows, "columns": csvObject{"a": csvObject{"nullCount": 0, "distinctCount": rows}}}}
 		var document map[string]any
 		if err = json.Unmarshal(wire255(source), &document); err != nil {
 			t.Fatal(err)

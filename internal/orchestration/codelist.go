@@ -4,11 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"net"
 	"net/http"
 	"strconv"
-	"syscall"
 
 	"github.com/GioNob/ouf-mcp-server/internal/strictjson"
 )
@@ -24,11 +21,8 @@ func ExchangeTransient(status int, err error) bool {
 	if status != 0 {
 		return status == http.StatusRequestTimeout || status == http.StatusTooEarly || status == http.StatusTooManyRequests || status >= 500 && status < 600
 	}
-	var timeout net.Error
 	var unavailable *AuthorityUnavailable
-	return errors.Is(err, ErrPolicyUnavailable) || errors.As(err, &unavailable) || errors.Is(err, ErrIdempotencyOutcomeUnknown) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, &timeout) && timeout.Timeout() ||
-		errors.Is(err, syscall.EHOSTUNREACH) || errors.Is(err, syscall.ENETUNREACH) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.EPIPE)
+	return errors.Is(err, ErrPolicyUnavailable) || errors.As(err, &unavailable) || errors.Is(err, ErrIdempotencyOutcomeUnknown) || TransientTransport(err)
 }
 
 var ErrPolicyUnavailable = errors.New("authorization policy bundle unavailable")
@@ -83,6 +77,16 @@ func presentationRefusal(in Invocation, r GatewayResponse) GatewayResponse {
 	return r
 }
 
+// UsableDelay drops a Retry-After that says nothing: the local pause applies.
+func UsableDelay(delay string) string {
+	if seconds, err := strconv.ParseUint(delay, 10, 63); err != nil || seconds == 0 || seconds > uint64((1<<63-1)/1000000000) {
+		if _, dateErr := http.ParseTime(delay); dateErr != nil {
+			return ""
+		}
+	}
+	return delay
+}
+
 // D-174 normalizes only the private exchange. Owner prose and body clocks
 // cannot turn a temporary outage into a permanent rejection.
 func exchangeResponse(r GatewayResponse) GatewayResponse {
@@ -94,11 +98,7 @@ func exchangeResponse(r GatewayResponse) GatewayResponse {
 		if delay == "" && r.Problem != nil {
 			delay = r.Problem.RetryAfter
 		}
-		if seconds, err := strconv.ParseUint(delay, 10, 63); err != nil || seconds == 0 || seconds > uint64((1<<63-1)/1000000000) {
-			if _, dateErr := http.ParseTime(delay); dateErr != nil {
-				delay = ""
-			}
-		}
+		delay = UsableDelay(delay)
 		r.Body = nil
 		code := "SOURCE_UNAVAILABLE"
 		if r.CredentialWait {

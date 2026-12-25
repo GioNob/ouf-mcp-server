@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -28,7 +27,7 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 	defer func() {
 		if detail := j.RelationMessage(); detail != "" && next != nil {
 			msg, _ := next["userMessage"].(string)
-			next["userMessage"] = detail + " " + msg
+			next["userMessage"] = withPremise(detail, msg)
 		}
 	}()
 	const tool = "source.analysis.decide"
@@ -82,7 +81,12 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 		}
 	}
 	if code == "CSV_TERM_PROOF_REQUIRED" {
-		msg = "Manca una prova per " + j.Unproven + ". Chiarisci la classe del gruppo o il percorso del nodo. Correggi solo csvPlan e usa source.analysis.decide con rowAction PROPOSE, la revisione corrente e la nuova proposalKey della bozza."
+		// The end of a long identifier is the part that tells it apart.
+		unproven := []rune(j.Unproven)
+		if len(unproven) > 120 {
+			unproven = append([]rune("…"), unproven[len(unproven)-119:]...)
+		}
+		msg = "Manca una prova per " + string(unproven) + ". Chiarisci la classe del gruppo o il percorso del nodo. Correggi solo csvPlan e usa source.analysis.decide con rowAction PROPOSE, la revisione corrente e la nuova proposalKey della bozza."
 		if j.PlanOption != nil {
 			args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "commandKey": e.CSVPlanKey(d), "rowAction": "PROPOSE", "csvPlan": d.PlanOffer(*j.PlanOption)}
 			if e.Valid != nil && e.Valid(tool, args) {
@@ -128,13 +132,17 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 		return e.csvMissingProperties(d)
 	}
 	if !exhausted && code == analysis.CSVSearchIncomplete {
-		msg := "La ricerca ha trovato troppe possibilità per verificare tutte le definizioni. Chiedi che cosa descrive la colonna nella pratica."
+		msg := "La ricerca ha trovato troppe possibilità per verificare tutte le definizioni."
+		name := ""
 		for _, item := range d.Items {
-			if item.Ordinal == ordinal && item.RemainingAttempts > 0 {
-				return draftDecision(code, msg, []Object{e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, []int{ordinal})})
+			if item.Ordinal != ordinal {
+				continue
+			}
+			if name = item.Name; item.RemainingAttempts > 0 {
+				return draftDecision(code, msg+" Chiedi che cosa descrive la colonna nella pratica.", []Object{e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, []int{ordinal})})
 			}
 		}
-		return Object{"action": "WAIT_FOR_HUMAN", "reasonCode": code, "userMessage": msg}
+		return e.csvWaysOut(d, code, msg, ordinal, name)
 	}
 	if choices := j.CatalogChoices(); len(choices) > 0 {
 		return e.CSVCatalogChoicePage(d.AnalysisID, d.ReviewID, d.Revision, *j, choices, 0)
@@ -153,7 +161,7 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 		if item.Ordinal != ordinal {
 			continue
 		}
-		msg += fmt.Sprintf(" Colonna interessata “%s”.", item.Name)
+		msg += fmt.Sprintf(" Colonna interessata %s.", csvColumnNames([]string{item.Name}, 1))
 		if n := len(item.Disposition.Alternatives); linked && n > 3 {
 			msg += fmt.Sprintf(" Le proprietà adatte sono %d: qui ci sono le prime tre.", n)
 		}
@@ -176,11 +184,14 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 			}
 		}
 		if exhausted {
+			options = append(options, e.csvColumnWays(d, code, ordinal, item.Name)...)
 			if item.RemainingAttempts > 0 {
 				options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, []int{ordinal}))
 			}
-			options = append(options, e.csvExcludeOption(d.AnalysisID, d.ReviewID, d.Revision, code, ordinal))
-			return draftDecision(code, exhaustedSearchMessage(item.Name), options)
+			if len(options) < csvChoiceMax {
+				options = append(options, csvReread(d.AnalysisID, code, csvRereadChoices))
+			}
+			return draftDecision(code, exhaustedSearchMessage(*j, item.Name), e.draftClassSearch(d, options, code))
 		}
 		if code == analysis.CSVTermUnverifiable && item.RemainingAttempts > 0 {
 			options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, []int{ordinal}))
@@ -195,6 +206,9 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 			}
 		}
 	}
+	if exhausted {
+		return e.csvWaysOut(d, code, "", ordinal, "") // The draft has the column.
+	}
 	options = e.draftClassSearch(d, options, code)
 	if len(options) == 0 {
 		return ManualBlock(code, msg+" Verifica la chiave e correggi il piano CSV.", "AGENT")
@@ -202,8 +216,13 @@ func (e Engine) CSVTermAlternatives(d analysis.TableDraft) (next Object) {
 	return draftDecision(code, msg, options)
 }
 
-func exhaustedSearchMessage(name string) string {
-	return "Per la colonna " + csvColumnNames([]string{name}, 1) + " hai esaurito i quattro rinnovi su questo catalogo. Puoi scegliere fra i candidati già trovati, se disponibili, escludere la colonna dalla pubblicazione oppure cambiarne il significato."
+// exhaustedSearchMessage names the same choices that csvColumnWays offers.
+func exhaustedSearchMessage(j analysis.CSVTerms, name string) string {
+	ways := "escludere la colonna dalla pubblicazione oppure cambiarne il significato."
+	if j.IsKey(name) {
+		ways = "cambiarne il significato oppure indicare quale altra colonna identifica la riga."
+	}
+	return "Per la colonna " + csvColumnNames([]string{name}, 1) + " hai esaurito i quattro rinnovi su questo catalogo. Puoi scegliere fra i candidati già trovati, se disponibili, " + ways
 }
 
 func (e Engine) csvExcludeOption(id, review string, revision int64, code string, ordinal int) Object {
@@ -216,6 +235,8 @@ func (e Engine) csvExcludeOption(id, review string, revision int64, code string,
 func (e Engine) CSVCatalogChoicePage(id, review string, revision int64, j analysis.CSVTerms, choices []analysis.CSVCatalogChoice, offset int) (next Object) {
 	defer csvReviewExit(j.ReviewScope, &next, j.Index)
 	const tool, code = "source.analysis.decide", analysis.CSVLinkedChoice
+	d := analysis.TableDraft{AnalysisID: id, ReviewID: review, Revision: revision, Terms: &j}
+	var ways []Object
 	pageSize := 3
 	msg := "Chiedi quale significato descrive la colonna."
 	if optionsDescribeSamePath(choices) {
@@ -224,12 +245,16 @@ func (e Engine) CSVCatalogChoicePage(id, review string, revision int64, j analys
 	if name := j.CatalogChoiceColumn(); name != "" {
 		msg += " Colonna " + csvColumnNames([]string{name}, 1) + "."
 	}
-	if j.SearchExhausted() {
-		msg = exhaustedSearchMessage(j.CatalogChoiceColumn())
-		pageSize = 2 // leave space for exclusion and navigation
-	}
 	if e.CommandKey == nil || offset < 0 || offset >= len(choices) {
 		return e.BatchPageNext(Object{"analysisId": id, "view": "TABLE_DRAFT"}, true)
+	}
+	if j.SearchExhausted() {
+		msg = exhaustedSearchMessage(j, j.CatalogChoiceColumn())
+		// Every page keeps room for the ways out and, if needed, for the next page.
+		ways = e.csvColumnWays(d, code, j.Index, j.CatalogChoiceColumn())
+		if pageSize = csvChoiceMax - len(ways); offset+pageSize < len(choices) {
+			pageSize--
+		}
 	}
 	var options []Object
 	end := min(len(choices), offset+pageSize)
@@ -247,19 +272,61 @@ func (e Engine) CSVCatalogChoicePage(id, review string, revision int64, j analys
 	}
 	if end < len(choices) {
 		args := Object{"analysisId": id, "view": "ROW_MODEL", "offset": end, "expectedRevision": revision}
-		options = append(options, e.BatchPageNext(args, false))
-		options[len(options)-1]["userMessage"] = "Leggi anche le altre interpretazioni verificate."
+		if e.Valid != nil && e.Valid("source.analysis.read", args) {
+			options = append(options, alternative("source.analysis.read", args, code, "Leggi anche le altre interpretazioni verificate."))
+		}
 	}
-	if j.SearchExhausted() {
-		options = append(options, e.csvExcludeOption(id, review, revision, code, j.Index))
-		if len(options) < 4 && j.Search != nil && j.Search.RemainingSearches(e.clock()) > 0 {
+	if options = append(options, ways...); j.SearchExhausted() {
+		if len(options) < csvChoiceMax && j.Search != nil && j.Search.RemainingSearches(e.clock()) > 0 {
 			options = append(options, e.csvSearchOption(id, review, revision, code, []int{j.Index}))
 		}
 	}
 	if len(options) == 0 {
-		return Object{"action": "WAIT_FOR_HUMAN", "reasonCode": code, "userMessage": msg}
+		return e.csvWaysOut(d, code, "I significati già trovati non si possono più scegliere.", j.Index, j.CatalogChoiceColumn())
 	}
 	return draftDecision(code, msg, options)
+}
+
+// csvWaysOut are the choices left for a column that cannot be searched again:
+// leave it out, give it another meaning, or read the draft again. The search
+// for a new meaning starts from the plan and has a budget of its own. A column
+// of the key cannot be left out: another key takes its place in the plan.
+func (e Engine) csvWaysOut(d analysis.TableDraft, code, cause string, ordinal int, name string) Object {
+	if name == "" {
+		// This page does not carry the column. The draft does.
+		return e.BatchPageNext(Object{"analysisId": d.AnalysisID, "view": "TABLE_DRAFT"}, false)
+	}
+	msg := cause + " Per la colonna " + csvColumnNames([]string{name}, 1) + " non restano altre ricerche."
+	if d.Terms.IsKey(name) {
+		msg += " Distingue le righe del file: puoi dirmi che cosa descrive, oppure quale altra colonna identifica la riga."
+	} else {
+		msg += " Puoi lasciarla fuori dalla pubblicazione oppure dirmi che cosa descrive."
+	}
+	options := append(e.csvColumnWays(d, code, ordinal, name), csvReread(d.AnalysisID, code, csvRereadChoices))
+	return draftDecision(code, msg, e.draftClassSearch(d, options, code))
+}
+
+const (
+	csvChoiceMax     = 4 // The contract admits no more choices in a decision.
+	csvRereadChoices = "Rileggi la bozza per rivedere le scelte di tutte le colonne."
+)
+
+// csvColumnWays are the choices that need no search: leave the column out or
+// give it another meaning. A column of the key cannot be left out.
+func (e Engine) csvColumnWays(d analysis.TableDraft, code string, ordinal int, name string) []Object {
+	args := Object{"analysisId": d.AnalysisID, "expectedRevision": d.Revision, "rowAction": "PROPOSE", "commandKey": e.CSVPlanKey(d)}
+	if d.Terms.IsKey(name) {
+		return []Object{csvPlanTemplate(args, code, "Quando la persona ha risposto, riproponi il piano precedente cambiando solo il significato di questa colonna oppure la chiave.")}
+	}
+	return []Object{e.csvExcludeOption(d.AnalysisID, d.ReviewID, d.Revision, code, ordinal),
+		csvPlanTemplate(args, code, "Se la persona dà un altro significato alla colonna, riproponi il piano precedente cambiando solo quella colonna. Cerco nel catalogo come collegarla alla riga.")}
+}
+
+// csvReread offers the draft among the choices of a decision. A step of its
+// own, such as BatchPageNext, does not fit in the list of the alternatives.
+func csvReread(id, code, message string) Object {
+	option := alternative("source.analysis.read", Object{"analysisId": id, "view": "TABLE_DRAFT"}, code, message)
+	return option
 }
 
 func optionsDescribeSamePath(choices []analysis.CSVCatalogChoice) bool {
@@ -332,36 +399,42 @@ func (e Engine) csvMissingProperties(d analysis.TableDraft) Object {
 		more = " Posso anche cercare con altre parole."
 	}
 	if len(open) > 0 {
+		key := need(msg)
+		render := func(count int) []messagePart {
+			names := make([]string, 0, count)
+			for _, item := range open[:count] {
+				name := "«" + strings.Join(strings.Fields(item.Name), " ") + "»"
+				if count == 1 && runes(name) > 24 {
+					// The position identifies a name that may be shortened.
+					name += fmt.Sprintf(" (colonna %d)", item.Ordinal+1)
+				}
+				names = append(names, name)
+			}
+			left := ""
+			if rest := len(open) - count; rest > 0 {
+				left = fmt.Sprintf("Poi ne restano da decidere %d.", rest)
+			}
+			return []messagePart{key, need(fmt.Sprintf("Colonne senza una proprietà adatta: %d. Posso lasciare fuori %s: i dati restano nel file e la THS mostra il motivo.", len(open), strings.Join(names, ", "))), extra(left), extra(more)}
+		}
+		// The person confirms these columns: more than one only with whole names.
+		told := min(len(open), analysis.BatchMaxItems)
+		for told > 1 && runes(joinParts(render(told))) > messageMax {
+			told--
+		}
+		msg = fitMessage(messageMax, render(told)...)
 		var exclude []Object
-		text, names := "", ""
-		for n, item := range open[:min(len(open), analysis.BatchMaxItems)] {
-			name := strings.Join(strings.Fields(item.Name), " ")
-			if n == 0 && utf8.RuneCountInString(name) > 100 {
-				// The position identifies a name that no message can hold.
-				name = fmt.Sprintf("%s… (colonna %d)", string([]rune(name)[:80]), item.Ordinal+1)
-			}
-			if n > 0 {
-				names += ", "
-			}
-			names += "«" + name + "»"
-			next := fmt.Sprintf("Colonne senza una proprietà adatta: %d. Posso lasciare fuori %s: i dati restano nel file e la THS mostra il motivo.", len(open), names)
-			if rest := len(open) - n - 1; rest > 0 {
-				next += fmt.Sprintf(" Poi ne restano da decidere %d.", rest)
-			}
-			if n > 0 && utf8.RuneCountInString(msg+next+more) > 400 {
-				break
-			}
-			text = next
+		for _, item := range open[:told] {
 			exclude = append(exclude, Object{"ordinal": item.Ordinal, "action": "EXCLUDE", "reason": analysis.CSVUnmatchedReason})
 		}
-		msg += text
 		args := Object{"analysisId": d.AnalysisID, "batchId": d.ReviewID, "expectedRevision": d.Revision, "decisions": exclude}
 		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
 		if e.Valid != nil && e.Valid(tool, args) {
 			options = append(options, alternative(tool, args, code, "Lascia fuori solo le colonne indicate, se la persona conferma."))
 		}
 	}
-	msg += more
+	if len(open) == 0 {
+		msg += more
+	}
 	if len(search) > 0 {
 		options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, search))
 	}
@@ -371,8 +444,8 @@ func (e Engine) csvMissingProperties(d analysis.TableDraft) Object {
 	}
 	options = e.draftClassSearch(d, options, code)
 	if len(options) == 0 {
-		return Object{"action": "WAIT_FOR_HUMAN", "reasonCode": code,
-			"userMessage": msg + " Quale informazione permette di distinguere una riga dalle altre?"}
+		// Only columns of the key are left, without searches.
+		return e.csvWaysOut(d, code, "Non ho trovato una proprietà adatta.", d.Terms.Index, key)
 	}
 	return draftDecision(code, msg, options)
 }
@@ -381,11 +454,7 @@ func (e Engine) csvMissingProperties(d analysis.TableDraft) Object {
 func csvColumnNames(names []string, limit int) string {
 	out := make([]string, 0, limit)
 	for _, name := range names[:min(limit, len(names))] {
-		r := []rune(strings.Join(strings.Fields(name), " "))
-		if len(r) > 24 {
-			r = append(r[:23], '…')
-		}
-		out = append(out, "«"+string(r)+"»")
+		out = append(out, "«"+strings.Join(strings.Fields(name), " ")+"»")
 	}
 	list := strings.Join(out, ", ")
 	if len(names) > limit {

@@ -22,6 +22,7 @@ func draftDecision(reason, message string, options []Object) Object {
 	}
 	next := Block(reason, "", message)
 	next["alternatives"] = options
+	FitMessages(next)
 	return next
 }
 

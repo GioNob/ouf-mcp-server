@@ -185,6 +185,7 @@ func TestMeaningChangeRestart(t *testing.T) {
 	if !CSVCanSave(&rev, &rev, next) {
 		t.Fatal("fence")
 	}
+	heldChange(t, rev, pin, raw)
 	var restart CSVRevision
 	saved, _ := json.Marshal(next)
 	if json.Unmarshal(saved, &restart) != nil || restart.review(pin, raw) != nil || Digest(restart) != Digest(next) {

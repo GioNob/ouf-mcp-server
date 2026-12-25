@@ -293,6 +293,23 @@ func TestCSVLiveWorkerConflict(t *testing.T) {
 	if result.BlockCode != "" || !result.CheckCatalog || !result.Due.Equal(now) || result.State.Attempts != 2 || !result.State.Started.Equal(state.Started) {
 		t.Fatalf("unrecoverable assessment: %+v", result)
 	}
+	// The check keeps the answer that started it.
+	for _, r := range []orchestration.GatewayResponse{{Status: 409}, semanticProblem(409, TableAssessBindingStale), semanticProblem(404, "SEMANTIC_REFERENCE_NOT_FOUND")} {
+		want := "OWNER_REQUEST_FAILED"
+		if r.Problem != nil {
+			want = r.Problem.Code
+		}
+		raw, _ := json.Marshal(run(r))
+		var saved struct {
+			Refusal struct {
+				Status int
+				Code   string
+			}
+		}
+		if json.Unmarshal(raw, &saved) != nil || saved.Refusal.Status != r.Status || saved.Refusal.Code != want {
+			t.Errorf("the refusal %d %s is lost: %+v", r.Status, want, saved)
+		}
+	}
 	for _, r := range []orchestration.GatewayResponse{semanticProblem(403, "FORBIDDEN"), semanticProblem(409, "IDEMPOTENCY_KEY_REUSE")} {
 		if result := run(r); result.BlockCode == "" || result.CheckCatalog {
 			t.Fatal("unrelated conflict")

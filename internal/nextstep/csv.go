@@ -3,10 +3,10 @@ package nextstep
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 	_ "time/tzdata" // The runtime image has no zone files.
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -315,7 +315,9 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		next = e.CSVReview(id, p, r.OwnerVersion, r.Releases)
 	case r.State == "IN_REVIEW":
 		station = "THS"
-		if e.Issue != nil && r.ReviewURL != "" && e.clock().Before(r.ReviewEnd) {
+		if fault := reviewLinkFault(r.ReviewURL); fault != "" {
+			msg = fault
+		} else if e.Issue != nil && r.ReviewURL != "" && e.clock().Before(r.ReviewEnd) {
 			next = e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: CSVReviewWait, Decision: "APPROVE_OR_REJECT", Actor: "HUMAN_THS", Tool: "source.analysis.read"}, read, Object{"reviewUrl": r.ReviewURL, "expiresAt": r.ReviewEnd.UTC().Format(time.RFC3339Nano), "waitUntil": end.UTC().Format(time.RFC3339Nano), "observationVersion": r.BasisHash})
 		} else {
 			msg = "Attendo che la scheda di revisione sia disponibile nella THS."
@@ -340,7 +342,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	}
 	if r.MeaningOffers != nil && next["action"] != "BLOCKED" {
 		if message := meaningMessage(r, station, next); message != "" {
-			setWaitMessage(next, message)
+			setWaitMessage(next, need(message))
 			return station, next
 		}
 	}
@@ -351,34 +353,39 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		for _, s := range r.CodelistSummaries {
 			switch s.Status {
 			case "AMBIGUOUS_SCHEME":
-				return station, draftDecision("CSV_PLAN_REQUIRED", "Che cosa rappresenta il campo "+s.Field+"? Servono chiarimenti per distinguere i vocabolari.", []Object{next})
+				const code = "CSV_PLAN_REQUIRED"
+				question := fitMessage(messageMax, need("Che cosa rappresenta il campo «"+s.Field+"»? Servono chiarimenti per distinguere i vocabolari."))
+				return station, draftDecision(code, question, []Object{csvReread(id, code, "Quando la persona ha risposto, rileggi la bozza e completa il piano.")})
 			case "NO_MATCH", "INCOMPATIBLE":
-				msg = "Rivedi il criterio o proponi un vocabolario locale governato per " + s.Field + "."
+				msg = "Rivedi il criterio o proponi un vocabolario locale governato per «" + s.Field + "»."
 			case "NO_EVIDENCE", "STALE":
-				msg = "Occorre una nuova verifica delle evidenze per " + s.Field + "."
+				msg = "Occorre una nuova verifica delle evidenze per «" + s.Field + "»."
 			}
 		}
 	}
+	partial := ""
 	if station == "THS" && slices.ContainsFunc(r.CodelistSummaries, func(s analysis.CodelistSummary) bool { return s.Status == "VERIFIED_PARTIAL" }) {
-		msg = "Copertura parziale. Mostra i conteggi di righe e distinti. La persona decide nella THS se accettare gli irrisolti. " + msg
+		partial = "Copertura parziale. Mostra i conteggi di righe e distinti. La persona decide nella THS se accettare gli irrisolti."
 	}
+	vocabulary := ""
 	if p.CodelistV2() && (station == "THS" || station == "PROPOSE") {
 		for _, s := range r.CodelistSummaries {
 			if s.V2() && (station == "THS" || s.Status == "ABSTAINED" || s.Status == "UNVERIFIED") {
-				if station == "THS" {
-					msg = s.VocabularyMessage() + " " + csvMessages[r.State]
-				} else {
-					msg = s.VocabularyMessage()
+				// The counts have a sentence each, so the last ones can leave.
+				if partial, vocabulary = "", s.VocabularyMessage(); station != "THS" {
+					list := sentences(vocabulary)
+					msg, vocabulary = list[0], strings.Join(list[1:], " ")
 				}
 				break
 			}
 		}
 	}
+	linked := ""
 	if station == "THS" && r.HasLinked() {
-		msg += csvLinkedNotice()
+		linked = csvLinkedNotice()
 	}
 	if next["action"] != "BLOCKED" {
-		setWaitMessage(next, msg+csvConfirmed(r))
+		setWaitMessage(next, need(partial), need(msg), extra(linked), extra(vocabulary), extra(csvConfirmed(r)))
 	}
 	return station, next
 }
@@ -551,6 +558,15 @@ func csvClassQuestion(r analysis.TableRowClass, msg string) string {
 	return "Che cosa rappresenta una riga? Nessuna classe offerta si chiama «" + cutRunes(r.Hint, 90) + "»." + csvClassMissing
 }
 
+// csvClassRefused tells whether another name can help. After a conflict it
+// cannot: the service refused the request, whatever the person wrote.
+func csvClassRefused(r *analysis.OwnerRefusal) string {
+	if r != nil && r.Status == http.StatusConflict {
+		return "Il servizio semantico non ha accettato la ricerca della classe. Il nome non c’entra e il file resta caricato. Puoi ripetere la ricerca, anche con lo stesso nome. Se succede ancora, segnala il codice " + r.Code + " a chi gestisce il servizio."
+	}
+	return "Il servizio semantico ha rifiutato la ricerca della classe, ma il catalogo non è cambiato. Ripeti la ricerca con il nome dell’oggetto o dell’evento che la riga rappresenta."
+}
+
 func cutRunes(s string, limit int) string {
 	if r := []rune(s); len(r) > limit {
 		return string(r[:limit]) + "…"
@@ -631,13 +647,9 @@ func (e Engine) csvNoProperty(id, review string, revision int64, code string, se
 	if len(search.Missing) > 0 {
 		names := make([]string, 0, len(search.Missing))
 		for _, name := range search.Missing {
-			r := []rune(strings.Join(strings.Fields(name), " "))
-			if len(r) > 24 {
-				r = append(r[:23], '…')
-			}
-			names = append(names, "«"+string(r)+"»")
+			names = append(names, strings.Join(strings.Fields(name), " "))
 		}
-		msg += " Mancano proprietà per " + strings.Join(names, ", ")
+		msg += " Mancano proprietà per «" + strings.Join(shortNames(names, names, 24), "», «") + "»"
 		if search.OpenCount > len(names) {
 			msg += " e per le altre colonne aperte della bozza"
 		}
@@ -871,15 +883,15 @@ func (e Engine) csvPlanCorrection(cmd analysis.CSVCommand, key *analysis.CSVKeyP
 			objects[i] = "il nodo " + csvColumnNames([]string{ref.Node}, 1)
 		}
 	}
-	detail := "Le colonne " + csvColumnNames(names, 2) + " descrivono " + objects[0] + " e " + objects[1] + ", rispettivamente. "
+	detail := "Le colonne " + csvColumnNames(names, 2) + " descrivono " + objects[0] + " e " + objects[1] + ", rispettivamente."
 	if objects[0] == objects[1] {
-		detail = "Le colonne " + csvColumnNames(names, 2) + " descrivono entrambe " + objects[0] + ". "
+		detail = "Le colonne " + csvColumnNames(names, 2) + " descrivono entrambe " + objects[0] + "."
 	}
-	detail += CSVCorrection(code)
-	msg := detail + " Per " + csvColumnNames([]string{c.Name}, 1) + " scegli un’altra proprietà oppure lascia la colonna nel file senza pubblicarla."
+	remedy := "Per " + csvColumnNames([]string{c.Name}, 1) + " scegli un’altra proprietà oppure lascia la colonna nel file senza pubblicarla."
 	if c.SearchExhausted || key.ReviewScope != nil {
-		msg = detail + " Puoi lasciare " + csvColumnNames([]string{c.Name}, 1) + " nel file senza pubblicarla."
+		remedy = "Puoi lasciare " + csvColumnNames([]string{c.Name}, 1) + " nel file senza pubblicarla."
 	}
+	msg := fitMessage(messageMax, need(detail), extra(CSVCorrection(code)), need(remedy))
 	options = e.withClassSearch(key.ClassSearch && !c.SearchExhausted, options, cmd.AnalysisID, key.ReviewID, cmd.ExpectedRevision, code)
 	if len(options) == 0 {
 		return ManualBlock(code, msg, "AGENT")
@@ -991,13 +1003,15 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		if d.CSVState == "CHANGES_REQUESTED" {
 			msg = "Rivedo le scelte segnalate e preparo una risposta per la nuova proposta."
 		}
+		// What the agent has to do stays. The rest gives way.
+		parts := []messagePart{extra(msg)}
 		if slices.ContainsFunc(d.Items, func(i analysis.TableItem) bool { return i.Disposition.ReasonCode == analysis.CSVCandidateRefused }) {
-			msg += " Per una colonna il servizio semantico ha rifiutato la valutazione, ma il catalogo non è cambiato: cerca un’altra proprietà o escludila."
+			parts = append(parts, need("Per una colonna il servizio semantico ha rifiutato la valutazione, ma il catalogo non è cambiato: cerca un’altra proprietà o escludila."))
 		}
 		if d.RowClass.Pipeline != nil && len(search.VocabularyOffers) > 0 {
-			msg += " La copertura del vocabolario è da verificare. La controllerò dopo la proposta."
+			parts = append(parts, extra("La copertura del vocabolario è da verificare. La controllerò dopo la proposta."))
 		} else if manifest.CodelistEnabled() && d.RowClass.Pipeline == nil && (d.Start.CSV == nil || !d.Start.CSV.Pin.CodelistV2()) {
-			msg += " Per ogni campo codificato proponi in csvPlan.fields[nome].codelist la proprietà, la classe, il vocabolario e il criterio di ouf.codelist.proposal.v1. Non inserire esempi. Attendi la verifica in ROW_MODEL."
+			parts = append(parts, need("Per ogni campo codificato proponi in csvPlan.fields[nome].codelist la proprietà, la classe, il vocabolario e il criterio di ouf.codelist.proposal.v1. Non inserire esempi. Attendi la verifica in ROW_MODEL."))
 		}
 		const code = "CSV_PLAN_REQUIRED"
 		args := planArgs()
@@ -1013,9 +1027,10 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		// claiming it is callable before the interpretation is supplied.
 		options := []Object{csvPlanTemplate(args, code, "Completa csvPlan con il significato della riga e la chiave. Chiedi chiarimenti solo se necessario.")}
 		if len(search.Open) > 0 {
-			msg += " Posso anche cercare altre corrispondenze. Nella scheda vedrai quali colonne restano fuori e perché."
+			parts = append(parts, extra("Posso anche cercare altre corrispondenze. Nella scheda vedrai quali colonne restano fuori e perché."))
 			options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, search.Open))
 		}
+		msg = fitMessage(messageMax, parts...)
 		if instruction != "" {
 			msg = instruction
 			if d.Start.CSV != nil && d.Start.CSV.Pin.CodelistV2() {
@@ -1059,7 +1074,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		if manifest.CSVMissingTermsEnabled() {
 			msg := "Non ho trovato una definizione adatta. Che cosa rappresenta una riga? Indica il nome dell’oggetto o dell’evento."
 			if d.RowClass.Reason == analysis.CSVCandidateRefused {
-				msg = "Il servizio semantico ha rifiutato la ricerca della classe, ma il catalogo non è cambiato. Ripeti la ricerca con il nome dell’oggetto o dell’evento che la riga rappresenta."
+				msg = csvClassRefused(d.RowClass.Refusal)
 			}
 			return draftDecision(code, csvClassQuestion(d.RowClass, msg), e.draftClassSearch(d, nil, code))
 		}
@@ -1109,7 +1124,7 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 			step["userMessage"] = "La ricerca è incompleta. Rileggo la colonna per capire come restringerla."
 		}
 		if j.SearchExhausted() {
-			step["userMessage"] = exhaustedSearchMessage(j.CatalogChoiceColumn())
+			step["userMessage"] = exhaustedSearchMessage(*j, j.CatalogChoiceColumn())
 		}
 		if j.Reason == analysis.CSVTermUnverifiable {
 			step["userMessage"] = "Una definizione non ha un nome italiano verificabile. Rileggo la bozza per trovare un’alternativa."
@@ -1139,10 +1154,11 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		step := e.Issue(manifest.Rule{Action: "WAIT_FOR_HUMAN", Reason: CSVTermsWait, Decision: "APPROVE_EACH_ROW", Actor: "HUMAN_THS", Tool: "source.analysis.read"}, read, Object{"challengeId": j.BatchID, "expiresAt": j.ChallengeEnd.UTC().Format(time.RFC3339Nano), "waitUntil": end.UTC().Format(time.RFC3339Nano), "observationVersion": r.BasisHash})
 		if step["action"] == "WAIT_FOR_HUMAN" {
 			msg := fmt.Sprintf("Apri nella THS la scheda %d di %d per decidere sui termini mancanti. La pratica CSV avrà una conferma separata.", j.BatchNumber, j.Batches())
+			linked := ""
 			if j.Command.Reading.HasLinked() {
-				msg += csvLinkedNotice()
+				linked = csvLinkedNotice()
 			}
-			setWaitMessage(step, msg)
+			setWaitMessage(step, need(msg), extra(linked))
 		}
 		return step
 	}
@@ -1150,12 +1166,14 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 		msg = "I termini sono stati approvati. Controllo il nuovo catalogo e verifico di nuovo le scelte salvate."
 	}
 	var step Object
+	var progress []messagePart
+	more := func(format string, args ...any) { progress = append(progress, extra(fmt.Sprintf(format, args...))) }
 	paused := !r.Due.IsZero()
 	if !paused && !j.Background {
 		// ROW_MODEL resumes saved work within the same draft revision.
 		step = e.batchCall("ANALYSIS_CONTINUE", "source.analysis.read", read, nil)
 		if j.Serial > 0 {
-			msg += fmt.Sprintf(" Avanzamento salvato al passaggio %d.", j.Serial)
+			more("Avanzamento salvato al passaggio %d.", j.Serial)
 		}
 	} else {
 		step = e.ownerPoll(CSVProgress, "source.analysis.read", read, Object{"deadline": end.UTC().Format(time.RFC3339Nano), "notBefore": r.Due.UTC().Format(time.RFC3339Nano)}, []string{"PASS", "HELD", "REJECTED"})
@@ -1165,24 +1183,24 @@ func (e Engine) csvTermsNext(id string, r analysis.CSVRevision, end time.Time) O
 	} else if j.StaleAgain() && paused {
 		msg = csvProofAgain
 	} else if j.LinkWork() && paused {
-		msg = fmt.Sprintf("Ricerca sospesa fino al prossimo tentativo. Passaggio salvato %d.", j.Serial)
+		msg, progress = fmt.Sprintf("Ricerca sospesa fino al prossimo tentativo. Passaggio salvato %d.", j.Serial), nil
 	} else if j.LinkWork() && !j.Background {
-		msg = fmt.Sprintf("Passaggio salvato %d. La prossima lettura continuerà la ricerca.", j.Serial)
+		msg, progress = fmt.Sprintf("Passaggio salvato %d. La prossima lettura continuerà la ricerca.", j.Serial), nil
 	} else if j.LinkWork() {
-		msg += fmt.Sprintf(" Passaggio salvato %d. %s", j.Serial, j.LinkProgress())
+		more("Passaggio salvato %d. %s", j.Serial, j.LinkProgress())
 	}
 	if j.ColumnsReady+j.ColumnsLeft > 0 && !paused && (!j.LinkWork() || j.Background) {
-		msg += fmt.Sprintf(" Colonne verificate %d, ancora da verificare %d. La pratica non è ferma. Le verifiche concluse sono salvate.", j.ColumnsReady, j.ColumnsLeft)
+		more("Colonne verificate %d, ancora da verificare %d. La pratica non è ferma. Le verifiche concluse sono salvate.", j.ColumnsReady, j.ColumnsLeft)
 	}
 	switch j.Stage {
 	case "ADOPT", "VALIDATE", "ADD":
-		msg += fmt.Sprintf(" Termini preparati %d su %d. La pratica non è ferma: ogni rilettura fa avanzare la raccolta.", j.Added, len(j.Missing))
+		more("Termini preparati %d su %d. La pratica non è ferma: ogni rilettura fa avanzare la raccolta.", j.Added, len(j.Missing))
 	}
 	if step["action"] != "BLOCKED" {
 		if detail := j.RelationMessage(); detail != "" && !(j.Waiting() && paused) {
-			msg = detail
+			msg, progress = detail, nil
 		}
-		step["userMessage"] = msg
+		step["userMessage"] = fitMessage(messageMax, append([]messagePart{need(msg)}, progress...)...)
 	}
 	return step
 }
@@ -1225,7 +1243,7 @@ func (e Engine) RightsHeld(id, capability, reason string) Object {
 func CSVResumed(next any) {
 	if step, ok := next.(Object); ok {
 		msg, _ := step["userMessage"].(string)
-		step["userMessage"] = strings.TrimSpace("Questo file ha già un’analisi aperta: la riprendo dal punto in cui era. " + msg)
+		step["userMessage"] = withPremise("Questo file ha già un’analisi aperta: la riprendo dal punto in cui era.", msg)
 	}
 }
 
@@ -1277,15 +1295,15 @@ func CSVSentStop(state string) Object {
 // The card opens columns only before the confirmation. Afterwards the only way
 // is a permission, which a person grants in the THS.
 func CSVReserved(all bool, outcome *analysis.CSVOutcome) Object {
-	const begin, end = "Il caricamento è terminato.", " Attendere non serve. Dopo la conferma le colonne non si aprono più dalla scheda: chi amministra i permessi può autorizzarti nella THS."
-	msg := " "
+	const begin, end = "Il caricamento è terminato.", "Dopo la conferma le colonne non si aprono più dalla scheda: chi amministra i permessi può autorizzarti nella THS."
+	const wait = "Attendere non serve."
+	msg := "Con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
 	if all {
-		msg += "Tutte le colonne sono rimaste riservate, quindi con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
-	} else {
-		msg += "Con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
+		msg = "Tutte le colonne sono rimaste riservate, quindi con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
 	}
 	next := PermissionDenied("la lettura dei dati riservati", "CSV_DATA_RESERVED")
-	next["userMessage"] = begin + csvOutcomeMessage(outcome, csvMessageMax-utf8.RuneCountInString(begin+msg+end)) + msg + end
+	counts := csvOutcomeMessage(outcome, messageMax-runes(begin+msg+wait+end)-3)
+	next["userMessage"] = fitMessage(messageMax, need(begin), extra(counts), need(msg), extra(wait), need(end))
 	next["alternatives"].([]Object)[0]["userMessage"] = "Se amministri i permessi, verifica quale permesso consente di leggere i dati riservati."
 	next["alternatives"].([]Object)[1]["userMessage"] = "Se amministri i permessi, leggi ruoli e assegnazioni per preparare la modifica con authorization.permissions.propose. La conferma resta nella THS."
 	return next

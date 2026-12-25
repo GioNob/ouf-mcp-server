@@ -123,10 +123,22 @@ func NewRecoveryWithTokenSource(endpoint string, source TokenSource) (*RecoveryC
 	return &RecoveryClient{u, sharedClient(), source}, nil
 }
 func recoveryTransport(err error) error {
-	if err != nil && !transientTransport(err) {
+	// A worker that is stopping leaves the attempt to the next cycle.
+	if err != nil && !errors.Is(err, context.Canceled) && !orchestration.TransientTransport(err) {
 		return orchestration.ErrTransportPermanent
 	}
 	return err
+}
+
+// readAnswer separates an answer damaged on its way, which can be asked for
+// again, from a readable one of the wrong shape.
+func readAnswer(body io.Reader, out any) error {
+	err := json.NewDecoder(io.LimitReader(body, 64<<10)).Decode(out)
+	var shape *json.UnmarshalTypeError
+	if err == nil || errors.As(err, &shape) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", orchestration.ErrAnswerUnreadable, err)
 }
 
 func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuery) (recovery.OwnerEvidence, error) {
@@ -166,7 +178,7 @@ func (c *RecoveryClient) QueryOutcome(ctx context.Context, in recovery.OwnerQuer
 		return recovery.OwnerEvidence{}, errors.New("owner recovery query rejected")
 	}
 	var out recovery.OwnerEvidence
-	e = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&out)
+	e = readAnswer(res.Body, &out)
 	return out, recoveryTransport(e)
 }
 
@@ -432,25 +444,32 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		source := c.csvTokens[scope]
 		client = source.client
 		token, e = source.tokenFor(callCtx, in.Identity)
-		var wait *csvTokenWait
-		if errors.As(e, &wait) {
-			code := "ANALYSIS_AUTHORITY_UNAVAILABLE"
-			if wait.status == http.StatusRequestTimeout {
-				code = "ANALYSIS_REQUEST_TIMEOUT"
-			}
-			problem := &orchestration.Problem{Status: wait.status, Code: code, RetryAfter: wait.retryAfter}
-			return orchestration.GatewayResponse{CredentialWait: true, Status: wait.status, Problem: problem, RetryAfter: wait.retryAfter}, nil
-		}
-		if e != nil && !errors.Is(e, analysis.ErrServiceCredential) {
-			out, _, err := batchNetworkFailure(e)
-			if err != nil {
-				return rejectedRequest(ctx, in, endpoint.Path, 0, http.StatusUnauthorized, analysis.ErrServiceCredential), nil
-			}
-			out.CredentialWait = true
-			return out, err
-		}
 	} else {
 		token, e = c.TokenSource.Token(callCtx)
+	}
+	// Nothing was sent to the owner. Until the issuer answers again the
+	// request waits, whichever credential it needs.
+	var wait *csvTokenWait
+	if errors.As(e, &wait) {
+		status, code := http.StatusServiceUnavailable, "ANALYSIS_AUTHORITY_UNAVAILABLE"
+		switch wait.status {
+		case http.StatusRequestTimeout:
+			status, code = wait.status, "ANALYSIS_REQUEST_TIMEOUT"
+		case http.StatusTooManyRequests:
+			status = wait.status
+		}
+		problem := &orchestration.Problem{Status: status, Code: code, RetryAfter: wait.retryAfter}
+		return orchestration.GatewayResponse{CredentialWait: true, Status: status, Problem: problem, RetryAfter: wait.retryAfter}, nil
+	}
+	if e != nil && !errors.Is(e, analysis.ErrServiceCredential) {
+		out, _, err := batchNetworkFailure(e)
+		if err == nil {
+			out.CredentialWait, out.Problem.Code = true, "ANALYSIS_AUTHORITY_UNAVAILABLE"
+			return out, nil
+		}
+		if scope != "" {
+			return rejectedRequest(ctx, in, endpoint.Path, 0, http.StatusUnauthorized, analysis.ErrServiceCredential), nil
+		}
 	}
 	if e != nil {
 		var rejected credentialRejection

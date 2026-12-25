@@ -34,6 +34,7 @@ func TestCSVMeaningReviewChat(t *testing.T) {
 	e.Signer, _ = NewSigner(make([]byte, 32))
 	e.Binding = []byte("fixture")
 	const link = "https://review.invalid/card"
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
 	e.Issue = func(_ manifest.Rule, _ Object, _ Object) Object {
 		return Object{"action": "WAIT_FOR_HUMAN", "human": Object{"reviewUrl": link}}
 	}

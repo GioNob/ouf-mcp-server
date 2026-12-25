@@ -11,12 +11,20 @@ import (
 // through the next delegated table read, with the original operation clock.
 const CSVCheckCatalog = "CSV_CHECK_CATALOG"
 
+// OwnerRefusal keeps the answer of the service that refused a request.
+type OwnerRefusal struct {
+	Status int    `json:"status"`
+	Code   string `json:"code,omitempty"`
+}
+
 type CSVCatalogCheck struct {
 	Ordinal  int
 	Started  time.Time
 	Attempts int
 	// The check waited for a service of ours, as in CSVRevision.
 	ServiceWait bool `json:",omitempty"`
+	// Refusal started the check. A practice saved before has none.
+	Refusal *OwnerRefusal `json:",omitempty"`
 	// Prior is the column's saved count, which the check never changes.
 	Prior int `json:"-"`
 	// What the person refused in the current correction. The new catalog

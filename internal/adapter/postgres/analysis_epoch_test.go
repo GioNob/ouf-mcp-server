@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -181,6 +182,55 @@ func TestEpochPostgresReopensPhase(t *testing.T) {
 		if phase != c.phase || (phase == "BLOCKED") != (reason == c.reason) || (at != nil) != (c.pending > 0 && phase != "BLOCKED") || at != nil && at.Equal(due) != c.later {
 			t.Fatal(c.reason, phase, reason, at)
 		}
+	}
+}
+
+// Work whose mandate is over, opened later or already sent, does not cover the
+// work that the person still has open on the same file.
+func TestEpochPostgresExpiredWorkHidesNothing(t *testing.T) {
+	ctx, s, scope, sum, id := epochFixture(t)
+	start, err := s.ReadBatchStart(ctx, scope, id, sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, over := start.Mandate.BoundView(), analysis.Digest(uuid.NewString())
+	startRef := uuid.NewString()
+	view.Ref, view.AnalysisID, view.ExpiresAtMs = uuid.NewString(), over, time.Now().Add(-time.Minute).UnixMilli()
+	raw, _ := json.Marshal(struct {
+		analysis.BatchMandateView
+		StartRef string
+	}{view, startRef})
+	binding := base64.RawURLEncoding.EncodeToString(raw) + "." + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	checkpoint, _ := json.Marshal(analysis.CSVRevision{Revision: 1, State: "IN_REVIEW", CommandKey: uuid.NewString(), Reading: &analysis.CSVReading{}})
+	for _, copied := range []struct {
+		table string
+		patch map[string]any
+	}{
+		{"profile_analysis", map[string]any{"created_at": time.Now().Add(time.Hour)}},
+		{"analysis_table_draft", map[string]any{"review_id": uuid.NewString()}},
+		{"analysis_batch_mandate", map[string]any{"start_ref": startRef, "mandate_ref": view.Ref, "mandate_binding": binding}},
+	} {
+		copied.patch["analysis_id"] = over
+		patch, _ := json.Marshal(copied.patch)
+		if _, err = s.pool.Exec(ctx, `insert into ouf_mcp.`+copied.table+` select (jsonb_populate_record(null::ouf_mcp.`+copied.table+`,to_jsonb(x)||$2::jsonb)).* from ouf_mcp.`+copied.table+` x where analysis_id=$1`, id, patch); err != nil {
+			t.Fatal(copied.table, err)
+		}
+	}
+	for _, sent := range []bool{false, true} {
+		if sent {
+			if _, err = s.pool.Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) values($1,1,$2,$3)`, over, uuid.NewString(), checkpoint); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got, err := s.OpenTableAnalysis(ctx, scope, sum, start.Profile, start.Authority); err != nil || got != id {
+			t.Fatal("open work hidden", sent, got == over, err)
+		}
+	}
+	if _, err = s.pool.Exec(ctx, `delete from ouf_mcp.analysis_batch_mandate where analysis_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.OpenTableAnalysis(ctx, scope, sum, start.Profile, start.Authority); err != nil || got != "" {
+		t.Fatal("expired work offered", got, err)
 	}
 }
 

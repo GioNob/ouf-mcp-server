@@ -109,10 +109,9 @@ func reopenRights(ctx context.Context, tx pgx.Tx, start analysis.BatchStart) err
 
 // OpenTableAnalysis finds the work that this person can still go on with on
 // the same profile. A proposal already sent comes first: the practice would
-// refuse any other.
+// refuse any other. Work whose mandate is over never covers the work still open.
 func (s *Store) OpenTableAnalysis(ctx context.Context, scope analysis.Scope, checksum string, p analysis.Profile, authority string) (string, error) {
-	var id string
-	err := s.pool.QueryRow(ctx, `select a.analysis_id from ouf_mcp.profile_analysis a
+	rows, err := s.pool.Query(ctx, `select a.analysis_id,m.start_ref::text,m.mandate_ref::text,m.generation,m.mandate_binding from ouf_mcp.profile_analysis a
  join ouf_mcp.analysis_table_draft d using(analysis_id) join ouf_mcp.analysis_batch_mandate m using(analysis_id)
  left join lateral (select checkpoint->>'State' as state from ouf_mcp.csv_row_revision r where r.analysis_id=a.analysis_id order by revision desc limit 1) r on true
  where a.service_principal_id=$1 and a.principal_id=$2 and a.tenant_id=$3 and a.manifest_checksum=any($4::char(64)[])
@@ -120,10 +119,23 @@ func (s *Store) OpenTableAnalysis(ctx context.Context, scope analysis.Scope, che
  and a.profile->>'assetId'=$6 and a.profile->>'profileId'=$7 and a.profile->>'schemaHash'=$8 and a.profile->>'unitRef'=$9
  and m.state='ACTIVE' and d.phase<>'BLOCKED'
  and coalesce(r.state,'') not in ('VISIBLE','REJECTED','REVOKED','CANCELLED')
- order by r.state is not null desc,a.created_at desc limit 1`,
-		scope.Service, scope.Principal, scope.Tenant, manifest.AnalysisManifests(checksum), authority, p.AssetID, p.ProfileID, p.SchemaHash, p.UnitRef).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+ order by r.state is not null desc,a.created_at desc`,
+		scope.Service, scope.Principal, scope.Tenant, manifest.AnalysisManifests(checksum), authority, p.AssetID, p.ProfileID, p.SchemaHash, p.UnitRef)
+	if err != nil {
+		return "", err
 	}
-	return id, err
+	defer rows.Close()
+	now := time.Now().UnixMilli()
+	for rows.Next() {
+		var id string
+		var m analysis.BatchMandate
+		if err = rows.Scan(&id, &m.StartRef, &m.Ref, &m.Generation, &m.Binding); err != nil {
+			return "", err
+		}
+		// Only the signed binding knows when the mandate ends.
+		if now < m.BoundView().ExpiresAtMs {
+			return id, nil
+		}
+	}
+	return "", rows.Err()
 }

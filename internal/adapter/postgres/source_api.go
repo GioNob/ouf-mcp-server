@@ -35,6 +35,13 @@ func (s *Store) PauseRowProject(ctx context.Context, id uuid.UUID, until time.Ti
 	}
 	return err
 }
+
+// sourceAPIRetryable is a closed generation that left no effect at the owner:
+// nobody knows its outcome, it never left MCP, or the fault was a brief one.
+// Any other FAILED attempt is a refusal of the owner.
+const sourceAPIRetryable = `(a.state='UNRESOLVED' or a.state='FAILED' and (a.dispatch_state='NOT_DISPATCHED' or a.outcome_code in
+ ('ONB_API_SOURCE_UNAVAILABLE','SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED','SOURCE_API_RECEIPT_ABSENT','DISPATCH_NOT_STARTED')))`
+
 func (s *Store) SourceAPIIntent(ctx context.Context, i orchestration.Identity, key string, args json.RawMessage) (orchestration.SourceAPIIntent, error) {
 	var out orchestration.SourceAPIIntent
 	scope := []any{i.ServicePrincipalID, i.PrincipalID, i.TenantID, key}
@@ -52,13 +59,15 @@ func (s *Store) SourceAPIIntent(ctx context.Context, i orchestration.Identity, k
 		 and a.capability_id='ouf.source.api.prepare' and a.idempotency_key=intent.admission_key::text),
 		exists (select from ouf_mcp.tool_attempt a where a.service_principal_id=$1 and a.principal_id=$2 and a.tenant_id=$3
 		 and a.capability_id='ouf.source.api.prepare' and a.idempotency_key=intent.admission_key::text
-		 and ((a.state='RUNNING' and a.outcome_code='SOURCE_API_RECEIPT_REQUIRED') or a.state='UNRESOLVED' or (a.state='FAILED' and a.outcome_code in
-		 ('ONB_API_SOURCE_UNAVAILABLE','SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED','SOURCE_API_RECEIPT_ABSENT','DISPATCH_NOT_STARTED')))),
+		 and (a.state='RUNNING' and a.outcome_code='SOURCE_API_RECEIPT_REQUIRED' or `+sourceAPIRetryable+`)),
+		exists (select from ouf_mcp.tool_attempt a where a.service_principal_id=$1 and a.principal_id=$2 and a.tenant_id=$3
+		 and a.capability_id='ouf.source.api.prepare' and a.idempotency_key=intent.admission_key::text
+		 and a.state='FAILED' and not `+sourceAPIRetryable+`),
 		(select a.codelist_abstention from ouf_mcp.tool_attempt a where a.service_principal_id=$1 and a.principal_id=$2 and a.tenant_id=$3
 		 and a.capability_id='ouf.source.api.prepare' and a.idempotency_key=intent.admission_key::text and a.state='FAILED' and a.owner_status=422),
 		($5::jsonb is null or arguments=$5::jsonb) from ouf_mcp.source_api_intent intent
 		where service_principal_id=$1 and principal_id=$2 and tenant_id=$3 and command_key=$4`,
-		append(scope, args)...).Scan(&out.Arguments, &out.AdmissionKey, &out.Deadline, &out.NotBefore, &out.Generation, &out.HasAttempt, &out.Recoverable, &out.CodelistAbstention, &matches)
+		append(scope, args)...).Scan(&out.Arguments, &out.AdmissionKey, &out.Deadline, &out.NotBefore, &out.Generation, &out.HasAttempt, &out.Recoverable, &out.Refused, &out.CodelistAbstention, &matches)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, nil
 	}
@@ -103,8 +112,7 @@ func (s *Store) advanceSourceAPIIntent(ctx context.Context, i orchestration.Iden
 		and not_before <= transaction_timestamp()
 		and exists (select from ouf_mcp.tool_attempt a where a.service_principal_id=$1 and a.principal_id=$2
 		 and a.tenant_id=$3 and a.capability_id='ouf.source.api.prepare' and a.idempotency_key=$5::uuid::text
-		 and (a.state='UNRESOLVED' or (a.state='FAILED' and a.outcome_code in
-		 ('ONB_API_SOURCE_UNAVAILABLE','SOURCE_UNAVAILABLE','SOURCE_RATE_LIMITED','SOURCE_API_RECEIPT_ABSENT','DISPATCH_NOT_STARTED'))))
+		 and `+sourceAPIRetryable+`)
 		and generation<128 and greatest(transaction_timestamp(),$7) + interval '10 seconds' < deadline`,
 		i.ServicePrincipalID, i.PrincipalID, i.TenantID, key, previous, uuid.NewString(), notBefore)
 	if err == nil && tag.RowsAffected() != 1 {

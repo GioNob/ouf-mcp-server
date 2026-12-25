@@ -15,7 +15,7 @@ import (
 
 // RowWait carries both durable API budgets and pre-dispatch waits to the chat.
 func (s BatchStart) RowWait(err error) (due, end time.Time, ok bool) {
-	if s.Row == nil || len(s.Row.CodelistProposals) == 0 {
+	if s.Row == nil {
 		return
 	}
 	end = time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
@@ -30,8 +30,20 @@ func (s BatchStart) RowWait(err error) (due, end time.Time, ok bool) {
 		due = b.NotBefore
 	} else if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
 		due = d.Due()
+	} else if !d.Valid() && orchestration.ExchangeTransient(0, err) {
+		// IAM or the policy did not answer, or a sent command has no receipt
+		// yet: the next read asks again and reconciles.
+		return s.RowWait(s.rowPause(time.Time{}))
 	}
 	return due, end, !due.IsZero() && due.Before(end)
+}
+
+// rowPause waits for an owner that cannot answer now. The mandate ends it.
+func (s BatchStart) rowPause(due time.Time) error {
+	b := &orchestration.SourceAPIReadBudget{Attempts: 1, Deadline: time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)}
+	b.Schedule(time.Now(), 10*time.Second, &orchestration.Problem{}, nil)
+	b.NotBefore = maxTime(b.NotBefore, due)
+	return b
 }
 
 // Private owner calls still pass through the normal authorization, admission,
@@ -108,8 +120,11 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 		return zero, ErrKeyReuse
 	}
 	if err != nil {
-		if exchange && !errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) && orchestration.ExchangeTransient(r.Observation.Status, err) {
-			return zero, attemptFailure(ownerDecision(orchestration.ReadOwner, r.Observation, err, time.Now()), err)
+		if !errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) && orchestration.ExchangeTransient(r.Observation.Status, err) {
+			if exchange {
+				return zero, attemptFailure(ownerDecision(orchestration.ReadOwner, r.Observation, err, time.Now()), err)
+			}
+			return zero, start.rowPause(r.Observation.Due)
 		}
 		return zero, err
 	}
@@ -125,6 +140,9 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 		}
 	}
 	if r.Replay && r.Problem == nil && (intent == nil || r.AttemptState != "SUCCEEDED") {
+		if intent != nil && start.Row.Mutation != nil {
+			return zero, start.rowPause(r.Observation.Due) // The next read asks for the receipt.
+		}
 		return zero, ErrUnavailable
 	}
 	if p := r.Problem; p != nil {
@@ -154,8 +172,11 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 			}
 			return zero, &b
 		}
-		if exchange && orchestration.SourceAPITransient(p) {
-			return zero, attemptFailure(ownerDecision(orchestration.ReadOwner, r.Observation, nil, time.Now()), nil)
+		if orchestration.SourceAPITransient(p) {
+			if exchange {
+				return zero, attemptFailure(ownerDecision(orchestration.ReadOwner, r.Observation, nil, time.Now()), nil)
+			}
+			return zero, start.rowPause(r.Observation.Due)
 		}
 		return zero, ErrUnavailable
 	}
@@ -200,7 +221,7 @@ func (c Coordinator) dispatchRowMutation(ctx context.Context, i orchestration.Id
 	}
 	if r.Replay {
 		// Local admission has no owner version. Keep the durable fence for reconcile.
-		return reconcileReply{}, ErrUnavailable
+		return reconcileReply{}, start.rowPause(r.Observation.Due)
 	}
 	return rowCommandReply(r.Body, *p)
 }
@@ -348,7 +369,7 @@ func (c Coordinator) readRow(ctx context.Context, i orchestration.Identity, star
 	}
 	if reply.ReviewURL != "" || !reply.ReviewExpiresAt.IsZero() {
 		u, err := url.Parse(reply.ReviewURL)
-		if m.Result.Status != "VERIFICATO_SU_SCHEMA" || err != nil || u.User != nil || u.Fragment != "" || u.Scheme != "https" || u.Scheme+"://"+u.Host != p.ReviewOrigin || !time.Now().Before(reply.ReviewExpiresAt) {
+		if m.Result.Status != "VERIFICATO_SU_SCHEMA" || err != nil || u.Fragment != "" || !AtReviewOrigin(p.ReviewOrigin, reply.ReviewURL) || !time.Now().Before(reply.ReviewExpiresAt) {
 			return nil, p, ErrProfile
 		}
 		m.ReviewURL, m.ReviewExpires = reply.ReviewURL, reply.ReviewExpiresAt

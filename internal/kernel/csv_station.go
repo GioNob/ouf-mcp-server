@@ -317,22 +317,36 @@ func (s *workflowServer) csvResume(ctx context.Context, input, body, fallback ne
 	if len(assets) == 0 {
 		return fallback
 	}
-	ids, err := store.CSVForAssets(ctx, analysis.IdentityScope(i.Identity), assets)
-	if err != nil {
-		return nextstep.BatchBlock(nextstep.BatchUnavailable)
-	}
 	c := analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}
 	// Retry only the authorized inventory page. The unverified analysis
-	// identifier must not enter the response or wait ref.
+	// identifier must not enter the response or wait ref. An error of our own
+	// database never means that the load is missing: it waits, or it is told.
 	waits := func(err error) nextstep.Object {
+		if err == nil {
+			return nil
+		}
 		d := orchestration.DecisionFromError(err)
-		if err == nil || d.Action() != orchestration.Wait {
+		if passing, _ := orchestration.StoreFault(err); passing && !d.Valid() {
+			d = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReadOwner, Err: err})
+		}
+		if d.Action() != orchestration.Wait {
+			var defect interface{ SQLState() string }
+			if errors.As(err, &defect) {
+				return nextstep.BatchBlock(nextstep.BatchUnavailable)
+			}
 			return nil
 		}
 		engine := s.engine(ctx)
 		engine.Observed = d.Observation()
 		after, _ := input["afterAssetId"].(string)
 		return engine.CSVAssetPage(after)
+	}
+	ids, err := store.CSVForAssets(ctx, analysis.IdentityScope(i.Identity), assets)
+	if step := waits(err); step != nil {
+		return step
+	}
+	if err != nil {
+		return nextstep.BatchBlock(nextstep.BatchUnavailable)
 	}
 	var matches []string
 	for _, v := range items {

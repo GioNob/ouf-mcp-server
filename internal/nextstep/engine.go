@@ -593,6 +593,7 @@ func ManualBlock(reason, message, actor string) Object {
 	s := Block(reason, "", message)
 	s["actor"] = actor
 	s["alternatives"] = []Object{{"action": "WAIT_FOR_HUMAN", "reasonCode": reason, "userMessage": message}}
+	FitMessages(s)
 	return s
 }
 
@@ -1041,6 +1042,10 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	}
 	if e.SavedObservation != nil {
 		saved, err := e.SavedObservation(tool, args)
+		if passing, _ := orchestration.StoreFault(err); passing {
+			// Our database did not say when. A short pause of ours is always safe.
+			saved, err = orchestration.OwnerObservation{Due: now.Add(time.Duration(orchestration.PollIntervalSeconds) * time.Second)}, nil
+		}
 		if err != nil {
 			return ManualBlock("OWNER_CLOCK_UNAVAILABLE", "Verifica il termine registrato per la lettura.", "OPERATOR")
 		}

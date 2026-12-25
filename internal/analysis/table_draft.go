@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/url"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -36,6 +38,32 @@ func TableReviewOrigin() string {
 	}
 	origin.Path = ""
 	return origin.String()
+}
+
+// AtReviewOrigin tells whether a link is a page of the site at origin. The same
+// site may be written in two ways: capital letters in the name, or the port 443
+// that https implies. Any other difference is another site.
+func AtReviewOrigin(origin, link string) bool {
+	site := func(address string) string {
+		u, err := url.Parse(address)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+			return ""
+		}
+		port := u.Port()
+		if port == "" {
+			port = "443"
+		}
+		// Only A-Z: outside ASCII a small letter may turn another name into ours.
+		host := strings.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' {
+				return r + 'a' - 'A'
+			}
+			return r
+		}, u.Hostname())
+		return net.JoinHostPort(host, port)
+	}
+	own := site(origin)
+	return own != "" && own == site(link)
 }
 
 type TableKeyEvidence struct {
@@ -74,6 +102,7 @@ type TableRowClass struct {
 	ClassRef       string                    `json:"classRef,omitempty"`
 	State          string                    `json:"state,omitempty"`
 	Reason         string                    `json:"reason,omitempty"`
+	Refusal        *OwnerRefusal             `json:"refusal,omitempty"`
 	// The words of the person in the last CSV search, and whether they are
 	// exactly the name of an offered class.
 	Hint      string `json:"hint,omitempty"`
@@ -439,6 +468,7 @@ type TableWorkResult struct {
 	CatalogHash  string
 	BlockCode    string
 	CheckCatalog bool
+	Refusal      *OwnerRefusal
 }
 
 type TableWorkerStore interface {

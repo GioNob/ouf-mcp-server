@@ -58,7 +58,13 @@ func (s *workflowServer) rowStation(ctx context.Context, c analysis.Coordinator,
 			}
 			return localBatchResult(nextstep.Object{"analysisId": id, "mode": analysis.BatchMode, "code": refusal.Error(), "items": []analysis.CodelistSummary{refusal.Summary}}, nextstep.ManualBlock(refusal.Error(), "Rivedi la proposta e richiedi una nuova verifica.", "AGENT"))
 		}
-		return s.startFailure(ctx, id, err)
+		result := s.startFailure(ctx, id, err)
+		if analysis.ProposalRefused(err) {
+			next := s.engine(ctx).BatchPageNext(nextstep.Object{"analysisId": id, "view": "ROW_MODEL"}, false)
+			next["userMessage"] = "La proposta non è stata accettata. Rileggo la pratica per prepararne un’altra."
+			result.Meta[batchNextMeta] = next
+		}
+		return result
 	}
 	if page != nil {
 		page.StructuredContent.(nextstep.Object)["station"] = result.Progress.Current.Station

@@ -212,6 +212,16 @@ func (r CSVRevision) observing() bool {
 	return slices.Contains(csvPublicationStates, r.State)
 }
 
+// changeable tells whether the card may still replace the revision: while it is
+// checked, under review, or held before any approval (a duplicate, for one).
+func (r CSVRevision) changeable() bool {
+	switch r.State {
+	case "VERIFYING", "IN_REVIEW", "PASS":
+		return true
+	}
+	return r.State == "HELD" && r.observing() && r.LastPublication == ""
+}
+
 // Duplicate reports a practice held because its content is already published.
 func (r CSVRevision) Duplicate() bool {
 	return r.State == "HELD" && len(r.Reasons) == 0 && strings.TrimPrefix(r.ExecutionStop, "CSV_") == "DUPLICATE"
@@ -852,7 +862,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if columns, plan := resolved.Reading.unkeyed(s.CSV.snapshot(), items); columns != nil {
 				return zero, &CSVKeyPropertyError{Cause: ErrCSVNodeKey, NodeColumns: columns, NodePlan: plan}
 			}
-			if key := d.rowKeyError(items, resolved.Reading, prev); key != nil {
+			if key := d.rowKeyError(items, resolved.Reading, prev); key != nil && !(key.RowKey.Fault == RowKeyRedundant && s.CSV.localKeyOpen(resolved.Reading, items)) {
 				return zero, key
 			}
 			j, err = collectCSVTerms(d, items, resolved)
