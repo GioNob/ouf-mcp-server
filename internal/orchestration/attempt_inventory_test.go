@@ -733,7 +733,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.workflowServer.csvPageUntil":                 `BatchStart CSVNext CSVRevision Due batchReadFailure tableMCPError*3`,
 	// An unchanged conflict gets a safe manual block, with no local retry.
 	"kernel.workflowServer.csvStation": `BatchStart CSVKeyPropertyError CSVRevision CSVStep SafeError batchReadFailure*2 tableMCPError`,
-	"kernel.workflowServer.csvResume":  `Action DecisionFromError Observation Observed VerifyTableMandate batchStartForRead`,
+	"kernel.workflowServer.csvResume":  `Action DecideAttempt DecisionFromError Observation Observed VerifyTableMandate batchStartForRead`,
 
 	// Separate discovery adoption protocol | TestSemanticAdoptionReceiptsReplayLossAndOwnerError
 	"kernel.callDiscoveryAdoption":        `Call Due*2 Observation*5 attachObservation governedCallErrorResult`,
