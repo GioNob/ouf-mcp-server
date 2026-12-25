@@ -76,7 +76,7 @@ func TestCSVPauseFollowsConsecutiveFailures(t *testing.T) {
 	wait := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule})
 	rev := CSVRevision{State: "VERIFYING", Started: now, Attempts: 9}
 	for n, delay := range []time.Duration{5 * time.Second, 15 * time.Second, time.Minute} {
-		rev.Due = time.Time{}
+		rev.Due, rev.ResendAt = time.Time{}, time.Time{}
 		if rev.pause(now, wait); rev.Attempts != 10+n || rev.Due.Sub(now) < delay || rev.Due.Sub(now) > delay+delay/5 {
 			t.Fatal(n, rev.Attempts, rev.Due.Sub(now))
 		}

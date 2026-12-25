@@ -119,10 +119,12 @@ type CSVRevision struct {
 	ChallengeRenewable                                bool
 	Started, Due                                      time.Time
 	Attempts                                          int
-	ConsecutiveFailures                               int  `json:",omitempty"`
-	ServiceWait                                       bool `json:",omitempty"` // Held up by a service: only the mandate ends the work.
-	OwnerWait                                         bool `json:",omitempty"` // The owner declares the wait, see csv_settle.go.
-	StaleProofs                                       int  `json:",omitempty"` // Outdated proofs in a row before this proposal, see csv_stale_proof.go.
+	ConsecutiveFailures                               int       `json:",omitempty"`
+	ServiceWait                                       bool      `json:",omitempty"` // Held up by a service: only the mandate ends the work.
+	OwnerWait                                         bool      `json:",omitempty"` // The owner declares the wait, see csv_settle.go.
+	Looks                                             int       `json:",omitempty"` // Waits since a dispatch without an answer, see csv_receipt.go.
+	ResendAt                                          time.Time `json:",omitzero"`  // The same command is not sent again before.
+	StaleProofs                                       int       `json:",omitempty"` // Outdated proofs in a row before this proposal, see csv_stale_proof.go.
 	Revision, OwnerVersion                            int64
 	State, CommandKey, Intent, BasisHash, RequestHash string
 	Basis                                             json.RawMessage
@@ -201,6 +203,7 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 			progress = sameSlot || len(next.Verified) > len(r.Verified) || next.Dispatches == r.Dispatches+1
 			// A full admission window before the first dispatch moves only the clock.
 			progress = progress || r.State == CSVPrepared && next.Attempts == r.Attempts && next.Due.After(r.Due)
+			progress = progress || r.looksAgain(next)
 		}
 	}
 	if r.State == "VISIBLE" && next.State == r.State && next.OwnerVersion > r.OwnerVersion {
