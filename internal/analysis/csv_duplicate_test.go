@@ -98,6 +98,27 @@ func TestCSVDuplicateHold(t *testing.T) {
 	}
 }
 
+// The practice stops as a duplicate and the person confirms or opens columns
+// on the card. The new revision is read and the work goes on by itself.
+func heldChange(t *testing.T, r CSVRevision, p CSVPin, changed []byte) {
+	t.Helper()
+	r.State, r.ExecutionStop = "HELD", "CSV_DUPLICATE"
+	if !r.Duplicate() {
+		t.Fatal("not a duplicate")
+	}
+	next := r
+	next.Serial++
+	if err := next.review(p, changed); err != nil || next.State != "VERIFYING" || next.ExecutionStop != "" || next.Revision != r.Revision+1 || !r.CanAdvance(next) {
+		t.Fatal("change on a held practice:", next.State, next.Revision, err)
+	}
+	// After the approval the card is closed: the same change is a conflict.
+	r.LastPublication = "RUNNING"
+	next = r
+	if err := next.review(p, changed); !errors.Is(err, ErrConflict) {
+		t.Fatal("changed after the approval", err)
+	}
+}
+
 // Looking at a duplicate again and again never uses up the attempts: a person
 // may withdraw the earlier publication after days.
 func TestCSVDuplicateResumesByItself(t *testing.T) {

@@ -209,7 +209,7 @@ func (r *CSVRevision) matchAccess(p CSVPin, raw json.RawMessage, revision, versi
 }
 
 func (r *CSVRevision) applyAccess(revision, version int64, hash string, open []int) error {
-	if revision <= r.Revision || version <= r.OwnerVersion || r.Delivery != CSVReceived || r.State != "IN_REVIEW" && r.State != "PASS" && r.State != "VERIFYING" {
+	if revision <= r.Revision || version <= r.OwnerVersion || r.Delivery != CSVReceived || !r.changeable() {
 		return ErrConflict
 	}
 	var previous []int

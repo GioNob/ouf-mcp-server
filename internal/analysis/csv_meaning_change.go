@@ -191,7 +191,7 @@ func (r *CSVRevision) adoptMeaning(m csvMeaningChange, version int64, retired []
 		r.MeaningReview = &CSVMeaningProgress{Total: len(r.MeaningOffers.Columns), Confirmed: len(m.Columns)}
 		return nil
 	}
-	if version <= r.OwnerVersion || r.State != "VERIFYING" && r.State != "IN_REVIEW" && r.State != "PASS" {
+	if version <= r.OwnerVersion || !r.changeable() {
 		return ErrConflict
 	}
 	old := previewObject(r.Basis)

@@ -571,6 +571,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.RowProgress.PinMutation":         `BatchStart`,
 	"analysis.Coordinator.checkPrepare":        `BatchStart`,
 	"analysis.BatchStart.RowWait":              `Action BatchStart DecisionFromError Due NotBefore SourceAPIReadBudget`,
+	"analysis.CSVRevision.changeable":          `CSVRevision`,
 	"analysis.BatchStart.rowPause":             `BatchStart NotBefore*2 SourceAPIReadBudget`,
 	"analysis.Coordinator.rowCall":             `BatchStart Call Due*3 NotBefore Observation*6 Result*2 SourceAPIIntent*3 SourceAPIReadBudget VerifyTableMandate*2 attemptFailure*2 ownerDecision*2`,
 	"analysis.Coordinator.dispatchRowMutation": `BatchStart Due Observation rowCall`,
