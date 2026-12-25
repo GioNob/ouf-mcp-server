@@ -427,6 +427,8 @@ type TableWorkState struct {
 	UnverifiableTerms   []string           `json:"unverifiableTerms,omitempty"`
 	SearchedIntents     []string           `json:"searchedIntents,omitempty"`
 	PublishedSearch     bool               `json:"publishedSearch,omitempty"`
+	ReplyLooks          int                `json:"replyLooks,omitempty"`
+	ReplyDigest         string             `json:"replyDigest,omitempty"`
 	AssessmentRevision  int64              `json:"assessmentRevision,omitempty"`
 	AssessmentDigest    string             `json:"assessmentDigest,omitempty"`
 	AssessmentPending   bool               `json:"assessmentPending,omitempty"`

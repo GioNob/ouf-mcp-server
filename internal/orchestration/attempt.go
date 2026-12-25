@@ -97,6 +97,7 @@ type AttemptEvent struct {
 	Bound        bool // proposal already bound to this batch
 	Historical   bool // XLSX has no CSV transport slots or CSV read diagnoses.
 	Backoff      time.Duration
+	LookBackoff  time.Duration // identical command can recover a lost reply
 	// A nil fallback preserves the owner's code on a historical read.
 	HistoricalReadFailure error
 	// A crash can leave a claim for which even the ledger lookup failed.
@@ -127,10 +128,12 @@ type Decision struct {
 	observation                                OwnerObservation
 	uncertain, holdBinding, denied, pauseRoute bool
 	receiptAbsent                              bool
+	look                                       bool
 	admissionWait                              bool
 	diagnosis                                  error
 }
 
+func (d Decision) Look() bool                  { return d.look }
 func (d Decision) Valid() bool                 { return d.action != "" }
 func (d Decision) Operation() AttemptOperation { return d.operation }
 func (d Decision) attemptDecision() Decision   { return d }
@@ -214,7 +217,7 @@ func DecideAttempt(e AttemptEvent) Decision {
 		o := &e.Result.Observation
 		transient := o.Status == 408 || o.Status == 425 || o.Status == 429 || o.Status >= 500 && o.Status < 600
 		lost := o.Status < 400 && (TransientTransport(e.Err) || errors.Is(e.Err, ErrIdempotencyOutcomeUnknown))
-		if (transient || lost) && e.Result.Decision.Diagnosis() != ErrAttemptBudget {
+		if (transient || lost) && !e.Result.Decision.Look() && e.Result.Decision.Diagnosis() != ErrAttemptBudget {
 			e.Result.Decision = Decision{}
 			if o.Reason == InvalidWindow || o.Reason == CredentialClockInvalid || !column && !o.Due.Before(now.Add(24*time.Hour)) {
 				o.Due = time.Time{}
@@ -248,7 +251,20 @@ func DecideAttempt(e AttemptEvent) Decision {
 			}
 		}
 	}
+	// Only a dispatch with no reply can be a free look. A 408, 425 or
+	// owner failure keeps its ordinary treatment even on UNKNOWN replay.
+	seen := e.Result.Observation
+	look := e.LookBackoff > 0 && seen.Status == 0 && (seen.Reason == "OWNER_TIMEOUT" ||
+		seen.Code == "OWNER_OUTCOME_UNCERTAIN" && seen.Reason != CredentialWait && seen.Reason != "NOT_DISPATCHED") &&
+		(e.Result.AttemptState == "UNKNOWN" || e.Result.AttemptState == "UNRESOLVED" || e.Err != nil && e.Result.AttemptState == "" && !e.Result.Replay)
+	if look {
+		e.Number = max(0, e.Number-1)
+		if e.Result.AttemptState == "" && !e.Result.Decision.Valid() {
+			e.Backoff = e.LookBackoff
+		}
+	}
 	d := decideAttempt(e, now)
+	d.look = (look || d.look) && (d.action == Wait || d.action == Retry)
 	if d.operation == "" {
 		d.operation = e.Operation
 	}

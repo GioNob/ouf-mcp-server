@@ -129,7 +129,7 @@ var reviewedConsumers = map[string]string{
 	// TestD179Pause, TestCSVRowClassRelationRanges, TestPipelineDenseCatalog.
 	"analysis.CSVPipeline.Progress":         `Due`,
 	"orchestration.CSVLinkFailures.Record":  `Decision`,
-	"analysis.CSVMeaningRetry.pause":        `Action Code DecideAttempt Decision*2 Due*2 Result`,
+	"analysis.CSVMeaningRetry.pause":        `Action Code DecideAttempt Decision*2 Due*4 Result`,
 	"analysis.Coordinator.AdvanceCSVSearch": `Action*3 CSVSnapshot CSVStep DecideAttempt Decision Due*5 Result TableDraft TableErrorCode VerifyTableMandate csvPin`,
 	"analysis.CSVPipeline.step":             `AssessTableTarget Due*5 TableDraft`,
 	// Independent CSV columns and THS scope | TestCSV265Group, TestCSV265Catalog, TestCSVPlanWideProperty.
@@ -520,7 +520,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.answered":      `CSVRevision`,
 	"analysis.CSVRevision.looksAgain":    `CSVRevision*2 Due*2`,
 	"analysis.CSVRevision.climb":         `CSVRevision Decision`,
-	"analysis.CSVRevision.pause":         `Action CSVRevision Decision`,
+	"analysis.CSVRevision.pause":         `Action CSVRevision Decision Due*2`,
 	"analysis.CSVRevision.pauseAfter":    `Action*2 CSVRevision Code DecideAttempt*2 Decision*2 Due*3 Result SavedDue`,
 	"analysis.CSVRevision.observed":      `Action CSVRevision Code DecideAttempt Due*2 Result SavedDue`,
 	"analysis.CSVRevision.checkDeadline": `Action BatchStart CSVRevision Code DecideAttempt Due*2 SavedDue`,
@@ -665,7 +665,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.csvRemote":                   `TableWork`,
 	"analysis.BatchWorker.RunTableDue":     `ClaimTableWork FinishTableWork tableWork`,
 	"analysis.tableBlocked":                `BlockCode TableWork TableWorkResult*3`,
-	"analysis.BatchWorker.tableWork":       `Action*5 Code*3 DecideAttempt Dispatch Due*6 Observation*2 ObserveOwner Result*2 TableErrorCode TableWork TableWorkResult*10 attemptBudget*2 batchCandidateResult batchDiscoveryResult mandateDecision retryBudget tableAssessResult tableBlocked*24 tableFailure tablePublishedResults*2 tableRetry*3 verifyTableMandate`,
+	"analysis.BatchWorker.tableWork":       `Action*6 Code*4 DecideAttempt*2 Decision Dispatch Due*8 Observation*2 ObserveOwner Result*3 TableErrorCode TableWork TableWorkResult*11 attemptBudget*2 batchCandidateResult batchDiscoveryResult mandateDecision retryBudget tableAssessResult tableBlocked*26 tableFailure tablePublishedResults*2 tableRetry*3 verifyTableMandate`,
 	"analysis.tableRetry":                  `Action Code DecideAttempt Decision*2 Due*2 Result TableWork TableWorkResult*3 tableBlocked`,
 	"analysis.tableFailure":                `OwnerObservation TableWork TableWorkResult tableBlocked`,
 	"analysis.tablePublishedResults":       `Due TableWork TableWorkResult*3`,
@@ -859,6 +859,7 @@ var reviewedConsumers = map[string]string{
 	"orchestration.Decision.attemptDecision": `Decision*2`,
 	"orchestration.DecisionFromError":        `Decision*3 attemptDecision*2`,
 	"orchestration.Decision.State":           `Decision`,
+	"orchestration.Decision.Look":            `Decision`,
 	"orchestration.Decision.Action":          `Decision`,
 	"orchestration.Decision.Uncertain":       `Decision`,
 	"orchestration.Decision.HoldBinding":     `Decision`,
@@ -873,7 +874,7 @@ var reviewedConsumers = map[string]string{
 	"orchestration.Decision.Operation":       `Decision`,
 	"orchestration.Decision.Code":            `Decision`,
 	"orchestration.Decision.BlockCode":       `Code Decision`,
-	"orchestration.DecideAttempt":            `Decision*10 DecisionFromError Diagnosis Due*11 Observation*6 decideAttempt`,
+	"orchestration.DecideAttempt":            `Decision*12 DecisionFromError Diagnosis Due*11 Observation*7 decideAttempt`,
 	"orchestration.decideAttempt":            `Action Decision*17 Due*23 Observation OwnerObservation SavedDue*3 State Uncertain decideAttempt`,
 
 	// Saved clocks, observation and ledger | TestOwnerDueLatestBoundSurvivesReceiptReplay

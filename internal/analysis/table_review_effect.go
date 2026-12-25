@@ -684,6 +684,10 @@ func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invoc
 		first = max(1, *slot)
 		limit, end = 0, time.Time{}
 	}
+	admissions, _ := ctx.Value(columnAdmissionsKey{}).(*csvAdmissions)
+	if admissions == nil || op != orchestration.Assess {
+		admissions = new(csvAdmissions)
+	}
 	for n := first; ; n++ {
 		if slot != nil && op == orchestration.Assess {
 			*slot = n
@@ -697,7 +701,7 @@ func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invoc
 			} else {
 				in.CSVSemanticAttempt = n
 			}
-			in.CSVSemanticBackoff = batchBackoff(n)
+			in.CSVSemanticBackoff = admissions.prepare(&in, n)
 		}
 		result, err := w.Service.Call(ctx, in)
 		result.CSVSemanticAttempt = n
@@ -710,7 +714,7 @@ func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invoc
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{
 			Operation: op, Result: result, Err: passing(result, err), Clock: w.now, LeaseUntil: w.AdoptionLeaseUntil, Historical: len(in.TableContext) == 0, Reopening: in.LookupOnly,
 			TermsLookup: w.termsLookup,
-			Number:      n, Limit: limit, Deadline: end, Timeout: in.Timeout,
+			Number:      n - admissions.Free, LookBackoff: in.CSVLookBackoff, Limit: limit, Deadline: end, Timeout: in.Timeout,
 		})
 		result.Decision = decision
 		result.Observation = decision.Observation()
@@ -722,6 +726,7 @@ func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invoc
 			}
 			return result, nil
 		case orchestration.Retry:
+			admissions.record(decision.Look())
 			in.CorrelationID = uuid.NewString()
 		default:
 			return result, attemptFailure(decision, err)

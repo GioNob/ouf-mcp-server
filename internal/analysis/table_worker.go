@@ -93,7 +93,7 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	if col.State.AssessmentPending && (job.Start.CSV == nil || col.State.Stage != TableAssess) {
 		return tableBlocked(job, InvalidOwner), nil
 	}
-	if col.State.Attempts > 0 {
+	if col.State.Attempts > 0 || col.State.ReplyLooks > 0 {
 		if err := verifyTableMandate(callCtx, w.Mandates, job.Start, w.now); err != nil {
 			decision := mandateDecision(err)
 			if decision.Action() != orchestration.Wait {
@@ -240,6 +240,10 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	if err != nil {
 		return nil, err
 	}
+	safe := repeatCSV(col.State.Stage, len(tableContext) > 0)
+	if col.State.ReplyDigest != "" && (!safe || col.State.ReplyDigest != hash) {
+		return tableBlocked(job, InvalidOwner), nil
+	}
 	for n := range job.Columns {
 		state := &job.Columns[n].State
 		if csv != nil && tool == TableAssess {
@@ -282,21 +286,40 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	if col.State.AssessmentPending {
 		op = orchestration.Assess
 	}
-	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Clock: func() time.Time { return observed }, Err: callErr, Result: orchestration.Result{Observation: obs, Problem: response.Problem, Body: response.Body}})
+	var look time.Duration
+	if safe {
+		look = lookPause(col.State.ReplyLooks + 1)
+	}
+	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, LookBackoff: look, Clock: func() time.Time { return observed }, Err: callErr, Result: orchestration.Result{Observation: obs, Problem: response.Problem, Body: response.Body}})
 	switch decision.Action() {
 	case orchestration.Wait:
+		if decision.Look() {
+			state := &job.Columns[0].State
+			state.Attempts--
+			state.ReplyLooks++
+			state.ReplyDigest = hash
+			next := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return observed }, Deadline: minTime(end, state.Started.Add(batchBudget)), Result: orchestration.Result{Decision: decision}})
+			if next.Action() == orchestration.Stop {
+				return tableBlocked(job, next.Code()), nil
+			}
+			return []TableWorkResult{{Ordinal: col.Ordinal, State: *state, Due: next.Due()}}, nil
+		}
+		job.Columns[0].State.ReplyLooks = 0
 		return tableRetry(job, decision, observed), nil
 	case orchestration.Accept, orchestration.Proceed:
 		// A mandate preflight alone does not complete the column's work.
 		// Reset every member of a successful published-search batch.
 		for i := range job.Columns {
 			job.Columns[i].State.ConsecutiveFailures = 0
+			job.Columns[i].State.ReplyLooks, job.Columns[i].State.ReplyDigest = 0, ""
 		}
 		col = job.Columns[0]
 		col.State.AssessmentPending = false
 		col.State.AssessmentRevision = 0
 		col.State.AssessmentDigest = ""
 	default:
+		col.State.ReplyLooks, col.State.ReplyDigest = 0, ""
+		job.Columns[0].State = col.State
 		// The mandate channel has no HUMAN bearer for Onboarding. Fence
 		// the failed read until a delegated call can prove a successor.
 		if liveCSV(csv) && (tool == TableAssess || tool == TableRowClasses || tool == BatchTool) && callErr == nil && catalogConflict(obs) {

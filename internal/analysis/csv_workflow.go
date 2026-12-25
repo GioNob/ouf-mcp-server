@@ -109,6 +109,8 @@ func (r CSVRevision) WatchUntil(s BatchStart, now time.Time) time.Time {
 
 func (r *CSVRevision) pause(now time.Time, decision orchestration.Decision) {
 	switch {
+	case decision.Look():
+		r.Due = decision.Due()
 	case !r.awaiting():
 		r.climb(now, decision)
 	case now.Before(r.ResendAt) && decision.Action() != orchestration.Stop:

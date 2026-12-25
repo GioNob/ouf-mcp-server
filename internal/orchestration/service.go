@@ -279,6 +279,8 @@ type Invocation struct {
 	CSVCreateReceipt   uuid.UUID
 	CSVCreateAttempt   int
 	CSVCreateBackoff   time.Duration
+	CSVLookBackoff     time.Duration
+	CSVLookSlots       int
 	CSVSemanticAttempt int
 	CSVReviewAttempt   int
 	CSVReviewRecovery  string
@@ -549,7 +551,11 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		// Slot two retains the pre-existing receipt key. These local keys
 		// never replace the owner key or the canonical fingerprint.
 		column := ColumnAssessmentSlot(ctx) != nil && in.CapabilityID == "ouf.semantic.discovery.assess"
-		if n < 1 || n > 128 && !column || len(in.TableContext) == 0 || in.IdempotencyKey == "" {
+		charged := n
+		if in.CapabilityID == "ouf.semantic.discovery.assess" {
+			charged -= in.CSVLookSlots
+		}
+		if charged < 1 || charged > 128 && !column || len(in.TableContext) == 0 || in.IdempotencyKey == "" {
 			return Result{}, ErrUnauthorized
 		}
 		if n > 1 {
@@ -569,7 +575,8 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		if in.CapabilityID != "ouf.managed-source.onboarding.create" || in.Owner != "onboarding" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &create) != nil || create.Contract != "ouf.row-model.v2" || create.CommandKey != in.IdempotencyKey {
 			return Result{}, ErrUnauthorized
 		}
-		if in.CSVCreateAttempt < 2 || in.CSVCreateAttempt > 128 {
+		charged := in.CSVCreateAttempt - in.CSVLookSlots
+		if in.CSVCreateAttempt < 2 || charged < 1 || charged > 128 {
 			return Result{}, ErrUnauthorized
 		}
 		admissionKey = "csv-create-receipt:" + in.IdempotencyKey
@@ -735,7 +742,11 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		case "ouf.managed-source.onboarding.create":
 			op, backoff = OpenCSV, in.CSVCreateBackoff
 		}
-		delivery = DecideAttempt(AttemptEvent{Operation: op, Clock: time.Now, Err: callErr, Backoff: backoff, Historical: len(in.TableContext) == 0,
+		clock := time.Now
+		if in.CSVLookBackoff > 0 {
+			clock = func() time.Time { return observation.At }
+		}
+		delivery = DecideAttempt(AttemptEvent{Operation: op, Clock: clock, LookBackoff: in.CSVLookBackoff, Err: callErr, Backoff: backoff, Historical: len(in.TableContext) == 0,
 			Result: Result{AttemptID: admitted.AttemptID, Observation: observation, Problem: response.Problem, Body: response.Body}})
 		observation = delivery.Observation()
 		if delivery.Uncertain() {

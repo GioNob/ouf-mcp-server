@@ -12,6 +12,10 @@ import (
 )
 
 func (r *CSVMeaningRetry) pause(decision orchestration.Decision) {
+	if decision.Look() {
+		r.Due = decision.Due()
+		return
+	}
 	r.Attempts++
 	r.ServiceWait = r.ServiceWait || serviceFault(decision)
 	limit, deadline := MaxRetryAttempts, r.Deadline
