@@ -1231,9 +1231,9 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 					saved, draft := store.head, store.draft
 					defer func() { store.head, store.draft = saved, draft }()
 					call := analysis.WithBatchMandateGateway(ctx, &pausedMandate{})
-					rev, err := coordinator.CSVLoaded(call, identity, pin.PracticeRef, pin.SourceID, saved.PublicationRef, saved.CanonicalType)
-					if err != nil || rev.State != "VISIBLE" || store.head != saved {
-						t.Errorf("a finished load waits for a mandate: %v %v", err, rev.State)
+					state := coordinator.CSVMissing(call, identity, pin.PracticeRef, pin.SourceID, saved.PublicationRef, saved.CanonicalType, false)
+					if state.Step != analysis.CSVMissingWait || state.AnalysisID == "" || store.head != saved {
+						t.Errorf("a finished load waits for a mandate: %v", state.Step)
 					}
 				})
 				t.Run("PublishedDataPostgres", func(t *testing.T) {

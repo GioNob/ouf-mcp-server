@@ -58,8 +58,8 @@ var failureTable = map[string]failureEntry{
 	"OWNER_REQUEST_FAILED":                     {class: FailureRetry},
 	"OWNER_TIMEOUT":                            {class: FailureRetry},
 	"OWNER_CLOCK_UNAVAILABLE":                  {class: FailureRetry},
-	"CSV_GENERATION_CHANGED":                   {class: FailureRetry},
-	"CSV_GENERATION_NOT_VISIBLE":               {class: FailureRetry},
+	CSVGenerationChanged:                       {class: FailureRetry},
+	CSVGenerationNotVisible:                    {class: FailureRetry},
 	"TRANSIENT_OWNER_WAIT":                     {class: FailureRetry},
 	"RATE_LIMITED":                             {class: FailureRetry},
 	"TOOL_EXECUTION_FAILED":                    {class: FailureRetry},
@@ -105,6 +105,21 @@ func ClassifyFailure(code string) (class FailureClass, repair string, ok bool) {
 const RetryLongestWait = 15 * time.Minute
 
 var retryWaits = [...]time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute, RetryLongestWait}
+
+// retryExhausted reports that the waits before this attempt fill the window.
+func retryExhausted(attempt int, window time.Duration) bool {
+	var spent time.Duration
+	for n := 0; n < attempt && spent < window; n++ {
+		spent += RetryWait(n)
+	}
+	return spent >= window
+}
+
+// FailureCode reads the code of a failed result, however its owner spells it.
+func FailureCode(obs Object) string {
+	code, _ := get(obs, nil, "reasonCode|code|Code").(string)
+	return code
+}
 
 // RetryWait is the wait before the given retry, counted from zero.
 func RetryWait(attempt int) time.Duration {

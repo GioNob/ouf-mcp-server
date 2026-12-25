@@ -97,7 +97,8 @@ func TestCSVSearchReceipt(t *testing.T) {
 		}
 		status, calls, transient = failure, 0, false
 
-		if next := run(false); calls != 2 || next["tool"] != "ouf.wait" {
+		// Nobody can wait for a publication that no practice of this person knows.
+		if next := run(false); calls != 2 || next["action"] != "BLOCKED" || !strings.Contains(next["userMessage"].(string), "una tua pratica") {
 			t.Fatal(calls, next)
 		}
 	}

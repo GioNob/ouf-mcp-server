@@ -302,6 +302,7 @@ func messageCases(t *testing.T, e Engine, s messageScale) (out []messageCase) {
 	done := apiDone("READ_VERIFIED", "Il caricamento è terminato.", "SUCCEEDED")
 	AddCSVSummary(done, "", analysis.CSVSummary{Outcome: outcome})
 	add("published", "", done)
+	add("reserved", "", csvReserved("", analysis.CSVSummary{Outcome: outcome}))
 	for capability := range rightNames {
 		add("right "+capability, "", e.RightsHeld(id, capability, "AUTHORIZATION_DENIED"))
 	}

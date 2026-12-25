@@ -800,9 +800,9 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 			case p.Status == 403:
 				return errorResult("NOT_AUTHORIZED", false), nil, nil
 			case p.Status == 404:
-				code = "CSV_GENERATION_NOT_VISIBLE"
+				code = nextstep.CSVGenerationNotVisible
 			case p.Status == 409:
-				code = "CSV_GENERATION_CHANGED"
+				code = nextstep.CSVGenerationChanged
 			case p.Status >= 500 && p.Status < 600:
 				code = "OWNER_REQUEST_FAILED"
 			}
@@ -822,9 +822,9 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 		var selector struct{ CanonicalType, PublicationRef string }
 		if json.Unmarshal(args, &selector) == nil && selector.CanonicalType != "" {
 			if p := result.Problem; p != nil && (p.Status == 404 || p.Status == 409) {
-				code := "CSV_GENERATION_CHANGED"
+				code := nextstep.CSVGenerationChanged
 				if p.Status == 404 {
-					code = "CSV_GENERATION_NOT_VISIBLE"
+					code = nextstep.CSVGenerationNotVisible
 				}
 				return ownerProblemAt(&orchestration.Problem{Status: p.Status, Code: code, RetryAfter: p.RetryAfter}, nil, result.Observation.At), nil, nil
 			}

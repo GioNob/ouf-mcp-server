@@ -41,7 +41,7 @@ var attemptNames = func() map[string]bool {
 		ObserveOwner OwnerDue SavedObservation ReadOwnerObservation ReadDiscoveryObservation
 		readOwnerObservation readDiscoveryObservation scanOwnerObservation
 		BatchDiscoveryReceipt BatchDecisionAttempt ReadTableDraft readTableHead tablePage
-		ReadBatchStart batchStartForRead CSVSnapshot csvHead SaveCSV CSVLoaded CSVObserve CSVStep
+		ReadBatchStart batchStartForRead CSVSnapshot csvHead SaveCSV CSVObserve CSVStep
 		BindFileReview checkCSV csvAuthority csvPin csvCall csvAttempt openCSV openCSVCommand
 		deliverCSV openingFailure StartBatch finishReaderStart issueBatchMandate prepareBatchProfile readOwnedProfilePage
 		VerifyTableMandate verifyTableMandate mandateDecision attemptFailure ownerDecision

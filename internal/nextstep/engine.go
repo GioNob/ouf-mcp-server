@@ -443,9 +443,6 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			next["userMessage"] = csvEmptySearch
 		}
 	}
-	if failed && (owner["code"] == "CSV_GENERATION_CHANGED" || owner["code"] == "CSV_GENERATION_NOT_VISIBLE") && next["action"] == "POLL" {
-		next["userMessage"] = "I dati stanno cambiando. Attendo e riprovo da solo."
-	}
 	if !failed && c.ToolName == "source.file.upload.status" && owner["status"] == "REJECTED" {
 		if refused := uploadRefused(owner["code"]); refused != nil {
 			next = refused
@@ -761,7 +758,7 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 	if failed {
 		// D-155 (voce 111): a refusal reaches the operator only for a fault
 		// that a person must repair. See failureTable.
-		code, _ := get(obs, nil, "reasonCode|code|Code").(string)
+		code := FailureCode(obs)
 		class, repair, _ := ClassifyFailure(code)
 		if class == FailureRetry && obs["retryable"] != true {
 			obs = maps.Clone(obs)

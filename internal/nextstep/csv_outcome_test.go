@@ -49,3 +49,31 @@ func TestCSVVisibilityMessage(t *testing.T) {
 		}
 	}
 }
+
+// The link and the number survive the largest counts and a long origin. A wait
+// ends within its window, and until then the text says that it goes on alone.
+func TestCSVMissingMessages(t *testing.T) {
+	origin := "https://" + strings.Repeat("o", 60) + ".invalid"
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", origin)
+	id, zero, two := "12345678-1234-4234-8234-123456789abc", 0, 2
+	link := origin + "/trusted-human/published-data/?practice=" + id
+	largest := &analysis.CSVOutcome{Excluded: 999_999_999, Unreadable: 999_999_999, Pending: 999_999_999}
+	input := Object{"practiceRef": id}
+	for _, closed := range []time.Time{{}, time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)} {
+		v := analysis.CSVVisibility{PublicColumns: &zero, VisibilityURL: link, ClosedByOther: closed}
+		next := (Engine{}).CSVMissingNext(input, analysis.CSVMissing{Step: analysis.CSVMissingReserved, Summary: analysis.CSVSummary{CSVVisibility: v, Outcome: largest}}, nil)
+		msg := next["userMessage"].(string)
+		if next["reasonCode"] != "CSV_DATA_RESERVED" || !strings.Contains(msg, "Nessuna colonna è pubblica") || strings.Contains(msg, "un collega") == closed.IsZero() || !strings.HasSuffix(msg, link) || runes(msg) > messageMax {
+			t.Error(next)
+		}
+	}
+	v := analysis.CSVVisibility{PublicColumns: &two, VisibilityURL: link}
+	for attempt, action := range map[int]string{0: "POLL", 4: "POLL", 40: "BLOCKED"} {
+		poll := call("POLL", CSVGenerationNotVisible, "urban.object.search", input)
+		next := (Engine{RetryAttempt: attempt}).CSVMissingNext(input, analysis.CSVMissing{Summary: analysis.CSVSummary{CSVVisibility: v}}, poll)
+		msg := next["userMessage"].(string)
+		if next["action"] != action || next["reasonCode"] != CSVGenerationNotVisible || strings.Contains(msg, "riprovo da solo") != (action == "POLL") || !strings.Contains(msg, "Le colonne pubbliche sono 2") || !strings.HasSuffix(msg, link) || runes(msg) > messageMax {
+			t.Error(attempt, next)
+		}
+	}
+}

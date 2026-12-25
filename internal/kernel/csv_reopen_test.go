@@ -9,6 +9,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -441,26 +442,47 @@ func TestCSVTermsWaitMatchesRead(t *testing.T) {
 	}
 }
 
-// The practice is VISIBLE, so the load is over. A count that stays unreadable
-// depends on permissions and no wait can change it.
+// UDP answers 404 also when nothing will change by itself. The practice tells
+// which case it is: a final one stops at once and says why, a passing one waits,
+// tells the current visibility and ends.
 func TestCSVLoadedButReserved(t *testing.T) {
 	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVMissingTermsSetting, manifest.CSVLocalKeySetting, analysis.FileUnitBatchSetting} {
 		t.Setenv(k, "true")
 	}
+	const origin = "https://review.invalid"
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", origin)
 	const reserved = `{"plan":{"leaves":[{"action":"INCLUDE","dataAccessLabel":"RESTRICTED"},{"action":"EXCLUDE","dataAccessLabel":"RESTRICTED"}]}}`
 	const opened = `{"plan":{"leaves":[{"action":"INCLUDE","dataAccessLabel":"OPEN"},{"action":"INCLUDE","dataAccessLabel":"RESTRICTED"}]}}`
+	const busy, other, untold = "busy", "other", -1
 	for _, c := range []struct {
 		name, saved, owner, basis string
 		revision                  int64
-		closed                    bool
+		columns                   int
+		closed                    bool // The permissions changed after the load.
+		status                    int
+		heal                      time.Duration // When the search answers again. Zero is never.
+		code, text                string
+		first                     string // What the first pause tells.
+		least, most               time.Duration
 	}{
-		{"all reserved", "VISIBLE", "VISIBLE", reserved, 1, false},
-		{"some open", "VISIBLE", "VISIBLE", opened, 1, false},
-		{"seen by the owner only", "DELIVERED", "VISIBLE", reserved, 1, false},
-		{"opened after the last read", "DELIVERED", "VISIBLE", reserved, 2, false},
-		{"permission changed", "RUNNING", "VISIBLE", reserved, 1, true},
-		{"still loading", "DELIVERED", "DELIVERED", reserved, 1, false},
-		{"practice unreadable", "DELIVERED", "busy", reserved, 1, false},
+		{"all closed", "VISIBLE", "VISIBLE", reserved, 1, 0, false, 404, 0, "CSV_DATA_RESERVED", "Nessuna colonna è pubblica", "", 0, 0},
+		{"closed after the approval", "VISIBLE", "VISIBLE", opened, 1, 0, false, 404, 0, "CSV_DATA_RESERVED", "Nessuna colonna è pubblica", "", 0, 0},
+		{"seen by the owner only", "DELIVERED", "VISIBLE", reserved, 1, 0, false, 404, 0, "CSV_DATA_RESERVED", "Nessuna colonna è pubblica", "", 0, 0},
+		{"opened in the card, then closed", "DELIVERED", "VISIBLE", reserved, 2, 0, false, 404, 0, "CSV_DATA_RESERVED", "Nessuna colonna è pubblica", "", 0, 0},
+		{"permission changed", "RUNNING", "VISIBLE", reserved, 1, 0, true, 404, 0, "CSV_DATA_RESERVED", "Nessuna colonna è pubblica", "", 0, 0},
+		{"withdrawn", "VISIBLE", "CSV_WITHDRAWN", opened, 1, untold, false, 404, 0, "CSV_WITHDRAWN", "ritirata", "", 0, 0},
+		{"withdrawn during a change", "VISIBLE", "CSV_WITHDRAWN", opened, 1, untold, false, 409, 0, "CSV_WITHDRAWN", "ritirata", "", 0, 0},
+		{"revoked", "VISIBLE", "CSV_REVOKED", opened, 1, untold, false, 404, 0, "CSV_REVOKED", "revocata", "", 0, 0},
+		{"revoked state", "VISIBLE", "REVOKED", opened, 1, untold, false, 404, 0, "REVOKED", "revocata", "", 0, 0},
+		{"no practice", "VISIBLE", other, opened, 1, untold, false, 404, 0, "CSV_GENERATION_NOT_VISIBLE", "Rileggi la pratica", "", 0, 0},
+		{"opened after a closed proposal", "VISIBLE", "VISIBLE", reserved, 1, 1, false, 404, time.Minute, "READ_VERIFIED", "consultabili", "Una colonna è pubblica", time.Minute, time.Hour},
+		{"opened in the card", "DELIVERED", "VISIBLE", reserved, 2, 2, false, 404, time.Minute, "READ_VERIFIED", "consultabili", "Le colonne pubbliche sono 2", time.Minute, time.Hour},
+		{"generation changing", "VISIBLE", "VISIBLE", opened, 1, 1, false, 409, time.Minute, "READ_VERIFIED", "consultabili", "Una colonna è pubblica", time.Minute, time.Hour},
+		{"closed while changing", "VISIBLE", "VISIBLE", opened, 1, 0, false, 409, time.Minute, "READ_VERIFIED", "consultabili", "Nessuna colonna è pubblica", time.Minute, time.Hour},
+		{"still loading", "DELIVERED", "DELIVERED", reserved, 1, untold, false, 404, time.Minute, "READ_VERIFIED", "consultabili", "stanno cambiando", time.Minute, time.Hour},
+		{"practice unreadable", "VISIBLE", busy, reserved, 1, untold, false, 404, time.Minute, "READ_VERIFIED", "consultabili", "stanno cambiando", time.Minute, time.Hour},
+		{"public but never readable", "VISIBLE", "VISIBLE", opened, 1, 1, false, 404, 0, "CSV_GENERATION_NOT_VISIBLE", "non serve ricaricare", "Una colonna è pubblica", time.Hour, 2 * time.Hour},
+		{"nobody answers", "VISIBLE", busy, opened, 1, untold, false, 409, 0, "CSV_GENERATION_CHANGED", "non serve ricaricare", "stanno cambiando", time.Hour, 2 * time.Hour},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -476,35 +498,69 @@ func TestCSVLoadedButReserved(t *testing.T) {
 				if c.saved == "VISIBLE" {
 					store.head.PublicationRef, store.head.CanonicalType = publication.(string), "type"
 				}
-				saved := analysis.Digest(store.head)
+				saved, start := analysis.Digest(store.head), time.Now()
+				link := origin + "/trusted-human/published-data/?practice=" + pin.PracticeRef
 				table.svc.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 					switch {
+					case r.CapabilityID == "urban.object.search" && c.heal > 0 && time.Since(start) >= c.heal:
+						return batchDecisionOwnerReply(nextstep.Object{"publicationRef": publication, "lotId": unitAsset, "sequenceNo": 1, "visibleHash": "sha256:" + analysis.Digest("rows"), "count": 4, "state": "VISIBLE"})
 					case r.CapabilityID == "urban.object.search":
-						return orchestration.GatewayResponse{Status: 404, Problem: &orchestration.Problem{Status: 404, Code: "PRIVATE"}}, nil
-					case r.CapabilityID == "ouf.managed-source.onboarding.read" && c.owner == "busy":
+						return orchestration.GatewayResponse{Status: c.status, Problem: &orchestration.Problem{Status: c.status, Code: "PRIVATE"}}, nil
+					case r.CapabilityID != "ouf.managed-source.onboarding.read":
+						t.Fatal("unexpected call", r.CapabilityID)
+					case c.owner == busy:
 						return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: "OWNER_UNAVAILABLE"}}, nil
-					case r.CapabilityID == "ouf.managed-source.onboarding.read":
-						return batchDecisionOwnerReply(practiceReply(table, basis, c.owner, c.revision))
+					case c.owner == other:
+						return orchestration.GatewayResponse{Status: 404, Problem: &orchestration.Problem{Status: 404, Code: "PRIVATE"}}, nil
+					case r.RowOperation == orchestration.RowRead:
+						row := nextstep.Object{"analysisId": store.start.ID, "practiceRef": pin.PracticeRef, "state": "PASS", "version": 3, "visibilityUrl": link, "next": table.owner.done, "heldRows": 2}
+						if c.columns >= 0 {
+							row["publicColumns"] = c.columns
+						}
+						return batchDecisionOwnerReply(row)
+					case strings.HasPrefix(c.owner, "CSV_"):
+						reply := practiceReply(table, basis, "HELD", c.revision)
+						reply["next"] = nextstep.Object{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "OPERATOR", "alternatives": []any{}, "reasonCode": c.owner, "userMessage": "PRIVATE"}
+						return batchDecisionOwnerReply(reply)
 					}
-					t.Fatal("unexpected call", r.CapabilityID)
-					return orchestration.GatewayResponse{}, nil
+					return batchDecisionOwnerReply(practiceReply(table, basis, c.owner, c.revision))
 				})
 				table.scopes = append(table.scopes, "urban.object.search", "ouf.wait")
 				session := table.connect(t)
 				defer session.Close()
-				for range 2 {
-					res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "urban.object.search", Arguments: nextstep.Object{"sourceId": pin.SourceID, "practiceRef": pin.PracticeRef, "publicationRef": publication, "canonicalType": "type", "limit": 1}})
+				var next nextstep.Object
+				call := func(tool string, args any) {
+					t.Helper()
+					res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
 					if err != nil {
 						t.Fatal(err)
 					}
-					next := checkStep(t, res)
-					msg, _ := next["userMessage"].(string)
-					if next["action"] != "POLL" || next["tool"] != "ouf.wait" || strings.Contains(msg, "non pubblicato") || strings.Contains(msg, "colonn") {
-						t.Fatal(next)
+					if wire, _ := json.Marshal(res); strings.Contains(string(wire), "PRIVATE") {
+						t.Fatal("owner details")
 					}
-					time.Sleep(2 * time.Minute)
+					next = checkStep(t, res)
 				}
-
+				call("urban.object.search", nextstep.Object{"sourceId": pin.SourceID, "practiceRef": pin.PracticeRef, "publicationRef": publication, "canonicalType": "type", "limit": 1})
+				first, _ := next["userMessage"].(string)
+				if (next["tool"] == "ouf.wait") != (c.first != "") || !strings.Contains(first, c.first) || c.first != "" && !strings.HasPrefix(first, "I dati stanno cambiando.") {
+					t.Fatal(next)
+				}
+				if told := c.columns >= 0; strings.HasSuffix(first, link) != told {
+					t.Fatal("link", first)
+				}
+				for next["tool"] == "ouf.wait" && time.Since(start) < 2*c.most {
+					call("ouf.wait", next["arguments"])
+				}
+				msg, _ := next["userMessage"].(string)
+				if spent := time.Since(start); next["reasonCode"] != c.code || !strings.Contains(msg, c.text) || utf8.RuneCountInString(msg) > 400 || spent < c.least || spent > c.most {
+					t.Fatal(spent, next)
+				}
+				if c.code != "READ_VERIFIED" && next["action"] != "BLOCKED" {
+					t.Fatal("not a stop", next)
+				}
+				if c.code == "CSV_DATA_RESERVED" && (!strings.Contains(msg, "Attendere non serve") || len(next["alternatives"].([]any)) == 0) {
+					t.Fatal(next)
+				}
 				if analysis.Digest(store.head) != saved {
 					t.Fatal("a read changed the practice")
 				}

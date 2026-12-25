@@ -1,0 +1,74 @@
+package nextstep
+
+import (
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+)
+
+// A search of published rows that found none, or a generation that changed.
+const (
+	CSVGenerationNotVisible = "CSV_GENERATION_NOT_VISIBLE"
+	CSVGenerationChanged    = "CSV_GENERATION_CHANGED"
+)
+
+// csvMissingWindow ends the wait of a read. Nothing is in progress behind it:
+// the rows are saved, and the same read can start again at any time.
+const csvMissingWindow = time.Hour
+
+func CSVMissingCode(obs Object) bool {
+	code := FailureCode(obs)
+	return code == CSVGenerationNotVisible || code == CSVGenerationChanged
+}
+
+// CSVMissingNext turns what the practice says into the step of a search that
+// found no rows. Only a passing cause waits, within its window.
+func (e Engine) CSVMissingNext(input Object, m analysis.CSVMissing, next Object) Object {
+	practice, _ := input["practiceRef"].(string)
+	switch m.Step {
+	case analysis.CSVMissingReserved:
+		return csvReserved(practice, m.Summary)
+	case analysis.CSVMissingStopped:
+		_, stop := e.CSVNext(m.AnalysisID, analysis.CSVPin{}, m.Revision, time.Time{})
+		return stop
+	case analysis.CSVMissingUnknown:
+		args := Object{"analysisId": m.AnalysisID, "view": "ROW_MODEL"}
+		if m.AnalysisID == "" || e.Valid == nil || !e.Valid("source.analysis.read", args) {
+			return ManualBlock(CSVGenerationNotVisible, "Questi riferimenti non corrispondono a una tua pratica. L’operatore può verificare a quale pratica corrispondono.", "OPERATOR")
+		}
+		return Block(CSVGenerationNotVisible, "", "Questi riferimenti non corrispondono ai dati attuali. Rileggi la pratica del file per avere quelli giusti.", manualOption{tool: "source.analysis.read", args: args, reason: CSVGenerationNotVisible, message: "Rileggi la pratica del file."})
+	}
+	if next["action"] != "POLL" {
+		return next
+	}
+	if retryExhausted(e.RetryAttempt, csvMissingWindow) {
+		code, _ := next["reasonCode"].(string)
+		const msg = "Da circa un’ora non riesco a leggere questi dati. Il caricamento è salvato e non serve ricaricare il file."
+		var options []manualOption
+		if e.Valid != nil && e.Valid("urban.object.search", input) {
+			options = append(options, manualOption{tool: "urban.object.search", args: input, reason: code, message: "Riprova la lettura degli stessi dati."})
+		}
+		next = Block(code, "", msg, options...)
+	} else {
+		next["userMessage"] = "I dati stanno cambiando. Attendo e riprovo da solo."
+	}
+	AddCSVSummary(next, practice, m.Summary)
+	return next
+}
+
+// csvReserved ends a search on a finished load without public columns. No wait
+// changes it: only the page of the published data, or a permission, does.
+func csvReserved(practice string, s analysis.CSVSummary) Object {
+	const begin, wait = "Il caricamento è terminato.", "Attendere non serve."
+	const msg = "Nessuna colonna è pubblica, quindi con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
+	end := "Chi amministra i permessi può autorizzarti nella THS."
+	if publishedDataLink(practice, s.VisibilityURL) {
+		end = csvVisibilityAdvice(s.CSVVisibility)
+	}
+	next := PermissionDenied("la lettura dei dati riservati", "CSV_DATA_RESERVED")
+	counts := csvOutcomeMessage(s.Outcome, messageMax-runes(begin+msg+wait+end)-3)
+	next["userMessage"] = fitMessage(messageMax, need(begin), extra(counts), need(msg), extra(wait), need(end))
+	next["alternatives"].([]Object)[0]["userMessage"] = "Se amministri i permessi, verifica quale permesso consente di leggere i dati riservati."
+	next["alternatives"].([]Object)[1]["userMessage"] = "Se amministri i permessi, leggi ruoli e assegnazioni per preparare la modifica con authorization.permissions.propose. La conferma resta nella THS."
+	return next
+}

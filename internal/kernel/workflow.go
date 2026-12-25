@@ -664,8 +664,8 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 		verified := !result.IsError && next["reasonCode"] == "READ_VERIFIED" && manifest.RowModelV2Enabled()
 		links := manifest.CSVPublicLinksEnabled() && c.ToolName == "urban.object.related_search" && args["canonicalType"] != nil
 		rows := c.ToolName == "urban.object.search"
-		waiting := result.IsError && next["action"] == "POLL" && obs["code"] == "CSV_GENERATION_NOT_VISIBLE"
-		if s.analysisService != nil && (verified || waiting) && (rows || links) {
+		missing := result.IsError && (rows || links) && nextstep.CSVMissingCode(obs)
+		if s.analysisService != nil && (verified || missing) && (rows || links) {
 			i, _ := ctx.Value(identityKey{}).(requestIdentity)
 			store, _ := s.analysisService.Admission.(analysis.Store)
 			coordinator := analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}
@@ -673,11 +673,18 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 			source, _ := args["sourceId"].(string)
 			publication, _ := args["publicationRef"].(string)
 			canonical, _ := args["canonicalType"].(string)
-			summary := coordinator.CSVPublishedSummary(ctx, i.Identity, practice, source, publication, canonical)
-			nextstep.AddCSVSummary(next, practice, summary)
-			if verified && summary.Linked && rows {
-				next = engine.CSVLinkCount(args, next)
+			if missing {
+				state := coordinator.CSVMissing(ctx, i.Identity, practice, source, publication, canonical, nextstep.FailureCode(obs) == nextstep.CSVGenerationChanged)
+				next = engine.CSVMissingNext(args, state, next)
+			} else {
+				summary := coordinator.CSVPublishedSummary(ctx, i.Identity, practice, source, publication, canonical)
+				nextstep.AddCSVSummary(next, practice, summary)
+				if summary.Linked && rows {
+					next = engine.CSVLinkCount(args, next)
+				}
 			}
+		} else if missing {
+			next = engine.CSVMissingNext(args, analysis.CSVMissing{}, next)
 		}
 		if csvRead {
 			next = engine.CSVPracticeNext(args, obs, practiceState, next)

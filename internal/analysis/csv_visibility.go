@@ -33,7 +33,8 @@ func (r CSVRevision) visibility(fields map[string]any, practice string) (CSVVisi
 	if raw, exists := fields["publicColumns"]; exists {
 		number, ok := raw.(json.Number)
 		n, err := number.Int64()
-		if !ok || err != nil || n < 0 || n > int64(r.loadedColumns()) {
+		loaded := r.loadedColumns()
+		if !ok || err != nil || n < 0 || loaded >= 0 && n > int64(loaded) {
 			return CSVVisibility{}, false
 		}
 		count := int(n)

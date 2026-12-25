@@ -24,8 +24,29 @@ nei 400 caratteri. I link restano fuori da registri e checkpoint.
 MCP legge solo aggregati. Le pagine delle righe restano nella THS.
 Su 404 o 409 di una lettura CSV, MCP ripete una sola volta la richiesta
 con gli stessi riferimenti, se il servizio non ha indicato di attendere.
-Se il problema persiste, segue la normale attesa con ripresa di `ouf.wait`.
-La ripresa non ripete il tentativo immediato.
+Se il problema persiste rilegge la pratica, perché UDP dà la stessa
+risposta quando i dati stanno cambiando e quando non torneranno da soli.
+
+| La pratica dice | 404 | 409 |
+|---|---|---|
+| Nessuna risposta, oppure caricamento ancora in corso | attesa | attesa |
+| Pubblicata, con colonne pubbliche o senza numero | attesa | attesa |
+| Pubblicata, nessuna colonna pubblica | fine: `CSV_DATA_RESERVED` | attesa |
+| Ritirata, revocata o fermata | fine, con il motivo | fine, con il motivo |
+| Non è di questa persona, o la pubblicazione è un’altra | fine | fine |
+
+L’attesa riprende da sola con `ouf.wait`, a intervalli crescenti, e termina
+dopo circa un’ora: i dati sono salvati e la stessa lettura si può ripetere.
+Quando la pratica li fornisce, il testo riporta il numero di colonne
+pubbliche e il link anche durante l’attesa e alla fine.
+
+Dalla risposta di Onboarding MCP legge i campi che conosce e ignora gli
+altri. Un campo nuovo non nasconde il numero né il link. Resta chiusa solo
+la prova della verifica (`verifiedIn`), che non accetta campi sconosciuti.
+
+Una pubblicazione ritirata ha `workflowState` `WITHDRAWN` e codice
+`CSV_WITHDRAWN`. `CSV_DUPLICATE_WITHDRAWN` indica invece un doppione la cui
+pubblicazione precedente è stata ritirata.
 
 Il test Go `TestCSVStartWithoutEnvironmentAndLostCreate/normal/next-only`
 usa sessioni nuove e confronta le risposte serializzate. Il sottotest

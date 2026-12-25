@@ -133,6 +133,13 @@ func AddDuplicatePage(next Object, link string) {
 	}
 }
 
+func csvVisibilityAdvice(v analysis.CSVVisibility) string {
+	if !v.ClosedByOther.IsZero() {
+		return "Il " + v.ClosedByOther.Format("02/01") + " un collega autorizzato ha chiuso delle colonne di questo file. Per vedere quali o riaprirle: " + v.VisibilityURL
+	}
+	return "Per cambiare che cosa è pubblico o ritirare il file, apri questa pagina: " + v.VisibilityURL
+}
+
 // Reserve space for the whole URL and the current count before adding detail.
 func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 	msg, _ := next["userMessage"].(string)
@@ -153,10 +160,7 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 		return
 	}
 	msg = strings.Replace(msg, csvLinksAdvice, "", 1)
-	end := " Per cambiare che cosa è pubblico o ritirare il file, apri questa pagina: " + s.VisibilityURL
-	if !s.ClosedByOther.IsZero() {
-		end = " Il " + s.ClosedByOther.Format("02/01") + " un collega autorizzato ha chiuso delle colonne di questo file. Per vedere quali o riaprirle: " + s.VisibilityURL
-	}
+	end := " " + csvVisibilityAdvice(s.CSVVisibility)
 	space := csvMessageMax - runes(msg+end)
 	if space < 0 {
 		return

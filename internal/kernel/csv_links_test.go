@@ -132,10 +132,10 @@ func TestCSVLinks(t *testing.T) {
 	for _, status = range []int{403, 409, 404, 400, 500, 503} {
 		n := run(false)
 		delay, _ := n["pollAfterSeconds"].(float64)
-		if (status >= 500 || status == 409 || status == 404) && (n["action"] != "POLL" || n["tool"] != "ouf.wait" || delay < 89) {
+		if status >= 500 && (n["action"] != "POLL" || n["tool"] != "ouf.wait" || delay < 89) {
 			t.Fatal("missing recovery", n["action"], n["tool"], n["reasonCode"], n["pollAfterSeconds"])
 		}
-		if status < 500 && status != 409 && status != 404 && n["action"] == "POLL" {
+		if status < 500 && n["action"] == "POLL" {
 			t.Fatal("permanent failure retried", status)
 		}
 	}

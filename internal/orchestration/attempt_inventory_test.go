@@ -538,15 +538,22 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.checkCSV":          `BatchStart csvAuthority csvPin`,
 	// Publication evidence only. csvRowRead delegates to csvCall and returns
 	// its error unchanged. An unavailable optional link schedules no work.
-	"analysis.Coordinator.CSVLoaded":           `CSVRevision`,
-	"analysis.Coordinator.csvLoaded":           `BatchStart CSVObserve CSVRevision*3 ReadBatchStart`,
-	"analysis.Coordinator.CSVPublishedSummary": `BatchStart`,
-	"analysis.Coordinator.csvRowRead":          `BatchStart Result csvCall`,
-	"analysis.TableDraft.LinkedSearchClass":    `TableDraft`,
-	"kernel.waitService.pickerMessage":         `Decision Open`,
-	"analysis.CSVRevision.loadedColumns":       `CSVRevision`,
-	"analysis.ReadCSVPracticeState":            `CSVRevision`,
-	"analysis.CSVRevision.visibility":          `CSVRevision`,
+	"analysis.Coordinator.csvSaved":   `BatchStart CSVRevision*2 ReadBatchStart`,
+	"analysis.Coordinator.csvLoaded":  `BatchStart CSVObserve CSVRevision`,
+	"analysis.Coordinator.csvSummary": `BatchStart CSVRevision`,
+	// Rows that UDP does not show: one more read of the practice says whether to
+	// wait. passingRead only maps the typed fault to that wait, which ends within
+	// a fixed window. TestCSVLoadedButReserved.
+	"analysis.Coordinator.CSVMissing":       `CSVObserve`,
+	"analysis.CSVRevision.Stopped":          `CSVRevision`,
+	"analysis.passingRead":                  `Action DecideAttempt Decision Result mandateDecision`,
+	"nextstep.Engine.CSVMissingNext":        `CSVNext`,
+	"analysis.Coordinator.csvRowRead":       `BatchStart Result csvCall`,
+	"analysis.TableDraft.LinkedSearchClass": `TableDraft`,
+	"kernel.waitService.pickerMessage":      `Decision Open`,
+	"analysis.CSVRevision.loadedColumns":    `CSVRevision`,
+	"analysis.ReadCSVPracticeState":         `CSVRevision`,
+	"analysis.CSVRevision.visibility":       `CSVRevision`,
 	// proposalVersion reads checkpoint versions only. CSVStep preserves Wait and
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
 	"analysis.proposalVersion":         `CSVRevision TableDraft`,
