@@ -74,6 +74,7 @@ type TableRowClass struct {
 	ClassRef       string                    `json:"classRef,omitempty"`
 	State          string                    `json:"state,omitempty"`
 	Reason         string                    `json:"reason,omitempty"`
+	Refusal        *OwnerRefusal             `json:"refusal,omitempty"`
 	// The words of the person in the last CSV search, and whether they are
 	// exactly the name of an offered class.
 	Hint      string `json:"hint,omitempty"`
@@ -439,6 +440,7 @@ type TableWorkResult struct {
 	CatalogHash  string
 	BlockCode    string
 	CheckCatalog bool
+	Refusal      *OwnerRefusal
 }
 
 type TableWorkerStore interface {

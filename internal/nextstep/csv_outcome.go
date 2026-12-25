@@ -14,7 +14,7 @@ import (
 const csvLinksAdvice = " Per rendere pubblici quelli riservati, avvia una nuova pubblicazione e sceglili nella scheda di approvazione."
 
 const (
-	csvMessageMax         = 400
+	csvMessageMax         = messageMax
 	publishedDataSentence = " Puoi vedere i dati qui: "
 )
 
@@ -111,7 +111,7 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 			wait = e.ownerPoll(CSVProgress, tool, args, card, []string{"ACTIVE", "REVOKED", "SUPERSEDED"})
 		}
 		if wait["action"] != "BLOCKED" {
-			setWaitMessage(wait, message)
+			setWaitMessage(wait, need(message))
 		}
 		return wait
 	}
