@@ -3,7 +3,6 @@ package nextstep
 import (
 	"fmt"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
@@ -67,21 +66,22 @@ func meaningMessage(r analysis.CSVRevision, station string, next Object) string 
 	return ""
 }
 
-// The contract allows 400 characters. Shorten the names before leaving any
-// column out, and always tell how many are missing.
+// Shorten the names before leaving any column out, and always tell how many
+// are missing.
 func unrecognizedMessage(fields []string) string {
-	const end = " Preparo la scheda con le altre proposte."
-	if len(fields) == 1 {
+	msg, _ := fitList(messageMax, len(fields), func(count int) []messagePart {
 		name := fields[0]
-		if utf8.RuneCountInString(name) > 200 {
-			name = csvColumnNames(fields, 1)
+		if runes(name) > 100 {
+			name = "«" + name + "»"
 		}
-		return fmt.Sprintf("L’elenco proposto non riconosce i valori della colonna %s.", name) + end
-	}
-	const start = "Gli elenchi proposti non riconoscono i valori delle colonne "
-	msg := start + "«" + strings.Join(fields, "», «") + "»." + end
-	for limit := len(fields); utf8.RuneCountInString(msg) > 400 && limit > 0; limit-- {
-		msg = start + csvColumnNames(fields, limit) + "." + end
-	}
+		text := "L’elenco proposto non riconosce i valori della colonna " + name
+		if len(fields) > 1 {
+			text = "Gli elenchi proposti non riconoscono i valori delle colonne «" + strings.Join(fields[:count], "», «") + "»"
+		}
+		if rest := len(fields) - count; rest > 0 {
+			text += fmt.Sprintf(" e altre %d", rest)
+		}
+		return []messagePart{need(text + "."), need("Preparo la scheda con le altre proposte.")}
+	})
 	return msg
 }

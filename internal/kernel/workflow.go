@@ -374,7 +374,11 @@ func (s *workflowServer) validateNext(name string, result *mcp.CallToolResult) *
 	body, _ := result.StructuredContent.(nextstep.Object)
 	raw, err := json.Marshal(body["next"])
 	var next nextstep.Object
-	if err == nil && json.Unmarshal(raw, &next) == nil && next != nil && s.nextSchema.Validate(next) == nil {
+	if err == nil && json.Unmarshal(raw, &next) == nil && next != nil {
+		// A message too long is shortened: the step it belongs to is still good.
+		nextstep.FitMessages(next)
+	}
+	if next != nil && s.nextSchema.Validate(next) == nil {
 		if next["action"] == "CALL_TOOL" {
 			original, _ := body["next"].(nextstep.Object)
 			if !nextstep.CheckedOwnerCall(original) {
@@ -385,6 +389,7 @@ func (s *workflowServer) validateNext(name string, result *mcp.CallToolResult) *
 		decoder := json.NewDecoder(bytes.NewReader(raw))
 		decoder.UseNumber()
 		_ = decoder.Decode(&next)
+		nextstep.FitMessages(next)
 		checked := nextstep.CheckTargets(next, func(tool string, args nextstep.Object, decision bool) bool {
 			t, ok := s.tools[tool]
 			if !ok {

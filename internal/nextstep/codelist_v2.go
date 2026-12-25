@@ -30,7 +30,7 @@ func automaticTitle(field string, schemes []analysis.CodelistScheme) string {
 // automaticInstruction asks once for every column still without a reference date.
 // A date column is only offered: it may describe something else, such as an opening day.
 func automaticInstruction(d analysis.TableDraft, offers []analysis.CSVVocabularyOffer) string {
-	var msg []string
+	var columns []string
 	for _, o := range offers {
 		if d.CSVPlan != nil {
 			var answer struct {
@@ -41,13 +41,10 @@ func automaticInstruction(d analysis.TableDraft, offers []analysis.CSVVocabulary
 				continue
 			}
 		}
-		msg = append(msg, automaticTitle(o.Name, o.Schemes))
+		columns = append(columns, automaticTitle(o.Name, o.Schemes))
 	}
-	if len(msg) == 0 {
+	if len(columns) == 0 {
 		return ""
-	}
-	if len(msg) > 5 {
-		msg = append(msg[:5], fmt.Sprintf("Altre colonne con un elenco ufficiale %d.", len(msg)-5))
 	}
 	var dates []string
 	for _, name := range d.Start.CSV.DateFields(d.CSVPlan) {
@@ -65,5 +62,12 @@ func automaticInstruction(d analysis.TableDraft, offers []analysis.CSVVocabulary
 	case len(dates) != 0:
 		question = "Questi valori si riferiscono alla data scritta in " + strings.Join(dates, " o ") + ", oppure a un’altra data?"
 	}
-	return strings.Join(append(msg, question), " ")
+	msg, _ := fitList(messageMax, min(len(columns), 5), func(count int) []messagePart {
+		others := ""
+		if rest := len(columns) - count; rest > 0 {
+			others = fmt.Sprintf("Altre colonne con un elenco ufficiale: %d.", rest)
+		}
+		return []messagePart{need(strings.Join(columns[:count], " ")), need(others), need(question)}
+	})
+	return msg
 }

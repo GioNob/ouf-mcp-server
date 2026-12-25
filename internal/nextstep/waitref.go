@@ -561,24 +561,25 @@ func (r WaitRef) Next(token string) Object {
 	if r.Reason == "HUMAN_ACTIVATION_REQUIRED" {
 		s["userMessage"] = "Apri la revisione della fonte nella THS e conferma l’attivazione. La chat attenderà il nuovo stato."
 	}
-	setWaitMessage(s, s["userMessage"].(string))
+	setWaitMessage(s, need(s["userMessage"].(string)))
 	return s
 }
 
-func setWaitMessage(s Object, message string) {
-	s["userMessage"] = message
+func setWaitMessage(s Object, parts ...messagePart) {
+	s["userMessage"] = fitMessage(messageMax, parts...)
 	if s["action"] != "WAIT_FOR_HUMAN" {
 		return
 	}
 	human, _ := s["human"].(Object)
 	link, _ := human["reviewUrl"].(string)
 	// A chat that only relays this message and then waits must still show the link.
-	// The contract allows 400 characters; a longer link stays in human.reviewUrl.
-	if shown := message + "\nLink: " + link; link != "" && utf8.RuneCountInString(shown) <= 400 {
-		s["userMessage"] = shown
-	} else if link != "" && utf8.RuneCountInString(link) <= 400 {
+	// A link that does not fit stays in human.reviewUrl.
+	shown := "\nLink: " + link
+	if message, ok := fitWhole(messageMax-runes(shown), parts...); link != "" && ok {
+		s["userMessage"] = message + shown
+	} else if link != "" && runes(link) <= messageMax {
 		s["userMessage"] = link
-		if short := "Apri il link per continuare.\n" + link; utf8.RuneCountInString(short) <= 400 {
+		if short := "Apri il link per continuare.\n" + link; runes(short) <= messageMax {
 			s["userMessage"] = short
 		}
 	}
