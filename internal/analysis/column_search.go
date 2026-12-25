@@ -156,10 +156,10 @@ func (p *CSVPipeline) columnFailures(now time.Time, errs []error) bool {
 		}
 		p.Retry.ServiceWait = p.Retry.ServiceWait || serviceFault(d)
 		due = maxTime(due, d.Due())
-		refused = refused || !d.Look() && orchestration.DecisionFromError(err).State() != orchestration.Running
+		refused = refused || d.CSVWait() == orchestration.CSVFailure
 	}
 	if failed {
-		delay := batchBackoff(1)
+		delay := firstLook
 		switch {
 		case served > 0:
 			p.Retry.Attempts = 0

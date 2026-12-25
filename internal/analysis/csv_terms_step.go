@@ -129,7 +129,7 @@ func (c Coordinator) csvTermsFailure(ctx context.Context, i orchestration.Identi
 		j.transitionTerms(pauseTerms)
 		r := j.progress(d)
 		now := time.Now()
-		looking := j.Effect.Sent && decision.Observation().Status < 400
+		looking := decision.CSVWait() == orchestration.CSVFailure && j.Effect.Sent && decision.Observation().Status < 400
 		if !looking || !now.Before(j.Effect.ResendAt) {
 			r.pause(now, decision)
 		}

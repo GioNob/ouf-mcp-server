@@ -108,7 +108,8 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVBinding.columnInputs":    `Observed*2`,
 	"analysis.CSVPipeline.assessColumns":  `TableDraft`,
 	"analysis.BatchWorker.searchColumns":  `Action BatchWork DecideAttempt Observation SavedObservation TableDraft attemptFailure*2 call ownerDecision`,
-	"analysis.CSVPipeline.columnFailures": `Action*2 DecideAttempt DecisionFromError Due*2 Result State TableErrorCode`,
+	"orchestration.Decision.CSVWait":      `Decision State`,
+	"analysis.CSVPipeline.columnFailures": `Action*2 DecideAttempt Due*2 Result TableErrorCode`,
 	"analysis.Coordinator.refreshColumns": `Due TableDraft csvPin`,
 	"analysis.Coordinator.advanceColumns": `AssessTableTarget Due TableDraft csvAuthority`,
 	// Reader selection uses the locked plan, and a type refusal schedules
@@ -129,7 +130,7 @@ var reviewedConsumers = map[string]string{
 	// TestD179Pause, TestCSVRowClassRelationRanges, TestPipelineDenseCatalog.
 	"analysis.CSVPipeline.Progress":         `Due`,
 	"orchestration.CSVLinkFailures.Record":  `Decision`,
-	"analysis.CSVMeaningRetry.pause":        `Action Code DecideAttempt Decision*2 Due*4 Result`,
+	"analysis.CSVMeaningRetry.pause":        `Action Code DecideAttempt Decision*2 Due*2 Result`,
 	"analysis.Coordinator.AdvanceCSVSearch": `Action*3 CSVSnapshot CSVStep DecideAttempt Decision Due*5 Result TableDraft TableErrorCode VerifyTableMandate csvPin`,
 	"analysis.CSVPipeline.step":             `AssessTableTarget Due*5 TableDraft`,
 	// Independent CSV columns and THS scope | TestCSV265Group, TestCSV265Catalog, TestCSVPlanWideProperty.
@@ -520,7 +521,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.answered":      `CSVRevision`,
 	"analysis.CSVRevision.looksAgain":    `CSVRevision*2 Due*2`,
 	"analysis.CSVRevision.climb":         `CSVRevision Decision`,
-	"analysis.CSVRevision.pause":         `Action CSVRevision Decision Due*2`,
+	"analysis.CSVRevision.pause":         `Action CSVRevision Decision`,
 	"analysis.CSVRevision.pauseAfter":    `Action*2 CSVRevision Code DecideAttempt*2 Decision*2 Due*3 Result SavedDue`,
 	"analysis.CSVRevision.observed":      `Action CSVRevision Code DecideAttempt Due*2 Result SavedDue`,
 	"analysis.CSVRevision.checkDeadline": `Action BatchStart CSVRevision Code DecideAttempt Due*2 SavedDue`,
@@ -562,7 +563,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.modelHash":         `CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress":    `CSVRevision`,
-	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*23 Code DecideAttempt*5 Decision Diagnosis*7 Due*4 Observation*7 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*4 checkCSV checkDeadline*4 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*23 Code DecideAttempt*5 Decision Diagnosis*7 Due*4 Observation*7 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*4 checkCSV checkDeadline*3 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
 	"analysis.CSVRevision.boundProposals":    `CSVRevision`,
 	"analysis.CSVRevision.ValidateSummaries": `CSVRevision`,
 	// Reads a refusal already recorded and only names its column.
@@ -673,7 +674,6 @@ var reviewedConsumers = map[string]string{
 	"orchestration.Decision.AdmissionWait": `Decision`,
 	"analysis.Coordinator.CSVAdvance":      `BatchStart CSVRevision CSVStep*2 Due`,
 	"analysis.CSVRevision.Publishing":      `CSVRevision`,
-	"analysis.CSVRevision.wait":            `CSVRevision Decision`,
 	"analysis.CSVTerms.assess":             `AssessTableTarget TableDraft`,
 	"analysis.CSVTerms.renewProof":         `TableDraft`,
 	"analysis.CSVTerms.pinned":             `TableDraft*2`,

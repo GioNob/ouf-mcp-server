@@ -109,8 +109,8 @@ func (r CSVRevision) WatchUntil(s BatchStart, now time.Time) time.Time {
 
 func (r *CSVRevision) pause(now time.Time, decision orchestration.Decision) {
 	switch {
-	case decision.Look():
-		r.Due = decision.Due()
+	case decision.CSVWait() != orchestration.CSVFailure:
+		r.pauseAfter(now, decision, 0)
 	case !r.awaiting():
 		r.climb(now, decision)
 	case now.Before(r.ResendAt) && decision.Action() != orchestration.Stop:
@@ -126,21 +126,14 @@ func (r *CSVRevision) climb(now time.Time, decision orchestration.Decision) {
 	r.pauseAfter(now, decision, r.ConsecutiveFailures)
 }
 
-// wait spends an attempt only on a real failure. A full admission window
-// always reopens and the deadline still bounds the work.
-func (r *CSVRevision) wait(now time.Time, decision orchestration.Decision) {
-	if !decision.AdmissionWait() {
-		r.pause(now, decision)
-		return
-	}
-	r.Attempts--
-	r.pauseAfter(now, decision, 1)
-}
-
 // The ladder follows consecutive failures. Number keeps enforcing the total budget.
 func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision, failures int) {
-	r.Attempts++
-	r.ServiceWait = r.ServiceWait || serviceFault(decision)
+	if decision.CSVWait() != orchestration.CSVFailure {
+		failures = 0
+	} else {
+		r.Attempts++
+		r.ServiceWait = r.ServiceWait || serviceFault(decision)
+	}
 	deadline := r.Started.Add(batchBudget)
 	if n := len(r.Recoveries); n > 0 {
 		deadline = r.Recoveries[n-1].Deadline
@@ -159,12 +152,16 @@ func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision,
 		if r.VocabularyIncident.IsZero() && threshold.Action() == orchestration.Stop {
 			r.VocabularyIncident = now
 		}
-		if !r.VocabularyIncident.IsZero() {
+		if failures > 0 && !r.VocabularyIncident.IsZero() {
 			failures = MaxRetryAttempts
 		}
 		limit, deadline = 0, time.Time{}
 	}
-	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(failures), Number: r.sessionAttempts(), Limit: limit, Deadline: deadline})
+	delay := firstLook
+	if failures > 0 {
+		delay = batchBackoff(failures)
+	}
+	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: delay, Number: r.sessionAttempts(), Limit: limit, Deadline: deadline})
 	r.Due = d.Due()
 	if d.Action() == orchestration.Stop {
 		r.stop(d.Code())
@@ -1759,11 +1756,6 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	failure := func(err error, obs orchestration.OwnerObservation) (CSVRevision, error) {
 		decision := ownerDecision(orchestration.Mandate, obs, err, time.Now())
 		if decision.Action() == orchestration.Wait {
-			if rev.State == CSVPrepared {
-				rev.wait(time.Now().UTC(), decision)
-				rev.checkDeadline(s)
-				return persist()
-			}
 			return pause(decision)
 		}
 		return CSVRevision{}, err

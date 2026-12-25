@@ -95,7 +95,7 @@ func (c Coordinator) openCSVCommand(ctx context.Context, in orchestration.Invoca
 		case orchestration.Wait:
 			return result, &CSVOpeningWait{d}
 		case orchestration.Retry:
-			admissions.record(d.Look())
+			admissions.record(d.CSVWait() == orchestration.CSVLook)
 		case orchestration.Accept:
 			return result, nil
 		default:

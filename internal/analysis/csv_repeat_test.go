@@ -107,7 +107,7 @@ func TestLateCSVDispatch(t *testing.T) {
 func TestLateCSVAdmissions(t *testing.T) {
 	for _, tool := range []string{csvOpen, TableAssess} {
 		t.Run(tool, func(t *testing.T) {
-			for _, lost := range []int{1, 100} {
+			for _, lost := range []int{1, 4, 100} {
 				d, _, snap, i, ctx := interactiveCSV(t)
 				i.Scopes = append(i.Scopes, csvOpen)
 				sum, _ := snap.Checksum()
@@ -126,8 +126,9 @@ func TestLateCSVAdmissions(t *testing.T) {
 					}
 					return liveResponse(csvObject{"sourceId": "s", "onboardingVersionId": uuid.NewString()}), nil
 				}
+				admission := &csvWindowAdmission{tableAdoptionBridge: b, remaining: 10000}
 				step := func() (orchestration.Result, error) {
-					service := &orchestration.Service{Auth: b, Admission: b, Gateway: b, FingerprintKey: make([]byte, 32), RequireDelegation: true}
+					service := &orchestration.Service{Auth: b, Admission: admission, Gateway: b, FingerprintKey: make([]byte, 32), RequireDelegation: true}
 					if tool == csvOpen {
 						c := Coordinator{Manifest: snap, Service: service}
 						return c.csvCall(ctx, i, sum, "", csvOpen, 0, csvCreate(d.Start.Profile, i.TenantID))
@@ -154,6 +155,15 @@ func TestLateCSVAdmissions(t *testing.T) {
 					elapsed += wait
 					row.Observation.Due = time.Now().Add(-time.Second)
 					b.Attempt(uuid.MustParse(b.calls[0].AttemptID)).Observation.At = time.Now().Add(-elapsed)
+					if lost == 4 {
+						admission.remaining = n
+						_, err := step()
+						d := orchestration.DecisionFromError(err)
+						if !d.AdmissionWait() || len(b.calls) != n || elapsed >= time.Minute {
+							t.Fatal("window", n, err, len(b.calls), elapsed)
+						}
+						admission.remaining = 10000
+					}
 				}
 				if _, err := step(); err != nil || len(b.calls) != lost+1 || len(effects) != 1 {
 					t.Fatal("answer", err, len(b.calls), len(effects))
@@ -227,5 +237,80 @@ func TestCSVRepeatBudget(t *testing.T) {
 		if r.Attempts != 4 || !r.Due.Equal(d.Due()) {
 			t.Fatal(r.Attempts, r.Due)
 		}
+	}
+}
+
+func TestCSVWindowBetweenLostReplies(t *testing.T) {
+	d, items, _, i, ctx := interactiveCSV(t)
+	store := &liveStore{draft: d, items: items}
+	c := Coordinator{Store: store}
+	start := time.Now().UTC().Add(time.Minute)
+	d.Start.Mandate.Binding = testCSVActiveBinding(d.Start.Mandate, d.Start.ID, start.Add(batchBudget))
+	now := start
+	p := &CSVPipeline{Retry: CSVMeaningRetry{Attempts: 3}}
+	meaning := CSVMeaningRetry{Attempts: 3, Deadline: start.Add(batchBudget)}
+	rev := CSVRevision{Started: start, State: CSVPrepared, Attempts: 3, ConsecutiveFailures: 3}
+	j := CSVTerms{Stage: "DISCOVERY", Started: start, Attempts: 3, ConsecutiveFailures: 3, Mirror: &csvCatalogMirror{Gap: 1, Stage: BatchRequest}}
+	review := TableReviewJob{Effect: TableReviewEffect{Started: start, Sent: true, ConsecutiveFailures: 3}}
+	var local time.Duration
+	step := func(dec orchestration.Decision, due time.Time) {
+		t.Helper()
+		err := &BatchMandateError{dec}
+		p.columnFailures(now, []error{err})
+		meaning.pause(dec)
+		rev.pause(now, dec)
+		r, e := c.csvTermsFailure(ctx, i, "sum", d, j, err)
+		if e != nil || r.State != "CSV_TERMS" || r.ConsecutiveFailures != 3 || rev.ConsecutiveFailures != 3 {
+			t.Fatal(e, r.State, r.ConsecutiveFailures, rev.ConsecutiveFailures)
+		}
+		store.restart(t)
+		j = *store.draft.Terms
+		var reviewDue time.Time
+		finishTablePause(func(next orchestration.Decision) (bool, error) {
+			reviewDue = next.Due()
+			return true, nil
+		}, &review, dec, now)
+		if review.Effect.ConsecutiveFailures != 3 || review.Effect.Looks != 0 {
+			t.Fatal("receipt counters changed")
+		}
+		work := TableWork{Start: d.Start, Columns: []TableWorkItem{{State: TableWorkState{Started: start, Attempts: 4, ConsecutiveFailures: 3}}}}
+		out := tableRetry(work, dec, now)[0]
+		for name, got := range map[string]time.Time{"columns": p.Retry.Due, "meaning": meaning.Due, "proposal": rev.Due, "terms": j.Due, "review": reviewDue, "work": out.Due} {
+			if !got.Equal(due) || got.Sub(now) < firstLook {
+				t.Fatalf("%s: got %v want %v", name, got.Sub(now), due.Sub(now))
+			}
+		}
+		if p.Retry.Attempts != 3 || meaning.Attempts != 3 || rev.Attempts != 3 || j.Attempts != 3 || out.State.Attempts != 3 || out.State.ConsecutiveFailures != 3 {
+			t.Fatal("charged a wait")
+		}
+		now = due
+	}
+	clock := func() time.Time { return now }
+	window := func(end time.Time) orchestration.Decision {
+		err := orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "ADMISSION_WINDOW_WAIT", "EQUIVALENT_ATTEMPTS", now, end)
+		return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Assess, Clock: clock, Err: err})
+	}
+	for n := 1; n <= 4; n++ {
+		end := now.Add(time.Minute)
+		obs := orchestration.ObserveOwner(orchestration.GatewayResponse{}, context.DeadlineExceeded, now)
+		lost := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Assess, Clock: clock, LookBackoff: lookPause(n), Err: context.DeadlineExceeded, Result: orchestration.Result{Observation: obs}})
+		local += lost.Due().Sub(now)
+		step(lost, lost.Due())
+		step(window(end), end)
+	}
+	if local >= time.Minute || now.Sub(start) != 4*time.Minute {
+		t.Fatal(local, now.Sub(start))
+	}
+	running := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Assess, Clock: clock, Result: orchestration.Result{Replay: true, AttemptState: "RUNNING", Observation: orchestration.OwnerObservation{Status: 503}}})
+	step(running, maxTime(now.Add(firstLook), running.Due()))
+	rev.pause(now, window(now.Add(time.Second)))
+	if rev.Due.Sub(now) != firstLook {
+		t.Fatal(rev.Due.Sub(now))
+	}
+	end := start.Add(batchBudget)
+	rev.pause(now, window(end))
+	meaning.pause(window(end))
+	if rev.State != "HELD" || meaning.Stop != orchestration.AttemptBudgetCode {
+		t.Fatal(rev.State, meaning.Stop)
 	}
 }

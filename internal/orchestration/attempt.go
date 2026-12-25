@@ -156,6 +156,27 @@ func (d Decision) RateLimited() bool     { return d.observation.Status == 429 }
 func (d Decision) Denied() bool          { return d.denied }
 func (d Decision) ReceiptAbsent() bool   { return d.receiptAbsent }
 
+type CSVWaitKind uint8
+
+const (
+	CSVFailure CSVWaitKind = iota
+	CSVLook
+	CSVAdmission
+)
+
+// A closed window or a still-running slot has no new owner outcome.
+// Preserve both the failure ladder and the sequence of unanswered calls.
+func (d Decision) CSVWait() CSVWaitKind {
+	switch {
+	case d.AdmissionWait() || d.State() == Running:
+		return CSVAdmission
+	case d.Look():
+		return CSVLook
+	default:
+		return CSVFailure
+	}
+}
+
 // AdmissionWait marks a local window refusal. Nothing left MCP and nothing failed.
 func (d Decision) AdmissionWait() bool           { return d.admissionWait }
 func (d Decision) PauseRoute() bool              { return d.pauseRoute }
@@ -217,7 +238,7 @@ func DecideAttempt(e AttemptEvent) Decision {
 		o := &e.Result.Observation
 		transient := o.Status == 408 || o.Status == 425 || o.Status == 429 || o.Status >= 500 && o.Status < 600
 		lost := o.Status < 400 && (TransientTransport(e.Err) || errors.Is(e.Err, ErrIdempotencyOutcomeUnknown))
-		if (transient || lost) && !e.Result.Decision.Look() && e.Result.Decision.Diagnosis() != ErrAttemptBudget {
+		if (transient || lost) && e.Result.Decision.CSVWait() == CSVFailure && e.Result.Decision.Diagnosis() != ErrAttemptBudget {
 			e.Result.Decision = Decision{}
 			if o.Reason == InvalidWindow || o.Reason == CredentialClockInvalid || !column && !o.Due.Before(now.Add(24*time.Hour)) {
 				o.Due = time.Time{}

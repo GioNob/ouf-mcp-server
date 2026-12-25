@@ -293,7 +293,8 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, LookBackoff: look, Clock: func() time.Time { return observed }, Err: callErr, Result: orchestration.Result{Observation: obs, Problem: response.Problem, Body: response.Body}})
 	switch decision.Action() {
 	case orchestration.Wait:
-		if decision.Look() {
+		kind := decision.CSVWait()
+		if kind == orchestration.CSVLook {
 			state := &job.Columns[0].State
 			state.Attempts--
 			state.ReplyLooks++
@@ -304,7 +305,9 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			}
 			return []TableWorkResult{{Ordinal: col.Ordinal, State: *state, Due: next.Due()}}, nil
 		}
-		job.Columns[0].State.ReplyLooks = 0
+		if kind == orchestration.CSVFailure {
+			job.Columns[0].State.ReplyLooks = 0
+		}
 		return tableRetry(job, decision, observed), nil
 	case orchestration.Accept, orchestration.Proceed:
 		// A mandate preflight alone does not complete the column's work.
@@ -492,9 +495,15 @@ func csvRemote(job TableWork, col TableWorkItem, languages []string, intent stri
 func tableRetry(job TableWork, decision orchestration.Decision, now time.Time) []TableWorkResult {
 	results := make([]TableWorkResult, 0, len(job.Columns))
 	for _, col := range job.Columns {
-		col.State.ConsecutiveFailures++
+		delay := firstLook
+		if decision.CSVWait() == orchestration.CSVFailure {
+			col.State.ConsecutiveFailures++
+			delay = batchBackoff(col.State.ConsecutiveFailures)
+		} else {
+			col.State.Attempts--
+		}
 		end := minTime(col.State.Started.Add(batchBudget), time.UnixMilli(job.Start.Mandate.BoundView().ExpiresAtMs))
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Backoff: batchBackoff(col.State.ConsecutiveFailures), Result: orchestration.Result{Decision: decision}, Number: col.State.Attempts, Limit: MaxRetryAttempts, Deadline: end})
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Backoff: delay, Result: orchestration.Result{Decision: decision}, Number: col.State.Attempts, Limit: MaxRetryAttempts, Deadline: end})
 		due := d.Due()
 		if d.Action() == orchestration.Stop {
 			return tableBlocked(job, d.Code())

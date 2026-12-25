@@ -12,17 +12,17 @@ import (
 )
 
 func (r *CSVMeaningRetry) pause(decision orchestration.Decision) {
-	if decision.Look() {
-		r.Due = decision.Due()
-		return
+	delay := firstLook
+	if decision.CSVWait() == orchestration.CSVFailure {
+		r.Attempts++
+		r.ServiceWait = r.ServiceWait || serviceFault(decision)
+		delay = batchBackoff(r.Attempts)
 	}
-	r.Attempts++
-	r.ServiceWait = r.ServiceWait || serviceFault(decision)
 	limit, deadline := MaxRetryAttempts, r.Deadline
 	if r.ServiceWait {
 		limit, deadline = 0, time.Time{}
 	}
-	next := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(r.Attempts), Number: r.Attempts, Limit: limit, Deadline: deadline})
+	next := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: orchestration.Result{Decision: decision}, Backoff: delay, Number: r.Attempts, Limit: limit, Deadline: deadline})
 	r.Due = next.Due()
 	if next.Action() == orchestration.Stop {
 		r.Stop = next.Code()
