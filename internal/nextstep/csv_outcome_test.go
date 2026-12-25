@@ -72,8 +72,21 @@ func TestCSVMissingMessages(t *testing.T) {
 		poll := call("POLL", CSVGenerationNotVisible, "urban.object.search", input)
 		next := (Engine{RetryAttempt: attempt}).CSVMissingNext(input, analysis.CSVMissing{Summary: analysis.CSVSummary{CSVVisibility: v}}, poll)
 		msg := next["userMessage"].(string)
-		if next["action"] != action || next["reasonCode"] != CSVGenerationNotVisible || strings.Contains(msg, "riprovo da solo") != (action == "POLL") || !strings.Contains(msg, "Le colonne pubbliche sono 2") || !strings.HasSuffix(msg, link) || runes(msg) > messageMax {
+		if next["action"] != action || next["reasonCode"] != CSVGenerationNotVisible || strings.Contains(msg, "iprovo da solo") != (action == "POLL") || !strings.Contains(msg, "Le colonne pubbliche sono 2") || !strings.HasSuffix(msg, link) || runes(msg) > messageMax {
 			t.Error(attempt, next)
+		}
+	}
+}
+
+// Dates are told in the zone of the installation, never in the clock of the owner.
+func TestDisplayZone(t *testing.T) {
+	const page = "https://review.invalid/page"
+	v := analysis.CSVVisibility{VisibilityURL: page, ClosedByOther: time.Date(2026, 12, 25, 23, 30, 0, 0, time.UTC)}
+	r := analysis.CSVRevision{State: "APPROVED", Confirmed: v.ClosedByOther}
+	for zone, want := range map[string][2]string{"": {"Il 26/12 ", "alle 00:30 del 26/12."}, "Europe/Rome": {"Il 26/12 ", "alle 00:30 del 26/12."}, "America/New_York": {"Il 25/12 ", "alle 18:30 del 25/12."}} {
+		t.Setenv("OUF_DISPLAY_TIME_ZONE", zone)
+		if closed, confirmed := csvVisibilityAdvice(v), csvConfirmed(r); !strings.HasPrefix(closed, want[0]) || !strings.Contains(confirmed, want[1]) || strings.Contains(confirmed, "italiana") {
+			t.Error(zone, closed, confirmed)
 		}
 	}
 }

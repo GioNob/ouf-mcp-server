@@ -54,6 +54,9 @@ func newWorkflowServer(sdk *mcp.Server, snapshot *manifest.Snapshot, installatio
 	if err != nil {
 		return nil, err
 	}
+	if _, err = nextstep.DisplayZone(); err != nil {
+		return nil, err
+	}
 	if len(installationKey) < 32 {
 		installationKey = make([]byte, 32)
 		rand.Read(installationKey)

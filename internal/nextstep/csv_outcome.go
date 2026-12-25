@@ -135,24 +135,27 @@ func AddDuplicatePage(next Object, link string) {
 
 func csvVisibilityAdvice(v analysis.CSVVisibility) string {
 	if !v.ClosedByOther.IsZero() {
-		return "Il " + v.ClosedByOther.Format("02/01") + " un collega autorizzato ha chiuso delle colonne di questo file. Per vedere quali o riaprirle: " + v.VisibilityURL
+		return "Il " + display(v.ClosedByOther, displayDay) + " un collega autorizzato ha chiuso delle colonne di questo file. Per vedere quali o riaprirle: " + v.VisibilityURL
 	}
 	return "Per cambiare che cosa è pubblico o ritirare il file, apri questa pagina: " + v.VisibilityURL
+}
+
+func csvPublicColumns(n *int) string {
+	switch {
+	case n == nil:
+		return ""
+	case *n == 0:
+		return " Nessuna colonna è pubblica."
+	case *n == 1:
+		return " Una colonna è pubblica."
+	}
+	return fmt.Sprintf(" Le colonne pubbliche sono %d.", *n)
 }
 
 // Reserve space for the whole URL and the current count before adding detail.
 func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 	msg, _ := next["userMessage"].(string)
-	if n := s.PublicColumns; n != nil {
-		switch *n {
-		case 0:
-			msg += " Nessuna colonna è pubblica."
-		case 1:
-			msg += " Una colonna è pubblica."
-		default:
-			msg += fmt.Sprintf(" Le colonne pubbliche sono %d.", *n)
-		}
-	}
+	msg += csvPublicColumns(s.PublicColumns)
 	next["userMessage"] = msg
 	if !publishedDataLink(practice, s.VisibilityURL) {
 		AddCSVOutcome(next, s.Outcome, s.Link)

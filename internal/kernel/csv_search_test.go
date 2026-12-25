@@ -3,6 +3,8 @@ package kernel
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"strings"
 	"testing"
 
@@ -100,6 +102,19 @@ func TestCSVSearchReceipt(t *testing.T) {
 		// Nobody can wait for a publication that no practice of this person knows.
 		if next := run(false); calls != 2 || next["action"] != "BLOCKED" || !strings.Contains(next["userMessage"].(string), "una tua pratica") {
 			t.Fatal(calls, next)
+		}
+	}
+}
+
+// A wrong zone would tell wrong dates for as long as the server runs.
+func TestUnknownDisplayZoneStopsTheStart(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	svc := &orchestration.Service{RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+	for zone, valid := range map[string]bool{"": true, "Europe/Rome": true, "UTC": true, "Europe/Atlantide": false, "Local": false} {
+		t.Setenv("OUF_DISPLAY_TIME_ZONE", zone)
+		_, err := NewGovernedHTTPHandler(logger, svc)
+		if (err == nil) != valid || !valid && !strings.Contains(err.Error(), "OUF_DISPLAY_TIME_ZONE") {
+			t.Error(zone, err)
 		}
 	}
 }

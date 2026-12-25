@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	_ "time/tzdata" // The runtime image has no zone files.
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -422,8 +421,8 @@ func csvConfirmed(r analysis.CSVRevision) string {
 		return ""
 	}
 	when := ""
-	if zone, err := time.LoadLocation("Europe/Rome"); r.State == "APPROVED" && err == nil && !r.Confirmed.IsZero() {
-		when = " Ho visto la conferma alle " + r.Confirmed.In(zone).Format("15:04") + " del " + r.Confirmed.In(zone).Format("02/01") + " (ora italiana)."
+	if r.State == "APPROVED" && !r.Confirmed.IsZero() {
+		when = " Ho visto la conferma alle " + display(r.Confirmed, displayTime) + "."
 	}
 	if r.State == "APPROVED" {
 		when += " Il caricamento richiede di solito pochi minuti."
