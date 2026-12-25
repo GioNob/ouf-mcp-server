@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -108,6 +109,70 @@ func TestPipelineLocalLinksSkipMirror(t *testing.T) {
 		}
 		if local && (err != nil || p.Pending()) {
 			t.Fatal("complete catalogue asked the mirror", err, p.Stage)
+		}
+	}
+}
+
+// The walk of the graph also tells why the best proposal was refused, with the
+// words of Semantic. It ends on the column and reaches the chat.
+func TestPipelineGraphKeepsTheRefusal(t *testing.T) {
+	const root, bobbin = "urn:loom:Weave", "urn:loom:Bobbin"
+	unsupported := TableAssessment{Verdict: "INSUFFICIENT_EVIDENCE", ReasonCodes: []string{"DATATYPE_RANGE_UNSUPPORTED"}}
+	unknown := TableAssessment{Verdict: "MISFIT", ReasonCodes: []string{"SOMETHING_ELSE"}}
+	fit := TableAssessment{Verdict: "FIT"}
+	const cause = "usa un tipo di dato che OUF non sa ancora verificare"
+	for name, c := range map[string]struct {
+		answers      []TableAssessment
+		code, reason string
+	}{
+		"known cause":      {[]TableAssessment{unsupported, unknown}, "DATATYPE_RANGE_UNSUPPORTED", cause},
+		"unknown cause":    {[]TableAssessment{unknown, unknown}, NoFitCandidate, "non è compatibile con la colonna"},
+		"another proposal": {[]TableAssessment{unsupported, fit}, CSVMeaningRequired, ""},
+	} {
+		d, _, _ := csvFixture(t)
+		d.RowClass.ClassRef = root
+		item := TableReviewItem{Name: "filo", Disposition: TableDisposition{Kind: "OPEN"}}
+		items := []TableReviewItem{item}
+		p := newPipeline(d, time.Now())
+		s := &csvColumnSearch{Stage: 7, Level: 1, Intent: item.Name}
+		p.Columns[0] = s
+		p.startColumn(d, item)
+		s.Frontier = p.Journal.Frontier
+		f := s.Frontier
+		f.PlanChecked = true
+		for _, link := range []string{"urn:loom:z", "urn:loom:a"} {
+			f.Options = append(f.Options, csvCatalogOption{Path: []csvCatalogHop{{Relation: link, Class: bobbin}},
+				Property: TableWorkOption{RequestID: "request", CandidateID: "candidate", TermRef: "urn:loom:hue", Meaning: &CSVMeaningText{Label: "tinta"}}})
+		}
+		for f.Checked < len(f.Options) {
+			answer := c.answers[f.Checked]
+			err := p.assess(item, func(o TableWorkOption, in TableAssessInput) (TableCandidate, error) {
+				path := in.Target.Path
+				answer.AssessRef = path[0]
+				if answer.Verdict == "FIT" {
+					answer.Terms = []CSVTerm{{Role: "ROW_CLASS"}, {Role: "LINK", SemanticID: path[0]}, {Role: "RANGE_CLASS", SemanticID: bobbin}, {Role: "COLUMN"}}
+				}
+				return TableCandidate{TermRef: o.TermRef, Path: path, TableAssessment: answer}, nil
+			}, d)
+			if err != nil {
+				t.Fatal(name, err)
+			}
+		}
+		// The cause survives a restart, up to the last step of the search.
+		p.Relations[csvCommandKey([]any{"CSV_SHARED_LINK_V1", d.AnalysisID, d.Start.CSV.Pin, root, item.Name})] = nil
+		p.Journal.Frontier = nil
+		p = restartPipeline(t, p)
+		if _, err := p.step(t.Context(), BatchWorker{}, orchestration.Identity{Scopes: []string{"ouf.semantic.discovery"}}, "", d, items); err != nil {
+			t.Fatal(name, err)
+		}
+		v := items[0].Disposition
+		if p.Stage != 8 || v.ReasonCode != c.code || !strings.HasSuffix(v.Reason, c.reason) {
+			t.Errorf("%s: stage %d, %s %q", name, p.Stage, v.ReasonCode, v.Reason)
+			continue
+		}
+		d.RowClass.Pipeline = p
+		if told := d.Refusals(items); (c.reason != "") != (len(told) == 1 && strings.HasSuffix(told[0].Refusal, c.reason)) {
+			t.Errorf("%s: the chat is told %+v", name, told)
 		}
 	}
 }
