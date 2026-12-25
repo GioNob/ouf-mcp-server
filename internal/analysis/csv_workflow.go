@@ -838,7 +838,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if columns, plan := resolved.Reading.unkeyed(s.CSV.snapshot(), items); columns != nil {
 				return zero, &CSVKeyPropertyError{Cause: ErrCSVNodeKey, NodeColumns: columns, NodePlan: plan}
 			}
-			if key := d.rowKeyError(items, resolved.Reading, prev); key != nil {
+			if key := d.rowKeyError(items, resolved.Reading, prev); key != nil && !(key.RowKey.Fault == RowKeyRedundant && s.CSV.localKeyOpen(resolved.Reading, items)) {
 				return zero, key
 			}
 			j, err = collectCSVTerms(d, items, resolved)

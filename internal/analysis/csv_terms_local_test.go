@@ -3,6 +3,7 @@ package analysis
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,13 +16,16 @@ import (
 // A technical key has no property by definition. With both options on it
 // must reach the proposal through every step of the terms journal.
 func TestCSVLiveLocalKey(t *testing.T) {
-	for _, mode := range []string{"target", "confirmed", "meaning-review"} {
-		t.Run(mode, func(t *testing.T) {
+	// V2 is a composite key. One component is unique before the trim, so only
+	// Semantic knows whether the other is needed.
+	for _, name := range []string{"target V1", "confirmed V1", "meaning-review V1", "target V2", "confirmed V2", "meaning-review V2"} {
+		t.Run(name, func(t *testing.T) {
+			mode, vector, _ := strings.Cut(name, " ")
 			base, _, snap, i, ctx := interactiveCSV(t)
 			t.Setenv(localSetting, "true")
 			t.Setenv(manifest.CSVMissingTermsSetting, "true")
 			i.Scopes = append(i.Scopes, csvRead, csvReview, "ouf.semantic.consultation.read")
-			d, items, reading := vectorDraft(t, previewObject(csv130File(t, "csv-130/"+vectors["V1"])))
+			d, items, reading := vectorDraft(t, previewObject(csv130File(t, "csv-130/"+vectors[vector])))
 			d.Start.Mandate, i.TenantID = base.Start.Mandate, d.Start.CSV.Pin.Tenant
 			unit := d.Start.CSV.Pin.Unit
 			d.Start.Profile.ProfileID, d.Start.Profile.Version, d.Start.Profile.UnitRef, d.Start.Profile.SchemaHash, d.Start.Profile.ColumnCount = unit.ProfileID, unit.Version, unit.UnitRef, unit.SchemaHash, len(items)
@@ -40,13 +44,13 @@ func TestCSVLiveLocalKey(t *testing.T) {
 			active := map[string]PublishedMatch{root: published(root)}
 			class := active[root]
 			d.RowClass.Candidates = []TableClassCandidate{{ClassRef: root, Publication: &class, Published: publicationJSON(class), Definition: json.RawMessage(`{"text":"Una sede."}`)}}
-			local := -1
+			local, locals := -1, []int{}
 			for n := range items {
 				items[n].InvalidCount = new(int64)
 				p := items[n].Disposition.Publication
 				if p == nil {
 					if reading.Fields[items[n].Name].Target != nil {
-						local = n
+						local, locals = n, append(locals, n)
 					} else {
 						items[n].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "non serve"}
 					}
@@ -97,7 +101,7 @@ func TestCSVLiveLocalKey(t *testing.T) {
 				cmd.Reading.Fields = nil
 				_, err := c.CSVStep(ctx, i, d.Start, cmd)
 				var key *CSVKeyPropertyError
-				if !errors.As(err, &key) || key.LocalPlan == nil || key.Ordinal != local || store.draft.Terms != nil {
+				if !errors.As(err, &key) || key.LocalPlan == nil || !slices.Contains(locals, key.Ordinal) || store.draft.Terms != nil {
 					t.Fatal("no local choice", err)
 				}
 				cmd.Action, cmd.CommandKey = manifest.CSVProposeLocal, uuid.NewString()
