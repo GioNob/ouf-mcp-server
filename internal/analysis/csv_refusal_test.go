@@ -31,8 +31,8 @@ func refuse(t *testing.T, b *columnBridge, codes ...string) {
 }
 
 // Semantic says why a proposal cannot be used. The same reason reaches the
-// chat after the first search, and one more round is enough to look for a
-// different property. Before, the chat searched three times without knowing.
+// chat after the first search. The next rounds look for a different property
+// and keep the reason if they find none.
 func TestRefusedProposalKeepsItsReason(t *testing.T) {
 	const cause = "«Proposta» usa un tipo di dato che OUF non sa ancora verificare"
 	store, search, asked, b := refusalRun(t, 4, func(title string) bool { return title == "c3" })
@@ -50,15 +50,21 @@ func TestRefusedProposalKeepsItsReason(t *testing.T) {
 	if n < 0 || list[n].Refusal != cause {
 		t.Fatal("the chat is not told", list)
 	}
-	// Other words find nothing. The known cause remains, without a third round.
-	*asked = nil
-	answerWords(t, store, map[int]string{3: "capienza"})
-	search()
-	if len(*asked) != 1 {
-		t.Fatal(*asked)
+	// Other words find nothing. The known cause remains in both rounds.
+	for _, words := range []string{"capienza", "capacity"} {
+		list = store.draft.OtherWords(store.items, time.Now())
+		if !slices.ContainsFunc(list, func(c CSVColumnRef) bool { return c.Ordinal == 3 && c.Refusal == cause }) {
+			t.Fatal("no round for", words, list)
+		}
+		*asked = nil
+		answerWords(t, store, map[int]string{3: words})
+		search()
+		if len(*asked) != 1 {
+			t.Fatal(*asked)
+		}
 	}
 	if list = store.draft.OtherWords(store.items, time.Now()); slices.ContainsFunc(list, func(c CSVColumnRef) bool { return c.Ordinal == 3 }) {
-		t.Fatal("a third search for a known cause", list)
+		t.Fatal("the rounds never end", list)
 	}
 	if v = store.items[3].Disposition; v.ReasonCode != "DATATYPE_RANGE_UNSUPPORTED" || v.Reason != cause {
 		t.Fatal("the reason is lost after other words", v)
@@ -126,6 +132,34 @@ func TestChatAndCardGiveTheSameCause(t *testing.T) {
 	store.items[3].Disposition = s.disposition(store.items[3])
 	if v := store.items[3].Disposition; v.ReasonCode != CSVSearchIncomplete || len(store.draft.Refusals(store.items)) != 0 {
 		t.Fatal(v, store.draft.Refusals(store.items))
+	}
+}
+
+// The right property may come only with the second set of words. A refusal,
+// known or not, in the first search or in a round, takes no round away.
+func TestSecondRoundAfterARefusal(t *testing.T) {
+	for _, code := range []string{"DATATYPE_RANGE_UNSUPPORTED", "DOMAIN_NOT_ESTABLISHED", "CODELIST_UNAVAILABLE", "DOMAIN_MISMATCH"} {
+		for _, refused := range []string{"c3", "capienza"} {
+			t.Run(code+"/"+refused, func(t *testing.T) {
+				store, search, _, b := refusalRun(t, 4, func(title string) bool { return title == refused || title == "capacity" })
+				accepted := b.execute
+				refuse(t, b, code)
+				search()
+				for _, words := range []string{"capienza", "capacity"} {
+					if !slices.ContainsFunc(store.draft.OtherWords(store.items, time.Now()), func(c CSVColumnRef) bool { return c.Ordinal == 3 }) {
+						t.Fatal("no round for", words)
+					}
+					if words == "capacity" {
+						b.execute = accepted
+					}
+					answerWords(t, store, map[int]string{3: words})
+					search()
+				}
+				if v := store.items[3].Disposition; v.ReasonCode != CSVMeaningRequired || len(store.draft.Refusals(store.items)) != 0 {
+					t.Fatal(v)
+				}
+			})
+		}
 	}
 }
 

@@ -211,10 +211,14 @@ func TestCSVRefusedProposalIsExplained(t *testing.T) {
 	s.Refused = &analysis.ColumnRefusal{Label: "Data di apertura", Code: "DATATYPE_RANGE_UNSUPPORTED"}
 	store.items[1].Disposition.Reason = s.Refused.Text()
 	next := read()
-	if msg := next["userMessage"].(string); next["reasonCode"] != nextstep.CSVOtherWords || msg != cause+" Cerco una volta con altre parole, poi preparo la scheda. Non devi fare nulla." {
+	if msg := next["userMessage"].(string); next["reasonCode"] != nextstep.CSVOtherWords || msg != cause+" Cerco ancora con altre parole, poi preparo la scheda. Non devi fare nulla." {
 		t.Fatal(next["reasonCode"], msg)
 	}
 	s.Asked = 1
+	if next = read(); next["reasonCode"] != nextstep.CSVOtherWords {
+		t.Fatal("no second round", next["reasonCode"])
+	}
+	s.Asked = 2
 	next = read()
 	if msg := next["userMessage"].(string); next["reasonCode"] != "CSV_PLAN_REQUIRED" || msg != cause+" Preparo la scheda: lì decidi tu che cosa farne." {
 		t.Fatal(next["reasonCode"], msg)
