@@ -91,3 +91,68 @@ func TestCSVWayOutFromAPageWithoutTheColumn(t *testing.T) {
 		}
 	}
 }
+
+// After the last renewal of the search the message and the choices agree, on
+// every page of the candidates. A column of the key is never left out.
+func TestCSVExhaustedSearchOffersWhatItSays(t *testing.T) {
+	check := contractCheck(t)
+	e := csvTestEngine(t)
+	for _, key := range []bool{false, true} {
+		for _, reason := range []string{analysis.CSVSearchIncomplete, analysis.NoFitCandidate} {
+			for left := range 2 {
+				for found := range 6 {
+					j := &analysis.CSVTerms{Stage: "CHANGE", Index: 3, Reason: reason}
+					if err := json.Unmarshal([]byte(`{"Frontier":{"Ordinal":3,"Column":"luogo","Renewals":4}}`), j); err != nil {
+						t.Fatal(err)
+					}
+					if key {
+						j.Command.Reading.Key = []string{"luogo"}
+					}
+					d := analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), ReviewID: uuid.NewString(), Revision: 7, Terms: j, Items: []analysis.TableItem{{Name: "luogo", Ordinal: 3, RemainingAttempts: left}}}
+					var choices []analysis.CSVCatalogChoice
+					for range found {
+						ref := "sha256:" + strings.Repeat("b", 64)
+						choices = append(choices, analysis.CSVCatalogChoice{Meaning: "Nome", AssessRef: ref, Selection: "scelta"})
+					}
+					adopted := 0
+					for offset := 0; ; {
+						next := e.CSVTermAlternatives(d)
+						if found > 0 {
+							next = e.CSVCatalogChoicePage(d.AnalysisID, d.ReviewID, d.Revision, *j, choices, offset)
+						}
+						check(t, next)
+						exclude, meaning, _ := waysOut(next)
+						msg, _ := next["userMessage"].(string)
+						if !meaning || exclude == key || strings.Contains(msg, "escludere") != exclude || !strings.Contains(msg, "significato") || strings.Contains(msg, "altra colonna") != key {
+							t.Fatal("key", key, reason, "left", left, "found", found, "exclude", exclude, "meaning", meaning, msg)
+						}
+						offset = 0
+						for _, o := range next["alternatives"].([]Object) {
+							args, _ := o["arguments"].(Object)
+							if changes, _ := args["decisions"].([]Object); len(changes) == 1 && changes[0]["action"] == "ADOPT" {
+								adopted++
+							}
+							offset = max(offset, func() int { n, _ := args["offset"].(int); return n }())
+						}
+						if offset == 0 {
+							break
+						}
+					}
+					if adopted != found {
+						t.Fatal("candidates shown", adopted, "found", found)
+					}
+				}
+			}
+		}
+	}
+	// A page without the column leads to the draft, which has it.
+	j := &analysis.CSVTerms{Stage: "CHANGE", Index: 3, Reason: analysis.CSVSearchIncomplete}
+	if err := json.Unmarshal([]byte(`{"Frontier":{"Ordinal":3,"Column":"luogo","Renewals":4}}`), j); err != nil {
+		t.Fatal(err)
+	}
+	next := e.CSVTermAlternatives(analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), ReviewID: uuid.NewString(), Revision: 7, Terms: j})
+	check(t, next)
+	if args, _ := next["arguments"].(Object); next["action"] != "CALL_TOOL" || args["view"] != "TABLE_DRAFT" {
+		t.Error(next)
+	}
+}

@@ -91,6 +91,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVKeyPropertyError.otherKey": `CSVKeyPropertyError CSVRevision Observed*2 SafeError TableDraft`,
 	"nextstep.Engine.csvRowKey":             `CSVKeyPropertyError`,
 	"nextstep.Engine.csvWaysOut":            `TableDraft`,
+	"nextstep.Engine.csvColumnWays":         `TableDraft`,
 	"nextstep.Engine.CSVCatalogChoicePage":  `TableDraft`,
 	"analysis.CSVRevision.WatchUntil":       `BatchStart CSVRevision`,
 	"analysis.BatchStart.MandateOver":       `BatchStart`,
