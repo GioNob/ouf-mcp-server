@@ -13,6 +13,47 @@ import (
 	"github.com/google/uuid"
 )
 
+// The chat hides the proposals of a column that waits for the person. The search
+// that ouf offers there has no reason field, and must be accepted as it is.
+func TestCSVPostgresOtherWordsWithHiddenProposals(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	ctx, store, scope, sum, id, model, binding, _ := csvDraftFixture(t, true, true)
+	binding.MeaningReview = true
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{csv}',$2::jsonb) where analysis_id=$1`, id, binding); err != nil {
+		t.Fatal(err)
+	}
+	row := analysis.TableRowClass{ClassRef: model.Plan.Roots["record"], State: "SELECT"}
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_class=$2 where analysis_id=$1`, id, row); err != nil {
+		t.Fatal(err)
+	}
+	waiting := analysis.TableDisposition{Kind: "CANDIDATE", ReasonCode: analysis.CSVMeaningRequired, Preferred: &analysis.TableCandidate{TermRef: "urn:a", Path: []string{"urn:l", "urn:a"}}}
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.analysis_table_item set disposition=$2,due_at=null,
+	 work=jsonb_build_object('publishedSearch',true,'searchCatalog',$3::text,'started',$4::text) where analysis_id=$1 and ordinal=0`,
+		id, waiting, binding.Pin.SearchVersion(), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+		t.Fatal(err)
+	}
+	d, _, _, err := store.CSVSnapshot(ctx, scope, id, sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := analysis.TableCommand{Key: uuid.NewString(), Revision: d.Revision, Action: "decide", Changes: []analysis.TableChange{{Ordinal: new(0), Action: "REFORMULATE", Intent: "codice univoco"}}}
+	receipt, err := store.ApplyTableCommand(ctx, scope, id, "", sum, words, time.Now())
+	if err != nil || receipt.Outcomes[0].Status != "RECORDED" || receipt.Phase != "DISCOVERY" {
+		t.Fatal(receipt, err)
+	}
+	var work analysis.TableWorkState
+	if err := store.pool.QueryRow(ctx, `select work from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal=0`, id).Scan(&work); err != nil {
+		t.Fatal(err)
+	}
+	if len(work.RejectedMeanings) != 0 || work.Intent != "codice univoco" {
+		t.Fatal("refused without being shown", work.RejectedMeanings, work.Intent)
+	}
+	choose := analysis.TableCommand{Key: uuid.NewString(), Revision: receipt.Revision, Action: "decide", Changes: []analysis.TableChange{{Ordinal: new(0), Action: "ADOPT"}}}
+	if _, err = store.ApplyTableCommand(ctx, scope, id, "", sum, choose, time.Now()); err == nil {
+		t.Fatal("a meaning chosen outside the card")
+	}
+}
+
 // The agent answers for three columns without proposals. The round survives a
 // restart, a repeated command changes nothing, and the second round is the last.
 func TestCSVPostgresOtherWords(t *testing.T) {

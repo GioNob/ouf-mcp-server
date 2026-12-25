@@ -85,6 +85,21 @@ func (r CSVReading) withLocalKeys(b *CSVBinding, items []TableReviewItem) (CSVRe
 	return local, changed
 }
 
+// withoutLocalKeys drops the choice that the person asked to change. Without a
+// property the proposal asks again, and the local key stays one of the answers.
+func (r CSVReading) withoutLocalKeys(scope *CSVReviewScope) CSVReading {
+	fields := make(map[string]CSVField, len(r.Fields))
+	for name, field := range r.Fields {
+		if field.Target == nil || !slices.ContainsFunc(scope.columns, func(column string) bool {
+			return column == name && scope.allows(slices.Index(scope.columns, name))
+		}) {
+			fields[name] = field
+		}
+	}
+	r.Fields = fields
+	return r
+}
+
 func (b CSVBinding) allowsLocal() bool {
 	return manifest.CSVLocalKeyEnabled() && b.Pin.HasColumnAccess() && b.Pin.Unit.UnitRef == "table:0" && slices.Equal(b.Pin.Contracts, []string{rowV2, "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1"})
 }

@@ -96,8 +96,8 @@ func (d TableDraft) WithCSVReviewCorrection(items []TableReviewItem, previous CS
 	}
 	if d.Start.CSV.ReviewMeanings() && previous.Reading != nil && d.ReviewScope != nil && !d.ReviewScope.grain {
 		if p := d.RowClass.Pipeline; p != nil && !p.Pending() && p.Review != nil && p.Review.Version == previous.OwnerVersion {
-			plan := *previous.Reading
-			plan.Answer = "Ho rinnovato le proposte per le colonne indicate."
+			plan := previous.Reading.withoutLocalKeys(d.ReviewScope)
+			plan.Answer = csvReviewAnswer
 			d.CSVPlan = &plan
 		}
 		return d

@@ -870,6 +870,9 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if previous != nil && (previous.State == "BLOCKED" || previous.State == "STALE") {
 		out.Revision, out.OwnerVersion = previous.Revision+1, previous.OwnerVersion
 	} else if previous != nil {
+		if b.ReviewMeanings() && strings.TrimSpace(r.Answer) == "" {
+			r.Answer = csvReviewAnswer
+		}
 		if err = out.rectify(*previous, plan, src.Projection.Header, r.Answer); err != nil {
 			return CSVRevision{}, err
 		}
@@ -985,6 +988,10 @@ func validateCSVGraph(m RowModel) error {
 	}
 	return nil
 }
+
+// The person answers in the card. A plan written again without an answer is
+// still a complete correction.
+const csvReviewAnswer = "Ho rinnovato le proposte per le colonne indicate."
 
 func (r *CSVRevision) rectify(prev CSVRevision, plan csvObject, header []string, answer string) error {
 	if prev.State != "CHANGES_REQUESTED" || strings.TrimSpace(answer) == "" || len(prev.Feedback) == 0 {
