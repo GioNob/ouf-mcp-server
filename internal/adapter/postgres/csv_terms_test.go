@@ -317,6 +317,7 @@ func TestCSVTermsPostgresRefusedCandidate(t *testing.T) {
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	for _, mode := range []string{"column", "class", "class during a change"} {
 		class, change := mode != "column", mode == "class during a change"
+		refusal := &analysis.OwnerRefusal{Status: 409, Code: "OWNER_REQUEST_FAILED"}
 		ctx, s, scope, sum, id, _, _, _ := csvDraftFixture(t, true, false)
 		now := time.Now().UTC().Truncate(time.Microsecond)
 		state := analysis.TableWorkState{Stage: analysis.TableAssess, Attempts: 10, Started: now.Add(-time.Hour), Options: []analysis.TableWorkOption{{TermRef: "urn:a", RequestID: uuid.NewString(), CandidateID: uuid.NewString()}}}
@@ -336,7 +337,7 @@ func TestCSVTermsPostgresRefusedCandidate(t *testing.T) {
 		if err = s.BeginTableDispatch(ctx, job, strings.Repeat("c", 64), now); err != nil {
 			t.Fatal(err)
 		}
-		if err = s.FinishTableWork(ctx, job, []analysis.TableWorkResult{{Ordinal: job.Columns[0].Ordinal, State: state, Due: now, CheckCatalog: true}}, now); err != nil {
+		if err = s.FinishTableWork(ctx, job, []analysis.TableWorkResult{{Ordinal: job.Columns[0].Ordinal, State: state, Due: now, CheckCatalog: true, Refusal: refusal}}, now); err != nil {
 			t.Fatal(err)
 		}
 		if class {
@@ -361,6 +362,16 @@ func TestCSVTermsPostgresRefusedCandidate(t *testing.T) {
 			return d
 		}
 		d := read()
+		if d.CatalogCheck == nil || d.CatalogCheck.Refusal == nil {
+			t.Fatal(mode, "the refusal is lost", d.CatalogCheck)
+		}
+		// A new attempt of the check keeps the refusal too.
+		d.CatalogCheck.Attempts++
+		d.Due = now
+		if err = s.SaveCSVCatalogCheck(ctx, scope, sum, d, nil); err != nil {
+			t.Fatal(err)
+		}
+		d = read()
 		before := d.Revision
 		if want := map[bool]int{false: 10, true: 4}[class]; d.CatalogCheck == nil || (d.CatalogCheck.Ordinal < 0) != class || d.CatalogCheck.Prior != want {
 			t.Fatal(mode, "wrong saved count", d.CatalogCheck)
@@ -376,6 +387,9 @@ func TestCSVTermsPostgresRefusedCandidate(t *testing.T) {
 		if class {
 			if d.RowClass.Reason != analysis.CSVCandidateRefused || d.RowClass.ClassRef != "" || !d.CSVClassSearch() {
 				t.Fatalf("no class exit %+v", d.RowClass)
+			}
+			if d.RowClass.Refusal == nil || *d.RowClass.Refusal != *refusal || d.RowClass.Repeated("lo stesso nome") {
+				t.Fatalf("%s: the refusal is lost %+v", mode, d.RowClass)
 			}
 			if chosen := d.Items[0].Disposition; change && (chosen.Kind != "CANDIDATE" || chosen.Preferred == nil || chosen.Preferred.TermRef != "urn:chosen") || !change && (chosen.Kind != "OPEN" || chosen.ReasonCode != "ROW_CLASS_REQUIRED") {
 				t.Fatalf("%s: %+v", mode, chosen)

@@ -220,7 +220,10 @@ func messageCases(t *testing.T, e Engine, s messageScale) (out []messageCase) {
 		d.Phase = "CLASS_CHOICE"
 		d.RowClass.ClassRef, d.RowClass.Hint = "", s.field(1, 256)
 		if n&1 != 0 {
-			d.RowClass.Reason = analysis.CSVCandidateRefused
+			d.RowClass.Reason, d.RowClass.Hint = analysis.CSVCandidateRefused, ""
+			if n&4 != 0 {
+				d.RowClass.Refusal = &analysis.OwnerRefusal{Status: 409, Code: s.field(3, 64)}
+			}
 		}
 		if n&2 != 0 {
 			for i := range 5 {

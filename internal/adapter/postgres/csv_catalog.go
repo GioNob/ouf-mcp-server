@@ -103,7 +103,7 @@ func (s *Store) SaveCSVCatalogCheck(ctx context.Context, scope analysis.Scope, s
 func refuseCSVCandidate(ctx context.Context, tx pgx.Tx, head analysis.TableDraft, attempts int, now time.Time) error {
 	id, ordinal := head.AnalysisID, head.CatalogCheck.Ordinal
 	if ordinal < 0 {
-		row := analysis.TableRowClass{TriedClasses: head.RowClass.TriedClasses, Reason: analysis.CSVCandidateRefused}
+		row := analysis.TableRowClass{TriedClasses: head.RowClass.TriedClasses, Reason: analysis.CSVCandidateRefused, Refusal: head.CatalogCheck.Refusal}
 		if err := reopenWithoutClass(ctx, tx, id, "", true); err != nil {
 			return err
 		}

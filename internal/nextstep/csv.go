@@ -3,6 +3,7 @@ package nextstep
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -555,6 +556,15 @@ func csvClassQuestion(r analysis.TableRowClass, msg string) string {
 	return "Che cosa rappresenta una riga? Nessuna classe offerta si chiama «" + cutRunes(r.Hint, 90) + "»." + csvClassMissing
 }
 
+// csvClassRefused tells whether another name can help. After a conflict it
+// cannot: the service refused the request, whatever the person wrote.
+func csvClassRefused(r *analysis.OwnerRefusal) string {
+	if r != nil && r.Status == http.StatusConflict {
+		return "Il servizio semantico non ha accettato la ricerca della classe. Il nome che hai indicato non c’entra e il file resta caricato. Puoi ripetere la ricerca con lo stesso nome. Se succede ancora, segnala il codice " + r.Code + " a chi gestisce il servizio."
+	}
+	return "Il servizio semantico ha rifiutato la ricerca della classe, ma il catalogo non è cambiato. Ripeti la ricerca con il nome dell’oggetto o dell’evento che la riga rappresenta."
+}
+
 func cutRunes(s string, limit int) string {
 	if r := []rune(s); len(r) > limit {
 		return string(r[:limit]) + "…"
@@ -1066,7 +1076,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		if manifest.CSVMissingTermsEnabled() {
 			msg := "Non ho trovato una definizione adatta. Che cosa rappresenta una riga? Indica il nome dell’oggetto o dell’evento."
 			if d.RowClass.Reason == analysis.CSVCandidateRefused {
-				msg = "Il servizio semantico ha rifiutato la ricerca della classe, ma il catalogo non è cambiato. Ripeti la ricerca con il nome dell’oggetto o dell’evento che la riga rappresenta."
+				msg = csvClassRefused(d.RowClass.Refusal)
 			}
 			return draftDecision(code, csvClassQuestion(d.RowClass, msg), e.draftClassSearch(d, nil, code))
 		}
