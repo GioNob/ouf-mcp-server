@@ -481,8 +481,10 @@ func TestCSVLoadedButReserved(t *testing.T) {
 		{"closed while changing", "VISIBLE", "VISIBLE", opened, 1, 0, false, 409, time.Minute, "READ_VERIFIED", "consultabili", "Nessuna colonna è pubblica", time.Minute, time.Hour},
 		{"still loading", "DELIVERED", "DELIVERED", reserved, 1, untold, false, 404, time.Minute, "READ_VERIFIED", "consultabili", "stanno cambiando", time.Minute, time.Hour},
 		{"practice unreadable", "VISIBLE", busy, reserved, 1, untold, false, 404, time.Minute, "READ_VERIFIED", "consultabili", "stanno cambiando", time.Minute, time.Hour},
-		{"public but never readable", "VISIBLE", "VISIBLE", opened, 1, 1, false, 404, 0, "CSV_GENERATION_NOT_VISIBLE", "non serve ricaricare", "Una colonna è pubblica", time.Hour, 2 * time.Hour},
-		{"nobody answers", "VISIBLE", busy, opened, 1, untold, false, 409, 0, "CSV_GENERATION_CHANGED", "non serve ricaricare", "stanno cambiando", time.Hour, 2 * time.Hour},
+		{"public but never readable", "VISIBLE", "VISIBLE", opened, 1, 1, false, 404, 0, "CSV_GENERATION_NOT_VISIBLE", "riprovare quando vuoi", "Una colonna è pubblica", time.Hour, 2 * time.Hour},
+		{"public without a number", "VISIBLE", "VISIBLE", opened, 1, untold, false, 404, 0, "CSV_GENERATION_NOT_VISIBLE", "riprovare quando vuoi", "stanno cambiando", time.Hour, 2 * time.Hour},
+		{"loading for long", "DELIVERED", "DELIVERED", opened, 1, untold, false, 404, 0, "ANALYSIS_NEXT_PAGE", "", "stanno cambiando", time.Hour, 2 * time.Hour},
+		{"nobody answers", "VISIBLE", busy, opened, 1, untold, false, 409, 0, "CSV_GENERATION_CHANGED", "riprovare quando vuoi", "stanno cambiando", time.Hour, 2 * time.Hour},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -545,17 +547,34 @@ func TestCSVLoadedButReserved(t *testing.T) {
 				if (next["tool"] == "ouf.wait") != (c.first != "") || !strings.Contains(first, c.first) || c.first != "" && !strings.HasPrefix(first, "I dati stanno cambiando.") {
 					t.Fatal(next)
 				}
-				if told := c.columns >= 0; strings.HasSuffix(first, link) != told {
+				if told := c.owner == "VISIBLE"; strings.HasSuffix(first, link) != told {
 					t.Fatal("link", first)
 				}
+				later := ""
 				for next["tool"] == "ouf.wait" && time.Since(start) < 2*c.most {
 					call("ouf.wait", next["arguments"])
+					// A change does not last for minutes: say what is known.
+					text, _ := next["userMessage"].(string)
+					if spent := time.Since(start); spent > 5*time.Minute && next["tool"] == "ouf.wait" && c.name != "loading for long" && strings.Contains(text, "stanno cambiando") {
+						t.Fatal("not true after", spent, text)
+					}
+					if strings.Contains(text, "Adesso non riesco a leggere questi dati. Riprovo da solo") {
+						later = text
+					}
+				}
+				if (later != "") != (c.most > time.Hour && c.name != "loading for long") {
+					t.Fatal("later text", later)
 				}
 				msg, _ := next["userMessage"].(string)
 				if spent := time.Since(start); next["reasonCode"] != c.code || !strings.Contains(msg, c.text) || utf8.RuneCountInString(msg) > 400 || spent < c.least || spent > c.most {
 					t.Fatal(spent, next)
 				}
-				if c.code != "READ_VERIFIED" && next["action"] != "BLOCKED" {
+				if c.name == "loading for long" {
+					// The practice follows its own load: the search does not close it.
+					if args, _ := next["arguments"].(nextstep.Object); next["action"] != "CALL_TOOL" || next["tool"] != "source.analysis.read" || args["view"] != "ROW_MODEL" {
+						t.Fatal(next)
+					}
+				} else if c.code != "READ_VERIFIED" && next["action"] != "BLOCKED" {
 					t.Fatal("not a stop", next)
 				}
 				if c.code == "CSV_DATA_RESERVED" && (!strings.Contains(msg, "Attendere non serve") || len(next["alternatives"].([]any)) == 0) {

@@ -16,6 +16,10 @@ const (
 // the rows are saved, and the same read can start again at any time.
 const csvMissingWindow = time.Hour
 
+// A change of generation ends within the first attempts. After them the text
+// tells only what is known: the rows cannot be read now.
+const csvChangingAttempts = 3
+
 func CSVMissingCode(obs Object) bool {
 	code := FailureCode(obs)
 	return code == CSVGenerationNotVisible || code == CSVGenerationChanged
@@ -41,18 +45,31 @@ func (e Engine) CSVMissingNext(input Object, m analysis.CSVMissing, next Object)
 	if next["action"] != "POLL" {
 		return next
 	}
-	if retryExhausted(e.RetryAttempt, csvMissingWindow) {
+	const saved, ask = "Il caricamento è salvato e non serve ricaricare il file.", "Puoi chiedermi di riprovare quando vuoi."
+	parts := []messagePart{need("I dati stanno cambiando. Attendo e riprovo da solo.")}
+	switch loading := m.Step == analysis.CSVMissingLoading; {
+	case retryExhausted(e.RetryAttempt, csvMissingWindow):
+		if loading {
+			if read := e.BatchPageNext(Object{"analysisId": m.AnalysisID, "view": "ROW_MODEL"}, false); read["action"] != "BLOCKED" {
+				read["userMessage"] = "Il caricamento è ancora in corso. Continuo a seguirlo dalla pratica del file."
+				return read
+			}
+		}
 		code, _ := next["reasonCode"].(string)
-		const msg = "Da circa un’ora non riesco a leggere questi dati. Il caricamento è salvato e non serve ricaricare il file."
 		var options []manualOption
 		if e.Valid != nil && e.Valid("urban.object.search", input) {
 			options = append(options, manualOption{tool: "urban.object.search", args: input, reason: code, message: "Riprova la lettura degli stessi dati."})
 		}
-		next = Block(code, "", msg, options...)
-	} else {
-		next["userMessage"] = "I dati stanno cambiando. Attendo e riprovo da solo."
+		next = Block(code, "", ask, options...)
+		parts = []messagePart{need("Da circa un’ora non riesco a leggere questi dati."), extra(saved), need(ask)}
+	case !loading && e.RetryAttempt >= csvChangingAttempts:
+		parts = []messagePart{need("Adesso non riesco a leggere questi dati. Riprovo da solo."), extra(saved), need(ask)}
 	}
-	AddCSVSummary(next, practice, m.Summary)
+	parts = append(parts, need(csvPublicColumns(m.Summary.PublicColumns)))
+	if publishedDataLink(practice, m.Summary.VisibilityURL) {
+		parts = append(parts, need(csvVisibilityAdvice(m.Summary.CSVVisibility)))
+	}
+	next["userMessage"] = fitMessage(messageMax, parts...)
 	return next
 }
 
