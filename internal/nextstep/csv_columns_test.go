@@ -234,6 +234,7 @@ func TestCSVLinkedObjectDecisions(t *testing.T) {
 }
 
 func TestCSVLinkedNoticeBeforeTheCard(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://example.test")
 	e := csvTestEngine(t)
 	e.Issue = func(r manifest.Rule, _, _ Object) Object { return Object{"action": r.Action} }
 	end := time.Now().Add(time.Hour)

@@ -79,6 +79,7 @@ func TestCSVLiveClassAndSignedWait(t *testing.T) {
 	if prepare["tool"] != "source.onboarding.review.prepare" || prepare["arguments"].(Object)["onboardingVersionId"] != pin.PracticeRef {
 		t.Fatal(prepare)
 	}
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://example.test")
 	r.State, r.ReviewEnd, r.ReviewURL = "IN_REVIEW", end, "https://example.test/ths/practice"
 	_, second := engine.CSVNext(id, pin, r, end)
 	if second["action"] != "WAIT_FOR_HUMAN" || second["tool"] != "ouf.wait" {

@@ -169,6 +169,14 @@ func validReviewURL(link string) bool {
 	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
 }
 
+// ownReviewURL accepts only a card at the address of our own THS, taken from
+// the configuration of this installation. An owner could send any other site.
+func ownReviewURL(link string) bool {
+	origin := analysis.TableReviewOrigin()
+	u, err := url.Parse(link)
+	return err == nil && origin != "" && validReviewURL(link) && u.Scheme+"://"+u.Host == origin
+}
+
 // publishedDataLink accepts only the page of this practice on our THS.
 func publishedDataLink(practice, link string) bool {
 	origin := analysis.TableReviewOrigin()
