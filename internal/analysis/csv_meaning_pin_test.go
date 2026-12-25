@@ -46,6 +46,10 @@ func cardOwnerWith(t *testing.T, vocabulary bool, prepare func(*cardOwner), comp
 		}
 		if prepare != nil {
 			w.columns[2].class = w.root
+			if len(compound) > 0 {
+				// With note in the key, indirizzo describes the record directly.
+				w.columns[0].class = w.root
+			}
 		}
 		r = linkedRunWithKey(t, w, true, "codice", compound...)
 		r.cmd.Reading.Nodes, r.cmd.Reading.Fields = nil, nil
@@ -60,7 +64,7 @@ func cardOwnerWith(t *testing.T, vocabulary bool, prepare func(*cardOwner), comp
 		item := &r.store.items[n]
 		src := item.Search.Sources[0]
 		s := &csvColumnSearch{Stage: 8, Reached: 5, Intent: item.Name}
-		if prepare != nil && n == 3 {
+		if prepare != nil && (n == 3 || len(compound) > 0 && n == 1) {
 			s.addFit(*item.Disposition.Preferred, item.Name, nil)
 		} else {
 			s.addFit(o.candidate(t, n, src.Publication), item.Name, []csvCatalogHop{{addressLink, addressClass}})
