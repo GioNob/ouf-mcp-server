@@ -408,7 +408,7 @@ func (e Engine) CSVLinkCount(input, verified Object) Object {
 
 func csvLinkedNotice() string {
 	if manifest.CSVPublicLinksEnabled() {
-		return " Puoi cambiare quali collegamenti sono pubblici in «I tuoi dati pubblicati»."
+		return " Solo nella scheda di approvazione della pubblicazione puoi scegliere se rendere pubblici i collegamenti."
 	}
 	return " I dati collegati sono pubblicati come oggetti separati e il collegamento alla riga resta riservato."
 }
