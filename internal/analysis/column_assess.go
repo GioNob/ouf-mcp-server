@@ -99,6 +99,8 @@ func (s *csvColumnSearch) record(item TableReviewItem, h columnHit, c TableCandi
 // the same on each of them, so a further refusal concerns the proposal alone.
 const maxStaleProofs = 5
 
+type columnAdmissionsKey struct{}
+
 type columnAssessFunc func(context.Context, TableReviewItem, TableWorkOption, TableAssessInput) (TableCandidate, error)
 
 // Only one proposal per column in flight. Join before saving the revision,
@@ -122,7 +124,8 @@ func (p *CSVPipeline) assessColumns(ctx context.Context, d TableDraft, items []T
 				return
 			}
 			in := TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: progress.Revision, Candidate: TableCandidateRef{TermRef: h.Revision}, Target: *option.Target}
-			c, err := assess(orchestration.WithColumnAssessment(ctx, &progress.Slot), item, option, in)
+			call := orchestration.WithColumnAssessment(ctx, &progress.Slot)
+			c, err := assess(context.WithValue(call, columnAdmissionsKey{}, &progress.Admissions), item, option, in)
 			if err == nil {
 				err = s.record(item, h, c)
 			}
@@ -140,6 +143,7 @@ func (p *CSVPipeline) assessColumns(ctx context.Context, d TableDraft, items []T
 			s.Truncated = s.Truncated || errors.As(err, new(unreadableProof))
 			progress.Checked++
 			progress.Slot, progress.Stale = 0, 0
+			progress.Admissions = csvAdmissions{}
 			if progress.Checked == len(progress.Result.Hits) {
 				s.Stage = 8
 			}

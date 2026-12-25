@@ -156,10 +156,10 @@ func (p *CSVPipeline) columnFailures(now time.Time, errs []error) bool {
 		}
 		p.Retry.ServiceWait = p.Retry.ServiceWait || serviceFault(d)
 		due = maxTime(due, d.Due())
-		refused = refused || orchestration.DecisionFromError(err).State() != orchestration.Running
+		refused = refused || d.CSVWait() == orchestration.CSVFailure
 	}
 	if failed {
-		delay := batchBackoff(1)
+		delay := firstLook
 		switch {
 		case served > 0:
 			p.Retry.Attempts = 0
@@ -189,6 +189,7 @@ func (c Coordinator) refreshColumns(ctx context.Context, i orchestration.Identit
 		for _, s := range p.Columns {
 			if s.Stage != 8 && s.Batch != nil && s.Batch.Result != nil && s.Batch.Slot > 0 {
 				s.Batch.Revision, s.Batch.Slot = d.Revision, 0
+				s.Batch.Admissions = csvAdmissions{}
 			}
 		}
 		p.Journal.CatalogChanged = false

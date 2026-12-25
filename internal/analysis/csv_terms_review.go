@@ -21,7 +21,7 @@ type CSVTermBatch struct {
 }
 
 func (j *CSVTerms) restoreRevision(r CSVRevision) {
-	j.Started, j.Attempts, j.AssessmentRevision = r.Started, r.Attempts, r.AssessmentRevision
+	j.Started, j.Attempts, j.AssessmentRevision = r.Started, r.chargedAttempts(), r.AssessmentRevision
 	j.History, j.Recoveries, j.ServiceWait = maps.Clone(r.TermHistory), r.Recoveries, r.ServiceWait
 	for _, batch := range j.History {
 		for _, t := range batch.Items {

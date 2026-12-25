@@ -81,19 +81,21 @@ func openingFailure(err error, managed bool) error {
 // attempt. A RUNNING lease is never permission to dispatch.
 func (c Coordinator) openCSVCommand(ctx context.Context, in orchestration.Invocation) (orchestration.Result, error) {
 	deadline := time.Now().Add(batchBudget)
+	var admissions csvAdmissions
 	for n := 1; ; n++ {
 		in.CSVCreateAttempt = n
-		in.CSVCreateBackoff = batchBackoff(n)
+		in.CSVCreateBackoff = admissions.prepare(&in, n)
 		result, err := c.Service.Call(ctx, in)
 		obs := result.Observation
 		if n == 1 && !obs.At.IsZero() {
 			deadline = obs.At.Add(batchBudget)
 		}
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.OpenCSV, Clock: time.Now, Number: n, Limit: MaxRetryAttempts, Deadline: deadline, Timeout: in.Timeout, Result: result, Err: passing(result, err)})
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.OpenCSV, Clock: time.Now, Number: n - admissions.Free, LookBackoff: in.CSVLookBackoff, Limit: MaxRetryAttempts, Deadline: deadline, Timeout: in.Timeout, Result: result, Err: passing(result, err)})
 		switch d.Action() {
 		case orchestration.Wait:
 			return result, &CSVOpeningWait{d}
 		case orchestration.Retry:
+			admissions.record(d.CSVWait() == orchestration.CSVLook)
 		case orchestration.Accept:
 			return result, nil
 		default:

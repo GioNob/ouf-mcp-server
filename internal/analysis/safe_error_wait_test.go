@@ -70,7 +70,7 @@ func TestCSVCorrectionReadAfterWait(t *testing.T) {
 		if read.Action() != orchestration.Wait || SafeError(err) != "ROW_PIN_PENDING" {
 			t.Fatalf("read %d: %v %s", n, read.Action(), SafeError(err))
 		}
-		revision.wait(now, ownerDecision(orchestration.Mandate, orchestration.OwnerObservation{}, err, now))
+		revision.pause(now, ownerDecision(orchestration.Mandate, orchestration.OwnerObservation{}, err, now))
 		if revision.Due.Before(due) || revision.Attempts != n || revision.Revision != 81 || revision.State != "CSV_TERMS" {
 			t.Fatal("lost correction checkpoint or retry floor")
 		}

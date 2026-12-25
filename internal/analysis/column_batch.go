@@ -18,13 +18,14 @@ const (
 
 // A private draft checkpoint, never part of a public tool schema.
 type columnProgress struct {
-	ID       string
-	Result   *columnResult
-	Checked  int
-	Revision int64
-	Slot     int
-	Split    int
-	Stale    int `json:",omitempty"` // refusals of the current proposal under an unchanged pin
+	ID         string
+	Result     *columnResult
+	Checked    int
+	Revision   int64
+	Slot       int
+	Admissions csvAdmissions `json:",omitzero"`
+	Split      int
+	Stale      int `json:",omitempty"` // refusals of the current proposal under an unchanged pin
 }
 
 type columnExplanation struct {

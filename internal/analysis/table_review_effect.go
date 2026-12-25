@@ -31,6 +31,10 @@ type TableReviewEffect struct {
 	StaleOrdinal        *int            `json:"staleOrdinal,omitempty"`
 	RefreshedAssessment *TableCandidate `json:"refreshedAssessment,omitempty"`
 	ConsecutiveFailures int             `json:"consecutiveFailures,omitempty"`
+	Looks               int             `json:"looks,omitempty"`
+	ResendAt            time.Time       `json:"resendAt,omitzero"`
+	Confirmed           bool            `json:"confirmed,omitempty"`
+	ReviewSlot          int             `json:"reviewSlot,omitempty"`
 }
 
 type TableReviewJob struct {
@@ -91,7 +95,11 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		stopAt = minTime(stopAt, job.Effect.Started.Add(batchBudget))
 	}
 	cutoff := minTime(stopAt, time.UnixMilli(job.Draft.Start.Mandate.BoundView().ExpiresAtMs))
+	prior := job.Effect
 	finish := func(d orchestration.Decision) (bool, error) {
+		if d.CSVWait() != orchestration.CSVFailure {
+			job.Effect.Attempts = prior.Attempts
+		}
 		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 		defer cancel()
 		return true, store.FinishTableReviewEffect(end, job, d, w.now())
@@ -113,8 +121,9 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 	}
 	call, cancel := context.WithTimeout(WithBatchMandateGateway(ctx, w.Mandates), min(batchCallTime, cutoff.Sub(now)))
 	defer cancel()
-	prior := job.Effect
-	job.Effect.Attempts++
+	if !prior.Sent {
+		job.Effect.Attempts++
+	}
 	if job.Effect.Started.IsZero() {
 		job.Effect.Started = now
 	}
@@ -126,7 +135,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		return finishTableReviewFailure(finish, &job, mandateDecision(err), err, w.now())
 	}
 	resumeOp := orchestration.ResumeReview
-	if prior.Stage == "ADOPT" {
+	if prior.Stage == "ADOPT" && prior.Looks == 0 {
 		resumeOp = orchestration.ResumeAdoption
 	}
 	resume := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: resumeOp, PriorUnknown: prior.Sent, Clock: w.now})
@@ -150,9 +159,14 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 	if gate := attemptBudget(w.now, 0, cutoff); gate.Action() == orchestration.Stop {
 		return finish(gate)
 	}
+	if mutating && job.Draft.Start.CSV != nil {
+		w.csvReviewAttempt = prior.ReviewSlot
+	}
+	w.termsReceipt = prior.Sent && !mutating && !prior.Confirmed
 	result, callErr := w.executeTableReview(call, i, sum, &job.Draft.Start, tool, args, key, nil, lookup, adoptionContext(job))
 	decision := result.Decision
-	if decision.Action() == orchestration.ReadReceipt {
+	immediate := decision.Action() == orchestration.ReadReceipt
+	if immediate {
 		tool, args, key, mutating, err = reviewRequestFor(job, w.now(), decision)
 		if err != nil {
 			return fail(errors.New(TableErrorCode(err)))
@@ -160,6 +174,9 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		if gate := attemptBudget(w.now, 0, cutoff); gate.Action() == orchestration.Stop {
 			return finish(gate)
 		}
+		job.Effect.Confirmed = decision.State() == orchestration.Succeeded
+		job.Effect.ReviewSlot = max(job.Effect.ReviewSlot, result.CSVSemanticAttempt)
+		w.csvReviewAttempt, w.termsReceipt = 0, !job.Effect.Confirmed
 		result, callErr = w.callTableReview(call, i, sum, &job.Draft.Start, tool, args, key)
 		decision = result.Decision
 		prior.Sent = true
@@ -175,9 +192,25 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		}
 		decision = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, PriorUnknown: prior.Sent, Clock: func() time.Time { return at }, Result: result, Err: passing(result, callErr)})
 	}
+	if prior.Sent && !mutating && decision.Action() == orchestration.Retry {
+		if prior.ResendAt.IsZero() && immediate {
+			job.Effect.ConsecutiveFailures++
+			job.Effect.ResendAt = at.Add(batchBackoff(job.Effect.ConsecutiveFailures))
+		}
+		if at.Before(job.Effect.ResendAt) {
+			due := job.Effect.receiptDue(at, job.Effect.ResendAt, orchestration.Decision{})
+			return finish(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now, SavedDue: due, Deadline: job.Effect.Started.Add(batchBudget)}))
+		}
+		job.Effect.Sent = false
+		job.Effect.ReviewSlot = max(1, job.Effect.ReviewSlot) + 1
+		job.Effect.Looks, job.Effect.ResendAt = 0, time.Time{}
+		return finish(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ReviewCheckpoint, SavedDue: at}))
+	}
 	if decision.Action() != orchestration.Accept && decision.Action() != orchestration.Proceed {
 		if mutating {
 			job.Effect.Sent = decision.Uncertain() || decision.HoldBinding()
+			job.Effect.ReviewSlot = max(job.Effect.ReviewSlot, result.CSVSemanticAttempt)
+			job.Effect.Confirmed = prior.Confirmed || result.Replay && result.AttemptState == "SUCCEEDED"
 		}
 		return finishTableReviewFailure(finish, &job, decision, callErr, at)
 	}
@@ -186,7 +219,9 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 		return fail(errors.New(code))
 	}
 	job.Effect.Sent = false
+	job.Effect.Confirmed = false
 	job.Effect.ConsecutiveFailures = 0
+	job.Effect.Looks, job.Effect.ResendAt, job.Effect.ReviewSlot = 0, time.Time{}, 0
 	due := maxTime(at, result.Observation.Due)
 	if job.Effect.Stage == "DONE" {
 		due = time.Time{}
@@ -210,8 +245,19 @@ func finishTablePause(finish func(orchestration.Decision) (bool, error), job *Ta
 	if started.IsZero() {
 		started = now
 	}
-	job.Effect.ConsecutiveFailures++
-	return finish(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Result: orchestration.Result{Decision: prior}, Backoff: batchBackoff(job.Effect.ConsecutiveFailures), Number: job.Effect.Attempts, Limit: MaxRetryAttempts, Deadline: started.Add(batchBudget)}))
+	e := &job.Effect
+	due := now.Add(firstLook)
+	if prior.CSVWait() == orchestration.CSVFailure {
+		looking := e.Sent && prior.Observation().Status < 400
+		if !looking || !now.Before(e.ResendAt) {
+			e.ConsecutiveFailures++
+		}
+		due = now.Add(batchBackoff(e.ConsecutiveFailures))
+		if looking {
+			due = e.receiptDue(now, due, prior)
+		}
+	}
+	return finish(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Result: orchestration.Result{Decision: prior}, SavedDue: due, Number: job.Effect.Attempts, Limit: MaxRetryAttempts, Deadline: started.Add(batchBudget)}))
 }
 
 func reviewFailureCode(obs orchestration.OwnerObservation, err error) string {
@@ -644,6 +690,10 @@ func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invoc
 		first = max(1, *slot)
 		limit, end = 0, time.Time{}
 	}
+	admissions, _ := ctx.Value(columnAdmissionsKey{}).(*csvAdmissions)
+	if admissions == nil || op != orchestration.Assess {
+		admissions = new(csvAdmissions)
+	}
 	for n := first; ; n++ {
 		if slot != nil && op == orchestration.Assess {
 			*slot = n
@@ -657,7 +707,7 @@ func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invoc
 			} else {
 				in.CSVSemanticAttempt = n
 			}
-			in.CSVSemanticBackoff = batchBackoff(n)
+			in.CSVSemanticBackoff = admissions.prepare(&in, n)
 		}
 		result, err := w.Service.Call(ctx, in)
 		result.CSVSemanticAttempt = n
@@ -670,7 +720,7 @@ func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invoc
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{
 			Operation: op, Result: result, Err: passing(result, err), Clock: w.now, LeaseUntil: w.AdoptionLeaseUntil, Historical: len(in.TableContext) == 0, Reopening: in.LookupOnly,
 			TermsLookup: w.termsLookup,
-			Number:      n, Limit: limit, Deadline: end, Timeout: in.Timeout,
+			Number:      n - admissions.Free, LookBackoff: in.CSVLookBackoff, Limit: limit, Deadline: end, Timeout: in.Timeout,
 		})
 		result.Decision = decision
 		result.Observation = decision.Observation()
@@ -682,6 +732,7 @@ func (w BatchWorker) semanticAttempt(ctx context.Context, in orchestration.Invoc
 			}
 			return result, nil
 		case orchestration.Retry:
+			admissions.record(decision.CSVWait() == orchestration.CSVLook)
 			in.CorrelationID = uuid.NewString()
 		default:
 			return result, attemptFailure(decision, err)

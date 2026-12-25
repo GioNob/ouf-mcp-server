@@ -167,11 +167,11 @@ func TestCSVTermsLocalRetryBudget(t *testing.T) {
 	store := &liveStore{draft: d, items: items}
 	c := Coordinator{Store: store}
 	now := time.Now()
-	j := CSVTerms{Stage: "DISCOVERY", Started: now, Attempts: MaxRetryAttempts - 2, ConsecutiveFailures: 1, Mirror: &csvCatalogMirror{Gap: 1, Stage: BatchRequest}}
+	j := CSVTerms{Stage: "DISCOVERY", Started: now, Attempts: MaxRetryAttempts - 1, ConsecutiveFailures: 2, Mirror: &csvCatalogMirror{Gap: 1, Stage: BatchRequest}}
 	due := now.Add(30 * time.Second)
 	refusal := orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "ADMISSION_WINDOW_WAIT", "TOOL_CALLS", now, due)
 	r, err := c.csvTermsFailure(ctx, i, "sum", d, j, refusal)
-	if err != nil || r.Attempts != MaxRetryAttempts-1 || r.ConsecutiveFailures != 2 || r.Due.Before(due) || r.State != "CSV_TERMS" {
+	if err != nil || r.Attempts != MaxRetryAttempts-1 || r.ConsecutiveFailures != 2 || !r.Due.Equal(due) || r.State != "CSV_TERMS" {
 		t.Fatal(err, r.State, r.Attempts, r.ConsecutiveFailures, r.Due)
 	}
 	store.restart(t)

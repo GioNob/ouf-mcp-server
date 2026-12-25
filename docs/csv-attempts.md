@@ -15,7 +15,30 @@
 
 Il perimetro comprende le tabelle CSV e i rami XLSX condivisi. I protocolli autonomi delle decisioni per colonna (`decisionEffect`), di discovery senza bozza tabellare (`kernel/discovery_adoption.go`), di Source API e del modello di riga v1 hanno registri e contratti distinti.
 
+## Attese verificate in 523b e 523c
+
+In 523b mancava la prova sul destinatario. In 523c la lettura del codice di Onboarding e Semantic ha identificato i casi in cui lo stesso comando recupera il risultato o completa lo stesso lavoro. [repeatCSV](../internal/analysis/csv_receipt.go) li elenca esplicitamente. Per gli altri comandi la ripetizione come lettura è disabilitata.
+
+| Comando | Identità e prova del destinatario |
+|---|---|
+| Apertura CSV | [openCSV](../internal/analysis/csv_owner.go) usa la stessa chiave nel corpo e nell'invocazione, derivata da tenant, asset e profilo. Con lettori tipizzati include anche contratto, batch, modello e revisione iniziale. `RowCsvPractice.java` (464–477, 541–603) confronta chiave e argomenti, restituisce la stessa pratica o completa il collegamento al catalogo. |
+| Ricerca di colonna | `csvRemote` genera `batch:` e il digest di versione, analisi, classe, ordinale e riformulazioni. `DiscoveryJobService.java` (32–67) restituisce lo stesso `requestId` e lo stato corrente. |
+| Classi di riga | `TableDiscoveryApi.java` (32–37) e `DiscoveryAssessmentService.java` (88–105) ricalcolano la risposta senza effetti. |
+| Valutazione con pin | `DiscoveryAssessmentService.java` (310–378, 496) vincola la ricevuta al contenuto. MCP conserva revisione e impronta di argomenti e contesto. Per le colonne tipizzate usa `ReaderRevision`. Senza pin Semantic genera un nuovo UUID (223–232), quindi resta la scala dei guasti. |
+
+Dopo un invio senza risposta, se la decisione ammette l'attesa, la pausa locale iniziale è di 5–6 secondi. Per l'apertura e la valutazione interattive la finestra di ammissione limita gli invii successivi a circa uno al minuto. Una finestra chiusa o un'ammissione ancora in corso rinvia il controllo senza consumare tentativi né far crescere la pausa. La base di `lookPause` cresce del 50% a ogni risposta persa consecutiva. Il tetto locale di 15 minuti include il jitter. Restano vincolanti `Retry-After`, scadenza originale e mandato. Una risposta HTTP, compresi 503 `ROW_PIN_PENDING`, 408 e 425, segue la classificazione ordinaria. Un 409 resta un rifiuto. Una credenziale in attesa o una lease attiva non autorizzano un nuovo invio.
+
+[openCSVCommand](../internal/analysis/csv_owner.go) e [semanticAttempt](../internal/analysis/table_review_effect.go) ricostruiscono dalle ammissioni le letture consecutive e quelle esenti dal limite di 128 tentativi. Il registro conserva l'ora di ripresa e verifica l'impronta. Solo la chiave locale cambia per ogni nuova ammissione. Il cursore della valutazione per colonna salva anche i due contatori quando riparte direttamente dall'ultima ammissione.
+
+[tableWork](../internal/analysis/table_worker.go) salva `replyLooks` e `replyDigest` con la scadenza della fase, verifica il mandato e blocca una domanda cambiata. Il checkpoint restituisce il tentativo prenotato per un invio senza risposta. Il limite separato degli invii al fornitore resta attivo. Un arresto prima del checkpoint conserva la prenotazione.
+
+Le [prove locali](../internal/analysis/csv_repeat_test.go) simulano titolari e registro. La verifica del codice dei destinatari non copre cancellazione forzata delle registrazioni né prove multiprocesso reali.
+
 ## Esecuzione e riavvio
+
+Per una proposta, il checkpoint salva lo stato e l'ora di ripresa anche quando la finestra è piena. `Attempts` registra il passo che `CanAdvance` verifica al salvataggio. `AdmissionWaits` conta le pause di ammissione incluse in quel totale e vale zero nei checkpoint precedenti. Il budget usa la differenza, anche alla ripresa e nel passaggio al giornale dei termini. La pausa lascia invariato `ConsecutiveFailures`. Se la finestra ha impedito l'invio, la proposta torna a `PREPARED` e riutilizza lo stesso numero di ammissione. Se l'esito resta incerto, la prenotazione rimane aperta.
+
+Nella revisione differita delle tabelle (`runTableReviewEffect`) e nella raccolta dei termini CSV (`csvTermsStep`), dopo un invio senza risposta la prima lettura della ricevuta attende 5 secondi con jitter. Le successive usano `lookPause` senza spendere tentativi. Il checkpoint conserva il numero di letture e `ResendAt` anche al riavvio. Una ricevuta negativa prima di quella data lascia aperto lo stesso invio. Solo una prova di mancato effetto alla scadenza consente una nuova ammissione con la stessa chiave. Le risposte di guasto e i reinvii seguono la scala dei guasti. Restano validi `Retry-After`, mandato e limite temporale.
 
 `orchestration.Decision` nasce nella macchina dei tentativi. Il valore zero è invalido. `Uncertain` conserva il dubbio sulla consegna. Ogni azione `Wait` porta un motivo e una scadenza futura. `Diagnosis` alimenta la chat. Lo stop annulla la programmazione e può coesistere con un invio incerto. Il kernel applica `HoldBinding` anche in quel caso.
 
@@ -25,7 +48,7 @@ Per un avvio CSV v2 ancora `PENDING`, la scadenza salvata da `prepare` limita l'
 
 Il database prenota il tentativo prima della chiamata, anche per la consultazione immediata dopo un'emissione incerta. Solo il 403 `HUMAN_PROOF_REQUIRED` della consultazione consente di restituire quel tentativo, nello stesso aggiornamento che verifica il fence e salva l'esito. Se l'avvio è scaduto la pratica passa in `HELD`. Altrimenti il lavoratore lascia la pratica alla persona con `AwaitProof`. Restano validi il costo e l'eventuale attesa dell'emissione. Un'interruzione prima del salvataggio conserva la prenotazione. Un guasto transitorio rispetta `Retry-After` anche quando l'attesa supera la scadenza dell'avvio.
 
-Per ogni colonna CSV v2, `attempts` conta anche gli invii riusciti. Solo `consecutiveFailures` determina il gradino del ritardo locale. Un errore transitorio nella verifica del mandato o nell'invio incrementa il contatore. Il primo invio riuscito lo azzera, anche quando lo stato della ricerca è ancora `RUNNING`. Nei checkpoint precedenti il campo assente vale zero.
+Per ogni colonna CSV v2, `attempts` conta anche gli invii riusciti. Solo `consecutiveFailures` determina il gradino del ritardo locale. Un guasto transitorio nella verifica del mandato o nell'invio incrementa il contatore. Le ripetizioni sicure dopo una risposta persa mantengono il gradino precedente. Il primo invio riuscito lo azzera, anche quando lo stato della ricerca è ancora `RUNNING`. Nei checkpoint precedenti il campo assente vale zero.
 
 Per `assess` e `adopt` anche il controllo del mandato e la lettura del pin possono produrre `ouf.wait`. Il riferimento firmato conserva il limite della finestra di ammissione e, per un'adozione ancora vincolata, almeno la fine della lease. Dopo la riconciliazione di `PROPOSE` la macchina rilegge l'orologio prima di autorizzare il nuovo invio.
 
@@ -65,7 +88,8 @@ La funzione [DecideAttempt](../internal/orchestration/attempt.go) decide usando 
 | Database di MCP: connessione persa durante la registrazione | Stesso tentativo ancora aperto | Prima la ricevuta, poi la stessa chiave | Attesa crescente, nessun invio | In attesa di un servizio. |
 | Errore interno senza nome | Stato salvato, in attesa | Stessa chiave, tipo dell'errore nei registri | Attesa crescente fino alla scadenza della pratica | In attesa di un servizio. |
 | Apertura CSV, M8 503 per orologio | In attesa | Stesso comando e stessa chiave | Almeno 5 secondi, rispetta T | CSV_OPENING_WAIT. |
-| Titolare indisponibile dopo l'invio, risposta interrotta o timeout | Inviato con esito ignoto | K, riconcilia la proposta se già legata al lotto, ripeti assess, leggi la ricevuta per adopt | T, un tentativo | Controllo l'esito della richiesta. |
+| Apertura CSV, ricerca con chiave `batch:`, classi o assess con pin inviati senza risposta | Esito ignoto | K, stesso corpo e contesto | `lookPause`, zero tentativi | Controllo l'esito della richiesta. |
+| Altri casi di titolare indisponibile dopo l'invio, risposta interrotta o timeout | Inviato con esito ignoto | K, riconcilia la proposta se già legata al lotto, ripeti assess senza pin, leggi la ricevuta per adopt | T, un tentativo | Controllo l'esito della richiesta. |
 | PROPOSE inviata, nessuna risposta entro il tempo di MCP | `SENT_UNCERTAIN` con `Looks` e `ResendAt` | K ferma, rilegge solo la ricevuta. Il primo passo dopo la fine del tentativo la legge subito | Letture dopo 5 secondi, poi una volta e mezza ogni volta, al massimo 15 minuti, senza spendere tentativi. Il nuovo invio aspetta `ResendAt`, sulla scala dei guasti | Controllo l'esito della richiesta. |
 | PROPOSE, 400, 413 o 422 con un codice sul contenuto, anche `CSV_REQUEST_SHAPE_REJECTED` nel replay, senza U | Rifiutato prima dell'effetto, codice e scelte conservati | Correzione con nuova chiave, stessa revisione del titolare | Tentativo chiuso | Rileggo la bozza per correggerla. |
 | PROPOSE, 422 `SEM_ASSESS_BINDING_STALE` senza U, oppure pratica `STALE` con lo stesso motivo e pin invariato | `REJECTED_BEFORE_EFFECT` o `STALE` con un nuovo giornale dei termini, nello stesso checkpoint | Nuova chiave dalla proposta superata, nuova verifica di tutte le colonne, stesse scelte | La prima ripetizione parte subito, le successive attendono sempre di più fino alla scadenza del mandato | Ricontrollo le colonne con i permessi aggiornati. |

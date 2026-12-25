@@ -80,11 +80,15 @@ func (cmd CSVCommand) intentHash(pin CSVPin, live bool) string {
 	return Digest(previewObject(raw))
 }
 
+func (r CSVRevision) chargedAttempts() int {
+	return r.Attempts - r.AdmissionWaits
+}
+
 func (r CSVRevision) sessionAttempts() int {
 	if n := len(r.Recoveries); n > 0 {
-		return r.Attempts - r.Recoveries[n-1].PriorAttempts
+		return r.chargedAttempts() - r.Recoveries[n-1].PriorAttempts
 	}
-	return r.Attempts
+	return r.chargedAttempts()
 }
 
 func (r CSVRevision) Deadline(s BatchStart) time.Time {
@@ -109,6 +113,8 @@ func (r CSVRevision) WatchUntil(s BatchStart, now time.Time) time.Time {
 
 func (r *CSVRevision) pause(now time.Time, decision orchestration.Decision) {
 	switch {
+	case decision.CSVWait() != orchestration.CSVFailure:
+		r.pauseAfter(now, decision, 0)
 	case !r.awaiting():
 		r.climb(now, decision)
 	case now.Before(r.ResendAt) && decision.Action() != orchestration.Stop:
@@ -124,21 +130,21 @@ func (r *CSVRevision) climb(now time.Time, decision orchestration.Decision) {
 	r.pauseAfter(now, decision, r.ConsecutiveFailures)
 }
 
-// wait spends an attempt only on a real failure. A full admission window
-// always reopens and the deadline still bounds the work.
-func (r *CSVRevision) wait(now time.Time, decision orchestration.Decision) {
-	if !decision.AdmissionWait() {
-		r.pause(now, decision)
-		return
-	}
-	r.Attempts--
-	r.pauseAfter(now, decision, 1)
-}
-
 // The ladder follows consecutive failures. Number keeps enforcing the total budget.
 func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision, failures int) {
-	r.Attempts++
-	r.ServiceWait = r.ServiceWait || serviceFault(decision)
+	kind := decision.CSVWait()
+	if kind != orchestration.CSVFailure {
+		failures = 0
+		// Delivery checkpoints count pauses for CanAdvance, including a
+		// return to PREPARED. The terms and catalog clocks have no delivery.
+		if kind == orchestration.CSVAdmission && r.Delivery != "" {
+			r.Attempts++
+			r.AdmissionWaits++
+		}
+	} else {
+		r.Attempts++
+		r.ServiceWait = r.ServiceWait || serviceFault(decision)
+	}
 	deadline := r.Started.Add(batchBudget)
 	if n := len(r.Recoveries); n > 0 {
 		deadline = r.Recoveries[n-1].Deadline
@@ -157,12 +163,16 @@ func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision,
 		if r.VocabularyIncident.IsZero() && threshold.Action() == orchestration.Stop {
 			r.VocabularyIncident = now
 		}
-		if !r.VocabularyIncident.IsZero() {
+		if failures > 0 && !r.VocabularyIncident.IsZero() {
 			failures = MaxRetryAttempts
 		}
 		limit, deadline = 0, time.Time{}
 	}
-	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: batchBackoff(failures), Number: r.sessionAttempts(), Limit: limit, Deadline: deadline})
+	delay := firstLook
+	if failures > 0 {
+		delay = batchBackoff(failures)
+	}
+	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: delay, Number: r.sessionAttempts(), Limit: limit, Deadline: deadline})
 	r.Due = d.Due()
 	if d.Action() == orchestration.Stop {
 		r.stop(d.Code())
@@ -1753,11 +1763,6 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	failure := func(err error, obs orchestration.OwnerObservation) (CSVRevision, error) {
 		decision := ownerDecision(orchestration.Mandate, obs, err, time.Now())
 		if decision.Action() == orchestration.Wait {
-			if rev.State == CSVPrepared {
-				rev.wait(time.Now().UTC(), decision)
-				rev.checkDeadline(s)
-				return persist()
-			}
 			return pause(decision)
 		}
 		return CSVRevision{}, err
@@ -2005,10 +2010,10 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 				return refused()
 			}
 		}
-		if rev.DispatchOpen && !serviceFault(decision) {
-			rev.look(time.Now().UTC(), decision)
-			rev.checkDeadline(s)
-			return persist()
+		if decision.CSVWait() == orchestration.CSVAdmission && decision.Uncertain() {
+			// A running or inaccessible slot still belongs to this dispatch.
+			rev.DispatchOpen = true
+			return pause(decision)
 		}
 		if decision.Uncertain() && rev.Looks == 0 {
 			rev.unanswered(time.Now().UTC(), decision)
@@ -2018,6 +2023,11 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		if !decision.Uncertain() {
 			rev.answered()
 			rev.State, rev.Delivery = CSVPrepared, DeliveryPrepared
+			if decision.AdmissionWait() {
+				// The window refused this reservation before admission. Reuse
+				// its number and idempotency key after the saved wait.
+				rev.Dispatches--
+			}
 			if decision.Diagnosis() == orchestration.ErrCSVConfiguration {
 				rev.Reasons = []string{orchestration.ErrCSVConfiguration.Error()}
 			}

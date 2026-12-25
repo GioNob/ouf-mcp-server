@@ -34,7 +34,7 @@ func newCardOwner(t *testing.T, vocabulary bool) *cardOwner {
 
 // cardOwnerWith changes the first proposal before it is sent. Its third column
 // describes the row itself.
-func cardOwnerWith(t *testing.T, vocabulary bool, prepare func(*cardOwner)) *cardOwner {
+func cardOwnerWith(t *testing.T, vocabulary bool, prepare func(*cardOwner), compound ...string) *cardOwner {
 	t.Helper()
 	var r *linkedRun
 	if vocabulary {
@@ -46,8 +46,12 @@ func cardOwnerWith(t *testing.T, vocabulary bool, prepare func(*cardOwner)) *car
 		}
 		if prepare != nil {
 			w.columns[2].class = w.root
+			if len(compound) > 0 {
+				// With note in the key, indirizzo describes the record directly.
+				w.columns[0].class = w.root
+			}
 		}
-		r = newLinkedRun(t, w, true)
+		r = linkedRunWithKey(t, w, true, "codice", compound...)
 		r.cmd.Reading.Nodes, r.cmd.Reading.Fields = nil, nil
 	}
 	o := &cardOwner{linkedRun: r, vocabulary: vocabulary}
@@ -60,7 +64,7 @@ func cardOwnerWith(t *testing.T, vocabulary bool, prepare func(*cardOwner)) *car
 		item := &r.store.items[n]
 		src := item.Search.Sources[0]
 		s := &csvColumnSearch{Stage: 8, Reached: 5, Intent: item.Name}
-		if prepare != nil && n == 3 {
+		if prepare != nil && (n == 3 || len(compound) > 0 && n == 1) {
 			s.addFit(*item.Disposition.Preferred, item.Name, nil)
 		} else {
 			s.addFit(o.candidate(t, n, src.Publication), item.Name, []csvCatalogHop{{addressLink, addressClass}})
