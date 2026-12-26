@@ -354,8 +354,8 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 			{link + strings.Repeat("x", 401), 1, "1 elemento."},
 			{true, 1, "1 elemento."},
 			{strings.Replace(link, p.PracticeRef, uuid.NewString(), 1), 1, "1 elemento."},
-			{link, 1, "1 elemento. Puoi vedere i dati qui: " + link},
-			{link, 240, "240 elementi. Puoi vedere i dati qui: " + link},
+			{link, 1, "1 elemento. La pubblicazione su internet non è attiva in questa installazione. Puoi vedere i dati qui: " + link},
+			{link, 240, "240 elementi. La pubblicazione su internet non è attiva in questa installazione. Puoi vedere i dati qui: " + link},
 			{nil, 1, "1 elemento."},
 		} {
 			session.Close()

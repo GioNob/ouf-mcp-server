@@ -556,9 +556,11 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.checkCSV":          `BatchStart csvAuthority csvPin`,
 	// Publication evidence only. csvRowRead delegates to csvCall and returns
 	// its error unchanged. An unavailable optional link schedules no work.
-	"analysis.Coordinator.csvSaved":   `BatchStart CSVRevision*2 ReadBatchStart`,
-	"analysis.Coordinator.csvLoaded":  `BatchStart CSVObserve CSVRevision`,
-	"analysis.Coordinator.csvSummary": `BatchStart CSVRevision`,
+	"analysis.Coordinator.csvSaved":  `BatchStart CSVRevision*2 ReadBatchStart`,
+	"analysis.Coordinator.csvLoaded": `BatchStart CSVObserve CSVRevision`,
+	// SafeError only names, in the log, why the link of the data is not told.
+	"analysis.Coordinator.CSVPublishedSummary": `SafeError`,
+	"analysis.Coordinator.csvSummary":          `BatchStart CSVRevision SafeError*2`,
 	// Rows that UDP does not show: one more read of the practice says whether to
 	// wait. passingRead only maps the typed fault to that wait, which ends within
 	// a fixed window. TestCSVLoadedButReserved.

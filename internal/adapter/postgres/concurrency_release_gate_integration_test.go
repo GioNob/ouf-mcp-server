@@ -258,6 +258,7 @@ func TestConcurrencyGateAuthoritativeDebtBeatsStaleCacheDuringAdmission(t *testi
 
 	candidate := concurrencyRequest(checksum, tenant, "v1:hmac-sha256:"+fmt.Sprintf("%064x", 15))
 	candidate.RetryThreshold = 1
+	candidate.Maximum.DistinctObjects = 199 // With a debt of two it passes the 200 of the window.
 	start := make(chan struct{})
 	var repairErr, admissionErr error
 	wg := sync.WaitGroup{}

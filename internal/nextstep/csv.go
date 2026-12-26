@@ -188,6 +188,9 @@ func csvRefusal(r analysis.CSVRevision) string {
 		}
 		return ""
 	}
+	if r.Reasons[0] == "CSV_READER_LIMIT" {
+		return "Il file ha più di 512 colonne e non può essere verificato (" + r.Reasons[0] + "). Correggere la proposta non basta: dividi il file alla fonte e carica le parti."
+	}
 	return "La verifica ha respinto la proposta: " + strings.ToLower(csvRefusalTopic(r.Reasons[0])) + " (" + r.Reasons[0] + "). Le tue scelte sono conservate: rileggo la bozza e la correggo."
 }
 
@@ -197,6 +200,8 @@ func csvRefusalTopic(code string) string {
 		return "vanno rivisti gli oggetti collegati alla riga"
 	case "ROW_SIZE":
 		return "è troppo grande per essere verificata"
+	case "CODELIST_REVERIFY_REQUIRED":
+		return "i valori collegati ai vocabolari vanno verificati di nuovo"
 	}
 	for _, key := range []string{"GROUP", "KEY", "RECORD", "DUPLICATE_DEFAULT"} {
 		if strings.Contains(code, key) {

@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"log/slog"
 	"slices"
 	"strings"
 	"unicode"
@@ -14,6 +15,11 @@ type CSVOutcome struct {
 	Held       int64 `json:",omitempty"` // Rows in quarantine: they wait for a correction, as the page of the data says.
 	Unreadable int64 `json:",omitempty"` // Cells published empty because their value was not readable.
 	Pending    int64 `json:",omitempty"` // Doubtful values at the end of the load: who decides them does not change this count.
+	// Only an owner with ouf.csv-row-outcome.v1 tells these three. Without it
+	// nobody knows why a row was left out, and nothing is said about it.
+	Entered    int64 `json:",omitempty"` // Rows that were loaded.
+	Copies     int64 `json:",omitempty"` // Identical copies of a loaded row.
+	NotRecords int64 `json:",omitempty"` // Rows that the person said are not data.
 	// The columns with most unreadable cells. An older owner does not name them.
 	Columns []CSVUnreadable `json:",omitempty"`
 }
@@ -33,7 +39,7 @@ const csvOutcomeMax = 999_999_999
 // missing or malformed one is not told and never stops the publication.
 // Nothing to tell is nil, so the saved checkpoint is the same as before.
 func csvOutcome(body []byte) *CSVOutcome {
-	var reply struct{ Excluded, Unreadable, UnreadableColumns, PendingSummary, HeldRows json.RawMessage }
+	var reply struct{ Excluded, Unreadable, UnreadableColumns, PendingSummary, HeldRows, RowOutcome json.RawMessage }
 	if json.Unmarshal(body, &reply) != nil {
 		return nil
 	}
@@ -52,7 +58,13 @@ func csvOutcome(body []byte) *CSVOutcome {
 	if out.Excluded >= out.Held {
 		out.Excluded -= out.Held
 	}
-	if out.Excluded == 0 && out.Held == 0 && out.Unreadable == 0 && out.Pending == 0 {
+	if rows, ok := readRowOutcome(reply.RowOutcome); ok {
+		out.Held, out.Excluded = rows.Held, rows.Excluded
+		if left := rows.Rows - rows.Entered; left > 0 {
+			out.Entered, out.Copies, out.NotRecords = rows.Entered, rows.IdenticalCopies, rows.NotRecords
+		}
+	}
+	if out.Excluded == 0 && out.Held == 0 && out.Copies == 0 && out.NotRecords == 0 && out.Unreadable == 0 && out.Pending == 0 {
 		return nil
 	}
 	var columns []struct{ Name, Count json.RawMessage }
@@ -70,6 +82,39 @@ func csvOutcome(body []byte) *CSVOutcome {
 	slices.SortStableFunc(out.Columns, func(a, b CSVUnreadable) int { return int(b.Cells - a.Cells) })
 	out.Columns = out.Columns[:min(len(out.Columns), csvUnreadableColumns)]
 	return &out
+}
+
+// csvRowOutcome holds the counts of ouf.csv-row-outcome.v1. Every row of the
+// file is in exactly one of the five.
+type csvRowOutcome struct {
+	Contract                                                   string
+	Rows, Entered, Held, IdenticalCopies, NotRecords, Excluded *int64
+}
+
+type csvRowCounts struct{ Rows, Entered, Held, IdenticalCopies, NotRecords, Excluded int64 }
+
+// readRowOutcome accepts the object only whole: counts that do not add up
+// would tell the person something false about the file.
+func readRowOutcome(raw json.RawMessage) (csvRowCounts, bool) {
+	var out csvRowCounts
+	if len(raw) == 0 || string(raw) == "null" {
+		return out, false
+	}
+	var reply csvRowOutcome
+	valid := json.Unmarshal(raw, &reply) == nil && reply.Contract == "ouf.csv-row-outcome.v1"
+	for _, field := range []struct {
+		from *int64
+		to   *int64
+	}{{reply.Rows, &out.Rows}, {reply.Entered, &out.Entered}, {reply.Held, &out.Held}, {reply.IdenticalCopies, &out.IdenticalCopies}, {reply.NotRecords, &out.NotRecords}, {reply.Excluded, &out.Excluded}} {
+		if valid = valid && field.from != nil && *field.from >= 0 && *field.from <= csvOutcomeMax; valid {
+			*field.to = *field.from
+		}
+	}
+	if !valid || out.Rows != out.Entered+out.Held+out.IdenticalCopies+out.NotRecords+out.Excluded {
+		slog.Warn("CSV_ROW_OUTCOME_IGNORED")
+		return csvRowCounts{}, false
+	}
+	return out, true
 }
 
 type CSVReviewRows struct{ HeldRows, RowCount int64 }

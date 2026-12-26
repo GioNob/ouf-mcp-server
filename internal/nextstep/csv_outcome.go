@@ -69,6 +69,23 @@ const (
 	publishedDataSentence = " Puoi vedere i dati qui: "
 )
 
+func csvRowsTold(o analysis.CSVOutcome) string {
+	parts := []string{}
+	for _, part := range []struct {
+		count     int64
+		one, many string
+	}{{o.Entered, "caricata", "caricate"}, {o.Held, "ferma", "ferme"},
+		{o.Copies, "copia identica di una riga caricata", "copie identiche di righe caricate"},
+		{o.NotRecords, "che non è un dato", "che non sono dati"}, {o.Excluded, "esclusa da una regola", "escluse da una regola"}} {
+		if part.count == 1 {
+			parts = append(parts, "1 "+part.one)
+		} else if part.count > 1 {
+			parts = append(parts, fmt.Sprintf("%d %s", part.count, part.many))
+		}
+	}
+	return " Righe del file: " + strings.Join(parts, ", ") + "."
+}
+
 // csvOutcomeMessage tells only what is missing from the published data. The
 // names of the columns are told when they fit in the space that is left.
 // The counts are those of the end of the load and never change: the doubts that
@@ -78,10 +95,20 @@ func csvOutcomeMessage(o *analysis.CSVOutcome, space int) string {
 		return ""
 	}
 	var msg strings.Builder
+	held, excluded := o.Held, o.Excluded
+	if o.Entered > 0 {
+		// The owner says where every row went: one sentence, nothing to guess.
+		msg.WriteString(csvRowsTold(*o))
+		held, excluded = 0, 0
+	}
+	left := "Righe escluse"
+	if held > 0 {
+		left = "Altre righe non caricate" // Not part of the ones above, and nobody said why.
+	}
 	for _, part := range []struct {
 		label string
 		count int64
-	}{{"Righe in quarantena", o.Held}, {"Righe escluse", o.Excluded}, {"Celle illeggibili lasciate vuote", o.Unreadable}, {"Valori dubbi al caricamento", o.Pending}} {
+	}{{"Righe in quarantena", held}, {left, excluded}, {"Celle illeggibili lasciate vuote", o.Unreadable}, {"Valori dubbi al caricamento", o.Pending}} {
 		if part.count > 0 {
 			fmt.Fprintf(&msg, " %s: %d.", part.label, part.count)
 		}
@@ -210,6 +237,50 @@ func csvPublicColumns(n *int) string {
 	return fmt.Sprintf(" Le colonne pubbliche sono %d.", *n)
 }
 
+// csvLinkAttempts bounds the waits for the page of the data: about 80 seconds.
+// The data are loaded whatever happens, so the answer is not held any longer.
+const csvLinkAttempts = 3
+
+const csvLinkMissing = " In questo momento non riesco a darti il link alla pagina «I tuoi dati pubblicati». I dati ci sono: richiedimelo più tardi."
+
+// CSVLinkWait repeats the same search when only the page of the data was not
+// read, because its service did not answer. It returns nil when nothing is
+// to wait for.
+func (e Engine) CSVLinkWait(tool string, args Object, s analysis.CSVSummary) Object {
+	if !s.Passing || e.RetryAttempt >= csvLinkAttempts || e.Valid == nil || !e.Valid(tool, args) {
+		return nil
+	}
+	next := e.ownerPoll("TRANSIENT_OWNER_WAIT", tool, args, Object{}, []string{"VISIBLE", "BLOCKED"})
+	if next["action"] != "POLL" {
+		return nil
+	}
+	next["userMessage"] = "I dati sono caricati. Aspetto la pagina per gestirli e riprovo da solo. Non devi fare nulla."
+	return next
+}
+
+// csvFit chooses what gives way when the message is full. The page and the
+// rows of the file always come first. Then a shorter invitation, the number of
+// the columns, which the page tells too, and last the answer on open data.
+func csvFit(msg, end string, s analysis.CSVSummary) (string, string) {
+	short, off := end, ""
+	if s.ClosedByOther.IsZero() {
+		short = " Per cambiarli o ritirarli: " + s.VisibilityURL
+	}
+	if s.OpenDataOff {
+		off = openDataOff
+	}
+	brief := strings.Replace(msg, csvPublicColumns(s.PublicColumns), "", 1)
+	rows := csvOutcomeMessage(s.Outcome, 0)
+	for _, answer := range []string{off, ""} {
+		for _, option := range [][2]string{{msg, end}, {msg, short}, {brief, short}} {
+			if runes(option[0]+answer+rows+option[1]) <= csvMessageMax {
+				return option[0] + answer, option[1]
+			}
+		}
+	}
+	return msg, end
+}
+
 // Reserve space for the whole URL and the current count before adding detail.
 func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 	msg, _ := next["userMessage"].(string)
@@ -231,13 +302,25 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 		}
 	} else if publishedDataLink(practice, s.VisibilityURL) {
 		end = " " + csvVisibilityAdvice(s.CSVVisibility)
+		if next["action"] == "DONE" {
+			msg, end = csvFit(msg, end, s)
+		}
 	} else {
+		if s.OpenDataOff && next["action"] == "DONE" && publishedDataLink(practice, s.Link) &&
+			runes(msg+openDataOff+csvOutcomeMessage(s.Outcome, 0)+publishedDataSentence+s.Link) <= csvMessageMax {
+			next["userMessage"] = msg + openDataOff
+		}
 		AddCSVOutcome(next, s.Outcome, s.Link)
 		AddPublishedDataLink(next, practice, s.Link)
+		if msg, _ := next["userMessage"].(string); s.Passing && next["action"] == "DONE" && runes(msg+csvLinkMissing) <= csvMessageMax {
+			next["userMessage"] = msg + csvLinkMissing
+		}
 		return
 	}
 	space := csvMessageMax - runes(msg+end)
 	if space < 0 {
+		// The address alone may still fit.
+		AddPublishedDataLink(next, practice, s.VisibilityURL)
 		return
 	}
 	detail := csvOutcomeMessage(s.Outcome, space)
@@ -246,6 +329,10 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 	}
 	next["userMessage"] = msg + detail + end
 }
+
+// openDataOff is the one certain answer when Onboarding offers no open data.
+// An answer that could not be read says nothing about it.
+const openDataOff = " La pubblicazione su internet non è attiva in questa installazione."
 
 func openDataMessage(d analysis.CSVOpenData, offered bool) string {
 	page := "Gestione dati aperti: " + d.ReviewURL

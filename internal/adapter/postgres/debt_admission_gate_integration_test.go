@@ -36,6 +36,7 @@ func TestDebtAdmissionReadsActiveDebt(t *testing.T) {
 
 	candidate := concurrencyRequest(checksum, tenant, "v1:hmac-sha256:"+fmt.Sprintf("%064x", 22))
 	candidate.RetryThreshold = 1
+	candidate.Maximum.DistinctObjects = 199 // With a debt of two it passes the 200 of the window.
 	if _, err := s.Reserve(ctx, candidate); !errors.Is(err, ErrBudgetExhausted) {
 		t.Fatalf("expected budget exhaustion from ACTIVE debt, got %v", err)
 	}

@@ -16,7 +16,7 @@ func TestBatchSummaryWindowDoesNotChargeReviewAdmission(t *testing.T) {
 	command.BudgetProfile, command.CapabilityID, command.OperationClass = "", "ouf.semantic.approval.request", "COMMAND"
 	command.Maximum = Cost{ToolCalls: 1, ResultBytes: 262144, DistinctObjects: ReviewBatchPageSize}
 	commandKey, commandLimit, err := AdmissionWindowBudget(command)
-	if err != nil || commandKey == key || commandLimit != (Cost{ToolCalls: 4, DistinctObjects: 30, ResultBytes: 786432}) {
+	if err != nil || commandKey == key || commandLimit != (Cost{ToolCalls: 4, DistinctObjects: 600, ResultBytes: 3 << 20}) {
 		t.Fatal(commandKey, commandLimit, err)
 	}
 	command.BudgetProfile = BatchSummaryBudgetProfile

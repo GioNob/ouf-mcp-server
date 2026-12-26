@@ -28,6 +28,9 @@ func TestCSVExchangeKeepsRefusalCode(t *testing.T) {
 		{"stale proof", `{"code":"SEM_ASSESS_BINDING_STALE","next":{"action":"BLOCKED"}}`, "SEM_ASSESS_BINDING_STALE", BeforeEffect, Correct, ErrStaleBinding},
 		{"period", `{"code":"CODELIST_PERIOD"}`, "CODELIST_PERIOD", BeforeEffect, Correct, ErrCSVShape},
 		{"codes", `{"code":"CODELIST_CODES"}`, "CODELIST_CODES", BeforeEffect, Correct, ErrCSVShape},
+		{"values to check again", `{"code":"CODELIST_REVERIFY_REQUIRED"}`, "CODELIST_REVERIFY_REQUIRED", BeforeEffect, Correct, ErrCSVShape},
+		{"too many columns", `{"code":"CSV_READER_LIMIT"}`, "CSV_READER_LIMIT", BeforeEffect, Correct, ErrCSVShape},
+		{"no reason to name", `{"code":"ROW_INVALID"}`, "OWNER_REQUEST_FAILED", OutcomeUnknown, Stop, nil},
 		{"pins", `{"code":"ROW_EXECUTION_PINS"}`, "ROW_EXECUTION_PINS", Waiting, Wait, ErrCSVConfiguration},
 		{"abstention", `{"code":"CODELIST_ABSTAIN"}`, "CODELIST_ABSTAIN", BeforeEffect, Correct, ErrCSVShape},
 		// Nothing says what to change: the owner's receipt must be read first.

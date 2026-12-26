@@ -681,14 +681,18 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 				next = engine.CSVMissingNext(args, state, next)
 			} else {
 				summary := coordinator.CSVPublishedSummary(ctx, i.Identity, practice, source, publication, canonical)
-				if o := summary.Outcome; o != nil && obs["heldRows"] != nil {
+				if o := summary.Outcome; o != nil && o.Entered == 0 && obs["heldRows"] != nil {
 					// The receipt of the data has just told the same rows.
 					told := *o
 					told.Held = 0
 					summary.Outcome = &told
 				}
-				s.onceOpenData(ctx, practice, &summary.CSVVisibility)
-				nextstep.AddCSVSummary(next, practice, summary)
+				if wait := engine.CSVLinkWait(c.ToolName, args, summary); wait != nil {
+					next = wait
+				} else {
+					s.onceOpenData(ctx, practice, &summary.CSVVisibility)
+					nextstep.AddCSVSummary(next, practice, summary)
+				}
 				if summary.Linked && rows {
 					next = engine.CSVLinkCount(args, next)
 				}

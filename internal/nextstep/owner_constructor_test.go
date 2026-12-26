@@ -1,6 +1,7 @@
 package nextstep
 
 import (
+	"cmp"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -17,6 +18,7 @@ import (
 )
 
 type ownerProducerCase struct {
+	reason string // Of a poll that does not follow an analysis.
 	target string
 	run    func(Engine) Object
 	poll   bool
@@ -66,6 +68,9 @@ func registerOwnerProducer(fn any, cases ...ownerProducerCase) {
 func init() {
 	registerOwnerProducer(Engine.csvTermsNext, ownerProducerCase{target: "source.analysis.read", poll: true, run: func(e Engine) Object {
 		return e.csvTermsNext("analysis", analysis.CSVRevision{Terms: &analysis.CSVTerms{Stage: "PIN"}, Due: e.clock().Add(time.Second)}, e.clock().Add(time.Hour))
+	}})
+	registerOwnerProducer(Engine.CSVLinkWait, ownerProducerCase{target: "urban.object.search", poll: true, reason: "TRANSIENT_OWNER_WAIT", run: func(e Engine) Object {
+		return e.CSVLinkWait("urban.object.search", Object{"practiceRef": "practice"}, analysis.CSVSummary{Passing: true})
 	}})
 	registerOwnerProducer(Engine.CSVReopen, ownerProducerCase{target: "source.file.preview", run: func(e Engine) Object {
 		return e.CSVReopen(analysis.Profile{ProfileID: "profile", UnitRef: "table:0"})
@@ -206,7 +211,7 @@ func checkOwnerProducer(t *testing.T, tc ownerProducerCase) {
 	if tc.poll {
 		resumed := pollTarget(t, e, next)
 		floor := now.Add(time.Duration(orchestration.PollIntervalSeconds) * time.Second)
-		if ref.Reason != AnalysisRunning || resumed.Reason != ref.Reason || resumed.Read != ref.Read ||
+		if ref.Reason != cmp.Or(tc.reason, AnalysisRunning) || resumed.Reason != ref.Reason || resumed.Read != ref.Read ||
 			resumed.NotBefore != floor.Format(time.RFC3339Nano) || !wireArgumentsEqual(ref.Args, resumed.Args) {
 			t.Fatal("poll did not preserve the status selector and observe the polling floor", ref, resumed)
 		}

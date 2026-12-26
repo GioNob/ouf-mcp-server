@@ -896,8 +896,10 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 						time.Sleep(left + 100*time.Millisecond)
 					}
 					args, _ := json.Marshal(map[string]any{"profileId": u.ProfileID, "profileVersion": u.Version})
-					for range 2 {
-						res, e := service.Call(bound, orchestration.Invocation{Identity: identity, CapabilityID: "ouf.onboarding.row-model.pin.read", AuthorizationCapabilityID: scopes[1], Owner: "onboarding", OperationClass: "READ", GatewayBindingRef: "capability://ouf.onboarding.row-model.pin.read", RowOperation: orchestration.RowPin, ManifestChecksum: sum, Arguments: args, IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(), Window: time.Minute, RetryThreshold: 3, Timeout: 3 * time.Second, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 65536}})
+					// Our own checks are not repeated questions of the agent: only
+					// the calls of the whole window stop them.
+					for range orchestration.DefaultAdmissionCallsPerMinute {
+						res, e := service.Call(bound, orchestration.Invocation{Identity: identity, CapabilityID: "ouf.onboarding.row-model.pin.read", AuthorizationCapabilityID: scopes[1], Owner: "onboarding", OperationClass: "READ", GatewayBindingRef: "capability://ouf.onboarding.row-model.pin.read", RowOperation: orchestration.RowPin, ServerCheck: true, ManifestChecksum: sum, Arguments: args, IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(), Window: time.Minute, RetryThreshold: 3, Timeout: 3 * time.Second, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 65536}})
 						if e != nil || res.Problem != nil {
 							t.Fatal("precharge", e)
 						}

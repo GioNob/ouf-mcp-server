@@ -107,6 +107,12 @@ func TestCSVOutcomeReachesTheChat(t *testing.T) {
 						if next["action"] != "DONE" || utf8.RuneCountInString(msg) > 400 || !strings.HasSuffix(msg, " Puoi vedere i dati qui: "+link) {
 							t.Fatal(next)
 						}
+						// This owner has no open data. The counts come first when space is short.
+						off := " La pubblicazione su internet non è attiva in questa installazione."
+						if strings.Contains(msg, off) == (name == "all") {
+							t.Fatal(msg)
+						}
+						msg = strings.Replace(msg, off, "", 1)
 						if msg = strings.TrimSuffix(msg, " Puoi vedere i dati qui: "+link); !links && msg != loaded+tc.want {
 							t.Fatalf("got %q", msg)
 						}
@@ -245,4 +251,87 @@ func TestCSVPracticeStateReachesTheChat(t *testing.T) {
 			})
 		}
 	}
+}
+
+// The person opened other columns in the card, so MCP no longer has their
+// list. The count reached through ouf.wait still brings the page of the data.
+func TestCSVLinkAfterTheCardThroughTheWait(t *testing.T) {
+	for name, failures := range map[string]int{"answers": 0, "back after two": 2, "never answers": 99} {
+		t.Run(name, func(t *testing.T) { csvLinkThroughTheWait(t, failures) })
+	}
+}
+
+func csvLinkThroughTheWait(t *testing.T, failures int) {
+	const rows = "urban.object.search"
+	csvOutcomeSettings(t)
+	t.Setenv(manifest.CSVPublicLinksSetting, "true")
+	synctest.Test(t, func(t *testing.T) {
+		table := newJourney(t, "tutti", 1)
+		store, pin := table.store, table.store.start.CSV.Pin
+		practice := practiceReply(table, "sha256:"+analysis.Digest("basis"), "VISIBLE", 3)
+		practice["excluded"], practice["heldRows"] = 5, 4
+		practice["rowOutcome"] = nextstep.Object{"contract": "ouf.csv-row-outcome.v1", "rows": 125, "entered": 120, "held": 4, "identicalCopies": 1, "notRecords": 0, "excluded": 0, "reasons": []any{}, "questionCount": 0, "questions": []any{}}
+		text := func(k string) string { v, _ := practice[k].(string); return v }
+		// The checkpoint comes back from the database, as in a real service.
+		raw, _ := json.Marshal(analysis.CSVRevision{State: "RUNNING", Delivery: analysis.CSVReceived, Receipt: unitAsset, Revision: 3, OwnerVersion: 3, Started: time.Now(), Reading: &analysis.CSVReading{}, PublicationRef: text("publicationRef"), CanonicalType: text("canonicalType")})
+		store.head = &analysis.CSVRevision{}
+		if err := json.Unmarshal(raw, store.head); err != nil {
+			t.Fatal(err)
+		}
+		link := "https://review.invalid/trusted-human/published-data/?practice=" + pin.PracticeRef
+		busy, reads := true, 0
+		table.svc.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			switch {
+			case r.CapabilityID == rows && busy:
+				busy = false
+				return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: "OWNER_UNAVAILABLE", RetryAfter: "8"}}, nil
+			case r.CapabilityID == rows:
+				return batchDecisionOwnerReply(nextstep.Object{"publicationRef": practice["publicationRef"], "lotId": uuid.NewString(), "sequenceNo": 1, "heldRows": 0, "visibleHash": "sha256:" + strings.Repeat("f", 64), "count": 120, "state": "VISIBLE"})
+			case r.RowOperation == orchestration.RowRead && reads < failures:
+				reads++
+				return orchestration.GatewayResponse{Status: 502, Problem: &orchestration.Problem{Status: 502}}, nil
+			case r.RowOperation == orchestration.RowRead:
+				reads++
+				return batchDecisionOwnerReply(nextstep.Object{"analysisId": store.start.ID, "practiceRef": pin.PracticeRef, "state": "PASS", "version": 3, "publicColumns": 5, "publishedDataUrl": link, "visibilityUrl": link, "next": table.owner.done})
+			case r.CapabilityID == "ouf.managed-source.onboarding.read":
+				return batchDecisionOwnerReply(practice)
+			}
+			t.Fatal("unexpected work", r.CapabilityID)
+			return orchestration.GatewayResponse{}, nil
+		})
+		table.scopes = append(table.scopes, rows, "ouf.wait")
+		session := table.connect(t)
+		defer session.Close()
+		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: rows, Arguments: nextstep.Object{"sourceId": pin.SourceID, "practiceRef": pin.PracticeRef, "publicationRef": practice["publicationRef"], "canonicalType": practice["canonicalType"], "limit": 1}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		next := checkStep(t, res)
+		if next["tool"] != "ouf.wait" {
+			t.Fatal(next)
+		}
+		for range 6 {
+			time.Sleep(time.Minute)
+			if res, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ouf.wait", Arguments: next["arguments"]}); err != nil {
+				t.Fatal(err)
+			}
+			if next = checkStep(t, res); next["action"] == "DONE" {
+				break
+			}
+		}
+		msg, _ := next["userMessage"].(string)
+		if next["reasonCode"] != "READ_VERIFIED" || !strings.Contains(msg, "120 caricate, 4 ferme, 1 copia identica di una riga caricata.") || utf8.RuneCountInString(msg) > 400 {
+			t.Fatal(next)
+		}
+		if failures == 99 {
+			// A few attempts, and then the data are told with the truth on the page.
+			if reads < 2 || reads > 4 || !strings.Contains(msg, "non riesco a darti il link") || strings.Contains(msg, "non è attiva") {
+				t.Fatal(reads, msg)
+			}
+			return
+		}
+		if reads != failures+1 || !strings.HasSuffix(msg, link) || !strings.Contains(msg, "La pubblicazione su internet non è attiva in questa installazione.") {
+			t.Fatal(reads, msg)
+		}
+	})
 }

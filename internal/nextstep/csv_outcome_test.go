@@ -208,3 +208,72 @@ func TestCSVRequestLimitIsTold(t *testing.T) {
 		}
 	}
 }
+
+// Without open data in Onboarding the person gets one certain answer. An
+// answer that was not understood, or a full message, claims nothing.
+func TestCSVOpenDataNotActive(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	const said = "La pubblicazione su internet non è attiva in questa installazione."
+	id, two := "12345678-1234-4234-8234-123456789abc", 2
+	link := "https://review.invalid/trusted-human/published-data/?practice=" + id
+	loaded := "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere 120 elementi."
+	for name, tc := range map[string]struct {
+		v       analysis.CSVVisibility
+		outcome *analysis.CSVOutcome
+		told    bool
+		also    string
+	}{
+		"off":       {analysis.CSVVisibility{PublicColumns: &two, VisibilityURL: link, OpenDataOff: true}, nil, true, ""},
+		"held rows": {analysis.CSVVisibility{PublicColumns: &two, VisibilityURL: link, OpenDataOff: true}, &analysis.CSVOutcome{Held: 4}, true, "Righe in quarantena: 4."},
+		"old page":  {analysis.CSVVisibility{Link: link, OpenDataOff: true}, nil, true, ""},
+		"unknown":   {analysis.CSVVisibility{PublicColumns: &two, VisibilityURL: link}, nil, false, ""},
+		"offered":   {analysis.CSVVisibility{VisibilityURL: link, OpenData: &analysis.CSVOpenData{Status: "OFF", ReviewURL: link}}, nil, false, "pubblicarli su internet"},
+	} {
+		next := apiDone("READ_VERIFIED", loaded, "SUCCEEDED")
+		AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: tc.v, Outcome: tc.outcome})
+		msg := next["userMessage"].(string)
+		if strings.Contains(msg, said) != tc.told || !strings.Contains(msg, tc.also) || !strings.HasSuffix(msg, link) || runes(msg) > csvMessageMax {
+			t.Error(name, runes(msg), msg)
+		}
+	}
+	// A direct read of the practice says the same.
+	next := (Engine{}).CSVPracticeNext(Object{}, Object{"onboardingVersionId": id}, analysis.CSVPracticeState{Published: true, Link: link, Visibility: analysis.CSVVisibility{VisibilityURL: link, OpenDataOff: true}}, nil)
+	if msg := next["userMessage"].(string); !strings.Contains(msg, said) || !strings.HasSuffix(msg, link) {
+		t.Error(msg)
+	}
+}
+
+// The receipt of the data warns not to load the corrected file again. The rows
+// still fit next to it: they win over the invitation and the open data.
+func TestCSVRowsWinWhenTheMessageIsFull(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	id, five := "12345678-1234-4234-8234-123456789abc", 5
+	link := "https://review.invalid/trusted-human/published-data/?practice=" + id
+	next := apiDone("READ_VERIFIED", "Con le tue autorizzazioni puoi leggere 81 oggetti; 4 righe sono in attesa di correzione. Non ricaricare il file corretto: i dati comparirebbero due volte.", "SUCCEEDED")
+	AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{PublicColumns: &five, VisibilityURL: link, OpenDataOff: true}, Outcome: &analysis.CSVOutcome{Entered: 81, Held: 4, Copies: 1}})
+	msg := next["userMessage"].(string)
+	if !strings.Contains(msg, "1 copia identica di una riga caricata") || !strings.HasSuffix(msg, link) || runes(msg) > csvMessageMax {
+		t.Fatal(runes(msg), msg)
+	}
+}
+
+// The numbers of the owner tell where every row went. The older counts keep
+// the older words, with no explanation of ours.
+func TestCSVRowsAreTold(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review-with-a-long-name.invalid:59443")
+	id, five := "12345678-1234-4234-8234-123456789abc", 5
+	link := "https://review-with-a-long-name.invalid:59443/trusted-human/published-data/?practice=" + id
+	for want, o := range map[string]analysis.CSVOutcome{
+		"Righe del file: 81 caricate, 4 ferme, 1 copia identica di una riga caricata.": {Entered: 81, Held: 4, Copies: 1},
+		"Righe del file: 1 caricata, 1 ferma, 2 copie identiche di righe caricate.":    {Entered: 1, Held: 1, Copies: 2},
+		"Righe del file: 9 caricate, 1 che non è un dato, 3 escluse da una regola.":    {Entered: 9, NotRecords: 1, Excluded: 3},
+		"Righe in quarantena: 4. Altre righe non caricate: 1.":                         {Held: 4, Excluded: 1},
+	} {
+		next := apiDone("READ_VERIFIED", "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere 81 elementi.", "SUCCEEDED")
+		AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{PublicColumns: &five, VisibilityURL: link, OpenDataOff: true}, Outcome: &o})
+		msg := next["userMessage"].(string)
+		if !strings.Contains(msg, want) || !strings.Contains(msg, "non è attiva in questa installazione") || !strings.HasSuffix(msg, link) || runes(msg) > csvMessageMax {
+			t.Error(runes(msg), msg)
+		}
+	}
+}

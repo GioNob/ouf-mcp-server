@@ -527,32 +527,52 @@ func (c Coordinator) CSVPublishedDataURL(ctx context.Context, i orchestration.Id
 type CSVSummary struct {
 	CSVVisibility
 	Linked  bool
+	Passing bool // The page was not read because a service did not answer.
 	Outcome *CSVOutcome
 }
 
 func (c Coordinator) CSVPublishedSummary(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) CSVSummary {
 	s, r, err := c.csvLoaded(ctx, i, practice, source, publication, canonical)
 	if err != nil {
+		if practice != "" { // A search without a practice has no link to lose.
+			linkLost(ctx, "PRACTICE_"+SafeError(err))
+		}
 		return CSVSummary{}
 	}
 	return c.csvSummary(ctx, i, s, r)
+}
+
+// linkLost leaves one line, without values, for every answer that tells the
+// loaded data and not the page to manage them.
+func linkLost(ctx context.Context, cause string) {
+	slog.WarnContext(ctx, "CSV_PUBLISHED_LINK_LOST", "cause", cause)
 }
 
 // csvSummary reads the known fields of the owner and ignores the others: a new
 // field of Onboarding must not hide the number and the link.
 func (c Coordinator) csvSummary(ctx context.Context, i orchestration.Identity, s BatchStart, r CSVRevision) CSVSummary {
 	out := CSVSummary{Outcome: r.Outcome}
+	lost := func(cause string) CSVSummary {
+		linkLost(ctx, cause)
+		return out
+	}
 	sum, err := c.Manifest.Checksum()
 	if err != nil {
-		return out
+		return lost("MANIFEST_CHECKSUM")
 	}
 	epoch, err := c.Epoch(ctx, i, s.Profile.UnitRef)
 	if err != nil {
-		return out
+		out.Passing = passingRead(err)
+		return lost("AUTHORIZATION_" + SafeError(err))
 	}
 	result, err := c.csvRowRead(ctx, i, sum, epoch, s)
-	if err != nil || result.Replay {
-		return out
+	if err != nil {
+		out.Passing = passingRead(err)
+		return lost("READ_" + SafeError(err))
+	}
+	if result.Replay {
+		out.Passing = true // The key is new at every read: only a race gives this.
+		return lost("READ_REPLAYED")
 	}
 	var reply struct {
 		AnalysisID, PracticeRef, State, PublicationRef, CanonicalType string
@@ -560,15 +580,36 @@ func (c Coordinator) csvSummary(ctx context.Context, i orchestration.Identity, s
 		Next                                                          json.RawMessage
 	}
 	practice := s.CSV.Pin.PracticeRef
-	if !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &reply) != nil || reply.AnalysisID != s.ID || reply.PracticeRef != practice ||
+	fields := previewObject(result.Body)
+	switch {
+	case !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &reply) != nil || !rowOwnerNext(reply.Next):
+		return lost("ANSWER_SHAPE")
+	case reply.AnalysisID != s.ID || reply.PracticeRef != practice:
+		return lost("ANSWER_OF_ANOTHER_PRACTICE")
+	case reply.State != "PASS":
 		// ROW_MODEL keeps the verification state; Onboarding adds the link only once the publication is visible.
-		reply.State != "PASS" || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) ||
-		reply.PublicationRef != "" && reply.PublicationRef != r.PublicationRef || reply.CanonicalType != "" && reply.CanonicalType != r.CanonicalType {
-		return out
+		return lost("ANSWER_STATE")
+	case reply.Version < r.OwnerVersion:
+		return lost("ANSWER_VERSION")
+	case reply.PublicationRef != "" && reply.PublicationRef != r.PublicationRef || reply.CanonicalType != "" && reply.CanonicalType != r.CanonicalType:
+		return lost("ANSWER_OF_ANOTHER_PUBLICATION")
 	}
-	v, ok := r.visibility(previewObject(result.Body), practice)
-	if !ok || (reply.Version != r.OwnerVersion && manifest.CSVPublicLinksEnabled() && v.VisibilityURL == "") {
-		return out
+	v, ok := r.visibility(fields, practice)
+	if !ok && fields["publicColumns"] != nil {
+		// The number informs the person and binds nothing. Without it the page
+		// is checked exactly as in a direct read of the practice.
+		slog.WarnContext(ctx, "CSV_PUBLIC_COLUMNS_IGNORED", "loaded", r.loadedColumns())
+		delete(fields, "publicColumns")
+		v, ok = r.visibility(fields, practice)
+	}
+	if !ok {
+		return lost("LINK_NOT_VALID")
+	}
+	if v.Link == "" && v.VisibilityURL == "" && v.OpenData == nil {
+		linkLost(ctx, "OWNER_LINK_ABSENT")
+	}
+	if reply.Version != r.OwnerVersion && manifest.CSVPublicLinksEnabled() && v.VisibilityURL == "" {
+		return lost("LINK_OF_ANOTHER_VERSION")
 	}
 	out.CSVVisibility, out.Linked = v, reply.Version == r.OwnerVersion && manifest.CSVPublicLinksEnabled() && r.HasLinked()
 	return out
@@ -635,7 +676,8 @@ func (r CSVRevision) loadedColumns() int {
 	var basis struct {
 		Plan struct{ Leaves []struct{ Action string } }
 	}
-	if json.Unmarshal(r.Basis, &basis) != nil {
+	// A checkpoint without a proposal reads back as null, which is valid JSON.
+	if json.Unmarshal(r.Basis, &basis) != nil || len(basis.Plan.Leaves) == 0 {
 		return -1
 	}
 	n := 0
@@ -1475,7 +1517,7 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 	}
 	openDataIgnored(ignored)
 	// Counts for the person, never evidence of the attested model.
-	for _, key := range []string{"openData", "heldRows", "rowCount"} {
+	for _, key := range []string{"openData", "heldRows", "rowCount", "rowOutcome"} {
 		delete(fields, key)
 	}
 	for key := range fields {

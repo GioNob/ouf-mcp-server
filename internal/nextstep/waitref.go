@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/url"
 	"strings"
@@ -198,7 +199,9 @@ func AddPublishedDataLink(next Object, practice, link string) {
 	}
 	if shown := message + publishedDataSentence + link; utf8.RuneCountInString(shown) <= csvMessageMax {
 		next["userMessage"] = shown
+		return
 	}
+	slog.Warn("CSV_PUBLISHED_LINK_LOST", "cause", "MESSAGE_TOO_LONG")
 }
 
 func OwnerLink(link, end string, now time.Time) LinkResult {

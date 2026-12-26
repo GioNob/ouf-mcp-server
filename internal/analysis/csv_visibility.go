@@ -9,6 +9,7 @@ import (
 
 type CSVVisibility struct {
 	OpenData            *CSVOpenData
+	OpenDataOff         bool // The owner has the page of the data and no open data at all.
 	Offered             bool
 	Link, VisibilityURL string
 	PublicColumns       *int
@@ -53,6 +54,8 @@ func (r CSVRevision) visibility(fields map[string]any, practice string) (CSVVisi
 		}
 		v.ClosedByOther = at
 	}
+	_, offered := fields["openData"]
+	v.OpenDataOff = !offered && (v.Link != "" || v.VisibilityURL != "")
 	return v, true
 }
 

@@ -813,7 +813,10 @@ func CSVRejection(op RowOperation, status int, code string) error {
 				// Refusals of the check itself, passed on by the owner of the practice.
 				"GROUP_CONDITION", "RECORD_GROUP_REF", "KEY_SCOPE", "NODE_KEY", "NODE_SCOPE", "NODE_PORTION", "NODE_CYCLE", "UNKNOWN_PARENT", "ROOT_SHADOW",
 				"INPUT_DEPENDENCY", "EXCLUDED_DEPENDENCY", "EXCLUDED_CONDITION", "JOIN_TYPE", "TRANSFORM_TYPE", "LIST_TYPE", "LIST_DEPENDENCY",
-				"DECIMAL_CONSTRAINT", "CODELIST_CODES", "CODELIST_PERIOD", "SEM_TERM_NOT_IN_RELEASE", "ROW_SIZE":
+				"DECIMAL_CONSTRAINT", "CODELIST_CODES", "CODELIST_PERIOD", "SEM_TERM_NOT_IN_RELEASE", "ROW_SIZE",
+				// ROW_INVALID is not here: the owner sends it when it has no
+				// reason to name, so it follows the refusals without a reason.
+				"CODELIST_REVERIFY_REQUIRED", "CSV_READER_LIMIT":
 				return ErrCSVShape
 			}
 		}
