@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -196,5 +197,10 @@ func TestOneObjectNeverAnswersTwoQuestions(t *testing.T) {
 		if answered != c.want {
 			t.Error(string(c.plan.Nodes), "answers", answered, "want", c.want)
 		}
+	}
+	// An object with a question of its own is not in the other one.
+	other := []orchestration.LinkCount{{Key: []string{"via", "lat"}, Rows: 2}, {Key: []string{"via"}, Rows: 1}}
+	if plan.placeLinks(other); len(other[0].Elements) != 2 || len(other[1].Elements) != 1 || slices.Contains(other[0].Elements, other[1].Elements[0]) {
+		t.Error(other)
 	}
 }
