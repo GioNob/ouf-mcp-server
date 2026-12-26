@@ -2,6 +2,7 @@ package nextstep
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -64,40 +65,7 @@ func (e Engine) csvKeyReturn(id string, p analysis.CSVPin, r analysis.CSVRevisio
 	if k.Identical > 0 || code == orchestration.IdenticalRows {
 		return e.csvIdenticalRows(id, p, r)
 	}
-	var parts []messagePart
-	if len(k.Keys) == 1 {
-		c := k.Keys[0]
-		parts = append(parts, need(fmt.Sprintf("Con la chiave «%s» %s su %d. Con «%s» ne entrerebbero %d. Quale delle due è il codice che la fonte assegna, diverso per ogni riga?", c.Key, csvRowsEnter(c.Entered), c.Rows, c.Better, c.BetterRows)))
-	} else if len(k.Keys) > 1 {
-		// One sentence for each group, then the question. In a small message
-		// the last groups are left to the options, which have every key.
-		c := k.Keys[0]
-		parts = append(parts, need(fmt.Sprintf("Il piano ha più gruppi di righe: ora %s su %d.", csvRowsEnter(c.Entered), c.Rows)))
-		for n, c := range k.Keys {
-			text := fmt.Sprintf("Con «%s» al posto di «%s» ne entrerebbero %d.", c.Better, c.Key, c.BetterRows)
-			if n < 2 {
-				parts = append(parts, need(text))
-			} else {
-				parts = append(parts, extra(text))
-			}
-		}
-		parts = append(parts, need("Per ogni gruppo, quale colonna è il codice che la fonte assegna, diverso per ogni riga?"))
-	}
-	if len(k.Keys) == 1 && manifest.CSVRowNumberEnabled() {
-		parts = append(parts, extra(csvCanNumber))
-	}
-	if len(k.Keys) > 0 {
-		parts = append(parts, extra("Le righe con il codice mancante o ripetuto restano in quarantena."))
-	}
-	if k.Missing > 0 {
-		rows, those := fmt.Sprintf("In %d righe", k.Missing), "entrano anche quelle righe; se no, restano in quarantena."
-		if k.Missing == 1 {
-			rows, those = "In 1 riga", "entra anche quella riga; se no, resta in quarantena."
-		}
-		parts = append(parts, need(rows+" manca il codice di un elemento collegato. Quell’elemento può mancare davvero? Se sì, "+those))
-	}
-	parts = append(parts, extra(csvKeyPage))
-	msg := fitMessage(messageMax, parts...)
+	msg, told := csvKeyQuestions(r)
 
 	offer := r.KeyOffer
 	if offer == nil || e.Valid == nil || e.CommandKey == nil {
@@ -108,24 +76,163 @@ func (e Engine) csvKeyReturn(id string, p analysis.CSVPin, r analysis.CSVRevisio
 		options = e.csvAnswer(options, id, p, r, key, plan, label, byHand)
 	}
 	add(r.KeyAnswer(id, offer.Revision), r.Reading, csvKeySamePlan, csvKeySameByHand)
+	if len(k.Keys)+len(k.Links) > 1 {
+		return draftDecision(code, msg, e.csvKeyChoices(options, id, p, r, told))
+	}
 	if len(k.Keys) == 1 {
 		better := k.Keys[0].Better
 		cmd := analysis.CSVCommand{AnalysisID: id, ExpectedRevision: offer.Revision}
+		what := "la chiave."
+		if len(k.Keys[0].Groups) > 1 {
+			what = "la chiave dei gruppi che la persona ha indicato."
+		}
 		add(cmd.KeyConfirmation([]string{better}), offer.Other, "Se la persona sceglie "+csvColumnNames([]string{better}, 1)+", presenta la proposta con questa chiave.",
-			"Se la persona sceglie "+csvColumnNames([]string{better}, 1)+", aggiungi il csvPlan precedente cambiando solo la chiave.")
+			"Se la persona sceglie "+csvColumnNames([]string{better}, 1)+", aggiungi il csvPlan precedente cambiando solo "+what)
 		options = withRowNumbers(options, id, offer.Revision, code)
-	} else if len(k.Keys) > 1 {
-		add("", offer.Other, "Se la persona sceglie le altre colonne per tutti i gruppi, presenta la proposta con queste chiavi.",
-			"Se la persona sceglie le altre colonne, aggiungi il csvPlan precedente cambiando solo la chiave dei gruppi indicati.")
-	}
-	if k.Missing > 0 {
+	} else {
 		add("", offer.Optional, "Se l’elemento collegato può mancare, presenta la proposta con la sua chiave facoltativa.",
 			"Se l’elemento collegato può mancare, aggiungi il csvPlan precedente con optionalKey true solo nel suo passaggio.")
 	}
-	if len(k.Keys) > 1 {
-		options = append(options, csvReread(id, code, "Se la persona sceglie un’altra colonna solo per alcuni gruppi, rileggi la bozza e cambia la chiave di quelli. Gli altri restano come sono."))
-	}
 	return draftDecision(code, msg, options)
+}
+
+// csvKeyQuestions tells every question that is still open, and whether each one
+// is in the message.
+func csvKeyQuestions(r analysis.CSVRevision) (string, bool) {
+	k := r.KeyReturn
+	parts := csvKeyParts(r)
+	if len(k.Links) > 0 && len(k.Keys)+len(k.Links) > 1 {
+		if _, ok := fitWhole(messageMax, parts...); !ok {
+			msg, n := fitList(messageMax, len(k.Keys)+len(k.Links), func(n int) []messagePart { return csvKeyList(*k, n) })
+			return msg, n == len(k.Keys)+len(k.Links)
+		}
+	}
+	return fitMessage(messageMax, parts...), true
+}
+
+// csvKeyList asks the first n questions in few words.
+func csvKeyList(k orchestration.KeyReturn, n int) []messagePart {
+	var keys, links []string
+	for _, c := range k.Keys[:min(n, len(k.Keys))] {
+		keys = append(keys, fmt.Sprintf("«%s» o «%s» (%d)", c.Key, c.Better, c.BetterRows))
+	}
+	for _, q := range k.Links[:max(0, n-len(k.Keys))] {
+		links = append(links, fmt.Sprintf("%s (%d)", csvColumnNames(q.Key, 1), q.Rows))
+	}
+	var parts []messagePart
+	if len(keys) > 0 {
+		which := "Quale"
+		if len(k.Keys) > 1 {
+			which = "Per ogni gruppo di righe, quale"
+		}
+		parts = append(parts, need(fmt.Sprintf("Ora %s su %d. "+which+" colonna è il codice che la fonte assegna? Tra parentesi le righe che entrerebbero con la seconda: %s.", csvRowsEnter(k.Keys[0].Entered), k.Keys[0].Rows, strings.Join(keys, "; "))))
+	}
+	if len(links) > 0 {
+		parts = append(parts, need("Quali elementi collegati possono mancare davvero? Tra parentesi le righe senza codice: "+strings.Join(links, ", ")+"."))
+	}
+	if left := len(k.Keys) + len(k.Links) - n; left > 0 {
+		parts = append(parts, need(fmt.Sprintf("Altre domande senza spazio qui: %d. Le loro righe restano in quarantena.", left)))
+	}
+	return parts
+}
+
+func csvKeyParts(r analysis.CSVRevision) []messagePart {
+	k := r.KeyReturn
+	var parts []messagePart
+	switch len(k.Keys) {
+	case 0:
+	case 1:
+		c := k.Keys[0]
+		text := fmt.Sprintf("Con la chiave «%s» %s su %d. Con «%s» ne entrerebbero %d.", c.Key, csvRowsEnter(c.Entered), c.Rows, c.Better, c.BetterRows)
+		if names := csvGroupNames(r, c); names != "" {
+			// The owner does not say which group has the better column.
+			parts = append(parts, need(text+" La usano i gruppi "+names+": per quali va cambiata?"),
+				extra("Il codice giusto è quello che la fonte assegna, diverso per ogni riga."))
+		} else {
+			parts = append(parts, need(text+" Quale delle due è il codice che la fonte assegna, diverso per ogni riga?"))
+		}
+		if manifest.CSVRowNumberEnabled() {
+			parts = append(parts, extra(csvCanNumber))
+		}
+	default:
+		c := k.Keys[0]
+		parts = append(parts, need(fmt.Sprintf("Il piano ha più gruppi di righe: ora %s su %d.", csvRowsEnter(c.Entered), c.Rows)))
+		// In a small message the last groups are left to the options, which
+		// have every key.
+		for n, c := range k.Keys {
+			text := fmt.Sprintf("Con «%s» al posto di «%s» ne entrerebbero %d.", c.Better, c.Key, c.BetterRows)
+			if n < 2 || len(k.Links) > 0 {
+				parts = append(parts, need(text))
+			} else {
+				parts = append(parts, extra(text))
+			}
+		}
+		parts = append(parts, need("Per ogni gruppo, quale colonna è il codice che la fonte assegna, diverso per ogni riga?"))
+	}
+	if len(k.Keys) > 0 {
+		parts = append(parts, extra("Le righe con il codice mancante o ripetuto restano in quarantena."))
+	}
+	if len(k.Links) == 1 {
+		n := k.Links[0].Rows
+		rows, those := fmt.Sprintf("In %d righe", n), "entrano anche quelle righe; se no, restano in quarantena."
+		if n == 1 {
+			rows, those = "In 1 riga", "entra anche quella riga; se no, resta in quarantena."
+		}
+		parts = append(parts, need(rows+" manca il codice di un elemento collegato. Quell’elemento può mancare davvero? Se sì, "+those))
+	} else if len(k.Links) > 1 {
+		parts = append(parts, need("A più elementi collegati manca il codice."))
+		for _, q := range k.Links {
+			rows := fmt.Sprintf("%d righe.", q.Rows)
+			if q.Rows == 1 {
+				rows = "1 riga."
+			}
+			parts = append(parts, need("Senza "+csvColumnNames(q.Key, 1)+": "+rows))
+		}
+		parts = append(parts, need("Ognuno di questi può mancare davvero? Se sì, quelle righe entrano; se no, restano in quarantena."))
+	}
+	return append(parts, extra(csvKeyPage))
+}
+
+// csvGroupNames names the groups when more than one has the key.
+func csvGroupNames(r analysis.CSVRevision, c orchestration.KeyCount) string {
+	if len(c.Groups) < 2 || r.Reading == nil {
+		return ""
+	}
+	var names []string
+	for _, n := range c.Groups {
+		if n < len(r.Reading.Groups) {
+			names = append(names, r.Reading.Groups[n].ID)
+		}
+	}
+	return csvColumnNames(names, 3)
+}
+
+// csvKeyChoices offers the plans that answer several questions at once. A plan
+// that keeps something is an answer only with the command key given here. A
+// question without room keeps its rows out: no whole plan can answer it.
+func (e Engine) csvKeyChoices(options []Object, id string, p analysis.CSVPin, r analysis.CSVRevision, told bool) []Object {
+	k, offer := r.KeyReturn, r.KeyOffer
+	for _, c := range []struct {
+		choice string
+		plan   *analysis.CSVReading
+		label  string
+	}{
+		{"KEYS", offer.Other, "Se la persona sceglie le altre colonne indicate e nient’altro, presenta la proposta con queste chiavi."},
+		{"LINKS", offer.Optional, "Se la persona tiene le chiavi e dice che gli elementi collegati indicati possono mancare, presenta questa proposta."},
+		{"ALL", offer.Both, "Se la persona sceglie le altre colonne e dice che gli elementi collegati possono mancare, presenta questa proposta."},
+	} {
+		if c.plan != nil && told {
+			options = e.csvAnswer(options, id, p, r, r.KeyChoice(id, offer.Revision, c.choice), c.plan, c.label, "Aggiungi il csvPlan. "+c.label)
+		}
+	}
+	if len(k.Keys) == 1 && len(k.Links) == 1 && offer.Both != nil && told && !manifest.CSVRowNumberEnabled() {
+		return options // The whole plans are all the possible answers.
+	}
+	label := "Dopo la risposta a ogni domanda, aggiungi il csvPlan precedente e cambia solo ciò che la persona ha scelto: key dei gruppi indicati, optionalKey true nei passaggi che possono mancare. Il resto vale come confermato."
+	if len(k.Keys) > 0 && manifest.CSVRowNumberEnabled() {
+		label += " Se nessuna colonna è un codice, rowNumbers true al posto di key, anche nei gruppi."
+	}
+	return e.csvAnswer(options, id, p, r, r.KeyChoice(id, offer.Revision, "MIXED"), nil, "", label)
 }
 
 func csvRowsEnter(n int64) string {

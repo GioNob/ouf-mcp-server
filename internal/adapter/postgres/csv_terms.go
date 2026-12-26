@@ -37,6 +37,30 @@ func (s *Store) SaveCSVKey(ctx context.Context, scope analysis.Scope, sum string
 	return tx.Commit(ctx)
 }
 
+// DropCSVPlan gives back the plan that waited for the search of its key, after
+// an answer that cannot change. It is no proposal: the revision stays. A draft
+// that cannot take a proposal now keeps its plan for later.
+func (s *Store) DropCSVPlan(ctx context.Context, scope analysis.Scope, sum string, d analysis.TableDraft) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	head, err := readTableHead(ctx, tx, scope, d.AnalysisID, "", sum, true)
+	if err != nil {
+		return err
+	}
+	m := head.Start.Mandate
+	if !head.HasCSVPlan(d) || time.Now().Before(head.LeaseUntil) || m.State != "ACTIVE" || time.Now().UnixMilli() >= m.BoundView().ExpiresAtMs {
+		return nil
+	}
+	head.DropCSVPlan()
+	if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_class=$2 where analysis_id=$1`, d.AnalysisID, head.RowClass); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // The serial fences even two callers holding the same draft revision. An
 // admission is still required for every effect outside this transaction.
 func (s *Store) SaveCSVTerms(ctx context.Context, scope analysis.Scope, sum string, d analysis.TableDraft, j analysis.CSVTerms) error {
@@ -61,6 +85,7 @@ func (s *Store) SaveCSVTerms(ctx context.Context, scope analysis.Scope, sum stri
 	} else if j.Serial != 1 || head.CSVState != "" && !analysis.CSVEditable(head.CSVState) {
 		return analysis.ErrConflict
 	}
+	head.TakeCSVPlan(j)
 	if j.Installs(head.Terms) {
 		if j.Pin == nil || j.OwnerVersion < head.Start.CSV.PracticeVersion {
 			return analysis.ErrProfile

@@ -225,6 +225,19 @@ func TestCSVRowNumbersNeedAProperty(t *testing.T) {
 	}
 }
 
+// What belongs to a linked object says nothing of the row.
+func TestCSVRowNumbersNeedMoreThanALinkedObject(t *testing.T) {
+	d, items, p := repeatedDraft(t)
+	p.Key, p.RowNumbers = nil, true
+	if _, err := BuildCSV(d, items, p, nil); err != nil {
+		t.Fatal(err)
+	}
+	items[0].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "Non serve"}
+	if _, err := BuildCSV(d, items, p, nil); err != ErrRecordPropertyRequired {
+		t.Fatal(err)
+	}
+}
+
 // The nearest column has most different values. With none that tells two rows
 // apart there is no name to say.
 func TestCSVCodeQuestion(t *testing.T) {
@@ -313,8 +326,11 @@ func TestCSVRowNumbersEndTheSearchOfTheKey(t *testing.T) {
 				if r.draft.Terms == nil || !r.draft.Terms.Command.Reading.RowNumbers || len(r.asked) != asked {
 					t.Fatal("the list was not proposed", r.asked)
 				}
-				if again, err := r.c.ResumeCSVPlan(r.ctx(), r.i, "sum", r.draft); again != nil || err != nil {
-					t.Fatal("the earlier plan came back", err)
+				if r.draft.Terms.Command.ExpectedRevision != r.draft.Revision {
+					t.Fatal("the list belongs to the draft of before")
+				}
+				if r.c.ResumeCSVPlan(r.draft) != nil {
+					t.Fatal("the earlier plan came back")
 				}
 				// The same command twice is one command.
 				serial := r.draft.Terms.Serial

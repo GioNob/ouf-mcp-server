@@ -32,8 +32,13 @@ var ErrCSVKeySearch = errors.New(CSVMeaningLookup)
 //
 //	searching, Plan set -the owner answers------> searched, Plan set
 //	searching, Plan set -it can never answer----> searched, Plan set
-//	searched, Plan set --the next read----------> Plan taken, once, and proposed
+//	searched, Plan set --the next read----------> proposed, Plan still set
+//	proposed, its journal is saved--------------> Plan taken, in one transaction
+//	proposed, refused for good or not needed----> Plan dropped, and told once
+//	proposed, interrupted or a passing fault----> the next read proposes it again
 //	any change to the draft --------------------> Plan ignored
+//
+// The command keeps its key, so a plan proposed twice is one command.
 //
 // This search is an addition to the first one. A refusal of the owner, or a
 // catalog that a sent proposal cannot replace here, ends it and never the plan.
@@ -208,23 +213,62 @@ func (c Coordinator) searchKey(ctx context.Context, scope Scope, sum string, d T
 	return ErrCSVKeySearch
 }
 
-// ResumeCSVPlan takes the plan whose key has been searched. It leaves the
-// draft before it is proposed, so that a plan with a fault is told once and
-// the next read shows the draft.
-func (c Coordinator) ResumeCSVPlan(ctx context.Context, i orchestration.Identity, sum string, d TableDraft) (*CSVCommand, error) {
+// ResumeCSVPlan gives the plan whose key has been searched. The draft keeps it
+// until its journal is saved, so a process that stops loses nothing.
+func (c Coordinator) ResumeCSVPlan(d TableDraft) *CSVCommand {
 	p := d.RowClass.Pipeline
-	save, ok := c.Store.(csvMeaningStore)
-	if !ok || p == nil || p.Plan == nil || p.Pending() || p.Plan.Revision != d.Revision || d.Phase != "DRAFT" || d.Reason != "" || d.AdoptionPending ||
+	if p == nil || p.Plan == nil || p.Pending() || p.Plan.Revision != d.Revision || d.Phase != "DRAFT" || d.Reason != "" || d.AdoptionPending ||
 		d.Terms != nil && d.Terms.Active() || d.CSVState != "" && !CSVEditable(d.CSVState) {
-		return nil, nil
-	}
-	next := *p
-	next.Plan = nil
-	d.RowClass.Pipeline, d.Items = &next, nil
-	if err := save.SaveCSVMeanings(ctx, IdentityScope(i), sum, d, nil); err != nil {
-		return nil, err
+		return nil
 	}
 	cmd := p.Plan.Command
-	cmd.ExpectedRevision, cmd.received = d.Revision+1, p.Plan.Intent
-	return &cmd, nil
+	cmd.ExpectedRevision, cmd.received = d.Revision, p.Plan.Intent
+	return &cmd
+}
+
+// TakeCSVPlan drops the searched plan when the journal of a new command, its
+// own or a later one, takes its place. The store saves both together.
+func (d *TableDraft) TakeCSVPlan(j CSVTerms) {
+	if d.Terms == nil || d.Terms.Command.CommandKey != j.Command.CommandKey {
+		d.DropCSVPlan()
+	}
+}
+
+// DropCSVPlan forgets a searched plan. The columns stay searched.
+func (d *TableDraft) DropCSVPlan() {
+	if p := d.RowClass.Pipeline; p != nil && p.Plan != nil && !p.Pending() {
+		next := *p
+		next.Plan = nil
+		d.RowClass.Pipeline = &next
+	}
+}
+
+// HasCSVPlan tells whether the draft still keeps the plan of the other one.
+func (d TableDraft) HasCSVPlan(other TableDraft) bool {
+	p, q := d.RowClass.Pipeline, other.RowClass.Pipeline
+	return d.Revision == other.Revision && p != nil && q != nil && p.Plan != nil && q.Plan != nil && p.Plan.Command.CommandKey == q.Plan.Command.CommandKey
+}
+
+type csvPlanStore interface {
+	DropCSVPlan(context.Context, Scope, string, TableDraft) error
+}
+
+// settleCSVPlan closes a resumed plan. Its journal has already taken it. An
+// answer that cannot change is told once, and then the draft is shown. After a
+// passing fault the draft keeps the plan. So it does when this save fails: the
+// next read gives the same answer again.
+func (c Coordinator) settleCSVPlan(ctx context.Context, scope Scope, sum string, d TableDraft, key string, result CSVRevision, err error) {
+	if err == nil && result.Terms != nil && result.Terms.Command.CommandKey == key {
+		return
+	}
+	if err != nil {
+		fault, _ := orchestration.StoreFault(err)
+		if fault || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+			errors.Is(err, ErrCSVKeySearch) || orchestration.DecisionFromError(err).Action() == orchestration.Wait {
+			return
+		}
+	}
+	if store, ok := c.Store.(csvPlanStore); ok {
+		_ = store.DropCSVPlan(ctx, scope, sum, d)
+	}
 }

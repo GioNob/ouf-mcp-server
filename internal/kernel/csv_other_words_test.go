@@ -278,6 +278,13 @@ func (s savedMeanings) SaveCSVMeanings(_ context.Context, _ analysis.Scope, _ st
 	return nil
 }
 
+func (s savedMeanings) DropCSVPlan(_ context.Context, _ analysis.Scope, _ string, d analysis.TableDraft) error {
+	if s.draft.HasCSVPlan(d) {
+		s.draft.DropCSVPlan()
+	}
+	return nil
+}
+
 // While the key is searched the agent hears that nothing has to be sent again.
 // The read that finds the search ended answers as the plan itself would, once.
 func TestCSVKeyPlanIsResumedByTheRead(t *testing.T) {
@@ -311,11 +318,18 @@ func TestCSVKeyPlanIsResumedByTheRead(t *testing.T) {
 		return result.StructuredContent.(nextstep.Object), next
 	}
 	revision := base.draft.Revision
+	// The caller has gone: nobody heard the answer, and the plan stays.
+	closed, cancel := context.WithCancel(ctx)
+	cancel()
+	s.readTableMCP(closed, analysis.Coordinator{Store: store}, id, base.draft.AnalysisID, tableDraftView, "")
+	if base.draft.RowClass.Pipeline.Plan == nil {
+		t.Fatal("the plan was lost with its answer")
+	}
 	first, _ := read()
-	if base.draft.RowClass.Pipeline.Plan != nil || base.draft.Revision != revision+1 || first["columns"] != nil || first["items"] != nil {
+	if base.draft.RowClass.Pipeline.Plan != nil || base.draft.Revision != revision || first["columns"] != nil || first["items"] != nil {
 		t.Fatal("the plan was not resumed", base.draft.Revision, first)
 	}
-	if second, next := read(); base.draft.Revision != revision+1 || next["reasonCode"] != nextstep.CSVOtherWords && next["reasonCode"] != "CSV_PLAN_REQUIRED" {
+	if second, next := read(); base.draft.Revision != revision || next["reasonCode"] != nextstep.CSVOtherWords && next["reasonCode"] != "CSV_PLAN_REQUIRED" {
 		t.Fatal("resumed twice", second, next)
 	}
 }

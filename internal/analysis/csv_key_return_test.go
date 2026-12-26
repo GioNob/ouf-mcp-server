@@ -7,7 +7,6 @@ import (
 	"os"
 	"reflect"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -56,12 +55,25 @@ func newKeyOwner(t *testing.T) *keyOwner {
 
 func (o *keyOwner) answers(t *testing.T, name, code string) {
 	body := string(onboardingAnswer(t, name))
+	if strings.HasPrefix(name, "missing") {
+		o.linked("via")
+	}
 	body = strings.NewReplacer("sigla", "codice", "titolo", "via", "aad6186f-d957-4cbe-a808-a3e8ea1a382f", o.run.store.draft.Start.CSV.Pin.PracticeRef).Replace(body)
 	o.propose = append(o.propose, func() orchestration.GatewayResponse {
 		response := semanticProblem(422, code)
 		response.Body = orchestration.RefusalCard(orchestration.RowPropose, 422, code, []byte(body))
 		return response
 	})
+}
+
+// linked gives the linked objects of the plan their keys, in order.
+func (o *keyOwner) linked(keys ...string) {
+	plan := &o.run.store.draft.Terms.Command.Reading
+	nodes := linkedNodes(plan.Nodes)
+	for n, key := range keys {
+		nodes[n]["path"].([]any)[0].(csvObject)["key"] = []string{key}
+	}
+	plan.Nodes, _ = json.Marshal(nodes)
 }
 
 func (o *keyOwner) answersRowQuestions(body []byte, code string) {
@@ -104,8 +116,8 @@ func TestKeyReturnWaitsForThePerson(t *testing.T) {
 	o := newKeyOwner(t)
 	o.answers(t, "key-first", keyRepeats)
 	r := o.until(t, state(CSVRefused))
-	want := &orchestration.KeyReturn{Keys: []orchestration.KeyCount{{Key: "codice", Entered: 1, Rows: 4, Better: "via", BetterRows: 4}}}
-	if !reflect.DeepEqual(r.KeyReturn, want) || !slices.Equal(r.KeyAsked, []string{keyRepeats}) || r.KeyOffer == nil {
+	want := &orchestration.KeyReturn{Keys: []orchestration.KeyCount{{Key: "codice", Entered: 1, Rows: 4, Better: "via", BetterRows: 4, Groups: []int{0}}}}
+	if !reflect.DeepEqual(r.KeyReturn, want) || len(r.KeyAsked) != 1 || r.KeyOffer == nil {
 		t.Fatal(r.KeyReturn, r.KeyAsked, r.KeyOffer)
 	}
 	// Reading again, also after a restart, never answers for the person.
@@ -125,7 +137,7 @@ func TestKeyReturnWaitsForThePerson(t *testing.T) {
 	cmd.Reading = cmd.Reading.cited() // As a wide plan is offered.
 	o.answer(t, cmd)
 	r = o.until(t, state("VERIFYING"))
-	if len(o.keys) != 2 || o.keys[0] == o.keys[1] || r.KeyReturn != nil || !slices.Equal(r.KeyAsked, []string{keyRepeats}) {
+	if len(o.keys) != 2 || o.keys[0] == o.keys[1] || r.KeyReturn != nil || len(r.KeyAsked) != 1 {
 		t.Fatal(o.keys, r.KeyReturn, r.KeyAsked)
 	}
 	first, second := o.sent[0], o.sent[1]
@@ -172,7 +184,7 @@ func TestConfirmedKeyIsNotAskedAgain(t *testing.T) {
 	}
 	o.restart(t)
 	r = o.until(t, state("VERIFYING"))
-	if len(o.keys) != 2 || o.keys[0] == o.keys[1] || o.sent[0]["expectedVersion"] != o.sent[1]["expectedVersion"] || r.KeyAgain || r.KeyReturn != nil || !slices.Equal(r.KeyAsked, []string{keyRepeats}) {
+	if len(o.keys) != 2 || o.keys[0] == o.keys[1] || o.sent[0]["expectedVersion"] != o.sent[1]["expectedVersion"] || r.KeyAgain || r.KeyReturn != nil || len(r.KeyAsked) != 1 {
 		t.Fatal(o.keys, r.KeyAgain, r.KeyReturn, r.KeyAsked)
 	}
 	for range 3 {
@@ -190,7 +202,7 @@ func TestConfirmedKeyIsNotAskedAgain(t *testing.T) {
 	}
 	// Whether a linked object can be absent is another question.
 	o = confirmed(t, "missing-2", keyAbsent)
-	if r = o.until(t, state(CSVRefused)); r.KeyAgain || r.KeyReturn == nil || r.KeyReturn.Missing != 2 {
+	if r = o.until(t, state(CSVRefused)); r.KeyAgain || r.KeyReturn == nil || len(r.KeyReturn.Links) != 1 || r.KeyReturn.Links[0].Rows != 2 {
 		t.Fatal(r.KeyAgain, r.KeyReturn)
 	}
 	o = confirmed(t, "key-first", keyRepeats)
@@ -201,8 +213,9 @@ func TestConfirmedKeyIsNotAskedAgain(t *testing.T) {
 	rows["questionCount"] = 2
 	rows["questions"] = append(rows["questions"].([]any), second["rowOutcome"].(csvObject)["questions"].([]any)[0])
 	raw, _ := json.Marshal(first)
+	o.linked("via")
 	o.answersRowQuestions(raw, keyRepeats)
-	if r = o.until(t, state(CSVRefused)); r.KeyAgain || r.KeyReturn == nil || len(r.KeyReturn.Keys) != 0 || r.KeyReturn.Missing == 0 || !slices.Equal(r.KeyAsked, []string{keyAbsent, keyRepeats}) {
+	if r = o.until(t, state(CSVRefused)); r.KeyAgain || r.KeyReturn == nil || len(r.KeyReturn.Keys) != 0 || len(r.KeyReturn.Links) == 0 || len(r.KeyAsked) != 2 {
 		t.Fatal(r.KeyAgain, r.KeyReturn, r.KeyAsked)
 	}
 	// No row enters with that key: the practice would close, so the person decides.
@@ -282,7 +295,7 @@ func TestKeyReturnAsksEachReasonOnce(t *testing.T) {
 	}
 	o.answer(t, o.confirmation())
 	r = o.until(t, state(CSVRefused))
-	if r.KeyReturn == nil || r.KeyReturn.Missing != 2 || len(o.keys) != 2 || !slices.Equal(r.KeyAsked, []string{keyAbsent, keyRepeats}) {
+	if r.KeyReturn == nil || len(r.KeyReturn.Links) != 1 || r.KeyReturn.Links[0].Rows != 2 || len(o.keys) != 2 || len(r.KeyAsked) != 2 {
 		t.Fatal(r.KeyReturn, r.KeyAsked, len(o.keys))
 	}
 	o.answer(t, o.confirmation())
@@ -336,7 +349,7 @@ func TestKeyReturnOffersTheOtherPlans(t *testing.T) {
 	o := newKeyOwner(t)
 	o.answers(t, "missing-1", keyAbsent)
 	r := o.until(t, state(CSVRefused))
-	if r.KeyReturn == nil || r.KeyReturn.Missing != 1 || r.KeyOffer == nil {
+	if r.KeyReturn == nil || len(r.KeyReturn.Links) != 1 || r.KeyReturn.Links[0].Rows != 1 || r.KeyOffer == nil {
 		t.Fatal(r.KeyReturn, r.KeyOffer)
 	}
 	// The person says that the object can be absent. The plan is cited.
@@ -363,11 +376,14 @@ func TestKeyReturnOffersTheOtherPlans(t *testing.T) {
 		}
 		return CSVReading{Nodes: json.RawMessage("[" + strings.Join(list, ",") + "]")}
 	}
-	if p := nodes(`["a"]`, `[]`).optionalNode(); p == nil || strings.Count(string(p.Nodes), `"optionalKey":true`) != 1 {
+	about := func(key string) []orchestration.LinkCount {
+		return []orchestration.LinkCount{{Key: []string{key}, Rows: 1}}
+	}
+	if p := nodes(`["a"]`, `["b"]`, `[]`).optionalLinks(about("a")); p == nil || strings.Count(string(p.Nodes), `"optionalKey":true`) != 1 {
 		t.Fatal(p)
 	}
-	for _, many := range []CSVReading{nodes(`["a"]`, `["b"]`), nodes(`[]`), {}} {
-		if many.optionalNode() != nil {
+	for _, many := range []CSVReading{nodes(`["a"]`, `["a","b"]`), nodes(`[]`), {}} {
+		if many.optionalLinks(about("a")) != nil {
 			t.Fatal("the owner did not say which object")
 		}
 	}

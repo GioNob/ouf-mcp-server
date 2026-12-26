@@ -1,7 +1,9 @@
 package analysis
 
 import (
+	"context"
 	"errors"
+	"net"
 	"slices"
 	"testing"
 	"time"
@@ -14,12 +16,12 @@ import (
 func (r *keyRun) resume() (*CSVCommand, error) {
 	r.t.Helper()
 	ctx := r.ctx()
-	cmd, err := r.c.ResumeCSVPlan(ctx, r.i, "sum", r.draft)
-	if err != nil || cmd == nil {
-		return nil, err
+	cmd := r.c.ResumeCSVPlan(r.draft)
+	if cmd == nil {
+		return nil, nil
 	}
 	r.restart()
-	_, err = r.c.CSVStep(ctx, r.i, r.draft.Start, cmd)
+	_, err := r.c.CSVStep(ctx, r.i, r.draft.Start, cmd)
 	return cmd, err
 }
 
@@ -115,6 +117,52 @@ func TestKeyPlanIsResumedOnce(t *testing.T) {
 	}
 }
 
+// The process stops, or a service is down, while the plan is proposed. Nothing
+// is in memory any more: the draft gives the same command again.
+func TestKeyPlanSurvivesAnInterruption(t *testing.T) {
+	r := newKeyRun(t, 4, map[string][][]string{keyIntent: {{keyCode}}})
+	sent := r.propose(r.reading(3))
+	r.search()
+	if r.c.ResumeCSVPlan(r.draft) == nil {
+		t.Fatal("not resumed")
+	}
+	r.restart() // Stopped before the first step.
+	r.interrupt = true
+	if cmd, err := r.resume(); cmd == nil || !errors.Is(err, errLiveCrash) {
+		t.Fatal("not interrupted", err)
+	}
+	r.interrupt = false
+	r.restart()
+	cmd, err := r.resume()
+	if r.proposed(cmd, err); cmd.CommandKey != sent.CommandKey {
+		t.Fatal("another command")
+	}
+	if p := r.draft.RowClass.Pipeline; p.Plan != nil || r.c.ResumeCSVPlan(r.draft) != nil {
+		t.Fatal("still waiting after its journal")
+	}
+}
+
+// Only an answer that cannot change takes the plan away.
+func TestKeyPlanWaitsForAPassingFault(t *testing.T) {
+	r := newKeyRun(t, 4, map[string][][]string{keyIntent: {{keyCode}}})
+	r.propose(r.reading(3))
+	r.search()
+	key := r.draft.RowClass.Pipeline.Plan.Command.CommandKey
+	closed, cancel := context.WithCancel(r.ctx())
+	cancel()
+	for _, c := range []struct {
+		ctx context.Context
+		err error
+	}{{closed, ErrConflict}, {r.ctx(), context.DeadlineExceeded}, {r.ctx(), ErrCSVKeySearch}, {r.ctx(), &net.OpError{Op: "dial", Err: errors.New("refused")}}} {
+		if r.c.settleCSVPlan(c.ctx, Scope{}, "sum", r.draft, key, CSVRevision{}, c.err); r.draft.RowClass.Pipeline.Plan == nil {
+			t.Fatal("the plan is lost", c.err)
+		}
+	}
+	if r.c.settleCSVPlan(r.ctx(), Scope{}, "sum", r.draft, key, CSVRevision{}, ErrInvalid); r.draft.RowClass.Pipeline.Plan != nil {
+		t.Fatal("told without an end")
+	}
+}
+
 // The search is an addition: a refusal that no wait can change gives the plan
 // back instead of closing the draft.
 func TestKeySearchNeverBlocksThePlan(t *testing.T) {
@@ -202,8 +250,8 @@ func TestKeyIsSearchedAfterARefusal(t *testing.T) {
 	r := newKeyRun(t, 4, map[string][][]string{})
 	r.paths[keyIntent] = [][]string{{keyCode}}
 	reading := r.reading(0)
-	r.rev = &CSVRevision{State: CSVRefused, Revision: 1, OwnerVersion: 2, CommandKey: uuid.NewString(), Reading: &reading, Reasons: []string{keyRepeats}, KeyAsked: []string{keyRepeats},
-		KeyReturn: &orchestration.KeyReturn{Keys: []orchestration.KeyCount{{Key: r.items[0].Name, Better: r.items[3].Name, Rows: 4, BetterRows: 4, Entered: 1}}}}
+	r.rev = &CSVRevision{State: CSVRefused, Revision: 1, OwnerVersion: 2, CommandKey: uuid.NewString(), Reading: &reading, Reasons: []string{keyRepeats}, KeyAsked: []string{"before"},
+		KeyReturn: &orchestration.KeyReturn{Keys: []orchestration.KeyCount{{Key: r.items[0].Name, Better: r.items[3].Name, Rows: 4, BetterRows: 4, Entered: 1, Groups: []int{0}}}}}
 	r.rev.KeyBinding = r.rev.returnBinding()
 	r.draft.CSVState = r.rev.State
 	r.propose(r.reading(3))
@@ -211,6 +259,25 @@ func TestKeyIsSearchedAfterARefusal(t *testing.T) {
 	if !slices.Equal(r.asked, []string{keyIntent}) {
 		t.Fatal(r.asked)
 	}
+	r.proposed(r.resume())
+}
+
+// The person changed the key and kept the linked object. The command key says
+// so, on the draft of that moment: the search does not ask again.
+func TestAnsweredQuestionsStayAnsweredAfterTheSearch(t *testing.T) {
+	r := newKeyRun(t, 4, map[string][][]string{keyIntent: {{keyCode}}})
+	reading := r.reading(0)
+	r.rev = &CSVRevision{State: CSVRefused, Revision: 1, OwnerVersion: 2, CommandKey: uuid.NewString(), Reading: &reading, Reasons: []string{keyRepeats},
+		KeyReturn: &orchestration.KeyReturn{Keys: []orchestration.KeyCount{{Key: r.items[0].Name, Better: r.items[3].Name, Rows: 4, BetterRows: 4, Entered: 1, Groups: []int{0}}}, Links: []orchestration.LinkCount{{Key: []string{r.items[1].Name}, Rows: 1}}}}
+	r.rev.KeyBinding = r.rev.returnBinding()
+	r.draft.CSVState = r.rev.State
+	cmd := &CSVCommand{Action: "PROPOSE", AnalysisID: r.draft.AnalysisID, ExpectedRevision: r.draft.Revision, Reading: r.reading(3)}
+	cmd.CommandKey = r.rev.KeyChoice(cmd.AnalysisID, cmd.ExpectedRevision, "KEYS")
+	if _, err := r.c.CSVStep(r.ctx(), r.i, r.draft.Start, cmd); !errors.Is(err, ErrCSVKeySearch) {
+		t.Fatal("the key is not searched", err)
+	}
+	r.restart()
+	r.search()
 	r.proposed(r.resume())
 }
 

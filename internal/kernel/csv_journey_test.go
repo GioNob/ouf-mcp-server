@@ -111,6 +111,7 @@ func (s journeyStore) SaveCSVTerms(_ context.Context, _ analysis.Scope, _ string
 	if old := s.draft.Terms; d.Revision != s.draft.Revision || old != nil && j.Serial != old.Serial+1 {
 		return analysis.ErrConflict
 	}
+	s.draft.TakeCSVPlan(j)
 	if j.Installs(s.draft.Terms) {
 		if err := j.Install(&s.draft, s.items); err != nil {
 			return err
