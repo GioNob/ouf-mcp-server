@@ -415,7 +415,7 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			if !ok || err != nil || count < 0 || owner["unit"] != "LINKS" {
 				next = ManualBlock("OWNER_RESULT_INVALID", "Non posso verificare il numero di collegamenti.", "OPERATOR")
 			} else {
-				msg := "In «I tuoi dati pubblicati» trovi le righe e gli elementi collegati che puoi vedere. "
+				msg := csvLinksPlace
 				switch count {
 				case 0:
 					msg += "Non ci sono collegamenti pubblici." + csvLinksAdvice
@@ -434,14 +434,14 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			if count == "1" {
 				noun = " elemento."
 			}
-			msg := "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere " + count + noun
+			msg := "I dati appena caricati sono consultabili. " + csvReadable + count + noun
 			if held := CSVHeldTold(owner); held > 0 {
 				// The count is what this person can read, not all the data.
 				objects := "oggetti"
 				if count == "1" {
 					objects = "oggetto"
 				}
-				msg = fmt.Sprintf("Con le tue autorizzazioni puoi leggere %s %s", count, objects) + heldReceipt(held) + csvReloadAdvice
+				msg = csvReadable + count + " " + objects + heldReceipt(held) + csvReloadAdvice
 			}
 			next = apiDone("READ_VERIFIED", msg, "SUCCEEDED")
 		}

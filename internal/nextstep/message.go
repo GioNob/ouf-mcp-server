@@ -202,3 +202,88 @@ func sentences(text string) []string {
 	}
 	return append(out, string(r[start:]))
 }
+
+// piece is a part of a message about published data. Its forms go from the
+// longest to the shortest. Those after full say less: they are used only when
+// the piece would leave the message. The lowest rank is the most important.
+type piece struct {
+	rank  int
+	forms []string
+	full  int // Zero: every form says all.
+}
+
+// The order of what a person needs: where to go, what to do, the numbers and
+// then the explanations.
+const (
+	rankPage     = iota // The page that manages the data.
+	rankPublic          // The public address of the file.
+	rankDo              // What the person must do, or must not do.
+	rankRows            // Where the rows of the file went.
+	rankInternet        // What is on the internet and what is not.
+	rankCells           // The values left empty or in doubt.
+	rankIntro           // What happened, in general.
+	rankColumns         // How many columns are public.
+	rankMore            // Everything else.
+	rankLeast
+)
+
+func says(rank int, forms ...string) piece { return piece{rank: rank, forms: forms} }
+
+// compose is the only rule for these messages. The pieces are in reading order:
+//  1. everything is told, in its shortest form. While it does not fit, the
+//     least important piece leaves;
+//  2. what is left grows again, one form at a time, the most important first.
+//
+// An address is always whole. The second result tells which pieces are there.
+func compose(limit int, pieces ...piece) (string, []bool) {
+	at, order := make([]int, len(pieces)), make([]int, len(pieces))
+	for n, p := range pieces {
+		order[n], at[n] = n, len(p.forms)-1
+		if p.full > 0 {
+			at[n] = p.full - 1
+		}
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return pieces[a].rank - pieces[b].rank })
+	join := func() string {
+		var parts []messagePart
+		for n, p := range pieces {
+			if at[n] >= 0 && at[n] < len(p.forms) {
+				parts = append(parts, need(p.forms[at[n]]))
+			}
+		}
+		return joinParts(parts)
+	}
+	for _, n := range slices.Backward(order) {
+		for runes(join()) > limit && at[n] < len(pieces[n].forms) {
+			at[n]++
+		}
+	}
+	for grown := true; grown; {
+		grown = false
+		for _, n := range order {
+			if at[n] < 1 {
+				continue
+			}
+			if at[n]--; runes(join()) > limit {
+				at[n]++
+			} else {
+				grown = true
+			}
+		}
+	}
+	shown := make([]bool, len(pieces))
+	for n, p := range pieces {
+		shown[n] = at[n] >= 0 && at[n] < len(p.forms)
+	}
+	return join(), shown
+}
+
+// pageForms leads to an address with one of these invitations, or with fewer
+// words when there is no room.
+func pageForms(link string, invitations ...string) piece {
+	p := piece{rank: rankPage}
+	for _, words := range append(invitations, "Gestione: ", "") {
+		p.forms = append(p.forms, words+link)
+	}
+	return p
+}

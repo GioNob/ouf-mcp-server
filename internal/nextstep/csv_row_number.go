@@ -9,7 +9,7 @@ import (
 
 // csvNumbered closes the account of a list without a code. The numbers belong
 // to OUF: no message names one.
-const csvNumbered = " L’elenco non ha un codice, le righe le numera ouf."
+const csvNumbered = "L’elenco non ha un codice, le righe le numera ouf."
 
 // csvCanNumber tells the person about the third answer to a question on the key.
 const csvCanNumber = "Se nessuna è un codice della fonte, ouf può numerare le righe."

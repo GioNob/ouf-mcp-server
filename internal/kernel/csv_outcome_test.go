@@ -109,10 +109,19 @@ func TestCSVOutcomeReachesTheChat(t *testing.T) {
 						if next["action"] != "DONE" || utf8.RuneCountInString(msg) > 400 || !strings.HasSuffix(msg, " Puoi vedere i dati qui: "+link) {
 							t.Fatal(next)
 						}
-						// This owner has no open data. The counts come first when space is short.
+						// This owner has no open data. When space is short the words
+						// become fewer, and everything is still told.
 						off := " La pubblicazione su internet non è attiva in questa installazione."
-						if strings.Contains(msg, off) == (name == "all") {
+						if !strings.Contains(msg, off) {
 							t.Fatal(msg)
+						}
+						if name == "all" {
+							for _, part := range []string{map[bool]string{true: "Non ci sono collegamenti pubblici.", false: "uoi leggere 300 elementi."}[links], "Le colonne pubbliche sono 2.", "Righe escluse: 3.", "illeggibili", "12"} {
+								if !strings.Contains(msg, part) {
+									t.Fatal("missing", part, msg)
+								}
+							}
+							continue
 						}
 						msg = strings.Replace(msg, off, "", 1)
 						if msg = strings.TrimSuffix(msg, " Puoi vedere i dati qui: "+link); !links && msg != loaded+tc.want {

@@ -15,11 +15,9 @@ func TestCSVOutcomeMessages(t *testing.T) {
 
 	few := &analysis.CSVOutcome{Unreadable: 7, Columns: []analysis.CSVUnreadable{{Name: "data", Cells: 5}, {Name: strings.Repeat("è", 90), Cells: 2}}}
 	named := " Celle illeggibili lasciate vuote: 7 («data» 5, «" + strings.Repeat("è", 20) + "…" + strings.Repeat("è", 19) + "» 2)."
-	for size, want := range map[int]string{0: named, 200: named, 300: " Celle illeggibili lasciate vuote: 7."} {
-		next := apiDone("READ_VERIFIED", "Dati.", "SUCCEEDED")
-		AddCSVOutcome(next, few, strings.Repeat("l", size))
-		if next["userMessage"] != "Dati."+want {
-			t.Error(size, next["userMessage"])
+	for size, want := range map[int]string{0: named, 200: named, 325: " Celle illeggibili lasciate vuote: 7."} {
+		if msg, _ := compose(messageMax-size, append([]piece{says(rankIntro, "Dati.")}, csvOutcomePieces(few)...)...); msg != "Dati."+want {
+			t.Error(size, msg)
 		}
 	}
 
@@ -32,7 +30,7 @@ func TestCSVOutcomeMessages(t *testing.T) {
 			"Dati. Valori dubbi al caricamento: 3.":      {Pending: 3},
 		} {
 			next := apiDone("READ_VERIFIED", base, "SUCCEEDED")
-			AddCSVOutcome(next, o, "")
+			AddCSVSummary(next, "", analysis.CSVSummary{Outcome: o})
 			if next["userMessage"] != want {
 				t.Error(next["userMessage"], want)
 			}
@@ -186,7 +184,7 @@ func TestDisplayZone(t *testing.T) {
 	r := analysis.CSVRevision{State: "APPROVED", Confirmed: v.ClosedByOther}
 	for zone, want := range map[string][2]string{"": {"Il 26/12 ", "alle 00:30 del 26/12."}, "Europe/Rome": {"Il 26/12 ", "alle 00:30 del 26/12."}, "America/New_York": {"Il 25/12 ", "alle 18:30 del 25/12."}} {
 		t.Setenv("OUF_DISPLAY_TIME_ZONE", zone)
-		if closed, confirmed := csvVisibilityAdvice(v), csvConfirmed(r); !strings.HasPrefix(closed, want[0]) || !strings.Contains(confirmed, want[1]) || strings.Contains(confirmed, "italiana") {
+		if closed, confirmed := csvClosurePiece(v.ClosedByOther).forms[0], csvConfirmed(r); !strings.HasPrefix(closed, want[0]) || !strings.Contains(confirmed, want[1]) || strings.Contains(confirmed, "italiana") {
 			t.Error(zone, closed, confirmed)
 		}
 	}
@@ -247,7 +245,7 @@ func TestCSVOpenDataNotActive(t *testing.T) {
 		next := apiDone("READ_VERIFIED", loaded, "SUCCEEDED")
 		AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: tc.v, Outcome: tc.outcome})
 		msg := next["userMessage"].(string)
-		if strings.Contains(msg, said) != tc.told || !strings.Contains(msg, tc.also) || !strings.HasSuffix(msg, link) || runes(msg) > csvMessageMax {
+		if strings.Contains(msg, said) != tc.told || !strings.Contains(msg, tc.also) || !strings.HasSuffix(msg, link) || runes(msg) > messageMax {
 			t.Error(name, runes(msg), msg)
 		}
 	}
@@ -267,7 +265,7 @@ func TestCSVRowsWinWhenTheMessageIsFull(t *testing.T) {
 	next := apiDone("READ_VERIFIED", "Con le tue autorizzazioni puoi leggere 81 oggetti; 4 righe sono in attesa di correzione. Non ricaricare il file corretto: i dati comparirebbero due volte.", "SUCCEEDED")
 	AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{PublicColumns: &five, VisibilityURL: link, OpenDataOff: true}, Outcome: &analysis.CSVOutcome{Entered: 81, Held: 4, Copies: 1}})
 	msg := next["userMessage"].(string)
-	if !strings.Contains(msg, "1 copia identica di una riga caricata") || !strings.HasSuffix(msg, link) || runes(msg) > csvMessageMax {
+	if !strings.Contains(msg, "1 copia identica di una riga caricata") || !strings.HasSuffix(msg, link) || runes(msg) > messageMax {
 		t.Fatal(runes(msg), msg)
 	}
 }
@@ -287,7 +285,7 @@ func TestCSVRowsAreTold(t *testing.T) {
 		next := apiDone("READ_VERIFIED", "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere 81 elementi.", "SUCCEEDED")
 		AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{PublicColumns: &five, VisibilityURL: link, OpenDataOff: true}, Outcome: &o})
 		msg := next["userMessage"].(string)
-		if !strings.Contains(msg, want) || !strings.Contains(msg, "non è attiva in questa installazione") || !strings.HasSuffix(msg, link) || runes(msg) > csvMessageMax {
+		if !strings.Contains(msg, want) || !strings.Contains(msg, "non è attiva in questa installazione") || !strings.HasSuffix(msg, link) || runes(msg) > messageMax {
 			t.Error(runes(msg), msg)
 		}
 	}

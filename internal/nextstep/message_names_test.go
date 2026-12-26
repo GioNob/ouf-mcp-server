@@ -59,7 +59,8 @@ func TestShortenedNamesStayDifferent(t *testing.T) {
 		for _, field := range at(pattern, 3) {
 			o.Columns = append(o.Columns, analysis.CSVUnreadable{Name: field, Cells: 1})
 		}
-		differ("outcome, "+name, csvOutcomeMessage(o, messageMax), 3)
+		told, _ := compose(messageMax, csvOutcomePieces(o)...)
+		differ("outcome, "+name, told, 3)
 	}
 }
 

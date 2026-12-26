@@ -1,6 +1,7 @@
 package nextstep
 
 import (
+	"slices"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -52,7 +53,7 @@ func (e Engine) CSVMissingNext(input Object, m analysis.CSVMissing, next Object)
 		return next
 	}
 	const saved, ask = "Il caricamento è salvato e non serve ricaricare il file.", "Puoi chiedermi di riprovare quando vuoi."
-	parts := []messagePart{need("I dati stanno cambiando. Attendo e riprovo da solo.")}
+	parts := []piece{says(rankDo, "I dati stanno cambiando. Attendo e riprovo da solo.")}
 	switch loading := m.Step == analysis.CSVMissingLoading; {
 	case retryExhausted(e.RetryAttempt, csvMissingWindow):
 		if loading {
@@ -67,30 +68,30 @@ func (e Engine) CSVMissingNext(input Object, m analysis.CSVMissing, next Object)
 			options = append(options, manualOption{tool: "urban.object.search", args: input, reason: code, message: "Riprova la lettura degli stessi dati."})
 		}
 		next = Block(code, "", ask, options...)
-		parts = []messagePart{need("Da circa un’ora non riesco a leggere questi dati."), extra(saved), need(ask)}
+		parts = []piece{says(rankDo, "Da circa un’ora non riesco a leggere questi dati."), says(rankMore, saved), says(rankDo, ask)}
 	case !loading && e.RetryAttempt >= csvChangingAttempts:
-		parts = []messagePart{need("Adesso non riesco a leggere questi dati. Riprovo da solo."), extra(saved), need(ask)}
+		parts = []piece{says(rankDo, "Adesso non riesco a leggere questi dati. Riprovo da solo."), says(rankMore, saved), says(rankDo, ask)}
 	}
-	parts = append(parts, need(csvPublicColumns(m.Summary.PublicColumns)))
+	parts = append(parts, says(rankColumns, csvPublicColumns(m.Summary.PublicColumns)))
 	if publishedDataLink(practice, m.Summary.VisibilityURL) {
-		parts = append(parts, need(csvVisibilityAdvice(m.Summary.CSVVisibility)))
+		parts = append(parts, csvClosurePiece(m.Summary.ClosedByOther), csvVisibilityPage(m.Summary.CSVVisibility))
 	}
-	next["userMessage"] = fitMessage(messageMax, parts...)
+	next["userMessage"], _ = compose(messageMax, parts...)
 	return next
 }
 
 // csvReserved ends a search on a finished load without public columns. No wait
 // changes it: only the page of the published data, or a permission, does.
 func csvReserved(practice string, s analysis.CSVSummary) Object {
-	const begin, wait = "Il caricamento è terminato.", "Attendere non serve."
-	const msg = "Nessuna colonna è pubblica, quindi con i tuoi permessi attuali non posso leggere né i dati né il conteggio."
-	end := "Chi amministra i permessi può autorizzarti nella THS."
+	end := []piece{says(rankPublic, "Chi amministra i permessi può autorizzarti nella THS.")}
 	if publishedDataLink(practice, s.VisibilityURL) {
-		end = csvVisibilityAdvice(s.CSVVisibility)
+		end = []piece{csvClosurePiece(s.ClosedByOther), csvVisibilityPage(s.CSVVisibility)}
 	}
 	next := PermissionDenied("la lettura dei dati riservati", "CSV_DATA_RESERVED")
-	counts := csvOutcomeMessage(s.Outcome, messageMax-runes(begin+msg+wait+end)-3)
-	next["userMessage"] = fitMessage(messageMax, need(begin), extra(counts), need(msg), extra(wait), need(end))
+	next["userMessage"], _ = compose(messageMax, slices.Concat(
+		[]piece{says(rankMore, "Il caricamento è terminato.")}, csvOutcomePieces(s.Outcome),
+		[]piece{says(rankDo, "Nessuna colonna è pubblica, quindi con i tuoi permessi attuali non posso leggere né i dati né il conteggio.", "Nessuna colonna è pubblica: non posso leggere i dati."),
+			says(rankLeast, "Attendere non serve.")}, end)...)
 	next["alternatives"].([]Object)[0]["userMessage"] = "Se amministri i permessi, verifica quale permesso consente di leggere i dati riservati."
 	next["alternatives"].([]Object)[1]["userMessage"] = "Se amministri i permessi, leggi ruoli e assegnazioni per preparare la modifica con authorization.permissions.propose. La conferma resta nella THS."
 	return next

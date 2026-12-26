@@ -119,7 +119,7 @@ func TestCSVOpenDataKeepsTheAddressWithLongHosts(t *testing.T) {
 	data := &analysis.CSVOpenData{Status: "ACTIVE", URL: file, ReviewURL: page, Rows: 90, ExcludedByPerson: &one, ExcludedByRule: &zero, ToDecide: &zero}
 	AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{OpenData: data}, Outcome: &analysis.CSVOutcome{Entered: 91, Held: 3, Copies: 1, NotRecords: 1}})
 	msg := next["userMessage"].(string)
-	if !strings.Contains(msg, ": "+file+". Fuori: 1 per scelta.") || !strings.HasSuffix(msg, page) || runes(msg) > csvMessageMax {
+	if !strings.Contains(msg, ": "+file+". Fuori: 1 per scelta.") || !strings.HasSuffix(msg, page) || runes(msg) > messageMax {
 		t.Fatal(runes(msg), msg)
 	}
 }
@@ -134,15 +134,15 @@ func TestCSVOpenDataAfterHeldRows(t *testing.T) {
 		entered, held, rule int64
 		want                string
 	}{
-		{91, 3, 3, "con 90 righe: " + file + ". Resta fuori 1 riga per scelta di una persona."},
-		{92, 3, 4, "con 90 righe: " + file + ". Fuori: 1 per scelta, 1 per regola."},
-		{95, 3, 3, "con 90 righe: " + file + ". Fuori: 1 per scelta, 3 per regola."},
+		{91, 3, 3, "90 righe: " + file + ". Fuori: 1 per scelta. "},
+		{92, 3, 4, "90 righe: " + file + ". Fuori: 1 per scelta, 1 per regola."},
+		{95, 3, 3, "90 righe: " + file + ". Fuori: 1 per scelta, 3 per regola."},
 	} {
 		next := apiDone("READ_VERIFIED", "Con le tue autorizzazioni puoi leggere 91 oggetti; 3 righe sono in attesa di correzione. Non ricaricare il file corretto: i dati comparirebbero due volte.", "SUCCEEDED")
 		data := &analysis.CSVOpenData{Status: "ACTIVE", URL: file, ReviewURL: page, Rows: 90, ExcludedByPerson: n(1), ExcludedByRule: n(tc.rule), ToDecide: n(0)}
 		AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{OpenData: data}, Outcome: &analysis.CSVOutcome{Entered: tc.entered, Held: tc.held, Copies: 1, NotRecords: 1}})
 		msg := next["userMessage"].(string)
-		if !strings.Contains(msg, tc.want) || !strings.HasSuffix(msg, page) || runes(msg) > csvMessageMax || *data.ExcludedByRule != tc.rule {
+		if !strings.Contains(msg, tc.want) || !strings.HasSuffix(msg, page) || runes(msg) > messageMax || *data.ExcludedByRule != tc.rule {
 			t.Error(runes(msg), msg)
 		}
 	}
@@ -212,7 +212,7 @@ func TestCSVSummaryFit(t *testing.T) {
 		next := apiDone("READ_VERIFIED", "Il caricamento è concluso e i dati sono pubblicati.", "SUCCEEDED")
 		AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{OpenData: d}, Outcome: o})
 		msg := next["userMessage"].(string)
-		if !strings.Contains(msg, d.URL) || !strings.Contains(msg, page) || runes(msg) > 400 || o != nil && (!strings.Contains(msg, "4 ferme, 1 copia") || !strings.Contains(msg, "2 per regola")) {
+		if !strings.Contains(msg, d.URL) || !strings.Contains(msg, page) || runes(msg) > 400 || o != nil && (!strings.Contains(msg, "4 ferme, 1 copia") || !strings.Contains(msg, "2 per le regole")) {
 			t.Error(status, msg)
 		}
 	}
@@ -277,9 +277,10 @@ func TestCSVSummaryWithoutLoadRows(t *testing.T) {
 	const id = "11111111-1111-4111-8111-111111111111"
 	const page = "https://review.invalid/trusted-human/published-data/?practice=" + id
 	a, b, c := int64(1), int64(6), int64(3)
-	d := &analysis.CSVOpenData{Status: "ACTIVE", ReviewURL: page, URL: "https://public.invalid/" + strings.Repeat("x", 130), Rows: 75, ExcludedByPerson: &a, ExcludedByRule: &b, ToDecide: &c}
+	d := &analysis.CSVOpenData{Status: "ACTIVE", ReviewURL: page, URL: "https://public.invalid/" + strings.Repeat("x", 184), Rows: 999_999_993, ExcludedByPerson: &a, ExcludedByRule: &b, ToDecide: &c}
 	next := apiDone("READ_VERIFIED", "Il caricamento è concluso e i dati sono pubblicati.", "SUCCEEDED")
-	AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{OpenData: d}, Outcome: &analysis.CSVOutcome{Entered: 81, Held: 4, Copies: 1}})
+	const many = 999_999_999
+	AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{OpenData: d}, Outcome: &analysis.CSVOutcome{Entered: many, Held: 4, Copies: many, NotRecords: many, Excluded: many}})
 	msg := next["userMessage"].(string)
 	if strings.Contains(msg, "4 ferme") || !strings.Contains(msg, "6 per regola") || !strings.Contains(msg, d.URL) || !strings.HasSuffix(msg, page) || runes(msg) > 400 {
 		t.Fatal(msg)

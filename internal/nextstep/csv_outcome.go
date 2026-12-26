@@ -2,10 +2,12 @@ package nextstep
 
 import (
 	"fmt"
+	"log/slog"
 	"maps"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -92,95 +94,99 @@ func countedRows(n int64, one, many string) string {
 }
 
 func csvAllHeld(practice, link string) Object {
-	const msg = "Nessuna riga può entrare, quindi non è stato pubblicato nulla. Guarda il motivo di ogni riga, correggi il file alla fonte e caricalo di nuovo."
-	detail := " I motivi sono qui: " + link
-	if !analysis.CSVReasonsLink(practice, link) || runes(msg+detail) > csvMessageMax {
-		detail = " Trovi i motivi nella pagina di approvazione della pratica."
+	page := says(rankPage, "Trovi i motivi nella pagina di approvazione della pratica.")
+	if analysis.CSVReasonsLink(practice, link) {
+		full := pageForms(link, "I motivi sono qui: ")
+		page = piece{rankPage, append(full.forms, page.forms...), len(full.forms)}
 	}
-	return ManualBlock(analysis.CSVAllRowsQuarantined, msg+detail, "HUMAN_THS")
+	msg, _ := compose(messageMax, says(rankDo, "Nessuna riga può entrare, quindi non è stato pubblicato nulla. Guarda il motivo di ogni riga, correggi il file alla fonte e caricalo di nuovo.",
+		"Non è stato pubblicato nulla: correggi il file alla fonte e caricalo di nuovo."), page)
+	return ManualBlock(analysis.CSVAllRowsQuarantined, msg, "HUMAN_THS")
 }
 
-const csvLinksAdvice = " Puoi cambiare quali collegamenti restano riservati in «I tuoi dati pubblicati»."
-
+// The sentences of the other messages that change with the room, or that the
+// summary of the practice replaces.
 const (
-	csvReloadAdvice       = " Non ricaricare il file corretto: i dati comparirebbero due volte."
-	csvMessageMax         = messageMax
-	publishedDataSentence = " Puoi vedere i dati qui: "
+	csvLinksAdvice  = " Puoi cambiare quali collegamenti restano riservati in «I tuoi dati pubblicati»."
+	csvReloadAdvice = " Non ricaricare il file corretto: i dati comparirebbero due volte."
+	csvAskLater     = " Non ho ancora il riepilogo di internet. Per averlo, chiedimi più tardi di rileggere la pratica."
+	csvReadable     = "Con le tue autorizzazioni puoi leggere "
+	csvLinksPlace   = "In «I tuoi dati pubblicati» trovi le righe e gli elementi collegati che puoi vedere. "
+	publishedBrief  = "I dati sono pubblicati in ouf."
 )
 
-func csvRowsTold(o analysis.CSVOutcome) string {
-	parts := []string{}
-	for _, part := range []struct {
-		count     int64
-		one, many string
-	}{{o.Entered, "caricata", "caricate"}, {o.Held, "ferma", "ferme"},
-		{o.Copies, "copia identica di una riga caricata", "copie identiche di righe caricate"},
-		{o.NotRecords, "che non è un dato", "che non sono dati"}, {o.Excluded, "esclusa da una regola", "escluse da una regola"}} {
-		if part.count == 1 {
-			parts = append(parts, "1 "+part.one)
-		} else if part.count > 1 {
-			parts = append(parts, fmt.Sprintf("%d %s", part.count, part.many))
-		}
-	}
-	return " Righe del file: " + strings.Join(parts, ", ") + "."
-}
-
-// csvOutcomeMessage tells only what is missing from the published data. The
-// names of the columns are told when they fit in the space that is left.
-// The counts are those of the end of the load and never change: the doubts that
+// csvOutcomePieces tells only what is missing from the published data. The
+// counts are those of the end of the load and never change: the doubts that
 // are still open are told by source.values.doubts.read.
-func csvOutcomeMessage(o *analysis.CSVOutcome, space int) string {
+func csvOutcomePieces(o *analysis.CSVOutcome) []piece {
 	if o == nil {
-		return ""
+		return nil
 	}
-	var msg strings.Builder
-	held, excluded := o.Held, o.Excluded
-	if o.Entered > 0 {
-		// The owner says where every row went: one sentence, nothing to guess.
-		msg.WriteString(csvRowsTold(*o))
-		held, excluded = 0, 0
-	}
-	left := "Righe escluse"
-	if held > 0 {
-		left = "Altre righe non caricate" // Not part of the ones above, and nobody said why.
-	}
-	for _, part := range []struct {
-		label string
-		count int64
-	}{{"Righe in quarantena", held}, {left, excluded}, {"Celle illeggibili lasciate vuote", o.Unreadable}, {"Valori dubbi al caricamento", o.Pending}} {
-		if part.count > 0 {
-			fmt.Fprintf(&msg, " %s: %d.", part.label, part.count)
-		}
-	}
-	counts := msg.String()
-	if o.Unreadable == 0 || len(o.Columns) == 0 {
-		return counts
-	}
-	names := make([]string, len(o.Columns))
-	for n, c := range o.Columns {
-		names[n] = c.Name
-	}
-	names = shortNames(names, names, 40)
-	for n, c := range o.Columns {
-		names[n] = fmt.Sprintf("«%s» %d", names[n], c.Cells)
-	}
-	told := fmt.Sprintf("Celle illeggibili lasciate vuote: %d", o.Unreadable)
-	if named := strings.Replace(counts, told, told+" ("+strings.Join(names, ", ")+")", 1); utf8.RuneCountInString(named) <= space {
-		return named
-	}
-	return counts
+	return []piece{csvRowsPiece(*o), csvCellsPiece(*o)}
 }
 
-// AddCSVOutcome completes the message on a finished load. The general advice
-// on links gives way to the counts, so that the link to the data still fits.
-func AddCSVOutcome(next Object, o *analysis.CSVOutcome, link string) {
-	message, ok := next["userMessage"].(string)
-	message = strings.Replace(message, csvLinksAdvice, "", 1)
-	told := csvOutcomeMessage(o, csvMessageMax-utf8.RuneCountInString(message+publishedDataSentence+link))
-	if !ok || told == "" || next["action"] != "DONE" {
-		return
+// csvRowsPiece tells where every row went. A count that is missing looks like
+// a lost row: the words become fewer, the counts never do.
+func csvRowsPiece(o analysis.CSVOutcome) piece {
+	if o.Entered == 0 {
+		// The owner did not say where every row went: there is nothing to guess.
+		var msg []string
+		left := "Righe escluse"
+		if o.Held > 0 {
+			msg = append(msg, fmt.Sprintf("Righe in quarantena: %d.", o.Held))
+			left = "Altre righe non caricate"
+		}
+		if o.Excluded > 0 {
+			msg = append(msg, fmt.Sprintf("%s: %d.", left, o.Excluded))
+		}
+		if len(msg) == 0 {
+			return piece{}
+		}
+		return says(rankRows, strings.Join(msg, " "))
 	}
-	next["userMessage"] = message + told
+	var long, short []string
+	for _, part := range []struct {
+		n                              int64
+		one, many, oneShort, manyShort string
+	}{{o.Entered, "caricata", "caricate", "caricata", "caricate"}, {o.Held, "ferma", "ferme", "ferma", "ferme"},
+		{o.Copies, "copia identica di una riga caricata", "copie identiche di righe caricate", "copia identica", "copie identiche"},
+		{o.NotRecords, "che non è un dato", "che non sono dati", "non è un dato", "non sono dati"},
+		{o.Excluded, "esclusa da una regola", "escluse da una regola", "esclusa", "escluse"}} {
+		if part.n > 0 {
+			long = append(long, countedRows(part.n, part.one, part.many))
+			short = append(short, countedRows(part.n, part.oneShort, part.manyShort))
+		}
+	}
+	return says(rankRows, "Righe del file: "+strings.Join(long, ", ")+".", "Righe: "+strings.Join(short, ", ")+".")
+}
+
+// csvCellsPiece names the columns of the values left empty when there is room.
+func csvCellsPiece(o analysis.CSVOutcome) piece {
+	var named, long, short []string
+	if o.Unreadable > 0 {
+		told := fmt.Sprintf("Celle illeggibili lasciate vuote: %d", o.Unreadable)
+		long, short = append(long, told+"."), append(short, countedRows(o.Unreadable, "cella illeggibile", "celle illeggibili")+".")
+		names := make([]string, len(o.Columns))
+		for n, c := range o.Columns {
+			names[n] = c.Name
+		}
+		names = shortNames(names, names, 40)
+		for n, c := range o.Columns {
+			names[n] = fmt.Sprintf("«%s» %d", names[n], c.Cells)
+		}
+		if len(names) > 0 {
+			told += " (" + strings.Join(names, ", ") + ")"
+		}
+		named = append(named, told+".")
+	}
+	if o.Pending > 0 {
+		told := fmt.Sprintf("Valori dubbi al caricamento: %d.", o.Pending)
+		named, long, short = append(named, told), append(long, told), append(short, countedRows(o.Pending, "valore dubbio", "valori dubbi")+".")
+	}
+	if len(long) == 0 {
+		return piece{}
+	}
+	return says(rankCells, strings.Join(named, " "), strings.Join(long, " "), strings.Join(short, " "))
 }
 
 // CSVPracticeNext replaces the step of the generic policy when the owner
@@ -197,22 +203,13 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 		wait := CSVSummaryExpired()
 		if publishedDataLink(practice, state.Link) {
 			// What is known is told now, with the page and the rows.
-			wait = apiDone("CSV_VISIBLE", publishedBrief+" Non ho ancora il riepilogo di internet. Per averlo, chiedimi più tardi di rileggere la pratica.", "SUCCEEDED")
+			wait = apiDone("CSV_VISIBLE", publishedBrief+csvAskLater, "SUCCEEDED")
 			v := state.Visibility
 			v.OpenData, v.OpenDataOff, v.VisibilityURL = nil, false, state.Link
 			AddCSVSummary(wait, practice, analysis.CSVSummary{CSVVisibility: v, Outcome: state.Outcome, Numbered: state.Numbered})
 		}
-		if e.summaryBudget() {
-			if poll := e.ownerPoll("TRANSIENT_OWNER_WAIT", "source.onboarding.read", input, obs, []string{"REVOKED", "SUPERSEDED", "WITHDRAWN"}); poll["action"] == "POLL" {
-				wait = poll
-				wait["userMessage"] = "I dati sono pubblicati in ouf. Aspetto il riepilogo internet e riprovo da solo."
-			}
-		}
-		if wait["action"] == "POLL" && publishedDataLink(practice, state.Link) {
-			msg := wait["userMessage"].(string) + " Gestione: " + state.Link
-			if runes(msg) <= csvMessageMax {
-				wait["userMessage"] = msg
-			}
+		if poll := e.practicePoll(input, obs, state, "I dati sono pubblicati in ouf. Aspetto il riepilogo internet e riprovo da solo."); poll != nil {
+			return poll
 		}
 		return wait
 	case state.Published:
@@ -265,21 +262,56 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 	return next
 }
 
+// CSVPlanWait repeats the read of a published practice when only our own copy
+// of its plan was not read, because the store did not answer. It returns nil
+// when nothing is to wait for: then what is known is told.
+func (e Engine) CSVPlanWait(input, obs Object, state analysis.CSVPracticeState) Object {
+	if !state.Published || state.AwaitSummary {
+		return nil
+	}
+	return e.practicePoll(input, obs, state, "I dati sono pubblicati in ouf. Completo il riepilogo e riprovo da solo.")
+}
+
+// practicePoll reads the practice again within the window of the summary.
+func (e Engine) practicePoll(input, obs Object, state analysis.CSVPracticeState, said string) Object {
+	if !e.summaryBudget() {
+		return nil
+	}
+	poll := e.ownerPoll("TRANSIENT_OWNER_WAIT", "source.onboarding.read", input, obs, []string{"REVOKED", "SUPERSEDED", "WITHDRAWN"})
+	if poll["action"] != "POLL" {
+		return nil
+	}
+	pieces := []piece{says(rankDo, said, "I dati sono in ouf. Riprovo da solo.")}
+	if practice, _ := obs["onboardingVersionId"].(string); publishedDataLink(practice, state.Link) {
+		pieces = append(pieces, pageForms(state.Link))
+	}
+	poll["userMessage"], _ = compose(messageMax, pieces...)
+	return poll
+}
+
 func AddDuplicatePage(next Object, link string) {
 	if link == "" {
 		return
 	}
-	msg := "Questo file è già pubblicato. Per cambiare che cosa è pubblico apri questa pagina: " + link
-	if runes(msg) <= csvMessageMax {
+	msg, shown := compose(messageMax, says(rankDo, "Questo file è già pubblicato."), pageForms(link, "Per cambiare che cosa è pubblico apri questa pagina: "))
+	if shown[1] {
 		next["userMessage"] = msg
 	}
 }
 
-func csvVisibilityAdvice(v analysis.CSVVisibility) string {
-	if !v.ClosedByOther.IsZero() {
-		return csvClosure(v.ClosedByOther) + " Per vedere quali o riaprirle: " + v.VisibilityURL
+func csvClosurePiece(at time.Time) piece {
+	if at.IsZero() {
+		return piece{}
 	}
-	return "Per cambiare che cosa è pubblico o ritirare il file, apri questa pagina: " + v.VisibilityURL
+	return says(rankDo, csvClosure(at), "Il "+display(at, displayDay)+" un collega ha chiuso delle colonne.")
+}
+
+// csvVisibilityPage leads to the page where the person changes what is public.
+func csvVisibilityPage(v analysis.CSVVisibility) piece {
+	if !v.ClosedByOther.IsZero() {
+		return pageForms(v.VisibilityURL, "Per vedere le colonne chiuse o riaprirle: ")
+	}
+	return pageForms(v.VisibilityURL, "Per cambiare che cosa è pubblico o ritirare il file, apri questa pagina: ", "Per cambiarli o ritirarli: ")
 }
 
 func csvClosure(at time.Time) string {
@@ -291,11 +323,11 @@ func csvPublicColumns(n *int) string {
 	case n == nil:
 		return ""
 	case *n == 0:
-		return " Nessuna colonna è pubblica."
+		return "Nessuna colonna è pubblica."
 	case *n == 1:
-		return " Una colonna è pubblica."
+		return "Una colonna è pubblica."
 	}
-	return fmt.Sprintf(" Le colonne pubbliche sono %d.", *n)
+	return fmt.Sprintf("Le colonne pubbliche sono %d.", *n)
 }
 
 // SummaryRetry travels inside the signed wait, even across a failed UDP search.
@@ -334,7 +366,7 @@ func (e Engine) readBudget(number int) bool {
 	return gate.Action() != orchestration.Stop
 }
 
-const csvLinkMissing = " Non ho ancora il link per gestirli. Per averlo, chiedimi più tardi di rileggere la pratica."
+const csvLinkMissing = "Non ho ancora il link per gestirli. Per averlo, chiedimi più tardi di rileggere la pratica."
 
 func CSVReadExpired() Object {
 	return ManualBlock(orchestration.AttemptBudgetCode, "Non ho potuto leggere lo stato della pubblicazione. Chiedimi di rileggere la pratica più tardi.", "OPERATOR")
@@ -363,245 +395,119 @@ func (e Engine) CSVLinkWait(tool string, args Object, s analysis.CSVSummary) Obj
 	return next
 }
 
-// csvRowsBrief is the same account in fewer words. Every row that was loaded or
-// left out stays in it: a count that is missing looks like a lost row.
-func csvRowsBrief(o *analysis.CSVOutcome) string {
-	if o == nil || o.Entered == 0 {
-		return csvOutcomeMessage(o, 0)
-	}
-	cells := ""
-	for _, part := range []string{countedRows(o.Unreadable, "cella illeggibile", "celle illeggibili"), countedRows(o.Pending, "valore dubbio", "valori dubbi")} {
-		if part != "" {
-			cells += " " + part + "."
-		}
-	}
-	return csvRowsOnly(o) + cells
-}
-
-// csvRowsOnly gives up the cells, which the page tells, and never a row.
-func csvRowsOnly(o *analysis.CSVOutcome) string {
-	if o == nil || o.Entered == 0 {
-		return csvOutcomeMessage(o, 0)
-	}
-	var parts []string
-	for _, part := range []struct {
-		n         int64
-		one, many string
-	}{{o.Entered, "caricata", "caricate"}, {o.Held, "ferma", "ferme"}, {o.Copies, "copia identica", "copie identiche"},
-		{o.NotRecords, "non è un dato", "non sono dati"}, {o.Excluded, "esclusa", "escluse"}} {
-		if told := countedRows(part.n, part.one, part.many); told != "" {
-			parts = append(parts, told)
-		}
-	}
-	return " Righe: " + strings.Join(parts, ", ") + "."
-}
-
-const publishedBrief = "I dati sono pubblicati in ouf."
-
-// csvFit chooses what gives way when the message is full. The page and the
-// rows of the file always come first. The number of the columns goes first,
-// then the advice that was already given, a longer invitation, the answer on
-// open data and the longer words for the rows.
-func csvFit(msg, end string, s analysis.CSVSummary) string {
-	short, off := end, ""
-	if s.ClosedByOther.IsZero() {
-		short = " Per cambiarli o ritirarli: " + s.VisibilityURL
-	}
-	if s.OpenDataOff {
-		off = openDataOff
-	}
-	brief := strings.Replace(msg, csvPublicColumns(s.PublicColumns), "", 1)
-	start := strings.Replace(brief, csvReloadAdvice, "", 1)
-	if rows := csvOutcomeMessage(s.Outcome, 0); rows != "" || off != "" {
-		for _, answer := range []string{off, ""} {
-			for _, option := range [][2]string{{msg, end}, {msg, short}, {brief, short}, {start, short}} {
-				room := csvMessageMax - runes(option[0]+answer+option[1])
-				if runes(rows) <= room {
-					return option[0] + answer + csvOutcomeMessage(s.Outcome, room) + option[1]
-				}
-			}
-		}
-	}
-	for _, rows := range []string{csvRowsBrief(s.Outcome), csvRowsOnly(s.Outcome), ""} {
-		for _, option := range []string{msg + rows + end, brief + rows + short, start + rows + short, publishedBrief + rows + short} {
-			if runes(option) <= csvMessageMax {
-				return option
-			}
-		}
-	}
-	if runes(short) <= csvMessageMax {
-		return strings.TrimSpace(short)
-	}
-	return ""
-}
-
-// Reserve space for the whole URL and the current count before adding detail.
+// AddCSVSummary completes the message on published data with all that is known
+// about them. See compose for what gives way when the message is full.
 func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 	msg, _ := next["userMessage"].(string)
+	done := next["action"] == "DONE"
+	d := s.OpenData
+	switch {
+	case d != nil && done && publishedDataLink(practice, d.ReviewURL):
+	case publishedDataLink(practice, s.VisibilityURL):
+		d = nil
+	default:
+		d, s.VisibilityURL = nil, ""
+	}
+	if !done || next["reasonCode"] != "READ_VERIFIED" && next["reasonCode"] != "CSV_VISIBLE" || !publishedDataLink(practice, s.Link) {
+		s.Link = ""
+	}
+	if !done {
+		s.Outcome = nil
+	}
+
+	// The intro holds sentences with a place of their own.
+	begin := csvIntro(msg, done, s)
 	if s.Numbered {
-		msg += csvNumbered
+		begin = append(begin, says(rankMore, csvNumbered))
 	}
-	msg += csvPublicColumns(s.PublicColumns)
-	next["userMessage"] = msg
-	msg = strings.Replace(msg, csvLinksAdvice, "", 1)
-	if o := s.Outcome; o != nil && o.Held > 0 && o.Entered > 0 {
-		// The rows of the file are told below, with the reason of each.
-		msg = strings.Replace(msg, heldReceipt(o.Held), ".", 1)
-		next["userMessage"] = msg
-	}
-	if d := s.OpenData; d != nil && next["action"] == "DONE" && publishedDataLink(practice, d.ReviewURL) {
-		if !s.ClosedByOther.IsZero() {
-			msg += " " + csvClosure(s.ClosedByOther)
+	begin = append(begin, says(rankColumns, csvPublicColumns(s.PublicColumns)))
+	rows, end, address := csvOutcomePieces(s.Outcome), []piece{}, ""
+	switch {
+	case d != nil:
+		begin = append(begin, csvClosurePiece(s.ClosedByOther))
+		msg, shown := compose(messageMax, slices.Concat(begin, rows, internetPieces(loadedRows(*d, s.Outcome), s.Offered))...)
+		if len(rows) > 0 && !shown[len(begin)] {
+			// Nobody has told the rows held at the load: they are among the others.
+			msg, _ = compose(messageMax, slices.Concat(begin, rows[1:], internetPieces(*d, s.Offered))...)
 		}
-		next["userMessage"] = internetFit(msg, *d, s)
-		return
+		next["userMessage"], address = msg, d.ReviewURL
+	case s.VisibilityURL != "":
+		end, address = []piece{csvClosurePiece(s.ClosedByOther), csvVisibilityPage(s.CSVVisibility)}, s.VisibilityURL
+	case s.Link != "":
+		end, address = []piece{pageForms(s.Link, "Puoi vedere i dati qui: ")}, s.Link
+	case s.Passing && done:
+		end = []piece{says(rankDo, csvLinkMissing, "Per il link, chiedimi più tardi di rileggere la pratica.")}
 	}
-	if publishedDataLink(practice, s.VisibilityURL) {
-		end := " " + csvVisibilityAdvice(s.CSVVisibility)
-		if next["action"] == "DONE" {
-			if told := csvFit(msg, end, s); told != "" {
-				next["userMessage"] = told
-				return
-			}
+	if d == nil {
+		if s.OpenDataOff && done && address != "" {
+			begin = append(begin, says(rankMore, openDataOff))
 		}
-		if space := csvMessageMax - runes(msg+end); space >= 0 {
-			next["userMessage"] = msg + end
-			return
-		}
-		// The address alone may still fit.
-		AddPublishedDataLink(next, practice, s.VisibilityURL)
-		return
+		next["userMessage"], _ = compose(messageMax, slices.Concat(begin, rows, end)...)
 	}
-	if s.OpenDataOff && next["action"] == "DONE" && publishedDataLink(practice, s.Link) &&
-		runes(msg+openDataOff+csvOutcomeMessage(s.Outcome, 0)+publishedDataSentence+s.Link) <= csvMessageMax {
-		next["userMessage"] = msg + openDataOff
-	}
-	if s.Numbered && publishedDataLink(practice, s.Link) {
-		// The rows and the page come before who numbers them.
-		if msg, _ := next["userMessage"].(string); runes(msg+csvOutcomeMessage(s.Outcome, 0)+publishedDataSentence+s.Link) > csvMessageMax {
-			next["userMessage"] = strings.Replace(msg, csvNumbered, "", 1)
-		}
-	}
-	if told := csvLinkFit(next, msg, practice, s); told != "" {
-		next["userMessage"] = told
-		return
-	}
-	AddCSVOutcome(next, s.Outcome, s.Link)
-	AddPublishedDataLink(next, practice, s.Link)
-	if msg, _ := next["userMessage"].(string); s.Passing && next["action"] == "DONE" {
-		if runes(msg+csvLinkMissing) > csvMessageMax {
-			msg = publishedBrief + csvRowsBrief(s.Outcome)
-		}
-		next["userMessage"] = msg + csvLinkMissing
+	if told, _ := next["userMessage"].(string); !strings.Contains(told, address) {
+		slog.Warn("CSV_PUBLISHED_LINK_LOST", "cause", "MESSAGE_TOO_LONG")
 	}
 }
 
-// csvLinkFit is for a page that is only a link. When the whole account and the
-// link do not fit, the words become fewer: the link and every count stay.
-func csvLinkFit(next Object, msg, practice string, s analysis.CSVSummary) string {
-	if s.Outcome == nil || next["action"] != "DONE" || !publishedDataLink(practice, s.Link) {
-		return ""
+// csvIntro divides the message that the summary completes. Before the end of
+// the work the message says what to do next, and nothing replaces it.
+func csvIntro(msg string, done bool, s analysis.CSVSummary) []piece {
+	if !done {
+		return []piece{says(rankPage, msg)}
 	}
-	whole, _ := next["userMessage"].(string)
-	end := publishedDataSentence + s.Link
-	if runes(whole+csvOutcomeMessage(s.Outcome, 0)+end) <= csvMessageMax {
-		return ""
-	}
-	brief := strings.Replace(msg, csvPublicColumns(s.PublicColumns), "", 1)
-	start := strings.Replace(brief, csvReloadAdvice, "", 1)
-	for _, rows := range []string{csvOutcomeMessage(s.Outcome, 0), csvRowsBrief(s.Outcome), csvRowsOnly(s.Outcome)} {
-		for _, intro := range []string{msg, brief, start, publishedBrief} {
-			if told := intro + rows + end; runes(told) <= csvMessageMax {
-				return told
-			}
+	var after []piece
+	if start, ok := strings.CutSuffix(msg, csvLinksAdvice); ok {
+		msg = start
+		if s.VisibilityURL == "" && s.OpenData == nil && s.Outcome == nil {
+			after = append(after, says(rankLeast, csvLinksAdvice))
 		}
 	}
-	return ""
+	for _, advice := range [][2]string{{csvReloadAdvice, "Non ricaricare il file corretto."}, {csvAskLater, "Per il riepilogo di internet, chiedimi più tardi di rileggere la pratica."}} {
+		if start, ok := strings.CutSuffix(msg, advice[0]); ok {
+			msg, after = start, append(after, says(rankDo, advice[0], advice[1]))
+		}
+	}
+	intro, brief := piece{rank: rankIntro}, []string{publishedBrief, "Dati in ouf."}
+	if held := heldReceiptText.FindString(msg); held != "" {
+		if o := s.Outcome; o != nil && o.Held > 0 && o.Entered > 0 {
+			// The rows of the file are told below, with the reason of each.
+			msg = strings.Replace(msg, held, ".", 1)
+		} else {
+			intro.rank = rankRows
+			brief = []string{strings.TrimSuffix(publishedBrief, ".") + held, strings.TrimPrefix(held, "; ")}
+		}
+	}
+	add := func(form string) {
+		if n := len(intro.forms); n == 0 || runes(form) < runes(intro.forms[n-1]) {
+			intro.forms = append(intro.forms, form)
+		}
+	}
+	add(msg)
+	if n := strings.Index(msg, csvReadable); n >= 0 {
+		// How much this person can read is a number: fewer words still tell it.
+		add(msg[n:])
+		add("Puoi leggere " + msg[n+len(csvReadable):])
+	} else if links, ok := strings.CutPrefix(msg, csvLinksPlace); ok {
+		add(links)
+	}
+	if len(intro.forms) > 1 {
+		if intro.rank == rankIntro {
+			intro.full = len(intro.forms)
+		}
+	}
+	for _, form := range brief {
+		add(form)
+	}
+	return append([]piece{intro}, after...)
 }
+
+var heldReceiptText = regexp.MustCompile(`; (1 riga è|\d+ righe sono) in attesa di correzione\.`)
 
 func heldReceipt(n int64) string {
 	if n == 1 {
 		return "; 1 riga è in attesa di correzione."
 	}
 	return fmt.Sprintf("; %d righe sono in attesa di correzione.", n)
-}
-
-// Build complete candidates. Only candidates that actually include the load
-// counts may subtract held rows from the owner's rule count.
-func internetFit(msg string, d analysis.CSVOpenData, s analysis.CSVSummary) string {
-	brief := strings.Replace(msg, csvPublicColumns(s.PublicColumns), "", 1)
-	start := strings.Replace(brief, csvReloadAdvice, "", 1)
-	for _, form := range []func(*analysis.CSVOutcome) string{func(o *analysis.CSVOutcome) string { return csvOutcomeMessage(o, 0) }, csvRowsBrief, csvRowsOnly, nil} {
-		outcome, rows, full := s.Outcome, "", form != nil
-		if full {
-			rows = form(outcome)
-		} else {
-			outcome = nil
-		}
-		data := loadedRows(d, outcome)
-		end := " " + openDataMessage(data, s.Offered)
-		short := strings.Replace(end, internetUpdates, "", 1)
-		compact := shortInternet(data, short)
-		options := [][2]string{{msg, end}, {brief, end}, {brief, short}, {start, short}, {start, compact}, {publishedBrief, compact}}
-		if !full && s.Outcome != nil {
-			options = options[len(options)-2:]
-		}
-		for _, pair := range options {
-			if space := csvMessageMax - runes(pair[0]+pair[1]); runes(rows) <= space {
-				if named := csvOutcomeMessage(outcome, space); len(named) > len(rows) && runes(named) <= space {
-					rows = named // The names of the columns, when there is room.
-				}
-				return pair[0] + rows + pair[1]
-			}
-		}
-	}
-	// Keep both addresses even when the introduction itself is too long.
-	end := " " + openDataMessage(d, s.Offered)
-	if d.URL != "" {
-		compact := shortInternet(d, strings.Replace(end, internetUpdates, "", 1))
-		for _, candidate := range []string{"Dati in ouf." + compact, d.URL + " " + d.ReviewURL, start + strings.Replace(end, ": "+d.URL, "", 1)} {
-			if runes(candidate) <= csvMessageMax {
-				return candidate
-			}
-		}
-	}
-	for _, candidate := range []string{strings.TrimSpace(end), "Gestione dati aperti: " + d.ReviewURL, d.ReviewURL} {
-		if runes(candidate) <= csvMessageMax {
-			return candidate
-		}
-	}
-	return "I dati sono in ouf. Apri la pagina dei dati pubblicati per gestirli."
-}
-
-func shortInternet(d analysis.CSVOpenData, short string) string {
-	if d.Status == "ACTIVE" && d.ExcludedByPerson != nil && d.ExcludedByRule != nil && d.ToDecide != nil {
-		person, rule, pending := *d.ExcludedByPerson, *d.ExcludedByRule, *d.ToDecide
-		var reasons []string
-		for _, item := range []struct {
-			n      int64
-			reason string
-		}{{person, "per scelta"}, {rule, "per regola"}, {pending, "da decidere"}} {
-			if item.n > 0 {
-				reasons = append(reasons, fmt.Sprintf("%d %s", item.n, item.reason))
-			}
-		}
-		if len(reasons) > 0 {
-			return strings.Replace(short, outsideRows(person, rule, pending), " Fuori: "+strings.Join(reasons, ", ")+".", 1)
-		}
-	} else if d.URL != "" {
-		msg := " " + internetFile(d)
-		if d.Status == "HELD" {
-			msg += " Aggiornamenti sospesi."
-		}
-		if d.ExcludedByPerson != nil {
-			msg += fmt.Sprintf(" %d per scelta.", *d.ExcludedByPerson)
-		}
-		if d.ToDecide != nil {
-			msg += fmt.Sprintf(" %d da decidere.", *d.ToDecide)
-		}
-		return msg + " Conteggio parziale. Gestione: " + d.ReviewURL
-	}
-	return short
 }
 
 // The owner counts among the rows left out by a rule also those that never
@@ -623,37 +529,53 @@ func loadedRows(d analysis.CSVOpenData, o *analysis.CSVOutcome) analysis.CSVOpen
 	return d
 }
 
-const internetUpdates = " Si aggiorna da solo."
-
 // Only the local installation setting establishes this state.
-const openDataOff = " La pubblicazione su internet non è attiva in questa installazione."
+const openDataOff = "La pubblicazione su internet non è attiva in questa installazione."
 
-func openDataMessage(d analysis.CSVOpenData, offered bool) string {
-	page := "Gestione dati aperti: " + d.ReviewURL
+// internetPieces tells what the public file has, and ends with its page.
+func internetPieces(d analysis.CSVOpenData, offered bool) []piece {
+	page := pageForms(d.ReviewURL, "Gestione dati aperti: ")
 	switch d.Status {
 	case "OFF":
 		if !offered {
-			return "I dati sono in ouf. Se vuoi, puoi anche pubblicarli su internet: " + d.ReviewURL
+			page = pageForms(d.ReviewURL, "I dati sono in ouf. Se vuoi, puoi anche pubblicarli su internet: ", "Se vuoi, puoi pubblicarli su internet: ")
 		}
-	case "ACTIVE":
+		return []piece{page}
+	case "STOPPED":
+		return []piece{says(rankInternet, "Il file non è più su internet."), page}
+	case "ACTIVE", "HELD":
+	default:
+		return []piece{page}
+	}
+	var out []piece
+	if d.URL != "" {
+		file, unit := internetFile(d), countedRows(d.Rows, "riga", "righe")
+		if unit == "" {
+			unit = "0 righe"
+		}
+		out = append(out, piece{rankPublic, []string{file, "Su internet, " + unit + ": " + d.URL + ".", "Su internet: " + d.URL + ".", strings.Replace(file, ": "+d.URL, "", 1)}, 3})
+	}
+	rows := pageForms(d.ReviewURL, "Vedi le righe: ")
+	if d.Status == "ACTIVE" {
 		if d.URL != "" && d.ExcludedByPerson != nil && d.ExcludedByRule != nil && d.ToDecide != nil {
-			person, rule, pending := *d.ExcludedByPerson, *d.ExcludedByRule, *d.ToDecide
-			if outside := outsideRows(person, rule, pending); outside != "" {
-				page = "Vedi le righe: " + d.ReviewURL
-				return internetFile(d) + outside + internetUpdates + " " + page
+			if outside := outsideRows(*d.ExcludedByPerson, *d.ExcludedByRule, *d.ToDecide); len(outside.forms) > 0 {
+				out, page = append(out, outside), rows
 			}
-			return internetFile(d) + internetUpdates + " " + page
+			return append(out, says(rankLeast, "Si aggiorna da solo."), page)
 		}
 		if d.URL == "" && d.ExcludedByPerson == nil && d.ToDecide == nil {
-			return page
+			return []piece{page}
 		}
-		return partialOpenData(d)
-	case "HELD":
-		return partialOpenData(d)
-	case "STOPPED":
-		return "Il file non è più su internet. " + page
+	} else if d.URL != "" {
+		out = append(out, says(rankInternet, "Gli aggiornamenti sono sospesi.", "Aggiornamenti sospesi."))
 	}
-	return page
+	if n := d.ExcludedByPerson; n != nil {
+		out = append(out, says(rankInternet, fmt.Sprintf("Escluse per scelta di una persona: %d.", *n), fmt.Sprintf("%d per scelta.", *n)))
+	}
+	if n := d.ToDecide; n != nil {
+		out = append(out, says(rankInternet, fmt.Sprintf("In attesa di una decisione: %d.", *n), fmt.Sprintf("%d da decidere.", *n)))
+	}
+	return append(out, says(rankInternet, "Il conteggio completo non è ancora disponibile.", "Conteggio parziale."), rows)
 }
 
 func internetFile(d analysis.CSVOpenData) string {
@@ -664,47 +586,28 @@ func internetFile(d analysis.CSVOpenData) string {
 	return fmt.Sprintf("Il file è su internet con %d %s: %s.", d.Rows, unit, d.URL)
 }
 
-func outsideRows(person, rule, pending int64) string {
-	type group struct {
-		n      int64
-		reason string
-	}
-	var outside []group
-	for _, item := range []group{{person, "per scelta di una persona"}, {rule, "per le regole del file"}, {pending, "in attesa di una decisione"}} {
+func outsideRows(person, rule, pending int64) piece {
+	var long, short []string
+	var last int64
+	for _, item := range []struct {
+		n             int64
+		reason, brief string
+	}{{person, "per scelta di una persona", "per scelta"}, {rule, "per le regole del file", "per regola"}, {pending, "in attesa di una decisione", "da decidere"}} {
 		if item.n > 0 {
-			outside = append(outside, item)
+			last = item.n
+			long = append(long, fmt.Sprintf("%d %s", item.n, item.reason))
+			short = append(short, fmt.Sprintf("%d %s", item.n, item.brief))
 		}
 	}
-	switch len(outside) {
-	case 0:
-		return ""
-	case 1:
-		item := outside[0]
-		if item.n == 1 {
-			return " Resta fuori 1 riga " + item.reason + "."
-		}
-		return fmt.Sprintf(" Restano fuori %d righe %s.", item.n, item.reason)
+	brief := "Fuori: " + strings.Join(short, ", ") + "."
+	switch end := len(long) - 1; {
+	case end < 0:
+		return piece{}
+	case end > 0:
+		return says(rankInternet, "Restano fuori "+strings.Join(long[:end], ", ")+" e "+long[end]+".", brief)
+	case last == 1:
+		return says(rankInternet, "Resta fuori 1 riga "+strings.TrimPrefix(long[0], "1 ")+".", brief)
 	}
-	var reasons []string
-	for _, item := range outside {
-		reasons = append(reasons, fmt.Sprintf("%d %s", item.n, item.reason))
-	}
-	last := len(reasons) - 1
-	return " Restano fuori " + strings.Join(reasons[:last], ", ") + " e " + reasons[last] + "."
-}
-
-func partialOpenData(d analysis.CSVOpenData) string {
-	var msg string
-	if d.URL != "" && d.Status == "HELD" {
-		msg = internetFile(d) + " Gli aggiornamenti sono sospesi. "
-	} else if d.URL != "" {
-		msg = internetFile(d) + " "
-	}
-	if d.ExcludedByPerson != nil {
-		msg += fmt.Sprintf("Escluse per scelta di una persona: %d. ", *d.ExcludedByPerson)
-	}
-	if d.ToDecide != nil {
-		msg += fmt.Sprintf("In attesa di una decisione: %d. ", *d.ToDecide)
-	}
-	return msg + "Il conteggio completo non è ancora disponibile. Vedi le righe: " + d.ReviewURL
+	reason := strings.TrimPrefix(long[0], fmt.Sprint(last, " "))
+	return says(rankInternet, fmt.Sprintf("Restano fuori %d righe %s.", last, reason), brief)
 }
