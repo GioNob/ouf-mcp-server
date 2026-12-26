@@ -130,7 +130,7 @@ func (p *CSVPipeline) assessColumns(ctx context.Context, d TableDraft, items []T
 			in := TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: progress.Revision, Candidate: TableCandidateRef{TermRef: h.Revision}, Target: *option.Target}
 			call := orchestration.WithColumnAssessment(ctx, &progress.Slot)
 			c, err := assess(context.WithValue(call, columnAdmissionsKey{}, &progress.Admissions), item, option, in)
-			if err == nil {
+			if err == nil && !(len(h.Path) == 1 && h.genericLeaf() && meaningWords(h.leafLabel()) == "nome" && d.Start.CSV.mostlyTyped(n)) {
 				err = s.record(item, h, c)
 			}
 			if errors.Is(err, ErrTableAssessBindingStale) && progress.Stale == maxStaleProofs {

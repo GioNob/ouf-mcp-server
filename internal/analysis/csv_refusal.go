@@ -117,7 +117,7 @@ func (d TableDraft) Refusals(items []TableReviewItem) []CSVColumnRef {
 // refusal is the cause for the chat. The disposition is what the card shows:
 // when it tells something else, the chat must not give another explanation.
 func (s csvColumnSearch) refusal(card TableDisposition) string {
-	if s.Refused == nil || len(s.Fits) > 0 || card.Kind != "OPEN" || card.Reason != s.Refused.Text() {
+	if s.Refused == nil || !s.lacksSpecificMeaning(card) || card.Reason != s.Refused.Text() {
 		return ""
 	}
 	return card.Reason

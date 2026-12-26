@@ -7,7 +7,7 @@ import (
 	"unicode"
 )
 
-// A column without proposals goes through these states before the card:
+// A column without specific proposals goes through these states before the card:
 //
 //	no proposals -> asked (Asked+1) -> searching -> proposals or no proposals
 //	                     |
@@ -26,7 +26,7 @@ const otherWordsRounds = 2
 // with the remaining columns at the next step.
 const OtherWordsWidth = 64
 
-// OtherWords lists the columns whose finished search has no proposal and that
+// OtherWords lists the columns whose finished search has no specific proposal and that
 // may still be searched with other words. Only before the first card: from
 // then on the person decides. The columns never asked come first.
 func (d TableDraft) OtherWords(items []TableReviewItem, now time.Time) []CSVColumnRef {
@@ -38,14 +38,26 @@ func (d TableDraft) OtherWords(items []TableReviewItem, now time.Time) []CSVColu
 	var out []CSVColumnRef
 	for _, item := range items {
 		s := p.Columns[item.Ordinal]
-		if s == nil || s.Stage != 8 || len(s.Fits) > 0 || s.Asked >= otherWordsRounds || item.Search.Reformulations >= otherWordsRounds ||
-			item.Disposition.Kind != "OPEN" || !d.Start.CSV.Searchable(item.Disposition) || item.Search.RemainingSearches(now) == 0 || !strings.ContainsFunc(item.Name, unicode.IsLetter) {
+		if s == nil || s.Stage != 8 || !s.lacksSpecificMeaning(item.Disposition) || s.Asked >= otherWordsRounds || item.Search.Reformulations >= otherWordsRounds ||
+			!d.Start.CSV.Searchable(item.Disposition) || item.Search.RemainingSearches(now) == 0 || !strings.ContainsFunc(item.Name, unicode.IsLetter) {
 			continue
 		}
-		out = append(out, CSVColumnRef{Ordinal: item.Ordinal, Name: item.Name, Refusal: s.refusal(item.Disposition)})
+		out = append(out, CSVColumnRef{Ordinal: item.Ordinal, Name: item.Name, GenericOnly: s.onlyGenericFits(), Refusal: s.refusal(item.Disposition)})
 	}
 	slices.SortStableFunc(out, func(a, b CSVColumnRef) int { return p.Columns[a.Ordinal].Asked - p.Columns[b.Ordinal].Asked })
 	return out
+}
+
+// An unresolved candidate is eligible only when its verified alternatives
+// are all generic. Keep the candidate intact for the card.
+func (s *csvColumnSearch) lacksSpecificMeaning(v TableDisposition) bool {
+	switch v.Kind {
+	case "OPEN":
+		return !s.hasSpecificFit()
+	case "CANDIDATE":
+		return v.ReasonCode == CSVMeaningRequired && s.onlyGenericFits()
+	}
+	return false
 }
 
 // AskedOtherWords consumes the round of the columns that a command answers.

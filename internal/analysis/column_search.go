@@ -72,6 +72,8 @@ func (p *CSVPipeline) prepareColumns(q columnRequest, items []TableReviewItem, r
 			if old.keyed(item) {
 				// Another plan may still use what the title had found.
 				s.Fits, s.Truncated = old.Fits, old.Truncated
+			} else if old.Intent != in.Title && item.Search.Reformulations > 0 {
+				s.keepGeneric(old, item)
 			}
 		}
 		p.Columns[n] = s

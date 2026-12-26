@@ -13,6 +13,20 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
 
+func TestGenericOtherWordsMessage(t *testing.T) {
+	d := analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), ReviewID: uuid.NewString(), Revision: 1,
+		OtherWordsColumns: []analysis.CSVColumnRef{{Name: "data_posa", GenericOnly: true}, {Ordinal: 1, Name: "tipo_bacheca"}}}
+	next := csvTestEngine(t).otherWords(d, Object{})
+	hint := next["alternatives"].([]Object)[0]["userMessage"].(string)
+	if !strings.Contains(hint, "solo proposte generiche: prova con altre parole") || runes(hint) > messageMax {
+		t.Fatal(hint)
+	}
+	msg := next["userMessage"].(string)
+	if next["reasonCode"] != CSVOtherWords || !strings.Contains(msg, "solo proposte generiche") || !strings.Contains(msg, "data_posa") || strings.Contains(msg, "tipo_bacheca") || runes(msg) > messageMax {
+		t.Fatal(next)
+	}
+}
+
 // The columns of a file often begin, or end, with the same words. A shortened
 // message still shows as many different names as the columns that it names.
 func TestShortenedNamesStayDifferent(t *testing.T) {

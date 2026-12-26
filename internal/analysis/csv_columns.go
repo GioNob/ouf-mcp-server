@@ -72,6 +72,7 @@ func CSVPropertyError(code string) error {
 
 // CSVColumnRef names a column in a decision, never its values.
 type CSVColumnRef struct {
+	GenericOnly     bool `json:",omitempty"`
 	Ordinal         int
 	Name            string
 	Node            string `json:",omitempty"`

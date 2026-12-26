@@ -264,6 +264,36 @@ func validPartialRule(raw json.RawMessage) bool {
 
 // reader is the only one that applies to the column. A reader absent from the
 // practice's contract has no counts and never qualifies.
+// Use only the counts already frozen for this practice.
+func (b *CSVBinding) mostlyTyped(n int) bool {
+	if b == nil || b.Pin.TypedColumns == nil || !negotiateReaders() {
+		return false
+	}
+	var p readerProofs
+	if json.Unmarshal(b.ReaderProofs, &p) != nil || n < 0 || n >= len(p.Columns) {
+		return false
+	}
+	return p.Columns[n].mostlyTyped(b.Pin.readers())
+}
+
+func (c readerColumn) mostlyTyped(readers []csvReader) bool {
+	// The proof guarantees disjoint formats. Require at least 90% dates
+	// or 90% numbers, excluding integer readings that may represent codes.
+	dates, numbers := 0, 0
+	for _, r := range readers {
+		counts := r.counts(c)
+		switch r.Type {
+		case "DATE":
+			dates += counts.ValidCount
+		case "INTEGER":
+			if counts.LeadingZeroCount == 0 && counts.OverLimitCount == 0 {
+				numbers += counts.ValidCount
+			}
+		}
+	}
+	return c.NonNullCount > 0 && max(dates, numbers) >= c.NonNullCount-c.NonNullCount/10
+}
+
 func (c readerColumn) reader() string {
 	found := textReader
 	for _, r := range allReaders {

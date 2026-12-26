@@ -506,8 +506,8 @@ func (p *CSVPipeline) finishLevel(s *csvColumnSearch) {
 	if more && stage == 5 && s.RowChecked && !slices.ContainsFunc(s.Fits, func(fit csvCatalogFit) bool { return len(fit.Candidate.Path) > 1 }) {
 		return
 	}
-	if !more || len(s.Fits) > 0 {
-		s.Stage = csvNextStage(stage, len(s.Fits) > 0)
+	if found := s.hasSpecificFit(); !more || found {
+		s.Stage = csvNextStage(stage, found)
 		j.saveLinkBudget(f)
 	}
 }

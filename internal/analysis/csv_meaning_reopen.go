@@ -110,6 +110,7 @@ func (p *CSVPipeline) restartReworded(items []TableReviewItem) {
 			continue
 		}
 		p.Columns[n] = &csvColumnSearch{Stage: 5, Reached: 4, Intent: intent, Asked: s.Asked, KeyFor: s.KeyFor}
+		p.Columns[n].keepGeneric(s, items[n])
 		p.Stage = 5
 	}
 }

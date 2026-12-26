@@ -611,6 +611,9 @@ func TestCSVReaderSelection(t *testing.T) {
 		t.Fatal("legacy")
 	}
 	b.Pin.TypedColumns = &readerPin{Contract: readerContract, ProofHash: "sha256:" + Digest(1)}
+	if !b.mostlyTyped(0) || b.mostlyTyped(1) {
+		t.Fatal("expected only the profiled integer column to suppress generic names")
+	}
 	for _, test := range []struct{ iri, want string }{
 		{readerXSD + "string", textReader}, {readerXSD + "integer", integerReader}, {readerXSD + "int", integerReader}, {"", integerReader},
 	} {

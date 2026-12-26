@@ -238,6 +238,9 @@ func (p *CSVPipeline) local(item TableReviewItem, search func(csvObject) ([]csvC
 
 func (s *csvColumnSearch) genericOnly(f *csvCatalogFrontier) bool {
 	for _, fit := range s.Fits {
+		if fit.Generic {
+			continue
+		}
 		if !slices.ContainsFunc(f.Seeds, func(t csvCatalogTerm) bool {
 			return t.SemanticID == fit.Candidate.TermRef && slices.Contains(t.Definition.DomainRefs, owlThing) && !t.meaning().matches(s.Intent, f.Column)
 		}) {
@@ -308,7 +311,7 @@ func (p *CSVPipeline) project(item TableReviewItem, current csvCatalogPath, page
 func (p *CSVPipeline) Progress() string {
 	found := 0
 	for _, s := range p.Columns {
-		if len(s.Fits) > 0 {
+		if s.hasSpecificFit() {
 			found++
 		}
 	}
@@ -325,7 +328,7 @@ func (p *CSVPipeline) Progress() string {
 			activity = fmt.Sprintf("Ultima categoria esaminata «%s». %s", tablePrefix(name, 60), activity)
 		}
 	}
-	return fmt.Sprintf("Ho trovato un possibile significato per %d colonne su %d. Senza proposta %d. %s Ho fatto %d letture e %d verifiche.", found, len(p.Columns), len(p.Columns)-found, activity, p.Journal.CatalogReads, p.Journal.CatalogChecks)
+	return fmt.Sprintf("Ho trovato proposte specifiche per %d colonne su %d. Senza proposta specifica %d. %s Ho fatto %d letture e %d verifiche.", found, len(p.Columns), len(p.Columns)-found, activity, p.Journal.CatalogReads, p.Journal.CatalogChecks)
 }
 
 func (g *csvCategoryWalk) reached(class string, level int) bool {

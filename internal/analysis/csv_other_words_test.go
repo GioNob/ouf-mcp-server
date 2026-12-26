@@ -249,3 +249,57 @@ func TestOtherWordsCommandWidth(t *testing.T) {
 		}
 	}
 }
+
+func TestGenericReadingCounts(t *testing.T) {
+	for _, tc := range []struct {
+		c    readerColumn
+		want bool
+	}{
+		{readerColumn{}, false},
+		{readerColumn{NonNullCount: 10, Date: readerCounts{ValidCount: 5}, Dash: readerCounts{ValidCount: 4}}, true},
+		{readerColumn{NonNullCount: 100, Date: readerCounts{ValidCount: 89}}, false},
+		{readerColumn{NonNullCount: 100, Slash: readerCounts{ValidCount: 90}}, true},
+		{readerColumn{NonNullCount: 10, Integer: readerCounts{ValidCount: 10}}, true},
+		{readerColumn{NonNullCount: 10, Integer: readerCounts{ValidCount: 10, LeadingZeroCount: 1}}, false},
+	} {
+		if tc.c.mostlyTyped(allReaders) != tc.want {
+			t.Errorf("unexpected classification for %+v", tc.c)
+		}
+	}
+}
+
+func TestOtherWordsGenericOnly(t *testing.T) {
+	store, search, _ := wordsRun(t, 3, func(title string) bool { return title == "voce" || title == "categoria" })
+	search()
+	for n := range store.items[:2] {
+		s := store.draft.RowClass.Pipeline.Columns[n]
+		c := pipelineName("urn:root", "", "nome")
+		s.Fits = []csvCatalogFit{{Candidate: c, Label: "nome", Generic: true}}
+		store.items[n].Disposition = s.disposition(store.items[n])
+	}
+	for round, word := range []string{"tipo", "categoria"} {
+		if got := store.draft.OtherWords(store.items, time.Now()); len(got) != 2 || !got[0].GenericOnly || !got[1].GenericOnly {
+			t.Fatalf("round %d: %v", round, got)
+		}
+		for _, result := range answerWords(t, store, map[int]string{0: word, 1: word + " senza esito"}) {
+			if result.Status != "RECORDED" {
+				t.Fatal(result)
+			}
+		}
+		search()
+		for n := range store.items[:2] {
+			s := store.draft.RowClass.Pipeline.Columns[n]
+			options := store.items[n].Disposition.MeaningOptions
+			want := 1
+			if n == 0 && word == "categoria" {
+				want = 2
+			}
+			if s.Asked != round+1 || len(options) != want || !strings.Contains(options[len(options)-1].Label, "generica") {
+				t.Fatal(n, s.Asked, options)
+			}
+		}
+	}
+	if got := store.draft.OtherWords(store.items, time.Now()); len(got) != 0 {
+		t.Fatal(got)
+	}
+}

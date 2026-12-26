@@ -20,6 +20,9 @@ func (s *csvColumnSearch) orderedFits() []csvCatalogFit {
 			linked = append(linked, fit)
 		}
 	}
+	if s.Asked > 0 {
+		return slices.Concat(direct, linked, generic)
+	}
 	at := min(len(linked), max(0, columnHits-len(direct)-len(generic)))
 	for i, f := range linked[:at] {
 		if len(f.Candidate.Path) > 2 || slices.ContainsFunc(generic, func(g csvCatalogFit) bool { return g.Candidate.TermRef == f.Candidate.TermRef }) {
@@ -28,6 +31,25 @@ func (s *csvColumnSearch) orderedFits() []csvCatalogFit {
 		}
 	}
 	return slices.Concat(direct, linked[:at], generic, linked[at:])
+}
+
+func (s *csvColumnSearch) hasSpecificFit() bool {
+	return slices.ContainsFunc(s.Fits, func(f csvCatalogFit) bool { return !f.Generic })
+}
+
+func (s *csvColumnSearch) onlyGenericFits() bool {
+	return len(s.Fits) > 0 && !s.hasSpecificFit()
+}
+
+// Keep verified fallbacks across a change of search words, never across
+// a rejection or a change of catalog.
+func (s *csvColumnSearch) keepGeneric(old *csvColumnSearch, item TableReviewItem) {
+	for _, fit := range old.Fits {
+		c := fit.Candidate
+		if fit.Generic && !item.Search.excludesCSVTerm(c.TermRef) && !rejectedMeaning(item.Search.RejectedMeanings, c.TermRef, c.Path) {
+			s.Fits = append(s.Fits, fit)
+		}
+	}
 }
 
 var genericRowWords = [...]string{"nome", "descrizione", "codice"}
@@ -70,6 +92,10 @@ func (p *CSVPipeline) rowProbe(b *CSVBinding, item TableReviewItem, search func(
 	q := s.Intent
 	if generic {
 		q = genericRowWords[f.RowProbe-1]
+		if q == "nome" && b.mostlyTyped(item.Ordinal) {
+			f.RowProbe++
+			return nil
+		}
 	}
 	terms, err := j.readCatalog(csvCatalogProbe{Query: q, Domain: p.Root, Type: "PROPERTY"}, search)
 	if err != nil {

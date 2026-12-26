@@ -160,7 +160,18 @@ func (p *CSVPipeline) planPending(items []TableReviewItem) bool {
 
 func (p *CSVPipeline) Outcome(n int) (int, string) {
 	if p != nil && p.Columns[n] != nil {
-		return p.Columns[n].Reached, p.Columns[n].Cause
+		s := p.Columns[n]
+		if s.onlyGenericFits() {
+			cause := "Solo proposte generiche"
+			if s.Asked < otherWordsRounds && !p.Pending() && p.Review == nil && p.Plan == nil {
+				cause += ": prova con altre parole"
+			}
+			if s.Truncated {
+				cause += ". Ricerca incompleta"
+			}
+			return s.Reached, cause
+		}
+		return s.Reached, s.Cause
 	}
 	return 0, ""
 }
@@ -209,7 +220,7 @@ func (s *csvColumnSearch) direct(d TableDraft, item TableReviewItem) bool {
 		s.Cause = vocabularyUnavailable
 	}
 	if v.Preferred == nil {
-		return len(s.Fits) > 0
+		return s.hasSpecificFit()
 	}
 	for _, c := range append([]TableCandidate{*v.Preferred}, v.Alternatives...) {
 		if c.Verdict != "FIT" || len(c.Path) != 1 || rejectedMeaning(item.Search.RejectedMeanings, c.TermRef, c.Path) || item.Search.excludesCSVTerm(c.TermRef) {
@@ -230,8 +241,8 @@ func (s *csvColumnSearch) direct(d TableDraft, item TableReviewItem) bool {
 		}
 		s.addFit(c, m.Label, nil)
 	}
-	// Even a generic FIT still needs explicit confirmation at stage eight.
-	return len(s.Fits) > 0
+	// A fallback alone must not end discovery.
+	return s.hasSpecificFit()
 }
 
 func (s *csvColumnSearch) disposition(item TableReviewItem) TableDisposition {
@@ -261,6 +272,9 @@ func (s *csvColumnSearch) disposition(item TableReviewItem) TableDisposition {
 		return v
 	}
 	v.Kind, v.ReasonCode = "CANDIDATE", CSVMeaningRequired
+	if s.onlyGenericFits() && s.Refused != nil && !s.Truncated {
+		v.Reason = s.Refused.Text()
+	}
 	for n, f := range s.orderedFits() {
 		c := f.Candidate
 		if n == 0 {
@@ -413,6 +427,9 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 	j := &p.Journal
 	f := j.Frontier
 	opt := f.Options[f.Checked]
+	if len(opt.Path) == 0 && !opt.ObjectProperty && genericRowLabel(j.CatalogLabels[opt.Property.TermRef]) {
+		opt.Generic = true
+	}
 	if j.CatalogChecks >= csvCatalogCheckLimit {
 		f.Truncated = true
 		f.Checked = len(f.Options)
@@ -420,13 +437,14 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 	}
 	src := opt.Property
 	target := tableTarget(item.Ordinal, f.Root, src.TermRef)
-	target.Transform = d.Start.CSV.csvTransform(item.Ordinal, src, f.TextFallback || opt.Generic || opt.ObjectProperty || j.Command.Reading.TextOnly(item))
+	target.Transform = d.Start.CSV.csvTransform(item.Ordinal, src, f.TextFallback || opt.ObjectProperty || j.Command.Reading.TextOnly(item))
 	target.Path = nil
 	for _, h := range opt.Path {
 		target.Path = append(target.Path, h.Relation)
 	}
 	target.Path = append(target.Path, src.TermRef)
-	if rejectedMeaning(item.Search.RejectedMeanings, src.TermRef, target.Path) ||
+	if opt.Generic && meaningWords(j.CatalogLabels[src.TermRef]) == "nome" && d.Start.CSV.mostlyTyped(item.Ordinal) ||
+		rejectedMeaning(item.Search.RejectedMeanings, src.TermRef, target.Path) ||
 		slices.ContainsFunc(p.Columns[item.Ordinal].Fits, func(fit csvCatalogFit) bool { return slices.Equal(fit.Candidate.Path, target.Path) }) ||
 		slices.ContainsFunc(opt.Path, func(h csvCatalogHop) bool { return h.Class == owlThing || item.Search.excludesCSVTerm(h.Relation) }) {
 		f.TextFallback = false
