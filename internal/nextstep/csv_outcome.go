@@ -11,23 +11,31 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
+// csvHeldReview adds the rows left out to the invitation to decide. With a very
+// long link they give way: the decision and its link come first.
 func csvHeldReview(next Object, rows analysis.CSVReviewRows) {
 	if rows.HeldRows <= 0 || rows.HeldRows > rows.RowCount || next["action"] != "WAIT_FOR_HUMAN" {
 		return
 	}
 	human, _ := next["human"].(Object)
 	link, _ := human["reviewUrl"].(string)
-	msg := fmt.Sprintf("%d righe su %d restano in quarantena. Le trovi", rows.HeldRows, rows.RowCount)
+	held := fmt.Sprintf("%d righe su %d restano in quarantena. Le trovi", rows.HeldRows, rows.RowCount)
 	if rows.HeldRows == 1 {
-		msg = fmt.Sprintf("1 riga su %d resta in quarantena. La trovi", rows.RowCount)
+		held = fmt.Sprintf("1 riga su %d resta in quarantena. La trovi", rows.RowCount)
 	}
-	msg += " con il motivo nella pagina di approvazione"
-	if link != "" && reviewLinkFault(link) == "" && runes(msg+": "+link) <= csvMessageMax {
-		msg += ": " + link
-	} else {
-		msg += "."
+	held += " con il motivo nella pagina di approvazione."
+	msg, _ := next["userMessage"].(string)
+	invite, told := msg, false
+	if link != "" {
+		if invite, told = strings.CutSuffix(msg, "\nLink: "+link); !told && strings.Contains(msg, link) {
+			return // The link alone already fills the message.
+		}
 	}
-	next["userMessage"] = msg
+	if link == "" || reviewLinkFault(link) != "" {
+		next["userMessage"] = fitMessage(messageMax, need(invite), extra(held))
+		return
+	}
+	setWaitMessage(next, need(invite), extra(held))
 }
 
 func csvAllHeld(link string) Object {

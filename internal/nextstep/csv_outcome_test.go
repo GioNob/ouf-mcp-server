@@ -39,10 +39,10 @@ func TestCSVOutcomeMessages(t *testing.T) {
 func TestCSVHeldReview(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
 	const link = "https://review.invalid/card"
-	const plain = "Attendo la decisione."
+	const plain = "Apri la scheda nella THS per decidere."
 	for fields, want := range map[string]string{
-		`"heldRows":1,"rowCount":301`:         "1 riga su 301 resta in quarantena. La trovi con il motivo nella pagina di approvazione: " + link,
-		`"heldRows":8,"rowCount":301`:         "8 righe su 301 restano in quarantena. Le trovi con il motivo nella pagina di approvazione: " + link,
+		`"heldRows":1,"rowCount":301`:         plain + " 1 riga su 301 resta in quarantena. La trovi con il motivo nella pagina di approvazione.\nLink: " + link,
+		`"heldRows":8,"rowCount":301`:         plain + " 8 righe su 301 restano in quarantena. Le trovi con il motivo nella pagina di approvazione.\nLink: " + link,
 		`"heldRows":0,"rowCount":301`:         plain,
 		`"heldRows":1`:                        plain,
 		`"rowCount":301`:                      plain,
@@ -61,10 +61,26 @@ func TestCSVHeldReview(t *testing.T) {
 		}
 	}
 	for _, url := range []string{"", "https://other.invalid/card", link + strings.Repeat("x", 400)} {
-		wait := Object{"action": "WAIT_FOR_HUMAN", "human": Object{"reviewUrl": url}}
+		wait := Object{"action": "WAIT_FOR_HUMAN", "userMessage": plain, "human": Object{"reviewUrl": url}}
 		csvHeldReview(wait, analysis.CSVReviewRows{HeldRows: 1, RowCount: 1})
-		if msg := wait["userMessage"].(string); strings.Contains(msg, "https") || runes(msg) > 400 || !strings.Contains(msg, "1 riga su 1") {
+		if msg := wait["userMessage"].(string); strings.Contains(msg, "https") || runes(msg) > 400 || !strings.HasPrefix(msg, plain+" 1 riga su 1") {
 			t.Error(msg)
+		}
+	}
+	// The invitation and its link stay whole at every length of the link. The
+	// detail leaves first, then the count.
+	for size := len(link); size <= 400; size++ {
+		url := link + strings.Repeat("x", size-len(link))
+		wait := Object{"action": "WAIT_FOR_HUMAN", "human": Object{"reviewUrl": url}}
+		setWaitMessage(wait, need(csvMessages["IN_REVIEW"]))
+		before := wait["userMessage"].(string)
+		csvHeldReview(wait, analysis.CSVReviewRows{HeldRows: 999_999_998, RowCount: 999_999_999})
+		msg := wait["userMessage"].(string)
+		if runes(msg) > 400 || strings.Count(msg, url) != strings.Count(before, url) || strings.HasPrefix(before, csvMessages["IN_REVIEW"]) && !strings.HasPrefix(msg, csvMessages["IN_REVIEW"]) {
+			t.Fatal(size, msg)
+		}
+		if size <= 150 && !strings.Contains(msg, "nella pagina di approvazione.") || size <= 200 && !strings.Contains(msg, "999999998 righe su 999999999 restano in quarantena.") {
+			t.Fatal(size, msg)
 		}
 	}
 }
