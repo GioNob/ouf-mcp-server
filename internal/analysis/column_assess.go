@@ -144,7 +144,7 @@ func (p *CSVPipeline) assessColumns(ctx context.Context, d TableDraft, items []T
 				return
 			}
 			// The card must not present an incomplete list as a complete one.
-			s.Truncated = s.Truncated || errors.As(err, new(unreadableProof))
+			s.Truncated = s.Truncated || withoutVerdict(err)
 			progress.Checked++
 			progress.Slot, progress.Stale = 0, 0
 			progress.Admissions = csvAdmissions{}

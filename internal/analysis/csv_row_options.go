@@ -48,6 +48,11 @@ func (s *csvColumnSearch) keepGeneric(old *csvColumnSearch, item TableReviewItem
 
 var genericRowWords = [...]string{"nome", "descrizione", "codice"}
 
+const (
+	rowReadLimit  = (1 + len(genericRowWords)) * (maxStaleProofs + 1)
+	rowCheckLimit = columnHits + len(genericRowWords)
+)
+
 func genericRowLabel(label string) bool {
 	word := meaningWords(label)
 	return word == keyIntent || slices.Contains(genericRowWords[:], word)
@@ -86,20 +91,36 @@ func (s *csvColumnSearch) hasSpecificRow() bool {
 	return slices.ContainsFunc(s.Fits, func(f csvCatalogFit) bool { return !f.Generic && len(f.Candidate.Path) == 1 })
 }
 
+func (s *csvColumnSearch) rowFailure(f *csvCatalogFrontier, err error) error {
+	if errors.Is(err, ErrTableAssessBindingStale) {
+		f.RowStale++
+		if f.RowStale > maxStaleProofs {
+			s.RowChecked, f.Truncated = true, true
+			return nil
+		}
+	}
+	return err
+}
+
+func (s *csvColumnSearch) rowDone(b *CSVBinding, item TableReviewItem, f *csvCatalogFrontier) bool {
+	return f.RowProbe > len(genericRowWords) || s.hasSpecificRow() ||
+		f.RowProbe > 0 && !strings.EqualFold(b.snapshot().Projection.Columns[item.Name].Type, "STRING")
+}
+
 // Ask Semantic about the row itself. Domain filtering includes inherited
 // properties. A lexical hit alone is never evidence of compatibility.
 func (p *CSVPipeline) rowProbe(b *CSVBinding, item TableReviewItem, search func(csvObject) ([]csvCatalogTerm, error)) error {
 	j, s := &p.Journal, p.Columns[item.Ordinal]
 	f := j.Frontier
-	if j.CatalogChecks >= csvCatalogCheckLimit {
+	if s.rowDone(b, item, f) {
+		s.RowChecked = true
+		return nil
+	}
+	if j.CatalogChecks >= csvCatalogCheckLimit || f.RowReads >= rowReadLimit {
 		f.Truncated, s.RowChecked = true, true
 		return nil
 	}
 	generic := f.RowProbe > 0
-	if f.RowProbe > len(genericRowWords) || s.hasSpecificRow() || generic && !strings.EqualFold(b.snapshot().Projection.Columns[item.Name].Type, "STRING") {
-		s.RowChecked = true
-		return nil
-	}
 	q := s.Intent
 	if generic {
 		q = genericRowWords[f.RowProbe-1]
@@ -108,10 +129,16 @@ func (p *CSVPipeline) rowProbe(b *CSVBinding, item TableReviewItem, search func(
 			return nil
 		}
 	}
-	terms, err := j.readCatalog(csvCatalogProbe{Query: q, Domain: p.Root, Type: "PROPERTY"}, search)
+	terms, err := j.readCatalog(csvCatalogProbe{Query: q, Domain: p.Root, Type: "PROPERTY"}, func(args csvObject) ([]csvCatalogTerm, error) {
+		f.RowReads++
+		return search(args)
+	})
 	if err != nil {
-		return err
+		// readCatalog charges only successful cache misses.
+		j.CatalogReads++
+		return s.rowFailure(f, err)
 	}
+	f.RowStale = 0
 	f.RowProbe++
 	for _, t := range terms {
 		if !t.literal() || t.relation() || !t.reviewable() || item.Search.excludesCSVTerm(t.SemanticID) || rejectedMeaning(item.Search.RejectedMeanings, t.SemanticID, nil) {
@@ -142,6 +169,7 @@ func (p *CSVPipeline) rowWave(items []TableReviewItem, width int) []int {
 	if p.Plan != nil {
 		return nil
 	}
+	width = min(width, max(1, csvCatalogCheckLimit-p.Journal.CatalogChecks), max(1, csvCatalogReadLimit-p.Journal.CatalogReads))
 	var rows []int
 	fewest := csvCatalogCheckLimit
 	for n, item := range items {
@@ -151,7 +179,7 @@ func (p *CSVPipeline) rowWave(items []TableReviewItem, width int) []int {
 		}
 		checks := 0
 		if s.Frontier != nil {
-			checks = s.Frontier.RowChecks
+			checks = max(s.Frontier.RowAttempts, s.Frontier.RowChecks)
 		} else if s.hasSpecificRow() && !slices.ContainsFunc(s.Fits, func(f csvCatalogFit) bool { return len(f.Candidate.Path) > 1 }) {
 			continue
 		}
@@ -191,6 +219,11 @@ func (p *CSVPipeline) checkRows(d TableDraft, items []TableReviewItem, rows []in
 		})
 	}
 	group.Wait()
+	// Each shared read ran once, even if it failed and left no cache entry.
+	reads.Range(func(_, _ any) bool {
+		j.CatalogReads++
+		return true
+	})
 	if j.CatalogCache == nil {
 		j.CatalogCache = map[string][]csvCatalogTerm{}
 	}
@@ -210,7 +243,6 @@ func (p *CSVPipeline) checkRows(d TableDraft, items []TableReviewItem, rows []in
 		for key, terms := range l.CatalogCache {
 			if _, ok := j.CatalogCache[key]; !ok {
 				j.CatalogCache[key] = terms
-				j.CatalogReads++
 			}
 		}
 		for key, label := range l.CatalogLabels {
@@ -243,6 +275,8 @@ func (p *CSVPipeline) batchRowStep(d TableDraft, item TableReviewItem, search fu
 		}
 	}
 	f := s.Frontier
+	// Older checkpoints only counted completed assessments.
+	f.RowAttempts = max(f.RowAttempts, f.RowChecks)
 	j.Index, j.Frontier = item.Ordinal, f
 	defer func() {
 		j.Frontier = nil
@@ -252,7 +286,11 @@ func (p *CSVPipeline) batchRowStep(d TableDraft, item TableReviewItem, search fu
 			s.Frontier = nil
 		}
 	}()
-	if f.Turns >= csvLinkTurns || f.Spent >= csvLinkWindow || f.Outcome != "" || j.CatalogChecks >= csvCatalogCheckLimit {
+	if f.Checked >= len(f.Options) && s.rowDone(d.Start.CSV, item, f) {
+		s.RowChecked = true
+		return nil
+	}
+	if f.Turns >= csvLinkTurns || f.Spent >= csvLinkWindow || f.Outcome != "" || j.CatalogChecks >= csvCatalogCheckLimit || f.RowAttempts >= rowCheckLimit {
 		s.RowChecked, f.Truncated = true, true
 		return nil
 	}
@@ -260,34 +298,33 @@ func (p *CSVPipeline) batchRowStep(d TableDraft, item TableReviewItem, search fu
 	var err error
 	if f.Checked < len(f.Options) {
 		// A typed assessment retried as text also uses one slot.
-		limit := columnHits
-		if f.RowProbe > 1 {
-			limit += len(genericRowWords)
-		}
-		if f.RowChecks >= limit {
+		if f.RowProbe <= 1 && f.RowChecks >= columnHits {
 			f.Truncated = true
 			f.Checked = len(f.Options)
 			f.TextFallback = false
 			return nil
 		}
-		err = p.assess(item, assess, d)
-		if errors.Is(err, ErrTableAssessBindingStale) {
-			if f.RowStale >= maxStaleProofs {
-				s.RowChecked, f.Truncated = true, true
+		err = p.assess(item, func(o TableWorkOption, in TableAssessInput) (TableCandidate, error) {
+			f.RowAttempts++
+			return assess(o, in)
+		}, d)
+		f.RowChecks += j.CatalogChecks - checks
+		if err != nil {
+			if j.CatalogChecks == checks {
 				j.CatalogChecks++
-				err = nil
-			} else {
-				f.RowStale++
 			}
-		} else if err == nil {
+			err = s.rowFailure(f, err)
+		} else {
 			f.RowStale = 0
-			f.RowChecks += j.CatalogChecks - checks
 		}
 	} else {
 		err = p.rowProbe(d.Start.CSV, item, search)
 	}
 	if j.CatalogReads != reads || j.CatalogChecks != checks {
 		j.worked(f, time.Since(start))
+	}
+	if err == nil && f.Checked >= len(f.Options) && s.rowDone(d.Start.CSV, item, f) {
+		s.RowChecked = true
 	}
 	return err
 }

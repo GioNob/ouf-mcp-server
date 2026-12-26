@@ -314,7 +314,7 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 		search, check := p.nextColumns(items, min(columnWidth, limits.MaxIntents))
 		var rows []int
 		if len(search)+len(check) == 0 && d.Start.CSV.ReviewMeanings() {
-			width := min(columnWidth, remaining, max(1, csvCatalogCheckLimit-p.Journal.CatalogChecks), max(1, csvCatalogReadLimit-p.Journal.CatalogReads))
+			width := min(columnWidth, remaining)
 			if p.Wave > 0 {
 				width = min(width, p.Wave)
 			}

@@ -373,23 +373,35 @@ func TestGenericKeyFallback(t *testing.T) {
 	}
 }
 
-func TestRowWavesShareBudget(t *testing.T) {
+func TestRowWavesShareBudget(t *testing.T) { runRowBudget(t, 6, 67) }
+func TestRowExactLimit(t *testing.T)       { runRowBudget(t, 5, 67) }
+func TestRowAttemptCeiling(t *testing.T)   { runRowBudget(t, 5, 256) }
+
+func runRowBudget(t *testing.T, proposals, wantReads int) {
 	_, store, _, _, _ := columnRun(t, 64)
 	d, items := store.draft, store.items
 	p := newPipeline(d, time.Now())
+	stale := make(map[string]*atomic.Int32)
 	for n, item := range items {
 		p.Columns[n] = &csvColumnSearch{Intent: item.Name, Stage: 8, Batch: &columnProgress{Result: &columnResult{}}}
+		// 63 titles expire three times each before the 67 ordinary reads.
+		if wantReads == 256 && n < 63 {
+			stale[item.Name] = new(atomic.Int32)
+		}
 	}
 	var reads, active, peak atomic.Int32
 	checks := make([]int, 64)
 	search := func(args csvObject) ([]csvCatalogTerm, error) {
 		reads.Add(1)
 		q := args["q"].(string)
+		if attempts := stale[q]; attempts != nil && attempts.Add(1) <= 3 {
+			return nil, ErrTableAssessBindingStale
+		}
 		if genericRowLabel(q) {
 			return []csvCatalogTerm{testCSVTermDetail(PublishedMatch{SemanticID: "urn:test:" + q}, "PROPERTY", q)}, nil
 		}
 		var terms []csvCatalogTerm
-		for range 6 {
+		for range proposals {
 			terms = append(terms, testCSVTermDetail(PublishedMatch{SemanticID: "urn:test:" + uuid.NewString()}, "PROPERTY", q))
 		}
 		return terms, nil
@@ -406,13 +418,14 @@ func TestRowWavesShareBudget(t *testing.T) {
 		time.Sleep(time.Millisecond)
 		return TableCandidate{TableAssessment: TableAssessment{Verdict: "INCOMPATIBLE"}}, nil
 	}
-	for round := 0; round < 150; round++ {
+	// With one read left the scheduler may run one column per wave.
+	for round := 0; round < 768; round++ {
 		rows := p.rowWave(items, columnWidth)
 		if len(rows) == 0 {
 			break
 		}
 		for _, err := range p.checkRows(d, items, rows, search, assess) {
-			if err != nil {
+			if err != nil && err != ErrTableAssessBindingStale {
 				t.Fatal(err)
 			}
 		}
@@ -428,12 +441,79 @@ func TestRowWavesShareBudget(t *testing.T) {
 		}
 	}
 	for n, c := range checks {
+		if p.Columns[n].Truncated != (proposals > columnHits) {
+			t.Fatalf("column %d truncated=%v after %d checks", n, p.Columns[n].Truncated, c)
+		}
 		if c != 8 || !p.Columns[n].RowChecked {
 			t.Errorf("column %d got %d checks", n, c)
 		}
 	}
-	if reads.Load() != 67 || p.Journal.CatalogReads != 67 || p.Journal.CatalogChecks != csvCatalogCheckLimit || peak.Load() < 2 || peak.Load() > columnWidth {
+	if int(reads.Load()) != wantReads || p.Journal.CatalogReads != wantReads || p.Journal.CatalogChecks != 512 || peak.Load() < 2 || peak.Load() > columnWidth {
 		t.Fatal(reads.Load(), p.Journal.CatalogReads, p.Journal.CatalogChecks, peak.Load())
+	}
+}
+
+func TestRowStaleRead(t *testing.T) {
+	d, items, _ := csvFixture(t)
+	p := newPipeline(d, time.Now())
+	p.Columns[0] = &csvColumnSearch{Intent: "test", Stage: 8, Batch: &columnProgress{Result: &columnResult{}}}
+	for i := 0; i <= maxStaleProofs; i++ {
+		err := p.checkRows(d, items, []int{0}, func(csvObject) ([]csvCatalogTerm, error) {
+			return nil, ErrTableAssessBindingStale
+		}, nil)[0]
+		if i < maxStaleProofs && err != ErrTableAssessBindingStale {
+			t.Fatal(i, err)
+		}
+		p = restartPipeline(t, p)
+	}
+	if s := p.Columns[0]; !s.RowChecked || !s.Truncated || s.Frontier != nil {
+		t.Fatal("stale title still pending")
+	}
+	if p.Journal.CatalogReads != maxStaleProofs+1 {
+		t.Fatal("read attempts", p.Journal.CatalogReads)
+	}
+}
+
+func TestRowAttemptLimit(t *testing.T) {
+	d, items, _ := csvFixture(t)
+	p := newPipeline(d, time.Now())
+	p.Columns[0] = &csvColumnSearch{Intent: "test", Stage: 8, Batch: &columnProgress{Result: &columnResult{}}}
+	calls := 0
+	for i := 0; i < 30 && !p.Columns[0].RowChecked; i++ {
+		err := p.batchRowStep(d, items[0], func(args csvObject) ([]csvCatalogTerm, error) {
+			q := args["q"].(string)
+			return []csvCatalogTerm{testCSVTermDetail(PublishedMatch{SemanticID: "urn:test:" + q}, "PROPERTY", q)}, nil
+		}, func(TableWorkOption, TableAssessInput) (TableCandidate, error) {
+			calls++
+			if calls <= maxStaleProofs {
+				return TableCandidate{}, ErrTableAssessBindingStale
+			}
+			return TableCandidate{TableAssessment: TableAssessment{Verdict: "INCOMPATIBLE"}}, nil
+		})
+		if err != nil && err != ErrTableAssessBindingStale {
+			t.Fatal(err)
+		}
+		p = restartPipeline(t, p)
+	}
+	if calls > 8 || p.Journal.CatalogChecks != calls || !p.Columns[0].Truncated || !p.Columns[0].RowChecked {
+		t.Fatal("calls", calls, "charged", p.Journal.CatalogChecks)
+	}
+}
+
+func TestGenericKeyIncomplete(t *testing.T) {
+	r := newColumnRun(t, 4, nil, map[string]string{"codice": keyOther})
+	if err := r.step(r.reading(3)); err != ErrCSVKeySearch {
+		t.Fatal(err)
+	}
+	r.search()
+	s := r.draft.RowClass.Pipeline.Columns[3]
+	for _, result := range []columnResult{{State: "INCOMPLETE"}, {Complete: true, More: true}, {Complete: true, Hits: []columnHit{{}}}} {
+		s.Batch.Result = &result
+		s.Batch.Checked = len(result.Hits)
+		s.Truncated = len(result.Hits) > 0
+		if choices, _, err := r.draft.meaningChoices(r.items[3], true, nil); err != nil || len(choices) != 0 {
+			t.Errorf("generic key authorized for %+v: %v", result, err)
+		}
 	}
 }
 

@@ -152,7 +152,8 @@ func (d TableDraft) meaningChoices(item TableReviewItem, key bool, taken map[str
 		} else {
 			// KeyFor records the attempt even when the owner never answered.
 			batch := search.Batch
-			answered := batch != nil && batch.Result != nil && batch.Checked == len(batch.Result.Hits) &&
+			answered := batch != nil && batch.Result != nil && batch.Result.Complete && !batch.Result.More &&
+				!search.Truncated && batch.Checked == len(batch.Result.Hits) &&
 				strings.EqualFold(NormalizeBatchIntent(search.Intent), keyIntent)
 			copy.Fits = slices.DeleteFunc(slices.Clone(copy.Fits), func(f csvCatalogFit) bool {
 				if !f.Generic {
