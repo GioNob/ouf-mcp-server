@@ -43,10 +43,14 @@ func TestCSVSummaryOfAnyLength(t *testing.T) {
 		return n
 	}
 	full, lost := 0, map[string]int{}
-	for turn := range 60_000 {
+	for turn := range 120_000 {
 		// The host has labels, so that the address stays valid at any length.
 		host := strings.Repeat("a", 1+r.IntN(60))
-		for wanted := r.IntN(300); len(host) < wanted; {
+		maxHost := 300
+		if turn >= 60_000 {
+			maxHost = 190 // Leave room for the whole page even with the last label.
+		}
+		for wanted := r.IntN(maxHost); len(host) < wanted; {
 			host += "." + strings.Repeat("b", 1+r.IntN(60))
 		}
 		origin := "https://" + host + ".invalid"
@@ -89,6 +93,7 @@ func TestCSVSummaryOfAnyLength(t *testing.T) {
 			}
 			s.OpenData, s.Offered = d, r.IntN(2) == 0
 		}
+		held := o.Held
 		reload, receipt := r.IntN(2) == 0, ""
 		advice, brief := csvReloadAdvice, "Non ricaricare il file corretto."
 		if r.IntN(2) == 0 {
@@ -106,6 +111,11 @@ func TestCSVSummaryOfAnyLength(t *testing.T) {
 		}
 		if reload {
 			msg += advice
+		}
+		if turn >= 60_000 {
+			c := &analysis.CSVVersionCounts{New: number(), Ceased: number(), Kept: number(), Recognized: number(), Returned: number(), HeldRows: held}
+			c.Destination.Mode = []string{"NEW", "REPLACE"}[turn%2]
+			s.VersionCounts = c
 		}
 		next := apiDone("READ_VERIFIED", msg, "SUCCEEDED")
 		AddCSVSummary(next, practice, s)
@@ -125,7 +135,21 @@ func TestCSVSummaryOfAnyLength(t *testing.T) {
 		if address != "" {
 			list = append(list, wanted{"page", runes(address), strings.HasSuffix(told, address)})
 		}
-		if public != "" {
+		if c := s.VersionCounts; c != nil {
+			verb := "pubblicato"
+			if c.Destination.Mode == "REPLACE" {
+				verb = "aggiornato"
+			}
+			list = append(list, wanted{"version", runes("Elenco " + verb + "."), strings.Contains(told, verb+".")})
+			if held > 0 {
+				rows := countedRows(held, "riga ferma", "righe ferme")
+				list = append(list, wanted{"held", runes(rows + "."), strings.Contains(told, rows)})
+			}
+			if heldReceiptText.MatchString(told) || strings.Contains(told, "quarantena") ||
+				strings.Count(told, " ferm") > 1 {
+				t.Fatal("duplicate held rows", told)
+			}
+		} else if public != "" {
 			list = append(list, wanted{"public", runes("Su internet: " + public + "."), strings.Contains(told, public)})
 		}
 		if reload {
@@ -134,23 +158,36 @@ func TestCSVSummaryOfAnyLength(t *testing.T) {
 		if address == "" {
 			list = append(list, wanted{"later", 59, strings.Contains(told, "rileggere la pratica")})
 		}
-		if !s.ClosedByOther.IsZero() && address != "" && s.Link == "" {
-			list = append(list, wanted{"closure", runes(csvClosurePiece(s.ClosedByOther).forms[1]), strings.Contains(told, "un collega")})
-		}
-		if receipt = strings.TrimPrefix(receipt, "; "); receipt != "" {
-			list = append(list, wanted{"receipt", runes(receipt), strings.Contains(told, receipt)})
-		}
-		rows, short := csvRowsPiece(*o), 0
-		if len(rows.forms) > 0 {
-			short = runes(rows.forms[len(rows.forms)-1])
-			there := true
-			for _, n := range []int64{o.Entered, o.Held, o.Copies, o.NotRecords, o.Excluded} {
-				there = there && (n == 0 || o.Entered == 0 || strings.Contains(told, fmt.Sprint(n, " ")))
+		if c := s.VersionCounts; c != nil {
+			check := func(n int64, one, many string) {
+				if n > 0 {
+					short := countedRows(n, one, many) + "."
+					long := countedRows(n, "oggetto "+one, "oggetti "+many)
+					list = append(list, wanted{short, runes(short), strings.Contains(told, short) || strings.Contains(told, long)})
+				}
 			}
-			if o.Entered == 0 {
-				there = strings.Contains(told, rows.forms[0])
+			check(c.New, "nuovo", "nuovi")
+			check(c.Ceased, "cessato", "cessati")
+			check(c.Kept, "conservato", "conservati")
+		} else {
+			if !s.ClosedByOther.IsZero() && address != "" && s.Link == "" {
+				list = append(list, wanted{"closure", runes(csvClosurePiece(s.ClosedByOther).forms[1]), strings.Contains(told, "un collega")})
 			}
-			list = append(list, wanted{"rows", short, there})
+			if receipt = strings.TrimPrefix(receipt, "; "); receipt != "" {
+				list = append(list, wanted{"receipt", runes(receipt), strings.Contains(told, receipt)})
+			}
+			rows, short := csvRowsPiece(*o), 0
+			if len(rows.forms) > 0 {
+				short = runes(rows.forms[len(rows.forms)-1])
+				there := true
+				for _, n := range []int64{o.Entered, o.Held, o.Copies, o.NotRecords, o.Excluded} {
+					there = there && (n == 0 || o.Entered == 0 || strings.Contains(told, fmt.Sprint(n, " ")))
+				}
+				if o.Entered == 0 {
+					there = strings.Contains(told, rows.forms[0])
+				}
+				list = append(list, wanted{"rows", short, there})
+			}
 		}
 		room := messageMax
 		for _, w := range list {
@@ -174,6 +211,35 @@ func TestCSVSummaryOfAnyLength(t *testing.T) {
 	}
 	if full == 0 || lost["cells"] == 0 {
 		t.Fatal("the lengths do not reach both ends", full, lost)
+	}
+}
+
+func TestCSVVersionSummaryLengths(t *testing.T) {
+	const origin = "https://review.invalid"
+	const practice = "12345678-4321-4321-8321-123456789012"
+	const page = origin + "/trusted-human/published-data/?practice=" + practice
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", origin)
+	counts := &analysis.CSVVersionCounts{New: 1}
+	s := analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{Link: page}, VersionCounts: counts}
+	message := func(advice string) string {
+		next := apiDone("READ_VERIFIED", advice, "SUCCEEDED")
+		AddCSVSummary(next, practice, s)
+		msg := next["userMessage"].(string)
+		t.Log(runes(msg), msg)
+		return msg
+	}
+	if got := message(""); got != "L’elenco è stato pubblicato. 1 oggetto nuovo. Puoi vedere i dati qui: "+page {
+		t.Fatal(got)
+	}
+	counts.Destination.Mode = "REPLACE"
+	counts.HeldRows, counts.New, counts.Ceased, counts.Kept = 3, 4, 1, 2
+	counts.Recognized, counts.Returned = 9, 1
+	if got := message(csvAdviceUpdate); !strings.Contains(got, "9 oggetti riconosciuti. 1 oggetto rientrato.") {
+		t.Fatal(got)
+	}
+	counts.New, counts.Recognized = 444, 1_000_000
+	if got := message(csvAdviceUpdate); runes(got) != messageMax || !strings.HasSuffix(got, page) {
+		t.Fatal(got)
 	}
 }
 

@@ -17,16 +17,33 @@ func CSVVersionReview(next Object, c *analysis.CSVVersionCounts) {
 	setWaitMessage(next, need("Controlla le differenze nella pagina protetta prima di approvare."), extra(versionNumbers(c)))
 }
 
-func CSVVersionSummary(next Object, c *analysis.CSVVersionCounts) {
-	if next["action"] != "DONE" || c == nil {
-		return
+func csvAdviceRank(s analysis.CSVSummary) int {
+	if s.VersionCounts != nil {
+		return rankAdvice
 	}
-	msg, _ := next["userMessage"].(string)
-	intro := "L’elenco è stato pubblicato. "
+	return rankDo
+}
+
+func csvVersionPieces(c *analysis.CSVVersionCounts) []piece {
+	verb := "pubblicato"
 	if c.Destination.Mode == "REPLACE" {
-		intro = "L’elenco è stato aggiornato. "
+		verb = "aggiornato"
 	}
-	if runes(intro+versionNumbers(c)+" "+msg) <= messageMax {
-		next["userMessage"] = intro + versionNumbers(c) + " " + msg
+	out := []piece{says(rankVersion, "L’elenco è stato "+verb+".", "Elenco "+verb+".")}
+	if held := countedRows(c.HeldRows, "riga ferma", "righe ferme"); held != "" {
+		out = append(out, says(rankHeld, held+" in attesa di correzione.", held+"."))
 	}
+	add := func(rank int, n int64, one, many, detail string) {
+		if n == 0 {
+			return
+		}
+		long := countedRows(n, "oggetto "+one, "oggetti "+many)
+		out = append(out, says(rank, long+detail+".", countedRows(n, one, many)+"."))
+	}
+	add(rankChanges, c.New, "nuovo", "nuovi", "")
+	add(rankChanges, c.Ceased, "cessato", "cessati", "")
+	add(rankChanges, c.Kept, "conservato", "conservati", " nell’ultima versione valida")
+	add(rankRows, c.Recognized, "riconosciuto", "riconosciuti", "")
+	add(rankRows, c.Returned, "rientrato", "rientrati", "")
+	return out
 }

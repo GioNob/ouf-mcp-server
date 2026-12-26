@@ -83,9 +83,9 @@ func TestCSVVersionOutcome(t *testing.T) {
 		t.Setenv(k, "true")
 	}
 	next := Object{"action": "DONE", "userMessage": csvUpdateAdvice()}
-	CSVVersionSummary(next, &analysis.CSVVersionCounts{Destination: analysis.CSVDestination{Mode: "REPLACE", SourceID: "private"}, New: 3, Recognized: 7, Kept: 2, HeldRows: 5})
+	AddCSVSummary(next, "", analysis.CSVSummary{VersionCounts: &analysis.CSVVersionCounts{Destination: analysis.CSVDestination{Mode: "REPLACE", SourceID: "private"}, New: 3, Recognized: 7, Kept: 2, HeldRows: 5}})
 	msg := next["userMessage"].(string)
-	if strings.Contains(msg, "private") || strings.Contains(msg, "due volte") || !strings.Contains(msg, "aggiornato") || !strings.Contains(msg, "Per 2") || !strings.Contains(msg, "Righe ferme 5") {
+	if strings.Contains(msg, "private") || strings.Contains(msg, "due volte") || !strings.Contains(msg, "aggiornato") || !strings.Contains(msg, "2 oggetti conservati") || !strings.Contains(msg, "5 righe ferme") {
 		t.Fatal(msg)
 	}
 }

@@ -232,6 +232,10 @@ type piece struct {
 // then the explanations.
 const (
 	rankPage     = iota // The page that manages the data.
+	rankVersion         // Publication or update.
+	rankHeld            // Rows waiting for correction.
+	rankAdvice          // What to do about this version.
+	rankChanges         // New, ceased and retained objects.
 	rankPublic          // The public address of the file.
 	rankDo              // What the person must do, or must not do.
 	rankRows            // Where the rows of the file went.

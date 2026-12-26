@@ -413,6 +413,7 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 	}
 	if !done {
 		s.Outcome = nil
+		s.VersionCounts = nil
 	}
 
 	// The intro holds sentences with a place of their own.
@@ -421,12 +422,22 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 		begin = append(begin, says(rankMore, csvNumbered))
 	}
 	begin = append(begin, says(rankColumns, csvPublicColumns(s.PublicColumns)))
-	rows, end, address := csvOutcomePieces(s.Outcome), []piece{}, ""
+	outcome := s.Outcome
+	if c := s.VersionCounts; c != nil {
+		begin = slices.Concat(csvVersionPieces(c), begin)
+		if outcome != nil && outcome.Held == c.HeldRows {
+			// Keep the original counts for the comparison with the public file.
+			other := *outcome
+			other.Held = 0
+			outcome = &other
+		}
+	}
+	rows, end, address := csvOutcomePieces(outcome), []piece{}, ""
 	switch {
 	case d != nil:
 		begin = append(begin, csvClosurePiece(s.ClosedByOther))
 		msg, shown := compose(messageMax, slices.Concat(begin, rows, internetPieces(loadedRows(*d, s.Outcome), s.Offered))...)
-		if len(rows) > 0 && !shown[len(begin)] {
+		if len(rows) > 0 && !shown[len(begin)] && (s.VersionCounts == nil || s.VersionCounts.HeldRows == 0) {
 			// Nobody has told the rows held at the load: they are among the others.
 			msg, _ = compose(messageMax, slices.Concat(begin, rows[1:], internetPieces(*d, s.Offered))...)
 		}
@@ -436,7 +447,7 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 	case s.Link != "":
 		end, address = []piece{pageForms(s.Link, "Puoi vedere i dati qui: ")}, s.Link
 	case s.Passing && done:
-		end = []piece{says(rankDo, csvLinkMissing, "Per il link, chiedimi più tardi di rileggere la pratica.")}
+		end = []piece{says(csvAdviceRank(s), csvLinkMissing, "Per il link, chiedimi più tardi di rileggere la pratica.")}
 	}
 	if d == nil {
 		if s.OpenDataOff && done && address != "" {
@@ -464,10 +475,16 @@ func csvIntro(msg string, done bool, s analysis.CSVSummary) []piece {
 	}
 	for _, advice := range [][2]string{{csvReloadAdvice, "Non ricaricare il file corretto."}, {csvAdviceUpdate, "Se lo ricarichi, scegli di aggiornarlo."}, {csvAskLater, "Per il riepilogo di internet, chiedimi più tardi di rileggere la pratica."}} {
 		if start, ok := strings.CutSuffix(msg, advice[0]); ok {
-			msg, after = start, append(after, says(rankDo, advice[0], advice[1]))
+			msg, after = start, append(after, says(csvAdviceRank(s), advice[0], advice[1]))
 		}
 	}
 	intro, brief := piece{rank: rankIntro}, []string{publishedBrief, "Dati in ouf."}
+	if c := s.VersionCounts; c != nil {
+		brief = nil
+		if c.HeldRows > 0 {
+			msg = strings.Replace(msg, heldReceipt(c.HeldRows), ".", 1)
+		}
+	}
 	if held := heldReceiptText.FindString(msg); held != "" {
 		if o := s.Outcome; o != nil && o.Held > 0 && o.Entered > 0 {
 			// The rows of the file are told below, with the reason of each.
