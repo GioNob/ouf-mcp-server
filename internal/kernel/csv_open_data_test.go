@@ -105,7 +105,7 @@ func TestCSVOfferReplicas(t *testing.T) {
 	for range 2 {
 		go func() { results <- read(replica(), "one", id) }()
 	}
-	if <-results == <-results || read(replica(), "one", id) || !read(replica(), "two", id) {
+	if first := <-results; first == <-results || read(replica(), "one", id) || !read(replica(), "two", id) {
 		t.Error("wrong invitation count")
 	}
 	s := replica()

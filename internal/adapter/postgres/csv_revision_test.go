@@ -67,7 +67,7 @@ func TestCSVOfferPostgres(t *testing.T) {
 		}()
 	}
 	close(start)
-	if <-results == <-results {
+	if first := <-results; first == <-results {
 		t.Fatal("expected one winner")
 	}
 	fresh, err := Open(ctx, os.Getenv("MCP_TEST_DATABASE_URL"))
