@@ -66,9 +66,21 @@ func csvOutcome(body []byte) *CSVOutcome {
 	return &out
 }
 
+type CSVReviewRows struct{ HeldRows, RowCount int64 }
+
+// Decode separately so malformed optional counts cannot invalidate a card.
+func csvReviewRows(body []byte) CSVReviewRows {
+	var rows CSVReviewRows
+	if json.Unmarshal(body, &rows) != nil || rows.HeldRows <= 0 || rows.HeldRows > rows.RowCount {
+		return CSVReviewRows{}
+	}
+	return rows
+}
+
 // CSVPracticeState is what a direct read of the practice declares about its
 // end or its wait. An owner that does not declare it leaves it empty.
 type CSVPracticeState struct {
+	ReviewRows CSVReviewRows
 	Visibility CSVVisibility
 	Published  bool   // The data are public and the owner sent their link.
 	Link       string // Of the published data, or of the card to refresh.
@@ -109,6 +121,7 @@ func ReadCSVPracticeState(body []byte) (state CSVPracticeState) {
 		}
 		state.Published, state.Outcome = state.Link != "", csvOutcome(body)
 	case "IN_REVIEW":
+		state.ReviewRows = csvReviewRows(body)
 		var step struct{ Human struct{ ReviewURL string } }
 		_ = json.Unmarshal(reply.Next, &step)
 		state.Recheck, state.Link = slices.Contains(reply.AllowedActions, "HUMAN_RECHECK"), step.Human.ReviewURL

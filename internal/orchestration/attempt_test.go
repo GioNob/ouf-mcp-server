@@ -34,6 +34,7 @@ func TestAttemptTransitions(t *testing.T) {
 		{"issuer429", Propose, 429, CredentialWait, "ANALYSIS_AUTHORITY_UNAVAILABLE", "", false, nil, now, due, Waiting, Wait, false},
 		{"issuer503", Propose, 503, CredentialWait, "ANALYSIS_AUTHORITY_UNAVAILABLE", "FAILED", false, nil, now, due, Waiting, Wait, false},
 		{"route", Adopt, 501, "", "ANALYSIS_CAPABILITY_INACTIVE", "", false, nil, now, now, Rejected, Stop, false},
+		{"all rows held", Propose, 422, "", "CSV_ALL_ROWS_QUARANTINED", "", false, nil, now, now, Rejected, Stop, false},
 		{"shape", Propose, 422, "", "DUPLICATE_DEFAULT", "", false, nil, now, now, BeforeEffect, Correct, false},
 		{"shape replay", Propose, 422, "", "CSV_REQUEST_SHAPE_REJECTED", "FAILED", false, nil, now, now, BeforeEffect, Correct, false},
 		{"native property", Propose, 422, "", "CSV_NATIVE_PROPERTY", "", false, nil, now, now, BeforeEffect, Correct, false},

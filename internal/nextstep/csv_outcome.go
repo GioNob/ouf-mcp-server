@@ -11,6 +11,25 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
+func csvHeldReview(next Object, rows analysis.CSVReviewRows) {
+	if rows.HeldRows <= 0 || rows.HeldRows > rows.RowCount || next["action"] != "WAIT_FOR_HUMAN" {
+		return
+	}
+	human, _ := next["human"].(Object)
+	link, _ := human["reviewUrl"].(string)
+	msg := fmt.Sprintf("%d righe su %d restano in quarantena. Le trovi", rows.HeldRows, rows.RowCount)
+	if rows.HeldRows == 1 {
+		msg = fmt.Sprintf("1 riga su %d resta in quarantena. La trovi", rows.RowCount)
+	}
+	msg += " con il motivo nella pagina di approvazione"
+	if link != "" && reviewLinkFault(link) == "" && runes(msg+": "+link) <= csvMessageMax {
+		msg += ": " + link
+	} else {
+		msg += "."
+	}
+	next["userMessage"] = msg
+}
+
 func csvAllHeld(link string) Object {
 	const msg = "Non è stato pubblicato nulla: nessuna riga può entrare."
 	detail := " I motivi sono qui: " + link
@@ -131,6 +150,7 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 		}
 		return wait
 	}
+	csvHeldReview(next, state.ReviewRows)
 	return next
 }
 

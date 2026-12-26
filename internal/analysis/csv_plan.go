@@ -115,8 +115,9 @@ type CSVRevision struct {
 	PreviousPin                   *CSVPin     `json:",omitempty"`
 	ReplacementPin                *CSVPin     `json:"-"`
 	// Links are obtained from a fresh owner read, never from a saved challenge.
-	ReviewURL                                         string    `json:"-"`
-	ReviewEnd                                         time.Time `json:"-"`
+	ReviewURL                                         string        `json:"-"`
+	ReviewRows                                        CSVReviewRows `json:"-"`
+	ReviewEnd                                         time.Time     `json:"-"`
 	ChallengeRenewable                                bool
 	Started, Due                                      time.Time
 	Attempts                                          int
@@ -289,7 +290,7 @@ func (r CSVRevision) Admit(key, intent string) error {
 		}
 		return nil
 	}
-	if !CSVEditable(r.State) {
+	if !CSVEditable(r.State) || slices.Contains(r.Reasons, CSVAllRowsQuarantined) {
 		return ErrConflict
 	}
 	return nil

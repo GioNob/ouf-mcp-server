@@ -71,6 +71,7 @@ var ErrTransportPermanent = errors.New("ANALYSIS_TRANSPORT_UNVERIFIED")
 var ErrCSVConfiguration = errors.New("CSV_SERVICE_CONFIGURATION")
 var ErrServiceCredential = errors.New("SERVICE_CREDENTIAL_REJECTED")
 var ErrCSVShape = errors.New("CSV_REQUEST_SHAPE_REJECTED")
+var ErrAllRowsQuarantined = errors.New("CSV_ALL_ROWS_QUARANTINED")
 var ErrLocalKeyInvalid = errors.New("CSV_LOCAL_KEY_INVALID")
 var ErrLocalKeyUsage = errors.New("CSV_LOCAL_KEY_USAGE")
 var ErrRecordPropertyRequired = errors.New("CSV_RECORD_PROPERTY_REQUIRED")
@@ -788,6 +789,8 @@ func CSVRejection(op RowOperation, status int, code string) error {
 				return err
 			}
 			switch code {
+			case "CSV_ALL_ROWS_QUARANTINED":
+				return ErrAllRowsQuarantined
 			case "CODELIST_ABSTAIN":
 				if manifest.CodelistEnabled() {
 					return ErrCSVShape

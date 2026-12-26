@@ -111,15 +111,22 @@ func TestAllRowsQuarantinedReconciliation(t *testing.T) {
 }
 
 func TestAllRowsQuarantinedStopsProposal(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
 	o := newPracticeOwner(t)
 	o.propose = append(o.propose, func() orchestration.GatewayResponse {
 		response := semanticProblem(422, CSVAllRowsQuarantined)
-		response.Body = []byte(`{"code":"CSV_ALL_ROWS_QUARANTINED"}`)
+		response.Body = []byte(`{"code":"CSV_ALL_ROWS_QUARANTINED","reviewUrl":"https://review.invalid/card"}`)
 		return response
 	})
 	r := o.until(t, state(CSVRefused))
-	if len(o.keys) != 1 || len(r.Reasons) != 1 || r.Reasons[0] != "CSV_ALL_ROWS_QUARANTINED" {
+	if len(o.keys) != 1 || len(r.Reasons) != 1 || r.Reasons[0] != "CSV_ALL_ROWS_QUARANTINED" || r.ReviewURL != "https://review.invalid/card" || CSVCorrectable(CSVAllRowsQuarantined) {
 		t.Fatal(r.Reasons, len(o.keys))
+	}
+	if !errors.Is(r.Admit(uuid.NewString(), r.Intent), ErrConflict) {
+		t.Fatal("new proposal admitted")
+	}
+	if again, err := o.step(t); err != nil || again.State != CSVRefused || len(o.keys) != 1 {
+		t.Fatal(err, again.State, len(o.keys))
 	}
 }
 

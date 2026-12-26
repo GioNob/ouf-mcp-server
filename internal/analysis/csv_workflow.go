@@ -441,6 +441,7 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 		r.observeHold(reply.Next, reply.Message)
 	}
 	if reply.State == "IN_REVIEW" && reply.HumanReviewPending {
+		r.ReviewRows = csvReviewRows(result.Body)
 		r.ReviewURL, r.ReviewEnd = reply.ReviewURL, reply.ExpiresAt
 	}
 	return r, nil
@@ -1663,6 +1664,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	}
 	r.ReviewURL, r.ReviewEnd = "", time.Time{}
 	if reply.State == "IN_REVIEW" && r.Receipt != "" && reply.HumanReviewPending && reply.ChallengeStatus == "CREATED" && !reply.ChallengeExpired && time.Now().Before(reply.ExpiresAt) {
+		r.ReviewRows = csvReviewRows(body)
 		r.ReviewURL, r.ReviewEnd = reply.ReviewURL, reply.ExpiresAt
 	}
 	if r.State == "IN_REVIEW" && reply.State == "IN_REVIEW" {
@@ -1999,10 +2001,6 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	switch decision.Action() {
 	case orchestration.Correct:
 		code := decision.Code()
-		if code == CSVAllRowsQuarantined {
-			rev.refuse(CSVAllRowsQuarantined)
-			return persist()
-		}
 		if rev.HasProposals() && result.Problem != nil && result.Problem.Code == "CODELIST_ABSTAIN" {
 			known, e := rev.boundProposals(s.CSV)
 			if e != nil {
@@ -2056,8 +2054,17 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		}
 		return pause(decision)
 	case orchestration.Stop:
-		if decision.Diagnosis() != nil {
-			err = decision.Diagnosis()
+		if decision.Diagnosis() == orchestration.ErrAllRowsQuarantined {
+			rev.refuse(CSVAllRowsQuarantined)
+			var reply struct{ ReviewURL string }
+			rev.ReviewURL = ""
+			if ValidEvidenceJSON(result.Body) && json.Unmarshal(result.Body, &reply) == nil && AtReviewOrigin(TableReviewOrigin(), reply.ReviewURL) {
+				rev.ReviewURL = reply.ReviewURL
+			}
+			return persist()
+		}
+		if diagnosis := decision.Diagnosis(); diagnosis != nil {
+			err = diagnosis
 		}
 		if err == nil {
 			err = &BatchMandateError{decision}

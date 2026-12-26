@@ -61,6 +61,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		progress := func() (orchestration.GatewayResponse, error) {
 			v := nextstep.Object{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "state": state, "version": version, "lockVersion": version, "basisHash": r.BasisHash, "revision": r.Revision, "profileHash": p.ProfileHash, "receiptRef": r.Receipt, "next": nextstep.Object{"action": "DONE", "contract": "ouf.next-step.v1"}}
 			if state == "IN_REVIEW" {
+				v["heldRows"], v["rowCount"] = 8, 301
 				v["reviewUrl"], v["expiresAt"], v["challengeStatus"], v["humanReviewPending"] = "https://review.invalid/card", time.Now().Add(time.Hour), "CREATED", true
 			}
 			if state == "CHANGES_REQUESTED" {
@@ -193,6 +194,9 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		call("CALL_TOOL")
 		call("CALL_TOOL")
 		call("WAIT_FOR_HUMAN")
+		if msg := next["userMessage"]; msg != "8 righe su 301 restano in quarantena. Le trovi con il motivo nella pagina di approvazione: https://review.invalid/card" {
+			t.Error(msg)
+		}
 		func() {
 			saved, head, draft := p, *store.head, store.draft
 			defer func() { p, store.head, store.draft = saved, &head, draft; state = "IN_REVIEW"; version-- }()

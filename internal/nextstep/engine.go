@@ -433,7 +433,18 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			if count == "1" {
 				noun = " elemento."
 			}
-			next = apiDone("READ_VERIFIED", "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere "+count+noun, "SUCCEEDED")
+			msg := "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere " + count + noun
+			if held, ok := ownerInt(owner["heldRows"]); ok && held > 0 {
+				objects, rows := "oggetti pubblicati", "righe"
+				if count == "1" {
+					objects = "oggetto pubblicato"
+				}
+				if held == 1 {
+					rows = "riga"
+				}
+				msg = fmt.Sprintf("%s %s, %d %s in attesa di correzione. Non ricaricare il file corretto: i dati comparirebbero due volte.", count, objects, held, rows)
+			}
+			next = apiDone("READ_VERIFIED", msg, "SUCCEEDED")
 		}
 	} else if !failed && c.ToolName == "urban.object.search" {
 		next = e.apiSearchNext(input, owner, next)

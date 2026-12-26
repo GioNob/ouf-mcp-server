@@ -36,14 +36,47 @@ func TestCSVOutcomeMessages(t *testing.T) {
 	}
 }
 
+func TestCSVHeldReview(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	const link = "https://review.invalid/card"
+	const plain = "Attendo la decisione."
+	for fields, want := range map[string]string{
+		`"heldRows":1,"rowCount":301`:         "1 riga su 301 resta in quarantena. La trovi con il motivo nella pagina di approvazione: " + link,
+		`"heldRows":8,"rowCount":301`:         "8 righe su 301 restano in quarantena. Le trovi con il motivo nella pagina di approvazione: " + link,
+		`"heldRows":0,"rowCount":301`:         plain,
+		`"heldRows":1`:                        plain,
+		`"rowCount":301`:                      plain,
+		`"heldRows":-1,"rowCount":301`:        plain,
+		`"heldRows":1,"rowCount":-1`:          plain,
+		`"heldRows":2,"rowCount":1`:           plain,
+		`"heldRows":1.5,"rowCount":301`:       plain,
+		`"heldRows":"PRIVATE","rowCount":301`: plain,
+		`"heldRows":1,"rowCount":null`:        plain,
+	} {
+		state := analysis.ReadCSVPracticeState([]byte(`{"workflowState":"IN_REVIEW",` + fields + `}`))
+		wait := Object{"action": "WAIT_FOR_HUMAN", "userMessage": plain, "human": Object{"reviewUrl": link}}
+		got := (Engine{}).CSVPracticeNext(nil, nil, state, wait)
+		if got["action"] != "WAIT_FOR_HUMAN" || got["userMessage"] != want {
+			t.Error(fields, got)
+		}
+	}
+	for _, url := range []string{"", "https://other.invalid/card", link + strings.Repeat("x", 400)} {
+		wait := Object{"action": "WAIT_FOR_HUMAN", "human": Object{"reviewUrl": url}}
+		csvHeldReview(wait, analysis.CSVReviewRows{HeldRows: 1, RowCount: 1})
+		if msg := wait["userMessage"].(string); strings.Contains(msg, "https") || runes(msg) > 400 || !strings.Contains(msg, "1 riga su 1") {
+			t.Error(msg)
+		}
+	}
+}
+
 func TestCSVAllHeldStopsAtReview(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
 	link := analysis.TableReviewOrigin() + "/review"
-	for _, url := range []string{link, "", "invalid"} {
+	for _, url := range []string{link, "", "invalid", "https://other.invalid/card", link + strings.Repeat("x", 400)} {
 		r := analysis.CSVRevision{State: analysis.CSVRefused, Reasons: []string{analysis.CSVAllRowsQuarantined}, ReviewURL: url}
 		station, next := (Engine{}).CSVNext("", analysis.CSVPin{}, r, time.Now().Add(time.Hour))
 		msg := next["userMessage"].(string)
-		if station != "BLOCKED" || next["action"] != "BLOCKED" || next["reasonCode"] != analysis.CSVAllRowsQuarantined || !strings.Contains(msg, "Non è stato pubblicato nulla") || strings.Contains(msg, "corregg") || strings.Contains(msg, link) != (url == link) || runes(msg) > 400 {
+		if station != "BLOCKED" || next["action"] != "BLOCKED" || next["reasonCode"] != analysis.CSVAllRowsQuarantined || !strings.Contains(msg, "Non è stato pubblicato nulla") || strings.Contains(msg, "corregg") || strings.Contains(msg, "https") != (url == link) || url == link && msg != "Non è stato pubblicato nulla: nessuna riga può entrare. I motivi sono qui: "+link || runes(msg) > 400 {
 			t.Fatal(next)
 		}
 	}

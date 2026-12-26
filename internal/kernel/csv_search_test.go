@@ -73,15 +73,27 @@ func TestCSVSearchReceipt(t *testing.T) {
 		}
 		return next
 	}
-	run(true)
+	if msg := run(true)["userMessage"]; msg != "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere 2 elementi." {
+		t.Fatal(msg)
+	}
 	delete(receipt, "heldRows")
 	run(false)
 	for _, bad := range []any{-1, nil, 1.5, "1"} {
 		receipt["heldRows"] = bad
 		run(false)
 	}
-	receipt["heldRows"] = 8
-	run(true)
+	for _, tc := range []struct {
+		count, held int
+		want        string
+	}{
+		{1, 1, "1 oggetto pubblicato, 1 riga in attesa di correzione."},
+		{293, 8, "293 oggetti pubblicati, 8 righe in attesa di correzione."},
+	} {
+		receipt["count"], receipt["heldRows"] = tc.count, tc.held
+		if msg := run(true)["userMessage"]; msg != tc.want+" Non ricaricare il file corretto: i dati comparirebbero due volte." {
+			t.Error(msg)
+		}
+	}
 	for _, count := range []int{10_001, 100_000, contracts.MaxFileRows} {
 		receipt["count"] = count
 		run(true)

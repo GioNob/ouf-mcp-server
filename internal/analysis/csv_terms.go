@@ -689,7 +689,7 @@ func CSVCanSave(head, prev *CSVRevision, next CSVRevision) bool {
 		return false
 	}
 	if next.NewProposal() {
-		return CSVEditable(head.State) && next.Revision == head.NextRevision() && next.CommandKey != head.CommandKey && (next.OwnerVersion == head.OwnerVersion || head.State == "STALE" && head.Reading != nil && next.OwnerVersion > head.OwnerVersion)
+		return next.CommandKey != head.CommandKey && head.Admit(next.CommandKey, next.Intent) == nil && next.Revision == head.NextRevision() && (next.OwnerVersion == head.OwnerVersion || head.State == "STALE" && head.Reading != nil && next.OwnerVersion > head.OwnerVersion)
 	}
 	return head.CanAdvance(next)
 }
