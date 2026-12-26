@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 
 func TestCSVVersionPageSelector(t *testing.T) {
 	list := func(name string) CSVList {
-		return CSVList{name, CSVDestination{"REPLACE", "csv-" + uuid.NewString(), uuid.NewString(), "bundle"}}
+		return CSVList{Name: name, Destination: CSVDestination{"REPLACE", "csv-" + uuid.NewString(), uuid.NewString(), "bundle"}}
 	}
 	a, b, c := list("Primo"), list("Secondo"), list("Terzo")
 	s := CSVSelection{Hint: &c.Destination}
@@ -36,8 +37,8 @@ func TestCSVVersionPageSelector(t *testing.T) {
 		t.Fatal("unverified page")
 	}
 	a.Name = a.Destination.SourceID
-	if _, err := readCSVLists(wire255([]CSVList{a})); err == nil {
-		t.Fatal("technical label")
+	if lists, err := readCSVLists(wire255([]CSVList{a})); err != nil || strings.Contains(lists[0].Name, a.Destination.SourceID[4:]) {
+		t.Fatal("technical label", err)
 	}
 }
 func TestCSVVersionRevokedWhilePaused(t *testing.T) {

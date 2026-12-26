@@ -12,6 +12,8 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVSelection.offer":              "Due",
 	"analysis.CSVSelection.pause":              "Action Due*2 attemptBudget",
 	"analysis.versionRefusal":                  "Observation Result",
+	// A replay without a practice is the CURRENT receipt. TestCSVVersionCurrentAfterCrash.
+	"analysis.currentCSV":                      "Result",
 	"analysis.Coordinator.checkpointSelection": "BatchStart",
 	"analysis.BatchStart.openingReader":        "BatchStart",
 	"analysis.BatchStart.validOpening":         "BatchStart",

@@ -34,6 +34,40 @@ func CSVVersionCode(code string) bool {
 	return false
 }
 
+// CSVCurrentReceipt tells that this very publication is still the current one.
+func CSVCurrentReceipt(body []byte, sourceID, practiceRef, publicationRef string) bool {
+	var fields map[string]json.RawMessage
+	var v struct {
+		State, SourceID, PracticeRef, PublicationRef string
+		SequenceNo                                   int64
+	}
+	if !strictjson.Valid(body) || json.Unmarshal(body, &fields) != nil || len(fields) != 5 || json.Unmarshal(body, &v) != nil {
+		return false
+	}
+	for _, k := range []string{"state", "sourceId", "practiceRef", "publicationRef", "sequenceNo"} {
+		if fields[k] == nil {
+			return false
+		}
+	}
+	return v.State == "CURRENT" && v.SourceID == sourceID && v.PracticeRef == practiceRef && v.PublicationRef == publicationRef && v.SequenceNo > 0 && v.SequenceNo < 1<<53
+}
+
+// csvOpeningReceipt keeps the ledger truthful. It stores only the practice, so
+// a success without one must mean that the chosen list is already current.
+// Any other success is an unread answer: the same command asks again.
+func csvOpeningReceipt(in Invocation, r GatewayResponse) GatewayResponse {
+	if in.RowOperation != 0 || r.Status < 200 || r.Status >= 300 || r.Problem != nil || replayResultID(in, r.Body) != nil {
+		return r
+	}
+	var q struct {
+		Destination struct{ Mode, SourceID, BasePracticeRef, BasePublicationRef string }
+	}
+	if d := &q.Destination; json.Unmarshal(in.Arguments, &q) == nil && d.Mode == "REPLACE" && CSVCurrentReceipt(r.Body, d.SourceID, d.BasePracticeRef, d.BasePublicationRef) {
+		return r
+	}
+	return exchangeResponse(GatewayResponse{Status: 502, BackendRequestID: r.BackendRequestID})
+}
+
 func CSVVersionResponse(r GatewayResponse) GatewayResponse {
 	if r.CredentialWait {
 		return r

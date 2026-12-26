@@ -25,6 +25,13 @@ func TestCSVVersionQuestion(t *testing.T) {
 	if strings.Contains(string(raw), "sourceId") || !strings.Contains(string(raw), "Primo") || !strings.Contains(string(raw), "Secondo") {
 		t.Fatal(next)
 	}
+	if strings.Contains(next["userMessage"].(string), "stesso nome") {
+		t.Fatal("no list has the same name", next)
+	}
+	q.SameName = true
+	if msg := CSVQuestion(Object{}, q)["userMessage"].(string); !strings.Contains(msg, "stesso nome") || !strings.HasPrefix(msg, "Quale elenco vuoi aggiornare?") {
+		t.Fatal(msg)
+	}
 	for _, code := range []string{"CSV_KEY_CHANGE", "CSV_ROLE", "CSV_WITHDRAWN", "CSV_AUTHORITY", "CSV_RENAME"} {
 		msg := CSVVersionBlock(code)["userMessage"].(string)
 		if strings.Contains(msg, code) || len(msg) < 35 {

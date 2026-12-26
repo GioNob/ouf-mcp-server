@@ -18,6 +18,9 @@ func CSVQuestion(plan Object, q analysis.CSVQuestion) Object {
 			msg = "L’elenco non è più disponibile. Vuoi creare un elenco distinto?"
 		}
 	}
+	if q.SameName {
+		msg += " Alcuni elenchi hanno lo stesso nome e il numero serve solo a distinguerli qui: se non sai quale scegliere, aprili prima nella pagina protetta."
+	}
 	var choices []Object
 	for _, o := range q.Options {
 		args := maps.Clone(plan)

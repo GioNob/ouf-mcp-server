@@ -2,7 +2,6 @@ package analysis
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -13,13 +12,16 @@ import (
 
 var ErrCSVCurrent = errors.New("CSV_CURRENT")
 
-func currentCSV(body []byte, d CSVDestination) bool {
-	var v struct {
-		State, SourceID, PracticeRef, PublicationRef string
-		SequenceNo                                   int64
+func currentCSV(r orchestration.Result, d CSVDestination) bool {
+	if d.Mode != "REPLACE" {
+		return false
 	}
-	_, ok := closedFields(body, "state", "sourceId", "practiceRef", "publicationRef", "sequenceNo")
-	return ok && ValidEvidenceJSON(body) && d.Mode == "REPLACE" && json.Unmarshal(body, &v) == nil && v.State == "CURRENT" && v.SourceID == d.SourceID && v.PracticeRef == d.BasePracticeRef && v.PublicationRef == d.BasePublicationRef && v.SequenceNo > 0 && v.SequenceNo < 1<<53
+	if r.Replay {
+		// The ledger keeps no body. It records a success without a practice
+		// only for this answer, see csvOpeningReceipt.
+		return r.AttemptState == "SUCCEEDED" && r.ResultID == nil
+	}
+	return orchestration.CSVCurrentReceipt(r.Body, d.SourceID, d.BasePracticeRef, d.BasePublicationRef)
 }
 
 func versionRefusal(r orchestration.Result) *CSVVersionRefusal {

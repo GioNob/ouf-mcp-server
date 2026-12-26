@@ -699,7 +699,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		response = vocabularyAvailability(response)
 	}
 	if CSVVersionRequest(in.RowOperation, in.CapabilityID, in.Arguments) {
-		response = CSVVersionResponse(response)
+		response = csvOpeningReceipt(in, CSVVersionResponse(response))
 	} else if in.CodelistExchange {
 		response = presentationRefusal(in, exchangeResponse(response))
 	} else if (manifest.CodelistEnabled() && (in.Owner == "semantic" || in.Owner == "onboarding") || in.CSVReceiptRead || in.RowOperation != 0 || in.CapabilityID == "ouf.managed-source.onboarding.read") && ExchangeTransient(response.Status, nil) {

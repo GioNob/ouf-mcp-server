@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -31,15 +32,60 @@ func (d CSVDestination) valid() bool {
 type CSVList struct {
 	Name        string         `json:"name"`
 	Destination CSVDestination `json:"destination"`
+	// Another list reads the same. The wire never carries this field.
+	SameName bool `json:"sameName,omitempty"`
 }
 
-// Only the display name may reach a question. Never use a selector or
-// truncate two long names to the same prefix to distinguish alternatives.
+// Only the display name may reach a question, never a selector.
+const maxListName = 256
+
 var technicalName = regexp.MustCompile("(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}|https?://")
 
-func displayListName(item CSVList) bool {
-	name := item.Name
-	return strings.TrimSpace(name) != "" && utf8.RuneCountInString(name) <= 256 && !technicalName.MatchString(name) && !strings.ContainsFunc(name, func(r rune) bool { return unicode.IsControl(r) || unicode.In(r, unicode.Cf) }) && name != item.Destination.BasePublicationRef
+// listName is what a person reads. Onboarding accepts any file name, so a name
+// that cannot be shown as it is gets cleaned and never stops the choice.
+func listName(item CSVList) string {
+	name := strings.Map(func(r rune) rune {
+		switch {
+		case unicode.IsSpace(r):
+			return ' '
+		case unicode.IsControl(r) || unicode.In(r, unicode.Cf):
+			return -1
+		}
+		return r
+	}, item.Name)
+	name = strings.Join(strings.Fields(technicalName.ReplaceAllString(name, "…")), " ")
+	if r := []rune(name); len(r) > maxListName {
+		name = string(r[:maxListName-1]) + "…"
+	}
+	if name == item.Destination.BasePublicationRef || !strings.ContainsFunc(name, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
+		return "Elenco senza nome"
+	}
+	return name
+}
+
+// distinctNames numbers the lists that read the same, so that no two choices
+// share a label. The number says nothing else: the question tells it.
+func distinctNames(lists []CSVList) {
+	count, used := map[string]int{}, map[string]bool{}
+	for _, item := range lists {
+		count[item.Name]++
+		used[item.Name] = true
+	}
+	next := map[string]int{}
+	for n := range lists {
+		name := lists[n].Name
+		if count[name] < 2 {
+			continue
+		}
+		lists[n].SameName = true
+		for next[name]++; next[name] > 1; next[name]++ {
+			label := name + " (" + strconv.Itoa(next[name]) + ")"
+			if !used[label] {
+				lists[n].Name, used[label] = label, true
+				break
+			}
+		}
+	}
 }
 
 func readCSVLists(raw []byte) ([]CSVList, error) {
@@ -52,15 +98,17 @@ func readCSVLists(raw []byte) ([]CSVList, error) {
 	for _, entry := range entries {
 		var item CSVList
 		fields, ok := closedFields(entry, "name", "destination")
-		if !ok || json.Unmarshal(entry, &item) != nil || !displayListName(item) || !item.Destination.valid() || item.Destination.Mode != "REPLACE" || seen[item.Destination.SourceID] {
+		if !ok || json.Unmarshal(entry, &item) != nil || !item.Destination.valid() || item.Destination.Mode != "REPLACE" || seen[item.Destination.SourceID] {
 			return nil, ErrProfile
 		}
 		if _, ok = closedFields(fields["destination"], "mode", "sourceId", "basePracticeRef", "basePublicationRef"); !ok {
 			return nil, ErrProfile
 		}
 		seen[item.Destination.SourceID] = true
+		item.Name = listName(item)
 		out = append(out, item)
 	}
+	distinctNames(out)
 	return out, nil
 }
 
@@ -84,13 +132,22 @@ type CSVOption struct {
 	More        bool
 }
 type CSVQuestion struct {
-	State   string
-	Options []CSVOption
+	State    string
+	SameName bool // An offered list reads like another one.
+	Options  []CSVOption
 }
 
 func (q *CSVQuestion) Error() string { return q.State }
 
-type CSVVersionRefusal struct{ Code string }
+const (
+	CSVOpeningOver    = "CSV_OPENING_OVER"
+	CSVOpeningResumed = "CSV_OPENING_RESUMED"
+	openingExhausted  = "BUDGET_EXHAUSTED"
+)
+
+// CSVVersionRefusal ends an opening. Restart is the command that opens the
+// same file again, with a new proof of the person and its own mandate.
+type CSVVersionRefusal struct{ Code, Restart string }
 
 func (e *CSVVersionRefusal) Error() string { return e.Code }
 
@@ -151,6 +208,7 @@ func (s CSVSelection) question(id, cursor string) *CSVQuestion {
 	}
 	end := min(first+2, len(s.Lists))
 	for _, item := range s.Lists[first:end] {
+		q.SameName = q.SameName || item.SameName
 		q.Options = append(q.Options, CSVOption{Name: item.Name, Token: s.token(id, item.Destination)})
 	}
 	q.Options = append(q.Options, CSVOption{Token: s.token(id, CSVDestination{Mode: "NEW"})})

@@ -335,7 +335,7 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 		if refusal := versionRefusal(result); refusal != nil {
 			return nil, refusal
 		}
-		if err == nil && !result.Replay && currentCSV(result.Body, *b.Destination) {
+		if (err == nil || result.Replay) && currentCSV(result, *b.Destination) {
 			return nil, ErrCSVCurrent
 		}
 	}

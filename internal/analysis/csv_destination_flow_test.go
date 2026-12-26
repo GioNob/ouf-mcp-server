@@ -35,18 +35,32 @@ func versionFixture(t *testing.T, profile string) (*opening425, *selectionStore,
 	bind, _ := DecodeBatchStartBinding(store.prepared.StartBinding)
 	bind.Scope = append(bind.Scope, csvReview)
 	slices.Sort(bind.Scope)
-	store.prepared.StartBinding = base64.RawURLEncoding.EncodeToString(wire255(bind)) + "." + strings.Repeat("A", 43)
+	store.prepared.StartBinding = signedStart(bind)
+	run := func(choice string) error {
+		_, err := versionStart(t, o, store, store, "", choice)
+		return err
+	}
+	return o, store, run
+}
+func signedStart(bind BatchStartBinding) string {
+	return base64.RawURLEncoding.EncodeToString(wire255(bind)) + "." + strings.Repeat("A", 43)
+}
+
+// versionStart is one call of the chat. Without a key it repeats the first command.
+func versionStart(t *testing.T, o *opening425, st Store, store *selectionStore, key, choice string) (BatchStart, error) {
+	bind, _ := DecodeBatchStartBinding(store.prepared.StartBinding)
+	if key != "" && key != bind.CommandKey {
+		bind.CommandKey, bind.StartRef = key, uuid.NewString()
+		store.prepared.StartBinding, store.prepared.Ref = signedStart(bind), bind.StartRef
+		store.prepared.ExpiresAtMs = time.Now().Add(time.Hour).UnixMilli()
+	}
 	i := orchestration.Identity{PrincipalID: bind.Subject, ServicePrincipalID: bind.Client, ActorType: "HUMAN", Delegation: "test", TenantID: bind.Tenant, Issuer: bind.Issuer, Audience: bind.Audience, Scopes: bind.Scope}
 	snap, err := manifest.Load()
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := func(choice string) error {
-		c := Coordinator{Manifest: snap, Store: store, PreviewPageSize: 3, Service: &orchestration.Service{Auth: o, Admission: o, Gateway: o, FingerprintKey: make([]byte, 32)}, CSVChoice: choice}
-		_, err := c.StartBatch(WithBatchMandateGateway(t.Context(), store), i, bind.AssetID, bind.ProfileID, bind.SchemaHash, bind.CommandKey, "proof", bind.UnitProfileRef, BatchDiscoveryContext{TableDiscoveryVersion: 1})
-		return err
-	}
-	return o, store, run
+	c := Coordinator{Manifest: snap, Store: st, PreviewPageSize: 3, Service: &orchestration.Service{Auth: o, Admission: o, Gateway: o, FingerprintKey: make([]byte, 32)}, CSVChoice: choice}
+	return c.StartBatch(WithBatchMandateGateway(t.Context(), store), i, bind.AssetID, bind.ProfileID, bind.SchemaHash, bind.CommandKey, "proof", bind.UnitProfileRef, BatchDiscoveryContext{TableDiscoveryVersion: 1})
 }
 
 func TestCSVVersionGatewayRestart(t *testing.T) {
@@ -66,7 +80,7 @@ func TestCSVVersionGatewayRestart(t *testing.T) {
 				if reads == 1 {
 					return orchestration.GatewayResponse{Status: 503, RetryAfter: "90"}, nil
 				}
-				return orchestration.GatewayResponse{Status: 200, Body: wire255([]CSVList{{"Primo", d}})}, nil
+				return orchestration.GatewayResponse{Status: 200, Body: wire255([]CSVList{{Name: "Primo", Destination: d}})}, nil
 			case r.CapabilityID == csvOpen:
 				opens++
 				args := previewObject(r.Arguments)
@@ -139,7 +153,7 @@ func TestCSVVersionSuccessfulOpening(t *testing.T) {
 						calls++
 						lists := []CSVList{}
 						if mode == "REPLACE" {
-							lists = append(lists, CSVList{"Primo", previous})
+							lists = append(lists, CSVList{Name: "Primo", Destination: previous})
 						}
 						return orchestration.GatewayResponse{Status: 200, Body: wire255(lists)}, nil
 					}

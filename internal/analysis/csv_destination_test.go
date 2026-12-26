@@ -12,7 +12,7 @@ import (
 func TestCSVVersionSelection(t *testing.T) {
 	a := CSVDestination{Mode: "REPLACE", SourceID: "csv-" + uuid.NewString(), BasePracticeRef: uuid.NewString(), BasePublicationRef: "bundle-a"}
 	b := CSVDestination{Mode: "REPLACE", SourceID: "csv-" + uuid.NewString(), BasePracticeRef: uuid.NewString(), BasePublicationRef: "bundle-b"}
-	for _, list := range [][]CSVList{{{"Primo", a}}, {{"Primo", a}, {"Secondo", b}}} {
+	for _, list := range [][]CSVList{{{Name: "Primo", Destination: a}}, {{Name: "Primo", Destination: a}, {Name: "Secondo", Destination: b}}} {
 		raw, _ := json.Marshal(list)
 		options, err := readCSVLists(raw)
 		if err != nil {
@@ -35,7 +35,7 @@ func TestCSVVersionSelection(t *testing.T) {
 		fresh := a
 		fresh.BasePublicationRef = "bundle-c"
 		s = CSVSelection{Changed: true, Revision: 3}
-		s.offer([]CSVList{{"Primo", fresh}})
+		s.offer([]CSVList{{Name: "Primo", Destination: fresh}})
 		if s.choose("job", token) || s.Selected != nil {
 			t.Fatal("stale answer")
 		}
