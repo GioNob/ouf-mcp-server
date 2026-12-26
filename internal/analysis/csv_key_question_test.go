@@ -203,6 +203,9 @@ func TestEveryLinkedObjectIsAnswered(t *testing.T) {
 	if r := o.until(t, state("VERIFYING")); len(o.keys) != 2 || r.KeyReturn != nil || Digest(linkedNodes(r.Reading.Nodes)) != Digest(linkedNodes(cmd.Reading.Nodes)) {
 		t.Fatal("not sent", len(o.keys), r.KeyReturn)
 	}
+	if o.run.store.draft.ConfirmedKey != nil {
+		t.Fatal("nobody asked about the key of the rows")
+	}
 }
 
 // The answer about the key is kept with the answer about the linked object.
