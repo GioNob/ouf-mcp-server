@@ -102,6 +102,27 @@ func state(want string) func(CSVRevision) bool {
 	return func(r CSVRevision) bool { return r.State == want }
 }
 
+func TestAllRowsQuarantinedReconciliation(t *testing.T) {
+	r := CSVRevision{State: CSVUncertain, RequestHash: Digest("request")}
+	body := []byte(`{"status":"REJECTED","requestHash":"` + r.RequestHash + `","code":"CSV_ALL_ROWS_QUARANTINED"}`)
+	if err := r.reconcile(BatchStart{}, body); err != nil || r.State != CSVRefused || len(r.Reasons) != 1 || r.Reasons[0] != CSVAllRowsQuarantined {
+		t.Fatal(err, r.Reasons)
+	}
+}
+
+func TestAllRowsQuarantinedStopsProposal(t *testing.T) {
+	o := newPracticeOwner(t)
+	o.propose = append(o.propose, func() orchestration.GatewayResponse {
+		response := semanticProblem(422, CSVAllRowsQuarantined)
+		response.Body = []byte(`{"code":"CSV_ALL_ROWS_QUARANTINED"}`)
+		return response
+	})
+	r := o.until(t, state(CSVRefused))
+	if len(o.keys) != 1 || len(r.Reasons) != 1 || r.Reasons[0] != "CSV_ALL_ROWS_QUARANTINED" {
+		t.Fatal(r.Reasons, len(o.keys))
+	}
+}
+
 // The first proposal is refused, then the service recovers. Nobody acts.
 func TestUnexplainedRefusalWaitsAndGoesOn(t *testing.T) {
 	for name, answer := range map[string]struct {

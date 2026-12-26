@@ -505,7 +505,7 @@ func TestCSVLoadedButReserved(t *testing.T) {
 				table.svc.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 					switch {
 					case r.CapabilityID == "urban.object.search" && c.heal > 0 && time.Since(start) >= c.heal:
-						return batchDecisionOwnerReply(nextstep.Object{"publicationRef": publication, "lotId": unitAsset, "sequenceNo": 1, "visibleHash": "sha256:" + analysis.Digest("rows"), "count": 4, "state": "VISIBLE"})
+						return batchDecisionOwnerReply(nextstep.Object{"publicationRef": publication, "lotId": unitAsset, "sequenceNo": 1, "heldRows": 0, "visibleHash": "sha256:" + analysis.Digest("rows"), "count": 4, "state": "VISIBLE"})
 					case r.CapabilityID == "urban.object.search":
 						return orchestration.GatewayResponse{Status: c.status, Problem: &orchestration.Problem{Status: c.status, Code: "PRIVATE"}}, nil
 					case r.CapabilityID != "ouf.managed-source.onboarding.read":

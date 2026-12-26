@@ -1,11 +1,14 @@
 package nextstep
 
 import (
+	"fmt"
+	"strings"
+
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
 
-// csvRowKey says why the key cannot tell the rows apart and what can. MCP
-// never chooses a key by itself: only the person knows what a row is.
+// Ask about the profile before proposing a key. Saved diagnostics from
+// earlier revisions still support the original correction path.
 func (e Engine) csvRowKey(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyError) Object {
 	const tool = "source.analysis.decide"
 	code, row := key.Error(), key.RowKey
@@ -15,6 +18,21 @@ func (e Engine) csvRowKey(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyE
 			out = append(out, c.Name)
 		}
 		return csvColumnNames(out, 3)
+	}
+	if q := row.Question; q != nil {
+		var cols []string
+		for _, c := range row.Columns {
+			cols = append(cols, c.Name)
+		}
+		option := func(chosen []string, label string) Object {
+			args := Object{"analysisId": cmd.AnalysisID, "expectedRevision": cmd.ExpectedRevision, "rowAction": "PROPOSE", "commandKey": cmd.KeyConfirmation(chosen)}
+			return Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": label}
+		}
+		options := []Object{option(cols, "Solo se la persona conferma la chiave proposta, aggiungi il csvPlan precedente invariato.")}
+		if q.Other != "" {
+			options = append(options, option([]string{q.Other}, "Se la persona sceglie "+csvColumnNames([]string{q.Other}, 1)+", aggiungi il csvPlan precedente con questa sola colonna come chiave."))
+		}
+		return draftDecision(code, csvKeyPrompt(cols, q), options)
 	}
 	msg := "La chiave " + names(row.Columns)
 	switch row.Fault {
@@ -43,4 +61,39 @@ func (e Engine) csvRowKey(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyE
 		options = append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": instruction})
 	}
 	return draftDecision(code, msg, options)
+}
+
+func csvKeyPrompt(cols []string, q *analysis.CSVKeyQuestion) string {
+	quote := func(name string) string {
+		name = strings.Join(strings.Fields(name), " ")
+		name = shortNames([]string{name}, []string{name}, 42)[0]
+		return "«" + name + "»"
+	}
+	other := quote(q.Other)
+	if len(cols) > 1 {
+		var parts []string
+		for _, name := range cols {
+			parts = append(parts, quote(name))
+		}
+		return fmt.Sprintf("%s da solo ha %d valori diversi su %d righe. Se identifica la riga, i doppioni restano fuori. Con %s insieme potrebbero entrare anche loro. Quale vale?", other, q.OtherDistinct, q.Rows, strings.Join(parts, " e "))
+	}
+	name := quote(cols[0])
+	problem := "è ripetuto in più righe"
+	if q.Missing > 0 {
+		problem = fmt.Sprintf("è vuoto in %d righe", q.Missing)
+		if q.Missing == 1 {
+			problem = "è vuoto in una riga"
+		}
+		if q.Repeated {
+			problem += " e ripetuto in altre"
+		}
+	}
+	msg := name + " " + problem + ". Quelle righe resteranno fuori, le altre entrano. "
+	if q.Missing == 1 && !q.Repeated {
+		msg = name + " " + problem + ". Quella riga resterà fuori, le altre entrano. "
+	}
+	if q.Other != "" {
+		return msg + fmt.Sprintf("%s ha %d valori diversi, %s ne ha %d. È solo un indizio. Quale identifica la riga?", name, q.Distinct, other, q.OtherDistinct)
+	}
+	return msg + name + " identifica la riga?"
 }

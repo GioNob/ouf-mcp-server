@@ -24,14 +24,15 @@ func validCSVReceipt(raw []byte, publication string) bool {
 	var receipt struct {
 		PublicationRef, LotID, VisibleHash, State string
 		SequenceNo, Count                         int64
+		HeldRows                                  *int64
 	}
-	if len(raw) > 4096 || !analysis.ValidEvidenceJSON(raw) || json.Unmarshal(raw, &fields) != nil || len(fields) != 6 || json.Unmarshal(raw, &receipt) != nil {
+	if len(raw) > 4096 || !analysis.ValidEvidenceJSON(raw) || json.Unmarshal(raw, &fields) != nil || len(fields) != 7 || json.Unmarshal(raw, &receipt) != nil {
 		return false
 	}
-	for _, key := range []string{"publicationRef", "lotId", "sequenceNo", "visibleHash", "count", "state"} {
+	for _, key := range []string{"publicationRef", "lotId", "sequenceNo", "visibleHash", "count", "heldRows", "state"} {
 		if fields[key] == nil {
 			return false
 		}
 	}
-	return publication != "" && receipt.PublicationRef == publication && analysis.CanonicalUUID(receipt.LotID) && receipt.LotID != "00000000-0000-0000-0000-000000000000" && receipt.SequenceNo > 0 && csvVisibleHash.MatchString(receipt.VisibleHash) && receipt.Count > 0 && receipt.Count <= contracts.MaxFileRows && receipt.State == "VISIBLE"
+	return receipt.HeldRows != nil && *receipt.HeldRows >= 0 && publication != "" && receipt.PublicationRef == publication && analysis.CanonicalUUID(receipt.LotID) && receipt.LotID != "00000000-0000-0000-0000-000000000000" && receipt.SequenceNo > 0 && csvVisibleHash.MatchString(receipt.VisibleHash) && receipt.Count > 0 && receipt.Count <= contracts.MaxFileRows && receipt.State == "VISIBLE"
 }

@@ -36,6 +36,19 @@ func TestCSVOutcomeMessages(t *testing.T) {
 	}
 }
 
+func TestCSVAllHeldStopsAtReview(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	link := analysis.TableReviewOrigin() + "/review"
+	for _, url := range []string{link, "", "invalid"} {
+		r := analysis.CSVRevision{State: analysis.CSVRefused, Reasons: []string{analysis.CSVAllRowsQuarantined}, ReviewURL: url}
+		station, next := (Engine{}).CSVNext("", analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+		msg := next["userMessage"].(string)
+		if station != "BLOCKED" || next["action"] != "BLOCKED" || next["reasonCode"] != analysis.CSVAllRowsQuarantined || !strings.Contains(msg, "Non è stato pubblicato nulla") || strings.Contains(msg, "corregg") || strings.Contains(msg, link) != (url == link) || runes(msg) > 400 {
+			t.Fatal(next)
+		}
+	}
+}
+
 func TestCSVVisibilityMessage(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
 	id := "12345678-1234-4234-8234-123456789abc"

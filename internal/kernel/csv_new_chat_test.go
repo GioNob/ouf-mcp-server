@@ -143,7 +143,7 @@ func TestNewChatFindsRunningAndFinishedLoads(t *testing.T) {
 							}
 						}
 					case "urban.object.search":
-						return batchDecisionOwnerReply(nextstep.Object{"publicationRef": finished.store.head.PublicationRef, "lotId": lot, "sequenceNo": 3, "count": 240, "visibleHash": "sha256:" + strings.Repeat("a", 64), "state": "VISIBLE"})
+						return batchDecisionOwnerReply(nextstep.Object{"publicationRef": finished.store.head.PublicationRef, "lotId": lot, "sequenceNo": 3, "count": 240, "heldRows": 0, "visibleHash": "sha256:" + strings.Repeat("a", 64), "state": "VISIBLE"})
 					}
 					t.Error("not a read", r.CapabilityID)
 					return orchestration.GatewayResponse{}, analysis.ErrScope

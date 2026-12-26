@@ -242,6 +242,8 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	read := Object{"analysisId": id, "view": "ROW_MODEL"}
 	station = "ATTESA_LOTTO"
 	switch {
+	case r.ExecutionStop == analysis.CSVAllRowsQuarantined || (r.State == analysis.CSVRefused || r.State == "BLOCKED") && slices.Contains(r.Reasons, analysis.CSVAllRowsQuarantined):
+		return "BLOCKED", csvAllHeld(r.ReviewURL)
 	case r.Duplicate() || strings.TrimPrefix(r.ExecutionStop, "CSV_") == "DUPLICATE":
 		next = e.csvDuplicate("source.analysis.read", read)
 		AddDuplicatePage(next, r.DuplicateLink)
@@ -845,7 +847,7 @@ func (e Engine) csvPlanCorrection(cmd analysis.CSVCommand, key *analysis.CSVKeyP
 		for _, c := range key.NodeColumns {
 			names = append(names, c.Name)
 		}
-		msg := "Un oggetto collegato usa come chiave " + csvColumnNames(names, 3) + ", ma i valori si ripetono, mancano o servono solo a distinguere le righe. Più righe indicherebbero lo stesso oggetto e il caricamento resterebbe fermo. Posso creare un oggetto collegato separato per ogni riga."
+		msg := "Un oggetto collegato usa come chiave " + csvColumnNames(names, 3) + ", ma una colonna è esclusa o riservata alla chiave locale. Posso creare un oggetto collegato separato per ogni riga."
 		label := "Crea un oggetto collegato per ogni riga, se la persona conferma."
 		instruction := "Se la persona conferma, riproponi il csvPlan precedente con key [] e optionalKey false nei nodi che usano queste colonne."
 		if key.Cause == analysis.ErrCSVNodeEvidence {

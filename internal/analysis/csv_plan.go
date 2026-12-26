@@ -325,14 +325,9 @@ func (s csvSource) groupKeys(groups []CSVGroup, local bool) (map[string]bool, er
 		// Semantic can decide minimality of a local tuple.
 		seen := map[string]bool{}
 		for _, k := range g.Key {
-			col, ok := s.Observed.Columns[k]
-			unique := col.DistinctCount == s.Observed.RowCount
-			invalidCount := len(g.Key) == 1 && !unique || !local && len(g.Key) > 1 && unique
+			_, ok := s.Observed.Columns[k]
 			if !ok || seen[k] {
 				return nil, ErrProfile
-			}
-			if len(groups) == 1 && len(g.When) == 0 && (col.NullCount != 0 || invalidCount) && marginal == nil {
-				marginal = ErrProfile
 			}
 			keys[k], seen[k] = true, true
 		}
@@ -373,6 +368,9 @@ type CSVKeyPropertyError struct {
 
 func (e *CSVKeyPropertyError) Unwrap() error { return e.Cause }
 func (e *CSVKeyPropertyError) Error() string {
+	if e.RowKey != nil && e.RowKey.Question != nil {
+		return "CSV_PLAN_REQUIRED"
+	}
 	if e.Cause != nil {
 		return SafeError(e.Cause)
 	}

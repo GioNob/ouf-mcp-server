@@ -54,6 +54,35 @@ func TestCSVRowKeyMessage(t *testing.T) {
 	}
 }
 
+func TestCSVKeyQuestion(t *testing.T) {
+	for _, c := range []struct {
+		cols []string
+		q    analysis.CSVKeyQuestion
+		want []string
+	}{
+		{[]string{"a"}, analysis.CSVKeyQuestion{Rows: 301, Missing: 2, Repeated: true}, []string{"vuoto in 2 righe", "ripetuto in altre", "identifica la riga?"}},
+		{[]string{"a"}, analysis.CSVKeyQuestion{Rows: 1000, Distinct: 600, Repeated: true, Other: "b", OtherDistinct: 650}, []string{"«a» ha 600", "«b» ne ha 650", "Quale"}},
+		{[]string{"a", "b"}, analysis.CSVKeyQuestion{Rows: 1000, Other: "a", OtherDistinct: 998}, []string{"«a» da solo ha 998", "«a» e «b»", "Quale"}},
+	} {
+		cmd := analysis.CSVCommand{ExpectedRevision: 1, Reading: analysis.CSVReading{Key: c.cols}}
+		row := &analysis.CSVRowKey{Question: &c.q}
+		for _, name := range c.cols {
+			row.Columns = append(row.Columns, analysis.CSVColumnRef{Name: name})
+		}
+		step := rowKeyEngine().CSVKeyDecision(cmd, &analysis.CSVKeyPropertyError{Cause: analysis.ErrCSVRowKey, RowKey: row}, false)
+		msg := step["userMessage"].(string)
+		for _, part := range c.want {
+			if !strings.Contains(msg, part) || runes(msg) > 400 {
+				t.Fatal(msg)
+			}
+		}
+		opt := step["alternatives"].([]Object)[0]
+		if opt["action"] != "WAIT_FOR_HUMAN" || opt["arguments"].(Object)["commandKey"] != cmd.KeyConfirmation(c.cols) {
+			t.Fatal(opt)
+		}
+	}
+}
+
 // A linked class is named with the title read from the catalog.
 func TestCSVMissingPropertyNamesTheClassInItalian(t *testing.T) {
 	const class = "https://w3id.org/italia/onto/TI/AddressInTime"

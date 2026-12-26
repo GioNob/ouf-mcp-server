@@ -314,6 +314,9 @@ func hasReaderProofs(raw json.RawMessage) bool {
 	}
 	return false
 }
+
+const CSVAllRowsQuarantined = "CSV_ALL_ROWS_QUARANTINED"
+
 func (r *CSVRevision) refuse(code string) {
 	r.State, r.Delivery, r.Reasons = CSVRefused, DeliveryRefused, []string{code}
 	r.DispatchOpen = false
@@ -327,7 +330,7 @@ func (r *CSVRevision) refuse(code string) {
 func (r *CSVRevision) reconcile(s BatchStart, raw []byte) error {
 	reply, err := ownerReceipt(raw, r.RequestHash)
 	if errors.Is(err, ErrConflict) && reply.Status == "REJECTED" && r.transition(CSVRefused) {
-		if r.HasProposals() && reply.Code != TableAssessBindingStale {
+		if r.HasProposals() && reply.Code != CSVAllRowsQuarantined && reply.Code != TableAssessBindingStale {
 			reply.Code = ErrCSVVocabulary.Error()
 		}
 		r.refuse(reply.Code)
@@ -431,6 +434,9 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	switch r.State {
 	case CSVExecutionBlocked:
 		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
+		if r.ExecutionStop == CSVAllRowsQuarantined {
+			r.ReviewURL = reply.ReviewURL
+		}
 	case "HELD":
 		r.observeHold(reply.Next, reply.Message)
 	}
@@ -861,7 +867,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if err := resolved.Reading.checkNodeEvidence(items); err != nil {
 				return zero, err
 			}
-			if columns, plan := resolved.Reading.unkeyed(s.CSV.snapshot(), items); columns != nil {
+			if columns, plan := resolved.Reading.unkeyed(items); columns != nil {
 				return zero, &CSVKeyPropertyError{Cause: ErrCSVNodeKey, NodeColumns: columns, NodePlan: plan}
 			}
 			if key := d.rowKeyError(items, resolved.Reading, prev); key != nil && !(key.RowKey.Fault == RowKeyRedundant && s.CSV.localKeyOpen(resolved.Reading, items)) {
@@ -905,6 +911,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				} else if e != nil && j.Stage != "CHANGE" {
 					return zero, e
 				}
+			}
+			if question := d.confirmKey(*cmd, items, resolved.Reading, prev); question != nil {
+				return zero, question
 			}
 			if prev != nil {
 				j.restoreRevision(*prev)
@@ -1030,6 +1039,11 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				reading, changed = reading.withLocalKeys(s.CSV, items)
 				if !changed {
 					return zero, ErrLocalKeyInvalid
+				}
+			}
+			if !liveCSV(s.CSV) {
+				if question := d.confirmKey(*cmd, items, reading, prev); question != nil {
+					return zero, question
 				}
 			}
 			rev, e := BuildCSV(d, items, reading, prev)
@@ -1535,7 +1549,7 @@ func csvExecutionReason(raw json.RawMessage, message string) string {
 		}
 	}
 	switch strings.TrimPrefix(code, "CSV_") {
-	case "BLOCKED", "DUPLICATE", "DUPLICATE_WITHDRAWN", "VOCABULARY", "SUPERSEDED", "SUPERSEDED_STOPPED",
+	case "ALL_ROWS_QUARANTINED", "BLOCKED", "DUPLICATE", "DUPLICATE_WITHDRAWN", "VOCABULARY", "SUPERSEDED", "SUPERSEDED_STOPPED",
 		"WITHDRAWN", "REVOKED", "CONSENT_EXPIRED", "CONTENT_CHANGED", "VETO_CONFIRMED", "INCOMPATIBLE", "CSV_INCOMPATIBLE", "INVALID", "CONFLICT",
 		"OUTCOME_SCHEMA", "OUTCOME_HASH", "OUTCOME_COVERAGE", "OUTCOME_PENDING_SUMMARY", "OUTCOME_ROWS", "OUTCOME_INVALID":
 		return code
@@ -1615,6 +1629,9 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	if reply.State == "BLOCKED" && r.Receipt != "" && r.transition(CSVExecutionBlocked) && (justVerified || r.State != "PASS" || reply.Version > r.OwnerVersion) {
 		r.State, r.OwnerVersion, r.ChallengeRenewable = CSVExecutionBlocked, reply.Version, false
 		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
+		if r.ExecutionStop == CSVAllRowsQuarantined {
+			r.ReviewURL = reply.ReviewURL
+		}
 		return nil
 	}
 	if reply.State == "HELD" && (r.transition("HELD") || r.State == "HELD" && r.observing()) {
@@ -1981,6 +1998,11 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	}
 	switch decision.Action() {
 	case orchestration.Correct:
+		code := decision.Code()
+		if code == CSVAllRowsQuarantined {
+			rev.refuse(CSVAllRowsQuarantined)
+			return persist()
+		}
 		if rev.HasProposals() && result.Problem != nil && result.Problem.Code == "CODELIST_ABSTAIN" {
 			known, e := rev.boundProposals(s.CSV)
 			if e != nil {
@@ -1996,7 +2018,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			return persist()
 		}
 		reason := decision.Diagnosis().Error()
-		if code := decision.Code(); decision.Diagnosis() == orchestration.ErrCSVShape && CSVCorrectable(code) {
+		if decision.Diagnosis() == orchestration.ErrCSVShape && CSVCorrectable(code) {
 			reason = code
 		}
 		rev.refuse(reason)

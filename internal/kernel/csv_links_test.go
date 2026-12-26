@@ -31,7 +31,7 @@ func TestCSVLinksContinuation(t *testing.T) {
 		table.svc.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 			switch r.CapabilityID {
 			case rows:
-				return batchDecisionOwnerReply(nextstep.Object{"publicationRef": pub, "lotId": uuid.NewString(), "sequenceNo": 1, "visibleHash": "sha256:" + strings.Repeat("f", 64), "count": 1, "state": "VISIBLE"})
+				return batchDecisionOwnerReply(nextstep.Object{"publicationRef": pub, "lotId": uuid.NewString(), "sequenceNo": 1, "heldRows": 0, "visibleHash": "sha256:" + strings.Repeat("f", 64), "count": 1, "state": "VISIBLE"})
 			case links:
 				if first.IsZero() {
 					first = time.Now()

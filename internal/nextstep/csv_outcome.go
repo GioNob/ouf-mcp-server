@@ -11,6 +11,15 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
+func csvAllHeld(link string) Object {
+	const msg = "Non è stato pubblicato nulla: nessuna riga può entrare."
+	detail := " I motivi sono qui: " + link
+	if link == "" || reviewLinkFault(link) != "" || runes(msg+detail) > csvMessageMax {
+		detail = " Trovi i motivi nella pagina di approvazione della pratica."
+	}
+	return ManualBlock(analysis.CSVAllRowsQuarantined, msg+detail, "HUMAN_THS")
+}
+
 const csvLinksAdvice = " Puoi cambiare quali collegamenti restano riservati in «I tuoi dati pubblicati»."
 
 const (
@@ -85,6 +94,8 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 		v.Link = state.Link
 		AddCSVSummary(done, practice, analysis.CSVSummary{CSVVisibility: v, Outcome: state.Outcome})
 		return done
+	case state.Stop == analysis.CSVAllRowsQuarantined:
+		return csvAllHeld(state.Link)
 	case state.Stop != "":
 		stop := e.csvOwnerStop(id, state.Stop)
 		if strings.TrimPrefix(state.Stop, "CSV_") == "DUPLICATE" {

@@ -513,6 +513,7 @@ var chatRuleCodes = map[string]struct{}{
 	"CSV_INT32_OUT_OF_RANGE":                      {},
 	"CSV_INVALID":                                 {},
 	"CSV_KEY_EXCLUDED":                            {},
+	"CSV_ALL_ROWS_QUARANTINED":                    {},
 	"CSV_KEY_NOT_UNIQUE":                          {},
 	"CSV_KEY_PROPERTY_REQUIRED":                   {},
 	"CSV_LINKED_PROPERTY_CHOICE":                  {},

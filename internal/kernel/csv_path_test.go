@@ -233,7 +233,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 				if state != "VISIBLE" || a["publicationRef"] != publication || a["practiceRef"] != p.PracticeRef || a["limit"] != float64(1) {
 					t.Error("unbound publication")
 				}
-				return batchDecisionOwnerReply(obj{"publicationRef": publication, "lotId": uuid.NewString(), "sequenceNo": 3, "count": 12, "visibleHash": "sha256:" + strings.Repeat("a", 64), "state": "VISIBLE"})
+				return batchDecisionOwnerReply(obj{"publicationRef": publication, "lotId": uuid.NewString(), "sequenceNo": 3, "count": 12, "heldRows": 0, "visibleHash": "sha256:" + strings.Repeat("a", 64), "state": "VISIBLE"})
 			}
 			return base.Execute(t.Context(), r, time.Second)
 		})

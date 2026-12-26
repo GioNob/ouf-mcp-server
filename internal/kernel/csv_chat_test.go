@@ -136,7 +136,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 					missing = false
 					return orchestration.GatewayResponse{Status: 404, Problem: &orchestration.Problem{Status: 404, Code: "PRIVATE"}}, nil
 				}
-				return batchDecisionOwnerReply(nextstep.Object{"publicationRef": pub, "lotId": lotID, "sequenceNo": 3, "count": count, "visibleHash": "sha256:" + strings.Repeat("a", 64), "state": "VISIBLE"})
+				return batchDecisionOwnerReply(nextstep.Object{"publicationRef": pub, "lotId": lotID, "sequenceNo": 3, "count": count, "heldRows": 0, "visibleHash": "sha256:" + strings.Repeat("a", 64), "state": "VISIBLE"})
 			}
 			t.Error("unexpected operation", req.CapabilityID)
 			return orchestration.GatewayResponse{}, analysis.ErrScope

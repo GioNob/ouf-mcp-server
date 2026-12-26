@@ -93,6 +93,10 @@ func newLinkedRun(t *testing.T, w linkedWorld, published bool) *linkedRun {
 
 func linkedRunWithKey(t *testing.T, w linkedWorld, published bool, keyName string, compound ...string) *linkedRun {
 	t.Helper()
+	return linkedProfile(t, nil, w, published, keyName, compound...)
+}
+func linkedProfile(t *testing.T, profile func(csvObject, []TableReviewItem), w linkedWorld, published bool, keyName string, compound ...string) *linkedRun {
+	t.Helper()
 	t.Setenv(manifest.CSVMissingTermsSetting, "true")
 	d, items, snap, i, ctx := interactiveCSV(t)
 	i.Scopes = append(i.Scopes, csvRead, csvOpen, csvReview, "ouf.semantic.search", "ouf.semantic.consultation.read")
@@ -135,6 +139,9 @@ func linkedRunWithKey(t *testing.T, w linkedWorld, published bool, keyName strin
 		for _, name := range compound {
 			observed["columns"].(csvObject)[name].(csvObject)["distinctCount"] = json.Number("2")
 		}
+	}
+	if profile != nil {
+		profile(observed, items)
 	}
 	src["schemaHash"], _ = rowHash(csvObject{"schemaVersion": src["schemaVersion"], "projection": projection})
 	d.Start.CSV.Pin.ProfileHash, _ = rowHash(src)
@@ -671,25 +678,24 @@ func TestCSVLinkedKeyLeftToSemantic(t *testing.T) {
 	optional.Nodes = json.RawMessage(strings.ReplaceAll(string(optional.Nodes), `"optionalKey":false`, `"optionalKey":true`))
 	grouped := linkedPlan(w, items, key)
 	grouped.Key, grouped.Groups = nil, []CSVGroup{out, group}
-	src := r.store.draft.Start.CSV.snapshot()
 	for name, plan := range map[string]CSVReading{"optional": optional, "grouped": grouped} {
-		if columns, _ := plan.unkeyed(src, items); columns != nil {
+		if columns, _ := plan.unkeyed(items); columns != nil {
 			t.Error(name, columns)
 		}
 		// A technical key is never published, whatever the rows are.
 		plan.Fields[items[1].Name] = CSVField{Target: json.RawMessage(`{"node":"record","role":"LOCAL_KEY","direction":"FORWARD"}`)}
-		if columns, _ := plan.unkeyed(src, items); columns == nil {
+		if columns, _ := plan.unkeyed(items); columns == nil {
 			t.Error(name, "local key")
 		}
 	}
 	grouped = linkedPlan(w, items, key)
 	grouped.Key, grouped.Groups = nil, []CSVGroup{group}
-	if columns, _ := grouped.unkeyed(src, items); columns == nil {
+	if columns, _ := grouped.unkeyed(items); columns != nil {
 		t.Error("one group with every row")
 	}
 	// An excluded column cannot identify anything.
 	items[1].Disposition = TableDisposition{Kind: "EXCLUDE", Reason: "non serve"}
-	if columns, _ := optional.unkeyed(src, items); columns == nil {
+	if columns, _ := optional.unkeyed(items); columns == nil {
 		t.Error("excluded key")
 	}
 }
@@ -737,26 +743,19 @@ func TestCSVLinkedExclusionResumes(t *testing.T) {
 	}
 }
 
-func TestCSVLinkedKeyMustTellRowsApart(t *testing.T) {
+func TestCSVLinkedKeySurvivesIncompleteRows(t *testing.T) {
 	for name, w := range linkedWorlds() {
-		r := newLinkedRun(t, w, true)
-		items := r.store.items
-		for _, key := range [][]string{{items[1].Name}, {items[1].Name, items[2].Name}} {
-			raw, _ := json.Marshal(key)
+		for _, size := range []int{1, 2} {
+			r := linkedProfile(t, func(observed csvObject, items []TableReviewItem) {
+				observed["columns"].(csvObject)[items[1].Name].(csvObject)["nullCount"] = json.Number("1")
+			}, w, true, "codice")
+			items := r.store.items
+			key := []string{items[1].Name, items[2].Name}
+			raw, _ := json.Marshal(key[:size])
 			r.cmd.Reading = linkedPlan(w, items, string(raw))
-			_, err := r.step(r.cmd)
-			var refused *CSVKeyPropertyError
-			if !errors.As(err, &refused) || refused.Error() != ErrCSVNodeKey.Error() || len(refused.NodeColumns) != len(key) || refused.NodePlan == nil || r.store.draft.Terms != nil || len(r.paths) != 0 {
-				t.Fatal(name, key, err)
+			if j := r.assess(t, r.cmd); j.Stage != "READY" || !strings.Contains(string(j.Command.Reading.Nodes), string(raw)) {
+				t.Fatal(name, j.Stage, j.Reason, string(j.Command.Reading.Nodes))
 			}
-			if strings.Count(string(refused.NodePlan.Nodes), `"key":[]`) != 2 {
-				t.Fatal(string(refused.NodePlan.Nodes))
-			}
-		}
-		// The key of the row is complete and distinct, alone or with others.
-		r.cmd.Reading = linkedPlan(w, items, `["codice"]`)
-		if j := r.assess(t, r.cmd); j.Stage != "READY" {
-			t.Fatal(name, j.Stage, j.Reason)
 		}
 	}
 }

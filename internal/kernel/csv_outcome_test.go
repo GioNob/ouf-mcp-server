@@ -67,7 +67,7 @@ func TestCSVOutcomeReachesTheChat(t *testing.T) {
 							busy = false
 							return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: "OWNER_UNAVAILABLE", RetryAfter: "8"}}, nil
 						case r.CapabilityID == rows:
-							return batchDecisionOwnerReply(nextstep.Object{"publicationRef": practice["publicationRef"], "lotId": uuid.NewString(), "sequenceNo": 1, "visibleHash": "sha256:" + strings.Repeat("f", 64), "count": 300, "state": "VISIBLE"})
+							return batchDecisionOwnerReply(nextstep.Object{"publicationRef": practice["publicationRef"], "lotId": uuid.NewString(), "sequenceNo": 1, "heldRows": 0, "visibleHash": "sha256:" + strings.Repeat("f", 64), "count": 300, "state": "VISIBLE"})
 						case r.CapabilityID == related:
 							return batchDecisionOwnerReply(nextstep.Object{"unit": "LINKS", "count": 0})
 						case r.RowOperation == orchestration.RowRead:

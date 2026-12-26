@@ -31,7 +31,7 @@ func TestCSVSearchReceipt(t *testing.T) {
 	t.Setenv(manifest.RowModelV2Setting, "true")
 	pub := uuid.NewString() + ":1:sha256:" + strings.Repeat("a", 64)
 	args := nextstep.Object{"sourceId": "s-1", "practiceRef": uuid.NewString(), "canonicalType": "MOD", "limit": 1, "publicationRef": pub}
-	receipt := nextstep.Object{"publicationRef": pub, "lotId": "81d46c54-3483-5302-8db4-eb0a2c2e0346", "sequenceNo": 1, "visibleHash": "sha256:" + strings.Repeat("f", 64), "count": 2, "state": "VISIBLE"}
+	receipt := nextstep.Object{"publicationRef": pub, "lotId": "81d46c54-3483-5302-8db4-eb0a2c2e0346", "sequenceNo": 1, "visibleHash": "sha256:" + strings.Repeat("f", 64), "count": 2, "heldRows": 0, "state": "VISIBLE"}
 	status, calls := 200, 0
 	transient := false
 	gateway := worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
@@ -68,11 +68,19 @@ func TestCSVSearchReceipt(t *testing.T) {
 		if strings.Contains(string(wire), "PRIVATE") || success != (next["action"] == "DONE" && !res.IsError) {
 			t.Fatalf("%d %s", status, wire)
 		}
-		if success && len(ownerObject(res)) != 7 {
+		if success && len(ownerObject(res)) != 8 {
 			t.Fatal("aggregate plus next only")
 		}
 		return next
 	}
+	run(true)
+	delete(receipt, "heldRows")
+	run(false)
+	for _, bad := range []any{-1, nil, 1.5, "1"} {
+		receipt["heldRows"] = bad
+		run(false)
+	}
+	receipt["heldRows"] = 8
 	run(true)
 	for _, count := range []int{10_001, 100_000, contracts.MaxFileRows} {
 		receipt["count"] = count

@@ -6,35 +6,22 @@ import (
 	"testing"
 )
 
-// Two rows with the same key. Without local keys the plan went on until READY
-// and then stopped with ANALYSIS_PROFILE_CHANGED, although the file was the
-// same. The reason arrives with the plan, before any search or review.
 func TestCSVRowKeyIsCheckedWithThePlan(t *testing.T) {
 	for name, w := range linkedWorlds() {
 		t.Run(name, func(t *testing.T) {
 			r := newLinkedRun(t, w, true)
-			first, second := r.store.items[1].Name, r.store.items[2].Name
-			for _, c := range []struct {
-				key   []string
-				fault rowKeyFault
-			}{
-				{[]string{first}, RowKeyRepeats},
-				{[]string{"codice", first}, RowKeyRedundant},
-				{[]string{first, second}, RowKeyRepeats},
-			} {
-				r.cmd.Reading = linkedPlan(w, r.store.items, "[]")
-				r.cmd.Reading.Key = c.key
-				_, err := r.step(r.cmd)
-				var key *CSVKeyPropertyError
-				if !errors.As(err, &key) || key.Error() != "CSV_KEY_NOT_UNIQUE" || key.RowKey == nil || key.RowKey.Fault != c.fault || len(key.RowKey.Columns) != len(c.key) {
-					t.Fatal(c.key, err)
-				}
-				if u := key.RowKey.Unique; len(u) != 1 || u[0].Name != "codice" {
-					t.Fatal(u)
-				}
-				if r.store.draft.Terms != nil || len(r.paths) != 0 || r.proposals != 0 {
-					t.Fatal("work started with a key that cannot work")
-				}
+			r.cmd.Reading = linkedPlan(w, r.store.items, "[]")
+			r.cmd.Reading.Key = []string{r.store.items[0].Name, r.store.items[1].Name}
+			_, err := r.step(r.cmd)
+			var key *CSVKeyPropertyError
+			if !errors.As(err, &key) || key.Error() != "CSV_KEY_NOT_UNIQUE" || key.RowKey == nil || key.RowKey.Fault != RowKeyRedundant || len(key.RowKey.Columns) != 2 {
+				t.Fatal(err)
+			}
+			if u := key.RowKey.Unique; len(u) != 1 || u[0].Name != r.store.items[0].Name {
+				t.Fatal(u)
+			}
+			if r.store.draft.Terms != nil || len(r.paths) != 0 || r.proposals != 0 {
+				t.Fatal("work started with a redundant key")
 			}
 			r.cmd.Reading = linkedPlan(w, r.store.items, "[]")
 			if j := r.assess(t, r.cmd); j.Stage != "READY" {
@@ -45,39 +32,73 @@ func TestCSVRowKeyIsCheckedWithThePlan(t *testing.T) {
 }
 
 // flatRun is a file whose columns all describe the row.
-func flatRun(t *testing.T) *linkedRun {
+func flatRun(t *testing.T) *linkedRun { return flatProfile(t, nil) }
+func flatProfile(t *testing.T, profile func(csvObject, []TableReviewItem)) *linkedRun {
 	t.Helper()
 	const root = "urn:l:Luogo"
-	r := newLinkedRun(t, linkedWorld{root, "urn:l:codice", []linkedColumn{
+	r := linkedProfile(t, profile, linkedWorld{root, "urn:l:codice", []linkedColumn{
 		{"nome", "urn:l:nome", root, []string{"urn:l:nome"}, []string{"urn:l:nome"}},
 		{"nota", "urn:l:nota", root, []string{"urn:l:nota"}, []string{"urn:l:nota"}},
-	}}, true)
+	}}, true, "codice")
 	r.cmd.Reading.Nodes, r.cmd.Reading.Fields = nil, nil
 	return r
 }
 
-// The published key without linked objects, as in the practice that stopped.
-func TestCSVRepeatedKeyNeverLooksLikeAChangedFile(t *testing.T) {
-	r := flatRun(t)
-	r.cmd.Reading.Key = []string{"nome"}
+func TestCSVKeyConfirmationReachesOwner(t *testing.T) {
+	r := flatProfile(t, func(observed csvObject, items []TableReviewItem) {
+		observed["rowCount"] = json.Number("301")
+		col := observed["columns"].(csvObject)[items[0].Name].(csvObject)
+		col["nullCount"], col["distinctCount"] = json.Number("1"), json.Number("299")
+	})
+	key := r.cmd.Reading.Key
 	_, err := r.step(r.cmd)
-	for n := 0; err == nil && n < 40; n++ {
-		if confirmation := r.store.confirmOffers(t, 1); confirmation != nil {
-			_, err = r.step(confirmation)
-			continue
-		}
-		_, err = r.step(nil)
+	var choice *CSVKeyPropertyError
+	if !errors.As(err, &choice) || choice.RowKey == nil || choice.RowKey.Question == nil || choice.RowKey.Question.Missing != 1 || !choice.RowKey.Question.Repeated || r.proposals != 0 {
+		t.Fatal(err)
 	}
-	var key *CSVKeyPropertyError
-	if !errors.As(err, &key) || key.RowKey == nil || key.OtherPlan == nil || key.OtherPlan.Key[0] != "codice" {
-		stage := ""
-		if j := r.store.draft.Terms; j != nil {
-			stage = j.Stage
-		}
-		t.Fatal(stage, err)
+	r.cmd.CommandKey = r.cmd.KeyConfirmation(key)
+	if j := r.assess(t, r.cmd); j.Stage != "READY" {
+		t.Fatal(j.Stage, j.Reason)
 	}
-	if r.store.draft.Terms != nil {
-		t.Fatal("the reason came after the work")
+	requireMeaningDelivery(t, r, 1)
+}
+
+func TestCSVCompoundConfirmationReachesOwner(t *testing.T) {
+	for _, single := range []bool{false, true} {
+		r := flatProfile(t, func(observed csvObject, items []TableReviewItem) {
+			observed["rowCount"] = json.Number("1000")
+			observed["columns"].(csvObject)[items[0].Name].(csvObject)["distinctCount"] = json.Number("998")
+		})
+		r.cmd.Reading.Key = []string{r.store.items[0].Name, r.store.items[1].Name}
+		_, err := r.step(r.cmd)
+		var choice *CSVKeyPropertyError
+		if !errors.As(err, &choice) || choice.RowKey == nil || choice.RowKey.Question == nil || choice.RowKey.Question.OtherDistinct != 998 || r.proposals != 0 {
+			t.Fatal(err)
+		}
+		if single {
+			r.cmd.Reading.Key = r.cmd.Reading.Key[:1]
+		}
+		r.cmd.CommandKey = r.cmd.KeyConfirmation(r.cmd.Reading.Key)
+		if j := r.assess(t, r.cmd); j.Stage != "READY" {
+			t.Fatal(j.Stage, j.Reason)
+		}
+		requireMeaningDelivery(t, r, 1)
+	}
+}
+
+func TestCSVKeyCountsAreHints(t *testing.T) {
+	var s csvSource
+	if err := json.Unmarshal([]byte(`{"observed":{"rowCount":1000,"columns":{"a":{"distinctCount":600},"b":{"distinctCount":650}}}}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	items := []TableReviewItem{{Name: "a"}, {Name: "b"}}
+	row := s.keyQuestion(items, CSVReading{Key: []string{"a"}})
+	if row.Question.Distinct != 600 || row.Question.Other != "b" || row.Question.OtherDistinct != 650 {
+		t.Fatal(row)
+	}
+	row = s.keyQuestion(items, CSVReading{Key: []string{"a", "b"}})
+	if row.Question.Other != "b" || row.Question.OtherDistinct != 650 {
+		t.Fatal(row)
 	}
 }
 
@@ -89,7 +110,7 @@ func TestCSVRowKeyReleasesAReadyPlan(t *testing.T) {
 		t.Fatal(j.Stage, j.Reason, j.Index)
 	}
 	// An earlier release saved this plan without a word on its key.
-	r.store.draft.Terms.Command.Reading.Key = []string{r.store.items[1].Name}
+	r.store.draft.Terms.Command.Reading.Key = []string{r.store.items[0].Name, r.store.items[1].Name}
 	if _, err := r.step(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +119,7 @@ func TestCSVRowKeyReleasesAReadyPlan(t *testing.T) {
 		t.Fatal(j.Stage, j.Reason)
 	}
 	d := r.store.draft.CSVCorrection(r.store.items, nil)
-	if d.Terms == nil || d.Terms.RowKey == nil || d.Terms.RowKey.RowKey.Fault != RowKeyRepeats {
+	if d.Terms == nil || d.Terms.RowKey == nil || d.Terms.RowKey.RowKey.Fault != RowKeyRedundant {
 		t.Fatal(d.Terms)
 	}
 	if edit := *j; edit.transitionTerms(changePlan) != recollect {
@@ -118,12 +139,13 @@ func TestRowKeyFault(t *testing.T) {
 		want   rowKeyFault
 	}{
 		{nil, []string{"id"}, 0},
-		{nil, []string{"a"}, RowKeyRepeats},
-		{nil, []string{"part"}, RowKeyMissing},
-		{nil, []string{"a", "part"}, RowKeyMissing},
+		{nil, []string{"a"}, 0},
+		{nil, []string{"part"}, 0},
+		{nil, []string{"a", "part"}, 0},
 		{nil, []string{"id", "a"}, RowKeyRedundant},
+		{nil, []string{"id", "part"}, 0},
 		// 3 × 2 combinations cannot cover 10 rows. 3 × 4 might.
-		{nil, []string{"a", "c"}, RowKeyRepeats},
+		{nil, []string{"a", "c"}, 0},
 		{nil, []string{"a", "b"}, 0},
 		// Whole-file counts prove nothing about some of the rows.
 		{when, []string{"a"}, 0},

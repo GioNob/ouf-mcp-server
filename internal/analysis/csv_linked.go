@@ -316,18 +316,13 @@ func (r CSVReading) resolveNodeEvidence(ids map[string]bool, columns map[string]
 // ErrCSVNodeKey is a linked object whose key cannot tell the rows apart.
 var ErrCSVNodeKey = errors.New("CSV_NODE_KEY_NOT_UNIQUE")
 
-// unkeyed finds the first linked object identified by values that repeat or
-// are missing. UDP would hold the whole lot after the confirmation. The counts
-// cover the whole file, so Semantic decides alone on conditional groups and on
-// optional keys. A local or excluded column is never a key. The second
-// result is the same plan with one separate object for each row. Semantic
-// still decides a joint key that the counts of its columns cannot refute.
-func (r CSVReading) unkeyed(src csvSource, items []TableReviewItem) ([]CSVColumnRef, *CSVReading) {
+// Only local and excluded columns are unusable here. Semantic checks
+// linked identities on the rows that actually enter the group.
+func (r CSVReading) unkeyed(items []TableReviewItem) ([]CSVColumnRef, *CSVReading) {
 	var nodes []csvObject
 	if len(r.Nodes) == 0 || json.Unmarshal(r.Nodes, &nodes) != nil {
 		return nil, nil
 	}
-	whole := len(r.Groups) == 0 || len(r.Groups) == 1 && len(r.Groups[0].When) == 0
 	var columns []CSVColumnRef
 	for _, node := range nodes {
 		path, _ := node["path"].([]any)
@@ -338,23 +333,16 @@ func (r CSVReading) unkeyed(src csvSource, items []TableReviewItem) ([]CSVColumn
 				continue
 			}
 			var refs []CSVColumnRef
-			counted := whole && step["optionalKey"] != true
-			unusable, missing, unique, pairs := false, false, false, int64(1)
+			unusable := false
 			for _, k := range key {
 				n := slices.IndexFunc(items, func(i TableReviewItem) bool { return i.Name == k })
 				if n < 0 {
 					return nil, nil
 				}
-				col := src.Observed.Columns[items[n].Name]
 				refs = append(refs, CSVColumnRef{Ordinal: n, Name: items[n].Name})
 				unusable = unusable || r.Fields[items[n].Name].Target != nil || items[n].Disposition.Kind == "EXCLUDE"
-				missing = missing || col.NullCount != 0
-				unique = unique || col.DistinctCount == src.Observed.RowCount
-				if pairs < src.Observed.RowCount {
-					pairs *= min(col.DistinctCount, src.Observed.RowCount)
-				}
 			}
-			if !unusable && (!counted || !missing && (unique || len(key) > 1 && pairs >= src.Observed.RowCount)) {
+			if !unusable {
 				continue
 			}
 			if columns == nil {

@@ -381,8 +381,8 @@ func TestCSVResidualKey(t *testing.T) {
 	if _, err := src.identity([]CSVGroup{{ID: "skip", Action: "EXCLUDE", Reason: "fuori", When: []CSVCondition{{Field: items[0].Name, In: []string{"B"}}}}, g}); err != nil {
 		t.Error(err)
 	}
-	if _, err := src.identity([]CSVGroup{g}); err == nil {
-		t.Error("non unique global key")
+	if keys, err := src.identity([]CSVGroup{g}); err != nil || !keys[items[1].Name] {
+		t.Error("global key lost before quarantine", err)
 	}
 }
 func TestCSVNewCollisions(t *testing.T) {

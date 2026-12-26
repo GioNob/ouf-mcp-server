@@ -1,9 +1,11 @@
 package analysis
 
-import "errors"
+import (
+	"errors"
+	"slices"
+)
 
-// ErrCSVRowKey is a row key that the counts of the whole file already refute.
-// The file has not changed: only another key can help.
+// ErrCSVRowKey reports a redundant key.
 var ErrCSVRowKey = errors.New("CSV_KEY_NOT_UNIQUE")
 
 type rowKeyFault uint8
@@ -19,7 +21,8 @@ type CSVRowKey struct {
 	Fault   rowKeyFault
 	Columns []CSVColumnRef
 	// Unique lists the columns that tell every row apart by themselves.
-	Unique []CSVColumnRef
+	Unique   []CSVColumnRef
+	Question *CSVKeyQuestion
 }
 
 // rowKeyFault checks only what the counts prove. They cover the whole file, so
@@ -29,27 +32,97 @@ func (s csvSource) rowKeyFault(groups []CSVGroup, key []string) rowKeyFault {
 	if len(groups) > 1 || len(groups) == 1 && (len(groups[0].When) != 0 || groups[0].Action == "EXCLUDE") || len(key) == 0 {
 		return 0
 	}
-	unique, pairs := false, int64(1)
+	unique := false
 	for _, name := range key {
 		col, ok := s.Observed.Columns[name]
-		if !ok {
+		if !ok || col.NullCount != 0 {
 			return 0
 		}
-		if col.NullCount != 0 {
-			return RowKeyMissing
-		}
 		unique = unique || col.DistinctCount == s.Observed.RowCount
-		if pairs < s.Observed.RowCount {
-			pairs *= min(col.DistinctCount, s.Observed.RowCount)
-		}
 	}
-	switch {
-	case unique && len(key) > 1:
+	if unique && len(key) > 1 {
 		return RowKeyRedundant
-	case !unique && (len(key) == 1 || pairs < s.Observed.RowCount):
-		return RowKeyRepeats
 	}
 	return 0
+}
+
+// CSVKeyQuestion contains profile hints only. Only Onboarding counts held rows.
+type CSVKeyQuestion struct {
+	Rows, Missing, Distinct, OtherDistinct int64
+	Repeated                               bool
+	Other                                  string
+}
+
+// KeyConfirmation is a replay key for the person's choice, never an approval.
+// Bind it to the draft and the chosen columns, without copying cell data.
+func (cmd CSVCommand) KeyConfirmation(key []string) string {
+	return csvCommandKey([]any{"CSV_KEY_CONFIRMATION", cmd.AnalysisID, cmd.ExpectedRevision, key})
+}
+
+func (r CSVReading) wholeKey() []string {
+	if len(r.Groups) == 0 {
+		return r.Key
+	}
+	if len(r.Groups) == 1 && len(r.Groups[0].When) == 0 && r.Groups[0].Action != "EXCLUDE" {
+		return r.Groups[0].Key
+	}
+	return nil
+}
+
+func (s csvSource) keyQuestion(items []TableReviewItem, reading CSVReading) *CSVRowKey {
+	key := reading.wholeKey()
+	if len(key) == 0 || len(key) > 3 || reading.hasLocalChoice() {
+		return nil
+	}
+	q := &CSVKeyQuestion{Rows: s.Observed.RowCount}
+	row := &CSVRowKey{Question: q}
+	for i, name := range key {
+		col, ok := s.Observed.Columns[name]
+		if !ok || slices.Contains(key[:i], name) {
+			return nil
+		}
+		row.Columns = append(row.Columns, CSVColumnRef{Name: name})
+		if len(key) == 1 {
+			q.Missing, q.Distinct = col.NullCount, col.DistinctCount
+			q.Repeated = q.Distinct < q.Rows-q.Missing
+			if q.Missing == 0 && !q.Repeated {
+				return nil
+			}
+		} else if col.NullCount == 0 && (q.Other == "" || col.DistinctCount > q.OtherDistinct) {
+			q.Other, q.OtherDistinct = name, col.DistinctCount
+		}
+	}
+	for _, item := range items {
+		if item.Disposition.Kind == "EXCLUDE" || reading.Fields[item.Name].Target != nil {
+			continue
+		}
+		col := s.Observed.Columns[item.Name]
+		if len(key) > 1 {
+			if col.DistinctCount > q.OtherDistinct {
+				return nil
+			}
+		} else if col.DistinctCount > max(q.Distinct, q.OtherDistinct) {
+			q.Other, q.OtherDistinct = item.Name, col.DistinctCount
+		}
+	}
+	if len(key) > 1 && (q.Other == "" || s.rowKeyFault(reading.Groups, key) == RowKeyRedundant) {
+		return nil
+	}
+	return row
+}
+
+func (d TableDraft) confirmKey(cmd CSVCommand, items []TableReviewItem, reading CSVReading, prev *CSVRevision) *CSVKeyPropertyError {
+	key := reading.wholeKey()
+	if d.Terms != nil && slices.Equal(d.Terms.Command.Reading.wholeKey(), key) {
+		return nil
+	}
+	if cmd.CommandKey == cmd.KeyConfirmation(key) || prev != nil && prev.Reading != nil && slices.Equal(prev.Reading.wholeKey(), key) {
+		return nil
+	}
+	if row := d.Start.CSV.snapshot().keyQuestion(items, reading); row != nil {
+		return &CSVKeyPropertyError{Cause: ErrCSVRowKey, RowKey: row}
+	}
+	return nil
 }
 
 // localKeyOpen tells whether a part of the key can still become local. The trim
@@ -87,7 +160,7 @@ func (d TableDraft) rowKeyError(items []TableReviewItem, r CSVReading, prev *CSV
 		}
 	}
 	for _, item := range items {
-		if src.rowKeyFault(nil, []string{item.Name}) == 0 {
+		if col := src.Observed.Columns[item.Name]; col.NullCount == 0 && col.DistinctCount == src.Observed.RowCount {
 			row.Unique = append(row.Unique, CSVColumnRef{Ordinal: item.Ordinal, Name: item.Name})
 		}
 	}
