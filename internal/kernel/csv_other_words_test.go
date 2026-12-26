@@ -237,3 +237,23 @@ func TestCSVRefusedProposalIsExplained(t *testing.T) {
 		t.Fatal(utf8.RuneCountInString(msg), msg)
 	}
 }
+
+// A plan whose key is searched once more gets a wait, never an error: the
+// agent reads the draft and proposes the plan again.
+func TestCSVKeySearchIsAWait(t *testing.T) {
+	s, ctx, _, store := wordingFixture(t, []string{"codice", "nome"}, 1)
+	p := store.draft.RowClass.Pipeline
+	p.Stage, p.Columns[0].Stage = 4, 4
+	p.Retry.Due, p.Retry.Deadline = time.Now(), time.Now().Add(time.Hour)
+	id := ctx.Value(identityKey{}).(requestIdentity).Identity
+	result := s.csvKeySearch(ctx, analysis.Coordinator{Store: store}, id, store.draft.AnalysisID)
+	body := result.StructuredContent.(nextstep.Object)
+	body["next"] = result.Meta[batchNextMeta]
+	result.Meta = nil
+	result = s.finalizeBatch("source.analysis.decide", result)
+	next := checkNext(t, nextContract(t), result)
+	args, _ := next["arguments"].(nextstep.Object)
+	if result.IsError || next["reasonCode"] != analysis.CSVMeaningLookup || next["tool"] != "source.analysis.read" || args["view"] != tableDraftView {
+		t.Fatal(next)
+	}
+}

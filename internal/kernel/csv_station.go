@@ -64,6 +64,9 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 		rev, err = c.CSVStep(ctx, i, start, cmd)
 	}
 
+	if errors.Is(err, analysis.ErrCSVKeySearch) {
+		return s.csvKeySearch(ctx, c, i, id)
+	}
 	var key *analysis.CSVKeyPropertyError
 	if cmd != nil && errors.As(err, &key) {
 		body := nextstep.Object{"analysisId": id, "code": key.Error(), "retryable": false}
@@ -128,6 +131,24 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 		return s.tableMCPError(ctx, id, err)
 	}
 	return s.csvPage(ctx, start, rev, input)
+}
+
+// csvKeySearch answers a plan whose key is being searched once more. It is a
+// wait on the draft, not a refusal: the agent has nothing to correct.
+func (s *workflowServer) csvKeySearch(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, id string) *mcp.CallToolResult {
+	store, ok := c.Store.(analysis.TableStore)
+	if !ok {
+		return batchUnavailable(id)
+	}
+	d, err := store.ReadTableDraft(ctx, analysis.IdentityScope(i), id, "", s.manifestChecksum, -1, 0, 0)
+	if err != nil {
+		return s.tableMCPError(ctx, id, err)
+	}
+	next := s.engine(ctx).CSVMeaningDecision(d)
+	if next == nil {
+		next = s.tableNext(ctx, d)
+	}
+	return localBatchResult(nextstep.Object{"analysisId": id, "batchId": d.ReviewID, "revisionScope": "TABLE_DRAFT", "revision": d.Revision, "phase": d.Phase}, next)
 }
 
 // The wait engine compares the private observation with its signed

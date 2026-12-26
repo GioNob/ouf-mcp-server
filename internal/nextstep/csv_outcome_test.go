@@ -2,6 +2,7 @@ package nextstep
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -44,18 +45,29 @@ func TestCSVHeldReview(t *testing.T) {
 	const practice = "12345678-1234-4234-8234-123456789abc"
 	const link = "https://review.invalid/trusted-human/onboarding/?practice=" + practice
 	const plain = "Apri la scheda nella THS per decidere."
+	outcome := func(rows, entered, held, copies, notRecords, excluded int) string {
+		return fmt.Sprintf(`"rowOutcome":{"contract":"ouf.csv-row-outcome.v1","rows":%d,"entered":%d,"held":%d,"identicalCopies":%d,"notRecords":%d,"excluded":%d,"reasons":[],"questionCount":0,"questions":[]}`, rows, entered, held, copies, notRecords, excluded)
+	}
 	for fields, want := range map[string]string{
-		`"heldRows":1,"rowCount":301`:         plain + " 1 riga su 301 resta in quarantena, al massimo 300 entrano. La trovi con il motivo nella pagina di approvazione.\nLink: " + link,
-		`"heldRows":8,"rowCount":301`:         plain + " 8 righe su 301 restano in quarantena, al massimo 293 entrano. Le trovi raccolte per motivo nella pagina di approvazione.\nLink: " + link,
-		`"heldRows":0,"rowCount":301`:         plain,
-		`"heldRows":1`:                        plain,
-		`"rowCount":301`:                      plain,
-		`"heldRows":-1,"rowCount":301`:        plain,
-		`"heldRows":1,"rowCount":-1`:          plain,
-		`"heldRows":2,"rowCount":1`:           plain,
-		`"heldRows":1.5,"rowCount":301`:       plain,
-		`"heldRows":"PRIVATE","rowCount":301`: plain,
-		`"heldRows":1,"rowCount":null`:        plain,
+		`"heldRows":1,"rowCount":301`: plain + " 1 riga su 301 resta in quarantena. La trovi con il motivo nella pagina di approvazione.\nLink: " + link,
+		`"heldRows":8,"rowCount":301`: plain + " 8 righe su 301 restano in quarantena. Le trovi raccolte per motivo nella pagina di approvazione.\nLink: " + link,
+		// The numbers of the card, when the owner sends them.
+		`"heldRows":3,"rowCount":96,` + outcome(96, 91, 3, 1, 1, 0):    plain + " 3 righe su 96 restano in quarantena, 91 entrano. Restano fuori anche: 1 copia identica, 1 riga che non è un dato. Le trovi raccolte per motivo nella pagina di approvazione.\nLink: " + link,
+		`"heldRows":1,"rowCount":2,` + outcome(2, 1, 1, 0, 0, 0):       plain + " 1 riga su 2 resta in quarantena, 1 entra. La trovi con il motivo nella pagina di approvazione.\nLink: " + link,
+		`"heldRows":0,"rowCount":9,` + outcome(9, 2, 0, 2, 2, 3):       plain + " 2 righe su 9 entrano. Restano fuori: 2 copie identiche, 2 righe che non sono dati, 3 righe escluse da una regola. Le trovi raccolte per motivo nella pagina di approvazione.\nLink: " + link,
+		`"heldRows":2,"rowCount":9,` + outcome(9, 0, 2, 0, 0, 7):       plain + " 2 righe su 9 restano in quarantena, nessuna entra. Restano fuori anche: 7 righe escluse da una regola. Le trovi raccolte per motivo nella pagina di approvazione.\nLink: " + link,
+		`"heldRows":0,"rowCount":9,` + outcome(9, 9, 0, 0, 0, 0):       plain,
+		`"heldRows":8,"rowCount":301,` + outcome(301, 300, 8, 0, 0, 0): plain + " 8 righe su 301 restano in quarantena. Le trovi raccolte per motivo nella pagina di approvazione.\nLink: " + link,
+		`"heldRows":8,"rowCount":301,"rowOutcome":"PRIVATE"`:           plain + " 8 righe su 301 restano in quarantena. Le trovi raccolte per motivo nella pagina di approvazione.\nLink: " + link,
+		`"heldRows":0,"rowCount":301`:                                  plain,
+		`"heldRows":1`:                                                 plain,
+		`"rowCount":301`:                                               plain,
+		`"heldRows":-1,"rowCount":301`:                                 plain,
+		`"heldRows":1,"rowCount":-1`:                                   plain,
+		`"heldRows":2,"rowCount":1`:                                    plain,
+		`"heldRows":1.5,"rowCount":301`:                                plain,
+		`"heldRows":"PRIVATE","rowCount":301`:                          plain,
+		`"heldRows":1,"rowCount":null`:                                 plain,
 	} {
 		state := analysis.ReadCSVPracticeState([]byte(`{"workflowState":"IN_REVIEW",` + fields + `}`))
 		wait := Object{"action": "WAIT_FOR_HUMAN", "userMessage": plain, "human": Object{"reviewUrl": link}}

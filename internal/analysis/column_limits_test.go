@@ -84,7 +84,7 @@ func TestColumnMeaningIncomplete(t *testing.T) {
 		if n == empty && (v.Kind != "OPEN" || v.ReasonCode != CSVSearchIncomplete || v.Reason != "Ricerca incompleta") || n != empty && v.ReasonCode != CSVMeaningRequired {
 			t.Fatal("lost proposals", n, v)
 		}
-		choices, complete, err := s.draft.meaningChoices(item, false)
+		choices, complete, err := s.draft.meaningChoices(item, false, nil)
 		if err != nil || complete != (n != partial && n != empty) || n != empty && len(choices) != 1 || p.Columns[n].Truncated == complete {
 			t.Fatal("wrong completeness", n, complete, err)
 		}
@@ -122,7 +122,7 @@ func TestColumnMeaningMoreProposals(t *testing.T) {
 	}
 	finishColumns(ctx, t, c, s, i, func(*CSVPipeline) {})
 	for n, item := range s.items {
-		if _, complete, err := s.draft.meaningChoices(item, false); err != nil || complete != (n != 1) || item.Disposition.ReasonCode != CSVMeaningRequired {
+		if _, complete, err := s.draft.meaningChoices(item, false, nil); err != nil || complete != (n != 1) || item.Disposition.ReasonCode != CSVMeaningRequired {
 			t.Fatal("hidden proposals", n, complete, err)
 		}
 	}

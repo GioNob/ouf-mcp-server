@@ -393,7 +393,7 @@ func TestAllHeldFromOnboarding(t *testing.T) {
 // rows in THS opens another revision that MCP has not proposed.
 func TestHeldRowsOfOnboarding(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://example.invalid")
-	for name, want := range map[string]CSVReviewRows{"published-review": {8, 13}, "rows-review": {8, 13}, "rows-chosen-review": {6, 13}} {
+	for name, want := range map[string]CSVReviewRows{"published-review": {HeldRows: 8, RowCount: 13}, "rows-review": {HeldRows: 8, RowCount: 13}, "rows-chosen-review": {HeldRows: 6, RowCount: 13}} {
 		if got := ReadCSVPracticeState(onboardingAnswer(t, name)).ReviewRows; got != want {
 			t.Error(name, got)
 		}
@@ -482,7 +482,7 @@ func TestHeldRowsRefusedByThePerson(t *testing.T) {
 		if err := r.review(pin, raw); err != nil {
 			t.Fatal(name, err)
 		}
-		if n == 0 && (r.State != "IN_REVIEW" || r.ReviewRows != (CSVReviewRows{8, 13})) || n > 0 && (r.State != "REJECTED" || r.ReviewRows != (CSVReviewRows{}) || r.PublicationRef != "") {
+		if n == 0 && (r.State != "IN_REVIEW" || r.ReviewRows != (CSVReviewRows{HeldRows: 8, RowCount: 13})) || n > 0 && (r.State != "REJECTED" || r.ReviewRows != (CSVReviewRows{}) || r.PublicationRef != "") {
 			t.Fatal(name, r.State, r.ReviewRows)
 		}
 	}

@@ -113,6 +113,8 @@ type csvColumnSearch struct {
 	// Rounds in which the agent was asked for other words.
 	Asked   int            `json:",omitempty"`
 	Refused *ColumnRefusal `json:",omitempty"`
+	// Title for which the key had no proposal, once OUF searched it again.
+	KeyFor string `json:",omitempty"`
 }
 
 // REOPEN on a pending offer means "none of these". Keep the pin, quota,

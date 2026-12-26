@@ -54,11 +54,21 @@ func (p *CSVPipeline) prepareColumns(q columnRequest, items []TableReviewItem, r
 		in := q.Intents[n]
 		old := p.Columns[n]
 		if old != nil && old.Batch != nil && old.Batch.ID == in.ID {
+			if v.ReasonCode == CSVLocalMiss && !p.Pending() && old.KeyFor != "" {
+				if !old.keyed(item) {
+					old.adoptKeyWords()
+				}
+				dirty = true
+			}
 			continue
 		}
 		s := &csvColumnSearch{Intent: in.Title, Stage: 4, Reached: 4, Batch: &columnProgress{ID: in.ID, Revision: revision}}
 		if old != nil {
-			s.Asked, s.Refused = old.Asked, old.Refused
+			s.Asked, s.Refused, s.KeyFor = old.Asked, old.Refused, old.KeyFor
+			if old.keyed(item) {
+				// Another plan may still use what the title had found.
+				s.Fits, s.Truncated = old.Fits, old.Truncated
+			}
 		}
 		p.Columns[n] = s
 		dirty = true
@@ -121,7 +131,7 @@ func (p *CSVPipeline) receiveColumns(ordinals []int, results []columnResult, err
 		// The same question has the same bounded answer. Keep its proposals
 		// and report the limit instead of waiting for a different one.
 		s.Batch.Result = &results[k]
-		s.Truncated = !results[k].Complete || results[k].More
+		s.Truncated = s.Truncated || !results[k].Complete || results[k].More
 		if len(results[k].Hits) == 0 {
 			s.Stage = 8
 			s.Cause = "Nessuna corrispondenza trovata"
@@ -224,7 +234,7 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 	if err != nil {
 		return false, err
 	}
-	q, err := d.Start.CSV.columnInputs(p.Root, items, limits.Languages)
+	q, err := d.Start.CSV.columnInputs(p.Root, p.keyIntents(items), limits.Languages)
 	if err != nil {
 		return false, err
 	}
@@ -302,7 +312,7 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 			d.Items = nil
 			var changed []int
 			for n, item := range items {
-				if s := p.Columns[n]; s != nil && item.Disposition.ReasonCode == CSVLocalMiss {
+				if s := p.Columns[n]; s != nil && (item.Disposition.ReasonCode == CSVLocalMiss || s.keyed(item)) {
 					v := s.disposition(item)
 					if len(s.Fits) == 0 {
 						v = s.missing()

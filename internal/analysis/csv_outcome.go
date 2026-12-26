@@ -85,10 +85,24 @@ func csvOutcome(body []byte) *CSVOutcome {
 	return &out
 }
 
-type CSVReviewRows struct{ HeldRows, RowCount int64 }
+// CSVReviewRows are the rows that a card leaves out. Told is empty when the
+// owner does not say where every row goes.
+type CSVReviewRows struct {
+	HeldRows, RowCount int64
+	Told               orchestration.CSVRowCounts `json:"-"`
+}
 
 // Decode separately so malformed optional counts cannot invalidate a card.
 func csvReviewRows(body []byte) CSVReviewRows {
+	var reply struct{ RowOutcome json.RawMessage }
+	if json.Unmarshal(body, &reply) == nil {
+		if told, ok := orchestration.ReadRowOutcome(reply.RowOutcome); ok {
+			if told.Rows == told.Entered {
+				return CSVReviewRows{}
+			}
+			return CSVReviewRows{HeldRows: told.Held, RowCount: told.Rows, Told: told}
+		}
+	}
 	var rows CSVReviewRows
 	if json.Unmarshal(body, &rows) != nil || rows.HeldRows <= 0 || rows.HeldRows > rows.RowCount {
 		return CSVReviewRows{}
