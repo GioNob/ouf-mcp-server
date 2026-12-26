@@ -49,7 +49,7 @@ func (e Engine) otherWords(d analysis.TableDraft, plan Object) Object {
 	msg := "Trova tu altre parole, senza chiedere alla persona. In ogni voce di decisions sostituisci intent, che ora riporta il titolo della colonna. Basati solo su titolo, tipo e categoria della riga: non usare né chiedere valori. Se il titolo indica un codice o un nome, mantieni quella parola. Togli le colonne che servono solo a distinguere le righe e quelle senza altre parole."
 	words := reformulationOption(tool, args, CSVOtherWords, msg)
 	plan["reasonCode"] = CSVOtherWords
-	plan["userMessage"] = "Solo se non hai altre parole per nessuna colonna, passa alla scheda. Chiarisci che cosa rappresenta una riga e come distinguerla dalle altre."
+	plan["userMessage"] = "Solo se non hai altre parole, passa alla scheda. Chiarisci che cosa rappresenta una riga. La chiave è il codice assegnato dalla fonte, anche se a volte vuoto o ripetuto: mai unire colonne per far entrare ogni riga."
 	msg = "Non ho ancora trovato proposte per " + csvColumnNames(names, 3) + ". Riprovo con altre parole, poi preparo la scheda. Non devi fare nulla."
 	if refusedColumns(columns) != "" {
 		cause := refusedColumns(d.RefusedColumns) // A narrow page lists fewer columns.

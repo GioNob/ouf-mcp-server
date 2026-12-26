@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
@@ -55,6 +57,16 @@ func (o *keyOwner) answers(t *testing.T, name, code string) {
 	o.propose = append(o.propose, func() orchestration.GatewayResponse {
 		response := semanticProblem(422, code)
 		response.Body = orchestration.RefusalCard(orchestration.RowPropose, 422, code, []byte(body))
+		return response
+	})
+}
+
+func (o *keyOwner) answersText(message, code string) {
+	message = strings.NewReplacer("«sigla»", "«codice»", "«titolo»", "«via»").Replace(message)
+	body, _ := json.Marshal(csvObject{"code": code, "next": csvObject{"userMessage": message}})
+	o.propose = append(o.propose, func() orchestration.GatewayResponse {
+		response := semanticProblem(422, code)
+		response.Body = orchestration.RefusalCard(orchestration.RowPropose, 422, code, body)
 		return response
 	})
 }
@@ -139,6 +151,117 @@ func TestKeyReturnWaitsForThePerson(t *testing.T) {
 		if r := o.answer(t, cmd); r.State != "VERIFYING" || len(o.keys) != 2 {
 			t.Fatal(r.State, len(o.keys))
 		}
+	}
+}
+
+// The person has confirmed the key before the proposal. The counts of the owner
+// change nothing: the same proposal goes again by itself, once.
+func TestConfirmedKeyIsNotAskedAgain(t *testing.T) {
+	confirmed := func(t *testing.T, name, code string) *keyOwner {
+		o := newKeyOwner(t)
+		o.run.store.draft.ConfirmedKey = []string{"codice"}
+		o.answers(t, name, code)
+		return o
+	}
+	o := confirmed(t, "key-first", keyRepeats)
+	r := o.until(t, state(CSVRefused))
+	if !r.KeyAgain || r.KeyReturn == nil || len(o.keys) != 1 {
+		t.Fatal(r.KeyAgain, r.KeyReturn, len(o.keys))
+	}
+	o.restart(t)
+	r = o.until(t, state("VERIFYING"))
+	if len(o.keys) != 2 || o.keys[0] == o.keys[1] || o.sent[0]["expectedVersion"] != o.sent[1]["expectedVersion"] || r.KeyAgain || r.KeyReturn != nil || !slices.Equal(r.KeyAsked, []string{keyRepeats}) {
+		t.Fatal(o.keys, r.KeyAgain, r.KeyReturn, r.KeyAsked)
+	}
+	for range 3 {
+		o.restart(t)
+		if r, err := o.step(t); err != nil || r.State != "VERIFYING" || len(o.keys) != 2 {
+			t.Fatal(err, r.State, len(o.keys))
+		}
+	}
+	// The same reason a second time is an ordinary refusal, never a cycle.
+	o = confirmed(t, "key-first", keyRepeats)
+	o.answers(t, "key-first", keyRepeats)
+	r = o.until(t, func(r CSVRevision) bool { return r.State == CSVRefused && !r.KeyAgain })
+	if len(o.keys) != 2 || r.KeyReturn != nil {
+		t.Fatal(len(o.keys), r.KeyReturn)
+	}
+	// Whether a linked object can be absent is another question.
+	o = confirmed(t, "missing-2", keyAbsent)
+	if r = o.until(t, state(CSVRefused)); r.KeyAgain || r.KeyReturn == nil || r.KeyReturn.Missing != 2 {
+		t.Fatal(r.KeyAgain, r.KeyReturn)
+	}
+	o = confirmed(t, "key-first", keyRepeats)
+	o.propose = nil
+	var first, second struct{ Next struct{ UserMessage string } }
+	if json.Unmarshal(onboardingAnswer(t, "key-first"), &first) != nil || json.Unmarshal(onboardingAnswer(t, "missing-2"), &second) != nil {
+		t.Fatal("answers")
+	}
+	o.answersText(first.Next.UserMessage+" "+second.Next.UserMessage, keyRepeats)
+	if r = o.until(t, state(CSVRefused)); r.KeyAgain || r.KeyReturn == nil || len(r.KeyReturn.Keys) != 0 || r.KeyReturn.Missing == 0 || !slices.Equal(r.KeyAsked, []string{keyAbsent, keyRepeats}) {
+		t.Fatal(r.KeyAgain, r.KeyReturn, r.KeyAsked)
+	}
+	// No row enters with that key: the practice would close, so the person decides.
+	o = confirmed(t, "key-first", keyRepeats)
+	o.propose = nil
+	o.answersText(strings.Replace(first.Next.UserMessage, "entrano 1 righe", "entrano 0 righe", 1), keyRepeats)
+	if r = o.until(t, state(CSVRefused)); r.KeyAgain || r.KeyReturn == nil || r.KeyReturn.Keys[0].Entered != 0 {
+		t.Fatal(r.KeyAgain, r.KeyReturn)
+	}
+	// Another key was confirmed: the person has not answered for this one.
+	o = newKeyOwner(t)
+	o.run.store.draft.ConfirmedKey = []string{"via"}
+	o.answers(t, "key-first", keyRepeats)
+	if r = o.until(t, state(CSVRefused)); r.KeyAgain || r.KeyOffer == nil {
+		t.Fatal(r.KeyAgain, r.KeyOffer)
+	}
+	// The draft has changed and the plan no longer fits: the question comes back.
+	o = confirmed(t, "key-first", keyRepeats)
+	o.until(t, state(CSVRefused))
+	o.run.store.draft.AdoptionPending = true
+	r, err := o.step(t)
+	if err != nil || r.State != CSVRefused || r.KeyAgain || r.KeyReturn == nil || len(o.keys) != 1 {
+		t.Fatal(err, r.State, r.KeyAgain, len(o.keys))
+	}
+}
+
+// minuteGuard counts equal reads in one window, as the ledger does.
+type minuteGuard struct {
+	*tableAdoptionBridge
+	calls map[string]int
+	total int
+}
+
+func (g *minuteGuard) Reserve(ctx context.Context, in orchestration.AdmissionRequest) (orchestration.AdmissionDecision, error) {
+	out, err := g.tableAdoptionBridge.Reserve(ctx, in)
+	if err != nil || out.Replay || in.OperationClass != "READ" {
+		return out, err
+	}
+	g.total++
+	key := in.CapabilityID + in.SemanticFingerprint
+	if g.calls[key]++; !in.StatusRead && g.calls[key] >= in.RetryThreshold {
+		now := time.Now()
+		return orchestration.AdmissionDecision{}, orchestration.NewWindowBudgetError(orchestration.ErrToolSelectionStall, "TOOL_SELECTION_STALL", "EQUIVALENT_ATTEMPTS", now, now.Add(orchestration.AdmissionWindow))
+	}
+	return out, nil
+}
+
+// MCP reads the practice again before each step. Those checks are its own, and
+// one proposal in one minute never meets the guard against repeated questions.
+func TestOneProposalNeverReachesTheRequestLimit(t *testing.T) {
+	o := newKeyOwner(t)
+	o.run.store.draft.ConfirmedKey = []string{"codice"}
+	o.answers(t, "key-first", keyRepeats)
+	guard := &minuteGuard{tableAdoptionBridge: o.run.c.Service.Admission.(*tableAdoptionBridge), calls: map[string]int{}}
+	o.run.c.Service.Admission = guard
+	o.until(t, func(r CSVRevision) bool {
+		if r.AtRequestLimit() || r.Terms != nil && !r.Terms.Due.IsZero() {
+			t.Fatal("limit reached", r.State, len(o.keys), guard.total)
+		}
+		return r.State == "VERIFYING"
+	})
+	if len(o.keys) != 2 || guard.total == 0 {
+		t.Fatal(len(o.keys), guard.total)
 	}
 }
 

@@ -626,7 +626,7 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 	invocation := orchestration.Invocation{
 		CSVReviewAttempt:  w.csvReviewAttempt,
 		CSVReviewRecovery: w.csvReviewRecovery,
-		LookupOnly:        lookupOnly, CSVPublication: csvPublication, TableContext: tc, Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
+		LookupOnly:        lookupOnly, CSVPublication: csvPublication, ServerCheck: csvGet, TableContext: tc, Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
 		Owner: cap.Owner, OperationClass: cap.OperationClass, GatewayBindingRef: cap.GatewayBindingRef, Arguments: raw, IdempotencyKey: key,
 		CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold,
 		BudgetProfile: budgetProfile, Timeout: min(batchCallTime, time.Duration(cost.HardMaxElapsedMs)*time.Millisecond),

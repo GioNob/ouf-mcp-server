@@ -120,6 +120,7 @@ type CSVRevision struct {
 	// The question of the owner about the keys, and the reasons already asked. See csv_key_return.go.
 	KeyReturn *orchestration.KeyReturn `json:",omitempty"`
 	KeyAsked  []string                 `json:",omitempty"`
+	KeyAgain  bool                     `json:",omitempty"` // The person has already confirmed this key: the same proposal goes again.
 	KeyOffer  *CSVKeyOffer             `json:"-"`
 	// Approval challenges always require a fresh owner read.
 	ReviewURL                                         string        `json:"-"`
@@ -133,6 +134,7 @@ type CSVRevision struct {
 	ConsecutiveFailures                               int       `json:",omitempty"`
 	ServiceWait                                       bool      `json:",omitempty"` // Held up by a service: only the mandate ends the work.
 	OwnerWait                                         bool      `json:",omitempty"` // The owner declares the wait, see csv_settle.go.
+	Unexplained                                       int       `json:",omitempty"` // Refusals without a reason for this command, see csv_settle.go.
 	Looks                                             int       `json:",omitempty"` // Waits since a dispatch without an answer, see csv_receipt.go.
 	ResendAt                                          time.Time `json:",omitzero"`  // The same command is not sent again before.
 	StaleProofs                                       int       `json:",omitempty"` // Outdated proofs in a row before this proposal, see csv_stale_proof.go.

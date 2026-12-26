@@ -1,8 +1,11 @@
 package analysis
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -155,7 +158,8 @@ func TestUnexplainedRefusalWaitsAndGoesOn(t *testing.T) {
 	}{"400 without body": {400, ""}, "409": {409, "ROW_STALE_VERSION"}, "409 without body": {409, ""}, "422 unknown": {422, "SOMETHING_NEW"}, "503": {503, ""}} {
 		t.Run(name, func(t *testing.T) {
 			o := newPracticeOwner(t)
-			for range 3 {
+			// The last one that is tried again without asking.
+			for range maxUnexplained - 1 {
 				o.propose = append(o.propose, o.refuse(answer.status, answer.code))
 			}
 			var last time.Duration
@@ -177,7 +181,7 @@ func TestUnexplainedRefusalWaitsAndGoesOn(t *testing.T) {
 				}
 				return r.State == "VERIFYING"
 			})
-			if len(o.keys) != 4 || waited < 3 || verified.Revision != 1 || verified.Waiting() {
+			if len(o.keys) != maxUnexplained || waited < maxUnexplained-1 || verified.Revision != 1 || verified.Waiting() {
 				t.Fatal(len(o.keys), waited, verified.Revision)
 			}
 			for _, key := range o.keys {
@@ -189,6 +193,54 @@ func TestUnexplainedRefusalWaitsAndGoesOn(t *testing.T) {
 				t.Fatal("choices lost")
 			}
 		})
+	}
+}
+
+// The service keeps refusing without a reason. That is not a wait: the work
+// goes back to the person, and only the person sends the proposal again.
+func TestUnexplainedRefusalReturnsToThePerson(t *testing.T) {
+	for _, answer := range []struct {
+		status int
+		code   string
+	}{{400, ""}, {413, ""}, {422, ""}, {422, "SOMETHING_NEW"}, {409, ""}} {
+		o := newKeyOwner(t)
+		for range 2 * maxUnexplained {
+			o.propose = append(o.propose, o.refuse(answer.status, answer.code))
+		}
+		var log bytes.Buffer
+		before := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+		closed := func(r CSVRevision) bool { return r.State == CSVRefused }
+		r := o.until(t, closed)
+		slog.SetDefault(before)
+		if len(o.keys) != maxUnexplained || !slices.Equal(r.Reasons, []string{CSVUnexplained}) || r.Waiting() || !r.Due.IsZero() || !CSVEditable(r.State) || r.Reading == nil || r.KeyOffer == nil {
+			t.Fatal(answer, len(o.keys), r.Reasons, r.Waiting(), r.KeyOffer)
+		}
+		if n := strings.Count(log.String(), "level=ERROR msg="+CSVUnexplained); n != 1 {
+			t.Fatal("alerts", n)
+		}
+		for range 5 {
+			o.restart(t)
+			if r, err := o.step(t); err != nil || !closed(r) || r.KeyOffer == nil || len(o.keys) != maxUnexplained {
+				t.Fatal(err, r.State, len(o.keys))
+			}
+		}
+		// The person asks for it, and it is refused again: the same question.
+		o.answer(t, o.confirmation())
+		r = o.until(t, func(r CSVRevision) bool { return closed(r) && len(o.keys) > maxUnexplained })
+		if len(o.keys) != 2*maxUnexplained || o.keys[0] == o.keys[maxUnexplained] || r.Reasons[0] != CSVUnexplained {
+			t.Fatal(len(o.keys), r.Reasons)
+		}
+		o.answer(t, o.confirmation())
+		o.until(t, state("VERIFYING"))
+	}
+	// A service that is down stays a wait, however long.
+	o := newPracticeOwner(t)
+	for range 3 * maxUnexplained {
+		o.propose = append(o.propose, o.refuse(503, ""))
+	}
+	if r := o.until(t, state("VERIFYING")); r.Unexplained != 0 || len(o.keys) != 3*maxUnexplained+1 {
+		t.Fatal(r.Unexplained, len(o.keys))
 	}
 }
 

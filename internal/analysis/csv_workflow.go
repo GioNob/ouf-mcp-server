@@ -739,6 +739,17 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	if err = c.csvLocalAuthority(ctx, i, s); err != nil {
 		return zero, err
 	}
+	if cmd == nil && prev != nil && prev.KeyAgain && prev.State == CSVRefused && d.Terms == nil {
+		again := prev.sameAgain(s.ID, d.Revision)
+		cmd = &again
+		defer func() {
+			if repeatRefused(stepErr) {
+				// The draft no longer admits that plan: the person decides.
+				result, stepErr = *prev, nil
+				result.KeyAgain, result.KeyOffer = false, prev.keyOffer(d, items)
+			}
+		}()
+	}
 	var intent string
 	if cmd != nil {
 		if d.RowClass.Pipeline.planPending(items) {
@@ -1032,7 +1043,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if stepErr == nil && result.State == "BLOCKED" && result.Due.IsZero() && len(result.Repeated) > 0 {
 			result.NodeChoices = result.nodeChoices(d, items)
 		}
-		if stepErr == nil && result.KeyReturn != nil {
+		if stepErr == nil && result.asksToRepeat() {
 			result.KeyOffer = result.keyOffer(d, items)
 		}
 	}()
@@ -2029,7 +2040,10 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	})
 	rev.DispatchOpen = decision.State() == orchestration.Running
 	if rev.unexplained(s, decision) {
-		slog.Warn("CSV_PROPOSAL_WAITING", "cause", "UNEXPLAINED_REFUSAL", "status", decision.Observation().Status)
+		if !CSVCorrectable(decision.Observation().Code) {
+			rev.Unexplained++
+		}
+		slog.Warn("CSV_PROPOSAL_WAITING", "cause", "UNEXPLAINED_REFUSAL", "status", decision.Observation().Status, "refusals", rev.Unexplained)
 		rev.ServiceWait = true
 		return pause(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule}))
 	}
@@ -2055,7 +2069,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			reason = code
 		}
 		rev.refuse(reason)
-		rev.keyReturned(reason, result.Body)
+		rev.keyReturned(reason, result.Body, d.ConfirmedKey)
 		return refused()
 	case orchestration.Wait:
 		if decision.Uncertain() && head.DispatchOpen && result.AttemptState != "" && liveCSV(s.CSV) {

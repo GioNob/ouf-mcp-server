@@ -35,7 +35,7 @@ func TestCSVRowKeyMessage(t *testing.T) {
 		{analysis.CSVRowKey{Fault: analysis.RowKeyRepeats, Columns: ref("via"), Unique: ref("codice")}, false, &plan, []string{"«via» ha lo stesso valore in più righe", "«codice» ha un valore diverso in ogni riga"}, 1},
 		{analysis.CSVRowKey{Fault: analysis.RowKeyMissing, Columns: ref("via"), Unique: ref("codice", "protocollo")}, false, &plan, []string{"non ha un valore in tutte le righe", "«codice», «protocollo»"}, 2},
 		{analysis.CSVRowKey{Fault: analysis.RowKeyRedundant, Columns: ref("codice", "via"), Unique: ref("codice")}, false, nil, []string{"ne basta una"}, 1},
-		{analysis.CSVRowKey{Fault: analysis.RowKeyRepeats, Columns: ref("via")}, true, nil, []string{"quale combinazione di colonne"}, 1},
+		{analysis.CSVRowKey{Fault: analysis.RowKeyRepeats, Columns: ref("via")}, true, nil, []string{"codice assegnato dalla fonte", "resta la chiave", "solo se lo stesso codice"}, 1},
 		{analysis.CSVRowKey{Fault: analysis.RowKeyRepeats, Columns: ref(long, long, long)}, false, nil, []string{"serve un file con un codice diverso"}, 1},
 		{analysis.CSVRowKey{Fault: analysis.RowKeyMissing, Columns: ref(long, long, long), Unique: ref(long, long, long, long)}, false, nil, []string{"e altre 1"}, 1},
 	} {
@@ -61,8 +61,8 @@ func TestCSVKeyQuestion(t *testing.T) {
 		want []string
 	}{
 		{[]string{"a"}, analysis.CSVKeyQuestion{Rows: 301, Missing: 2, Repeated: true}, []string{"vuoto in 2 righe", "ripetuto in altre", "identifica la riga?"}},
-		{[]string{"a"}, analysis.CSVKeyQuestion{Rows: 1000, Distinct: 600, Repeated: true, Other: "b", OtherDistinct: 650}, []string{"«a» ha 600", "«b» ne ha 650", "Quale"}},
-		{[]string{"a", "b"}, analysis.CSVKeyQuestion{Rows: 1000, Other: "a", OtherDistinct: 998}, []string{"«a» da solo ha 998", "«a» e «b»", "Quale"}},
+		{[]string{"a"}, analysis.CSVKeyQuestion{Rows: 1000, Distinct: 600, Repeated: true, Other: "b", OtherDistinct: 650}, []string{"Se «a» è il codice che la fonte assegna, resta la chiave", "«b»: ha 650 valori diversi contro 600", "Quale"}},
+		{[]string{"a", "b"}, analysis.CSVKeyQuestion{Rows: 1000, Other: "a", OtherDistinct: 998}, []string{"«a» da solo ha 998", "basta da solo", "«a» e «b» insieme servono solo se", "Quale"}},
 	} {
 		cmd := analysis.CSVCommand{ExpectedRevision: 1, Reading: analysis.CSVReading{Key: c.cols}}
 		row := &analysis.CSVRowKey{Question: &c.q}

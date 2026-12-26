@@ -89,7 +89,7 @@ func (s csvSource) keyQuestion(items []TableReviewItem, reading CSVReading) *CSV
 			if q.Missing == 0 && !q.Repeated {
 				return nil
 			}
-		} else if col.NullCount == 0 && (q.Other == "" || col.DistinctCount > q.OtherDistinct) {
+		} else if q.Other == "" || col.DistinctCount > q.OtherDistinct {
 			q.Other, q.OtherDistinct = name, col.DistinctCount
 		}
 	}

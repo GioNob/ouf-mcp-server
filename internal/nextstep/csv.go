@@ -296,7 +296,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		if r.State == analysis.CSVPrepared && slices.Contains(r.Reasons, orchestration.ErrCSVConfiguration.Error()) {
 			msg = "Chi gestisce il servizio deve correggere la configurazione. La pratica riprenderà da sola appena il problema sarà risolto."
 		} else if r.Waiting() {
-			msg = csvServiceWait
+			msg = csvWaitMessage(r)
 		} else if r.State == analysis.CSVPrepared && len(r.Verified) > 0 {
 			msg = fmt.Sprintf("Prima dell’invio ricontrollo le definizioni pubblicate: %d già fatte. Ogni rilettura ne controlla altre.", len(r.Verified))
 		}
@@ -305,6 +305,13 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		next = e.BatchStatusNext(id, AnalysisRunning, r.Started)
 	case r.State == "BLOCKED" && slices.Contains(r.Reasons, analysis.CSVNodeKeyRepeated):
 		return "PROPOSE", e.repeatedNodeDecision(id, p, r)
+	case r.State == analysis.CSVRefused && r.KeyAgain && r.KeyReturn != nil && len(r.KeyReturn.Keys) == 1:
+		station = "PROPOSE"
+		k := r.KeyReturn.Keys[0]
+		msg = fmt.Sprintf("Hai già confermato la chiave: entrano %d righe su %d, le altre restano in quarantena con il motivo. Ripresento io la stessa proposta. Non devi fare nulla.", k.Entered, k.Rows)
+		next = e.batchCall("ANALYSIS_CONTINUE", "source.analysis.read", read, nil)
+	case r.State == analysis.CSVRefused && len(r.Reasons) == 1 && r.Reasons[0] == analysis.CSVUnexplained:
+		return "PROPOSE", e.csvUnexplained(id, p, r)
 	case r.State == analysis.CSVRefused && r.KeyReturn != nil && len(r.Reasons) == 1:
 		return "PROPOSE", e.csvKeyReturn(id, p, r)
 	case analysis.CSVEditable(r.State):
@@ -1061,7 +1068,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		}
 		// As for local confirmation, expose the bound command without
 		// claiming it is callable before the interpretation is supplied.
-		options := []Object{csvPlanTemplate(args, code, "Completa csvPlan con il significato della riga e la chiave. Chiedi chiarimenti solo se necessario.")}
+		options := []Object{csvPlanTemplate(args, code, "Completa csvPlan con il significato della riga e la chiave. Chiedi chiarimenti solo se necessario. "+CSVKeyRule)}
 		if len(search.Open) > 0 {
 			parts = append(parts, extra("Posso anche cercare altre corrispondenze. Nella scheda vedrai quali colonne restano fuori e perché."))
 			options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, search.Open))

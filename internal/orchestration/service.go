@@ -294,7 +294,11 @@ type Invocation struct {
 	MaxRequestBytes  int
 	CheckDecision    func(AuthorizationDecision) error
 	InternalWaitRead bool
-	MachineWaitRead  bool
+	// ServerCheck marks a read that the server repeats before one of its own
+	// steps, and that no tool exposes. It is charged as any call, but it is not
+	// an agent that asks the same question again.
+	ServerCheck     bool
+	MachineWaitRead bool
 
 	// DiscoveryAdmissionKey identifies one fenced worker attempt at MCP.
 	// Semantic still receives the stable key carried by the discovery command.
@@ -626,7 +630,8 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	admitted, err := s.Admission.Reserve(ctx, AdmissionRequest{
 		LookupOnly: in.LookupOnly, SourceAPIReadKey: readKey,
 		BatchDiscovery: in.DiscoveryAdmissionKey != "" || linkSlot > 1,
-		CallsPerMinute: s.AdmissionCallsPerMinute, StatusRead: statusRead, InternalWaitRead: in.InternalWaitRead,
+		CallsPerMinute: s.AdmissionCallsPerMinute, InternalWaitRead: in.InternalWaitRead,
+		StatusRead:   statusRead || in.ServerCheck && in.OperationClass == "READ",
 		Reprocessing: permit, AttemptTimeout: in.Timeout, ColumnDecision: choice,
 		BudgetProfile: in.BudgetProfile,
 		AttemptID:     uuid.New(), Identity: in.Identity, CapabilityID: in.CapabilityID, Owner: in.Owner,

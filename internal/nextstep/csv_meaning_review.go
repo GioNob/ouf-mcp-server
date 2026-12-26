@@ -19,7 +19,7 @@ func (e Engine) meaningPlan(d analysis.TableDraft, args Object) Object {
 		}
 		delete(args, "csvPlan")
 	}
-	opt := csvPlanTemplate(args, code, "Chiarisci solo che cosa rappresenta una riga e come distinguerla dalle altre.")
+	opt := csvPlanTemplate(args, code, "Chiarisci solo che cosa rappresenta una riga e come distinguerla dalle altre. "+CSVKeyRule)
 	if len(d.OtherWordsColumns) > 0 {
 		return e.otherWords(d, opt)
 	}
@@ -32,7 +32,7 @@ func meaningMessage(r analysis.CSVRevision, station string, next Object) string 
 	switch station {
 	case "VERIFY":
 		if r.Waiting() {
-			return csvServiceWait
+			return csvWaitMessage(r)
 		}
 		if r.State == "VERIFYING" || r.State == "PASS" {
 			if r.MeaningRefreshing() {

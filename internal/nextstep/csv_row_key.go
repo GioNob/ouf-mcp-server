@@ -7,6 +7,10 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
 
+// CSVKeyRule comes before the agent chooses a key. Counts alone lead it to join
+// columns until every row enters, which hides the wrong rows (D-202).
+const CSVKeyRule = "Se una colonna è il codice assegnato dalla fonte, la chiave è quella anche con qualche cella vuota o ripetuta: quelle righe restano fuori, le altre entrano. Unisci altre colonne solo se lo stesso codice indica cose diverse, mai per far entrare tutte le righe."
+
 // Ask about the profile before proposing a key. Saved diagnostics from
 // earlier revisions still support the original correction path.
 func (e Engine) csvRowKey(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyError) Object {
@@ -50,9 +54,9 @@ func (e Engine) csvRowKey(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyE
 	case len(row.Unique) > 1:
 		msg += "Hanno un valore diverso in ogni riga " + names(row.Unique) + ". Chiedi alla persona quale identifica la riga."
 	case key.Combinable:
-		msg += "Nessuna colonna basta da sola. Chiedi alla persona quale combinazione di colonne identifica la riga."
+		msg += "Nessuna colonna basta da sola. Chiedi alla persona qual è il codice assegnato dalla fonte: resta la chiave anche se qualche riga resta fuori. Unisci più colonne solo se lo stesso codice indica cose diverse."
 	default:
-		msg += "Nessuna colonna basta da sola e quelle riconosciute non bastano insieme. Chiedi alla persona se altre colonne, unite, identificano la riga. Altrimenti serve un file con un codice diverso per ogni riga."
+		msg += "Nessuna colonna basta da sola e quelle riconosciute non bastano insieme. Chiedi alla persona qual è il codice assegnato dalla fonte: resta la chiave anche se qualche riga resta fuori. Se manca, serve un file con un codice diverso per ogni riga."
 	}
 	options := e.withOtherPlan(cmd, key, nil)
 	if len(options) == 0 || len(row.Unique) > 1 {
@@ -75,7 +79,7 @@ func csvKeyPrompt(cols []string, q *analysis.CSVKeyQuestion) string {
 		for _, name := range cols {
 			parts = append(parts, quote(name))
 		}
-		return fmt.Sprintf("%s da solo ha %d valori diversi su %d righe. Se identifica la riga, i doppioni restano fuori. Con %s insieme potrebbero entrare anche loro. Quale vale?", other, q.OtherDistinct, q.Rows, strings.Join(parts, " e "))
+		return fmt.Sprintf("%s da solo ha %d valori diversi su %d righe. Se è il codice che la fonte assegna, basta da solo: le righe vuote o ripetute restano fuori, le altre entrano. %s insieme servono solo se lo stesso codice indica cose diverse. Quale vale?", other, q.OtherDistinct, q.Rows, strings.Join(parts, " e "))
 	}
 	name := quote(cols[0])
 	problem := "è ripetuto in più righe"
@@ -93,7 +97,7 @@ func csvKeyPrompt(cols []string, q *analysis.CSVKeyQuestion) string {
 		msg = name + " " + problem + ". Quella riga resterà fuori, le altre entrano. "
 	}
 	if q.Other != "" {
-		return msg + fmt.Sprintf("%s ha %d valori diversi, %s ne ha %d. È solo un indizio. Quale identifica la riga?", name, q.Distinct, other, q.OtherDistinct)
+		return msg + fmt.Sprintf("Se %s è il codice che la fonte assegna, resta la chiave. Solo se non lo è, guarda %s: ha %d valori diversi contro %d. Quale identifica la riga?", name, other, q.OtherDistinct, q.Distinct)
 	}
 	return msg + name + " identifica la riga?"
 }

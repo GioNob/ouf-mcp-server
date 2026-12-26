@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 //	SENT_UNCERTAIN --known code on the content--------> REFUSED, the agent proposes again
 //	SENT_UNCERTAIN --proof of a column out of date----> REFUSED, see csv_stale_proof.go
 //	SENT_UNCERTAIN --refusal without a usable reason--> SENT_UNCERTAIN, ServiceWait
+//	SENT_UNCERTAIN --the last of those, not received--> REFUSED, the person chooses
 //	SENT_UNCERTAIN, ServiceWait --the owner has it----> VERIFYING
 //	SENT_UNCERTAIN, ServiceWait --it never arrived----> PREPARED, same command after a growing wait
 //	SENT_UNCERTAIN, ServiceWait --the practice moved--> HELD
@@ -24,6 +26,14 @@ import (
 // ServiceWait is never cleared, so a closed proposal opens again only once.
 // A status alone never proves that a proposal is wrong. The owner receipt
 // always precedes another dispatch of the same command.
+
+// CSVUnexplained closes a proposal that the owner keeps refusing without a
+// reason. An answer 4xx is not a service that is down: sending the same
+// proposal again a few times covers a passing defect, and then a person decides.
+const (
+	CSVUnexplained = "CSV_REFUSED_WITHOUT_REASON"
+	maxUnexplained = 3
+)
 
 // CSVCorrectable lists the owner codes that name a defect of the proposal.
 // Pins, authority and bindings are not here: a person cannot correct them.
@@ -161,6 +171,11 @@ func (c Coordinator) settle(ctx context.Context, i orchestration.Identity, sum s
 				return rev, wait, obs, propagationDelay(e)
 			}
 			free = s.CSVSuccessor(pin)
+		}
+		if free && rev.Unexplained >= maxUnexplained && owner.Version == rev.OwnerVersion {
+			slog.Error(CSVUnexplained, "refusals", rev.Unexplained, "action", "CHECK_ONBOARDING_ANSWER")
+			rev.refuse(CSVUnexplained)
+			return rev, wait, obs, nil
 		}
 		if free {
 			rev.State, rev.Delivery, rev.EarlierUnknown = CSVPrepared, DeliveryPrepared, false

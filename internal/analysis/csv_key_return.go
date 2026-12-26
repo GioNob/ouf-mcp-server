@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 
@@ -14,6 +15,8 @@ import (
 // answers, and only the answer sends a proposal again.
 //
 //	SENT_UNCERTAIN -422 with the counts-----> REFUSED, KeyReturn set
+//	SENT_UNCERTAIN -422, key confirmed before> REFUSED, KeyAgain set
+//	REFUSED, KeyAgain -the next reading-----> same proposal, new command key
 //	REFUSED -any plan with the same keys----> REFUSED, the question again
 //	REFUSED -the person confirms------------> same proposal, new command key
 //	REFUSED -the person changes the key-----> corrected proposal
@@ -24,8 +27,9 @@ import (
 // second confirmation replays the first. KeyAsked follows the practice: a
 // reason that comes back is no longer this question, and never a cycle.
 
-// keyReturned keeps the question of a refused proposal, when it is one.
-func (r *CSVRevision) keyReturned(code string, body []byte) {
+// keyReturned keeps the question of a refused proposal, when it is one. The
+// person who has already confirmed the key is not asked again.
+func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string) {
 	if r.State != CSVRefused || r.Reading == nil || !ValidEvidenceJSON(body) || slices.Contains(r.KeyAsked, code) {
 		return
 	}
@@ -51,6 +55,38 @@ func (r *CSVRevision) keyReturned(code string, body []byte) {
 	}
 	slices.Sort(asked)
 	r.KeyAsked = asked
+	if len(card.KeyReturn.Keys) == 1 && len(confirmed) > 0 && slices.Equal(r.Reading.wholeKey(), confirmed) {
+		if card.KeyReturn.Missing == 0 {
+			// With no row at all the practice would close: the person sees it first.
+			r.KeyAgain = card.KeyReturn.Keys[0].Entered > 0
+		} else {
+			card.KeyReturn.Keys = nil // Only the linked object is still to ask.
+		}
+	}
+}
+
+// sameAgain is the refused proposal with the command key of its confirmation.
+func (r CSVRevision) sameAgain(analysis string, draft int64) CSVCommand {
+	return CSVCommand{Action: "PROPOSE", AnalysisID: analysis, CommandKey: r.KeyAnswer(analysis, draft), ExpectedRevision: draft, Reading: *r.Reading}
+}
+
+// repeatRefused tells an error of the plan from a wait or a lost race.
+func repeatRefused(err error) bool {
+	var key *CSVKeyPropertyError
+	if errors.As(err, &key) {
+		return true
+	}
+	for _, plan := range []error{ErrInvalid, ErrProfile, ErrCSVShape, ErrCSVVocabulary, ErrLocalKeyInvalid, ErrRecordPropertyRequired, ErrCSVProposalUnchanged} {
+		if errors.Is(err, plan) {
+			return true
+		}
+	}
+	return false
+}
+
+// asksToRepeat reports a refusal whose answer can be the same proposal.
+func (r CSVRevision) asksToRepeat() bool {
+	return r.KeyReturn != nil || r.State == CSVRefused && slices.Equal(r.Reasons, []string{CSVUnexplained})
 }
 
 // keys lists the keys of the groups that enter, in the order of the plan.
@@ -105,10 +141,13 @@ type CSVKeyOffer struct {
 
 func (r CSVRevision) keyOffer(d TableDraft, items []TableReviewItem) *CSVKeyOffer {
 	k := r.KeyReturn
-	if k == nil || r.State != CSVRefused || r.Reading == nil || d.Phase != "DRAFT" || d.AdoptionPending {
+	if !r.asksToRepeat() || r.State != CSVRefused || r.Reading == nil || d.Phase != "DRAFT" || d.AdoptionPending {
 		return nil
 	}
 	out := &CSVKeyOffer{Revision: d.Revision}
+	if k == nil {
+		return out
+	}
 	usable := func(plan CSVReading) *CSVReading {
 		if _, err := buildCSV(d, items, plan, &r, true); err != nil {
 			return nil

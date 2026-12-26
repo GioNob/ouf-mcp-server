@@ -188,7 +188,7 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 		CodelistV2:                v2,
 		CodelistExchange:          manifest.CodelistEnabled() && (op != 0 || id == csvOpen),
 		AuthorizationCapabilityID: authorization,
-		CSVProposalAttempt:        attempt, Resource: resource, Identity: i, CapabilityID: id, Owner: "onboarding", OperationClass: class, RowOperation: op, GatewayBindingRef: binding, ManifestChecksum: checksum,
+		CSVProposalAttempt:        attempt, Resource: resource, Identity: i, CapabilityID: id, Owner: "onboarding", OperationClass: class, RowOperation: op, ServerCheck: op == orchestration.RowPin, GatewayBindingRef: binding, ManifestChecksum: checksum,
 		Arguments: raw, IdempotencyKey: key, CorrelationID: correlation, Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: timeout,
 		Maximum:       orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: maxBytes},
 		CheckDecision: steadyDecision(epoch),

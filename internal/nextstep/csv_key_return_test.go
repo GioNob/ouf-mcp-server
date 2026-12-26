@@ -74,3 +74,69 @@ func TestCSVKeyReturnAsksThePerson(t *testing.T) {
 		t.Error(next["userMessage"])
 	}
 }
+
+// The key is already confirmed: a reading goes on and nothing is asked.
+func TestCSVKeyConfirmedGoesOn(t *testing.T) {
+	r := analysis.CSVRevision{State: analysis.CSVRefused, Reasons: []string{"KEY_UNIQUENESS_OR_MINIMALITY"}, Reading: &analysis.CSVReading{Key: []string{"a"}}, KeyAgain: true, KeyReturn: &orchestration.KeyReturn{Keys: []orchestration.KeyCount{{Key: "a", Entered: 80, Rows: 86, Better: "b", BetterRows: 84}}}}
+	e := rowKeyEngine()
+	station, next := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+	msg, _ := next["userMessage"].(string)
+	if station != "PROPOSE" || next["action"] != "CALL_TOOL" || next["tool"] != "source.analysis.read" || next["alternatives"] != nil || !strings.Contains(msg, "entrano 80 righe su 86") || strings.Contains(msg, "?") || runes(msg) > 400 {
+		t.Fatal(station, next)
+	}
+}
+
+func TestCSVUnexplainedRefusalSaysTheTruth(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	reading := &analysis.CSVReading{Grain: "Una riga per oggetto", Key: []string{"a"}}
+	e := serviceWaitEngine(t, time.Now())
+	due := time.Now().Add(time.Minute)
+	for _, state := range []string{analysis.CSVPrepared, analysis.CSVUncertain} {
+		for _, offers := range []*analysis.CSVMeaningOffers{nil, {}} {
+			r := analysis.CSVRevision{State: state, Reading: reading, Due: due, ServiceWait: true, ConsecutiveFailures: 1, MeaningOffers: offers}
+			if _, next := e.CSVNext(id, analysis.CSVPin{}, r, time.Now().Add(time.Hour)); next["userMessage"] != csvServiceWait {
+				t.Error("a service that is down", next["userMessage"])
+			}
+			r.Unexplained = 1
+			_, next := e.CSVNext(id, analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+			if msg, _ := next["userMessage"].(string); !strings.Contains(msg, "senza dirne il motivo") || strings.Contains(msg, "attesa di un servizio") || runes(msg) > 400 {
+				t.Error("a refusal", next)
+			}
+		}
+	}
+	e = rowKeyEngine()
+	r := analysis.CSVRevision{State: analysis.CSVRefused, CommandKey: "refused", Reasons: []string{analysis.CSVUnexplained}, Reading: reading, Unexplained: 3, KeyOffer: &analysis.CSVKeyOffer{Revision: 5}}
+	station, next := e.CSVNext(id, analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+	msg, _ := next["userMessage"].(string)
+	options, _ := next["alternatives"].([]Object)
+	if station != "PROPOSE" || next["action"] != "BLOCKED" || next["reasonCode"] != analysis.CSVUnexplained || runes(msg) > 400 || len(options) != 2 || !strings.Contains(msg, analysis.CSVUnexplained) {
+		t.Fatal(station, next)
+	}
+	if args := options[0]["arguments"].(Object); options[0]["tool"] != "source.analysis.decide" || args["commandKey"] != r.KeyAnswer(id, 5) || args["expectedRevision"] != int64(5) || options[1]["tool"] != "source.analysis.read" {
+		t.Fatal(options)
+	}
+}
+
+// The rule reaches the agent with the first request of a key, in every form of
+// it, and no text invites it to join columns.
+func TestCSVKeyRuleComesFirst(t *testing.T) {
+	e := rowKeyEngine()
+	d := analysis.TableDraft{AnalysisID: strings.Repeat("a", 64), Revision: 3}
+	first := e.meaningPlan(d, Object{"analysisId": d.AnalysisID})
+	d.OtherWordsColumns = []analysis.CSVColumnRef{{Ordinal: 1, Name: "b"}}
+	words := e.meaningPlan(d, Object{"analysisId": d.AnalysisID})
+	for name, next := range map[string]Object{"plan": first, "other words": words} {
+		options, _ := next["alternatives"].([]Object)
+		found := false
+		for _, option := range options {
+			msg, _ := option["userMessage"].(string)
+			found = found || strings.Contains(msg, "il codice assegnato dalla fonte") && strings.Contains(msg, "per far entrare")
+			if runes(msg) > 400 {
+				t.Error(name, runes(msg))
+			}
+		}
+		if !found {
+			t.Error(name, options)
+		}
+	}
+}

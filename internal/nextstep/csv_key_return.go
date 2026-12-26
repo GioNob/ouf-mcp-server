@@ -9,13 +9,56 @@ import (
 const (
 	csvKeyPage     = "Vedrai quali sono, con il motivo, nella pagina di approvazione."
 	csvKeySamePlan = "Solo se la persona conferma, presenta di nuovo la stessa proposta. Le altre righe restano in quarantena."
+
+	csvKeySameByHand = "Solo se la persona conferma, aggiungi il csvPlan precedente invariato."
 )
+
+// csvWaitMessage never calls a refusal a service that is down.
+func csvWaitMessage(r analysis.CSVRevision) string {
+	if r.Unexplained > 0 {
+		return "Il servizio ha rifiutato la proposta senza dirne il motivo. Il lavoro è salvato. La ripresento io ancora poche volte: se il rifiuto resta, ti chiedo come procedere."
+	}
+	return csvServiceWait
+}
+
+// csvUnexplained gives the work back to the person. Nothing of the proposal is
+// known to be wrong, so the message says only what has happened.
+func (e Engine) csvUnexplained(id string, p analysis.CSVPin, r analysis.CSVRevision) Object {
+	const code = analysis.CSVUnexplained
+	msg := "Il servizio rifiuta la proposta senza dirne il motivo e ho smesso di ripresentarla. File e scelte sono salvati. Avvisa chi gestisce il servizio e indica il codice " + code + ". Vuoi che la ripresenti, per esempio dopo il suo intervento, oppure vuoi cambiare la proposta?"
+	if r.KeyOffer == nil || e.Valid == nil || e.CommandKey == nil {
+		return ManualBlock(code, msg, "AGENT")
+	}
+	options := e.csvAnswer(nil, id, p, r, r.KeyAnswer(id, r.KeyOffer.Revision), r.Reading, "Solo se la persona lo chiede, presenta di nuovo la stessa proposta.", "Solo se la persona lo chiede, aggiungi il csvPlan precedente invariato.")
+	return draftDecision(code, msg, append(options, csvReread(id, code, "Se la persona vuole cambiare la proposta, rileggi la bozza e correggi il piano con lei.")))
+}
+
+// csvAnswer is one complete command. A plan that cannot be offered whole is
+// left to the agent, who has it in the conversation.
+func (e Engine) csvAnswer(options []Object, id string, p analysis.CSVPin, r analysis.CSVRevision, key string, plan *analysis.CSVReading, label, byHand string) []Object {
+	const tool = "source.analysis.decide"
+	code := r.Reasons[0]
+	args := Object{"analysisId": id, "expectedRevision": r.KeyOffer.Revision, "rowAction": "PROPOSE"}
+	if plan != r.Reading && plan != nil && plan.PrivateVocabulary() {
+		plan = nil // Only the saved plan can be cited without its private words.
+	}
+	if plan != nil {
+		args["csvPlan"] = p.PlanOffer(*plan)
+	}
+	if args["commandKey"] = key; key == "" {
+		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
+	}
+	if plan != nil && e.Valid(tool, args) {
+		return append(options, alternative(tool, args, code, label))
+	}
+	delete(args, "csvPlan")
+	return append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": byHand})
+}
 
 // csvKeyReturn asks what only the person knows: which column the source gives
 // to each thing, or whether a linked object can be absent. No card exists yet,
 // so there is no link to show. Every answer is one complete command.
 func (e Engine) csvKeyReturn(id string, p analysis.CSVPin, r analysis.CSVRevision) Object {
-	const tool = "source.analysis.decide"
 	k, code := r.KeyReturn, r.Reasons[0]
 	var parts []messagePart
 	if len(k.Keys) > 0 {
@@ -49,24 +92,9 @@ func (e Engine) csvKeyReturn(id string, p analysis.CSVPin, r analysis.CSVRevisio
 	}
 	var options []Object
 	add := func(key string, plan *analysis.CSVReading, label, byHand string) {
-		args := Object{"analysisId": id, "expectedRevision": offer.Revision, "rowAction": "PROPOSE"}
-		if plan != r.Reading && plan != nil && plan.PrivateVocabulary() {
-			plan = nil // Only the saved plan can be cited without its private words.
-		}
-		if plan != nil {
-			args["csvPlan"] = p.PlanOffer(*plan)
-		}
-		if args["commandKey"] = key; key == "" {
-			args["commandKey"] = e.CommandKey(tool, args, nil, nil)
-		}
-		if plan != nil && e.Valid(tool, args) {
-			options = append(options, alternative(tool, args, code, label))
-		} else if byHand != "" {
-			delete(args, "csvPlan")
-			options = append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": byHand})
-		}
+		options = e.csvAnswer(options, id, p, r, key, plan, label, byHand)
 	}
-	add(r.KeyAnswer(id, offer.Revision), r.Reading, csvKeySamePlan, "Solo se la persona conferma, aggiungi il csvPlan precedente invariato.")
+	add(r.KeyAnswer(id, offer.Revision), r.Reading, csvKeySamePlan, csvKeySameByHand)
 	if len(k.Keys) > 0 {
 		better := k.Keys[0].Better
 		cmd := analysis.CSVCommand{AnalysisID: id, ExpectedRevision: offer.Revision}
