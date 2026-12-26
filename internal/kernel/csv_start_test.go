@@ -198,6 +198,11 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 	t.Setenv(analysis.RowUnitsSetting, "")
 	t.Setenv(analysis.TableCatalogSetting, "")
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	// Without codelists the readers of numbers and dates are not offered: the
+	// opening and the pin keep the short form, profile and version only.
+	for _, v := range []string{"V1", "V2", "V3"} {
+		t.Setenv("OUF_MCP_CSV_READER_PROOFS_"+v+"_ENABLED", "true")
+	}
 	// All scenarios use the same read-only contract. Keep their mutable
 	// owner data, ledger, identity and recovery state independent.
 	snapshot, err := manifest.Load()

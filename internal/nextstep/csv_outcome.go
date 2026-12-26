@@ -246,12 +246,18 @@ func openDataMessage(d analysis.CSVOpenData, offered bool) string {
 		if d.ToDecide > 1 {
 			return fmt.Sprintf("%d righe aspettano una tua scelta prima di uscire: %s", d.ToDecide, d.ReviewURL)
 		}
+		if d.URL == "" {
+			return page // The file is being prepared: it is not on the internet.
+		}
 		unit := "righe"
 		if d.Rows == 1 {
 			unit = "riga"
 		}
 		return fmt.Sprintf("Il file è su internet con %d %s: %s. Si aggiorna da solo. %s", d.Rows, unit, d.URL, page)
 	case "HELD":
+		if d.URL == "" {
+			return page
+		}
 		return "Il file su internet è fermo all'ultima versione buona. Per farlo ripartire: " + d.ReviewURL
 	case "STOPPED":
 		return "Il file non è più su internet. " + page

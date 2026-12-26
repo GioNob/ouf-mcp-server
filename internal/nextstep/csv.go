@@ -578,8 +578,8 @@ func csvClassQuestion(r analysis.TableRowClass, msg string) string {
 	return "Che cosa rappresenta una riga? Nessuna classe offerta si chiama «" + cutRunes(r.Hint, 90) + "»." + csvClassMissing
 }
 
-// catalogConflict also checks missing publication references. Neither a
-// missing reference nor a conflict says anything about the search words.
+// csvClassRefused never blames the search words: a conflict or a missing
+// reference says nothing about them. The same search can be repeated.
 func csvClassRefused(r *analysis.OwnerRefusal) string {
 	if r != nil && r.Status == http.StatusConflict {
 		return "Il servizio semantico non ha accettato la ricerca della classe. Il nome non c’entra e il file resta caricato. Puoi ripetere la ricerca, anche con lo stesso nome. Se succede ancora, segnala il codice " + r.Code + " a chi gestisce il servizio."
@@ -597,7 +597,7 @@ func csvClassRefused(r *analysis.OwnerRefusal) string {
 			msg = "Ho ricevuto una risposta non valida alla ricerca della classe."
 		}
 	}
-	return msg + " Il nome non c’entra e il file resta caricato. Per assistenza, segnala il codice " + code + " a chi gestisce il servizio."
+	return msg + " Il nome non c’entra e il file resta caricato. Puoi ripetere la ricerca, anche con lo stesso nome. Se succede ancora, segnala il codice " + code + " a chi gestisce il servizio."
 }
 
 func cutRunes(s string, limit int) string {
@@ -1039,7 +1039,8 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		// What the agent has to do stays. The rest gives way.
 		parts := []messagePart{extra(msg)}
 		if slices.ContainsFunc(d.Items, func(i analysis.TableItem) bool { return i.Disposition.ReasonCode == analysis.CSVCandidateRefused }) {
-			parts = append(parts, need("Il servizio non ha accettato la proprietà scelta per una colonna. Il file resta caricato. Scegli un’altra proprietà o escludi la colonna. Se succede ancora, segnala il codice " + analysis.CSVCandidateRefused + " a chi gestisce il servizio."))
+			parts = append(parts, need("Il servizio non ha accettato la ricerca o la proprietà di una colonna. Il file resta caricato. Scegli un’altra proprietà o escludi la colonna."),
+				extra("Se succede ancora, segnala il codice "+analysis.CSVCandidateRefused+" a chi gestisce il servizio."))
 		}
 		if d.RowClass.Pipeline != nil && len(search.VocabularyOffers) > 0 {
 			parts = append(parts, extra("La copertura del vocabolario è da verificare. La controllerò dopo la proposta."))

@@ -39,13 +39,20 @@ func TestCSVOpenDataAttestation(t *testing.T) {
 		"waiting":     {"toDecide", -1, true, false},
 		"fraction":    {"rows", 1.5, true, false},
 		"unpublished": {"status", "STOPPED", true, false},
+		"rebuilding":  {"url", nil, false, true}, // A closed column removes the file until the next one is ready.
+		"no base":     {"base", "", false, false},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if tc.key == "base" {
+				t.Setenv(OpenDataBaseSetting, "")
+			}
 			rev := origin
 			reply := plainAnswer(t, d.AnalysisID, rev, b, "PASS")
 			obj := csvObject{"status": "ACTIVE", "url": base + "/test", "rows": 2, "toDecide": 0, "reviewUrl": page}
-			obj[tc.key] = tc.value
-			if tc.value == nil {
+			if tc.key != "base" {
+				obj[tc.key] = tc.value
+			}
+			if tc.value == nil && tc.key != "url" {
 				delete(obj, tc.key)
 			}
 			reply["openData"], reply["publishedDataUrl"] = obj, page

@@ -8,6 +8,10 @@ import (
 	"strings"
 )
 
+// OpenDataBaseSetting is the public address of the open data. Without it the
+// installation has none.
+const OpenDataBaseSetting = "MCP_OPEN_DATA_PUBLIC_BASE_URL"
+
 // CSVOpenData belongs only to the current Onboarding read.
 type CSVOpenData struct {
 	Status, URL, ReviewURL string
@@ -17,7 +21,7 @@ type CSVOpenData struct {
 var openDataName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 
 func publicDataset(link string) bool {
-	base := strings.TrimSuffix(os.Getenv("MCP_OPEN_DATA_PUBLIC_BASE_URL"), "/")
+	base := strings.TrimSuffix(os.Getenv(OpenDataBaseSetting), "/")
 	u, err := url.Parse(base)
 	if err != nil || !AtReviewOrigin(base, link) || strings.ContainsAny(base, "?#%\\") || u.EscapedPath() != u.Path {
 		return false
@@ -69,7 +73,12 @@ func csvOpenData(fields csvObject, practice string) (*CSVOpenData, bool) {
 	}
 	link, _ := obj["url"].(string)
 	if status == "ACTIVE" || status == "HELD" {
-		if !publicDataset(link) {
+		// After a column is closed UDP removes the file until the next one is
+		// ready. Without our own base no link can be checked: say nothing.
+		if link != "" && os.Getenv(OpenDataBaseSetting) == "" {
+			return nil, true
+		}
+		if obj["url"] != nil && !publicDataset(link) {
 			return nil, false
 		}
 	} else if obj["url"] != nil {

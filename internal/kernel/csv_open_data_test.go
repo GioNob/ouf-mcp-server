@@ -39,15 +39,24 @@ func TestCSVReasonsNewChat(t *testing.T) {
 			}
 			return res
 		}
-		for _, age := range []time.Duration{0, 72 * time.Hour} {
+		for _, tc := range []struct {
+			age     time.Duration
+			mandate string
+		}{{0, "ACTIVE"}, {72 * time.Hour, "ACTIVE"}, {0, "EXPIRED"}, {0, "REVOKED"}, {0, "HELD"}} {
+			age := tc.age
 			time.Sleep(age)
+			table.store.start.Mandate.State = tc.mandate
 			table.store.head = nil
 			if err := json.Unmarshal(raw, &table.store.head); err != nil {
 				t.Fatal(err)
 			}
 			step := checkStep(t, read(table))
-			if step["reasonCode"] != analysis.CSVAllRowsQuarantined || !strings.HasSuffix(step["userMessage"].(string), link) {
-				t.Errorf("%v: %v", age, step)
+			if tc.mandate == "REVOKED" || tc.mandate == "HELD" {
+				if strings.Contains(step["userMessage"].(string), link) {
+					t.Error("reasons page without a right", tc.mandate)
+				}
+			} else if step["reasonCode"] != analysis.CSVAllRowsQuarantined || !strings.HasSuffix(step["userMessage"].(string), link) {
+				t.Errorf("%v %s: %v", age, tc.mandate, step)
 			}
 			foreign := table
 			foreign.scope.Principal = uuid.NewString()
@@ -107,8 +116,70 @@ func TestCSVOfferReplicas(t *testing.T) {
 	}
 }
 
+// The invitation is spent only by the message that carries it, and it belongs
+// to the person: another chat client does not repeat it.
+func TestCSVOfferSpentWhenShown(t *testing.T) {
+	csvOutcomeSettings(t)
+	synctest.Test(t, func(t *testing.T) {
+		table := newJourney(t, "tutti", 1)
+		db := &offerStore{journeyStore: table.store}
+		table.svc.Admission = db
+		pin := table.store.start.CSV.Pin
+		page := "https://review.invalid/trusted-human/published-data/?practice=" + pin.PracticeRef
+		body := practiceReply(table, "sha256:"+analysis.Digest("basis"), "VISIBLE", 1)
+		body["allowedActions"] = []string{"NONE"}
+		body["openData"] = nextstep.Object{"status": "OFF", "url": nil, "rows": 0, "toDecide": 0, "reviewUrl": page}
+		table.svc.Gateway = worksheetBatchGateway(func(orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			return batchDecisionOwnerReply(body)
+		})
+		session := table.connect(t)
+		defer session.Close()
+		for n, state := range []string{"APPROVED", "ACTIVE", "ACTIVE"} {
+			body["workflowState"], body["reasonCode"] = state, "PUBLICATION_ACTIVE"
+			args := nextstep.Object{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef}
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.onboarding.read", Arguments: args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, _ := json.Marshal(res)
+			if strings.Contains(string(raw), "Se vuoi, puoi anche pubblicarli") != (n == 1) {
+				t.Error(n, state, string(raw))
+			}
+		}
+	})
+	shown := 0
+	s := &workflowServer{analysisService: &orchestration.Service{Admission: &offerStore{}}, waits: &waitService{}}
+	id := uuid.NewString()
+	for _, client := range []string{"one", "two"} {
+		i := orchestration.Identity{ServicePrincipalID: client, PrincipalID: "person", TenantID: "tenant", Delegation: "x"}
+		v := analysis.CSVVisibility{OpenData: &analysis.CSVOpenData{Status: "OFF", ReviewURL: "https://review.invalid/trusted-human/published-data/?practice=" + id}}
+		if s.onceOpenData(context.WithValue(t.Context(), identityKey{}, requestIdentity{Identity: i}), id, &v); !v.Offered {
+			shown++
+		}
+	}
+	if shown != 1 {
+		t.Error("invitations to one person:", shown)
+	}
+}
+
+// Without the public address the installation has no open data to propose.
+func TestCSVOpenDataInstructions(t *testing.T) {
+	csvOutcomeSettings(t)
+	for _, base := range []string{"", "https://public.invalid/prefix"} {
+		t.Setenv(analysis.OpenDataBaseSetting, base)
+		synctest.Test(t, func(t *testing.T) {
+			session := newJourney(t, "tutti", 1).connect(t)
+			defer session.Close()
+			if strings.Contains(session.InitializeResult().Instructions, "pubblicazione su internet") != (base != "") {
+				t.Errorf("wrong instructions with base %q", base)
+			}
+		})
+	}
+}
+
 func TestCSVOpenDataChat(t *testing.T) {
 	csvOutcomeSettings(t)
+	t.Setenv(analysis.OpenDataBaseSetting, "https://public.invalid/prefix")
 	synctest.Test(t, func(t *testing.T) {
 		table := newJourney(t, "tutti", 1)
 		db := &offerStore{journeyStore: table.store, down: true}
@@ -128,7 +199,7 @@ func TestCSVOpenDataChat(t *testing.T) {
 		})
 		session := table.connect(t)
 		defer session.Close()
-		for _, rule := range []string{"solo link di gestione", "attendi seguendo next", "leggibile da chi accede a ouf", "non chiedere valori"} {
+		for _, rule := range []string{"solo link di gestione", "attendi seguendo next", "leggibile da chi accede a ouf", "non chiedere valori", "ognuno è sul suo oggetto"} {
 			if !strings.Contains(session.InitializeResult().Instructions, rule) {
 				t.Fatal(rule)
 			}

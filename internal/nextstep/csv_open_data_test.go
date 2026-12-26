@@ -25,6 +25,9 @@ func TestCSVOpenDataMessages(t *testing.T) {
 		{"ACTIVE", link, 3, "3 righe aspettano una tua scelta prima di uscire: " + page},
 		{"HELD", link, 0, "Il file su internet è fermo all'ultima versione buona. Per farlo ripartire: " + page},
 		{"STOPPED", nil, 0, "Il file non è più su internet"},
+		{"ACTIVE", nil, 0, "Gestione dati aperti: " + page},
+		{"ACTIVE", nil, 3, "3 righe aspettano una tua scelta prima di uscire: " + page},
+		{"HELD", nil, 0, "Gestione dati aperti: " + page},
 	} {
 		obs := Object{"workflowState": "ACTIVE", "onboardingVersionId": id, "message": "CANARY",
 			"openData": Object{"status": tc.status, "url": tc.url, "rows": 27, "toDecide": tc.waiting, "reviewUrl": page}}
@@ -34,6 +37,9 @@ func TestCSVOpenDataMessages(t *testing.T) {
 		msg, _ := done["userMessage"].(string)
 		if done["action"] != "DONE" || !strings.Contains(msg, tc.want) || !strings.HasSuffix(msg, page) || runes(msg) > 400 || strings.Contains(msg, "CANARY") {
 			t.Fatal(tc.status, done)
+		}
+		if tc.url == nil && (strings.Contains(msg, "è su internet") || strings.Contains(msg, "ultima versione buona")) {
+			t.Fatal("no receipt of a public file", msg)
 		}
 		obs["workflowState"] = "APPROVED"
 		raw, _ = json.Marshal(obs)

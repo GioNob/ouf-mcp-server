@@ -729,7 +729,8 @@ type openDataOfferStore interface {
 
 // Only a confirmed insert permits the invitation. On timeout, including
 // lost commit confirmation, keep the management link. The next eligible
-// read can safely try the same key again.
+// read can safely try the same key again. The service is the chat client: the
+// key leaves it out, because the invitation is for the person.
 func (s *workflowServer) onceOpenData(ctx context.Context, practice string, v *analysis.CSVVisibility) {
 	if v.OpenData == nil || v.OpenData.Status != "OFF" {
 		return
@@ -744,7 +745,7 @@ func (s *workflowServer) onceOpenData(ctx context.Context, practice string, v *a
 	if !ok || !scope.Valid() || i.Delegation == "" {
 		return
 	}
-	binding, _ := json.Marshal([]string{scope.Service, scope.Tenant, scope.Principal, practice})
+	binding, _ := json.Marshal([]string{scope.Tenant, scope.Principal, practice})
 	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
 	defer cancel()
 	first, err := store.ClaimOpenDataOffer(ctx, sha256.Sum256(binding))

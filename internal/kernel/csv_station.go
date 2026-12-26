@@ -143,10 +143,11 @@ func projectVocabularyBasis(ctx context.Context, body nextstep.Object) {
 // csvSentPage shows the practice of a closed analysis, or says why it cannot.
 func (s *workflowServer) csvSentPage(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart, sent analysis.CSVRevision, input nextstep.Object) *mcp.CallToolResult {
 	// SettleEpoch checked current access and CSVHead scoped the checkpoint.
-	// An expired mandate permits no work. A refusal has no ongoing load
-	// to observe and a later practice may belong to another proposal.
+	// An expired mandate permits no work, but the person who proposed can still
+	// read why. A refusal has no ongoing load to observe and a later practice
+	// may belong to another proposal.
 	if sent.AllRowsQuarantined() {
-		if start.Mandate.State != "ACTIVE" {
+		if start.Mandate.State != "ACTIVE" && start.Mandate.State != "EXPIRED" {
 			return batchReadFailure(start.ID, orchestration.ErrUnauthorized)
 		}
 		return s.csvPage(ctx, start, sent, input)
