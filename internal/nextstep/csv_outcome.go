@@ -302,18 +302,8 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 		if !s.ClosedByOther.IsZero() {
 			msg += " " + csvClosure(s.ClosedByOther)
 		}
-		end = " " + openDataMessage(*d, s.Offered)
-		rows := csvOutcomeMessage(s.Outcome, 0)
-		if runes(msg+rows+end) > csvMessageMax && d.Status == "ACTIVE" {
-			end = strings.Replace(end, ": "+d.URL+". Si aggiorna", ". Si aggiorna", 1)
-		}
-		if runes(msg+rows+end) > csvMessageMax {
-			msg = strings.Replace(msg, csvPublicColumns(s.PublicColumns), "", 1)
-		}
-		if runes(msg+end) > csvMessageMax {
-			end = " Gestione dati aperti: " + d.ReviewURL
-
-		}
+		told := loadedRows(*d, s.Outcome)
+		msg, end = internetFit(msg, " "+openDataMessage(told, s.Offered), told, s)
 	} else if publishedDataLink(practice, s.VisibilityURL) {
 		end = " " + csvVisibilityAdvice(s.CSVVisibility)
 		if next["action"] == "DONE" {
@@ -344,6 +334,59 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 	next["userMessage"] = msg + detail + end
 }
 
+// internetFit chooses what gives way when the message is full: the number of
+// the columns, then the note on updates, then the rows of the load, already
+// told when it ended, then the long form of the reasons. The address of the
+// public file goes last.
+func internetFit(msg, end string, d analysis.CSVOpenData, s analysis.CSVSummary) (string, string) {
+	brief := strings.Replace(msg, csvPublicColumns(s.PublicColumns), "", 1)
+	short := strings.Replace(end, internetUpdates, "", 1)
+	hidden := end
+	if d.URL != "" {
+		hidden = strings.Replace(end, ": "+d.URL, "", 1)
+	}
+	for _, rows := range []string{csvOutcomeMessage(s.Outcome, 0), ""} {
+		for _, option := range [][2]string{{msg, end}, {brief, end}, {brief, short}} {
+			if runes(option[0]+rows+option[1]) <= csvMessageMax {
+				return option[0], option[1]
+			}
+		}
+	}
+	if d.ExcludedByPerson != nil && d.ExcludedByRule != nil && d.ToDecide != nil {
+		person, rule, pending := *d.ExcludedByPerson, *d.ExcludedByRule, *d.ToDecide
+		short = strings.Replace(short, outsideRows(person, rule, pending),
+			fmt.Sprintf(" Fuori: %d per scelta, %d per regola, %d da decidere.", person, rule, pending), 1)
+		if runes(brief+short) <= csvMessageMax {
+			return brief, short
+		}
+	}
+	if runes(brief+hidden) <= csvMessageMax {
+		return brief, hidden
+	}
+	return brief, " Gestione dati aperti: " + d.ReviewURL
+}
+
+// The owner counts among the rows left out by a rule also those that never
+// entered ouf. The message already tells them as held: take them away only
+// when all the counts of this same load agree.
+func loadedRows(d analysis.CSVOpenData, o *analysis.CSVOutcome) analysis.CSVOpenData {
+	if o == nil || o.Held < 1 || d.ExcludedByPerson == nil || d.ExcludedByRule == nil || d.ToDecide == nil || *d.ExcludedByRule < o.Held {
+		return d
+	}
+	outside := []int64{*d.ExcludedByPerson, *d.ExcludedByRule, *d.ToDecide}
+	left := o.Entered + o.Held - d.Rows // Subtract: a sum of counts could overflow.
+	for _, n := range outside {
+		left -= n
+	}
+	if o.Entered > 0 && left == 0 {
+		rule := *d.ExcludedByRule - o.Held
+		d.ExcludedByRule = &rule
+	}
+	return d
+}
+
+const internetUpdates = " Si aggiorna da solo."
+
 // Only the local installation setting establishes this state.
 const openDataOff = " La pubblicazione su internet non è attiva in questa installazione."
 
@@ -358,13 +401,10 @@ func openDataMessage(d analysis.CSVOpenData, offered bool) string {
 		if d.URL != "" && d.ExcludedByPerson != nil && d.ExcludedByRule != nil && d.ToDecide != nil {
 			person, rule, pending := *d.ExcludedByPerson, *d.ExcludedByRule, *d.ToDecide
 			if outside := outsideRows(person, rule, pending); outside != "" {
-				return internetRows(d.Rows) + outside + " Vedi le righe: " + d.ReviewURL
+				page = "Vedi le righe: " + d.ReviewURL
+				return internetFile(d) + outside + internetUpdates + " " + page
 			}
-			unit := "righe"
-			if d.Rows == 1 {
-				unit = "riga"
-			}
-			return fmt.Sprintf("Il file è su internet con %d %s: %s. Si aggiorna da solo. %s", d.Rows, unit, d.URL, page)
+			return internetFile(d) + internetUpdates + " " + page
 		}
 		if d.URL == "" && d.ExcludedByPerson == nil && d.ToDecide == nil {
 			return page
@@ -376,6 +416,14 @@ func openDataMessage(d analysis.CSVOpenData, offered bool) string {
 		return "Il file non è più su internet. " + page
 	}
 	return page
+}
+
+func internetFile(d analysis.CSVOpenData) string {
+	unit := "righe"
+	if d.Rows == 1 {
+		unit = "riga"
+	}
+	return fmt.Sprintf("Il file è su internet con %d %s: %s.", d.Rows, unit, d.URL)
 }
 
 func internetRows(n int64) string {
@@ -391,7 +439,7 @@ func outsideRows(person, rule, pending int64) string {
 		reason string
 	}
 	var outside []group
-	for _, item := range []group{{person, "per scelta di una persona"}, {rule, "per la regola"}, {pending, "in attesa di una decisione"}} {
+	for _, item := range []group{{person, "per scelta di una persona"}, {rule, "per le regole del file"}, {pending, "in attesa di una decisione"}} {
 		if item.n > 0 {
 			outside = append(outside, item)
 		}
@@ -416,11 +464,10 @@ func outsideRows(person, rule, pending int64) string {
 
 func partialOpenData(d analysis.CSVOpenData) string {
 	var msg string
-	if d.URL != "" {
-		msg = internetRows(d.Rows) + " "
-		if d.Status == "HELD" {
-			msg += "Gli aggiornamenti sono sospesi. "
-		}
+	if d.URL != "" && d.Status == "HELD" {
+		msg = internetRows(d.Rows) + " Gli aggiornamenti sono sospesi. "
+	} else if d.URL != "" {
+		msg = internetFile(d) + " "
 	}
 	if d.ExcludedByPerson != nil {
 		msg += fmt.Sprintf("Escluse per scelta di una persona: %d. ", *d.ExcludedByPerson)

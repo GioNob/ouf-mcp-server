@@ -583,7 +583,7 @@ var reviewedConsumers = map[string]string{
 	// proposalVersion reads checkpoint versions only. CSVStep preserves Wait and
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
 	"analysis.proposalVersion":     `CSVRevision TableDraft`,
-	"analysis.Coordinator.CSVStep": `Action*8 BatchStart BuildCSV CSVKeyPropertyError*8 CSVRevision*7 CSVSnapshot*2 Code DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*10 Observation*5 OwnerObservation*5 Result*4 SaveCSV*9 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.Coordinator.CSVStep": `Action*8 BatchStart BuildCSV CSVKeyPropertyError*8 CSVRevision*7 CSVSnapshot*2 Code DecideAttempt*8 Decision DecisionFromError Diagnosis*2 Due*10 Observation*5 OwnerObservation*5 Result*4 SaveCSV*9 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	// The question of the owner about the keys is saved on a refused revision. It adds no dispatch or clock.
 	"analysis.CSVRevision.keyReturned":   `CSVRevision Observed*2`,
 	"analysis.CSVRevision.KeyAnswer":     `CSVRevision`,

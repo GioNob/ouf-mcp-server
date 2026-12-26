@@ -288,7 +288,7 @@ func TestCSVActiveRowsAndBoundLink(t *testing.T) {
 	next := apiDone("READ_VERIFIED", "Con le tue autorizzazioni puoi leggere 81 oggetti; 4 righe sono in attesa di correzione. Non ricaricare il file corretto: i dati comparirebbero due volte.", "SUCCEEDED")
 	AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{PublicColumns: &five, VisibilityURL: link, OpenData: &analysis.CSVOpenData{Status: "ACTIVE", URL: "https://open.invalid/data", Rows: 81, ReviewURL: link}}, Outcome: &analysis.CSVOutcome{Entered: 81, Held: 4, Copies: 1}})
 	msg := next["userMessage"].(string)
-	if !strings.Contains(msg, "1 copia identica") || !strings.HasSuffix(msg, link) || runes(msg) > 400 {
+	if !strings.Contains(msg, "https://open.invalid/data") || !strings.HasSuffix(msg, link) || runes(msg) > 400 {
 		t.Error(msg)
 	}
 	for _, bad := range []string{link, "https://review.invalid/trusted-human/onboarding/?practice=12345678-1234-4234-8234-123456789abd"} {

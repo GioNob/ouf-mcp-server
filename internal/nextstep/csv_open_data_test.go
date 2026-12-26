@@ -22,7 +22,7 @@ func TestCSVOpenDataMessages(t *testing.T) {
 	}{
 		{"OFF", nil, 0, "I dati sono in ouf. Se vuoi, puoi anche pubblicarli su internet: " + page},
 		{"ACTIVE", link, 0, "Il file è su internet con 27 righe: " + link + ". Si aggiorna da solo"},
-		{"ACTIVE", link, 3, "Restano fuori 3 righe in attesa di una decisione. Vedi le righe: " + page},
+		{"ACTIVE", link, 3, "Restano fuori 3 righe in attesa di una decisione. Si aggiorna da solo. Vedi le righe: " + page},
 		{"HELD", link, 0, "Nel file su internet ci sono 27 righe. Gli aggiornamenti sono sospesi. Il conteggio completo non è ancora disponibile. Vedi le righe: " + page},
 		{"STOPPED", nil, 0, "Il file non è più su internet"},
 		{"ACTIVE", nil, 0, "Gestione dati aperti: " + page},
@@ -105,6 +105,32 @@ func TestCSVOpenDataOtherAddress(t *testing.T) {
 	}
 }
 
+// The rows held at the load are already told: the reasons of the public file
+// must not count them twice, and the address of the file stays.
+func TestCSVOpenDataAfterHeldRows(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	const id = "11111111-1111-4111-8111-111111111111"
+	const page = "https://review.invalid/trusted-human/published-data/?practice=" + id
+	const file = "https://public.invalid/opendata/test"
+	n := func(v int64) *int64 { return &v }
+	for _, tc := range []struct {
+		entered, held, rule int64
+		want                string
+	}{
+		{91, 3, 3, "con 90 righe: " + file + ". Resta fuori 1 riga per scelta di una persona."},
+		{92, 3, 4, "con 90 righe: " + file + ". Fuori: 1 per scelta, 1 per regola, 0 da decidere."},
+		{95, 3, 3, "con 90 righe: " + file + ". Fuori: 1 per scelta, 3 per regola, 0 da decidere."},
+	} {
+		next := apiDone("READ_VERIFIED", "Con le tue autorizzazioni puoi leggere 91 oggetti; 3 righe sono in attesa di correzione. Non ricaricare il file corretto: i dati comparirebbero due volte.", "SUCCEEDED")
+		data := &analysis.CSVOpenData{Status: "ACTIVE", URL: file, ReviewURL: page, Rows: 90, ExcludedByPerson: n(1), ExcludedByRule: n(tc.rule), ToDecide: n(0)}
+		AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{OpenData: data}, Outcome: &analysis.CSVOutcome{Entered: tc.entered, Held: tc.held, Copies: 1, NotRecords: 1}})
+		msg := next["userMessage"].(string)
+		if !strings.Contains(msg, tc.want) || !strings.HasSuffix(msg, page) || runes(msg) > csvMessageMax || *data.ExcludedByRule != tc.rule {
+			t.Error(runes(msg), msg)
+		}
+	}
+}
+
 func TestCSVOpenDataReasons(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
 	t.Setenv(analysis.OpenDataBaseSetting, "https://public.invalid")
@@ -119,11 +145,11 @@ func TestCSVOpenDataReasons(t *testing.T) {
 		return engine.CSVPracticeNext(args, obs, analysis.ReadCSVPracticeState(raw), nil)
 	}
 	msg := read()["userMessage"].(string)
-	if !strings.Contains(msg, "Nel file su internet ci sono 40 righe. Restano fuori 1 per scelta di una persona, 2 per la regola e 3 in attesa di una decisione. Vedi le righe: "+page) {
+	if !strings.Contains(msg, "Il file è su internet con 40 righe: https://public.invalid/test. Restano fuori 1 per scelta di una persona, 2 per le regole del file e 3 in attesa di una decisione. Si aggiorna da solo. Vedi le righe: "+page) {
 		t.Error(msg)
 	}
 	data["excludedByRule"], data["toDecide"] = 0, 0
-	if got := read()["userMessage"].(string); !strings.Contains(got, "Resta fuori 1 riga per scelta di una persona. Vedi le righe: "+page) {
+	if got := read()["userMessage"].(string); !strings.Contains(got, "Resta fuori 1 riga per scelta di una persona. Si aggiorna da solo. Vedi le righe: "+page) {
 		t.Fatal(got)
 	}
 	data["excludedByPerson"] = 0
