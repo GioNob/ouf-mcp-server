@@ -1,0 +1,874 @@
+{
+  "synthetic": true,
+  "contract": "ouf.open-data.v1",
+  "cases": [
+    {
+      "name": "bozza chiesta",
+      "body": {
+        "eventId": "00000000-0000-4000-8000-000000000001",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "number": 1,
+        "baseNumber": 0,
+        "baseHash": "sha256:32c7302e33490fd0f5e7865bc7ff414b03baf0485a14bdd25e783b7b4a836d0e",
+        "action": "PREPARE",
+        "rule": {
+          "name": "esempio",
+          "title": "Esempio",
+          "description": "Tabella di prova.",
+          "theme": "http://publications.europa.eu/resource/authority/data-theme/ECON",
+          "frequency": "http://publications.europa.eu/resource/authority/frequency/IRREG",
+          "office": "dati",
+          "hvd": null,
+          "territorial": false,
+          "columns": [
+            {
+              "node": "record",
+              "iri": "https://w3id.org/italia/onto/l0/name",
+              "header": "nome"
+            },
+            {
+              "node": "record",
+              "iri": "https://voc.example/tipologia",
+              "header": "tipologia"
+            },
+            {
+              "node": "zona",
+              "iri": "https://w3id.org/italia/onto/l0/name",
+              "header": "zona"
+            }
+          ],
+          "person": {
+            "answer": "SOME_ROWS",
+            "reason": "Sono strutture, non persone",
+            "rowCriteria": [
+              {
+                "node": "record",
+                "iri": "https://voc.example/tipologia",
+                "out": [
+                  "https://voc.example/tipologie/casa"
+                ],
+                "known": [
+                  "https://voc.example/tipologie/albergo"
+                ]
+              }
+            ]
+          },
+          "accepted": [
+            {
+              "node": "record",
+              "iri": "https://w3id.org/italia/onto/l0/name",
+              "signal": "PHONE"
+            },
+            {
+              "node": "record",
+              "iri": "https://w3id.org/italia/onto/l0/name",
+              "signal": "FORMULA"
+            },
+            {
+              "node": "record",
+              "iri": "urn:ouf:csv:local-key:v1",
+              "signal": "PHONE"
+            }
+          ],
+          "rows": [
+            {
+              "id": "00000000-0000-4000-8000-000000000501",
+              "valueHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "publish": false
+            }
+          ]
+        },
+        "draftHash": null,
+        "decisionRef": "00000000-0000-4000-8000-000000000101",
+        "effectiveAt": "2027-01-02T00:01:00Z"
+      },
+      "bodyHash": "sha256:2adfb2afebfb7f27e905bce14796b346fd5f5de45b017b6c216498f5db5fe61d",
+      "lookup": {
+        "eventId": "00000000-0000-4000-8000-000000000001",
+        "bodyHash": "sha256:2adfb2afebfb7f27e905bce14796b346fd5f5de45b017b6c216498f5db5fe61d",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666"
+      },
+      "ack": {
+        "eventId": "00000000-0000-4000-8000-000000000001",
+        "bodyHash": "sha256:2adfb2afebfb7f27e905bce14796b346fd5f5de45b017b6c216498f5db5fe61d",
+        "receiptRef": "00000000-0000-4000-8000-000000000201",
+        "duplicate": false,
+        "applied": true,
+        "state": {
+          "number": 0,
+          "stateHash": "sha256:32c7302e33490fd0f5e7865bc7ff414b03baf0485a14bdd25e783b7b4a836d0e",
+          "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "withdrawn": false,
+          "status": "OFF",
+          "rule": null,
+          "draft": {
+            "number": 1,
+            "status": "COMPUTING",
+            "draftHash": null,
+            "code": null,
+            "rows": 0,
+            "notIncluded": 0,
+            "toDecide": 0,
+            "files": [],
+            "signals": [],
+            "unique": [],
+            "unread": []
+          },
+          "published": null,
+          "waiting": null
+        }
+      },
+      "replay": {
+        "eventId": "00000000-0000-4000-8000-000000000001",
+        "bodyHash": "sha256:2adfb2afebfb7f27e905bce14796b346fd5f5de45b017b6c216498f5db5fe61d",
+        "receiptRef": "00000000-0000-4000-8000-000000000201",
+        "duplicate": true,
+        "applied": true,
+        "state": {
+          "number": 0,
+          "stateHash": "sha256:32c7302e33490fd0f5e7865bc7ff414b03baf0485a14bdd25e783b7b4a836d0e",
+          "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "withdrawn": false,
+          "status": "OFF",
+          "rule": null,
+          "draft": {
+            "number": 1,
+            "status": "COMPUTING",
+            "draftHash": null,
+            "code": null,
+            "rows": 0,
+            "notIncluded": 0,
+            "toDecide": 0,
+            "files": [],
+            "signals": [],
+            "unique": [],
+            "unread": []
+          },
+          "published": null,
+          "waiting": null
+        }
+      }
+    },
+    {
+      "name": "bozza approvata",
+      "body": {
+        "eventId": "00000000-0000-4000-8000-000000000002",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "number": 1,
+        "baseNumber": 0,
+        "baseHash": "sha256:32c7302e33490fd0f5e7865bc7ff414b03baf0485a14bdd25e783b7b4a836d0e",
+        "action": "APPROVE",
+        "rule": null,
+        "draftHash": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "decisionRef": "00000000-0000-4000-8000-000000000102",
+        "effectiveAt": "2027-01-02T00:02:00Z"
+      },
+      "bodyHash": "sha256:f5e343a67c2eca04c2a2d4bd0e7d2ecf077cc84b97f57ed8c274b213ca39660d",
+      "lookup": {
+        "eventId": "00000000-0000-4000-8000-000000000002",
+        "bodyHash": "sha256:f5e343a67c2eca04c2a2d4bd0e7d2ecf077cc84b97f57ed8c274b213ca39660d",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666"
+      },
+      "ack": {
+        "eventId": "00000000-0000-4000-8000-000000000002",
+        "bodyHash": "sha256:f5e343a67c2eca04c2a2d4bd0e7d2ecf077cc84b97f57ed8c274b213ca39660d",
+        "receiptRef": "00000000-0000-4000-8000-000000000202",
+        "duplicate": false,
+        "applied": true,
+        "state": {
+          "number": 1,
+          "stateHash": "sha256:d3ab36d3c99796c8c80241ef51401d5d5fb4cf008301371ad698209d564b38ac",
+          "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "withdrawn": false,
+          "status": "ACTIVE",
+          "rule": {
+            "name": "esempio",
+            "title": "Esempio",
+            "description": "Tabella di prova.",
+            "theme": "http://publications.europa.eu/resource/authority/data-theme/ECON",
+            "frequency": "http://publications.europa.eu/resource/authority/frequency/IRREG",
+            "office": "dati",
+            "hvd": null,
+            "territorial": false,
+            "columns": [
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "header": "nome"
+              },
+              {
+                "node": "record",
+                "iri": "https://voc.example/tipologia",
+                "header": "tipologia"
+              },
+              {
+                "node": "zona",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "header": "zona"
+              }
+            ],
+            "person": {
+              "answer": "SOME_ROWS",
+              "reason": "Sono strutture, non persone",
+              "rowCriteria": [
+                {
+                  "node": "record",
+                  "iri": "https://voc.example/tipologia",
+                  "out": [
+                    "https://voc.example/tipologie/casa"
+                  ],
+                  "known": [
+                    "https://voc.example/tipologie/albergo"
+                  ]
+                }
+              ]
+            },
+            "accepted": [
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "signal": "PHONE"
+              },
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "signal": "FORMULA"
+              },
+              {
+                "node": "record",
+                "iri": "urn:ouf:csv:local-key:v1",
+                "signal": "PHONE"
+              }
+            ],
+            "rows": [
+              {
+                "id": "00000000-0000-4000-8000-000000000501",
+                "valueHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "publish": false
+              }
+            ]
+          },
+          "draft": null,
+          "published": {
+            "edition": "2027-01-02-1",
+            "contentHash": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "rows": 40,
+            "notIncluded": 2,
+            "publishedAt": "2027-01-02T00:02:00Z",
+            "url": "https://dati.ente.example/opendata/esempio"
+          },
+          "waiting": null
+        }
+      },
+      "replay": {
+        "eventId": "00000000-0000-4000-8000-000000000002",
+        "bodyHash": "sha256:f5e343a67c2eca04c2a2d4bd0e7d2ecf077cc84b97f57ed8c274b213ca39660d",
+        "receiptRef": "00000000-0000-4000-8000-000000000202",
+        "duplicate": true,
+        "applied": true,
+        "state": {
+          "number": 1,
+          "stateHash": "sha256:d3ab36d3c99796c8c80241ef51401d5d5fb4cf008301371ad698209d564b38ac",
+          "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "withdrawn": false,
+          "status": "ACTIVE",
+          "rule": {
+            "name": "esempio",
+            "title": "Esempio",
+            "description": "Tabella di prova.",
+            "theme": "http://publications.europa.eu/resource/authority/data-theme/ECON",
+            "frequency": "http://publications.europa.eu/resource/authority/frequency/IRREG",
+            "office": "dati",
+            "hvd": null,
+            "territorial": false,
+            "columns": [
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "header": "nome"
+              },
+              {
+                "node": "record",
+                "iri": "https://voc.example/tipologia",
+                "header": "tipologia"
+              },
+              {
+                "node": "zona",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "header": "zona"
+              }
+            ],
+            "person": {
+              "answer": "SOME_ROWS",
+              "reason": "Sono strutture, non persone",
+              "rowCriteria": [
+                {
+                  "node": "record",
+                  "iri": "https://voc.example/tipologia",
+                  "out": [
+                    "https://voc.example/tipologie/casa"
+                  ],
+                  "known": [
+                    "https://voc.example/tipologie/albergo"
+                  ]
+                }
+              ]
+            },
+            "accepted": [
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "signal": "PHONE"
+              },
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "signal": "FORMULA"
+              },
+              {
+                "node": "record",
+                "iri": "urn:ouf:csv:local-key:v1",
+                "signal": "PHONE"
+              }
+            ],
+            "rows": [
+              {
+                "id": "00000000-0000-4000-8000-000000000501",
+                "valueHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "publish": false
+              }
+            ]
+          },
+          "draft": null,
+          "published": {
+            "edition": "2027-01-02-1",
+            "contentHash": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "rows": 40,
+            "notIncluded": 2,
+            "publishedAt": "2027-01-02T00:02:00Z",
+            "url": "https://dati.ente.example/opendata/esempio"
+          },
+          "waiting": null
+        }
+      }
+    },
+    {
+      "name": "approvata una bozza diversa da quella vista",
+      "body": {
+        "eventId": "00000000-0000-4000-8000-000000000003",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "number": 1,
+        "baseNumber": 0,
+        "baseHash": "sha256:32c7302e33490fd0f5e7865bc7ff414b03baf0485a14bdd25e783b7b4a836d0e",
+        "action": "APPROVE",
+        "rule": null,
+        "draftHash": "sha256:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "decisionRef": "00000000-0000-4000-8000-000000000103",
+        "effectiveAt": "2027-01-02T00:03:00Z"
+      },
+      "bodyHash": "sha256:d33a9e8afb9f4db45eeb0ae9de9b313e5c4fd0dafade31abbb77fdbf671db448",
+      "lookup": {
+        "eventId": "00000000-0000-4000-8000-000000000003",
+        "bodyHash": "sha256:d33a9e8afb9f4db45eeb0ae9de9b313e5c4fd0dafade31abbb77fdbf671db448",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666"
+      },
+      "ack": {
+        "eventId": "00000000-0000-4000-8000-000000000003",
+        "bodyHash": "sha256:d33a9e8afb9f4db45eeb0ae9de9b313e5c4fd0dafade31abbb77fdbf671db448",
+        "receiptRef": null,
+        "duplicate": false,
+        "applied": false,
+        "state": {
+          "number": 0,
+          "stateHash": "sha256:32c7302e33490fd0f5e7865bc7ff414b03baf0485a14bdd25e783b7b4a836d0e",
+          "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "withdrawn": false,
+          "status": "OFF",
+          "rule": null,
+          "draft": {
+            "number": 1,
+            "status": "READY",
+            "draftHash": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "code": null,
+            "rows": 40,
+            "notIncluded": 2,
+            "toDecide": 0,
+            "files": [
+              {
+                "format": "csv",
+                "bytes": 1000
+              },
+              {
+                "format": "jsonld",
+                "bytes": 1000
+              },
+              {
+                "format": "ttl",
+                "bytes": 1000
+              }
+            ],
+            "signals": [
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "open": true,
+                "signal": "PHONE",
+                "rows": 1
+              },
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "open": true,
+                "signal": "FORMULA",
+                "rows": 1
+              },
+              {
+                "node": "record",
+                "iri": "urn:ouf:csv:local-key:v1",
+                "open": false,
+                "signal": "PHONE",
+                "rows": 42
+              }
+            ],
+            "unique": [
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "rows": 40
+              },
+              {
+                "node": "record",
+                "iri": "https://voc.example/tipologia",
+                "rows": 0
+              },
+              {
+                "node": "zona",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "rows": 0
+              }
+            ],
+            "unread": [
+              {
+                "node": "record",
+                "iri": "https://voc.example/tipologia",
+                "rows": 3
+              }
+            ]
+          },
+          "published": null,
+          "waiting": null
+        }
+      }
+    },
+    {
+      "name": "tolta da internet",
+      "body": {
+        "eventId": "00000000-0000-4000-8000-000000000004",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "number": 2,
+        "baseNumber": 1,
+        "baseHash": "sha256:d3ab36d3c99796c8c80241ef51401d5d5fb4cf008301371ad698209d564b38ac",
+        "action": "STOP",
+        "rule": null,
+        "draftHash": null,
+        "decisionRef": "00000000-0000-4000-8000-000000000104",
+        "effectiveAt": "2027-01-02T00:04:00Z"
+      },
+      "bodyHash": "sha256:6c0900c079e8051f3140c426e2aa8194a8e895f2e0535647e36da141cee38334",
+      "lookup": {
+        "eventId": "00000000-0000-4000-8000-000000000004",
+        "bodyHash": "sha256:6c0900c079e8051f3140c426e2aa8194a8e895f2e0535647e36da141cee38334",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666"
+      },
+      "ack": {
+        "eventId": "00000000-0000-4000-8000-000000000004",
+        "bodyHash": "sha256:6c0900c079e8051f3140c426e2aa8194a8e895f2e0535647e36da141cee38334",
+        "receiptRef": "00000000-0000-4000-8000-000000000204",
+        "duplicate": false,
+        "applied": true,
+        "state": {
+          "number": 2,
+          "stateHash": "sha256:82f83adeec88a027dca64cae81b026a6dccdd183e3b2ef7889285de2326d577c",
+          "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "withdrawn": false,
+          "status": "STOPPED",
+          "rule": {
+            "name": "esempio",
+            "title": "Esempio",
+            "description": "Tabella di prova.",
+            "theme": "http://publications.europa.eu/resource/authority/data-theme/ECON",
+            "frequency": "http://publications.europa.eu/resource/authority/frequency/IRREG",
+            "office": "dati",
+            "hvd": null,
+            "territorial": false,
+            "columns": [
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "header": "nome"
+              },
+              {
+                "node": "record",
+                "iri": "https://voc.example/tipologia",
+                "header": "tipologia"
+              },
+              {
+                "node": "zona",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "header": "zona"
+              }
+            ],
+            "person": {
+              "answer": "SOME_ROWS",
+              "reason": "Sono strutture, non persone",
+              "rowCriteria": [
+                {
+                  "node": "record",
+                  "iri": "https://voc.example/tipologia",
+                  "out": [
+                    "https://voc.example/tipologie/casa"
+                  ],
+                  "known": [
+                    "https://voc.example/tipologie/albergo"
+                  ]
+                }
+              ]
+            },
+            "accepted": [
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "signal": "PHONE"
+              },
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "signal": "FORMULA"
+              },
+              {
+                "node": "record",
+                "iri": "urn:ouf:csv:local-key:v1",
+                "signal": "PHONE"
+              }
+            ],
+            "rows": [
+              {
+                "id": "00000000-0000-4000-8000-000000000501",
+                "valueHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "publish": false
+              }
+            ]
+          },
+          "draft": null,
+          "published": null,
+          "waiting": null
+        }
+      },
+      "replay": {
+        "eventId": "00000000-0000-4000-8000-000000000004",
+        "bodyHash": "sha256:6c0900c079e8051f3140c426e2aa8194a8e895f2e0535647e36da141cee38334",
+        "receiptRef": "00000000-0000-4000-8000-000000000204",
+        "duplicate": true,
+        "applied": true,
+        "state": {
+          "number": 2,
+          "stateHash": "sha256:82f83adeec88a027dca64cae81b026a6dccdd183e3b2ef7889285de2326d577c",
+          "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "withdrawn": false,
+          "status": "STOPPED",
+          "rule": {
+            "name": "esempio",
+            "title": "Esempio",
+            "description": "Tabella di prova.",
+            "theme": "http://publications.europa.eu/resource/authority/data-theme/ECON",
+            "frequency": "http://publications.europa.eu/resource/authority/frequency/IRREG",
+            "office": "dati",
+            "hvd": null,
+            "territorial": false,
+            "columns": [
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "header": "nome"
+              },
+              {
+                "node": "record",
+                "iri": "https://voc.example/tipologia",
+                "header": "tipologia"
+              },
+              {
+                "node": "zona",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "header": "zona"
+              }
+            ],
+            "person": {
+              "answer": "SOME_ROWS",
+              "reason": "Sono strutture, non persone",
+              "rowCriteria": [
+                {
+                  "node": "record",
+                  "iri": "https://voc.example/tipologia",
+                  "out": [
+                    "https://voc.example/tipologie/casa"
+                  ],
+                  "known": [
+                    "https://voc.example/tipologie/albergo"
+                  ]
+                }
+              ]
+            },
+            "accepted": [
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "signal": "PHONE"
+              },
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "signal": "FORMULA"
+              },
+              {
+                "node": "record",
+                "iri": "urn:ouf:csv:local-key:v1",
+                "signal": "PHONE"
+              }
+            ],
+            "rows": [
+              {
+                "id": "00000000-0000-4000-8000-000000000501",
+                "valueHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "publish": false
+              }
+            ]
+          },
+          "draft": null,
+          "published": null,
+          "waiting": null
+        }
+      }
+    },
+    {
+      "name": "tolta dopo il ritiro della pubblicazione",
+      "body": {
+        "eventId": "00000000-0000-4000-8000-000000000005",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "number": 3,
+        "baseNumber": 1,
+        "baseHash": "sha256:d3ab36d3c99796c8c80241ef51401d5d5fb4cf008301371ad698209d564b38ac",
+        "action": "STOP",
+        "rule": null,
+        "draftHash": null,
+        "decisionRef": "00000000-0000-4000-8000-000000000105",
+        "effectiveAt": "2027-01-02T00:05:00Z"
+      },
+      "bodyHash": "sha256:d2963d115888b0f82b7ee2ad50d0e4b66450107fb6036db0edd5ad0208219136",
+      "lookup": {
+        "eventId": "00000000-0000-4000-8000-000000000005",
+        "bodyHash": "sha256:d2963d115888b0f82b7ee2ad50d0e4b66450107fb6036db0edd5ad0208219136",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666"
+      },
+      "ack": {
+        "eventId": "00000000-0000-4000-8000-000000000005",
+        "bodyHash": "sha256:d2963d115888b0f82b7ee2ad50d0e4b66450107fb6036db0edd5ad0208219136",
+        "receiptRef": null,
+        "duplicate": false,
+        "applied": false,
+        "state": {
+          "number": 3,
+          "stateHash": "sha256:0eb2dd1a509dbdaa4cf6c8a9a76ed2710a34577bf6d206b195479ab1f4424653",
+          "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "withdrawn": true,
+          "status": "STOPPED",
+          "rule": {
+            "name": "esempio",
+            "title": "Esempio",
+            "description": "Tabella di prova.",
+            "theme": "http://publications.europa.eu/resource/authority/data-theme/ECON",
+            "frequency": "http://publications.europa.eu/resource/authority/frequency/IRREG",
+            "office": "dati",
+            "hvd": null,
+            "territorial": false,
+            "columns": [
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "header": "nome"
+              },
+              {
+                "node": "record",
+                "iri": "https://voc.example/tipologia",
+                "header": "tipologia"
+              },
+              {
+                "node": "zona",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "header": "zona"
+              }
+            ],
+            "person": {
+              "answer": "SOME_ROWS",
+              "reason": "Sono strutture, non persone",
+              "rowCriteria": [
+                {
+                  "node": "record",
+                  "iri": "https://voc.example/tipologia",
+                  "out": [
+                    "https://voc.example/tipologie/casa"
+                  ],
+                  "known": [
+                    "https://voc.example/tipologie/albergo"
+                  ]
+                }
+              ]
+            },
+            "accepted": [
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "signal": "PHONE"
+              },
+              {
+                "node": "record",
+                "iri": "https://w3id.org/italia/onto/l0/name",
+                "signal": "FORMULA"
+              },
+              {
+                "node": "record",
+                "iri": "urn:ouf:csv:local-key:v1",
+                "signal": "PHONE"
+              }
+            ],
+            "rows": [
+              {
+                "id": "00000000-0000-4000-8000-000000000501",
+                "valueHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "publish": false
+              }
+            ]
+          },
+          "draft": null,
+          "published": null,
+          "waiting": null
+        }
+      }
+    }
+  ],
+  "held": {
+    "number": 1,
+    "stateHash": "sha256:70905aa047cd4e5bd5dc91a9bf3ac32c68da07d034b6d4f615aef6e13588b7d1",
+    "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+    "withdrawn": false,
+    "status": "HELD",
+    "rule": {
+      "name": "esempio",
+      "title": "Esempio",
+      "description": "Tabella di prova.",
+      "theme": "http://publications.europa.eu/resource/authority/data-theme/ECON",
+      "frequency": "http://publications.europa.eu/resource/authority/frequency/IRREG",
+      "office": "dati",
+      "hvd": null,
+      "territorial": false,
+      "columns": [
+        {
+          "node": "record",
+          "iri": "https://w3id.org/italia/onto/l0/name",
+          "header": "nome"
+        },
+        {
+          "node": "record",
+          "iri": "https://voc.example/tipologia",
+          "header": "tipologia"
+        },
+        {
+          "node": "zona",
+          "iri": "https://w3id.org/italia/onto/l0/name",
+          "header": "zona"
+        }
+      ],
+      "person": {
+        "answer": "SOME_ROWS",
+        "reason": "Sono strutture, non persone",
+        "rowCriteria": [
+          {
+            "node": "record",
+            "iri": "https://voc.example/tipologia",
+            "out": [
+              "https://voc.example/tipologie/casa"
+            ],
+            "known": [
+              "https://voc.example/tipologie/albergo"
+            ]
+          }
+        ]
+      },
+      "accepted": [
+        {
+          "node": "record",
+          "iri": "https://w3id.org/italia/onto/l0/name",
+          "signal": "PHONE"
+        },
+        {
+          "node": "record",
+          "iri": "https://w3id.org/italia/onto/l0/name",
+          "signal": "FORMULA"
+        },
+        {
+          "node": "record",
+          "iri": "urn:ouf:csv:local-key:v1",
+          "signal": "PHONE"
+        }
+      ],
+      "rows": [
+        {
+          "id": "00000000-0000-4000-8000-000000000501",
+          "valueHash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "publish": false
+        }
+      ]
+    },
+    "draft": null,
+    "published": {
+      "edition": "2027-01-02-1",
+      "contentHash": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "rows": 40,
+      "notIncluded": 2,
+      "publishedAt": "2027-01-02T00:02:00Z",
+      "url": "https://dati.ente.example/opendata/esempio"
+    },
+    "waiting": {
+      "code": "TOO_MANY_HELD",
+      "rows": 30
+    }
+  },
+  "openData": {
+    "status": "ACTIVE",
+    "reviewUrl": "review",
+    "url": "https://dati.ente.example/opendata/esempio",
+    "rows": 40,
+    "toDecide": 0,
+    "excludedByPerson": 1,
+    "excludedByRule": 1
+  }
+}

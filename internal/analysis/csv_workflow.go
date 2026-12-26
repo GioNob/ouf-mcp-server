@@ -610,6 +610,9 @@ func (c Coordinator) csvSummary(ctx context.Context, i orchestration.Identity, s
 		v, ok = r.visibility(fields, practice)
 	}
 	if !ok {
+		if _, present := fields["openData"]; present {
+			out.Passing = true
+		}
 		return lost("LINK_NOT_VALID")
 	}
 	if v.Link == "" && v.VisibilityURL == "" && v.OpenData == nil {
@@ -1310,6 +1313,13 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		return c.csvRowRead(ctx, i, sum, s.Epoch, s)
 	}
 	invalidModel := func(result orchestration.Result, err error) (CSVRevision, error) {
+		if err == errOpenData {
+			// Keep the last checkpoint and retry only the read, with its existing budget.
+			return wait(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result}))
+		}
+		if stage != "VERIFYING" {
+			err = ErrConflict
+		}
 		if s.CSV.Pin.CodelistV2() && rev.foreignDigest(s, attested, result.Body) {
 			// Never use a mismatched document, even on a later read.
 			rev = *prev
@@ -1353,7 +1363,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				attested = s.attestedCatalog(model.Body)
 			}
 			if e = rev.verifiedIn(s, attested, model.Body); e != nil {
-				return invalidModel(model, ErrConflict)
+				return invalidModel(model, e)
 			}
 			if rev.State == "VERIFYING" || rev.OwnerVersion != version {
 				return zero, ErrConflict
@@ -1523,7 +1533,7 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 	known := r.proposedFields()
 	_, ignored, ok := csvOpenData(fields, s.CSV.Pin.PracticeRef)
 	if !ok {
-		return ErrProfile
+		return errOpenData
 	}
 	openDataIgnored(ignored)
 	// Counts for the person, never evidence of the attested model.

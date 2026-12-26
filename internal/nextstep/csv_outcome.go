@@ -154,6 +154,12 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 	}
 	practice, _ := obs["onboardingVersionId"].(string)
 	switch {
+	case state.AwaitSummary:
+		wait := e.ownerPoll("TRANSIENT_OWNER_WAIT", "source.onboarding.read", input, obs, []string{"REVOKED", "SUPERSEDED", "WITHDRAWN"})
+		if wait["action"] == "POLL" {
+			wait["userMessage"] = "Aspetto il riepilogo della pubblicazione e riprovo da solo."
+		}
+		return wait
 	case state.Published:
 		if !publishedDataLink(practice, state.Link) {
 			return next
@@ -298,15 +304,15 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 		}
 		end = " " + openDataMessage(*d, s.Offered)
 		rows := csvOutcomeMessage(s.Outcome, 0)
-		if runes(msg+rows+end) > csvMessageMax && d.Status == "ACTIVE" && d.ToDecide == 0 {
+		if runes(msg+rows+end) > csvMessageMax && d.Status == "ACTIVE" {
 			end = strings.Replace(end, ": "+d.URL+". Si aggiorna", ". Si aggiorna", 1)
 		}
 		if runes(msg+rows+end) > csvMessageMax {
-			// Keep the management page intact even with a long public URL.
+			msg = strings.Replace(msg, csvPublicColumns(s.PublicColumns), "", 1)
+		}
+		if runes(msg+end) > csvMessageMax {
 			end = " Gestione dati aperti: " + d.ReviewURL
-			if runes(msg+rows+end) > csvMessageMax {
-				msg = strings.Replace(msg, csvPublicColumns(s.PublicColumns), "", 1)
-			}
+
 		}
 	} else if publishedDataLink(practice, s.VisibilityURL) {
 		end = " " + csvVisibilityAdvice(s.CSVVisibility)
@@ -349,27 +355,78 @@ func openDataMessage(d analysis.CSVOpenData, offered bool) string {
 			return "I dati sono in ouf. Se vuoi, puoi anche pubblicarli su internet: " + d.ReviewURL
 		}
 	case "ACTIVE":
-		if d.ToDecide == 1 {
-			return "1 riga aspetta una tua scelta prima di uscire: " + d.ReviewURL
+		if d.URL != "" && d.ExcludedByPerson != nil && d.ExcludedByRule != nil && d.ToDecide != nil {
+			person, rule, pending := *d.ExcludedByPerson, *d.ExcludedByRule, *d.ToDecide
+			if outside := outsideRows(person, rule, pending); outside != "" {
+				return internetRows(d.Rows) + outside + " Vedi le righe: " + d.ReviewURL
+			}
+			unit := "righe"
+			if d.Rows == 1 {
+				unit = "riga"
+			}
+			return fmt.Sprintf("Il file è su internet con %d %s: %s. Si aggiorna da solo. %s", d.Rows, unit, d.URL, page)
 		}
-		if d.ToDecide > 1 {
-			return fmt.Sprintf("%d righe aspettano una tua scelta prima di uscire: %s", d.ToDecide, d.ReviewURL)
-		}
-		if d.URL == "" {
-			return page // The file is being prepared: it is not on the internet.
-		}
-		unit := "righe"
-		if d.Rows == 1 {
-			unit = "riga"
-		}
-		return fmt.Sprintf("Il file è su internet con %d %s: %s. Si aggiorna da solo. %s", d.Rows, unit, d.URL, page)
-	case "HELD":
-		if d.URL == "" {
+		if d.URL == "" && d.ExcludedByPerson == nil && d.ToDecide == nil {
 			return page
 		}
-		return "Il file su internet è fermo all'ultima versione buona. Per farlo ripartire: " + d.ReviewURL
+		return partialOpenData(d)
+	case "HELD":
+		return partialOpenData(d)
 	case "STOPPED":
 		return "Il file non è più su internet. " + page
 	}
 	return page
+}
+
+func internetRows(n int64) string {
+	if n == 1 {
+		return "Nel file su internet c'è 1 riga."
+	}
+	return fmt.Sprintf("Nel file su internet ci sono %d righe.", n)
+}
+
+func outsideRows(person, rule, pending int64) string {
+	type group struct {
+		n      int64
+		reason string
+	}
+	var outside []group
+	for _, item := range []group{{person, "per scelta di una persona"}, {rule, "per la regola"}, {pending, "in attesa di una decisione"}} {
+		if item.n > 0 {
+			outside = append(outside, item)
+		}
+	}
+	switch len(outside) {
+	case 0:
+		return ""
+	case 1:
+		item := outside[0]
+		if item.n == 1 {
+			return " Resta fuori 1 riga " + item.reason + "."
+		}
+		return fmt.Sprintf(" Restano fuori %d righe %s.", item.n, item.reason)
+	}
+	var reasons []string
+	for _, item := range outside {
+		reasons = append(reasons, fmt.Sprintf("%d %s", item.n, item.reason))
+	}
+	last := len(reasons) - 1
+	return " Restano fuori " + strings.Join(reasons[:last], ", ") + " e " + reasons[last] + "."
+}
+
+func partialOpenData(d analysis.CSVOpenData) string {
+	var msg string
+	if d.URL != "" {
+		msg = internetRows(d.Rows) + " "
+		if d.Status == "HELD" {
+			msg += "Gli aggiornamenti sono sospesi. "
+		}
+	}
+	if d.ExcludedByPerson != nil {
+		msg += fmt.Sprintf("Escluse per scelta di una persona: %d. ", *d.ExcludedByPerson)
+	}
+	if d.ToDecide != nil {
+		msg += fmt.Sprintf("In attesa di una decisione: %d. ", *d.ToDecide)
+	}
+	return msg + "Il conteggio completo non è ancora disponibile. Vedi le righe: " + d.ReviewURL
 }

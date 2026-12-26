@@ -16,8 +16,8 @@ type CSVOutcome struct {
 	Held       int64 `json:",omitempty"` // Rows in quarantine: they wait for a correction, as the page of the data says.
 	Unreadable int64 `json:",omitempty"` // Cells published empty because their value was not readable.
 	Pending    int64 `json:",omitempty"` // Doubtful values at the end of the load: who decides them does not change this count.
-	// Only an owner with ouf.csv-row-outcome.v1 tells these three. Without it
-	// nobody knows why a row was left out, and nothing is said about it.
+	// These three describe loading (ouf.csv-row-outcome.v1). Internet
+	// publication has its own counts in the current CSVOpenData.
 	Entered    int64 `json:",omitempty"` // Rows that were loaded.
 	Copies     int64 `json:",omitempty"` // Identical copies of a loaded row.
 	NotRecords int64 `json:",omitempty"` // Rows that the person said are not data.
@@ -99,13 +99,14 @@ func csvReviewRows(body []byte) CSVReviewRows {
 // CSVPracticeState is what a direct read of the practice declares about its
 // end or its wait. An owner that does not declare it leaves it empty.
 type CSVPracticeState struct {
-	ReviewRows CSVReviewRows
-	Visibility CSVVisibility
-	Published  bool   // The data are public and the owner sent their link.
-	Link       string // Of the published data, or of the card to refresh.
-	Stop       string // Why the practice does not go on, as a code.
-	Recheck    bool   // The card waits for a check of its terms.
-	Outcome    *CSVOutcome
+	ReviewRows   CSVReviewRows
+	Visibility   CSVVisibility
+	AwaitSummary bool
+	Published    bool   // The data are public and the owner sent their link.
+	Link         string // Of the published data, or of the card to refresh.
+	Stop         string // Why the practice does not go on, as a code.
+	Recheck      bool   // The card waits for a check of its terms.
+	Outcome      *CSVOutcome
 }
 
 // ReadCSVPracticeState reads the owner's reply before the chat projection,
@@ -131,6 +132,7 @@ func ReadCSVPracticeState(body []byte) (state CSVPracticeState) {
 		delete(fields, "publicColumns")
 		v, ok := (CSVRevision{}).visibility(fields, reply.OnboardingVersionID)
 		if !ok || !ValidEvidenceJSON(body) {
+			_, state.AwaitSummary = fields["openData"]
 			return state
 		}
 		state.Visibility = v

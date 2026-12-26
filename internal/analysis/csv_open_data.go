@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/url"
 	"os"
@@ -15,8 +16,9 @@ const OpenDataBaseSetting = "MCP_OPEN_DATA_PUBLIC_BASE_URL"
 
 // CSVOpenData belongs only to the current Onboarding read.
 type CSVOpenData struct {
-	Status, URL, ReviewURL string
-	Rows, ToDecide         int64
+	Status, URL, ReviewURL                     string
+	Rows                                       int64
+	ExcludedByPerson, ExcludedByRule, ToDecide *int64
 }
 
 var openDataName = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
@@ -36,16 +38,10 @@ func publicDataset(link string) bool {
 	return ok && len(name) <= 80 && name != "catalogo" && name != "ente" && name != "ufficio" && openDataName.MatchString(name)
 }
 
-// csvOpenData separates what binds the answer from what informs the person.
-//
-// The management page names the practice, and there the person decides what is
-// visible. A page that is not the one of this practice means that the answer
-// belongs to something else: it is refused, like publishedDataUrl.
-//
-// The state, the public address and the counts prove nothing. No decision of
-// ours uses them, and a changed setting is enough to make them differ. They
-// never stop a practice: what cannot be told is left out, and the page stays.
-// The second result names the field left out, for whoever runs the service.
+var errOpenData = errors.New("invalid open data summary")
+
+// The management page must belong to this practice. A different public
+// origin can be a local configuration mismatch: never forward its URL.
 func csvOpenData(fields csvObject, practice string) (*CSVOpenData, string, bool) {
 	raw, present := fields["openData"]
 	if !present {
@@ -53,54 +49,59 @@ func csvOpenData(fields csvObject, practice string) (*CSVOpenData, string, bool)
 	}
 	obj, ok := raw.(csvObject)
 	if !ok {
-		return nil, "openData", true
+		return nil, "", false
 	}
-	page, present := obj["reviewUrl"]
-	review, _ := page.(string)
-	if !present {
-		return nil, "reviewUrl", true
-	}
-	if !PublishedDataLink(practice, review) {
-		return nil, "reviewUrl", false
-	}
-	for _, key := range []string{"status", "url", "rows", "toDecide"} {
-		if _, present = obj[key]; !present {
-			return nil, key, true
-		}
-	}
-	// Without a state the message shows only the page.
-	out := &CSVOpenData{ReviewURL: review}
-	if len(obj) != 5 {
-		return out, "unknown", true
-	}
+	review, _ := obj["reviewUrl"].(string)
 	status, _ := obj["status"].(string)
 	public := status == "ACTIVE" || status == "HELD"
-	if !public && status != "OFF" && status != "STOPPED" {
-		return nil, "status", true
+	if !PublishedDataLink(practice, review) || (!public && status != "OFF" && status != "STOPPED") {
+		return nil, "", false
 	}
-	for _, count := range []struct {
-		key string
-		to  *int64
-	}{{"rows", &out.Rows}, {"toDecide", &out.ToDecide}} {
-		number, _ := obj[count.key].(json.Number)
+	if _, ok := obj["url"]; !ok {
+		return nil, "", false
+	}
+	out := &CSVOpenData{ReviewURL: review, Status: status}
+	for key, raw := range obj {
+		switch key {
+		case "status", "url", "reviewUrl":
+			continue
+		case "rows", "toDecide":
+		case "excludedByPerson", "excludedByRule":
+			if status != "ACTIVE" {
+				return nil, "", false
+			}
+		default:
+			return nil, "", false
+		}
+		number, _ := raw.(json.Number)
 		n, err := number.Int64()
 		if err != nil || n < 0 {
-			return out, count.key, true
+			return nil, "", false
 		}
-		*count.to = n
+		switch key {
+		case "rows":
+			out.Rows = n
+		case "toDecide":
+			out.ToDecide = &n
+		case "excludedByPerson":
+			out.ExcludedByPerson = &n
+		case "excludedByRule":
+			out.ExcludedByRule = &n
+		}
 	}
-	// After a column is closed UDP removes the file until the next one is
-	// ready: then the address is null, and nothing is wrong.
-	link, _ := obj["url"].(string)
-	switch {
-	case obj["url"] == nil:
-	case !public:
-		return out, "url", true // The state and the address contradict each other.
-	case !publicDataset(link):
-		out.Status = status
-		return out, "url", true
+	if _, ok := obj["rows"]; !ok || out.ExcludedByRule != nil && (out.ExcludedByPerson == nil || out.ToDecide == nil) {
+		return nil, "", false
 	}
-	out.Status, out.URL = status, link
+	if obj["url"] != nil {
+		link, ok := obj["url"].(string)
+		if !public || !ok || link == "" {
+			return nil, "", false
+		}
+		if !publicDataset(link) {
+			return out, "url", true
+		}
+		out.URL = link
+	}
 	return out, "", true
 }
 

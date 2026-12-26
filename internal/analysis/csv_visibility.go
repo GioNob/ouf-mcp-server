@@ -28,7 +28,11 @@ func PublishedDataLink(practice, link string) bool {
 func (r CSVRevision) visibility(fields map[string]any, practice string) (CSVVisibility, bool) {
 	var v CSVVisibility
 	var ignored string
-	v.OpenData, ignored, _ = csvOpenData(fields, practice)
+	var valid bool
+	v.OpenData, ignored, valid = csvOpenData(fields, practice)
+	if !valid {
+		return CSVVisibility{}, false
+	}
 	openDataIgnored(ignored)
 	for k, target := range map[string]*string{"publishedDataUrl": &v.Link, "visibilityUrl": &v.VisibilityURL} {
 		if raw, exists := fields[k]; exists {

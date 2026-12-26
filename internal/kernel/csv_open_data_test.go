@@ -129,7 +129,7 @@ func TestCSVOfferSpentWhenShown(t *testing.T) {
 		page := "https://review.invalid/trusted-human/published-data/?practice=" + pin.PracticeRef
 		body := practiceReply(table, "sha256:"+analysis.Digest("basis"), "VISIBLE", 1)
 		body["allowedActions"] = []string{"NONE"}
-		body["openData"] = nextstep.Object{"status": "OFF", "url": nil, "rows": 0, "toDecide": 0, "reviewUrl": page}
+		body["openData"] = nextstep.Object{"status": "OFF", "url": nil, "rows": 0, "reviewUrl": page}
 		table.svc.Gateway = worksheetBatchGateway(func(orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 			return batchDecisionOwnerReply(body)
 		})
@@ -191,7 +191,7 @@ func TestCSVOpenDataChat(t *testing.T) {
 		body := practiceReply(table, "sha256:"+analysis.Digest("basis"), "VISIBLE", 1)
 		body["workflowState"], body["reasonCode"], body["allowedActions"] = "ACTIVE", "PUBLICATION_ACTIVE", []string{"NONE"}
 		body["publishedDataUrl"] = page
-		data := nextstep.Object{"status": "OFF", "url": nil, "rows": 0, "toDecide": 0, "reviewUrl": page}
+		data := nextstep.Object{"status": "OFF", "url": nil, "rows": 0, "reviewUrl": page}
 		body["openData"] = data
 		table.svc.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 			if r.CapabilityID != "ouf.managed-source.onboarding.read" {
@@ -201,12 +201,12 @@ func TestCSVOpenDataChat(t *testing.T) {
 		})
 		session := table.connect(t)
 		defer session.Close()
-		for _, rule := range []string{"solo link di gestione", "attendi seguendo next", "leggibile da chi accede a ouf", "non chiedere valori", "ognuno è sul suo oggetto"} {
+		for _, rule := range []string{"motivi delle esclusioni", "non mostrare valori, codici", "solo link di gestione", "attendi seguendo next", "leggibile da chi accede a ouf", "non chiedere valori", "ognuno è sul suo oggetto"} {
 			if !strings.Contains(session.InitializeResult().Instructions, rule) {
 				t.Fatal(rule)
 			}
 		}
-		for i := range 4 {
+		for i := range 5 {
 			db.down = i == 0
 			if i == 2 {
 				session = table.connect(t)
@@ -214,6 +214,14 @@ func TestCSVOpenDataChat(t *testing.T) {
 			}
 			if i == 3 {
 				data["private"] = "CANARY"
+			} else if i == 4 {
+				delete(data, "private")
+				data["status"] = "ACTIVE"
+				data["url"] = "https://public.invalid/prefix/test"
+				data["rows"] = 40
+				data["excludedByPerson"] = 1
+				data["excludedByRule"] = 1
+				data["toDecide"] = 0
 			}
 			args := nextstep.Object{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef}
 			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.onboarding.read", Arguments: args})
@@ -221,7 +229,17 @@ func TestCSVOpenDataChat(t *testing.T) {
 				t.Fatal(err, res)
 			}
 			raw, _ := json.Marshal(res)
-			msg := checkStep(t, res)["userMessage"].(string)
+			step := checkStep(t, res)
+			msg := step["userMessage"].(string)
+			if i == 3 {
+				if step["action"] != "POLL" || strings.Contains(string(raw), "CANARY") {
+					t.Fatal(string(raw))
+				}
+				continue
+			}
+			if i == 4 && !strings.Contains(msg, "1 per scelta di una persona") {
+				t.Fatal(msg)
+			}
 			if strings.Contains(string(raw), "openData") || strings.Contains(string(raw), "CANARY") ||
 				strings.Contains(msg, "Se vuoi") != (i == 1) || !strings.HasSuffix(msg, page) || utf8.RuneCountInString(msg) > 400 {
 				t.Fatal(i, string(raw))
