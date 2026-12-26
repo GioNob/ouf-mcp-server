@@ -393,7 +393,7 @@ type TableWorkState struct {
 	RejectedMeanings []string           `json:"rejectedMeanings,omitempty"`
 	ClassLookup      string             `json:"classLookup,omitempty"`
 	// Of the row only: TableDraft.ConfirmedKey, kept by a later class search.
-	ConfirmedKey        []string          `json:"confirmedKey,omitempty"`
+	ConfirmedKey        []string          `json:"confirmedKey,omitzero"`
 	SearchCatalog       string            `json:"searchCatalog,omitempty"`
 	UnverifiableTerms   []string          `json:"unverifiableTerms,omitempty"`
 	SearchedIntents     []string          `json:"searchedIntents,omitempty"`

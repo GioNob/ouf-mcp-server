@@ -28,7 +28,7 @@ func (s *Store) SaveCSVKey(ctx context.Context, scope analysis.Scope, sum string
 	if err != nil {
 		return err
 	}
-	if len(d.ConfirmedKey) == 0 || head.Phase != "DRAFT" || head.Start.CSV == nil || head.Revision != d.Revision || head.Start.CSV.ModelID != d.Start.CSV.ModelID || head.AdoptionPending {
+	if d.ConfirmedKey == nil || head.Phase != "DRAFT" || head.Start.CSV == nil || head.Revision != d.Revision || head.Start.CSV.ModelID != d.Start.CSV.ModelID || head.AdoptionPending {
 		return analysis.ErrConflict
 	}
 	if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=jsonb_set(row_work,'{confirmedKey}',$2::jsonb) where analysis_id=$1`, d.AnalysisID, d.ConfirmedKey); err != nil {

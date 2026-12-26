@@ -542,7 +542,9 @@ type CSVSummary struct {
 	Linked  bool
 	RetryAt time.Time
 	Passing bool // The page was not read because a service did not answer.
-	Outcome *CSVOutcome
+	// Numbered tells that the list has no code and OUF numbers its rows.
+	Numbered bool
+	Outcome  *CSVOutcome
 }
 
 func (c Coordinator) CSVPublishedSummary(ctx context.Context, i orchestration.Identity, practice, source, publication, canonical string) CSVSummary {
@@ -567,7 +569,7 @@ func linkLost(ctx context.Context, cause string) {
 // csvSummary reads the known fields of the owner and ignores the others: a new
 // field of Onboarding must not hide the number and the link.
 func (c Coordinator) csvSummary(ctx context.Context, i orchestration.Identity, s BatchStart, r CSVRevision) CSVSummary {
-	out := CSVSummary{Outcome: r.Outcome.withHeader(s.CSV.snapshot().Projection.Header)}
+	out := CSVSummary{Outcome: r.Outcome.withHeader(s.CSV.snapshot().Projection.Header), Numbered: r.numbered()}
 	lost := func(cause string) CSVSummary {
 		linkLost(ctx, cause)
 		return out
@@ -823,7 +825,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 			return zero, ErrCSVKeySearch
 		}
-		if d.RowClass.Pipeline.planPending(items) {
+		if d.RowClass.Pipeline.planPending(items) && !d.replacesKeySearch(items, cmd) {
 			return zero, ErrConflict
 		}
 		arrived = *cmd
@@ -946,12 +948,19 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if cmd == nil || cmd.ExpectedRevision != d.Revision || d.Phase != "DRAFT" || d.AdoptionPending || d.Reason != "" {
 				return zero, ErrConflict
 			}
+			if err = cmd.numbersFault(); err != nil {
+				return zero, err
+			}
 			if err = c.keepConfirmedKey(ctx, scope, sum, &d, *cmd); err != nil {
+				return zero, err
+			}
+			if err = c.numberRows(ctx, scope, sum, &d, items, cmd.Reading, prev); err != nil {
 				return zero, err
 			}
 			// Freeze the local key confirmed on this revision. Intent keeps
 			// the submitted command for replay.
 			resolved := *cmd
+			resolved.ExpectedRevision = d.Revision
 			if cmd.Action == manifest.CSVProposeLocal {
 				var changed bool
 				if resolved.Reading, changed = cmd.Reading.withLocalKeys(s.CSV, items); !changed {
@@ -1017,6 +1026,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					}
 				} else if errors.As(e, &same) {
 					key = &CSVKeyPropertyError{Cause: e, Repeated: same.columns}
+					key.searchOptions(d, items, prev)
+					return zero, key
+				} else if resolved.Reading.RowNumbers && errors.Is(e, ErrRecordPropertyRequired) {
+					key = &CSVKeyPropertyError{Cause: e}
 					key.searchOptions(d, items, prev)
 					return zero, key
 				} else if e != nil && j.Stage != "CHANGE" {
@@ -1154,6 +1167,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				if !changed {
 					return zero, ErrLocalKeyInvalid
 				}
+			}
+			if err = cmd.numbersFault(); err != nil {
+				return zero, err
 			}
 			if !liveCSV(s.CSV) {
 				if err = c.keepConfirmedKey(ctx, scope, sum, &d, *cmd); err != nil {

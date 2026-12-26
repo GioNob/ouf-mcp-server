@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
 const CSVOtherWords = "CSV_OTHER_WORDS"
@@ -50,6 +51,9 @@ func (e Engine) otherWords(d analysis.TableDraft, plan Object) Object {
 	words := reformulationOption(tool, args, CSVOtherWords, msg)
 	plan["reasonCode"] = CSVOtherWords
 	plan["userMessage"] = "Solo se non hai altre parole, passa alla scheda. Chiarisci che cosa rappresenta una riga. La chiave è il codice assegnato dalla fonte, anche se a volte vuoto o ripetuto: mai unire colonne per far entrare ogni riga."
+	if manifest.CSVRowNumberEnabled() {
+		plan["userMessage"] = plan["userMessage"].(string) + " Se nessuna è un codice, usa rowNumbers."
+	}
 	msg = "Non ho ancora trovato proposte per " + csvColumnNames(names, 3) + ". Riprovo con altre parole, poi preparo la scheda. Non devi fare nulla."
 	if refusedColumns(columns) != "" {
 		cause := refusedColumns(d.RefusedColumns) // A narrow page lists fewer columns.

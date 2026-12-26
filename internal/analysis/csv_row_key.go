@@ -52,6 +52,9 @@ type CSVKeyQuestion struct {
 	Rows, Missing, Distinct, OtherDistinct int64
 	Repeated                               bool
 	Other                                  string
+	// NoCode asks whether the list has a code at all. Other is the column
+	// nearest to one, and empty when none tells two rows apart.
+	NoCode bool
 }
 
 // KeyConfirmation is a replay key for the person's choice, never an approval.
@@ -69,6 +72,21 @@ func (r CSVReading) wholeKey() []string {
 	}
 	return nil
 }
+
+// confirmedAs is the answer that a plan can confirm: its key, or the empty one
+// of a list without a code. Nil has nothing to confirm.
+func (r CSVReading) confirmedAs() []string {
+	if r.RowNumbers {
+		return noCode()
+	}
+	if key := r.wholeKey(); len(key) > 0 {
+		return key
+	}
+	return nil
+}
+
+// sameAnswer never takes a missing answer for a list without a code.
+func sameAnswer(a, b []string) bool { return (a == nil) == (b == nil) && slices.Equal(a, b) }
 
 func (s csvSource) keyQuestion(items []TableReviewItem, reading CSVReading) *CSVRowKey {
 	key := reading.wholeKey()
@@ -119,8 +137,8 @@ type csvKeyStore interface {
 // keepConfirmedKey saves the answer as soon as it arrives. The plan can still
 // stop for another reason, and its correction is a different command.
 func (c Coordinator) keepConfirmedKey(ctx context.Context, scope Scope, sum string, d *TableDraft, cmd CSVCommand) error {
-	key := cmd.Reading.wholeKey()
-	if len(key) == 0 || cmd.CommandKey != cmd.KeyConfirmation(key) || slices.Equal(d.ConfirmedKey, key) {
+	key := cmd.Reading.confirmedAs()
+	if key == nil || cmd.CommandKey != cmd.KeyConfirmation(key) || sameAnswer(d.ConfirmedKey, key) {
 		return nil
 	}
 	store, ok := c.Store.(csvKeyStore)
@@ -134,6 +152,12 @@ func (c Coordinator) keepConfirmedKey(ctx context.Context, scope Scope, sum stri
 // confirmKey asks about a key that the profile does not prove. The question
 // comes back only when the proposed columns change.
 func (d TableDraft) confirmKey(items []TableReviewItem, reading CSVReading, prev *CSVRevision) *CSVKeyPropertyError {
+	if reading.RowNumbers {
+		if sameAnswer(d.ConfirmedKey, noCode()) || d.Terms != nil && d.Terms.Command.Reading.RowNumbers || prev != nil && prev.Reading != nil && prev.Reading.RowNumbers {
+			return nil
+		}
+		return &CSVKeyPropertyError{Cause: ErrCSVRowKey, RowKey: d.Start.CSV.snapshot().codeQuestion(items)}
+	}
 	key := reading.wholeKey()
 	if slices.Equal(d.ConfirmedKey, key) || d.Terms != nil && slices.Equal(d.Terms.Command.Reading.wholeKey(), key) || prev != nil && prev.Reading != nil && slices.Equal(prev.Reading.wholeKey(), key) {
 		return nil

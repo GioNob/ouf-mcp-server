@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -82,6 +83,9 @@ func (e Engine) csvKeyReturn(id string, p analysis.CSVPin, r analysis.CSVRevisio
 		}
 		parts = append(parts, need("Per ogni gruppo, quale colonna è il codice che la fonte assegna, diverso per ogni riga?"))
 	}
+	if len(k.Keys) == 1 && manifest.CSVRowNumberEnabled() {
+		parts = append(parts, extra(csvCanNumber))
+	}
 	if len(k.Keys) > 0 {
 		parts = append(parts, extra("Le righe con il codice mancante o ripetuto restano in quarantena."))
 	}
@@ -109,6 +113,7 @@ func (e Engine) csvKeyReturn(id string, p analysis.CSVPin, r analysis.CSVRevisio
 		cmd := analysis.CSVCommand{AnalysisID: id, ExpectedRevision: offer.Revision}
 		add(cmd.KeyConfirmation([]string{better}), offer.Other, "Se la persona sceglie "+csvColumnNames([]string{better}, 1)+", presenta la proposta con questa chiave.",
 			"Se la persona sceglie "+csvColumnNames([]string{better}, 1)+", aggiungi il csvPlan precedente cambiando solo la chiave.")
+		options = withRowNumbers(options, id, offer.Revision, code)
 	} else if len(k.Keys) > 1 {
 		add("", offer.Other, "Se la persona sceglie le altre colonne per tutti i gruppi, presenta la proposta con queste chiavi.",
 			"Se la persona sceglie le altre colonne, aggiungi il csvPlan precedente cambiando solo la chiave dei gruppi indicati.")

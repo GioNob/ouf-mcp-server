@@ -121,6 +121,7 @@ type CSVPracticeState struct {
 	Stop         string // Why the practice does not go on, as a code.
 	Recheck      bool   // The card waits for a check of its terms.
 	Outcome      *CSVOutcome
+	Numbered     bool // From the plan of this person, not from the owner.
 }
 
 // ReadCSVPracticeState reads the owner's reply before the chat projection,

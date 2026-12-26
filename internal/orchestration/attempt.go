@@ -84,6 +84,10 @@ func localRefusal(code string) error {
 			}
 		}
 	}
+	// A list without a code has no key to describe the row by itself.
+	if manifest.CSVRowNumberEnabled() && code == ErrRecordPropertyRequired.Error() {
+		return ErrRecordPropertyRequired
+	}
 	return nil
 }
 
@@ -816,7 +820,9 @@ func CSVRejection(op RowOperation, status int, code string) error {
 				"DECIMAL_CONSTRAINT", "CODELIST_CODES", "CODELIST_PERIOD", "SEM_TERM_NOT_IN_RELEASE", "ROW_SIZE",
 				// ROW_INVALID is not here: the owner sends it when it has no
 				// reason to name, so it follows the refusals without a reason.
-				"CODELIST_REVERIFY_REQUIRED", "CSV_READER_LIMIT":
+				"CODELIST_REVERIFY_REQUIRED", "CSV_READER_LIMIT",
+				// A list without a code: which groups and columns may have none.
+				"CSV_ROW_NUMBER_MIXED", "CSV_ROW_NUMBER_USAGE":
 				return ErrCSVShape
 			}
 		}

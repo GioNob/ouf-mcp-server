@@ -200,7 +200,7 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 			wait = apiDone("CSV_VISIBLE", publishedBrief+" Non ho ancora il riepilogo di internet. Per averlo, chiedimi più tardi di rileggere la pratica.", "SUCCEEDED")
 			v := state.Visibility
 			v.OpenData, v.OpenDataOff, v.VisibilityURL = nil, false, state.Link
-			AddCSVSummary(wait, practice, analysis.CSVSummary{CSVVisibility: v, Outcome: state.Outcome})
+			AddCSVSummary(wait, practice, analysis.CSVSummary{CSVVisibility: v, Outcome: state.Outcome, Numbered: state.Numbered})
 		}
 		if e.summaryBudget() {
 			if poll := e.ownerPoll("TRANSIENT_OWNER_WAIT", "source.onboarding.read", input, obs, []string{"REVOKED", "SUPERSEDED", "WITHDRAWN"}); poll["action"] == "POLL" {
@@ -222,7 +222,7 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 		done := apiDone("CSV_VISIBLE", "Il caricamento è concluso e i dati sono pubblicati.", "SUCCEEDED")
 		v := state.Visibility
 		v.Link = state.Link
-		AddCSVSummary(done, practice, analysis.CSVSummary{CSVVisibility: v, Outcome: state.Outcome})
+		AddCSVSummary(done, practice, analysis.CSVSummary{CSVVisibility: v, Outcome: state.Outcome, Numbered: state.Numbered})
 		return done
 	case state.Stop == analysis.CSVAllRowsQuarantined:
 		return csvAllHeld(practice, state.Link)
@@ -438,6 +438,9 @@ func csvFit(msg, end string, s analysis.CSVSummary) string {
 // Reserve space for the whole URL and the current count before adding detail.
 func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 	msg, _ := next["userMessage"].(string)
+	if s.Numbered {
+		msg += csvNumbered
+	}
 	msg += csvPublicColumns(s.PublicColumns)
 	next["userMessage"] = msg
 	msg = strings.Replace(msg, csvLinksAdvice, "", 1)
@@ -472,6 +475,12 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 	if s.OpenDataOff && next["action"] == "DONE" && publishedDataLink(practice, s.Link) &&
 		runes(msg+openDataOff+csvOutcomeMessage(s.Outcome, 0)+publishedDataSentence+s.Link) <= csvMessageMax {
 		next["userMessage"] = msg + openDataOff
+	}
+	if s.Numbered && publishedDataLink(practice, s.Link) {
+		// The rows and the page come before who numbers them.
+		if msg, _ := next["userMessage"].(string); runes(msg+csvOutcomeMessage(s.Outcome, 0)+publishedDataSentence+s.Link) > csvMessageMax {
+			next["userMessage"] = strings.Replace(msg, csvNumbered, "", 1)
+		}
 	}
 	AddCSVOutcome(next, s.Outcome, s.Link)
 	AddPublishedDataLink(next, practice, s.Link)

@@ -63,6 +63,10 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 		tool.Description = meaningReviewGuidance
 		schema.Properties["decisions"].MaxItems = new(analysis.OtherWordsWidth)
 	}
+	if c.ToolName == "source.analysis.decide" && manifest.CSVRowNumberEnabled() {
+		manifest.AllowRowNumbers(schema.Properties["csvPlan"])
+		tool.Description += " " + manifest.CSVRowNumberGuidance
+	}
 	if len(c.OutputSchema) > 0 {
 		var output jsonschema.Schema
 		if err := json.Unmarshal(c.OutputSchema, &output); err != nil {

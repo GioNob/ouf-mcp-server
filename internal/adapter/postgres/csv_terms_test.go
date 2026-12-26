@@ -36,6 +36,18 @@ func TestCSVTermsPostgresClassSearch(t *testing.T) {
 	if saved, _, _, e := s.CSVSnapshot(ctx, scope, id, sum); e != nil || saved.Revision != d.Revision || !slices.Equal(saved.ConfirmedKey, d.ConfirmedKey) {
 		t.Fatal(saved.ConfirmedKey, e)
 	}
+	// "There is no code" is an answer too, and a missing one is not.
+	d.ConfirmedKey = nil
+	if err = s.SaveCSVKey(ctx, scope, sum, d); err == nil {
+		t.Fatal("no answer was saved as one")
+	}
+	d.ConfirmedKey = []string{}
+	if err = s.SaveCSVKey(ctx, scope, sum, d); err != nil {
+		t.Fatal(err)
+	}
+	if saved, _, _, e := s.CSVSnapshot(ctx, scope, id, sum); e != nil || saved.ConfirmedKey == nil || len(saved.ConfirmedKey) != 0 {
+		t.Fatal(saved.ConfirmedKey, e)
+	}
 	j := analysis.CSVTerms{Stage: "CHANGE", Reason: "CSV_TERMS_REJECTED", RowClass: "urn:old", Started: time.Now().UTC(), Serial: 1, Command: analysis.CSVCommand{CommandKey: uuid.NewString(), ExpectedRevision: d.Revision}}
 	if err = s.SaveCSVTerms(ctx, scope, sum, d, j); err != nil {
 		t.Fatal(err)
@@ -73,6 +85,9 @@ func TestCSVTermsPostgresClassSearch(t *testing.T) {
 	head, e := s.ReadTableDraft(ctx, scope, id, "", sum, -1, 0, 0)
 	if e != nil || head.Phase != "CLASS_CHOICE" || head.Terms == nil || head.Terms.Serial != j.Serial {
 		t.Fatal("checkpoint", head.Phase, e)
+	}
+	if head.ConfirmedKey == nil || len(head.ConfirmedKey) != 0 {
+		t.Fatal("the new class search lost the answer", head.ConfirmedKey)
 	}
 	if !slices.Equal(head.ConfirmedKey, d.ConfirmedKey) {
 		t.Fatal("the class search lost the confirmed key", head.ConfirmedKey)

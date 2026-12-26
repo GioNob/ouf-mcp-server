@@ -21,7 +21,7 @@ func (e Engine) meaningPlan(d analysis.TableDraft, args Object) Object {
 		}
 		delete(args, "csvPlan")
 	}
-	opt := csvPlanTemplate(args, code, "Chiarisci solo che cosa rappresenta una riga e come distinguerla dalle altre. "+CSVKeyRule)
+	opt := csvPlanTemplate(args, code, "Chiarisci solo che cosa rappresenta una riga e come distinguerla dalle altre. "+csvKeyRule())
 	if len(d.OtherWordsColumns) > 0 {
 		return e.otherWords(d, opt)
 	}

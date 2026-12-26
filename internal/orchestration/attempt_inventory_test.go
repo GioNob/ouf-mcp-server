@@ -127,10 +127,16 @@ var reviewedConsumers = map[string]string{
 	"analysis.TableDraft.rowKeyError": `CSVKeyPropertyError*2 CSVRevision Observed*2 TableDraft`,
 	// Only saved profile counts and the chosen key. No owner call or retry.
 	"analysis.csvSource.keyQuestion": `Observed*3`,
-	"analysis.TableDraft.confirmKey": `CSVKeyPropertyError*2 CSVRevision TableDraft`,
+	"analysis.TableDraft.confirmKey": `CSVKeyPropertyError*3 CSVRevision TableDraft`,
 	// The person's answer on the draft. No decision, clock or owner call.
 	"analysis.Coordinator.keepConfirmedKey": `TableDraft`,
 	"postgres.Store.SaveCSVKey":             `TableDraft readTableHead`,
+	// A list without a code: the saved answer and the counts of the file. csv_row_number_test.go.
+	"analysis.csvSource.codeQuestion":       `Observed*2`,
+	"analysis.CSVRevision.numbered":         `CSVRevision`,
+	"analysis.Coordinator.numberRows":       `CSVRevision TableDraft`,
+	"analysis.TableDraft.replacesKeySearch": `TableDraft`,
+	"analysis.Coordinator.dropKeySearch":    `TableDraft`,
 	"analysis.csvSource.rowKeyFault":        `Observed*2`,
 	"analysis.CSVKeyPropertyError.otherKey": `CSVKeyPropertyError CSVRevision Observed*2 SafeError TableDraft`,
 	"nextstep.Engine.csvRowKey":             `CSVKeyPropertyError`,
@@ -608,7 +614,7 @@ var reviewedConsumers = map[string]string{
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
 	"analysis.proposalVersion": `CSVRevision TableDraft`,
 	// The optional open data card no longer schedules a model verification retry.
-	"analysis.Coordinator.CSVStep": `Action*8 BatchStart BuildCSV CSVKeyPropertyError*9 CSVRevision*7 CSVSnapshot*2 Code DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*10 Observation*5 OwnerObservation*5 Result*4 SaveCSV*9 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.Coordinator.CSVStep": `Action*8 BatchStart BuildCSV CSVKeyPropertyError*10 CSVRevision*7 CSVSnapshot*2 Code DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*10 Observation*5 OwnerObservation*5 Result*4 SaveCSV*9 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	// The question of the owner about the keys is saved on a refused revision. It adds no dispatch or clock.
 	"analysis.CSVRevision.keyReturned": `CSVRevision Observed*2`,
 	"analysis.CSVRevision.KeyAnswer":   `CSVRevision`,

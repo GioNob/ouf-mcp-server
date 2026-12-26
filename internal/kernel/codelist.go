@@ -550,6 +550,8 @@ var chatRuleCodes = map[string]struct{}{
 	"CSV_REVOKED":                                 {},
 	"CSV_ROW_CLASS_REASON_INVALID":                {},
 	"CSV_ROW_CLASS_SEARCH_REPEATED":               {},
+	"CSV_ROW_NUMBER_MIXED":                        {},
+	"CSV_ROW_NUMBER_USAGE":                        {},
 	"CSV_SUPERSEDED":                              {},
 	"CSV_SUPERSEDED_STOPPED":                      {},
 	"CSV_TERMS_EXPIRED":                           {},
