@@ -7,17 +7,19 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
 
-const meaningPreparation = "Sto preparando le proposte di significato per le colonne."
+const rowExclusion = " Nella pagina protetta, prima di approvare, puoi escludere le righe che non sono dati, per esempio un totale."
+
+const meaningPreparation = "Sto preparando le proposte di significato per le colonne." + rowExclusion
 
 const csvKeySearching = "Cerco un significato adatto per la chiave scelta. Poi proseguo da solo con il piano ricevuto: non serve ripresentarlo."
 
 func (e Engine) meaningPlan(d analysis.TableDraft, args Object) Object {
 	const code = "CSV_PLAN_REQUIRED"
-	msg := "Preparo la scheda con le alternative per ogni colonna."
+	msg := "Preparo la scheda con le alternative per ogni colonna." + rowExclusion
 	if d.CSVPlan != nil {
 		args["csvPlan"] = d.PlanOffer(*d.CSVPlan)
 		if e.Valid != nil && e.Valid("source.analysis.decide", args) {
-			return draftDecision(code, "Rivedo le colonne indicate e preparo la nuova scheda.", []Object{alternative("source.analysis.decide", args, code, "Riprendi la proposta aggiornata.")})
+			return draftDecision(code, "Rivedo le colonne indicate e preparo la nuova scheda."+rowExclusion, []Object{alternative("source.analysis.decide", args, code, "Riprendi la proposta aggiornata.")})
 		}
 		delete(args, "csvPlan")
 	}
@@ -26,7 +28,7 @@ func (e Engine) meaningPlan(d analysis.TableDraft, args Object) Object {
 		return e.otherWords(d, opt)
 	}
 	if cause := refusedColumns(d.RefusedColumns); cause != "" {
-		msg = cause + " Preparo la scheda: lì decidi tu che cosa farne."
+		msg = fitMessage(messageMax, extra(cause), need("Preparo la scheda: lì decidi tu che cosa farne."+rowExclusion))
 	}
 	return draftDecision(code, msg, e.draftClassSearch(d, []Object{opt}, code))
 }
@@ -53,7 +55,7 @@ func meaningMessage(r analysis.CSVRevision, station string, next Object) string 
 			}
 			return "La scheda è pronta. Conferma o escludi ogni colonna. Restano riservate: scegli «Rendi pubblica» prima dell’approvazione per quelle da vedere alla fine. Poi premi «Approva il caricamento»."
 		}
-		return "Sto preparando la scheda."
+		return "Sto preparando la scheda." + rowExclusion
 	case "PROPOSE":
 		if r.State == "CHANGES_REQUESTED" {
 			return "Rivedo le colonne indicate e preparo la nuova scheda."

@@ -126,6 +126,12 @@ func (s Service) SavedObservation(ctx context.Context, id Identity, capability, 
 
 var observationCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,79}$`)
 
+const DiscoveryFrameWait = "SEM_DISCOVERY_FRAME_NOT_DRAINED"
+
+func DiscoveryMaintenance(status int, code string) bool {
+	return code == DiscoveryFrameWait && (status == 400 || status == 409 || status == 422)
+}
+
 func ObserveOwner(response GatewayResponse, callErr error, now time.Time) OwnerObservation {
 	o := OwnerObservation{At: now, Status: response.Status, Code: "SUCCEEDED", Reason: "OWNER_OBSERVATION"}
 	header := response.RetryAfter
@@ -152,7 +158,7 @@ func ObserveOwner(response GatewayResponse, callErr error, now time.Time) OwnerO
 	case errors.As(callErr, &timeout) && timeout.Timeout():
 		o.Code, o.Reason = "OWNER_NETWORK_INTERRUPTED", "OWNER_TIMEOUT"
 		floor = now.Add(time.Duration(PollIntervalSeconds) * time.Second)
-	case o.Status == 429 || o.Status == 503 || o.Status == 408:
+	case o.Status == 429 || o.Status == 503 || o.Status == 408 || DiscoveryMaintenance(o.Status, o.Code):
 		o.Reason = "TRANSIENT_OWNER_WAIT"
 		floor = now.Add(time.Duration(PollIntervalSeconds) * time.Second)
 	case callErr != nil:

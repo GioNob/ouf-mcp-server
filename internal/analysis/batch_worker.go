@@ -73,6 +73,7 @@ func (j BatchWork) Route() string {
 }
 
 type BatchWorkColumn struct {
+	FrameRestarts             int
 	Ordinal, RetryAttempts    int
 	Intent, RequestID         string
 	RetryStarted, OwnerEnd    time.Time
@@ -85,6 +86,7 @@ type BatchWorkColumn struct {
 }
 
 type BatchWorkResult struct {
+	RestartDiscovery                   bool
 	Ordinal                            int
 	Stage, State                       string
 	Due, OwnerEnd, RetryStarted        time.Time
@@ -320,6 +322,9 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 		if job.Profile.UnitRef != "" {
 			discovery = append(discovery, job.Profile.UnitRef)
 		}
+		if col.FrameRestarts > 0 {
+			discovery = append(discovery, col.FrameRestarts)
+		}
 		ownerKey := "batch:" + Digest(discovery)
 		if job.Stage == BatchReformulate {
 			if !CanonicalUUID(col.EffectKey) {
@@ -422,6 +427,23 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 		result = batchCandidateResult(col, r.Body, r.Observation.At)
 	} else {
 		result = batchDiscoveryResult(col, job.Route(), r)
+		if result.RestartDiscovery {
+			wait := maintenanceDecision(r.Observation)
+			var results []BatchWorkResult
+			var pause *orchestration.Decision
+			var err error
+			if mandated {
+				results, pause, err = w.mandateFailure(ctx, job, wait, nil)
+			} else {
+				results, pause, err = w.delay(job, wait, nil, false)
+			}
+			if err == nil && len(results) == 1 && results[0].State == "PENDING" {
+				next := &results[0]
+				next.Stage, next.RestartDiscovery, next.CheckMandate = BatchRequest, true, mandated
+				next.Outcome.RequestID, next.OwnerEnd, next.CompletedCount = "", time.Time{}, nil
+			}
+			return results, pause, err
+		}
 		result.CheckMandate = mandated && result.CheckMandate
 		if mandated && job.Stage == BatchRequest {
 			if binding == "" {
@@ -634,8 +656,13 @@ func batchPublishedSplit(job BatchWork, results []BatchWorkResult, now time.Time
 }
 
 func batchPending(col BatchWorkColumn, stage string, due time.Time) BatchWorkResult {
-	return BatchWorkResult{Ordinal: col.Ordinal, Stage: stage, State: "PENDING", Due: due,
+	result := BatchWorkResult{Ordinal: col.Ordinal, Stage: stage, State: "PENDING", Due: due,
 		OwnerEnd: col.OwnerEnd, CompletedCount: col.CompletedCount, Outcome: Outcome{State: "PENDING", RequestID: col.RequestID}}
+	// A successful create or poll does not replenish the maintenance budget.
+	if col.FrameRestarts > 0 && stage == BatchStatus {
+		result.RetryStarted, result.RetryAttempts = col.RetryStarted, col.RetryAttempts
+	}
+	return result
 }
 
 func batchBlocked(col BatchWorkColumn, code string) BatchWorkResult {
@@ -771,16 +798,28 @@ func maxTime(a, b time.Time) time.Time {
 	return b
 }
 
+func maintenanceDecision(obs orchestration.OwnerObservation) orchestration.Decision {
+	obs.Code = orchestration.DiscoveryFrameWait
+	return ownerDecision(orchestration.Schedule, obs, nil, obs.At)
+}
+
 func batchDiscoveryResult(col BatchWorkColumn, stage string, r orchestration.Result) BatchWorkResult {
 	var receipt struct {
-		RequestID, State, RecoveryState string
-		BudgetDeadline                  *time.Time
+		RequestID, State, RecoveryState, ErrorCode string
+		BudgetDeadline                             *time.Time
 	}
 	if !ValidEvidenceJSON(r.Body) || json.Unmarshal(r.Body, &receipt) != nil || !CanonicalUUID(receipt.RequestID) ||
 		(col.RequestID != "" && col.RequestID != receipt.RequestID) {
 		return batchBlocked(col, InvalidOwner)
 	}
 	col.RequestID = receipt.RequestID
+	// Only a matching terminal receipt authorizes a new owner key. A failed
+	// read, cancellation or exhausted budget never does.
+	if receipt.State == "FAILED" && receipt.ErrorCode == orchestration.DiscoveryFrameWait &&
+		(receipt.RecoveryState == "" || receipt.RecoveryState == "ACTIVE" || receipt.RecoveryState == "BLOCKED") &&
+		r.Observation.Status >= 200 && r.Observation.Status < 300 && r.Observation.Reason != orchestration.InvalidWindow {
+		return BatchWorkResult{Ordinal: col.Ordinal, RestartDiscovery: true}
+	}
 	if col.OwnerEnd.IsZero() {
 		col.OwnerEnd = r.Observation.At.Add(batchBudget)
 	}

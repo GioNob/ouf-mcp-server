@@ -151,7 +151,7 @@ func (p *CSVPipeline) receiveColumns(ordinals []int, results []columnResult, err
 // Rereading an admission still held by our own ledger is not a new failure.
 func (p *CSVPipeline) columnFailures(now time.Time, errs []error) bool {
 	var due time.Time
-	failed, refused := false, false
+	failed, refused, maintenance := false, false, false
 	served := 0
 	for _, err := range errs {
 		if err == nil {
@@ -168,6 +168,7 @@ func (p *CSVPipeline) columnFailures(now time.Time, errs []error) bool {
 			p.Retry.Stop = TableErrorCode(err)
 			return true
 		}
+		maintenance = maintenance || d.Code() == orchestration.DiscoveryFrameWait
 		p.Retry.ServiceWait = p.Retry.ServiceWait || serviceFault(d)
 		due = maxTime(due, d.Due())
 		refused = refused || d.CSVWait() == orchestration.CSVFailure
@@ -185,6 +186,13 @@ func (p *CSVPipeline) columnFailures(now time.Time, errs []error) bool {
 			delay = batchBackoff(p.Retry.Attempts)
 		}
 		p.Retry.Due = maxTime(due, now.Add(delay))
+		if maintenance {
+			// A successful preflight must not extend a discovery outage.
+			gate := retryBudget(func() time.Time { return p.Retry.Due }, p.Retry.Attempts, p.Retry.Started)
+			if gate.Action() == orchestration.Stop {
+				p.Retry.Stop = gate.Code()
+			}
+		}
 	}
 	return failed
 }

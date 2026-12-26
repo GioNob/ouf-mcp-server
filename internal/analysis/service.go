@@ -547,7 +547,7 @@ func (c Coordinator) Step(ctx context.Context, i orchestration.Identity, id, tas
 		}
 	}
 	transient := r.Observation.Reason == "OWNER_TIMEOUT" || (r.Problem != nil &&
-		(r.Problem.Status == 429 || r.Problem.Status == 503 || r.Problem.Status == 408 || transientPolicyDenial(r.Problem, bundleVersion)))
+		(r.Problem.Status == 429 || r.Problem.Status == 503 || r.Problem.Status == 408 || orchestration.DiscoveryMaintenance(r.Problem.Status, r.Problem.Code) || transientPolicyDenial(r.Problem, bundleVersion)))
 	// The admission ledger refused before anything was sent, or a read lost its record.
 	fault, uncertain := orchestration.StoreFault(callErr)
 	fault = fault && (cap.OperationClass == "READ" || r.AttemptID == uuid.Nil && !uncertain)

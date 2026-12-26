@@ -157,6 +157,23 @@ func TestCSVMirrorReplayResumesStatus(t *testing.T) {
 	if j.Mirror.Stage != BatchStatus || j.Mirror.RequestID != requestID || len(bridge.calls) != 1 {
 		t.Fatal(j.Mirror, len(bridge.calls))
 	}
+	t.Run("FrameMaintenance", func(t *testing.T) {
+		copy := reloadTerms(t, j)
+		previous := bridge.reply
+		defer func() { bridge.reply = previous; bridge.calls = bridge.calls[:1] }()
+		bridge.reply = liveResponse(csvObject{"requestId": requestID, "state": "FAILED", "errorCode": orchestration.DiscoveryFrameWait, "retryAfterSeconds": 90})
+		start := time.Now()
+		err := copy.discoverCatalogRelation(ctx, w, i, sum, d)
+		decision := mandateDecision(err)
+		if decision.Action() != orchestration.Wait || decision.Due().Before(start.Add(90*time.Second)) || copy.Mirror.Stage != BatchRequest || copy.Mirror.RequestID != "" {
+			t.Fatal(err, decision, copy.Mirror)
+		}
+		copy = reloadTerms(t, copy)
+		bridge.reply = liveResponse(csvObject{"requestId": uuid.NewString(), "state": "RUNNING"})
+		if err := copy.discoverCatalogRelation(ctx, w, i, sum, d); err != nil || copy.Mirror.Stage != BatchStatus || copy.Mirror.RequestID == requestID || len(bridge.calls) != 3 || string(bridge.calls[0].Arguments) == string(bridge.calls[2].Arguments) {
+			t.Fatal(err, copy.Mirror, len(bridge.calls))
+		}
+	})
 	if err := j.discoverCatalogRelation(ctx, w, i, sum, d); err != nil || j.Mirror.Gap != 2 || len(bridge.calls) != 2 || bridge.calls[1].CapabilityID != "ouf.semantic.discovery.status" {
 		t.Fatal(err, j.Mirror)
 	}

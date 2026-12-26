@@ -171,6 +171,12 @@ func (c Coordinator) csvTermsStep(ctx context.Context, i orchestration.Identity,
 		j.Serial++
 		return j.progress(d), store.SaveCSVTerms(checkpoint, IdentityScope(i), sum, d, j)
 	}
+	if j.Stage == "HELD" && j.Reason == orchestration.DiscoveryFrameWait && j.StoppedAt == "DISCOVERY" && j.Mirror != nil {
+		// Keep the receipt and the same finite budget. Only the next
+		// owner observation can establish that a new request is safe.
+		j.Stage, j.StoppedAt, j.Reason = j.StoppedAt, "", ""
+		return c.csvTermsFailure(checkpoint, i, sum, d, j, attemptFailure(maintenanceDecision(orchestration.OwnerObservation{At: time.Now(), Due: j.Due}), nil))
+	}
 	if j.Stage == "HELD" && j.Reason == unnamedCode {
 		// A previous version stopped here on a fault that nobody had named.
 		j.transitionTerms(reconcileTerms)

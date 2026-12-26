@@ -291,6 +291,7 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		look = lookPause(col.State.ReplyLooks + 1)
 	}
 	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, LookBackoff: look, Clock: func() time.Time { return observed }, Err: callErr, Result: orchestration.Result{Observation: obs, Problem: response.Problem, Body: response.Body}})
+	var discovery BatchWorkResult
 	switch decision.Action() {
 	case orchestration.Wait:
 		kind := decision.CSVWait()
@@ -310,6 +311,16 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		}
 		return tableRetry(job, decision, observed), nil
 	case orchestration.Accept, orchestration.Proceed:
+		if col.State.Stage == BatchStatus || col.State.Stage == BatchRequest {
+			state := &job.Columns[0].State
+			discovery = batchDiscoveryResult(BatchWorkColumn{Ordinal: col.Ordinal, RequestID: state.RequestID, OwnerEnd: state.OwnerEnd}, state.Stage, orchestration.Result{Body: response.Body, Observation: obs})
+			if discovery.RestartDiscovery {
+				state.FrameRestarts++
+				state.Stage, state.RequestID, state.RequestHash, state.DiscoveryBinding = BatchRequest, "", "", ""
+				state.CompletedCount, state.OwnerEnd = nil, time.Time{}
+				return tableRetry(job, maintenanceDecision(obs), observed), nil
+			}
+		}
 		// A mandate preflight alone does not complete the column's work.
 		// Reset every member of a successful published-search batch.
 		for i := range job.Columns {
@@ -461,8 +472,7 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		col.State.OwnerEnd = time.Time{}
 		return []TableWorkResult{{Ordinal: col.Ordinal, State: col.State, Due: maxTime(observed, obs.Due)}}, nil
 	default:
-		parsed := batchDiscoveryResult(BatchWorkColumn{Ordinal: col.Ordinal, RequestID: col.State.RequestID, OwnerEnd: col.State.OwnerEnd}, col.State.Stage,
-			orchestration.Result{Body: response.Body, Observation: obs})
+		parsed := discovery
 		if parsed.Outcome.State == "BLOCKED" {
 			return tableBlocked(job, parsed.Outcome.Reason), nil
 		}
@@ -481,8 +491,18 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	}
 }
 
+// DiscoveryWorkRef also binds the dispatch proof. Preserve existing keys until
+// the owner confirms the old request has ended.
+func (s TableWorkState) DiscoveryWorkRef(id, class string, ordinal int) string {
+	parts := []any{"table.v1", id, class, ordinal, s.Reformulations}
+	if s.FrameRestarts > 0 {
+		parts = append(parts, s.FrameRestarts)
+	}
+	return Digest(parts)
+}
+
 func csvRemote(job TableWork, col TableWorkItem, languages []string, intent string) json.RawMessage {
-	key := "batch:" + Digest([]any{"table.v1", job.Start.ID, job.ClassRef, col.Ordinal, col.State.Reformulations})
+	key := "batch:" + col.State.DiscoveryWorkRef(job.Start.ID, job.ClassRef, col.Ordinal)
 	payload := map[string]any{"intent": intent, "requestedArtifactType": "PROPERTY", "preferredLanguages": languages,
 		"idempotencyKey": key, "rowClass": job.ClassRef}
 	if col.Metadata.Discovery.Description != "" {

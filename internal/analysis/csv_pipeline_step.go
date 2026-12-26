@@ -19,7 +19,7 @@ func (r *CSVMeaningRetry) pause(decision orchestration.Decision) {
 		delay = batchBackoff(r.Attempts)
 	}
 	limit, deadline := MaxRetryAttempts, r.Deadline
-	if r.ServiceWait {
+	if r.ServiceWait && decision.Code() != orchestration.DiscoveryFrameWait {
 		limit, deadline = 0, time.Time{}
 	}
 	next := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: orchestration.Result{Decision: decision}, Backoff: delay, Number: r.Attempts, Limit: limit, Deadline: deadline})
@@ -31,7 +31,7 @@ func (r *CSVMeaningRetry) pause(decision orchestration.Decision) {
 
 // Waiting tells whether a service of ours, and not the catalog, holds the search.
 func (r CSVMeaningRetry) Waiting() bool {
-	return r.Stop == unnamedCode || r.Stop == "" && r.ServiceWait && r.Attempts > 0
+	return r.Stop == orchestration.DiscoveryFrameWait || r.Stop == unnamedCode || r.Stop == "" && r.ServiceWait && r.Attempts > 0
 }
 
 // ownCheckPause separates two attempts after a check of our own has failed.
@@ -46,7 +46,7 @@ func (r CSVMeaningRetry) OwnCheck() bool {
 
 // Stopped excludes a stop on an unnamed fault: the next read opens it again.
 func (r CSVMeaningRetry) Stopped() bool {
-	return r.Stop != "" && r.Stop != unnamedCode
+	return r.Stop != "" && r.Stop != unnamedCode && r.Stop != orchestration.DiscoveryFrameWait
 }
 
 // serviceFault tells our own unavailable service from an answer of an owner.
@@ -58,6 +58,13 @@ func serviceFault(d orchestration.Decision) bool {
 // had named, and gives a new day to a search that a service of ours held up.
 // Every other cause stays closed.
 func (r *CSVMeaningRetry) reopen(now time.Time, s BatchStart) {
+	if r.Stop == orchestration.DiscoveryFrameWait {
+		r.Stop = ""
+		if gate := attemptBudget(func() time.Time { return now }, r.Attempts, r.Deadline); gate.Action() == orchestration.Stop {
+			r.Stop = gate.Code()
+		}
+		return
+	}
 	end := time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
 	if r.OwnCheck() && !now.Before(r.Due.Add(ownCheckPause)) && now.Before(end) || r.Stop == unnamedCode || r.Stop == "" && r.ServiceWait && !now.Before(r.Deadline) && now.Before(end) {
 		*r = CSVMeaningRetry{Started: now, Deadline: minTime(now.Add(batchBudget), end), ServiceWait: true}

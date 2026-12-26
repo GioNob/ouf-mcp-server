@@ -19,6 +19,7 @@ type csvCatalogMirror struct {
 	Gap, OptionsStart int
 	Stage, RequestID  string
 	FailedRequests    orchestration.CSVLinkFailures `json:",omitempty"`
+	FrameRestarts     int                           `json:",omitempty"`
 	CompletedCount    *int
 	OwnerEnd          time.Time
 }
@@ -102,6 +103,10 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 		j.completeRelation(key, candidates)
 		return nil
 	}
+	requestKey := key
+	if m.FrameRestarts > 0 {
+		requestKey = csvCommandKey([]any{key, m.FrameRestarts})
+	}
 	from := f.Root
 	if len(gap.Path) > 1 {
 		from = gap.Path[len(gap.Path)-2].Class
@@ -117,14 +122,14 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 		tool = "semantic.discovery.request"
 		ctx = m.FailedRequests.Context(ctx)
 		args = csvObject{"intent": intent, "rowClass": from,
-			"requestedArtifactType": "RELATIONSHIP", "preferredLanguages": []string{"it"}, "idempotencyKey": "csv-link:" + key}
+			"requestedArtifactType": "RELATIONSHIP", "preferredLanguages": []string{"it"}, "idempotencyKey": "csv-link:" + requestKey}
 	} else if m.Stage == BatchCandidates {
 		args["includeState"] = true
 	}
 	if len(onCall) > 0 {
 		onCall[0]()
 	}
-	result, err := w.executeTableReview(ctx, i, sum, &d.Start, tool, args, csvMirrorRequestKey(f, m, key), ErrUnavailable, false)
+	result, err := w.executeTableReview(ctx, i, sum, &d.Start, tool, args, csvMirrorRequestKey(f, m, requestKey), ErrUnavailable, false)
 	if m.Stage == BatchRequest {
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.CSVSearch, Result: result, Err: passing(result, err)})
 		// Different properties can share one path. A successful admission
@@ -162,6 +167,14 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 		return nil
 	}
 	parsed := batchDiscoveryResult(col, m.Stage, result)
+	if parsed.RestartDiscovery {
+		m.FrameRestarts++
+		if attemptBudget(w.now, m.FrameRestarts, j.progress(d).Deadline(d.Start)).Action() == orchestration.Stop {
+			return orchestration.ErrAttemptBudget
+		}
+		m.Stage, m.RequestID, m.CompletedCount, m.OwnerEnd = BatchRequest, "", nil, time.Time{}
+		return attemptFailure(maintenanceDecision(result.Observation), nil)
+	}
 	if parsed.Outcome.State == "BLOCKED" {
 		return ErrConflict
 	}

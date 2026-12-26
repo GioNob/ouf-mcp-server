@@ -1701,6 +1701,12 @@ func testInteractivePreflight(t *testing.T, ctx context.Context, i orchestration
 	}
 	cap, _ := analysis.Find(snapshot, "semantic.discovery.assess")
 	registerTableAssess(server, cap, snapshot, &service)
+	t.Run("assessment-path", func(t *testing.T) {
+		prior := service.Admission
+		defer func() { service.Admission = prior }()
+		service.Admission = &preflightStore{csvStore: store}
+		checkAssessmentPathCorrection(t, ctx, server, store.draft.AnalysisID)
+	})
 	adopt, _ := analysis.Find(snapshot, "semantic.discovery.adopt")
 	var schema jsonschema.Schema
 	if err = json.Unmarshal(adopt.InputSchema, &schema); err != nil {

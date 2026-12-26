@@ -161,26 +161,45 @@ func (t TableTransform) csvIdentity() bool {
 	return t.ID == textReader && t.Version == 1 && json.Unmarshal(t.Args, &args) == nil && args != nil && len(args) == 0
 }
 
-func (in TableAssessInput) Valid() bool {
-	if ValidateID(in.AnalysisID) != nil || in.ExpectedRevision < 1 || in.Target.Ordinal < 0 || in.Target.Ordinal >= 1024 {
-		return false
+func (in TableAssessInput) Valid() bool { return in.InvalidField() == "" }
+
+func (in TableAssessInput) InvalidField() string {
+	if ValidateID(in.AnalysisID) != nil {
+		return "analysisId"
+	}
+	if in.ExpectedRevision < 1 {
+		return "expectedRevision"
+	}
+	if in.Target.Ordinal < 0 || in.Target.Ordinal >= 1024 {
+		return "target.ordinal"
 	}
 	if in.Target.TargetRef != "" {
-		return ValidateID(in.Target.TargetRef) == nil && in.Candidate == (TableCandidateRef{}) &&
+		if ValidateID(in.Target.TargetRef) == nil && in.Candidate == (TableCandidateRef{}) &&
 			in.Target.SubjectRef == "" && in.Target.Path == nil && in.Target.Transform.ID == "" &&
-			in.Target.Transform.Version == 0 && in.Target.Transform.Args == nil
+			in.Target.Transform.Version == 0 && in.Target.Transform.Args == nil {
+			return ""
+		}
+		return "target.targetRef"
 	}
-	if !ValidTableReference(in.Target.SubjectRef) || len(in.Target.Path) < 1 || len(in.Target.Path) > 8 ||
-		!ValidTableReference(in.Target.Transform.ID) || in.Target.Transform.Version < 1 || len(in.Target.Transform.Args) > 4096 ||
+	if !ValidTableReference(in.Target.SubjectRef) {
+		return "target.subjectRef"
+	}
+	if len(in.Target.Path) < 1 || len(in.Target.Path) > 8 {
+		return "target.path"
+	}
+	if !ValidTableReference(in.Target.Transform.ID) || in.Target.Transform.Version < 1 || len(in.Target.Transform.Args) > 4096 ||
 		len(in.Target.Transform.Args) == 0 || in.Target.Transform.Args[0] != '{' || !ValidEvidenceJSON(in.Target.Transform.Args) {
-		return false
+		return "target.transform"
 	}
 	if slices.ContainsFunc(in.Target.Path, func(p string) bool { return !ValidTableReference(p) }) {
-		return false
+		return "target.path"
 	}
 	c := in.Candidate
-	return ValidTableReference(c.TermRef) && c.RequestID == "" && c.CandidateID == "" ||
-		c.TermRef == "" && CanonicalUUID(c.RequestID) && CanonicalUUID(c.CandidateID)
+	if ValidTableReference(c.TermRef) && c.RequestID == "" && c.CandidateID == "" ||
+		c.TermRef == "" && CanonicalUUID(c.RequestID) && CanonicalUUID(c.CandidateID) {
+		return ""
+	}
+	return "candidate"
 }
 
 // RecoveryInput identifies a stored assessment target at this revision.

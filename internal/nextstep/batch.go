@@ -82,6 +82,9 @@ func IsBatchStatusPoll(reason string) bool {
 
 func (e Engine) BatchStatusNext(id, reason string, createdAt time.Time, observationDue ...time.Time) Object {
 	const read = "source.analysis.read"
+	if reason == orchestration.DiscoveryFrameWait {
+		reason = AnalysisRunning
+	}
 	args := Object{"analysisId": id}
 	switch reason {
 	case "ANALYSIS_CONTINUE", analysis.ErrBatchOfferInProgress.Error():
@@ -306,6 +309,9 @@ func (e Engine) BatchNext(tool string, input, obs Object, failed bool) Object {
 		// Batch reads bypass evaluate. Keep the same signed read and retry
 		// count here too. Never construct a replay of a failed command.
 		code, _ := get(obs, nil, "reasonCode|code|Code").(string)
+		if tool == analysis.TableAssess && code == analysis.ErrInvalid.Error() {
+			return AssessmentCorrection("target.path")
+		}
 		if class, _, _ := ClassifyFailure(code); tool == "source.analysis.read" && class == FailureRetry && e.Valid != nil && e.Valid(tool, input) {
 			if e.RetryDeadline.IsZero() {
 				e.RetryDeadline = e.clock().Add(24 * time.Hour)

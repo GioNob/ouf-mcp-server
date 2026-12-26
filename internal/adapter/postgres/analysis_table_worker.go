@@ -7,6 +7,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -32,11 +33,12 @@ func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Ti
  from ouf_mcp.analysis_table_draft d
  join ouf_mcp.profile_analysis p using(analysis_id)
  join ouf_mcp.analysis_batch_mandate m using(analysis_id)
- where d.phase in ('ROW_CLASSES','DISCOVERY') and d.due_at<=$1
+ where ((d.phase in ('ROW_CLASSES','DISCOVERY') and d.due_at<=$1)
+   or (d.phase='BLOCKED' and d.reason_code=$2 and m.state='ACTIVE'))
  and d.reason_code<>'CSV_CHECK_CATALOG'
  and (d.lease_until is null or d.lease_until<=$1) and m.state<>'PENDING'
  and not exists(select from ouf_mcp.analysis_table_draft live where live.lease_until>$1 and live.phase<>'DRAFT')
- order by d.due_at,d.analysis_id limit 1 for update of d skip locked`, now).Scan(
+ order by d.due_at,d.analysis_id limit 1 for update of d skip locked`, now, orchestration.DiscoveryFrameWait).Scan(
 		&id, &job.Scope.Service, &job.Scope.Principal, &job.Scope.Tenant, &job.Revision, &job.Phase, &job.CatalogHash, &job.ClassRef, &rowWork, &job.BeforePlan)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return job, nil
@@ -47,6 +49,18 @@ func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Ti
 	job.Start, err = readBatchStart(ctx, tx, job.Scope, id, checksum)
 	if err != nil {
 		return job, err
+	}
+	if job.Phase == "BLOCKED" {
+		// Older workers cleared the draft clock, but kept each pending
+		// column's clock, work and budget. Requeue once under the same lock.
+		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set
+ phase=case when exists(select from ouf_mcp.analysis_table_item where analysis_id=$1 and due_at is not null)
+ then 'DISCOVERY' else 'ROW_CLASSES' end, reason_code='', revision=revision+1, due_at=$2
+ where analysis_id=$1 and phase='BLOCKED' and reason_code=$3`, id, now.Add(time.Duration(orchestration.PollIntervalSeconds)*time.Second), orchestration.DiscoveryFrameWait)
+		if err != nil {
+			return analysis.TableWork{}, err
+		}
+		return analysis.TableWork{}, tx.Commit(ctx)
 	}
 	switch job.Phase {
 	case "ROW_CLASSES":
@@ -334,7 +348,7 @@ func tableDispatchEvidence(ctx context.Context, tx pgx.Tx, q analysis.BatchEvide
 			if q.TableDiscoveryVersion == 1 {
 				proof.WorkRef = analysis.Digest([]string{q.AnalysisID, "semantic.discovery.request", proof.DiscoveryArgumentsHash})
 			} else {
-				proof.WorkRef = analysis.Digest([]any{"table.v1", q.AnalysisID, classRef, ordinal, state.Reformulations})
+				proof.WorkRef = state.DiscoveryWorkRef(q.AnalysisID, classRef, ordinal)
 			}
 		}
 		count++

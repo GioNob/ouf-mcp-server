@@ -120,6 +120,14 @@ func fitAssessment(body nextstep.Object, fits func() bool) {
 	body["assessment"] = nextstep.Object{"verdict": c.Verdict, "omittedSchemes": n, "notice": omissionNotice(n)}
 }
 
+// Only fixed field names and instructions may reach the chat. Never include
+// the supplied references, transform arguments or values from the profile.
+func assessmentInputError(in analysis.TableAssessInput, field string) *mcp.CallToolResult {
+	result := batchReadFailure(in.AnalysisID, analysis.ErrInvalid)
+	result.Meta[batchNextMeta] = nextstep.AssessmentCorrection(field)
+	return result
+}
+
 func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
 	var schema jsonschema.Schema
 	if err := json.Unmarshal(cap.InputSchema, &schema); err != nil {
@@ -131,8 +139,11 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 			if !ok || i.ActorType != "HUMAN" || i.Delegation == "" {
 				return actorOrDelegationDenial(i, ok), nil, nil
 			}
-			if !in.Valid() || !validJCSInput(req.Params.Arguments) {
-				return batchReadFailure(in.AnalysisID, analysis.ErrInvalid), nil, nil
+			if field := in.InvalidField(); field != "" {
+				return assessmentInputError(in, field), nil, nil
+			}
+			if !validJCSInput(req.Params.Arguments) {
+				return assessmentInputError(in, "i campi della richiesta"), nil, nil
 			}
 			access, ok := service.Admission.(analysis.Store)
 			store, bound := service.Admission.(analysis.TableAssessmentStore)
@@ -148,13 +159,23 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 				return s.startFailure(ctx, in.AnalysisID, err), nil, nil
 			}
 			if start.CSV != nil && in.Target.TargetRef == "" && !start.CSV.Pin.TransformValid(in) {
-				return batchReadFailure(in.AnalysisID, analysis.ErrInvalid), nil, nil
+				return assessmentInputError(in, "target.transform"), nil, nil
 			}
 			scope := analysis.IdentityScope(i.Identity)
 			requested := in
 			draft, col, option, err := store.ReadTableAssessmentTarget(ctx, scope, s.manifestChecksum, &in)
+			if errors.Is(err, analysis.ErrInvalid) {
+				field := "target.ordinal"
+				if draft.RowClass.ClassRef != "" && in.Target.SubjectRef != draft.RowClass.ClassRef {
+					field = "target.subjectRef"
+				}
+				return assessmentInputError(in, field), nil, nil
+			}
 			if err != nil {
 				return s.tableMCPError(ctx, in.AnalysisID, err), nil, nil
+			}
+			if draft.Start.CSV != nil && requested.Target.TargetRef == "" && requested.Target.Path[len(requested.Target.Path)-1] != option.TermRef {
+				return assessmentInputError(in, "target.path"), nil, nil
 			}
 			var assessed analysis.TableCandidate
 			if err = analysis.VerifyTableMandate(ctx, draft.Start); err == nil {

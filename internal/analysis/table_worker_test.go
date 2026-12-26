@@ -39,7 +39,7 @@ func (g *tableWorkerFixtureGateway) Read(context.Context, BatchMandateKey) (Batc
 }
 func (g *tableWorkerFixtureGateway) Dispatch(_ context.Context, in BatchMandateDispatch, _ int64) (orchestration.GatewayResponse, string, error) {
 	g.requests++
-	if in.Operation != TableRowClasses {
+	if in.Operation != TableRowClasses && in.Operation != "semantic.discovery.status" {
 		panic(in.Operation)
 	}
 	return g.response, "", nil
@@ -70,6 +70,26 @@ func TestTableWorkerHoursLongOutageAndRevocation(t *testing.T) {
 	job := TableWork{Start: BatchStart{ID: id, Mandate: m}, CatalogHash: catalog, Lease: now.Add(BatchLease),
 		Columns: []TableWorkItem{{Ordinal: -1, State: TableWorkState{Stage: TableRowClasses}}}}
 	worker := BatchWorker{Manifest: snapshot, Mandates: g, Now: func() time.Time { return now }}
+	t.Run("FrameMaintenance", func(t *testing.T) {
+		const request = "f61504c7-839c-4654-82dc-d25ad6323324"
+		gateway := &tableWorkerFixtureGateway{view: signed, response: orchestration.GatewayResponse{Status: 200, RetryAfter: "90", Body: []byte(`{"requestId":"` + request + `","state":"FAILED","recoveryState":"BLOCKED","errorCode":"SEM_DISCOVERY_FRAME_NOT_DRAINED"}`)}}
+		w, work := worker, job
+		w.Mandates = gateway
+		work.Columns = []TableWorkItem{{State: TableWorkState{Stage: BatchStatus, RequestID: request, Intent: "test", Reformulations: 1, Started: first, Attempts: 3}}}
+		before := string(csvRemote(work, work.Columns[0], nil, "test"))
+		results, err := w.tableWork(t.Context(), store, work, BatchLimits{})
+		if err != nil || len(results) != 1 {
+			t.Fatal(err, results)
+		}
+		r := results[0]
+		if r.BlockCode != "" || r.State.Stage != BatchRequest || r.State.RequestID != "" || r.Due.Before(now.Add(90*time.Second)) || r.State.Reformulations != 1 || r.State.Attempts != 4 || r.State.Intent != "test" {
+			t.Fatal(r)
+		}
+		work.Columns[0].State = r.State
+		if string(csvRemote(work, work.Columns[0], nil, "test")) == before {
+			t.Fatal("reused closed request")
+		}
+	})
 	for range 7 {
 		job.Lease = now.Add(BatchLease)
 		result, err := worker.tableWork(t.Context(), store, job, BatchLimits{})

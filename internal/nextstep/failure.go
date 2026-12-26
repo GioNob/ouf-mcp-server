@@ -61,6 +61,7 @@ var failureTable = map[string]failureEntry{
 	CSVGenerationChanged:                       {class: FailureRetry},
 	CSVGenerationNotVisible:                    {class: FailureRetry},
 	"TRANSIENT_OWNER_WAIT":                     {class: FailureRetry},
+	orchestration.DiscoveryFrameWait:           {class: FailureRetry},
 	"RATE_LIMITED":                             {class: FailureRetry},
 	"TOOL_EXECUTION_FAILED":                    {class: FailureRetry},
 	"WAIT_CAPACITY_REACHED":                    {class: FailureRetry},
@@ -160,6 +161,15 @@ func ArgumentProblems(message string) Object {
 	}
 	add("invalid", invalid)
 	return out
+}
+
+// AssessmentCorrection never quotes values from the request or the profile.
+func AssessmentCorrection(field string) Object {
+	msg := "Controlla " + field + ". Ripeti la richiesta copiando i riferimenti dalla proposta più recente, senza modificarli."
+	if field == "target.path" {
+		msg = "Il percorso in target.path non corrisponde alla proposta. Ripeti la richiesta copiando i riferimenti del percorso senza aggiungere @ e la revisione. Per una proposta pubblicata, indica la revisione in candidate.termRef."
+	}
+	return Block(analysis.ErrInvalid.Error(), analysis.TableAssess, msg)
 }
 
 // Correction asks the agent to correct its own request to tool. It names the

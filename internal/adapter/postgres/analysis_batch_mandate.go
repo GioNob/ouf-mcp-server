@@ -279,7 +279,7 @@ func (s *Store) BatchMandateEvidence(ctx context.Context, q analysis.BatchEviden
 func batchDispatchEvidence(ctx context.Context, tx pgx.Tx, q analysis.BatchEvidenceRequest, proof analysis.BatchEvidence, now time.Time) (analysis.BatchEvidence, error) {
 	stage := analysis.BatchStageForOperation(q.Operation)
 	rows, err := tx.Query(ctx, `select b.ordinal,c.header,b.intent,b.due_at,
-		coalesce(c.request_id::text,''),coalesce(b.discovery_arguments_hash::text,''),coalesce(b.discovery_binding,'')
+		coalesce(c.request_id::text,''),coalesce(b.discovery_arguments_hash::text,''),coalesce(b.discovery_binding,''),coalesce((b.metadata->>'frameRestarts')::int,0)
 		from ouf_mcp.analysis_batch_column b join ouf_mcp.analysis_column c using(analysis_id,ordinal)
 		where b.analysis_id=$1 and b.fence=$2 and b.dispatch_fence=$2 and b.transport_fence=$2
 		and b.work_stage=$3 and b.state='RUNNING' and b.choice_key is null
@@ -294,7 +294,8 @@ func batchDispatchEvidence(ctx context.Context, tx pgx.Tx, q analysis.BatchEvide
 		var ordinal int
 		var header, intent, requestID, createHash, binding string
 		var lease time.Time
-		if err = rows.Scan(&ordinal, &header, &intent, &lease, &requestID, &createHash, &binding); err != nil {
+		var restarts int
+		if err = rows.Scan(&ordinal, &header, &intent, &lease, &requestID, &createHash, &binding, &restarts); err != nil {
 			return analysis.BatchEvidence{}, err
 		}
 		if intent == "" || intent != analysis.ColumnIntent(header) {
@@ -306,6 +307,9 @@ func batchDispatchEvidence(ctx context.Context, tx pgx.Tx, q analysis.BatchEvide
 			continue
 		}
 		proof.WorkRef = analysis.BatchDiscoveryWorkRef(q.AnalysisID, ordinal)
+		if restarts > 0 {
+			proof.WorkRef = analysis.Digest([]any{proof.WorkRef, restarts})
+		}
 		if stage == analysis.BatchRequest {
 			if createHash != q.ArgumentsHash {
 				return analysis.BatchEvidence{}, nil

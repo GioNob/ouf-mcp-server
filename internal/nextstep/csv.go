@@ -22,7 +22,7 @@ var csvMessages = map[string]string{
 	analysis.CSVRefused:          "Rileggo la bozza per correggere la proposta.",
 	analysis.CSVExecutionBlocked: "Il caricamento è bloccato. Chiedi al responsabile della fonte di verificare la pratica nella THS.",
 	"VERIFYING":                  "È in corso la verifica del significato delle righe e delle colonne.",
-	"PASS":                       "La verifica è riuscita. Preparo la scheda per la decisione nella THS.",
+	"PASS":                       "La verifica è riuscita. Preparo la scheda." + rowExclusion,
 	"IN_REVIEW":                  "Apri la scheda nella THS per confermare, chiedere modifiche o rifiutare. La chat attende la decisione.",
 	"CHANGES_REQUESTED":          "Hai chiesto una modifica. Rileggo la tua segnalazione e le scelte collegate.",
 	"BLOCKED":                    "Rileggo la bozza per aggiornare la proposta.",
@@ -346,7 +346,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	case r.State == "PASS" || r.State == "IN_REVIEW" && r.ChallengeRenewable:
 		station = "THS"
 		if r.State == "IN_REVIEW" {
-			msg = "La scheda è scaduta. Preparo una nuova scheda per la decisione nella THS."
+			msg = "La scheda è scaduta. Preparo una nuova scheda." + rowExclusion
 		}
 		next = e.CSVReview(id, p, r.OwnerVersion, r.Releases)
 	case r.State == "IN_REVIEW":

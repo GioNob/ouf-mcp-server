@@ -221,7 +221,7 @@ func TestCSVRefusedProposalIsExplained(t *testing.T) {
 	}
 	s.Asked = 2
 	next = read()
-	if msg := next["userMessage"].(string); next["reasonCode"] != "CSV_PLAN_REQUIRED" || msg != cause+" Preparo la scheda: lì decidi tu che cosa farne." {
+	if msg := next["userMessage"].(string); next["reasonCode"] != "CSV_PLAN_REQUIRED" || msg != cause+" Preparo la scheda: lì decidi tu che cosa farne. Nella pagina protetta, prima di approvare, puoi escludere le righe che non sono dati, per esempio un totale." {
 		t.Fatal(next["reasonCode"], msg)
 	}
 	long := strings.Repeat("Proprietà ", 40)

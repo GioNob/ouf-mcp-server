@@ -414,6 +414,7 @@ type TableWorkState struct {
 	CompletedCount      *int              `json:"completedCount,omitempty"`
 	OwnerEnd            time.Time         `json:"ownerEnd,omitzero"`
 	Reformulations      int               `json:"reformulations"`
+	FrameRestarts       int               `json:"frameRestarts,omitempty"`
 	Intent              string            `json:"intent,omitempty"`
 	Sources             []TableWorkOption `json:"sources,omitempty"`
 	Options             []TableWorkOption `json:"options,omitempty"`

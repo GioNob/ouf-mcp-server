@@ -235,6 +235,16 @@ func DecideAttempt(e AttemptEvent) Decision {
 	if previous := e.Result.Decision; previous.Valid() {
 		e.Result.Observation = previous.Observation()
 	}
+	// Older admissions recorded maintenance as a permanent conflict.
+	if o := &e.Result.Observation; DiscoveryMaintenance(o.Status, o.Code) && o.Reason != InvalidWindow && e.Result.Decision.Diagnosis() != ErrAttemptBudget {
+		switch e.Operation {
+		case Mandate, ReadOwner, CSVSearch, ColumnSearch, Assess:
+			o.Reason = "TRANSIENT_OWNER_WAIT"
+			if e.Result.Decision.Action() == Stop {
+				e.Result.Decision = Decision{}
+			}
+		}
+	}
 	if e.Operation == CSVSearch || e.Operation == ColumnSearch {
 		column := e.Operation == ColumnSearch
 		// Pipeline reads and idempotent link discovery share the mandate
@@ -356,7 +366,7 @@ func DecideAttempt(e AttemptEvent) Decision {
 			o.Code = AttemptBudgetCode
 		}
 	}
-	d.pauseRoute = d.action == Wait && (o.Status == 429 || o.Status == 503)
+	d.pauseRoute = d.action == Wait && (o.Status == 429 || o.Status == 503 || DiscoveryMaintenance(o.Status, o.Code))
 	d.observation = o
 	return d
 }
@@ -669,6 +679,9 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		if o.Status == 403 && refusal == nil {
 			refusal = ErrAnalysisScope
 		}
+	}
+	if DiscoveryMaintenance(o.Status, o.Code) && o.Reason == "TRANSIENT_OWNER_WAIT" {
+		refusal = nil
 	}
 	if refusal == nil && errors.Is(err, ErrServiceCredential) {
 		refusal = ErrServiceCredential
