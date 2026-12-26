@@ -148,6 +148,9 @@ func init() {
 	registerOwnerProducer(Engine.CSVOpening, ownerProducerCase{target: "source.analysis.plan", run: func(e Engine) Object {
 		return e.CSVOpening(Object{"commandKey": "same-key"}, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return time.Unix(0, 0) }, SavedDue: time.Unix(1, 0).UTC()}))
 	}})
+	registerOwnerProducer(Engine.CSVRestart, ownerProducerCase{target: "source.analysis.plan", run: func(e Engine) Object {
+		return e.CSVRestart(Object{"commandKey": "old"}, analysis.CSVVersionRefusal{Code: analysis.CSVOpeningOver, Restart: "new"})
+	}})
 	registerOwnerProducer(Engine.BatchDecisionReadNext, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
 		return e.BatchDecisionReadNext("analysis", "ANALYSIS_CONTINUE")
 	}})

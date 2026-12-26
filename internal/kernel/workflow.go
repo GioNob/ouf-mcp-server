@@ -714,6 +714,9 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 				} else {
 					s.onceOpenData(ctx, practice, &summary.CSVVisibility)
 					nextstep.AddCSVSummary(next, practice, summary)
+					if rows && summary.VersionCounts != nil && summary.VersionCounts.HeldRows == nextstep.CSVHeldTold(obs) {
+						nextstep.CSVVersionSummary(next, summary.VersionCounts)
+					}
 				}
 				if summary.Linked && rows {
 					next = engine.CSVLinkCount(args, next)

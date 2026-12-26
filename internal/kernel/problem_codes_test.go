@@ -12,9 +12,32 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
+// With the switch off a code of the CSV versions stays as masked as before.
+func TestCSVVersionCodesNeedTheSwitch(t *testing.T) {
+	codes := []string{"CSV_AUTHORITY", "CSV_DRIFT", "CSV_BASE_CHANGED", "CSV_KEY_CHANGE", "CSV_ROLE", "CSV_PROFILE", "UDP_LOT_TOO_LARGE", "PUBLISHED_DATA_CHANGED", "BUDGET_EXHAUSTED", "CSV_OPENING_OVER", "CSV_OPENING_RESUMED"}
+	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting} {
+		t.Setenv(k, "true")
+	}
+	for _, on := range []string{"", "true"} {
+		t.Setenv(manifest.CSVVersionSetting, on)
+		for _, code := range codes {
+			want := code
+			if on == "" {
+				want = "OWNER_REQUEST_FAILED"
+			}
+			if got := chatProblemCode(code); got != want {
+				t.Errorf("switch %q: %s shown as %s", on, code, got)
+			}
+		}
+	}
+}
+
 // Inspect the consumers independently of the projection. A new comparison
 // must fail by name until the code has been reviewed for disclosure.
 func TestChatProblemCodes(t *testing.T) {
+	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVVersionSetting} {
+		t.Setenv(k, "true")
+	}
 	check := func(code string) {
 		if code != "" && chatProblemCode(code) != code {
 			t.Errorf("missing %s", code)

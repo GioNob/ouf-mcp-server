@@ -35,8 +35,15 @@ func csvAnswerKey(intent any) string {
 	return uuid.NewHash(sha256.New(), uuid.NameSpaceOID, []byte(Digest([]any{rowV2, intent})), 4).String()
 }
 
-func csvCreate(p Profile, tenant string) map[string]any {
-	return map[string]any{"assetId": p.AssetID, "contract": rowV2, "unitProfileRef": p.unitProfileRef(), "commandKey": csvCommandKey([]any{csvOpen, tenant, p.AssetID, p.unitProfileRef()})}
+func csvCreate(p Profile, tenant string, selected ...CSVDestination) map[string]any {
+	intent := []any{csvOpen, tenant, p.AssetID, p.unitProfileRef()}
+	args := map[string]any{"assetId": p.AssetID, "contract": rowV2, "unitProfileRef": p.unitProfileRef()}
+	if len(selected) == 1 {
+		args["destination"] = selected[0]
+		intent = append(intent, selected[0])
+	}
+	args["commandKey"] = csvCommandKey(intent)
+	return args
 }
 
 type CSVOpeningWait struct{ orchestration.Decision }
@@ -93,15 +100,18 @@ func (c Coordinator) openCSVCommand(ctx context.Context, in orchestration.Invoca
 		in.CSVCreateAttempt = n
 		in.CSVCreateBackoff = admissions.prepare(&in, n)
 		result, err := c.Service.Call(ctx, in)
+		if in.LookupOnly && errors.Is(err, orchestration.ErrAttemptNotFound) {
+			return result, err // Nothing more was sent.
+		}
 		obs := result.Observation
 		if n == 1 && !obs.At.IsZero() {
 			deadline = obs.At.Add(batchBudget)
 		}
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.OpenCSV, Clock: time.Now, Number: n - admissions.Free, LookBackoff: in.CSVLookBackoff, Limit: MaxRetryAttempts, Deadline: deadline, Timeout: in.Timeout, Result: result, Err: passing(result, err)})
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.OpenCSV, Reopening: in.LookupOnly, Clock: time.Now, Number: n - admissions.Free, LookBackoff: in.CSVLookBackoff, Limit: MaxRetryAttempts, Deadline: deadline, Timeout: in.Timeout, Result: result, Err: passing(result, err)})
 		switch d.Action() {
 		case orchestration.Wait:
 			return result, &CSVOpeningWait{d}
-		case orchestration.Retry:
+		case orchestration.Lookup, orchestration.Retry:
 			admissions.record(d.CSVWait() == orchestration.CSVLook)
 		case orchestration.Accept:
 			return result, nil
@@ -147,7 +157,7 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 		}
 	}
 	resource := orchestration.ResourceContext{TenantID: i.TenantID}
-	if id == csvRead || id == csvReview || op == orchestration.RowSource {
+	if id == csvRead && op != orchestration.RowDestinations || id == csvReview || op == orchestration.RowSource {
 		if len(pins) != 1 || pins[0].Tenant != i.TenantID || pins[0].SourceID == "" || !CanonicalUUID(pins[0].PracticeRef) {
 			return zero, ErrScope
 		}
@@ -186,12 +196,12 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 	}
 	invocation := orchestration.Invocation{
 		CodelistV2:                v2,
-		CodelistExchange:          manifest.CodelistEnabled() && (op != 0 || id == csvOpen),
+		CodelistExchange:          manifest.CodelistEnabled() && (op != 0 && op != orchestration.RowDestinations || id == csvOpen),
 		AuthorizationCapabilityID: authorization,
 		CSVProposalAttempt:        attempt, Resource: resource, Identity: i, CapabilityID: id, Owner: "onboarding", OperationClass: class, RowOperation: op, ServerCheck: op == orchestration.RowPin || op == orchestration.RowRead, GatewayBindingRef: binding, ManifestChecksum: checksum,
 		Arguments: raw, IdempotencyKey: key, CorrelationID: correlation, Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: timeout,
 		Maximum:       orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: maxBytes},
-		CheckDecision: steadyDecision(epoch),
+		CheckDecision: steadyDecision(epoch), LookupOnly: id == csvOpen && c.savedOpening,
 	}
 	var result orchestration.Result
 	if id == csvOpen {
@@ -295,17 +305,23 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 	return pin, nil
 }
 
-// openCSV asks for typed columns under the given contract, or for none.
-func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Profile, epoch, sum, contract string) (*CSVBinding, error) {
-	args := csvCreate(p, i.TenantID)
-	batch := BatchIDForVersion(IdentityScope(i), p, epoch, 1)
+// openingCommand is the whole create command. The same opening always builds
+// the same one, so its answer can be looked up in the ledger.
+func openingCommand(tenant, batch string, p Profile, contract string, selected ...CSVDestination) (csvObject, *CSVBinding, error) {
+	if len(selected) > 1 || len(selected) == 1 && (!manifest.CSVVersionEnabled() || !selected[0].valid()) {
+		return nil, nil, ErrProfile
+	}
+	args := csvCreate(p, tenant, selected...)
 	b := &CSVBinding{MeaningReview: MeaningReviewEnabled()}
+	if len(selected) == 1 {
+		b.Destination = &selected[0]
+	}
 	if manifest.ColumnMeaningEnabled() {
 		b.ColumnMeaningRule = columnRule
 	}
 	if contract != "" {
 		if !negotiateReaders() || csvReaders[contract] == nil {
-			return nil, ErrProfile
+			return nil, nil, ErrProfile
 		}
 		// The owner must answer in the version it was asked for.
 		b.Pin.TypedColumns = &readerPin{Contract: contract}
@@ -317,7 +333,32 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 		args["batchId"], args["analysisId"], args["expectedRevision"] = batch, b.ModelID, *b.ReaderRevision
 		args["commandKey"] = csvCommandKey([]any{csvOpen, contract, args["commandKey"], batch, b.ModelID, *b.ReaderRevision})
 	}
+	return args, b, nil
+}
+
+// openingOutcome tells the final answers that leave no practice to go on with.
+func openingOutcome(result orchestration.Result, err error, d CSVDestination) error {
+	if refusal := versionRefusal(result); refusal != nil {
+		return refusal
+	}
+	if (err == nil || result.Replay) && currentCSV(result, d) {
+		return ErrCSVCurrent
+	}
+	return nil
+}
+
+// openCSV asks for typed columns under the given contract, or for none.
+func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, batch string, p Profile, epoch, sum, contract string, selected ...CSVDestination) (*CSVBinding, error) {
+	args, b, err := openingCommand(i.TenantID, batch, p, contract, selected...)
+	if err != nil {
+		return nil, err
+	}
 	result, err := c.csvCall(ctx, i, sum, epoch, csvOpen, 0, args)
+	if b.Destination != nil {
+		if final := openingOutcome(result, err, *b.Destination); final != nil {
+			return nil, final
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -350,6 +391,9 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 		return nil, err
 	}
 	if !direct && result.ResultID != nil && result.ResultID.String() != pin.PracticeRef {
+		return nil, ErrConflict
+	}
+	if d := b.Destination; d != nil && (!csvSourceID(pin.SourceID) || d.Mode == "REPLACE" && (pin.SourceID != d.SourceID || pin.PracticeRef == d.BasePracticeRef) || !direct && result.ResultID == nil) {
 		return nil, ErrConflict
 	}
 	if direct && (pin.SourceID != draft.SourceID || pin.PracticeRef != draft.OnboardingVersionID || pin.ProfileHash != draft.ProfileHash) {

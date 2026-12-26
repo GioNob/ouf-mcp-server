@@ -462,7 +462,7 @@ func csvIntro(msg string, done bool, s analysis.CSVSummary) []piece {
 			after = append(after, says(rankLeast, csvLinksAdvice))
 		}
 	}
-	for _, advice := range [][2]string{{csvReloadAdvice, "Non ricaricare il file corretto."}, {csvAskLater, "Per il riepilogo di internet, chiedimi più tardi di rileggere la pratica."}} {
+	for _, advice := range [][2]string{{csvReloadAdvice, "Non ricaricare il file corretto."}, {csvAdviceUpdate, "Se lo ricarichi, scegli di aggiornarlo."}, {csvAskLater, "Per il riepilogo di internet, chiedimi più tardi di rileggere la pratica."}} {
 		if start, ok := strings.CutSuffix(msg, advice[0]); ok {
 			msg, after = start, append(after, says(rankDo, advice[0], advice[1]))
 		}

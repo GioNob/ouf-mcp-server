@@ -16,6 +16,9 @@ import (
 )
 
 type Coordinator struct {
+	CSVChoice                  string
+	savedOpening               bool // Read the ledger of the create, never send it.
+	CSVPage                    *CSVDestination
 	MaxColumnReformulations    *int
 	CommandKey                 string
 	Store                      Store

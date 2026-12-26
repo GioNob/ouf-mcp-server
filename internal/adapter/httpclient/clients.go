@@ -252,7 +252,8 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	}
 	csv := in.RowOperation != 0 && in.Owner == "onboarding" && in.Identity.ActorType == "HUMAN" && in.Identity.Delegation != "" && ((in.RowOperation == orchestration.RowPin || in.RowOperation == orchestration.RowSource) && in.CapabilityID == csvPinScope && in.OperationClass == "READ" ||
 		in.RowOperation == orchestration.RowPropose && in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" && in.OperationClass == "COMMAND" ||
-		(in.RowOperation == orchestration.RowRead || in.RowOperation == orchestration.RowReconcile) && in.CapabilityID == "ouf.managed-source.onboarding.read" && in.OperationClass == "READ")
+		(in.RowOperation == orchestration.RowRead || in.RowOperation == orchestration.RowReconcile || in.RowOperation == orchestration.RowDestinations && manifest.CSVVersionEnabled()) && in.CapabilityID == "ouf.managed-source.onboarding.read" && in.OperationClass == "READ")
+	versioned := orchestration.CSVVersionRequest(in.RowOperation, in.CapabilityID, in.Arguments)
 	maxEnvelope := 65536
 	// The historical gateway caps read and reconcile requests at 64 KiB.
 	// The private v2 exchange uses 2 MiB for both directions.
@@ -385,6 +386,11 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		const root = "/api/internal/v2/onboarding/row-model/"
 		endpoint.RawPath = ""
 		switch in.RowOperation {
+		case orchestration.RowDestinations:
+			if !versioned || string(in.Arguments) != "{}" || in.MaxResultBytes > 65536 || in.GatewayBindingRef != "capability://"+in.CapabilityID {
+				return orchestration.GatewayResponse{}, analysis.ErrInvalid
+			}
+			endpoint.Path, endpoint.RawQuery = root+"destinations", ""
 		case orchestration.RowPin, orchestration.RowSource:
 
 			var q struct {
@@ -534,7 +540,11 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	if e == nil {
 		defer res.Body.Close()
 		out.Status, out.RetryAfter, out.BackendRequestID = res.StatusCode, res.Header.Get("Retry-After"), res.Header.Get("X-Backend-Request-ID")
-		if (csv || in.CSVReceiptRead || in.RowOperation != 0 || in.CapabilityID == "ouf.managed-source.onboarding.read") && orchestration.ExchangeTransient(out.Status, nil) {
+		if versioned && out.Status >= 400 && out.Status < 500 && !orchestration.ExchangeTransient(out.Status, nil) {
+			out.Body, _ = io.ReadAll(io.LimitReader(res.Body, limit+1))
+			return orchestration.CSVVersionResponse(out), nil
+		}
+		if (versioned || csv || in.CSVReceiptRead || in.RowOperation != 0 || in.CapabilityID == "ouf.managed-source.onboarding.read") && orchestration.ExchangeTransient(out.Status, nil) {
 			if len(res.Header.Values("Retry-After")) != 1 {
 				out.RetryAfter = ""
 			}

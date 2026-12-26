@@ -14,8 +14,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func validBatchStorageID(scope analysis.Scope, profile analysis.Profile, epoch, id string) bool {
-	return id == analysis.BatchIDForVersion(scope, profile, epoch, 0) || id == analysis.BatchIDForVersion(scope, profile, epoch, 1)
+func (s *Store) validBatchStorageID(ctx context.Context, scope analysis.Scope, checksum string, p analysis.Profile, epoch, id string) bool {
+	if id == analysis.BatchIDForVersion(scope, p, epoch, 0) || id == analysis.BatchIDForVersion(scope, p, epoch, 1) {
+		return true
+	}
+	// A reopened file already has its start, which proves its own name.
+	start, err := s.ReadBatchStart(ctx, scope, id, checksum)
+	return err == nil && start.Reopened > 0 && id == analysis.ReopenedBatchID(analysis.BatchIDForVersion(scope, p, epoch, 1), start.Reopened)
 }
 
 func seedTableDraft(ctx context.Context, tx pgx.Tx, scope analysis.Scope, checksum string, start analysis.BatchStart) error {

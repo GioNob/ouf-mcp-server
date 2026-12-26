@@ -441,7 +441,7 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 				if count == "1" {
 					objects = "oggetto"
 				}
-				msg = csvReadable + count + " " + objects + heldReceipt(held) + csvReloadAdvice
+				msg = csvReadable + count + " " + objects + heldReceipt(held) + csvUpdateAdvice()
 			}
 			next = apiDone("READ_VERIFIED", msg, "SUCCEEDED")
 		}

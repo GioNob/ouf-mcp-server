@@ -584,7 +584,8 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			return Result{}, ErrUnauthorized
 		}
 		charged := in.CSVCreateAttempt - in.CSVLookSlots
-		if in.CSVCreateAttempt < 2 || charged < 1 || charged > 128 {
+		// Receipt slots include free looks. Only dispatch needs a charge budget.
+		if in.CSVCreateAttempt < 2 || charged < 1 || !in.LookupOnly && charged > 128 {
 			return Result{}, ErrUnauthorized
 		}
 		admissionKey = "csv-create-receipt:" + in.IdempotencyKey
@@ -698,7 +699,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if in.CodelistV2 && in.CodelistExchange && callErr == nil {
 		response = vocabularyAvailability(response)
 	}
-	if in.CodelistExchange {
+	if CSVVersionRequest(in.RowOperation, in.CapabilityID, in.Arguments) {
+		response = csvOpeningReceipt(in, CSVVersionResponse(response))
+	} else if in.CodelistExchange {
 		response = presentationRefusal(in, exchangeResponse(response))
 	} else if (manifest.CodelistEnabled() && (in.Owner == "semantic" || in.Owner == "onboarding") || in.CSVReceiptRead || in.RowOperation != 0 || in.CapabilityID == "ouf.managed-source.onboarding.read") && ExchangeTransient(response.Status, nil) {
 		// Keep the native wire protocol for UNIT, REVISION and Semantic.

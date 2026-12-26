@@ -90,6 +90,10 @@ func TestCSVSummaryOfAnyLength(t *testing.T) {
 			s.OpenData, s.Offered = d, r.IntN(2) == 0
 		}
 		reload, receipt := r.IntN(2) == 0, ""
+		advice, brief := csvReloadAdvice, "Non ricaricare il file corretto."
+		if r.IntN(2) == 0 {
+			advice, brief = csvAdviceUpdate, "Se lo ricarichi, scegli di aggiornarlo."
+		}
 		msg := fmt.Sprintf("Con le tue autorizzazioni puoi leggere %d oggetti.", number())
 		if reload && o.Held > 0 {
 			receipt = heldReceipt(o.Held)
@@ -101,7 +105,7 @@ func TestCSVSummaryOfAnyLength(t *testing.T) {
 			}
 		}
 		if reload {
-			msg += csvReloadAdvice
+			msg += advice
 		}
 		next := apiDone("READ_VERIFIED", msg, "SUCCEEDED")
 		AddCSVSummary(next, practice, s)
@@ -125,7 +129,7 @@ func TestCSVSummaryOfAnyLength(t *testing.T) {
 			list = append(list, wanted{"public", runes("Su internet: " + public + "."), strings.Contains(told, public)})
 		}
 		if reload {
-			list = append(list, wanted{"reload", runes("Non ricaricare il file corretto."), strings.Contains(told, "Non ricaricare il file corretto")})
+			list = append(list, wanted{"reload", runes(brief), strings.Contains(told, strings.TrimSpace(advice)) || strings.Contains(told, brief)})
 		}
 		if address == "" {
 			list = append(list, wanted{"later", 59, strings.Contains(told, "rileggere la pratica")})

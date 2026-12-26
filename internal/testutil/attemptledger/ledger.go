@@ -69,3 +69,6 @@ func (l *Ledger) Reconcile(_ context.Context, id uuid.UUID, _ orchestration.Cost
 func (l *Ledger) Attempt(id uuid.UUID) *orchestration.AdmissionDecision {
 	return &l.byID[id].AdmissionDecision
 }
+
+// Count exposes the number of durable attempts, including undispatched slots.
+func (l *Ledger) Count() int { return len(l.byID) }
