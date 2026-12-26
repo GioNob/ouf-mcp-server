@@ -38,6 +38,27 @@ func CSVQuestion(plan Object, q analysis.CSVQuestion) Object {
 	return draftDecision(q.State, msg, choices)
 }
 
+// CSVRestart opens the same file again under a new command. The earlier answer
+// is never carried over: the lists may have changed since then.
+func (e Engine) CSVRestart(plan Object, r analysis.CSVVersionRefusal) Object {
+	args := maps.Clone(plan)
+	delete(args, "csvChoice")
+	delete(args, "destination")
+	args["commandKey"] = r.Restart
+	if r.Code == "BUDGET_EXHAUSTED" {
+		return draftDecision(r.Code, "Il servizio non ha risposto in tempo. Il file è salvo: puoi riprovare quando vuoi, senza caricarlo di nuovo.",
+			[]Object{{"action": "WAIT_FOR_HUMAN", "tool": "source.analysis.plan", "arguments": args, "reasonCode": r.Code, "userMessage": "Riprova con lo stesso file"}})
+	}
+	next := e.ownerCall(r.Code, "source.analysis.plan", args, nil)
+	if next["action"] != "BLOCKED" {
+		next["userMessage"] = "È passato troppo tempo dalla domanda sull’elenco. Il file è salvo: lo riapro e ti richiedo la scelta."
+		if r.Code == analysis.CSVOpeningResumed {
+			next["userMessage"] = "Questo file aspetta già la scelta dell’elenco: riprendo da lì."
+		}
+	}
+	return next
+}
+
 func CSVVersionBlock(code string) Object {
 	msg := "Non posso procedere con questo elenco. Controlla il caricamento nella pagina protetta prima di riprovare."
 	switch code {
@@ -59,8 +80,6 @@ func CSVVersionBlock(code string) Object {
 		msg = "Nessuna riga può entrare. Controlla i motivi nella pagina protetta e correggi il file."
 	case "UDP_LOT_TOO_LARGE":
 		msg = "Il file supera il limite consentito. Verifica la dimensione con chi gestisce il servizio prima di riprovare."
-	case "BUDGET_EXHAUSTED":
-		msg = "Il servizio non è tornato disponibile in tempo. Chiedi assistenza per riprendere il caricamento."
 	}
 	return ManualBlock(code, msg, "OPERATOR")
 }

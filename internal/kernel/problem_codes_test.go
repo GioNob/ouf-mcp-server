@@ -14,7 +14,7 @@ import (
 
 // With the switch off a code of the CSV versions stays as masked as before.
 func TestCSVVersionCodesNeedTheSwitch(t *testing.T) {
-	codes := []string{"CSV_AUTHORITY", "CSV_DRIFT", "CSV_BASE_CHANGED", "CSV_KEY_CHANGE", "CSV_ROLE", "CSV_PROFILE", "UDP_LOT_TOO_LARGE", "PUBLISHED_DATA_CHANGED", "BUDGET_EXHAUSTED"}
+	codes := []string{"CSV_AUTHORITY", "CSV_DRIFT", "CSV_BASE_CHANGED", "CSV_KEY_CHANGE", "CSV_ROLE", "CSV_PROFILE", "UDP_LOT_TOO_LARGE", "PUBLISHED_DATA_CHANGED", "BUDGET_EXHAUSTED", "CSV_OPENING_OVER", "CSV_OPENING_RESUMED"}
 	for _, k := range []string{manifest.RowModelSetting, manifest.RowModelV2Setting} {
 		t.Setenv(k, "true")
 	}

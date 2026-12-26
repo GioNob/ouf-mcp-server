@@ -67,7 +67,7 @@ func (c Coordinator) BindFileReview(ctx context.Context, i orchestration.Identit
 	b, valid := DecodeBatchStartBinding(start.Mandate.StartBinding)
 	if !FileUnitBatchEnabled() || !start.Seeded || start.Row != nil || !unit.Valid() || unit.UnitRef != "table:0" ||
 		start.Profile.unitProfileRef() == nil || *start.Profile.unitProfileRef() != unit || start.ID != id ||
-		id != BatchIDForVersion(scope, start.Profile, start.OpeningEpoch(), start.TableDiscoveryVersion) ||
+		id != start.StartID(scope) ||
 		!CanonicalUUID(version) || version == uuid.Nil.String() || !ValidBatchHash(start.Epoch) ||
 		i.ActorType != "HUMAN" || i.Delegation == "" || !slices.Contains(i.Scopes, "ouf.managed-source.onboarding.review.prepare") ||
 		start.Authority != BatchAuthorityBinding(i) || !valid || b.UnitProfileRef == nil || *b.UnitProfileRef != unit ||

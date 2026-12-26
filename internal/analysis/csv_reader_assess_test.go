@@ -299,7 +299,7 @@ func readerOpenToProposal(t *testing.T, contract, profile string) {
 		return liveResponse(reply), nil
 	}
 	d.Start.Epoch = decisionEpoch(bridge.decision)
-	b, err := co.openCSV(ctx, i, d.Start.Profile, d.Start.Epoch, "sum", contract)
+	b, err := co.openCSV(ctx, i, BatchIDForVersion(IdentityScope(i), d.Start.Profile, d.Start.Epoch, 1), d.Start.Profile, d.Start.Epoch, "sum", contract)
 	if err != nil {
 		t.Fatal("opening", len(bridge.calls), err)
 	}

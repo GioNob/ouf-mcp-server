@@ -303,12 +303,11 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 }
 
 // openCSV asks for typed columns under the given contract, or for none.
-func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Profile, epoch, sum, contract string, selected ...CSVDestination) (*CSVBinding, error) {
+func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, batch string, p Profile, epoch, sum, contract string, selected ...CSVDestination) (*CSVBinding, error) {
 	if len(selected) > 1 || len(selected) == 1 && (!manifest.CSVVersionEnabled() || !selected[0].valid()) {
 		return nil, ErrProfile
 	}
 	args := csvCreate(p, i.TenantID, selected...)
-	batch := BatchIDForVersion(IdentityScope(i), p, epoch, 1)
 	b := &CSVBinding{MeaningReview: MeaningReviewEnabled()}
 	if len(selected) == 1 {
 		b.Destination = &selected[0]

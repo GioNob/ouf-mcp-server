@@ -13,6 +13,38 @@ func TestCSVVersionNextContract(t *testing.T) {
 	token := strings.Repeat("a", 64)
 	plan := nextstep.Object{"commandKey": uuid.NewString(), "mode": "BATCH_V1", "assetId": uuid.NewString(), "unitProfileRef": nextstep.Object{"profileId": uuid.NewString(), "unitRef": "table:0", "profileVersion": 1, "schemaHash": "sha256:" + token}, "tableDiscoveryVersion": 1}
 	contract := nextContract(t)
+	engine := nextstep.Engine{Valid: func(tool string, _ nextstep.Object) bool { return tool == "source.analysis.plan" }}
+	plan["csvChoice"], plan["destination"] = token, nextstep.Object{"mode": "NEW"}
+	for _, code := range []string{analysis.CSVOpeningOver, analysis.CSVOpeningResumed, "BUDGET_EXHAUSTED"} {
+		fresh := uuid.NewString()
+		next := engine.CSVRestart(plan, analysis.CSVVersionRefusal{Code: code, Restart: fresh})
+		raw, _ := json.Marshal(next)
+		var value any
+		if json.Unmarshal(raw, &value) != nil {
+			t.Fatal("envelope")
+		}
+		if err := contract.Validate(value); err != nil {
+			t.Fatal(code, err)
+		}
+		step := next
+		if code == "BUDGET_EXHAUSTED" {
+			step = next["alternatives"].([]nextstep.Object)[0]
+			if step["action"] != "WAIT_FOR_HUMAN" {
+				t.Fatal("an outage must not start again by itself", step)
+			}
+		} else if step["action"] != "CALL_TOOL" {
+			t.Fatal(code, step)
+		}
+		args := step["arguments"].(nextstep.Object)
+		if step["tool"] != "source.analysis.plan" || args["commandKey"] != fresh || args["csvChoice"] != nil || args["destination"] != nil || args["assetId"] != plan["assetId"] || plan["commandKey"] == fresh {
+			t.Fatal(code, step)
+		}
+		if msg := next["userMessage"].(string); strings.Contains(string(raw), "assistenza") || strings.Contains(msg, code) || !strings.Contains(msg, "file") {
+			t.Fatal(msg)
+		}
+	}
+	delete(plan, "csvChoice")
+	delete(plan, "destination")
 	for _, state := range []string{"BASE_CHANGED", "DESTINATION_REQUIRED"} {
 		q := analysis.CSVQuestion{State: state, Options: []analysis.CSVOption{{Name: "Primo", Token: token}, {Name: "Secondo", Token: token}, {Token: token}, {More: true, Token: token}}}
 		for _, next := range []nextstep.Object{nextstep.CSVQuestion(plan, q), nextstep.CSVVersionBlock("CSV_ROLE"), nextstep.CSVCurrent()} {

@@ -154,6 +154,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 					input["commandKey"] = key
 					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "state": question.State}, nextstep.CSVQuestion(input, *question)), nil, nil
 				case errors.As(startErr, &refusal):
+					if refusal.Restart != "" {
+						return localBatchResult(map[string]any{"mode": analysis.BatchMode, "state": "REOPENING", "code": refusal.Code}, server.engine(ctx).CSVRestart(input, *refusal)), nil, nil
+					}
 					state := "BLOCKED"
 					if refusal.Code == "CSV_WITHDRAWN" {
 						state = "WITHDRAWN"

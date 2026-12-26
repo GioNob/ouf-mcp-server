@@ -65,4 +65,45 @@ func TestCSVVersionPostgresSelectionFence(t *testing.T) {
 	if got := read().Selection; got.Selected == nil || *got.Selected != d {
 		t.Fatal("changed selection")
 	}
+
+	// The same file opened again keeps its own name, proof and pages. The
+	// opening before it stays as it was.
+	again := start
+	again.Reopened, again.ID = 1, analysis.ReopenedBatchID(start.ID, 1)
+	again.Selection = &analysis.CSVSelection{State: "LOOKUP"}
+	key2 := uuid.NewString()
+	pending2 := pending
+	pending2.StartRef, pending2.CommandKey = uuid.NewString(), key2
+	columns := []analysis.BatchPreviewColumn{{Name: "a"}}
+	if err = store.SaveBatchPreviewPage(ctx, scope, again.ID, sum, epoch, profile, 0, columns); !errors.Is(err, analysis.ErrProfile) {
+		t.Fatal("pages without a start", err)
+	}
+	wrong := again
+	wrong.Reopened = 2
+	if _, err = store.SaveBatchMandateStart(ctx, scope, sum, key2, intent, wrong, pending2); !errors.Is(err, analysis.ErrInvalid) {
+		t.Fatal("name of another opening", err)
+	}
+	for range 2 { // The second is the lost answer.
+		saved, e := store.SaveBatchMandateStart(ctx, scope, sum, key2, intent, again, pending2)
+		if e != nil || saved.ID != again.ID || saved.Reopened != 1 || saved.Mandate.StartRef != pending2.StartRef {
+			t.Fatal("reopening", saved.ID, saved.Reopened, e)
+		}
+	}
+	other := pending2
+	other.StartRef, other.CommandKey = uuid.NewString(), uuid.NewString()
+	if _, err = store.SaveBatchMandateStart(ctx, scope, sum, other.CommandKey, intent, again, other); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("two mandates for one opening", err)
+	}
+	if err = store.SaveBatchPreviewPage(ctx, scope, again.ID, sum, epoch, profile, 0, columns); err != nil {
+		t.Fatal("pages of the reopened file", err)
+	}
+	if _, n, e := store.BatchPreviewProgress(ctx, scope, again.ID, sum, epoch); e != nil || n != 1 {
+		t.Fatal("progress of the reopened file", n, e)
+	}
+	if err = store.SaveBatchPreviewPage(ctx, scope, again.ID, sum, analysis.Digest("other"), profile, 0, columns); !errors.Is(err, analysis.ErrProfile) {
+		t.Fatal("another version", err)
+	}
+	if old := read(); old.ID != start.ID || old.Reopened != 0 || old.Selection.Selected == nil {
+		t.Fatal("the first opening has changed")
+	}
 }

@@ -56,6 +56,53 @@ func (c Coordinator) checkpointSelection(ctx context.Context, scope Scope, start
 	return nil
 }
 
+// openingOver reports an opening that can no longer reach a practice: its
+// mandate ended, or the service never answered in the time it had. The file is
+// safe. No mandate is extended: only a new command of the person, with a new
+// proof, opens the file again.
+func (start BatchStart) openingOver(now time.Time) bool {
+	if !start.ReaderOpening || start.Selection == nil {
+		return false
+	}
+	m := start.Mandate
+	return start.Selection.Code == openingExhausted || m.State == "EXPIRED" || m.State == "ACTIVE" && now.UnixMilli() >= m.BoundView().ExpiresAtMs
+}
+
+// reopeningKey is the same however often the closed opening is read.
+func reopeningKey(id string) string { return csvAnswerKey([]any{"csv-reopening", id}) }
+
+// latestOpening follows the openings of this file and version. At most one,
+// the last, can still go on.
+func (c Coordinator) latestOpening(ctx context.Context, store BatchStore, scope Scope, sum string, start BatchStart) (BatchStart, error) {
+	first := BatchIDForVersion(scope, start.Profile, start.OpeningEpoch(), start.TableDiscoveryVersion)
+	for start.openingOver(time.Now()) {
+		next, err := store.ReadBatchStart(ctx, scope, ReopenedBatchID(first, start.Reopened+1), sum)
+		if errors.Is(err, ErrScope) {
+			return start, nil
+		}
+		if err != nil {
+			return start, err
+		}
+		start = next
+	}
+	return start, nil
+}
+
+func (c Coordinator) reopening(ctx context.Context, store BatchStore, scope Scope, sum string, start BatchStart) (BatchStart, error) {
+	last, err := c.latestOpening(ctx, store, scope, sum, start)
+	if err != nil {
+		return start, err
+	}
+	refusal := &CSVVersionRefusal{Code: CSVOpeningOver, Restart: last.Mandate.CommandKey}
+	if last.openingOver(time.Now()) {
+		refusal.Restart = reopeningKey(last.ID)
+		if last.Selection.Code == openingExhausted {
+			refusal.Code = openingExhausted
+		}
+	}
+	return last, refusal
+}
+
 func (start BatchStart) openingReader() string {
 	if start.Selection != nil && !start.Selection.Typed {
 		return ""
@@ -86,7 +133,11 @@ func (c Coordinator) versionedOpening(ctx context.Context, i orchestration.Ident
 		s := *start.Selection
 		switch s.State {
 		case "BLOCKED", "WITHDRAWN":
-			return nil, &CSVVersionRefusal{Code: s.Code}
+			refusal := &CSVVersionRefusal{Code: s.Code}
+			if start.openingOver(time.Now()) {
+				refusal.Restart = reopeningKey(start.ID)
+			}
+			return nil, refusal
 		case "CURRENT":
 			return nil, ErrCSVCurrent
 		case "DESTINATION_REQUIRED":
@@ -102,7 +153,7 @@ func (c Coordinator) versionedOpening(ctx context.Context, i orchestration.Ident
 			if err := VerifyTableMandate(ctx, *start); err != nil {
 				return nil, openingFailure(err, true)
 			}
-			b, err := c.openCSV(ctx, i, start.Profile, start.Epoch, sum, start.openingReader(), *s.Selected)
+			b, err := c.openCSV(ctx, i, start.ID, start.Profile, start.Epoch, sum, start.openingReader(), *s.Selected)
 			var refused *CSVVersionRefusal
 			switch {
 			case errors.Is(err, ErrCSVCurrent):

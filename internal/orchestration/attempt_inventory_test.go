@@ -8,17 +8,24 @@ package orchestration
 var reviewedConsumers = map[string]string{
 	// CSV version. The opening persists the read lease and the bounded delay
 	// before returning to plan. TestCSVVersionGatewayRestart and TestCSVVersionWait.
-	"postgres.Store.SaveCSVSelection":          "BatchStart",
-	"analysis.CSVSelection.offer":              "Due",
-	"analysis.CSVSelection.pause":              "Action Due*2 attemptBudget",
-	"analysis.versionRefusal":                  "Observation Result",
+	"postgres.Store.SaveCSVSelection": "BatchStart",
+	"analysis.CSVSelection.offer":     "Due",
+	"analysis.CSVSelection.pause":     "Action Due*2 attemptBudget",
+	"analysis.versionRefusal":         "Observation Result",
 	// A replay without a practice is the CURRENT receipt. TestCSVVersionCurrentAfterCrash.
 	"analysis.currentCSV":                      "Result",
 	"analysis.Coordinator.checkpointSelection": "BatchStart",
 	"analysis.BatchStart.openingReader":        "BatchStart",
 	"analysis.BatchStart.validOpening":         "BatchStart",
-	"analysis.Coordinator.versionedOpening":    "Action*3 BatchStart CSVOpeningWait DecideAttempt DecisionFromError Due*5 Observation*3 SavedDue VerifyTableMandate attemptBudget csvCall openCSV openingFailure*2",
-	"orchestration.CSVVersionResponse":         "RetryAfter",
+	// An ended opening gives way to a new command of the person. Local reads
+	// only, no owner call. TestCSVVersionAnswerAfterMandate and RestartAfterOutage.
+	"analysis.BatchStart.StartID":           "BatchStart",
+	"analysis.BatchStart.openingOver":       "BatchStart",
+	"analysis.Coordinator.latestOpening":    "BatchStart*2 ReadBatchStart",
+	"postgres.Store.validBatchStorageID":    "ReadBatchStart",
+	"analysis.Coordinator.reopening":        "BatchStart*2",
+	"analysis.Coordinator.versionedOpening": "Action*3 BatchStart CSVOpeningWait DecideAttempt DecisionFromError Due*5 Observation*3 SavedDue VerifyTableMandate attemptBudget csvCall openCSV openingFailure*2",
+	"orchestration.CSVVersionResponse":      "RetryAfter",
 	// D-155. SettleEpoch is the only decision on a changed policy version. Its
 	// loop is bounded and reads the policy, never an owner; policyMoving is the
 	// shared wait for a version that changes halfway. The others project saved
@@ -320,7 +327,7 @@ var reviewedConsumers = map[string]string{
 	"httpclient.ClientCredentialsTokenSource.tokenFor": `"Retry-After"*2 csvTokenWait*2`,
 
 	// Restore start and seed the first due date | TestPostgresInitialMandateControl
-	"postgres.readBatchStart":                `BatchMandate BatchStart*9 ControlDue control_due`,
+	"postgres.readBatchStart":                `BatchMandate BatchStart*10 ControlDue control_due`,
 	"postgres.Store.ReadBatchStart":          `BatchStart readBatchStart`,
 	"postgres.Store.LookupBatchStartCommand": `BatchStart*2 ReadBatchStart`,
 	"postgres.Store.SaveBatchStart":          `BatchMandate BatchStart*2 saveBatchStart`,
@@ -470,7 +477,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.pinAPIProposals":      `readOwnedProfilePage`,
 	"analysis.Coordinator.finishReaderStart":    `BatchStart*2 SaveBatchMandateStart VerifyTableMandate issueBatchMandate openCSV openingFailure*3 prepareBatchProfile`,
 	"analysis.Coordinator.decisionOn":           `attemptFailure mandateDecision`,
-	"analysis.Coordinator.StartBatch":           `BatchMandate*2 BatchStart*33 LookupBatchStartCommand Prepare ReadBatchStart SaveBatchMandateStart*2 finishReaderStart*2 issueBatchMandate*2 openCSV openingFailure*6 prepareBatchProfile readOwnedProfilePage`,
+	"analysis.Coordinator.StartBatch":           `BatchMandate*2 BatchStart*35 LookupBatchStartCommand Prepare ReadBatchStart SaveBatchMandateStart*2 finishReaderStart*2 issueBatchMandate*2 openCSV openingFailure*6 prepareBatchProfile readOwnedProfilePage`,
 	"analysis.Coordinator.prepareBatchProfile":  `Observed*2 readOwnedProfilePage`,
 	"analysis.Coordinator.readOwnedProfilePage": `Action BatchMandateError Call Observation*2 attemptFailure ownerDecision*2`,
 

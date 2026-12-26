@@ -259,7 +259,7 @@ func runCSVLive(t *testing.T, trace termTrace) {
 					t.Fatal("unexpected opening", r.CapabilityID)
 					return orchestration.GatewayResponse{}, ErrScope
 				}
-				opened, err := open.openCSV(ctx, i, d.Start.Profile, d.Start.Epoch, sum, "")
+				opened, err := open.openCSV(ctx, i, BatchIDForVersion(IdentityScope(i), d.Start.Profile, d.Start.Epoch, 1), d.Start.Profile, d.Start.Epoch, sum, "")
 				if err != nil {
 					t.Fatal("opening", err)
 				}

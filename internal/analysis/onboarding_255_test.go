@@ -429,7 +429,7 @@ func TestReaderOpen255(t *testing.T) {
 		}
 		step := func() (*CSVBinding, error) {
 			calls = nil
-			return c.openCSV(ctx, i, d.Start.Profile, decisionEpoch(bridge.decision), "sum", readerContract)
+			return c.openCSV(ctx, i, BatchIDForVersion(IdentityScope(i), d.Start.Profile, decisionEpoch(bridge.decision), 1), d.Start.Profile, decisionEpoch(bridge.decision), "sum", readerContract)
 		}
 		// The opening answer is closed by the exchange: the practice tells. No profile and no source.
 		if b, err := step(); b != nil || !errors.Is(err, ErrCSVDuplicate) || !slices.Equal(calls, []string{csvOpen, pinRead, csvRead}) {
@@ -444,7 +444,7 @@ func TestReaderOpen255(t *testing.T) {
 			t.Fatal("withdrawn", err, calls)
 		}
 	})
-	b, err := c.openCSV(ctx, i, d.Start.Profile, decisionEpoch(bridge.decision), "sum", readerContract)
+	b, err := c.openCSV(ctx, i, BatchIDForVersion(IdentityScope(i), d.Start.Profile, decisionEpoch(bridge.decision), 1), d.Start.Profile, decisionEpoch(bridge.decision), "sum", readerContract)
 	if err != nil || b == nil || b.ModelID != open["analysisId"] || len(bridge.calls) != 5 {
 		t.Error("OPEN", len(bridge.calls), err)
 	}
