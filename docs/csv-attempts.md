@@ -118,6 +118,8 @@ Per assess interattivo la variante è determinata dalla bozza. CSV con contesto 
 
 `OUF_ANALYSIS_CSV_LOCAL_LINKS_ENABLED` è disattivata per impostazione predefinita. Si accende quando tutta OntoPiA è pubblicata nel catalogo locale. La visita delle categorie legge già tutti i collegamenti pubblicati, quindi la pipeline non li chiede di nuovo alla copia nazionale. La ricerca nazionale dei significati di ogni colonna resta attiva, perché riconosce anche definizioni con un titolo diverso.
 
+`OUF_ANALYSIS_CSV_ROW_NUMBER_ENABLED` è disattivata per impostazione predefinita e richiede CSV v2. Serve per un elenco in cui la fonte non assegna un codice. Il piano usa `rowNumbers: true` al posto di `key`, anche con più gruppi. Una chiave dimenticata resta un errore. La persona riceve una sola domanda, con la colonna più vicina a un codice. La risposta resta nella bozza, quindi vale anche dopo una correzione del piano o un riavvio. La proposta porta `key: []` in ogni gruppo incluso e ouf numera le righe. Accendere prima la stessa funzione in Onboarding, altrimenti la proposta riceve `RECORD_KEY`. Per tornare indietro si spegne: strumenti e messaggi tornano quelli di prima, e una proposta già confermata prosegue.
+
 Il pin della pratica viene da Onboarding con `row-model/pin`. La versione del pin e la versione della pratica sono indipendenti. La ricerca di pubblicati usa `publicationSetId` del pin. La discovery usa il suo hash esadecimale. Le scelte provvisorie richiedono `published: null` esplicito, definizione per la classe e ricevute FIT per tutti i termini del percorso. Un valore omesso o una pubblicazione estranea non provano che il termine manchi.
 
 | Strumento o fase | Decisione e ripresa |

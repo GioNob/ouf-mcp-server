@@ -154,27 +154,35 @@ func APIRowCount(value any) (int64, bool) {
 	return 0, false
 }
 
-func apiQuarantineMessage(obs Object) string {
+// apiQuarantineMessage adds the rows left out to the message. When there is no
+// room for the whole explanation the words become fewer, never the numbers.
+func apiQuarantineMessage(msg string, obs Object) string {
 	rows, validRows := APIRowCount(obs["quarantinedRows"])
 	unknown, validUnknown := APIRowCount(obs["unidentifiedRows"])
 	if !validRows || !validUnknown || rows == 0 || unknown > rows {
-		return ""
+		return msg
 	}
-	var message string
-	if rows == 1 {
-		message = " 1 riga è in quarantena perché contiene errori. Se quell’oggetto era già pubblicato, resta visibile la sua ultima versione valida. Quando la fonte la manderà corretta entrerà da sola."
-	} else {
-		message = fmt.Sprintf(" %d righe sono in quarantena perché contengono errori. Se quegli oggetti erano già pubblicati, resta visibile la loro ultima versione valida. Quando la fonte le manderà corrette entreranno da sole.", rows)
+	long, short := " 1 riga è in quarantena perché contiene errori. Se quell’oggetto era già pubblicato, resta visibile la sua ultima versione valida. Quando la fonte la manderà corretta entrerà da sola.",
+		" 1 riga è in quarantena perché contiene errori: resta visibile l’ultima versione valida e, quando la fonte la corregge, entra da sola."
+	if rows > 1 {
+		long = fmt.Sprintf(" %d righe sono in quarantena perché contengono errori. Se quegli oggetti erano già pubblicati, resta visibile la loro ultima versione valida. Quando la fonte le manderà corrette entreranno da sole.", rows)
+		short = fmt.Sprintf(" %d righe sono in quarantena perché contengono errori: resta visibile l’ultima versione valida e, quando la fonte le corregge, entrano da sole.", rows)
 	}
+	which := ""
 	switch unknown {
 	case 0:
-		return message
 	case 1:
-		message += " Di 1 riga non si capisce a quale oggetto si riferisce."
+		which = " Di 1 riga non si capisce a quale oggetto si riferisce."
 	default:
-		message += fmt.Sprintf(" Di %d righe non si capisce a quali oggetti si riferiscono.", unknown)
+		which = fmt.Sprintf(" Di %d righe non si capisce a quali oggetti si riferiscono.", unknown)
 	}
-	return message + " Per prudenza restano visibili anche gli oggetti che oggi non sono arrivati: alcuni potrebbero non esistere più."
+	if unknown > 0 {
+		which += " Per prudenza restano visibili anche gli oggetti che oggi non sono arrivati: alcuni potrebbero non esistere più."
+	}
+	if runes(msg+long+which) <= messageMax {
+		return msg + long + which
+	}
+	return msg + short + which
 }
 
 func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
@@ -261,7 +269,7 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 			args := Object{"type": obs["canonicalType"], "publicationRef": obs["publicationRef"], "practiceRef": obs["practiceRef"]}
 			next := e.apiCall("SOURCE_API_TIME_ZERO_COMPLETE", "urban.object.search", args)
 			if next["action"] == "CALL_TOOL" {
-				next["userMessage"] = next["userMessage"].(string) + apiQuarantineMessage(obs)
+				next["userMessage"] = apiQuarantineMessage(next["userMessage"].(string), obs)
 			}
 			return next
 		}
@@ -275,7 +283,7 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 			return e.apiReadSchemaIncident(obs)
 		}
 		if obs["definitive"] == true {
-			return apiDone("SOURCE_API_DELTA_COMPLETE", "L’acquisizione periodica ha un esito definitivo."+apiQuarantineMessage(obs), "SUCCEEDED")
+			return apiDone("SOURCE_API_DELTA_COMPLETE", apiQuarantineMessage("L’acquisizione periodica ha un esito definitivo.", obs), "SUCCEEDED")
 		}
 	case "SCHEMA_NOTICE_AVAILABLE":
 		return e.apiReadSchemaIncident(obs)

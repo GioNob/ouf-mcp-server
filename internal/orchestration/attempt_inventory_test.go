@@ -66,9 +66,11 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.asksToRepeat":  `CSVRevision`,
 	"analysis.CSVRevision.returnBinding": `CSVRevision`,
 	// Saved keys and groups only. TestGroupKeyAnswers.
-	"analysis.CSVRevision.changesKey":  `CSVRevision`,
-	"analysis.CSVRevision.otherKeys":   `CSVRevision`,
-	"nextstep.Engine.csvIdenticalRows": `CSVRevision`,
+	"analysis.CSVRevision.KeyChoice":    `CSVRevision`,
+	"analysis.CSVRevision.keyChosen":    `CSVRevision`,
+	"analysis.CSVRevision.newQuestions": `CSVRevision`,
+	"analysis.CSVRevision.otherKeys":    `CSVRevision`,
+	"nextstep.Engine.csvIdenticalRows":  `CSVRevision`,
 	// A review that ended before the person wrote anything. csv_withdrawn_test.go.
 	"analysis.CSVRevision.endedUntold":       `CSVRevision`,
 	"analysis.CSVRevision.identicalQuestion": `CSVRevision`,
@@ -138,10 +140,21 @@ var reviewedConsumers = map[string]string{
 	"analysis.TableDraft.rowKeyError": `CSVKeyPropertyError*2 CSVRevision Observed*2 TableDraft`,
 	// Only saved profile counts and the chosen key. No owner call or retry.
 	"analysis.csvSource.keyQuestion": `Observed*3`,
-	"analysis.TableDraft.confirmKey": `CSVKeyPropertyError*2 CSVRevision TableDraft`,
+	"analysis.TableDraft.confirmKey": `CSVKeyPropertyError*3 CSVRevision TableDraft`,
 	// The person's answer on the draft. No decision, clock or owner call.
-	"analysis.Coordinator.keepConfirmedKey": `TableDraft`,
+	"analysis.Coordinator.keepConfirmedKey": `CSVRevision TableDraft`,
+	"analysis.TableDraft.TakeCSVPlan":       `TableDraft`,
+	"analysis.TableDraft.DropCSVPlan":       `TableDraft`,
+	"analysis.TableDraft.HasCSVPlan":        `TableDraft*2`,
+	"analysis.Coordinator.settleCSVPlan":    `Action CSVRevision DecisionFromError TableDraft`,
 	"postgres.Store.SaveCSVKey":             `TableDraft readTableHead`,
+	"postgres.Store.DropCSVPlan":            `TableDraft readTableHead`,
+	// A list without a code: the saved answer and the counts of the file. csv_row_number_test.go.
+	"analysis.csvSource.codeQuestion":       `Observed*2`,
+	"analysis.CSVRevision.numbered":         `CSVRevision`,
+	"analysis.Coordinator.numberRows":       `CSVRevision TableDraft`,
+	"analysis.TableDraft.replacesKeySearch": `TableDraft`,
+	"analysis.Coordinator.dropKeySearch":    `TableDraft`,
 	"analysis.csvSource.rowKeyFault":        `Observed*2`,
 	"analysis.CSVKeyPropertyError.otherKey": `CSVKeyPropertyError CSVRevision Observed*2 SafeError TableDraft`,
 	"nextstep.Engine.csvRowKey":             `CSVKeyPropertyError`,
@@ -619,7 +632,7 @@ var reviewedConsumers = map[string]string{
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
 	"analysis.proposalVersion": `CSVRevision TableDraft`,
 	// The optional open data card no longer schedules a model verification retry.
-	"analysis.Coordinator.CSVStep": `Action*8 BatchStart BuildCSV CSVKeyPropertyError*9 CSVRevision*7 CSVSnapshot*2 Code DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*10 Observation*5 OwnerObservation*5 Result*4 SaveCSV*9 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.Coordinator.CSVStep": `Action*8 BatchStart BuildCSV CSVKeyPropertyError*10 CSVRevision*7 CSVSnapshot*2 Code DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*10 Observation*5 OwnerObservation*5 Result*4 SaveCSV*9 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	// The question of the owner about the keys is saved on a refused revision. It adds no dispatch or clock.
 	"analysis.CSVRevision.keyReturned": `CSVRevision Observed*2`,
 	"analysis.CSVRevision.KeyAnswer":   `CSVRevision`,
@@ -628,6 +641,10 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.keyUnanswered": `CSVRevision`,
 	"analysis.CSVRevision.keyOffer":      `CSVRevision TableDraft`,
 	"nextstep.Engine.csvKeyReturn":       `CSVRevision`,
+	"nextstep.csvKeyQuestions":           `CSVRevision`,
+	"nextstep.csvKeyParts":               `CSVRevision`,
+	"nextstep.csvGroupNames":             `CSVRevision`,
+	"nextstep.Engine.csvKeyChoices":      `CSVRevision`,
 	"analysis.CSVRevision.nodeChoices":   `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
 	"analysis.CSVRevision.verified":      `BatchStart CSVRevision`,
 	// Pure comparisons of the owner's selection with the saved offers.
@@ -807,7 +824,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.projectTableItem":                 `TableDraft`,
 	"kernel.compactTableHeader":               `TableDraft`,
 	"kernel.workflowServer.packTablePage":     `TableDraft*3`,
-	"kernel.workflowServer.readTableMCP":      `CSVSnapshot CSVStep Due TableDraft*3 csvStation*2 tableBody*2 tableMCPError*12 tableNext*2 tablePage*3`,
+	"kernel.workflowServer.readTableMCP":      `CSVSnapshot CSVStep Due TableDraft*3 csvStation*2 tableBody*2 tableMCPError*11 tableNext*2 tablePage*3`,
 	"kernel.workflowServer.batchStartForRead": `BatchStart*5 ReadBatchStart`,
 	"kernel.workflowServer.readTableDetail":   `CSVSnapshot ReadTableDraft batchReadFailure*4 tableMCPError*6 tableNext`,
 	"kernel.workflowServer.tableMCPError":     `Action DecisionFromError TableReadWait batchReadFailure*3`,

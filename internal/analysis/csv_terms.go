@@ -365,7 +365,7 @@ func (j *CSVTerms) collect(d TableDraft, items []TableReviewItem) (*CSVTerms, er
 		}
 	}
 	if len(seen) == 0 && !linked {
-		if j.Command.Reading.hasLocalChoice() {
+		if j.Command.Reading.hasLocalChoice() || j.Command.Reading.RowNumbers {
 			return nil, ErrRecordPropertyRequired
 		}
 		return nil, ErrInvalid

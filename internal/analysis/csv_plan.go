@@ -15,15 +15,17 @@ import (
 
 // Chat supplies interpretations, not a basis, a publication or a verdict.
 type CSVReading struct {
-	ValueMaps []json.RawMessage   `json:"valueMaps,omitempty"`
-	Grain     string              `json:"grain"`
-	Dataset   string              `json:"dataset,omitempty"` // Private copy for the legacy command digest only.
-	Key       []string            `json:"key,omitempty"`
-	Reason    string              `json:"reason"`
-	Answer    string              `json:"answer,omitempty"`
-	Groups    []CSVGroup          `json:"groups,omitempty"`
-	Nodes     json.RawMessage     `json:"nodes,omitempty"`
-	Fields    map[string]CSVField `json:"fields,omitempty"`
+	ValueMaps []json.RawMessage `json:"valueMaps,omitempty"`
+	Grain     string            `json:"grain"`
+	Dataset   string            `json:"dataset,omitempty"` // Private copy for the legacy command digest only.
+	Key       []string          `json:"key,omitempty"`
+	// RowNumbers asks OUF to number the rows of a list without a code.
+	RowNumbers bool                `json:"rowNumbers,omitempty"`
+	Reason     string              `json:"reason"`
+	Answer     string              `json:"answer,omitempty"`
+	Groups     []CSVGroup          `json:"groups,omitempty"`
+	Nodes      json.RawMessage     `json:"nodes,omitempty"`
+	Fields     map[string]CSVField `json:"fields,omitempty"`
 }
 type CSVField struct {
 	Target          json.RawMessage `json:"target,omitempty"`
@@ -44,7 +46,7 @@ type CSVGroup struct {
 	ID       string         `json:"id"`
 	Action   string         `json:"action"`
 	When     []CSVCondition `json:"when"`
-	Key      []string       `json:"key,omitempty"`
+	Key      []string       `json:"key,omitzero"` // Empty and not nil: OUF numbers the rows.
 	Scope    string         `json:"scope,omitempty"`
 	ClassIRI string         `json:"classIri,omitempty"`
 	Reason   string         `json:"reason"`
@@ -325,6 +327,7 @@ func (s csvSource) identity(groups []CSVGroup) (map[string]bool, error) {
 
 func (s csvSource) groupKeys(groups []CSVGroup, local bool) (map[string]bool, error) {
 	keys, ids := map[string]bool{}, map[string]bool{}
+	numbered := numberedRows(groups)
 	var marginal error
 	if len(groups) == 1 && !local && s.rowKeyFault(groups, groups[0].Key) != 0 {
 		marginal = ErrCSVRowKey
@@ -342,7 +345,7 @@ func (s csvSource) groupKeys(groups []CSVGroup, local bool) (map[string]bool, er
 		if g.Action == "EXCLUDE" {
 			continue
 		}
-		if len(g.Key) < 1 || len(g.Key) > 3 || g.Scope != "LOT" {
+		if len(g.Key) < 1 && !numbered || len(g.Key) > 3 || g.Scope != "LOT" {
 			return nil, ErrInvalid
 		}
 		// A unique raw component can lose uniqueness after trim. Only
@@ -356,7 +359,7 @@ func (s csvSource) groupKeys(groups []CSVGroup, local bool) (map[string]bool, er
 			keys[k], seen[k] = true, true
 		}
 	}
-	if len(keys) == 0 {
+	if len(keys) == 0 && !numbered {
 		return nil, ErrProfile
 	}
 	// A non-nil key set has valid bindings. Let the caller diagnose missing
@@ -388,6 +391,8 @@ type CSVKeyPropertyError struct {
 	NodeColumns                  []CSVColumnRef
 	NodePlan                     *CSVReading
 	RowKey                       *CSVRowKey
+	// Revision is that of the draft when the command itself has moved it.
+	Revision int64
 }
 
 func (e *CSVKeyPropertyError) Unwrap() error { return e.Cause }
@@ -757,6 +762,9 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	if d.RowClass.Pipeline.planPending(items) || pendingMeaning(items) {
 		return out, ErrConflict
 	}
+	if err := r.numbersFault(); err != nil {
+		return out, err
+	}
 	local := r.hasLocalChoice()
 	if local && (!b.allowsLocal() || d.Start.FileContracts != rowV2Contracts()) {
 		if !manifest.CSVLocalKeyEnabled() {
@@ -780,7 +788,11 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 			return out, ErrLocalKeyInvalid
 		}
 	} else {
-		schemaInput, e := manifest.ReadingSchema(false)
+		readingSchema := manifest.ReadingSchema
+		if r.RowNumbers {
+			readingSchema = manifest.NumberedReadingSchema
+		}
+		schemaInput, e := readingSchema(false)
 		if err != nil || e != nil || !ValidEvidenceJSON(raw) || schemaInput.Validate(previewObject(raw)) != nil {
 			return out, ErrInvalid
 		}
@@ -796,6 +808,9 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		groups = []CSVGroup{g}
 	} else if len(r.Key) != 0 {
 		return out, ErrInvalid
+	}
+	if r.RowNumbers {
+		groups = withoutKeys(groups)
 	}
 	// A missing property is actionable even when local keys are disabled.
 	// Verify the complete snapshot before reporting a column to the caller.
@@ -893,6 +908,9 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 	}
 	if err = repeatedProperty(items, leaves, src); err != nil {
 		return out, err
+	}
+	if r.RowNumbers && !describesRow(leaves) {
+		return out, ErrRecordPropertyRequired
 	}
 	r.Nodes, err = r.nodeEvidence(leaves, evidence)
 	if err != nil {

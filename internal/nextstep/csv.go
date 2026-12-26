@@ -132,6 +132,10 @@ func CSVCorrection(code string) string {
 		return "Le etichette di accesso per la stessa proprietà sono diverse. Mantieni entrambe le colonne riservate."
 	case "CSV_LOCAL_KEY_USAGE":
 		return "Usa il codice locale solo nella chiave del gruppo. Controlla le colonne e i collegamenti del piano."
+	case analysis.ErrRowNumberMixed.Error():
+		return "Il piano ha gruppi con una chiave e gruppi senza. Con rowNumbers nessun gruppo ha una chiave: toglila a tutti, oppure togli rowNumbers e indica la chiave di ogni gruppo."
+	case analysis.ErrRowNumberUsage.Error():
+		return "Se le righe le numera ouf, nessuna colonna può fare da chiave locale e nessun oggetto collegato può indicare un’altra riga con recordGroup. Togli questi usi, oppure togli rowNumbers e indica la chiave."
 	case "CSV_VOCABULARY_UNVERIFIED":
 		if manifest.CodelistV2Enabled() {
 			return "Verifica il significato della colonna e la data di riferimento. Puoi anche cercare una proprietà di testo o lasciare fuori la colonna."
@@ -330,7 +334,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		station = "PROPOSE"
 		if r.State == analysis.CSVRefused && len(r.Reasons) == 1 {
 			switch r.Reasons[0] {
-			case "CSV_LOCAL_KEY_USAGE", "CSV_LOCAL_KEY_INVALID", "CSV_RECORD_PROPERTY_REQUIRED":
+			case "CSV_LOCAL_KEY_USAGE", "CSV_LOCAL_KEY_INVALID", "CSV_RECORD_PROPERTY_REQUIRED", analysis.ErrRowNumberMixed.Error(), analysis.ErrRowNumberUsage.Error():
 				msg = CSVCorrection(r.Reasons[0])
 			default:
 				msg = csvRefusal(r)
@@ -835,6 +839,10 @@ func (e Engine) CSVKeyDecision(cmd analysis.CSVCommand, key *analysis.CSVKeyProp
 			if key.Combinable {
 				message = "Non posso usare questa colonna per distinguere le righe. Chiedi alla persona se una combinazione delle colonne già riconosciute identifica ogni riga."
 			}
+			if manifest.CSVRowNumberEnabled() {
+				message += " " + csvCanNumber
+				options = withRowNumbers(options, cmd.AnalysisID, cmd.ExpectedRevision, code)
+			}
 		}
 	}
 	options = e.withClassSearch(key.ClassSearch, options, cmd.AnalysisID, key.ReviewID, cmd.ExpectedRevision, code)
@@ -1080,7 +1088,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		}
 		// As for local confirmation, expose the bound command without
 		// claiming it is callable before the interpretation is supplied.
-		options := []Object{csvPlanTemplate(args, code, "Completa csvPlan con il significato della riga e la chiave. Chiedi chiarimenti solo se necessario. "+CSVKeyRule)}
+		options := []Object{csvPlanTemplate(args, code, "Completa csvPlan con il significato della riga e la chiave. Chiedi chiarimenti solo se necessario. "+csvKeyRule())}
 		if len(search.Open) > 0 {
 			parts = append(parts, extra("Posso anche cercare altre corrispondenze. Nella scheda vedrai quali colonne restano fuori e perché."))
 			options = append(options, e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, search.Open))

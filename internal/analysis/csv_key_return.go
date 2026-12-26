@@ -12,19 +12,16 @@ import (
 
 // Onboarding counts the rows that a key lets in. When another column would let
 // more in, or a linked object lacks its code, it sends the proposal back and
-// records nothing. It does so once per practice for each reason. The person
-// answers, and only the answer sends a proposal again.
+// records nothing. The person answers each question, and only the answers send
+// a proposal again.
 //
 //	SENT_UNCERTAIN -422 with the counts-----> REFUSED, KeyReturn set
 //	SENT_UNCERTAIN -422, key confirmed before> REFUSED, KeyAgain set
 //	REFUSED, KeyAgain -the next reading-----> same proposal, new command key
-//	REFUSED -any plan with the same keys----> REFUSED, the question again
+//	REFUSED -a plan that leaves one open----> REFUSED, the questions again
 //	REFUSED -the person confirms------------> same proposal, new command key
-//	REFUSED -the person changes the key-----> corrected proposal
-//	SENT_UNCERTAIN -the same reason again---> REFUSED, an ordinary correction
-//
-// With more than one group of rows the question is the same, for each key it
-// names: a group that keeps its key in the answer is confirmed.
+//	REFUSED -the person changes something---> corrected proposal
+//	SENT_UNCERTAIN -the same questions again> REFUSED, an ordinary correction
 //
 // Identical rows are the only question of the protected page. It answers for
 // the plan it shows; a plan with other keys or groups leaves it.
@@ -32,7 +29,7 @@ import (
 // The confirmation has one command key, derived from the refused command and
 // the draft. A chat or a process that starts again finds the same key, so a
 // second confirmation replays the first. KeyAsked follows the practice: a
-// reason that comes back is no longer this question, and never a cycle.
+// question that comes back is an ordinary refusal, and never a cycle.
 
 // keyReturned keeps the question of a refused proposal, when it is one. The
 // person who has already confirmed the key is not asked again.
@@ -75,8 +72,8 @@ func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string, 
 			}
 		}
 	}
-	for _, name := range k.MissingKey {
-		if !valid(name) {
+	for _, q := range k.Links {
+		if slices.ContainsFunc(q.Key, func(name string) bool { return !valid(name) }) || len(requiredLinks(linkedNodes(r.Reading.Nodes), q.Key)) == 0 {
 			return
 		}
 	}
@@ -88,7 +85,7 @@ func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string, 
 		}
 		// A repeated rejection of the confirmed plan, or an unusable page,
 		// needs a corrected draft. Neither can be answered by polling again.
-		if len(k.Copies) == 0 || len(k.Keys) > 0 || k.Missing > 0 || !CSVReasonsLink(b.Pin.PracticeRef, card.ReviewURL) || slices.Contains(r.KeyAsked, r.copyAnswer(k)) {
+		if len(k.Copies) == 0 || len(k.Keys) > 0 || len(k.Links) > 0 || !CSVReasonsLink(b.Pin.PracticeRef, card.ReviewURL) || slices.Contains(r.KeyAsked, r.copyAnswer(k)) {
 			return
 		}
 		k.Page = true
@@ -98,28 +95,20 @@ func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string, 
 		r.KeyBinding = r.returnBinding()
 		return
 	}
-	if len(k.Keys) == 0 && k.Missing == 0 || slices.Contains(r.KeyAsked, code) {
+	// The owner can ask about several things under the code of the first. It
+	// has no page for them: the person answers in chat.
+	r.newQuestions(k)
+	if len(k.Keys) == 0 && len(k.Links) == 0 {
 		return
 	}
-	// The owner has no page for these questions, however many groups the plan
-	// has: the person answers in chat.
 	k.Page = false
-	r.KeyReturn = card.KeyReturn
-	// The owner can ask both at once, under the code of the first.
-	asked := slices.Clone(r.KeyAsked)
-	for reason, told := range map[string]bool{"KEY_INCOMPLETE": card.KeyReturn.Missing > 0, "KEY_UNIQUENESS_OR_MINIMALITY": len(card.KeyReturn.Keys) > 0} {
-		if told && !slices.Contains(asked, reason) {
-			asked = append(asked, reason)
-		}
-	}
-	slices.Sort(asked)
-	r.KeyAsked = asked
-	if len(card.KeyReturn.Keys) == 1 && len(confirmed) > 0 && slices.Equal(r.Reading.wholeKey(), confirmed) {
-		if card.KeyReturn.Missing == 0 {
+	r.KeyReturn = k
+	if len(k.Keys) == 1 && len(confirmed) > 0 && slices.Equal(r.Reading.wholeKey(), confirmed) {
+		if len(k.Links) == 0 {
 			// With no row at all the practice would close: the person sees it first.
-			r.KeyAgain = card.KeyReturn.Keys[0].Entered > 0
+			r.KeyAgain = k.Keys[0].Entered > 0
 		} else {
-			card.KeyReturn.Keys = nil // Only the linked object is still to ask.
+			k.Keys = nil // Only the linked objects are still to ask.
 		}
 	}
 	r.KeyBinding = r.returnBinding()
@@ -159,75 +148,6 @@ func (r CSVRevision) KeyAnswer(analysis string, draft int64) string {
 	return csvAnswerKey([]any{"CSV_KEY_RETURN", analysis, r.CommandKey, draft})
 }
 
-// keyUnanswered reports a proposal that repeats what the owner sent back
-// without the answer of the person. Changing what the question names is one:
-// the groups that keep their key are then confirmed.
-func (r CSVRevision) keyUnanswered(cmd CSVCommand) bool {
-	k := r.KeyReturn
-	if r.State != CSVRefused || r.Reading == nil {
-		return false
-	}
-	if slices.Equal(r.Reasons, []string{orchestration.IdenticalRows}) {
-		// The page answers for this plan. With no usable page, a new command
-		// key alone is not a correction either.
-		return !r.Reading.regrouped(cmd.Reading)
-	}
-	if k == nil || cmd.CommandKey == r.KeyAnswer(cmd.AnalysisID, cmd.ExpectedRevision) {
-		return false
-	}
-	return !r.changesKey(cmd.Reading) && (k.Missing == 0 || Digest(linkedNodes(cmd.Reading.Nodes)) == Digest(linkedNodes(r.Reading.Nodes)))
-}
-
-// changesKey reports a plan that changes a key named by the question. Groups
-// are paired by ID, because the agent can list them in another order.
-func (r CSVRevision) changesKey(plan CSVReading) bool {
-	if len(r.KeyReturn.Keys) == 0 {
-		return false
-	}
-	if len(r.Reading.Groups) != len(plan.Groups) || len(plan.Groups) == 0 {
-		return Digest(plan.keys()) != Digest(r.Reading.keys())
-	}
-	for _, old := range r.Reading.Groups {
-		named := strings.Join(old.Key, "» e «")
-		if old.Action == "EXCLUDE" || !slices.ContainsFunc(r.KeyReturn.Keys, func(c orchestration.KeyCount) bool { return c.Key == named }) {
-			continue
-		}
-		if !slices.ContainsFunc(plan.Groups, func(g CSVGroup) bool {
-			return g.ID == old.ID && g.Action != "EXCLUDE" && slices.Equal(g.Key, old.Key)
-		}) {
-			return true
-		}
-	}
-	return false
-}
-
-// regrouped reports a plan that identifies the rows in another way.
-func (r CSVReading) regrouped(plan CSVReading) bool {
-	return Digest(plan.keys()) != Digest(r.keys()) || Digest(plan.Groups) != Digest(r.Groups)
-}
-
-// otherKeys gives each key of the question the column that lets more rows in.
-// Two groups can start from the same key: the owner lists them in the order of
-// the plan.
-func (r CSVRevision) otherKeys() *CSVReading {
-	plan := *r.Reading
-	plan.Groups = slices.Clone(plan.Groups)
-	keys := r.Reading.keys()
-	for _, c := range r.KeyReturn.Keys {
-		from := slices.IndexFunc(keys, func(key []string) bool { return len(key) > 0 && strings.Join(key, "» e «") == c.Key })
-		if from < 0 {
-			return nil
-		}
-		keys[from] = nil
-		if len(plan.Groups) == 0 {
-			plan.Key = []string{c.Better}
-		} else {
-			plan.Groups[from].Key = []string{c.Better}
-		}
-	}
-	return &plan
-}
-
 func linkedNodes(raw json.RawMessage) []csvObject {
 	var nodes []csvObject
 	_ = json.Unmarshal(raw, &nodes)
@@ -239,7 +159,8 @@ func linkedNodes(raw json.RawMessage) []csvObject {
 type CSVKeyOffer struct {
 	Revision int64
 	Other    *CSVReading // With the columns that let more rows in.
-	Optional *CSVReading // With the only linked object as optional.
+	Optional *CSVReading // With the linked objects of the questions as optional.
+	Both     *CSVReading `json:",omitempty"`
 }
 
 func (r CSVRevision) keyOffer(d TableDraft, items []TableReviewItem) *CSVKeyOffer {
@@ -251,50 +172,25 @@ func (r CSVRevision) keyOffer(d TableDraft, items []TableReviewItem) *CSVKeyOffe
 	if k == nil {
 		return out
 	}
-	usable := func(plan CSVReading) *CSVReading {
-		if _, err := buildCSV(d, items, plan, &r, true); err != nil {
-			return nil
-		}
-		return &plan
-	}
 	if len(k.Keys) > 0 {
-		if out.Other = r.otherKeys(); out.Other != nil {
-			out.Other = usable(*out.Other)
-		}
+		out.Other = r.otherKeys()
 	}
-	if k.Missing > 0 {
-		out.Optional = r.Reading.optionalNode()
-		if out.Optional != nil {
-			out.Optional = usable(*out.Optional)
+	if len(k.Links) > 0 {
+		out.Optional = r.Reading.optionalLinks(k.Links)
+	}
+	if out.Other != nil && out.Optional != nil {
+		both := *out.Other
+		both.Nodes = out.Optional.Nodes
+		out.Both = &both
+	}
+	for _, plan := range []**CSVReading{&out.Other, &out.Optional, &out.Both} {
+		if *plan != nil {
+			if _, err := buildCSV(d, items, **plan, &r, true); err != nil {
+				*plan = nil
+			}
 		}
 	}
 	return out
-}
-
-// optionalNode lets the only required linked object be absent. With more than
-// one, the owner does not say which: the person does.
-func (r CSVReading) optionalNode() *CSVReading {
-	nodes := linkedNodes(r.Nodes)
-	var only csvObject
-	for _, node := range nodes {
-		path, _ := node["path"].([]any)
-		for _, raw := range path {
-			step, _ := raw.(map[string]any)
-			if key, _ := step["key"].([]any); len(key) == 0 || step["optionalKey"] == true {
-				continue
-			}
-			if only != nil {
-				return nil
-			}
-			only = step
-		}
-	}
-	if only == nil {
-		return nil
-	}
-	only["optionalKey"] = true
-	r.Nodes, _ = json.Marshal(nodes)
-	return &r
 }
 
 func (r CSVRevision) returnBinding() string {

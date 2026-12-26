@@ -728,6 +728,7 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 		if csvRead {
 			practice, _ := obs["onboardingVersionId"].(string)
 			s.onceOpenData(ctx, practice, &practiceState.Visibility)
+			practiceState.Numbered = s.csvNumbered(ctx, practice, obs, practiceState)
 			next = engine.CSVPracticeNext(args, obs, practiceState, next)
 		}
 		if !result.IsError && !batch {
@@ -756,6 +757,18 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 		s.waits.pickerMessage(waitBinding(ctx), id, next)
 	}
 	return next, structured, csvRead || filteredRows
+}
+
+// csvNumbered looks for the plan of a published practice. The reply of its
+// owner has the rows and not how they are told apart.
+func (s *workflowServer) csvNumbered(ctx context.Context, practice string, obs nextstep.Object, state analysis.CSVPracticeState) bool {
+	if !manifest.CSVRowNumberEnabled() || s.analysisService == nil || !state.Published && !state.AwaitSummary {
+		return false
+	}
+	i, _ := ctx.Value(identityKey{}).(requestIdentity)
+	store, ok := s.analysisService.Admission.(analysis.Store)
+	source, _ := obs["sourceId"].(string)
+	return ok && analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}.CSVNumbered(ctx, i.Identity, practice, source)
 }
 
 type openDataOfferStore interface {

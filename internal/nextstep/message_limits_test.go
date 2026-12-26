@@ -117,7 +117,7 @@ func messageCases(t *testing.T, e Engine, s messageScale) (out []messageCase) {
 	pin := analysis.CSVPin{SourceID: "source", PracticeRef: uuid.NewString(), Extensions: []string{"ouf.codelist.v2"}}
 	for state := range csvMessages {
 		for summary, list := range summaries {
-			for _, reasons := range [][]string{nil, {"CSV_LOCAL_KEY_USAGE"}, {"CSV_RECORD_PROPERTY_REQUIRED"}, {analysis.TableAssessBindingStale}, {"NODE_KEY"}, {analysis.CSVNodeKeyRepeated}} {
+			for _, reasons := range [][]string{nil, {"CSV_LOCAL_KEY_USAGE"}, {"CSV_RECORD_PROPERTY_REQUIRED"}, {analysis.TableAssessBindingStale}, {"NODE_KEY"}, {analysis.CSVNodeKeyRepeated}, {analysis.ErrRowNumberMixed.Error()}, {analysis.ErrRowNumberUsage.Error()}} {
 				r := analysis.CSVRevision{State: state, Revision: 7, OwnerVersion: 3, CodelistSummaries: list, Reasons: reasons, Basis: json.RawMessage(`{"plan":{"nodes":[{"id":"n1"}]}}`), Confirmed: now, ReviewURL: "https://gateway.example.test/trusted-human/onboarding/" + uuid.NewString(), ReviewEnd: end, BasisHash: id, PublicationRef: "p", CanonicalType: "t"}
 				_, next := e.CSVNext(id, pin, r, end)
 				keep := ""
@@ -264,7 +264,7 @@ func messageCases(t *testing.T, e Engine, s messageScale) (out []messageCase) {
 	add("unrecognized", "Preparo la scheda", ManualBlock("CSV_REFUSED", unrecognizedMessage(names), "AGENT"))
 
 	// The keys that the plan cannot use.
-	causes := []error{nil, analysis.ErrRecordPropertyRequired, analysis.ErrLocalKeyUsage, analysis.ErrLocalKeyInvalid, analysis.ErrCSVKeyExcluded, analysis.ErrCSVVocabulary, analysis.ErrCSVPropertyRepeated, analysis.ErrCSVPropertyType, analysis.ErrCSVPropertyRule, analysis.ErrCSVPropertyAccess, analysis.ErrCSVNodeKey, analysis.ErrCSVNodeEvidence}
+	causes := []error{nil, analysis.ErrRecordPropertyRequired, analysis.ErrLocalKeyUsage, analysis.ErrLocalKeyInvalid, analysis.ErrCSVKeyExcluded, analysis.ErrCSVVocabulary, analysis.ErrCSVPropertyRepeated, analysis.ErrCSVPropertyType, analysis.ErrCSVPropertyRule, analysis.ErrCSVPropertyAccess, analysis.ErrCSVNodeKey, analysis.ErrCSVNodeEvidence, analysis.ErrRowNumberMixed, analysis.ErrRowNumberUsage}
 	for _, cause := range causes {
 		for n := range 64 {
 			key := &analysis.CSVKeyPropertyError{Cause: cause, Column: names[0], ReviewID: uuid.NewString(), ClassSearch: n&1 != 0, Combinable: n&2 != 0}
@@ -294,6 +294,13 @@ func messageCases(t *testing.T, e Engine, s messageScale) (out []messageCase) {
 		}
 	}
 
+	for _, q := range []analysis.CSVKeyQuestion{{Rows: s.count}, {Rows: s.count, Other: names[0], OtherDistinct: s.count - 1}, {Rows: s.count, Other: names[0], OtherDistinct: s.count}} {
+		q.NoCode = true
+		add("no code", "Se non c’è, ouf numera le righe.", e.CSVKeyDecision(cmd, &analysis.CSVKeyPropertyError{Cause: analysis.ErrCSVRowKey, RowKey: &analysis.CSVRowKey{Question: &q}}, false))
+		q.NoCode = false
+		add("doubtful key", "", e.CSVKeyDecision(cmd, &analysis.CSVKeyPropertyError{Cause: analysis.ErrCSVRowKey, RowKey: &analysis.CSVRowKey{Columns: refs[:min(len(refs), 8)], Question: &q}}, false))
+	}
+
 	// The end of the practice.
 	outcome := &analysis.CSVOutcome{Excluded: s.count, Unreadable: s.count, Pending: s.count}
 	for _, c := range refs {
@@ -302,6 +309,11 @@ func messageCases(t *testing.T, e Engine, s messageScale) (out []messageCase) {
 	done := apiDone("READ_VERIFIED", "Il caricamento è terminato.", "SUCCEEDED")
 	AddCSVSummary(done, "", analysis.CSVSummary{Outcome: outcome})
 	add("published", "", done)
+	for name, o := range map[string]*analysis.CSVOutcome{"counts": outcome, "clean": nil} {
+		numbered := apiDone("READ_VERIFIED", "Il caricamento è terminato.", "SUCCEEDED")
+		AddCSVSummary(numbered, "", analysis.CSVSummary{Outcome: o, Numbered: true})
+		add("published numbered "+name, "", numbered)
+	}
 	add("reserved", "", csvReserved("", analysis.CSVSummary{Outcome: outcome}))
 	for capability := range rightNames {
 		add("right "+capability, "", e.RightsHeld(id, capability, "AUTHORIZATION_DENIED"))
@@ -333,6 +345,7 @@ func TestCSVMessagesWithTheLongestValues(t *testing.T) {
 	check := contractCheck(t)
 	settings := map[string][]string{
 		"plain":            nil,
+		"row numbers":      {manifest.RowModelSetting, manifest.RowModelV2Setting, manifest.CSVRowNumberSetting, manifest.CSVPublicLinksSetting},
 		"codelist":         {manifest.CodelistSetting},
 		"codelist 3":       {manifest.CodelistSetting, manifest.CodelistV2Setting, manifest.CodelistV3Setting},
 		"codelist 3 links": {manifest.CodelistSetting, manifest.CodelistV2Setting, manifest.CodelistV3Setting, manifest.CSVPublicLinksSetting},

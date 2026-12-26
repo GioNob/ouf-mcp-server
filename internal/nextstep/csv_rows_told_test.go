@@ -32,6 +32,7 @@ func TestLoadedRowsAreAlwaysTold(t *testing.T) {
 			"off":     {OpenDataOff: true, VisibilityURL: page},
 			"page":    {VisibilityURL: page},
 			"missing": {},
+			"link":    {},
 		} {
 			for _, columns := range []*int{nil, &three} {
 				msg := fmt.Sprintf("Con le tue autorizzazioni puoi leggere %d oggetti", rows.Entered) + "."
@@ -40,6 +41,9 @@ func TestLoadedRowsAreAlwaysTold(t *testing.T) {
 				}
 				next := apiDone("READ_VERIFIED", msg, "SUCCEEDED")
 				v.PublicColumns, v.Link = columns, page
+				if name == "missing" {
+					v.Link = ""
+				}
 				o := rows
 				AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: v, Outcome: &o, Passing: name == "missing"})
 				msg = next["userMessage"].(string)
@@ -47,7 +51,7 @@ func TestLoadedRowsAreAlwaysTold(t *testing.T) {
 					t.Error(name, runes(msg), msg)
 				}
 				told := []int64{rows.Entered, rows.Held, rows.Copies, rows.NotRecords, rows.Excluded}
-				if rows.Entered < 1000 {
+				if rows.Entered < 1000 || name == "link" {
 					told = append(told, rows.Unreadable, rows.Pending)
 				}
 				for _, part := range told {

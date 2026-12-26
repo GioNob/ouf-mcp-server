@@ -16,14 +16,13 @@ const (
 // KeyReturn is a private projection. The frozen header and proposal must
 // match it before anything can be shown or answered.
 type KeyReturn struct {
-	Copies     []CopyQuestion `json:"copies,omitempty"`
-	Keys       []KeyCount     `json:"keys,omitempty"`
-	Missing    int64          `json:"missing,omitempty"`
-	MissingKey []string       `json:"missingKey,omitempty"`
-	Page       bool           `json:"page,omitempty"`
-	Identical  int64          `json:"identical,omitempty"`
-	Groups     int64          `json:"groups,omitempty"`
-	Rows       int64          `json:"rows,omitempty"`
+	Copies    []CopyQuestion `json:"copies,omitempty"`
+	Keys      []KeyCount     `json:"keys,omitempty"`
+	Links     []LinkCount    `json:"links,omitempty"`
+	Page      bool           `json:"page,omitempty"`
+	Identical int64          `json:"identical,omitempty"`
+	Groups    int64          `json:"groups,omitempty"`
+	Rows      int64          `json:"rows,omitempty"`
 }
 type KeyCount struct {
 	Key        string `json:"key"`
@@ -31,6 +30,15 @@ type KeyCount struct {
 	Rows       int64  `json:"rows"`
 	Better     string `json:"better"`
 	BetterRows int64  `json:"betterRows"`
+	// Groups are the places in the saved plan that the question can be about.
+	// The owner does not tell them.
+	Groups []int `json:"groups,omitempty"`
+}
+
+// LinkCount counts the rows in which linked objects lack one of these columns.
+type LinkCount struct {
+	Key  []string `json:"key"`
+	Rows int64    `json:"rows"`
 }
 
 // CopyQuestion retains only the fields needed to identify the page decision.
@@ -93,15 +101,12 @@ func readKeyReturn(code string, body []byte) *KeyReturn {
 			if item.AnsweredIn != "CHAT" || item.Yes.Effect != "SAME_PROPOSAL" || item.No.Effect != "ALTERNATIVE_KEY" || item.Alternative == nil || !validName(*item.Alternative) || yes >= no {
 				return nil
 			}
-			out.Keys = append(out.Keys, KeyCount{strings.Join(item.Key, "» e «"), yes, counts.Rows, *item.Alternative, no})
+			out.Keys = append(out.Keys, KeyCount{Key: strings.Join(item.Key, "» e «"), Entered: yes, Rows: counts.Rows, Better: *item.Alternative, BetterRows: no})
 		case keyIncomplete:
 			if item.AnsweredIn != "CHAT" || item.Yes.Effect != "OPTIONAL_KEY" || item.No.Effect != "SAME_PROPOSAL" || item.Alternative != nil || *item.Groups != 0 || yes < no {
 				return nil
 			}
-			if out.Missing > 0 {
-				out.Page = true
-			}
-			out.Missing, out.MissingKey, out.Rows = *item.Rows, item.Key, counts.Rows
+			out.Links, out.Rows = append(out.Links, LinkCount{item.Key, *item.Rows}), counts.Rows
 		case IdenticalRows:
 			if item.AnsweredIn != "PAGE" || item.Yes.Effect != "ONE_ROW_PER_GROUP" || item.No.Effect != "ALL_HELD" || *item.Groups <= 0 || *item.Groups > *item.Rows/2 || yes < no {
 				return nil
@@ -125,7 +130,7 @@ func readKeyReturn(code string, body []byte) *KeyReturn {
 		out.Page, out.Rows = true, counts.Rows
 		return &out
 	}
-	if code == keyRepeated && len(out.Keys) > 0 || code == keyIncomplete && out.Missing > 0 {
+	if code == keyRepeated && len(out.Keys) > 0 || code == keyIncomplete && len(out.Links) > 0 {
 		return &out
 	}
 	return nil

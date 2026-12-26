@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
 // CSVKeyRule comes before the agent chooses a key. Counts alone lead it to join
@@ -23,7 +24,9 @@ func (e Engine) csvRowKey(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyE
 		}
 		return csvColumnNames(out, 3)
 	}
-	if q := row.Question; q != nil {
+	if q := row.Question; q != nil && q.NoCode {
+		return e.csvNoCode(cmd, code, q)
+	} else if q != nil {
 		var cols []string
 		for _, c := range row.Columns {
 			cols = append(cols, c.Name)
@@ -36,7 +39,11 @@ func (e Engine) csvRowKey(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyE
 		if q.Other != "" {
 			options = append(options, option([]string{q.Other}, "Se la persona sceglie "+csvColumnNames([]string{q.Other}, 1)+", aggiungi il csvPlan precedente con questa sola colonna come chiave."))
 		}
-		return draftDecision(code, csvKeyPrompt(cols, q), options)
+		msg := csvKeyPrompt(cols, q)
+		if manifest.CSVRowNumberEnabled() {
+			msg = fitMessage(messageMax, need(msg), extra(csvCanNumber))
+		}
+		return draftDecision(code, msg, withRowNumbers(options, cmd.AnalysisID, cmd.ExpectedRevision, code))
 	}
 	msg := "La chiave " + names(row.Columns)
 	switch row.Fault {
@@ -55,14 +62,25 @@ func (e Engine) csvRowKey(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyE
 		msg += "Hanno un valore diverso in ogni riga " + names(row.Unique) + ". Chiedi alla persona quale identifica la riga."
 	case key.Combinable:
 		msg += "Nessuna colonna basta da sola. Chiedi alla persona qual è il codice assegnato dalla fonte: resta la chiave anche se qualche riga resta fuori. Unisci più colonne solo se lo stesso codice indica cose diverse."
+		if manifest.CSVRowNumberEnabled() {
+			msg += " Se non c’è, ouf può numerare le righe."
+		}
 	default:
-		msg += "Nessuna colonna basta da sola e quelle riconosciute non bastano insieme. Chiedi alla persona qual è il codice assegnato dalla fonte: resta la chiave anche se qualche riga resta fuori. Se manca, serve un file con un codice diverso per ogni riga."
+		msg += "Nessuna colonna basta da sola e quelle riconosciute non bastano insieme. Chiedi alla persona qual è il codice assegnato dalla fonte: resta la chiave anche se qualche riga resta fuori."
+		if manifest.CSVRowNumberEnabled() {
+			msg += " Se non c’è, ouf può numerare le righe."
+		} else {
+			msg += " Se manca, serve un file con un codice diverso per ogni riga."
+		}
 	}
 	options := e.withOtherPlan(cmd, key, nil)
 	if len(options) == 0 || len(row.Unique) > 1 {
 		args := Object{"analysisId": cmd.AnalysisID, "expectedRevision": cmd.ExpectedRevision, "rowAction": "PROPOSE"}
 		args["commandKey"] = e.CommandKey(tool, args, nil, nil)
 		options = append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": instruction})
+	}
+	if len(row.Unique) == 0 {
+		options = withRowNumbers(options, cmd.AnalysisID, cmd.ExpectedRevision, code)
 	}
 	return draftDecision(code, msg, options)
 }

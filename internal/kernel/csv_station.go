@@ -83,6 +83,11 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 			body["alternativeFailures"] = key.AlternativeFailures
 		}
 		engine := s.engine(ctx)
+		if key.Revision != 0 {
+			moved := *cmd
+			moved.ExpectedRevision = key.Revision
+			cmd = &moved
+		}
 		next := engine.CSVKeyDecision(*cmd, key, false)
 		// A correction can echo a very wide plan. Never truncate a command
 		// or lose the diagnosis and the bounded search decision with it.
@@ -115,7 +120,7 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 		result.IsError = true
 		return result
 	}
-	if cmd != nil && (err == analysis.ErrLocalKeyInvalid || err == analysis.ErrLocalKeyUsage || err == analysis.ErrRecordPropertyRequired) {
+	if cmd != nil && (err == analysis.ErrRowNumberMixed || err == analysis.ErrRowNumberUsage || err == analysis.ErrLocalKeyInvalid || err == analysis.ErrLocalKeyUsage || err == analysis.ErrRecordPropertyRequired) {
 		return csvPlanFailure(id, err)
 	}
 	if cmd != nil && (errors.Is(err, analysis.ErrInvalid) || errors.Is(err, analysis.ErrProfile)) {

@@ -28,10 +28,34 @@ func (s *Store) SaveCSVKey(ctx context.Context, scope analysis.Scope, sum string
 	if err != nil {
 		return err
 	}
-	if len(d.ConfirmedKey) == 0 || head.Phase != "DRAFT" || head.Start.CSV == nil || head.Revision != d.Revision || head.Start.CSV.ModelID != d.Start.CSV.ModelID || head.AdoptionPending {
+	if d.ConfirmedKey == nil || head.Phase != "DRAFT" || head.Start.CSV == nil || head.Revision != d.Revision || head.Start.CSV.ModelID != d.Start.CSV.ModelID || head.AdoptionPending {
 		return analysis.ErrConflict
 	}
 	if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=jsonb_set(row_work,'{confirmedKey}',$2::jsonb) where analysis_id=$1`, d.AnalysisID, d.ConfirmedKey); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// DropCSVPlan gives back the plan that waited for the search of its key, after
+// an answer that cannot change. It is no proposal: the revision stays. A draft
+// that cannot take a proposal now keeps its plan for later.
+func (s *Store) DropCSVPlan(ctx context.Context, scope analysis.Scope, sum string, d analysis.TableDraft) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	head, err := readTableHead(ctx, tx, scope, d.AnalysisID, "", sum, true)
+	if err != nil {
+		return err
+	}
+	m := head.Start.Mandate
+	if !head.HasCSVPlan(d) || time.Now().Before(head.LeaseUntil) || m.State != "ACTIVE" || time.Now().UnixMilli() >= m.BoundView().ExpiresAtMs {
+		return nil
+	}
+	head.DropCSVPlan()
+	if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_class=$2 where analysis_id=$1`, d.AnalysisID, head.RowClass); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -61,6 +85,7 @@ func (s *Store) SaveCSVTerms(ctx context.Context, scope analysis.Scope, sum stri
 	} else if j.Serial != 1 || head.CSVState != "" && !analysis.CSVEditable(head.CSVState) {
 		return analysis.ErrConflict
 	}
+	head.TakeCSVPlan(j)
 	if j.Installs(head.Terms) {
 		if j.Pin == nil || j.OwnerVersion < head.Start.CSV.PracticeVersion {
 			return analysis.ErrProfile

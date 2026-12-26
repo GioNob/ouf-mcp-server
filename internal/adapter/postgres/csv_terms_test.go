@@ -36,6 +36,18 @@ func TestCSVTermsPostgresClassSearch(t *testing.T) {
 	if saved, _, _, e := s.CSVSnapshot(ctx, scope, id, sum); e != nil || saved.Revision != d.Revision || !slices.Equal(saved.ConfirmedKey, d.ConfirmedKey) {
 		t.Fatal(saved.ConfirmedKey, e)
 	}
+	// "There is no code" is an answer too, and a missing one is not.
+	d.ConfirmedKey = nil
+	if err = s.SaveCSVKey(ctx, scope, sum, d); err == nil {
+		t.Fatal("no answer was saved as one")
+	}
+	d.ConfirmedKey = []string{}
+	if err = s.SaveCSVKey(ctx, scope, sum, d); err != nil {
+		t.Fatal(err)
+	}
+	if saved, _, _, e := s.CSVSnapshot(ctx, scope, id, sum); e != nil || saved.ConfirmedKey == nil || len(saved.ConfirmedKey) != 0 {
+		t.Fatal(saved.ConfirmedKey, e)
+	}
 	j := analysis.CSVTerms{Stage: "CHANGE", Reason: "CSV_TERMS_REJECTED", RowClass: "urn:old", Started: time.Now().UTC(), Serial: 1, Command: analysis.CSVCommand{CommandKey: uuid.NewString(), ExpectedRevision: d.Revision}}
 	if err = s.SaveCSVTerms(ctx, scope, sum, d, j); err != nil {
 		t.Fatal(err)
@@ -73,6 +85,9 @@ func TestCSVTermsPostgresClassSearch(t *testing.T) {
 	head, e := s.ReadTableDraft(ctx, scope, id, "", sum, -1, 0, 0)
 	if e != nil || head.Phase != "CLASS_CHOICE" || head.Terms == nil || head.Terms.Serial != j.Serial {
 		t.Fatal("checkpoint", head.Phase, e)
+	}
+	if head.ConfirmedKey == nil || len(head.ConfirmedKey) != 0 {
+		t.Fatal("the new class search lost the answer", head.ConfirmedKey)
 	}
 	if !slices.Equal(head.ConfirmedKey, d.ConfirmedKey) {
 		t.Fatal("the class search lost the confirmed key", head.ConfirmedKey)
@@ -472,5 +487,86 @@ func TestCSVPostgresResumesStoppedProposal(t *testing.T) {
 	}
 	if _, _, head, err = s.CSVSnapshot(ctx, scope, id, sum); err != nil || head.State != "VERIFYING" || len(head.Recoveries) != 1 || head.CommandKey != prev.CommandKey {
 		t.Fatal("resume lost", err)
+	}
+}
+
+// The search of the key has ended and the process stops before the plan is
+// proposed. Only PostgreSQL remembers the plan, and every new process finds it
+// until its journal is saved or its last answer is told.
+func TestCSVPostgresKeyPlanSurvivesARestart(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	ctx, first, scope, sum, id, _, _, _ := csvDraftFixture(t, false, true)
+	read := func() (*Store, analysis.TableDraft, *analysis.CSVCommand) {
+		t.Helper()
+		s := &Store{pool: first.pool}
+		d, _, _, err := s.CSVSnapshot(ctx, scope, id, sum)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, d, analysis.Coordinator{Store: s}.ResumeCSVPlan(d)
+	}
+	key := uuid.NewString()
+	wait := func() {
+		t.Helper()
+		s, d, _ := read()
+		raw, _ := json.Marshal(map[string]any{"Stage": 8, "Plan": map[string]any{"Received": "a", "Intent": "b", "Columns": []int{0}, "Revision": d.Revision + 1,
+			"Command": map[string]any{"analysisId": id, "rowAction": "PROPOSE", "commandKey": key, "expectedRevision": d.Revision, "csvPlan": map[string]any{"grain": "Una riga", "key": []string{"id"}, "reason": "Codice"}}}})
+		p := &analysis.CSVPipeline{}
+		if err := json.Unmarshal(raw, p); err != nil {
+			t.Fatal(err)
+		}
+		d.RowClass.Pipeline = p
+		if err := s.SaveCSVMeanings(ctx, scope, sum, d, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait()
+	for range 3 { // Each time the process stops with the command in its hands.
+		if _, d, cmd := read(); cmd == nil || cmd.CommandKey != key || cmd.ExpectedRevision != d.Revision || !slices.Equal(cmd.Reading.Key, []string{"id"}) {
+			t.Fatal("the plan is lost", cmd)
+		}
+	}
+	s, d, cmd := read()
+	j := analysis.CSVTerms{Stage: "CHANGE", Reason: "CSV_TERMS_REJECTED", RowClass: d.RowClass.ClassRef, Started: time.Now().UTC(), Serial: 1, Intent: "b", Command: *cmd}
+	stale := d
+	stale.Revision++
+	if err := s.SaveCSVTerms(ctx, scope, sum, stale, j); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal(err)
+	}
+	if _, _, cmd = read(); cmd == nil {
+		t.Fatal("a journal that was not saved took the plan")
+	}
+	if err := s.SaveCSVTerms(ctx, scope, sum, d, j); err != nil {
+		t.Fatal(err)
+	}
+	if _, saved, cmd := read(); cmd != nil || saved.Terms == nil || saved.Terms.Command.CommandKey != key || saved.RowClass.Pipeline == nil || saved.RowClass.Pipeline.Plan != nil {
+		t.Fatal("the plan and its journal are not one step", cmd)
+	}
+	// A later step of an old journal is not the plan that waits.
+	wait()
+	s, d, _ = read()
+	next := *d.Terms
+	next.Serial++
+	if err := s.SaveCSVTerms(ctx, scope, sum, d, next); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, cmd = read(); cmd == nil {
+		t.Fatal("the journal of an earlier plan took the new one")
+	}
+	// The last answer was told: the draft is free, with the same revision.
+	s, d, _ = read()
+	stale = d
+	stale.Revision++
+	if err := s.DropCSVPlan(ctx, scope, sum, stale); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, cmd = read(); cmd == nil {
+		t.Fatal("dropped by an old reader")
+	}
+	if err := s.DropCSVPlan(ctx, scope, sum, d); err != nil {
+		t.Fatal(err)
+	}
+	if _, saved, cmd := read(); cmd != nil || saved.Revision != d.Revision || saved.RowClass.Pipeline == nil || saved.Terms == nil {
+		t.Fatal("not dropped", cmd)
 	}
 }
