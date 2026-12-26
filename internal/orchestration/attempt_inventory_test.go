@@ -849,16 +849,17 @@ var reviewedConsumers = map[string]string{
 	"kernel.projectAPITransition": `Observation`,
 
 	// Wait verification and observation propagation | TestMachineWaitOwnerFloor
-	"kernel.workflowServer.registerWait":   `WaitRef*2`,
-	"kernel.workflowServer.wait":           `"notBefore" Decision*3 Due*4 NotBefore Observation Open OwnerDue*2 OwnerObservation*2 Postpone*8 ReadBatchStart SavedObservation governedCallErrorResult`,
-	"kernel.newWorkflowServer":             `Read`,
-	"kernel.workflowServer.register":       `admitPublishedStep analysisReadError*2 summaryFailure`,
-	"kernel.attachObservation":             `"ouf/ownerNotBefore" "ouf/ownerObservation"*2 Due*4 OwnerObservation*2`,
-	"kernel.ownerObject":                   `"ouf/ownerNotBefore" "transportNotBefore"`,
-	"kernel.workflowServer.engine":         `Issue OwnerObservation*4 SavedObservation*2`,
-	"kernel.workflowServer.observedEngine": `"ouf/ownerObservation" Observed OwnerObservation`,
-	"kernel.workflowServer.resultNext":     `Due*2 Observed*4`,
-	"kernel.workflowServer.decorateResult": `"ouf/ownerNotBefore" "ouf/ownerObservation" "transportNotBefore"`,
+	"kernel.workflowServer.registerWait":    `WaitRef*2`,
+	"kernel.workflowServer.wait":            `Open*2`,
+	"kernel.workflowServer.waitObservation": `"notBefore" Decision*3 Due*4 NotBefore Observation OwnerDue*2 OwnerObservation*2 Postpone*8 ReadBatchStart SavedObservation WaitRef governedCallErrorResult`,
+	"kernel.newWorkflowServer":              `Read`,
+	"kernel.workflowServer.register":        `admitPublishedStep analysisReadError*2 summaryFailure`,
+	"kernel.attachObservation":              `"ouf/ownerNotBefore" "ouf/ownerObservation"*2 Due*4 OwnerObservation*2`,
+	"kernel.ownerObject":                    `"ouf/ownerNotBefore" "transportNotBefore"`,
+	"kernel.workflowServer.engine":          `Issue OwnerObservation*4 SavedObservation*2`,
+	"kernel.workflowServer.observedEngine":  `"ouf/ownerObservation" Observed OwnerObservation`,
+	"kernel.workflowServer.resultNext":      `Due*2 Observed*4`,
+	"kernel.workflowServer.decorateResult":  `"ouf/ownerNotBefore" "ouf/ownerObservation" "transportNotBefore"`,
 
 	// End or wait of a practice read directly | TestCSVPracticeStateReachesTheChat
 	"nextstep.Engine.CSVPracticeNext": `Decision Issue`,
