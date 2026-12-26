@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -29,7 +30,8 @@ func onboardingAnswer(t *testing.T, name string) []byte {
 	if err != nil || json.Unmarshal(raw, &out) != nil || out[name] == nil {
 		t.Fatal(name, err)
 	}
-	return out[name]
+	// The recorded cards are still open.
+	return regexp.MustCompile(`"expiresAt": ?"[^"]+"`).ReplaceAll(out[name], []byte(`"expiresAt":"`+time.Now().Add(time.Hour).UTC().Format(time.RFC3339)+`"`))
 }
 
 // keyOwner answers with the bodies of Onboarding and keeps every request. Only
