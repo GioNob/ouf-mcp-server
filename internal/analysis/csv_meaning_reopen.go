@@ -47,16 +47,32 @@ func (p *CSVPipeline) reopenMeanings(items []TableReviewItem, prev *CSVRevision)
 				if prev.MeaningOffers.localKey(n) {
 					// A key that only told the rows apart hid these proposals from
 					// the card. Nobody refused what nobody could see.
-					column.Fits, old.Fits = old.Fits, nil
-				}
-				for _, fit := range old.Fits {
-					c := fit.Candidate
-					if !rejectedMeaning(rejected, c.TermRef, c.Path) {
-						rejected = append(rejected, meaningPathKey(c.TermRef, c.Path))
-					}
+					column.Fits = old.Fits
 				}
 				if old.Frontier != nil {
 					p.Journal.saveLinkBudget(old.Frontier)
+				}
+			}
+			// Only the paths that survived the card's count and byte limits
+			// were refused. A receipt can change without changing that path.
+			for _, o := range prev.MeaningOffers.Columns[n].Options {
+				target := propertyTarget(previewObject(o.Leaf))
+				term, _ := target["propertyIri"].(string)
+				if term == "" || target["role"] == "LOCAL_KEY" {
+					continue
+				}
+				var path []string
+				for _, raw := range o.Nodes {
+					steps, _ := previewObject(raw)["path"].([]any)
+					for _, step := range steps {
+						hop, _ := step.(csvObject)
+						iri, _ := hop["propertyIri"].(string)
+						path = append(path, iri)
+					}
+				}
+				path = append(path, term)
+				if !rejectedMeaning(rejected, term, path) {
+					rejected = append(rejected, meaningPathKey(term, path))
 				}
 			}
 			review.Rejected[n] = rejected

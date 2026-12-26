@@ -172,7 +172,7 @@ func (d TableDraft) meaningChoices(item TableReviewItem, key bool, taken map[str
 	}
 	choices := []TableDisposition{}
 	for _, o := range v.MeaningOptions {
-		if len(choices) == 5 {
+		if len(choices) == columnHits {
 			complete = false
 			break
 		}

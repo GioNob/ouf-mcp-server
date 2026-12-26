@@ -310,6 +310,10 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 			return false, ctx.Err()
 		}
 		search, check := p.nextColumns(items, min(columnWidth, limits.MaxIntents))
+		row := -1
+		if len(search)+len(check) == 0 {
+			row = p.nextRowCheck(d, items)
+		}
 		var errs []error
 		switch {
 		case len(check) > 0:
@@ -330,6 +334,13 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 			}
 			rows, e := w.searchColumns(callCtx, i, sum, d, batch, limits)
 			errs = []error{p.receiveColumns(search, rows, e)}
+		case row >= 0:
+			remaining--
+			errs = []error{p.batchRowStep(d, items[row], func(args csvObject) ([]csvCatalogTerm, error) {
+				return w.csvSearchCatalog(callCtx, i, sum, d, args, "")
+			}, func(o TableWorkOption, in TableAssessInput) (TableCandidate, error) {
+				return assess(callCtx, items[row], o, in)
+			})}
 		default:
 			p.Stage = 8
 			d.Items = nil

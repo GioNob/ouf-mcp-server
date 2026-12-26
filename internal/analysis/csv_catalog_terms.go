@@ -83,6 +83,7 @@ type csvCatalogHop struct {
 }
 
 type csvCatalogOption struct {
+	Generic        bool `json:",omitempty"`
 	ObjectProperty bool `json:",omitempty"`
 	Path           []csvCatalogHop
 	Property       TableWorkOption
@@ -161,8 +162,10 @@ type csvCatalogBudget struct {
 }
 
 type csvCatalogFrontier struct {
-	TextFallback                           bool `json:",omitempty"`
-	Shared                                 bool `json:",omitempty"`
+	RowTried                               []string `json:",omitempty"`
+	RowProbe                               int      `json:",omitempty"`
+	TextFallback                           bool     `json:",omitempty"`
+	Shared                                 bool     `json:",omitempty"`
 	PlanChecked, HintsChecked, HadRelation bool
 	DirectOnly                             bool `json:",omitempty"`
 	csvLinkBudget
@@ -184,6 +187,7 @@ type csvCatalogFrontier struct {
 }
 
 type csvCatalogFit struct {
+	Generic   bool               `json:",omitempty"`
 	Search    *columnExplanation `json:",omitempty"`
 	Candidate TableCandidate
 	Path      []csvCatalogHop

@@ -17,7 +17,7 @@ func refuse(t *testing.T, b *columnBridge, codes ...string) {
 	answer := b.execute
 	b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		reply, err := answer(r)
-		if err != nil || r.CapabilityID == "ouf.semantic.search.batch" {
+		if err != nil || r.CapabilityID == "ouf.semantic.search.batch" || r.CapabilityID == "ouf.semantic.search" {
 			return reply, err
 		}
 		var body csvObject

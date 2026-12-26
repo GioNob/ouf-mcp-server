@@ -1,0 +1,133 @@
+package analysis
+
+import (
+	"slices"
+	"strings"
+	"time"
+)
+
+// Rank before the card takes its five choices. Reserve room for direct
+// alternatives, but show specific links ahead of unrelated generic terms.
+func (s *csvColumnSearch) orderedFits() []csvCatalogFit {
+	var direct, generic, linked []csvCatalogFit
+	for _, fit := range s.Fits {
+		switch {
+		case fit.Generic:
+			generic = append(generic, fit)
+		case len(fit.Candidate.Path) == 1:
+			direct = append(direct, fit)
+		default:
+			linked = append(linked, fit)
+		}
+	}
+	at := min(len(linked), max(0, columnHits-len(direct)-len(generic)))
+	for i, f := range linked[:at] {
+		if slices.ContainsFunc(generic, func(g csvCatalogFit) bool { return g.Candidate.TermRef == f.Candidate.TermRef }) {
+			at = i
+			break
+		}
+	}
+	return slices.Concat(direct, linked[:at], generic, linked[at:])
+}
+
+func (s *csvColumnSearch) hasSpecificRow() bool {
+	return slices.ContainsFunc(s.Fits, func(f csvCatalogFit) bool { return !f.Generic && len(f.Candidate.Path) == 1 })
+}
+
+// Ask Semantic about the row itself. Domain filtering includes inherited
+// properties. A lexical hit alone is never evidence of compatibility.
+func (p *CSVPipeline) rowProbe(d TableDraft, item TableReviewItem, search func(csvObject) ([]csvCatalogTerm, error)) error {
+	j, s := &p.Journal, p.Columns[item.Ordinal]
+	f := j.Frontier
+	if j.CatalogChecks >= csvCatalogCheckLimit {
+		f.Truncated, s.RowChecked = true, true
+		return nil
+	}
+	generic := f.RowProbe > 0
+	words := [...]string{s.Intent, "nome", "descrizione", "codice"}
+	if f.RowProbe >= len(words) || s.hasSpecificRow() || generic && !strings.EqualFold(d.Start.CSV.snapshot().Projection.Columns[item.Name].Type, "STRING") {
+		s.RowChecked = true
+		return nil
+	}
+	q := words[f.RowProbe]
+	terms, err := j.readCatalog(csvCatalogProbe{Query: q, Domain: p.Root, Type: "PROPERTY"}, search)
+	if err != nil {
+		return err
+	}
+	f.RowProbe++
+	for _, t := range terms {
+		if !t.literal() || t.relation() || !t.reviewable() || item.Search.excludesCSVTerm(t.SemanticID) || rejectedMeaning(item.Search.RejectedMeanings, t.SemanticID, nil) {
+			continue
+		}
+		if generic && meaningWords(t.Label["it"]) != q {
+			continue
+		}
+		j.rememberCatalogTerm(t)
+		before := len(f.Options)
+		j.queueOption(csvCatalogOption{Property: t.option(), Generic: generic})
+		// One new assessment per generic query, even on a full page.
+		if generic && len(f.Options) > before {
+			break
+		}
+	}
+	return nil
+}
+
+func (p *CSVPipeline) nextRowCheck(d TableDraft, items []TableReviewItem) int {
+	if !d.Start.CSV.ReviewMeanings() || p.Plan != nil {
+		return -1
+	}
+	for n, item := range items {
+		s := p.Columns[n]
+		if s == nil || s.RowChecked || s.Batch == nil || s.Batch.Result == nil || item.Disposition.ReasonCode != CSVLocalMiss || s.keyed(item) {
+			continue
+		}
+		if s.Frontier != nil || !s.hasSpecificRow() || slices.ContainsFunc(s.Fits, func(f csvCatalogFit) bool { return len(f.Candidate.Path) > 1 }) {
+			return n
+		}
+	}
+	return -1
+}
+
+// The ranked batch can fill its page with linked hits. Check their
+// published leaves on the row, using the same journal as corrections.
+func (p *CSVPipeline) batchRowStep(d TableDraft, item TableReviewItem, search func(csvObject) ([]csvCatalogTerm, error), assess func(TableWorkOption, TableAssessInput) (TableCandidate, error)) error {
+	j, s := &p.Journal, p.Columns[item.Ordinal]
+	if s.Frontier == nil {
+		p.startColumn(d, item)
+		s.Frontier = j.Frontier
+		for _, h := range s.Batch.Result.Hits {
+			if len(h.Path) < 2 || item.Search.excludesCSVTerm(h.SemanticID) {
+				continue
+			}
+			pub := PublishedMatch{SemanticID: h.SemanticID, SemanticVersion: h.Version, RevisionID: h.Revision, PublicationSetID: d.Start.CSV.Pin.Catalog.PublicationSetID}
+			j.CatalogLabels[h.SemanticID] = h.Label
+			j.addCatalogOption(nil, TableWorkOption{TermRef: h.SemanticID, Publication: &pub}, 0)
+		}
+	}
+	f := s.Frontier
+	j.Index, j.Frontier = item.Ordinal, f
+	defer func() {
+		j.Frontier = nil
+		if s.RowChecked {
+			s.Truncated = s.Truncated || f.Truncated
+			j.saveLinkBudget(f)
+			s.Frontier = nil
+		}
+	}()
+	if f.Turns >= csvLinkTurns || f.Spent >= csvLinkWindow || f.Outcome != "" || j.CatalogChecks >= csvCatalogCheckLimit {
+		s.RowChecked, f.Truncated = true, true
+		return nil
+	}
+	start, reads, checks := time.Now(), j.CatalogReads, j.CatalogChecks
+	var err error
+	if f.Checked < len(f.Options) {
+		err = p.assess(item, assess, d)
+	} else {
+		err = p.rowProbe(d, item, search)
+	}
+	if j.CatalogReads != reads || j.CatalogChecks != checks {
+		j.worked(f, time.Since(start))
+	}
+	return err
+}

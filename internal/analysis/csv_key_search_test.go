@@ -63,6 +63,9 @@ func newKeyRun(t *testing.T, count int, paths map[string][][]string) *keyRun {
 			}
 			return liveResponse(pin), nil
 		}
+		if req.CapabilityID == "ouf.semantic.search" {
+			return liveResponse([]csvCatalogTerm{}), nil
+		}
 		if req.CapabilityID != "ouf.semantic.search.batch" {
 			var in TableAssessInput
 			if err := json.Unmarshal(req.Arguments, &in); err != nil {
@@ -76,7 +79,12 @@ func newKeyRun(t *testing.T, count int, paths map[string][][]string) *keyRun {
 				h.Terms[1].Role, h.Terms[0].Role = "LINK", "RANGE_CLASS"
 				a.Terms = []CSVTerm{a.Terms[0], h.Terms[1], h.Terms[0], a.Terms[1]}
 			}
-			if r.refused[last] {
+			// A linked hit alone does not establish a direct domain.
+			known := false
+			for _, paths := range r.paths {
+				known = known || slices.ContainsFunc(paths, func(p []string) bool { return slices.Equal(p, path) })
+			}
+			if r.refused[last] || !known {
 				a.Verdict = "INCOMPATIBLE"
 			}
 			return liveResponse(a), nil

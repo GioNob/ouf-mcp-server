@@ -104,6 +104,7 @@ type CSVPipeline struct {
 }
 
 type csvColumnSearch struct {
+	RowChecked     bool            `json:",omitempty"`
 	Batch          *columnProgress `json:",omitempty"`
 	Intent         string
 	Stage, Reached int
@@ -260,7 +261,7 @@ func (s *csvColumnSearch) disposition(item TableReviewItem) TableDisposition {
 		return v
 	}
 	v.Kind, v.ReasonCode = "CANDIDATE", CSVMeaningRequired
-	for n, f := range s.Fits {
+	for n, f := range s.orderedFits() {
 		c := f.Candidate
 		if n == 0 {
 			v.Preferred = &c
@@ -272,6 +273,9 @@ func (s *csvColumnSearch) disposition(item TableReviewItem) TableDisposition {
 			if o.AssessRef == c.AssessRef {
 				m = o.CSVMeaningText
 			}
+		}
+		if f.Generic {
+			m.Label = "Proposta generica · " + f.Label
 		}
 		v.MeaningOptions = append(v.MeaningOptions, CSVMeaningOption{c.TermRef, c.AssessRef, m})
 	}
@@ -416,7 +420,7 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 	}
 	src := opt.Property
 	target := tableTarget(item.Ordinal, f.Root, src.TermRef)
-	target.Transform = d.Start.CSV.csvTransform(item.Ordinal, src, f.TextFallback || opt.ObjectProperty || j.Command.Reading.TextOnly(item))
+	target.Transform = d.Start.CSV.csvTransform(item.Ordinal, src, f.TextFallback || opt.Generic || opt.ObjectProperty || j.Command.Reading.TextOnly(item))
 	target.Path = nil
 	for _, h := range opt.Path {
 		target.Path = append(target.Path, h.Relation)
@@ -479,7 +483,11 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 	if s.Cause == "Percorso incompatibile" {
 		s.Cause = ""
 	}
+	before := len(s.Fits)
 	s.addFit(c, j.catalogOptionMeaning(opt), opt.Path)
+	if len(s.Fits) > before {
+		s.Fits[before].Generic = opt.Generic
+	}
 	return nil
 }
 

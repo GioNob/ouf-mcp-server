@@ -221,7 +221,9 @@ func (p *CSVPipeline) local(item TableReviewItem, search func(csvObject) ([]csvC
 		j.Frontier = other
 		other.Head++
 		other.Truncated = other.Truncated || len(page) >= csvCatalogPage
-		if len(current.Hops) > 0 {
+		// The root is a subject too. In particular a correction starts
+		// here without a preceding direct batch for the new intent.
+		if len(current.Hops) > 0 || p.Review != nil {
 			other.Ancestors = ancestors
 			p.project(column, current, page, passive)
 			other.Ancestors = nil
@@ -268,6 +270,11 @@ func (p *CSVPipeline) project(item TableReviewItem, current csvCatalogPath, page
 		}
 		if !seed && !matches && (t.relation() || !slices.ContainsFunc(g.Incoming[current.Class], func(edge csvIncoming) bool { return p.linkRank(f, edge.Relation) < 2 })) {
 			return
+		}
+		// A later category can expose a leaf missing from the root page.
+		// Ask for a separate row receipt before spending checks on links.
+		if p.Review != nil && len(current.Hops) > 0 && !t.relation() && !slices.Contains(f.RowTried, t.SemanticID) {
+			j.addCatalogOption(nil, t.option(), 0)
 		}
 		// Once the class supplies a potential property, let Semantic
 		// check every incoming alternative, including unlabelled matches.

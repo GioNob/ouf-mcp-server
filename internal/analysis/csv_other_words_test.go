@@ -54,6 +54,9 @@ func refusalRun(t *testing.T, count int, found func(title string) bool) (pipelin
 	pub := PublishedMatch{SemanticID: "urn:test:p", RevisionID: uuid.NewString(), SemanticVersion: "1", PublicationSetID: d.Start.CSV.Pin.Catalog.PublicationSetID}
 	var asked []string
 	b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if r.CapabilityID == "ouf.semantic.search" {
+			return liveResponse([]csvCatalogTerm{}), nil
+		}
 		if r.CapabilityID != "ouf.semantic.search.batch" {
 			return liveResponse(liveAssessment(d.RowClass.ClassRef, pub.SemanticID, map[string]PublishedMatch{pub.SemanticID: pub})), nil
 		}

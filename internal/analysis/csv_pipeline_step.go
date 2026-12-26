@@ -395,6 +395,8 @@ func (p *CSVPipeline) step(ctx context.Context, w BatchWorker, i orchestration.I
 		case stage == 5 && p.needsCategory(f, s.Level):
 			err = p.local(item, search, items...)
 			f.Queue = nil
+		case stage == 5 && s.Level == 0 && f.Checked == len(f.Options) && d.Start.CSV.ReviewMeanings() && !s.RowChecked:
+			err = p.rowProbe(d, item, search)
 		case f.Checked < len(f.Options):
 			if f.Checked == 0 {
 				j.orderCatalogOptions()
@@ -486,12 +488,23 @@ func (p *CSVPipeline) needsCategory(f *csvCatalogFrontier, level int) bool {
 func (p *CSVPipeline) finishLevel(s *csvColumnSearch) {
 	f, j, stage := s.Frontier, &p.Journal, s.Stage
 	s.Truncated = s.Truncated || f.Truncated
+	if stage == 5 && s.RowChecked {
+		for _, opt := range f.Options {
+			if len(opt.Path) == 0 {
+				f.RowTried = append(f.RowTried, opt.Property.TermRef)
+			}
+		}
+	}
 	f.Options, f.Gaps, f.Checked, f.PlanChecked = nil, nil, 0, false
 	j.Mirror = nil
 	s.Level++
 	more := p.Walk != nil && f.Head < len(p.Walk.Queue)
 	if stage == 7 {
 		more = s.Level > 1 && p.Walk != nil && s.Level <= j.CatalogDepth && slices.ContainsFunc(p.Walk.Queue[:p.Walk.Expanded], func(q csvCatalogPath) bool { return len(q.Hops) == s.Level-1 })
+	}
+	// A row fallback must not stop the search for more specific links.
+	if more && stage == 5 && s.RowChecked && !slices.ContainsFunc(s.Fits, func(fit csvCatalogFit) bool { return len(fit.Candidate.Path) > 1 }) {
+		return
 	}
 	if !more || len(s.Fits) > 0 {
 		s.Stage = csvNextStage(stage, len(s.Fits) > 0)
