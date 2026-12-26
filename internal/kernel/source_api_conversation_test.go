@@ -151,6 +151,18 @@ func checkCredentialBoundarySDK(t *testing.T) {
 	}
 }
 
+func TestAPIQuarantineProjection(t *testing.T) {
+	for _, key := range []string{"quarantinedRows", "unidentifiedRows"} {
+		for _, v := range []any{nil, "1", true, -1.0, 1.5, float64(1 << 53), json.Number("9007199254740991.1"), 0.0, json.Number("9007199254740991")} {
+			out := projectAPIConversation(railObject{"schema": sourceAPIConversation, "state": "DELTA_COMPLETE", key: v, "message": "private", "heldRows": "private"})
+			_, present := out[key]
+			if out == nil || present != (v == 0.0 || v == json.Number("9007199254740991")) || out["message"] != nil || out["heldRows"] != nil {
+				t.Errorf("%s %v: %v", key, v, out)
+			}
+		}
+	}
+}
+
 func TestD109NativeIngestionProjection(t *testing.T) {
 	now := time.Now().UTC()
 	deadline := now.Add(time.Minute).Format(time.RFC3339Nano)

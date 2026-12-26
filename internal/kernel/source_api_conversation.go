@@ -101,6 +101,13 @@ func projectAPIConversation(raw nextstep.Object) nextstep.Object {
 			return nil
 		}
 	}
+	if out["state"] == "TIME_ZERO_COMPLETE" || out["state"] == "DELTA_COMPLETE" {
+		for _, key := range []string{"quarantinedRows", "unidentifiedRows"} {
+			if _, ok := nextstep.APIRowCount(raw[key]); ok {
+				out[key] = raw[key]
+			}
+		}
+	}
 	if raw["differences"] != nil {
 		differences, ok := projectSchemaDifferences(raw["differences"])
 		if !ok {
