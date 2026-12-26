@@ -30,6 +30,13 @@ type liveStore struct {
 func (s *liveStore) CSVSnapshot(context.Context, Scope, string, string) (TableDraft, []TableReviewItem, *CSVRevision, error) {
 	return s.draft, s.items, s.rev, nil
 }
+func (s *liveStore) SaveCSVKey(_ context.Context, _ Scope, _ string, d TableDraft) error {
+	if d.Revision != s.draft.Revision {
+		return ErrConflict
+	}
+	s.draft.ConfirmedKey = d.ConfirmedKey
+	return nil
+}
 func (s *liveStore) SaveCSVTerms(_ context.Context, _ Scope, _ string, d TableDraft, j CSVTerms) error {
 	if s.interrupt {
 		return errLiveCrash

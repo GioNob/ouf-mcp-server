@@ -846,6 +846,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if cmd == nil || cmd.ExpectedRevision != d.Revision || d.Phase != "DRAFT" || d.AdoptionPending || d.Reason != "" {
 				return zero, ErrConflict
 			}
+			if err = c.keepConfirmedKey(ctx, scope, sum, &d, *cmd); err != nil {
+				return zero, err
+			}
 			// Freeze the local key confirmed on this revision. Intent keeps
 			// the submitted command for replay.
 			resolved := *cmd
@@ -913,7 +916,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					return zero, e
 				}
 			}
-			if question := d.confirmKey(*cmd, items, resolved.Reading, prev); question != nil {
+			if question := d.confirmKey(items, resolved.Reading, prev); question != nil {
 				return zero, question
 			}
 			if prev != nil {
@@ -1043,7 +1046,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				}
 			}
 			if !liveCSV(s.CSV) {
-				if question := d.confirmKey(*cmd, items, reading, prev); question != nil {
+				if err = c.keepConfirmedKey(ctx, scope, sum, &d, *cmd); err != nil {
+					return zero, err
+				}
+				if question := d.confirmKey(items, reading, prev); question != nil {
 					return zero, question
 				}
 			}

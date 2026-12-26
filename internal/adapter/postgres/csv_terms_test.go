@@ -3,6 +3,7 @@ package postgres
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,21 @@ func TestCSVTermsPostgresClassSearch(t *testing.T) {
 	d, _, _, err := s.CSVSnapshot(ctx, scope, id, sum)
 	if err != nil {
 		t.Fatal(err)
+	}
+	stale := d
+	stale.Revision, stale.ConfirmedKey = d.Revision+1, []string{"other"}
+	if err = s.SaveCSVKey(ctx, scope, sum, stale); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("stale key", err)
+	}
+	if d.ConfirmedKey != nil {
+		t.Fatal(d.ConfirmedKey)
+	}
+	d.ConfirmedKey = []string{"id", "codice «a»"}
+	if err = s.SaveCSVKey(ctx, scope, sum, d); err != nil {
+		t.Fatal(err)
+	}
+	if saved, _, _, e := s.CSVSnapshot(ctx, scope, id, sum); e != nil || saved.Revision != d.Revision || !slices.Equal(saved.ConfirmedKey, d.ConfirmedKey) {
+		t.Fatal(saved.ConfirmedKey, e)
 	}
 	j := analysis.CSVTerms{Stage: "CHANGE", Reason: "CSV_TERMS_REJECTED", RowClass: "urn:old", Started: time.Now().UTC(), Serial: 1, Command: analysis.CSVCommand{CommandKey: uuid.NewString(), ExpectedRevision: d.Revision}}
 	if err = s.SaveCSVTerms(ctx, scope, sum, d, j); err != nil {
@@ -57,6 +73,9 @@ func TestCSVTermsPostgresClassSearch(t *testing.T) {
 	head, e := s.ReadTableDraft(ctx, scope, id, "", sum, -1, 0, 0)
 	if e != nil || head.Phase != "CLASS_CHOICE" || head.Terms == nil || head.Terms.Serial != j.Serial {
 		t.Fatal("checkpoint", head.Phase, e)
+	}
+	if !slices.Equal(head.ConfirmedKey, d.ConfirmedKey) {
+		t.Fatal("the class search lost the confirmed key", head.ConfirmedKey)
 	}
 	choose(analysis.TableClassChoice{Action: "SELECT", ClassRef: cl.ClassRef}, "DISCOVERY")
 	job, e = s.ClaimTableWork(ctx, sum, time.Now().Add(time.Second), 3)

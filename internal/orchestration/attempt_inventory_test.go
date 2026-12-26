@@ -88,8 +88,11 @@ var reviewedConsumers = map[string]string{
 	"analysis.TableDraft.Refusals":    `TableDraft`,
 	"analysis.TableDraft.rowKeyError": `CSVKeyPropertyError*2 CSVRevision Observed*2 TableDraft`,
 	// Only saved profile counts and the chosen key. No owner call or retry.
-	"analysis.csvSource.keyQuestion":        `Observed*3`,
-	"analysis.TableDraft.confirmKey":        `CSVKeyPropertyError*2 CSVRevision TableDraft`,
+	"analysis.csvSource.keyQuestion": `Observed*3`,
+	"analysis.TableDraft.confirmKey": `CSVKeyPropertyError*2 CSVRevision TableDraft`,
+	// The person's answer on the draft. No decision, clock or owner call.
+	"analysis.Coordinator.keepConfirmedKey": `TableDraft`,
+	"postgres.Store.SaveCSVKey":             `TableDraft readTableHead`,
 	"analysis.csvSource.rowKeyFault":        `Observed*2`,
 	"analysis.CSVKeyPropertyError.otherKey": `CSVKeyPropertyError CSVRevision Observed*2 SafeError TableDraft`,
 	"nextstep.Engine.csvRowKey":             `CSVKeyPropertyError`,

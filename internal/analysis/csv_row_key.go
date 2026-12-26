@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"context"
 	"errors"
 	"slices"
 )
@@ -111,12 +112,30 @@ func (s csvSource) keyQuestion(items []TableReviewItem, reading CSVReading) *CSV
 	return row
 }
 
-func (d TableDraft) confirmKey(cmd CSVCommand, items []TableReviewItem, reading CSVReading, prev *CSVRevision) *CSVKeyPropertyError {
-	key := reading.wholeKey()
-	if d.Terms != nil && slices.Equal(d.Terms.Command.Reading.wholeKey(), key) {
+type csvKeyStore interface {
+	SaveCSVKey(context.Context, Scope, string, TableDraft) error
+}
+
+// keepConfirmedKey saves the answer as soon as it arrives. The plan can still
+// stop for another reason, and its correction is a different command.
+func (c Coordinator) keepConfirmedKey(ctx context.Context, scope Scope, sum string, d *TableDraft, cmd CSVCommand) error {
+	key := cmd.Reading.wholeKey()
+	if len(key) == 0 || cmd.CommandKey != cmd.KeyConfirmation(key) || slices.Equal(d.ConfirmedKey, key) {
 		return nil
 	}
-	if cmd.CommandKey == cmd.KeyConfirmation(key) || prev != nil && prev.Reading != nil && slices.Equal(prev.Reading.wholeKey(), key) {
+	store, ok := c.Store.(csvKeyStore)
+	if !ok {
+		return ErrScope
+	}
+	d.ConfirmedKey = slices.Clone(key)
+	return store.SaveCSVKey(ctx, scope, sum, *d)
+}
+
+// confirmKey asks about a key that the profile does not prove. The question
+// comes back only when the proposed columns change.
+func (d TableDraft) confirmKey(items []TableReviewItem, reading CSVReading, prev *CSVRevision) *CSVKeyPropertyError {
+	key := reading.wholeKey()
+	if slices.Equal(d.ConfirmedKey, key) || d.Terms != nil && slices.Equal(d.Terms.Command.Reading.wholeKey(), key) || prev != nil && prev.Reading != nil && slices.Equal(prev.Reading.wholeKey(), key) {
 		return nil
 	}
 	if row := d.Start.CSV.snapshot().keyQuestion(items, reading); row != nil {

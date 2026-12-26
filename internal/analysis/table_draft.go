@@ -302,6 +302,9 @@ type TableItem struct {
 
 type TableDraft struct {
 	CSVPropertyRefused bool `json:"-"`
+	// ConfirmedKey names the columns that the person confirmed as the key. It
+	// outlives the command that carried the answer.
+	ConfirmedKey []string `json:"-"`
 	// Pending meanings outside Items, read under the same revision fence.
 	CSVRepeated             []CSVColumnRef    `json:"-"`
 	OtherMeanings           []TableItem       `json:"-"`
@@ -420,32 +423,34 @@ type TableWorkItem struct {
 type TableWorkState struct {
 	SearchDomain string `json:"searchDomain,omitempty"`
 	// Keep the initial discovery reference when a renewal uses the published revision.
-	MeaningOrigin       *TableCandidateRef `json:"meaningOrigin,omitempty"`
-	RejectedMeanings    []string           `json:"rejectedMeanings,omitempty"`
-	ClassLookup         string             `json:"classLookup,omitempty"`
-	SearchCatalog       string             `json:"searchCatalog,omitempty"`
-	UnverifiableTerms   []string           `json:"unverifiableTerms,omitempty"`
-	SearchedIntents     []string           `json:"searchedIntents,omitempty"`
-	PublishedSearch     bool               `json:"publishedSearch,omitempty"`
-	ReplyLooks          int                `json:"replyLooks,omitempty"`
-	ReplyDigest         string             `json:"replyDigest,omitempty"`
-	AssessmentRevision  int64              `json:"assessmentRevision,omitempty"`
-	AssessmentDigest    string             `json:"assessmentDigest,omitempty"`
-	AssessmentPending   bool               `json:"assessmentPending,omitempty"`
-	Stage               string             `json:"stage"`
-	Attempts            int                `json:"attempts"`
-	Started             time.Time          `json:"started,omitzero"`
-	RequestID           string             `json:"requestId,omitempty"`
-	RequestHash         string             `json:"requestHash,omitempty"`
-	DiscoveryBinding    string             `json:"discoveryBinding,omitempty"`
-	CompletedCount      *int               `json:"completedCount,omitempty"`
-	OwnerEnd            time.Time          `json:"ownerEnd,omitzero"`
-	Reformulations      int                `json:"reformulations"`
-	Intent              string             `json:"intent,omitempty"`
-	Sources             []TableWorkOption  `json:"sources,omitempty"`
-	Options             []TableWorkOption  `json:"options,omitempty"`
-	Assessments         []TableCandidate   `json:"assessments,omitempty"`
-	ConsecutiveFailures int                `json:"consecutiveFailures,omitempty"`
+	MeaningOrigin    *TableCandidateRef `json:"meaningOrigin,omitempty"`
+	RejectedMeanings []string           `json:"rejectedMeanings,omitempty"`
+	ClassLookup      string             `json:"classLookup,omitempty"`
+	// Of the row only: TableDraft.ConfirmedKey, kept by a later class search.
+	ConfirmedKey        []string          `json:"confirmedKey,omitempty"`
+	SearchCatalog       string            `json:"searchCatalog,omitempty"`
+	UnverifiableTerms   []string          `json:"unverifiableTerms,omitempty"`
+	SearchedIntents     []string          `json:"searchedIntents,omitempty"`
+	PublishedSearch     bool              `json:"publishedSearch,omitempty"`
+	ReplyLooks          int               `json:"replyLooks,omitempty"`
+	ReplyDigest         string            `json:"replyDigest,omitempty"`
+	AssessmentRevision  int64             `json:"assessmentRevision,omitempty"`
+	AssessmentDigest    string            `json:"assessmentDigest,omitempty"`
+	AssessmentPending   bool              `json:"assessmentPending,omitempty"`
+	Stage               string            `json:"stage"`
+	Attempts            int               `json:"attempts"`
+	Started             time.Time         `json:"started,omitzero"`
+	RequestID           string            `json:"requestId,omitempty"`
+	RequestHash         string            `json:"requestHash,omitempty"`
+	DiscoveryBinding    string            `json:"discoveryBinding,omitempty"`
+	CompletedCount      *int              `json:"completedCount,omitempty"`
+	OwnerEnd            time.Time         `json:"ownerEnd,omitzero"`
+	Reformulations      int               `json:"reformulations"`
+	Intent              string            `json:"intent,omitempty"`
+	Sources             []TableWorkOption `json:"sources,omitempty"`
+	Options             []TableWorkOption `json:"options,omitempty"`
+	Assessments         []TableCandidate  `json:"assessments,omitempty"`
+	ConsecutiveFailures int               `json:"consecutiveFailures,omitempty"`
 }
 
 type TableWorkOption struct {

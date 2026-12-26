@@ -16,6 +16,27 @@ func readCSVTerms(ctx context.Context, tx pgx.Tx, d *analysis.TableDraft) error 
 	return err
 }
 
+// SaveCSVKey keeps the key that the person confirmed. It is no proposal: the
+// revision and the terms stay as they are.
+func (s *Store) SaveCSVKey(ctx context.Context, scope analysis.Scope, sum string, d analysis.TableDraft) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	head, err := readTableHead(ctx, tx, scope, d.AnalysisID, "", sum, true)
+	if err != nil {
+		return err
+	}
+	if len(d.ConfirmedKey) == 0 || head.Phase != "DRAFT" || head.Start.CSV == nil || head.Revision != d.Revision || head.Start.CSV.ModelID != d.Start.CSV.ModelID || head.AdoptionPending {
+		return analysis.ErrConflict
+	}
+	if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_work=jsonb_set(row_work,'{confirmedKey}',$2::jsonb) where analysis_id=$1`, d.AnalysisID, d.ConfirmedKey); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // The serial fences even two callers holding the same draft revision. An
 // admission is still required for every effect outside this transaction.
 func (s *Store) SaveCSVTerms(ctx context.Context, scope analysis.Scope, sum string, d analysis.TableDraft, j analysis.CSVTerms) error {

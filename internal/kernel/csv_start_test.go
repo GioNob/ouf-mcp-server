@@ -115,6 +115,14 @@ func (s *csvStore) CSVHead(context.Context, analysis.Scope, string) (*analysis.C
 	return s.head, nil
 }
 
+func (s *csvStore) SaveCSVKey(_ context.Context, _ analysis.Scope, _ string, d analysis.TableDraft) error {
+	if d.Revision != s.draft.Revision {
+		return analysis.ErrConflict
+	}
+	s.draft.ConfirmedKey = d.ConfirmedKey
+	return nil
+}
+
 func (s *csvStore) SaveCSV(_ context.Context, _ analysis.Scope, _ string, d analysis.TableDraft, prev *analysis.CSVRevision, next analysis.CSVRevision) error {
 	if s.dropRefusal && (next.State == analysis.CSVRefused || next.State == "HELD") {
 		s.dropRefusal = false

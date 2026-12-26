@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
 func TestCSVRowKeyIsCheckedWithThePlan(t *testing.T) {
@@ -156,5 +158,63 @@ func TestRowKeyFault(t *testing.T) {
 		if got := s.rowKeyFault(c.groups, c.key); got != c.want {
 			t.Error(c.key, got, c.want)
 		}
+	}
+}
+
+// The person chooses the key, then the plan stops for another reason. The
+// corrected plan with the same key must not ask again. Another key must.
+func TestCSVConfirmedKeyIsAskedOnce(t *testing.T) {
+	for name, wrong := range map[string]func([]TableReviewItem) TableDisposition{
+		"same property": func(items []TableReviewItem) TableDisposition { return items[2].Disposition },
+		"excluded":      func([]TableReviewItem) TableDisposition { return TableDisposition{Kind: "EXCLUDE", Reason: "x"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := flatProfile(t, func(observed csvObject, items []TableReviewItem) {
+				observed["rowCount"] = json.Number("1000")
+				for n, count := range []json.Number{"600", "650"} {
+					observed["columns"].(csvObject)[items[n].Name].(csvObject)["distinctCount"] = count
+				}
+			})
+			first, chosen := []string{r.store.items[0].Name}, []string{r.store.items[1].Name}
+			asks := func(key []string, command string) (question bool) {
+				t.Helper()
+				r.cmd.Reading.Key, r.cmd.CommandKey = key, command
+				_, err := r.step(r.cmd)
+				var stop *CSVKeyPropertyError
+				return errors.As(err, &stop) && stop.RowKey != nil && stop.RowKey.Question != nil
+			}
+			if !asks(first, uuid.NewString()) || r.store.draft.ConfirmedKey != nil {
+				t.Fatal("the key was not asked")
+			}
+			good := r.store.items[1].Disposition
+			r.store.items[1].Disposition = wrong(r.store.items)
+			if asks(chosen, r.cmd.KeyConfirmation(chosen)) || r.store.draft.Terms != nil {
+				t.Fatal("the plan did not stop for its own reason")
+			}
+			r.store.items[1].Disposition = good
+			// The correction can change the revision too.
+			r.store.draft.Revision++
+			r.cmd.ExpectedRevision = r.store.draft.Revision
+			if !asks(first, uuid.NewString()) {
+				t.Fatal("another key was not asked")
+			}
+			if asks(chosen, uuid.NewString()) || r.store.draft.Terms == nil {
+				t.Fatal("the confirmed key was asked again")
+			}
+		})
+	}
+}
+
+// A command key bound to other columns confirms nothing.
+func TestCSVKeyConfirmationBelongsToItsColumns(t *testing.T) {
+	r := flatProfile(t, func(observed csvObject, items []TableReviewItem) {
+		observed["rowCount"] = json.Number("1000")
+		observed["columns"].(csvObject)[items[0].Name].(csvObject)["distinctCount"] = json.Number("600")
+	})
+	r.cmd.CommandKey = r.cmd.KeyConfirmation([]string{r.store.items[1].Name})
+	_, err := r.step(r.cmd)
+	var stop *CSVKeyPropertyError
+	if !errors.As(err, &stop) || stop.RowKey == nil || stop.RowKey.Question == nil || r.store.draft.ConfirmedKey != nil {
+		t.Fatal(err, r.store.draft.ConfirmedKey)
 	}
 }
