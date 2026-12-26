@@ -116,6 +116,9 @@ func ReadCSVPracticeState(body []byte) (state CSVPracticeState) {
 		}
 		state.Visibility = v
 		state.Link = v.Link
+		if state.Link == "" && v.OpenData != nil {
+			state.Link = v.OpenData.ReviewURL
+		}
 		if v.VisibilityURL != "" {
 			state.Link = v.VisibilityURL
 		}

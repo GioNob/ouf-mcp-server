@@ -1440,6 +1440,10 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 	var reply rowReadReply
 	fields := previewObject(body)
 	known := r.proposedFields()
+	if _, ok := csvOpenData(fields, s.CSV.Pin.PracticeRef); !ok {
+		return ErrProfile
+	}
+	delete(fields, "openData")
 	for key := range fields {
 		switch key {
 		case "basisHash", "revision", "codelistSummaries":

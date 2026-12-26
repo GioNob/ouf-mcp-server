@@ -89,6 +89,7 @@ type waitService struct {
 	group                      singleflight.Group
 	mu                         sync.Mutex
 	pickers                    map[[32]byte]pickerReceipt
+	openDataOffers             map[[32]byte]bool
 	active                     map[string]int
 	total                      int
 }

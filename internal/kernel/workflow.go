@@ -613,8 +613,8 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 	if manifest.RowModelV2Enabled() && c.ToolName == "source.onboarding.read" && !result.IsError {
 		raw, _ := json.Marshal(obs)
 		practiceState = analysis.ReadCSVPracticeState(raw)
-		// The chat receives only the validated page and date in the next message.
-		for _, key := range []string{"visibilityUrl", "publishedDataUrl", "publicColumns", "closedByOther"} {
+		// Only validated links, dates and counts reach the next message.
+		for _, key := range []string{"visibilityUrl", "publishedDataUrl", "publicColumns", "closedByOther", "openData"} {
 			delete(obs, key)
 		}
 	}
@@ -681,6 +681,7 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 				next = engine.CSVMissingNext(args, state, next)
 			} else {
 				summary := coordinator.CSVPublishedSummary(ctx, i.Identity, practice, source, publication, canonical)
+				s.onceOpenData(ctx, practice, &summary.CSVVisibility)
 				nextstep.AddCSVSummary(next, practice, summary)
 				if summary.Linked && rows {
 					next = engine.CSVLinkCount(args, next)
@@ -690,6 +691,8 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 			next = engine.CSVMissingNext(args, analysis.CSVMissing{}, next)
 		}
 		if csvRead {
+			practice, _ := obs["onboardingVersionId"].(string)
+			s.onceOpenData(ctx, practice, &practiceState.Visibility)
 			next = engine.CSVPracticeNext(args, obs, practiceState, next)
 		}
 		if !result.IsError && !batch {
@@ -720,9 +723,34 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 	return next, structured, csvRead
 }
 
+// Keep only a bounded set of principal/practice digests. Even when full,
+// the management link remains available for an explicit request.
+func (s *workflowServer) onceOpenData(ctx context.Context, practice string, v *analysis.CSVVisibility) {
+	if v.OpenData == nil || v.OpenData.Status != "OFF" {
+		return
+	}
+	binding := waitBinding(ctx)
+	if len(binding) == 0 || s.waits == nil {
+		return
+	}
+	key := sha256.Sum256(append(binding, practice...))
+	w := s.waits
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.openDataOffers == nil {
+		w.openDataOffers = make(map[[32]byte]bool)
+	}
+	if w.openDataOffers[key] || len(w.openDataOffers) >= 1024 {
+		v.Offered = true
+		return
+	}
+	w.openDataOffers[key] = true
+}
+
 func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, args map[string]any, result *mcp.CallToolResult, batch bool) *mcp.CallToolResult {
 	c := t.capability
 	obs := ownerObject(result)
+	_, hasOpenData := obs["openData"]
 	engine := s.observedEngine(ctx, result)
 	next, structured, csvRead := s.resultNext(ctx, engine, c, args, obs, result, batch)
 	freshDetail := freshTableDetail(result)
@@ -794,10 +822,18 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	pickerIssued := c.ToolName == "source.file.upload" && obs["pickerUrl"] != nil
 	conversation := csvRead || manifest.RowModelV2Enabled() && c.ToolName == "source.file.preview" && args["view"] == "ASSETS" || csvID != "" || c.NextPolicy == "sourceAPI" || obs["schema"] == sourceAPIConversation || c.ToolName == "urban.object.search" && args["practiceRef"] != nil
 	conversation = conversation || manifest.CSVPublicLinksEnabled() && c.ToolName == "urban.object.related_search" && args["canonicalType"] != nil
+	if c.ToolName == "source.onboarding.read" && hasOpenData {
+		// Rebuild text even if the response lacked a complete CSV envelope.
+		delete(structured, "openData")
+		conversation = true
+	}
 	if result.IsError {
 		// Keep the original public text projection. Only the validated
 		// continuation is needed by clients that omit structured content.
 		message := ownerObject(&mcp.CallToolResult{Content: result.Content})
+		if c.ToolName == "source.onboarding.read" {
+			delete(message, "openData")
+		}
 		if message == nil {
 			message = nextstep.Object{"code": structured["code"]}
 		}
