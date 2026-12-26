@@ -317,7 +317,7 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			if discovery.RestartDiscovery {
 				state.FrameRestarts++
 				state.Stage, state.RequestID, state.RequestHash, state.DiscoveryBinding = BatchRequest, "", "", ""
-				state.CompletedCount, state.OwnerEnd = nil, time.Time{}
+				state.CompletedCount, state.OwnerEnd = nil, discovery.OwnerEnd
 				return tableRetry(job, maintenanceDecision(obs), observed), nil
 			}
 		}

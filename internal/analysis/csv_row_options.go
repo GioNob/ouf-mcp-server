@@ -1,36 +1,30 @@
 package analysis
 
 import (
+	"errors"
+	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
-// Rank before the card takes its five choices. Reserve room for direct
-// alternatives, but show specific links ahead of unrelated generic terms.
+// Rank all fits before the review card takes its five choices.
 func (s *csvColumnSearch) orderedFits() []csvCatalogFit {
-	var direct, generic, linked []csvCatalogFit
+	var direct, near, generic, far []csvCatalogFit
 	for _, fit := range s.Fits {
 		switch {
+		case len(fit.Candidate.Path) > 2:
+			far = append(far, fit)
 		case fit.Generic:
 			generic = append(generic, fit)
 		case len(fit.Candidate.Path) == 1:
 			direct = append(direct, fit)
 		default:
-			linked = append(linked, fit)
+			near = append(near, fit)
 		}
 	}
-	if s.Asked > 0 {
-		return slices.Concat(direct, linked, generic)
-	}
-	at := min(len(linked), max(0, columnHits-len(direct)-len(generic)))
-	for i, f := range linked[:at] {
-		if len(f.Candidate.Path) > 2 || slices.ContainsFunc(generic, func(g csvCatalogFit) bool { return g.Candidate.TermRef == f.Candidate.TermRef }) {
-			at = i
-			break
-		}
-	}
-	return slices.Concat(direct, linked[:at], generic, linked[at:])
+	return slices.Concat(direct, near, generic, far)
 }
 
 func (s *csvColumnSearch) hasSpecificFit() bool {
@@ -55,7 +49,24 @@ func (s *csvColumnSearch) keepGeneric(old *csvColumnSearch, item TableReviewItem
 var genericRowWords = [...]string{"nome", "descrizione", "codice"}
 
 func genericRowLabel(label string) bool {
-	return slices.Contains(genericRowWords[:], meaningWords(label))
+	word := meaningWords(label)
+	return word == keyIntent || slices.Contains(genericRowWords[:], word)
+}
+
+// Direct catalog fits can display a definition after the label. Classify
+// the original term, keeping the owner's reason for ranked batch hits.
+func (f csvCatalogFit) genericKey(labels map[string]string) bool {
+	label := f.Label
+	if f.Search == nil && labels[f.Candidate.TermRef] != "" {
+		label = labels[f.Candidate.TermRef]
+	}
+	switch meaningWords(label) {
+	case "nome", "descrizione":
+		return false
+	case "codice", keyIntent:
+		return true
+	}
+	return f.Search != nil && slices.Contains(f.Search.Reasons, "GENERIC_IDENTIFIER")
 }
 
 func (h columnHit) genericLeaf() bool {
@@ -109,6 +120,11 @@ func (p *CSVPipeline) rowProbe(b *CSVBinding, item TableReviewItem, search func(
 		if generic && meaningWords(t.Label["it"]) != q {
 			continue
 		}
+		// Linked batch leaves and additional title matches share five slots.
+		if !generic && s.Batch != nil && len(f.Options) >= columnHits {
+			f.Truncated = true
+			break
+		}
 		j.rememberCatalogTerm(t)
 		before := len(f.Options)
 		j.queueOption(csvCatalogOption{Property: t.option(), Generic: generic || genericRowLabel(t.Label["it"])})
@@ -120,20 +136,94 @@ func (p *CSVPipeline) rowProbe(b *CSVBinding, item TableReviewItem, search func(
 	return nil
 }
 
-func (p *CSVPipeline) nextRowCheck(items []TableReviewItem) int {
+// Give every pending column its first check before spending the next
+// round. The persisted counts also order partial waves after a restart.
+func (p *CSVPipeline) rowWave(items []TableReviewItem, width int) []int {
 	if p.Plan != nil {
-		return -1
+		return nil
 	}
+	var rows []int
+	fewest := csvCatalogCheckLimit
 	for n, item := range items {
 		s := p.Columns[n]
 		if s == nil || s.RowChecked || s.Batch == nil || s.Batch.Result == nil || item.Disposition.ReasonCode != CSVLocalMiss || s.keyed(item) {
 			continue
 		}
-		if s.Frontier != nil || !s.hasSpecificRow() || slices.ContainsFunc(s.Fits, func(f csvCatalogFit) bool { return len(f.Candidate.Path) > 1 }) {
-			return n
+		checks := 0
+		if s.Frontier != nil {
+			checks = s.Frontier.RowChecks
+		} else if s.hasSpecificRow() && !slices.ContainsFunc(s.Fits, func(f csvCatalogFit) bool { return len(f.Candidate.Path) > 1 }) {
+			continue
+		}
+		if checks < fewest {
+			rows = nil
+			fewest = checks
+		}
+		if checks == fewest && len(rows) < width {
+			rows = append(rows, n)
 		}
 	}
-	return -1
+	return rows
+}
+
+// Each worker owns a column and a private journal. Share equivalent reads
+// within the wave, then merge successful work in ordinal order before saving.
+func (p *CSVPipeline) checkRows(d TableDraft, items []TableReviewItem, rows []int, search func(csvObject) ([]csvCatalogTerm, error), assess func(TableReviewItem, TableWorkOption, TableAssessInput) (TableCandidate, error)) []error {
+	j := &p.Journal
+	j.Index = rows[0]
+	var group sync.WaitGroup
+	var reads sync.Map
+	journals := make([]CSVTerms, len(rows))
+	errs := make([]error, len(rows))
+	for k, n := range rows {
+		group.Go(func() {
+			local := *p
+			l := &local.Journal
+			l.CatalogCache = maps.Clone(j.CatalogCache)
+			l.CatalogLabels = maps.Clone(j.CatalogLabels)
+			l.CatalogMeanings = maps.Clone(j.CatalogMeanings)
+			l.LinkBudgets = maps.Clone(j.LinkBudgets)
+			errs[k] = local.batchRowStep(d, items[n], func(args csvObject) ([]csvCatalogTerm, error) {
+				read, _ := reads.LoadOrStore(Digest(args), sync.OnceValues(func() ([]csvCatalogTerm, error) { return search(args) }))
+				return read.(func() ([]csvCatalogTerm, error))()
+			}, func(o TableWorkOption, in TableAssessInput) (TableCandidate, error) { return assess(items[n], o, in) })
+			journals[k] = *l
+		})
+	}
+	group.Wait()
+	if j.CatalogCache == nil {
+		j.CatalogCache = map[string][]csvCatalogTerm{}
+	}
+	if j.CatalogLabels == nil {
+		j.CatalogLabels = map[string]string{}
+	}
+	if j.CatalogMeanings == nil {
+		j.CatalogMeanings = map[string]string{}
+	}
+	if j.LinkBudgets == nil {
+		j.LinkBudgets = map[int]csvLinkBudget{}
+	}
+	checks := j.CatalogChecks
+	for k, n := range rows {
+		l := &journals[k]
+		j.CatalogChecks += l.CatalogChecks - checks
+		for key, terms := range l.CatalogCache {
+			if _, ok := j.CatalogCache[key]; !ok {
+				j.CatalogCache[key] = terms
+				j.CatalogReads++
+			}
+		}
+		for key, label := range l.CatalogLabels {
+			if _, ok := j.CatalogLabels[key]; !ok {
+				j.CatalogLabels[key] = label
+			}
+		}
+		maps.Copy(j.CatalogMeanings, l.CatalogMeanings)
+		if p.Columns[n].RowChecked {
+			j.LinkBudgets[n] = l.LinkBudgets[n]
+		}
+	}
+	return errs
 }
 
 // The ranked batch can fill its page with linked hits. Check their
@@ -169,7 +259,30 @@ func (p *CSVPipeline) batchRowStep(d TableDraft, item TableReviewItem, search fu
 	start, reads, checks := time.Now(), j.CatalogReads, j.CatalogChecks
 	var err error
 	if f.Checked < len(f.Options) {
+		// A typed assessment retried as text also uses one slot.
+		limit := columnHits
+		if f.RowProbe > 1 {
+			limit += len(genericRowWords)
+		}
+		if f.RowChecks >= limit {
+			f.Truncated = true
+			f.Checked = len(f.Options)
+			f.TextFallback = false
+			return nil
+		}
 		err = p.assess(item, assess, d)
+		if errors.Is(err, ErrTableAssessBindingStale) {
+			if f.RowStale >= maxStaleProofs {
+				s.RowChecked, f.Truncated = true, true
+				j.CatalogChecks++
+				err = nil
+			} else {
+				f.RowStale++
+			}
+		} else if err == nil {
+			f.RowStale = 0
+			f.RowChecks += j.CatalogChecks - checks
+		}
 	} else {
 		err = p.rowProbe(d.Start.CSV, item, search)
 	}

@@ -166,7 +166,7 @@ func registerTableAssess(s *workflowServer, cap manifest.Capability, snapshot *m
 			draft, col, option, err := store.ReadTableAssessmentTarget(ctx, scope, s.manifestChecksum, &in)
 			if errors.Is(err, analysis.ErrInvalid) {
 				field := "target.ordinal"
-				if draft.RowClass.ClassRef != "" && in.Target.SubjectRef != draft.RowClass.ClassRef {
+				if requested.Target.TargetRef == "" && draft.RowClass.ClassRef != "" && requested.Target.SubjectRef != draft.RowClass.ClassRef {
 					field = "target.subjectRef"
 				}
 				return assessmentInputError(in, field), nil, nil

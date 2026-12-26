@@ -1416,6 +1416,9 @@ type preflightStore struct {
 }
 
 func (f *preflightStore) ReadTableAssessmentTarget(_ context.Context, _ analysis.Scope, _ string, in *analysis.TableAssessInput) (analysis.TableDraft, analysis.TableWorkItem, analysis.TableWorkOption, error) {
+	if in.Target.Ordinal == 999 {
+		return f.draft, analysis.TableWorkItem{}, analysis.TableWorkOption{}, analysis.ErrInvalid
+	}
 	in.Target.SubjectRef = f.draft.RowClass.ClassRef
 	return f.draft, analysis.TableWorkItem{}, analysis.TableWorkOption{}, nil
 }

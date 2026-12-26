@@ -162,6 +162,7 @@ type csvCatalogBudget struct {
 }
 
 type csvCatalogFrontier struct {
+	RowStale, RowChecks                    int      `json:",omitempty"`
 	RowTried                               []string `json:",omitempty"`
 	RowProbe                               int      `json:",omitempty"`
 	TextFallback                           bool     `json:",omitempty"`

@@ -66,3 +66,15 @@ func TestMaintenanceNeedsTerminalEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestMaintenanceOwnerDeadline(t *testing.T) {
+	now := time.Now().UTC()
+	for _, delta := range []time.Duration{-time.Second, 0, time.Minute} {
+		end := now.Add(delta)
+		body, _ := json.Marshal(map[string]any{"requestId": "f61504c7-839c-4654-82dc-d25ad6323324", "state": "FAILED", "recoveryState": "BLOCKED", "errorCode": orchestration.DiscoveryFrameWait, "budgetDeadline": end})
+		got := batchDiscoveryResult(BatchWorkColumn{OwnerEnd: now.Add(time.Hour)}, BatchStatus, orchestration.Result{Body: body, Observation: orchestration.OwnerObservation{At: now, Status: 200}})
+		if got.RestartDiscovery != (delta > 0) || !got.OwnerEnd.Equal(end) {
+			t.Error(delta, got)
+		}
+	}
+}

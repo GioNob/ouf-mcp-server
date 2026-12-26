@@ -312,9 +312,13 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 			return false, ctx.Err()
 		}
 		search, check := p.nextColumns(items, min(columnWidth, limits.MaxIntents))
-		row := -1
+		var rows []int
 		if len(search)+len(check) == 0 && d.Start.CSV.ReviewMeanings() {
-			row = p.nextRowCheck(items)
+			width := min(columnWidth, remaining, max(1, csvCatalogCheckLimit-p.Journal.CatalogChecks), max(1, csvCatalogReadLimit-p.Journal.CatalogReads))
+			if p.Wave > 0 {
+				width = min(width, p.Wave)
+			}
+			rows = p.rowWave(items, width)
 		}
 		var errs []error
 		switch {
@@ -336,13 +340,13 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 			}
 			rows, e := w.searchColumns(callCtx, i, sum, d, batch, limits)
 			errs = []error{p.receiveColumns(search, rows, e)}
-		case row >= 0:
-			remaining--
-			errs = []error{p.batchRowStep(d, items[row], func(args csvObject) ([]csvCatalogTerm, error) {
+		case len(rows) > 0:
+			remaining -= len(rows)
+			errs = p.checkRows(d, items, rows, func(args csvObject) ([]csvCatalogTerm, error) {
 				return w.csvSearchCatalog(callCtx, i, sum, d, args, "")
-			}, func(o TableWorkOption, in TableAssessInput) (TableCandidate, error) {
-				return assess(callCtx, items[row], o, in)
-			})}
+			}, func(item TableReviewItem, o TableWorkOption, in TableAssessInput) (TableCandidate, error) {
+				return assess(callCtx, item, o, in)
+			})
 		default:
 			p.Stage = 8
 			d.Items = nil

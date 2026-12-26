@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -112,7 +113,7 @@ func TestGenericRowOptions(t *testing.T) {
 			p = restartPipeline(t, p)
 		}
 		v := p.Columns[n].disposition(item)
-		if !p.Columns[n].RowChecked || len(v.MeaningOptions) != 7 || v.MeaningOptions[0].Label != "specifica" || v.MeaningOptions[3].Label != "Proposta generica · nome" || v.MeaningOptions[4].Label != "Proposta generica · descrizione" {
+		if !p.Columns[n].RowChecked || len(v.MeaningOptions) != 7 || v.MeaningOptions[4].Label != "specifica" || v.MeaningOptions[5].Label != "Proposta generica · nome" || v.MeaningOptions[6].Label != "Proposta generica · descrizione" {
 			t.Fatal(v.MeaningOptions)
 		}
 	}
@@ -284,5 +285,180 @@ func TestCorrectionGenericSeed(t *testing.T) {
 	}
 	if !s.RowChecked || len(s.Fits) != 2 || !s.Fits[0].Generic || !s.Fits[1].Generic {
 		t.Fatal(s.disposition(item).MeaningOptions)
+	}
+}
+
+func TestRowStaleLimit(t *testing.T) {
+	d, items, _ := csvFixture(t)
+	p := newPipeline(d, time.Now())
+	p.Columns[0] = &csvColumnSearch{Intent: "test", Stage: 8, Batch: &columnProgress{Result: &columnResult{}}}
+	for range maxStaleProofs + 2 {
+		err := p.batchRowStep(d, items[0], func(csvObject) ([]csvCatalogTerm, error) {
+			return []csvCatalogTerm{testCSVTermDetail(PublishedMatch{SemanticID: "urn:test:p"}, "PROPERTY", "test")}, nil
+		}, func(TableWorkOption, TableAssessInput) (TableCandidate, error) {
+			return TableCandidate{}, ErrTableAssessBindingStale
+		})
+		if err != nil && err != ErrTableAssessBindingStale {
+			t.Fatal(err)
+		}
+		p = restartPipeline(t, p)
+	}
+	if s := p.Columns[0]; !s.RowChecked || !s.Truncated {
+		t.Fatal("stale proposal still pending")
+	}
+}
+
+func TestRowTitleLimit(t *testing.T) {
+	d, items, _ := csvFixture(t)
+	p := newPipeline(d, time.Now())
+	s := &csvColumnSearch{Intent: "test", Stage: 8, Batch: &columnProgress{Result: &columnResult{}}}
+	p.Columns[0] = s
+	checks := 0
+	for range 16 {
+		if s.RowChecked {
+			break
+		}
+		err := p.batchRowStep(d, items[0], func(args csvObject) ([]csvCatalogTerm, error) {
+			var out []csvCatalogTerm
+			if args["q"] == "test" {
+				for range 100 {
+					out = append(out, testCSVTermDetail(PublishedMatch{SemanticID: "urn:test:" + uuid.NewString()}, "PROPERTY", "test"))
+				}
+			}
+			return out, nil
+		}, func(TableWorkOption, TableAssessInput) (TableCandidate, error) {
+			checks++
+			return TableCandidate{TableAssessment: TableAssessment{Verdict: "INCOMPATIBLE"}}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if checks != 5 || !s.Truncated || !s.RowChecked {
+		t.Fatal(checks, s.Truncated)
+	}
+}
+
+func TestGenericKeyFallback(t *testing.T) {
+	for _, q := range genericRowWords {
+		for _, specific := range []bool{false, true} {
+			paths := map[string][][]string{}
+			want := ""
+			if q == "codice" {
+				want = keyOther
+			}
+			if specific {
+				paths[keyIntent] = [][]string{{keyCode}}
+				want = keyCode
+			}
+			r := newColumnRun(t, 4, paths, map[string]string{q: keyOther})
+			if q == "codice" {
+				// The catalog adds the definition to the displayed label.
+				r.draft.RowClass.Pipeline.Columns[3].Fits[0].Label = "codice (sequenza alfanumerica)"
+			}
+			if err := r.step(r.reading(3)); err != ErrCSVKeySearch {
+				t.Errorf("%s skipped search: %v", q, err)
+				continue
+			}
+			r.search()
+			cols, err := r.offers(r.reading(3))
+			if want == "" {
+				if err == nil || SafeError(err) != CSVKeyPropertyRequired {
+					t.Fatalf("%s: expected missing key, got %v", q, err)
+				}
+			} else if err != nil || offeredIRI(cols[3]) != want {
+				t.Errorf("%s want %s: %v %v", q, want, cols[3], err)
+			}
+		}
+	}
+}
+
+func TestRowWavesShareBudget(t *testing.T) {
+	_, store, _, _, _ := columnRun(t, 64)
+	d, items := store.draft, store.items
+	p := newPipeline(d, time.Now())
+	for n, item := range items {
+		p.Columns[n] = &csvColumnSearch{Intent: item.Name, Stage: 8, Batch: &columnProgress{Result: &columnResult{}}}
+	}
+	var reads, active, peak atomic.Int32
+	checks := make([]int, 64)
+	search := func(args csvObject) ([]csvCatalogTerm, error) {
+		reads.Add(1)
+		q := args["q"].(string)
+		if genericRowLabel(q) {
+			return []csvCatalogTerm{testCSVTermDetail(PublishedMatch{SemanticID: "urn:test:" + q}, "PROPERTY", q)}, nil
+		}
+		var terms []csvCatalogTerm
+		for range 6 {
+			terms = append(terms, testCSVTermDetail(PublishedMatch{SemanticID: "urn:test:" + uuid.NewString()}, "PROPERTY", q))
+		}
+		return terms, nil
+	}
+	assess := func(item TableReviewItem, o TableWorkOption, in TableAssessInput) (TableCandidate, error) {
+		checks[item.Ordinal]++
+		count := active.Add(1)
+		defer active.Add(-1)
+		for old := peak.Load(); count > old; old = peak.Load() {
+			if peak.CompareAndSwap(old, count) {
+				break
+			}
+		}
+		time.Sleep(time.Millisecond)
+		return TableCandidate{TableAssessment: TableAssessment{Verdict: "INCOMPATIBLE"}}, nil
+	}
+	for round := 0; round < 150; round++ {
+		rows := p.rowWave(items, columnWidth)
+		if len(rows) == 0 {
+			break
+		}
+		for _, err := range p.checkRows(d, items, rows, search, assess) {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if round%7 == 0 {
+			p = restartPipeline(t, p)
+		}
+		if p.Journal.CatalogChecks == 192 {
+			for n, c := range checks {
+				if c != 3 {
+					t.Fatalf("column %d got %d checks", n, c)
+				}
+			}
+		}
+	}
+	for n, c := range checks {
+		if c != 8 || !p.Columns[n].RowChecked {
+			t.Errorf("column %d got %d checks", n, c)
+		}
+	}
+	if reads.Load() != 67 || p.Journal.CatalogReads != 67 || p.Journal.CatalogChecks != csvCatalogCheckLimit || peak.Load() < 2 || peak.Load() > columnWidth {
+		t.Fatal(reads.Load(), p.Journal.CatalogReads, p.Journal.CatalogChecks, peak.Load())
+	}
+}
+
+func TestRowRankAfterRewording(t *testing.T) {
+	s := csvColumnSearch{}
+	for n, length := range []int{3, 1, 2, 1} {
+		s.Fits = append(s.Fits, csvCatalogFit{Generic: n == 1, Candidate: TableCandidate{Path: make([]string, length)}})
+	}
+	for _, asked := range []int{0, 1} {
+		s.Asked = asked
+		fits := s.orderedFits()
+		if len(fits[0].Candidate.Path) != 1 || fits[0].Generic || len(fits[1].Candidate.Path) != 2 || !fits[2].Generic || len(fits[3].Candidate.Path) != 3 {
+			t.Fatal(s.Asked, fits)
+		}
+	}
+}
+
+func TestGenericKeyNeedsAnswer(t *testing.T) {
+	r := newColumnRun(t, 4, nil, map[string]string{"codice": keyOther})
+	if err := r.step(r.reading(3)); err != ErrCSVKeySearch {
+		t.Fatal(err)
+	}
+	p := r.draft.RowClass.Pipeline
+	p.endKeySearch("Ricerca non riuscita")
+	if cols, err := r.offers(r.reading(3)); err == nil || offeredIRI(cols[3]) != "" {
+		t.Fatal("failed search authorized a generic key")
 	}
 }

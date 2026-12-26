@@ -103,6 +103,9 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 		j.completeRelation(key, candidates)
 		return nil
 	}
+	if !m.OwnerEnd.IsZero() && !w.now().Before(m.OwnerEnd) {
+		return orchestration.ErrAttemptBudget
+	}
 	requestKey := key
 	if m.FrameRestarts > 0 {
 		requestKey = csvCommandKey([]any{key, m.FrameRestarts})
@@ -140,7 +143,10 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 				return ErrConflict
 			}
 			m.Stage, m.RequestID = BatchStatus, result.ResultID.String()
-			m.OwnerEnd = j.progress(d).Deadline(d.Start)
+			end := j.progress(d).Deadline(d.Start)
+			if m.OwnerEnd.IsZero() || end.Before(m.OwnerEnd) {
+				m.OwnerEnd = end
+			}
 			return nil
 		}
 		if decision.Action() != orchestration.Accept && decision.Action() != orchestration.Proceed {
@@ -172,7 +178,7 @@ func (j *CSVTerms) discoverCatalogRelation(ctx context.Context, w BatchWorker, i
 		if attemptBudget(w.now, m.FrameRestarts, j.progress(d).Deadline(d.Start)).Action() == orchestration.Stop {
 			return orchestration.ErrAttemptBudget
 		}
-		m.Stage, m.RequestID, m.CompletedCount, m.OwnerEnd = BatchRequest, "", nil, time.Time{}
+		m.Stage, m.RequestID, m.CompletedCount, m.OwnerEnd = BatchRequest, "", nil, parsed.OwnerEnd
 		return attemptFailure(maintenanceDecision(result.Observation), nil)
 	}
 	if parsed.Outcome.State == "BLOCKED" {

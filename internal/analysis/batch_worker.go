@@ -369,6 +369,9 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 				next := batchPending(col, BatchStatus, maxTime(w.now(), prior.Observation.Due))
 				next.Outcome.RequestID = prior.ResultID.String()
 				next.OwnerEnd = col.RetryStarted.Add(batchBudget)
+				if !col.OwnerEnd.IsZero() {
+					next.OwnerEnd = minTime(next.OwnerEnd, col.OwnerEnd)
+				}
 				return []BatchWorkResult{next}, nil, nil
 			}
 			if prior.AttemptState == "SUCCEEDED" ||
@@ -440,7 +443,7 @@ func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, chec
 			if err == nil && len(results) == 1 && results[0].State == "PENDING" {
 				next := &results[0]
 				next.Stage, next.RestartDiscovery, next.CheckMandate = BatchRequest, true, mandated
-				next.Outcome.RequestID, next.OwnerEnd, next.CompletedCount = "", time.Time{}, nil
+				next.Outcome.RequestID, next.OwnerEnd, next.CompletedCount = "", result.OwnerEnd, nil
 			}
 			return results, pause, err
 		}
@@ -813,19 +816,23 @@ func batchDiscoveryResult(col BatchWorkColumn, stage string, r orchestration.Res
 		return batchBlocked(col, InvalidOwner)
 	}
 	col.RequestID = receipt.RequestID
-	// Only a matching terminal receipt authorizes a new owner key. A failed
-	// read, cancellation or exhausted budget never does.
-	if receipt.State == "FAILED" && receipt.ErrorCode == orchestration.DiscoveryFrameWait &&
-		(receipt.RecoveryState == "" || receipt.RecoveryState == "ACTIVE" || receipt.RecoveryState == "BLOCKED") &&
-		r.Observation.Status >= 200 && r.Observation.Status < 300 && r.Observation.Reason != orchestration.InvalidWindow {
-		return BatchWorkResult{Ordinal: col.Ordinal, RestartDiscovery: true}
-	}
 	if col.OwnerEnd.IsZero() {
 		col.OwnerEnd = r.Observation.At.Add(batchBudget)
 	}
 	if receipt.BudgetDeadline != nil && !receipt.BudgetDeadline.IsZero() && receipt.State != "SUCCEEDED" {
 		col.OwnerEnd = minTime(col.OwnerEnd, *receipt.BudgetDeadline)
 	}
+	// Only a matching terminal receipt authorizes a new owner key. A failed
+	// read, cancellation or exhausted budget never does.
+	if receipt.State == "FAILED" && receipt.ErrorCode == orchestration.DiscoveryFrameWait &&
+		(receipt.RecoveryState == "" || receipt.RecoveryState == "ACTIVE" || receipt.RecoveryState == "BLOCKED") &&
+		r.Observation.Status >= 200 && r.Observation.Status < 300 && r.Observation.Reason != orchestration.InvalidWindow {
+		if !r.Observation.At.Before(col.OwnerEnd) {
+			return batchBlocked(col, "DISCOVERY_STOPPED")
+		}
+		return BatchWorkResult{Ordinal: col.Ordinal, OwnerEnd: col.OwnerEnd, RestartDiscovery: true}
+	}
+
 	switch receipt.RecoveryState {
 	case "BLOCKED", "PAUSED_EXHAUSTED", "CANCELLED":
 		return batchBlocked(col, "DISCOVERY_STOPPED")

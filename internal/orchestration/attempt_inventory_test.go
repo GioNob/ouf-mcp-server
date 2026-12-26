@@ -194,6 +194,7 @@ var reviewedConsumers = map[string]string{
 	// Reads the pinned publication and passes the draft to startColumn and
 	// assess. Owner errors go back to columnFailures without retry decisions.
 	"analysis.CSVPipeline.batchRowStep":   `TableDraft`,
+	"analysis.CSVPipeline.checkRows":      `TableDraft`,
 	"analysis.BatchWorker.searchColumns":  `Action BatchWork DecideAttempt Observation SavedObservation TableDraft attemptFailure*2 call ownerDecision`,
 	"orchestration.Decision.CSVWait":      `Decision State`,
 	"analysis.CSVPipeline.columnFailures": `Action*3 Code*2 DecideAttempt Due*3 Result TableErrorCode retryBudget`,
@@ -548,7 +549,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.batchOwnerFailure":          `OwnerObservation`,
 	"analysis.BatchWorker.batchDecision":  `DecideAttempt Decision*3 Due Observation*2 Result ownerDecision`,
 	"analysis.BatchWorker.delay":          `Action*2 BatchWork BatchWorkResult*2 Code DecideAttempt Decision*4 Due*2 Observation PauseRoute RateLimited*2 Result WaitReason batchBlock batchBlocked batchPending`,
-	"analysis.batchDiscoveryResult":       `BatchWorkResult*2 Due Observation*8 Result batchBlocked*4 batchPending*3`,
+	"analysis.batchDiscoveryResult":       `BatchWorkResult*2 Due Observation*9 Result batchBlocked*5 batchPending*3`,
 
 	// Profile data, distinct from owner clocks | TestCSVIndependentSchemaHashes
 	"analysis.BatchStart.CurrentCatalog": `BatchStart`,

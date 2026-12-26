@@ -149,6 +149,17 @@ func (d TableDraft) meaningChoices(item TableReviewItem, key bool, taken map[str
 		copy := *search
 		if !key {
 			copy.Fits = slices.DeleteFunc(slices.Clone(copy.Fits), csvCatalogFit.foundForKey)
+		} else {
+			// KeyFor records the attempt even when the owner never answered.
+			batch := search.Batch
+			answered := batch != nil && batch.Result != nil && batch.Checked == len(batch.Result.Hits) &&
+				strings.EqualFold(NormalizeBatchIntent(search.Intent), keyIntent)
+			copy.Fits = slices.DeleteFunc(slices.Clone(copy.Fits), func(f csvCatalogFit) bool {
+				if !f.Generic {
+					return false
+				}
+				return !answered || !f.genericKey(d.RowClass.Pipeline.Journal.CatalogLabels)
+			})
 		}
 		if len(copy.Fits) == 0 {
 			return nil, complete, nil

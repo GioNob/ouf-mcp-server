@@ -27,4 +27,14 @@ func checkAssessmentPathCorrection(t *testing.T, ctx context.Context, server *wo
 	if step["actor"] != "AGENT" || step["alternatives"].([]nextstep.Object)[0]["tool"] != analysis.TableAssess || !strings.Contains(msg, "target.path") || strings.Contains(string(wire), "private") || !strings.Contains(msg, "Ripeti") {
 		t.Fatal(step)
 	}
+	raw, _ = json.Marshal(map[string]any{"analysisId": id, "expectedRevision": 1, "target": map[string]any{"ordinal": 999, "targetRef": strings.Repeat("a", 64)}})
+	result, err = server.tools[analysis.TableAssess].run(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: raw}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	step, _ = result.Meta[batchNextMeta].(nextstep.Object)
+	msg, _ = step["userMessage"].(string)
+	if !strings.Contains(msg, "target.ordinal") || strings.Contains(msg, "target.subjectRef") {
+		t.Fatal(step)
+	}
 }
