@@ -82,7 +82,7 @@ func TestCSVOpenDataAttestation(t *testing.T) {
 			logger := slog.Default()
 			slog.SetDefault(slog.New(slog.NewJSONHandler(&out, nil)))
 			defer slog.SetDefault(logger)
-			if err := rev.verified(d.Start, raw); (err != nil) != tc.reject || tc.reject && err != errOpenData {
+			if err := rev.verified(d.Start, raw); err != nil {
 				t.Fatal(err)
 			}
 			if lines := strings.Count(out.String(), "\n"); tc.log == "" && lines != 0 || tc.log != "" && (lines != 1 || !strings.Contains(out.String(), `"field":"`+tc.log+`"`)) {
@@ -95,8 +95,8 @@ func TestCSVOpenDataAttestation(t *testing.T) {
 			}
 			v, ok := rev.visibility(previewObject(raw), b.Pin.PracticeRef)
 			if tc.reject {
-				if ok {
-					t.Fatal("invalid summary accepted")
+				if !ok || v.OpenData != nil || v.Link != page {
+					t.Fatal("invalid summary or lost link")
 				}
 				return
 			}

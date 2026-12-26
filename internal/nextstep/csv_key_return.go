@@ -61,7 +61,7 @@ func (e Engine) csvAnswer(options []Object, id string, p analysis.CSVPin, r anal
 func (e Engine) csvKeyReturn(id string, p analysis.CSVPin, r analysis.CSVRevision) Object {
 	k, code := r.KeyReturn, r.Reasons[0]
 	if k.Page || len(k.Keys) > 1 {
-		msg := "La proposta riguarda più gruppi. Controlla tutte le chiavi nella pagina protetta della pratica prima di procedere."
+		msg := "La proposta riguarda più gruppi. Controlla le chiavi di ogni gruppo nella pagina protetta e presenta la proposta con le chiavi corrette."
 		if k.Identical > 0 {
 			groups := fmt.Sprintf("%d gruppi", k.Groups)
 			if k.Groups == 1 {
@@ -76,6 +76,9 @@ func (e Engine) csvKeyReturn(id string, p analysis.CSVPin, r analysis.CSVRevisio
 		}
 		if (k.Identical > 0 || code == "IDENTICAL_ROWS") && e.Valid != nil && e.Valid("source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}) {
 			return Block(code, "", msg, manualOption{tool: "source.analysis.read", args: Object{"analysisId": id, "view": "ROW_MODEL"}, reason: code, message: "Dopo «fatto» rileggi lo stato della pratica."})
+		}
+		if k.Page && k.Identical == 0 && code != "IDENTICAL_ROWS" {
+			return draftDecision(code, msg, []Object{csvReread(id, code, "Dopo la scelta della persona, rileggi la bozza e correggi le chiavi dei gruppi indicati.")})
 		}
 		return ManualBlock(code, msg, "HUMAN_THS")
 	}

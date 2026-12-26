@@ -59,3 +59,22 @@ func TestKeyReturnKeepsOnlyTheCounts(t *testing.T) {
 		t.Error(got)
 	}
 }
+
+func TestKeyReturnGroupAlternatives(t *testing.T) {
+	body := onboardingAnswers(t)["key-first"]
+	var reply struct{ RowOutcome map[string]any }
+	if err := json.Unmarshal(body, &reply); err != nil {
+		t.Fatal(err)
+	}
+	q := reply.RowOutcome["questions"].([]any)
+	var other map[string]any
+	raw, _ := json.Marshal(q[0])
+	json.Unmarshal(raw, &other)
+	other["key"], other["alternative"] = []string{"other"}, "new"
+	reply.RowOutcome["questions"], reply.RowOutcome["questionCount"] = append(q, other), 2
+	raw, _ = json.Marshal(reply)
+	k := readKeyReturn(keyRepeated, raw)
+	if k == nil || !k.Page || len(k.Keys) != 2 || k.Keys[1].Better != "new" {
+		t.Fatal(k)
+	}
+}

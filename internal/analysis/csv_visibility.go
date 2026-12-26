@@ -12,6 +12,7 @@ import (
 
 type CSVVisibility struct {
 	OpenData            *CSVOpenData
+	SummaryInvalid      bool
 	OpenDataOff         bool // The installation has no public base URL.
 	Offered             bool
 	Link, VisibilityURL string
@@ -30,8 +31,13 @@ func (r CSVRevision) visibility(fields map[string]any, practice string) (CSVVisi
 	var ignored string
 	var valid bool
 	v.OpenData, ignored, valid = csvOpenData(fields, practice)
-	if !valid {
-		return CSVVisibility{}, false
+	v.SummaryInvalid = !valid && strings.TrimSpace(os.Getenv(OpenDataBaseSetting)) != ""
+	if !valid { // A malformed summary cannot attest counts, but the page has its own identity.
+		obj, _ := fields["openData"].(csvObject)
+		link, _ := obj["reviewUrl"].(string)
+		if PublishedDataLink(practice, link) {
+			v.VisibilityURL = link
+		}
 	}
 	openDataIgnored(ignored)
 	for k, target := range map[string]*string{"publishedDataUrl": &v.Link, "visibilityUrl": &v.VisibilityURL} {

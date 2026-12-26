@@ -184,6 +184,7 @@ func TestCSVOpenDataChat(t *testing.T) {
 	t.Setenv(analysis.OpenDataBaseSetting, "https://public.invalid/prefix")
 	synctest.Test(t, func(t *testing.T) {
 		table := newJourney(t, "tutti", 1)
+		table.scopes = append(table.scopes, "ouf.wait")
 		db := &offerStore{journeyStore: table.store, down: true}
 		table.svc.Admission = db
 		pin := table.store.start.CSV.Pin
@@ -206,6 +207,7 @@ func TestCSVOpenDataChat(t *testing.T) {
 				t.Fatal(rule)
 			}
 		}
+		var pending nextstep.Object
 		for i := range 5 {
 			db.down = i == 0
 			if i == 2 {
@@ -224,7 +226,12 @@ func TestCSVOpenDataChat(t *testing.T) {
 				data["toDecide"] = 0
 			}
 			args := nextstep.Object{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef}
-			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "source.onboarding.read", Arguments: args})
+			call := &mcp.CallToolParams{Name: "source.onboarding.read", Arguments: args}
+			if i == 4 {
+				time.Sleep(time.Minute)
+				call = &mcp.CallToolParams{Name: "ouf.wait", Arguments: pending["arguments"]}
+			}
+			res, err := session.CallTool(t.Context(), call)
 			if err != nil || res.IsError {
 				t.Fatal(err, res)
 			}
@@ -232,9 +239,21 @@ func TestCSVOpenDataChat(t *testing.T) {
 			step := checkStep(t, res)
 			msg := step["userMessage"].(string)
 			if i == 3 {
-				if step["action"] != "POLL" || strings.Contains(string(raw), "CANARY") {
+				pending = step
+				if step["action"] != "POLL" || !strings.Contains(msg, page) || strings.Contains(string(raw), "CANARY") {
 					t.Fatal(string(raw))
 				}
+				body["openData"] = nil
+				time.Sleep(2 * time.Hour)
+				retry, e := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ouf.wait", Arguments: pending["arguments"]})
+				if e != nil {
+					t.Fatal(e)
+				}
+				pending = checkStep(t, retry)
+				if pending["action"] != "POLL" || pending["deadline"] != step["deadline"] {
+					t.Fatal("renewed window", pending)
+				}
+				body["openData"] = data
 				continue
 			}
 			if i == 4 && !strings.Contains(msg, "1 per scelta di una persona") {
@@ -244,6 +263,16 @@ func TestCSVOpenDataChat(t *testing.T) {
 				strings.Contains(msg, "Se vuoi") != (i == 1) || !strings.HasSuffix(msg, page) || utf8.RuneCountInString(msg) > 400 {
 				t.Fatal(i, string(raw))
 			}
+		}
+
+		time.Sleep(23 * time.Hour)
+		expired, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ouf.wait", Arguments: pending["arguments"]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := checkStep(t, expired)
+		if done["action"] != "DONE" || !strings.Contains(done["userMessage"].(string), "Manca il riepilogo") {
+			t.Fatal(done)
 		}
 	})
 }

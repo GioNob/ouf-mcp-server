@@ -590,6 +590,7 @@ func (c Coordinator) csvSummary(ctx context.Context, i orchestration.Identity, s
 	fields := previewObject(result.Body)
 	switch {
 	case !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &reply) != nil || !rowOwnerNext(reply.Next):
+		out.Passing = true
 		return lost("ANSWER_SHAPE")
 	case reply.AnalysisID != s.ID || reply.PracticeRef != practice:
 		return lost("ANSWER_OF_ANOTHER_PRACTICE")
@@ -610,9 +611,6 @@ func (c Coordinator) csvSummary(ctx context.Context, i orchestration.Identity, s
 		v, ok = r.visibility(fields, practice)
 	}
 	if !ok {
-		if _, present := fields["openData"]; present {
-			out.Passing = true
-		}
 		return lost("LINK_NOT_VALID")
 	}
 	if v.Link == "" && v.VisibilityURL == "" && v.OpenData == nil {
@@ -1313,10 +1311,6 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		return c.csvRowRead(ctx, i, sum, s.Epoch, s)
 	}
 	invalidModel := func(result orchestration.Result, err error) (CSVRevision, error) {
-		if err == errOpenData {
-			// Keep the last checkpoint and retry only the read, with its existing budget.
-			return wait(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result}))
-		}
 		if stage != "VERIFYING" {
 			err = ErrConflict
 		}
@@ -1531,10 +1525,7 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 	var reply rowReadReply
 	fields := previewObject(body)
 	known := r.proposedFields()
-	_, ignored, ok := csvOpenData(fields, s.CSV.Pin.PracticeRef)
-	if !ok {
-		return errOpenData
-	}
+	_, ignored, _ := csvOpenData(fields, s.CSV.Pin.PracticeRef)
 	openDataIgnored(ignored)
 	// Counts for the person, never evidence of the attested model.
 	for _, key := range []string{"openData", "heldRows", "rowCount", "rowOutcome"} {

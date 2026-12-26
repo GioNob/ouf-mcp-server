@@ -2,7 +2,6 @@ package analysis
 
 import (
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/url"
 	"os"
@@ -37,8 +36,6 @@ func publicDataset(link string) bool {
 	name, ok := strings.CutPrefix(link, base+"/")
 	return ok && len(name) <= 80 && name != "catalogo" && name != "ente" && name != "ufficio" && openDataName.MatchString(name)
 }
-
-var errOpenData = errors.New("invalid open data summary")
 
 // The management page must belong to this practice. A different public
 // origin can be a local configuration mismatch: never forward its URL.

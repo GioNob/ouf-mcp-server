@@ -542,6 +542,9 @@ func TestIdenticalRowsFollowProtectedPage(t *testing.T) {
 			r.Body = orchestration.RefusalCard(orchestration.RowPropose, 422, code, raw)
 			return r
 		})
+		if code == orchestration.IdenticalRows {
+			o.propose = append(o.propose, o.propose[0])
+		}
 		r := o.until(t, func(r CSVRevision) bool { return r.State == CSVRefused || r.ServiceWait || len(o.keys) > 1 })
 		if r.ReasonsURL != url || r.KeyReturn == nil {
 			t.Errorf("%s: %s %v", code, r.State, r.Reasons)
@@ -583,10 +586,34 @@ func TestIdenticalRowsFollowProtectedPage(t *testing.T) {
 		if r, e := o.step(t); e != nil || r.State != CSVRefused || len(o.keys) != 1 {
 			t.Fatal(r.State, e)
 		}
-		rows["entered"], rows["held"], rows["identicalCopies"], rows["reasons"] = 2, 0, 2, []any{}
-		rows["questions"].([]any)[0].(csvObject)["confirmed"] = true
+		rows["entered"], rows["held"] = 2, 2
 		o.restart(t)
-		o.until(t, state("VERIFYING"))
+		if got, e := o.step(t); e != nil || got.State != CSVRefused {
+			t.Errorf("unconfirmed: %s %v", got.State, e)
+			continue
+		}
+		q := rows["questions"].([]any)[0].(csvObject)
+		rows["held"], rows["identicalCopies"], rows["reasons"] = 0, 2, []any{}
+		q["confirmed"] = true
+		q["key"] = []string{"via"}
+		o.restart(t)
+		if got, e := o.step(t); e != nil || got.State != CSVRefused {
+			t.Fatal("answer for another question", got.State, e)
+		}
+		q["key"] = []string{"codice"}
+		o.restart(t)
+		if code == orchestration.IdenticalRows {
+			r = o.until(t, func(r CSVRevision) bool { return len(o.keys) == 2 && r.State == CSVRefused })
+			o.restart(t)
+			if r.KeyReturn != nil || !r.keyUnanswered(*o.confirmation()) {
+				t.Fatal("repeated question or unchanged plan accepted", r.KeyReturn, r.Reasons)
+			}
+			if got, e := o.step(t); e != nil || got.State != CSVRefused || got.KeyReturn != nil {
+				t.Fatal(got.State, e)
+			}
+		} else {
+			o.until(t, state("VERIFYING"))
+		}
 		if len(o.keys) != 2 || o.keys[0] == o.keys[1] || Digest(o.sent[0]["basis"]) != Digest(o.sent[1]["basis"]) {
 			t.Fatal("different proposal", o.keys)
 		}
@@ -615,5 +642,52 @@ func TestKeyReturnAfterLedgerCommit(t *testing.T) {
 	r := o.until(t, state(CSVRefused))
 	if r.KeyReturn == nil || r.KeyReturn.Keys[0].Better != "via" || len(o.keys) != 1 {
 		t.Fatal(r.KeyReturn, o.keys)
+	}
+}
+
+func TestPageGroupsAnswer(t *testing.T) {
+	r := CSVRevision{State: CSVRefused, Reading: &CSVReading{Groups: []CSVGroup{{ID: "a", Key: []string{"x"}}, {ID: "b", Key: []string{"y"}}}}, KeyReturn: &orchestration.KeyReturn{Page: true, Keys: []orchestration.KeyCount{{Key: "x", Better: "u"}, {Key: "y", Better: "v"}}}}
+	cmd := CSVCommand{Reading: CSVReading{Groups: []CSVGroup{{ID: "a", Key: []string{"u"}}, {ID: "b", Key: []string{"v"}}}}}
+	if r.keyUnanswered(cmd) {
+		t.Error("corrected groups blocked")
+	}
+	slices.Reverse(cmd.Reading.Groups)
+	if r.keyUnanswered(cmd) {
+		t.Error("reordered groups blocked")
+	}
+	r.Reading.Groups[1].Key = []string{"x"}
+	r.KeyReturn.Keys[1].Key = "x"
+	if r.keyUnanswered(cmd) {
+		t.Error("shared original key blocked both alternatives")
+	}
+	r.KeyReturn.Keys[1].Better = "u"
+	if !r.keyUnanswered(cmd) {
+		t.Error("one change used twice")
+	}
+	r.KeyReturn.Keys[1].Better = "v"
+	cmd.Reading.Groups[0].Key = []string{"x"}
+	if !r.keyUnanswered(cmd) {
+		t.Error("partial answer accepted")
+	}
+}
+
+func TestPageCorrection(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+		o := newKeyOwner(t)
+		b := o.run.store.draft.Start.CSV
+		k := &orchestration.KeyReturn{Page: true, Identical: 2, Groups: 1, Copies: []orchestration.CopyQuestion{{Key: []string{"codice"}, Rows: 2, Groups: 1}}}
+		r := CSVRevision{State: CSVRefused, Reading: &CSVReading{Key: []string{"codice"}}, Reasons: []string{orchestration.IdenticalRows}}
+		link := "https://review.invalid/trusted-human/onboarding/?practice=" + b.Pin.PracticeRef
+		if missing {
+			link = ""
+		} else {
+			r.KeyAsked = []string{r.copyAnswer(k)}
+		}
+		raw, _ := json.Marshal(csvObject{"code": orchestration.IdenticalRows, "reviewUrl": link, "keyReturn": k})
+		r.keyReturned(orchestration.IdenticalRows, raw, nil, b)
+		if err := r.Admit(uuid.NewString(), "changed"); err != nil || r.KeyReturn != nil {
+			t.Error("correction blocked", err)
+		}
 	}
 }

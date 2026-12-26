@@ -328,6 +328,12 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	}
 	requestCtx := ctx
 	expired := func(last nextstep.Object) *mcp.CallToolResult {
+		if ref.Summary != nil {
+			return waitResult(true, last, nextstep.CSVSummaryExpired())
+		}
+		if machine && class == nextstep.FailureRetry && nextstep.CSVPublicationRead(ref.Read, ref.Args) {
+			return waitResult(false, last, nextstep.CSVReadExpired())
+		}
 		if ref.InputID != "" && manifest.CodelistEnabled() {
 			return waitResult(false, nil, ref.RecoverPrivate(s.engine(requestCtx)))
 		}
@@ -344,6 +350,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	if machine && ref.Deadline == "" && !due.IsZero() {
 		// A reference without an owner cutoff is usable for one finite window after it is due.
 		exp, err = due.Add(time.Duration(w.maxSeconds)*time.Second), nil
+	}
+	if ref.Summary != nil && ref.Summary.Until.Before(exp) {
+		exp = ref.Summary.Until
 	}
 	if err != nil || !time.Now().Before(exp) {
 		return expired(nil)
@@ -460,8 +469,17 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	ctx = context.WithValue(ctx, internalWaitReadKey{}, !machine)
 	ctx = context.WithValue(ctx, machineWaitReadKey{}, machine)
 	// A failed read after this wait is one more retry of the same step (D-155).
-	ctx = context.WithValue(ctx, retryAttemptKey{}, ref.Attempt+1)
-	if batch && machine && ref.Deadline != "" {
+	attempt := ref.Attempt + 1
+	if ref.Summary != nil {
+		summary := *ref.Summary
+		if summary.Waiting {
+			attempt = 0
+		}
+		summary.Waiting = false
+		ctx = context.WithValue(ctx, summaryRetryKey{}, &summary)
+	}
+	ctx = context.WithValue(ctx, retryAttemptKey{}, attempt)
+	if machine && ref.Deadline != "" && (batch || nextstep.CSVPublicationRead(ref.Read, args) && class == nextstep.FailureRetry && (ref.Summary == nil || !ref.Summary.Waiting)) {
 		ctx = context.WithValue(ctx, retryDeadlineKey{}, exp)
 	}
 	authority, _ := json.Marshal([]any{scope, i.Delegation, i.AuthenticationContextRef, i.Claims, i.Scopes, token, ref.Read, args})

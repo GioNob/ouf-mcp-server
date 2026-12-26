@@ -31,7 +31,12 @@ import (
 // keyReturned keeps the question of a refused proposal, when it is one. The
 // person who has already confirmed the key is not asked again.
 func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string, b *CSVBinding) {
-	if r.State != CSVRefused || r.Reading == nil || !ValidEvidenceJSON(body) || code != orchestration.IdenticalRows && slices.Contains(r.KeyAsked, code) {
+	// The owner classifies a copy question as all rows held too. Even if
+	// its page cannot be used, a copy refusal permits a corrected proposal.
+	if r.State == CSVRefused && code == orchestration.IdenticalRows {
+		r.Reasons = []string{code}
+	}
+	if r.State != CSVRefused || r.Reading == nil || !ValidEvidenceJSON(body) {
 		return
 	}
 	var card struct {
@@ -70,6 +75,20 @@ func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string, 
 		}
 	}
 	if k.Page || len(k.Keys) > 1 || len(r.Reading.keys()) > 1 {
+		if k.Identical > 0 || code == orchestration.IdenticalRows {
+			for _, copy := range k.Copies {
+				if r.Reading.groupOf(strings.Join(copy.Key, "» e «")) < 0 {
+					return
+				}
+			}
+			// A repeated rejection of the confirmed plan, or an unusable page,
+			// needs a corrected draft. Neither can be answered by polling again.
+			if len(k.Copies) == 0 || len(k.Keys) > 0 || k.Missing > 0 || !CSVReasonsLink(b.Pin.PracticeRef, card.ReviewURL) || slices.Contains(r.KeyAsked, r.copyAnswer(k)) {
+				return
+			}
+		} else if len(k.Keys) == 0 && k.Missing == 0 {
+			return
+		}
 		k.Page = true
 		r.KeyReturn = k
 		r.rememberReasons(b.Pin.PracticeRef, card.ReviewURL)
@@ -77,6 +96,9 @@ func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string, 
 			r.Reasons = []string{orchestration.IdenticalRows}
 		}
 		r.KeyBinding = r.returnBinding()
+		return
+	}
+	if slices.Contains(r.KeyAsked, code) {
 		return
 	}
 	r.KeyReturn = card.KeyReturn
@@ -138,8 +160,36 @@ func (r CSVRevision) KeyAnswer(analysis string, draft int64) string {
 // without the answer of the person. Changing what the question names is one.
 func (r CSVRevision) keyUnanswered(cmd CSVCommand) bool {
 	k := r.KeyReturn
+	if k == nil && r.State == CSVRefused && r.Reading != nil && slices.Equal(r.Reasons, []string{orchestration.IdenticalRows}) {
+		// With no usable decision a new command key alone is not a correction.
+		return Digest(cmd.Reading.keys()) == Digest(r.Reading.keys()) && Digest(cmd.Reading.Groups) == Digest(r.Reading.Groups)
+	}
 	if k != nil && k.Page {
-		return true
+		if r.Reading == nil || k.Identical > 0 {
+			return true
+		}
+		// Pair the old and new keys by group ID. Multiple groups can start
+		// with the same key. Consume each change at most once.
+		changes := make(map[[2]string]int)
+		for _, old := range r.Reading.Groups {
+			if old.Action == "EXCLUDE" {
+				continue
+			}
+			for _, updated := range cmd.Reading.Groups {
+				if updated.ID == old.ID && updated.Action != "EXCLUDE" && len(updated.Key) == 1 && !slices.Equal(updated.Key, old.Key) {
+					changes[[2]string{strings.Join(old.Key, "» e «"), updated.Key[0]}]++
+					break
+				}
+			}
+		}
+		for _, question := range k.Keys {
+			pair := [2]string{question.Key, question.Better}
+			if changes[pair] == 0 {
+				return true
+			}
+			changes[pair]--
+		}
+		return k.Missing > 0 && Digest(linkedNodes(cmd.Reading.Nodes)) == Digest(linkedNodes(r.Reading.Nodes))
 	}
 	if k == nil || r.State != CSVRefused || r.Reading == nil || cmd.CommandKey == r.KeyAnswer(cmd.AnalysisID, cmd.ExpectedRevision) {
 		return false
@@ -232,6 +282,9 @@ func (r CSVRevision) identicalQuestion() bool {
 	return r.State == CSVRefused && slices.Equal(r.Reasons, []string{orchestration.IdenticalRows}) && r.KeyReturn != nil && r.KeyReturn.Page
 }
 
+func (r CSVRevision) copyAnswer(k *orchestration.KeyReturn) string {
+	return Digest([]any{r.BasisHash, r.Reading, k.Copies})
+}
 func (r CSVRevision) keyAnswerForPage() string {
 	return csvAnswerKey([]any{orchestration.IdenticalRows, r.CommandKey, r.KeyBinding})
 }
@@ -302,8 +355,8 @@ func (c Coordinator) repeatCSV(ctx context.Context, i orchestration.Identity, su
 	}
 	p := s.CSV.Pin
 	if r.identicalQuestion() {
-		if !CSVReasonsLink(p.PracticeRef, r.ReasonsURL) || slices.Contains(r.KeyAsked, orchestration.IdenticalRows) {
-			return r, nil
+		if !CSVReasonsLink(p.PracticeRef, r.ReasonsURL) {
+			return decline()
 		}
 		res, err := c.csvPracticeRead(ctx, i, sum, s.Epoch, p, s.CSV.ReviewMeanings())
 		if err != nil {
@@ -321,11 +374,11 @@ func (c Coordinator) repeatCSV(ctx context.Context, i orchestration.Identity, su
 			Revision                                          *int64
 			RowOutcome, Next                                  json.RawMessage
 		}
-		if res.Replay || json.Unmarshal(res.Body, &owner) != nil || owner.Revision == nil || owner.SourceID != p.SourceID || owner.ProfileHash != p.ProfileHash || owner.OnboardingVersionID != p.PracticeRef || owner.Version != r.OwnerVersion || owner.LockVersion != owner.Version || *owner.Revision != r.Revision-1 || !rowOwnerNext(owner.Next) || !csvDraftState(owner.State, *owner.Revision) {
+		if res.Replay || !ValidEvidenceJSON(res.Body) || json.Unmarshal(res.Body, &owner) != nil || owner.Revision == nil || owner.SourceID != p.SourceID || owner.ProfileHash != p.ProfileHash || owner.OnboardingVersionID != p.PracticeRef || owner.Version != r.OwnerVersion || owner.LockVersion != owner.Version || *owner.Revision != r.Revision-1 || !rowOwnerNext(owner.Next) || !csvDraftState(owner.State, *owner.Revision) {
 			return decline()
 		}
 		rows, ok := orchestration.ReadRowOutcome(owner.RowOutcome)
-		if !ok || rows.Rows != s.CSV.snapshot().Observed.RowCount || rows.Entered == 0 {
+		if !ok || rows.Rows != s.CSV.snapshot().Observed.RowCount || rows.Entered == 0 || !r.KeyReturn.CopiesConfirmed(owner.RowOutcome) {
 			next.ConsecutiveFailures = 0
 			return save(next)
 		}
@@ -333,7 +386,7 @@ func (c Coordinator) repeatCSV(ctx context.Context, i orchestration.Identity, su
 	cmd := r.sameAgain(s.ID, d.Revision)
 	if r.identicalQuestion() {
 		cmd.CommandKey = r.keyAnswerForPage()
-		next.KeyAsked = append(slices.Clone(r.KeyAsked), orchestration.IdenticalRows)
+		next.KeyAsked = append(slices.Clone(r.KeyAsked), r.copyAnswer(r.KeyReturn))
 	}
 	next.CommandKey, next.Intent = cmd.CommandKey, cmd.intentHash(p, liveCSV(s.CSV))
 	next.State, next.Delivery = CSVPrepared, DeliveryPrepared

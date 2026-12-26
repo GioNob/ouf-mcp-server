@@ -179,6 +179,9 @@ func csvStopMessage(code string) string {
 
 // csvRefusal names what the verification refused. The choices are kept.
 func csvRefusal(r analysis.CSVRevision) string {
+	if r.State == analysis.CSVRefused && len(r.Reasons) == 1 && r.Reasons[0] == "IDENTICAL_ROWS" {
+		return "La proposta non è stata accettata. Rileggo la bozza per correggere come distinguere le righe identiche."
+	}
 	if r.StaleProof() {
 		return csvProofRecheck
 	}

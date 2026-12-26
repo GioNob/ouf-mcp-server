@@ -23,7 +23,7 @@ func TestCSVOpenDataMessages(t *testing.T) {
 		{"OFF", nil, 0, "I dati sono in ouf. Se vuoi, puoi anche pubblicarli su internet: " + page},
 		{"ACTIVE", link, 0, "Il file è su internet con 27 righe: " + link + ". Si aggiorna da solo"},
 		{"ACTIVE", link, 3, "Restano fuori 3 righe in attesa di una decisione. Si aggiorna da solo. Vedi le righe: " + page},
-		{"HELD", link, 0, "Nel file su internet ci sono 27 righe. Gli aggiornamenti sono sospesi. Il conteggio completo non è ancora disponibile. Vedi le righe: " + page},
+		{"HELD", link, 0, "Il file è su internet con 27 righe: " + link + ". Gli aggiornamenti sono sospesi. Il conteggio completo non è ancora disponibile. Vedi le righe: " + page},
 		{"STOPPED", nil, 0, "Il file non è più su internet"},
 		{"ACTIVE", nil, 0, "Gestione dati aperti: " + page},
 		{"ACTIVE", nil, 3, "In attesa di una decisione: 3. Il conteggio completo non è ancora disponibile. Vedi le righe: " + page},
@@ -186,5 +186,65 @@ func TestCSVOpenDataReasons(t *testing.T) {
 			}
 		}
 		data[key] = saved
+	}
+}
+
+func TestCSVSummaryFit(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	const id = "11111111-1111-4111-8111-111111111111"
+	const page = "https://review.invalid/trusted-human/published-data/?practice=" + id
+	a, b, c := int64(1), int64(6), int64(3)
+	for _, status := range []string{"ACTIVE", "HELD", "partial"} {
+		d := &analysis.CSVOpenData{Status: status, ReviewURL: page, URL: "https://public.invalid/test", Rows: 27, ToDecide: &c}
+		var o *analysis.CSVOutcome
+		if status == "ACTIVE" {
+			d.Rows = 75
+			d.ExcludedByPerson = &a
+			d.ExcludedByRule = &b
+			o = &analysis.CSVOutcome{Entered: 81, Held: 4, Copies: 1}
+		}
+		if status == "partial" {
+			d.Status = "ACTIVE"
+			d.URL = "https://public.invalid/" + strings.Repeat("x", 80)
+			d.ExcludedByPerson = &a
+		}
+		next := apiDone("READ_VERIFIED", "Il caricamento è concluso e i dati sono pubblicati.", "SUCCEEDED")
+		AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{OpenData: d}, Outcome: o})
+		msg := next["userMessage"].(string)
+		if !strings.Contains(msg, d.URL) || !strings.Contains(msg, page) || runes(msg) > 400 || o != nil && (!strings.Contains(msg, "4 ferme, 1 copia") || !strings.Contains(msg, "2 per regola")) {
+			t.Error(status, msg)
+		}
+	}
+}
+func TestCSVSummaryCutoff(t *testing.T) {
+	e := signedEngine(t, Engine{})
+	args := Object{"sourceId": "source", "onboardingVersionId": "11111111-1111-4111-8111-111111111111"}
+	ref := pollTarget(t, e, e.CSVPracticeNext(args, args, analysis.CSVPracticeState{AwaitSummary: true}, nil))
+	if ref.Deadline == "" || ref.Summary == nil {
+		t.Fatal("no fixed deadline")
+	}
+	e.Summary = ref.Summary
+	e.RetryAttempt = 100
+	second := pollTarget(t, e, e.CSVPracticeNext(args, args, analysis.CSVPracticeState{AwaitSummary: true}, nil))
+	if second.Deadline != ref.Deadline || second.Attempt != 1 {
+		t.Fatal("reset", second)
+	}
+	e.Summary.Failures = analysis.MaxRetryAttempts
+	if got := e.CSVPracticeNext(args, args, analysis.CSVPracticeState{AwaitSummary: true}, nil); got["action"] != "DONE" {
+		t.Fatal(got)
+	}
+}
+
+func TestCSVSummaryWithoutLoadRows(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	const id = "11111111-1111-4111-8111-111111111111"
+	const page = "https://review.invalid/trusted-human/published-data/?practice=" + id
+	a, b, c := int64(1), int64(6), int64(3)
+	d := &analysis.CSVOpenData{Status: "ACTIVE", ReviewURL: page, URL: "https://public.invalid/" + strings.Repeat("x", 80), Rows: 75, ExcludedByPerson: &a, ExcludedByRule: &b, ToDecide: &c}
+	next := apiDone("READ_VERIFIED", "Il caricamento è concluso e i dati sono pubblicati.", "SUCCEEDED")
+	AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{OpenData: d}, Outcome: &analysis.CSVOutcome{Entered: 81, Held: 4, Copies: 1}})
+	msg := next["userMessage"].(string)
+	if strings.Contains(msg, "4 ferme") || !strings.Contains(msg, "6 per regola") || !strings.Contains(msg, d.URL) || !strings.HasSuffix(msg, page) || runes(msg) > 400 {
+		t.Fatal(msg)
 	}
 }

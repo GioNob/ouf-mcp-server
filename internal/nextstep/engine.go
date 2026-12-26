@@ -46,6 +46,7 @@ type Engine struct {
 	Now                 func() time.Time
 	AnalysisID          func(string, string) string
 	CommandKey          func(string, Object, Object, Object) string
+	Summary             *SummaryRetry
 	RetryAttempt        int       // Retries of the same step already waited (D-155).
 	RetryDeadline       time.Time // Original cutoff from the signed read.
 	batchPollStart      time.Time
@@ -436,14 +437,11 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			msg := "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere " + count + noun
 			if held := CSVHeldTold(owner); held > 0 {
 				// The count is what this person can read, not all the data.
-				objects, rows := "oggetti", "righe sono"
+				objects := "oggetti"
 				if count == "1" {
 					objects = "oggetto"
 				}
-				if held == 1 {
-					rows = "riga è"
-				}
-				msg = fmt.Sprintf("Con le tue autorizzazioni puoi leggere %s %s; %d %s in attesa di correzione."+csvReloadAdvice, count, objects, held, rows)
+				msg = fmt.Sprintf("Con le tue autorizzazioni puoi leggere %s %s", count, objects) + heldReceipt(held) + csvReloadAdvice
 			}
 			next = apiDone("READ_VERIFIED", msg, "SUCCEEDED")
 		}
@@ -1092,6 +1090,20 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	if next["terminalStates"] == nil {
 		next["terminalStates"] = []string{"SUCCEEDED", "FAILED", "CANCELLED"}
 	}
+	// Transport and publication summary have distinct retry clocks even
+	// when the same search is used to retrieve both.
+	if class, _, _ := ClassifyFailure(fmt.Sprint(next["reasonCode"])); class == FailureRetry && CSVPublicationRead(tool, args) && !admission && next["deadline"] == nil {
+		if e.RetryDeadline.IsZero() {
+			e.RetryDeadline = now.Add(24 * time.Hour)
+		}
+		if !e.readBudget() || !due.Before(e.RetryDeadline) {
+			if e.Summary != nil {
+				return CSVSummaryExpired()
+			}
+			return CSVReadExpired()
+		}
+		next["deadline"] = e.RetryDeadline.UTC().Format(time.RFC3339Nano)
+	}
 	end, valid := e.machineDeadline(obs)
 	explicitPoll := action == "POLL" && !admission && next["deadline"] != nil
 	if explicitPoll {
@@ -1117,7 +1129,7 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	if class, _, _ := ClassifyFailure(fmt.Sprint(next["reasonCode"])); class == FailureRetry {
 		attempt = e.RetryAttempt
 	}
-	return e.Signer.issuePoll(e.Binding, next, obs, pollStart, due, attempt)
+	return e.Signer.issuePoll(e.Binding, next, obs, pollStart, due, attempt, e.Summary)
 }
 
 func (e Engine) machineDeadline(obs Object) (time.Time, bool) {
@@ -1399,6 +1411,11 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 			}
 			s["terminalStates"] = r.Terminal
 			if r.When["retryable"] == "true" {
+				// The rule has already established a safe, transient read. A raw
+				// upstream code may not itself be a classified retry reason.
+				if _, _, known := ClassifyFailure(code); !known && CSVPublicationRead(target, projected) {
+					s["reasonCode"] = "TRANSIENT_OWNER_WAIT"
+				}
 				// Waits grow with each retry of the same step (D-155).
 				s["pollAfterSeconds"] = int(RetryWait(e.RetryAttempt) / time.Second)
 			}

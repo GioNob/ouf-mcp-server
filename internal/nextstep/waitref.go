@@ -25,25 +25,26 @@ import (
 )
 
 type WaitRef struct {
-	InputID        string   `json:"pi,omitempty"`
-	NotBefore      string   `json:"n,omitempty"`
-	Terminal       []string `json:"t,omitempty"`
-	ArgsHash       string   `json:"h,omitempty"`
-	Read           string   `json:"r"`
-	Args           Object   `json:"a"`
-	State          string   `json:"s,omitempty"`
-	Version        string   `json:"v"`
-	Resource       string   `json:"i,omitempty"`
-	Deadline       string   `json:"d"`
-	URL            string   `json:"u"`
-	Decision       string   `json:"k"`
-	Reason         string   `json:"c"`
-	LinkEnd        string   `json:"e,omitempty"`
-	LinkOwner      string   `json:"o,omitempty"`
-	Incident       string   `json:"ik,omitempty"`
-	ObservedSchema string   `json:"os,omitempty"`
-	RevisionParent string   `json:"rp,omitempty"`
-	Attempt        int      `json:"ra,omitempty"` // Retries of the same step already waited (D-155).
+	InputID        string        `json:"pi,omitempty"`
+	NotBefore      string        `json:"n,omitempty"`
+	Terminal       []string      `json:"t,omitempty"`
+	ArgsHash       string        `json:"h,omitempty"`
+	Read           string        `json:"r"`
+	Args           Object        `json:"a"`
+	State          string        `json:"s,omitempty"`
+	Version        string        `json:"v"`
+	Resource       string        `json:"i,omitempty"`
+	Deadline       string        `json:"d"`
+	URL            string        `json:"u"`
+	Decision       string        `json:"k"`
+	Reason         string        `json:"c"`
+	LinkEnd        string        `json:"e,omitempty"`
+	LinkOwner      string        `json:"o,omitempty"`
+	Incident       string        `json:"ik,omitempty"`
+	ObservedSchema string        `json:"os,omitempty"`
+	RevisionParent string        `json:"rp,omitempty"`
+	Summary        *SummaryRetry `json:"sr,omitempty"`
+	Attempt        int           `json:"ra,omitempty"` // Retries of the same step already waited (D-155).
 }
 
 type Signer struct {
@@ -449,7 +450,7 @@ func (r *WaitRef) RestoreArgs(args Object) bool {
 	return true
 }
 
-func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time, attempt int) Object {
+func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time, attempt int, summary ...*SummaryRetry) Object {
 	read := next["tool"].(string)
 	if read == "ouf.wait" {
 		return ManualBlock("WAIT_OBSERVATION_REQUIRED", "Recupera il riferimento all’osservazione originale.", "OPERATOR")
@@ -460,6 +461,9 @@ func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time,
 	deadline, _ := next["deadline"].(string)
 	ref := WaitRef{Read: read, Args: args, Reason: reason, Terminal: next["terminalStates"].([]string),
 		NotBefore: due.UTC().Format(time.RFC3339Nano), Deadline: deadline, State: ObservedState(obs), Version: PollVersion(obs), Attempt: attempt}
+	if len(summary) > 0 {
+		ref.Summary = summary[0]
+	}
 	if read == "ouf.ingestion.status" {
 		ref.Resource = Resource(obs)
 	}

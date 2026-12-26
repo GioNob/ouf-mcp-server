@@ -272,7 +272,7 @@ func TestCSVPracticeStateReachesTheChat(t *testing.T) {
 // The person opened other columns in the card, so MCP no longer has their
 // list. The count reached through ouf.wait still brings the page of the data.
 func TestCSVLinkAfterTheCardThroughTheWait(t *testing.T) {
-	for name, failures := range map[string]int{"answers": 0, "practice unavailable": -1, "null columns": -2, "long wait": -3, "udp malformed": -4, "udp lost": -5, "back after two": 2, "never answers": 99} {
+	for name, failures := range map[string]int{"answers": 0, "practice unavailable": -1, "null columns": -2, "long wait": -3, "udp malformed": -4, "udp lost": -5, "back after two": 2, "back after four": 4} {
 		t.Run(name, func(t *testing.T) { csvLinkThroughTheWait(t, failures) })
 	}
 }
@@ -357,28 +357,35 @@ func csvLinkThroughTheWait(t *testing.T, failures int) {
 			t.Fatal(err)
 		}
 		next := checkStep(t, res)
-		if next["tool"] != "ouf.wait" {
-			t.Fatal(next)
+		if next["tool"] != "ouf.wait" || next["deadline"] == nil {
+			t.Fatal("missing initial UDP cutoff", next["action"], next["deadline"])
 		}
-		for range 6 {
-			time.Sleep(time.Minute)
+		udpEnd := next["deadline"]
+		var linkEnd any
+		for range 10 {
+			delay := time.Minute
+			if failures > 2 {
+				delay = 16 * time.Minute
+			}
+			time.Sleep(delay)
 			if res, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ouf.wait", Arguments: next["arguments"]}); err != nil {
 				t.Fatal(err)
 			}
 			if next = checkStep(t, res); next["action"] == "DONE" {
 				break
 			}
+			if failures == 4 && reads > 0 {
+				if linkEnd == nil {
+					linkEnd = next["deadline"]
+				}
+				if linkEnd == nil || linkEnd == udpEnd || linkEnd != next["deadline"] {
+					t.Fatal("shared or renewed deadline", udpEnd, linkEnd, next["deadline"])
+				}
+			}
 		}
 		msg, _ := next["userMessage"].(string)
 		if next["reasonCode"] != "READ_VERIFIED" || !strings.Contains(msg, "120 caricate, 4 ferme, 1 copia identica di una riga caricata.") || utf8.RuneCountInString(msg) > 400 {
 			t.Fatal(next)
-		}
-		if failures == 99 {
-			// A few attempts, and then the data are told with the truth on the page.
-			if reads < 2 || reads > 4 || !strings.Contains(msg, "non riesco a darti il link") || strings.Contains(msg, "non è attiva") {
-				t.Fatal(reads, msg)
-			}
-			return
 		}
 		if reads != failures+1 || !strings.HasSuffix(msg, link) || !strings.Contains(msg, "La pubblicazione su internet non è attiva in questa installazione.") {
 			t.Fatal(reads, msg)

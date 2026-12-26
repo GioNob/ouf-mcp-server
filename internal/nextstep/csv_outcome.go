@@ -9,6 +9,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 // csvHeldReview adds the rows left out to the invitation to decide. With a very
@@ -156,9 +157,18 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 	practice, _ := obs["onboardingVersionId"].(string)
 	switch {
 	case state.AwaitSummary:
-		wait := e.ownerPoll("TRANSIENT_OWNER_WAIT", "source.onboarding.read", input, obs, []string{"REVOKED", "SUPERSEDED", "WITHDRAWN"})
-		if wait["action"] == "POLL" {
-			wait["userMessage"] = "Aspetto il riepilogo della pubblicazione e riprovo da solo."
+		wait := CSVSummaryExpired()
+		if e.summaryBudget() {
+			if poll := e.ownerPoll("TRANSIENT_OWNER_WAIT", "source.onboarding.read", input, obs, []string{"REVOKED", "SUPERSEDED", "WITHDRAWN"}); poll["action"] == "POLL" {
+				wait = poll
+				wait["userMessage"] = "I dati sono pubblicati in ouf. Aspetto il riepilogo internet e riprovo da solo."
+			}
+		}
+		if publishedDataLink(practice, state.Link) {
+			msg := wait["userMessage"].(string) + " Gestione: " + state.Link
+			if runes(msg) <= csvMessageMax {
+				wait["userMessage"] = msg
+			}
 		}
 		return wait
 	case state.Published:
@@ -244,17 +254,49 @@ func csvPublicColumns(n *int) string {
 	return fmt.Sprintf(" Le colonne pubbliche sono %d.", *n)
 }
 
-// csvLinkAttempts bounds the waits for the page of the data: about 80 seconds.
-// The data are loaded whatever happens, so the answer is not held any longer.
-const csvLinkAttempts = 3
+// SummaryRetry travels inside the signed wait, even across a failed UDP search.
+type SummaryRetry struct {
+	Until    time.Time
+	Failures int
+	Waiting  bool // This poll was issued for the summary, not the underlying search.
+}
 
-const csvLinkMissing = " In questo momento non riesco a darti il link alla pagina «I tuoi dati pubblicati». I dati ci sono: richiedimelo più tardi."
+func (e *Engine) summaryBudget() bool {
+	retry := SummaryRetry{Until: e.clock().Add(24 * time.Hour)}
+	if e.Summary != nil {
+		retry = *e.Summary
+	}
+	e.RetryAttempt, e.RetryDeadline = retry.Failures, retry.Until
+	retry.Failures++
+	retry.Waiting = true
+	e.Summary = &retry
+	return e.readBudget()
+}
+
+func CSVPublicationRead(tool string, args Object) bool {
+	return (tool == "urban.object.search" || tool == "urban.object.related_search") && args["practiceRef"] != nil || tool == "source.onboarding.read" && args["onboardingVersionId"] != nil
+}
+
+func (e Engine) readBudget() bool {
+	gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Clock: e.clock, Number: e.RetryAttempt + 1, Limit: analysis.MaxRetryAttempts, Deadline: e.RetryDeadline, Timeout: RetryWait(e.RetryAttempt)})
+	return gate.Action() != orchestration.Stop
+}
+
+const csvLinkMissing = " Manca il link di gestione. Chiedimi di rileggere la pratica più tardi."
+
+func CSVReadExpired() Object {
+	return ManualBlock(orchestration.AttemptBudgetCode, "Non ho potuto leggere lo stato della pubblicazione. Chiedimi di rileggere la pratica più tardi.", "OPERATOR")
+}
+
+func CSVSummaryExpired() Object {
+	return apiDone("CSV_VISIBLE", "I dati sono pubblicati in ouf. Manca il riepilogo della pubblicazione. Chiedimi di rileggere la pratica più tardi.", "SUCCEEDED")
+}
 
 // CSVLinkWait repeats the same search when only the page of the data was not
 // read, because its service did not answer. It returns nil when nothing is
 // to wait for.
 func (e Engine) CSVLinkWait(tool string, args Object, s analysis.CSVSummary) Object {
-	if !s.Passing || e.RetryAttempt >= csvLinkAttempts || e.Valid == nil || !e.Valid(tool, args) {
+	if !s.Passing || !e.summaryBudget() || e.Valid == nil || !e.Valid(tool, args) {
 		return nil
 	}
 	obs := Object{}
@@ -265,7 +307,7 @@ func (e Engine) CSVLinkWait(tool string, args Object, s analysis.CSVSummary) Obj
 	if next["action"] != "POLL" {
 		return nil
 	}
-	next["userMessage"] = "I dati sono caricati. Aspetto la pagina per gestirli e riprovo da solo. Non devi fare nulla."
+	next["userMessage"] = "I dati sono pubblicati in ouf. Aspetto la pagina per gestirli e riprovo da solo. Non devi fare nulla."
 	return next
 }
 
@@ -303,8 +345,8 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 		if !s.ClosedByOther.IsZero() {
 			msg += " " + csvClosure(s.ClosedByOther)
 		}
-		told := loadedRows(*d, s.Outcome)
-		msg, end = internetFit(msg, " "+openDataMessage(told, s.Offered), told, s)
+		next["userMessage"] = internetFit(msg, *d, s)
+		return
 	} else if publishedDataLink(practice, s.VisibilityURL) {
 		end = " " + csvVisibilityAdvice(s.CSVVisibility)
 		if next["action"] == "DONE" {
@@ -317,7 +359,10 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 		}
 		AddCSVOutcome(next, s.Outcome, s.Link)
 		AddPublishedDataLink(next, practice, s.Link)
-		if msg, _ := next["userMessage"].(string); s.Passing && next["action"] == "DONE" && runes(msg+csvLinkMissing) <= csvMessageMax {
+		if msg, _ := next["userMessage"].(string); s.Passing && next["action"] == "DONE" {
+			if runes(msg+csvLinkMissing) > csvMessageMax {
+				msg = "I dati sono pubblicati in ouf."
+			}
 			next["userMessage"] = msg + csvLinkMissing
 		}
 		return
@@ -335,25 +380,59 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 	next["userMessage"] = msg + detail + end
 }
 
-// internetFit chooses what gives way when the message is full: the number of
-// the columns, then the note on updates, then the rows of the load, already
-// told when it ended, then the long form of the reasons. The address of the
-// public file goes last.
-func internetFit(msg, end string, d analysis.CSVOpenData, s analysis.CSVSummary) (string, string) {
-	brief := strings.Replace(msg, csvPublicColumns(s.PublicColumns), "", 1)
-	short := strings.Replace(end, internetUpdates, "", 1)
-	hidden := end
-	if d.URL != "" {
-		hidden = strings.Replace(end, ": "+d.URL, "", 1)
+func heldReceipt(n int64) string {
+	if n == 1 {
+		return "; 1 riga è in attesa di correzione."
 	}
-	for _, rows := range []string{csvOutcomeMessage(s.Outcome, 0), ""} {
-		for _, option := range [][2]string{{msg, end}, {brief, end}, {brief, short}} {
-			if runes(option[0]+rows+option[1]) <= csvMessageMax {
-				return option[0], option[1]
+	return fmt.Sprintf("; %d righe sono in attesa di correzione.", n)
+}
+
+// Build complete candidates. Only candidates that actually include the load
+// counts may subtract held rows from the owner's rule count.
+func internetFit(msg string, d analysis.CSVOpenData, s analysis.CSVSummary) string {
+	if s.Outcome != nil && s.Outcome.Held > 0 && s.Outcome.Entered > 0 {
+		// The row breakdown replaces the same count in the UDP introduction.
+		msg = strings.Replace(msg, heldReceipt(s.Outcome.Held), ".", 1)
+	}
+	brief := strings.Replace(msg, csvPublicColumns(s.PublicColumns), "", 1)
+	start := strings.Replace(brief, csvReloadAdvice, "", 1)
+	for _, outcome := range []*analysis.CSVOutcome{s.Outcome, nil} {
+		data := loadedRows(d, outcome)
+		end := " " + openDataMessage(data, s.Offered)
+		rows := csvOutcomeMessage(outcome, 0)
+		short := strings.Replace(end, internetUpdates, "", 1)
+		compact := shortInternet(data, short)
+		options := [][2]string{{msg, end}, {brief, end}, {brief, short}, {start, short}, {start, compact}}
+		if outcome == nil && s.Outcome != nil {
+			options = options[len(options)-1:]
+		}
+		for _, pair := range options {
+			space := csvMessageMax - runes(pair[0]+pair[1])
+			if runes(rows) <= space {
+				return pair[0] + csvOutcomeMessage(outcome, space) + pair[1]
 			}
 		}
 	}
-	if d.ExcludedByPerson != nil && d.ExcludedByRule != nil && d.ToDecide != nil {
+	// Keep both addresses even when the introduction itself is too long.
+	end := " " + openDataMessage(d, s.Offered)
+	if d.URL != "" {
+		compact := shortInternet(d, strings.Replace(end, internetUpdates, "", 1))
+		for _, candidate := range []string{"Dati in ouf." + compact, d.URL + " " + d.ReviewURL, start + strings.Replace(end, ": "+d.URL, "", 1)} {
+			if runes(candidate) <= csvMessageMax {
+				return candidate
+			}
+		}
+	}
+	for _, candidate := range []string{strings.TrimSpace(end), "Gestione dati aperti: " + d.ReviewURL, d.ReviewURL} {
+		if runes(candidate) <= csvMessageMax {
+			return candidate
+		}
+	}
+	return "I dati sono in ouf. Apri la pagina dei dati pubblicati per gestirli."
+}
+
+func shortInternet(d analysis.CSVOpenData, short string) string {
+	if d.Status == "ACTIVE" && d.ExcludedByPerson != nil && d.ExcludedByRule != nil && d.ToDecide != nil {
 		person, rule, pending := *d.ExcludedByPerson, *d.ExcludedByRule, *d.ToDecide
 		var reasons []string
 		for _, item := range []struct {
@@ -365,19 +444,22 @@ func internetFit(msg, end string, d analysis.CSVOpenData, s analysis.CSVSummary)
 			}
 		}
 		if len(reasons) > 0 {
-			short = strings.Replace(short, outsideRows(person, rule, pending), " Fuori: "+strings.Join(reasons, ", ")+".", 1)
+			return strings.Replace(short, outsideRows(person, rule, pending), " Fuori: "+strings.Join(reasons, ", ")+".", 1)
 		}
-	}
-	// The advice was given when the load ended. The address was not.
-	for _, start := range []string{brief, strings.Replace(brief, csvReloadAdvice, "", 1)} {
-		if runes(start+short) <= csvMessageMax {
-			return start, short
+	} else if d.URL != "" {
+		msg := " " + internetFile(d)
+		if d.Status == "HELD" {
+			msg += " Aggiornamenti sospesi."
 		}
+		if d.ExcludedByPerson != nil {
+			msg += fmt.Sprintf(" %d per scelta.", *d.ExcludedByPerson)
+		}
+		if d.ToDecide != nil {
+			msg += fmt.Sprintf(" %d da decidere.", *d.ToDecide)
+		}
+		return msg + " Conteggio parziale. Gestione: " + d.ReviewURL
 	}
-	if runes(brief+hidden) <= csvMessageMax {
-		return brief, hidden
-	}
-	return brief, " Gestione dati aperti: " + d.ReviewURL
+	return short
 }
 
 // The owner counts among the rows left out by a rule also those that never
@@ -440,13 +522,6 @@ func internetFile(d analysis.CSVOpenData) string {
 	return fmt.Sprintf("Il file è su internet con %d %s: %s.", d.Rows, unit, d.URL)
 }
 
-func internetRows(n int64) string {
-	if n == 1 {
-		return "Nel file su internet c'è 1 riga."
-	}
-	return fmt.Sprintf("Nel file su internet ci sono %d righe.", n)
-}
-
 func outsideRows(person, rule, pending int64) string {
 	type group struct {
 		n      int64
@@ -479,7 +554,7 @@ func outsideRows(person, rule, pending int64) string {
 func partialOpenData(d analysis.CSVOpenData) string {
 	var msg string
 	if d.URL != "" && d.Status == "HELD" {
-		msg = internetRows(d.Rows) + " Gli aggiornamenti sono sospesi. "
+		msg = internetFile(d) + " Gli aggiornamenti sono sospesi. "
 	} else if d.URL != "" {
 		msg = internetFile(d) + " "
 	}

@@ -2,6 +2,7 @@ package orchestration
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -15,13 +16,14 @@ const (
 // KeyReturn is a private projection. The frozen header and proposal must
 // match it before anything can be shown or answered.
 type KeyReturn struct {
-	Keys       []KeyCount `json:"keys,omitempty"`
-	Missing    int64      `json:"missing,omitempty"`
-	MissingKey []string   `json:"missingKey,omitempty"`
-	Page       bool       `json:"page,omitempty"`
-	Identical  int64      `json:"identical,omitempty"`
-	Groups     int64      `json:"groups,omitempty"`
-	Rows       int64      `json:"rows,omitempty"`
+	Copies     []CopyQuestion `json:"copies,omitempty"`
+	Keys       []KeyCount     `json:"keys,omitempty"`
+	Missing    int64          `json:"missing,omitempty"`
+	MissingKey []string       `json:"missingKey,omitempty"`
+	Page       bool           `json:"page,omitempty"`
+	Identical  int64          `json:"identical,omitempty"`
+	Groups     int64          `json:"groups,omitempty"`
+	Rows       int64          `json:"rows,omitempty"`
 }
 type KeyCount struct {
 	Key        string `json:"key"`
@@ -31,11 +33,17 @@ type KeyCount struct {
 	BetterRows int64  `json:"betterRows"`
 }
 
+// CopyQuestion retains only the fields needed to identify the page decision.
+type CopyQuestion struct {
+	Key                   []string
+	Rows, Groups, Yes, No int64
+}
 type rowChoice struct {
 	Effect  string
 	Entered *int64
 }
 type rowQuestion struct {
+	Confirmed        *bool
 	Code, AnsweredIn string
 	Key              []string
 	Alternative      *string
@@ -99,6 +107,10 @@ func readKeyReturn(code string, body []byte) *KeyReturn {
 				return nil
 			}
 			out.Page = true
+			if item.Alternative != nil {
+				return nil
+			}
+			out.Copies = append(out.Copies, CopyQuestion{item.Key, *item.Rows, *item.Groups, yes, no})
 			out.Identical += *item.Rows
 			out.Groups += *item.Groups
 			out.Rows = counts.Rows
@@ -110,10 +122,37 @@ func readKeyReturn(code string, body []byte) *KeyReturn {
 		}
 	}
 	if out.Page || len(out.Keys) > 1 {
-		return &KeyReturn{Page: true, Identical: out.Identical, Groups: out.Groups, Rows: counts.Rows}
+		out.Page, out.Rows = true, counts.Rows
+		return &out
 	}
 	if code == keyRepeated && len(out.Keys) > 0 || code == keyIncomplete && out.Missing > 0 {
 		return &out
 	}
 	return nil
+}
+
+// CopiesConfirmed requires a complete answer to the same set of questions.
+// Ordinary rows may have entered while all the copies are still undecided.
+func (k KeyReturn) CopiesConfirmed(raw json.RawMessage) bool {
+	var q struct {
+		QuestionCount int
+		Questions     []rowQuestion
+	}
+	if len(k.Copies) == 0 || json.Unmarshal(raw, &q) != nil || q.QuestionCount != len(q.Questions) || len(q.Questions) != len(k.Copies) {
+		return false
+	}
+	pending := slices.Clone(k.Copies)
+	for _, item := range q.Questions {
+		if item.Code != IdenticalRows || item.AnsweredIn != "PAGE" || item.Confirmed == nil || !*item.Confirmed || item.Alternative != nil || item.Rows == nil || item.Groups == nil || item.Yes.Entered == nil || item.No.Entered == nil || item.Yes.Effect != "ONE_ROW_PER_GROUP" || item.No.Effect != "ALL_HELD" {
+			return false
+		}
+		idx := slices.IndexFunc(pending, func(c CopyQuestion) bool {
+			return slices.Equal(c.Key, item.Key) && c.Rows == *item.Rows && c.Groups == *item.Groups && c.Yes == *item.Yes.Entered && c.No == *item.No.Entered
+		})
+		if idx < 0 {
+			return false
+		}
+		pending = slices.Delete(pending, idx, idx+1)
+	}
+	return true
 }

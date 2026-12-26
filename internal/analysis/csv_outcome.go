@@ -132,9 +132,9 @@ func ReadCSVPracticeState(body []byte) (state CSVPracticeState) {
 		delete(fields, "publicColumns")
 		v, ok := (CSVRevision{}).visibility(fields, reply.OnboardingVersionID)
 		if !ok || !ValidEvidenceJSON(body) {
-			_, state.AwaitSummary = fields["openData"]
 			return state
 		}
+		state.AwaitSummary = v.SummaryInvalid
 		state.Visibility = v
 		state.Link = v.Link
 		if state.Link == "" && v.OpenData != nil {
