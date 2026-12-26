@@ -65,6 +65,7 @@ func csvAllHeld(practice, link string) Object {
 const csvLinksAdvice = " Puoi cambiare quali collegamenti restano riservati in «I tuoi dati pubblicati»."
 
 const (
+	csvReloadAdvice       = " Non ricaricare il file corretto: i dati comparirebbero due volte."
 	csvMessageMax         = messageMax
 	publishedDataSentence = " Puoi vedere i dati qui: "
 )
@@ -354,10 +355,23 @@ func internetFit(msg, end string, d analysis.CSVOpenData, s analysis.CSVSummary)
 	}
 	if d.ExcludedByPerson != nil && d.ExcludedByRule != nil && d.ToDecide != nil {
 		person, rule, pending := *d.ExcludedByPerson, *d.ExcludedByRule, *d.ToDecide
-		short = strings.Replace(short, outsideRows(person, rule, pending),
-			fmt.Sprintf(" Fuori: %d per scelta, %d per regola, %d da decidere.", person, rule, pending), 1)
-		if runes(brief+short) <= csvMessageMax {
-			return brief, short
+		var reasons []string
+		for _, item := range []struct {
+			n      int64
+			reason string
+		}{{person, "per scelta"}, {rule, "per regola"}, {pending, "da decidere"}} {
+			if item.n > 0 {
+				reasons = append(reasons, fmt.Sprintf("%d %s", item.n, item.reason))
+			}
+		}
+		if len(reasons) > 0 {
+			short = strings.Replace(short, outsideRows(person, rule, pending), " Fuori: "+strings.Join(reasons, ", ")+".", 1)
+		}
+	}
+	// The advice was given when the load ended. The address was not.
+	for _, start := range []string{brief, strings.Replace(brief, csvReloadAdvice, "", 1)} {
+		if runes(start+short) <= csvMessageMax {
+			return start, short
 		}
 	}
 	if runes(brief+hidden) <= csvMessageMax {

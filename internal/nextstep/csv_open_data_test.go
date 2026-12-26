@@ -107,6 +107,22 @@ func TestCSVOpenDataOtherAddress(t *testing.T) {
 
 // The rows held at the load are already told: the reasons of the public file
 // must not count them twice, and the address of the file stays.
+func TestCSVOpenDataKeepsTheAddressWithLongHosts(t *testing.T) {
+	const origin = "https://servizi.dati.example.org:59443"
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", origin)
+	const id = "11111111-1111-4111-8111-111111111111"
+	const page = origin + "/trusted-human/published-data/?practice=" + id
+	const file = origin + "/opendata/un-nome-di-prova"
+	one, zero := int64(1), int64(0)
+	next := apiDone("READ_VERIFIED", "Con le tue autorizzazioni puoi leggere 91 oggetti; 3 righe sono in attesa di correzione. Non ricaricare il file corretto: i dati comparirebbero due volte.", "SUCCEEDED")
+	data := &analysis.CSVOpenData{Status: "ACTIVE", URL: file, ReviewURL: page, Rows: 90, ExcludedByPerson: &one, ExcludedByRule: &zero, ToDecide: &zero}
+	AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{OpenData: data}, Outcome: &analysis.CSVOutcome{Entered: 91, Held: 3, Copies: 1, NotRecords: 1}})
+	msg := next["userMessage"].(string)
+	if !strings.Contains(msg, ": "+file+". Fuori: 1 per scelta.") || !strings.HasSuffix(msg, page) || runes(msg) > csvMessageMax {
+		t.Fatal(runes(msg), msg)
+	}
+}
+
 func TestCSVOpenDataAfterHeldRows(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
 	const id = "11111111-1111-4111-8111-111111111111"
@@ -118,8 +134,8 @@ func TestCSVOpenDataAfterHeldRows(t *testing.T) {
 		want                string
 	}{
 		{91, 3, 3, "con 90 righe: " + file + ". Resta fuori 1 riga per scelta di una persona."},
-		{92, 3, 4, "con 90 righe: " + file + ". Fuori: 1 per scelta, 1 per regola, 0 da decidere."},
-		{95, 3, 3, "con 90 righe: " + file + ". Fuori: 1 per scelta, 3 per regola, 0 da decidere."},
+		{92, 3, 4, "con 90 righe: " + file + ". Fuori: 1 per scelta, 1 per regola."},
+		{95, 3, 3, "con 90 righe: " + file + ". Fuori: 1 per scelta, 3 per regola."},
 	} {
 		next := apiDone("READ_VERIFIED", "Con le tue autorizzazioni puoi leggere 91 oggetti; 3 righe sono in attesa di correzione. Non ricaricare il file corretto: i dati comparirebbero due volte.", "SUCCEEDED")
 		data := &analysis.CSVOpenData{Status: "ACTIVE", URL: file, ReviewURL: page, Rows: 90, ExcludedByPerson: n(1), ExcludedByRule: n(tc.rule), ToDecide: n(0)}

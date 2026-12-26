@@ -443,7 +443,7 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 				if held == 1 {
 					rows = "riga è"
 				}
-				msg = fmt.Sprintf("Con le tue autorizzazioni puoi leggere %s %s; %d %s in attesa di correzione. Non ricaricare il file corretto: i dati comparirebbero due volte.", count, objects, held, rows)
+				msg = fmt.Sprintf("Con le tue autorizzazioni puoi leggere %s %s; %d %s in attesa di correzione."+csvReloadAdvice, count, objects, held, rows)
 			}
 			next = apiDone("READ_VERIFIED", msg, "SUCCEEDED")
 		}
