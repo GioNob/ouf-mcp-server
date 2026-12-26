@@ -34,6 +34,7 @@ type columnExplanation struct {
 	Reasons     []string
 	Explanation string
 	Score       int
+	Words       string `json:",omitempty"` // Not the title, when OUF chose others.
 }
 
 type columnRequest struct {
@@ -102,11 +103,7 @@ func (b CSVBinding) columnInputs(root string, items []TableReviewItem, languages
 			return req, ErrProfile
 		}
 		name := item.Name
-		title := name
-		if item.Search.Intent != "" {
-			title = item.Search.Intent
-		}
-		title = tablePrefix(strings.TrimSpace(title), 256)
+		title := columnTitle(item)
 		stats, ok := src.Observed.Columns[name]
 		summary := columnSummary{Type: strings.ToUpper(src.Projection.Columns[name].Type), Null: stats.NullCount, Distinct: stats.DistinctCount}
 		if !ok || title == "" || !csvDataType(summary.Type) || summary.Null < 0 || summary.Distinct < 0 || summary.Distinct > req.Rows-summary.Null {

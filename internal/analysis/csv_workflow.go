@@ -938,6 +938,12 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 			if s.CSV.ReviewMeanings() {
 				plan, e := d.prepareMeanings(items, resolved.Reading, prev, true)
+				var key *CSVKeyPropertyError
+				if errors.As(e, &key) {
+					if wait := c.searchKey(ctx, scope, sum, d, items, plan, prev); wait != nil {
+						return zero, wait
+					}
+				}
 				if e != nil {
 					return zero, e
 				}

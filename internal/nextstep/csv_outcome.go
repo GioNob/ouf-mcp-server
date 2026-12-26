@@ -15,13 +15,13 @@ import (
 // csvHeldReview adds the rows left out to the invitation to decide. With a very
 // long link they give way: the decision and its link come first.
 func csvHeldReview(next Object, rows analysis.CSVReviewRows) {
-	if rows.HeldRows <= 0 || rows.HeldRows > rows.RowCount || next["action"] != "WAIT_FOR_HUMAN" {
+	if rows.HeldRows < 0 || rows.HeldRows == 0 && rows.Told.Rows == 0 || rows.HeldRows > rows.RowCount || next["action"] != "WAIT_FOR_HUMAN" {
 		return
 	}
 	human, _ := next["human"].(Object)
 	link, _ := human["reviewUrl"].(string)
 	held := csvHeldRows(rows) + " Le trovi raccolte per motivo nella pagina di approvazione."
-	if rows.HeldRows == 1 {
+	if rows.HeldRows == 1 && rows.Told.Rows-rows.Told.Entered <= 1 {
 		held = csvHeldRows(rows) + " La trovi con il motivo nella pagina di approvazione."
 	}
 	msg, _ := next["userMessage"].(string)
@@ -38,20 +38,54 @@ func csvHeldReview(next Object, rows analysis.CSVReviewRows) {
 	setWaitMessage(next, need(invite), extra(held))
 }
 
-// csvHeldRows tells the two counts of the owner. The rows that are not held can
-// still be left out by the plan or by the person, so they are a maximum.
+// csvHeldRows tells the counts of the card. The rows that are not held can still
+// be left out for other reasons: how many enter is told only when the owner
+// says it, and never worked out from the others.
 func csvHeldRows(rows analysis.CSVReviewRows) string {
-	held, enter := fmt.Sprintf("%d righe su %d restano in quarantena", rows.HeldRows, rows.RowCount), ""
-	if rows.HeldRows == 1 {
+	told := rows.Told
+	held, enter, also := fmt.Sprintf("%d righe su %d restano in quarantena", rows.HeldRows, rows.RowCount), "", " Restano fuori anche: "
+	switch rows.HeldRows {
+	case 0:
+		held, also = countedRows(told.Entered, fmt.Sprintf("riga su %d entra", told.Rows), fmt.Sprintf("righe su %d entrano", told.Rows)), " Restano fuori: "
+		if held == "" {
+			held = fmt.Sprintf("Nessuna delle %d righe entra", told.Rows)
+		}
+	case 1:
 		held = fmt.Sprintf("1 riga su %d resta in quarantena", rows.RowCount)
+		fallthrough
+	default:
+		if told.Rows > 0 {
+			enter = ", nessuna entra"
+		}
+		if told.Entered > 0 {
+			enter = ", " + countedRows(told.Entered, "entra", "entrano")
+		}
 	}
-	switch left := rows.RowCount - rows.HeldRows; {
-	case left == 1:
-		enter = ", al massimo 1 entra"
-	case left > 1:
-		enter = fmt.Sprintf(", al massimo %d entrano", left)
+	left := []string{}
+	for _, part := range []string{
+		countedRows(told.IdenticalCopies, "copia identica", "copie identiche"),
+		countedRows(told.NotRecords, "riga che non è un dato", "righe che non sono dati"),
+		countedRows(told.Excluded, "riga esclusa da una regola", "righe escluse da una regola"),
+	} {
+		if part != "" {
+			left = append(left, part)
+		}
 	}
-	return held + enter + "."
+	if len(left) == 0 {
+		return held + enter + "."
+	}
+	return held + enter + "." + also + strings.Join(left, ", ") + "."
+}
+
+// countedRows is empty when there is nothing to tell.
+func countedRows(n int64, one, many string) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
 }
 
 func csvAllHeld(practice, link string) Object {

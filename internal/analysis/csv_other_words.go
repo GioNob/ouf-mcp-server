@@ -79,8 +79,13 @@ var titleReasons = []string{"PROPERTY_LABEL", "LINK_LABEL", "CLASS_LABEL", "ABBR
 // foundByOtherWords tells the person the words behind a proposal. The card
 // accepts only known reason codes, so the words travel in the definition.
 func (o *meaningOption) foundByOtherWords(s TableWorkState) {
-	words := NormalizeBatchIntent(s.Intent)
-	if s.Reformulations == 0 || words == "" {
+	if s.Reformulations > 0 {
+		o.foundByWords(NormalizeBatchIntent(s.Intent))
+	}
+}
+
+func (o *meaningOption) foundByWords(words string) {
+	if words == "" {
 		return
 	}
 	o.Reasons = slices.DeleteFunc(o.Reasons, func(code string) bool { return slices.Contains(titleReasons, code) })

@@ -135,7 +135,9 @@ func (b *CSVBinding) offers(raw json.RawMessage, iri string) bool {
 	return ok
 }
 
-func (d TableDraft) meaningChoices(item TableReviewItem, key bool) ([]TableDisposition, bool, error) {
+// Two parts of one key cannot share a property. taken tells the column that
+// has each one, so the others go on to their next proposal.
+func (d TableDraft) meaningChoices(item TableReviewItem, key bool, taken map[string]int) ([]TableDisposition, bool, error) {
 	v := item.Disposition
 	var search *csvColumnSearch
 	if p := d.RowClass.Pipeline; p != nil {
@@ -144,10 +146,13 @@ func (d TableDraft) meaningChoices(item TableReviewItem, key bool) ([]TableDispo
 	complete := true
 	if search != nil {
 		complete = !search.Truncated
-		if len(search.Fits) == 0 {
+		copy := *search
+		if !key {
+			copy.Fits = slices.DeleteFunc(slices.Clone(copy.Fits), csvCatalogFit.foundForKey)
+		}
+		if len(copy.Fits) == 0 {
 			return nil, complete, nil
 		}
-		copy := *search
 		v = copy.disposition(item)
 	} else if v.hasMeaning() || v.Kind == "NATIVE_KEY" || v.Kind == "CODELIST" {
 		v.Reason = provisionalReason
@@ -155,6 +160,15 @@ func (d TableDraft) meaningChoices(item TableReviewItem, key bool) ([]TableDispo
 			v.ReasonCode = csvMeaningProvisional
 		}
 		return []TableDisposition{v}, true, nil
+	}
+	mine := func(o CSVMeaningOption) int {
+		if n, ok := taken[o.TermRef]; ok && n == item.Ordinal {
+			return 0
+		}
+		return 1
+	}
+	if key {
+		v.MeaningOptions = slices.SortedStableFunc(slices.Values(v.MeaningOptions), func(a, b CSVMeaningOption) int { return mine(a) - mine(b) })
 	}
 	choices := []TableDisposition{}
 	for _, o := range v.MeaningOptions {
@@ -167,7 +181,7 @@ func (d TableDraft) meaningChoices(item TableReviewItem, key bool) ([]TableDispo
 			return nil, false, ErrProfile
 		}
 		c := sel.Preferred
-		if key && (len(c.Path) > 1 || c.requiresCodelist() || c.Transform.typedCSV()) {
+		if owner, ok := taken[c.TermRef]; key && (ok && owner != item.Ordinal || len(c.Path) > 1 || c.requiresCodelist() || c.Transform.typedCSV()) {
 			continue
 		}
 		// The terms journal may have replaced an expired receipt on this
@@ -207,6 +221,24 @@ func (p *CSVPipeline) explanation(n int, c *TableCandidate) *columnExplanation {
 	return nil
 }
 
+// keptKeys lists the properties of the key columns that a correction leaves as
+// the card shows them.
+func (s *CSVReviewScope) keptKeys(prev *CSVRevision) map[string]int {
+	kept := map[string]int{}
+	if s == nil || s.grain || prev == nil || prev.MeaningOffers == nil {
+		return kept
+	}
+	for n, col := range prev.MeaningOffers.Columns {
+		if col.Use != "KEY" || s.allows(n) || len(col.Options) == 0 {
+			continue
+		}
+		if iri, _ := propertyTarget(previewObject(col.Options[0].Leaf))["propertyIri"].(string); iri != "" {
+			kept[iri] = n
+		}
+	}
+	return kept
+}
+
 type meaningPiece struct {
 	disposition TableDisposition
 	field       CSVField
@@ -243,7 +275,11 @@ func (d TableDraft) compileMeaning(item TableReviewItem, field CSVField, key, pr
 				o.Path = append(o.Path, tablePrefix(label, 90))
 			}
 		}
-		o.foundByOtherWords(item.Search)
+		if e := d.RowClass.Pipeline.explanation(item.Ordinal, c); e != nil && e.Words != "" {
+			o.foundByWords(e.Words)
+		} else {
+			o.foundByOtherWords(item.Search)
+		}
 	}
 	leaf, extra, err := d.planLeaf(r, item, key, false, proofs, map[string]bool{})
 	if preview && err == ErrTableAssessmentExpired {
@@ -314,6 +350,7 @@ func (d TableDraft) prepareMeanings(items []TableReviewItem, r CSVReading, prev 
 		}
 	}
 	j := CSVTerms{Command: CSVCommand{Reading: r}}
+	taken := scope.keptKeys(prev)
 	for n, item := range items {
 		if item.Ordinal != n || src.Projection.Header[n] != item.Name {
 			return out, ErrProfile
@@ -334,7 +371,7 @@ func (d TableDraft) prepareMeanings(items []TableReviewItem, r CSVReading, prev 
 			}
 			field.Codelist = f.Codelist
 		}
-		choices, complete, e := d.meaningChoices(item, key)
+		choices, complete, e := d.meaningChoices(item, key, taken)
 		if e != nil {
 			return out, e
 		}
@@ -391,6 +428,9 @@ func (d TableDraft) prepareMeanings(items []TableReviewItem, r CSVReading, prev 
 			opt, piece, e := d.compileMeaning(candidate, f, key, preview, proofs)
 			if e != nil {
 				return out, e
+			}
+			if key && f.Target == nil && v.Preferred != nil {
+				taken[v.Preferred.TermRef] = n
 			}
 			if slices.ContainsFunc(col.Options, func(o meaningOption) bool { return o.OptionID == opt.OptionID }) {
 				continue

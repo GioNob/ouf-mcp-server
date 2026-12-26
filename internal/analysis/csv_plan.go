@@ -443,10 +443,13 @@ func (e *CSVKeyPropertyError) alternatives(d TableDraft, items []TableReviewItem
 	scope := e.searchOptions(d, items, prev)
 	item := items[e.Ordinal]
 	item.Search.SearchedIntents = item.Search.CSVHistory(item.Name)
+	if p := d.RowClass.Pipeline; p != nil && p.Columns[e.Ordinal] != nil && p.Columns[e.Ordinal].KeyFor != "" {
+		item.Search.SearchedIntents = append(item.Search.SearchedIntents, keyIntent)
+	}
 	e.localAlternative(d, items, item, reading, prev)
 	if (e.Cause == nil || e.Excluded) && d.RowClass.ClassRef != "" && scope.allows(item.Ordinal) {
 		e.CanSearch = item.Search.RemainingSearches(time.Now()) > 0
-		for _, intent := range []string{"identificativo", "codice identificativo", "identifier"} {
+		for _, intent := range []string{keyIntent, "codice identificativo", "identifier"} {
 			if item.Search.CanReformulate(intent, time.Now()) {
 				e.Intent = intent
 				break
