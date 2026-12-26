@@ -25,6 +25,7 @@ import (
 )
 
 type WaitRef struct {
+	Message        string        `json:"m,omitempty"`
 	InputID        string        `json:"pi,omitempty"`
 	NotBefore      string        `json:"n,omitempty"`
 	Terminal       []string      `json:"t,omitempty"`
@@ -508,6 +509,25 @@ func (s *Signer) Postpone(binding []byte, ref WaitRef, due, expiry time.Time) Ob
 	return ref.Next(token)
 }
 
+// Producers can customize the message after ownerNext signed the clock.
+// Remember the final wording for the next wait, within the existing token limit.
+func (s *Signer) BindPollMessage(binding []byte, next Object) {
+	if next["action"] != "POLL" || next["tool"] != "ouf.wait" {
+		return
+	}
+	args, _ := next["arguments"].(Object)
+	token, _ := args["waitRef"].(string)
+	message, _ := next["userMessage"].(string)
+	ref, err := s.open(token, binding)
+	if err != nil || len(ref.Terminal) == 0 || message == "" || message == ref.Next(token)["userMessage"] {
+		return
+	}
+	ref.Message = message
+	if updated, err := s.sealWait(ref, binding, true); err == nil {
+		args["waitRef"] = updated
+	}
+}
+
 func (r WaitRef) pollNext(token string, now time.Time) Object {
 	args := Object{"waitRef": token}
 	if r.ArgsHash != "" && !PrivateArguments(r.Args) {
@@ -524,6 +544,9 @@ func (r WaitRef) pollNext(token string, now time.Time) Object {
 	}
 	if r.Deadline != "" {
 		next["deadline"] = r.Deadline
+	}
+	if r.Message != "" {
+		next["userMessage"] = r.Message
 	}
 	return next
 }

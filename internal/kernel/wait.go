@@ -9,7 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -272,10 +274,24 @@ func (s *workflowServer) classChoiceRead(ctx context.Context, body, projected ne
 	return projected
 }
 
-func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, token string) (response *mcp.CallToolResult) {
-	w := s.waits
+// A chain of signed reads spends one chat admission and one transport window.
+type waitWindow struct {
+	until       time.Time
+	expiry      time.Time
+	scope       string
+	last        nextstep.Object
+	interrupted bool
+}
+
+func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, token string) *mcp.CallToolResult {
+	var window waitWindow
+	defer func() {
+		if window.scope != "" {
+			s.waits.release(window.scope)
+		}
+	}()
 	binding := waitBinding(ctx)
-	ref, err := w.signer.Open(token, binding)
+	ref, err := s.waits.signer.Open(token, binding)
 	var input struct{ ResumeArguments nextstep.Object }
 	decoder := json.NewDecoder(bytes.NewReader(req.Params.Arguments))
 	decoder.UseNumber()
@@ -286,6 +302,56 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	if err != nil || decodeErr != nil || !ref.RestoreArgs(input.ResumeArguments) {
 		return errorResult("WAIT_REFERENCE_INVALID", false)
 	}
+	for {
+		result := s.waitObservation(ctx, req, token, ref, &window)
+		body, _ := result.StructuredContent.(nextstep.Object)
+		next, _ := body["next"].(nextstep.Object)
+		if next["action"] != "POLL" || next["tool"] != "ouf.wait" {
+			return result
+		}
+		// A coalesced read may share its projection with another waiter.
+		next = maps.Clone(next)
+		args, _ := next["arguments"].(nextstep.Object)
+		args = maps.Clone(args)
+		next["arguments"] = args
+		body["next"] = next
+		s.waits.signer.BindPollMessage(binding, next)
+		wire, _ := json.Marshal(body)
+		result.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
+		if window.interrupted || result.IsError || len(ref.Terminal) == 0 || next["reasonCode"] != ref.Reason ||
+			next["userMessage"] != ref.Next(token)["userMessage"] || !time.Now().Before(window.until) || ctx.Err() != nil {
+			return result
+		}
+		obs, _ := body["observation"].(nextstep.Object)
+		state := nextstep.ObservedState(obs)
+		if state == "" {
+			state, _ = obs["phase"].(string)
+		}
+		if slices.Contains(ref.Terminal, state) || state == "SUCCEEDED" || state == "FAILED" || state == "CANCELLED" || state == "REVOKED" {
+			return result
+		}
+		token, _ = args["waitRef"].(string)
+		resume, _ := args["resumeArguments"].(nextstep.Object)
+		follow, err := s.waits.signer.Open(token, binding)
+		if err != nil || len(follow.Terminal) == 0 || follow.Reason != ref.Reason || follow.Message != ref.Message ||
+			!follow.RestoreArgs(resume) || follow.Resource != ref.Resource {
+			return result
+		}
+		// Ingestion binds the run separately from its source selector.
+		selector := ref
+		selector.Resource = ""
+		if !selector.MatchesResource(follow.Args) {
+			return result
+		}
+		ref = follow
+		window.last = obs
+	}
+}
+
+func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolRequest, token string, ref nextstep.WaitRef, window *waitWindow) (response *mcp.CallToolResult) {
+	w := s.waits
+	binding := waitBinding(ctx)
+	first := window.until.IsZero()
 	t, ok := s.tools[ref.Read]
 	machine := len(ref.Terminal) != 0
 	if !ok || (!machine && t.capability.OperationClass != "READ") || ref.Read == "ouf.wait" || !s.valid(ref.Read, ref.Args) {
@@ -354,6 +420,11 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	if ref.Summary != nil && ref.Summary.Until.Before(exp) {
 		exp = ref.Summary.Until
 	}
+	// A later continuation cannot extend an earlier signed cutoff.
+	if !first && window.expiry.Before(exp) {
+		exp = window.expiry
+	}
+	window.expiry = exp
 	if err != nil || !time.Now().Before(exp) {
 		return expired(nil)
 	}
@@ -366,31 +437,37 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	}
 	scope := string(binding)
 	identity := ctx.Value(identityKey{}).(requestIdentity)
-	if !w.admit(scope) {
+	if first && !w.admit(scope) {
 		return stop("WAIT_CAPACITY_REACHED")
 	}
-	defer w.release(scope)
-	duration := w.duration
-	if extend, ok := ctx.Value(responseDeadlineKey{}).(func(time.Time) error); ok && duration > 10*time.Second {
-		// The production HTTP server has a 15s write deadline. Some metrics
-		// writers do not expose ResponseController; use shorter wait slices.
-		if err := extend(time.Now().Add(duration + 2*time.Second)); err != nil {
-			duration = 10 * time.Second
+	if first {
+		window.scope = scope
+		duration := w.duration
+		if extend, ok := ctx.Value(responseDeadlineKey{}).(func(time.Time) error); ok && duration > 10*time.Second {
+			// The production HTTP server has a 15s write deadline. Some metrics
+			// writers do not expose ResponseController; use shorter wait slices.
+			if err := extend(time.Now().Add(duration + 2*time.Second)); err != nil {
+				duration = 10 * time.Second
+			}
 		}
+		if !machine && w.interval >= duration {
+			return stop("WAIT_TRANSPORT_WINDOW_TOO_SHORT")
+		}
+		window.until = time.Now().Add(duration)
 	}
-	if !machine && w.interval >= duration {
-		return stop("WAIT_TRANSPORT_WINDOW_TOO_SHORT")
+	if exp.Before(window.until) {
+		window.until = exp
 	}
-	until := time.Now().Add(duration)
-	if exp.Before(until) {
-		until = exp
-	}
+	until := window.until
 	ctx, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
 
 	// Our own database did not answer once. The work goes on without this wait,
 	// so the same reference is asked again a little later, until its own end.
 	unread := func(code string, err error, last nextstep.Object) *mcp.CallToolResult {
+		// Admission or observation was incomplete. A fresh call must pass
+		// all gates again, even if Postpone retains the same message.
+		window.interrupted = true
 		if passing, _ := orchestration.StoreFault(err); !passing || !time.Now().Before(exp) {
 			return stop(code)
 		}
@@ -423,7 +500,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		next := w.signer.Postpone(binding, ref, end, exp)
 		return waitError(result, next)
 	}
-	if w.charge != nil {
+	if first && w.charge != nil {
 		if err := w.charge(ctx, identity.Identity); err != nil {
 			var refusal *orchestration.WindowBudgetExhaustedError
 			if !errors.As(err, &refusal) {
@@ -432,7 +509,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 			return windowRefusal(governedCallErrorResult(err))
 		}
 	}
-	if (batchStatus || csvWait) && s.analysisService != nil {
+	if first && (batchStatus || csvWait) && s.analysisService != nil {
 		store, _ := s.analysisService.Admission.(analysis.BatchStore)
 		id, _ := ref.Args["analysisId"].(string)
 		if store != nil {
@@ -482,13 +559,14 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 	if machine && ref.Deadline != "" && (batch || nextstep.CSVPublicationRead(ref.Read, args) && class == nextstep.FailureRetry && (ref.Summary == nil || !ref.Summary.Waiting)) {
 		ctx = context.WithValue(ctx, retryDeadlineKey{}, exp)
 	}
-	authority, _ := json.Marshal([]any{scope, i.Delegation, i.AuthenticationContextRef, i.Claims, i.Scopes, token, ref.Read, args})
+	// Equivalent signed reads may have distinct encryption nonces.
+	authority, _ := json.Marshal([]any{scope, i.Delegation, i.AuthenticationContextRef, i.Claims, i.Scopes, ref, args})
 	key := fmt.Sprintf("%x", sha256.Sum256(authority))
 
 	// Bind the cadence to the principal and read selector, including overlapping tranches.
 	selector, _ := json.Marshal([]any{scope, ref.Read, ref.Args})
 	readScope := fmt.Sprintf("%x", sha256.Sum256(selector))
-	var last nextstep.Object
+	last := window.last
 	finish := func() *mcp.CallToolResult {
 		if !time.Now().Before(exp) {
 			return expired(last)
@@ -499,7 +577,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		if ref.URL == "" && batchReview || refreshLink() && !time.Now().Before(due) {
 			return waitResult(false, last, ref.Refresh(s.engine(ctx), nextstep.Object{"notBefore": due.UTC().Format(time.RFC3339Nano)}))
 		}
-		if batchStatus {
+		if batchStatus && !due.After(time.Now()) {
 			return waitResult(false, last, w.signer.Postpone(binding, ref, time.Now().Add(w.interval), exp))
 		}
 		if ref.ArgsHash != "" && nextstep.PrivateArguments(ref.Args) {
@@ -540,7 +618,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		}
 		// Allow a first observation halfway between ordinary polls.
 		gap := w.interval
-		if last == nil {
+		if last == nil || machine && !batchStatus {
 			gap /= 2
 		}
 		ch := w.group.DoChan(key, func() (any, error) {
@@ -618,9 +696,6 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 					last["budget"] = body["budget"]
 				}
 				projected = s.classChoiceRead(ctx, body, projected)
-				if projected["action"] == "POLL" {
-					continue
-				}
 				return waitResult(true, last, projected)
 			}
 			if result.IsError {
