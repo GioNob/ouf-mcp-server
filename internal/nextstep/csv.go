@@ -578,13 +578,26 @@ func csvClassQuestion(r analysis.TableRowClass, msg string) string {
 	return "Che cosa rappresenta una riga? Nessuna classe offerta si chiama «" + cutRunes(r.Hint, 90) + "»." + csvClassMissing
 }
 
-// csvClassRefused tells whether another name can help. After a conflict it
-// cannot: the service refused the request, whatever the person wrote.
+// catalogConflict also checks missing publication references. Neither a
+// missing reference nor a conflict says anything about the search words.
 func csvClassRefused(r *analysis.OwnerRefusal) string {
 	if r != nil && r.Status == http.StatusConflict {
 		return "Il servizio semantico non ha accettato la ricerca della classe. Il nome non c’entra e il file resta caricato. Puoi ripetere la ricerca, anche con lo stesso nome. Se succede ancora, segnala il codice " + r.Code + " a chi gestisce il servizio."
 	}
-	return "Il servizio semantico ha rifiutato la ricerca della classe, ma il catalogo non è cambiato. Ripeti la ricerca con il nome dell’oggetto o dell’evento che la riga rappresenta."
+	code := analysis.CSVCandidateRefused
+	msg := "Il servizio non ha accettato la richiesta di cercare la classe."
+	if r != nil {
+		if reasonPattern.MatchString(r.Code) {
+			code = r.Code
+		}
+		switch {
+		case r.Status == http.StatusForbidden || code == "AUTHORIZATION_DENIED" || code == "NO_APPLICABLE_GRANT" || code == "ANALYSIS_OPERATION_NOT_ALLOWED":
+			msg = "Manca il permesso per cercare la classe."
+		case code == analysis.InvalidOwner:
+			msg = "Ho ricevuto una risposta non valida alla ricerca della classe."
+		}
+	}
+	return msg + " Il nome non c’entra e il file resta caricato. Per assistenza, segnala il codice " + code + " a chi gestisce il servizio."
 }
 
 func cutRunes(s string, limit int) string {
@@ -1026,7 +1039,7 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 		// What the agent has to do stays. The rest gives way.
 		parts := []messagePart{extra(msg)}
 		if slices.ContainsFunc(d.Items, func(i analysis.TableItem) bool { return i.Disposition.ReasonCode == analysis.CSVCandidateRefused }) {
-			parts = append(parts, need("Per una colonna il servizio semantico ha rifiutato la valutazione, ma il catalogo non è cambiato: cerca un’altra proprietà o escludila."))
+			parts = append(parts, need("Il servizio non ha accettato la proprietà scelta per una colonna. Il file resta caricato. Scegli un’altra proprietà o escludi la colonna. Se succede ancora, segnala il codice " + analysis.CSVCandidateRefused + " a chi gestisce il servizio."))
 		}
 		if d.RowClass.Pipeline != nil && len(search.VocabularyOffers) > 0 {
 			parts = append(parts, extra("La copertura del vocabolario è da verificare. La controllerò dopo la proposta."))
@@ -1095,8 +1108,10 @@ func (e Engine) CSVDecision(d analysis.TableDraft) (next Object) {
 			msg := "Non ho trovato una definizione adatta. Che cosa rappresenta una riga? Indica il nome dell’oggetto o dell’evento."
 			if d.RowClass.Reason == analysis.CSVCandidateRefused {
 				msg = csvClassRefused(d.RowClass.Refusal)
+			} else {
+				msg = csvClassQuestion(d.RowClass, msg)
 			}
-			return draftDecision(code, csvClassQuestion(d.RowClass, msg), e.draftClassSearch(d, nil, code))
+			return draftDecision(code, msg, e.draftClassSearch(d, nil, code))
 		}
 		return ManualBlock("CSV_CLASS_UNAVAILABLE", "Non ho trovato una classe pubblicata adatta. Chiedi al responsabile del catalogo di verificare la definizione della riga.", "HUMAN_THS")
 	}

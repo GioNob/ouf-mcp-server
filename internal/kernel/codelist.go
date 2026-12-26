@@ -474,6 +474,7 @@ var chatRuleCodes = map[string]struct{}{
 	"ANALYSIS_AUTHORITY_UNAVAILABLE":              {},
 	"ANALYSIS_BATCH_NOT_AVAILABLE":                {},
 	"ANALYSIS_BATCH_RESULT_LIMIT":                 {},
+	"ANALYSIS_OPERATION_NOT_ALLOWED":              {},
 	"ANALYSIS_OWNER_OUTCOME_UNCERTAIN":            {},
 	"ANALYSIS_OWNER_RESPONSE_INVALID":             {},
 	"ANALYSIS_START_PROOF_DENIED":                 {},
