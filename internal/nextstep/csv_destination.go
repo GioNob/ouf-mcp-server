@@ -1,0 +1,74 @@
+package nextstep
+
+import (
+	"maps"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+)
+
+func CSVQuestion(plan Object, q analysis.CSVQuestion) Object {
+	msg := "Quale elenco vuoi aggiornare? Puoi anche crearne uno distinto."
+	if len(q.Options) == 2 {
+		msg = "Vuoi aggiornare l’elenco già pubblicato o crearne uno distinto?"
+	}
+	if q.State == "BASE_CHANGED" {
+		msg = "L’elenco è cambiato o non è più disponibile. Scegli di nuovo quale aggiornare oppure crea un elenco distinto."
+		if len(q.Options) == 1 {
+			msg = "L’elenco non è più disponibile. Vuoi creare un elenco distinto?"
+		}
+	}
+	var choices []Object
+	for _, o := range q.Options {
+		args := maps.Clone(plan)
+		delete(args, "destination")
+		args["csvChoice"] = o.Token
+		label := "Crea un elenco distinto"
+		if o.Name != "" {
+			label = "Aggiorna «" + o.Name + "»"
+		}
+		if o.More {
+			label = "Mostra altri elenchi"
+		}
+		choices = append(choices, Object{"action": "WAIT_FOR_HUMAN", "tool": "source.analysis.plan", "arguments": args, "reasonCode": q.State, "userMessage": label})
+	}
+	return draftDecision(q.State, msg, choices)
+}
+
+func CSVVersionBlock(code string) Object {
+	msg := "Non posso procedere con questo elenco. Controlla il caricamento nella pagina protetta prima di riprovare."
+	switch code {
+	case "CSV_KEY_CHANGE", "CSV_LOCAL_KEY_INVALID", "CSV_LOCAL_KEY_USAGE", "CSV_LOCAL_KEY_MATERIALIZED":
+		msg = "È cambiato il modo di riconoscere gli oggetti. Verifica quali colonne li distinguono. Se la numerazione riparte in ogni gruppo, serve anche la parte che distingue i gruppi."
+	case "CSV_ROLE":
+		msg = "Non è chiaro quali oggetti collegati corrispondano a quelli precedenti. Chiarisci il ruolo di ciascuno nel modello."
+	case "CSV_RENAME", "CSV_PROFILE", "CSV_RECORD_PROPERTY_REQUIRED":
+		msg = "Verifica nel modello quali colonne corrispondono a quelle dell’elenco precedente e che cosa significano."
+	case "CSV_WITHDRAWN", "CSV_CANCELLED":
+		msg = "L’aggiornamento si è fermato. Controlla lo stato dell’elenco nella pagina protetta e scegli un elenco disponibile."
+	case "CSV_BASE_CHANGED":
+		msg = "L’elenco è cambiato dopo l’apertura della pratica. Riparti dal file e scegli di nuovo quale elenco aggiornare."
+	case "CSV_AUTHORITY":
+		msg = "Non posso aggiornare questo elenco. Verifica di avere ancora il permesso di farlo."
+	case "CSV_EXPIRED", "CSV_COMPARISON", "CSV_UNCERTAIN", "CSV_REPLACEMENT_CONFIRMATION":
+		msg = "Il confronto va verificato di nuovo. Apri la pagina protetta e controlla le differenze prima di decidere."
+	case "CSV_ALL_ROWS_QUARANTINED":
+		msg = "Nessuna riga può entrare. Controlla i motivi nella pagina protetta e correggi il file."
+	case "UDP_LOT_TOO_LARGE":
+		msg = "Il file supera il limite consentito. Verifica la dimensione con chi gestisce il servizio prima di riprovare."
+	case "BUDGET_EXHAUSTED":
+		msg = "Il servizio non è tornato disponibile in tempo. Chiedi assistenza per riprendere il caricamento."
+	}
+	return ManualBlock(code, msg, "OPERATOR")
+}
+
+func CSVCurrent() Object {
+	return apiDone("CSV_CURRENT", "L’elenco è già aggiornato. Non occorre pubblicarlo di nuovo.", "SUCCEEDED")
+}
+
+func csvUpdateAdvice() string {
+	if manifest.CSVVersionEnabled() {
+		return " Quando ricarichi il file corretto, scegli di aggiornare questo elenco."
+	}
+	return csvReloadAdvice
+}

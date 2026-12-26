@@ -16,6 +16,8 @@ import (
 )
 
 type Coordinator struct {
+	CSVChoice                  string
+	CSVPage                    *CSVDestination
 	MaxColumnReformulations    *int
 	CommandKey                 string
 	Store                      Store

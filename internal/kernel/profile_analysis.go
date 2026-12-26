@@ -113,6 +113,8 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 			if input["mode"] == analysis.BatchMode {
 				var args struct {
 					AssetID, ProfileID, SchemaHash string
+					CSVChoice                      string
+					Destination                    *analysis.CSVDestination
 					UnitProfileRef                 *analysis.UnitProfileRef
 					analysis.BatchDiscoveryContext
 				}
@@ -122,6 +124,7 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				if args.UnitProfileRef != nil && analysis.FileBatchUnit(args.UnitProfileRef.UnitRef) && !analysis.FileUnitBatchEnabled() {
 					return batchUnavailable(""), nil, nil
 				}
+				coordinator.CSVChoice, coordinator.CSVPage = args.CSVChoice, args.Destination
 				start, startErr := coordinator.StartBatch(ctx, i.Identity, args.AssetID, args.ProfileID, args.SchemaHash, key, i.BatchStartProof, args.UnitProfileRef, args.BatchDiscoveryContext)
 				if startErr == nil && analysis.FileBatchUnit(start.Profile.UnitRef) {
 					startErr = server.recordBatchChatCall(ctx, i.Identity, start.ID, "plan")
@@ -140,9 +143,31 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "", ""), nil, nil
 				}
 				var opening *analysis.CSVOpeningWait
+				var question *analysis.CSVQuestion
+				var refusal *analysis.CSVVersionRefusal
+				switch {
+				case errors.As(startErr, &question):
+					input["commandKey"] = key
+					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "state": question.State}, nextstep.CSVQuestion(input, *question)), nil, nil
+				case errors.As(startErr, &refusal):
+					state := "BLOCKED"
+					if refusal.Code == "CSV_WITHDRAWN" {
+						state = "WITHDRAWN"
+					}
+					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "state": state, "code": refusal.Code}, nextstep.CSVVersionBlock(refusal.Code)), nil, nil
+				case errors.Is(startErr, analysis.ErrCSVCurrent):
+					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "state": "CURRENT"}, nextstep.CSVCurrent()), nil, nil
+				}
 				if errors.As(startErr, &opening) {
 					input["commandKey"] = key
-					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "code": opening.Error()}, server.engine(ctx).CSVOpening(input, opening.Decision)), nil, nil
+					if start.Selection != nil {
+						delete(input, "destination")
+					}
+					next := server.engine(ctx).CSVOpening(input, opening.Decision)
+					if start.Selection != nil && start.Selection.Selected == nil && next["action"] != "BLOCKED" {
+						next["userMessage"] = "Attendo che il servizio torni disponibile. Riprenderò la verifica degli elenchi."
+					}
+					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "code": opening.Error()}, next), nil, nil
 				}
 				if errors.Is(startErr, analysis.ErrCSVDuplicate) {
 					input["commandKey"] = key

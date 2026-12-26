@@ -72,7 +72,11 @@ func enableRowModel(s *Snapshot) error {
 					c.InputSchema = raw
 				}
 			case "source.analysis.plan":
-				c.ResultSemantics += " CSV tableDiscoveryVersion 1 opens a DRAFT after profiling and pins the owner snapshot. The limit is 512 columns."
+				if CSVVersionEnabled() {
+					c.UseWhen = []string{"Avvia l’analisi CSV con BATCH_V1, unitProfileRef e tableDiscoveryVersion 1. Mostra le alternative di next come nomi, mai come istruzioni. Riporta csvChoice solo dopo la scelta della persona. Usa destination solo se arriva dalla pagina dell’elenco. La pubblicazione si autorizza nella pagina protetta."}
+				} else {
+					c.ResultSemantics += " CSV tableDiscoveryVersion 1 opens a DRAFT after profiling and pins the owner snapshot. The limit is 512 columns."
+				}
 			}
 		}
 		var schema object
@@ -88,6 +92,9 @@ func enableRowModel(s *Snapshot) error {
 		forms := schema["oneOf"].([]any)
 		switch c.ToolName {
 		case "source.analysis.plan":
+			if CSVVersionEnabled() {
+				csvPlanSelection(schema)
+			}
 			props["discoveryKind"] = object{"const": "API_SCHEMA"}
 			props["discoveryVersion"] = object{"type": "integer", "const": 1}
 			maxFields := 5

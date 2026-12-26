@@ -40,6 +40,7 @@ type CSVPin struct {
 // Only the canonical source is retained. Neither a sample nor a user supplied
 // summary can prove the counts or the file behind the owner's pin.
 type CSVBinding struct {
+	Destination       *CSVDestination `json:"destination,omitempty"`
 	MeaningReview     bool            `json:"meaningReview,omitempty"`
 	ColumnMeaningRule string          `json:"columnMeaningRule,omitempty"`
 	ReaderProofs      json.RawMessage `json:"readerProofs,omitempty"`
@@ -113,6 +114,9 @@ func (pin CSVPin) validFor(tenant string, p Profile) bool {
 }
 
 func (b CSVBinding) Validate(tenant string, p Profile) error {
+	if d := b.Destination; d != nil && (!d.valid() || !csvSourceID(b.Pin.SourceID) || d.Mode == "REPLACE" && (d.SourceID != b.Pin.SourceID || d.BasePracticeRef == b.Pin.PracticeRef)) {
+		return ErrProfile
+	}
 	if b.ColumnMeaningRule != "" && b.ColumnMeaningRule != columnRule {
 		return ErrProfile
 	}

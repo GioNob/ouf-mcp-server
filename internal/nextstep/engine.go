@@ -441,7 +441,7 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 				if count == "1" {
 					objects = "oggetto"
 				}
-				msg = fmt.Sprintf("Con le tue autorizzazioni puoi leggere %s %s", count, objects) + heldReceipt(held) + csvReloadAdvice
+				msg = fmt.Sprintf("Con le tue autorizzazioni puoi leggere %s %s", count, objects) + heldReceipt(held) + csvUpdateAdvice()
 			}
 			next = apiDone("READ_VERIFIED", msg, "SUCCEEDED")
 		}

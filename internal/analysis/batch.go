@@ -46,11 +46,12 @@ func BatchPreviewUsageKey(scope Scope, p Profile) string {
 }
 
 type BatchStart struct {
-	ReaderOpening         bool         `json:"-"`
-	ReaderContract        string       `json:"-"`
-	CSV                   *CSVBinding  `json:"-"`
-	FileContracts         RowContracts `json:"-"`
-	Row                   *RowProgress `json:"-"`
+	Selection             *CSVSelection `json:"-"`
+	ReaderOpening         bool          `json:"-"`
+	ReaderContract        string        `json:"-"`
+	CSV                   *CSVBinding   `json:"-"`
+	FileContracts         RowContracts  `json:"-"`
+	Row                   *RowProgress  `json:"-"`
 	TableDiscoveryVersion int
 	TableReviewOrigin     string
 	TableCatalogHash      string
@@ -214,6 +215,9 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		intentParts = append(intentParts, discovery)
 	}
 	dynamic := manifest.RowModelV2Enabled() && discovery.TableDiscoveryVersion == 1 && requested.UnitRef == "table:0"
+	if (c.CSVChoice != "" || c.CSVPage != nil) && (!dynamic || !manifest.CSVVersionEnabled() || c.CSVPage != nil && (!c.CSVPage.valid() || c.CSVPage.Mode != "REPLACE" || c.CSVChoice != "")) {
+		return BatchStart{}, ErrInvalid
+	}
 	vocabulary := discovery.CodelistProposals != nil || manifest.CodelistEnabled() && dynamic
 	epoch, err := c.Epoch(ctx, i, requested.UnitRef)
 	if err != nil {
@@ -300,7 +304,7 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		if binding.TableDiscoveryVersion != 1 || time.Now().UnixMilli() >= prepared.ExpiresAtMs || !FileUnitBatchEnabled() {
 			return BatchStart{}, ErrScope
 		}
-		if negotiateReaders() {
+		if negotiateReaders() || manifest.CSVVersionEnabled() {
 			// Persist only the verified identity until OPEN has supplied the frozen
 			// source. No draft or dispatchable columns exist at this checkpoint.
 			body, e := c.readOwnedProfilePage(ctx, i, checksum, asset, profile, unit, 0, 1)
@@ -313,6 +317,15 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 			}
 			pending := BatchMandate{StartRef: prepared.Ref, StartBinding: prepared.StartBinding, CommandKey: key, Generation: prepared.Generation, StartExpiresAtMs: prepared.ExpiresAtMs}
 			start = BatchStart{ID: id, Profile: pin, Epoch: epoch, Authority: authority, TableDiscoveryVersion: 1, FileContracts: rowV2Contracts(), ReaderOpening: true, ReaderContract: openingContract(), CompactSummary: true}
+			if manifest.CSVVersionEnabled() {
+				if c.CSVChoice != "" {
+					return BatchStart{}, ErrConflict
+				}
+				start.Selection = &CSVSelection{State: "LOOKUP", Hint: c.CSVPage, Typed: negotiateReaders()}
+				if !start.Selection.Typed {
+					start.ReaderContract = ""
+				}
+			}
 			saved, e := mandates.SaveBatchMandateStart(ctx, scope, checksum, key, intent, start, pending)
 			if e != nil {
 				return saved, e
@@ -386,7 +399,7 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 func (c Coordinator) finishReaderStart(ctx context.Context, i orchestration.Identity, start BatchStart, sum, key, intent, proof string, discovery BatchDiscoveryContext, sendDescription bool) (BatchStart, error) {
 	scope := IdentityScope(i)
 	origin := TableReviewOrigin()
-	if !negotiateReaders() || !FileUnitBatchEnabled() || origin == "" || start.Authority != BatchAuthorityBinding(i) || start.Mandate.CommandKey != key || start.TableDiscoveryVersion != 1 || start.FileContracts != rowV2Contracts() || start.Profile.UnitRef != "table:0" || start.ID != BatchIDForVersion(scope, start.Profile, start.Epoch, 1) {
+	if !start.validOpening() || !FileUnitBatchEnabled() || origin == "" || start.Authority != BatchAuthorityBinding(i) || start.Mandate.CommandKey != key || start.TableDiscoveryVersion != 1 || start.FileContracts != rowV2Contracts() || start.Profile.UnitRef != "table:0" || start.ID != BatchIDForVersion(scope, start.Profile, start.Epoch, 1) {
 		return start, ErrScope
 	}
 	if start.Seeded && start.CSV != nil && start.CSV.ReaderRevision != nil {
@@ -405,18 +418,26 @@ func (c Coordinator) finishReaderStart(ctx context.Context, i orchestration.Iden
 		return active, openingFailure(err, true)
 	}
 	// The saved choice, not the current switch: it is part of the command key.
-	b, err := c.openCSV(ctx, i, start.Profile, start.Epoch, sum, savedContract(start.ReaderContract))
+	var b *CSVBinding
+	if active.Selection != nil {
+		b, err = c.versionedOpening(ctx, i, &active, sum)
+		if err != nil {
+			return active, err
+		}
+	} else {
+		b, err = c.openCSV(ctx, i, start.Profile, start.Epoch, sum, start.openingReader())
+	}
 	if err != nil {
 		return active, openingFailure(err, true)
 	}
-	if b.ReaderRevision == nil {
+	if b.ReaderRevision == nil && start.openingReader() != "" {
 		return active, ErrProfile
 	}
 	_, err = c.prepareBatchProfile(ctx, i, c.Store.(BatchStore), sum, start.ID, start.Epoch, start.Profile, start.Profile.unitProfileRef(), start.Profile, discovery, sendDescription, b)
 	if err != nil {
 		return active, openingFailure(err, true)
 	}
-	active.ReaderOpening, active.ReaderContract, active.CSV = false, "", b
+	active.ReaderOpening, active.ReaderContract, active.CSV, active.Selection = false, "", b, nil
 	active.TableCatalogHash, active.TableReviewOrigin, active.ProviderDispatchLimit = b.catalog(), origin, c.BatchProviderDispatchLimit
 	return mandates.SaveBatchMandateStart(ctx, scope, sum, key, intent, active, active.Mandate)
 }

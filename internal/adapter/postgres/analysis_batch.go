@@ -14,13 +14,14 @@ import (
 )
 
 type batchProfile struct {
-	ReaderOpening         bool                  `json:"readerOpening,omitempty"`
-	ReaderContract        string                `json:"readerProofsContract,omitempty"`
-	StartExpiresAtMs      int64                 `json:"startExpiresAtMs,omitempty"`
-	CSV                   *analysis.CSVBinding  `json:"csv,omitempty"`
-	FileContracts         analysis.RowContracts `json:"fileContracts,omitzero"`
-	Row                   *analysis.RowProgress `json:"row,omitempty"`
-	TableDiscoveryVersion int                   `json:"tableDiscoveryVersion,omitempty"`
+	Selection             *analysis.CSVSelection `json:"csvSelection,omitempty"`
+	ReaderOpening         bool                   `json:"readerOpening,omitempty"`
+	ReaderContract        string                 `json:"readerProofsContract,omitempty"`
+	StartExpiresAtMs      int64                  `json:"startExpiresAtMs,omitempty"`
+	CSV                   *analysis.CSVBinding   `json:"csv,omitempty"`
+	FileContracts         analysis.RowContracts  `json:"fileContracts,omitzero"`
+	Row                   *analysis.RowProgress  `json:"row,omitempty"`
+	TableDiscoveryVersion int                    `json:"tableDiscoveryVersion,omitempty"`
 	analysis.Profile
 	Mode           string `json:"mode"`
 	Epoch          string `json:"policyEpoch,omitempty"`  // Names the analysis and its mandate.
@@ -99,7 +100,7 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 	if pin.Current != "" {
 		epoch, opened = pin.Current, pin.Epoch
 	}
-	return analysis.BatchStart{ID: id, Opened: opened, ReaderOpening: pin.ReaderOpening, ReaderContract: pin.ReaderContract, CSV: pin.CSV, Profile: pin.Profile, CreatedAt: createdAt, Epoch: epoch, Authority: pin.Authority,
+	return analysis.BatchStart{ID: id, Opened: opened, Selection: pin.Selection, ReaderOpening: pin.ReaderOpening, ReaderContract: pin.ReaderContract, CSV: pin.CSV, Profile: pin.Profile, CreatedAt: createdAt, Epoch: epoch, Authority: pin.Authority,
 		FileContracts: pin.FileContracts, Row: pin.Row, TableDiscoveryVersion: pin.TableDiscoveryVersion, Revision: revision, Seeded: seeded, Mandate: m, CompactSummary: pin.CompactSummary || pin.UnitRef == "table:0"}, nil
 }
 
@@ -152,7 +153,7 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		if start.Opened != "" {
 			current = start.Epoch
 		}
-		raw, err := json.Marshal(batchProfile{Current: current, ReaderOpening: start.ReaderOpening, ReaderContract: start.ReaderContract, CSV: start.CSV, StartExpiresAtMs: mandate.StartExpiresAtMs, FileContracts: start.FileContracts, Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.OpeningEpoch(),
+		raw, err := json.Marshal(batchProfile{Current: current, Selection: start.Selection, ReaderOpening: start.ReaderOpening, ReaderContract: start.ReaderContract, CSV: start.CSV, StartExpiresAtMs: mandate.StartExpiresAtMs, FileContracts: start.FileContracts, Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.OpeningEpoch(),
 			Authority: start.Authority, CompactSummary: start.CompactSummary})
 		if err != nil {
 			return analysis.View{}, err
@@ -174,7 +175,7 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		}
 		if retained.ReaderOpening && !start.ReaderOpening {
 			// Serialize completion with mandate revocation and competing replays.
-			if retained.Seeded || start.CSV == nil || start.CSV.ReaderRevision == nil || start.CSV.Validate(scope.Tenant, start.Profile) != nil || mandate.Ref == "" || mandate.State != "ACTIVE" {
+			if retained.Seeded || start.CSV == nil || !openingMatches(retained.Selection, start.CSV) || start.CSV.Validate(scope.Tenant, start.Profile) != nil || mandate.Ref == "" || mandate.State != "ACTIVE" {
 				return analysis.View{}, analysis.ErrConflict
 			}
 			var active bool

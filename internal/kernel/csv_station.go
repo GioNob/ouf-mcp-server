@@ -21,6 +21,12 @@ func projectCSVOnboarding(raw []byte) []byte {
 	if decoder.Decode(&body) != nil || body == nil {
 		return raw
 	}
+	if manifest.CSVVersionEnabled() {
+		for _, key := range []string{"asset", "identityPlan", "comparison", "destination", "differences", "confirmedCounts", "instruction"} {
+			delete(body, key)
+		}
+		raw, _ = json.Marshal(body)
+	}
 	if projectMeaningReview(body) {
 		raw, _ = json.Marshal(body)
 	}
@@ -214,7 +220,13 @@ func (s *workflowServer) csvPageUntil(ctx context.Context, start analysis.BatchS
 		return s.tableMCPError(ctx, id, err)
 	}
 	station, next := engine.CSVNext(id, start.CSV.Pin, rev, end)
+	if rev.State == "IN_REVIEW" && rev.VersionCounts.For(start.CSV.Destination) {
+		nextstep.CSVVersionReview(next, rev.VersionCounts)
+	}
 	data := nextstep.Object{"modelId": start.CSV.ModelID, "batchId": id, "status": rev.State, "version": rev.OwnerVersion, "sourceId": start.CSV.Pin.SourceID, "practiceRef": start.CSV.Pin.PracticeRef}
+	if counts := rev.VersionCounts; (rev.State == "IN_REVIEW" || rev.State == "VISIBLE") && counts.For(start.CSV.Destination) {
+		data["confirmedCounts"] = nextstep.Object{"new": counts.New, "recognized": counts.Recognized, "returned": counts.Returned, "ceased": counts.Ceased, "kept": counts.Kept, "heldRows": counts.HeldRows}
+	}
 	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": station, "revisionScope": rev.RevisionScope(), "revision": rev.Revision, "basisHash": rev.BasisHash, "data": data}
 	if start.CSV.Pin.CodelistV2() || start.CSV.ReviewMeanings() {
 		if !rev.VocabularyIncident.IsZero() {

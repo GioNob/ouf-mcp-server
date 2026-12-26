@@ -76,6 +76,7 @@ func (r CSVRevision) RevisionScope() string {
 }
 
 type CSVRevision struct {
+	VersionCounts     *CSVVersionCounts   `json:",omitempty"`
 	DuplicateLink     string              `json:"-"`
 	MeaningOffers     *CSVMeaningOffers   `json:",omitempty"`
 	MeaningOffersHash string              `json:",omitempty"`

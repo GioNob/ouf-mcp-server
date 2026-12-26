@@ -6,6 +6,17 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
+	// CSV version. The opening persists the read lease and the bounded delay
+	// before returning to plan. TestCSVVersionGatewayRestart and TestCSVVersionWait.
+	"postgres.Store.SaveCSVSelection":          "BatchStart",
+	"analysis.CSVSelection.offer":              "Due",
+	"analysis.CSVSelection.pause":              "Action Due*2 attemptBudget",
+	"analysis.versionRefusal":                  "Observation Result",
+	"analysis.Coordinator.checkpointSelection": "BatchStart",
+	"analysis.BatchStart.openingReader":        "BatchStart",
+	"analysis.BatchStart.validOpening":         "BatchStart",
+	"analysis.Coordinator.versionedOpening":    "Action*3 BatchStart CSVOpeningWait DecideAttempt DecisionFromError Due*5 Observation*3 SavedDue VerifyTableMandate attemptBudget csvCall openCSV openingFailure*2",
+	"orchestration.CSVVersionResponse":         "RetryAfter",
 	// D-155. SettleEpoch is the only decision on a changed policy version. Its
 	// loop is bounded and reads the policy, never an owner; policyMoving is the
 	// shared wait for a version that changes halfway. The others project saved
@@ -444,7 +455,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.pinAPIProposals":      `readOwnedProfilePage`,
 	"analysis.Coordinator.finishReaderStart":    `BatchStart*2 SaveBatchMandateStart VerifyTableMandate issueBatchMandate openCSV openingFailure*3 prepareBatchProfile`,
 	"analysis.Coordinator.decisionOn":           `attemptFailure mandateDecision`,
-	"analysis.Coordinator.StartBatch":           `BatchMandate*2 BatchStart*31 LookupBatchStartCommand Prepare ReadBatchStart SaveBatchMandateStart*2 finishReaderStart*2 issueBatchMandate*2 openCSV openingFailure*6 prepareBatchProfile readOwnedProfilePage`,
+	"analysis.Coordinator.StartBatch":           `BatchMandate*2 BatchStart*33 LookupBatchStartCommand Prepare ReadBatchStart SaveBatchMandateStart*2 finishReaderStart*2 issueBatchMandate*2 openCSV openingFailure*6 prepareBatchProfile readOwnedProfilePage`,
 	"analysis.Coordinator.prepareBatchProfile":  `Observed*2 readOwnedProfilePage`,
 	"analysis.Coordinator.readOwnedProfilePage": `Action BatchMandateError Call Observation*2 attemptFailure ownerDecision*2`,
 

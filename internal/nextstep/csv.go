@@ -264,6 +264,8 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		next = e.csvDuplicate("source.analysis.read", read)
 		AddDuplicatePage(next, r.DuplicateLink)
 		return "BLOCKED", next
+	case manifest.CSVVersionEnabled() && r.ExecutionStop != "CSV_BLOCKED" && orchestration.CSVVersionCode(r.ExecutionStop):
+		return "BLOCKED", CSVVersionBlock(r.ExecutionStop)
 	case r.OwnerStopped():
 		return "BLOCKED", e.csvOwnerStop(id, r.ExecutionStop)
 	case r.State == analysis.CSVExecutionBlocked || r.State == "HELD" && len(r.Reasons) > 0 || r.State == "REJECTED" || r.State == "CANCELLED" || r.State == "REVOKED":

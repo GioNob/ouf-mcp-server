@@ -35,8 +35,15 @@ func csvAnswerKey(intent any) string {
 	return uuid.NewHash(sha256.New(), uuid.NameSpaceOID, []byte(Digest([]any{rowV2, intent})), 4).String()
 }
 
-func csvCreate(p Profile, tenant string) map[string]any {
-	return map[string]any{"assetId": p.AssetID, "contract": rowV2, "unitProfileRef": p.unitProfileRef(), "commandKey": csvCommandKey([]any{csvOpen, tenant, p.AssetID, p.unitProfileRef()})}
+func csvCreate(p Profile, tenant string, selected ...CSVDestination) map[string]any {
+	intent := []any{csvOpen, tenant, p.AssetID, p.unitProfileRef()}
+	args := map[string]any{"assetId": p.AssetID, "contract": rowV2, "unitProfileRef": p.unitProfileRef()}
+	if len(selected) == 1 {
+		args["destination"] = selected[0]
+		intent = append(intent, selected[0])
+	}
+	args["commandKey"] = csvCommandKey(intent)
+	return args
 }
 
 type CSVOpeningWait struct{ orchestration.Decision }
@@ -147,7 +154,7 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 		}
 	}
 	resource := orchestration.ResourceContext{TenantID: i.TenantID}
-	if id == csvRead || id == csvReview || op == orchestration.RowSource {
+	if id == csvRead && op != orchestration.RowDestinations || id == csvReview || op == orchestration.RowSource {
 		if len(pins) != 1 || pins[0].Tenant != i.TenantID || pins[0].SourceID == "" || !CanonicalUUID(pins[0].PracticeRef) {
 			return zero, ErrScope
 		}
@@ -186,7 +193,7 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 	}
 	invocation := orchestration.Invocation{
 		CodelistV2:                v2,
-		CodelistExchange:          manifest.CodelistEnabled() && (op != 0 || id == csvOpen),
+		CodelistExchange:          manifest.CodelistEnabled() && (op != 0 && op != orchestration.RowDestinations || id == csvOpen),
 		AuthorizationCapabilityID: authorization,
 		CSVProposalAttempt:        attempt, Resource: resource, Identity: i, CapabilityID: id, Owner: "onboarding", OperationClass: class, RowOperation: op, ServerCheck: op == orchestration.RowPin || op == orchestration.RowRead, GatewayBindingRef: binding, ManifestChecksum: checksum,
 		Arguments: raw, IdempotencyKey: key, CorrelationID: correlation, Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: timeout,
@@ -296,10 +303,16 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 }
 
 // openCSV asks for typed columns under the given contract, or for none.
-func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Profile, epoch, sum, contract string) (*CSVBinding, error) {
-	args := csvCreate(p, i.TenantID)
+func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Profile, epoch, sum, contract string, selected ...CSVDestination) (*CSVBinding, error) {
+	if len(selected) > 1 || len(selected) == 1 && (!manifest.CSVVersionEnabled() || !selected[0].valid()) {
+		return nil, ErrProfile
+	}
+	args := csvCreate(p, i.TenantID, selected...)
 	batch := BatchIDForVersion(IdentityScope(i), p, epoch, 1)
 	b := &CSVBinding{MeaningReview: MeaningReviewEnabled()}
+	if len(selected) == 1 {
+		b.Destination = &selected[0]
+	}
 	if manifest.ColumnMeaningEnabled() {
 		b.ColumnMeaningRule = columnRule
 	}
@@ -318,6 +331,14 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 		args["commandKey"] = csvCommandKey([]any{csvOpen, contract, args["commandKey"], batch, b.ModelID, *b.ReaderRevision})
 	}
 	result, err := c.csvCall(ctx, i, sum, epoch, csvOpen, 0, args)
+	if b.Destination != nil {
+		if refusal := versionRefusal(result); refusal != nil {
+			return nil, refusal
+		}
+		if err == nil && !result.Replay && currentCSV(result.Body, *b.Destination) {
+			return nil, ErrCSVCurrent
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -350,6 +371,9 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, p Pr
 		return nil, err
 	}
 	if !direct && result.ResultID != nil && result.ResultID.String() != pin.PracticeRef {
+		return nil, ErrConflict
+	}
+	if d := b.Destination; d != nil && (!csvSourceID(pin.SourceID) || d.Mode == "REPLACE" && (pin.SourceID != d.SourceID || pin.PracticeRef == d.BasePracticeRef) || !direct && result.ResultID == nil) {
 		return nil, ErrConflict
 	}
 	if direct && (pin.SourceID != draft.SourceID || pin.PracticeRef != draft.OnboardingVersionID || pin.ProfileHash != draft.ProfileHash) {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/contracts"
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
 var csvVisibleHash = regexp.MustCompile("^sha256:[0-9a-f]{64}$")
@@ -20,11 +21,8 @@ func validCSVLinks(raw []byte) bool {
 		json.Unmarshal(fields["count"], &count) == nil && count != nil && *count >= 0
 }
 
-// csvReceipt separates what proves the publication from what informs the
-// person. The first six fields say which data this person can read: one that
-// is missing or wrong refuses the receipt. The rows in quarantine and any
-// field that we do not know decide nothing. They are left out with one line
-// of log without values, and the person still reads the data.
+// The versioned receipt is closed. Only legacy reads may omit heldRows
+// or ignore extra fields after validating the six publication fields.
 func csvReceipt(raw []byte, publication string) ([]byte, bool) {
 	var fields map[string]json.RawMessage
 	var receipt struct {
@@ -49,7 +47,11 @@ func csvReceipt(raw []byte, publication string) ([]byte, bool) {
 		return nil, false
 	}
 	var held *int64
-	if json.Unmarshal(fields["heldRows"], &held) == nil && held != nil && *held >= 0 && *held <= contracts.MaxFileRows {
+	validHeld := json.Unmarshal(fields["heldRows"], &held) == nil && held != nil && *held >= 0 && *held <= contracts.MaxFileRows
+	if manifest.CSVVersionEnabled() && (len(fields) != 7 || receipt.SequenceNo >= 1<<53 || !analysis.CSVPublicationRef(publication) || receipt.Count > 1000000 || !validHeld || *held > 1000000) {
+		return nil, false
+	}
+	if validHeld {
 		out["heldRows"] = fields["heldRows"]
 	} else {
 		slog.Warn("CSV_RECEIPT_FIELD_IGNORED", "field", "heldRows")

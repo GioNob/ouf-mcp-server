@@ -441,6 +441,7 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	}
 	r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, reply.ChallengeRenewable
 	r.PublicationRef, r.CanonicalType, r.ReviewURL = reply.PublicationRef, reply.CanonicalType, ""
+	r.VersionCounts = versionCounts(result.Body, p)
 	r.Outcome = nil
 	if r.State == "VISIBLE" {
 		r.Outcome = csvOutcome(result.Body).withHeader(s.CSV.snapshot().Projection.Header)
@@ -538,6 +539,7 @@ func (c Coordinator) CSVPublishedDataURL(ctx context.Context, i orchestration.Id
 
 // A summary belongs to this read only. Never checkpoint the URL or the notice.
 type CSVSummary struct {
+	VersionCounts *CSVVersionCounts
 	CSVVisibility
 	Linked  bool
 	RetryAt time.Time
@@ -568,6 +570,9 @@ func linkLost(ctx context.Context, cause string) {
 // field of Onboarding must not hide the number and the link.
 func (c Coordinator) csvSummary(ctx context.Context, i orchestration.Identity, s BatchStart, r CSVRevision) CSVSummary {
 	out := CSVSummary{Outcome: r.Outcome.withHeader(s.CSV.snapshot().Projection.Header)}
+	if r.VersionCounts.For(s.CSV.Destination) {
+		out.VersionCounts = r.VersionCounts
+	}
 	lost := func(cause string) CSVSummary {
 		linkLost(ctx, cause)
 		return out
@@ -629,6 +634,9 @@ func (c Coordinator) csvSummary(ctx context.Context, i orchestration.Identity, s
 		return lost("LINK_OF_ANOTHER_VERSION")
 	}
 	out.CSVVisibility, out.Linked = v, reply.Version == r.OwnerVersion && manifest.CSVPublicLinksEnabled() && r.HasLinked()
+	if counts := versionCounts(result.Body, s.CSV.Pin); counts.For(s.CSV.Destination) && reply.PublicationRef == r.PublicationRef {
+		out.VersionCounts = counts
+	}
 	return out
 }
 
@@ -1659,6 +1667,9 @@ func csvExecutionReason(raw json.RawMessage, message string) string {
 		return ""
 	}
 	code := step.ReasonCode
+	if manifest.CSVVersionEnabled() && code != "CSV_BLOCKED" && orchestration.CSVVersionCode(code) {
+		return code
+	}
 	// RowCsvExecution uses CSV_BLOCKED for multiple closures. Recognize
 	// fixed owner phrases only. Never persist or forward free text.
 	if message == "" {
@@ -1711,6 +1722,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		return ErrProfile
 	}
 	r.DuplicateLink = duplicatePage(body)
+	r.VersionCounts = versionCounts(body, p)
 	r.OwnerWait = false
 	if reply.State == "VERIFYING" {
 		r.observeWait(reply.Next)
