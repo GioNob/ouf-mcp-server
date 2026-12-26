@@ -757,7 +757,7 @@ var chatRuleCodes = map[string]struct{}{
 
 func chatProblemCode(value any) string {
 	code, _ := value.(string)
-	if orchestration.CSVVersionCode(code) || code == "BUDGET_EXHAUSTED" {
+	if manifest.CSVVersionEnabled() && (orchestration.CSVVersionCode(code) || code == "BUDGET_EXHAUSTED") {
 		return code
 	}
 	if _, ok := chatRuleCodes[code]; ok {

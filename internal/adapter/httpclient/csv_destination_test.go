@@ -39,14 +39,20 @@ func TestCSVVersionDestinationsWire(t *testing.T) {
 	if err != nil || res.RetryAfter != "180" || len(res.Body) > 0 || res.Status != 429 {
 		t.Fatal(err, res)
 	}
-	for _, status = range []int{408, 425} {
+	// The Gateway waits on these. The body never turns them into a refusal.
+	for _, status = range []int{408, 425, 503} {
 		res, err = client.Execute(t.Context(), req, time.Second)
-		if err != nil || res.Problem == nil || res.Problem.Code != "CSV_AUTHORITY" || orchestration.ExchangeTransient(res.Status, nil) {
+		if err != nil || res.Status != status || res.RetryAfter != "180" || len(res.Body) > 0 || !orchestration.ExchangeTransient(res.Status, nil) {
 			t.Fatal(status, res, err)
 		}
 	}
+	status = 409
+	res, err = client.Execute(t.Context(), req, time.Second)
+	if err != nil || res.Problem == nil || res.Problem.Code != "CSV_AUTHORITY" || res.Status != 409 {
+		t.Fatal(status, res, err)
+	}
 	t.Setenv(manifest.CSVVersionSetting, "false")
-	if _, err = client.Execute(t.Context(), req, time.Second); err == nil || calls != 3 {
+	if _, err = client.Execute(t.Context(), req, time.Second); err == nil || calls != 5 {
 		t.Fatal("disabled route")
 	}
 }

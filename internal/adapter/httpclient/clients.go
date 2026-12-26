@@ -540,11 +540,7 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	if e == nil {
 		defer res.Body.Close()
 		out.Status, out.RetryAfter, out.BackendRequestID = res.StatusCode, res.Header.Get("Retry-After"), res.Header.Get("X-Backend-Request-ID")
-		if versioned && out.Status >= 400 && out.Status < 500 && out.Status != 429 {
-			// A received 4xx is definitive here, unlike a transport timeout.
-			if orchestration.ExchangeTransient(out.Status, nil) {
-				out.Status = http.StatusBadRequest
-			}
+		if versioned && out.Status >= 400 && out.Status < 500 && !orchestration.ExchangeTransient(out.Status, nil) {
 			out.Body, _ = io.ReadAll(io.LimitReader(res.Body, limit+1))
 			return orchestration.CSVVersionResponse(out), nil
 		}
