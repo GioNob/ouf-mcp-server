@@ -318,7 +318,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	case r.State == analysis.CSVRefused && r.KeyAgain && r.KeyReturn != nil && len(r.KeyReturn.Keys) == 1:
 		station = "PROPOSE"
 		k := r.KeyReturn.Keys[0]
-		msg = fmt.Sprintf("Hai già confermato la chiave: entrano %d righe su %d, le altre restano in quarantena con il motivo. Ripresento io la stessa proposta. Non devi fare nulla.", k.Entered, k.Rows)
+		msg = fmt.Sprintf("Hai già confermato la chiave: per ora entrano %d righe su %d, le altre restano in quarantena con il motivo. Il numero può cambiare con le tue risposte nella pagina. Ripresento io la stessa proposta. Non devi fare nulla.", k.Entered, k.Rows)
 		next = e.batchCall("ANALYSIS_CONTINUE", "source.analysis.read", read, nil)
 	case r.State == analysis.CSVRefused && len(r.Reasons) == 1 && r.Reasons[0] == analysis.CSVUnexplained:
 		return "PROPOSE", e.csvUnexplained(id, p, r)

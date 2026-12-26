@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 )
@@ -223,12 +224,48 @@ func TestCSVSummaryCutoff(t *testing.T) {
 	if ref.Deadline == "" || ref.Summary == nil {
 		t.Fatal("no fixed deadline")
 	}
+	first := time.Now()
+	if left := ref.Summary.Until.Sub(first); left > 15*time.Minute || left < 14*time.Minute {
+		t.Fatal("an optional summary holds the chat for", left)
+	}
 	e.Summary = ref.Summary
 	e.RetryAttempt = 100
 	second := pollTarget(t, e, e.CSVPracticeNext(args, args, analysis.CSVPracticeState{AwaitSummary: true}, nil))
 	if second.Deadline != ref.Deadline || second.Attempt != 1 {
 		t.Fatal("reset", second)
 	}
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	const id = "11111111-1111-4111-8111-111111111111"
+	const page = "https://review.invalid/trusted-human/published-data/?practice=" + id
+	state := analysis.CSVPracticeState{AwaitSummary: true, Link: page, Outcome: &analysis.CSVOutcome{Entered: 91, Held: 3, Copies: 1, NotRecords: 1}}
+	read := func(wait time.Duration) Object {
+		return Object{"sourceId": "source", "onboardingVersionId": id, "notBefore": first.Add(wait).UTC().Format(time.RFC3339Nano)}
+	}
+	e.Summary = nil
+	if ref = pollTarget(t, e, e.CSVPracticeNext(args, read(12*time.Minute), state, nil)); ref.NotBefore < first.Add(12*time.Minute-time.Second).UTC().Format(time.RFC3339Nano) {
+		t.Error("asked again before the time the owner gave", ref.NotBefore)
+	}
+	done := e.CSVPracticeNext(args, read(2*time.Hour), state, nil)
+	msg, _ := done["userMessage"].(string)
+	if done["action"] != "DONE" || !strings.HasPrefix(msg, "I dati sono pubblicati in ouf. Non ho ancora il riepilogo di internet. Per averlo, chiedimi più tardi") || !strings.Contains(msg, "91 caricate, 3 ferme, 1 copia") || !strings.HasSuffix(msg, page) || runes(msg) > 400 {
+		t.Error(done)
+	}
+	// Our own pauses use the window and end inside it.
+	at, reads := first, 0
+	e.Summary, e.Now = nil, func() time.Time { return at }
+	for next := (Object)(nil); ; reads++ {
+		if next = e.CSVPracticeNext(args, args, state, nil); next["action"] == "DONE" {
+			break
+		}
+		ref = pollTarget(t, e, next)
+		at, _ = time.Parse(time.RFC3339Nano, ref.NotBefore)
+		e.Summary = ref.Summary
+	}
+	if spent := at.Sub(first); spent < 10*time.Minute || spent > 15*time.Minute || reads < 4 {
+		t.Error("window", spent, reads)
+	}
+	e.Now = nil
+	e.Summary = ref.Summary
 	e.Summary.Failures = analysis.MaxRetryAttempts
 	if got := e.CSVPracticeNext(args, args, analysis.CSVPracticeState{AwaitSummary: true}, nil); got["action"] != "DONE" {
 		t.Fatal(got)
@@ -240,7 +277,7 @@ func TestCSVSummaryWithoutLoadRows(t *testing.T) {
 	const id = "11111111-1111-4111-8111-111111111111"
 	const page = "https://review.invalid/trusted-human/published-data/?practice=" + id
 	a, b, c := int64(1), int64(6), int64(3)
-	d := &analysis.CSVOpenData{Status: "ACTIVE", ReviewURL: page, URL: "https://public.invalid/" + strings.Repeat("x", 80), Rows: 75, ExcludedByPerson: &a, ExcludedByRule: &b, ToDecide: &c}
+	d := &analysis.CSVOpenData{Status: "ACTIVE", ReviewURL: page, URL: "https://public.invalid/" + strings.Repeat("x", 130), Rows: 75, ExcludedByPerson: &a, ExcludedByRule: &b, ToDecide: &c}
 	next := apiDone("READ_VERIFIED", "Il caricamento è concluso e i dati sono pubblicati.", "SUCCEEDED")
 	AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{OpenData: d}, Outcome: &analysis.CSVOutcome{Entered: 81, Held: 4, Copies: 1}})
 	msg := next["userMessage"].(string)

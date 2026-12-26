@@ -244,7 +244,7 @@ func TestCSVOpenDataChat(t *testing.T) {
 					t.Fatal(string(raw))
 				}
 				body["openData"] = nil
-				time.Sleep(2 * time.Hour)
+				time.Sleep(2 * time.Minute)
 				retry, e := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ouf.wait", Arguments: pending["arguments"]})
 				if e != nil {
 					t.Fatal(e)
@@ -265,13 +265,13 @@ func TestCSVOpenDataChat(t *testing.T) {
 			}
 		}
 
-		time.Sleep(23 * time.Hour)
+		time.Sleep(15 * time.Minute) // An optional summary never holds the chat for longer.
 		expired, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ouf.wait", Arguments: pending["arguments"]})
 		if err != nil {
 			t.Fatal(err)
 		}
 		done := checkStep(t, expired)
-		if done["action"] != "DONE" || !strings.Contains(done["userMessage"].(string), "Manca il riepilogo") {
+		if done["action"] != "DONE" || !strings.Contains(done["userMessage"].(string), "Non ho ancora il riepilogo") {
 			t.Fatal(done)
 		}
 	})

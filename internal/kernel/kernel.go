@@ -137,6 +137,9 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 	} else if manifest.RowModelV2Enabled() {
 		instructions += "Per i CSV, aperta significa leggibile da chi accede a ouf. In questa installazione la pubblicazione su internet non è attiva. Non proporla come passo successivo. "
 	}
+	if manifest.RowModelV2Enabled() {
+		instructions += "Prima dell’approvazione le righe che entrano sono provvisorie, perché le risposte nella pagina le cambiano: dillo e non presentarle come definitive. A caricamento concluso riporta tutte le righe raccontate da next.userMessage, senza confrontarle con i numeri di prima. "
+	}
 	if manifest.CodelistDoubtsEnabled() {
 		instructions += "All’inizio di una conversazione chiama una sola volta source.values.doubts.read con view NOTICE. Se notice è true riporta l’avviso in una frase e prosegui con la richiesta. Se è false non parlarne. "
 	}

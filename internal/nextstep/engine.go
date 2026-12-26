@@ -1096,7 +1096,7 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 		if e.RetryDeadline.IsZero() {
 			e.RetryDeadline = now.Add(24 * time.Hour)
 		}
-		if !e.readBudget() || !due.Before(e.RetryDeadline) {
+		if !e.readBudget(e.RetryAttempt) || !due.Before(e.RetryDeadline) {
 			if e.Summary != nil {
 				return CSVSummaryExpired()
 			}

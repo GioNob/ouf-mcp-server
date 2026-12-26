@@ -364,8 +364,8 @@ func csvLinkThroughTheWait(t *testing.T, failures int) {
 		var linkEnd any
 		for range 10 {
 			delay := time.Minute
-			if failures > 2 {
-				delay = 16 * time.Minute
+			if failures > 2 && reads > 2 {
+				delay = 5 * time.Minute
 			}
 			time.Sleep(delay)
 			if res, err = session.CallTool(t.Context(), &mcp.CallToolParams{Name: "ouf.wait", Arguments: next["arguments"]}); err != nil {
