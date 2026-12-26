@@ -2,7 +2,9 @@ package analysis
 
 import (
 	"context"
+	"math"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -160,18 +162,40 @@ func TestLateAnswerAfterARestart(t *testing.T) {
 }
 
 // Nobody answers for hours: the looks slow down, no send is anticipated and no
-// look spends an attempt.
+// look spends an attempt. Every pause has its own random part, so the test
+// checks each pause against its declared least and never a total of reads.
 func TestMissingAnswerIsNotAskedContinuously(t *testing.T) {
-	o := newLateOwner(t)
-	o.after(t, 4)
-	start, attempts, sends, reads := o.clock, o.run.store.rev.Attempts, len(o.keys), len(o.reads)
-	for o.clock < start+2*time.Hour {
-		if r := o.wake(t); r.State != CSVUncertain {
-			t.Fatal(r.State, r.Reasons)
+	synctest.Test(t, func(t *testing.T) {
+		o := newLateOwner(t)
+		o.after(t, 4)
+		start, attempts, sends := o.clock, o.run.store.rev.Attempts, len(o.keys)
+		last, looks := o.clock, 0
+		for o.clock < start+2*time.Hour {
+			sent, reads := o.sent, len(o.reads)
+			if r := o.wake(t); r.State != CSVUncertain {
+				t.Fatal(r.State, r.Reasons)
+			}
+			if len(o.reads) > reads+1 {
+				t.Fatal("one wait, reads", len(o.reads)-reads)
+			}
+			if o.sent != sent {
+				// The time of the next dispatch can cut the last look short.
+				if gap := o.sent - sent; gap < 15*time.Minute {
+					t.Fatal("sent again after", gap)
+				}
+				last, looks = o.clock, 0
+				continue
+			}
+			looks++
+			least := time.Duration(float64(firstLook) * math.Pow(1.5, float64(looks-1)))
+			if pause := o.clock - last; pause < least {
+				t.Fatal("look", looks, "after", pause, "instead of", least)
+			}
+			last = o.clock
 		}
-	}
-	sends, reads, attempts = len(o.keys)-sends, len(o.reads)-reads, o.run.store.rev.Attempts-attempts
-	if sends < 6 || sends > 8 || attempts > sends+1 || reads > 13*sends {
-		t.Fatal("in two hours: sends", sends, "attempts", attempts, "reads", reads)
-	}
+		sends, attempts = len(o.keys)-sends, o.run.store.rev.Attempts-attempts
+		if sends < 6 || sends > 8 || attempts > sends+1 {
+			t.Fatal("in two hours: sends", sends, "attempts", attempts)
+		}
+	})
 }
