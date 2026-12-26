@@ -1,6 +1,7 @@
 package orchestration
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -59,9 +60,10 @@ func vocabularyAvailability(r GatewayResponse) GatewayResponse {
 
 // presentationRefusal keeps what a refused CSV proposal says about itself.
 // The exchange answers 422 for an abstention of the vocabularies and for every
-// other refusal of the content. Only the code is read, from a closed list. The
-// rest of the body is owner text. Without a known code there is no abstention
-// to show either, so the owner's receipt decides.
+// other refusal of the content. Only the code is read, from a closed list, and
+// the link when no row can enter. The rest of the body is owner text. Without a
+// known code there is no abstention to show either, so the owner's receipt
+// decides.
 func presentationRefusal(in Invocation, r GatewayResponse) GatewayResponse {
 	if r.Status != 422 || in.RowOperation != RowPropose || in.CapabilityID != "ouf.managed-source.onboarding.review.prepare" {
 		return r
@@ -73,8 +75,34 @@ func presentationRefusal(in Invocation, r GatewayResponse) GatewayResponse {
 	if CSVRejection(RowPropose, 422, body.Code) == nil {
 		body.Code = ""
 	}
-	r.Body, r.Problem = nil, &Problem{Status: 422, Code: body.Code}
+	r.Body, r.Problem = HeldRowsCard(RowPropose, 422, body.Code, r.Body), &Problem{Status: 422, Code: body.Code}
 	return r
+}
+
+// HeldRowsCard rewrites the refusal of a file without a usable row. The person
+// needs the link to the reasons, so the code and the link are kept and any
+// other text of the owner is dropped. Every other refusal keeps no body. The
+// reader still checks that the link belongs to the review site.
+func HeldRowsCard(op RowOperation, status int, code string, body []byte) []byte {
+	if CSVRejection(op, status, code) != ErrAllRowsQuarantined || !strictjson.Valid(body) {
+		return nil
+	}
+	var card struct {
+		Code      string `json:"code"`
+		ReviewURL string `json:"reviewUrl"`
+	}
+	if json.Unmarshal(body, &card) != nil || card.ReviewURL == "" {
+		return nil
+	}
+	card.Code = code
+	// Keep the link as written: escaping it could pass the size limit.
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(card) != nil {
+		return nil
+	}
+	return bytes.TrimSpace(out.Bytes())
 }
 
 // UsableDelay drops a Retry-After that says nothing: the local pause applies.

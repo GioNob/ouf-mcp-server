@@ -590,7 +590,9 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		if !missing && (scope != "" || csv || in.CapabilityID == "ouf.managed-source.onboarding.read" && manifest.RowModelV2Enabled()) {
 			if reason := analysis.CSVRejection(in.RowOperation, res.StatusCode, p.Code); reason != nil {
 				if reason != orchestration.ErrCSVConfiguration {
-					return rejectedRequest(ctx, in, endpoint.Path, res.StatusCode, res.StatusCode, reason), nil
+					refused := rejectedRequest(ctx, in, endpoint.Path, res.StatusCode, res.StatusCode, reason)
+					refused.Body = orchestration.HeldRowsCard(in.RowOperation, res.StatusCode, p.Code, out.Body)
+					return refused, nil
 				}
 				// Preserve the allowlisted pre-effect code and Retry-After for the
 				// admission ledger. Discard all other owner content.
