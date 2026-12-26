@@ -897,6 +897,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if d.Terms == nil && cmd.received == "" && prev.keyUnanswered(*cmd) {
 				out := *prev
 				out.KeyOffer = out.keyOffer(d, items)
+				out.AskNext(out.KeyOffer, *cmd)
 				return out, nil
 			}
 		}

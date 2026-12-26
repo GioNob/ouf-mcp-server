@@ -157,8 +157,16 @@ func TestCSVGroupKeysAreAskedInChat(t *testing.T) {
 			_, next := rowKeyEngine().CSVNext("id", analysis.CSVPin{}, r, time.Now().Add(time.Hour))
 			msg, _ := next["userMessage"].(string)
 			options, _ := next["alternatives"].([]Object)
-			if next["action"] != "BLOCKED" || len(options) != 3 || options[2]["tool"] != "source.analysis.decide" || runes(msg) > 400 || strings.Contains(msg, "pagina protetta") ||
-				!strings.Contains(msg, "entrano 40 righe su 90") || !strings.Contains(msg, "ne entrerebbero 60") || !strings.Contains(msg, "ne entrerebbero 61") || !strings.Contains(msg, "Per ogni gruppo, quale colonna") {
+			if next["action"] != "BLOCKED" || len(options) < 2 || runes(msg) > 400 || strings.Contains(msg, "pagina protetta") || !strings.Contains(msg, "entrano 40 righe su 90") || !strings.Contains(msg, "Per ogni gruppo") || !strings.Contains(msg, "60") || !strings.Contains(msg, "61") {
+				t.Fatal(name, groups, next)
+			}
+			if strings.Contains(msg, "Poi ti faccio") {
+				if name == "short" || len(options) != 2 {
+					t.Fatal(name, groups, "one message is enough", next)
+				}
+				continue // TestNoQuestionIsAnsweredUnseen follows the pages.
+			}
+			if len(options) != 3 || options[2]["tool"] != "source.analysis.decide" || !strings.Contains(msg, fmt.Sprint(59+groups)) {
 				t.Fatal(name, groups, next)
 			}
 			same, other := options[0]["arguments"].(Object), options[1]["arguments"].(Object)
@@ -209,7 +217,7 @@ func TestCSVOpenQuestionsAreAnsweredTogether(t *testing.T) {
 				}
 				_, next := rowKeyEngine().CSVNext("id", analysis.CSVPin{}, r, time.Now().Add(time.Hour))
 				msg, _ := next["userMessage"].(string)
-				all := !strings.Contains(msg, "Altre domande senza spazio qui: ")
+				all := !strings.Contains(msg, "Poi ti faccio ")
 				if next["action"] != "BLOCKED" || runes(msg) > 400 || strings.Count(msg, "?") == 0 || !all && prefix == "" {
 					t.Error(keys, links, runes(msg), msg)
 				}
@@ -235,7 +243,7 @@ func TestCSVOpenQuestionsAreAnsweredTogether(t *testing.T) {
 					args := o["arguments"].(Object)
 					cmd := analysis.CSVCommand{AnalysisID: "id", ExpectedRevision: 2, CommandKey: args["commandKey"].(string), Reading: *r.Reading}
 					told, _ := o["userMessage"].(string)
-					if seen[args["commandKey"]] || o["tool"] != "source.analysis.decide" || runes(told) > 400 || cmd.CommandKey != r.KeyAnswer("id", 2) && !slices.ContainsFunc(analysis.CSVKeyChoices, func(c string) bool { return cmd.CommandKey == r.KeyChoice("id", 2, c) }) {
+					if seen[args["commandKey"]] || o["tool"] != "source.analysis.decide" || runes(told) > 400 || (cmd.CommandKey != r.KeyAnswer("id", 2) && !slices.ContainsFunc(analysis.CSVKeyChoices, func(c string) bool { return cmd.CommandKey == r.KeyChoice("id", 2, c) })) == all {
 						t.Error(keys, links, "not an answer", o)
 					}
 					seen[args["commandKey"]] = true
@@ -248,7 +256,7 @@ func TestCSVOpenQuestionsAreAnsweredTogether(t *testing.T) {
 					want = 4 // Four whole plans are all the answers.
 				}
 				if !all {
-					want = 2 // The same plan and the mixed answer.
+					want = 2 // The two answers to this page.
 				}
 				if len(options) != want {
 					t.Error(keys, links, len(options), "options")

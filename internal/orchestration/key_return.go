@@ -35,10 +35,34 @@ type KeyCount struct {
 	Groups []int `json:"groups,omitempty"`
 }
 
-// LinkCount counts the rows in which linked objects lack one of these columns.
+// LinkCount counts the rows in which linked objects lack these columns. The
+// owner puts together the whole keys of all the objects that a row lacks.
 type LinkCount struct {
 	Key  []string `json:"key"`
 	Rows int64    `json:"rows"`
+	// Elements name the linked objects of the saved plan that the question can
+	// be about, by the way that reaches each one and its whole key. Through
+	// tells the way when two questions have the same columns. Like Groups, they
+	// are not from the owner.
+	Elements []string `json:"elements,omitempty"`
+	Through  string   `json:"through,omitempty"`
+}
+
+// Count is the number of questions to answer in chat, the keys first.
+func (k KeyReturn) Count() int { return len(k.Keys) + len(k.Links) }
+
+// Part keeps the questions at these places.
+func (k KeyReturn) Part(places []int) KeyReturn {
+	out := k
+	out.Keys, out.Links = nil, nil
+	for _, n := range places {
+		if n < len(k.Keys) {
+			out.Keys = append(out.Keys, k.Keys[n])
+		} else {
+			out.Links = append(out.Links, k.Links[n-len(k.Keys)])
+		}
+	}
+	return out
 }
 
 // CopyQuestion retains only the fields needed to identify the page decision.
@@ -106,7 +130,7 @@ func readKeyReturn(code string, body []byte) *KeyReturn {
 			if item.AnsweredIn != "CHAT" || item.Yes.Effect != "OPTIONAL_KEY" || item.No.Effect != "SAME_PROPOSAL" || item.Alternative != nil || *item.Groups != 0 || yes < no {
 				return nil
 			}
-			out.Links, out.Rows = append(out.Links, LinkCount{item.Key, *item.Rows}), counts.Rows
+			out.Links, out.Rows = append(out.Links, LinkCount{Key: item.Key, Rows: *item.Rows}), counts.Rows
 		case IdenticalRows:
 			if item.AnsweredIn != "PAGE" || item.Yes.Effect != "ONE_ROW_PER_GROUP" || item.No.Effect != "ALL_HELD" || *item.Groups <= 0 || *item.Groups > *item.Rows/2 || yes < no {
 				return nil

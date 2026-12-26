@@ -106,7 +106,7 @@ func (d TableDraft) citedPlan(ref CSVReading, items []TableReviewItem, prev *CSV
 			plans = append(plans, c.Separate, c.Property)
 		}
 		if k := prev.keyOffer(d, items); k != nil {
-			for _, p := range []*CSVReading{k.Other, k.Optional} {
+			for _, p := range []*CSVReading{k.Other, k.Optional, k.Both} {
 				if p != nil && !p.PrivateVocabulary() {
 					plans = append(plans, p)
 				}

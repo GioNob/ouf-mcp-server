@@ -376,14 +376,18 @@ func TestKeyReturnOffersTheOtherPlans(t *testing.T) {
 		}
 		return CSVReading{Nodes: json.RawMessage("[" + strings.Join(list, ",") + "]")}
 	}
-	about := func(key string) []orchestration.LinkCount {
-		return []orchestration.LinkCount{{Key: []string{key}, Rows: 1}}
+	about := func(key ...string) []orchestration.LinkCount {
+		return []orchestration.LinkCount{{Key: key, Rows: 1}}
 	}
 	if p := nodes(`["a"]`, `["b"]`, `[]`).optionalLinks(about("a")); p == nil || strings.Count(string(p.Nodes), `"optionalKey":true`) != 1 {
 		t.Fatal(p)
 	}
-	for _, many := range []CSVReading{nodes(`["a"]`, `["a","b"]`), nodes(`[]`), {}} {
-		if many.optionalLinks(about("a")) != nil {
+	// The owner names whole keys: the object that also needs "b" is not missing.
+	if p := nodes(`["a"]`, `["b","a"]`).optionalLinks(about("a")); p == nil || strings.Count(string(p.Nodes), `"optionalKey":true`) != 1 || !strings.HasPrefix(string(p.Nodes), `[{"id":"n1","path":[{"key":["a"],"optionalKey":true`) {
+		t.Fatal(p)
+	}
+	for _, many := range []CSVReading{nodes(`["a"]`, `["b"]`), nodes(`["a"]`, `["a","b"]`), nodes(`[]`), {}} {
+		if many.optionalLinks(about("a", "b")) != nil {
 			t.Fatal("the owner did not say which object")
 		}
 	}

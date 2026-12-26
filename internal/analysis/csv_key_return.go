@@ -73,7 +73,7 @@ func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string, 
 		}
 	}
 	for _, q := range k.Links {
-		if slices.ContainsFunc(q.Key, func(name string) bool { return !valid(name) }) || len(requiredLinks(linkedNodes(r.Reading.Nodes), q.Key)) == 0 {
+		if slices.ContainsFunc(q.Key, func(name string) bool { return !valid(name) }) || len(requiredElements(linkedNodes(r.Reading.Nodes))) == 0 {
 			return
 		}
 	}
@@ -161,6 +161,11 @@ type CSVKeyOffer struct {
 	Other    *CSVReading // With the columns that let more rows in.
 	Optional *CSVReading // With the linked objects of the questions as optional.
 	Both     *CSVReading `json:",omitempty"`
+	// After a page of questions: where the next one starts, the plan with the
+	// answers so far, and the questions that it has already answered.
+	From     int         `json:",omitempty"`
+	Plan     *CSVReading `json:",omitempty"`
+	Answered []bool      `json:",omitempty"`
 }
 
 func (r CSVRevision) keyOffer(d TableDraft, items []TableReviewItem) *CSVKeyOffer {
