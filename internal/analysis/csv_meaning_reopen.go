@@ -43,6 +43,7 @@ func (p *CSVPipeline) reopenMeanings(items []TableReviewItem, prev *CSVRevision)
 			}
 			column := &csvColumnSearch{Stage: 5, Reached: 4, Intent: csvIntent(item)}
 			if old := p.Columns[n]; old != nil {
+				column.KeyFor = old.KeyFor
 				if prev.MeaningOffers.localKey(n) {
 					// A key that only told the rows apart hid these proposals from
 					// the card. Nobody refused what nobody could see.
@@ -89,10 +90,10 @@ func (p *CSVPipeline) reopenMeanings(items []TableReviewItem, prev *CSVRevision)
 func (p *CSVPipeline) restartReworded(items []TableReviewItem) {
 	for n := range p.Review.Rejected {
 		s, intent := p.Columns[n], csvIntent(items[n])
-		if s == nil || s.Stage != 8 || s.Intent == intent {
+		if s == nil || s.Stage != 8 || s.Intent == intent || s.Intent == keyIntent && s.keyed(items[n]) {
 			continue
 		}
-		p.Columns[n] = &csvColumnSearch{Stage: 5, Reached: 4, Intent: intent, Asked: s.Asked}
+		p.Columns[n] = &csvColumnSearch{Stage: 5, Reached: 4, Intent: intent, Asked: s.Asked, KeyFor: s.KeyFor}
 		p.Stage = 5
 	}
 }

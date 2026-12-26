@@ -1,6 +1,7 @@
 package analysis
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -23,8 +24,10 @@ type keyRun struct {
 	paths   map[string][][]string
 	refused map[string]bool // Properties that Semantic does not confirm.
 	fault   func() (orchestration.GatewayResponse, error)
+	catalog string // The publication of now, when it is not the one of the draft.
 	step    func(CSVReading) error
 	advance func() bool
+	ctx     func() context.Context
 }
 
 func newKeyRun(t *testing.T, count int, paths map[string][][]string) *keyRun {
@@ -49,9 +52,16 @@ func newKeyRun(t *testing.T, count int, paths map[string][][]string) *keyRun {
 		}
 	}
 	root := store.draft.RowClass.ClassRef
+	class := PublishedMatch{SemanticID: root, RevisionID: uuid.NewString(), SemanticVersion: "1", PublicationSetID: set}
+	active[root] = class
+	store.draft.RowClass.Candidates = []TableClassCandidate{{ClassRef: root, Publication: &class, Published: publicationJSON(class), Definition: json.RawMessage(`{"text":"Oggetto della riga"}`)}}
 	b.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		if req.RowOperation == orchestration.RowPin {
-			return liveResponse(store.draft.Start.CSV.Pin), nil
+			pin := store.draft.Start.CSV.Pin
+			if r.catalog != "" {
+				pin.Catalog.PublicationSetID = r.catalog
+			}
+			return liveResponse(pin), nil
 		}
 		if req.CapabilityID != "ouf.semantic.search.batch" {
 			var in TableAssessInput
@@ -90,6 +100,7 @@ func newKeyRun(t *testing.T, count int, paths map[string][][]string) *keyRun {
 		}
 		return columnReply(q, rows), nil
 	}
+	r.ctx = func() context.Context { return ctx }
 	r.advance = func() bool {
 		t.Helper()
 		if _, err := c.AdvanceCSVSearch(ctx, i, "sum", store.draft); err != nil {

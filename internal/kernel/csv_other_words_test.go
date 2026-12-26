@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -239,7 +240,7 @@ func TestCSVRefusedProposalIsExplained(t *testing.T) {
 }
 
 // A plan whose key is searched once more gets a wait, never an error: the
-// agent reads the draft and proposes the plan again.
+// agent reads the draft and OUF goes on with the plan.
 func TestCSVKeySearchIsAWait(t *testing.T) {
 	s, ctx, _, store := wordingFixture(t, []string{"codice", "nome"}, 1)
 	p := store.draft.RowClass.Pipeline
@@ -255,5 +256,66 @@ func TestCSVKeySearchIsAWait(t *testing.T) {
 	args, _ := next["arguments"].(nextstep.Object)
 	if result.IsError || next["reasonCode"] != analysis.CSVMeaningLookup || next["tool"] != "source.analysis.read" || args["view"] != tableDraftView {
 		t.Fatal(next)
+	}
+	// The search ends between the command and its repetition.
+	p.Stage, p.Columns[0].Stage = 8, 8
+	result = s.csvKeySearch(ctx, analysis.Coordinator{Store: store}, id, store.draft.AnalysisID)
+	next, _ = result.Meta[batchNextMeta].(nextstep.Object)
+	if next["action"] != "CALL_TOOL" || next["tool"] != "source.analysis.read" {
+		t.Fatal(next)
+	}
+}
+
+// savedMeanings keeps the draft as the store does.
+type savedMeanings struct{ *csvStore }
+
+func (s savedMeanings) SaveCSVMeanings(_ context.Context, _ analysis.Scope, _ string, d analysis.TableDraft, _ []int) error {
+	if d.Revision != s.draft.Revision {
+		return analysis.ErrConflict
+	}
+	s.draft.RowClass = d.RowClass
+	s.draft.Revision++
+	return nil
+}
+
+// While the key is searched the agent hears that nothing has to be sent again.
+// The read that finds the search ended answers as the plan itself would, once.
+func TestCSVKeyPlanIsResumedByTheRead(t *testing.T) {
+	s, ctx, _, base := wordingFixture(t, []string{"codice", "nome"}, 1)
+	m := analysis.BatchMandate{StartRef: uuid.NewString(), Ref: uuid.NewString(), Generation: 1, Version: 1, State: "ACTIVE"}
+	record, _ := json.Marshal(struct {
+		analysis.BatchMandateView
+		StartRef string
+	}{analysis.BatchMandateView{Ref: m.Ref, Generation: 1, Version: 1, AnalysisID: base.draft.AnalysisID, State: "ACTIVE", ExpiresAtMs: time.Now().Add(time.Hour).UnixMilli()}, m.StartRef})
+	m.Binding = base64.RawURLEncoding.EncodeToString(record) + "." + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	base.draft.Start.Mandate = m
+	store := savedMeanings{base}
+	id := ctx.Value(identityKey{}).(requestIdentity).Identity
+	raw, _ := json.Marshal(map[string]any{"Command": map[string]any{"analysisId": base.draft.AnalysisID, "rowAction": "PROPOSE", "commandKey": uuid.NewString(), "expectedRevision": base.draft.Revision - 1,
+		"csvPlan": map[string]any{"grain": "Una riga per oggetto", "key": []string{"assente"}, "reason": "Chiave"}}, "Received": "a", "Intent": "b", "Columns": []int{0}, "Revision": base.draft.Revision})
+	p := base.draft.RowClass.Pipeline
+	if err := json.Unmarshal([]byte(`{"Plan":`+string(raw)+`}`), p); err != nil || p.Plan == nil {
+		t.Fatal("fixture", err)
+	}
+	waiting := *p
+	waiting.Stage, waiting.Retry.Due, waiting.Retry.Deadline = 4, time.Now(), time.Now().Add(time.Hour)
+	d := base.draft
+	d.RowClass.Pipeline = &waiting
+	if msg, _ := s.engine(ctx).CSVMeaningDecision(d)["userMessage"].(string); !strings.Contains(msg, "non serve ripresentarlo") {
+		t.Fatal(msg)
+	}
+	read := func() (nextstep.Object, nextstep.Object) {
+		t.Helper()
+		result := s.readTableMCP(ctx, analysis.Coordinator{Store: store}, id, base.draft.AnalysisID, tableDraftView, "")
+		next, _ := result.Meta[batchNextMeta].(nextstep.Object)
+		return result.StructuredContent.(nextstep.Object), next
+	}
+	revision := base.draft.Revision
+	first, _ := read()
+	if base.draft.RowClass.Pipeline.Plan != nil || base.draft.Revision != revision+1 || first["columns"] != nil || first["items"] != nil {
+		t.Fatal("the plan was not resumed", base.draft.Revision, first)
+	}
+	if second, next := read(); base.draft.Revision != revision+1 || next["reasonCode"] != nextstep.CSVOtherWords && next["reasonCode"] != "CSV_PLAN_REQUIRED" {
+		t.Fatal("resumed twice", second, next)
 	}
 }

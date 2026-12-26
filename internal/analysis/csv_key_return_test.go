@@ -645,32 +645,6 @@ func TestKeyReturnAfterLedgerCommit(t *testing.T) {
 	}
 }
 
-func TestPageGroupsAnswer(t *testing.T) {
-	r := CSVRevision{State: CSVRefused, Reading: &CSVReading{Groups: []CSVGroup{{ID: "a", Key: []string{"x"}}, {ID: "b", Key: []string{"y"}}}}, KeyReturn: &orchestration.KeyReturn{Page: true, Keys: []orchestration.KeyCount{{Key: "x", Better: "u"}, {Key: "y", Better: "v"}}}}
-	cmd := CSVCommand{Reading: CSVReading{Groups: []CSVGroup{{ID: "a", Key: []string{"u"}}, {ID: "b", Key: []string{"v"}}}}}
-	if r.keyUnanswered(cmd) {
-		t.Error("corrected groups blocked")
-	}
-	slices.Reverse(cmd.Reading.Groups)
-	if r.keyUnanswered(cmd) {
-		t.Error("reordered groups blocked")
-	}
-	r.Reading.Groups[1].Key = []string{"x"}
-	r.KeyReturn.Keys[1].Key = "x"
-	if r.keyUnanswered(cmd) {
-		t.Error("shared original key blocked both alternatives")
-	}
-	r.KeyReturn.Keys[1].Better = "u"
-	if !r.keyUnanswered(cmd) {
-		t.Error("one change used twice")
-	}
-	r.KeyReturn.Keys[1].Better = "v"
-	cmd.Reading.Groups[0].Key = []string{"x"}
-	if !r.keyUnanswered(cmd) {
-		t.Error("partial answer accepted")
-	}
-}
-
 func TestPageCorrection(t *testing.T) {
 	for _, missing := range []bool{false, true} {
 		t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")

@@ -312,7 +312,7 @@ func (r CSVRevision) Admit(key, intent string) error {
 		}
 		return nil
 	}
-	if !CSVEditable(r.State) || slices.Contains(r.Reasons, CSVAllRowsQuarantined) || r.identicalQuestion() && key != r.keyAnswerForPage() {
+	if !CSVEditable(r.State) || slices.Contains(r.Reasons, CSVAllRowsQuarantined) {
 		return ErrConflict
 	}
 	return nil

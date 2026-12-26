@@ -37,12 +37,12 @@ func (s *Store) SaveCSVMeanings(ctx context.Context, scope analysis.Scope, sum s
 		if e != nil {
 			return e
 		}
-		if prev == nil || prev.OwnerVersion != p.Review.Version || prev.TableScope() == nil {
+		if prev == nil || prev.OwnerVersion != p.Review.Version {
 			return analysis.ErrConflict
 		}
 		perimeter := prev.TableScope()
 		for _, n := range slices.Concat(ordinals, p.Dispatch) {
-			if !perimeter.AllowsTableChanges(nil, []analysis.TableChange{{Ordinal: &n}}) {
+			if !perimeter.Opens(n) {
 				return analysis.ErrConflict
 			}
 		}

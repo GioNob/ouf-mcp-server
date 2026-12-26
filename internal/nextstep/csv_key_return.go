@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 const (
@@ -56,44 +57,33 @@ func (e Engine) csvAnswer(options []Object, id string, p analysis.CSVPin, r anal
 }
 
 // csvKeyReturn asks what only the person knows: which column the source gives
-// to each thing, or whether a linked object can be absent. Questions
-// reserved for the protected page never offer a mutation in chat.
+// to each thing, or whether a linked object can be absent.
 func (e Engine) csvKeyReturn(id string, p analysis.CSVPin, r analysis.CSVRevision) Object {
 	k, code := r.KeyReturn, r.Reasons[0]
-	if k.Page || len(k.Keys) > 1 {
-		msg := "La proposta riguarda più gruppi. Controlla le chiavi di ogni gruppo nella pagina protetta e presenta la proposta con le chiavi corrette."
-		if k.Identical > 0 {
-			groups := fmt.Sprintf("%d gruppi", k.Groups)
-			if k.Groups == 1 {
-				groups = "un gruppo"
-			}
-			msg = fmt.Sprintf("Ci sono %d righe identiche in %s. Nella pagina protetta del rifiuto scegli se far entrare una riga per gruppo. Scrivi «fatto» dopo la scelta.", k.Identical, groups)
-		} else if code == "IDENTICAL_ROWS" {
-			msg = "Ci sono righe identiche. Scegli nella pagina protetta se far entrare una riga per gruppo, poi scrivi «fatto»."
-		}
-		if analysis.CSVReasonsLink(p.PracticeRef, r.ReasonsURL) && runes(msg+" "+r.ReasonsURL) <= messageMax {
-			msg += " " + r.ReasonsURL
-		}
-		if (k.Identical > 0 || code == "IDENTICAL_ROWS") && e.Valid != nil && e.Valid("source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}) {
-			return Block(code, "", msg, manualOption{tool: "source.analysis.read", args: Object{"analysisId": id, "view": "ROW_MODEL"}, reason: code, message: "Dopo «fatto» rileggi lo stato della pratica."})
-		}
-		if k.Page && k.Identical == 0 && code != "IDENTICAL_ROWS" {
-			return draftDecision(code, msg, []Object{csvReread(id, code, "Dopo la scelta della persona, rileggi la bozza e correggi le chiavi dei gruppi indicati.")})
-		}
-		return ManualBlock(code, msg, "HUMAN_THS")
+	if k.Identical > 0 || code == orchestration.IdenticalRows {
+		return e.csvIdenticalRows(id, p, r)
 	}
 	var parts []messagePart
-	if len(k.Keys) > 0 {
+	if len(k.Keys) == 1 {
 		c := k.Keys[0]
-		enter := fmt.Sprintf("entrano %d righe", c.Entered)
-		switch c.Entered {
-		case 0:
-			enter = "non entra nessuna riga"
-		case 1:
-			enter = "entra 1 riga"
+		parts = append(parts, need(fmt.Sprintf("Con la chiave «%s» %s su %d. Con «%s» ne entrerebbero %d. Quale delle due è il codice che la fonte assegna, diverso per ogni riga?", c.Key, csvRowsEnter(c.Entered), c.Rows, c.Better, c.BetterRows)))
+	} else if len(k.Keys) > 1 {
+		// One sentence for each group, then the question. In a small message
+		// the last groups are left to the options, which have every key.
+		c := k.Keys[0]
+		parts = append(parts, need(fmt.Sprintf("Il piano ha più gruppi di righe: ora %s su %d.", csvRowsEnter(c.Entered), c.Rows)))
+		for n, c := range k.Keys {
+			text := fmt.Sprintf("Con «%s» al posto di «%s» ne entrerebbero %d.", c.Better, c.Key, c.BetterRows)
+			if n < 2 {
+				parts = append(parts, need(text))
+			} else {
+				parts = append(parts, extra(text))
+			}
 		}
-		parts = append(parts, need(fmt.Sprintf("Con la chiave «%s» %s su %d. Con «%s» ne entrerebbero %d. Quale delle due è il codice che la fonte assegna, diverso per ogni riga?", c.Key, enter, c.Rows, c.Better, c.BetterRows)),
-			extra("Le righe con il codice mancante o ripetuto restano in quarantena."))
+		parts = append(parts, need("Per ogni gruppo, quale colonna è il codice che la fonte assegna, diverso per ogni riga?"))
+	}
+	if len(k.Keys) > 0 {
+		parts = append(parts, extra("Le righe con il codice mancante o ripetuto restano in quarantena."))
 	}
 	if k.Missing > 0 {
 		rows, those := fmt.Sprintf("In %d righe", k.Missing), "entrano anche quelle righe; se no, restano in quarantena."
@@ -114,15 +104,54 @@ func (e Engine) csvKeyReturn(id string, p analysis.CSVPin, r analysis.CSVRevisio
 		options = e.csvAnswer(options, id, p, r, key, plan, label, byHand)
 	}
 	add(r.KeyAnswer(id, offer.Revision), r.Reading, csvKeySamePlan, csvKeySameByHand)
-	if len(k.Keys) > 0 {
+	if len(k.Keys) == 1 {
 		better := k.Keys[0].Better
 		cmd := analysis.CSVCommand{AnalysisID: id, ExpectedRevision: offer.Revision}
 		add(cmd.KeyConfirmation([]string{better}), offer.Other, "Se la persona sceglie "+csvColumnNames([]string{better}, 1)+", presenta la proposta con questa chiave.",
 			"Se la persona sceglie "+csvColumnNames([]string{better}, 1)+", aggiungi il csvPlan precedente cambiando solo la chiave.")
+	} else if len(k.Keys) > 1 {
+		add("", offer.Other, "Se la persona sceglie le altre colonne per tutti i gruppi, presenta la proposta con queste chiavi.",
+			"Se la persona sceglie le altre colonne, aggiungi il csvPlan precedente cambiando solo la chiave dei gruppi indicati.")
 	}
 	if k.Missing > 0 {
 		add("", offer.Optional, "Se l’elemento collegato può mancare, presenta la proposta con la sua chiave facoltativa.",
 			"Se l’elemento collegato può mancare, aggiungi il csvPlan precedente con optionalKey true solo nel suo passaggio.")
 	}
+	if len(k.Keys) > 1 {
+		options = append(options, csvReread(id, code, "Se la persona sceglie un’altra colonna solo per alcuni gruppi, rileggi la bozza e cambia la chiave di quelli. Gli altri restano come sono."))
+	}
 	return draftDecision(code, msg, options)
+}
+
+func csvRowsEnter(n int64) string {
+	switch n {
+	case 0:
+		return "non entra nessuna riga"
+	case 1:
+		return "entra 1 riga"
+	}
+	return fmt.Sprintf("entrano %d righe", n)
+}
+
+// csvIdenticalRows sends the person to the protected page. The same plan can
+// only follow that answer. Another plan is always possible, and leaves it.
+func (e Engine) csvIdenticalRows(id string, p analysis.CSVPin, r analysis.CSVRevision) Object {
+	k, code := r.KeyReturn, r.Reasons[0]
+	msg := "Ci sono righe identiche. Scegli nella pagina protetta se far entrare una riga per gruppo, poi scrivi «fatto»."
+	if k.Identical > 0 {
+		groups := fmt.Sprintf("%d gruppi", k.Groups)
+		if k.Groups == 1 {
+			groups = "un gruppo"
+		}
+		msg = fmt.Sprintf("Ci sono %d righe identiche in %s. Nella pagina protetta del rifiuto scegli se far entrare una riga per gruppo. Scrivi «fatto» dopo la scelta.", k.Identical, groups)
+	}
+	if analysis.CSVReasonsLink(p.PracticeRef, r.ReasonsURL) && runes(msg+" "+r.ReasonsURL) <= messageMax {
+		msg += " " + r.ReasonsURL
+	}
+	args := Object{"analysisId": id, "view": "ROW_MODEL"}
+	if e.Valid == nil || !e.Valid("source.analysis.read", args) {
+		return ManualBlock(code, msg, "HUMAN_THS")
+	}
+	return Block(code, "", msg, manualOption{tool: "source.analysis.read", args: args, reason: code, message: "Dopo «fatto» rileggi lo stato della pratica."},
+		manualOption{tool: "source.analysis.read", args: Object{"analysisId": id, "view": "TABLE_DRAFT"}, reason: code, message: "Solo se la persona vuole cambiare la chiave o i gruppi, rileggi la bozza e presenta il piano cambiato."})
 }

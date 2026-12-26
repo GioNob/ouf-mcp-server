@@ -23,6 +23,12 @@ import (
 //	REFUSED -the person changes the key-----> corrected proposal
 //	SENT_UNCERTAIN -the same reason again---> REFUSED, an ordinary correction
 //
+// With more than one group of rows the question is the same, for each key it
+// names: a group that keeps its key in the answer is confirmed.
+//
+// Identical rows are the only question of the protected page. It answers for
+// the plan it shows; a plan with other keys or groups leaves it.
+//
 // The confirmation has one command key, derived from the refused command and
 // the draft. A chat or a process that starts again finds the same key, so a
 // second confirmation replays the first. KeyAsked follows the practice: a
@@ -74,33 +80,30 @@ func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string, 
 			return
 		}
 	}
-	if k.Page || len(k.Keys) > 1 || len(r.Reading.keys()) > 1 {
-		if k.Identical > 0 || code == orchestration.IdenticalRows {
-			for _, copy := range k.Copies {
-				if r.Reading.groupOf(strings.Join(copy.Key, "» e «")) < 0 {
-					return
-				}
-			}
-			// A repeated rejection of the confirmed plan, or an unusable page,
-			// needs a corrected draft. Neither can be answered by polling again.
-			if len(k.Copies) == 0 || len(k.Keys) > 0 || k.Missing > 0 || !CSVReasonsLink(b.Pin.PracticeRef, card.ReviewURL) || slices.Contains(r.KeyAsked, r.copyAnswer(k)) {
+	if k.Identical > 0 || code == orchestration.IdenticalRows {
+		for _, copy := range k.Copies {
+			if r.Reading.groupOf(strings.Join(copy.Key, "» e «")) < 0 {
 				return
 			}
-		} else if len(k.Keys) == 0 && k.Missing == 0 {
+		}
+		// A repeated rejection of the confirmed plan, or an unusable page,
+		// needs a corrected draft. Neither can be answered by polling again.
+		if len(k.Copies) == 0 || len(k.Keys) > 0 || k.Missing > 0 || !CSVReasonsLink(b.Pin.PracticeRef, card.ReviewURL) || slices.Contains(r.KeyAsked, r.copyAnswer(k)) {
 			return
 		}
 		k.Page = true
 		r.KeyReturn = k
 		r.rememberReasons(b.Pin.PracticeRef, card.ReviewURL)
-		if k.Identical > 0 || code == orchestration.IdenticalRows {
-			r.Reasons = []string{orchestration.IdenticalRows}
-		}
+		r.Reasons = []string{orchestration.IdenticalRows}
 		r.KeyBinding = r.returnBinding()
 		return
 	}
-	if slices.Contains(r.KeyAsked, code) {
+	if len(k.Keys) == 0 && k.Missing == 0 || slices.Contains(r.KeyAsked, code) {
 		return
 	}
+	// The owner has no page for these questions, however many groups the plan
+	// has: the person answers in chat.
+	k.Page = false
 	r.KeyReturn = card.KeyReturn
 	// The owner can ask both at once, under the code of the first.
 	asked := slices.Clone(r.KeyAsked)
@@ -129,7 +132,7 @@ func (r CSVRevision) sameAgain(analysis string, draft int64) CSVCommand {
 
 // asksToRepeat reports a refusal whose answer can be the same proposal.
 func (r CSVRevision) asksToRepeat() bool {
-	return r.KeyReturn != nil && !r.KeyReturn.Page && len(r.KeyReturn.Keys) <= 1 || r.State == CSVRefused && slices.Equal(r.Reasons, []string{CSVUnexplained})
+	return r.KeyReturn != nil && !r.identicalQuestion() || r.State == CSVRefused && slices.Equal(r.Reasons, []string{CSVUnexplained})
 }
 
 // keys lists the keys of the groups that enter, in the order of the plan.
@@ -157,46 +160,72 @@ func (r CSVRevision) KeyAnswer(analysis string, draft int64) string {
 }
 
 // keyUnanswered reports a proposal that repeats what the owner sent back
-// without the answer of the person. Changing what the question names is one.
+// without the answer of the person. Changing what the question names is one:
+// the groups that keep their key are then confirmed.
 func (r CSVRevision) keyUnanswered(cmd CSVCommand) bool {
 	k := r.KeyReturn
-	if k == nil && r.State == CSVRefused && r.Reading != nil && slices.Equal(r.Reasons, []string{orchestration.IdenticalRows}) {
-		// With no usable decision a new command key alone is not a correction.
-		return Digest(cmd.Reading.keys()) == Digest(r.Reading.keys()) && Digest(cmd.Reading.Groups) == Digest(r.Reading.Groups)
-	}
-	if k != nil && k.Page {
-		if r.Reading == nil || k.Identical > 0 {
-			return true
-		}
-		// Pair the old and new keys by group ID. Multiple groups can start
-		// with the same key. Consume each change at most once.
-		changes := make(map[[2]string]int)
-		for _, old := range r.Reading.Groups {
-			if old.Action == "EXCLUDE" {
-				continue
-			}
-			for _, updated := range cmd.Reading.Groups {
-				if updated.ID == old.ID && updated.Action != "EXCLUDE" && len(updated.Key) == 1 && !slices.Equal(updated.Key, old.Key) {
-					changes[[2]string{strings.Join(old.Key, "» e «"), updated.Key[0]}]++
-					break
-				}
-			}
-		}
-		for _, question := range k.Keys {
-			pair := [2]string{question.Key, question.Better}
-			if changes[pair] == 0 {
-				return true
-			}
-			changes[pair]--
-		}
-		return k.Missing > 0 && Digest(linkedNodes(cmd.Reading.Nodes)) == Digest(linkedNodes(r.Reading.Nodes))
-	}
-	if k == nil || r.State != CSVRefused || r.Reading == nil || cmd.CommandKey == r.KeyAnswer(cmd.AnalysisID, cmd.ExpectedRevision) {
+	if r.State != CSVRefused || r.Reading == nil {
 		return false
 	}
-	same := func(a, b any) bool { return Digest(a) == Digest(b) }
-	return (len(k.Keys) == 0 || same(cmd.Reading.keys(), r.Reading.keys())) &&
-		(k.Missing == 0 || same(linkedNodes(cmd.Reading.Nodes), linkedNodes(r.Reading.Nodes)))
+	if slices.Equal(r.Reasons, []string{orchestration.IdenticalRows}) {
+		// The page answers for this plan. With no usable page, a new command
+		// key alone is not a correction either.
+		return !r.Reading.regrouped(cmd.Reading)
+	}
+	if k == nil || cmd.CommandKey == r.KeyAnswer(cmd.AnalysisID, cmd.ExpectedRevision) {
+		return false
+	}
+	return !r.changesKey(cmd.Reading) && (k.Missing == 0 || Digest(linkedNodes(cmd.Reading.Nodes)) == Digest(linkedNodes(r.Reading.Nodes)))
+}
+
+// changesKey reports a plan that changes a key named by the question. Groups
+// are paired by ID, because the agent can list them in another order.
+func (r CSVRevision) changesKey(plan CSVReading) bool {
+	if len(r.KeyReturn.Keys) == 0 {
+		return false
+	}
+	if len(r.Reading.Groups) != len(plan.Groups) || len(plan.Groups) == 0 {
+		return Digest(plan.keys()) != Digest(r.Reading.keys())
+	}
+	for _, old := range r.Reading.Groups {
+		named := strings.Join(old.Key, "» e «")
+		if old.Action == "EXCLUDE" || !slices.ContainsFunc(r.KeyReturn.Keys, func(c orchestration.KeyCount) bool { return c.Key == named }) {
+			continue
+		}
+		if !slices.ContainsFunc(plan.Groups, func(g CSVGroup) bool {
+			return g.ID == old.ID && g.Action != "EXCLUDE" && slices.Equal(g.Key, old.Key)
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
+// regrouped reports a plan that identifies the rows in another way.
+func (r CSVReading) regrouped(plan CSVReading) bool {
+	return Digest(plan.keys()) != Digest(r.keys()) || Digest(plan.Groups) != Digest(r.Groups)
+}
+
+// otherKeys gives each key of the question the column that lets more rows in.
+// Two groups can start from the same key: the owner lists them in the order of
+// the plan.
+func (r CSVRevision) otherKeys() *CSVReading {
+	plan := *r.Reading
+	plan.Groups = slices.Clone(plan.Groups)
+	keys := r.Reading.keys()
+	for _, c := range r.KeyReturn.Keys {
+		from := slices.IndexFunc(keys, func(key []string) bool { return len(key) > 0 && strings.Join(key, "» e «") == c.Key })
+		if from < 0 {
+			return nil
+		}
+		keys[from] = nil
+		if len(plan.Groups) == 0 {
+			plan.Key = []string{c.Better}
+		} else {
+			plan.Groups[from].Key = []string{c.Better}
+		}
+	}
+	return &plan
 }
 
 func linkedNodes(raw json.RawMessage) []csvObject {
@@ -228,15 +257,10 @@ func (r CSVRevision) keyOffer(d TableDraft, items []TableReviewItem) *CSVKeyOffe
 		}
 		return &plan
 	}
-	if len(k.Keys) == 1 && len(r.Reading.keys()) == 1 {
-		plan := *r.Reading
-		plan.Groups = slices.Clone(plan.Groups)
-		if len(plan.Groups) == 0 {
-			plan.Key = []string{k.Keys[0].Better}
-		} else {
-			plan.Groups[0].Key = []string{k.Keys[0].Better}
+	if len(k.Keys) > 0 {
+		if out.Other = r.otherKeys(); out.Other != nil {
+			out.Other = usable(*out.Other)
 		}
-		out.Other = usable(plan)
 	}
 	if k.Missing > 0 {
 		out.Optional = r.Reading.optionalNode()

@@ -35,6 +35,12 @@ func (scope *CSVReviewScope) AllowsTableChanges(choice *TableClassChoice, change
 	return true
 }
 
+// opensAll reports a review that sends back more than single columns.
+func (scope *CSVReviewScope) opensAll() bool { return scope == nil || scope.grain }
+
+// Opens tells whether the meaning of a column can be searched again.
+func (scope *CSVReviewScope) Opens(n int) bool { return scope.opensAll() || scope.allows(n) }
+
 // Compile the same perimeter once for all columns in a snapshot.
 type CSVReviewScope struct {
 	grain    bool

@@ -75,7 +75,12 @@ const (
 // Run from TABLE_DRAFT with the current reader's authority. Each external
 // operation is followed by a revision-fenced checkpoint. Never wait in a TX.
 func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Identity, sum string, d TableDraft) (bool, error) {
-	if !liveCSV(d.Start.CSV) || d.Phase != "DRAFT" || d.Reason != "" || d.RowClass.ClassRef == "" || d.Terms != nil || d.CSVState != "" && !d.meaningCorrection() || d.AdoptionPending || d.RowClass.MeaningRetry != nil {
+	if !liveCSV(d.Start.CSV) || d.Phase != "DRAFT" || d.Reason != "" || d.RowClass.ClassRef == "" || d.AdoptionPending || d.RowClass.MeaningRetry != nil {
+		return false, nil
+	}
+	// The key of a new plan is searched wherever that plan is allowed.
+	key := d.RowClass.Pipeline.searchingKey()
+	if d.Terms != nil && (!key || d.Terms.Active()) || d.CSVState != "" && !d.meaningCorrection() && (!key || !CSVEditable(d.CSVState)) {
 		return false, nil
 	}
 	store, ok := c.Store.(CSVStore)
@@ -95,7 +100,7 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 	if err != nil {
 		return false, err
 	}
-	if (prev != nil) != d.meaningCorrection() || head.Revision != d.Revision || head.CatalogHash != d.CatalogHash {
+	if (prev != nil) != (d.CSVState != "") || head.Revision != d.Revision || head.CatalogHash != d.CatalogHash {
 		return false, ErrConflict
 	}
 	now := time.Now().UTC()
@@ -108,6 +113,12 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 	p.Retry.reopen(now, d.Start)
 	if p.Retry.Stop != "" || now.Before(p.Retry.Due) {
 		return false, nil
+	}
+	if key {
+		if !p.searchingKey() {
+			return false, ErrConflict
+		}
+		return c.advanceColumns(ctx, i, sum, d, p.reopenKey(items), save, until, cut)
 	}
 	if d.meaningCorrection() {
 		var done bool

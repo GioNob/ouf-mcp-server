@@ -9,6 +9,8 @@ import (
 
 const meaningPreparation = "Sto preparando le proposte di significato per le colonne."
 
+const csvKeySearching = "Cerco un significato adatto per la chiave scelta. Poi proseguo da solo con il piano ricevuto: non serve ripresentarlo."
+
 func (e Engine) meaningPlan(d analysis.TableDraft, args Object) Object {
 	const code = "CSV_PLAN_REQUIRED"
 	msg := "Preparo la scheda con le alternative per ogni colonna."

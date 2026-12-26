@@ -66,10 +66,16 @@ type CSVCommand struct {
 	CommandKey       string     `json:"commandKey"`
 	ExpectedRevision int64      `json:"expectedRevision"`
 	Reading          CSVReading `json:"csvPlan"`
+	// Intent of the command as it arrived, when OUF resumes it on a later
+	// revision of the draft. The agent cannot set it.
+	received string
 }
 
 // jsonb may reorder embedded node and transformation objects.
 func (cmd CSVCommand) intentHash(pin CSVPin, live bool) string {
+	if cmd.received != "" {
+		return cmd.received
+	}
 	if pin.AccessPolicyRef == "" {
 		cmd.Reading.Dataset = csvDataset
 	}
@@ -792,11 +798,12 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	if err = c.csvLocalAuthority(ctx, i, s); err != nil {
 		return zero, err
 	}
-	if prev != nil && prev.State == CSVRefused && (prev.KeyAgain || prev.identicalQuestion()) {
+	// Another plan has left the page, once its terms are in progress.
+	if prev != nil && prev.State == CSVRefused && (prev.KeyAgain || prev.identicalQuestion() && d.Terms == nil) {
 		if cmd == nil {
 			return c.repeatCSV(ctx, i, sum, d, *prev)
 		}
-		if prev.identicalQuestion() || prev.KeyAgain && cmd.CommandKey != prev.CommandKey {
+		if prev.KeyAgain && cmd.CommandKey != prev.CommandKey {
 			return zero, ErrConflict
 		}
 	}
@@ -807,10 +814,19 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		prev = &prior
 	}
 	var intent string
+	var arrived CSVCommand
 	if cmd != nil {
+		if p := d.RowClass.Pipeline; p != nil && p.Plan != nil && p.Plan.Revision == d.Revision && p.Plan.Command.CommandKey == cmd.CommandKey {
+			// The same command twice: its key is still being searched.
+			if p.Plan.Received != cmd.intentHash(s.CSV.Pin, true) {
+				return zero, ErrKeyReuse
+			}
+			return zero, ErrCSVKeySearch
+		}
 		if d.RowClass.Pipeline.planPending(items) {
 			return zero, ErrConflict
 		}
+		arrived = *cmd
 		if cmd.Action != "PROPOSE" && !(cmd.Action == manifest.CSVProposeLocal && s.CSV.allowsLocal()) || cmd.AnalysisID != s.ID || !CanonicalUUID(cmd.CommandKey) {
 			return zero, ErrInvalid
 		}
@@ -865,6 +881,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 			if err = prev.Admit(cmd.CommandKey, intent); err != nil {
 				return zero, err
+			}
+			if prev.identicalQuestion() && cmd.CommandKey != prev.CommandKey && prev.keyUnanswered(*cmd) {
+				return zero, ErrConflict // Only the page answers for the same plan.
 			}
 			if d.Terms == nil && prev.keyUnanswered(*cmd) {
 				out := *prev
@@ -943,7 +962,8 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				plan, e := d.prepareMeanings(items, resolved.Reading, prev, true)
 				var key *CSVKeyPropertyError
 				if errors.As(e, &key) {
-					if wait := c.searchKey(ctx, scope, sum, d, items, plan, prev); wait != nil {
+					wait := csvKeyPlan{Command: *cmd, Received: arrived.intentHash(s.CSV.Pin, true), Intent: intent}
+					if wait := c.searchKey(ctx, scope, sum, d, items, plan, prev, wait); wait != nil {
 						return zero, wait
 					}
 				}

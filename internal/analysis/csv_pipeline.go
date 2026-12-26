@@ -99,6 +99,8 @@ type CSVPipeline struct {
 	// Column assessments in flight. Zero is the full width. A round served
 	// only in part lowers it for the rest of this search.
 	Wave int `json:",omitempty"`
+	// The plan that waits for the search of its key.
+	Plan *csvKeyPlan `json:",omitempty"`
 }
 
 type csvColumnSearch struct {

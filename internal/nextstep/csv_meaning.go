@@ -88,6 +88,9 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 		if d.Start.CSV.ReviewMeanings() {
 			next["userMessage"] = meaningPreparation
 		}
+		if p.Plan != nil {
+			next["userMessage"] = csvKeySearching
+		}
 		if p.Retry.Waiting() {
 			next["userMessage"] = csvServiceWait
 		}

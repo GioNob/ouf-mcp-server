@@ -50,10 +50,16 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVTerms.renewFits":          `TableDraft`,
 	"analysis.serviceFault":                `Action Code Decision`,
 	// Due is the moment of the stop: a failed check of our own opens again after a fixed pause. column_retry_test.go.
-	"analysis.CSVMeaningRetry.reopen":        `BatchStart Due`,
-	"analysis.CSVRevision.sameAgain":         `CSVRevision`,
-	"analysis.CSVRevision.asksToRepeat":      `CSVRevision`,
-	"analysis.CSVRevision.returnBinding":     `CSVRevision`,
+	"analysis.CSVMeaningRetry.reopen":    `BatchStart Due`,
+	"analysis.CSVRevision.sameAgain":     `CSVRevision`,
+	"analysis.CSVRevision.asksToRepeat":  `CSVRevision`,
+	"analysis.CSVRevision.returnBinding": `CSVRevision`,
+	// Saved keys and groups only. TestGroupKeyAnswers.
+	"analysis.CSVRevision.changesKey":  `CSVRevision`,
+	"analysis.CSVRevision.otherKeys":   `CSVRevision`,
+	"nextstep.Engine.csvIdenticalRows": `CSVRevision`,
+	// A review that ended before the person wrote anything. csv_withdrawn_test.go.
+	"analysis.CSVRevision.endedUntold":       `CSVRevision`,
 	"analysis.CSVRevision.identicalQuestion": `CSVRevision`,
 	"analysis.CSVRevision.keyAnswerForPage":  `CSVRevision`,
 	"analysis.CSVRevision.returnProgress":    `CSVRevision*2 Due*4`,
@@ -97,9 +103,16 @@ var reviewedConsumers = map[string]string{
 	// the moment of the command. Dispatch, waits and resume stay in
 	// advanceColumns, already audited; CSVStep only recognizes the missing key.
 	// TestKeySearchWaitsAndResumes and TestKeySearchIsNeverRepeated.
-	"analysis.TableDraft.openKeySearch":     `Due TableDraft`,
-	"analysis.Coordinator.searchKey":        `CSVRevision TableDraft`,
-	"kernel.workflowServer.csvKeySearch":    `ReadTableDraft tableMCPError tableNext`,
+	"analysis.TableDraft.openKeySearch": `CSVRevision Due TableDraft`,
+	"analysis.Coordinator.searchKey":    `CSVRevision TableDraft`,
+	// The plan that asked for the search is taken from the draft once, under its
+	// revision, and goes to the ordinary command. No owner call: the end of a
+	// search that cannot be answered only clears its saved clock.
+	// TestKeyPlanResumesByItself, TestKeyPlanIsResumedOnce and
+	// TestKeySearchNeverBlocksThePlan.
+	"analysis.CSVPipeline.endKeySearch":     `Due`,
+	"analysis.Coordinator.ResumeCSVPlan":    `TableDraft`,
+	"kernel.workflowServer.csvKeySearch":    `ReadTableDraft tableMCPError`,
 	"analysis.CSVReviewScope.keptKeys":      `CSVRevision`,
 	"analysis.TableDraft.meaningCorrection": `TableDraft`,
 	"analysis.CSVPipeline.reopenMeanings":   `CSVRevision`,
@@ -783,7 +796,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.projectTableItem":                 `TableDraft`,
 	"kernel.compactTableHeader":               `TableDraft`,
 	"kernel.workflowServer.packTablePage":     `TableDraft*3`,
-	"kernel.workflowServer.readTableMCP":      `CSVSnapshot CSVStep Due TableDraft*3 csvStation tableBody*2 tableMCPError*11 tableNext*2 tablePage*3`,
+	"kernel.workflowServer.readTableMCP":      `CSVSnapshot CSVStep Due TableDraft*3 csvStation*2 tableBody*2 tableMCPError*12 tableNext*2 tablePage*3`,
 	"kernel.workflowServer.batchStartForRead": `BatchStart*5 ReadBatchStart`,
 	"kernel.workflowServer.readTableDetail":   `CSVSnapshot ReadTableDraft batchReadFailure*4 tableMCPError*6 tableNext`,
 	"kernel.workflowServer.tableMCPError":     `Action DecisionFromError TableReadWait batchReadFailure*3`,

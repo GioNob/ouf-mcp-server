@@ -513,6 +513,13 @@ func (s *workflowServer) readTableMCP(ctx context.Context, c analysis.Coordinato
 				return s.tableMCPError(ctx, id, err)
 			}
 		}
+		// The plan that was waiting for its key goes on by itself. The answer
+		// is the one that the agent would have had for that command.
+		if cmd, e := c.ResumeCSVPlan(ctx, i, s.manifestChecksum, d); e != nil {
+			return s.tableMCPError(ctx, id, e)
+		} else if cmd != nil {
+			return s.csvStation(ctx, c, i, d.Start, cmd, nil)
+		}
 	}
 	if d.Start.CSV != nil && d.Phase == "DRAFT" && d.CSVState != "" && view == "STATUS" {
 		return s.csvStation(ctx, c, i, d.Start, nil, nil)

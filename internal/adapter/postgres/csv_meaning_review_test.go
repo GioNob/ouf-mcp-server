@@ -206,6 +206,34 @@ func TestCSVPostgresMeaningCorrectionCatalog(t *testing.T) {
 		t.Fatal("refresh without a correction", err)
 	}
 	exec(`update ouf_mcp.csv_row_revision set checkpoint=jsonb_set(checkpoint,'{State}','"CHANGES_REQUESTED"') where analysis_id=$1`, id)
+	// The review decides which columns a search can save. When the person sent
+	// back the row, or nothing in particular, the key can be any of them.
+	field := func(n int) analysis.CSVFeedback { return analysis.CSVFeedback{Section: "FIELD", Target: items[n].Name} }
+	grain := analysis.CSVFeedback{Section: "SEMANTIC", Target: "grain"}
+	for name, c := range map[string]struct {
+		feedback []analysis.CSVFeedback
+		version  int64
+		want     error
+	}{
+		"the row":        {[]analysis.CSVFeedback{grain}, r.OwnerVersion, nil},
+		"row and field":  {[]analysis.CSVFeedback{grain, field(0)}, r.OwnerVersion, nil},
+		"this field":     {[]analysis.CSVFeedback{field(last)}, r.OwnerVersion, nil},
+		"another field":  {[]analysis.CSVFeedback{field(0)}, r.OwnerVersion, analysis.ErrConflict},
+		"another review": {[]analysis.CSVFeedback{grain}, r.OwnerVersion + 1, analysis.ErrConflict},
+	} {
+		raw, _ := json.Marshal(c.feedback)
+		exec(`update ouf_mcp.csv_row_revision set checkpoint=jsonb_set(checkpoint,'{Feedback}',$2::jsonb) where analysis_id=$1`, id, string(raw))
+		d, saved := read()
+		raw, _ = json.Marshal(map[string]any{"Stage": 8, "Review": map[string]any{"Version": c.version}})
+		if err = json.Unmarshal(raw, &d.RowClass.Pipeline); err != nil {
+			t.Fatal(err)
+		}
+		d.Items = []analysis.TableItem{{Ordinal: last, Disposition: saved[last].Disposition}}
+		if err = store.SaveCSVMeanings(ctx, scope, sum, d, []int{last}); !errors.Is(err, c.want) || c.want == nil && err != nil {
+			t.Fatal(name, err)
+		}
+	}
+	exec(`update ouf_mcp.csv_row_revision set checkpoint=jsonb_set(checkpoint,'{Feedback}','null') where analysis_id=$1`, id)
 	before, _ := read()
 	if before.CSVState != "CHANGES_REQUESTED" {
 		t.Fatal("fixture", before.CSVState)

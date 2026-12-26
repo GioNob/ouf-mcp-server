@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/authorization"
@@ -46,6 +47,9 @@ func (w BatchWorker) searchColumns(ctx context.Context, i orchestration.Identity
 func (p *CSVPipeline) prepareColumns(q columnRequest, items []TableReviewItem, revision int64) bool {
 	dirty := false
 	for n, item := range items {
+		if p.Plan != nil && !slices.Contains(p.Plan.Columns, n) {
+			continue // The other columns have already been searched.
+		}
 		v := item.Disposition
 		if !item.Search.PublishedSearch || v.Kind == "EXCLUDE" || v.Kind == "NATIVE_KEY" || v.Kind == "CODELIST" || v.ReasonCode == CSVMeaningChosen {
 			delete(p.Columns, n)
@@ -205,6 +209,9 @@ func (c Coordinator) refreshColumns(ctx context.Context, i orchestration.Identit
 		p.Journal.CatalogChanged = false
 		return false, nil
 	}
+	if p.Plan != nil && (d.CSVState != "" || d.Terms != nil) {
+		return false, errKeyCatalog
+	}
 	if !d.Start.CSVSuccessor(pin) {
 		return false, ErrEpochChanged
 	}
@@ -252,6 +259,9 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 		return w.AssessTableTarget(ctx, i, sum, d, col, opt, in)
 	}
 	checkpoint := func(changed []int) error {
+		if p.Plan != nil {
+			p.Plan.Revision = d.Revision + 1
+		}
 		if err := save.SaveCSVMeanings(ctx, IdentityScope(i), sum, d, changed); err != nil {
 			return err
 		}
@@ -268,6 +278,10 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 	if err = c.csvAuthority(callCtx, i, d.Start); err == nil && p.Journal.CatalogChanged {
 		var saved bool
 		saved, err = c.refreshColumns(callCtx, i, sum, d)
+		if errors.Is(err, errKeyCatalog) {
+			p.endKeySearch("Catalogo cambiato durante la ricerca")
+			return true, checkpoint(nil)
+		}
 		if saved {
 			return true, err
 		}
@@ -280,6 +294,7 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 	}
 	if err != nil {
 		p.columnFailures(time.Now().UTC(), []error{err})
+		p.leaveKeySearch()
 		return true, checkpoint(nil)
 	}
 	for remaining := csvAdvanceCalls; remaining > 0 && time.Now().Before(until); {
@@ -312,6 +327,9 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 			d.Items = nil
 			var changed []int
 			for n, item := range items {
+				if p.Plan != nil && !slices.Contains(p.Plan.Columns, n) {
+					continue
+				}
 				if s := p.Columns[n]; s != nil && (item.Disposition.ReasonCode == CSVLocalMiss || s.keyed(item)) {
 					v := s.disposition(item)
 					if len(s.Fits) == 0 {
@@ -324,6 +342,7 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 			return true, checkpoint(changed)
 		}
 		if p.columnFailures(time.Now().UTC(), errs) {
+			p.leaveKeySearch()
 			return true, checkpoint(nil)
 		}
 		p.Retry.Attempts = 0

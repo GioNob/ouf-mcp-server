@@ -134,7 +134,8 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 }
 
 // csvKeySearch answers a plan whose key is being searched once more. It is a
-// wait on the draft, not a refusal: the agent has nothing to correct.
+// wait on the draft, not a refusal: the agent has nothing to correct, and the
+// read that ends the search proposes the plan.
 func (s *workflowServer) csvKeySearch(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, id string) *mcp.CallToolResult {
 	store, ok := c.Store.(analysis.TableStore)
 	if !ok {
@@ -146,7 +147,8 @@ func (s *workflowServer) csvKeySearch(ctx context.Context, c analysis.Coordinato
 	}
 	next := s.engine(ctx).CSVMeaningDecision(d)
 	if next == nil {
-		next = s.tableNext(ctx, d)
+		// The search has just ended: the next read goes on with the plan.
+		next = s.engine(ctx).BatchPageNext(tableReadArgs(id), false)
 	}
 	return localBatchResult(nextstep.Object{"analysisId": id, "batchId": d.ReviewID, "revisionScope": "TABLE_DRAFT", "revision": d.Revision, "phase": d.Phase}, next)
 }

@@ -141,11 +141,29 @@ func TestCSVKeyRuleComesFirst(t *testing.T) {
 	}
 }
 
-func TestCSVTwoKeyQuestionsNeverOfferOneChangeForBoth(t *testing.T) {
-	r := analysis.CSVRevision{State: analysis.CSVRefused, Reasons: []string{"KEY_UNIQUENESS_OR_MINIMALITY"}, Reading: &analysis.CSVReading{}, KeyOffer: &analysis.CSVKeyOffer{Revision: 2}, KeyReturn: &orchestration.KeyReturn{Keys: []orchestration.KeyCount{{Key: "a", Better: "prima"}, {Key: "b", Better: "seconda"}}}}
-	_, n := rowKeyEngine().CSVNext("id", analysis.CSVPin{}, r, time.Now().Add(time.Hour))
-	if n["action"] != "BLOCKED" || n["alternatives"] != nil && n["alternatives"].([]Object)[0]["tool"] != nil {
-		t.Fatal(n)
+// The owner has no page for the keys of the groups: the person answers in chat,
+// and can also keep them as they are.
+func TestCSVGroupKeysAreAskedInChat(t *testing.T) {
+	long := strings.Repeat("colonna molto lunga ", 12)
+	for name, names := range map[string][]string{"short": {"a", "prima", "b", "seconda"}, "long": {long + "a", long + "b", long + "c", long + "d"}} {
+		for groups := 2; groups <= 8; groups++ {
+			r := analysis.CSVRevision{State: analysis.CSVRefused, CommandKey: "refused", Reasons: []string{"KEY_UNIQUENESS_OR_MINIMALITY"}, Reading: &analysis.CSVReading{Reason: "attuale"},
+				KeyOffer: &analysis.CSVKeyOffer{Revision: 2, Other: &analysis.CSVReading{Reason: "altre"}}, KeyReturn: &orchestration.KeyReturn{}}
+			for n := range groups {
+				r.KeyReturn.Keys = append(r.KeyReturn.Keys, orchestration.KeyCount{Key: names[n%2*2], Entered: 40, Rows: 90, Better: names[n%2*2+1], BetterRows: 60 + int64(n)})
+			}
+			_, next := rowKeyEngine().CSVNext("id", analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+			msg, _ := next["userMessage"].(string)
+			options, _ := next["alternatives"].([]Object)
+			if next["action"] != "BLOCKED" || len(options) != 3 || runes(msg) > 400 || strings.Contains(msg, "pagina protetta") ||
+				!strings.Contains(msg, "entrano 40 righe su 90") || !strings.Contains(msg, "ne entrerebbero 60") || !strings.Contains(msg, "ne entrerebbero 61") || !strings.Contains(msg, "Per ogni gruppo, quale colonna") {
+				t.Fatal(name, groups, next)
+			}
+			same, other := options[0]["arguments"].(Object), options[1]["arguments"].(Object)
+			if same["commandKey"] != r.KeyAnswer("id", 2) || same["csvPlan"].(analysis.CSVReading).Reason != "attuale" || other["csvPlan"].(analysis.CSVReading).Reason != "altre" || other["commandKey"] == same["commandKey"] || options[2]["arguments"].(Object)["view"] != "TABLE_DRAFT" {
+				t.Fatal(name, groups, options)
+			}
+		}
 	}
 }
 
@@ -157,7 +175,7 @@ func TestIdenticalRowsWaitForPage(t *testing.T) {
 	_, step := rowKeyEngine().CSVNext("id", analysis.CSVPin{PracticeRef: id}, r, time.Now().Add(time.Hour))
 	msg := step["userMessage"].(string)
 	opts := step["alternatives"].([]Object)
-	if !strings.Contains(msg, "4 righe") || !strings.Contains(msg, "2 gruppi") || !strings.HasSuffix(msg, url) || !strings.Contains(msg, "fatto") || len(opts) != 1 || opts[0]["tool"] != "source.analysis.read" || opts[0]["arguments"].(Object)["view"] != "ROW_MODEL" {
+	if !strings.Contains(msg, "4 righe") || !strings.Contains(msg, "2 gruppi") || !strings.HasSuffix(msg, url) || !strings.Contains(msg, "fatto") || len(opts) != 2 || opts[0]["tool"] != "source.analysis.read" || opts[0]["arguments"].(Object)["view"] != "ROW_MODEL" || opts[1]["arguments"].(Object)["view"] != "TABLE_DRAFT" {
 		t.Fatal(step)
 	}
 }
