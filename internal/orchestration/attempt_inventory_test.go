@@ -188,9 +188,12 @@ var reviewedConsumers = map[string]string{
 	// TestColumnMeaningPublicationChange and TestColumnMeaningLostAssessment.
 	// A partial round keeps the short wait, and rereading our own open
 	// admission is not a new failure. TestColumnMeaningBusyOwner.
-	"analysis.columnHandoff":              `TableWork TableWorkResult*3 tableBlocked`,
-	"analysis.CSVBinding.columnInputs":    `Observed*2`,
-	"analysis.CSVPipeline.assessColumns":  `TableDraft`,
+	"analysis.columnHandoff":             `TableWork TableWorkResult*3 tableBlocked`,
+	"analysis.CSVBinding.columnInputs":   `Observed*2`,
+	"analysis.CSVPipeline.assessColumns": `TableDraft`,
+	// Reads the pinned publication and passes the draft to startColumn and
+	// assess. Owner errors go back to columnFailures without retry decisions.
+	"analysis.CSVPipeline.batchRowStep":   `TableDraft`,
 	"analysis.BatchWorker.searchColumns":  `Action BatchWork DecideAttempt Observation SavedObservation TableDraft attemptFailure*2 call ownerDecision`,
 	"orchestration.Decision.CSVWait":      `Decision State`,
 	"analysis.CSVPipeline.columnFailures": `Action*3 Code*2 DecideAttempt Due*3 Result TableErrorCode retryBudget`,

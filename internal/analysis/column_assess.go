@@ -91,6 +91,7 @@ func (s *csvColumnSearch) record(item TableReviewItem, h columnHit, c TableCandi
 	s.addFit(c, h.Label, hops)
 	if len(s.Fits) > before {
 		s.Fits[before].Search = h.explain()
+		s.Fits[before].Generic = len(h.Path) == 1 && h.genericLeaf()
 		if s.keyed(item) {
 			s.Fits[before].Search.Words = keyIntent
 		}

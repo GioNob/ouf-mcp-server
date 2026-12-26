@@ -311,8 +311,8 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 		}
 		search, check := p.nextColumns(items, min(columnWidth, limits.MaxIntents))
 		row := -1
-		if len(search)+len(check) == 0 {
-			row = p.nextRowCheck(d, items)
+		if len(search)+len(check) == 0 && d.Start.CSV.ReviewMeanings() {
+			row = p.nextRowCheck(items)
 		}
 		var errs []error
 		switch {

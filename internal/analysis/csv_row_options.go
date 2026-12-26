@@ -22,12 +22,31 @@ func (s *csvColumnSearch) orderedFits() []csvCatalogFit {
 	}
 	at := min(len(linked), max(0, columnHits-len(direct)-len(generic)))
 	for i, f := range linked[:at] {
-		if slices.ContainsFunc(generic, func(g csvCatalogFit) bool { return g.Candidate.TermRef == f.Candidate.TermRef }) {
+		if len(f.Candidate.Path) > 2 || slices.ContainsFunc(generic, func(g csvCatalogFit) bool { return g.Candidate.TermRef == f.Candidate.TermRef }) {
 			at = i
 			break
 		}
 	}
 	return slices.Concat(direct, linked[:at], generic, linked[at:])
+}
+
+var genericRowWords = [...]string{"nome", "descrizione", "codice"}
+
+func genericRowLabel(label string) bool {
+	return slices.Contains(genericRowWords[:], meaningWords(label))
+}
+
+func (h columnHit) genericLeaf() bool {
+	return slices.Contains(h.Reasons, "GENERIC_NAME") || slices.Contains(h.Reasons, "GENERIC_IDENTIFIER") || genericRowLabel(h.leafLabel())
+}
+
+// Batch labels can describe the entire path. Only the last component
+// describes the property when Semantic verifies it on the row itself.
+func (h columnHit) leafLabel() string {
+	if i := strings.LastIndex(h.Label, "→"); i >= 0 {
+		return strings.TrimSpace(h.Label[i+len("→"):])
+	}
+	return h.Label
 }
 
 func (s *csvColumnSearch) hasSpecificRow() bool {
@@ -36,7 +55,7 @@ func (s *csvColumnSearch) hasSpecificRow() bool {
 
 // Ask Semantic about the row itself. Domain filtering includes inherited
 // properties. A lexical hit alone is never evidence of compatibility.
-func (p *CSVPipeline) rowProbe(d TableDraft, item TableReviewItem, search func(csvObject) ([]csvCatalogTerm, error)) error {
+func (p *CSVPipeline) rowProbe(b *CSVBinding, item TableReviewItem, search func(csvObject) ([]csvCatalogTerm, error)) error {
 	j, s := &p.Journal, p.Columns[item.Ordinal]
 	f := j.Frontier
 	if j.CatalogChecks >= csvCatalogCheckLimit {
@@ -44,12 +63,14 @@ func (p *CSVPipeline) rowProbe(d TableDraft, item TableReviewItem, search func(c
 		return nil
 	}
 	generic := f.RowProbe > 0
-	words := [...]string{s.Intent, "nome", "descrizione", "codice"}
-	if f.RowProbe >= len(words) || s.hasSpecificRow() || generic && !strings.EqualFold(d.Start.CSV.snapshot().Projection.Columns[item.Name].Type, "STRING") {
+	if f.RowProbe > len(genericRowWords) || s.hasSpecificRow() || generic && !strings.EqualFold(b.snapshot().Projection.Columns[item.Name].Type, "STRING") {
 		s.RowChecked = true
 		return nil
 	}
-	q := words[f.RowProbe]
+	q := s.Intent
+	if generic {
+		q = genericRowWords[f.RowProbe-1]
+	}
 	terms, err := j.readCatalog(csvCatalogProbe{Query: q, Domain: p.Root, Type: "PROPERTY"}, search)
 	if err != nil {
 		return err
@@ -64,7 +85,7 @@ func (p *CSVPipeline) rowProbe(d TableDraft, item TableReviewItem, search func(c
 		}
 		j.rememberCatalogTerm(t)
 		before := len(f.Options)
-		j.queueOption(csvCatalogOption{Property: t.option(), Generic: generic})
+		j.queueOption(csvCatalogOption{Property: t.option(), Generic: generic || genericRowLabel(t.Label["it"])})
 		// One new assessment per generic query, even on a full page.
 		if generic && len(f.Options) > before {
 			break
@@ -73,8 +94,8 @@ func (p *CSVPipeline) rowProbe(d TableDraft, item TableReviewItem, search func(c
 	return nil
 }
 
-func (p *CSVPipeline) nextRowCheck(d TableDraft, items []TableReviewItem) int {
-	if !d.Start.CSV.ReviewMeanings() || p.Plan != nil {
+func (p *CSVPipeline) nextRowCheck(items []TableReviewItem) int {
+	if p.Plan != nil {
 		return -1
 	}
 	for n, item := range items {
@@ -101,8 +122,8 @@ func (p *CSVPipeline) batchRowStep(d TableDraft, item TableReviewItem, search fu
 				continue
 			}
 			pub := PublishedMatch{SemanticID: h.SemanticID, SemanticVersion: h.Version, RevisionID: h.Revision, PublicationSetID: d.Start.CSV.Pin.Catalog.PublicationSetID}
-			j.CatalogLabels[h.SemanticID] = h.Label
-			j.addCatalogOption(nil, TableWorkOption{TermRef: h.SemanticID, Publication: &pub}, 0)
+			j.CatalogLabels[h.SemanticID] = h.leafLabel()
+			j.queueOption(csvCatalogOption{Property: TableWorkOption{TermRef: h.SemanticID, Publication: &pub}, Generic: h.genericLeaf()})
 		}
 	}
 	f := s.Frontier
@@ -124,7 +145,7 @@ func (p *CSVPipeline) batchRowStep(d TableDraft, item TableReviewItem, search fu
 	if f.Checked < len(f.Options) {
 		err = p.assess(item, assess, d)
 	} else {
-		err = p.rowProbe(d, item, search)
+		err = p.rowProbe(d.Start.CSV, item, search)
 	}
 	if j.CatalogReads != reads || j.CatalogChecks != checks {
 		j.worked(f, time.Since(start))

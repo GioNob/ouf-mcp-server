@@ -287,7 +287,8 @@ func (p *CSVPipeline) project(item TableReviewItem, current csvCatalogPath, page
 				f.Truncated = true
 				return false
 			}
-			j.queueOption(csvCatalogOption{Path: path, Property: t.option(), Rank: p.pathRank(f, path), ObjectProperty: t.relation()})
+			generic := len(path) == 0 && !t.relation() && genericRowLabel(t.Label["it"])
+			j.queueOption(csvCatalogOption{Path: path, Property: t.option(), Rank: p.pathRank(f, path), ObjectProperty: t.relation(), Generic: generic})
 			return true
 		})
 	}

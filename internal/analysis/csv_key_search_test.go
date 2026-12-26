@@ -32,6 +32,11 @@ type keyRun struct {
 
 func newKeyRun(t *testing.T, count int, paths map[string][][]string) *keyRun {
 	t.Helper()
+	return newColumnRun(t, count, paths, nil)
+}
+
+func newColumnRun(t *testing.T, count int, paths map[string][][]string, generic map[string]string) *keyRun {
+	t.Helper()
 	c, store, i, ctx, b := columnRun(t, count)
 	store.draft.Start.CSV.MeaningReview = true
 	store.draft.Start.CSV.Pin.AccessPolicyRef = testPolicy
@@ -52,6 +57,9 @@ func newKeyRun(t *testing.T, count int, paths map[string][][]string) *keyRun {
 		}
 	}
 	root := store.draft.RowClass.ClassRef
+	for _, id := range generic {
+		pub(id)
+	}
 	class := PublishedMatch{SemanticID: root, RevisionID: uuid.NewString(), SemanticVersion: "1", PublicationSetID: set}
 	active[root] = class
 	store.draft.RowClass.Candidates = []TableClassCandidate{{ClassRef: root, Publication: &class, Published: publicationJSON(class), Definition: json.RawMessage(`{"text":"Oggetto della riga"}`)}}
@@ -64,6 +72,11 @@ func newKeyRun(t *testing.T, count int, paths map[string][][]string) *keyRun {
 			return liveResponse(pin), nil
 		}
 		if req.CapabilityID == "ouf.semantic.search" {
+			args := previewObject(req.Arguments)
+			q, _ := args["q"].(string)
+			if id := generic[q]; id != "" && args["domain"] == root {
+				return liveResponse([]csvCatalogTerm{testCSVTermDetail(active[id], "PROPERTY", q)}), nil
+			}
 			return liveResponse([]csvCatalogTerm{}), nil
 		}
 		if req.CapabilityID != "ouf.semantic.search.batch" {
@@ -74,13 +87,16 @@ func newKeyRun(t *testing.T, count int, paths map[string][][]string) *keyRun {
 			path := in.Target.Path
 			last := path[len(path)-1]
 			a := liveAssessment(root, last, active)
-			if len(path) == 2 {
-				h := liveAssessment("urn:test:Place", path[0], active)
+			for k, link := range path[:len(path)-1] {
+				h := liveAssessment("urn:test:Place"+string(rune('A'+k)), link, active)
 				h.Terms[1].Role, h.Terms[0].Role = "LINK", "RANGE_CLASS"
-				a.Terms = []CSVTerm{a.Terms[0], h.Terms[1], h.Terms[0], a.Terms[1]}
+				a.Terms = slices.Insert(a.Terms, len(a.Terms)-1, h.Terms[1], h.Terms[0])
 			}
 			// A linked hit alone does not establish a direct domain.
 			known := false
+			for _, id := range generic {
+				known = known || len(path) == 1 && last == id
+			}
 			for _, paths := range r.paths {
 				known = known || slices.ContainsFunc(paths, func(p []string) bool { return slices.Equal(p, path) })
 			}
@@ -100,7 +116,19 @@ func newKeyRun(t *testing.T, count int, paths map[string][][]string) *keyRun {
 			for k, path := range r.paths[in.Title] {
 				p := pub(path[len(path)-1])
 				rows[n].State = "PROPOSALS"
-				rows[n].Hits = append(rows[n].Hits, columnHit{SemanticID: p.SemanticID, Revision: p.RevisionID, Version: "1", Path: path, Score: 100 - k, Label: "Proposta", Reasons: []string{"PROPERTY_LABEL", "TYPE_COMPATIBLE"}, Reader: textReader})
+				label, reasons := "Proposta", []string{"PROPERTY_LABEL", "TYPE_COMPATIBLE"}
+				if generic != nil {
+					switch p.SemanticID {
+					case generic["nome"]:
+						label, reasons = "nome", []string{"CLASS_LABEL", "GENERIC_NAME"}
+					case "urn:atlas:identifier":
+						label, reasons = "identificativo generico", []string{"CLASS_LABEL", "GENERIC_IDENTIFIER"}
+					}
+					if len(path) > 1 {
+						label = "calcolo → sorgente → fornitore → " + label
+					}
+				}
+				rows[n].Hits = append(rows[n].Hits, columnHit{SemanticID: p.SemanticID, Revision: p.RevisionID, Version: "1", Path: path, Score: 100 - k, Label: label, Reasons: reasons, Reader: textReader})
 			}
 		}
 		if r.fault != nil {

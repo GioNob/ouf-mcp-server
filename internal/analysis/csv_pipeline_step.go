@@ -396,7 +396,7 @@ func (p *CSVPipeline) step(ctx context.Context, w BatchWorker, i orchestration.I
 			err = p.local(item, search, items...)
 			f.Queue = nil
 		case stage == 5 && s.Level == 0 && f.Checked == len(f.Options) && d.Start.CSV.ReviewMeanings() && !s.RowChecked:
-			err = p.rowProbe(d, item, search)
+			err = p.rowProbe(d.Start.CSV, item, search)
 		case f.Checked < len(f.Options):
 			if f.Checked == 0 {
 				j.orderCatalogOptions()

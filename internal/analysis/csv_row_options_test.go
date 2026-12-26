@@ -189,3 +189,100 @@ func TestRowOptionBudget(t *testing.T) {
 		t.Fatal("exhausted read budget was not preserved")
 	}
 }
+
+func TestRowCheckLimitKeepsLinkedOfferIncomplete(t *testing.T) {
+	d, items, reading := reviewFixture(t)
+	p := d.RowClass.Pipeline
+	s := p.Columns[1]
+	s.Fits = s.Fits[1:]
+	s.Batch = &columnProgress{Result: &columnResult{}}
+	p.Journal.CatalogChecks = csvCatalogCheckLimit
+	if err := p.batchRowStep(d, items[1], nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	d.RowClass.Pipeline = restartPipeline(t, p)
+	items[1].Disposition = s.disposition(items[1])
+	rev, err := BuildCSV(d, items, reading, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if col := rev.MeaningOffers.Columns[1]; col.Complete || len(col.Options) != 1 || len(col.Options[0].Nodes) == 0 {
+		t.Fatal("card lost the linked offer or hid the exhausted check budget")
+	}
+}
+
+// The first card crosses the per-advance call limit. The same two linked
+// hits must leave room for both verified row properties before and after it.
+func TestFirstCardLinkedText(t *testing.T) {
+	const name, description = "urn:atlas:name", "urn:atlas:description"
+	links := [][]string{
+		{"urn:test:calculation", "urn:test:source", "urn:test:provider", name},
+		{"urn:test:calculation", "urn:test:source", "urn:test:provider", "urn:atlas:identifier"},
+	}
+	r := newColumnRun(t, 7, map[string][][]string{"c3": links, "c4": links[1:], "c5": {{name}}, "c6": links},
+		map[string]string{"nome": name, "descrizione": description})
+	cols, err := r.offers(r.reading())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if col := cols[5]; len(col.Options) != 2 || col.Options[1].Label != "Proposta generica · descrizione" {
+		t.Errorf("generic batch hit stopped row search: %v", r.items[5].Disposition.MeaningOptions)
+	}
+	for _, n := range []int{3, 4, 6} {
+		col := cols[n]
+		if len(col.Options) != 2+len(r.paths[r.items[n].Name]) || len(col.Options[0].Nodes) != 0 || len(col.Options[1].Nodes) != 0 ||
+			col.Options[0].Label != "Proposta generica · nome" || col.Options[1].Label != "Proposta generica · descrizione" {
+			t.Errorf("column %d: %v", n, r.items[n].Disposition.MeaningOptions)
+		}
+	}
+}
+
+func TestCorrectionGenericSeed(t *testing.T) {
+	d, items, _ := csvFixture(t)
+	d.Start.CSV.MeaningReview = true
+	p := newPipeline(d, time.Now())
+	item := items[0]
+	p.Review = &meaningReopen{Rejected: map[int][]string{0: nil}}
+	s := &csvColumnSearch{Stage: 5, Intent: "osservazioni"}
+	p.Columns[0] = s
+	p.startColumn(d, item)
+	search := func(args csvObject) ([]csvCatalogTerm, error) {
+		q, _ := args["q"].(string)
+		if q == "osservazioni" {
+			q = "nome"
+		}
+		if q != "nome" && q != "descrizione" {
+			return nil, nil
+		}
+		term := testCSVTermDetail(PublishedMatch{SemanticID: "urn:test:" + q}, "PROPERTY", q)
+		term.Definition.DomainRefs = []string{owlThing}
+		return []csvCatalogTerm{term}, nil
+	}
+	for range 2 {
+		if err := p.local(item, search); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := p.Journal.Frontier
+	for range 12 {
+		if s.RowChecked {
+			break
+		}
+		var err error
+		if f.Checked < len(f.Options) {
+			err = p.assess(item, func(o TableWorkOption, in TableAssessInput) (TableCandidate, error) {
+				c := pipelineName(p.Root, "", o.TermRef)
+				c.TermRef, c.Path = o.TermRef, in.Target.Path
+				return c, nil
+			}, d)
+		} else {
+			err = p.rowProbe(d.Start.CSV, item, search)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !s.RowChecked || len(s.Fits) != 2 || !s.Fits[0].Generic || !s.Fits[1].Generic {
+		t.Fatal(s.disposition(item).MeaningOptions)
+	}
+}
