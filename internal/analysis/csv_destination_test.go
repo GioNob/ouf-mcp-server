@@ -12,7 +12,7 @@ import (
 func TestCSVVersionSelection(t *testing.T) {
 	a := CSVDestination{Mode: "REPLACE", SourceID: "csv-" + uuid.NewString(), BasePracticeRef: uuid.NewString(), BasePublicationRef: "bundle-a"}
 	b := CSVDestination{Mode: "REPLACE", SourceID: "csv-" + uuid.NewString(), BasePracticeRef: uuid.NewString(), BasePublicationRef: "bundle-b"}
-	for _, list := range [][]CSVList{{{Name: "Primo", Destination: a}}, {{Name: "Primo", Destination: a}, {Name: "Secondo", Destination: b}}} {
+	for _, list := range [][]CSVList{{seenList("Primo", a)}, {seenList("Primo", a), seenList("Secondo", b)}} {
 		raw, _ := json.Marshal(list)
 		options, err := readCSVLists(raw)
 		if err != nil {

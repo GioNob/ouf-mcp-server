@@ -66,6 +66,19 @@ func TestCSVVersionPostgresSelectionFence(t *testing.T) {
 		t.Fatal("changed selection")
 	}
 
+	earlier := func(sc analysis.Scope, p analysis.Profile) []analysis.CSVSelection {
+		out, e := store.EarlierCSVSelections(ctx, sc, p)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return out
+	}
+	stranger, elsewhere := scope, profile
+	stranger.Principal, elsewhere.AssetID = "another", uuid.NewString()
+	if got := earlier(scope, profile); len(got) != 1 || got[0].Selected == nil || *got[0].Selected != d || len(earlier(stranger, profile)) != 0 || len(earlier(scope, elsewhere)) != 0 {
+		t.Fatal("earlier choices", got)
+	}
+
 	// The same file opened again keeps its own name, proof and pages. The
 	// opening before it stays as it was.
 	again := start
@@ -102,6 +115,16 @@ func TestCSVVersionPostgresSelectionFence(t *testing.T) {
 	}
 	if err = store.SaveBatchPreviewPage(ctx, scope, again.ID, sum, analysis.Digest("other"), profile, 0, columns); !errors.Is(err, analysis.ErrProfile) {
 		t.Fatal("another version", err)
+	}
+	if got := earlier(scope, profile); len(got) != 2 {
+		t.Fatal("a reopened file has two openings", len(got))
+	}
+	// A finished opening keeps only its destination.
+	if _, err = store.Pool().Exec(ctx, `update ouf_mcp.profile_analysis set profile=(profile-'csvSelection')||jsonb_build_object('csv',jsonb_build_object('destination',$2::jsonb)) where analysis_id=$1`, again.ID, `{"mode":"REPLACE","sourceId":"`+d.SourceID+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	if got := earlier(scope, profile); len(got) != 2 || got[0].Selected == nil || got[1].Selected == nil || got[0].Selected.SourceID != d.SourceID || got[1].Selected.SourceID != d.SourceID {
+		t.Fatal("finished opening", got)
 	}
 	if old := read(); old.ID != start.ID || old.Reopened != 0 || old.Selection.Selected == nil {
 		t.Fatal("the first opening has changed")

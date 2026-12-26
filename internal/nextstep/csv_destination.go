@@ -19,7 +19,10 @@ func CSVQuestion(plan Object, q analysis.CSVQuestion) Object {
 		}
 	}
 	if q.SameName {
-		msg += " Alcuni elenchi hanno lo stesso nome e il numero serve solo a distinguerli qui: se non sai quale scegliere, aprili prima nella pagina protetta."
+		msg += " Alcuni elenchi hanno lo stesso nome: guarda le righe e la data di aggiornamento."
+	}
+	if q.Numbered {
+		msg += " Il numero tra parentesi serve solo a distinguere qui quelli uguali anche in questo: se non sai quale scegliere, aprili prima nella pagina protetta."
 	}
 	var choices []Object
 	for _, o := range q.Options {
@@ -29,6 +32,13 @@ func CSVQuestion(plan Object, q analysis.CSVQuestion) Object {
 		label := "Crea un elenco distinto"
 		if o.Name != "" {
 			label = "Aggiorna «" + o.Name + "»"
+			if o.SameName {
+				rows := "nessuna riga"
+				if o.Rows > 0 {
+					rows = countedRows(o.Rows, "riga", "righe")
+				}
+				label += ", " + rows + ", aggiornato il " + display(o.Since, "02/01/2006 alle 15:04")
+			}
 		}
 		if o.More {
 			label = "Mostra altri elenchi"
@@ -45,8 +55,13 @@ func (e Engine) CSVRestart(plan Object, r analysis.CSVVersionRefusal) Object {
 	delete(args, "csvChoice")
 	delete(args, "destination")
 	args["commandKey"] = r.Restart
-	if r.Code == "BUDGET_EXHAUSTED" {
-		return draftDecision(r.Code, "Il servizio non ha risposto in tempo. Il file è salvo: puoi riprovare quando vuoi, senza caricarlo di nuovo.",
+	if r.Code != analysis.CSVOpeningOver && r.Code != analysis.CSVOpeningResumed {
+		// The person learns why it stopped, and decides whether to try again.
+		msg := "Il servizio non ha risposto in tempo. Il file è salvo: puoi riprovare quando vuoi, senza caricarlo di nuovo."
+		if r.Code != "BUDGET_EXHAUSTED" {
+			msg = csvVersionReason(r.Code)
+		}
+		return draftDecision(r.Code, msg,
 			[]Object{{"action": "WAIT_FOR_HUMAN", "tool": "source.analysis.plan", "arguments": args, "reasonCode": r.Code, "userMessage": "Riprova con lo stesso file"}})
 	}
 	next := e.ownerCall(r.Code, "source.analysis.plan", args, nil)
@@ -60,6 +75,10 @@ func (e Engine) CSVRestart(plan Object, r analysis.CSVVersionRefusal) Object {
 }
 
 func CSVVersionBlock(code string) Object {
+	return ManualBlock(code, csvVersionReason(code), "OPERATOR")
+}
+
+func csvVersionReason(code string) string {
 	msg := "Non posso procedere con questo elenco. Controlla il caricamento nella pagina protetta prima di riprovare."
 	switch code {
 	case "CSV_KEY_CHANGE", "CSV_LOCAL_KEY_INVALID", "CSV_LOCAL_KEY_USAGE", "CSV_LOCAL_KEY_MATERIALIZED":
@@ -81,7 +100,7 @@ func CSVVersionBlock(code string) Object {
 	case "UDP_LOT_TOO_LARGE":
 		msg = "Il file supera il limite consentito. Verifica la dimensione con chi gestisce il servizio prima di riprovare."
 	}
-	return ManualBlock(code, msg, "OPERATOR")
+	return msg
 }
 
 func CSVCurrent() Object {

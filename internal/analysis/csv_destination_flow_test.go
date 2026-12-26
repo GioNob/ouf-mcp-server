@@ -28,6 +28,9 @@ func (s *selectionStore) SaveCSVSelection(_ context.Context, _ Scope, b BatchSta
 	s.saved.Selection = &copy
 	return nil
 }
+func (s *selectionStore) EarlierCSVSelections(context.Context, Scope, Profile) ([]CSVSelection, error) {
+	return nil, nil
+}
 func versionFixture(t *testing.T, profile string) (*opening425, *selectionStore, func(string) error) {
 	t.Setenv(manifest.CSVVersionSetting, "true")
 	o := newOpening425(t, profile)
@@ -80,7 +83,7 @@ func TestCSVVersionGatewayRestart(t *testing.T) {
 				if reads == 1 {
 					return orchestration.GatewayResponse{Status: 503, RetryAfter: "90"}, nil
 				}
-				return orchestration.GatewayResponse{Status: 200, Body: wire255([]CSVList{{Name: "Primo", Destination: d}})}, nil
+				return orchestration.GatewayResponse{Status: 200, Body: wire255([]CSVList{seenList("Primo", d)})}, nil
 			case r.CapabilityID == csvOpen:
 				opens++
 				args := previewObject(r.Arguments)
@@ -153,7 +156,7 @@ func TestCSVVersionSuccessfulOpening(t *testing.T) {
 						calls++
 						lists := []CSVList{}
 						if mode == "REPLACE" {
-							lists = append(lists, CSVList{Name: "Primo", Destination: previous})
+							lists = append(lists, seenList("Primo", previous))
 						}
 						return orchestration.GatewayResponse{Status: 200, Body: wire255(lists)}, nil
 					}

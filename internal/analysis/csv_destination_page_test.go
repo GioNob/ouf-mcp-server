@@ -13,7 +13,7 @@ import (
 
 func TestCSVVersionPageSelector(t *testing.T) {
 	list := func(name string) CSVList {
-		return CSVList{Name: name, Destination: CSVDestination{"REPLACE", "csv-" + uuid.NewString(), uuid.NewString(), "bundle"}}
+		return seenList(name, CSVDestination{"REPLACE", "csv-" + uuid.NewString(), uuid.NewString(), "bundle"})
 	}
 	a, b, c := list("Primo"), list("Secondo"), list("Terzo")
 	s := CSVSelection{Hint: &c.Destination}

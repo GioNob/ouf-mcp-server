@@ -32,8 +32,12 @@ func (d CSVDestination) valid() bool {
 type CSVList struct {
 	Name        string         `json:"name"`
 	Destination CSVDestination `json:"destination"`
-	// Another list reads the same. The wire never carries this field.
+	// When this publication became visible, UTC to the second, and its rows.
+	VisibleSince string `json:"visibleSince"`
+	VisibleRows  int64  `json:"visibleRows"`
+	// Another list has this name. The wire never carries these fields.
 	SameName bool `json:"sameName,omitempty"`
+	Numbered bool `json:"numbered,omitempty"`
 }
 
 // Only the display name may reach a question, never a selector.
@@ -63,25 +67,41 @@ func listName(item CSVList) string {
 	return name
 }
 
-// distinctNames numbers the lists that read the same, so that no two choices
-// share a label. The number says nothing else: the question tells it.
+func (l CSVList) since() time.Time {
+	at, err := time.Parse(time.RFC3339, l.VisibleSince)
+	if err != nil || at.UTC().Format("2006-01-02T15:04:05Z") != l.VisibleSince {
+		return time.Time{}
+	}
+	return at.UTC()
+}
+
+// distinctNames marks the lists that have the same name: the question adds
+// their rows and time, to the minute. Only what still reads the same gets a
+// number, so that no two choices share a label.
 func distinctNames(lists []CSVList) {
+	type label struct {
+		name   string
+		rows   int64
+		minute time.Time
+	}
+	read := func(l CSVList) label { return label{l.Name, l.VisibleRows, l.since().Truncate(time.Minute)} }
 	count, used := map[string]int{}, map[string]bool{}
 	for _, item := range lists {
 		count[item.Name]++
 		used[item.Name] = true
 	}
-	next := map[string]int{}
+	same := map[label]int{}
 	for n := range lists {
-		name := lists[n].Name
-		if count[name] < 2 {
+		item := &lists[n]
+		if count[item.Name] < 2 {
 			continue
 		}
-		lists[n].SameName = true
-		for next[name]++; next[name] > 1; next[name]++ {
-			label := name + " (" + strconv.Itoa(next[name]) + ")"
-			if !used[label] {
-				lists[n].Name, used[label] = label, true
+		item.SameName = true
+		k := read(*item)
+		for same[k]++; same[k] > 1; same[k]++ {
+			numbered := k.name + " (" + strconv.Itoa(same[k]) + ")"
+			if !used[numbered] {
+				item.Name, item.Numbered, used[numbered] = numbered, true, true
 				break
 			}
 		}
@@ -97,8 +117,8 @@ func readCSVLists(raw []byte) ([]CSVList, error) {
 	seen := map[string]bool{}
 	for _, entry := range entries {
 		var item CSVList
-		fields, ok := closedFields(entry, "name", "destination")
-		if !ok || json.Unmarshal(entry, &item) != nil || !item.Destination.valid() || item.Destination.Mode != "REPLACE" || seen[item.Destination.SourceID] {
+		fields, ok := closedFields(entry, "name", "destination", "visibleSince", "visibleRows")
+		if !ok || json.Unmarshal(entry, &item) != nil || item.since().IsZero() || item.VisibleRows < 0 || item.VisibleRows >= 1<<53 || !item.Destination.valid() || item.Destination.Mode != "REPLACE" || seen[item.Destination.SourceID] {
 			return nil, ErrProfile
 		}
 		if _, ok = closedFields(fields["destination"], "mode", "sourceId", "basePracticeRef", "basePublicationRef"); !ok {
@@ -119,6 +139,7 @@ type CSVSelection struct {
 	Revision      int64
 	Typed         bool
 	Changed       bool
+	Asked         bool            `json:",omitempty"` // An earlier opening of this file left a choice to the person.
 	Hint          *CSVDestination `json:",omitempty"`
 	Lists         []CSVList       `json:",omitempty"`
 	Selected      *CSVDestination `json:",omitempty"`
@@ -130,10 +151,15 @@ type CSVSelection struct {
 type CSVOption struct {
 	Name, Token string
 	More        bool
+	// SameName asks for rows and time next to a name that is not enough.
+	SameName bool
+	Rows     int64
+	Since    time.Time
 }
 type CSVQuestion struct {
 	State    string
-	SameName bool // An offered list reads like another one.
+	SameName bool // An offered list has the name of another one.
+	Numbered bool // Rows and time are the same too.
 	Options  []CSVOption
 }
 
@@ -162,9 +188,18 @@ func (s *CSVSelection) offer(lists []CSVList) {
 		}
 		s.Hint = nil
 	}
+	if len(lists) == 0 && s.Asked {
+		s.Changed = true // The list of that choice is gone.
+	}
 	if len(lists) == 0 && !s.Changed {
 		s.selectList(CSVDestination{Mode: "NEW"}, "")
 	}
+}
+
+// asked reports that the person was offered a list, or chose one. From then on
+// only the person may turn an update into a new list.
+func (s CSVSelection) asked() bool {
+	return s.Asked || s.Changed || s.Hint != nil || len(s.Lists) > 0 || s.Answer != "" || s.Selected != nil && s.Selected.Mode == "REPLACE"
 }
 func (s *CSVSelection) selectList(d CSVDestination, answer string) {
 	s.State, s.Selected, s.Answer, s.Lists = "DESTINATION_SELECTED", &d, answer, nil
@@ -208,8 +243,8 @@ func (s CSVSelection) question(id, cursor string) *CSVQuestion {
 	}
 	end := min(first+2, len(s.Lists))
 	for _, item := range s.Lists[first:end] {
-		q.SameName = q.SameName || item.SameName
-		q.Options = append(q.Options, CSVOption{Name: item.Name, Token: s.token(id, item.Destination)})
+		q.SameName, q.Numbered = q.SameName || item.SameName, q.Numbered || item.Numbered
+		q.Options = append(q.Options, CSVOption{Name: item.Name, Token: s.token(id, item.Destination), SameName: item.SameName, Rows: item.VisibleRows, Since: item.since()})
 	}
 	q.Options = append(q.Options, CSVOption{Token: s.token(id, CSVDestination{Mode: "NEW"})})
 	if len(s.Lists) > 2 {

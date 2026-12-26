@@ -100,6 +100,9 @@ func (c Coordinator) openCSVCommand(ctx context.Context, in orchestration.Invoca
 		in.CSVCreateAttempt = n
 		in.CSVCreateBackoff = admissions.prepare(&in, n)
 		result, err := c.Service.Call(ctx, in)
+		if in.LookupOnly && errors.Is(err, orchestration.ErrAttemptNotFound) {
+			return result, err // Nothing more was sent.
+		}
 		obs := result.Observation
 		if n == 1 && !obs.At.IsZero() {
 			deadline = obs.At.Add(batchBudget)
@@ -198,7 +201,7 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 		CSVProposalAttempt:        attempt, Resource: resource, Identity: i, CapabilityID: id, Owner: "onboarding", OperationClass: class, RowOperation: op, ServerCheck: op == orchestration.RowPin || op == orchestration.RowRead, GatewayBindingRef: binding, ManifestChecksum: checksum,
 		Arguments: raw, IdempotencyKey: key, CorrelationID: correlation, Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: timeout,
 		Maximum:       orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: maxBytes},
-		CheckDecision: steadyDecision(epoch),
+		CheckDecision: steadyDecision(epoch), LookupOnly: id == csvOpen && c.savedOpening,
 	}
 	var result orchestration.Result
 	if id == csvOpen {
@@ -302,12 +305,13 @@ func (c Coordinator) csvPin(ctx context.Context, i orchestration.Identity, p Pro
 	return pin, nil
 }
 
-// openCSV asks for typed columns under the given contract, or for none.
-func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, batch string, p Profile, epoch, sum, contract string, selected ...CSVDestination) (*CSVBinding, error) {
+// openingCommand is the whole create command. The same opening always builds
+// the same one, so its answer can be looked up in the ledger.
+func openingCommand(tenant, batch string, p Profile, contract string, selected ...CSVDestination) (csvObject, *CSVBinding, error) {
 	if len(selected) > 1 || len(selected) == 1 && (!manifest.CSVVersionEnabled() || !selected[0].valid()) {
-		return nil, ErrProfile
+		return nil, nil, ErrProfile
 	}
-	args := csvCreate(p, i.TenantID, selected...)
+	args := csvCreate(p, tenant, selected...)
 	b := &CSVBinding{MeaningReview: MeaningReviewEnabled()}
 	if len(selected) == 1 {
 		b.Destination = &selected[0]
@@ -317,7 +321,7 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, batc
 	}
 	if contract != "" {
 		if !negotiateReaders() || csvReaders[contract] == nil {
-			return nil, ErrProfile
+			return nil, nil, ErrProfile
 		}
 		// The owner must answer in the version it was asked for.
 		b.Pin.TypedColumns = &readerPin{Contract: contract}
@@ -329,13 +333,30 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, batc
 		args["batchId"], args["analysisId"], args["expectedRevision"] = batch, b.ModelID, *b.ReaderRevision
 		args["commandKey"] = csvCommandKey([]any{csvOpen, contract, args["commandKey"], batch, b.ModelID, *b.ReaderRevision})
 	}
+	return args, b, nil
+}
+
+// openingOutcome tells the final answers that leave no practice to go on with.
+func openingOutcome(result orchestration.Result, err error, d CSVDestination) error {
+	if refusal := versionRefusal(result); refusal != nil {
+		return refusal
+	}
+	if (err == nil || result.Replay) && currentCSV(result, d) {
+		return ErrCSVCurrent
+	}
+	return nil
+}
+
+// openCSV asks for typed columns under the given contract, or for none.
+func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, batch string, p Profile, epoch, sum, contract string, selected ...CSVDestination) (*CSVBinding, error) {
+	args, b, err := openingCommand(i.TenantID, batch, p, contract, selected...)
+	if err != nil {
+		return nil, err
+	}
 	result, err := c.csvCall(ctx, i, sum, epoch, csvOpen, 0, args)
 	if b.Destination != nil {
-		if refusal := versionRefusal(result); refusal != nil {
-			return nil, refusal
-		}
-		if (err == nil || result.Replay) && currentCSV(result, *b.Destination) {
-			return nil, ErrCSVCurrent
+		if final := openingOutcome(result, err, *b.Destination); final != nil {
+			return nil, final
 		}
 	}
 	if err != nil {

@@ -266,11 +266,11 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 		}
 		if start.ReaderOpening {
 			if start.openingOver(time.Now()) {
-				return c.reopening(ctx, store, scope, checksum, start)
+				return c.reopening(ctx, i, store, scope, checksum, start)
 			}
 			out, err := c.finishReaderStart(ctx, i, start, checksum, key, intent, proof, discovery, sendDescription)
 			if err != nil && !errors.Is(err, ErrCSVCurrent) && !errors.As(err, new(*CSVVersionRefusal)) && out.openingOver(time.Now()) {
-				return c.reopening(ctx, store, scope, checksum, out) // It ended during the call.
+				return c.reopening(ctx, i, store, scope, checksum, out) // It ended during the call.
 			}
 			return out, err
 		}
@@ -355,7 +355,15 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 				if c.CSVChoice != "" {
 					return BatchStart{}, ErrConflict
 				}
-				start.Selection = &CSVSelection{State: "LOOKUP", Hint: c.CSVPage, Typed: negotiateReaders()}
+				selections, ok := c.Store.(csvSelectionStore)
+				if !ok {
+					return BatchStart{}, ErrUnavailable
+				}
+				earlier, e := selections.EarlierCSVSelections(ctx, scope, pin)
+				if e != nil {
+					return BatchStart{}, e
+				}
+				start.Selection = &CSVSelection{State: "LOOKUP", Hint: c.CSVPage, Typed: negotiateReaders(), Asked: slices.ContainsFunc(earlier, CSVSelection.asked)}
 				if !start.Selection.Typed {
 					start.ReaderContract = ""
 				}

@@ -13,7 +13,45 @@ import (
 )
 
 func listed(name string) CSVList {
-	return CSVList{Name: name, Destination: CSVDestination{"REPLACE", "csv-" + uuid.NewString(), uuid.NewString(), "bundle"}}
+	return seenList(name, CSVDestination{"REPLACE", "csv-" + uuid.NewString(), uuid.NewString(), "bundle"})
+}
+
+func seenList(name string, d CSVDestination) CSVList {
+	return CSVList{Name: name, Destination: d, VisibleSince: "2026-12-26T17:03:09Z", VisibleRows: 60}
+}
+
+// Lists with one name are told apart by rows and time. Only what still reads
+// the same to the minute gets a number.
+func TestCSVVersionSameNameDetails(t *testing.T) {
+	a, b, c, d := listed("Aree"), listed("Aree"), listed("Aree"), listed("Altro")
+	b.VisibleRows = 0
+	c.VisibleSince = "2026-12-26T17:03:59Z"
+	lists, err := readCSVLists(wire255([]CSVList{a, b, c, d}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lists[0].Name != "Aree" || lists[1].Name != "Aree" || lists[2].Name != "Aree (2)" || lists[3].SameName || !lists[1].SameName || !lists[2].SameName {
+		t.Fatal(lists)
+	}
+	s := CSVSelection{}
+	s.offer(lists)
+	if o := s.question("work", "").Options[1]; !o.SameName || o.Rows != 0 || o.Since.UTC().Format(time.RFC3339) != b.VisibleSince || s.question("work", "").Numbered {
+		t.Fatal(o)
+	}
+	good := string(wire255([]CSVList{d}))
+	for _, change := range [][2]string{
+		{`"visibleRows":60`, `"visibleRows":-1`}, {`"visibleRows":60`, `"visibleRows":6e1`}, {`"visibleRows":60`, `"visibleRows":"60"`}, {`"visibleRows":60`, `"visibleRows":null`}, {`"visibleRows":60`, `"visibleRows":9007199254740992`},
+		{`,"visibleRows":60`, ``}, {`"visibleRows":60`, `"visibleRows":60,"other":1`},
+		{`17:03:09Z`, `17:03:09.5Z`}, {`17:03:09Z`, `17:03:09+01:00`}, {`17:03:09Z`, `17:03Z`}, {`12-26T`, `02-30T`}, {`"2026-12-26T17:03:09Z"`, `null`}, {`"visibleSince":"2026-12-26T17:03:09Z",`, ``},
+	} {
+		bad := strings.Replace(good, change[0], change[1], 1)
+		if bad == good {
+			t.Fatal("unchanged fixture", change)
+		}
+		if _, err := readCSVLists([]byte(bad)); err == nil {
+			t.Error("accepted", change[1])
+		}
+	}
 }
 
 // Onboarding accepts these names. None may stop a person, and each list can

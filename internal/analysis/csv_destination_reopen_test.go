@@ -14,6 +14,7 @@ import (
 // openingStore keeps every opening, like the database. The fixture has one.
 type openingStore struct {
 	*selectionStore
+	stop   string // The save of this state is lost once.
 	byID   map[string]BatchStart
 	byKey  map[string]string
 	active map[string]BatchMandateView
@@ -54,8 +55,23 @@ func (s *openingStore) CommitBatchMandate(ctx context.Context, id string, m Batc
 }
 func (s *openingStore) SaveCSVSelection(ctx context.Context, scope Scope, b BatchStart, next CSVSelection) error {
 	s.load(b.ID)
+	if next.State == s.stop {
+		s.stop = ""
+		return context.Canceled
+	}
 	defer s.keep()
 	return s.selectionStore.SaveCSVSelection(ctx, scope, b, next)
+}
+func (s *openingStore) EarlierCSVSelections(context.Context, Scope, Profile) ([]CSVSelection, error) {
+	var out []CSVSelection
+	for _, b := range s.byID {
+		if b.Selection != nil {
+			out = append(out, *b.Selection)
+		} else if b.CSV != nil {
+			out = append(out, CSVSelection{Selected: b.CSV.Destination})
+		}
+	}
+	return out, nil
 }
 
 type openingChat struct {
@@ -63,13 +79,15 @@ type openingChat struct {
 	o     *opening425
 	st    *openingStore
 	lists func() orchestration.GatewayResponse
+	open  func() orchestration.GatewayResponse // Nil is the owner of the fixture.
+	opens int
 	first string
 }
 
 func newOpeningChat(t *testing.T, profile string, item CSVList) *openingChat {
 	fixtureDay()
 	o, store, _ := versionFixture(t, profile)
-	chat := &openingChat{t: t, o: o, st: &openingStore{store, map[string]BatchStart{}, map[string]string{}, map[string]BatchMandateView{}}, first: uuid.NewString(),
+	chat := &openingChat{t: t, o: o, st: &openingStore{store, "", map[string]BatchStart{}, map[string]string{}, map[string]BatchMandateView{}}, first: uuid.NewString(),
 		lists: func() orchestration.GatewayResponse {
 			return orchestration.GatewayResponse{Status: 200, Body: wire255([]CSVList{item})}
 		}}
@@ -77,6 +95,12 @@ func newOpeningChat(t *testing.T, profile string, item CSVList) *openingChat {
 	o.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		if r.RowOperation == orchestration.RowDestinations {
 			return chat.lists(), nil
+		}
+		if r.CapabilityID == csvOpen {
+			chat.opens++
+			if chat.open != nil {
+				return chat.open(), nil
+			}
 		}
 		return normal(r)
 	}
@@ -183,5 +207,124 @@ func TestCSVVersionRestartAfterOutage(t *testing.T) {
 			c.lists = back
 			c.ask(next)
 		})
+	})
+}
+
+// The ledger already has the final answer, the process fell before saving it
+// and comes back after the mandate. The answer is told first. Nothing is sent
+// again and no mandate is issued.
+func TestCSVVersionOutcomeBeforeExpiry(t *testing.T) {
+	vocabularies425(t, func(t *testing.T, profile string) {
+		for name, x := range map[string]struct {
+			stop, code string
+			state      string // The attempt, when it is not the one the owner left.
+			response   func(CSVDestination) orchestration.GatewayResponse
+		}{
+			"current": {stop: "CURRENT", response: currentAnswer},
+			"saved":   {response: currentAnswer},
+			"refused": {stop: "BLOCKED", code: "CSV_KEY_CHANGE", response: func(CSVDestination) orchestration.GatewayResponse {
+				return orchestration.GatewayResponse{Status: 422, Body: []byte(`{"status":"REJECTED","code":"CSV_KEY_CHANGE"}`)}
+			}},
+			"in flight": {stop: "CURRENT", state: "RUNNING", response: currentAnswer},
+			"unknown":   {stop: "CURRENT", state: "UNKNOWN", code: CSVOpeningOver, response: currentAnswer},
+		} {
+			t.Run(name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					item := listed("Primo")
+					c := newOpeningChat(t, profile, item)
+					c.open = func() orchestration.GatewayResponse { return x.response(item.Destination) }
+					token := c.ask(c.first).Options[0].Token
+					c.st.stop = x.stop
+					if _, err := c.call(c.first, token); x.stop != "" && !errors.Is(err, context.Canceled) || c.opens != 1 {
+						t.Fatal("not interrupted", err, c.opens)
+					}
+					issues, mandate := c.st.issues, c.st.saved.Mandate
+					time.Sleep(25 * time.Hour)
+					if x.state != "" {
+						for _, call := range c.o.calls {
+							if call.CapabilityID == csvOpen {
+								a := c.o.Attempt(uuid.MustParse(call.AttemptID))
+								a.AttemptState, a.Observation.At = x.state, time.Now()
+							}
+						}
+					}
+					for _, choice := range []string{token, ""} {
+						_, err := c.call(c.first, choice)
+						switch {
+						case x.code != "":
+							restarted(t, err, x.code)
+						case x.state == "RUNNING":
+							if !errors.As(err, new(*CSVOpeningWait)) {
+								t.Fatal("an answer still on its way", err)
+							}
+						case !errors.Is(err, ErrCSVCurrent):
+							t.Fatal("the outcome was lost", err)
+						}
+					}
+					if c.opens != 1 || c.st.issues != issues || len(c.st.byID) != 1 || c.st.saved.Mandate != mandate {
+						t.Fatal("something was sent or opened", c.opens, c.st.issues-issues)
+					}
+				})
+			})
+		}
+	})
+}
+
+func currentAnswer(d CSVDestination) orchestration.GatewayResponse {
+	return liveResponse(csvObject{"state": "CURRENT", "sourceId": d.SourceID, "practiceRef": d.BasePracticeRef, "publicationRef": d.BasePublicationRef, "sequenceNo": 1})
+}
+
+// Who asked to update a list never ends up creating one because the list was
+// withdrawn in the meantime. Who was never asked still opens without a question.
+func TestCSVVersionReopeningAsksAgain(t *testing.T) {
+	vocabularies425(t, func(t *testing.T, profile string) {
+		for _, pending := range []string{"question", "answer", "epoch", "none"} {
+			t.Run(pending, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					c := newOpeningChat(t, profile, listed("Primo"))
+					none := func() orchestration.GatewayResponse {
+						return orchestration.GatewayResponse{Status: 200, Body: []byte("[]")}
+					}
+					next, token := "", ""
+					if pending == "none" {
+						c.lists = func() orchestration.GatewayResponse { return orchestration.GatewayResponse{Status: 503} }
+						_, _ = c.call(c.first, "")
+						_, _ = c.call(c.first, "")
+					} else {
+						token = c.ask(c.first).Options[0].Token
+					}
+					if pending == "answer" {
+						c.st.stop = "OPENING"
+						if _, err := c.call(c.first, token); !errors.Is(err, context.Canceled) {
+							t.Fatal(err)
+						}
+					}
+					if pending == "epoch" {
+						// New permissions: the file is opened again from its page.
+						c.o.decision.BundleVersion++
+						next = uuid.NewString()
+					} else {
+						time.Sleep(25 * time.Hour)
+						_, err := c.call(c.first, token)
+						next = restarted(t, err, CSVOpeningOver)
+					}
+					c.lists = none
+					if pending == "none" {
+						_, _ = c.call(next, "")
+						if _, err := c.call(next, ""); errors.As(err, new(*CSVQuestion)) || c.opens != 1 {
+							t.Fatal("a question nobody needs", err, c.opens)
+						}
+						return
+					}
+					q := c.ask(next)
+					if q.State != "BASE_CHANGED" || len(q.Options) != 1 || c.opens != 0 {
+						t.Fatal("created without asking", q, c.opens)
+					}
+					if _, err := c.call(next, q.Options[0].Token); errors.As(err, new(*CSVQuestion)) || c.opens != 1 {
+						t.Fatal("the confirmation was not taken", err, c.opens)
+					}
+				})
+			})
+		}
 	})
 }

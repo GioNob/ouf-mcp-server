@@ -17,6 +17,10 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.checkpointSelection": "BatchStart",
 	"analysis.BatchStart.openingReader":        "BatchStart",
 	"analysis.BatchStart.validOpening":         "BatchStart",
+	// A closed opening tells its recorded answer first. The create runs only as
+	// a ledger lookup, which cannot dispatch. TestCSVVersionOutcomeBeforeExpiry.
+	"analysis.Coordinator.recordedOutcome": "BatchStart csvCall openingFailure",
+	"analysis.openingOutcome":              "Result",
 	// An ended opening gives way to a new command of the person. Local reads
 	// only, no owner call. TestCSVVersionAnswerAfterMandate and RestartAfterOutage.
 	"analysis.BatchStart.StartID":           "BatchStart",
@@ -477,7 +481,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.pinAPIProposals":      `readOwnedProfilePage`,
 	"analysis.Coordinator.finishReaderStart":    `BatchStart*2 SaveBatchMandateStart VerifyTableMandate issueBatchMandate openCSV openingFailure*3 prepareBatchProfile`,
 	"analysis.Coordinator.decisionOn":           `attemptFailure mandateDecision`,
-	"analysis.Coordinator.StartBatch":           `BatchMandate*2 BatchStart*35 LookupBatchStartCommand Prepare ReadBatchStart SaveBatchMandateStart*2 finishReaderStart*2 issueBatchMandate*2 openCSV openingFailure*6 prepareBatchProfile readOwnedProfilePage`,
+	"analysis.Coordinator.StartBatch":           `BatchMandate*2 BatchStart*37 LookupBatchStartCommand Prepare ReadBatchStart SaveBatchMandateStart*2 finishReaderStart*2 issueBatchMandate*2 openCSV openingFailure*6 prepareBatchProfile readOwnedProfilePage`,
 	"analysis.Coordinator.prepareBatchProfile":  `Observed*2 readOwnedProfilePage`,
 	"analysis.Coordinator.readOwnedProfilePage": `Action BatchMandateError Call Observation*2 attemptFailure ownerDecision*2`,
 

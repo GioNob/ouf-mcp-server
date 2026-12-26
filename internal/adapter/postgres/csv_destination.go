@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/jackc/pgx/v5"
 )
 
 func openingMatches(s *analysis.CSVSelection, b *analysis.CSVBinding) bool {
@@ -12,6 +13,26 @@ func openingMatches(s *analysis.CSVSelection, b *analysis.CSVBinding) bool {
 		return b.ReaderRevision != nil && b.Destination == nil
 	}
 	return s.State == "OPENING" && s.Typed == (b.ReaderRevision != nil) && s.Selected != nil && b.Destination != nil && *s.Selected == *b.Destination
+}
+
+// EarlierCSVSelections matches the file, not the permissions it was opened with.
+func (s *Store) EarlierCSVSelections(ctx context.Context, scope analysis.Scope, p analysis.Profile) ([]analysis.CSVSelection, error) {
+	rows, err := s.pool.Query(ctx, `select coalesce(profile->'csvSelection',jsonb_build_object('Selected',profile->'csv'->'destination'))
+ from ouf_mcp.profile_analysis where service_principal_id=$1 and principal_id=$2 and tenant_id=$3
+ and profile->>'mode'='TABLE_DISCOVERY_V1' and profile->>'assetId'=$4 and profile->>'unitRef'=$5
+ and (profile ? 'csvSelection' or profile->'csv' ? 'destination')`,
+		scope.Service, scope.Principal, scope.Tenant, p.AssetID, p.UnitRef)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (analysis.CSVSelection, error) {
+		var raw []byte
+		var out analysis.CSVSelection
+		if err := row.Scan(&raw); err != nil {
+			return out, err
+		}
+		return out, json.Unmarshal(raw, &out)
+	})
 }
 
 // Lock in the same order as batch completion. Compare the whole opening,

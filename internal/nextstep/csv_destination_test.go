@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -29,8 +30,21 @@ func TestCSVVersionQuestion(t *testing.T) {
 		t.Fatal("no list has the same name", next)
 	}
 	q.SameName = true
-	if msg := CSVQuestion(Object{}, q)["userMessage"].(string); !strings.Contains(msg, "stesso nome") || !strings.HasPrefix(msg, "Quale elenco vuoi aggiornare?") {
+	at := time.Date(2026, 12, 26, 17, 3, 9, 0, time.UTC)
+	q.Options[0] = analysis.CSVOption{Name: "Aree gioco", Token: "one", SameName: true, Rows: 60, Since: at}
+	q.Options[1] = analysis.CSVOption{Name: "Aree gioco", Token: "two", SameName: true, Rows: 1, Since: at.AddDate(0, -5, 0)}
+	next = CSVQuestion(Object{}, q)
+	if msg := next["userMessage"].(string); !strings.Contains(msg, "stesso nome") || strings.Contains(msg, "parentesi") || !strings.HasPrefix(msg, "Quale elenco vuoi aggiornare?") {
 		t.Fatal(msg)
+	}
+	options = next["alternatives"].([]Object)
+	if options[0]["userMessage"] != "Aggiorna «Aree gioco», 60 righe, aggiornato il 26/12/2026 alle 18:03" || options[1]["userMessage"] != "Aggiorna «Aree gioco», 1 riga, aggiornato il 26/07/2026 alle 19:03" || options[2]["userMessage"] != "Crea un elenco distinto" {
+		t.Fatal(options)
+	}
+	q.Numbered, q.Options[1].Rows = true, 0
+	next = CSVQuestion(Object{}, q)
+	if msg := next["userMessage"].(string); !strings.Contains(msg, "parentesi") || !strings.Contains(next["alternatives"].([]Object)[1]["userMessage"].(string), "nessuna riga") {
+		t.Fatal(next)
 	}
 	for _, code := range []string{"CSV_KEY_CHANGE", "CSV_ROLE", "CSV_WITHDRAWN", "CSV_AUTHORITY", "CSV_RENAME"} {
 		msg := CSVVersionBlock(code)["userMessage"].(string)

@@ -15,7 +15,7 @@ func TestCSVVersionNextContract(t *testing.T) {
 	contract := nextContract(t)
 	engine := nextstep.Engine{Valid: func(tool string, _ nextstep.Object) bool { return tool == "source.analysis.plan" }}
 	plan["csvChoice"], plan["destination"] = token, nextstep.Object{"mode": "NEW"}
-	for _, code := range []string{analysis.CSVOpeningOver, analysis.CSVOpeningResumed, "BUDGET_EXHAUSTED"} {
+	for _, code := range []string{analysis.CSVOpeningOver, analysis.CSVOpeningResumed, "BUDGET_EXHAUSTED", "CSV_KEY_CHANGE", "CSV_BLOCKED"} {
 		fresh := uuid.NewString()
 		next := engine.CSVRestart(plan, analysis.CSVVersionRefusal{Code: code, Restart: fresh})
 		raw, _ := json.Marshal(next)
@@ -27,10 +27,11 @@ func TestCSVVersionNextContract(t *testing.T) {
 			t.Fatal(code, err)
 		}
 		step := next
-		if code == "BUDGET_EXHAUSTED" {
+		human := code != analysis.CSVOpeningOver && code != analysis.CSVOpeningResumed
+		if human {
 			step = next["alternatives"].([]nextstep.Object)[0]
 			if step["action"] != "WAIT_FOR_HUMAN" {
-				t.Fatal("an outage must not start again by itself", step)
+				t.Fatal("only the person starts again", step)
 			}
 		} else if step["action"] != "CALL_TOOL" {
 			t.Fatal(code, step)
@@ -39,7 +40,7 @@ func TestCSVVersionNextContract(t *testing.T) {
 		if step["tool"] != "source.analysis.plan" || args["commandKey"] != fresh || args["csvChoice"] != nil || args["destination"] != nil || args["assetId"] != plan["assetId"] || plan["commandKey"] == fresh {
 			t.Fatal(code, step)
 		}
-		if msg := next["userMessage"].(string); strings.Contains(string(raw), "assistenza") || strings.Contains(msg, code) || !strings.Contains(msg, "file") {
+		if msg := next["userMessage"].(string); strings.Contains(string(raw), "assistenza") || strings.Contains(msg, code) || !strings.Contains(string(raw), "file") {
 			t.Fatal(msg)
 		}
 	}

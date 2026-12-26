@@ -8,6 +8,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
 )
 
 var ErrCSVCurrent = errors.New("CSV_CURRENT")
@@ -41,6 +42,9 @@ func versionRefusal(r orchestration.Result) *CSVVersionRefusal {
 
 type csvSelectionStore interface {
 	SaveCSVSelection(context.Context, Scope, BatchStart, CSVSelection) error
+	// EarlierCSVSelections reads every opening of this file by this person,
+	// also under other permissions. A finished one tells only its destination.
+	EarlierCSVSelections(context.Context, Scope, Profile) ([]CSVSelection, error)
 }
 
 func (c Coordinator) checkpointSelection(ctx context.Context, scope Scope, start *BatchStart, next CSVSelection) error {
@@ -88,18 +92,60 @@ func (c Coordinator) latestOpening(ctx context.Context, store BatchStore, scope 
 	return start, nil
 }
 
-func (c Coordinator) reopening(ctx context.Context, store BatchStore, scope Scope, sum string, start BatchStart) (BatchStart, error) {
+// recordedOutcome looks for the final answer of a closed opening before the
+// person has to choose again. It reads the saved state and the ledger: nothing
+// is sent, nothing is saved and the mandate stays closed. Nil means that no
+// final answer is known.
+func (c Coordinator) recordedOutcome(ctx context.Context, i orchestration.Identity, start BatchStart, sum string) error {
+	s := start.Selection
+	switch s.State {
+	case "CURRENT":
+		return ErrCSVCurrent
+	case "BLOCKED", "WITHDRAWN":
+		return &CSVVersionRefusal{Code: s.Code}
+	case "OPENING":
+	default:
+		return nil
+	}
+	if s.Selected == nil || !start.validOpening() {
+		return nil
+	}
+	args, _, err := openingCommand(i.TenantID, start.ID, start.Profile, start.openingReader(), *s.Selected)
+	if err != nil {
+		return err
+	}
+	c.savedOpening = true
+	result, err := c.csvCall(ctx, i, sum, start.Epoch, csvOpen, 0, args)
+	final := openingOutcome(result, err, *s.Selected)
+	if refusal := (*CSVVersionRefusal)(nil); errors.As(final, &refusal) && refusal.Code == "CSV_BASE_CHANGED" {
+		return nil // The answer itself is to choose again.
+	}
+	if final != nil {
+		return final
+	}
+	if result.AttemptState == "RUNNING" || result.AttemptState == "ADMITTED" || err != nil && result.AttemptID == uuid.Nil && !errors.Is(err, orchestration.ErrAttemptNotFound) {
+		// The answer is still on its way, or the ledger could not be read.
+		if wait := openingFailure(err, true); wait != nil {
+			return wait
+		}
+	}
+	return nil
+}
+
+func (c Coordinator) reopening(ctx context.Context, i orchestration.Identity, store BatchStore, scope Scope, sum string, start BatchStart) (BatchStart, error) {
 	last, err := c.latestOpening(ctx, store, scope, sum, start)
 	if err != nil {
 		return start, err
 	}
 	refusal := &CSVVersionRefusal{Code: CSVOpeningOver, Restart: last.Mandate.CommandKey}
-	if last.openingOver(time.Now()) {
-		refusal.Restart = reopeningKey(last.ID)
-		if last.Selection.Code == openingExhausted {
-			refusal.Code = openingExhausted
-		}
+	if !last.openingOver(time.Now()) {
+		return last, refusal
 	}
+	final := c.recordedOutcome(ctx, i, last, sum)
+	if final != nil && !errors.As(final, &refusal) {
+		return last, final
+	}
+	refusal.Restart = reopeningKey(last.ID)
 	return last, refusal
 }
 

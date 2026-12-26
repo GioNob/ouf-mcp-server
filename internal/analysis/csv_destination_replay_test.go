@@ -21,7 +21,7 @@ func TestCSVVersionLostReply(t *testing.T) {
 			o.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 				if r.RowOperation == orchestration.RowDestinations {
 					reads++
-					return orchestration.GatewayResponse{Status: 200, Body: wire255([]CSVList{{Name: "Primo", Destination: d}})}, nil
+					return orchestration.GatewayResponse{Status: 200, Body: wire255([]CSVList{seenList("Primo", d)})}, nil
 				}
 				if r.CapabilityID == csvOpen {
 					opens++
