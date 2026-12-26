@@ -1,6 +1,8 @@
 package nextstep
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"time"
 
@@ -135,6 +137,46 @@ func (e Engine) apiPractices(input, obs Object) Object {
 	return next
 }
 
+// APIRowCount accepts integers that survive a JSON round trip exactly.
+func APIRowCount(value any) (int64, bool) {
+	const maxRows = 1<<53 - 1
+	switch v := value.(type) {
+	case json.Number:
+		n, err := v.Int64()
+		return n, err == nil && n >= 0 && n <= maxRows
+	case float64:
+		return int64(v), v >= 0 && v <= maxRows && v == float64(int64(v))
+	case int:
+		return int64(v), v >= 0 && int64(v) <= maxRows
+	case int64:
+		return v, v >= 0 && v <= maxRows
+	}
+	return 0, false
+}
+
+func apiQuarantineMessage(obs Object) string {
+	rows, validRows := APIRowCount(obs["quarantinedRows"])
+	unknown, validUnknown := APIRowCount(obs["unidentifiedRows"])
+	if !validRows || !validUnknown || rows == 0 || unknown > rows {
+		return ""
+	}
+	var message string
+	if rows == 1 {
+		message = " 1 riga è in quarantena perché contiene errori. Se quell’oggetto era già pubblicato, resta visibile la sua ultima versione valida. Quando la fonte la manderà corretta entrerà da sola."
+	} else {
+		message = fmt.Sprintf(" %d righe sono in quarantena perché contengono errori. Se quegli oggetti erano già pubblicati, resta visibile la loro ultima versione valida. Quando la fonte le manderà corrette entreranno da sole.", rows)
+	}
+	switch unknown {
+	case 0:
+		return message
+	case 1:
+		message += " Di 1 riga non si capisce a quale oggetto si riferisce."
+	default:
+		message += fmt.Sprintf(" Di %d righe non si capisce a quali oggetti si riferiscono.", unknown)
+	}
+	return message + " Per prudenza restano visibili anche gli oggetti che oggi non sono arrivati: alcuni potrebbero non esistere più."
+}
+
 func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 	if obs["schema"] != apiConversation {
 		return invalidAPIResult()
@@ -217,7 +259,11 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 	case "TIME_ZERO_COMPLETE":
 		if obs["positionConfirmed"] == true && obs["udpHandoffConfirmed"] == true && run["sourceId"] != nil && run["publicationRef"] != nil && run["runId"] != nil {
 			args := Object{"type": obs["canonicalType"], "publicationRef": obs["publicationRef"], "practiceRef": obs["practiceRef"]}
-			return e.apiCall("SOURCE_API_TIME_ZERO_COMPLETE", "urban.object.search", args)
+			next := e.apiCall("SOURCE_API_TIME_ZERO_COMPLETE", "urban.object.search", args)
+			if next["action"] == "CALL_TOOL" {
+				next["userMessage"] = next["userMessage"].(string) + apiQuarantineMessage(obs)
+			}
+			return next
 		}
 	case "SELECTION_COMPLETE":
 		return apiDone("SOURCE_API_SELECTION_COMPLETE", "La lettura delle collezioni selezionate è completata.", "SUCCEEDED")
@@ -229,7 +275,7 @@ func (e Engine) apiConversationResult(tool string, input, obs Object) Object {
 			return e.apiReadSchemaIncident(obs)
 		}
 		if obs["definitive"] == true {
-			return apiDone("SOURCE_API_DELTA_COMPLETE", "L’acquisizione periodica ha un esito definitivo.", "SUCCEEDED")
+			return apiDone("SOURCE_API_DELTA_COMPLETE", "L’acquisizione periodica ha un esito definitivo."+apiQuarantineMessage(obs), "SUCCEEDED")
 		}
 	case "SCHEMA_NOTICE_AVAILABLE":
 		return e.apiReadSchemaIncident(obs)
