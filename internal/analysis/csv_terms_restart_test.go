@@ -37,6 +37,15 @@ func (s *liveStore) SaveCSVKey(_ context.Context, _ Scope, _ string, d TableDraf
 	s.draft.ConfirmedKey = d.ConfirmedKey
 	return nil
 }
+func (s *liveStore) DropCSVPlan(_ context.Context, _ Scope, _ string, d TableDraft) error {
+	if s.interrupt {
+		return errLiveCrash
+	}
+	if s.draft.HasCSVPlan(d) {
+		s.draft.DropCSVPlan()
+	}
+	return nil
+}
 func (s *liveStore) SaveCSVTerms(_ context.Context, _ Scope, _ string, d TableDraft, j CSVTerms) error {
 	if s.interrupt {
 		return errLiveCrash
@@ -44,6 +53,7 @@ func (s *liveStore) SaveCSVTerms(_ context.Context, _ Scope, _ string, d TableDr
 	if old := s.draft.Terms; old != nil && (j.Serial != old.Serial+1 || !j.Started.Equal(old.Started) || j.Attempts < old.Attempts || old.Active() && j.Intent != old.Intent) {
 		return ErrConflict
 	}
+	s.draft.TakeCSVPlan(j)
 	if j.Installs(s.draft.Terms) {
 		if err := j.Install(&s.draft, s.items); err != nil {
 			return err

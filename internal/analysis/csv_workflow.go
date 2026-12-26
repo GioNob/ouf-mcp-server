@@ -769,6 +769,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	if err != nil {
 		return zero, err
 	}
+	if cmd != nil && cmd.received != "" {
+		waiting, key := d, cmd.CommandKey
+		defer func() { c.settleCSVPlan(ctx, scope, sum, waiting, key, result, stepErr) }()
+	}
 	for n := range items {
 		items[n].Disposition = items[n].Disposition.CSVDisposition()
 	}
@@ -818,7 +822,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	var intent string
 	var arrived CSVCommand
 	if cmd != nil {
-		if p := d.RowClass.Pipeline; p != nil && p.Plan != nil && p.Plan.Revision == d.Revision && p.Plan.Command.CommandKey == cmd.CommandKey {
+		if p := d.RowClass.Pipeline; cmd.received == "" && p != nil && p.Plan != nil && p.Plan.Revision == d.Revision && p.Plan.Command.CommandKey == cmd.CommandKey {
 			// The same command twice: its key is still being searched.
 			if p.Plan.Received != cmd.intentHash(s.CSV.Pin, true) {
 				return zero, ErrKeyReuse
@@ -887,7 +891,8 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if prev.identicalQuestion() && cmd.CommandKey != prev.CommandKey && prev.keyUnanswered(*cmd) {
 				return zero, ErrConflict // Only the page answers for the same plan.
 			}
-			if d.Terms == nil && prev.keyUnanswered(*cmd) {
+			// A resumed plan had its answers when it arrived, on that draft.
+			if d.Terms == nil && cmd.received == "" && prev.keyUnanswered(*cmd) {
 				out := *prev
 				out.KeyOffer = out.keyOffer(d, items)
 				return out, nil
@@ -951,7 +956,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if err = cmd.numbersFault(); err != nil {
 				return zero, err
 			}
-			if err = c.keepConfirmedKey(ctx, scope, sum, &d, *cmd); err != nil {
+			if err = c.keepConfirmedKey(ctx, scope, sum, &d, *cmd, prev); err != nil {
 				return zero, err
 			}
 			if err = c.numberRows(ctx, scope, sum, &d, items, cmd.Reading, prev); err != nil {
@@ -1172,7 +1177,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				return zero, err
 			}
 			if !liveCSV(s.CSV) {
-				if err = c.keepConfirmedKey(ctx, scope, sum, &d, *cmd); err != nil {
+				if err = c.keepConfirmedKey(ctx, scope, sum, &d, *cmd, prev); err != nil {
 					return zero, err
 				}
 				if question := d.confirmKey(items, reading, prev); question != nil {

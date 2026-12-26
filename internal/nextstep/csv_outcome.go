@@ -482,6 +482,10 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 			next["userMessage"] = strings.Replace(msg, csvNumbered, "", 1)
 		}
 	}
+	if told := csvLinkFit(next, msg, practice, s); told != "" {
+		next["userMessage"] = told
+		return
+	}
 	AddCSVOutcome(next, s.Outcome, s.Link)
 	AddPublishedDataLink(next, practice, s.Link)
 	if msg, _ := next["userMessage"].(string); s.Passing && next["action"] == "DONE" {
@@ -490,6 +494,29 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 		}
 		next["userMessage"] = msg + csvLinkMissing
 	}
+}
+
+// csvLinkFit is for a page that is only a link. When the whole account and the
+// link do not fit, the words become fewer: the link and every count stay.
+func csvLinkFit(next Object, msg, practice string, s analysis.CSVSummary) string {
+	if s.Outcome == nil || next["action"] != "DONE" || !publishedDataLink(practice, s.Link) {
+		return ""
+	}
+	whole, _ := next["userMessage"].(string)
+	end := publishedDataSentence + s.Link
+	if runes(whole+csvOutcomeMessage(s.Outcome, 0)+end) <= csvMessageMax {
+		return ""
+	}
+	brief := strings.Replace(msg, csvPublicColumns(s.PublicColumns), "", 1)
+	start := strings.Replace(brief, csvReloadAdvice, "", 1)
+	for _, rows := range []string{csvOutcomeMessage(s.Outcome, 0), csvRowsBrief(s.Outcome), csvRowsOnly(s.Outcome)} {
+		for _, intro := range []string{msg, brief, start, publishedBrief} {
+			if told := intro + rows + end; runes(told) <= csvMessageMax {
+				return told
+			}
+		}
+	}
+	return ""
 }
 
 func heldReceipt(n int64) string {

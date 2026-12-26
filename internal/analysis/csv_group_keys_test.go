@@ -42,7 +42,7 @@ func twoGroups(o *keyOwner) []CSVGroup {
 func TestGroupKeysCanBeConfirmed(t *testing.T) {
 	o := groupOwner(t)
 	r := o.until(t, state(CSVRefused))
-	if r.KeyReturn == nil || len(r.KeyReturn.Keys) != 2 || r.KeyOffer == nil || !slices.Equal(r.KeyAsked, []string{keyRepeats}) {
+	if r.KeyReturn == nil || len(r.KeyReturn.Keys) != 2 || r.KeyOffer == nil || len(r.KeyAsked) != 2 {
 		t.Fatal("no question", r.KeyReturn, r.KeyOffer, r.KeyAsked)
 	}
 	o.restart(t)
@@ -68,27 +68,27 @@ func TestGroupKeysCanBeConfirmed(t *testing.T) {
 	}
 }
 
-// Every key that the question names can be changed, alone or with the others,
-// to the proposed column or to another one.
+// Every key that the questions name can be changed, to the proposed column or to
+// another one. A plan that keeps one of them leaves its question open.
 func TestGroupKeyAnswers(t *testing.T) {
 	groups := func(keys ...[]string) CSVReading {
 		var out CSVReading
 		for n, key := range keys {
-			out.Groups = append(out.Groups, CSVGroup{ID: string(rune('a' + n)), Key: key})
+			out.Groups = append(out.Groups, CSVGroup{ID: string(rune('a' + n)), Action: "INCLUDE", When: []CSVCondition{{Field: "tipo", In: []string{string(rune('a' + n))}}}, Key: key})
 		}
 		return out
 	}
 	old := groups([]string{"x"}, []string{"x"}, []string{"z"})
 	r := CSVRevision{State: CSVRefused, CommandKey: "refused", Reasons: []string{keyRepeats}, Reading: &old,
-		KeyReturn: &orchestration.KeyReturn{Keys: []orchestration.KeyCount{{Key: "x", Better: "u"}, {Key: "x", Better: "v"}}}}
+		KeyReturn: &orchestration.KeyReturn{Keys: []orchestration.KeyCount{{Key: "x", Better: "u", Groups: []int{0}}, {Key: "x", Better: "v", Groups: []int{1}}}}}
 	for name, c := range map[string]struct {
 		plan CSVReading
 		want bool
 	}{
 		"all the alternatives": {groups([]string{"u"}, []string{"v"}, []string{"z"}), true},
-		"one alternative":      {groups([]string{"u"}, []string{"x"}, []string{"z"}), true},
-		"another column":       {groups([]string{"x"}, []string{"w"}, []string{"z"}), true},
-		"more columns":         {groups([]string{"x", "u"}, []string{"x"}, []string{"z"}), true},
+		"other columns":        {groups([]string{"w"}, []string{"x", "u"}, []string{"z"}), true},
+		"one alternative":      {groups([]string{"u"}, []string{"x"}, []string{"z"}), false},
+		"another column":       {groups([]string{"x"}, []string{"w"}, []string{"z"}), false},
 		"the same keys":        {groups([]string{"x"}, []string{"x"}, []string{"z"}), false},
 		"a key nobody named":   {groups([]string{"x"}, []string{"x"}, []string{"w"}), false},
 		"without the groups":   {CSVReading{Key: []string{"x"}}, true},
@@ -102,9 +102,17 @@ func TestGroupKeyAnswers(t *testing.T) {
 			t.Error(name, "in another order, answered:", !c.want)
 		}
 	}
+	// Keeping a key is an answer when the person has said it.
 	cmd := CSVCommand{AnalysisID: "id", ExpectedRevision: 3, CommandKey: r.KeyAnswer("id", 3), Reading: old}
 	if r.keyUnanswered(cmd) {
 		t.Error("the confirmation is not an answer")
+	}
+	cmd.CommandKey, cmd.Reading = r.KeyChoice("id", 3, "MIXED"), groups([]string{"u"}, []string{"x"}, []string{"z"})
+	if r.keyUnanswered(cmd) {
+		t.Error("the choice is not an answer")
+	}
+	if cmd.ExpectedRevision++; !r.keyUnanswered(cmd) {
+		t.Error("the choice of another draft")
 	}
 	if plan := r.otherKeys(); plan == nil || Digest(plan.keys()) != Digest([][]string{{"u"}, {"v"}, {"z"}}) || Digest(old.keys()) != Digest([][]string{{"x"}, {"x"}, {"z"}}) {
 		t.Error("the alternatives", plan)

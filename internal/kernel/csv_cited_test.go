@@ -38,8 +38,8 @@ func TestCSVWidePlanKeepsTheWayOut(t *testing.T) {
 			"nodes": {State: "BLOCKED", Reasons: []string{analysis.CSVNodeKeyRepeated}, Repeated: []analysis.CSVNodeKey{{Node: 1, Step: 1, Columns: []int{1}}}, Reading: plan(n),
 				NodeChoices: &analysis.CSVNodeChoices{Revision: 6, ReviewID: uuid.NewString(), Separate: plan(n), Property: plan(n + 1), Exclude: []int{0, 1, 2}}},
 			"keys": {State: analysis.CSVRefused, CommandKey: cmd.CommandKey, Reasons: []string{"KEY_UNIQUENESS_OR_MINIMALITY"}, Reading: plan(n),
-				KeyReturn: &orchestration.KeyReturn{Missing: 2, Keys: []orchestration.KeyCount{{Key: "codice", Entered: 1, Rows: 4, Better: "colonna_0", BetterRows: 4}}},
-				KeyOffer:  &analysis.CSVKeyOffer{Revision: 6, Other: plan(n + 1), Optional: plan(n + 2)}},
+				KeyReturn: &orchestration.KeyReturn{Links: []orchestration.LinkCount{{Key: []string{"via"}, Rows: 2}}, Keys: []orchestration.KeyCount{{Key: "codice", Entered: 1, Rows: 4, Better: "colonna_0", BetterRows: 4}}},
+				KeyOffer:  &analysis.CSVKeyOffer{Revision: 6, Other: plan(n + 1), Optional: plan(n + 2), Both: plan(n + 3)}},
 		} {
 			rev.Revision, rev.Started = 1, time.Now()
 			got := s.csvPage(t.Context(), start, rev, nil)
