@@ -1,6 +1,7 @@
 package nextstep
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +96,27 @@ func TestCSVAllHeldStopsAtReview(t *testing.T) {
 		msg := next["userMessage"].(string)
 		if station != "BLOCKED" || next["action"] != "BLOCKED" || next["reasonCode"] != analysis.CSVAllRowsQuarantined || !strings.Contains(msg, "Non è stato pubblicato nulla") || strings.Contains(msg, "corregg") || strings.Contains(msg, "https") != (url == link) || url == link && msg != "Non è stato pubblicato nulla: nessuna riga può entrare. I motivi sono qui: "+link || runes(msg) > 400 {
 			t.Fatal(next)
+		}
+	}
+}
+
+func TestCSVAllHeldRestart(t *testing.T) {
+	const link = "https://review.invalid/card"
+	for _, r := range []analysis.CSVRevision{
+		{State: analysis.CSVRefused, Reasons: []string{analysis.CSVAllRowsQuarantined}, ReasonsURL: link},
+		{State: analysis.CSVExecutionBlocked, ExecutionStop: analysis.CSVAllRowsQuarantined, ReasonsURL: link},
+	} {
+		raw, err := json.Marshal(r)
+		var saved analysis.CSVRevision
+		if err != nil || json.Unmarshal(raw, &saved) != nil {
+			t.Fatal("checkpoint")
+		}
+		for _, origin := range []string{"https://review.invalid", "https://other.invalid"} {
+			t.Setenv("MCP_TABLE_REVIEW_ORIGIN", origin)
+			_, next := (Engine{}).CSVNext("", analysis.CSVPin{}, saved, time.Now().Add(time.Hour))
+			if strings.Contains(next["userMessage"].(string), link) != (origin == "https://review.invalid") {
+				t.Fatal(next)
+			}
 		}
 	}
 }

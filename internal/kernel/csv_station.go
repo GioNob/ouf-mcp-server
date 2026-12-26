@@ -142,6 +142,15 @@ func projectVocabularyBasis(ctx context.Context, body nextstep.Object) {
 
 // csvSentPage shows the practice of a closed analysis, or says why it cannot.
 func (s *workflowServer) csvSentPage(ctx context.Context, c analysis.Coordinator, i orchestration.Identity, start analysis.BatchStart, sent analysis.CSVRevision, input nextstep.Object) *mcp.CallToolResult {
+	// SettleEpoch checked current access and CSVHead scoped the checkpoint.
+	// An expired mandate permits no work. A refusal has no ongoing load
+	// to observe and a later practice may belong to another proposal.
+	if sent.AllRowsQuarantined() {
+		if start.Mandate.State != "ACTIVE" {
+			return batchReadFailure(start.ID, orchestration.ErrUnauthorized)
+		}
+		return s.csvPage(ctx, start, sent, input)
+	}
 	rev, err := c.CSVObserve(ctx, i, start, sent)
 	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": start.ID, "station": "ATTESA_LOTTO", "revisionScope": rev.RevisionScope(), "revision": rev.Revision, "basisHash": rev.BasisHash}
 	if start.CSV != nil && start.CSV.Pin.CodelistV2() {
@@ -191,6 +200,11 @@ func (s *workflowServer) csvPageUntil(ctx context.Context, start analysis.BatchS
 		delete(data, "practiceRef")
 		delete(data, "sourceId")
 		delete(data, "modelId")
+	}
+	if rev.AllRowsQuarantined() {
+		// Never page through earlier feedback or owner text for this result.
+		data["items"], data["hasMore"] = []any{nextstep.Object{"reasonCode": analysis.CSVAllRowsQuarantined}}, false
+		return localBatchResult(body, next)
 	}
 	if rev.MeaningReview != nil {
 		data["meaningReview"] = rev.MeaningReview

@@ -723,28 +723,32 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 	return next, structured, csvRead
 }
 
-// Keep only a bounded set of principal/practice digests. Even when full,
-// the management link remains available for an explicit request.
+type openDataOfferStore interface {
+	ClaimOpenDataOffer(context.Context, [32]byte) (bool, error)
+}
+
+// Only a confirmed insert permits the invitation. On timeout, including
+// lost commit confirmation, keep the management link. The next eligible
+// read can safely try the same key again.
 func (s *workflowServer) onceOpenData(ctx context.Context, practice string, v *analysis.CSVVisibility) {
 	if v.OpenData == nil || v.OpenData.Status != "OFF" {
 		return
 	}
-	binding := waitBinding(ctx)
-	if len(binding) == 0 || s.waits == nil {
+	v.Offered = true
+	if s.analysisService == nil || !analysis.PublishedDataLink(practice, v.OpenData.ReviewURL) {
 		return
 	}
-	key := sha256.Sum256(append(binding, practice...))
-	w := s.waits
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.openDataOffers == nil {
-		w.openDataOffers = make(map[[32]byte]bool)
-	}
-	if w.openDataOffers[key] || len(w.openDataOffers) >= 1024 {
-		v.Offered = true
+	store, ok := s.analysisService.Admission.(openDataOfferStore)
+	i, _ := ctx.Value(identityKey{}).(requestIdentity)
+	scope := analysis.IdentityScope(i.Identity)
+	if !ok || !scope.Valid() || i.Delegation == "" {
 		return
 	}
-	w.openDataOffers[key] = true
+	binding, _ := json.Marshal([]string{scope.Service, scope.Tenant, scope.Principal, practice})
+	ctx, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	defer cancel()
+	first, err := store.ClaimOpenDataOffer(ctx, sha256.Sum256(binding))
+	v.Offered = err != nil || !first
 }
 
 func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, args map[string]any, result *mcp.CallToolResult, batch bool) *mcp.CallToolResult {

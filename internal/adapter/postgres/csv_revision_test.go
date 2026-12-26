@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"os"
@@ -14,6 +15,70 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
+
+func TestCSVReasonsPostgres(t *testing.T) {
+	ctx, db, scope, sum, id, _, _, _ := csvDraftFixture(t, false, false)
+	head := analysis.CSVRevision{Revision: 1, CommandKey: uuid.NewString(), State: analysis.CSVRefused, Delivery: analysis.DeliveryRefused,
+		Reasons: []string{analysis.CSVAllRowsQuarantined}, ReasonsURL: "https://review.invalid/card"}
+	if _, err := db.pool.Exec(ctx, `insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) values($1,1,$2,$3)`, id, head.CommandKey, head); err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := Open(ctx, os.Getenv("MCP_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+	_, _, r, err := fresh.CSVSnapshot(ctx, scope, id, sum)
+	if err != nil || r == nil || r.ReasonsURL != head.ReasonsURL {
+		t.Fatal("missing reasons", err)
+	}
+	scope.Principal = uuid.NewString()
+	if r, err := fresh.CSVHead(ctx, scope, id); r != nil || !errors.Is(err, analysis.ErrScope) {
+		t.Fatal("foreign head", err)
+	}
+	if _, _, r, err := fresh.CSVSnapshot(ctx, scope, id, sum); r != nil || err == nil {
+		t.Fatal("foreign snapshot")
+	}
+}
+
+func TestCSVOfferPostgres(t *testing.T) {
+	ctx, db, _, _, _ := analysisFixture(t, 3)
+	other, err := Open(ctx, os.Getenv("MCP_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	key := sha256.Sum256([]byte(uuid.NewString()))
+	paused, cancel := context.WithCancel(ctx)
+	cancel()
+	if first, err := db.ClaimOpenDataOffer(paused, key); err == nil || first {
+		t.Fatal("unconfirmed claim")
+	}
+	results := make(chan bool, 2)
+	start := make(chan struct{})
+	for _, s := range []*Store{db, other} {
+		go func() {
+			<-start
+			first, err := s.ClaimOpenDataOffer(ctx, key)
+			if err != nil {
+				t.Error(err)
+			}
+			results <- first
+		}()
+	}
+	close(start)
+	if <-results == <-results {
+		t.Fatal("expected one winner")
+	}
+	fresh, err := Open(ctx, os.Getenv("MCP_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fresh.Close()
+	if first, err := fresh.ClaimOpenDataOffer(ctx, key); err != nil || first {
+		t.Fatal("repeated invitation", err)
+	}
+}
 
 type csvStateTx struct {
 	pgx.Tx

@@ -245,8 +245,11 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	read := Object{"analysisId": id, "view": "ROW_MODEL"}
 	station = "ATTESA_LOTTO"
 	switch {
-	case r.ExecutionStop == analysis.CSVAllRowsQuarantined || (r.State == analysis.CSVRefused || r.State == "BLOCKED") && slices.Contains(r.Reasons, analysis.CSVAllRowsQuarantined):
-		return "BLOCKED", csvAllHeld(r.ReviewURL)
+	case r.AllRowsQuarantined():
+		if r.ReviewURL != "" {
+			return "BLOCKED", csvAllHeld(r.ReviewURL)
+		}
+		return "BLOCKED", csvAllHeld(r.ReasonsURL)
 	case r.Duplicate() || strings.TrimPrefix(r.ExecutionStop, "CSV_") == "DUPLICATE":
 		next = e.csvDuplicate("source.analysis.read", read)
 		AddDuplicatePage(next, r.DuplicateLink)

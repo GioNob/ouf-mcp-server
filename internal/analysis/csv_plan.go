@@ -114,7 +114,9 @@ type CSVRevision struct {
 	Outcome                       *CSVOutcome `json:",omitempty"` // Counts of the finished load. An older checkpoint has none.
 	PreviousPin                   *CSVPin     `json:",omitempty"`
 	ReplacementPin                *CSVPin     `json:"-"`
-	// Links are obtained from a fresh owner read, never from a saved challenge.
+	// Only the reasons page for a terminal quarantine survives a restart.
+	ReasonsURL string `json:",omitempty"`
+	// Approval challenges always require a fresh owner read.
 	ReviewURL                                         string        `json:"-"`
 	ReviewRows                                        CSVReviewRows `json:"-"`
 	ReviewEnd                                         time.Time     `json:"-"`
@@ -277,6 +279,13 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 // unconfirmed dispatch counts as sent. A proven refusal does not.
 func (r CSVRevision) Sent() bool {
 	return r.Revision > 1 || r.Delivery != DeliveryPrepared && r.Delivery != DeliveryRefused
+}
+
+// AllRowsQuarantined is a terminal result, even if the first proposal
+// was refused before the owner accepted it.
+func (r CSVRevision) AllRowsQuarantined() bool {
+	return r.ExecutionStop == CSVAllRowsQuarantined ||
+		(r.State == CSVRefused || r.State == "BLOCKED") && slices.Contains(r.Reasons, CSVAllRowsQuarantined)
 }
 
 // CSVEditable is shared by the draft, assessment and locked proposal paths.

@@ -10,6 +10,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// ClaimOpenDataOffer arbitrates across replicas in one autocommitted statement.
+func (s *Store) ClaimOpenDataOffer(ctx context.Context, key [32]byte) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `insert into ouf_mcp.csv_open_data_offer(scope_practice_hash)
+ values($1) on conflict do nothing`, key[:])
+	return tag.RowsAffected() == 1, err
+}
+
 func csvPropertyRefused(ctx context.Context, tx pgx.Tx, scope analysis.Scope, start analysis.BatchStart, r analysis.CSVRevision) (bool, error) {
 	key, hash := r.HeldProposalClaim(start)
 	if key == "" {

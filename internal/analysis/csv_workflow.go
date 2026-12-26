@@ -319,6 +319,13 @@ func hasReaderProofs(raw json.RawMessage) bool {
 
 const CSVAllRowsQuarantined = "CSV_ALL_ROWS_QUARANTINED"
 
+func (r *CSVRevision) rememberReasons(link string) {
+	r.ReviewURL = ""
+	if AtReviewOrigin(TableReviewOrigin(), link) {
+		r.ReasonsURL, r.ReviewURL = link, link
+	}
+}
+
 func (r *CSVRevision) refuse(code string) {
 	r.State, r.Delivery, r.Reasons = CSVRefused, DeliveryRefused, []string{code}
 	r.DispatchOpen = false
@@ -437,7 +444,7 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	case CSVExecutionBlocked:
 		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
 		if r.ExecutionStop == CSVAllRowsQuarantined {
-			r.ReviewURL = reply.ReviewURL
+			r.rememberReasons(reply.ReviewURL)
 		}
 	case "HELD":
 		r.observeHold(reply.Next, reply.Message)
@@ -1643,7 +1650,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		r.State, r.OwnerVersion, r.ChallengeRenewable = CSVExecutionBlocked, reply.Version, false
 		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
 		if r.ExecutionStop == CSVAllRowsQuarantined {
-			r.ReviewURL = reply.ReviewURL
+			r.rememberReasons(reply.ReviewURL)
 		}
 		return nil
 	}
@@ -2070,8 +2077,8 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			rev.refuse(CSVAllRowsQuarantined)
 			var reply struct{ ReviewURL string }
 			rev.ReviewURL = ""
-			if ValidEvidenceJSON(result.Body) && json.Unmarshal(result.Body, &reply) == nil && AtReviewOrigin(TableReviewOrigin(), reply.ReviewURL) {
-				rev.ReviewURL = reply.ReviewURL
+			if ValidEvidenceJSON(result.Body) && json.Unmarshal(result.Body, &reply) == nil {
+				rev.rememberReasons(reply.ReviewURL)
 			}
 			return persist()
 		}

@@ -35,7 +35,9 @@ var reviewedConsumers = map[string]string{
 	// D-155. A refusal without a reason and a store fault are waits. settle only
 	// reads the receipt and the practice; passing and storeWait map the typed
 	// fault to the shared wait. csv_settle_test.go and store_fault_test.go.
-	"analysis.CSVOpensTerms":               `CSVRevision*2`,
+	"analysis.CSVOpensTerms": `CSVRevision*2`,
+	// Terminal quarantine stores only the checked reasons page. See TestAllRowsQuarantinedStopsProposal.
+	"analysis.CSVRevision.rememberReasons": `CSVRevision`,
 	"analysis.CSVRevision.OwnerStopped":    `CSVRevision`,
 	"analysis.CSVRevision.observeHold":     `CSVRevision`,
 	"analysis.CSVRevision.proofRecheckKey": `CSVRevision`,
@@ -185,16 +187,17 @@ var reviewedConsumers = map[string]string{
 	"analysis.propagationDelay":                 `BatchMandateError DecideAttempt SavedDue`,
 	"analysis.Coordinator.termsPracticeVersion": `CSVRevision*2 Due Observation SaveCSV TableDraft`,
 	// Practice of a closed analysis, read only | TestCSVPermissionChangeByPhase
-	"postgres.Store.CSVHead":             `CSVRevision csvHead`,
-	"analysis.CSVRevision.Sent":          `CSVRevision`,
-	"analysis.CSVRevision.RevisionScope": `CSVRevision`,
-	"analysis.CSVRevision.Watchable":     `CSVRevision`,
-	"analysis.Coordinator.CSVObserve":    `BatchStart CSVRevision*2 Due`,
-	"kernel.workflowServer.csvReopen":    `BatchStart csvHead`,
-	"kernel.csvOver":                     `BatchStart csvHead`,
-	"kernel.csvHead":                     `BatchStart CSVRevision*2`,
-	"kernel.workflowServer.csvSentPage":  `Action BatchStart CSVObserve CSVRevision DecisionFromError Due batchReadFailure`,
-	"nextstep.Engine.CSVSentWait":        `"notBefore"`,
+	"postgres.Store.CSVHead":                  `CSVRevision csvHead`,
+	"analysis.CSVRevision.AllRowsQuarantined": `CSVRevision`,
+	"analysis.CSVRevision.Sent":               `CSVRevision`,
+	"analysis.CSVRevision.RevisionScope":      `CSVRevision`,
+	"analysis.CSVRevision.Watchable":          `CSVRevision`,
+	"analysis.Coordinator.CSVObserve":         `BatchStart CSVRevision*2 Due`,
+	"kernel.workflowServer.csvReopen":         `BatchStart csvHead`,
+	"kernel.csvOver":                          `BatchStart csvHead`,
+	"kernel.csvHead":                          `BatchStart CSVRevision*2`,
+	"kernel.workflowServer.csvSentPage":       `Action BatchStart CSVObserve CSVRevision DecisionFromError Due batchReadFailure*2`,
+	"nextstep.Engine.CSVSentWait":             `"notBefore"`,
 	// CSV live catalog | TestCSVLiveRestart, TestCSVLiveCatalogCheck, TestCSVLiveWorkerConflict
 	"postgres.Store.SaveCSVCatalogCheck":      `Due*5 TableDraft due_at*4 readTableHead`,
 	"postgres.Store.SaveCSVMeanings":          `TableDraft csvHead due_at*4 readTableHead`,

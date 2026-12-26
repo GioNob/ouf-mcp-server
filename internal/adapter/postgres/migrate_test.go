@@ -58,6 +58,8 @@ func TestMigrationHistory(t *testing.T) {
 		"9319508dc2c45a56a5478a882adfc4f58a647c1686526cbafe71ac4200a378d0",
 		// 036: aggregate refusal on restart.
 		"97ec19b9c1eac88e5cd595d1262d4249a35876eeae4fe17d17e6f1e8e5247ab0",
+		// 037: one open data invitation per person and practice.
+		"f2c0fdf2f6d95127dd1dd78ac9f9dc1b4ed2d45909994af21bc76df4f7f0f0df",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")

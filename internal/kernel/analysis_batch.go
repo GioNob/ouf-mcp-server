@@ -263,7 +263,7 @@ func csvOver(ctx context.Context, c analysis.Coordinator, i orchestration.Identi
 		return nil
 	}
 	head, err := csvHead(ctx, c, i, start)
-	if err == nil && head != nil && head.Sent() {
+	if err == nil && head != nil && (head.Sent() || head.AllRowsQuarantined()) {
 		err = analysis.ErrEpochChanged
 	}
 	return err
@@ -308,7 +308,7 @@ func (s *workflowServer) csvReopen(ctx context.Context, c analysis.Coordinator, 
 	if err != nil {
 		return err
 	}
-	if head != nil && head.Sent() {
+	if head != nil && (head.Sent() || head.AllRowsQuarantined()) {
 		return csvReopening{s.engine(ctx).CSVSentRead(start.ID), head}
 	}
 	return csvReopening{next: s.engine(ctx).CSVReopen(start.Profile)}

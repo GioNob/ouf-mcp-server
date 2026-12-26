@@ -1,7 +1,9 @@
 package analysis
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -102,6 +104,17 @@ func state(want string) func(CSVRevision) bool {
 	return func(r CSVRevision) bool { return r.State == want }
 }
 
+func TestQuarantineReasonsCheckpoint(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	for _, link := range []string{"https://other.invalid/page", "https://user@review.invalid/page", "http://review.invalid/page"} {
+		r := CSVRevision{ReviewURL: "https://review.invalid/challenge"}
+		r.rememberReasons(link)
+		if r.ReasonsURL != "" || r.ReviewURL != "" {
+			t.Fatal("untrusted reasons page")
+		}
+	}
+}
+
 func TestAllRowsQuarantinedReconciliation(t *testing.T) {
 	r := CSVRevision{State: CSVUncertain, RequestHash: Digest("request")}
 	body := []byte(`{"status":"REJECTED","requestHash":"` + r.RequestHash + `","code":"CSV_ALL_ROWS_QUARANTINED"}`)
@@ -115,7 +128,7 @@ func TestAllRowsQuarantinedStopsProposal(t *testing.T) {
 	o := newPracticeOwner(t)
 	o.propose = append(o.propose, func() orchestration.GatewayResponse {
 		response := semanticProblem(422, CSVAllRowsQuarantined)
-		response.Body = []byte(`{"code":"CSV_ALL_ROWS_QUARANTINED","reviewUrl":"https://review.invalid/card"}`)
+		response.Body = []byte(`{"code":"CSV_ALL_ROWS_QUARANTINED","reviewUrl":"https://review.invalid/card","message":"CANARY"}`)
 		return response
 	})
 	r := o.until(t, state(CSVRefused))
@@ -124,6 +137,10 @@ func TestAllRowsQuarantinedStopsProposal(t *testing.T) {
 	}
 	if !errors.Is(r.Admit(uuid.NewString(), r.Intent), ErrConflict) {
 		t.Fatal("new proposal admitted")
+	}
+	raw, err := json.Marshal(r)
+	if err != nil || strings.Contains(string(raw), "CANARY") || !strings.Contains(string(raw), "https://review.invalid/card") {
+		t.Fatal("missing or unsafe refusal checkpoint", err)
 	}
 	if again, err := o.step(t); err != nil || again.State != CSVRefused || len(o.keys) != 1 {
 		t.Fatal(err, again.State, len(o.keys))
