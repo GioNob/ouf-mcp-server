@@ -613,10 +613,20 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 	if manifest.RowModelV2Enabled() && c.ToolName == "source.onboarding.read" && !result.IsError {
 		raw, _ := json.Marshal(obs)
 		practiceState = analysis.ReadCSVPracticeState(raw)
+		if practiceState.Stop == analysis.CSVAllRowsQuarantined {
+			delete(obs, "reviewUrl")
+		}
 		// Only validated links, dates and counts reach the next message.
-		for _, key := range []string{"visibilityUrl", "publishedDataUrl", "publicColumns", "closedByOther", "openData"} {
+		for _, key := range []string{"visibilityUrl", "publishedDataUrl", "publicColumns", "closedByOther", "openData", "unreadableColumns"} {
 			delete(obs, key)
 		}
+	}
+	filteredRows := stripRowOutcomes(obs)
+	if filteredRows && c.ToolName == "source.onboarding.read" {
+		delete(obs, "message")
+		delete(obs, "userMessage")
+		delete(obs, "reviewFeedback")
+		delete(obs, "unreadableColumns")
 	}
 	if manifest.CodelistEnabled() {
 		projectChatPage(obs, freshTableDetail(result))
@@ -628,6 +638,9 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 		lock, lockOK := obs["lockVersion"].(json.Number)
 		csvRead = csvVisibleHash.MatchString(hash) && obs["revision"] != nil && versionOK && lockOK && lock == version
 		if csvRead {
+			delete(obs, "message")
+			delete(obs, "userMessage")
+			delete(obs, "reviewFeedback")
 			raw, _ := json.Marshal(obs)
 			obs = nil
 			_ = json.Unmarshal(projectCSVOnboarding(raw), &obs)
@@ -678,10 +691,17 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 			canonical, _ := args["canonicalType"].(string)
 			if missing {
 				state := coordinator.CSVMissing(ctx, i.Identity, practice, source, publication, canonical, nextstep.FailureCode(obs) == nextstep.CSVGenerationChanged)
+				if state.Summary.RetryAt.After(engine.Observed.Due) {
+					engine.Observed.Due = state.Summary.RetryAt
+					if engine.Observed.Reason == "" {
+						engine.Observed.Reason = "TRANSIENT_OWNER_WAIT"
+					}
+					next = s.evaluateNext(engine, c, args, obs, result.IsError, batch)
+				}
 				next = engine.CSVMissingNext(args, state, next)
 			} else {
 				summary := coordinator.CSVPublishedSummary(ctx, i.Identity, practice, source, publication, canonical)
-				if o := summary.Outcome; o != nil && o.Entered == 0 && obs["heldRows"] != nil {
+				if o := summary.Outcome; rows && o != nil && o.Entered == 0 && o.Held > 0 && nextstep.CSVHeldTold(obs) == o.Held {
 					// The receipt of the data has just told the same rows.
 					told := *o
 					told.Held = 0
@@ -730,7 +750,7 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 		}
 		s.waits.pickerMessage(waitBinding(ctx), id, next)
 	}
-	return next, structured, csvRead
+	return next, structured, csvRead || filteredRows
 }
 
 type openDataOfferStore interface {
@@ -766,6 +786,7 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 	c := t.capability
 	obs := ownerObject(result)
 	_, hasOpenData := obs["openData"]
+
 	engine := s.observedEngine(ctx, result)
 	next, structured, csvRead := s.resultNext(ctx, engine, c, args, obs, result, batch)
 	freshDetail := freshTableDetail(result)
@@ -848,7 +869,12 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		message := ownerObject(&mcp.CallToolResult{Content: result.Content})
 		if c.ToolName == "source.onboarding.read" {
 			delete(message, "openData")
+			delete(message, "unreadableColumns")
+			delete(message, "reviewFeedback")
+			delete(message, "message")
+			delete(message, "userMessage")
 		}
+		stripRowOutcomes(message)
 		if message == nil {
 			message = nextstep.Object{"code": structured["code"]}
 		}
@@ -953,4 +979,23 @@ func waitBinding(ctx context.Context) []byte {
 	}
 	b, _ := json.Marshal([]string{nextstep.Contract, i.Issuer, i.Audience, i.ActorType, i.ServicePrincipalID, i.TenantID, i.PrincipalID})
 	return b
+}
+
+func stripRowOutcomes(value any) (removed bool) {
+	switch obj := value.(type) {
+	case nextstep.Object:
+		for key, v := range obj {
+			if strings.EqualFold(key, "rowOutcome") {
+				delete(obj, key)
+				removed = true
+				continue
+			}
+			removed = stripRowOutcomes(v) || removed
+		}
+	case []any:
+		for _, v := range obj {
+			removed = stripRowOutcomes(v) || removed
+		}
+	}
+	return removed
 }

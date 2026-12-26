@@ -134,6 +134,7 @@ type AdmissionRequest struct {
 	Maximum                                                                         Cost
 }
 type AdmissionDecision struct {
+	CSVRefusal          []byte
 	CodelistAbstention  []byte
 	SourceAPIRead       *SourceAPIReadBudget
 	Observation         OwnerObservation
@@ -149,6 +150,7 @@ const RetryNotExecuted = "RETRY_NOT_EXECUTED"
 
 type AttemptOutcome struct {
 	RetryRefused        bool
+	CSVRefusal          []byte
 	CodelistAbstention  []byte
 	SourceAPIRead       *SourceAPIReadBudget
 	legacyObservation   OwnerObservation
@@ -188,6 +190,7 @@ func IsValueMapProposal(capabilityID string, args json.RawMessage) bool {
 }
 
 type GatewayRequest struct {
+	CSVReceiptRead                                                                  bool            `json:"-"`
 	CodelistV2                                                                      bool            `json:"-"`
 	CodelistExchange                                                                bool            `json:"-"`
 	CSVPublication                                                                  bool            `json:"-"`
@@ -271,6 +274,7 @@ func CSVReviewSlot(position, recoveries int) (number, session int, ok bool) {
 }
 
 type Invocation struct {
+	CSVReceiptRead     bool
 	CodelistV2         bool
 	CodelistExchange   bool
 	LookupOnly         bool
@@ -644,6 +648,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	if admitted.Replay {
 		result := Result{Observation: admitted.Observation, AttemptID: admitted.AttemptID, Replay: true, AttemptState: admitted.AttemptState, ResultID: admitted.ResultID, AdoptionRefusalCode: admitted.AdoptionRefusalCode}
+		if in.RowOperation == RowPropose && admitted.AttemptState == "FAILED" && admitted.Observation.Status == 422 {
+			result.Body = admitted.CSVRefusal
+		}
 		if in.CodelistExchange && admitted.AttemptState == "FAILED" && admitted.Observation.Status == 422 && admitted.Observation.Code == "CODELIST_ABSTAIN" {
 			result.Problem = &Problem{Status: 422, Code: "CODELIST_ABSTAIN"}
 			result.Body = aggregateReceipt(admitted.CodelistAbstention, in.Arguments)
@@ -678,7 +685,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		return Result{}, err
 	}
 	response, callErr := s.Gateway.Execute(dispatchCtx, GatewayRequest{
-		CodelistV2: in.CodelistV2, CodelistExchange: in.CodelistExchange, RowOperation: in.RowOperation, TableContext: in.TableContext, CSVPublication: in.CSVPublication,
+		CSVReceiptRead: in.CSVReceiptRead, CodelistV2: in.CodelistV2, CodelistExchange: in.CodelistExchange, RowOperation: in.RowOperation, TableContext: in.TableContext, CSVPublication: in.CSVPublication,
 		GatewayBindingRef: in.GatewayBindingRef, CapabilityID: in.CapabilityID, Owner: in.Owner, OperationClass: in.OperationClass,
 		Arguments: in.Arguments, Identity: in.Identity, AuthorizationDecisionRef: decision.DecisionRef,
 		CorrelationID: in.CorrelationID, IdempotencyKey: in.IdempotencyKey, AttemptID: admitted.AttemptID.String(), RequestHash: hex.EncodeToString(requestHash[:]),
@@ -693,7 +700,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	if in.CodelistExchange {
 		response = presentationRefusal(in, exchangeResponse(response))
-	} else if manifest.CodelistEnabled() && (in.Owner == "semantic" || in.Owner == "onboarding") && ExchangeTransient(response.Status, nil) {
+	} else if (manifest.CodelistEnabled() && (in.Owner == "semantic" || in.Owner == "onboarding") || in.CSVReceiptRead || in.RowOperation != 0 || in.CapabilityID == "ouf.managed-source.onboarding.read") && ExchangeTransient(response.Status, nil) {
 		// Keep the native wire protocol for UNIT, REVISION and Semantic.
 		response = exchangeResponse(response)
 	}
@@ -888,6 +895,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if outcome.Success {
 		outcome.ColumnDecision = choice
 		outcome.ResultID = replayResultID(in, response.Body)
+	}
+	if callErr == nil && in.RowOperation == RowPropose && response.Status == 422 && response.Problem != nil {
+		outcome.CSVRefusal = savedRefusal(response.Problem.Code, response.Body, in.Arguments)
 	}
 	if callErr == nil && in.CodelistExchange && (in.RowOperation == RowPropose || in.RowOperation == RowProject) && response.Status == 422 {
 		outcome.CodelistAbstention = aggregateReceipt(response.Body, in.Arguments)

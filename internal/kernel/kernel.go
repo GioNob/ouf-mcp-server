@@ -132,8 +132,10 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 			break
 		}
 	}
-	if manifest.RowModelV2Enabled() && os.Getenv(analysis.OpenDataBaseSetting) != "" {
+	if manifest.RowModelV2Enabled() && strings.TrimSpace(os.Getenv(analysis.OpenDataBaseSetting)) != "" {
 		instructions += "Per i CSV, aperta significa leggibile da chi accede a ouf. Se la persona chiede di pubblicare su internet, mettere tra i dati aperti, cambiare o togliere da internet, segui la pratica con source.analysis.read in vista ROW_MODEL e next. Se il caricamento è in corso attendi seguendo next, senza rifiutare. Appena disponibile rispondi con il solo link di gestione dei dati aperti della pratica, intero su una sola riga, prima e ultima. Non usare il link pubblico del file. Non decidere, non chiedere valori e non dire se la tabella riguarda persone. Proponi la pubblicazione su internet una sola volta per pratica, senza insistere. Per lo stato usa solo il riepilogo corrente, senza aprire il file pubblico. Se chiede perché il CSV e i file per le macchine sono diversi: nel CSV i valori degli oggetti collegati stanno nella riga, in Turtle e JSON-LD ognuno è sul suo oggetto. "
+	} else if manifest.RowModelV2Enabled() {
+		instructions += "Per i CSV, aperta significa leggibile da chi accede a ouf. In questa installazione la pubblicazione su internet non è attiva. Non proporla come passo successivo. "
 	}
 	if manifest.CodelistDoubtsEnabled() {
 		instructions += "All’inizio di una conversazione chiama una sola volta source.values.doubts.read con view NOTICE. Se notice è true riporta l’avviso in una frase e prosegui con la richiesta. Se è false non parlarne. "
@@ -777,6 +779,7 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 	if c.ToolName == "semantic.discovery.adopt" {
 		return callDiscoveryAdoption(ctx, service, in), nil, nil
 	}
+	in.CSVReceiptRead = csvRows || csvLinks
 	in.BindFileReview = bind
 	result, err := service.Call(ctx, in)
 	// Restart only a scoped UDP read. A resumed wait already spent its immediate retry.

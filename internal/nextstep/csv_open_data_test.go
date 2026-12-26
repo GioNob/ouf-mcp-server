@@ -82,6 +82,12 @@ func TestCSVOpenDataOtherAddress(t *testing.T) {
 			raw, _ := json.Marshal(obs)
 			done := (Engine{}).CSVPracticeNext(nil, obs, analysis.ReadCSVPracticeState(raw), nil)
 			msg, _ := done["userMessage"].(string)
+			if base == "" {
+				if !strings.Contains(msg, openDataOff) || !strings.HasSuffix(msg, page) || strings.Contains(msg, "puoi anche pubblicarli") {
+					t.Error(done)
+				}
+				continue
+			}
 			if done["action"] != "DONE" || !strings.HasSuffix(msg, "Gestione dati aperti: "+page) || strings.Contains(msg, "public.invalid") || strings.Contains(msg, "su internet") {
 				t.Error(base, status, done)
 			}

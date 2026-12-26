@@ -60,6 +60,8 @@ func TestMigrationHistory(t *testing.T) {
 		"97ec19b9c1eac88e5cd595d1262d4249a35876eeae4fe17d17e6f1e8e5247ab0",
 		// 037: one open data invitation per person and practice.
 		"f2c0fdf2f6d95127dd1dd78ac9f9dc1b4ed2d45909994af21bc76df4f7f0f0df",
+		// 038: filtered CSV refusal on restart.
+		"c4cda7ffaee5fef5a61b465328f0c9040ed064fed1c07e3a827912e48b116896",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")

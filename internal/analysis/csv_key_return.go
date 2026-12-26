@@ -1,10 +1,11 @@
 package analysis
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
@@ -29,21 +30,54 @@ import (
 
 // keyReturned keeps the question of a refused proposal, when it is one. The
 // person who has already confirmed the key is not asked again.
-func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string) {
-	if r.State != CSVRefused || r.Reading == nil || !ValidEvidenceJSON(body) || slices.Contains(r.KeyAsked, code) {
+func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string, b *CSVBinding) {
+	if r.State != CSVRefused || r.Reading == nil || !ValidEvidenceJSON(body) || code != orchestration.IdenticalRows && slices.Contains(r.KeyAsked, code) {
 		return
 	}
 	var card struct {
 		Code      string
+		ReviewURL string
 		KeyReturn *orchestration.KeyReturn
 	}
 	if json.Unmarshal(body, &card) != nil || card.Code != code || card.KeyReturn == nil {
 		return
 	}
-	for _, k := range card.KeyReturn.Keys {
-		if r.Reading.groupOf(k.Key) < 0 || k.Better == "" || k.Entered >= k.BetterRows || k.BetterRows > k.Rows {
+	k := card.KeyReturn
+	source := b.snapshot()
+	names := source.Projection.Header
+	valid := func(name string) bool { return UsableColumnName(name) && slices.Contains(names, name) }
+	if k.Rows != 0 && k.Rows != source.Observed.RowCount {
+		return
+	}
+	for _, c := range k.Keys {
+		group := r.Reading.groupOf(c.Key)
+		if group < 0 || !valid(c.Better) || c.Rows != source.Observed.RowCount || c.Entered < 0 || c.Entered >= c.BetterRows || c.BetterRows > c.Rows {
 			return
 		}
+		key := r.Reading.keys()[group]
+		if !slices.Equal(key, strings.Split(c.Key, "» e «")) {
+			return
+		}
+		for _, name := range key {
+			if !valid(name) {
+				return
+			}
+		}
+	}
+	for _, name := range k.MissingKey {
+		if !valid(name) {
+			return
+		}
+	}
+	if k.Page || len(k.Keys) > 1 || len(r.Reading.keys()) > 1 {
+		k.Page = true
+		r.KeyReturn = k
+		r.rememberReasons(b.Pin.PracticeRef, card.ReviewURL)
+		if k.Identical > 0 || code == orchestration.IdenticalRows {
+			r.Reasons = []string{orchestration.IdenticalRows}
+		}
+		r.KeyBinding = r.returnBinding()
+		return
 	}
 	r.KeyReturn = card.KeyReturn
 	// The owner can ask both at once, under the code of the first.
@@ -63,6 +97,7 @@ func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string) 
 			card.KeyReturn.Keys = nil // Only the linked object is still to ask.
 		}
 	}
+	r.KeyBinding = r.returnBinding()
 }
 
 // sameAgain is the refused proposal with the command key of its confirmation.
@@ -70,23 +105,9 @@ func (r CSVRevision) sameAgain(analysis string, draft int64) CSVCommand {
 	return CSVCommand{Action: "PROPOSE", AnalysisID: analysis, CommandKey: r.KeyAnswer(analysis, draft), ExpectedRevision: draft, Reading: *r.Reading}
 }
 
-// repeatRefused tells an error of the plan from a wait or a lost race.
-func repeatRefused(err error) bool {
-	var key *CSVKeyPropertyError
-	if errors.As(err, &key) {
-		return true
-	}
-	for _, plan := range []error{ErrInvalid, ErrProfile, ErrCSVShape, ErrCSVVocabulary, ErrLocalKeyInvalid, ErrRecordPropertyRequired, ErrCSVProposalUnchanged} {
-		if errors.Is(err, plan) {
-			return true
-		}
-	}
-	return false
-}
-
 // asksToRepeat reports a refusal whose answer can be the same proposal.
 func (r CSVRevision) asksToRepeat() bool {
-	return r.KeyReturn != nil || r.State == CSVRefused && slices.Equal(r.Reasons, []string{CSVUnexplained})
+	return r.KeyReturn != nil && !r.KeyReturn.Page && len(r.KeyReturn.Keys) <= 1 || r.State == CSVRefused && slices.Equal(r.Reasons, []string{CSVUnexplained})
 }
 
 // keys lists the keys of the groups that enter, in the order of the plan.
@@ -117,6 +138,9 @@ func (r CSVRevision) KeyAnswer(analysis string, draft int64) string {
 // without the answer of the person. Changing what the question names is one.
 func (r CSVRevision) keyUnanswered(cmd CSVCommand) bool {
 	k := r.KeyReturn
+	if k != nil && k.Page {
+		return true
+	}
 	if k == nil || r.State != CSVRefused || r.Reading == nil || cmd.CommandKey == r.KeyAnswer(cmd.AnalysisID, cmd.ExpectedRevision) {
 		return false
 	}
@@ -154,15 +178,13 @@ func (r CSVRevision) keyOffer(d TableDraft, items []TableReviewItem) *CSVKeyOffe
 		}
 		return &plan
 	}
-	if len(k.Keys) > 0 {
+	if len(k.Keys) == 1 && len(r.Reading.keys()) == 1 {
 		plan := *r.Reading
 		plan.Groups = slices.Clone(plan.Groups)
-		for _, count := range k.Keys {
-			if n := r.Reading.groupOf(count.Key); len(plan.Groups) == 0 {
-				plan.Key = []string{count.Better}
-			} else {
-				plan.Groups[n].Key = []string{count.Better}
-			}
+		if len(plan.Groups) == 0 {
+			plan.Key = []string{k.Keys[0].Better}
+		} else {
+			plan.Groups[0].Key = []string{k.Keys[0].Better}
 		}
 		out.Other = usable(plan)
 	}
@@ -199,4 +221,134 @@ func (r CSVReading) optionalNode() *CSVReading {
 	only["optionalKey"] = true
 	r.Nodes, _ = json.Marshal(nodes)
 	return &r
+}
+
+func (r CSVRevision) returnBinding() string {
+	raw, _ := json.Marshal(r.Reading)
+	return Digest([]any{r.RequestHash, r.CommandKey, r.Intent, r.BasisHash, r.OwnerVersion, r.DraftRevision, previewObject(raw), r.KeyReturn})
+}
+
+func (r CSVRevision) identicalQuestion() bool {
+	return r.State == CSVRefused && slices.Equal(r.Reasons, []string{orchestration.IdenticalRows}) && r.KeyReturn != nil && r.KeyReturn.Page
+}
+
+func (r CSVRevision) keyAnswerForPage() string {
+	return csvAnswerKey([]any{orchestration.IdenticalRows, r.CommandKey, r.KeyBinding})
+}
+
+// Only a wait, a negative page read or a withdrawn automatic confirmation
+// can update a refusal. A new command always needs its own fenced insertion.
+func (r CSVRevision) returnProgress(next CSVRevision) bool {
+	r.Serial++
+	if !next.KeyAgain {
+		r.KeyAgain = false
+	}
+	if next.KeyReturn == nil {
+		r.KeyReturn = nil
+		r.KeyBinding = ""
+	}
+	if next.Attempts == r.Attempts+1 && !next.Due.IsZero() && (next.AdmissionWaits == r.AdmissionWaits || next.AdmissionWaits == r.AdmissionWaits+1) && (next.ConsecutiveFailures == r.ConsecutiveFailures || next.ConsecutiveFailures == r.ConsecutiveFailures+1) {
+		r.Attempts++
+		r.ServiceWait, r.WindowEnd, r.AdmissionWaits = next.ServiceWait, next.WindowEnd, next.AdmissionWaits
+		r.ConsecutiveFailures = next.ConsecutiveFailures
+	} else if next.Due.IsZero() {
+		r.ConsecutiveFailures = 0
+	}
+	r.Due = next.Due
+	return Digest(r) == Digest(next)
+}
+
+// repeatCSV consumes the confirmation by saving the exact proposal under
+// its deterministic new key. Delivery rechecks the mandate, mapping and pin.
+func (c Coordinator) repeatCSV(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, r CSVRevision) (CSVRevision, error) {
+	s := d.Start
+	store := c.Store.(CSVStore)
+	save := func(next CSVRevision) (CSVRevision, error) {
+		if !next.NewProposal() {
+			next.Serial++
+		}
+		if err := store.SaveCSV(ctx, IdentityScope(i), sum, d, &r, next); err != nil {
+			return CSVRevision{}, err
+		}
+		return next, nil
+	}
+	if r.Due.After(time.Now()) {
+		return r, nil
+	}
+	next := r
+	next.Due = time.Time{}
+	decline := func() (CSVRevision, error) {
+		next = r
+		next.Due = time.Time{}
+		next.KeyAgain = false
+		next.ConsecutiveFailures = 0
+		if r.identicalQuestion() || r.KeyBinding != r.returnBinding() || r.DraftRevision != d.Revision {
+			next.KeyReturn = nil
+			next.KeyBinding = ""
+		}
+		return save(next)
+	}
+	args := r.proposal(s)
+	hash, err := mutationHash("PROPOSE", args)
+	if err != nil || args == nil || hash != r.RequestHash || r.KeyBinding != r.returnBinding() || r.DraftRevision != d.Revision ||
+		d.Terms != nil || d.Phase != "DRAFT" || d.AdoptionPending || d.Reason != "" || r.Reading == nil || r.KeyReturn == nil || r.DispatchOpen || r.Delivery != DeliveryRefused {
+		return decline()
+	}
+	if r.KeyAgain && (len(d.ConfirmedKey) == 0 || !slices.Equal(r.Reading.wholeKey(), d.ConfirmedKey)) {
+		return decline()
+	}
+	if err := VerifyTableMandate(ctx, s); err != nil {
+		return CSVRevision{}, err
+	}
+	p := s.CSV.Pin
+	if r.identicalQuestion() {
+		if !CSVReasonsLink(p.PracticeRef, r.ReasonsURL) || slices.Contains(r.KeyAsked, orchestration.IdenticalRows) {
+			return r, nil
+		}
+		res, err := c.csvPracticeRead(ctx, i, sum, s.Epoch, p, s.CSV.ReviewMeanings())
+		if err != nil {
+			decision := mandateDecision(err)
+			if decision.Action() != orchestration.Wait {
+				return CSVRevision{}, err
+			}
+			next.pause(time.Now(), decision)
+			next.checkDeadline(s)
+			return save(next)
+		}
+		var owner struct {
+			State, SourceID, ProfileHash, OnboardingVersionID string
+			Version, LockVersion                              int64
+			Revision                                          *int64
+			RowOutcome, Next                                  json.RawMessage
+		}
+		if res.Replay || json.Unmarshal(res.Body, &owner) != nil || owner.Revision == nil || owner.SourceID != p.SourceID || owner.ProfileHash != p.ProfileHash || owner.OnboardingVersionID != p.PracticeRef || owner.Version != r.OwnerVersion || owner.LockVersion != owner.Version || *owner.Revision != r.Revision-1 || !rowOwnerNext(owner.Next) || !csvDraftState(owner.State, *owner.Revision) {
+			return decline()
+		}
+		rows, ok := orchestration.ReadRowOutcome(owner.RowOutcome)
+		if !ok || rows.Rows != s.CSV.snapshot().Observed.RowCount || rows.Entered == 0 {
+			next.ConsecutiveFailures = 0
+			return save(next)
+		}
+	}
+	cmd := r.sameAgain(s.ID, d.Revision)
+	if r.identicalQuestion() {
+		cmd.CommandKey = r.keyAnswerForPage()
+		next.KeyAsked = append(slices.Clone(r.KeyAsked), orchestration.IdenticalRows)
+	}
+	next.CommandKey, next.Intent = cmd.CommandKey, cmd.intentHash(p, liveCSV(s.CSV))
+	next.State, next.Delivery = CSVPrepared, DeliveryPrepared
+	next.Serial, next.Dispatches, next.ConsecutiveFailures, next.Unexplained = 0, 0, 0, 0
+	next.Verified, next.Reasons, next.KeyReturn, next.KeyAgain, next.KeyBinding = nil, nil, nil, false, ""
+	next.ReviewURL, next.ReasonsURL = "", ""
+	if next.ReaderDraft == 0 {
+		next.ReaderDraft = r.DraftRevision
+	}
+	next.DraftRevision = d.Revision + 1
+	args["commandKey"] = cmd.CommandKey
+	next.RequestHash, err = mutationHash("PROPOSE", next.proposal(s))
+	expected, e := mutationHash("PROPOSE", args)
+	if err != nil || e != nil || expected != next.RequestHash {
+		return decline()
+	}
+	return save(next)
 }

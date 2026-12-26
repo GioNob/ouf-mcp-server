@@ -3,13 +3,16 @@ package analysis
 import (
 	"encoding/json"
 	"net/url"
+	"os"
 	"strings"
 	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 type CSVVisibility struct {
 	OpenData            *CSVOpenData
-	OpenDataOff         bool // The owner has the page of the data and no open data at all.
+	OpenDataOff         bool // The installation has no public base URL.
 	Offered             bool
 	Link, VisibilityURL string
 	PublicColumns       *int
@@ -54,8 +57,13 @@ func (r CSVRevision) visibility(fields map[string]any, practice string) (CSVVisi
 		}
 		v.ClosedByOther = at
 	}
-	_, offered := fields["openData"]
-	v.OpenDataOff = !offered && (v.Link != "" || v.VisibilityURL != "")
+	v.OpenDataOff = strings.TrimSpace(os.Getenv(OpenDataBaseSetting)) == ""
+	if v.OpenDataOff && v.OpenData != nil {
+		if v.VisibilityURL == "" {
+			v.VisibilityURL = v.OpenData.ReviewURL
+		}
+		v.OpenData = nil
+	}
 	return v, true
 }
 
@@ -77,3 +85,5 @@ type CSVDuplicateError struct{ Link string }
 
 func (*CSVDuplicateError) Error() string { return ErrCSVDuplicate.Error() }
 func (*CSVDuplicateError) Unwrap() error { return ErrCSVDuplicate }
+
+func CSVReasonsLink(practice, link string) bool { return orchestration.CSVReasonsLink(practice, link) }

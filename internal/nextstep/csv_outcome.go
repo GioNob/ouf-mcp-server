@@ -53,10 +53,10 @@ func csvHeldRows(rows analysis.CSVReviewRows) string {
 	return held + enter + "."
 }
 
-func csvAllHeld(link string) Object {
+func csvAllHeld(practice, link string) Object {
 	const msg = "Nessuna riga può entrare, quindi non è stato pubblicato nulla. Guarda il motivo di ogni riga, correggi il file alla fonte e caricalo di nuovo."
 	detail := " I motivi sono qui: " + link
-	if link == "" || reviewLinkFault(link) != "" || runes(msg+detail) > csvMessageMax {
+	if !analysis.CSVReasonsLink(practice, link) || runes(msg+detail) > csvMessageMax {
 		detail = " Trovi i motivi nella pagina di approvazione della pratica."
 	}
 	return ManualBlock(analysis.CSVAllRowsQuarantined, msg+detail, "HUMAN_THS")
@@ -164,7 +164,7 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 		AddCSVSummary(done, practice, analysis.CSVSummary{CSVVisibility: v, Outcome: state.Outcome})
 		return done
 	case state.Stop == analysis.CSVAllRowsQuarantined:
-		return csvAllHeld(state.Link)
+		return csvAllHeld(practice, state.Link)
 	case state.Stop != "":
 		stop := e.csvOwnerStop(id, state.Stop)
 		if strings.TrimPrefix(state.Stop, "CSV_") == "DUPLICATE" {
@@ -250,7 +250,11 @@ func (e Engine) CSVLinkWait(tool string, args Object, s analysis.CSVSummary) Obj
 	if !s.Passing || e.RetryAttempt >= csvLinkAttempts || e.Valid == nil || !e.Valid(tool, args) {
 		return nil
 	}
-	next := e.ownerPoll("TRANSIENT_OWNER_WAIT", tool, args, Object{}, []string{"VISIBLE", "BLOCKED"})
+	obs := Object{}
+	if !s.RetryAt.IsZero() {
+		obs["notBefore"] = s.RetryAt.UTC().Format(time.RFC3339Nano)
+	}
+	next := e.ownerPoll("TRANSIENT_OWNER_WAIT", tool, args, obs, []string{"VISIBLE", "BLOCKED"})
 	if next["action"] != "POLL" {
 		return nil
 	}
@@ -293,12 +297,16 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 			msg += " " + csvClosure(s.ClosedByOther)
 		}
 		end = " " + openDataMessage(*d, s.Offered)
-		if runes(msg+end) > csvMessageMax && d.Status == "ACTIVE" && d.ToDecide == 0 {
+		rows := csvOutcomeMessage(s.Outcome, 0)
+		if runes(msg+rows+end) > csvMessageMax && d.Status == "ACTIVE" && d.ToDecide == 0 {
 			end = strings.Replace(end, ": "+d.URL+". Si aggiorna", ". Si aggiorna", 1)
 		}
-		if runes(msg+end) > csvMessageMax {
+		if runes(msg+rows+end) > csvMessageMax {
 			// Keep the management page intact even with a long public URL.
 			end = " Gestione dati aperti: " + d.ReviewURL
+			if runes(msg+rows+end) > csvMessageMax {
+				msg = strings.Replace(msg, csvPublicColumns(s.PublicColumns), "", 1)
+			}
 		}
 	} else if publishedDataLink(practice, s.VisibilityURL) {
 		end = " " + csvVisibilityAdvice(s.CSVVisibility)
@@ -330,8 +338,7 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 	next["userMessage"] = msg + detail + end
 }
 
-// openDataOff is the one certain answer when Onboarding offers no open data.
-// An answer that could not be read says nothing about it.
+// Only the local installation setting establishes this state.
 const openDataOff = " La pubblicazione su internet non è attiva in questa installazione."
 
 func openDataMessage(d analysis.CSVOpenData, offered bool) string {

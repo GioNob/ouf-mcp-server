@@ -60,7 +60,7 @@ func TestAttemptTransitions(t *testing.T) {
 		{"expired admission", Assess, 0, "NOT_DISPATCHED", "", "FAILED", false, nil, now, now, NotSent, Retry, false},
 		{"unresolved assessment", Assess, 0, "", "", "UNRESOLVED", false, ErrIdempotencyOutcomeUnknown, now, now, OutcomeUnknown, Retry, true},
 		{"unknown ledger", Assess, 0, "", "", "UNEXPECTED", false, nil, now, now, OutcomeUnknown, Stop, true},
-		{"issuer bad clock", Propose, 503, CredentialClockInvalid, "ANALYSIS_AUTHORITY_UNAVAILABLE", "FAILED", false, nil, now, now, Rejected, Stop, false},
+		{"issuer bad clock", Propose, 503, CredentialClockInvalid, "ANALYSIS_AUTHORITY_UNAVAILABLE", "FAILED", false, nil, now, now, Waiting, Wait, false},
 		{"issuer timeout", Propose, 408, CredentialWait, "ANALYSIS_REQUEST_TIMEOUT", "FAILED", false, nil, now, due, Waiting, Wait, false},
 		{"credential local", Adopt, 0, "", "", "", false, ErrServiceCredential, now, now, Rejected, Stop, false},
 		{"inactive local", Adopt, 0, "", "", "", false, ErrCapabilityInactive, now, now, Rejected, Stop, false},
@@ -140,7 +140,11 @@ func TestAttemptWindowCannotProveNonDispatch(t *testing.T) {
 	for _, status := range []int{0, 200, 503} {
 		for _, op := range []AttemptOperation{Adopt, Propose, Assess} {
 			d := DecideAttempt(AttemptEvent{Operation: op, Result: Result{AttemptID: uuid.New(), Observation: OwnerObservation{Status: status, Reason: InvalidWindow}}})
-			if d.Action() != Stop || !d.Uncertain() || d.HoldBinding() != (op == Adopt) {
+			want := Stop
+			if op == Propose && status == 503 {
+				want = Wait
+			}
+			if d.Action() != want || !d.Uncertain() || d.HoldBinding() != (op == Adopt) {
 				t.Errorf("%s %d: %+v", op, status, d)
 			}
 		}

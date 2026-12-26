@@ -239,6 +239,9 @@ func TestCSV_C13_VerifyCorrectVerify(t *testing.T) {
 	if err = rev.review(s.CSV.Pin, raw); err != nil {
 		t.Fatal(err)
 	}
+	if len(rev.Feedback) != 1 || strings.Contains(rev.Feedback[0].Comment, "Reconsider the key") {
+		t.Error("unfiltered owner text")
+	}
 	if len(rev.Recheck) != len(items) {
 		t.Fatal("missing initial impact")
 	}

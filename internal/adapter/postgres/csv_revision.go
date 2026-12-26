@@ -125,7 +125,10 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 		return err
 	}
 	m := current.Start.Mandate
-	if current.Start.CSV == nil || current.Start.CSV.ModelID != d.Start.CSV.ModelID || current.Revision != d.Revision || current.Phase != "DRAFT" || current.AdoptionPending || time.Now().Before(current.LeaseUntil) || m.State != "ACTIVE" || m.Binding != d.Start.Mandate.Binding || time.Now().UnixMilli() >= m.BoundView().ExpiresAtMs {
+	// A pending adoption prevents any new proposal. It can only cancel
+	// an automatic return, under the same checkpoint fence below.
+	cancelReturn := prev != nil && prev.State == analysis.CSVRefused && prev.KeyAgain && next.State == analysis.CSVRefused && !next.KeyAgain
+	if current.Start.CSV == nil || current.Start.CSV.ModelID != d.Start.CSV.ModelID || current.Revision != d.Revision || current.Phase != "DRAFT" || current.AdoptionPending && !cancelReturn || time.Now().Before(current.LeaseUntil) || m.State != "ACTIVE" || m.Binding != d.Start.Mandate.Binding || time.Now().UnixMilli() >= m.BoundView().ExpiresAtMs {
 		return analysis.ErrConflict
 	}
 	head, err := csvHead(ctx, tx, id)

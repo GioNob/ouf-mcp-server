@@ -118,10 +118,12 @@ type CSVRevision struct {
 	// Only the reasons page for a terminal quarantine survives a restart.
 	ReasonsURL string `json:",omitempty"`
 	// The question of the owner about the keys, and the reasons already asked. See csv_key_return.go.
-	KeyReturn *orchestration.KeyReturn `json:",omitempty"`
-	KeyAsked  []string                 `json:",omitempty"`
-	KeyAgain  bool                     `json:",omitempty"` // The person has already confirmed this key: the same proposal goes again.
-	KeyOffer  *CSVKeyOffer             `json:"-"`
+	KeyReturn   *orchestration.KeyReturn `json:",omitempty"`
+	KeyAsked    []string                 `json:",omitempty"`
+	KeyBinding  string                   `json:",omitempty"`
+	ReaderDraft int64                    `json:",omitempty"` // Original selector when the same proposal is presented again.
+	KeyAgain    bool                     `json:",omitempty"` // The person has already confirmed this key: the same proposal goes again.
+	KeyOffer    *CSVKeyOffer             `json:"-"`
 	// Approval challenges always require a fresh owner read.
 	ReviewURL                                         string        `json:"-"`
 	ReviewRows                                        CSVReviewRows `json:"-"`
@@ -173,6 +175,9 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 	if key := r.RecoveryKey(); key != "" && len(next.Recoveries) == len(r.Recoveries)+1 {
 		session := next.Recoveries[len(r.Recoveries)]
 		return session.DecisionRef == key && session.PriorAttempts == r.chargedAttempts() && Digest(r.resumed(session)) == Digest(next)
+	}
+	if r.State == CSVRefused && next.State == r.State && next.Serial == r.Serial+1 && (r.KeyAgain || r.identicalQuestion()) {
+		return r.returnProgress(next)
 	}
 	// A proven refusal consumes no owner revision. Rebinding its version
 	// must leave the refused command and its entire checkpoint intact.
@@ -307,7 +312,7 @@ func (r CSVRevision) Admit(key, intent string) error {
 		}
 		return nil
 	}
-	if !CSVEditable(r.State) || slices.Contains(r.Reasons, CSVAllRowsQuarantined) {
+	if !CSVEditable(r.State) || slices.Contains(r.Reasons, CSVAllRowsQuarantined) || r.identicalQuestion() && key != r.keyAnswerForPage() {
 		return ErrConflict
 	}
 	return nil

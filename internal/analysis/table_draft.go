@@ -4,11 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
-	"net/url"
+
 	"os"
 	"regexp"
-	"strings"
+
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -30,41 +29,8 @@ func ValidTableCommandKey(s string) bool { return tableCommandKey.MatchString(s)
 
 func TableCatalogHash() string { return os.Getenv(TableCatalogSetting) }
 
-func TableReviewOrigin() string {
-	origin, err := url.Parse(os.Getenv("MCP_TABLE_REVIEW_ORIGIN"))
-	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil ||
-		(origin.Path != "" && origin.Path != "/") || origin.RawQuery != "" || origin.Fragment != "" || origin.ForceQuery {
-		return ""
-	}
-	origin.Path = ""
-	return origin.String()
-}
-
-// AtReviewOrigin tells whether a link is a page of the site at origin. The same
-// site may be written in two ways: capital letters in the name, or the port 443
-// that https implies. Any other difference is another site.
-func AtReviewOrigin(origin, link string) bool {
-	site := func(address string) string {
-		u, err := url.Parse(address)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
-			return ""
-		}
-		port := u.Port()
-		if port == "" {
-			port = "443"
-		}
-		// Only A-Z: outside ASCII a small letter may turn another name into ours.
-		host := strings.Map(func(r rune) rune {
-			if r >= 'A' && r <= 'Z' {
-				return r + 'a' - 'A'
-			}
-			return r
-		}, u.Hostname())
-		return net.JoinHostPort(host, port)
-	}
-	own := site(origin)
-	return own != "" && own == site(link)
-}
+func TableReviewOrigin() string               { return orchestration.TableReviewOrigin() }
+func AtReviewOrigin(origin, link string) bool { return orchestration.AtReviewOrigin(origin, link) }
 
 type TableKeyEvidence struct {
 	Scope    string `json:"scope"`

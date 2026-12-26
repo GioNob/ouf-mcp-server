@@ -2,10 +2,11 @@ package analysis
 
 import (
 	"encoding/json"
-	"log/slog"
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 // CSVOutcome counts what the published data of a finished load do not show.
@@ -58,7 +59,7 @@ func csvOutcome(body []byte) *CSVOutcome {
 	if out.Excluded >= out.Held {
 		out.Excluded -= out.Held
 	}
-	if rows, ok := readRowOutcome(reply.RowOutcome); ok {
+	if rows, ok := orchestration.ReadRowOutcome(reply.RowOutcome); ok {
 		out.Held, out.Excluded = rows.Held, rows.Excluded
 		if left := rows.Rows - rows.Entered; left > 0 {
 			out.Entered, out.Copies, out.NotRecords = rows.Entered, rows.IdenticalCopies, rows.NotRecords
@@ -82,39 +83,6 @@ func csvOutcome(body []byte) *CSVOutcome {
 	slices.SortStableFunc(out.Columns, func(a, b CSVUnreadable) int { return int(b.Cells - a.Cells) })
 	out.Columns = out.Columns[:min(len(out.Columns), csvUnreadableColumns)]
 	return &out
-}
-
-// csvRowOutcome holds the counts of ouf.csv-row-outcome.v1. Every row of the
-// file is in exactly one of the five.
-type csvRowOutcome struct {
-	Contract                                                   string
-	Rows, Entered, Held, IdenticalCopies, NotRecords, Excluded *int64
-}
-
-type csvRowCounts struct{ Rows, Entered, Held, IdenticalCopies, NotRecords, Excluded int64 }
-
-// readRowOutcome accepts the object only whole: counts that do not add up
-// would tell the person something false about the file.
-func readRowOutcome(raw json.RawMessage) (csvRowCounts, bool) {
-	var out csvRowCounts
-	if len(raw) == 0 || string(raw) == "null" {
-		return out, false
-	}
-	var reply csvRowOutcome
-	valid := json.Unmarshal(raw, &reply) == nil && reply.Contract == "ouf.csv-row-outcome.v1"
-	for _, field := range []struct {
-		from *int64
-		to   *int64
-	}{{reply.Rows, &out.Rows}, {reply.Entered, &out.Entered}, {reply.Held, &out.Held}, {reply.IdenticalCopies, &out.IdenticalCopies}, {reply.NotRecords, &out.NotRecords}, {reply.Excluded, &out.Excluded}} {
-		if valid = valid && field.from != nil && *field.from >= 0 && *field.from <= csvOutcomeMax; valid {
-			*field.to = *field.from
-		}
-	}
-	if !valid || out.Rows != out.Entered+out.Held+out.IdenticalCopies+out.NotRecords+out.Excluded {
-		slog.Warn("CSV_ROW_OUTCOME_IGNORED")
-		return csvRowCounts{}, false
-	}
-	return out, true
 }
 
 type CSVReviewRows struct{ HeldRows, RowCount int64 }
@@ -173,7 +141,7 @@ func ReadCSVPracticeState(body []byte) (state CSVPracticeState) {
 		if v.VisibilityURL != "" {
 			state.Link = v.VisibilityURL
 		}
-		state.Published, state.Outcome = state.Link != "", csvOutcome(body)
+		state.Published, state.Outcome = state.Link != "", csvOutcome(body).withHeader(nil)
 	case "IN_REVIEW":
 		state.ReviewRows = csvReviewRows(body)
 		var step struct{ Human struct{ ReviewURL string } }
@@ -191,10 +159,32 @@ func ReadCSVPracticeState(body []byte) (state CSVPracticeState) {
 		_ = json.Unmarshal(reply.Message, &message)
 		if reason := csvExecutionReason(reply.Next, message); reason != "" {
 			state.Stop = reason
+			if reason == CSVAllRowsQuarantined {
+				link, _ := previewObject(body)["reviewUrl"].(string)
+				if CSVReasonsLink(reply.OnboardingVersionID, link) {
+					state.Link = link
+				}
+			}
 			if strings.TrimPrefix(reason, "CSV_") == "DUPLICATE" {
 				state.Link = duplicatePage(body)
 			}
 		}
 	}
 	return state
+}
+
+// A direct read has no frozen header. Older checkpoints may have kept
+// column names before checking them, so apply this also on replay.
+func (o *CSVOutcome) withHeader(header []string) *CSVOutcome {
+	if o == nil || len(o.Columns) == 0 {
+		return o
+	}
+	out := *o
+	out.Columns = nil
+	for _, col := range o.Columns {
+		if slices.Contains(header, col.Name) {
+			out.Columns = append(out.Columns, col)
+		}
+	}
+	return &out
 }

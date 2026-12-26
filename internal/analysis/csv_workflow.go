@@ -297,10 +297,14 @@ func (r CSVRevision) proposal(s BatchStart) csvObject {
 			args["expectedRevision"] = *s.CSV.ReaderRevision
 			return args
 		}
-		if r.DraftRevision < 1 || r.DraftRevision > 1<<31 {
+		draft := r.DraftRevision
+		if r.ReaderDraft > 0 {
+			draft = r.ReaderDraft
+		}
+		if draft < 1 || draft > 1<<31 {
 			return nil
 		}
-		args["expectedRevision"] = r.DraftRevision - 1
+		args["expectedRevision"] = draft - 1
 	}
 	return args
 }
@@ -319,9 +323,9 @@ func hasReaderProofs(raw json.RawMessage) bool {
 
 const CSVAllRowsQuarantined = "CSV_ALL_ROWS_QUARANTINED"
 
-func (r *CSVRevision) rememberReasons(link string) {
-	r.ReviewURL = ""
-	if AtReviewOrigin(TableReviewOrigin(), link) {
+func (r *CSVRevision) rememberReasons(practice, link string) {
+	r.ReviewURL, r.ReasonsURL = "", ""
+	if CSVReasonsLink(practice, link) {
 		r.ReasonsURL, r.ReviewURL = link, link
 	}
 }
@@ -430,7 +434,7 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	r.PublicationRef, r.CanonicalType, r.ReviewURL = reply.PublicationRef, reply.CanonicalType, ""
 	r.Outcome = nil
 	if r.State == "VISIBLE" {
-		r.Outcome = csvOutcome(result.Body)
+		r.Outcome = csvOutcome(result.Body).withHeader(s.CSV.snapshot().Projection.Header)
 	}
 	if reply.Revision != r.Revision || r.HasProposals() && reply.BasisHash != r.BasisHash {
 		r.CodelistSummaries, r.UnrecognizedColumns = nil, nil
@@ -444,7 +448,7 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	case CSVExecutionBlocked:
 		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
 		if r.ExecutionStop == CSVAllRowsQuarantined {
-			r.rememberReasons(reply.ReviewURL)
+			r.rememberReasons(p.PracticeRef, reply.ReviewURL)
 		}
 	case "HELD":
 		r.observeHold(reply.Next, reply.Message)
@@ -527,6 +531,7 @@ func (c Coordinator) CSVPublishedDataURL(ctx context.Context, i orchestration.Id
 type CSVSummary struct {
 	CSVVisibility
 	Linked  bool
+	RetryAt time.Time
 	Passing bool // The page was not read because a service did not answer.
 	Outcome *CSVOutcome
 }
@@ -537,7 +542,9 @@ func (c Coordinator) CSVPublishedSummary(ctx context.Context, i orchestration.Id
 		if practice != "" { // A search without a practice has no link to lose.
 			linkLost(ctx, "PRACTICE_"+SafeError(err))
 		}
-		return CSVSummary{}
+		var out CSVSummary
+		out.readFailure(err)
+		return out
 	}
 	return c.csvSummary(ctx, i, s, r)
 }
@@ -551,7 +558,7 @@ func linkLost(ctx context.Context, cause string) {
 // csvSummary reads the known fields of the owner and ignores the others: a new
 // field of Onboarding must not hide the number and the link.
 func (c Coordinator) csvSummary(ctx context.Context, i orchestration.Identity, s BatchStart, r CSVRevision) CSVSummary {
-	out := CSVSummary{Outcome: r.Outcome}
+	out := CSVSummary{Outcome: r.Outcome.withHeader(s.CSV.snapshot().Projection.Header)}
 	lost := func(cause string) CSVSummary {
 		linkLost(ctx, cause)
 		return out
@@ -562,12 +569,12 @@ func (c Coordinator) csvSummary(ctx context.Context, i orchestration.Identity, s
 	}
 	epoch, err := c.Epoch(ctx, i, s.Profile.UnitRef)
 	if err != nil {
-		out.Passing = passingRead(err)
+		out.readFailure(err)
 		return lost("AUTHORIZATION_" + SafeError(err))
 	}
 	result, err := c.csvRowRead(ctx, i, sum, epoch, s)
 	if err != nil {
-		out.Passing = passingRead(err)
+		out.readFailure(err)
 		return lost("READ_" + SafeError(err))
 	}
 	if result.Replay {
@@ -595,7 +602,7 @@ func (c Coordinator) csvSummary(ctx context.Context, i orchestration.Identity, s
 		return lost("ANSWER_OF_ANOTHER_PUBLICATION")
 	}
 	v, ok := r.visibility(fields, practice)
-	if !ok && fields["publicColumns"] != nil {
+	if _, present := fields["publicColumns"]; !ok && present {
 		// The number informs the person and binds nothing. Without it the page
 		// is checked exactly as in a direct read of the practice.
 		slog.WarnContext(ctx, "CSV_PUBLIC_COLUMNS_IGNORED", "loaded", r.loadedColumns())
@@ -781,16 +788,19 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	if err = c.csvLocalAuthority(ctx, i, s); err != nil {
 		return zero, err
 	}
-	if cmd == nil && prev != nil && prev.KeyAgain && prev.State == CSVRefused && d.Terms == nil {
-		again := prev.sameAgain(s.ID, d.Revision)
-		cmd = &again
-		defer func() {
-			if repeatRefused(stepErr) {
-				// The draft no longer admits that plan: the person decides.
-				result, stepErr = *prev, nil
-				result.KeyAgain, result.KeyOffer = false, prev.keyOffer(d, items)
-			}
-		}()
+	if prev != nil && prev.State == CSVRefused && (prev.KeyAgain || prev.identicalQuestion()) {
+		if cmd == nil {
+			return c.repeatCSV(ctx, i, sum, d, *prev)
+		}
+		if prev.identicalQuestion() || prev.KeyAgain && cmd.CommandKey != prev.CommandKey {
+			return zero, ErrConflict
+		}
+	}
+	if prev != nil && prev.KeyReturn != nil && prev.KeyBinding != prev.returnBinding() {
+		// Historical cards extracted from prose cannot be shown.
+		prior := *prev
+		prior.KeyReturn = nil
+		prev = &prior
 	}
 	var intent string
 	if cmd != nil {
@@ -1719,7 +1729,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		r.State, r.OwnerVersion, r.ChallengeRenewable = CSVExecutionBlocked, reply.Version, false
 		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
 		if r.ExecutionStop == CSVAllRowsQuarantined {
-			r.rememberReasons(reply.ReviewURL)
+			r.rememberReasons(p.PracticeRef, reply.ReviewURL)
 		}
 		return nil
 	}
@@ -1825,9 +1835,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		default:
 			return ErrProfile
 		}
-		if r.MeaningOffers != nil || strings.TrimSpace(f.Comment) == "" {
-			reply.ReviewFeedback[n].Comment = question
-		}
+		reply.ReviewFeedback[n].Comment = question
 	}
 	updated := *r
 	updated.ChallengeRenewable = false
@@ -2111,7 +2119,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			reason = code
 		}
 		rev.refuse(reason)
-		rev.keyReturned(reason, result.Body, d.ConfirmedKey)
+		rev.keyReturned(reason, result.Body, d.ConfirmedKey, s.CSV)
 		return refused()
 	case orchestration.Wait:
 		if decision.Uncertain() && head.DispatchOpen && result.AttemptState != "" && liveCSV(s.CSV) {
@@ -2148,10 +2156,11 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	case orchestration.Stop:
 		if decision.Diagnosis() == orchestration.ErrAllRowsQuarantined {
 			rev.refuse(CSVAllRowsQuarantined)
+			rev.keyReturned(decision.Observation().Code, result.Body, nil, s.CSV)
 			var reply struct{ ReviewURL string }
 			rev.ReviewURL = ""
 			if ValidEvidenceJSON(result.Body) && json.Unmarshal(result.Body, &reply) == nil {
-				rev.rememberReasons(reply.ReviewURL)
+				rev.rememberReasons(s.CSV.Pin.PracticeRef, reply.ReviewURL)
 			}
 			return persist()
 		}

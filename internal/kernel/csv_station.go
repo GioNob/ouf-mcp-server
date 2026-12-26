@@ -231,9 +231,8 @@ func (s *workflowServer) csvPageUntil(ctx context.Context, start analysis.BatchS
 		if start.CSV.ReviewMeanings() {
 			continue
 		}
-		if manifest.CodelistEnabled() {
-			f.Comment = "Quale modifica richiede questa parte della proposta?"
-		}
+		// Older checkpoints may still contain the original comment.
+		f.Comment = "Quale modifica richiede questa parte della proposta?"
 		items = append(items, f)
 	}
 	for _, code := range rev.Reasons {

@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -33,6 +34,7 @@ func TestCSVOutcomeReachesTheChat(t *testing.T) {
 		want  string
 	}{
 		"older owner": {nil, ""},
+		"held":        {nextstep.Object{"excluded": 5, "heldRows": 4}, " Righe in quarantena: 4. Altre righe non caricate: 1."},
 		"clean":       {nextstep.Object{"represented": 300, "excluded": 0, "anomalies": 0, "blocks": 0, "unreadable": 0, "pendingSummary": nextstep.Object{"codes": 0, "occurrences": 0}}, ""},
 		"anomalies":   {nextstep.Object{"represented": 300, "excluded": 0, "anomalies": 7}, ""},
 		"unreadable":  {nextstep.Object{"represented": 300, "excluded": 0, "anomalies": 2, "unreadable": 2}, " Celle illeggibili lasciate vuote: 2."},
@@ -167,7 +169,7 @@ func TestCSVPracticeStateReachesTheChat(t *testing.T) {
 		more                             nextstep.Object
 		action, code, text               string
 	}{
-		"published":        {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"publishedDataUrl": "", "excluded": 1, "unreadable": 2}, "DONE", "CSV_VISIBLE", "Righe escluse: 1. Celle illeggibili lasciate vuote: 2. Puoi vedere i dati qui: https://review.invalid/trusted-human/published-data/?practice="},
+		"published":        {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"publishedDataUrl": "", "excluded": 1, "unreadable": 2}, "DONE", "CSV_VISIBLE", "Righe del file: 2 caricate, 1 esclusa da una regola. Celle illeggibili lasciate vuote: 2. Puoi vedere i dati qui: https://review.invalid/trusted-human/published-data/?practice="},
 		"closure":          {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"visibilityUrl": "", "closedByOther": "2026-12-25T10:00:00Z"}, "DONE", "CSV_VISIBLE", "Il 25/12 un collega autorizzato"},
 		"withdrawn":        {"BLOCKED", "WITHDRAWN", "PUBLICATION_WITHDRAWN", "NONE", nextstep.Object{"next": stop("CSV_WITHDRAWN", "Ritirata.")}, "BLOCKED", "CSV_WITHDRAWN", "La pubblicazione di questo file è stata ritirata"},
 		"foreign link":     {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"publishedDataUrl": "https://other.invalid/"}, "CALL_TOOL", "SOURCE_ACTIVE", ""},
@@ -180,6 +182,8 @@ func TestCSVPracticeStateReachesTheChat(t *testing.T) {
 		"revoked":          {"HELD", "REVOKED", "PUBLICATION_REVOKED", "NONE", nextstep.Object{"message": revoked + canary, "next": stop("CSV_REVOKED", revoked)}, "BLOCKED", "CSV_REVOKED", "revocata"},
 		"terms waiting":    {"IN_REVIEW", "IN_REVIEW", "DEPENDENCY_RECHECK_REQUIRED", "HUMAN_RECHECK READ_AGAIN", nextstep.Object{"humanReviewPending": false, "expiresAt": time.Hour, "termVerificationWaiting": true}, "WAIT_FOR_HUMAN", "DEPENDENCY_RECHECK", "https://review.invalid/card"},
 		"terms, no card":   {"IN_REVIEW", "IN_REVIEW", "DEPENDENCY_RECHECK_REQUIRED", "HUMAN_RECHECK READ_AGAIN", nextstep.Object{"humanReviewPending": false, "expiresAt": -time.Hour, "termVerificationWaiting": true}, "POLL", "ANALYSIS_RUNNING", "THS"},
+		"all held":         {"BLOCKED", "APPROVED", "READINESS_BLOCKED", "NONE", nextstep.Object{"reviewUrl": "", "next": stop(analysis.CSVAllRowsQuarantined, "")}, "BLOCKED", analysis.CSVAllRowsQuarantined, "https://review.invalid/trusted-human/onboarding/?practice="},
+		"wrong page":       {"BLOCKED", "APPROVED", "READINESS_BLOCKED", "NONE", nextstep.Object{"reviewUrl": "https://review.invalid/SENTINEL", "next": stop(analysis.CSVAllRowsQuarantined, "")}, "BLOCKED", analysis.CSVAllRowsQuarantined, "Nessuna riga"},
 		"older owner held": {"HELD", "", "", "", nextstep.Object{"message": revoked, "next": stop("CSV_REVOKED", revoked)}, "BLOCKED", "OWNER_STATE_UNKNOWN", ""},
 	} {
 		for _, setting := range []string{"false", "true"} {
@@ -190,6 +194,12 @@ func TestCSVPracticeStateReachesTheChat(t *testing.T) {
 					table := newJourney(t, "tutti", 1)
 					pin := table.store.start.CSV.Pin
 					body := practiceReply(table, "sha256:"+analysis.Digest("basis"), tc.state, 1)
+					if name == "published" {
+						body["message"] = "SENTINEL"
+						body["reviewFeedback"] = []any{nextstep.Object{"comment": "SENTINEL"}}
+						body["unreadableColumns"] = []any{nextstep.Object{"name": "SENTINEL", "count": 1}}
+						body["rowOutcome"] = nextstep.Object{"contract": "ouf.csv-row-outcome.v1", "rows": 3, "entered": 2, "held": 0, "identicalCopies": 0, "notRecords": 0, "excluded": 1, "questionCount": 1, "questions": []any{nextstep.Object{"rowNumber": 80, "cellValue": "SENTINEL"}}}
+					}
 					for _, k := range []string{"reviewUrl", "expiresAt", "challengeStatus", "humanReviewPending"} {
 						delete(body, k)
 					}
@@ -203,6 +213,9 @@ func TestCSVPracticeStateReachesTheChat(t *testing.T) {
 								body["next"] = nextstep.Object{"contract": "ouf.next-step.v1", "action": "WAIT_FOR_HUMAN", "reasonCode": "CSV_REVIEW_TERMS_WAITING", "userMessage": "Attesa.", "deadline": v, "tool": "ouf.wait",
 									"arguments": nextstep.Object{"view": "OPEN", "practiceRef": pin.PracticeRef}, "human": nextstep.Object{"reviewUrl": "https://review.invalid/card", "expiresAt": v, "decisionKind": "RECHECK"}}
 							}
+						}
+						if k == "reviewUrl" && v == "" {
+							v = "https://review.invalid/trusted-human/onboarding/?practice=" + pin.PracticeRef
 						}
 						if (k == "publishedDataUrl" || k == "visibilityUrl") && v == "" {
 							v = "https://review.invalid/trusted-human/published-data/?practice=" + pin.PracticeRef
@@ -223,6 +236,9 @@ func TestCSVPracticeStateReachesTheChat(t *testing.T) {
 						res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
 						if err != nil || res.IsError {
 							t.Fatal(err, ownerObject(res))
+						}
+						if raw, _ := json.Marshal(res); strings.Contains(string(raw), "rowOutcome") || strings.Contains(string(raw), "SENTINEL") {
+							t.Fatal("unfiltered practice data")
 						}
 						return checkStep(t, res)
 					}
@@ -256,7 +272,7 @@ func TestCSVPracticeStateReachesTheChat(t *testing.T) {
 // The person opened other columns in the card, so MCP no longer has their
 // list. The count reached through ouf.wait still brings the page of the data.
 func TestCSVLinkAfterTheCardThroughTheWait(t *testing.T) {
-	for name, failures := range map[string]int{"answers": 0, "back after two": 2, "never answers": 99} {
+	for name, failures := range map[string]int{"answers": 0, "practice unavailable": -1, "null columns": -2, "long wait": -3, "udp malformed": -4, "udp lost": -5, "back after two": 2, "never answers": 99} {
 		t.Run(name, func(t *testing.T) { csvLinkThroughTheWait(t, failures) })
 	}
 }
@@ -280,19 +296,53 @@ func csvLinkThroughTheWait(t *testing.T, failures int) {
 		}
 		link := "https://review.invalid/trusted-human/published-data/?practice=" + pin.PracticeRef
 		busy, reads := true, 0
+		var due time.Time
+		var columns any = 5
+		if failures == -2 {
+			columns = nil
+			failures = 0
+		}
+		badDelay, lost := failures == -4, failures == -5
+		if badDelay || lost {
+			failures = 0
+		}
+		failPractice := failures == -1
+		longWait := failures == -3
+		if failPractice {
+			failures = 0
+		}
+		if longWait {
+			failures = 1
+		}
 		table.svc.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 			switch {
 			case r.CapabilityID == rows && busy:
 				busy = false
+				if badDelay {
+					return orchestration.GatewayResponse{Status: 501, Problem: &orchestration.Problem{Status: 501, RetryAfter: "invalid"}}, nil
+				}
+				if lost {
+					return orchestration.GatewayResponse{}, io.ErrUnexpectedEOF
+				}
 				return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: "OWNER_UNAVAILABLE", RetryAfter: "8"}}, nil
 			case r.CapabilityID == rows:
 				return batchDecisionOwnerReply(nextstep.Object{"publicationRef": practice["publicationRef"], "lotId": uuid.NewString(), "sequenceNo": 1, "heldRows": 0, "visibleHash": "sha256:" + strings.Repeat("f", 64), "count": 120, "state": "VISIBLE"})
+			case (r.RowOperation == orchestration.RowRead || r.CapabilityID == "ouf.managed-source.onboarding.read") && time.Now().Before(due):
+				t.Fatalf("read %v early", time.Until(due))
+			case failPractice && r.CapabilityID == "ouf.managed-source.onboarding.read" && r.RowOperation == 0:
+				failPractice = false
+				due = time.Now().Add(120 * time.Second)
+				return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, RetryAfter: "120"}}, nil
+			case longWait && r.RowOperation == orchestration.RowRead && reads < failures:
+				reads++
+				due = time.Now().Add(120 * time.Second)
+				return orchestration.GatewayResponse{Status: 599, Problem: &orchestration.Problem{Status: 599, RetryAfter: "120"}}, nil
 			case r.RowOperation == orchestration.RowRead && reads < failures:
 				reads++
 				return orchestration.GatewayResponse{Status: 502, Problem: &orchestration.Problem{Status: 502}}, nil
 			case r.RowOperation == orchestration.RowRead:
 				reads++
-				return batchDecisionOwnerReply(nextstep.Object{"analysisId": store.start.ID, "practiceRef": pin.PracticeRef, "state": "PASS", "version": 3, "publicColumns": 5, "publishedDataUrl": link, "visibilityUrl": link, "next": table.owner.done})
+				return batchDecisionOwnerReply(nextstep.Object{"analysisId": store.start.ID, "practiceRef": pin.PracticeRef, "state": "PASS", "version": 3, "publicColumns": columns, "publishedDataUrl": link, "visibilityUrl": link, "next": table.owner.done})
 			case r.CapabilityID == "ouf.managed-source.onboarding.read":
 				return batchDecisionOwnerReply(practice)
 			}

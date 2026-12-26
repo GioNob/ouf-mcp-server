@@ -803,7 +803,10 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 								cmd.ExpectedRevision = store.draft.Revision
 								calls := proposals
 								rev, err := coordinator.CSVStep(bound, identity, start, &cmd)
-								if proposals != calls+1 || rev.Due.After(time.Now()) != tc.Wait || (err == nil) != tc.Wait || (rev.Delivery == analysis.DeliveryUncertain) != tc.Uncertain {
+								// On a CSV dispatch every owner 5xx waits for reconciliation,
+								// including an unusable Retry-After or an untrusted code.
+								wait := tc.Wait || tc.Status >= 500 && tc.Status < 600
+								if proposals != calls+1 || rev.Due.After(time.Now()) != wait || (err == nil) != wait || (rev.Delivery == analysis.DeliveryUncertain) != tc.Uncertain {
 									t.Errorf("proposal: %s %s %v %v", rev.State, rev.Delivery, rev.Due, err)
 								}
 								if tc.Status == 503 && tc.After == "" {

@@ -251,7 +251,7 @@ func DecideAttempt(e AttemptEvent) Decision {
 	}
 	// Normalize historical observations too, before interpreting a malformed
 	// owner window or a status that was permanent in the legacy protocol.
-	if manifest.CodelistEnabled() {
+	if manifest.CodelistEnabled() || e.Operation == ReadOwner || e.Operation == Propose || e.Operation == OpenCSV {
 		switch e.Operation {
 		case ReadOwner, Propose, OpenCSV, Assess, Mandate, MandateReceipt, ReviewEffect, Adopt:
 			o := &e.Result.Observation
@@ -651,7 +651,7 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		op = RowPropose
 	}
 	refusal := CSVRejection(op, o.Status, o.Code)
-	if manifest.CodelistEnabled() && ExchangeTransient(o.Status, err) && (o.Reason == "TRANSIENT_OWNER_WAIT" || o.Reason == CredentialWait) {
+	if ExchangeTransient(o.Status, err) && (o.Reason == "TRANSIENT_OWNER_WAIT" || o.Reason == CredentialWait) {
 		refusal = nil
 	}
 	if o.Status == 409 && o.Code == ErrStaleBinding.Error() {
@@ -789,7 +789,7 @@ func CSVRejection(op RowOperation, status int, code string) error {
 				return err
 			}
 			switch code {
-			case "CSV_ALL_ROWS_QUARANTINED":
+			case "CSV_ALL_ROWS_QUARANTINED", IdenticalRows:
 				return ErrAllRowsQuarantined
 			case "CODELIST_ABSTAIN":
 				if manifest.CodelistEnabled() {

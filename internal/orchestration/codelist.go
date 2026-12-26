@@ -80,37 +80,61 @@ func presentationRefusal(in Invocation, r GatewayResponse) GatewayResponse {
 	return r
 }
 
-// RefusalCard rewrites the two refusals that the person has to read. A file
-// without a usable row keeps the link to the reasons, a question about the
-// keys keeps its counts. Any other text of the owner is dropped, and every
-// other refusal keeps no body. The reader still checks the link and the names.
+type refusalCard struct {
+	Code      string     `json:"code"`
+	ReviewURL string     `json:"reviewUrl,omitempty"`
+	KeyReturn *KeyReturn `json:"keyReturn,omitempty"`
+}
+
+// Only the structured v1 questions are authoritative. Never decode a
+// gateway-provided keyReturn as a card issued by MCP.
 func RefusalCard(op RowOperation, status int, code string, body []byte) []byte {
-	refusal := CSVRejection(op, status, code)
-	if op != RowPropose || status != 422 || refusal == nil || !strictjson.Valid(body) {
+	if op != RowPropose || status != 422 || CSVRejection(op, status, code) == nil || !strictjson.Valid(body) {
 		return nil
 	}
-	var card struct {
-		Code      string     `json:"code"`
-		ReviewURL string     `json:"reviewUrl,omitempty"`
-		KeyReturn *KeyReturn `json:"keyReturn,omitempty"`
+	var reply struct{ ReviewURL string }
+	card := refusalCard{Code: code, KeyReturn: readKeyReturn(code, body)}
+	if code == IdenticalRows && card.KeyReturn == nil {
+		card.KeyReturn = &KeyReturn{Page: true}
 	}
-	if refusal == ErrAllRowsQuarantined {
-		if json.Unmarshal(body, &card) != nil || card.ReviewURL == "" {
-			return nil
+	if code == "CSV_ALL_ROWS_QUARANTINED" || code == IdenticalRows || card.KeyReturn != nil && card.KeyReturn.Page {
+		if json.Unmarshal(body, &reply) == nil {
+			card.ReviewURL = reply.ReviewURL
 		}
-		card.KeyReturn = nil
-	} else if card.KeyReturn = readKeyReturn(code, body); card.KeyReturn == nil {
+	}
+	if card.KeyReturn == nil && card.ReviewURL == "" {
 		return nil
 	}
-	card.Code = code
-	// Keep the link as written: escaping it could pass the size limit.
+	return encodeCard(card)
+}
+
+func encodeCard(card refusalCard) []byte {
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
 	enc.SetEscapeHTML(false)
-	if enc.Encode(card) != nil {
+	if enc.Encode(card) != nil || out.Len() > 65537 {
 		return nil
 	}
 	return bytes.TrimSpace(out.Bytes())
+}
+
+// The attempt and its filtered card commit together. The original owner
+// response, including any extra fields, never enters the replay ledger.
+func savedRefusal(code string, body, args []byte) []byte {
+	var card refusalCard
+	if len(body) == 0 || json.Unmarshal(body, &card) != nil || card.Code != code || CSVRejection(RowPropose, 422, code) == nil {
+		return nil
+	}
+	if card.ReviewURL != "" {
+		var req struct{ PracticeRef string }
+		if json.Unmarshal(args, &req) != nil || !CSVReasonsLink(req.PracticeRef, card.ReviewURL) {
+			card.ReviewURL = ""
+		}
+	}
+	if card.KeyReturn == nil && card.ReviewURL == "" {
+		return nil
+	}
+	return encodeCard(card)
 }
 
 // UsableDelay drops a Retry-After that says nothing: the local pause applies.

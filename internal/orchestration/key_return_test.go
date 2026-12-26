@@ -26,8 +26,8 @@ func TestKeyReturnKeepsOnlyTheCounts(t *testing.T) {
 		"both":       {repeated, `{"keys":[{"key":"tipo","entered":0,"rows":4,"better":"codice","betterRows":3}]}`},
 		"pair":       {repeated, `{"keys":[{"key":"a» e «b","entered":1,"rows":3,"better":"c","betterRows":3}]}`},
 		"better-301": {repeated, `{"keys":[{"key":"quartiere","entered":0,"rows":301,"better":"codice","betterRows":293}]}`},
-		"missing-1":  {incomplete, `{"missing":1}`},
-		"missing-2":  {incomplete, `{"missing":2}`},
+		"missing-1":  {incomplete, `{"missing":1,"missingKey":["via"],"rows":4}`},
+		"missing-2":  {incomplete, `{"missing":2,"missingKey":["via"],"rows":4}`},
 		// The same code, but the key itself is wrong: sending it again is useless.
 		"invalid-key": {incomplete, ""},
 	} {
@@ -44,9 +44,10 @@ func TestKeyReturnKeepsOnlyTheCounts(t *testing.T) {
 		"another status":    RefusalCard(RowPropose, 409, repeated, body),
 		"another operation": RefusalCard(RowReconcile, 422, repeated, body),
 		"another code":      RefusalCard(RowPropose, 422, "GROUP_MISSING", body),
+		"prose only":        RefusalCard(RowPropose, 422, repeated, []byte(`{"next":{"userMessage":"Con la chiave «sigla» entrano 1 righe su 4. Con «SENTINEL» ne entrerebbero 4."}}`)),
 		"no text":           RefusalCard(RowPropose, 422, repeated, []byte(`{"code":"`+repeated+`"}`)),
 		"not a text":        RefusalCard(RowPropose, 422, repeated, []byte(`{"next":{"userMessage":[1]}}`)),
-		"huge count":        RefusalCard(RowPropose, 422, repeated, []byte(strings.Replace(string(body), "su 4", "su 99999999999", 1))),
+		"huge count":        RefusalCard(RowPropose, 422, repeated, []byte(strings.Replace(string(body), `"rows":4`, `"rows":99999999999`, 1))),
 	} {
 		if got != nil {
 			t.Error(name, string(got))

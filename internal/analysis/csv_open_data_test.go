@@ -47,7 +47,7 @@ func TestCSVOpenDataAttestation(t *testing.T) {
 		"query":       {"url", base + "/test?x", false, "ACTIVE", "url"},
 		"empty":       {"url", "", false, "ACTIVE", "url"},
 		"not a link":  {"url", 7, false, "ACTIVE", "url"},
-		"no base":     {"base", "", false, "ACTIVE", "url"},
+		"no base":     {"base", "", false, "", "url"},
 		"unpublished": {"status", "STOPPED", false, "-", "url"},
 		"offered":     {"status", "OFF", false, "-", "url"},
 		"negative":    {"rows", -1, false, "-", "rows"},

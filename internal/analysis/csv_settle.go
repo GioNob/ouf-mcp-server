@@ -82,6 +82,8 @@ func (r CSVRevision) reopened() CSVRevision {
 // Waiting tells the person that a service, and not a choice, holds the work.
 func (r CSVRevision) Waiting() bool {
 	switch r.State {
+	case CSVRefused:
+		return r.identicalQuestion() && !r.Due.IsZero()
 	case CSVPrepared, CSVUncertain, "VERIFYING":
 		return r.OwnerWait || r.ServiceWait && r.ConsecutiveFailures > 0
 	}

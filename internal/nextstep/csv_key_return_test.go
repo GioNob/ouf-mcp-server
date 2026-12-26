@@ -70,7 +70,7 @@ func TestCSVKeyReturnAsksThePerson(t *testing.T) {
 	}
 	long := strings.Repeat("colonna molto lunga ", 20)
 	r := analysis.CSVRevision{State: analysis.CSVRefused, Reasons: []string{"KEY_UNIQUENESS_OR_MINIMALITY"}, Reading: reading, KeyReturn: &orchestration.KeyReturn{Missing: 7, Keys: []orchestration.KeyCount{{Key: long, Entered: 1, Rows: 9, Better: long + "b", BetterRows: 8}, {Key: "x"}}}}
-	if _, next := (Engine{}).CSVNext(id, analysis.CSVPin{}, r, time.Now().Add(time.Hour)); runes(next["userMessage"].(string)) > 400 || !strings.Contains(next["userMessage"].(string), "su 9") {
+	if _, next := (Engine{}).CSVNext(id, analysis.CSVPin{}, r, time.Now().Add(time.Hour)); runes(next["userMessage"].(string)) > 400 || !strings.Contains(next["userMessage"].(string), "gruppi") {
 		t.Error(next["userMessage"])
 	}
 }
@@ -138,5 +138,26 @@ func TestCSVKeyRuleComesFirst(t *testing.T) {
 		if !found {
 			t.Error(name, options)
 		}
+	}
+}
+
+func TestCSVTwoKeyQuestionsNeverOfferOneChangeForBoth(t *testing.T) {
+	r := analysis.CSVRevision{State: analysis.CSVRefused, Reasons: []string{"KEY_UNIQUENESS_OR_MINIMALITY"}, Reading: &analysis.CSVReading{}, KeyOffer: &analysis.CSVKeyOffer{Revision: 2}, KeyReturn: &orchestration.KeyReturn{Keys: []orchestration.KeyCount{{Key: "a", Better: "prima"}, {Key: "b", Better: "seconda"}}}}
+	_, n := rowKeyEngine().CSVNext("id", analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+	if n["action"] != "BLOCKED" || n["alternatives"] != nil && n["alternatives"].([]Object)[0]["tool"] != nil {
+		t.Fatal(n)
+	}
+}
+
+func TestIdenticalRowsWaitForPage(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	id := "12345678-1234-4234-8234-123456789abc"
+	url := "https://review.invalid/trusted-human/onboarding/?practice=" + id
+	r := analysis.CSVRevision{State: analysis.CSVRefused, Reasons: []string{"IDENTICAL_ROWS"}, ReasonsURL: url, KeyReturn: &orchestration.KeyReturn{Page: true, Identical: 4, Groups: 2}}
+	_, step := rowKeyEngine().CSVNext("id", analysis.CSVPin{PracticeRef: id}, r, time.Now().Add(time.Hour))
+	msg := step["userMessage"].(string)
+	opts := step["alternatives"].([]Object)
+	if !strings.Contains(msg, "4 righe") || !strings.Contains(msg, "2 gruppi") || !strings.HasSuffix(msg, url) || !strings.Contains(msg, "fatto") || len(opts) != 1 || opts[0]["tool"] != "source.analysis.read" || opts[0]["arguments"].(Object)["view"] != "ROW_MODEL" {
+		t.Fatal(step)
 	}
 }

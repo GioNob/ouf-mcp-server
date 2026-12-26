@@ -22,7 +22,7 @@ func TestCSVReasonsNewChat(t *testing.T) {
 	csvOutcomeSettings(t)
 	synctest.Test(t, func(t *testing.T) {
 		table := newJourney(t, "tutti", 1)
-		const link = "https://review.invalid/card"
+		link := "https://review.invalid/trusted-human/onboarding/?practice=" + table.store.start.CSV.Pin.PracticeRef
 		raw, err := json.Marshal(analysis.CSVRevision{Revision: 1, State: analysis.CSVRefused, Delivery: analysis.DeliveryRefused,
 			CommandKey: uuid.NewString(), Started: time.Now(), Reading: &analysis.CSVReading{}, Reasons: []string{analysis.CSVAllRowsQuarantined}, ReasonsURL: link})
 		if err != nil {
@@ -120,6 +120,7 @@ func TestCSVOfferReplicas(t *testing.T) {
 // to the person: another chat client does not repeat it.
 func TestCSVOfferSpentWhenShown(t *testing.T) {
 	csvOutcomeSettings(t)
+	t.Setenv(analysis.OpenDataBaseSetting, "https://public.invalid/prefix")
 	synctest.Test(t, func(t *testing.T) {
 		table := newJourney(t, "tutti", 1)
 		db := &offerStore{journeyStore: table.store}
@@ -170,7 +171,8 @@ func TestCSVOpenDataInstructions(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			session := newJourney(t, "tutti", 1).connect(t)
 			defer session.Close()
-			if strings.Contains(session.InitializeResult().Instructions, "pubblicazione su internet") != (base != "") {
+			text := session.InitializeResult().Instructions
+			if strings.Contains(text, "Proponi la pubblicazione su internet") != (base != "") || strings.Contains(text, "la pubblicazione su internet non è attiva") != (base == "") {
 				t.Errorf("wrong instructions with base %q", base)
 			}
 		})

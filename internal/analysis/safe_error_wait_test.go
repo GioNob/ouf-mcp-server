@@ -80,7 +80,12 @@ func TestCSVCorrectionReadAfterWait(t *testing.T) {
 			t.Fatal("read did not resume")
 		}
 	}
-	for status, want := range map[int]string{500: "ANALYSIS_OWNER_READ_REJECTED", 404: ErrUnavailable.Error()} {
+	for status := 500; status < 600; status++ {
+		if d := ownerDecision(orchestration.ReadOwner, orchestration.OwnerObservation{Status: status}, nil, now); d.Action() != orchestration.Wait {
+			t.Errorf("status %d: %v", status, d)
+		}
+	}
+	for status, want := range map[int]string{404: ErrUnavailable.Error()} {
 		d := ownerDecision(orchestration.ReadOwner, orchestration.OwnerObservation{Status: status}, nil, now)
 		if d.Action() != orchestration.Stop || SafeError(attemptFailure(d, nil)) != want {
 			t.Fatalf("status %d: %v", status, d)

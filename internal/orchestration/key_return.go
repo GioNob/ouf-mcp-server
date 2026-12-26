@@ -2,64 +2,118 @@ package orchestration
 
 import (
 	"encoding/json"
-	"regexp"
-	"strconv"
+	"strings"
+	"unicode"
 )
 
-// KeyReturn is what Onboarding says when it sends a proposal back, once, to
-// ask the person about its keys. The code alone does not tell this question
-// from a wrong key that the check has refused: the counts do.
-type KeyReturn struct {
-	Keys []KeyCount `json:"keys,omitempty"`
-	// Rows without the code of a linked object that could be optional.
-	Missing int64 `json:"missing,omitempty"`
-}
+const (
+	keyRepeated   = "KEY_UNIQUENESS_OR_MINIMALITY"
+	keyIncomplete = "KEY_INCOMPLETE"
+	IdenticalRows = "IDENTICAL_ROWS"
+)
 
-// KeyCount compares the key of one group with the column that lets most rows
-// in. Names of columns and counts of rows, never a cell.
+// KeyReturn is a private projection. The frozen header and proposal must
+// match it before anything can be shown or answered.
+type KeyReturn struct {
+	Keys       []KeyCount `json:"keys,omitempty"`
+	Missing    int64      `json:"missing,omitempty"`
+	MissingKey []string   `json:"missingKey,omitempty"`
+	Page       bool       `json:"page,omitempty"`
+	Identical  int64      `json:"identical,omitempty"`
+	Groups     int64      `json:"groups,omitempty"`
+	Rows       int64      `json:"rows,omitempty"`
+}
 type KeyCount struct {
-	Key        string `json:"key"` // The columns as Onboarding joins them.
+	Key        string `json:"key"`
 	Entered    int64  `json:"entered"`
 	Rows       int64  `json:"rows"`
 	Better     string `json:"better"`
 	BetterRows int64  `json:"betterRows"`
 }
 
-const (
-	keyRepeated   = "KEY_UNIQUENESS_OR_MINIMALITY"
-	keyIncomplete = "KEY_INCOMPLETE"
-	// One sentence for each group of the plan. The person reads the first.
-	keyReturnGroups = 8
-)
-
-// The owner writes the counts only in its sentences. They are read here, and
-// the sentences go no further. The reader checks the names against the plan.
-var (
-	keyCounts   = regexp.MustCompile(`Con la chiave «(.+?)» entrano (\d{1,9}) righe su (\d{1,9})\. Con «(.+?)» ne entrerebbero (\d{1,9})\.`)
-	keyAbsences = regexp.MustCompile(`(?:^| )In (\d{1,9}) rig(?:a|he) manca il codice di un elemento collegato\.`)
-)
+type rowChoice struct {
+	Effect  string
+	Entered *int64
+}
+type rowQuestion struct {
+	Code, AnsweredIn string
+	Key              []string
+	Alternative      *string
+	Rows, Groups     *int64
+	Yes, No          rowChoice
+}
 
 func readKeyReturn(code string, body []byte) *KeyReturn {
-	if code != keyRepeated && code != keyIncomplete {
-		return nil
-	}
-	var reply struct{ Next struct{ UserMessage string } }
+	var reply struct{ RowOutcome json.RawMessage }
 	if json.Unmarshal(body, &reply) != nil {
 		return nil
 	}
-	count := func(digits string) int64 {
-		n, _ := strconv.ParseInt(digits, 10, 64)
-		return n
+	counts, ok := ReadRowOutcome(reply.RowOutcome)
+	var q struct {
+		QuestionCount int
+		Questions     []rowQuestion
 	}
-	var out KeyReturn
-	for _, m := range keyCounts.FindAllStringSubmatch(reply.Next.UserMessage, keyReturnGroups) {
-		out.Keys = append(out.Keys, KeyCount{Key: m[1], Entered: count(m[2]), Rows: count(m[3]), Better: m[4], BetterRows: count(m[5])})
-	}
-	if m := keyAbsences.FindStringSubmatch(reply.Next.UserMessage); m != nil {
-		out.Missing = count(m[1])
-	}
-	if code == keyRepeated && len(out.Keys) == 0 || code == keyIncomplete && out.Missing == 0 {
+	if !ok || json.Unmarshal(reply.RowOutcome, &q) != nil || len(q.Questions) == 0 || len(q.Questions) > 8 {
 		return nil
 	}
-	return &out
+	if q.QuestionCount > len(q.Questions) {
+		return &KeyReturn{Page: true}
+	}
+	if q.QuestionCount != len(q.Questions) {
+		return nil
+	}
+	var out KeyReturn
+	validName := func(s string) bool {
+		return len(s) > 0 && len(s) <= 1024 && !strings.Contains(s, "» e «") && !strings.ContainsFunc(s, unicode.IsControl)
+	}
+	for _, item := range q.Questions {
+		if len(item.Key) == 0 || item.Rows == nil || *item.Rows <= 0 || *item.Rows > counts.Rows || item.Groups == nil || *item.Groups < 0 || *item.Groups > *item.Rows ||
+			item.Yes.Entered == nil || item.No.Entered == nil {
+			return nil
+		}
+		for _, name := range item.Key {
+			if !validName(name) {
+				return nil
+			}
+		}
+		yes, no := *item.Yes.Entered, *item.No.Entered
+		if yes < 0 || no < 0 || yes > counts.Rows || no > counts.Rows {
+			return nil
+		}
+		switch item.Code {
+		case keyRepeated:
+			if item.AnsweredIn != "CHAT" || item.Yes.Effect != "SAME_PROPOSAL" || item.No.Effect != "ALTERNATIVE_KEY" || item.Alternative == nil || !validName(*item.Alternative) || yes >= no {
+				return nil
+			}
+			out.Keys = append(out.Keys, KeyCount{strings.Join(item.Key, "» e «"), yes, counts.Rows, *item.Alternative, no})
+		case keyIncomplete:
+			if item.AnsweredIn != "CHAT" || item.Yes.Effect != "OPTIONAL_KEY" || item.No.Effect != "SAME_PROPOSAL" || item.Alternative != nil || *item.Groups != 0 || yes < no {
+				return nil
+			}
+			if out.Missing > 0 {
+				out.Page = true
+			}
+			out.Missing, out.MissingKey, out.Rows = *item.Rows, item.Key, counts.Rows
+		case IdenticalRows:
+			if item.AnsweredIn != "PAGE" || item.Yes.Effect != "ONE_ROW_PER_GROUP" || item.No.Effect != "ALL_HELD" || *item.Groups <= 0 || *item.Groups > *item.Rows/2 || yes < no {
+				return nil
+			}
+			out.Page = true
+			out.Identical += *item.Rows
+			out.Groups += *item.Groups
+			out.Rows = counts.Rows
+			if out.Identical > counts.Rows {
+				return nil
+			}
+		default:
+			return nil
+		}
+	}
+	if out.Page || len(out.Keys) > 1 {
+		return &KeyReturn{Page: true, Identical: out.Identical, Groups: out.Groups, Rows: counts.Rows}
+	}
+	if code == keyRepeated && len(out.Keys) > 0 || code == keyIncomplete && out.Missing > 0 {
+		return &out
+	}
+	return nil
 }

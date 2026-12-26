@@ -48,7 +48,8 @@ func (c Coordinator) CSVMissing(ctx context.Context, i orchestration.Identity, p
 	}
 	out := CSVMissing{AnalysisID: s.ID}
 	if r, err = c.CSVObserve(ctx, i, s, r); err != nil {
-		if !passingRead(err) {
+		out.Summary.readFailure(err)
+		if !out.Summary.Passing {
 			out.Step = CSVMissingUnknown
 		}
 		return out
@@ -80,8 +81,14 @@ func (r CSVRevision) Stopped() bool {
 	return r.OwnerStopped()
 }
 
-// passingRead applies the shared rule for a refused read: a wait means that
-// the service, not the practice, is the reason.
+// Preserve the absolute owner clock across the intervening UDP search.
+func (s *CSVSummary) readFailure(err error) {
+	s.Passing = passingRead(err)
+	if s.Passing {
+		s.RetryAt = mandateDecision(err).Due()
+	}
+}
+
 func passingRead(err error) bool {
 	return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Backoff: batchBackoff(1), Result: orchestration.Result{Decision: mandateDecision(err)}}).Action() == orchestration.Wait
 }

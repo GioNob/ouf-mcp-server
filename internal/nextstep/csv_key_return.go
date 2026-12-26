@@ -56,10 +56,29 @@ func (e Engine) csvAnswer(options []Object, id string, p analysis.CSVPin, r anal
 }
 
 // csvKeyReturn asks what only the person knows: which column the source gives
-// to each thing, or whether a linked object can be absent. No card exists yet,
-// so there is no link to show. Every answer is one complete command.
+// to each thing, or whether a linked object can be absent. Questions
+// reserved for the protected page never offer a mutation in chat.
 func (e Engine) csvKeyReturn(id string, p analysis.CSVPin, r analysis.CSVRevision) Object {
 	k, code := r.KeyReturn, r.Reasons[0]
+	if k.Page || len(k.Keys) > 1 {
+		msg := "La proposta riguarda più gruppi. Controlla tutte le chiavi nella pagina protetta della pratica prima di procedere."
+		if k.Identical > 0 {
+			groups := fmt.Sprintf("%d gruppi", k.Groups)
+			if k.Groups == 1 {
+				groups = "un gruppo"
+			}
+			msg = fmt.Sprintf("Ci sono %d righe identiche in %s. Nella pagina protetta del rifiuto scegli se far entrare una riga per gruppo. Scrivi «fatto» dopo la scelta.", k.Identical, groups)
+		} else if code == "IDENTICAL_ROWS" {
+			msg = "Ci sono righe identiche. Scegli nella pagina protetta se far entrare una riga per gruppo, poi scrivi «fatto»."
+		}
+		if analysis.CSVReasonsLink(p.PracticeRef, r.ReasonsURL) && runes(msg+" "+r.ReasonsURL) <= messageMax {
+			msg += " " + r.ReasonsURL
+		}
+		if (k.Identical > 0 || code == "IDENTICAL_ROWS") && e.Valid != nil && e.Valid("source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}) {
+			return Block(code, "", msg, manualOption{tool: "source.analysis.read", args: Object{"analysisId": id, "view": "ROW_MODEL"}, reason: code, message: "Dopo «fatto» rileggi lo stato della pratica."})
+		}
+		return ManualBlock(code, msg, "HUMAN_THS")
+	}
 	var parts []messagePart
 	if len(k.Keys) > 0 {
 		c := k.Keys[0]
@@ -72,9 +91,6 @@ func (e Engine) csvKeyReturn(id string, p analysis.CSVPin, r analysis.CSVRevisio
 		}
 		parts = append(parts, need(fmt.Sprintf("Con la chiave «%s» %s su %d. Con «%s» ne entrerebbero %d. Quale delle due è il codice che la fonte assegna, diverso per ogni riga?", c.Key, enter, c.Rows, c.Better, c.BetterRows)),
 			extra("Le righe con il codice mancante o ripetuto restano in quarantena."))
-		if more := len(k.Keys) - 1; more > 0 {
-			parts = append(parts, extra("La stessa domanda vale per altri gruppi di righe."))
-		}
 	}
 	if k.Missing > 0 {
 		rows, those := fmt.Sprintf("In %d righe", k.Missing), "entrano anche quelle righe; se no, restano in quarantena."

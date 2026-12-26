@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/testutil/attemptledger"
 	"github.com/google/uuid"
 )
 
@@ -39,7 +40,7 @@ type keyOwner struct {
 }
 
 func newKeyOwner(t *testing.T) *keyOwner {
-	o := &keyOwner{practiceOwner: newPracticeOwner(t)}
+	o := &keyOwner{practiceOwner: practiceWithRows(t, 4)}
 	bridge := o.run.c.Service.Gateway.(*tableAdoptionBridge)
 	next := bridge.execute
 	bridge.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
@@ -53,7 +54,7 @@ func newKeyOwner(t *testing.T) *keyOwner {
 
 func (o *keyOwner) answers(t *testing.T, name, code string) {
 	body := string(onboardingAnswer(t, name))
-	body = strings.NewReplacer("«sigla»", "«codice»", "«titolo»", "«via»").Replace(body)
+	body = strings.NewReplacer("sigla", "codice", "titolo", "via", "aad6186f-d957-4cbe-a808-a3e8ea1a382f", o.run.store.draft.Start.CSV.Pin.PracticeRef).Replace(body)
 	o.propose = append(o.propose, func() orchestration.GatewayResponse {
 		response := semanticProblem(422, code)
 		response.Body = orchestration.RefusalCard(orchestration.RowPropose, 422, code, []byte(body))
@@ -61,9 +62,8 @@ func (o *keyOwner) answers(t *testing.T, name, code string) {
 	})
 }
 
-func (o *keyOwner) answersText(message, code string) {
-	message = strings.NewReplacer("«sigla»", "«codice»", "«titolo»", "«via»").Replace(message)
-	body, _ := json.Marshal(csvObject{"code": code, "next": csvObject{"userMessage": message}})
+func (o *keyOwner) answersRowQuestions(body []byte, code string) {
+	body = []byte(strings.NewReplacer("sigla", "codice", "titolo", "via").Replace(string(body)))
 	o.propose = append(o.propose, func() orchestration.GatewayResponse {
 		response := semanticProblem(422, code)
 		response.Body = orchestration.RefusalCard(orchestration.RowPropose, 422, code, body)
@@ -193,18 +193,20 @@ func TestConfirmedKeyIsNotAskedAgain(t *testing.T) {
 	}
 	o = confirmed(t, "key-first", keyRepeats)
 	o.propose = nil
-	var first, second struct{ Next struct{ UserMessage string } }
-	if json.Unmarshal(onboardingAnswer(t, "key-first"), &first) != nil || json.Unmarshal(onboardingAnswer(t, "missing-2"), &second) != nil {
-		t.Fatal("answers")
-	}
-	o.answersText(first.Next.UserMessage+" "+second.Next.UserMessage, keyRepeats)
+	first := previewObject(onboardingAnswer(t, "key-first"))
+	second := previewObject(onboardingAnswer(t, "missing-2"))
+	rows := first["rowOutcome"].(csvObject)
+	rows["questionCount"] = 2
+	rows["questions"] = append(rows["questions"].([]any), second["rowOutcome"].(csvObject)["questions"].([]any)[0])
+	raw, _ := json.Marshal(first)
+	o.answersRowQuestions(raw, keyRepeats)
 	if r = o.until(t, state(CSVRefused)); r.KeyAgain || r.KeyReturn == nil || len(r.KeyReturn.Keys) != 0 || r.KeyReturn.Missing == 0 || !slices.Equal(r.KeyAsked, []string{keyAbsent, keyRepeats}) {
 		t.Fatal(r.KeyAgain, r.KeyReturn, r.KeyAsked)
 	}
 	// No row enters with that key: the practice would close, so the person decides.
 	o = confirmed(t, "key-first", keyRepeats)
 	o.propose = nil
-	o.answersText(strings.Replace(first.Next.UserMessage, "entrano 1 righe", "entrano 0 righe", 1), keyRepeats)
+	o.answersRowQuestions([]byte(strings.ReplaceAll(strings.ReplaceAll(string(onboardingAnswer(t, "key-first")), `"entered":1`, `"entered":0`), `"held":3`, `"held":4`)), keyRepeats)
 	if r = o.until(t, state(CSVRefused)); r.KeyAgain || r.KeyReturn == nil || r.KeyReturn.Keys[0].Entered != 0 {
 		t.Fatal(r.KeyAgain, r.KeyReturn)
 	}
@@ -309,7 +311,7 @@ func TestKeyReturnIgnoresAnotherRefusal(t *testing.T) {
 	for name, body := range map[string]string{
 		"wrong key":        string(onboardingAnswer(t, "invalid-key")),
 		"unknown key":      strings.ReplaceAll(string(onboardingAnswer(t, "key-first")), "«titolo»", "«via»"),
-		"impossible count": strings.ReplaceAll(strings.Replace(string(onboardingAnswer(t, "key-first")), "ne entrerebbero 4", "ne entrerebbero 9", 1), "«sigla»", "«codice»"),
+		"impossible count": strings.ReplaceAll(strings.Replace(string(onboardingAnswer(t, "key-first")), `"entered":4`, `"entered":9`, 1), "sigla", "codice"),
 	} {
 		code := keyRepeats
 		if name == "wrong key" {
@@ -486,5 +488,132 @@ func TestHeldRowsRefusedByThePerson(t *testing.T) {
 	}
 	if CSVEditable(r.State) || !errors.Is(r.Admit(r.KeyAnswer("batch", 1), "another"), ErrConflict) {
 		t.Fatal("reopened after the refusal")
+	}
+}
+
+func TestNoAutomaticReturnAfterEdit(t *testing.T) {
+	for _, edit := range []string{"revision", "identity", "adoption"} {
+		o := newKeyOwner(t)
+		o.run.store.draft.ConfirmedKey = []string{"codice"}
+		o.answers(t, "key-first", keyRepeats)
+		if !o.until(t, state(CSVRefused)).KeyAgain {
+			t.Fatal("not confirmed")
+		}
+		switch edit {
+		case "revision":
+			o.run.store.draft.Revision++
+		case "identity":
+			o.run.store.rev.RequestHash = Digest("different")
+		case "adoption":
+			o.run.store.draft.AdoptionPending = true
+		}
+		r, e := o.step(t)
+		o.restart(t)
+		if e != nil || r.KeyAgain || o.run.store.rev.KeyAgain || o.run.store.draft.Terms != nil || len(o.keys) != 1 {
+			t.Errorf("%s: %v %s saved again=%v", edit, e, r.State, o.run.store.rev.KeyAgain)
+		}
+	}
+}
+
+func TestNoUnverifiedAlternative(t *testing.T) {
+	o := newKeyOwner(t)
+	body := strings.NewReplacer("sigla", "codice", "titolo", "SENTINEL").Replace(string(onboardingAnswer(t, "key-first")))
+	o.propose = append(o.propose, func() orchestration.GatewayResponse {
+		r := semanticProblem(422, keyRepeats)
+		r.Body = orchestration.RefusalCard(orchestration.RowPropose, 422, keyRepeats, []byte(body))
+		return r
+	})
+	if r := o.until(t, state(CSVRefused)); r.KeyReturn != nil || r.KeyOffer != nil {
+		t.Fatal(r.KeyReturn)
+	}
+}
+
+func TestIdenticalRowsFollowProtectedPage(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	for _, code := range []string{"IDENTICAL_ROWS", CSVAllRowsQuarantined} {
+		o := newKeyOwner(t)
+		pin := o.run.store.draft.Start.CSV.Pin
+		url := "https://review.invalid/trusted-human/onboarding/?practice=" + pin.PracticeRef
+		var rows csvObject
+		json.Unmarshal([]byte(`{"contract":"ouf.csv-row-outcome.v1","rows":4,"entered":0,"held":4,"identicalCopies":0,"notRecords":0,"excluded":0,"reasons":[{"code":"KEY_REPEATED","count":4}],"questionCount":1,"questions":[{"code":"IDENTICAL_ROWS","answeredIn":"PAGE","key":["codice"],"alternative":null,"rows":4,"groups":2,"confirmed":false,"yes":{"effect":"ONE_ROW_PER_GROUP","entered":2},"no":{"effect":"ALL_HELD","entered":0}}]}`), &rows)
+		o.propose = append(o.propose, func() orchestration.GatewayResponse {
+			r := semanticProblem(422, code)
+			raw, _ := json.Marshal(csvObject{"code": code, "reviewUrl": url, "rowOutcome": rows})
+			r.Body = orchestration.RefusalCard(orchestration.RowPropose, 422, code, raw)
+			return r
+		})
+		r := o.until(t, func(r CSVRevision) bool { return r.State == CSVRefused || r.ServiceWait || len(o.keys) > 1 })
+		if r.ReasonsURL != url || r.KeyReturn == nil {
+			t.Errorf("%s: %s %v", code, r.State, r.Reasons)
+			continue
+		}
+		bridge := o.run.c.Service.Gateway.(*tableAdoptionBridge)
+		original := bridge.execute
+		reads := 0
+		bridge.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			if req.CapabilityID == csvRead && req.RowOperation == 0 {
+				reads++
+				if reads == 1 {
+					failure := semanticProblem(503, "SOURCE_UNAVAILABLE")
+					failure.RetryAfter = "120"
+					return failure, nil
+				}
+			}
+			v, e := original(req)
+			if req.CapabilityID == csvRead && req.RowOperation == 0 {
+				b := previewObject(v.Body)
+				b["rowOutcome"] = rows
+				v.Body, _ = json.Marshal(b)
+			}
+			return v, e
+		}
+		o.restart(t)
+		if _, e := o.run.step(o.confirmation()); !errors.Is(e, ErrConflict) {
+			t.Fatal("chat command bypassed page", e)
+		}
+		before := time.Now()
+		wait, err := o.run.step(nil)
+		if err != nil || !wait.Waiting() || wait.Due.Before(before.Add(120*time.Second)) {
+			t.Fatal("page wait", err, wait.State, wait.Due, wait.Waiting())
+		}
+		o.restart(t)
+		if paused, err := o.run.step(nil); err != nil || !paused.Due.Equal(wait.Due) || reads != 1 {
+			t.Fatal("lost page pause", err, reads)
+		}
+		if r, e := o.step(t); e != nil || r.State != CSVRefused || len(o.keys) != 1 {
+			t.Fatal(r.State, e)
+		}
+		rows["entered"], rows["held"], rows["identicalCopies"], rows["reasons"] = 2, 0, 2, []any{}
+		rows["questions"].([]any)[0].(csvObject)["confirmed"] = true
+		o.restart(t)
+		o.until(t, state("VERIFYING"))
+		if len(o.keys) != 2 || o.keys[0] == o.keys[1] || Digest(o.sent[0]["basis"]) != Digest(o.sent[1]["basis"]) {
+			t.Fatal("different proposal", o.keys)
+		}
+	}
+}
+
+type interruptCSVRefusal struct{ *liveStore }
+
+func (s interruptCSVRefusal) SaveCSV(ctx context.Context, scope Scope, sum string, d TableDraft, prev *CSVRevision, next CSVRevision) error {
+	if next.State == CSVRefused {
+		return errLiveCrash
+	}
+	return s.liveStore.SaveCSV(ctx, scope, sum, d, prev, next)
+}
+
+func TestKeyReturnAfterLedgerCommit(t *testing.T) {
+	o := newKeyOwner(t)
+	o.answers(t, "key-first", keyRepeats)
+	o.run.c.Service.Admission = &attemptledger.Ledger{}
+	o.run.c.Store = interruptCSVRefusal{o.run.store}
+	if _, err := o.step(t); !errors.Is(err, errLiveCrash) || o.run.store.rev == nil || !o.run.store.rev.DispatchOpen {
+		t.Fatal("not interrupted after refused dispatch", err)
+	}
+	o.restart(t)
+	o.run.c.Store = o.run.store
+	r := o.until(t, state(CSVRefused))
+	if r.KeyReturn == nil || r.KeyReturn.Keys[0].Better != "via" || len(o.keys) != 1 {
+		t.Fatal(r.KeyReturn, o.keys)
 	}
 }

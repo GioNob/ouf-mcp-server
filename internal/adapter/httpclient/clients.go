@@ -534,6 +534,14 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	if e == nil {
 		defer res.Body.Close()
 		out.Status, out.RetryAfter, out.BackendRequestID = res.StatusCode, res.Header.Get("Retry-After"), res.Header.Get("X-Backend-Request-ID")
+		if (csv || in.CSVReceiptRead || in.RowOperation != 0 || in.CapabilityID == "ouf.managed-source.onboarding.read") && orchestration.ExchangeTransient(out.Status, nil) {
+			if len(res.Header.Values("Retry-After")) != 1 {
+				out.RetryAfter = ""
+			}
+			out.RetryAfter = orchestration.UsableDelay(out.RetryAfter)
+			out.Problem = &orchestration.Problem{Status: out.Status, RetryAfter: out.RetryAfter}
+			return out, nil
+		}
 		out.Body, e = io.ReadAll(io.LimitReader(res.Body, limit+1))
 	}
 	if e != nil {
@@ -544,7 +552,7 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 			}
 			return out, orchestration.ErrTransportPermanent
 		}
-		if method == http.MethodGet || (csv || scope != "") && in.OperationClass == "READ" {
+		if in.CSVReceiptRead || method == http.MethodGet || (csv || scope != "") && in.OperationClass == "READ" {
 			failure, _, err := batchNetworkFailure(e)
 			return failure, err
 		}
@@ -591,6 +599,16 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 			if reason := analysis.CSVRejection(in.RowOperation, res.StatusCode, p.Code); reason != nil {
 				if reason != orchestration.ErrCSVConfiguration {
 					refused := rejectedRequest(ctx, in, endpoint.Path, res.StatusCode, res.StatusCode, reason)
+					if in.RowOperation == orchestration.RowPropose && p.Code == orchestration.IdenticalRows && res.StatusCode == 422 {
+						refused.Problem.Code = p.Code
+					}
+					if in.RowOperation == orchestration.RowPropose && reason == orchestration.ErrCSVShape {
+						// A local shape diagnosis is not an owner reason.
+						refused.Problem.Code = ""
+						if analysis.CSVCorrectable(p.Code) {
+							refused.Problem.Code = p.Code
+						}
+					}
 					refused.Body = orchestration.RefusalCard(in.RowOperation, res.StatusCode, p.Code, out.Body)
 					return refused, nil
 				}

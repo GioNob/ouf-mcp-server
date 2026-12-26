@@ -41,7 +41,8 @@ func TestCSVOutcomeMessages(t *testing.T) {
 
 func TestCSVHeldReview(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
-	const link = "https://review.invalid/card"
+	const practice = "12345678-1234-4234-8234-123456789abc"
+	const link = "https://review.invalid/trusted-human/onboarding/?practice=" + practice
 	const plain = "Apri la scheda nella THS per decidere."
 	for fields, want := range map[string]string{
 		`"heldRows":1,"rowCount":301`:         plain + " 1 riga su 301 resta in quarantena, al massimo 300 entrano. La trovi con il motivo nella pagina di approvazione.\nLink: " + link,
@@ -90,10 +91,11 @@ func TestCSVHeldReview(t *testing.T) {
 
 func TestCSVAllHeldStopsAtReview(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
-	link := analysis.TableReviewOrigin() + "/review"
+	const practice = "12345678-1234-4234-8234-123456789abc"
+	link := analysis.TableReviewOrigin() + "/trusted-human/onboarding/?practice=" + practice
 	for _, url := range []string{link, "", "invalid", "https://other.invalid/card", link + strings.Repeat("x", 400)} {
 		r := analysis.CSVRevision{State: analysis.CSVRefused, Reasons: []string{analysis.CSVAllRowsQuarantined}, ReviewURL: url}
-		station, next := (Engine{}).CSVNext("", analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+		station, next := (Engine{}).CSVNext("", analysis.CSVPin{PracticeRef: practice}, r, time.Now().Add(time.Hour))
 		msg := next["userMessage"].(string)
 		if station != "BLOCKED" || next["action"] != "BLOCKED" || next["reasonCode"] != analysis.CSVAllRowsQuarantined || !strings.Contains(msg, "non è stato pubblicato nulla") || !strings.Contains(msg, "correggi il file alla fonte") || strings.Contains(msg, "https") != (url == link) || url == link && msg != "Nessuna riga può entrare, quindi non è stato pubblicato nulla. Guarda il motivo di ogni riga, correggi il file alla fonte e caricalo di nuovo. I motivi sono qui: "+link || runes(msg) > 400 {
 			t.Fatal(next)
@@ -102,7 +104,8 @@ func TestCSVAllHeldStopsAtReview(t *testing.T) {
 }
 
 func TestCSVAllHeldRestart(t *testing.T) {
-	const link = "https://review.invalid/card"
+	const practice = "12345678-1234-4234-8234-123456789abc"
+	const link = "https://review.invalid/trusted-human/onboarding/?practice=" + practice
 	for _, r := range []analysis.CSVRevision{
 		{State: analysis.CSVRefused, Reasons: []string{analysis.CSVAllRowsQuarantined}, ReasonsURL: link},
 		{State: analysis.CSVExecutionBlocked, ExecutionStop: analysis.CSVAllRowsQuarantined, ReasonsURL: link},
@@ -114,7 +117,7 @@ func TestCSVAllHeldRestart(t *testing.T) {
 		}
 		for _, origin := range []string{"https://review.invalid", "https://other.invalid"} {
 			t.Setenv("MCP_TABLE_REVIEW_ORIGIN", origin)
-			_, next := (Engine{}).CSVNext("", analysis.CSVPin{}, saved, time.Now().Add(time.Hour))
+			_, next := (Engine{}).CSVNext("", analysis.CSVPin{PracticeRef: practice}, saved, time.Now().Add(time.Hour))
 			if strings.Contains(next["userMessage"].(string), link) != (origin == "https://review.invalid") {
 				t.Fatal(next)
 			}
@@ -274,6 +277,24 @@ func TestCSVRowsAreTold(t *testing.T) {
 		msg := next["userMessage"].(string)
 		if !strings.Contains(msg, want) || !strings.Contains(msg, "non è attiva in questa installazione") || !strings.HasSuffix(msg, link) || runes(msg) > csvMessageMax {
 			t.Error(runes(msg), msg)
+		}
+	}
+}
+
+func TestCSVActiveRowsAndBoundLink(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	id, five := "12345678-1234-4234-8234-123456789abc", 5
+	link := "https://review.invalid/trusted-human/published-data/?practice=" + id
+	next := apiDone("READ_VERIFIED", "Con le tue autorizzazioni puoi leggere 81 oggetti; 4 righe sono in attesa di correzione. Non ricaricare il file corretto: i dati comparirebbero due volte.", "SUCCEEDED")
+	AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{PublicColumns: &five, VisibilityURL: link, OpenData: &analysis.CSVOpenData{Status: "ACTIVE", URL: "https://open.invalid/data", Rows: 81, ReviewURL: link}}, Outcome: &analysis.CSVOutcome{Entered: 81, Held: 4, Copies: 1}})
+	msg := next["userMessage"].(string)
+	if !strings.Contains(msg, "1 copia identica") || !strings.HasSuffix(msg, link) || runes(msg) > 400 {
+		t.Error(msg)
+	}
+	for _, bad := range []string{link, "https://review.invalid/trusted-human/onboarding/?practice=12345678-1234-4234-8234-123456789abd"} {
+		_, n := (Engine{}).CSVNext("", analysis.CSVPin{PracticeRef: id}, analysis.CSVRevision{State: analysis.CSVRefused, Reasons: []string{analysis.CSVAllRowsQuarantined}, ReasonsURL: bad}, time.Now().Add(time.Hour))
+		if strings.Contains(n["userMessage"].(string), bad) {
+			t.Error(n)
 		}
 	}
 }

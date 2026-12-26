@@ -180,7 +180,7 @@ func TestCSVTransportAndRefusals(t *testing.T) {
 	if _, err = c.Execute(t.Context(), req, time.Second); !errors.Is(err, orchestration.ErrIdempotencyOutcomeUnknown) {
 		t.Error("truncated HTTP response", err)
 	}
-	for status, code := range map[int]string{401: "SERVICE_CREDENTIAL_REJECTED", 404: "ANALYSIS_CAPABILITY_INACTIVE", 400: "CSV_REQUEST_SHAPE_REJECTED", 422: "CSV_REQUEST_SHAPE_REJECTED"} {
+	for status, code := range map[int]string{401: "SERVICE_CREDENTIAL_REJECTED", 404: "ANALYSIS_CAPABILITY_INACTIVE", 400: "DUPLICATE_DEFAULT", 422: "DUPLICATE_DEFAULT"} {
 		log.Reset()
 		c.Client.Transport = csvTransport(func(*http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(`{"code":"DUPLICATE_DEFAULT"}`))}, nil

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +31,14 @@ type practiceOwner struct {
 
 func newPracticeOwner(t *testing.T) *practiceOwner {
 	t.Helper()
-	r := newLinkedRun(t, linkedWorlds()["luogo"], true)
+	return practiceWithRows(t, 2)
+}
+
+func practiceWithRows(t *testing.T, rows int64) *practiceOwner {
+	r := linkedProfile(t, func(observed csvObject, items []TableReviewItem) {
+		observed["rowCount"] = json.Number(strconv.FormatInt(rows, 10))
+		observed["columns"].(csvObject)[items[0].Name].(csvObject)["distinctCount"] = observed["rowCount"]
+	}, linkedWorlds()["luogo"], true, "codice")
 	o := &practiceOwner{run: r, state: "PINNED", version: r.store.draft.Start.CSV.PracticeVersion, next: practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}
 	if j := r.assess(t, r.cmd); j.Stage != "READY" {
 		t.Fatal(j.Stage, j.Reason)
@@ -111,7 +119,7 @@ func TestQuarantineReasonsCheckpoint(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
 	for _, link := range []string{"https://other.invalid/page", "https://user@review.invalid/page", "http://review.invalid/page"} {
 		r := CSVRevision{ReviewURL: "https://review.invalid/challenge"}
-		r.rememberReasons(link)
+		r.rememberReasons(uuid.NewString(), link)
 		if r.ReasonsURL != "" || r.ReviewURL != "" {
 			t.Fatal("untrusted reasons page")
 		}
@@ -129,20 +137,21 @@ func TestAllRowsQuarantinedReconciliation(t *testing.T) {
 func TestAllRowsQuarantinedStopsProposal(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
 	o := newPracticeOwner(t)
+	link := "https://review.invalid/trusted-human/onboarding/?practice=" + o.run.store.draft.Start.CSV.Pin.PracticeRef
 	o.propose = append(o.propose, func() orchestration.GatewayResponse {
 		response := semanticProblem(422, CSVAllRowsQuarantined)
-		response.Body = []byte(`{"code":"CSV_ALL_ROWS_QUARANTINED","reviewUrl":"https://review.invalid/card","message":"CANARY"}`)
+		response.Body = []byte(`{"code":"CSV_ALL_ROWS_QUARANTINED","reviewUrl":"` + link + `","message":"CANARY"}`)
 		return response
 	})
 	r := o.until(t, state(CSVRefused))
-	if len(o.keys) != 1 || len(r.Reasons) != 1 || r.Reasons[0] != "CSV_ALL_ROWS_QUARANTINED" || r.ReviewURL != "https://review.invalid/card" || CSVCorrectable(CSVAllRowsQuarantined) {
+	if len(o.keys) != 1 || len(r.Reasons) != 1 || r.Reasons[0] != "CSV_ALL_ROWS_QUARANTINED" || r.ReviewURL != link || CSVCorrectable(CSVAllRowsQuarantined) {
 		t.Fatal(r.Reasons, len(o.keys))
 	}
 	if !errors.Is(r.Admit(uuid.NewString(), r.Intent), ErrConflict) {
 		t.Fatal("new proposal admitted")
 	}
 	raw, err := json.Marshal(r)
-	if err != nil || strings.Contains(string(raw), "CANARY") || !strings.Contains(string(raw), "https://review.invalid/card") {
+	if err != nil || strings.Contains(string(raw), "CANARY") || !strings.Contains(string(raw), link) {
 		t.Fatal("missing or unsafe refusal checkpoint", err)
 	}
 	if again, err := o.step(t); err != nil || again.State != CSVRefused || len(o.keys) != 1 {

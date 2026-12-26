@@ -235,7 +235,16 @@ func TestCSVWorkerClassAndAssessment(t *testing.T) {
 			obs := orchestration.ObserveOwner(r, nil, now)
 			for _, op := range []orchestration.AttemptOperation{orchestration.Assess, orchestration.Mandate, orchestration.Adopt, orchestration.Propose} {
 				d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Clock: func() time.Time { return now }, Result: orchestration.Result{Observation: obs, Problem: r.Problem}})
-				if (d.Action() == orchestration.Wait) != tc.Wait || d.Uncertain() != (op != orchestration.Mandate && tc.Uncertain) {
+				wait, uncertain := tc.Wait, op != orchestration.Mandate && tc.Uncertain
+				if op == orchestration.Propose {
+					if tc.After == "invalid" {
+						wait = true
+					}
+					if tc.Code == "ANALYSIS_AUTHORIZATION_RESPONSE_INVALID" {
+						wait, uncertain = true, false
+					}
+				}
+				if (d.Action() == orchestration.Wait) != wait || d.Uncertain() != uncertain {
 					t.Errorf("%s: %+v", op, d)
 				}
 				if op == orchestration.Propose && (tc.Status == 409 && d.Diagnosis() != ErrConflict || tc.Status == 403 && d.Diagnosis() != ErrScope) {

@@ -434,7 +434,7 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 				noun = " elemento."
 			}
 			msg := "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere " + count + noun
-			if held, ok := ownerInt(owner["heldRows"]); ok && held > 0 {
+			if held := CSVHeldTold(owner); held > 0 {
 				// The count is what this person can read, not all the data.
 				objects, rows := "oggetti", "righe sono"
 				if count == "1" {
@@ -1312,6 +1312,10 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 		return ManualBlock(code, "Verifica il budget di ammissione e la disponibilità di una finestra di ripresa.", "OPERATOR")
 	}
 	retryable := obs["retryable"] == true || (obs["retryable"] == nil && (status == "503" || status == "429"))
+	if c.ToolName == "source.onboarding.read" || args["canonicalType"] != nil && (c.ToolName == "urban.object.search" || c.ToolName == "urban.object.related_search") {
+		httpStatus, _ := strconv.Atoi(status)
+		retryable = retryable || orchestration.ExchangeTransient(httpStatus, nil)
+	}
 	if _, _, known := ClassifyFailure(code); !known && obs["retryable"] == nil && manifest.CodelistEnabled() &&
 		(PrivateArguments(args) || c.ToolName == "semantic.proposal.read" && args["commandKey"] != nil) {
 		httpStatus, _ := strconv.Atoi(status)
@@ -1406,4 +1410,13 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 
 func AdmissionWindowCode(code string) bool {
 	return code == "TOOL_SELECTION_STALL" || strings.HasSuffix(code, "_WINDOW_BUDGET_EXHAUSTED")
+}
+
+// CSVHeldTold is the positive count included in a verified UDP row receipt.
+func CSVHeldTold(owner Object) int64 {
+	n, ok := ownerInt(owner["heldRows"])
+	if !ok || n <= 0 {
+		return 0
+	}
+	return n
 }

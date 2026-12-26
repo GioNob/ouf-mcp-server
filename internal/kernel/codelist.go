@@ -604,6 +604,7 @@ var chatRuleCodes = map[string]struct{}{
 	"KEY_COMPLETENESS_UNIQUENESS":                 {},
 	"KEY_INCOMPLETE":                              {},
 	"KEY_SCOPE":                                   {},
+	"IDENTICAL_ROWS":                              {},
 	"KEY_UNIQUENESS_OR_MINIMALITY":                {},
 	"LEAF_COVERAGE":                               {},
 	"LIST_DEPENDENCY":                             {},
@@ -833,7 +834,7 @@ func projectChatPage(value any, freshDetail bool) {
 		}
 		for key, child := range obj {
 			switch strings.ToLower(key) {
-			case "message", "detail", "error", "title":
+			case "rowoutcome", "message", "detail", "error", "title":
 				if key != "message" || !fileLimitReason(obj) {
 					delete(obj, key)
 				}

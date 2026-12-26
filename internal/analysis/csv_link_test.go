@@ -60,3 +60,28 @@ func TestRowOutcomeOfTheOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenDataConfiguration(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.invalid")
+	id := uuid.NewString()
+	link := "https://ths.invalid/trusted-human/published-data/?practice=" + id
+	fields := csvObject{"visibilityUrl": link}
+	t.Setenv(OpenDataBaseSetting, "https://data.invalid")
+	if v, ok := (CSVRevision{}).visibility(fields, id); !ok || v.OpenDataOff {
+		t.Error(v)
+	}
+	t.Setenv(OpenDataBaseSetting, "")
+	fields["openData"] = csvObject{"status": "OFF", "url": nil, "rows": json.Number("0"), "toDecide": json.Number("0"), "reviewUrl": link}
+	if v, ok := (CSVRevision{}).visibility(fields, id); !ok || !v.OpenDataOff || v.OpenData != nil {
+		t.Error(v)
+	}
+}
+
+func TestDirectPracticeCannotNameUnverifiedColumns(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.invalid")
+	id := uuid.NewString()
+	state := ReadCSVPracticeState([]byte(`{"workflowState":"ACTIVE","onboardingVersionId":"` + id + `","visibilityUrl":"https://ths.invalid/trusted-human/published-data/?practice=` + id + `","unreadable":1,"unreadableColumns":[{"name":"SENTINEL","count":1}]}`))
+	if state.Outcome == nil || len(state.Outcome.Columns) != 0 {
+		t.Fatal(state.Outcome)
+	}
+}
