@@ -267,6 +267,9 @@ func TestCSVProposalAdmissionCheckpoint(t *testing.T) {
 	if len(w.keys) != 1 || len(o.keys) != 0 || !first.Due.Equal(w.end) || first.Dispatches != 0 || first.AdmissionWaits != 1 {
 		t.Fatal("unsent reservation", first.State, first.Dispatches, first.Due, w.end)
 	}
+	if !first.AtRequestLimit() {
+		t.Fatal("the limit is not told")
+	}
 	early, err := o.run.step(nil)
 	if err != nil || early.Serial != first.Serial || !early.Due.Equal(w.end) || len(w.keys) != 1 {
 		t.Fatal("early replay", err, early.Serial)
@@ -281,9 +284,17 @@ func TestCSVProposalAdmissionCheckpoint(t *testing.T) {
 			t.Fatal("window", err, next.State, next.Dispatches, next.ConsecutiveFailures, next.sessionAttempts())
 		}
 	}
+	// The same clock after another cause, and another state, are not a limit.
+	failed := *o.run.store.rev
+	failed.pause(time.Now(), orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule}))
+	sentOnce := *o.run.store.rev
+	sentOnce.State = CSVUncertain
+	if !o.run.store.rev.AtRequestLimit() || failed.AtRequestLimit() || sentOnce.AtRequestLimit() || (CSVRevision{State: CSVPrepared}).AtRequestLimit() {
+		t.Fatal("limit", o.run.store.rev.Due, failed.Due)
+	}
 	w.capability = ""
 	sent, err := o.step(t)
-	if err != nil || sent.State != "VERIFYING" || sent.Dispatches != 1 || len(o.keys) != 1 || len(w.keys) != 5 {
+	if err != nil || sent.State != "VERIFYING" || sent.AtRequestLimit() || sent.Dispatches != 1 || len(o.keys) != 1 || len(w.keys) != 5 {
 		t.Fatal("resume", err, sent.State, sent.Dispatches, len(o.keys), len(w.keys))
 	}
 	for _, k := range w.keys {

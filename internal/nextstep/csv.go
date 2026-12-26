@@ -348,6 +348,10 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		}
 		next = e.ownerPoll(CSVProgress, "source.analysis.read", read, obs, []string{"VISIBLE", analysis.CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED"})
 	}
+	if r.AtRequestLimit() && r.Due.After(e.clock()) && next["action"] != "BLOCKED" && !slices.Contains(r.Reasons, orchestration.ErrCSVConfiguration.Error()) {
+		setWaitMessage(next, need(csvRequestLimit(r.Due)))
+		return station, next
+	}
 	if r.MeaningOffers != nil && next["action"] != "BLOCKED" {
 		if message := meaningMessage(r, station, next); message != "" {
 			setWaitMessage(next, need(message))
@@ -410,6 +414,11 @@ func (e Engine) CSVLinkCount(input, verified Object) Object {
 	next := e.ownerCall("READ_VERIFIED", tool, args, nil)
 	next["userMessage"] = verified["userMessage"]
 	return next
+}
+
+// csvRequestLimit rounds up: the person never reads a time before the restart.
+func csvRequestLimit(due time.Time) string {
+	return "La proposta è salvata. Ho raggiunto il numero di richieste consentite per ora: riprendo da solo alle " + display(due.Add(time.Minute-1).Truncate(time.Minute), displayTime) + ". Non devi fare nulla."
 }
 
 func csvLinkedNotice() string {

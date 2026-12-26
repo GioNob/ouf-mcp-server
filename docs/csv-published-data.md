@@ -31,6 +31,7 @@ risposta quando i dati stanno cambiando e quando non torneranno da soli.
 |---|---|---|
 | Nessuna risposta | attesa | attesa |
 | Caricamento ancora in corso | attesa, poi la pratica | attesa, poi la pratica |
+| Caricamento sospeso | subito la pratica | subito la pratica |
 | Pubblicata, con colonne pubbliche o senza numero | attesa | attesa |
 | Pubblicata, nessuna colonna pubblica | fine: `CSV_DATA_RESERVED` | attesa |
 | Ritirata, revocata o fermata | fine, con il motivo | fine, con il motivo |

@@ -14,6 +14,7 @@ import (
 //	does not answer                                 WAIT      WAIT
 //	published, with public columns or no number     WAIT      WAIT
 //	the load goes on                                LOADING   LOADING
+//	the load is held                                HELD      HELD
 //	published, no public column                     RESERVED  WAIT
 //	withdrawn, revoked or stopped                   STOPPED   STOPPED
 //	not of this person, or another publication      UNKNOWN   UNKNOWN
@@ -22,6 +23,7 @@ type CSVMissingStep int
 const (
 	CSVMissingWait CSVMissingStep = iota
 	CSVMissingLoading
+	CSVMissingHeld
 	CSVMissingReserved
 	CSVMissingStopped
 	CSVMissingUnknown
@@ -59,7 +61,9 @@ func (c Coordinator) CSVMissing(ctx context.Context, i orchestration.Identity, p
 		}
 	case r.Stopped():
 		out.Step, out.Revision = CSVMissingStopped, r
-	case r.State == "VISIBLE" || !r.Publishing() && r.State != "HELD":
+	case r.State == "HELD":
+		out.Step = CSVMissingHeld
+	case r.State == "VISIBLE" || !r.Publishing():
 		out.Step = CSVMissingUnknown
 	default:
 		out.Step = CSVMissingLoading

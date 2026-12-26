@@ -484,6 +484,8 @@ func TestCSVLoadedButReserved(t *testing.T) {
 		{"public but never readable", "VISIBLE", "VISIBLE", opened, 1, 1, false, 404, 0, "CSV_GENERATION_NOT_VISIBLE", "riprovare quando vuoi", "Una colonna è pubblica", time.Hour, 2 * time.Hour},
 		{"public without a number", "VISIBLE", "VISIBLE", opened, 1, untold, false, 404, 0, "CSV_GENERATION_NOT_VISIBLE", "riprovare quando vuoi", "stanno cambiando", time.Hour, 2 * time.Hour},
 		{"loading for long", "DELIVERED", "DELIVERED", opened, 1, untold, false, 404, 0, "ANALYSIS_NEXT_PAGE", "", "stanno cambiando", time.Hour, 2 * time.Hour},
+		{"held", "DELIVERED", "HELD", opened, 1, untold, false, 404, 0, "ANALYSIS_NEXT_PAGE", "Il caricamento è sospeso e il lavoro è conservato. Rileggo la pratica", "", 0, 0},
+		{"held during a change", "DELIVERED", "HELD", opened, 1, untold, false, 409, 0, "ANALYSIS_NEXT_PAGE", "Il caricamento è sospeso e il lavoro è conservato. Rileggo la pratica", "", 0, 0},
 		{"nobody answers", "VISIBLE", busy, opened, 1, untold, false, 409, 0, "CSV_GENERATION_CHANGED", "riprovare quando vuoi", "stanno cambiando", time.Hour, 2 * time.Hour},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -569,7 +571,7 @@ func TestCSVLoadedButReserved(t *testing.T) {
 				if spent := time.Since(start); next["reasonCode"] != c.code || !strings.Contains(msg, c.text) || utf8.RuneCountInString(msg) > 400 || spent < c.least || spent > c.most {
 					t.Fatal(spent, next)
 				}
-				if c.name == "loading for long" {
+				if c.code == "ANALYSIS_NEXT_PAGE" {
 					// The practice follows its own load: the search does not close it.
 					if args, _ := next["arguments"].(nextstep.Object); next["action"] != "CALL_TOOL" || next["tool"] != "source.analysis.read" || args["view"] != "ROW_MODEL" {
 						t.Fatal(next)

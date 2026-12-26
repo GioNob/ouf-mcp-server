@@ -122,6 +122,7 @@ type CSVRevision struct {
 	Started, Due                                      time.Time
 	Attempts                                          int
 	AdmissionWaits                                    int       `json:",omitempty"` // Included in Attempts for the proposal fence, excluded from the retry budget.
+	WindowEnd                                         time.Time `json:",omitzero"`  // Equal to Due while our own window holds the work, see csv_settle.go.
 	ConsecutiveFailures                               int       `json:",omitempty"`
 	ServiceWait                                       bool      `json:",omitempty"` // Held up by a service: only the mandate ends the work.
 	OwnerWait                                         bool      `json:",omitempty"` // The owner declares the wait, see csv_settle.go.

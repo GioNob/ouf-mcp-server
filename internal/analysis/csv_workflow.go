@@ -173,9 +173,11 @@ func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision,
 		delay = batchBackoff(failures)
 	}
 	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: delay, Number: r.sessionAttempts(), Limit: limit, Deadline: deadline})
-	r.Due = d.Due()
+	r.Due, r.WindowEnd = d.Due(), time.Time{}
 	if d.Action() == orchestration.Stop {
 		r.stop(d.Code())
+	} else if decision.AdmissionWait() {
+		r.WindowEnd = r.Due
 	}
 }
 

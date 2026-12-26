@@ -35,6 +35,12 @@ func (e Engine) CSVMissingNext(input Object, m analysis.CSVMissing, next Object)
 	case analysis.CSVMissingStopped:
 		_, stop := e.CSVNext(m.AnalysisID, analysis.CSVPin{}, m.Revision, time.Time{})
 		return stop
+	case analysis.CSVMissingHeld:
+		// No row can arrive meanwhile, and only the practice knows the reason.
+		if read := e.BatchPageNext(Object{"analysisId": m.AnalysisID, "view": "ROW_MODEL"}, false); read["action"] != "BLOCKED" {
+			read["userMessage"] = "Il caricamento è sospeso e il lavoro è conservato. Rileggo la pratica per dirti il motivo e chi può sbloccarla."
+			return read
+		}
 	case analysis.CSVMissingUnknown:
 		args := Object{"analysisId": m.AnalysisID, "view": "ROW_MODEL"}
 		if m.AnalysisID == "" || e.Valid == nil || !e.Valid("source.analysis.read", args) {

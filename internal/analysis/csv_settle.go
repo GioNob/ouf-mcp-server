@@ -78,6 +78,12 @@ func (r CSVRevision) Waiting() bool {
 	return false
 }
 
+// AtRequestLimit tells that a proposal not sent yet waits for our own window,
+// and until when. Any other pause moves Due and ends it.
+func (r CSVRevision) AtRequestLimit() bool {
+	return r.State == CSVPrepared && !r.Due.IsZero() && r.WindowEnd.Equal(r.Due)
+}
+
 // Waiting is the same wait while the terms are collected.
 func (j CSVTerms) Waiting() bool {
 	return j.ServiceWait && j.ConsecutiveFailures > 0 || j.Stage == "HELD" && j.Reason == unnamedCode

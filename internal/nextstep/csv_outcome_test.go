@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 func TestCSVOutcomeMessages(t *testing.T) {
@@ -149,6 +150,38 @@ func TestDisplayZone(t *testing.T) {
 		t.Setenv("OUF_DISPLAY_TIME_ZONE", zone)
 		if closed, confirmed := csvVisibilityAdvice(v), csvConfirmed(r); !strings.HasPrefix(closed, want[0]) || !strings.Contains(confirmed, want[1]) || strings.Contains(confirmed, "italiana") {
 			t.Error(zone, closed, confirmed)
+		}
+	}
+}
+
+// Only a saved pause of our own window tells the limit and the time.
+func TestCSVRequestLimitIsTold(t *testing.T) {
+	t.Setenv("OUF_DISPLAY_TIME_ZONE", "Europe/Rome")
+	due := time.Date(2026, 12, 26, 14, 3, 20, 0, time.UTC)
+	const limit = "La proposta è salvata. Ho raggiunto il numero di richieste consentite per ora: riprendo da solo alle 15:04 del 26/12. Non devi fare nulla."
+	held := analysis.CSVRevision{State: analysis.CSVPrepared, Due: due, WindowEnd: due}
+	for name, c := range map[string]struct {
+		change func(*analysis.CSVRevision)
+		now    time.Time
+		told   bool
+	}{
+		"limit":              {func(*analysis.CSVRevision) {}, due.Add(-time.Minute), true},
+		"with offers":        {func(r *analysis.CSVRevision) { r.MeaningOffers = &analysis.CSVMeaningOffers{} }, due.Add(-time.Minute), true},
+		"after a failure":    {func(r *analysis.CSVRevision) { r.ServiceWait, r.ConsecutiveFailures = true, 2 }, due.Add(-time.Minute), true},
+		"another pause":      {func(r *analysis.CSVRevision) { r.WindowEnd = time.Time{} }, due.Add(-time.Minute), false},
+		"a later pause":      {func(r *analysis.CSVRevision) { r.Due = due.Add(time.Minute) }, due.Add(-time.Minute), false},
+		"already sent":       {func(r *analysis.CSVRevision) { r.State = analysis.CSVUncertain }, due.Add(-time.Minute), false},
+		"needs the operator": {func(r *analysis.CSVRevision) { r.Reasons = []string{orchestration.ErrCSVConfiguration.Error()} }, due.Add(-time.Minute), false},
+		"over":               {func(*analysis.CSVRevision) {}, due, false},
+	} {
+		r := held
+		c.change(&r)
+		e := csvTestEngine(t)
+		e.Signer, _ = NewSigner(make([]byte, 32))
+		e.Binding, e.Now = []byte("fixture"), func() time.Time { return c.now }
+		_, next := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, due.Add(time.Hour))
+		if msg, _ := next["userMessage"].(string); (msg == limit) != c.told || next["action"] == "BLOCKED" {
+			t.Error(name, next)
 		}
 	}
 }
