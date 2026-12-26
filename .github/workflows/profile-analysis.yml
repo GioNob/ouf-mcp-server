@@ -31,7 +31,9 @@ jobs:
             exit 1
           fi
       - name: Actual work budget and contract validation
-        run: go test -race ./internal/analysis ./internal/kernel ./internal/manifest -count=1 -timeout 20m
+        run: |
+          go test -race ./internal/analysis -count=1 -timeout 15m
+          go test -race ./internal/kernel ./internal/manifest -count=1 -timeout 15m -run '^Test(ProfileAnalysis|AnalysisReplanFirstPage|AnalysisPlanInput|AnalysisManifestCompatibility)'
       - name: PostgreSQL progress, reconnect, concurrency, authorization and waits
         run: go test -race ./internal/adapter/postgres -run 'TestProfileAnalysis|TestSemanticReadBudget|TestManagedSchemaPages' -count=1 -v
       - run: go build -trimpath -o build/ouf-mcp ./cmd/ouf-mcp

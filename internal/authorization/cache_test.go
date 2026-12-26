@@ -3,6 +3,7 @@ package authorization
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -79,7 +80,9 @@ func TestKeepWaitsForTheFirstBundle(t *testing.T) {
 		if !cache.Loaded() || refused != 5 {
 			t.Fatal("first bundle", cache.Loaded(), refused)
 		}
+		source.mu.Lock()
 		source.until = time.Now().Add(40 * time.Second)
+		source.mu.Unlock()
 		time.Sleep(35 * time.Second)
 		synctest.Wait()
 		if !cache.Loaded() || refused != 5 || retained != 1 {
@@ -88,10 +91,16 @@ func TestKeepWaitsForTheFirstBundle(t *testing.T) {
 	})
 }
 
-type lateSource struct{ until time.Time }
+type lateSource struct {
+	mu    sync.Mutex
+	until time.Time
+}
 
 func (s *lateSource) FetchActive(context.Context) (ActivePolicyBundle, error) {
-	if time.Now().Before(s.until) {
+	s.mu.Lock()
+	until := s.until
+	s.mu.Unlock()
+	if time.Now().Before(until) {
 		return ActivePolicyBundle{}, errors.New("bad gateway")
 	}
 	return validBundle(time.Now()), nil
