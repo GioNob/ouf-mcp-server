@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
 
@@ -165,5 +166,35 @@ func TestPagesOfQuestionsReachTheOwnerOnce(t *testing.T) {
 	page("MIXED", 1, 2, changed)
 	if j := o.run.store.draft.Terms; j == nil || strings.Count(string(j.Command.Reading.Nodes), `"optionalKey":true`) != 1 {
 		t.Fatal("the answers did not reach the plan", j)
+	}
+}
+
+// The owner can ask twice about the same columns without saying which object:
+// one of them made optional answers one of the questions, and not both.
+func TestOneObjectNeverAnswersTwoQuestions(t *testing.T) {
+	nodes := func(optional ...bool) CSVReading {
+		var list []csvObject
+		for n, key := range [][]string{{"via"}, {"lat"}, {"lat", "via"}} {
+			list = append(list, csvObject{"id": n, "parent": "record", "path": []csvObject{{"propertyIri": "urn:l:p", "classIri": "urn:l:c", "direction": "FORWARD", "key": key, "optionalKey": optional[n]}}})
+		}
+		raw, _ := json.Marshal(list)
+		return CSVReading{Nodes: raw}
+	}
+	plan := nodes(false, false, false)
+	r := CSVRevision{Reading: &plan, KeyReturn: &orchestration.KeyReturn{Links: []orchestration.LinkCount{{Key: []string{"via", "lat"}, Rows: 2}, {Key: []string{"lat", "via"}, Rows: 1}}}}
+	r.Reading.placeLinks(r.KeyReturn.Links)
+	for _, c := range []struct {
+		plan CSVReading
+		want int
+	}{{plan, 0}, {nodes(true, false, false), 1}, {nodes(false, false, true), 1}, {nodes(true, true, false), 2}, {nodes(true, true, true), 2}} {
+		answered := 0
+		for _, changed := range r.changedIn(c.plan) {
+			if changed {
+				answered++
+			}
+		}
+		if answered != c.want {
+			t.Error(string(c.plan.Nodes), "answers", answered, "want", c.want)
+		}
 	}
 }
