@@ -170,7 +170,7 @@ func csvCellsPiece(o analysis.CSVOutcome) piece {
 		for n, c := range o.Columns {
 			names[n] = c.Name
 		}
-		names = shortNames(names, names, 40)
+		names = shortNames(names, 40)
 		for n, c := range o.Columns {
 			names[n] = fmt.Sprintf("«%s» %d", names[n], c.Cells)
 		}

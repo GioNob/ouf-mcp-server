@@ -40,6 +40,65 @@ func manyQuestions(keys, links, width int, same bool) analysis.CSVRevision {
 	return analysis.CSVRevision{State: analysis.CSVRefused, CommandKey: "refused", Reasons: []string{"KEY_INCOMPLETE"}, Reading: &plan, KeyReturn: k}
 }
 
+func TestKeyQuestionsSurviveDelivery(t *testing.T) {
+	for middle := 60; middle < 180; middle += 7 {
+		r := manyQuestions(1, 0, 1, false)
+		r.KeyOffer = &analysis.CSVKeyOffer{Revision: 2}
+		name := func(v string) string { return strings.Repeat("è", middle) + v + strings.Repeat("字", 239-middle) }
+		r.KeyReturn.Keys[0].Key, r.KeyReturn.Keys[0].Better = name("A"), name("B")
+		_, next := rowKeyEngine().CSVNext("id", analysis.CSVPin{}, r, time.Now().Add(time.Hour))
+		before := csvKeyPageOf(r).message
+		FitMessages(next)
+		msg := next["userMessage"].(string)
+		names := shownName.FindAllString(msg, -1)
+		if before != msg || runes(msg) > messageMax || !strings.Contains(msg, "?") || len(names) < 2 || names[0] == names[1] {
+			t.Fatalf("middle %d: %s", middle, msg)
+		}
+	}
+}
+
+func TestQuotedKeyNamesStillFit(t *testing.T) {
+	for _, quote := range []string{"«", "»", "«x»"} {
+		r := manyQuestions(1, 0, 1, false)
+		r.KeyOffer = &analysis.CSVKeyOffer{Revision: 2}
+		c := &r.KeyReturn.Keys[0]
+		c.Key, c.Better = strings.Repeat(quote, 230)+"A", strings.Repeat(quote, 230)+"B"
+		msg := csvKeyPageOf(r).message
+		if runes(msg) > messageMax || !strings.Contains(msg, "?") || !strings.Contains(msg, "60001") {
+			t.Fatalf("quoted question lost: %q", msg)
+		}
+	}
+}
+
+func TestPageReturnsToEachLostLink(t *testing.T) {
+	for skip := 1; skip < 5; skip++ {
+		r := manyQuestions(0, 5, 240, false)
+		plan := *r.Reading
+		var nodes []Object
+		if err := json.Unmarshal(plan.Nodes, &nodes); err != nil {
+			t.Fatal(err)
+		}
+		nodes[skip]["path"].([]any)[0].(Object)["optionalKey"] = true
+		plan.Nodes, _ = json.Marshal(nodes)
+		cmd := analysis.CSVCommand{AnalysisID: "id", ExpectedRevision: 2, Reading: plan, CommandKey: r.PageAnswer("id", 2, "MIXED", 0, 1, *r.Reading)}
+		r.KeyOffer = &analysis.CSVKeyOffer{Revision: 2}
+		r.AskNext(r.KeyOffer, cmd)
+		page := csvKeyPageOf(r)
+		if strings.Contains(page.message, fmt.Sprint(70001+skip)) {
+			t.Fatal("already answered", page)
+		}
+		for _, option := range rowKeyEngine().csvKeyPageAnswers("id", analysis.CSVPin{}, r, page) {
+			cmd.CommandKey = option["arguments"].(Object)["commandKey"].(string)
+			cmd.Reading = *r.Reading
+			after := &analysis.CSVKeyOffer{Revision: 2}
+			r.AskNext(after, cmd)
+			if after.From != min(skip, page.to) {
+				t.Fatalf("skip %d, page end %d, resumed at %d", skip, page.to, after.From)
+			}
+		}
+	}
+}
+
 // Nobody confirms what the message did not show: whatever the number of the
 // questions and the length of the names, each command answers only the
 // questions told with it, and the others come next.

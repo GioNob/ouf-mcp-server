@@ -106,6 +106,9 @@ func (s pipelineStore) SaveCSVMeanings(_ context.Context, _ Scope, _ string, d T
 			s.items[item.Ordinal].Disposition = item.Disposition
 		}
 	}
+	if replacement := d.CSVReplacement; replacement != nil && replacement.ConfirmedKey != nil {
+		s.draft.ConfirmedKey = replacement.ConfirmedKey
+	}
 	s.draft.RowClass = d.RowClass
 	s.draft.Revision++
 	return nil

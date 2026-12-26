@@ -31,7 +31,7 @@ func TestCSVKeyReturnAsksThePerson(t *testing.T) {
 		"key-first": {"KEY_UNIQUENESS_OR_MINIMALITY", "Con la chiave «sigla» entra 1 riga su 4. Con «titolo» ne entrerebbero 4. Quale delle due è il codice che la fonte assegna, diverso per ogni riga? Le righe con il codice mancante o ripetuto restano in quarantena." + page, analysis.CSVKeyOffer{Revision: 5, Other: other}, []string{"sigla", "titolo"}},
 		"both":      {"KEY_UNIQUENESS_OR_MINIMALITY", "Con la chiave «tipo» non entra nessuna riga su 4. Con «codice» ne entrerebbero 3. Quale delle due è il codice che la fonte assegna, diverso per ogni riga? Le righe con il codice mancante o ripetuto restano in quarantena." + page, analysis.CSVKeyOffer{Revision: 5}, []string{"sigla", ""}},
 		"missing-1": {"KEY_INCOMPLETE", "In 1 riga manca il codice di un elemento collegato. Quell’elemento può mancare davvero? Se sì, entra anche quella riga; se no, resta in quarantena." + page, analysis.CSVKeyOffer{Revision: 5, Optional: other}, []string{"sigla", "titolo"}},
-		"missing-2": {"KEY_INCOMPLETE", "In 2 righe manca il codice di un elemento collegato. Quell’elemento può mancare davvero? Se sì, entrano anche quelle righe; se no, restano in quarantena." + page, analysis.CSVKeyOffer{Revision: 5}, []string{"sigla", ""}},
+		"missing-2": {"KEY_INCOMPLETE", "In 2 righe manca il codice di un elemento collegato. Quell’elemento può mancare davvero? Se sì, entrano anche quelle righe; se no, restano in quarantena." + page, analysis.CSVKeyOffer{Revision: 5}, []string{"sigla"}},
 	} {
 		var card struct{ KeyReturn *orchestration.KeyReturn }
 		if json.Unmarshal(orchestration.RefusalCard(orchestration.RowPropose, 422, c.code, answers[name]), &card) != nil || card.KeyReturn == nil {

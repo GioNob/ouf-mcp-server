@@ -134,20 +134,26 @@ type csvKeyStore interface {
 	SaveCSVKey(context.Context, Scope, string, TableDraft) error
 }
 
-// keepConfirmedKey saves the answer as soon as it arrives. The plan can still
-// stop for another reason, and its correction is a different command.
-func (c Coordinator) keepConfirmedKey(ctx context.Context, scope Scope, sum string, d *TableDraft, cmd CSVCommand, prev *CSVRevision) error {
+func (cmd CSVCommand) confirmation(prev *CSVRevision) []string {
 	key := cmd.Reading.confirmedAs()
 	// Among the questions of the owner there was one about the key.
 	chosen := prev != nil && prev.keyChosen(cmd) && len(prev.KeyReturn.Keys) > 0
-	if key == nil || !chosen && cmd.CommandKey != cmd.KeyConfirmation(key) || sameAnswer(d.ConfirmedKey, key) {
+	if key == nil || !chosen && cmd.CommandKey != cmd.KeyConfirmation(key) {
+		return nil
+	}
+	return slices.Clone(key)
+}
+
+// Without a replacement the answer survives even if the plan stops later.
+func (c Coordinator) keepConfirmedKey(ctx context.Context, scope Scope, sum string, d *TableDraft, key []string) error {
+	if key == nil || sameAnswer(d.ConfirmedKey, key) {
 		return nil
 	}
 	store, ok := c.Store.(csvKeyStore)
 	if !ok {
 		return ErrScope
 	}
-	d.ConfirmedKey = slices.Clone(key)
+	d.ConfirmedKey = key
 	return store.SaveCSVKey(ctx, scope, sum, *d)
 }
 

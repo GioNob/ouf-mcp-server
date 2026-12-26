@@ -574,4 +574,38 @@ func TestCSVPostgresKeyPlanSurvivesARestart(t *testing.T) {
 	if _, saved, cmd := read(); cmd != nil || saved.Revision != d.Revision || saved.RowClass.Pipeline == nil || saved.Terms == nil {
 		t.Fatal("not dropped", cmd)
 	}
+
+	// Confirming numbering and replacing the waiting command share the
+	// same fence, even if a stale reader holds the current draft revision.
+	wait()
+	s, d, cmd = read()
+	old := analysis.CSVPlanRef{AnalysisID: id, CommandKey: cmd.CommandKey, Revision: d.Revision}
+	replacement := d.RowClass.Pipeline.Plan
+	replacement.Command.Reading.Key = nil
+	replacement.Command.Reading.RowNumbers = true
+	replacement.Command.ExpectedRevision = d.Revision
+	replacement.Command.CommandKey = replacement.Command.NoCodeConfirmation()
+	replacement.Revision = d.Revision + 1
+	d.CSVReplacement = &analysis.CSVPlanReplacement{Before: old, ConfirmedKey: []string{}}
+	for _, change := range []func(*analysis.CSVPlanRef){
+		func(p *analysis.CSVPlanRef) { p.AnalysisID = uuid.NewString() },
+		func(p *analysis.CSVPlanRef) { p.CommandKey = uuid.NewString() },
+		func(p *analysis.CSVPlanRef) { p.Revision-- },
+	} {
+		d.CSVReplacement.Before = old
+		change(&d.CSVReplacement.Before)
+		if err := s.SaveCSVMeanings(ctx, scope, sum, d, nil); !errors.Is(err, analysis.ErrConflict) {
+			t.Fatal("stale replacement", err)
+		}
+		if _, saved, prior := read(); prior == nil || prior.CommandKey != old.CommandKey || saved.Revision != old.Revision || saved.ConfirmedKey != nil {
+			t.Fatal("partial replacement", prior, saved.ConfirmedKey)
+		}
+	}
+	d.CSVReplacement.Before = old
+	if err := s.SaveCSVMeanings(ctx, scope, sum, d, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, saved, next := read(); next == nil || next.CommandKey != replacement.Command.CommandKey || !next.Reading.RowNumbers || saved.Revision != old.Revision+1 || saved.ConfirmedKey == nil || len(saved.ConfirmedKey) != 0 {
+		t.Fatal("missing replacement or confirmation", next, saved.ConfirmedKey)
+	}
 }

@@ -271,6 +271,8 @@ type TableDraft struct {
 	// ConfirmedKey names the columns that the person confirmed as the key. It
 	// outlives the command that carried the answer.
 	ConfirmedKey []string `json:"-"`
+	// Only for the atomic replacement write, never part of a saved draft.
+	CSVReplacement *CSVPlanReplacement `json:"-"`
 	// Pending meanings outside Items, read under the same revision fence.
 	CSVRepeated             []CSVColumnRef    `json:"-"`
 	OtherMeanings           []TableItem       `json:"-"`

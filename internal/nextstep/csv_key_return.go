@@ -92,7 +92,7 @@ func (e Engine) csvKeyReturn(id string, p analysis.CSVPin, r analysis.CSVRevisio
 		add(cmd.KeyConfirmation([]string{better}), offer.Other, "Se la persona sceglie "+csvColumnNames([]string{better}, 1)+", presenta la proposta con questa chiave.",
 			"Se la persona sceglie "+csvColumnNames([]string{better}, 1)+", aggiungi il csvPlan precedente cambiando solo "+what)
 		options = withRowNumbers(options, id, offer.Revision, code)
-	} else {
+	} else if offer.Optional != nil || r.Reading != nil && r.Reading.HasLinkQuestion(k.Links[0]) {
 		add("", offer.Optional, "Se l’elemento collegato può mancare, presenta la proposta con la sua chiave facoltativa.",
 			"Se l’elemento collegato può mancare, aggiungi il csvPlan precedente con optionalKey true solo nel suo passaggio.")
 	}
@@ -131,7 +131,7 @@ func csvKeyPageOf(r analysis.CSVRevision) csvKeyPage {
 		// One question alone can also name fewer columns of its key.
 		for _, columns := range []int{8, 3, 1} {
 			msg, ok := fitNames(messageMax, csvKeyList(r, r.KeyReturn.Part(open[:n]), columns, len(open)-n)...)
-			if ok || n == 1 && columns == 1 {
+			if ok {
 				page.message = msg
 				if n < len(open) {
 					page.to, page.whole = open[n], false
@@ -154,13 +154,16 @@ func csvKeyList(r analysis.CSVRevision, k orchestration.KeyReturn, columns, left
 		if names := csvQuestionGroups(r, c); names != "" {
 			where = names + ": "
 		}
-		keys = append(keys, fmt.Sprintf("%s%s o «%s» (%d)", where, csvKeyNames(strings.Split(c.Key, "» e «"), columns), c.Better, c.BetterRows))
+		keys = append(keys, fmt.Sprintf("%s%s o «%s» (%d)", where, csvKeyNames(strings.Split(c.Key, "» e «"), columns), csvQuestionName(c.Better), c.BetterRows))
 	}
 	for _, q := range k.Links {
 		links = append(links, fmt.Sprintf("%s (%d)", csvLinkNames(q, columns), q.Rows))
 	}
 	var parts []messagePart
-	if len(keys) > 0 {
+	if len(keys) > 0 && columns == 1 {
+		// At most three group names, one key column and one alternative.
+		parts = append(parts, need("Quale colonna è il codice che la fonte assegna? Tra parentesi le righe con la seconda: "+keys[0]+"."))
+	} else if len(keys) > 0 {
 		which := "Quale"
 		if len(r.KeyReturn.Keys) > 1 {
 			which = "Per ogni gruppo di righe, quale"
@@ -179,12 +182,28 @@ func csvKeyList(r analysis.CSVRevision, k orchestration.KeyReturn, columns, left
 	return parts
 }
 
+// Literal quotation marks must not split a name into several abbreviations.
+var csvNameQuotes = strings.NewReplacer(`\`, `\\`, "«", `\‹`, "»", `\›`)
+
+func csvQuestionName(s string) string {
+	return csvNameQuotes.Replace(s)
+}
+
+func csvWholeKey(key string) string {
+	names := strings.Split(key, "» e «")
+	return csvKeyNames(names, len(names))
+}
+
 // csvKeyNames joins the columns of one key.
 func csvKeyNames(key []string, columns int) string {
-	if len(key) > columns {
-		return csvColumnNames(key, columns)
+	names := make([]string, min(len(key), columns))
+	for i := range names {
+		names[i] = csvQuestionName(key[i])
 	}
-	return "«" + strings.Join(key, "» e «") + "»"
+	if len(key) > columns {
+		return "«" + strings.Join(names, "», «") + "»" + fmt.Sprintf(" e altre %d", len(key)-columns)
+	}
+	return "«" + strings.Join(names, "» e «") + "»"
 }
 
 // csvLinkNames names a linked object by its whole key and, when another
@@ -192,7 +211,7 @@ func csvKeyNames(key []string, columns int) string {
 func csvLinkNames(q orchestration.LinkCount, columns int) string {
 	names := csvKeyNames(q.Key, columns)
 	if q.Through != "" {
-		names += " tramite «" + q.Through + "»"
+		names += " tramite «" + csvQuestionName(q.Through) + "»"
 	}
 	return names
 }
@@ -212,7 +231,7 @@ func csvQuestionGroups(r analysis.CSVRevision, c orchestration.KeyCount) string 
 	var names []string
 	for _, n := range c.Groups {
 		if n < len(r.Reading.Groups) {
-			names = append(names, r.Reading.Groups[n].ID)
+			names = append(names, csvQuestionName(r.Reading.Groups[n].ID))
 		}
 	}
 	return csvColumnNames(names, 3)
@@ -224,7 +243,7 @@ func csvKeyParts(r analysis.CSVRevision, k orchestration.KeyReturn) []messagePar
 	case len(k.Keys) == 0:
 	case len(r.KeyReturn.Keys) == 1:
 		c := k.Keys[0]
-		text := fmt.Sprintf("Con la chiave «%s» %s su %d. Con «%s» ne entrerebbero %d.", c.Key, csvRowsEnter(c.Entered), c.Rows, c.Better, c.BetterRows)
+		text := fmt.Sprintf("Con la chiave %s %s su %d. Con «%s» ne entrerebbero %d.", csvWholeKey(c.Key), csvRowsEnter(c.Entered), c.Rows, csvQuestionName(c.Better), c.BetterRows)
 		if names := csvGroupNames(r, c); names != "" {
 			// The owner does not say which group has the better column.
 			parts = append(parts, need(text+" La usano i gruppi "+names+": per quali va cambiata?"),
@@ -243,7 +262,7 @@ func csvKeyParts(r analysis.CSVRevision, k orchestration.KeyReturn) []messagePar
 			if names := csvQuestionGroups(r, c); names != "" {
 				where = " (" + names + ")"
 			}
-			parts = append(parts, need(fmt.Sprintf("Con «%s» al posto di «%s»%s ne entrerebbero %d.", c.Better, c.Key, where, c.BetterRows)))
+			parts = append(parts, need(fmt.Sprintf("Con «%s» al posto di %s%s ne entrerebbero %d.", csvQuestionName(c.Better), csvWholeKey(c.Key), where, c.BetterRows)))
 		}
 		parts = append(parts, need("Per ogni gruppo, quale colonna è il codice che la fonte assegna, diverso per ogni riga?"))
 	}
@@ -284,7 +303,7 @@ func csvGroupNames(r analysis.CSVRevision, c orchestration.KeyCount) string {
 	var names []string
 	for _, n := range c.Groups {
 		if n < len(r.Reading.Groups) {
-			names = append(names, r.Reading.Groups[n].ID)
+			names = append(names, csvQuestionName(r.Reading.Groups[n].ID))
 		}
 	}
 	return csvColumnNames(names, 3)

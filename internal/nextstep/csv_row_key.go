@@ -88,7 +88,7 @@ func (e Engine) csvRowKey(cmd analysis.CSVCommand, key *analysis.CSVKeyPropertyE
 func csvKeyPrompt(cols []string, q *analysis.CSVKeyQuestion) string {
 	quote := func(name string) string {
 		name = strings.Join(strings.Fields(name), " ")
-		name = shortNames([]string{name}, []string{name}, 42)[0]
+		name = shortNames([]string{name}, 42)[0]
 		return "«" + name + "»"
 	}
 	other := quote(q.Other)

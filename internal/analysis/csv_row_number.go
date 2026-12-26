@@ -147,11 +147,16 @@ func (d TableDraft) replacesKeySearch(items []TableReviewItem, cmd *CSVCommand) 
 		!slices.ContainsFunc(items, func(item TableReviewItem) bool { return item.Disposition.ReasonCode == CSVLocalMiss })
 }
 
+type CSVPlanReplacement struct {
+	Before       CSVPlanRef
+	ConfirmedKey []string
+}
+
 // replaceKeyPlan puts a list without a code in the place of the plan that
 // waits. The new command is ready at once, in the same save: a process that
 // stops here loses neither the list nor its question. The interrupted search
 // does not count: a later plan with that key can still ask for it.
-func (c Coordinator) replaceKeyPlan(ctx context.Context, scope Scope, sum string, d *TableDraft, plan csvKeyPlan) (*CSVPlanRef, error) {
+func (c Coordinator) replaceKeyPlan(ctx context.Context, scope Scope, sum string, d *TableDraft, plan csvKeyPlan, key []string) (*CSVPlanRef, error) {
 	p := d.RowClass.Pipeline
 	if !plan.Command.Reading.RowNumbers || p == nil || p.Plan == nil || p.Plan.Command.CommandKey == plan.Command.CommandKey ||
 		!p.searchingKey() && p.Plan.Revision != d.Revision {
@@ -179,9 +184,18 @@ func (c Coordinator) replaceKeyPlan(ctx context.Context, scope Scope, sum string
 	}
 	plan.Revision = d.Revision + 1
 	next.Plan = &plan
-	d.RowClass.Pipeline, d.Items = &next, nil
-	if err := save.SaveCSVMeanings(ctx, scope, sum, *d, nil); err != nil {
+	write := *d
+	write.RowClass.Pipeline, write.Items = &next, nil
+	write.CSVReplacement = &CSVPlanReplacement{
+		Before:       CSVPlanRef{d.AnalysisID, p.Plan.Command.CommandKey, p.Plan.Revision},
+		ConfirmedKey: key,
+	}
+	if err := save.SaveCSVMeanings(ctx, scope, sum, write, nil); err != nil {
 		return nil, err
+	}
+	d.RowClass.Pipeline, d.Items = &next, nil
+	if key != nil {
+		d.ConfirmedKey = key
 	}
 	d.Revision++
 	return &CSVPlanRef{d.AnalysisID, plan.Command.CommandKey, d.Revision}, nil

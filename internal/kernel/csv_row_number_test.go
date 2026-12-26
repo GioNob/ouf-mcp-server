@@ -1,6 +1,7 @@
 package kernel
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -164,6 +165,21 @@ func alternativeOf(t *testing.T, step nextstep.Object, words string) nextstep.Ob
 	return options[n].(nextstep.Object)
 }
 
+type disconnectedStore struct{}
+
+func (disconnectedStore) Error() string    { return "connection lost" }
+func (disconnectedStore) SQLState() string { return "08006" }
+
+type observedJourney struct {
+	journeyStore
+	reads int
+}
+
+func (s *observedJourney) ReadOwnerObservation(context.Context, orchestration.Identity, string) (orchestration.OwnerObservation, error) {
+	s.reads++
+	return orchestration.OwnerObservation{}, nil
+}
+
 // From the request of the plan to the published data, with one question. Every
 // call opens a new chat, so the answer never lives in the memory of one.
 func TestCSVRowNumberJourney(t *testing.T) {
@@ -235,6 +251,8 @@ func TestCSVRowNumberJourney(t *testing.T) {
 			}
 			return owner.execute(r)
 		})
+		clock := &observedJourney{journeyStore: store}
+		table.svc.Admission = clock
 		for name, start := range map[string]obj{
 			"analysis": {"tool": "source.analysis.read", "arguments": obj{"analysisId": table.id, "view": "ROW_MODEL"}},
 			"practice": {"tool": "source.onboarding.read", "arguments": obj{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef}},
@@ -242,7 +260,12 @@ func TestCSVRowNumberJourney(t *testing.T) {
 			time.Sleep(2 * time.Minute)
 			step = start
 			for range 10 {
+				clock.reads = 0
 				if step = call(step); step["action"] == "DONE" {
+					// Only the admission read, no speculative summary poll.
+					if name == "practice" && clock.reads > 1 {
+						t.Errorf("successful practice read consulted saved clock %d times", clock.reads)
+					}
 					break
 				}
 			}
@@ -259,7 +282,7 @@ func TestCSVRowNumberJourney(t *testing.T) {
 			reads, began := 0, time.Now()
 			store.savedPlan = func() error {
 				if reads++; reads <= faults {
-					return stoppedDatabase{}
+					return disconnectedStore{}
 				}
 				return nil
 			}
@@ -274,7 +297,7 @@ func TestCSVRowNumberJourney(t *testing.T) {
 				step = call(step)
 			}
 			msg, _ := step["userMessage"].(string)
-			if step["action"] != "DONE" || strings.Contains(msg, "le numera ouf") != (faults == 2) || !strings.Contains(msg, link) || time.Since(began) > 20*time.Minute {
+			if step["action"] != "DONE" || strings.Contains(msg, "le numera ouf") != (faults == 2) || !strings.Contains(msg, link) || time.Since(began) > 15*time.Minute {
 				t.Error(name, time.Since(began), step)
 			}
 		}

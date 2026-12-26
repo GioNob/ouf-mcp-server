@@ -29,6 +29,13 @@ func TestStoreFaultCodes(t *testing.T) {
 		found, uncertain bool
 	}{
 		{nil, false, false},
+		{sqlFault("08000"), true, true},
+		{sqlFault("08003"), true, true},
+		{sqlFault("08006"), true, true},
+		{sqlFault("08007"), true, true},
+		{sqlFault("08001"), true, false},
+		{sqlFault("08004"), true, false},
+		{sqlFault("08P01"), false, false},
 		{sqlFault("40001"), true, false},
 		{sqlFault("40P01"), true, false},
 		{sqlFault("53100"), true, false},
@@ -66,7 +73,7 @@ func TestStoreFaultWaitsInEveryOperation(t *testing.T) {
 	operations := []AttemptOperation{Propose, Assess, Adopt, OpenCSV, Mandate, ReadOwner, ReviewEffect, MandateIssue, CSVSearch, ColumnSearch, Resume, ResumeReview, ResumeAdoption, AdoptionProof}
 	for _, op := range operations {
 		for _, admitted := range []bool{false, true} {
-			for _, fault := range []error{sqlFault("40001"), sqlFault("57P03"), driverFault(false), &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}} {
+			for _, fault := range []error{sqlFault("40001"), sqlFault("57P03"), sqlFault("08006"), sqlFault("08001"), driverFault(false), &net.OpError{Op: "dial", Err: syscall.ECONNREFUSED}} {
 				var r Result
 				if admitted {
 					r.AttemptID = uuid.New()

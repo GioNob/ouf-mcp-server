@@ -82,7 +82,7 @@ func TestShortNamesNeverMeet(t *testing.T) {
 		}
 		shown := names
 		for _, width := range []int{100, 60, 40, 24} {
-			shown = shortNames(names, shown, width)
+			shown = shortNames(names, width)
 			for n := range names {
 				for m := range n {
 					if (names[n] == names[m]) != (shown[n] == shown[m]) {

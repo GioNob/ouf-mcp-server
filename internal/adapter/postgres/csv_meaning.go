@@ -29,6 +29,17 @@ func (s *Store) SaveCSVMeanings(ctx context.Context, scope analysis.Scope, sum s
 	if head.Terms != nil && head.Terms.Active() || head.CSVState != "" && !analysis.CSVEditable(head.CSVState) || head.Revision != d.Revision || head.CatalogHash != d.CatalogHash || head.Start.CSV == nil || head.Phase != "DRAFT" || head.Reason != "" || head.AdoptionPending || time.Now().Before(head.LeaseUntil) || m.State != "ACTIVE" || m.Binding != d.Start.Mandate.Binding || m.Generation != d.Start.Mandate.Generation || time.Now().UnixMilli() >= m.BoundView().ExpiresAtMs {
 		return analysis.ErrConflict
 	}
+	var confirmed any
+	if replacement := d.CSVReplacement; replacement != nil {
+		p := head.RowClass.Pipeline
+		if p == nil || p.Plan == nil || head.Start.CSV.ModelID != d.Start.CSV.ModelID ||
+			replacement.Before != (analysis.CSVPlanRef{AnalysisID: head.AnalysisID, CommandKey: p.Plan.Command.CommandKey, Revision: p.Plan.Revision}) {
+			return analysis.ErrConflict
+		}
+		if key := replacement.ConfirmedKey; key != nil {
+			confirmed = key
+		}
+	}
 	// A correction can reopen even an excluded column. Check the owner
 	// version and the field perimeter again under the draft lock.
 	correction := false
@@ -77,8 +88,9 @@ func (s *Store) SaveCSVMeanings(ctx context.Context, scope analysis.Scope, sum s
 		}
 	}
 	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set revision=revision+1,row_class=$2,
+    row_work=case when $4::jsonb is null then row_work else jsonb_set(row_work,'{confirmedKey}',$4::jsonb) end,
     semantic_required=(select count(*) from ouf_mcp.analysis_table_item where analysis_id=$1 and due_at is null and disposition->>'kind' in ('CANDIDATE','PROPOSE')),
-    phase=case when $3>0 then 'DISCOVERY' else phase end,pending=$3,due_at=case when $3>0 then clock_timestamp() end where analysis_id=$1`, d.AnalysisID, d.RowClass, pending)
+    phase=case when $3>0 then 'DISCOVERY' else phase end,pending=$3,due_at=case when $3>0 then clock_timestamp() end where analysis_id=$1`, d.AnalysisID, d.RowClass, pending, confirmed)
 	if err != nil {
 		return err
 	}

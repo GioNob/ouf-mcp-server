@@ -25,7 +25,13 @@ func StoreFault(err error) (found, uncertain bool) {
 	}
 	var stated interface{ SQLState() string }
 	if errors.As(err, &stated) {
-		return passingState(stated.SQLState()), false
+		state := stated.SQLState()
+		switch state {
+		case "08000", "08003", "08006", "08007":
+			// A connection may have carried the commit before it was lost.
+			return true, true
+		}
+		return passingState(state), false
 	}
 	// A connection that was never opened cannot have carried anything.
 	var dial *net.OpError

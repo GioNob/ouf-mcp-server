@@ -3,6 +3,7 @@ package nextstep
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -91,7 +92,7 @@ func fitNames(limit int, parts ...messagePart) (string, bool) {
 		if runes(msg) <= limit {
 			return msg, true
 		}
-		shown = shortNames(names, shown, width)
+		shown = shortNames(names, width)
 		n := -1
 		msg = shownName.ReplaceAllStringFunc(text, func(string) string {
 			n++
@@ -102,25 +103,40 @@ func fitNames(limit int, parts ...messagePart) (string, bool) {
 }
 
 // shortNames keeps the start and the end of each name: the columns of a file
-// often begin with the same words. Names that would still look the same stay
-// as they are shown now.
-func shortNames(names, shown []string, width int) []string {
-	short, whole, same := make([]string, len(names)), map[string]string{}, map[string]bool{}
-	for n, name := range names {
-		short[n] = name
-		if r := []rune(name); len(r) > width {
-			head := width / 2
-			short[n] = string(r[:head]) + "…" + string(r[len(r)-(width-1-head):])
+// often begin with the same words. Reserve literal names first. For a
+// collision show the differing middle, then a number if still necessary.
+func shortNames(names []string, width int) []string {
+	short := make([]string, len(names))
+	used, labels := map[string]string{}, map[string]string{}
+	for _, name := range names {
+		if runes(name) <= width {
+			used[name], labels[name] = name, name
 		}
-		if first, ok := whole[short[n]]; ok && first != name {
-			same[short[n]] = true
-		}
-		whole[short[n]] = name
 	}
-	for n := range short {
-		if same[short[n]] {
-			short[n] = shown[n]
+	for n, name := range names {
+		if label, ok := labels[name]; ok {
+			short[n] = label
+			continue
 		}
+		r := []rune(name)
+		head := width / 2
+		label := string(r[:head]) + "…" + string(r[len(r)-(width-1-head):])
+		if other, ok := used[label]; ok {
+			at, prior := 0, []rune(other)
+			for at < len(prior) && at < len(r) && prior[at] == r[at] {
+				at++
+			}
+			start := min(max(0, at-head+1), len(r)-width+2)
+			label = "…" + string(r[start:start+width-2]) + "…"
+			for i := 1; ; i++ {
+				if _, taken := used[label]; !taken {
+					break
+				}
+				suffix := "…#" + strconv.Itoa(i)
+				label = string(r[:width-runes(suffix)]) + suffix
+			}
+		}
+		short[n], labels[name], used[label] = label, label, name
 	}
 	return short
 }

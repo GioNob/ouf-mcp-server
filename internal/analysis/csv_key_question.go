@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
 )
 
 // The owner can send back several questions at once, and more with the next
@@ -48,7 +49,28 @@ var csvPageChoices = []string{"SAME", "MIXED"}
 // PageAnswer is the command of a person who has answered the questions from
 // one place to another. It holds what the plan says about those before.
 func (r CSVRevision) PageAnswer(analysis string, draft int64, choice string, from, to int, plan CSVReading) string {
-	return csvAnswerKey([]any{"CSV_KEY_PAGE", analysis, r.CommandKey, draft, choice, from, to, r.answersIn(plan, from)})
+	changed := r.changedIn(plan)
+	omitted := changed
+	if r.KeyOffer != nil {
+		// Use precisely the selection that the message renderer used.
+		omitted = r.KeyOffer.Answered
+	}
+	var skipped byte
+	for n := from; n < to && n < len(omitted); n++ {
+		if omitted[n] {
+			skipped |= 1 << n
+		}
+	}
+	return pageCommand(analysis, r.CommandKey, draft, choice, from, to, r.answersIn(plan, changed[:from]), skipped)
+}
+
+// The owner sends at most eight questions. Carry the omissions in one
+// non-version byte of the UUID and bind them into the digest as well.
+// New changes to displayed questions must not alter the original mask.
+func pageCommand(analysis, refused string, draft int64, choice string, from, to int, previous []any, skipped byte) string {
+	id := uuid.MustParse(csvAnswerKey([]any{"CSV_KEY_PAGE_V2", analysis, refused, draft, choice, from, to, previous, skipped}))
+	id[0] = skipped
+	return id.String()
 }
 
 // pageEnd finds the end of the page that the command answers.
@@ -56,10 +78,22 @@ func (r CSVRevision) pageEnd(cmd CSVCommand) (int, bool) {
 	if r.KeyReturn == nil || r.Reading == nil {
 		return 0, false
 	}
+	id, err := uuid.Parse(cmd.CommandKey)
+	if err != nil || r.KeyReturn.Count() > 8 {
+		return 0, false
+	}
+	skipped := id[0]
+	changed := r.changedIn(cmd.Reading)
+	answers := r.answersIn(cmd.Reading, changed)
 	for to := r.KeyReturn.Count(); to > 0; to-- {
 		for from := range to {
 			for _, choice := range csvPageChoices {
-				if cmd.CommandKey == r.PageAnswer(cmd.AnalysisID, cmd.ExpectedRevision, choice, from, to, cmd.Reading) {
+				if cmd.CommandKey == pageCommand(cmd.AnalysisID, r.CommandKey, cmd.ExpectedRevision, choice, from, to, answers[:from], skipped) {
+					for n := from; n < to; n++ {
+						if skipped&(1<<n) != 0 && !changed[n] {
+							return n, true
+						}
+					}
 					return to, true
 				}
 			}
@@ -275,16 +309,13 @@ func (r CSVReading) placeLinks(questions []orchestration.LinkCount) {
 		asked[name(q.Key)] = append(asked[name(q.Key)], n)
 	}
 	for own, places := range asked {
-		about := all
-		for _, keep := range []func(linkedElement) bool{
-			func(e linkedElement) bool {
-				return !slices.ContainsFunc(e.key, func(c string) bool { return !slices.Contains(questions[places[0]].Key, c) })
-			},
-			func(e linkedElement) bool { return name(e.key) == own || asked[name(e.key)] == nil },
-		} {
-			if some := slices.DeleteFunc(slices.Clone(about), func(e linkedElement) bool { return !keep(e) }); len(some) > 0 {
-				about = some
-			}
+		about := slices.DeleteFunc(slices.Clone(all), func(e linkedElement) bool {
+			return slices.ContainsFunc(e.key, func(c string) bool { return !slices.Contains(questions[places[0]].Key, c) })
+		})
+		if other := slices.DeleteFunc(slices.Clone(about), func(e linkedElement) bool {
+			return name(e.key) != own && asked[name(e.key)] != nil
+		}); len(other) > 0 {
+			about = other
 		}
 		for k, n := range places {
 			mine := about
@@ -302,14 +333,23 @@ func (r CSVReading) placeLinks(questions []orchestration.LinkCount) {
 	}
 }
 
+// HasLinkQuestion also resolves questions saved without element IDs.
+func (r CSVReading) HasLinkQuestion(q orchestration.LinkCount) bool {
+	return len(r.about(q)) > 0
+}
+
 // about gives the objects of a question, also when nobody has placed it.
 func (r CSVReading) about(q orchestration.LinkCount) []string {
+	// Recheck placements saved by older versions, retaining disambiguation
+	// between elements that have the same complete key.
+	one := []orchestration.LinkCount{q}
+	r.placeLinks(one)
 	if len(q.Elements) == 0 {
-		one := []orchestration.LinkCount{q}
-		r.placeLinks(one)
 		return one[0].Elements
 	}
-	return q.Elements
+	return slices.DeleteFunc(one[0].Elements, func(id string) bool {
+		return !slices.Contains(q.Elements, id)
+	})
 }
 
 // changedElements lists the objects of the question that the plan does not
@@ -354,9 +394,9 @@ func (r CSVRevision) changedIn(plan CSVReading) []bool {
 }
 
 // answersIn is what the plan says about the first questions.
-func (r CSVRevision) answersIn(plan CSVReading, count int) []any {
+func (r CSVRevision) answersIn(plan CSVReading, changes []bool) []any {
 	old, now, out := r.Reading.rowGroups(), plan.rowGroups(), []any{}
-	for n, changed := range r.changedIn(plan)[:count] {
+	for n, changed := range changes {
 		var keys []string
 		if n < len(r.KeyReturn.Keys) {
 			for _, place := range r.KeyReturn.Keys[n].Groups {

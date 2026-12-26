@@ -28,6 +28,25 @@ func (r *keyRun) numbers(answered bool) *CSVCommand {
 	return cmd
 }
 
+type interruptedReplacement struct{ pipelineStore }
+
+func (s interruptedReplacement) SaveCSVMeanings(context.Context, Scope, string, TableDraft, []int) error {
+	return errLiveCrash
+}
+
+func TestNoConfirmationBeforeReplacement(t *testing.T) {
+	r := newKeyRun(t, 5, map[string][][]string{keyIntent: {{keyCode}}})
+	r.propose(r.reading(3))
+	before, confirmed := Digest(r.draft), r.draft.ConfirmedKey
+	r.c.Store = interruptedReplacement{r.pipelineStore}
+	if _, err := r.c.CSVStep(r.ctx(), r.i, r.draft.Start, r.numbers(true)); !errors.Is(err, errLiveCrash) {
+		t.Fatal(err)
+	}
+	if !sameAnswer(confirmed, r.draft.ConfirmedKey) || Digest(r.draft) != before {
+		t.Fatal("draft changed before replacement committed", r.draft.ConfirmedKey)
+	}
+}
+
 // A list without a code replaces the plan whose key is searched. The process
 // stops right after: the next read finds the new command, never an empty draft.
 func TestReplacedPlanSurvivesAnInterruption(t *testing.T) {
@@ -43,6 +62,9 @@ func TestReplacedPlanSurvivesAnInterruption(t *testing.T) {
 			}
 			r.interrupt = false
 			r.restart()
+			if sameAnswer(r.draft.ConfirmedKey, noCode()) != answered {
+				t.Fatal("confirmation and plan disagree")
+			}
 			// The agent did not hear the answer and sends the same command.
 			if _, err = r.c.CSVStep(r.ctx(), r.i, r.draft.Start, cmd); !errors.Is(err, ErrCSVKeySearch) {
 				t.Fatal("the same command is not awaited", err)

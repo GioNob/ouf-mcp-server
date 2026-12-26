@@ -24,6 +24,63 @@ func (o *keyOwner) command(plan CSVReading) CSVCommand {
 	return CSVCommand{Action: "PROPOSE", AnalysisID: o.run.cmd.AnalysisID, CommandKey: uuid.NewString(), ExpectedRevision: o.run.store.draft.Revision, Reading: plan}
 }
 
+func TestUnmatchedLinkHasNoAlternative(t *testing.T) {
+	for width := 1; width <= 8; width++ {
+		var key []string
+		for i := range width {
+			key = append(key, string(rune('a'+i)))
+		}
+		raw, _ := json.Marshal([]csvObject{{"path": []csvObject{{"key": key}}}})
+		plan := CSVReading{Nodes: raw}
+		for n := range key {
+			q := []orchestration.LinkCount{{Key: append(slices.Clone(key[:n]), "other")}}
+			plan.placeLinks(q)
+			if len(q[0].Elements) != 0 || plan.optionalLinks(q) != nil {
+				t.Fatalf("assigned %v to %v", q, key)
+			}
+			// A persisted question may carry a placement from before the fix.
+			q[0].Elements = []string{requiredElements(linkedNodes(raw))[0].id}
+			if plan.optionalLinks(q) != nil || plan.HasLinkQuestion(q[0]) {
+				t.Fatal("stale placement was trusted")
+			}
+		}
+	}
+}
+
+func TestLostOmissionCannotConfirmPage(t *testing.T) {
+	for count := 3; count <= 8; count++ {
+		var nodes []csvObject
+		k := &orchestration.KeyReturn{}
+		for n := range count {
+			key := []string{string(rune('a' + n))}
+			nodes = append(nodes, csvObject{"path": []csvObject{{"key": key}}})
+			k.Links = append(k.Links, orchestration.LinkCount{Key: key})
+		}
+		raw, _ := json.Marshal(nodes)
+		base := CSVReading{Nodes: raw}
+		base.placeLinks(k.Links)
+		r := CSVRevision{Reading: &base, KeyReturn: k, State: CSVRefused}
+		for skip := 1; skip < count; skip++ {
+			for _, choice := range csvPageChoices {
+				plan := optional(base, skip)
+				cmd := CSVCommand{Reading: plan, CommandKey: r.PageAnswer("", 0, choice, 1, count, plan)}
+				if r.keyUnanswered(cmd) {
+					t.Fatal("valid omission refused")
+				}
+				cmd.Reading = base
+				if !r.keyUnanswered(cmd) {
+					t.Fatalf("%s confirmed unseen question %d of %d", choice, skip, count)
+				}
+				offer := &CSVKeyOffer{}
+				r.AskNext(offer, cmd)
+				if offer.From != skip {
+					t.Fatalf("expected question %d, resumed at %d", skip, offer.From)
+				}
+			}
+		}
+	}
+}
+
 // Two linked objects share a column. Each question is about its own object:
 // what happens to the other one answers nothing.
 func TestOneChangeAnswersOneQuestion(t *testing.T) {

@@ -726,7 +726,11 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 			practice, _ := obs["onboardingVersionId"].(string)
 			var fault error
 			practiceState.Numbered, fault = s.csvNumbered(ctx, practice, obs, practiceState)
-			if wait := engine.CSVPlanWait(args, obs, practiceState); fault != nil && wait != nil {
+			var wait nextstep.Object
+			if fault != nil {
+				wait = engine.CSVPlanWait(args, obs, practiceState)
+			}
+			if wait != nil {
 				next = wait
 			} else {
 				s.onceOpenData(ctx, practice, &practiceState.Visibility)
