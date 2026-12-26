@@ -414,7 +414,10 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 		if r.MeaningOffers == nil {
 			return r, ErrProfile
 		}
-		if err = r.matchReview(p, reply.AccessRevision, reply.MeaningChange, reply.MeaningRefresh, reply.MeaningReview, reply.Revision, reply.Version, reply.BasisHash); err != nil {
+		if !r.endedUntold(reply.State, reply.AccessRevision, reply.MeaningChange, reply.MeaningRefresh, reply.MeaningReview) {
+			err = r.matchReview(p, reply.AccessRevision, reply.MeaningChange, reply.MeaningRefresh, reply.MeaningReview, reply.Revision, reply.Version, reply.BasisHash)
+		}
+		if err != nil {
 			return r, err
 		}
 	}
@@ -1700,8 +1703,11 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		}
 	}
 	previous := r.Revision
-	if err := r.matchReview(p, reply.AccessRevision, reply.MeaningChange, reply.MeaningRefresh, reply.MeaningReview, reply.Revision, reply.Version, reply.BasisHash); err != nil {
-		return err
+	ended := r.endedUntold(reply.State, reply.AccessRevision, reply.MeaningChange, reply.MeaningRefresh, reply.MeaningReview)
+	if !ended {
+		if err := r.matchReview(p, reply.AccessRevision, reply.MeaningChange, reply.MeaningRefresh, reply.MeaningReview, reply.Revision, reply.Version, reply.BasisHash); err != nil {
+			return err
+		}
 	}
 	if r.State == "VERIFYING" && p.AccessPolicyRef == csvAccessPolicy && reply.State != "STALE" {
 		if reply.State == "VERIFYING" {
@@ -1726,7 +1732,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		r.OwnerVersion = reply.Version
 		return errCSVAttestation
 	}
-	if r.Receipt != "" && reply.State != "STALE" && reply.ReceiptRef != r.Receipt {
+	if r.Receipt != "" && reply.State != "STALE" && !ended && reply.ReceiptRef != r.Receipt {
 		return ErrProfile
 	}
 	if reply.ChallengeRenewable && (reply.State != "IN_REVIEW" || !reply.ChallengeExpired || reply.HumanReviewPending || reply.ExpiresAt.IsZero() || time.Now().Before(reply.ExpiresAt) || (reply.ChallengeStatus != "EXPIRED" && reply.ChallengeStatus != "CREATED")) {

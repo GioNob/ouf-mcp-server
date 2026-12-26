@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -43,9 +44,21 @@ func (r *CSVRevision) observeHold(raw json.RawMessage, message string) {
 	}
 }
 
+// endedUntold reports a practice whose publication, or whose authorization, was
+// withdrawn. The owner then tells nothing of the analysis, not even the plan
+// that the person changed on the card, so there is no plan to compare: the
+// reply only stops the practice. Any other reply still has to match.
+func (r CSVRevision) endedUntold(state string, told ...json.RawMessage) bool {
+	return r.MeaningOffers != nil && (state == "HELD" || state == "REJECTED") &&
+		!slices.ContainsFunc(told, func(raw json.RawMessage) bool { return raw != nil })
+}
+
 // csvWaitCause recognizes the fixed phrases of the owner. The text itself is
 // never saved or forwarded.
 func csvWaitCause(message string) string {
+	if strings.HasPrefix(message, "Ritiro in corso.") {
+		return "WITHDRAWAL"
+	}
 	rest, ok := strings.CutPrefix(message, "Un servizio è temporaneamente indisponibile. Il controllo riprenderà automaticamente.")
 	if !ok {
 		return ""

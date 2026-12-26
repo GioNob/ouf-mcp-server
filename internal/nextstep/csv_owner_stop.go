@@ -34,6 +34,8 @@ func (e Engine) csvOwnerStop(id, stop string) Object {
 func csvHoldMessage(cause string) string {
 	const wait = "La pratica attende un servizio e riprende da sola."
 	switch cause {
+	case "WITHDRAWAL":
+		return "Il ritiro della pubblicazione è in corso. I dati non sono già più visibili. Quando è concluso puoi ricaricare il file."
 	case "DATABASE":
 		return wait + " La base dati non risponde."
 	case "ACCESS":
