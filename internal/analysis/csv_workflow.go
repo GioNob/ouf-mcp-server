@@ -799,6 +799,11 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if err = prev.Admit(cmd.CommandKey, intent); err != nil {
 				return zero, err
 			}
+			if d.Terms == nil && prev.keyUnanswered(*cmd) {
+				out := *prev
+				out.KeyOffer = out.keyOffer(d, items)
+				return out, nil
+			}
 		}
 	}
 	if prev != nil {
@@ -1027,6 +1032,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		if stepErr == nil && result.State == "BLOCKED" && result.Due.IsZero() && len(result.Repeated) > 0 {
 			result.NodeChoices = result.nodeChoices(d, items)
 		}
+		if stepErr == nil && result.KeyReturn != nil {
+			result.KeyOffer = result.keyOffer(d, items)
+		}
 	}()
 	if prev != nil && prev.reopens() && liveCSV(s.CSV) && (cmd == nil || cmd.CommandKey == prev.CommandKey) && !(prev.heldProposal() && d.CSVPropertyRefused) {
 		next := prev.reopened()
@@ -1124,6 +1132,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				return zero, e
 			}
 			rev.Started = time.Now().UTC()
+			if prev != nil {
+				rev.KeyAsked = prev.KeyAsked
+			}
 			if liveCSV(s.CSV) {
 				rev.Reading = &reading
 				if j := d.Terms; j != nil {
@@ -1452,7 +1463,10 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 		return ErrProfile
 	}
 	openDataIgnored(ignored)
-	delete(fields, "openData")
+	// Counts for the person, never evidence of the attested model.
+	for _, key := range []string{"openData", "heldRows", "rowCount"} {
+		delete(fields, key)
+	}
 	for key := range fields {
 		switch key {
 		case "basisHash", "revision", "codelistSummaries":
@@ -2041,6 +2055,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			reason = code
 		}
 		rev.refuse(reason)
+		rev.keyReturned(reason, result.Body)
 		return refused()
 	case orchestration.Wait:
 		if decision.Uncertain() && head.DispatchOpen && result.AttemptState != "" && liveCSV(s.CSV) {

@@ -216,7 +216,14 @@ func TestCSVAccessRevision(t *testing.T) {
 	result["binding"] = csvObject{"basisHash": hash, "planHash": planHash, "profileHash": p.ProfileHash}
 	closed["result"] = result
 	reply := csvObject{"analysisId": d.Start.ID, "practiceRef": p.PracticeRef, "state": "PASS", "version": 8, "next": body["next"], "model": closed, "evidenceVerified": true, "verifiedReceiptRef": body["receiptRef"], "verifiedCatalog": p.Catalog}
+	// The counts of the rows inform. Any other field is still refused.
+	reply["heldRows"], reply["rowCount"], reply["diagnostic"] = 8, 13, "x"
 	model, _ := json.Marshal(reply)
+	if other := candidate; other.verified(d.Start, model) == nil {
+		t.Fatal("unknown field in the attestation")
+	}
+	delete(reply, "diagnostic")
+	model, _ = json.Marshal(reply)
 	if err := candidate.verified(d.Start, model); err != nil {
 		t.Fatal(err)
 	}

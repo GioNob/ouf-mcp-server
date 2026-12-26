@@ -568,10 +568,16 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.visibility":       `CSVRevision`,
 	// proposalVersion reads checkpoint versions only. CSVStep preserves Wait and
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
-	"analysis.proposalVersion":         `CSVRevision TableDraft`,
-	"analysis.Coordinator.CSVStep":     `Action*8 BatchStart BuildCSV CSVKeyPropertyError*8 CSVRevision*7 CSVSnapshot*2 Code DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*10 Observation*5 OwnerObservation*5 Result*4 SaveCSV*9 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvPin*3 deliverCSV mandateDecision ownerDecision`,
-	"analysis.CSVRevision.nodeChoices": `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
-	"analysis.CSVRevision.verified":    `BatchStart CSVRevision`,
+	"analysis.proposalVersion":     `CSVRevision TableDraft`,
+	"analysis.Coordinator.CSVStep": `Action*8 BatchStart BuildCSV CSVKeyPropertyError*8 CSVRevision*7 CSVSnapshot*2 Code DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*10 Observation*5 OwnerObservation*5 Result*4 SaveCSV*9 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	// The question of the owner about the keys is saved on a refused revision. It adds no dispatch or clock.
+	"analysis.CSVRevision.keyReturned":   `CSVRevision`,
+	"analysis.CSVRevision.KeyAnswer":     `CSVRevision`,
+	"analysis.CSVRevision.keyUnanswered": `CSVRevision`,
+	"analysis.CSVRevision.keyOffer":      `CSVRevision TableDraft`,
+	"nextstep.Engine.csvKeyReturn":       `CSVRevision`,
+	"analysis.CSVRevision.nodeChoices":   `BuildCSV*4 CSVRevision TableDraft`, // Local previews only, no dispatch or budget change.
+	"analysis.CSVRevision.verified":      `BatchStart CSVRevision`,
 	// Pure comparisons of the owner's selection with the saved offers.
 	"analysis.CSVRevision.verifySelection": `CSVRevision`,
 	"analysis.CSVRevision.sameMeaning":     `CSVRevision*2`,

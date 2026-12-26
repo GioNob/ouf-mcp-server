@@ -57,7 +57,7 @@ type CSVKeyQuestion struct {
 // KeyConfirmation is a replay key for the person's choice, never an approval.
 // Bind it to the draft and the chosen columns, without copying cell data.
 func (cmd CSVCommand) KeyConfirmation(key []string) string {
-	return csvCommandKey([]any{"CSV_KEY_CONFIRMATION", cmd.AnalysisID, cmd.ExpectedRevision, key})
+	return csvAnswerKey([]any{"CSV_KEY_CONFIRMATION", cmd.AnalysisID, cmd.ExpectedRevision, key})
 }
 
 func (r CSVReading) wholeKey() []string {

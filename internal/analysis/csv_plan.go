@@ -10,6 +10,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/contracts"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 // Chat supplies interpretations, not a basis, a publication or a verdict.
@@ -116,6 +117,10 @@ type CSVRevision struct {
 	ReplacementPin                *CSVPin     `json:"-"`
 	// Only the reasons page for a terminal quarantine survives a restart.
 	ReasonsURL string `json:",omitempty"`
+	// The question of the owner about the keys, and the reasons already asked. See csv_key_return.go.
+	KeyReturn *orchestration.KeyReturn `json:",omitempty"`
+	KeyAsked  []string                 `json:",omitempty"`
+	KeyOffer  *CSVKeyOffer             `json:"-"`
 	// Approval challenges always require a fresh owner read.
 	ReviewURL                                         string        `json:"-"`
 	ReviewRows                                        CSVReviewRows `json:"-"`

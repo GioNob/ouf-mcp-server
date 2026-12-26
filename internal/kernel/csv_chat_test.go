@@ -194,7 +194,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		call("CALL_TOOL")
 		call("CALL_TOOL")
 		call("WAIT_FOR_HUMAN")
-		if msg := next["userMessage"]; msg != "Apri la scheda nella THS per confermare, chiedere modifiche o rifiutare. La chat attende la decisione. 8 righe su 301 restano in quarantena. Le trovi con il motivo nella pagina di approvazione.\nLink: https://review.invalid/card" {
+		if msg := next["userMessage"]; msg != "Apri la scheda nella THS per confermare, chiedere modifiche o rifiutare. La chat attende la decisione. 8 righe su 301 restano in quarantena, al massimo 293 entrano. Le trovi raccolte per motivo nella pagina di approvazione.\nLink: https://review.invalid/card" {
 			t.Error(msg)
 		}
 		func() {

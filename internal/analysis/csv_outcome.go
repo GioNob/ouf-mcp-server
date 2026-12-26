@@ -10,7 +10,8 @@ import (
 // CSVOutcome counts what the published data of a finished load do not show.
 // These are counts of the owner and names of columns, never values of the file.
 type CSVOutcome struct {
-	Excluded   int64 `json:",omitempty"` // Rows of the file that were left out.
+	Excluded   int64 `json:",omitempty"` // Rows of the file that were left out by a rule or by the person.
+	Held       int64 `json:",omitempty"` // Rows in quarantine: they wait for a correction, as the page of the data says.
 	Unreadable int64 `json:",omitempty"` // Cells published empty because their value was not readable.
 	Pending    int64 `json:",omitempty"` // Doubtful values at the end of the load: who decides them does not change this count.
 	// The columns with most unreadable cells. An older owner does not name them.
@@ -32,7 +33,7 @@ const csvOutcomeMax = 999_999_999
 // missing or malformed one is not told and never stops the publication.
 // Nothing to tell is nil, so the saved checkpoint is the same as before.
 func csvOutcome(body []byte) *CSVOutcome {
-	var reply struct{ Excluded, Unreadable, UnreadableColumns, PendingSummary json.RawMessage }
+	var reply struct{ Excluded, Unreadable, UnreadableColumns, PendingSummary, HeldRows json.RawMessage }
 	if json.Unmarshal(body, &reply) != nil {
 		return nil
 	}
@@ -45,8 +46,13 @@ func csvOutcome(body []byte) *CSVOutcome {
 	}
 	var pending struct{ Codes json.RawMessage }
 	_ = json.Unmarshal(reply.PendingSummary, &pending)
-	out := CSVOutcome{Excluded: count(reply.Excluded), Unreadable: count(reply.Unreadable), Pending: count(pending.Codes)}
-	if out.Excluded == 0 && out.Unreadable == 0 && out.Pending == 0 {
+	out := CSVOutcome{Excluded: count(reply.Excluded), Held: count(reply.HeldRows), Unreadable: count(reply.Unreadable), Pending: count(pending.Codes)}
+	// The load counts every row that did not enter. Those in quarantine are
+	// told by their own name, and never twice.
+	if out.Excluded >= out.Held {
+		out.Excluded -= out.Held
+	}
+	if out.Excluded == 0 && out.Held == 0 && out.Unreadable == 0 && out.Pending == 0 {
 		return nil
 	}
 	var columns []struct{ Name, Count json.RawMessage }

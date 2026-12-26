@@ -305,6 +305,8 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		next = e.BatchStatusNext(id, AnalysisRunning, r.Started)
 	case r.State == "BLOCKED" && slices.Contains(r.Reasons, analysis.CSVNodeKeyRepeated):
 		return "PROPOSE", e.repeatedNodeDecision(id, p, r)
+	case r.State == analysis.CSVRefused && r.KeyReturn != nil && len(r.Reasons) == 1:
+		return "PROPOSE", e.csvKeyReturn(id, p, r)
 	case analysis.CSVEditable(r.State):
 		station = "PROPOSE"
 		if r.State == analysis.CSVRefused && len(r.Reasons) == 1 {

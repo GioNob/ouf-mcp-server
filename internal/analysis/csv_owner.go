@@ -28,6 +28,13 @@ func CSVRejection(op orchestration.RowOperation, status int, code string) error 
 func csvCommandKey(intent any) string {
 	return uuid.NewHash(sha256.New(), uuid.NameSpaceOID, []byte(Digest([]any{rowV2, intent})), 5).String()
 }
+
+// csvAnswerKey is the same identity for an answer that the chat sends back.
+// The contract of the tools accepts only the form of version 4.
+func csvAnswerKey(intent any) string {
+	return uuid.NewHash(sha256.New(), uuid.NameSpaceOID, []byte(Digest([]any{rowV2, intent})), 4).String()
+}
+
 func csvCreate(p Profile, tenant string) map[string]any {
 	return map[string]any{"assetId": p.AssetID, "contract": rowV2, "unitProfileRef": p.unitProfileRef(), "commandKey": csvCommandKey([]any{csvOpen, tenant, p.AssetID, p.unitProfileRef()})}
 }

@@ -27,6 +27,7 @@ func TestCSVOutcomeMessages(t *testing.T) {
 			base: nil,
 			"Dati. Celle illeggibili lasciate vuote: 1.": {Unreadable: 1},
 			"Dati. Righe escluse: 2.":                    {Excluded: 2},
+			"Dati. Righe in quarantena: 8.":              {Held: 8},
 			"Dati. Valori dubbi al caricamento: 3.":      {Pending: 3},
 		} {
 			next := apiDone("READ_VERIFIED", base, "SUCCEEDED")
@@ -43,8 +44,8 @@ func TestCSVHeldReview(t *testing.T) {
 	const link = "https://review.invalid/card"
 	const plain = "Apri la scheda nella THS per decidere."
 	for fields, want := range map[string]string{
-		`"heldRows":1,"rowCount":301`:         plain + " 1 riga su 301 resta in quarantena. La trovi con il motivo nella pagina di approvazione.\nLink: " + link,
-		`"heldRows":8,"rowCount":301`:         plain + " 8 righe su 301 restano in quarantena. Le trovi con il motivo nella pagina di approvazione.\nLink: " + link,
+		`"heldRows":1,"rowCount":301`:         plain + " 1 riga su 301 resta in quarantena, al massimo 300 entrano. La trovi con il motivo nella pagina di approvazione.\nLink: " + link,
+		`"heldRows":8,"rowCount":301`:         plain + " 8 righe su 301 restano in quarantena, al massimo 293 entrano. Le trovi raccolte per motivo nella pagina di approvazione.\nLink: " + link,
 		`"heldRows":0,"rowCount":301`:         plain,
 		`"heldRows":1`:                        plain,
 		`"rowCount":301`:                      plain,
@@ -81,7 +82,7 @@ func TestCSVHeldReview(t *testing.T) {
 		if runes(msg) > 400 || strings.Count(msg, url) != strings.Count(before, url) || strings.HasPrefix(before, csvMessages["IN_REVIEW"]) && !strings.HasPrefix(msg, csvMessages["IN_REVIEW"]) {
 			t.Fatal(size, msg)
 		}
-		if size <= 150 && !strings.Contains(msg, "nella pagina di approvazione.") || size <= 200 && !strings.Contains(msg, "999999998 righe su 999999999 restano in quarantena.") {
+		if size <= 150 && !strings.Contains(msg, "nella pagina di approvazione.") || size <= 200 && !strings.Contains(msg, "999999998 righe su 999999999 restano in quarantena") {
 			t.Fatal(size, msg)
 		}
 	}
@@ -94,7 +95,7 @@ func TestCSVAllHeldStopsAtReview(t *testing.T) {
 		r := analysis.CSVRevision{State: analysis.CSVRefused, Reasons: []string{analysis.CSVAllRowsQuarantined}, ReviewURL: url}
 		station, next := (Engine{}).CSVNext("", analysis.CSVPin{}, r, time.Now().Add(time.Hour))
 		msg := next["userMessage"].(string)
-		if station != "BLOCKED" || next["action"] != "BLOCKED" || next["reasonCode"] != analysis.CSVAllRowsQuarantined || !strings.Contains(msg, "Non è stato pubblicato nulla") || strings.Contains(msg, "corregg") || strings.Contains(msg, "https") != (url == link) || url == link && msg != "Non è stato pubblicato nulla: nessuna riga può entrare. I motivi sono qui: "+link || runes(msg) > 400 {
+		if station != "BLOCKED" || next["action"] != "BLOCKED" || next["reasonCode"] != analysis.CSVAllRowsQuarantined || !strings.Contains(msg, "non è stato pubblicato nulla") || !strings.Contains(msg, "correggi il file alla fonte") || strings.Contains(msg, "https") != (url == link) || url == link && msg != "Nessuna riga può entrare, quindi non è stato pubblicato nulla. Guarda il motivo di ogni riga, correggi il file alla fonte e caricalo di nuovo. I motivi sono qui: "+link || runes(msg) > 400 {
 			t.Fatal(next)
 		}
 	}

@@ -591,7 +591,7 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 			if reason := analysis.CSVRejection(in.RowOperation, res.StatusCode, p.Code); reason != nil {
 				if reason != orchestration.ErrCSVConfiguration {
 					refused := rejectedRequest(ctx, in, endpoint.Path, res.StatusCode, res.StatusCode, reason)
-					refused.Body = orchestration.HeldRowsCard(in.RowOperation, res.StatusCode, p.Code, out.Body)
+					refused.Body = orchestration.RefusalCard(in.RowOperation, res.StatusCode, p.Code, out.Body)
 					return refused, nil
 				}
 				// Preserve the allowlisted pre-effect code and Retry-After for the

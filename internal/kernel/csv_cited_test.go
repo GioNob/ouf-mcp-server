@@ -37,6 +37,9 @@ func TestCSVWidePlanKeepsTheWayOut(t *testing.T) {
 			"terms":    {State: "HELD", Terms: &analysis.CSVTerms{Stage: "HELD", Reason: orchestration.AttemptBudgetCode, Command: cmd}},
 			"nodes": {State: "BLOCKED", Reasons: []string{analysis.CSVNodeKeyRepeated}, Repeated: []analysis.CSVNodeKey{{Node: 1, Step: 1, Columns: []int{1}}}, Reading: plan(n),
 				NodeChoices: &analysis.CSVNodeChoices{Revision: 6, ReviewID: uuid.NewString(), Separate: plan(n), Property: plan(n + 1), Exclude: []int{0, 1, 2}}},
+			"keys": {State: analysis.CSVRefused, CommandKey: cmd.CommandKey, Reasons: []string{"KEY_UNIQUENESS_OR_MINIMALITY"}, Reading: plan(n),
+				KeyReturn: &orchestration.KeyReturn{Missing: 2, Keys: []orchestration.KeyCount{{Key: "codice", Entered: 1, Rows: 4, Better: "colonna_0", BetterRows: 4}}},
+				KeyOffer:  &analysis.CSVKeyOffer{Revision: 6, Other: plan(n + 1), Optional: plan(n + 2)}},
 		} {
 			rev.Revision, rev.Started = 1, time.Now()
 			got := s.csvPage(t.Context(), start, rev, nil)
@@ -52,6 +55,19 @@ func TestCSVWidePlanKeepsTheWayOut(t *testing.T) {
 					t.Fatal(name, n, "not callable", string(raw))
 				}
 			}
+		}
+	}
+}
+
+// The person confirms with the command that the message has offered. The public
+// contract of the tool must accept its key.
+func TestCSVKeyConfirmationIsCallable(t *testing.T) {
+	s, _, _, store := csvSearchFixture(t)
+	cmd := analysis.CSVCommand{AnalysisID: store.draft.AnalysisID, Action: "PROPOSE", ExpectedRevision: 6, Reading: analysis.CSVReading{Grain: "Riga", Reason: "Codice", Key: []string{"codice"}}}
+	refused := analysis.CSVRevision{CommandKey: uuid.NewString()}
+	for name, key := range map[string]string{"before the proposal": cmd.KeyConfirmation(cmd.Reading.Key), "after the counts": refused.KeyAnswer(cmd.AnalysisID, 6)} {
+		if !s.valid("source.analysis.decide", nextstep.Object{"analysisId": cmd.AnalysisID, "commandKey": key, "expectedRevision": 6, "rowAction": "PROPOSE", "csvPlan": cmd.Reading}) {
+			t.Error(name, "refused by the contract", key)
 		}
 	}
 }

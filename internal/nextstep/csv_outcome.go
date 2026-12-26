@@ -19,11 +19,10 @@ func csvHeldReview(next Object, rows analysis.CSVReviewRows) {
 	}
 	human, _ := next["human"].(Object)
 	link, _ := human["reviewUrl"].(string)
-	held := fmt.Sprintf("%d righe su %d restano in quarantena. Le trovi", rows.HeldRows, rows.RowCount)
+	held := csvHeldRows(rows) + " Le trovi raccolte per motivo nella pagina di approvazione."
 	if rows.HeldRows == 1 {
-		held = fmt.Sprintf("1 riga su %d resta in quarantena. La trovi", rows.RowCount)
+		held = csvHeldRows(rows) + " La trovi con il motivo nella pagina di approvazione."
 	}
-	held += " con il motivo nella pagina di approvazione."
 	msg, _ := next["userMessage"].(string)
 	invite, told := msg, false
 	if link != "" {
@@ -38,8 +37,24 @@ func csvHeldReview(next Object, rows analysis.CSVReviewRows) {
 	setWaitMessage(next, need(invite), extra(held))
 }
 
+// csvHeldRows tells the two counts of the owner. The rows that are not held can
+// still be left out by the plan or by the person, so they are a maximum.
+func csvHeldRows(rows analysis.CSVReviewRows) string {
+	held, enter := fmt.Sprintf("%d righe su %d restano in quarantena", rows.HeldRows, rows.RowCount), ""
+	if rows.HeldRows == 1 {
+		held = fmt.Sprintf("1 riga su %d resta in quarantena", rows.RowCount)
+	}
+	switch left := rows.RowCount - rows.HeldRows; {
+	case left == 1:
+		enter = ", al massimo 1 entra"
+	case left > 1:
+		enter = fmt.Sprintf(", al massimo %d entrano", left)
+	}
+	return held + enter + "."
+}
+
 func csvAllHeld(link string) Object {
-	const msg = "Non è stato pubblicato nulla: nessuna riga può entrare."
+	const msg = "Nessuna riga può entrare, quindi non è stato pubblicato nulla. Guarda il motivo di ogni riga, correggi il file alla fonte e caricalo di nuovo."
 	detail := " I motivi sono qui: " + link
 	if link == "" || reviewLinkFault(link) != "" || runes(msg+detail) > csvMessageMax {
 		detail = " Trovi i motivi nella pagina di approvazione della pratica."
@@ -66,7 +81,7 @@ func csvOutcomeMessage(o *analysis.CSVOutcome, space int) string {
 	for _, part := range []struct {
 		label string
 		count int64
-	}{{"Righe escluse", o.Excluded}, {"Celle illeggibili lasciate vuote", o.Unreadable}, {"Valori dubbi al caricamento", o.Pending}} {
+	}{{"Righe in quarantena", o.Held}, {"Righe escluse", o.Excluded}, {"Celle illeggibili lasciate vuote", o.Unreadable}, {"Valori dubbi al caricamento", o.Pending}} {
 		if part.count > 0 {
 			fmt.Fprintf(&msg, " %s: %d.", part.label, part.count)
 		}

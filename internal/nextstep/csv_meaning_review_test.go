@@ -56,7 +56,7 @@ func TestCSVMeaningReviewChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, step := e.CSVNext(strings.Repeat("a", 64), analysis.CSVPin{}, r, end)
-	if step["userMessage"] != "Il catalogo nazionale è cambiato: sto riverificando la scheda. Le tue scelte ancora valide restano." {
+	if step["userMessage"] != "La scheda è cambiata e la sto riverificando. Le tue scelte ancora valide restano." {
 		t.Fatal(step["userMessage"])
 	}
 	r.State = "IN_REVIEW"

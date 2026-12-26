@@ -60,8 +60,9 @@ func vocabularyAvailability(r GatewayResponse) GatewayResponse {
 
 // presentationRefusal keeps what a refused CSV proposal says about itself.
 // The exchange answers 422 for an abstention of the vocabularies and for every
-// other refusal of the content. Only the code is read, from a closed list, and
-// the link when no row can enter. The rest of the body is owner text. Without a
+// other refusal of the content. Only the code is read, from a closed list, the
+// link when no row can enter and the counts of a question about the keys. The
+// rest of the body is owner text. Without a
 // known code there is no abstention to show either, so the owner's receipt
 // decides.
 func presentationRefusal(in Invocation, r GatewayResponse) GatewayResponse {
@@ -75,23 +76,30 @@ func presentationRefusal(in Invocation, r GatewayResponse) GatewayResponse {
 	if CSVRejection(RowPropose, 422, body.Code) == nil {
 		body.Code = ""
 	}
-	r.Body, r.Problem = HeldRowsCard(RowPropose, 422, body.Code, r.Body), &Problem{Status: 422, Code: body.Code}
+	r.Body, r.Problem = RefusalCard(RowPropose, 422, body.Code, r.Body), &Problem{Status: 422, Code: body.Code}
 	return r
 }
 
-// HeldRowsCard rewrites the refusal of a file without a usable row. The person
-// needs the link to the reasons, so the code and the link are kept and any
-// other text of the owner is dropped. Every other refusal keeps no body. The
-// reader still checks that the link belongs to the review site.
-func HeldRowsCard(op RowOperation, status int, code string, body []byte) []byte {
-	if CSVRejection(op, status, code) != ErrAllRowsQuarantined || !strictjson.Valid(body) {
+// RefusalCard rewrites the two refusals that the person has to read. A file
+// without a usable row keeps the link to the reasons, a question about the
+// keys keeps its counts. Any other text of the owner is dropped, and every
+// other refusal keeps no body. The reader still checks the link and the names.
+func RefusalCard(op RowOperation, status int, code string, body []byte) []byte {
+	refusal := CSVRejection(op, status, code)
+	if op != RowPropose || status != 422 || refusal == nil || !strictjson.Valid(body) {
 		return nil
 	}
 	var card struct {
-		Code      string `json:"code"`
-		ReviewURL string `json:"reviewUrl"`
+		Code      string     `json:"code"`
+		ReviewURL string     `json:"reviewUrl,omitempty"`
+		KeyReturn *KeyReturn `json:"keyReturn,omitempty"`
 	}
-	if json.Unmarshal(body, &card) != nil || card.ReviewURL == "" {
+	if refusal == ErrAllRowsQuarantined {
+		if json.Unmarshal(body, &card) != nil || card.ReviewURL == "" {
+			return nil
+		}
+		card.KeyReturn = nil
+	} else if card.KeyReturn = readKeyReturn(code, body); card.KeyReturn == nil {
 		return nil
 	}
 	card.Code = code

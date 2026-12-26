@@ -105,6 +105,13 @@ func (d TableDraft) citedPlan(ref CSVReading, items []TableReviewItem, prev *CSV
 		if c := prev.nodeChoices(d, items); c != nil {
 			plans = append(plans, c.Separate, c.Property)
 		}
+		if k := prev.keyOffer(d, items); k != nil {
+			for _, p := range []*CSVReading{k.Other, k.Optional} {
+				if p != nil && !p.PrivateVocabulary() {
+					plans = append(plans, p)
+				}
+			}
+		}
 	}
 	var match *CSVReading
 	for _, p := range plans {

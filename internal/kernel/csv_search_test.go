@@ -57,6 +57,7 @@ func TestCSVSearchReceipt(t *testing.T) {
 	svc := &orchestration.Service{RequireDelegation: true, Auth: csvSearchAuth{t}, Admission: &statusAdmission{}, Gateway: gateway, FingerprintKey: make([]byte, 32)}
 	session := revisionSessionInProcess(t, svc, analysis.Scope{Principal: "user-a", Tenant: "tenant-a", Service: "ouf-chatgpt"}, "urban.object.search")
 	contract := nextContract(t)
+	fields := 8
 	run := func(success bool) nextstep.Object {
 		t.Helper()
 		res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "urban.object.search", Arguments: args})
@@ -68,7 +69,7 @@ func TestCSVSearchReceipt(t *testing.T) {
 		if strings.Contains(string(wire), "PRIVATE") || success != (next["action"] == "DONE" && !res.IsError) {
 			t.Fatalf("%d %s", status, wire)
 		}
-		if success && len(ownerObject(res)) != 8 {
+		if success && len(ownerObject(res)) != fields {
 			t.Fatal("aggregate plus next only")
 		}
 		return next
@@ -76,12 +77,25 @@ func TestCSVSearchReceipt(t *testing.T) {
 	if msg := run(true)["userMessage"]; msg != "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere 2 elementi." {
 		t.Fatal(msg)
 	}
+	// The rows in quarantine inform the person and prove nothing. A count that
+	// is missing or wrong is not told, and the data stay readable.
+	const plainRead = "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere 2 elementi."
+	fields = 7
 	delete(receipt, "heldRows")
-	run(false)
-	for _, bad := range []any{-1, nil, 1.5, "1"} {
-		receipt["heldRows"] = bad
-		run(false)
+	if msg := run(true)["userMessage"]; msg != plainRead {
+		t.Error(msg)
 	}
+	for _, bad := range []any{-1, nil, 1.5, "PRIVATE"} {
+		receipt["heldRows"] = bad
+		if msg := run(true)["userMessage"]; msg != plainRead {
+			t.Error(bad, msg)
+		}
+	}
+	// A field of a newer owner is left out, and its value is never shown.
+	fields = 8
+	receipt["heldRows"], receipt["diagnostic"] = 0, "PRIVATE"
+	run(true)
+	delete(receipt, "diagnostic")
 	for _, tc := range []struct {
 		count, held int
 		want        string
@@ -101,7 +115,7 @@ func TestCSVSearchReceipt(t *testing.T) {
 	receipt["count"] = contracts.MaxFileRows + 1
 	run(false)
 	receipt["count"] = 2
-	for k, bad := range (nextstep.Object{"count": 0, "state": "COMPLETE", "visibleHash": "invalid", "sequenceNo": 1.5, "lotId": "invalid", "publicationRef": "other", "diagnostic": "PRIVATE"}) {
+	for k, bad := range (nextstep.Object{"count": 0, "state": "COMPLETE", "visibleHash": "invalid", "sequenceNo": 1.5, "lotId": "invalid", "publicationRef": "other"}) {
 		old, ok := receipt[k]
 		receipt[k] = bad
 		run(false)

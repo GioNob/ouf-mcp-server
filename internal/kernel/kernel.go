@@ -832,8 +832,12 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 				}
 				return ownerProblemAt(&orchestration.Problem{Status: p.Status, Code: code, RetryAfter: p.RetryAfter}, nil, result.Observation.At), nil, nil
 			}
-			if result.Problem == nil && !validCSVReceipt(result.Body, selector.PublicationRef) {
-				return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+			if result.Problem == nil {
+				body, ok := csvReceipt(result.Body, selector.PublicationRef)
+				if !ok {
+					return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+				}
+				result.Body = body
 			}
 		}
 	}
