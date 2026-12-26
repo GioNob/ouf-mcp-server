@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/GioNob/ouf-mcp-server/internal/displaytime"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -82,9 +83,11 @@ func distinctNames(lists []CSVList) {
 	type label struct {
 		name   string
 		rows   int64
-		minute time.Time
+		minute string
 	}
-	read := func(l CSVList) label { return label{l.Name, l.VisibleRows, l.since().Truncate(time.Minute)} }
+	read := func(l CSVList) label {
+		return label{l.Name, l.VisibleRows, displaytime.Format(l.since(), displaytime.CSVMinute)}
+	}
 	count, used := map[string]int{}, map[string]bool{}
 	for _, item := range lists {
 		count[item.Name]++
@@ -196,9 +199,9 @@ func (s *CSVSelection) offer(lists []CSVList) {
 	}
 }
 
-// asked reports that the person was offered a list, or chose one. From then on
+// WasAsked reports that the person was offered a list, or chose one. From then on
 // only the person may turn an update into a new list.
-func (s CSVSelection) asked() bool {
+func (s CSVSelection) WasAsked() bool {
 	return s.Asked || s.Changed || s.Hint != nil || len(s.Lists) > 0 || s.Answer != "" || s.Selected != nil && s.Selected.Mode == "REPLACE"
 }
 func (s *CSVSelection) selectList(d CSVDestination, answer string) {

@@ -107,11 +107,11 @@ func (c Coordinator) openCSVCommand(ctx context.Context, in orchestration.Invoca
 		if n == 1 && !obs.At.IsZero() {
 			deadline = obs.At.Add(batchBudget)
 		}
-		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.OpenCSV, Clock: time.Now, Number: n - admissions.Free, LookBackoff: in.CSVLookBackoff, Limit: MaxRetryAttempts, Deadline: deadline, Timeout: in.Timeout, Result: result, Err: passing(result, err)})
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.OpenCSV, Reopening: in.LookupOnly, Clock: time.Now, Number: n - admissions.Free, LookBackoff: in.CSVLookBackoff, Limit: MaxRetryAttempts, Deadline: deadline, Timeout: in.Timeout, Result: result, Err: passing(result, err)})
 		switch d.Action() {
 		case orchestration.Wait:
 			return result, &CSVOpeningWait{d}
-		case orchestration.Retry:
+		case orchestration.Lookup, orchestration.Retry:
 			admissions.record(d.CSVWait() == orchestration.CSVLook)
 		case orchestration.Accept:
 			return result, nil

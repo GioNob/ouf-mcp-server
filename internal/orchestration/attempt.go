@@ -740,6 +740,12 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		return d
 	}
 	if transient {
+		// A closed CSV opening can only read the next recorded slot.
+		// Deadlines and retry limits govern dispatch, never this lookup.
+		if e.Operation == OpenCSV && e.Reopening && r.AttemptID != uuid.Nil && (r.Replay || unresolved) {
+			d.action = Lookup
+			return d
+		}
 		if e.Operation == Adopt && unknown {
 			if d.observation.Due.After(now) {
 				return wait()

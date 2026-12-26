@@ -359,11 +359,11 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 				if !ok {
 					return BatchStart{}, ErrUnavailable
 				}
-				earlier, e := selections.EarlierCSVSelections(ctx, scope, pin)
+				earlier, e := selections.EarlierCSVAsked(ctx, scope, pin)
 				if e != nil {
 					return BatchStart{}, e
 				}
-				start.Selection = &CSVSelection{State: "LOOKUP", Hint: c.CSVPage, Typed: negotiateReaders(), Asked: slices.ContainsFunc(earlier, CSVSelection.asked)}
+				start.Selection = &CSVSelection{State: "LOOKUP", Hint: c.CSVPage, Typed: negotiateReaders(), Asked: earlier}
 				if !start.Selection.Typed {
 					start.ReaderContract = ""
 				}

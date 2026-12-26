@@ -12,6 +12,26 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestCSVVersionClockChange(t *testing.T) {
+	t.Setenv("OUF_DISPLAY_TIME_ZONE", "Europe/Rome")
+	for _, month := range []time.Month{time.March, time.October} {
+		for year := 2025; year <= 2028; year++ {
+			last := time.Date(year, month+1, 0, 0, 30, 0, 0, time.UTC)
+			at := last.AddDate(0, 0, -int(last.Weekday()))
+			prefix := strings.Repeat("è", maxListName)
+			a, b := listed(prefix+"a"), listed(prefix+"b")
+			a.VisibleSince, b.VisibleSince = at.Format(time.RFC3339), at.Add(time.Hour).Format(time.RFC3339)
+			lists, err := readCSVLists(wire255([]CSVList{a, b}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !lists[0].SameName || lists[1].Numbered != (month == time.October) || (lists[0].Name == lists[1].Name) != (month == time.March) {
+				t.Errorf("wrong labels at %v", at)
+			}
+		}
+	}
+}
+
 func listed(name string) CSVList {
 	return seenList(name, CSVDestination{"REPLACE", "csv-" + uuid.NewString(), uuid.NewString(), "bundle"})
 }

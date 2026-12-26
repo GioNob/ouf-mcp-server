@@ -62,16 +62,13 @@ func (s *openingStore) SaveCSVSelection(ctx context.Context, scope Scope, b Batc
 	defer s.keep()
 	return s.selectionStore.SaveCSVSelection(ctx, scope, b, next)
 }
-func (s *openingStore) EarlierCSVSelections(context.Context, Scope, Profile) ([]CSVSelection, error) {
-	var out []CSVSelection
+func (s *openingStore) EarlierCSVAsked(context.Context, Scope, Profile) (bool, error) {
 	for _, b := range s.byID {
-		if b.Selection != nil {
-			out = append(out, *b.Selection)
-		} else if b.CSV != nil {
-			out = append(out, CSVSelection{Selected: b.CSV.Destination})
+		if b.Selection != nil && b.Selection.WasAsked() || b.Selection == nil && b.CSV != nil && (CSVSelection{Selected: b.CSV.Destination}).WasAsked() {
+			return true, nil
 		}
 	}
-	return out, nil
+	return false, nil
 }
 
 type openingChat struct {
@@ -217,34 +214,74 @@ func TestCSVVersionOutcomeBeforeExpiry(t *testing.T) {
 	vocabularies425(t, func(t *testing.T, profile string) {
 		for name, x := range map[string]struct {
 			stop, code string
+			failures   int
 			state      string // The attempt, when it is not the one the owner left.
 			response   func(CSVDestination) orchestration.GatewayResponse
 		}{
 			"current": {stop: "CURRENT", response: currentAnswer},
+			"retry":   {failures: 1, stop: "CURRENT", response: currentAnswer},
+			"several": {failures: 3, stop: "CURRENT", response: currentAnswer},
+			"missing": {code: CSVOpeningOver},
 			"saved":   {response: currentAnswer},
-			"refused": {stop: "BLOCKED", code: "CSV_KEY_CHANGE", response: func(CSVDestination) orchestration.GatewayResponse {
+			"refused": {failures: 2, stop: "BLOCKED", code: "CSV_KEY_CHANGE", response: func(CSVDestination) orchestration.GatewayResponse {
 				return orchestration.GatewayResponse{Status: 422, Body: []byte(`{"status":"REJECTED","code":"CSV_KEY_CHANGE"}`)}
 			}},
 			"in flight": {stop: "CURRENT", state: "RUNNING", response: currentAnswer},
-			"unknown":   {stop: "CURRENT", state: "UNKNOWN", code: CSVOpeningOver, response: currentAnswer},
+			"unknown":   {failures: 2, stop: "CURRENT", state: "UNKNOWN", code: CSVOpeningOver, response: currentAnswer},
 		} {
 			t.Run(name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					item := listed("Primo")
 					c := newOpeningChat(t, profile, item)
-					c.open = func() orchestration.GatewayResponse { return x.response(item.Destination) }
-					token := c.ask(c.first).Options[0].Token
-					c.st.stop = x.stop
-					if _, err := c.call(c.first, token); x.stop != "" && !errors.Is(err, context.Canceled) || c.opens != 1 {
-						t.Fatal("not interrupted", err, c.opens)
+					c.open = func() orchestration.GatewayResponse {
+						if c.opens <= x.failures {
+							return orchestration.GatewayResponse{Status: 503}
+						}
+						return x.response(item.Destination)
 					}
-					issues, mandate := c.st.issues, c.st.saved.Mandate
-					time.Sleep(25 * time.Hour)
-					if x.state != "" {
+					token := c.ask(c.first).Options[0].Token
+					for range x.failures {
+						_, err := c.call(c.first, token)
+						var wait *CSVOpeningWait
+						if !errors.As(err, &wait) {
+							t.Fatal(err)
+						}
 						for _, call := range c.o.calls {
 							if call.CapabilityID == csvOpen {
 								a := c.o.Attempt(uuid.MustParse(call.AttemptID))
+								if a.AttemptState == "RUNNING" {
+									a.AttemptState = "UNKNOWN"
+								}
+							}
+						}
+						time.Sleep(time.Until(wait.Due()) + 2*time.Minute)
+					}
+					c.st.stop = x.stop
+					want := x.failures + 1
+					if x.response == nil {
+						b := c.st.saved
+						s := *b.Selection
+						if !s.choose(b.ID, token) {
+							t.Fatal("choice")
+						}
+						s.State = "OPENING"
+						b.Selection = &s
+						c.st.byID[b.ID] = b
+						want = 0
+					} else if _, err := c.call(c.first, token); x.stop != "" && !errors.Is(err, context.Canceled) || c.opens != want {
+						t.Fatal("not interrupted", err, c.opens)
+					}
+					issues, mandate := c.st.issues, c.st.saved.Mandate
+					before := c.st.byID[c.st.saved.ID].Selection
+					rows := c.o.Ledger.Count()
+					time.Sleep(25 * time.Hour)
+					if x.state != "" {
+						for n := len(c.o.calls) - 1; n >= 0; n-- {
+							call := c.o.calls[n]
+							if call.CapabilityID == csvOpen {
+								a := c.o.Attempt(uuid.MustParse(call.AttemptID))
 								a.AttemptState, a.Observation.At = x.state, time.Now()
+								break
 							}
 						}
 					}
@@ -261,7 +298,7 @@ func TestCSVVersionOutcomeBeforeExpiry(t *testing.T) {
 							t.Fatal("the outcome was lost", err)
 						}
 					}
-					if c.opens != 1 || c.st.issues != issues || len(c.st.byID) != 1 || c.st.saved.Mandate != mandate {
+					if c.o.Ledger.Count() != rows || c.opens != want || c.st.issues != issues || len(c.st.byID) != 1 || c.st.saved.Mandate != mandate || c.st.saved.Selection != before {
 						t.Fatal("something was sent or opened", c.opens, c.st.issues-issues)
 					}
 				})

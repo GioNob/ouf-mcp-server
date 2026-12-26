@@ -10,6 +10,30 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
+func TestCSVVersionSavedQuestionClockChange(t *testing.T) {
+	t.Setenv(DisplayZoneSetting, "Europe/Rome")
+	for _, month := range []time.Month{time.March, time.October} {
+		last := time.Date(2026, month+1, 0, 0, 30, 0, 0, time.UTC)
+		at := last.AddDate(0, 0, -int(last.Weekday()))
+		name := strings.Repeat("x", 255) + "…"
+		q := analysis.CSVQuestion{SameName: true, Options: []analysis.CSVOption{
+			{Name: name, SameName: true, Since: at, Rows: 1, Token: "first"},
+			{Name: name, SameName: true, Since: at.Add(time.Hour), Rows: 1, Token: "second"},
+			{Token: "new"},
+		}}
+		next := CSVQuestion(Object{}, q)
+		options := next["alternatives"].([]Object)
+		if options[0]["userMessage"] == options[1]["userMessage"] || strings.Contains(next["userMessage"].(string), "parentesi") != (month == time.October) {
+			t.Errorf("indistinguishable or needlessly numbered choices in %v", month)
+		}
+		for i, o := range options {
+			if o["arguments"].(Object)["csvChoice"] != q.Options[i].Token {
+				t.Fatal("wrong choice")
+			}
+		}
+	}
+}
+
 func TestCSVVersionQuestion(t *testing.T) {
 	q := analysis.CSVQuestion{State: "DESTINATION_REQUIRED", Options: []analysis.CSVOption{{Name: "Primo", Token: "one"}, {Name: "Secondo", Token: "two"}, {Token: "new"}}}
 	next := CSVQuestion(Object{"commandKey": "existing"}, q)

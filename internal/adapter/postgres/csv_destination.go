@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
-	"github.com/jackc/pgx/v5"
 )
 
 func openingMatches(s *analysis.CSVSelection, b *analysis.CSVBinding) bool {
@@ -15,24 +14,25 @@ func openingMatches(s *analysis.CSVSelection, b *analysis.CSVBinding) bool {
 	return s.State == "OPENING" && s.Typed == (b.ReaderRevision != nil) && s.Selected != nil && b.Destination != nil && *s.Selected == *b.Destination
 }
 
-// EarlierCSVSelections matches the file, not the permissions it was opened with.
-func (s *Store) EarlierCSVSelections(ctx context.Context, scope analysis.Scope, p analysis.Profile) ([]analysis.CSVSelection, error) {
-	rows, err := s.pool.Query(ctx, `select coalesce(profile->'csvSelection',jsonb_build_object('Selected',profile->'csv'->'destination'))
- from ouf_mcp.profile_analysis where service_principal_id=$1 and principal_id=$2 and tenant_id=$3
+// EarlierCSVAsked uses profile_analysis_actor (migration 014) for the three
+// identity keys. EXISTS stops at the first matching opening of this file.
+// Keep the JSON predicates in sync with CSVSelection.WasAsked.
+func (s *Store) EarlierCSVAsked(ctx context.Context, scope analysis.Scope, p analysis.Profile) (bool, error) {
+	var asked bool
+	err := s.pool.QueryRow(ctx, `select exists (
+ select from ouf_mcp.profile_analysis
+ where service_principal_id=$1 and principal_id=$2 and tenant_id=$3
  and profile->>'mode'='TABLE_DISCOVERY_V1' and profile->>'assetId'=$4 and profile->>'unitRef'=$5
- and (profile ? 'csvSelection' or profile->'csv' ? 'destination')`,
-		scope.Service, scope.Principal, scope.Tenant, p.AssetID, p.UnitRef)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (analysis.CSVSelection, error) {
-		var raw []byte
-		var out analysis.CSVSelection
-		if err := row.Scan(&raw); err != nil {
-			return out, err
-		}
-		return out, json.Unmarshal(raw, &out)
-	})
+ and case when profile ? 'csvSelection' then
+    profile #>> '{csvSelection,Asked}' = 'true'
+ or profile #>> '{csvSelection,Changed}' = 'true'
+ or profile #> '{csvSelection,Hint}' <> 'null'::jsonb
+ or jsonb_array_length(nullif(profile #> '{csvSelection,Lists}','null'::jsonb)) > 0
+ or profile #>> '{csvSelection,Answer}' <> ''
+ or profile #>> '{csvSelection,Selected,mode}' = 'REPLACE'
+ else profile #>> '{csv,destination,mode}' = 'REPLACE' end
+)`, scope.Service, scope.Principal, scope.Tenant, p.AssetID, p.UnitRef).Scan(&asked)
+	return asked, err
 }
 
 // Lock in the same order as batch completion. Compare the whole opening,

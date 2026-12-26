@@ -584,7 +584,8 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 			return Result{}, ErrUnauthorized
 		}
 		charged := in.CSVCreateAttempt - in.CSVLookSlots
-		if in.CSVCreateAttempt < 2 || charged < 1 || charged > 128 {
+		// Receipt slots include free looks. Only dispatch needs a charge budget.
+		if in.CSVCreateAttempt < 2 || charged < 1 || !in.LookupOnly && charged > 128 {
 			return Result{}, ErrUnauthorized
 		}
 		admissionKey = "csv-create-receipt:" + in.IdempotencyKey

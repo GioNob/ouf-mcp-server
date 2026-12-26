@@ -28,8 +28,8 @@ func (s *selectionStore) SaveCSVSelection(_ context.Context, _ Scope, b BatchSta
 	s.saved.Selection = &copy
 	return nil
 }
-func (s *selectionStore) EarlierCSVSelections(context.Context, Scope, Profile) ([]CSVSelection, error) {
-	return nil, nil
+func (s *selectionStore) EarlierCSVAsked(context.Context, Scope, Profile) (bool, error) {
+	return false, nil
 }
 func versionFixture(t *testing.T, profile string) (*opening425, *selectionStore, func(string) error) {
 	t.Setenv(manifest.CSVVersionSetting, "true")

@@ -2,8 +2,10 @@ package nextstep
 
 import (
 	"maps"
+	"strconv"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/displaytime"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
@@ -21,9 +23,6 @@ func CSVQuestion(plan Object, q analysis.CSVQuestion) Object {
 	if q.SameName {
 		msg += " Alcuni elenchi hanno lo stesso nome: guarda le righe e la data di aggiornamento."
 	}
-	if q.Numbered {
-		msg += " Il numero tra parentesi serve solo a distinguere qui quelli uguali anche in questo: se non sai quale scegliere, aprili prima nella pagina protetta."
-	}
 	var choices []Object
 	for _, o := range q.Options {
 		args := maps.Clone(plan)
@@ -37,13 +36,28 @@ func CSVQuestion(plan Object, q analysis.CSVQuestion) Object {
 				if o.Rows > 0 {
 					rows = countedRows(o.Rows, "riga", "righe")
 				}
-				label += ", " + rows + ", aggiornato il " + display(o.Since, "02/01/2006 alle 15:04")
+				label += ", " + rows + ", aggiornato il " + display(o.Since, displaytime.CSVMinute)
 			}
 		}
 		if o.More {
 			label = "Mostra altri elenchi"
 		}
 		choices = append(choices, Object{"action": "WAIT_FOR_HUMAN", "tool": "source.analysis.plan", "arguments": args, "reasonCode": q.State, "userMessage": label})
+	}
+	// Older saved questions may predate the current display zone or the
+	// numbering rule. Compare the final text, including any message fitting.
+	FitMessages(Object{"alternatives": choices})
+	seen := map[string]int{}
+	for _, choice := range choices {
+		label := choice["userMessage"].(string)
+		seen[label]++
+		if seen[label] > 1 {
+			q.Numbered = true
+			choice["userMessage"] = clip("("+strconv.Itoa(seen[label])+") "+label, messageMax)
+		}
+	}
+	if q.Numbered {
+		msg += " Il numero tra parentesi serve solo a distinguere qui quelli uguali anche in questo: se non sai quale scegliere, aprili prima nella pagina protetta."
 	}
 	return draftDecision(q.State, msg, choices)
 }

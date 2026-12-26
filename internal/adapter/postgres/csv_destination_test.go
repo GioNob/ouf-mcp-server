@@ -66,8 +66,8 @@ func TestCSVVersionPostgresSelectionFence(t *testing.T) {
 		t.Fatal("changed selection")
 	}
 
-	earlier := func(sc analysis.Scope, p analysis.Profile) []analysis.CSVSelection {
-		out, e := store.EarlierCSVSelections(ctx, sc, p)
+	earlier := func(sc analysis.Scope, p analysis.Profile) bool {
+		out, e := store.EarlierCSVAsked(ctx, sc, p)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -75,8 +75,30 @@ func TestCSVVersionPostgresSelectionFence(t *testing.T) {
 	}
 	stranger, elsewhere := scope, profile
 	stranger.Principal, elsewhere.AssetID = "another", uuid.NewString()
-	if got := earlier(scope, profile); len(got) != 1 || got[0].Selected == nil || *got[0].Selected != d || len(earlier(stranger, profile)) != 0 || len(earlier(scope, elsewhere)) != 0 {
-		t.Fatal("earlier choices", got)
+	if !earlier(scope, profile) || earlier(stranger, profile) || earlier(scope, elsewhere) {
+		t.Fatal("earlier choices")
+	}
+	original, err := json.Marshal(read().Selection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sel := range []analysis.CSVSelection{
+		{}, {Asked: true}, {Changed: true}, {Hint: &d}, question, {Answer: uuid.NewString()},
+		{Selected: &d}, selected, {Lists: []analysis.CSVList{}},
+	} {
+		raw, err := json.Marshal(sel)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = store.Pool().Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{csvSelection}',$2::jsonb) where analysis_id=$1`, start.ID, raw); err != nil {
+			t.Fatal(err)
+		}
+		if got := earlier(scope, profile); got != sel.WasAsked() {
+			t.Errorf("SQL asked=%t for %s", got, raw)
+		}
+	}
+	if _, err = store.Pool().Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{csvSelection}',$2::jsonb) where analysis_id=$1`, start.ID, original); err != nil {
+		t.Fatal(err)
 	}
 
 	// The same file opened again keeps its own name, proof and pages. The
@@ -116,17 +138,22 @@ func TestCSVVersionPostgresSelectionFence(t *testing.T) {
 	if err = store.SaveBatchPreviewPage(ctx, scope, again.ID, sum, analysis.Digest("other"), profile, 0, columns); !errors.Is(err, analysis.ErrProfile) {
 		t.Fatal("another version", err)
 	}
-	if got := earlier(scope, profile); len(got) != 2 {
-		t.Fatal("a reopened file has two openings", len(got))
+	if !earlier(scope, profile) {
+		t.Fatal("lost earlier choice")
 	}
 	// A finished opening keeps only its destination.
 	if _, err = store.Pool().Exec(ctx, `update ouf_mcp.profile_analysis set profile=(profile-'csvSelection')||jsonb_build_object('csv',jsonb_build_object('destination',$2::jsonb)) where analysis_id=$1`, again.ID, `{"mode":"REPLACE","sourceId":"`+d.SourceID+`"}`); err != nil {
 		t.Fatal(err)
 	}
-	if got := earlier(scope, profile); len(got) != 2 || got[0].Selected == nil || got[1].Selected == nil || got[0].Selected.SourceID != d.SourceID || got[1].Selected.SourceID != d.SourceID {
-		t.Fatal("finished opening", got)
-	}
 	if old := read(); old.ID != start.ID || old.Reopened != 0 || old.Selection.Selected == nil {
 		t.Fatal("the first opening has changed")
+	}
+
+	// Isolate the finished opening so the older selection cannot mask it.
+	if _, err = store.Pool().Exec(ctx, `update ouf_mcp.profile_analysis set profile=profile-'csvSelection' where analysis_id=$1`, start.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !earlier(scope, profile) {
+		t.Fatal("finished opening")
 	}
 }

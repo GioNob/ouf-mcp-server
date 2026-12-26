@@ -42,9 +42,9 @@ func versionRefusal(r orchestration.Result) *CSVVersionRefusal {
 
 type csvSelectionStore interface {
 	SaveCSVSelection(context.Context, Scope, BatchStart, CSVSelection) error
-	// EarlierCSVSelections reads every opening of this file by this person,
+	// EarlierCSVAsked checks earlier openings of this file by this person,
 	// also under other permissions. A finished one tells only its destination.
-	EarlierCSVSelections(context.Context, Scope, Profile) ([]CSVSelection, error)
+	EarlierCSVAsked(context.Context, Scope, Profile) (bool, error)
 }
 
 func (c Coordinator) checkpointSelection(ctx context.Context, scope Scope, start *BatchStart, next CSVSelection) error {
