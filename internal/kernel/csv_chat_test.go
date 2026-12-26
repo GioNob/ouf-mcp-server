@@ -19,6 +19,11 @@ import (
 )
 
 func (s *csvStore) CSVAnalysis(_ context.Context, scope analysis.Scope, practice, source string) (string, error) {
+	if s.savedPlan != nil {
+		if err := s.savedPlan(); err != nil {
+			return "", err
+		}
+	}
 	if scope != s.scope || practice != s.start.CSV.Pin.PracticeRef || source != s.start.CSV.Pin.SourceID {
 		return "", analysis.ErrScope
 	}

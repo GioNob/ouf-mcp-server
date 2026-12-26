@@ -255,12 +255,13 @@ func DecideAttempt(e AttemptEvent) Decision {
 	}
 	// Normalize historical observations too, before interpreting a malformed
 	// owner window or a status that was permanent in the legacy protocol.
-	if manifest.CodelistEnabled() || e.Operation == ReadOwner || e.Operation == Propose || e.Operation == OpenCSV {
+	var unavailable *AuthorityUnavailable
+	silent := e.Result.Observation.Status == 0 && (errors.Is(e.Err, ErrPolicyUnavailable) || errors.As(e.Err, &unavailable))
+	if silent || manifest.CodelistEnabled() || e.Operation == ReadOwner || e.Operation == Propose || e.Operation == OpenCSV {
 		switch e.Operation {
 		case ReadOwner, Propose, OpenCSV, Assess, Mandate, MandateReceipt, ReviewEffect, Adopt:
 			o := &e.Result.Observation
-			var unavailable *AuthorityUnavailable
-			if o.Status == 0 && (errors.Is(e.Err, ErrPolicyUnavailable) || errors.As(e.Err, &unavailable)) {
+			if silent {
 				*o, _ = authorizationWait(e.Err)
 			}
 			if o.Code == "ANALYSIS_AUTHORIZATION_RESPONSE_INVALID" && o.Status == 502 {

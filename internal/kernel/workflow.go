@@ -724,9 +724,14 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 		}
 		if csvRead {
 			practice, _ := obs["onboardingVersionId"].(string)
-			s.onceOpenData(ctx, practice, &practiceState.Visibility)
-			practiceState.Numbered = s.csvNumbered(ctx, practice, obs, practiceState)
-			next = engine.CSVPracticeNext(args, obs, practiceState, next)
+			var fault error
+			practiceState.Numbered, fault = s.csvNumbered(ctx, practice, obs, practiceState)
+			if wait := engine.CSVPlanWait(args, obs, practiceState); fault != nil && wait != nil {
+				next = wait
+			} else {
+				s.onceOpenData(ctx, practice, &practiceState.Visibility)
+				next = engine.CSVPracticeNext(args, obs, practiceState, next)
+			}
 		}
 		if !result.IsError && !batch {
 			next = s.publishedNext(ctx, c.ToolName, args, obs, next)
@@ -757,15 +762,19 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 }
 
 // csvNumbered looks for the plan of a published practice. The reply of its
-// owner has the rows and not how they are told apart.
-func (s *workflowServer) csvNumbered(ctx context.Context, practice string, obs nextstep.Object, state analysis.CSVPracticeState) bool {
+// owner has the rows and not how they are told apart. The error is a passing
+// fault of our own store.
+func (s *workflowServer) csvNumbered(ctx context.Context, practice string, obs nextstep.Object, state analysis.CSVPracticeState) (bool, error) {
 	if !manifest.CSVRowNumberEnabled() || s.analysisService == nil || !state.Published && !state.AwaitSummary {
-		return false
+		return false, nil
 	}
 	i, _ := ctx.Value(identityKey{}).(requestIdentity)
 	store, ok := s.analysisService.Admission.(analysis.Store)
+	if !ok {
+		return false, nil
+	}
 	source, _ := obs["sourceId"].(string)
-	return ok && analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}.CSVNumbered(ctx, i.Identity, practice, source)
+	return analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}.CSVNumbered(ctx, i.Identity, practice, source)
 }
 
 type openDataOfferStore interface {

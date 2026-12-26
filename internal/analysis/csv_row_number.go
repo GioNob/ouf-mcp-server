@@ -129,12 +129,9 @@ func (s csvSource) codeQuestion(items []TableReviewItem) *CSVRowKey {
 
 // numberRows settles a plan that asks for the numbers before any other check
 // of it, so that the person is asked first and only once.
-func (c Coordinator) numberRows(ctx context.Context, scope Scope, sum string, d *TableDraft, items []TableReviewItem, reading CSVReading, prev *CSVRevision) error {
+func (d TableDraft) numberRows(items []TableReviewItem, reading CSVReading, prev *CSVRevision) error {
 	if !reading.RowNumbers {
 		return nil
-	}
-	if err := c.dropKeySearch(ctx, scope, sum, d); err != nil {
-		return err
 	}
 	if question := d.confirmKey(items, reading, prev); question != nil {
 		question.Revision = d.Revision
@@ -150,16 +147,19 @@ func (d TableDraft) replacesKeySearch(items []TableReviewItem, cmd *CSVCommand) 
 		!slices.ContainsFunc(items, func(item TableReviewItem) bool { return item.Disposition.ReasonCode == CSVLocalMiss })
 }
 
-// dropKeySearch forgets the plan that waits for the search of its key. The
-// search does not count: a later plan with that key can still ask for it.
-func (c Coordinator) dropKeySearch(ctx context.Context, scope Scope, sum string, d *TableDraft) error {
+// replaceKeyPlan puts a list without a code in the place of the plan that
+// waits. The new command is ready at once, in the same save: a process that
+// stops here loses neither the list nor its question. The interrupted search
+// does not count: a later plan with that key can still ask for it.
+func (c Coordinator) replaceKeyPlan(ctx context.Context, scope Scope, sum string, d *TableDraft, plan csvKeyPlan) (*CSVPlanRef, error) {
 	p := d.RowClass.Pipeline
-	if p == nil || p.Plan == nil || !p.searchingKey() && p.Plan.Revision != d.Revision {
-		return nil
+	if !plan.Command.Reading.RowNumbers || p == nil || p.Plan == nil || p.Plan.Command.CommandKey == plan.Command.CommandKey ||
+		!p.searchingKey() && p.Plan.Revision != d.Revision {
+		return nil, nil
 	}
 	save, ok := c.Store.(csvMeaningStore)
 	if !ok {
-		return ErrScope
+		return nil, ErrScope
 	}
 	next := *p
 	if p.searchingKey() {
@@ -177,21 +177,26 @@ func (c Coordinator) dropKeySearch(ctx context.Context, scope Scope, sum string,
 			}
 		}
 	}
-	next.Plan = nil
+	plan.Revision = d.Revision + 1
+	next.Plan = &plan
 	d.RowClass.Pipeline, d.Items = &next, nil
 	if err := save.SaveCSVMeanings(ctx, scope, sum, *d, nil); err != nil {
-		return err
+		return nil, err
 	}
 	d.Revision++
-	return nil
+	return &CSVPlanRef{d.AnalysisID, plan.Command.CommandKey, d.Revision}, nil
 }
 
 // CSVNumbered tells whether OUF numbers the rows of a practice that this
-// person sent. What cannot be read is not told.
-func (c Coordinator) CSVNumbered(ctx context.Context, i orchestration.Identity, practice, source string) bool {
+// person sent. The error is a passing fault: the answer comes later. Anything
+// else that cannot be read is not told.
+func (c Coordinator) CSVNumbered(ctx context.Context, i orchestration.Identity, practice, source string) (bool, error) {
 	if !manifest.CSVRowNumberEnabled() || practice == "" || source == "" {
-		return false
+		return false, nil
 	}
 	_, r, err := c.csvSaved(ctx, i, practice, source)
-	return err == nil && r.numbered()
+	if passingFault(ctx, err) {
+		return false, err
+	}
+	return err == nil && r.numbered(), nil
 }

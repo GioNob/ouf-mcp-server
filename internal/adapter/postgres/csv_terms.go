@@ -37,25 +37,26 @@ func (s *Store) SaveCSVKey(ctx context.Context, scope analysis.Scope, sum string
 	return tx.Commit(ctx)
 }
 
-// DropCSVPlan gives back the plan that waited for the search of its key, after
-// an answer that cannot change. It is no proposal: the revision stays. A draft
-// that cannot take a proposal now keeps its plan for later.
-func (s *Store) DropCSVPlan(ctx context.Context, scope analysis.Scope, sum string, d analysis.TableDraft) error {
+// DropCSVPlan gives back a plan that was ready, after an answer that cannot
+// change. The name is checked under the lock: a newer plan stays. It is no
+// proposal, so the revision stays too. A draft that cannot take a proposal now
+// keeps its plan for later.
+func (s *Store) DropCSVPlan(ctx context.Context, scope analysis.Scope, sum string, plan analysis.CSVPlanRef) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	head, err := readTableHead(ctx, tx, scope, d.AnalysisID, "", sum, true)
+	head, err := readTableHead(ctx, tx, scope, plan.AnalysisID, "", sum, true)
 	if err != nil {
 		return err
 	}
 	m := head.Start.Mandate
-	if !head.HasCSVPlan(d) || time.Now().Before(head.LeaseUntil) || m.State != "ACTIVE" || time.Now().UnixMilli() >= m.BoundView().ExpiresAtMs {
+	if !head.HasCSVPlan(plan) || time.Now().Before(head.LeaseUntil) || m.State != "ACTIVE" || time.Now().UnixMilli() >= m.BoundView().ExpiresAtMs {
 		return nil
 	}
 	head.DropCSVPlan()
-	if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_class=$2 where analysis_id=$1`, d.AnalysisID, head.RowClass); err != nil {
+	if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_class=$2 where analysis_id=$1`, plan.AnalysisID, head.RowClass); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

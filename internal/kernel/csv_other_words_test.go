@@ -278,8 +278,8 @@ func (s savedMeanings) SaveCSVMeanings(_ context.Context, _ analysis.Scope, _ st
 	return nil
 }
 
-func (s savedMeanings) DropCSVPlan(_ context.Context, _ analysis.Scope, _ string, d analysis.TableDraft) error {
-	if s.draft.HasCSVPlan(d) {
+func (s savedMeanings) DropCSVPlan(_ context.Context, _ analysis.Scope, _ string, plan analysis.CSVPlanRef) error {
+	if s.draft.HasCSVPlan(plan) {
 		s.draft.DropCSVPlan()
 	}
 	return nil

@@ -51,7 +51,7 @@ func (c *AuthorizationClient) Authorize(ctx context.Context, in orchestration.Au
 	token, e := c.TokenSource.Token(ctx)
 	if e != nil {
 		var wait *csvTokenWait
-		if manifest.CodelistEnabled() && errors.As(e, &wait) {
+		if errors.As(e, &wait) {
 			return orchestration.AuthorizationDecision{}, &orchestration.AuthorityUnavailable{RetryAfter: wait.retryAfter}
 		}
 		return orchestration.AuthorizationDecision{}, e
@@ -66,7 +66,7 @@ func (c *AuthorizationClient) Authorize(ctx context.Context, in orchestration.Au
 	if len(res.Header.Values("Retry-After")) == 1 {
 		unavailable.RetryAfter = res.Header.Get("Retry-After")
 	}
-	if manifest.CodelistEnabled() && orchestration.ExchangeTransient(res.StatusCode, nil) {
+	if orchestration.ExchangeTransient(res.StatusCode, nil) {
 		return orchestration.AuthorizationDecision{}, unavailable
 	}
 	if res.StatusCode/100 != 2 {

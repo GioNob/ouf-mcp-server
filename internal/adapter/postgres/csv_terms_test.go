@@ -553,17 +553,22 @@ func TestCSVPostgresKeyPlanSurvivesARestart(t *testing.T) {
 	if _, _, cmd = read(); cmd == nil {
 		t.Fatal("the journal of an earlier plan took the new one")
 	}
-	// The last answer was told: the draft is free, with the same revision.
+	// The last answer was told: the draft is free, with the same revision. Only
+	// the reader of this very plan can say so.
 	s, d, _ = read()
-	stale = d
-	stale.Revision++
-	if err := s.DropCSVPlan(ctx, scope, sum, stale); err != nil {
-		t.Fatal(err)
+	plan := analysis.CSVPlanRef{AnalysisID: id, CommandKey: key, Revision: d.Revision}
+	before, other := plan, plan
+	before.Revision--
+	other.CommandKey = uuid.NewString()
+	for _, late := range []analysis.CSVPlanRef{before, other} {
+		if err := s.DropCSVPlan(ctx, scope, sum, late); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, cmd = read(); cmd == nil {
+			t.Fatal("dropped by a late reader", late)
+		}
 	}
-	if _, _, cmd = read(); cmd == nil {
-		t.Fatal("dropped by an old reader")
-	}
-	if err := s.DropCSVPlan(ctx, scope, sum, d); err != nil {
+	if err := s.DropCSVPlan(ctx, scope, sum, plan); err != nil {
 		t.Fatal(err)
 	}
 	if _, saved, cmd := read(); cmd != nil || saved.Revision != d.Revision || saved.RowClass.Pipeline == nil || saved.Terms == nil {

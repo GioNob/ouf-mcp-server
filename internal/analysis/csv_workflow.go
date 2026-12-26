@@ -488,7 +488,11 @@ func (c Coordinator) csvLocalAuthority(ctx context.Context, i orchestration.Iden
 	if s.Mandate.State != "ACTIVE" || time.Now().UnixMilli() >= s.Mandate.BoundView().ExpiresAtMs {
 		return orchestration.ErrUnauthorized
 	}
-	return c.steadyEpoch(ctx, i, s)
+	err := c.steadyEpoch(ctx, i, s)
+	if orchestration.ExchangeTransient(0, err) {
+		return attemptFailure(mandateDecision(err), err) // The chat waits by itself.
+	}
+	return err
 }
 func (c Coordinator) checkCSV(ctx context.Context, i orchestration.Identity, s BatchStart, sum string) error {
 	if err := c.csvAuthority(ctx, i, s); err != nil {
@@ -769,10 +773,8 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	if err != nil {
 		return zero, err
 	}
-	if cmd != nil && cmd.received != "" {
-		waiting, key := d, cmd.CommandKey
-		defer func() { c.settleCSVPlan(ctx, scope, sum, waiting, key, result, stepErr) }()
-	}
+	waiting := cmd.waiting() // The plan in our hands, whatever the draft has now.
+	defer func() { c.settleCSVPlan(ctx, scope, sum, waiting, result, stepErr) }()
 	for n := range items {
 		items[n].Disposition = items[n].Disposition.CSVDisposition()
 	}
@@ -959,7 +961,13 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if err = c.keepConfirmedKey(ctx, scope, sum, &d, *cmd, prev); err != nil {
 				return zero, err
 			}
-			if err = c.numberRows(ctx, scope, sum, &d, items, cmd.Reading, prev); err != nil {
+			wait := csvKeyPlan{Command: *cmd, Received: arrived.intentHash(s.CSV.Pin, true), Intent: intent}
+			if replaced, err := c.replaceKeyPlan(ctx, scope, sum, &d, wait); err != nil {
+				return zero, err
+			} else if replaced != nil {
+				waiting = replaced
+			}
+			if err = d.numberRows(items, cmd.Reading, prev); err != nil {
 				return zero, err
 			}
 			// Freeze the local key confirmed on this revision. Intent keeps
@@ -976,7 +984,6 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				plan, e := d.prepareMeanings(items, resolved.Reading, prev, true)
 				var key *CSVKeyPropertyError
 				if errors.As(e, &key) {
-					wait := csvKeyPlan{Command: *cmd, Received: arrived.intentHash(s.CSV.Pin, true), Intent: intent}
 					if wait := c.searchKey(ctx, scope, sum, d, items, plan, prev, wait); wait != nil {
 						return zero, wait
 					}

@@ -35,6 +35,7 @@ type csvStore struct {
 	delayStatus    bool
 	searchHit      *analysis.PublishedMatch
 	mandateErr     error
+	savedPlan      func() error // The fault of the next search of a saved practice.
 	preview        []analysis.BatchPreviewColumn
 	pinWait        time.Time
 	crashAt        string

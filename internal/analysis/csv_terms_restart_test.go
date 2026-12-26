@@ -37,11 +37,11 @@ func (s *liveStore) SaveCSVKey(_ context.Context, _ Scope, _ string, d TableDraf
 	s.draft.ConfirmedKey = d.ConfirmedKey
 	return nil
 }
-func (s *liveStore) DropCSVPlan(_ context.Context, _ Scope, _ string, d TableDraft) error {
+func (s *liveStore) DropCSVPlan(_ context.Context, _ Scope, _ string, plan CSVPlanRef) error {
 	if s.interrupt {
 		return errLiveCrash
 	}
-	if s.draft.HasCSVPlan(d) {
+	if s.draft.HasCSVPlan(plan) {
 		s.draft.DropCSVPlan()
 	}
 	return nil

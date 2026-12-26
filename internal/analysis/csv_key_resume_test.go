@@ -147,18 +147,18 @@ func TestKeyPlanWaitsForAPassingFault(t *testing.T) {
 	r := newKeyRun(t, 4, map[string][][]string{keyIntent: {{keyCode}}})
 	r.propose(r.reading(3))
 	r.search()
-	key := r.draft.RowClass.Pipeline.Plan.Command.CommandKey
+	plan := r.c.ResumeCSVPlan(r.draft).waiting()
 	closed, cancel := context.WithCancel(r.ctx())
 	cancel()
 	for _, c := range []struct {
 		ctx context.Context
 		err error
 	}{{closed, ErrConflict}, {r.ctx(), context.DeadlineExceeded}, {r.ctx(), ErrCSVKeySearch}, {r.ctx(), &net.OpError{Op: "dial", Err: errors.New("refused")}}} {
-		if r.c.settleCSVPlan(c.ctx, Scope{}, "sum", r.draft, key, CSVRevision{}, c.err); r.draft.RowClass.Pipeline.Plan == nil {
+		if r.c.settleCSVPlan(c.ctx, Scope{}, "sum", plan, CSVRevision{}, c.err); r.draft.RowClass.Pipeline.Plan == nil {
 			t.Fatal("the plan is lost", c.err)
 		}
 	}
-	if r.c.settleCSVPlan(r.ctx(), Scope{}, "sum", r.draft, key, CSVRevision{}, ErrInvalid); r.draft.RowClass.Pipeline.Plan != nil {
+	if r.c.settleCSVPlan(r.ctx(), Scope{}, "sum", plan, CSVRevision{}, ErrInvalid); r.draft.RowClass.Pipeline.Plan != nil {
 		t.Fatal("told without an end")
 	}
 }

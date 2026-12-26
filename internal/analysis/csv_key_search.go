@@ -28,15 +28,22 @@ var ErrCSVKeySearch = errors.New(CSVMeaningLookup)
 // without it. The attempts of the agent are in the work of the column and in
 // Asked, which never change here.
 //
-// The plan that asked for the search is saved with it, and follows it:
+// The plan that asked for the search is saved with it. A draft keeps one plan
+// at most, and CSVPlanRef is its identity: the command and the revision on
+// which it can go on. Every transition is one transaction of the store:
 //
-//	searching, Plan set -the owner answers------> searched, Plan set
-//	searching, Plan set -it can never answer----> searched, Plan set
-//	searched, Plan set --the next read----------> proposed, Plan still set
-//	proposed, its journal is saved--------------> Plan taken, in one transaction
-//	proposed, refused for good or not needed----> Plan dropped, and told once
-//	proposed, interrupted or a passing fault----> the next read proposes it again
-//	any change to the draft --------------------> Plan ignored
+//	no plan   -a key without proposals-------> searching
+//	searching -answered, or never to be------> ready
+//	searching -a list without a code---------> ready, with the new command
+//	ready     -another command that searches-> searching, with that command
+//	ready     -its journal is saved----------> no plan
+//	ready     -an answer that stays the same-> no plan, and told once
+//	ready     -a passing fault, or a stop----> ready: the next read tries again
+//	any       -a change to the draft---------> ignored, until a new plan comes
+//
+// A reader names the plan that it has read. When another plan has taken its
+// place the name does not match, and nothing is taken away. passingFault is
+// the only judge of a fault: it keeps the plan, and the chat waits.
 //
 // The command keeps its key, so a plan proposed twice is one command.
 //
@@ -50,8 +57,8 @@ type csvKeyPlan struct {
 	Command  CSVCommand
 	Received string // Digest of the command as the agent wrote it.
 	Intent   string // The same, with its citations resolved.
-	Columns  []int
-	Revision int64 // Draft revision on which the plan can resume.
+	Columns  []int  // Empty for a plan that searches nothing.
+	Revision int64  // Draft revision on which the plan can resume.
 }
 
 // searchingKey tells whether the open search is the one that a plan waits for.
@@ -243,32 +250,51 @@ func (d *TableDraft) DropCSVPlan() {
 	}
 }
 
-// HasCSVPlan tells whether the draft still keeps the plan of the other one.
-func (d TableDraft) HasCSVPlan(other TableDraft) bool {
-	p, q := d.RowClass.Pipeline, other.RowClass.Pipeline
-	return d.Revision == other.Revision && p != nil && q != nil && p.Plan != nil && q.Plan != nil && p.Plan.Command.CommandKey == q.Plan.Command.CommandKey
+// CSVPlanRef names one waiting plan. A command can wait on more revisions, and
+// a revision has one plan.
+type CSVPlanRef struct {
+	AnalysisID, CommandKey string
+	Revision               int64
+}
+
+// waiting names the plan that a resumed command comes from.
+func (cmd *CSVCommand) waiting() *CSVPlanRef {
+	if cmd == nil || cmd.received == "" {
+		return nil
+	}
+	return &CSVPlanRef{cmd.AnalysisID, cmd.CommandKey, cmd.ExpectedRevision}
+}
+
+// HasCSVPlan tells whether this very plan is still ready in the draft.
+func (d TableDraft) HasCSVPlan(ref CSVPlanRef) bool {
+	p := d.RowClass.Pipeline
+	return p != nil && p.Plan != nil && !p.Pending() && ref == CSVPlanRef{d.AnalysisID, p.Plan.Command.CommandKey, p.Plan.Revision}
 }
 
 type csvPlanStore interface {
-	DropCSVPlan(context.Context, Scope, string, TableDraft) error
+	DropCSVPlan(context.Context, Scope, string, CSVPlanRef) error
 }
 
-// settleCSVPlan closes a resumed plan. Its journal has already taken it. An
-// answer that cannot change is told once, and then the draft is shown. After a
-// passing fault the draft keeps the plan. So it does when this save fails: the
-// next read gives the same answer again.
-func (c Coordinator) settleCSVPlan(ctx context.Context, scope Scope, sum string, d TableDraft, key string, result CSVRevision, err error) {
-	if err == nil && result.Terms != nil && result.Terms.Command.CommandKey == key {
+// passingFault tells whether the same command can have another answer later:
+// our own database, the authority or another service did not answer, or the
+// caller has gone. Anything else is an answer, and it stays the same.
+func passingFault(ctx context.Context, err error) bool {
+	if err == nil {
+		return false
+	}
+	fault, _ := orchestration.StoreFault(err)
+	return fault || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, ErrCSVKeySearch) ||
+		orchestration.ExchangeTransient(0, err) || orchestration.DecisionFromError(err).Action() == orchestration.Wait
+}
+
+// settleCSVPlan closes a plan that was ready. Its journal has already taken
+// it, or its answer is told once and then the draft is shown. When this save
+// fails the next read gives the same answer again.
+func (c Coordinator) settleCSVPlan(ctx context.Context, scope Scope, sum string, plan *CSVPlanRef, result CSVRevision, err error) {
+	if plan == nil || passingFault(ctx, err) || err == nil && result.Terms != nil && result.Terms.Command.CommandKey == plan.CommandKey {
 		return
 	}
-	if err != nil {
-		fault, _ := orchestration.StoreFault(err)
-		if fault || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-			errors.Is(err, ErrCSVKeySearch) || orchestration.DecisionFromError(err).Action() == orchestration.Wait {
-			return
-		}
-	}
 	if store, ok := c.Store.(csvPlanStore); ok {
-		_ = store.DropCSVPlan(ctx, scope, sum, d)
+		_ = store.DropCSVPlan(ctx, scope, sum, *plan)
 	}
 }

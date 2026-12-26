@@ -251,6 +251,33 @@ func TestCSVRowNumberJourney(t *testing.T) {
 				t.Error(name, step)
 			}
 		}
+
+		// Our database is away while the practice is read: the chat waits and
+		// then says the same, or ends with what it knows when the wait is over.
+		for name, faults := range map[string]int{"for a moment": 2, "too long": 1000} {
+			time.Sleep(2 * time.Minute)
+			reads, began := 0, time.Now()
+			store.savedPlan = func() error {
+				if reads++; reads <= faults {
+					return stoppedDatabase{}
+				}
+				return nil
+			}
+			step = call(obj{"tool": "source.onboarding.read", "arguments": obj{"sourceId": pin.SourceID, "onboardingVersionId": pin.PracticeRef}})
+			if msg, _ := step["userMessage"].(string); step["action"] == "DONE" || !strings.Contains(msg, "riprovo da solo") || !strings.Contains(msg, link) {
+				t.Error(name, step)
+			}
+			for range 300 {
+				if step["action"] == "DONE" {
+					break
+				}
+				step = call(step)
+			}
+			msg, _ := step["userMessage"].(string)
+			if step["action"] != "DONE" || strings.Contains(msg, "le numera ouf") != (faults == 2) || !strings.Contains(msg, link) || time.Since(began) > 20*time.Minute {
+				t.Error(name, time.Since(began), step)
+			}
+		}
 	})
 }
 
