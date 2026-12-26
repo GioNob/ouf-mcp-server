@@ -67,3 +67,24 @@ func TestCSVOpenDataLongAddress(t *testing.T) {
 		t.Fatal(msg)
 	}
 }
+
+// A public address that does not match ours never stops the person: the data
+// are published in OUF and the management page is shown.
+func TestCSVOpenDataOtherAddress(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	const id = "11111111-1111-4111-8111-111111111111"
+	const page = "https://review.invalid/trusted-human/published-data/?practice=" + id
+	for _, base := range []string{"", "https://renamed.invalid/prefix"} {
+		t.Setenv(analysis.OpenDataBaseSetting, base)
+		for _, status := range []string{"ACTIVE", "HELD", "STOPPED", "OFF"} {
+			obs := Object{"workflowState": "ACTIVE", "onboardingVersionId": id,
+				"openData": Object{"status": status, "url": "https://public.invalid/prefix/test", "rows": 27, "toDecide": 0, "reviewUrl": page}}
+			raw, _ := json.Marshal(obs)
+			done := (Engine{}).CSVPracticeNext(nil, obs, analysis.ReadCSVPracticeState(raw), nil)
+			msg, _ := done["userMessage"].(string)
+			if done["action"] != "DONE" || !strings.HasSuffix(msg, "Gestione dati aperti: "+page) || strings.Contains(msg, "public.invalid") || strings.Contains(msg, "su internet") {
+				t.Error(base, status, done)
+			}
+		}
+	}
+}

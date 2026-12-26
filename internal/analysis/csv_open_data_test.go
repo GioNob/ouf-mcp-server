@@ -1,8 +1,13 @@
 package analysis
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
+	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
@@ -24,23 +29,35 @@ func TestCSVOpenDataAttestation(t *testing.T) {
 		key    string
 		value  any
 		reject bool
-		show   bool
+		show   string // Status that the person is told, "-" for the management page only.
+		log    string // Field named in the only log line.
 	}{
-		"valid":       {"rows", 0, false, true},
-		"unknown":     {"status", "FUTURE", false, false},
-		"missing":     {"toDecide", nil, false, false},
-		"extra":       {"private", "CANARY", true, false},
-		"review":      {"reviewUrl", page + "&x", true, false},
-		"foreign":     {"url", "https://other.invalid/prefix/test", true, false},
-		"sibling":     {"url", base + "-other/test", true, false},
-		"escape":      {"url", base + "/%2e%2e/test", true, false},
-		"query":       {"url", base + "/test?x", true, false},
-		"negative":    {"rows", -1, true, false},
-		"waiting":     {"toDecide", -1, true, false},
-		"fraction":    {"rows", 1.5, true, false},
-		"unpublished": {"status", "STOPPED", true, false},
-		"rebuilding":  {"url", nil, false, true}, // A closed column removes the file until the next one is ready.
-		"no base":     {"base", "", false, false},
+		"valid":      {"rows", 0, false, "ACTIVE", ""},
+		"rebuilding": {"url", nil, false, "ACTIVE", ""}, // A closed column removes the file until the next one is ready.
+		// The page names the practice and is where the person decides what is
+		// visible: another one means that this answer is not ours.
+		"review":           {"reviewUrl", page + "&x", true, "", ""},
+		"another practice": {"reviewUrl", strings.Replace(page, b.Pin.PracticeRef, uuid.NewString(), 1), true, "", ""},
+		"another origin":   {"reviewUrl", strings.Replace(page, "review.invalid", "other.invalid", 1), true, "", ""},
+		"no page":          {"reviewUrl", "", true, "", ""},
+		// All the rest informs the person and proves nothing.
+		"foreign":     {"url", "https://other.invalid/prefix/test", false, "ACTIVE", "url"},
+		"sibling":     {"url", base + "-other/test", false, "ACTIVE", "url"},
+		"escape":      {"url", base + "/%2e%2e/test", false, "ACTIVE", "url"},
+		"query":       {"url", base + "/test?x", false, "ACTIVE", "url"},
+		"empty":       {"url", "", false, "ACTIVE", "url"},
+		"not a link":  {"url", 7, false, "ACTIVE", "url"},
+		"no base":     {"base", "", false, "ACTIVE", "url"},
+		"unpublished": {"status", "STOPPED", false, "-", "url"},
+		"offered":     {"status", "OFF", false, "-", "url"},
+		"negative":    {"rows", -1, false, "-", "rows"},
+		"fraction":    {"rows", 1.5, false, "-", "rows"},
+		"waiting":     {"toDecide", -1, false, "-", "toDecide"},
+		"extra":       {"private", "CANARY", false, "-", "unknown"},
+		"unknown":     {"status", "FUTURE", false, "", "status"},
+		"missing":     {"toDecide", nil, false, "", "toDecide"},
+		"not object":  {"openData", "CANARY", false, "", "openData"},
+		"null":        {"openData", nil, false, "", "openData"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if tc.key == "base" {
@@ -49,20 +66,38 @@ func TestCSVOpenDataAttestation(t *testing.T) {
 			rev := origin
 			reply := plainAnswer(t, d.AnalysisID, rev, b, "PASS")
 			obj := csvObject{"status": "ACTIVE", "url": base + "/test", "rows": 2, "toDecide": 0, "reviewUrl": page}
-			if tc.key != "base" {
+			if tc.key != "base" && tc.key != "openData" {
 				obj[tc.key] = tc.value
 			}
 			if tc.value == nil && tc.key != "url" {
 				delete(obj, tc.key)
 			}
 			reply["openData"], reply["publishedDataUrl"] = obj, page
+			if tc.key == "openData" {
+				reply["openData"] = tc.value
+			}
 			raw, _ := json.Marshal(reply)
+			var out bytes.Buffer
+			logger := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&out, nil)))
+			defer slog.SetDefault(logger)
 			if err := rev.verified(d.Start, raw); (err != nil) != tc.reject {
 				t.Fatal(err)
 			}
+			if lines := strings.Count(out.String(), "\n"); tc.log == "" && lines != 0 || tc.log != "" && (lines != 1 || !strings.Contains(out.String(), `"field":"`+tc.log+`"`)) {
+				t.Fatal("log", out.String())
+			}
+			for _, private := range []string{"CANARY", "FUTURE", "invalid", b.Pin.PracticeRef} {
+				if strings.Contains(out.String(), private) {
+					t.Fatal("value in the log", out.String())
+				}
+			}
 			v, ok := rev.visibility(previewObject(raw), b.Pin.PracticeRef)
-			if !ok || v.Link != page || (v.OpenData != nil) != tc.show {
+			if !ok || v.Link != page || (v.OpenData != nil) != (tc.show != "") {
 				t.Fatal(v)
+			}
+			if o := v.OpenData; o != nil && (o.ReviewURL != page || o.Status != strings.Trim(tc.show, "-") || o.URL != "" && tc.key != "rows") {
+				t.Fatal(*o)
 			}
 		})
 	}

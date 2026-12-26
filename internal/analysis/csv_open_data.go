@@ -2,6 +2,7 @@ package analysis
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/url"
 	"os"
 	"regexp"
@@ -35,54 +36,78 @@ func publicDataset(link string) bool {
 	return ok && len(name) <= 80 && name != "catalogo" && name != "ente" && name != "ufficio" && openDataName.MatchString(name)
 }
 
-// Unknown states and incomplete projections are silent even at attestation.
-// Malformed complete objects fail the closed attestation. A summary can
-// always discard the entire optional object without losing the OUF result.
-func csvOpenData(fields csvObject, practice string) (*CSVOpenData, bool) {
+// csvOpenData separates what binds the answer from what informs the person.
+//
+// The management page names the practice, and there the person decides what is
+// visible. A page that is not the one of this practice means that the answer
+// belongs to something else: it is refused, like publishedDataUrl.
+//
+// The state, the public address and the counts prove nothing. No decision of
+// ours uses them, and a changed setting is enough to make them differ. They
+// never stop a practice: what cannot be told is left out, and the page stays.
+// The second result names the field left out, for whoever runs the service.
+func csvOpenData(fields csvObject, practice string) (*CSVOpenData, string, bool) {
 	raw, present := fields["openData"]
 	if !present {
-		return nil, true
+		return nil, "", true
 	}
 	obj, ok := raw.(csvObject)
 	if !ok {
-		return nil, false
+		return nil, "openData", true
 	}
-	for key := range obj {
-		switch key {
-		case "status", "url", "rows", "toDecide", "reviewUrl":
-		default:
-			return nil, false
+	page, present := obj["reviewUrl"]
+	review, _ := page.(string)
+	if !present {
+		return nil, "reviewUrl", true
+	}
+	if !PublishedDataLink(practice, review) {
+		return nil, "reviewUrl", false
+	}
+	for _, key := range []string{"status", "url", "rows", "toDecide"} {
+		if _, present = obj[key]; !present {
+			return nil, key, true
 		}
 	}
+	// Without a state the message shows only the page.
+	out := &CSVOpenData{ReviewURL: review}
 	if len(obj) != 5 {
-		return nil, true
+		return out, "unknown", true
 	}
 	status, _ := obj["status"].(string)
-	switch status {
-	case "OFF", "ACTIVE", "HELD", "STOPPED":
-	default:
-		return nil, true
+	public := status == "ACTIVE" || status == "HELD"
+	if !public && status != "OFF" && status != "STOPPED" {
+		return nil, "status", true
 	}
-	review, _ := obj["reviewUrl"].(string)
-	rows, _ := obj["rows"].(json.Number)
-	waiting, _ := obj["toDecide"].(json.Number)
-	n, e1 := rows.Int64()
-	w, e2 := waiting.Int64()
-	if e1 != nil || e2 != nil || n < 0 || w < 0 || !PublishedDataLink(practice, review) {
-		return nil, false
+	for _, count := range []struct {
+		key string
+		to  *int64
+	}{{"rows", &out.Rows}, {"toDecide", &out.ToDecide}} {
+		number, _ := obj[count.key].(json.Number)
+		n, err := number.Int64()
+		if err != nil || n < 0 {
+			return out, count.key, true
+		}
+		*count.to = n
 	}
+	// After a column is closed UDP removes the file until the next one is
+	// ready: then the address is null, and nothing is wrong.
 	link, _ := obj["url"].(string)
-	if status == "ACTIVE" || status == "HELD" {
-		// After a column is closed UDP removes the file until the next one is
-		// ready. Without our own base no link can be checked: say nothing.
-		if link != "" && os.Getenv(OpenDataBaseSetting) == "" {
-			return nil, true
-		}
-		if obj["url"] != nil && !publicDataset(link) {
-			return nil, false
-		}
-	} else if obj["url"] != nil {
-		return nil, false
+	switch {
+	case obj["url"] == nil:
+	case !public:
+		return out, "url", true // The state and the address contradict each other.
+	case !publicDataset(link):
+		out.Status = status
+		return out, "url", true
 	}
-	return &CSVOpenData{Status: status, URL: link, ReviewURL: review, Rows: n, ToDecide: w}, true
+	out.Status, out.URL = status, link
+	return out, "", true
+}
+
+// openDataIgnored writes one line without values. An address that differs
+// usually means that OpenDataBaseSetting is not the one of UDP.
+func openDataIgnored(field string) {
+	if field != "" {
+		slog.Warn("CSV_OPEN_DATA_IGNORED", "field", field, "setting", OpenDataBaseSetting)
+	}
 }

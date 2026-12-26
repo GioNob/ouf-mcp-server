@@ -1447,9 +1447,11 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 	var reply rowReadReply
 	fields := previewObject(body)
 	known := r.proposedFields()
-	if _, ok := csvOpenData(fields, s.CSV.Pin.PracticeRef); !ok {
+	_, ignored, ok := csvOpenData(fields, s.CSV.Pin.PracticeRef)
+	if !ok {
 		return ErrProfile
 	}
+	openDataIgnored(ignored)
 	delete(fields, "openData")
 	for key := range fields {
 		switch key {
