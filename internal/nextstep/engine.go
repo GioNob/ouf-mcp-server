@@ -435,14 +435,15 @@ func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			}
 			msg := "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere " + count + noun
 			if held, ok := ownerInt(owner["heldRows"]); ok && held > 0 {
-				objects, rows := "oggetti pubblicati", "righe"
+				// The count is what this person can read, not all the data.
+				objects, rows := "oggetti", "righe sono"
 				if count == "1" {
-					objects = "oggetto pubblicato"
+					objects = "oggetto"
 				}
 				if held == 1 {
-					rows = "riga"
+					rows = "riga è"
 				}
-				msg = fmt.Sprintf("%s %s, %d %s in attesa di correzione. Non ricaricare il file corretto: i dati comparirebbero due volte.", count, objects, held, rows)
+				msg = fmt.Sprintf("Con le tue autorizzazioni puoi leggere %s %s; %d %s in attesa di correzione. Non ricaricare il file corretto: i dati comparirebbero due volte.", count, objects, held, rows)
 			}
 			next = apiDone("READ_VERIFIED", msg, "SUCCEEDED")
 		}

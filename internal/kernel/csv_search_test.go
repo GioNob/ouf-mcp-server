@@ -86,8 +86,8 @@ func TestCSVSearchReceipt(t *testing.T) {
 		count, held int
 		want        string
 	}{
-		{1, 1, "1 oggetto pubblicato, 1 riga in attesa di correzione."},
-		{293, 8, "293 oggetti pubblicati, 8 righe in attesa di correzione."},
+		{1, 1, "Con le tue autorizzazioni puoi leggere 1 oggetto; 1 riga è in attesa di correzione."},
+		{293, 8, "Con le tue autorizzazioni puoi leggere 293 oggetti; 8 righe sono in attesa di correzione."},
 	} {
 		receipt["count"], receipt["heldRows"] = tc.count, tc.held
 		if msg := run(true)["userMessage"]; msg != tc.want+" Non ricaricare il file corretto: i dati comparirebbero due volte." {
