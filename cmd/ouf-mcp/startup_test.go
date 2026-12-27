@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,9 +18,10 @@ func TestDependencyRecovery(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		var db dependency
-		down := true
+		var down atomic.Bool
+		down.Store(true)
 		go db.watch(ctx, func(context.Context) error {
-			if down {
+			if down.Load() {
 				return errors.New("offline")
 			}
 			return nil
@@ -41,13 +43,13 @@ func TestDependencyRecovery(t *testing.T) {
 			}
 		}
 		check(0, 503)
-		down = false
+		down.Store(false)
 		check(6*time.Second, 204)
-		down = true
+		down.Store(true)
 		check(31*time.Second, 204)
 		check(6*time.Second, 503)
 		check(4*time.Hour, 503)
-		down = false
+		down.Store(false)
 		check(73*time.Second, 204)
 	})
 }
