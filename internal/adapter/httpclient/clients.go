@@ -448,8 +448,7 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	var token string
 	if scope != "" {
 		source := c.csvTokens[scope]
-		client = source.client
-		token, e = source.tokenFor(callCtx, in.Identity)
+		token, client, e = source.boundToken(callCtx, in.Identity)
 	} else {
 		token, e = c.TokenSource.Token(callCtx)
 	}
