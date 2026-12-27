@@ -63,8 +63,13 @@ func TestWaitConcurrentFileReaders(t *testing.T) {
 			go func() { done <- s.wait(ctx, &req, token) }()
 		}
 		synctest.Wait()
-		if s.waits.total != 100 {
-			t.Errorf("active waits %d", s.waits.total)
+		active := func() int {
+			s.waits.mu.Lock()
+			defer s.waits.mu.Unlock()
+			return s.waits.total
+		}
+		if n := active(); n != 100 {
+			t.Errorf("active waits %d", n)
 		}
 		for range 100 {
 			r := <-done
@@ -74,8 +79,8 @@ func TestWaitConcurrentFileReaders(t *testing.T) {
 				t.Fatalf("wait returned at %s: %v %v", time.Since(start), body["changed"], next["reasonCode"])
 			}
 		}
-		if s.waits.total != 0 || reads.Load() != 100 {
-			t.Error("remaining waits, reads", s.waits.total, reads.Load())
+		if n := active(); n != 0 || reads.Load() != 100 {
+			t.Error("remaining waits, reads", n, reads.Load())
 		}
 	})
 }

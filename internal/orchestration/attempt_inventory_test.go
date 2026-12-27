@@ -331,19 +331,20 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.CSVTermAlternatives":     `TableDraft`,
 
 	// Mandate transport and typed credential waits | TestCSVTransportAndRefusals
-	"httpclient.BatchMandateClient.Prepare":            `command`,
-	"httpclient.BatchMandateClient.Issue":              `command`,
-	"httpclient.BatchMandateClient.ReadStartReceipt":   `command`,
-	"httpclient.BatchMandateClient.Read":               `command`,
-	"httpclient.BatchMandateClient.Expire":             `command`,
-	"httpclient.BatchMandateClient.command":            `BatchMandateError DecideAttempt Decision Observation ObserveOwner Result post`,
-	"httpclient.BatchMandateClient.Dispatch":           `post`,
-	"httpclient.BatchMandateClient.post":               `"Retry-After"*2 RetryAfter*6`,
-	"httpclient.RecoveryClient.QueryOutcome":           `csvTokenWait`,
-	"httpclient.GatewayClient.Execute":                 `"Retry-After"*3 RetryAfter*15 csvTokenWait tokenFor`,
-	"httpclient.csvTokenWait.Error":                    `csvTokenWait`,
-	"httpclient.ClientCredentialsTokenSource.Token":    `tokenFor`,
-	"httpclient.ClientCredentialsTokenSource.tokenFor": `"Retry-After"*2 csvTokenWait*2`,
+	"httpclient.BatchMandateClient.Prepare":               `command`,
+	"httpclient.BatchMandateClient.Issue":                 `command`,
+	"httpclient.BatchMandateClient.ReadStartReceipt":      `command`,
+	"httpclient.BatchMandateClient.Read":                  `command`,
+	"httpclient.BatchMandateClient.Expire":                `command`,
+	"httpclient.BatchMandateClient.command":               `BatchMandateError DecideAttempt Decision Observation ObserveOwner Result post`,
+	"httpclient.BatchMandateClient.Dispatch":              `post`,
+	"httpclient.BatchMandateClient.post":                  `"Retry-After"*2 RetryAfter*6`,
+	"httpclient.RecoveryClient.QueryOutcome":              `csvTokenWait`,
+	"httpclient.GatewayClient.Execute":                    `"Retry-After"*3 RetryAfter*15 csvTokenWait`,
+	"httpclient.csvTokenWait.Error":                       `csvTokenWait`,
+	"httpclient.ClientCredentialsTokenSource.Token":       `tokenFor`,
+	"httpclient.ClientCredentialsTokenSource.boundToken":  `csvTokenWait`,
+	"httpclient.ClientCredentialsTokenSource.tokenLocked": `"Retry-After"*2 csvTokenWait*2`,
 
 	// Restore start and seed the first due date | TestPostgresInitialMandateControl
 	"postgres.readBatchStart":                `BatchMandate BatchStart*10 ControlDue control_due`,
@@ -592,6 +593,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVKeyPropertyError.localAlternative": `CSVKeyPropertyError CSVRevision TableDraft`,
 	"analysis.CSVKeyPropertyError.alternatives":     `CSVKeyPropertyError*2 CSVRevision TableDraft`,
 	"analysis.CSVBinding.resolvedLeaf":              `CSVKeyPropertyError`,
+	"analysis.CSVBinding.ProjectKeyCounts":          `Observed*3`,
 	"analysis.BuildCSV":                             `CSVRevision*2 TableDraft`,
 	"analysis.CSVRevision.rectify":                  `CSVRevision*2`,
 	"analysis.CSVRevision.impact":                   `CSVRevision*2`,
@@ -799,7 +801,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.assessmentInputError":          `batchReadFailure`,
 	"analysis.BatchWorker.RunTableDue":     `ClaimTableWork FinishTableWork tableWork`,
 	"analysis.tableBlocked":                `BlockCode TableWork TableWorkResult*3`,
-	"analysis.BatchWorker.tableWork":       `Action*6 BatchWorkResult Code*4 DecideAttempt*2 Decision Dispatch Due*8 Observation*2 ObserveOwner Result*3 TableErrorCode TableWork TableWorkResult*11 attemptBudget*2 batchCandidateResult batchDiscoveryResult mandateDecision retryBudget tableAssessResult tableBlocked*26 tableFailure tablePublishedResults*2 tableRetry*4 verifyTableMandate`,
+	"analysis.BatchWorker.tableWork":       `Action*6 BatchWorkResult Code*4 DecideAttempt*2 Decision Dispatch Due*8 Observation*2 ObserveOwner Result*3 TableErrorCode TableWork TableWorkResult*12 attemptBudget*2 batchCandidateResult batchDiscoveryResult mandateDecision retryBudget tableAssessResult tableBlocked*26 tableFailure tablePublishedResults*2 tableRetry*4 verifyTableMandate`,
 	"analysis.tableRetry":                  `Action Code DecideAttempt Decision*2 Due*2 Result TableWork TableWorkResult*3 tableBlocked`,
 	"analysis.tableFailure":                `OwnerObservation TableWork TableWorkResult tableBlocked`,
 	"analysis.tablePublishedResults":       `Due TableWork TableWorkResult*3`,
@@ -857,7 +859,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.registerTableAssess":                 `AssessTableTarget BatchMandateError CSVKeyPropertyError Decision ReadTableAssessmentTarget RecordTableAssessment TableErrorCode VerifyTableMandate batchStartForRead tableAttemptWait tableMCPError*3 tableNext*2`,
 
 	// Draft reads and reason priority | TestCSVStartWithoutEnvironmentAndLostCreate/matrix/review
-	"kernel.workflowServer.tableNext":         `BatchStatusNext*4 CSVKeyPropertyError Due*4 TableDraft tableNext`,
+	"kernel.workflowServer.tableNext":         `BatchStatusNext*5 CSVKeyPropertyError Due*4 TableDraft tableNext`,
 	"kernel.workflowServer.tablePage":         `ReadTableDraft TableDraft*3`,
 	"kernel.tableBody":                        `Due TableDraft`,
 	"kernel.projectTableDraft":                `TableDraft*2`,
@@ -922,6 +924,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.workflowServer.observedEngine":  `"ouf/ownerObservation" Observed OwnerObservation`,
 	"kernel.workflowServer.resultNext":      `Due*2 Observed*4`,
 	"kernel.workflowServer.decorateResult":  `"ouf/ownerNotBefore" "ouf/ownerObservation" "transportNotBefore"`,
+	"kernel.workflowServer.packTableItems":  `TableDraft*3`,
 
 	// End or wait of a practice read directly | TestCSVPracticeStateReachesTheChat
 	"nextstep.Engine.CSVPracticeNext": `Decision Issue`,
@@ -959,6 +962,8 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.apiHuman":              `Decision Issue`,
 	"nextstep.apiRetryDelay":                `OwnerDue`,
 	"nextstep.Engine.apiConversationResult": `Decision Issue`,
+	"nextstep.Engine.CSVReopen":             `BatchStart`,
+	"nextstep.Engine.CSVSentRead":           `BatchStart`,
 	"nextstep.apiConversationObservation":   `Observation`,
 
 	// Sign, verify and postpone waits | TestMachineWaitOwnerFloor
@@ -983,6 +988,9 @@ var reviewedConsumers = map[string]string{
 	"nextstep.WaitRef.RecoverPrivate":  `"notBefore" NotBefore*2 WaitRef*2`,
 	"nextstep.Signer.retain":           `NotBefore Read WaitRef`,
 	"nextstep.Signer.restore":          `WaitRef`,
+	"nextstep.CSVStopReason":           `BatchStart`,
+	"nextstep.CSVSentStop":             `BatchStart`,
+	"nextstep.csvKeySummary":           `TableDraft`,
 
 	// Unrelated transport and identity reads | TestAttemptDecisionBoundary
 	"operational.Aggregator.callProducer": `Call`,
