@@ -6,6 +6,7 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
+	"analysis.fileReviewBinding": `BatchStart`,
 	// Availability checks only (internal/probe): they never repeat a business call.
 	"httpclient.csvTokenWait.RetryAfter": "csvTokenWait",
 	"main.barrier":                       `"Retry-After"`,
@@ -580,7 +581,8 @@ var reviewedConsumers = map[string]string{
 	// Revision invariants and local planning | TestCSVKeyRequiresPublishedProperty
 	"analysis.CSVRevision.NewProposal":              `CSVRevision`,
 	"analysis.CSVRevision.NextRevision":             `CSVRevision`,
-	"analysis.CSVRevision.CanAdvance":               `CSVRevision*2 Due*8`,
+	"analysis.CSVRevision.CanAdvance":               `CSVRevision*2 Due*10`,
+	"analysis.CSVRevision.Comparing":                `CSVRevision`,
 	"analysis.CSVRevision.Admit":                    `CSVRevision`,
 	"analysis.validateLocalPlan":                    `Observed*2`,
 	"analysis.csvSource.groupKeys":                  `Observed`,
@@ -662,7 +664,7 @@ var reviewedConsumers = map[string]string{
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
 	"analysis.proposalVersion": `CSVRevision TableDraft`,
 	// The optional open data card no longer schedules a model verification retry.
-	"analysis.Coordinator.CSVStep": `Action*8 BatchStart BuildCSV CSVKeyPropertyError*10 CSVRevision*8 CSVSnapshot*2 Code DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*10 Observation*5 OwnerObservation*5 Result*4 SaveCSV*9 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.Coordinator.CSVStep": `Action*9 BatchStart BuildCSV CSVKeyPropertyError*10 CSVRevision*8 CSVSnapshot*2 Code*2 DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*11 Observation*6 OwnerObservation*5 Result*4 SaveCSV*9 SavedDue*3 VerifyTableMandate attemptBudget checkCSV checkDeadline*3 csvCall csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	// The question of the owner about the keys is saved on a refused revision. It adds no dispatch or clock.
 	"analysis.CSVRevision.keyReturned": `CSVRevision Observed*2`,
 	"analysis.CSVRevision.KeyAnswer":   `CSVRevision`,
@@ -694,7 +696,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.modelBasis":        `CSVRevision`,
 	"analysis.CSVRevision.modelHash":         `CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
-	"analysis.CSVRevision.reviewProgress":    `CSVRevision`,
+	"analysis.CSVRevision.reviewProgress":    `CSVRevision Due`,
 	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*23 Code DecideAttempt*5 Decision Diagnosis*7 Due*4 Observation*9 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
 	"analysis.CSVRevision.boundProposals":    `CSVRevision`,
 	"analysis.CSVRevision.ValidateSummaries": `CSVRevision`,
@@ -927,7 +929,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.workflowServer.packTableItems":  `TableDraft*3`,
 
 	// End or wait of a practice read directly | TestCSVPracticeStateReachesTheChat
-	"nextstep.Engine.CSVPracticeNext": `Decision Issue`,
+	"nextstep.Engine.CSVPracticeNext": `"notBefore" Decision Issue`,
 
 	// Signed batch and table continuations | TestBatchStatusWaitFitsEveryConfiguredWindow
 	"nextstep.Engine.BatchStatusNext":  `"notBefore"`,

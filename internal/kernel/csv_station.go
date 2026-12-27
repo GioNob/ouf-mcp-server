@@ -65,6 +65,13 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 	var rev analysis.CSVRevision
 	var err error
 	if cmd == nil {
+		if manifest.CSVVersionEnabled() {
+			c.CSVReviewArgs = func(version int64, releases int) map[string]any {
+				step := s.engine(ctx).CSVReview(id, start.CSV.Pin, version, releases)
+				args, _ := step["arguments"].(nextstep.Object)
+				return args
+			}
+		}
 		rev, err = c.CSVAdvance(ctx, i, start)
 	} else {
 		rev, err = c.CSVStep(ctx, i, start, cmd)

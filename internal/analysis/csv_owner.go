@@ -200,8 +200,9 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 		AuthorizationCapabilityID: authorization,
 		CSVProposalAttempt:        attempt, Resource: resource, Identity: i, CapabilityID: id, Owner: "onboarding", OperationClass: class, RowOperation: op, ServerCheck: op == orchestration.RowPin || op == orchestration.RowRead, GatewayBindingRef: binding, ManifestChecksum: checksum,
 		Arguments: raw, IdempotencyKey: key, CorrelationID: correlation, Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: timeout,
-		Maximum:       orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: maxBytes},
-		CheckDecision: steadyDecision(epoch), LookupOnly: id == csvOpen && c.savedOpening,
+		Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: maxBytes},
+		// The public preparation is dispatched only by BindFileReview's caller.
+		CheckDecision: steadyDecision(epoch), LookupOnly: id == csvOpen && c.savedOpening || id == csvReview && op == 0,
 	}
 	var result orchestration.Result
 	if id == csvOpen {
@@ -212,7 +213,7 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 	if errors.Is(err, orchestration.ErrIdempotencyConflict) {
 		return zero, ErrKeyReuse
 	}
-	if op == orchestration.RowPropose || id == csvOpen && err != nil {
+	if id == csvReview || id == csvOpen && err != nil {
 		return result, err
 	}
 	if err != nil || result.Problem != nil || result.Replay && result.AttemptState == "FAILED" {

@@ -88,6 +88,13 @@ func (e Engine) CSVRestart(plan Object, r analysis.CSVVersionRefusal) Object {
 	return next
 }
 
+func comparisonMessage(phase string) string {
+	if phase == "CSV_SERVICE_WAIT" {
+		return "Un servizio è temporaneamente indisponibile. Il confronto riprenderà automaticamente."
+	}
+	return "Sto confrontando il file con l’elenco pubblicato."
+}
+
 func CSVVersionBlock(code string) Object {
 	return ManualBlock(code, csvVersionReason(code), "OPERATOR")
 }
@@ -95,6 +102,8 @@ func CSVVersionBlock(code string) Object {
 func csvVersionReason(code string) string {
 	msg := "Non posso procedere con questo elenco. Controlla il caricamento nella pagina protetta prima di riprovare."
 	switch code {
+	case analysis.CSVComparisonEnded:
+		msg = "Il confronto con l’elenco pubblicato si è interrotto. Chiedi al responsabile del servizio di verificarne l’esito."
 	case "CSV_KEY_CHANGE", "CSV_LOCAL_KEY_INVALID", "CSV_LOCAL_KEY_USAGE", "CSV_LOCAL_KEY_MATERIALIZED":
 		msg = "È cambiato il modo di riconoscere gli oggetti. Verifica quali colonne li distinguono. Se la numerazione riparte in ogni gruppo, serve anche la parte che distingue i gruppi."
 	case "CSV_ROLE":

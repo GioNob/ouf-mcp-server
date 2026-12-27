@@ -219,6 +219,22 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 		id = ""
 	}
 	practice, _ := obs["onboardingVersionId"].(string)
+	if state.Comparison != "" {
+		switch state.Comparison {
+		case analysis.CSVComparisonEnded:
+			return CSVVersionBlock(analysis.CSVComparisonEnded)
+		case "READY":
+			// Only the analysis can recover the current preparation key.
+			step := e.BatchPageNext(Object{"analysisId": state.AnalysisID, "view": "ROW_MODEL"}, false)
+			step["userMessage"] = "La verifica è riuscita. Riprendo la pratica per preparare la scheda."
+			return step
+		default:
+			wait := Object{"notBefore": state.ComparisonDue.UTC().Format(time.RFC3339Nano), "deadline": state.ComparisonEnd.UTC().Format(time.RFC3339Nano)}
+			step := e.ownerPoll("TRANSIENT_OWNER_WAIT", "source.onboarding.read", input, wait, []string{"IN_REVIEW", "BLOCKED", "STALE"})
+			step["userMessage"] = comparisonMessage(state.Comparison)
+			return step
+		}
+	}
 	switch {
 	case state.AwaitSummary:
 		wait := CSVSummaryExpired()

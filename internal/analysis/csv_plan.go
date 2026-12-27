@@ -111,6 +111,8 @@ type CSVRevision struct {
 	Verified                      []string
 	AssessmentRevision            int64 `json:",omitempty"`
 	LastPublication               string
+	Comparison                    string       `json:",omitempty"`
+	ComparisonEnd                 time.Time    `json:",omitzero"`
 	Releases                      int          `json:",omitempty"`
 	Confirmed                     time.Time    `json:",omitzero"` // First read that showed the approval.
 	StoppedAt                     string       `json:",omitempty"`
@@ -191,6 +193,10 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 		return Digest(r) == Digest(next)
 	}
 	progress := r.transition(next.State)
+	if r.State == "PASS" && next.State == "PASS" && next.OwnerVersion == r.OwnerVersion && next.Receipt == r.Receipt {
+		progress = next.Comparing() && next.Due.After(r.Due) && next.Releases == r.Releases ||
+			next.Comparison == "READY" && (r.Comparing() && next.Releases == r.Releases || next.Releases == r.Releases+1)
+	}
 	if next.AdmissionWaits != r.AdmissionWaits {
 		if r.Delivery == "" || next.AdmissionWaits != r.AdmissionWaits+1 || next.Attempts != r.Attempts+1 ||
 			next.ConsecutiveFailures != r.ConsecutiveFailures || next.ServiceWait != r.ServiceWait ||

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -118,6 +119,9 @@ func csvReviewRows(body []byte) CSVReviewRows {
 // CSVPracticeState is what a direct read of the practice declares about its
 // end or its wait. An owner that does not declare it leaves it empty.
 type CSVPracticeState struct {
+	Comparison, AnalysisID       string
+	ComparisonDue, ComparisonEnd time.Time
+
 	ReviewRows   CSVReviewRows
 	Visibility   CSVVisibility
 	AwaitSummary bool
@@ -134,6 +138,8 @@ type CSVPracticeState struct {
 // stop. It is never forwarded.
 func ReadCSVPracticeState(body []byte) (state CSVPracticeState) {
 	var reply struct {
+		State, SourceID                                string
+		Version                                        int64
 		WorkflowState, ReasonCode, OnboardingVersionID string
 		AllowedActions                                 []string
 		Message                                        json.RawMessage
@@ -142,6 +148,7 @@ func ReadCSVPracticeState(body []byte) (state CSVPracticeState) {
 	if json.Unmarshal(body, &reply) != nil {
 		return state
 	}
+	state.Comparison, state.AnalysisID, state.ComparisonDue, state.ComparisonEnd = csvComparisonStep(reply.Next, reply.State, reply.SourceID, reply.OnboardingVersionID, reply.Version)
 	switch reply.WorkflowState {
 	case "WITHDRAWN":
 		state.Stop = "WITHDRAWN" // The person withdrew this publication. A duplicate names the earlier one.

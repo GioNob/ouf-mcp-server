@@ -1258,7 +1258,21 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				t.Run("PublishedDataPostgres", func(t *testing.T) {
 					checkPublishedDataPostgres(t, bound, identity, *service, snapshot, store)
 				})
-				t.Run("next-only", func(t *testing.T) { checkCSVChat(t, service, store, identity) })
+				t.Run("ComparisonPostgres", func(t *testing.T) {
+					t.Setenv(manifest.CSVVersionSetting, "true")
+					checkComparisonPostgres(t, bound, identity, *service, store)
+				})
+				for _, mode := range []string{"comparison", "comparison-fast", "comparison-service", "comparison-ended", "comparison-unknown", "next-only"} {
+					t.Run(mode, func(t *testing.T) {
+						saved, gateway, ledger, draft, pin := *store.head, service.Gateway, store.Ledger, store.draft, store.start.CSV.Pin
+						defer func() {
+							store.head, service.Gateway, store.Ledger, store.draft, store.start.CSV.Pin = &saved, gateway, ledger, draft, pin
+						}()
+						store.Ledger = attemptledger.Ledger{}
+						t.Setenv(manifest.CSVVersionSetting, strconv.FormatBool(mode != "next-only"))
+						checkCSVChat(t, service, store, identity, mode)
+					})
+				}
 
 			}
 		})

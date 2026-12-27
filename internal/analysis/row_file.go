@@ -108,8 +108,12 @@ func (c Coordinator) BindFileReview(ctx context.Context, i orchestration.Identit
 		return nil, ErrProfile
 	}
 	body := previewObject(raw)
-	body["rowModelBinding"] = map[string]string{"contract": selected.Model, "batchId": id, "analysisId": modelID}
+	body["rowModelBinding"] = fileReviewBinding(start, modelID)
 	return json.Marshal(body)
+}
+
+func fileReviewBinding(start BatchStart, modelID string) map[string]string {
+	return map[string]string{"contract": start.FileContracts.Model, "batchId": start.ID, "analysisId": modelID}
 }
 
 // A CSV practice opened with reader proofs derives its model identifier from

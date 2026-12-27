@@ -646,6 +646,9 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 			raw, _ := json.Marshal(obs)
 			obs = nil
 			_ = json.Unmarshal(projectCSVOnboarding(raw), &obs)
+			if practiceState.Comparison != "" && obs["reasonCode"] == "CSV_REQUIREMENTS_COMPILED" {
+				delete(obs, "reasonCode")
+			}
 		}
 	}
 	structured := map[string]any{}
@@ -747,7 +750,7 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 			}
 		}
 	}
-	if code, _ := obs["reasonCode"].(string); csvRead && (code == "CSV_REQUIREMENTS_REMAIN" || code == "CSV_REQUIREMENTS_COMPILED") {
+	if code, _ := obs["reasonCode"].(string); csvRead && practiceState.Comparison == "" && (code == "CSV_REQUIREMENTS_REMAIN" || code == "CSV_REQUIREMENTS_COMPILED") {
 		message := "Restano da verificare i requisiti indicati nella pratica. Riprendi la scheda CSV dall’analisi del file."
 		if code == "CSV_REQUIREMENTS_COMPILED" {
 			message = "L’Onboarding compila i dati richiesti per il caricamento. Riprendi la scheda CSV dall’analisi del file."

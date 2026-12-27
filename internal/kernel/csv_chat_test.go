@@ -10,6 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/adapter/postgres"
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
@@ -43,10 +44,12 @@ func (*csvStore) ClaimWaitRead(context.Context, orchestration.Identity, string, 
 	return 0, nil
 }
 
-func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i orchestration.Identity) {
-	synctest.Test(t, func(t *testing.T) {
+func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i orchestration.Identity, mode string) {
+	run := func(t *testing.T) {
 		start := store.start
-		start.CSV.Pin.EligibleFrom = time.Now().Add(-time.Hour)
+		if mode != "postgres" {
+			start.CSV.Pin.EligibleFrom = time.Now().Add(-time.Hour)
+		}
 		store.draft.Start = start
 		p := start.CSV.Pin
 		if start.Authority != analysis.BatchAuthorityBinding(i) || start.CSV.Validate(i.TenantID, start.Profile) != nil {
@@ -62,10 +65,33 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		var receipt []byte
 		var published any
 		state := "PASS"
+		comparison := mode != "next-only"
+		var keys []string
+		started, ready := false, false
+		expired := false
+		ownerKey := uuid.NewString()
 		version := 3
 		progress := func() (orchestration.GatewayResponse, error) {
 			v := nextstep.Object{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "state": state, "version": version, "lockVersion": version, "basisHash": r.BasisHash, "revision": r.Revision, "profileHash": p.ProfileHash, "receiptRef": r.Receipt, "next": nextstep.Object{"action": "DONE", "contract": "ouf.next-step.v1"}}
-			if state == "IN_REVIEW" {
+			if comparison && state == "PASS" {
+				v["state"] = "VERIFIED"
+				v["missingSections"], v["reasonCode"] = []string{"udp.resolution", "udp.materialization"}, "EXECUTION_PROPOSAL_REQUIRED"
+				step := nextstep.Object{"contract": "ouf.next-step.v1", "action": "CALL_TOOL", "reasonCode": "PREPARE_SOURCE_REVIEW", "tool": "source.onboarding.review.prepare", "userMessage": "Confronta il file con l’elenco e prepara la scheda.", "arguments": nextstep.Object{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "analysisId": start.ID, "unitProfileRef": p.Unit, "expectedVersion": version, "commandKey": ownerKey}}
+				if started && !ready {
+					code, delay, limit := "CSV_VERIFYING", 5, 900
+					if mode == "comparison-service" {
+						code, delay, limit = "CSV_SERVICE_WAIT", 60, 3600
+					}
+					step = nextstep.Object{"contract": "ouf.next-step.v1", "action": "POLL", "reasonCode": code, "tool": "source.onboarding.read", "userMessage": "Sto confrontando il file con i dati pubblicati.", "arguments": nextstep.Object{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}, "pollAfterSeconds": delay, "deadline": time.Now().Add(time.Duration(limit) * time.Second), "terminalStates": []string{"VERIFIED", "BLOCKED", "STALE"}}
+				}
+				v["next"] = step
+			}
+			if comparison && state == "HELD" {
+				v["next"] = nextstep.Object{"contract": "ouf.next-step.v1", "action": "BLOCKED", "reasonCode": "CSV_COMPARISON_ENDED", "responsibility": "OPERATOR", "userMessage": "Confronto interrotto."}
+			}
+			if state == "IN_REVIEW" && expired {
+				v["challengeStatus"], v["expiresAt"], v["challengeExpired"], v["challengeRenewable"] = "EXPIRED", time.Now().Add(-time.Minute), true, true
+			} else if state == "IN_REVIEW" {
 				v["heldRows"], v["rowCount"] = 8, 301
 				v["reviewUrl"], v["expiresAt"], v["challengeStatus"], v["humanReviewPending"] = "https://review.invalid/card", time.Now().Add(time.Hour), "CREATED", true
 			}
@@ -128,9 +154,15 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 				return progress()
 			case "ouf.managed-source.onboarding.review.prepare":
 				binding, _ := args["rowModelBinding"].(nextstep.Object)
-				if state != "PASS" || len(args) != 6 || len(binding) != 3 || binding["batchId"] != start.ID || binding["analysisId"] != start.CSV.ModelID || binding["contract"] != "ouf.row-model.v2" || args["sourceId"] != p.SourceID || args["onboardingVersionId"] != p.PracticeRef || args["expectedVersion"] != float64(version) || args["unitProfileRef"] == nil || args["commandKey"] != req.IdempotencyKey {
+				if state != "PASS" && !expired || len(args) != 6 || len(binding) != 3 || binding["batchId"] != start.ID || binding["analysisId"] != start.CSV.ModelID || binding["contract"] != "ouf.row-model.v2" || args["sourceId"] != p.SourceID || args["onboardingVersionId"] != p.PracticeRef || args["expectedVersion"] != float64(version) || args["unitProfileRef"] == nil || args["commandKey"] != req.IdempotencyKey {
 					t.Error("review", args)
 				}
+				keys = append(keys, req.IdempotencyKey)
+				if comparison && !ready {
+					started = true
+					return progress()
+				}
+				expired = false
 				state = "IN_REVIEW"
 				version++
 				return progress()
@@ -186,6 +218,12 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 				t.Fatalf("%v %v", state, ownerObject(res))
 			}
 			next = checkNext(t, contract, res)
+			if mode == "postgres" {
+				store.head, err = svc.Admission.(*postgres.Store).CSVHead(t.Context(), analysis.IdentityScope(i), start.ID)
+				if err != nil || store.head == nil {
+					t.Fatal("postgres checkpoint", err)
+				}
+			}
 			if next["reasonCode"] == "READ_VERIFIED" {
 				receipt, err = json.Marshal(res)
 				if err != nil {
@@ -196,11 +234,178 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 				t.Fatal(state, want, next["action"], next["reasonCode"])
 			}
 		}
+		read := next
 		call("CALL_TOOL")
+		first := next
+		if !comparison {
+			// Same binding and version, before either command is dispatched.
+			t.Setenv(manifest.CSVVersionSetting, "true")
+			next = read
+			call("CALL_TOOL")
+			if first["arguments"].(nextstep.Object)["commandKey"] != next["arguments"].(nextstep.Object)["commandKey"] {
+				t.Fatal("changed legacy key")
+			}
+			t.Setenv(manifest.CSVVersionSetting, "false")
+			next = first
+		}
+		if comparison && mode != "postgres" {
+			original := next["arguments"].(nextstep.Object)["commandKey"]
+			session.Close()
+			session = open()
+			next = read
+			call("CALL_TOOL")
+			if next["arguments"].(nextstep.Object)["commandKey"] != original {
+				t.Fatal("unissued preparation changed")
+			}
+		}
 		call("CALL_TOOL")
+		if comparison {
+			direct := func(want string) {
+				t.Helper()
+				saved := next
+				next = nextstep.Object{"tool": "source.onboarding.read", "arguments": nextstep.Object{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}}
+				call(want)
+				if want == "CALL_TOOL" && next["tool"] != "source.analysis.read" || want == "POLL" && !strings.Contains(next["userMessage"].(string), "confront") {
+					t.Fatal(next)
+				}
+				next = saved
+			}
+			restart := func() {
+				session.Close()
+				raw, _ := json.Marshal(store.head)
+				store.head = nil
+				if json.Unmarshal(raw, &store.head) != nil {
+					t.Fatal("checkpoint")
+				}
+				session = open()
+			}
+			restart()
+			if mode == "comparison-unknown" {
+				store.Attempt(store.proposalID).AttemptState = "UNKNOWN"
+				ready = true
+				call("CALL_TOOL")
+				if next["arguments"].(nextstep.Object)["commandKey"] != keys[0] || store.head.Releases != 0 {
+					t.Fatal("rotated unknown")
+				}
+				session.Close()
+				return
+			}
+			if mode != "comparison-fast" {
+				polls := 3
+				if mode == "postgres" {
+					polls = 1
+				} else {
+					direct("POLL")
+				}
+				for range polls {
+					before := time.Now()
+					call("POLL")
+					if len(keys) != 1 || store.head.Due.IsZero() {
+						t.Fatal("comparison wait", keys)
+					}
+					if mode == "comparison-service" && (!store.head.OwnerWait || store.head.Due.Before(before.Add(time.Minute))) {
+						t.Fatal("service wait shortened")
+					}
+					time.Sleep(time.Until(store.head.Due))
+					restart()
+				}
+			}
+			if mode == "comparison-ended" {
+				state = "HELD"
+				direct("BLOCKED")
+				next = nextstep.Object{"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"}}
+				call("BLOCKED")
+				if store.head.ExecutionStop != analysis.CSVComparisonEnded || !store.head.Due.IsZero() || len(keys) != 1 {
+					t.Fatal("lost stop")
+				}
+				session.Close()
+				return
+			}
+			if mode == "comparison-service" {
+				// Reopen chat after the owner's short poll window has expired.
+				time.Sleep(2 * time.Hour)
+				restart()
+				next = read
+			}
+			ready = true
+			if mode == "comparison-fast" {
+				// A stale client can reproduce the old loop. The lookup must
+				// leave the successful admission and its key intact.
+				old, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: first["tool"].(string), Arguments: first["arguments"]})
+				if err != nil || ownerObject(old)["code"] != "SOURCE_REVIEW_READ_REQUIRED" || len(keys) != 1 {
+					t.Fatal("old key did not replay", err)
+				}
+			}
+			if mode != "postgres" {
+				direct("CALL_TOOL")
+			}
+			call("CALL_TOOL")
+			if next["tool"] == "source.analysis.read" {
+				restart()
+				call("CALL_TOOL")
+			}
+			if next["tool"] != "source.onboarding.review.prepare" {
+				t.Fatal(next["tool"], next["reasonCode"], store.head.Releases, store.head.Comparison)
+			}
+			if len(keys) != 1 || next["arguments"].(nextstep.Object)["commandKey"] == keys[0] {
+				t.Fatal("ready reuses the successful attempt without a card")
+			}
+			if mode != "postgres" {
+				current := next["arguments"].(nextstep.Object)["commandKey"]
+				restart()
+				next = read
+				call("CALL_TOOL")
+				if next["arguments"].(nextstep.Object)["commandKey"] != current || store.head.Releases != 1 {
+					t.Fatal("ready read changed the key twice")
+				}
+			}
+			restart()
+			call("CALL_TOOL")
+			restart()
+			if len(keys) != 2 {
+				t.Fatal("preparations", keys, next["tool"], next["reasonCode"], store.head.Releases, store.head.Comparison)
+			}
+		}
 		call("WAIT_FOR_HUMAN")
 		if msg := next["userMessage"]; msg != "Apri la scheda nella THS per confermare, chiedere modifiche o rifiutare. La chat attende la decisione. 8 righe su 301 restano in quarantena. Le trovi raccolte per motivo nella pagina di approvazione. I numeri possono cambiare con le tue risposte nella pagina.\nLink: https://review.invalid/card" {
 			t.Error(msg)
+		}
+		if mode == "postgres" {
+			session.Close()
+			if store.head.State != "IN_REVIEW" || store.head.Releases != 1 {
+				t.Fatal("missing durable review")
+			}
+			return
+		}
+		if comparison {
+			expired = true
+			next = nextstep.Object{"tool": "source.analysis.read", "arguments": nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"}}
+			call("CALL_TOOL")
+			call("CALL_TOOL")
+			call("WAIT_FOR_HUMAN")
+			if len(keys) != 3 || keys[2] == keys[1] || store.head.Releases != 1 {
+				t.Fatal("renewal", keys)
+			}
+			if mode == "comparison-fast" {
+				// The corrected proposal has passed a new verification.
+				fresh := *r
+				version += 2
+				fresh.Revision++
+				fresh.CommandKey, fresh.Receipt, fresh.OwnerVersion = uuid.NewString(), uuid.NewString(), int64(version)
+				r, store.head = &fresh, &fresh
+				state, started, ready, next = "PASS", false, false, read
+				call("CALL_TOOL")
+				call("CALL_TOOL")
+				ready = true
+				call("CALL_TOOL")
+				call("CALL_TOOL")
+				call("WAIT_FOR_HUMAN")
+				if len(keys) != 5 || store.head.Releases != 1 || store.head.Revision != fresh.Revision {
+					t.Fatal("new revision", keys)
+				}
+			}
+			session.Close()
+			return
 		}
 		func() {
 			saved, head, draft := p, *store.head, store.draft
@@ -377,5 +582,10 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 			}
 		}
 		session.Close()
-	})
+	}
+	if mode == "postgres" {
+		run(t)
+	} else {
+		synctest.Test(t, run)
+	}
 }

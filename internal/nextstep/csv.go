@@ -270,6 +270,8 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		return "BLOCKED", next
 	case manifest.CSVVersionEnabled() && r.ExecutionStop != "CSV_BLOCKED" && orchestration.CSVVersionCode(r.ExecutionStop):
 		return "BLOCKED", CSVVersionBlock(r.ExecutionStop)
+	case r.ExecutionStop == analysis.CSVComparisonEnded:
+		return "BLOCKED", CSVVersionBlock(r.ExecutionStop)
 	case r.OwnerStopped():
 		return "BLOCKED", e.csvOwnerStop(id, r.ExecutionStop)
 	case r.State == analysis.CSVExecutionBlocked || r.State == "HELD" && len(r.Reasons) > 0 || r.State == "REJECTED" || r.State == "CANCELLED" || r.State == "REVOKED":
@@ -295,6 +297,13 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		return "BLOCKED", ManualBlock("WAIT_DEADLINE_EXPIRED", "Il tempo disponibile è scaduto. Verifica la pratica nella THS.", "HUMAN_THS")
 	case r.State == "HELD":
 		msg = csvHoldMessage(r.OwnerCause)
+	case r.Comparing():
+		// The owner deadline limits this poll. A fresh read after a chat
+		// restart still has the original operation budget.
+		if r.ComparisonEnd.Before(end) {
+			end = r.ComparisonEnd
+		}
+		msg = comparisonMessage(r.Comparison)
 	case (r.Access != nil || r.Meaning != nil) && (r.State == "VERIFYING" || r.State == "PASS"):
 		station = "VERIFY"
 		msg = "La THS sta verificando gli accessi scelti. Attendo la nuova scheda."

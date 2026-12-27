@@ -53,6 +53,34 @@ func csvFenceStore(t *testing.T, ctx context.Context, snapshot *manifest.Snapsho
 	return pg, sum
 }
 
+func checkComparisonPostgres(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, fixture *csvStore) {
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pg, sum := csvFenceStore(t, ctx, snapshot)
+	i, id, _ := seedCSVPractice(t, ctx, i, pg, sum, fixture.draft, fixture.preview)
+	start, err := pg.ReadBatchStart(ctx, analysis.IdentityScope(i), id, sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = pg.Pool().Exec(ctx, "update ouf_mcp.analysis_table_draft set phase='DRAFT',pending=0,due_at=null,row_class=$2 where analysis_id=$1", id, fixture.draft.RowClass); err != nil {
+		t.Fatal(err)
+	}
+	head := *fixture.head
+	head.CommandKey, head.Started, head.OwnerVersion, head.State, head.PublicationRef, head.CanonicalType = uuid.NewString(), time.Now(), 3, "PASS", "", ""
+	if _, err = pg.Pool().Exec(ctx, "insert into ouf_mcp.csv_row_revision(analysis_id,revision,command_key,checkpoint) values($1,$2,$3,$4)", id, head.Revision, head.CommandKey, head); err != nil {
+		t.Fatal(err)
+	}
+	service.Admission = pg
+	store := &csvStore{batchSDKStore: &batchSDKStore{start: start}, head: &head}
+	checkCSVChat(t, &service, store, i, "postgres")
+	var count int
+	if err = pg.Pool().QueryRow(ctx, "select count(*) from ouf_mcp.tool_attempt where principal_id=$1 and capability_id='ouf.managed-source.onboarding.review.prepare' and state='SUCCEEDED'", i.PrincipalID).Scan(&count); err != nil || count != 2 {
+		t.Fatal("preparations", count, err)
+	}
+}
+
 func checkPublishedDataPostgres(t *testing.T, ctx context.Context, i orchestration.Identity, service orchestration.Service, snapshot *manifest.Snapshot, store *csvStore) {
 	pg, sum := csvFenceStore(t, ctx, snapshot)
 	i, id, _ := seedCSVPractice(t, ctx, i, pg, sum, store.draft, store.preview)

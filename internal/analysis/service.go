@@ -16,6 +16,7 @@ import (
 )
 
 type Coordinator struct {
+	CSVReviewArgs              func(version int64, releases int) map[string]any
 	CSVChoice                  string
 	savedOpening               bool // Read the ledger of the create, never send it.
 	CSVPage                    *CSVDestination

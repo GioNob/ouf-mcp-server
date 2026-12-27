@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -102,6 +103,49 @@ func (j CSVTerms) Waiting() bool {
 }
 
 const csvServiceWait = "CSV_SERVICE_WAIT"
+
+const CSVComparisonEnded = "CSV_COMPARISON_ENDED"
+
+// Only the continuation of this practice is evidence. Never forward the
+// owner's command key, free text or arguments to the client.
+func csvComparisonStep(raw json.RawMessage, state, source, practice string, version int64) (phase, id string, due, end time.Time) {
+	var step struct {
+		Action, Tool, ReasonCode string
+		PollAfterSeconds         int
+		Deadline                 time.Time
+		Arguments                struct {
+			SourceID, OnboardingVersionID, AnalysisID string
+			ExpectedVersion                           int64
+		}
+	}
+	if !manifest.CSVVersionEnabled() || !rowOwnerNext(raw) || json.Unmarshal(raw, &step) != nil {
+		return
+	}
+	if state == "HELD" && step.Action == "BLOCKED" && step.ReasonCode == CSVComparisonEnded {
+		phase = CSVComparisonEnded
+		return
+	}
+	a := step.Arguments
+	if state != "VERIFIED" && state != "PASS" || a.SourceID != source || a.OnboardingVersionID != practice {
+		return
+	}
+	switch {
+	case step.Action == "POLL" && step.Tool == "source.onboarding.read" && (step.ReasonCode == "CSV_VERIFYING" || step.ReasonCode == csvServiceWait):
+		if step.PollAfterSeconds > 0 && step.PollAfterSeconds <= 900 && !step.Deadline.IsZero() {
+			phase, due, end = "WAITING", time.Now().Add(time.Duration(step.PollAfterSeconds)*time.Second), step.Deadline
+			if step.ReasonCode == csvServiceWait {
+				phase = csvServiceWait
+			}
+		}
+	case step.Action == "CALL_TOOL" && step.Tool == "source.onboarding.review.prepare" && step.ReasonCode == "PREPARE_SOURCE_REVIEW" && a.ExpectedVersion == version && ValidateID(a.AnalysisID) == nil:
+		phase, id = "READY", a.AnalysisID
+	}
+	return
+}
+
+func (r CSVRevision) Comparing() bool {
+	return r.State == "PASS" && (r.Comparison == "WAITING" || r.Comparison == csvServiceWait)
+}
 
 // observeWait reads the wait that the owner declares for its own check.
 func (r *CSVRevision) observeWait(raw json.RawMessage) {

@@ -99,7 +99,7 @@ func (r CSVRevision) sessionAttempts() int {
 }
 
 func (r CSVRevision) Deadline(s BatchStart) time.Time {
-	if !r.ownWork() || r.ServiceWait || s.CSV != nil && s.CSV.Pin.CodelistV2() && r.hasV2Proposal() {
+	if !r.Comparing() && (!r.ownWork() || r.ServiceWait || s.CSV != nil && s.CSV.Pin.CodelistV2() && r.hasV2Proposal()) {
 		// A decision in THS or a load can take days. Only the mandate ends it.
 		return time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
 	}
@@ -1431,7 +1431,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	// A successful observation of ongoing work is not a failed transport
 	// attempt. Respect the owner clock and original deadline.
 	inProgress := func(result orchestration.Result) (CSVRevision, error) {
-		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Result: result, Deadline: rev.Deadline(s), Timeout: 3 * time.Second})
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, SavedDue: rev.Due, Result: result, Deadline: rev.Deadline(s), Timeout: 3 * time.Second})
 		if decision.Action() == orchestration.Stop {
 			rev.stop(decision.Code())
 		}
@@ -1476,6 +1476,20 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		}
 	default:
 		p := s.CSV.Pin
+		// Check the ledger first. A concurrent preparation finishing after
+		// the owner read must never invalidate its own key.
+		prepared := false
+		if manifest.CSVVersionEnabled() && rev.State == "PASS" && !rev.humanRevision() && c.CSVReviewArgs != nil && slices.Contains(i.Scopes, csvReview) {
+			if args := c.CSVReviewArgs(rev.OwnerVersion, rev.Releases); args != nil {
+				delete(args, "analysisId")
+				args["rowModelBinding"] = fileReviewBinding(s, s.CSV.ModelID)
+				past, e := c.csvCall(ctx, i, sum, s.Epoch, csvReview, 0, args, p)
+				if e != nil && !errors.Is(e, orchestration.ErrAttemptNotFound) && past.AttemptState == "" {
+					return readFailure(e, past.Observation)
+				}
+				prepared = e == nil && past.Replay && past.AttemptState == "SUCCEEDED"
+			}
+		}
 		result, err := c.csvPracticeRead(ctx, i, sum, s.Epoch, p, s.CSV.ReviewMeanings())
 		if err != nil {
 			return readFailure(err, result.Observation)
@@ -1547,6 +1561,16 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			}
 			rev.Serial++
 		}
+		if rev.Comparing() {
+			return inProgress(result)
+		}
+		if rev.Comparison == "READY" && prepared && prev.Revision == rev.Revision && prev.OwnerVersion == rev.OwnerVersion {
+			if budget := attemptBudget(time.Now, rev.Releases+1, rev.Deadline(s)); budget.Action() == orchestration.Stop {
+				rev.stop(budget.Code())
+				return rev, save(rev)
+			}
+			rev.Releases++
+		}
 		if rev.State == "VERIFYING" || rev.humanRevision() && rev.State == "PASS" {
 			return inProgress(result)
 		}
@@ -1602,7 +1626,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			rev.Due = result.Observation.Due
 		}
 	}
-	if rev.State == prev.State && rev.OwnerVersion == prev.OwnerVersion && rev.ChallengeRenewable == prev.ChallengeRenewable && prev.ConsecutiveFailures == 0 {
+	if rev.State == prev.State && rev.OwnerVersion == prev.OwnerVersion && rev.ChallengeRenewable == prev.ChallengeRenewable && prev.ConsecutiveFailures == 0 && rev.Releases == prev.Releases && !prev.Comparing() {
 		return rev, nil
 	}
 	return rev, store.SaveCSV(ctx, scope, sum, d, prev, rev)
@@ -1833,6 +1857,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	}
 	r.DuplicateLink = duplicatePage(body)
 	r.VersionCounts = versionCounts(body, p)
+	r.Comparison, r.ComparisonEnd = "", time.Time{}
 	r.OwnerWait = false
 	if reply.State == "VERIFYING" {
 		r.observeWait(reply.Next)
@@ -1895,6 +1920,9 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		}
 		r.State, r.OwnerVersion, r.ChallengeRenewable = "HELD", reply.Version, false
 		r.observeHold(reply.Next, reply.Message)
+		if phase, _, _, _ := csvComparisonStep(reply.Next, reply.State, p.SourceID, p.PracticeRef, reply.Version); phase == CSVComparisonEnded {
+			r.ExecutionStop = phase
+		}
 		return nil
 	}
 	if slices.Contains(csvPublicationStates, reply.State) {
@@ -1946,6 +1974,12 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		}
 		return nil
 	case "VERIFIED", "PASS", "BLOCKED":
+		if manifest.CSVVersionEnabled() && !r.humanRevision() {
+			r.Comparison, _, r.Due, r.ComparisonEnd = csvComparisonStep(reply.Next, reply.State, p.SourceID, p.PracticeRef, reply.Version)
+			if r.Comparison != "" {
+				r.observeWait(reply.Next)
+			}
+		}
 		if r.State == "HELD" && reply.State != "BLOCKED" && r.transition("PASS") && r.Receipt != "" {
 			// Released before the approval. The checks that passed stand.
 			r.State, r.OwnerVersion, r.ChallengeRenewable = "PASS", reply.Version, false
