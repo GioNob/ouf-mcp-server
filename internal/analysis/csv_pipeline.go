@@ -275,7 +275,7 @@ func (s *csvColumnSearch) disposition(item TableReviewItem) TableDisposition {
 	if s.onlyGenericFits() && s.Refused != nil && !s.Truncated {
 		v.Reason = s.Refused.Text()
 	}
-	for n, f := range s.orderedFits() {
+	for n, f := range s.orderedFits(item.Name) {
 		c := f.Candidate
 		if n == 0 {
 			v.Preferred = &c

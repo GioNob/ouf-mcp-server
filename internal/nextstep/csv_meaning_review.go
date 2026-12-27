@@ -47,7 +47,7 @@ func csvKeySummary(d analysis.TableDraft) string {
 		return ""
 	}
 	items := slices.Clone(d.Items)
-	d.Start.CSV.ProjectKeyCounts(items)
+	d.ProjectKeyCounts(items)
 	var unique, other []string
 	for _, item := range items {
 		c := item.KeyCounts
@@ -64,14 +64,17 @@ func csvKeySummary(d analysis.TableDraft) string {
 			other = append(other, label)
 		}
 	}
-	if len(unique) == 0 {
+	if len(unique)+len(other) == 0 {
 		return ""
 	}
-	msg := "Ciascuna distingue le righe da sola (valori distinti/righe): " + strings.Join(unique, ", ") + ". Aggiungere colonne sarebbe superfluo."
-	if len(other) > 0 {
-		msg += " Con vuoti o ripetizioni: " + strings.Join(other, ", ") + ". Alcune righe possono restare fuori."
+	msg := "Valori distinti/righe. "
+	if len(unique) > 0 {
+		msg += "Ciascuna distingue le righe da sola: " + strings.Join(unique, ", ") + ". Aggiungere colonne sarebbe superfluo. "
 	}
-	msg += " Quale codice assegna la fonte?"
+	if len(other) > 0 {
+		msg += "Con vuoti o ripetizioni: " + strings.Join(other, ", ") + ". Le righe senza codice o con codice ripetuto restano fuori. "
+	}
+	msg += "Quale codice assegna la fonte?"
 	if runes(msg) > messageMax {
 		return ""
 	}

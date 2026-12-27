@@ -64,7 +64,7 @@ func TestKeyCountsBeforePlan(t *testing.T) {
 	d.Revision = 1
 	s, ctx, _, _ := csvSearchFixture(t)
 	msg := fmt.Sprint(s.tableNext(ctx, d)["userMessage"])
-	for _, want := range []string{"8/9", "9/9", "«b»", "«c»", "da sola"} {
+	for _, want := range []string{"codice ripetuto restano fuori", "8/9", "9/9", "«b»", "«c»", "da sola"} {
 		if !strings.Contains(msg, want) {
 			t.Error(want, msg)
 		}
@@ -84,7 +84,7 @@ func TestKeyCountsBeforePlan(t *testing.T) {
 		t.Error(bare)
 	}
 	raw, _ := json.Marshal(projectTableDraft(pack(func(analysis.TableDraft) bool { return true })))
-	if !strings.Contains(string(raw), `"distinctCount":8`) || !strings.Contains(string(raw), `"rowCount":9`) {
+	if strings.Count(string(raw), `"confirmationCommandKey"`) != 1 || !strings.Contains(string(raw), `"distinctCount":8`) || !strings.Contains(string(raw), `"rowCount":9`) {
 		t.Error(string(raw))
 	}
 	if !strings.Contains(nextstep.CSVKeyRule, "da sola") || !strings.Contains(nextstep.CSVKeyRule, "diretta") {

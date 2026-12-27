@@ -10,7 +10,7 @@ import (
 )
 
 // Rank all fits before the review card takes its five choices.
-func (s *csvColumnSearch) orderedFits() []csvCatalogFit {
+func (s *csvColumnSearch) orderedFits(title string) []csvCatalogFit {
 	var direct, near, generic, far []csvCatalogFit
 	for _, fit := range s.Fits {
 		switch {
@@ -22,6 +22,22 @@ func (s *csvColumnSearch) orderedFits() []csvCatalogFit {
 			direct = append(direct, fit)
 		default:
 			near = append(near, fit)
+		}
+	}
+	// Within each path tier preserve the owner's order for equal matches.
+	if heading := meaningWords(title); heading != "" {
+		rank := func(f csvCatalogFit) int {
+			label := meaningWords(columnHit{Label: f.Label}.leafLabel())
+			if label == heading {
+				return 0
+			}
+			if strings.Contains(" "+label+" ", " "+heading+" ") {
+				return 1
+			}
+			return 2
+		}
+		for _, tier := range [][]csvCatalogFit{direct, near, generic, far} {
+			slices.SortStableFunc(tier, func(a, b csvCatalogFit) int { return rank(a) - rank(b) })
 		}
 	}
 	return slices.Concat(direct, near, generic, far)

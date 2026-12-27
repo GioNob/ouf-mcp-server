@@ -360,7 +360,7 @@ func compactTableItem(item *analysis.TableItem, short bool) {
 func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor func(int) string, fits func(analysis.TableDraft) bool) (analysis.TableDraft, error) {
 	bare := d
 	d.Items = slices.Clone(d.Items)
-	d.Start.CSV.ProjectKeyCounts(d.Items)
+	d.ProjectKeyCounts(d.Items)
 	page, err := s.packTableItems(d, limit, cursor, fits)
 	if d.Start.CSV == nil || err == nil && page.NextCursor == "" {
 		return page, err

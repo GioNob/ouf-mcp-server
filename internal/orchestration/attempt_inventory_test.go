@@ -164,7 +164,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.TableDraft.confirmKey": `CSVKeyPropertyError*3 CSVRevision TableDraft`,
 	// The person's answer on the draft. No decision, clock or owner call.
 	"analysis.Coordinator.keepConfirmedKey": `TableDraft`,
-	"analysis.CSVCommand.confirmation":      `CSVRevision`,
+	"analysis.CSVCommand.confirmation":      `CSVRevision TableDraft`,
 	"analysis.TableDraft.TakeCSVPlan":       `TableDraft`,
 	"analysis.TableDraft.DropCSVPlan":       `TableDraft`,
 	"analysis.TableDraft.HasCSVPlan":        `TableDraft`,
@@ -593,7 +593,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVKeyPropertyError.localAlternative": `CSVKeyPropertyError CSVRevision TableDraft`,
 	"analysis.CSVKeyPropertyError.alternatives":     `CSVKeyPropertyError*2 CSVRevision TableDraft`,
 	"analysis.CSVBinding.resolvedLeaf":              `CSVKeyPropertyError`,
-	"analysis.CSVBinding.ProjectKeyCounts":          `Observed*3`,
+	"analysis.TableDraft.ProjectKeyCounts":          `Observed*3 TableDraft`,
 	"analysis.BuildCSV":                             `CSVRevision*2 TableDraft`,
 	"analysis.CSVRevision.rectify":                  `CSVRevision*2`,
 	"analysis.CSVRevision.impact":                   `CSVRevision*2`,

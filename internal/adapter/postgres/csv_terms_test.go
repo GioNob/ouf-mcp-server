@@ -609,3 +609,37 @@ func TestCSVPostgresKeyPlanSurvivesARestart(t *testing.T) {
 		t.Fatal("missing replacement or confirmation", next, saved.ConfirmedKey)
 	}
 }
+
+func TestCSVPostgresCountedKey(t *testing.T) {
+	ctx, store, scope, sum, id, _, _, _ := csvDraftFixture(t, true, true)
+	// Give the isolated two-row fixture a repeated value.
+	if _, err := store.pool.Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{csv,source,observed,columns,sigla,distinctCount}','1'::jsonb) where analysis_id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	read := func() (analysis.TableDraft, string) {
+		t.Helper()
+		d, _, _, err := store.CSVSnapshot(ctx, scope, id, sum)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := []analysis.TableItem{{Name: "sigla"}}
+		d.ProjectKeyCounts(items)
+		c := items[0].KeyCounts
+		if c == nil || c.Rows != 2 || c.Distinct != 1 || c.ConfirmationCommandKey == "" {
+			t.Fatal("missing counts or choice", c)
+		}
+		return d, c.ConfirmationCommandKey
+	}
+	d, key := read()
+	if d.ConfirmedKey != nil {
+		t.Fatal("reading counts confirmed a key")
+	}
+	cmd := analysis.CSVCommand{AnalysisID: id, ExpectedRevision: d.Revision, CommandKey: key, Reading: analysis.CSVReading{Key: []string{"sigla"}}}
+	if err := store.SaveCSVTerms(ctx, scope, sum, d, analysis.CSVTerms{Stage: "CHANGE", Serial: 1, Started: time.Now().UTC(), Command: cmd}); err != nil {
+		t.Fatal(err)
+	}
+	saved, again := read()
+	if key != again || saved.Terms == nil || saved.Terms.Command.CommandKey != key || !slices.Equal(saved.Terms.Command.Reading.Key, cmd.Reading.Key) {
+		t.Fatal("lost counted choice across snapshot")
+	}
+}

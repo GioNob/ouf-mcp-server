@@ -100,3 +100,47 @@ func TestCSVCitedPlanOption(t *testing.T) {
 		t.Fatal("old grain offered for another class")
 	}
 }
+
+func TestCountedKeyChoice(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		r := flatProfile(t, func(observed csvObject, items []TableReviewItem) {
+			observed["rowCount"] = json.Number("50")
+			observed["columns"].(csvObject)[items[0].Name].(csvObject)["distinctCount"] = json.Number("49")
+		})
+		d := r.store.draft
+		d.AnalysisID, d.Revision = r.cmd.AnalysisID, r.cmd.ExpectedRevision
+		d.Items = []TableItem{{Name: r.cmd.Reading.Key[0]}}
+		d.ProjectKeyCounts(d.Items)
+		raw, _ := json.Marshal(d.Items[0].KeyCounts)
+		var offer map[string]any
+		json.Unmarshal(raw, &offer)
+		key, _ := offer["confirmationCommandKey"].(string)
+		if key == "" {
+			t.Fatal("missing informed choice", string(raw))
+		}
+		r.cmd.CommandKey = key
+		if changed {
+			d.Start.CSV.Source = json.RawMessage(fmt.Sprintf(`{"observed":{"rowCount":50,"columns":{%q:{"distinctCount":48}}}}`, d.Items[0].Name))
+			if r.cmd.confirmation(nil, d) != nil {
+				t.Fatal("changed counts confirmed")
+			}
+			continue
+		}
+		if j := r.assess(t, r.cmd); j.Stage != "READY" {
+			t.Fatal(j.Stage, j.Reason)
+		}
+	}
+}
+
+func TestHeadingRank(t *testing.T) {
+	s := csvColumnSearch{}
+	for i, label := range []string{"temperatura", "quota media", "quota", "quota minima", "quotazione"} {
+		s.Fits = append(s.Fits, csvCatalogFit{Label: "Quota → " + label, Generic: i == 2, Candidate: TableCandidate{AssessRef: label, Path: []string{"a", "b"}}})
+	}
+	var item TableReviewItem
+	item.Name = "Quota"
+	got := s.disposition(item)
+	if got.Preferred.AssessRef != "quota media" || got.MeaningOptions[1].Label != "Quota → quota minima" || got.MeaningOptions[2].Label != "Quota → temperatura" || len(got.MeaningOptions) != 5 {
+		t.Fatal(got.MeaningOptions)
+	}
+}

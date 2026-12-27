@@ -49,19 +49,25 @@ func (s csvSource) rowKeyFault(groups []CSVGroup, key []string) rowKeyFault {
 
 // CSVKeyCounts describes the entire file, never a conditional group.
 type CSVKeyCounts struct {
-	Rows     int64 `json:"rowCount"`
-	Distinct int64 `json:"distinctCount"`
-	Missing  int64 `json:"nullCount"`
+	Rows                   int64  `json:"rowCount"`
+	Distinct               int64  `json:"distinctCount"`
+	Missing                int64  `json:"nullCount"`
+	ConfirmationCommandKey string `json:"confirmationCommandKey,omitempty"`
 }
 
-func (b *CSVBinding) ProjectKeyCounts(items []TableItem) {
+func (d TableDraft) ProjectKeyCounts(items []TableItem) {
+	b := d.Start.CSV
 	if b == nil {
 		return
 	}
 	src := b.snapshot()
 	for i, item := range items {
 		if c, ok := src.Observed.Columns[item.Name]; ok && src.Observed.RowCount > 0 {
-			items[i].KeyCounts = &CSVKeyCounts{src.Observed.RowCount, c.DistinctCount, c.NullCount}
+			counts := &CSVKeyCounts{Rows: src.Observed.RowCount, Distinct: c.DistinctCount, Missing: c.NullCount}
+			if item.Disposition.Kind != "EXCLUDE" && (counts.Missing > 0 || counts.Distinct < counts.Rows) {
+				counts.ConfirmationCommandKey = csvAnswerKey([]any{"CSV_COUNTED_KEY", d.AnalysisID, d.Revision, item.Name, counts.Rows, counts.Distinct, counts.Missing})
+			}
+			items[i].KeyCounts = counts
 		}
 	}
 }
@@ -153,11 +159,19 @@ type csvKeyStore interface {
 	SaveCSVKey(context.Context, Scope, string, TableDraft) error
 }
 
-func (cmd CSVCommand) confirmation(prev *CSVRevision) []string {
+func (cmd CSVCommand) confirmation(prev *CSVRevision, d TableDraft) []string {
 	key := cmd.Reading.confirmedAs()
 	// Among the questions of the owner there was one about the key.
 	chosen := prev != nil && prev.keyChosen(cmd) && len(prev.KeyReturn.Keys) > 0
 	if key == nil || !chosen && cmd.CommandKey != cmd.KeyConfirmation(key) {
+		// Only an explicit answer to the current single-column offer counts.
+		if len(key) == 1 && cmd.CommandKey != "" && cmd.AnalysisID == d.AnalysisID && cmd.ExpectedRevision == d.Revision {
+			item := []TableItem{{Name: key[0]}}
+			d.ProjectKeyCounts(item)
+			if counts := item[0].KeyCounts; counts != nil && cmd.CommandKey == counts.ConfirmationCommandKey {
+				return slices.Clone(key)
+			}
+		}
 		return nil
 	}
 	return slices.Clone(key)

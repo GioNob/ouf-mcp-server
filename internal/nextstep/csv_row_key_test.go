@@ -104,3 +104,15 @@ func TestCSVMissingPropertyNamesTheClassInItalian(t *testing.T) {
 		t.Error(msg)
 	}
 }
+
+func TestKeySummaryWithoutUniqueColumn(t *testing.T) {
+	var d analysis.TableDraft
+	d.Start.CSV = &analysis.CSVBinding{Source: json.RawMessage(`{"observed":{"rowCount":50,"columns":{"a":{"distinctCount":49},"b":{"distinctCount":45,"nullCount":2}}}}`)}
+	d.Items = []analysis.TableItem{{Name: "a"}, {Name: "b"}}
+	msg := csvKeySummary(d)
+	for _, want := range []string{"49/50", "45/50", "2 vuoti", "codice ripetuto restano fuori"} {
+		if !strings.Contains(msg, want) {
+			t.Error(want, msg)
+		}
+	}
+}

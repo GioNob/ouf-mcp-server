@@ -524,7 +524,7 @@ func TestRowRankAfterRewording(t *testing.T) {
 	}
 	for _, asked := range []int{0, 1} {
 		s.Asked = asked
-		fits := s.orderedFits()
+		fits := s.orderedFits("")
 		if len(fits[0].Candidate.Path) != 1 || fits[0].Generic || len(fits[1].Candidate.Path) != 2 || !fits[2].Generic || len(fits[3].Candidate.Path) != 3 {
 			t.Fatal(s.Asked, fits)
 		}

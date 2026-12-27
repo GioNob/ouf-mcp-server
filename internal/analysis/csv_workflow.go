@@ -1031,7 +1031,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if err = cmd.numbersFault(); err != nil {
 				return zero, err
 			}
-			key := cmd.confirmation(prev)
+			key := cmd.confirmation(prev, d)
 			wait := csvKeyPlan{Command: *cmd, Received: arrived.intentHash(s.CSV.Pin, true), Intent: intent}
 			if replaced, err := c.replaceKeyPlan(ctx, scope, sum, &d, wait, key); err != nil {
 				return zero, err
@@ -1260,7 +1260,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				return zero, err
 			}
 			if !liveCSV(s.CSV) {
-				if err = c.keepConfirmedKey(ctx, scope, sum, &d, cmd.confirmation(prev)); err != nil {
+				if err = c.keepConfirmedKey(ctx, scope, sum, &d, cmd.confirmation(prev, d)); err != nil {
 					return zero, err
 				}
 				if question := d.confirmKey(items, reading, prev); question != nil {
