@@ -1897,7 +1897,11 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		switch f.Section {
 		case "FIELD":
 			// impact checks the field against the frozen header.
-			question = fieldQuestion(f.Target, f.Comment)
+			if f.SearchHint == "COUNT" {
+				question = countQuestion(f.Target)
+			} else {
+				question = fieldQuestion(f.Target, f.Comment)
+			}
 		case "IDENTITY":
 			if !slices.ContainsFunc(groups, func(v any) bool {
 				group, ok := v.(csvObject)
@@ -1915,6 +1919,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 			return ErrProfile
 		}
 		reply.ReviewFeedback[n].Comment = question
+		reply.ReviewFeedback[n].SearchHint = ""
 	}
 	updated := *r
 	updated.ChallengeRenewable = false

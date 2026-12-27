@@ -44,9 +44,9 @@ func TestNoReceiptNoSuccess(t *testing.T) {
 
 func TestNamedSummary(t *testing.T) {
 	next := apiDone("READ_VERIFIED", "Dati.", "SUCCEEDED")
-	AddCSVSummary(next, "", analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{PublicColumns: new(1), PublicNames: []string{"nome"}, RestrictedNames: []string{"tipo"}, ExcludedNames: []string{"piazzole"}}, Outcome: &analysis.CSVOutcome{Entered: 58, Held: 2, Reasons: []analysis.HeldReason{{Code: "KEY_MISSING", Count: 2}}}})
+	AddCSVSummary(next, "", analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{PublicColumns: new(2), PublicNames: []string{"z", "b"}, RestrictedNames: []string{"a"}, ExcludedNames: []string{"skip"}}, Outcome: &analysis.CSVOutcome{Entered: 58, Held: 2, Reasons: []analysis.HeldReason{{Code: "KEY_MISSING", Count: 2}}}})
 	msg := next["userMessage"].(string)
-	for _, want := range []string{"Pubbliche: «nome»", "Riservate: «tipo»", "Escluse: «piazzole»", "2 senza codice"} {
+	for _, want := range []string{"Pubbliche: «z», «b»", "Riservate: «a»", "Escluse: «skip»", "2 senza codice"} {
 		if !strings.Contains(msg, want) || runes(msg) > 400 {
 			t.Fatal(msg)
 		}
@@ -67,6 +67,15 @@ func TestEmptyCorrectionLimits(t *testing.T) {
 func TestAllHeldExplanation(t *testing.T) {
 	step := csvAllHeld("", "", &analysis.CSVOutcome{Held: 2, Reasons: []analysis.HeldReason{{Code: "KEY_MISSING", Count: 2}}})
 	if msg := step["userMessage"].(string); !strings.Contains(msg, "2 senza codice") || runes(msg) > messageMax {
+		t.Fatal(msg)
+	}
+}
+
+func TestUnreadableDateAdvice(t *testing.T) {
+	next := apiDone("READ_VERIFIED", "Dati.", "SUCCEEDED")
+	AddCSVSummary(next, "", analysis.CSVSummary{Outcome: &analysis.CSVOutcome{Entered: 1, Unreadable: 1, Columns: []analysis.CSVUnreadable{{Name: "data", Cells: 1}}}})
+	msg := next["userMessage"].(string)
+	if !strings.Contains(msg, "formato diverso") || !strings.Contains(msg, "giorno che non esiste") || runes(msg) > messageMax {
 		t.Fatal(msg)
 	}
 }

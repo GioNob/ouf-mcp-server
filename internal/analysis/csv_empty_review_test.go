@@ -56,12 +56,12 @@ func TestSafeFeedbackSearch(t *testing.T) {
 }
 
 func TestVisibilitySchema(t *testing.T) {
-	r := CSVRevision{Basis: json.RawMessage(`{"plan":{"leaves":[{"field":"nome","action":"INCLUDE"},{"field":"piazzole","action":"EXCLUDE"},{"field":"tipo","action":"INCLUDE"}]}}`)}
-	v, ok := r.visibility(previewObject([]byte(`{"publicColumns":1,"publicColumnOrdinals":[0]}`)), "")
-	if !ok || strings.Join(v.PublicNames, ",") != "nome" || strings.Join(v.RestrictedNames, ",") != "tipo" || strings.Join(v.ExcludedNames, ",") != "piazzole" {
+	r := CSVRevision{Basis: json.RawMessage(`{"plan":{"leaves":[{"action":"EXCLUDE","field":"skip"},{"action":"INCLUDE","field":"z","dataAccessLabel":"OPEN","target":{"propertyIri":"urn:z"}},{"action":"INCLUDE","field":"a","dataAccessLabel":"OPEN","target":{"propertyIri":"urn:a"}},{"action":"INCLUDE","field":"b","dataAccessLabel":"OPEN","target":{"propertyIri":"urn:b"}}]}}`)}
+	v, ok := r.visibility(previewObject([]byte(`{"publicColumns":2,"publicColumnOrdinals":[1,3]}`)), "")
+	if !ok || strings.Join(v.PublicNames, ",") != "z,b" || strings.Join(v.RestrictedNames, ",") != "a" || strings.Join(v.ExcludedNames, ",") != "skip" {
 		t.Fatal(v)
 	}
-	for _, body := range []string{`{"publicColumns":1}`, `{"publicColumns":1,"publicColumnOrdinals":[1]}`, `{"publicColumns":1,"publicColumnOrdinals":["private"]}`} {
+	for _, body := range []string{`{"publicColumns":1}`, `{"publicColumns":1,"publicColumnOrdinals":[0]}`, `{"publicColumns":1,"publicColumnOrdinals":["private"]}`} {
 		v, ok := r.visibility(previewObject([]byte(body)), "")
 		if !ok || len(v.PublicNames)+len(v.RestrictedNames) > 0 || len(v.ExcludedNames) != 1 {
 			t.Fatal(v)
@@ -97,5 +97,40 @@ func TestEmptyCorrectionDelivery(t *testing.T) {
 	o.deliver(t, d.PlanOffer(*d.CSVPlan))
 	if len(o.store.rev.MeaningOffers.Columns[2].Options) != 0 {
 		t.Fatal("unexpected offer")
+	}
+}
+
+func TestProjectedFeedbackSearch(t *testing.T) {
+	for _, hint := range []string{"COUNT", "UNKNOWN", ""} {
+		t.Run("hint_"+hint, func(t *testing.T) {
+			o := newCardOwner(t, false)
+			o.publish()
+			o.recheck(previewObject(o.origin.Basis), nil)
+			o.attest(t, "CHANGES_REQUESTED")
+			name := o.store.items[2].Name
+			f := csvObject{"section": "FIELD", "target": name}
+			if hint != "" {
+				f["searchHint"] = hint
+			}
+			o.page["reviewFeedback"] = []csvObject{f}
+			rev, err := o.step(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := fieldQuestion(name, "")
+			if hint == "COUNT" {
+				want = countQuestion(name)
+			}
+			if len(rev.Feedback) != 1 || rev.Feedback[0].Comment != want {
+				t.Fatalf("feedback %v, want %s", rev.Feedback, want)
+			}
+			p := o.store.draft.RowClass.Pipeline
+			if _, _, err = p.reopenMeanings(o.store.items, &rev); err != nil {
+				t.Fatal(err)
+			}
+			if hint == "COUNT" && p.Columns[2].Intent != "numero di "+name {
+				t.Fatal(p.Columns[2].Intent)
+			}
+		})
 	}
 }

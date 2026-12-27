@@ -195,7 +195,12 @@ func csvCellsPiece(o analysis.CSVOutcome) piece {
 	if len(long) == 0 {
 		return piece{}
 	}
-	return says(rankCells, strings.Join(named, " "), strings.Join(long, " "), strings.Join(short, " "))
+	detail := strings.Join(named, " ")
+	if o.Unreadable > 0 && len(o.Columns) == 1 {
+		advice := " Se si tratta di una data, cerca nel file un formato diverso o un giorno che non esiste, come il 30 febbraio."
+		detail += advice
+	}
+	return says(rankCells, detail, strings.Join(long, " "), strings.Join(short, " "))
 }
 
 // CSVPracticeNext replaces the step of the generic policy when the owner
