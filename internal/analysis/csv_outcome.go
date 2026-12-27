@@ -22,6 +22,7 @@ type CSVOutcome struct {
 	Copies     int64 `json:",omitempty"` // Identical copies of a loaded row.
 	NotRecords int64 `json:",omitempty"` // Rows that the person said are not data.
 	// The columns with most unreadable cells. An older owner does not name them.
+	Reasons []HeldReason    `json:",omitempty"`
 	Columns []CSVUnreadable `json:",omitempty"`
 }
 
@@ -61,6 +62,7 @@ func csvOutcome(body []byte) *CSVOutcome {
 	}
 	if rows, ok := orchestration.ReadRowOutcome(reply.RowOutcome); ok {
 		out.Held, out.Excluded = rows.Held, rows.Excluded
+		out.Reasons = heldReasons(reply.RowOutcome, rows.Held)
 		if left := rows.Rows - rows.Entered; left > 0 {
 			out.Entered, out.Copies, out.NotRecords = rows.Entered, rows.IdenticalCopies, rows.NotRecords
 		}
@@ -89,6 +91,7 @@ func csvOutcome(body []byte) *CSVOutcome {
 // owner does not say where every row goes.
 type CSVReviewRows struct {
 	HeldRows, RowCount int64
+	Reasons            [6]HeldReason              `json:"-"`
 	Told               orchestration.CSVRowCounts `json:"-"`
 }
 
@@ -100,7 +103,9 @@ func csvReviewRows(body []byte) CSVReviewRows {
 			if told.Rows == told.Entered {
 				return CSVReviewRows{}
 			}
-			return CSVReviewRows{HeldRows: told.Held, RowCount: told.Rows, Told: told}
+			rows := CSVReviewRows{HeldRows: told.Held, RowCount: told.Rows, Told: told}
+			copy(rows.Reasons[:], heldReasons(reply.RowOutcome, told.Held))
+			return rows
 		}
 	}
 	var rows CSVReviewRows
@@ -177,6 +182,7 @@ func ReadCSVPracticeState(body []byte) (state CSVPracticeState) {
 		if reason := csvExecutionReason(reply.Next, message); reason != "" {
 			state.Stop = reason
 			if reason == CSVAllRowsQuarantined {
+				state.Outcome = csvOutcome(body).withHeader(nil)
 				link, _ := previewObject(body)["reviewUrl"].(string)
 				if CSVReasonsLink(reply.OnboardingVersionID, link) {
 					state.Link = link
@@ -204,4 +210,41 @@ func (o *CSVOutcome) withHeader(header []string) *CSVOutcome {
 		}
 	}
 	return &out
+}
+
+type HeldReason struct {
+	Code  string
+	Count int64
+}
+
+var heldLabels = map[string]string{
+	"KEY_MISSING":      "senza codice",
+	"KEY_REPEATED":     "con codice ripetuto",
+	"NODE_KEY_MISSING": "senza codice dell’elemento collegato",
+	"COLUMN_COUNT":     "con un numero di celle diverso dal previsto",
+	"HEADER_REPEATED":  "con intestazione ripetuta",
+	"NO_GROUP":         "senza una regola applicabile",
+}
+
+func (r HeldReason) Label() string { return heldLabels[r.Code] }
+
+// Optional detail must account exactly once for every held row. Never
+// retain owner prose, unknown codes or the questions attached to the counts.
+func heldReasons(raw json.RawMessage, held int64) []HeldReason {
+	var data struct{ Reasons []HeldReason }
+	if held <= 0 || !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &data) != nil || len(data.Reasons) > len(heldLabels) {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, r := range data.Reasons {
+		if r.Label() == "" || seen[r.Code] || r.Count <= 0 || r.Count > held {
+			return nil
+		}
+		seen[r.Code] = true
+		held -= r.Count
+	}
+	if held != 0 {
+		return nil
+	}
+	return data.Reasons
 }

@@ -24,7 +24,7 @@ var csvMessages = map[string]string{
 	"VERIFYING":                  "È in corso la verifica del significato delle righe e delle colonne.",
 	"PASS":                       "La verifica è riuscita. Preparo la scheda." + rowExclusion,
 	"IN_REVIEW":                  "Apri la scheda nella THS per confermare, chiedere modifiche o rifiutare. La chat attende la decisione.",
-	"CHANGES_REQUESTED":          "Hai chiesto una modifica. Rileggo la tua segnalazione e le scelte collegate.",
+	"CHANGES_REQUESTED":          "Hai chiesto una modifica. Verifico le scelte indicate nella scheda.",
 	"BLOCKED":                    "Rileggo la bozza per aggiornare la proposta.",
 	"STALE":                      "Rileggo la tabella per completare la verifica con le informazioni aggiornate.",
 	"APPROVED":                   "La tabella è stata approvata nella THS. Attendo la preparazione della pubblicazione.",
@@ -261,9 +261,9 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		return "PROPOSE", e.csvKeyReturn(id, p, r)
 	case r.AllRowsQuarantined():
 		if r.ReviewURL != "" {
-			return "BLOCKED", csvAllHeld(p.PracticeRef, r.ReviewURL)
+			return "BLOCKED", csvAllHeld(p.PracticeRef, r.ReviewURL, r.Outcome)
 		}
-		return "BLOCKED", csvAllHeld(p.PracticeRef, r.ReasonsURL)
+		return "BLOCKED", csvAllHeld(p.PracticeRef, r.ReasonsURL, r.Outcome)
 	case r.Duplicate() || strings.TrimPrefix(r.ExecutionStop, "CSV_") == "DUPLICATE":
 		next = e.csvDuplicate("source.analysis.read", read)
 		AddDuplicatePage(next, r.DuplicateLink)
@@ -1328,7 +1328,7 @@ const csvClosed = "Questa analisi è chiusa e le sue scelte non si possono più 
 // new analysis of the same file would only conflict with it.
 func (e Engine) CSVSentRead(id string) Object {
 	next := e.ownerCall(analysis.ErrEpochChanged.Error(), "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, nil)
-	next["userMessage"] = csvClosed + "La proposta era già stata inviata: leggo a che punto è la pratica."
+	next["userMessage"] = csvClosed + "Verifico nella pratica se la proposta è arrivata."
 	return next
 }
 
@@ -1347,11 +1347,11 @@ func CSVSentStop(state string) Object {
 	msg := csvClosed
 	switch state {
 	case "":
-		msg += "La proposta era già stata inviata, ma ora non riesco a leggere lo stato della pratica."
+		msg += "Non riesco a leggere lo stato della pratica né a confermare l’invio."
 	case analysis.CSVUncertain:
 		msg += "L’invio della proposta non ha una conferma e nella pratica non risulta ancora."
 	default:
-		msg += "La proposta era già stata inviata e la pratica aspetta un passo che questa analisi non può più fare."
+		msg += "La pratica richiede un passaggio che questa analisi non può più fare."
 	}
 	return ManualBlock(analysis.ErrEpochChanged.Error(), msg+" Da qui non posso proseguire né riaprire l’analisi: il responsabile della fonte può verificare la pratica nella THS.", "HUMAN_THS")
 }

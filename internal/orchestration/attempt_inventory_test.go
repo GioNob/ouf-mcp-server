@@ -146,6 +146,9 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.csvPracticeRead":  `Result`,
 	"analysis.Coordinator.csvRequest":       `Call DecideAttempt Result*3 attemptFailure openCSVCommand`,
 	"analysis.TableDraft.planLeaf":          `TableDraft`,
+	// Compare the saved choices and format a human question. No owner calls.
+	"analysis.meaningPlan.emptyCorrections": `CSVRevision`,
+	"nextstep.Engine.emptyReview":           `TableDraft`,
 	"nextstep.Engine.meaningPlan":           `TableDraft`,
 	// Other words: a bounded question to the agent, decided on saved state.
 	"analysis.TableDraft.OtherWords":  `TableDraft`,

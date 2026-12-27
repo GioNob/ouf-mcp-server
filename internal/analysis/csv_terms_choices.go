@@ -105,6 +105,11 @@ func (d TableDraft) WithCSVReviewCorrection(items []TableReviewItem, previous CS
 			plan := previous.Reading.withoutLocalKeys(d.ReviewScope)
 			plan.Answer = csvReviewAnswer
 			d.CSVPlan = &plan
+			// Check what fits on the card, after filtering and byte limits.
+			// A missing key has its own recovery (it cannot be left out).
+			if preview, err := d.prepareMeanings(items, plan, &previous, true); err == nil {
+				d.CSVReviewColumns = preview.emptyCorrections(items, &previous)
+			}
 		}
 		return d
 	}

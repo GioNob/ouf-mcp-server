@@ -72,7 +72,7 @@ func (e Engine) CSVMissingNext(input Object, m analysis.CSVMissing, next Object)
 	case !loading && e.RetryAttempt >= csvChangingAttempts:
 		parts = []piece{says(rankDo, "Adesso non riesco a leggere questi dati. Riprovo da solo."), says(rankMore, saved), says(rankDo, ask)}
 	}
-	parts = append(parts, says(rankColumns, csvPublicColumns(m.Summary.PublicColumns)))
+	parts = append(parts, columnSummary(m.Summary.CSVVisibility))
 	if publishedDataLink(practice, m.Summary.VisibilityURL) {
 		parts = append(parts, csvClosurePiece(m.Summary.ClosedByOther), csvVisibilityPage(m.Summary.CSVVisibility))
 	}

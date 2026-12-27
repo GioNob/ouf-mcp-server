@@ -1055,7 +1055,7 @@ func validateCSVGraph(m RowModel) error {
 
 // The person answers in the card. A plan written again without an answer is
 // still a complete correction.
-const csvReviewAnswer = "Ho rinnovato le proposte per le colonne indicate."
+const csvReviewAnswer = "Ho riesaminato le colonne indicate."
 
 func (r *CSVRevision) rectify(prev CSVRevision, plan csvObject, header []string, answer string) error {
 	if prev.State != "CHANGES_REQUESTED" || strings.TrimSpace(answer) == "" || len(prev.Feedback) == 0 {

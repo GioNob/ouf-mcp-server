@@ -6,18 +6,20 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 type CSVVisibility struct {
-	OpenData            *CSVOpenData
-	SummaryInvalid      bool
-	OpenDataOff         bool // The installation has no public base URL.
-	Offered             bool
-	Link, VisibilityURL string
-	PublicColumns       *int
-	ClosedByOther       time.Time
+	OpenData                                    *CSVOpenData
+	SummaryInvalid                              bool
+	OpenDataOff                                 bool // The installation has no public base URL.
+	Offered                                     bool
+	Link, VisibilityURL                         string
+	PublicColumns                               *int
+	PublicNames, RestrictedNames, ExcludedNames []string
+	ClosedByOther                               time.Time
 }
 
 func PublishedDataLink(practice, link string) bool {
@@ -59,6 +61,9 @@ func (r CSVRevision) visibility(fields map[string]any, practice string) (CSVVisi
 		count := int(n)
 		v.PublicColumns = &count
 	}
+	if v.PublicColumns != nil {
+		v.columnNames(r.Basis, fields["publicColumnOrdinals"])
+	}
 	if raw, exists := fields["closedByOther"]; exists {
 		stamp, _ := raw.(string)
 		at, err := time.Parse(time.RFC3339Nano, stamp)
@@ -97,3 +102,60 @@ func (*CSVDuplicateError) Error() string { return ErrCSVDuplicate.Error() }
 func (*CSVDuplicateError) Unwrap() error { return ErrCSVDuplicate }
 
 func CSVReasonsLink(practice, link string) bool { return orchestration.CSVReasonsLink(practice, link) }
+
+// Only the current visibility snapshot can identify a partial public set.
+// The original access labels may have changed since approval.
+func (v *CSVVisibility) columnNames(basis json.RawMessage, raw any) {
+	var b struct {
+		Plan struct {
+			Leaves []struct{ Field, Action string }
+		}
+	}
+	if json.Unmarshal(basis, &b) != nil {
+		return
+	}
+	seen := map[string]bool{}
+	var included []int
+	var excluded []string
+	leaves := b.Plan.Leaves
+	for i, l := range leaves {
+		if !UsableColumnName(l.Field) || strings.ContainsFunc(l.Field, unicode.IsControl) || seen[l.Field] {
+			return
+		}
+		seen[l.Field] = true
+		switch l.Action {
+		case "INCLUDE":
+			included = append(included, i)
+		case "EXCLUDE":
+			excluded = append(excluded, l.Field)
+		default:
+			return
+		}
+	}
+	v.ExcludedNames = excluded
+	count := *v.PublicColumns
+	public := map[int]bool{}
+	if raw != nil {
+		list, ok := raw.([]any)
+		if !ok || len(list) != count {
+			return
+		}
+		for _, value := range list {
+			number, ok := value.(json.Number)
+			n, err := number.Int64()
+			if !ok || err != nil || n < 0 || n >= int64(len(leaves)) || leaves[n].Action != "INCLUDE" || public[int(n)] {
+				return
+			}
+			public[int(n)] = true
+		}
+	} else if count != 0 && count != len(included) {
+		return
+	}
+	for _, i := range included {
+		if public[i] || count == len(included) {
+			v.PublicNames = append(v.PublicNames, leaves[i].Field)
+		} else {
+			v.RestrictedNames = append(v.RestrictedNames, leaves[i].Field)
+		}
+	}
+}

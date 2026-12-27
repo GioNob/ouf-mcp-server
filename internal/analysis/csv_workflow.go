@@ -458,6 +458,7 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	case CSVExecutionBlocked:
 		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
 		if r.ExecutionStop == CSVAllRowsQuarantined {
+			r.Outcome = csvOutcome(result.Body).withHeader(nil)
 			r.rememberReasons(p.PracticeRef, reply.ReviewURL)
 		}
 	case "HELD":
@@ -999,6 +1000,9 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				}
 				if e != nil {
 					return zero, e
+				}
+				if len(plan.emptyCorrections(items, prev)) > 0 && Digest(arrived.Reading) != Digest(emptyContinuation()) {
+					return zero, ErrConflict
 				}
 				items, resolved.Reading = plan.items, plan.reading
 			} else if err := resolved.Reading.applyCSVPaths(items); err != nil {
@@ -1604,7 +1608,7 @@ func (r *CSVRevision) verifiedIn(s BatchStart, attested RowCatalog, body []byte)
 				return ErrProfile
 			}
 		case "analysisId", "state", "practiceRef", "version", "next", "model", "evidenceVerified", "verifiedReceiptRef", "verifiedCatalog":
-		case "publishedDataUrl", "visibilityUrl", "closedByOther", "publicColumns":
+		case "publishedDataUrl", "visibilityUrl", "closedByOther", "publicColumns", "publicColumnOrdinals":
 			// Publication may finish before this first read of the attestation.
 			// The link is never retained. CSVPublishedSummary reads it again.
 			if fields["verifiedReceiptRef"] == nil {
@@ -1803,6 +1807,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		r.State, r.OwnerVersion, r.ChallengeRenewable = CSVExecutionBlocked, reply.Version, false
 		r.ExecutionStop = csvExecutionReason(reply.Next, reply.Message)
 		if r.ExecutionStop == CSVAllRowsQuarantined {
+			r.Outcome = csvOutcome(body).withHeader(nil)
 			r.rememberReasons(p.PracticeRef, reply.ReviewURL)
 		}
 		return nil
@@ -1892,7 +1897,7 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		switch f.Section {
 		case "FIELD":
 			// impact checks the field against the frozen header.
-			question = "Come va corretta la colonna “" + f.Target + "”?"
+			question = fieldQuestion(f.Target, f.Comment)
 		case "IDENTITY":
 			if !slices.ContainsFunc(groups, func(v any) bool {
 				group, ok := v.(csvObject)
@@ -2234,6 +2239,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			var reply struct{ ReviewURL string }
 			rev.ReviewURL = ""
 			if ValidEvidenceJSON(result.Body) && json.Unmarshal(result.Body, &reply) == nil {
+				rev.Outcome = csvOutcome(result.Body).withHeader(nil)
 				rev.rememberReasons(s.CSV.Pin.PracticeRef, reply.ReviewURL)
 			}
 			return persist()

@@ -494,7 +494,8 @@ func TestMeaningCorrectionNewCatalog(t *testing.T) {
 				t.Fatal("fixture")
 			}
 			set := o.serve()
-			o.deliver(t, meaningContinuation())
+			// A new catalog proves the same choice. The person explicitly continues.
+			o.deliver(t, emptyContinuation())
 			saved := o.store.rev
 			if saved.Revision != 3 || saved.MeaningOffers.PublicationSetID != set || d.Start.CSV.Pin.Catalog.PublicationSetID != set {
 				t.Fatal("offers of another catalog", saved.Revision)

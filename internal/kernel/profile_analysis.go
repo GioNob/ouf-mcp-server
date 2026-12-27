@@ -59,6 +59,9 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 		schema.Properties["rowClassChoice"].Description = manifest.CSVClassChoiceGuidance
 	}
 	tool := &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: c.ToolName == "source.analysis.read"}}
+	if c.ToolName == "source.analysis.read" && analysis.MeaningReviewEnabled() {
+		tool.Description += " Riporta i nomi delle colonne pubbliche, riservate ed escluse e i motivi raggruppati delle righe ferme solo quando attestati da next. Non dedurre nomi dai conteggi o dalla proposta iniziale."
+	}
 	if c.ToolName == "source.analysis.decide" && analysis.MeaningReviewEnabled() {
 		tool.Description = meaningReviewGuidance
 		schema.Properties["decisions"].MaxItems = new(analysis.OtherWordsWidth)

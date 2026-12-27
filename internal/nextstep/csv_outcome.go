@@ -76,6 +76,7 @@ func csvHeldRows(rows analysis.CSVReviewRows) string {
 			left = append(left, part)
 		}
 	}
+	enter += heldDetail(rows.Reasons[:])
 	if len(left) == 0 {
 		return held + enter + "."
 	}
@@ -93,14 +94,18 @@ func countedRows(n int64, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
-func csvAllHeld(practice, link string) Object {
+func csvAllHeld(practice, link string, outcome *analysis.CSVOutcome) Object {
+	var why piece
+	if outcome != nil && outcome.Entered == 0 {
+		why = heldPiece(outcome.Reasons)
+	}
 	page := says(rankPage, "Trovi i motivi nella pagina di approvazione della pratica.")
 	if analysis.CSVReasonsLink(practice, link) {
 		full := pageForms(link, "I motivi sono qui: ")
 		page = piece{rankPage, append(full.forms, page.forms...), len(full.forms)}
 	}
 	msg, _ := compose(messageMax, says(rankDo, "Nessuna riga può entrare, quindi non è stato pubblicato nulla. Guarda il motivo di ogni riga, correggi il file alla fonte e caricalo di nuovo.",
-		"Non è stato pubblicato nulla: correggi il file alla fonte e caricalo di nuovo."), page)
+		"Non è stato pubblicato nulla: correggi il file alla fonte e caricalo di nuovo."), why, page)
 	return ManualBlock(analysis.CSVAllRowsQuarantined, msg, "HUMAN_THS")
 }
 
@@ -122,7 +127,11 @@ func csvOutcomePieces(o *analysis.CSVOutcome) []piece {
 	if o == nil {
 		return nil
 	}
-	return []piece{csvRowsPiece(*o), csvCellsPiece(*o)}
+	out := []piece{csvRowsPiece(*o), csvCellsPiece(*o)}
+	if len(o.Reasons) > 0 {
+		out = append(out, heldPiece(o.Reasons))
+	}
+	return out
 }
 
 // csvRowsPiece tells where every row went. A count that is missing looks like
@@ -222,7 +231,7 @@ func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeSta
 		AddCSVSummary(done, practice, analysis.CSVSummary{CSVVisibility: v, Outcome: state.Outcome, Numbered: state.Numbered})
 		return done
 	case state.Stop == analysis.CSVAllRowsQuarantined:
-		return csvAllHeld(practice, state.Link)
+		return csvAllHeld(practice, state.Link, state.Outcome)
 	case state.Stop != "":
 		stop := e.csvOwnerStop(id, state.Stop)
 		if strings.TrimPrefix(state.Stop, "CSV_") == "DUPLICATE" {
@@ -421,7 +430,7 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 	if s.Numbered {
 		begin = append(begin, says(rankMore, csvNumbered))
 	}
-	begin = append(begin, says(rankColumns, csvPublicColumns(s.PublicColumns)))
+	begin = append(begin, columnSummary(s.CSVVisibility))
 	outcome := s.Outcome
 	if c := s.VersionCounts; c != nil {
 		begin = slices.Concat(csvVersionPieces(c), begin)
@@ -627,4 +636,47 @@ func outsideRows(person, rule, pending int64) piece {
 	}
 	reason := strings.TrimPrefix(long[0], fmt.Sprint(last, " "))
 	return says(rankInternet, fmt.Sprintf("Restano fuori %d righe %s.", last, reason), brief)
+}
+
+func heldPiece(reasons []analysis.HeldReason) piece {
+	detail := heldDetail(reasons)
+	if detail == "" {
+		return piece{}
+	}
+	return says(rankColumns, "Righe ferme"+detail+".")
+}
+
+func heldDetail(reasons []analysis.HeldReason) string {
+	var parts []string
+	for _, r := range reasons {
+		label := r.Label()
+		if label != "" {
+			parts = append(parts, fmt.Sprintf("%d %s", r.Count, label))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(parts, ", ") + ")"
+}
+
+func columnSummary(v analysis.CSVVisibility) piece {
+	count := csvPublicColumns(v.PublicColumns)
+	parts := []string{}
+	if count != "" {
+		parts = append(parts, count)
+	}
+	for _, g := range []struct {
+		label string
+		names []string
+	}{{"Pubbliche", v.PublicNames}, {"Riservate", v.RestrictedNames}, {"Escluse", v.ExcludedNames}} {
+		if len(g.names) > 0 {
+			parts = append(parts, g.label+": "+csvColumnNames(shortNames(g.names, 40), 8)+".")
+		}
+	}
+	full := strings.Join(parts, " ")
+	if full == count || count == "" {
+		return says(rankColumns, full)
+	}
+	return says(rankColumns, full, count)
 }

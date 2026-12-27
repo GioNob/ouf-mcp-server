@@ -18,8 +18,11 @@ func (e Engine) meaningPlan(d analysis.TableDraft, args Object) Object {
 	msg := "Preparo la scheda con le alternative per ogni colonna." + rowExclusion
 	if d.CSVPlan != nil {
 		args["csvPlan"] = d.PlanOffer(*d.CSVPlan)
+		if d.CSVState == "CHANGES_REQUESTED" && len(d.CSVReviewColumns) > 0 {
+			return e.emptyReview(d, args)
+		}
 		if e.Valid != nil && e.Valid("source.analysis.decide", args) {
-			return draftDecision(code, "Rivedo le colonne indicate e preparo la nuova scheda."+rowExclusion, []Object{alternative("source.analysis.decide", args, code, "Riprendi la proposta aggiornata.")})
+			return draftDecision(code, "Controllo se ci sono nuove proposte per le colonne indicate."+rowExclusion, []Object{alternative("source.analysis.decide", args, code, "Riprendi la proposta aggiornata.")})
 		}
 		delete(args, "csvPlan")
 	}
@@ -58,7 +61,7 @@ func meaningMessage(r analysis.CSVRevision, station string, next Object) string 
 		return "Sto preparando la scheda." + rowExclusion
 	case "PROPOSE":
 		if r.State == "CHANGES_REQUESTED" {
-			return "Rivedo le colonne indicate e preparo la nuova scheda."
+			return "Verifico se ci sono nuove proposte per le colonne indicate."
 		}
 		if fields := r.UnrecognizedVocabulary(); len(fields) > 0 {
 			return unrecognizedMessage(fields)
@@ -88,4 +91,35 @@ func unrecognizedMessage(fields []string) string {
 		return []messagePart{need(text + "."), need("Preparo la scheda con le altre proposte.")}
 	})
 	return msg
+}
+
+func (e Engine) emptyReview(d analysis.TableDraft, args Object) Object {
+	const code = "CSV_REVIEW_COLUMNS"
+	var names []string
+	var ordinals []int
+	for _, c := range d.CSVReviewColumns {
+		names = append(names, c.Name)
+		if !c.SearchExhausted {
+			ordinals = append(ordinals, c.Ordinal)
+		}
+	}
+	names = shortNames(names, 64)
+	var options []Object
+	ask := "Puoi indicare altre parole per la ricerca oppure scegliere nella scheda quali colonne lasciare fuori."
+	if len(ordinals) > 0 {
+		opt := e.csvSearchOption(d.AnalysisID, d.ReviewID, d.Revision, code, ordinals)
+		opt["userMessage"] = "Attendi la risposta. Usa in intent solo le nuove parole indicate per ciascuna colonna, senza valori. Togli le voci senza risposta."
+		options = append(options, opt)
+	} else {
+		ask = "I tentativi di ricerca sono esauriti. Puoi lasciare fuori queste colonne nella scheda."
+	}
+	options = append(options, csvPlanTemplate(args, code, "Solo se la persona vuole proseguire così, prepara la scheda. L’esclusione va confermata lì."))
+	end := ". " + ask + " Come vuoi procedere? Puoi anche riprendere più tardi."
+	for n := min(len(names), 12); n > 0; n-- {
+		msg := "Nessuna nuova proposta per " + csvColumnNames(names, n) + end
+		if runes(msg) <= messageMax {
+			return draftDecision(code, msg, options)
+		}
+	}
+	return draftDecision(code, fmt.Sprintf("Colonne senza nuove proposte: %d", len(names))+end, options)
 }
