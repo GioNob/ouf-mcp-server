@@ -43,6 +43,7 @@ type ClientCredentialsTokenSource struct {
 	clock      func() time.Time
 	scope      string
 	leafHash   string
+	reload     func() (*http.Client, error)
 	audience   string
 	baseScopes string
 }
@@ -76,20 +77,18 @@ func (c *GatewayClient) EnableCSVPrivate(endpoint, caFile, certFile, keyFile, au
 	if err != nil || u.Scheme != "https" || u.ForceQuery || !ok || base.endpoint.Scheme != "https" || caFile == "" || certFile == "" || keyFile == "" {
 		return errors.New("private CSV requires HTTPS, client TLS files and renewable workload credentials")
 	}
-	config, err := BatchMutualTLS(caFile, certFile, keyFile)
+	reload := rotatingClient(caFile, certFile, keyFile, 0)
+	_, err = reload()
 	if err != nil {
 		return err
 	}
-	client := sharedClient()
-	client.Transport.(*http.Transport).TLSClientConfig = config
-	digest := sha256.Sum256(config.Certificates[0].Certificate[0])
 	u.Path, u.RawPath = "/internal/capabilities/v1/execute", ""
 	c.privateEndpoint = u
 	c.csvTokens = map[string]*ClientCredentialsTokenSource{}
 	for _, scope := range []string{csvPinScope, "ouf.source.api.prepare", "ouf.source.api.read", "ouf.managed-source.onboarding.create", "ouf.managed-source.onboarding.review.prepare", "ouf.managed-source.onboarding.read", "ouf.semantic.discovery", "ouf.semantic.consultation.read"} {
 		c.csvTokens[scope] = &ClientCredentialsTokenSource{
 			endpoint: base.endpoint, clientID: base.clientID, secretFile: base.secretFile, clock: base.clock,
-			client: client, scope: scope, audience: audience, leafHash: base64.RawURLEncoding.EncodeToString(digest[:]),
+			reload: reload, scope: scope, audience: audience,
 		}
 	}
 	return nil
@@ -135,8 +134,35 @@ func (s *ClientCredentialsTokenSource) Token(ctx context.Context) (string, error
 }
 
 func (s *ClientCredentialsTokenSource) tokenFor(ctx context.Context, identity orchestration.Identity) (string, error) {
+	token, _, err := s.boundToken(ctx, identity)
+	return token, err
+}
+
+// Return the exact transport that obtained the token even if another call rotates it.
+func (s *ClientCredentialsTokenSource) boundToken(ctx context.Context, identity orchestration.Identity) (string, *http.Client, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.reload != nil {
+		client, err := s.reload()
+		if err != nil {
+			return "", nil, &csvTokenWait{status: http.StatusServiceUnavailable}
+		}
+		if client != s.client {
+			cfg := client.Transport.(*http.Transport).TLSClientConfig
+			digest := sha256.Sum256(cfg.Certificates[0].Certificate[0]) // RFC 8705
+			hash := base64.RawURLEncoding.EncodeToString(digest[:])
+			if hash != s.leafHash {
+				s.token = ""
+				s.expiresAt = time.Time{}
+			}
+			s.client, s.leafHash = client, hash
+		}
+	}
+	token, err := s.tokenLocked(ctx, identity)
+	return token, s.client, err
+}
+
+func (s *ClientCredentialsTokenSource) tokenLocked(ctx context.Context, identity orchestration.Identity) (string, error) {
 	now := s.clock()
 	if s.token != "" && now.Add(30*time.Second).Before(s.expiresAt) {
 		if s.scope != "" && s.csvExpiry(s.token, identity, now).IsZero() {

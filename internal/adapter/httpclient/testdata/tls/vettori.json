@@ -1,0 +1,13 @@
+{
+ "schema": "ouf.tls-identity.v1",
+ "vectors": {
+  "altra-installazione": "e2b92c3add9c5e25818701fc64b1d2e41806286f66efbc669f173d7ee8f32d4a",
+  "altro-ruolo": "47d7485dc14af977a7f3c1c47ee270bfad8cbe2fb093c9e0823579a8702a03da",
+  "due-uri": null,
+  "forma-errata": null,
+  "primo": "7e6f4bd1951800a6bd87bf4c0a953df07bb272d24231acd5c0613e686396dc79",
+  "rinnovato": "7e6f4bd1951800a6bd87bf4c0a953df07bb272d24231acd5c0613e686396dc79",
+  "senza-uri": "c9132e17b9038bc95ff373e95bcfaa1c8125553867ab981b6b8b75c94f77df18",
+  "uri-estraneo": "6a44a9ee8b6094c1cb6afcbe2284352495172d5092812df1b5b7eeaee75da68c"
+ }
+}

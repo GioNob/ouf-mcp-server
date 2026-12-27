@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -314,6 +315,13 @@ func testMandateTLS(t *testing.T, serial int64, ca *x509.Certificate, caKey *ecd
 	cert := &x509.Certificate{SerialNumber: big.NewInt(serial), NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
 		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, KeyUsage: x509.KeyUsageDigitalSignature,
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth}}
+	if serial == 3 || serial == 4 {
+		uri, err := url.Parse("spiffe://test/ouf/gateway")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cert.URIs = []*url.URL{uri}
+	}
 	der, err := x509.CreateCertificate(rand.Reader, cert, ca, &key.PublicKey, caKey)
 	if err != nil {
 		t.Fatal(err)
@@ -342,16 +350,16 @@ func testMandateTLS(t *testing.T, serial int64, ca *x509.Certificate, caKey *ecd
 }
 
 type mandatePostgresFixture struct {
-	store                  *postgres.Store
-	snapshot               *manifest.Snapshot
-	gateway                *mandateGatewayFixture
-	client                 *httpclient.BatchMandateClient
-	dsn, id                string
-	scope                  analysis.Scope
-	stateCert, gatewayCert mandateTLSFiles
-	stateServer            *httptest.Server
-	now                    time.Time
-	evidenceTime           atomic.Int64
+	store                     *postgres.Store
+	snapshot                  *manifest.Snapshot
+	gateway                   *mandateGatewayFixture
+	client                    *httpclient.BatchMandateClient
+	dsn, id                   string
+	scope                     analysis.Scope
+	stateCert, renewedGateway mandateTLSFiles
+	stateServer               *httptest.Server
+	now                       time.Time
+	evidenceTime              atomic.Int64
 }
 
 func newMandatePostgresFixture(t *testing.T, width int, loseIssue bool) *mandatePostgresFixture {
@@ -396,7 +404,7 @@ func openMandatePostgresFixture(t *testing.T, loseIssue bool) *mandatePostgresFi
 	}
 	mcpTLS, gatewayTLS := testMandateTLS(t, 2, ca, key), testMandateTLS(t, 3, ca, key)
 	owner := &batchWorkerOwner{residuals: 2, requests: map[string]string{}, intents: map[string]string{}}
-	f := &mandatePostgresFixture{store: store, snapshot: snapshot, dsn: dsn, now: at, stateCert: mcpTLS, gatewayCert: gatewayTLS,
+	f := &mandatePostgresFixture{store: store, snapshot: snapshot, dsn: dsn, now: at, stateCert: mcpTLS, renewedGateway: testMandateTLS(t, 4, ca, key),
 		scope: analysis.Scope{Service: "ouf-chatgpt", Principal: "mandate-fixture", Tenant: "tenant"}}
 	f.evidenceTime.Store(at.UnixNano())
 	f.gateway = &mandateGatewayFixture{owner: owner, ingress: map[string]int{}, admitted: map[string]int{}, loseIssue: loseIssue, loseReplay: loseIssue,
@@ -503,8 +511,7 @@ func (f *mandatePostgresFixture) startState(t *testing.T) {
 	sum, _ := f.snapshot.Checksum()
 	h := httpclient.BatchEvidenceHandler{Store: f.store, ManifestChecksum: sum,
 		Clock: func() (time.Time, bool) { return time.Unix(0, f.evidenceTime.Load()).UTC(), true }}
-	leaf := f.gatewayCert.clientTLS.Certificates[0].Certificate[0]
-	h.GatewayLeafSHA256 = sha256.Sum256(leaf)
+	h.GatewayLeafSHA256 = sha256.Sum256([]byte("spiffe://test/ouf/gateway"))
 	f.stateServer = httptest.NewUnstartedServer(h)
 	f.stateServer.TLS = f.stateCert.serverTLS
 	f.stateServer.StartTLS()
@@ -588,6 +595,11 @@ func TestBatchMandatePostgresClosedChatRestartAndLostResponse(t *testing.T) {
 	if attempts != 1 || started == nil || due == nil || !due.After(f.now) {
 		t.Fatalf("lost response checkpoint attempts=%d started=%v due=%v", attempts, started, due)
 	}
+	// Resume the persisted mandate with the same Gateway URI and a new key.
+	f.gateway.mu.Lock()
+	f.gateway.peer.CloseIdleConnections()
+	f.gateway.peer = &http.Client{Transport: &http.Transport{TLSClientConfig: f.renewedGateway.clientTLS}, Timeout: 4 * time.Second}
+	f.gateway.mu.Unlock()
 	f.restart(t)
 	f.dbAdvance(t, 2*time.Minute)
 	f.drain(t)

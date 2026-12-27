@@ -29,7 +29,7 @@ func TestMandateCallCancelledLocallyIsTransient(t *testing.T) {
 				close(entered)
 				<-release
 			}))
-			c := &BatchMandateClient{server.URL + "/", server.Client()}
+			c := &BatchMandateClient{endpoint: server.URL + "/", client: server.Client()}
 			ctx, cancel := context.WithCancel(t.Context())
 			go func() { <-entered; time.Sleep(20 * time.Millisecond); cancel() }()
 			call := c.Issue

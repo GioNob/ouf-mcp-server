@@ -203,7 +203,21 @@ func TestCSVPrivatePin(t *testing.T) {
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(leaf)
-	sum := sha256.Sum256(der)
+	newPub, newKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template.SerialNumber = big.NewInt(2)
+	renewed, err := x509.CreateCertificate(rand.Reader, template, template, newPub, newKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := x509.ParseCertificate(renewed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.AddCert(next)
+	var rotated atomic.Bool
 	enc := base64.RawURLEncoding.EncodeToString
 	keyBytes, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
@@ -218,7 +232,12 @@ func TestCSVPrivatePin(t *testing.T) {
 	var unavailable atomic.Bool
 	var bearer atomic.Value
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || !r.TLS.PeerCertificates[0].Equal(leaf) {
+		wantLeaf := leaf
+		if rotated.Load() {
+			wantLeaf = next
+		}
+		sum := sha256.Sum256(wantLeaf.Raw)
+		if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || !r.TLS.PeerCertificates[0].Equal(wantLeaf) {
 			t.Error("wrong peer")
 		}
 		if r.URL.Path == "/token" {
@@ -308,7 +327,21 @@ func TestCSVPrivatePin(t *testing.T) {
 	}
 	for n, op := range []orchestration.RowOperation{orchestration.RowPin, orchestration.RowSource, orchestration.RowPin} {
 		if n == 2 {
-			clock = now.Add(31 * time.Second)
+			write("client", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: renewed}))
+			if out, e := c.Execute(t.Context(), privateRead(op), time.Second); e != nil || !out.CredentialWait || grants.Load() != 1 {
+				t.Fatal("partial rotation did not wait", e)
+			}
+			raw, e := x509.MarshalPKCS8PrivateKey(newKey)
+			if e != nil {
+				t.Fatal(e)
+			}
+			write("key", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: raw}))
+			rotated.Store(true)
+			write("ca", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+			if out, e := c.Execute(t.Context(), privateRead(op), time.Second); e != nil || !out.CredentialWait || grants.Load() != 1 {
+				t.Fatal("foreign CA did not wait", e)
+			}
+			write("ca", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}))
 		}
 		if out, err := c.Execute(t.Context(), privateRead(op), 3*time.Second); err != nil || out.Status != 200 {
 			t.Fatal("private read", err)
