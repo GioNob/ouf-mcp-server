@@ -377,17 +377,17 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 		os.Exit(1)
 	}
 	var database dependency
-	initialized := false
+	migrated := false
 	startWorkers := make(chan struct{})
 	go database.watch(ctx, func(attempt context.Context) error {
 		if err := store.Ready(attempt); err != nil {
 			return err
 		}
-		if !initialized {
+		if !migrated {
 			if err := store.EnsureManifest(attempt, checksum, snapshot.Version, "mcp-manifest-v1", payload); err != nil {
 				return err
 			}
-			initialized = true
+			migrated = true
 			close(startWorkers)
 		}
 		return nil
