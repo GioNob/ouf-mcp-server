@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/probe"
 )
 
 var ErrPolicyUnavailable = orchestration.ErrPolicyUnavailable
@@ -98,7 +99,7 @@ func (c *Cache) Loaded() bool { return c != nil && c.active.Load() != nil }
 // Keep refreshes the bundle until the context ends. A source that is not there
 // yet is a wait, at startup too: nobody has to start the server again.
 func (c *Cache) Keep(ctx context.Context, interval time.Duration, failed func(err error, loaded bool)) {
-	first := min(time.Second, interval)
+	failures := 0
 	for wait := time.Duration(0); ; {
 		select {
 		case <-ctx.Done():
@@ -112,12 +113,20 @@ func (c *Cache) Keep(ctx context.Context, interval time.Duration, failed func(er
 		if err != nil && ctx.Err() == nil {
 			failed(err, loaded)
 		}
-		if loaded {
+		if err == nil {
+			failures = 0
 			wait = interval
 		} else {
-			wait = min(max(2*wait, first), interval)
+			failures++
+			wait = probe.Delay(failures, err)
 		}
 	}
+}
+
+func (c *Cache) Ready() bool {
+	active := c.active.Load()
+	now := c.now()
+	return active != nil && !now.Before(active.verifiedAt) && now.Before(active.verifiedAt.Add(c.maxStaleness))
 }
 
 func (c *Cache) Authorize(_ context.Context, in orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {

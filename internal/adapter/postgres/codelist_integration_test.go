@@ -76,10 +76,12 @@ func TestMigration255i(t *testing.T) {
 	}
 }
 
-func TestSameKey255i(t *testing.T) {
+func TestSameKey255i(t *testing.T)            { sameKeyAfterRefusal(t, "true") }
+func TestSameKeyWithoutCodelist(t *testing.T) { sameKeyAfterRefusal(t, "false") }
+func sameKeyAfterRefusal(t *testing.T, enabled string) {
 	t.Setenv(manifest.RowModelSetting, "true")
 	t.Setenv(manifest.RowModelV2Setting, "true")
-	t.Setenv(manifest.CodelistSetting, "true")
+	t.Setenv(manifest.CodelistSetting, enabled)
 	ctx, s, sum := controlStore(t)
 	in := controlRequest(sum, uuid.NewString())
 	in.BudgetProfile, in.Owner, in.CapabilityID, in.OperationClass = "", "semantic", "ouf.semantic.propose", "COMMAND"

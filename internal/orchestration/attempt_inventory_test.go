@@ -6,6 +6,10 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
+	// Availability checks only (internal/probe): they never repeat a business call.
+	"httpclient.csvTokenWait.RetryAfter": "csvTokenWait",
+	"main.barrier":                       `"Retry-After"`,
+	"probe.Failed":                       `"Retry-After"*2`,
 	// CSV version. The opening persists the read lease and the bounded delay
 	// before returning to plan. TestCSVVersionGatewayRestart and TestCSVVersionWait.
 	"postgres.Store.SaveCSVSelection": "BatchStart",

@@ -63,7 +63,8 @@ type csvTokenWait struct {
 	retryAfter string
 }
 
-func (*csvTokenWait) Error() string { return "CSV workload credential temporarily unavailable" }
+func (w *csvTokenWait) RetryAfter() string { return w.retryAfter }
+func (*csvTokenWait) Error() string        { return "CSV workload credential temporarily unavailable" }
 
 // Private routes share the TLS transport, never bearer credentials across scopes.
 func (c *GatewayClient) EnableCSVPrivate(endpoint, caFile, certFile, keyFile, audience string) error {

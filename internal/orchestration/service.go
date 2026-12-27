@@ -905,10 +905,14 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if callErr == nil && in.CodelistExchange && (in.RowOperation == RowPropose || in.RowOperation == RowProject) && response.Status == 422 {
 		outcome.CodelistAbstention = aggregateReceipt(response.Body, in.Arguments)
 	}
-	if callErr == nil && permit == nil && in.OperationClass == "COMMAND" && response.Problem != nil && response.Problem.exchange {
+	// CredentialWait is local transport evidence, never inferred from owner prose.
+	if callErr == nil && permit == nil && in.OperationClass == "COMMAND" && response.Problem != nil &&
+		(response.Problem.exchange || response.CredentialWait && ExchangeTransient(response.Status, nil)) {
 		if in.SourceAPIIntent != nil {
 			// AdvanceSourceAPI owns the next admission key for this intent.
 			outcome.Code = "SOURCE_UNAVAILABLE"
+		} else if response.CredentialWait {
+			outcome.RetryRefused, outcome.Code = true, RetryNotExecuted
 		} else {
 			if !delivery.Valid() {
 				delivery = DecideAttempt(AttemptEvent{Operation: ReviewEffect, Result: Result{Observation: observation, Problem: originalProblem}})

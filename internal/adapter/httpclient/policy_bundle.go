@@ -13,6 +13,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/authorization"
+	"github.com/GioNob/ouf-mcp-server/internal/probe"
 	"github.com/google/uuid"
 )
 
@@ -62,7 +63,7 @@ func (c *PolicyBundleClient) FetchActive(ctx context.Context) (authorization.Act
 		return authorization.ActivePolicyBundle{}, analysis.ErrServiceCredential
 	}
 	if res.StatusCode/100 != 2 {
-		return authorization.ActivePolicyBundle{}, errors.New("authorization policy bundle fetch rejected")
+		return authorization.ActivePolicyBundle{}, probe.Failed(errors.New("authorization policy bundle fetch rejected"), res.Header)
 	}
 	const maximum = 5*1024*1024 + 65536
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maximum+1))

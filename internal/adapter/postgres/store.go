@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
-	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/GioNob/ouf-mcp-server/internal/recovery"
 	"github.com/GioNob/ouf-mcp-server/internal/reprocessing"
@@ -33,6 +32,21 @@ type Store struct {
 }
 
 func Open(ctx context.Context, databaseURL string) (*Store, error) {
+	store, err := NewStore(ctx, databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err = store.pool.Ping(checkCtx); err != nil {
+		store.Close()
+		return nil, err
+	}
+	return store, nil
+}
+
+// NewStore validates local settings without requiring a live database.
+func NewStore(ctx context.Context, databaseURL string) (*Store, error) {
 	config, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, err
@@ -45,12 +59,6 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 	config.ConnConfig.RuntimeParams["jit"] = "off"
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
-		return nil, err
-	}
-	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	if err = pool.Ping(checkCtx); err != nil {
-		pool.Close()
 		return nil, err
 	}
 	return &Store{pool: pool}, nil
@@ -255,7 +263,7 @@ func (s *Store) reserveOnce(ctx context.Context, in orchestration.AdmissionReque
 		if in.Reprocessing != nil {
 			return s.reserveSemanticReprocessing(ctx, tx, in, existingID)
 		}
-		if state == "FAILED" && outcomeCode == orchestration.RetryNotExecuted && obs.Reason == "NOT_DISPATCHED" && !in.LookupOnly && manifest.CodelistEnabled() {
+		if state == "FAILED" && outcomeCode == orchestration.RetryNotExecuted && obs.Reason == "NOT_DISPATCHED" && !in.LookupOnly {
 			// Keep the charged attempt. Rebind the locked claim only if the
 			// new attempt passes all ordinary window and retry checks.
 			retryDue = obs.Due

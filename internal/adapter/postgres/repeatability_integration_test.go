@@ -338,3 +338,38 @@ func TestAdoptionClockSurvivesUnknownRecovery(t *testing.T) {
 		}
 	}
 }
+
+// A fresh store sees only the committed dispatch. No response or in-memory
+// attempt ID survives on the caller side.
+func TestCommandClaimAfterLostResponse(t *testing.T) {
+	ctx, store, sum := controlStore(t)
+	for owner, caps := range map[string][]string{
+		"authorization": {"authorization.permissions.propose"},
+		"semantic":      {"ouf.semantic.discovery", "ouf.semantic.discovery.adopt", "ouf.semantic.propose", "ouf.semantic.review.prepare", "ouf.semantic.approval.request"},
+		"onboarding":    {orchestration.HandoffIssueCapability, "ouf.managed-source.file.upload", "ouf.managed-source.file.profile", "ouf.managed-source.onboarding.create", "ouf.managed-source.onboarding.review.prepare", "ouf.onboarding.revision.prepare", "ouf.source.api.registration.prepare", "ouf.source.api.collections.select", "ouf.source.api.cadence.set"},
+	} {
+		for _, capability := range caps {
+			t.Run(capability, func(t *testing.T) {
+				r := controlRequest(sum, uuid.NewString())
+				r.BudgetProfile, r.Owner, r.CapabilityID, r.OperationClass = "", owner, capability, "COMMAND"
+				first, err := store.Reserve(ctx, r)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = store.Dispatch(ctx, first.AttemptID, uuid.NewString(), time.Second, first.LockVersion); err != nil {
+					t.Fatal(err)
+				}
+				restarted := &Store{pool: store.pool}
+				r.AttemptID, r.CorrelationID = uuid.New(), uuid.NewString()
+				replay, err := restarted.Reserve(ctx, r)
+				if err != nil || !replay.Replay || replay.AttemptState != "RUNNING" || replay.AttemptID != first.AttemptID {
+					t.Fatal(replay, err)
+				}
+				r.RequestHash = hash64("changed")
+				if _, err = restarted.Reserve(ctx, r); !errors.Is(err, ErrIdempotencyConflict) {
+					t.Fatal("changed command", err)
+				}
+			})
+		}
+	}
+}

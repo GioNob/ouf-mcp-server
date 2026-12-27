@@ -72,20 +72,20 @@ func TestKeepWaitsForTheFirstBundle(t *testing.T) {
 		})
 		time.Sleep(19 * time.Second)
 		synctest.Wait()
-		if cache.Loaded() || refused != 5 { // 0, 1, 3, 7 and 15 seconds
+		if cache.Loaded() || refused != 2 { // initial attempt and first retry
 			t.Fatal("before the first bundle", cache.Loaded(), refused)
 		}
-		time.Sleep(12 * time.Second) // The next one is due after 16 seconds.
+		time.Sleep(6 * time.Second)
 		synctest.Wait()
-		if !cache.Loaded() || refused != 5 {
+		if !cache.Loaded() || refused != 2 {
 			t.Fatal("first bundle", cache.Loaded(), refused)
 		}
 		source.mu.Lock()
 		source.until = time.Now().Add(40 * time.Second)
 		source.mu.Unlock()
-		time.Sleep(35 * time.Second)
+		time.Sleep(30 * time.Second)
 		synctest.Wait()
-		if !cache.Loaded() || refused != 5 || retained != 1 {
+		if !cache.Loaded() || refused != 2 || retained != 1 {
 			t.Fatal("last known good", cache.Loaded(), refused, retained)
 		}
 	})
@@ -244,7 +244,13 @@ func TestCacheFreshnessImmutabilityAndRevocation(t *testing.T) {
 	if err := cache.Refresh(ctx); err == nil {
 		t.Fatal("same version mutation accepted")
 	}
+	if !cache.Ready() {
+		t.Fatal("valid snapshot not ready")
+	}
 	now = now.Add(time.Minute)
+	if cache.Ready() {
+		t.Fatal("expired snapshot ready")
+	}
 	if _, err := cache.Authorize(ctx, request); !errors.Is(err, ErrPolicyUnavailable) {
 		t.Fatal("stale snapshot accepted", err)
 	}

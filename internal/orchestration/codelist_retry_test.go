@@ -180,3 +180,19 @@ func TestProjectCredential255i(t *testing.T) {
 		}
 	}
 }
+
+func TestCredentialWaitReopensOnlyUnsentCommand(t *testing.T) {
+	t.Setenv(manifest.CodelistSetting, "false")
+	in := invocation()
+	in.Owner, in.CapabilityID, in.OperationClass = "semantic", "ouf.semantic.propose", "COMMAND"
+	in.Arguments = json.RawMessage(`{"commandKey":"idem"}`)
+	for _, unsent := range []bool{false, true} {
+		a := new(replay255)
+		g := &fakeGateway{response: GatewayResponse{CredentialWait: unsent, Status: 503, Problem: &Problem{Status: 503, Code: "ANALYSIS_AUTHORITY_UNAVAILABLE"}}}
+		s := Service{Auth: &fakeAuth{true}, Gateway: g, Admission: a, FingerprintKey: make([]byte, 32)}
+		_, err := s.Call(t.Context(), in)
+		if g.calls != 1 || a.last.RetryRefused != unsent || (a.last.Code == RetryNotExecuted) != unsent {
+			t.Errorf("unsent=%v code=%s err=%v", unsent, a.last.Code, err)
+		}
+	}
+}
