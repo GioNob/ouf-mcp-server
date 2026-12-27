@@ -303,6 +303,54 @@ func TestCSVSearchPageCombinations(t *testing.T) {
 	}
 }
 
+type reviewConflictStore struct {
+	*csvStore
+	cause error
+}
+
+func (s reviewConflictStore) CSVSnapshot(context.Context, analysis.Scope, string, string) (analysis.TableDraft, []analysis.TableReviewItem, *analysis.CSVRevision, error) {
+	return analysis.TableDraft{}, nil, nil, fmt.Errorf("%w: %w", analysis.ErrConflict, s.cause)
+}
+
+func TestReviewCommandsFromDraft(t *testing.T) {
+	t.Setenv(manifest.CSVMissingTermsSetting, "true")
+	s, ctx, i, store := csvSearchFixture(t)
+	d := store.draft
+	d.Start.CSV.MeaningReview = true
+	d.CSVState = "CHANGES_REQUESTED"
+	d.CSVPlan = &analysis.CSVReading{Grain: "privato", Reason: "privato", Key: []string{"sigla_parcheggio"}}
+	d.Revision = 67
+	d.CSVReviewColumns = []analysis.CSVColumnRef{{Ordinal: 5, Name: "tariffa"}}
+	next := s.engine(ctx).CSVDecision(d)
+	opts := next["alternatives"].([]nextstep.Object)
+	args := opts[1]["arguments"].(nextstep.Object)
+	if len(args) != 4 || args["rowAction"] != "CONTINUE_REVIEW" || args["expectedRevision"] != int64(67) || !s.valid("source.analysis.decide", args) {
+		t.Fatal(next)
+	}
+	raw, _ := json.Marshal(args)
+	for cause, word := range map[error]string{analysis.ErrCSVReviewKey: "chiave", analysis.ErrCSVReviewChanged: "revisione", analysis.ErrCSVProposalUnchanged: "invariata"} {
+		c := analysis.Coordinator{Manifest: s.manifest, Store: reviewConflictStore{store, cause}}
+		var cmd analysis.CSVCommand
+		if err := json.Unmarshal(raw, &cmd); err != nil {
+			t.Fatal(err)
+		}
+		res := s.csvStation(ctx, c, i, d.Start, &cmd, nil)
+		step, _ := res.Meta[batchNextMeta].(nextstep.Object)
+		if !res.IsError || ownerObject(res)["code"] != "ANALYSIS_REVISION_CONFLICT" || step["tool"] != "source.analysis.read" || !strings.Contains(fmt.Sprint(step["userMessage"]), word) || !s.valid("source.analysis.read", step["arguments"].(nextstep.Object)) {
+			t.Fatal(ownerObject(res), step)
+		}
+	}
+	args["csvPlan"] = d.CSVPlan
+	if s.valid("source.analysis.decide", args) {
+		t.Fatal("mixed command")
+	}
+	search := opts[0]["arguments"].(nextstep.Object)
+	search["decisions"].([]nextstep.Object)[0]["intent"] = "costo orario"
+	if !s.valid("source.analysis.decide", search) {
+		t.Fatal(search)
+	}
+}
+
 func TestCSVReviewCompactPage(t *testing.T) {
 	s, ctx, i, store := csvSearchFixture(t)
 	store.head = &analysis.CSVRevision{State: "CHANGES_REQUESTED"}

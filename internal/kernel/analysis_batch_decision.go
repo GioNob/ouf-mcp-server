@@ -134,8 +134,8 @@ func (s *workflowServer) decideAnalysisBatch(ctx context.Context, c analysis.Coo
 	if !batch {
 		return batchReadFailure(id, analysis.ErrScope)
 	}
-	if start.CSV != nil && input["csvPlan"] != nil {
-		if manifest.CSVLocalKeyEnabled() {
+	if start.CSV != nil && (input["csvPlan"] != nil || input["rowAction"] == manifest.CSVContinueReview) {
+		if input["csvPlan"] != nil && manifest.CSVLocalKeyEnabled() {
 			if err := analysis.ValidateCSVPlanInput(input["csvPlan"]); err != nil {
 				return csvPlanFailure(id, err)
 			}

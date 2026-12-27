@@ -57,6 +57,17 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 	}
 	if c.ToolName == "source.analysis.decide" && manifest.CSVMissingTermsEnabled() {
 		schema.Properties["rowClassChoice"].Description = manifest.CSVClassChoiceGuidance
+		// Extend the conversational tool only. Saved drafts bind the owner
+		// manifest checksum, including practices opened before this command.
+		action := schema.Properties["rowAction"]
+		action.Enum = append(action.Enum, manifest.CSVContinueReview)
+		schema.OneOf = append(schema.OneOf, &jsonschema.Schema{
+			Required: []string{"rowAction", "expectedRevision"}, MaxProperties: new(4),
+			Properties: map[string]*jsonschema.Schema{
+				"rowAction":        {Const: new(any(manifest.CSVContinueReview))},
+				"expectedRevision": {Type: "integer", Minimum: new(1.0), Maximum: new(2147483647.0)},
+			},
+		})
 	}
 	tool := &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: c.ToolName == "source.analysis.read"}}
 	if c.ToolName == "source.analysis.read" && analysis.MeaningReviewEnabled() {

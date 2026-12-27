@@ -132,6 +132,24 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 		result.Meta[batchNextMeta] = step
 		return result
 	}
+	if cmd != nil && start.CSV.ReviewMeanings() && (errors.Is(err, analysis.ErrConflict) || errors.Is(err, analysis.ErrKeyReuse)) {
+		result := batchReadFailure(id, err)
+		next := s.engine(ctx).BatchPageNext(tableReadArgs(id), false)
+		switch {
+		case errors.Is(err, analysis.ErrCSVReviewStructure):
+			next["userMessage"] = "La struttura del piano è diversa da quella salvata. Rileggo la bozza e uso il comando offerto senza riscrivere il piano."
+		case errors.Is(err, analysis.ErrCSVReviewKey):
+			next["userMessage"] = "La chiave indicata è diversa da quella salvata. Rileggo la bozza e uso il comando offerto senza riscrivere il piano."
+		case errors.Is(err, analysis.ErrKeyReuse):
+			next["userMessage"] = "Il comando è già stato usato per una scelta diversa. Rileggo la bozza e seguo le opzioni aggiornate."
+		case errors.Is(err, analysis.ErrCSVProposalUnchanged):
+			next["userMessage"] = "La bozza è invariata. Rileggo le alternative e attendo la tua scelta prima di riaprire la scheda."
+		default:
+			next["userMessage"] = "La revisione della bozza o le scelte disponibili sono cambiate. Rileggo la bozza e seguo le nuove opzioni."
+		}
+		result.Meta[batchNextMeta] = next
+		return result
+	}
 	if errors.Is(err, analysis.ErrCSVProposalUnchanged) {
 		result := batchReadFailure(id, err)
 		result.Meta[batchNextMeta] = nextstep.ManualBlock(analysis.SafeError(err),

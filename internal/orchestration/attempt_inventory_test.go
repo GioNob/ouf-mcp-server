@@ -655,7 +655,7 @@ var reviewedConsumers = map[string]string{
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
 	"analysis.proposalVersion": `CSVRevision TableDraft`,
 	// The optional open data card no longer schedules a model verification retry.
-	"analysis.Coordinator.CSVStep": `Action*8 BatchStart BuildCSV CSVKeyPropertyError*10 CSVRevision*7 CSVSnapshot*2 Code DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*10 Observation*5 OwnerObservation*5 Result*4 SaveCSV*9 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.Coordinator.CSVStep": `Action*8 BatchStart BuildCSV CSVKeyPropertyError*10 CSVRevision*8 CSVSnapshot*2 Code DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*10 Observation*5 OwnerObservation*5 Result*4 SaveCSV*9 SavedDue*2 VerifyTableMandate checkCSV checkDeadline*3 csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	// The question of the owner about the keys is saved on a refused revision. It adds no dispatch or clock.
 	"analysis.CSVRevision.keyReturned": `CSVRevision Observed*2`,
 	"analysis.CSVRevision.KeyAnswer":   `CSVRevision`,
@@ -805,6 +805,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVTerms.assess":             `AssessTableTarget TableDraft`,
 	"analysis.CSVTerms.renewProof":         `TableDraft`,
 	"analysis.CSVTerms.pinned":             `TableDraft*2`,
+	"analysis.TableDraft.reviewCommand":    `CSVRevision TableDraft`,
 	"analysis.TableDraft.citedPlan":        `CSVRevision TableDraft`,
 	"analysis.TableDraft.resumePlan":       `CSVRevision TableDraft*2`,
 	"analysis.Coordinator.resumeCSV":       `CSVRevision*5 SaveCSV TableDraft VerifyTableMandate`,
@@ -871,8 +872,8 @@ var reviewedConsumers = map[string]string{
 	"kernel.workflowServer.loadConfirmedTableOnboarding": `batchReadFailure*3 batchStartForRead`,
 	"kernel.workflowServer.csvPage":                      `BatchStart CSVRevision`,
 	"kernel.workflowServer.csvPageUntil":                 `BatchStart CSVNext CSVRevision Due batchReadFailure tableMCPError*3`,
-	// An unchanged conflict gets a safe manual block, with no local retry.
-	"kernel.workflowServer.csvStation": `BatchStart CSVKeyPropertyError CSVRevision CSVStep SafeError batchReadFailure*2 tableMCPError`,
+	// Meaning review conflicts offer a fresh draft read, never a local retry.
+	"kernel.workflowServer.csvStation": `BatchStart CSVKeyPropertyError CSVRevision CSVStep SafeError batchReadFailure*3 tableMCPError`,
 	"kernel.workflowServer.csvResume":  `Action DecideAttempt DecisionFromError Observation Observed VerifyTableMandate batchStartForRead`,
 
 	// Separate discovery adoption protocol | TestSemanticAdoptionReceiptsReplayLossAndOwnerError

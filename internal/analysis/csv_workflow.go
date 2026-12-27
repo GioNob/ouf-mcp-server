@@ -765,6 +765,60 @@ func proposalVersion(d TableDraft, prev *CSVRevision) csvProposalVersion {
 	return v
 }
 
+var ErrCSVReviewKey = errors.New("CSV review key differs")
+var ErrCSVReviewChanged = errors.New("CSV review no longer offered")
+var ErrCSVReviewStructure = errors.New("CSV review plan differs")
+
+// Resolve before any key search or mutation. Only a pending, versioned
+// field correction with no new options may consume this decision.
+func (d TableDraft) reviewCommand(cmd CSVCommand, items []TableReviewItem, prev *CSVRevision) (CSVCommand, bool, error) {
+	closed := cmd.Action == manifest.CSVContinueReview
+	r := cmd.Reading
+	legacy := cmd.Action == "PROPOSE" && r.Grain != csvCitedGrain && r.Answer != csvReviewAnswer && len(r.Key) > 0
+	if !closed && !legacy {
+		return cmd, false, nil
+	}
+	if closed && Digest(r) != Digest(CSVReading{}) {
+		return cmd, false, ErrInvalid
+	}
+	// The durable receipt identifies the decision even after its offer has
+	// disappeared. Keep the ordered key for legacy requests, never their prose.
+	receipt := cmd
+	receipt.Action = manifest.CSVContinueReview
+	receipt.Reading.Grain, receipt.Reading.Reason, receipt.Reading.Answer = "", "", ""
+	hash := receipt.intentHash(d.Start.CSV.Pin, true)
+	if j := d.Terms; j != nil && j.Command.CommandKey == cmd.CommandKey && j.Intent == hash ||
+		prev != nil && prev.CommandKey == cmd.CommandKey && prev.Intent == hash {
+		cmd.Action, cmd.received = "PROPOSE", hash
+		return cmd, true, nil
+	}
+	if prev != nil && prev.State == "CHANGES_REQUESTED" && d.Terms == nil {
+		correction := d.WithCSVReviewCorrection(items, *prev)
+		if p := correction.CSVPlan; p != nil && len(correction.CSVReviewColumns) > 0 && correction.ReviewScope != nil && !correction.ReviewScope.grain {
+			if cmd.ExpectedRevision != d.Revision {
+				return cmd, false, errors.Join(ErrConflict, ErrCSVReviewChanged)
+			}
+			if legacy {
+				if !slices.Equal(p.Key, r.Key) {
+					return cmd, false, errors.Join(ErrConflict, ErrCSVReviewKey)
+				}
+				saved := *p
+				saved.Grain, saved.Reason, saved.Answer = "", "", ""
+				// Older clients may send just the key, or the full saved shape.
+				if Digest(receipt.Reading) != Digest(CSVReading{Key: p.Key}) && Digest(receipt.Reading) != Digest(saved) {
+					return cmd, false, errors.Join(ErrConflict, ErrCSVReviewStructure)
+				}
+			}
+			cmd.Action, cmd.Reading, cmd.received = "PROPOSE", *p, hash
+			return cmd, true, nil
+		}
+	}
+	if closed {
+		return cmd, false, errors.Join(ErrConflict, ErrCSVReviewChanged)
+	}
+	return cmd, false, nil
+}
+
 var ErrCSVProposalUnchanged = errors.New("CSV proposal checkpoint unchanged")
 
 func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s BatchStart, cmd *CSVCommand) (result CSVRevision, stepErr error) {
@@ -832,6 +886,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	}
 	var intent string
 	var arrived CSVCommand
+	var continued bool
 	if cmd != nil {
 		if p := d.RowClass.Pipeline; cmd.received == "" && p != nil && p.Plan != nil && p.Plan.Revision == d.Revision && p.Plan.Command.CommandKey == cmd.CommandKey {
 			// The same command twice: its key is still being searched.
@@ -844,6 +899,13 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			return zero, ErrConflict
 		}
 		arrived = *cmd
+		if liveCSV(s.CSV) && s.CSV.ReviewMeanings() && cmd.received == "" {
+			resolved, ok, e := d.reviewCommand(*cmd, items, prev)
+			if e != nil {
+				return zero, e
+			}
+			cmd, continued = &resolved, ok
+		}
 		if cmd.Action != "PROPOSE" && !(cmd.Action == manifest.CSVProposeLocal && s.CSV.allowsLocal()) || cmd.AnalysisID != s.ID || !CanonicalUUID(cmd.CommandKey) {
 			return zero, ErrInvalid
 		}
@@ -1001,7 +1063,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				if e != nil {
 					return zero, e
 				}
-				if len(plan.emptyCorrections(items, prev)) > 0 && Digest(arrived.Reading) != Digest(emptyContinuation()) {
+				if len(plan.emptyCorrections(items, prev)) > 0 && !continued && Digest(arrived.Reading) != Digest(emptyContinuation()) {
 					return zero, ErrConflict
 				}
 				items, resolved.Reading = plan.items, plan.reading
@@ -1355,6 +1417,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	rev.Serial++
 	rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
 	rev.VocabularyIncident = time.Time{}
+	var verifiedCard *CSVRevision
 	stage := rev.State
 	if stage == "VERIFYING" && s.CSV.Pin.AccessPolicyRef == csvAccessPolicy {
 		// THS may have advanced while chat was closed. Read the owner's
@@ -1432,6 +1495,10 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 			if rev.State == "VERIFYING" || rev.OwnerVersion != version {
 				return zero, ErrConflict
 			}
+			if rev.State == "PASS" && prev.State == "VERIFYING" && rev.MeaningOffers != nil && !rev.humanRevision() && rev.Revision == prev.Revision {
+				verified := rev
+				verifiedCard = &verified
+			}
 			err = rev.reviewProgress(p, result.Body, true)
 		}
 		if err != nil {
@@ -1469,6 +1536,15 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 					return inProgress(result)
 				}
 			}
+		}
+		// The owner may have opened the card since the previous read.
+		// Persist the verified receipt first, after checking the pin, so
+		// both ordinary transitions survive a restart between the writes.
+		if verifiedCard != nil && (rev.State == "IN_REVIEW" || rev.State == "CHANGES_REQUESTED") {
+			if err = save(*verifiedCard); err != nil {
+				return zero, err
+			}
+			rev.Serial++
 		}
 		if rev.State == "VERIFYING" || rev.humanRevision() && rev.State == "PASS" {
 			return inProgress(result)

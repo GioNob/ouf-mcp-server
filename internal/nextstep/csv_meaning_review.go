@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
 const rowExclusion = " Nella pagina protetta, prima di approvare, puoi escludere le righe che non sono dati, per esempio un totale."
@@ -17,10 +18,11 @@ func (e Engine) meaningPlan(d analysis.TableDraft, args Object) Object {
 	const code = "CSV_PLAN_REQUIRED"
 	msg := "Preparo la scheda con le alternative per ogni colonna." + rowExclusion
 	if d.CSVPlan != nil {
-		args["csvPlan"] = d.PlanOffer(*d.CSVPlan)
 		if d.CSVState == "CHANGES_REQUESTED" && len(d.CSVReviewColumns) > 0 {
+			args["rowAction"] = manifest.CSVContinueReview
 			return e.emptyReview(d, args)
 		}
+		args["csvPlan"] = d.PlanOffer(*d.CSVPlan)
 		if e.Valid != nil && e.Valid("source.analysis.decide", args) {
 			return draftDecision(code, "Controllo se ci sono nuove proposte per le colonne indicate."+rowExclusion, []Object{alternative("source.analysis.decide", args, code, "Riprendi la proposta aggiornata.")})
 		}

@@ -54,13 +54,17 @@ func cardOwnerWith(t *testing.T, vocabulary bool, prepare func(*cardOwner), comp
 		r = linkedRunWithKey(t, w, true, "codice", compound...)
 		r.cmd.Reading.Nodes, r.cmd.Reading.Fields = nil, nil
 	}
+	return startCard(t, r, vocabulary, prepare, compound...)
+}
+
+func startCard(t *testing.T, r *linkedRun, vocabulary bool, prepare func(*cardOwner), compound ...string) *cardOwner {
 	o := &cardOwner{linkedRun: r, vocabulary: vocabulary}
 	d := &r.store.draft
 	d.Start.CSV.MeaningReview = true
 	p := newPipeline(*d, time.Now())
 	p.Stage = 8
 	d.RowClass.Pipeline = p
-	for n := 1; n <= 3; n++ {
+	for n := 1; n < len(r.store.items); n++ {
 		item := &r.store.items[n]
 		src := item.Search.Sources[0]
 		s := &csvColumnSearch{Stage: 8, Reached: 5, Intent: item.Name}
@@ -457,7 +461,12 @@ func (o *cardOwner) serve() string {
 func (o *cardOwner) deliver(t *testing.T, reading CSVReading) {
 	t.Helper()
 	d := o.store.draft
-	step, err := o.step(&CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: reading})
+	o.deliverCommand(t, &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: reading})
+}
+
+func (o *cardOwner) deliverCommand(t *testing.T, cmd *CSVCommand) {
+	t.Helper()
+	step, err := o.step(cmd)
 	for range 60 {
 		if err != nil || o.proposals == 2 {
 			break
@@ -472,8 +481,149 @@ func (o *cardOwner) deliver(t *testing.T, reading CSVReading) {
 	}
 }
 
-// A new catalog arrives while one column is being corrected. The columns
-// that nobody reopened get fresh offers, not the ones of the old catalog.
+// Same comparison as RowCsvMeanings.withoutReceipts in Onboarding.
+func carriedMeaning(option meaningOption) string {
+	var evidence []json.RawMessage
+	for _, e := range option.Evidence {
+		id, _ := previewObject(e)["id"].(string)
+		if !strings.HasPrefix(id, "assessment-") {
+			evidence = append(evidence, e)
+		}
+	}
+	raw, _ := json.Marshal(csvObject{"leaf": option.Leaf, "nodes": option.Nodes, "evidence": evidence})
+	return Digest(previewObject(raw))
+}
+
+// Interleave two requests after both saw the same draft, before the
+// first writer can commit. The losing write must not send anything.
+type competingReview struct {
+	*liveStore
+	win func()
+}
+
+func (s competingReview) SaveCSVTerms(ctx context.Context, scope Scope, sum string, d TableDraft, j CSVTerms) error {
+	s.win()
+	return s.liveStore.SaveCSVTerms(ctx, scope, sum, d, j)
+}
+
+type stopAfterPass struct{ *liveStore }
+
+func (s stopAfterPass) SaveCSV(ctx context.Context, scope Scope, sum string, d TableDraft, prev *CSVRevision, next CSVRevision) error {
+	if next.State == "IN_REVIEW" {
+		return errLiveCrash
+	}
+	return s.liveStore.SaveCSV(ctx, scope, sum, d, prev, next)
+}
+
+func TestTariffaContinuation(t *testing.T) {
+	for _, mode := range []string{"closed", "rewritten", "answer"} {
+		t.Run(mode, func(t *testing.T) {
+			w := linkedWorld{root: "urn:geo:CarPark", key: "urn:geo:key"}
+			for _, name := range []string{"nome", "comune", "indirizzo", "stalli", "tariffa", "data_apertura"} {
+				term := "urn:geo:" + name
+				w.columns = append(w.columns, linkedColumn{name, addressLink, addressClass, []string{term}, []string{term}})
+			}
+			r := linkedRunWithKey(t, w, true, "sigla_parcheggio")
+			r.cmd.Reading.Nodes, r.cmd.Reading.Fields = nil, nil
+			o := startCard(t, r, false, nil)
+			o.catalog = func(csvObject) []csvCatalogTerm { return []csvCatalogTerm{} }
+			o.publish()
+			o.recheck(previewObject(o.origin.Basis), nil)
+			o.attest(t, "CHANGES_REQUESTED")
+			o.page["meaningReview"] = CSVMeaningProgress{7, 6, false}
+			o.page["reviewFeedback"] = []csvObject{{"section": "FIELD", "target": "tariffa", "comment": "Cerca il prezzo o il tipo di tariffa."}}
+			rev, err := o.step(nil)
+			if err != nil || rev.State != "CHANGES_REQUESTED" {
+				t.Fatal(err, rev.State)
+			}
+			d := &o.store.draft
+			d.CSVState = rev.State
+			o.serve()
+			o.search(t)
+			d.Revision = 67
+			o.store.restart(t)
+			view := d.WithCSVReviewCorrection(o.store.items, *o.store.rev)
+			if len(view.CSVReviewColumns) != 1 || view.CSVReviewColumns[0].Name != "tariffa" || o.proposals != 1 {
+				t.Fatal(view.CSVReviewColumns, o.proposals)
+			}
+			if err := o.propose(CSVReading{Key: []string{"nome"}, Grain: "Parcheggio", Reason: "Altra chiave"}); !errors.Is(err, ErrCSVReviewKey) {
+				t.Fatal(err)
+			}
+			if _, err := o.step(&CSVCommand{Action: "CONTINUE_REVIEW", AnalysisID: d.AnalysisID, ExpectedRevision: 66, CommandKey: uuid.NewString()}); !errors.Is(err, ErrCSVReviewChanged) {
+				t.Fatal(err)
+			}
+			var plan CSVReading
+			if mode != "closed" {
+				plan = CSVReading{Grain: "Una riga rappresenta un parcheggio pubblico", Key: rev.Reading.Key, Reason: "La sigla è il codice che l'ente assegna a ciascun parcheggio, come confermato dalla persona"}
+				if mode == "answer" {
+					plan.Answer = "Sì, è il codice che assegniamo a ciascun parcheggio"
+				}
+			}
+			cmd := &CSVCommand{Action: "PROPOSE", AnalysisID: d.AnalysisID, ExpectedRevision: d.Revision, CommandKey: uuid.NewString(), Reading: plan}
+			if mode == "closed" {
+				cmd.Action = "CONTINUE_REVIEW"
+				other := o.c
+				other.Store = competingReview{o.store, func() {
+					if _, e := o.step(cmd); e != nil {
+						t.Fatal(e)
+					}
+				}}
+				if _, e := other.CSVStep(o.ctx, o.i, d.Start, cmd); !errors.Is(e, ErrConflict) || o.proposals != 1 {
+					t.Fatal("race", e, o.proposals)
+				}
+				o.store.restart(t)
+			}
+			o.deliverCommand(t, cmd)
+			carried := 0
+			for n, col := range o.store.rev.MeaningOffers.Columns {
+				if n == 5 {
+					if len(col.Options) != 0 {
+						t.Fatal("tariffa")
+					}
+					continue
+				}
+				old := o.origin.MeaningOffers.Columns[n].Options[0]
+				if len(col.Options) != 1 || col.Use != o.origin.MeaningOffers.Columns[n].Use || carriedMeaning(col.Options[0]) != carriedMeaning(old) {
+					t.Fatal("lost choice", n)
+				}
+				carried++
+			}
+			o.store.restart(t)
+			if _, err := o.step(cmd); err != nil || o.proposals != 2 {
+				t.Fatal("replay", err, o.proposals)
+			}
+			if mode == "rewritten" {
+				cmd.Reading.Grain, cmd.Reading.Reason = "Un parcheggio per riga", "Sigla assegnata dal Comune"
+				if _, e := o.step(cmd); e != nil || o.proposals != 2 {
+					t.Fatal("rephrased replay", e)
+				}
+			}
+			saved := o.store.rev
+			o.page["revision"], o.page["basisHash"], o.page["version"] = int(saved.Revision), saved.BasisHash, int(saved.OwnerVersion)
+			o.page["meaningRefresh"] = csvObject{"basis": previewObject(saved.Basis)}
+			o.attest(t, "IN_REVIEW")
+			delete(o.page, "meaningRefresh")
+			delete(o.page, "reviewFeedback")
+			o.page["meaningReview"] = CSVMeaningProgress{7, carried, false}
+			o.page["humanReviewPending"], o.page["challengeStatus"] = true, "CREATED"
+			o.page["expiresAt"], o.page["reviewUrl"] = time.Now().Add(time.Hour), "https://ths.example.test/review"
+			if mode == "closed" {
+				interrupted := o.c
+				interrupted.Store = stopAfterPass{o.store}
+				o.store.rev.Due = time.Time{}
+				if _, e := interrupted.CSVStep(o.ctx, o.i, d.Start, nil); !errors.Is(e, errLiveCrash) || o.store.rev.State != "PASS" {
+					t.Fatal("interrupted", e, o.store.rev.State)
+				}
+				o.store.restart(t)
+			}
+			card, e := o.next()
+			if e != nil || card.State != "IN_REVIEW" || card.ReviewURL == "" || card.MeaningReview.Confirmed != 6 || card.MeaningReview.Settled {
+				t.Fatal("new card", e, card.State, card.MeaningReview)
+			}
+		})
+	}
+}
+
 func TestMeaningCorrectionNewCatalog(t *testing.T) {
 	for _, vocabulary := range []bool{true, false} {
 		t.Run(map[bool]string{true: "vocabulary", false: "literal"}[vocabulary], func(t *testing.T) {
