@@ -306,7 +306,6 @@ func projectTableDraft(d analysis.TableDraft) any {
 		d.CatalogHash, d.MappingHash, d.ProfileRef = "", "", nil
 	}
 	d.Items = slices.Clone(d.Items)
-	d.Start.CSV.ProjectKeyCounts(d.Items)
 	for n, item := range d.Items {
 		d.Items[n] = projectTableItem(d, item)
 	}
@@ -356,7 +355,23 @@ func compactTableItem(item *analysis.TableItem, short bool) {
 	}
 }
 
+// The key summary in next already repeats the counts of a complete table. They
+// must not split in two a page that would otherwise hold every column.
 func (s *workflowServer) packTablePage(d analysis.TableDraft, limit int, cursor func(int) string, fits func(analysis.TableDraft) bool) (analysis.TableDraft, error) {
+	bare := d
+	d.Items = slices.Clone(d.Items)
+	d.Start.CSV.ProjectKeyCounts(d.Items)
+	page, err := s.packTableItems(d, limit, cursor, fits)
+	if d.Start.CSV == nil || err == nil && page.NextCursor == "" {
+		return page, err
+	}
+	if short, shortErr := s.packTableItems(bare, limit, cursor, fits); shortErr == nil && (err != nil || short.NextCursor == "") {
+		return short, nil
+	}
+	return page, err
+}
+
+func (s *workflowServer) packTableItems(d analysis.TableDraft, limit int, cursor func(int) string, fits func(analysis.TableDraft) bool) (analysis.TableDraft, error) {
 	rows := d.Start.CSV.CSVReadings(d.Items)
 	d.Items = []analysis.TableItem{}
 	setCursor := func(last int) {

@@ -69,7 +69,20 @@ func TestKeyCountsBeforePlan(t *testing.T) {
 			t.Error(want, msg)
 		}
 	}
-	raw, _ := json.Marshal(projectTableDraft(d))
+	d.Counts.Total = 3
+	pack := func(fits func(analysis.TableDraft) bool) analysis.TableDraft {
+		page, err := s.packTablePage(d, 3, func(int) string { return "next" }, fits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	// The counts give way when they alone would split the table.
+	bare := pack(func(p analysis.TableDraft) bool { return p.Items[0].KeyCounts == nil || len(p.Items) < 3 })
+	if bare.NextCursor != "" || len(bare.Items) != 3 || bare.Items[0].KeyCounts != nil {
+		t.Error(bare)
+	}
+	raw, _ := json.Marshal(projectTableDraft(pack(func(analysis.TableDraft) bool { return true })))
 	if !strings.Contains(string(raw), `"distinctCount":8`) || !strings.Contains(string(raw), `"rowCount":9`) {
 		t.Error(string(raw))
 	}
