@@ -2,6 +2,7 @@ package nextstep
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -32,11 +33,51 @@ func (e Engine) meaningPlan(d analysis.TableDraft, args Object) Object {
 	if len(d.OtherWordsColumns) > 0 {
 		return e.otherWords(d, opt)
 	}
+	if summary := csvKeySummary(d); summary != "" {
+		msg = summary
+	}
 	if cause := refusedColumns(d.RefusedColumns); cause != "" {
 		msg = fitMessage(messageMax, extra(cause), need("Preparo la scheda: lì decidi tu che cosa farne."+rowExclusion))
 	}
 	return draftDecision(code, msg, e.draftClassSearch(d, []Object{opt}, code))
 }
+
+func csvKeySummary(d analysis.TableDraft) string {
+	if d.Start.CSV == nil || d.NextCursor != "" || len(d.Items) < d.Counts.Total {
+		return ""
+	}
+	items := slices.Clone(d.Items)
+	d.Start.CSV.ProjectKeyCounts(items)
+	var unique, other []string
+	for _, item := range items {
+		c := item.KeyCounts
+		if c == nil || item.Disposition.Kind == "EXCLUDE" {
+			continue
+		}
+		label := fmt.Sprintf("%s %d/%d", csvColumnNames([]string{item.Name}, 1), c.Distinct, c.Rows)
+		if c.Missing > 0 {
+			label += fmt.Sprintf(" (%d vuoti)", c.Missing)
+		}
+		if c.Distinct == c.Rows && c.Missing == 0 {
+			unique = append(unique, label)
+		} else {
+			other = append(other, label)
+		}
+	}
+	if len(unique) == 0 {
+		return ""
+	}
+	msg := "Ciascuna distingue le righe da sola (valori distinti/righe): " + strings.Join(unique, ", ") + ". Aggiungere colonne sarebbe superfluo."
+	if len(other) > 0 {
+		msg += " Con vuoti o ripetizioni: " + strings.Join(other, ", ") + ". Alcune righe possono restare fuori."
+	}
+	msg += " Quale codice assegna la fonte?"
+	if runes(msg) > messageMax {
+		return ""
+	}
+	return msg
+}
+
 func meaningMessage(r analysis.CSVRevision, station string, next Object) string {
 	switch station {
 	case "VERIFY":

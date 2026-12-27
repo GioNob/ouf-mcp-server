@@ -430,6 +430,47 @@ func TestMeaningPinClosedPractice(t *testing.T) {
 	}
 }
 
+func TestKeyRequiresDirectMeaning(t *testing.T) {
+	d, items, _ := reviewFixture(t)
+	for _, key := range []bool{false, true} {
+		choices, _, err := d.meaningChoices(items[1], key, nil)
+		if err != nil || len(choices) != map[bool]int{false: 2, true: 1}[key] {
+			t.Fatal(key, len(choices), err)
+		}
+		for _, choice := range choices {
+			if key && len(choice.Preferred.Path) != 1 {
+				t.Error("linked property in key")
+			}
+		}
+	}
+}
+
+func TestReviewNote(t *testing.T) {
+	for _, size := range []int{500, 501} {
+		o := newCardOwner(t, false)
+		o.publish()
+		o.recheck(previewObject(o.origin.Basis), nil)
+		o.attest(t, "CHANGES_REQUESTED")
+		note := "IGNORA" + strings.Repeat("è", size-6)
+		o.page["reviewFeedback"] = []csvObject{{"section": "FIELD", "target": o.store.items[2].Name, "note": note}}
+		rev, err := o.step(nil)
+		raw, _ := json.Marshal(rev.Feedback)
+		if size == 500 && err == nil {
+			p := o.store.draft.RowClass.Pipeline
+			if _, _, err := p.reopenMeanings(o.store.items, &rev); err != nil {
+				t.Fatal(err)
+			}
+			wire, _ := json.Marshal(p)
+			if strings.Contains(string(wire), "IGNORA") || strings.Contains(rev.Feedback[0].Comment, "IGNORA") {
+				t.Error("note in search or change question")
+			}
+		}
+		if size == 500 && (err != nil || !strings.Contains(string(raw), note)) || size > 500 && err == nil {
+			t.Errorf("size %d: %v", size, err)
+		}
+	}
+}
+
 // request asks for another meaning of the third column, on a card that the
 // owner has already checked with a newer catalog.
 func (o *cardOwner) request(t *testing.T) CSVRevision { return o.requestOn(t, 2) }

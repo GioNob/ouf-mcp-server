@@ -47,6 +47,7 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 	var revision int64
 	var createdAt time.Time
 	var seeded bool
+	var tableBlock string
 	var controlDue *time.Time
 	var m analysis.BatchMandate
 	err := q.QueryRow(ctx, `select p.profile,p.manifest_checksum,p.revision,p.created_at,
@@ -55,11 +56,12 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 			else exists(select from ouf_mcp.analysis_counts where analysis_id=$1) end,
 		coalesce(m.start_ref::text,''),coalesce(m.start_binding,''),coalesce(m.mandate_ref::text,''),
 		coalesce(m.mandate_binding,''),coalesce(m.command_key::text,''),coalesce(m.generation,0),
-		coalesce(m.state,''),coalesce(m.reason_code,''),m.control_due
+		coalesce(m.state,''),coalesce(m.reason_code,''),m.control_due,
+ coalesce((select reason_code from ouf_mcp.analysis_table_draft where analysis_id=$1 and phase='BLOCKED'),'')
 		from ouf_mcp.profile_analysis p left join ouf_mcp.analysis_batch_mandate m using(analysis_id)
 		where p.analysis_id=$1 and p.service_principal_id=$2 and p.principal_id=$3 and p.tenant_id=$4 and p.profile->>'mode' in ($5,'TABLE_DISCOVERY_V1','API_SCHEMA_V1')`,
 		id, scope.Service, scope.Principal, scope.Tenant, analysis.BatchMode).Scan(&raw, &stored, &revision, &createdAt, &seeded,
-		&m.StartRef, &m.StartBinding, &m.Ref, &m.Binding, &m.CommandKey, &m.Generation, &m.State, &m.Reason, &controlDue)
+		&m.StartRef, &m.StartBinding, &m.Ref, &m.Binding, &m.CommandKey, &m.Generation, &m.State, &m.Reason, &controlDue, &tableBlock)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return analysis.BatchStart{}, analysis.ErrScope
 	}
@@ -104,7 +106,7 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 	if pin.Current != "" {
 		epoch, opened = pin.Current, pin.Epoch
 	}
-	return analysis.BatchStart{ID: id, Reopened: pin.Reopened, Opened: opened, Selection: pin.Selection, ReaderOpening: pin.ReaderOpening, ReaderContract: pin.ReaderContract, CSV: pin.CSV, Profile: pin.Profile, CreatedAt: createdAt, Epoch: epoch, Authority: pin.Authority,
+	return analysis.BatchStart{ID: id, TableBlock: tableBlock, Reopened: pin.Reopened, Opened: opened, Selection: pin.Selection, ReaderOpening: pin.ReaderOpening, ReaderContract: pin.ReaderContract, CSV: pin.CSV, Profile: pin.Profile, CreatedAt: createdAt, Epoch: epoch, Authority: pin.Authority,
 		FileContracts: pin.FileContracts, Row: pin.Row, TableDiscoveryVersion: pin.TableDiscoveryVersion, Revision: revision, Seeded: seeded, Mandate: m, CompactSummary: pin.CompactSummary || pin.UnitRef == "table:0"}, nil
 }
 

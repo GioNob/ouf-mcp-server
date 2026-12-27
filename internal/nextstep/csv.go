@@ -380,6 +380,27 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		setWaitMessage(next, need(csvRequestLimit(r.Due)))
 		return station, next
 	}
+	if station == "PROPOSE" && r.State == "CHANGES_REQUESTED" && next["action"] != "BLOCKED" && len(r.Feedback) > 0 {
+		var changes []string
+		for _, f := range r.Feedback {
+			switch f.Section {
+			case "IDENTITY":
+				changes = append(changes, "come si riconoscono le righe")
+			case "FIELD":
+				changes = append(changes, "la colonna "+csvColumnNames([]string{f.Target}, 1))
+			case "SEMANTIC":
+				changes = append(changes, "cosa rappresenta una riga")
+			}
+		}
+		if len(changes) > 0 {
+			text := "Hai chiesto di cambiare " + strings.Join(changes, ", ") + "."
+			if runes(text) > messageMax {
+				text = "Hai chiesto più modifiche. Leggo le voci della scheda."
+			}
+			setWaitMessage(next, need(text))
+			return station, next
+		}
+	}
 	if r.MeaningOffers != nil && next["action"] != "BLOCKED" {
 		if message := meaningMessage(r, station, next); message != "" {
 			setWaitMessage(next, need(message))
@@ -743,9 +764,9 @@ func (e Engine) csvLocalOption(cmd analysis.CSVCommand, plan *analysis.CSVReadin
 			args := Object{"analysisId": cmd.AnalysisID, "expectedRevision": cmd.ExpectedRevision, "rowAction": manifest.CSVProposeLocal, "commandKey": e.CSVLocalConfirmationKey(cmd)}
 			options = append(options, Object{"action": "WAIT_FOR_HUMAN", "tool": tool, "arguments": args, "reasonCode": code, "userMessage": "Solo dopo la conferma della persona, aggiungi il csvPlan precedente invariato. Il server completerà la chiave locale e verificherà la proposta."})
 		}
-		message = "Non ho trovato una proprietà verificata per questa colonna. Vuoi usarla solo per distinguere le righe del file, senza pubblicarla?"
+		message = "Per pubblicare la chiave serve una proprietà diretta della riga. Un percorso attraverso un altro oggetto non vale. Vuoi usare la colonna solo per distinguere le righe del file, senza pubblicarla?"
 		if len(plan.Key) > 1 || len(plan.Groups) > 0 {
-			message = "Vuoi usare i codici senza proprietà verificata solo per distinguere le righe del file, senza pubblicarli?"
+			message = "Per pubblicare la chiave serve una proprietà diretta della riga. Un percorso attraverso un altro oggetto non vale. Vuoi usare i codici senza proprietà verificata solo per distinguere le righe del file, senza pubblicarli?"
 		}
 	}
 	return options, message
@@ -1314,21 +1335,42 @@ func CSVResumed(next any) {
 
 // CSVReopen reads the saved file again. Its own next opens a new analysis, so
 // the owner checks every permission and no earlier choice is carried over.
-func (e Engine) CSVReopen(p analysis.Profile) Object {
+func (e Engine) CSVReopen(start analysis.BatchStart) Object {
+	p := start.Profile
 	next := e.ownerCall(analysis.ErrEpochChanged.Error(), "source.file.preview", Object{"view": "UNIT", "profileId": p.ProfileID, "unitRef": p.UnitRef}, nil)
-	next["userMessage"] = "I permessi sono cambiati mentre lavoravi. Il file è salvo: riapro l’analisi e ti richiedo le scelte."
+	next["userMessage"] = CSVStopReason(start) + "Il file è salvo: riapro l’analisi e ti richiedo le scelte."
 	return next
 }
 
-// The time given to the analysis is over, whether or not the permissions
-// changed too.
-const csvClosed = "Questa analisi è chiusa e le sue scelte non si possono più cambiare. "
+// A blocked first round can cause early retirement of a valid mandate.
+func CSVStopReason(s analysis.BatchStart) string {
+	m := s.Mandate
+	expiry := m.BoundView().ExpiresAtMs
+	switch {
+	case m.State == "REVOKED" || s.TableBlock == "MANDATE_REVOKED" || s.TableBlock == "ANALYSIS_MANDATE_REVOKED":
+		return "L’autorizzazione è stata revocata. "
+	case analysis.RightsStop(s.TableBlock) || analysis.RightsStop(m.Reason):
+		return "I permessi sono cambiati mentre lavoravi. "
+	case s.TableBlock == "MANDATE_EXPIRED" || s.TableBlock == "ANALYSIS_MANDATE_EXPIRED":
+		return "L’autorizzazione è scaduta. "
+	case s.TableBlock == orchestration.AttemptBudgetCode:
+		return "Il tempo o i tentativi disponibili sono esauriti. "
+	case s.TableBlock == "TABLE_CATALOG_CHANGED" || s.TableBlock == "CSV_READER_CONTEXT_MISMATCH":
+		return "Il contesto della verifica non corrisponde più al file o al catalogo. "
+	case s.TableBlock != "":
+		return "Un rifiuto tecnico ha fermato l’analisi. "
+	case m.State == "EXPIRED" || m.State == "ACTIVE" && expiry > 0 && time.Now().UnixMilli() >= expiry:
+		return "L’autorizzazione è scaduta. "
+	}
+	return "I permessi sono cambiati mentre lavoravi. "
+}
 
 // CSVSentRead leads to the practice when a proposal may have reached it. A
 // new analysis of the same file would only conflict with it.
-func (e Engine) CSVSentRead(id string) Object {
+func (e Engine) CSVSentRead(start analysis.BatchStart) Object {
+	id := start.ID
 	next := e.ownerCall(analysis.ErrEpochChanged.Error(), "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, nil)
-	next["userMessage"] = csvClosed + "Verifico nella pratica se la proposta è arrivata."
+	next["userMessage"] = CSVStopReason(start) + "Verifico nella pratica se la proposta è arrivata."
 	return next
 }
 
@@ -1343,8 +1385,11 @@ func (e Engine) CSVSentWait(id string, due, end time.Time) Object {
 }
 
 // CSVSentStop ends the chat's part. An empty state was not readable.
-func CSVSentStop(state string) Object {
-	msg := csvClosed
+func CSVSentStop(state string, starts ...analysis.BatchStart) Object {
+	msg := ""
+	if len(starts) > 0 {
+		msg = CSVStopReason(starts[0])
+	}
 	switch state {
 	case "":
 		msg += "Non riesco a leggere lo stato della pratica né a confermare l’invio."

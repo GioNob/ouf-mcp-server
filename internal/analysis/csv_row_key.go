@@ -47,6 +47,25 @@ func (s csvSource) rowKeyFault(groups []CSVGroup, key []string) rowKeyFault {
 	return 0
 }
 
+// CSVKeyCounts describes the entire file, never a conditional group.
+type CSVKeyCounts struct {
+	Rows     int64 `json:"rowCount"`
+	Distinct int64 `json:"distinctCount"`
+	Missing  int64 `json:"nullCount"`
+}
+
+func (b *CSVBinding) ProjectKeyCounts(items []TableItem) {
+	if b == nil {
+		return
+	}
+	src := b.snapshot()
+	for i, item := range items {
+		if c, ok := src.Observed.Columns[item.Name]; ok && src.Observed.RowCount > 0 {
+			items[i].KeyCounts = &CSVKeyCounts{src.Observed.RowCount, c.DistinctCount, c.NullCount}
+		}
+	}
+}
+
 // CSVKeyQuestion contains profile hints only. Only Onboarding counts held rows.
 type CSVKeyQuestion struct {
 	Rows, Missing, Distinct, OtherDistinct int64

@@ -250,6 +250,7 @@ type TableDisposition struct {
 }
 
 type TableItem struct {
+	KeyCounts         *CSVKeyCounts     `json:"keyCounts,omitempty"`
 	AccessLabel       string            `json:"-"`
 	RejectedMeanings  []string          `json:"-"`
 	OriginalIntent    string            `json:"-"`

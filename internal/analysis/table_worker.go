@@ -112,10 +112,12 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	var args []byte
 	var tableContext json.RawMessage
 	csv := job.Start.CSV
+	var grant BatchStartBinding
 	if csv != nil && (col.State.Stage == TableRowClasses || col.State.Stage == TableAssess) {
 		// M8 dispatch has no private bearer. Gateway rechecks the signed
 		// HUMAN scope and current mandate on the dedicated mTLS channel.
-		grant, ok := DecodeBatchStartBinding(mandate.StartBinding)
+		var ok bool
+		grant, ok = DecodeBatchStartBinding(mandate.StartBinding)
 		if !ok || grant.mandateVersion() != 1 || !slices.Contains(grant.Scope, "ouf.semantic.discovery") {
 			return tableBlocked(job, "ANALYSIS_OPERATION_NOT_ALLOWED"), nil
 		}
@@ -334,6 +336,22 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	default:
 		col.State.ReplyLooks, col.State.ReplyDigest = 0, ""
 		job.Columns[0].State = col.State
+		// Gateway also uses ARGUMENTS_INVALID for profile drift. The target
+		// and digest were built together by assessment. Check the signed
+		// file identity before treating a shape refusal as column-local.
+		if csv != nil && tool == TableAssess && len(job.Columns) == 1 && callErr == nil &&
+			obs.Status == http.StatusBadRequest && response.Problem != nil && response.Problem.Status == obs.Status &&
+			(response.Problem.Code == "ANALYSIS_ARGUMENTS_INVALID" || response.Problem.Code == "CSV_READER_PROOF_INVALID") {
+			profile, unit := job.Start.Profile.unitProfileRef(), csv.Pin.Unit
+			if profile != nil && *profile == unit && grant.UnitProfileRef != nil && *grant.UnitProfileRef == unit &&
+				grant.SchemaHash == strings.TrimPrefix(unit.SchemaHash, "sha256:") {
+				// The same rejected request shape would be used for every
+				// option. Keep prior assessments, without starting a new search.
+				state := col.State
+				state.Options = nil
+				return []TableWorkResult{RefuseCSVCandidate(csv, col.Ordinal, state, observed)}, nil
+			}
+		}
 		// The mandate channel has no HUMAN bearer for Onboarding. Fence
 		// the failed read until a delegated call can prove a successor.
 		if liveCSV(csv) && (tool == TableAssess || tool == TableRowClasses || tool == BatchTool) && callErr == nil && catalogConflict(obs) {

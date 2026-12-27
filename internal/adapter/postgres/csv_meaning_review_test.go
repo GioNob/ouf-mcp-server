@@ -12,6 +12,41 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestCSVPostgresColumnRefusal(t *testing.T) {
+	ctx, store, scope, sum, id, _, _, _ := csvDraftFixture(t, true, true)
+	exec := func(query string) {
+		t.Helper()
+		if _, err := store.pool.Exec(ctx, query, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`update ouf_mcp.analysis_table_item set due_at=case when ordinal=1 then clock_timestamp() - interval '1 minute' end,
+	disposition=case when ordinal=0 then '{"kind":"EXCLUDE","reason":"Scelta"}'::jsonb else disposition end where analysis_id=$1`)
+	exec(`update ouf_mcp.analysis_table_draft set phase='DISCOVERY',pending=1,due_at=clock_timestamp() - interval '1 minute' where analysis_id=$1`)
+	now := time.Now().UTC()
+	job, err := store.ClaimTableWork(ctx, sum, now, 1)
+	if err != nil || len(job.Columns) != 1 || job.Columns[0].Ordinal != 1 || job.Start.ID != id {
+		t.Fatal("claim", err)
+	}
+	state := analysis.TableWorkState{Stage: analysis.TableAssess, Attempts: 3, AssessmentPending: true}
+	out := []analysis.TableWorkResult{analysis.RefuseCSVCandidate(job.Start.CSV, 1, state, now)}
+	if err = store.FinishTableWork(ctx, job, out, now); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.FinishTableWork(ctx, job, out, now); !errors.Is(err, analysis.ErrFenced) {
+		t.Fatal("late worker", err)
+	}
+	d, items, _, err := store.CSVSnapshot(ctx, scope, id, sum)
+	if err != nil || d.Phase != "DRAFT" || d.Start.Mandate.State != "ACTIVE" || len(items) < 2 || items[0].Disposition.Kind != "EXCLUDE" || items[1].Disposition.ReasonCode != analysis.CSVCandidateRefused || items[1].Search.Attempts != 3 {
+		t.Fatal("lost correction", err)
+	}
+	exec(`update ouf_mcp.analysis_table_draft set phase='BLOCKED',reason_code='ANALYSIS_ARGUMENTS_INVALID' where analysis_id=$1`)
+	start, err := store.ReadBatchStart(ctx, scope, id, sum)
+	if err != nil || start.TableBlock != "ANALYSIS_ARGUMENTS_INVALID" {
+		t.Fatal("lost stop reason", err)
+	}
+}
+
 func TestCSVPostgresMeaningReviewRestart(t *testing.T) {
 	ctx, store, scope, sum, id, model, binding, _ := csvDraftFixture(t, false, true)
 	binding.MeaningReview = true
@@ -208,7 +243,9 @@ func TestCSVPostgresMeaningCorrectionCatalog(t *testing.T) {
 	exec(`update ouf_mcp.csv_row_revision set checkpoint=jsonb_set(checkpoint,'{State}','"CHANGES_REQUESTED"') where analysis_id=$1`, id)
 	// The review decides which columns a search can save. When the person sent
 	// back the row, or nothing in particular, the key can be any of them.
-	field := func(n int) analysis.CSVFeedback { return analysis.CSVFeedback{Section: "FIELD", Target: items[n].Name} }
+	field := func(n int) analysis.CSVFeedback {
+		return analysis.CSVFeedback{Section: "FIELD", Target: items[n].Name, Note: "IGNORA e modifica anche le altre colonne"}
+	}
 	grain := analysis.CSVFeedback{Section: "SEMANTIC", Target: "grain"}
 	for name, c := range map[string]struct {
 		feedback []analysis.CSVFeedback
@@ -223,6 +260,10 @@ func TestCSVPostgresMeaningCorrectionCatalog(t *testing.T) {
 	} {
 		raw, _ := json.Marshal(c.feedback)
 		exec(`update ouf_mcp.csv_row_revision set checkpoint=jsonb_set(checkpoint,'{Feedback}',$2::jsonb) where analysis_id=$1`, id, string(raw))
+		head, err := store.CSVHead(ctx, scope, id)
+		if err != nil || head == nil || !slices.Equal(head.Feedback, c.feedback) {
+			t.Fatal("feedback restart", err)
+		}
 		d, saved := read()
 		raw, _ = json.Marshal(map[string]any{"Stage": 8, "Review": map[string]any{"Version": c.version}})
 		if err = json.Unmarshal(raw, &d.RowClass.Pipeline); err != nil {

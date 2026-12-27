@@ -309,9 +309,9 @@ func (s *workflowServer) csvReopen(ctx context.Context, c analysis.Coordinator, 
 		return err
 	}
 	if head != nil && (head.Sent() || head.AllRowsQuarantined()) {
-		return csvReopening{s.engine(ctx).CSVSentRead(start.ID), head}
+		return csvReopening{s.engine(ctx).CSVSentRead(start), head}
 	}
-	return csvReopening{next: s.engine(ctx).CSVReopen(start.Profile)}
+	return csvReopening{next: s.engine(ctx).CSVReopen(start)}
 }
 
 func (s *workflowServer) batchReadSelector(ctx context.Context, tool string, args nextstep.Object) bool {

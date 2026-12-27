@@ -52,6 +52,7 @@ type CSVGroup struct {
 	Reason   string         `json:"reason"`
 }
 type CSVFeedback struct {
+	Note       string `json:"note,omitempty"`
 	SearchHint string `json:"searchHint,omitempty"`
 	Section    string `json:"section"`
 	Target     string `json:"target"`

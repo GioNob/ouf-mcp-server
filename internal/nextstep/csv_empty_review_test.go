@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 )
 
 func TestEmptyCorrectionQuestion(t *testing.T) {
@@ -34,8 +35,18 @@ func TestHeldRowGroups(t *testing.T) {
 	}
 }
 
+func TestCSVLocalKeyNeedsDirectProperty(t *testing.T) {
+	t.Setenv(manifest.RowModelSetting, "true")
+	t.Setenv(manifest.RowModelV2Setting, "true")
+	t.Setenv(manifest.CSVLocalKeySetting, "true")
+	_, msg := rowKeyEngine().csvLocalOption(analysis.CSVCommand{}, &analysis.CSVReading{Key: []string{"x"}}, "CSV_KEY_PROPERTY_REQUIRED", true)
+	if !strings.Contains(msg, "diretta") || !strings.Contains(msg, "altro oggetto") {
+		t.Error(msg)
+	}
+}
+
 func TestNoReceiptNoSuccess(t *testing.T) {
-	for _, step := range []Object{rowKeyEngine().CSVSentRead("analysis"), CSVSentStop(""), CSVSentStop(analysis.CSVUncertain)} {
+	for _, step := range []Object{rowKeyEngine().CSVSentRead(analysis.BatchStart{ID: "analysis"}), CSVSentStop(""), CSVSentStop(analysis.CSVUncertain)} {
 		if strings.Contains(step["userMessage"].(string), "stata inviata") {
 			t.Error(step["userMessage"])
 		}

@@ -194,7 +194,7 @@ func TestCSVWorkerClassAndAssessment(t *testing.T) {
 	if denied := run(col, reply); denied.BlockCode != "ANALYSIS_OPERATION_NOT_ALLOWED" || len(sent) != 0 {
 		t.Error("row-classes without human discovery scope")
 	}
-	signed, _ = json.Marshal(map[string]any{"tableDiscoveryVersion": 1, "tableMandate": true, "installation": "i", "workload": "w", "issuer": "i", "scope": []string{"ouf.semantic.discovery", "ouf.managed-source.preview"}})
+	signed, _ = json.Marshal(map[string]any{"tableDiscoveryVersion": 1, "tableMandate": true, "installation": "i", "workload": "w", "issuer": "i", "unitProfileRef": d.Start.CSV.Pin.Unit, "schemaHash": strings.TrimPrefix(d.Start.Profile.SchemaHash, "sha256:"), "scope": []string{"ouf.semantic.discovery", "ouf.managed-source.preview"}})
 	job.Start.Mandate.StartBinding = base64.RawURLEncoding.EncodeToString(signed) + "." + strings.Repeat("A", 43)
 	sent = nil
 	for _, code := range []string{"ANALYSIS_CLOCK_UNVERIFIED", "ANALYSIS_EVIDENCE_UNVERIFIED"} {
@@ -229,6 +229,22 @@ func TestCSVWorkerClassAndAssessment(t *testing.T) {
 		t.Error("oversized rowClass persisted")
 	}
 	col = TableWorkItem{Ordinal: 0, Name: items[0].Name, State: TableWorkState{Stage: TableAssess, Options: []TableWorkOption{{TermRef: pub.SemanticID, Publication: pub}}}}
+	profile := job.Start.Profile
+	job.Start.Profile.UnitRef = "other"
+	if got := run(col, csvObject{"response": attemptledger.Response(400, "ANALYSIS_ARGUMENTS_INVALID", "")}); got.BlockCode == "" {
+		t.Error("profile drift")
+	}
+	job.Start.Profile = profile
+	for _, code := range []string{"ANALYSIS_ARGUMENTS_INVALID", "CSV_READER_PROOF_INVALID", "CSV_READER_CONTEXT_MISMATCH", "UNKNOWN"} {
+		got := run(col, csvObject{"response": attemptledger.Response(400, code, "")})
+		if code == "ANALYSIS_ARGUMENTS_INVALID" || code == "CSV_READER_PROOF_INVALID" {
+			if got.BlockCode != "" || got.Disposition.Kind != "OPEN" || got.Disposition.ReasonCode != CSVCandidateRefused || got.State.AssessmentPending || !got.Due.IsZero() || len(got.State.Options) > 0 {
+				t.Errorf("%s: block=%s disposition=%s", code, got.BlockCode, got.Disposition.Kind)
+			}
+		} else if got.BlockCode == "" {
+			t.Error(code)
+		}
+	}
 	for _, tc := range attemptledger.Cases {
 		t.Run(tc.Code+tc.After, func(t *testing.T) {
 			r := attemptledger.Response(tc.Status, tc.Code, tc.After)

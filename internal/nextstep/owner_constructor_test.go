@@ -73,10 +73,10 @@ func init() {
 		return e.CSVLinkWait("urban.object.search", Object{"practiceRef": "practice"}, analysis.CSVSummary{Passing: true})
 	}})
 	registerOwnerProducer(Engine.CSVReopen, ownerProducerCase{target: "source.file.preview", run: func(e Engine) Object {
-		return e.CSVReopen(analysis.Profile{ProfileID: "profile", UnitRef: "table:0"})
+		return e.CSVReopen(analysis.BatchStart{Profile: analysis.Profile{ProfileID: "profile", UnitRef: "table:0"}})
 	}})
 	registerOwnerProducer(Engine.CSVSentRead, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
-		return e.CSVSentRead("analysis")
+		return e.CSVSentRead(analysis.BatchStart{ID: "analysis"})
 	}})
 	registerOwnerProducer(Engine.CSVSentWait, ownerProducerCase{target: "source.analysis.read", poll: true, run: func(e Engine) Object {
 		return e.CSVSentWait("analysis", e.clock().Add(time.Second), e.clock().Add(time.Hour))

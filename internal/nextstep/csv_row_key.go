@@ -10,7 +10,7 @@ import (
 
 // CSVKeyRule comes before the agent chooses a key. Counts alone lead it to join
 // columns until every row enters, which hides the wrong rows (D-202).
-const CSVKeyRule = "Se una colonna è il codice assegnato dalla fonte, la chiave è quella anche con qualche cella vuota o ripetuta: quelle righe restano fuori, le altre entrano. Unisci altre colonne solo se lo stesso codice indica cose diverse, mai per far entrare tutte le righe."
+const CSVKeyRule = "Usa il codice assegnato dalla fonte anche con vuoti o ripetizioni. Unisci solo se indica cose diverse, mai per far entrare più righe. Se una basta da sola, la combinazione è superflua. Serve una proprietà diretta per pubblicarla."
 
 // Ask about the profile before proposing a key. Saved diagnostics from
 // earlier revisions still support the original correction path.

@@ -50,13 +50,21 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 		if d.Reason == analysis.TableBatchDisabled {
 			return nextstep.BatchBlock(d.Reason)
 		}
-		if d.Reason == "MANDATE_REVOKED" || d.Reason == "MANDATE_EXPIRED" {
-			return nextstep.ManualBlock(d.Reason, "Verifica l’autorizzazione della revisione.", "HUMAN_THS")
-		}
 		if d.Start.CSV != nil && d.CSVState == "" && d.Start.Opened != "" && analysis.RightsMoved(d.Reason) {
 			// The mandate belongs to the previous permissions and nothing was
 			// sent: the saved file opens again under the ones of now.
-			return engine.CSVReopen(d.Start.Profile)
+			return engine.CSVReopen(d.Start)
+		}
+		if d.Start.CSV != nil && d.Phase == "BLOCKED" {
+			next := engine.BatchStatusNext(d.AnalysisID, d.Reason, d.Created)
+			if next["action"] == "BLOCKED" {
+				d.Start.TableBlock = d.Reason
+				next["userMessage"] = nextstep.CSVStopReason(d.Start) + "Verifica la pratica nella THS."
+			}
+			return next
+		}
+		if d.Reason == "MANDATE_REVOKED" || d.Reason == "MANDATE_EXPIRED" {
+			return nextstep.ManualBlock(d.Reason, "Verifica l’autorizzazione della revisione.", "HUMAN_THS")
 		}
 		return engine.BatchStatusNext(d.AnalysisID, d.Reason, d.Created)
 	}
@@ -64,6 +72,9 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 		code := m.Reason
 		if code == "" {
 			code = "MANDATE_EXPIRED"
+		}
+		if d.Start.CSV != nil {
+			return nextstep.ManualBlock(code, nextstep.CSVStopReason(d.Start)+"Verifica la pratica nella THS.", "HUMAN_THS")
 		}
 		return nextstep.ManualBlock(code, "Verifica l’autorizzazione della revisione.", "HUMAN_THS")
 	}
@@ -227,7 +238,12 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 // leaf restricted and the draft carries no verified THS opening.
 func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.TableItem {
 	if d.Start.CSV.ReviewMeanings() {
+		refused := item.Disposition.ReasonCode == analysis.CSVCandidateRefused
 		item.Disposition = analysis.TableDisposition{Kind: "OPEN"}
+		if refused {
+			item.Disposition.ReasonCode = analysis.CSVCandidateRefused
+			item.Disposition.Reason = "Il servizio ha rifiutato la verifica della colonna. Puoi cambiare ricerca o lasciarla fuori dalla scheda."
+		}
 		item.EvidenceRefs = []string{}
 		item.Examples = []json.RawMessage{}
 		item.Reading = d.Start.CSV.CSVMissedReading(item.Ordinal)
@@ -290,6 +306,7 @@ func projectTableDraft(d analysis.TableDraft) any {
 		d.CatalogHash, d.MappingHash, d.ProfileRef = "", "", nil
 	}
 	d.Items = slices.Clone(d.Items)
+	d.Start.CSV.ProjectKeyCounts(d.Items)
 	for n, item := range d.Items {
 		d.Items[n] = projectTableItem(d, item)
 	}

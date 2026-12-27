@@ -56,6 +56,9 @@ func TestCSVReopensAfterPermissionChange(t *testing.T) {
 			for _, view := range []string{"ROW_MODEL", "TABLE_DRAFT"} {
 				next, res := call("source.analysis.read", nextstep.Object{"analysisId": table.id, "view": view})
 				args, _ := next["arguments"].(nextstep.Object)
+				if !strings.Contains(fmt.Sprint(next["userMessage"]), "scadut") {
+					t.Error(next["userMessage"])
+				}
 				msg, _ := next["userMessage"].(string)
 				if !res.IsError || next["action"] != "CALL_TOOL" || next["tool"] != "source.file.preview" || args["profileId"] != p.ProfileID || args["unitRef"] != p.UnitRef || !strings.Contains(msg, "Il file è salvo") {
 					raw, _ := json.Marshal(next)

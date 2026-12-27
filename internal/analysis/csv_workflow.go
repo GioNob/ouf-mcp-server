@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -1969,6 +1970,10 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	}
 	groups, _ := basis.Plan["groups"].([]any)
 	for n, f := range reply.ReviewFeedback {
+		if utf8.RuneCountInString(f.Note) > 500 {
+			return ErrProfile
+		}
+		reply.ReviewFeedback[n].Note = strings.TrimSpace(f.Note)
 		var question string
 		switch f.Section {
 		case "FIELD":

@@ -46,6 +46,7 @@ func BatchPreviewUsageKey(scope Scope, p Profile) string {
 }
 
 type BatchStart struct {
+	TableBlock            string        `json:"-"`
 	Selection             *CSVSelection `json:"-"`
 	ReaderOpening         bool          `json:"-"`
 	ReaderContract        string        `json:"-"`
