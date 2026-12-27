@@ -70,6 +70,7 @@ func TestKeyCountsBeforePlan(t *testing.T) {
 		}
 	}
 	d.Counts.Total = 3
+	d.Items[1].Ordinal, d.Items[2].Ordinal = 1, 2
 	pack := func(fits func(analysis.TableDraft) bool) analysis.TableDraft {
 		page, err := s.packTablePage(d, 3, func(int) string { return "next" }, fits)
 		if err != nil {
