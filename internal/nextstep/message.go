@@ -326,6 +326,8 @@ func Guide(next Object) {
 	case "BLOCKED":
 		turn = "rispondi qui a questa domanda sulla pratica"
 		switch next["reasonCode"] {
+		case BackgroundWait:
+			turn = "ouf continua da solo in sottofondo. Non devi rifare nulla. Puoi scrivere «come va?» quando vuoi."
 		case CSVOtherWords:
 			turn = "aspetta, ti scrivo io qui"
 		case "CSV_PLAN_REQUIRED":

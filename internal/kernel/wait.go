@@ -84,6 +84,7 @@ type waitService struct {
 	charge                     func(context.Context, orchestration.Identity) error
 	claimRead                  func(context.Context, orchestration.Identity, string, time.Duration, time.Time) (time.Duration, error)
 	signer                     *nextstep.Signer
+	idle                       time.Duration
 	interval, duration         time.Duration
 	principalLimit             int
 	totalLimit                 int
@@ -163,13 +164,14 @@ func configuredWait(installationKey []byte) (*waitService, error) {
 	rps, e5 := setting("OUF_WAIT_OWNER_READS_PER_SECOND", 20, 1, 20)
 	maximum, e6 := setting("OUF_WAIT_MAX_SECONDS", nextstep.DefaultWaitMaxSeconds, 1, nextstep.DefaultWaitMaxSeconds)
 	calls, e7 := setting("OUF_ADMISSION_CALLS_PER_MINUTE", orchestration.DefaultAdmissionCallsPerMinute, 1, 2147483647)
-	if err := errors.Join(e1, e2, e3, e4, e5, e6, e7); err != nil {
+	idle, e8 := setting("OUF_WAIT_NO_PROGRESS_SECONDS", 600, 1, 86400)
+	if err := errors.Join(e1, e2, e3, e4, e5, e6, e7, e8); err != nil {
 		return nil, err
 	}
 	if duration <= interval {
 		return nil, errors.New("OUF wait duration must exceed the read interval")
 	}
-	w := &waitService{maxSeconds: maximum, callsPerMinute: calls, interval: time.Duration(interval) * time.Second, duration: time.Duration(duration) * time.Second,
+	w := &waitService{idle: time.Duration(idle) * time.Second, maxSeconds: maximum, callsPerMinute: calls, interval: time.Duration(interval) * time.Second, duration: time.Duration(duration) * time.Second,
 		principalLimit: principal, totalLimit: total, active: map[string]int{},
 		reads: readGate{gap: (time.Second + time.Duration(rps) - 1) / time.Duration(rps)}}
 	if key, set := os.LookupEnv("OUF_WAIT_KEY_BASE64"); set {
@@ -279,6 +281,7 @@ type waitWindow struct {
 	until       time.Time
 	expiry      time.Time
 	scope       string
+	observed    nextstep.Object
 	last        nextstep.Object
 	interrupted bool
 }
@@ -303,6 +306,7 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		return errorResult("WAIT_REFERENCE_INVALID", false)
 	}
 	for {
+		window.observed = nil
 		result := s.waitObservation(ctx, req, token, ref, &window)
 		body, _ := result.StructuredContent.(nextstep.Object)
 		next, _ := body["next"].(nextstep.Object)
@@ -315,7 +319,16 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		args = maps.Clone(args)
 		next["arguments"] = args
 		body["next"] = next
-		s.waits.signer.BindPollMessage(binding, next)
+		s.waits.signer.ContinuePoll(binding, next, ref, window.observed)
+		updated, _ := args["waitRef"].(string)
+		follow, openErr := s.waits.signer.Open(updated, binding)
+		if openErr == nil && follow.Since != 0 && s.waits.idle > 0 && !time.Now().Before(time.UnixMilli(follow.Since).Add(s.waits.idle)) {
+			resume, _ := args["resumeArguments"].(nextstep.Object)
+			readable := s.tools[follow.Read].capability.OperationClass == "READ" && follow.RestoreArgs(resume)
+			message, _ := next["userMessage"].(string)
+			obs, _ := body["observation"].(nextstep.Object)
+			return waitResult(false, obs, follow.Background(message, readable))
+		}
 		wire, _ := json.Marshal(body)
 		result.Content = []mcp.Content{&mcp.TextContent{Text: string(wire)}}
 		if window.interrupted || result.IsError || len(ref.Terminal) == 0 || next["reasonCode"] != ref.Reason ||
@@ -330,10 +343,9 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		if slices.Contains(ref.Terminal, state) || state == "SUCCEEDED" || state == "FAILED" || state == "CANCELLED" || state == "REVOKED" {
 			return result
 		}
-		token, _ = args["waitRef"].(string)
+		token = updated
 		resume, _ := args["resumeArguments"].(nextstep.Object)
-		follow, err := s.waits.signer.Open(token, binding)
-		if err != nil || len(follow.Terminal) == 0 || follow.Reason != ref.Reason || follow.Message != ref.Message ||
+		if openErr != nil || len(follow.Terminal) == 0 || follow.Reason != ref.Reason || follow.Message != ref.Message ||
 			!follow.RestoreArgs(resume) || follow.Resource != ref.Resource {
 			return result
 		}
@@ -458,6 +470,12 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 	if exp.Before(window.until) {
 		window.until = exp
 	}
+	if ref.Since != 0 && w.idle > 0 {
+		limit := time.UnixMilli(ref.Since).Add(w.idle)
+		if limit.After(time.Now()) && limit.Before(window.until) && due.After(limit) {
+			window.until = limit
+		}
+	}
 	until := window.until
 	ctx, cancel := context.WithDeadline(ctx, until)
 	defer cancel()
@@ -560,7 +578,9 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 		ctx = context.WithValue(ctx, retryDeadlineKey{}, exp)
 	}
 	// Equivalent signed reads may have distinct encryption nonces.
-	authority, _ := json.Marshal([]any{scope, i.Delegation, i.AuthenticationContextRef, i.Claims, i.Scopes, ref, args})
+	shared := ref
+	shared.Since, shared.Progress = 0, ""
+	authority, _ := json.Marshal([]any{scope, i.Delegation, i.AuthenticationContextRef, i.Claims, i.Scopes, shared, args})
 	key := fmt.Sprintf("%x", sha256.Sum256(authority))
 
 	// Bind the cadence to the principal and read selector, including overlapping tranches.
@@ -671,6 +691,9 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 			batch = batch || freshBatch(result)
 			body := ownerObject(result)
 			obs := nextstep.Observation(ref.Read, ref.Args, body)
+			if !result.IsError {
+				window.observed = obs
+			}
 			readNext := func() nextstep.Object {
 				next, _, _ := s.resultNext(ctx, s.observedEngine(ctx, result), t.capability, args, body, result, batch || batchReview)
 				return next

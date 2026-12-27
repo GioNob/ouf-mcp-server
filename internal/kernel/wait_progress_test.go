@@ -92,8 +92,11 @@ func TestWaitProgress(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"nine", "message", "reason", "human", "timeout", "cancel", "long", "shared", "status", "expiry", "short"} {
+	for _, name := range []string{"custom", "idle", "permission", "configuration", "published", "hours", "nine", "message", "reason", "human", "timeout", "cancel", "long", "shared", "status", "expiry", "short"} {
 		t.Run(name, func(t *testing.T) {
+			if name == "custom" {
+				t.Setenv("OUF_WAIT_NO_PROGRESS_SECONDS", "17")
+			}
 			synctest.Test(t, func(t *testing.T) {
 				const read = "source.analysis.read"
 				type obj = nextstep.Object
@@ -122,6 +125,11 @@ func TestWaitProgress(t *testing.T) {
 					}
 					next := e.BatchPageNext(obj{"analysisId": id, "view": "TABLE_DRAFT"}, false)
 					next["userMessage"] = "Preparo le proposte."
+					if name == "permission" {
+						next["userMessage"] = "Manca un permesso."
+					} else if name == "configuration" {
+						next["userMessage"] = "La configurazione non è valida. Bisogna correggere la configurazione."
+					}
 					return next
 				}
 				first := poll(3 * time.Second)
@@ -153,7 +161,7 @@ func TestWaitProgress(t *testing.T) {
 						next["userMessage"] = "Una novità."
 					case "human":
 						next = s.waits.signer.TableReview(waitBinding(ctx), id, 1, "DRAFT", "https://fixture.invalid/review", start.Add(time.Hour))
-					case "long":
+					case "long", "custom":
 						due, valid := orchestration.OwnerDue(obj{"Retry-After": "90"}, time.Now(), time.Time{}, "")
 						if !valid {
 							t.Error("invalid Retry-After")
@@ -164,12 +172,75 @@ func TestWaitProgress(t *testing.T) {
 							next = nextstep.BatchBlock("FINISHED")
 						}
 					}
-					return localBatchResult(obj{"analysisId": id, "mode": analysis.BatchMode, "phase": "DRAFT", "revision": n}, next), nil
+					if name == "published" && time.Since(start) >= 10*time.Minute {
+						next = nextstep.BatchAnalysisDone()
+						next["userMessage"] = "La pratica è pubblicata."
+					}
+					count := int32(1)
+					if name == "hours" {
+						count = n
+					}
+					return localBatchResult(obj{"analysisId": id, "mode": analysis.BatchMode, "phase": "DRAFT", "counts": obj{"completed": count}, "revision": n}, next), nil
 				}
 				s.tools[read] = tool
 				var req mcp.CallToolRequest
 				if err := json.Unmarshal([]byte(`{"params":{"name":"ouf.wait","arguments":{}}}`), &req); err != nil {
 					t.Fatal(err)
+				}
+				if name == "custom" {
+					result := s.wait(ctx, &req, token)
+					next := ownerObject(result)["next"].(obj)
+					if next["reasonCode"] != nextstep.BackgroundWait || reads.Load() != 1 || time.Since(start) != 17*time.Second {
+						t.Fatal(next, time.Since(start), reads.Load())
+					}
+					return
+				}
+				if name == "idle" || name == "configuration" || name == "permission" || name == "published" || name == "hours" {
+					for i := 0; i < 200; i++ {
+						if i == 5 {
+							s.waits, err = configuredWait(make([]byte, 32))
+							if err != nil {
+								t.Fatal(err)
+							}
+						}
+						result := s.wait(ctx, &req, token)
+						next := ownerObject(result)["next"].(obj)
+						if name == "hours" && time.Since(start) >= 2*time.Hour && next["action"] == "POLL" {
+							return
+						}
+						if next["action"] != "POLL" {
+							msg, _ := next["userMessage"].(string)
+							if name == "published" && next["action"] == "DONE" && strings.Contains(msg, "pubblicata") {
+								return
+							}
+							nextstep.Guide(next)
+							msg = next["userMessage"].(string)
+							if name == "hours" || name == "published" || time.Since(start) != 10*time.Minute || !strings.Contains(msg, "come va?") || !strings.Contains(msg, "Adesso:") || strings.Contains(msg, "amministratore") != (name == "permission" || name == "configuration") || s.nextSchema.Validate(next) != nil {
+								t.Fatalf("%v %v", time.Since(start), next)
+							}
+							alt := next["alternatives"].([]any)[0].(obj)
+							if alt["tool"] != read || alt["arguments"].(obj)["analysisId"] != id {
+								t.Fatal("missing status read", alt)
+							}
+							var status mcp.CallToolRequest
+							status.Params = &mcp.CallToolParamsRaw{Name: read}
+							status.Params.Arguments, _ = json.Marshal(alt["arguments"])
+							freshResult, err := tool.run(ctx, &status)
+							if err != nil {
+								t.Fatal(err)
+							}
+							fresh := freshResult.Meta[batchNextMeta].(obj)
+							if ownerObject(s.wait(ctx, &req, fresh["arguments"].(obj)["waitRef"].(string)))["next"].(obj)["action"] != "POLL" {
+								t.Fatal("fresh read")
+							}
+							return
+						}
+						if name != "hours" && time.Since(start) > 10*time.Minute {
+							t.Fatal("still polling", time.Since(start))
+						}
+						token = next["arguments"].(obj)["waitRef"].(string)
+					}
+					t.Fatal("unbounded wait")
 				}
 				calls := 1
 				if name == "shared" {

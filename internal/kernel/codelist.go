@@ -467,6 +467,7 @@ func chatProjection(value any) {
 // Only exact rule operands supplement the typed owner registries. A routing
 // prefix or suffix alone cannot establish that a value is safe to disclose.
 var chatRuleCodes = map[string]struct{}{
+	nextstep.BackgroundWait:                       {},
 	"ACCESS_POLICY_REQUIRED":                      {},
 	"ACTOR_NOT_ALLOWED":                           {},
 	"ADMISSION_WINDOW_BUDGET_EXHAUSTED":           {},

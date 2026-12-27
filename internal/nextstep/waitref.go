@@ -23,6 +23,8 @@ import (
 )
 
 type WaitRef struct {
+	Since          int64         `json:"z,omitempty"`
+	Progress       string        `json:"p,omitempty"`
 	Message        string        `json:"m,omitempty"`
 	InputID        string        `json:"pi,omitempty"`
 	NotBefore      string        `json:"n,omitempty"`
@@ -445,7 +447,7 @@ func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time,
 	reason := next["reasonCode"].(string)
 	stable := read == "source.analysis.read" && args["view"] == "STATUS" && IsBatchStatusPoll(reason)
 	deadline, _ := next["deadline"].(string)
-	ref := WaitRef{Read: read, Args: args, Reason: reason, Terminal: next["terminalStates"].([]string),
+	ref := WaitRef{Since: now.UnixMilli(), Read: read, Args: args, Reason: reason, Terminal: next["terminalStates"].([]string),
 		NotBefore: due.UTC().Format(time.RFC3339Nano), Deadline: deadline, State: ObservedState(obs), Version: PollVersion(obs), Attempt: attempt}
 	if len(summary) > 0 {
 		ref.Summary = summary[0]
@@ -453,7 +455,12 @@ func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time,
 	if read == "ouf.ingestion.status" {
 		ref.Resource = Resource(obs)
 	}
+	ref.Progress = progressMark(obs)
 	token, err := s.sealWait(ref, binding, stable)
+	if err != nil && ref.Progress != "" && !errors.Is(err, ErrPrivateInput) {
+		ref.Progress = ""
+		token, err = s.sealWait(ref, binding, stable)
+	}
 	if errors.Is(err, ErrPrivateInput) {
 		return ref.RecoverPrivate(Engine{Signer: s, Binding: binding})
 	}
@@ -497,6 +504,11 @@ func (s *Signer) Postpone(binding []byte, ref WaitRef, due, expiry time.Time) Ob
 // Producers can customize the message after ownerNext signed the clock.
 // Remember the final wording for the next wait, within the existing token limit.
 func (s *Signer) BindPollMessage(binding []byte, next Object) {
+	s.ContinuePoll(binding, next, WaitRef{}, nil)
+}
+
+// Carry only owner progress across transport windows, never retry clocks or revisions.
+func (s *Signer) ContinuePoll(binding []byte, next Object, previous WaitRef, obs Object) {
 	if next["action"] != "POLL" || next["tool"] != "ouf.wait" {
 		return
 	}
@@ -504,12 +516,35 @@ func (s *Signer) BindPollMessage(binding []byte, next Object) {
 	token, _ := args["waitRef"].(string)
 	message, _ := next["userMessage"].(string)
 	ref, err := s.open(token, binding)
-	if err != nil || len(ref.Terminal) == 0 || message == "" || message == ref.Next(token)["userMessage"] {
+	if err != nil || len(ref.Terminal) == 0 {
 		return
 	}
-	ref.Message = message
+	if previous.Since != 0 {
+		ref.Since, ref.Progress = previous.Since, previous.Progress
+		if mark := progressMark(obs); mark != "" {
+			if ref.Progress != "" && mark != ref.Progress {
+				ref.Since = time.Now().UnixMilli()
+			}
+			ref.Progress = mark
+		}
+	} else if message == "" || message == ref.Next(token)["userMessage"] {
+		return
+	}
+	if message != ref.Next(token)["userMessage"] {
+		ref.Message = message
+	}
 	if updated, err := s.sealWait(ref, binding, true); err == nil {
 		args["waitRef"] = updated
+	} else if previous.Since != 0 {
+		ref.Message = ""
+		updated, err := s.sealWait(ref, binding, true)
+		if err != nil {
+			ref.Progress = ""
+			updated, err = s.sealWait(ref, binding, true)
+		}
+		if err == nil {
+			args["waitRef"] = updated
+		}
 	}
 }
 
@@ -687,4 +722,49 @@ func (s *Signer) open(token string, binding []byte) (WaitRef, error) {
 		return WaitRef{}, errors.New("invalid wait reference")
 	}
 	return ref, nil
+}
+
+func progressMark(obs Object) string {
+	if obs["unchanged"] == true || obs["changed"] == false || obs["analysisId"] != nil && obs["revision"] == nil && obs["phase"] == nil && obs["station"] == nil {
+		return ""
+	}
+	fields := Object{}
+	for _, key := range []string{"phase", "state", "workflowState", "status", "station", "stage", "percent", "percentage", "progressPercent", "processed", "completed", "loaded", "published", "total", "counts", "unitSummary", "progress",
+		"data.status", "data.phase", "data.counts", "data.progress", "data.station",
+		"data.confirmedCounts", "data.columnsVerified", "data.columnsToVerify", "data.batchNumber", "data.missingTerms",
+		"rowsProcessed", "processedRows", "rowsLoaded", "progressPct", "data.percentage", "data.percent"} {
+		if v := lookup(obs, key); v != nil {
+			fields[key] = v
+		}
+	}
+	if len(fields) == 0 {
+		return ""
+	}
+	return argumentDigest(fields)[:16]
+}
+
+const BackgroundWait = "WAIT_BACKGROUND"
+
+func (r WaitRef) Background(message string, readable bool) Object {
+	message, _, _ = strings.Cut(message, "\nAdesso:")
+	message = strings.ReplaceAll(message, "THS", "pagina di approvazione")
+	if message == "" || strings.Contains(message, "ouf.wait") {
+		message = "Attendo un aggiornamento della pratica."
+	}
+	lower := strings.ToLower(message)
+	advice := ""
+	if strings.Contains(lower, "permesso") && (strings.Contains(lower, "manca") || strings.Contains(lower, "negato") || strings.Contains(lower, "non hai")) ||
+		strings.Contains(lower, "configurazione") && (strings.Contains(lower, "errata") || strings.Contains(lower, "manca") || strings.Contains(lower, "correggere") || strings.Contains(lower, "non valida") || strings.Contains(lower, "non è valida")) {
+		advice = " Avvisa l’amministratore."
+	}
+	msg := "Dalle " + display(time.UnixMilli(r.Since), displayTime) + " non ci sono novità." + advice + " " + message
+	next := ManualBlock(BackgroundWait, msg, "AGENT")
+	if readable && !PrivateArguments(r.Args) {
+		next = Block(BackgroundWait, r.Read, msg)
+		alt := next["alternatives"].([]Object)[0]
+		alt["arguments"] = r.Args
+		alt["userMessage"] = "Quando chiedi «come va?» controllo lo stato aggiornato."
+	}
+	Guide(next)
+	return next
 }
