@@ -61,6 +61,46 @@ func TestColumnMeaningPartialWave(t *testing.T) {
 	}
 }
 
+// Whatever a file contains, a broken answer costs one column its proposals and never stops the others.
+func TestUnreadableAnswerCostsOneColumn(t *testing.T) {
+	_, store, _, _, _ := columnRun(t, 5)
+	d, items := store.draft, store.items
+	p := newPipeline(d, time.Now())
+	q, err := d.Start.CSV.columnInputs(p.Root, items, []string{"it"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.prepareColumns(q, items, d.Revision)
+	const broken = 3
+	for calls := 0; ; calls++ {
+		if calls > 2*len(items) {
+			t.Fatal("the search does not end")
+		}
+		search, _ := p.nextColumns(items, 8)
+		if len(search) == 0 {
+			break
+		}
+		if slices.Contains(search, broken) {
+			err = p.receiveColumns(search, nil, errUnreadableColumns)
+		} else {
+			rows := make([]columnResult, len(search))
+			for k, n := range search {
+				rows[k] = columnResult{ID: q.Intents[n].ID, Complete: true, State: "PROPOSALS", Hits: []columnHit{{Path: []string{"urn:test:p"}}}}
+			}
+			err = p.receiveColumns(search, rows, nil)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		p = restartPipeline(t, p)
+	}
+	for n := range items {
+		if s := p.Columns[n]; (s.Stage == 8) != (n == broken) || (len(s.Batch.Result.Hits) == 0) != (n == broken) {
+			t.Fatalf("column %d: stage %d", n, s.Stage)
+		}
+	}
+}
+
 func TestColumnMeaningVocabulary(t *testing.T) {
 	t.Setenv(manifest.CodelistSetting, "true")
 	run := cityRun(t, "urn:test:root")

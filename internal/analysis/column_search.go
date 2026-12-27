@@ -14,6 +14,11 @@ import (
 
 var errSplitColumns = errors.New("SEM_BATCH_SIZE_LIMIT")
 
+// An answer that breaks its contract stays the same however often it is asked.
+// The columns are asked in smaller groups, so only the one that causes it is
+// left without proposals and the file goes on.
+var errUnreadableColumns = errors.New(orchestration.ColumnAnswerInvalid)
+
 func (w BatchWorker) searchColumns(ctx context.Context, i orchestration.Identity, sum string, d TableDraft, q columnRequest, limits BatchLimits) ([]columnResult, error) {
 	raw, err := json.Marshal(q)
 	if err != nil || len(q.Intents) < 1 || len(q.Intents) > columnWidth {
@@ -24,6 +29,9 @@ func (w BatchWorker) searchColumns(ctx context.Context, i orchestration.Identity
 	}
 	const capability = "ouf.semantic.search.batch"
 	saved, err := w.Service.SavedObservation(ctx, i, capability, "READ", raw)
+	if err == nil && saved.Code == orchestration.ColumnAnswerInvalid {
+		return nil, errUnreadableColumns
+	}
 	gate := ownerDecision(orchestration.Resume, saved, err, w.now())
 	if gate.Action() != orchestration.Proceed {
 		return nil, attemptFailure(gate, err)
@@ -33,6 +41,8 @@ func (w BatchWorker) searchColumns(ctx context.Context, i orchestration.Identity
 	switch {
 	case obs.Status == 413 || obs.Status == 422 && obs.Code == "SEM_BATCH_RESULT_TOO_LARGE" || errors.Is(err, orchestration.ErrResultLimit) || int64(len(r.Body)) > limits.ResponseBytes:
 		return nil, errSplitColumns
+	case obs.Code == orchestration.ColumnAnswerInvalid:
+		return nil, errUnreadableColumns
 	case catalogConflict(obs) || obs.Status == 409 && (obs.Code == "SEM_BATCH_CATALOG_CHANGED" || obs.Code == "CATALOG_CHANGED"):
 		return nil, ErrTableAssessBindingStale
 	case err != nil || r.Problem != nil || obs.Status >= 400:
@@ -41,7 +51,11 @@ func (w BatchWorker) searchColumns(ctx context.Context, i orchestration.Identity
 	case len(r.Body) == 0:
 		return nil, io.ErrUnexpectedEOF
 	}
-	return q.decode(r.Body, limits.ResponseBytes)
+	rows, err := q.decode(r.Body, limits.ResponseBytes)
+	if errors.Is(err, ErrProfile) {
+		return nil, errUnreadableColumns
+	}
+	return rows, err
 }
 
 func (p *CSVPipeline) prepareColumns(q columnRequest, items []TableReviewItem, revision int64) bool {
@@ -117,10 +131,17 @@ func (p *CSVPipeline) nextColumns(items []TableReviewItem, width int) (search, c
 }
 
 func (p *CSVPipeline) receiveColumns(ordinals []int, results []columnResult, err error) error {
-	if errors.Is(err, errSplitColumns) && len(ordinals) > 1 {
+	unreadable := errors.Is(err, errUnreadableColumns)
+	if (unreadable || errors.Is(err, errSplitColumns)) && len(ordinals) > 1 {
 		for _, n := range ordinals {
 			p.Columns[n].Batch.Split = len(ordinals) / 2
 		}
+		return nil
+	}
+	if unreadable && len(ordinals) == 1 {
+		s := p.Columns[ordinals[0]]
+		s.Batch.Result = &columnResult{ID: s.Batch.ID, State: "INCOMPLETE"}
+		s.Stage, s.Truncated, s.Cause = 8, true, "Significato non leggibile"
 		return nil
 	}
 	if err != nil {

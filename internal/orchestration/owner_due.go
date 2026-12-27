@@ -128,6 +128,10 @@ var observationCode = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,79}$`)
 
 const DiscoveryFrameWait = "SEM_DISCOVERY_FRAME_NOT_DRAINED"
 
+// ColumnAnswerInvalid names an answer that broke its contract. It is not an
+// outage: the same question would receive it again, so waiting never helps.
+const ColumnAnswerInvalid = "SEM_BATCH_RESPONSE_INVALID"
+
 func DiscoveryMaintenance(status int, code string) bool {
 	return code == DiscoveryFrameWait && (status == 400 || status == 409 || status == 422)
 }

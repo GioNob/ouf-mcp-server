@@ -249,9 +249,9 @@ func TestColumnMeaningLostAssessment(t *testing.T) {
 	}
 }
 
-// A failed check of our own says nothing about the person's file. A release
-// that corrects it must not find the old practices closed forever.
-func TestASearchStoppedByOurOwnCheckOpensAgain(t *testing.T) {
+// A failed check of our own says nothing about the person's file. The practice
+// goes on, and only the column of that answer is left without proposals.
+func TestASearchRefusedByOurOwnCheckNeverStopsThePractice(t *testing.T) {
 	c, s, i, ctx, b := columnRun(t, 1)
 	calls := 0
 	b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
@@ -260,30 +260,57 @@ func TestASearchStoppedByOurOwnCheckOpensAgain(t *testing.T) {
 		if json.Unmarshal(r.Arguments, &q) != nil {
 			t.Fatal("wrong query")
 		}
+		return columnReply(q, []columnResult{{ID: "another", Complete: true, State: "NONE", Hits: []columnHit{}}}), nil
+	}
+	if _, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft); err != nil {
+		t.Fatal(err)
+	}
+	p := restartPipeline(t, s.draft.RowClass.Pipeline)
+	if calls > 6 || p.Retry.Stop != "" || p.Pending() || !p.Columns[0].Truncated || len(p.Columns[0].Fits) != 0 {
+		t.Fatal(calls, p.Retry.Stop, p.Pending())
+	}
+}
+
+// The Gateway refuses an answer as a whole. Only the column that breaks it pays.
+func TestAnswerRefusedByTheGatewayIsAskedInSmallerGroups(t *testing.T) {
+	c, s, i, ctx, b := columnRun(t, 5)
+	calls := 0
+	bad := ""
+	b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		calls++
+		var q columnRequest
+		if json.Unmarshal(r.Arguments, &q) != nil {
+			t.Fatal("wrong query")
+		}
+		if bad == "" {
+			bad = q.Intents[3].ID
+		}
 		var rows []columnResult
 		for _, in := range q.Intents {
+			if in.ID == bad {
+				return orchestration.GatewayResponse{Status: 502, Problem: &orchestration.Problem{Status: 502, Code: "SEM_BATCH_RESPONSE_INVALID"}}, nil
+			}
 			rows = append(rows, columnResult{ID: in.ID, Complete: true, State: "NONE", Hits: []columnHit{}})
-		}
-		if calls == 1 {
-			rows[0].ID = "another"
 		}
 		return columnReply(q, rows), nil
 	}
-	for _, step := range []struct {
-		since time.Duration
-		calls int
-		stop  string
-	}{{0, 1, ErrProfile.Error()}, {time.Minute, 1, ErrProfile.Error()}, {ownCheckPause, 2, ""}} {
-		if p := s.draft.RowClass.Pipeline; p != nil {
-			p.Retry.Due = time.Now().Add(-step.since)
-		}
+	for n := 0; n < 10 && (s.draft.RowClass.Pipeline == nil || s.draft.RowClass.Pipeline.Pending()); n++ {
 		if _, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft); err != nil {
 			t.Fatal(err)
 		}
 		p := restartPipeline(t, s.draft.RowClass.Pipeline)
+		if p.Pending() && time.Until(p.Retry.Due) > time.Second {
+			t.Fatal("a refusal that never changes is not a wait", time.Until(p.Retry.Due))
+		}
 		s.draft.RowClass.Pipeline = p
-		if calls != step.calls || p.Retry.Stop != step.stop || p.Pending() != (step.stop != "") {
-			t.Fatal(step.since, calls, p.Retry.Stop, p.Pending())
+	}
+	p := s.draft.RowClass.Pipeline
+	if p.Pending() || p.Retry.Stop != "" || calls > 8 {
+		t.Fatal(p.Pending(), p.Retry.Stop, calls)
+	}
+	for n, col := range p.Columns {
+		if col.Truncated != (n == 3) {
+			t.Fatal("wrong column", n)
 		}
 	}
 }
