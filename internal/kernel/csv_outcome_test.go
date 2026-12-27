@@ -37,8 +37,8 @@ func TestCSVOutcomeReachesTheChat(t *testing.T) {
 		"held":        {nextstep.Object{"excluded": 5, "heldRows": 4}, " Righe in quarantena: 4. Altre righe non caricate: 1."},
 		"clean":       {nextstep.Object{"represented": 300, "excluded": 0, "anomalies": 0, "blocks": 0, "unreadable": 0, "pendingSummary": nextstep.Object{"codes": 0, "occurrences": 0}}, ""},
 		"anomalies":   {nextstep.Object{"represented": 300, "excluded": 0, "anomalies": 7}, ""},
-		"unreadable":  {nextstep.Object{"represented": 300, "excluded": 0, "anomalies": 2, "unreadable": 2}, " Celle illeggibili lasciate vuote: 2."},
-		"all":         {nextstep.Object{"represented": 300, "excluded": 3, "unreadable": 2, "pendingSummary": nextstep.Object{"codes": 12, "occurrences": 40}}, " Righe escluse: 3. Celle illeggibili lasciate vuote: 2. Valori dubbi al caricamento: 12."},
+		"unreadable":  {nextstep.Object{"represented": 300, "excluded": 0, "anomalies": 2, "unreadable": 2}, " 2 celle illeggibili lasciate vuote. Controlla i formati nel file originale."},
+		"all":         {nextstep.Object{"represented": 300, "excluded": 3, "unreadable": 2, "pendingSummary": nextstep.Object{"codes": 12, "occurrences": 40}}, " Righe escluse: 3. 2 celle illeggibili lasciate vuote. Valori dubbi al caricamento: 12."},
 		"malformed":   {nextstep.Object{"excluded": "RSSMRA80A01H501U", "unreadable": -1, "pendingSummary": []any{"RSSMRA80A01H501U"}}, ""},
 	} {
 		for _, links := range []bool{false, true} {
@@ -127,7 +127,11 @@ func TestCSVOutcomeReachesTheChat(t *testing.T) {
 						if msg = strings.TrimSuffix(msg, " Puoi vedere i dati qui: "+link); !links && msg != loaded+tc.want {
 							t.Fatalf("got %q", msg)
 						}
-						if !strings.HasSuffix(msg, tc.want) || tc.want == "" && (strings.Contains(msg, "illeggibili") || strings.Contains(msg, "escluse")) {
+						want := tc.want
+						if links {
+							want = strings.TrimSuffix(want, " Controlla i formati nel file originale.")
+						}
+						if !strings.HasSuffix(msg, want) || tc.want == "" && (strings.Contains(msg, "illeggibili") || strings.Contains(msg, "escluse")) {
 							t.Fatalf("got %q", msg)
 						}
 					}
@@ -136,7 +140,7 @@ func TestCSVOutcomeReachesTheChat(t *testing.T) {
 					store.head.Outcome, store.start.Epoch = nil, strings.Repeat("e", 64)
 					time.Sleep(2 * time.Minute)
 					res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: rows, Arguments: nextstep.Object{"sourceId": pin.SourceID, "practiceRef": pin.PracticeRef, "publicationRef": practice["publicationRef"], "canonicalType": practice["canonicalType"], "limit": 1}})
-					if err != nil || !strings.Contains(checkStep(t, res)["userMessage"].(string), tc.want+" Puoi vedere") {
+					if err != nil || !strings.Contains(strings.Replace(checkStep(t, res)["userMessage"].(string), " Controlla i formati nel file originale.", "", 1), strings.TrimSuffix(tc.want, " Controlla i formati nel file originale.")+" Puoi vedere") {
 						t.Fatal(err, ownerObject(res))
 					}
 					store.start.Epoch, store.head.Outcome = epoch, outcome
@@ -178,7 +182,7 @@ func TestCSVPracticeStateReachesTheChat(t *testing.T) {
 		more                             nextstep.Object
 		action, code, text               string
 	}{
-		"published":        {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"publishedDataUrl": "", "excluded": 1, "unreadable": 2}, "DONE", "CSV_VISIBLE", "Righe del file: 2 caricate, 1 esclusa da una regola. Celle illeggibili lasciate vuote: 2. Puoi vedere i dati qui: https://review.invalid/trusted-human/published-data/?practice="},
+		"published":        {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"publishedDataUrl": "", "excluded": 1, "unreadable": 2}, "DONE", "CSV_VISIBLE", "Righe del file: 2 caricate, 1 esclusa da una regola. 2 celle illeggibili lasciate vuote. Controlla i formati nel file originale. Puoi vedere i dati qui: https://review.invalid/trusted-human/published-data/?practice="},
 		"closure":          {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"visibilityUrl": "", "closedByOther": "2026-12-25T10:00:00Z"}, "DONE", "CSV_VISIBLE", "Il 25/12 un collega autorizzato"},
 		"withdrawn":        {"BLOCKED", "WITHDRAWN", "PUBLICATION_WITHDRAWN", "NONE", nextstep.Object{"next": stop("CSV_WITHDRAWN", "Ritirata.")}, "BLOCKED", "CSV_WITHDRAWN", "La pubblicazione di questo file è stata ritirata"},
 		"foreign link":     {"VISIBLE", "ACTIVE", "PUBLICATION_ACTIVE", "NONE", nextstep.Object{"publishedDataUrl": "https://other.invalid/"}, "CALL_TOOL", "SOURCE_ACTIVE", ""},

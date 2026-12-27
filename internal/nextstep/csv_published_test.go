@@ -198,10 +198,10 @@ func TestCSVSummaryOfAnyLength(t *testing.T) {
 				t.Fatalf("%s is missing with room %d of %+v: %d %s", w.name, room, s, runes(told), told)
 			}
 		}
-		if cells := csvCellsPiece(*o); len(cells.forms) > 0 && !strings.Contains(told, " "+strings.Fields(cells.forms[2])[0]) {
+		if cells := csvCellsPiece(*o); len(cells.forms) > 0 && !strings.Contains(told, " "+strings.Fields(cells.forms[len(cells.forms)-1])[0]) {
 			lost["cells"]++
 			// Then nothing less important may remain in its place.
-			if s.Numbered && strings.Contains(told, csvNumbered) && runes(cells.forms[2]) <= runes(csvNumbered) {
+			if s.Numbered && strings.Contains(told, csvNumbered) && runes(cells.forms[len(cells.forms)-1]) <= runes(csvNumbered) {
 				t.Fatal("an explanation took the place of a number", told)
 			}
 		}

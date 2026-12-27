@@ -173,17 +173,19 @@ func csvRowsPiece(o analysis.CSVOutcome) piece {
 func csvCellsPiece(o analysis.CSVOutcome) piece {
 	var named, long, short []string
 	if o.Unreadable > 0 {
-		told := fmt.Sprintf("Celle illeggibili lasciate vuote: %d", o.Unreadable)
+		told := countedRows(o.Unreadable, "cella illeggibile lasciata vuota", "celle illeggibili lasciate vuote")
 		long, short = append(long, told+"."), append(short, countedRows(o.Unreadable, "cella illeggibile", "celle illeggibili")+".")
 		names := make([]string, len(o.Columns))
 		for n, c := range o.Columns {
 			names[n] = c.Name
 		}
 		names = shortNames(names, 40)
-		for n, c := range o.Columns {
-			names[n] = fmt.Sprintf("«%s» %d", names[n], c.Cells)
-		}
-		if len(names) > 0 {
+		if len(names) == 1 && o.Columns[0].Cells == o.Unreadable {
+			told += " nella colonna «" + names[0] + "»"
+		} else if len(names) > 0 {
+			for n, c := range o.Columns {
+				names[n] = fmt.Sprintf("%d in «%s»", c.Cells, names[n])
+			}
 			told += " (" + strings.Join(names, ", ") + ")"
 		}
 		named = append(named, told+".")
@@ -196,11 +198,16 @@ func csvCellsPiece(o analysis.CSVOutcome) piece {
 		return piece{}
 	}
 	detail := strings.Join(named, " ")
-	if o.Unreadable > 0 && len(o.Columns) == 1 {
-		advice := " Se si tratta di una data, cerca nel file un formato diverso o un giorno che non esiste, come il 30 febbraio."
-		detail += advice
+	if len(o.Columns) == 1 {
+		detail += " Se si tratta di una data, cerca nel file un formato diverso o un giorno che non esiste, come il 30 febbraio."
+	} else if o.Unreadable > 0 {
+		detail += " Controlla i formati nel file originale."
 	}
-	return says(rankCells, detail, strings.Join(long, " "), strings.Join(short, " "))
+	forms := []string{detail}
+	if len(o.Columns) > 0 {
+		forms = append(forms, strings.Join(named, " "))
+	}
+	return says(rankCells, append(forms, strings.Join(long, " "), strings.Join(short, " "))...)
 }
 
 // CSVPracticeNext replaces the step of the generic policy when the owner
