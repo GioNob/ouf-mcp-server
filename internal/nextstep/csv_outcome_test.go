@@ -14,8 +14,8 @@ import (
 func TestCSVOutcomeMessages(t *testing.T) {
 
 	few := &analysis.CSVOutcome{Unreadable: 7, Columns: []analysis.CSVUnreadable{{Name: "data", Cells: 5}, {Name: strings.Repeat("è", 90), Cells: 2}}}
-	named := " Celle illeggibili lasciate vuote: 7 («data» 5, «" + strings.Repeat("è", 20) + "…" + strings.Repeat("è", 19) + "» 2)."
-	for size, want := range map[int]string{0: named, 200: named, 325: " Celle illeggibili lasciate vuote: 7."} {
+	named := " 7 celle illeggibili lasciate vuote (5 in «data», 2 in «" + strings.Repeat("è", 20) + "…" + strings.Repeat("è", 19) + "»)."
+	for size, want := range map[int]string{0: named + " Controlla i formati nel file originale.", 200: named + " Controlla i formati nel file originale.", 290: named, 325: " 7 celle illeggibili lasciate vuote."} {
 		if msg, _ := compose(messageMax-size, append([]piece{says(rankIntro, "Dati.")}, csvOutcomePieces(few)...)...); msg != "Dati."+want {
 			t.Error(size, msg)
 		}
@@ -24,10 +24,11 @@ func TestCSVOutcomeMessages(t *testing.T) {
 	for _, base := range []string{"Dati.", "Dati." + csvLinksAdvice} {
 		for want, o := range map[string]*analysis.CSVOutcome{
 			base: nil,
-			"Dati. Celle illeggibili lasciate vuote: 1.": {Unreadable: 1},
-			"Dati. Righe escluse: 2.":                    {Excluded: 2},
-			"Dati. Righe in quarantena: 8.":              {Held: 8},
-			"Dati. Valori dubbi al caricamento: 3.":      {Pending: 3},
+			"Dati. 1 cella illeggibile lasciata vuota nella colonna «data». Se si tratta di una data, cerca nel file un formato diverso o un giorno che non esiste, come il 30 febbraio.": {Unreadable: 1, Columns: []analysis.CSVUnreadable{{Name: "data", Cells: 1}}},
+			"Dati. 1 cella illeggibile lasciata vuota. Controlla i formati nel file originale.":                                                                                           {Unreadable: 1},
+			"Dati. Righe escluse: 2.":               {Excluded: 2},
+			"Dati. Righe in quarantena: 8.":         {Held: 8},
+			"Dati. Valori dubbi al caricamento: 3.": {Pending: 3},
 		} {
 			next := apiDone("READ_VERIFIED", base, "SUCCEEDED")
 			AddCSVSummary(next, "", analysis.CSVSummary{Outcome: o})
