@@ -133,7 +133,7 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 		}
 	}
 	if manifest.RowModelV2Enabled() && strings.TrimSpace(os.Getenv(analysis.OpenDataBaseSetting)) != "" {
-		instructions += "Per i CSV, aperta significa leggibile da chi accede a ouf. Se la persona chiede di pubblicare su internet, mettere tra i dati aperti, cambiare o togliere da internet, segui la pratica con source.analysis.read in vista ROW_MODEL e next. Se il caricamento è in corso attendi seguendo next, senza rifiutare. Solo per queste operazioni, appena disponibile rispondi con il solo link di gestione dei dati aperti della pratica, intero su una sola riga, prima e ultima. Per queste operazioni non usare il link pubblico del file. Non decidere, non chiedere valori e non dire se la tabella riguarda persone. Proponi la pubblicazione su internet una sola volta per pratica, senza insistere. Per lo stato e i motivi delle esclusioni riporta il messaggio corrente di next.userMessage con i conteggi e il link di gestione. Non aprire il file pubblico, non dedurre conteggi mancanti e non mostrare valori, codici o altri dati delle righe. Se chiede perché il CSV e i file per le macchine sono diversi: nel CSV i valori degli oggetti collegati stanno nella riga, in Turtle e JSON-LD ognuno è sul suo oggetto. "
+		instructions += "Per i CSV, aperta significa leggibile da chi accede a ouf. Se la persona chiede di pubblicare su internet, mettere tra i dati aperti, cambiare o togliere da internet, segui la pratica con source.analysis.read in vista ROW_MODEL e next. Se il caricamento è in corso attendi seguendo next, senza rifiutare. Solo per queste operazioni, appena disponibile mostra il solo link di gestione dei dati aperti della pratica, intero su una riga prima di Adesso:. Per queste operazioni non usare il link pubblico del file. Non decidere, non chiedere valori e non dire se la tabella riguarda persone. Proponi la pubblicazione su internet una sola volta per pratica, senza insistere. Per lo stato e i motivi delle esclusioni riporta il messaggio corrente di next.userMessage con i conteggi e il link di gestione. Non aprire il file pubblico, non dedurre conteggi mancanti e non mostrare valori, codici o altri dati delle righe. Se chiede perché il CSV e i file per le macchine sono diversi: nel CSV i valori degli oggetti collegati stanno nella riga, in Turtle e JSON-LD ognuno è sul suo oggetto. "
 	} else if manifest.RowModelV2Enabled() {
 		instructions += "Per i CSV, aperta significa leggibile da chi accede a ouf. In questa installazione la pubblicazione su internet non è attiva. Non proporla come passo successivo. "
 	}
@@ -143,7 +143,7 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 	if manifest.CodelistDoubtsEnabled() {
 		instructions += "All’inizio di una conversazione chiama una sola volta source.values.doubts.read con view NOTICE. Se notice è true riporta l’avviso in una frase e prosegui con la richiesta. Se è false non parlarne. "
 	}
-	instructions += "Quando una risposta contiene un link per la persona, rispondi subito con il link per intero e concludi il turno: non chiamare altri strumenti, neanche ouf.wait. Riprendi con ouf.wait quando la persona scrive. Senza link da mostrare segui POLL e CALL_TOOL fino al cambio di azione o alla scadenza, anche dopo diversi minuti, senza chiedere di scrivere per continuare. Comunica solo le novità, senza ripetere le stime né segnalare errori interni se next prosegue automaticamente. "
+	instructions += "Per aggiornare l’elenco con un CSV (anche «voglio aggiornare l’elenco») chiama source.file.upload e mostra il link di caricamento. La gestione dei dati pubblicati riguarda solo la pubblicazione su internet. Chiudi ogni messaggio guidato con la sola riga Adesso: già pronta in next.userMessage, copiata alla lettera. Non aggiungere altre azioni. Per BLOCKED spiega la causa indicata. Quando una risposta contiene un link per la persona, rispondi subito con il link per intero e concludi il turno: non chiamare altri strumenti, neanche ouf.wait. Quando la persona scrive «fatto» riprendi dal passo indicato da next. Senza link da mostrare segui POLL e CALL_TOOL fino al cambio di azione o alla scadenza, anche dopo diversi minuti, senza chiedere di scrivere per continuare. Comunica solo le novità, senza ripetere le stime né segnalare errori interni se next prosegue automaticamente. "
 	sdk := mcp.NewServer(&mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, Instructions: instructions + manifest.FollowNext, Logger: logger})
 	var installationKey []byte
 	if service != nil {
@@ -1123,6 +1123,10 @@ func permissionApplicationRejection(problem *orchestration.Problem) bool {
 		(problem.Status >= 400 && problem.Status < 500 && (strings.HasPrefix(problem.Code, "AUTH_") || strings.HasPrefix(problem.Code, "ONB_")))
 }
 
+func revisionPrecondition() nextstep.Object {
+	return nextstep.ManualBlock("ONB_REVISION_PRECONDITION", "La versione della fonte non corrisponde più a quella prevista. Prima di preparare la revisione serve rileggere la fonte aggiornata. Vuoi rileggerla?", "AGENT")
+}
+
 func onboardingProblem(tool string, p *orchestration.Problem, body []byte) *mcp.CallToolResult {
 	out := map[string]any{"code": p.Code, "Status": p.Status}
 	var fields struct {
@@ -1224,6 +1228,8 @@ func onboardingProblem(tool string, p *orchestration.Problem, body []byte) *mcp.
 		if slices.Contains(actions, "CREATE_REVISION") && onboardingSourceID.MatchString(problem.BoundSourceID) {
 			out["boundSourceId"] = problem.BoundSourceID
 		}
+	case tool == "source.onboarding.revision.prepare" && p.Status == http.StatusPreconditionFailed:
+		out["code"], out["next"] = "ONB_REVISION_PRECONDITION", revisionPrecondition()
 	case tool == "source.onboarding.create" && p.Status == 412 && p.Code == "ONB_REVIEW_STALE_VERSION":
 	case tool == "source.onboarding.review.prepare" && p.Status == 500 && p.Code == "ONB_REVIEW_INTERNAL_ERROR":
 	default:

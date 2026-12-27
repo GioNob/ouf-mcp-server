@@ -55,7 +55,7 @@ func TestCSVReasonsNewChat(t *testing.T) {
 				if strings.Contains(step["userMessage"].(string), link) {
 					t.Error("reasons page without a right", tc.mandate)
 				}
-			} else if step["reasonCode"] != analysis.CSVAllRowsQuarantined || !strings.HasSuffix(step["userMessage"].(string), link) {
+			} else if step["reasonCode"] != analysis.CSVAllRowsQuarantined || !strings.HasSuffix(guidedBody(t, step["userMessage"].(string)), link) {
 				t.Errorf("%v %s: %v", age, tc.mandate, step)
 			}
 			foreign := table
@@ -172,6 +172,11 @@ func TestCSVOpenDataInstructions(t *testing.T) {
 			session := newJourney(t, "tutti", 1).connect(t)
 			defer session.Close()
 			text := session.InitializeResult().Instructions
+			for _, want := range []string{"aggiornare l’elenco", "source.file.upload", "Adesso:"} {
+				if !strings.Contains(text, want) {
+					t.Error("missing", want)
+				}
+			}
 			if strings.Contains(text, "Proponi la pubblicazione su internet") != (base != "") || strings.Contains(text, "la pubblicazione su internet non è attiva") != (base == "") {
 				t.Errorf("wrong instructions with base %q", base)
 			}
@@ -260,7 +265,7 @@ func TestCSVOpenDataChat(t *testing.T) {
 				t.Fatal(msg)
 			}
 			if strings.Contains(string(raw), "openData") || strings.Contains(string(raw), "CANARY") ||
-				strings.Contains(msg, "Se vuoi") != (i == 1) || !strings.HasSuffix(msg, page) || utf8.RuneCountInString(msg) > 400 {
+				strings.Contains(msg, "Se vuoi") != (i == 1) || !strings.HasSuffix(guidedBody(t, msg), page) || utf8.RuneCountInString(msg) > 400 {
 				t.Fatal(i, string(raw))
 			}
 		}

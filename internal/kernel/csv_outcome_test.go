@@ -106,7 +106,12 @@ func TestCSVOutcomeReachesTheChat(t *testing.T) {
 					for range 2 {
 						next := follow()
 						msg := next["userMessage"].(string)
-						if next["action"] != "DONE" || utf8.RuneCountInString(msg) > 400 || !strings.HasSuffix(msg, " Puoi vedere i dati qui: "+link) {
+						msg = guidedBody(t, msg)
+						suffix := " Puoi vedere i dati qui: " + link
+						if links && name == "held" {
+							suffix = " Gestione: " + link
+						}
+						if next["action"] != "DONE" || !strings.HasSuffix(msg, suffix) {
 							t.Fatal(next)
 						}
 						// This owner has no open data. When space is short the words
@@ -124,7 +129,11 @@ func TestCSVOutcomeReachesTheChat(t *testing.T) {
 							continue
 						}
 						msg = strings.Replace(msg, off, "", 1)
-						if msg = strings.TrimSuffix(msg, " Puoi vedere i dati qui: "+link); !links && msg != loaded+tc.want {
+						intro := loaded
+						if name == "unreadable" {
+							intro = strings.TrimPrefix(loaded, "I dati appena caricati sono consultabili. ")
+						}
+						if msg = strings.TrimSuffix(msg, suffix); !links && msg != intro+tc.want {
 							t.Fatalf("got %q", msg)
 						}
 						want := tc.want
@@ -400,7 +409,7 @@ func csvLinkThroughTheWait(t *testing.T, failures int) {
 		if next["reasonCode"] != "READ_VERIFIED" || !strings.Contains(msg, "120 caricate, 4 ferme, 1 copia identica di una riga caricata.") || utf8.RuneCountInString(msg) > 400 {
 			t.Fatal(next)
 		}
-		if reads != failures+1 || !strings.HasSuffix(msg, link) || !strings.Contains(msg, "La pubblicazione su internet non è attiva in questa installazione.") {
+		if reads != failures+1 || !strings.HasSuffix(guidedBody(t, msg), link) || !strings.Contains(msg, "La pubblicazione su internet non è attiva in questa installazione.") {
 			t.Fatal(reads, msg)
 		}
 	})

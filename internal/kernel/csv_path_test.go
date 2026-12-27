@@ -334,6 +334,7 @@ func checkCSVPath(t *testing.T, svc *orchestration.Service, store *csvStore, p *
 				return
 			}
 			step = checkNext(t, contract, res)
+			guidedBody(t, step["userMessage"].(string))
 			if args["rowClassChoice"] != nil {
 				store.delayStatus = scenario == "path"
 				if step["action"] != "POLL" || step["reasonCode"] != "ANALYSIS_RUNNING" || step["tool"] != "ouf.wait" {
@@ -676,7 +677,9 @@ func checkCSVContinuations(t *testing.T, schemas map[string]*jsonschema.Resolved
 		variants = append(variants, rev)
 		for _, r := range variants {
 			_, next := engine.CSVNext(id, p, r, now.Add(time.Hour))
+			nextstep.Guide(next)
 			step := wire(next)
+			guidedBody(t, step["userMessage"].(string))
 			if state == "IN_REVIEW" && r.Due.After(now) && (step["action"] != "POLL" || strings.Contains(step["userMessage"].(string), "Apri")) {
 				t.Error("expired challenge during wait", step)
 			}

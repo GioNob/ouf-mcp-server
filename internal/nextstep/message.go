@@ -307,3 +307,76 @@ func pageForms(link string, invitations ...string) piece {
 	}
 	return p
 }
+
+const copyTurn = "apri il link, fai la scelta sulle copie, poi torna qui e scrivi «fatto»"
+const copyLine = "\nAdesso: " + copyTurn
+const doneTurn = "hai finito"
+const doneLine = "\nAdesso: " + doneTurn
+
+// Guide finishes the checked step only. Alternatives are button labels or
+// instructions for the agent, never additional turns for the person.
+func Guide(next Object) {
+	msg, _ := next["userMessage"].(string)
+	human, _ := next["human"].(Object)
+	link, _ := human["reviewUrl"].(string)
+	turn := "aspetta, ti scrivo io qui"
+	switch next["action"] {
+	case "DONE":
+		turn = doneTurn
+	case "BLOCKED":
+		turn = "rispondi qui a questa domanda sulla pratica"
+		switch next["reasonCode"] {
+		case CSVOtherWords:
+			turn = "aspetta, ti scrivo io qui"
+		case "CSV_PLAN_REQUIRED":
+			if !strings.Contains(msg, "?") {
+				turn = "aspetta, ti scrivo io qui"
+			}
+		case "REJECTED", "REVOKED", "CANCELLED":
+			turn = doneTurn
+		case "DESTINATION_REQUIRED", "BASE_CHANGED", "CSV_VERSION_RESPONSE_INVALID":
+			turn = "rispondi qui a questa domanda sull’elenco"
+		case "IDENTICAL_ROWS":
+			if strings.Contains(msg, "https://") {
+				turn = copyTurn
+			} else {
+				turn = "rispondi qui a questa domanda: vuoi rivedere la chiave?"
+			}
+		default:
+			if next["actor"] == "OPERATOR" || next["actor"] == "HUMAN_THS" {
+				turn = "rispondi qui a verifica conclusa"
+			}
+		}
+	case "WAIT_FOR_HUMAN":
+		turn = "rispondi qui a questa domanda sulla pratica"
+		if link != "" {
+			task := "la scelta nella pagina"
+			switch human["decisionKind"] {
+			case "CHOOSE_FILE":
+				task = "il caricamento del file"
+			case "APPROVE_OR_REJECT", "APPROVE_EACH_ROW":
+				task = "la revisione della proposta"
+			}
+			turn = "apri il link, fai " + task + ", poi torna qui e scrivi «fatto»"
+		}
+	}
+	line := "\nAdesso: " + turn
+	msg = strings.TrimSuffix(msg, line)
+	msg = strings.ReplaceAll(msg, "Adesso:", "Adesso –")
+	room := messageMax - runes(line)
+	if link != "" {
+		msg = strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(strings.Replace(msg, link, "", 1)), "Link:"))
+		shown := "\nLink: " + link
+		if runes(shown) < room {
+			room -= runes(shown)
+			msg = fitMessage(room, need(msg)) + shown
+		} else if msg == "" {
+			msg = "Il collegamento è nella scheda."
+		} else {
+			msg = fitMessage(room, need(msg))
+		}
+	} else if runes(msg) > room {
+		msg = fitMessage(room, need(msg))
+	}
+	next["userMessage"] = strings.TrimSpace(msg) + line
+}

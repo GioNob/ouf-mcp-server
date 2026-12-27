@@ -70,7 +70,7 @@ func presentationRefusal(in Invocation, r GatewayResponse) GatewayResponse {
 		return r
 	}
 	var body struct{ Code string }
-	if strictjson.Valid(r.Body) && json.Unmarshal(r.Body, &body) == nil && body.Code == "CODELIST_ABSTAIN" {
+	if strictjson.Valid(r.Body) && json.Unmarshal(r.Body, &body) == nil && (body.Code == "CODELIST_ABSTAIN" || body.Code == CodelistInvalid && r.Problem != nil && r.Problem.Code == CodelistInvalid) {
 		return r
 	}
 	if CSVRejection(RowPropose, 422, body.Code) == nil {
@@ -147,11 +147,33 @@ func UsableDelay(delay string) string {
 	return delay
 }
 
+const CodelistInvalid = "CODELIST_RESPONSE_INVALID"
+const CSVVersionInvalid = "CSV_VERSION_RESPONSE_INVALID"
+
+// Only the Gateway's closed rejection carries an ordinal. Never retain owner prose.
+func invalidDocument(r GatewayResponse, code string) bool {
+	if !ExchangeTransient(r.Status, nil) || r.CredentialWait || !strictjson.Valid(r.Body) {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(r.Body, &fields) != nil || string(fields["code"]) != strconv.Quote(code) {
+		return false
+	}
+	if code == CSVVersionInvalid {
+		return len(fields) == 2 && string(fields["status"]) == "\"REJECTED\""
+	}
+	var ordinal *int
+	return len(fields) == 1 || len(fields) == 2 && json.Unmarshal(fields["summaryOrdinal"], &ordinal) == nil && ordinal != nil && *ordinal >= 0
+}
+
 // D-174 normalizes only the private exchange. Owner prose and body clocks
 // cannot turn a temporary outage into a permanent rejection.
 func exchangeResponse(r GatewayResponse) GatewayResponse {
 	if r.Status == 0 && r.Problem != nil {
 		r.Status = r.Problem.Status
+	}
+	if invalidDocument(r, CodelistInvalid) {
+		return GatewayResponse{Status: 422, Body: r.Body, BackendRequestID: r.BackendRequestID, Problem: &Problem{Status: 422, Code: CodelistInvalid}}
 	}
 	if ExchangeTransient(r.Status, nil) {
 		delay := r.RetryAfter

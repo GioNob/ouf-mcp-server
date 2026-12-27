@@ -160,6 +160,28 @@ func readKeyReturn(code string, body []byte) *KeyReturn {
 	return nil
 }
 
+// PendingCopies reports only a proved increment, never copies already counted.
+func PendingCopies(body []byte) int64 {
+	k := readKeyReturn(IdenticalRows, body)
+	if k == nil || len(k.Copies) != 1 || len(k.Keys)+len(k.Links) != 0 {
+		return 0
+	}
+	var reply struct {
+		RowOutcome struct {
+			Entered, Held int64
+			Questions     []rowQuestion
+		}
+	}
+	if json.Unmarshal(body, &reply) != nil || len(reply.RowOutcome.Questions) != 1 || reply.RowOutcome.Questions[0].Confirmed != nil {
+		return 0
+	}
+	c := k.Copies[0]
+	if c.No == reply.RowOutcome.Entered && c.Yes-c.No == c.Groups && c.Rows <= reply.RowOutcome.Held {
+		return c.Groups
+	}
+	return 0
+}
+
 // CopiesConfirmed requires a complete answer to the same set of questions.
 // Ordinary rows may have entered while all the copies are still undecided.
 func (k KeyReturn) CopiesConfirmed(raw json.RawMessage) bool {

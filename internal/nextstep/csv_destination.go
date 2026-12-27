@@ -7,12 +7,22 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/displaytime"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 func CSVQuestion(plan Object, q analysis.CSVQuestion) Object {
 	msg := "Quale elenco vuoi aggiornare? Puoi anche crearne uno distinto."
+	if len(q.Options) == 1 {
+		msg = "Non trovo elenchi da aggiornare. Vuoi creare un elenco distinto?"
+	}
 	if len(q.Options) == 2 {
 		msg = "Vuoi aggiornare l’elenco già pubblicato o crearne uno distinto?"
+	}
+	if q.State == orchestration.CSVVersionInvalid {
+		msg = "Non riesco a leggere tutte le destinazioni. Quale degli elenchi disponibili vuoi aggiornare?"
+		if len(q.Options) == 1 {
+			msg = "Non riesco a leggere le destinazioni. Vuoi creare un elenco distinto?"
+		}
 	}
 	if q.State == "BASE_CHANGED" {
 		msg = "L’elenco è cambiato o non è più disponibile. Scegli di nuovo quale aggiornare oppure crea un elenco distinto."
@@ -102,6 +112,8 @@ func CSVVersionBlock(code string) Object {
 func csvVersionReason(code string) string {
 	msg := "Non posso procedere con questo elenco. Controlla il caricamento nella pagina protetta prima di riprovare."
 	switch code {
+	case orchestration.CSVVersionInvalid:
+		msg = "Non riesco a verificare la destinazione scelta. L’apertura va verificata prima di riprovare."
 	case analysis.CSVComparisonEnded:
 		msg = "Il confronto con l’elenco pubblicato si è interrotto. Chiedi al responsabile del servizio di verificarne l’esito."
 	case "CSV_KEY_CHANGE", "CSV_LOCAL_KEY_INVALID", "CSV_LOCAL_KEY_USAGE", "CSV_LOCAL_KEY_MATERIALIZED":

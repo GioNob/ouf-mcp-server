@@ -390,3 +390,68 @@ func TestRefusedColumnsDelivery(t *testing.T) {
 		})
 	}
 }
+
+func TestInvalidVocabularyRead780(t *testing.T) {
+	r := vocabularyRun(t, 3, -2)
+	bridge := r.c.Service.Gateway.(*tableAdoptionBridge)
+	send := bridge.execute
+	bridge.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if req.CapabilityID == csvRead && req.RowOperation == 0 && r.store.rev != nil && r.store.rev.Delivery == CSVReceived {
+			p, rev := r.store.draft.Start.CSV.Pin, r.store.rev
+			return liveResponse(csvObject{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "profileHash": p.ProfileHash, "version": rev.OwnerVersion, "lockVersion": rev.OwnerVersion, "basisHash": rev.BasisHash, "revision": rev.Revision, "state": "BLOCKED", "meaningReview": CSVMeaningProgress{4, 0, false}, "receiptRef": uuid.NewString(), "next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}), nil
+		}
+		if req.RowOperation == orchestration.RowPropose && r.proposals > 0 {
+			return liveResponse(csvObject{"practiceRef": r.store.draft.Start.CSV.Pin.PracticeRef, "state": "VERIFYING", "version": r.store.rev.OwnerVersion + 1, "next": practiceDone("ROW_MODEL_RECORDED", "Stato della pratica aggiornato.")}), nil
+		}
+		if req.RowOperation == orchestration.RowRead {
+			return orchestration.GatewayResponse{Status: 502, Body: []byte(`{"code":"CODELIST_RESPONSE_INVALID","summaryOrdinal":1}`)}, nil
+		}
+		return send(req)
+	}
+	if _, err := r.step(r.cmd); err != nil {
+		t.Fatal(err)
+	}
+	for range 60 {
+		if rev := r.store.rev; rev != nil {
+			if rev.State == "BLOCKED" {
+				if !slices.Equal(rev.UnrecognizedColumns, []int{3}) || !rev.Due.IsZero() || rev.ReviewURL != "" {
+					t.Fatal("wrong isolation", rev.UnrecognizedColumns)
+				}
+				again := *r.cmd
+				again.CommandKey, again.ExpectedRevision = uuid.NewString(), r.store.draft.Revision
+				if _, err := r.step(&again); err != nil {
+					t.Fatal("next plan", err)
+				}
+				for n := 0; r.store.rev.CommandKey != again.CommandKey; n++ {
+					if _, err := r.step(nil); err != nil || n > 60 {
+						t.Fatal("no progress", n, err, r.store.rev.State)
+					}
+				}
+				if got := r.store.rev; len(got.VocabularyMisses) != 1 || !got.HasProposals() {
+					t.Fatal("lost other proposal")
+				}
+				return
+			}
+			rev.Due = time.Time{}
+		}
+		if _, err := r.step(nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Fatal("no local isolation")
+}
+
+func TestVocabularyLimits780(t *testing.T) {
+	d, items, reading := vocabularyReview(t, 3, -2)
+	first, err := BuildCSV(d, items, reading, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reason := range []string{"ORIGINAL_LIMIT", "DISTINCT_LIMIT", "EVIDENCE_LIMIT", "PAGE_LIMIT", "DATE_NOT_RECOGNIZED", "CODELIST_COVERAGE"} {
+		refusal := vocabularyAbstained(t, first, items[3].Name, reason)
+		next, err := BuildCSV(d, items, reading, refusal)
+		if err != nil || len(next.VocabularyMisses) != 1 || !next.proposedFields()[items[2].Name] || next.proposedFields()[items[3].Name] {
+			t.Error(reason, err)
+		}
+	}
+}

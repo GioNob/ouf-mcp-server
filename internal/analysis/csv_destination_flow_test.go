@@ -66,6 +66,34 @@ func versionStart(t *testing.T, o *opening425, st Store, store *selectionStore, 
 	return c.StartBatch(WithBatchMandateGateway(t.Context(), store), i, bind.AssetID, bind.ProfileID, bind.SchemaHash, bind.CommandKey, "proof", bind.UnitProfileRef, BatchDiscoveryContext{TableDiscoveryVersion: 1})
 }
 
+func TestDestinationUnavailable780(t *testing.T) {
+	vocabularies425(t, func(t *testing.T, profile string) {
+		for _, status := range []int{404, 502} {
+			o, _, run := versionFixture(t, profile)
+			normal := o.execute
+			o.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				if r.RowOperation == orchestration.RowDestinations {
+					if status == 404 {
+						return orchestration.GatewayResponse{Status: status}, nil
+					}
+					return orchestration.GatewayResponse{Status: status, Body: []byte(`{"code":"CSV_VERSION_RESPONSE_INVALID","status":"REJECTED"}`)}, nil
+				}
+				if r.CapabilityID == csvOpen {
+					t.Fatal("silent opening")
+				}
+				return normal(r)
+			}
+			if err := run(""); !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			var q *CSVQuestion
+			if err := run(""); !errors.As(err, &q) || len(q.Options) != 1 {
+				t.Errorf("%d: %v", status, err)
+			}
+		}
+	})
+}
+
 func TestCSVVersionGatewayRestart(t *testing.T) {
 	vocabularies425(t, func(t *testing.T, profile string) {
 		o, store, run := versionFixture(t, profile)
@@ -168,14 +196,11 @@ func TestCSVVersionSuccessfulOpening(t *testing.T) {
 					t.Fatal(err)
 				}
 				o.failPin = true
-				err := run("")
-				if mode == "REPLACE" {
-					var q *CSVQuestion
-					if !errors.As(err, &q) || len(o.open) != 0 {
-						t.Fatal("before selection", err)
-					}
-					err = run(q.Options[0].Token)
+				var q *CSVQuestion
+				if err := run(""); !errors.As(err, &q) || len(o.open) != 0 {
+					t.Fatal("before selection", err)
 				}
+				err := run(q.Options[0].Token)
 				if err == nil || len(o.open) != 1 || store.saved.Selection.State != "OPENING" {
 					t.Fatal("interrupted", err, len(o.open))
 				}

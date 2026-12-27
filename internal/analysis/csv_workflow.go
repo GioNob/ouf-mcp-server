@@ -1462,11 +1462,28 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		}
 		return zero, err
 	}
+	// An unreadable summary cannot attest a revision. Keep the receipt of
+	// delivery and isolate only the proposal identified in the frozen plan.
+	readError := func(result orchestration.Result, err error) (CSVRevision, error) {
+		if result.Problem != nil && result.Problem.Code == orchestration.CodelistInvalid && prev.State == "VERIFYING" && !prev.humanRevision() && changed == nil {
+			version := rev.OwnerVersion
+			rev = *prev
+			rev.OwnerVersion = version
+			if err := rev.isolateSummary(s.CSV, result.Body); err != nil {
+				return zero, err
+			}
+			rev.Serial++
+			rev.State, rev.Reasons, rev.Due = "BLOCKED", []string{orchestration.CodelistInvalid}, time.Time{}
+			rev.ReviewURL, rev.ReviewEnd = "", time.Time{}
+			return rev, save(rev)
+		}
+		return readFailure(err, result.Observation)
+	}
 	switch stage {
 	case "VERIFYING":
 		result, err := readModel()
 		if err != nil {
-			return readFailure(err, result.Observation)
+			return readError(result, err)
 		}
 		if err = rev.verified(s, result.Body); err != nil {
 			return invalidModel(result, err)
@@ -1492,13 +1509,13 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		}
 		result, err := c.csvPracticeRead(ctx, i, sum, s.Epoch, p, s.CSV.ReviewMeanings())
 		if err != nil {
-			return readFailure(err, result.Observation)
+			return readError(result, err)
 		}
 		err = rev.review(p, result.Body)
 		if errors.Is(err, errCSVAttestation) {
 			model, e := readModel()
 			if e != nil {
-				return readFailure(e, model.Observation)
+				return readError(model, e)
 			}
 			version := rev.OwnerVersion
 			if rev.Meaning != nil {
@@ -2297,6 +2314,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		return pause(orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule}))
 	}
 	switch decision.Action() {
+	case orchestration.ReadReceipt:
+		// The next pass reconciles this saved command and hash.
+		return persist()
 	case orchestration.Correct:
 		code := decision.Code()
 		if rev.HasProposals() && result.Problem != nil && result.Problem.Code == "CODELIST_ABSTAIN" {

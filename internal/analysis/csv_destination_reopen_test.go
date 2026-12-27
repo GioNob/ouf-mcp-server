@@ -312,7 +312,7 @@ func currentAnswer(d CSVDestination) orchestration.GatewayResponse {
 }
 
 // Who asked to update a list never ends up creating one because the list was
-// withdrawn in the meantime. Who was never asked still opens without a question.
+// withdrawn in the meantime. A first creation also requires a choice.
 func TestCSVVersionReopeningAsksAgain(t *testing.T) {
 	vocabularies425(t, func(t *testing.T, profile string) {
 		for _, pending := range []string{"question", "answer", "epoch", "none"} {
@@ -346,15 +346,12 @@ func TestCSVVersionReopeningAsksAgain(t *testing.T) {
 						next = restarted(t, err, CSVOpeningOver)
 					}
 					c.lists = none
-					if pending == "none" {
-						_, _ = c.call(next, "")
-						if _, err := c.call(next, ""); errors.As(err, new(*CSVQuestion)) || c.opens != 1 {
-							t.Fatal("a question nobody needs", err, c.opens)
-						}
-						return
-					}
 					q := c.ask(next)
-					if q.State != "BASE_CHANGED" || len(q.Options) != 1 || c.opens != 0 {
+					want := "BASE_CHANGED"
+					if pending == "none" {
+						want = "DESTINATION_REQUIRED"
+					}
+					if q.State != want || len(q.Options) != 1 || c.opens != 0 {
 						t.Fatal("created without asking", q, c.opens)
 					}
 					if _, err := c.call(next, q.Options[0].Token); errors.As(err, new(*CSVQuestion)) || c.opens != 1 {

@@ -267,7 +267,7 @@ func csvKeyParts(r analysis.CSVRevision, k orchestration.KeyReturn) []messagePar
 		parts = append(parts, need("Per ogni gruppo, quale colonna è il codice che la fonte assegna, diverso per ogni riga?"))
 	}
 	if len(k.Keys) > 0 {
-		parts = append(parts, extra("Le righe con il codice mancante o ripetuto restano in quarantena."))
+		parts = append(parts, extra("I conteggi sono provvisori. Se confermi le copie identiche entra una riga per gruppo."))
 	}
 	if len(k.Links) == 1 && len(r.KeyReturn.Links) == 1 {
 		q := k.Links[0]
@@ -377,15 +377,18 @@ func csvRowsEnter(n int64) string {
 // only follow that answer. Another plan is always possible, and leaves it.
 func (e Engine) csvIdenticalRows(id string, p analysis.CSVPin, r analysis.CSVRevision) Object {
 	k, code := r.KeyReturn, r.Reasons[0]
-	msg := "Ci sono righe identiche. Scegli nella pagina protetta se far entrare una riga per gruppo, poi scrivi «fatto»."
+	msg := "Ci sono righe identiche. Se le confermi entra una riga per gruppo."
 	if k.Identical > 0 {
 		groups := fmt.Sprintf("%d gruppi", k.Groups)
 		if k.Groups == 1 {
 			groups = "un gruppo"
 		}
-		msg = fmt.Sprintf("Ci sono %d righe identiche in %s. Nella pagina protetta del rifiuto scegli se far entrare una riga per gruppo. Scrivi «fatto» dopo la scelta.", k.Identical, groups)
+		msg = fmt.Sprintf("Ci sono %d righe identiche in %s. Se le confermi entra una riga per gruppo.", k.Identical, groups)
 	}
-	if analysis.CSVReasonsLink(p.PracticeRef, r.ReasonsURL) && runes(msg+" "+r.ReasonsURL) <= messageMax {
+	if len(k.Copies) == 1 && k.Copies[0].Yes-k.Copies[0].No == k.Groups {
+		msg = fmt.Sprintf("Per ora entrano %d righe su %d%s.", k.Copies[0].No, k.Rows, copyCondition(k.Groups))
+	}
+	if analysis.CSVReasonsLink(p.PracticeRef, r.ReasonsURL) && runes(msg+" "+r.ReasonsURL)+runes(copyLine) <= messageMax {
 		msg += " " + r.ReasonsURL
 	}
 	args := Object{"analysisId": id, "view": "ROW_MODEL"}

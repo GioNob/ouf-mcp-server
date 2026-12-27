@@ -17,12 +17,13 @@ func TestCSVPublishedDataMessageLimit(t *testing.T) {
 	const link = origin + "/trusted-human/published-data/?practice=" + practice
 	const suffix = " Puoi vedere i dati qui: " + link
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", origin)
-	for _, size := range []int{400, 401, 4000} {
+	limit := messageMax - runes(doneLine)
+	for _, size := range []int{limit, limit + 1, 4000} {
 		message := strings.Repeat("è", size-runes(suffix))
 		next := apiDone("READ_VERIFIED", message, "SUCCEEDED")
 		AddCSVSummary(next, practice, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{Link: link}})
 		msg := next["userMessage"].(string)
-		if runes(msg) > messageMax || !strings.HasSuffix(msg, link) || size == 400 && msg != message+suffix || size > 401 && msg != publishedBrief+suffix {
+		if runes(msg) > messageMax || !strings.HasSuffix(msg, link) || size == limit && msg != message+suffix || size > limit+1 && msg != publishedBrief+suffix {
 			t.Error(size, msg)
 		}
 	}
@@ -189,7 +190,7 @@ func TestCSVSummaryOfAnyLength(t *testing.T) {
 				list = append(list, wanted{"rows", short, there})
 			}
 		}
-		room := messageMax
+		room := messageMax - runes(doneLine)
 		for _, w := range list {
 			if room -= w.short + 1; room+1 < 0 {
 				break
@@ -238,7 +239,7 @@ func TestCSVVersionSummaryLengths(t *testing.T) {
 		t.Fatal(got)
 	}
 	counts.New, counts.Recognized = 444, 1_000_000
-	if got := message(csvAdviceUpdate); runes(got) != messageMax || !strings.HasSuffix(got, page) {
+	if got := message(csvAdviceUpdate); runes(got)+runes(doneLine) > messageMax || !strings.HasSuffix(got, page) || !strings.Contains(got, "444 oggetti nuovi") {
 		t.Fatal(got)
 	}
 }

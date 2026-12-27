@@ -367,7 +367,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 			}
 		}
 		call("WAIT_FOR_HUMAN")
-		if msg := next["userMessage"]; msg != "Apri la scheda nella THS per confermare, chiedere modifiche o rifiutare. La chat attende la decisione. 8 righe su 301 restano in quarantena. Le trovi raccolte per motivo nella pagina di approvazione. I numeri possono cambiare con le tue risposte nella pagina.\nLink: https://review.invalid/card" {
+		if msg := next["userMessage"]; msg != "La scheda nella THS è pronta per la tua decisione. 8 righe su 301 restano in quarantena. Le trovi raccolte per motivo nella pagina di approvazione. I numeri possono cambiare con le tue risposte nella pagina.\nLink: https://review.invalid/card\nAdesso: apri il link, fai la revisione della proposta, poi torna qui e scrivi «fatto»" {
 			t.Error(msg)
 		}
 		if mode == "postgres" {
@@ -539,7 +539,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 		call("CALL_TOOL")
 		call("DONE")
 		const prefix = "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere "
-		if next["userMessage"] != prefix+"1 elemento." {
+		if next["userMessage"] != prefix+"1 elemento.\nAdesso: hai finito" {
 			t.Fatal("count inferred without owner", next)
 		}
 		legacy := string(receipt)
@@ -550,7 +550,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 			next = search
 			call("DONE")
 			msg := next["userMessage"].(string)
-			if strings.Contains(msg, "Una colonna è pubblica") != (openColumns == 1) || strings.Contains(msg, "Nessuna colonna è pubblica") != (openColumns == 0) || strings.Contains(msg, "Il 25/12 un collega autorizzato") != (openColumns == 0) || !strings.HasSuffix(msg, link) {
+			if strings.Contains(msg, "Una colonna è pubblica") != (openColumns == 1) || strings.Contains(msg, "Nessuna colonna è pubblica") != (openColumns == 0) || strings.Contains(msg, "Il 25/12 un collega autorizzato") != (openColumns == 0) || !strings.HasSuffix(msg, link+"\nAdesso: hai finito") {
 				t.Fatal(msg)
 			}
 		}
@@ -577,7 +577,7 @@ func checkCSVChat(t *testing.T, svc *orchestration.Service, store *csvStore, i o
 			if tc.field == link {
 				checkDelayed(session, "urban.object.search", "urban.object.search", search["arguments"], next)
 			}
-			if next["reasonCode"] != "READ_VERIFIED" || next["userMessage"] != prefix+tc.want || tc.want == "1 elemento." && string(receipt) != legacy {
+			if next["reasonCode"] != "READ_VERIFIED" || next["userMessage"] != prefix+tc.want+"\nAdesso: hai finito" || tc.want == "1 elemento." && string(receipt) != legacy {
 				t.Error("unexpected published data receipt")
 			}
 		}

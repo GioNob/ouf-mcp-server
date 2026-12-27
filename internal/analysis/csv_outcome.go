@@ -92,6 +92,7 @@ func csvOutcome(body []byte) *CSVOutcome {
 // owner does not say where every row goes.
 type CSVReviewRows struct {
 	HeldRows, RowCount int64
+	PendingCopies      int64                      `json:"-"`
 	Reasons            [6]HeldReason              `json:"-"`
 	Told               orchestration.CSVRowCounts `json:"-"`
 }
@@ -104,7 +105,7 @@ func csvReviewRows(body []byte) CSVReviewRows {
 			if told.Rows == told.Entered {
 				return CSVReviewRows{}
 			}
-			rows := CSVReviewRows{HeldRows: told.Held, RowCount: told.Rows, Told: told}
+			rows := CSVReviewRows{HeldRows: told.Held, RowCount: told.Rows, Told: told, PendingCopies: orchestration.PendingCopies(body)}
 			copy(rows.Reasons[:], heldReasons(reply.RowOutcome, told.Held))
 			return rows
 		}

@@ -384,7 +384,9 @@ func (s *workflowServer) validateNext(name string, result *mcp.CallToolResult) *
 		if next["action"] == "CALL_TOOL" {
 			original, _ := body["next"].(nextstep.Object)
 			if !nextstep.CheckedOwnerCall(original) {
-				return workflowError(nextstep.Object{"code": "OWNER_CLOCK_UNCHECKED", "next": nextstep.ManualBlock("OWNER_CLOCK_UNCHECKED", "Verifica il percorso di osservazione.", "OPERATOR")})
+				stop := nextstep.ManualBlock("OWNER_CLOCK_UNCHECKED", "Verifica il percorso di osservazione.", "OPERATOR")
+				nextstep.Guide(stop)
+				return workflowError(nextstep.Object{"code": "OWNER_CLOCK_UNCHECKED", "next": stop})
 			}
 		}
 		// Preserve exact integers in any retained command arguments.
@@ -404,6 +406,7 @@ func (s *workflowServer) validateNext(name string, result *mcp.CallToolResult) *
 			}
 			return s.valid(tool, args)
 		})
+		nextstep.Guide(checked)
 		updated, _ := json.Marshal(checked)
 		if !bytes.Equal(raw, updated) {
 			body["next"] = checked
@@ -418,6 +421,7 @@ func (s *workflowServer) validateNext(name string, result *mcp.CallToolResult) *
 	}
 	const code = "NEXT_CONTRACT_INVALID"
 	fallback := nextstep.ManualBlock(code, "Chiedi all’operatore di verificare il passo successivo.", "OPERATOR")
+	nextstep.Guide(fallback)
 	body = nextstep.Object{"code": code, "next": fallback}
 	if name == "ouf.wait" {
 		body["changed"], body["observation"] = false, nil
@@ -598,6 +602,9 @@ func (s *workflowServer) observedEngine(ctx context.Context, result *mcp.CallToo
 }
 
 func (s *workflowServer) evaluateNext(engine nextstep.Engine, c manifest.Capability, args, obs nextstep.Object, failed, batch bool) nextstep.Object {
+	if failed && c.ToolName == "source.onboarding.revision.prepare" && obs["code"] == "ONB_REVISION_PRECONDITION" {
+		return revisionPrecondition()
+	}
 	if batch {
 		return engine.BatchNext(c.ToolName, args, obs, failed)
 	}

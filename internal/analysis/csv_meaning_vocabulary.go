@@ -57,7 +57,8 @@ func (s CodelistSummary) unrecognized() bool {
 		reason = s.ThreeClasses.Reason
 	}
 	switch reason {
-	case "INCOMPATIBLE", "NO_MATCH", "NO_COMPATIBLE_SCHEME", "AMBIGUOUS_SCHEME", "INSUFFICIENT_SUPPORT", "DIVERGENT_IRIS", "LIMIT":
+	case "INCOMPATIBLE", "NO_MATCH", "NO_COMPATIBLE_SCHEME", "AMBIGUOUS_SCHEME", "INSUFFICIENT_SUPPORT", "DIVERGENT_IRIS", "LIMIT",
+		"ORIGINAL_LIMIT", "DISTINCT_LIMIT", "EVIDENCE_LIMIT", "PAGE_LIMIT", "DATE_NOT_RECOGNIZED", "CODELIST_COVERAGE":
 		return s.V2() && s.Status == "ABSTAINED"
 	}
 	return false
@@ -138,4 +139,33 @@ func withoutMissed(choices []TableDisposition, ordinal int, misses []vocabularyM
 	return slices.DeleteFunc(choices, func(v TableDisposition) bool {
 		return v.Preferred.requiresCodelist() && slices.ContainsFunc(failed, func(list []CodelistScheme) bool { return slices.Equal(list, v.Preferred.Codelist.Schemes) })
 	})
+}
+
+// summaryOrdinal indexes the proposals, not the columns of the file.
+func (r *CSVRevision) isolateSummary(b *CSVBinding, raw []byte) error {
+	known, err := r.boundProposals(b)
+	if err != nil || len(known) == 0 {
+		return ErrProfile
+	}
+	var failure struct{ SummaryOrdinal *int }
+	if json.Unmarshal(raw, &failure) != nil {
+		return ErrProfile
+	}
+	index := 0
+	if failure.SummaryOrdinal != nil {
+		index = *failure.SummaryOrdinal
+	} else if len(known) != 1 {
+		return ErrProfile
+	}
+	for n, name := range b.snapshot().Projection.Header {
+		if known[name] {
+			if index == 0 {
+				r.UnrecognizedColumns = []int{n}
+				r.CodelistSummaries = slices.DeleteFunc(slices.Clone(r.CodelistSummaries), func(s CodelistSummary) bool { return s.Field == name })
+				return nil
+			}
+			index--
+		}
+	}
+	return ErrProfile
 }

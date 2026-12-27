@@ -44,3 +44,18 @@ func TestCodelistD174(t *testing.T) {
 		}
 	}
 }
+func TestInvalidSummary780(t *testing.T) {
+	r := exchangeResponse(GatewayResponse{Status: 502, Body: []byte(`{"code":"CODELIST_RESPONSE_INVALID","summaryOrdinal":1}`)})
+	if r.Problem == nil || r.Problem.Code != "CODELIST_RESPONSE_INVALID" || ExchangeTransient(r.Status, nil) {
+		t.Fatal(r.Problem)
+	}
+}
+
+func TestInvalidDocumentDecision780(t *testing.T) {
+	for op, want := range map[AttemptOperation]AttemptAction{ReadOwner: Stop, Propose: ReadReceipt} {
+		d := DecideAttempt(AttemptEvent{Operation: op, Result: Result{Observation: OwnerObservation{Status: 502, Code: CodelistInvalid}}})
+		if d.Action() != want {
+			t.Error(op, d.Action())
+		}
+	}
+}

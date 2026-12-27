@@ -661,6 +661,21 @@ func decideAttempt(e AttemptEvent, now time.Time) Decision {
 		d.state, d.uncertain = Succeeded, false
 		return resume(Retry)
 	}
+	// A complete but incompatible Gateway reply says nothing about a
+	// mutation's effect. Its receipt, not another dispatch, must decide.
+	if (o.Status == 502 || o.Status == 422) && (o.Code == CodelistInvalid || o.Code == CSVVersionInvalid) && !invalidWindow && !permanent && o.Reason != CredentialWait {
+		switch e.Operation {
+		case ReadOwner:
+			d.state, d.action, d.diagnosis = Rejected, Stop, ErrCSVShape
+			return d
+		case Propose:
+			d.state, d.action, d.uncertain = OutcomeUnknown, ReadReceipt, true
+			return d
+		case OpenCSV:
+			d.state, d.action, d.uncertain = OutcomeUnknown, Stop, true
+			return d
+		}
+	}
 	op := RowOperation(0)
 	if e.Operation == Propose {
 		op = RowPropose

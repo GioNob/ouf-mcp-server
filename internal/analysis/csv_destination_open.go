@@ -248,24 +248,32 @@ func (c Coordinator) versionedOpening(ctx context.Context, i orchestration.Ident
 			}
 			now = time.Now().UTC()
 			refusal := versionRefusal(result)
+			status := result.Observation.Status
 			switch {
 			case !now.Before(s.Deadline):
 				s.State, s.Code = "BLOCKED", "BUDGET_EXHAUSTED"
+			case refusal != nil && (refusal.Code == orchestration.CSVVersionInvalid || status == 404 && refusal.Code != "CSV_AUTHORITY"):
+				s.offer(nil)
+				s.Code = orchestration.CSVVersionInvalid
+				answer = ""
 			case refusal != nil:
 				s.State, s.Code = "BLOCKED", refusal.Code
 			case err != nil:
 				d := orchestration.DecisionFromError(err)
-				if d.Action() != orchestration.Wait && !orchestration.ExchangeTransient(result.Observation.Status, err) {
+				if d.Action() != orchestration.Wait && !orchestration.ExchangeTransient(status, err) {
 					s.State, s.Code = "BLOCKED", "CSV_BLOCKED"
 				} else {
 					s.pause(now, maxTime(result.Observation.Due, d.Due()))
 				}
 			default:
 				lists, e := readCSVLists(result.Body)
-				if e != nil || result.Replay || result.Observation.Status != 200 {
+				if result.Replay || status != 200 || e != nil && lists == nil {
 					s.State, s.Code = "BLOCKED", "CSV_DRIFT"
 				} else {
 					s.offer(lists)
+					if e != nil {
+						s.Code = orchestration.CSVVersionInvalid
+					}
 					answer = ""
 				}
 			}

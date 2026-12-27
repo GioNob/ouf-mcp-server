@@ -543,6 +543,12 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 			out.Body, _ = io.ReadAll(io.LimitReader(res.Body, limit+1))
 			return orchestration.CSVVersionResponse(out), nil
 		}
+		// Only a complete, closed Gateway refusal can override a 502.
+		if out.Status == http.StatusBadGateway && (versioned || in.CodelistExchange || in.CapabilityID == "ouf.managed-source.onboarding.read") {
+			if body, err := io.ReadAll(io.LimitReader(res.Body, min(limit, 512)+1)); err == nil && int64(len(body)) <= min(limit, 512) {
+				out.Body = body
+			}
+		}
 		if (versioned || csv || in.CSVReceiptRead || in.RowOperation != 0 || in.CapabilityID == "ouf.managed-source.onboarding.read") && orchestration.ExchangeTransient(out.Status, nil) {
 			if len(res.Header.Values("Retry-After")) != 1 {
 				out.RetryAfter = ""

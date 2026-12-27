@@ -34,7 +34,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.latestOpening":    "BatchStart*2 ReadBatchStart",
 	"postgres.Store.validBatchStorageID":    "ReadBatchStart",
 	"analysis.Coordinator.reopening":        "BatchStart*2",
-	"analysis.Coordinator.versionedOpening": "Action*3 BatchStart CSVOpeningWait DecideAttempt DecisionFromError Due*5 Observation*3 SavedDue VerifyTableMandate attemptBudget csvCall openCSV openingFailure*2",
+	"analysis.Coordinator.versionedOpening": "Action*3 BatchStart CSVOpeningWait DecideAttempt DecisionFromError Due*5 Observation*2 SavedDue VerifyTableMandate attemptBudget csvCall openCSV openingFailure*2",
 	"orchestration.CSVVersionResponse":      "RetryAfter",
 	// D-155. SettleEpoch is the only decision on a changed policy version. Its
 	// loop is bounded and reads the policy, never an owner; policyMoving is the
@@ -664,7 +664,8 @@ var reviewedConsumers = map[string]string{
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
 	"analysis.proposalVersion": `CSVRevision TableDraft`,
 	// The optional open data card no longer schedules a model verification retry.
-	"analysis.Coordinator.CSVStep": `Action*9 BatchStart BuildCSV CSVKeyPropertyError*10 CSVRevision*8 CSVSnapshot*2 Code*2 DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*11 Observation*6 OwnerObservation*5 Result*4 SaveCSV*9 SavedDue*3 VerifyTableMandate attemptBudget checkCSV checkDeadline*3 csvCall csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.CSVRevision.isolateSummary": "CSVRevision",
+	"analysis.Coordinator.CSVStep":        `Action*9 BatchStart BuildCSV CSVKeyPropertyError*10 CSVRevision*9 CSVSnapshot*2 Code*2 DecideAttempt*7 Decision DecisionFromError Diagnosis*2 Due*12 Observation*4 OwnerObservation*5 Result*5 SaveCSV*9 SavedDue*3 VerifyTableMandate attemptBudget checkCSV checkDeadline*3 csvCall csvPin*3 deliverCSV mandateDecision ownerDecision`,
 	// The question of the owner about the keys is saved on a refused revision. It adds no dispatch or clock.
 	"analysis.CSVRevision.keyReturned": `CSVRevision Observed*2`,
 	"analysis.CSVRevision.KeyAnswer":   `CSVRevision`,

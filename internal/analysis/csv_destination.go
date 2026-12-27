@@ -118,13 +118,19 @@ func readCSVLists(raw []byte) ([]CSVList, error) {
 	}
 	out := make([]CSVList, 0, len(entries))
 	seen := map[string]bool{}
+	var invalid error
 	for _, entry := range entries {
 		var item CSVList
 		fields, ok := closedFields(entry, "name", "destination", "visibleSince", "visibleRows")
-		if !ok || json.Unmarshal(entry, &item) != nil || item.since().IsZero() || item.VisibleRows < 0 || item.VisibleRows >= 1<<53 || !item.Destination.valid() || item.Destination.Mode != "REPLACE" || seen[item.Destination.SourceID] {
-			return nil, ErrProfile
+		if !ok || json.Unmarshal(entry, &item) != nil || item.since().IsZero() || item.VisibleRows < 0 || item.VisibleRows >= 1<<53 || !item.Destination.valid() || item.Destination.Mode != "REPLACE" {
+			invalid = ErrProfile
+			continue
 		}
 		if _, ok = closedFields(fields["destination"], "mode", "sourceId", "basePracticeRef", "basePublicationRef"); !ok {
+			invalid = ErrProfile
+			continue
+		}
+		if seen[item.Destination.SourceID] {
 			return nil, ErrProfile
 		}
 		seen[item.Destination.SourceID] = true
@@ -132,7 +138,7 @@ func readCSVLists(raw []byte) ([]CSVList, error) {
 		out = append(out, item)
 	}
 	distinctNames(out)
-	return out, nil
+	return out, invalid
 }
 
 // Kept inside the profile until the frozen source has replaced the opening.
@@ -194,9 +200,6 @@ func (s *CSVSelection) offer(lists []CSVList) {
 	if len(lists) == 0 && s.Asked {
 		s.Changed = true // The list of that choice is gone.
 	}
-	if len(lists) == 0 && !s.Changed {
-		s.selectList(CSVDestination{Mode: "NEW"}, "")
-	}
 }
 
 // WasAsked reports that the person was offered a list, or chose one. From then on
@@ -205,6 +208,7 @@ func (s CSVSelection) WasAsked() bool {
 	return s.Asked || s.Changed || s.Hint != nil || len(s.Lists) > 0 || s.Answer != "" || s.Selected != nil && s.Selected.Mode == "REPLACE"
 }
 func (s *CSVSelection) selectList(d CSVDestination, answer string) {
+	s.Code = ""
 	s.State, s.Selected, s.Answer, s.Lists = "DESTINATION_SELECTED", &d, answer, nil
 }
 func (s CSVSelection) token(id string, d CSVDestination) string {
@@ -233,6 +237,9 @@ func (s CSVSelection) question(id, cursor string) *CSVQuestion {
 	q := &CSVQuestion{State: "DESTINATION_REQUIRED"}
 	if s.Changed {
 		q.State = "BASE_CHANGED"
+	}
+	if s.Code == orchestration.CSVVersionInvalid {
+		q.State = s.Code
 	}
 	page := func(i int) string { return Digest([]any{"csv-page", id, s.Revision, i}) }
 	first := 0

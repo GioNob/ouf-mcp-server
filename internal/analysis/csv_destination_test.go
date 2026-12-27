@@ -51,7 +51,7 @@ func TestCSVVersionSelection(t *testing.T) {
 	for _, changed := range []bool{false, true} {
 		s := CSVSelection{Changed: changed}
 		s.offer([]CSVList{})
-		if changed && s.Selected != nil || !changed && (s.Selected == nil || s.Selected.Mode != "NEW") {
+		if s.Selected != nil || s.State != "DESTINATION_REQUIRED" || !s.choose("file", s.question("file", "").Options[0].Token) {
 			t.Fatal("empty list after change", s)
 		}
 	}
@@ -82,5 +82,14 @@ func TestCSVVersionWait(t *testing.T) {
 	s.pause(now, now.Add(2*time.Hour))
 	if s.State != "BLOCKED" {
 		t.Fatal("deadline")
+	}
+}
+
+func TestMixedDestinations780(t *testing.T) {
+	a, b, c := listed("A"), listed("B"), listed("C")
+	b.VisibleRows = -1
+	lists, err := readCSVLists(wire255([]CSVList{a, b, c}))
+	if err == nil || len(lists) != 2 || lists[0].Destination != a.Destination || lists[1].Destination != c.Destination {
+		t.Fatal("valid siblings lost")
 	}
 }

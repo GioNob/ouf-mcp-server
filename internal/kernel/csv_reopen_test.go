@@ -552,7 +552,7 @@ func TestCSVLoadedButReserved(t *testing.T) {
 				if (next["tool"] == "ouf.wait") != (c.first != "") || !strings.Contains(first, c.first) || c.first != "" && !strings.HasPrefix(first, "I dati stanno cambiando.") {
 					t.Fatal(next)
 				}
-				if told := c.owner == "VISIBLE"; strings.HasSuffix(first, link) != told {
+				if told := c.owner == "VISIBLE"; strings.HasSuffix(guidedBody(t, first), link) != told {
 					t.Fatal("link", first)
 				}
 				later := ""

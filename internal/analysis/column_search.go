@@ -138,10 +138,13 @@ func (p *CSVPipeline) receiveColumns(ordinals []int, results []columnResult, err
 		}
 		return nil
 	}
-	if unreadable && len(ordinals) == 1 {
+	if (unreadable || errors.Is(err, errSplitColumns)) && len(ordinals) == 1 {
 		s := p.Columns[ordinals[0]]
 		s.Batch.Result = &columnResult{ID: s.Batch.ID, State: "INCOMPLETE"}
 		s.Stage, s.Truncated, s.Cause = 8, true, "Significato non leggibile"
+		if !unreadable {
+			s.Cause = "Risposta troppo grande"
+		}
 		return nil
 	}
 	if err != nil {

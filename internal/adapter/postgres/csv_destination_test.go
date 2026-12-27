@@ -48,13 +48,27 @@ func TestCSVVersionPostgresSelectionFence(t *testing.T) {
 		return s
 	}
 	b := read()
+	// An unreadable destination list survives a restart as an unanswered
+	// question. A stale worker cannot silently create a new list.
+	pendingChoice := analysis.CSVSelection{Revision: 1, State: "DESTINATION_REQUIRED", Code: "CSV_VERSION_RESPONSE_INVALID"}
+	if err = store.SaveCSVSelection(ctx, scope, b, pendingChoice); err != nil {
+		t.Fatal(err)
+	}
+	if fresh := read().Selection; fresh.Selected != nil || fresh.Code != pendingChoice.Code || fresh.State != pendingChoice.State {
+		t.Fatal("lost question")
+	}
+	stale := analysis.CSVSelection{Revision: 1, State: "DESTINATION_SELECTED", Selected: &analysis.CSVDestination{Mode: "NEW"}}
+	if err = store.SaveCSVSelection(ctx, scope, b, stale); !errors.Is(err, analysis.ErrConflict) {
+		t.Fatal("stale NEW", err)
+	}
+	b = read()
 	d := analysis.CSVDestination{Mode: "REPLACE", SourceID: "csv-" + uuid.NewString(), BasePracticeRef: uuid.NewString(), BasePublicationRef: "bundle"}
-	question := analysis.CSVSelection{Revision: 1, State: "DESTINATION_REQUIRED", Lists: []analysis.CSVList{{Name: "Primo", Destination: d}}}
+	question := analysis.CSVSelection{Revision: 2, State: "DESTINATION_REQUIRED", Lists: []analysis.CSVList{{Name: "Primo", Destination: d}}}
 	if err = store.SaveCSVSelection(ctx, scope, b, question); err != nil {
 		t.Fatal(err)
 	}
 	b = read()
-	selected := analysis.CSVSelection{Revision: 2, State: "DESTINATION_SELECTED", Selected: &d}
+	selected := analysis.CSVSelection{Revision: 3, State: "DESTINATION_SELECTED", Selected: &d}
 	if err = store.SaveCSVSelection(ctx, scope, b, selected); err != nil {
 		t.Fatal(err)
 	}

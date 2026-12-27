@@ -23,9 +23,9 @@ var csvMessages = map[string]string{
 	analysis.CSVExecutionBlocked: "Il caricamento è bloccato. Chiedi al responsabile della fonte di verificare la pratica nella THS.",
 	"VERIFYING":                  "È in corso la verifica del significato delle righe e delle colonne.",
 	"PASS":                       "La verifica è riuscita. Preparo la scheda." + rowExclusion,
-	"IN_REVIEW":                  "Apri la scheda nella THS per confermare, chiedere modifiche o rifiutare. La chat attende la decisione.",
+	"IN_REVIEW":                  "La scheda nella THS è pronta per la tua decisione.",
 	"CHANGES_REQUESTED":          "Hai chiesto una modifica. Verifico le scelte indicate nella scheda.",
-	"BLOCKED":                    "Rileggo la bozza per aggiornare la proposta.",
+	"BLOCKED":                    "La verifica non ha approvato la proposta e non ha indicato il motivo. Rileggo la bozza.",
 	"STALE":                      "Rileggo la tabella per completare la verifica con le informazioni aggiornate.",
 	"APPROVED":                   "La tabella è stata approvata nella THS. Attendo la preparazione della pubblicazione.",
 	"CANDIDATE_FROZEN":           "La configurazione approvata è pronta. Attendo i controlli preliminari.",
@@ -183,6 +183,12 @@ func csvStopMessage(code string) string {
 
 // csvRefusal names what the verification refused. The choices are kept.
 func csvRefusal(r analysis.CSVRevision) string {
+	if r.State == "BLOCKED" && len(r.Reasons) > 0 {
+		if r.Reasons[0] == orchestration.CodelistInvalid {
+			return "La verifica di un vocabolario è illeggibile. Rivedo la proposta interessata."
+		}
+		return "La verifica ha fermato la proposta perché " + csvRefusalTopic(r.Reasons[0]) + ". Rileggo la bozza."
+	}
 	if r.State == analysis.CSVRefused && len(r.Reasons) == 1 && r.Reasons[0] == "IDENTICAL_ROWS" {
 		return "La proposta non è stata accettata. Rileggo la bozza per correggere come distinguere le righe identiche."
 	}
@@ -333,7 +339,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 	case r.State == analysis.CSVRefused && r.KeyAgain && r.KeyReturn != nil && len(r.KeyReturn.Keys) == 1:
 		station = "PROPOSE"
 		k := r.KeyReturn.Keys[0]
-		msg = fmt.Sprintf("Hai già confermato la chiave: per ora entrano %d righe su %d, le altre restano in quarantena con il motivo. Il numero può cambiare con le tue risposte nella pagina. Ripresento io la stessa proposta. Non devi fare nulla.", k.Entered, k.Rows)
+		msg = fmt.Sprintf("Hai già confermato la chiave: per ora entrano %d righe su %d%s. Ripresento io la stessa proposta.", k.Entered, k.Rows, copyCondition(r.KeyReturn.Groups))
 		next = e.batchCall("ANALYSIS_CONTINUE", "source.analysis.read", read, nil)
 	case r.State == analysis.CSVRefused && len(r.Reasons) == 1 && r.Reasons[0] == analysis.CSVUnexplained:
 		return "PROPOSE", e.csvUnexplained(id, p, r)

@@ -570,9 +570,9 @@ func (r WaitRef) Next(token string) Object {
 	if r.LinkEnd != "" {
 		s["human"].(Object)["expiresAt"] = r.LinkEnd
 	}
-	s["userMessage"] = "Apri il collegamento di revisione. La chat attenderà la decisione."
+	s["userMessage"] = "La scheda è pronta per la revisione."
 	if r.Decision == "CHOOSE_FILE" {
-		s["userMessage"] = "Apri il selettore OUF e scegli il file. Controllo io quando arriva: non serve scrivere in chat."
+		s["userMessage"] = "Il selettore OUF è pronto per il file."
 		// The person sees the link first; the server holds ouf.wait until the next check.
 		if at, err := time.Parse(time.RFC3339Nano, r.NotBefore); err == nil {
 			s["pollAfterSeconds"] = int(max(time.Until(at), 0).Round(time.Second) / time.Second)

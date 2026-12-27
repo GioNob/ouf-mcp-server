@@ -74,7 +74,7 @@ func TestCSVSearchReceipt(t *testing.T) {
 		}
 		return next
 	}
-	if msg := run(true)["userMessage"]; msg != "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere 2 elementi." {
+	if msg := guidedBody(t, run(true)["userMessage"].(string)); msg != "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere 2 elementi." {
 		t.Fatal(msg)
 	}
 	// The rows in quarantine inform the person and prove nothing. A count that
@@ -82,12 +82,12 @@ func TestCSVSearchReceipt(t *testing.T) {
 	const plainRead = "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere 2 elementi."
 	fields = 7
 	delete(receipt, "heldRows")
-	if msg := run(true)["userMessage"]; msg != plainRead {
+	if msg := guidedBody(t, run(true)["userMessage"].(string)); msg != plainRead {
 		t.Error(msg)
 	}
 	for _, bad := range []any{-1, nil, 1.5, "PRIVATE"} {
 		receipt["heldRows"] = bad
-		if msg := run(true)["userMessage"]; msg != plainRead {
+		if msg := guidedBody(t, run(true)["userMessage"].(string)); msg != plainRead {
 			t.Error(bad, msg)
 		}
 	}
@@ -104,7 +104,7 @@ func TestCSVSearchReceipt(t *testing.T) {
 		{293, 8, "Con le tue autorizzazioni puoi leggere 293 oggetti; 8 righe sono in attesa di correzione."},
 	} {
 		receipt["count"], receipt["heldRows"] = tc.count, tc.held
-		if msg := run(true)["userMessage"]; msg != tc.want+" Non ricaricare il file corretto: i dati comparirebbero due volte." {
+		if msg := guidedBody(t, run(true)["userMessage"].(string)); msg != tc.want+" Non ricaricare il file corretto: i dati comparirebbero due volte." {
 			t.Error(msg)
 		}
 	}

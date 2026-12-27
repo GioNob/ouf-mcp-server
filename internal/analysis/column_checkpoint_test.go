@@ -29,6 +29,10 @@ func TestColumnMeaningPartialWave(t *testing.T) {
 	if len(search) != 1 {
 		t.Fatal("size not reduced")
 	}
+	copy := restartPipeline(t, p)
+	if err := copy.receiveColumns(search, nil, errSplitColumns); err != nil || copy.Columns[0].Stage != 8 || copy.Columns[0].Cause != "Risposta troppo grande" || copy.Columns[1].Stage == 8 {
+		t.Fatal("oversized single column", err)
+	}
 	rows := make([]columnResult, 3)
 	for n, in := range q.Intents {
 		rows[n] = columnResult{ID: in.ID, Complete: true, State: "PROPOSALS", Hits: []columnHit{{Path: []string{"urn:test:p"}, Revision: uuid.NewString(), SemanticID: "urn:test:p", Version: "1", Reader: textReader, Label: "Proposta", Reasons: []string{"PROPERTY_LABEL"}}}}

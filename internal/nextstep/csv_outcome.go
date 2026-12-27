@@ -43,9 +43,17 @@ func csvHeldReview(next Object, rows analysis.CSVReviewRows) {
 // The answers on the card can still move rows in or out.
 const csvCountsOpen = "I numeri possono cambiare con le tue risposte nella pagina."
 
-// csvHeldRows tells the counts of the card. The rows that are not held can still
-// be left out for other reasons: how many enter is told only when the owner
-// says it, and never worked out from the others.
+// A key question alone does not establish how many copies could enter.
+func copyCondition(groups int64) string {
+	switch groups {
+	case 0:
+		return ". Se ci sono copie identiche, con la tua conferma entra una riga per gruppo"
+	case 1:
+		return ", più una se confermi le copie identiche"
+	}
+	return fmt.Sprintf(", più %d se confermi le copie identiche", groups)
+}
+
 func csvHeldRows(rows analysis.CSVReviewRows) string {
 	told := rows.Told
 	held, enter, also := fmt.Sprintf("%d righe su %d restano in quarantena", rows.HeldRows, rows.RowCount), "", " Restano fuori anche: "
@@ -75,6 +83,9 @@ func csvHeldRows(rows analysis.CSVReviewRows) string {
 		if part != "" {
 			left = append(left, part)
 		}
+	}
+	if rows.PendingCopies > 0 {
+		enter += copyCondition(rows.PendingCopies)
 	}
 	enter += heldDetail(rows.Reasons[:])
 	if len(left) == 0 {
@@ -469,14 +480,18 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 			outcome = &other
 		}
 	}
+	room := messageMax
+	if done {
+		room -= runes(doneLine)
+	}
 	rows, end, address := csvOutcomePieces(outcome), []piece{}, ""
 	switch {
 	case d != nil:
 		begin = append(begin, csvClosurePiece(s.ClosedByOther))
-		msg, shown := compose(messageMax, slices.Concat(begin, rows, internetPieces(loadedRows(*d, s.Outcome), s.Offered))...)
+		msg, shown := compose(room, slices.Concat(begin, rows, internetPieces(loadedRows(*d, s.Outcome), s.Offered))...)
 		if len(rows) > 0 && !shown[len(begin)] && (s.VersionCounts == nil || s.VersionCounts.HeldRows == 0) {
 			// Nobody has told the rows held at the load: they are among the others.
-			msg, _ = compose(messageMax, slices.Concat(begin, rows[1:], internetPieces(*d, s.Offered))...)
+			msg, _ = compose(room, slices.Concat(begin, rows[1:], internetPieces(*d, s.Offered))...)
 		}
 		next["userMessage"], address = msg, d.ReviewURL
 	case s.VisibilityURL != "":
@@ -490,7 +505,7 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 		if s.OpenDataOff && done && address != "" {
 			begin = append(begin, says(rankMore, openDataOff))
 		}
-		next["userMessage"], _ = compose(messageMax, slices.Concat(begin, rows, end)...)
+		next["userMessage"], _ = compose(room, slices.Concat(begin, rows, end)...)
 	}
 	if told, _ := next["userMessage"].(string); !strings.Contains(told, address) {
 		slog.Warn("CSV_PUBLISHED_LINK_LOST", "cause", "MESSAGE_TOO_LONG")
