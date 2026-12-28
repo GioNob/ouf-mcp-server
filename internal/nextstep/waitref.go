@@ -455,7 +455,7 @@ func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time,
 	if read == "ouf.ingestion.status" {
 		ref.Resource = Resource(obs)
 	}
-	ref.Progress = progressMark(obs)
+	ref.observe(obs, now)
 	token, err := s.sealWait(ref, binding, stable)
 	if err != nil && ref.Progress != "" && !errors.Is(err, ErrPrivateInput) {
 		ref.Progress = ""
@@ -521,13 +521,10 @@ func (s *Signer) ContinuePoll(binding []byte, next Object, previous WaitRef, obs
 	}
 	if previous.Since != 0 {
 		ref.Since, ref.Progress = previous.Since, previous.Progress
-		if mark := progressMark(obs); mark != "" {
-			if ref.Progress != "" && mark != ref.Progress {
-				ref.Since = time.Now().UnixMilli()
-			}
-			ref.Progress = mark
-		}
-	} else if message == "" || message == ref.Next(token)["userMessage"] {
+	}
+	old := ref.Progress
+	ref.observe(obs, time.Now())
+	if previous.Since == 0 && ref.Progress == old && (message == "" || message == ref.Next(token)["userMessage"]) {
 		return
 	}
 	if message != ref.Next(token)["userMessage"] {
@@ -729,26 +726,80 @@ func (s *Signer) open(token string, binding []byte) (WaitRef, error) {
 	return ref, nil
 }
 
+// The first successful observation sets the baseline. Only a change in owner
+// state or work completed moves the idle clock. A station alone (e.g. a CSV
+// read deferred after a 503), retry clocks and revisions prove no progress.
+func (r *WaitRef) observe(obs Object, now time.Time) {
+	if mark := progressMark(obs); mark != "" {
+		if r.Progress != "" && mark != r.Progress {
+			r.Since = now.UnixMilli()
+		}
+		r.Progress = mark
+	}
+}
+
 func progressMark(obs Object) string {
-	if obs["unchanged"] == true || obs["changed"] == false || obs["analysisId"] != nil && obs["revision"] == nil && obs["phase"] == nil && obs["station"] == nil {
+	if obs["unchanged"] == true || obs["changed"] == false || obs["retryable"] == true ||
+		obs["analysisId"] != nil && obs["revision"] == nil && obs["phase"] == nil && obs["station"] == nil && obs["mode"] == analysis.BatchMode {
 		return ""
 	}
 	fields := Object{}
-	for _, key := range []string{"phase", "state", "workflowState", "status", "station", "stage", "percent", "percentage", "progressPercent", "processed", "completed", "loaded", "published", "total", "counts", "unitSummary", "progress",
-		"data.status", "data.phase", "data.counts", "data.progress", "data.station",
+	for _, key := range []string{"phase", "state", "workflowState", "status", "stage", "percent", "percentage", "progressPercent", "processed", "completed", "loaded", "published", "total", "counts", "unitSummary", "progress",
+		"runState", "run_state", "activationProgress.readiness_phase", "challengeStatus", "recoveryState", "recoveryAction", "scheduleRecoveryAction", "outcome",
+		"lifecycle_state", "lifecycleState", "classification", "lifecycleStatus", "revisionStatus", "udpHandoffConfirmed",
+		"candidateCount", "completedCandidateCount", "candidateDisposition", "count",
+		"data.status", "data.phase", "data.counts", "data.progress",
 		"data.confirmedCounts", "data.columnsVerified", "data.columnsToVerify", "data.batchNumber", "data.missingTerms",
 		"rowsProcessed", "processedRows", "rowsLoaded", "progressPct", "data.percentage", "data.percent"} {
-		if v := lookup(obs, key); v != nil {
-			fields[key] = v
+		v := lookup(obs, key)
+		switch value := v.(type) {
+		case nil:
+			continue
+		case string:
+			if strings.TrimSpace(value) == "" {
+				continue
+			}
+		case Object:
+			if len(value) == 0 {
+				continue
+			}
+		case []any:
+			if len(value) == 0 {
+				continue
+			}
 		}
+		if key == "status" || key == "data.status" {
+			if _, ok := v.(string); !ok {
+				continue
+			}
+		}
+		fields[key] = v
 	}
 	if len(fields) == 0 {
 		return ""
+	}
+	for _, key := range []string{"station", "data.station"} {
+		if station, _ := lookup(obs, key).(string); station != "" {
+			fields[key] = station
+		}
 	}
 	return argumentDigest(fields)[:16]
 }
 
 const BackgroundWait = "WAIT_BACKGROUND"
+
+// Only the chat clock restarts on the next request. Keep the signed owner
+// floor, expiry, attempt, input reference and command key intact.
+func (s *Signer) BackgroundCommand(binding []byte, ref WaitRef, args Object, message string) Object {
+	resume := ref
+	resume.Since = 0
+	if token, err := s.seal(resume, binding); err == nil {
+		args = maps.Clone(args)
+		args["waitRef"] = token
+	}
+	ref.Read, ref.Args = "ouf.wait", args
+	return ref.Background(message, true)
+}
 
 func (r WaitRef) Background(message string, readable bool) Object {
 	message, _, _ = strings.Cut(message, "\nAdesso:")
@@ -758,7 +809,8 @@ func (r WaitRef) Background(message string, readable bool) Object {
 	}
 	lower := strings.ToLower(message)
 	advice := ""
-	if strings.Contains(lower, "permesso") && (strings.Contains(lower, "manca") || strings.Contains(lower, "negato") || strings.Contains(lower, "non hai")) ||
+	if strings.Contains(message, csvHoldMessage("ACCESS")) || strings.Contains(message, csvHoldMessage("CONFIGURATION")) ||
+		strings.Contains(lower, "permesso") && (strings.Contains(lower, "manca") || strings.Contains(lower, "negato") || strings.Contains(lower, "non hai")) ||
 		strings.Contains(lower, "configurazione") && (strings.Contains(lower, "errata") || strings.Contains(lower, "manca") || strings.Contains(lower, "correggere") || strings.Contains(lower, "non valida") || strings.Contains(lower, "non è valida")) {
 		advice = " Avvisa l’amministratore."
 	}
@@ -773,6 +825,9 @@ func (r WaitRef) Background(message string, readable bool) Object {
 		alt := next["alternatives"].([]Object)[0]
 		alt["arguments"] = r.Args
 		alt["userMessage"] = "Quando chiedi «come va?» controllo lo stato aggiornato."
+		if r.Read == "ouf.wait" {
+			alt["userMessage"] = "Quando chiedi «come va?» riprendo lo stesso passaggio appena possibile."
+		}
 	}
 	Guide(next)
 	return next

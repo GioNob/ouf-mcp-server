@@ -1129,7 +1129,7 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	if class, _, _ := ClassifyFailure(fmt.Sprint(next["reasonCode"])); class == FailureRetry {
 		attempt = e.RetryAttempt
 	}
-	return e.Signer.issuePoll(e.Binding, next, obs, pollStart, due, attempt, e.Summary)
+	return e.Signer.issuePoll(e.Binding, next, obs, now, due, attempt, e.Summary)
 }
 
 func (e Engine) machineDeadline(obs Object) (time.Time, bool) {

@@ -385,7 +385,7 @@ func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, en
 		if e.Valid == nil || !e.Valid("source.analysis.read", read) {
 			return "BLOCKED", BatchBlock(BatchUnavailable)
 		}
-		obs := Object{"deadline": end.UTC().Format(time.RFC3339Nano)}
+		obs := Object{"deadline": end.UTC().Format(time.RFC3339Nano), "station": station, "data": Object{"status": r.State}}
 		if !r.Due.IsZero() {
 			obs["notBefore"] = r.Due.UTC().Format(time.RFC3339Nano)
 		}

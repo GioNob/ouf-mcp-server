@@ -926,7 +926,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.workflowServer.engine":          `Issue OwnerObservation*4 SavedObservation*2`,
 	"kernel.workflowServer.observedEngine":  `"ouf/ownerObservation" Observed OwnerObservation`,
 	"kernel.workflowServer.resultNext":      `Due*2 Observed*4`,
-	"kernel.workflowServer.decorateResult":  `"ouf/ownerNotBefore" "ouf/ownerObservation" "transportNotBefore"`,
+	"kernel.workflowServer.decorateResult":  `"ouf/ownerNotBefore" "ouf/ownerObservation" "transportNotBefore" Observation WaitRef`,
 	"kernel.workflowServer.packTableItems":  `TableDraft*3`,
 
 	// End or wait of a practice read directly | TestCSVPracticeStateReachesTheChat
@@ -968,6 +968,10 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.CSVReopen":             `BatchStart`,
 	"nextstep.Engine.CSVSentRead":           `BatchStart`,
 	"nextstep.apiConversationObservation":   `Observation`,
+
+	// Chat inactivity and signed resumption | TestWaitBackgroundResume, TestCSVProgressEvidence
+	"nextstep.WaitRef.observe":          `WaitRef`,
+	"nextstep.Signer.BackgroundCommand": `WaitRef`,
 
 	// Sign, verify and postpone waits | TestMachineWaitOwnerFloor
 	"nextstep.WaitRef.MatchesResource": `WaitRef`,

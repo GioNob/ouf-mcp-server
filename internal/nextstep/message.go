@@ -328,6 +328,9 @@ func Guide(next Object) {
 		switch next["reasonCode"] {
 		case BackgroundWait:
 			turn = "ouf continua da solo in sottofondo. Non devi rifare nulla. Puoi scrivere «come va?» quando vuoi."
+			if options, _ := next["alternatives"].([]Object); len(options) == 1 && options[0]["tool"] == "ouf.wait" || lookup(next, "alternatives.0.tool") == "ouf.wait" {
+				turn = "scrivi «come va?» per riprendere appena possibile. Non devi rifare nulla."
+			}
 		case CSVOtherWords:
 			turn = "aspetta, ti scrivo io qui"
 		case "CSV_PLAN_REQUIRED":

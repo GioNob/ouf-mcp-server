@@ -874,7 +874,11 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		}
 	}
 	issueSourceAPICommandKey(structured, next)
-	s.waits.signer.BindPollMessage(waitBinding(ctx), next)
+	if result.IsError {
+		s.waits.signer.BindPollMessage(waitBinding(ctx), next)
+	} else {
+		s.waits.signer.ContinuePoll(waitBinding(ctx), next, nextstep.WaitRef{}, nextstep.Observation(c.ToolName, args, obs))
+	}
 	structured["next"] = next
 	if batch && result.IsError && c.ToolName == "source.analysis.read" {
 		structured["retryable"] = next["action"] == "POLL"

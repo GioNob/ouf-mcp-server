@@ -18,6 +18,86 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+func TestWaitBackgroundResume(t *testing.T) {
+	type obj = nextstep.Object
+	snapshot, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"source.analysis.step", "urban.object.search"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := context.WithValue(t.Context(), identityKey{}, requestIdentity{Identity: orchestration.Identity{PrincipalID: "reader", TenantID: "tenant", Delegation: "fixture-proof"}})
+				s, err := newWorkflowServer(nil, snapshot, make([]byte, 32))
+				if err != nil {
+					t.Fatal(err)
+				}
+				c, _ := analysis.Find(snapshot, name)
+				var schema jsonschema.Schema
+				if err := json.Unmarshal(c.InputSchema, &schema); err != nil {
+					t.Fatal(err)
+				}
+				input, err := schema.Resolve(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.tools[name] = registeredTool{capability: c, input: input}
+				start := time.Now()
+				due := start.Add(15 * time.Minute)
+				args := obj{"analysisId": strings.Repeat("a", 64), "taskId": strings.Repeat("b", 64), "commandKey": "11111111-1111-4111-8111-111111111111"}
+				if name == "urban.object.search" {
+					args = obj{"type": "urn:test:Place", "practiceRef": "practice", "publicationRef": "publication"}
+				}
+				ref := nextstep.WaitRef{Read: name, Args: args, Reason: "ANALYSIS_CONTINUE", NotBefore: due.UTC().Format(time.RFC3339Nano)}
+				next := ref.ResumeCommand(s.engine(ctx))
+				var req mcp.CallToolRequest
+				if err := json.Unmarshal([]byte(`{"params":{"name":"ouf.wait","arguments":{}}}`), &req); err != nil {
+					t.Fatal(err)
+				}
+				wait := func(step obj) obj {
+					t.Helper()
+					token := step["arguments"].(obj)["waitRef"].(string)
+					body := ownerObject(s.wait(ctx, &req, token))
+					if body["next"] == nil {
+						t.Fatal(body)
+					}
+					return body["next"].(obj)
+				}
+				for range 15 {
+					next = wait(next)
+					if next["action"] != "POLL" {
+						break
+					}
+				}
+				alts, _ := next["alternatives"].([]any)
+				if time.Since(start) != 10*time.Minute || next["reasonCode"] != nextstep.BackgroundWait || len(alts) != 1 || s.nextSchema.Validate(next) != nil {
+					t.Fatal(time.Since(start), next)
+				}
+				resume := alts[0].(obj)
+				if name == "source.analysis.step" {
+					if resume["tool"] != "ouf.wait" {
+						t.Fatal("missing signed delay")
+					}
+					for range 8 {
+						resume = wait(resume)
+						if resume["action"] != "POLL" {
+							break
+						}
+					}
+					if !time.Now().Equal(due) {
+						t.Fatal("wrong resume time", time.Since(start))
+					}
+				}
+				got, _ := json.Marshal(resume["arguments"])
+				want, _ := json.Marshal(args)
+				if resume["tool"] != name || string(got) != string(want) {
+					t.Fatal(resume)
+				}
+			})
+		})
+	}
+}
+
 func TestWaitConcurrentFileReaders(t *testing.T) {
 	snapshot, err := manifest.Load()
 	if err != nil {
