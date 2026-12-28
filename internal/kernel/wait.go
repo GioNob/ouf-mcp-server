@@ -325,10 +325,10 @@ func (s *workflowServer) wait(ctx context.Context, req *mcp.CallToolRequest, tok
 		if openErr == nil && follow.Since != 0 && s.waits.idle > 0 && !time.Now().Before(time.UnixMilli(follow.Since).Add(s.waits.idle)) {
 			resume, _ := args["resumeArguments"].(nextstep.Object)
 			class := s.tools[follow.Read].capability.OperationClass
-			readable := (class == "READ" || class == "SEARCH") && follow.RestoreArgs(resume)
+			readable := class == "READ" && follow.RestoreArgs(resume)
 			message, _ := next["userMessage"].(string)
 			obs, _ := body["observation"].(nextstep.Object)
-			if class == "COMMAND" {
+			if class == "COMMAND" || class == "SEARCH" {
 				return waitResult(false, obs, s.waits.signer.BackgroundCommand(binding, follow, args, message))
 			}
 			return waitResult(false, obs, follow.Background(message, readable))
@@ -636,7 +636,7 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 				return waitResult(false, last, w.signer.Postpone(binding, ref, saved.Due, exp))
 			}
 		}
-		if machine && t.capability.OperationClass == "COMMAND" {
+		if machine && (t.capability.OperationClass == "COMMAND" || ref.ResumeCall && t.capability.OperationClass == "SEARCH") {
 			// Resume through the public entry point with the original arguments and admission gates.
 			return waitResult(false, nil, ref.ResumeCommand(s.engine(ctx)))
 		}

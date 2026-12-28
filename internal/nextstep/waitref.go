@@ -23,6 +23,7 @@ import (
 )
 
 type WaitRef struct {
+	ResumeCall     bool          `json:"br,omitempty"`
 	Since          int64         `json:"z,omitempty"`
 	Progress       string        `json:"p,omitempty"`
 	Message        string        `json:"m,omitempty"`
@@ -793,6 +794,7 @@ const BackgroundWait = "WAIT_BACKGROUND"
 func (s *Signer) BackgroundCommand(binding []byte, ref WaitRef, args Object, message string) Object {
 	resume := ref
 	resume.Since = 0
+	resume.ResumeCall = true
 	if token, err := s.seal(resume, binding); err == nil {
 		args = maps.Clone(args)
 		args["waitRef"] = token

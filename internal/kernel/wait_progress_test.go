@@ -74,19 +74,17 @@ func TestWaitBackgroundResume(t *testing.T) {
 					t.Fatal(time.Since(start), next)
 				}
 				resume := alts[0].(obj)
-				if name == "source.analysis.step" {
-					if resume["tool"] != "ouf.wait" {
-						t.Fatal("missing signed delay")
+				if resume["tool"] != "ouf.wait" {
+					t.Fatal("missing signed delay")
+				}
+				for range 8 {
+					resume = wait(resume)
+					if resume["action"] != "POLL" {
+						break
 					}
-					for range 8 {
-						resume = wait(resume)
-						if resume["action"] != "POLL" {
-							break
-						}
-					}
-					if !time.Now().Equal(due) {
-						t.Fatal("wrong resume time", time.Since(start))
-					}
+				}
+				if !time.Now().Equal(due) {
+					t.Fatal("wrong resume time", time.Since(start))
 				}
 				got, _ := json.Marshal(resume["arguments"])
 				want, _ := json.Marshal(args)
