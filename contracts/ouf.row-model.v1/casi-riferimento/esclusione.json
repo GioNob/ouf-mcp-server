@@ -1,0 +1,350 @@
+{
+  "expected": {
+    "access": {
+      "http://www.w3.org/1999/02/22-rdf-syntax-ns#type": [
+        {
+          "campo": "sigla",
+          "dataAccessLabel": "OPEN",
+          "motivo_accesso": "Scheda tecnica pubblica senza dati personali."
+        }
+      ],
+      "https://w3id.org/italia/onto/PrismaFittizio/sigla": [
+        {
+          "campo": "sigla",
+          "dataAccessLabel": "OPEN",
+          "motivo_accesso": "Scheda tecnica pubblica senza dati personali."
+        }
+      ],
+      "https://w3id.org/italia/onto/PrismaFittizio/titolo": [
+        {
+          "campo": "titolo",
+          "dataAccessLabel": "OPEN",
+          "motivo_accesso": "Scheda tecnica pubblica senza dati personali."
+        }
+      ]
+    },
+    "errors": [],
+    "export": "PASS",
+    "identity": {
+      "ambito_iri": "Gli IRI esportati sono circoscritti all’impronta del lotto e all’unità.",
+      "campi": [
+        "sigla"
+      ],
+      "domanda": "I campi della chiave mantengono lo stesso referente fra aggiornamenti? Se sì, registrare ambito e attestazione. Se no o ignoto, mantenere il limite al lotto.",
+      "limite": "Identità stabile finché restano stabili i campi della chiave.",
+      "modalita": "chiave",
+      "stabilita_attestata": false
+    },
+    "initial": "BLOCKED",
+    "mapping": {
+      "collaudo": {
+        "dataAccessLabel": "OPEN",
+        "iri": null,
+        "lettore": null,
+        "percorso": [],
+        "ruolo": "escluso",
+        "valori": {},
+        "verdetto": "ABSTAIN"
+      },
+      "sigla": {
+        "dataAccessLabel": "OPEN",
+        "iri": "https://w3id.org/italia/onto/PrismaFittizio/sigla",
+        "lettore": null,
+        "percorso": [],
+        "ruolo": "identita",
+        "valori": {},
+        "verdetto": "FIT"
+      },
+      "titolo": {
+        "dataAccessLabel": "OPEN",
+        "iri": "https://w3id.org/italia/onto/PrismaFittizio/titolo",
+        "lettore": "testo",
+        "percorso": [],
+        "ruolo": "proprieta",
+        "valori": {},
+        "verdetto": "FIT"
+      }
+    },
+    "obligations": [],
+    "replay": true,
+    "triples": [
+      [
+        "<urn:lot:tabella:M01>",
+        "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>",
+        "<https://w3id.org/italia/onto/PrismaFittizio/Modulo>"
+      ],
+      [
+        "<urn:lot:tabella:M01>",
+        "<https://w3id.org/italia/onto/PrismaFittizio/sigla>",
+        "\"M01\"^^<http://www.w3.org/2001/XMLSchema#string>"
+      ],
+      [
+        "<urn:lot:tabella:M01>",
+        "<https://w3id.org/italia/onto/PrismaFittizio/titolo>",
+        "\"Luce\"^^<http://www.w3.org/2001/XMLSchema#string>"
+      ],
+      [
+        "<urn:lot:tabella:M02>",
+        "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>",
+        "<https://w3id.org/italia/onto/PrismaFittizio/Modulo>"
+      ],
+      [
+        "<urn:lot:tabella:M02>",
+        "<https://w3id.org/italia/onto/PrismaFittizio/sigla>",
+        "\"M02\"^^<http://www.w3.org/2001/XMLSchema#string>"
+      ],
+      [
+        "<urn:lot:tabella:M02>",
+        "<https://w3id.org/italia/onto/PrismaFittizio/titolo>",
+        "\"Ombra\"^^<http://www.w3.org/2001/XMLSchema#string>"
+      ]
+    ],
+    "verification": "PASS"
+  },
+  "input": {
+    "confirm": true,
+    "csv": "sigla;titolo;collaudo\nM01;Luce;X\nM02;Ombra;Y\n",
+    "proposal": {
+      "campi": [
+        {
+          "attribuzione": {
+            "colonna": "sigla",
+            "dataAccessLabel": "OPEN",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/sigla",
+            "motivazione": "Il tracciato indica sigla per record.",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "ruolo": "identita",
+            "verdetto": "FIT"
+          },
+          "frase": "Il campo descrive record.",
+          "titolare": "record"
+        },
+        {
+          "attribuzione": {
+            "colonna": "titolo",
+            "dataAccessLabel": "OPEN",
+            "iri": "https://w3id.org/italia/onto/PrismaFittizio/titolo",
+            "lettore": "testo",
+            "motivazione": "Il tracciato indica titolo per record.",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "ruolo": "proprieta",
+            "verdetto": "FIT"
+          },
+          "frase": "Il campo descrive record.",
+          "titolare": "record"
+        },
+        {
+          "attribuzione": {
+            "colonna": "collaudo",
+            "dataAccessLabel": "OPEN",
+            "motivazione": "Indicatore interno al collaudo.",
+            "motivo_accesso": "Scheda tecnica pubblica senza dati personali.",
+            "ruolo": "escluso",
+            "verdetto": "ABSTAIN"
+          },
+          "frase": "Il campo descrive record.",
+          "titolare": "record"
+        }
+      ],
+      "classe_record": "https://w3id.org/italia/onto/PrismaFittizio/Modulo",
+      "domande": [],
+      "grana": "Un modulo per record.",
+      "modello": [],
+      "motivo_classe": "Inventario di moduli ottici."
+    }
+  },
+  "model": {
+    "analysisId": "184cc234-7900-51a4-a824-f14734b2e552",
+    "catalog": {
+      "hash": "sha256:77acaf467c50e6ec805384863c59eb3fde19ac76698cca2b8defbffbc4faf4ac",
+      "publicationSetId": "a8e119d6-568b-5e8c-843d-38eeef7a95e3",
+      "version": "prisma-1"
+    },
+    "contract": "ouf.row-model.v1",
+    "evidence": [
+      {
+        "detail": "Profilo completo del file sintetico.",
+        "id": "file",
+        "kind": "OBSERVED",
+        "ref": "table:0"
+      },
+      {
+        "detail": "PASS",
+        "id": "verifica",
+        "kind": "OBSERVED",
+        "ref": "prototype:f286425/esclusione"
+      }
+    ],
+    "plan": {
+      "grain": "Un modulo per record.",
+      "groups": [
+        {
+          "action": "INCLUDE",
+          "classIri": "https://w3id.org/italia/onto/PrismaFittizio/Modulo",
+          "id": "all",
+          "key": [
+            "sigla"
+          ],
+          "reason": "Inventario di moduli ottici.",
+          "scope": "LOT",
+          "when": []
+        }
+      ],
+      "leaves": [
+        {
+          "accessReason": "Scheda tecnica pubblica senza dati personali.",
+          "action": "INCLUDE",
+          "alternatives": [],
+          "dataAccessLabel": "OPEN",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "file"
+          ],
+          "field": "sigla",
+          "reader": "IDENTITY",
+          "reason": "Il tracciato indica sigla per record.",
+          "target": {
+            "direction": "FORWARD",
+            "node": "record",
+            "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/sigla",
+            "role": "IDENTITY"
+          },
+          "verdict": "FIT"
+        },
+        {
+          "accessReason": "Scheda tecnica pubblica senza dati personali.",
+          "action": "INCLUDE",
+          "alternatives": [],
+          "dataAccessLabel": "OPEN",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "file"
+          ],
+          "field": "titolo",
+          "reader": "IDENTITY",
+          "reason": "Il tracciato indica titolo per record.",
+          "target": {
+            "direction": "FORWARD",
+            "node": "record",
+            "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/titolo",
+            "role": "PROPERTY"
+          },
+          "verdict": "FIT"
+        },
+        {
+          "accessReason": "Scheda tecnica pubblica senza dati personali.",
+          "action": "EXCLUDE",
+          "alternatives": [],
+          "dataAccessLabel": "OPEN",
+          "dependsOn": [],
+          "evidenceRefs": [
+            "file"
+          ],
+          "field": "collaudo",
+          "reason": "Indicatore interno al collaudo.",
+          "verdict": "ABSTAIN"
+        }
+      ],
+      "nodes": [],
+      "roots": {
+        "dataset": "http://www.w3.org/ns/dcat#Dataset",
+        "record": "https://w3id.org/italia/onto/PrismaFittizio/Modulo"
+      },
+      "valueMaps": []
+    },
+    "result": {
+      "approval": {
+        "basisHash": "sha256:0a32606c501b4296ec0b2f6c042caa94261d4802e625bbd96fe7e183f0cc9f9f",
+        "channel": "THS",
+        "receiptRef": "synthetic:esclusione",
+        "rulesHash": "sha256:3e7c426e7d19b91c234bc9464894561962a4b46d50bb13d8b37abca354d8fbf1"
+      },
+      "binding": {
+        "basisHash": "sha256:0a32606c501b4296ec0b2f6c042caa94261d4802e625bbd96fe7e183f0cc9f9f",
+        "planHash": "sha256:84ed1628bf4f49cb4bbb548bc7b854304717dcc10dff7046374fe526bc94dd35",
+        "profileHash": "sha256:b48a88b339fb9df8481c3bd35834ee7626735b8905dbcb8007e912656739bf30"
+      },
+      "rules": [
+        {
+          "code": "CSV_MAPPING",
+          "fields": [
+            "sigla",
+            "titolo",
+            "collaudo"
+          ],
+          "owner": "SEMANTIC",
+          "phase": "FIELDS",
+          "proof": [
+            "verifica",
+            "file"
+          ],
+          "severity": "INFO",
+          "status": "PASS"
+        }
+      ],
+      "status": "PASS"
+    },
+    "revision": 2,
+    "source": {
+      "mode": "CSV",
+      "observed": {
+        "columns": {
+          "collaudo": {
+            "distinctCount": 2,
+            "frequenciesHash": "sha256:82f52824d8d86dee4428151b7a5888517961d45aca24b13e4c9861db1ba8c315",
+            "nullCount": 0
+          },
+          "sigla": {
+            "distinctCount": 2,
+            "frequenciesHash": "sha256:fa47d60fa5e5bbe170fa0d56cd332407a5fec85a9c89f0d39e1483b764dc51d5",
+            "nullCount": 0
+          },
+          "titolo": {
+            "distinctCount": 2,
+            "frequenciesHash": "sha256:6e6ac926e3828a3207299f0a8a16a7f6473e31dd2d87c7aa85976600bb7edb46",
+            "nullCount": 0
+          }
+        },
+        "fileHash": "sha256:4e3492285a8a9e3f2ec89236966315c83d9c6d07cd06a2eac0ee5b4d48ff6b9a",
+        "rowCount": 2
+      },
+      "projection": {
+        "columns": {
+          "collaudo": {
+            "description": "collaudo",
+            "nullable": false,
+            "type": "string"
+          },
+          "sigla": {
+            "description": "sigla",
+            "nullable": false,
+            "type": "string"
+          },
+          "titolo": {
+            "description": "titolo",
+            "nullable": false,
+            "type": "string"
+          }
+        },
+        "delimiter": ";",
+        "encoding": "UTF-8",
+        "header": [
+          "sigla",
+          "titolo",
+          "collaudo"
+        ],
+        "quote": "\""
+      },
+      "schemaHash": "sha256:5e2bf065e5dd83fa0935aa8110e2415bc4156b92decf8b3638f1536565e0918b",
+      "schemaVersion": "prisma-projection-1",
+      "sourceId": "prisma-esclusione",
+      "unitProfileRef": {
+        "profileId": "78076059-951e-5e0b-b731-c8dbc3e4cab1",
+        "profileVersion": 1,
+        "schemaHash": "sha256:5e2bf065e5dd83fa0935aa8110e2415bc4156b92decf8b3638f1536565e0918b",
+        "unitRef": "table:0"
+      }
+    },
+    "tenant": "laboratorio-prisma"
+  }
+}

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -131,6 +132,18 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 			break
 		}
 	}
+	if manifest.RowModelV2Enabled() && strings.TrimSpace(os.Getenv(analysis.OpenDataBaseSetting)) != "" {
+		instructions += "Per i CSV, aperta significa leggibile da chi accede a ouf. Se la persona chiede di pubblicare su internet, mettere tra i dati aperti, cambiare o togliere da internet, segui la pratica con source.analysis.read in vista ROW_MODEL e next. Se il caricamento è in corso attendi seguendo next, senza rifiutare. Solo per queste operazioni, appena disponibile mostra il solo link di gestione dei dati aperti della pratica, intero su una riga prima di Adesso:. Per queste operazioni non usare il link pubblico del file. Non decidere, non chiedere valori e non dire se la tabella riguarda persone. Proponi la pubblicazione su internet una sola volta per pratica, senza insistere. Per lo stato e i motivi delle esclusioni riporta il messaggio corrente di next.userMessage con i conteggi e il link di gestione. Non aprire il file pubblico, non dedurre conteggi mancanti e non mostrare valori, codici o altri dati delle righe. Se chiede perché il CSV e i file per le macchine sono diversi: nel CSV i valori degli oggetti collegati stanno nella riga, in Turtle e JSON-LD ognuno è sul suo oggetto. "
+	} else if manifest.RowModelV2Enabled() {
+		instructions += "Per i CSV, aperta significa leggibile da chi accede a ouf. In questa installazione la pubblicazione su internet non è attiva. Non proporla come passo successivo. "
+	}
+	if manifest.RowModelV2Enabled() {
+		instructions += "Prima dell’approvazione le righe che entrano sono provvisorie, perché le risposte nella pagina le cambiano: dillo e non presentarle come definitive. A caricamento concluso riporta tutte le righe raccontate da next.userMessage, senza confrontarle con i numeri di prima. "
+	}
+	if manifest.CodelistDoubtsEnabled() {
+		instructions += "All’inizio di una conversazione chiama una sola volta source.values.doubts.read con view NOTICE. Se notice è true riporta l’avviso in una frase e prosegui con la richiesta. Se è false non parlarne. "
+	}
+	instructions += "Per aggiornare l’elenco con un CSV (anche «voglio aggiornare l’elenco») chiama source.file.upload e mostra il link di caricamento. La gestione dei dati pubblicati riguarda solo la pubblicazione su internet. Chiudi ogni messaggio guidato con la sola riga Adesso: già pronta in next.userMessage, copiata alla lettera. Non aggiungere altre azioni. Con WAIT_BACKGROUND mostra il messaggio e concludi subito il turno. Solo quando la persona chiede «come va?» esegui la lettura indicata o rileggi lo stato della pratica e segui il nuovo next. Per BLOCKED spiega la causa indicata. Quando una risposta contiene un link per la persona, rispondi subito con il link per intero e concludi il turno: non chiamare altri strumenti, neanche ouf.wait. Quando la persona scrive «fatto» riprendi dal passo indicato da next. Senza link da mostrare segui POLL e CALL_TOOL fino al cambio di azione o alla scadenza, anche dopo diversi minuti, senza chiedere di scrivere per continuare. Comunica solo le novità, senza ripetere le stime né segnalare errori interni se next prosegue automaticamente. "
 	sdk := mcp.NewServer(&mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, Instructions: instructions + manifest.FollowNext, Logger: logger})
 	var installationKey []byte
 	if service != nil {
@@ -207,6 +220,13 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 	}), nil
 }
 
+func pickerDescription(historical, csv string) string {
+	if manifest.RowModelV2Enabled() {
+		return csv
+	}
+	return historical
+}
+
 func registerPickerUploadTool(server *workflowServer, capability manifest.Capability, service *orchestration.Service) {
 	var schema jsonschema.Schema
 	if err := json.Unmarshal([]byte(`{"type":"object","additionalProperties":false,"properties":{}}`), &schema); err != nil {
@@ -214,7 +234,7 @@ func registerPickerUploadTool(server *workflowServer, capability manifest.Capabi
 	}
 	addWorkflowTool(server, &mcp.Tool{
 		Name:        "source.file.upload",
-		Description: "Open the governed OUF file picker for an authenticated human. Choose a CSV table or XLSX workbook. Each worksheet becomes a separate source. The handoffId identifies the status read while the user chooses a file.",
+		Description: pickerDescription("Open the governed OUF file picker for an authenticated human. Choose a CSV table or XLSX workbook. Each worksheet becomes a separate source. The handoffId identifies the status read while the user chooses a file.", "Avvia la scelta protetta di un nuovo CSV. Chiedi alla persona di selezionare il file. Non richiederne il contenuto in chat. Segui next."),
 		InputSchema: &schema,
 		Meta:        mcp.Meta{"ui": map[string]any{"resourceUri": pickerHandoffURI, "visibility": []string{"model", "app"}}, "openai/widgetAccessible": true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {
@@ -249,7 +269,7 @@ func registerPickerHandoffStatusTool(server *workflowServer, capability manifest
 	}
 	addWorkflowTool(server, &mcp.Tool{
 		Name:        "source.file.upload.status",
-		Description: "Read the result of a first-party OUF file selection using the handoffId returned by source.file.upload. Call after the user completes the picker; PENDING means the file has not arrived yet. The owner is checked by OUF.",
+		Description: pickerDescription("Read the result of a first-party OUF file selection using the handoffId returned by source.file.upload. Call after the user completes the picker; PENDING means the file has not arrived yet. The owner is checked by OUF.", "Controlla l’esito della scelta già avviata. Se la persona sta ancora scegliendo, segui l’attesa indicata da next."),
 		InputSchema: &schema,
 		Meta:        mcp.Meta{"ui": map[string]any{"visibility": []string{"model", "app"}}, "openai/widgetAccessible": true},
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
@@ -346,6 +366,7 @@ func registerUploadTool(server *workflowServer, c manifest.Capability, service *
 			if result.Replay {
 				return replayResult(c, args, result), nil, nil
 			}
+
 			if denial := ownerDenialResult(result.Problem, c.RequiredAuthorization); denial != nil {
 				return denial, nil, nil
 			}
@@ -399,6 +420,10 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 		registerAnalysisTool(server, c, snapshot, service)
 		return
 	}
+	if c.ToolName == manifest.CodelistDoubtsTool {
+		registerCodelistDoubts(server, c, service)
+		return
+	}
 	if isAcquisitionRead(c.CapabilityID) {
 		registerAcquisitionReadTool(server, c, service)
 		return
@@ -413,6 +438,9 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				return server.adoptTableAssessment(ctx, service, input), nil, nil
 			}
 			analysisID, _ := input["analysisId"].(string)
+			if c.ToolName == "semantic.proposal.read" && analysisID != "" && len(input) == 1 && manifest.RowModelV2Enabled() {
+				return server.practiceProposals(ctx, c, service, analysisID), nil, nil
+			}
 			projectedBatch := batchInput(c.ToolName, input)
 			reviewContext, _ := input["reviewContextRef"].(string)
 			contextReview := reviewContext != "" && (c.ToolName == "semantic.approval.request" || c.ToolName == "semantic.proposal.read")
@@ -430,9 +458,9 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				if !projectedBatch {
 					id = reviewContext
 				}
-				start, batch, err := batchStartForRead(ctx, coordinator, i.Identity, id)
+				start, batch, err := server.batchStartForRead(ctx, coordinator, i.Identity, id)
 				if err != nil {
-					return batchReadFailure(id, err), nil, nil
+					return server.startFailure(ctx, id, err), nil, nil
 				}
 				if !batch && contextReview && input["batchAction"] == "ADD" && analysis.ValidateID(reviewContext) == nil {
 					// The context stays reserved even when the caller uses a different client identity.
@@ -467,9 +495,9 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 				store, _ := service.Admission.(analysis.Store)
 				coordinator := analysis.Coordinator{Store: store, Service: service, Manifest: snapshot}
 				if ok && store != nil {
-					start, batch, err := batchStartForRead(ctx, coordinator, i.Identity, analysisID)
+					start, batch, err := server.batchStartForRead(ctx, coordinator, i.Identity, analysisID)
 					if batch && err != nil {
-						return batchReadFailure(analysisID, err), nil, nil
+						return server.startFailure(ctx, analysisID, err), nil, nil
 					}
 					if batch && start.Seeded && i.ActorType == "HUMAN" && i.Delegation != "" {
 						return server.prepareBatchReview(ctx, c, server.manifestChecksum, input, service), nil, nil
@@ -503,6 +531,34 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 			if c.ToolName == "source.onboarding.review.prepare" || c.ToolName == "source.onboarding.read" {
 				maxObjects, maxBytes = 1, 65536
 			}
+			if c.ToolName == "source.onboarding.review.prepare" {
+				store, _ := service.Admission.(analysis.Store)
+				coordinator := analysis.Coordinator{Store: store, Service: service, Manifest: snapshot}
+				i, _ := ctx.Value(identityKey{}).(requestIdentity)
+				var csv bool
+				var bindingWait orchestration.Decision
+				result, structured, err := invokeBound(ctx, c, server.manifestChecksum, args, service, maxObjects, maxBytes, func(raw json.RawMessage) (json.RawMessage, error) {
+					bound, e := coordinator.BindFileReview(ctx, i.Identity, analysisID, server.manifestChecksum, raw)
+					bindingWait = orchestration.DecisionFromError(e)
+					if e == nil && manifest.RowModelV2Enabled() {
+						var request struct {
+							RowModelBinding struct{ BatchID, Contract string }
+						}
+						csv = json.Unmarshal(bound, &request) == nil && request.RowModelBinding.Contract == "ouf.row-model.v2" && request.RowModelBinding.BatchID == analysisID
+					}
+					return bound, e
+				})
+				if bindingWait.Action() == orchestration.Wait {
+					return localBatchResult(nextstep.Object{"analysisId": analysisID}, server.engine(ctx).TableReadWait(analysisID, bindingWait)), nil, nil
+				}
+				if csv && result != nil && !result.IsError {
+					if result.Meta == nil {
+						result.Meta = mcp.Meta{}
+					}
+					result.Meta["ouf/csvReview"] = analysisID
+				}
+				return result, structured, err
+			}
 			result, structured, err := invoke(ctx, c, server.manifestChecksum, args, service, maxObjects, maxBytes)
 			if err == nil && analysisID != "" && (c.ToolName == "semantic.discovery.status" || c.ToolName == "semantic.discovery.candidates") {
 				request, _ := input["requestId"].(string)
@@ -526,7 +582,17 @@ func registerGovernedTool(server *workflowServer, c manifest.Capability, snapsho
 	if err := json.Unmarshal(c.InputSchema, &inputSchema); err != nil {
 		panic(err)
 	}
-	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema}, func(ctx context.Context, _ *mcp.CallToolRequest, input relatedSearchInput) (*mcp.CallToolResult, any, error) {
+	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema}, func(ctx context.Context, req *mcp.CallToolRequest, input relatedSearchInput) (*mcp.CallToolResult, any, error) {
+		if manifest.CSVPublicLinksEnabled() {
+			raw := req.Params.Arguments
+			var fields map[string]json.RawMessage
+			if !analysis.ValidEvidenceJSON(raw) || json.Unmarshal(raw, &fields) != nil {
+				return errorResult("INVALID_TOOL_ARGUMENTS", false), nil, nil
+			}
+			if fields["canonicalType"] != nil {
+				return invoke(ctx, c, server.manifestChecksum, raw, service, 1, 4096)
+			}
+		}
 		args, _ := json.Marshal(input)
 		return invoke(ctx, c, server.manifestChecksum, args, service, 200, 1<<20)
 	})
@@ -537,7 +603,13 @@ func registerObjectSearchTool(server *workflowServer, c manifest.Capability, ser
 	if err := json.Unmarshal(c.InputSchema, &inputSchema); err != nil {
 		panic(err)
 	}
-	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, _ *mcp.CallToolRequest, input objectSearchInput) (*mcp.CallToolResult, any, error) {
+	addWorkflowTool(server, &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &inputSchema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, input objectSearchInput) (*mcp.CallToolResult, any, error) {
+		if input.Type == "" && manifest.RowModelV2Enabled() {
+			if !analysis.ValidEvidenceJSON(req.Params.Arguments) {
+				return errorResult("INVALID_TOOL_ARGUMENTS", false), nil, nil
+			}
+			return invoke(ctx, c, server.manifestChecksum, req.Params.Arguments, service, 1, 4096)
+		}
 		args, _ := json.Marshal(input)
 		result, structured, err := invoke(ctx, c, server.manifestChecksum, args, service, 100, 262144)
 		if input.PublicationRef != "" && err == nil && result != nil && !result.IsError && ownerObject(result)["publicationRef"] != input.PublicationRef {
@@ -593,6 +665,10 @@ func exceedsOnboardingArgumentLimit(c manifest.Capability, size int) bool {
 }
 
 func invoke(ctx context.Context, c manifest.Capability, checksum string, args []byte, service *orchestration.Service, maxObjects, maxBytes int) (out *mcp.CallToolResult, structured any, outErr error) {
+	return invokeBound(ctx, c, checksum, args, service, maxObjects, maxBytes, nil)
+}
+
+func invokeBound(ctx context.Context, c manifest.Capability, checksum string, args []byte, service *orchestration.Service, maxObjects, maxBytes int, bind func(json.RawMessage) (json.RawMessage, error)) (out *mcp.CallToolResult, structured any, outErr error) {
 	identity, ok := ctx.Value(identityKey{}).(requestIdentity)
 	if !ok {
 		return errorResult("UNAUTHENTICATED", false), nil, nil
@@ -623,11 +699,26 @@ func invoke(ctx context.Context, c manifest.Capability, checksum string, args []
 		return errorResult("OWNER_COMMAND_ARGUMENTS_TOO_LARGE", false), nil, nil
 	}
 	authorizationCapability, resource, err := ingestionReadAuthorization(c, args, identity.TenantID)
+	csvRows := c.ToolName == "urban.object.search" && manifest.RowModelV2Enabled()
+	csvLinks := c.ToolName == "urban.object.related_search" && manifest.CSVPublicLinksEnabled()
+	if csvRows || csvLinks {
+		var selector struct{ SourceID, CanonicalType string }
+		if json.Unmarshal(args, &selector) == nil && selector.CanonicalType != "" {
+			resource = orchestration.ResourceContext{TenantID: identity.TenantID, Attributes: map[string]string{"sourceRef": selector.SourceID}}
+		} else {
+			csvRows, csvLinks = false, false
+		}
+	}
 	if c.CapabilityID == orchestration.HandoffIssueCapability {
 		authorizationCapability = c.RequiredAuthorization
 	}
 	if c.CapabilityID == "ouf.managed-source.preview" {
 		authorizationCapability, resource, err = managedProfileJobAuthorization(c, args, identity.TenantID)
+	}
+	if c.CapabilityID == doubtsCapability {
+		// No single source here. The owner applies source and label to every column.
+		authorizationCapability = c.RequiredAuthorization
+		resource = orchestration.ResourceContext{ResourceType: "codelist-doubt", TenantID: identity.TenantID, OwnerFiltered: true}
 	}
 	if isAcquisitionRead(c.CapabilityID) {
 		authorizationCapability, resource, err = acquisitionReadAuthorization(c, args, identity.TenantID)
@@ -673,7 +764,7 @@ func invoke(ctx context.Context, c manifest.Capability, checksum string, args []
 		return errorResult(code, false), nil, nil
 	}
 	timeout := 3 * time.Second
-	if isAcquisitionRead(c.CapabilityID) {
+	if isAcquisitionRead(c.CapabilityID) || c.CapabilityID == doubtsCapability {
 		timeout = 12 * time.Second
 	}
 	if isSourcePreparationCapability(c.CapabilityID) || c.CapabilityID == "ouf.managed-source.preview" || c.CapabilityID == "ouf.managed-source.onboarding.create" {
@@ -691,13 +782,73 @@ func invoke(ctx context.Context, c manifest.Capability, checksum string, args []
 	if c.ToolName == "semantic.discovery.adopt" {
 		return callDiscoveryAdoption(ctx, service, in), nil, nil
 	}
+	in.CSVReceiptRead = csvRows || csvLinks
+	in.BindFileReview = bind
 	result, err := service.Call(ctx, in)
+	// Restart only a scoped UDP read. A resumed wait already spent its immediate retry.
+	if err == nil && !result.Replay && (csvRows || csvLinks) && !internalRead && !machineRead && result.Problem != nil && (result.Problem.Status == 404 || result.Problem.Status == 409) && result.Problem.RetryAfter == "" && ctx.Err() == nil {
+		// A new read needs a fresh admission. Replaying the failed receipt cannot observe a newer generation.
+		in.IdempotencyKey = uuid.NewString()
+		result, err = service.Call(ctx, in)
+	}
 	defer func() { attachObservation(out, result.Observation) }()
 	if err != nil {
 		return governedCallErrorResult(err), nil, nil
 	}
 	if result.Replay {
+		if csvLinks || csvRows {
+			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+		}
 		return replayResult(c, args, result), nil, nil
+	}
+	if csvLinks {
+		if p := result.Problem; p != nil {
+			code := "OWNER_RESULT_INVALID"
+			switch {
+			case p.Status == 400:
+				code = "INVALID_TOOL_ARGUMENTS"
+			case p.Status == 403:
+				return errorResult("NOT_AUTHORIZED", false), nil, nil
+			case p.Status == 404:
+				code = nextstep.CSVGenerationNotVisible
+			case p.Status == 409:
+				code = nextstep.CSVGenerationChanged
+			case p.Status >= 500 && p.Status < 600:
+				code = "OWNER_REQUEST_FAILED"
+			}
+			return ownerProblemAt(&orchestration.Problem{Status: p.Status, Code: code, RetryAfter: p.RetryAfter}, nil, result.Observation.At), nil, nil
+		}
+		if !validCSVLinks(result.Body) {
+			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+		}
+	}
+	if c.CapabilityID == "ouf.managed-source.onboarding.review.prepare" && len(result.Body) != 0 {
+		var reply struct{ RowModelBinding json.RawMessage }
+		if json.Unmarshal(result.Body, &reply) == nil && reply.RowModelBinding != nil {
+			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+		}
+	}
+	if c.ToolName == "urban.object.search" && manifest.RowModelV2Enabled() {
+		var selector struct{ CanonicalType, PublicationRef string }
+		if json.Unmarshal(args, &selector) == nil && selector.CanonicalType != "" {
+			if p := result.Problem; p != nil && (p.Status == 404 || p.Status == 409) {
+				code := nextstep.CSVGenerationChanged
+				if p.Status == 404 {
+					code = nextstep.CSVGenerationNotVisible
+				}
+				return ownerProblemAt(&orchestration.Problem{Status: p.Status, Code: code, RetryAfter: p.RetryAfter}, nil, result.Observation.At), nil, nil
+			}
+			if result.Problem == nil {
+				body, ok := csvReceipt(result.Body, selector.PublicationRef)
+				if !ok {
+					return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+				}
+				result.Body = body
+			}
+		}
+	}
+	if p := result.Problem; p != nil && (p.Code == analysis.ErrServiceCredential.Error() || p.Code == analysis.ErrCSVShape.Error() || p.Code == analysis.ErrUnavailable.Error()) {
+		return errorResult(p.Code, false), nil, nil
 	}
 	if denial := ownerDenialResult(result.Problem, c.RequiredAuthorization); denial != nil {
 		return denial, nil, nil
@@ -881,9 +1032,14 @@ func reviewBatchProblem(tool string, p *orchestration.Problem, body []byte) *mcp
 		return errorResult("OWNER_PROBLEM_INVALID", false)
 	}
 	out := map[string]any{"code": p.Code, "status": p.Status}
+	projectReviewProblem(out, body)
+	return workflowError(out)
+}
+
+func projectReviewProblem(out nextstep.Object, body []byte) {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(body, &fields) != nil {
-		return workflowError(out)
+		return
 	}
 	readString := func(raw json.RawMessage) string {
 		var value string
@@ -921,7 +1077,7 @@ func reviewBatchProblem(tool string, p *orchestration.Problem, body []byte) *mcp
 	}
 	var rows []json.RawMessage
 	if json.Unmarshal(fields["items"], &rows) == nil && rows != nil && len(rows) <= 100 {
-		items := make([]map[string]any, 0, len(rows))
+		items := make([]any, 0, len(rows))
 		for _, raw := range rows {
 			var row map[string]json.RawMessage
 			if json.Unmarshal(raw, &row) != nil {
@@ -934,12 +1090,26 @@ func reviewBatchProblem(tool string, p *orchestration.Problem, body []byte) *mcp
 			}
 			switch reason := readString(row["reason"]); reason {
 			case "ROW_VERSION_CHANGED", "VALIDATION_NOT_CURRENT", "NOT_DRAFT", "UNRESOLVED_DEPENDENCY":
-				items = append(items, map[string]any{"revisionId": id, "reason": reason, "rowVersion": n})
+				item := nextstep.Object{"revisionId": id, "reason": reason, "rowVersion": n}
+				for _, key := range []string{"position", "expectedRowVersion"} {
+					if value, ok := version(row[key]); ok {
+						item[key] = value
+					}
+				}
+				for _, key := range []string{"validationRunId", "discoveryRequestId"} {
+					if value := readString(row[key]); isID(value) {
+						item[key] = value
+					}
+				}
+				switch state := readString(row["itemState"]); state {
+				case "COLLECTED", "NOT_READY", "UNDER_REVIEW", "PUBLISHED", "CHANGES_REQUESTED", "REJECTED", "EXPIRED":
+					item["itemState"] = state
+				}
+				items = append(items, item)
 			}
 		}
 		out["items"] = items
 	}
-	return workflowError(out)
 }
 
 // Each Onboarding refusal has its own public diagnostic. Never include the
@@ -951,6 +1121,10 @@ func permissionApplicationRejection(problem *orchestration.Problem) bool {
 	}
 	return problem.Status == http.StatusBadRequest || problem.Status == http.StatusUnprocessableEntity ||
 		(problem.Status >= 400 && problem.Status < 500 && (strings.HasPrefix(problem.Code, "AUTH_") || strings.HasPrefix(problem.Code, "ONB_")))
+}
+
+func revisionPrecondition() nextstep.Object {
+	return nextstep.ManualBlock("ONB_REVISION_PRECONDITION", "La versione della fonte non corrisponde più a quella prevista. Prima di preparare la revisione serve rileggere la fonte aggiornata. Vuoi rileggerla?", "AGENT")
 }
 
 func onboardingProblem(tool string, p *orchestration.Problem, body []byte) *mcp.CallToolResult {
@@ -1054,6 +1228,8 @@ func onboardingProblem(tool string, p *orchestration.Problem, body []byte) *mcp.
 		if slices.Contains(actions, "CREATE_REVISION") && onboardingSourceID.MatchString(problem.BoundSourceID) {
 			out["boundSourceId"] = problem.BoundSourceID
 		}
+	case tool == "source.onboarding.revision.prepare" && p.Status == http.StatusPreconditionFailed:
+		out["code"], out["next"] = "ONB_REVISION_PRECONDITION", revisionPrecondition()
 	case tool == "source.onboarding.create" && p.Status == 412 && p.Code == "ONB_REVIEW_STALE_VERSION":
 	case tool == "source.onboarding.review.prepare" && p.Status == 500 && p.Code == "ONB_REVIEW_INTERNAL_ERROR":
 	default:
@@ -1124,6 +1300,16 @@ func ownerProblemAt(problem *orchestration.Problem, body []byte, now time.Time) 
 	}
 	raw, _ := json.Marshal(projected)
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}, IsError: true}
+}
+
+// invalidArgumentsResult names the rejected arguments so that the agent can
+// correct its own request (D-155).
+func invalidArgumentsResult(problems map[string]any) *mcp.CallToolResult {
+	if len(problems) == 0 {
+		return errorResult("INVALID_TOOL_ARGUMENTS", false)
+	}
+	body, _ := json.Marshal(map[string]any{"code": "INVALID_TOOL_ARGUMENTS", "retryable": false, "invalidArguments": problems})
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(body)}}, IsError: true}
 }
 
 func errorResult(code string, retryable bool) *mcp.CallToolResult {

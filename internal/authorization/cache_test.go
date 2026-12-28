@@ -3,7 +3,9 @@ package authorization
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
@@ -51,6 +53,57 @@ func TestCacheFailsClosedBeforeBootstrap(t *testing.T) {
 	if !errors.Is(err, ErrPolicyUnavailable) {
 		t.Fatalf("expected policy unavailable, got %v", err)
 	}
+}
+
+// The owner of the policies may start later than this server, or restart with it.
+func TestKeepWaitsForTheFirstBundle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		source := &lateSource{until: time.Now().Add(20 * time.Second)}
+		cache := NewCache(source)
+		var refused, retained int
+		go cache.Keep(ctx, 30*time.Second, func(_ error, loaded bool) {
+			if loaded {
+				retained++
+			} else {
+				refused++
+			}
+		})
+		time.Sleep(19 * time.Second)
+		synctest.Wait()
+		if cache.Loaded() || refused != 2 { // initial attempt and first retry
+			t.Fatal("before the first bundle", cache.Loaded(), refused)
+		}
+		time.Sleep(6 * time.Second)
+		synctest.Wait()
+		if !cache.Loaded() || refused != 2 {
+			t.Fatal("first bundle", cache.Loaded(), refused)
+		}
+		source.mu.Lock()
+		source.until = time.Now().Add(40 * time.Second)
+		source.mu.Unlock()
+		time.Sleep(30 * time.Second)
+		synctest.Wait()
+		if !cache.Loaded() || refused != 2 || retained != 1 {
+			t.Fatal("last known good", cache.Loaded(), refused, retained)
+		}
+	})
+}
+
+type lateSource struct {
+	mu    sync.Mutex
+	until time.Time
+}
+
+func (s *lateSource) FetchActive(context.Context) (ActivePolicyBundle, error) {
+	s.mu.Lock()
+	until := s.until
+	s.mu.Unlock()
+	if time.Now().Before(until) {
+		return ActivePolicyBundle{}, errors.New("bad gateway")
+	}
+	return validBundle(time.Now()), nil
 }
 
 func TestCacheEvaluatesExactBundleAndDecisionRef(t *testing.T) {
@@ -191,7 +244,13 @@ func TestCacheFreshnessImmutabilityAndRevocation(t *testing.T) {
 	if err := cache.Refresh(ctx); err == nil {
 		t.Fatal("same version mutation accepted")
 	}
+	if !cache.Ready() {
+		t.Fatal("valid snapshot not ready")
+	}
 	now = now.Add(time.Minute)
+	if cache.Ready() {
+		t.Fatal("expired snapshot ready")
+	}
 	if _, err := cache.Authorize(ctx, request); !errors.Is(err, ErrPolicyUnavailable) {
 		t.Fatal("stale snapshot accepted", err)
 	}

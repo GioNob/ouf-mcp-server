@@ -68,9 +68,12 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		return tableBlocked(job, code), nil
 	}
 	end := time.UnixMilli(bound.ExpiresAtMs)
+	if job.BeforePlan && job.Start.CSV != nil && job.Start.CSV.ColumnMeaningRule == columnRule && job.Columns[0].State.Stage == BatchPublished {
+		return columnHandoff(job), nil
+	}
 	for _, col := range job.Columns {
-		if col.State.Attempts >= MaxRetryAttempts || (!col.State.Started.IsZero() && !now.Before(col.State.Started.Add(batchBudget))) {
-			return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED"), nil
+		if gate := retryBudget(w.now, col.State.Attempts, col.State.Started); gate.Action() == orchestration.Stop {
+			return tableBlocked(job, gate.Code()), nil
 		}
 		if !col.State.Started.IsZero() {
 			end = minTime(end, col.State.Started.Add(batchBudget))
@@ -85,25 +88,65 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	callCtx, stop := context.WithTimeout(ctx, min(batchCallTime, end.Sub(now), job.Lease.Sub(now)))
 	defer stop()
 	col := job.Columns[0]
-	if col.State.Attempts > 0 {
+	// A paused column can outlive several draft revisions. Semantic
+	// deduplicates the original logical assessment, including its revision.
+	if col.State.AssessmentPending && (job.Start.CSV == nil || col.State.Stage != TableAssess) {
+		return tableBlocked(job, InvalidOwner), nil
+	}
+	if col.State.Attempts > 0 || col.State.ReplyLooks > 0 {
 		if err := verifyTableMandate(callCtx, w.Mandates, job.Start, w.now); err != nil {
-			obs := mandateObservation(err)
-			if !mandateTransient(obs) {
+			decision := mandateDecision(err)
+			if decision.Action() != orchestration.Wait {
 				return tableBlocked(job, TableErrorCode(err)), nil
 			}
 			for n := range job.Columns {
+				if job.Start.CSV != nil && job.Columns[n].State.Started.IsZero() {
+					job.Columns[n].State.Started = now
+				}
 				job.Columns[n].State.Attempts++
 			}
-			return tableFailure(job, obs, err, w.now()), nil
+			return tableRetry(job, decision, w.now()), nil
 		}
 	}
 	var tool string
 	var args []byte
+	var tableContext json.RawMessage
+	csv := job.Start.CSV
+	var grant BatchStartBinding
+	if csv != nil && (col.State.Stage == TableRowClasses || col.State.Stage == TableAssess) {
+		// M8 dispatch has no private bearer. Gateway rechecks the signed
+		// HUMAN scope and current mandate on the dedicated mTLS channel.
+		var ok bool
+		grant, ok = DecodeBatchStartBinding(mandate.StartBinding)
+		if !ok || grant.mandateVersion() != 1 || !slices.Contains(grant.Scope, "ouf.semantic.discovery") {
+			return tableBlocked(job, "ANALYSIS_OPERATION_NOT_ALLOWED"), nil
+		}
+	}
+	if csv != nil && col.State.Stage != TableRowClasses && !csvRowClass(job.ClassRef) {
+		return tableBlocked(job, InvalidOwner), nil
+	}
 	var task Task
 	var limit int64 = 1 << 17
 	switch col.State.Stage {
 	case TableRowClasses:
 		tool = TableRowClasses
+		if csv != nil {
+			var err error
+			args, err = csv.classes(job.Start.ID)
+			hint := col.State.Intent
+			if col.State.ClassLookup != "" {
+				hint = col.State.ClassLookup
+			}
+			if err == nil && liveCSV(csv) && hint != "" {
+				req := previewObject(args)
+				req["hints"] = []string{hint}
+				args, err = json.Marshal(req)
+			}
+			if err != nil {
+				return tableBlocked(job, InvalidOwner), nil
+			}
+			break
+		}
 		items, err := store.TableProfileSummary(callCtx, job)
 		if err != nil {
 			return nil, err
@@ -119,6 +162,12 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		groups := make(map[string][]int)
 		for _, item := range job.Columns {
 			in := Intent{Text: item.Metadata.Intent, Type: "PROPERTY", Languages: limits.Languages, Context: map[string]string{"domain": job.ClassRef}}
+			if liveCSV(csv) && csvRowClass(item.State.SearchDomain) {
+				in.Context["domain"] = item.State.SearchDomain
+			}
+			if item.State.Intent != "" {
+				in.Text = item.State.Intent
+			}
 			if in.identify() != nil {
 				continue
 			}
@@ -128,6 +177,11 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			groups[in.ID] = append(groups[in.ID], item.Ordinal)
 		}
 		task = batchTask(intents, limits.Hits, groups, nil, limits.ResponseBytes)
+		if liveCSV(csv) {
+			req := previewObject(task.Arguments)
+			req["publicationSetId"] = csv.Pin.Catalog.PublicationSetID
+			task.Arguments, _ = json.Marshal(req)
+		}
 		if len(intents) == 0 || len(task.Arguments) > limits.RequestBytes {
 			return tablePublishedResults(job, nil, now), nil
 		}
@@ -139,9 +193,26 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		}
 		option := col.State.Options[0]
 		candidate := tableWorkCandidateRef(option)
+		if csv != nil && option.Publication != nil {
+			candidate.TermRef = option.Publication.RevisionID
+		}
 		input := TableAssessInput{AnalysisID: job.Start.ID, ExpectedRevision: job.Revision, Candidate: candidate,
-			Target: tableTarget(col.Ordinal, job.ClassRef, option.TermRef)}
-		args, _ = json.Marshal(tableAssessmentArgs(input, job.Start, tableAssessmentBinding(job.Start, job.ClassRef, job.CatalogHash), col))
+			Target: col.assessmentTarget(job)}
+		if csv != nil {
+			var err error
+			if col.CSVTextOnly && input.Target.Transform.typedCSV() {
+				return tableBlocked(job, InvalidOwner), nil
+			}
+			if col.State.AssessmentPending && col.State.AssessmentRevision > 0 {
+				input.ExpectedRevision = col.State.AssessmentRevision
+			}
+			args, tableContext, err = csv.assessment(input, option, col.Metadata.InvalidCount)
+			if err != nil {
+				return tableBlocked(job, InvalidOwner), nil
+			}
+		} else {
+			args, _ = json.Marshal(tableAssessmentArgs(input, job.Start, tableAssessmentBinding(job.Start, job.ClassRef, job.CatalogHash), col))
+		}
 	case BatchRequest:
 		tool = "semantic.discovery.request"
 		intent := col.State.Intent
@@ -151,13 +222,7 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		if !UsableColumnName(intent) {
 			return []TableWorkResult{{Ordinal: col.Ordinal, State: col.State, Disposition: TableDisposition{Kind: "OPEN", ReasonCode: "ANALYSIS_COLUMN_INVALID"}}}, nil
 		}
-		key := "batch:" + Digest([]any{"table.v1", job.Start.ID, job.ClassRef, col.Ordinal, col.State.Reformulations})
-		payload := map[string]any{"intent": intent, "requestedArtifactType": "PROPERTY", "preferredLanguages": limits.Languages,
-			"idempotencyKey": key, "rowClass": job.ClassRef}
-		if col.Metadata.Discovery.Description != "" {
-			payload["description"] = col.Metadata.Discovery.Description
-		}
-		args, _ = json.Marshal(payload)
+		args = csvRemote(job, col, limits.Languages, intent)
 	case BatchStatus, BatchCandidates:
 		tool = "semantic.discovery." + strings.ToLower(col.State.Stage)
 		args, _ = json.Marshal(map[string]string{"requestId": col.State.RequestID})
@@ -167,12 +232,33 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	if _, ok := w.semanticCapability(tool, "HUMAN"); !ok {
 		return tableBlocked(job, "ANALYSIS_AUTHORITY_UNAVAILABLE"), nil
 	}
-	hash, err := BatchArgumentsHash(args)
+	var hash string
+	var err error
+	if csv != nil {
+		hash, err = csvArgumentsHash(args)
+	} else {
+		hash, err = BatchArgumentsHash(args)
+	}
 	if err != nil {
 		return nil, err
 	}
+	safe := repeatCSV(col.State.Stage, len(tableContext) > 0)
+	if col.State.ReplyDigest != "" && (!safe || col.State.ReplyDigest != hash) {
+		return tableBlocked(job, InvalidOwner), nil
+	}
 	for n := range job.Columns {
 		state := &job.Columns[n].State
+		if csv != nil && tool == TableAssess {
+			digest := Digest([]json.RawMessage{args, tableContext})
+			if state.AssessmentPending && state.AssessmentDigest != "" && state.AssessmentDigest != digest {
+				return tableBlocked(job, InvalidOwner), nil
+			}
+			if state.AssessmentRevision == 0 {
+				state.AssessmentRevision = job.Revision
+			}
+			state.AssessmentDigest = digest
+			state.AssessmentPending = true
+		}
 		if state.Started.IsZero() {
 			state.Started = now
 		}
@@ -185,21 +271,109 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		}
 		return nil, err
 	}
-	if !w.now().Before(end) {
-		return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED"), nil
+	if gate := attemptBudget(w.now, 0, minTime(end, col.State.Started.Add(batchBudget))); gate.Action() == orchestration.Stop {
+		return tableBlocked(job, gate.Code()), nil
 	}
 	// The private Gateway revalidates the signed mandate and work fence for
 	// every attempt. Discovery creates also carry a stable owner dedup key.
 	response, binding, callErr := w.Mandates.Dispatch(callCtx, BatchMandateDispatch{
-		BatchMandateKey: mandate.Key(), AnalysisID: job.Start.ID, Operation: tool, Arguments: args,
+		BatchMandateKey: mandate.Key(), AnalysisID: job.Start.ID, Operation: tool, Arguments: args, TableContext: tableContext,
 		AttemptID: job.Fence, CorrelationID: uuid.NewString()}, limit)
 	observed := w.now()
 	obs := orchestration.ObserveOwner(response, callErr, observed)
-	if !observed.Before(end) || !observed.Before(col.State.Started.Add(batchBudget)) {
-		return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED"), nil
+	if gate := attemptBudget(w.now, 0, minTime(end, col.State.Started.Add(batchBudget))); gate.Action() == orchestration.Stop {
+		return tableBlocked(job, gate.Code()), nil
 	}
-	if callErr != nil || response.Problem != nil || obs.Reason == "RETRY_WINDOW_UNAVAILABLE" {
-		return tableFailure(job, obs, callErr, observed), nil
+	op := orchestration.Mandate
+	if col.State.AssessmentPending {
+		op = orchestration.Assess
+	}
+	var look time.Duration
+	if safe {
+		look = lookPause(col.State.ReplyLooks + 1)
+	}
+	decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, LookBackoff: look, Clock: func() time.Time { return observed }, Err: callErr, Result: orchestration.Result{Observation: obs, Problem: response.Problem, Body: response.Body}})
+	var discovery BatchWorkResult
+	switch decision.Action() {
+	case orchestration.Wait:
+		kind := decision.CSVWait()
+		if kind == orchestration.CSVLook {
+			state := &job.Columns[0].State
+			state.Attempts--
+			state.ReplyLooks++
+			state.ReplyDigest = hash
+			next := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return observed }, Deadline: minTime(end, state.Started.Add(batchBudget)), Result: orchestration.Result{Decision: decision}})
+			if next.Action() == orchestration.Stop {
+				return tableBlocked(job, next.Code()), nil
+			}
+			return []TableWorkResult{{Ordinal: col.Ordinal, State: *state, Due: next.Due()}}, nil
+		}
+		if kind == orchestration.CSVFailure {
+			job.Columns[0].State.ReplyLooks = 0
+		}
+		return tableRetry(job, decision, observed), nil
+	case orchestration.Accept, orchestration.Proceed:
+		if col.State.Stage == BatchStatus || col.State.Stage == BatchRequest {
+			state := &job.Columns[0].State
+			discovery = batchDiscoveryResult(BatchWorkColumn{Ordinal: col.Ordinal, RequestID: state.RequestID, OwnerEnd: state.OwnerEnd}, state.Stage, orchestration.Result{Body: response.Body, Observation: obs})
+			if discovery.RestartDiscovery {
+				state.FrameRestarts++
+				state.Stage, state.RequestID, state.RequestHash, state.DiscoveryBinding = BatchRequest, "", "", ""
+				state.CompletedCount, state.OwnerEnd = nil, discovery.OwnerEnd
+				return tableRetry(job, maintenanceDecision(obs), observed), nil
+			}
+		}
+		// A mandate preflight alone does not complete the column's work.
+		// Reset every member of a successful published-search batch.
+		for i := range job.Columns {
+			job.Columns[i].State.ConsecutiveFailures = 0
+			job.Columns[i].State.ReplyLooks, job.Columns[i].State.ReplyDigest = 0, ""
+		}
+		col = job.Columns[0]
+		col.State.AssessmentPending = false
+		col.State.AssessmentRevision = 0
+		col.State.AssessmentDigest = ""
+	default:
+		col.State.ReplyLooks, col.State.ReplyDigest = 0, ""
+		job.Columns[0].State = col.State
+		// Gateway also uses ARGUMENTS_INVALID for profile drift. The target
+		// and digest were built together by assessment. Check the signed
+		// file identity before treating a shape refusal as column-local.
+		if csv != nil && tool == TableAssess && len(job.Columns) == 1 && callErr == nil &&
+			obs.Status == http.StatusBadRequest && response.Problem != nil && response.Problem.Status == obs.Status &&
+			(response.Problem.Code == "ANALYSIS_ARGUMENTS_INVALID" || response.Problem.Code == "CSV_READER_PROOF_INVALID") {
+			profile, unit := job.Start.Profile.unitProfileRef(), csv.Pin.Unit
+			if profile != nil && *profile == unit && grant.UnitProfileRef != nil && *grant.UnitProfileRef == unit &&
+				grant.SchemaHash == strings.TrimPrefix(unit.SchemaHash, "sha256:") {
+				// The same rejected request shape would be used for every
+				// option. Keep prior assessments, without starting a new search.
+				state := col.State
+				state.Options = nil
+				return []TableWorkResult{RefuseCSVCandidate(csv, col.Ordinal, state, observed)}, nil
+			}
+		}
+		// The mandate channel has no HUMAN bearer for Onboarding. Fence
+		// the failed read until a delegated call can prove a successor.
+		if liveCSV(csv) && (tool == TableAssess || tool == TableRowClasses || tool == BatchTool) && callErr == nil && catalogConflict(obs) {
+			if tool == TableAssess && definitionConflict(response.Problem) {
+				return []TableWorkResult{RefuseCSVCandidate(csv, col.Ordinal, col.State, observed)}, nil
+			}
+			// A proven catalog conflict is an answer, not a failed retry: check
+			// at once, unless the owner asks to wait. Keep the dispatch usage
+			// charge and the original operation deadline.
+			results := make([]TableWorkResult, 0, len(job.Columns))
+			for _, col := range job.Columns {
+				col.State.Attempts--
+				col.State.ConsecutiveFailures = 0
+				results = append(results, TableWorkResult{Ordinal: col.Ordinal, State: col.State, Due: maxTime(observed, obs.Due), CheckCatalog: true, Refusal: &OwnerRefusal{Status: obs.Status, Code: obs.Code}})
+			}
+			return results, nil
+		}
+		if csv != nil && !job.BeforePlan && obs.Status == http.StatusForbidden && RightsMoved(obs.Code) {
+			// Choices and proposals depend on this search: keep its place.
+			return tableRetry(job, policyMovingDecision(observed), observed), nil
+		}
+		return tableFailure(job, obs, callErr), nil
 	}
 	switch tool {
 	case TableRowClasses:
@@ -211,10 +385,74 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			reply.CatalogHash != job.CatalogHash || !validTableClasses(reply.TableRowClass) {
 			return tableBlocked(job, InvalidOwner), nil
 		}
+		if csv != nil {
+			for _, c := range reply.Candidates {
+				if !liveCSV(csv) && (!csvRowClass(c.ClassRef) || c.Publication != nil && (!csv.accepts(*c.Publication) || c.ClassRef != c.Publication.SemanticID)) {
+					return tableBlocked(job, InvalidOwner), nil
+				}
+			}
+			if liveCSV(csv) {
+				reply.Pipeline, reply.ClassRetry, reply.Probed = nil, nil, nil
+				reply.SearchStage = 1
+				slices.SortStableFunc(reply.Candidates, func(a, b TableClassCandidate) int {
+					return csvClassPriority(a, col.State.Intent) - csvClassPriority(b, col.State.Intent)
+				})
+				// One unusable candidate cannot stop the others. The person
+				// can repeat the search if none is left.
+				reply.Candidates = slices.DeleteFunc(reply.Candidates, func(c TableClassCandidate) bool {
+					if col.State.ClassLookup != "" {
+						return c.ClassRef != col.State.ClassLookup || !csv.UsableClass(c)
+					}
+					return !csvRowClass(c.ClassRef) || !csv.UsableClass(c) || c.ClassRef != job.ClassRef && !c.describesCSVRow(col.State.Intent)
+				})
+				if !slices.ContainsFunc(reply.Candidates, func(c TableClassCandidate) bool { return c.ClassRef == reply.RecommendedRef }) {
+					reply.RecommendedRef = ""
+				}
+			}
+		}
+		if liveCSV(csv) && len(reply.Candidates) > 3 {
+			for n, c := range reply.Candidates {
+				if n >= 3 && c.ClassRef == job.ClassRef {
+					reply.Candidates[2] = c
+					break
+				}
+			}
+			// Reserve a national alternative when no local meaning
+			// exactly covers the hint. A page of weak local hits is not a match.
+			if job.ClassRef == "" && !slices.ContainsFunc(reply.Candidates[:3], func(c TableClassCandidate) bool {
+				return c.Publication == nil || col.State.Intent != "" && c.namedBy(col.State.Intent)
+			}) {
+				if k := slices.IndexFunc(reply.Candidates[3:], func(c TableClassCandidate) bool { return c.Publication == nil }); k >= 0 {
+					reply.Candidates[2] = reply.Candidates[3+k]
+				}
+			}
+			reply.Candidates = reply.Candidates[:3]
+			if !slices.ContainsFunc(reply.Candidates, func(c TableClassCandidate) bool { return c.ClassRef == reply.RecommendedRef }) {
+				reply.RecommendedRef = ""
+			}
+		}
+		if liveCSV(csv) {
+			reply.stageClasses()
+		}
+		reply.RangesChecked = col.State.ClassLookup != ""
+		reply.TriedClasses = nil
 		reply.State, reply.ClassRef, reply.Reason = "", "", ""
+		reply.Hint, reply.HintExact = "", false
+		if liveCSV(csv) && col.State.Intent != "" {
+			reply.Hint, reply.HintExact = col.State.Intent, slices.ContainsFunc(reply.Candidates, func(c TableClassCandidate) bool { return c.namedBy(col.State.Intent) })
+		}
+		if liveCSV(csv) && col.State.ClassLookup != "" {
+			reply.HintExact = len(reply.Candidates) == 1
+			if reply.HintExact {
+				reply.Hint = col.State.ClassLookup
+			}
+		}
+		if liveCSV(csv) && job.ClassRef != "" && slices.ContainsFunc(reply.Candidates, func(c TableClassCandidate) bool { return c.ClassRef == job.ClassRef }) {
+			reply.State, reply.ClassRef = "SELECT", job.ClassRef
+		}
 		return []TableWorkResult{{Ordinal: col.Ordinal, State: col.State, RowClass: &reply.TableRowClass, CatalogHash: reply.CatalogHash}}, nil
 	case BatchTool:
-		matches, ok := AcceptedBatch(task, response.Body)
+		matches, ok := acceptedBatch(task, response.Body, csv)
 		if !ok {
 			return tableBlocked(job, InvalidOwner), nil
 		}
@@ -228,13 +466,19 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	case TableAssess:
 		return []TableWorkResult{tableAssessResult(job, col, response.Body, observed)}, nil
 	case "semantic.discovery.candidates":
+		if csv != nil && ValidEvidenceJSON(response.Body) && strings.HasPrefix(strings.TrimSpace(string(response.Body)), "[") {
+			response.Body, _ = json.Marshal(map[string]any{"requestId": col.State.RequestID, "state": "SUCCEEDED", "candidates": json.RawMessage(response.Body)})
+		}
 		parsed := batchCandidateResult(BatchWorkColumn{Ordinal: col.Ordinal, RequestID: col.State.RequestID, CompletedCount: col.State.CompletedCount}, response.Body, observed)
 		if parsed.Outcome.State == "BLOCKED" {
 			return tableBlocked(job, parsed.Outcome.Reason), nil
 		}
 		for _, candidate := range parsed.Candidates[:min(5, len(parsed.Candidates))] {
-			if ValidTableReference(candidate.Term) {
+			if ValidTableReference(candidate.Term) && !col.State.excludesCSVTerm(candidate.Term) {
 				option := TableWorkOption{TermRef: candidate.Term, RequestID: col.State.RequestID, CandidateID: candidate.ID}
+				if csv != nil {
+					option.Meaning = discoveryMeaning(candidate)
+				}
 				col.State.Options = append(col.State.Options, option)
 				col.State.Sources = append(col.State.Sources, option)
 			}
@@ -246,8 +490,7 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 		col.State.OwnerEnd = time.Time{}
 		return []TableWorkResult{{Ordinal: col.Ordinal, State: col.State, Due: maxTime(observed, obs.Due)}}, nil
 	default:
-		parsed := batchDiscoveryResult(BatchWorkColumn{Ordinal: col.Ordinal, RequestID: col.State.RequestID, OwnerEnd: col.State.OwnerEnd}, col.State.Stage,
-			orchestration.Result{Body: response.Body, Observation: obs})
+		parsed := discovery
 		if parsed.Outcome.State == "BLOCKED" {
 			return tableBlocked(job, parsed.Outcome.Reason), nil
 		}
@@ -266,23 +509,82 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 	}
 }
 
-func tableFailure(job TableWork, obs orchestration.OwnerObservation, callErr error, now time.Time) []TableWorkResult {
-	if mandateTransient(obs) {
-		results := make([]TableWorkResult, 0, len(job.Columns))
-		for _, col := range job.Columns {
-			due := maxTime(obs.Due, now.Add(batchBackoff(col.State.Attempts)))
-			end := minTime(col.State.Started.Add(batchBudget), time.UnixMilli(job.Start.Mandate.BoundView().ExpiresAtMs))
-			if col.State.Attempts >= MaxRetryAttempts || !due.Before(end) {
-				return tableBlocked(job, "RETRY_BUDGET_EXHAUSTED")
-			}
-			results = append(results, TableWorkResult{Ordinal: col.Ordinal, State: col.State, Due: due})
+// DiscoveryWorkRef also binds the dispatch proof. Preserve existing keys until
+// the owner confirms the old request has ended.
+func (s TableWorkState) DiscoveryWorkRef(id, class string, ordinal int) string {
+	parts := []any{"table.v1", id, class, ordinal, s.Reformulations}
+	if s.FrameRestarts > 0 {
+		parts = append(parts, s.FrameRestarts)
+	}
+	return Digest(parts)
+}
+
+func csvRemote(job TableWork, col TableWorkItem, languages []string, intent string) json.RawMessage {
+	key := "batch:" + col.State.DiscoveryWorkRef(job.Start.ID, job.ClassRef, col.Ordinal)
+	payload := map[string]any{"intent": intent, "requestedArtifactType": "PROPERTY", "preferredLanguages": languages,
+		"idempotencyKey": key, "rowClass": job.ClassRef}
+	if col.Metadata.Discovery.Description != "" {
+		payload["description"] = col.Metadata.Discovery.Description
+	}
+	args, _ := json.Marshal(payload)
+	return args
+}
+
+func tableRetry(job TableWork, decision orchestration.Decision, now time.Time) []TableWorkResult {
+	results := make([]TableWorkResult, 0, len(job.Columns))
+	for _, col := range job.Columns {
+		delay := firstLook
+		if decision.CSVWait() == orchestration.CSVFailure {
+			col.State.ConsecutiveFailures++
+			delay = batchBackoff(col.State.ConsecutiveFailures)
+		} else {
+			col.State.Attempts--
 		}
-		return results
+		end := minTime(col.State.Started.Add(batchBudget), time.UnixMilli(job.Start.Mandate.BoundView().ExpiresAtMs))
+		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, Backoff: delay, Result: orchestration.Result{Decision: decision}, Number: col.State.Attempts, Limit: MaxRetryAttempts, Deadline: end})
+		due := d.Due()
+		if d.Action() == orchestration.Stop {
+			return tableBlocked(job, d.Code())
+		}
+		results = append(results, TableWorkResult{Ordinal: col.Ordinal, State: col.State, Due: due})
 	}
-	code := obs.Code
-	if !batchGapCode.MatchString(code) || code == "SUCCEEDED" || code == "OWNER_OUTCOME_UNCERTAIN" {
-		code = batchOwnerFailure(obs, callErr)
+	return results
+}
+
+// Semantic proved that the discovered candidate differs from the term now
+// published. Repeating it, or rereading the catalog, cannot succeed. A new
+// search finds the published term with its own revision.
+func definitionConflict(p *orchestration.Problem) bool {
+	return p != nil && p.ConflictReason == "PUBLISHED_DEFINITION_DIFFERS"
+}
+
+type definitionDiffers struct{ error }
+
+func (e definitionDiffers) Unwrap() error { return e.error }
+
+// unreadableProof is an answer that arrived but does not prove its candidate.
+// The same question has the same answer: the candidate is lost, not the search.
+type unreadableProof struct{ error }
+
+func (e unreadableProof) Unwrap() error { return e.error }
+
+// withoutVerdict reports a candidate that cannot be offered, for a reason of its own.
+func withoutVerdict(err error) bool {
+	return errors.As(err, new(definitionDiffers)) || errors.As(err, new(unreadableProof))
+}
+
+func catalogConflict(obs orchestration.OwnerObservation) bool {
+	switch obs.Status {
+	case http.StatusConflict:
+		return obs.Code == "OWNER_REQUEST_FAILED" || obs.Code == TableAssessBindingStale
+	case http.StatusNotFound:
+		return obs.Code == "SEMANTIC_REFERENCE_NOT_FOUND" || obs.Code == "SEM_ASSESS_PUBLISHED_TERM_NOT_FOUND"
 	}
+	return false
+}
+
+func tableFailure(job TableWork, obs orchestration.OwnerObservation, callErr error) []TableWorkResult {
+	code := batchOwnerCode(obs, callErr)
 	if obs.Status == http.StatusForbidden && code == "OWNER_REQUEST_FAILED" {
 		code = "AUTHORIZATION_DENIED"
 	}
@@ -298,8 +600,21 @@ func tablePublishedResults(job TableWork, byOrdinal map[int][]PublishedMatch, no
 	results := make([]TableWorkResult, 0, len(job.Columns))
 	for _, col := range job.Columns {
 		col.State.Stage = BatchRequest
+		if job.Start.CSV != nil {
+			col.State = col.State.onCSVCatalog(job.Start.CSV.Pin)
+			_, col.State.PublishedSearch = byOrdinal[col.Ordinal]
+			if col.State.PublishedSearch {
+				intent := col.State.Intent
+				if intent == "" {
+					intent = col.Metadata.Intent
+				}
+				if intent = NormalizeBatchIntent(intent); intent != "" && !col.State.csvRepeated(intent) {
+					col.State.SearchedIntents = append(col.State.SearchedIntents, intent)
+				}
+			}
+		}
 		for _, match := range byOrdinal[col.Ordinal] {
-			if ValidTableReference(match.SemanticID) {
+			if ValidTableReference(match.SemanticID) && !col.State.excludesCSVTerm(match.SemanticID) {
 				option := TableWorkOption{TermRef: match.SemanticID, Publication: &match}
 				col.State.Options = append(col.State.Options, option)
 				col.State.Sources = append(col.State.Sources, option)
@@ -313,18 +628,62 @@ func tablePublishedResults(job TableWork, byOrdinal map[int][]PublishedMatch, no
 	return results
 }
 
+// Use the same target when dispatching and when binding the receipt.
+// A retained option already names the exact question, including a text retry.
+func (col TableWorkItem) assessmentTarget(job TableWork) TableTarget {
+	opt := col.State.Options[0]
+	target := tableTarget(col.Ordinal, job.ClassRef, opt.TermRef)
+	if b := job.Start.CSV; b != nil {
+		if opt.Target != nil && (liveCSV(b) || b.Pin.TypedColumns != nil) {
+			return *opt.Target
+		}
+		target.Transform = b.csvTransform(col.Ordinal, opt, col.CSVTextOnly)
+	}
+	return target
+}
+
 func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Time) TableWorkResult {
 	result := TableWorkResult{Ordinal: col.Ordinal, State: col.State}
 	option := col.State.Options[0]
-	target := tableTarget(col.Ordinal, job.ClassRef, option.TermRef)
+	target := col.assessmentTarget(job)
 	candidate := TableCandidate{TermRef: option.TermRef, SubjectRef: target.SubjectRef, Path: target.Path, Transform: target.Transform,
 		Origin: tableWorkCandidateRef(option), AssessmentBinding: tableAssessmentBinding(job.Start, job.ClassRef, job.CatalogHash)}
-	if !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &candidate.TableAssessment) != nil || !validTableAssessment(candidate.TableAssessment, now) {
+	if job.Start.CSV != nil && option.Publication != nil {
+		candidate.Origin.TermRef = option.Publication.RevisionID
+	}
+	if !candidate.decodeAssessment(raw, job.Start.CSV, col.Ordinal, col.Name, option.Publication, now) {
 		result.BlockCode = InvalidOwner
 		return result
 	}
+	if job.Start.CSV != nil && option.Target == nil && candidate.retryAsText() {
+		// Checkpoint the second question before dispatch. Retained targets
+		// (including renewals) must never be reclassified.
+		target.Transform = csvText()
+		result.State.Options = slices.Clone(result.State.Options)
+		result.State.Options[0].Target = &target
+		result.Due = now
+		return result
+	}
+	if list := candidate.Codelist; list != nil && len(list.Schemes) == 0 && list.Hypothesis() {
+		var p hypothesis
+		if job.Start.CSV == nil || json.Unmarshal(list.Proposal, &p) != nil || p.Field != col.Name || p.PropertyIri != candidate.TermRef {
+			result.BlockCode = InvalidOwner
+			return result
+		}
+	}
 	result.State.Options = result.State.Options[1:]
+	if result.State.excludesCSVTerm(candidate.TermRef) || slices.ContainsFunc(candidate.Terms, func(t CSVTerm) bool { return result.State.excludesCSVTerm(t.SemanticID) }) {
+		return tableNextOption(job.Start.CSV, result, option, CSVTermUnverifiable, now)
+	}
 	result.State.Assessments = append(result.State.Assessments, candidate)
+	if job.Start.CSV != nil && option.Publication != nil {
+		if selected, ok := option.renewMeaning(candidate); ok {
+			result.Disposition = selected
+			return result
+		}
+		// Finish the published batch before choosing among compatible meanings.
+		return tableNextOption(job.Start.CSV, result, option, "NO_FIT_CANDIDATE", now)
+	}
 	if candidate.Verdict == "FIT" && option.Publication != nil && candidate.Group == nil && candidate.Codelist == nil {
 		result.Disposition = TableDisposition{Kind: "PUBLISHED", Publication: option.Publication, Preferred: &candidate}
 		for _, alternative := range result.State.Options {
@@ -336,21 +695,65 @@ func tableAssessResult(job TableWork, col TableWorkItem, raw []byte, now time.Ti
 		}
 		return result
 	}
+	return tableNextOption(job.Start.CSV, result, option, "NO_FIT_CANDIDATE", now)
+}
+
+// CSVCandidateRefused marks an assessment refused by Semantic on an unchanged catalog.
+const CSVCandidateRefused = "CANDIDATE_ASSESSMENT_REFUSED"
+
+// RefuseCSVCandidate gives up only the refused candidate. The column goes on
+// with the next one, or returns to the person with the real reason.
+func RefuseCSVCandidate(csv *CSVBinding, ordinal int, state TableWorkState, now time.Time) TableWorkResult {
+	state.AssessmentPending, state.AssessmentRevision, state.AssessmentDigest, state.ConsecutiveFailures = false, 0, "", 0
+	if state.Stage != TableAssess || len(state.Options) == 0 {
+		// The discovery request itself was refused: there is nothing to repeat.
+		return TableWorkResult{Ordinal: ordinal, State: state, Disposition: TableDisposition{Kind: "OPEN", ReasonCode: CSVCandidateRefused, Alternatives: state.Assessments}}
+	}
+	option := state.Options[0]
+	state.Options = state.Options[1:]
+	return tableNextOption(csv, TableWorkResult{Ordinal: ordinal, State: state}, option, CSVCandidateRefused, now)
+}
+
+func tableNextOption(csv *CSVBinding, result TableWorkResult, option TableWorkOption, reason string, now time.Time) TableWorkResult {
 	if len(result.State.Options) > 0 {
 		result.Due = now
 		return result
 	}
-	best := slices.IndexFunc(result.State.Assessments, func(c TableCandidate) bool { return c.Verdict == "FIT" && now.Before(c.ExpiresAt) })
+	assessments := result.State.Assessments
+	if csv != nil {
+		assessments = slices.DeleteFunc(slices.Clone(assessments), func(c TableCandidate) bool { return c.Group != nil })
+	}
+	best := slices.IndexFunc(assessments, func(c TableCandidate) bool { return c.Verdict == "FIT" && now.Before(c.ExpiresAt) })
+	if csv != nil && best >= 0 {
+		// A vocabulary has its own decision path. It must not hide
+		// direct published alternatives later in the same ranked batch.
+		if plain := slices.IndexFunc(assessments, func(c TableCandidate) bool {
+			return c.Verdict == "FIT" && now.Before(c.ExpiresAt) && c.Codelist == nil
+		}); plain >= 0 {
+			best = plain
+		}
+	}
 	if best < 0 && option.RequestID == "" {
 		result.State.Stage, result.Due = BatchRequest, now
 		return result
 	}
 	if best >= 0 {
-		preferred := result.State.Assessments[best]
-		options := slices.Delete(slices.Clone(result.State.Assessments), best, best+1)
+		preferred := assessments[best]
+		options := slices.Delete(slices.Clone(assessments), best, best+1)
 		result.Disposition = TableDisposition{Kind: "CANDIDATE", Preferred: &preferred, Alternatives: options}
+		if csv != nil && preferred.needsPropertyChoice() {
+			result.Disposition.ReasonCode = CSVMeaningLookup
+		}
+		if csv != nil && preferred.Codelist != nil && !preferred.Codelist.Hypothesis() {
+			result.Disposition.Publication = csv.OriginalProperty(preferred, result.State.Sources)
+		}
 	} else {
-		result.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: "NO_FIT_CANDIDATE", Alternatives: result.State.Assessments}
+		result.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: reason, Alternatives: assessments}
+		if reason == NoFitCandidate && len(assessments) > 0 {
+			if r := refusalOf("", assessments[0].TableAssessment); r != nil {
+				result.Disposition.ReasonCode, result.Disposition.Reason = r.Code, r.Text()
+			}
+		}
 	}
 	return result
 }
@@ -380,7 +783,7 @@ func validTableClasses(c TableRowClass) bool {
 func validTableAssessment(a TableAssessment, now time.Time) bool {
 	switch a.Verdict {
 	case "FIT":
-		if a.Group != nil && a.Codelist != nil || a.Codelist != nil && !a.Codelist.Valid() {
+		if a.Group != nil && a.Codelist != nil || a.Codelist != nil && !a.Codelist.Valid() && !a.Codelist.Hypothesis() {
 			return false
 		}
 		return ValidTableReference(a.AssessRef) && (unitHash.MatchString(a.BindingHash) || ValidBatchHash(a.BindingHash)) &&

@@ -1,0 +1,571 @@
+{
+ "cases": [
+  {
+   "name": "key of a row and value of a linked object",
+   "left": {
+    "field": "a",
+    "action": "INCLUDE",
+    "reader": "IDENTITY",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [],
+    "target": {
+     "node": "record",
+     "propertyIri": "urn:fixture:identifier",
+     "role": "IDENTITY",
+     "direction": "FORWARD"
+    }
+   },
+   "right": {
+    "field": "b",
+    "action": "INCLUDE",
+    "reader": "IDENTITY",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [],
+    "target": {
+     "node": "linked",
+     "propertyIri": "urn:fixture:identifier",
+     "role": "PROPERTY",
+     "direction": "FORWARD"
+    }
+   },
+   "conflict": null
+  },
+  {
+   "name": "same value on two objects",
+   "left": {
+    "field": "a",
+    "action": "INCLUDE",
+    "reader": "IDENTITY",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [],
+    "target": {
+     "node": "record",
+     "propertyIri": "urn:fixture:identifier",
+     "role": "PROPERTY",
+     "direction": "FORWARD"
+    }
+   },
+   "right": {
+    "field": "b",
+    "action": "INCLUDE",
+    "reader": "IDENTITY",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [],
+    "target": {
+     "node": "linked",
+     "propertyIri": "urn:fixture:identifier",
+     "role": "PROPERTY",
+     "direction": "FORWARD"
+    }
+   },
+   "conflict": null
+  },
+  {
+   "name": "two columns with one vocabulary",
+   "left": {
+    "field": "first",
+    "action": "INCLUDE",
+    "reader": "VALUE_MAP_V2",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [],
+    "target": {
+     "node": "one",
+     "propertyIri": "urn:fixture:place",
+     "role": "CONCEPT",
+     "direction": "FORWARD"
+    },
+    "codelist": {
+     "contract": "ouf.codelist.proposal.v3",
+     "field": "first",
+     "fields": [
+      {
+       "field": "first",
+       "placeholders": []
+      }
+     ],
+     "ignoreEmpty": [],
+     "labelPolicy": {
+      "kinds": [
+       "PREF"
+      ],
+      "languages": [
+       "it",
+       null
+      ]
+     },
+     "target": {
+      "branchIri": null,
+      "level": null,
+      "node": "one",
+      "propertyIri": "urn:fixture:place",
+      "rangeIri": "urn:fixture:Place",
+      "schemeIri": "urn:fixture:scheme"
+     },
+     "validity": {
+      "clock": "FIXED_DATE",
+      "date": "2026-12-24",
+      "from": null,
+      "requireInterval": false,
+      "until": null
+     }
+    }
+   },
+   "right": {
+    "field": "second",
+    "action": "INCLUDE",
+    "reader": "VALUE_MAP_V2",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [],
+    "target": {
+     "node": "two",
+     "propertyIri": "urn:fixture:place",
+     "role": "CONCEPT",
+     "direction": "FORWARD"
+    },
+    "codelist": {
+     "contract": "ouf.codelist.proposal.v3",
+     "field": "second",
+     "fields": [
+      {
+       "field": "second",
+       "placeholders": []
+      }
+     ],
+     "ignoreEmpty": [],
+     "labelPolicy": {
+      "kinds": [
+       "PREF"
+      ],
+      "languages": [
+       "it",
+       null
+      ]
+     },
+     "target": {
+      "branchIri": null,
+      "level": null,
+      "node": "two",
+      "propertyIri": "urn:fixture:place",
+      "rangeIri": "urn:fixture:Place",
+      "schemeIri": "urn:fixture:scheme"
+     },
+     "validity": {
+      "clock": "FIXED_DATE",
+      "date": "2026-12-24",
+      "from": null,
+      "requireInterval": false,
+      "until": null
+     }
+    }
+   },
+   "conflict": null
+  },
+  {
+   "name": "one vocabulary, own placeholders",
+   "left": {
+    "field": "first",
+    "action": "INCLUDE",
+    "reader": "VALUE_MAP_V2",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [],
+    "target": {
+     "node": "one",
+     "propertyIri": "urn:fixture:place",
+     "role": "CONCEPT",
+     "direction": "FORWARD"
+    },
+    "codelist": {
+     "contract": "ouf.codelist.proposal.v3",
+     "field": "first",
+     "fields": [
+      {
+       "field": "first",
+       "placeholders": []
+      }
+     ],
+     "ignoreEmpty": [],
+     "labelPolicy": {
+      "kinds": [
+       "PREF"
+      ],
+      "languages": [
+       "it",
+       null
+      ]
+     },
+     "target": {
+      "branchIri": null,
+      "level": null,
+      "node": "one",
+      "propertyIri": "urn:fixture:place",
+      "rangeIri": "urn:fixture:Place",
+      "schemeIri": "urn:fixture:scheme"
+     },
+     "validity": {
+      "clock": "FIXED_DATE",
+      "date": "2026-12-24",
+      "from": null,
+      "requireInterval": false,
+      "until": null
+     }
+    }
+   },
+   "right": {
+    "field": "second",
+    "action": "INCLUDE",
+    "reader": "VALUE_MAP_V2",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [],
+    "target": {
+     "node": "two",
+     "propertyIri": "urn:fixture:place",
+     "role": "CONCEPT",
+     "direction": "FORWARD"
+    },
+    "codelist": {
+     "contract": "ouf.codelist.proposal.v3",
+     "field": "second",
+     "fields": [
+      {
+       "field": "second",
+       "placeholders": [
+        "-"
+       ]
+      }
+     ],
+     "ignoreEmpty": [],
+     "labelPolicy": {
+      "kinds": [
+       "PREF"
+      ],
+      "languages": [
+       "it",
+       null
+      ]
+     },
+     "target": {
+      "branchIri": null,
+      "level": null,
+      "node": "two",
+      "propertyIri": "urn:fixture:place",
+      "rangeIri": "urn:fixture:Place",
+      "schemeIri": "urn:fixture:scheme"
+     },
+     "validity": {
+      "clock": "FIXED_DATE",
+      "date": "2026-12-24",
+      "from": null,
+      "requireInterval": false,
+      "until": null
+     }
+    }
+   },
+   "conflict": null
+  },
+  {
+   "name": "two vocabularies",
+   "left": {
+    "field": "first",
+    "action": "INCLUDE",
+    "reader": "VALUE_MAP_V2",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [],
+    "target": {
+     "node": "one",
+     "propertyIri": "urn:fixture:place",
+     "role": "CONCEPT",
+     "direction": "FORWARD"
+    },
+    "codelist": {
+     "contract": "ouf.codelist.proposal.v3",
+     "field": "first",
+     "fields": [
+      {
+       "field": "first",
+       "placeholders": []
+      }
+     ],
+     "ignoreEmpty": [],
+     "labelPolicy": {
+      "kinds": [
+       "PREF"
+      ],
+      "languages": [
+       "it",
+       null
+      ]
+     },
+     "target": {
+      "branchIri": null,
+      "level": null,
+      "node": "one",
+      "propertyIri": "urn:fixture:place",
+      "rangeIri": "urn:fixture:Place",
+      "schemeIri": "urn:fixture:scheme"
+     },
+     "validity": {
+      "clock": "FIXED_DATE",
+      "date": "2026-12-24",
+      "from": null,
+      "requireInterval": false,
+      "until": null
+     }
+    }
+   },
+   "right": {
+    "field": "second",
+    "action": "INCLUDE",
+    "reader": "VALUE_MAP_V2",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [],
+    "target": {
+     "node": "two",
+     "propertyIri": "urn:fixture:place",
+     "role": "CONCEPT",
+     "direction": "FORWARD"
+    },
+    "codelist": {
+     "contract": "ouf.codelist.proposal.v3",
+     "field": "second",
+     "fields": [
+      {
+       "field": "second",
+       "placeholders": []
+      }
+     ],
+     "ignoreEmpty": [],
+     "labelPolicy": {
+      "kinds": [
+       "PREF"
+      ],
+      "languages": [
+       "it",
+       null
+      ]
+     },
+     "target": {
+      "branchIri": null,
+      "level": null,
+      "node": "two",
+      "propertyIri": "urn:fixture:place",
+      "rangeIri": "urn:fixture:Place",
+      "schemeIri": "urn:fixture:other"
+     },
+     "validity": {
+      "clock": "FIXED_DATE",
+      "date": "2026-12-24",
+      "from": null,
+      "requireInterval": false,
+      "until": null
+     }
+    }
+   },
+   "conflict": "CSV_PROPERTY_RULE_CONFLICT"
+  },
+  {
+   "name": "joined columns with other names",
+   "left": {
+    "field": "a",
+    "action": "INCLUDE",
+    "reader": "IDENTITY",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [
+     "b"
+    ],
+    "target": {
+     "node": "one",
+     "propertyIri": "urn:fixture:identifier",
+     "role": "PROPERTY",
+     "direction": "FORWARD"
+    },
+    "constructor": {
+     "constructorId": "TEXT_JOIN_V1",
+     "params": {
+      "separator": " "
+     },
+     "inputs": [
+      {
+       "fieldName": "a",
+       "role": "part",
+       "reader": "IDENTITY"
+      },
+      {
+       "fieldName": "b",
+       "role": "part",
+       "reader": "IDENTITY"
+      }
+     ]
+    }
+   },
+   "right": {
+    "field": "c",
+    "action": "INCLUDE",
+    "reader": "IDENTITY",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [
+     "d"
+    ],
+    "target": {
+     "node": "two",
+     "propertyIri": "urn:fixture:identifier",
+     "role": "PROPERTY",
+     "direction": "FORWARD"
+    },
+    "constructor": {
+     "constructorId": "TEXT_JOIN_V1",
+     "params": {
+      "separator": " "
+     },
+     "inputs": [
+      {
+       "fieldName": "c",
+       "role": "part",
+       "reader": "IDENTITY"
+      },
+      {
+       "fieldName": "d",
+       "role": "part",
+       "reader": "IDENTITY"
+      }
+     ]
+    }
+   },
+   "conflict": null
+  },
+  {
+   "name": "joined with another separator",
+   "left": {
+    "field": "a",
+    "action": "INCLUDE",
+    "reader": "IDENTITY",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [
+     "b"
+    ],
+    "target": {
+     "node": "one",
+     "propertyIri": "urn:fixture:identifier",
+     "role": "PROPERTY",
+     "direction": "FORWARD"
+    },
+    "constructor": {
+     "constructorId": "TEXT_JOIN_V1",
+     "params": {
+      "separator": " "
+     },
+     "inputs": [
+      {
+       "fieldName": "a",
+       "role": "part",
+       "reader": "IDENTITY"
+      },
+      {
+       "fieldName": "b",
+       "role": "part",
+       "reader": "IDENTITY"
+      }
+     ]
+    }
+   },
+   "right": {
+    "field": "c",
+    "action": "INCLUDE",
+    "reader": "IDENTITY",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [
+     "d"
+    ],
+    "target": {
+     "node": "two",
+     "propertyIri": "urn:fixture:identifier",
+     "role": "PROPERTY",
+     "direction": "FORWARD"
+    },
+    "constructor": {
+     "constructorId": "TEXT_JOIN_V1",
+     "params": {
+      "separator": "-"
+     },
+     "inputs": [
+      {
+       "fieldName": "c",
+       "role": "part",
+       "reader": "IDENTITY"
+      },
+      {
+       "fieldName": "d",
+       "role": "part",
+       "reader": "IDENTITY"
+      }
+     ]
+    }
+   },
+   "conflict": "CSV_PROPERTY_RULE_CONFLICT"
+  },
+  {
+   "name": "other transformation",
+   "left": {
+    "field": "a",
+    "action": "INCLUDE",
+    "reader": "IDENTITY",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [],
+    "target": {
+     "node": "record",
+     "propertyIri": "urn:fixture:identifier",
+     "role": "PROPERTY",
+     "direction": "FORWARD"
+    }
+   },
+   "right": {
+    "field": "b",
+    "action": "INCLUDE",
+    "reader": "IDENTITY",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [],
+    "target": {
+     "node": "linked",
+     "propertyIri": "urn:fixture:identifier",
+     "role": "PROPERTY",
+     "direction": "FORWARD"
+    },
+    "transformations": [
+     {
+      "id": "trim"
+     }
+    ]
+   },
+   "conflict": "CSV_PROPERTY_RULE_CONFLICT"
+  },
+  {
+   "name": "other access",
+   "left": {
+    "field": "a",
+    "action": "INCLUDE",
+    "reader": "IDENTITY",
+    "dataAccessLabel": "OPEN",
+    "dependsOn": [],
+    "target": {
+     "node": "record",
+     "propertyIri": "urn:fixture:identifier",
+     "role": "IDENTITY",
+     "direction": "FORWARD"
+    }
+   },
+   "right": {
+    "field": "b",
+    "action": "INCLUDE",
+    "reader": "IDENTITY",
+    "dataAccessLabel": "RESTRICTED",
+    "dependsOn": [],
+    "target": {
+     "node": "linked",
+     "propertyIri": "urn:fixture:identifier",
+     "role": "PROPERTY",
+     "direction": "FORWARD"
+    }
+   },
+   "conflict": "CSV_PROPERTY_ACCESS_CONFLICT"
+  }
+ ]
+}

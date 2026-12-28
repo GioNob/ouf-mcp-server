@@ -9,16 +9,36 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
 type batchProfile struct {
-	TableDiscoveryVersion int `json:"tableDiscoveryVersion,omitempty"`
+	Selection             *analysis.CSVSelection `json:"csvSelection,omitempty"`
+	ReaderOpening         bool                   `json:"readerOpening,omitempty"`
+	ReaderContract        string                 `json:"readerProofsContract,omitempty"`
+	StartExpiresAtMs      int64                  `json:"startExpiresAtMs,omitempty"`
+	CSV                   *analysis.CSVBinding   `json:"csv,omitempty"`
+	FileContracts         analysis.RowContracts  `json:"fileContracts,omitzero"`
+	Row                   *analysis.RowProgress  `json:"row,omitempty"`
+	TableDiscoveryVersion int                    `json:"tableDiscoveryVersion,omitempty"`
 	analysis.Profile
 	Mode           string `json:"mode"`
-	Epoch          string `json:"policyEpoch,omitempty"`
+	Reopened       int    `json:"reopened,omitempty"`
+	Epoch          string `json:"policyEpoch,omitempty"`  // Names the analysis and its mandate.
+	Current        string `json:"currentEpoch,omitempty"` // Set by MoveBatchEpoch.
 	Authority      string `json:"authorityBinding,omitempty"`
 	CompactSummary bool   `json:"compactSummary,omitempty"`
+}
+
+// Only a schema start awaiting its first verified read can have no columns.
+func validStoredProfile(profile analysis.Profile, row *analysis.RowProgress) bool {
+	if row != nil && profile.ColumnCount == 0 {
+		return row.Current.Revision == 0 && analysis.CanonicalUUID(row.ModelID) &&
+			profile.AssetID == "" && profile.UnitRef == "collection:0" &&
+			(analysis.UnitProfileRef{ProfileID: profile.ProfileID, Version: profile.Version, SchemaHash: profile.SchemaHash, UnitRef: profile.UnitRef}).Valid()
+	}
+	return analysis.ValidBatchProfile(profile)
 }
 
 func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Scope, id, checksum string) (analysis.BatchStart, error) {
@@ -27,27 +47,52 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 	var revision int64
 	var createdAt time.Time
 	var seeded bool
+	var tableBlock string
+	var controlDue *time.Time
 	var m analysis.BatchMandate
 	err := q.QueryRow(ctx, `select p.profile,p.manifest_checksum,p.revision,p.created_at,
-		case when p.profile->>'mode'='TABLE_DISCOVERY_V1'
+		case when p.profile->>'mode'='API_SCHEMA_V1' then p.profile ? 'row' when p.profile->>'mode'='TABLE_DISCOVERY_V1'
 			then exists(select from ouf_mcp.analysis_table_draft where analysis_id=$1)
 			else exists(select from ouf_mcp.analysis_counts where analysis_id=$1) end,
 		coalesce(m.start_ref::text,''),coalesce(m.start_binding,''),coalesce(m.mandate_ref::text,''),
 		coalesce(m.mandate_binding,''),coalesce(m.command_key::text,''),coalesce(m.generation,0),
-		coalesce(m.state,''),coalesce(m.reason_code,'')
+		coalesce(m.state,''),coalesce(m.reason_code,''),m.control_due,
+ coalesce((select reason_code from ouf_mcp.analysis_table_draft where analysis_id=$1 and phase='BLOCKED'),'')
 		from ouf_mcp.profile_analysis p left join ouf_mcp.analysis_batch_mandate m using(analysis_id)
-		where p.analysis_id=$1 and p.service_principal_id=$2 and p.principal_id=$3 and p.tenant_id=$4 and p.profile->>'mode' in ($5,'TABLE_DISCOVERY_V1')`,
+		where p.analysis_id=$1 and p.service_principal_id=$2 and p.principal_id=$3 and p.tenant_id=$4 and p.profile->>'mode' in ($5,'TABLE_DISCOVERY_V1','API_SCHEMA_V1')`,
 		id, scope.Service, scope.Principal, scope.Tenant, analysis.BatchMode).Scan(&raw, &stored, &revision, &createdAt, &seeded,
-		&m.StartRef, &m.StartBinding, &m.Ref, &m.Binding, &m.CommandKey, &m.Generation, &m.State, &m.Reason)
+		&m.StartRef, &m.StartBinding, &m.Ref, &m.Binding, &m.CommandKey, &m.Generation, &m.State, &m.Reason, &controlDue, &tableBlock)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return analysis.BatchStart{}, analysis.ErrScope
 	}
 	if err != nil {
 		return analysis.BatchStart{}, err
 	}
+	if controlDue != nil && m.State == "PENDING" {
+		m.ControlDue = *controlDue
+	}
 	var pin batchProfile
 	if !slices.Contains(manifest.AnalysisManifests(checksum), stored) || json.Unmarshal(raw, &pin) != nil ||
-		!analysis.ValidBatchProfile(pin.Profile) || id != analysis.BatchIDForVersion(scope, pin.Profile, pin.Epoch, pin.TableDiscoveryVersion) {
+		!validStoredProfile(pin.Profile, pin.Row) || (pin.Mode == analysis.SchemaMode) != (pin.Row != nil) {
+		return analysis.BatchStart{}, analysis.ErrProfile
+	}
+	expected := analysis.ReopenedBatchID(analysis.BatchIDForVersion(scope, pin.Profile, pin.Epoch, pin.TableDiscoveryVersion), pin.Reopened)
+	if pin.Reopened < 0 || pin.Reopened > 0 && (pin.TableDiscoveryVersion != 1 || pin.FileContracts.Model != "ouf.row-model.v2") {
+		return analysis.BatchStart{}, analysis.ErrProfile
+	}
+	if pin.Row != nil {
+		if !pin.Row.Contracts.Enabled() || pin.UnitRef != "collection:0" || pin.TableDiscoveryVersion != 0 {
+			return analysis.BatchStart{}, analysis.ErrScope
+		}
+		expected = analysis.SchemaBatchID(scope, pin.Profile, pin.Epoch)
+	}
+	if pin.CSV != nil && (pin.TableDiscoveryVersion != 1 || pin.FileContracts.Model != "ouf.row-model.v2" || pin.CSV.Validate(scope.Tenant, pin.Profile) != nil) {
+		return analysis.BatchStart{}, analysis.ErrProfile
+	}
+	if (pin.CSV != nil || pin.ReaderOpening) && m.State == "PENDING" {
+		m.StartExpiresAtMs = pin.StartExpiresAtMs
+	}
+	if id != expected {
 		return analysis.BatchStart{}, analysis.ErrProfile
 	}
 	if m.State == "ACTIVE" {
@@ -57,8 +102,12 @@ func readBatchStart(ctx context.Context, q planReceiptReader, scope analysis.Sco
 		}
 		m.Version = view.Version
 	}
-	return analysis.BatchStart{ID: id, Profile: pin.Profile, CreatedAt: createdAt, Epoch: pin.Epoch, Authority: pin.Authority,
-		TableDiscoveryVersion: pin.TableDiscoveryVersion, Revision: revision, Seeded: seeded, Mandate: m, CompactSummary: pin.CompactSummary || pin.UnitRef == "table:0"}, nil
+	epoch, opened := pin.Epoch, ""
+	if pin.Current != "" {
+		epoch, opened = pin.Current, pin.Epoch
+	}
+	return analysis.BatchStart{ID: id, TableBlock: tableBlock, Reopened: pin.Reopened, Opened: opened, Selection: pin.Selection, ReaderOpening: pin.ReaderOpening, ReaderContract: pin.ReaderContract, CSV: pin.CSV, Profile: pin.Profile, CreatedAt: createdAt, Epoch: epoch, Authority: pin.Authority,
+		FileContracts: pin.FileContracts, Row: pin.Row, TableDiscoveryVersion: pin.TableDiscoveryVersion, Revision: revision, Seeded: seeded, Mandate: m, CompactSummary: pin.CompactSummary || pin.UnitRef == "table:0"}, nil
 }
 
 func (s *Store) ReadBatchStart(ctx context.Context, scope analysis.Scope, id, checksum string) (analysis.BatchStart, error) {
@@ -87,15 +136,30 @@ func (s *Store) SaveBatchMandateStart(ctx context.Context, scope analysis.Scope,
 }
 
 func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checksum, key, intent string, start analysis.BatchStart, mandate analysis.BatchMandate) (analysis.BatchStart, error) {
-	if !scope.Valid() || !analysis.ValidBatchProfile(start.Profile) || start.ID != analysis.BatchIDForVersion(scope, start.Profile, start.Epoch, start.TableDiscoveryVersion) {
+	expected := start.StartID(scope)
+	if start.Row != nil {
+		if !start.Row.Contracts.Enabled() || start.Profile.UnitRef != "collection:0" || start.TableDiscoveryVersion != 0 || mandate.StartRef == "" {
+			return analysis.BatchStart{}, analysis.ErrInvalid
+		}
+		expected = analysis.SchemaBatchID(scope, start.Profile, start.OpeningEpoch())
+	}
+	if !scope.Valid() || !validStoredProfile(start.Profile, start.Row) || start.ID != expected {
 		return analysis.BatchStart{}, analysis.ErrInvalid
 	}
+	var initialFence string
 	seedBatch := func(tx pgx.Tx) (analysis.View, error) {
 		mode := analysis.BatchMode
 		if start.TableDiscoveryVersion == 1 {
 			mode = "TABLE_DISCOVERY_V1"
 		}
-		raw, err := json.Marshal(batchProfile{Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.Epoch,
+		if start.Row != nil {
+			mode = analysis.SchemaMode
+		}
+		current := ""
+		if start.Opened != "" {
+			current = start.Epoch
+		}
+		raw, err := json.Marshal(batchProfile{Reopened: start.Reopened, Current: current, Selection: start.Selection, ReaderOpening: start.ReaderOpening, ReaderContract: start.ReaderContract, CSV: start.CSV, StartExpiresAtMs: mandate.StartExpiresAtMs, FileContracts: start.FileContracts, Row: start.Row, Profile: start.Profile, Mode: mode, TableDiscoveryVersion: start.TableDiscoveryVersion, Epoch: start.OpeningEpoch(),
 			Authority: start.Authority, CompactSummary: start.CompactSummary})
 		if err != nil {
 			return analysis.View{}, err
@@ -115,13 +179,35 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 		if err != nil {
 			return analysis.View{}, err
 		}
-		if retained.Profile != start.Profile {
+		if retained.ReaderOpening && !start.ReaderOpening {
+			// Serialize completion with mandate revocation and competing replays.
+			if retained.Seeded || start.CSV == nil || !openingMatches(retained.Selection, start.CSV) || start.CSV.Validate(scope.Tenant, start.Profile) != nil || mandate.Ref == "" || mandate.State != "ACTIVE" {
+				return analysis.View{}, analysis.ErrConflict
+			}
+			var active bool
+			err = tx.QueryRow(ctx, `select true from ouf_mcp.analysis_batch_mandate where analysis_id=$1 and state='ACTIVE' and mandate_ref=$2 and generation=$3 and mandate_binding=$4 and extract(epoch from clock_timestamp())*1000<$5 for share`, start.ID, mandate.Ref, mandate.Generation, mandate.Binding, mandate.BoundView().ExpiresAtMs).Scan(&active)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return analysis.View{}, analysis.ErrConflict
+			}
+			if err != nil {
+				return analysis.View{}, err
+			}
+			if _, err = tx.Exec(ctx, `update ouf_mcp.profile_analysis set profile=$2 where analysis_id=$1`, start.ID, raw); err != nil {
+				return analysis.View{}, err
+			}
+			retained.CSV = start.CSV
+		}
+		if (retained.CSV == nil) != (start.CSV == nil) || start.CSV != nil && (retained.CSV.Pin.ProfileHash != start.CSV.Pin.ProfileHash || retained.CSV.Pin.PracticeRef != start.CSV.Pin.PracticeRef || retained.CSV.Pin.Catalog != start.CSV.Pin.Catalog || retained.CSV.Pin.Generation != start.CSV.Pin.Generation || retained.CSV.Pin.Version != start.CSV.Pin.Version) {
+			return analysis.View{}, analysis.ErrConflict
+		}
+		if retained.Profile != start.Profile || retained.FileContracts != start.FileContracts ||
+			(retained.Row == nil) != (start.Row == nil) || retained.Row != nil && retained.Row.Contracts != start.Row.Contracts {
 			return analysis.View{}, analysis.ErrProfile
 		}
 		if retained.Authority != "" && retained.Authority != start.Authority {
 			return analysis.View{}, analysis.ErrScope
 		}
-		if !retained.Seeded {
+		if !retained.Seeded && !start.ReaderOpening {
 			seed := seedBatchColumns
 			if start.TableDiscoveryVersion == 1 {
 				seed = seedTableDraft
@@ -130,7 +216,7 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 				return analysis.View{}, err
 			}
 		}
-		if !retained.Seeded && analysis.FileBatchUnit(start.Profile.UnitRef) {
+		if !retained.Seeded && !start.ReaderOpening && analysis.FileBatchUnit(start.Profile.UnitRef) {
 			limit := start.ProviderDispatchLimit
 			if limit == 0 {
 				limit = analysis.DefaultBatchProviderDispatches
@@ -151,12 +237,13 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 					return analysis.View{}, analysis.ErrConflict
 				}
 			} else {
+				initialFence = uuid.NewString()
 				tag, err := tx.Exec(ctx, `insert into ouf_mcp.analysis_batch_mandate
-					(analysis_id,start_ref,generation,command_key,start_binding,control_due)
-					select $1,$2,$3,$4,$5,clock_timestamp()+interval '65 seconds'
+					(analysis_id,start_ref,generation,command_key,start_binding,control_due,control_fence,control_started,control_attempts)
+					select $1,$2,$3,$4,$5,clock_timestamp()+interval '65 seconds',$6,clock_timestamp(),1
 					where not exists(select from ouf_mcp.analysis_batch_column where analysis_id=$1
 						and (work_stage<>'PUBLISHED' or retry_attempts<>0 or fence is not null))`,
-					start.ID, mandate.StartRef, mandate.Generation, key, mandate.StartBinding)
+					start.ID, mandate.StartRef, mandate.Generation, key, mandate.StartBinding, initialFence)
 				if err != nil {
 					return analysis.View{}, err
 				}
@@ -186,7 +273,9 @@ func (s *Store) saveBatchStart(ctx context.Context, scope analysis.Scope, checks
 	if err != nil {
 		return analysis.BatchStart{}, err
 	}
-	return s.ReadBatchStart(ctx, scope, v.ID, checksum)
+	saved, err := s.ReadBatchStart(ctx, scope, v.ID, checksum)
+	saved.Mandate.ControlFence = initialFence
+	return saved, err
 }
 
 func (s *Store) RecordBatchPreviewCall(ctx context.Context, scope analysis.Scope, profile analysis.Profile) error {
@@ -209,7 +298,7 @@ func (s *Store) RecordBatchPreviewCall(ctx context.Context, scope analysis.Scope
 func lockBatchAnalysis(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id string) error {
 	var found bool
 	err := tx.QueryRow(ctx, `select true from ouf_mcp.profile_analysis
-		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4 and profile->>'mode' in ($5,'TABLE_DISCOVERY_V1')
+		where analysis_id=$1 and service_principal_id=$2 and principal_id=$3 and tenant_id=$4 and profile->>'mode' in ($5,'TABLE_DISCOVERY_V1','API_SCHEMA_V1')
 		for no key update`, id, scope.Service, scope.Principal, scope.Tenant, analysis.BatchMode).Scan(&found)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return analysis.ErrScope
@@ -260,7 +349,7 @@ func (s *Store) BatchPreviewProgress(ctx context.Context, scope analysis.Scope, 
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pin, 0, nil
 	}
-	if err == nil && (json.Unmarshal(raw, &pin) != nil || !analysis.ValidBatchProfile(pin) || !validBatchStorageID(scope, pin, epoch, id) || offset > pin.ColumnCount) {
+	if err == nil && (json.Unmarshal(raw, &pin) != nil || !analysis.ValidBatchProfile(pin) || !s.validBatchStorageID(ctx, scope, checksum, pin, epoch, id) || offset > pin.ColumnCount) {
 		err = analysis.ErrProfile
 	}
 	return pin, offset, err
@@ -278,7 +367,7 @@ func (s *Store) CheckBatchPreviewContext(ctx context.Context, scope analysis.Sco
 }
 
 func (s *Store) SaveBatchPreviewPage(ctx context.Context, scope analysis.Scope, id, checksum, epoch string, pin analysis.Profile, offset int, columns []analysis.BatchPreviewColumn) error {
-	if !scope.Valid() || !analysis.ValidBatchProfile(pin) || !validBatchStorageID(scope, pin, epoch, id) ||
+	if !scope.Valid() || !analysis.ValidBatchProfile(pin) || !s.validBatchStorageID(ctx, scope, checksum, pin, epoch, id) ||
 		offset < 0 || len(columns) == 0 || len(columns) > 128 || offset+len(columns) > pin.ColumnCount {
 		return analysis.ErrProfile
 	}

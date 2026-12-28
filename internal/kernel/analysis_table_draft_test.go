@@ -273,17 +273,50 @@ func TestTableDraftStatusFitsWithMaximumClassRefs(t *testing.T) {
 		body["tableDraft"].(nextstep.Object)["truncated"] != true {
 		t.Fatal(len(wire), err, status.IsError, body)
 	}
+	draft.Start.CSV = &analysis.CSVBinding{}
+	store.draft = draft
+	c.Store = store
 	var full strings.Builder
 	for cursor := ""; ; {
 		result := server.readTableDetail(ctx, c, scope, id, -1, cursor)
+		projectCachedChat(result)
 		body := ownerObject(result)
-		if result.IsError || !reflect.DeepEqual(result.Meta[batchNextMeta], server.tableNext(ctx, draft)) {
-			t.Fatal(body, result.Meta)
+		step := result.Meta[batchNextMeta].(nextstep.Object)
+		if result.IsError {
+			t.Fatal(body)
+		}
+		if body["nextCursor"] != nil {
+			args, _ := step["arguments"].(nextstep.Object)
+			if step["tool"] != "source.analysis.read" || args["view"] != tableDetailView || args["cursor"] != body["nextCursor"] || args["ordinal"] != nil {
+				t.Error("wrong fragment continuation")
+				break
+			}
+		} else if !reflect.DeepEqual(step, server.tableNext(ctx, draft)) {
+			t.Fatal(step)
 		}
 		full.WriteString(body["tableDetail"].(nextstep.Object)["text"].(string))
 		cursor, _ = body["nextCursor"].(string)
 		if cursor == "" {
 			break
+		}
+	}
+	for _, phase := range []string{"CLASS_CHOICE", "DRAFT"} {
+		draft.Phase = phase
+		draft.RowClass.ClassRef = "urn:record"
+		draft.Items = []analysis.TableItem{{Name: "field", Disposition: analysis.TableDisposition{
+			Kind: "PUBLISHED", Publication: &analysis.PublishedMatch{SemanticID: "urn:fixture:field", SemanticVersion: "1", RevisionID: uuid.NewString()},
+		}}}
+		next := server.tableNext(ctx, draft)
+		opts, _ := next["alternatives"].([]nextstep.Object)
+		if len(opts) == 0 {
+			t.Fatal("no continuation", phase)
+		}
+		if phase == "CLASS_CHOICE" {
+			if next["reasonCode"] != "CSV_CLASS_UNAVAILABLE" || opts[0]["action"] != "WAIT_FOR_HUMAN" {
+				t.Fatal("unpublished candidates", next)
+			}
+		} else if opts[0]["tool"] != "source.analysis.decide" || opts[0]["arguments"].(nextstep.Object)["analysisId"] != id || opts[0]["arguments"].(nextstep.Object)["commandKey"] != server.engine(ctx).CSVPlanKey(draft) {
+			t.Error("draft binding", next)
 		}
 	}
 	var row tableClassProjection
@@ -342,7 +375,7 @@ func TestTableDraftPostgresPlanAndReplayRecordUsage(t *testing.T) {
 	id := analysis.BatchIDForVersion(scope, pin, mandateTestEpoch, 1)
 	for range 2 {
 		body := callBatchDecisionFixture(t, session, "source.analysis.plan", args, false)
-		if body["analysisId"] != id || body["phase"] != "ROW_CLASSES" || body["tableDraft"] == nil {
+		if body["analysisId"] != id || body["phase"] != "ROW_CLASSES" || body["tableDraft"] == nil || body["revisionScope"] != "TABLE_DRAFT" {
 			t.Fatal(body)
 		}
 	}

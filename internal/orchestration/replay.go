@@ -11,6 +11,11 @@ import (
 func replayResultID(in Invocation, body []byte) *uuid.UUID {
 	var field string
 	switch in.CapabilityID {
+	case "ouf.source.api.prepare":
+		if in.RowOperation != RowProject || in.RowProjectRef == nil {
+			return nil
+		}
+		return in.RowProjectRef(body)
 	case HandoffIssueCapability:
 		field = "handoffId"
 	case "ouf.managed-source.file.upload":

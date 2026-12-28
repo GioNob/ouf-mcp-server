@@ -70,6 +70,14 @@ func TestSemanticOwner403SingleReviewContinuation(t *testing.T) {
 }
 
 func TestReviewBatchProblemThroughDecoration(t *testing.T) {
+	t.Run("default", checkReviewBatchProblemThroughDecoration)
+	t.Run("codelist", func(t *testing.T) {
+		enableCodelist255(t)
+		checkReviewBatchProblemThroughDecoration(t)
+	})
+}
+
+func checkReviewBatchProblemThroughDecoration(t *testing.T) {
 	s := newRailTestServer(t)
 	contract := nextContract(t)
 	ref, id := strings.Repeat("a", 64), uuid.NewString()

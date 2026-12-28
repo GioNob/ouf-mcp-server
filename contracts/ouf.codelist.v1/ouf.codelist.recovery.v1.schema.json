@@ -1,0 +1,588 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ouf:contract:codelist:recovery:v1",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "eventId",
+        "operationId",
+        "idempotencyKey",
+        "tenant",
+        "sourceId",
+        "occurrenceId",
+        "expectedOccurrenceVersion",
+        "expectedSourceRevision",
+        "eventType",
+        "pendingId",
+        "field",
+        "propertyIri",
+        "trigger",
+        "origin",
+        "target",
+        "originalRef",
+        "referenceDate",
+        "createdAt"
+      ],
+      "properties": {
+        "contract": {
+          "const": "ouf.codelist.recovery.v1"
+        },
+        "eventId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "operationId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "occurrenceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "expectedOccurrenceVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "expectedSourceRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "eventType": {
+          "const": "RECHECK_REQUESTED"
+        },
+        "pendingId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "propertyIri": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "trigger": {
+          "enum": [
+            "RULE_UPDATED",
+            "VOCABULARY_UPDATED",
+            "LOCAL_MAP_UPDATED"
+          ]
+        },
+        "origin": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "bundleRef",
+            "ruleId",
+            "ruleVersion"
+          ],
+          "properties": {
+            "bundleRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+            },
+            "ruleId": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+            },
+            "ruleVersion": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          }
+        },
+        "target": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "bundleRef",
+            "ruleId",
+            "ruleVersion",
+            "generation",
+            "ruleHash",
+            "indexHash",
+            "approvalRef"
+          ],
+          "properties": {
+            "bundleRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+            },
+            "ruleId": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+            },
+            "ruleVersion": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "generation": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+            },
+            "ruleHash": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "indexHash": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "approvalRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+            }
+          }
+        },
+        "originalRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "referenceDate": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "eventId",
+        "operationId",
+        "idempotencyKey",
+        "tenant",
+        "sourceId",
+        "occurrenceId",
+        "expectedOccurrenceVersion",
+        "expectedSourceRevision",
+        "eventType",
+        "targetBundleRef",
+        "completedAt",
+        "result",
+        "value"
+      ],
+      "properties": {
+        "contract": {
+          "const": "ouf.codelist.recovery.v1"
+        },
+        "eventId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "operationId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "occurrenceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "expectedOccurrenceVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "expectedSourceRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "eventType": {
+          "const": "RECHECK_COMPLETED"
+        },
+        "targetBundleRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "result": {
+          "const": "RESOLVED"
+        },
+        "value": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "contract",
+            "field",
+            "propertyIri",
+            "ruleId",
+            "ruleVersion",
+            "ruleHash",
+            "original",
+            "referenceDate",
+            "status",
+            "iri"
+          ],
+          "properties": {
+            "contract": {
+              "const": "ouf.codelist.value.v1"
+            },
+            "field": {
+              "type": "string",
+              "minLength": 1
+            },
+            "propertyIri": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+            },
+            "ruleId": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+            },
+            "ruleVersion": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "ruleHash": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "original": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "referenceDate": {
+              "type": "string",
+              "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+            },
+            "status": {
+              "const": "resolved"
+            },
+            "iri": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "eventId",
+        "operationId",
+        "idempotencyKey",
+        "tenant",
+        "sourceId",
+        "occurrenceId",
+        "expectedOccurrenceVersion",
+        "expectedSourceRevision",
+        "eventType",
+        "targetBundleRef",
+        "completedAt",
+        "result",
+        "value"
+      ],
+      "properties": {
+        "contract": {
+          "const": "ouf.codelist.recovery.v1"
+        },
+        "eventId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "operationId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "occurrenceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "expectedOccurrenceVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "expectedSourceRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "eventType": {
+          "const": "RECHECK_COMPLETED"
+        },
+        "targetBundleRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "result": {
+          "const": "STILL_UNRESOLVED"
+        },
+        "value": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "contract",
+            "field",
+            "propertyIri",
+            "ruleId",
+            "ruleVersion",
+            "ruleHash",
+            "original",
+            "referenceDate",
+            "status",
+            "reason"
+          ],
+          "properties": {
+            "contract": {
+              "const": "ouf.codelist.value.v1"
+            },
+            "field": {
+              "type": "string",
+              "minLength": 1
+            },
+            "propertyIri": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+            },
+            "ruleId": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+            },
+            "ruleVersion": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "ruleHash": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "original": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            },
+            "referenceDate": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "status": {
+              "const": "unresolved"
+            },
+            "reason": {
+              "enum": [
+                "REFERENCE_DATE_MISSING",
+                "REFERENCE_DATE_INVALID",
+                "RULE_OUT_OF_PERIOD",
+                "INVALID_CODE_FORMAT",
+                "LOCAL_MAPPING_MISSING",
+                "CODE_NOT_FOUND",
+                "LEVEL_MISMATCH",
+                "CONCEPT_NOT_YET_VALID",
+                "CONCEPT_EXPIRED",
+                "DESCRIPTION_MISSING",
+                "DESCRIPTION_MISMATCH",
+                "NORMALIZATION_COLLISION",
+                "AMBIGUOUS_CODE"
+              ]
+            }
+          },
+          "oneOf": [
+            {
+              "properties": {
+                "reason": {
+                  "enum": [
+                    "REFERENCE_DATE_MISSING",
+                    "REFERENCE_DATE_INVALID"
+                  ]
+                },
+                "referenceDate": {
+                  "type": "null"
+                }
+              }
+            },
+            {
+              "properties": {
+                "reason": {
+                  "enum": [
+                    "RULE_OUT_OF_PERIOD",
+                    "INVALID_CODE_FORMAT",
+                    "LOCAL_MAPPING_MISSING",
+                    "CODE_NOT_FOUND",
+                    "LEVEL_MISMATCH",
+                    "CONCEPT_NOT_YET_VALID",
+                    "CONCEPT_EXPIRED",
+                    "DESCRIPTION_MISSING",
+                    "DESCRIPTION_MISMATCH",
+                    "NORMALIZATION_COLLISION",
+                    "AMBIGUOUS_CODE"
+                  ]
+                },
+                "referenceDate": {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "eventId",
+        "operationId",
+        "idempotencyKey",
+        "tenant",
+        "sourceId",
+        "occurrenceId",
+        "expectedOccurrenceVersion",
+        "expectedSourceRevision",
+        "eventType",
+        "targetBundleRef",
+        "completedAt",
+        "result"
+      ],
+      "properties": {
+        "contract": {
+          "const": "ouf.codelist.recovery.v1"
+        },
+        "eventId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "operationId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "tenant": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "occurrenceId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "expectedOccurrenceVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "expectedSourceRevision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "eventType": {
+          "const": "RECHECK_COMPLETED"
+        },
+        "targetBundleRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "result": {
+          "enum": [
+            "SUPERSEDED",
+            "DELETED",
+            "REVOKED",
+            "STALE_TARGET"
+          ]
+        }
+      }
+    }
+  ]
+}

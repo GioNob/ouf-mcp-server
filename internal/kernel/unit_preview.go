@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -48,24 +49,50 @@ func unitProblem(p *orchestration.Problem, body []byte) *mcp.CallToolResult {
 	return errorResult(p.Code, false)
 }
 
-// The tabular UNIT view shows a compact profile. An explicit distinct-values
-// continuation retains its existing owner contract.
+const csvPreviewColumns = "ordinal name nativeType dataType baseType nullable distinctCount role nullCount invalidCount"
+
+func projectLegacyCSV(body []byte) ([]byte, error) {
+	var obj map[string]any
+	d := json.NewDecoder(bytes.NewReader(body))
+	d.UseNumber()
+	if d.Decode(&obj) != nil || obj["format"] != "CSV" {
+		return body, nil
+	}
+	if !analysis.ValidEvidenceJSON(body) {
+		return nil, analysis.ErrProfile
+	}
+	out := unitFields(obj, "schema assetId profileId profileVersion format view workflowState status schemaHash columnsHash recordCount rowCount sizeBytes columnCount offset limit hasMore nextOffset")
+	if rows, ok := obj["columns"].([]any); ok {
+		for n, col := range rows {
+			rows[n] = unitFields(col, csvPreviewColumns)
+		}
+		out["columns"] = rows
+	}
+	return json.Marshal(out)
+}
+
 func projectUnitPreview(args, body []byte) ([]byte, error) {
 	return projectSchemaPreview(args, body, false)
 }
 
 func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	var q struct {
-		View, ProfileID, AssetID, UnitRef, DistinctValuesCursor string
-		Limit, Offset                                           int
+		View, ProfileID, AssetID, UnitRef, DistinctValuesCursor, PracticeRef string
+		Limit, Offset                                                        int
 	}
 	if json.Unmarshal(args, &q) != nil {
 		return nil, analysis.ErrInvalid
+	}
+	if manifest.CodelistEnabled() && q.DistinctValuesCursor != "" {
+		return nil, analysis.ErrCursor
 	}
 	if q.View == "GEOMETRY" {
 		return projectGeometryPreview(body, q.ProfileID, q.UnitRef, q.Limit)
 	}
 	if q.View != "UNIT" && q.View != "UNITS" {
+		if !api {
+			return projectLegacyCSV(body)
+		}
 		return body, nil
 	}
 	var meta struct {
@@ -80,6 +107,15 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	d.UseNumber()
 	if !analysis.ValidEvidenceJSON(body) || json.Unmarshal(body, &meta) != nil || meta.ProfileVersion < 1 || meta.HasMore == nil || d.Decode(&obj) != nil {
 		return nil, analysis.ErrProfile
+	}
+	if !api && manifest.CodelistEnabled() && obj["sourceKind"] == nil && obj["schema"] == nil {
+		obj["sourceKind"] = "FILE"
+		switch q.View {
+		case "UNIT":
+			obj["schema"] = "ouf.source-unit-profile.v1"
+		case "UNITS":
+			obj["schema"] = "ouf.source-unit-inventory.v1"
+		}
 	}
 	origin := unitFields(obj["origin"], "assetId mediaType")
 	asset, _ := origin["assetId"].(string)
@@ -98,6 +134,7 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	}
 	out := unitFields(obj, "schema sourceKind profileId profileVersion nextOffset hasMore")
 	out["origin"] = origin
+	csv := !api && q.View == "UNIT" && (q.UnitRef == "table:0" || obj["format"] == "CSV")
 	var field, keys string
 	switch q.View {
 	case "UNITS":
@@ -139,7 +176,14 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 			params = map[string]any{"api": unitFields(source["api"], "collection schemaVersion fieldsSha256 deltaMode pageSize")}
 		}
 		out["readParameters"] = params
-		field, keys = "columns", "ordinal name nativeType dataType baseType nullable distinctCount distinctValues distinctValuesComplete distinctValuesCursor role"
+		field, keys = "columns", "ordinal name nativeType dataType baseType nullable distinctCount role"
+		if !manifest.CodelistEnabled() {
+			field, keys = "columns", "ordinal name nativeType dataType baseType nullable distinctCount distinctValues distinctValuesComplete distinctValuesCursor role"
+		}
+		if csv || params["csv"] != nil {
+			csv = true
+			keys = csvPreviewColumns
+		}
 		if api {
 			keys = "ordinal name nativeType dataType baseType nullable role"
 			out["recordCount"] = nil
@@ -156,13 +200,17 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	if *meta.HasMore && (len(rows) == 0 || meta.NextOffset == nil || *meta.NextOffset != end) {
 		return nil, analysis.ErrProfile
 	}
+
 	if field == "columns" && q.DistinctValuesCursor == "" {
 		if meta.Offset == nil || *meta.Offset != q.Offset || len(rows) == 0 || end > meta.ColumnCount || meta.ColumnCount > 1024 || *meta.HasMore != (end < meta.ColumnCount) {
 			return nil, analysis.ErrProfile
 		}
 	}
-	compact := !api && q.View == "UNIT" && analysis.FileBatchUnit(q.UnitRef) && q.DistinctValuesCursor == "" && analysis.FileUnitBatchEnabled()
-	if compact {
+	compact := !api && q.View == "UNIT" && analysis.FileBatchUnit(q.UnitRef) && analysis.FileUnitBatchEnabled() && q.DistinctValuesCursor == ""
+	if api && manifest.RowModelEnabled() && q.PracticeRef != "" && q.View == "UNIT" {
+		compact = true
+		rows = rows[:min(len(rows), analysis.BatchMaxItems)]
+	} else if compact {
 		keys = "ordinal name nativeType dataType baseType nullable distinctCount role"
 		rows = rows[:min(len(rows), analysis.BatchMaxItems)]
 	}
@@ -196,9 +244,10 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 					row[key] = batchTextPrefix(value, 160)
 				}
 			}
-			examples := analysis.PreviewExamples(obj, item.(map[string]any), 5)
-			if len(examples) != 0 {
-				row["examples"] = examples
+			if !api && !csv {
+				if examples := analysis.PreviewExamples(obj, item.(map[string]any), 5); len(examples) != 0 {
+					row["examples"] = examples
+				}
 			}
 		}
 		rows[i] = row

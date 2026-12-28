@@ -8,14 +8,17 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
-	"syscall"
+	"sync"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -24,6 +27,7 @@ const batchMandatePath = "/internal/analysis-batch/v1/"
 type BatchMandateClient struct {
 	endpoint string
 	client   *http.Client
+	reload   func() (*http.Client, error)
 }
 
 func NewBatchMandateClient(endpoint, caFile, certFile, keyFile string) (*BatchMandateClient, error) {
@@ -33,18 +37,42 @@ func NewBatchMandateClient(endpoint, caFile, certFile, keyFile string) (*BatchMa
 		(u.Path != "" && u.Path != "/" && u.Path != batchMandatePath) {
 		return nil, errors.New("invalid batch mandate Gateway endpoint")
 	}
-	config, err := BatchMutualTLS(caFile, certFile, keyFile)
+	reload := rotatingClient(caFile, certFile, keyFile, 4*time.Second)
+	_, err = reload()
 	if err != nil {
 		return nil, err
 	}
 	u.Path = batchMandatePath
-	return &BatchMandateClient{u.String(), &http.Client{
-		Transport: &http.Transport{TLSClientConfig: config, MaxIdleConnsPerHost: 4, IdleConnTimeout: 30 * time.Second},
-		Timeout:   4 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}}, nil
+	return &BatchMandateClient{endpoint: u.String(), reload: reload}, nil
+}
+
+// Keep in-flight calls on their original transport. Never mutate a live tls.Config.
+func rotatingClient(caFile, certFile, keyFile string, timeout time.Duration) func() (*http.Client, error) {
+	var mu sync.Mutex
+	var current *http.Client
+	return func() (*http.Client, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		cfg, err := BatchMutualTLS(caFile, certFile, keyFile)
+		if err != nil {
+			return nil, err
+		}
+		if current != nil {
+			old := current.Transport.(*http.Transport).TLSClientConfig
+			if old.RootCAs.Equal(cfg.RootCAs) && slices.EqualFunc(old.Certificates[0].Certificate, cfg.Certificates[0].Certificate, bytes.Equal) {
+				return current, nil
+			}
+			current.CloseIdleConnections()
+		}
+		current = sharedClient()
+		current.Timeout = timeout
+		tr := current.Transport.(*http.Transport)
+		tr.TLSClientConfig = cfg
+		if timeout != 0 {
+			tr.MaxIdleConnsPerHost = 4
+		}
+		return current, nil
+	}
 }
 
 func BatchMutualTLS(caFile, certFile, keyFile string) (*tls.Config, error) {
@@ -61,29 +89,36 @@ func BatchMutualTLS(caFile, certFile, keyFile string) (*tls.Config, error) {
 }
 
 func (c *BatchMandateClient) Prepare(ctx context.Context, proof string) (analysis.BatchMandateView, error) {
-	return c.command(ctx, "prepare", map[string]string{"startProof": proof})
+	return c.command(ctx, "prepare", map[string]string{"startProof": proof}, orchestration.Mandate)
 }
 
 func (c *BatchMandateClient) Issue(ctx context.Context, input analysis.BatchMandateIssue) (analysis.BatchMandateView, error) {
-	return c.command(ctx, "issue", input)
+	return c.command(ctx, "issue", input, orchestration.Mandate)
+}
+
+// M8 uses the original issue key without startProof for receipt lookup.
+// The read route requires the mandate binding returned by that receipt.
+func (c *BatchMandateClient) ReadStartReceipt(ctx context.Context, input analysis.BatchMandateIssue) (analysis.BatchMandateView, error) {
+	input.StartProof = ""
+	return c.command(ctx, "issue", input, orchestration.MandateReceipt)
 }
 
 func (c *BatchMandateClient) Read(ctx context.Context, key analysis.BatchMandateKey) (analysis.BatchMandateView, error) {
-	return c.command(ctx, "read", key)
+	return c.command(ctx, "read", key, orchestration.Mandate)
 }
 
 func (c *BatchMandateClient) Expire(ctx context.Context, key analysis.BatchMandateKey, version int) (analysis.BatchMandateView, error) {
 	return c.command(ctx, "expire", struct {
 		analysis.BatchMandateKey
 		Version int `json:"expectedVersion"`
-	}{key, version})
+	}{key, version}, orchestration.Mandate)
 }
 
-func (c *BatchMandateClient) command(ctx context.Context, action string, input any) (analysis.BatchMandateView, error) {
+func (c *BatchMandateClient) command(ctx context.Context, action string, input any, op orchestration.AttemptOperation) (analysis.BatchMandateView, error) {
 	response, _, err := c.post(ctx, action, input, 32768)
 	var view analysis.BatchMandateView
 	if err == nil && response.Problem != nil {
-		err = &analysis.BatchMandateError{Observation: orchestration.ObserveOwner(response, nil, time.Now().UTC())}
+		err = &analysis.BatchMandateError{Decision: orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: op, Result: orchestration.Result{Observation: orchestration.ObserveOwner(response, nil, time.Now().UTC())}})}
 	}
 	if err == nil && (response.Status != http.StatusOK || json.Unmarshal(response.Body, &view) != nil) {
 		err = errors.New("invalid batch mandate Gateway response")
@@ -105,12 +140,26 @@ func (c *BatchMandateClient) post(ctx context.Context, action string, input any,
 		return orchestration.GatewayResponse{}, "", analysis.ErrInvalid
 	}
 	req.Header.Set("Content-Type", "application/json")
-	res, err := c.client.Do(req)
+	client := c.client
+	if c.reload != nil {
+		client, err = c.reload()
+		if err != nil {
+			return batchInterrupted()
+		}
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		return batchNetworkFailure(err)
 	}
 	defer res.Body.Close()
 	out := orchestration.GatewayResponse{Status: res.StatusCode, RetryAfter: res.Header.Get("Retry-After")}
+	if manifest.CodelistEnabled() && orchestration.ExchangeTransient(out.Status, nil) {
+		if len(res.Header.Values("Retry-After")) != 1 {
+			out.RetryAfter = ""
+		}
+		out.Problem = &orchestration.Problem{Status: out.Status, RetryAfter: out.RetryAfter}
+		return out, "", nil
+	}
 	readLimit := limit
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		readLimit = 16384
@@ -123,9 +172,9 @@ func (c *BatchMandateClient) post(ctx context.Context, action string, input any,
 		return orchestration.GatewayResponse{}, "", orchestration.ErrResultLimit
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		var body struct{ Code string }
+		var body struct{ Code, Reason string }
 		_ = json.Unmarshal(out.Body, &body)
-		out.Problem = &orchestration.Problem{Status: res.StatusCode, Code: body.Code, RetryAfter: out.RetryAfter}
+		out.Problem = &orchestration.Problem{Status: res.StatusCode, Code: body.Code, RetryAfter: out.RetryAfter, ConflictReason: orchestration.ConflictReason(res.StatusCode, body.Reason)}
 	}
 	var binding string
 	values := res.Header.Values(analysis.BatchDiscoveryBindingHeader)
@@ -136,11 +185,32 @@ func (c *BatchMandateClient) post(ctx context.Context, action string, input any,
 }
 
 func batchNetworkFailure(err error) (orchestration.GatewayResponse, string, error) {
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) ||
-		errors.Is(err, syscall.ETIMEDOUT) || errors.Is(err, syscall.EPIPE) {
-		p := &orchestration.Problem{Status: 503, Code: "MCP_BATCH_GATEWAY_INTERRUPTED"}
-		return orchestration.GatewayResponse{Status: p.Status, Problem: p}, "", nil
+	// A local cancellation is no evidence of a permanent transport fault.
+	if orchestration.TransientTransport(err) || errors.Is(err, context.Canceled) || certificateWait(err) {
+		return batchInterrupted()
 	}
-	return orchestration.GatewayResponse{}, "", errors.New("batch mandate Gateway channel unavailable")
+	return orchestration.GatewayResponse{}, "", orchestration.ErrTransportPermanent
+}
+
+func certificateWait(err error) bool {
+	var verify *tls.CertificateVerificationError
+	if errors.As(err, &verify) {
+		var ca x509.UnknownAuthorityError
+		var invalid x509.CertificateInvalidError
+		return errors.As(err, &ca) || errors.As(err, &invalid) && invalid.Reason == x509.Expired
+	}
+	// crypto/tls wraps peer alerts in net.OpError with an unexported alert type.
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "remote error" && op.Err != nil {
+		switch op.Err.Error() {
+		case "tls: bad certificate", "tls: expired certificate", "tls: unknown certificate authority", "tls: certificate required":
+			return true
+		}
+	}
+	return false
+}
+
+func batchInterrupted() (orchestration.GatewayResponse, string, error) {
+	p := &orchestration.Problem{Status: 503, Code: "MCP_BATCH_GATEWAY_INTERRUPTED"}
+	return orchestration.GatewayResponse{Status: p.Status, Problem: p}, "", nil
 }

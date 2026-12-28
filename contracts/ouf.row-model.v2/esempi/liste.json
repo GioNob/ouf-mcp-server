@@ -1,0 +1,211 @@
+{
+  "source": {
+    "sourceId": "prisma-liste",
+    "schemaVersion": "prisma-projection-1",
+    "mode": "CSV",
+    "projection": {
+      "encoding": "UTF-8",
+      "delimiter": ";",
+      "quote": "\"",
+      "header": [
+        "sigla",
+        "lista",
+        "voce"
+      ],
+      "columns": {
+        "sigla": {
+          "type": "string",
+          "description": "sigla",
+          "nullable": false
+        },
+        "lista": {
+          "type": "string",
+          "description": "lista",
+          "nullable": false
+        },
+        "voce": {
+          "type": "string",
+          "description": "voce",
+          "nullable": false
+        }
+      }
+    },
+    "observed": {
+      "fileHash": "sha256:a05edf894895a8375a46692c783d7d61d1424389afd0f87a00bd7afd532d2346",
+      "rowCount": 2,
+      "columns": {
+        "sigla": {
+          "nullCount": 0,
+          "distinctCount": 2,
+          "frequenciesHash": "sha256:fa47d60fa5e5bbe170fa0d56cd332407a5fec85a9c89f0d39e1483b764dc51d5"
+        },
+        "lista": {
+          "nullCount": 0,
+          "distinctCount": 2,
+          "frequenciesHash": "sha256:13de3d957db1adc95767894292d689db0e24ccf67e216220390508d734152e46"
+        },
+        "voce": {
+          "nullCount": 0,
+          "distinctCount": 1,
+          "frequenciesHash": "sha256:90157e0365357ec541d02bc8a9f8fc31e00a420b27478ce53d09749734d5e0bd"
+        }
+      }
+    },
+    "schemaHash": "sha256:cf871062ca43fee3583483b325bb00f6ae429165e1c4b17b09631a736baca753",
+    "unitProfileRef": {
+      "profileId": "712728fc-c3a1-5aa3-b1aa-86233a324f76",
+      "profileVersion": 1,
+      "unitRef": "table:0",
+      "schemaHash": "sha256:cf871062ca43fee3583483b325bb00f6ae429165e1c4b17b09631a736baca753"
+    }
+  },
+  "revision": 2,
+  "analysisId": "dac047ab-7213-5679-9503-d43d8913dc55",
+  "evidence": [
+    {
+      "id": "file",
+      "kind": "OBSERVED",
+      "ref": "table:0",
+      "detail": "File sintetico completo."
+    },
+    {
+      "id": "ambito",
+      "kind": "ATTESTED",
+      "ref": "synthetic:serie",
+      "detail": "Ambito condiviso serie."
+    }
+  ],
+  "catalog": {
+    "version": "prisma-2",
+    "publicationSetId": "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+    "hash": "sha256:e821b5be7dd9385ce1d84bc9d3dcce0bab495aa9bf3cf188d2e00025b183e70e"
+  },
+  "plan": {
+    "grain": "Un modulo per record.",
+    "roots": {
+      "record": "urn:fixture:prisma:Modulo",
+      "dataset": "urn:ns:dcat:Dataset"
+    },
+    "nodes": [],
+    "groups": [
+      {
+        "id": "all",
+        "action": "INCLUDE",
+        "when": [],
+        "key": [
+          "sigla"
+        ],
+        "scope": "LOT",
+        "classIri": "urn:fixture:prisma:Modulo",
+        "reason": "Inventario di moduli ottici."
+      }
+    ],
+    "leaves": [
+      {
+        "field": "sigla",
+        "action": "INCLUDE",
+        "verdict": "FIT",
+        "alternatives": [],
+        "dependsOn": [],
+        "dataAccessLabel": "OPEN",
+        "accessReason": "Scheda tecnica pubblica senza dati personali.",
+        "reason": "Il tracciato indica sigla per record.",
+        "reader": "IDENTITY",
+        "evidenceRefs": [
+          "file"
+        ],
+        "target": {
+          "node": "record",
+          "direction": "FORWARD",
+          "role": "IDENTITY",
+          "propertyIri": "urn:fixture:prisma:sigla"
+        }
+      },
+      {
+        "field": "lista",
+        "action": "INCLUDE",
+        "verdict": "FIT",
+        "alternatives": [],
+        "dependsOn": [],
+        "dataAccessLabel": "OPEN",
+        "accessReason": "Scheda tecnica pubblica senza dati personali.",
+        "reason": "Il tracciato indica voce per record.",
+        "reader": "IDENTITY",
+        "evidenceRefs": [
+          "file",
+          "ambito"
+        ],
+        "target": {
+          "node": "record",
+          "direction": "FORWARD",
+          "role": "CONCEPT",
+          "propertyIri": "urn:ns:dcterms:identifier"
+        },
+        "nativeList": {
+          "kind": "LIST",
+          "scope": "serie"
+        }
+      },
+      {
+        "field": "voce",
+        "action": "INCLUDE",
+        "verdict": "FIT",
+        "alternatives": [],
+        "dependsOn": [
+          "lista"
+        ],
+        "dataAccessLabel": "OPEN",
+        "accessReason": "Scheda tecnica pubblica senza dati personali.",
+        "reason": "Il tracciato indica voce per record.",
+        "reader": "IDENTITY",
+        "evidenceRefs": [
+          "file"
+        ],
+        "target": {
+          "node": "record",
+          "direction": "FORWARD",
+          "role": "CONCEPT",
+          "propertyIri": "urn:fixture:prisma:voce"
+        },
+        "nativeList": {
+          "kind": "CONCEPT",
+          "listField": "lista"
+        }
+      }
+    ],
+    "valueMaps": []
+  },
+  "result": {
+    "status": "PASS",
+    "rules": [
+      {
+        "code": "CSV_MAPPING",
+        "status": "PASS",
+        "severity": "INFO",
+        "owner": "SEMANTIC",
+        "phase": "FIELDS",
+        "fields": [
+          "sigla",
+          "lista",
+          "voce"
+        ],
+        "proof": [
+          "file"
+        ]
+      }
+    ],
+    "approval": {
+      "channel": "THS",
+      "receiptRef": "synthetic:liste",
+      "basisHash": "sha256:0b714b49db8d60e99f0d06e871b0e038d2d18ce7c604651ffdc7451ce0bb6535",
+      "rulesHash": "sha256:f4653127fde32063c4c7028fa497c12d43567b499a49355537e5a32791b6b9f0"
+    },
+    "binding": {
+      "planHash": "sha256:6f3142a030128e78186a24e9508729837f084da8f9521964526e4f45bacd2ad1",
+      "profileHash": "sha256:d7633afe3339eef2e2d1a2c76f6d22f13b68878732f8260d0a1368ca2ae486c8",
+      "basisHash": "sha256:0b714b49db8d60e99f0d06e871b0e038d2d18ce7c604651ffdc7451ce0bb6535"
+    }
+  },
+  "contract": "ouf.row-model.v2",
+  "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5"
+}

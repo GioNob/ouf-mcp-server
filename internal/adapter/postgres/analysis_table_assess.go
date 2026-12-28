@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -17,10 +18,15 @@ func (s *Store) BeginTableAdoption(ctx context.Context, draft analysis.TableDraf
 	m := draft.Start.Mandate
 	fence := uuid.NewString()
 	var reconcile bool
+	guard := ""
+	if draft.Start.CSV != nil && manifest.CSVMissingTermsEnabled() {
+		guard = " and (d.csv_terms is null or d.csv_terms->>'Stage'='CHANGE')"
+	}
 	err := s.pool.QueryRow(ctx, `with eligible as (
  select d.analysis_id,d.arguments_hash is not null as pending
  from ouf_mcp.analysis_table_draft d join ouf_mcp.analysis_batch_mandate m using(analysis_id)
  where d.analysis_id=$1 and d.phase='DRAFT' and d.revision=$4
+ `+guard+`
  and (d.arguments_hash is null or d.arguments_hash=$9)
  and (d.lease_until is null or d.lease_until<=clock_timestamp())
  and $3::timestamptz>clock_timestamp() and $3<=to_timestamp($7::bigint/1000.0)
@@ -55,7 +61,7 @@ func (s *Store) ReadTableAdoptionCandidate(ctx context.Context, scope analysis.S
 	if err != nil {
 		return draft, 0, candidate, err
 	}
-	if draft.Phase != "DRAFT" {
+	if draft.Phase != "DRAFT" || draft.CSVState != "" && !analysis.CSVEditable(draft.CSVState) {
 		return draft, 0, candidate, analysis.ErrConflict
 	}
 	rows, err := tx.Query(ctx, `select i.ordinal, receipt from ouf_mcp.analysis_table_item i
@@ -98,7 +104,7 @@ func (s *Store) ReadTableAssessmentTarget(ctx context.Context, scope analysis.Sc
 	if err != nil {
 		return draft, item, source, err
 	}
-	if draft.Revision != in.ExpectedRevision || draft.AdoptionPending {
+	if draft.CSVState != "" && !analysis.CSVEditable(draft.CSVState) || draft.Revision != in.ExpectedRevision || draft.AdoptionPending {
 		return draft, item, source, analysis.ErrConflict
 	}
 	err = tx.QueryRow(ctx, `select ordinal,name,metadata,work from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal=$2`,
@@ -123,15 +129,44 @@ func (s *Store) ReadTableAssessmentTarget(ctx context.Context, scope analysis.Sc
 		return draft, item, source, analysis.ErrInvalid
 	}
 	c := in.Candidate
-	lookup := []analysis.TableCandidateRef{c}
+	ordinal := -1
+	if draft.Start.CSV != nil {
+		ordinal = in.Target.Ordinal
+	}
+	var lookup any = []analysis.TableCandidateRef{c}
+	if draft.Start.CSV != nil && c.TermRef != "" {
+		lookup = []any{map[string]any{"publication": map[string]string{"revisionId": c.TermRef}}}
+	}
 	err = tx.QueryRow(ctx, `select origin from ouf_mcp.analysis_table_item i cross join lateral jsonb_array_elements(i.work->'sources') as elements(origin)
- where i.analysis_id=$1 and i.work->'sources' @> $2::jsonb and origin @> ($2::jsonb->0)
- and ($3::text<>'' or not (origin ? 'requestId')) order by i.ordinal limit 1`, in.AnalysisID, lookup, c.RequestID).Scan(&source)
+ where i.analysis_id=$1 and i.work->'sources' @> $2::jsonb and origin @> ($2::jsonb->0) and ($4::integer<0 or i.ordinal=$4)
+ and ($3::text<>'' or not (origin ? 'requestId')) order by i.ordinal limit 1`, in.AnalysisID, lookup, c.RequestID, ordinal).Scan(&source)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = analysis.ErrScope
 	}
 	if err != nil {
 		return draft, item, source, err
+	}
+	if draft.Start.CSV != nil && draft.Phase == "DRAFT" {
+		items, e := tableReviewItems(ctx, tx, draft.AnalysisID)
+		if e != nil {
+			return draft, item, source, e
+		}
+		previous, e := csvHead(ctx, tx, draft.AnalysisID)
+		if e != nil {
+			return draft, item, source, e
+		}
+		r, items := draft.CSVProperties(items, previous)
+		if ordinal < 0 || ordinal >= len(items) || len(in.Target.Path) == 0 {
+			return draft, item, source, analysis.ErrConflict
+		}
+		item.CSVTextOnly = r.TextOnly(items[ordinal])
+		term := in.Target.Path[len(in.Target.Path)-1]
+		if previous != nil {
+			draft.ReviewScope = previous.TableScope()
+		}
+		if pair := r.PropertyPathUse(items, items[ordinal], term, in.Target.Path); draft.ReviewScope.BlocksProperty(pair, ordinal) {
+			draft.CSVRepeated = pair
+		}
 	}
 	if err = tx.Commit(ctx); err == nil {
 		*input = in
@@ -165,8 +200,8 @@ func (s *Store) RecordTableAssessment(ctx context.Context, scope analysis.Scope,
 	if err != nil {
 		return draft, err
 	}
-	if draft.Revision != in.ExpectedRevision || draft.AdoptionPending || now.Before(draft.LeaseUntil) ||
-		!tableAssessmentTargetMatches(draft, in) || draft.CatalogHash != analysis.TableCatalogHash() ||
+	if draft.CSVState != "" && !analysis.CSVEditable(draft.CSVState) || draft.Revision != in.ExpectedRevision || draft.AdoptionPending || now.Before(draft.LeaseUntil) ||
+		!tableAssessmentTargetMatches(draft, in) || !draft.Start.CurrentCatalog(draft.CatalogHash) ||
 		draft.RowClass.ClassRef != candidate.SubjectRef || draft.Start.Mandate.State != "ACTIVE" ||
 		now.UnixMilli() >= draft.Start.Mandate.BoundView().ExpiresAtMs {
 		return draft, analysis.ErrConflict

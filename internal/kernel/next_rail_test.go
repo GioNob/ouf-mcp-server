@@ -342,6 +342,16 @@ func runNextCSV(t *testing.T, injectRefusals bool) {
 			t.Fatal(err)
 		}
 		result := s.wait(ctx, &req, token)
+		// Voce 108: a still pending picker postpones the next check with a
+		// new reference. The chat calls ouf.wait again until the file arrives.
+		for range 10 {
+			pending, _ := ownerObject(result)["next"].(railObject)
+			if result.IsError || index == len(observations) || pending["action"] != "WAIT_FOR_HUMAN" || pending["tool"] != "ouf.wait" {
+				break
+			}
+			token = pending["arguments"].(railObject)["waitRef"].(string)
+			result = s.wait(ctx, &req, token)
+		}
 		if result.IsError || index != len(observations) {
 			t.Fatal("wait failed", ownerObject(result))
 		}
@@ -409,7 +419,7 @@ func runNextCSV(t *testing.T, injectRefusals bool) {
 	profile := maps.Clone(real[2].Input)
 	var columns []railObject
 	for _, name := range f.ProfileColumns {
-		columns = append(columns, railObject{"name": name, "distinctValuesComplete": true})
+		columns = append(columns, railObject{"name": name})
 	}
 	profile["columns"], profile["format"], profile["rowCount"] = columns, "CSV", 13
 	profile["sizeBytes"] = 4096

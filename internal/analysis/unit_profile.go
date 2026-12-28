@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -87,6 +88,12 @@ func (page *profilePage) normalize(unit *UnitProfileRef, batch bool) (string, er
 		}
 		return "COLUMNS", nil
 	}
+	// CodelistChatProjection retains origin.assetId and the pinned unit,
+	// but omits both file discriminators. Never infer an API origin.
+	projected := manifest.CodelistEnabled() && unit.UnitRef != "collection:0" && page.Schema == "" && page.SourceKind == "" && (page.AssetID == "" || page.AssetID == page.Origin.AssetID)
+	if projected {
+		page.Schema, page.SourceKind = "ouf.source-unit-profile.v1", "FILE"
+	}
 	if page.Schema != "ouf.source-unit-profile.v1" || page.UnitRef != unit.UnitRef {
 		return "", ErrProfile
 	}
@@ -110,7 +117,7 @@ func (page *profilePage) normalize(unit *UnitProfileRef, batch bool) (string, er
 		return "", UnitError("ONB_UNIT_SCHEMA_CHANGED")
 	}
 	page.AssetID = page.Origin.AssetID
-	if unit.UnitRef == "table:0" && !batch {
+	if unit.UnitRef == "table:0" && !batch && !projected {
 		page.UnitRef, page.SchemaHash = "", page.ColumnsHash
 	}
 	return "UNIT", nil

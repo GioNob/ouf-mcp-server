@@ -16,6 +16,10 @@ import (
 )
 
 type Coordinator struct {
+	CSVReviewArgs              func(version int64, releases int) map[string]any
+	CSVChoice                  string
+	savedOpening               bool // Read the ledger of the create, never send it.
+	CSVPage                    *CSVDestination
 	MaxColumnReformulations    *int
 	CommandKey                 string
 	Store                      Store
@@ -73,6 +77,11 @@ func (c Coordinator) authorization(ctx context.Context, i orchestration.Identity
 }
 
 func (c Coordinator) decision(ctx context.Context, i orchestration.Identity, cap manifest.Capability) (orchestration.AuthorizationDecision, error) {
+	return c.decisionOn(ctx, i, cap, orchestration.ResourceContext{})
+}
+
+// decisionOn asks about one resource. Empty means the capability as a whole.
+func (c Coordinator) decisionOn(ctx context.Context, i orchestration.Identity, cap manifest.Capability, resource orchestration.ResourceContext) (orchestration.AuthorizationDecision, error) {
 	if i.Delegation == "" {
 		return orchestration.AuthorizationDecision{}, &orchestration.AuthorizationDeniedError{ReasonCode: "DELEGATION_REQUIRED"}
 	}
@@ -82,8 +91,14 @@ func (c Coordinator) decision(ctx context.Context, i orchestration.Identity, cap
 	if !IdentityScope(i).Valid() {
 		return orchestration.AuthorizationDecision{}, orchestration.ErrUnauthorized
 	}
-	d, e := c.Service.Auth.Authorize(ctx, orchestration.AuthorizationRequest{Identity: i, Resource: orchestration.ResourceContext{ResourceType: "capability", TenantID: i.TenantID}, CapabilityID: cap.RequiredAuthorization, Owner: cap.Owner, OperationClass: cap.OperationClass})
+	if resource.ResourceType == "" {
+		resource = orchestration.ResourceContext{ResourceType: "capability", TenantID: i.TenantID}
+	}
+	d, e := c.Service.Auth.Authorize(ctx, orchestration.AuthorizationRequest{Identity: i, Resource: resource, CapabilityID: cap.RequiredAuthorization, Owner: cap.Owner, OperationClass: cap.OperationClass})
 	if e != nil {
+		if manifest.CodelistEnabled() && orchestration.ExchangeTransient(0, e) {
+			return orchestration.AuthorizationDecision{}, attemptFailure(mandateDecision(e), e)
+		}
 		return orchestration.AuthorizationDecision{}, e
 	}
 	if !d.Allowed || d.DecisionRef == "" {
@@ -116,7 +131,7 @@ func (c Coordinator) Epoch(ctx context.Context, i orchestration.Identity, unitRe
 func (c Coordinator) epochFor(ctx context.Context, i orchestration.Identity, tool string) (string, error) {
 	preview, ok := Find(c.Manifest, tool)
 	if !ok || preview.PublicationState != "ACTIVE" {
-		return "", ErrUnavailable
+		return "", ErrPreviewBinding
 	}
 	d, err := c.decision(ctx, i, preview)
 	return decisionEpoch(d), err
@@ -533,17 +548,26 @@ func (c Coordinator) Step(ctx context.Context, i orchestration.Identity, id, tas
 		}
 	}
 	transient := r.Observation.Reason == "OWNER_TIMEOUT" || (r.Problem != nil &&
-		(r.Problem.Status == 429 || r.Problem.Status == 503 || r.Problem.Status == 408 || transientPolicyDenial(r.Problem, bundleVersion)))
-	if cap.OperationClass == "READ" && !r.Replay && r.AttemptID != uuid.Nil && transient {
-		delay := []time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}[min(task.Attempts-1, 4)]
+		(r.Problem.Status == 429 || r.Problem.Status == 503 || r.Problem.Status == 408 || orchestration.DiscoveryMaintenance(r.Problem.Status, r.Problem.Code) || transientPolicyDenial(r.Problem, bundleVersion)))
+	// The admission ledger refused before anything was sent, or a read lost its record.
+	fault, uncertain := orchestration.StoreFault(callErr)
+	fault = fault && (cap.OperationClass == "READ" || r.AttemptID == uuid.Nil && !uncertain)
+	if cap.OperationClass == "READ" && !r.Replay && r.AttemptID != uuid.Nil && transient || fault {
+		delay := []time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}[min(max(task.Attempts-1, 0), 4)]
 		delay += time.Duration(rand.Int64N(int64(delay)/5 + 1))
-		f.Calls = 1
+		if r.AttemptID != uuid.Nil {
+			f.Calls = 1
+		}
 		var header string
 		if r.Problem != nil {
 			header = r.Problem.RetryAfter
 		}
 		var valid bool
-		f.NotBefore, valid = readRetryTime(r.Observation.At, delay, header, r.Body)
+		observed := r.Observation.At
+		if observed.IsZero() {
+			observed = time.Now()
+		}
+		f.NotBefore, valid = readRetryTime(observed, delay, header, r.Body)
 		if r.Observation.Due.After(f.NotBefore) {
 			f.NotBefore = r.Observation.Due
 		}

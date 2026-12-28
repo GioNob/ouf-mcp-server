@@ -1,0 +1,447 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ouf:contract:codelist:rule:v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "contract",
+    "rule",
+    "ruleHash",
+    "verification",
+    "approval"
+  ],
+  "properties": {
+    "contract": {
+      "const": "ouf.codelist.rule.v1"
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ruleId",
+        "ruleVersion",
+        "field",
+        "node",
+        "propertyIri",
+        "rangeIri",
+        "branchIri",
+        "publicationSetId",
+        "valueMapRef",
+        "vocabulary",
+        "match",
+        "normalization",
+        "validity",
+        "unmatchedPolicy"
+      ],
+      "properties": {
+        "ruleId": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "ruleVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "node": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,95}$"
+        },
+        "propertyIri": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "rangeIri": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "branchIri": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "publicationSetId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "valueMapRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s]+@[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "vocabulary": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "schemeIri",
+            "edition",
+            "revisionId",
+            "snapshotHash",
+            "indexRef",
+            "indexHash"
+          ],
+          "properties": {
+            "schemeIri": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+            },
+            "edition": {
+              "type": "string",
+              "minLength": 1
+            },
+            "revisionId": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+            },
+            "snapshotHash": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            },
+            "indexRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+            },
+            "indexHash": {
+              "type": "string",
+              "pattern": "^sha256:[0-9a-f]{64}$"
+            }
+          }
+        },
+        "match": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "criterion"
+              ],
+              "properties": {
+                "criterion": {
+                  "const": "NOTATION"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "criterion",
+                "level"
+              ],
+              "properties": {
+                "criterion": {
+                  "const": "NOTATION_LEVEL"
+                },
+                "level": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "criterion",
+                "descriptionField",
+                "labelPolicy",
+                "language"
+              ],
+              "properties": {
+                "criterion": {
+                  "const": "PAIR"
+                },
+                "descriptionField": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "labelPolicy": {
+                  "const": "PREF_OR_ALT"
+                },
+                "language": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "criterion",
+                "localMapRef",
+                "localMapHash"
+              ],
+              "properties": {
+                "criterion": {
+                  "const": "LOCAL_MAP"
+                },
+                "localMapRef": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+                },
+                "localMapHash": {
+                  "type": "string",
+                  "pattern": "^sha256:[0-9a-f]{64}$"
+                }
+              }
+            }
+          ]
+        },
+        "normalization": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "spaces": {
+              "enum": [
+                "PRESERVE",
+                "TRIM_ASCII",
+                "COLLAPSE_ASCII"
+              ]
+            },
+            "case": {
+              "enum": [
+                "PRESERVE",
+                "UPPER_ASCII",
+                "LOWER_ASCII"
+              ]
+            },
+            "leadingZeros": {
+              "enum": [
+                "PRESERVE",
+                "PAD_LEFT",
+                "STRIP"
+              ]
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "dependentRequired": {
+            "width": [
+              "leadingZeros"
+            ]
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "leadingZeros": {
+                    "const": "PAD_LEFT"
+                  }
+                },
+                "required": [
+                  "leadingZeros"
+                ]
+              },
+              "then": {
+                "required": [
+                  "width"
+                ]
+              }
+            },
+            {
+              "if": {
+                "required": [
+                  "width"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "leadingZeros": {
+                    "const": "PAD_LEFT"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "validity": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "clock",
+                "field"
+              ],
+              "properties": {
+                "clock": {
+                  "const": "FIELD_DATE"
+                },
+                "field": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "from": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "until": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "clock"
+              ],
+              "properties": {
+                "clock": {
+                  "const": "OBSERVED_AT"
+                },
+                "from": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "until": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "clock",
+                "date"
+              ],
+              "properties": {
+                "clock": {
+                  "const": "FIXED_DATE"
+                },
+                "date": {
+                  "type": "string",
+                  "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                },
+                "from": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "until": {
+                  "oneOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "unmatchedPolicy": {
+          "const": "KEEP_RAW"
+        }
+      }
+    },
+    "ruleHash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assessmentRef",
+        "receiptHash"
+      ],
+      "properties": {
+        "assessmentRef": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "receiptHash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "channel",
+        "decision",
+        "decisionId",
+        "receiptRef",
+        "basisHash",
+        "rulesHash"
+      ],
+      "properties": {
+        "channel": {
+          "const": "THS"
+        },
+        "decision": {
+          "const": "APPROVE"
+        },
+        "decisionId": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+        },
+        "receiptRef": {
+          "type": "string",
+          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:[^\\s<>\"{}|\\\\^`]+$"
+        },
+        "basisHash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "rulesHash": {
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        },
+        "delegateAdditiveUpdates": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,267 @@
+{
+  "analysisId": "5dd4ef4c-71e1-5d67-957f-964039efa2d5",
+  "catalog": {
+    "hash": "sha256:77acaf467c50e6ec805384863c59eb3fde19ac76698cca2b8defbffbc4faf4ac",
+    "publicationSetId": "a8e119d6-568b-5e8c-843d-38eeef7a95e3",
+    "version": "prisma-1"
+  },
+  "contract": "ouf.row-model.v1",
+  "evidence": [
+    {
+      "detail": "Tipo dichiarato e descrizioni.",
+      "id": "schema",
+      "kind": "DECLARED",
+      "ref": "collection:0"
+    },
+    {
+      "detail": "Prima lettura autorizzata.",
+      "id": "lotto",
+      "kind": "DEFERRED",
+      "ref": "lot:next"
+    },
+    {
+      "detail": "VERIFICATO_SU_SCHEMA",
+      "id": "verifica",
+      "kind": "DECLARED",
+      "ref": "prototype:f286425/array"
+    }
+  ],
+  "plan": {
+    "grain": "Un modulo per record.",
+    "groups": [
+      {
+        "action": "INCLUDE",
+        "classIri": "https://w3id.org/italia/onto/PrismaFittizio/Modulo",
+        "id": "all",
+        "key": [
+          "/sigla"
+        ],
+        "reason": "Inventario di moduli ottici.",
+        "scope": "LOT",
+        "when": []
+      }
+    ],
+    "leaves": [
+      {
+        "accessReason": "Scheda tecnica pubblica senza dati personali.",
+        "action": "INCLUDE",
+        "alternatives": [],
+        "dataAccessLabel": "OPEN",
+        "dependsOn": [],
+        "evidenceRefs": [
+          "schema"
+        ],
+        "field": "/sigla",
+        "reader": "IDENTITY",
+        "reason": "Il tracciato indica sigla per record.",
+        "target": {
+          "direction": "FORWARD",
+          "node": "record",
+          "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/sigla",
+          "role": "IDENTITY"
+        },
+        "verdict": "FIT"
+      },
+      {
+        "accessReason": "Scheda tecnica pubblica senza dati personali.",
+        "action": "INCLUDE",
+        "alternatives": [],
+        "dataAccessLabel": "OPEN",
+        "dependsOn": [],
+        "evidenceRefs": [
+          "schema"
+        ],
+        "field": "/letture/*/ora",
+        "reader": "DATETIME_ISO_OFFSET_V1",
+        "reason": "Il tracciato indica ora per misura.",
+        "target": {
+          "direction": "FORWARD",
+          "node": "misura",
+          "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/ora",
+          "role": "PROPERTY"
+        },
+        "verdict": "FIT"
+      }
+    ],
+    "nodes": [
+      {
+        "evidenceRefs": [
+          "schema"
+        ],
+        "id": "misura",
+        "parent": "record",
+        "path": [
+          {
+            "classIri": "https://w3id.org/italia/onto/PrismaFittizio/Punto",
+            "direction": "FORWARD",
+            "key": [],
+            "optionalKey": false,
+            "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/presso"
+          },
+          {
+            "classIri": "https://w3id.org/italia/onto/PrismaFittizio/Rilievo",
+            "direction": "INVERSE",
+            "key": [],
+            "optionalKey": false,
+            "propertyIri": "https://w3id.org/italia/onto/PrismaFittizio/riguarda"
+          }
+        ],
+        "portion": "/letture/*",
+        "reason": "Relazione descritta nella scheda tecnica."
+      }
+    ],
+    "roots": {
+      "dataset": "http://www.w3.org/ns/dcat#Dataset",
+      "record": "https://w3id.org/italia/onto/PrismaFittizio/Modulo"
+    },
+    "valueMaps": []
+  },
+  "result": {
+    "binding": {
+      "basisHash": "sha256:6a34a29f65030708346ba3d92cc7d0d30fab87a469a77013524e462edc6385a3",
+      "planHash": "sha256:b349c6b0188bd3c33446a45db27afc7991de3f69b6307d8be7b46b44a8e8800c",
+      "profileHash": "sha256:5fd56987f0d2e2e3f004d89e217b266afaab370273e121f04b09f37284bf8899"
+    },
+    "rules": [
+      {
+        "code": "SCHEMA_MAPPING",
+        "fields": [
+          "/sigla",
+          "/letture/*/ora"
+        ],
+        "owner": "SEMANTIC",
+        "phase": "FIELDS",
+        "proof": [
+          "verifica",
+          "schema"
+        ],
+        "severity": "INFO",
+        "status": "PASS"
+      },
+      {
+        "code": "KEY_COMPLETENESS_UNIQUENESS",
+        "fields": [],
+        "obligation": "Unicità e completezza effettive delle chiavi",
+        "owner": "INGESTION",
+        "phase": "LOT",
+        "proof": [
+          "lotto"
+        ],
+        "severity": "ERROR",
+        "status": "DEFERRED"
+      },
+      {
+        "code": "VALUE_COVERAGE",
+        "fields": [],
+        "obligation": "Frequenze, sentinelle e copertura dei valori",
+        "owner": "INGESTION",
+        "phase": "LOT",
+        "proof": [
+          "lotto"
+        ],
+        "severity": "ERROR",
+        "status": "DEFERRED"
+      },
+      {
+        "code": "INSTANCE_CARDINALITY",
+        "fields": [],
+        "obligation": "Cardinalità e condizioni sulle istanze",
+        "owner": "INGESTION",
+        "phase": "LOT",
+        "proof": [
+          "lotto"
+        ],
+        "severity": "ERROR",
+        "status": "DEFERRED"
+      },
+      {
+        "code": "GRAPH_RECONCILIATION",
+        "fields": [],
+        "obligation": "Referenti, identità e triple nel grafo del lotto",
+        "owner": "UDP",
+        "phase": "GRAPH",
+        "proof": [
+          "lotto"
+        ],
+        "severity": "ERROR",
+        "status": "DEFERRED"
+      },
+      {
+        "code": "KEEP_OCCURRENCES",
+        "fields": [
+          "/letture/*/ora"
+        ],
+        "obligation": "Conservare ogni occorrenza. Per riconciliarla occorre una chiave attestata.",
+        "owner": "UDP",
+        "phase": "GRAPH",
+        "proof": [
+          "lotto"
+        ],
+        "severity": "ERROR",
+        "status": "DEFERRED"
+      }
+    ],
+    "status": "VERIFICATO_SU_SCHEMA"
+  },
+  "revision": 1,
+  "source": {
+    "mode": "SCHEMA",
+    "projection": {
+      "document": {
+        "description": "",
+        "nullable": false,
+        "properties": {
+          "letture": {
+            "description": "",
+            "items": {
+              "description": "",
+              "nullable": false,
+              "properties": {
+                "ora": {
+                  "description": "Istante della lettura con fuso orario.",
+                  "format": "date-time",
+                  "nullable": false,
+                  "type": "string"
+                }
+              },
+              "required": [],
+              "type": "object"
+            },
+            "maxItems": 8,
+            "minItems": 0,
+            "nullable": false,
+            "type": "array"
+          },
+          "sigla": {
+            "constraints": {
+              "minLength": 1
+            },
+            "description": "Sigla del modulo.",
+            "nullable": false,
+            "type": "string"
+          }
+        },
+        "required": [
+          "sigla"
+        ],
+        "type": "object"
+      },
+      "key": [
+        "/sigla"
+      ],
+      "operation": "GET /moduli",
+      "typeName": "Modulo",
+      "version": "1"
+    },
+    "schemaHash": "sha256:853d956ee20f20b154ee2b9e6197a59ebabe515c263934a7d6a52102dd74e6cc",
+    "schemaVersion": "prisma-projection-1",
+    "sourceId": "prisma-array",
+    "unitProfileRef": {
+      "profileId": "cebb9c59-c4b7-5a3f-b924-23ac44dc8820",
+      "profileVersion": 1,
+      "schemaHash": "sha256:853d956ee20f20b154ee2b9e6197a59ebabe515c263934a7d6a52102dd74e6cc",
+      "unitRef": "collection:0"
+    }
+  },
+  "tenant": "laboratorio-prisma"
+}

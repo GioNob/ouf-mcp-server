@@ -26,12 +26,33 @@ const (
 )
 
 func BatchBlock(code string) Object {
-	message := "Verifica le condizioni per proseguire l’analisi a lotti."
+	message := "L’analisi non può proseguire. L’operatore può verificare la disponibilità del servizio."
 	switch code {
+	case "SERVICE_CREDENTIAL_REJECTED":
+		message = "La credenziale del servizio è stata rifiutata. L’operatore può verificare il client e gli scope configurati."
+	case "ANALYSIS_CAPABILITY_INACTIVE":
+		message = "L’operazione richiesta non è attiva. L’operatore può verificarne la disponibilità."
+	case "CSV_REQUEST_SHAPE_REJECTED":
+		message = "Il servizio ha rifiutato il formato della richiesta. L’operatore può controllare il collegamento tra i servizi."
+	case "CSV_VOCABULARY_UNVERIFIED":
+		if manifest.CodelistEnabled() {
+			message = CSVCorrection(code)
+			break
+		}
+		message = "Il vocabolario non è ancora verificato. Posso mantenere il valore originale della colonna."
 	case BatchUnavailable:
-		message = "Questa operazione dell’analisi a lotti non è ancora disponibile."
+		message = "Questa operazione non è disponibile. L’operatore può verificare il servizio."
 	case BatchResultLimit:
-		message = "La risposta dell’analisi a lotti supera il limite configurato."
+		message = "La risposta supera il limite previsto. L’operatore può verificare le dimensioni della pagina."
+	}
+	if !manifest.RowModelV2Enabled() {
+		message = "Verifica le condizioni per proseguire l’analisi a lotti."
+		switch code {
+		case BatchUnavailable:
+			message = "Questa operazione dell’analisi a lotti non è ancora disponibile."
+		case BatchResultLimit:
+			message = "La risposta dell’analisi a lotti supera il limite configurato."
+		}
 	}
 	return ManualBlock(code, message, "OPERATOR")
 }
@@ -59,8 +80,22 @@ func IsBatchStatusPoll(reason string) bool {
 	return false
 }
 
+// WithAnalysisStart shares the original wait across plan replays and reads by ID.
+// Explicit STATUS requests leave the conversation clock unset.
+func (e Engine) WithAnalysisStart(id string, createdAt time.Time) Engine {
+	now := e.clock()
+	if createdAt.IsZero() || createdAt.After(now) {
+		return e.firstSeen(now, "source.analysis.plan", Object{"analysisId": id}, nil)
+	}
+	e.WaitStarted = createdAt
+	return e
+}
+
 func (e Engine) BatchStatusNext(id, reason string, createdAt time.Time, observationDue ...time.Time) Object {
 	const read = "source.analysis.read"
+	if reason == orchestration.DiscoveryFrameWait {
+		reason = AnalysisRunning
+	}
 	args := Object{"analysisId": id}
 	switch reason {
 	case "ANALYSIS_CONTINUE", analysis.ErrBatchOfferInProgress.Error():
@@ -78,6 +113,9 @@ func (e Engine) BatchStatusNext(id, reason string, createdAt time.Time, observat
 		}
 		window := time.Duration(maximum) * time.Second
 		now := e.clock()
+		if !e.WaitStarted.IsZero() {
+			createdAt = e.WaitStarted
+		}
 		start := now
 		if !createdAt.IsZero() && !createdAt.After(now) {
 			// All readers of this running analysis share a finite issuance window.
@@ -131,6 +169,28 @@ func (e Engine) BatchDecisionNext(id, batchID string, revision int64, ordinal in
 	return next
 }
 
+// A preparation answered while the practice was held produced no card. After
+// each release the command needs another key, or the ledger would repeat that
+// answer without asking the owner.
+func (e Engine) CSVReview(id string, p analysis.CSVPin, version int64, releases int) Object {
+	const tool = "source.onboarding.review.prepare"
+	raw, _ := json.Marshal(p.Unit)
+	var ref Object
+	_ = json.Unmarshal(raw, &ref)
+	args := Object{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef, "analysisId": id, "unitProfileRef": ref, "expectedVersion": version}
+	if e.CommandKey != nil {
+		var held Object
+		if releases > 0 {
+			held = Object{"commandKey": fmt.Sprintf("release:%d", releases)}
+		}
+		args["commandKey"] = e.CommandKey(tool, args, nil, held)
+	}
+	if e.Valid != nil && e.Valid(tool, args) {
+		return e.ownerCall("ROW_MODEL_VERIFIED", tool, args, nil)
+	}
+	return BatchBlock(BatchUnavailable)
+}
+
 func (e Engine) BatchPageNext(args Object, expired bool) Object {
 	const read = "source.analysis.read"
 	reason := "ANALYSIS_NEXT_PAGE"
@@ -138,12 +198,44 @@ func (e Engine) BatchPageNext(args Object, expired bool) Object {
 		reason = "ANALYSIS_CURSOR_EXPIRED"
 	}
 	if e.Valid != nil && e.Valid(read, args) {
-		return e.ownerCall(reason, read, args, nil)
+		next := e.ownerCall(reason, read, args, nil)
+		if manifest.RowModelV2Enabled() && next["action"] == "CALL_TOOL" {
+			switch args["view"] {
+			case "TABLE_DRAFT":
+				next["userMessage"] = "Controllo le scelte per le colonne della tabella."
+			case "ROW_MODEL":
+				next["userMessage"] = "Controllo lo stato della proposta per il file scelto."
+			}
+		}
+		return next
 	}
 	return BatchBlock(BatchUnavailable)
 }
 
-func (e Engine) TableAssessNext(reason string, args Object) Object {
+// A preflight failure has no command receipt. Reopen the current draft
+// after the owner window without issuing a mutation on the user's behalf.
+func (e Engine) TableReadWait(id string, d orchestration.Decision) Object {
+	if d.Action() != orchestration.Wait {
+		return BatchBlock(BatchUnavailable)
+	}
+	e.Observed = d.Observation()
+	return e.batchCall(d.Reason(), "source.analysis.read", Object{"analysisId": id, "view": "STATUS"}, Object{"notBefore": d.Due().UTC().Format(time.RFC3339Nano)})
+}
+
+func (e Engine) TableAttemptWait(d orchestration.Decision, args Object, adopt bool) Object {
+	if d.Action() != orchestration.Wait {
+		return BatchBlock(BatchUnavailable)
+	}
+	tool := "semantic.discovery.assess"
+	if adopt {
+		tool = "semantic.discovery.adopt"
+	}
+	e.Observed = d.Observation()
+	return e.batchCall(d.Reason(), tool, args, Object{"notBefore": d.Due().UTC().Format(time.RFC3339Nano)})
+}
+
+func (e Engine) TableAssessNext(args Object) Object {
+	const reason = analysis.TableAssessBindingStale
 	const tool = "semantic.discovery.assess"
 	if e.Valid != nil && e.Valid(tool, args) {
 		return e.ownerCall(reason, tool, args, nil)
@@ -225,9 +317,29 @@ func (e Engine) BatchDecisionReadNext(id, reason string) Object {
 // BatchNext projects the continuation for a batch analysis result.
 func (e Engine) BatchNext(tool string, input, obs Object, failed bool) Object {
 	if tool == reviewRead || tool == reviewCommand {
+		if !failed {
+			e = e.commandWait(tool, input, obs)
+		}
 		return e.BatchReviewNext(tool, input, obs, failed)
 	}
 	if failed {
+		// Batch reads bypass evaluate. Keep the same signed read and retry
+		// count here too. Never construct a replay of a failed command.
+		code, _ := get(obs, nil, "reasonCode|code|Code").(string)
+		if tool == analysis.TableAssess && code == analysis.ErrInvalid.Error() {
+			return AssessmentCorrection("target.path")
+		}
+		if class, _, _ := ClassifyFailure(code); tool == "source.analysis.read" && class == FailureRetry && e.Valid != nil && e.Valid(tool, input) {
+			if e.RetryDeadline.IsZero() {
+				e.RetryDeadline = e.clock().Add(24 * time.Hour)
+			}
+			gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Clock: e.clock,
+				Number: e.RetryAttempt, Limit: analysis.MaxRetryAttempts, Deadline: e.RetryDeadline, Timeout: RetryWait(e.RetryAttempt)})
+			if gate.Action() == orchestration.Stop {
+				return ManualBlock(orchestration.AttemptBudgetCode, "Esaurito il tempo o il numero di tentativi di lettura dell’analisi per "+code+". Verifica il punto di ripresa nella THS.", "HUMAN_THS")
+			}
+			return e.ownerPoll(code, tool, input, obs, []string{"SUCCEEDED", "FAILED", "CANCELLED"})
+		}
 		return e.batchFailure(obs)
 	}
 	if tool != "source.file.preview" {

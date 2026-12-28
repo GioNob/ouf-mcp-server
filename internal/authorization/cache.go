@@ -10,9 +10,10 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/GioNob/ouf-mcp-server/internal/probe"
 )
 
-var ErrPolicyUnavailable = errors.New("authorization policy bundle unavailable")
+var ErrPolicyUnavailable = orchestration.ErrPolicyUnavailable
 
 type BundleSource interface {
 	FetchActive(context.Context) (ActivePolicyBundle, error)
@@ -89,6 +90,43 @@ func (c *Cache) Refresh(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// Loaded reports whether any bundle has ever been accepted. Until then every
+// decision is refused and the server is not ready.
+func (c *Cache) Loaded() bool { return c != nil && c.active.Load() != nil }
+
+// Keep refreshes the bundle until the context ends. A source that is not there
+// yet is a wait, at startup too: nobody has to start the server again.
+func (c *Cache) Keep(ctx context.Context, interval time.Duration, failed func(err error, loaded bool)) {
+	failures := 0
+	for wait := time.Duration(0); ; {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := c.Refresh(attempt)
+		cancel()
+		loaded := c.Loaded()
+		if err != nil && ctx.Err() == nil {
+			failed(err, loaded)
+		}
+		if err == nil {
+			failures = 0
+			wait = interval
+		} else {
+			failures++
+			wait = probe.Delay(failures, err)
+		}
+	}
+}
+
+func (c *Cache) Ready() bool {
+	active := c.active.Load()
+	now := c.now()
+	return active != nil && !now.Before(active.verifiedAt) && now.Before(active.verifiedAt.Add(c.maxStaleness))
 }
 
 func (c *Cache) Authorize(_ context.Context, in orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
@@ -248,6 +286,12 @@ func evaluate(bundle PolicyBundle, principal orchestration.Identity, resource or
 		}
 		if grant.ServicePrincipalID != "" && grant.ServicePrincipalID != principal.ServicePrincipalID {
 			continue
+		}
+		if resource.OwnerFiltered && grant.Constraints != nil {
+			grant.Constraints = grant.Constraints.identityOnly()
+			if grant.Constraints == nil {
+				continue
+			}
 		}
 		if grant.Constraints != nil {
 			if !grant.Constraints.matches(principal, resource, now) {

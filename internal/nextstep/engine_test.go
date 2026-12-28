@@ -54,6 +54,9 @@ func assertProgress(t *testing.T, tool string, input, next Object) {
 		if args, supplied := target["arguments"]; supplied && !reflect.DeepEqual(args, input) {
 			return
 		}
+		if _, supplied := target["arguments"]; !supplied && correctionRetry(next) {
+			return // D-155: the agent corrects the named arguments.
+		}
 		delay, _ := target["pollAfterSeconds"].(float64)
 		states, _ := target["terminalStates"].([]any)
 		if target["action"] != "POLL" || delay <= 0 || len(states) == 0 {

@@ -105,6 +105,12 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 		in.CheckDecision = func(orchestration.AuthorizationDecision) error {
 			var err error
 			intent, err = intents.SourceAPIIntent(ctx, i.Identity, key, nil)
+			// Private row commands share admission with prepare. Never expose
+			// their payload or let a public receipt lookup renew their budget.
+			var fields map[string]json.RawMessage
+			if err == nil && intent.Arguments != nil && (json.Unmarshal(intent.Arguments, &fields) != nil || fields["batchId"] != nil) {
+				return orchestration.ErrUnauthorized
+			}
 			return err
 		}
 	}
@@ -312,6 +318,6 @@ func (s *workflowServer) sourceAPIPlanObservation(ctx context.Context, obs nexts
 		return nil
 	}
 	out := maps.Clone(obs)
-	out["columns"] = unit["columns"]
+	out["columns"] = chatColumns(unit["columns"])
 	return out
 }

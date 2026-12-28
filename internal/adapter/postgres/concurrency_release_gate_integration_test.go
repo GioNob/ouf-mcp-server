@@ -258,6 +258,7 @@ func TestConcurrencyGateAuthoritativeDebtBeatsStaleCacheDuringAdmission(t *testi
 
 	candidate := concurrencyRequest(checksum, tenant, "v1:hmac-sha256:"+fmt.Sprintf("%064x", 15))
 	candidate.RetryThreshold = 1
+	candidate.Maximum.DistinctObjects = 199 // With a debt of two it passes the 200 of the window.
 	start := make(chan struct{})
 	var repairErr, admissionErr error
 	wg := sync.WaitGroup{}
@@ -289,5 +290,56 @@ func TestConcurrencyGateAuthoritativeDebtBeatsStaleCacheDuringAdmission(t *testi
 	}
 	if authoritative != 2 || cached != 2 {
 		t.Fatalf("debt forgiveness authoritative=%d cached=%d", authoritative, cached)
+	}
+}
+
+// Searches of one person share the window row. Their collisions are aborts that the
+// database has confirmed: every call is admitted, and none may end the analysis.
+func TestReserveSameWindowWaitsForItsTurn(t *testing.T) {
+	s, ctx, checksum := concurrencyFixture(t)
+	tenant := "tenant-turn-" + uuid.NewString()
+	const callers = 24
+	start, errs := make(chan struct{}), make(chan error, callers)
+	for i := 0; i < callers; i++ {
+		req := concurrencyRequest(checksum, tenant, "v1:hmac-sha256:"+hash64(fmt.Sprint(i)))
+		req.CallsPerMinute, req.RetryThreshold = 100, callers
+		go func() {
+			<-start
+			_, err := s.Reserve(ctx, req)
+			errs <- err
+		}()
+	}
+	close(start)
+	for i := 0; i < callers; i++ {
+		if err := <-errs; err != nil {
+			t.Errorf("admission refused: %v", err)
+		}
+	}
+}
+
+// A window held for longer than the admission budget is a wait, not a fault.
+func TestReserveContendedWindowIsAWait(t *testing.T) {
+	s, ctx, checksum := concurrencyFixture(t)
+	aborted := &pgconn.PgError{Code: "40001"}
+	if d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ColumnSearch, Err: contended(aborted)}); d.Action() != orchestration.Wait || !d.AdmissionWait() {
+		t.Fatalf("action=%v", d.Action())
+	}
+	tenant := "tenant-held-" + uuid.NewString()
+	req := concurrencyRequest(checksum, tenant, "v1:hmac-sha256:"+hash64("held"))
+	if _, err := s.Reserve(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.Pool().Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err = tx.Exec(ctx, `select 1 from ouf_mcp.budget_window where tenant_id=$1 for update`, tenant); err != nil {
+		t.Fatal(err)
+	}
+	req.IdempotencyKey = uuid.NewString()
+	_, err = s.Reserve(ctx, req)
+	if d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ColumnSearch, Err: err}); d.Action() != orchestration.Wait {
+		t.Fatalf("action=%v err=%v", d.Action(), err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -18,16 +19,76 @@ type planWorkInput struct {
 	Hint struct{ OriginalName string } `json:"intentHint"`
 }
 
+// Extend only the published output, preserving the manifest binding of stored plans.
+func scopeAnalysisOutput(schema *jsonschema.Schema) {
+	for _, branch := range schema.OneOf {
+		scopeAnalysisOutput(branch)
+	}
+	props := schema.Properties
+	if props["revision"] == nil {
+		return
+	}
+	scopes := []any{"ANALYSIS"}
+	switch {
+	case props["station"] != nil:
+		scopes = []any{"TABLE_DRAFT", "ROW_MODEL"}
+	case props["tableDraft"] != nil || props["tableDetail"] != nil:
+		scopes = []any{"TABLE_DRAFT"}
+	case props["decisions"] != nil:
+		scopes = append(scopes, "TABLE_DRAFT")
+	}
+	props["revisionScope"] = &jsonschema.Schema{Type: "string", Enum: scopes}
+}
+
+// One command may carry other words for many columns, with one outcome each.
+func widenDecisions(output *jsonschema.Schema) {
+	for _, branch := range output.OneOf {
+		widenDecisions(branch)
+	}
+	if v := output.Properties["decisions"]; v != nil && v.MaxItems != nil {
+		v.MaxItems = new(analysis.OtherWordsWidth)
+	}
+}
+
 func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapshot *manifest.Snapshot, service *orchestration.Service) {
 	var schema jsonschema.Schema
 	if e := json.Unmarshal(c.InputSchema, &schema); e != nil {
 		panic(e)
 	}
+	if c.ToolName == "source.analysis.decide" && manifest.CSVMissingTermsEnabled() {
+		schema.Properties["rowClassChoice"].Description = manifest.CSVClassChoiceGuidance
+		// Extend the conversational tool only. Saved drafts bind the owner
+		// manifest checksum, including practices opened before this command.
+		action := schema.Properties["rowAction"]
+		action.Enum = append(action.Enum, manifest.CSVContinueReview)
+		schema.OneOf = append(schema.OneOf, &jsonschema.Schema{
+			Required: []string{"rowAction", "expectedRevision"}, MaxProperties: new(4),
+			Properties: map[string]*jsonschema.Schema{
+				"rowAction":        {Const: new(any(manifest.CSVContinueReview))},
+				"expectedRevision": {Type: "integer", Minimum: new(1.0), Maximum: new(2147483647.0)},
+			},
+		})
+	}
 	tool := &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: c.ToolName == "source.analysis.read"}}
+	if c.ToolName == "source.analysis.read" && analysis.MeaningReviewEnabled() {
+		tool.Description += " Riporta i nomi delle colonne pubbliche, riservate ed escluse e i motivi raggruppati delle righe ferme solo quando attestati da next. Non dedurre nomi dai conteggi o dalla proposta iniziale."
+	}
+	if c.ToolName == "source.analysis.decide" && analysis.MeaningReviewEnabled() {
+		tool.Description = meaningReviewGuidance
+		schema.Properties["decisions"].MaxItems = new(analysis.OtherWordsWidth)
+	}
+	if c.ToolName == "source.analysis.decide" && manifest.CSVRowNumberEnabled() {
+		manifest.AllowRowNumbers(schema.Properties["csvPlan"])
+		tool.Description += " " + manifest.CSVRowNumberGuidance
+	}
 	if len(c.OutputSchema) > 0 {
 		var output jsonschema.Schema
 		if err := json.Unmarshal(c.OutputSchema, &output); err != nil {
 			panic(err)
+		}
+		scopeAnalysisOutput(&output)
+		if c.ToolName == "source.analysis.decide" && analysis.MeaningReviewEnabled() {
+			widenDecisions(&output)
 		}
 		tool.OutputSchema = &output
 	}
@@ -70,6 +131,8 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 			if input["mode"] == analysis.BatchMode {
 				var args struct {
 					AssetID, ProfileID, SchemaHash string
+					CSVChoice                      string
+					Destination                    *analysis.CSVDestination
 					UnitProfileRef                 *analysis.UnitProfileRef
 					analysis.BatchDiscoveryContext
 				}
@@ -79,15 +142,71 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				if args.UnitProfileRef != nil && analysis.FileBatchUnit(args.UnitProfileRef.UnitRef) && !analysis.FileUnitBatchEnabled() {
 					return batchUnavailable(""), nil, nil
 				}
+				coordinator.CSVChoice, coordinator.CSVPage = args.CSVChoice, args.Destination
 				start, startErr := coordinator.StartBatch(ctx, i.Identity, args.AssetID, args.ProfileID, args.SchemaHash, key, i.BatchStartProof, args.UnitProfileRef, args.BatchDiscoveryContext)
 				if startErr == nil && analysis.FileBatchUnit(start.Profile.UnitRef) {
 					startErr = server.recordBatchChatCall(ctx, i.Identity, start.ID, "plan")
 				}
 				if startErr == nil {
+					startErr = csvOver(ctx, coordinator, i.Identity, start)
+				}
+				if startErr == nil {
+					if start.Row != nil {
+						return server.rowStation(ctx, coordinator, i.Identity, start, nil, true), nil, nil
+					}
 					if start.TableDiscoveryVersion == 1 {
-						return server.readTableMCP(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil
+						result := server.readTableMCP(ctx, coordinator, i.Identity, start.ID, "STATUS", "")
+						return resumedPlan(start, result), nil, nil
 					}
 					return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "", ""), nil, nil
+				}
+				var opening *analysis.CSVOpeningWait
+				var question *analysis.CSVQuestion
+				var refusal *analysis.CSVVersionRefusal
+				switch {
+				case errors.As(startErr, &question):
+					input["commandKey"] = key
+					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "state": question.State}, nextstep.CSVQuestion(input, *question)), nil, nil
+				case errors.As(startErr, &refusal):
+					state := "BLOCKED"
+					if refusal.Code == "CSV_WITHDRAWN" {
+						state = "WITHDRAWN"
+					}
+					if refusal.Restart != "" {
+						if refusal.Code == analysis.CSVOpeningOver || refusal.Code == analysis.CSVOpeningResumed {
+							state = "REOPENING"
+						}
+						return localBatchResult(map[string]any{"mode": analysis.BatchMode, "state": state, "code": refusal.Code}, server.engine(ctx).CSVRestart(input, *refusal)), nil, nil
+					}
+					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "state": state, "code": refusal.Code}, nextstep.CSVVersionBlock(refusal.Code)), nil, nil
+				case errors.Is(startErr, analysis.ErrCSVCurrent):
+					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "state": "CURRENT"}, nextstep.CSVCurrent()), nil, nil
+				}
+				if errors.As(startErr, &opening) {
+					input["commandKey"] = key
+					if start.Selection != nil {
+						delete(input, "destination")
+					}
+					next := server.engine(ctx).CSVOpening(input, opening.Decision)
+					if start.Selection != nil && start.Selection.Selected == nil && next["action"] != "BLOCKED" {
+						next["userMessage"] = "Attendo che il servizio torni disponibile. Riprenderò la verifica degli elenchi."
+					}
+					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "code": opening.Error()}, next), nil, nil
+				}
+				if errors.Is(startErr, analysis.ErrCSVDuplicate) {
+					input["commandKey"] = key
+					next := server.engine(ctx).CSVOpeningDuplicate(input)
+					var duplicate *analysis.CSVDuplicateError
+					if errors.As(startErr, &duplicate) {
+						nextstep.AddDuplicatePage(next, duplicate.Link)
+					}
+					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "code": analysis.ErrCSVDuplicate.Error()}, next), nil, nil
+				}
+				if start.ID != "" {
+					startErr = server.csvReopen(ctx, coordinator, i.Identity, start, startErr)
+					if errors.As(startErr, new(csvReopening)) || errors.As(startErr, new(*analysis.RightsHeldError)) || start.Started() && orchestration.DecisionFromError(startErr).Action() == orchestration.Wait {
+						return server.startFailure(ctx, start.ID, startErr), nil, nil
+					}
 				}
 				err = startErr
 				break
@@ -127,12 +246,24 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 			}
 		case "source.analysis.read":
 			id, _ := input["analysisId"].(string)
-			start, batch, batchErr := batchStartForRead(ctx, coordinator, i.Identity, id)
+			start, batch, batchErr := server.batchStartForRead(ctx, coordinator, i.Identity, id)
 			if batch || batchInput(c.ToolName, input) {
+				if sent := (csvReopening{}); errors.As(batchErr, &sent) && sent.sent != nil && input["view"] == "ROW_MODEL" {
+					return server.csvSentPage(ctx, coordinator, i.Identity, start, *sent.sent, input), nil, nil
+				}
 				if batchErr != nil {
-					return batchReadFailure(id, batchErr), nil, nil
+					return server.startFailure(ctx, id, batchErr), nil, nil
 				}
 				if !batch {
+					return batchReadFailure(id, analysis.ErrScope), nil, nil
+				}
+				if start.Row != nil {
+					return server.rowStation(ctx, coordinator, i.Identity, start, input, false), nil, nil
+				}
+				if start.CSV != nil && input["view"] == "ROW_MODEL" {
+					return server.csvStation(ctx, coordinator, i.Identity, start, nil, input), nil, nil
+				}
+				if rowView(input["view"]) {
 					return batchReadFailure(id, analysis.ErrScope), nil, nil
 				}
 				if input["offset"] != nil || input["limit"] != nil {
@@ -216,7 +347,7 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 			if json.Unmarshal(raw, &args) != nil {
 				return errorResult("ANALYSIS_INPUT_INVALID", false), nil, nil
 			}
-			start, batch, batchErr := batchStartForRead(ctx, coordinator, i.Identity, args.AnalysisID)
+			start, batch, batchErr := server.batchStartForRead(ctx, coordinator, i.Identity, args.AnalysisID)
 			if batch && analysis.FileBatchUnit(start.Profile.UnitRef) {
 				if start.TableDiscoveryVersion == 1 && batchErr == nil {
 					return server.readTableMCP(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil
@@ -225,7 +356,7 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 					batchErr = server.recordBatchChatCall(ctx, i.Identity, start.ID, "step")
 				}
 				if batchErr != nil {
-					return batchReadFailure(start.ID, batchErr), nil, nil
+					return server.startFailure(ctx, start.ID, batchErr), nil, nil
 				}
 				return server.readAnalysisBatch(ctx, coordinator, i.Identity, start.ID, "STATUS", ""), nil, nil
 			}

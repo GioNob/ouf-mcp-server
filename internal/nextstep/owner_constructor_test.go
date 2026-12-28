@@ -1,6 +1,7 @@
 package nextstep
 
 import (
+	"cmp"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -17,6 +18,7 @@ import (
 )
 
 type ownerProducerCase struct {
+	reason string // Of a poll that does not follow an analysis.
 	target string
 	run    func(Engine) Object
 	poll   bool
@@ -64,6 +66,48 @@ func registerOwnerProducer(fn any, cases ...ownerProducerCase) {
 }
 
 func init() {
+	registerOwnerProducer(Engine.csvTermsNext, ownerProducerCase{target: "source.analysis.read", poll: true, run: func(e Engine) Object {
+		return e.csvTermsNext("analysis", analysis.CSVRevision{Terms: &analysis.CSVTerms{Stage: "PIN"}, Due: e.clock().Add(time.Second)}, e.clock().Add(time.Hour))
+	}})
+	registerOwnerProducer(Engine.CSVLinkWait, ownerProducerCase{target: "urban.object.search", poll: true, reason: "TRANSIENT_OWNER_WAIT", run: func(e Engine) Object {
+		return e.CSVLinkWait("urban.object.search", Object{"practiceRef": "practice"}, analysis.CSVSummary{Passing: true})
+	}})
+	registerOwnerProducer(Engine.CSVReopen, ownerProducerCase{target: "source.file.preview", run: func(e Engine) Object {
+		return e.CSVReopen(analysis.BatchStart{Profile: analysis.Profile{ProfileID: "profile", UnitRef: "table:0"}})
+	}})
+	registerOwnerProducer(Engine.CSVSentRead, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
+		return e.CSVSentRead(analysis.BatchStart{ID: "analysis"})
+	}})
+	registerOwnerProducer(Engine.CSVSentWait, ownerProducerCase{target: "source.analysis.read", poll: true, run: func(e Engine) Object {
+		return e.CSVSentWait("analysis", e.clock().Add(time.Second), e.clock().Add(time.Hour))
+	}})
+	registerOwnerProducer(Engine.CSVLinkCount, ownerProducerCase{target: "urban.object.related_search", run: func(e Engine) Object {
+		return e.CSVLinkCount(Object{"sourceId": "source", "canonicalType": "type", "practiceRef": "practice", "publicationRef": "publication"}, Object{"userMessage": "Verifica."})
+	}})
+	registerOwnerProducer(Engine.CSVNext, ownerProducerCase{target: "urban.object.search", run: func(e Engine) Object {
+		_, next := e.CSVNext("analysis", analysis.CSVPin{SourceID: "source", PracticeRef: "practice"}, analysis.CSVRevision{State: "VISIBLE", PublicationRef: "publication", CanonicalType: "type"}, e.clock().Add(time.Hour))
+		return next
+	}}, ownerProducerCase{target: "source.analysis.read", poll: true, run: func(e Engine) Object {
+		_, next := e.CSVNext("analysis", analysis.CSVPin{}, analysis.CSVRevision{State: "RUNNING"}, e.clock().Add(time.Hour))
+		return next
+	}})
+	registerOwnerProducer(Engine.CSVPracticeNext, ownerProducerCase{target: "source.onboarding.read", poll: true, run: func(e Engine) Object {
+		return e.CSVPracticeNext(Object{}, Object{"sourceId": "source", "onboardingVersionId": "practice", "expiresAt": "2020-01-01T00:00:00Z"}, analysis.CSVPracticeState{Recheck: true}, nil)
+	}})
+	registerOwnerProducer(Engine.practicePoll, ownerProducerCase{target: "source.onboarding.read", poll: true, reason: "TRANSIENT_OWNER_WAIT", run: func(e Engine) Object {
+		return e.CSVPlanWait(Object{"sourceId": "source", "onboardingVersionId": "practice"}, Object{}, analysis.CSVPracticeState{Published: true})
+	}})
+	registerOwnerProducer(Engine.CSVAssetPage, ownerProducerCase{target: "source.file.preview", run: func(e Engine) Object { return e.CSVAssetPage("asset") }})
+	registerOwnerProducer(Engine.CSVReview, ownerProducerCase{target: "source.onboarding.review.prepare", run: func(e Engine) Object {
+		e.CommandKey = func(string, Object, Object, Object) string { return "key" }
+		return e.CSVReview("analysis", analysis.CSVPin{SourceID: "source", PracticeRef: "practice"}, 3, 0)
+	}})
+	registerOwnerProducer(Engine.RowNext, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
+		return e.RowNext("analysis", analysis.RowProgress{Current: analysis.RowReceipt{Station: "COMPARE", Revision: 1}}, time.Time{})
+	}}, ownerProducerCase{target: "source.analysis.decide", run: func(e Engine) Object {
+		e.CommandKey = func(string, Object, Object, Object) string { return "key" }
+		return e.RowNext("analysis", analysis.RowProgress{Current: analysis.RowReceipt{Station: "VERIFY", Revision: 1}}, time.Time{})
+	}})
 	registerOwnerProducer(Engine.Evaluate, ownerProducerCase{target: "source.analysis.step", run: func(e Engine) Object {
 		p := manifest.Policy{Rules: []manifest.Rule{{Action: "CALL_TOOL", Tool: "source.analysis.step",
 			Reason: "ANALYSIS_CONTINUE", Args: map[string]string{"taskId": "#readyTask", "analysisId": "@analysisId"}}}}
@@ -99,7 +143,13 @@ func init() {
 		return e.BatchPageNext(Object{"analysisId": "analysis", "view": "BATCH"}, false)
 	}})
 	registerOwnerProducer(Engine.TableAssessNext, ownerProducerCase{target: "semantic.discovery.assess", run: func(e Engine) Object {
-		return e.TableAssessNext(analysis.TableAssessBindingStale, Object{"analysisId": strings.Repeat("a", 64)})
+		return e.TableAssessNext(Object{"analysisId": strings.Repeat("a", 64)})
+	}})
+	registerOwnerProducer(Engine.CSVOpening, ownerProducerCase{target: "source.analysis.plan", run: func(e Engine) Object {
+		return e.CSVOpening(Object{"commandKey": "same-key"}, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return time.Unix(0, 0) }, SavedDue: time.Unix(1, 0).UTC()}))
+	}})
+	registerOwnerProducer(Engine.CSVRestart, ownerProducerCase{target: "source.analysis.plan", run: func(e Engine) Object {
+		return e.CSVRestart(Object{"commandKey": "old"}, analysis.CSVVersionRefusal{Code: analysis.CSVOpeningOver, Restart: "new"})
 	}})
 	registerOwnerProducer(Engine.BatchDecisionReadNext, ownerProducerCase{target: "source.analysis.read", run: func(e Engine) Object {
 		return e.BatchDecisionReadNext("analysis", "ANALYSIS_CONTINUE")
@@ -167,7 +217,7 @@ func checkOwnerProducer(t *testing.T, tc ownerProducerCase) {
 	if tc.poll {
 		resumed := pollTarget(t, e, next)
 		floor := now.Add(time.Duration(orchestration.PollIntervalSeconds) * time.Second)
-		if ref.Reason != AnalysisRunning || resumed.Reason != ref.Reason || resumed.Read != ref.Read ||
+		if ref.Reason != cmp.Or(tc.reason, AnalysisRunning) || resumed.Reason != ref.Reason || resumed.Read != ref.Read ||
 			resumed.NotBefore != floor.Format(time.RFC3339Nano) || !wireArgumentsEqual(ref.Args, resumed.Args) {
 			t.Fatal("poll did not preserve the status selector and observe the polling floor", ref, resumed)
 		}
@@ -267,7 +317,7 @@ func bypassesOwnerTiming(site string, n ast.Node) bool {
 		case *ast.Ident:
 			if callee.Name == "alternative" {
 				switch site {
-				case "batch.go/BatchDecisionNext", "discovery.go/discoveryDecisions", "discovery.go/reformulationOption", "draft.go/draftCreateDecision", "draft.go/draftFailure",
+				case "csv_terms.go/CSVTermAlternatives", "csv_terms.go/CSVCatalogChoicePage", "csv.go/CSVDecision", "csv.go/CSVKeyDecision", "csv.go/csvLocalOption", "csv.go/withClassSearch", "csv.go/CSVClassRefused", "csv.go/CSVColumnRefused", "csv.go/csvNoProperty", "csv.go/csvResume", "csv_key_return.go/csvAnswer", "csv.go/csvPlanCorrection", "csv_meaning_review.go/meaningPlan", "csv.go/withOtherPlan", "csv_terms.go/csvMissingProperties", "csv_terms.go/csvReread", "batch.go/BatchDecisionNext", "discovery.go/discoveryDecisions", "discovery.go/reformulationOption", "draft.go/draftCreateDecision", "draft.go/draftFailure",
 					"draft.go/afterDraftRecoveryRead", "draft.go/installationLimitDecision", "engine.go/failure",
 					"summary.go/SummaryNext", "summary.go/ReplanNext", "summary.go/permissionHold",
 					"source_api.go/apiFailure", "source_api_conversation.go/apiPractices",

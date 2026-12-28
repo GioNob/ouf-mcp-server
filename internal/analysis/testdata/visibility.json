@@ -1,0 +1,299 @@
+{
+  "synthetic": true,
+  "contract": "ouf.visibility.v1",
+  "cases": [
+    {
+      "name": "chiusura applicata",
+      "body": {
+        "eventId": "00000000-0000-4000-8000-000000000001",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "number": 1,
+        "baseNumber": 0,
+        "baseHash": "sha256:39e6d0fdd2b98131308c56600f585f15394f9da57e6ff2a08bd101020a1715ad",
+        "action": "CLOSE",
+        "open": {
+          "columns": [
+            "https://w3id.org/italia/onto/l0/name"
+          ],
+          "links": []
+        },
+        "opened": {
+          "columns": [],
+          "links": []
+        },
+        "decisionRef": "00000000-0000-4000-8000-000000000101",
+        "effectiveAt": "2026-01-02T00:00:00Z"
+      },
+      "bodyHash": "sha256:d300b9c60f0bf9c8fe3356b339f7c6bc85094154bbf632d3ed0ffa33c6bb8c05",
+      "lookup": {
+        "eventId": "00000000-0000-4000-8000-000000000001",
+        "bodyHash": "sha256:d300b9c60f0bf9c8fe3356b339f7c6bc85094154bbf632d3ed0ffa33c6bb8c05",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666"
+      },
+      "ack": {
+        "eventId": "00000000-0000-4000-8000-000000000001",
+        "bodyHash": "sha256:d300b9c60f0bf9c8fe3356b339f7c6bc85094154bbf632d3ed0ffa33c6bb8c05",
+        "receiptRef": "00000000-0000-4000-8000-000000000201",
+        "duplicate": false,
+        "applied": true,
+        "state": {
+          "number": 1,
+          "stateHash": "sha256:1d253435a125c990c25bf09d965add345bca5cdbb3d1315be822bfbc7a676e23",
+          "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "withdrawn": false,
+          "open": {
+            "columns": [
+              "https://w3id.org/italia/onto/l0/name"
+            ],
+            "links": []
+          }
+        }
+      },
+      "replay": {
+        "eventId": "00000000-0000-4000-8000-000000000001",
+        "bodyHash": "sha256:d300b9c60f0bf9c8fe3356b339f7c6bc85094154bbf632d3ed0ffa33c6bb8c05",
+        "receiptRef": "00000000-0000-4000-8000-000000000201",
+        "duplicate": true,
+        "applied": true,
+        "state": {
+          "number": 1,
+          "stateHash": "sha256:1d253435a125c990c25bf09d965add345bca5cdbb3d1315be822bfbc7a676e23",
+          "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "withdrawn": false,
+          "open": {
+            "columns": [
+              "https://w3id.org/italia/onto/l0/name"
+            ],
+            "links": []
+          }
+        }
+      }
+    },
+    {
+      "name": "apertura approvata",
+      "body": {
+        "eventId": "00000000-0000-4000-8000-000000000002",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "number": 2,
+        "baseNumber": 1,
+        "baseHash": "sha256:1d253435a125c990c25bf09d965add345bca5cdbb3d1315be822bfbc7a676e23",
+        "action": "OPEN",
+        "open": {
+          "columns": [
+            "https://w3id.org/italia/onto/TI/date",
+            "https://w3id.org/italia/onto/l0/name"
+          ],
+          "links": [
+            "https://w3id.org/italia/onto/CLV/hasAddress"
+          ]
+        },
+        "opened": {
+          "columns": [
+            "https://w3id.org/italia/onto/TI/date"
+          ],
+          "links": [
+            "https://w3id.org/italia/onto/CLV/hasAddress"
+          ]
+        },
+        "decisionRef": "00000000-0000-4000-8000-000000000102",
+        "effectiveAt": "2026-01-02T00:01:00Z"
+      },
+      "bodyHash": "sha256:78dec4520f485631a7ab3d682cacfea813b33507920d5fbd3167ca6f8ae95f4b",
+      "lookup": {
+        "eventId": "00000000-0000-4000-8000-000000000002",
+        "bodyHash": "sha256:78dec4520f485631a7ab3d682cacfea813b33507920d5fbd3167ca6f8ae95f4b",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666"
+      },
+      "ack": {
+        "eventId": "00000000-0000-4000-8000-000000000002",
+        "bodyHash": "sha256:78dec4520f485631a7ab3d682cacfea813b33507920d5fbd3167ca6f8ae95f4b",
+        "receiptRef": "00000000-0000-4000-8000-000000000202",
+        "duplicate": false,
+        "applied": true,
+        "state": {
+          "number": 2,
+          "stateHash": "sha256:39e6d0fdd2b98131308c56600f585f15394f9da57e6ff2a08bd101020a1715ad",
+          "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "withdrawn": false,
+          "open": {
+            "columns": [
+              "https://w3id.org/italia/onto/TI/date",
+              "https://w3id.org/italia/onto/l0/name"
+            ],
+            "links": [
+              "https://w3id.org/italia/onto/CLV/hasAddress"
+            ]
+          }
+        }
+      },
+      "replay": {
+        "eventId": "00000000-0000-4000-8000-000000000002",
+        "bodyHash": "sha256:78dec4520f485631a7ab3d682cacfea813b33507920d5fbd3167ca6f8ae95f4b",
+        "receiptRef": "00000000-0000-4000-8000-000000000202",
+        "duplicate": true,
+        "applied": true,
+        "state": {
+          "number": 2,
+          "stateHash": "sha256:39e6d0fdd2b98131308c56600f585f15394f9da57e6ff2a08bd101020a1715ad",
+          "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "withdrawn": false,
+          "open": {
+            "columns": [
+              "https://w3id.org/italia/onto/TI/date",
+              "https://w3id.org/italia/onto/l0/name"
+            ],
+            "links": [
+              "https://w3id.org/italia/onto/CLV/hasAddress"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "apertura preparata su uno stato vecchio",
+      "body": {
+        "eventId": "00000000-0000-4000-8000-000000000003",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "number": 2,
+        "baseNumber": 0,
+        "baseHash": "sha256:39e6d0fdd2b98131308c56600f585f15394f9da57e6ff2a08bd101020a1715ad",
+        "action": "OPEN",
+        "open": {
+          "columns": [
+            "https://w3id.org/italia/onto/TI/date",
+            "https://w3id.org/italia/onto/l0/name"
+          ],
+          "links": [
+            "https://w3id.org/italia/onto/CLV/hasAddress"
+          ]
+        },
+        "opened": {
+          "columns": [
+            "https://w3id.org/italia/onto/TI/date"
+          ],
+          "links": [
+            "https://w3id.org/italia/onto/CLV/hasAddress"
+          ]
+        },
+        "decisionRef": "00000000-0000-4000-8000-000000000103",
+        "effectiveAt": "2026-01-02T00:02:00Z"
+      },
+      "bodyHash": "sha256:c0a545f167f1b08b8b0c1017663f91866323497cc4059a5fad42b41013143ce7",
+      "lookup": {
+        "eventId": "00000000-0000-4000-8000-000000000003",
+        "bodyHash": "sha256:c0a545f167f1b08b8b0c1017663f91866323497cc4059a5fad42b41013143ce7",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666"
+      },
+      "ack": {
+        "eventId": "00000000-0000-4000-8000-000000000003",
+        "bodyHash": "sha256:c0a545f167f1b08b8b0c1017663f91866323497cc4059a5fad42b41013143ce7",
+        "receiptRef": null,
+        "duplicate": false,
+        "applied": false,
+        "state": {
+          "number": 1,
+          "stateHash": "sha256:1d253435a125c990c25bf09d965add345bca5cdbb3d1315be822bfbc7a676e23",
+          "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "withdrawn": false,
+          "open": {
+            "columns": [
+              "https://w3id.org/italia/onto/l0/name"
+            ],
+            "links": []
+          }
+        }
+      }
+    },
+    {
+      "name": "chiusura dopo il ritiro",
+      "body": {
+        "eventId": "00000000-0000-4000-8000-000000000004",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "number": 3,
+        "baseNumber": 2,
+        "baseHash": "sha256:39e6d0fdd2b98131308c56600f585f15394f9da57e6ff2a08bd101020a1715ad",
+        "action": "CLOSE",
+        "open": {
+          "columns": [
+            "https://w3id.org/italia/onto/l0/name"
+          ],
+          "links": []
+        },
+        "opened": {
+          "columns": [],
+          "links": []
+        },
+        "decisionRef": "00000000-0000-4000-8000-000000000104",
+        "effectiveAt": "2026-01-02T00:03:00Z"
+      },
+      "bodyHash": "sha256:f23bad5bc1b0308e3f6ebd9a95f23db67d068e10ce79bc59f53e0bd5bc1bca1a",
+      "lookup": {
+        "eventId": "00000000-0000-4000-8000-000000000004",
+        "bodyHash": "sha256:f23bad5bc1b0308e3f6ebd9a95f23db67d068e10ce79bc59f53e0bd5bc1bca1a",
+        "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+        "sourceId": "csv-esempio",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666"
+      },
+      "ack": {
+        "eventId": "00000000-0000-4000-8000-000000000004",
+        "bodyHash": "sha256:f23bad5bc1b0308e3f6ebd9a95f23db67d068e10ce79bc59f53e0bd5bc1bca1a",
+        "receiptRef": null,
+        "duplicate": false,
+        "applied": false,
+        "state": {
+          "number": 3,
+          "stateHash": "sha256:e98408338c83c433b24dda6a9d8eee42b0eb2d6bed0ac804ca23077ea24e10ce",
+          "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+          "withdrawn": true,
+          "open": {
+            "columns": [],
+            "links": []
+          }
+        }
+      }
+    }
+  ],
+  "start": {
+    "lookup": {
+      "eventId": "00000000-0000-4000-8000-000000000099",
+      "bodyHash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "tenant": "9872343b-fad8-59d7-a048-8d39e2462db5",
+      "sourceId": "csv-esempio",
+      "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666"
+    },
+    "absent": {
+      "status": "ABSENT",
+      "eventId": "00000000-0000-4000-8000-000000000099",
+      "bodyHash": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "state": {
+        "number": 0,
+        "stateHash": "sha256:39e6d0fdd2b98131308c56600f585f15394f9da57e6ff2a08bd101020a1715ad",
+        "bundleRef": "c6599295-18f9-5351-89b1-af222e421242:1:sha256:6666666666666666666666666666666666666666666666666666666666666666",
+        "withdrawn": false,
+        "open": {
+          "columns": [
+            "https://w3id.org/italia/onto/TI/date",
+            "https://w3id.org/italia/onto/l0/name"
+          ],
+          "links": [
+            "https://w3id.org/italia/onto/CLV/hasAddress"
+          ]
+        }
+      }
+    }
+  }
+}

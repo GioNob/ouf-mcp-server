@@ -7,6 +7,51 @@ import (
 
 const servicePredecessorActive = "a5daebe093a64669ccd8213a5222f0e7488c2278b6b0614ac29e2db449b3a1e6"
 
+func TestCSVLocalManifest(t *testing.T) {
+	t.Setenv(RowModelSetting, "true")
+	t.Setenv(RowModelV2Setting, "true")
+	load := func(setting string) string {
+		t.Setenv(CSVLocalKeySetting, setting)
+		snapshot, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, err := snapshot.Checksum()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sum
+	}
+	const historical = "0be58047812bd36528314d0adea0f4d1d5884ac62b052a867b30684807f95499" // voce 110: practice proposal list
+	for _, setting := range []string{"", "false", "true", "false"} {
+		sum := load(setting)
+		if setting == "true" {
+			if sum == historical || !slices.Contains(AnalysisManifests(sum), historical) || AnalysisCSVWriteManifest(sum) != AnalysisCSVWriteManifest(historical) {
+				t.Fatal(sum)
+			}
+		} else if sum != "ec833dcf53db70b6b98f7839b9813542462a24aece20ccd7a72a15ef01f77e92" || !slices.Contains(AnalysisManifests(sum), historical) {
+			t.Fatal("disabled", sum)
+		}
+	}
+}
+
+func TestCSVMeaningPreviousPractice(t *testing.T) {
+	t.Setenv(RowModelSetting, "true")
+	t.Setenv(RowModelV2Setting, "true")
+	t.Setenv(CSVMissingTermsSetting, "true")
+	for local, prior := range map[string]string{"false": "4f7ab4c5170c28c1e2b5d53def999a7717bf24a9c8601d2c737e9ce05a6af3ea", "true": "0ea36a7adaeecf965740e84a3af2f0f7af4de57477fd6cea05e6e2c2c79fe3eb"} {
+		t.Setenv(CSVLocalKeySetting, local)
+		m, err := Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, err := m.Checksum()
+		if err != nil || !slices.Contains(AnalysisManifests(sum), prior) {
+			t.Fatal(sum, err)
+		}
+	}
+}
+
 func TestAnalysisPredecessorResumesPlansOfTheManifestInService(t *testing.T) {
 	m, err := Load()
 	if err != nil {

@@ -3,10 +3,7 @@ package kernel
 import (
 	"encoding/json"
 	"errors"
-	"io"
-	"net"
 	"strings"
-	"syscall"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -29,7 +26,7 @@ func governedCallErrorResult(err error) *mcp.CallToolResult {
 	if result := windowAdmissionErrorResult(err); result != nil {
 		return result
 	}
-	if transientNetworkError(err) {
+	if orchestration.TransientTransport(err) {
 		return errorResult("OWNER_NETWORK_INTERRUPTED", true)
 	}
 	var denied *orchestration.AuthorizationDeniedError
@@ -51,12 +48,6 @@ func governedCallErrorResult(err error) *mcp.CallToolResult {
 	}
 	raw, _ := json.Marshal(value)
 	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: string(raw)}}}
-}
-
-func transientNetworkError(err error) bool {
-	var timedOut net.Error
-	return (errors.As(err, &timedOut) && timedOut.Timeout()) || errors.Is(err, io.ErrUnexpectedEOF) ||
-		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNREFUSED)
 }
 
 func ownerDenialResult(p *orchestration.Problem, capability string) *mcp.CallToolResult {

@@ -16,6 +16,618 @@ func AnalysisPredecessor(current string) string {
 // AnalysisManifests lists only approved ancestors for the same batch publication state.
 func AnalysisManifests(current string) []string {
 	switch current {
+	case "a04f2b327f0b4d1108cdd1f2aba0f8898caf9be9fa1fe8b3fe0372b8e5ffa289":
+		previous := AnalysisManifests("9af47f685a469558256946d4d758e8a07946d7cccc573c8ffdca9f003d8c52f7")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "1af75eecb3d42256e8121e0835a856d962cba2a0a4917a9d4b743c4fbcbbf660":
+		previous := AnalysisManifests("988f8721c09f5b04ae5b4da4bf26abeb172e13ef95462c2a010fecb5761c8ef5")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "55f3f93f9ad8efbc0df478f0748c7d2febe85fd3fb3010ae7838a716679bc389":
+		previous := AnalysisManifests("c1643905e44baee68dc7ff7965bcfc87726098d3735ee830bc2c314e19361385")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "77b870ae2c4ed3974d2bc394f04ce0b0305898bce67c1c23ae5094e4d7945488":
+		previous := AnalysisManifests("a04f2b327f0b4d1108cdd1f2aba0f8898caf9be9fa1fe8b3fe0372b8e5ffa289")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "1ec4ed5aab32d7c6cc9a1560b9556871fd213c3973c4c23e3897e81ef85d9fa5":
+		previous := AnalysisManifests("1af75eecb3d42256e8121e0835a856d962cba2a0a4917a9d4b743c4fbcbbf660")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "b5b61a69c345c2ce79187314106082d438ac4a495068a348d28ff2000285c4ef":
+		previous := AnalysisManifests("55f3f93f9ad8efbc0df478f0748c7d2febe85fd3fb3010ae7838a716679bc389")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "bf1ffd05143f1b12cfc0c3a4eb502a01aaed2f7571ab0786eacb63e6f481d132":
+		previous := AnalysisManifests("77b870ae2c4ed3974d2bc394f04ce0b0305898bce67c1c23ae5094e4d7945488")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "68f3ae9135726a2ce28b153790683289980956e14cba4126a53de3e075d63b9e":
+		previous := AnalysisManifests("1ec4ed5aab32d7c6cc9a1560b9556871fd213c3973c4c23e3897e81ef85d9fa5")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "bd9002b474e55faaa5f13d54cae1c733e75a5436ad4d7f985768463ea2f3762c":
+		previous := AnalysisManifests("b5b61a69c345c2ce79187314106082d438ac4a495068a348d28ff2000285c4ef")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "381dcf2d61cd4bc41e8cbf92478b6784731d56fe128636a9197e199d791eb8c7":
+		previous := AnalysisManifests("bf1ffd05143f1b12cfc0c3a4eb502a01aaed2f7571ab0786eacb63e6f481d132")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "73b380cce610a50d1dce48dd05d1d1ee0c0129fd8cb05782ca2cdeb55bbc2656":
+		previous := AnalysisManifests("68f3ae9135726a2ce28b153790683289980956e14cba4126a53de3e075d63b9e")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "ef0e79cef080a4edd3beaa11edb903ad492f9ed430bf343e35ee6cb77d17fca8":
+		previous := AnalysisManifests("bd9002b474e55faaa5f13d54cae1c733e75a5436ad4d7f985768463ea2f3762c")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "0be58047812bd36528314d0adea0f4d1d5884ac62b052a867b30684807f95499":
+		previous := AnalysisManifests("381dcf2d61cd4bc41e8cbf92478b6784731d56fe128636a9197e199d791eb8c7")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "0d9f58d5a71d4c05bc6fcbb79fcbe401c7157f9eb4a3487f21a5f5b659d7751d":
+		previous := AnalysisManifests("73b380cce610a50d1dce48dd05d1d1ee0c0129fd8cb05782ca2cdeb55bbc2656")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "f120e0f3b132b2b6b148b8c17eea64eb309cbb6a762747e54878d4d21270112b":
+		previous := AnalysisManifests("ef0e79cef080a4edd3beaa11edb903ad492f9ed430bf343e35ee6cb77d17fca8")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "ec833dcf53db70b6b98f7839b9813542462a24aece20ccd7a72a15ef01f77e92":
+		previous := AnalysisManifests("0be58047812bd36528314d0adea0f4d1d5884ac62b052a867b30684807f95499")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "c69e80541f3883fa99a6da245a11767df596241f91571d2ff09a75df082525a5":
+		previous := AnalysisManifests("0d9f58d5a71d4c05bc6fcbb79fcbe401c7157f9eb4a3487f21a5f5b659d7751d")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "babcffa194089fc31d2f822d153dbff3c65ec4542a7999c15af34b73967b8cc0":
+		previous := AnalysisManifests("f120e0f3b132b2b6b148b8c17eea64eb309cbb6a762747e54878d4d21270112b")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "dc981bac90f53ea18201314630aeaa6b804040f5d77c65099281837bdeb78762":
+		return []string{current, "4f7ab4c5170c28c1e2b5d53def999a7717bf24a9c8601d2c737e9ce05a6af3ea"}
+	case "8e264cc7a720d94aa64784662a1f844f3e657a0d89db78503b0c61c9b12a26b3":
+		return []string{current, "4f7ab4c5170c28c1e2b5d53def999a7717bf24a9c8601d2c737e9ce05a6af3ea", "dc981bac90f53ea18201314630aeaa6b804040f5d77c65099281837bdeb78762"}
+	case "04ed813d1ab9df84828264579334fa8a532dd5fb433188dba3ad34109e24bb6a":
+		return []string{current, "70b879210e01a39b5d502ba916f73264af4f661d064b9d6eead0e8c2c96c2b0d"}
+	case "1f620f4602a611f4ce7678a4dd1cecc0dbb92ee17c8696c5e04ced82bf3f341a":
+		return []string{current, "70b879210e01a39b5d502ba916f73264af4f661d064b9d6eead0e8c2c96c2b0d", "04ed813d1ab9df84828264579334fa8a532dd5fb433188dba3ad34109e24bb6a"}
+	case "1b590c8ae3cd105f4dcc920a0bf30d7e7d97243af3e0fcba9707c788287879c7":
+		return []string{current, "0ac8063932fc0b70a3ac0361269d2255f28c94dcee8e599003c6af8140a5fc4b"}
+	case "49c9577450a9a01a11d5092c556d1a18eca1f33d9c3a951c3cdc4c1081df6c1f":
+		return []string{current, "0ac8063932fc0b70a3ac0361269d2255f28c94dcee8e599003c6af8140a5fc4b", "1b590c8ae3cd105f4dcc920a0bf30d7e7d97243af3e0fcba9707c788287879c7"}
+	case "39ea3109a3c3068428d417a4b14494e8c362ec7271dfef46805bf79a35e39fd0":
+		previous := AnalysisManifests("e53de0922870165ed67790383fc5b015d6e2bc0fca765f4bc40fd2e65e366dd4")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "e53de0922870165ed67790383fc5b015d6e2bc0fca765f4bc40fd2e65e366dd4":
+		previous := AnalysisManifests("ec833dcf53db70b6b98f7839b9813542462a24aece20ccd7a72a15ef01f77e92")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "71f73c215dfa13e8506b76a99d37e003e3b1a1dbeb5480125bc176e4c9e79c68":
+		previous := AnalysisManifests("3b0f874d3625fca640a7fc8303f19cc321e5c1def31c42a237614a6af99480e1")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "3b0f874d3625fca640a7fc8303f19cc321e5c1def31c42a237614a6af99480e1":
+		previous := AnalysisManifests("c69e80541f3883fa99a6da245a11767df596241f91571d2ff09a75df082525a5")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "ab1a4f61901202856b47a97a39dc1af896033fcb9a89c40125bb42345f1451ad":
+		previous := AnalysisManifests("02d864317a6bb1b7acd3707a83475beebe2ea30db226ec31947e4b1a1a46e063")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "02d864317a6bb1b7acd3707a83475beebe2ea30db226ec31947e4b1a1a46e063":
+		previous := AnalysisManifests("babcffa194089fc31d2f822d153dbff3c65ec4542a7999c15af34b73967b8cc0")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "bb695a5b4b5e6669c558fa0b3c0c042d49dcd0e71f6486a4d700b899daf7f05e":
+		previous := AnalysisManifests("3e78ca404a2489285ba0056ff9d934f691f1d8cc1f91b705207e4f510bec131b")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "86fa028f11fc69434487ed0ac0dfe8d7505bd1f341b475af656d430c93580be6":
+		previous := AnalysisManifests("ec833dcf53db70b6b98f7839b9813542462a24aece20ccd7a72a15ef01f77e92")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "3e78ca404a2489285ba0056ff9d934f691f1d8cc1f91b705207e4f510bec131b":
+		previous := AnalysisManifests("86fa028f11fc69434487ed0ac0dfe8d7505bd1f341b475af656d430c93580be6")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "616dd58f0bc20895aee7e06029d20dc7246a599efb9928fc9d5697910812a399":
+		previous := AnalysisManifests("779757eaba75d40217ffb0edb6b85064d40c4c2b73dce233ecd7c452c56d17a7")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "1676d6cd2e9bb67623387f65acd7d665a8cb0670883d8e46f96bbb4755ea531c":
+		previous := AnalysisManifests("c69e80541f3883fa99a6da245a11767df596241f91571d2ff09a75df082525a5")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "779757eaba75d40217ffb0edb6b85064d40c4c2b73dce233ecd7c452c56d17a7":
+		previous := AnalysisManifests("1676d6cd2e9bb67623387f65acd7d665a8cb0670883d8e46f96bbb4755ea531c")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "13d479268be14036954aae422437f574bb43614e34a272751ad810d88edb6ab7":
+		previous := AnalysisManifests("77c0efb32b4951055e7dcb8af61fcae6a9300836e40379aacf6b75c80ca9a2d5")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "97cc9507262edde508ee860272a823a15ccd5bf45ff60aa92ff279e689f8fc6b":
+		previous := AnalysisManifests("babcffa194089fc31d2f822d153dbff3c65ec4542a7999c15af34b73967b8cc0")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "77c0efb32b4951055e7dcb8af61fcae6a9300836e40379aacf6b75c80ca9a2d5":
+		previous := AnalysisManifests("97cc9507262edde508ee860272a823a15ccd5bf45ff60aa92ff279e689f8fc6b")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "463462e6a07749931780ea4f762d03930ada8219754bbafd07702989858fb3b6":
+		previous := AnalysisManifests("ec833dcf53db70b6b98f7839b9813542462a24aece20ccd7a72a15ef01f77e92")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "13718ef98e1ebd188a765368eb8eca7caa1be75786ccc9f95990b2da3a50989e":
+		previous := AnalysisManifests("c69e80541f3883fa99a6da245a11767df596241f91571d2ff09a75df082525a5")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "b32119ef5459c37c48479c12f1d505590b5877d11e016d8572b5627ece6f15b1":
+		previous := AnalysisManifests("babcffa194089fc31d2f822d153dbff3c65ec4542a7999c15af34b73967b8cc0")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "abe588ff1607cfda8fdb5d81963466a7959aa119037fdfd94f788afe2d40c568":
+		previous := AnalysisManifests("463462e6a07749931780ea4f762d03930ada8219754bbafd07702989858fb3b6")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "95c84d60daa79c5c03b8a30f0080b48825a1c51f35032b63d3156723b7a2204a":
+		previous := AnalysisManifests("13718ef98e1ebd188a765368eb8eca7caa1be75786ccc9f95990b2da3a50989e")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "0dca9983f6f1242a047fb37a06baa6afd70e018983dca2c976b66ee39e139dc9":
+		previous := AnalysisManifests("b32119ef5459c37c48479c12f1d505590b5877d11e016d8572b5627ece6f15b1")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "ba47bc5fe90bfcb067998fe9d52ca28d0a70b492c236130764b80de767bc72dc":
+		previous := AnalysisManifests("abe588ff1607cfda8fdb5d81963466a7959aa119037fdfd94f788afe2d40c568")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "0271875d128bbd10879abd1db1b6c63b7c430a43d1e25ab10775003dcb631bb6":
+		previous := AnalysisManifests("95c84d60daa79c5c03b8a30f0080b48825a1c51f35032b63d3156723b7a2204a")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "7338f2e481d56f6f6677a2fbf5a2fd94829aba26744b80fb27c172ae222ff574":
+		previous := AnalysisManifests("0dca9983f6f1242a047fb37a06baa6afd70e018983dca2c976b66ee39e139dc9")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "3b97cb0d7f4829ed1c828ba97051f5f9a6876f01a0c97d93e86e8c413b655cb5":
+		previous := AnalysisManifests("ba47bc5fe90bfcb067998fe9d52ca28d0a70b492c236130764b80de767bc72dc")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "d10a5b7e1eec210de19f7c34a87dd683e4d1f640dbcda2915cfa801236b56eab":
+		previous := AnalysisManifests("0271875d128bbd10879abd1db1b6c63b7c430a43d1e25ab10775003dcb631bb6")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "6f89aaa2d1bea9ebae1b3e00b0801cbfb513c4185de5cf1a8a19f179daba7606":
+		previous := AnalysisManifests("7338f2e481d56f6f6677a2fbf5a2fd94829aba26744b80fb27c172ae222ff574")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "567c815f53e8520aad6f42a5afb5aea6055c8c4d1efa120aa437bf661a7f4b8d":
+		return []string{current, "0ea36a7adaeecf965740e84a3af2f0f7af4de57477fd6cea05e6e2c2c79fe3eb"}
+	case "94c9f9981925369b1b3122a2713f0fad242295ae4eef33cae7cff5d4ca0e783b":
+		return []string{current, "0ea36a7adaeecf965740e84a3af2f0f7af4de57477fd6cea05e6e2c2c79fe3eb", "567c815f53e8520aad6f42a5afb5aea6055c8c4d1efa120aa437bf661a7f4b8d"}
+	case "1b0261755c34ec6eeba2987a8bf5fcc8b785347edc231a8e47eeac4efa7543e2":
+		return []string{current, "2066080418c09eea8355732c74151d55af04316d6a368de2808b252366b4225f"}
+	case "21736f662ef3fe7a4ac53b0673b8ae48060106724a17757d4e8419fb8ef30578":
+		return []string{current, "2066080418c09eea8355732c74151d55af04316d6a368de2808b252366b4225f", "1b0261755c34ec6eeba2987a8bf5fcc8b785347edc231a8e47eeac4efa7543e2"}
+	case "962f870d7e0abe957a4fca04ea8a0b323d2fb036539ab3827991feb5c2f13116":
+		return []string{current, "81a1278f2d2a8640ee66f92a5d3524cdfad918804440c016abe6296a3e7ca65c"}
+	case "7f5888ebd2a425d8907a8bcdcd69b84b84a8e333bad948477aaf8b2c70b7db75":
+		return []string{current, "81a1278f2d2a8640ee66f92a5d3524cdfad918804440c016abe6296a3e7ca65c", "962f870d7e0abe957a4fca04ea8a0b323d2fb036539ab3827991feb5c2f13116"}
+	case "6ff448d098fc8abd8955248ae3ddcccc157fc8c9622c20fdf166c79910a5b3c9":
+		previous := AnalysisManifests("cb35a7f2d9ea10fe0787edb65147e8d7483847f7c2ed3b786df36991741bed5a")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "cb35a7f2d9ea10fe0787edb65147e8d7483847f7c2ed3b786df36991741bed5a":
+		previous := AnalysisManifests("3b97cb0d7f4829ed1c828ba97051f5f9a6876f01a0c97d93e86e8c413b655cb5")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "106540a6becaf8bcb37bea43cf15b55815b12abf39e59851a2b1f36c5b943e3f":
+		previous := AnalysisManifests("3a98aaa619e826c756ba1ed94ae5655e3c05ae59f966571a40d6cc8a0f60db6b")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "3a98aaa619e826c756ba1ed94ae5655e3c05ae59f966571a40d6cc8a0f60db6b":
+		previous := AnalysisManifests("d10a5b7e1eec210de19f7c34a87dd683e4d1f640dbcda2915cfa801236b56eab")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "14c39b325a553a754a04ed8dcfd510ab7d8aae338e92d2cb9be6898339bd9d32":
+		previous := AnalysisManifests("ff487b39f0c172e7b72b4ac9fc4379dbd3fdd014f95751d061cde5f83eceaee7")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "ff487b39f0c172e7b72b4ac9fc4379dbd3fdd014f95751d061cde5f83eceaee7":
+		previous := AnalysisManifests("6f89aaa2d1bea9ebae1b3e00b0801cbfb513c4185de5cf1a8a19f179daba7606")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "6334f13304b3acaff9c25f824f7aced0111adaa55629a5c4e35b148e4b7ed2bb":
+		previous := AnalysisManifests("95095941f9d4f9b134e065b1498ecfed990fa65eef46a1eadebb92a8111b461d")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "59ced1af7b76da44e6c821ee4137c5cb4a8d8f68943e0c9efa02fdfaa913dda1":
+		previous := AnalysisManifests("3b97cb0d7f4829ed1c828ba97051f5f9a6876f01a0c97d93e86e8c413b655cb5")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "95095941f9d4f9b134e065b1498ecfed990fa65eef46a1eadebb92a8111b461d":
+		previous := AnalysisManifests("59ced1af7b76da44e6c821ee4137c5cb4a8d8f68943e0c9efa02fdfaa913dda1")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "3abcc71313bbede3e0ae5cf1a3e0ad0e2e85e91a0e5c998386c6316885c26bab":
+		previous := AnalysisManifests("2caee80b8db875cda65112d63f00f36e4608cd240b635636af365d104415eb78")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "2142e53bfc8c0367e12042a7463e91d7e7e1f4c19f22e2939a8b8b42a0e615a7":
+		previous := AnalysisManifests("d10a5b7e1eec210de19f7c34a87dd683e4d1f640dbcda2915cfa801236b56eab")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "2caee80b8db875cda65112d63f00f36e4608cd240b635636af365d104415eb78":
+		previous := AnalysisManifests("2142e53bfc8c0367e12042a7463e91d7e7e1f4c19f22e2939a8b8b42a0e615a7")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "829c0f7cc632548bb9c537162c3fa82f48197d3588e8fb46f4138bea298fd5da":
+		previous := AnalysisManifests("d7c0da2bd4e5884da4119ec900eda6ba6a26313d0e3c0824eeb3acfca00ea18d")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "3cf7798481df10fdb28d32950e398b69fe58735638f98132e1b188be2e05b10d":
+		previous := AnalysisManifests("6f89aaa2d1bea9ebae1b3e00b0801cbfb513c4185de5cf1a8a19f179daba7606")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "d7c0da2bd4e5884da4119ec900eda6ba6a26313d0e3c0824eeb3acfca00ea18d":
+		previous := AnalysisManifests("3cf7798481df10fdb28d32950e398b69fe58735638f98132e1b188be2e05b10d")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "a414de59b8c763f3d9a0f3222e1a4126da4f95adf826d545115612cd40e9b3fc":
+		previous := AnalysisManifests("2021602d769c2e0f915185aadaae0b1bde349bae6f746bc2786786d9061330a6")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "e491c8c0b72f44fbdfd601f962f99aa1f00631926c4ad268d77893c3ae14874e":
+		previous := AnalysisManifests("b70591cd220f6b090a1ea7b25b8cbfdf09b61e530da09cee3015e82eb41bdd7c")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "0793eae363856c59d72e466f843fd659e449aff52f398a4a175aacc503e168bb":
+		previous := AnalysisManifests("ded94688508d700ef8abe06e2328949737fc520a0138e9ed3dfe994a3c4ea682")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "a179395faf2c3936177338860d6e18cc9a76c19e8294d6176eeb593a5636dcad":
+		previous := AnalysisManifests("a414de59b8c763f3d9a0f3222e1a4126da4f95adf826d545115612cd40e9b3fc")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "579603bbc6cfb399097e25912d1c6149068d735e7367bea6e5311e60bcd9d686":
+		previous := AnalysisManifests("e491c8c0b72f44fbdfd601f962f99aa1f00631926c4ad268d77893c3ae14874e")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "62fdaaca9016f0924cd9510aafc799a299565d19af80f4a24b56492d3b9a92c1":
+		previous := AnalysisManifests("0793eae363856c59d72e466f843fd659e449aff52f398a4a175aacc503e168bb")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "3465267852c48b1727de335802c9891dc62ebd7b04e0d8bb9d4f86eb0a9d1793":
+		previous := AnalysisManifests("a179395faf2c3936177338860d6e18cc9a76c19e8294d6176eeb593a5636dcad")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "a0a911462bc7d131973142fecbd336ff9d7d89802a6360ee07de39b4e28231a8":
+		previous := AnalysisManifests("579603bbc6cfb399097e25912d1c6149068d735e7367bea6e5311e60bcd9d686")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "528d36f8a719085efe3bc908e6588891a5b280d906b82dfa647d7eb7ef3c6521":
+		previous := AnalysisManifests("62fdaaca9016f0924cd9510aafc799a299565d19af80f4a24b56492d3b9a92c1")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "22c073a65ede1b96c88959cf2ccd6738de60e0daef4cb208ae0d8b9dcfcea62f":
+		previous := AnalysisManifests("3465267852c48b1727de335802c9891dc62ebd7b04e0d8bb9d4f86eb0a9d1793")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "996aa82efb0d6e27d6baecec021cd7b8b9e69d32be0ceef578464a1ff28129f4":
+		previous := AnalysisManifests("a0a911462bc7d131973142fecbd336ff9d7d89802a6360ee07de39b4e28231a8")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "cb6caff7abc9c373f23bfceceae414c6140cc168b9174805a63944010c63e572":
+		previous := AnalysisManifests("528d36f8a719085efe3bc908e6588891a5b280d906b82dfa647d7eb7ef3c6521")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "53fcd4ff68d92c3bfee1220794ec6197e899872d0c397607028b0890f1c469ec":
+		previous := AnalysisManifests("22c073a65ede1b96c88959cf2ccd6738de60e0daef4cb208ae0d8b9dcfcea62f")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "224fe8574d5f393880ffa129aae387164b669ab7f96a9b8c4d514e0c21ce45a2":
+		previous := AnalysisManifests("996aa82efb0d6e27d6baecec021cd7b8b9e69d32be0ceef578464a1ff28129f4")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "df60c652fcf94c6199c68b031b431f58c56c7bfcbb96aa0aaf9292ca0d479482":
+		previous := AnalysisManifests("cb6caff7abc9c373f23bfceceae414c6140cc168b9174805a63944010c63e572")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "55d2f3289f18089b55849361afb384594df6f7d9b20ee190eca506ef60a789ac":
+		previous := AnalysisManifests("53fcd4ff68d92c3bfee1220794ec6197e899872d0c397607028b0890f1c469ec")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "31ec62028834c78662aceab0c805f38fffc00772af18a2136f152ee3f1bd1051":
+		previous := AnalysisManifests("224fe8574d5f393880ffa129aae387164b669ab7f96a9b8c4d514e0c21ce45a2")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "257775be259b912cf1bc3e96a941ac40a5ab2c97b31120ebc0da9f48f99a7d67":
+		previous := AnalysisManifests("df60c652fcf94c6199c68b031b431f58c56c7bfcbb96aa0aaf9292ca0d479482")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "6a31d5e700561cde92c4e2e929962e3de120ee0363143807447a66627a41b1c6":
+		return []string{current, "05efbc4878e717bffaa9b6679f0aa513406c26d5a8a22b4b0e72e33ece03ff39"}
+	case "aa4f553a6034ed5e17cb992e822859359a12d063db94c3669f9869ea8b3de262":
+		return []string{current, "05efbc4878e717bffaa9b6679f0aa513406c26d5a8a22b4b0e72e33ece03ff39", "6a31d5e700561cde92c4e2e929962e3de120ee0363143807447a66627a41b1c6"}
+	case "ffa4e7221828c6982b76fc446d45ec1946bb820296d1c8a8f9b59cb41b0fd546":
+		return []string{current, "5eeded358fda220f8387a3c204a99bbbdced6cb2b58d6b315e7ca70f6d89f8fb"}
+	case "5274ae29473275d648634b2470852c002412474d27b79cabcb0017cab75e1f0f":
+		return []string{current, "5eeded358fda220f8387a3c204a99bbbdced6cb2b58d6b315e7ca70f6d89f8fb", "ffa4e7221828c6982b76fc446d45ec1946bb820296d1c8a8f9b59cb41b0fd546"}
+	case "dcdc7a48c3ea81bf75d9f328ca9d0d3768c734cda8436cd0454452ae05199a1c":
+		return []string{current, "246d445a5eaa46a2cdcb5a844dc746f92653998e5f78baa31d3ea3baa0827565"}
+	case "cde62ca9a1245b2a2991df7e8f5bcab0380f95d60f488fbd74460df8c1e9ebf0":
+		return []string{current, "246d445a5eaa46a2cdcb5a844dc746f92653998e5f78baa31d3ea3baa0827565", "dcdc7a48c3ea81bf75d9f328ca9d0d3768c734cda8436cd0454452ae05199a1c"}
+	case "c8d6b0427e5310fda7f9f6c806a27b0af66c8c0b9d15c12077cec76a92f76f1d":
+		previous := AnalysisManifests("85b78ddbd441845bdd6bb0f5d8d03f98e9b651b4d3be95028b76007fa56a7f5c")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "85b78ddbd441845bdd6bb0f5d8d03f98e9b651b4d3be95028b76007fa56a7f5c":
+		previous := AnalysisManifests("55d2f3289f18089b55849361afb384594df6f7d9b20ee190eca506ef60a789ac")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "41f6ccb741d05d7bb75bef1a1218288964db2203b57132269b2dae666e7a3485":
+		previous := AnalysisManifests("b5c0593f840f55d8d3526ac91aa74cd7163a7891d6844c6c5eed17f723ea912f")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "b5c0593f840f55d8d3526ac91aa74cd7163a7891d6844c6c5eed17f723ea912f":
+		previous := AnalysisManifests("31ec62028834c78662aceab0c805f38fffc00772af18a2136f152ee3f1bd1051")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "021961cbbf502552b3afcbeea327646de019fe549a21937797510c8213c602db":
+		previous := AnalysisManifests("c54cd63349d4f4bca8b23ef71cc65f368615c3b947d66e509b65e02fca2bc23b")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "c54cd63349d4f4bca8b23ef71cc65f368615c3b947d66e509b65e02fca2bc23b":
+		previous := AnalysisManifests("257775be259b912cf1bc3e96a941ac40a5ab2c97b31120ebc0da9f48f99a7d67")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "50f8cb0f24a90a58867cf3ed00b16a41c1d2aaa523fbbe88061477305299ba9b":
+		previous := AnalysisManifests("a341090adfa0dc4ecdd200958f8899cab89f827fbf723e172b9b2b715de2b493")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "0bc735a18acfcca21a43885422cff0e84be207e7759ae9329be712ec311a3c89":
+		previous := AnalysisManifests("55d2f3289f18089b55849361afb384594df6f7d9b20ee190eca506ef60a789ac")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "a341090adfa0dc4ecdd200958f8899cab89f827fbf723e172b9b2b715de2b493":
+		previous := AnalysisManifests("0bc735a18acfcca21a43885422cff0e84be207e7759ae9329be712ec311a3c89")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "c8366d90ad941f10896622f655c3cd2092f64b563bc4956d70a1b77707e618ec":
+		previous := AnalysisManifests("efc2febec355a2bb09c8b87f7be327c9c09a43f9dd0783cce5945a72169edc1c")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "2780872594fc25ca3d56b1d6a8920481d438c56fa0beff0f3b61ca11a3971889":
+		previous := AnalysisManifests("31ec62028834c78662aceab0c805f38fffc00772af18a2136f152ee3f1bd1051")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "efc2febec355a2bb09c8b87f7be327c9c09a43f9dd0783cce5945a72169edc1c":
+		previous := AnalysisManifests("2780872594fc25ca3d56b1d6a8920481d438c56fa0beff0f3b61ca11a3971889")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "f3699c99dbbd5ed3d0752080ca74c52bdaedf2dd9a0a0cfd703825f9cd86a879":
+		previous := AnalysisManifests("2b0b893612b8a5e46994b173f67d146e082b3b52bfc2d95bb65197c1d71c0a2c")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "b06c11bd3548ae1b093a0d213457398c5a0a103e357d73d18fea2208a4757071":
+		previous := AnalysisManifests("257775be259b912cf1bc3e96a941ac40a5ab2c97b31120ebc0da9f48f99a7d67")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "2b0b893612b8a5e46994b173f67d146e082b3b52bfc2d95bb65197c1d71c0a2c":
+		previous := AnalysisManifests("b06c11bd3548ae1b093a0d213457398c5a0a103e357d73d18fea2208a4757071")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "fdcf46c40fe4e7270bdc04262da4eb1f72c5b34cb92533fe53ea7e33556a6f72":
+		previous := AnalysisManifests("55d2f3289f18089b55849361afb384594df6f7d9b20ee190eca506ef60a789ac")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "f919cfc2735b7f9d6a4dea87af52755e39a5c323f65e3ea4aeaec5331bf4a7db":
+		previous := AnalysisManifests("31ec62028834c78662aceab0c805f38fffc00772af18a2136f152ee3f1bd1051")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "5ca3001cb612be80a9b8ad62e550a6daa0c43510440a687f363c2ab2a6e8ce39":
+		previous := AnalysisManifests("257775be259b912cf1bc3e96a941ac40a5ab2c97b31120ebc0da9f48f99a7d67")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "21accb85e4fe1149ba93dbab57e5d380fb8995e1c888557d9bb2d14944c8f475":
+		previous := AnalysisManifests("fdcf46c40fe4e7270bdc04262da4eb1f72c5b34cb92533fe53ea7e33556a6f72")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "ebba22879171cfe2694c5db013173d59a29681d4b3a21a07a5f43ff76c8308ca":
+		previous := AnalysisManifests("f919cfc2735b7f9d6a4dea87af52755e39a5c323f65e3ea4aeaec5331bf4a7db")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "b338718abc0cfe0db47488d6427734f95df62254688b4ec674e9eda2354471ec":
+		previous := AnalysisManifests("5ca3001cb612be80a9b8ad62e550a6daa0c43510440a687f363c2ab2a6e8ce39")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "5d55d7fe081c7b1600e09964389a9801ccd32f2a4c2484df28510ca4123f07d5":
+		previous := AnalysisManifests("21accb85e4fe1149ba93dbab57e5d380fb8995e1c888557d9bb2d14944c8f475")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "68dd56045991dfa34879de6d39990a60642fab1efecfc12eb626eb13c7d36d7a":
+		previous := AnalysisManifests("ebba22879171cfe2694c5db013173d59a29681d4b3a21a07a5f43ff76c8308ca")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "e7d1f3e359bc09829ec46bd0c2d7570e705055bf207648f888abed1981c552d1":
+		previous := AnalysisManifests("b338718abc0cfe0db47488d6427734f95df62254688b4ec674e9eda2354471ec")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "a0c51d7dd86d97c34bb9d3420861c2b4a1629c9939156680a1a24eb1e130e945":
+		previous := AnalysisManifests("5d55d7fe081c7b1600e09964389a9801ccd32f2a4c2484df28510ca4123f07d5")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "13d764687931c9abfad9c513d32dec674c1ea5e9cb3bfaf68f1edf628bee4d91":
+		previous := AnalysisManifests("68dd56045991dfa34879de6d39990a60642fab1efecfc12eb626eb13c7d36d7a")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "c9002040fe6dae8e58a0130df9c80bcb6310c2ab39842c89d7eb890c0fcf0b8b":
+		previous := AnalysisManifests("e7d1f3e359bc09829ec46bd0c2d7570e705055bf207648f888abed1981c552d1")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "810d47bba81420d6dbe0661d19399912dec166db2313ed06a4e597a4a4abc098":
+		return []string{current, "bb0c4f9b308becb54095b902f26d420ec2e2f86212402457028d47824a80e9ff"}
+	case "6170dc36d4c4f84371b415eae77d23b25b8827cb35cb675d516a92e271ea2a77":
+		return []string{current, "bb0c4f9b308becb54095b902f26d420ec2e2f86212402457028d47824a80e9ff", "810d47bba81420d6dbe0661d19399912dec166db2313ed06a4e597a4a4abc098"}
+	case "d64f518463fe3a1f749343dc0fca6a6612d0896ebf3fb734d97d19ee73a058eb":
+		return []string{current, "7273041a14de8527e6609d59196e9fc1f6518ced987ca1b56dcf5adcab3e25e3"}
+	case "505843b8c7af0ff94d97cab41bd5db898e0e2057361f18233118bc5f01b58a2a":
+		return []string{current, "7273041a14de8527e6609d59196e9fc1f6518ced987ca1b56dcf5adcab3e25e3", "d64f518463fe3a1f749343dc0fca6a6612d0896ebf3fb734d97d19ee73a058eb"}
+	case "42ce36991c3ea4a1650f1903de7ddf762632b656cac5a327887d5b57f76c7392":
+		return []string{current, "ac37adaf4a638fc24e9046864a34c2437fb5f54e9cbad48fab8f8531adde9760"}
+	case "e3515b93347210e6fa854bdb91ac0888fddb83f467f7d0f9bfda976fde53640b":
+		return []string{current, "ac37adaf4a638fc24e9046864a34c2437fb5f54e9cbad48fab8f8531adde9760", "42ce36991c3ea4a1650f1903de7ddf762632b656cac5a327887d5b57f76c7392"}
+	case "93b9ed7820abdc1e4022f0386362e8121aa932a9e91f138f767f83d22691989b":
+		previous := AnalysisManifests("2d71abd2a8a21d9d741863c0a165aaf962af84302655d4584144a3e76963ba1c")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "2d71abd2a8a21d9d741863c0a165aaf962af84302655d4584144a3e76963ba1c":
+		previous := AnalysisManifests("a0c51d7dd86d97c34bb9d3420861c2b4a1629c9939156680a1a24eb1e130e945")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "bb78f9cb34465511bfa44a0477fa3ecc5af020d5182308bc36fdf193c637e01c":
+		previous := AnalysisManifests("f18acf3b833b9ef67d3f283e92c24600357cc7630d8b206823f482df7df6b489")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "f18acf3b833b9ef67d3f283e92c24600357cc7630d8b206823f482df7df6b489":
+		previous := AnalysisManifests("13d764687931c9abfad9c513d32dec674c1ea5e9cb3bfaf68f1edf628bee4d91")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "80158b38d5bc63e353844b0168ebcbc779d5cac19006a5e768cec95fdcca734c":
+		previous := AnalysisManifests("21c5306faf9ac5b74285810bf14b0b1c47d23bc22ed0cf3876e6766bd23b8cdd")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "21c5306faf9ac5b74285810bf14b0b1c47d23bc22ed0cf3876e6766bd23b8cdd":
+		previous := AnalysisManifests("c9002040fe6dae8e58a0130df9c80bcb6310c2ab39842c89d7eb890c0fcf0b8b")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "44709e1d349ed8deab17694ae13201ad7698b3e764a9dadaec181ac2a76e3db1":
+		previous := AnalysisManifests("ce57e5777d8ccea3bbeffffa606753db3d52209ac613df9584502b1f2f493120")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "26b720a152459be469cff6a7c2338b232562c947928a5fd94fe72805e428cbc0":
+		previous := AnalysisManifests("a0c51d7dd86d97c34bb9d3420861c2b4a1629c9939156680a1a24eb1e130e945")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "ce57e5777d8ccea3bbeffffa606753db3d52209ac613df9584502b1f2f493120":
+		previous := AnalysisManifests("26b720a152459be469cff6a7c2338b232562c947928a5fd94fe72805e428cbc0")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "f0d2b34ed5e8ddc3ca7ac2953ffd45c1e78bedd38f55ec8e643657ebf5afb350":
+		previous := AnalysisManifests("87a4e9f9c27f7daa34157c676cce1aa51fa562421b6bc6c34faf0ba86ab5d1e9")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "2bd79048d1840c48533978b5401a9e7a756ce0fed8f459f13d144493583fbeb4":
+		previous := AnalysisManifests("13d764687931c9abfad9c513d32dec674c1ea5e9cb3bfaf68f1edf628bee4d91")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "87a4e9f9c27f7daa34157c676cce1aa51fa562421b6bc6c34faf0ba86ab5d1e9":
+		previous := AnalysisManifests("2bd79048d1840c48533978b5401a9e7a756ce0fed8f459f13d144493583fbeb4")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "54d082a4e664be10c3d7a38312df599350546cd8e6a31bdbcb8b43eb0e6c43ed":
+		previous := AnalysisManifests("8e7cd78c23bf6a5a5c550dfccc6c63fd831304231e2eb9ea6c96617daa18543c")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "4a3af70947a46b694b838f8aedb8eefecf40f3529bdf011cf0fd8860c771f937":
+		previous := AnalysisManifests("c9002040fe6dae8e58a0130df9c80bcb6310c2ab39842c89d7eb890c0fcf0b8b")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "8e7cd78c23bf6a5a5c550dfccc6c63fd831304231e2eb9ea6c96617daa18543c":
+		previous := AnalysisManifests("4a3af70947a46b694b838f8aedb8eefecf40f3529bdf011cf0fd8860c771f937")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "1365e86e3af17fb1120f007cb76573eeb44ff62aaf6de971683afe9e4617fe2d":
+		previous := AnalysisManifests("57cbf44cc1c6bc51da0c67e2b7e18b7816f015ee8c2a43af7ab3c7453bade8c4")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "a62054c4d2d5cf0f2631782e7b8beb2596f37c2a1ddf4ddb718bfe9db54e252e":
+		previous := AnalysisManifests("80cb952bc1d5552ecfc8a5aa1821ca1ee8a5b3b143e039810718fe1f76dc3327")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "15d97624a4948c81c00f53f179bcb945469b1e6f7f99113ae7c979573d665fca":
+		previous := AnalysisManifests("8ad6bd233fb55f22f77b96d1797beb982592cb36a79ba95b37779c9bd93a1d21")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "ce6aabd1ff4841e4fac4d4e475fa51298ae4755de7460ddf7fad22671e80902a":
+		previous := AnalysisManifests("1365e86e3af17fb1120f007cb76573eeb44ff62aaf6de971683afe9e4617fe2d")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "7480aac31332c183715dd727b5032786ae2b44ee4b138580a839eb57e7a0fafa":
+		previous := AnalysisManifests("a62054c4d2d5cf0f2631782e7b8beb2596f37c2a1ddf4ddb718bfe9db54e252e")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "3dcd60483ed747eb95ec2bca1ee57d995669eac053559aa54aa4b16b93215bb9":
+		previous := AnalysisManifests("15d97624a4948c81c00f53f179bcb945469b1e6f7f99113ae7c979573d665fca")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "51620ffef1fabf698e456600d2e9f9ad23a77d8f92efa7c5069d2d386dcffc3f":
+		previous := AnalysisManifests("ce6aabd1ff4841e4fac4d4e475fa51298ae4755de7460ddf7fad22671e80902a")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "4cac121933cab41ac1e148eac24ff3ace0794bce834aa23e7b41a9c8c8f94e61":
+		previous := AnalysisManifests("7480aac31332c183715dd727b5032786ae2b44ee4b138580a839eb57e7a0fafa")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "dcfbe69d9ff7e6db4fc78f2210e14221fe2b411a17a42beda8ca2c220e553f76":
+		previous := AnalysisManifests("3dcd60483ed747eb95ec2bca1ee57d995669eac053559aa54aa4b16b93215bb9")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "c756e198248c659dbce3a2043c21587e5366c79ff9960a90e9fcc6d57ae42d3a":
+		previous := AnalysisManifests("51620ffef1fabf698e456600d2e9f9ad23a77d8f92efa7c5069d2d386dcffc3f")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "640dc9ab716faed321a76cac7516f886fc6a04de730d6e779c10980e395c6383":
+		previous := AnalysisManifests("4cac121933cab41ac1e148eac24ff3ace0794bce834aa23e7b41a9c8c8f94e61")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "107dcf6cac670dc6f94e33444f9fc8a7019187ee325b25b67fac0d5e58459a6b":
+		previous := AnalysisManifests("dcfbe69d9ff7e6db4fc78f2210e14221fe2b411a17a42beda8ca2c220e553f76")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "64c236d212986b66fa9ca90bb8b0cf59f12aafcbca87ded11e3b3305fb47e3da":
+		previous := AnalysisManifests("c756e198248c659dbce3a2043c21587e5366c79ff9960a90e9fcc6d57ae42d3a")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "8be44c53f9847ddeb315b7a0b5d2a78cdc168a78e5ffe8eb70a3cc09e1eb5eba":
+		previous := AnalysisManifests("640dc9ab716faed321a76cac7516f886fc6a04de730d6e779c10980e395c6383")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "75473430c0dfb5260db2678532f6c715023f3bf551822b654608cf7c3e08e7f9":
+		previous := AnalysisManifests("107dcf6cac670dc6f94e33444f9fc8a7019187ee325b25b67fac0d5e58459a6b")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "0ed7dce1c3230000e75e1ebde2ab1c5573e05ea8d5826cebe3b7aa471f6d1865":
+		previous := AnalysisManifests("64c236d212986b66fa9ca90bb8b0cf59f12aafcbca87ded11e3b3305fb47e3da")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "6434e6e28af6e3e475889ba63e4536f95b446626d899baa911fd0778b804db8d":
+		previous := AnalysisManifests("8be44c53f9847ddeb315b7a0b5d2a78cdc168a78e5ffe8eb70a3cc09e1eb5eba")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "049e849087614747b3bb93a7e90b0a43efa56e4dc9fbbb625f82dbb057acf6e1":
+		previous := AnalysisManifests("75473430c0dfb5260db2678532f6c715023f3bf551822b654608cf7c3e08e7f9")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "d370e7d1f7fe52df00f691a2418f3d95f6a3e28a2afc634d4a408832a15468f1":
+		return []string{current, "a68c833addf480dc9b461c02c8fb2ebf5e0d65a2dba3597b6f75d97e13cd7973"}
+	case "eb7d930e6f8d54674a5b85991054c7be23e173cc6dd5594e1cc6fbe5c15dff15":
+		return []string{current, "a68c833addf480dc9b461c02c8fb2ebf5e0d65a2dba3597b6f75d97e13cd7973", "d370e7d1f7fe52df00f691a2418f3d95f6a3e28a2afc634d4a408832a15468f1"}
+	case "0ee28c0165bae0d73d09cf6da346aa27697ff10176eb990a83351d03837fda16":
+		return []string{current, "cfb41b903cfd67106c5f36fb872256a118c72b79678f7b9890d2f0e62a5cd8e6"}
+	case "e2f5faf89c1840591f2429878ffea4a8fa106fc2b387b521af7bb2e70bb45ba9":
+		return []string{current, "cfb41b903cfd67106c5f36fb872256a118c72b79678f7b9890d2f0e62a5cd8e6", "0ee28c0165bae0d73d09cf6da346aa27697ff10176eb990a83351d03837fda16"}
+	case "116ac0f2b55367c1da1f58d5d3b2c728c6e485c01a87105fd6d8550993d27335":
+		return []string{current, "0d09337f25c3ea170b7e9784f47cd987975e0cb8c29f7c3c1b93a566607f74b4"}
+	case "bc09e57b1757245d914b750d550e1f2faebfc01c9a9028f6c41137cf5d1d742f":
+		return []string{current, "0d09337f25c3ea170b7e9784f47cd987975e0cb8c29f7c3c1b93a566607f74b4", "116ac0f2b55367c1da1f58d5d3b2c728c6e485c01a87105fd6d8550993d27335"}
+	case "e74caed2aaae36497c1ac6679167b9b508b977f4cf9ae5e1cf458dccdfe00f02":
+		previous := AnalysisManifests("a7266e84f5d8a8388ebdc4167084e1b398672649eec31c8bf2e95a52e1ddda97")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "a7266e84f5d8a8388ebdc4167084e1b398672649eec31c8bf2e95a52e1ddda97":
+		previous := AnalysisManifests("0ed7dce1c3230000e75e1ebde2ab1c5573e05ea8d5826cebe3b7aa471f6d1865")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "2a6d1d88e6999bfdcb3429ffe2bce0b9afcb86d9bc01f7acbc3d2122b2a1935e":
+		previous := AnalysisManifests("968177d1c44c139f7e05e90e5d215f6ed89019bff581a648b3bff0033fbadca2")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "968177d1c44c139f7e05e90e5d215f6ed89019bff581a648b3bff0033fbadca2":
+		previous := AnalysisManifests("6434e6e28af6e3e475889ba63e4536f95b446626d899baa911fd0778b804db8d")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "35449d59bf3ed84b1ef08630644056217b6502fb5186c713eb362ad76bee06c9":
+		previous := AnalysisManifests("7d78fdb84aa3e90df97a3b45daf635a90520807a7d629a1cf5ed0bbf109b565e")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "7d78fdb84aa3e90df97a3b45daf635a90520807a7d629a1cf5ed0bbf109b565e":
+		previous := AnalysisManifests("049e849087614747b3bb93a7e90b0a43efa56e4dc9fbbb625f82dbb057acf6e1")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "1f5079aeac8572d206b68886cb3f58220ad3d24f798275459d95022c9fbff0e1":
+		previous := AnalysisManifests("05797295b78e3c781da594a8c23f0871c1a495fed86189c13dd35758df35b4a5")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "e2e6b8d1bc1617037bd9c7c9c61d163ec5ba57a7903ca6541865ed6208641803":
+		previous := AnalysisManifests("0ed7dce1c3230000e75e1ebde2ab1c5573e05ea8d5826cebe3b7aa471f6d1865")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "05797295b78e3c781da594a8c23f0871c1a495fed86189c13dd35758df35b4a5":
+		previous := AnalysisManifests("e2e6b8d1bc1617037bd9c7c9c61d163ec5ba57a7903ca6541865ed6208641803")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "62395d92334fefabc5d8930567315c82f634d8ccafdf4edc9ae5d723bda222e4":
+		previous := AnalysisManifests("462380bf63dfd98c2d0667d55bb0b0de1e9db27eb6b489b6ab35f342f8220cd2")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "99f535852c2ea2ccca6f9a12a6e961fdcdf225d90f679d038be976da95bf798f":
+		previous := AnalysisManifests("6434e6e28af6e3e475889ba63e4536f95b446626d899baa911fd0778b804db8d")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "462380bf63dfd98c2d0667d55bb0b0de1e9db27eb6b489b6ab35f342f8220cd2":
+		previous := AnalysisManifests("99f535852c2ea2ccca6f9a12a6e961fdcdf225d90f679d038be976da95bf798f")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "d5d1af41217d37ffefe001e16c1d6cfa6d5a7b64dd7161bb8f4d268d28f91511":
+		previous := AnalysisManifests("0f69e10985fc914d05f019b776d37a53f88ce8094732c445f3177a3ce934c782")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "cd5af1296e6fa1d93dde77720a3358eebdd15d80b843b1195836837bc349cb6c":
+		previous := AnalysisManifests("049e849087614747b3bb93a7e90b0a43efa56e4dc9fbbb625f82dbb057acf6e1")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "0f69e10985fc914d05f019b776d37a53f88ce8094732c445f3177a3ce934c782":
+		previous := AnalysisManifests("cd5af1296e6fa1d93dde77720a3358eebdd15d80b843b1195836837bc349cb6c")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "e2ce87791281d363f64d5639d9da7208aa6ead0556b4d5dff0c1b1e672ce59a0":
+		previous := AnalysisManifests("0ed7dce1c3230000e75e1ebde2ab1c5573e05ea8d5826cebe3b7aa471f6d1865")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "80107ac00fc014251aaccab614c5140e0bac0a16afe3c480e6ef98e8d38aae65":
+		previous := AnalysisManifests("6434e6e28af6e3e475889ba63e4536f95b446626d899baa911fd0778b804db8d")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "9975ed6547be652f20849da4e1ee14e724352a35751818778a79874a24f5d70c":
+		previous := AnalysisManifests("049e849087614747b3bb93a7e90b0a43efa56e4dc9fbbb625f82dbb057acf6e1")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "282c51f84ee937575b65c951cb71b93c8cb593defdd334c3a7c6d564f1474a97":
+		previous := AnalysisManifests("e2ce87791281d363f64d5639d9da7208aa6ead0556b4d5dff0c1b1e672ce59a0")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "4db1a2b601e7b1d05d4b019bbd5a53b97678833cc63035a4c388b0e5752fe0de":
+		previous := AnalysisManifests("80107ac00fc014251aaccab614c5140e0bac0a16afe3c480e6ef98e8d38aae65")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "38b01402583b4181c61b95c8be73dc74f9237aa02534564bd82a9d1a2a5a3d36":
+		previous := AnalysisManifests("9975ed6547be652f20849da4e1ee14e724352a35751818778a79874a24f5d70c")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "62d2072b6e1d23c72f1866e915e12a4d2adca6a0025f326a340f060b096dbb85":
+		previous := AnalysisManifests("282c51f84ee937575b65c951cb71b93c8cb593defdd334c3a7c6d564f1474a97")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "2beef05cfb8a2c338c21ab5bc5600da46b1b05e3a6a5944671153b67709652c0":
+		previous := AnalysisManifests("4db1a2b601e7b1d05d4b019bbd5a53b97678833cc63035a4c388b0e5752fe0de")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "addb57dde8c70ac238c46543a1f7a74e1c166b17b9029b377e2e7a9ff37d06df":
+		previous := AnalysisManifests("38b01402583b4181c61b95c8be73dc74f9237aa02534564bd82a9d1a2a5a3d36")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "ff710b305c6ddf87fb5701067c9cd2a7eb21361aee3e1311ddc6e7955aaf0416":
+		previous := AnalysisManifests("62d2072b6e1d23c72f1866e915e12a4d2adca6a0025f326a340f060b096dbb85")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "38c24cb70cb84760344fdf83a1e9bf789a56ffe5cb455c7d54b4aace86be662c":
+		previous := AnalysisManifests("2beef05cfb8a2c338c21ab5bc5600da46b1b05e3a6a5944671153b67709652c0")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "fcf87a1a6f5cea6c4d328a707f3adfe811181b3fbd76c726e9a1af2f023dd00a":
+		previous := AnalysisManifests("addb57dde8c70ac238c46543a1f7a74e1c166b17b9029b377e2e7a9ff37d06df")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "58e334950681c9edb4065afd1a7865c1220c746353d2994cdbc78e6f4e73080f":
+		return []string{current, "f244fe21103137e483d8a5bab9364a9cf4a2abfbfbfc5d4dda399b36a0bd9a9b"}
+	case "fc7551f0f876c3279f20b58fdffea9ac0b589a5c414bcfdbd191651eef42dc14":
+		return []string{current, "f244fe21103137e483d8a5bab9364a9cf4a2abfbfbfc5d4dda399b36a0bd9a9b", "58e334950681c9edb4065afd1a7865c1220c746353d2994cdbc78e6f4e73080f"}
+	case "0935bf05f27489e78d4c9cce353a30c8ae45ef4a33624fd5f011d5296f70fe13":
+		return []string{current, "0a700aafdd880c43870260b0a6d4e84de503d08e1c85f3d34c5075580a730f2e"}
+	case "731d579ddf5b6bf70876ca5eea0397b0a864b663da21b5781de62bb033e917ca":
+		return []string{current, "0a700aafdd880c43870260b0a6d4e84de503d08e1c85f3d34c5075580a730f2e", "0935bf05f27489e78d4c9cce353a30c8ae45ef4a33624fd5f011d5296f70fe13"}
+	case "a76648661328fbfbb5e3d0f7ed1185c45f8a907abc96f3a801c81ca39051e8ef":
+		return []string{current, "8a4ceb45cc3f0c1973759c924108b62b06d43bebb7887d0129d2e28d36fdfeab"}
+	case "7e72d5a16ecc242da3bb59ec303db8c88dd1b677dbf33494ea61cfc96d63fbcd":
+		return []string{current, "8a4ceb45cc3f0c1973759c924108b62b06d43bebb7887d0129d2e28d36fdfeab", "a76648661328fbfbb5e3d0f7ed1185c45f8a907abc96f3a801c81ca39051e8ef"}
+	case "cd3609161c7abae5b72d66bd2469a5df700042654b79424645bcb8d13ceacdac":
+		previous := AnalysisManifests("6d96b3498cbc1d4c62087bf38fc0c596e6b8086388f7aded3b7d1f5d1fbbf688")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "6d96b3498cbc1d4c62087bf38fc0c596e6b8086388f7aded3b7d1f5d1fbbf688":
+		previous := AnalysisManifests("ff710b305c6ddf87fb5701067c9cd2a7eb21361aee3e1311ddc6e7955aaf0416")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "fb04910021a8b755939973ed4e424e8b4a1930eab4a8dcfe6496c6bdd41495ed":
+		previous := AnalysisManifests("c60dbf31a87f48d51d4cbd0eac6f8041fa2af63f18c8e0fe6049b8d87a115fd2")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "c60dbf31a87f48d51d4cbd0eac6f8041fa2af63f18c8e0fe6049b8d87a115fd2":
+		previous := AnalysisManifests("38c24cb70cb84760344fdf83a1e9bf789a56ffe5cb455c7d54b4aace86be662c")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "6d13c3d1cc6c49c3d16d2ee3a7f47cf36668d4dd852c30f0a246229710a67a70":
+		previous := AnalysisManifests("65089a3eb0c1de96d5a8b0a70ed05a6baa239e0b4c7af03617ca01070630d289")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "65089a3eb0c1de96d5a8b0a70ed05a6baa239e0b4c7af03617ca01070630d289":
+		previous := AnalysisManifests("fcf87a1a6f5cea6c4d328a707f3adfe811181b3fbd76c726e9a1af2f023dd00a")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "6448c6ef24a387b667f3ec6bbe19f8fbd75432f8cb32ac8a7cd0967c39e3e016":
+		previous := AnalysisManifests("2605c34659aa1c13c2bc6d29c5bddb09fd57dfedab8404aaee28f4bd7605ab06")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "fd1932893ea73dedfe351205201bf8fee202ae0ba83ff20813be091d84b6c45b":
+		previous := AnalysisManifests("ff710b305c6ddf87fb5701067c9cd2a7eb21361aee3e1311ddc6e7955aaf0416")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "2605c34659aa1c13c2bc6d29c5bddb09fd57dfedab8404aaee28f4bd7605ab06":
+		previous := AnalysisManifests("fd1932893ea73dedfe351205201bf8fee202ae0ba83ff20813be091d84b6c45b")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "06b4ead6aba43f38d7419b3b9568a69943545816bbde82476f7bede74ea903b3":
+		previous := AnalysisManifests("92c12e2d61666d537a7ae01a76fbc730e21aba4eda38fef39a4a3f5740a664a5")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "68251accec229f9ba40c42a2c4b72add7d40544ee2ff0eb472e6b91eabed29bf":
+		previous := AnalysisManifests("38c24cb70cb84760344fdf83a1e9bf789a56ffe5cb455c7d54b4aace86be662c")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "92c12e2d61666d537a7ae01a76fbc730e21aba4eda38fef39a4a3f5740a664a5":
+		previous := AnalysisManifests("68251accec229f9ba40c42a2c4b72add7d40544ee2ff0eb472e6b91eabed29bf")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "a542afb953e4b08cbd252b6369cb21f8f900ae8961b04a4d2a13e2fdcb78ed57":
+		previous := AnalysisManifests("2d44e056769878590b02f831ec6d8e29e8e03341b2ca83b1a2ebfeb8641e8632")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "980760bc98e95a42b7b472ef3450a81f941f744b8a9dc5da333ff690ccaea673":
+		previous := AnalysisManifests("fcf87a1a6f5cea6c4d328a707f3adfe811181b3fbd76c726e9a1af2f023dd00a")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
+	case "2d44e056769878590b02f831ec6d8e29e8e03341b2ca83b1a2ebfeb8641e8632":
+		previous := AnalysisManifests("980760bc98e95a42b7b472ef3450a81f941f744b8a9dc5da333ff690ccaea673")
+		return append([]string{current, previous[1], previous[0]}, previous[2:]...)
 	case "9af47f685a469558256946d4d758e8a07946d7cccc573c8ffdca9f003d8c52f7":
 		return []string{current, "7fb977dc7761545a0377bae5758a222f797a09a621116e64a262e88af9e55780", "7ff1f5435088eb4d85971c924add415d2c5256173af53416cff30025ecfda7fa", "5821ac5fcd183ed1bfcbca9a8cb2a5ed0d17eff4242609ed5c93a9af0e417766", "913328456f37100fe456d663fc9b255c69fe3b439c82926a284b26028f6521a7", "5b641b39e283f92b721ce9880128ee5eae7e4dc82110d2e77cff2c8c6d98ebcb", "b905737b778a57d63ab4fd590e299223be560e8e7176703fe1071bb7f4a8e717", "a921e8f8d33eefa0dc9a370f3282729fce2e8b98383c240fb9b108fca2aee895", "a63b9b76e4df9324c7a00e292406d0ceed76a2b92a56da683e51d9180d43cea6", "a5daebe093a64669ccd8213a5222f0e7488c2278b6b0614ac29e2db449b3a1e6", "03c63fd829636f176eef2b796a9812db9cdcd1e27157a930cecf29e92422e435", "e7e6f5813ddaa6093f7ca632c8747b5721cf666ceae70ee08870fba02a944cd8", "3be35916aed3ecbd914764ccc0650a17d718c49f810e2c4818ac6cf2428c981a", "7172623aaf380a14a7833b0ca57e814534afe6a427674f34955f2be606066b19", "08862439ab1b90c615bbaa8bad44e9bf4ebcdfbbdd650a8c6cc5abc60a75c984", "0c624454825ebc571690961be309c38d27d78e96ab64e7903ea99c359c4f8daa", "01d00a53be5614115924b4775e0d098938ebae2e8e713ef8dd5b4c772e520c24"}
 	case "2021602d769c2e0f915185aadaae0b1bde349bae6f746bc2786786d9061330a6":

@@ -224,6 +224,9 @@ func TestSchemaChangeDeltaContinuation(t *testing.T) {
 	}
 	mode.Store(8)
 	_, next = callSchemaChangeTool(t, client, "ouf.wait", next["arguments"].(railObject))
+	if next["action"] == "WAIT_FOR_HUMAN" {
+		_, next = callSchemaChangeTool(t, client, "ouf.wait", next["arguments"].(railObject))
+	}
 	if next["action"] != "POLL" || next["tool"] != "ouf.wait" {
 		t.Fatal("wait failed to continue with the delta poll", next)
 	}

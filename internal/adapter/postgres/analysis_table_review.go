@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -157,7 +159,11 @@ func (s *Store) BeginTableReviewEffect(ctx context.Context, job analysis.TableRe
 	return err
 }
 
-func (s *Store) FinishTableReviewEffect(ctx context.Context, job analysis.TableReviewJob, due, now time.Time, code string) error {
+func (s *Store) FinishTableReviewEffect(ctx context.Context, job analysis.TableReviewJob, d orchestration.Decision, now time.Time) error {
+	if !d.Valid() {
+		return analysis.ErrInvalid
+	}
+	due, code := d.Due(), d.BlockCode()
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -236,13 +242,19 @@ func (s *Store) TableConfirmationItems(ctx context.Context, scope analysis.Scope
 }
 
 func tableReviewItems(ctx context.Context, tx pgx.Tx, id string) ([]analysis.TableReviewItem, error) {
-	rows, err := tx.Query(ctx, `select ordinal,name,coalesce(metadata->>'accessLabel',''),disposition,effect from ouf_mcp.analysis_table_item where analysis_id=$1 order by ordinal`, id)
+	rows, err := tx.Query(ctx, `select ordinal,name,coalesce(metadata->>'accessLabel',''),coalesce(metadata->>'intent',''),disposition,effect,(metadata->>'invalidCount')::bigint,
+		`+tableSearchSQL+`||jsonb_build_object('stage',case when $2 then work->'stage' end,
+		  'sources',case when $2 then work->'sources' end,
+          'requestId',work->'requestId','unverifiableTerms',work->'unverifiableTerms',
+		  'options',case when $2 and work#>'{options,0,retainedTarget}' is not null then work->'options' end,
+		  'assessments',case when $2 and disposition->'alternatives' is not null then work->'assessments' end)
+		from ouf_mcp.analysis_table_item where analysis_id=$1 order by ordinal`, id, manifest.CSVMissingTermsEnabled())
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (analysis.TableReviewItem, error) {
 		var out analysis.TableReviewItem
-		err := row.Scan(&out.Ordinal, &out.Name, &out.AccessLabel, &out.Disposition, &out.Effect)
+		err := row.Scan(&out.Ordinal, &out.Name, &out.AccessLabel, &out.OriginalIntent, &out.Disposition, &out.Effect, &out.InvalidCount, &out.Search)
 		return out, err
 	})
 }

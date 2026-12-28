@@ -49,6 +49,44 @@ func (f *fakeGateway) Execute(context.Context, GatewayRequest, time.Duration) (G
 
 type fakeAudit struct{ events []AuditEvent }
 
+type waitClockAdmission struct {
+	fakeAdmission
+	outcome AttemptOutcome
+}
+
+func (a *waitClockAdmission) Reconcile(_ context.Context, _ uuid.UUID, _ Cost, outcome AttemptOutcome) error {
+	a.outcome = outcome
+	return nil
+}
+
+func (a *waitClockAdmission) ReadOwnerObservation(_ context.Context, _ Identity, selector string) (OwnerObservation, error) {
+	if selector == a.outcome.ObservationSelector {
+		return a.outcome.Observation(), nil
+	}
+	return OwnerObservation{}, nil
+}
+
+func TestWaitHandoffRetryAfterAcrossReplicas(t *testing.T) {
+	a := new(waitClockAdmission)
+	g := &fakeGateway{response: GatewayResponse{Status: 503, RetryAfter: "60", Problem: &Problem{Status: 503, Code: "UNAVAILABLE"}}}
+	s := Service{Auth: &fakeAuth{true}, Admission: a, Gateway: g, FingerprintKey: make([]byte, 32)}
+	in := invocation()
+	in.CapabilityID, in.OperationClass = "ouf.managed-source.file.upload", "COMMAND"
+	in.GatewayBindingRef = "capability://" + in.CapabilityID
+	in.Arguments = json.RawMessage(`{"handoffId":"11111111-1111-4111-8111-111111111111"}`)
+	in.InternalWaitRead = true
+	start := time.Now()
+	result, err := s.Call(t.Context(), in)
+	if err != nil || result.Observation.Due.Before(start.Add(time.Minute)) {
+		t.Fatal("missing owner delay", err, result.Observation)
+	}
+	replica := Service{Admission: a, FingerprintKey: s.FingerprintKey}
+	saved, err := replica.SavedObservation(t.Context(), in.Identity, in.CapabilityID, "READ", in.Arguments)
+	if err != nil || !saved.Due.Equal(result.Observation.Due) {
+		t.Fatal("replica missed Retry-After", err, saved, a.outcome.ObservationSelector)
+	}
+}
+
 func (f *fakeAudit) Audit(_ context.Context, e AuditEvent) error {
 	f.events = append(f.events, e)
 	return nil
@@ -56,6 +94,24 @@ func (f *fakeAudit) Audit(_ context.Context, e AuditEvent) error {
 
 func invocation() Invocation {
 	return Invocation{Identity: Identity{ServicePrincipalID: "mcp", PrincipalID: "agent", TenantID: "tenant"}, CapabilityID: "urban.object.related_search", Owner: "udp", OperationClass: "SEARCH", GatewayBindingRef: "capability://urban.object.related_search", ManifestChecksum: "checksum", Arguments: json.RawMessage(`{"targetTypeCodes":["B","A"],"limit":5}`), IdempotencyKey: "idem", CorrelationID: "corr", Window: time.Minute, Timeout: time.Second, RetryThreshold: 3, Maximum: Cost{ToolCalls: 1, ResultBytes: 32}}
+}
+func TestCSVContextAuthority(t *testing.T) {
+	a, g := new(fakeAdmission), new(fakeGateway)
+	s := Service{Auth: &fakeAuth{true}, Admission: a, Gateway: g, FingerprintKey: make([]byte, 32)}
+	for _, action := range []string{"assess", "adopt"} {
+		in := invocation()
+		in.Identity.ActorType = "HUMAN"
+		in.Identity.Delegation = "synthetic"
+		in.Owner = "semantic"
+		in.CapabilityID = "ouf.semantic.discovery." + action
+		in.GatewayBindingRef = "capability://" + in.CapabilityID
+		in.OperationClass = "COMMAND"
+		in.TableContext = json.RawMessage(`{"catalogHash":"test"}`)
+		in.AuthorizationCapabilityID = "ouf.semantic.search"
+		if _, err := s.Call(t.Context(), in); !errors.Is(err, ErrUnauthorized) || a.reserves != 0 || g.calls != 0 {
+			t.Errorf("%s reached admission with search scope", action)
+		}
+	}
 }
 func TestAuthorizationDenialPrecedesAdmissionAndGateway(t *testing.T) {
 	a := &fakeAdmission{}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"sort"
@@ -31,15 +32,27 @@ const MaxRetainedBytes = 64 << 20
 const MaxRetryAttempts = 128
 
 var ErrInvalid = errors.New("ANALYSIS_INPUT_INVALID")
-var ErrScope = errors.New("ANALYSIS_NOT_FOUND_OR_SCOPE_CHANGED")
+var ErrScope = orchestration.ErrAnalysisScope
 var ErrPolicyUnchanged = errors.New("POLICY_UNCHANGED")
 var ErrEpochChanged = errors.New("ANALYSIS_POLICY_EPOCH_CHANGED")
 var ErrNotFound = errors.New("ANALYSIS_NOT_FOUND")
 var ErrReplanState = errors.New("ANALYSIS_REPLAN_NOT_ALLOWED")
 var ErrKeyReuse = errors.New("IDEMPOTENCY_KEY_REUSE")
-var ErrConflict = errors.New("ANALYSIS_REVISION_CONFLICT")
-var ErrCapacity = errors.New("ANALYSIS_CAPACITY_HELD")
-var ErrUnavailable = errors.New("ANALYSIS_CAPABILITY_INACTIVE")
+var ErrConflict = orchestration.ErrRevisionConflict
+var ErrCapacity = orchestration.ErrAttemptBudget
+var ErrCSVShape = orchestration.ErrCSVShape
+var ErrServiceCredential = orchestration.ErrServiceCredential
+var ErrCSVVocabulary = errors.New("CSV_VOCABULARY_UNVERIFIED")
+var ErrCSVClassNotOffered = errors.New("CSV_ROW_CLASS_NOT_OFFERED")
+var ErrCSVLocalTerm = errors.New("CSV_LOCAL_TERM_UNAVAILABLE")
+var ErrCSVClassReason = errors.New("CSV_ROW_CLASS_REASON_INVALID")
+var ErrCSVClassRepeated = errors.New("CSV_ROW_CLASS_SEARCH_REPEATED")
+var ErrAttemptStopped = errors.New("ANALYSIS_ATTEMPT_STOPPED_WITHOUT_DIAGNOSIS")
+var ErrPreviewBinding = errors.New("ANALYSIS_PREVIEW_NOT_ACTIVE")
+var ErrSemanticBinding = errors.New("ANALYSIS_SEMANTIC_BINDING_INVALID")
+var ErrSemanticCost = errors.New("ANALYSIS_SEMANTIC_COST_ENVELOPE_INVALID")
+var ErrOnboardingBinding = errors.New("ANALYSIS_ONBOARDING_TOOL_NOT_ACTIVE")
+var ErrUnavailable = orchestration.ErrCapabilityInactive
 var ErrFenced = errors.New("ANALYSIS_STALE_EXECUTION")
 
 type Scope struct{ Service, Principal, Tenant string }
@@ -157,10 +170,15 @@ type View struct {
 
 func (v View) MarshalJSON() ([]byte, error) {
 	type plainView View
+	type scopedView struct {
+		plainView
+		RevisionScope string `json:"revisionScope"`
+	}
+	scoped := scopedView{plainView(v), "ANALYSIS"}
 	// The store omits task arguments and owner keys from views. Keep the
 	// legacy arguments:null field when serializing those projected tasks.
 	if !slices.ContainsFunc(v.Tasks, func(t Task) bool { return t.Predecessor != nil }) {
-		return json.Marshal(plainView(v))
+		return json.Marshal(scoped)
 	}
 	type pageTask struct {
 		Task
@@ -171,9 +189,9 @@ func (v View) MarshalJSON() ([]byte, error) {
 		tasks[n] = pageTask{Task: task, Predecessor: task.Predecessor}
 	}
 	return json.Marshal(struct {
-		plainView
+		scopedView
 		Tasks []pageTask `json:"tasks"`
-	}{plainView(v), tasks})
+	}{scoped, tasks})
 }
 
 type Plan struct {
@@ -423,22 +441,130 @@ func ValidateID(id string) error {
 	}
 	return nil
 }
+
+// heldOperation is supplied by the code, never by a request or an owner.
+type heldOperation struct {
+	operation string
+	error
+}
+
+func (e heldOperation) Unwrap() error { return e.error }
+
+const unnamedCode = "ANALYSIS_OPERATION_HELD"
+
+// unnamedFault is a program error that no rule names. It proves nothing about
+// an effect already sent, and it ends no work: the next attempt decides.
+type unnamedFault struct{ error }
+
+func (e unnamedFault) Unwrap() error   { return e.error }
+func (unnamedFault) SafeToRetry() bool { return false }
+
+// passing keeps every diagnosis that has a rule and every answer of an owner.
+// What is left is logged and waits like a missing service, within the budget
+// and the mandate.
+func passing(seen orchestration.Result, err error) error {
+	o := seen.Observation
+	if seen.Decision.Valid() || !o.At.IsZero() && (o.Status == 0 || o.Status >= 300) || o.At.IsZero() && o.Status != 0 {
+		return err
+	}
+	if err == nil || orchestration.DecisionFromError(err).Valid() || diagnosis(err) != "" {
+		return err
+	}
+	if found, _ := orchestration.StoreFault(err); found {
+		return err
+	}
+	for _, ruled := range []error{orchestration.ErrIdempotencyOutcomeUnknown, orchestration.ErrIdempotencyConflict, orchestration.ErrResultLimit, orchestration.ErrAttemptNotFound,
+		orchestration.ErrAttemptBudget, orchestration.ErrReceiptRequired, orchestration.ErrPolicyUnavailable, ErrObservationInterval, errTermsChanged, errCSVPredecessorPending, errCSVPublicationGone} {
+		if errors.Is(err, ruled) {
+			return err
+		}
+	}
+	var window *orchestration.WindowBudgetExhaustedError
+	var authority *orchestration.AuthorityUnavailable
+	if errors.As(err, &window) || errors.As(err, &authority) {
+		return err
+	}
+	operationHeld(err)
+	return unnamedFault{err}
+}
+
+func operationHeld(err error) string {
+	op := "analysis"
+	var at heldOperation
+	if errors.As(err, &at) {
+		op, err = at.operation, at.error
+	}
+	kind := fmt.Sprintf("%T", err)
+	for _, sentinel := range []error{context.Canceled, context.DeadlineExceeded, orchestration.ErrIdempotencyOutcomeUnknown, orchestration.ErrIdempotencyConflict, orchestration.ErrResultLimit, errTermsChanged} {
+		if errors.Is(err, sentinel) {
+			kind = sentinel.Error()
+			break
+		}
+	}
+	attrs := []any{"operation", op, "errorType", kind}
+	if d := orchestration.DecisionFromError(err); d.Valid() {
+		code := d.Code()
+		if !rowReasonCode.MatchString(code) {
+			code = string(d.Action())
+		}
+		attrs = append(attrs, "decisionOperation", d.Operation(), "decisionCode", code, "decisionAction", d.Action())
+	}
+	slog.Warn(unnamedCode, attrs...)
+	return unnamedCode
+}
+
 func SafeError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if code := diagnosis(err); code != "" {
+		return code
+	}
+	if found, _ := orchestration.StoreFault(err); found {
+		var state interface{ SQLState() string }
+		attrs := []any{"errorType", fmt.Sprintf("%T", err)}
+		if errors.As(err, &state) {
+			attrs = append(attrs, "sqlState", state.SQLState())
+		}
+		slog.Warn(orchestration.StoreUnavailable, attrs...)
+		return orchestration.StoreUnavailable
+	}
+	return operationHeld(err)
+}
+
+// diagnosis is empty for an error that no rule names.
+func diagnosis(err error) string {
+	var key *CSVKeyPropertyError
+	if errors.As(err, &key) {
+		return key.Error()
+	}
+	var rejected rowRejection
+	if errors.As(err, &rejected) && rowReasonCode.MatchString(rejected.code) {
+		return rejected.code
+	}
 	var unit UnitError
 	if errors.As(err, &unit) && OwnerUnitError(string(unit)) != nil {
 		return string(unit)
 	}
-	for _, e := range []error{ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
+	// D-155 (voce 111): an owner that asks to wait is a temporary
+	// unavailability, even when its error unwraps to a stable diagnosis.
+	if d := orchestration.DecisionFromError(err); d.Valid() && d.Action() == orchestration.Wait {
+		if code := d.Code(); rowReasonCode.MatchString(code) {
+			return code
+		}
+		return ""
+	}
+	for _, e := range []error{ErrLocalKeyInvalid, ErrLocalKeyUsage, ErrRecordPropertyRequired, ErrRowNumberMixed, ErrRowNumberUsage, ErrServiceCredential, ErrCSVShape, ErrCSVVocabulary, ErrCSVClassNotOffered, ErrCSVClassReason, ErrCSVClassRepeated, ErrCSVLocalTerm, ErrCSVKeyExcluded, ErrCSVPropertyRepeated, ErrCSVPropertyType, ErrCSVPropertyRule, ErrCSVPropertyAccess, ErrCSVNodeKey, ErrCSVRowKey, ErrCSVNodeEvidence, ErrInvalid, ErrScope, ErrEpochChanged, ErrNotFound, ErrReplanState, ErrReformulationTermTooLong, ErrReformulationExhausted, ErrKeyReuse, ErrPolicyUnchanged, ErrConflict, ErrCapacity, orchestration.ErrOwnerReadRejected, ErrAttemptStopped, ErrPreviewBinding, ErrSemanticBinding, ErrSemanticCost, ErrOnboardingBinding, ErrUnavailable, ErrFenced, orchestration.ErrUnauthorized} {
 		if errors.Is(err, e) {
 			return e.Error()
 		}
 	}
-	for _, known := range []error{ErrProfile, ErrCursor, ErrExpired} {
+	for _, known := range []error{ErrProfile, ErrCursor, ErrExpired, ErrTableAssessmentExpired, ErrTableAssessBindingStale, ErrTableAdoptionReceiptRequired, ErrTableMappingUnsupported, orchestration.ErrTransportPermanent, orchestration.ErrRecoveryRoute, ErrCSVDuplicate} {
 		if errors.Is(err, known) {
 			return known.Error()
 		}
 	}
-	return "ANALYSIS_OPERATION_HELD"
+	return ""
 }
 func (p Profile) String() string {
 	return fmt.Sprintf("%s:%s:%d:%s:%d", p.AssetID, p.ProfileID, p.Version, p.SchemaHash, p.ColumnCount)

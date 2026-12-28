@@ -1,0 +1,42 @@
+{
+  "no-accesso.json": {
+    "keyword": "enum",
+    "path": "$.plan.leaves[0].dataAccessLabel",
+    "reason": "Etichetta estranea al contratto Onboarding."
+  },
+  "no-attesa.json": {
+    "keyword": "contains",
+    "path": "$.result.rules",
+    "reason": "Attesa priva di obblighi differiti."
+  },
+  "no-catalogo.json": {
+    "code": "CATALOG_HASH",
+    "reason": "La release non corrisponde al catalogo verificato."
+  },
+  "no-ciclo.json": {
+    "code": "NODE_CYCLE",
+    "reason": "Il nodo è padre di sé stesso."
+  },
+  "no-conferma.json": {
+    "code": "STALE_APPROVAL",
+    "reason": "Ricevuta relativa alla scheda precedente."
+  },
+  "no-esclusione.json": {
+    "keyword": "not",
+    "path": "$.plan.leaves[1]",
+    "reason": "Una foglia esclusa conserva la destinazione."
+  },
+  "no-osservazione.json": {
+    "keyword": "not",
+    "path": "$.evidence[0]",
+    "reason": "In modalità schema manca il lotto da osservare."
+  },
+  "no-piano.json": {
+    "code": "STALE_BINDING",
+    "reason": "Accesso modificato dopo la verifica."
+  },
+  "no-schema.json": {
+    "code": "SCHEMA_HASH",
+    "reason": "Descrizione mutata senza aggiornare l’impronta."
+  }
+}

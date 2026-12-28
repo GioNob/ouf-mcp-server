@@ -11,9 +11,13 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/reprocessing"
 	"github.com/GioNob/ouf-mcp-server/internal/statusview"
 	"github.com/google/uuid"
@@ -86,6 +90,8 @@ type ResourceContext struct {
 	TenantID       string            `json:"-"`
 	OrganizationID string            `json:"-"`
 	Attributes     map[string]string `json:"-"`
+	// The request names no resource: the owner filters each one. Resource limits of a grant are left to it.
+	OwnerFiltered bool `json:"-"`
 }
 
 type AuthorizationRequest struct {
@@ -108,6 +114,7 @@ type AuthorizationPort interface {
 
 type Cost struct{ ToolCalls, DistinctObjects, ResultBytes int64 }
 type AdmissionRequest struct {
+	LookupOnly                                                                      bool
 	BatchDiscovery                                                                  bool
 	ColumnDecision                                                                  *ColumnDecision
 	SourceAPIReadKey                                                                string
@@ -127,6 +134,8 @@ type AdmissionRequest struct {
 	Maximum                                                                         Cost
 }
 type AdmissionDecision struct {
+	CSVRefusal          []byte
+	CodelistAbstention  []byte
 	SourceAPIRead       *SourceAPIReadBudget
 	Observation         OwnerObservation
 	AdoptionRefusalCode string
@@ -136,11 +145,17 @@ type AdmissionDecision struct {
 	LockVersion         int64
 	Replay              bool
 }
+
+const RetryNotExecuted = "RETRY_NOT_EXECUTED"
+
 type AttemptOutcome struct {
+	RetryRefused        bool
+	CSVRefusal          []byte
+	CodelistAbstention  []byte
 	SourceAPIRead       *SourceAPIReadBudget
-	Observation         OwnerObservation
+	legacyObservation   OwnerObservation
 	BatchRoute          string
-	Uncertain           bool
+	Decision            Decision
 	ObservationSelector string
 	ColumnDecision      *ColumnDecision
 	AdoptionRefusalCode string
@@ -149,6 +164,14 @@ type AttemptOutcome struct {
 	Success             bool
 	BackendRequestID    string
 }
+
+func (o AttemptOutcome) Observation() OwnerObservation {
+	if o.Decision.Valid() {
+		return o.Decision.Observation()
+	}
+	return o.legacyObservation
+}
+
 type AdmissionPort interface {
 	Reserve(context.Context, AdmissionRequest) (AdmissionDecision, error)
 	Dispatch(context.Context, uuid.UUID, string, time.Duration, int64) error
@@ -167,7 +190,13 @@ func IsValueMapProposal(capabilityID string, args json.RawMessage) bool {
 }
 
 type GatewayRequest struct {
-	MaxRequestBytes                                                                 int `json:"-"`
+	CSVReceiptRead                                                                  bool            `json:"-"`
+	CodelistV2                                                                      bool            `json:"-"`
+	CodelistExchange                                                                bool            `json:"-"`
+	CSVPublication                                                                  bool            `json:"-"`
+	TableContext                                                                    json.RawMessage `json:"TableContext,omitempty"`
+	RowOperation                                                                    RowOperation    `json:"-"`
+	MaxRequestBytes                                                                 int             `json:"-"`
 	GatewayBindingRef, CapabilityID, Owner, OperationClass                          string
 	Arguments                                                                       json.RawMessage
 	Identity                                                                        Identity
@@ -184,12 +213,26 @@ type UploadStream struct {
 	SHA256, FileID string
 }
 type Problem struct {
+	exchange                  bool `json:"-"`
 	Type, Title, Code, Detail string
 	Status                    int
 	RetryAfter                string
 	PolicyVersion             *int64 `json:"policyVersion,omitempty"`
+	// Closed diagnosis of an owner conflict. Never part of a tool result.
+	ConflictReason string `json:"-"`
 }
+
+// ConflictReason keeps only a stable code from an owner problem.
+func ConflictReason(status int, reason string) string {
+	if status == http.StatusConflict && observationCode.MatchString(reason) {
+		return reason
+	}
+	return ""
+}
+
 type GatewayResponse struct {
+	// Local transport evidence only. Never inferred from an owner problem code.
+	CredentialWait   bool
 	RetryAfter       string
 	Status           int
 	Body             []byte
@@ -220,12 +263,46 @@ func ValidHandoffIssue(identity Identity, operation, key string, raw json.RawMes
 		len(key) == 36 && uuid.Validate(key) == nil && json.Unmarshal(raw, &args) == nil && len(args) == 1 && args["commandKey"] == key
 }
 
+const csvReviewSlots = 128
+
+// CSVReviewSlot maps a cumulative transport position to the bounded
+// admission namespace of a persisted human recovery. Slot zero is the
+// first dispatch and uses the original namespace.
+func CSVReviewSlot(position, recoveries int) (number, session int, ok bool) {
+	session = position / csvReviewSlots
+	return position%csvReviewSlots + 1, session, position >= 0 && session <= recoveries
+}
+
 type Invocation struct {
+	CSVReceiptRead     bool
+	CodelistV2         bool
+	CodelistExchange   bool
+	LookupOnly         bool
+	CSVPublication     bool
+	CSVProposalAttempt int
+	CSVCreateReceipt   uuid.UUID
+	CSVCreateAttempt   int
+	CSVCreateBackoff   time.Duration
+	CSVLookBackoff     time.Duration
+	CSVLookSlots       int
+	CSVSemanticAttempt int
+	CSVReviewAttempt   int
+	CSVReviewRecovery  string
+	CSVSemanticBackoff time.Duration
+	TableContext       json.RawMessage
+	BindFileReview     func(json.RawMessage) (json.RawMessage, error)
+	// Validate the projection receipt before recording its UUID for replay.
+	RowProjectRef    func([]byte) *uuid.UUID
+	RowOperation     RowOperation
 	SourceAPIIntent  *SourceAPIIntent
 	MaxRequestBytes  int
 	CheckDecision    func(AuthorizationDecision) error
 	InternalWaitRead bool
-	MachineWaitRead  bool
+	// ServerCheck marks a read that the server repeats before one of its own
+	// steps, and that no tool exposes. It is charged as any call, but it is not
+	// an agent that asks the same question again.
+	ServerCheck     bool
+	MachineWaitRead bool
 
 	// DiscoveryAdmissionKey identifies one fenced worker attempt at MCP.
 	// Semantic still receives the stable key carried by the discovery command.
@@ -252,6 +329,8 @@ type Invocation struct {
 	Upload                                                                   *UploadStream
 }
 type Result struct {
+	CSVSemanticAttempt  int // last admission visited in a Semantic attempt chain
+	Decision            Decision
 	Observation         OwnerObservation
 	RetryAfter          string
 	AdoptionRefusalCode string
@@ -278,17 +357,7 @@ type Service struct {
 }
 
 func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
-	if in.BudgetProfile == "" {
-		if IsSemanticRead(in.CapabilityID, in.OperationClass) {
-			in.BudgetProfile = SemanticReadBudgetProfile
-		} else if isDiscoveryOperation(in.CapabilityID, in.OperationClass) {
-			in.BudgetProfile = DiscoveryBudgetProfile
-		} else if isManagedSchemaPage(in) {
-			in.BudgetProfile = ManagedSchemaBudgetProfile
-		} else if IsOperationalControlRead(in.CapabilityID, in.OperationClass) {
-			in.BudgetProfile = OperationalControlBudgetProfile
-		}
-	}
+	in.BudgetProfile = in.budgetProfile()
 	if _, _, err := AdmissionWindowBudget(AdmissionRequest{BudgetProfile: in.BudgetProfile, CapabilityID: in.CapabilityID, OperationClass: in.OperationClass, ManifestChecksum: in.ManifestChecksum, Window: in.Window, RetryThreshold: in.RetryThreshold, Maximum: in.Maximum}); err != nil {
 		return Result{}, err
 	}
@@ -337,6 +406,11 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	decision, err := s.Auth.Authorize(ctx, AuthorizationRequest{Identity: in.Identity, Resource: resource, CapabilityID: authorizationCapability, Owner: in.Owner, OperationClass: in.OperationClass})
 	if err != nil {
+		if in.CodelistExchange || manifest.CodelistEnabled() && (in.Owner == "semantic" || in.Owner == "onboarding") {
+			if obs, ok := authorizationWait(err); ok {
+				return Result{Observation: obs}, err
+			}
+		}
 		return Result{}, err
 	}
 	if !decision.Allowed || decision.DecisionRef == "" {
@@ -387,9 +461,30 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		if err != nil {
 			return Result{}, err
 		}
+		if in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" && in.BindFileReview != nil {
+			in.Arguments, err = in.BindFileReview(in.Arguments)
+			if err != nil {
+				return Result{}, err
+			}
+		}
 	}
 	requestHash := sha256.Sum256(in.Arguments)
 	fingerprintArguments := in.Arguments
+	// Private pin and source use the same permission and query, but read
+	// different documents. Distinguish them only in local admission.
+	if in.RowOperation == RowSource {
+		fingerprintArguments, _ = json.Marshal(map[string]json.RawMessage{"source": in.Arguments})
+	}
+	if len(in.TableContext) != 0 {
+		expectedAuth := "ouf.semantic.discovery"
+		if in.CapabilityID == "ouf.semantic.discovery.assess" {
+			expectedAuth = in.CapabilityID
+		}
+		if in.AuthorizationCapabilityID != expectedAuth || !slices.Contains(in.Identity.Scopes, "ouf.semantic.discovery") || in.OperationClass != "COMMAND" || in.Owner != "semantic" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || (in.CapabilityID != "ouf.semantic.discovery.assess" && in.CapabilityID != "ouf.semantic.discovery.adopt") || !json.Valid(in.TableContext) {
+			return Result{}, ErrUnauthorized
+		}
+		fingerprintArguments, _ = json.Marshal(map[string]json.RawMessage{"Arguments": in.Arguments, "TableContext": in.TableContext})
+	}
 	if in.ReadPositionRef != "" {
 		if !IsOperationalProducerRead(in.CapabilityID, in.OperationClass) || in.BudgetProfile != OperationalControlBudgetProfile {
 			return Result{}, errors.New("unreviewed operational read position")
@@ -418,6 +513,86 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		}
 	}
 	admissionKey := in.IdempotencyKey
+	linkSlot, link := ctx.Value(csvLinkSlot{}).(int)
+	if link {
+		if !discoveryCommand || in.Owner != "semantic" || in.Identity.ActorType != "HUMAN" ||
+			in.Identity.Delegation == "" || in.DiscoveryAdmissionKey != "" || permit != nil ||
+			!strings.HasPrefix(admissionKey, "csv-link:") || uuid.Validate(strings.TrimPrefix(admissionKey, "csv-link:")) != nil || linkSlot < 1 {
+			return Result{}, ErrUnauthorized
+		}
+		if linkSlot > 128 {
+			return Result{}, ErrAttemptBudget
+		}
+		if linkSlot > 1 {
+			admissionKey = "csv-link-retry:" + strconv.Itoa(linkSlot) + ":" + admissionKey
+		}
+	}
+	if n := in.CSVReviewAttempt; n != 0 {
+		var a struct{ CommandKey string }
+		if n < 1 || n > csvReviewSlots || in.Owner != "semantic" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &a) != nil || a.CommandKey != in.IdempotencyKey || uuid.Validate(a.CommandKey) != nil {
+			return Result{}, ErrUnauthorized
+		}
+		if in.CSVReviewRecovery != "" {
+			if uuid.Validate(in.CSVReviewRecovery) != nil {
+				return Result{}, ErrUnauthorized
+			}
+			admissionKey = "csv-review:" + in.CSVReviewRecovery + ":" + strconv.Itoa(n) + ":" + a.CommandKey
+		} else if n > 1 {
+			admissionKey = "csv-review:" + strconv.Itoa(n) + ":" + a.CommandKey
+		}
+	}
+	if in.CSVProposalAttempt != 0 {
+		// This local admission identifies a fenced transport attempt. The owner
+		// key and fingerprint on the wire remain identical across attempts.
+		var proposal struct {
+			CommandKey string
+			Basis      struct{ Contract string }
+		}
+		if in.CSVProposalAttempt < 1 || in.CSVProposalAttempt > 128 && !(in.CodelistV2 && in.CodelistExchange && manifest.CodelistV2Enabled()) || in.RowOperation != RowPropose || in.CapabilityID != "ouf.managed-source.onboarding.review.prepare" || in.Owner != "onboarding" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &proposal) != nil || proposal.Basis.Contract != "ouf.row-model.v2" || proposal.CommandKey != in.IdempotencyKey || uuid.Validate(proposal.CommandKey) != nil {
+			return Result{}, ErrUnauthorized
+		}
+		if in.CSVProposalAttempt > 1 {
+			admissionKey = "csv-propose:" + strconv.Itoa(in.CSVProposalAttempt) + ":" + in.IdempotencyKey
+		}
+	}
+	if n := in.CSVSemanticAttempt; n != 0 {
+		// Slot two retains the pre-existing receipt key. These local keys
+		// never replace the owner key or the canonical fingerprint.
+		column := ColumnAssessmentSlot(ctx) != nil && in.CapabilityID == "ouf.semantic.discovery.assess"
+		charged := n
+		if in.CapabilityID == "ouf.semantic.discovery.assess" {
+			charged -= in.CSVLookSlots
+		}
+		if charged < 1 || charged > 128 && !column || len(in.TableContext) == 0 || in.IdempotencyKey == "" {
+			return Result{}, ErrUnauthorized
+		}
+		if n > 1 {
+			prefix := "csv-assess-receipt:"
+			if in.CapabilityID == "ouf.semantic.discovery.adopt" {
+				prefix = "csv-adopt-retry:"
+			}
+			admissionKey = prefix + in.IdempotencyKey
+			if n > 2 {
+				admissionKey += ":" + strconv.Itoa(n)
+			}
+		}
+	}
+	if in.CSVCreateReceipt != uuid.Nil {
+		// Local slots fence retries. The owner always gets the original key.
+		var create struct{ CommandKey, Contract string }
+		if in.CapabilityID != "ouf.managed-source.onboarding.create" || in.Owner != "onboarding" || in.OperationClass != "COMMAND" || in.Identity.ActorType != "HUMAN" || in.Identity.Delegation == "" || json.Unmarshal(in.Arguments, &create) != nil || create.Contract != "ouf.row-model.v2" || create.CommandKey != in.IdempotencyKey {
+			return Result{}, ErrUnauthorized
+		}
+		charged := in.CSVCreateAttempt - in.CSVLookSlots
+		// Receipt slots include free looks. Only dispatch needs a charge budget.
+		if in.CSVCreateAttempt < 2 || charged < 1 || !in.LookupOnly && charged > 128 {
+			return Result{}, ErrUnauthorized
+		}
+		admissionKey = "csv-create-receipt:" + in.IdempotencyKey
+		if in.CSVCreateAttempt > 2 {
+			admissionKey += ":" + strconv.Itoa(in.CSVCreateAttempt)
+		}
+	}
 	if in.CapabilityID == "ouf.source.api.prepare" {
 		intents, ok := s.Admission.(SourceAPIIntents)
 		if !ok || in.SourceAPIIntent == nil {
@@ -458,9 +633,10 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		admissionKey = "analysis-batch-effect:" + in.BatchEffectFence
 	}
 	admitted, err := s.Admission.Reserve(ctx, AdmissionRequest{
-		SourceAPIReadKey: readKey,
-		BatchDiscovery:   in.DiscoveryAdmissionKey != "",
-		CallsPerMinute:   s.AdmissionCallsPerMinute, StatusRead: statusRead, InternalWaitRead: in.InternalWaitRead,
+		LookupOnly: in.LookupOnly, SourceAPIReadKey: readKey,
+		BatchDiscovery: in.DiscoveryAdmissionKey != "" || linkSlot > 1,
+		CallsPerMinute: s.AdmissionCallsPerMinute, InternalWaitRead: in.InternalWaitRead,
+		StatusRead:   statusRead || in.ServerCheck && in.OperationClass == "READ",
 		Reprocessing: permit, AttemptTimeout: in.Timeout, ColumnDecision: choice,
 		BudgetProfile: in.BudgetProfile,
 		AttemptID:     uuid.New(), Identity: in.Identity, CapabilityID: in.CapabilityID, Owner: in.Owner,
@@ -469,10 +645,21 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		FingerprintVersion: "v1", CorrelationID: in.CorrelationID, Window: in.Window, RetryThreshold: in.RetryThreshold, Maximum: in.Maximum,
 	})
 	if err != nil {
-		return Result{Observation: admitted.Observation, AttemptID: admitted.AttemptID}, err
+		return Result{AttemptState: admitted.AttemptState, Observation: admitted.Observation, AttemptID: admitted.AttemptID}, err
 	}
 	if admitted.Replay {
-		return Result{Observation: admitted.Observation, AttemptID: admitted.AttemptID, Replay: true, AttemptState: admitted.AttemptState, ResultID: admitted.ResultID, AdoptionRefusalCode: admitted.AdoptionRefusalCode}, nil
+		result := Result{Observation: admitted.Observation, AttemptID: admitted.AttemptID, Replay: true, AttemptState: admitted.AttemptState, ResultID: admitted.ResultID, AdoptionRefusalCode: admitted.AdoptionRefusalCode}
+		if in.RowOperation == RowPropose && admitted.AttemptState == "FAILED" && admitted.Observation.Status == 422 {
+			result.Body = admitted.CSVRefusal
+		}
+		if in.CodelistExchange && admitted.AttemptState == "FAILED" && admitted.Observation.Status == 422 && admitted.Observation.Code == "CODELIST_ABSTAIN" {
+			result.Problem = &Problem{Status: 422, Code: "CODELIST_ABSTAIN"}
+			result.Body = aggregateReceipt(admitted.CodelistAbstention, in.Arguments)
+		}
+		return result, nil
+	}
+	if in.LookupOnly {
+		return Result{}, ErrAttemptNotFound
 	}
 	if readKey != "" && admitted.SourceAPIRead == nil {
 		return Result{}, ErrSourceAPIBudget
@@ -499,20 +686,94 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		return Result{}, err
 	}
 	response, callErr := s.Gateway.Execute(dispatchCtx, GatewayRequest{
+		CSVReceiptRead: in.CSVReceiptRead, CodelistV2: in.CodelistV2, CodelistExchange: in.CodelistExchange, RowOperation: in.RowOperation, TableContext: in.TableContext, CSVPublication: in.CSVPublication,
 		GatewayBindingRef: in.GatewayBindingRef, CapabilityID: in.CapabilityID, Owner: in.Owner, OperationClass: in.OperationClass,
 		Arguments: in.Arguments, Identity: in.Identity, AuthorizationDecisionRef: decision.DecisionRef,
 		CorrelationID: in.CorrelationID, IdempotencyKey: in.IdempotencyKey, AttemptID: admitted.AttemptID.String(), RequestHash: hex.EncodeToString(requestHash[:]),
 		MaxResultBytes: in.Maximum.ResultBytes, MaxRequestBytes: in.MaxRequestBytes,
 		Upload: in.Upload,
 	}, in.Timeout)
+	// Only the original typed refusal can attest non-delivery. Normalization
+	// maps even an ambiguous upstream failure to SOURCE_UNAVAILABLE.
+	originalProblem := response.Problem
+	if in.CodelistV2 && in.CodelistExchange && callErr == nil {
+		response = vocabularyAvailability(response)
+	}
+	if CSVVersionRequest(in.RowOperation, in.CapabilityID, in.Arguments) {
+		response = csvOpeningReceipt(in, CSVVersionResponse(response))
+	} else if in.CodelistExchange {
+		response = presentationRefusal(in, exchangeResponse(response))
+	} else if (manifest.CodelistEnabled() && (in.Owner == "semantic" || in.Owner == "onboarding") || in.CSVReceiptRead || in.RowOperation != 0 || in.CapabilityID == "ouf.managed-source.onboarding.read") && ExchangeTransient(response.Status, nil) {
+		// Keep the native wire protocol for UNIT, REVISION and Semantic.
+		response = exchangeResponse(response)
+	}
 	observation := ObserveOwner(response, callErr, time.Now())
-	selector := observationSelector(s.FingerprintKey, in.CapabilityID, in.OperationClass, in.Arguments)
+	if link || ctx.Value(csvSearchRetry{}) == true {
+		// Persist the usable delay before a read or assessment can replay it.
+		op := CSVSearch
+		if ctx.Value(columnSearchKey{}) == true {
+			op = ColumnSearch
+		}
+		search := DecideAttempt(AttemptEvent{Operation: op, Result: Result{Observation: observation}, Err: callErr})
+		if search.Action() == Wait {
+			observation = search.Observation()
+		}
+		if callErr != nil && ctx.Value(csvSearchRetry{}) == true && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			// The caller's own window closed, not the owner. Leave no saved
+			// wait behind, or the next read would charge it as an outage.
+			observation.Due = observation.At
+		}
+	}
+	// A status read can use a public COMMAND envelope (picker handoff).
+	// Match the wait lookup without changing authorization or dispatch.
+	observationClass := in.OperationClass
+	if statusRead {
+		observationClass = "READ"
+	}
+	selector := observationSelector(s.FingerprintKey, in.CapabilityID, observationClass, in.Arguments)
 	finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	uncertainCommand := in.CapabilityID == "ouf.semantic.discovery.adopt" || in.CapabilityID == HandoffIssueCapability || in.BatchEffectFence != ""
+	csvMutation := in.RowOperation == RowPropose && in.CapabilityID == "ouf.managed-source.onboarding.review.prepare" || len(in.TableContext) != 0 && in.CapabilityID == "ouf.semantic.discovery.assess"
+	if in.CapabilityID == "ouf.managed-source.onboarding.create" {
+		var create struct{ Contract string }
+		csvMutation = json.Unmarshal(in.Arguments, &create) == nil && create.Contract == "ouf.row-model.v2"
+	}
+	uncertainCommand := csvMutation || in.CapabilityID == "ouf.semantic.discovery.adopt" || in.CapabilityID == HandoffIssueCapability || in.BatchEffectFence != ""
 	conversationCommand := sourceAPIConversationCommand(in.CapabilityID)
-	if uncertainCommand && callErr == nil && response.Status >= 500 {
-		// A Gateway failure after forwarding cannot establish whether the owner committed.
+	if csvMutation && (errors.Is(callErr, io.ErrUnexpectedEOF) || errors.Is(callErr, io.EOF)) {
+		callErr = ErrIdempotencyOutcomeUnknown
+	}
+	// Use the very same delivery evidence for the durable ledger and for
+	// the consumer. A service-token 503 never opens a RUNNING owner lease.
+	var delivery Decision
+	if csvMutation || in.CapabilityID == "ouf.semantic.discovery.adopt" {
+		op := Propose
+		backoff := in.CSVSemanticBackoff
+		switch in.CapabilityID {
+		case "ouf.semantic.discovery.adopt":
+			op = Adopt
+		case "ouf.semantic.discovery.assess":
+			op = Assess
+		case "ouf.managed-source.onboarding.create":
+			op, backoff = OpenCSV, in.CSVCreateBackoff
+		}
+		clock := time.Now
+		if in.CSVLookBackoff > 0 {
+			clock = func() time.Time { return observation.At }
+		}
+		delivery = DecideAttempt(AttemptEvent{Operation: op, Clock: clock, LookBackoff: in.CSVLookBackoff, Err: callErr, Backoff: backoff, Historical: len(in.TableContext) == 0,
+			Result: Result{AttemptID: admitted.AttemptID, Observation: observation, Problem: response.Problem, Body: response.Body}})
+		observation = delivery.Observation()
+		if delivery.Uncertain() {
+			if callErr == nil {
+				callErr = ErrIdempotencyOutcomeUnknown
+			}
+		} else if callErr != nil && delivery.Diagnosis() != nil {
+			status := delivery.Observation().Status
+			response = GatewayResponse{Status: status, Problem: &Problem{Status: status, Code: delivery.Diagnosis().Error()}}
+			callErr = nil
+		}
+	} else if uncertainCommand && callErr == nil && response.Status >= 500 && !response.CredentialWait {
 		callErr = ErrIdempotencyOutcomeUnknown
 	}
 	if (in.CapabilityID == "ouf.source.api.prepare" || conversationCommand) && sourceAPIReceiptUncertain(response) {
@@ -521,9 +782,27 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if in.CapabilityID == "ouf.source.api.prepare" && callErr != nil {
 		// Keep the lease and reservation for native recovery. A later receipt
 		// lookup can now distinguish this returned call from an active worker.
+		if in.RowOperation != 0 && !errors.Is(callErr, ErrTransportPermanent) && !errors.Is(callErr, ErrResultLimit) {
+			if store, ok := s.Admission.(interface {
+				PauseRowProject(context.Context, uuid.UUID, time.Time) error
+			}); ok {
+				b := &SourceAPIReadBudget{Attempts: in.SourceAPIIntent.Generation, Deadline: in.SourceAPIIntent.Deadline}
+				b.Schedule(time.Now(), in.Timeout, &Problem{Status: response.Status, RetryAfter: response.RetryAfter}, nil)
+				if b.Exhausted {
+					b.NotBefore = b.Deadline
+				}
+				if e := store.PauseRowProject(finishCtx, admitted.AttemptID, b.NotBefore); e != nil {
+					return Result{}, e
+				}
+				return Result{AttemptID: admitted.AttemptID}, b
+			}
+		}
 		err := s.Admission.(SourceAPIIntents).SourceAPIDispatchReturned(finishCtx, admitted.AttemptID)
 		if err != nil {
 			return Result{AttemptID: admitted.AttemptID}, err
+		}
+		if in.CodelistExchange && errors.Is(callErr, ErrTransportPermanent) {
+			return Result{AttemptID: admitted.AttemptID}, ErrTransportPermanent
 		}
 		return Result{AttemptID: admitted.AttemptID}, ErrIdempotencyOutcomeUnknown
 	}
@@ -534,14 +813,17 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		if permit != nil && s.Audit != nil {
 			_ = s.Audit.Audit(ctx, AuditEvent{EventType: "SEMANTIC_REPROCESSING_OUTCOME_UNCERTAIN", Identity: in.Identity, AttemptID: admitted.AttemptID, ManifestChecksum: in.ManifestChecksum, OutcomeCode: "OWNER_OUTCOME_UNCERTAIN", AuthorizationDecisionRef: decision.DecisionRef, PermittedDetailLevel: decision.PermittedDetailLevel})
 		}
-		if in.CapabilityID == "ouf.semantic.discovery.adopt" || in.BatchEffectFence != "" {
-			if err := s.Admission.Reconcile(finishCtx, admitted.AttemptID, Cost{}, AttemptOutcome{Uncertain: true, Observation: observation, ObservationSelector: selector, BatchRoute: in.BatchRoute}); err != nil {
+		if csvMutation || in.CapabilityID == "ouf.semantic.discovery.adopt" || in.BatchEffectFence != "" {
+			if !delivery.Valid() {
+				delivery = DecideAttempt(AttemptEvent{Operation: ReviewEffect, PriorUnknown: true, Result: Result{Observation: observation}, Err: callErr})
+			}
+			if err := s.Admission.Reconcile(finishCtx, admitted.AttemptID, Cost{}, AttemptOutcome{Decision: delivery, ObservationSelector: selector, BatchRoute: in.BatchRoute}); err != nil {
 				return Result{Observation: observation, AttemptID: admitted.AttemptID}, err
 			}
 		}
-		return Result{Observation: observation, AttemptID: admitted.AttemptID}, callErr
+		return Result{Decision: delivery, Observation: observation, AttemptID: admitted.AttemptID}, callErr
 	}
-	outcome := AttemptOutcome{Observation: observation, BatchRoute: in.BatchRoute, ObservationSelector: selector, Code: "UPSTREAM_ERROR", BackendRequestID: response.BackendRequestID}
+	outcome := AttemptOutcome{Decision: delivery, legacyObservation: observation, BatchRoute: in.BatchRoute, ObservationSelector: selector, Code: "UPSTREAM_ERROR", BackendRequestID: response.BackendRequestID}
 	if response.BackendRequestID == "" {
 		outcome.BackendRequestID = backendRequestID
 	}
@@ -550,6 +832,10 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		if (IsSourceAPIRead(in.CapabilityID) || conversationCommand || in.CapabilityID == "ouf.source.api.prepare") && !typedSourceAPIProblem(outcome.Code) {
 			outcome.Code = "SOURCE_API_OWNER_ERROR"
 		}
+	}
+	if in.SourceAPIIntent != nil && response.CredentialWait {
+		// Nothing left MCP. The intent may move on without a receipt.
+		outcome.Code = "SOURCE_UNAVAILABLE"
 	}
 	if in.CapabilityID == "ouf.semantic.discovery.adopt" && response.Problem != nil {
 		outcome.Code = adoptionProblemCode(response.Problem.Code)
@@ -600,6 +886,10 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if in.CapabilityID == "ouf.semantic.discovery.adopt" && callErr == nil && response.Problem != nil && response.Status != http.StatusForbidden && AdoptionRefusal(response.Status, outcome.Code) != "" {
 		outcome.AdoptionRefusalCode = outcome.Code
 	}
+	if (in.CodelistExchange || admitted.SourceAPIRead != nil) && in.RowOperation == RowReconcile && response.Status == 200 && callErr == nil && pendingRowReceipt(in.Arguments, response.Body) {
+		response.Problem = pendingRowProblem()
+		outcome.Success = false
+	}
 	if b := admitted.SourceAPIRead; b != nil && callErr == nil && SourceAPITransient(response.Problem) {
 		b.Schedule(time.Now(), in.Timeout, response.Problem, response.Body)
 		outcome.SourceAPIRead = b
@@ -608,6 +898,29 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if outcome.Success {
 		outcome.ColumnDecision = choice
 		outcome.ResultID = replayResultID(in, response.Body)
+	}
+	if callErr == nil && in.RowOperation == RowPropose && response.Status == 422 && response.Problem != nil {
+		outcome.CSVRefusal = savedRefusal(response.Problem.Code, response.Body, in.Arguments)
+	}
+	if callErr == nil && in.CodelistExchange && (in.RowOperation == RowPropose || in.RowOperation == RowProject) && response.Status == 422 {
+		outcome.CodelistAbstention = aggregateReceipt(response.Body, in.Arguments)
+	}
+	// CredentialWait is local transport evidence, never inferred from owner prose.
+	if callErr == nil && permit == nil && in.OperationClass == "COMMAND" && response.Problem != nil &&
+		(response.Problem.exchange || response.CredentialWait && ExchangeTransient(response.Status, nil)) {
+		if in.SourceAPIIntent != nil {
+			// AdvanceSourceAPI owns the next admission key for this intent.
+			outcome.Code = "SOURCE_UNAVAILABLE"
+		} else if response.CredentialWait {
+			outcome.RetryRefused, outcome.Code = true, RetryNotExecuted
+		} else {
+			if !delivery.Valid() {
+				delivery = DecideAttempt(AttemptEvent{Operation: ReviewEffect, Result: Result{Observation: observation, Problem: originalProblem}})
+			}
+			if delivery.Action() == Wait && !delivery.Uncertain() {
+				outcome.RetryRefused, outcome.Code = true, RetryNotExecuted
+			}
+		}
 	}
 	if err := s.Admission.Reconcile(finishCtx, admitted.AttemptID, actual, outcome); err != nil {
 		return Result{Observation: observation, AttemptID: admitted.AttemptID}, err
@@ -623,7 +936,7 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	if outcome.SourceAPIRead != nil {
 		return Result{AttemptID: admitted.AttemptID}, outcome.SourceAPIRead
 	}
-	return Result{Observation: observation, Body: response.Body, RetryAfter: response.RetryAfter, Problem: response.Problem, AttemptID: admitted.AttemptID}, nil
+	return Result{Decision: delivery, Observation: observation, Body: response.Body, RetryAfter: response.RetryAfter, Problem: response.Problem, AttemptID: admitted.AttemptID}, nil
 }
 
 // AdoptionRefusal lists definitive candidate rejections for an owner 4xx.
@@ -658,7 +971,8 @@ func adoptionProblemCode(code string) string {
 		return code
 	}
 	switch code {
-	case "SEM_PROPOSAL_RECEIPT_INVALID", "SEM_CAPABILITY_REQUIRED:ouf.semantic.discovery.adopt":
+	// Not definitive: Semantic also returns SEMANTIC_IDENTITY_MISMATCH for a candidate already adopted.
+	case "SEM_PROPOSAL_RECEIPT_INVALID", "SEMANTIC_IDENTITY_MISMATCH", "SEM_CAPABILITY_REQUIRED:ouf.semantic.discovery.adopt":
 		return code
 	}
 	return "SEMANTIC_ADOPTION_REJECTED"

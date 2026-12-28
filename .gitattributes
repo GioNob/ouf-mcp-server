@@ -1,2 +1,8 @@
 /contracts/ouf-value-types-v1.json -text
 /contracts/ouf-value-maps-v1.json -text
+/contracts/ouf.row-model.v2/*.csv-key-128.schema.json -text
+/contracts/ouf.row-model.v2/csv-130/*.json -text
+/contracts/ouf.codelist-exchange.v1/** -text
+/contracts/ouf.codelist-exchange.v3/** -text
+/contracts/ouf.csv-reader-proofs.v2/** text eol=lf
+/contracts/ouf.csv-reader-proofs.v3/** text eol=lf

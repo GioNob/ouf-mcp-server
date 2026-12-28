@@ -52,6 +52,14 @@ func TestUnitPredecessorPlan(t *testing.T) { // MCP-62E-07
 		if err := postgres.Migrate(ctx, db.Pool()); err != nil {
 			t.Fatal(err)
 		}
+		// The candidate records its own manifest at startup.
+		payload, err := m.CanonicalPayload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.EnsureManifest(ctx, checksum, m.Version, "mcp-manifest-v1", payload); err != nil {
+			t.Fatal(err)
+		}
 		pin, _ := json.Marshal(saved.Profile)
 		task, _ := json.Marshal(saved.Task)
 		tx, err := db.Pool().Begin(ctx)

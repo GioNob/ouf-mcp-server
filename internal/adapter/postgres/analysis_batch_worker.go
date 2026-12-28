@@ -133,7 +133,7 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 		where analysis_id=$1 and ordinal=any($2::int[])
 		returning ordinal,intent,retry_attempts,retry_started_at,owner_deadline,completed_count,choice_key,discovery_arguments_hash,metadata
 	) select b.ordinal,b.intent,b.retry_attempts,b.retry_started_at,b.owner_deadline,b.completed_count,coalesce(b.discovery_arguments_hash::text,''),
-		coalesce(c.request_id::text,''),coalesce(d.effect_key::text,''),case when $5 in ('VALIDATE','REVIEW_ADD') then d.review_arguments else d.effect_arguments end,
+		coalesce((b.metadata->>'frameRestarts')::int,0),coalesce(c.request_id::text,''),coalesce(d.effect_key::text,''),case when $5 in ('VALIDATE','REVIEW_ADD') then d.review_arguments else d.effect_arguments end,
 		coalesce(case when $5 in ('VALIDATE','REVIEW_ADD') then d.owner_ref else d.requested_revision_id end::text,''),
 		coalesce(d.action,''),coalesce(case when b.metadata->'samplesApproved'='true'::jsonb
 			then b.metadata->'discovery' else (b.metadata->'discovery')-'sampleValues' end,'{}'::jsonb)
@@ -147,7 +147,7 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 		var col analysis.BatchWorkColumn
 		var retryStarted, ownerEnd *time.Time
 		err := row.Scan(&col.Ordinal, &col.Intent, &col.RetryAttempts, &retryStarted, &ownerEnd, &col.CompletedCount, &col.DiscoveryHash,
-			&col.RequestID, &col.EffectKey, &col.EffectArguments, &col.EffectRevision, &col.OriginalAction, &col.Discovery)
+			&col.FrameRestarts, &col.RequestID, &col.EffectKey, &col.EffectArguments, &col.EffectRevision, &col.OriginalAction, &col.Discovery)
 		if retryStarted != nil {
 			col.RetryStarted = *retryStarted
 		}
@@ -283,6 +283,7 @@ func (s *Store) dispatchBatchAttempt(ctx context.Context, batch analysis.BatchDi
 }
 
 type batchWorkRow struct {
+	RestartDiscovery bool                      `json:"restart_discovery"`
 	Ordinal          int                       `json:"ordinal"`
 	Stage            string                    `json:"stage"`
 	State            string                    `json:"state"`
@@ -310,14 +311,18 @@ func batchTimestamp(t time.Time) *time.Time {
 	return &t
 }
 
-func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, results []analysis.BatchWorkResult, pause, now time.Time) error {
+func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job analysis.BatchWork, results []analysis.BatchWorkResult, pause *orchestration.Decision, now time.Time) error {
+	if pause != nil && !pause.PauseRoute() {
+		return analysis.ErrInvalid
+	}
 	if len(results) != len(job.Columns) || len(results) == 0 {
 		return analysis.ErrInvalid
 	}
 	data := make([]batchWorkRow, 0, len(results))
 	for _, result := range results {
 		data = append(data, batchWorkRow{
-			Ordinal: result.Ordinal, Stage: result.Stage, State: result.State, Due: batchTimestamp(result.Due),
+			RestartDiscovery: result.RestartDiscovery,
+			Ordinal:          result.Ordinal, Stage: result.Stage, State: result.State, Due: batchTimestamp(result.Due),
 			OwnerEnd: batchTimestamp(result.OwnerEnd), RetryStarted: batchTimestamp(result.RetryStarted),
 			RetryAttempts: result.RetryAttempts, Outcome: result.Outcome, Candidates: result.Candidates,
 			EvidenceVersion: result.EvidenceVersion, CompletedCount: result.CompletedCount, PublishedSolo: result.PublishedSolo,
@@ -354,9 +359,9 @@ func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job a
 	}
 	mandated := job.Mandate.Ref != "" && (job.Stage == analysis.BatchPublished || job.Stage == analysis.BatchRequest ||
 		job.Stage == analysis.BatchStatus || job.Stage == analysis.BatchCandidates)
-	if mandated && !pause.IsZero() {
+	if mandated && pause != nil {
 		// The route pause was written at the observation checkpoint.
-		pause = time.Time{}
+		pause = nil
 	}
 	if mandated {
 		for _, result := range results {
@@ -386,8 +391,8 @@ func (s *Store) FinishBatchWork(ctx context.Context, scope analysis.Scope, job a
 			break
 		}
 	}
-	if !pause.IsZero() {
-		if _, err = tx.Exec(ctx, extendBatchRoutePause, job.Route(), pause); err != nil {
+	if pause != nil {
+		if _, err = tx.Exec(ctx, extendBatchRoutePause, job.Route(), pause.Due()); err != nil {
 			return err
 		}
 	}
@@ -409,13 +414,15 @@ const finishBatchWorkSQL = `with head as materialized (
 ), input as materialized (
 	select * from jsonb_to_recordset($4::jsonb) as v(ordinal int,stage text,state text,due timestamptz,owner_end timestamptz,
 		retry_started timestamptz,retry_attempts int,outcome jsonb,candidates jsonb,evidence_version text,completed_count int,published_solo boolean,
-		wait_reason text,discovery_binding text,check_mandate boolean)
+		wait_reason text,discovery_binding text,check_mandate boolean,restart_discovery boolean)
 ), finished as (
 	update ouf_mcp.analysis_batch_column b set state=v.state,work_stage=coalesce(nullif(v.stage,''),b.work_stage),
 		due_at=v.due,wait_reason=nullif(v.wait_reason,''),fence=null,retry_started_at=v.retry_started,retry_attempts=v.retry_attempts,owner_deadline=v.owner_end,
-		dispatch_fence=case when v.state='PENDING' and v.stage=b.work_stage then b.dispatch_fence end,
+		dispatch_fence=case when not v.restart_discovery and v.state='PENDING' and v.stage=b.work_stage then b.dispatch_fence end,
+		metadata=case when v.restart_discovery then jsonb_set(b.metadata,'{frameRestarts}',to_jsonb(coalesce((b.metadata->>'frameRestarts')::int,0)+1)) else b.metadata end,
+		discovery_arguments_hash=case when not v.restart_discovery then b.discovery_arguments_hash end,
 		candidates=coalesce(v.candidates,'[]'),evidence_version=v.evidence_version,completed_count=v.completed_count,
-		discovery_binding=coalesce(nullif(v.discovery_binding,''),b.discovery_binding),
+		discovery_binding=case when not v.restart_discovery then coalesce(nullif(v.discovery_binding,''),b.discovery_binding) end,
 		mandate_not_before=case when v.check_mandate then v.due end,
 		published_solo=b.published_solo or v.published_solo
 	from input v where b.analysis_id=$1 and b.ordinal=v.ordinal and b.state='RUNNING' and b.fence=$2 and b.due_at>$3
