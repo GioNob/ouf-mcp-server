@@ -80,6 +80,17 @@ func IsBatchStatusPoll(reason string) bool {
 	return false
 }
 
+// WithAnalysisStart shares the original wait across plan replays and reads by ID.
+// Explicit STATUS requests leave the conversation clock unset.
+func (e Engine) WithAnalysisStart(id string, createdAt time.Time) Engine {
+	now := e.clock()
+	if createdAt.IsZero() || createdAt.After(now) {
+		return e.firstSeen(now, "source.analysis.plan", Object{"analysisId": id}, nil)
+	}
+	e.WaitStarted = createdAt
+	return e
+}
+
 func (e Engine) BatchStatusNext(id, reason string, createdAt time.Time, observationDue ...time.Time) Object {
 	const read = "source.analysis.read"
 	if reason == orchestration.DiscoveryFrameWait {
@@ -102,6 +113,9 @@ func (e Engine) BatchStatusNext(id, reason string, createdAt time.Time, observat
 		}
 		window := time.Duration(maximum) * time.Second
 		now := e.clock()
+		if !e.WaitStarted.IsZero() {
+			createdAt = e.WaitStarted
+		}
 		start := now
 		if !createdAt.IsZero() && !createdAt.After(now) {
 			// All readers of this running analysis share a finite issuance window.
@@ -303,6 +317,9 @@ func (e Engine) BatchDecisionReadNext(id, reason string) Object {
 // BatchNext projects the continuation for a batch analysis result.
 func (e Engine) BatchNext(tool string, input, obs Object, failed bool) Object {
 	if tool == reviewRead || tool == reviewCommand {
+		if !failed {
+			e = e.commandWait(tool, input, obs)
+		}
 		return e.BatchReviewNext(tool, input, obs, failed)
 	}
 	if failed {

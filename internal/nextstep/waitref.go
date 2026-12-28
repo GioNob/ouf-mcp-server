@@ -15,6 +15,7 @@ import (
 	"maps"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -50,9 +51,59 @@ type WaitRef struct {
 }
 
 type Signer struct {
+	startMu           sync.Mutex
+	starts            map[[32]byte]time.Time
+	order             [][32]byte
 	inputs            privateInputs
 	cipher            cipher.AEAD
 	batchPollNonceKey []byte
+}
+
+// Only keyed commands are replays. A user asking for status again gets a
+// fresh clock. Keep no input or owner data in the bounded fallback.
+func (e Engine) commandWait(tool string, input, obs Object) Engine {
+	key, _ := input["commandKey"].(string)
+	if key == "" || e.Signer == nil || !e.WaitStarted.IsZero() {
+		return e
+	}
+	now := e.clock()
+	result, _ := obs["result"].(Object)
+	for _, source := range []Object{obs, result} {
+		for _, name := range []string{"startedAt", "createdAt"} {
+			raw, _ := source[name].(string)
+			if at, err := time.Parse(time.RFC3339Nano, raw); err == nil && !at.After(now) {
+				e.WaitStarted = at
+				return e
+			}
+		}
+	}
+	return e.firstSeen(now, tool, input, obs)
+}
+
+func (e Engine) firstSeen(now time.Time, tool string, input, obs Object) Engine {
+	raw, err := json.Marshal([]any{e.Binding, tool, input, obs})
+	if err != nil || e.Signer == nil {
+		return e
+	}
+	id := sha256.Sum256(raw)
+	s := e.Signer
+	s.startMu.Lock()
+	defer s.startMu.Unlock()
+	if s.starts == nil {
+		s.starts = make(map[[32]byte]time.Time)
+	}
+	if at, ok := s.starts[id]; ok {
+		e.WaitStarted = at
+		return e
+	}
+	if len(s.order) == 4096 {
+		delete(s.starts, s.order[0])
+		s.order = s.order[1:]
+	}
+	s.starts[id] = now
+	s.order = append(s.order, id)
+	e.WaitStarted = now
+	return e
 }
 
 func NewSigner(key []byte) (*Signer, error) {
@@ -336,7 +387,7 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 	if args["projection"] == analysis.BatchMode {
 		tokenRef.URL = ""
 	}
-	token, err := s.seal(tokenRef, binding)
+	token, err := s.sealWait(tokenRef, binding, true)
 	if err != nil {
 		return manual("WAIT_REFERENCE_LIMIT", "Consulta lo stato della decisione.")
 	}
@@ -394,7 +445,7 @@ func (s *Signer) sealWait(ref WaitRef, binding []byte, stable bool) (string, err
 	}
 	nonce := make([]byte, s.cipher.NonceSize())
 	if stable {
-		// Stable batch polls repeat the ciphertext only for identical data and
+		// Stable waits repeat the ciphertext only for identical data and
 		// identity binding. Derive the nonce using a separate key.
 		mac := hmac.New(sha256.New, s.batchPollNonceKey)
 		mac.Write(binary.BigEndian.AppendUint64(nil, uint64(len(binding))))
@@ -446,7 +497,7 @@ func (s *Signer) issuePoll(binding []byte, next, obs Object, now, due time.Time,
 	}
 	args := next["arguments"].(Object)
 	reason := next["reasonCode"].(string)
-	stable := read == "source.analysis.read" && args["view"] == "STATUS" && IsBatchStatusPoll(reason)
+	stable := !PrivateArguments(args)
 	deadline, _ := next["deadline"].(string)
 	ref := WaitRef{Since: now.UnixMilli(), Read: read, Args: args, Reason: reason, Terminal: next["terminalStates"].([]string),
 		NotBefore: due.UTC().Format(time.RFC3339Nano), Deadline: deadline, State: ObservedState(obs), Version: PollVersion(obs), Attempt: attempt}
@@ -491,7 +542,7 @@ func (s *Signer) Postpone(binding []byte, ref WaitRef, due, expiry time.Time) Ob
 	if ref.ArgsHash != "" && !PrivateArguments(args) {
 		ref.Args = nil
 	}
-	token, err := s.seal(ref, binding)
+	token, err := s.sealWait(ref, binding, true)
 	if errors.Is(err, ErrPrivateInput) {
 		return ref.RecoverPrivate(Engine{Signer: s, Binding: binding})
 	}
@@ -795,7 +846,7 @@ func (s *Signer) BackgroundCommand(binding []byte, ref WaitRef, args Object, mes
 	resume := ref
 	resume.Since = 0
 	resume.ResumeCall = true
-	if token, err := s.seal(resume, binding); err == nil {
+	if token, err := s.sealWait(resume, binding, true); err == nil {
 		args = maps.Clone(args)
 		args["waitRef"] = token
 	}

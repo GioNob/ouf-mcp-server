@@ -50,6 +50,7 @@ type Engine struct {
 	RetryAttempt        int       // Retries of the same step already waited (D-155).
 	RetryDeadline       time.Time // Original cutoff from the signed read.
 	batchPollStart      time.Time
+	WaitStarted         time.Time // Recorded start of a replayable command.
 }
 
 func step(action, reason, message string) Object {
@@ -396,9 +397,9 @@ func call(action, reason, tool string, args Object) Object {
 const AnalysisPlanPageSize = 8
 
 func (e Engine) Evaluate(c manifest.Capability, policy manifest.Policy, input, owner Object, failed bool) Object {
-
 	obs := owner
 	if !failed {
+		e = e.commandWait(c.ToolName, input, owner)
 		obs = observationAt(c.ToolName, input, owner, e.clock())
 		if c.ToolName == "ouf.ingestion.status" {
 			obs = recoveryObservation(obs)
@@ -1002,7 +1003,11 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 		return next
 	}
 	now := e.clock()
-	pollStart := now
+	start := e.WaitStarted
+	if start.IsZero() || start.After(now) {
+		start = now
+	}
+	pollStart := start
 	if !e.batchPollStart.IsZero() {
 		pollStart = e.batchPollStart
 	}
@@ -1018,7 +1023,7 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 		}
 		floor = pollStart.Add(interval)
 		if seconds, ok := next["pollAfterSeconds"].(int); ok {
-			explicit := now.Add(time.Duration(seconds) * time.Second)
+			explicit := start.Add(time.Duration(seconds) * time.Second)
 			if explicit.After(floor) {
 				floor = explicit
 			}
@@ -1129,7 +1134,7 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	if class, _, _ := ClassifyFailure(fmt.Sprint(next["reasonCode"])); class == FailureRetry {
 		attempt = e.RetryAttempt
 	}
-	return e.Signer.issuePoll(e.Binding, next, obs, now, due, attempt, e.Summary)
+	return e.Signer.issuePoll(e.Binding, next, obs, start, due, attempt, e.Summary)
 }
 
 func (e Engine) machineDeadline(obs Object) (time.Time, bool) {
