@@ -5,6 +5,15 @@ import (
 	"testing"
 )
 
+func TestCurrentWithoutReceipt(t *testing.T) {
+	r := CSVRevision{State: "IN_REVIEW", Receipt: "previous", OwnerVersion: 4}
+	body := []byte(`{"state":"CURRENT","version":5,"lockVersion":5,"next":{"contract":"ouf.next-step.v1","action":"DONE","reasonCode":"CSV_ALREADY_CURRENT"}}`)
+	before := r
+	if err := r.reviewProgress(CSVPin{}, body, false); err != nil || r.State != "CURRENT" || r.observing() || !before.CanAdvance(r) {
+		t.Fatal(err, r.State)
+	}
+}
+
 func TestCSVExecutionReason(t *testing.T) {
 	for _, tc := range []struct{ code, message, want string }{
 		{"CSV_BLOCKED", "I dati di questo file sono già pubblicati da una tua pratica precedente, che resta valida.", "DUPLICATE"},

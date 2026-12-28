@@ -9,6 +9,29 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestLegacyListIsNeverAChoice(t *testing.T) {
+	lists, err := readCSVLists([]byte(`[{"name":"Scuole","reasonCode":"CSV_BEFORE_VERSIONS"}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s CSVSelection
+	s.offer(lists)
+	q := s.question("job", "")
+	if len(q.Options) != 1 || q.Options[0].Name != "" || len(q.LegacyNames) != 1 || q.LegacyNames[0] != "Scuole" {
+		t.Fatal(q)
+	}
+	d := CSVDestination{Mode: "REPLACE", SourceID: "csv-" + uuid.NewString(), BasePracticeRef: uuid.NewString(), BasePublicationRef: "bundle"}
+	mixed, err := readCSVLists(wire255([]any{map[string]string{"name": "Scuole", "reasonCode": "CSV_BEFORE_VERSIONS"}, seenList("Parchi", d)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.offer(mixed)
+	q = s.question("job", "")
+	if len(q.Options) != 2 || q.Options[0].Name != "Parchi" || len(q.LegacyNames) != 1 || !s.choose("job", q.Options[0].Token) || *s.Selected != d {
+		t.Fatal(q)
+	}
+}
+
 func TestCSVVersionSelection(t *testing.T) {
 	a := CSVDestination{Mode: "REPLACE", SourceID: "csv-" + uuid.NewString(), BasePracticeRef: uuid.NewString(), BasePublicationRef: "bundle-a"}
 	b := CSVDestination{Mode: "REPLACE", SourceID: "csv-" + uuid.NewString(), BasePracticeRef: uuid.NewString(), BasePublicationRef: "bundle-b"}

@@ -31,6 +31,7 @@ func (d CSVDestination) valid() bool {
 }
 
 type CSVList struct {
+	ReasonCode  string         `json:"reasonCode,omitempty"`
 	Name        string         `json:"name"`
 	Destination CSVDestination `json:"destination"`
 	// When this publication became visible, UTC to the second, and its rows.
@@ -121,6 +122,12 @@ func readCSVLists(raw []byte) ([]CSVList, error) {
 	var invalid error
 	for _, entry := range entries {
 		var item CSVList
+		// A notice has no selector and can never authorize a replacement.
+		if _, ok := closedFields(entry, "name", "reasonCode"); ok && json.Unmarshal(entry, &item) == nil && item.ReasonCode == "CSV_BEFORE_VERSIONS" && strings.TrimSpace(item.Name) != "" {
+			item.Name = listName(item)
+			out = append(out, item)
+			continue
+		}
 		fields, ok := closedFields(entry, "name", "destination", "visibleSince", "visibleRows")
 		if !ok || json.Unmarshal(entry, &item) != nil || item.since().IsZero() || item.VisibleRows < 0 || item.VisibleRows >= 1<<53 || !item.Destination.valid() || item.Destination.Mode != "REPLACE" {
 			invalid = ErrProfile
@@ -150,6 +157,7 @@ type CSVSelection struct {
 	Changed       bool
 	Asked         bool            `json:",omitempty"` // An earlier opening of this file left a choice to the person.
 	Hint          *CSVDestination `json:",omitempty"`
+	LegacyNames   []string        `json:",omitempty"`
 	Lists         []CSVList       `json:",omitempty"`
 	Selected      *CSVDestination `json:",omitempty"`
 	Answer        string          `json:",omitempty"`
@@ -166,10 +174,11 @@ type CSVOption struct {
 	Since    time.Time
 }
 type CSVQuestion struct {
-	State    string
-	SameName bool // An offered list has the name of another one.
-	Numbered bool // Rows and time are the same too.
-	Options  []CSVOption
+	LegacyNames []string
+	State       string
+	SameName    bool // An offered list has the name of another one.
+	Numbered    bool // Rows and time are the same too.
+	Options     []CSVOption
 }
 
 func (q *CSVQuestion) Error() string { return q.State }
@@ -187,6 +196,14 @@ type CSVVersionRefusal struct{ Code, Restart string }
 func (e *CSVVersionRefusal) Error() string { return e.Code }
 
 func (s *CSVSelection) offer(lists []CSVList) {
+	s.LegacyNames = nil
+	lists = slices.DeleteFunc(slices.Clone(lists), func(item CSVList) bool {
+		if item.ReasonCode == "" {
+			return false
+		}
+		s.LegacyNames = append(s.LegacyNames, item.Name)
+		return true
+	})
 	s.Lists, s.State, s.Due = lists, "DESTINATION_REQUIRED", time.Time{}
 	if s.Hint != nil {
 		index := slices.IndexFunc(lists, func(v CSVList) bool { return v.Destination == *s.Hint })
@@ -209,6 +226,7 @@ func (s CSVSelection) WasAsked() bool {
 }
 func (s *CSVSelection) selectList(d CSVDestination, answer string) {
 	s.Code = ""
+	s.LegacyNames = nil
 	s.State, s.Selected, s.Answer, s.Lists = "DESTINATION_SELECTED", &d, answer, nil
 }
 func (s CSVSelection) token(id string, d CSVDestination) string {
@@ -234,7 +252,7 @@ func (s *CSVSelection) choose(id, answer string) bool {
 
 // next permits four alternatives. A page cursor is never a choice.
 func (s CSVSelection) question(id, cursor string) *CSVQuestion {
-	q := &CSVQuestion{State: "DESTINATION_REQUIRED"}
+	q := &CSVQuestion{State: "DESTINATION_REQUIRED", LegacyNames: s.LegacyNames}
 	if s.Changed {
 		q.State = "BASE_CHANGED"
 	}

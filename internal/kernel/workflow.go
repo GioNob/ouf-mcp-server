@@ -619,14 +619,16 @@ func (s *workflowServer) decorate(ctx context.Context, t registeredTool, args ma
 // through singleflight, so only the direct caller consumes its metadata.
 func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine, c manifest.Capability, args, obs nextstep.Object, result *mcp.CallToolResult, batch bool) (nextstep.Object, nextstep.Object, bool) {
 	var practiceState analysis.CSVPracticeState
+	var practiceBody []byte
 	if manifest.RowModelV2Enabled() && c.ToolName == "source.onboarding.read" && !result.IsError {
 		raw, _ := json.Marshal(obs)
+		practiceBody = raw
 		practiceState = analysis.ReadCSVPracticeState(raw)
 		if practiceState.Stop == analysis.CSVAllRowsQuarantined {
 			delete(obs, "reviewUrl")
 		}
 		// Only validated links, dates and counts reach the next message.
-		for _, key := range []string{"visibilityUrl", "publishedDataUrl", "publicColumns", "closedByOther", "openData", "unreadableColumns"} {
+		for _, key := range []string{"visibilityUrl", "publishedDataUrl", "publicColumns", "publicColumnOrdinals", "closedByOther", "openData", "unreadableColumns"} {
 			delete(obs, key)
 		}
 	}
@@ -738,7 +740,7 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 		if csvRead {
 			practice, _ := obs["onboardingVersionId"].(string)
 			var fault error
-			practiceState.Numbered, fault = s.csvNumbered(ctx, practice, obs, practiceState)
+			fault = s.csvPlanDetails(ctx, practice, obs, &practiceState, practiceBody)
 			var wait nextstep.Object
 			if fault != nil {
 				wait = engine.CSVPlanWait(args, obs, practiceState)
@@ -778,20 +780,18 @@ func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine,
 	return next, structured, csvRead || filteredRows
 }
 
-// csvNumbered looks for the plan of a published practice. The reply of its
-// owner has the rows and not how they are told apart. The error is a passing
-// fault of our own store.
-func (s *workflowServer) csvNumbered(ctx context.Context, practice string, obs nextstep.Object, state analysis.CSVPracticeState) (bool, error) {
-	if !manifest.CSVRowNumberEnabled() || s.analysisService == nil || !state.Published && !state.AwaitSummary {
-		return false, nil
+// Match the owner's counts to the plan sent by this person.
+func (s *workflowServer) csvPlanDetails(ctx context.Context, practice string, obs nextstep.Object, state *analysis.CSVPracticeState, body []byte) error {
+	if s.analysisService == nil || !state.Published && !state.AwaitSummary {
+		return nil
 	}
 	i, _ := ctx.Value(identityKey{}).(requestIdentity)
 	store, ok := s.analysisService.Admission.(analysis.Store)
 	if !ok {
-		return false, nil
+		return nil
 	}
 	source, _ := obs["sourceId"].(string)
-	return analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}.CSVNumbered(ctx, i.Identity, practice, source)
+	return analysis.Coordinator{Service: s.analysisService, Store: store, Manifest: s.manifest}.CSVPlanDetails(ctx, i.Identity, practice, source, state, body)
 }
 
 type openDataOfferStore interface {

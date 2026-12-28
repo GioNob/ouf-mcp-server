@@ -250,6 +250,9 @@ func (r CSVRevision) Duplicate() bool {
 func (r CSVRevision) Publishing() bool { return slices.Contains(csvPublicationStates, r.State) }
 
 func (r CSVRevision) transition(next string) bool {
+	if next == "CURRENT" {
+		return r.changeable() && r.State != "VERIFYING"
+	}
 	from, to := slices.Index(csvPublicationStates, r.State), slices.Index(csvPublicationStates, next)
 	if r.State == CSVPrepared {
 		return next == CSVUncertain || next == CSVRefused
@@ -476,7 +479,7 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 // from the closed analysis.
 func (r CSVRevision) Watchable() bool {
 	switch r.State {
-	case "VERIFYING", "HELD", CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED":
+	case "VERIFYING", "HELD", CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED", "CURRENT":
 		return true
 	case "IN_REVIEW":
 		return !r.ChallengeRenewable
@@ -1892,6 +1895,16 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		if err := r.matchReview(p, reply.AccessRevision, reply.MeaningChange, reply.MeaningRefresh, reply.MeaningReview, reply.Revision, reply.Version, reply.BasisHash); err != nil {
 			return err
 		}
+	}
+	// An identical update closes at review, before publication. Onboarding
+	// returns the practice identity and revision but no receipt or read step.
+	if reply.State == "CURRENT" {
+		if !r.transition(reply.State) || reply.Version <= r.OwnerVersion || reply.ReceiptRef != "" && reply.ReceiptRef != r.Receipt {
+			return ErrConflict
+		}
+		r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, false
+		r.ReviewURL, r.ReviewEnd = "", time.Time{}
+		return nil
 	}
 	if r.State == "VERIFYING" && p.AccessPolicyRef == csvAccessPolicy && reply.State != "STALE" {
 		if reply.State == "VERIFYING" {

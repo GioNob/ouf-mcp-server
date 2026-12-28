@@ -267,6 +267,10 @@ func (s *workflowServer) csvPageUntil(ctx context.Context, start analysis.BatchS
 		delete(data, "sourceId")
 		delete(data, "modelId")
 	}
+	if rev.State == "CURRENT" {
+		data["items"], data["hasMore"] = []any{}, false
+		return localBatchResult(body, next)
+	}
 	if rev.AllRowsQuarantined() {
 		// Never page through earlier feedback or owner text for this result.
 		data["items"], data["hasMore"] = []any{nextstep.Object{"reasonCode": analysis.CSVAllRowsQuarantined}}, false

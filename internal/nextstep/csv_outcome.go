@@ -217,6 +217,10 @@ func csvCellsPiece(o analysis.CSVOutcome) piece {
 	forms := []string{detail}
 	if len(o.Columns) > 0 {
 		forms = append(forms, strings.Join(named, " "))
+		if len(o.Columns) == 1 && o.Columns[0].Cells == o.Unreadable {
+			compact := strings.Replace(forms[1], " lasciata vuota nella colonna ", " in ", 1)
+			forms = append(forms, strings.Replace(compact, " lasciate vuote nella colonna ", " in ", 1))
+		}
 	}
 	return says(rankCells, append(forms, strings.Join(long, " "), strings.Join(short, " "))...)
 }
@@ -225,6 +229,9 @@ func csvCellsPiece(o analysis.CSVOutcome) piece {
 // declares how the CSV practice ended, or that its card is waiting. The policy
 // would look for an acquisition that a CSV does not have, or close a wait.
 func (e Engine) CSVPracticeNext(input, obs Object, state analysis.CSVPracticeState, next Object) Object {
+	if state.Current {
+		return CSVCurrent()
+	}
 	id, _ := input["analysisId"].(string)
 	if analysis.ValidateID(id) != nil {
 		id = ""
@@ -480,6 +487,9 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 			outcome = &other
 		}
 	}
+	if len(s.RestrictedNames) > 0 {
+		begin = append([]piece{restrictedColumns(s.CSVVisibility)}, begin...)
+	}
 	room := messageMax
 	if done {
 		room -= runes(doneLine)
@@ -703,6 +713,16 @@ func heldDetail(reasons []analysis.HeldReason) string {
 	return " (" + strings.Join(parts, ", ") + ")"
 }
 
+func restrictedColumns(v analysis.CSVVisibility) piece {
+	if len(v.RestrictedNames) == 0 {
+		return piece{}
+	}
+	names := csvColumnNames(shortNames(v.RestrictedNames, 40), 8)
+	return piece{rank: rankVersion, full: 2, forms: []string{"Riservate: " + names + ". Per renderle pubbliche, cambia la visibilità nella pagina dei dati.",
+		"Riservate: " + names + ". Puoi renderle pubbliche dalla pagina dei dati.",
+		fmt.Sprintf("Colonne riservate: %d. Puoi renderle pubbliche dalla pagina dei dati.", len(v.RestrictedNames))}}
+}
+
 func columnSummary(v analysis.CSVVisibility) piece {
 	count := csvPublicColumns(v.PublicColumns)
 	parts := []string{}
@@ -712,7 +732,7 @@ func columnSummary(v analysis.CSVVisibility) piece {
 	for _, g := range []struct {
 		label string
 		names []string
-	}{{"Pubbliche", v.PublicNames}, {"Riservate", v.RestrictedNames}, {"Escluse", v.ExcludedNames}} {
+	}{{"Pubbliche", v.PublicNames}, {"Escluse", v.ExcludedNames}} {
 		if len(g.names) > 0 {
 			parts = append(parts, g.label+": "+csvColumnNames(shortNames(g.names, 40), 8)+".")
 		}
@@ -721,5 +741,5 @@ func columnSummary(v analysis.CSVVisibility) piece {
 	if full == count || count == "" {
 		return says(rankColumns, full)
 	}
-	return says(rankColumns, full, count)
+	return piece{rank: rankCells, full: 2, forms: []string{full, strings.Join(parts[1:], " "), count}}
 }

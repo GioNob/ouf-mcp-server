@@ -30,6 +30,13 @@ func CSVQuestion(plan Object, q analysis.CSVQuestion) Object {
 			msg = "L’elenco non è più disponibile. Vuoi creare un elenco distinto?"
 		}
 	}
+	if len(q.LegacyNames) > 0 {
+		names := csvColumnNames(shortNames(q.LegacyNames, 48), 3)
+		msg = "Non puoi aggiornare questi elenchi perché sono stati pubblicati prima dell’introduzione delle versioni: " + names + ". " + msg
+		if len(q.LegacyNames) == 1 {
+			msg = "Non puoi aggiornare " + names + " perché è stato pubblicato prima dell’introduzione delle versioni. " + msg
+		}
+	}
 	if q.SameName {
 		msg += " Alcuni elenchi hanno lo stesso nome: guarda le righe e la data di aggiornamento."
 	}
@@ -139,7 +146,7 @@ func csvVersionReason(code string) string {
 }
 
 func CSVCurrent() Object {
-	return apiDone("CSV_CURRENT", "L’elenco è già aggiornato. Non occorre pubblicarlo di nuovo.", "SUCCEEDED")
+	return apiDone("CSV_CURRENT", "L'elenco è già aggiornato.", "SUCCEEDED")
 }
 
 const csvAdviceUpdate = " Quando ricarichi il file corretto, scegli di aggiornare questo elenco."

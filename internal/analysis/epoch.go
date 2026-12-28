@@ -302,7 +302,7 @@ func (c Coordinator) epochRights(ctx context.Context, i orchestration.Identity, 
 // loads it, or the person with the card.
 func (s EpochStage) onlyWatched() bool {
 	switch s.State {
-	case "VERIFYING", "IN_REVIEW", CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED":
+	case "VERIFYING", "IN_REVIEW", CSVExecutionBlocked, "REJECTED", "REVOKED", "CANCELLED", "CURRENT":
 		return true
 	}
 	return CSVRevision{State: s.State}.Publishing()

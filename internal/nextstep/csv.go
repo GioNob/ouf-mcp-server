@@ -242,6 +242,9 @@ func (e Engine) CSVOpeningDuplicate(args Object) Object {
 
 // Only the checkpoint bound to this batch supplies the final selectors.
 func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (station string, next Object) {
+	if r.State == "CURRENT" {
+		return "DONE", CSVCurrent()
+	}
 	if r.State == "IN_REVIEW" {
 		defer func() { csvHeldReview(next, r.ReviewRows) }()
 	}

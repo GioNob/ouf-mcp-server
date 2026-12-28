@@ -201,16 +201,18 @@ func (c Coordinator) replaceKeyPlan(ctx context.Context, scope Scope, sum string
 	return &CSVPlanRef{d.AnalysisID, plan.Command.CommandKey, d.Revision}, nil
 }
 
-// CSVNumbered tells whether OUF numbers the rows of a practice that this
-// person sent. The error is a passing fault: the answer comes later. Anything
-// else that cannot be read is not told.
-func (c Coordinator) CSVNumbered(ctx context.Context, i orchestration.Identity, practice, source string) (bool, error) {
-	if !manifest.CSVRowNumberEnabled() || practice == "" || source == "" {
-		return false, nil
+// CSVPlanDetails uses only the saved plan of this person and practice.
+func (c Coordinator) CSVPlanDetails(ctx context.Context, i orchestration.Identity, practice, source string, state *CSVPracticeState, body []byte) error {
+	if practice == "" || source == "" {
+		return nil
 	}
-	_, r, err := c.csvSaved(ctx, i, practice, source)
+	s, r, err := c.csvSaved(ctx, i, practice, source)
 	if passingFault(ctx, err) {
-		return false, err
+		return err
 	}
-	return err == nil && r.numbered(), nil
+	if err == nil {
+		state.Numbered = manifest.CSVRowNumberEnabled() && r.numbered()
+		state.bindColumns(r, practice, body, s.CSV.snapshot().Projection.Header)
+	}
+	return nil
 }

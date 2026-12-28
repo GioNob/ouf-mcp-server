@@ -72,6 +72,9 @@ func (e Engine) CSVMissingNext(input Object, m analysis.CSVMissing, next Object)
 	case !loading && e.RetryAttempt >= csvChangingAttempts:
 		parts = []piece{says(rankDo, "Adesso non riesco a leggere questi dati. Riprovo da solo."), says(rankMore, saved), says(rankDo, ask)}
 	}
+	if len(m.Summary.RestrictedNames) > 0 {
+		parts = append([]piece{restrictedColumns(m.Summary.CSVVisibility)}, parts...)
+	}
 	parts = append(parts, columnSummary(m.Summary.CSVVisibility))
 	if publishedDataLink(practice, m.Summary.VisibilityURL) {
 		parts = append(parts, csvClosurePiece(m.Summary.ClosedByOther), csvVisibilityPage(m.Summary.CSVVisibility))
@@ -89,7 +92,7 @@ func csvReserved(practice string, s analysis.CSVSummary) Object {
 	}
 	next := PermissionDenied("la lettura dei dati riservati", "CSV_DATA_RESERVED")
 	next["userMessage"], _ = compose(messageMax, slices.Concat(
-		[]piece{says(rankMore, "Il caricamento è terminato.")}, csvOutcomePieces(s.Outcome),
+		[]piece{restrictedColumns(s.CSVVisibility), says(rankMore, "Il caricamento è terminato.")}, csvOutcomePieces(s.Outcome),
 		[]piece{says(rankDo, "Nessuna colonna è pubblica, quindi con i tuoi permessi attuali non posso leggere né i dati né il conteggio.", "Nessuna colonna è pubblica: non posso leggere i dati."),
 			says(rankLeast, "Attendere non serve.")}, end)...)
 	next["alternatives"].([]Object)[0]["userMessage"] = "Se amministri i permessi, verifica quale permesso consente di leggere i dati riservati."

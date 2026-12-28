@@ -126,6 +126,7 @@ type CSVPracticeState struct {
 	ReviewRows   CSVReviewRows
 	Visibility   CSVVisibility
 	AwaitSummary bool
+	Current      bool
 	Published    bool   // The data are public and the owner sent their link.
 	Link         string // Of the published data, or of the card to refresh.
 	Stop         string // Why the practice does not go on, as a code.
@@ -178,6 +179,10 @@ func ReadCSVPracticeState(body []byte) (state CSVPracticeState) {
 		_ = json.Unmarshal(reply.Next, &step)
 		state.Recheck, state.Link = slices.Contains(reply.AllowedActions, "HUMAN_RECHECK"), step.Human.ReviewURL
 	case "SUPERSEDED", "REVOKED":
+		if reply.State == "CURRENT" && reply.WorkflowState == "SUPERSEDED" {
+			state.Current = true
+			return state
+		}
 		state.Stop = reply.WorkflowState
 	case "APPROVED":
 		if reply.ReasonCode == "READINESS_BLOCKED" {
@@ -202,6 +207,22 @@ func ReadCSVPracticeState(body []byte) (state CSVPracticeState) {
 		}
 	}
 	return state
+}
+
+// Ordinals describe the current visibility, but only the corresponding
+// revision of the saved plan can give them names.
+func (state *CSVPracticeState) bindColumns(r CSVRevision, practice string, body []byte, header []string) {
+	state.Outcome = csvOutcome(body).withHeader(header)
+	var reply struct {
+		Revision  int64
+		BasisHash string
+	}
+	if json.Unmarshal(body, &reply) != nil || reply.Revision != r.Revision || r.BasisHash == "" || reply.BasisHash != r.BasisHash || r.loadedColumns() < 0 {
+		return
+	}
+	if v, ok := r.visibility(previewObject(body), practice); ok {
+		state.Visibility = v
+	}
 }
 
 // A direct read has no frozen header. Older checkpoints may have kept

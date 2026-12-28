@@ -9,6 +9,16 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestDirectPracticeColumns(t *testing.T) {
+	r := CSVRevision{Revision: 2, BasisHash: "basis", Basis: json.RawMessage(`{"plan":{"leaves":[{"field":"Nome","action":"INCLUDE"},{"field":"Data","action":"INCLUDE"}]}}`)}
+	raw := []byte(`{"revision":2,"basisHash":"basis","publicColumns":1,"publicColumnOrdinals":[0],"unreadable":2,"unreadableColumns":[{"name":"Data","count":1,"value":"PRIVATE"},{"name":"PRIVATE","count":1}]}`)
+	var state CSVPracticeState
+	state.bindColumns(r, "", raw, []string{"Nome", "Data"})
+	if !reflect.DeepEqual(state.Visibility.PublicNames, []string{"Nome"}) || !reflect.DeepEqual(state.Visibility.RestrictedNames, []string{"Data"}) || !reflect.DeepEqual(state.Outcome.Columns, []CSVUnreadable{{"Data", 1}}) || strings.Contains(string(wire255(state)), "PRIVATE") {
+		t.Fatal(state)
+	}
+}
+
 // The counts are optional and closed: whatever the owner sends, the load is
 // visible and only counts are kept.
 func TestCSVOutcomeOfTheOwner(t *testing.T) {
