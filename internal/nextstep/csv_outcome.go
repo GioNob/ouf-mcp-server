@@ -358,7 +358,7 @@ func csvClosurePiece(at time.Time) piece {
 	if at.IsZero() {
 		return piece{}
 	}
-	return says(rankDo, csvClosure(at), "Il "+display(at, displayDay)+" un collega ha chiuso delle colonne.")
+	return says(rankDo, csvClosure(at), "Il "+display(at, displayDay)+" un collega autorizzato ha chiuso delle colonne.")
 }
 
 // csvVisibilityPage leads to the page where the person changes what is public.
@@ -473,6 +473,9 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 
 	// The intro holds sentences with a place of their own.
 	begin := csvIntro(msg, done, s)
+	if len(s.RestrictedNames) > 0 {
+		begin = slices.Insert(begin, 1, restrictedColumns(s.CSVVisibility))
+	}
 	if s.Numbered {
 		begin = append(begin, says(rankMore, csvNumbered))
 	}
@@ -486,9 +489,6 @@ func AddCSVSummary(next Object, practice string, s analysis.CSVSummary) {
 			other.Held = 0
 			outcome = &other
 		}
-	}
-	if len(s.RestrictedNames) > 0 {
-		begin = append([]piece{restrictedColumns(s.CSVVisibility)}, begin...)
 	}
 	room := messageMax
 	if done {
@@ -718,8 +718,7 @@ func restrictedColumns(v analysis.CSVVisibility) piece {
 		return piece{}
 	}
 	names := csvColumnNames(shortNames(v.RestrictedNames, 40), 8)
-	return piece{rank: rankVersion, full: 2, forms: []string{"Riservate: " + names + ". Per renderle pubbliche, cambia la visibilità nella pagina dei dati.",
-		"Riservate: " + names + ". Puoi renderle pubbliche dalla pagina dei dati.",
+	return piece{rank: rankVersion, full: 1, forms: []string{"Riservate: " + names + ". Puoi renderle pubbliche dalla pagina dei dati.",
 		fmt.Sprintf("Colonne riservate: %d. Puoi renderle pubbliche dalla pagina dei dati.", len(v.RestrictedNames))}}
 }
 
@@ -740,6 +739,10 @@ func columnSummary(v analysis.CSVVisibility) piece {
 	full := strings.Join(parts, " ")
 	if full == count || count == "" {
 		return says(rankColumns, full)
+	}
+	// Excluded names alone say nothing about how many columns are public.
+	if len(v.PublicNames) == 0 {
+		return piece{rank: rankCells, full: 1, forms: []string{full, count}}
 	}
 	return piece{rank: rankCells, full: 2, forms: []string{full, strings.Join(parts[1:], " "), count}}
 }

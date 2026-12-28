@@ -58,7 +58,7 @@ func TestNamedSummary(t *testing.T) {
 	next := apiDone("READ_VERIFIED", "Dati.", "SUCCEEDED")
 	AddCSVSummary(next, "", analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{PublicColumns: new(2), PublicNames: []string{"z", "b"}, RestrictedNames: []string{"a"}, ExcludedNames: []string{"skip"}}, Outcome: &analysis.CSVOutcome{Entered: 58, Held: 2, Reasons: []analysis.HeldReason{{Code: "KEY_MISSING", Count: 2}}}})
 	msg := next["userMessage"].(string)
-	if !strings.HasPrefix(msg, "Riservate: «a»") || !strings.Contains(msg, "pubblic") {
+	if !strings.HasPrefix(msg, "Dati. Riservate: «a». Puoi renderle pubbliche dalla pagina dei dati.") {
 		t.Error(msg)
 	}
 	for _, want := range []string{"Pubbliche: «z», «b»", "Riservate: «a»", "Escluse: «skip»", "2 senza codice"} {
@@ -85,7 +85,7 @@ func TestSixPublicColumns(t *testing.T) {
 	AddCSVSummary(next, id, analysis.CSVSummary{CSVVisibility: analysis.CSVVisibility{VisibilityURL: page, PublicColumns: new(6), PublicNames: pub, RestrictedNames: []string{"Note", "Telefono"}}, Outcome: &analysis.CSVOutcome{Unreadable: 1, Columns: []analysis.CSVUnreadable{{Name: "Data", Cells: 1}}}})
 	msg := next["userMessage"].(string)
 	for _, want := range append(pub, "Note", "Telefono", "1 cella illeggibile", "«Data»", page) {
-		if !strings.HasPrefix(msg, "Riservate:") || !strings.Contains(msg, want) || strings.Count(msg, "«Data»") != 2 || runes(msg) > 400 {
+		if !strings.HasPrefix(msg, "I dati sono pubblicati in ouf. Riservate: «Note», «Telefono». Puoi renderle pubbliche dalla pagina dei dati.") || !strings.Contains(msg, want) || strings.Count(msg, "«Data»") != 2 || runes(msg) > 400 {
 			t.Fatal(msg)
 		}
 	}

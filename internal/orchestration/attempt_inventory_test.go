@@ -660,6 +660,8 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.loadedColumns":    `CSVRevision`,
 	"analysis.ReadCSVPracticeState":         `CSVRevision`,
 	"analysis.CSVRevision.visibility":       `CSVRevision`,
+	// Match visibility to the saved plan before naming columns. No attempt decision.
+	"analysis.CSVPracticeState.bindColumns": `CSVRevision`,
 	// proposalVersion reads checkpoint versions only. CSVStep preserves Wait and
 	// rereads the snapshot to detect unchanged conflicts without replaying a write.
 	"analysis.proposalVersion": `CSVRevision TableDraft`,
