@@ -357,11 +357,20 @@ func TestSourceRevisionNewAsset(t *testing.T) {
 			}
 			call := func(tool string, args map[string]any, wantError bool, want string) {
 				t.Helper()
+				before := time.Now()
 				res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: args})
 				if err != nil || res.IsError != wantError || len(res.Content) != 1 {
 					t.Fatalf("unexpected %s result: %+v %v", tool, res, err)
 				}
 				if wantError {
+					if tc.name == "unavailable" {
+						notBefore, _ := textError(t, res)["notBefore"].(string)
+						due, err := time.Parse(time.RFC3339Nano, notBefore)
+						if err != nil || due.Before(before.Add(14*time.Second)) || due.After(time.Now().Add(16*time.Second)) {
+							t.Fatal("missing retry bound", notBefore)
+						}
+						want = strings.TrimSuffix(want, "}") + `,"notBefore":"` + notBefore + `"}`
+					}
 					checkErrorText(t, res, want)
 					return
 				}
@@ -398,8 +407,7 @@ func TestSourceRevisionNewAsset(t *testing.T) {
 			case "lost response":
 				call(prepare, prepareArgs, true, `{"code":"SOURCE_REVIEW_READ_REQUIRED","retryable":false}`)
 			case "unavailable":
-				unavailable, _ := json.Marshal(orchestration.Problem{Code: "SOURCE_REVIEW_READ_REQUIRED", Status: 503, RetryAfter: "15"})
-				call(prepare, prepareArgs, true, string(unavailable))
+				call(prepare, prepareArgs, true, `{"Code":"SOURCE_REVIEW_READ_REQUIRED","Status":503}`)
 			default:
 				call(prepare, prepareArgs, false, receipt)
 			}

@@ -20,6 +20,7 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/reprocessing"
 	"github.com/GioNob/ouf-mcp-server/internal/statusview"
+	"github.com/GioNob/ouf-mcp-server/internal/strictjson"
 	"github.com/google/uuid"
 )
 
@@ -443,13 +444,31 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		}
 	}
 	if discoveryCommand {
-		var command struct {
-			IdempotencyKey string `json:"idempotencyKey"`
+		// Also guard stored plans and non-SDK callers before fingerprinting or dispatch.
+		var fields map[string]any
+		if !strictjson.Valid(in.Arguments) || json.Unmarshal(in.Arguments, &fields) != nil {
+			return Result{}, errors.New("INVALID_DISCOVERY_ARGUMENTS")
 		}
-		if json.Unmarshal(in.Arguments, &command) != nil || command.IdempotencyKey == "" {
+		for key, value := range fields {
+			switch key {
+			case "requestedArtifactType", "intent", "description", "rowClass", "idempotencyKey":
+				if _, ok := value.(string); !ok {
+					return Result{}, errors.New("INVALID_DISCOVERY_ARGUMENTS")
+				}
+			case "preferredLanguages":
+				list, ok := value.([]any)
+				if !ok || slices.ContainsFunc(list, func(v any) bool { _, ok := v.(string); return !ok }) {
+					return Result{}, errors.New("INVALID_DISCOVERY_ARGUMENTS")
+				}
+			default:
+				return Result{}, errors.New("INVALID_DISCOVERY_ARGUMENTS")
+			}
+		}
+		key, _ := fields["idempotencyKey"].(string)
+		if key == "" {
 			return Result{}, errors.New("SEMANTIC_DISCOVERY_KEY_REQUIRED")
 		}
-		in.IdempotencyKey = command.IdempotencyKey
+		in.IdempotencyKey = key
 	}
 	if in.CheckDecision != nil {
 		if err := in.CheckDecision(decision); err != nil {

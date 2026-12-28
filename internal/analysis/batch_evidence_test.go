@@ -1,33 +1,20 @@
 package analysis
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
 
-func TestBatchPreviewExamplesRequireColumnApproval(t *testing.T) {
-	for _, tt := range []struct {
-		name         string
-		page, column map[string]any
-		wantExample  bool
-	}{
-		{name: "unlabeled owner profile"},
-		{name: "page label alone", page: map[string]any{"dataAccessLabel": "OPEN"}},
-		{name: "open column", column: map[string]any{"dataAccessLabel": "OPEN"}, wantExample: true},
-		{name: "anonymous column", column: map[string]any{"accessLabel": "ANONYMOUS"}, wantExample: true},
-		{name: "conflicting labels", column: map[string]any{"dataAccessLabel": "OPEN", "accessLabel": "RESTRICTED"}},
-		{name: "redacted page", page: map[string]any{"redacted": true}, column: map[string]any{"dataAccessLabel": "OPEN"}},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			column := map[string]any{"distinctValues": []any{"[REDACTED]", "esempio", "esempio", "secondo"}}
-			for key, value := range tt.column {
-				column[key] = value
-			}
-			examples := PreviewExamples(tt.page, column, 1)
-			if (len(examples) == 1) != tt.wantExample || (len(examples) != 0 && string(examples[0]) != `"esempio"`) {
-				t.Fatal(examples)
-			}
-		})
+func TestBatchDiscoveryIgnoresHistoricalSamples(t *testing.T) {
+	var input BatchDiscoveryInput
+	if err := json.Unmarshal([]byte(`{"rowClass":"Street","description":"via","sampleValues":["SENT_900"]}`), &input); err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(input)
+	if err != nil || strings.Contains(string(wire), "SENT_900") || input.RowClass != "Street" || input.Description != "via" {
+		t.Fatal(string(wire), err)
 	}
 }
 

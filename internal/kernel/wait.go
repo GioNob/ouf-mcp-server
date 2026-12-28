@@ -222,10 +222,7 @@ type safeWaitProjection struct{}
 const waitProjectionMeta = "ouf/internalWaitProjection"
 
 func waitProjection() mcp.Meta {
-	if manifest.CodelistEnabled() {
-		return mcp.Meta{waitProjectionMeta: safeWaitProjection{}}
-	}
-	return nil
+	return mcp.Meta{waitProjectionMeta: safeWaitProjection{}}
 }
 func waitResult(changed bool, observation, next nextstep.Object) *mcp.CallToolResult {
 	out := nextstep.Object{"changed": changed, "observation": observation, "next": next}

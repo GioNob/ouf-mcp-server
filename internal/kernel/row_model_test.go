@@ -459,7 +459,8 @@ func runRowStations(t *testing.T, v2, direct bool) {
 		if resumed := follow(paused); resumed["station"] != "SEARCH" || owner.projects != 1 {
 			t.Fatal(resumed)
 		}
-		server.summaryLimits.BatchMaxResultBytes = 4096
+		// Without evidence the four columns now fit in 4096 bytes. Force a split for the resume check.
+		server.summaryLimits.BatchMaxResultBytes = 3200
 		id := paused["analysisId"]
 		call(read, nextstep.Object{"analysisId": id, "view": "SEARCH", "expectedRevision": 1, "term": "/", "offset": 0}, false)
 		if store.start.Row.Pending.Offset == 0 {
@@ -605,7 +606,8 @@ func runRowStations(t *testing.T, v2, direct bool) {
 		if args := initial["next"].(nextstep.Object)["arguments"].(nextstep.Object); fmt.Sprint(args["offset"]) != "0" {
 			t.Fatal(args)
 		}
-		server.summaryLimits.BatchMaxResultBytes = 4096
+		// Without evidence the four columns now fit in 4096 bytes. Force a split for the resume check.
+		server.summaryLimits.BatchMaxResultBytes = 3200
 		search := nextstep.Object{"analysisId": id, "view": "SEARCH", "expectedRevision": 1, "term": "/", "offset": 0}
 		partial := call(read, search, false)
 		if partial["station"] != "SEARCH" || store.start.Row.Pending.Offset == 0 {
@@ -626,6 +628,7 @@ func runRowStations(t *testing.T, v2, direct bool) {
 		if args := continued["next"].(nextstep.Object)["arguments"].(nextstep.Object); fmt.Sprint(args["offset"]) != "0" || fmt.Sprint(args["alternative"]) != "0" {
 			t.Fatal(args)
 		}
+		server.summaryLimits.BatchMaxResultBytes = analysis.BatchMaxResultBytes
 		compare = follow(continued)
 	} else {
 		compare = follow(follow(initial))
@@ -634,7 +637,7 @@ func runRowStations(t *testing.T, v2, direct bool) {
 	for _, v := range compare["data"].(nextstep.Object)["items"].([]any) {
 		item := v.(nextstep.Object)
 		if item["field"] == "/codice" || item["field"] == "/nome" {
-			if v2 && (item["evidence"] == nil || item["primary"].(nextstep.Object)["accessReason"] == nil || item["alternative"].(nextstep.Object)["unknown"] == nil || item["alternative"].(nextstep.Object)["path"] == nil) {
+			if v2 && (item["evidence"] != nil || item["primary"].(nextstep.Object)["accessReason"] != nil || item["alternative"].(nextstep.Object)["unknown"] != nil || item["alternative"].(nextstep.Object)["path"] == nil) {
 				t.Fatal(item)
 			}
 			node := func(k string) any { return item[k].(nextstep.Object)["target"].(nextstep.Object)["node"] }
@@ -654,9 +657,9 @@ func runRowStations(t *testing.T, v2, direct bool) {
 		m.Plan.Leaves = nil
 		m.Fields = map[string]map[string]any{}
 		for n := 0; n < 19; n++ {
-			field := fmt.Sprintf("/f%d", n)
+			field := fmt.Sprintf("/f%d", n) + strings.Repeat("<", size)
 			m.Plan.Leaves = append(m.Plan.Leaves, analysis.RowLeaf{Field: field})
-			m.Fields[field] = map[string]any{"description": strings.Repeat("<", size)}
+			m.Fields[field] = map[string]any{"description": "NOTE_SENT_900"}
 		}
 		r := analysis.RowResult{Model: &m, Progress: *store.start.Row, Receipt: store.start.Row.Current}
 		a := analysis.RowAction{View: "SEARCH"}

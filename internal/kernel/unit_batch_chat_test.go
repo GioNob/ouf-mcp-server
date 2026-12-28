@@ -57,7 +57,7 @@ func (g worksheetBatchGateway) Execute(_ context.Context, in orchestration.Gatew
 	return g(in)
 }
 
-func TestDisabledFileUnitPreviewDistinctValuesOnlyForSheetsWithBatchDisabled(t *testing.T) {
+func TestFileUnitPreviewSchemaWithoutVocabulary(t *testing.T) {
 	t.Setenv(analysis.FileUnitBatchSetting, "false")
 	for unit, kind := range map[string]string{"table:0": "TABLE", "sheet:1": "SHEET"} {
 		t.Run(unit, func(t *testing.T) {
@@ -85,20 +85,13 @@ func TestDisabledFileUnitPreviewDistinctValuesOnlyForSheetsWithBatchDisabled(t *
 			}
 			columns := ownerObject(result)["columns"].([]any)
 			column := columns[0].(nextstep.Object)
-			if unit == "table:0" {
-				if len(column) != 3 || column["distinctCount"] == nil {
-					t.Fatal("unsafe CSV metadata")
-				}
-				return
-			}
-			values, _ := column["distinctValues"].([]any)
-			if column["distinctValuesCursor"] != cursor || column["distinctValuesComplete"] != false || len(values) != 1 || values[0] != "A" {
-				t.Fatal("legacy UNIT projection lost the distinct-values page", column)
+			if column["name"] == nil || column["distinctCount"] != nil || column["distinctValuesCursor"] != nil || column["distinctValuesComplete"] != nil || column["distinctValues"] != nil {
+				t.Fatal("unsafe unit metadata", column)
 			}
 		})
 	}
 }
-func TestFileUnitPreviewDistinctValuesOnlyForSheetsWithBatchDisabled(t *testing.T) {
+func TestFileUnitPreviewSchemaWithVocabulary(t *testing.T) {
 	enableCodelist255(t)
 	t.Setenv(analysis.FileUnitBatchSetting, "false")
 	for unit, kind := range map[string]string{"table:0": "TABLE", "sheet:1": "SHEET"} {
@@ -128,7 +121,7 @@ func TestFileUnitPreviewDistinctValuesOnlyForSheetsWithBatchDisabled(t *testing.
 			columns := ownerObject(result)["columns"].([]any)
 			column := columns[0].(nextstep.Object)
 			if unit == "table:0" {
-				if len(column) != 3 || column["distinctCount"] == nil {
+				if column["name"] == nil || column["distinctCount"] != nil {
 					t.Fatal("unsafe CSV metadata")
 				}
 				return
@@ -377,7 +370,7 @@ func TestCSVPreview(t *testing.T) {
 			}
 			continue
 		}
-		if err != nil || strings.Contains(string(got), "synthetic") || strings.Contains(string(got), "distinctValues") || !strings.Contains(string(got), "distinctCount") {
+		if err != nil || strings.Contains(string(got), "synthetic") || strings.Contains(string(got), "distinctValues") || strings.Contains(string(got), "distinctCount") {
 			t.Error("unsafe CSV projection", err)
 		}
 	}

@@ -96,33 +96,6 @@ func lookup(obj Object, path string) any {
 	return value
 }
 
-func incompleteColumn(obs Object) Object {
-	if manifest.CodelistEnabled() {
-		return nil
-	}
-	find := func(container Object) Object {
-		columns, _ := container["columns"].([]any)
-		for _, item := range columns {
-			column, _ := item.(Object)
-			if column["distinctValuesComplete"] == false {
-				return column
-			}
-		}
-		return nil
-	}
-	if column := find(obs); column != nil {
-		return column
-	}
-	layers, _ := lookup(obs, "metadata.layers").([]any)
-	for _, item := range layers {
-		layer, _ := item.(Object)
-		if column := find(layer); column != nil {
-			return column
-		}
-	}
-	return nil
-}
-
 func resumablePlanTask(item any) Object {
 	task, _ := item.(Object)
 	if predecessor, blocked := task["predecessor"].(Object); blocked {
@@ -151,24 +124,12 @@ func get(obs, input Object, paths string) any {
 		raw, err := json.Marshal(obs)
 		return err == nil && analysis.EmptyCandidatePage(request, raw)
 	case "#incompleteColumn":
-		return incompleteColumn(obs) != nil
+		return false // Historical manifest rule for cell pages.
 	case "#fileUnitBatchEnabled":
 		return analysis.FileUnitBatchEnabled()
 	case "#tableDiscoveryEnabled":
 		return (analysis.ValidTableCatalogHash(analysis.TableCatalogHash()) || manifest.RowModelV2Enabled() && obs["unitRef"] == "table:0") && analysis.TableReviewOrigin() != ""
-	case "#distinctCursor":
-		// An absent continuation must fail the cursor branch even though
-		// a fresh COLUMNS request would otherwise validate without it.
-		cursor, _ := incompleteColumn(obs)["distinctValuesCursor"].(string)
-		return cursor
-	case "#afterCursorColumn":
-		// A distinct-values page always reports hasMore=false, even when
-		// subsequent columns remain in the immutable flat profile.
-		offset, e1 := strconv.Atoi(fmt.Sprint(obs["offset"]))
-		count, e2 := strconv.Atoi(fmt.Sprint(obs["columnCount"]))
-		if e1 == nil && e2 == nil && offset >= 0 && count > 0 && count <= 1024 && offset < count-1 {
-			return offset + 1
-		}
+	case "#distinctCursor", "#afterCursorColumn":
 		return nil
 	case "#readyTask", "#timedTask":
 		tasks, _ := obs["tasks"].([]any)
@@ -753,6 +714,9 @@ func (e Engine) blockedRule(r manifest.Rule, obs, input Object) Object {
 }
 
 func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, obs Object, failed bool) Object {
+	if !failed && (c.NextPolicy == "profile" || c.NextPolicy == "preview") && analysis.HeaderPending(obs) {
+		return ManualBlock("HEADER_CONFIRMATION_REQUIRED", "Conferma le intestazioni nella pagina di caricamento di ouf prima di continuare.", "AGENT")
+	}
 	if c.ToolName == apiNotices && !failed {
 		return e.apiNoticePage(input, obs)
 	}
@@ -880,9 +844,8 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 			}
 		}
 	}
-	// A CSV page can identify the profile through the job result or request.
-	// Keep the same reference when skipping the private distinct-values page.
-	if manifest.CodelistEnabled() && (c.NextPolicy == "profile" || c.NextPolicy == "preview") && obs["format"] == "CSV" && obs["columns"] != nil && get(obs, input, "profileId") == nil {
+	// Keep the job or request reference when continuing directly from schema.
+	if (c.NextPolicy == "profile" || c.NextPolicy == "preview") && obs["columns"] != nil && get(obs, input, "profileId") == nil {
 		if id := get(obs, input, "resultRef|@profileId"); id != nil {
 			obs = maps.Clone(obs)
 			obs["profileId"] = id

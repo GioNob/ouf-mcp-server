@@ -414,7 +414,7 @@ func TestRowModelV2Vectors(t *testing.T) {
 					t.Fatal(err)
 				}
 				rows := (RowResult{Model: snapshot, Progress: resumed}).Items(RowAction{View: view})
-				if len(rows) != 3 || rows[1]["nativeList"].(map[string]any)["scope"] != "serie" || rows[2]["nativeList"].(map[string]any)["listField"] != "lista" || len(rows[1]["evidence"].([]map[string]any)) != 2 {
+				if len(rows) != 3 || rows[1]["nativeList"].(map[string]any)["scope"] != "serie" || rows[2]["nativeList"].(map[string]any)["listField"] != "lista" || rows[1]["evidence"] != nil {
 					t.Fatal(rows)
 				}
 				wire, _ := json.Marshal(rows)

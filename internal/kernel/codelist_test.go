@@ -30,7 +30,7 @@ func TestCodelistV34V35(t *testing.T) {
 	projectCachedChat(snapshot)
 	chatProjection(obs)
 	wire, err := json.Marshal([]any{tableBody(draft), chatTableItem(item), obs, snapshot})
-	if err != nil || strings.Contains(string(wire), private) || !strings.Contains(string(wire), "distinctCount") {
+	if err != nil || strings.Contains(string(wire), private) || strings.Contains(string(wire), "distinctCount") {
 		t.Fatal(string(wire), err)
 	}
 	if len(draft.Items[0].Disposition.Preferred.Evidence) != 1 {
@@ -225,7 +225,7 @@ func TestVocabularyDisabledDetail(t *testing.T) {
 	p.Evidence = []json.RawMessage{json.RawMessage(`{"code":"CODELIST_RESOLUTION_REQUIRED"}`), json.RawMessage(`{"code":"OTHER"}`)}
 	item.Disposition.Alternatives = []analysis.TableCandidate{*p}
 	raw, _ := json.Marshal(projectTableItem(d, item))
-	if strings.Contains(string(raw), "CODELIST_RESOLUTION_REQUIRED") || strings.Contains(string(raw), "schemes") || strings.Count(string(raw), "OTHER") != 2 || len(p.Evidence) != 2 {
+	if strings.Contains(string(raw), "CODELIST_RESOLUTION_REQUIRED") || strings.Contains(string(raw), "schemes") || strings.Count(string(raw), "OTHER") != 0 || len(p.Evidence) != 2 {
 		t.Fatal(string(raw))
 	}
 }

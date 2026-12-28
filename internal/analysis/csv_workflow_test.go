@@ -39,7 +39,9 @@ func TestCSV_C07(t *testing.T) {
 	col := TableWorkItem{Ordinal: 0, Name: items[0].Name}
 	col.Metadata.Intent = ColumnIntent(col.Name)
 	col.Metadata.Discovery.Description = "descrizione"
-	col.Metadata.Discovery.SampleValues = []string{"PRIVATE"}
+	if err := json.Unmarshal([]byte(`{"sampleValues":["PRIVATE"]}`), &col.Metadata.Discovery); err != nil {
+		t.Fatal(err)
+	}
 	raw := csvRemote(TableWork{Start: d.Start, ClassRef: d.RowClass.ClassRef}, col, []string{"it"}, col.Metadata.Intent)
 	if _, ok := closedFields(raw, "intent", "requestedArtifactType", "preferredLanguages", "idempotencyKey", "rowClass", "description"); !ok || strings.Contains(string(raw), "PRIVATE") {
 		t.Fatal(string(raw))

@@ -274,7 +274,7 @@ func assertBatchWire(t *testing.T, contract *jsonschema.Resolved, result *mcp.Ca
 	return ownerObject(result)
 }
 
-func TestDisabledPackBatchOfferKeepsFirstExampleWhenSecondDoesNotFit(t *testing.T) {
+func TestPackBatchOfferWithoutVocabularyDropsHistoricalExamples(t *testing.T) {
 	s := &workflowServer{key: make([]byte, 32)}
 	engine := nextstep.Engine{}
 	scope := analysis.Scope{Service: "test", Principal: "user", Tenant: "tenant"}
@@ -315,19 +315,19 @@ func TestDisabledPackBatchOfferKeepsFirstExampleWhenSecondDoesNotFit(t *testing.
 		}
 		return len(wire)
 	}
-	if size := wireSize(full); size <= analysis.BatchMaxResultBytes {
-		t.Fatalf("fixture unexpectedly fits with both examples: %d bytes", size)
+	if size := wireSize(full); size > analysis.BatchMaxResultBytes {
+		t.Fatalf("historical samples consumed the wire budget: %d bytes", size)
 	}
 	packed, err := s.packBatchOffer(engine, scope, full, expires)
 	if err != nil || len(packed) != 1 {
 		t.Fatalf("pack batch offer: items=%d err=%v", len(packed), err)
 	}
 	item := packed[0].Item
-	if len(item.Examples) != 1 || !bytes.Equal(item.Examples[0], first) || item.Candidates[0].Label != label {
+	if len(item.Examples) != 0 || item.Candidates[0].Label != label {
 		t.Fatalf("unexpected packed examples or candidate label: examples=%d labelBytes=%d", len(item.Examples), len(item.Candidates[0].Label))
 	}
-	if pos, more := batchColumnStart(item); !more || pos != (batchColumnPosition{kind: batchExampleDetail, index: 1}) {
-		t.Fatalf("continuation did not point to the omitted example: %+v, %t", pos, more)
+	if pos, more := batchColumnStart(item); more && pos.kind == batchExampleDetail {
+		t.Fatalf("continuation points to an example: %+v", pos)
 	}
 	full.Items = packed
 	if size := wireSize(full); size > analysis.BatchMaxResultBytes {
@@ -335,7 +335,7 @@ func TestDisabledPackBatchOfferKeepsFirstExampleWhenSecondDoesNotFit(t *testing.
 	}
 }
 
-func TestDisabledPackBatchOfferUsesSpaceReleasedByExampleCursor(t *testing.T) {
+func TestBatchOfferHistoricalCursorDoesNotChangeProjection(t *testing.T) {
 	server := &workflowServer{key: make([]byte, 32)}
 	scope := analysis.Scope{Service: "s", Principal: "p", Tenant: "t"}
 	expires := time.Now().Add(time.Hour).Unix()
@@ -352,33 +352,16 @@ func TestDisabledPackBatchOfferUsesSpaceReleasedByExampleCursor(t *testing.T) {
 			Candidates:          []analysis.BatchCandidate{{ID: "44444444-4444-4444-8444-444444444444", Label: "label", Term: "urn:item", Score: 0.8}},
 		}}}}
 	item := &offer.Items[0].Item
-	all := item.Examples
-	fits := func() bool {
-		body, next := server.batchOfferBody(engine, scope, offer, expires)
-		return batchFits(body, next)
+	body, next := server.batchOfferBody(engine, scope, offer, expires)
+	before, _ := json.Marshal([]any{body, next})
+	item.TruncatedFields = []string{"examples"}
+	item.CandidateCursor = "SENT_900"
+	item.Examples = nil
+	body, next = server.batchOfferBody(engine, scope, offer, expires)
+	after, _ := json.Marshal([]any{body, next})
+	if !bytes.Equal(before, after) || bytes.Contains(after, []byte("SENT_900")) {
+		t.Fatal("historical example cursor changed the public offer")
 	}
-	for labelSize := 900; labelSize <= 1300; labelSize++ {
-		item.Candidates[0].Label = strings.Repeat("&", labelSize)
-		item.Examples, item.TruncatedFields = all, nil
-		if !fits() {
-			continue
-		}
-		item.Examples, item.TruncatedFields = all[:1], []string{"examples"}
-		if fits() {
-			continue
-		}
-		item.Examples = all[:0]
-		if !fits() {
-			continue
-		}
-		item.Examples, item.TruncatedFields = all, nil
-		packed, err := server.packBatchOffer(engine, scope, offer, expires)
-		if err != nil || len(packed) != 1 || len(packed[0].Item.Examples) != 2 {
-			t.Fatalf("the released cursor budget did not fit both examples: %v %v", len(packed), err)
-		}
-		return
-	}
-	t.Fatal("failed to find the cursor boundary")
 }
 func TestPackBatchOfferOmitsAllExamples(t *testing.T) {
 	enableCodelist255(t)
@@ -472,7 +455,7 @@ func TestBatchResultBudgetCountsEscapingAndWaitEnvelope(t *testing.T) {
 		nextstep.WaitRef{Read: "source.analysis.read", Args: selectors, Terminal: []string{"COMPLETE"}, Reason: reason},
 		time.Now(), time.Now().Add(time.Hour))
 	raw := func(padding string) *mcp.CallToolResult {
-		return &mcp.CallToolResult{StructuredContent: nextstep.Object{"analysisId": id, "padding": padding, "next": next}}
+		return &mcp.CallToolResult{StructuredContent: nextstep.Object{"analysisId": id, "name": padding, "next": next}}
 	}
 	var waitPadding string
 	for _, capability := range snapshot.ToolEligible() {
@@ -512,6 +495,7 @@ func TestBatchResultBudgetCountsEscapingAndWaitEnvelope(t *testing.T) {
 	waitEnvelope := func(padding string) *mcp.CallToolResult {
 		observation := nextstep.Observation("source.analysis.read", selectors, ownerObject(raw(padding)))
 		result := waitResult(true, observation, next)
+		projectCachedChat(result)
 		result.StructuredContent.(nextstep.Object)["analysisId"] = id
 		return s.finalizeBatch("ouf.wait", result)
 	}

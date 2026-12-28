@@ -61,7 +61,14 @@ func TestInputConstraintMatchesPublishedOneOfBranches(t *testing.T) {
 			continue
 		}
 		forms := InputForms(c.InputSchema)
-		if !reflect.DeepEqual(forms, want[c.ToolName]) || !strings.Contains(desc, "Input constraint: "+strings.Join(forms, " or ")+".") {
+		published := forms
+		if c.ToolName == "source.file.preview" {
+			published = []string{"(assetId, mode=BATCH_V1, profileId)", "(assetId, profileId)", "(assetId, jobId)", "(view=ASSETS)", "(assetId, profileId, view=COLUMNS)", "(profileId, view=UNITS)", "(profileId, unitRef, view=UNIT)"}
+			if strings.Contains(desc, "GEOMETRY") || strings.Contains(desc, "distinctValues") {
+				t.Fatal("retired preview in tool description")
+			}
+		}
+		if !reflect.DeepEqual(forms, want[c.ToolName]) || !strings.Contains(desc, "Input constraint: "+strings.Join(published, " or ")+".") {
 			t.Errorf("%s: %v", c.ToolName, forms)
 		}
 		delete(want, c.ToolName)

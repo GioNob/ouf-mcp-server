@@ -82,6 +82,10 @@ func (o *batchWorkerOwner) Execute(ctx context.Context, in orchestration.Gateway
 		body = map[string]any{"contract": analysis.BatchContract, "results": rows}
 	case "ouf.semantic.discovery":
 		o.commandCalls++
+		var args map[string]json.RawMessage
+		if json.Unmarshal(in.Arguments, &args) != nil || args["sampleValues"] != nil {
+			return orchestration.GatewayResponse{}, errors.New("unexpected sample data on discovery wire")
+		}
 		var command struct {
 			Intent, IdempotencyKey string
 			analysis.BatchDiscoveryInput

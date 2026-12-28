@@ -95,6 +95,21 @@ func (f *fakeAudit) Audit(_ context.Context, e AuditEvent) error {
 func invocation() Invocation {
 	return Invocation{Identity: Identity{ServicePrincipalID: "mcp", PrincipalID: "agent", TenantID: "tenant"}, CapabilityID: "urban.object.related_search", Owner: "udp", OperationClass: "SEARCH", GatewayBindingRef: "capability://urban.object.related_search", ManifestChecksum: "checksum", Arguments: json.RawMessage(`{"targetTypeCodes":["B","A"],"limit":5}`), IdempotencyKey: "idem", CorrelationID: "corr", Window: time.Minute, Timeout: time.Second, RetryThreshold: 3, Maximum: Cost{ToolCalls: 1, ResultBytes: 32}}
 }
+
+func TestStoredDiscoveryRefusesSamplesBeforeDispatch(t *testing.T) {
+	a, g := new(fakeAdmission), new(fakeGateway)
+	s := Service{Auth: &fakeAuth{true}, Admission: a, Gateway: g, FingerprintKey: make([]byte, 32)}
+	in := invocation()
+	in.Owner, in.CapabilityID, in.OperationClass = "semantic", "ouf.semantic.discovery", "COMMAND"
+	in.GatewayBindingRef = "capability://" + in.CapabilityID
+	for _, field := range []string{`"sampleValues":["PRIVATE_SENT_900"]`, `"description":{"sample":"PRIVATE_SENT_900"}`, `"preferredLanguages":[{"value":"PRIVATE_SENT_900"}]`, `"futureField":"PRIVATE_SENT_900"`} {
+		in.Arguments = json.RawMessage(`{"intent":"via","idempotencyKey":"same-request-key",` + field + `}`)
+		if _, err := s.Call(t.Context(), in); err == nil || err.Error() != "INVALID_DISCOVERY_ARGUMENTS" || a.reserves != 0 || g.calls != 0 {
+			t.Fatal("private discovery", err, a.reserves, g.calls)
+		}
+	}
+}
+
 func TestCSVContextAuthority(t *testing.T) {
 	a, g := new(fakeAdmission), new(fakeGateway)
 	s := Service{Auth: &fakeAuth{true}, Admission: a, Gateway: g, FingerprintKey: make([]byte, 32)}

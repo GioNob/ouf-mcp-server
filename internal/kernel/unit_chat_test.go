@@ -81,8 +81,8 @@ func TestXLSXUploadToReview(t *testing.T) { // MCP-62E-05
 		result := railObject{"profileId": unitProfile, "profileVersion": 2, "sourceKind": "FILE", "origin": railObject{"assetId": unitAsset}}
 		switch r.URL.Path {
 		case "/managed.file/profile":
-			if !reflect.DeepEqual(args["readOptions"], options) {
-				t.Error("readOptions changed", args)
+			if args["readOptions"] != nil {
+				t.Error("chat selected a header row", args)
 			}
 			result["unitSummary"], result["workflowState"] = summary, "SUCCEEDED"
 		case "/managed.file/preview":
@@ -170,7 +170,9 @@ func TestXLSXUploadToReview(t *testing.T) { // MCP-62E-05
 	}}
 	first := e.Evaluate(upload, m.NextPolicies[upload.NextPolicy], nil, asset, false)
 	profileArgs := first["arguments"].(railObject)
-	profileArgs["readOptions"] = options
+	if out, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "source.file.profile", Arguments: railObject{"assetId": unitAsset, "readOptions": options}}); err != nil || !out.IsError {
+		t.Fatal("header override accepted", err)
+	}
 	next := call(first["tool"].(string), profileArgs)["next"].(railObject)
 	follow := func(target string, next railObject) railObject {
 		t.Helper()

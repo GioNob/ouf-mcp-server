@@ -108,7 +108,7 @@ func (s *historyShape) include(root, def nextstep.Object, depth int) {
 	}
 	props, _ := def["properties"].(nextstep.Object)
 	for name, raw := range props {
-		if nextstep.CellField(name) {
+		if nextstep.CellField(name) || name == "readOptions" {
 			continue
 		}
 		if s.fields == nil {

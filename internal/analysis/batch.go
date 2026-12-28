@@ -7,7 +7,6 @@ import (
 	"errors"
 	"net/http"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -77,12 +76,11 @@ type BatchPreviewColumn struct {
 	InvalidCount *int64 `json:"invalidCount,omitempty"`
 	Name         string `json:"-"`
 	BatchColumnMetadata
-	AccessLabel     string              `json:"accessLabel,omitempty"`
-	KeyEvidence     *TableKeyEvidence   `json:"keyEvidence,omitempty"`
-	Intent          string              `json:"intent"`
-	ContextHash     string              `json:"contextHash,omitempty"`
-	Discovery       BatchDiscoveryInput `json:"discovery,omitzero"`
-	SamplesApproved bool                `json:"samplesApproved,omitempty"`
+	AccessLabel string              `json:"accessLabel,omitempty"`
+	KeyEvidence *TableKeyEvidence   `json:"keyEvidence,omitempty"`
+	Intent      string              `json:"intent"`
+	ContextHash string              `json:"contextHash,omitempty"`
+	Discovery   BatchDiscoveryInput `json:"discovery,omitzero"`
 }
 
 type BatchColumnMetadata struct {
@@ -100,9 +98,8 @@ type BatchDiscoveryContext struct {
 }
 
 type BatchDiscoveryInput struct {
-	Description  string   `json:"description,omitempty"`
-	SampleValues []string `json:"sampleValues,omitempty"`
-	RowClass     string   `json:"rowClass,omitempty"`
+	Description string `json:"description,omitempty"`
+	RowClass    string `json:"rowClass,omitempty"`
 }
 
 // BatchDescriptionEnabled is read at plan time. Resumed dispatches use the
@@ -547,7 +544,6 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 			}
 		}
 
-		pageObject := previewObject(body)
 		columns := make([]BatchPreviewColumn, len(cols))
 		for n, col := range cols {
 			metadata := previewObject(col.Raw)
@@ -559,7 +555,7 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 				}
 			}
 			columns[n] = BatchPreviewColumn{Name: col.Name, Intent: ColumnIntent(col.Name), ContextHash: contextHash, BatchColumnMetadata: BatchColumnMetadata{
-				DataType: dataType, Examples: PreviewExamples(pageObject, metadata, 2),
+				DataType: dataType, Examples: []json.RawMessage{},
 			}}
 			if discovery.TableDiscoveryVersion == 1 {
 				columns[n].AccessLabel, _ = metadata["dataAccessLabel"].(string)
@@ -587,14 +583,6 @@ func (c Coordinator) prepareBatchProfile(ctx context.Context, i orchestration.Id
 			}
 			if contextHash != "" {
 				columns[n].Discovery = BatchDiscoveryInput{RowClass: discovery.RowClass}
-				columns[n].SamplesApproved = PreviewAllowsExamples(pageObject, metadata)
-				for _, value := range PreviewExamples(pageObject, metadata, 5) {
-					var sample string
-					if json.Unmarshal(value, &sample) != nil {
-						sample = string(value)
-					}
-					columns[n].Discovery.SampleValues = append(columns[n].Discovery.SampleValues, sample)
-				}
 				if sendDescription {
 					columns[n].Discovery.Description = strings.TrimSpace(discovery.Descriptions[strconv.Itoa(offset+n)])
 				}
@@ -664,61 +652,6 @@ func (c Coordinator) readOwnedProfilePage(ctx context.Context, i orchestration.I
 		return nil, ErrProfile
 	}
 	return r.Body, nil
-}
-
-func previewExamplePolicy(metadata map[string]any) (allowed, labeled bool) {
-	for _, key := range []string{"redacted", "valuesRedacted", "distinctValuesRedacted"} {
-		if flag, present := metadata[key]; present && flag != false {
-			return false, false
-		}
-	}
-	for _, key := range []string{"dataAccessLabel", "accessLabel"} {
-		if label, present := metadata[key]; present {
-			if label != "OPEN" && label != "ANONYMOUS" {
-				return false, false
-			}
-			labeled = true
-		}
-	}
-	return true, labeled
-}
-
-func PreviewAllowsExamples(page, column map[string]any) bool {
-	if manifest.CodelistEnabled() {
-		return false
-	}
-	pageAllowed, _ := previewExamplePolicy(page)
-	columnAllowed, columnLabeled := previewExamplePolicy(column)
-	return pageAllowed && columnAllowed && columnLabeled
-}
-
-// Retain only scalars from the owner's filtered distinct list.
-func PreviewExamples(page, column map[string]any, limit int) []json.RawMessage {
-	examples := make([]json.RawMessage, 0, limit)
-	if !PreviewAllowsExamples(page, column) {
-		return examples
-	}
-	values, _ := column["distinctValues"].([]any)
-	for _, value := range values {
-		switch v := value.(type) {
-		case string:
-			marker := strings.ToUpper(strings.Trim(v, " []<>*"))
-			if marker == "" || marker == "REDACTED" || marker == "MASKED" || utf8.RuneCountInString(v) > 256 || strings.ContainsRune(v, 0) {
-				continue
-			}
-		case bool, json.Number, float64, int:
-		default:
-			continue
-		}
-		raw, err := json.Marshal(value)
-		if err == nil && !slices.ContainsFunc(examples, func(other json.RawMessage) bool { return bytes.Equal(raw, other) }) {
-			examples = append(examples, raw)
-			if len(examples) == limit {
-				break
-			}
-		}
-	}
-	return examples
 }
 
 func previewObject(raw []byte) map[string]any {

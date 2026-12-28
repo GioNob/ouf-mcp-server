@@ -155,22 +155,22 @@ func (c Capability) Description() string {
 	}
 	// The pinned owner manifest also describes historical value pages.
 	// Do not advertise them as agent workflows.
-	if CodelistEnabled() {
-		switch c.ToolName {
-		case "source.file.preview", "source.file.profile", "semantic.propose":
-			c.UseWhen = slices.DeleteFunc(slices.Clone(c.UseWhen), func(s string) bool { return strings.Contains(s, "distinctValues") })
-			c.UseWhen = append(c.UseWhen, "Usa solo metadati strutturali e conteggi. Non chiedere valori della fonte o esempi.")
-			c.ResultSemantics = strings.ReplaceAll(c.ResultSemantics, "with explicitly approved examples", "without source values")
-			if c.ToolName == "source.file.profile" {
-				c.ResultSemantics = "Profile job receipt or structural metadata and aggregate counts"
-			}
+	switch c.ToolName {
+	case "source.file.preview", "source.file.profile", "semantic.propose":
+		c.UseWhen = slices.DeleteFunc(slices.Clone(c.UseWhen), func(s string) bool { return strings.Contains(s, "distinctValues") })
+		c.UseWhen = append(c.UseWhen, "Usa solo metadati strutturali e conteggi. Non chiedere valori della fonte o esempi.")
+		if c.ToolName == "source.file.preview" {
+			c.ResultSemantics = "Schema and job status only. Use ASSETS for uploaded files, UNITS for inventory, UNIT for a selected schema and COLUMNS with nextOffset for column pages. Use mode=BATCH_V1 with assetId and profileId for the verified batch start."
+		}
+		if c.ToolName == "source.file.profile" {
+			c.ResultSemantics = "Profile job receipt or structural metadata and aggregate counts"
 		}
 	}
 	desc := fmt.Sprintf("%s Use when: %s. Do not use when: %s. Preferred alternatives: %s. Result: %s. Security: %s.", c.Purpose, strings.Join(c.UseWhen, "; "), strings.Join(c.DoNotUseWhen, "; "), strings.Join(c.PreferredAlternatives, ", "), c.ResultSemantics, strings.Join(c.SecurityNotes, "; "))
 	forms := InputForms(c.InputSchema)
-	if CodelistEnabled() {
-		forms = slices.DeleteFunc(forms, func(s string) bool { return strings.Contains(s, "distinctValuesCursor") })
-	}
+	forms = slices.DeleteFunc(forms, func(s string) bool {
+		return strings.Contains(s, "distinctValuesCursor") || strings.Contains(s, "GEOMETRY")
+	})
 	if len(forms) > 1 {
 		desc += " Input constraint: " + strings.Join(forms, " or ") + "."
 	}

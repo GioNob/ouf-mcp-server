@@ -234,7 +234,7 @@ func registerPickerUploadTool(server *workflowServer, capability manifest.Capabi
 	}
 	addWorkflowTool(server, &mcp.Tool{
 		Name:        "source.file.upload",
-		Description: pickerDescription("Open the governed OUF file picker for an authenticated human. Choose a CSV table or XLSX workbook. Each worksheet becomes a separate source. The handoffId identifies the status read while the user chooses a file.", "Avvia la scelta protetta di un nuovo CSV. Chiedi alla persona di selezionare il file. Non richiederne il contenuto in chat. Segui next."),
+		Description: "Apri il selettore protetto di ouf. Per CSV, Excel (XLS e XLSX) e GeoPackage (GPKG) fanno fede solo i formati abilitati ed elencati nella pagina di questa installazione. Chiedi alla persona di scegliere il file lì, senza inserirne il contenuto in chat. Usa handoffId per verificare la scelta.",
 		InputSchema: &schema,
 		Meta:        mcp.Meta{"ui": map[string]any{"resourceUri": pickerHandoffURI, "visibility": []string{"model", "app"}}, "openai/widgetAccessible": true},
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input map[string]any) (*mcp.CallToolResult, any, error) {
@@ -889,6 +889,12 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 			return analysisReadError(err), nil, nil
 		}
 		result.Body = body
+	} else if c.ToolName == "source.file.profile" || c.ToolName == "source.file.upload" || c.ToolName == "source.file.upload.status" {
+		body, err := projectFileProfile(result.Body)
+		if err != nil {
+			return errorResult("OWNER_RESULT_INVALID", false), nil, nil
+		}
+		result.Body = body
 	}
 	if isSourceAPITransitionTool(c.ToolName) {
 		var err error
@@ -1279,22 +1285,22 @@ func ownerProblemAt(problem *orchestration.Problem, body []byte, now time.Time) 
 	}
 	// Preserve the lower bound of the whole error (including a nested receipt)
 	// while exposing only typed fields from the owner's body.
-	if json.Valid(body) {
-		var obs map[string]any
-		if json.Unmarshal(body, &obs) == nil {
-			at, valid := orchestration.OwnerDue(obs, now, time.Time{}, problem.RetryAfter)
-			if !valid {
-				return errorResult("OWNER_PROBLEM_INVALID", false)
-			}
-			if at.After(now) {
-				flags.NotBefore = &at
-			}
+	var obs map[string]any
+	if !json.Valid(body) || json.Unmarshal(body, &obs) == nil {
+		at, valid := orchestration.OwnerDue(obs, now, time.Time{}, problem.RetryAfter)
+		if !valid {
+			return errorResult("OWNER_PROBLEM_INVALID", false)
+		}
+		if at.After(now) {
+			flags.NotBefore = &at
 		}
 	}
 	projected := struct {
-		orchestration.Problem
+		Status        int
+		Code          string
+		PolicyVersion *int64 `json:"policyVersion,omitempty"`
 		timing
-	}{*problem, flags}
+	}{problem.Status, chatProblemCode(problem.Code), problem.PolicyVersion, flags}
 	if projected.Code == "" {
 		projected.Code = "OWNER_REQUEST_FAILED"
 	}

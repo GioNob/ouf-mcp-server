@@ -10,6 +10,28 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestSchemaOnlyUnitPage(t *testing.T) {
+	_, pin, _ := fixture(t, 1)
+	pin.UnitRef = "table:0"
+	page := map[string]any{
+		"schema": "ouf.source-unit-profile.v1", "sourceKind": "FILE", "view": "UNIT", "status": "READY",
+		"profileId": pin.ProfileID, "profileVersion": pin.Version, "unitRef": pin.UnitRef, "schemaHash": pin.SchemaHash,
+		"origin": map[string]string{"assetId": pin.AssetID}, "columnCount": 1, "offset": 0, "hasMore": false,
+		"columns": []any{map[string]any{"ordinal": 0, "name": "data", "dataType": "DATE", "dateReader": "DATE_DMY_V1"}},
+	}
+	parse := func() (Profile, []string, error) {
+		raw, _ := json.Marshal(page)
+		return parseProfilePage(raw, pin.AssetID, pin.ProfileID, pin.unitProfileRef(), Profile{}, 0, 1)
+	}
+	if got, names, err := parse(); err != nil || got != pin || len(names) != 1 || names[0] != "data" {
+		t.Fatal(got, names, err)
+	}
+	page["headerConfirmationRequired"] = true
+	if _, _, err := parse(); !errors.Is(err, ErrProfile) {
+		t.Fatal("unconfirmed header accepted")
+	}
+}
+
 func TestSummaryDiscoveryEvidence(t *testing.T) {
 	const job = "abcdef01-2345-4abc-8def-0123456789ab"
 	const uppercaseJob = "ABCDEF01-2345-4ABC-8DEF-0123456789AB"

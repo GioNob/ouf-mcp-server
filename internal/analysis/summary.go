@@ -70,9 +70,15 @@ type previewColumn struct {
 	Raw  json.RawMessage
 }
 
+// The owner decides the header in the picker. An uncertain proposal must
+// never supply column names to either chat or discovery.
+func HeaderPending(page map[string]any) bool {
+	return page["headerConfirmed"] == false || page["headerConfirmationRequired"] == true || page["headerUncertain"] == true
+}
+
 func verifiedProfilePage(body []byte, asset, profile string, unit *UnitProfileRef, pin Profile, offset, limit int, batch ...bool) (Profile, []previewColumn, error) {
 	var page profilePage
-	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &page) != nil {
+	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &page) != nil || HeaderPending(previewObject(body)) {
 		return Profile{}, nil, ErrProfile
 	}
 	view, err := page.normalize(unit, len(batch) > 0 && batch[0])

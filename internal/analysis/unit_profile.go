@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
@@ -88,9 +87,8 @@ func (page *profilePage) normalize(unit *UnitProfileRef, batch bool) (string, er
 		}
 		return "COLUMNS", nil
 	}
-	// CodelistChatProjection retains origin.assetId and the pinned unit,
-	// but omits both file discriminators. Never infer an API origin.
-	projected := manifest.CodelistEnabled() && unit.UnitRef != "collection:0" && page.Schema == "" && page.SourceKind == "" && (page.AssetID == "" || page.AssetID == page.Origin.AssetID)
+	// Structural projections may omit both discriminators. Never infer an API origin.
+	projected := unit.UnitRef != "collection:0" && page.Schema == "" && page.SourceKind == "" && (page.AssetID == "" || page.AssetID == page.Origin.AssetID)
 	if projected {
 		page.Schema, page.SourceKind = "ouf.source-unit-profile.v1", "FILE"
 	}
@@ -101,7 +99,7 @@ func (page *profilePage) normalize(unit *UnitProfileRef, batch bool) (string, er
 		if page.SourceKind != "API" || page.UnitKind != "COLLECTION" || page.AssetID != "" || page.Origin.AssetID != "" || !ValidCollectionOrigin(page.Origin.BindingRef, page.Origin.Collection) {
 			return "", ErrProfile
 		}
-	} else if page.SourceKind != "FILE" || !CanonicalUUID(page.Origin.AssetID) {
+	} else if page.SourceKind != "FILE" || !CanonicalUUID(page.Origin.AssetID) || page.AssetID != "" && page.AssetID != page.Origin.AssetID {
 		return "", ErrProfile
 	}
 	if page.Version != unit.Version {
@@ -117,7 +115,7 @@ func (page *profilePage) normalize(unit *UnitProfileRef, batch bool) (string, er
 		return "", UnitError("ONB_UNIT_SCHEMA_CHANGED")
 	}
 	page.AssetID = page.Origin.AssetID
-	if unit.UnitRef == "table:0" && !batch && !projected {
+	if unit.UnitRef == "table:0" && !batch && !projected && page.ColumnsHash != "" {
 		page.UnitRef, page.SchemaHash = "", page.ColumnsHash
 	}
 	return "UNIT", nil

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"strconv"
 	"strings"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
@@ -49,26 +48,119 @@ func unitProblem(p *orchestration.Problem, body []byte) *mcp.CallToolResult {
 	return errorResult(p.Code, false)
 }
 
-const csvPreviewColumns = "ordinal name nativeType dataType baseType nullable distinctCount role nullCount invalidCount"
+// The same scalar schema applies to legacy jobs (including jobs without
+// format), unit pages, cached observations and compact previews. Never pass
+// an owner object through a scalar slot.
+const columnFields = "ordinal name nativeType dataType inferredType inferredDataType type baseType nullable role dataAccessLabel accessLabel redacted dateReader"
 
-func projectLegacyCSV(body []byte) ([]byte, error) {
-	var obj map[string]any
+func schemaColumn(value any) nextstep.Object {
+	col := scalarFields(value, columnFields)
+	switch col["dateReader"] {
+	case "DATE_ISO_V1", "DATE_DMY_V1", "DATE_DMY_DASH_V1":
+	default:
+		delete(col, "dateReader")
+	}
+	return col
+}
+
+const inventoryFields = "unitRef unitKind hidden status recordCount columnCount hasGeometry"
+const unitSummaryFields = "unitCount readyUnits singleReadyUnitRef"
+const fileFields = "schema sourceKind assetId profileId profileVersion jobId resultRef format view workflowState status state schemaHash columnsHash recordCount rowCount sizeBytes columnCount offset limit hasMore nextOffset nextAfterAssetId unitRef unitKind recordModel " +
+	"handoffId pickerUrl expiresAt waitUntil deadline createdAt startedAt notBefore nextAttemptAt budgetDeadline retryAfterSeconds pollAfterSeconds retryable observationVersion mediaType issuedAt legacy metadataTruncated inventoryComplete"
+
+func scalarFields(value any, fields string) nextstep.Object {
+	out := unitFields(value, fields)
+	for key, v := range out {
+		switch v.(type) {
+		case nil, bool, string, json.Number, float64, int, int64:
+		default:
+			delete(out, key)
+		}
+	}
+	return out
+}
+
+func copySchemaColumns(out, obj nextstep.Object) {
+	if analysis.HeaderPending(obj) {
+		out["headerConfirmationRequired"] = true
+		return
+	}
+	if rows, ok := obj["columns"].([]any); ok {
+		columns := make([]any, 0, len(rows))
+		for _, raw := range rows {
+			if column := schemaColumn(raw); column != nil {
+				columns = append(columns, column)
+			}
+		}
+		out["columns"] = columns
+	}
+}
+
+func fileProfile(obj nextstep.Object) nextstep.Object {
+	out := scalarFields(obj, fileFields)
+	for _, key := range []string{"code", "errorCode"} {
+		if obj[key] != nil {
+			out[key] = chatProblemCode(obj[key])
+		}
+	}
+	if fileLimitReason(obj) {
+		out["message"] = obj["message"]
+	}
+	if summary := scalarFields(obj["unitSummary"], unitSummaryFields); summary != nil {
+		out["unitSummary"] = summary
+	}
+	if origin := scalarFields(obj["origin"], "assetId mediaType"); origin != nil {
+		out["origin"] = origin
+	}
+	copySchemaColumns(out, obj)
+	if analysis.HeaderPending(obj) {
+		delete(out, "unitSummary")
+	} else if meta, ok := obj["metadata"].(nextstep.Object); ok {
+		if layers, ok := meta["layers"].([]any); ok {
+			safe := make([]any, 0, len(layers))
+			for _, row := range layers {
+				if layer, ok := row.(nextstep.Object); ok {
+					part := scalarFields(layer, "unitRef status")
+					copySchemaColumns(part, layer)
+					if len(part) > 0 {
+						safe = append(safe, part)
+					}
+				}
+			}
+			if len(safe) > 0 {
+				out["metadata"] = nextstep.Object{"layers": safe}
+			}
+		}
+	}
+	for _, key := range []string{"items", "assets"} {
+		if rows, ok := obj[key].([]any); ok {
+			items := make([]any, 0, len(rows))
+			for _, row := range rows {
+				if asset := scalarFields(row, "assetId profileId profileVersion format status workflowState createdAt sizeBytes mediaType uploadedAt sourceId"); asset != nil {
+					raw := row.(nextstep.Object)
+					if job := scalarFields(raw["profileJob"], "jobId status resultRef"); job != nil {
+						asset["profileJob"] = job
+					}
+					if expiry := scalarFields(raw["fileExpiry"], "phase expiresAt"); expiry != nil {
+						asset["fileExpiry"] = expiry
+					}
+					items = append(items, asset)
+				}
+			}
+			out[key] = items
+		}
+	}
+	return out
+}
+
+func projectFileProfile(body []byte) ([]byte, error) {
+	var obj nextstep.Object
 	d := json.NewDecoder(bytes.NewReader(body))
 	d.UseNumber()
-	if d.Decode(&obj) != nil || obj["format"] != "CSV" {
-		return body, nil
-	}
-	if !analysis.ValidEvidenceJSON(body) {
+	if !analysis.ValidEvidenceJSON(body) || d.Decode(&obj) != nil || obj == nil {
 		return nil, analysis.ErrProfile
 	}
-	out := unitFields(obj, "schema assetId profileId profileVersion format view workflowState status schemaHash columnsHash recordCount rowCount sizeBytes columnCount offset limit hasMore nextOffset")
-	if rows, ok := obj["columns"].([]any); ok {
-		for n, col := range rows {
-			rows[n] = unitFields(col, csvPreviewColumns)
-		}
-		out["columns"] = rows
-	}
-	return json.Marshal(out)
+	return json.Marshal(fileProfile(obj))
 }
 
 func projectUnitPreview(args, body []byte) ([]byte, error) {
@@ -83,15 +175,15 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	if json.Unmarshal(args, &q) != nil {
 		return nil, analysis.ErrInvalid
 	}
-	if manifest.CodelistEnabled() && q.DistinctValuesCursor != "" {
+	if q.DistinctValuesCursor != "" {
 		return nil, analysis.ErrCursor
 	}
 	if q.View == "GEOMETRY" {
-		return projectGeometryPreview(body, q.ProfileID, q.UnitRef, q.Limit)
+		return nil, analysis.ErrInvalid
 	}
 	if q.View != "UNIT" && q.View != "UNITS" {
 		if !api {
-			return projectLegacyCSV(body)
+			return projectFileProfile(body)
 		}
 		return body, nil
 	}
@@ -108,7 +200,10 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	if !analysis.ValidEvidenceJSON(body) || json.Unmarshal(body, &meta) != nil || meta.ProfileVersion < 1 || meta.HasMore == nil || d.Decode(&obj) != nil {
 		return nil, analysis.ErrProfile
 	}
-	if !api && manifest.CodelistEnabled() && obj["sourceKind"] == nil && obj["schema"] == nil {
+	if !api && analysis.HeaderPending(obj) && q.View == "UNIT" {
+		return json.Marshal(nextstep.Object{"headerConfirmationRequired": true})
+	}
+	if !api && obj["sourceKind"] == nil && obj["schema"] == nil {
 		obj["sourceKind"] = "FILE"
 		switch q.View {
 		case "UNIT":
@@ -117,7 +212,7 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 			obj["schema"] = "ouf.source-unit-inventory.v1"
 		}
 	}
-	origin := unitFields(obj["origin"], "assetId mediaType")
+	origin := scalarFields(obj["origin"], "assetId mediaType")
 	asset, _ := origin["assetId"].(string)
 	if obj["profileId"] != q.ProfileID {
 		return nil, analysis.ErrProfile
@@ -132,18 +227,16 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 	} else if !analysis.CanonicalUUID(asset) || q.AssetID != "" && asset != q.AssetID || obj["sourceKind"] != "FILE" {
 		return nil, analysis.ErrProfile
 	}
-	out := unitFields(obj, "schema sourceKind profileId profileVersion nextOffset hasMore")
+	out := scalarFields(obj, "schema sourceKind profileId profileVersion nextOffset hasMore readerVersion inventoryComplete")
 	out["origin"] = origin
-	csv := !api && q.View == "UNIT" && (q.UnitRef == "table:0" || obj["format"] == "CSV")
-	var field, keys string
+	var field string
 	switch q.View {
 	case "UNITS":
 		if obj["schema"] != "ouf.source-unit-inventory.v1" {
 			return nil, analysis.ErrProfile
 		}
-		out["readerVersion"], out["inventoryComplete"] = obj["readerVersion"], obj["inventoryComplete"]
-		out["unitSummary"] = unitFields(obj["unitSummary"], "unitCount readyUnits singleReadyUnitRef")
-		field, keys = "units", "unitRef unitKind name hidden status recordCount columnCount hasGeometry"
+		out["unitSummary"] = scalarFields(obj["unitSummary"], unitSummaryFields)
+		field = "units"
 		if q.Limit == 0 {
 			q.Limit = 64
 		}
@@ -151,41 +244,16 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 		if obj["schema"] != "ouf.source-unit-profile.v1" || obj["view"] != "UNIT" || obj["unitRef"] != q.UnitRef || (obj["status"] != "READY" && !(api && obj["status"] == "REJECTED")) {
 			return nil, analysis.ErrProfile
 		}
-		for k, v := range unitFields(obj, "view unitRef unitKind unitName status recordModel schemaHash columnsHash limitsProfile recordCount columnCount offset") {
+		for k, v := range scalarFields(obj, "view unitRef unitKind status recordModel schemaHash columnsHash recordCount columnCount offset") {
 			out[k] = v
 		}
-		out["keys"] = unitFields(obj["keys"], "declared candidates")
-		out["geometry"] = nil
-		if obj["geometry"] != nil {
-			g := unitFields(obj["geometry"], "column geometryType dimensions srsId sourceCrs")
-			if geometry, ok := obj["geometry"].(map[string]any); ok && geometry["extent"] != nil {
-				if extent := projectExtent(geometry["extent"]); extent != nil {
-					g["extent"] = extent
-				}
-			}
+		field = "columns"
+		if g := scalarFields(obj["geometry"], "column geometryType dimensions srsId sourceCrs"); g != nil {
 			out["geometry"] = g
 		}
-		params := map[string]any{}
-		source, _ := obj["readParameters"].(map[string]any)
-		for format, fields := range map[string]string{"csv": "delimiter encoding headerRow", "xlsx": "sheet sheetIndex headerRow dateSystem timeZone cellText", "geopackage": "layer geometryColumn sourceCrs"} {
-			if source[format] != nil {
-				params[format] = unitFields(source[format], fields)
-			}
-		}
 		if api {
-			params = map[string]any{"api": unitFields(source["api"], "collection schemaVersion fieldsSha256 deltaMode pageSize")}
-		}
-		out["readParameters"] = params
-		field, keys = "columns", "ordinal name nativeType dataType baseType nullable distinctCount role"
-		if !manifest.CodelistEnabled() {
-			field, keys = "columns", "ordinal name nativeType dataType baseType nullable distinctCount distinctValues distinctValuesComplete distinctValuesCursor role"
-		}
-		if csv || params["csv"] != nil {
-			csv = true
-			keys = csvPreviewColumns
-		}
-		if api {
-			keys = "ordinal name nativeType dataType baseType nullable role"
+			source, _ := obj["readParameters"].(map[string]any)
+			out["readParameters"] = map[string]any{"api": scalarFields(source["api"], "collection schemaVersion fieldsSha256 deltaMode pageSize")}
 			out["recordCount"] = nil
 		}
 		if q.Limit == 0 {
@@ -201,21 +269,25 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 		return nil, analysis.ErrProfile
 	}
 
-	if field == "columns" && q.DistinctValuesCursor == "" {
+	if field == "columns" {
 		if meta.Offset == nil || *meta.Offset != q.Offset || len(rows) == 0 || end > meta.ColumnCount || meta.ColumnCount > 1024 || *meta.HasMore != (end < meta.ColumnCount) {
 			return nil, analysis.ErrProfile
 		}
 	}
-	compact := !api && q.View == "UNIT" && analysis.FileBatchUnit(q.UnitRef) && analysis.FileUnitBatchEnabled() && q.DistinctValuesCursor == ""
+	compact := !api && q.View == "UNIT" && analysis.FileBatchUnit(q.UnitRef) && analysis.FileUnitBatchEnabled()
 	if api && manifest.RowModelEnabled() && q.PracticeRef != "" && q.View == "UNIT" {
 		compact = true
 		rows = rows[:min(len(rows), analysis.BatchMaxItems)]
 	} else if compact {
-		keys = "ordinal name nativeType dataType baseType nullable distinctCount role"
 		rows = rows[:min(len(rows), analysis.BatchMaxItems)]
 	}
 	for i, item := range rows {
-		row := unitFields(item, keys)
+		var row nextstep.Object
+		if field == "columns" {
+			row = schemaColumn(item)
+		} else {
+			row = scalarFields(item, inventoryFields)
+		}
 		if row == nil {
 			return nil, analysis.ErrProfile
 		}
@@ -223,15 +295,11 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 			return nil, analysis.ErrProfile
 		}
 		if field == "units" && row["status"] == "REJECTED" {
-			rejection := unitFields(item.(map[string]any)["rejection"], "code at")
-			if row["unitKind"] == "LAYER" {
-				delete(rejection, "at")
-				code, _ := rejection["code"].(string)
-				if message := nextstep.UnitRejectionMessage(code); message != "" {
-					rejection["message"] = message
-				}
+			rejection := scalarFields(item.(map[string]any)["rejection"], "code")
+			code, _ := rejection["code"].(string)
+			if message := nextstep.UnitRejectionMessage(code); message != "" {
+				row["rejection"] = nextstep.Object{"code": code, "message": message}
 			}
-			row["rejection"] = rejection
 		}
 		if api {
 			row["distinctCount"] = nil
@@ -244,11 +312,6 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 					row[key] = batchTextPrefix(value, 160)
 				}
 			}
-			if !api && !csv {
-				if examples := analysis.PreviewExamples(obj, item.(map[string]any), 5); len(examples) != 0 {
-					row["examples"] = examples
-				}
-			}
 		}
 		rows[i] = row
 	}
@@ -256,9 +319,6 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 		limit, err := setting("OUF_ANALYSIS_BATCH_PAGE_BYTES", analysis.BatchMaxResultBytes, 4096, analysis.BatchMaxResultBytes)
 		if err != nil {
 			return nil, err
-		}
-		if name, ok := out["unitName"].(string); ok {
-			out["unitName"] = batchTextPrefix(name, 160)
 		}
 		for len(rows) > 0 {
 			end := q.Offset + len(rows)
@@ -272,36 +332,12 @@ func projectSchemaPreview(args, body []byte, api bool) ([]byte, error) {
 			if err != nil || len(raw)+len(escaped)+1536 <= limit {
 				return raw, err
 			}
-			if len(rows) == 1 {
-				row := rows[0].(map[string]any)
-				_, examples := row["examples"]
-				_, keyDetails := out["keys"]
-				if examples || keyDetails {
-					delete(row, "examples")
-					delete(out, "keys")
-					continue
-				}
-			}
 			rows = rows[:len(rows)-1]
 		}
 		return nil, analysis.ErrCapacity
 	}
 	out[field] = rows
 	return json.Marshal(out)
-}
-
-func projectExtent(value any) map[string]any {
-	extent := unitFields(value, "minX minY maxX maxY")
-	for _, key := range []string{"minX", "minY", "maxX", "maxY"} {
-		n, ok := extent[key].(json.Number)
-		if !ok {
-			return nil
-		}
-		if _, err := strconv.ParseFloat(n.String(), 64); err != nil {
-			return nil
-		}
-	}
-	return extent
 }
 
 func unitFields(value any, fields string) map[string]any {

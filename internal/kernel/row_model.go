@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
-	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -132,15 +131,8 @@ func (s *workflowServer) projectRow(ctx context.Context, start analysis.BatchSta
 		data["contract"] = p.Contracts.Model
 	}
 
-	if !manifest.CodelistEnabled() && p.Reason != "" {
-		data["proposalComment"] = p.Reason
-	}
 	if ch := m.Plan.Change; ch != nil {
 		data["change"] = nextstep.Object{"previousRevision": ch.PreviousRevision, "kind": ch.Kind, "source": ch.Source}
-		if !manifest.CodelistEnabled() {
-			change := data["change"].(nextstep.Object)
-			change["question"], change["answer"] = ch.Question, ch.Answer
-		}
 		if p.Contracts.Model != "" {
 			change := data["change"].(nextstep.Object)
 			change["previousBasisHash"] = ch.PreviousBasisHash
@@ -157,9 +149,6 @@ func (s *workflowServer) projectRow(ctx context.Context, start analysis.BatchSta
 			obligations = append(obligations, nextstep.Object{"owner": rule.Owner, "phase": rule.Phase, "code": rule.Code, "obligation": rule.Obligation})
 		case "FAIL":
 			failures = append(failures, nextstep.Object{"code": rule.Code})
-			if !manifest.CodelistEnabled() {
-				failures[len(failures)-1]["counterexample"] = rule.Counterexample
-			}
 		}
 	}
 	data["obligations"] = obligations

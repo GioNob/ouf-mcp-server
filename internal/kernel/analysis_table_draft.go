@@ -221,9 +221,7 @@ func projectTableClass(row analysis.TableRowClass) tableClassProjection {
 		preferred = row.RecommendedRef
 	}
 	for _, candidate := range row.Candidates {
-		if manifest.CodelistEnabled() {
-			candidate.Evidence, candidate.Gaps, candidate.Published = nil, nil, nil
-		}
+		candidate.Evidence, candidate.Gaps, candidate.Published = nil, nil, nil
 		if candidate.ClassRef == preferred {
 			out.Preferred = &candidate
 		}
@@ -250,21 +248,17 @@ func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.T
 		item.SearchedIntents = nil
 		return item
 	}
-	if manifest.CodelistEnabled() {
-		if item.Reading == "" {
-			item = d.Start.CSV.CSVReadings([]analysis.TableItem{item})[0]
+	if item.Reading == "" {
+		item = d.Start.CSV.CSVReadings([]analysis.TableItem{item})[0]
+	}
+	item = chatTableItem(item)
+	if d.Start.CSV != nil && d.Start.CSV.Pin.TypedColumns != nil {
+		if p := item.Disposition.Preferred; p != nil {
+			p.Transform = analysis.TableTransform{}
 		}
-		item = chatTableItem(item)
-		if d.Start.CSV != nil && d.Start.CSV.Pin.TypedColumns != nil {
-			if p := item.Disposition.Preferred; p != nil {
-				p.Transform = analysis.TableTransform{}
-			}
-			for n := range item.Disposition.Alternatives {
-				item.Disposition.Alternatives[n].Transform = analysis.TableTransform{}
-			}
+		for n := range item.Disposition.Alternatives {
+			item.Disposition.Alternatives[n].Transform = analysis.TableTransform{}
 		}
-	} else {
-		item.Examples = []json.RawMessage{}
 	}
 	item.Disposition = item.Disposition.SafeMeanings()
 	if d.RowClass.Pipeline != nil && manifest.CodelistEnabled() {
@@ -670,10 +664,7 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 		return batchReadFailure(id, analysis.ErrInvalid)
 	}
 	scope := analysis.IdentityScope(i)
-	binding := tableDraftBinding(id, tableDetailView+"/"+strconv.Itoa(ordinal))
-	if manifest.CodelistEnabled() {
-		binding = tableDraftBinding(id, tableDetailView+"/safe-v1/"+strconv.Itoa(ordinal))
-	}
+	binding := tableDraftBinding(id, tableDetailView+"/safe-v1/"+strconv.Itoa(ordinal))
 	var position analysis.Position
 	if cursor != "" {
 		var err error
@@ -750,9 +741,7 @@ func (s *workflowServer) readTableDetail(ctx context.Context, c analysis.Coordin
 		}
 		if batchFits(body, next, min(s.batchPageBytes(), analysis.BatchMaxResultBytes)) {
 			result := localBatchResult(body, next)
-			if manifest.CodelistEnabled() {
-				result.Meta[tableProjectionMeta] = safeTableProjection{}
-			}
+			result.Meta[tableProjectionMeta] = safeTableProjection{}
 			return result
 		}
 	}

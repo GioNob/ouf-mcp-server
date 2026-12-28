@@ -188,10 +188,16 @@ func TestNextProjection255l(t *testing.T) {
 						engine := e
 						engine.WaitRead = wait
 						n := engine.Evaluate(manifest.Capability{NextPolicy: name}, policy, input, obs, false)
-						if !manifest.CodelistEnabled() && n["reasonCode"] != r.Reason {
+						if r.When["#afterCursorColumn"] != "" {
+							if n["tool"] == "source.file.preview" && n["action"] == "CALL_TOOL" {
+								t.Fatal("retired value page", n)
+							}
+							return n
+						}
+						if r.When["#incompleteColumn"] == "" && !manifest.CodelistEnabled() && n["reasonCode"] != r.Reason {
 							t.Fatalf("unreached rule: %v", n)
 						}
-						if r.When["#incompleteColumn"] != "" && manifest.CodelistEnabled() {
+						if r.When["#incompleteColumn"] != "" {
 							t.Log("distinctValuesComplete and distinctValuesCursor lead to cell samples; continue from profile metadata")
 							if n["action"] != "CALL_TOOL" || !s.engine(t.Context()).Valid(n["tool"].(string), n["arguments"].(obj)) {
 								t.Fatalf("invalid continuation %v", n)
@@ -293,7 +299,7 @@ func TestCSVPreviewRequestProfile255n(t *testing.T) {
 		input := nextstep.Object{"assetId": parityID, "profileId": parityID}
 		body := nextstep.Object{"workflowState": "PROFILE_AVAILABLE", "format": "CSV", "columns": []any{nextstep.Object{"name": "sigla", "dataType": "STRING"}}}
 		n := s.engine(t.Context()).Evaluate(c, s.manifest.NextPolicies[c.NextPolicy], input, body, false)
-		if enabled && n["tool"] != "source.analysis.plan" || !enabled && (n["action"] != "BLOCKED" || n["actor"] != "OPERATOR" || n["reasonCode"] != "PLAN_COLUMN_DISCOVERY") {
+		if n["tool"] != "source.analysis.plan" {
 			t.Fatal(enabled, n)
 		}
 	}
@@ -307,7 +313,7 @@ func checkProjection255(t *testing.T, e nextstep.Engine, body nextstep.Object, s
 		for _, enabled := range []bool{false, true} {
 			t.Setenv(manifest.CodelistSetting, fmt.Sprint(enabled))
 			page := ownerObject(&mcp.CallToolResult{StructuredContent: body})
-			if enabled {
+			{
 				// Cells, examples, free text and cursors to sample pages are private.
 				page["examples"], page["message"], page["cells"] = []any{paritySecret}, paritySecret, []any{paritySecret}
 				if cols, ok := page["columns"].([]any); ok && len(cols) > 0 {
@@ -333,7 +339,7 @@ func checkProjection255(t *testing.T, e nextstep.Engine, body nextstep.Object, s
 				projectCachedChat(result)
 				n = ownerObject(result)["next"].(obj)
 			}
-			if enabled {
+			{
 				raw, err := json.Marshal([]any{result, n})
 				if err != nil || strings.Contains(string(raw), paritySecret) {
 					t.Fatal("private value in response", err)
@@ -353,7 +359,7 @@ func checkProjection255(t *testing.T, e nextstep.Engine, body nextstep.Object, s
 			}
 			if !enabled && !wait {
 				want = string(raw)
-			} else if string(raw) != want && !(enabled && strings.HasPrefix(want, `["CALL_TOOL","DISTINCT_VALUES_PAGE",`)) {
+			} else if string(raw) != want {
 				t.Errorf("wait=%v: %s -> %s", wait, want, raw)
 			}
 		}

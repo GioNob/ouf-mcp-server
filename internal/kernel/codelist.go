@@ -181,19 +181,9 @@ func chatColumns(input any) []any {
 	columns, _ := input.([]any)
 	out := make([]any, 0, len(columns))
 	for _, value := range columns {
-		col := unitFields(value, "ordinal name nativeType dataType inferredType inferredDataType type baseType nullable distinctCount nullCount distinctValueCount distinctValuesCount role dataAccessLabel accessLabel redacted")
+		col := schemaColumn(value)
 		if col != nil {
-			// Older profiles used the same key for a count and for cell values.
 			raw, _ := value.(nextstep.Object)
-			if count, ok := raw["distinctValues"].(json.Number); ok && col["distinctCount"] == nil && col["distinctValueCount"] == nil && col["distinctValuesCount"] == nil {
-				col["distinctCount"] = count
-			}
-			for key, val := range col {
-				switch val.(type) {
-				case []any, nextstep.Object:
-					delete(col, key)
-				}
-			}
 			if offers := chatOffers(raw["disposition"]); len(offers) > 0 {
 				col["disposition"] = offers
 			}
@@ -230,9 +220,6 @@ func projectChatText(result *mcp.CallToolResult) {
 }
 
 func projectCachedChat(result *mcp.CallToolResult) {
-	if !manifest.CodelistEnabled() {
-		return
-	}
 	body := ownerObject(result)
 	if body == nil {
 		result.StructuredContent = nil
@@ -292,7 +279,7 @@ func restrictHistory(obj nextstep.Object, kind string) {
 		controlTypes().summary.project(obj)
 		return
 	}
-	const structure = "assetId profileId profileVersion jobId status resultRef errorCode diagnosticCategory format rows recordModel proposalStatus strategy view schemaHash schemaVersion columnCount rowCount nullCount distinctCount offset limit hasMore nextOffset limitsProfile unitRef unitCount layer name field dataType baseType type nullable index ordinal discoveryKind discoveryVersion metadataTruncated kind position required columnName"
+	const structure = "assetId profileId profileVersion jobId status resultRef errorCode headerConfirmationRequired format rows recordModel proposalStatus strategy view schemaHash schemaVersion columnCount rowCount offset limit hasMore nextOffset limitsProfile unitRef unitCount name field dataType baseType type nullable index ordinal discoveryKind discoveryVersion metadataTruncated kind position required columnName"
 	const status = "analysisId batchId state phase version revision revisionScope observationVersion mode station code retryable count total pending completed failed matched ready blocked matchedPublished candidatesReady noCandidates requestId practiceRef sourceId onboardingVersionId lockVersion receiptRef challengeStatus challengeExpired challengeRenewable humanReviewPending expiresAt reviewUrl publicationRef canonicalType nextCursor cursor notBefore pollAfterSeconds retryAfterSeconds reasonCode nextCommandKey hasMore"
 	scalars := structure + " " + status
 	groups := "origin metadata layers units columns unitProfileRef unitSummary identityProposal diagnostics counts"
@@ -361,10 +348,10 @@ func restrictHistory(obj nextstep.Object, kind string) {
 		scalars = "owner phase code obligation"
 		groups = ""
 	case "diagnostics":
-		scalars = "code column expected actual"
+		scalars = "code column"
 		groups = ""
 	case "columns":
-		scalars = "ordinal name nativeType dataType inferredType inferredDataType type baseType nullable distinctCount nullCount distinctValueCount distinctValuesCount role dataAccessLabel accessLabel redacted"
+		scalars = columnFields
 		groups = ""
 	case "origin":
 		scalars = "assetId"
@@ -373,9 +360,10 @@ func restrictHistory(obj nextstep.Object, kind string) {
 		scalars = "assetId profileId profileVersion unitRef schemaHash columnCount"
 		groups = ""
 	case "unitSummary":
-		// The next step after profiling depends on these two fields.
-		scalars = structure + " readyUnits singleReadyUnitRef"
-	case "metadata", "layers", "units", "identityProposal":
+		scalars, groups = unitSummaryFields, ""
+	case "units", "layers":
+		scalars, groups = inventoryFields, "columns"
+	case "metadata", "identityProposal":
 		scalars = structure
 	}
 	fields := strings.Fields(scalars)
@@ -670,6 +658,10 @@ var chatRuleCodes = map[string]struct{}{
 	"OUTCOME_ROWS":                                {},
 	"OUTCOME_SCHEMA":                              {},
 	"OWNER_OUTCOME_UNCERTAIN":                     {},
+	"OWNER_MAPPING_INVALID":                       {},
+	"ONB_HEADER_NOT_CONFIRMED":                    {},
+	"ONB_FILE_PROFILE_FAILED":                     {},
+	"ONB_PROFILE_LEASE_EXHAUSTED":                 {},
 	"OWNER_REVIEW_LINK_UNAVAILABLE":               {},
 	"PAIR_FIELD":                                  {},
 	"PLAN_COLUMN_DISCOVERY":                       {},
@@ -693,6 +685,7 @@ var chatRuleCodes = map[string]struct{}{
 	"ROW_LEAF":                                    {},
 	"ROW_PENDING_BASIS":                           {},
 	"ROW_SIZE":                                    {},
+	"ROW_STALE_VERSION":                           {},
 	"SCOPE_MISSING":                               {},
 	"SEMANTIC_ADOPTION_REJECTED":                  {},
 	"SEMANTIC_ADOPTION_UNAVAILABLE":               {},
@@ -845,6 +838,13 @@ func projectChatPage(value any, freshDetail bool) {
 			clear(obj)
 			return
 		}
+		if analysis.HeaderPending(obj) {
+			obj["headerConfirmationRequired"] = true
+			delete(obj, "columns")
+			delete(obj, "metadata")
+			delete(obj, "layers")
+			delete(obj, "unitSummary")
+		}
 		for key, child := range obj {
 			switch strings.ToLower(key) {
 			case "rowoutcome", "message", "detail", "error", "title":
@@ -859,7 +859,7 @@ func projectChatPage(value any, freshDetail bool) {
 				rows, _ := child.([]any)
 				safe := []any{}
 				for _, row := range rows {
-					if d := unitFields(row, "code column expected actual"); d != nil {
+					if d := scalarFields(row, "code column"); d != nil {
 						chatProjection(d)
 						safe = append(safe, d)
 					}
@@ -867,7 +867,9 @@ func projectChatPage(value any, freshDetail bool) {
 				obj[key] = safe
 				continue
 			case "rows":
-				if _, ok := child.([]any); ok {
+				switch child.(type) {
+				case json.Number, float64, int64, int:
+				default:
 					delete(obj, key)
 					continue
 				}

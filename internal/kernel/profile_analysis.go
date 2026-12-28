@@ -69,6 +69,28 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 			},
 		})
 	}
+	if c.ToolName == "source.analysis.plan" {
+		// The coordinator validates each task against its own capability.
+		// Publish only the union of public fields for the nested work form.
+		item := schema.Properties["work"].Items
+		hint := item.Properties["intentHint"]
+		delete(hint.Properties, "distinctCount")
+		delete(hint.Properties, "distinctValues")
+		args := item.Properties["arguments"]
+		args.AdditionalProperties = &jsonschema.Schema{Not: &jsonschema.Schema{}}
+		for _, name := range item.Properties["tool"].Enum {
+			capability, ok := analysis.Find(snapshot, name.(string))
+			var task jsonschema.Schema
+			if !ok || json.Unmarshal(capability.InputSchema, &task) != nil {
+				panic("missing analysis work schema")
+			}
+			for field := range task.Properties {
+				if field != "sampleValues" && field != "idempotencyKey" && args.Properties[field] == nil {
+					args.Properties[field] = &jsonschema.Schema{}
+				}
+			}
+		}
+	}
 	tool := &mcp.Tool{Name: c.ToolName, Description: c.Description(), InputSchema: &schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: c.ToolName == "source.analysis.read"}}
 	if c.ToolName == "source.analysis.read" && analysis.MeaningReviewEnabled() {
 		tool.Description += " Riporta i nomi delle colonne pubbliche, riservate ed escluse e i motivi raggruppati delle righe ferme solo quando attestati da next. Non dedurre nomi dai conteggi o dalla proposta iniziale."

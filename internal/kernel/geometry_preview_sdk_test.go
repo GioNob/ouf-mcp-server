@@ -73,7 +73,7 @@ func TestGeoPackageGeometrySDKSubjectAndValidation(t *testing.T) {
 				t.Fatal("argomenti non validi inoltrati")
 			}
 			out := call(railObject{"view": "GEOMETRY", "profileId": unitProfile, "unitRef": "layer:0", "assetId": unitAsset, "limit": 3})
-			if out.IsError || gateway.calls.Load() != before+1 {
+			if !out.IsError || gateway.calls.Load() != before {
 				t.Fatal(out)
 			}
 			body := ownerObject(out)
