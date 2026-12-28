@@ -702,6 +702,11 @@ func (s *Signer) Open(token string, binding []byte) (WaitRef, error) {
 	if err == nil && ref.InputID != "" {
 		err = s.restore(&ref, binding, false)
 	}
+	// A legacy poll proves no elapsed idle time. ContinuePoll carries this
+	// first observation forward without changing the signed retry deadline.
+	if err == nil && len(ref.Terminal) > 0 && ref.Since <= 0 {
+		ref.Since = time.Now().UnixMilli()
+	}
 	return ref, err
 }
 
@@ -757,7 +762,11 @@ func (r WaitRef) Background(message string, readable bool) Object {
 		strings.Contains(lower, "configurazione") && (strings.Contains(lower, "errata") || strings.Contains(lower, "manca") || strings.Contains(lower, "correggere") || strings.Contains(lower, "non valida") || strings.Contains(lower, "non è valida")) {
 		advice = " Avvisa l’amministratore."
 	}
-	msg := "Dalle " + display(time.UnixMilli(r.Since), displayTime) + " non ci sono novità." + advice + " " + message
+	msg := "Non ci sono novità."
+	if r.Since > 0 {
+		msg = "Dalle " + display(time.UnixMilli(r.Since), displayTime) + " non ci sono novità."
+	}
+	msg += advice + " " + message
 	next := ManualBlock(BackgroundWait, msg, "AGENT")
 	if readable && !PrivateArguments(r.Args) {
 		next = Block(BackgroundWait, r.Read, msg)

@@ -491,7 +491,7 @@ func TestCSVLoadedButReserved(t *testing.T) {
 		{"held during a change", "DELIVERED", "HELD", opened, 1, untold, false, 409, 0, "ANALYSIS_NEXT_PAGE", "Il caricamento è sospeso e il lavoro è conservato. Rileggo la pratica", "", 0, 0},
 		{"nobody answers", "VISIBLE", busy, opened, 1, untold, false, 409, 0, "CSV_GENERATION_CHANGED", "riprovare quando vuoi", "stanno cambiando", time.Hour, 2 * time.Hour},
 	} {
-		t.Run(c.name, func(t *testing.T) {
+		run := func(t *testing.T, background bool) {
 			synctest.Test(t, func(t *testing.T) {
 				table := newJourney(t, "tutti", 1)
 				store, pin := table.store, table.store.start.CSV.Pin
@@ -571,10 +571,19 @@ func TestCSVLoadedButReserved(t *testing.T) {
 					t.Fatal("later text", later)
 				}
 				msg, _ := next["userMessage"].(string)
-				if spent := time.Since(start); next["reasonCode"] != c.code || !strings.Contains(msg, c.text) || utf8.RuneCountInString(msg) > 400 || spent < c.least || spent > c.most {
+				if background {
+					zone, err := nextstep.DisplayZone()
+					if err != nil {
+						t.Fatal(err)
+					}
+					prefix := "Dalle " + start.In(zone).Format("15:04 del 02/01") + " non ci sono novità."
+					if spent := time.Since(start); spent != 10*time.Minute || next["reasonCode"] != nextstep.BackgroundWait || next["action"] != "BLOCKED" || next["actor"] != "AGENT" ||
+						!strings.HasPrefix(msg, prefix) || !strings.Contains(msg, "come va?") || utf8.RuneCountInString(msg) > 400 {
+						t.Fatal(spent, next)
+					}
+				} else if spent := time.Since(start); next["reasonCode"] != c.code || !strings.Contains(msg, c.text) || utf8.RuneCountInString(msg) > 400 || spent < c.least || spent > c.most {
 					t.Fatal(spent, next)
-				}
-				if c.code == "ANALYSIS_NEXT_PAGE" {
+				} else if c.code == "ANALYSIS_NEXT_PAGE" {
 					// The practice follows its own load: the search does not close it.
 					if args, _ := next["arguments"].(nextstep.Object); next["action"] != "CALL_TOOL" || next["tool"] != "source.analysis.read" || args["view"] != "ROW_MODEL" {
 						t.Fatal(next)
@@ -589,6 +598,18 @@ func TestCSVLoadedButReserved(t *testing.T) {
 					t.Fatal("a read changed the practice")
 				}
 			})
+		}
+		long := c.most > time.Hour || c.name == "practice unreadable"
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("OUF_WAIT_NO_PROGRESS_SECONDS", "600")
+			run(t, long)
 		})
+		if long {
+			// Keep checking eventual recovery and owner deadlines beyond the default turn.
+			t.Run(c.name+"/extended", func(t *testing.T) {
+				t.Setenv("OUF_WAIT_NO_PROGRESS_SECONDS", "10800")
+				run(t, false)
+			})
+		}
 	}
 }

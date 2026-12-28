@@ -8,6 +8,29 @@ import (
 	"time"
 )
 
+func TestPollWithoutStart(t *testing.T) {
+	s, err := NewSigner(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := []byte("reader")
+	for _, missing := range []int64{0, time.Time{}.UnixMilli()} {
+		ref := WaitRef{Since: missing, Read: "source.analysis.read", Terminal: []string{"DONE"}}
+		token, err := s.sealWait(ref, binding, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := time.Now().UnixMilli()
+		got, err := s.Open(token, binding)
+		if err != nil || got.Since < before || got.Since > time.Now().UnixMilli() {
+			t.Errorf("missing start %d reopened at %d: %v", missing, got.Since, err)
+		}
+		if msg := ref.Background("", false)["userMessage"].(string); strings.Contains(msg, "Dalle ") {
+			t.Errorf("invented start: %s", msg)
+		}
+	}
+}
+
 func TestWaitRefAcceptsLegacyLinkField(t *testing.T) {
 	s, err := NewSigner(make([]byte, 32))
 	if err != nil {

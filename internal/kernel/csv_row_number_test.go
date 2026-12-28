@@ -183,6 +183,8 @@ func (s *observedJourney) ReadOwnerObservation(context.Context, orchestration.Id
 // From the request of the plan to the published data, with one question. Every
 // call opens a new chat, so the answer never lives in the memory of one.
 func TestCSVRowNumberJourney(t *testing.T) {
+	// Observe the summary's full 15-minute budget before the chat yields.
+	t.Setenv("OUF_WAIT_NO_PROGRESS_SECONDS", "901")
 	synctest.Test(t, func(t *testing.T) {
 		table, call := numberedJourney(t)
 		type obj = nextstep.Object
