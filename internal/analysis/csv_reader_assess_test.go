@@ -82,7 +82,17 @@ func (g *readerSemantic) assess(args, tc json.RawMessage) orchestration.GatewayR
 	col := g.proofs["columns"].([]csvObject)[n]
 	rangeName := []string{"string", "integer", "date", "string", "string", "string", "int", "integer", "int", "date", "date", "date", "date", "int"}[n]
 	dataType := "STRING"
-	count, invalid := g.rows, 0
+	// Reconcile the private counts even for IDENTITY and rejected readers.
+	// The public target must not carry these statistics, even as nulls.
+	count := col["nonNullCount"].(int)
+	if count+col["blankCount"].(int)+col["nullCount"].(int) != g.rows {
+		t.Fatal("reader row count", n)
+	}
+	for _, key := range []string{"nonNullCount", "invalidCount", "validCount", "blankCount", "nullCount"} {
+		if _, present := profile[key]; present {
+			t.Fatal("private reader count in profile", n, key)
+		}
+	}
 	evidence := csvObject{"code": "IDENTITY_TRANSFORM", "ordinal": n, "details": csvObject{"version": 1}}
 	reject := func(verdict, code string) orchestration.GatewayResponse {
 		return liveResponse(csvObject{"verdict": verdict, "reasonCodes": []string{code}, "gaps": []string{code}})
@@ -96,10 +106,9 @@ func (g *readerSemantic) assess(args, tc json.RawMessage) orchestration.GatewayR
 			t.Fatal("proof binding", n)
 		}
 		dataType = map[string]string{"INTEGER_V1": "INTEGER", "DATE_ISO_V1": "DATE", "DATE_DMY_V1": "DATE", "DATE_DMY_DASH_V1": "DATE"}[tr.ID]
-		count = col["nonNullCount"].(int)
 		proof := col[tr.ID].(csvObject)
-		invalid = proof["invalidCount"].(int)
-		if dataType == "" || count == 0 || invalid != 0 && col["partial"] != true || proof["validCount"] != count-invalid || profile["dataType"] != dataType || profile["nonNullCount"] != nil {
+		invalid := proof["invalidCount"].(int)
+		if dataType == "" || count == 0 || invalid != 0 && col["partial"] != true || proof["validCount"] != count-invalid || profile["dataType"] != dataType {
 			t.Fatal("reader counts", n)
 		}
 		if tr.ID == "INTEGER_V1" && (proof["leadingZeroCount"] != 0 || proof["overLimitCount"] != 0) {
@@ -116,10 +125,7 @@ func (g *readerSemantic) assess(args, tc json.RawMessage) orchestration.GatewayR
 		}
 		details := csvObject{
 			"reader": tr.ID, "contract": g.proofs["contract"], "readerVersion": 1, "physicalType": "string", "dataType": dataType,
-			"validCount": count - invalid, "nonNullCount": count, "invalidCount": invalid, "proofHash": hash, "columnHash": col["columnHash"], "rangeIri": readerXSD + rangeName}
-		for _, k := range []string{"validCount", "nonNullCount", "invalidCount", "columnHash"} {
-			delete(details, k)
-		}
+			"proofHash": hash, "rangeIri": readerXSD + rangeName}
 		if proof["ambiguousCount"] != nil && proof["ambiguousCount"] != 0 {
 			details["requiresConfirmation"] = true
 		}
@@ -127,7 +133,7 @@ func (g *readerSemantic) assess(args, tc json.RawMessage) orchestration.GatewayR
 	} else if rangeName != "string" {
 		return reject("INCOMPATIBLE", "RANGE_TYPE_INCOMPATIBLE")
 	}
-	if profile["dataType"] != dataType || profile["nonNullCount"] != nil || profile["invalidCount"] != nil {
+	if profile["dataType"] != dataType {
 		t.Fatal("profile", n)
 	}
 	term := func(p PublishedMatch, kind, role string) CSVTerm {

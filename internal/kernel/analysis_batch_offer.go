@@ -487,14 +487,23 @@ func batchCandidatePage(body nextstep.Object, item, frozen analysis.BatchItem, p
 	return next, nil
 }
 
+// Only the authorized column reader builds these fragments. A decoded
+// "detail" from an owner problem or an old cache entry has no such provenance.
+type batchTextDetail struct {
+	Field       string `json:"field"`
+	CandidateID string `json:"candidateId,omitempty"`
+	Offset      int    `json:"offset"`
+	Text        string `json:"text"`
+}
+
 func batchDetailPage(body nextstep.Object, item, frozen analysis.BatchItem, pos batchColumnPosition, nextFor func(batchColumnPosition, bool) nextstep.Object, limits ...int) (nextstep.Object, error) {
-	detail := nextstep.Object{"offset": pos.offset}
+	detail := batchTextDetail{Offset: pos.offset}
 	var text string
 	switch pos.kind {
 	case batchNameDetail:
-		detail["field"], text = "name", item.Name
+		detail.Field, text = "name", item.Name
 	case batchIntentDetail:
-		detail["field"], text = "intent", item.Intent
+		detail.Field, text = "intent", item.Intent
 	case batchExampleDetail:
 		return nil, analysis.ErrCursor
 	case batchLabelDetail, batchTermDetail, batchPageLabelDetail, batchPageTermDetail:
@@ -502,10 +511,10 @@ func batchDetailPage(body nextstep.Object, item, frozen analysis.BatchItem, pos 
 			return nil, analysis.ErrCursor
 		}
 		candidate := item.Candidates[0]
-		detail["candidateId"] = candidate.ID
-		detail["field"], text = "label", candidate.Label
+		detail.CandidateID = candidate.ID
+		detail.Field, text = "label", candidate.Label
 		if pos.kind == batchTermDetail || pos.kind == batchPageTermDetail {
-			detail["field"], text = "term", candidate.Term
+			detail.Field, text = "term", candidate.Term
 		}
 	}
 	runes := []rune(text)
@@ -517,7 +526,7 @@ func batchDetailPage(body nextstep.Object, item, frozen analysis.BatchItem, pos 
 		maxText = min(maxText, limits[0]-2048)
 	}
 	part := batchTextPrefix(string(runes[pos.offset:]), maxText)
-	detail["text"] = part
+	detail.Text = part
 	body["detail"] = detail
 	if end := pos.offset + len([]rune(part)); end < len(runes) {
 		pos.offset = end

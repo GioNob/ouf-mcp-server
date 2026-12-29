@@ -295,6 +295,13 @@ func projectTableItem(d analysis.TableDraft, item analysis.TableItem) analysis.T
 	return item
 }
 
+type draftFields analysis.TableDraft
+
+type tableDraftProjection struct {
+	draftFields
+	RowClass tableClassProjection `json:"rowClass"`
+}
+
 func projectTableDraft(d analysis.TableDraft) any {
 	if d.Start.CSV != nil && d.Start.CSV.Pin.CodelistV2() {
 		d.CatalogHash, d.MappingHash, d.ProfileRef = "", "", nil
@@ -303,11 +310,7 @@ func projectTableDraft(d analysis.TableDraft) any {
 	for n, item := range d.Items {
 		d.Items[n] = projectTableItem(d, item)
 	}
-	type draftFields analysis.TableDraft
-	return struct {
-		draftFields
-		RowClass tableClassProjection `json:"rowClass"`
-	}{draftFields(d), projectTableClass(d.RowClass)}
+	return tableDraftProjection{draftFields(d), projectTableClass(d.RowClass)}
 }
 
 func compactTableHeader(d *analysis.TableDraft) {

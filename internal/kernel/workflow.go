@@ -494,7 +494,7 @@ func ownerObject(result *mcp.CallToolResult) nextstep.Object {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
 	if decoder.Decode(&obj) == nil {
-		retainPublicSummaries(result.StructuredContent, obj)
+		retainPublicProjections(result.StructuredContent, obj)
 		if at, ok := result.Meta["ouf/ownerNotBefore"].(string); ok && obj != nil {
 			obj["transportNotBefore"] = at
 		}

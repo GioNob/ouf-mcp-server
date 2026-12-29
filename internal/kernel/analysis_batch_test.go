@@ -275,6 +275,65 @@ func assertBatchWire(t *testing.T, contract *jsonschema.Resolved, result *mcp.Ca
 	return ownerObject(result)
 }
 
+func TestBatchTextDetailChatProjection(t *testing.T) {
+	enableCodelist255(t)
+	text := strings.Repeat("<>&è🌍", 1000)
+	const candidateID = "33333333-3333-4333-8333-333333333333"
+	for kind, field := range map[int]string{
+		batchNameDetail: "name", batchIntentDetail: "intent", batchLabelDetail: "label", batchTermDetail: "term",
+		batchPageLabelDetail: "label", batchPageTermDetail: "term",
+	} {
+		candidate := analysis.BatchCandidate{ID: candidateID, Label: text, Term: "urn:fixture"}
+		if field == "term" {
+			candidate.Term = text
+		}
+		item := analysis.BatchItem{Name: text, Intent: text, Candidates: []analysis.BatchCandidate{candidate}}
+		pos := batchColumnPosition{kind: kind}
+		var got strings.Builder
+		offset := 0
+		for more := true; more; {
+			body := nextstep.Object{"view": "CANDIDATES", "mode": analysis.BatchMode}
+			_, err := batchDetailPage(body, item, analysis.BatchItem{}, pos, func(p batchColumnPosition, again bool) nextstep.Object {
+				pos, more = p, again
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := localBatchResult(body, nil)
+			projectCachedChat(result)
+			page := ownerObject(result)
+			// The observation and the final structured reply are both projected.
+			projectChatPage(page, false)
+			projectChatPage(page, false)
+			wire, err := json.Marshal(page)
+			var reply struct{ Detail batchTextDetail }
+			if err != nil || json.Unmarshal(wire, &reply) != nil || reply.Detail.Field != field ||
+				reply.Detail.Offset != offset || reply.Detail.Text == "" ||
+				(kind >= batchLabelDetail && reply.Detail.CandidateID != candidateID) {
+				t.Fatalf("invalid %s fragment at %d", field, offset)
+			}
+			offset += len([]rune(reply.Detail.Text))
+			got.WriteString(reply.Detail.Text)
+			if offset > len([]rune(text)) {
+				t.Fatal("repeated fragment", field)
+			}
+			// Decoded JSON cannot attest to the origin of a fragment.
+			var cached nextstep.Object
+			if json.Unmarshal(wire, &cached) != nil {
+				t.Fatal("invalid wire")
+			}
+			chatProjection(cached)
+			if cached["detail"] != nil {
+				t.Fatal("untrusted detail survived")
+			}
+		}
+		if got.String() != text {
+			t.Fatal("changed text", field)
+		}
+	}
+}
+
 func TestPackBatchOfferWithoutVocabularyDropsHistoricalExamples(t *testing.T) {
 	s := &workflowServer{key: make([]byte, 32)}
 	engine := nextstep.Engine{}

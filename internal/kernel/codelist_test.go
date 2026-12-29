@@ -51,6 +51,49 @@ func TestCodelistCachedFragments(t *testing.T) {
 	}
 }
 
+func TestVocabularyChatProjection(t *testing.T) {
+	enableCodelist255(t)
+	d := vocabularyDraft(t)
+	const definition = "Descrizione pubblica del termine"
+	opt := &d.Items[0].Disposition.MeaningOptions[0]
+	opt.Definition, opt.FromCatalog = definition, true
+	d.Items[0].Disposition.Preferred.ReasonCodes = []string{"EXACT_LABEL", "SECRET"}
+	page := tableBody(d)
+	page["detail"] = "SECRET" // force a new structured copy
+	result := localBatchResult(page, nil)
+	projectCachedChat(result)
+	projectCachedChat(result)
+	body := ownerObject(result)
+	projectChatPage(body, false)
+	raw, err := json.Marshal(body)
+	if err != nil || !strings.Contains(string(raw), definition) || !strings.Contains(string(raw), "EXACT_LABEL") ||
+		strings.Contains(string(raw), "SECRET") || strings.Contains(string(raw), "fromCatalog") {
+		t.Fatal("catalog definition or match reason lost, or private evidence leaked")
+	}
+	forged := nextstep.Object{"disposition": nextstep.Object{"meaningOptions": []any{
+		nextstep.Object{"definition": "SECRET", "fromCatalog": true},
+	}}}
+	chatProjection(forged)
+	if wire, err := json.Marshal(forged); err != nil || strings.Contains(string(wire), "SECRET") {
+		t.Fatal("decoded input asserted catalog provenance")
+	}
+
+	// Published metadata survives both the structured and text projections.
+	long := strings.Repeat("Fonte <è> & ", 250)
+	term := nextstep.Object{"description": long, "definition": nextstep.Object{"text": long},
+		"reason": long, "sources": []any{nextstep.Object{"source": long}}}
+	want, _ := json.Marshal(term)
+	term["detail"], term["sampleValues"] = "SECRET", []any{"SECRET"}
+	input, _ := json.Marshal(term)
+	text := &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(input)}}}
+	projectChatText(text)
+	chatProjection(term)
+	got, _ := json.Marshal(term)
+	if string(got) != string(want) || text.Content[0].(*mcp.TextContent).Text != string(want) {
+		t.Fatal("changed public vocabulary metadata or exposed private data")
+	}
+}
+
 func TestCodelistCachedPlainText(t *testing.T) {
 	enableCodelist255(t)
 	result := &mcp.CallToolResult{StructuredContent: nextstep.Object{"count": 3}, Content: []mcp.Content{&mcp.TextContent{Text: "PRIVATE_TEXT"}}}

@@ -18,10 +18,35 @@ import (
 
 const vocabularyPending = "Copertura del vocabolario da verificare."
 
-// The JSON copy loses the local type witness. Only the producer of a
-// revision-bound summary can supply it, never a gateway or a cached map.
-func retainPublicSummaries(original any, copy nextstep.Object) {
+// projectTableItem has already removed private evidence and consumed the
+// catalog provenance. Reapplying SafeMeanings would erase verified definitions.
+type publicDisposition analysis.TableDisposition
+
+// Restore only typed local projections lost in the JSON copy. A gateway
+// response or a decoded cache entry cannot supply these types.
+func retainPublicProjections(original any, copy nextstep.Object) {
 	body, _ := original.(nextstep.Object)
+	if detail, ok := body["detail"].(batchTextDetail); ok {
+		copy["detail"] = detail
+	}
+	if draft, ok := copy["tableDraft"].(nextstep.Object); ok {
+		items, _ := draft["items"].([]any)
+		switch original := body["tableDraft"].(type) {
+		case tableDraftProjection:
+			for i, item := range original.Items {
+				items[i].(nextstep.Object)["disposition"] = publicDisposition(item.Disposition)
+			}
+		case nextstep.Object:
+			// A previous pass may have projected other fields on the page.
+			rows, _ := original["items"].([]any)
+			for i, row := range rows {
+				fields, _ := row.(nextstep.Object)
+				if d, ok := fields["disposition"].(publicDisposition); ok {
+					items[i].(nextstep.Object)["disposition"] = d
+				}
+			}
+		}
+	}
 	source, _ := body["items"].([]any)
 	target, _ := copy["items"].([]any)
 	if len(source) == len(target) {
@@ -32,7 +57,7 @@ func retainPublicSummaries(original any, copy nextstep.Object) {
 		}
 	}
 	if data, ok := copy["data"].(nextstep.Object); ok {
-		retainPublicSummaries(body["data"], data)
+		retainPublicProjections(body["data"], data)
 	}
 }
 
@@ -566,6 +591,7 @@ var chatRuleCodes = map[string]struct{}{
 	"CSV_DUPLICATE_WITHDRAWN":                     {},
 	"CSV_GENERATION_CHANGED":                      {},
 	"CSV_GENERATION_NOT_VISIBLE":                  {},
+	nextstep.CSVHeaderWait:                        {},
 	"CSV_INCOMPATIBLE":                            {},
 	"CSV_INT32_OUT_OF_RANGE":                      {},
 	"CSV_INVALID":                                 {},
@@ -732,6 +758,7 @@ var chatRuleCodes = map[string]struct{}{
 	"PAIR_FIELD":                                  {},
 	"PLAN_COLUMN_DISCOVERY":                       {},
 	"PREVIOUS_BASIS":                              {},
+	"PROFILE_READY":                               {},
 	"PROPOSAL_RECEIPT_NOT_FOUND":                  {},
 	"RANGE_TYPE_INCOMPATIBLE":                     {},
 	"READ_VERIFIED":                               {},
@@ -921,7 +948,12 @@ func projectChatPage(value any, freshDetail bool) {
 			case "rowoutcome", "loadoutcome", "failedrules":
 				stripRowOutcomes(obj)
 				continue
-			case "message", "detail", "error", "title":
+			case "detail":
+				if _, ok := child.(batchTextDetail); !ok {
+					delete(obj, key)
+				}
+				continue
+			case "message", "error", "title":
 				if key != "message" || !fileprivacy.LimitReason(obj) {
 					delete(obj, key)
 				}
@@ -946,6 +978,10 @@ func projectChatPage(value any, freshDetail bool) {
 					if err != nil || json.Unmarshal(raw, &item.Disposition) != nil {
 						delete(obj, key)
 						continue
+					}
+					// A decoded page cannot prove catalog provenance.
+					for i := range item.Disposition.MeaningOptions {
+						item.Disposition.MeaningOptions[i].FromCatalog = false
 					}
 					obj[key] = chatTableItem(item).Disposition.SafeMeanings()
 					continue
