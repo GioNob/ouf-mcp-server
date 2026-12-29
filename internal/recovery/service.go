@@ -27,6 +27,7 @@ type OwnerEvidence struct {
 type Store interface {
 	MarkStaleAndClaim(context.Context, time.Time, time.Time, string, time.Duration, int) ([]Candidate, error)
 	ApplyOwnerEvidence(context.Context, uuid.UUID, string, OwnerEvidence) error
+	HoldRecovery(context.Context, uuid.UUID, string) error
 	ExpireUnknown(context.Context, time.Time, time.Time, int) (int, error)
 }
 type OwnerPort interface {
@@ -51,19 +52,31 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 	if s.WorkerID == "" || s.Lease <= 0 || s.AdmissionGrace <= 0 || s.MaxUnknownHold <= 0 || s.Batch < 1 {
 		return Result{}, errors.New("invalid recovery worker configuration")
 	}
-	candidates, err := s.Store.MarkStaleAndClaim(ctx, now, now.Add(-s.AdmissionGrace), s.WorkerID, s.Lease, s.Batch)
+	// A later pass on the same host must not accept a reply from this pass.
+	worker := s.WorkerID + "-" + uuid.NewString()
+	candidates, err := s.Store.MarkStaleAndClaim(ctx, now, now.Add(-s.AdmissionGrace), worker, s.Lease, s.Batch)
 	if err != nil {
 		return Result{}, err
 	}
 	result := Result{Claimed: len(candidates)}
+	var first error
+	record := func(e error) {
+		if first == nil {
+			first = e
+		}
+	}
 	for _, candidate := range candidates {
+		if err := ctx.Err(); err != nil {
+			return result, err
+		}
 		evidence, queryErr := s.Owner.QueryOutcome(ctx, OwnerQuery{candidate.BackendRequestID, candidate.Owner, candidate.CapabilityID, candidate.CorrelationID})
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Maintenance, Clock: func() time.Time { return now }, Err: queryErr,
 			Result: orchestration.Result{Observation: orchestration.OwnerObservation{Code: evidence.Outcome}}})
 		switch decision.Action() {
 		case orchestration.Stop:
 			if decision.Diagnosis() == nil {
-				return result, ErrInvalidOwnerEvidence
+				record(errors.Join(ErrInvalidOwnerEvidence, s.Store.HoldRecovery(ctx, candidate.AttemptID, worker)))
+				continue
 			}
 			evidence = OwnerEvidence{BackendRequestID: candidate.BackendRequestID, Outcome: "UNRESOLVED", OutcomeCode: decision.Diagnosis().Error()}
 		case orchestration.Wait:
@@ -72,15 +85,18 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 			}
 		}
 		if evidence.BackendRequestID != candidate.BackendRequestID {
-			return result, ErrInvalidOwnerEvidence
+			record(errors.Join(ErrInvalidOwnerEvidence, s.Store.HoldRecovery(ctx, candidate.AttemptID, worker)))
+			continue
 		}
-		if err = s.Store.ApplyOwnerEvidence(ctx, candidate.AttemptID, s.WorkerID, evidence); err != nil {
-			return result, err
+		if err = s.Store.ApplyOwnerEvidence(ctx, candidate.AttemptID, worker, evidence); err != nil {
+			if errors.Is(err, ErrInvalidOwnerEvidence) {
+				err = errors.Join(err, s.Store.HoldRecovery(ctx, candidate.AttemptID, worker))
+			}
+			record(err)
+			continue
 		}
 		if s.Audit != nil {
-			if err = s.Audit.AppendRecoveryAudit(ctx, candidate.AttemptID, evidence.Outcome, evidence.OutcomeCode); err != nil {
-				return result, err
-			}
+			record(s.Audit.AppendRecoveryAudit(ctx, candidate.AttemptID, evidence.Outcome, evidence.OutcomeCode))
 		}
 		if evidence.Outcome == "UNRESOLVED" {
 			result.Unresolved++
@@ -92,8 +108,8 @@ func (s Service) RunOnce(ctx context.Context, now time.Time) (Result, error) {
 	}
 	expired, err := s.Store.ExpireUnknown(ctx, now, now.Add(-s.MaxUnknownHold), s.Batch)
 	result.Unresolved += expired
-	if err != nil {
-		return result, err
+	if first != nil {
+		return result, errors.Join(first, err)
 	}
-	return result, nil
+	return result, err
 }

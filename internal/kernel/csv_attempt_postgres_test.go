@@ -107,7 +107,7 @@ func checkPublishedDataPostgres(t *testing.T, ctx context.Context, i orchestrati
 	})
 	for _, want := range []string{link, ""} {
 		c := analysis.Coordinator{Service: &service, Store: pg, Manifest: snapshot}
-		if c.CSVPublishedDataURL(ctx, i, p.PracticeRef, p.SourceID, head.PublicationRef, head.CanonicalType) != want {
+		if c.CSVPublishedSummary(ctx, i, p.PracticeRef, p.SourceID, head.PublicationRef, head.CanonicalType).Link != want {
 			t.Fatal("stale or missing projection")
 		}
 	}

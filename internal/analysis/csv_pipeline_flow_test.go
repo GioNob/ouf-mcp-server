@@ -29,7 +29,7 @@ func TestPipelineGuards(t *testing.T) {
 	c := TableCandidate{TermRef: pub.SemanticID, Path: []string{pub.SemanticID}, Origin: TableCandidateRef{TermRef: pub.RevisionID}, TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: "urn:proof"}}
 	m := meaningText("numero socio", "Identifica un abbonamento storico")
 	d.Items = []TableItem{{Name: m.Label, Sources: []TableWorkOption{{TermRef: c.TermRef, Publication: pub, Meaning: &m}}, Disposition: TableDisposition{Kind: "CANDIDATE", Preferred: &c, ReasonCode: CSVMeaningLookup}}}
-	d.resolveMeanings(nil)
+	d.lookupMeanings(nil, nil)
 	v := d.Items[0].Disposition
 	if v.ReasonCode != CSVMeaningRequired || !v.NeedsMeaning() {
 		t.Error("label confirmed without consent")

@@ -264,6 +264,15 @@ func (w BatchWorker) AssessTableTarget(ctx context.Context, i orchestration.Iden
 	}
 	response, err := w.callTableReview(ctx, i, sum, &d.Start, TableAssess, args, key, tc)
 	if err != nil {
+		// Ranked proposals and correction searches both run under the
+		// pipeline pin. A direct assessment keeps its original refusal.
+		if w.termsPinned && d.RowClass.Pipeline != nil && errors.Is(err, orchestration.ErrCSVShape) && response.Decision.Action() == orchestration.Stop {
+			grant, ok := DecodeBatchStartBinding(d.Start.Mandate.StartBinding)
+			if ok && grant.mandateVersion() == 1 && slices.Contains(grant.Scope, "ouf.semantic.discovery") &&
+				d.Start.columnRefusal(grant, response.Observation.Status, response.Problem) {
+				return TableCandidate{}, unreadableProof{err}
+			}
+		}
 		if liveCSV(d.Start.CSV) && catalogConflict(response.Observation) {
 			if definitionConflict(response.Problem) {
 				return TableCandidate{}, definitionDiffers{ErrTableAssessBindingStale}

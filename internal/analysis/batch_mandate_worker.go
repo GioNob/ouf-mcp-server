@@ -141,6 +141,16 @@ func attemptBudget(clock func() time.Time, attempts int, deadline time.Time) orc
 	return orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Budget, Clock: clock, Number: attempts, Limit: MaxRetryAttempts, Deadline: deadline})
 }
 
+// NextClaimRetry uses the batch retry profile for read-only queue operations.
+// Zero means the next attempt would exceed the original incident budget.
+func NextClaimRetry(now, started time.Time, failures int) time.Time {
+	next := now.Add(batchBackoff(failures))
+	if retryBudget(func() time.Time { return next }, failures, started).Action() == orchestration.Stop {
+		return time.Time{}
+	}
+	return next
+}
+
 func batchBackoff(attempts int) time.Duration {
 	delay := [...]time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute}[min(max(attempts-1, 0), 4)]
 	return delay + time.Duration(rand.Int64N(int64(delay)/5+1))

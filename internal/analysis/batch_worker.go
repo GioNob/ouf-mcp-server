@@ -73,6 +73,7 @@ func (j BatchWork) Route() string {
 }
 
 type BatchWorkColumn struct {
+	InvalidCheckpoint         bool
 	FrameRestarts             int
 	Ordinal, RetryAttempts    int
 	Intent, RequestID         string
@@ -271,6 +272,19 @@ func minTime(a, b time.Time) time.Time {
 func (w BatchWorker) execute(ctx context.Context, i orchestration.Identity, checksum string, job BatchWork, limits BatchLimits) ([]BatchWorkResult, *orchestration.Decision, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
+	}
+	// Only published reads share a lease. Split them before any call.
+	// An unrelated choice effect still follows its receipt path.
+	if !BatchChoiceStage(job.Stage) {
+		var invalid []BatchWorkResult
+		for _, col := range job.Columns {
+			if col.InvalidCheckpoint {
+				invalid = append(invalid, batchBlocked(col, "ANALYSIS_CHECKPOINT_INVALID"))
+			}
+		}
+		if len(invalid) > 0 {
+			return batchPublishedSplit(job, invalid, w.now()), nil, nil
+		}
 	}
 	c := Coordinator{Service: w.Service, Manifest: w.Manifest}
 	mandated := job.Mandate.StartRef != "" && !BatchChoiceStage(job.Stage)

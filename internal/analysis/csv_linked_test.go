@@ -587,7 +587,7 @@ func TestCSVLinkedChoice(t *testing.T) {
 	d.Items = []TableItem{{Ordinal: 1, Name: item.Name, Disposition: item.Disposition, Sources: item.Search.Sources}}
 	other := r.active[w.columns[0].found[0]]
 	d.RowClass.MeaningCache[meaningKey(other)] = testCSVTermDetail(other, "PROPERTY", item.Name).meaning()
-	if len(d.resolveMeanings(nil)) != 0 {
+	if len(d.lookupMeanings(nil, nil)) != 0 {
 		t.Fatal("another label replaced the choice during outage")
 	}
 	d.lookupMeanings(nil, func(p PublishedMatch) (csvCatalogTerm, error) {

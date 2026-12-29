@@ -199,7 +199,8 @@ func TestTableReviewAdoptReceiptMustMatchOrdinalAndBinding(t *testing.T) {
 			CatalogHash: strings.Repeat("d", 64), RowClass: TableRowClass{ClassRef: "urn:class"},
 			Start: BatchStart{Profile: Profile{UnitRef: "table:0", Version: 1}, Mandate: BatchMandate{Generation: 3}}}}
 	assessment.AssessmentBinding = tableAssessmentBinding(job.Draft.Start, job.Draft.RowClass.ClassRef, job.Draft.CatalogHash)
-	tool, args, key, mutate, err := tableReviewRequest(job, time.Now())
+	resume := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeReview})
+	tool, args, key, mutate, err := reviewRequestFor(job, time.Now(), resume)
 	if err != nil || !mutate || key == "" || tool != "semantic.discovery.adopt" || len(args) != 3 || args["assessRef"] != assessment.AssessRef ||
 		args["profileDigest"] != assessment.AssessmentBinding.ProfileDigest || args["catalogHash"] != job.Draft.CatalogHash {
 		t.Fatal(tool, args, key, mutate, err)
@@ -212,12 +213,13 @@ func TestTableReviewAdoptReceiptMustMatchOrdinalAndBinding(t *testing.T) {
 	} {
 		stale := job
 		drift(&stale.Draft)
-		if _, _, _, _, err := tableReviewRequest(stale, time.Now()); err != ErrTableAssessBindingStale {
+		if _, _, _, _, err := reviewRequestFor(stale, time.Now(), resume); err != ErrTableAssessBindingStale {
 			t.Fatal("stale binding accepted", err)
 		}
 	}
 	job.Effect.Sent = true
-	tool, args, _, mutate, err = tableReviewRequest(job, time.Now())
+	resume = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeReview, PriorUnknown: job.Effect.Sent})
+	tool, args, _, mutate, err = reviewRequestFor(job, time.Now(), resume)
 	if err != nil || mutate || tool != "semantic.proposal.read" || args["commandKey"] != key {
 		t.Fatal(tool, args, mutate, err)
 	}
@@ -305,13 +307,15 @@ func TestTableReviewResubmitUsesPredecessorAndReconcilesSuccessor(t *testing.T) 
 	draft := TableDraft{AnalysisID: strings.Repeat("a", 64)}
 	job := TableReviewJob{Draft: draft, Effect: TableReviewEffect{Stage: "RESUBMIT", PreviousBatchID: first,
 		BatchID: first, CommandKey: command, Attempts: 6, Started: time.Now().Add(-3 * time.Hour)}}
-	tool, args, key, mutating, err := tableReviewRequest(job, time.Now())
+	resume := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeReview})
+	tool, args, key, mutating, err := reviewRequestFor(job, time.Now(), resume)
 	if err != nil || !mutating || tool != "semantic.approval.request" || args["batchAction"] != "RESUBMIT" ||
 		args["reviewContextRef"] != draft.AnalysisID || args["reviewBatchId"] != first || key != command {
 		t.Fatal(tool, args, key, mutating, err)
 	}
 	job.Effect.Sent = true
-	tool, args, key, mutating, err = tableReviewRequest(job, time.Now())
+	resume = orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeReview, PriorUnknown: job.Effect.Sent})
+	tool, args, key, mutating, err = reviewRequestFor(job, time.Now(), resume)
 	if err != nil || mutating || tool != "semantic.proposal.read" || args["reviewBatchId"] != first || key != "" {
 		t.Fatal(tool, args, key, mutating, err)
 	}

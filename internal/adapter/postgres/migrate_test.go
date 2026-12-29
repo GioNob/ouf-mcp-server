@@ -62,6 +62,8 @@ func TestMigrationHistory(t *testing.T) {
 		"f2c0fdf2f6d95127dd1dd78ac9f9dc1b4ed2d45909994af21bc76df4f7f0f0df",
 		// 038: filtered CSV refusal on restart.
 		"c4cda7ffaee5fef5a61b465328f0c9040ed064fed1c07e3a827912e48b116896",
+		// 039: separate claim and recovery clocks.
+		"77856f727562ff03d2faa2a78a604bc1dae027bc97667951cd38fac015c62493",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")

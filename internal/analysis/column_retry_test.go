@@ -3,6 +3,7 @@ package analysis
 import (
 	"encoding/json"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -10,6 +11,136 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
+
+func TestBatchInvalidCheckpointSkipsOnlyThatColumn(t *testing.T) {
+	now := time.Now().UTC()
+	c, _, _, _, _ := columnRun(t, 2)
+	w := BatchWorker{Manifest: c.Manifest, Service: c.Service, Now: func() time.Time { return now }}
+	job := BatchWork{Stage: BatchPublished, Columns: []BatchWorkColumn{{Ordinal: 0, InvalidCheckpoint: true}, {Ordinal: 1, RetryAttempts: 3, RetryStarted: now.Add(-time.Hour)}}}
+	out, _, err := w.execute(t.Context(), orchestration.Identity{}, "", job, BatchLimits{})
+	if err != nil || len(out) != 2 || out[0].Outcome.Reason != "ANALYSIS_CHECKPOINT_INVALID" || out[1].State != "PENDING" || out[1].RetryAttempts != 3 || !out[1].Due.Equal(now) {
+		t.Fatal("wrong split", err, out)
+	}
+}
+
+func TestClaimRetryBudget(t *testing.T) {
+	start := time.Now().UTC()
+	now := start
+	for n, delay := range []time.Duration{5 * time.Second, 15 * time.Second, time.Minute, 5 * time.Minute, 15 * time.Minute, 15 * time.Minute} {
+		next := NextClaimRetry(now, start, n+1)
+		if next.Sub(now) < delay || next.Sub(now) > delay*6/5 {
+			t.Fatal(n, next.Sub(now))
+		}
+		now = next
+	}
+	if !NextClaimRetry(now, start, 128).IsZero() || !NextClaimRetry(start.Add(24*time.Hour-time.Second), start, 1).IsZero() || NextClaimRetry(start.Add(6*time.Hour), start, 30).IsZero() {
+		t.Fatal("wrong budget")
+	}
+}
+
+func TestCorrectionRefusalAdvancesPastOneOption(t *testing.T) {
+	c, s, i, ctx, b := columnRun(t, 2)
+	d := s.draft
+	grant, _ := DecodeBatchStartBinding(d.Start.Mandate.StartBinding)
+	grant.UnitProfileRef = &d.Start.CSV.Pin.Unit
+	grant.SchemaHash = strings.TrimPrefix(grant.UnitProfileRef.SchemaHash, "sha256:")
+	d.Start.Mandate.StartBinding = signedStart(grant)
+	p := newPipeline(d, time.Now())
+	d.RowClass.Pipeline = p
+	p.Columns[0] = &csvColumnSearch{}
+	item := s.items[0]
+	p.startColumn(d, item)
+	pub := PublishedMatch{SemanticID: "urn:test:p", SemanticVersion: "1", RevisionID: uuid.NewString(), PublicationSetID: d.Start.CSV.Pin.Catalog.PublicationSetID}
+	f := p.Journal.Frontier
+	f.Options = []csvCatalogOption{{Property: TableWorkOption{TermRef: pub.SemanticID, Publication: &pub}}}
+	b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if r.CapabilityID != "ouf.semantic.discovery.assess" {
+			t.Fatal("unexpected call")
+		}
+		return orchestration.GatewayResponse{Status: 400, Problem: &orchestration.Problem{Status: 400, Code: "CSV_READER_PROOF_INVALID"}}, nil
+	}
+	w := BatchWorker{Service: c.Service, Manifest: c.Manifest, termsPinned: true}
+	err := p.assess(item, func(o TableWorkOption, in TableAssessInput) (TableCandidate, error) {
+		return w.AssessTableTarget(ctx, i, "sum", d, TableWorkItem{Ordinal: 0, Metadata: BatchPreviewColumn{InvalidCount: item.InvalidCount}}, o, in)
+	}, d)
+	if err != nil || f.Checked != 1 || !f.Truncated {
+		t.Fatal("correction stopped", err, f.Checked, f.Truncated)
+	}
+}
+
+func TestColumnProposalRefusal(t *testing.T) {
+	for _, tc := range []struct {
+		code        string
+		status      int
+		drift, stop bool
+	}{
+		{"ANALYSIS_ARGUMENTS_INVALID", 400, false, false},
+		{"CSV_READER_PROOF_INVALID", 400, false, false},
+		{"wrong reader", 0, false, false},
+		{"CSV_READER_CONTEXT_MISMATCH", 400, false, true},
+		{"ANALYSIS_ARGUMENTS_INVALID", 403, false, true},
+		{"CSV_READER_PROOF_INVALID", 400, true, true},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			c, s, i, ctx, b := columnRun(t, 2)
+			start := &s.draft.Start
+			grant, ok := DecodeBatchStartBinding(start.Mandate.StartBinding)
+			if !ok {
+				t.Fatal("fixture")
+			}
+			unit := start.CSV.Pin.Unit
+			grant.UnitProfileRef = &unit
+			grant.SchemaHash = strings.TrimPrefix(unit.SchemaHash, "sha256:")
+			if tc.drift {
+				grant.SchemaHash = Digest("different")
+			}
+			start.Mandate.StartBinding = signedStart(grant)
+			pub := PublishedMatch{SemanticID: "urn:test:p", RevisionID: uuid.NewString(), SemanticVersion: "1", PublicationSetID: start.CSV.Pin.Catalog.PublicationSetID}
+			b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				if r.CapabilityID == "ouf.semantic.search.batch" {
+					var q columnRequest
+					if json.Unmarshal(r.Arguments, &q) != nil {
+						t.Error("query")
+					}
+					var rows []columnResult
+					for n, in := range q.Intents {
+						h := columnHit{SemanticID: pub.SemanticID, Revision: pub.RevisionID, Version: "1", Path: []string{pub.SemanticID}, Label: "Proposta", Reasons: []string{"PROPERTY_LABEL"}, Reader: textReader}
+						if n == 0 && tc.status == 0 {
+							h.Reader = integerReader
+						}
+						rows = append(rows, columnResult{ID: in.ID, State: "PROPOSALS", Complete: true, Hits: []columnHit{h}})
+					}
+					return columnReply(q, rows), nil
+				}
+				var in TableAssessInput
+				if json.Unmarshal(r.Arguments, &in) != nil {
+					t.Error("assessment")
+				}
+				if in.Target.Ordinal == 0 {
+					if tc.status == 0 {
+						t.Error("unproved reader dispatched")
+					}
+					return orchestration.GatewayResponse{Status: tc.status, Problem: &orchestration.Problem{Status: tc.status, Code: tc.code}}, nil
+				}
+				return liveResponse(liveAssessment(s.draft.RowClass.ClassRef, pub.SemanticID, map[string]PublishedMatch{pub.SemanticID: pub})), nil
+			}
+			if _, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft); err != nil {
+				t.Fatal(err)
+			}
+			p := restartPipeline(t, s.draft.RowClass.Pipeline)
+			if tc.stop {
+				if p.Retry.Stop == "" || p.Columns[0].Batch.Checked != 0 {
+					t.Fatal("lost refusal")
+				}
+				return
+			}
+			bad, good := p.Columns[0], p.Columns[1]
+			if p.Retry.Stop != "" || p.Pending() || !bad.Truncated || bad.Batch.Checked != 1 || len(bad.Fits) != 0 || len(good.Fits) != 1 || good.Truncated || s.items[1].Disposition.ReasonCode != CSVMeaningRequired {
+				t.Fatal("refusal leaked", p.Retry.Stop, p.Pending(), bad.Batch.Checked, len(good.Fits))
+			}
+		})
+	}
+}
 
 func TestColumnMeaningWaitRestart(t *testing.T) {
 	c, s, i, ctx, b := columnRun(t, 3)

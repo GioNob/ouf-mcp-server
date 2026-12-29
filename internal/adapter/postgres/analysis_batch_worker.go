@@ -61,6 +61,38 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 		return analysis.BatchWork{}, err
 	}
 	defer tx.Rollback(ctx)
+	var work analysis.BatchWork
+	claim := func() error {
+		var e error
+		work, e = prepareBatchClaim(ctx, tx, scope, id, checksum, authority, now, limit, rail)
+		return e
+	}
+	if rail == 1 {
+		// Only the global scheduler may park an analysis. An unrelated
+		// interactive caller must never be able to change its queue state.
+		var belongs bool
+		err = tx.QueryRow(ctx, `select exists(select from ouf_mcp.profile_analysis where analysis_id=$1
+			and service_principal_id=$2 and principal_id=$3 and tenant_id=$4)`, id, scope.Service, scope.Principal, scope.Tenant).Scan(&belongs)
+		if err != nil {
+			return analysis.BatchWork{}, err
+		}
+		if !belongs {
+			return analysis.BatchWork{}, analysis.ErrScope
+		}
+		ok, e := guardClaim(ctx, tx, id, now, batchQueue, claim)
+		if !ok || e != nil {
+			return analysis.BatchWork{}, e
+		}
+	} else if err = claim(); err != nil {
+		return analysis.BatchWork{}, err
+	}
+	if len(work.Columns) == 0 {
+		return analysis.BatchWork{}, nil
+	}
+	return work, tx.Commit(ctx)
+}
+
+func prepareBatchClaim(ctx context.Context, tx pgx.Tx, scope analysis.Scope, id, checksum, authority string, now time.Time, limit, rail int) (analysis.BatchWork, error) {
 	start, err := readBatchStart(ctx, tx, scope, id, checksum)
 	if err != nil || !start.Seeded {
 		return analysis.BatchWork{}, err
@@ -117,8 +149,8 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 		rows, err := tx.Query(ctx, `select ordinal from ouf_mcp.analysis_batch_column
 			where analysis_id=$1 and state='PENDING' and work_stage='PUBLISHED' and not published_solo
 			and due_at<=$2 and ordinal<>$3 and retry_attempts=$4 and retry_started_at is not distinct from $5
-			and ($7<>1 or choice_key is null)
-			order by due_at,ordinal limit $6 for update skip locked`, id, now, ordinal, attempts, started, limit-1, rail)
+			and ($7<>1 or choice_key is null and ($8 or mandate_not_before is null or mandate_not_before<=$2))
+			order by due_at,ordinal limit $6 for update skip locked`, id, now, ordinal, attempts, started, limit-1, rail, start.Mandate.State != "ACTIVE")
 		if err != nil {
 			return analysis.BatchWork{}, err
 		}
@@ -133,7 +165,7 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 		where analysis_id=$1 and ordinal=any($2::int[])
 		returning ordinal,intent,retry_attempts,retry_started_at,owner_deadline,completed_count,choice_key,discovery_arguments_hash,metadata
 	) select b.ordinal,b.intent,b.retry_attempts,b.retry_started_at,b.owner_deadline,b.completed_count,coalesce(b.discovery_arguments_hash::text,''),
-		coalesce((b.metadata->>'frameRestarts')::int,0),coalesce(c.request_id::text,''),coalesce(d.effect_key::text,''),case when $5 in ('VALIDATE','REVIEW_ADD') then d.review_arguments else d.effect_arguments end,
+		coalesce(b.metadata->'frameRestarts','0'::jsonb),coalesce(c.request_id::text,''),coalesce(d.effect_key::text,''),case when $5 in ('VALIDATE','REVIEW_ADD') then d.review_arguments else d.effect_arguments end,
 		coalesce(case when $5 in ('VALIDATE','REVIEW_ADD') then d.owner_ref else d.requested_revision_id end::text,''),
 		coalesce(d.action,''),jsonb_strip_nulls(jsonb_build_object(
 			'description',b.metadata->'discovery'->'description','rowClass',b.metadata->'discovery'->'rowClass'))
@@ -146,8 +178,14 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 	work.Columns, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (analysis.BatchWorkColumn, error) {
 		var col analysis.BatchWorkColumn
 		var retryStarted, ownerEnd *time.Time
+		var restarts, discovery []byte
 		err := row.Scan(&col.Ordinal, &col.Intent, &col.RetryAttempts, &retryStarted, &ownerEnd, &col.CompletedCount, &col.DiscoveryHash,
-			&col.FrameRestarts, &col.RequestID, &col.EffectKey, &col.EffectArguments, &col.EffectRevision, &col.OriginalAction, &col.Discovery)
+			&restarts, &col.RequestID, &col.EffectKey, &col.EffectArguments, &col.EffectRevision, &col.OriginalAction, &discovery)
+		// A cast in the SELECT aborts the whole multi-column claim. Keep
+		// malformed discovery input away from dispatch and preserve its key.
+		var count int32
+		col.InvalidCheckpoint = json.Unmarshal(restarts, &count) != nil || count < 0 || json.Unmarshal(discovery, &col.Discovery) != nil
+		col.FrameRestarts = int(count)
 		if retryStarted != nil {
 			col.RetryStarted = *retryStarted
 		}
@@ -165,9 +203,6 @@ func (s *Store) claimBatchWork(ctx context.Context, scope analysis.Scope, id, ch
 	})
 	if err == nil && len(work.Columns) != len(ordinals) {
 		err = analysis.ErrConflict
-	}
-	if err == nil {
-		err = tx.Commit(ctx)
 	}
 	return work, err
 }

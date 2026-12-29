@@ -336,4 +336,81 @@ func TestCSVPostgresMeaningCorrectionCatalog(t *testing.T) {
 	if d, _ = read(); d.CSVState != "CHANGES_REQUESTED" {
 		t.Fatal("correction lost", d.CSVState)
 	}
+	// No proof remains. A new publication must leave the correction with
+	// the person, even when the last open column was not excluded.
+	exec(`update ouf_mcp.analysis_table_item set disposition='{"kind":"EXCLUDE","reason":"Scelta"}',due_at=null where analysis_id=$1 and ordinal<>$2`, id, last)
+	next.Pin.Version++
+	next.Pin.Generation = "empty"
+	next.Pin.Catalog = analysis.RowCatalog{Hash: "sha256:" + analysis.Digest("empty"), Version: "empty", PublicationSetID: uuid.NewString()}
+	if err = refresh(); err != nil {
+		t.Fatal(err)
+	}
+	d, saved := read()
+	if d.Phase != "DRAFT" || !d.Due.IsZero() || d.Counts.Pending != 0 || d.CSVState != "CHANGES_REQUESTED" || saved[last].Disposition.ReasonCode != "NO_FIT_CANDIDATE" || saved[0].Disposition.Kind != "EXCLUDE" {
+		t.Fatal("empty renewal", d.Phase, d.Counts.Pending, d.Due)
+	}
+	profile := d.Start.Profile
+	profile.ProfileID, profile.AssetID = uuid.NewString(), uuid.NewString()
+	other, _ := seedActiveTableDraft(t, ctx, store, scope, profile, sum)
+	if job, err := store.ClaimTableWork(ctx, sum, time.Now().Add(time.Second), 1); err != nil || job.Start.ID != other.ID {
+		t.Fatal("second draft starved", err)
+	}
+}
+
+func TestTableClaimSkipsBrokenHead(t *testing.T) {
+	for _, kind := range []string{"empty", "future", "profile", "work", "row"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx, store, scope, sum, id, _, _, start := csvDraftFixture(t, true, true)
+			profile := start.Profile
+			profile.ProfileID, profile.AssetID = uuid.NewString(), uuid.NewString()
+			other, _ := seedActiveTableDraft(t, ctx, store, scope, profile, sum)
+			exec := func(query string) {
+				t.Helper()
+				if _, err := store.pool.Exec(ctx, query, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(`update ouf_mcp.analysis_table_draft set phase='DISCOVERY',pending=1,due_at=clock_timestamp()-interval '1 hour' where analysis_id=$1`)
+			exec(`update ouf_mcp.analysis_table_item set due_at=null where analysis_id=$1`)
+			switch kind {
+			case "future":
+				exec(`update ouf_mcp.analysis_table_item set due_at=clock_timestamp()+interval '1 hour' where analysis_id=$1 and ordinal=1`)
+			case "profile":
+				exec(`update ouf_mcp.analysis_table_draft set phase='ROW_CLASSES' where analysis_id=$1`)
+				exec(`update ouf_mcp.profile_analysis set profile=profile-'profileId' where analysis_id=$1`)
+			case "work":
+				exec(`update ouf_mcp.analysis_table_item set work='{"attempts":"bad"}',due_at=clock_timestamp() where analysis_id=$1 and ordinal=0`)
+			case "row":
+				exec(`update ouf_mcp.analysis_table_draft set phase='ROW_CLASSES',row_work='{"attempts":"bad"}' where analysis_id=$1`)
+			}
+			now := time.Now().UTC().Add(time.Second)
+			job, err := store.ClaimTableWork(ctx, sum, now, 1)
+			if err != nil || len(job.Columns) != 0 {
+				t.Fatal("failed to isolate", err)
+			}
+			var phase, reason string
+			var due *time.Time
+			var pending int
+			if err = store.pool.QueryRow(ctx, `select phase,reason_code,due_at,pending from ouf_mcp.analysis_table_draft where analysis_id=$1`, id).Scan(&phase, &reason, &due, &pending); err != nil {
+				t.Fatal(err)
+			}
+			switch kind {
+			case "empty":
+				if phase != "DRAFT" || due != nil || pending != 0 {
+					t.Fatal(phase, due, pending)
+				}
+			case "future":
+				if phase != "DISCOVERY" || due == nil || !due.After(now) || pending != 1 {
+					t.Fatal(phase, due, pending)
+				}
+			default:
+				if reason == "" || due != nil || phase != "BLOCKED" {
+					t.Fatal(phase, reason, due)
+				}
+			}
+			if job, err = store.ClaimTableWork(ctx, sum, now, 1); err != nil || job.Start.ID != other.ID {
+				t.Fatal("second draft starved", err)
+			}
+		})
+	}
 }

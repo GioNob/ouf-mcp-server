@@ -244,6 +244,31 @@ func TestPostgresInitialMandateControl(t *testing.T) {
 		}
 		return ctx, store, start
 	}
+	t.Run("bad start expiry does not starve another mandate", func(t *testing.T) {
+		ctx, store, start := csvFixture(t)
+		if _, err := store.pool.Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{startExpiresAtMs}','"bad"') where analysis_id=$1`, start.ID); err != nil {
+			t.Fatal(err)
+		}
+		var scope analysis.Scope
+		if err := store.pool.QueryRow(ctx, `select service_principal_id,principal_id,tenant_id from ouf_mcp.profile_analysis where analysis_id=$1`, start.ID).Scan(&scope.Service, &scope.Principal, &scope.Tenant); err != nil {
+			t.Fatal(err)
+		}
+		profile := start.Profile
+		profile.ProfileID, profile.AssetID = uuid.NewString(), uuid.NewString()
+		snap, err := manifest.Load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum, _ := snap.Checksum()
+		other := seedPendingTableDraft(t, ctx, store, scope, profile, sum, analysis.RowContracts{})
+		now := other.Mandate.ControlDue.Add(time.Second)
+		if job, err := store.ClaimBatchMandateControl(ctx, now, uuid.NewString()); err != nil || job.AnalysisID != "" {
+			t.Fatal("bad mandate", err)
+		}
+		if job, err := store.ClaimBatchMandateControl(ctx, now, uuid.NewString()); err != nil || job.AnalysisID != other.ID {
+			t.Fatal("second mandate", err)
+		}
+	})
 	t.Run("CSV receipt reserves and refunds once under the current fence", func(t *testing.T) {
 		ctx, store, start := csvFixture(t)
 		now := start.Mandate.ControlDue.Add(time.Second)

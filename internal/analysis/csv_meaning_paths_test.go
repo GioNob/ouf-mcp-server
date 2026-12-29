@@ -156,7 +156,7 @@ func TestCSVMeaningPaths(t *testing.T) {
 			}
 			d.Items = []TableItem{{Name: "intitolazione", OriginalIntent: "intitolazione", SearchedIntents: []string{"denominazione"}, Sources: state.Sources, Disposition: v}}
 			if path == "outage" {
-				d.resolveMeanings(func(csvObject) ([]csvCatalogTerm, error) { return nil, ErrUnavailable })
+				d.lookupMeanings(func(csvObject) ([]csvCatalogTerm, error) { return nil, ErrUnavailable }, nil)
 				if got := d.Items[0].Disposition; got.ReasonCode != CSVMeaningLookup || len(got.MeaningOptions) != 0 {
 					t.Fatal("outage offered a choice", got)
 				}
@@ -165,14 +165,14 @@ func TestCSVMeaningPaths(t *testing.T) {
 			if path == "absent" {
 				label = ""
 			}
-			d.resolveMeanings(func(csvObject) ([]csvCatalogTerm, error) {
+			d.lookupMeanings(func(csvObject) ([]csvCatalogTerm, error) {
 				if path == "discovery" {
 					t.Fatal("owner description lost")
 				}
 				term := testCSVTermDetail(*p, "PROPERTY", label)
 				term.Definition.Text = "Nome ufficiale"
 				return []csvCatalogTerm{term}, nil
-			})
+			}, nil)
 			v = d.Items[0].Disposition
 			want := "Nome ufficiale"
 			if path == "discovery" {
@@ -191,7 +191,7 @@ func TestCSVMeaningPaths(t *testing.T) {
 				t.Fatal("restart")
 			}
 			d.Items[0].Disposition = restored
-			if len(d.resolveMeanings(nil)) != 0 {
+			if len(d.lookupMeanings(nil, nil)) != 0 {
 				t.Fatal("asked twice")
 			}
 		})
@@ -311,7 +311,7 @@ func TestCSVMeaningDiscoveryBank(t *testing.T) {
 		t.Fatal("unconfirmed discovery reached the plan", err)
 	}
 	d.Items = []TableItem{{Name: item.Name, OriginalIntent: item.Name, SearchedIntents: state.SearchedIntents, Sources: state.Sources, Disposition: got.Disposition}}
-	d.resolveMeanings(nil)
+	d.lookupMeanings(nil, nil)
 	v := d.Items[0].Disposition
 	if v.ReasonCode != CSVMeaningRequired || len(v.MeaningOptions) != 1 || v.MeaningOptions[0].Label != candidate.Label {
 		t.Fatal("reformulation counted as original", v)

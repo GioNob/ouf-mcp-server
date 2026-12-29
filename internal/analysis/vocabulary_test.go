@@ -134,7 +134,7 @@ func TestVocabularyRenewAndDeliver(t *testing.T) {
 	}
 	d.Items = []TableItem{{Ordinal: 1, Name: item.Name, Disposition: selected, Sources: item.Search.Sources}}
 	d.RowClass.MeaningCache = nil
-	d.resolveMeanings(nil)
+	d.lookupMeanings(nil, nil)
 	selected = d.Items[0].Disposition
 	item.Disposition, ok = selected.ChooseMeaning(item.Search, nil, TableChange{Action: "ADOPT", AssessRef: c.AssessRef, Reason: "Confermo la proprietà."}, time.Now())
 	if !ok {

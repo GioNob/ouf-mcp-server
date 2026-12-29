@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -27,7 +28,7 @@ func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Ti
 		return job, err
 	}
 	var id string
-	var rowWork analysis.TableWorkState
+	var rowWork []byte
 	err = tx.QueryRow(ctx, `select d.analysis_id,p.service_principal_id,p.principal_id,p.tenant_id,
    d.revision,d.phase,d.catalog_hash,coalesce(d.row_class->>'classRef',''),d.row_work,d.csv_terms is null and not exists(select from ouf_mcp.csv_row_revision cr where cr.analysis_id=d.analysis_id)
  from ouf_mcp.analysis_table_draft d
@@ -35,10 +36,10 @@ func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Ti
  join ouf_mcp.analysis_batch_mandate m using(analysis_id)
  where ((d.phase in ('ROW_CLASSES','DISCOVERY') and d.due_at<=$1)
    or (d.phase='BLOCKED' and d.reason_code=$2 and m.state='ACTIVE'))
- and d.reason_code<>'CSV_CHECK_CATALOG'
+ and d.reason_code<>'CSV_CHECK_CATALOG' and (m.claim_reason='' or m.claim_after<=$1)
  and (d.lease_until is null or d.lease_until<=$1) and m.state<>'PENDING'
  and not exists(select from ouf_mcp.analysis_table_draft live where live.lease_until>$1 and live.phase<>'DRAFT')
- order by d.due_at,d.analysis_id limit 1 for update of d skip locked`, now, orchestration.DiscoveryFrameWait).Scan(
+ order by greatest(d.due_at,d.lease_until,m.claim_after),d.analysis_id limit 1 for update of d,m skip locked`, now, orchestration.DiscoveryFrameWait).Scan(
 		&id, &job.Scope.Service, &job.Scope.Principal, &job.Scope.Tenant, &job.Revision, &job.Phase, &job.CatalogHash, &job.ClassRef, &rowWork, &job.BeforePlan)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return job, nil
@@ -46,78 +47,117 @@ func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Ti
 	if err != nil {
 		return job, err
 	}
-	job.Start, err = readBatchStart(ctx, tx, job.Scope, id, checksum)
-	if err != nil {
-		return job, err
-	}
-	if job.Phase == "BLOCKED" {
-		// Older workers cleared the draft clock, but kept each pending
-		// column's clock, work and budget. Requeue once under the same lock.
-		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set
+	ok, err := guardClaim(ctx, tx, id, now, tableQueue, func() error {
+		var err error
+		job.Start, err = readBatchStart(ctx, tx, job.Scope, id, checksum)
+		if err != nil {
+			return err
+		}
+		if job.Phase == "BLOCKED" {
+			// Older workers cleared the draft clock, but kept each pending
+			// column's clock, work and budget. Requeue once under the same lock.
+			_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set
  phase=case when exists(select from ouf_mcp.analysis_table_item where analysis_id=$1 and due_at is not null)
  then 'DISCOVERY' else 'ROW_CLASSES' end, reason_code='', revision=revision+1, due_at=$2
  where analysis_id=$1 and phase='BLOCKED' and reason_code=$3`, id, now.Add(time.Duration(orchestration.PollIntervalSeconds)*time.Second), orchestration.DiscoveryFrameWait)
-		if err != nil {
-			return analysis.TableWork{}, err
-		}
-		return analysis.TableWork{}, tx.Commit(ctx)
-	}
-	switch job.Phase {
-	case "ROW_CLASSES":
-		rowWork.Stage = analysis.TableRowClasses
-		job.Columns = []analysis.TableWorkItem{{Ordinal: -1, State: rowWork}}
-	case "DISCOVERY":
-		rows, e := tx.Query(ctx, `select ordinal,name,metadata,work
-   from ouf_mcp.analysis_table_item where analysis_id=$1 and due_at<=$2 order by due_at,ordinal limit $3`, id, now, limit)
-		if e != nil {
-			return job, e
-		}
-		job.Columns, e = pgx.CollectRows(rows, scanTableWorkItem)
-		if e != nil {
-			return job, e
-		}
-		n := 1
-		for n < len(job.Columns) && job.Columns[0].State.Stage == analysis.BatchPublished &&
-			job.Columns[n].State.Stage == analysis.BatchPublished {
-			n++
-		}
-		if len(job.Columns) > 0 {
-			job.Columns = job.Columns[:n]
-		}
-	}
-	if len(job.Columns) == 0 {
-		return job, analysis.ErrConflict
-	}
-	if b := job.Start.CSV; b != nil && b.Pin.TypedColumns != nil && job.Columns[0].State.Stage == analysis.TableAssess {
-		// Read declared identities under the same draft fence as the work.
-		col := &job.Columns[0]
-		item := analysis.TableReviewItem{Ordinal: col.Ordinal, Name: col.Name}
-		if err = tx.QueryRow(ctx, `select disposition from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal=$2`, id, col.Ordinal).Scan(&item.Disposition); err != nil {
-			return job, err
-		}
-		var reading analysis.CSVReading
-		if !job.BeforePlan {
-			draft := analysis.TableDraft{AnalysisID: id}
-			if err = readCSVTerms(ctx, tx, &draft); err != nil {
-				return job, err
+			if err != nil {
+				return err
 			}
-			if draft.Terms != nil {
-				reading = draft.Terms.Command.Reading
-			} else if prev, e := csvHead(ctx, tx, id); e != nil {
-				return job, e
-			} else if prev != nil && prev.Reading != nil {
-				reading = *prev.Reading
+			job = analysis.TableWork{}
+			return nil
+		}
+		switch job.Phase {
+		case "ROW_CLASSES":
+			var state analysis.TableWorkState
+			if err = json.Unmarshal(rowWork, &state); err != nil {
+				return analysis.ErrProfile
+			}
+			state.Stage = analysis.TableRowClasses
+			job.Columns = []analysis.TableWorkItem{{Ordinal: -1, State: state}}
+		case "DISCOVERY":
+			rows, e := tx.Query(ctx, `select ordinal,name,metadata,work
+   from ouf_mcp.analysis_table_item where analysis_id=$1 and due_at<=$2 and claim_reason='' order by due_at,ordinal limit $3`, id, now, limit)
+			if e != nil {
+				return e
+			}
+			var invalid int
+			job.Columns, e = pgx.CollectRows(rows, func(row pgx.CollectableRow) (analysis.TableWorkItem, error) {
+				col, err := scanTableWorkItem(row)
+				invalid = col.Ordinal
+				return col, err
+			})
+			if e != nil {
+				var scan pgx.ScanArgError
+				if !errors.As(e, &scan) || scan.ColumnIndex < 2 {
+					return e
+				}
+				if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_item set claim_reason='ANALYSIS_CHECKPOINT_INVALID'
+ where analysis_id=$1 and ordinal=$2`, id, invalid); err != nil {
+					return err
+				}
+				job = analysis.TableWork{}
+				return refreshTableQueue(ctx, tx, id, 0)
+			}
+			n := 1
+			for n < len(job.Columns) && job.Columns[0].State.Stage == analysis.BatchPublished &&
+				job.Columns[n].State.Stage == analysis.BatchPublished {
+				n++
+			}
+			if len(job.Columns) > 0 {
+				job.Columns = job.Columns[:n]
 			}
 		}
-		col.CSVTextOnly = reading.TextOnly(item)
-	}
-	job.Fence, job.Lease = uuid.NewString(), now.Add(analysis.BatchLease)
-	_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set fence=$2,lease_until=$3,arguments_hash=null,current_ordinals=null
+		if len(job.Columns) == 0 {
+			// A stale draft clock cannot bring forward a pending column. Repair
+			// both the count and the clock under the same revision fence.
+			job = analysis.TableWork{}
+			return refreshTableQueue(ctx, tx, id, 0)
+		}
+		if b := job.Start.CSV; b != nil && b.Pin.TypedColumns != nil && job.Columns[0].State.Stage == analysis.TableAssess {
+			// Read declared identities under the same draft fence as the work.
+			col := &job.Columns[0]
+			item := analysis.TableReviewItem{Ordinal: col.Ordinal, Name: col.Name}
+			if err = tx.QueryRow(ctx, `select disposition from ouf_mcp.analysis_table_item where analysis_id=$1 and ordinal=$2`, id, col.Ordinal).Scan(&item.Disposition); err != nil {
+				return err
+			}
+			var reading analysis.CSVReading
+			if !job.BeforePlan {
+				draft := analysis.TableDraft{AnalysisID: id}
+				if err = readCSVTerms(ctx, tx, &draft); err != nil {
+					return err
+				}
+				if draft.Terms != nil {
+					reading = draft.Terms.Command.Reading
+				} else if prev, e := csvHead(ctx, tx, id); e != nil {
+					return e
+				} else if prev != nil && prev.Reading != nil {
+					reading = *prev.Reading
+				}
+			}
+			col.CSVTextOnly = reading.TextOnly(item)
+		}
+		job.Fence, job.Lease = uuid.NewString(), now.Add(analysis.BatchLease)
+		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set fence=$2,lease_until=$3,arguments_hash=null,current_ordinals=null
  where analysis_id=$1`, id, job.Fence, job.Lease)
-	if err == nil {
-		err = tx.Commit(ctx)
+		return err
+	})
+	if !ok || err != nil {
+		return analysis.TableWork{}, err
 	}
-	return job, err
+	return job, tx.Commit(ctx)
+}
+
+// A damaged checkpoint stays pending, with its input intact. Process every
+// readable sibling before requiring intervention, never report a false DRAFT.
+func refreshTableQueue(ctx context.Context, tx pgx.Tx, id string, semantic int) error {
+	_, err := tx.Exec(ctx, `update ouf_mcp.analysis_table_draft d set
+ phase=case when q.pending=0 then 'DRAFT' when q.ready is null then 'BLOCKED' else 'DISCOVERY' end,
+ reason_code=case when q.pending>0 and q.ready is null then 'ANALYSIS_CHECKPOINT_INVALID' else '' end,
+ due_at=q.ready,pending=q.pending,semantic_required=semantic_required+$2,revision=revision+1,
+ fence=null,lease_until=null,arguments_hash=null,current_ordinals=null
+ from (select min(due_at) filter(where claim_reason='') as ready,count(*) as pending
+ from ouf_mcp.analysis_table_item where analysis_id=$1 and due_at is not null) q where d.analysis_id=$1`, id, semantic)
+	return err
 }
 
 func scanTableWorkItem(row pgx.CollectableRow) (analysis.TableWorkItem, error) {
@@ -258,14 +298,11 @@ func (s *Store) FinishTableWork(ctx context.Context, job analysis.TableWork, res
    fence=null,lease_until=null,arguments_hash=null,current_ordinals=null where analysis_id=$1`, id, result.State, result.Due)
 		}
 	} else {
-		resolved, semantic := 0, 0
+		semantic := 0
 		for _, r := range results {
 			if job.BeforePlan && job.Start.CSV != nil && manifest.CSVMissingTermsEnabled() && r.State.Stage == analysis.BatchRequest && r.State.PublishedSearch && r.State.RequestID == "" && r.State.ConsecutiveFailures == 0 && !r.Due.IsZero() && job.Columns[0].State.Stage != analysis.BatchRequest {
 				r.Due = time.Time{}
 				r.Disposition = analysis.TableDisposition{Kind: "OPEN", ReasonCode: analysis.CSVLocalMiss, Alternatives: r.State.Assessments}
-			}
-			if r.Due.IsZero() {
-				resolved++
 			}
 			if r.Disposition.Kind == "CANDIDATE" || r.Disposition.Kind == "PROPOSE" {
 				semantic++
@@ -277,10 +314,7 @@ func (s *Store) FinishTableWork(ctx context.Context, job analysis.TableWork, res
 				return err
 			}
 		}
-		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set pending=pending-$2,semantic_required=semantic_required+$3,
-    phase=case when pending=$2 then 'DRAFT' else phase end,revision=revision+1,fence=null,lease_until=null,
-    arguments_hash=null,current_ordinals=null,due_at=(select due_at from ouf_mcp.analysis_table_item
-    where analysis_id=$1 and due_at is not null order by due_at,ordinal limit 1) where analysis_id=$1`, id, resolved, semantic)
+		err = refreshTableQueue(ctx, tx, id, semantic)
 	}
 	if err == nil {
 		err = tx.Commit(ctx)

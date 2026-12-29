@@ -39,7 +39,8 @@ func (h columnHit) option(b *CSVBinding, item TableReviewItem, root string) (Tab
 	if h.Reader != textReader {
 		target.Transform = b.csvTransform(item.Ordinal, opt, (CSVReading{}).TextOnly(item))
 		if target.Transform.ID != h.Reader {
-			return TableWorkOption{}, ErrProfile
+			// A reader known to the catalog can lack proof for this column.
+			return TableWorkOption{}, unreadableProof{ErrProfile}
 		}
 	}
 	return opt, nil
@@ -123,13 +124,12 @@ func (p *CSVPipeline) assessColumns(ctx context.Context, d TableDraft, items []T
 			}
 			h := progress.Result.Hits[progress.Checked]
 			option, err := h.option(d.Start.CSV, item, p.Root)
-			if err != nil {
-				errs[k] = err
-				return
+			var c TableCandidate
+			if err == nil {
+				in := TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: progress.Revision, Candidate: TableCandidateRef{TermRef: h.Revision}, Target: *option.Target}
+				call := orchestration.WithColumnAssessment(ctx, &progress.Slot)
+				c, err = assess(context.WithValue(call, columnAdmissionsKey{}, &progress.Admissions), item, option, in)
 			}
-			in := TableAssessInput{AnalysisID: d.AnalysisID, ExpectedRevision: progress.Revision, Candidate: TableCandidateRef{TermRef: h.Revision}, Target: *option.Target}
-			call := orchestration.WithColumnAssessment(ctx, &progress.Slot)
-			c, err := assess(context.WithValue(call, columnAdmissionsKey{}, &progress.Admissions), item, option, in)
 			if err == nil && !(len(h.Path) == 1 && h.genericLeaf() && meaningWords(h.leafLabel()) == "nome" && d.Start.CSV.mostlyTyped(n)) {
 				err = s.record(item, h, c)
 			}

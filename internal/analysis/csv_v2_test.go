@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/google/uuid"
 )
 
@@ -257,7 +258,8 @@ func TestCSV_C05_C06_C08_C10_C11(t *testing.T) {
 	}
 	key := uuid.NewString()
 	candidate := TableCandidate{AssessmentBinding: tableAssessmentBinding(s, d.RowClass.ClassRef, d.CatalogHash), TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: uuid.NewString(), ExpiresAt: time.Now().Add(time.Hour)}}
-	_, args, _, _, err := tableReviewRequest(TableReviewJob{Draft: d, Disposition: TableDisposition{Preferred: &candidate}, Effect: TableReviewEffect{Stage: "ADOPT", CommandKey: key}}, time.Now())
+	resume := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ResumeAdoption})
+	_, args, _, _, err := reviewRequestFor(TableReviewJob{Draft: d, Disposition: TableDisposition{Preferred: &candidate}, Effect: TableReviewEffect{Stage: "ADOPT", CommandKey: key}}, time.Now(), resume)
 	if err != nil || args["analysisId"] != s.ID || args["commandKey"] != key || args["assessRef"] != candidate.AssessRef || len(args) != 3 {
 		t.Fatal(args, err)
 	}
