@@ -1,0 +1,5310 @@
+{
+  "cases" : [ {
+    "expected" : {
+      "accessPolicyRef" : "urn:ouf:csv:access:v1",
+      "assetId" : "36e6726c-c779-37e4-9573-1bfb75af4946",
+      "catalog" : {
+        "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+        "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+        "version" : "fixture-1"
+      },
+      "classifications" : [ ],
+      "columnCount" : 1,
+      "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+      "eligibleFrom" : "2026-01-01T10:00:00Z",
+      "generation" : "urn:ouf:test:g1",
+      "keyDecisions" : [ {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 0
+      } ],
+      "practiceRef" : "a19d48cd-c6d1-3581-bdf7-2126e9111574",
+      "profileHash" : "sha256:341ae606cfc5086dd2751cd100221a93aa728eacb5f6b8b876f7f6a1974e8bc8",
+      "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+      "state" : "ACTIVE",
+      "tenant" : "tenant-test",
+      "unitProfileRef" : {
+        "profileId" : "557368e8-f990-3133-aa4c-5a3a1fb49a3c",
+        "profileVersion" : 1,
+        "schemaHash" : "sha256:6b3ef4c498e03167dd2c1d65e7044fe6b96bf67f7099e486c65cbdf5d3b9b1f6",
+        "unitRef" : "table:0"
+      },
+      "verification" : "PROFILE_VERIFIED",
+      "version" : 1
+    },
+    "full" : {
+      "metadata" : {
+        "rows" : 1,
+        "textKeys" : [ "COMPLETE_UNIQUE" ]
+      },
+      "pin" : {
+        "accessPolicyRef" : "urn:ouf:csv:access:v1",
+        "assetId" : "36e6726c-c779-37e4-9573-1bfb75af4946",
+        "catalog" : {
+          "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+          "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+          "version" : "fixture-1"
+        },
+        "classifications" : [ ],
+        "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+        "eligibleFrom" : "2026-01-01T10:00:00Z",
+        "fileHash" : "sha256:7421e5280dde26048b5a7e23152b564500d97f57988ffee7710283d69bd17fda",
+        "generation" : "urn:ouf:test:g1",
+        "points" : [ ],
+        "practiceRef" : "a19d48cd-c6d1-3581-bdf7-2126e9111574",
+        "profileHash" : "sha256:7b3b9606be2b663d0708c493a8961a4cdca72aafd0c0d193681bb8a6d9ac9b4d",
+        "sharedLists" : [ ],
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "state" : "ACTIVE",
+        "tenant" : "tenant-test",
+        "unitProfileRef" : {
+          "profileId" : "557368e8-f990-3133-aa4c-5a3a1fb49a3c",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:981928eb0051d4cf14ca710a43b969973c41f195387ae1293211e9fe0ae48695",
+          "unitRef" : "table:0"
+        },
+        "version" : 1
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "Città" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:012485bd4632b5fb2d028ce4e643a5409a6e0ea3d4ee4edf8523f25fc9235b29",
+              "nullCount" : 0
+            }
+          },
+          "fileHash" : "sha256:7421e5280dde26048b5a7e23152b564500d97f57988ffee7710283d69bd17fda",
+          "rowCount" : 1
+        },
+        "projection" : {
+          "columns" : {
+            "Città" : {
+              "description" : "Città",
+              "nullable" : false,
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Città" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:ba5d7ecf430015d090b1902b55e25ba5f1edc7c3d8fd4fa9289a7df22e76082f",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "557368e8-f990-3133-aa4c-5a3a1fb49a3c",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:981928eb0051d4cf14ca710a43b969973c41f195387ae1293211e9fe0ae48695",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "PIN_CHAT",
+    "variant" : "one-cell"
+  }, {
+    "expected" : {
+      "mode" : "CSV",
+      "projection" : {
+        "columns" : {
+          "Città" : {
+            "type" : "string"
+          }
+        },
+        "delimiter" : ",",
+        "encoding" : "UTF-8",
+        "header" : [ "Città" ],
+        "quote" : "\""
+      },
+      "schemaHash" : "sha256:67386193df57f22fc454dc82d25c7b264282a5fe48405a7ee91fd0d71f783483",
+      "schemaVersion" : "1",
+      "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+      "unitProfileRef" : {
+        "profileId" : "557368e8-f990-3133-aa4c-5a3a1fb49a3c",
+        "profileVersion" : 1,
+        "schemaHash" : "sha256:6b3ef4c498e03167dd2c1d65e7044fe6b96bf67f7099e486c65cbdf5d3b9b1f6",
+        "unitRef" : "table:0"
+      }
+    },
+    "full" : {
+      "mode" : "CSV",
+      "observed" : {
+        "columns" : {
+          "Città" : {
+            "distinctCount" : 1,
+            "frequenciesHash" : "sha256:012485bd4632b5fb2d028ce4e643a5409a6e0ea3d4ee4edf8523f25fc9235b29",
+            "nullCount" : 0
+          }
+        },
+        "fileHash" : "sha256:7421e5280dde26048b5a7e23152b564500d97f57988ffee7710283d69bd17fda",
+        "rowCount" : 1
+      },
+      "projection" : {
+        "columns" : {
+          "Città" : {
+            "description" : "Città",
+            "nullable" : false,
+            "type" : "string"
+          }
+        },
+        "delimiter" : ",",
+        "encoding" : "UTF-8",
+        "header" : [ "Città" ],
+        "quote" : "\""
+      },
+      "schemaHash" : "sha256:ba5d7ecf430015d090b1902b55e25ba5f1edc7c3d8fd4fa9289a7df22e76082f",
+      "schemaVersion" : "1",
+      "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+      "unitProfileRef" : {
+        "profileId" : "557368e8-f990-3133-aa4c-5a3a1fb49a3c",
+        "profileVersion" : 1,
+        "schemaHash" : "sha256:981928eb0051d4cf14ca710a43b969973c41f195387ae1293211e9fe0ae48695",
+        "unitRef" : "table:0"
+      }
+    },
+    "route" : "SOURCE_CHAT",
+    "variant" : "one-cell"
+  }, {
+    "expected" : {
+      "columnCount" : 6,
+      "columns" : [ {
+        "ordinal" : 0,
+        "partial" : false,
+        "reader" : "INTEGER_V1",
+        "requiresBigInteger" : true
+      }, {
+        "ordinal" : 1,
+        "partial" : false,
+        "reader" : "DATE_DMY_V1",
+        "requiresConfirmation" : true
+      }, {
+        "ordinal" : 2,
+        "partial" : false,
+        "reader" : "DATE_ISO_V1"
+      }, {
+        "ordinal" : 3,
+        "partial" : false,
+        "reader" : "DATE_DMY_DASH_V1"
+      }, {
+        "ordinal" : 4,
+        "reader" : "IDENTITY"
+      }, {
+        "ordinal" : 5,
+        "reader" : "IDENTITY"
+      } ],
+      "contract" : "ouf.csv-reader-proofs.v3",
+      "profileHash" : "sha256:feb90865b20f9092acd978aebffca286f62c389063521cc04f40097c255d6557"
+    },
+    "full" : {
+      "columns" : [ {
+        "DATE_DMY_DASH_V1" : {
+          "ambiguousCount" : 0,
+          "invalidCount" : 1,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "DATE_DMY_V1" : {
+          "ambiguousCount" : 0,
+          "invalidCount" : 1,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "DATE_ISO_V1" : {
+          "invalidCount" : 1,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "INTEGER_V1" : {
+          "invalidCount" : 0,
+          "leadingZeroCount" : 0,
+          "max" : "4294967319",
+          "min" : "4294967319",
+          "outsideIntCount" : 1,
+          "overLimitCount" : 0,
+          "validCount" : 1
+        },
+        "blankCount" : 0,
+        "nonNullCount" : 1,
+        "nullCount" : 0,
+        "ordinal" : 0,
+        "partial" : false
+      }, {
+        "DATE_DMY_DASH_V1" : {
+          "ambiguousCount" : 0,
+          "invalidCount" : 1,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "DATE_DMY_V1" : {
+          "ambiguousCount" : 1,
+          "invalidCount" : 0,
+          "max" : "2061-04-03",
+          "min" : "2061-04-03",
+          "validCount" : 1
+        },
+        "DATE_ISO_V1" : {
+          "invalidCount" : 1,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "INTEGER_V1" : {
+          "invalidCount" : 1,
+          "leadingZeroCount" : 0,
+          "max" : null,
+          "min" : null,
+          "outsideIntCount" : 0,
+          "overLimitCount" : 0,
+          "validCount" : 0
+        },
+        "blankCount" : 0,
+        "nonNullCount" : 1,
+        "nullCount" : 0,
+        "ordinal" : 1,
+        "partial" : false
+      }, {
+        "DATE_DMY_DASH_V1" : {
+          "ambiguousCount" : 0,
+          "invalidCount" : 1,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "DATE_DMY_V1" : {
+          "ambiguousCount" : 0,
+          "invalidCount" : 1,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "DATE_ISO_V1" : {
+          "invalidCount" : 0,
+          "max" : "2061-07-24",
+          "min" : "2061-07-24",
+          "validCount" : 1
+        },
+        "INTEGER_V1" : {
+          "invalidCount" : 1,
+          "leadingZeroCount" : 0,
+          "max" : null,
+          "min" : null,
+          "outsideIntCount" : 0,
+          "overLimitCount" : 0,
+          "validCount" : 0
+        },
+        "blankCount" : 0,
+        "nonNullCount" : 1,
+        "nullCount" : 0,
+        "ordinal" : 2,
+        "partial" : false
+      }, {
+        "DATE_DMY_DASH_V1" : {
+          "ambiguousCount" : 0,
+          "invalidCount" : 0,
+          "max" : "2062-04-28",
+          "min" : "2062-04-28",
+          "validCount" : 1
+        },
+        "DATE_DMY_V1" : {
+          "ambiguousCount" : 0,
+          "invalidCount" : 1,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "DATE_ISO_V1" : {
+          "invalidCount" : 1,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "INTEGER_V1" : {
+          "invalidCount" : 1,
+          "leadingZeroCount" : 0,
+          "max" : null,
+          "min" : null,
+          "outsideIntCount" : 0,
+          "overLimitCount" : 0,
+          "validCount" : 0
+        },
+        "blankCount" : 0,
+        "nonNullCount" : 1,
+        "nullCount" : 0,
+        "ordinal" : 3,
+        "partial" : false
+      }, {
+        "DATE_DMY_DASH_V1" : {
+          "ambiguousCount" : 0,
+          "invalidCount" : 0,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "DATE_DMY_V1" : {
+          "ambiguousCount" : 0,
+          "invalidCount" : 0,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "DATE_ISO_V1" : {
+          "invalidCount" : 0,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "INTEGER_V1" : {
+          "invalidCount" : 0,
+          "leadingZeroCount" : 0,
+          "max" : null,
+          "min" : null,
+          "outsideIntCount" : 0,
+          "overLimitCount" : 0,
+          "validCount" : 0
+        },
+        "blankCount" : 0,
+        "nonNullCount" : 0,
+        "nullCount" : 1,
+        "ordinal" : 4,
+        "partial" : false
+      }, {
+        "DATE_DMY_DASH_V1" : {
+          "ambiguousCount" : 0,
+          "invalidCount" : 1,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "DATE_DMY_V1" : {
+          "ambiguousCount" : 0,
+          "invalidCount" : 1,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "DATE_ISO_V1" : {
+          "invalidCount" : 1,
+          "max" : null,
+          "min" : null,
+          "validCount" : 0
+        },
+        "INTEGER_V1" : {
+          "invalidCount" : 0,
+          "leadingZeroCount" : 1,
+          "max" : "741",
+          "min" : "741",
+          "outsideIntCount" : 0,
+          "overLimitCount" : 0,
+          "validCount" : 1
+        },
+        "blankCount" : 0,
+        "nonNullCount" : 1,
+        "nullCount" : 0,
+        "ordinal" : 5,
+        "partial" : false
+      } ],
+      "contract" : "ouf.csv-reader-proofs.v3",
+      "fileHash" : "sha256:f449b4dae59edbf3903a370e4a8540a7a7d91b6b2deaa202d2c5c286fe72f9e0",
+      "partialRule" : {
+        "minReadablePerMille" : 950,
+        "minValues" : 10
+      },
+      "profileHash" : "sha256:5c3d5ce33601493e216aedb0b294e2b826cd12c7b1d6829c130d2ec32e1d6257",
+      "rowCount" : 1,
+      "unitProfileRef" : {
+        "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+        "profileVersion" : 1,
+        "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+        "unitRef" : "table:0"
+      }
+    },
+    "route" : "READER_PROOFS",
+    "variant" : "mixed"
+  }, {
+    "expected" : {
+      "accessPolicyRef" : "urn:ouf:csv:access:v1",
+      "assetId" : "882c34bd-6272-3975-bb15-9d8b591d1f12",
+      "catalog" : {
+        "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+        "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+        "version" : "fixture-1"
+      },
+      "classifications" : [ ],
+      "columnCount" : 6,
+      "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+      "eligibleFrom" : "2026-01-01T10:00:00Z",
+      "extensions" : [ "ouf.codelist.v3" ],
+      "generation" : "urn:ouf:test:g1",
+      "keyDecisions" : [ {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 0
+      }, {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 1
+      }, {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 2
+      }, {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 3
+      }, {
+        "code" : "MISSING",
+        "ordinal" : 4
+      }, {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 5
+      } ],
+      "practiceRef" : "43a843c1-c746-3ed6-9193-fb874977acb0",
+      "profileHash" : "sha256:feb90865b20f9092acd978aebffca286f62c389063521cc04f40097c255d6557",
+      "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+      "state" : "ACTIVE",
+      "tenant" : "tenant-test",
+      "typedColumns" : {
+        "contract" : "ouf.csv-reader-proofs.v3",
+        "proofHash" : "sha256:7c833f7069c936f8e24a7eaf29610616e7a76fe73e0431396e2cf4c3bbb17d40"
+      },
+      "unitProfileRef" : {
+        "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+        "profileVersion" : 1,
+        "schemaHash" : "sha256:40e7a3d9c768e4bb7125722547db2b9cdb8b5dd1b7ed54946d854bba933cd6fd",
+        "unitRef" : "table:0"
+      },
+      "verification" : "PROFILE_VERIFIED",
+      "version" : 1
+    },
+    "full" : {
+      "metadata" : {
+        "rows" : 1,
+        "textKeys" : [ "COMPLETE_UNIQUE", "COMPLETE_UNIQUE", "COMPLETE_UNIQUE", "COMPLETE_UNIQUE", "MISSING", "COMPLETE_UNIQUE" ]
+      },
+      "pin" : {
+        "accessPolicyRef" : "urn:ouf:csv:access:v1",
+        "assetId" : "882c34bd-6272-3975-bb15-9d8b591d1f12",
+        "catalog" : {
+          "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+          "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+          "version" : "fixture-1"
+        },
+        "classifications" : [ ],
+        "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+        "eligibleFrom" : "2026-01-01T10:00:00Z",
+        "extensions" : [ "ouf.codelist.v3" ],
+        "fileHash" : "sha256:f449b4dae59edbf3903a370e4a8540a7a7d91b6b2deaa202d2c5c286fe72f9e0",
+        "generation" : "urn:ouf:test:g1",
+        "points" : [ ],
+        "practiceRef" : "43a843c1-c746-3ed6-9193-fb874977acb0",
+        "profileHash" : "sha256:5c3d5ce33601493e216aedb0b294e2b826cd12c7b1d6829c130d2ec32e1d6257",
+        "sharedLists" : [ ],
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "state" : "ACTIVE",
+        "tenant" : "tenant-test",
+        "typedColumns" : {
+          "contract" : "ouf.csv-reader-proofs.v3",
+          "proofHash" : "sha256:36d1cec63a16898f2d1d8450e1423561df211ea00cdd5f1232fc002086bfbc32"
+        },
+        "unitProfileRef" : {
+          "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        },
+        "version" : 1
+      },
+      "readerProofs" : {
+        "columns" : [ {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 0,
+            "max" : "4294967319",
+            "min" : "4294967319",
+            "outsideIntCount" : 1,
+            "overLimitCount" : 0,
+            "validCount" : 1
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 0,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 1,
+            "invalidCount" : 0,
+            "max" : "2061-04-03",
+            "min" : "2061-04-03",
+            "validCount" : 1
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 1,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 0,
+            "max" : "2061-07-24",
+            "min" : "2061-07-24",
+            "validCount" : 1
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 2,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : "2062-04-28",
+            "min" : "2062-04-28",
+            "validCount" : 1
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 3,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 0,
+          "nullCount" : 1,
+          "ordinal" : 4,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 1,
+            "max" : "741",
+            "min" : "741",
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 1
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 5,
+          "partial" : false
+        } ],
+        "contract" : "ouf.csv-reader-proofs.v3",
+        "fileHash" : "sha256:f449b4dae59edbf3903a370e4a8540a7a7d91b6b2deaa202d2c5c286fe72f9e0",
+        "partialRule" : {
+          "minReadablePerMille" : 950,
+          "minValues" : 10
+        },
+        "profileHash" : "sha256:5c3d5ce33601493e216aedb0b294e2b826cd12c7b1d6829c130d2ec32e1d6257",
+        "rowCount" : 1,
+        "unitProfileRef" : {
+          "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        }
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "Codice" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:219c21add2db38d9f494ab61e5792dae1f395682feafa9ca5f724887be492664",
+              "nullCount" : 0
+            },
+            "Data" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:e5b497aaca15e3e7a84bcea2a821efce3a6fd7ba44755bb5f1bfbae37b0fce7c",
+              "nullCount" : 0
+            },
+            "Inizio" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:f478ff20ffb55044457fc6313b62c7428b8946ae3607da52f97f94d6c314a655",
+              "nullCount" : 0
+            },
+            "Quantità" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:39a9871e1e812f871dd427b28ed74b986d467e27a8cdc300f455f763452bbfcb",
+              "nullCount" : 0
+            },
+            "Scadenza" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:4d4b83870325eff8b6f3fd727497aa195dec84ebd60740333183ed0a5408dc1d",
+              "nullCount" : 0
+            },
+            "Vuota" : {
+              "distinctCount" : 0,
+              "frequenciesHash" : "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+              "nullCount" : 1
+            }
+          },
+          "fileHash" : "sha256:f449b4dae59edbf3903a370e4a8540a7a7d91b6b2deaa202d2c5c286fe72f9e0",
+          "rowCount" : 1
+        },
+        "projection" : {
+          "columns" : {
+            "Codice" : {
+              "description" : "Codice",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Data" : {
+              "description" : "Data",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Inizio" : {
+              "description" : "Inizio",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Quantità" : {
+              "description" : "Quantità",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Scadenza" : {
+              "description" : "Scadenza",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Vuota" : {
+              "description" : "Vuota",
+              "nullable" : true,
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Quantità", "Data", "Scadenza", "Inizio", "Vuota", "Codice" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:e7f1296d6142f5db52577553e8a6b29f8442d82b7be6583b4c47803e662ca501",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "PIN_CHAT",
+    "variant" : "mixed"
+  }, {
+    "expected" : {
+      "contract" : "ouf.csv-reader-proofs.v3",
+      "readerProofs" : {
+        "columnCount" : 6,
+        "columns" : [ {
+          "ordinal" : 0,
+          "partial" : false,
+          "reader" : "INTEGER_V1",
+          "requiresBigInteger" : true
+        }, {
+          "ordinal" : 1,
+          "partial" : false,
+          "reader" : "DATE_DMY_V1",
+          "requiresConfirmation" : true
+        }, {
+          "ordinal" : 2,
+          "partial" : false,
+          "reader" : "DATE_ISO_V1"
+        }, {
+          "ordinal" : 3,
+          "partial" : false,
+          "reader" : "DATE_DMY_DASH_V1"
+        }, {
+          "ordinal" : 4,
+          "reader" : "IDENTITY"
+        }, {
+          "ordinal" : 5,
+          "reader" : "IDENTITY"
+        } ],
+        "contract" : "ouf.csv-reader-proofs.v3",
+        "profileHash" : "sha256:feb90865b20f9092acd978aebffca286f62c389063521cc04f40097c255d6557"
+      },
+      "source" : {
+        "mode" : "CSV",
+        "projection" : {
+          "columns" : {
+            "Codice" : {
+              "type" : "string"
+            },
+            "Data" : {
+              "type" : "string"
+            },
+            "Inizio" : {
+              "type" : "string"
+            },
+            "Quantità" : {
+              "type" : "string"
+            },
+            "Scadenza" : {
+              "type" : "string"
+            },
+            "Vuota" : {
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Quantità", "Data", "Scadenza", "Inizio", "Vuota", "Codice" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:d251800e921d42345b19addc985997ecfefc32d76ec55f33b4e738e0b07f2f7f",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:40e7a3d9c768e4bb7125722547db2b9cdb8b5dd1b7ed54946d854bba933cd6fd",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "full" : {
+      "readerProofs" : {
+        "columns" : [ {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 0,
+            "max" : "4294967319",
+            "min" : "4294967319",
+            "outsideIntCount" : 1,
+            "overLimitCount" : 0,
+            "validCount" : 1
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 0,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 1,
+            "invalidCount" : 0,
+            "max" : "2061-04-03",
+            "min" : "2061-04-03",
+            "validCount" : 1
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 1,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 0,
+            "max" : "2061-07-24",
+            "min" : "2061-07-24",
+            "validCount" : 1
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 2,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : "2062-04-28",
+            "min" : "2062-04-28",
+            "validCount" : 1
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 3,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 0,
+          "nullCount" : 1,
+          "ordinal" : 4,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 1,
+            "max" : "741",
+            "min" : "741",
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 1
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 5,
+          "partial" : false
+        } ],
+        "contract" : "ouf.csv-reader-proofs.v3",
+        "fileHash" : "sha256:f449b4dae59edbf3903a370e4a8540a7a7d91b6b2deaa202d2c5c286fe72f9e0",
+        "partialRule" : {
+          "minReadablePerMille" : 950,
+          "minValues" : 10
+        },
+        "profileHash" : "sha256:5c3d5ce33601493e216aedb0b294e2b826cd12c7b1d6829c130d2ec32e1d6257",
+        "rowCount" : 1,
+        "unitProfileRef" : {
+          "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        }
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "Codice" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:219c21add2db38d9f494ab61e5792dae1f395682feafa9ca5f724887be492664",
+              "nullCount" : 0
+            },
+            "Data" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:e5b497aaca15e3e7a84bcea2a821efce3a6fd7ba44755bb5f1bfbae37b0fce7c",
+              "nullCount" : 0
+            },
+            "Inizio" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:f478ff20ffb55044457fc6313b62c7428b8946ae3607da52f97f94d6c314a655",
+              "nullCount" : 0
+            },
+            "Quantità" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:39a9871e1e812f871dd427b28ed74b986d467e27a8cdc300f455f763452bbfcb",
+              "nullCount" : 0
+            },
+            "Scadenza" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:4d4b83870325eff8b6f3fd727497aa195dec84ebd60740333183ed0a5408dc1d",
+              "nullCount" : 0
+            },
+            "Vuota" : {
+              "distinctCount" : 0,
+              "frequenciesHash" : "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+              "nullCount" : 1
+            }
+          },
+          "fileHash" : "sha256:f449b4dae59edbf3903a370e4a8540a7a7d91b6b2deaa202d2c5c286fe72f9e0",
+          "rowCount" : 1
+        },
+        "projection" : {
+          "columns" : {
+            "Codice" : {
+              "description" : "Codice",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Data" : {
+              "description" : "Data",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Inizio" : {
+              "description" : "Inizio",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Quantità" : {
+              "description" : "Quantità",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Scadenza" : {
+              "description" : "Scadenza",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Vuota" : {
+              "description" : "Vuota",
+              "nullable" : true,
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Quantità", "Data", "Scadenza", "Inizio", "Vuota", "Codice" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:e7f1296d6142f5db52577553e8a6b29f8442d82b7be6583b4c47803e662ca501",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "SOURCE_CHAT",
+    "variant" : "mixed"
+  }, {
+    "expected" : {
+      "csvPin" : {
+        "accessPolicyRef" : "urn:ouf:csv:access:v1",
+        "assetId" : "882c34bd-6272-3975-bb15-9d8b591d1f12",
+        "catalog" : {
+          "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+          "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+          "version" : "fixture-1"
+        },
+        "classifications" : [ ],
+        "columnCount" : 6,
+        "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+        "eligibleFrom" : "2026-01-01T10:00:00Z",
+        "extensions" : [ "ouf.codelist.v3" ],
+        "generation" : "urn:ouf:test:g1",
+        "keyDecisions" : [ {
+          "code" : "COMPLETE_UNIQUE",
+          "ordinal" : 0
+        }, {
+          "code" : "COMPLETE_UNIQUE",
+          "ordinal" : 1
+        }, {
+          "code" : "COMPLETE_UNIQUE",
+          "ordinal" : 2
+        }, {
+          "code" : "COMPLETE_UNIQUE",
+          "ordinal" : 3
+        }, {
+          "code" : "MISSING",
+          "ordinal" : 4
+        }, {
+          "code" : "COMPLETE_UNIQUE",
+          "ordinal" : 5
+        } ],
+        "practiceRef" : "43a843c1-c746-3ed6-9193-fb874977acb0",
+        "profileHash" : "sha256:feb90865b20f9092acd978aebffca286f62c389063521cc04f40097c255d6557",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "state" : "ACTIVE",
+        "tenant" : "tenant-test",
+        "typedColumns" : {
+          "contract" : "ouf.csv-reader-proofs.v3",
+          "proofHash" : "sha256:7c833f7069c936f8e24a7eaf29610616e7a76fe73e0431396e2cf4c3bbb17d40"
+        },
+        "unitProfileRef" : {
+          "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:40e7a3d9c768e4bb7125722547db2b9cdb8b5dd1b7ed54946d854bba933cd6fd",
+          "unitRef" : "table:0"
+        },
+        "verification" : "PROFILE_VERIFIED",
+        "version" : 1
+      },
+      "csvSource" : {
+        "contract" : "ouf.csv-reader-proofs.v3",
+        "readerProofs" : {
+          "columnCount" : 6,
+          "columns" : [ {
+            "ordinal" : 0,
+            "partial" : false,
+            "reader" : "INTEGER_V1",
+            "requiresBigInteger" : true
+          }, {
+            "ordinal" : 1,
+            "partial" : false,
+            "reader" : "DATE_DMY_V1",
+            "requiresConfirmation" : true
+          }, {
+            "ordinal" : 2,
+            "partial" : false,
+            "reader" : "DATE_ISO_V1"
+          }, {
+            "ordinal" : 3,
+            "partial" : false,
+            "reader" : "DATE_DMY_DASH_V1"
+          }, {
+            "ordinal" : 4,
+            "reader" : "IDENTITY"
+          }, {
+            "ordinal" : 5,
+            "reader" : "IDENTITY"
+          } ],
+          "contract" : "ouf.csv-reader-proofs.v3",
+          "profileHash" : "sha256:feb90865b20f9092acd978aebffca286f62c389063521cc04f40097c255d6557"
+        },
+        "source" : {
+          "mode" : "CSV",
+          "projection" : {
+            "columns" : {
+              "Codice" : {
+                "type" : "string"
+              },
+              "Data" : {
+                "type" : "string"
+              },
+              "Inizio" : {
+                "type" : "string"
+              },
+              "Quantità" : {
+                "type" : "string"
+              },
+              "Scadenza" : {
+                "type" : "string"
+              },
+              "Vuota" : {
+                "type" : "string"
+              }
+            },
+            "delimiter" : ",",
+            "encoding" : "UTF-8",
+            "header" : [ "Quantità", "Data", "Scadenza", "Inizio", "Vuota", "Codice" ],
+            "quote" : "\""
+          },
+          "schemaHash" : "sha256:d251800e921d42345b19addc985997ecfefc32d76ec55f33b4e738e0b07f2f7f",
+          "schemaVersion" : "1",
+          "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+          "unitProfileRef" : {
+            "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+            "profileVersion" : 1,
+            "schemaHash" : "sha256:40e7a3d9c768e4bb7125722547db2b9cdb8b5dd1b7ed54946d854bba933cd6fd",
+            "unitRef" : "table:0"
+          }
+        }
+      },
+      "pin" : {
+        "accessPolicyRef" : "urn:ouf:csv:access:v1",
+        "assetId" : "882c34bd-6272-3975-bb15-9d8b591d1f12",
+        "catalog" : {
+          "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+          "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+          "version" : "fixture-1"
+        },
+        "classifications" : [ ],
+        "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+        "eligibleFrom" : "2026-01-01T10:00:00Z",
+        "evidenceHashes" : [ ],
+        "extensions" : [ "ouf.codelist.v3" ],
+        "fileHash" : "sha256:f449b4dae59edbf3903a370e4a8540a7a7d91b6b2deaa202d2c5c286fe72f9e0",
+        "generation" : "urn:ouf:test:g1",
+        "points" : [ ],
+        "practiceRef" : "43a843c1-c746-3ed6-9193-fb874977acb0",
+        "practiceState" : "DRAFT",
+        "profileHash" : "sha256:5c3d5ce33601493e216aedb0b294e2b826cd12c7b1d6829c130d2ec32e1d6257",
+        "readerProofs" : {
+          "columns" : [ {
+            "DATE_DMY_DASH_V1" : {
+              "ambiguousCount" : 0,
+              "invalidCount" : 1,
+              "validCount" : 0
+            },
+            "DATE_DMY_V1" : {
+              "ambiguousCount" : 0,
+              "invalidCount" : 1,
+              "validCount" : 0
+            },
+            "DATE_ISO_V1" : {
+              "invalidCount" : 1,
+              "validCount" : 0
+            },
+            "INTEGER_V1" : {
+              "invalidCount" : 0,
+              "leadingZeroCount" : 0,
+              "outsideIntCount" : 1,
+              "overLimitCount" : 0,
+              "validCount" : 1
+            },
+            "blankCount" : 0,
+            "columnHash" : "sha256:946f48067aed2c8e29846e0ef8f71acb2370a1cd3f697265329a34b965059f5e",
+            "nonNullCount" : 1,
+            "nullCount" : 0,
+            "ordinal" : 0,
+            "partial" : false
+          }, {
+            "DATE_DMY_DASH_V1" : {
+              "ambiguousCount" : 0,
+              "invalidCount" : 1,
+              "validCount" : 0
+            },
+            "DATE_DMY_V1" : {
+              "ambiguousCount" : 1,
+              "invalidCount" : 0,
+              "validCount" : 1
+            },
+            "DATE_ISO_V1" : {
+              "invalidCount" : 1,
+              "validCount" : 0
+            },
+            "INTEGER_V1" : {
+              "invalidCount" : 1,
+              "leadingZeroCount" : 0,
+              "outsideIntCount" : 0,
+              "overLimitCount" : 0,
+              "validCount" : 0
+            },
+            "blankCount" : 0,
+            "columnHash" : "sha256:db438b01befd42379cf81bfdf8befb675f701fe82b77ea4203e7b47d14db71c5",
+            "nonNullCount" : 1,
+            "nullCount" : 0,
+            "ordinal" : 1,
+            "partial" : false
+          }, {
+            "DATE_DMY_DASH_V1" : {
+              "ambiguousCount" : 0,
+              "invalidCount" : 1,
+              "validCount" : 0
+            },
+            "DATE_DMY_V1" : {
+              "ambiguousCount" : 0,
+              "invalidCount" : 1,
+              "validCount" : 0
+            },
+            "DATE_ISO_V1" : {
+              "invalidCount" : 0,
+              "validCount" : 1
+            },
+            "INTEGER_V1" : {
+              "invalidCount" : 1,
+              "leadingZeroCount" : 0,
+              "outsideIntCount" : 0,
+              "overLimitCount" : 0,
+              "validCount" : 0
+            },
+            "blankCount" : 0,
+            "columnHash" : "sha256:83f33c37267b92ee5f28404db524f5b0708a91682a660c4d890fd06737a73c59",
+            "nonNullCount" : 1,
+            "nullCount" : 0,
+            "ordinal" : 2,
+            "partial" : false
+          }, {
+            "DATE_DMY_DASH_V1" : {
+              "ambiguousCount" : 0,
+              "invalidCount" : 0,
+              "validCount" : 1
+            },
+            "DATE_DMY_V1" : {
+              "ambiguousCount" : 0,
+              "invalidCount" : 1,
+              "validCount" : 0
+            },
+            "DATE_ISO_V1" : {
+              "invalidCount" : 1,
+              "validCount" : 0
+            },
+            "INTEGER_V1" : {
+              "invalidCount" : 1,
+              "leadingZeroCount" : 0,
+              "outsideIntCount" : 0,
+              "overLimitCount" : 0,
+              "validCount" : 0
+            },
+            "blankCount" : 0,
+            "columnHash" : "sha256:fe3dc4c5d4c04ef6ea1be769e82c6be1c65f1db759e0fd92ae76fa048778015d",
+            "nonNullCount" : 1,
+            "nullCount" : 0,
+            "ordinal" : 3,
+            "partial" : false
+          }, {
+            "DATE_DMY_DASH_V1" : {
+              "ambiguousCount" : 0,
+              "invalidCount" : 0,
+              "validCount" : 0
+            },
+            "DATE_DMY_V1" : {
+              "ambiguousCount" : 0,
+              "invalidCount" : 0,
+              "validCount" : 0
+            },
+            "DATE_ISO_V1" : {
+              "invalidCount" : 0,
+              "validCount" : 0
+            },
+            "INTEGER_V1" : {
+              "invalidCount" : 0,
+              "leadingZeroCount" : 0,
+              "outsideIntCount" : 0,
+              "overLimitCount" : 0,
+              "validCount" : 0
+            },
+            "blankCount" : 0,
+            "columnHash" : "sha256:1cea3d20701e4f7792c64e99c944790d74f4504665a4a23b066935a182bea95c",
+            "nonNullCount" : 0,
+            "nullCount" : 1,
+            "ordinal" : 4,
+            "partial" : false
+          }, {
+            "DATE_DMY_DASH_V1" : {
+              "ambiguousCount" : 0,
+              "invalidCount" : 1,
+              "validCount" : 0
+            },
+            "DATE_DMY_V1" : {
+              "ambiguousCount" : 0,
+              "invalidCount" : 1,
+              "validCount" : 0
+            },
+            "DATE_ISO_V1" : {
+              "invalidCount" : 1,
+              "validCount" : 0
+            },
+            "INTEGER_V1" : {
+              "invalidCount" : 0,
+              "leadingZeroCount" : 1,
+              "outsideIntCount" : 0,
+              "overLimitCount" : 0,
+              "validCount" : 1
+            },
+            "blankCount" : 0,
+            "columnHash" : "sha256:82e8f61f5235f1cca2928c69676d4a64af55f517b074c0135a03e4cf3ac763e2",
+            "nonNullCount" : 1,
+            "nullCount" : 0,
+            "ordinal" : 5,
+            "partial" : false
+          } ],
+          "contract" : "ouf.csv-reader-proofs.v3",
+          "fileHash" : "sha256:f449b4dae59edbf3903a370e4a8540a7a7d91b6b2deaa202d2c5c286fe72f9e0",
+          "partialRule" : {
+            "minReadablePerMille" : 950,
+            "minValues" : 10
+          },
+          "profileHash" : "sha256:5c3d5ce33601493e216aedb0b294e2b826cd12c7b1d6829c130d2ec32e1d6257",
+          "rowCount" : 1,
+          "unitProfileRef" : {
+            "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+            "profileVersion" : 1,
+            "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+            "unitRef" : "table:0"
+          }
+        },
+        "sharedLists" : [ ],
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "state" : "ACTIVE",
+        "tenant" : "tenant-test",
+        "typedColumns" : {
+          "contract" : "ouf.csv-reader-proofs.v3",
+          "proofHash" : "sha256:36d1cec63a16898f2d1d8450e1423561df211ea00cdd5f1232fc002086bfbc32"
+        },
+        "unitProfileRef" : {
+          "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        },
+        "version" : 1
+      }
+    },
+    "full" : {
+      "metadata" : {
+        "rows" : 1,
+        "textKeys" : [ "COMPLETE_UNIQUE", "COMPLETE_UNIQUE", "COMPLETE_UNIQUE", "COMPLETE_UNIQUE", "MISSING", "COMPLETE_UNIQUE" ]
+      },
+      "pin" : {
+        "accessPolicyRef" : "urn:ouf:csv:access:v1",
+        "assetId" : "882c34bd-6272-3975-bb15-9d8b591d1f12",
+        "catalog" : {
+          "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+          "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+          "version" : "fixture-1"
+        },
+        "classifications" : [ ],
+        "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+        "eligibleFrom" : "2026-01-01T10:00:00Z",
+        "extensions" : [ "ouf.codelist.v3" ],
+        "fileHash" : "sha256:f449b4dae59edbf3903a370e4a8540a7a7d91b6b2deaa202d2c5c286fe72f9e0",
+        "generation" : "urn:ouf:test:g1",
+        "points" : [ ],
+        "practiceRef" : "43a843c1-c746-3ed6-9193-fb874977acb0",
+        "profileHash" : "sha256:5c3d5ce33601493e216aedb0b294e2b826cd12c7b1d6829c130d2ec32e1d6257",
+        "sharedLists" : [ ],
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "state" : "ACTIVE",
+        "tenant" : "tenant-test",
+        "typedColumns" : {
+          "contract" : "ouf.csv-reader-proofs.v3",
+          "proofHash" : "sha256:36d1cec63a16898f2d1d8450e1423561df211ea00cdd5f1232fc002086bfbc32"
+        },
+        "unitProfileRef" : {
+          "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        },
+        "version" : 1
+      },
+      "readerProofs" : {
+        "columns" : [ {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 0,
+            "max" : "4294967319",
+            "min" : "4294967319",
+            "outsideIntCount" : 1,
+            "overLimitCount" : 0,
+            "validCount" : 1
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 0,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 1,
+            "invalidCount" : 0,
+            "max" : "2061-04-03",
+            "min" : "2061-04-03",
+            "validCount" : 1
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 1,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 0,
+            "max" : "2061-07-24",
+            "min" : "2061-07-24",
+            "validCount" : 1
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 2,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : "2062-04-28",
+            "min" : "2062-04-28",
+            "validCount" : 1
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 3,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 0,
+          "nullCount" : 1,
+          "ordinal" : 4,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 1,
+            "max" : "741",
+            "min" : "741",
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 1
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 5,
+          "partial" : false
+        } ],
+        "contract" : "ouf.csv-reader-proofs.v3",
+        "fileHash" : "sha256:f449b4dae59edbf3903a370e4a8540a7a7d91b6b2deaa202d2c5c286fe72f9e0",
+        "partialRule" : {
+          "minReadablePerMille" : 950,
+          "minValues" : 10
+        },
+        "profileHash" : "sha256:5c3d5ce33601493e216aedb0b294e2b826cd12c7b1d6829c130d2ec32e1d6257",
+        "rowCount" : 1,
+        "unitProfileRef" : {
+          "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        }
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "Codice" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:219c21add2db38d9f494ab61e5792dae1f395682feafa9ca5f724887be492664",
+              "nullCount" : 0
+            },
+            "Data" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:e5b497aaca15e3e7a84bcea2a821efce3a6fd7ba44755bb5f1bfbae37b0fce7c",
+              "nullCount" : 0
+            },
+            "Inizio" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:f478ff20ffb55044457fc6313b62c7428b8946ae3607da52f97f94d6c314a655",
+              "nullCount" : 0
+            },
+            "Quantità" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:39a9871e1e812f871dd427b28ed74b986d467e27a8cdc300f455f763452bbfcb",
+              "nullCount" : 0
+            },
+            "Scadenza" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:4d4b83870325eff8b6f3fd727497aa195dec84ebd60740333183ed0a5408dc1d",
+              "nullCount" : 0
+            },
+            "Vuota" : {
+              "distinctCount" : 0,
+              "frequenciesHash" : "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+              "nullCount" : 1
+            }
+          },
+          "fileHash" : "sha256:f449b4dae59edbf3903a370e4a8540a7a7d91b6b2deaa202d2c5c286fe72f9e0",
+          "rowCount" : 1
+        },
+        "projection" : {
+          "columns" : {
+            "Codice" : {
+              "description" : "Codice",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Data" : {
+              "description" : "Data",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Inizio" : {
+              "description" : "Inizio",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Quantità" : {
+              "description" : "Quantità",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Scadenza" : {
+              "description" : "Scadenza",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Vuota" : {
+              "description" : "Vuota",
+              "nullable" : true,
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Quantità", "Data", "Scadenza", "Inizio", "Vuota", "Codice" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:e7f1296d6142f5db52577553e8a6b29f8442d82b7be6583b4c47803e662ca501",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "PIN_SEMANTIC",
+    "variant" : "mixed"
+  }, {
+    "expected" : {
+      "accessPolicyRef" : "urn:ouf:csv:access:v1",
+      "assetId" : "58d5446a-1cd3-3d09-8bfb-9a17bd66abcc",
+      "catalog" : {
+        "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+        "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+        "version" : "fixture-1"
+      },
+      "classifications" : [ ],
+      "columnCount" : 2,
+      "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+      "eligibleFrom" : "2026-01-01T10:00:00Z",
+      "generation" : "urn:ouf:test:g1",
+      "keyDecisions" : [ {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 0
+      }, {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 1
+      } ],
+      "practiceRef" : "57712ca0-3a7f-3778-afbd-7fa1ee8e7cf5",
+      "profileHash" : "sha256:2f4910cbf529337206fea839588000245151d7fff283e33833c37973f97be70f",
+      "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+      "state" : "ACTIVE",
+      "tenant" : "tenant-test",
+      "typedColumns" : {
+        "contract" : "ouf.csv-reader-proofs.v2",
+        "proofHash" : "sha256:0c3472d5869cee6904aa9966cf9db1d4fbf0d035c1aa0da4414ec49fcc85b0ef"
+      },
+      "unitProfileRef" : {
+        "profileId" : "506e2522-9c5c-3073-934b-5a68829e3932",
+        "profileVersion" : 1,
+        "schemaHash" : "sha256:cf50b2269d406d6ca3b1dd198a21bfee42ddf8b2912c86d04e170096bb4e7742",
+        "unitRef" : "table:0"
+      },
+      "verification" : "PROFILE_VERIFIED",
+      "version" : 1
+    },
+    "full" : {
+      "metadata" : {
+        "rows" : 1,
+        "textKeys" : [ "COMPLETE_UNIQUE", "COMPLETE_UNIQUE" ]
+      },
+      "pin" : {
+        "accessPolicyRef" : "urn:ouf:csv:access:v1",
+        "assetId" : "58d5446a-1cd3-3d09-8bfb-9a17bd66abcc",
+        "catalog" : {
+          "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+          "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+          "version" : "fixture-1"
+        },
+        "classifications" : [ ],
+        "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+        "eligibleFrom" : "2026-01-01T10:00:00Z",
+        "fileHash" : "sha256:78f3d8ee2a1d5f1b81bbfad1ee56fb7fe3539992fe8248ab3fd6343a0e8f1a5a",
+        "generation" : "urn:ouf:test:g1",
+        "points" : [ ],
+        "practiceRef" : "57712ca0-3a7f-3778-afbd-7fa1ee8e7cf5",
+        "profileHash" : "sha256:3f41fdd5edda44e023483dd8ec693bc71b6c0b79a6800d7f14914e1942982fbf",
+        "sharedLists" : [ ],
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "state" : "ACTIVE",
+        "tenant" : "tenant-test",
+        "typedColumns" : {
+          "contract" : "ouf.csv-reader-proofs.v2",
+          "proofHash" : "sha256:8757fd13d45b24839557c7e819fa82936c3041de24a20f18ebf572195d9d7c3b"
+        },
+        "unitProfileRef" : {
+          "profileId" : "506e2522-9c5c-3073-934b-5a68829e3932",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:72b92b4384e27e767b9329b1ad3f4ba4302cbc038ca5ca8c5dee19acb509b572",
+          "unitRef" : "table:0"
+        },
+        "version" : 1
+      },
+      "readerProofs" : {
+        "columns" : [ {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 1,
+            "invalidCount" : 0,
+            "max" : "2061-04-03",
+            "min" : "2061-04-03",
+            "validCount" : 1
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 0
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 1
+        } ],
+        "contract" : "ouf.csv-reader-proofs.v2",
+        "fileHash" : "sha256:78f3d8ee2a1d5f1b81bbfad1ee56fb7fe3539992fe8248ab3fd6343a0e8f1a5a",
+        "profileHash" : "sha256:3f41fdd5edda44e023483dd8ec693bc71b6c0b79a6800d7f14914e1942982fbf",
+        "rowCount" : 1,
+        "unitProfileRef" : {
+          "profileId" : "506e2522-9c5c-3073-934b-5a68829e3932",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:72b92b4384e27e767b9329b1ad3f4ba4302cbc038ca5ca8c5dee19acb509b572",
+          "unitRef" : "table:0"
+        }
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "Data" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:e5b497aaca15e3e7a84bcea2a821efce3a6fd7ba44755bb5f1bfbae37b0fce7c",
+              "nullCount" : 0
+            },
+            "Nota" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:012485bd4632b5fb2d028ce4e643a5409a6e0ea3d4ee4edf8523f25fc9235b29",
+              "nullCount" : 0
+            }
+          },
+          "fileHash" : "sha256:78f3d8ee2a1d5f1b81bbfad1ee56fb7fe3539992fe8248ab3fd6343a0e8f1a5a",
+          "rowCount" : 1
+        },
+        "projection" : {
+          "columns" : {
+            "Data" : {
+              "description" : "Data",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Nota" : {
+              "description" : "Nota",
+              "nullable" : false,
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Data", "Nota" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:4344150ea9f1a67e510477c6fd4c0329c6e5221b4cfb4ebd5984d4cd1e7fe2d1",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "506e2522-9c5c-3073-934b-5a68829e3932",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:72b92b4384e27e767b9329b1ad3f4ba4302cbc038ca5ca8c5dee19acb509b572",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "PIN_CHAT",
+    "variant" : "dates-v2"
+  }, {
+    "expected" : {
+      "contract" : "ouf.csv-reader-proofs.v2",
+      "readerProofs" : {
+        "columnCount" : 2,
+        "columns" : [ {
+          "ordinal" : 0,
+          "partial" : false,
+          "reader" : "DATE_DMY_V1",
+          "requiresConfirmation" : true
+        }, {
+          "ordinal" : 1,
+          "reader" : "IDENTITY"
+        } ],
+        "contract" : "ouf.csv-reader-proofs.v2",
+        "profileHash" : "sha256:2f4910cbf529337206fea839588000245151d7fff283e33833c37973f97be70f"
+      },
+      "source" : {
+        "mode" : "CSV",
+        "projection" : {
+          "columns" : {
+            "Data" : {
+              "type" : "string"
+            },
+            "Nota" : {
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Data", "Nota" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:911df3f9599921b117d393689dfb54b5e83ba605b14d2dcdb69bbfa61a4775af",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "506e2522-9c5c-3073-934b-5a68829e3932",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:cf50b2269d406d6ca3b1dd198a21bfee42ddf8b2912c86d04e170096bb4e7742",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "full" : {
+      "readerProofs" : {
+        "columns" : [ {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 1,
+            "invalidCount" : 0,
+            "max" : "2061-04-03",
+            "min" : "2061-04-03",
+            "validCount" : 1
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 0
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 1
+        } ],
+        "contract" : "ouf.csv-reader-proofs.v2",
+        "fileHash" : "sha256:78f3d8ee2a1d5f1b81bbfad1ee56fb7fe3539992fe8248ab3fd6343a0e8f1a5a",
+        "profileHash" : "sha256:3f41fdd5edda44e023483dd8ec693bc71b6c0b79a6800d7f14914e1942982fbf",
+        "rowCount" : 1,
+        "unitProfileRef" : {
+          "profileId" : "506e2522-9c5c-3073-934b-5a68829e3932",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:72b92b4384e27e767b9329b1ad3f4ba4302cbc038ca5ca8c5dee19acb509b572",
+          "unitRef" : "table:0"
+        }
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "Data" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:e5b497aaca15e3e7a84bcea2a821efce3a6fd7ba44755bb5f1bfbae37b0fce7c",
+              "nullCount" : 0
+            },
+            "Nota" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:012485bd4632b5fb2d028ce4e643a5409a6e0ea3d4ee4edf8523f25fc9235b29",
+              "nullCount" : 0
+            }
+          },
+          "fileHash" : "sha256:78f3d8ee2a1d5f1b81bbfad1ee56fb7fe3539992fe8248ab3fd6343a0e8f1a5a",
+          "rowCount" : 1
+        },
+        "projection" : {
+          "columns" : {
+            "Data" : {
+              "description" : "Data",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Nota" : {
+              "description" : "Nota",
+              "nullable" : false,
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Data", "Nota" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:4344150ea9f1a67e510477c6fd4c0329c6e5221b4cfb4ebd5984d4cd1e7fe2d1",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "506e2522-9c5c-3073-934b-5a68829e3932",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:72b92b4384e27e767b9329b1ad3f4ba4302cbc038ca5ca8c5dee19acb509b572",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "SOURCE_CHAT",
+    "variant" : "dates-v2"
+  }, {
+    "expected" : {
+      "accessPolicyRef" : "urn:ouf:csv:access:v1",
+      "assetId" : "99716fbb-73fb-3ce1-90a6-a966648239c3",
+      "catalog" : {
+        "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+        "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+        "version" : "fixture-1"
+      },
+      "classifications" : [ ],
+      "columnCount" : 2,
+      "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+      "eligibleFrom" : "2026-01-01T10:00:00Z",
+      "generation" : "urn:ouf:test:g1",
+      "keyDecisions" : [ {
+        "code" : "REPEATED",
+        "ordinal" : 0
+      }, {
+        "code" : "MISSING",
+        "ordinal" : 1
+      } ],
+      "practiceRef" : "572c3d42-a8e2-318b-9610-5d030e457a9b",
+      "profileHash" : "sha256:ff8b1ad44d2c9528f644888a640a2c65485e66bee72054943e0144ed2a40458a",
+      "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+      "state" : "ACTIVE",
+      "tenant" : "tenant-test",
+      "typedColumns" : {
+        "contract" : "ouf.csv-reader-proofs.v3",
+        "proofHash" : "sha256:d0588b1347d812a4d840ec937cc0d6990e519e35611a00a8a4639e04fdf08888"
+      },
+      "unitProfileRef" : {
+        "profileId" : "d14ae003-4cfc-3d7a-945c-9d0c05161a98",
+        "profileVersion" : 1,
+        "schemaHash" : "sha256:9d9f944f894c6230e8221ad45a5b34c5c2b7127049203da7b96d16842af5ced2",
+        "unitRef" : "table:0"
+      },
+      "verification" : "PROFILE_VERIFIED",
+      "version" : 1
+    },
+    "full" : {
+      "metadata" : {
+        "rows" : 20,
+        "textKeys" : [ "REPEATED", "MISSING" ]
+      },
+      "pin" : {
+        "accessPolicyRef" : "urn:ouf:csv:access:v1",
+        "assetId" : "99716fbb-73fb-3ce1-90a6-a966648239c3",
+        "catalog" : {
+          "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+          "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+          "version" : "fixture-1"
+        },
+        "classifications" : [ ],
+        "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+        "eligibleFrom" : "2026-01-01T10:00:00Z",
+        "fileHash" : "sha256:57366cfe15ed95c8760bfab32ac9678a993238fd317d54e713d67c5871ee42b4",
+        "generation" : "urn:ouf:test:g1",
+        "points" : [ ],
+        "practiceRef" : "572c3d42-a8e2-318b-9610-5d030e457a9b",
+        "profileHash" : "sha256:0ab8aba3cd1eb347c224e178c8d453c8294677880baa6b1a2ab945ab25f76742",
+        "sharedLists" : [ ],
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "state" : "ACTIVE",
+        "tenant" : "tenant-test",
+        "typedColumns" : {
+          "contract" : "ouf.csv-reader-proofs.v3",
+          "proofHash" : "sha256:9e08bf68d0f21b5296cdbfd7508e244011acde5d178de67defd5d843d79a038b"
+        },
+        "unitProfileRef" : {
+          "profileId" : "d14ae003-4cfc-3d7a-945c-9d0c05161a98",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:b4255a42e2154c096864c0f8d6936c641b3c8eee1b2545cc2d9cbe59bd0aaa82",
+          "unitRef" : "table:0"
+        },
+        "version" : 1
+      },
+      "readerProofs" : {
+        "columns" : [ {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 20,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 20,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 20,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : "49281",
+            "min" : "49281",
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 19
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 20,
+          "nullCount" : 0,
+          "ordinal" : 0,
+          "partial" : true
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 0,
+          "nullCount" : 20,
+          "ordinal" : 1,
+          "partial" : false
+        } ],
+        "contract" : "ouf.csv-reader-proofs.v3",
+        "fileHash" : "sha256:57366cfe15ed95c8760bfab32ac9678a993238fd317d54e713d67c5871ee42b4",
+        "partialRule" : {
+          "minReadablePerMille" : 950,
+          "minValues" : 10
+        },
+        "profileHash" : "sha256:0ab8aba3cd1eb347c224e178c8d453c8294677880baa6b1a2ab945ab25f76742",
+        "rowCount" : 20,
+        "unitProfileRef" : {
+          "profileId" : "d14ae003-4cfc-3d7a-945c-9d0c05161a98",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:b4255a42e2154c096864c0f8d6936c641b3c8eee1b2545cc2d9cbe59bd0aaa82",
+          "unitRef" : "table:0"
+        }
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "Quantità" : {
+              "distinctCount" : 2,
+              "frequenciesHash" : "sha256:441f84925314b4cde7f841e283fc50acba5170560f6304cf9f237f661ed1b302",
+              "nullCount" : 0
+            },
+            "Vuota" : {
+              "distinctCount" : 0,
+              "frequenciesHash" : "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+              "nullCount" : 20
+            }
+          },
+          "fileHash" : "sha256:57366cfe15ed95c8760bfab32ac9678a993238fd317d54e713d67c5871ee42b4",
+          "rowCount" : 20
+        },
+        "projection" : {
+          "columns" : {
+            "Quantità" : {
+              "description" : "Quantità",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Vuota" : {
+              "description" : "Vuota",
+              "nullable" : true,
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Quantità", "Vuota" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:41fb80bc1dbb09559dc56fef6766f799c78f4d81c2f546b8cfbd65a8a992d699",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "d14ae003-4cfc-3d7a-945c-9d0c05161a98",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:b4255a42e2154c096864c0f8d6936c641b3c8eee1b2545cc2d9cbe59bd0aaa82",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "PIN_CHAT",
+    "variant" : "partial"
+  }, {
+    "expected" : {
+      "contract" : "ouf.csv-reader-proofs.v3",
+      "readerProofs" : {
+        "columnCount" : 2,
+        "columns" : [ {
+          "ordinal" : 0,
+          "partial" : true,
+          "reader" : "INTEGER_V1"
+        }, {
+          "ordinal" : 1,
+          "reader" : "IDENTITY"
+        } ],
+        "contract" : "ouf.csv-reader-proofs.v3",
+        "profileHash" : "sha256:ff8b1ad44d2c9528f644888a640a2c65485e66bee72054943e0144ed2a40458a"
+      },
+      "source" : {
+        "mode" : "CSV",
+        "projection" : {
+          "columns" : {
+            "Quantità" : {
+              "type" : "string"
+            },
+            "Vuota" : {
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Quantità", "Vuota" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:5ccbb1cf477a6ec378e75899e554df704ca0d74d98865468eac775a3ff8d16c6",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "d14ae003-4cfc-3d7a-945c-9d0c05161a98",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:9d9f944f894c6230e8221ad45a5b34c5c2b7127049203da7b96d16842af5ced2",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "full" : {
+      "readerProofs" : {
+        "columns" : [ {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 20,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 20,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 20,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : "49281",
+            "min" : "49281",
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 19
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 20,
+          "nullCount" : 0,
+          "ordinal" : 0,
+          "partial" : true
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 0,
+          "nullCount" : 20,
+          "ordinal" : 1,
+          "partial" : false
+        } ],
+        "contract" : "ouf.csv-reader-proofs.v3",
+        "fileHash" : "sha256:57366cfe15ed95c8760bfab32ac9678a993238fd317d54e713d67c5871ee42b4",
+        "partialRule" : {
+          "minReadablePerMille" : 950,
+          "minValues" : 10
+        },
+        "profileHash" : "sha256:0ab8aba3cd1eb347c224e178c8d453c8294677880baa6b1a2ab945ab25f76742",
+        "rowCount" : 20,
+        "unitProfileRef" : {
+          "profileId" : "d14ae003-4cfc-3d7a-945c-9d0c05161a98",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:b4255a42e2154c096864c0f8d6936c641b3c8eee1b2545cc2d9cbe59bd0aaa82",
+          "unitRef" : "table:0"
+        }
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "Quantità" : {
+              "distinctCount" : 2,
+              "frequenciesHash" : "sha256:441f84925314b4cde7f841e283fc50acba5170560f6304cf9f237f661ed1b302",
+              "nullCount" : 0
+            },
+            "Vuota" : {
+              "distinctCount" : 0,
+              "frequenciesHash" : "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+              "nullCount" : 20
+            }
+          },
+          "fileHash" : "sha256:57366cfe15ed95c8760bfab32ac9678a993238fd317d54e713d67c5871ee42b4",
+          "rowCount" : 20
+        },
+        "projection" : {
+          "columns" : {
+            "Quantità" : {
+              "description" : "Quantità",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Vuota" : {
+              "description" : "Vuota",
+              "nullable" : true,
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Quantità", "Vuota" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:41fb80bc1dbb09559dc56fef6766f799c78f4d81c2f546b8cfbd65a8a992d699",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "d14ae003-4cfc-3d7a-945c-9d0c05161a98",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:b4255a42e2154c096864c0f8d6936c641b3c8eee1b2545cc2d9cbe59bd0aaa82",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "SOURCE_CHAT",
+    "variant" : "partial"
+  }, {
+    "expected" : {
+      "analysisId" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "basisHash" : "sha256:76cbebe924b1464acbc53f94ded6da83eb9cadbdb4242978d025c81a1c25e011",
+      "challengeStatus" : "NONE",
+      "evidenceVerified" : true,
+      "model" : {
+        "analysisId" : "f64c0941-e660-5d24-afb9-3f61f3fae50b",
+        "contract" : "ouf.row-model.v2",
+        "result" : {
+          "binding" : {
+            "basisHash" : "sha256:76cbebe924b1464acbc53f94ded6da83eb9cadbdb4242978d025c81a1c25e011",
+            "profileHash" : "sha256:576ed35e076b50ea1b5315fc8f6b60baa2460f7360a1842abc1f381a39d02022"
+          },
+          "status" : "PASS"
+        },
+        "revision" : 1
+      },
+      "next" : {
+        "action" : "CALL_TOOL",
+        "arguments" : {
+          "onboardingVersionId" : "723aa82a-83c2-38d5-a7e7-be9b109b406a",
+          "sourceId" : "prisma-csv"
+        },
+        "contract" : "ouf.next-step.v1",
+        "reasonCode" : "CSV_READ_PRACTICE",
+        "tool" : "source.onboarding.read",
+        "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+      },
+      "onboardingVersionId" : "723aa82a-83c2-38d5-a7e7-be9b109b406a",
+      "practiceRef" : "723aa82a-83c2-38d5-a7e7-be9b109b406a",
+      "profileHash" : "sha256:576ed35e076b50ea1b5315fc8f6b60baa2460f7360a1842abc1f381a39d02022",
+      "receiptRef" : "7afe4585-ff67-3091-bc6f-b260ac3f5b56",
+      "resume" : {
+        "action" : "CALL_TOOL",
+        "arguments" : {
+          "onboardingVersionId" : "723aa82a-83c2-38d5-a7e7-be9b109b406a",
+          "sourceId" : "prisma-csv"
+        },
+        "contract" : "ouf.next-step.v1",
+        "reasonCode" : "CSV_READ_PRACTICE",
+        "tool" : "source.onboarding.read",
+        "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+      },
+      "revision" : 1,
+      "sourceId" : "prisma-csv",
+      "state" : "PASS",
+      "terminal" : false,
+      "verifiedCatalog" : {
+        "hash" : "sha256:e821b5be7dd9385ce1d84bc9d3dcce0bab495aa9bf3cf188d2e00025b183e70e",
+        "publicationSetId" : "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+        "version" : "prisma-2"
+      },
+      "verifiedReceiptRef" : "7afe4585-ff67-3091-bc6f-b260ac3f5b56",
+      "version" : 3
+    },
+    "full" : {
+      "model" : {
+        "analysisId" : "f64c0941-e660-5d24-afb9-3f61f3fae50b",
+        "catalog" : {
+          "hash" : "sha256:e821b5be7dd9385ce1d84bc9d3dcce0bab495aa9bf3cf188d2e00025b183e70e",
+          "publicationSetId" : "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "version" : "prisma-2"
+        },
+        "contract" : "ouf.row-model.v2",
+        "evidence" : [ {
+          "detail" : "Profilo completo del file sintetico.",
+          "id" : "file",
+          "kind" : "OBSERVED",
+          "ref" : "table:0"
+        } ],
+        "plan" : {
+          "grain" : "Un modulo per record.",
+          "groups" : [ {
+            "action" : "INCLUDE",
+            "classIri" : "urn:fixture:prisma:Modulo",
+            "id" : "all",
+            "key" : [ "sigla" ],
+            "reason" : "Inventario di moduli ottici.",
+            "scope" : "LOT",
+            "when" : [ ]
+          } ],
+          "leaves" : [ {
+            "accessReason" : "Scheda tecnica pubblica senza dati personali.",
+            "action" : "INCLUDE",
+            "alternatives" : [ ],
+            "dataAccessLabel" : "OPEN",
+            "dependsOn" : [ ],
+            "evidenceRefs" : [ "file" ],
+            "field" : "sigla",
+            "reader" : "IDENTITY",
+            "reason" : "Il tracciato indica sigla per record.",
+            "target" : {
+              "direction" : "FORWARD",
+              "node" : "record",
+              "propertyIri" : "urn:fixture:prisma:sigla",
+              "role" : "IDENTITY"
+            },
+            "verdict" : "FIT"
+          }, {
+            "accessReason" : "Scheda tecnica pubblica senza dati personali.",
+            "action" : "INCLUDE",
+            "alternatives" : [ ],
+            "dataAccessLabel" : "OPEN",
+            "dependsOn" : [ ],
+            "evidenceRefs" : [ "file" ],
+            "field" : "titolo",
+            "reader" : "IDENTITY",
+            "reason" : "Il tracciato indica titolo per record.",
+            "target" : {
+              "direction" : "FORWARD",
+              "node" : "record",
+              "propertyIri" : "urn:fixture:prisma:titolo",
+              "role" : "PROPERTY"
+            },
+            "verdict" : "FIT"
+          } ],
+          "nodes" : [ ],
+          "roots" : {
+            "dataset" : "urn:ns:dcat:Dataset",
+            "record" : "urn:fixture:prisma:Modulo"
+          },
+          "valueMaps" : [ ]
+        },
+        "result" : {
+          "binding" : {
+            "basisHash" : "sha256:47ca93c56e0896f349e739403d28b3b8ad4f40a0e0cc02f4326e2c093289147c",
+            "planHash" : "sha256:f2b828b77bed0bb2aa8df864008e9db8370ad7e0ab5123c3ff0e7c80e5032a31",
+            "profileHash" : "sha256:782d6a7af33ab5a7a9cdd75afc8466e6fd13fd9d98aa955d7ed812a461873534"
+          },
+          "rules" : [ {
+            "code" : "CSV_MAPPING",
+            "fields" : [ "sigla", "titolo" ],
+            "owner" : "SEMANTIC",
+            "phase" : "FIELDS",
+            "proof" : [ "file" ],
+            "severity" : "INFO",
+            "status" : "PASS"
+          } ],
+          "status" : "PASS"
+        },
+        "revision" : 1,
+        "source" : {
+          "mode" : "CSV",
+          "observed" : {
+            "columns" : {
+              "sigla" : {
+                "distinctCount" : 2,
+                "frequenciesHash" : "sha256:fa47d60fa5e5bbe170fa0d56cd332407a5fec85a9c89f0d39e1483b764dc51d5",
+                "nullCount" : 0
+              },
+              "titolo" : {
+                "distinctCount" : 2,
+                "frequenciesHash" : "sha256:6e6ac926e3828a3207299f0a8a16a7f6473e31dd2d87c7aa85976600bb7edb46",
+                "nullCount" : 0
+              }
+            },
+            "fileHash" : "sha256:632a0d97fb999ab281ee99ceea7c8cdfab7460215128fc59332f811fed35936c",
+            "rowCount" : 2
+          },
+          "projection" : {
+            "columns" : {
+              "sigla" : {
+                "description" : "sigla",
+                "nullable" : false,
+                "type" : "string"
+              },
+              "titolo" : {
+                "description" : "titolo",
+                "nullable" : false,
+                "type" : "string"
+              }
+            },
+            "delimiter" : ";",
+            "encoding" : "UTF-8",
+            "header" : [ "sigla", "titolo" ],
+            "quote" : "\""
+          },
+          "schemaHash" : "sha256:d2661e842880c0189eba486270263f5c3c6e30a76c9c22a40fb315ee10d30439",
+          "schemaVersion" : "prisma-projection-1",
+          "sourceId" : "prisma-csv",
+          "unitProfileRef" : {
+            "profileId" : "618219ff-8a6f-5e44-bb7b-495d40297959",
+            "profileVersion" : 1,
+            "schemaHash" : "sha256:d2661e842880c0189eba486270263f5c3c6e30a76c9c22a40fb315ee10d30439",
+            "unitRef" : "table:0"
+          }
+        },
+        "tenant" : "9872343b-fad8-59d7-a048-8d39e2462db5"
+      },
+      "proposal" : {
+        "analysisId" : "f64c0941-e660-5d24-afb9-3f61f3fae50b",
+        "catalog" : {
+          "hash" : "sha256:e821b5be7dd9385ce1d84bc9d3dcce0bab495aa9bf3cf188d2e00025b183e70e",
+          "publicationSetId" : "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "version" : "prisma-2"
+        },
+        "contract" : "ouf.row-model.v2",
+        "evidence" : [ {
+          "id" : "file",
+          "kind" : "OBSERVED",
+          "ref" : "table:0"
+        } ],
+        "plan" : {
+          "grain" : "Un modulo per record.",
+          "groups" : [ {
+            "action" : "INCLUDE",
+            "classIri" : "urn:fixture:prisma:Modulo",
+            "id" : "all",
+            "key" : [ "sigla" ],
+            "reason" : "Inventario di moduli ottici.",
+            "scope" : "LOT",
+            "when" : [ ]
+          } ],
+          "leaves" : [ {
+            "accessReason" : "Scheda tecnica pubblica senza dati personali.",
+            "action" : "INCLUDE",
+            "alternatives" : [ ],
+            "dataAccessLabel" : "OPEN",
+            "dependsOn" : [ ],
+            "evidenceRefs" : [ "file" ],
+            "field" : "sigla",
+            "reader" : "IDENTITY",
+            "reason" : "Il tracciato indica sigla per record.",
+            "target" : {
+              "direction" : "FORWARD",
+              "node" : "record",
+              "propertyIri" : "urn:fixture:prisma:sigla",
+              "role" : "IDENTITY"
+            },
+            "verdict" : "FIT"
+          }, {
+            "accessReason" : "Scheda tecnica pubblica senza dati personali.",
+            "action" : "INCLUDE",
+            "alternatives" : [ ],
+            "dataAccessLabel" : "OPEN",
+            "dependsOn" : [ ],
+            "evidenceRefs" : [ "file" ],
+            "field" : "titolo",
+            "reader" : "IDENTITY",
+            "reason" : "Il tracciato indica titolo per record.",
+            "target" : {
+              "direction" : "FORWARD",
+              "node" : "record",
+              "propertyIri" : "urn:fixture:prisma:titolo",
+              "role" : "PROPERTY"
+            },
+            "verdict" : "FIT"
+          } ],
+          "nodes" : [ ],
+          "roots" : {
+            "dataset" : "urn:ns:dcat:Dataset",
+            "record" : "urn:fixture:prisma:Modulo"
+          },
+          "valueMaps" : [ ]
+        },
+        "revision" : 1,
+        "source" : {
+          "mode" : "CSV",
+          "projection" : {
+            "columns" : {
+              "sigla" : {
+                "type" : "string"
+              },
+              "titolo" : {
+                "type" : "string"
+              }
+            },
+            "delimiter" : ";",
+            "encoding" : "UTF-8",
+            "header" : [ "sigla", "titolo" ],
+            "quote" : "\""
+          },
+          "schemaHash" : "sha256:38197c4bfbd72e0384e2e45a1f7e272421bd0b8946cde4d19f6de6fb1647c9ee",
+          "schemaVersion" : "prisma-projection-1",
+          "sourceId" : "prisma-csv",
+          "unitProfileRef" : {
+            "profileId" : "618219ff-8a6f-5e44-bb7b-495d40297959",
+            "profileVersion" : 1,
+            "schemaHash" : "sha256:50e545c516cb65099a6a1a3572bfb53989b72c3847444c2f1565c325af929663",
+            "unitRef" : "table:0"
+          }
+        },
+        "tenant" : "9872343b-fad8-59d7-a048-8d39e2462db5"
+      },
+      "status" : {
+        "analysisId" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "basisHash" : "sha256:76cbebe924b1464acbc53f94ded6da83eb9cadbdb4242978d025c81a1c25e011",
+        "challengeStatus" : "NONE",
+        "next" : {
+          "action" : "CALL_TOOL",
+          "arguments" : {
+            "onboardingVersionId" : "723aa82a-83c2-38d5-a7e7-be9b109b406a",
+            "sourceId" : "prisma-csv"
+          },
+          "contract" : "ouf.next-step.v1",
+          "reasonCode" : "CSV_READ_PRACTICE",
+          "tool" : "source.onboarding.read",
+          "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+        },
+        "onboardingVersionId" : "723aa82a-83c2-38d5-a7e7-be9b109b406a",
+        "practiceRef" : "723aa82a-83c2-38d5-a7e7-be9b109b406a",
+        "profileHash" : "sha256:576ed35e076b50ea1b5315fc8f6b60baa2460f7360a1842abc1f381a39d02022",
+        "receiptRef" : "7afe4585-ff67-3091-bc6f-b260ac3f5b56",
+        "resume" : {
+          "action" : "CALL_TOOL",
+          "arguments" : {
+            "onboardingVersionId" : "723aa82a-83c2-38d5-a7e7-be9b109b406a",
+            "sourceId" : "prisma-csv"
+          },
+          "contract" : "ouf.next-step.v1",
+          "reasonCode" : "CSV_READ_PRACTICE",
+          "tool" : "source.onboarding.read",
+          "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+        },
+        "revision" : 1,
+        "sourceId" : "prisma-csv",
+        "state" : "VERIFYING",
+        "terminal" : false,
+        "version" : 3
+      }
+    },
+    "route" : "ROW_READ",
+    "variant" : "verified"
+  }, {
+    "expected" : [ {
+      "contract" : "ouf.codelist.summary.v3",
+      "field" : "titolo",
+      "schemeIri" : "urn:ouf:test:s",
+      "status" : "VERIFIED_PARTIAL"
+    } ],
+    "full" : {
+      "codelistSummaries" : [ {
+        "contract" : "ouf.codelist.summary.v3",
+        "distinct" : {
+          "doubt" : 1,
+          "missing" : 0,
+          "negative" : 0,
+          "positive" : 1,
+          "total" : 2
+        },
+        "explanation" : "Abbinamenti: 1. Senza corrispondenza: 0. Dubbi: 2. Mancanti: 0.",
+        "field" : "titolo",
+        "meaning" : "Righe esaminate: 3.",
+        "route" : "Valori distinti esaminati: 2.",
+        "rows" : {
+          "doubt" : 2,
+          "missing" : 0,
+          "negative" : 0,
+          "positive" : 1,
+          "total" : 3
+        },
+        "status" : "VERIFIED_PARTIAL"
+      } ],
+      "leaves" : [ {
+        "accessReason" : "Scheda tecnica pubblica senza dati personali.",
+        "action" : "INCLUDE",
+        "alternatives" : [ ],
+        "dataAccessLabel" : "OPEN",
+        "dependsOn" : [ ],
+        "evidenceRefs" : [ "file" ],
+        "field" : "sigla",
+        "reader" : "IDENTITY",
+        "reason" : "Il tracciato indica sigla per record.",
+        "target" : {
+          "direction" : "FORWARD",
+          "node" : "record",
+          "propertyIri" : "urn:fixture:prisma:sigla",
+          "role" : "IDENTITY"
+        },
+        "verdict" : "FIT"
+      }, {
+        "accessReason" : "Scheda tecnica pubblica senza dati personali.",
+        "action" : "INCLUDE",
+        "alternatives" : [ ],
+        "codelist" : {
+          "contract" : "ouf.codelist.rule.v3",
+          "evidenceRef" : "urn:ouf:csv:cfb263bb52cbee8fba964ecd63c63278b5820214f8e5816374d4cf4830dacc45",
+          "rule" : {
+            "combination" : {
+              "acrossFields" : "INTERSECTION",
+              "ignoreEmpty" : [ ],
+              "sameField" : "UNION"
+            },
+            "dependsOn" : [ ],
+            "edition" : "test4",
+            "engineHash" : "sha256:9bce1435628e0fcd6cf65b0c74537c12330485ef9edfa3cab4816c8e064f78a4",
+            "field" : "titolo",
+            "generation" : "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+            "indexHash" : "sha256:a0155bdd45148bd9896f118795ca45c36db5731d26fb92bdcb9c3af617958b90",
+            "indexRef" : "urn:ouf:test:index",
+            "listsHash" : "sha256:7bb5a0dba81adbe6824fdd27f7e723c0d2e530abf9024e5425cc8962090127b4",
+            "publicationSetId" : "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+            "revisionId" : "00000000-0000-4000-8000-000000000002",
+            "routes" : [ {
+              "comparison" : "EXACT",
+              "criterion" : "NOTATION",
+              "field" : "titolo",
+              "normalization" : {
+                "algorithm" : "LEXICAL",
+                "unicodeVersion" : "15.0.0",
+                "version" : 1
+              },
+              "placeholders" : [ ]
+            } ],
+            "ruleId" : "urn:ouf:test:rule",
+            "ruleVersion" : 2,
+            "snapshotHash" : "sha256:f46142a6e35f6d725dc3404034831f98583c3e897740e3455a128d6308d47ed2",
+            "target" : {
+              "branchIri" : null,
+              "level" : null,
+              "node" : "record",
+              "propertyIri" : "urn:fixture:prisma:titolo",
+              "rangeIri" : "urn:fixture:prisma:Tono",
+              "schemeIri" : "urn:ouf:test:s"
+            },
+            "unmatchedPolicy" : "CONTINUE",
+            "validity" : {
+              "clock" : "FIXED_DATE",
+              "date" : "2026-03-01",
+              "from" : null,
+              "requireInterval" : false,
+              "until" : null
+            },
+            "valueMapRef" : "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1"
+          },
+          "ruleHash" : "sha256:9aaeae6cfc1b6fb58de32875fac6644b6bc7bc20e2110577b3adaec82acb3366",
+          "verification" : {
+            "assessmentRef" : "00000000-0000-4000-8000-000000000006",
+            "receiptHash" : "sha256:c1f0131ca18907b846af8d7b0d3d462c22cb587c6df27d16c8d1b2b5ae581d9c"
+          }
+        },
+        "dataAccessLabel" : "OPEN",
+        "dependsOn" : [ ],
+        "evidenceRefs" : [ "file" ],
+        "field" : "titolo",
+        "reader" : "VALUE_MAP_V2",
+        "reason" : "Il tracciato indica titolo per record.",
+        "target" : {
+          "direction" : "FORWARD",
+          "node" : "record",
+          "propertyIri" : "urn:fixture:prisma:titolo",
+          "role" : "CONCEPT"
+        },
+        "valueMapRef" : "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+        "verdict" : "FIT"
+      } ]
+    },
+    "route" : "CODELIST_SUMMARIES",
+    "variant" : "doubt"
+  }, {
+    "expected" : {
+      "analysisId" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "basisHash" : "sha256:f8f56b1cd29c80e02b4197b0fc46bb97bae15bf888b290c324b3591a3871ae37",
+      "challengeStatus" : "NONE",
+      "codelistSummaries" : [ {
+        "contract" : "ouf.codelist.summary.v3",
+        "field" : "titolo",
+        "schemeIri" : "urn:ouf:test:s",
+        "status" : "VERIFIED_PARTIAL"
+      } ],
+      "evidenceVerified" : true,
+      "next" : {
+        "action" : "CALL_TOOL",
+        "arguments" : {
+          "onboardingVersionId" : "10000000-0000-4000-8000-000000000001",
+          "sourceId" : "prisma-csv"
+        },
+        "contract" : "ouf.next-step.v1",
+        "reasonCode" : "CSV_READ_PRACTICE",
+        "tool" : "source.onboarding.read",
+        "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+      },
+      "onboardingVersionId" : "10000000-0000-4000-8000-000000000001",
+      "practiceRef" : "10000000-0000-4000-8000-000000000001",
+      "profileHash" : "sha256:576ed35e076b50ea1b5315fc8f6b60baa2460f7360a1842abc1f381a39d02022",
+      "receiptRef" : "a78ffaff-c9d3-339c-b2ef-4ceabbb4023b",
+      "resume" : {
+        "action" : "CALL_TOOL",
+        "arguments" : {
+          "onboardingVersionId" : "10000000-0000-4000-8000-000000000001",
+          "sourceId" : "prisma-csv"
+        },
+        "contract" : "ouf.next-step.v1",
+        "reasonCode" : "CSV_READ_PRACTICE",
+        "tool" : "source.onboarding.read",
+        "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+      },
+      "revision" : 2,
+      "sourceId" : "prisma-csv",
+      "state" : "PASS",
+      "terminal" : false,
+      "verifiedCatalog" : {
+        "hash" : "sha256:799fa903e029862c209fa3c1176fdf958c20789e766777dc930998d597794628",
+        "publicationSetId" : "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+        "version" : "prisma-2"
+      },
+      "verifiedReceiptRef" : "a78ffaff-c9d3-339c-b2ef-4ceabbb4023b",
+      "version" : 3
+    },
+    "full" : {
+      "codelistSummaries" : [ {
+        "contract" : "ouf.codelist.summary.v3",
+        "distinct" : {
+          "doubt" : 1,
+          "missing" : 0,
+          "negative" : 0,
+          "positive" : 1,
+          "total" : 2
+        },
+        "explanation" : "Abbinamenti: 1. Senza corrispondenza: 0. Dubbi: 2. Mancanti: 0.",
+        "field" : "titolo",
+        "meaning" : "Righe esaminate: 3.",
+        "route" : "Valori distinti esaminati: 2.",
+        "rows" : {
+          "doubt" : 2,
+          "missing" : 0,
+          "negative" : 0,
+          "positive" : 1,
+          "total" : 3
+        },
+        "status" : "VERIFIED_PARTIAL"
+      } ],
+      "model" : {
+        "analysisId" : "f64c0941-e660-5d24-afb9-3f61f3fae50b",
+        "catalog" : {
+          "hash" : "sha256:799fa903e029862c209fa3c1176fdf958c20789e766777dc930998d597794628",
+          "publicationSetId" : "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "version" : "prisma-2"
+        },
+        "contract" : "ouf.row-model.v2",
+        "evidence" : [ {
+          "detail" : "sha256:c5e395dbc9145240ee1a46b3506c922649072f90af5332c2d4fbcd4be561d52d",
+          "id" : "file",
+          "kind" : "OBSERVED",
+          "ref" : "table:0"
+        } ],
+        "plan" : {
+          "change" : {
+            "answer" : "Univocità osservata nel solo lotto corrente.",
+            "channel" : "THS",
+            "event" : "CHANGES_REQUESTED",
+            "fields" : [ "sigla" ],
+            "kind" : "ERROR",
+            "newCollisions" : [ ],
+            "previousBasisHash" : "sha256:b85f4bee18a96a95ba2665488125d8530902843876ea01b9049342ffda2ca222",
+            "previousRevision" : 1,
+            "question" : "Precisare se la chiave è stabile tra lotti.",
+            "recheck" : [ "sigla", "titolo" ],
+            "source" : "ths:review:10000000-0000-4000-8000-000000000008"
+          },
+          "grain" : "Un modulo per record.",
+          "groups" : [ {
+            "action" : "INCLUDE",
+            "classIri" : "urn:fixture:prisma:Modulo",
+            "id" : "all",
+            "key" : [ "sigla" ],
+            "reason" : "Univocità osservata nel solo lotto corrente.",
+            "scope" : "LOT",
+            "when" : [ ]
+          } ],
+          "leaves" : [ {
+            "accessReason" : "Scheda tecnica pubblica senza dati personali.",
+            "action" : "INCLUDE",
+            "alternatives" : [ ],
+            "dataAccessLabel" : "OPEN",
+            "dependsOn" : [ ],
+            "evidenceRefs" : [ "file" ],
+            "field" : "sigla",
+            "reader" : "IDENTITY",
+            "reason" : "Il tracciato indica sigla per record.",
+            "target" : {
+              "direction" : "FORWARD",
+              "node" : "record",
+              "propertyIri" : "urn:fixture:prisma:sigla",
+              "role" : "IDENTITY"
+            },
+            "verdict" : "FIT"
+          }, {
+            "accessReason" : "Scheda tecnica pubblica senza dati personali.",
+            "action" : "INCLUDE",
+            "alternatives" : [ ],
+            "codelist" : {
+              "contract" : "ouf.codelist.rule.v3",
+              "evidenceRef" : "urn:ouf:csv:cfb263bb52cbee8fba964ecd63c63278b5820214f8e5816374d4cf4830dacc45",
+              "rule" : {
+                "combination" : {
+                  "acrossFields" : "INTERSECTION",
+                  "ignoreEmpty" : [ ],
+                  "sameField" : "UNION"
+                },
+                "dependsOn" : [ ],
+                "edition" : "test4",
+                "engineHash" : "sha256:9bce1435628e0fcd6cf65b0c74537c12330485ef9edfa3cab4816c8e064f78a4",
+                "field" : "titolo",
+                "generation" : "sha256:847dbd914599c4e12e39663e80a07a220b686f10c6d24132ba1c964980541456",
+                "indexHash" : "sha256:a0155bdd45148bd9896f118795ca45c36db5731d26fb92bdcb9c3af617958b90",
+                "indexRef" : "urn:ouf:test:index",
+                "listsHash" : "sha256:7bb5a0dba81adbe6824fdd27f7e723c0d2e530abf9024e5425cc8962090127b4",
+                "publicationSetId" : "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+                "revisionId" : "00000000-0000-4000-8000-000000000002",
+                "routes" : [ {
+                  "comparison" : "EXACT",
+                  "criterion" : "NOTATION",
+                  "field" : "titolo",
+                  "normalization" : {
+                    "algorithm" : "LEXICAL",
+                    "unicodeVersion" : "15.0.0",
+                    "version" : 1
+                  },
+                  "placeholders" : [ ]
+                } ],
+                "ruleId" : "urn:ouf:test:rule",
+                "ruleVersion" : 2,
+                "snapshotHash" : "sha256:f46142a6e35f6d725dc3404034831f98583c3e897740e3455a128d6308d47ed2",
+                "target" : {
+                  "branchIri" : null,
+                  "level" : null,
+                  "node" : "record",
+                  "propertyIri" : "urn:fixture:prisma:titolo",
+                  "rangeIri" : "urn:fixture:prisma:Tono",
+                  "schemeIri" : "urn:ouf:test:s"
+                },
+                "unmatchedPolicy" : "CONTINUE",
+                "validity" : {
+                  "clock" : "FIXED_DATE",
+                  "date" : "2026-03-01",
+                  "from" : null,
+                  "requireInterval" : false,
+                  "until" : null
+                },
+                "valueMapRef" : "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1"
+              },
+              "ruleHash" : "sha256:9aaeae6cfc1b6fb58de32875fac6644b6bc7bc20e2110577b3adaec82acb3366",
+              "verification" : {
+                "assessmentRef" : "00000000-0000-4000-8000-000000000006",
+                "receiptHash" : "sha256:c1f0131ca18907b846af8d7b0d3d462c22cb587c6df27d16c8d1b2b5ae581d9c"
+              }
+            },
+            "dataAccessLabel" : "OPEN",
+            "dependsOn" : [ ],
+            "evidenceRefs" : [ "file" ],
+            "field" : "titolo",
+            "reader" : "VALUE_MAP_V2",
+            "reason" : "Il tracciato indica titolo per record.",
+            "target" : {
+              "direction" : "FORWARD",
+              "node" : "record",
+              "propertyIri" : "urn:fixture:prisma:titolo",
+              "role" : "CONCEPT"
+            },
+            "valueMapRef" : "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+            "verdict" : "FIT"
+          } ],
+          "nodes" : [ ],
+          "roots" : {
+            "dataset" : "urn:ns:dcat:Dataset",
+            "record" : "urn:fixture:prisma:Modulo"
+          },
+          "valueMaps" : [ {
+            "definition" : {
+              "indexHash" : "sha256:a0155bdd45148bd9896f118795ca45c36db5731d26fb92bdcb9c3af617958b90",
+              "indexRef" : "urn:ouf:test:index",
+              "kind" : "INDEX_REF",
+              "targetVocabulary" : "urn:ouf:test:s@6c17967c-8b18-5c63-beb0-1f7064735cb1"
+            },
+            "definitionSha256" : "07467bc7d11070ba44c2a7794847cf5d1bb713a36ba398a764096571f2443fae",
+            "revisionId" : "00000000-0000-4000-8000-000000000002",
+            "targetVocabulary" : "urn:ouf:test:s@6c17967c-8b18-5c63-beb0-1f7064735cb1",
+            "valueMapRef" : "urn:ouf:test:map@6c17967c-8b18-5c63-beb0-1f7064735cb1"
+          } ]
+        },
+        "result" : {
+          "binding" : {
+            "basisHash" : "sha256:c7e64349f799242fb6f9bb3118e09e92621bbb74bdda7ddc3ccd097fabed0116",
+            "planHash" : "sha256:a4f1452bd1b3c064cb8f79eae75cb2077d5cf1379292b957ee6445398c4c7d76",
+            "profileHash" : "sha256:9713778e118e2e366b510232828a7d9f420b408a0b6e367103fe240ef1b3bb30"
+          },
+          "rules" : [ {
+            "code" : "CSV_MAPPING",
+            "fields" : [ "sigla", "titolo" ],
+            "owner" : "SEMANTIC",
+            "phase" : "FIELDS",
+            "proof" : [ "file" ],
+            "severity" : "INFO",
+            "status" : "PASS"
+          } ],
+          "status" : "PASS"
+        },
+        "revision" : 2,
+        "source" : {
+          "mode" : "CSV",
+          "observed" : {
+            "columns" : {
+              "sigla" : {
+                "distinctCount" : 3,
+                "frequenciesHash" : "sha256:1781d1e71aac0851ac52a46eca130556a877e56a66c4a5997f5e5be8ff9ad09f",
+                "nullCount" : 0
+              },
+              "titolo" : {
+                "distinctCount" : 2,
+                "frequenciesHash" : "sha256:fd8f742b417e39cc9c82a11a247c171f2b3fb34f202aa526eae25782a81b3aaa",
+                "nullCount" : 0
+              }
+            },
+            "fileHash" : "sha256:c5e395dbc9145240ee1a46b3506c922649072f90af5332c2d4fbcd4be561d52d",
+            "rowCount" : 3
+          },
+          "projection" : {
+            "columns" : {
+              "sigla" : {
+                "description" : "sigla",
+                "nullable" : false,
+                "type" : "string"
+              },
+              "titolo" : {
+                "description" : "titolo",
+                "nullable" : false,
+                "type" : "string"
+              }
+            },
+            "delimiter" : ";",
+            "encoding" : "UTF-8",
+            "header" : [ "sigla", "titolo" ],
+            "quote" : "\""
+          },
+          "schemaHash" : "sha256:d2661e842880c0189eba486270263f5c3c6e30a76c9c22a40fb315ee10d30439",
+          "schemaVersion" : "prisma-projection-1",
+          "sourceId" : "prisma-csv",
+          "unitProfileRef" : {
+            "profileId" : "618219ff-8a6f-5e44-bb7b-495d40297959",
+            "profileVersion" : 1,
+            "schemaHash" : "sha256:d2661e842880c0189eba486270263f5c3c6e30a76c9c22a40fb315ee10d30439",
+            "unitRef" : "table:0"
+          }
+        },
+        "tenant" : "9872343b-fad8-59d7-a048-8d39e2462db5"
+      },
+      "proposal" : {
+        "analysisId" : "f64c0941-e660-5d24-afb9-3f61f3fae50b",
+        "catalog" : {
+          "hash" : "sha256:799fa903e029862c209fa3c1176fdf958c20789e766777dc930998d597794628",
+          "publicationSetId" : "6c17967c-8b18-5c63-beb0-1f7064735cb1",
+          "version" : "prisma-2"
+        },
+        "contract" : "ouf.row-model.v2",
+        "evidence" : [ {
+          "id" : "file",
+          "kind" : "OBSERVED",
+          "ref" : "table:0"
+        } ],
+        "plan" : {
+          "change" : {
+            "answer" : "Univocità osservata nel solo lotto corrente.",
+            "channel" : "THS",
+            "event" : "CHANGES_REQUESTED",
+            "fields" : [ "sigla" ],
+            "kind" : "ERROR",
+            "newCollisions" : [ ],
+            "previousBasisHash" : "sha256:b85f4bee18a96a95ba2665488125d8530902843876ea01b9049342ffda2ca222",
+            "previousRevision" : 1,
+            "question" : "Precisare se la chiave è stabile tra lotti.",
+            "recheck" : [ "sigla", "titolo" ],
+            "source" : "ths:review:10000000-0000-4000-8000-000000000008"
+          },
+          "grain" : "Un modulo per record.",
+          "groups" : [ {
+            "action" : "INCLUDE",
+            "classIri" : "urn:fixture:prisma:Modulo",
+            "id" : "all",
+            "key" : [ "sigla" ],
+            "reason" : "Univocità osservata nel solo lotto corrente.",
+            "scope" : "LOT",
+            "when" : [ ]
+          } ],
+          "leaves" : [ {
+            "accessReason" : "Scheda tecnica pubblica senza dati personali.",
+            "action" : "INCLUDE",
+            "alternatives" : [ ],
+            "dataAccessLabel" : "OPEN",
+            "dependsOn" : [ ],
+            "evidenceRefs" : [ "file" ],
+            "field" : "sigla",
+            "reader" : "IDENTITY",
+            "reason" : "Il tracciato indica sigla per record.",
+            "target" : {
+              "direction" : "FORWARD",
+              "node" : "record",
+              "propertyIri" : "urn:fixture:prisma:sigla",
+              "role" : "IDENTITY"
+            },
+            "verdict" : "FIT"
+          }, {
+            "accessReason" : "Scheda tecnica pubblica senza dati personali.",
+            "action" : "INCLUDE",
+            "alternatives" : [ ],
+            "codelist" : {
+              "contract" : "ouf.codelist.proposal.v3",
+              "field" : "titolo",
+              "fields" : [ {
+                "field" : "titolo",
+                "placeholders" : [ ]
+              } ],
+              "ignoreEmpty" : [ ],
+              "labelPolicy" : {
+                "kinds" : [ "PREF", "ALT" ],
+                "languages" : [ "it" ]
+              },
+              "target" : {
+                "branchIri" : null,
+                "level" : null,
+                "node" : "record",
+                "propertyIri" : "urn:fixture:prisma:titolo",
+                "rangeIri" : "urn:fixture:prisma:Tono",
+                "schemeIri" : "urn:ouf:test:s"
+              },
+              "validity" : {
+                "clock" : "FIXED_DATE",
+                "date" : "2026-03-01",
+                "from" : null,
+                "requireInterval" : false,
+                "until" : null
+              }
+            },
+            "dataAccessLabel" : "OPEN",
+            "dependsOn" : [ ],
+            "evidenceRefs" : [ "file" ],
+            "field" : "titolo",
+            "reader" : "VALUE_MAP_V2",
+            "reason" : "Il tracciato indica titolo per record.",
+            "target" : {
+              "direction" : "FORWARD",
+              "node" : "record",
+              "propertyIri" : "urn:fixture:prisma:titolo",
+              "role" : "CONCEPT"
+            },
+            "verdict" : "FIT"
+          } ],
+          "nodes" : [ ],
+          "roots" : {
+            "dataset" : "urn:ns:dcat:Dataset",
+            "record" : "urn:fixture:prisma:Modulo"
+          },
+          "valueMaps" : [ ]
+        },
+        "revision" : 2,
+        "source" : {
+          "mode" : "CSV",
+          "projection" : {
+            "columns" : {
+              "sigla" : {
+                "type" : "string"
+              },
+              "titolo" : {
+                "type" : "string"
+              }
+            },
+            "delimiter" : ";",
+            "encoding" : "UTF-8",
+            "header" : [ "sigla", "titolo" ],
+            "quote" : "\""
+          },
+          "schemaHash" : "sha256:38197c4bfbd72e0384e2e45a1f7e272421bd0b8946cde4d19f6de6fb1647c9ee",
+          "schemaVersion" : "prisma-projection-1",
+          "sourceId" : "prisma-csv",
+          "unitProfileRef" : {
+            "profileId" : "618219ff-8a6f-5e44-bb7b-495d40297959",
+            "profileVersion" : 1,
+            "schemaHash" : "sha256:50e545c516cb65099a6a1a3572bfb53989b72c3847444c2f1565c325af929663",
+            "unitRef" : "table:0"
+          }
+        },
+        "tenant" : "9872343b-fad8-59d7-a048-8d39e2462db5"
+      },
+      "status" : {
+        "analysisId" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "basisHash" : "sha256:f8f56b1cd29c80e02b4197b0fc46bb97bae15bf888b290c324b3591a3871ae37",
+        "challengeStatus" : "NONE",
+        "next" : {
+          "action" : "CALL_TOOL",
+          "arguments" : {
+            "onboardingVersionId" : "10000000-0000-4000-8000-000000000001",
+            "sourceId" : "prisma-csv"
+          },
+          "contract" : "ouf.next-step.v1",
+          "reasonCode" : "CSV_READ_PRACTICE",
+          "tool" : "source.onboarding.read",
+          "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+        },
+        "onboardingVersionId" : "10000000-0000-4000-8000-000000000001",
+        "practiceRef" : "10000000-0000-4000-8000-000000000001",
+        "profileHash" : "sha256:576ed35e076b50ea1b5315fc8f6b60baa2460f7360a1842abc1f381a39d02022",
+        "receiptRef" : "a78ffaff-c9d3-339c-b2ef-4ceabbb4023b",
+        "resume" : {
+          "action" : "CALL_TOOL",
+          "arguments" : {
+            "onboardingVersionId" : "10000000-0000-4000-8000-000000000001",
+            "sourceId" : "prisma-csv"
+          },
+          "contract" : "ouf.next-step.v1",
+          "reasonCode" : "CSV_READ_PRACTICE",
+          "tool" : "source.onboarding.read",
+          "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+        },
+        "revision" : 2,
+        "sourceId" : "prisma-csv",
+        "state" : "VERIFYING",
+        "terminal" : false,
+        "version" : 3
+      }
+    },
+    "route" : "ROW_READ",
+    "variant" : "doubt"
+  }, {
+    "expected" : {
+      "codelists" : [ {
+        "contract" : "ouf.codelist.summary.v1",
+        "field" : "f1",
+        "status" : "VERIFIED_PARTIAL"
+      } ]
+    },
+    "full" : {
+      "codelists" : [ {
+        "contract" : "ouf.codelist.summary.v1",
+        "distinct" : {
+          "ambiguous" : 1,
+          "matched" : 1,
+          "total" : 3,
+          "unmatched" : 2
+        },
+        "field" : "f1",
+        "rows" : {
+          "ambiguous" : 2,
+          "matched" : 1,
+          "missing" : 1,
+          "total" : 5,
+          "unmatched" : 3
+        },
+        "status" : "VERIFIED_PARTIAL"
+      } ]
+    },
+    "route" : "CODELIST_SUMMARIES",
+    "variant" : "legacy"
+  }, {
+    "expected" : {
+      "code" : "CODELIST_ABSTAIN",
+      "codelists" : [ {
+        "contract" : "ouf.codelist.summary.v3",
+        "field" : "f1",
+        "reason" : "INCOMPATIBLE",
+        "status" : "ABSTAINED"
+      } ]
+    },
+    "full" : {
+      "code" : "CODELIST_ABSTAIN",
+      "codelists" : [ {
+        "contract" : "ouf.codelist.summary.v3",
+        "distinct" : {
+          "doubt" : 0,
+          "missing" : 0,
+          "negative" : 1,
+          "positive" : 0,
+          "total" : 1
+        },
+        "explanation" : "Abbinamenti: 0. Senza corrispondenza: 1. Dubbi: 0. Mancanti: 0.",
+        "field" : "f1",
+        "meaning" : "Righe esaminate: 1.",
+        "reason" : "INCOMPATIBLE",
+        "route" : "Valori distinti esaminati: 1.",
+        "rows" : {
+          "doubt" : 0,
+          "missing" : 0,
+          "negative" : 1,
+          "positive" : 0,
+          "total" : 1
+        },
+        "status" : "ABSTAINED"
+      } ]
+    },
+    "route" : "CODELIST_ABSTAIN",
+    "variant" : "incompatible"
+  }, {
+    "expected" : {
+      "allowedActions" : [ "READ_AGAIN" ],
+      "challengeStatus" : "NONE",
+      "lockVersion" : 1,
+      "next" : {
+        "action" : "BLOCKED",
+        "actor" : "AGENT",
+        "alternatives" : [ ],
+        "contract" : "ouf.next-step.v1",
+        "reasonCode" : "CSV_PROPOSAL_REQUIRED",
+        "userMessage" : "Prepara la proposta per questa pratica dopo aver verificato le colonne."
+      },
+      "onboardingVersionId" : "43a843c1-c746-3ed6-9193-fb874977acb0",
+      "practiceRef" : "43a843c1-c746-3ed6-9193-fb874977acb0",
+      "profileHash" : "sha256:feb90865b20f9092acd978aebffca286f62c389063521cc04f40097c255d6557",
+      "reasonCode" : "CSV_REQUIREMENTS_COMPILED",
+      "resume" : {
+        "action" : "CALL_TOOL",
+        "arguments" : {
+          "onboardingVersionId" : "43a843c1-c746-3ed6-9193-fb874977acb0",
+          "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb"
+        },
+        "contract" : "ouf.next-step.v1",
+        "reasonCode" : "CSV_READ_PRACTICE",
+        "tool" : "source.onboarding.read",
+        "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+      },
+      "revision" : 0,
+      "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+      "state" : "PINNED",
+      "terminal" : false,
+      "version" : 1,
+      "workflowState" : "DRAFT"
+    },
+    "full" : {
+      "practice" : {
+        "allowedActions" : [ "READ_AGAIN" ],
+        "challengeStatus" : "NONE",
+        "lockVersion" : 1,
+        "next" : {
+          "action" : "BLOCKED",
+          "actor" : "AGENT",
+          "alternatives" : [ ],
+          "contract" : "ouf.next-step.v1",
+          "reasonCode" : "CSV_PROPOSAL_REQUIRED",
+          "userMessage" : "Prepara la proposta."
+        },
+        "onboardingVersionId" : "43a843c1-c746-3ed6-9193-fb874977acb0",
+        "practiceRef" : "43a843c1-c746-3ed6-9193-fb874977acb0",
+        "profileHash" : "sha256:feb90865b20f9092acd978aebffca286f62c389063521cc04f40097c255d6557",
+        "reasonCode" : "CSV_REQUIREMENTS_COMPILED",
+        "resume" : {
+          "action" : "CALL_TOOL",
+          "arguments" : {
+            "onboardingVersionId" : "43a843c1-c746-3ed6-9193-fb874977acb0",
+            "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb"
+          },
+          "contract" : "ouf.next-step.v1",
+          "reasonCode" : "CSV_READ_PRACTICE",
+          "tool" : "source.onboarding.read",
+          "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+        },
+        "revision" : 0,
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "state" : "PINNED",
+        "terminal" : false,
+        "version" : 1,
+        "workflowState" : "DRAFT"
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "Codice" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:219c21add2db38d9f494ab61e5792dae1f395682feafa9ca5f724887be492664",
+              "nullCount" : 0
+            },
+            "Data" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:e5b497aaca15e3e7a84bcea2a821efce3a6fd7ba44755bb5f1bfbae37b0fce7c",
+              "nullCount" : 0
+            },
+            "Inizio" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:f478ff20ffb55044457fc6313b62c7428b8946ae3607da52f97f94d6c314a655",
+              "nullCount" : 0
+            },
+            "Quantità" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:39a9871e1e812f871dd427b28ed74b986d467e27a8cdc300f455f763452bbfcb",
+              "nullCount" : 0
+            },
+            "Scadenza" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:4d4b83870325eff8b6f3fd727497aa195dec84ebd60740333183ed0a5408dc1d",
+              "nullCount" : 0
+            },
+            "Vuota" : {
+              "distinctCount" : 0,
+              "frequenciesHash" : "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+              "nullCount" : 1
+            }
+          },
+          "fileHash" : "sha256:f449b4dae59edbf3903a370e4a8540a7a7d91b6b2deaa202d2c5c286fe72f9e0",
+          "rowCount" : 1
+        },
+        "projection" : {
+          "columns" : {
+            "Codice" : {
+              "description" : "Codice",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Data" : {
+              "description" : "Data",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Inizio" : {
+              "description" : "Inizio",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Quantità" : {
+              "description" : "Quantità",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Scadenza" : {
+              "description" : "Scadenza",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Vuota" : {
+              "description" : "Vuota",
+              "nullable" : true,
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Quantità", "Data", "Scadenza", "Inizio", "Vuota", "Codice" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:e7f1296d6142f5db52577553e8a6b29f8442d82b7be6583b4c47803e662ca501",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "2a3e7974-413b-3df5-96f2-adc1707146f1",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "source.onboarding.read",
+    "variant" : "resume"
+  }, {
+    "expected" : [ {
+      "destination" : {
+        "basePracticeRef" : "43a843c1-c746-3ed6-9193-fb874977acb0",
+        "basePublicationRef" : "e16704d9-e243-323b-8f4e-557748d6eef6",
+        "mode" : "REPLACE",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb"
+      },
+      "visibleSince" : "2026-01-01T10:00:00Z"
+    } ],
+    "full" : [ {
+      "destination" : {
+        "basePracticeRef" : "43a843c1-c746-3ed6-9193-fb874977acb0",
+        "basePublicationRef" : "e16704d9-e243-323b-8f4e-557748d6eef6",
+        "mode" : "REPLACE",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb"
+      },
+      "name" : "SENTINELLA_PRIVATA_solo_lettere",
+      "visibleRows" : 1,
+      "visibleSince" : "2026-01-01T10:00:00Z"
+    } ],
+    "route" : "DESTINATIONS",
+    "variant" : "replace"
+  }, {
+    "expected" : {
+      "challengeStatus" : "NONE",
+      "next" : {
+        "action" : "CALL_TOOL",
+        "arguments" : {
+          "onboardingVersionId" : "d2a233fc-e2be-344a-88b6-d9a42305219c",
+          "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb"
+        },
+        "contract" : "ouf.next-step.v1",
+        "reasonCode" : "CSV_READ_PRACTICE",
+        "tool" : "source.onboarding.read",
+        "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+      },
+      "onboardingVersionId" : "d2a233fc-e2be-344a-88b6-d9a42305219c",
+      "practiceRef" : "d2a233fc-e2be-344a-88b6-d9a42305219c",
+      "profileHash" : "sha256:e6a39477273bd9b1c925a1819ffea5048eeaff4ee2e8d9f134e6a2c32faa59ff",
+      "resume" : {
+        "action" : "CALL_TOOL",
+        "arguments" : {
+          "onboardingVersionId" : "d2a233fc-e2be-344a-88b6-d9a42305219c",
+          "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb"
+        },
+        "contract" : "ouf.next-step.v1",
+        "reasonCode" : "CSV_READ_PRACTICE",
+        "tool" : "source.onboarding.read",
+        "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+      },
+      "revision" : 0,
+      "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+      "state" : "DRAFT",
+      "terminal" : false,
+      "version" : 1
+    },
+    "full" : {
+      "destination" : {
+        "basePracticeRef" : "43a843c1-c746-3ed6-9193-fb874977acb0",
+        "basePublicationRef" : "e16704d9-e243-323b-8f4e-557748d6eef6",
+        "mode" : "REPLACE",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb"
+      },
+      "practice" : {
+        "challengeStatus" : "NONE",
+        "next" : {
+          "action" : "CALL_TOOL",
+          "arguments" : {
+            "onboardingVersionId" : "d2a233fc-e2be-344a-88b6-d9a42305219c",
+            "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb"
+          },
+          "contract" : "ouf.next-step.v1",
+          "reasonCode" : "CSV_READ_PRACTICE",
+          "tool" : "source.onboarding.read",
+          "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+        },
+        "onboardingVersionId" : "d2a233fc-e2be-344a-88b6-d9a42305219c",
+        "practiceRef" : "d2a233fc-e2be-344a-88b6-d9a42305219c",
+        "profileHash" : "sha256:e6a39477273bd9b1c925a1819ffea5048eeaff4ee2e8d9f134e6a2c32faa59ff",
+        "resume" : {
+          "action" : "CALL_TOOL",
+          "arguments" : {
+            "onboardingVersionId" : "d2a233fc-e2be-344a-88b6-d9a42305219c",
+            "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb"
+          },
+          "contract" : "ouf.next-step.v1",
+          "reasonCode" : "CSV_READ_PRACTICE",
+          "tool" : "source.onboarding.read",
+          "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+        },
+        "revision" : 0,
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "state" : "DRAFT",
+        "terminal" : false,
+        "version" : 1
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "Codice" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:219c21add2db38d9f494ab61e5792dae1f395682feafa9ca5f724887be492664",
+              "nullCount" : 0
+            },
+            "Data" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:e5b497aaca15e3e7a84bcea2a821efce3a6fd7ba44755bb5f1bfbae37b0fce7c",
+              "nullCount" : 0
+            },
+            "Inizio" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:f478ff20ffb55044457fc6313b62c7428b8946ae3607da52f97f94d6c314a655",
+              "nullCount" : 0
+            },
+            "Quantità" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:164632989266c08410932e2babce8a7e00193a6f8f482d4ccce1d73a11c9c3a3",
+              "nullCount" : 0
+            },
+            "Scadenza" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:4d4b83870325eff8b6f3fd727497aa195dec84ebd60740333183ed0a5408dc1d",
+              "nullCount" : 0
+            },
+            "Vuota" : {
+              "distinctCount" : 0,
+              "frequenciesHash" : "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+              "nullCount" : 1
+            }
+          },
+          "fileHash" : "sha256:33fc2cc40a27745e0633935104a490bbbcc8f5cd38346ccbe5b569269ac2ff7b",
+          "rowCount" : 1
+        },
+        "projection" : {
+          "columns" : {
+            "Codice" : {
+              "description" : "Codice",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Data" : {
+              "description" : "Data",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Inizio" : {
+              "description" : "Inizio",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Quantità" : {
+              "description" : "Quantità",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Scadenza" : {
+              "description" : "Scadenza",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Vuota" : {
+              "description" : "Vuota",
+              "nullable" : true,
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Quantità", "Data", "Scadenza", "Inizio", "Vuota", "Codice" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:e7f1296d6142f5db52577553e8a6b29f8442d82b7be6583b4c47803e662ca501",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "a552af23-a355-3f6c-924e-ec2e0cb80c91",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "source.onboarding.create",
+    "variant" : "replace"
+  }, {
+    "expected" : {
+      "accessPolicyRef" : "urn:ouf:csv:access:v1",
+      "assetId" : "decb1a00-1ac2-3ab9-82c3-9473b8d38fbf",
+      "catalog" : {
+        "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+        "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+        "version" : "fixture-1"
+      },
+      "classifications" : [ ],
+      "columnCount" : 6,
+      "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+      "eligibleFrom" : "2026-01-01T10:00:00Z",
+      "generation" : "urn:ouf:test:g1",
+      "keyDecisions" : [ {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 0
+      }, {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 1
+      }, {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 2
+      }, {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 3
+      }, {
+        "code" : "MISSING",
+        "ordinal" : 4
+      }, {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 5
+      } ],
+      "practiceRef" : "d2a233fc-e2be-344a-88b6-d9a42305219c",
+      "profileHash" : "sha256:e6a39477273bd9b1c925a1819ffea5048eeaff4ee2e8d9f134e6a2c32faa59ff",
+      "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+      "state" : "ACTIVE",
+      "tenant" : "tenant-test",
+      "typedColumns" : {
+        "contract" : "ouf.csv-reader-proofs.v3",
+        "proofHash" : "sha256:f930d5103d52f0f6b77e0a5a7003802e092de3080dafe7498b5b2f26e72d1921"
+      },
+      "unitProfileRef" : {
+        "profileId" : "a552af23-a355-3f6c-924e-ec2e0cb80c91",
+        "profileVersion" : 1,
+        "schemaHash" : "sha256:40e7a3d9c768e4bb7125722547db2b9cdb8b5dd1b7ed54946d854bba933cd6fd",
+        "unitRef" : "table:0"
+      },
+      "verification" : "PROFILE_VERIFIED",
+      "version" : 1
+    },
+    "full" : {
+      "metadata" : {
+        "rows" : 1,
+        "textKeys" : [ "COMPLETE_UNIQUE", "COMPLETE_UNIQUE", "COMPLETE_UNIQUE", "COMPLETE_UNIQUE", "MISSING", "COMPLETE_UNIQUE" ]
+      },
+      "pin" : {
+        "accessPolicyRef" : "urn:ouf:csv:access:v1",
+        "assetId" : "decb1a00-1ac2-3ab9-82c3-9473b8d38fbf",
+        "catalog" : {
+          "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+          "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+          "version" : "fixture-1"
+        },
+        "classifications" : [ ],
+        "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+        "eligibleFrom" : "2026-01-01T10:00:00Z",
+        "fileHash" : "sha256:33fc2cc40a27745e0633935104a490bbbcc8f5cd38346ccbe5b569269ac2ff7b",
+        "generation" : "urn:ouf:test:g1",
+        "points" : [ ],
+        "practiceRef" : "d2a233fc-e2be-344a-88b6-d9a42305219c",
+        "profileHash" : "sha256:281b95c12607777b9dbc7c7b22a24e7df698d54a96d30d12085402dd6ad96bc4",
+        "sharedLists" : [ ],
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "state" : "ACTIVE",
+        "tenant" : "tenant-test",
+        "typedColumns" : {
+          "contract" : "ouf.csv-reader-proofs.v3",
+          "proofHash" : "sha256:8cf1146ceffb1b29f4f71dc6a90ce87b8432018b12a91f993fc9795129522005"
+        },
+        "unitProfileRef" : {
+          "profileId" : "a552af23-a355-3f6c-924e-ec2e0cb80c91",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        },
+        "version" : 1
+      },
+      "readerProofs" : {
+        "columns" : [ {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 0,
+            "max" : "4294967403",
+            "min" : "4294967403",
+            "outsideIntCount" : 1,
+            "overLimitCount" : 0,
+            "validCount" : 1
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 0,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 1,
+            "invalidCount" : 0,
+            "max" : "2061-04-03",
+            "min" : "2061-04-03",
+            "validCount" : 1
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 1,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 0,
+            "max" : "2061-07-24",
+            "min" : "2061-07-24",
+            "validCount" : 1
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 2,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : "2062-04-28",
+            "min" : "2062-04-28",
+            "validCount" : 1
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 3,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 0,
+          "nullCount" : 1,
+          "ordinal" : 4,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 1,
+            "max" : "741",
+            "min" : "741",
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 1
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 5,
+          "partial" : false
+        } ],
+        "contract" : "ouf.csv-reader-proofs.v3",
+        "fileHash" : "sha256:33fc2cc40a27745e0633935104a490bbbcc8f5cd38346ccbe5b569269ac2ff7b",
+        "partialRule" : {
+          "minReadablePerMille" : 950,
+          "minValues" : 10
+        },
+        "profileHash" : "sha256:281b95c12607777b9dbc7c7b22a24e7df698d54a96d30d12085402dd6ad96bc4",
+        "rowCount" : 1,
+        "unitProfileRef" : {
+          "profileId" : "a552af23-a355-3f6c-924e-ec2e0cb80c91",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        }
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "Codice" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:219c21add2db38d9f494ab61e5792dae1f395682feafa9ca5f724887be492664",
+              "nullCount" : 0
+            },
+            "Data" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:e5b497aaca15e3e7a84bcea2a821efce3a6fd7ba44755bb5f1bfbae37b0fce7c",
+              "nullCount" : 0
+            },
+            "Inizio" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:f478ff20ffb55044457fc6313b62c7428b8946ae3607da52f97f94d6c314a655",
+              "nullCount" : 0
+            },
+            "Quantità" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:164632989266c08410932e2babce8a7e00193a6f8f482d4ccce1d73a11c9c3a3",
+              "nullCount" : 0
+            },
+            "Scadenza" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:4d4b83870325eff8b6f3fd727497aa195dec84ebd60740333183ed0a5408dc1d",
+              "nullCount" : 0
+            },
+            "Vuota" : {
+              "distinctCount" : 0,
+              "frequenciesHash" : "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+              "nullCount" : 1
+            }
+          },
+          "fileHash" : "sha256:33fc2cc40a27745e0633935104a490bbbcc8f5cd38346ccbe5b569269ac2ff7b",
+          "rowCount" : 1
+        },
+        "projection" : {
+          "columns" : {
+            "Codice" : {
+              "description" : "Codice",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Data" : {
+              "description" : "Data",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Inizio" : {
+              "description" : "Inizio",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Quantità" : {
+              "description" : "Quantità",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Scadenza" : {
+              "description" : "Scadenza",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Vuota" : {
+              "description" : "Vuota",
+              "nullable" : true,
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Quantità", "Data", "Scadenza", "Inizio", "Vuota", "Codice" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:e7f1296d6142f5db52577553e8a6b29f8442d82b7be6583b4c47803e662ca501",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "a552af23-a355-3f6c-924e-ec2e0cb80c91",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "PIN_CHAT",
+    "variant" : "replacement"
+  }, {
+    "expected" : {
+      "contract" : "ouf.csv-reader-proofs.v3",
+      "readerProofs" : {
+        "columnCount" : 6,
+        "columns" : [ {
+          "ordinal" : 0,
+          "partial" : false,
+          "reader" : "INTEGER_V1",
+          "requiresBigInteger" : true
+        }, {
+          "ordinal" : 1,
+          "partial" : false,
+          "reader" : "DATE_DMY_V1",
+          "requiresConfirmation" : true
+        }, {
+          "ordinal" : 2,
+          "partial" : false,
+          "reader" : "DATE_ISO_V1"
+        }, {
+          "ordinal" : 3,
+          "partial" : false,
+          "reader" : "DATE_DMY_DASH_V1"
+        }, {
+          "ordinal" : 4,
+          "reader" : "IDENTITY"
+        }, {
+          "ordinal" : 5,
+          "reader" : "IDENTITY"
+        } ],
+        "contract" : "ouf.csv-reader-proofs.v3",
+        "profileHash" : "sha256:e6a39477273bd9b1c925a1819ffea5048eeaff4ee2e8d9f134e6a2c32faa59ff"
+      },
+      "source" : {
+        "mode" : "CSV",
+        "projection" : {
+          "columns" : {
+            "Codice" : {
+              "type" : "string"
+            },
+            "Data" : {
+              "type" : "string"
+            },
+            "Inizio" : {
+              "type" : "string"
+            },
+            "Quantità" : {
+              "type" : "string"
+            },
+            "Scadenza" : {
+              "type" : "string"
+            },
+            "Vuota" : {
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Quantità", "Data", "Scadenza", "Inizio", "Vuota", "Codice" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:d251800e921d42345b19addc985997ecfefc32d76ec55f33b4e738e0b07f2f7f",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "a552af23-a355-3f6c-924e-ec2e0cb80c91",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:40e7a3d9c768e4bb7125722547db2b9cdb8b5dd1b7ed54946d854bba933cd6fd",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "full" : {
+      "readerProofs" : {
+        "columns" : [ {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 0,
+            "max" : "4294967403",
+            "min" : "4294967403",
+            "outsideIntCount" : 1,
+            "overLimitCount" : 0,
+            "validCount" : 1
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 0,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 1,
+            "invalidCount" : 0,
+            "max" : "2061-04-03",
+            "min" : "2061-04-03",
+            "validCount" : 1
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 1,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 0,
+            "max" : "2061-07-24",
+            "min" : "2061-07-24",
+            "validCount" : 1
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 2,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : "2062-04-28",
+            "min" : "2062-04-28",
+            "validCount" : 1
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 1,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 3,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 0,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 0,
+            "max" : null,
+            "min" : null,
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 0
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 0,
+          "nullCount" : 1,
+          "ordinal" : 4,
+          "partial" : false
+        }, {
+          "DATE_DMY_DASH_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_DMY_V1" : {
+            "ambiguousCount" : 0,
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "DATE_ISO_V1" : {
+            "invalidCount" : 1,
+            "max" : null,
+            "min" : null,
+            "validCount" : 0
+          },
+          "INTEGER_V1" : {
+            "invalidCount" : 0,
+            "leadingZeroCount" : 1,
+            "max" : "741",
+            "min" : "741",
+            "outsideIntCount" : 0,
+            "overLimitCount" : 0,
+            "validCount" : 1
+          },
+          "blankCount" : 0,
+          "nonNullCount" : 1,
+          "nullCount" : 0,
+          "ordinal" : 5,
+          "partial" : false
+        } ],
+        "contract" : "ouf.csv-reader-proofs.v3",
+        "fileHash" : "sha256:33fc2cc40a27745e0633935104a490bbbcc8f5cd38346ccbe5b569269ac2ff7b",
+        "partialRule" : {
+          "minReadablePerMille" : 950,
+          "minValues" : 10
+        },
+        "profileHash" : "sha256:281b95c12607777b9dbc7c7b22a24e7df698d54a96d30d12085402dd6ad96bc4",
+        "rowCount" : 1,
+        "unitProfileRef" : {
+          "profileId" : "a552af23-a355-3f6c-924e-ec2e0cb80c91",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        }
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "Codice" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:219c21add2db38d9f494ab61e5792dae1f395682feafa9ca5f724887be492664",
+              "nullCount" : 0
+            },
+            "Data" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:e5b497aaca15e3e7a84bcea2a821efce3a6fd7ba44755bb5f1bfbae37b0fce7c",
+              "nullCount" : 0
+            },
+            "Inizio" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:f478ff20ffb55044457fc6313b62c7428b8946ae3607da52f97f94d6c314a655",
+              "nullCount" : 0
+            },
+            "Quantità" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:164632989266c08410932e2babce8a7e00193a6f8f482d4ccce1d73a11c9c3a3",
+              "nullCount" : 0
+            },
+            "Scadenza" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:4d4b83870325eff8b6f3fd727497aa195dec84ebd60740333183ed0a5408dc1d",
+              "nullCount" : 0
+            },
+            "Vuota" : {
+              "distinctCount" : 0,
+              "frequenciesHash" : "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+              "nullCount" : 1
+            }
+          },
+          "fileHash" : "sha256:33fc2cc40a27745e0633935104a490bbbcc8f5cd38346ccbe5b569269ac2ff7b",
+          "rowCount" : 1
+        },
+        "projection" : {
+          "columns" : {
+            "Codice" : {
+              "description" : "Codice",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Data" : {
+              "description" : "Data",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Inizio" : {
+              "description" : "Inizio",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Quantità" : {
+              "description" : "Quantità",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Scadenza" : {
+              "description" : "Scadenza",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Vuota" : {
+              "description" : "Vuota",
+              "nullable" : true,
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Quantità", "Data", "Scadenza", "Inizio", "Vuota", "Codice" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:e7f1296d6142f5db52577553e8a6b29f8442d82b7be6583b4c47803e662ca501",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "a552af23-a355-3f6c-924e-ec2e0cb80c91",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:8fe8347d6e3b63e6f9aa184202eb760b1f938bbe9693791962f68a1736409488",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "SOURCE_CHAT",
+    "variant" : "replacement"
+  }, {
+    "expected" : {
+      "accessPolicyRef" : "urn:ouf:csv:access:v1",
+      "assetId" : "62f64472-613c-381c-abfc-56194a694820",
+      "catalog" : {
+        "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+        "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+        "version" : "fixture-1"
+      },
+      "classifications" : [ ],
+      "columnCount" : 2,
+      "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+      "eligibleFrom" : "2026-01-01T10:00:00Z",
+      "generation" : "urn:ouf:test:g1",
+      "keyDecisions" : [ {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 0
+      }, {
+        "code" : "COMPLETE_UNIQUE",
+        "ordinal" : 1
+      } ],
+      "practiceRef" : "2082242c-e162-37ad-bc9c-e7c1861b67f7",
+      "profileHash" : "sha256:ad8f9ad07e0a1e3a73d42fb038f2973540759442ffedb6280ac8cfcc28e610b4",
+      "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+      "state" : "ACTIVE",
+      "tenant" : "tenant-test",
+      "unitProfileRef" : {
+        "profileId" : "75a3c2e6-a270-350b-8797-2a77ac8f3e7a",
+        "profileVersion" : 1,
+        "schemaHash" : "sha256:bf9f6cd87b78ca940c3d4910f3e4a143ea531d405cb6fc13c99fa89218916689",
+        "unitRef" : "table:0"
+      },
+      "verification" : "PROFILE_VERIFIED",
+      "version" : 1
+    },
+    "full" : {
+      "metadata" : {
+        "rows" : 1,
+        "textKeys" : [ "COMPLETE_UNIQUE", "COMPLETE_UNIQUE" ]
+      },
+      "pin" : {
+        "accessPolicyRef" : "urn:ouf:csv:access:v1",
+        "assetId" : "62f64472-613c-381c-abfc-56194a694820",
+        "catalog" : {
+          "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+          "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+          "version" : "fixture-1"
+        },
+        "classifications" : [ ],
+        "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+        "eligibleFrom" : "2026-01-01T10:00:00Z",
+        "fileHash" : "sha256:1202ded09cfe75cd066a251bda466070e6f0017ba9ceca845efc234952814802",
+        "generation" : "urn:ouf:test:g1",
+        "points" : [ ],
+        "practiceRef" : "2082242c-e162-37ad-bc9c-e7c1861b67f7",
+        "profileHash" : "sha256:df4a42c7d662ce398bace1c445c40ce191cc7622b829e81a39f435f188477d82",
+        "sharedLists" : [ ],
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "state" : "ACTIVE",
+        "tenant" : "tenant-test",
+        "unitProfileRef" : {
+          "profileId" : "75a3c2e6-a270-350b-8797-2a77ac8f3e7a",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:2f3f0ce4aa979ffa80637a1822fc2c845faaca6e40394d956712c48b37925df6",
+          "unitRef" : "table:0"
+        },
+        "version" : 1
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "Città" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:012485bd4632b5fb2d028ce4e643a5409a6e0ea3d4ee4edf8523f25fc9235b29",
+              "nullCount" : 0
+            },
+            "Quantità" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:39a9871e1e812f871dd427b28ed74b986d467e27a8cdc300f455f763452bbfcb",
+              "nullCount" : 0
+            }
+          },
+          "fileHash" : "sha256:1202ded09cfe75cd066a251bda466070e6f0017ba9ceca845efc234952814802",
+          "rowCount" : 1
+        },
+        "projection" : {
+          "columns" : {
+            "Città" : {
+              "description" : "Città",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "Quantità" : {
+              "description" : "Quantità",
+              "nullable" : false,
+              "type" : "string"
+            }
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : [ "Città", "Quantità" ],
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:129b1c3b20a41b337751f08f8a7da879cb24fa2dd6b970e5ab57b30cb67e0ad6",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "75a3c2e6-a270-350b-8797-2a77ac8f3e7a",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:2f3f0ce4aa979ffa80637a1822fc2c845faaca6e40394d956712c48b37925df6",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "PIN_CHAT",
+    "variant" : "xlsx-confirmed"
+  }, {
+    "expected" : {
+      "mode" : "CSV",
+      "projection" : {
+        "columns" : {
+          "Città" : {
+            "type" : "string"
+          },
+          "Quantità" : {
+            "type" : "string"
+          }
+        },
+        "delimiter" : ",",
+        "encoding" : "UTF-8",
+        "header" : [ "Città", "Quantità" ],
+        "quote" : "\""
+      },
+      "schemaHash" : "sha256:7c4900898a301e460b3ea31940cfe009c09da6ad4d93d3e5b954c7a2b9674803",
+      "schemaVersion" : "1",
+      "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+      "unitProfileRef" : {
+        "profileId" : "75a3c2e6-a270-350b-8797-2a77ac8f3e7a",
+        "profileVersion" : 1,
+        "schemaHash" : "sha256:bf9f6cd87b78ca940c3d4910f3e4a143ea531d405cb6fc13c99fa89218916689",
+        "unitRef" : "table:0"
+      }
+    },
+    "full" : {
+      "mode" : "CSV",
+      "observed" : {
+        "columns" : {
+          "Città" : {
+            "distinctCount" : 1,
+            "frequenciesHash" : "sha256:012485bd4632b5fb2d028ce4e643a5409a6e0ea3d4ee4edf8523f25fc9235b29",
+            "nullCount" : 0
+          },
+          "Quantità" : {
+            "distinctCount" : 1,
+            "frequenciesHash" : "sha256:39a9871e1e812f871dd427b28ed74b986d467e27a8cdc300f455f763452bbfcb",
+            "nullCount" : 0
+          }
+        },
+        "fileHash" : "sha256:1202ded09cfe75cd066a251bda466070e6f0017ba9ceca845efc234952814802",
+        "rowCount" : 1
+      },
+      "projection" : {
+        "columns" : {
+          "Città" : {
+            "description" : "Città",
+            "nullable" : false,
+            "type" : "string"
+          },
+          "Quantità" : {
+            "description" : "Quantità",
+            "nullable" : false,
+            "type" : "string"
+          }
+        },
+        "delimiter" : ",",
+        "encoding" : "UTF-8",
+        "header" : [ "Città", "Quantità" ],
+        "quote" : "\""
+      },
+      "schemaHash" : "sha256:129b1c3b20a41b337751f08f8a7da879cb24fa2dd6b970e5ab57b30cb67e0ad6",
+      "schemaVersion" : "1",
+      "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+      "unitProfileRef" : {
+        "profileId" : "75a3c2e6-a270-350b-8797-2a77ac8f3e7a",
+        "profileVersion" : 1,
+        "schemaHash" : "sha256:2f3f0ce4aa979ffa80637a1822fc2c845faaca6e40394d956712c48b37925df6",
+        "unitRef" : "table:0"
+      }
+    },
+    "route" : "SOURCE_CHAT",
+    "variant" : "xlsx-confirmed"
+  }, {
+    "expected" : {
+      "accessPolicyRef" : "urn:ouf:csv:access:v1",
+      "assetId" : "131f32ec-65ea-3c08-947a-f378108835e7",
+      "catalog" : {
+        "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+        "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+        "version" : "fixture-1"
+      },
+      "classifications" : [ ],
+      "columnCount" : 512,
+      "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+      "eligibleFrom" : "2026-01-01T10:00:00Z",
+      "generation" : "urn:ouf:test:g1",
+      "keyDecisions" : {
+        "item" : {
+          "code" : "COMPLETE_UNIQUE",
+          "ordinal" : "$i"
+        },
+        "kind" : "array",
+        "repeat" : 512
+      },
+      "practiceRef" : "ecd4375b-be64-3e39-843a-8aa6c6a2cdbd",
+      "profileHash" : "sha256:27b808a281a312e83f9db8a0f7a3826877cef4a01380dbab6af6ad9a62edeb7a",
+      "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+      "state" : "ACTIVE",
+      "tenant" : "tenant-test",
+      "typedColumns" : {
+        "contract" : "ouf.csv-reader-proofs.v1",
+        "proofHash" : "sha256:a7d5e98aaa26681d30ffe6c31fdf50309f2f57717fb9408c28bd5cb0f83d2a0c"
+      },
+      "unitProfileRef" : {
+        "profileId" : "ada947fd-f0ff-320a-8bce-81d5366465b5",
+        "profileVersion" : 1,
+        "schemaHash" : "sha256:72aafbcbd0cd6de93b7290f87c53c6b2fbb4909818a5c381d7b8f39cebfa3bc9",
+        "unitRef" : "table:0"
+      },
+      "verification" : "PROFILE_VERIFIED",
+      "version" : 1
+    },
+    "full" : {
+      "metadata" : {
+        "rows" : 1,
+        "textKeys" : {
+          "item" : "COMPLETE_UNIQUE",
+          "kind" : "array",
+          "repeat" : 512
+        }
+      },
+      "pin" : {
+        "accessPolicyRef" : "urn:ouf:csv:access:v1",
+        "assetId" : "131f32ec-65ea-3c08-947a-f378108835e7",
+        "catalog" : {
+          "hash" : "sha256:12ea5e22b2603f39d9541c790c8c28f30d35adf7df422773762948cfaae4b4a5",
+          "publicationSetId" : "46f22f2a-56dd-3091-b4b2-b2c35c5ca989",
+          "version" : "fixture-1"
+        },
+        "classifications" : [ ],
+        "contracts" : [ "ouf.row-model.v2", "ouf.mapping-bundle.v1", "ouf.lot-outcome.v1" ],
+        "eligibleFrom" : "2026-01-01T10:00:00Z",
+        "fileHash" : "sha256:4813b91923628ba622c8d6357fbbad555df8f7522440d725f4a819fc6256c7a2",
+        "generation" : "urn:ouf:test:g1",
+        "points" : [ ],
+        "practiceRef" : "ecd4375b-be64-3e39-843a-8aa6c6a2cdbd",
+        "profileHash" : "sha256:969d9b15b2fcc139e6c728c9c2117aa202840db531b23d302d586b0003e5cd86",
+        "sharedLists" : [ ],
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "state" : "ACTIVE",
+        "tenant" : "tenant-test",
+        "typedColumns" : {
+          "contract" : "ouf.csv-reader-proofs.v1",
+          "proofHash" : "sha256:0a85045a4b0652158c7b8f69704627faa49244b44a0f7e272f40224918a9dbbd"
+        },
+        "unitProfileRef" : {
+          "profileId" : "ada947fd-f0ff-320a-8bce-81d5366465b5",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:1108f0f0f18dc431f73447a4054ed9dc8df044d8ed07f2fbbb2d6c7bb1e26f00",
+          "unitRef" : "table:0"
+        },
+        "version" : 1
+      },
+      "readerProofs" : {
+        "columns" : {
+          "item" : {
+            "DATE_ISO_V1" : {
+              "invalidCount" : 1,
+              "max" : null,
+              "min" : null,
+              "validCount" : 0
+            },
+            "INTEGER_V1" : {
+              "invalidCount" : 0,
+              "leadingZeroCount" : 0,
+              "max" : "49281",
+              "min" : "49281",
+              "outsideIntCount" : 0,
+              "overLimitCount" : 0,
+              "validCount" : 1
+            },
+            "blankCount" : 0,
+            "nonNullCount" : 1,
+            "nullCount" : 0,
+            "ordinal" : "$i"
+          },
+          "kind" : "array",
+          "repeat" : 512
+        },
+        "contract" : "ouf.csv-reader-proofs.v1",
+        "fileHash" : "sha256:4813b91923628ba622c8d6357fbbad555df8f7522440d725f4a819fc6256c7a2",
+        "profileHash" : "sha256:969d9b15b2fcc139e6c728c9c2117aa202840db531b23d302d586b0003e5cd86",
+        "rowCount" : 1,
+        "unitProfileRef" : {
+          "profileId" : "ada947fd-f0ff-320a-8bce-81d5366465b5",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:1108f0f0f18dc431f73447a4054ed9dc8df044d8ed07f2fbbb2d6c7bb1e26f00",
+          "unitRef" : "table:0"
+        }
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "item" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:3fdc7ca9dfe61623e4dc7df5a345317b01634b8fd5dc3e7c88eb10d07c6c9ee3",
+              "nullCount" : 0
+            },
+            "key" : "c$i",
+            "kind" : "map",
+            "repeat" : 512
+          },
+          "fileHash" : "sha256:4813b91923628ba622c8d6357fbbad555df8f7522440d725f4a819fc6256c7a2",
+          "rowCount" : 1
+        },
+        "projection" : {
+          "columns" : {
+            "item" : {
+              "description" : "c$i",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "key" : "c$i",
+            "kind" : "map",
+            "repeat" : 512
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : {
+            "item" : "c$i",
+            "kind" : "array",
+            "repeat" : 512
+          },
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:91e4052e6d97c11016f385be08c8cdd80c420176fe962467184a306b53b44e80",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "ada947fd-f0ff-320a-8bce-81d5366465b5",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:1108f0f0f18dc431f73447a4054ed9dc8df044d8ed07f2fbbb2d6c7bb1e26f00",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "PIN_CHAT",
+    "variant" : "512-columns"
+  }, {
+    "expected" : {
+      "contract" : "ouf.csv-reader-proofs.v1",
+      "readerProofs" : {
+        "columnCount" : 512,
+        "columns" : {
+          "item" : {
+            "ordinal" : "$i",
+            "partial" : false,
+            "reader" : "INTEGER_V1"
+          },
+          "kind" : "array",
+          "repeat" : 512
+        },
+        "contract" : "ouf.csv-reader-proofs.v1",
+        "profileHash" : "sha256:27b808a281a312e83f9db8a0f7a3826877cef4a01380dbab6af6ad9a62edeb7a"
+      },
+      "source" : {
+        "mode" : "CSV",
+        "projection" : {
+          "columns" : {
+            "item" : {
+              "type" : "string"
+            },
+            "key" : "c$i",
+            "kind" : "map",
+            "repeat" : 512
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : {
+            "item" : "c$i",
+            "kind" : "array",
+            "repeat" : 512
+          },
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:b35e3e7290e657b50c3093d46d6aadc3b11801cff0d04f4cb452b601f80a11a6",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "ada947fd-f0ff-320a-8bce-81d5366465b5",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:72aafbcbd0cd6de93b7290f87c53c6b2fbb4909818a5c381d7b8f39cebfa3bc9",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "full" : {
+      "readerProofs" : {
+        "columns" : {
+          "item" : {
+            "DATE_ISO_V1" : {
+              "invalidCount" : 1,
+              "max" : null,
+              "min" : null,
+              "validCount" : 0
+            },
+            "INTEGER_V1" : {
+              "invalidCount" : 0,
+              "leadingZeroCount" : 0,
+              "max" : "49281",
+              "min" : "49281",
+              "outsideIntCount" : 0,
+              "overLimitCount" : 0,
+              "validCount" : 1
+            },
+            "blankCount" : 0,
+            "nonNullCount" : 1,
+            "nullCount" : 0,
+            "ordinal" : "$i"
+          },
+          "kind" : "array",
+          "repeat" : 512
+        },
+        "contract" : "ouf.csv-reader-proofs.v1",
+        "fileHash" : "sha256:4813b91923628ba622c8d6357fbbad555df8f7522440d725f4a819fc6256c7a2",
+        "profileHash" : "sha256:969d9b15b2fcc139e6c728c9c2117aa202840db531b23d302d586b0003e5cd86",
+        "rowCount" : 1,
+        "unitProfileRef" : {
+          "profileId" : "ada947fd-f0ff-320a-8bce-81d5366465b5",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:1108f0f0f18dc431f73447a4054ed9dc8df044d8ed07f2fbbb2d6c7bb1e26f00",
+          "unitRef" : "table:0"
+        }
+      },
+      "source" : {
+        "mode" : "CSV",
+        "observed" : {
+          "columns" : {
+            "item" : {
+              "distinctCount" : 1,
+              "frequenciesHash" : "sha256:3fdc7ca9dfe61623e4dc7df5a345317b01634b8fd5dc3e7c88eb10d07c6c9ee3",
+              "nullCount" : 0
+            },
+            "key" : "c$i",
+            "kind" : "map",
+            "repeat" : 512
+          },
+          "fileHash" : "sha256:4813b91923628ba622c8d6357fbbad555df8f7522440d725f4a819fc6256c7a2",
+          "rowCount" : 1
+        },
+        "projection" : {
+          "columns" : {
+            "item" : {
+              "description" : "c$i",
+              "nullable" : false,
+              "type" : "string"
+            },
+            "key" : "c$i",
+            "kind" : "map",
+            "repeat" : 512
+          },
+          "delimiter" : ",",
+          "encoding" : "UTF-8",
+          "header" : {
+            "item" : "c$i",
+            "kind" : "array",
+            "repeat" : 512
+          },
+          "quote" : "\""
+        },
+        "schemaHash" : "sha256:91e4052e6d97c11016f385be08c8cdd80c420176fe962467184a306b53b44e80",
+        "schemaVersion" : "1",
+        "sourceId" : "csv-36cd38f4-9b9a-3a08-a22c-0dc9ebfe35eb",
+        "unitProfileRef" : {
+          "profileId" : "ada947fd-f0ff-320a-8bce-81d5366465b5",
+          "profileVersion" : 1,
+          "schemaHash" : "sha256:1108f0f0f18dc431f73447a4054ed9dc8df044d8ed07f2fbbb2d6c7bb1e26f00",
+          "unitRef" : "table:0"
+        }
+      }
+    },
+    "route" : "SOURCE_CHAT",
+    "variant" : "512-columns"
+  } ],
+  "schemaVersion" : 1
+}

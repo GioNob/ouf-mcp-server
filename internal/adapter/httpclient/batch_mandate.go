@@ -127,7 +127,29 @@ func (c *BatchMandateClient) command(ctx context.Context, action string, input a
 }
 
 func (c *BatchMandateClient) Dispatch(ctx context.Context, input analysis.BatchMandateDispatch, limit int64) (orchestration.GatewayResponse, string, error) {
+	if input.Operation == analysis.BatchTool {
+		proof, practice, _, err := analysis.TakeCSVProfile(ctx, input.Arguments, input.AnalysisID)
+		if err != nil {
+			return profileFailure(err), "", nil
+		}
+		if proof != "" {
+			// Only the mTLS wire envelope can contain the proof. In
+			// particular Arguments and the mandate checkpoint cannot.
+			return c.post(ctx, "dispatch", struct {
+				analysis.BatchMandateDispatch
+				ProfileBinding string `json:"profileBinding"`
+				PracticeRef    string `json:"practiceRef"`
+			}{input, proof, practice}, limit)
+		}
+	}
 	return c.post(ctx, "dispatch", input, limit)
+}
+
+func profileFailure(err error) orchestration.GatewayResponse {
+	if errors.Is(err, analysis.ErrUnavailable) {
+		return orchestration.GatewayResponse{Status: http.StatusServiceUnavailable, RetryAfter: "5", Problem: &orchestration.Problem{Status: http.StatusServiceUnavailable, Code: "CSV_PROFILE_REQUIRED"}}
+	}
+	return orchestration.GatewayResponse{Status: http.StatusForbidden, Problem: &orchestration.Problem{Status: http.StatusForbidden, Code: "CSV_PROFILE_PROJECTION_MISMATCH"}}
 }
 
 func (c *BatchMandateClient) post(ctx context.Context, action string, input any, limit int64) (orchestration.GatewayResponse, string, error) {

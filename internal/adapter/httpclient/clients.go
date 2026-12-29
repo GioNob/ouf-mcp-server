@@ -416,7 +416,7 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 			}
 			endpoint.RawQuery = url.Values{"profileId": {q.ProfileID}, "profileVersion": {fmt.Sprint(q.ProfileVersion)}}.Encode()
 			if len(fields) == 6 {
-				if !in.CodelistExchange || in.RowOperation != orchestration.RowPin || fields["practiceRef"] == nil || fields["batchId"] == nil || fields["analysisId"] == nil || fields["expectedRevision"] == nil || !analysis.CanonicalUUID(q.PracticeRef) || !analysis.CanonicalUUID(q.AnalysisID) || !analysis.ValidBatchHash(q.BatchID) || q.ExpectedRevision == nil || *q.ExpectedRevision < 0 {
+				if (!in.CodelistExchange && !manifest.RowModelV2Enabled()) || in.RowOperation != orchestration.RowPin || fields["practiceRef"] == nil || fields["batchId"] == nil || fields["analysisId"] == nil || fields["expectedRevision"] == nil || !analysis.CanonicalUUID(q.PracticeRef) || !analysis.CanonicalUUID(q.AnalysisID) || !analysis.ValidBatchHash(q.BatchID) || q.ExpectedRevision == nil || *q.ExpectedRevision < 0 {
 					return orchestration.GatewayResponse{}, analysis.ErrInvalid
 				}
 				endpoint.RawQuery += fmt.Sprintf("&practiceRef=%s&batchId=%s&analysisId=%s&expectedRevision=%d", q.PracticeRef, q.BatchID, q.AnalysisID, *q.ExpectedRevision)
@@ -542,6 +542,17 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 		limit = 1 << 20
 	}
 	var out orchestration.GatewayResponse
+	if in.CapabilityID == "ouf.semantic.search.batch" && in.Owner == "semantic" && in.OperationClass == "READ" {
+		proof, practice, hash, err := analysis.TakeCSVProfile(ctx, in.Arguments, "")
+		if err != nil {
+			return profileFailure(err), nil
+		}
+		if proof != "" {
+			req.Header.Set("X-OUF-CSV-Profile-Binding", proof)
+			req.Header.Set("X-OUF-CSV-Practice-Ref", practice)
+			req.Header.Set("X-OUF-CSV-Profile-Hash", hash)
+		}
+	}
 	res, e := client.Do(req)
 	if e == nil {
 		defer res.Body.Close()
@@ -610,8 +621,21 @@ func (c *GatewayClient) Execute(ctx context.Context, in orchestration.GatewayReq
 	if (csv || in.CodelistExchange) && int64(len(out.Body)) > limit {
 		return orchestration.GatewayResponse{}, orchestration.ErrResultLimit
 	}
+	if csv && in.RowOperation == orchestration.RowPin && res.StatusCode == http.StatusOK {
+		analysis.CaptureCSVProfile(ctx, res.Header.Values("X-OUF-CSV-Profile-Binding"))
+	}
 	if res.StatusCode/100 != 2 {
 		p := decodeOwnerProblem(out.Body, res.StatusCode)
+		if in.CapabilityID == "ouf.semantic.search.batch" && p.Code == orchestration.ColumnAnswerInvalid {
+			// Only the Gateway's complete diagnostic can split a column
+			// group. An unavailable backend can never trigger that split.
+			var fields map[string]json.RawMessage
+			if res.StatusCode != http.StatusBadGateway || !analysis.ValidEvidenceJSON(out.Body) ||
+				json.Unmarshal(out.Body, &fields) != nil || string(fields["code"]) != `"SEM_BATCH_RESPONSE_INVALID"` ||
+				len(fields) != 1 && (len(fields) != 2 || string(fields["reason"]) != `"Risultati non conformi agli intenti, ai lettori o ai dettagli richiesti."`) {
+				p.Code = ""
+			}
+		}
 		// On the pinned Semantic routes a typed miss identifies a resource.
 		// An absent route (including an untyped 404) remains inactive.
 		missing := res.StatusCode == http.StatusNotFound && manifest.CSVMissingTermsEnabled() && in.Owner == "semantic" && analysis.ValidEvidenceJSON(out.Body) &&

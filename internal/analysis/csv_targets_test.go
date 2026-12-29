@@ -220,6 +220,7 @@ func TestTargetEnvelopeClosed(t *testing.T) {
 		func(m csvObject) { m["requestId"] = "not-a-uuid" },
 		func(m csvObject) { m["columns"].([]any)[0].(csvObject)["ordinal"] = 1 },
 		func(m csvObject) { m["columns"].([]any)[0].(csvObject)["semanticVersion"] = strings.Repeat("x", 129) },
+		func(m csvObject) { m["columns"].([]any)[0].(csvObject)["semanticVersion"] = "1 2" },
 		func(m csvObject) { m["columns"].([]any)[0].(csvObject)["entries"] = []string{"CELLA_SENTINELLA"} },
 		func(m csvObject) { m["frequency"] = 23 },
 	} {

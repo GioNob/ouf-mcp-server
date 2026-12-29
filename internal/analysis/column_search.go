@@ -36,6 +36,23 @@ func (w BatchWorker) searchColumns(ctx context.Context, i orchestration.Identity
 	if gate.Action() != orchestration.Proceed {
 		return nil, attemptFailure(gate, err)
 	}
+	if q.Rows == 0 && d.Start.CSV != nil && d.Start.CSV.Pin.public() {
+		// Read only after the saved wait has elapsed. The context ends at
+		// this dispatch, including on a split, a 503 or a lost response.
+		s := d.Start
+		ctx = WithCSVProfile(ctx, s.CSV.Pin, s.ID)
+		c := Coordinator{Manifest: w.Manifest, Service: w.Service}
+		pin, err := c.csvPin(ctx, i, s.Profile, s.Epoch, sum, s)
+		if err != nil {
+			return nil, err
+		}
+		if !sameCSVPin(pin, s.CSV.Pin) {
+			if s.CSVSuccessor(pin) {
+				return nil, ErrTableAssessBindingStale
+			}
+			return nil, ErrEpochChanged
+		}
+	}
 	r, err := w.call(ctx, i, sum, BatchWork{Epoch: d.Start.Epoch, Stage: BatchPublished}, BatchTool, raw, "", limits.RequestBytes, limits.ResponseBytes, int64(len(q.Intents)*columnHits))
 	obs := r.Observation
 	switch {
@@ -363,6 +380,12 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 			p.Journal.Index = check[0]
 			errs = p.assessColumns(callCtx, d, items, check, assess)
 		case len(search) > 0:
+			if q.Rows == 0 && d.Start.CSV.Pin.public() {
+				if remaining < 2 {
+					return dirty, nil
+				}
+				remaining-- // delegated pin read
+			}
 			remaining--
 			p.Journal.Index = search[0]
 			batch := q

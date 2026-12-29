@@ -558,7 +558,7 @@ func (b CSVBinding) publicReaders(src csvSource, readers []csvReader) (readerPro
 		}
 		keys := []string{"ordinal", "reader", "partial"}
 		if c.RequiresConfirmation {
-			if rd.Type != "DATE" {
+			if !slices.Contains(rd.Counters, ambiguousCounter) {
 				return p, ErrProfile
 			}
 			keys = append(keys, "requiresConfirmation")

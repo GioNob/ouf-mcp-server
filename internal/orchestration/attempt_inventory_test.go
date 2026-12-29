@@ -219,9 +219,10 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVPipeline.assessColumns": `TableDraft`,
 	// Reads the pinned publication and passes the draft to startColumn and
 	// assess. Owner errors go back to columnFailures without retry decisions.
-	"analysis.CSVPipeline.batchRowStep":   `TableDraft`,
-	"analysis.CSVPipeline.checkRows":      `TableDraft`,
-	"analysis.BatchWorker.searchColumns":  `Action BatchWork DecideAttempt Observation SavedObservation TableDraft attemptFailure*2 call ownerDecision`,
+	"analysis.CSVPipeline.batchRowStep": `TableDraft`,
+	"analysis.CSVPipeline.checkRows":    `TableDraft`,
+	// TestGatewayCSVRestart: a reduced lookup reads its pin after the saved wait.
+	"analysis.BatchWorker.searchColumns":  `Action BatchWork DecideAttempt Observation SavedObservation TableDraft attemptFailure*2 call csvPin ownerDecision`,
 	"orchestration.Decision.CSVWait":      `Decision State`,
 	"analysis.CSVPipeline.columnFailures": `Action*2 Code DecideAttempt Due*4 Result Slow TableErrorCode`,
 	"analysis.Coordinator.refreshColumns": `Due TableDraft csvPin`,
@@ -352,13 +353,15 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.CSVTermAlternatives":     `TableDraft`,
 
 	// Mandate transport and typed credential waits | TestCSVTransportAndRefusals
-	"httpclient.BatchMandateClient.Prepare":               `command`,
-	"httpclient.BatchMandateClient.Issue":                 `command`,
-	"httpclient.BatchMandateClient.ReadStartReceipt":      `command`,
-	"httpclient.BatchMandateClient.Read":                  `command`,
-	"httpclient.BatchMandateClient.Expire":                `command`,
-	"httpclient.BatchMandateClient.command":               `BatchMandateError DecideAttempt Decision Observation ObserveOwner Result post`,
-	"httpclient.BatchMandateClient.Dispatch":              `post`,
+	"httpclient.BatchMandateClient.Prepare":          `command`,
+	"httpclient.BatchMandateClient.Issue":            `command`,
+	"httpclient.BatchMandateClient.ReadStartReceipt": `command`,
+	"httpclient.BatchMandateClient.Read":             `command`,
+	"httpclient.BatchMandateClient.Expire":           `command`,
+	"httpclient.BatchMandateClient.command":          `BatchMandateError DecideAttempt Decision Observation ObserveOwner Result post`,
+	// TestGatewayCSVProfileWire: expiry is reported to the same decision machine as a 503.
+	"httpclient.profileFailure":                           `RetryAfter`,
+	"httpclient.BatchMandateClient.Dispatch":              `post*2`,
 	"httpclient.BatchMandateClient.post":                  `"Retry-After"*2 RetryAfter*6`,
 	"httpclient.RecoveryClient.QueryOutcome":              `"Retry-After"*2 NotBefore OwnerDue csvTokenWait`,
 	"httpclient.GatewayClient.Execute":                    `"Retry-After"*3 RetryAfter*15 csvTokenWait`,

@@ -35,7 +35,7 @@ func (r *CSVRevision) readTargets(raw json.RawMessage, state string, version int
 	var t meaningTargets
 	var columns []json.RawMessage
 	if !ok || !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &t) != nil || t.Contract != "ouf.csv.meaning-targets.v1" || !CanonicalUUID(t.RequestID) || !CanonicalUUID(t.PublicationSetID) ||
-		!ValidBatchHash(t.OriginBasisHash) || t.OriginRevision < 1 || len(t.Columns) < 1 || len(t.Columns) > 100 || json.Unmarshal(f["columns"], &columns) != nil {
+		!ValidBatchHash(t.OriginBasisHash) || t.OriginRevision < 1 || t.OriginRevision > 2147483647 || len(t.Columns) < 1 || len(t.Columns) > 100 || json.Unmarshal(f["columns"], &columns) != nil {
 		return ErrProfile
 	}
 	if state != "CHANGES_REQUESTED" || r.MeaningOffers == nil || r.Reading == nil || r.Delivery != CSVReceived || t.OriginRevision != r.Revision || t.OriginBasisHash != strings.TrimPrefix(r.BasisHash, "sha256:") || t.RequestID == r.CommandKey {
@@ -44,7 +44,7 @@ func (r *CSVRevision) readTargets(raw json.RawMessage, state string, version int
 	seen := map[int]bool{}
 	for n, col := range t.Columns {
 		if _, ok := closedFields(columns[n], "ordinal", "semanticId", "semanticVersion", "revisionId"); !ok || col.Ordinal < 0 || col.Ordinal >= len(r.MeaningOffers.Columns) || seen[col.Ordinal] || !columnIRI(col.SemanticID) || !CanonicalUUID(col.RevisionID) ||
-			strings.TrimSpace(col.SemanticVersion) == "" || utf8.RuneCountInString(col.SemanticVersion) > 128 || strings.ContainsFunc(col.SemanticVersion, unicode.IsControl) {
+			col.Ordinal >= CSVMaxColumns || col.SemanticVersion == "" || utf8.RuneCountInString(col.SemanticVersion) > 128 || strings.ContainsFunc(col.SemanticVersion, unicode.IsSpace) || strings.ContainsFunc(col.SemanticVersion, unicode.IsControl) {
 			return ErrProfile
 		}
 		seen[col.Ordinal] = true

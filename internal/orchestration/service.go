@@ -720,6 +720,10 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 		response = csvOpeningReceipt(in, CSVVersionResponse(response))
 	} else if in.CodelistExchange {
 		response = presentationRefusal(in, exchangeResponse(response))
+	} else if in.CapabilityID == "ouf.semantic.search.batch" && response.Problem != nil && response.Problem.Code == ColumnAnswerInvalid && callErr == nil {
+		// The Gateway rejected a complete answer. Preserve its code for
+		// column splitting even when the codelist exchange is enabled.
+		response.Body = nil
 	} else if (manifest.CodelistEnabled() && (in.Owner == "semantic" || in.Owner == "onboarding") || in.CSVReceiptRead || in.RowOperation != 0 || in.CapabilityID == "ouf.managed-source.onboarding.read") && ExchangeTransient(response.Status, nil) {
 		// Keep the native wire protocol for UNIT, REVISION and Semantic.
 		response = exchangeResponse(response)

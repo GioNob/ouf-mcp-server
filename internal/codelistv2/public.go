@@ -44,15 +44,43 @@ func ParsePublic(raw []byte) (PublicSummary, bool) {
 // The presentation sentence is never used for control or persisted.
 func PublicAbstention(raw []byte) (PublicSummary, bool) {
 	var body struct {
-		Code, WorkflowState, ReasonCode string
-		AllowedActions                  []string
-		Next                            map[string]any
-		CodelistSummaries               []json.RawMessage
+		Code, State, WorkflowState, ReasonCode string
+		AllowedActions                         []string
+		Next                                   map[string]any
+		CodelistSummaries                      []json.RawMessage
 	}
-	if !strictjson.Valid(raw) || json.Unmarshal(raw, &body) != nil || body.Code != "CODELIST_ABSTAIN" || body.WorkflowState != "ERROR" || body.ReasonCode != "OWNER_ERROR" || !slices.Equal(body.AllowedActions, []string{"NONE"}) || len(body.CodelistSummaries) != 1 {
+	if !strictjson.Valid(raw) || json.Unmarshal(raw, &body) != nil || body.Code != "CODELIST_ABSTAIN" || len(body.CodelistSummaries) != 1 {
 		return PublicSummary{}, false
 	}
 	step := body.Next
+	// The exchange's RETURNED continuation has no workflow action fields.
+	// The receipt consumer also validates the resume selector and version.
+	if body.WorkflowState != "ERROR" || body.ReasonCode != "OWNER_ERROR" || !slices.Equal(body.AllowedActions, []string{"NONE"}) {
+		var fields map[string]json.RawMessage
+		message, _ := step["userMessage"].(string)
+		alternatives, ok := step["alternatives"].([]any)
+		if body.State != "RETURNED" || !ok || len(alternatives) != 0 || len(step) != 6 || message == "" ||
+			json.Unmarshal(raw, &fields) != nil || string(fields["terminal"]) != "false" {
+			return PublicSummary{}, false
+		}
+		for _, k := range []string{"basisHash", "receiptRef"} {
+			if v, present := fields[k]; present {
+				var value string
+				if json.Unmarshal(v, &value) != nil || value == "" {
+					return PublicSummary{}, false
+				}
+				delete(fields, k)
+			}
+		}
+		if len(fields) != 13 {
+			return PublicSummary{}, false
+		}
+		for _, k := range []string{"onboardingVersionId", "practiceRef", "sourceId", "profileHash", "version", "revision", "challengeStatus", "resume", "code", "state", "next", "codelistSummaries"} {
+			if fields[k] == nil || string(fields[k]) == "null" {
+				return PublicSummary{}, false
+			}
+		}
+	}
 	if step != nil && (step["action"] != "BLOCKED" || step["actor"] != "AGENT" || step["reasonCode"] != body.Code || step["contract"] != "ouf.next-step.v1") {
 		return PublicSummary{}, false
 	}

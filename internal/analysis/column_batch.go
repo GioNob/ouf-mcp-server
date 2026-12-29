@@ -234,7 +234,7 @@ func (q columnRequest) decode(raw []byte, limit int64) ([]columnResult, error) {
 		r := &out[n]
 		f, ok := closedFields(row, "intentId", "state", "hasMore", "complete", "hits")
 		var hits []json.RawMessage
-		if !ok || json.Unmarshal(row, r) != nil || r.ID != q.Intents[n].ID || json.Unmarshal(f["hits"], &hits) != nil || len(hits) > q.Limit {
+		if !ok || json.Unmarshal(row, r) != nil || r.ID != q.Intents[n].ID || json.Unmarshal(f["hits"], &hits) != nil || len(hits) > q.Limit || r.More && len(hits) < q.Limit {
 			return nil, ErrProfile
 		}
 		switch r.State {
@@ -254,6 +254,11 @@ func (q columnRequest) decode(raw []byte, limit int64) ([]columnResult, error) {
 			return nil, ErrProfile
 		}
 		for k, h := range r.Hits {
+			// A reduced summary proves only its own reader, never all
+			// readers of the negotiated contract.
+			if q.Rows == 0 && h.Reader != textReader && q.Intents[n].Summary.Readers["reader"] != h.Reader {
+				return nil, ErrProfile
+			}
 			if !h.closed(hits[k], q.IncludeTermDetails) || !h.valid(q.Depth, q.readers) || k > 0 && h.before(r.Hits[k-1]) {
 				return nil, ErrProfile
 			}

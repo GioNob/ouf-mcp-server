@@ -189,6 +189,20 @@ func invalidDocument(r GatewayResponse, code string) bool {
 	if code == CSVVersionInvalid {
 		return len(fields) == 2 && string(fields["status"]) == "\"REJECTED\""
 	}
+	// The exchange can add one of three fixed diagnostics. Do not let
+	// arbitrary upstream prose turn a temporary failure into a refusal.
+	if reason, ok := fields["reason"]; ok {
+		var message string
+		if json.Unmarshal(reason, &message) != nil {
+			return false
+		}
+		switch message {
+		case "Profilo o decisioni sulle colonne incoerenti.", "Sorgente o prove dei lettori incoerenti.", "Riepilogo della pratica non conforme.":
+			delete(fields, "reason")
+		default:
+			return false
+		}
+	}
 	var ordinal *int
 	return len(fields) == 1 || len(fields) == 2 && json.Unmarshal(fields["summaryOrdinal"], &ordinal) == nil && ordinal != nil && *ordinal >= 0
 }
