@@ -521,7 +521,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.Coordinator.pinAPIProposals":      `readOwnedProfilePage`,
 	"analysis.Coordinator.finishReaderStart":    `BatchStart*2 SaveBatchMandateStart VerifyTableMandate issueBatchMandate openCSV openingFailure*3 prepareBatchProfile`,
 	"analysis.Coordinator.decisionOn":           `attemptFailure mandateDecision`,
-	"analysis.Coordinator.StartBatch":           `BatchMandate*2 BatchStart*37 LookupBatchStartCommand Prepare ReadBatchStart SaveBatchMandateStart*2 finishReaderStart*2 issueBatchMandate*2 openCSV openingFailure*6 prepareBatchProfile readOwnedProfilePage`,
+	"analysis.Coordinator.StartBatch":           `BatchMandate*2 BatchStart*38 LookupBatchStartCommand Prepare ReadBatchStart SaveBatchMandateStart*2 finishReaderStart*2 issueBatchMandate*2 openCSV openingFailure*6 prepareBatchProfile readOwnedProfilePage`,
 	"analysis.Coordinator.prepareBatchProfile":  `Observed*2 readOwnedProfilePage`,
 	"analysis.Coordinator.readOwnedProfilePage": `Action BatchMandateError Call Observation*2 attemptFailure ownerDecision*2`,
 
@@ -922,7 +922,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.readDiscoveryAdoptionReceipt": `Call Due Observation SavedObservation attachObservation*2 governedCallErrorResult`,
 
 	// Governed command binding and response clocks | TestCSVStartWithoutEnvironmentAndLostCreate/matrix/review
-	"kernel.handlerWithManifest":     `ClaimWaitRead`,
+	"kernel.serverWithManifest":      `ClaimWaitRead`,
 	"kernel.registerUploadTool":      `Call Observation RetryAfter attachObservation governedCallErrorResult`,
 	"kernel.registerGovernedTool":    `Action BindFileReview Decision DecisionFromError TableReadWait analysisReadError*2 batchReadFailure*4 batchStartForRead*2 publishedHint recordAnalysisRead`,
 	"kernel.invokeBound":             `BindFileReview Call*2 Observation*5 RetryAfter*8 analysisReadError attachObservation governedCallErrorResult*3`,
