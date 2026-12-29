@@ -22,7 +22,7 @@ type csvDispatch struct {
 	capture *[]string
 }
 
-func (g csvDispatch) Dispatch(_ context.Context, req BatchMandateDispatch, _ int64) (orchestration.GatewayResponse, string, error) {
+func (g csvDispatch) Dispatch(ctx context.Context, req BatchMandateDispatch, _ int64) (orchestration.GatewayResponse, string, error) {
 	t := g.t
 	if r, ok := g.reply["response"].(orchestration.GatewayResponse); ok {
 		return r, "", nil
@@ -31,6 +31,9 @@ func (g csvDispatch) Dispatch(_ context.Context, req BatchMandateDispatch, _ int
 		return orchestration.GatewayResponse{Status: 503, Problem: &orchestration.Problem{Status: 503, Code: code}, RetryAfter: "20"}, "", nil
 	}
 	if req.Operation == TableAssess {
+		if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < 55*time.Second {
+			t.Fatal("assessment cut short by worker", deadline)
+		}
 		*g.capture = append(*g.capture, string(req.Arguments)+string(req.TableContext))
 		if g.reply == nil {
 			return orchestration.GatewayResponse{}, "", context.DeadlineExceeded
@@ -228,6 +231,7 @@ func TestCSVWorkerClassAndAssessment(t *testing.T) {
 	if run(col, reply).BlockCode == "" {
 		t.Error("oversized rowClass persisted")
 	}
+	job.Lease = now.Add(TableAssessmentLease)
 	col = TableWorkItem{Ordinal: 0, Name: items[0].Name, State: TableWorkState{Stage: TableAssess, Options: []TableWorkOption{{TermRef: pub.SemanticID, Publication: pub}}}}
 	profile := job.Start.Profile
 	job.Start.Profile.UnitRef = "other"
@@ -307,7 +311,7 @@ func TestCSVWorkerClassAndAssessment(t *testing.T) {
 		t.Fatal("uncertain assessment", lost.BlockCode)
 	}
 	now = lost.Due
-	job.Lease = now.Add(BatchLease)
+	job.Lease = now.Add(TableAssessmentLease)
 	job.Revision++
 	crashed.State = lost.State
 	recovered := run(crashed, assessment)

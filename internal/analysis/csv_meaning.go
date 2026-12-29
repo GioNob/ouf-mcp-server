@@ -518,7 +518,7 @@ func (d TableDisposition) ChooseMeaning(state TableWorkState, j *CSVTerms, chang
 	return v, v.hasMeaning()
 }
 
-const csvMeaningBudget = 4 * time.Second
+const csvMeaningBudget = PracticeTimeout + AssessmentTimeout
 
 // meaningSearch stops at the first outage or at the end of the budget. The next
 // read asks again. A refusal of one query does not stop the others.
@@ -541,6 +541,8 @@ type csvMeaningStore interface {
 // The same read-only consultation resumes on the next draft read. Keep its
 // backoff and budget with the draft, outside the public projection.
 type CSVMeaningRetry struct {
+	// Independent of the delay ladder, which restarts on partial progress.
+	WaitSince              time.Time `json:",omitzero"`
 	Started, Due, Deadline time.Time
 	Attempts               int
 	Stop                   string

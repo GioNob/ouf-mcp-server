@@ -41,7 +41,7 @@ func (s BatchStart) RowWait(err error) (due, end time.Time, ok bool) {
 // rowPause waits for an owner that cannot answer now. The mandate ends it.
 func (s BatchStart) rowPause(due time.Time) error {
 	b := &orchestration.SourceAPIReadBudget{Attempts: 1, Deadline: time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)}
-	b.Schedule(time.Now(), 10*time.Second, &orchestration.Problem{}, nil)
+	b.Schedule(time.Now(), PracticeTimeout, &orchestration.Problem{}, nil)
 	b.NotBefore = maxTime(b.NotBefore, due)
 	return b
 }
@@ -107,7 +107,7 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 	r, err := c.Service.Call(ctx, orchestration.Invocation{
 		CodelistV2: apiV2(start.Row.CodelistProposals), CodelistExchange: exchange, RowOperation: op, RowProjectRef: projectRef, SourceAPIIntent: intent, BudgetProfile: budget, Identity: i, CapabilityID: cap.CapabilityID, Owner: cap.Owner, OperationClass: class,
 		GatewayBindingRef: cap.GatewayBindingRef, ManifestChecksum: checksum, Arguments: body, IdempotencyKey: key, CorrelationID: uuid.NewString(),
-		Window: orchestration.AdmissionWindow, Timeout: 10 * time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold,
+		Window: orchestration.AdmissionWindow, Timeout: PracticeTimeout, RetryThreshold: orchestration.AdmissionRetryThreshold,
 		Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: limit},
 		CheckDecision: func(d orchestration.AuthorizationDecision) error {
 			if err := steadyDecision(start.Epoch)(d); err != nil {
@@ -164,7 +164,7 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 			// Only typed, definitive owner refusals can get here. Ambiguous
 			// dispatches remain fenced by the original admission for reconciliation.
 			b := orchestration.SourceAPIReadBudget{Attempts: intent.Generation, Deadline: intent.Deadline}
-			b.Schedule(time.Now(), 10*time.Second, p, r.Body)
+			b.Schedule(time.Now(), PracticeTimeout, p, r.Body)
 			if !b.Exhausted {
 				if err := c.Service.Admission.(orchestration.SourceAPIIntents).AdvanceSourceAPI(ctx, i, key, intent.AdmissionKey, b.NotBefore); err != nil {
 					return zero, err

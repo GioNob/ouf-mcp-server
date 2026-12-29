@@ -244,7 +244,7 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 	}
 	progress := reopened || r.transition(next.State)
 	if r.MeaningTargets != nil && r.State == "CHANGES_REQUESTED" && next.State == r.State && next.OwnerVersion == r.OwnerVersion {
-		progress = next.TargetStop != "" && (r.TargetStop == "" || next.TargetDispatches > r.TargetDispatches || next.TargetReplacement != r.TargetReplacement || next.TargetHeld || next.Attempts > r.Attempts) || len(next.TargetFits) == len(r.TargetFits)+1 || next.Due.After(r.Due)
+		progress = next.TargetHeld || next.TargetStop != "" && (r.TargetStop == "" || next.TargetDispatches > r.TargetDispatches || next.TargetReplacement != r.TargetReplacement || next.Attempts > r.Attempts) || len(next.TargetFits) == len(r.TargetFits)+1 || next.Due.After(r.Due)
 	}
 	if r.State == "PASS" && next.State == "PASS" && next.OwnerVersion == r.OwnerVersion && next.Receipt == r.Receipt {
 		progress = next.Comparing() && next.Due.After(r.Due) && next.Releases == r.Releases ||
@@ -369,7 +369,7 @@ func CSVEditable(state string) bool {
 }
 
 func (r CSVRevision) Admit(key, intent string) error {
-	if t := r.MeaningTargets; t != nil && (key != t.RequestID || intent != Digest(t) || r.TargetStop != "" || len(r.TargetFits) != len(t.Columns)) {
+	if t := r.MeaningTargets; t != nil && (r.TargetHeld || key != t.RequestID || intent != Digest(t) || r.TargetStop != "" || len(r.TargetFits) != len(t.Columns)) {
 		return ErrConflict
 	}
 	if key == r.CommandKey {

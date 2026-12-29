@@ -182,3 +182,15 @@ func TestAcquisitionDenialProjectionIsBoundedAndTyped(t *testing.T) {
 		t.Fatal("untyped error gained authorization semantics")
 	}
 }
+
+func TestIngestionOwnerDenialProjection(t *testing.T) {
+	const code = "ING_ACQUISITION_NOT_AUTHORIZED"
+	for input, want := range map[string]string{code: code, "PRIVATE": "OWNER_AUTHORIZATION_DENIED"} {
+		r := ownerDenialResult(&orchestration.Problem{Status: 403, Code: input}, "ouf.ingestion.acquisition.read")
+		raw := r.Content[0].(*mcp.TextContent).Text
+		var d acquisitionDenial
+		if json.Unmarshal([]byte(raw), &d) != nil || d.ReasonCode != want || d.AuthorizationPhase != "OWNER" || strings.Contains(raw, "PRIVATE") {
+			t.Fatal(raw)
+		}
+	}
+}

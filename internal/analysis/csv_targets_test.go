@@ -3,6 +3,7 @@ package analysis
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -359,7 +360,11 @@ func TestColumnTermDetailsOptIn(t *testing.T) {
 
 func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.invalid")
-	for name, reason := range map[string]string{"incompatible": "INCOMPATIBLE", "catalog": "CATALOG_CHANGED", "verification": "VERIFICATION_FAILED", "lost": "INCOMPATIBLE", "revoked": "INCOMPATIBLE"} {
+	for name, reason := range map[string]string{
+		"renewed": "INCOMPATIBLE", "swapped": "INCOMPATIBLE", "denied": "INCOMPATIBLE",
+		"paused": "INCOMPATIBLE", "chat": "INCOMPATIBLE",
+		"incompatible": "INCOMPATIBLE", "catalog": "CATALOG_CHANGED", "verification": "VERIFICATION_FAILED", "lost": "INCOMPATIBLE", "revoked": "INCOMPATIBLE",
+	} {
 		t.Run(name, func(t *testing.T) {
 			o := newCardOwner(t, false)
 			o.recheck(previewObject(o.origin.Basis), nil)
@@ -373,6 +378,29 @@ func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 			o.page["meaningTargets"] = csvObject{"contract": "ouf.csv.meaning-targets.v1", "requestId": key, "originRevision": 2, "originBasisHash": hash, "publicationSetId": term.PublicationSetID, "columns": []csvObject{{"ordinal": 2, "semanticId": term.SemanticID, "semanticVersion": term.SemanticVersion, "revisionId": term.RevisionID}}}
 			if _, err := o.step(nil); err != nil {
 				t.Fatal(err)
+			}
+			if name == "paused" || name == "chat" {
+				now := time.Now()
+				obs := orchestration.ObserveOwner(orchestration.GatewayResponse{Status: 503, RetryAfter: "3600"}, nil, now)
+				wait := WithBatchMandateGateway(o.ctx, failedMandate{failure: &BatchMandateError{ownerDecision(orchestration.Mandate, obs, nil, now)}})
+				if name == "paused" {
+					sum, _ := o.c.Manifest.Checksum()
+					if _, err := o.c.followTargets(wait, o.i, sum, o.store.draft, o.store.items, *o.store.rev); err != nil {
+						t.Fatal(err)
+					}
+				} else if _, err := o.c.CSVStep(wait, o.i, o.store.draft.Start, nil); err != nil {
+					t.Fatal(err)
+				}
+				o.store.restart(t)
+				if o.store.rev.Due.Before(now.Add(time.Hour)) {
+					t.Fatal("lost mandate Retry-After")
+				}
+				ctx := WithBatchMandateGateway(o.ctx, tableReviewMandateCheck{onRead: func() { t.Fatal("early mandate check") }})
+				got, err := o.c.CSVStep(ctx, o.i, o.store.draft.Start, nil)
+				if err != nil || got.ReviewURL != "" || Digest(got) != Digest(CSVRevision{State: CSVTargetWait, Due: o.store.rev.Due}) {
+					t.Fatal("unsafe pause", err)
+				}
+				return
 			}
 			if reason == "CATALOG_CHANGED" {
 				o.publish()
@@ -400,6 +428,9 @@ func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 					}
 					reads = 0
 					sent++
+					if sent == 1 && name == "denied" {
+						return semanticProblem(403, "ROW_DENIED"), nil
+					}
 					if sent == 1 && name != "lost" {
 						return orchestration.GatewayResponse{Status: 503, RetryAfter: "120"}, nil
 					}
@@ -427,8 +458,25 @@ func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if sent == 1 && name != "lost" && time.Until(o.store.rev.Due) < 119*time.Second {
+				if sent == 1 && name == "denied" {
+					r := o.store.rev
+					if !r.TargetHeld || r.TargetStop != reason || !slices.Equal(r.Reasons, []string{"ROW_DENIED"}) || r.followCard() {
+						t.Fatal("delivery denial lost", r.Reasons)
+					}
+					next, ok := r.ReopenRights()
+					if !ok || !next.followCard() || next.TargetDispatches != 1 || next.Serial != r.Serial+1 {
+						t.Fatal("denial not reopened")
+					}
+					o.store.rev = &next
+				} else if sent == 1 && name != "lost" && time.Until(o.store.rev.Due) < 119*time.Second {
 					t.Fatal("lost Retry-After", time.Until(o.store.rev.Due))
+				}
+				if o.store.rev.TargetReplacement != "" && o.store.rev.MeaningTargets != nil && !o.store.rev.TargetHeld && (name == "renewed" || name == "swapped") {
+					id := uuid.NewString()
+					o.page["challengeId"], o.page["reviewUrl"] = id, "https://ths.invalid/trusted-human/onboarding/?challenge="+id
+					if name == "renewed" {
+						o.page["version"], o.page["lockVersion"] = version+2, version+2
+					}
 				}
 				if o.store.rev.TargetStop != "" && o.store.rev.MeaningTargets != nil {
 					late := *o.store.rev
@@ -456,6 +504,19 @@ func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 				return
 			}
 			want := 2
+			if name == "swapped" {
+				if !got.TargetHeld || sent != 2 {
+					t.Fatal("unproven replacement accepted")
+				}
+				return
+			}
+			if name == "renewed" {
+				version++
+				page, e := o.step(nil)
+				if e != nil || got.TargetReplacement != replacement || page.ReviewURL != o.page["reviewUrl"] {
+					t.Fatal("renewal lost", got.State, got.TargetHeld)
+				}
+			}
 			if name == "lost" {
 				want = 1
 			}

@@ -230,7 +230,11 @@ func runMaintenance(ctx context.Context, logger *slog.Logger, databaseURL string
 		}
 	}
 	if !once {
-		waitForSchema(ctx, store.Ready)
+		if err := probe.CheckDataDir(); err != nil {
+			logger.Error(err.Error())
+			os.Exit(2)
+		}
+		waitForSchema(ctx, store.Ready, probe.Journal{Path: probe.DataDir + "/maintenance-postgres.json"})
 		if ctx.Err() != nil {
 			return
 		}
@@ -327,6 +331,13 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 		logger.Error("invalid authorization bundle refresh configuration", "error", err)
 		os.Exit(2)
 	}
+	if err := probe.CheckDataDir(); err != nil {
+		logger.Error(err.Error())
+		os.Exit(2)
+	}
+	var database dependency
+	database.journal.Path = probe.DataDir + "/postgres.json"
+	authCache.Journal = probe.Journal{Path: probe.DataDir + "/iam.json", Shared: store, Available: database.ready.Load}
 	go authCache.Keep(ctx, refreshInterval, func(err error, loaded bool) {
 		// Readiness and one gauge per dependency report the ongoing outage.
 		// Never log the body of an IAM failure.
@@ -390,7 +401,6 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 		logger.Error("kernel initialization failed", "error", err)
 		os.Exit(1)
 	}
-	var database dependency
 	migrated := false
 	startWorkers := make(chan struct{})
 	go database.watch(ctx, func(attempt context.Context) error {
@@ -455,7 +465,9 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	srv := &http.Server{Addr: addr, Handler: barrier(mux, once(func() bool { return database.ready.Load() && authCache.Loaded() })), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 30 * time.Second}
+	// Allow a pass to check the pin, read the practice, assess and propose.
+	const responseBudget = 3*analysis.PracticeTimeout + analysis.AssessmentTimeout + 15*time.Second
+	srv := &http.Server{Addr: addr, Handler: barrier(mux, once(func() bool { return database.ready.Load() && authCache.Loaded() })), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: responseBudget, IdleTimeout: 30 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

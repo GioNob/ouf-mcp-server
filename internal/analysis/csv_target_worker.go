@@ -16,6 +16,9 @@ import (
 type targetWorkerKey struct{}
 type targetObservationKey struct{}
 
+// CSVTargetWait is a read-only projection, never a saved owner state.
+const CSVTargetWait = "CSV_TARGET_WAIT"
+
 func (r CSVRevision) followCard() bool {
 	if r.MeaningOffers == nil || r.Closed() {
 		return false
@@ -77,7 +80,10 @@ func (c Coordinator) followTargets(ctx context.Context, i orchestration.Identity
 			return save(next)
 		}
 		next.TargetWaitSince, next.TargetIncident, next.Due = time.Time{}, false, time.Time{}
-		if next.TargetStop != "" {
+		var denied *orchestration.AuthorizationDeniedError
+		if errors.As(err, &denied) && denied.Owner && orchestration.OwnerDenial(denied.ReasonCode) {
+			next.TargetHeld, next.Reasons = true, []string{denied.ReasonCode}
+		} else if next.TargetStop != "" {
 			next.TargetHeld = true
 		} else {
 			next.TargetStop = "VERIFICATION_FAILED"
@@ -333,7 +339,10 @@ func (c Coordinator) deliverTargetStop(ctx context.Context, i orchestration.Iden
 	if state.State == "IN_REVIEW" && r.TargetDispatches > 0 && state.Version > r.OwnerVersion && state.Revision == t.OriginRevision && state.MeaningTargets == nil {
 		// A successful POST alone never supplies a public link. Adopt the
 		// replacement only through the usual scoped receipt and basis checks.
-		if r.TargetReplacement != "" && (state.ChallengeID != "" && state.ChallengeID != r.TargetReplacement || state.ReviewURL != "" && !orchestration.CSVChallengeLink(state.ReviewURL, r.TargetReplacement)) {
+		// The stop creates version N+1. A different live card requires
+		// a subsequent owner version, with the original receipt and basis.
+		if !CanonicalUUID(state.ChallengeID) || !orchestration.CSVChallengeLink(state.ReviewURL, state.ChallengeID) ||
+			r.TargetReplacement != "" && state.ChallengeID != r.TargetReplacement && state.Version-r.OwnerVersion < 2 {
 			return fail(ErrConflict)
 		}
 		next := r
@@ -341,6 +350,9 @@ func (c Coordinator) deliverTargetStop(ctx context.Context, i orchestration.Iden
 		next.TargetFits = nil
 		if err = next.review(pin, page.Body); err != nil {
 			return fail(err)
+		}
+		if next.Revision != r.Revision || next.BasisHash != r.BasisHash || r.Receipt == "" || next.Receipt != r.Receipt || next.ReviewURL == "" {
+			return fail(ErrConflict)
 		}
 		if err = c.csvAuthority(ctx, i, s); err != nil {
 			return fail(err)
@@ -362,16 +374,19 @@ func (c Coordinator) deliverTargetStop(ctx context.Context, i orchestration.Iden
 		"commandKey": t.RequestID, "originRevision": t.OriginRevision, "originBasisHash": t.OriginBasisHash, "targetStop": r.TargetStop}
 	next := r
 	next.TargetDispatches++
-	next.Due = time.Now().UTC().Add(11 * time.Second)
+	next.Due = time.Now().UTC().Add(csvDispatchLease)
 	if _, err = save(next); err != nil {
 		return time.Time{}, err
 	}
 	next.Serial++
-	result, err := c.csvRequest(ctx, i, sum, s.Epoch, csvReview, orchestration.RowPropose, args, next.TargetDispatches, false, pin)
+	result, err := c.csvRequest(ctx, i, sum, s.Epoch, csvReview, orchestration.RowPropose, args, next.TargetDispatches, false, false, pin)
 	if err != nil || result.Problem != nil || result.Replay || result.Observation.Status != 200 {
 		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Propose, Result: result, Err: passing(result, err)})
 		if decision.Action() == orchestration.Wait {
 			return fail(&BatchMandateError{decision})
+		}
+		if errors.Is(decision.Diagnosis(), orchestration.ErrUnauthorized) {
+			return fail(decision.Diagnosis())
 		}
 		if decision.Action() == orchestration.ReadReceipt {
 			return next.Due, nil

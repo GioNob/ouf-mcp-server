@@ -37,7 +37,7 @@ func NewBatchMandateClient(endpoint, caFile, certFile, keyFile string) (*BatchMa
 		(u.Path != "" && u.Path != "/" && u.Path != batchMandatePath) {
 		return nil, errors.New("invalid batch mandate Gateway endpoint")
 	}
-	reload := rotatingClient(caFile, certFile, keyFile, 4*time.Second)
+	reload := rotatingClient(caFile, certFile, keyFile, analysis.AssessmentTimeout)
 	_, err = reload()
 	if err != nil {
 		return nil, err
@@ -153,6 +153,12 @@ func profileFailure(err error) orchestration.GatewayResponse {
 }
 
 func (c *BatchMandateClient) post(ctx context.Context, action string, input any, limit int64) (orchestration.GatewayResponse, string, error) {
+	timeout := 4 * time.Second
+	if d, ok := input.(analysis.BatchMandateDispatch); ok && d.Operation == analysis.TableAssess && len(d.TableContext) > 0 {
+		timeout = analysis.AssessmentTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	raw, err := json.Marshal(input)
 	if err != nil || len(raw) > 65536 {
 		return orchestration.GatewayResponse{}, "", analysis.ErrInvalid

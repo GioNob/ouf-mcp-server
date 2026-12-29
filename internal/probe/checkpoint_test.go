@@ -1,0 +1,140 @@
+package probe
+
+import (
+	"context"
+	"errors"
+	"os"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+type memoryProbe struct {
+	state   State
+	offline bool
+}
+
+func (m *memoryProbe) ReadProbe(context.Context) (State, error) {
+	if m.offline {
+		return State{}, errors.New("offline")
+	}
+	return m.state, nil
+}
+func (m *memoryProbe) SaveProbe(_ context.Context, s State) (bool, error) {
+	if m.offline {
+		return false, errors.New("offline")
+	}
+	if m.state.Version != s.Version-1 {
+		return false, nil
+	}
+	m.state = s
+	return true, nil
+}
+
+func TestProbeRestart(t *testing.T) {
+	for _, mode := range []string{"database", "iam", "publication interrupted"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				j := Journal{Path: t.TempDir() + "/probe.json"}
+				db := new(memoryProbe)
+				if mode != "database" {
+					j.Shared = db
+				}
+				var calls int
+				check := func(context.Context) error {
+					calls++
+					if calls == 1 {
+						db.offline = mode == "publication interrupted"
+						return Failure{errors.New("PRIVATE"), "172800"}
+					}
+					return nil
+				}
+				again := func(_ int, _ error) bool { return true }
+				run := func() (*Outage, context.CancelFunc) {
+					ctx, cancel := context.WithCancel(t.Context())
+					o := new(Outage)
+					go o.Poll(ctx, j, time.Minute, check, again)
+					synctest.Wait()
+					return o, cancel
+				}
+				_, stop := run()
+				time.Sleep(20 * time.Hour)
+				stop()
+				synctest.Wait()
+				if mode == "iam" {
+					j.Path = t.TempDir() + "/other.json"
+				}
+				db.offline = false
+				o, stop := run()
+				time.Sleep(4 * time.Hour)
+				synctest.Wait()
+				if !o.Open() || calls != 1 {
+					t.Fatal("lost original outage", calls)
+				}
+				time.Sleep(24*time.Hour - time.Second)
+				synctest.Wait()
+				if calls != 1 {
+					t.Fatal("early check", calls)
+				}
+				time.Sleep(time.Second)
+				synctest.Wait()
+				if calls != 2 || o.Open() {
+					t.Fatal("recovery", calls, o.Open())
+				}
+				stop()
+				synctest.Wait()
+				_, stop = run()
+				stop()
+				synctest.Wait()
+				if calls != 3 {
+					t.Fatal("stale wait after recovery")
+				}
+			})
+		})
+	}
+}
+
+func TestBrokenProbeFileBlocksChecks(t *testing.T) {
+	j := Journal{Path: t.TempDir() + "/probe.json"}
+	if err := os.WriteFile(j.Path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		go new(Outage).Poll(ctx, j, time.Minute, func(context.Context) error { t.Error("probe escaped"); return nil }, func(int, error) bool { return false })
+		time.Sleep(time.Hour)
+		cancel()
+		synctest.Wait()
+	})
+}
+
+func TestProbeFenceAndLateCompletion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		store := new(memoryProbe)
+		j := Journal{Shared: store}
+		first, ok, err := j.claim(ctx, State{})
+		if err != nil || !ok {
+			t.Fatal(first, err)
+		}
+		if _, ok, err = j.claim(ctx, State{}); err != nil || ok {
+			t.Fatal("concurrent owner")
+		}
+		time.Sleep(16 * time.Second)
+		second, ok, err := j.claim(ctx, State{})
+		if !ok || err != nil || second.Version <= first.Version {
+			t.Fatal("orphaned reservation")
+		}
+		now := time.Now()
+		pause := State{Version: second.Version + 1, Failures: 1, Since: now, Due: now.Add(48 * time.Hour)}
+		if ok, err = store.SaveProbe(ctx, pause); !ok || err != nil {
+			t.Fatal("not saved")
+		}
+		if ok, err = store.SaveProbe(ctx, State{Version: first.Version + 1}); ok || err != nil {
+			t.Fatal("late success")
+		}
+		if got, ok, err := j.claim(ctx, State{}); ok || err != nil || got != pause {
+			t.Fatal("wait bypassed", got)
+		}
+	})
+}

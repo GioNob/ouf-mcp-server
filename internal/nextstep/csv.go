@@ -243,7 +243,7 @@ func (e Engine) CSVOpeningDuplicate(args Object) Object {
 // Only the checkpoint bound to this batch supplies the final selectors.
 func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (station string, next Object) {
 	// A continuation predating a denial cannot authorize another poll.
-	if r.State == "HELD" && len(r.Reasons) > 0 && orchestration.OwnerDenial(r.Reasons[0]) {
+	if (r.State == "HELD" || r.TargetHeld) && len(r.Reasons) > 0 && orchestration.OwnerDenial(r.Reasons[0]) {
 		return "BLOCKED", BatchBlock(r.Reasons[0])
 	}
 	if r.TargetStop != "" && (r.TargetHeld || r.State == "IN_REVIEW" && !r.Due.After(e.clock()) && !r.ChallengeRenewable) {

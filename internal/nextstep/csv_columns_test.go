@@ -464,3 +464,21 @@ func TestCSV265GroupChat(t *testing.T) {
 		t.Fatal(step)
 	}
 }
+
+func TestOwnerPermissionMessages(t *testing.T) {
+	e := csvTestEngine(t)
+	for _, code := range []string{"ING_ACQUISITION_NOT_AUTHORIZED", "OWNER_AUTHORIZATION_DENIED"} {
+		got := e.failure(manifest.Capability{}, manifest.Policy{}, nil, Object{"authorizationPhase": "OWNER", "reasonCode": code})
+		if got["userMessage"] != ownerPermissionMessage {
+			t.Error(code, got)
+		}
+	}
+	p := &analysis.CSVPipeline{Stage: 4, Retry: analysis.CSVMeaningRetry{Stop: "SEM_READ_RECEIPT_OR_POLICY_DENIED"}}
+	if got := e.CSVMeaningDecision(analysis.TableDraft{RowClass: analysis.TableRowClass{Pipeline: p}}); got["userMessage"] != ownerPermissionMessage {
+		t.Error(got)
+	}
+	_, got := e.CSVNext("", analysis.CSVPin{}, analysis.CSVRevision{State: "CHANGES_REQUESTED", TargetHeld: true, TargetStop: "INCOMPATIBLE", Reasons: []string{"ROW_DENIED"}}, time.Now())
+	if got["userMessage"] != ownerPermissionMessage {
+		t.Error(got)
+	}
+}

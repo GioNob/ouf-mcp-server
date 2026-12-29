@@ -26,20 +26,8 @@ func Failed(err error, h http.Header) error {
 }
 
 // Outage exposes the existing probe's single alert even when the dependency
-// needed to persist checkpoints is down. It never schedules a request.
+// needed to persist checkpoints is down.
 type Outage struct{ threshold atomic.Pointer[time.Time] }
-
-func (o *Outage) Observe(failures int) {
-	if failures == 0 {
-		o.threshold.Store(nil)
-	} else if failures == 1 {
-		at := time.Now().Add(24 * time.Hour)
-		o.threshold.Store(&at)
-	} else if failures == 128 && !o.Open() {
-		at := time.Now()
-		o.threshold.Store(&at)
-	}
-}
 
 func (o *Outage) Open() bool {
 	at := o.threshold.Load()

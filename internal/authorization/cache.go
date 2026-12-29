@@ -25,6 +25,7 @@ type Cache struct {
 	active       atomic.Pointer[cachedSnapshot]
 	maxStaleness time.Duration
 	outage       probe.Outage
+	Journal      probe.Journal
 }
 
 func (c *Cache) OutageOpen() bool { return c.outage.Open() }
@@ -102,29 +103,12 @@ func (c *Cache) Loaded() bool { return c != nil && c.active.Load() != nil }
 // Keep refreshes the bundle until the context ends. A source that is not there
 // yet is a wait, at startup too: nobody has to start the server again.
 func (c *Cache) Keep(ctx context.Context, interval time.Duration, failed func(err error, loaded bool)) {
-	failures := 0
-	for wait := time.Duration(0); ; {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
-		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
-		err := c.Refresh(attempt)
-		cancel()
-		loaded := c.Loaded()
+	c.outage.Poll(ctx, c.Journal, interval, c.Refresh, func(_ int, err error) bool {
 		if err != nil && ctx.Err() == nil {
-			failed(err, loaded)
+			failed(err, c.Loaded())
 		}
-		if err == nil {
-			failures = 0
-			wait = interval
-		} else {
-			failures++
-			wait = probe.Delay(failures, err)
-		}
-		c.outage.Observe(failures)
-	}
+		return true
+	})
 }
 
 func (c *Cache) Ready() bool {

@@ -170,6 +170,9 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 	if err != nil {
 		return s.tableMCPError(ctx, id, err)
 	}
+	if rev.State == analysis.CSVTargetWait {
+		return localBatchResult(nextstep.Object{"analysisId": id, "station": "VERIFY"}, s.engine(ctx).CSVSentWait(id, rev.Due, rev.Deadline(start)))
+	}
 	return s.csvPage(ctx, start, rev, input)
 }
 

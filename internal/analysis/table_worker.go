@@ -90,7 +90,11 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			end = minTime(end, col.State.OwnerEnd)
 		}
 	}
-	callCtx, stop := context.WithTimeout(ctx, min(batchCallTime, end.Sub(now), job.Lease.Sub(now)))
+	budget := batchCallTime
+	if job.Start.CSV != nil && job.Columns[0].State.Stage == TableAssess {
+		budget = TableAssessmentLease - 3*time.Second
+	}
+	callCtx, stop := context.WithTimeout(ctx, min(budget, end.Sub(now), job.Lease.Sub(now)))
 	defer stop()
 	col := job.Columns[0]
 	// A paused column can outlive several draft revisions. Semantic

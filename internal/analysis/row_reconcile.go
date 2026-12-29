@@ -295,7 +295,7 @@ func (c Coordinator) lookupRowReceipt(ctx context.Context, i orchestration.Ident
 	}
 	if err == ErrUnavailable && receipt.Status == "UNKNOWN" && intent.Recoverable {
 		b := &orchestration.SourceAPIReadBudget{Attempts: intent.Generation, Deadline: intent.Deadline}
-		b.Schedule(time.Now(), 10*time.Second, &orchestration.Problem{}, nil)
+		b.Schedule(time.Now(), PracticeTimeout, &orchestration.Problem{}, nil)
 		if !b.Exhausted {
 			if e := c.Service.Admission.(orchestration.SourceAPIIntents).AdvanceSourceAPI(ctx, i, mut.CommandKey, intent.AdmissionKey, b.NotBefore); e != nil {
 				return receipt, e

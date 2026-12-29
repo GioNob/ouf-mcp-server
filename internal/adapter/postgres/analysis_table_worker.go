@@ -141,7 +141,11 @@ func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Ti
 			}
 			col.CSVTextOnly = reading.TextOnly(item)
 		}
-		job.Fence, job.Lease = uuid.NewString(), now.Add(analysis.BatchLease)
+		lease := analysis.BatchLease
+		if job.Start.CSV != nil && job.Columns[0].State.Stage == analysis.TableAssess {
+			lease = analysis.TableAssessmentLease
+		}
+		job.Fence, job.Lease = uuid.NewString(), now.Add(lease)
 		_, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set fence=$2,lease_until=$3,arguments_hash=null,current_ordinals=null
  where analysis_id=$1`, id, job.Fence, job.Lease)
 		return err

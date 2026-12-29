@@ -10,13 +10,13 @@ import (
 )
 
 type dependency struct {
-	ready  atomic.Bool
-	outage probe.Outage
+	ready   atomic.Bool
+	outage  probe.Outage
+	journal probe.Journal
 }
 
 func (d *dependency) watch(ctx context.Context, check func(context.Context) error, threshold int) {
-	poll(ctx, check, func(failures int) bool {
-		d.outage.Observe(failures)
+	d.outage.Poll(ctx, d.journal, 30*time.Second, check, func(failures int, _ error) bool {
 		if failures == 0 {
 			d.ready.Store(true)
 		} else if failures >= threshold {
@@ -26,32 +26,9 @@ func (d *dependency) watch(ctx context.Context, check func(context.Context) erro
 	})
 }
 
-func waitForSchema(ctx context.Context, check func(context.Context) error) {
-	poll(ctx, check, func(failures int) bool { return failures != 0 })
-}
-
-func poll(ctx context.Context, check func(context.Context) error, again func(int) bool) {
-	failures := 0
-	for ctx.Err() == nil {
-		attempt, cancel := context.WithTimeout(ctx, 5*time.Second)
-		err := check(attempt)
-		cancel()
-		wait := 30 * time.Second
-		if err == nil {
-			failures = 0
-		} else {
-			failures++
-			wait = probe.Delay(failures, err)
-		}
-		if !again(failures) {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
-	}
+func waitForSchema(ctx context.Context, check func(context.Context) error, j probe.Journal) {
+	var outage probe.Outage
+	outage.Poll(ctx, j, 30*time.Second, check, func(failures int, _ error) bool { return failures != 0 })
 }
 
 // once closes the server only until it can work for the first time. Later every tool

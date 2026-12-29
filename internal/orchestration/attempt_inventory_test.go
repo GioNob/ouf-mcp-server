@@ -6,6 +6,12 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
+	// Dependency probes persist the outage clock independently of tool attempts.
+	"postgres.Store.ReadProbe": `Due not_before`,
+	"postgres.Store.SaveProbe": `Due not_before`,
+	"probe.State.valid":        `Due*2`,
+	"probe.Journal.claim":      `Due*2`,
+	"probe.Outage.Poll":        `Due*2`,
 	// D-155 / D-174. Escalation changes the due time only. See TestOutage48Hours,
 	// TestWorkerOutage48Hours and TestTargetIncident48HoursTenantHeadAndRecovery.
 	"analysis.BatchWorker.providerWait": `DecideAttempt Decision`,
@@ -610,7 +616,7 @@ var reviewedConsumers = map[string]string{
 	// worker uses ownerDecision and the existing delivery/reconciliation ledger.
 	"analysis.CSVRevision.followCard":          `CSVRevision`,
 	"analysis.Coordinator.followTargets":       `Action BuildCSV CSVRevision*2 CSVStep Due*8 OwnerObservation SaveCSV*2 TableDraft csvAuthority csvPin ownerDecision`,
-	"analysis.Coordinator.deliverTargetStop":   `Action*2 BatchMandateError CSVRevision*2 DecideAttempt Due*5 Observation TableDraft csvAuthority*2`,
+	"analysis.Coordinator.deliverTargetStop":   `Action*2 BatchMandateError CSVRevision*2 DecideAttempt Diagnosis*2 Due*5 Observation TableDraft csvAuthority*2`,
 	"analysis.Coordinator.currentTargets":      `BatchStart CSVRevision`,
 	"analysis.Coordinator.targetFit":           `AssessTableTarget TableDraft executeTableReview*2 published`,
 	"analysis.CSVRevision.installTargets":      `CSVRevision TableDraft`,
@@ -712,7 +718,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.proposalVersion": `CSVRevision TableDraft`,
 	// The optional open data card no longer schedules a model verification retry.
 	"analysis.CSVRevision.isolateSummary": "CSVRevision",
-	"analysis.Coordinator.CSVStep":        `Action*6 BatchStart BuildCSV CSVKeyPropertyError*10 CSVRevision*9 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis Due*12 Observation*4 OwnerObservation*5 Result*5 SaveCSV*9 SavedDue*3 VerifyTableMandate*2 checkCSV checkDeadline*3 csvCall csvPin*3 deliverCSV mandateDecision ownerDecision`,
+	"analysis.Coordinator.CSVStep":        `Action*7 BatchStart BuildCSV CSVKeyPropertyError*10 CSVRevision*11 CSVSnapshot*2 Code DecideAttempt*6 Decision DecisionFromError Diagnosis Due*17 Observation*4 OwnerObservation*5 Result*5 SaveCSV*10 SavedDue*3 VerifyTableMandate*2 checkCSV checkDeadline*3 csvCall csvPin*3 deliverCSV mandateDecision*2 ownerDecision`,
 	// The question of the owner about the keys is saved on a refused revision. It adds no dispatch or clock.
 	"analysis.CSVRevision.keyReturned": `CSVRevision Observed*2`,
 	"analysis.CSVRevision.KeyAnswer":   `CSVRevision`,
@@ -745,7 +751,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.modelHash":         `CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress":    `CSVRevision Due`,
-	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*29 Code DecideAttempt*5 Decision Diagnosis*7 Due*4 Observation*10 OwnerObservation*5 State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*29 Code DecideAttempt*5 Decision Diagnosis*7 Due*6 Observation*10 OwnerObservation*5 Result State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
 	"analysis.CSVRevision.boundProposals":    `CSVRevision`,
 	"analysis.CSVRevision.ValidateSummaries": `CSVRevision`,
 	// Reads a refusal already recorded and only names its column.
@@ -930,7 +936,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.workflowServer.csvPage":                      `BatchStart CSVRevision`,
 	"kernel.workflowServer.csvPageUntil":                 `BatchStart CSVNext CSVRevision Due batchReadFailure*2 tableMCPError*3`,
 	// Meaning review conflicts offer a fresh draft read, never a local retry.
-	"kernel.workflowServer.csvStation": `BatchStart CSVKeyPropertyError CSVRevision CSVStep SafeError batchReadFailure*3 tableMCPError`,
+	"kernel.workflowServer.csvStation": `BatchStart CSVKeyPropertyError CSVRevision CSVStep Due SafeError batchReadFailure*3 tableMCPError`,
 	"kernel.workflowServer.csvResume":  `Action CSVRevision DecideAttempt DecisionFromError Observation Observed VerifyTableMandate batchStartForRead csvHead`,
 
 	// Separate discovery adoption protocol | TestSemanticAdoptionReceiptsReplayLossAndOwnerError

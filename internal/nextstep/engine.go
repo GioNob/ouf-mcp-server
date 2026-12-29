@@ -1249,7 +1249,7 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 		code = "OWNER_REQUEST_FAILED"
 	}
 	status := fmt.Sprint(get(obs, nil, "Status|status"))
-	if obs["authorizationPhase"] == "OWNER" && orchestration.OwnerDenial(code) {
+	if obs["authorizationPhase"] == "OWNER" && (orchestration.OwnerDenial(code) || code == "OWNER_AUTHORIZATION_DENIED") {
 		return BatchBlock(code)
 	}
 	if next := e.semanticDenial(c.ToolName, code, args, obs); next != nil {

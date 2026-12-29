@@ -197,4 +197,10 @@ func TestDraftRetryIncidentWithoutWorker(t *testing.T) {
 	p.Stage = 4
 	p.Retry.Attempts = 0
 	check(analysis.TableRowClass{Pipeline: p}, 0)
+	p.Retry.Started = since.Add(-time.Hour)
+	p.Retry.Due = time.Now().Add(48 * time.Hour)
+	p.Retry.WaitSince = since
+	check(analysis.TableRowClass{Pipeline: p}, 1)
+	p.Retry.WaitSince = time.Time{}
+	check(analysis.TableRowClass{Pipeline: p}, 0)
 }

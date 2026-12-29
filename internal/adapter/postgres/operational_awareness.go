@@ -52,7 +52,7 @@ with plans as (
  cross join lateral (values (case when d.row_class#>>'{pipeline,Stage}' is distinct from '8' then d.row_class#>'{pipeline,Retry}' end),
  (d.row_class->'classRetry'),(d.row_class->'meaningRetry')) w(payload)
  where d.phase='DRAFT' and d.reason_code='' and coalesce(w.payload->>'Stop','')=''
- and coalesce(w.payload->>'Attempts','0')<>'0'
+ and (coalesce(w.payload->>'Attempts','0')<>'0' or w.payload ? 'WaitSince')
  and nullif(w.payload->>'Due','0001-01-01T00:00:00Z') is not null
  union all
  select w.payload from plans p join ouf_mcp.analysis_table_draft d using(analysis_id)
@@ -72,7 +72,7 @@ with plans as (
  from heads where (c->>'TargetIncident'='true' or c ? 'TargetWaitSince') and coalesce(c->>'TargetHeld','false')<>'true' and coalesce(c->>'State','')<>'HELD'
  union all select 'CSV_VOCABULARY_WAIT',(c->>'VocabularyIncident')::timestamptz,128
  from heads where c ? 'VocabularyIncident' and not (c ? 'TargetWaitSince' or c ? 'TargetIncident') and coalesce(c->>'State','')<>'HELD'
- union all select 'MCP_ANALYSIS_WAIT',nullif(coalesce(j->>'started',j->>'Started'),'0001-01-01T00:00:00Z')::timestamptz,
+ union all select 'MCP_ANALYSIS_WAIT',nullif(coalesce(j->>'WaitSince',j->>'started',j->>'Started'),'0001-01-01T00:00:00Z')::timestamptz,
  case when coalesce(j->>'attempts',j->>'Attempts') ~ '^[0-9]{1,9}$' then coalesce(j->>'attempts',j->>'Attempts')::int else 0 end from work
  union all select 'MCP_BATCH_WAIT',retry_started_at,retry_attempts
  from plans join ouf_mcp.analysis_batch_column using(analysis_id) where state in ('PENDING','RUNNING') and due_at is not null

@@ -127,13 +127,15 @@ type tableAdoptionBridge struct {
 	reply    orchestration.GatewayResponse
 	execute  func(orchestration.GatewayRequest) (orchestration.GatewayResponse, error)
 	calls    []orchestration.GatewayRequest
+	timeouts []time.Duration
 }
 
 func (b *tableAdoptionBridge) Authorize(context.Context, orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
 	return b.decision, nil
 }
 
-func (b *tableAdoptionBridge) Execute(_ context.Context, req orchestration.GatewayRequest, _ time.Duration) (orchestration.GatewayResponse, error) {
+func (b *tableAdoptionBridge) Execute(_ context.Context, req orchestration.GatewayRequest, timeout time.Duration) (orchestration.GatewayResponse, error) {
+	b.timeouts = append(b.timeouts, timeout)
 	b.calls = append(b.calls, req)
 	if b.execute != nil {
 		return b.execute(req)

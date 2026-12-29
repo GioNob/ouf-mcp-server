@@ -96,7 +96,7 @@ func TestWorkerWaitsForSchema(t *testing.T) {
 		defer cancel()
 		calls := 0
 		go func() {
-			waitForSchema(ctx, func(context.Context) error { calls++; return errors.New("offline") })
+			waitForSchema(ctx, func(context.Context) error { calls++; return errors.New("offline") }, probe.Journal{})
 		}()
 		time.Sleep(19 * time.Second)
 		synctest.Wait()

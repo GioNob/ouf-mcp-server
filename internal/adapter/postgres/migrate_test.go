@@ -68,6 +68,8 @@ func TestMigrationHistory(t *testing.T) {
 		"9fe8556bdc313fa29b5f32e5b78af959e01e18e9d0cf9da559a5dac698e54407",
 		// 041: reconcile recovered source reads without releasing newer attempts.
 		"c97d2b451ae7b3741989777e0e102b2bdab095a2f6ef4b66e4dc9a6342cf3468",
+		// 042: shared IAM outage clock and check fence.
+		"8e3d3138f17a2d54227095679101b9dde4b026089fd8d78daa886b0f3242732e",
 	}
 
 	entries, err := fs.ReadDir(migrationFiles, "migrations")

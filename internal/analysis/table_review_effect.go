@@ -630,6 +630,7 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		invocation.Resource = orchestration.ResourceContext{ResourceType: "semantic.validation", TenantID: i.TenantID}
 	}
 	if tool == TableAssess && len(tc) > 0 {
+		invocation.Timeout = AssessmentTimeout
 		return w.semanticAttempt(ctx, invocation, orchestration.Assess)
 	}
 	if tool == "semantic.discovery.adopt" {

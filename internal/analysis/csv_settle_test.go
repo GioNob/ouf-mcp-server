@@ -514,14 +514,41 @@ func TestUncertainCommitKeepsTheDispatch(t *testing.T) {
 			t.Fatal(fault, held.State, held.DispatchOpen, held.Reasons)
 		}
 		ledger.reconcile = nil
+		send := bridge.execute
+		bridge.execute = func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			if req.RowOperation == orchestration.RowPin {
+				return semanticProblem(403, "ROW_DENIED"), nil
+			}
+			return send(req)
+		}
+		if _, e := o.step(t); !errors.Is(e, orchestration.ErrUnauthorized) || o.run.store.rev.State != "HELD" {
+			t.Fatal("missing pin denial", e)
+		}
+		bridge.execute = send
+		next, ok := o.run.store.rev.ReopenRights()
+		if !ok || !next.DispatchOpen || next.Dispatches != held.Dispatches || next.RequestHash != held.RequestHash || next.CommandKey != held.CommandKey {
+			t.Fatal("open admission lost on policy change")
+		}
+		o.run.store.rev = &next
 		// The lease of the attempt ends without an outcome.
 		for id := range attemptIDs(o.run) {
 			if a := bridge.Attempt(id); a.AttemptState == "RUNNING" {
 				a.AttemptState = "UNKNOWN"
 			}
 		}
+		o.receipt = func() orchestration.GatewayResponse {
+			reply := semanticProblem(503, "ROW_UNAVAILABLE")
+			reply.RetryAfter = "3600"
+			return reply
+		}
+		before := time.Now()
+		waiting, e := o.step(t)
+		if e != nil || o.reads != 1 || waiting.Due.Before(before.Add(time.Hour)) {
+			t.Fatal("lost receipt wait", e, o.reads, waiting.State, waiting.Due)
+		}
+		o.receipt = nil
 		o.until(t, state("VERIFYING"))
-		if len(o.keys) != 1 {
+		if len(o.keys) != 1 || o.reads < 2 {
 			t.Fatal(fault, "sent twice", o.keys)
 		}
 	}
@@ -533,4 +560,58 @@ func attemptIDs(r *linkedRun) map[uuid.UUID]bool {
 		ids[uuid.MustParse(call.AttemptID)] = true
 	}
 	return ids
+}
+
+func TestPracticeGatewayTimeouts(t *testing.T) {
+	o := newPracticeOwner(t)
+	o.propose = append(o.propose, o.refuse(409, ""))
+	o.until(t, state("VERIFYING"))
+	b := o.run.c.Service.Gateway.(*tableAdoptionBridge)
+	seen := map[time.Duration]bool{}
+	for n, r := range b.calls {
+		want := 40 * time.Second
+		switch {
+		case r.CapabilityID == "ouf.semantic.discovery.assess" && len(r.TableContext) > 0:
+			want = 55 * time.Second
+		case r.RowOperation == 0 && r.CapabilityID != csvRead:
+			continue
+		}
+		seen[want] = true
+		if b.timeouts[n] != want {
+			t.Errorf("%s op %d got %v want %v", r.CapabilityID, r.RowOperation, b.timeouts[n], want)
+		}
+	}
+	if len(seen) != 2 {
+		t.Fatal(seen)
+	}
+}
+
+func TestOpenDispatchBeforeAdmission(t *testing.T) {
+	o := newPracticeOwner(t)
+	// Model the commit before Reserve. No claim has been made for this key.
+	w := &proposalWindow{tableAdoptionBridge: o.run.c.Service.Admission.(*tableAdoptionBridge), capability: csvReview}
+	o.run.c.Service.Admission = w
+	r := o.until(t, state(CSVPrepared))
+	r.State, r.Delivery, r.DispatchOpen, r.Dispatches = CSVUncertain, DeliveryUncertain, true, 1
+	r.stop("ROW_DENIED")
+	next, ok := r.ReopenRights()
+	if !ok {
+		t.Fatal("not reopened")
+	}
+	o.run.store.rev = &next
+	w.capability = ""
+	o.receipt = o.refuse(403, "ROW_DENIED")
+	if _, err := o.step(t); !errors.Is(err, orchestration.ErrUnauthorized) || o.reads != 1 || len(o.keys) != 0 {
+		t.Fatal(err, o.reads, o.keys)
+	}
+	o.receipt = nil
+	next, ok = o.run.store.rev.ReopenRights()
+	if !ok {
+		t.Fatal("second denial")
+	}
+	o.run.store.rev = &next
+	got := o.until(t, state("VERIFYING"))
+	if o.reads != 2 || len(o.keys) != 1 || o.keys[0] != r.CommandKey || got.Dispatches != 1 || got.DispatchOpen {
+		t.Fatal("wrong admission", o.keys, o.reads, got.Dispatches)
+	}
 }

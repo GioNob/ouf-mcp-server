@@ -96,5 +96,5 @@ func (d TableDraft) meaningHint(offers *CSVMeaningOffers, items []TableReviewIte
 
 func (r CSVRevision) targetsReady(d TableDraft) bool {
 	t := r.MeaningTargets
-	return t != nil && r.State == "CHANGES_REQUESTED" && r.Revision == t.OriginRevision && strings.TrimPrefix(r.BasisHash, "sha256:") == t.OriginBasisHash && d.Start.CSV.Pin.Catalog.PublicationSetID == t.PublicationSetID && len(r.TargetFits) == len(t.Columns)
+	return t != nil && !r.TargetHeld && r.State == "CHANGES_REQUESTED" && r.Revision == t.OriginRevision && strings.TrimPrefix(r.BasisHash, "sha256:") == t.OriginBasisHash && d.Start.CSV.Pin.Catalog.PublicationSetID == t.PublicationSetID && len(r.TargetFits) == len(t.Columns)
 }

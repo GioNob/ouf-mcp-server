@@ -295,18 +295,28 @@ func (s *restartOutage) FetchActive(context.Context) (ActivePolicyBundle, error)
 	s.calls++
 	return ActivePolicyBundle{}, probe.Failure{Err: errors.New("IAM unavailable"), Hint: "172800"}
 }
-func TestRestartOneImmediateIAMCheck(t *testing.T) {
+func TestRestartHonorsIAMRetryAfter(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := new(restartOutage)
+		path := t.TempDir() + "/iam.json"
 		for n := 1; n <= 2; n++ {
 			ctx, cancel := context.WithCancel(t.Context())
 			cache := NewCache(s)
+			cache.Journal.Path = path
 			go cache.Keep(ctx, 30*time.Second, func(error, bool) {})
 			synctest.Wait()
-			if s.calls != n || cache.Ready() {
+			if s.calls != 1 || cache.Ready() {
 				t.Fatalf("restart %d calls %d", n, s.calls)
 			}
-			time.Sleep(20 * time.Hour)
+			if n == 2 {
+				time.Sleep(4 * time.Hour)
+				if !cache.OutageOpen() || s.calls != 1 {
+					t.Fatal("lost original outage")
+				}
+				time.Sleep(24 * time.Hour)
+			} else {
+				time.Sleep(20 * time.Hour)
+			}
 			synctest.Wait()
 			cancel()
 			synctest.Wait()

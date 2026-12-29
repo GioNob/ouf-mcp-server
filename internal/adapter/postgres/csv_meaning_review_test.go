@@ -23,9 +23,12 @@ func TestCSVPostgresColumnRefusal(t *testing.T) {
 	exec(`update ouf_mcp.analysis_table_item set due_at=case when ordinal=1 then clock_timestamp() - interval '1 minute' end,
 	disposition=case when ordinal=0 then '{"kind":"EXCLUDE","reason":"Scelta"}'::jsonb else disposition end where analysis_id=$1`)
 	exec(`update ouf_mcp.analysis_table_draft set phase='DISCOVERY',pending=1,due_at=clock_timestamp() - interval '1 minute' where analysis_id=$1`)
+	if _, err := store.pool.Exec(ctx, "update ouf_mcp.analysis_table_item set work=$2 where analysis_id=$1 and ordinal=1", id, analysis.TableWorkState{Stage: analysis.TableAssess}); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UTC()
 	job, err := store.ClaimTableWork(ctx, sum, now, 1)
-	if err != nil || len(job.Columns) != 1 || job.Columns[0].Ordinal != 1 || job.Start.ID != id {
+	if err != nil || len(job.Columns) != 1 || job.Columns[0].Ordinal != 1 || job.Start.ID != id || job.Lease.Sub(now) <= 55*time.Second {
 		t.Fatal("claim", err)
 	}
 	state := analysis.TableWorkState{Stage: analysis.TableAssess, Attempts: 3, AssessmentPending: true}
@@ -177,6 +180,45 @@ func testCSVReviewRestart(t *testing.T, targets bool) {
 		attempted.Revision, attempted.OwnerVersion, attempted.CommandKey, attempted.RefreshedBy = saved.NextRevision(), saved.OwnerVersion, key, key
 		if e = store.SaveCSV(ctx, scope, sum, d, saved, attempted); !errors.Is(e, analysis.ErrConflict) {
 			t.Fatal("unproved proposal", e)
+		}
+		blocked := *saved
+		blocked.Serial++
+		blocked.TargetStop = "INCOMPATIBLE"
+		if e = store.SaveCSV(ctx, scope, sum, d, saved, blocked); e != nil {
+			t.Fatal(e)
+		}
+		dispatch := blocked
+		dispatch.Serial++
+		dispatch.TargetDispatches++
+		dispatch.Due = time.Now().Add(41 * time.Second)
+		if e = store.SaveCSV(ctx, scope, sum, d, &blocked, dispatch); e != nil {
+			t.Fatal(e)
+		}
+		denied := dispatch
+		denied.Serial++
+		denied.Due = time.Time{}
+		denied.TargetHeld = true
+		denied.Reasons = []string{"ROW_DENIED"}
+		if e = store.SaveCSV(ctx, scope, sum, d, &dispatch, denied); e != nil {
+			t.Fatal(e)
+		}
+		tx, e := store.pool.Begin(ctx)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer tx.Rollback(ctx)
+		if e = reopenRights(ctx, tx, d.Start); e != nil {
+			t.Fatal(e)
+		}
+		if e = tx.Commit(ctx); e != nil {
+			t.Fatal(e)
+		}
+		resumed, e := store.CSVHead(ctx, scope, id)
+		if e != nil || resumed.TargetHeld || resumed.TargetStop != blocked.TargetStop || resumed.TargetDispatches != 1 || resumed.MeaningTargets.RequestID != key || resumed.Serial != denied.Serial+1 {
+			t.Fatal("lost stop", e)
+		}
+		if e = store.SaveCSV(ctx, scope, sum, d, &dispatch, denied); !errors.Is(e, analysis.ErrConflict) {
+			t.Fatal("late denial", e)
 		}
 		return
 	}

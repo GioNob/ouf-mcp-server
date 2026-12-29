@@ -233,7 +233,7 @@ func (c Coordinator) versionedOpening(ctx context.Context, i orchestration.Ident
 				return nil, ErrExpired
 			}
 			s.Attempts++
-			s.State, s.Due = "READING", minTime(now.Add(10*time.Second+batchBackoff(s.Attempts)), s.Deadline)
+			s.State, s.Due = "READING", minTime(now.Add(csvDispatchLease+batchBackoff(s.Attempts)), s.Deadline)
 			if err := save(s); err != nil {
 				return nil, err
 			}

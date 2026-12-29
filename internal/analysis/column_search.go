@@ -244,29 +244,56 @@ func (p *CSVPipeline) receiveColumns(ordinals []int, results []columnResult, err
 // The delay grows only across rounds that receive nothing. A mixed round
 // honors the owner's own delay and admits no more than the owner served.
 // Rereading an admission still held by our own ledger is not a new failure.
-func (p *CSVPipeline) columnFailures(now time.Time, errs []error) bool {
+func (p *CSVPipeline) columnFailures(now time.Time, errs []error, ordinals ...int) bool {
+	// A later wave can serve unrelated columns first. Only the matching
+	// result clears a pending assessment. -1 denotes a batch-wide call.
 	var due time.Time
 	failed, refused, maintenance := false, false, false
 	served := 0
-	for _, err := range errs {
+	for k, err := range errs {
+		id := -1
+		if k < len(ordinals) {
+			id = ordinals[k]
+		} else if len(errs) > 1 {
+			id = k
+		}
 		if err == nil {
+			delete(p.ColumnWaits, id)
 			served++
 			continue
 		}
-		failed = true
 		if errors.Is(err, ErrTableAssessBindingStale) {
-			p.Journal.CatalogChanged = true
+			delete(p.ColumnWaits, id)
+			failed, p.Journal.CatalogChanged = true, true
 			continue
 		}
 		d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.ColumnSearch, Err: passing(orchestration.Result{}, err)})
 		if d.Action() != orchestration.Wait && d.Action() != orchestration.Retry && !errors.Is(err, ErrUnavailable) && !errors.Is(err, authorization.ErrPolicyUnavailable) && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-			p.Retry.Stop = TableErrorCode(err)
-			return true
+			delete(p.ColumnWaits, id)
+			// A denial fences the work, but cannot erase a sibling's
+			// Retry-After. A separate permanent fault stays permanent.
+			if p.Retry.Stop == "" || RightsStop(p.Retry.Stop) {
+				p.Retry.Stop = TableErrorCode(err)
+			}
+			continue
+		}
+		failed = true
+		if d.CSVWait() == orchestration.CSVFailure && p.ColumnWaits[id].IsZero() {
+			if p.ColumnWaits == nil {
+				p.ColumnWaits = map[int]time.Time{}
+			}
+			p.ColumnWaits[id] = now
 		}
 		maintenance = maintenance || d.Code() == orchestration.DiscoveryFrameWait
 		p.Retry.ServiceWait = p.Retry.ServiceWait || serviceFault(d)
 		due = maxTime(due, d.Due())
 		refused = refused || d.CSVWait() == orchestration.CSVFailure
+	}
+	p.Retry.WaitSince = time.Time{}
+	for _, since := range p.ColumnWaits {
+		if p.Retry.WaitSince.IsZero() || since.Before(p.Retry.WaitSince) {
+			p.Retry.WaitSince = since
+		}
 	}
 	if failed {
 		delay := firstLook
@@ -285,7 +312,7 @@ func (p *CSVPipeline) columnFailures(now time.Time, errs []error) bool {
 			p.Retry.Due = maxTime(p.Retry.Due, now.Add(orchestration.SlowRetry))
 		}
 	}
-	return failed
+	return failed || p.Retry.Stop != ""
 }
 
 func (c Coordinator) refreshColumns(ctx context.Context, i orchestration.Identity, sum string, d TableDraft) (bool, error) {
@@ -416,6 +443,7 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 			rows = p.rowWave(items, width)
 		}
 		var errs []error
+		var ordinals []int
 		switch {
 		case len(check) > 0:
 			check = check[:min(len(check), window.remaining)]
@@ -424,6 +452,7 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 			}
 			window.remaining -= len(check)
 			p.Journal.Index = check[0]
+			ordinals = check
 			errs = p.assessColumns(callCtx, d, items, check, assess)
 		case len(search) > 0:
 			p.Journal.Index = search[0]
@@ -439,6 +468,7 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 			errs = []error{p.receiveColumns(search, rows, e)}
 		case len(rows) > 0:
 			window.remaining -= len(rows)
+			ordinals = rows
 			errs = p.checkRows(d, items, rows, func(args csvObject) ([]csvCatalogTerm, error) {
 				return w.csvSearchCatalog(callCtx, i, sum, d, args, "")
 			}, func(item TableReviewItem, o TableWorkOption, in TableAssessInput) (TableCandidate, error) {
@@ -446,6 +476,7 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 			})
 		default:
 			p.Stage = 8
+			p.Retry.WaitSince, p.ColumnWaits = time.Time{}, nil
 			d.Items = nil
 			var changed []int
 			for n, item := range items {
@@ -463,7 +494,7 @@ func (c Coordinator) advanceColumns(ctx context.Context, i orchestration.Identit
 			}
 			return true, checkpoint(changed)
 		}
-		if p.columnFailures(time.Now().UTC(), errs) {
+		if p.columnFailures(time.Now().UTC(), errs, ordinals...) {
 			p.leaveKeySearch()
 			return true, checkpoint(nil)
 		}

@@ -340,7 +340,13 @@ func (r *TableRowClass) ReopenRights(now time.Time, s BatchStart) bool {
 	reopened := false
 	reopen := func(retry *CSVMeaningRetry) {
 		if retry != nil && RightsStop(retry.Stop) {
-			*retry = CSVMeaningRetry{Started: now, Deadline: minTime(now.Add(batchBudget), end), ServiceWait: true}
+			if retry.WaitSince.IsZero() {
+				*retry = CSVMeaningRetry{Started: now, Deadline: minTime(now.Add(batchBudget), end), ServiceWait: true}
+			} else {
+				// Other columns may still be waiting on an owner.
+				retry.Stop = ""
+				retry.Deadline = end
+			}
 			reopened = true
 		}
 	}
@@ -365,7 +371,15 @@ func (j *CSVTerms) ReopenRights() bool {
 // ReopenRights resumes a proposal that such a stop had closed. The practice is
 // read first, so the same command is sent again only if it never arrived.
 func (r CSVRevision) ReopenRights() (CSVRevision, bool) {
-	if r.State != "HELD" || r.Reading == nil || r.DispatchOpen || !CanonicalUUID(r.CommandKey) || len(r.Reasons) != 1 || !RightsStop(r.Reasons[0]) ||
+	if r.State == "CHANGES_REQUESTED" && r.MeaningTargets != nil && r.TargetHeld && len(r.Reasons) == 1 && orchestration.OwnerDenial(r.Reasons[0]) {
+		r.TargetHeld, r.Reasons = false, nil
+		r.Serial++
+		return r, true
+	}
+	if r.DispatchOpen && (r.StoppedAt != CSVUncertain || r.Delivery != DeliveryUncertain || r.Dispatches < 1) {
+		return r, false
+	}
+	if r.State != "HELD" || r.Reading == nil || !CanonicalUUID(r.CommandKey) || len(r.Reasons) != 1 || !RightsStop(r.Reasons[0]) ||
 		r.StoppedAt != CSVUncertain && r.StoppedAt != CSVPrepared {
 		return r, false
 	}

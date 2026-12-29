@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
 
 // Fit all names and labels first. Shorten every definition fairly before
@@ -79,6 +80,9 @@ func (e Engine) CSVMeaningDecision(d analysis.TableDraft, compactLimit ...int) (
 	if p := d.RowClass.Pipeline; p.Pending() && d.RowClass.MeaningRetry == nil {
 		if p.Retry.OwnCheck() {
 			return ManualBlock(p.Retry.Stop, "La ricerca dei significati si è fermata per un errore interno di OUF. Il file va bene e resta caricato: non serve inviarlo di nuovo. Tra un quarto d'ora scrivi «riprendi» e la ricerca riparte. Se si ferma ancora, segnala questo codice a chi gestisce OUF.", "AGENT")
+		}
+		if orchestration.OwnerDenial(p.Retry.Stop) {
+			return BatchBlock(p.Retry.Stop)
 		}
 		if p.Retry.Stopped() {
 			return ManualBlock(p.Retry.Stop, "Ricerca sospesa. Verifica il catalogo e le autorizzazioni.", "AGENT")

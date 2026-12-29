@@ -31,7 +31,7 @@ func (r *CSVMeaningRetry) pause(decision orchestration.Decision) {
 
 // Waiting tells whether a service of ours, and not the catalog, holds the search.
 func (r CSVMeaningRetry) Waiting() bool {
-	return r.Stop == orchestration.DiscoveryFrameWait || r.Stop == unnamedCode || r.Stop == "" && r.ServiceWait && r.Attempts > 0
+	return r.Stop == orchestration.DiscoveryFrameWait || r.Stop == unnamedCode || r.Stop == "" && (!r.WaitSince.IsZero() || r.ServiceWait && r.Attempts > 0)
 }
 
 // ownCheckPause separates two attempts after a check of our own has failed.
@@ -68,11 +68,10 @@ func (r *CSVMeaningRetry) reopen(now time.Time, s BatchStart) {
 	}
 }
 
-// source.analysis.read allows 3s. Leave a second for the final fence and
-// page projection. Each admitted call still uses the owner's own limits.
+// Do not cut short the last admitted pin or assessment.
 const (
 	csvAdvanceWindow = 2 * time.Second
-	csvAdvanceGrace  = 750 * time.Millisecond
+	csvAdvanceGrace  = PracticeTimeout + AssessmentTimeout
 	csvAdvanceCalls  = 24
 )
 

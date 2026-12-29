@@ -236,3 +236,52 @@ func TestColumnMeaningProgressKeepsShortWait(t *testing.T) {
 		}
 	}
 }
+
+func TestColumnMixedWait(t *testing.T) {
+	p := &CSVPipeline{Stage: 4}
+	now := time.Now()
+	due := now.Add(48 * time.Hour)
+	obs := orchestration.ObserveOwner(orchestration.GatewayResponse{Status: 503, RetryAfter: "172800"}, nil, now)
+	d := ownerDecision(orchestration.ColumnSearch, obs, nil, now)
+	p.columnFailures(now, []error{nil, &BatchMandateError{d}}, 0, 1)
+	p = restartPipeline(t, p)
+	if !p.Retry.Waiting() || p.Retry.Attempts != 0 || p.Retry.Due.Before(due) {
+		t.Fatalf("mixed wait lost %+v", p.Retry)
+	}
+	p.columnFailures(due, []error{nil}, 2)
+	if !p.Retry.WaitSince.Equal(now) {
+		t.Fatal("unrelated progress closed the wait")
+	}
+	p.columnFailures(due, []error{nil}, 1)
+	if p.Retry.Waiting() {
+		t.Fatal("outage after success")
+	}
+}
+
+func TestColumnSemanticPermission(t *testing.T) {
+	c, s, i, ctx, b := columnRun(t, 3)
+	const code = "SEM_READ_RECEIPT_OR_POLICY_DENIED"
+	b.execute = func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		return semanticProblem(403, code), nil
+	}
+	if _, err := c.AdvanceCSVSearch(ctx, i, "sum", s.draft); err != nil {
+		t.Fatal(err)
+	}
+	r := s.draft.RowClass
+	if r.Pipeline.Retry.Stop != code || !r.ReopenRights(time.Now(), s.draft.Start) || r.Pipeline.Retry.Stop != "" {
+		t.Fatal("permission lost", r.Pipeline.Retry.Stop)
+	}
+}
+
+func TestColumnDenialKeepsSiblingWait(t *testing.T) {
+	now := time.Now()
+	obs := orchestration.ObserveOwner(orchestration.GatewayResponse{Status: 503, RetryAfter: "3600"}, nil, now)
+	wait := &BatchMandateError{ownerDecision(orchestration.ColumnSearch, obs, nil, now)}
+	denied := &orchestration.AuthorizationDeniedError{Owner: true, ReasonCode: "SEM_DISCOVERY_RECEIPT_OR_POLICY_DENIED"}
+	row := TableRowClass{Pipeline: &CSVPipeline{Stage: 4}}
+	p := row.Pipeline
+	p.columnFailures(now, []error{denied, wait}, 0, 1)
+	if !row.ReopenRights(now, BatchStart{}) || p.Retry.Due.Before(now.Add(time.Hour)) || !p.Retry.Waiting() {
+		t.Fatal("sibling wait lost on rights change", p.Retry)
+	}
+}

@@ -228,3 +228,21 @@ func TestBatchSafeFailureWire(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchAssessmentTimeout(t *testing.T) {
+	client := sharedClient()
+	if client.Transport.(*http.Transport).ResponseHeaderTimeout < 55*time.Second {
+		t.Fatal("short header deadline")
+	}
+	client.Transport = csvTransport(func(r *http.Request) (*http.Response, error) {
+		deadline, ok := r.Context().Deadline()
+		if !ok || time.Until(deadline) < 54*time.Second || time.Until(deadline) > 55*time.Second {
+			t.Fatal("assessment timeout", time.Until(deadline))
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})
+	c := BatchMandateClient{endpoint: "https://fixture.invalid/", client: client}
+	if _, _, err := c.Dispatch(t.Context(), analysis.BatchMandateDispatch{Operation: analysis.TableAssess, TableContext: json.RawMessage(`{}`)}, 100); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -205,7 +205,7 @@ func (r *CSVRevision) observed(now time.Time, result orchestration.Result, deadl
 	}
 	_ = json.Unmarshal(result.Body, &body)
 	due := now.Add(time.Duration(min(max(body.Next.PollAfterSeconds, 30), 60)) * time.Second)
-	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: due, Result: result, Deadline: deadline, Timeout: 3 * time.Second})
+	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: due, Result: result, Deadline: deadline, Timeout: PracticeTimeout})
 	r.Due = d.Due()
 	if d.Action() == orchestration.Stop {
 		r.stop(d.Code())
@@ -780,8 +780,7 @@ func (r CSVRevision) loadedColumns() int {
 	return n
 }
 
-// The length of one verification pass. The call budget usually ends it first,
-// and the last step must still fit in the 15 seconds of an HTTP answer.
+// Limit new admissions per pass. The last call retains its full timeout.
 const csvPassTime = 4 * time.Second
 
 // CSVAdvance repeats the saved steps that need nobody, so that the pace of
@@ -926,15 +925,33 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 		return zero, err
 	}
 	defer func() {
-		if stepErr == nil && result.followCard() && ctx.Value(targetWorkerKey{}) == nil {
+		if stepErr == nil && (result.followCard() || result.State == CSVTargetWait) && ctx.Value(targetWorkerKey{}) == nil {
 			if q := csvQueue(ctx); q != nil {
 				q.observe(s.ID, i, batchCallTime)
 			}
 		}
 	}()
 	if prev != nil && prev.MeaningTargets != nil {
+		if cmd != nil {
+			return zero, ErrConflict
+		}
+		// Local identity and mandate expiry were checked above. A saved
+		// wait alone grants no access to the owner's card or counts.
+		if time.Now().Before(prev.Due) {
+			return CSVRevision{State: CSVTargetWait, Due: prev.Due}, nil
+		}
 		if err := VerifyTableMandate(ctx, s); err != nil {
-			return zero, err
+			decision := mandateDecision(err)
+			if decision.Action() != orchestration.Wait || prev.TargetHeld {
+				return zero, err
+			}
+			next := *prev
+			next.pause(time.Now().UTC(), decision)
+			next.Serial++
+			if err = store.SaveCSV(ctx, scope, sum, d, prev, next); err != nil {
+				return zero, err
+			}
+			return CSVRevision{State: CSVTargetWait, Due: next.Due}, nil
 		}
 	}
 	if prev != nil && (prev.MeaningTargets != nil || prev.RefreshedBy != "" && (prev.State == CSVPrepared || prev.State == CSVUncertain) && ctx.Value(targetWorkerKey{}) == nil) {
@@ -1510,7 +1527,7 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	// A successful observation of ongoing work is not a failed transport
 	// attempt. Respect the owner clock and original deadline.
 	inProgress := func(result orchestration.Result) (CSVRevision, error) {
-		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, SavedDue: rev.Due, Result: result, Deadline: rev.Deadline(s), Timeout: 3 * time.Second})
+		decision := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, SavedDue: rev.Due, Result: result, Deadline: rev.Deadline(s), Timeout: PracticeTimeout})
 		if decision.Action() == orchestration.Stop {
 			rev.stop(decision.Code())
 		}
@@ -2442,14 +2459,23 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	if verifyErr != nil {
 		return failure(verifyErr, orchestration.OwnerObservation{})
 	}
-	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1 || rev.HasProposals() || liveCSV(s.CSV) && rev.Reading != nil, Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.sessionAttempts()+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}
+	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1 || rev.HasProposals() || liveCSV(s.CSV) && rev.Reading != nil, Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.sessionAttempts()+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: csvDispatchLease, Deadline: rev.Deadline(s)}
 	if s.CSV.Pin.CodelistV2() && rev.hasV2Proposal() || rev.ServiceWait || rev.RefreshedBy != "" {
 		gate.Limit = 0
 	}
 	dispatch := orchestration.DecideAttempt(gate)
 	action := dispatch.Action()
 	query := rev.reconcileQuery(s)
-	if action == orchestration.ReadReceipt {
+	// A crash can precede admission. A lookup must never create the
+	// missing attempt before a scoped negative receipt has been read.
+	var result orchestration.Result
+	var lookupErr error
+	missing := false
+	if action == orchestration.Lookup {
+		result, lookupErr = c.csvRequest(ctx, i, sum, s.Epoch, csvReview, orchestration.RowPropose, args, rev.Dispatches, false, true, s.CSV.Pin)
+		missing = errors.Is(lookupErr, orchestration.ErrAttemptNotFound)
+	}
+	if action == orchestration.ReadReceipt || missing {
 		result, e := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowReconcile, query, s.CSV.Pin)
 		if e != nil {
 			// A denial cannot establish absence. Only a scoped UNKNOWN
@@ -2483,7 +2509,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			return CSVRevision{}, proof.Diagnosis()
 		}
 	}
-	if rev.RefreshedBy != "" && action != orchestration.Lookup && action != orchestration.Stop {
+	if rev.RefreshedBy != "" && (action != orchestration.Lookup || missing) && action != orchestration.Stop {
 		if rev.TargetOrigin == nil || rev.TargetOrigin.MeaningTargets == nil || rev.TargetOrigin.MeaningTargets.RequestID != rev.CommandKey {
 			return CSVRevision{}, ErrConflict
 		}
@@ -2514,11 +2540,14 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 	rev.State, rev.Delivery = CSVUncertain, DeliveryUncertain
 	rev.Reasons = nil
 	// If the process disappears after this commit, wait out the attempt lease.
-	rev.Due = now.Add(11 * time.Second)
+	rev.Due = now.Add(csvDispatchLease)
 	if _, err = persist(); err != nil {
 		return CSVRevision{}, err
 	}
-	result, err := c.csvAttempt(ctx, i, sum, s.Epoch, csvReview, orchestration.RowPropose, args, rev.Dispatches, s.CSV.Pin)
+	err = lookupErr
+	if action != orchestration.Lookup || missing {
+		result, err = c.csvAttempt(ctx, i, sum, s.Epoch, csvReview, orchestration.RowPropose, args, rev.Dispatches, s.CSV.Pin)
+	}
 	rev.Due = time.Time{}
 	if errors.Is(err, ErrCSVFileChanged) {
 		return CSVRevision{}, err
@@ -2577,10 +2606,14 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 			// The slot is of an earlier step and its lease is over. The answer
 			// may be at the owner, whatever this ledger still says.
 			found, e := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowReconcile, query, s.CSV.Pin)
-			if errors.Is(e, orchestration.ErrUnauthorized) {
+			if e != nil {
+				// The receipt service can impose its own Retry-After.
+				// Keep the uncertain slot until the next permitted lookup.
+				rev.DispatchOpen = true
+				rev.Due = decision.Due()
 				return failure(e, found.Observation)
 			}
-			if e == nil && rev.reconcile(s, found.Body) == nil {
+			if rev.reconcile(s, found.Body) == nil {
 				rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
 				return refused()
 			}

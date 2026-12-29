@@ -50,7 +50,7 @@ func (c Coordinator) ResumeCSVCatalog(ctx context.Context, i orchestration.Ident
 	if check.ServiceWait {
 		limit = 0
 	}
-	gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: d.Due, Deadline: clock.Deadline(d.Start), Number: clock.Attempts, Limit: limit, Timeout: 3 * time.Second})
+	gate := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Resume, SavedDue: d.Due, Deadline: clock.Deadline(d.Start), Number: clock.Attempts, Limit: limit, Timeout: PracticeTimeout})
 	if gate.Action() == orchestration.Wait {
 		return d, nil
 	}

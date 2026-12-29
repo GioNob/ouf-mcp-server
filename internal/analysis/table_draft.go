@@ -495,6 +495,10 @@ func verifyTableMandate(ctx context.Context, gateway BatchMandateGateway, start 
 }
 
 func TableErrorCode(err error) string {
+	var owner *orchestration.AuthorizationDeniedError
+	if errors.As(err, &owner) && owner.Owner && orchestration.OwnerDenial(owner.ReasonCode) {
+		return owner.ReasonCode
+	}
 	if errors.Is(err, ErrTableAssessmentExpired) || errors.Is(err, ErrTableAssessBindingStale) ||
 		errors.Is(err, ErrTableAdoptionReceiptRequired) || errors.Is(err, ErrTableMappingUnsupported) {
 		return err.Error()

@@ -28,7 +28,7 @@ const (
 const ownerPermissionMessage = "Il servizio ha negato l’accesso. Chiedi all’amministratore dei permessi di verificare la tua autorizzazione. Puoi riprendere solo quando sarà di nuovo valida."
 
 func BatchBlock(code string) Object {
-	if orchestration.OwnerDenial(code) {
+	if orchestration.OwnerDenial(code) || code == "OWNER_AUTHORIZATION_DENIED" {
 		return ManualBlock(code, ownerPermissionMessage, "HUMAN_THS")
 	}
 	message := "L’analisi non può proseguire. L’operatore può verificare la disponibilità del servizio."
