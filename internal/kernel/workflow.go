@@ -229,6 +229,24 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 	case "source.analysis.plan", "source.analysis.read", "source.analysis.decide", "source.onboarding.read", "source.onboarding.review.prepare":
 		tool.Description += " Usa intestazioni confermate, tipi e ordinali da zero. Non chiedere valori o conteggi. COMPLETE_UNIQUE indica una candidata, UNKNOWN non prova nulla. Chiedi quale chiave usa la fonte e conferma i formati incerti. Per rowOutcome segui answeredIn, mostra alla persona solo il link THS ricevuto. Con CODELIST_ABSTAIN proponi testo o esclusione. VISIBLE da solo non esclude anomalie."
 	}
+	if manifest.RowModelV2Enabled() {
+		switch name {
+		case "source.onboarding.create":
+			tool.Description += " Per il CSV conserva practiceRef e segui next per rileggere la bozza. L’apertura non conclude la pratica."
+		case "source.onboarding.read", "source.analysis.read", "source.analysis.decide", "source.onboarding.review.prepare", "ouf.wait":
+			tool.Description += " Per il CSV segui next. Mostra una sola volta il messaggio con il link THS e chiama subito ouf.wait. Alla risposta riprendi la stessa pratica con resume. Solo terminal=true chiude il lavoro. Con anomalyReviewPending attendi la decisione sui dati già pubblicati."
+		}
+		if tool.OutputSchema == nil {
+			switch name {
+			case "source.onboarding.create", "source.onboarding.read", "source.onboarding.review.prepare":
+				tool.OutputSchema = &jsonschema.Schema{Type: "object", AnyOf: csvOutputBranches()}
+			case "ouf.wait":
+				tool.OutputSchema = &jsonschema.Schema{Type: "object", Properties: map[string]*jsonschema.Schema{
+					"changed": {Type: "boolean"}, "next": {Type: "object"}, "observation": {AnyOf: csvOutputBranches(), Properties: map[string]*jsonschema.Schema{"data": {AnyOf: csvOutputBranches()}}},
+				}}
+			}
+		}
+	}
 	compiled := s.toolInputs.compile(schema)
 	var budget struct{ HardMaxResultBytes int }
 	if json.Unmarshal(c.BaseCostEnvelope, &budget) != nil || budget.HardMaxResultBytes < 1024 {
@@ -668,6 +686,14 @@ func sameQuarantineReview(input, obs nextstep.Object) bool {
 // resultNext uses a private owner observation. Wait readers may share result
 // through singleflight, so only the direct caller consumes its metadata.
 func (s *workflowServer) resultNext(ctx context.Context, engine nextstep.Engine, c manifest.Capability, args, obs nextstep.Object, result *mcp.CallToolResult, batch bool) (nextstep.Object, nextstep.Object, bool) {
+	if c.ToolName == "source.onboarding.read" || c.ToolName == "source.onboarding.create" || c.ToolName == "source.onboarding.review.prepare" {
+		if obs["code"] == "CSV_FILE_CHANGED" || obs["Code"] == "CSV_FILE_CHANGED" {
+			return nextstep.CSVFileChanged(), nextstep.Object{"code": "CSV_FILE_CHANGED"}, true
+		}
+		if !result.IsError && (obs["terminal"] != nil || obs["resume"] != nil || obs["anomalyReviewPending"] != nil) {
+			return declaredCSV(engine, args, obs)
+		}
+	}
 	var practiceState analysis.CSVPracticeState
 	var practiceBody []byte
 	if manifest.RowModelV2Enabled() && c.ToolName == "source.onboarding.read" && !result.IsError {

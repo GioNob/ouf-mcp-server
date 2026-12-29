@@ -32,6 +32,14 @@ func scopeAnalysisOutput(schema *jsonschema.Schema) {
 	switch {
 	case props["station"] != nil:
 		scopes = []any{"TABLE_DRAFT", "ROW_MODEL"}
+		if manifest.RowModelV2Enabled() && props["data"] != nil {
+			if props["data"].AnyOf == nil {
+				props["data"].AnyOf = csvOutputBranches()
+			}
+			if len(props["station"].Enum) > 0 {
+				props["station"].Enum = append(props["station"].Enum, "DONE")
+			}
+		}
 	case props["tableDraft"] != nil || props["tableDetail"] != nil:
 		scopes = []any{"TABLE_DRAFT"}
 	case props["decisions"] != nil:

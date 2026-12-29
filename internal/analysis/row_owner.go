@@ -188,7 +188,9 @@ func (c Coordinator) rowCall(ctx context.Context, i orchestration.Identity, star
 func rowCommandReply(raw []byte, p RowProgress) (reconcileReply, error) {
 	var r reconcileReply
 	var fields map[string]json.RawMessage
-	if len(raw) > 65536 || !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &fields) != nil || len(fields) != 4 ||
+	c, valid := orchestration.ReadCSVContinuation(raw)
+	r.continuation = c
+	if !valid || len(raw) > 65536 || !ValidEvidenceJSON(raw) || json.Unmarshal(raw, &fields) != nil || c == nil && len(fields) != 4 ||
 		fields["practiceRef"] == nil || fields["version"] == nil || fields["state"] == nil || !rowOwnerNext(fields["next"]) ||
 		json.Unmarshal(raw, &r) != nil || !CanonicalUUID(r.PracticeRef) || r.PracticeRef == uuid.Nil.String() ||
 		strings.TrimSpace(r.State) == "" || r.Version < 1 {

@@ -68,6 +68,25 @@ func registerOwnerProducer(fn any, cases ...ownerProducerCase) {
 }
 
 func init() {
+	registerOwnerProducer(Engine.CSVDeclared,
+		ownerProducerCase{target: "source.onboarding.read", run: func(e Engine) Object {
+			raw, err := os.ReadFile("../testdata/chatbot/csv-open.json")
+			c, ok := orchestration.ReadCSVContinuation(raw)
+			if err != nil || !ok || c == nil {
+				return nil
+			}
+			return e.CSVDeclared(nil, fileprivacy.Decode(raw), c)
+		}},
+		ownerProducerCase{target: "source.onboarding.read", poll: true, run: func(e Engine) Object {
+			raw, err := os.ReadFile("../testdata/chatbot/csv-meaning-change.json")
+			c, ok := orchestration.ReadCSVContinuation(raw)
+			if err != nil || !ok || c == nil {
+				return nil
+			}
+			c.Next.Reason = AnalysisRunning
+			c.Next.PollAfterSeconds = orchestration.PollIntervalSeconds
+			return e.CSVDeclared(nil, fileprivacy.Decode(raw), c)
+		}})
 	registerOwnerProducer(Engine.csvTermsNext, ownerProducerCase{target: "source.analysis.read", poll: true, run: func(e Engine) Object {
 		return e.csvTermsNext("analysis", analysis.CSVRevision{Terms: &analysis.CSVTerms{Stage: "PIN"}, Due: e.clock().Add(time.Second)}, e.clock().Add(time.Hour))
 	}})

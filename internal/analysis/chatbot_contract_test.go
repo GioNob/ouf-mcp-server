@@ -34,7 +34,7 @@ func TestChatbotExamples(t *testing.T) {
 		t.Fatal(e)
 	}
 	names := strings.Fields(string(raw))
-	if len(names) != 130 {
+	if len(names) != 132 {
 		t.Fatal(len(names))
 	}
 	for i := 1; i < len(names); i += 2 {
@@ -228,6 +228,7 @@ func exerciseOwner(t *testing.T, name string, raw []byte) {
 		testOpening934(t, name, raw)
 	case "csv-row-verified", "csv-row-wait", "csv-row-blocked":
 		rev.State, rev.OwnerVersion, rev.Receipt = "VERIFYING", 2, ""
+		initial := rev
 		if err := rev.verified(start, raw); err != nil {
 			t.Fatal(err)
 		}
@@ -235,8 +236,16 @@ func exerciseOwner(t *testing.T, name string, raw []byte) {
 			t.Fatal("outcome")
 		}
 		obj["unknown"] = "SENTINEL"
-		if rev.verified(start, wire255(obj)) == nil {
-			t.Fatal("unlisted")
+		if model, ok := obj["model"].(csvObject); ok {
+			model["internal"] = "SENTINEL"
+			model["result"].(csvObject)["binding"].(csvObject)["internal"] = "SENTINEL"
+			obj["verifiedCatalog"].(csvObject)["internal"] = "SENTINEL"
+		}
+		if rules, ok := obj["failedRules"].([]any); ok && len(rules) > 0 {
+			rules[0].(csvObject)["private"] = "SENTINEL"
+		}
+		if err := initial.verified(start, wire255(obj)); err != nil || Digest(initial) != Digest(rev) {
+			t.Fatal(err)
 		}
 	case "csv-review-note", "csv-review-renew", "csv-meaning-change":
 		rev.State = "IN_REVIEW"
@@ -287,7 +296,7 @@ func exerciseOwner(t *testing.T, name string, raw []byte) {
 		if s := ReadCSVPracticeState(raw); s.Link != obj["reviewUrl"] {
 			t.Fatal("challenge")
 		}
-	case "csv-visible-anomalies":
+	case "csv-visible-anomalies", "csv-visible-reviewed":
 		if !rev.publicOutcomes(raw, 3) || rev.LoadOutcome == nil || rev.LoadOutcome.HasPending == nil || !*rev.LoadOutcome.HasPending || len(rev.LoadOutcome.AnomalyOrdinals) != 2 {
 			t.Fatal("load")
 		}

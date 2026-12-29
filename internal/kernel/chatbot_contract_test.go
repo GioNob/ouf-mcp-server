@@ -178,7 +178,7 @@ func TestChatbotRead(t *testing.T) {
 	session := revisionSessionInProcess(t, service, analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}, "ouf.managed-source.onboarding.read ouf.wait")
 	practice := chatbotJSON(t, "csv-read")
 	args := nextstep.Object{"sourceId": practice["sourceId"], "onboardingVersionId": practice["onboardingVersionId"]}
-	for _, name := range []string{"csv-read", "csv-review-renew", "csv-quarantine-partial", "csv-visible-anomalies", "active-partial", "drift-partial"} {
+	for _, name := range []string{"csv-open", "csv-read", "csv-review-renew", "csv-quarantine-partial", "csv-visible-anomalies", "csv-visible-reviewed", "csv-quarantine-total", "active-partial", "drift-partial"} {
 		t.Run(name, func(t *testing.T) {
 			if name == "drift-partial" || name == "active-partial" {
 				response = chatbotJSON(t, "csv-quarantine-partial")
@@ -223,8 +223,16 @@ func TestChatbotRead(t *testing.T) {
 			}
 			n := checkStep(t, result)
 			switch name {
+			case "csv-open":
+				if n["action"] != "CALL_TOOL" || n["tool"] != "source.onboarding.read" {
+					t.Error(n)
+				}
+			case "csv-visible-reviewed":
+				if n["action"] != "DONE" || got["resume"] != nil {
+					t.Error(n)
+				}
 			case "csv-read":
-				if n["action"] != "DONE" {
+				if n["action"] != "BLOCKED" || n["reasonCode"] != "CSV_PROPOSAL_REQUIRED" {
 					t.Error(n)
 				}
 			case "csv-review-renew":
@@ -236,8 +244,8 @@ func TestChatbotRead(t *testing.T) {
 					t.Error("expired", n)
 				}
 			}
-			if name == "csv-visible-anomalies" && (n["action"] != "DONE" || !strings.Contains(n["userMessage"].(string), "segnalazioni")) {
-				t.Error("load")
+			if (name == "csv-visible-anomalies" || name == "csv-quarantine-total") && (n["action"] != "WAIT_FOR_HUMAN" || n["actor"] != "HUMAN_THS" || strings.Count(n["userMessage"].(string), response["reviewUrl"].(string)) != 1) {
+				t.Error("attesa", n)
 			}
 		})
 	}

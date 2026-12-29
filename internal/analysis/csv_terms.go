@@ -689,6 +689,11 @@ func CSVCanSave(head, prev *CSVRevision, next CSVRevision) bool {
 		return false
 	}
 	if next.NewProposal() {
+		if head.waitingRows() {
+			return next.DraftRevision == head.DraftRevision+1 && next.Intent != "" && next.RequestHash != "" && next.RequestHash != head.RequestHash &&
+				Digest(next.Reading) == Digest(head.Reading) && Digest(previewObject(next.Basis)) == Digest(previewObject(head.Basis)) &&
+				next.Started.Equal(head.Started) && next.Attempts == head.Attempts && head.KeyReturn != nil && head.KeyBinding == head.returnBinding() && next.CommandKey == head.keyAnswerForPage() && next.CommandKey != head.CommandKey && next.Revision == head.Revision && next.BasisHash == head.BasisHash && next.OwnerVersion >= head.OwnerVersion && next.Continuation == nil
+		}
 		return next.CommandKey != head.CommandKey && head.Admit(next.CommandKey, next.Intent) == nil && next.Revision == head.NextRevision() && (next.OwnerVersion == head.OwnerVersion || head.State == "STALE" && head.Reading != nil && next.OwnerVersion > head.OwnerVersion)
 	}
 	return head.CanAdvance(next)

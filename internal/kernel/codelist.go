@@ -402,6 +402,9 @@ func restrictHistory(obj nextstep.Object, kind string) {
 		scalars, groups = "status", ""
 	case "data":
 		scalars, groups = "modelId batchId status version sourceId practiceRef missingTerms batches batchNumber columnsVerified columnsToVerify", ""
+		if _, ok := obj["terminal"].(bool); ok {
+			scalars += " onboardingVersionId profileHash basisHash revision receiptRef state challengeStatus publicationRef canonicalType workflowState reasonCode"
+		}
 	case "assets", "hits", "candidates", "deferredReaderChecks":
 		// Only presence is needed. The payload can include examples or free text.
 		_, field := obj["fieldName"]
@@ -450,7 +453,32 @@ func restrictHistory(obj nextstep.Object, kind string) {
 					delete(obj, key)
 				}
 				continue
-			case "challengeId":
+			case "resume":
+				source, _ := obj["sourceId"].(string)
+				practice, _ := obj["practiceRef"].(string)
+				raw, _ := json.Marshal(value)
+				if resume := orchestration.CSVResume(raw, source, practice); resume != nil && obj["onboardingVersionId"] == practice && obj["terminal"] == false {
+					clean, _ := json.Marshal(resume)
+					obj[key] = fileprivacy.Decode(clean)
+				} else {
+					delete(obj, key)
+				}
+				continue
+			case "terminal", "anomalyReviewPending", "changesRequested":
+				if _, ok := value.(bool); !ok {
+					delete(obj, key)
+				}
+				continue
+			case "meaningReview":
+				raw, _ := json.Marshal(value)
+				var progress analysis.CSVMeaningProgress
+				if json.Unmarshal(raw, &progress) == nil && progress.Valid() {
+					obj[key] = progress
+				} else {
+					delete(obj, key)
+				}
+				continue
+			case "outcomeReceiptRef", "verifiedReceiptRef", "challengeId":
 				if id, _ := value.(string); !analysis.CanonicalUUID(id) {
 					delete(obj, key)
 				}
@@ -465,7 +493,7 @@ func restrictHistory(obj nextstep.Object, kind string) {
 			}
 		}
 		// Only action codes participate in the policy. Never copy arbitrary lists.
-		if key == "allowedActions" && (kind == "page" || kind == "observation") {
+		if key == "allowedActions" && (kind == "page" || kind == "observation" || kind == "data" && obj["terminal"] != nil) {
 			allowed := strings.Fields("CREATE_REVISION REDRAFT_SAME_FILE HUMAN_ACTIVATE HUMAN_GRANT_BUDGET HUMAN_RECHECK LIST_CANDIDATES NONE POLL_DISCOVERY PREPARE_REVIEW READ_AGAIN RENEW_REVIEW REQUEST_APPROVAL REVISE_PROPOSAL WAIT_HUMAN_DECISION WAIT_HUMAN_REVIEW WITHDRAW_CANDIDATE")
 			switch actions := value.(type) {
 			case []any:
@@ -543,6 +571,11 @@ func chatProjection(value any) {
 // prefix or suffix alone cannot establish that a value is safe to disclose.
 var chatRuleCodes = map[string]struct{}{
 	"COLUMN_PAGE":                                 {},
+	"CSV_FILE_CHANGED":                            {},
+	"CSV_VISIBLE_ANOMALIES":                       {},
+	"CSV_PROPOSAL_REQUIRED":                       {},
+	"CSV_COMMAND_UNKNOWN":                         {},
+	"CSV_READ_PRACTICE":                           {},
 	"ROW_MODEL_RECORDED":                          {},
 	"PUBLICATION_ACTIVE":                          {},
 	"PREPARE_SOURCE_REVIEW":                       {},

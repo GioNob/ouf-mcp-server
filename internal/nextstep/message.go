@@ -319,6 +319,10 @@ func Guide(next Object) {
 	msg, _ := next["userMessage"].(string)
 	human, _ := next["human"].(Object)
 	link, _ := human["reviewUrl"].(string)
+	reason, _ := next["reasonCode"].(string)
+	if CSVHuman(reason) && next["action"] != "BLOCKED" || reason == "CSV_FILE_CHANGED" || reason == "CSV_PROPOSAL_REQUIRED" || reason == "CSV_COMMAND_UNKNOWN" {
+		return
+	}
 	turn := "aspetta, ti scrivo io qui"
 	switch next["action"] {
 	case "DONE":

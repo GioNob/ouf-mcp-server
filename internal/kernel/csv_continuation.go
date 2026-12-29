@@ -1,0 +1,101 @@
+package kernel
+
+import (
+	"encoding/json"
+	"maps"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/jsonschema-go/jsonschema"
+)
+
+// The same tools also return non-CSV results with different version types.
+func csvOutputBranches() []*jsonschema.Schema {
+	return []*jsonschema.Schema{
+		{Not: &jsonschema.Schema{Type: "object", Required: []string{"terminal"}}},
+		{Type: "object", Required: []string{"terminal"}, Properties: csvControls()},
+	}
+}
+
+// Advertise the public control fields without changing the owner manifest.
+func csvControls() map[string]*jsonschema.Schema {
+	return map[string]*jsonschema.Schema{
+		"sourceId":            {Type: "string"},
+		"onboardingVersionId": {Type: "string", Format: "uuid"},
+		"revision":            {Type: "integer", Description: "Revisione della proposta. La bozza iniziale ha revisione zero."},
+		"version":             {Type: "integer", Description: "Versione della pratica."},
+		"state":               {Type: "string"},
+		"challengeStatus":     {Type: "string", Description: "Stato della conferma della proposta."},
+		"profileHash":         {Type: "string", Description: "Impronta del profilo del file."},
+		"basisHash":           {Type: "string", Description: "Impronta della proposta registrata."},
+		"receiptRef":          {Type: "string", Format: "uuid", Description: "Ricevuta della verifica della proposta."},
+		"next":                {Type: "object", Description: "Passo da seguire adesso."},
+		"practiceRef":         {Type: "string", Format: "uuid", Description: "Pratica da riprendere, uguale a onboardingVersionId."},
+		"terminal":            {Type: "boolean", Description: "Solo true chiude la pratica, anche se i dati sono già visibili."},
+		"resume": {Type: "object", Description: "Lettura della stessa pratica dopo l’intervento indicato da next.", Required: []string{"tool", "arguments"}, Properties: map[string]*jsonschema.Schema{
+			"tool":      {Type: "string", Enum: []any{"source.onboarding.read"}},
+			"arguments": {Type: "object", Required: []string{"sourceId", "onboardingVersionId"}, Properties: map[string]*jsonschema.Schema{"sourceId": {Type: "string"}, "onboardingVersionId": {Type: "string", Format: "uuid"}}},
+		}},
+		"anomalyReviewPending": {Type: "boolean", Description: "La persona deve ancora decidere sulle anomalie dei dati pubblicati."},
+		"outcomeReceiptRef":    {Type: "string", Format: "uuid", Description: "Ricevuta del lotto pubblicato."},
+	}
+}
+
+func declaredCSV(engine nextstep.Engine, args, obs nextstep.Object) (nextstep.Object, nextstep.Object, bool) {
+	obs = maps.Clone(obs)
+	raw, _ := json.Marshal(obs)
+	c, valid := orchestration.ReadCSVContinuation(raw)
+	if !valid || c == nil || args["sourceId"] != nil && args["sourceId"] != c.SourceID || args["onboardingVersionId"] != nil && args["onboardingVersionId"] != c.PracticeRef ||
+		obs["lockVersion"] != nil && obs["version"] != obs["lockVersion"] || obs["verifiedReceiptRef"] != nil && obs["verifiedReceiptRef"] != c.ReceiptRef ||
+		c.State == "VISIBLE" && !analysis.CSVPublication(obs["publicationRef"], obs["canonicalType"]) {
+		return nextstep.ManualBlock("OWNER_STATE_UNKNOWN", "Rileggi la pratica per verificare la revisione e la scheda.", "AGENT"), nextstep.Object{}, true
+	}
+	for _, k := range []string{"rowOutcome", "loadOutcome", "failedRules"} {
+		if value, ok := obs[k]; ok {
+			raw, _ := json.Marshal(value)
+			var public any
+			if json.Unmarshal(orchestration.CSVOutcomeFields(k, raw), &public) == nil && validPublicOutcome(k, public) {
+				obs[k] = public
+			} else {
+				delete(obs, k)
+			}
+		}
+	}
+	next := engine.CSVDeclared(args, obs, c)
+	if stamp, ok := obs["expiresAt"].(string); ok {
+		if _, err := time.Parse(time.RFC3339Nano, stamp); err != nil {
+			delete(obs, "expiresAt")
+		}
+	} else {
+		delete(obs, "expiresAt")
+	}
+	if c.State != "VISIBLE" {
+		delete(obs, "publicationRef")
+		delete(obs, "canonicalType")
+	}
+	for _, key := range []string{"challengeRenewable", "challengeExpired", "humanReviewPending"} {
+		if _, ok := obs[key].(bool); !ok {
+			delete(obs, key)
+		}
+	}
+	if status, ok := obs["status"].(string); !ok || (status != "UNKNOWN" && status != "PENDING" && status != "SUCCEEDED" && status != "REJECTED") {
+		delete(obs, "status")
+	}
+	if code, _ := obs["code"].(string); code != c.Next.Reason {
+		delete(obs, "code")
+	}
+	// Rebuild both text and structured results from the same public fields.
+	out := nextstep.Object{}
+	for _, key := range []string{"state", "workflowState", "status", "code", "reasonCode", "allowedActions", "version", "lockVersion", "revision", "practiceRef", "onboardingVersionId", "sourceId", "basisHash", "profileHash", "receiptRef", "verifiedReceiptRef", "outcomeReceiptRef", "challengeStatus", "challengeExpired", "challengeRenewable", "challengeId", "expiresAt", "humanReviewPending", "changesRequested", "anomalyReviewPending", "terminal", "resume", "rowOutcome", "failedRules", "loadOutcome", "publicationRef", "canonicalType", "meaningReview"} {
+		if v, ok := obs[key]; ok {
+			out[key] = v
+		}
+	}
+	if next["action"] == "WAIT_FOR_HUMAN" {
+		out["reviewUrl"] = obs["reviewUrl"]
+	}
+	restrictHistory(out, "observation")
+	return next, out, true
+}

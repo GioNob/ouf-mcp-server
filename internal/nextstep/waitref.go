@@ -26,6 +26,7 @@ import (
 const CSVHeaderWait = "CSV_HEADER_CONFIRMATION_REQUIRED"
 
 type WaitRef struct {
+	CSVVersion     int64         `json:"cv,omitempty"`
 	ResumeCall     bool          `json:"br,omitempty"`
 	Since          int64         `json:"z,omitempty"`
 	Progress       string        `json:"p,omitempty"`
@@ -375,6 +376,9 @@ func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboar
 		ref.RevisionParent, _ = obs["parentVersionId"].(string)
 	}
 	ref.State = ObservedState(obs)
+	if CSVHuman(r.Reason) {
+		ref.CSVVersion, _ = obs["csvVersion"].(int64)
+	}
 	if r.Reason == ReviewBatch {
 		ref.Resource, _ = obs["reviewBatchId"].(string)
 	}
@@ -663,6 +667,16 @@ func (r WaitRef) ReadArgs() Object {
 	return args
 }
 
+// The link was shown on entry. A new transport window keeps the
+// original signed selector and deadline without inviting the person again.
+func (r WaitRef) CSVWaiting(token string, interval time.Duration) Object {
+	r.Terminal = []string{"DONE", "BLOCKED", "CALL_TOOL"}
+	now := time.Now()
+	r.NotBefore = now.Add(interval).Format(time.RFC3339Nano)
+	r.Message = "Attendo la decisione nella scheda già indicata."
+	return r.pollNext(token, now)
+}
+
 func (r WaitRef) Next(token string) Object {
 	if len(r.Terminal) != 0 {
 		return r.pollNext(token, time.Now())
@@ -683,6 +697,20 @@ func (r WaitRef) Next(token string) Object {
 		// The person sees the link first; the server holds ouf.wait until the next check.
 		if at, err := time.Parse(time.RFC3339Nano, r.NotBefore); err == nil {
 			s["pollAfterSeconds"] = int(max(time.Until(at), 0).Round(time.Second) / time.Second)
+		}
+	}
+	if CSVHuman(r.Reason) {
+		s["actor"] = "HUMAN_THS"
+		if r.Reason != CSVPartial {
+			delete(s["human"].(Object), "expiresAt")
+		}
+		switch r.Reason {
+		case CSVPartial:
+			s["userMessage"] = "Controlla nella scheda THS la proposta e le eventuali righe in quarantena. Dopo la decisione riprendo questa pratica."
+		case CSVAnomalies:
+			s["userMessage"] = "I dati sono pubblicati con anomalie. Verificale nella scheda THS e scegli «Prosegui con i dati pubblicati» per continuare."
+		default:
+			s["userMessage"] = "Tutte le righe sono in quarantena. Controllale nella scheda THS. Dopo la risposta riprendo questa pratica."
 		}
 	}
 	if r.Reason == CSVHeaderWait {

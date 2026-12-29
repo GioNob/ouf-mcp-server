@@ -6,7 +6,20 @@ package orchestration
 // passive record projections and unrelated homonyms so they cannot silently
 // acquire an extra owner read. Do not refresh from the source under test.
 var reviewedConsumers = map[string]string{
-	"analysis.fileReviewBinding": `BatchStart`,
+	// Public CSV checkpoints and selectors do not dispatch. TestCSVContinuationCheckpoints.
+	"analysis.CSVRevision.Closed":              "CSVRevision",
+	"analysis.CSVRevision.waitingRows":         "CSVRevision",
+	"analysis.CSVRevision.anomaliesResolved":   "CSVRevision*2",
+	"analysis.CSVRevision.practiceOutcomes":    "CSVRevision",
+	"analysis.CSVRevision.continuation":        "CSVRevision",
+	"analysis.CSVRevision.quarantine":          "CSVRevision",
+	"analysis.CSVRevision.refusalContinuation": "CSVRevision",
+	"analysis.CSVRevision.reconcileQuery":      "BatchStart CSVRevision",
+	// The existing signer applies owner clocks and the original cutoff.
+	// TestCSVContinuationRestart checks the same read across sessions.
+	"nextstep.WaitRef.CSVWaiting": `NotBefore WaitRef`,
+	"nextstep.Engine.csvHuman":    `"notBefore" "transportNotBefore" Decision Issue`,
+	"analysis.fileReviewBinding":  `BatchStart`,
 	// Availability checks only (internal/probe): they never repeat a business call.
 	"httpclient.csvTokenWait.RetryAfter": "csvTokenWait",
 	"main.barrier":                       `"Retry-After"`,
@@ -95,7 +108,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.identicalQuestion": `CSVRevision`,
 	"analysis.CSVRevision.keyAnswerForPage":  `CSVRevision`,
 	"analysis.CSVRevision.returnProgress":    `CSVRevision*2 Due*4`,
-	"analysis.Coordinator.repeatCSV":         `Action CSVRevision*8 Due*3 Observed SaveCSV TableDraft VerifyTableMandate checkDeadline mandateDecision`,
+	"analysis.Coordinator.repeatCSV":         `Action CSVRevision*10 Due*3 Observed SaveCSV TableDraft VerifyTableMandate checkDeadline mandateDecision`,
 	"analysis.CSVSummary.readFailure":        `Due mandateDecision`,
 	// The signed summary read uses the common finite budget independently of UDP.
 	"nextstep.Engine.readBudget":       `Action DecideAttempt`,
@@ -715,7 +728,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.modelHash":         `CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress":    `CSVRevision Due`,
-	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*23 Code DecideAttempt*5 Decision Diagnosis*7 Due*4 Observation*9 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
+	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*27 Code DecideAttempt*5 Decision Diagnosis*7 Due*4 Observation*9 OwnerObservation*4 State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
 	"analysis.CSVRevision.boundProposals":    `CSVRevision`,
 	"analysis.CSVRevision.ValidateSummaries": `CSVRevision`,
 	// Reads a refusal already recorded and only names its column.
@@ -899,10 +912,10 @@ var reviewedConsumers = map[string]string{
 	// CSV routing and safe inventory | TestCSVStartWithoutEnvironmentAndLostCreate/path
 	"kernel.workflowServer.loadConfirmedTableOnboarding": `batchReadFailure*3 batchStartForRead`,
 	"kernel.workflowServer.csvPage":                      `BatchStart CSVRevision`,
-	"kernel.workflowServer.csvPageUntil":                 `BatchStart CSVNext CSVRevision Due batchReadFailure tableMCPError*3`,
+	"kernel.workflowServer.csvPageUntil":                 `BatchStart CSVNext CSVRevision Due batchReadFailure*2 tableMCPError*3`,
 	// Meaning review conflicts offer a fresh draft read, never a local retry.
 	"kernel.workflowServer.csvStation": `BatchStart CSVKeyPropertyError CSVRevision CSVStep SafeError batchReadFailure*3 tableMCPError`,
-	"kernel.workflowServer.csvResume":  `Action DecideAttempt DecisionFromError Observation Observed VerifyTableMandate batchStartForRead`,
+	"kernel.workflowServer.csvResume":  `Action CSVRevision DecideAttempt DecisionFromError Observation Observed VerifyTableMandate batchStartForRead csvHead`,
 
 	// Separate discovery adoption protocol | TestSemanticAdoptionReceiptsReplayLossAndOwnerError
 	"kernel.callDiscoveryAdoption":        `Call Due*2 Observation*5 attachObservation governedCallErrorResult`,
@@ -936,7 +949,7 @@ var reviewedConsumers = map[string]string{
 	// Wait verification and observation propagation | TestMachineWaitOwnerFloor
 	"kernel.workflowServer.registerWait":    `WaitRef*2`,
 	"kernel.workflowServer.wait":            `Open*2`,
-	"kernel.workflowServer.waitObservation": `"notBefore" Action DecideAttempt Decision*3 Due*4 NotBefore Observation OwnerDue*3 OwnerObservation*2 Postpone*9 ReadBatchStart SavedObservation WaitRef governedCallErrorResult`,
+	"kernel.workflowServer.waitObservation": `"notBefore" Action DecideAttempt Decision*3 Due*4 NotBefore Observation OwnerDue*4 OwnerObservation*2 Postpone*10 ReadBatchStart SavedObservation WaitRef governedCallErrorResult`,
 	"kernel.newWorkflowServer":              `Read`,
 	"kernel.workflowServer.register":        `admitPublishedStep analysisReadError*2 summaryFailure`,
 	"kernel.attachObservation":              `"ouf/ownerNotBefore" "ouf/ownerObservation"*2 Due*4 OwnerObservation*2`,
@@ -959,7 +972,7 @@ var reviewedConsumers = map[string]string{
 	"nextstep.Engine.BatchReviewNext": `Decision*2 Issue*2`,
 
 	// CSV continuations and explicit choices | TestCSVStartWithoutEnvironmentAndLostCreate/path
-	"nextstep.Engine.CSVNext":              `"notBefore" BatchStatusNext CSVRevision Decision Due*7 Issue TableDraft`,
+	"nextstep.Engine.CSVNext":              `"notBefore"*2 BatchStatusNext CSVRevision Decision Due*9 Issue TableDraft`,
 	"nextstep.Engine.CSVOpening":           `"notBefore" Action Decision Due`,
 	"nextstep.Engine.CSVPlanKey":           `TableDraft`,
 	"nextstep.Engine.CSVKeyDecision":       `CSVKeyPropertyError`,

@@ -280,4 +280,20 @@ func TestEpochPostgresFindsOpenWork(t *testing.T) {
 			t.Fatal(state, got)
 		}
 	}
+
+	// Persist and reread the same draft across separate queue lookups.
+	for _, tc := range []struct {
+		state    string
+		terminal bool
+		want     string
+	}{
+		{"VISIBLE", false, id}, {"VISIBLE", true, ""}, {"DRAFT", false, id}, {"DRAFT", true, ""},
+	} {
+		if _, err = s.pool.Exec(ctx, `update ouf_mcp.csv_row_revision set checkpoint=checkpoint||jsonb_build_object('State',$2::text,'Continuation',jsonb_build_object('terminal',$3::boolean)) where analysis_id=$1`, id, tc.state, tc.terminal); err != nil {
+			t.Fatal(err)
+		}
+		if got := find(scope, start.Profile, start.Authority); got != tc.want {
+			t.Fatal(tc.state, tc.terminal, got)
+		}
+	}
 }

@@ -78,6 +78,9 @@ func (s *workflowServer) csvStation(ctx context.Context, c analysis.Coordinator,
 		rev, err = c.CSVStep(ctx, i, start, cmd)
 	}
 
+	if errors.Is(err, analysis.ErrCSVFileChanged) {
+		return localBatchResult(nextstep.Object{"analysisId": id, "code": "CSV_FILE_CHANGED"}, nextstep.CSVFileChanged())
+	}
 	if errors.Is(err, analysis.ErrCSVKeySearch) {
 		return s.csvKeySearch(ctx, c, i, id)
 	}
@@ -217,6 +220,9 @@ func (s *workflowServer) csvSentPage(ctx context.Context, c analysis.Coordinator
 	if start.CSV != nil && start.CSV.Pin.CodelistV2() {
 		projectVocabularyBasis(ctx, body)
 	}
+	if errors.Is(err, analysis.ErrCSVFileChanged) {
+		return localBatchResult(body, nextstep.CSVFileChanged())
+	}
 	if d := orchestration.DecisionFromError(err); d.Action() == orchestration.Wait {
 		return localBatchResult(body, s.engine(ctx).CSVSentWait(start.ID, d.Due(), sent.WatchUntil(start, time.Now())))
 	}
@@ -225,7 +231,7 @@ func (s *workflowServer) csvSentPage(ctx context.Context, c analysis.Coordinator
 		result.Meta[batchNextMeta] = nextstep.CSVSentStop("", start)
 		return result
 	}
-	if !rev.Watchable() {
+	if rev.Continuation == nil && !rev.Watchable() {
 		body["station"], body["data"] = "BLOCKED", nextstep.Object{"status": rev.State}
 		return localBatchResult(body, nextstep.CSVSentStop(rev.State, start))
 	}
@@ -314,6 +320,23 @@ func (s *workflowServer) csvPageUntil(ctx context.Context, start analysis.BatchS
 		delete(data, "practiceRef")
 		delete(data, "sourceId")
 		delete(data, "modelId")
+	}
+	if rev.Continuation != nil {
+		raw, _ := json.Marshal(rev.Continuation)
+		var fields nextstep.Object
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if dec.Decode(&fields) != nil {
+			return batchReadFailure(id, analysis.ErrInvalid)
+		}
+		for key, v := range fields {
+			data[key] = v
+		}
+		if human, ok := next["human"].(nextstep.Object); ok && next["action"] == "WAIT_FOR_HUMAN" {
+			data["reviewUrl"] = human["reviewUrl"]
+		} else {
+			delete(data, "reviewUrl")
+		}
 	}
 	if rev.State == "CURRENT" {
 		data["items"], data["hasMore"] = []any{}, false
@@ -503,7 +526,21 @@ func (s *workflowServer) csvResume(ctx context.Context, input, body, fallback ne
 		if source, present := item["sourceId"]; present && source != start.CSV.Pin.SourceID {
 			continue
 		}
+		if followed && closed.sent.Closed() {
+			continue
+		}
 		if !followed {
+			if _, ok := store.(interface {
+				CSVHead(context.Context, analysis.Scope, string) (*analysis.CSVRevision, error)
+			}); ok {
+				head, err := csvHead(ctx, c, i.Identity, start)
+				if step := waits(err); step != nil {
+					return step
+				}
+				if err != nil || head != nil && head.Closed() {
+					continue
+				}
+			}
 			if err := analysis.VerifyTableMandate(ctx, start); err != nil {
 				if step := waits(err); step != nil {
 					return step

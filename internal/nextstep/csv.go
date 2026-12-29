@@ -242,6 +242,51 @@ func (e Engine) CSVOpeningDuplicate(args Object) Object {
 
 // Only the checkpoint bound to this batch supplies the final selectors.
 func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (station string, next Object) {
+	if c := r.Continuation; c != nil {
+		if !c.For(p.SourceID, p.PracticeRef, p.ProfileHash) {
+			return "BLOCKED", BatchBlock(BatchUnavailable)
+		}
+		if c.Terminal {
+			if c.Next.Action == "DONE" {
+				msg := "La pratica è conclusa."
+				if c.State == "VISIBLE" {
+					msg = csvLoadMessage(r.LoadOutcome)
+				}
+				return "DONE", apiDone(c.Next.Reason, msg, c.Next.Outcome)
+			}
+			return "BLOCKED", ManualBlock(c.Next.Reason, "La pratica si è chiusa senza proseguire.", "AGENT")
+		}
+		if r.Due.After(e.clock()) {
+			obs := Object{"notBefore": r.Due.UTC().Format(time.RFC3339Nano), "deadline": end.UTC().Format(time.RFC3339Nano)}
+			return "VERIFY", e.ownerPoll(CSVProgress, "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, obs, []string{"DONE", "BLOCKED", "THS"})
+		}
+		if c.Next.Actor == "HUMAN_THS" || c.Next.Action == "WAIT_FOR_HUMAN" {
+			link := r.ReviewURL
+			if r.AllRowsQuarantined() {
+				link = r.ReasonsURL
+			}
+			obs := Object{"reviewUrl": link, "publicationRef": r.PublicationRef}
+			if !r.ReviewEnd.IsZero() {
+				obs["expiresAt"] = r.ReviewEnd.UTC().Format(time.RFC3339Nano)
+			}
+			return "THS", e.csvHuman(c, obs, "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, end)
+		}
+		if c.Next.Reason == "CSV_FILE_CHANGED" {
+			return "BLOCKED", CSVFileChanged()
+		}
+		// Keep the batch selector: ROW_MODEL rereads the pinned owner practice
+		// and saves the observation under the same draft fence.
+		if c.IsPracticeRead(c.Next) {
+			return "VERIFY", e.ownerCall(c.Next.Reason, "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, Object{"deadline": end.UTC().Format(time.RFC3339Nano)})
+		}
+		if c.Next.Action == "POLL" {
+			e.PollIntervalSeconds = max(e.PollIntervalSeconds, c.Next.PollAfterSeconds)
+			return "VERIFY", e.ownerPoll(CSVProgress, "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, Object{"deadline": end.UTC().Format(time.RFC3339Nano)}, c.Next.TerminalStates)
+		}
+		if c.Next.Action == "BLOCKED" && (r.State == "VISIBLE" || r.State == "CURRENT" || r.State == "PASS" || c.Next.Reason == "CSV_COMMAND_UNKNOWN" || c.Next.Actor != "AGENT") {
+			return "BLOCKED", e.CSVDeclared(nil, nil, c)
+		}
+	}
 	if r.State == "CURRENT" {
 		return "DONE", CSVCurrent()
 	}

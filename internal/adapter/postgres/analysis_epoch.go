@@ -116,12 +116,12 @@ func reopenRights(ctx context.Context, tx pgx.Tx, start analysis.BatchStart) err
 func (s *Store) OpenTableAnalysis(ctx context.Context, scope analysis.Scope, checksum string, p analysis.Profile, authority string) (string, error) {
 	rows, err := s.pool.Query(ctx, `select a.analysis_id,m.start_ref::text,m.mandate_ref::text,m.generation,m.mandate_binding from ouf_mcp.profile_analysis a
  join ouf_mcp.analysis_table_draft d using(analysis_id) join ouf_mcp.analysis_batch_mandate m using(analysis_id)
- left join lateral (select checkpoint->>'State' as state from ouf_mcp.csv_row_revision r where r.analysis_id=a.analysis_id order by revision desc limit 1) r on true
+ left join lateral (select checkpoint->>'State' as state,checkpoint->'Continuation'->>'terminal' as terminal from ouf_mcp.csv_row_revision r where r.analysis_id=a.analysis_id order by revision desc limit 1) r on true
  where a.service_principal_id=$1 and a.principal_id=$2 and a.tenant_id=$3 and a.manifest_checksum=any($4::char(64)[])
  and a.profile->>'mode'='TABLE_DISCOVERY_V1' and a.profile ? 'csv' and a.profile->>'authorityBinding'=$5
  and a.profile->>'assetId'=$6 and a.profile->>'profileId'=$7 and a.profile->>'schemaHash'=$8 and a.profile->>'unitRef'=$9
  and m.state='ACTIVE' and d.phase<>'BLOCKED'
- and coalesce(r.state,'') not in ('VISIBLE','REJECTED','REVOKED','CANCELLED')
+ and coalesce(r.terminal::boolean,coalesce(r.state,'') in ('VISIBLE','REJECTED','REVOKED','CANCELLED')) is false
  order by r.state is not null desc,a.created_at desc`,
 		scope.Service, scope.Principal, scope.Tenant, manifest.AnalysisManifests(checksum), authority, p.AssetID, p.ProfileID, p.SchemaHash, p.UnitRef)
 	if err != nil {

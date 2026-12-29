@@ -81,15 +81,16 @@ func (r CSVRevision) RevisionScope() string {
 }
 
 type CSVRevision struct {
-	RowOutcome        *orchestration.RowDecision  `json:",omitempty"`
-	LoadOutcome       *orchestration.LoadDecision `json:",omitempty"`
-	FailedRules       []orchestration.FailedRule  `json:",omitempty"`
-	VersionCounts     *CSVVersionCounts           `json:",omitempty"`
-	DuplicateLink     string                      `json:"-"`
-	MeaningOffers     *CSVMeaningOffers           `json:",omitempty"`
-	MeaningOffersHash string                      `json:",omitempty"`
-	Meaning           *csvMeaningHistory          `json:",omitempty"`
-	MeaningReview     *CSVMeaningProgress         `json:",omitempty"`
+	Continuation      *orchestration.CSVContinuation `json:",omitempty"`
+	RowOutcome        *orchestration.RowDecision     `json:",omitempty"`
+	LoadOutcome       *orchestration.LoadDecision    `json:",omitempty"`
+	FailedRules       []orchestration.FailedRule     `json:",omitempty"`
+	VersionCounts     *CSVVersionCounts              `json:",omitempty"`
+	DuplicateLink     string                         `json:"-"`
+	MeaningOffers     *CSVMeaningOffers              `json:",omitempty"`
+	MeaningOffersHash string                         `json:",omitempty"`
+	Meaning           *csvMeaningHistory             `json:",omitempty"`
+	MeaningReview     *CSVMeaningProgress            `json:",omitempty"`
 	// One durable open incident for this revision, cleared on recovery.
 	VocabularyIncident time.Time `json:",omitzero"`
 	// Vocabularies that did not recognize the values of a column.
@@ -126,7 +127,7 @@ type CSVRevision struct {
 	Outcome                       *CSVOutcome `json:",omitempty"` // Counts of the finished load. An older checkpoint has none.
 	PreviousPin                   *CSVPin     `json:",omitempty"`
 	ReplacementPin                *CSVPin     `json:"-"`
-	// Only the reasons page for a terminal quarantine survives a restart.
+	// Only the practice link survives a restart. Challenge links require a fresh read.
 	ReasonsURL string `json:",omitempty"`
 	// The question of the owner about the keys, and the reasons already asked. See csv_key_return.go.
 	KeyReturn   *orchestration.KeyReturn `json:",omitempty"`
@@ -173,7 +174,7 @@ func (r CSVRevision) NextRevision() int64 {
 }
 
 func (r CSVRevision) CanAdvance(next CSVRevision) bool {
-	if !r.validOffers() || !next.validOffers() || r.MeaningOffersHash != next.MeaningOffersHash {
+	if r.Closed() || !r.validOffers() || !next.validOffers() || r.MeaningOffersHash != next.MeaningOffersHash {
 		return false
 	}
 	if r.State == "HELD" && next.State == CSVRefused {
@@ -187,7 +188,10 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 		session := next.Recoveries[len(r.Recoveries)]
 		return session.DecisionRef == key && session.PriorAttempts == r.chargedAttempts() && Digest(r.resumed(session)) == Digest(next)
 	}
-	if r.State == CSVRefused && next.State == r.State && next.Serial == r.Serial+1 && (r.KeyAgain || r.identicalQuestion()) {
+	if r.State == CSVRefused && next.State == r.State && next.Serial == r.Serial+1 && (r.KeyAgain || r.identicalQuestion() || r.waitingRows()) {
+		if r.waitingRows() && next.Closed() && next.Continuation.For(r.Continuation.SourceID, r.Continuation.PracticeRef, r.Continuation.ProfileHash) && next.Continuation.Revision == r.Continuation.Revision && next.OwnerVersion >= r.OwnerVersion {
+			r.Continuation, r.OwnerVersion, r.ReasonsURL = next.Continuation, next.OwnerVersion, ""
+		}
 		return r.returnProgress(next)
 	}
 	// A proven refusal consumes no owner revision. Rebinding its version
@@ -258,7 +262,7 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 			progress = progress || r.looksAgain(next)
 		}
 	}
-	if r.State == "VISIBLE" && next.State == r.State && next.OwnerVersion > r.OwnerVersion {
+	if r.State == "VISIBLE" && next.State == r.State && (next.OwnerVersion > r.OwnerVersion || r.anomaliesResolved(next)) {
 		progress = true
 	}
 	if r.State == "IN_REVIEW" && next.State == r.State {
@@ -308,8 +312,7 @@ func (r CSVRevision) Sent() bool {
 	return r.Revision > 1 || r.Delivery != DeliveryPrepared && r.Delivery != DeliveryRefused
 }
 
-// AllRowsQuarantined is a terminal result, even if the first proposal
-// was refused before the owner accepted it.
+// A refusal describes the rows. Only the owner can close a current practice.
 func (r CSVRevision) AllRowsQuarantined() bool {
 	return r.ExecutionStop == CSVAllRowsQuarantined ||
 		(r.State == CSVRefused || r.State == "BLOCKED") && slices.Contains(r.Reasons, CSVAllRowsQuarantined)
@@ -327,7 +330,7 @@ func (r CSVRevision) Admit(key, intent string) error {
 		}
 		return nil
 	}
-	if !CSVEditable(r.State) || slices.Contains(r.Reasons, CSVAllRowsQuarantined) {
+	if r.Closed() || !CSVEditable(r.State) || slices.Contains(r.Reasons, CSVAllRowsQuarantined) {
 		return ErrConflict
 	}
 	return nil

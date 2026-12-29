@@ -108,6 +108,7 @@ func (c Coordinator) checkPrepare(ctx context.Context, i orchestration.Identity,
 }
 
 type reconcileReply struct {
+	continuation                                  *orchestration.CSVContinuation
 	Status, RequestHash, PracticeRef, State, Code string
 	Version                                       int64
 }
@@ -146,14 +147,19 @@ func ownerReceipt(raw []byte, hash string) (reconcileReply, error) {
 	if r.RequestHash != hash {
 		return r, ErrKeyReuse
 	}
+	c, valid := orchestration.ReadCSVContinuation(raw)
+	if !valid {
+		return r, ErrProfile
+	}
+	r.continuation = c
 	switch r.Status {
 	case "UNKNOWN", "PENDING":
-		if len(fields) != 2 {
+		if c == nil && len(fields) != 2 {
 			return r, ErrProfile
 		}
 		return r, ErrUnavailable
 	case "REJECTED":
-		if len(fields) != 3 || fields["code"] == nil || !rowReasonCode.MatchString(r.Code) {
+		if c == nil && len(fields) != 3 || fields["code"] == nil || !rowReasonCode.MatchString(r.Code) {
 			return r, ErrProfile
 		}
 		if r.Code == "IDEMPOTENCY_KEY_REUSE" || r.Code == "ONB_COMMAND_KEY_CONFLICT" {
@@ -161,7 +167,7 @@ func ownerReceipt(raw []byte, hash string) (reconcileReply, error) {
 		}
 		return r, ErrConflict
 	case "SUCCEEDED":
-		if len(fields) != 5 || fields["practiceRef"] == nil || fields["version"] == nil || fields["state"] == nil ||
+		if c == nil && len(fields) != 5 || fields["practiceRef"] == nil || fields["version"] == nil || fields["state"] == nil ||
 			r.Version < 1 || strings.TrimSpace(r.State) == "" || !CanonicalUUID(r.PracticeRef) || r.PracticeRef == uuid.Nil.String() {
 			return r, ErrProfile
 		}
@@ -259,9 +265,13 @@ func (c Coordinator) recoverRow(ctx context.Context, i orchestration.Identity, s
 
 func (p RowProgress) reconcileArgs(batchID string) map[string]any {
 	mut := p.Mutation
-	return map[string]any{
+	args := map[string]any{
 		"batchId": batchID, "analysisId": p.ModelID, "operation": mut.Operation, "commandKey": mut.CommandKey, "requestHash": mut.RequestHash,
 	}
+	if p.PracticeRef != "" {
+		args["practiceRef"] = p.PracticeRef
+	}
+	return args
 }
 
 func (c Coordinator) lookupRowReceipt(ctx context.Context, i orchestration.Identity, store RowStore, start BatchStart, intent orchestration.SourceAPIIntent) (reconcileReply, error) {

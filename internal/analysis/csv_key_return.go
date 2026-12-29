@@ -51,6 +51,11 @@ func (r *CSVRevision) keyReturned(code string, body []byte, confirmed []string, 
 		return
 	}
 	if b.Pin.public() {
+		if r.waitingRows() && CSVReasonsLink(b.Pin.PracticeRef, card.ReviewURL) && r.publicOutcomes(body, b.Pin.ColumnCount) && (r.RowOutcome == nil || r.RowOutcome.Status == "ALL") {
+			r.KeyReturn = &orchestration.KeyReturn{Page: true}
+			r.KeyBinding = r.returnBinding()
+			return
+		}
 		if !r.publicOutcomes(body, b.Pin.ColumnCount) || r.RowOutcome == nil || r.Reading == nil || r.RowOutcome.HasMoreQuestions {
 			return
 		}
@@ -239,7 +244,11 @@ func (r CSVRevision) copyAnswer(k *orchestration.KeyReturn) string {
 	return Digest([]any{r.BasisHash, r.Reading, k.Copies})
 }
 func (r CSVRevision) keyAnswerForPage() string {
-	return csvAnswerKey([]any{orchestration.IdenticalRows, r.CommandKey, r.KeyBinding})
+	reason := orchestration.IdenticalRows
+	if r.waitingRows() {
+		reason = CSVAllRowsQuarantined
+	}
+	return csvAnswerKey([]any{reason, r.CommandKey, r.KeyBinding})
 }
 
 // Only a wait, a negative page read or a withdrawn automatic confirmation
@@ -288,7 +297,7 @@ func (c Coordinator) repeatCSV(ctx context.Context, i orchestration.Identity, su
 		next.Due = time.Time{}
 		next.KeyAgain = false
 		next.ConsecutiveFailures = 0
-		if r.identicalQuestion() || r.KeyBinding != r.returnBinding() || r.DraftRevision != d.Revision {
+		if r.identicalQuestion() || r.waitingRows() || r.KeyBinding != r.returnBinding() || r.DraftRevision != d.Revision {
 			next.KeyReturn = nil
 			next.KeyBinding = ""
 		}
@@ -307,7 +316,7 @@ func (c Coordinator) repeatCSV(ctx context.Context, i orchestration.Identity, su
 		return CSVRevision{}, err
 	}
 	p := s.CSV.Pin
-	if r.identicalQuestion() {
+	if r.identicalQuestion() || r.waitingRows() {
 		if !CSVReasonsLink(p.PracticeRef, r.ReasonsURL) {
 			return decline()
 		}
@@ -327,17 +336,48 @@ func (c Coordinator) repeatCSV(ctx context.Context, i orchestration.Identity, su
 			Revision                                          *int64
 			RowOutcome, Next                                  json.RawMessage
 		}
-		if res.Replay || !ValidEvidenceJSON(res.Body) || json.Unmarshal(res.Body, &owner) != nil || owner.Revision == nil || owner.SourceID != p.SourceID || owner.ProfileHash != p.ProfileHash || owner.OnboardingVersionID != p.PracticeRef || owner.Version != r.OwnerVersion || owner.LockVersion != owner.Version || *owner.Revision != r.Revision-1 || !rowOwnerNext(owner.Next) || !csvDraftState(owner.State, *owner.Revision) {
-			return decline()
-		}
-		rows, ok := orchestration.ReadRowOutcome(owner.RowOutcome)
-		if !ok || rows.Rows != s.CSV.snapshot().Observed.RowCount || rows.Entered == 0 || !r.KeyReturn.CopiesConfirmed(owner.RowOutcome) {
-			next.ConsecutiveFailures = 0
-			return save(next)
+		if r.waitingRows() {
+			current, valid := orchestration.ReadCSVContinuation(res.Body)
+			if res.Replay || !valid || !current.For(p.SourceID, p.PracticeRef, p.ProfileHash) || current.Version < r.OwnerVersion || current.Revision != r.Continuation.Revision || current.BasisHash != r.Continuation.BasisHash || current.ReceiptRef != r.Continuation.ReceiptRef || json.Unmarshal(res.Body, &owner) != nil || owner.LockVersion != 0 && owner.LockVersion != current.Version {
+				return CSVRevision{}, ErrConflict
+			}
+			owner.RowOutcome = orchestration.CSVOutcomeFields("rowOutcome", owner.RowOutcome)
+			if current.Terminal {
+				next.Continuation = current
+				next.OwnerVersion = current.Version
+				next.KeyReturn = nil
+				next.KeyBinding = ""
+				next.ReasonsURL = ""
+				return save(next)
+			}
+			if current.Next.Actor == "HUMAN_THS" && current.Next.Reason == CSVAllRowsQuarantined {
+				return r, nil
+			}
+			if owner.LockVersion != current.Version || current.Next.Actor != "AGENT" || current.Next.Reason != "CSV_PROPOSAL_REQUIRED" || !csvDraftState(current.State, current.Revision) || len(owner.RowOutcome) > 0 && orchestration.PublicRows(owner.RowOutcome, p.ColumnCount) == nil {
+				return CSVRevision{}, ErrConflict
+			}
+			if rows := orchestration.PublicRows(owner.RowOutcome, p.ColumnCount); rows != nil && (rows.Status == "ALL" || rows.HasMoreQuestions || len(rows.Questions) > 0) {
+				return r, nil
+			}
+			next.OwnerVersion = current.Version
+			args["expectedVersion"] = current.Version
+		} else {
+			if res.Replay || !ValidEvidenceJSON(res.Body) || json.Unmarshal(res.Body, &owner) != nil || owner.Revision == nil || owner.SourceID != p.SourceID || owner.ProfileHash != p.ProfileHash || owner.OnboardingVersionID != p.PracticeRef || owner.Version != r.OwnerVersion || owner.LockVersion != owner.Version || *owner.Revision != r.Revision-1 || !rowOwnerNext(owner.Next) || !csvDraftState(owner.State, *owner.Revision) {
+				return decline()
+			}
+			rows, ok := orchestration.ReadRowOutcome(owner.RowOutcome)
+			if !ok || rows.Rows != s.CSV.snapshot().Observed.RowCount || rows.Entered == 0 || !r.KeyReturn.CopiesConfirmed(owner.RowOutcome) {
+				next.ConsecutiveFailures = 0
+				return save(next)
+			}
 		}
 	}
 	cmd := r.sameAgain(s.ID, d.Revision)
-	if r.identicalQuestion() {
+	if r.waitingRows() {
+		cmd.CommandKey = r.keyAnswerForPage()
+		next.Continuation = nil
+		next.RowOutcome = nil
+	} else if r.identicalQuestion() {
 		cmd.CommandKey = r.keyAnswerForPage()
 		next.KeyAsked = append(slices.Clone(r.KeyAsked), r.copyAnswer(r.KeyReturn))
 	}

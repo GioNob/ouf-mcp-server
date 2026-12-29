@@ -386,7 +386,7 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 	batchStatus := machine && nextstep.IsBatchStatusPoll(ref.Reason) && ref.Read == "source.analysis.read" && ref.Args["view"] == "STATUS"
 	batchReview := ref.Read == "semantic.proposal.read" && ref.Args["projection"] == analysis.BatchMode
 	class, _, _ := nextstep.ClassifyFailure(ref.Reason)
-	csvWait := ref.Read == "source.analysis.read" && ref.Args["view"] == "ROW_MODEL" && (ref.Reason == nextstep.CSVProgress || ref.Reason == nextstep.CSVReviewWait || ref.Reason == nextstep.CSVTermsWait || machine && class == nextstep.FailureRetry)
+	csvWait := ref.Read == "source.analysis.read" && ref.Args["view"] == "ROW_MODEL" && (nextstep.CSVHuman(ref.Reason) || ref.Reason == nextstep.CSVProgress || ref.Reason == nextstep.CSVReviewWait || ref.Reason == nextstep.CSVTermsWait || machine && class == nextstep.FailureRetry)
 	batch := batchStatus || s.batchReadSelector(ctx, ref.Read, ref.Args)
 	defer func() {
 		if batch {
@@ -614,6 +614,9 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 			// Upgrade pre-enable digest waits without asking for the input again.
 			return waitResult(false, last, w.signer.Postpone(binding, ref, due, exp))
 		}
+		if nextstep.CSVHuman(ref.Reason) {
+			return waitResult(false, last, ref.CSVWaiting(token, w.interval))
+		}
 		return waitResult(false, last, ref.Next(token))
 	}
 	// Resume immediately unless the owner or a previous check set a floor.
@@ -735,7 +738,10 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 				if code, ok := body["code"].(string); ok && nextstep.AdmissionWindowCode(code) {
 					return windowRefusal(result)
 				}
-				if ref.Reason == nextstep.CSVHeaderWait {
+				if nextstep.CSVHuman(ref.Reason) && (body["code"] == "CSV_FILE_CHANGED" || body["Code"] == "CSV_FILE_CHANGED") {
+					return waitResult(true, nil, nextstep.CSVFileChanged())
+				}
+				if ref.Reason == nextstep.CSVHeaderWait || nextstep.CSVHuman(ref.Reason) {
 					// Keep the signed profile version and cutoff across an outage.
 					// A new machine poll would lose both.
 					status, _ := strconv.Atoi(fmt.Sprint(body["Status"]))
@@ -770,6 +776,28 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 				}
 				return waitError(result, readNext())
 			}
+			if nextstep.CSVHuman(ref.Reason) && !csvWait {
+				raw, _ := json.Marshal(body)
+				current, valid := orchestration.ReadCSVContinuation(raw)
+				publication, _ := body["publicationRef"].(string)
+				if !valid || current == nil || current.Version < ref.CSVVersion || nextstep.CSVWaitBinding(current, publication, ref.Reason) != ref.Version {
+					return stop("WAIT_RESOURCE_CHANGED")
+				}
+				step, public, _ := s.resultNext(ctx, s.observedEngine(ctx, result), t.capability, args, body, result, false)
+				if step["action"] == "WAIT_FOR_HUMAN" && step["reasonCode"] == ref.Reason && public["reviewUrl"] == ref.URL {
+					delete(public, "reviewUrl")
+					last = public
+					at, ok := orchestration.OwnerDue(obs, time.Now(), time.Time{}, "")
+					if !ok {
+						return stop("RETRY_WINDOW_UNAVAILABLE")
+					}
+					if at.After(time.Now()) {
+						return waitResult(false, last, w.signer.Postpone(binding, ref, at, exp))
+					}
+					continue
+				}
+				return waitResult(true, public, step)
+			}
 			if machine && body["next"] != nil && (summaryInput(ref.Read, ref.Args) || batch) {
 				structured, _ := result.StructuredContent.(nextstep.Object)
 				if projected, ok := structured["next"].(nextstep.Object); ok {
@@ -787,6 +815,22 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 				}
 				data, _ := body["data"].(nextstep.Object)
 				last = nextstep.Object{"analysisId": body["analysisId"], "revisionScope": body["revisionScope"], "revision": body["revision"], "station": body["station"], "status": data["status"]}
+				if nextstep.CSVHuman(ref.Reason) && data["terminal"] != nil {
+					// Keep the owner revision separate from the local draft number.
+					summary := nextstep.Object{}
+					for _, key := range []string{"practiceRef", "onboardingVersionId", "sourceId", "revision", "version", "state", "workflowState", "reasonCode", "allowedActions", "challengeStatus", "basisHash", "profileHash", "receiptRef", "verifiedReceiptRef", "outcomeReceiptRef", "anomalyReviewPending", "publicationRef", "canonicalType", "terminal", "resume", "rowOutcome", "loadOutcome", "failedRules"} {
+						if value, ok := data[key]; ok {
+							summary[key] = value
+						}
+					}
+					last["data"] = summary
+				}
+				if nextstep.CSVHuman(ref.Reason) && projected["action"] == "WAIT_FOR_HUMAN" && projected["reasonCode"] == ref.Reason {
+					human, _ := projected["human"].(nextstep.Object)
+					if human["reviewUrl"] == ref.URL {
+						continue
+					}
+				}
 				if !machine && body["basisHash"] == ref.Version && projected["action"] == "WAIT_FOR_HUMAN" {
 					continue
 				}

@@ -161,8 +161,11 @@ func (c Coordinator) settle(ctx context.Context, i orchestration.Identity, sum s
 	if err = c.csvAuthority(ctx, i, s); err != nil {
 		return rev, wait, obs, err
 	}
-	query := csvObject{"batchId": s.ID, "analysisId": s.CSV.ModelID, "operation": "PROPOSE", "commandKey": rev.CommandKey, "requestHash": rev.RequestHash}
+	query := rev.reconcileQuery(s)
 	result, err := c.csvCall(ctx, i, sum, s.Epoch, csvRead, orchestration.RowReconcile, query, s.CSV.Pin)
+	if errors.Is(err, ErrCSVFileChanged) {
+		return rev, wait, obs, err
+	}
 	if err == nil {
 		if err = rev.reconcile(s, result.Body); err == nil {
 			rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
@@ -197,6 +200,10 @@ func (c Coordinator) settle(ctx context.Context, i orchestration.Identity, sum s
 		owner.SourceID != p.SourceID || owner.OnboardingVersionID != p.PracticeRef || owner.Version < rev.OwnerVersion || !rowOwnerNext(owner.Next) {
 		return rev, wait, obs, ErrProfile
 	}
+	control, valid := orchestration.ReadCSVContinuation(result.Body)
+	if !valid || control != nil && (!control.For(p.SourceID, p.PracticeRef, p.ProfileHash) || control.Terminal) {
+		return rev, wait, obs, ErrConflict
+	}
 	switch *owner.Revision {
 	case rev.Revision:
 		if owner.BasisHash == rev.BasisHash && owner.State != "REJECTED" && owner.Version > rev.OwnerVersion {
@@ -205,9 +212,13 @@ func (c Coordinator) settle(ctx context.Context, i orchestration.Identity, sum s
 				return rev, wait, obs, err
 			}
 			rev.Due, rev.ConsecutiveFailures = time.Time{}, 0
+			rev.Continuation = control
 			return rev, wait, obs, nil
 		}
 	case rev.Revision - 1:
+		if !csvDraftContinuation(result.Body, p) {
+			return rev, wait, obs, ErrConflict
+		}
 		free := owner.Version == rev.OwnerVersion
 		if !free {
 			// Only a new catalog can move the version of the same revision.

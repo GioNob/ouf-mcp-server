@@ -129,7 +129,21 @@ func aggregateReceipt(raw, args []byte) []byte {
 		return nil
 	}
 	if reduced {
-		safe, _ := json.Marshal(map[string]any{"code": body.Code, "workflowState": "ERROR", "reasonCode": "OWNER_ERROR", "allowedActions": []string{"NONE"}, "codelistSummaries": []any{public}, "next": map[string]any{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "AGENT", "reasonCode": body.Code, "alternatives": []any{}, "userMessage": "Rivedi la proposta e richiedi una nuova verifica."}})
+		c, valid := ReadCSVContinuation(raw)
+		if !valid {
+			return nil
+		}
+		card := map[string]any{}
+		if c != nil {
+			wire, _ := json.Marshal(c)
+			if json.Unmarshal(wire, &card) != nil {
+				return nil
+			}
+		}
+		card["code"], card["workflowState"], card["reasonCode"], card["allowedActions"] = body.Code, "ERROR", "OWNER_ERROR", []string{"NONE"}
+		card["codelistSummaries"] = []any{public}
+		card["next"] = map[string]any{"contract": "ouf.next-step.v1", "action": "BLOCKED", "actor": "AGENT", "reasonCode": body.Code, "alternatives": []any{}, "userMessage": "Rivedi la proposta e richiedi una nuova verifica."}
+		safe, _ := json.Marshal(card)
 		return safe
 	}
 	safe, _ := json.Marshal(map[string]any{"code": body.Code, "next": body.Next, "codelistSummaries": body.CodelistSummaries})

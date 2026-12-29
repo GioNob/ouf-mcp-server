@@ -281,10 +281,27 @@ func heldReasons(raw json.RawMessage, held int64) []HeldReason {
 	return data.Reasons
 }
 
+func (r *CSVRevision) practiceOutcomes(p CSVPin, body []byte) bool {
+	if p.public() {
+		return r.publicOutcomes(body, p.ColumnCount)
+	}
+	// A practice opened before the public pin can return the new envelope.
+	var wire struct{ Terminal *bool }
+	if json.Unmarshal(body, &wire) != nil {
+		return false
+	}
+	return wire.Terminal == nil || r.publicOutcomes(body, CSVMaxColumns)
+}
+
 func (r *CSVRevision) publicOutcomes(body []byte, n int) bool {
 	var w struct{ RowOutcome, LoadOutcome, FailedRules json.RawMessage }
 	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &w) != nil {
 		return false
+	}
+	if c, ok := orchestration.ReadCSVContinuation(body); ok && c != nil {
+		w.RowOutcome = orchestration.CSVOutcomeFields("rowOutcome", w.RowOutcome)
+		w.LoadOutcome = orchestration.CSVOutcomeFields("loadOutcome", w.LoadOutcome)
+		w.FailedRules = orchestration.CSVOutcomeFields("failedRules", w.FailedRules)
 	}
 	rows := orchestration.PublicRows(w.RowOutcome, n)
 	load := orchestration.PublicLoad(w.LoadOutcome, n)

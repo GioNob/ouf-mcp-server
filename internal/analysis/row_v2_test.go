@@ -255,6 +255,8 @@ func TestRowModelV2CommandEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, err := p.MutationArguments(start)
+	// The original dossier predates the optional practice selector.
+	v["reconcile"].(map[string]any)["practiceRef"] = p.PracticeRef
 	if err != nil || !reflect.DeepEqual(previewObject(body), propose) || !reflect.DeepEqual(p.reconcileArgs(start.ID), v["reconcile"]) {
 		t.Fatal("intent differs", err)
 	}

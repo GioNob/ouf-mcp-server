@@ -431,7 +431,7 @@ func (c Coordinator) termsPracticeVersion(ctx context.Context, i orchestration.I
 		Revision                                                     *int64
 		Next                                                         json.RawMessage
 	}
-	if json.Unmarshal(result.Body, &owner) != nil || owner.Revision == nil || owner.Version < 1 || owner.LockVersion < 1 || owner.ProfileHash != p.ProfileHash ||
+	if !csvDraftContinuation(result.Body, p) || json.Unmarshal(result.Body, &owner) != nil || owner.Revision == nil || owner.Version < 1 || owner.LockVersion < 1 || owner.ProfileHash != p.ProfileHash ||
 		owner.SourceID != p.SourceID || owner.OnboardingVersionID != p.PracticeRef || !rowOwnerNext(owner.Next) {
 		return 0, ErrConflict
 	}

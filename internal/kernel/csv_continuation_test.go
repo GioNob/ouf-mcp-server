@@ -1,0 +1,228 @@
+package kernel
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func TestCSVContinuationRestart(t *testing.T) {
+	enableCodelist255(t)
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ouf.example")
+	for _, scenario := range []string{"total", "partial", "anomalies", "replaced", "wrong receipt", "wrong selector", "wrong link"} {
+		t.Run(scenario, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pending := chatbotJSON(t, "csv-visible-anomalies")
+				after := chatbotJSON(t, "csv-visible-reviewed")
+				switch scenario {
+				case "total":
+					pending = chatbotJSON(t, "csv-quarantine-total")
+					after = chatbotJSON(t, "csv-read")
+					// The draft example belongs to a different file.
+					after["profileHash"] = pending["profileHash"]
+				case "partial":
+					pending = chatbotJSON(t, "csv-quarantine-partial")
+					deadline := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+					n := pending["next"].(nextstep.Object)
+					pending["expiresAt"], n["deadline"], n["human"].(nextstep.Object)["expiresAt"] = deadline, deadline, deadline
+					// The sample publication is for another proposal. Keep this revision.
+					after["profileHash"], after["basisHash"] = pending["profileHash"], pending["basisHash"]
+				case "wrong receipt":
+					after["outcomeReceiptRef"] = after["receiptRef"]
+				case "wrong selector":
+					pending["resume"].(nextstep.Object)["arguments"].(nextstep.Object)["onboardingVersionId"] = unitAsset
+				case "wrong link":
+					pending["reviewUrl"] = "https://example.invalid/trusted-human/onboarding/?challenge=" + unitAsset
+				}
+				current := pending
+				var changed bool
+				selector := nextstep.Object{"sourceId": pending["sourceId"], "onboardingVersionId": pending["practiceRef"]}
+				gateway := worksheetBatchGateway(func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+					var q nextstep.Object
+					if req.CapabilityID != "ouf.managed-source.onboarding.read" || json.Unmarshal(req.Arguments, &q) != nil || analysis.Digest(q) != analysis.Digest(selector) {
+						t.Error("wrong read")
+					}
+					if changed && scenario == "replaced" {
+						return orchestration.GatewayResponse{Status: 409, Problem: &orchestration.Problem{Status: 409, Code: "CSV_FILE_CHANGED"}}, nil
+					}
+					for _, key := range []string{"rowOutcome", "loadOutcome"} {
+						if outcome, ok := current[key].(nextstep.Object); ok {
+							outcome["private"] = sentinel
+							if questions, ok := outcome["questions"].([]any); ok && len(questions) > 0 {
+								questions[0].(nextstep.Object)["private"] = sentinel
+							}
+						}
+					}
+					current["private"] = sentinel
+					current["next"].(nextstep.Object)["private"] = sentinel
+					if resume, ok := current["resume"].(nextstep.Object); ok {
+						resume["private"] = sentinel
+						resume["userMessage"] = sentinel
+					}
+					return batchDecisionOwnerReply(current)
+				})
+				connect := func() *mcp.ClientSession {
+					service := &orchestration.Service{Auth: analysisSDKAuth{}, Admission: &statusAdmission{}, Gateway: gateway, RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+					return revisionSessionInProcess(t, service, analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}, "ouf.managed-source.onboarding.read ouf.wait")
+				}
+				session := connect()
+				call := func(tool string, args any) nextstep.Object {
+					t.Helper()
+					res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+					if err != nil {
+						t.Fatal(err)
+					}
+					wire, _ := json.Marshal(res)
+					if strings.Contains(string(wire), sentinel) {
+						t.Fatal("private content")
+					}
+					return ownerObject(res)
+				}
+				first := call("source.onboarding.read", selector)
+				n := first["next"].(nextstep.Object)
+				if scenario == "wrong selector" || scenario == "wrong link" {
+					if n["action"] != "BLOCKED" || first["reviewUrl"] != nil {
+						t.Fatal(n["action"])
+					}
+					return
+				}
+				if pending["rowOutcome"] != nil && first["rowOutcome"] == nil || pending["loadOutcome"] != nil && first["loadOutcome"] == nil {
+					t.Fatal("lost public outcome")
+				}
+				if n["action"] != "WAIT_FOR_HUMAN" || n["tool"] != "ouf.wait" || strings.Count(n["userMessage"].(string), pending["reviewUrl"].(string)) != 1 || strings.Contains(n["userMessage"].(string), "fatto") {
+					t.Fatal(n["action"], n["reasonCode"])
+				}
+				if scenario == "anomalies" {
+					unchanged := call("ouf.wait", n["arguments"])
+					n = unchanged["next"].(nextstep.Object)
+					wire, _ := json.Marshal(unchanged)
+					if unchanged["changed"] != false || n["action"] != "POLL" || strings.Contains(string(wire), pending["reviewUrl"].(string)) {
+						t.Fatal("duplicate invitation", n["action"], n["reasonCode"])
+					}
+				}
+				changed, current = true, after
+				session = connect()
+				result := call("ouf.wait", n["arguments"])
+				next := result["next"].(nextstep.Object)
+				obs, _ := result["observation"].(nextstep.Object)
+				switch scenario {
+				case "wrong receipt":
+					if next["reasonCode"] != "WAIT_RESOURCE_CHANGED" {
+						t.Fatal(next["reasonCode"])
+					}
+				case "replaced":
+					if next["reasonCode"] != "CSV_FILE_CHANGED" || !strings.Contains(next["userMessage"].(string), "originale") {
+						t.Fatal(next["reasonCode"])
+					}
+				default:
+					if result["changed"] != true || obs["practiceRef"] != pending["practiceRef"] || obs["terminal"] != after["terminal"] || next["action"] != after["next"].(nextstep.Object)["action"] {
+						t.Fatal("resume", result["changed"], obs["terminal"], next["action"], next["reasonCode"])
+					}
+				}
+			})
+		})
+	}
+}
+
+// Exercise the batch read, durable checkpoint and the same wait after
+// reconnecting. The owner examples use the profile of a different file.
+func TestCSVContinuationBatchRestart(t *testing.T) {
+	epochSettings(t)
+	synctest.Test(t, func(t *testing.T) {
+		table := newJourney(t, "tutti", 2)
+		t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ouf.example")
+		start := table.store.start
+		p := start.CSV.Pin
+		sample := func(name string) nextstep.Object {
+			o := chatbotJSON(t, name)
+			o["practiceRef"], o["onboardingVersionId"], o["sourceId"], o["profileHash"] = p.PracticeRef, p.PracticeRef, p.SourceID, p.ProfileHash
+			if resume, ok := o["resume"].(nextstep.Object); ok {
+				resume["arguments"] = nextstep.Object{"sourceId": p.SourceID, "onboardingVersionId": p.PracticeRef}
+			}
+			return o
+		}
+		current := sample("csv-visible-anomalies")
+		table.store.head = &analysis.CSVRevision{State: "IN_REVIEW", Revision: 1, OwnerVersion: 4, Started: time.Now(), Delivery: analysis.CSVReceived, Receipt: current["receiptRef"].(string), BasisHash: current["basisHash"].(string), Reading: &analysis.CSVReading{}, Basis: []byte(`{"plan":{}}`)}
+		table.svc.Gateway = worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+			var args nextstep.Object
+			if r.CapabilityID != "ouf.managed-source.onboarding.read" || json.Unmarshal(r.Arguments, &args) != nil || args["onboardingVersionId"] != p.PracticeRef || args["sourceId"] != p.SourceID {
+				t.Error("wrong practice", r.CapabilityID)
+			}
+			return batchDecisionOwnerReply(current)
+		})
+		call := func(tool string, args any) nextstep.Object {
+			t.Helper()
+			session := table.connect(t)
+			defer session.Close()
+			res, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			obj := ownerObject(res)
+			if res.IsError {
+				t.Fatal(obj["code"])
+			}
+			return obj
+		}
+		body := call("source.analysis.read", nextstep.Object{"analysisId": start.ID, "view": "ROW_MODEL"})
+		step, _ := body["next"].(nextstep.Object)
+		data, _ := body["data"].(nextstep.Object)
+		if step["action"] != "WAIT_FOR_HUMAN" || data["terminal"] != false || data["resume"] == nil {
+			t.Fatal("not waiting", step["action"], step["reasonCode"], body["station"])
+		}
+		raw, _ := json.Marshal(table.store.head)
+		var saved analysis.CSVRevision
+		if json.Unmarshal(raw, &saved) != nil || saved.Closed() || saved.Continuation == nil {
+			t.Fatal("lost checkpoint")
+		}
+		table.store.head = &saved
+		current = sample("csv-visible-reviewed")
+		done := call("ouf.wait", step["arguments"])
+		step, _ = done["next"].(nextstep.Object)
+		obs, _ := done["observation"].(nextstep.Object)
+		data, _ = obs["data"].(nextstep.Object)
+		if done["changed"] != true || step["action"] != "DONE" || data["terminal"] != true || data["practiceRef"] != p.PracticeRef || data["resume"] != nil || !table.store.head.Closed() {
+			t.Fatal("not concluded", step["action"], step["reasonCode"], data["terminal"])
+		}
+	})
+}
+
+func TestCSVContinuationTools(t *testing.T) {
+	epochSettings(t)
+	table := newJourney(t, "tutti", 2)
+	session := table.connect(t)
+	defer session.Close()
+	list, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, tool := range list.Tools {
+		switch tool.Name {
+		case "source.onboarding.read", "ouf.wait", "source.analysis.read":
+			wire, err := json.Marshal(tool.OutputSchema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"practiceRef", "profileHash", "basisHash", "receiptRef", "challengeStatus", "anomalyReviewPending", "outcomeReceiptRef", "resume", "terminal"} {
+				if !strings.Contains(string(wire), `"`+key+`"`) {
+					t.Errorf("%s missing %s", tool.Name, key)
+				}
+			}
+			if !strings.Contains(tool.Description, "terminal=true") {
+				t.Errorf("%s missing guidance", tool.Name)
+			}
+			found[tool.Name] = true
+		}
+	}
+	if len(found) != 3 {
+		t.Fatal("missing tools", found)
+	}
+}

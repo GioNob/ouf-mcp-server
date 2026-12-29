@@ -14,6 +14,8 @@ import (
 	"github.com/google/uuid"
 )
 
+var ErrCSVFileChanged = errors.New("CSV_FILE_CHANGED")
+
 const pinRead = "ouf.onboarding.row-model.pin.read"
 const csvReview = "ouf.managed-source.onboarding.review.prepare"
 const csvRead = "ouf.managed-source.onboarding.read"
@@ -210,6 +212,9 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 	} else {
 		result, err = c.Service.Call(ctx, invocation)
 	}
+	if result.Problem != nil && result.Problem.Code == "CSV_FILE_CHANGED" {
+		return result, ErrCSVFileChanged
+	}
 	if errors.Is(err, orchestration.ErrIdempotencyConflict) {
 		return zero, ErrKeyReuse
 	}
@@ -392,7 +397,8 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, batc
 	direct := !result.Replay
 	if direct {
 		_, ok := closedFields(result.Body, "sourceId", "onboardingVersionId", "version", "state", "profileHash", "next")
-		if !ok || json.Unmarshal(result.Body, &draft) != nil || draft.Version != 1 || draft.State != "DRAFT" || !rowOwnerNext(draft.Next) {
+		continuation, valid := orchestration.ReadCSVContinuation(result.Body)
+		if !valid || continuation != nil && (continuation.Terminal || continuation.Revision != 0 || !continuation.IsPracticeRead(continuation.Next)) || continuation == nil && !ok || json.Unmarshal(result.Body, &draft) != nil || draft.Version != 1 || draft.State != "DRAFT" || !rowOwnerNext(draft.Next) {
 			return nil, ErrProfile
 		}
 	}
@@ -428,6 +434,9 @@ func (c Coordinator) openCSV(ctx context.Context, i orchestration.Identity, batc
 	}
 	draft.Version, draft.State, draft.SourceID, draft.OnboardingVersionID, draft.ProfileHash, draft.Next = 0, "", "", "", "", nil
 	if !ValidEvidenceJSON(actual.Body) || json.Unmarshal(actual.Body, &draft) != nil || draft.ProfileHash != pin.ProfileHash || draft.SourceID != pin.SourceID || draft.OnboardingVersionID != pin.PracticeRef || !rowOwnerNext(draft.Next) {
+		return nil, ErrConflict
+	}
+	if !csvDraftContinuation(actual.Body, pin) {
 		return nil, ErrConflict
 	}
 	if csvDuplicate(draft.Next) {
@@ -484,7 +493,7 @@ func (c Coordinator) csvPracticeVersion(ctx context.Context, i orchestration.Ide
 		Revision                                          *int64
 		Next                                              json.RawMessage
 	}
-	if json.Unmarshal(result.Body, &draft) != nil || draft.SourceID != p.SourceID || draft.OnboardingVersionID != p.PracticeRef || draft.ProfileHash != p.ProfileHash || draft.Version < s.CSV.PracticeVersion || draft.LockVersion != draft.Version || !rowOwnerNext(draft.Next) || draft.Revision == nil || !csvDraftState(draft.State, *draft.Revision) && !(s.CSV.ReviewMeanings() && draft.State == "CHANGES_REQUESTED") {
+	if !csvDraftContinuation(result.Body, p) || json.Unmarshal(result.Body, &draft) != nil || draft.SourceID != p.SourceID || draft.OnboardingVersionID != p.PracticeRef || draft.ProfileHash != p.ProfileHash || draft.Version < s.CSV.PracticeVersion || draft.LockVersion != draft.Version || !rowOwnerNext(draft.Next) || draft.Revision == nil || !csvDraftState(draft.State, *draft.Revision) && !(s.CSV.ReviewMeanings() && draft.State == "CHANGES_REQUESTED") {
 		return 0, ErrConflict
 	}
 	return draft.Version, nil

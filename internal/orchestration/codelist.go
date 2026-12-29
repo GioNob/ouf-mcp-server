@@ -81,6 +81,7 @@ func presentationRefusal(in Invocation, r GatewayResponse) GatewayResponse {
 }
 
 type refusalCard struct {
+	*CSVContinuation
 	RowOutcome *RowDecision `json:"rowOutcome,omitempty"`
 	Code       string       `json:"code"`
 	ReviewURL  string       `json:"reviewUrl,omitempty"`
@@ -99,13 +100,23 @@ func RefusalCard(op RowOperation, status int, code string, body []byte) []byte {
 		Code       string
 		Next       struct{ Actor, Action, ReasonCode string }
 	}
-	card := refusalCard{Code: code, KeyReturn: readKeyReturn(code, body)}
+	continuation, valid := ReadCSVContinuation(body)
+	if !valid {
+		return nil
+	}
+	card := refusalCard{CSVContinuation: continuation, Code: code}
+	if continuation == nil {
+		card.KeyReturn = readKeyReturn(code, body)
+	}
 	if json.Unmarshal(body, &reply) == nil && reply.Code == code && reply.Next.Action == "BLOCKED" && reply.Next.ReasonCode == code && reply.RowOutcome != nil && card.KeyReturn == nil {
+		if continuation != nil {
+			reply.RowOutcome = CSVOutcomeFields("rowOutcome", reply.RowOutcome)
+		}
 		card.RowOutcome = PublicRows(reply.RowOutcome, 512)
 		if card.RowOutcome == nil {
 			return nil
 		}
-		if code == "CSV_ALL_ROWS_QUARANTINED" && reply.Next.Actor == "HUMAN" && card.RowOutcome.Status == "ALL" {
+		if code == "CSV_ALL_ROWS_QUARANTINED" && (reply.Next.Actor == "HUMAN" || reply.Next.Actor == "HUMAN_THS") && card.RowOutcome.Status == "ALL" {
 			card.ReviewURL = reply.ReviewURL
 		}
 		return encodeCard(card)
@@ -118,7 +129,7 @@ func RefusalCard(op RowOperation, status int, code string, body []byte) []byte {
 			card.ReviewURL = reply.ReviewURL
 		}
 	}
-	if card.RowOutcome == nil && card.KeyReturn == nil && card.ReviewURL == "" {
+	if card.CSVContinuation == nil && card.RowOutcome == nil && card.KeyReturn == nil && card.ReviewURL == "" {
 		return nil
 	}
 	return encodeCard(card)
@@ -147,7 +158,7 @@ func savedRefusal(code string, body, args []byte) []byte {
 			card.ReviewURL = ""
 		}
 	}
-	if card.RowOutcome == nil && card.KeyReturn == nil && card.ReviewURL == "" {
+	if card.CSVContinuation == nil && card.RowOutcome == nil && card.KeyReturn == nil && card.ReviewURL == "" {
 		return nil
 	}
 	return encodeCard(card)

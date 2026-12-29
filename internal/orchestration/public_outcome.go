@@ -114,3 +114,52 @@ func PublicRules(raw []byte, n int) []FailedRule {
 	}
 	return rules
 }
+
+// CSVOutcomeFields projects only the versioned public outcome. The strict
+// validators still see absent fields, nulls and type errors exactly as sent.
+func CSVOutcomeFields(kind string, raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 || !strictjson.Valid(raw) {
+		return raw
+	}
+	var keys string
+	switch kind {
+	case "rowOutcome":
+		keys = "status hasExcluded hasIdenticalCopies hasMoreQuestions reasons keyOrdinals questions"
+	case "loadOutcome":
+		keys = "hasExcluded hasAnomalies hasUnreadable hasBlocks hasPending anomalyOrdinals unreadableOrdinals pendingOrdinals"
+	case "rule":
+		keys = "code ordinals"
+	case "question":
+		keys = "code answeredIn ordinals alternativeOrdinal"
+	case "questions", "failedRules":
+		var list []json.RawMessage
+		if json.Unmarshal(raw, &list) != nil || list == nil {
+			return raw
+		}
+		item := "question"
+		if kind == "failedRules" {
+			item = "rule"
+		}
+		for i, v := range list {
+			list[i] = CSVOutcomeFields(item, v)
+		}
+		out, _ := json.Marshal(list)
+		return out
+	default:
+		return raw
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil || fields == nil {
+		return raw
+	}
+	allowed := strings.Fields(keys)
+	for k, v := range fields {
+		if !slices.Contains(allowed, k) {
+			delete(fields, k)
+		} else if k == "questions" {
+			fields[k] = CSVOutcomeFields(k, v)
+		}
+	}
+	out, _ := json.Marshal(fields)
+	return out
+}
