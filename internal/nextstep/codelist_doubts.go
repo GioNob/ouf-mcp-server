@@ -8,7 +8,7 @@ import (
 )
 
 // The observation is already projected: only counts and column titles.
-func doubtsNext(input, obs Object) Object {
+func (e Engine) doubtsNext(input, obs Object) Object {
 	notice := input["view"] == "NOTICE"
 	values, rows := doubtCount(obs["valueCount"]), doubtCount(obs["rowCount"])
 	if notice && obs["notice"] != true || values == 0 {
@@ -22,12 +22,15 @@ func doubtsNext(input, obs Object) Object {
 	if values == 1 {
 		found = fmt.Sprintf("C’è un valore dubbio, in %d righe.", rows)
 	}
-	if notice {
-		return apiDone("DOUBTS_NOTICE", found+" Puoi vederli e deciderli quando vuoi: basta chiedermelo.", "SUCCEEDED")
+	if e.CanDecideDoubts == nil || !e.CanDecideDoubts() {
+		return apiDone("DOUBTS_ASSIGNED", found+" Se ne occupa il responsabile dei vocabolari.", "SUCCEEDED")
 	}
 	origin := analysis.TableReviewOrigin()
 	if origin == "" {
-		return ManualBlock("DOUBTS_PAGE_UNAVAILABLE", found+" L’indirizzo della scheda non è configurato in questa installazione.", "OPERATOR")
+		return ManualBlock("DOUBTS_PAGE_UNAVAILABLE", found+" La scheda non è disponibile. Deve intervenire l’operatore.", "OPERATOR")
+	}
+	if notice {
+		return apiDone("DOUBTS_NOTICE", found+" Puoi decidere nella scheda riservata.", "SUCCEEDED")
 	}
 	return apiDone("DOUBTS_PAGE", found+" Puoi deciderli qui: "+origin+"/trusted-human/codelist-doubts/", "SUCCEEDED")
 }

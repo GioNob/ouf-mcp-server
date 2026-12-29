@@ -136,6 +136,8 @@ func TestEveryAdvertisedToolReturnsGovernedValidation(t *testing.T) {
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Set("X-OUF-Gateway-Verified", "true")
+		r.Header.Set("X-OUF-Actor-Type", "HUMAN")
+		r.Header.Set("X-OUF-Granted-Scopes", "mcp.connect ouf.semantic.discovery")
 		h.ServeHTTP(w, r)
 	}))
 	defer server.Close()

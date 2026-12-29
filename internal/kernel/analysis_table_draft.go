@@ -31,7 +31,14 @@ func tableReadArgs(id string) nextstep.Object {
 	return nextstep.Object{"analysisId": id, "view": tableDraftView}
 }
 
+func tableReviewDisabled() nextstep.Object {
+	return nextstep.ManualBlock(analysis.ErrTableReviewDisabled.Error(), "La revisione tabellare non è attiva. Puoi procedere con il caricamento di un file CSV.", "HUMAN_THS")
+}
+
 func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) nextstep.Object {
+	if d.Start.CSV == nil && d.Phase != "CONFIRMED" && !analysis.TableReviewEnabled() {
+		return tableReviewDisabled()
+	}
 	engine := s.engine(ctx)
 	m := d.Start.Mandate
 	if d.Reason == analysis.CSVCheckCatalog {
@@ -115,7 +122,7 @@ func (s *workflowServer) tableNext(ctx context.Context, d analysis.TableDraft) n
 			return engine.BatchStatusNext(d.AnalysisID, nextstep.AnalysisRunning, d.Created, d.Due)
 		}
 		link := tableReviewURL(d.ReviewOrigin, d.ReviewID)
-		if link == "" {
+		if link == "" || d.ReviewOrigin != analysis.TableReviewOrigin() {
 			return nextstep.BatchBlock("TABLE_REVIEW_URL_UNAVAILABLE")
 		}
 		return s.waits.signer.TableReview(waitBinding(ctx), d.AnalysisID, d.Revision, d.Phase, link, time.UnixMilli(m.BoundView().ExpiresAtMs))

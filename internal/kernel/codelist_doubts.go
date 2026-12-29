@@ -18,6 +18,27 @@ const (
 	doubtsResultBytes = 262144
 )
 
+// A count never proves access to the human decisions. Ask only the local
+// policy, without fetching values or issuing a decision through the Gateway.
+func (s *workflowServer) canDecideDoubts(ctx context.Context) bool {
+	i, ok := ctx.Value(identityKey{}).(requestIdentity)
+	if !ok || i.ActorType != "HUMAN" || i.Delegation == "" || s.analysisService == nil || s.analysisService.Auth == nil {
+		return false
+	}
+	for _, permission := range []struct{ id, operation string }{
+		{"codelist.doubt.read", "READ"}, {"codelist.doubt.decide", "COMMAND"},
+	} {
+		d, err := s.analysisService.Auth.Authorize(ctx, orchestration.AuthorizationRequest{
+			Identity: i.Identity, CapabilityID: permission.id, OperationClass: permission.operation, Owner: "udp",
+			Resource: orchestration.ResourceContext{TenantID: i.TenantID, ResourceType: "codelist-doubt"},
+		})
+		if err != nil || !d.Allowed || d.DecisionRef == "" {
+			return false
+		}
+	}
+	return true
+}
+
 func registerCodelistDoubts(server *workflowServer, c manifest.Capability, service *orchestration.Service) {
 	var schema jsonschema.Schema
 	if err := json.Unmarshal(c.InputSchema, &schema); err != nil {

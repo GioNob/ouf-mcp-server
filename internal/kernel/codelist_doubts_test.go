@@ -18,8 +18,9 @@ import (
 )
 
 type doubtsFixture struct {
-	views []string
-	owner func(string) (int, any)
+	views  []string
+	expert bool
+	owner  func(string) (int, any)
 }
 
 // The grant names one source and one label, as a role does. The request cannot name either.
@@ -31,7 +32,7 @@ func doubtsSession(t *testing.T, f *doubtsFixture, scope string) *mcp.ClientSess
 	t.Setenv(manifest.RowModelV2Setting, "true")
 	t.Setenv(manifest.CodelistV3Setting, "true")
 	now := time.Now().UTC()
-	cache := authorization.NewCache(&ingestionBundleSource{authorization.ActivePolicyBundle{
+	source := &ingestionBundleSource{authorization.ActivePolicyBundle{
 		BundleID: "doubts-test", BundleVersion: 1, ActivatedAt: now,
 		Bundle: authorization.PolicyBundle{BundleID: "doubts-test", Version: 1, PublishedAt: now,
 			Capabilities: []authorization.CapabilityDescriptor{{CapabilityID: doubtsCapability, Operation: "READ", RequiredScope: doubtsCapability, AllowedActors: []string{"HUMAN"}}},
@@ -39,7 +40,15 @@ func doubtsSession(t *testing.T, f *doubtsFixture, scope string) *mcp.ClientSess
 				ValidFrom: now.Add(-time.Minute), ValidUntil: now.Add(time.Hour),
 				Constraints: &authorization.GrantConstraints{Effect: "ALLOW", ResourceType: "codelist-doubt",
 					ResourceAttributes: map[string]string{"sourceRef": "source-a"}, AllowedDataLabels: []string{"INTERNAL"}}}},
-		}}})
+		}}}
+	if f.expert {
+		b := &source.bundle.Bundle
+		for id, op := range map[string]string{"codelist.doubt.read": "READ", "codelist.doubt.decide": "COMMAND"} {
+			b.Capabilities = append(b.Capabilities, authorization.CapabilityDescriptor{CapabilityID: id, Operation: op, RequiredScope: id, AllowedActors: []string{"HUMAN"}})
+			b.Grants = append(b.Grants, authorization.Grant{GrantID: id, CapabilityID: id, TenantID: "tenant-a", SubjectID: "user-a", ValidFrom: now.Add(-time.Minute), ValidUntil: now.Add(time.Hour)})
+		}
+	}
+	cache := authorization.NewCache(source)
 	if err := cache.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -95,10 +104,31 @@ func doubtsOwner(due bool) func(string) (int, any) {
 
 const doubtsScope = "mcp.connect codelist.doubt.count"
 
+const expertScope = doubtsScope + " codelist.doubt.read codelist.doubt.decide"
+
+func TestDoubtsCountCannotConferDecision(t *testing.T) {
+	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://review.invalid")
+	for _, tc := range []struct {
+		scope  string
+		expert bool
+	}{
+		{doubtsScope, false}, {expertScope, false}, {doubtsScope + " codelist.doubt.read", true}, {doubtsScope + " codelist.doubt.decide", true},
+	} {
+		session := doubtsSession(t, &doubtsFixture{owner: doubtsOwner(true), expert: tc.expert}, tc.scope)
+		for _, view := range []string{"NOTICE", "SUMMARY"} {
+			body, n := callSchemaChangeTool(t, session, manifest.CodelistDoubtsTool, railObject{"view": view})
+			raw, _ := json.Marshal(body)
+			if n["reasonCode"] != "DOUBTS_ASSIGNED" || !strings.Contains(string(raw), "12 valori in 340 righe") || !strings.Contains(string(raw), "responsabile dei vocabolari") || strings.Contains(string(raw), "owner-value") || strings.Contains(string(raw), "trusted-human") || strings.Contains(string(raw), "Puoi decid") {
+				t.Fatal(view, n)
+			}
+		}
+	}
+}
+
 func TestDoubtsNoticeThenPageOnRequest(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.example.invalid")
-	f := &doubtsFixture{owner: doubtsOwner(true)}
-	session := doubtsSession(t, f, doubtsScope)
+	f := &doubtsFixture{owner: doubtsOwner(true), expert: true}
+	session := doubtsSession(t, f, expertScope)
 	if !strings.Contains(session.InitializeResult().Instructions, manifest.CodelistDoubtsTool) {
 		t.Fatal("missing first-interaction instruction")
 	}
@@ -135,15 +165,19 @@ func TestDoubtsNoticeIsSilentUnlessDue(t *testing.T) {
 		})
 	}
 	f := &doubtsFixture{owner: doubtsOwner(true)}
-	_, next := callSchemaChangeTool(t, doubtsSession(t, f, "mcp.connect"), manifest.CodelistDoubtsTool, railObject{"view": "NOTICE"})
-	if next["reasonCode"] != "DOUBTS_NONE" || len(f.views) != 0 {
-		t.Fatal("a person without the permission must not be disturbed", next)
+	denied, err := doubtsSession(t, f, "mcp.connect").CallTool(t.Context(), &mcp.CallToolParams{Name: manifest.CodelistDoubtsTool, Arguments: railObject{"view": "NOTICE"}})
+	if err != nil || !denied.IsError {
+		t.Fatal(err)
+	}
+	next := checkNext(t, nextContract(t), denied)
+	if next["reasonCode"] != "SCOPE_MISSING" || len(f.views) != 0 {
+		t.Fatal("missing permission must be explicit on a direct call", next)
 	}
 }
 
 func TestDoubtsSummaryFailuresAndMissingPage(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "")
-	_, next := callSchemaChangeTool(t, doubtsSession(t, &doubtsFixture{owner: doubtsOwner(true)}, doubtsScope), manifest.CodelistDoubtsTool, railObject{"view": "SUMMARY"})
+	_, next := callSchemaChangeTool(t, doubtsSession(t, &doubtsFixture{owner: doubtsOwner(true), expert: true}, expertScope), manifest.CodelistDoubtsTool, railObject{"view": "SUMMARY"})
 	if next["reasonCode"] != "DOUBTS_PAGE_UNAVAILABLE" || next["actor"] != "OPERATOR" {
 		t.Fatal("a missing page must be explicit", next)
 	}

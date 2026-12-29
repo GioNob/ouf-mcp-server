@@ -23,6 +23,7 @@ import (
 )
 
 func TestTableDraftCanonicalNextAcrossPagesAndByteLimit(t *testing.T) {
+	t.Setenv(analysis.TableReviewSetting, "true")
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.example.test")
 	snapshot, err := manifest.Load()
 	if err != nil {
@@ -35,6 +36,9 @@ func TestTableDraftCanonicalNextAcrossPagesAndByteLimit(t *testing.T) {
 	for _, cap := range snapshot.ToolEligible() {
 		if cap.ToolName == "ouf.wait" {
 			server.registerWait(cap)
+		}
+		if cap.ToolName == "source.analysis.read" {
+			registerAnalysisTool(server, cap, snapshot, nil)
 		}
 		if cap.ToolName == analysis.TableAssess {
 			registerTableAssess(server, cap, snapshot, nil)
@@ -52,6 +56,11 @@ func TestTableDraftCanonicalNextAcrossPagesAndByteLimit(t *testing.T) {
 	m.Binding = base64.RawURLEncoding.EncodeToString(record) + "." + base64.RawURLEncoding.EncodeToString(make([]byte, 32))
 	draft := analysis.TableDraft{AnalysisID: id, ReviewID: reviewID, ReviewOrigin: analysis.TableReviewOrigin(), Revision: 8, Phase: "DRAFT", Counts: analysis.TableCounts{Total: 32}, Start: analysis.BatchStart{Mandate: m}}
 	scope := analysis.IdentityScope(identity)
+	t.Setenv(analysis.TableReviewSetting, "")
+	if disabled := server.tableNext(ctx, draft); disabled["human"] != nil || disabled["reasonCode"] != "TABLE_REVIEW_DISABLED" {
+		t.Fatal(disabled)
+	}
+	t.Setenv(analysis.TableReviewSetting, "true")
 	var reference nextstep.Object
 	for first := 0; first < 32; {
 		page := draft
@@ -100,6 +109,19 @@ func TestTableDraftCanonicalNextAcrossPagesAndByteLimit(t *testing.T) {
 			t.Fatal("missing continuation", first)
 		}
 	}
+	t.Run("page switched off after signed wait", func(t *testing.T) {
+		t.Setenv(analysis.TableReviewSetting, "false")
+		raw, _ := json.Marshal(reference["arguments"])
+		reply, err := server.tools["ouf.wait"].invoke(ctx, &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Arguments: raw}})
+		if err != nil || reply.IsError {
+			t.Fatal(err)
+		}
+		step := ownerObject(reply)["next"].(nextstep.Object)
+		wire, _ := json.Marshal(reply)
+		if step["reasonCode"] != "TABLE_REVIEW_DISABLED" || strings.Contains(string(wire), "/trusted-human/table-review/") {
+			t.Fatal(step)
+		}
+	})
 	draft.Reason, draft.SemanticReviewRequired = analysis.TableBatchDisabled, true
 	blocked := server.tableNext(ctx, draft)
 	if blocked["action"] != "BLOCKED" || blocked["actor"] != "OPERATOR" || blocked["reasonCode"] != analysis.TableBatchDisabled || blocked["human"] != nil {
@@ -121,6 +143,7 @@ func TestTableDraftCanonicalNextAcrossPagesAndByteLimit(t *testing.T) {
 }
 
 func TestTableDraftStatusFitsWithLongAssessmentTarget(t *testing.T) {
+	t.Setenv(analysis.TableReviewSetting, "true")
 	snapshot, err := manifest.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -238,6 +261,7 @@ func TestTableReviewProjectionMatchesTHS(t *testing.T) {
 }
 
 func TestTableDraftStatusFitsWithMaximumClassRefs(t *testing.T) {
+	t.Setenv(analysis.TableReviewSetting, "true")
 	snapshot, err := manifest.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -343,6 +367,7 @@ func (s tableReadFixture) ReadTableDraft(_ context.Context, _ analysis.Scope, id
 }
 
 func TestTableDraftPostgresPlanAndReplayRecordUsage(t *testing.T) {
+	t.Setenv(analysis.TableReviewSetting, "true")
 	t.Setenv(analysis.FileUnitBatchSetting, "true")
 	t.Setenv(analysis.TableCatalogSetting, strings.Repeat("f", 64))
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.example.test")

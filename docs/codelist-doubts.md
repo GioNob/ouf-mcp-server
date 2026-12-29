@@ -7,7 +7,12 @@ Prima accendere UDP e Gateway. `MCP_TABLE_REVIEW_ORIGIN` è l'origine HTTPS dell
 | `view` | Quando | Risposta |
 |---|---|---|
 | `NOTICE` | Una volta, all'inizio della conversazione | L'avviso del giorno. UDP lo dà una sola volta al giorno a ogni persona |
-| `SUMMARY` | Su richiesta della persona | Conteggi, titoli delle colonne e link a `/trusted-human/codelist-doubts/` |
+| `SUMMARY` | Su richiesta della persona | Conteggi e titoli delle colonne. Il collegamento a `/trusted-human/codelist-doubts/` è riservato a chi può decidere. |
+
+Per proporre una decisione MCP verifica con la policy corrente sia `codelist.doubt.read` (READ) sia
+`codelist.doubt.decide` (COMMAND). Non esegue queste operazioni. Se manca una delle due autorizzazioni
+o la verifica non è disponibile, riferisce i conteggi e affida la scelta al responsabile dei vocabolari.
+Il solo scope di conteggio non abilita la decisione. La scheda verifica nuovamente i diritti della persona.
 
 La chat non riceve mai valori, contesto o voci proposte. MCP copia solo i campi noti, quindi un campo in più del
 proprietario non arriva alla chat. Un avviso non dovuto, negato o non disponibile non interrompe la conversazione.

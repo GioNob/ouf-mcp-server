@@ -261,11 +261,25 @@ func OwnerLink(link, end string, now time.Time) LinkResult {
 	return LinkResult{Status: LinkAvailable, URL: link, ExpiresAt: end}
 }
 
-func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboardingLink LinkResult, now time.Time) Object {
+func (s *Signer) Issue(binding []byte, r manifest.Rule, args, obs Object, onboardingLink LinkResult, now time.Time) (step Object) {
 	run := r.Tool == "ouf.ingestion.status"
 	semantic := r.Tool == "semantic.proposal.read" || r.Reason == CSVTermsWait && r.Tool == "source.analysis.read"
+	const unavailable = "La lavorazione è ferma. Il collegamento di recupero non è disponibile. "
 	if (run || semantic) && onboardingLink.Status == LinkDenied {
-		return PermissionDenied(onboardingLink.Capability, onboardingLink.Reason)
+		step = PermissionDenied(onboardingLink.Capability, onboardingLink.Reason)
+		if run {
+			step["userMessage"] = unavailable + step["userMessage"].(string)
+		}
+		return step
+	}
+	if run {
+		// All terminal fallbacks without a link need the operator, including
+		// an expired polling window. Preserve signed polls and valid actions.
+		defer func() {
+			if step["action"] == "BLOCKED" && (onboardingLink.Status != LinkAvailable || step["reasonCode"] == "OWNER_REVIEW_LINK_REQUIRED") {
+				step = ManualBlock(step["reasonCode"].(string), unavailable+"Deve intervenire il responsabile operativo.", "OPERATOR")
+			}
+		}()
 	}
 	exp := get(obs, nil, "currentChallenge.expiresAt|expiresAt|expires_at|deadline")
 	if r.Decision == "CHOOSE_FILE" {
@@ -643,6 +657,9 @@ func (r WaitRef) pollNext(token string, now time.Time) Object {
 	}
 	if r.Message != "" {
 		next["userMessage"] = r.Message
+	}
+	if r.Read == "ouf.ingestion.status" && r.Reason == "OWNER_REVIEW_LINK_UNAVAILABLE" {
+		next["userMessage"] = "La lavorazione è ferma. Il collegamento di recupero non è disponibile. Ricontrollo io."
 	}
 	return next
 }

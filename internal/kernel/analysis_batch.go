@@ -111,9 +111,13 @@ func markBatchResult(result *mcp.CallToolResult) *mcp.CallToolResult {
 }
 
 func (s *workflowServer) finalizeBatch(tool string, result *mcp.CallToolResult) *mcp.CallToolResult {
+	return s.finalizeBatchFor(context.Background(), tool, result)
+}
+
+func (s *workflowServer) finalizeBatchFor(ctx context.Context, tool string, result *mcp.CallToolResult) *mcp.CallToolResult {
 	body, _ := result.StructuredContent.(nextstep.Object)
 	id, _ := body["analysisId"].(string)
-	result = s.validateNext(tool, result)
+	result = s.validateNextFor(ctx, tool, result)
 	if body, ok := result.StructuredContent.(nextstep.Object); ok && analysis.ValidateID(id) == nil {
 		body["analysisId"] = id
 	}
@@ -121,6 +125,9 @@ func (s *workflowServer) finalizeBatch(tool string, result *mcp.CallToolResult) 
 		result.Meta = nil
 	}
 	result.Content = []mcp.Content{&mcp.TextContent{Text: batchResultText}}
+	if step, ok := body["next"].(nextstep.Object); ok && step["reasonCode"] == analysis.ErrTableReviewDisabled.Error() {
+		result.Content = []mcp.Content{&mcp.TextContent{Text: step["userMessage"].(string)}}
+	}
 	if body, ok := result.StructuredContent.(nextstep.Object); ok && result.IsError {
 		text := batchErrorText(body, func(text string) bool {
 			result.Content = []mcp.Content{&mcp.TextContent{Text: text}}

@@ -277,6 +277,9 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 	}
 	t := registeredTool{c, compiled.input, compiled.decision, compiled.forms, budget.HardMaxResultBytes, run, nil}
 	t.invoke = func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if a := s.access(ctx, c); a.reason != "" {
+			return a.denial(c), nil
+		}
 		var args map[string]any
 		var result *mcp.CallToolResult
 		var finish func(context.Context, int, int, bool) error
@@ -289,7 +292,7 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			if json.Unmarshal(req.Params.Arguments, &envelope) == nil && envelope["resumeRef"] != nil {
 				var id string
 				if len(envelope) != 1 || json.Unmarshal(envelope["resumeRef"], &id) != nil || !validJCSInput(req.Params.Arguments) {
-					return s.validateNext(name, s.decorate(ctx, t, nil, errorResult("INVALID_TOOL_ARGUMENTS", false))), nil
+					return s.validateNextFor(ctx, name, s.decorate(ctx, t, nil, errorResult("INVALID_TOOL_ARGUMENTS", false))), nil
 				}
 				ref, err := s.waits.signer.ClaimCommand(id, name, waitBinding(ctx))
 				if len(id) == 26 {
@@ -298,10 +301,10 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 					ref.Read, err = name, nextstep.ErrPrivateInput
 				}
 				if err == nextstep.ErrPrivateInput {
-					return s.validateNext(name, workflowError(nextstep.Object{"code": "PRIVATE_INPUT_REQUIRED", "next": ref.RecoverPrivate(s.engine(ctx))})), nil
+					return s.validateNextFor(ctx, name, workflowError(nextstep.Object{"code": "PRIVATE_INPUT_REQUIRED", "next": ref.RecoverPrivate(s.engine(ctx))})), nil
 				}
 				if err != nil {
-					return s.validateNext(name, s.decorate(ctx, t, nil, errorResult("WAIT_REFERENCE_INVALID", false))), nil
+					return s.validateNextFor(ctx, name, s.decorate(ctx, t, nil, errorResult("WAIT_REFERENCE_INVALID", false))), nil
 				}
 				// Original input still traverses schema, authorization and admission.
 				request, params := *req, *req.Params
@@ -400,20 +403,20 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 			if name != "ouf.wait" || result.StructuredContent == nil {
 				result = s.decorateResult(ctx, t, args, result, true)
 			}
-			return markBatchResult(s.finalizeBatch(name, result)), nil
+			return markBatchResult(s.finalizeBatchFor(ctx, name, result)), nil
 		}
 		if (name == "ouf.wait" || summaryInput(name, args)) && result.StructuredContent != nil {
 			result = s.boundedResult(result, t)
 		} else {
 			result = s.decorate(ctx, t, args, result)
 		}
-		result = s.validateNext(name, result)
+		result = s.validateNextFor(ctx, name, result)
 		if finish != nil {
 			wire, _ := json.Marshal(result)
 			end, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 			defer stop()
 			if err := finish(end, len(wire), 1, !result.IsError); err != nil {
-				return s.validateNext(name, s.decorate(ctx, t, args, analysisReadError(err))), nil
+				return s.validateNextFor(ctx, name, s.decorate(ctx, t, args, analysisReadError(err))), nil
 			}
 		}
 		return result, nil
@@ -423,6 +426,10 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 }
 
 func (s *workflowServer) validateNext(name string, result *mcp.CallToolResult) *mcp.CallToolResult {
+	return s.validateNextFor(context.Background(), name, result)
+}
+
+func (s *workflowServer) validateNextFor(ctx context.Context, name string, result *mcp.CallToolResult) *mcp.CallToolResult {
 	body, _ := result.StructuredContent.(nextstep.Object)
 	raw, err := json.Marshal(body["next"])
 	var next nextstep.Object
@@ -444,7 +451,8 @@ func (s *workflowServer) validateNext(name string, result *mcp.CallToolResult) *
 		decoder.UseNumber()
 		_ = decoder.Decode(&next)
 		nextstep.FitMessages(next)
-		checked := nextstep.CheckTargets(next, func(tool string, args nextstep.Object, decision bool) bool {
+		available := func(tool string) bool { return s.available(ctx, tool) }
+		checked := nextstep.CheckAvailableTargets(next, available, func(tool string, args nextstep.Object, decision bool) bool {
 			t, ok := s.tools[tool]
 			if !ok {
 				return false
@@ -456,6 +464,15 @@ func (s *workflowServer) validateNext(name string, result *mcp.CallToolResult) *
 			}
 			return s.valid(tool, args)
 		})
+		if message, ok := checked["userMessage"].(string); ok {
+			checked["userMessage"] = s.activeText(ctx, message)
+		}
+		options, _ := checked["alternatives"].([]nextstep.Object)
+		for _, option := range options {
+			if message, ok := option["userMessage"].(string); ok {
+				option["userMessage"] = s.activeText(ctx, message)
+			}
+		}
 		nextstep.Guide(checked)
 		updated, _ := json.Marshal(checked)
 		if !bytes.Equal(raw, updated) {
@@ -560,6 +577,8 @@ func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
 		return s.analysisService.SavedObservation(ctx, identity.Identity, c.CapabilityID, c.OperationClass, raw)
 	}, Signer: s.waits.signer, Binding: waitBinding(ctx), CanPropose: func() bool {
 		return s.canProposeSemantic(ctx)
+	}, CanDecideDoubts: func() bool {
+		return s.canDecideDoubts(ctx)
 	}, DecisionKeys: func(id, request string) (string, string, error) {
 		if s.analysisService != nil {
 			if store, ok := s.analysisService.Admission.(analysis.DecisionKeyStore); ok {
@@ -588,8 +607,7 @@ func (s *workflowServer) engine(ctx context.Context) nextstep.Engine {
 		column, available, err := store.ReformulationColumn(ctx, analysis.IdentityScope(identity.Identity), id, checksum, request, s.summaryLimits.MaxColumnReformulations)
 		return column, available && err == nil
 	}, Available: func(tool string) bool {
-		_, ok := s.tools[tool]
-		return ok
+		return s.available(ctx, tool)
 	}, PublishedLanguages: s.publishedLanguages, BatchActive: len(s.publishedLanguages) > 0, WaitMaxSeconds: s.waits.maxSeconds, PollIntervalSeconds: int(s.waits.interval / time.Second), Errors: s.manifest.NextErrors, Valid: s.valid, Now: time.Now, Issue: func(r manifest.Rule, args, obs nextstep.Object) nextstep.Object {
 		t, ok := s.tools[r.Tool]
 		if !ok || t.capability.OperationClass != "READ" || r.Tool == "ouf.wait" {

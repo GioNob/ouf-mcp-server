@@ -139,6 +139,13 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				return errorResult("IDEMPOTENCY_KEY_REUSE", false), nil, nil
 			}
 		}
+		if c.ToolName == "source.analysis.plan" && input["mode"] == analysis.BatchMode && input["tableDiscoveryVersion"] == float64(1) {
+			unit, _ := input["unitProfileRef"].(map[string]any)
+			ref, _ := unit["unitRef"].(string)
+			if !analysis.CSVTable(ref) && !analysis.TableReviewEnabled() {
+				return localBatchResult(nextstep.Object{"mode": analysis.BatchMode, "state": "BLOCKED"}, tableReviewDisabled()), nil, nil
+			}
+		}
 		store, ok := service.Admission.(analysis.Store)
 		if !ok {
 			if summaryInput(c.ToolName, input) {
@@ -194,6 +201,8 @@ func registerAnalysisTool(server *workflowServer, c manifest.Capability, snapsho
 				var question *analysis.CSVQuestion
 				var refusal *analysis.CSVVersionRefusal
 				switch {
+				case errors.Is(startErr, analysis.ErrTableReviewDisabled):
+					return localBatchResult(nextstep.Object{"mode": analysis.BatchMode, "state": "BLOCKED"}, tableReviewDisabled()), nil, nil
 				case errors.As(startErr, &question):
 					input["commandKey"] = key
 					return localBatchResult(map[string]any{"mode": analysis.BatchMode, "state": question.State}, nextstep.CSVQuestion(input, *question)), nil, nil

@@ -189,6 +189,12 @@ func (o *rowOwner) Execute(_ context.Context, r orchestration.GatewayRequest, _ 
 	case orchestration.RowReconcile:
 		o.reconciles++
 		mut := o.store.start.Row.Mutation
+		if practice := o.store.start.Row.PracticeRef; practice != "" {
+			if fields["practiceRef"] != practice || practice != o.practice {
+				panic("wrong receipt practice")
+			}
+			delete(fields, "practiceRef")
+		}
 		if mut == nil || len(fields) != 5 || fields["operation"] != o.lostOperation || fields["requestHash"] != mut.RequestHash || args.CommandKey != mut.CommandKey || r.CapabilityID != "ouf.source.api.read" || r.OperationClass != "READ" {
 			panic("bad receipt lookup")
 		}

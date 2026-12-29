@@ -86,6 +86,11 @@ func DecisionSchema(raw []byte) (*jsonschema.Resolved, error) {
 // Validate the action the agent will actually see, after dynamic rule
 // selection, wait issuance and fallback projection.
 func CheckTargets(next Object, valid func(string, Object, bool) bool) Object {
+	return CheckAvailableTargets(next, func(string) bool { return true }, valid)
+}
+
+// Even alternatives awaiting corrected arguments must name an available tool.
+func CheckAvailableTargets(next Object, available func(string) bool, valid func(string, Object, bool) bool) Object {
 	check := func(action Object, decision bool) bool {
 		name, _ := action["tool"].(string)
 		if name == "" {
@@ -95,7 +100,7 @@ func CheckTargets(next Object, valid func(string, Object, bool) bool) Object {
 		if args == nil {
 			args = Object{}
 		}
-		return !PrivateArguments(args) && valid(name, args, decision)
+		return available(name) && !PrivateArguments(args) && valid(name, args, decision)
 	}
 	reason, _ := next["reasonCode"].(string)
 	if next["action"] != "BLOCKED" {
@@ -120,7 +125,7 @@ func CheckTargets(next Object, valid func(string, Object, bool) bool) Object {
 	}
 	kept := make([]Object, 0, len(options))
 	for _, option := range options {
-		if option["arguments"] == nil && option["tool"] != nil && correctionRetry(next) {
+		if name, ok := option["tool"].(string); ok && option["arguments"] == nil && available(name) && correctionRetry(next) {
 			// D-155: the agent completes its own corrected arguments.
 			kept = append(kept, option)
 			continue
@@ -130,6 +135,9 @@ func CheckTargets(next Object, valid func(string, Object, bool) bool) Object {
 		}
 	}
 	if len(kept) == 0 {
+		if message, ok := next["userMessage"].(string); ok && next["actor"] == "HUMAN_THS" && len(options) > 0 && options[0]["tool"] == "authorization.permissions.read" {
+			return ManualBlock(reason, message, "OPERATOR")
+		}
 		return ManualBlock(reason, "Verifica i riferimenti necessari per proseguire.", "OPERATOR")
 	}
 	next["alternatives"] = kept

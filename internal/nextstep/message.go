@@ -327,9 +327,19 @@ func Guide(next Object) {
 	switch next["action"] {
 	case "DONE":
 		turn = doneTurn
+		switch reason {
+		case "DOUBTS_ASSIGNED":
+			turn = "non devi fare nulla"
+		case "DOUBTS_PAGE":
+			turn = "apri la scheda per decidere"
+		case "DOUBTS_NOTICE":
+			turn = "puoi chiedermi la scheda"
+		}
 	case "BLOCKED":
 		turn = "rispondi qui a questa domanda sulla pratica"
 		switch next["reasonCode"] {
+		case "TABLE_REVIEW_DISABLED":
+			turn = "scegli il file CSV da caricare"
 		case BackgroundWait:
 			turn = "ouf continua da solo in sottofondo. Non devi rifare nulla. Puoi scrivere «come va?» quando vuoi."
 			if options, _ := next["alternatives"].([]Object); len(options) == 1 && options[0]["tool"] == "ouf.wait" || lookup(next, "alternatives.0.tool") == "ouf.wait" {

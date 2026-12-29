@@ -18,6 +18,19 @@ import (
 )
 
 const BatchMode = "BATCH_V1"
+const TableReviewSetting = "OUF_MCP_TABLE_REVIEW_ENABLED"
+
+func TableReviewEnabled() bool {
+	return strings.EqualFold(os.Getenv(TableReviewSetting), "true")
+}
+
+// Only the V2 file table opens a CSV practice instead of a table review.
+func CSVTable(unit string) bool {
+	return manifest.RowModelV2Enabled() && unit == "table:0"
+}
+
+var ErrTableReviewDisabled = errors.New("TABLE_REVIEW_DISABLED")
+
 const BatchMaxResultBytes = 8192
 const BatchMaxItems = 8
 const DefaultBatchProviderDispatches = 8192
@@ -227,7 +240,10 @@ func (c Coordinator) StartBatch(ctx context.Context, i orchestration.Identity, a
 	if schema || discovery.TableDiscoveryVersion != 0 || discovery.RowClass != "" || len(discovery.Descriptions) != 0 {
 		intentParts = append(intentParts, discovery)
 	}
-	dynamic := manifest.RowModelV2Enabled() && discovery.TableDiscoveryVersion == 1 && requested.UnitRef == "table:0"
+	dynamic := discovery.TableDiscoveryVersion == 1 && CSVTable(requested.UnitRef)
+	if discovery.TableDiscoveryVersion == 1 && !dynamic && !TableReviewEnabled() {
+		return BatchStart{}, ErrTableReviewDisabled
+	}
 	if (c.CSVChoice != "" || c.CSVPage != nil) && (!dynamic || !manifest.CSVVersionEnabled() || c.CSVPage != nil && (!c.CSVPage.valid() || c.CSVPage.Mode != "REPLACE" || c.CSVChoice != "")) {
 		return BatchStart{}, ErrInvalid
 	}

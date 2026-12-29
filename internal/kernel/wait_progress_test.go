@@ -164,6 +164,7 @@ func TestWaitConcurrentFileReaders(t *testing.T) {
 }
 
 func TestWaitProgress(t *testing.T) {
+	t.Setenv(analysis.TableReviewSetting, "true")
 	t.Setenv(manifest.RowModelSetting, "true")
 	t.Setenv(manifest.RowModelV2Setting, "true")
 	snapshot, err := manifest.Load()

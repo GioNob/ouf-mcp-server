@@ -371,6 +371,13 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 	if !ok || (!machine && t.capability.OperationClass != "READ") || ref.Read == "ouf.wait" || !s.valid(ref.Read, ref.Args) {
 		return errorResult("WAIT_REFERENCE_INVALID", false)
 	}
+	if a := s.access(ctx, t.capability); a.reason != "" {
+		denied := a.denial(t.capability)
+		return waitError(denied, ownerObject(denied)["next"].(nextstep.Object))
+	}
+	if ref.Reason == analysis.TableReviewRequired && !analysis.TableReviewEnabled() {
+		return waitResult(true, nil, tableReviewDisabled())
+	}
 	if machine && ref.Read == "source.file.upload.status" {
 		defer func() {
 			body, _ := response.StructuredContent.(nextstep.Object)

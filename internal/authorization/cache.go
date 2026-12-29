@@ -129,6 +129,22 @@ func (c *Cache) Ready() bool {
 	return active != nil && !now.Before(active.verifiedAt) && now.Before(active.verifiedAt.Add(c.maxStaleness))
 }
 
+// ToolScope reads the same descriptor as evaluate. It is not a grant:
+// resource constraints and revocations are checked again on every call.
+func (c *Cache) ToolScope(id, operation, actor string) (scope string, version int64, allowed bool) {
+	active := c.active.Load()
+	now := c.now()
+	if active == nil || now.Before(active.verifiedAt) || !now.Before(active.verifiedAt.Add(c.maxStaleness)) {
+		return "", 0, false
+	}
+	for _, d := range active.Bundle.Capabilities {
+		if d.CapabilityID == id && d.Operation == operation {
+			return d.RequiredScope, active.Bundle.Version, contains(d.AllowedActors, actor)
+		}
+	}
+	return "", active.Bundle.Version, false
+}
+
 func (c *Cache) Authorize(_ context.Context, in orchestration.AuthorizationRequest) (orchestration.AuthorizationDecision, error) {
 	if c == nil {
 		return orchestration.AuthorizationDecision{}, ErrPolicyUnavailable

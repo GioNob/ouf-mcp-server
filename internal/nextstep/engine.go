@@ -32,6 +32,7 @@ type Engine struct {
 	Signer              *Signer
 	Binding             []byte
 	CanPropose          func() bool
+	CanDecideDoubts     func() bool
 	DecisionKeys        func(string, string) (string, string, error)
 	ReformulationColumn func(string, string) (int, bool)
 	WaitRead            bool // Evaluating the result of a signed internal wait read.
@@ -128,7 +129,8 @@ func get(obs, input Object, paths string) any {
 	case "#fileUnitBatchEnabled":
 		return analysis.FileUnitBatchEnabled()
 	case "#tableDiscoveryEnabled":
-		return (analysis.ValidTableCatalogHash(analysis.TableCatalogHash()) || manifest.RowModelV2Enabled() && obs["unitRef"] == "table:0") && analysis.TableReviewOrigin() != ""
+		unit, _ := obs["unitRef"].(string)
+		return (analysis.CSVTable(unit) || analysis.TableReviewEnabled() && analysis.ValidTableCatalogHash(analysis.TableCatalogHash())) && analysis.TableReviewOrigin() != ""
 	case "#distinctCursor", "#afterCursorColumn":
 		return nil
 	case "#readyTask", "#timedTask":
@@ -607,7 +609,7 @@ func (e Engine) blockTarget(reason, tool string, args Object, message, actor str
 // grant ID or intended role changes. Read the complete role catalogue before
 // preparing a role proposal, preserving unrelated entries and assignments.
 func PermissionDenied(capability, reason string) Object {
-	message := "Manca il permesso per " + capability + ". Verifica la configurazione dei permessi nella THS."
+	message := "Manca il permesso " + capability + ". Chiedilo all’amministratore dei permessi."
 	s := Block(reason, "", message)
 	s["actor"] = "HUMAN_THS"
 	read := func(view, instruction string) Object {
@@ -731,7 +733,7 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		return e.apiNoticePage(input, obs)
 	}
 	if c.ToolName == manifest.CodelistDoubtsTool && !failed {
-		return doubtsNext(input, obs)
+		return e.doubtsNext(input, obs)
 	}
 	if conversation := apiConversationObservation(c.ToolName, input, obs); conversation != nil {
 		next := e.apiConversationResult(c.ToolName, input, conversation)

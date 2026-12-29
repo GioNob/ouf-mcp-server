@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -127,26 +126,15 @@ func newHTTPHandlerMode(logger *slog.Logger, service *orchestration.Service, fet
 }
 
 func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fetcher *hostfiles.Fetcher, originProbe bool, pickerURL string, snapshot *manifest.Snapshot) (http.Handler, error) {
-	instructions := "For acquisition from a vertical API, begin with source.api.read and view OPEN when available. Ask only for the public endpoint. Tell the user never to paste credentials in chat and to enter them exclusively in the authenticated THS form. Governed OUF capabilities only. No SQL or arbitrary network access. Operational awareness exposes bounded semantic state, never raw logs. "
-	for _, capability := range snapshot.ToolEligible() {
-		if capability.ToolName == sourceNoticesTool {
-			instructions = "At the start of a conversation and before working on a source, call source.onboarding.notices.read. Show the user any open notices and their available next steps. " + instructions
-			break
-		}
+	server, err := serverWithManifest(logger, service, fetcher, originProbe, pickerURL, snapshot)
+	if err != nil {
+		return nil, err
 	}
-	if manifest.RowModelV2Enabled() && strings.TrimSpace(os.Getenv(analysis.OpenDataBaseSetting)) != "" {
-		instructions += "Per i CSV, aperta significa leggibile da chi accede a ouf. Se la persona chiede di pubblicare su internet, mettere tra i dati aperti, cambiare o togliere da internet, segui la pratica con source.analysis.read in vista ROW_MODEL e next. Se il caricamento è in corso attendi seguendo next, senza rifiutare. Solo per queste operazioni, appena disponibile mostra il solo link di gestione dei dati aperti della pratica, intero su una riga prima di Adesso:. Per queste operazioni non usare il link pubblico del file. Non decidere, non chiedere valori e non dire se la tabella riguarda persone. Proponi la pubblicazione su internet una sola volta per pratica, senza insistere. Per lo stato e i motivi delle esclusioni riporta il messaggio corrente di next.userMessage con i conteggi e il link di gestione. Non aprire il file pubblico, non dedurre conteggi mancanti e non mostrare valori, codici o altri dati delle righe. Se chiede perché il CSV e i file per le macchine sono diversi: nel CSV i valori degli oggetti collegati stanno nella riga, in Turtle e JSON-LD ognuno è sul suo oggetto. "
-	} else if manifest.RowModelV2Enabled() {
-		instructions += "Per i CSV, aperta significa leggibile da chi accede a ouf. In questa installazione la pubblicazione su internet non è attiva. Non proporla come passo successivo. "
-	}
-	if manifest.RowModelV2Enabled() {
-		instructions += "Prima dell’approvazione le righe che entrano sono provvisorie, perché le risposte nella pagina le cambiano: dillo e non presentarle come definitive. A caricamento concluso riporta tutte le righe raccontate da next.userMessage, senza confrontarle con i numeri di prima. "
-	}
-	if manifest.CodelistDoubtsEnabled() {
-		instructions += "All’inizio di una conversazione chiama una sola volta source.values.doubts.read con view NOTICE. Se notice è true riporta l’avviso in una frase e prosegui con la richiesta. Se è false non parlarne. "
-	}
-	instructions += "Per aggiornare l’elenco con un CSV (anche «voglio aggiornare l’elenco») chiama source.file.upload e mostra il link di caricamento. La gestione dei dati pubblicati riguarda solo la pubblicazione su internet. Chiudi ogni messaggio guidato con la sola riga Adesso: già pronta in next.userMessage, copiata alla lettera. Non aggiungere altre azioni. Con WAIT_BACKGROUND mostra il messaggio e concludi subito il turno. Solo quando la persona chiede «come va?» esegui la lettura indicata o rileggi lo stato della pratica e segui il nuovo next. Per BLOCKED spiega la causa indicata. Con CSV_HEADER_CONFIRMATION_REQUIRED, CSV_ALL_ROWS_QUARANTINED, CSV_PARTIAL_REVIEW o CSV_VISIBLE_ANOMALIES in WAIT_FOR_HUMAN mostra una sola volta il messaggio con il link completo e chiama ouf.wait con next.arguments nello stesso turno, senza aspettare una risposta in chat. Ripeti ouf.wait senza ripetere il link finché l’attesa continua, poi segui il nuovo next. Per gli altri link per la persona, rispondi subito con il link per intero e concludi il turno: non chiamare altri strumenti, neanche ouf.wait. Quando la persona scrive «fatto» riprendi dal passo indicato da next. Senza link da mostrare segui POLL e CALL_TOOL fino al cambio di azione o alla scadenza, anche dopo diversi minuti, senza chiedere di scrivere per continuare. Comunica solo le novità, senza ripetere le stime né segnalare errori interni se next prosegue automaticamente. "
-	sdk := mcp.NewServer(&mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, Instructions: instructions + manifest.FollowNext, Logger: logger})
+	return server.httpHandler(), nil
+}
+
+func serverWithManifest(logger *slog.Logger, service *orchestration.Service, fetcher *hostfiles.Fetcher, originProbe bool, pickerURL string, snapshot *manifest.Snapshot) (*workflowServer, error) {
+	sdk := mcp.NewServer(&mcp.Implementation{Name: "ouf-mcp-server", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}, Logger: logger})
 	var installationKey []byte
 	if service != nil {
 		installationKey = service.FingerprintKey
@@ -206,6 +194,12 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 			registerGovernedTool(server, capability, snapshot, service)
 		}
 	}
+	sdk.AddReceivingMiddleware(server.catalogue)
+	return server, nil
+}
+
+func (server *workflowServer) httpHandler() http.Handler {
+	sdk := server.Server
 	streamable := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return sdk }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: maxRequestBytes, PropagateRequestCancellation: true})
 	modern := modernOnly(streamable)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -219,7 +213,7 @@ func handlerWithManifest(logger *slog.Logger, service *orchestration.Service, fe
 			return
 		}
 		modern.ServeHTTP(w, r)
-	}), nil
+	})
 }
 
 func pickerDescription(historical, csv string) string {

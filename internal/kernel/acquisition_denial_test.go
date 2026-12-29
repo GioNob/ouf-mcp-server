@@ -137,7 +137,12 @@ func TestAcquisitionDenialDiagnosisSDK(t *testing.T) {
 						t.Fatalf("wrong diagnosis: %+v", diagnosis)
 					}
 					if scenario.reason == "NO_APPLICABLE_GRANT" {
-						checkPermissionAlternatives(t, checkNext(t, nextContract(t), result), permission, scenario.reason)
+						// This policy contains no permission-management tools.
+						step := checkNext(t, nextContract(t), result)
+						message := step["userMessage"].(string)
+						if step["actor"] != "OPERATOR" || step["reasonCode"] != scenario.reason || !strings.Contains(message, permission) || !strings.Contains(message, "amministratore") || strings.Contains(string(raw), "authorization.permissions.") {
+							t.Fatal(step)
+						}
 					}
 				} else {
 					if calls.Load() != 1 || admission.calls.Load() != 1 || strings.Contains(string(raw), "MCP_PRE_ADMISSION") {

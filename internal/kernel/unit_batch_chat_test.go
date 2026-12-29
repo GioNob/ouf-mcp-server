@@ -294,6 +294,7 @@ func (g *tableBatchAssetIssuer) Issue(ctx context.Context, in analysis.BatchMand
 }
 
 func TestFileUnitPreviewPlansCompactBatchWithBoundAsset(t *testing.T) {
+	t.Setenv(analysis.TableReviewSetting, "true")
 	t.Setenv(analysis.FileUnitBatchSetting, "true")
 	t.Setenv(analysis.TableCatalogSetting, strings.Repeat("a", 64))
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.example.test")
@@ -333,6 +334,19 @@ func TestFileUnitPreviewPlansCompactBatchWithBoundAsset(t *testing.T) {
 				args["assetId"] != unitAsset || args["unitProfileRef"].(nextstep.Object)["unitRef"] != unit {
 				t.Fatal(next)
 			}
+			t.Setenv(analysis.TableReviewSetting, "")
+			blocked, err := call("source.analysis.plan", args)
+			if err != nil || blocked == nil || blocked.IsError || issuer.issues.Load() != 0 {
+				t.Fatal("disabled plan", err, blocked)
+			}
+			if !strings.Contains(blocked.Content[0].(*mcp.TextContent).Text, "CSV") {
+				t.Fatal("missing text-only fallback")
+			}
+			step := checkNext(t, nextContract(t), blocked)
+			if step["reasonCode"] != "TABLE_REVIEW_DISABLED" || step["action"] != "BLOCKED" || !strings.Contains(step["userMessage"].(string), "CSV") || step["human"] != nil {
+				t.Fatal(step)
+			}
+			t.Setenv(analysis.TableReviewSetting, "true")
 			wrong := maps.Clone(args)
 			wrong["assetId"], wrong["commandKey"] = uuid.NewString(), uuid.NewString()
 			result, err := call("source.analysis.plan", wrong)

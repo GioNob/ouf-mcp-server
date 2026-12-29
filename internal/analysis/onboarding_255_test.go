@@ -222,7 +222,7 @@ func TestReconciliation255(t *testing.T) {
 			if absent {
 				return liveResponse(csvObject{"status": "UNKNOWN", "requestHash": rev.RequestHash}), nil
 			}
-			if Digest(previewObject(r.Arguments)) != Digest(csvObject{"operation": "PROPOSE", "commandKey": rev.CommandKey, "batchId": d.Start.ID, "analysisId": b.ModelID, "requestHash": rev.RequestHash}) {
+			if Digest(previewObject(r.Arguments)) != Digest(csvObject{"operation": "PROPOSE", "commandKey": rev.CommandKey, "batchId": d.Start.ID, "analysisId": b.ModelID, "requestHash": rev.RequestHash, "practiceRef": b.Pin.PracticeRef}) {
 				t.Error("wrong intent")
 			}
 			return orchestration.GatewayResponse{Status: 403, Problem: &orchestration.Problem{Status: 403, Code: code}}, nil
