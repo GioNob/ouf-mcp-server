@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/GioNob/ouf-mcp-server/internal/adapter/httpclient"
+	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/authorization"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -117,6 +118,33 @@ func TestSemanticSearchUsesPublishedReadDescriptorAndPreservesArguments(t *testi
 		}
 		session.Close()
 		server.Close()
+	}
+}
+
+func TestSemanticGetUnknownRefusal(t *testing.T) {
+	const private = "SEMANTIC_REFERENCE_NOT_FOUND"
+	gateway := worksheetBatchGateway(func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+		if req.CapabilityID != "ouf.semantic.consultation.read" {
+			t.Errorf("unexpected capability %s", req.CapabilityID)
+		}
+		return orchestration.GatewayResponse{Status: 404, Problem: &orchestration.Problem{Status: 404, Code: private}}, nil
+	})
+	service := &orchestration.Service{Auth: analysisSDKAuth{}, Admission: &statusAdmission{}, Gateway: gateway, RequireDelegation: true, FingerprintKey: make([]byte, 32)}
+	handler, err := NewGovernedHTTPHandler(slog.New(slog.NewTextHandler(io.Discard, nil)), service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}
+	session := connectRevisionSession(t, "http://fixture.invalid", &http.Client{Transport: inProcessMCPTransport{governedTestHandler(handler, identity, "ouf.semantic.read")}})
+	const id = "11111111-1111-4111-8111-111111111111"
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "semantic.get", Arguments: map[string]any{"semanticId": "urn:test:Place", "revisionId": id, "publicationSetId": id}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(result)
+	next, _ := ownerObject(result)["next"].(map[string]any)
+	if !result.IsError || next["action"] != "BLOCKED" || next["reasonCode"] != "OWNER_REQUEST_FAILED" || bytes.Contains(raw, []byte(private)) {
+		t.Fatalf("unexpected 404 projection: %v %v", next["action"], next["reasonCode"])
 	}
 }
 

@@ -484,6 +484,10 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 
 	// Our own database did not answer once. The work goes on without this wait,
 	// so the same reference is asked again a little later, until its own end.
+	localCheck := func() time.Time {
+		now := time.Now()
+		return nextstep.LocalCheckAt(now, now.Add(w.interval), exp)
+	}
 	unread := func(code string, err error, last nextstep.Object) *mcp.CallToolResult {
 		// Admission or observation was incomplete. A fresh call must pass
 		// all gates again, even if Postpone retains the same message.
@@ -491,7 +495,7 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 		if passing, _ := orchestration.StoreFault(err); !passing || !time.Now().Before(exp) {
 			return stop(code)
 		}
-		return waitResult(false, last, w.signer.Postpone(binding, ref, time.Now().Add(w.interval), exp))
+		return waitResult(false, last, w.signer.Postpone(binding, ref, localCheck(), exp))
 	}
 	windowRefusal := func(result *mcp.CallToolResult) *mcp.CallToolResult {
 		body := ownerObject(result)
@@ -565,8 +569,12 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 	// Machine observations traverse the normal target admission and owner budgets.
 	ctx = context.WithValue(ctx, internalWaitReadKey{}, !machine)
 	ctx = context.WithValue(ctx, machineWaitReadKey{}, machine)
-	// A failed read after this wait is one more retry of the same step (D-155).
-	attempt := ref.Attempt + 1
+	// Only a retry of a failed step advances the backoff. An ordinary
+	// pending observation starts the next failure streak at zero.
+	attempt := 0
+	if class == nextstep.FailureRetry {
+		attempt = ref.Attempt + 1
+	}
 	if ref.Summary != nil {
 		summary := *ref.Summary
 		if summary.Waiting {
@@ -600,7 +608,7 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 			return waitResult(false, last, ref.Refresh(s.engine(ctx), nextstep.Object{"notBefore": due.UTC().Format(time.RFC3339Nano)}))
 		}
 		if batchStatus && !due.After(time.Now()) {
-			return waitResult(false, last, w.signer.Postpone(binding, ref, time.Now().Add(w.interval), exp))
+			return waitResult(false, last, w.signer.Postpone(binding, ref, localCheck(), exp))
 		}
 		if ref.ArgsHash != "" && nextstep.PrivateArguments(ref.Args) {
 			// Upgrade pre-enable digest waits without asking for the input again.
@@ -744,7 +752,8 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 						}
 						now := time.Now()
 						delay := nextstep.RetryWait(ref.Attempt)
-						due, ok := orchestration.OwnerDue(body, now, now.Add(delay+rand.N(delay/5)), "")
+						local := nextstep.LocalCheckAt(now, now.Add(delay+rand.N(delay/5)), exp)
+						due, ok := orchestration.OwnerDue(body, now, local, "")
 						if !ok {
 							return stop("RETRY_WINDOW_UNAVAILABLE")
 						}
@@ -846,6 +855,9 @@ func (s *workflowServer) waitObservation(ctx context.Context, req *mcp.CallToolR
 			changed := version != ref.Version || stateChanged || invalidHandoff
 			if ref.Reason == nextstep.CSVHeaderWait {
 				changed = !headerPending
+				if headerPending {
+					ref.Attempt = 0
+				}
 			}
 			pendingPicker := ref.Decision == "CHOOSE_FILE" && (!changed || state == "PENDING" && !invalidHandoff)
 			if !machine && (!changed || pendingPicker) {

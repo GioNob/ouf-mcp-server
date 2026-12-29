@@ -745,10 +745,6 @@ func (e Engine) evaluate(c manifest.Capability, policy manifest.Policy, input, o
 		// that a person must repair. See failureTable.
 		code := FailureCode(obs)
 		class, repair, _ := ClassifyFailure(code)
-		if class == FailureRetry && obs["retryable"] != true {
-			obs = maps.Clone(obs)
-			obs["retryable"] = true
-		}
 		next := e.failure(c, policy, input, obs)
 		switch failureRoute(code, next) {
 		case FailureCorrect:
@@ -1014,6 +1010,10 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 	if successor := e.AnalysisSuccessor; successor != nil && tool == "source.analysis.step" && args["taskId"] == successor.ID {
 		obs = Object{"notBefore": successor.NotBefore.UTC().Format(time.RFC3339Nano), "state": successor.State}
 	}
+	end, deadlineValid := e.machineDeadline(obs)
+	if action == "POLL" && !admission {
+		floor = LocalCheckAt(now, floor, end)
+	}
 	ownerReason, _ := obs["ownerDueReason"].(string)
 	if e.Observed.Reason != "" {
 		ownerReason = e.Observed.Reason
@@ -1082,16 +1082,15 @@ func (e Engine) ownerNext(next Object, read string, obs Object) Object {
 		}
 		next["deadline"] = e.RetryDeadline.UTC().Format(time.RFC3339Nano)
 	}
-	end, valid := e.machineDeadline(obs)
 	explicitPoll := action == "POLL" && !admission && next["deadline"] != nil
 	if explicitPoll {
 		explicit, err := time.Parse(time.RFC3339Nano, fmt.Sprint(next["deadline"]))
-		valid = valid && err == nil
+		deadlineValid = deadlineValid && err == nil
 		if end.IsZero() || explicit.Before(end) {
 			end = explicit
 		}
 	}
-	if !valid {
+	if !deadlineValid {
 		return ManualBlock("RETRY_WINDOW_UNAVAILABLE", "Verifica la scadenza del lavoro con l’owner.", "OPERATOR")
 	}
 	if !end.IsZero() && !admission {
@@ -1301,15 +1300,22 @@ func (e Engine) failure(c manifest.Capability, p manifest.Policy, args, obs Obje
 		}
 		return ManualBlock(code, "Verifica il budget di ammissione e la disponibilità di una finestra di ripresa.", "OPERATOR")
 	}
-	retryable := obs["retryable"] == true || (obs["retryable"] == nil && (status == "503" || status == "429"))
-	if c.ToolName == "source.onboarding.read" || args["canonicalType"] != nil && (c.ToolName == "urban.object.search" || c.ToolName == "urban.object.related_search") {
-		httpStatus, _ := strconv.Atoi(status)
-		retryable = retryable || orchestration.ExchangeTransient(httpStatus, nil)
-	}
-	if _, _, known := ClassifyFailure(code); !known && obs["retryable"] == nil && manifest.CodelistEnabled() &&
-		(PrivateArguments(args) || c.ToolName == "semantic.proposal.read" && args["commandKey"] != nil) {
-		httpStatus, _ := strconv.Atoi(status)
-		retryable = orchestration.ExchangeTransient(httpStatus, nil)
+	retryable := obs["retryable"] == true
+	switch observedFailureClass(FailureCode(obs), obs) {
+	case FailureRetry:
+		retryable = true
+	case FailureFinal:
+		retryable = false
+	default:
+		if obs["retryable"] == nil {
+			retryable = status == "503" || status == "429"
+			if c.ToolName == "source.onboarding.read" ||
+				args["canonicalType"] != nil && (c.ToolName == "urban.object.search" || c.ToolName == "urban.object.related_search") ||
+				manifest.CodelistEnabled() && (PrivateArguments(args) || c.ToolName == "semantic.proposal.read" && args["commandKey"] != nil) {
+				httpStatus, _ := strconv.Atoi(status)
+				retryable = orchestration.ExchangeTransient(httpStatus, nil)
+			}
+		}
 	}
 	safe := c.OperationClass == "READ" || c.OperationClass == "SEARCH" || (args["commandKey"] != nil && args["commandKey"] != "")
 	flags := Object{}

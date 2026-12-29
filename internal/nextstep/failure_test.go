@@ -43,6 +43,14 @@ func TestFailureTableRoutesEveryRefusal(t *testing.T) {
 		if entry.class == FailureRetry {
 			args := Object{"analysisId": id, "view": "ROW_MODEL", "offset": 3, "expectedRevision": 2}
 			obs := Object{"code": code, "retryable": false}
+			if code == "OWNER_REQUEST_FAILED" {
+				// Unlike a specific availability code, the masked code alone
+				// cannot override an explicit refusal.
+				if got := engine(0).BatchNext(c.ToolName, args, obs, true); got["action"] != "BLOCKED" {
+					t.Errorf("explicit refusal became %v", got["action"])
+				}
+				obs = Object{"code": code, "status": 503}
+			}
 			e := engine(2)
 			retry := pollTarget(t, e, e.BatchNext(c.ToolName, args, obs, true))
 			due, _ := time.Parse(time.RFC3339Nano, retry.NotBefore)
@@ -99,6 +107,28 @@ func TestFailureTableRoutesEveryRefusal(t *testing.T) {
 	}
 	if strings.Contains(ArgumentProblemsText(`validating /properties/analysisId: pattern: "secret" does not match`), "secret") {
 		t.Fatal("argument values must never be repeated")
+	}
+}
+
+func TestLocalPollBeforeOwnerDeadline(t *testing.T) {
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	end := now.Add(time.Minute)
+	e := signedEngine(t, Engine{Now: func() time.Time { return now }, RetryAttempt: 4})
+	for _, seconds := range []int{0, 75} {
+		obs := Object{"waitUntil": end.Format(time.RFC3339Nano)}
+		if seconds != 0 {
+			obs["retryAfterSeconds"] = seconds
+		}
+		ref := pollTarget(t, e, e.ownerPoll("OWNER_REQUEST_FAILED", "semantic.get", Object{}, obs, []string{"DONE"}))
+		due, err := time.Parse(time.RFC3339Nano, ref.NotBefore)
+		if err != nil || ref.Deadline != obs["waitUntil"] || !due.After(now) ||
+			seconds == 0 && !due.Before(end) || seconds != 0 && due.Before(now.Add(75*time.Second)) {
+			t.Errorf("owner delay %ds: due %v, expiry %v", seconds, ref.NotBefore, ref.Deadline)
+		}
+	}
+	owner := end.Add(time.Minute)
+	if at := PickerCheckAt(nil, now, owner, end); at.Before(owner) {
+		t.Errorf("picker ignored owner floor %v: %v", owner, at)
 	}
 }
 

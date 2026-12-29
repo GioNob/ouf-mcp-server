@@ -94,6 +94,67 @@ func pollTarget(t *testing.T, e Engine, next Object) WaitRef {
 	return ref
 }
 
+func TestOwnerRequestFailed(t *testing.T) {
+	m, err := manifest.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := signedEngine(t, Engine{Errors: m.NextErrors, Valid: func(string, Object) bool { return true }})
+	const id = "11111111-1111-4111-8111-111111111111"
+	args := Object{"semanticId": "urn:test:Place", "revisionId": id, "publicationSetId": id}
+	batch := Object{"analysisId": strings.Repeat("a", 64)}
+	var semantic, onboarding manifest.Capability
+	for _, c := range m.ToolEligible() {
+		switch c.ToolName {
+		case "semantic.get":
+			semantic = c
+		case "source.onboarding.read":
+			onboarding = c
+		}
+	}
+	for _, tc := range []struct {
+		code   string
+		status int
+		want   string
+	}{
+		{CSVGenerationNotVisible, 404, "POLL"},
+		{CSVGenerationChanged, 409, "POLL"},
+		{analysis.ErrNotFound.Error(), 503, "BLOCKED"},
+	} {
+		obs := Object{"code": tc.code, "status": tc.status}
+		next := e.Evaluate(semantic, m.NextPolicies[semantic.NextPolicy], args, obs, true)
+		if next["action"] != tc.want {
+			t.Errorf("%s %d: got %v, want %s", tc.code, tc.status, next["action"], tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		status    int
+		retryable any
+		want      string
+	}{
+		{404, nil, "BLOCKED"}, {400, nil, "BLOCKED"}, {409, nil, "BLOCKED"}, {422, nil, "BLOCKED"},
+		{503, false, "BLOCKED"}, {404, true, "BLOCKED"},
+		{408, nil, "POLL"}, {425, nil, "POLL"}, {429, nil, "POLL"},
+		{500, nil, "POLL"}, {502, nil, "POLL"}, {503, nil, "POLL"}, {504, nil, "POLL"},
+	} {
+		obs := Object{"Code": "OWNER_REQUEST_FAILED", "Status": tc.status}
+		if tc.retryable != nil {
+			obs["retryable"] = tc.retryable
+		}
+		for tool, next := range map[string]Object{
+			"semantic.get":           e.Evaluate(semantic, m.NextPolicies[semantic.NextPolicy], args, obs, true),
+			"source.onboarding.read": e.Evaluate(onboarding, m.NextPolicies[onboarding.NextPolicy], Object{"sourceId": "teatri", "view": "LATEST"}, obs, true),
+			"source.analysis.read":   e.BatchNext("source.analysis.read", batch, obs, true),
+		} {
+			if next["action"] != tc.want {
+				t.Errorf("%s %v: got %v, want %s", tool, obs, next["action"], tc.want)
+			} else if tc.want == "POLL" && pollTarget(t, e, next).Read != tool {
+				t.Errorf("lost retry target %s", tool)
+			}
+		}
+	}
+}
+
 func TestReadyTaskSkipsWaitingPredecessor(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	predecessor := Object{"taskId": "first", "state": "WAITING", "notBefore": now.Add(72 * time.Second).Format(time.RFC3339Nano)}

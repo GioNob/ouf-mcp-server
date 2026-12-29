@@ -329,7 +329,7 @@ func (e Engine) BatchNext(tool string, input, obs Object, failed bool) Object {
 		if tool == analysis.TableAssess && code == analysis.ErrInvalid.Error() {
 			return AssessmentCorrection("target.path")
 		}
-		if class, _, _ := ClassifyFailure(code); tool == "source.analysis.read" && class == FailureRetry && e.Valid != nil && e.Valid(tool, input) {
+		if tool == "source.analysis.read" && observedFailureClass(code, obs) == FailureRetry && e.Valid != nil && e.Valid(tool, input) {
 			if e.RetryDeadline.IsZero() {
 				e.RetryDeadline = e.clock().Add(24 * time.Hour)
 			}

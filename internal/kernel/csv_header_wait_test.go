@@ -18,6 +18,12 @@ import (
 
 func TestCSVHeaderWait(t *testing.T) {
 	t.Setenv(analysis.FileUnitBatchSetting, "true")
+	for _, scenario := range []string{"contract", "consecutive", "isolated", "owner floor"} {
+		t.Run(scenario, func(t *testing.T) { testCSVHeaderWait(t, scenario) })
+	}
+}
+
+func testCSVHeaderWait(t *testing.T, scenario string) {
 	synctest.Test(t, func(t *testing.T) {
 		const preview = "source.file.preview"
 		const base = "https://ouf.example/trusted-human/managed-files/"
@@ -41,6 +47,8 @@ func TestCSVHeaderWait(t *testing.T) {
 		}
 		current := pending
 		var status, reads int
+		retryAfter := "20"
+		confirmed := end.Add(-8 * time.Minute)
 		gateway := worksheetBatchGateway(func(req orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 			reads++
 			var q nextstep.Object
@@ -66,10 +74,13 @@ func TestCSVHeaderWait(t *testing.T) {
 				return orchestration.GatewayResponse{}, io.ErrUnexpectedEOF
 			}
 			if status == 503 {
-				return orchestration.GatewayResponse{Status: status, Problem: &orchestration.Problem{Status: status, Code: "SOURCE_UNAVAILABLE", RetryAfter: "20"}}, nil
+				return orchestration.GatewayResponse{Status: status, Problem: &orchestration.Problem{Status: status, Code: "SOURCE_UNAVAILABLE", RetryAfter: retryAfter}}, nil
 			}
 			if status != 0 {
 				return orchestration.GatewayResponse{Status: status, Problem: &orchestration.Problem{Status: status, Code: "ONB_FILE_PROFILE_NOT_FOUND"}}, nil
+			}
+			if scenario == "consecutive" && !time.Now().Before(confirmed) {
+				return batchDecisionOwnerReply(ready)
 			}
 			return batchDecisionOwnerReply(current)
 		})
@@ -112,6 +123,59 @@ func TestCSVHeaderWait(t *testing.T) {
 			return a
 		}
 		first := waitArgs(call(session, preview, args))
+		// A backoff can span multiple transport windows. Count owner reads,
+		// not calls to ouf.wait.
+		observe := func(client *mcp.ClientSession, a nextstep.Object) nextstep.Object {
+			t.Helper()
+			before := reads
+			for range 100 {
+				got := call(client, "ouf.wait", a)
+				if reads > before || got["next"].(nextstep.Object)["action"] != "WAIT_FOR_HUMAN" {
+					return got
+				}
+				a = waitArgs(got)
+			}
+			t.Fatal("no owner observation")
+			return nil
+		}
+		if scenario != "contract" {
+			a := first
+			retryAfter = ""
+			status = 503
+			switch scenario {
+			case "isolated":
+				for range 4 {
+					a = waitArgs(observe(session, a))
+					status = 0
+					a = waitArgs(observe(session, a))
+					status = 503
+				}
+				a = waitArgs(observe(session, a))
+				status, current = 0, ready
+				since := time.Now()
+				got := observe(session, a)
+				if delay := time.Since(since); delay < 5*time.Second || delay > 6*time.Second || got["changed"] != true {
+					t.Fatalf("first retry after recovery should take 5s plus jitter, got %v", delay)
+				}
+			case "consecutive":
+				for range 5 {
+					a = waitArgs(observe(session, a))
+				}
+				status = 0
+				got := observe(session, a)
+				if got["changed"] != true || got["next"].(nextstep.Object)["reasonCode"] != "SOURCE_UNIT_READY" || !time.Now().Before(end) {
+					t.Fatalf("confirmation at minute 7 lost: %v, remaining %v", got["next"], time.Until(end))
+				}
+			case "owner floor":
+				retryAfter = "960"
+				a = waitArgs(observe(session, a))
+				status, current = 0, ready
+				if got := observe(session, a); reads != 2 || got["next"].(nextstep.Object)["reasonCode"] != "WAIT_DEADLINE_EXPIRED" {
+					t.Fatalf("read before Retry-After: %d reads, %v", reads, got["next"])
+				}
+			}
+			return
+		}
 		if !strings.Contains(session.InitializeResult().Instructions, reason) {
 			t.Fatal("missing automatic continuation instructions")
 		}
@@ -162,20 +226,6 @@ func TestCSVHeaderWait(t *testing.T) {
 		status = 0
 		current = pending
 		again := waitArgs(call(restarted, "ouf.wait", first))
-		// One owner delay may span several transport windows.
-		observe := func(client *mcp.ClientSession, a nextstep.Object) nextstep.Object {
-			t.Helper()
-			before := reads
-			for range 12 {
-				got := call(client, "ouf.wait", a)
-				if reads == before+1 {
-					return got
-				}
-				a = waitArgs(got)
-			}
-			t.Fatal("no owner observation")
-			return nil
-		}
 		status = 503
 		delayed := waitArgs(observe(restarted, again))
 		status = -1

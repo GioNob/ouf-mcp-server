@@ -135,7 +135,10 @@ func TestRunningStatusWaitKeepsTheStepOfAnError(t *testing.T) {
 					}
 				}
 				tool := s.tools[read]
-				tool.run = func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				tool.run = func(readCtx context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					if attempt := s.engine(readCtx).RetryAttempt; attempt != 0 {
+						t.Errorf("a successful running status counted as %d failed reads", attempt)
+					}
 					return s.tableMCPError(ctx, id, analysis.ErrConflict), nil
 				}
 				s.tools[read] = tool

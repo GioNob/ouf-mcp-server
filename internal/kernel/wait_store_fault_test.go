@@ -90,7 +90,12 @@ func TestDatabaseFaultDoesNotEndTheWait(t *testing.T) {
 					s.waits.claimRead = func(context.Context, orchestration.Identity, string, time.Duration, time.Time) (time.Duration, error) {
 						return 0, store.fail("claim")
 					}
-					next := s.engine(ctx).CSVSentWait(id, time.Now(), time.Now().Add(time.Hour))
+					end := time.Now().Add(time.Hour)
+					if at == "claim" {
+						// Leave only three seconds after the first scheduled read.
+						end = time.Now().Add(s.waits.interval + 3*time.Second)
+					}
+					next := s.engine(ctx).CSVSentWait(id, time.Now(), end)
 					if at == "issue" && fault != error(stoppedDatabase{}) {
 						if next["action"] != "BLOCKED" {
 							t.Fatal("a defect became a wait", next)

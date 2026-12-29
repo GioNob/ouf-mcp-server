@@ -419,15 +419,26 @@ func PickerCheckDelay(issued, now time.Time) time.Duration {
 	return min(max(waited/2, pickerFirstCheck), pickerLongestCheck).Round(time.Second)
 }
 
-// PickerCheckAt keeps a later owner bound and stops at the link expiry.
+// LocalCheckAt leaves room for one last observation. In the last second
+// wait for expiry instead of issuing an immediately due retry in a loop.
+// Apply owner and admission bounds only after limiting the local pause.
+func LocalCheckAt(now, at, deadline time.Time) time.Time {
+	if deadline.IsZero() || at.Before(deadline) {
+		return at
+	}
+	last := deadline.Add(-time.Second)
+	if !last.After(now) {
+		return deadline
+	}
+	return last
+}
+
+// PickerCheckAt keeps a later owner bound even if the link will expire first.
 func PickerCheckAt(obs Object, now, owner, deadline time.Time) time.Time {
 	issued, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(obs["issuedAt"]))
-	at := now.Add(PickerCheckDelay(issued, now))
+	at := LocalCheckAt(now, now.Add(PickerCheckDelay(issued, now)), deadline)
 	if owner.After(at) {
-		at = owner
-	}
-	if !deadline.IsZero() && !at.Before(deadline) {
-		at = deadline.Add(-time.Second)
+		return owner
 	}
 	return at
 }

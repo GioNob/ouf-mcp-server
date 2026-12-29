@@ -1,8 +1,10 @@
 package nextstep
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -100,6 +102,26 @@ var failureTable = map[string]failureEntry{
 func ClassifyFailure(code string) (class FailureClass, repair string, ok bool) {
 	entry, ok := failureTable[code]
 	return entry.class, entry.repair, ok
+}
+
+// OWNER_REQUEST_FAILED masks both refusals and outages. Only this fallback
+// defers to the HTTP status and an explicit refusal to retry. Named waits
+// (including CSV generation changes on 404/409) have their own contract.
+func observedFailureClass(code string, obs Object) FailureClass {
+	if code != "OWNER_REQUEST_FAILED" {
+		class, _, _ := ClassifyFailure(code)
+		return class
+	}
+	if obs["retryable"] == false {
+		return FailureFinal
+	}
+	if raw := get(obs, nil, "Status|status"); raw != nil {
+		status, err := strconv.Atoi(fmt.Sprint(raw))
+		if err != nil || !orchestration.ExchangeTransient(status, nil) {
+			return FailureFinal
+		}
+	}
+	return FailureRetry
 }
 
 // Retry waits grow up to 15 minutes (D-155).
