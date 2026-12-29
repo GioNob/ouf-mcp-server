@@ -40,7 +40,15 @@ func (s *csvColumnSearch) orderedFits(title string) []csvCatalogFit {
 			slices.SortStableFunc(tier, func(a, b csvCatalogFit) int { return rank(a) - rank(b) })
 		}
 	}
-	return slices.Concat(direct, near, generic, far)
+	ranked := slices.Concat(direct, near, generic, far)
+	// Reserve a slot on a full card, without changing the order of the
+	// remaining alternatives or treating the requested property as accepted.
+	if i := slices.IndexFunc(ranked, func(f csvCatalogFit) bool { return f.Requested }); i >= columnHits {
+		fit := ranked[i]
+		copy(ranked[columnHits:i+1], ranked[columnHits-1:i])
+		ranked[columnHits-1] = fit
+	}
+	return ranked
 }
 
 func (s *csvColumnSearch) hasSpecificFit() bool {
@@ -65,13 +73,13 @@ func (s *csvColumnSearch) keepGeneric(old *csvColumnSearch, item TableReviewItem
 var genericRowWords = [...]string{"nome", "descrizione", "codice"}
 
 const (
-	rowReadLimit  = (1 + len(genericRowWords)) * (maxStaleProofs + 1)
+	rowReadLimit  = (3 + len(genericRowWords)) * (maxStaleProofs + 1)
 	rowCheckLimit = columnHits + len(genericRowWords)
 )
 
 func genericRowLabel(label string) bool {
 	word := meaningWords(label)
-	return word == keyIntent || slices.Contains(genericRowWords[:], word)
+	return word == keyIntent || slices.Contains(genericRowWords[:], word) || genericQuantity(label)
 }
 
 // Direct catalog fits can display a definition after the label. Classify
@@ -119,8 +127,28 @@ func (s *csvColumnSearch) rowFailure(f *csvCatalogFrontier, err error) error {
 }
 
 func (s *csvColumnSearch) rowDone(b *CSVBinding, item TableReviewItem, f *csvCatalogFrontier) bool {
+	if b.Pin.public() && b.ReviewMeanings() && s.Batch != nil {
+		return f.RowProbe >= len(s.rowQueries(b, item, f.Root)) || s.hasSpecificRow()
+	}
 	return f.RowProbe > len(genericRowWords) || s.hasSpecificRow() ||
 		f.RowProbe > 0 && !strings.EqualFold(b.snapshot().Projection.Columns[item.Name].Type, "STRING")
+}
+
+// A synonym only broadens the query. The class probe and every returned
+// property still need Semantic's positive assessment.
+func (s *csvColumnSearch) rowQueries(b *CSVBinding, item TableReviewItem, root string) []string {
+	queries := []string{s.Intent}
+	switch meaningWords(s.Intent) {
+	case "capienza", "capienza pubblico", "capacità pubblico", "capacita pubblico":
+		queries = append(queries, "posti")
+	case "posti", "posti spettatori", "posti pubblico":
+		queries = append(queries, "capienza")
+	}
+	queries = append(queries, csvCatalogQuery(root))
+	if strings.EqualFold(b.snapshot().Projection.Columns[item.Name].Type, "STRING") {
+		queries = append(queries, genericRowWords[:]...)
+	}
+	return queries
 }
 
 // Ask Semantic about the row itself. Domain filtering includes inherited
@@ -138,8 +166,15 @@ func (p *CSVPipeline) rowProbe(b *CSVBinding, item TableReviewItem, search func(
 	}
 	generic := f.RowProbe > 0
 	q := s.Intent
-	if generic {
+	classOnly := false
+	if b.Pin.public() && b.ReviewMeanings() && s.Batch != nil {
+		q = s.rowQueries(b, item, p.Root)[f.RowProbe]
+		classOnly = f.RowProbe > 0 && q == csvCatalogQuery(p.Root)
+		generic = slices.Contains(genericRowWords[:], q) && f.RowProbe > 0
+	} else if generic {
 		q = genericRowWords[f.RowProbe-1]
+	}
+	if generic {
 		if q == "nome" && b.mostlyTyped(item.Ordinal) {
 			f.RowProbe++
 			return nil
@@ -169,8 +204,11 @@ func (p *CSVPipeline) rowProbe(b *CSVBinding, item TableReviewItem, search func(
 			break
 		}
 		j.rememberCatalogTerm(t)
+		if b.Pin.public() && b.ReviewMeanings() {
+			j.CatalogMeanings[t.SemanticID] = t.meaning().Definition
+		}
 		before := len(f.Options)
-		j.queueOption(csvCatalogOption{Property: t.option(), Generic: generic || genericRowLabel(t.Label["it"])})
+		j.queueOption(csvCatalogOption{Property: t.option(), Generic: generic || classOnly || genericRowLabel(t.Label["it"])})
 		// One new assessment per generic query, even on a full page.
 		if generic && len(f.Options) > before {
 			break

@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
@@ -40,9 +41,23 @@ func historical(predecessor, version string) *manifest.Snapshot {
 
 // Pair each feature and publication variant with the identical snapshot
 // immediately before CSV header waits. Historical snapshots stay untouched.
-var headerPairs [][2]string
+var headerPairs, detailPairs [][2]string
 
+// Only these two optional fields changed, in both native proposal schemas.
+func withoutDetails(m *manifest.Snapshot) {
+	// Preserve the original order of schema members in the signed payload.
+	fields := regexp.MustCompile(`"(?:unit|notation)"\s*:\s*\{(?:[^{}]|\{(?:[^{}]|\{[^{}]*\})*\})*\}\s*,`)
+	for i, c := range m.Capabilities {
+		if c.ToolName == "semantic.propose" || c.ToolName == "source.analysis.decide" {
+			m.Capabilities[i].InputSchema = fields.ReplaceAll(c.InputSchema, nil)
+		}
+	}
+}
 func headerChecksums(m *manifest.Snapshot) [3]string {
+	extended := *m
+	extended.Capabilities = slices.Clone(m.Capabilities)
+	details := batchChecksums(&extended)
+	withoutDetails(m)
 	before := *m
 	before.Capabilities = slices.Clone(m.Capabilities)
 	before.NextPolicies = maps.Clone(m.NextPolicies)
@@ -57,6 +72,7 @@ func headerChecksums(m *manifest.Snapshot) [3]string {
 	old, current := batchChecksums(&before), batchChecksums(m)
 	for i, sum := range current {
 		headerPairs = append(headerPairs, [2]string{sum, old[i]})
+		detailPairs = append(detailPairs, [2]string{details[i], sum})
 	}
 	return old
 }
@@ -154,7 +170,16 @@ func AnalysisPredecessor(current string) string {
 
 // AnalysisManifests lists only approved ancestors for the same batch publication state.
 func AnalysisManifests(current string) []string {
-	if prior := beforeHeader[current]; prior != "" {
+	if prior:=beforeDetails[current];prior!="" {
+  old:=AnalysisManifests(prior)
+  out:=[]string{current,old[1],prior}
+  for _,ancestor:=range old[2:]{
+   if upgraded:=withDetails[ancestor];upgraded!=""{out=append(out,upgraded)}
+   out=append(out,ancestor)
+  }
+  return out
+ }
+ if prior := beforeHeader[current]; prior != "" {
 		// Keep the deployed write fence in slot one. Only the exact prior
 		// variant and the matching upgrades of its ancestors are readable.
 		old := AnalysisManifests(prior)
@@ -365,6 +390,17 @@ func AnalysisCSVWriteManifest(current string) string {
 		source += fmt.Sprintf("\tcase %q:\n\t\treturn %q\n", sum, service[i])
 	}
 	source += "\t}\n\treturn AnalysisPredecessor(current)\n}\n"
+	source += "\nvar beforeDetails = map[string]string{\n"
+	for _, pair := range detailPairs {
+		source += fmt.Sprintf("%q: %q,\n", pair[0], pair[1])
+	}
+	source += `}
+var withDetails = func() map[string]string {
+ upgrades:=make(map[string]string,len(beforeDetails))
+ for current,previous:=range beforeDetails { upgrades[previous]=current }
+ return upgrades
+}()
+`
 	source += "\nvar beforeHeader = map[string]string{\n"
 	for _, pair := range headerPairs {
 		source += fmt.Sprintf("%q: %q,\n", pair[0], pair[1])

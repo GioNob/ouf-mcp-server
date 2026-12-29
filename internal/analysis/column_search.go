@@ -81,6 +81,15 @@ func (p *CSVPipeline) prepareColumns(q columnRequest, items []TableReviewItem, r
 			continue
 		}
 		s := &csvColumnSearch{Intent: in.Title, Stage: 4, Reached: 4, Batch: &columnProgress{ID: in.ID, Revision: revision}}
+		if q.IncludeTermDetails && item.Search.RequestID != "" {
+			for _, c := range item.Search.Assessments {
+				if c.Origin.RequestID != item.Search.RequestID || c.Verdict != "FIT" || len(c.Path) != 1 || item.Search.excludesCSVTerm(c.TermRef) || rejectedMeaning(item.Search.RejectedMeanings, c.TermRef, c.Path) {
+					continue
+				}
+				m := sourceMeaning(c, nil, item.Search.Sources)
+				s.addFit(c, m.Label, nil)
+			}
+		}
 		if old != nil {
 			s.Asked, s.Refused, s.KeyFor = old.Asked, old.Refused, old.KeyFor
 			if old.keyed(item) {
@@ -165,6 +174,9 @@ func (p *CSVPipeline) receiveColumns(ordinals []int, results []columnResult, err
 		if len(results[k].Hits) == 0 {
 			s.Stage = 8
 			s.Cause = "Nessuna corrispondenza trovata"
+			if s.Truncated {
+				s.Cause = "Ricerca incompleta"
+			}
 		}
 	}
 	return nil

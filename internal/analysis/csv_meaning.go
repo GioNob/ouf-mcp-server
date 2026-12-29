@@ -86,7 +86,11 @@ func (t csvCatalogTerm) meaning() CSVMeaningText {
 	if label == "" {
 		label = absentLabel + t.SemanticID
 	}
-	m := meaningText(label, t.Definition.Text)
+	description := t.Definition.Text
+	if strings.TrimSpace(description) == "" {
+		description = t.Definition.Description["it"]
+	}
+	m := meaningText(label, t.Definition.describe(description))
 	m.FromCatalog = m.Definition != ""
 	return m
 }

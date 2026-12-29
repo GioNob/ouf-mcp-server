@@ -242,6 +242,27 @@ func (e Engine) CSVOpeningDuplicate(args Object) Object {
 
 // Only the checkpoint bound to this batch supplies the final selectors.
 func (e Engine) CSVNext(id string, p analysis.CSVPin, r analysis.CSVRevision, end time.Time) (station string, next Object) {
+	if r.State == "CHANGES_REQUESTED" && r.MeaningTargets != nil {
+		if r.TargetStop != "" {
+			return "BLOCKED", ManualBlock(r.TargetStop, "Non ho potuto verificare i significati richiesti. Controlla la pratica e i permessi nella pagina delle colonne.", "HUMAN_THS")
+		}
+		obs := Object{"deadline": end.UTC().Format(time.RFC3339Nano)}
+		if r.Due.After(e.clock()) {
+			obs["notBefore"] = r.Due.UTC().Format(time.RFC3339Nano)
+		}
+		step := e.ownerPoll(CSVProgress, "source.analysis.read", Object{"analysisId": id, "view": "ROW_MODEL"}, obs, []string{"IN_REVIEW", "CANCELLED", "REVOKED"})
+		if step["action"] != "BLOCKED" {
+			setWaitMessage(step, need("Sto verificando i significati richiesti. Le scelte ancora valide restano disponibili."))
+		}
+		return "VERIFY", step
+	}
+	defer func() {
+		if station == "THS" && next["action"] == "WAIT_FOR_HUMAN" && r.State == "IN_REVIEW" && r.ReviewURL != "" && e.clock().Before(r.ReviewEnd) && r.MeaningOffers != nil && !r.ChallengeRenewable {
+			if msg := meaningPageMessage(r); msg != "" {
+				setWaitMessage(next, need(msg))
+			}
+		}
+	}()
 	if c := r.Continuation; c != nil {
 		if !c.For(p.SourceID, p.PracticeRef, p.ProfileHash) {
 			return "BLOCKED", BatchBlock(BatchUnavailable)

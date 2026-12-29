@@ -47,7 +47,9 @@ func TestCSVPostgresColumnRefusal(t *testing.T) {
 	}
 }
 
-func TestCSVPostgresMeaningReviewRestart(t *testing.T) {
+func TestCSVPostgresMeaningReviewRestart(t *testing.T) { testCSVReviewRestart(t, false) }
+func TestCSVPostgresTargetFence(t *testing.T)          { testCSVReviewRestart(t, true) }
+func testCSVReviewRestart(t *testing.T, targets bool) {
 	ctx, store, scope, sum, id, model, binding, _ := csvDraftFixture(t, false, true)
 	binding.MeaningReview = true
 	if _, err := store.pool.Exec(ctx, `update ouf_mcp.profile_analysis set profile=jsonb_set(profile,'{csv}',$2::jsonb) where analysis_id=$1`, id, binding); err != nil {
@@ -143,6 +145,41 @@ func TestCSVPostgresMeaningReviewRestart(t *testing.T) {
 		t.Fatal("refresh restart", err)
 	}
 
+	if targets {
+		pass := *head
+		pass.State, pass.Receipt = "PASS", uuid.NewString()
+		pass.Serial++
+		pass.OwnerVersion++
+		if err = store.SaveCSV(ctx, scope, sum, d, head, pass); err != nil {
+			t.Fatal(err)
+		}
+		key := uuid.NewString()
+		request := map[string]any{"contract": "ouf.csv.meaning-targets.v1", "requestId": key, "originRevision": pass.Revision, "originBasisHash": pass.BasisHash[len("sha256:"):], "publicationSetId": binding.Pin.Catalog.PublicationSetID, "columns": []map[string]any{{"ordinal": 1, "semanticId": "urn:test:posti", "semanticVersion": "1", "revisionId": uuid.NewString()}}}
+		body, _ := json.Marshal(request)
+		pending := pass
+		pending.State = "CHANGES_REQUESTED"
+		pending.Serial++
+		pending.OwnerVersion++
+		if json.Unmarshal(body, &pending.MeaningTargets) != nil {
+			t.Fatal("target")
+		}
+		if err = store.SaveCSV(ctx, scope, sum, d, &pass, pending); err != nil {
+			t.Fatal(err)
+		}
+		saved, e := store.CSVHead(ctx, scope, id)
+		if e != nil || saved.MeaningTargets == nil || saved.MeaningTargets.RequestID != key {
+			t.Fatal("lost request", e)
+		}
+		if e = store.SaveCSV(ctx, scope, sum, d, &pass, pending); !errors.Is(e, analysis.ErrConflict) {
+			t.Fatal("stale worker", e)
+		}
+		attempted := r
+		attempted.Revision, attempted.OwnerVersion, attempted.CommandKey, attempted.RefreshedBy = saved.NextRevision(), saved.OwnerVersion, key, key
+		if e = store.SaveCSV(ctx, scope, sum, d, saved, attempted); !errors.Is(e, analysis.ErrConflict) {
+			t.Fatal("unproved proposal", e)
+		}
+		return
+	}
 	// The person confirms the provisional plan at the same revision.
 	columns := []map[string]any{}
 	for n, col := range head.MeaningOffers.Columns {

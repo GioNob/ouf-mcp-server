@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
@@ -26,6 +27,13 @@ func columnHandoff(job TableWork) []TableWorkResult {
 		}
 		if !state.csvRepeated(title) {
 			state.SearchedIntents = append(state.SearchedIntents, NormalizeBatchIntent(title))
+		}
+		if job.Start.CSV.ReviewMeanings() && job.Start.CSV.Pin.public() && UsableColumnName(title) {
+			// Use the ordinary mandate-owned OntoPiA request (and its saved
+			// idempotency key) before admitting the published batch.
+			state.Stage, state.PublishedSearch = BatchRequest, false
+			out[k] = TableWorkResult{Ordinal: item.Ordinal, State: state, Due: time.Now().UTC()}
+			continue
 		}
 		out[k] = TableWorkResult{Ordinal: item.Ordinal, State: state, Disposition: TableDisposition{Kind: "OPEN", ReasonCode: CSVLocalMiss}}
 	}
@@ -92,7 +100,8 @@ func (s *csvColumnSearch) record(item TableReviewItem, h columnHit, c TableCandi
 	s.addFit(c, h.Label, hops)
 	if len(s.Fits) > before {
 		s.Fits[before].Search = h.explain()
-		s.Fits[before].Generic = len(h.Path) == 1 && h.genericLeaf()
+		s.Fits[before].Details = h.termDetails
+		s.Fits[before].Generic = len(h.Path) == 1 && h.genericLeaf() || genericQuantity(h.Label)
 		if s.keyed(item) {
 			s.Fits[before].Search.Words = keyIntent
 		}

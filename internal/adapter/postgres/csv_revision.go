@@ -157,6 +157,17 @@ func (s *Store) SaveCSV(ctx context.Context, scope analysis.Scope, sum string, d
 		return analysis.ErrConflict
 	}
 	if next.NewProposal() {
+		if next.RefreshedBy != "" || head != nil && head.MeaningTargets != nil {
+			if head == nil || !head.ValidTargetProposal(current, next) || current.Terms != nil || d.RowClass.ClassRef != current.RowClass.ClassRef || d.CatalogHash != current.CatalogHash {
+				return analysis.ErrConflict
+			}
+			// The proposal key is the owner's requestId. The existing unique
+			// (analysis_id, command_key) fence covers retries and lost commits.
+			// Keep the new FITs on the same draft for later corrections.
+			if _, err = tx.Exec(ctx, `update ouf_mcp.analysis_table_draft set row_class=$2 where analysis_id=$1`, id, d.RowClass); err != nil {
+				return err
+			}
+		}
 		if j := current.Terms; j != nil {
 			if j.Stage != "READY" || j.Command.CommandKey != next.CommandKey || j.Intent != next.Intent || j.OwnerVersion != next.OwnerVersion || j.Attempts != next.Attempts || !j.Started.Equal(next.Started) {
 				return analysis.ErrConflict

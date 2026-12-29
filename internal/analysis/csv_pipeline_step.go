@@ -128,6 +128,9 @@ func (c Coordinator) AdvanceCSVSearch(ctx context.Context, i orchestration.Ident
 		return c.advanceColumns(ctx, i, sum, d, p.reopenKey(items), save, until, cut)
 	}
 	if d.meaningCorrection() {
+		if prev != nil && prev.MeaningTargets != nil {
+			return false, nil
+		}
 		var done bool
 		items, done, err = p.reopenMeanings(items, prev)
 		if done || err != nil {

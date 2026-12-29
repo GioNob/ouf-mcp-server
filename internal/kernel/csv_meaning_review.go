@@ -16,7 +16,7 @@ const meaningReviewGuidance = "Segui next per la pratica in corso. " +
 // Only aggregate progress can cross the conversational boundary.
 func projectMeaningReview(body nextstep.Object) bool {
 	changed := false
-	for _, k := range []string{"meaningOffers", "meaningChange", "meaningRefresh", "meaningReview"} {
+	for _, k := range []string{"meaningOffers", "meaningChange", "meaningRefresh", "meaningTargets", "meaningReview"} {
 		if v, ok := body[k]; ok {
 			changed = true
 			delete(body, k)

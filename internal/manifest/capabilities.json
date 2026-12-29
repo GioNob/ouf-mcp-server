@@ -3299,6 +3299,16 @@
                     "minLength": 1,
                     "maxLength": 1024
                   },
+                  "unit": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["label"],
+                    "properties": {
+                      "label": {"type":"string","minLength":1,"maxLength":256,"pattern":"\\S"},
+                      "iri": {"type":"string","minLength":1,"maxLength":1024,"format":"iri","pattern":"^[A-Za-z][A-Za-z0-9+.-]*:[^\\s]+$"}
+                    }
+                  },
+                  "notation": {"type":"string","minLength":1,"maxLength":256,"pattern":"\\S"},
                   "inverseRef": {
                     "type": "string",
                     "minLength": 1,
@@ -8481,6 +8491,16 @@
                         "minLength": 1,
                         "maxLength": 1024
                       },
+                      "unit": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["label"],
+                        "properties": {
+                          "label": {"type":"string","minLength":1,"maxLength":256,"pattern":"\\S"},
+                          "iri": {"type":"string","minLength":1,"maxLength":1024,"format":"iri","pattern":"^[A-Za-z][A-Za-z0-9+.-]*:[^\\s]+$"}
+                        }
+                      },
+                      "notation": {"type":"string","minLength":1,"maxLength":256,"pattern":"\\S"},
                       "inverseRef": {
                         "type": "string",
                         "minLength": 1,

@@ -210,7 +210,7 @@ func (s *csvColumnSearch) addFit(c TableCandidate, label string, path []csvCatal
 	if !slices.ContainsFunc(s.Fits, func(f csvCatalogFit) bool {
 		return slices.Equal(f.Candidate.Path, c.Path) && f.Candidate.TermRef == c.TermRef
 	}) {
-		s.Fits = append(s.Fits, csvCatalogFit{Candidate: c, Label: label, Path: path})
+		s.Fits = append(s.Fits, csvCatalogFit{Candidate: c, Label: label, Path: path, Generic: genericQuantity(label)})
 	}
 }
 
@@ -288,8 +288,19 @@ func (s *csvColumnSearch) disposition(item TableReviewItem) TableDisposition {
 				m = o.CSVMeaningText
 			}
 		}
-		if f.Generic {
+		if f.Description != "" {
+			m.Definition, m.FromCatalog = f.Description, true
+		}
+		if detail := f.Details.describe(""); detail != "" && !strings.HasPrefix(m.Definition, detail) {
+			m.Definition = tablePrefix(f.Details.describe(m.Definition), 300)
+			m.FromCatalog = true
+		}
+		if f.Generic || genericQuantity(f.Label) {
 			m.Label = "Proposta generica · " + f.Label
+			if genericQuantity(f.Label) && !strings.HasPrefix(m.Definition, measureWarning) {
+				m.Definition = measureWarning + " " + m.Definition
+				m.FromCatalog = true
+			}
 		}
 		v.MeaningOptions = append(v.MeaningOptions, CSVMeaningOption{c.TermRef, c.AssessRef, m})
 	}
@@ -510,7 +521,11 @@ func (p *CSVPipeline) assess(item TableReviewItem, assess func(TableWorkOption, 
 	before := len(s.Fits)
 	s.addFit(c, j.catalogOptionMeaning(opt), opt.Path)
 	if len(s.Fits) > before {
-		s.Fits[before].Generic = opt.Generic
+		s.Fits[before].Generic = opt.Generic || genericQuantity(j.CatalogLabels[src.TermRef])
+		if len(opt.Path) == 0 && d.Start.CSV.Pin.public() && j.CatalogLabels[src.TermRef] != "" {
+			s.Fits[before].Label = j.CatalogLabels[src.TermRef]
+			s.Fits[before].Description = j.CatalogMeanings[src.TermRef]
+		}
 	}
 	return nil
 }

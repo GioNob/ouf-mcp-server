@@ -38,14 +38,15 @@ type columnExplanation struct {
 }
 
 type columnRequest struct {
-	Contract    string         `json:"contract"`
-	Publication string         `json:"publicationSetId"`
-	Class       string         `json:"rowClassRef"`
-	Rows        int64          `json:"rowCount,omitempty"`
-	Depth       int            `json:"maxDepth"`
-	Limit       int            `json:"limitPerIntent"`
-	Intents     []columnIntent `json:"intents"`
-	readers     []csvReader
+	IncludeTermDetails bool           `json:"includeTermDetails,omitempty"`
+	Contract           string         `json:"contract"`
+	Publication        string         `json:"publicationSetId"`
+	Class              string         `json:"rowClassRef"`
+	Rows               int64          `json:"rowCount,omitempty"`
+	Depth              int            `json:"maxDepth"`
+	Limit              int            `json:"limitPerIntent"`
+	Intents            []columnIntent `json:"intents"`
+	readers            []csvReader
 }
 
 type columnIntent struct {
@@ -85,6 +86,7 @@ type columnResult struct {
 }
 
 type columnHit struct {
+	termDetails
 	SemanticID string   `json:"semanticId"`
 	Version    string   `json:"semanticVersion"`
 	Revision   string   `json:"revisionId"`
@@ -111,6 +113,9 @@ func (b CSVBinding) columnInputs(root string, items []TableReviewItem, languages
 	if err != nil || !CanonicalUUID(req.Publication) || !csvRowClass(root) || !columnIRI(root) || req.Rows < 0 || req.Rows >= 1<<53 || len(items) != len(src.Projection.Header) {
 		return req, ErrProfile
 	}
+	if b.Pin.public() && b.ReviewMeanings() {
+		req.IncludeTermDetails, req.Rows = true, 0
+	}
 	for n, item := range items {
 		if item.Ordinal != n || item.Name != src.Projection.Header[n] {
 			return req, ErrProfile
@@ -119,6 +124,9 @@ func (b CSVBinding) columnInputs(root string, items []TableReviewItem, languages
 		title := columnTitle(item)
 		stats, ok := src.Observed.Columns[name]
 		summary := columnSummary{Type: strings.ToUpper(src.Projection.Columns[name].Type), Null: stats.NullCount, Distinct: stats.DistinctCount}
+		if req.IncludeTermDetails {
+			summary.Null, summary.Distinct = 0, 0
+		}
 		if !ok && !b.Pin.public() || title == "" || !csvDataType(summary.Type) || summary.Null < 0 || summary.Distinct < 0 || summary.Distinct > req.Rows-summary.Null {
 			return req, ErrProfile
 		}
@@ -246,7 +254,7 @@ func (q columnRequest) decode(raw []byte, limit int64) ([]columnResult, error) {
 			return nil, ErrProfile
 		}
 		for k, h := range r.Hits {
-			if _, ok := closedFields(hits[k], "semanticId", "semanticVersion", "revisionId", "path", "label", "score", "reasons", "reader"); !ok || !h.valid(q.Depth, q.readers) || k > 0 && h.before(r.Hits[k-1]) {
+			if !h.closed(hits[k], q.IncludeTermDetails) || !h.valid(q.Depth, q.readers) || k > 0 && h.before(r.Hits[k-1]) {
 				return nil, ErrProfile
 			}
 			for _, prev := range r.Hits[:k] {

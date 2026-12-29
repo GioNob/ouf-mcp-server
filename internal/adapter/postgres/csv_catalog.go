@@ -29,6 +29,15 @@ func (s *Store) SaveCSVCatalogCheck(ctx context.Context, scope analysis.Scope, s
 		return err
 	}
 	correction := head.Start.CSV.ReviewMeanings() && state == "CHANGES_REQUESTED"
+	if check := d.CatalogCheck; check != nil && check.TargetRequest != "" {
+		origin, e := csvHead(ctx, tx, id)
+		if e != nil {
+			return e
+		}
+		if !correction || origin == nil || origin.MeaningTargets == nil || origin.Serial != check.TargetSerial || origin.MeaningTargets.RequestID != check.TargetRequest || origin.TargetStop != "" || b == nil || b.Pin.Catalog.PublicationSetID != origin.MeaningTargets.PublicationSetID {
+			return analysis.ErrConflict
+		}
+	}
 	pipeline := b != nil && head.Phase == "DRAFT" && head.Reason == "" && head.Terms == nil && !head.AdoptionPending && (correction || head.CSVState == "" && head.RowClass.Pipeline.Pending())
 	if head.Revision != d.Revision || d.CatalogCheck == nil ||
 		head.Start.CSV == nil || head.Start.CSV.ModelID != d.Start.CSV.ModelID || head.Start.Mandate.Binding != d.Start.Mandate.Binding ||

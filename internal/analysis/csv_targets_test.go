@@ -1,0 +1,356 @@
+package analysis
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
+	"github.com/google/uuid"
+)
+
+func TestTargetReviewWithoutRefusal(t *testing.T) {
+	o := newCardOwner(t, false)
+	o.publish()
+	o.recheck(previewObject(o.origin.Basis), nil)
+	o.attest(t, "CHANGES_REQUESTED")
+	m := o.page["meaningRefresh"].(map[string]any)
+	request := csvObject{"contract": "ouf.csv.meaning-targets.v1", "requestId": uuid.NewString(), "originRevision": 2, "originBasisHash": strings.TrimPrefix(m["basisHash"].(string), "sha256:"), "publicationSetId": o.serve(), "columns": []csvObject{{"ordinal": 2, "semanticId": "urn:test:posti", "semanticVersion": "1", "revisionId": uuid.NewString()}}}
+	o.page["meaningTargets"] = request
+	got, err := o.step(nil)
+	if err != nil || got.State != "CHANGES_REQUESTED" || len(got.Feedback) != 0 {
+		t.Fatal("target treated as a refusal", err, got.State)
+	}
+	raw, _ := json.Marshal(o.store.rev)
+	if !strings.Contains(string(raw), request["requestId"].(string)) {
+		t.Fatal("request lost")
+	}
+}
+
+type targetWorkerStore struct {
+	*liveStore
+	BatchWorkerStore
+}
+
+func TestTargetWorkerDelivery(t *testing.T) {
+	for _, renew := range []bool{false, true} {
+		t.Run(map[bool]string{false: "current", true: "successor"}[renew], func(t *testing.T) {
+			o := newCardOwner(t, false)
+			if renew {
+				o.publish()
+			}
+			o.recheck(previewObject(o.origin.Basis), nil)
+			o.attest(t, "CHANGES_REQUESTED")
+			m := o.page["meaningRefresh"].(map[string]any)
+			key := uuid.NewString()
+			o.alternateKey = "urn:test:posti"
+			term := PublishedMatch{SemanticID: o.alternateKey, SemanticVersion: "1.0.0", RevisionID: uuid.NewString(), PublicationSetID: o.serve()}
+			o.active[term.SemanticID] = term
+			o.page["meaningTargets"] = csvObject{"contract": "ouf.csv.meaning-targets.v1", "requestId": key, "originRevision": 2, "originBasisHash": strings.TrimPrefix(m["basisHash"].(string), "sha256:"), "publicationSetId": term.PublicationSetID, "columns": []csvObject{{"ordinal": 2, "semanticId": term.SemanticID, "semanticVersion": term.SemanticVersion, "revisionId": term.RevisionID}}}
+			if _, err := o.c.CSVObserve(o.ctx, o.i, o.store.draft.Start, o.origin); err != nil || o.store.rev.Revision != 1 {
+				t.Fatal("observation", err)
+			}
+			if seen, err := o.c.CSVAdvance(o.ctx, o.i, o.store.draft.Start); err != nil || seen.MeaningTargets == nil || o.store.rev.Revision != 1 || o.proposals != 1 {
+				t.Fatal("chat consumed request", err)
+			}
+			o.paths = nil
+			w := BatchWorker{Store: &targetWorkerStore{liveStore: o.store}, Service: o.c.Service, Manifest: o.c.Manifest, Mandates: o.ctx.Value(batchMandateContextKey{}).(BatchMandateGateway)}
+			if renew {
+				w.Store = &targetRenewStore{correctionStore: &correctionStore{pipelineStore: pipelineStore{o.store}, o: o, t: t}}
+			}
+			q := &BatchDecisionAuthorities{proofs: map[string]batchAuthority{o.store.draft.AnalysisID: {identity: o.i, expires: time.Now().Add(50 * time.Second)}}}
+			for range 8 {
+				o.store.restart(t)
+				// Advance the queue clock, never renew the delegation.
+				entry, ok := q.proofs[o.store.draft.AnalysisID]
+				if !ok {
+					t.Fatal("worker lost its queue entry")
+				}
+				entry.resumeAt = time.Time{}
+				q.proofs[o.store.draft.AnalysisID] = entry
+				if _, err := w.runCSVLink(o.ctx, q); err != nil {
+					t.Fatal(err, o.store.rev.State)
+				}
+				if o.store.rev.State == "VERIFYING" && o.store.rev.CommandKey == key {
+					break
+				}
+			}
+			got := o.store.rev
+			if o.proposals != 2 || got.CommandKey != key || got.Revision != 3 || len(o.paths) != 1 || o.paths[0] != o.alternateKey || got.MeaningReview.Confirmed != 0 || got.Meaning != nil {
+				t.Fatalf("delivery: %d %s %d %d", o.proposals, got.State, got.Revision, len(o.paths))
+			}
+			for n, col := range got.MeaningOffers.Columns {
+				if n != 2 && (!renew && Digest(col) != Digest(o.origin.MeaningOffers.Columns[n]) || len(col.Options) == 0) {
+					t.Fatal("unrelated change", n)
+				}
+				if n == 2 && (len(col.Options) < 1 || !renew && len(col.Options) != 2 || !strings.Contains(string(col.Options[0].Leaf), o.alternateKey)) {
+					t.Fatal("missing alternative")
+				}
+			}
+			if got.RefreshedBy != key || got.TargetOrigin == nil || got.TargetOrigin.MeaningTargets == nil || got.TargetOrigin.MeaningTargets.RequestID != key {
+				t.Fatal("lost request identity")
+			}
+			if _, err := o.c.CSVStep(o.ctx, o.i, o.store.draft.Start, &CSVCommand{Action: "PROPOSE", AnalysisID: o.store.draft.AnalysisID, CommandKey: key, Reading: *got.Reading}); err == nil && o.proposals != 2 {
+				t.Fatal("duplicate effect")
+			}
+			if o.proposals != 2 {
+				t.Fatal("request replayed")
+			}
+		})
+	}
+}
+
+type targetRenewStore struct {
+	*correctionStore
+	BatchWorkerStore
+}
+
+func TestTargetRestartAndNewOwnerVersion(t *testing.T) {
+	o := newCardOwner(t, false)
+	o.recheck(previewObject(o.origin.Basis), nil)
+	o.attest(t, "CHANGES_REQUESTED")
+	m := o.page["meaningRefresh"].(map[string]any)
+	o.alternateKey = "urn:test:posti"
+	term := PublishedMatch{SemanticID: o.alternateKey, SemanticVersion: "1.0.0", RevisionID: uuid.NewString(), PublicationSetID: o.serve()}
+	o.active[term.SemanticID] = term
+	o.page["meaningTargets"] = csvObject{"contract": "ouf.csv.meaning-targets.v1", "requestId": uuid.NewString(), "originRevision": 2, "originBasisHash": strings.TrimPrefix(m["basisHash"].(string), "sha256:"), "publicationSetId": term.PublicationSetID, "columns": []csvObject{{"ordinal": 2, "semanticId": term.SemanticID, "semanticVersion": term.SemanticVersion, "revisionId": term.RevisionID}}}
+	if _, err := o.step(nil); err != nil {
+		t.Fatal(err)
+	}
+	sum, _ := o.c.Manifest.Checksum()
+	step := func() {
+		t.Helper()
+		o.store.restart(t)
+		_, err := o.c.followTargets(o.ctx, o.i, sum, o.store.draft, o.store.items, *o.store.rev)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	o.down = 1
+	step()
+	if o.store.rev.TargetWaitSince.IsZero() || !o.store.rev.Due.After(time.Now()) || o.store.rev.TargetStop != "" {
+		t.Fatal("no durable pause", o.store.rev.TargetStop)
+	}
+	serial := o.store.rev.Serial
+	step()
+	if o.store.rev.Serial != serial {
+		t.Fatal("retried before due")
+	}
+	o.store.rev.Due = time.Now().Add(-time.Second)
+	o.store.rev.TargetWaitSince = time.Now().Add(-25 * time.Hour)
+	o.store.rev.ConsecutiveFailures = MaxRetryAttempts
+	o.down = 1
+	step()
+	if !o.store.rev.TargetIncident || o.store.rev.TargetStop != "" || o.store.rev.Due.After(time.Now().Add(15*time.Minute)) || !o.store.rev.Due.After(time.Now()) {
+		t.Fatal("unbounded wait or exhaustion after outage")
+	}
+	o.store.rev.Due = time.Now().Add(-time.Second)
+	step()
+	if o.store.rev.TargetIncident {
+		t.Fatal("incident still open after recovery")
+	}
+	if len(o.store.rev.TargetFits) != 1 || !o.store.rev.TargetWaitSince.IsZero() {
+		t.Fatal("missing proof after pause", o.store.rev.TargetStop)
+	}
+	v := o.page["version"].(int) + 1
+	o.page["version"], o.page["lockVersion"] = v, v
+	step()
+	if o.store.rev.TargetStop == "" || o.proposals != 1 {
+		t.Fatal("obsolete request delivered")
+	}
+}
+
+func TestTargetRefusals(t *testing.T) {
+	o := newCardOwner(t, false)
+	d := o.store.draft
+	o.alternateKey = "urn:test:posti"
+	term := PublishedMatch{SemanticID: o.alternateKey, SemanticVersion: "1.0.0", RevisionID: uuid.NewString(), PublicationSetID: d.Start.CSV.Pin.Catalog.PublicationSetID}
+	o.active[term.SemanticID] = term
+	col := meaningTarget{Ordinal: 2, SemanticID: term.SemanticID, SemanticVersion: term.SemanticVersion, RevisionID: term.RevisionID}
+	sum, _ := o.c.Manifest.Checksum()
+	bridge := o.c.Service.Gateway.(*tableAdoptionBridge)
+	send := bridge.execute
+	for _, mode := range []string{"inactive", "version", "revision", "class"} {
+		t.Run(mode, func(t *testing.T) {
+			target := col
+			if mode == "version" {
+				target.SemanticVersion = "2.0.0"
+			}
+			if mode == "revision" {
+				target.RevisionID = uuid.NewString()
+			}
+			if mode == "class" {
+				o.alternateKey = ""
+			}
+			bridge.execute = func(q orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
+				result, err := send(q)
+				if mode == "inactive" && q.CSVPublication {
+					doc := previewObject(result.Body)
+					doc["status"] = "RETIRED"
+					return liveResponse(doc), nil
+				}
+				return result, err
+			}
+			if _, err := o.c.targetFit(o.ctx, o.i, sum, d, o.store.items[2], *o.origin.Reading, target); err == nil {
+				t.Fatal("accepted unverifiable property")
+			}
+		})
+	}
+	if o.proposals != 1 {
+		t.Fatal("unexpected proposal")
+	}
+}
+
+func TestTargetEnvelopeClosed(t *testing.T) {
+	col := csvObject{"ordinal": 0, "semanticId": "urn:test:posti", "semanticVersion": "1", "revisionId": uuid.NewString()}
+	h := Digest("base")
+	origin := CSVRevision{Revision: 2, BasisHash: "sha256:" + h, Reading: &CSVReading{}, Delivery: CSVReceived, MeaningOffers: &CSVMeaningOffers{Columns: []meaningColumn{{Ordinal: 0}}}}
+	req := csvObject{"contract": "ouf.csv.meaning-targets.v1", "requestId": uuid.NewString(), "originRevision": 2, "originBasisHash": h, "publicationSetId": uuid.NewString(), "columns": []csvObject{col}}
+	raw, _ := json.Marshal(req)
+	r := origin
+	if err := r.readTargets(raw, "CHANGES_REQUESTED", 3); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(csvObject){
+		func(m csvObject) { m["originRevision"] = 1 },
+		func(m csvObject) { m["originBasisHash"] = Digest("changed") },
+		func(m csvObject) { m["columns"] = []csvObject{col, col} },
+		func(m csvObject) { m["columns"] = []any{} },
+		func(m csvObject) { m["requestId"] = "not-a-uuid" },
+		func(m csvObject) { m["columns"].([]any)[0].(csvObject)["ordinal"] = 1 },
+		func(m csvObject) { m["columns"].([]any)[0].(csvObject)["semanticVersion"] = strings.Repeat("x", 129) },
+		func(m csvObject) { m["columns"].([]any)[0].(csvObject)["entries"] = []string{"CELLA_SENTINELLA"} },
+		func(m csvObject) { m["frequency"] = 23 },
+	} {
+		r := origin
+		doc := previewObject(raw)
+		change(doc)
+		body, _ := json.Marshal(doc)
+		if err := r.readTargets(body, "CHANGES_REQUESTED", 3); err == nil || strings.Contains(err.Error(), "CELLA_SENTINELLA") || r.MeaningTargets != nil {
+			t.Fatal("invalid request admitted or disclosed")
+		}
+	}
+}
+
+func TestNationalBeforePublished(t *testing.T) {
+	_, store, _, _, _ := columnRun(t, 1)
+	d := store.draft
+	d.Start.CSV.MeaningReview = true
+	d.Start.CSV.Pin.Verification = "PROFILE_VERIFIED"
+	job := TableWork{Start: d.Start, ClassRef: d.RowClass.ClassRef, BeforePlan: true, Columns: []TableWorkItem{{Ordinal: 0, Name: "capienza_pubblico"}}}
+	r := columnHandoff(job)[0]
+	if r.State.Stage != BatchRequest || r.Due.IsZero() || r.State.PublishedSearch {
+		t.Fatal("skipped national search")
+	}
+}
+
+func TestGenericMeasureNeedsOtherWords(t *testing.T) {
+	s := &csvColumnSearch{Stage: 8}
+	for _, label := range []string{"numero", "valore"} {
+		c := TableCandidate{TermRef: "urn:test:" + label, Path: []string{"urn:test:" + label}, TableAssessment: TableAssessment{Verdict: "FIT", AssessRef: uuid.NewString()}}
+		s.addFit(c, label, nil)
+	}
+	v := s.disposition(TableReviewItem{Name: "posti"}).SafeMeanings()
+	if !s.onlyGenericFits() || len(v.MeaningOptions) != 2 || !strings.Contains(v.MeaningOptions[0].Definition, "che cosa misura") {
+		t.Fatal("generic considered safe")
+	}
+}
+
+func TestTargetExistingReview(t *testing.T) {
+	o := newCardOwner(t, false)
+	o.recheck(previewObject(o.origin.Basis), nil)
+	o.attest(t, "IN_REVIEW")
+	seen, err := o.step(nil)
+	if err != nil || seen.State != "IN_REVIEW" {
+		t.Fatal(err, seen.State)
+	}
+	v := o.page["version"].(int) + 1
+	o.page["version"], o.page["lockVersion"], o.page["state"] = v, v, "CHANGES_REQUESTED"
+	o.page["meaningTargets"] = csvObject{"contract": "ouf.csv.meaning-targets.v1", "requestId": uuid.NewString(), "originRevision": seen.Revision, "originBasisHash": strings.TrimPrefix(seen.BasisHash, "sha256:"), "publicationSetId": o.serve(), "columns": []csvObject{{"ordinal": 2, "semanticId": "urn:test:posti", "semanticVersion": "1", "revisionId": uuid.NewString()}}}
+	got, err := o.step(nil)
+	if err != nil || got.MeaningTargets == nil || got.State != "CHANGES_REQUESTED" {
+		t.Fatal("existing review", err, got.State)
+	}
+}
+
+func TestTargetOnFullCard(t *testing.T) {
+	s := csvColumnSearch{Fits: make([]csvCatalogFit, columnHits+1)}
+	for k := range s.Fits {
+		s.Fits[k].Candidate.Path = []string{"urn:test:p"}
+	}
+	s.Fits[columnHits].Generic = true
+	s.Fits[columnHits].Requested = true
+	ranked := s.orderedFits("posti")
+	if len(ranked) != columnHits+1 || !ranked[columnHits-1].Requested || ranked[0].Requested {
+		t.Fatal("lost requested alternative or changed preference")
+	}
+}
+
+func TestTargetSearchCompleteness(t *testing.T) {
+	_, store, _, _, _ := columnRun(t, 1)
+	d := store.draft
+	d.Start.CSV.MeaningReview = true
+	d.Start.CSV.Pin.Verification = "PROFILE_VERIFIED"
+	d.Start.CSV.ReaderProofs = json.RawMessage(`{"columns":[{"reader":"INTEGER_V1"}]}`)
+	s := &csvColumnSearch{Intent: "capienza_pubblico", Stage: 8, RowChecked: true, Batch: &columnProgress{Result: &columnResult{Complete: true}}}
+	item := TableReviewItem{Name: "capienza_pubblico"}
+	item.Search.RequestID = uuid.NewString()
+	q := s.rowQueries(d.Start.CSV, item, d.RowClass.ClassRef)
+	if len(q) < 3 || q[1] != "posti" || q[2] != csvCatalogQuery(d.RowClass.ClassRef) {
+		t.Fatal("missing synonym or class check")
+	}
+	d.RowClass.Pipeline = &CSVPipeline{Stage: 8, Columns: map[int]*csvColumnSearch{0: s}}
+	offers := &CSVMeaningOffers{Columns: []meaningColumn{{Use: "VALUE", Complete: true}}}
+	hint := func() string { return d.meaningHint(offers, []TableReviewItem{item}) }
+	if hint() != "CAPACITY" {
+		t.Fatal("complete search", hint())
+	}
+	s.Truncated = true
+	if hint() != "INCOMPLETE" {
+		t.Fatal("absence inferred from incomplete search")
+	}
+	s.Truncated = false
+	item.Search.RequestID = ""
+	if hint() != "" {
+		t.Fatal("no national proof")
+	}
+}
+
+func TestColumnTermDetailsOptIn(t *testing.T) {
+	q := columnRequest{Contract: columnContract, Publication: uuid.NewString(), Depth: 3, Limit: 5, Intents: []columnIntent{{ID: Digest("posti")}}}
+	hit := csvObject{"semanticId": "urn:test:posti", "semanticVersion": "1", "revisionId": uuid.NewString(), "path": []string{"urn:test:posti"}, "label": "Posti", "score": 9000, "reasons": []string{"PROPERTY_LABEL"}, "reader": textReader, "datatype": "urn:test:integer", "unit": csvObject{"label": "posti"}}
+	wire := func() []byte {
+		b, _ := json.Marshal(csvObject{"contract": columnContract, "ruleVersion": columnRule, "publicationSetId": q.Publication, "results": []csvObject{{"intentId": q.Intents[0].ID, "state": "PROPOSALS", "complete": true, "hasMore": false, "hits": []csvObject{hit}}}})
+		return b
+	}
+	if _, err := q.decode(wire(), 262144); err == nil {
+		t.Fatal("details accepted without opt-in")
+	}
+	if err := json.Unmarshal([]byte(`{"includeTermDetails":true}`), &q); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.decode(wire(), 262144); err != nil {
+		t.Fatal("missing term details", err)
+	}
+	results, err := q.decode(wire(), 262144)
+	if err != nil || results[0].Hits[0].describe("") != "Numero intero · Unità posti" {
+		t.Fatal("missing quantity projection")
+	}
+	hit["vocabularyRef"] = "urn:test:elenco"
+	if _, err := q.decode(wire(), 262144); err == nil {
+		t.Fatal("conflicting kinds")
+	}
+	unit := hit["unit"]
+	delete(hit, "unit")
+	delete(hit, "datatype")
+	if _, err := q.decode(wire(), 262144); err != nil {
+		t.Fatal("vocabulary", err)
+	}
+	delete(hit, "vocabularyRef")
+	hit["datatype"], hit["unit"] = "urn:test:integer", unit
+	hit["unit"].(csvObject)["entries"] = []string{"CELLA_SENTINELLA"}
+	if _, err := q.decode(wire(), 262144); err == nil || strings.Contains(err.Error(), "CELLA_SENTINELLA") {
+		t.Fatal("unsafe unit")
+	}
+}

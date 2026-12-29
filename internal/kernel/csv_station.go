@@ -313,7 +313,7 @@ func (s *workflowServer) csvPageUntil(ctx context.Context, start analysis.BatchS
 	}
 	body := nextstep.Object{"mode": analysis.BatchMode, "analysisId": id, "station": station, "revisionScope": rev.RevisionScope(), "revision": rev.Revision, "basisHash": rev.BasisHash, "data": data}
 	if start.CSV.Pin.CodelistV2() || start.CSV.ReviewMeanings() {
-		if !rev.VocabularyIncident.IsZero() {
+		if !rev.VocabularyIncident.IsZero() || rev.TargetIncident {
 			data["incident"] = "OPEN"
 		}
 		projectVocabularyBasis(ctx, body)
@@ -347,7 +347,7 @@ func (s *workflowServer) csvPageUntil(ctx context.Context, start analysis.BatchS
 		data["items"], data["hasMore"] = []any{nextstep.Object{"reasonCode": analysis.CSVAllRowsQuarantined}}, false
 		return localBatchResult(body, next)
 	}
-	if rev.MeaningReview != nil {
+	if rev.MeaningReview != nil && rev.MeaningTargets == nil && rev.RefreshedBy == "" && rev.MeaningHint == "" {
 		data["meaningReview"] = rev.MeaningReview
 	}
 	if j := rev.Terms; j != nil {

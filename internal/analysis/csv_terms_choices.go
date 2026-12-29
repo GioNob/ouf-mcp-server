@@ -60,6 +60,10 @@ func (s *CSVReviewScope) Column(n int) string {
 }
 
 func (r CSVRevision) TableScope() *CSVReviewScope {
+	if r.MeaningTargets != nil {
+		// Owner requests do not authorize manual changes to the draft.
+		return &CSVReviewScope{}
+	}
 	if r.State != "CHANGES_REQUESTED" {
 		return nil
 	}

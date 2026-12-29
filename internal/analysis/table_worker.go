@@ -42,6 +42,17 @@ func (w BatchWorker) RunTableDue(ctx context.Context) (bool, error) {
 	}
 	checkpoint, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
+	if b := job.Start.CSV; job.BeforePlan && b.ReviewMeanings() && b.Pin.public() && b.ColumnMeaningRule == columnRule && job.Phase == "DISCOVERY" {
+		for n := range results {
+			r := &results[n]
+			if r.State.RequestID != "" && r.BlockCode == "" && r.Due.IsZero() && (r.Disposition.Kind == "OPEN" || r.Disposition.Kind == "CANDIDATE") {
+				// Preserve the national receipts in work. Published search adds
+				// alternatives and cannot infer a match from their reader alone.
+				r.State.PublishedSearch = true
+				r.Disposition = TableDisposition{Kind: "OPEN", ReasonCode: CSVLocalMiss}
+			}
+		}
+	}
 	return true, store.FinishTableWork(checkpoint, job, results, w.now())
 }
 
@@ -517,7 +528,7 @@ func csvRemote(job TableWork, col TableWorkItem, languages []string, intent stri
 	key := "batch:" + col.State.DiscoveryWorkRef(job.Start.ID, job.ClassRef, col.Ordinal)
 	payload := map[string]any{"intent": intent, "requestedArtifactType": "PROPERTY", "preferredLanguages": languages,
 		"idempotencyKey": key, "rowClass": job.ClassRef}
-	if col.Metadata.Discovery.Description != "" {
+	if col.Metadata.Discovery.Description != "" && (job.Start.CSV == nil || !job.Start.CSV.Pin.public()) {
 		payload["description"] = col.Metadata.Discovery.Description
 	}
 	args, _ := json.Marshal(payload)

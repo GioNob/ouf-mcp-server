@@ -25,9 +25,11 @@ type csvCatalogTerm struct {
 	Label            map[string]string `json:"label"`
 	ApplicableVia    string            `json:"applicableVia"`
 	Definition       struct {
-		Text       string   `json:"text"`
-		DomainRefs []string `json:"domainRefs"`
-		RangeRefs  []string `json:"rangeRefs"`
+		termDetails
+		Description map[string]string `json:"description,omitempty"`
+		Text        string            `json:"text"`
+		DomainRefs  []string          `json:"domainRefs"`
+		RangeRefs   []string          `json:"rangeRefs"`
 	} `json:"definition"`
 }
 
@@ -189,14 +191,17 @@ type csvCatalogFrontier struct {
 }
 
 type csvCatalogFit struct {
-	Generic   bool               `json:",omitempty"`
-	Search    *columnExplanation `json:",omitempty"`
-	Candidate TableCandidate
-	Path      []csvCatalogHop
-	Reading   CSVReading `json:"-"`
-	Node      string
-	Role      string
-	Label     string
+	Requested   bool               `json:",omitempty"`
+	Description string             `json:",omitempty"`
+	Details     termDetails        `json:",omitzero"`
+	Generic     bool               `json:",omitempty"`
+	Search      *columnExplanation `json:",omitempty"`
+	Candidate   TableCandidate
+	Path        []csvCatalogHop
+	Reading     CSVReading `json:"-"`
+	Node        string
+	Role        string
+	Label       string
 }
 
 func csvCatalogSearchable(d TableDraft, reading CSVReading, item TableReviewItem) bool {

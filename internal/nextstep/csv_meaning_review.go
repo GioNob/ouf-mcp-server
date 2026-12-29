@@ -94,6 +94,27 @@ func csvKeySummary(d analysis.TableDraft) string {
 	return msg
 }
 
+func meaningPageMessage(r analysis.CSVRevision) string {
+	if r.MeaningReview == nil || r.MeaningReview.Settled {
+		return ""
+	}
+	if r.RefreshedBy != "" && r.RefreshedBy == r.CommandKey && r.Meaning == nil {
+		return "I nuovi significati sono disponibili. Puoi completare la scelta delle colonne nella pagina."
+	}
+	if r.Meaning != nil || r.MeaningReview.Confirmed > 0 {
+		return ""
+	}
+	switch r.MeaningHint {
+	case "CAPACITY":
+		return "Non ho trovato un significato adatto per la capienza. Nella pagina delle colonne puoi cercarlo con altre parole o proporre un numero con unità."
+	case "MISSING":
+		return "Nella pagina delle colonne puoi cercare un significato con altre parole o proporne uno nuovo."
+	case "INCOMPLETE":
+		return "La ricerca dei significati è incompleta. Nella pagina delle colonne puoi cercare con altre parole."
+	}
+	return ""
+}
+
 func meaningMessage(r analysis.CSVRevision, station string, next Object) string {
 	switch station {
 	case "VERIFY":

@@ -357,7 +357,15 @@ func (d TableDraft) prepareMeanings(items []TableReviewItem, r CSVReading, prev 
 			return out, ErrProfile
 		}
 		scope = prev.TableScope()
-		if scope != nil && !scope.grain {
+		if t := prev.MeaningTargets; t != nil {
+			if !prev.targetsReady(d) {
+				return out, ErrConflict
+			}
+			scope = &CSVReviewScope{ordinals: map[int]bool{}}
+			for _, target := range t.Columns {
+				scope.ordinals[target.Ordinal] = true
+			}
+		} else if scope != nil && !scope.grain {
 			p := d.RowClass.Pipeline
 			if p == nil || p.Review == nil || p.Review.Version != prev.OwnerVersion {
 				return out, ErrConflict

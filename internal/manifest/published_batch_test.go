@@ -73,8 +73,8 @@ func TestAnalysisManifestCompatibilityIsPinnedPerPublicationState(t *testing.T) 
 				m.Capabilities[i].PublicationState = tc.state
 			}
 			sum, err := m.Checksum()
-			want := []string{sum, tc.f2, tc.beforeHeader, tc.dt7BeforeAsset, tc.dt7FullAssess, tc.dt7, tc.dt2, tc.fileBatch, tc.previous, tc.current, tc.service, tc.mandate, tc.batch, tc.discovery, tc.history, tc.onboarding, tc.predecessor, "01d00a53be5614115924b4775e0d098938ebae2e8e713ef8dd5b4c772e520c24"}
-			if err != nil || sum != tc.checksum || AnalysisPredecessor(sum) != tc.f2 || AnalysisCSVWriteManifest(sum) != tc.service || !reflect.DeepEqual(AnalysisManifests(sum), want) {
+			want := []string{sum, tc.f2, tc.checksum, tc.beforeHeader, tc.dt7BeforeAsset, tc.dt7FullAssess, tc.dt7, tc.dt2, tc.fileBatch, tc.previous, tc.current, tc.service, tc.mandate, tc.batch, tc.discovery, tc.history, tc.onboarding, tc.predecessor, "01d00a53be5614115924b4775e0d098938ebae2e8e713ef8dd5b4c772e520c24"}
+			if err != nil || beforeDetails[sum] != tc.checksum || AnalysisPredecessor(sum) != tc.f2 || AnalysisCSVWriteManifest(sum) != tc.service || !reflect.DeepEqual(AnalysisManifests(sum), want) {
 				t.Fatal(tc.state, sum, err)
 			}
 		}

@@ -18,9 +18,11 @@ type OwnerRefusal struct {
 }
 
 type CSVCatalogCheck struct {
-	Ordinal  int
-	Started  time.Time
-	Attempts int
+	TargetRequest string `json:"-"`
+	TargetSerial  int64  `json:"-"`
+	Ordinal       int
+	Started       time.Time
+	Attempts      int
 	// The check waited for a service of ours, as in CSVRevision.
 	ServiceWait bool `json:",omitempty"`
 	// Refusal started the check. A practice saved before has none.

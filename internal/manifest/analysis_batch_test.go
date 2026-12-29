@@ -87,6 +87,25 @@ func TestAnalysisBatchSchemas(t *testing.T) {
 	}
 	command := obj{"analysisId": id, "batchId": key, "expectedRevision": 1, "commandKey": key, "decisions": actions}
 	check("decide mixed subset", decisionInput, command, true)
+	nativeInput := resolve(lookup("semantic.propose").InputSchema)
+	for _, tc := range []struct {
+		name, kind string
+		definition obj
+		valid      bool
+	}{
+		{"unit", "PROPERTY", obj{"datatype": "urn:test:integer", "unit": obj{"label": "posti", "iri": "urn:test:posti"}}, true},
+		{"unit without label", "PROPERTY", obj{"unit": obj{"iri": "urn:test:posti"}}, false},
+		{"open unit", "PROPERTY", obj{"unit": obj{"label": "posti", "entries": []any{"extra"}}}, false},
+		{"notation", "CONCEPT", obj{"vocabularyRef": "urn:test:elenco", "notation": strings.Repeat("x", 256)}, true},
+		{"long notation", "CONCEPT", obj{"vocabularyRef": "urn:test:elenco", "notation": strings.Repeat("x", 257)}, false},
+	} {
+		term := maps.Clone(proposal)
+		term["artifactType"], term["definition"] = tc.kind, tc.definition
+		check(tc.name, nativeInput, term, tc.valid)
+		args := maps.Clone(command)
+		args["decisions"] = []any{obj{"ordinal": 0, "action": "PROPOSE", "proposal": term}}
+		check("embedded "+tc.name, decisionInput, args, tc.valid)
+	}
 	for index, decision := range []obj{
 		{"ordinal": 0, "action": "ADOPT", "requestId": key},
 		{"ordinal": 0, "action": "ADOPT", "requestId": key, "candidateId": key, "intent": "via"},

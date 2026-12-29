@@ -81,6 +81,14 @@ func (r CSVRevision) RevisionScope() string {
 }
 
 type CSVRevision struct {
+	MeaningTargets    *meaningTargets                `json:",omitempty"`
+	TargetOrigin      *CSVRevision                   `json:",omitempty"`
+	TargetWaitSince   time.Time                      `json:",omitzero"`
+	TargetIncident    bool                           `json:",omitempty"`
+	MeaningHint       string                         `json:",omitempty"`
+	TargetStop        string                         `json:",omitempty"`
+	TargetFits        []csvCatalogFit                `json:",omitempty"`
+	RefreshedBy       string                         `json:",omitempty"`
 	Continuation      *orchestration.CSVContinuation `json:",omitempty"`
 	RowOutcome        *orchestration.RowDecision     `json:",omitempty"`
 	LoadOutcome       *orchestration.LoadDecision    `json:",omitempty"`
@@ -200,7 +208,21 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 		r.OwnerVersion, r.Serial = next.OwnerVersion, next.Serial
 		return Digest(r) == Digest(next)
 	}
+	if r.RefreshedBy != next.RefreshedBy || Digest(r.TargetOrigin) != Digest(next.TargetOrigin) {
+		return false
+	}
+	if r.MeaningTargets == nil && next.MeaningTargets != nil && (next.State != "CHANGES_REQUESTED" || len(next.Feedback) != 0 || next.Delivery != CSVReceived || next.Revision != next.MeaningTargets.OriginRevision || strings.TrimPrefix(next.BasisHash, "sha256:") != next.MeaningTargets.OriginBasisHash) {
+		return false
+	}
+	if r.MeaningTargets != nil {
+		if Digest(r.MeaningTargets) != Digest(next.MeaningTargets) || r.TargetStop != "" || len(next.TargetFits) < len(r.TargetFits) || len(next.TargetFits) > len(r.MeaningTargets.Columns) || Digest(r.TargetFits) != Digest(next.TargetFits[:len(r.TargetFits)]) && len(r.TargetFits) > 0 {
+			return false
+		}
+	}
 	progress := r.transition(next.State)
+	if r.MeaningTargets != nil && r.State == "CHANGES_REQUESTED" && next.State == r.State && next.OwnerVersion == r.OwnerVersion {
+		progress = next.TargetStop != "" || len(next.TargetFits) == len(r.TargetFits)+1 || next.Due.After(r.Due)
+	}
 	if r.State == "PASS" && next.State == "PASS" && next.OwnerVersion == r.OwnerVersion && next.Receipt == r.Receipt {
 		progress = next.Comparing() && next.Due.After(r.Due) && next.Releases == r.Releases ||
 			next.Comparison == "READY" && (r.Comparing() && next.Releases == r.Releases || next.Releases == r.Releases+1)
@@ -324,6 +346,9 @@ func CSVEditable(state string) bool {
 }
 
 func (r CSVRevision) Admit(key, intent string) error {
+	if t := r.MeaningTargets; t != nil && (key != t.RequestID || intent != Digest(t) || r.TargetStop != "" || len(r.TargetFits) != len(t.Columns)) {
+		return ErrConflict
+	}
 	if key == r.CommandKey {
 		if r.Intent != intent {
 			return ErrKeyReuse
@@ -767,6 +792,7 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		}
 		items, r = meanings.items, meanings.reading
 		out.MeaningOffers = meanings.offers
+		out.MeaningHint = d.meaningHint(out.MeaningOffers, items)
 		out.VocabularyMisses = meanings.misses
 		out.MeaningOffersHash, err = meaningHash(out.MeaningOffers)
 		if err != nil {
@@ -949,6 +975,14 @@ func buildCSV(d TableDraft, items []TableReviewItem, r CSVReading, previous *CSV
 		if liveCSV(b) && previous != nil && (previous.Revision+1 != out.Revision || previous.OwnerVersion != out.OwnerVersion) {
 			previous = nil
 		}
+	}
+	if previous != nil && previous.MeaningTargets != nil {
+		if !previous.targetsReady(d) {
+			return CSVRevision{}, ErrConflict
+		}
+		out.Revision, out.OwnerVersion = previous.NextRevision(), previous.OwnerVersion
+		out.RefreshedBy = previous.MeaningTargets.RequestID
+		previous = nil
 	}
 	if previous != nil && previous.State == "CHANGES_REQUESTED" {
 		out.Correction = previous

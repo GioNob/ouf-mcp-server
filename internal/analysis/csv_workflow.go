@@ -99,7 +99,7 @@ func (r CSVRevision) sessionAttempts() int {
 }
 
 func (r CSVRevision) Deadline(s BatchStart) time.Time {
-	if !r.Comparing() && (!r.ownWork() || r.ServiceWait || s.CSV != nil && s.CSV.Pin.CodelistV2() && r.hasV2Proposal()) {
+	if !r.Comparing() && (r.MeaningTargets != nil || r.RefreshedBy != "" || !r.ownWork() || r.ServiceWait || s.CSV != nil && s.CSV.Pin.CodelistV2() && r.hasV2Proposal()) {
 		// A decision in THS or a load can take days. Only the mandate ends it.
 		return time.UnixMilli(s.Mandate.BoundView().ExpiresAtMs)
 	}
@@ -160,7 +160,13 @@ func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision,
 		deadline = time.Time{}
 	}
 	limit := MaxRetryAttempts
-	if r.ServiceWait {
+	if r.MeaningTargets != nil || r.RefreshedBy != "" {
+		if r.TargetWaitSince.IsZero() {
+			r.TargetWaitSince = now
+		}
+		r.TargetIncident = !now.Before(r.TargetWaitSince.Add(24 * time.Hour))
+	}
+	if r.ServiceWait || r.MeaningTargets != nil || r.RefreshedBy != "" {
 		limit, deadline = 0, time.Time{}
 	}
 	if r.hasV2Proposal() {
@@ -178,6 +184,10 @@ func (r *CSVRevision) pauseAfter(now time.Time, decision orchestration.Decision,
 	delay := firstLook
 	if failures > 0 {
 		delay = batchBackoff(failures)
+		if r.MeaningTargets != nil || r.RefreshedBy != "" {
+			// Cap the local delay, before the schedule applies Retry-After.
+			delay = min(delay, 15*time.Minute)
+		}
 	}
 	d := orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: func() time.Time { return now }, SavedDue: r.Due, Result: orchestration.Result{Decision: decision}, Backoff: delay, Number: r.sessionAttempts(), Limit: limit, Deadline: deadline})
 	r.Due, r.WindowEnd = d.Due(), time.Time{}
@@ -431,14 +441,14 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 		return r, err
 	}
 	var reply struct {
-		AccessRevision, MeaningChange, MeaningRefresh, MeaningReview json.RawMessage
-		SourceID, OnboardingVersionID, ProfileHash, BasisHash, State string
-		Version, LockVersion, Revision                               int64
-		ChallengeRenewable, HumanReviewPending                       bool
-		ReviewURL, PublicationRef, CanonicalType                     string
-		Message                                                      string
-		ExpiresAt                                                    time.Time
-		Next                                                         json.RawMessage
+		AccessRevision, MeaningChange, MeaningRefresh, MeaningReview, MeaningTargets json.RawMessage
+		SourceID, OnboardingVersionID, ProfileHash, BasisHash, State                 string
+		Version, LockVersion, Revision                                               int64
+		ChallengeRenewable, HumanReviewPending                                       bool
+		ReviewURL, PublicationRef, CanonicalType                                     string
+		Message                                                                      string
+		ExpiresAt                                                                    time.Time
+		Next                                                                         json.RawMessage
 	}
 	if !ValidEvidenceJSON(result.Body) || json.Unmarshal(result.Body, &reply) != nil || reply.LockVersion != reply.Version || reply.ProfileHash != p.ProfileHash || reply.SourceID != p.SourceID || reply.OnboardingVersionID != p.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) ||
 		reply.State == "VISIBLE" && !CSVPublication(reply.PublicationRef, reply.CanonicalType) {
@@ -466,6 +476,9 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 		if err != nil {
 			return r, err
 		}
+	}
+	if err := r.readTargets(reply.MeaningTargets, reply.State, reply.Version); err != nil {
+		return r, err
 	}
 	if r.HasProposals() {
 		if reply.Revision != r.Revision || reply.BasisHash != r.BasisHash || r.ValidateSummaries(s.CSV) != nil {
@@ -776,6 +789,7 @@ const csvPassTime = 4 * time.Second
 // CSVAdvance repeats the saved steps that need nobody, so that the pace of
 // the chat does not set the pace of the verification. Every step is saved.
 func (c Coordinator) CSVAdvance(ctx context.Context, i orchestration.Identity, s BatchStart) (CSVRevision, error) {
+	ctx = context.WithValue(ctx, targetObservationKey{}, true)
 	end := time.Now().Add(csvPassTime)
 	rev, err := c.CSVStep(ctx, i, s, nil)
 	if err != nil {
@@ -912,6 +926,19 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 	s = d.Start
 	if err = c.csvLocalAuthority(ctx, i, s); err != nil {
 		return zero, err
+	}
+	defer func() {
+		if stepErr == nil && result.followCard() && ctx.Value(targetWorkerKey{}) == nil {
+			if q := csvQueue(ctx); q != nil {
+				q.observe(s.ID, i, batchCallTime)
+			}
+		}
+	}()
+	if prev != nil && (prev.MeaningTargets != nil || prev.RefreshedBy != "" && (prev.State == CSVPrepared || prev.State == CSVUncertain) && ctx.Value(targetWorkerKey{}) == nil) {
+		if cmd != nil {
+			return zero, ErrConflict
+		}
+		return *prev, nil
 	}
 	if prev != nil && prev.Closed() {
 		if cmd != nil {
@@ -1624,6 +1651,11 @@ func (c Coordinator) CSVStep(ctx context.Context, i orchestration.Identity, s Ba
 				}
 			}
 		}
+		// A conversational observation may wake the delegated worker, but
+		// only the worker checkpoints a newly requested refresh.
+		if rev.MeaningTargets != nil && ctx.Value(targetObservationKey{}) != nil {
+			return rev, nil
+		}
 		// The owner may have opened the card since the previous read.
 		// Persist the verified receipt first, after checking the pin, so
 		// both ordinary transitions survive a restart between the writes.
@@ -1970,18 +2002,18 @@ func csvExecutionReason(raw json.RawMessage, message string) string {
 
 func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) error {
 	var reply struct {
-		AccessRevision, MeaningChange, MeaningRefresh, MeaningReview json.RawMessage
-		SourceID, OnboardingVersionID, State                         string
-		Version, LockVersion                                         int64
-		ChallengeRenewable, ChallengeExpired, HumanReviewPending     bool
-		ChallengeStatus                                              string
-		ExpiresAt                                                    time.Time
-		Revision                                                     int64
-		ProfileHash, BasisHash, ReceiptRef                           string
-		PublicationRef, CanonicalType, ReviewURL                     string
-		ReviewFeedback                                               []CSVFeedback
-		Message                                                      string
-		Next                                                         json.RawMessage
+		AccessRevision, MeaningChange, MeaningRefresh, MeaningReview, MeaningTargets json.RawMessage
+		SourceID, OnboardingVersionID, State                                         string
+		Version, LockVersion                                                         int64
+		ChallengeRenewable, ChallengeExpired, HumanReviewPending                     bool
+		ChallengeStatus                                                              string
+		ExpiresAt                                                                    time.Time
+		Revision                                                                     int64
+		ProfileHash, BasisHash, ReceiptRef                                           string
+		PublicationRef, CanonicalType, ReviewURL                                     string
+		ReviewFeedback                                                               []CSVFeedback
+		Message                                                                      string
+		Next                                                                         json.RawMessage
 	}
 	if !ValidEvidenceJSON(body) || json.Unmarshal(body, &reply) != nil || reply.LockVersion != reply.Version || reply.ProfileHash != p.ProfileHash || reply.SourceID != p.SourceID || reply.OnboardingVersionID != p.PracticeRef || reply.Version < r.OwnerVersion || !rowOwnerNext(reply.Next) {
 		return ErrProfile
@@ -2021,6 +2053,9 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		if err := r.matchReview(p, reply.AccessRevision, reply.MeaningChange, reply.MeaningRefresh, reply.MeaningReview, reply.Revision, reply.Version, reply.BasisHash); err != nil {
 			return err
 		}
+	}
+	if err := r.readTargets(reply.MeaningTargets, reply.State, reply.Version); err != nil {
+		return err
 	}
 	if err := r.continuation(p, body); err != nil {
 		return err
@@ -2123,6 +2158,9 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	}
 	switch reply.State {
 	case "CHANGES_REQUESTED":
+		if r.MeaningTargets != nil && len(reply.ReviewFeedback) != 0 {
+			return ErrConflict
+		}
 		if r.State == reply.State && reply.Version == r.OwnerVersion {
 			return nil
 		}
@@ -2156,6 +2194,14 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 		return nil
 	default:
 		return ErrConflict
+	}
+	if r.MeaningTargets != nil {
+		if len(reply.ReviewFeedback) != 0 || !r.transition(reply.State) || reply.Version == r.OwnerVersion && !justVerified {
+			return ErrConflict
+		}
+		r.State, r.OwnerVersion, r.ChallengeRenewable = reply.State, reply.Version, false
+		r.Feedback = nil
+		return nil
 	}
 	if !r.transition(reply.State) || len(reply.ReviewFeedback) == 0 || reply.Version == r.OwnerVersion && !justVerified {
 		return ErrConflict
@@ -2275,6 +2321,9 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		return saved, e
 	}
 	if rev.State == CSVPrepared {
+		if rev.RefreshedBy != "" && ctx.Value(targetWorkerKey{}) == nil {
+			return rev, nil
+		}
 		var frozen RowModel
 		if json.Unmarshal(rev.Basis, &frozen) != nil {
 			return CSVRevision{}, ErrProfile
@@ -2367,6 +2416,10 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		}
 		// A changed pin invalidates the prepared basis. Only an unsent
 		// proposal can be replaced without an owner receipt.
+		if errors.Is(err, ErrTableAssessBindingStale) && rev.RefreshedBy != "" && rev.State == CSVPrepared {
+			rev.refuse(TableAssessBindingStale)
+			return persist()
+		}
 		if errors.Is(err, ErrTableAssessBindingStale) && liveCSV(s.CSV) && rev.Reading != nil && rev.State == CSVPrepared && !rev.DispatchOpen && !rev.EarlierUnknown {
 			rev.refuse(TableAssessBindingStale)
 			key := csvCommandKey([]any{"CSV_UNSENT", s.ID, rev.CommandKey, rev.BasisHash})
@@ -2387,7 +2440,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		return failure(verifyErr, orchestration.OwnerObservation{})
 	}
 	gate := orchestration.AttemptEvent{Operation: orchestration.ResumeProposal, PriorUnknown: rev.State == CSVUncertain, Bound: rev.Revision > 1 || rev.HasProposals() || liveCSV(s.CSV) && rev.Reading != nil, Reopening: rev.DispatchOpen, Clock: time.Now, Number: max(rev.sessionAttempts()+1, rev.Dispatches), Limit: MaxRetryAttempts, Timeout: 11 * time.Second, Deadline: rev.Deadline(s)}
-	if s.CSV.Pin.CodelistV2() && rev.hasV2Proposal() || rev.ServiceWait {
+	if s.CSV.Pin.CodelistV2() && rev.hasV2Proposal() || rev.ServiceWait || rev.RefreshedBy != "" {
 		gate.Limit = 0
 	}
 	dispatch := orchestration.DecideAttempt(gate)
@@ -2425,6 +2478,14 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 				return pause(proof)
 			}
 			return CSVRevision{}, proof.Diagnosis()
+		}
+	}
+	if rev.RefreshedBy != "" && action != orchestration.Lookup && action != orchestration.Stop {
+		if rev.TargetOrigin == nil || rev.TargetOrigin.MeaningTargets == nil || rev.TargetOrigin.MeaningTargets.RequestID != rev.CommandKey {
+			return CSVRevision{}, ErrConflict
+		}
+		if err = c.currentTargets(ctx, i, sum, s, *rev.TargetOrigin); err != nil {
+			return failure(err, orchestration.OwnerObservation{})
 		}
 	}
 	if rev.HasProposals() && !manifest.CodelistEnabled() {
@@ -2576,6 +2637,7 @@ func (c Coordinator) deliverCSV(ctx context.Context, i orchestration.Identity, s
 		return CSVRevision{}, err
 	}
 	rev.ConsecutiveFailures = 0
+	rev.TargetWaitSince, rev.TargetIncident = time.Time{}, false
 	rev.VocabularyIncident = time.Time{}
 	return persist()
 }

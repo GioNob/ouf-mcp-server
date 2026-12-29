@@ -95,6 +95,17 @@ func (w BatchWorker) runCSVLink(ctx context.Context, q *BatchDecisionAuthorities
 		return false, err
 	}
 	d, items, prev, err := store.CSVSnapshot(ctx, IdentityScope(i), id, sum)
+	if err == ErrConflict && d.Start.CSV.ReviewMeanings() && (d.Phase == "DISCOVERY" || d.Phase == "ROW_CLASSES") {
+		// A pin renewal temporarily owns the draft. The queue retains only
+		// the existing short delegation and never extends its expiry.
+		next = w.now().Add(2 * time.Second)
+		return false, nil
+	}
+	if err == nil && d.Terms == nil && prev != nil && prev.followCard() {
+		c := Coordinator{Store: base, Service: w.Service, Manifest: w.Manifest}
+		next, err = c.followTargets(ctx, i, sum, d, items, *prev)
+		return true, err
+	}
 	if err != nil || d.Terms == nil || !d.Terms.LinkWork() {
 		return false, err
 	}
