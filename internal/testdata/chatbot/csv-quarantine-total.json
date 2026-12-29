@@ -1,16 +1,32 @@
 {
   "allowedActions" : [ "NONE" ],
+  "challengeStatus" : "NONE",
   "code" : "CSV_ALL_ROWS_QUARANTINED",
   "next" : {
     "action" : "BLOCKED",
-    "actor" : "HUMAN",
+    "actor" : "HUMAN_THS",
     "alternatives" : [ ],
     "contract" : "ouf.next-step.v1",
     "reasonCode" : "CSV_ALL_ROWS_QUARANTINED",
     "userMessage" : "Controlla nella scheda THS le righe in quarantena."
   },
+  "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "practiceRef" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "profileHash" : "sha256:4c5bfd7af20476525603683320bf5d633eaa248a8982c24b3e1561c98dfc5a55",
   "reasonCode" : "OWNER_ERROR",
+  "resume" : {
+    "action" : "CALL_TOOL",
+    "arguments" : {
+      "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+      "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398"
+    },
+    "contract" : "ouf.next-step.v1",
+    "reasonCode" : "CSV_READ_PRACTICE",
+    "tool" : "source.onboarding.read",
+    "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+  },
   "reviewUrl" : "https://ouf.example/trusted-human/onboarding/?practice=8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "revision" : 0,
   "rowOutcome" : {
     "hasExcluded" : false,
     "hasIdenticalCopies" : false,
@@ -24,5 +40,9 @@
     "reasons" : [ "KEY_REPEATED" ],
     "status" : "ALL"
   },
+  "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "state" : "RETURNED",
+  "terminal" : false,
+  "version" : 1,
   "workflowState" : "ERROR"
 }

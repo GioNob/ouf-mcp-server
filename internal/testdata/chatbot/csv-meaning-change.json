@@ -1,6 +1,7 @@
 {
   "allowedActions" : [ "READ_AGAIN" ],
   "basisHash" : "sha256:582bf6a1deedb3456835f01b8660f8dc40cfdc8bf022b1fe1bf5c4eed4334859",
+  "challengeStatus" : "NONE",
   "lockVersion" : 5,
   "meaningChange" : {
     "basisHash" : "sha256:582bf6a1deedb3456835f01b8660f8dc40cfdc8bf022b1fe1bf5c4eed4334859",
@@ -29,18 +30,37 @@
     "total" : 3
   },
   "next" : {
-    "action" : "DONE",
+    "action" : "POLL",
+    "arguments" : {
+      "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+      "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398"
+    },
     "contract" : "ouf.next-step.v1",
-    "outcome" : "SUCCEEDED",
-    "reasonCode" : "ROW_MODEL_RECORDED",
-    "userMessage" : "Operazione conclusa. I dettagli sono disponibili in ouf."
+    "pollAfterSeconds" : 5,
+    "reasonCode" : "CSV_VERIFYING",
+    "terminalStates" : [ "VERIFIED", "IN_REVIEW", "BLOCKED", "STALE", "HELD" ],
+    "tool" : "source.onboarding.read",
+    "userMessage" : "Verifica in corso. Attendi il prossimo controllo."
   },
   "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "practiceRef" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
   "profileHash" : "sha256:be1a9dc51fc362d70a4878a79e3efa042b1dc127d8b64cc15fcabe98dc958514",
   "reasonCode" : "CSV_REQUIREMENTS_COMPILED",
+  "resume" : {
+    "action" : "CALL_TOOL",
+    "arguments" : {
+      "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+      "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398"
+    },
+    "contract" : "ouf.next-step.v1",
+    "reasonCode" : "CSV_READ_PRACTICE",
+    "tool" : "source.onboarding.read",
+    "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+  },
   "revision" : 2,
   "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
   "state" : "VERIFYING",
+  "terminal" : false,
   "version" : 5,
   "workflowState" : "DRAFT"
 }

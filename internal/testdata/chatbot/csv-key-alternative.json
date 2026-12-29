@@ -1,5 +1,6 @@
 {
   "allowedActions" : [ "NONE" ],
+  "challengeStatus" : "NONE",
   "code" : "KEY_UNIQUENESS_OR_MINIMALITY",
   "next" : {
     "action" : "BLOCKED",
@@ -7,9 +8,24 @@
     "alternatives" : [ ],
     "contract" : "ouf.next-step.v1",
     "reasonCode" : "KEY_UNIQUENESS_OR_MINIMALITY",
-    "userMessage" : "Controlla la richiesta in ouf."
+    "userMessage" : "Chiedi quale chiave identifica la riga e ripresenta la proposta dopo la scelta."
   },
+  "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "practiceRef" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "profileHash" : "sha256:4c5bfd7af20476525603683320bf5d633eaa248a8982c24b3e1561c98dfc5a55",
   "reasonCode" : "OWNER_ERROR",
+  "resume" : {
+    "action" : "CALL_TOOL",
+    "arguments" : {
+      "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+      "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398"
+    },
+    "contract" : "ouf.next-step.v1",
+    "reasonCode" : "CSV_READ_PRACTICE",
+    "tool" : "source.onboarding.read",
+    "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+  },
+  "revision" : 0,
   "rowOutcome" : {
     "hasExcluded" : false,
     "hasIdenticalCopies" : false,
@@ -24,5 +40,9 @@
     "reasons" : [ "KEY_MISSING", "KEY_REPEATED" ],
     "status" : "ALL"
   },
+  "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "state" : "RETURNED",
+  "terminal" : false,
+  "version" : 1,
   "workflowState" : "ERROR"
 }

@@ -1,5 +1,6 @@
 {
   "allowedActions" : [ "NONE" ],
+  "challengeStatus" : "NONE",
   "code" : "CODELIST_ABSTAIN",
   "codelistSummaries" : [ {
     "contract" : "ouf.codelist.summary.v3",
@@ -13,8 +14,27 @@
     "alternatives" : [ ],
     "contract" : "ouf.next-step.v1",
     "reasonCode" : "CODELIST_ABSTAIN",
-    "userMessage" : "Controlla la richiesta in ouf."
+    "userMessage" : "Rivedi il vocabolario della colonna indicata e ripresenta la proposta."
   },
+  "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "practiceRef" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "profileHash" : "sha256:576ed35e076b50ea1b5315fc8f6b60baa2460f7360a1842abc1f381a39d02022",
   "reasonCode" : "OWNER_ERROR",
+  "resume" : {
+    "action" : "CALL_TOOL",
+    "arguments" : {
+      "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+      "sourceId" : "prisma-csv"
+    },
+    "contract" : "ouf.next-step.v1",
+    "reasonCode" : "CSV_READ_PRACTICE",
+    "tool" : "source.onboarding.read",
+    "userMessage" : "Rileggi questa pratica e verifica la revisione prima di continuare."
+  },
+  "revision" : 0,
+  "sourceId" : "prisma-csv",
+  "state" : "RETURNED",
+  "terminal" : false,
+  "version" : 1,
   "workflowState" : "ERROR"
 }

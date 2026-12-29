@@ -1,0 +1,38 @@
+{
+  "allowedActions" : [ "NONE" ],
+  "anomalyReviewPending" : false,
+  "basisHash" : "sha256:4a5876888e8a8aa0a5a81285ecd1dab82181bedc10e3f566156508ce59053a26",
+  "canonicalType" : "CSV_C96C6FAD20B46DDB",
+  "challengeStatus" : "CONFIRMED",
+  "loadOutcome" : {
+    "anomalyOrdinals" : [ 1, 2 ],
+    "hasAnomalies" : true,
+    "hasBlocks" : false,
+    "hasExcluded" : true,
+    "hasPending" : true,
+    "hasUnreadable" : true,
+    "pendingOrdinals" : [ 1 ],
+    "unreadableOrdinals" : [ 2 ]
+  },
+  "lockVersion" : 5,
+  "next" : {
+    "action" : "DONE",
+    "contract" : "ouf.next-step.v1",
+    "outcome" : "SUCCEEDED",
+    "reasonCode" : "CSV_VISIBLE",
+    "userMessage" : "Operazione conclusa. I dettagli sono disponibili in ouf."
+  },
+  "onboardingVersionId" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "outcomeReceiptRef" : "ff5c59e2-6948-3be8-aa7b-73c3ea1a195b",
+  "practiceRef" : "8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "profileHash" : "sha256:b52a390a0acafd82df7eef84d3dad6e589012903dfdcdbe1b63d573056178db0",
+  "publicationRef" : "081d3475-6a9c-4a8c-99aa-456f007ee132:1:sha256:95b2cc7f74adea6dd2e446959c59a9a750c45a080e3c10039c3ff923b4ebe7c5",
+  "reasonCode" : "PUBLICATION_ACTIVE",
+  "receiptRef" : "1e11b989-ba2f-3e16-9cda-d604bf3de90b",
+  "revision" : 1,
+  "sourceId" : "csv-8c40400c-0099-38b5-b10b-73f9a0e47398",
+  "state" : "VISIBLE",
+  "terminal" : true,
+  "version" : 5,
+  "workflowState" : "ACTIVE"
+}
