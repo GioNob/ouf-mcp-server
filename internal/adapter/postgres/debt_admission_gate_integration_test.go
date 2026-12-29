@@ -3,9 +3,11 @@ package postgres
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/GioNob/ouf-mcp-server/internal/recovery"
 	"github.com/google/uuid"
 )
 
@@ -22,8 +24,10 @@ func TestDebtAdmissionReadsActiveDebt(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	claimed, err := s.MarkStaleAndClaim(ctx, now, now.Add(-time.Minute), "worker", time.Minute, 10)
-	if err != nil || len(claimed) != 1 {
+	claimed, err := s.MarkStaleAndClaim(ctx, now, now.Add(-time.Minute), "worker", time.Minute, 1000)
+	// Other tests leave their own unanswered attempts in the same database.
+	mine := slices.ContainsFunc(claimed, func(c recovery.Candidate) bool { return c.AttemptID == reserved.AttemptID })
+	if err != nil || !mine {
 		t.Fatalf("claim=%v err=%v", claimed, err)
 	}
 	var windowID uuid.UUID
