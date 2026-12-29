@@ -331,7 +331,7 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 		// Readiness and one gauge per dependency report the ongoing outage.
 		// Never log the body of an IAM failure.
 		if !authCache.OutageOpen() {
-			logger.Debug("IAM bundle unavailable", "cached", loaded)
+			logger.Warn("authorization policy bundle refresh failed; retaining last known good bundle", "cached", loaded)
 		}
 	})
 	gatewayClient, err := serverGateway(tokenSource)
