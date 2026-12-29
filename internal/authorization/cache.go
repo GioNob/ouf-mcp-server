@@ -208,7 +208,7 @@ func (b PolicyBundle) Validate() error {
 				return err
 			}
 		}
-		if g.GrantID == "" || g.CapabilityID == "" || g.TenantID == "" || g.ValidFrom.IsZero() || g.ValidUntil.IsZero() || !g.ValidUntil.After(g.ValidFrom) {
+		if g.GrantID == "" || g.CapabilityID == "" || g.TenantID == "" || !g.validWindow() {
 			return errors.New("grant is incomplete")
 		}
 		if g.SubjectID == "" && g.ServicePrincipalID == "" && (g.Constraints == nil || g.Constraints.ExternalRoleRef == "") {
@@ -235,6 +235,7 @@ type Grant struct {
 	OrganizationID     string            `json:"organizationId"`
 	ValidFrom          time.Time         `json:"validFrom"`
 	ValidUntil         time.Time         `json:"validUntil"`
+	untilRevoked       bool
 }
 
 func evaluate(bundle PolicyBundle, principal orchestration.Identity, resource orchestration.ResourceContext, capabilityID, operation string, now time.Time) orchestration.AuthorizationDecision {
@@ -275,7 +276,7 @@ func evaluate(bundle PolicyBundle, principal orchestration.Identity, resource or
 		if grant.CapabilityID != capabilityID || grant.TenantID != principal.TenantID {
 			continue
 		}
-		if now.Before(grant.ValidFrom) || !now.Before(grant.ValidUntil) {
+		if now.Before(grant.ValidFrom) || !grant.untilRevoked && !now.Before(grant.ValidUntil) {
 			continue
 		}
 		if grant.OrganizationID != "" && grant.OrganizationID != resource.OrganizationID {

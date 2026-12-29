@@ -4,9 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +17,42 @@ import (
 	"github.com/GioNob/ouf-mcp-server/internal/authorization"
 	"github.com/GioNob/ouf-mcp-server/internal/orchestration"
 )
+
+func TestPolicyHashCoversLiteralGrantEnd(t *testing.T) {
+	// Shared with authorization-sdk/src/test/resources. The hash covers the
+	// original JSON, including nulls that the Go model decodes as empty strings.
+	raw, err := os.ReadFile("../../authorization/testdata/permission-validity-v1.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors []struct{ Name, Canonical, SHA256 string }
+	if err := json.Unmarshal(raw, &vectors); err != nil || len(vectors) != 3 {
+		t.Fatal("invalid permission vectors", err)
+	}
+	for i, v := range vectors {
+		t.Run(v.Name, func(t *testing.T) {
+			sum := sha256.Sum256([]byte(v.Canonical))
+			if hex.EncodeToString(sum[:]) != v.SHA256 {
+				t.Fatal("different canonical hash")
+			}
+			client, err := NewPolicyBundle("https://example.invalid/active", "fixture")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, hash := range []string{v.SHA256, vectors[(i+1)%len(vectors)].SHA256} {
+				body := `{"bundleId":"conformance","bundleVersion":7,"activatedAt":"2026-09-16T00:00:01Z","bundle":` +
+					v.Canonical + `,"contentHash":"` + hash + `"}`
+				client.Client = &http.Client{Transport: rowTransport(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})}
+				err := authorization.NewCache(client).Refresh(t.Context())
+				if (err == nil) != (hash == v.SHA256) || err != nil && err.Error() != "authorization bundle hash mismatch" {
+					t.Fatalf("unexpected hash check for %s: %v", hash, err)
+				}
+			}
+		})
+	}
+}
 
 func TestPolicyBundleTransportIntegrity(t *testing.T) {
 	bundle := `{"bundleId":"transport","version":1,"publishedAt":"2026-09-17T00:00:00Z","capabilities":[],"grants":[]}`
@@ -51,7 +90,7 @@ func TestPolicyBundleTransportIntegrity(t *testing.T) {
 // Exercise the real wire decoder and cache copy together: decoding alone did
 // not detect omitted constraints being re-encoded as invalid empty strings.
 func TestConstrainedPolicyBundleTransportToCache(t *testing.T) {
-	bundle := `{"bundleId":"transport","version":1,"publishedAt":"2026-09-17T00:00:00Z","capabilities":[{"capabilityId":"ouf.system.status","operation":"READ","requiredScope":"operations.status.read","allowedActors":["HUMAN"]}],"grants":[{"grantId":"status","capabilityId":"ouf.system.status","tenantId":"tenant-a","subjectId":"user-a","validFrom":"2020-01-01T00:00:00Z","validUntil":"2100-01-01T00:00:00Z","constraints":{"effect":"ALLOW","resourceType":"capability","allowedDetailLevels":["PUBLIC_OPERATIONAL"]}}]}`
+	bundle := `{"bundleId":"transport","version":1,"publishedAt":"2026-09-17T00:00:00Z","capabilities":[{"capabilityId":"ouf.system.status","operation":"READ","requiredScope":"operations.status.read","allowedActors":["HUMAN"]}],"grants":[{"grantId":"status","capabilityId":"ouf.system.status","tenantId":"tenant-a","subjectId":"user-a","validFrom":"2020-01-01T00:00:00Z","validUntil":"UNTIL_REVOKED","constraints":{"effect":"ALLOW","resourceType":"capability","allowedDetailLevels":["PUBLIC_OPERATIONAL"]}}]}`
 	sum := sha256.Sum256([]byte(bundle))
 	body := `{"bundleId":"transport","bundleVersion":1,"activatedAt":"2026-09-17T00:00:01Z","bundle":` + bundle + `,"contentHash":"` + hex.EncodeToString(sum[:]) + `"}`
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

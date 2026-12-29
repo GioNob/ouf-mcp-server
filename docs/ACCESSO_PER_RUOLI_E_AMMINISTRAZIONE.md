@@ -84,10 +84,12 @@ In OUF il grant di ruolo per `ouf.system.status` usa:
 | constraints.allowedDetailLevels | `["PUBLIC_OPERATIONAL"]` |
 
 Restano necessari descriptor HUMAN/READ e scope `operations.status.read`.
-Il contratto del bundle richiede `validFrom` e `validUntil`: la finestra
-amministrativa va scelta esplicitamente e sottoposta a revisione periodica.
-Non coincide con la durata del token e non deve essere rinnovata a ogni login.
-Non impostare una scadenza automatica di 24 ore per l'abilitazione ordinaria.
+Per persone, ruoli e servizi sono obbligatori sia `validFrom` (istante RFC 3339)
+sia `validUntil`. Usa `"validUntil": "UNTIL_REVOKED"` per un permesso valido
+fino a revoca, senza rinnovi periodici. Solo per un permesso temporaneo indica
+un istante RFC 3339 successivo a `validFrom`. La scadenza è esclusiva.
+Entrambe le date devono precedere `2099-01-01T00:00:00Z`.
+Le durate di token, consensi, prove di lettura e mandati restano separate.
 
 Se si sceglie di collaudare il solo grant di ruolo, la sostituzione del grant
 personale di prova richiede backup dell'ACTIVE,

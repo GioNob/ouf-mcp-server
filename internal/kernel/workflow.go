@@ -129,8 +129,14 @@ func (s *workflowServer) valid(name string, args nextstep.Object) bool {
 	// Validate JSON values, including nested typed slices built by the planner.
 	raw, err := json.Marshal(args)
 	var v map[string]any
-	return err == nil && !exceedsOnboardingArgumentLimit(t.capability, len(raw)) && json.Unmarshal(raw, &v) == nil && t.input.Validate(v) == nil &&
-		(name != "source.analysis.decide" || v["rowAction"] != nil || validBatchDecisionEnvelope(v, raw))
+	if err != nil || exceedsOnboardingArgumentLimit(t.capability, len(raw)) || json.Unmarshal(raw, &v) != nil || t.input.Validate(v) != nil {
+		return false
+	}
+	if name == "authorization.permissions.propose" {
+		_, valid := permissionWindows(v)
+		return valid
+	}
+	return name != "source.analysis.decide" || v["rowAction"] != nil || validBatchDecisionEnvelope(v, raw)
 }
 
 // Keep argument diagnostics inside the tool result. Typed SDK registration
@@ -213,6 +219,11 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 		schema = &public
 	}
 	switch name {
+	case "authorization.permissions.propose":
+		permissionSchema(schema)
+		tool.Description += " Per permessi e assegnazioni di persone e servizi usa validUntil=UNTIL_REVOKED (fino a revoca). Usa un istante RFC 3339 solo se è richiesta una scadenza. validFrom resta un istante RFC 3339."
+	case "authorization.permissions.read", "authorization.proposal.read":
+		tool.Description += " Mostra validUntil=UNTIL_REVOKED come «fino a revoca». La scadenza della proposta è separata."
 	case "source.file.upload", "source.file.profile", "source.file.preview", "source.file.upload.status":
 		tool.Description += " Usa solo lo schema pubblico. Con headerConfirmationRequired sospendi la ricerca e chiedi la conferma in THS. Per Excel seleziona il foglio in THS e riparti dai riferimenti del nuovo CSV. Leggi tutte le pagine della stessa versione."
 	case "source.analysis.plan", "source.analysis.read", "source.analysis.decide", "source.onboarding.read", "source.onboarding.review.prepare":
@@ -297,6 +308,8 @@ func (s *workflowServer) register(tool *mcp.Tool, run rawTool) {
 				validArgs = validBatchDecisionEnvelope(args, req.Params.Arguments)
 			} else if err := t.input.Validate(args); err != nil {
 				validArgs, invalid = false, nextstep.ArgumentProblems(err.Error())
+			} else if name == "authorization.permissions.propose" {
+				_, validArgs = permissionWindows(args)
 			}
 		}
 		if args != nil {
@@ -884,6 +897,15 @@ func (s *workflowServer) onceOpenData(ctx context.Context, practice string, v *a
 func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, args map[string]any, result *mcp.CallToolResult, batch bool) *mcp.CallToolResult {
 	c := t.capability
 	obs := ownerObject(result)
+	var permanent bool
+	if !result.IsError && c.Owner == "authorization" {
+		var valid bool
+		permanent, valid = permissionWindows(obs)
+		if !valid {
+			result = errorResult("OWNER_RESULT_INVALID", false)
+			obs = ownerObject(result)
+		}
+	}
 	_, hasOpenData := obs["openData"]
 
 	engine := s.observedEngine(ctx, result)
@@ -939,6 +961,9 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		s.waits.signer.ContinuePoll(waitBinding(ctx), next, nextstep.WaitRef{}, nextstep.Observation(c.ToolName, args, obs))
 	}
 	structured["next"] = next
+	if permanent {
+		structured["validUntilMeaning"] = "UNTIL_REVOKED significa «fino a revoca»."
+	}
 	if batch && result.IsError && c.ToolName == "source.analysis.read" {
 		structured["retryable"] = next["action"] == "POLL"
 	}
@@ -961,7 +986,7 @@ func (s *workflowServer) decorateResult(ctx context.Context, t registeredTool, a
 		return result
 	}
 	pickerIssued := c.ToolName == "source.file.upload" && obs["pickerUrl"] != nil
-	conversation := csvRead || manifest.RowModelV2Enabled() && c.ToolName == "source.file.preview" && args["view"] == "ASSETS" || csvID != "" || c.NextPolicy == "sourceAPI" || obs["schema"] == sourceAPIConversation || c.ToolName == "urban.object.search" && args["practiceRef"] != nil
+	conversation := permanent || csvRead || manifest.RowModelV2Enabled() && c.ToolName == "source.file.preview" && args["view"] == "ASSETS" || csvID != "" || c.NextPolicy == "sourceAPI" || obs["schema"] == sourceAPIConversation || c.ToolName == "urban.object.search" && args["practiceRef"] != nil
 	conversation = conversation || manifest.CSVPublicLinksEnabled() && c.ToolName == "urban.object.related_search" && args["canonicalType"] != nil
 	if c.ToolName == "source.onboarding.read" && hasOpenData {
 		// Rebuild text even if the response lacked a complete CSV envelope.
