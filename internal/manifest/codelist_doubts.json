@@ -30,7 +30,7 @@
     "hardMaxGraphCalls": 0,
     "hardMaxDistinctObjects": 200,
     "hardMaxResultBytes": 262144,
-    "hardMaxElapsedMs": 12000
+    "hardMaxElapsedMs": 20000
   },
   "conditionalOutcomeCost": {"mismatchCalls": 0, "equivalentRetryCalls": 1},
   "toolEligible": true,

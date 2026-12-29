@@ -68,7 +68,7 @@ var ownerDenials = []string{
 	"ONB_RUNTIME_PUBLICATION_DENIED", "ONB_SEMANTIC_PROPOSAL_DENIED", "SOURCE_ADMISSION_DENIED",
 	"SEM_READ_RECEIPT_OR_POLICY_DENIED", "SEM_DISCOVERY_RECEIPT_OR_POLICY_DENIED", "SEM_DISCOVERY_OPERATIONS_SCOPE_DENIED",
 	"ING_ACQUISITION_NOT_AUTHORIZED",
-	"UDP_AUTHORIZATION_DENIED", "UDP_ACQUISITION_NOT_AUTHORIZED", "UDP_OBJECT_NOT_AUTHORIZED",
+	"UDP_AUTHORIZATION_DENIED", "UDP_READ_NOT_AUTHORIZED", "UDP_ACQUISITION_NOT_AUTHORIZED", "UDP_OBJECT_NOT_AUTHORIZED",
 	"UDP_RESOURCE_NOT_AUTHORIZED", "UDP_GEOMETRY_NOT_AUTHORIZED", "UDP_GEOMETRY_PROFILE_LABEL_DENIED",
 	"UDP_PROPERTY_PROFILE_LABEL_DENIED", "UDP_PUBLICATION_ACCESS_DENIED", "UDP_RUNTIME_INTAKE_DENIED",
 	"UDP_VERIFIED_RECEIPT_REQUIRED", "INVALID_UDP_SEARCH_RECEIPT_OR_POLICY",
@@ -732,9 +732,9 @@ func (s Service) Call(ctx context.Context, in Invocation) (Result, error) {
 	}
 	backendRequestID := uuid.NewString()
 	dispatchCtx := ctx
-	if in.CapabilityID == "ouf.source.api.prepare" || admitted.SourceAPIRead != nil {
-		// A worker suspended after claiming dispatch cannot start a request
-		// after the store's lease or the operation deadline has passed.
+	if in.Timeout > 0 {
+		// Start the caller clock before claiming dispatch. A suspended worker
+		// cannot resume I/O beyond the lease, even with a non-HTTP transport.
 		var cancel context.CancelFunc
 		dispatchCtx, cancel = context.WithTimeout(ctx, in.Timeout)
 		defer cancel()

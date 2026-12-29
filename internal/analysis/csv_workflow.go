@@ -440,6 +440,8 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	}
 	var reply struct {
 		AccessRevision, MeaningChange, MeaningRefresh, MeaningReview, MeaningTargets json.RawMessage
+		ReviewRenewal                                                                json.RawMessage
+		ChallengeID                                                                  string
 		SourceID, OnboardingVersionID, ProfileHash, BasisHash, State                 string
 		Version, LockVersion, Revision                                               int64
 		ChallengeRenewable, HumanReviewPending                                       bool
@@ -525,6 +527,11 @@ func (c Coordinator) CSVObserve(ctx context.Context, i orchestration.Identity, s
 	if reply.State == "IN_REVIEW" && reply.HumanReviewPending {
 		if !p.public() {
 			r.ReviewRows = csvReviewRows(result.Body)
+		}
+		if r.TargetRequest != "" {
+			if err := r.reviewReplacement(reply.ReviewRenewal, reply.ChallengeID, reply.ReviewURL, reply.Version); err != nil {
+				return r, err
+			}
 		}
 		r.ReviewURL, r.ReviewEnd = reply.ReviewURL, reply.ExpiresAt
 	}
@@ -2010,9 +2017,45 @@ func csvExecutionReason(raw json.RawMessage, message string) string {
 	return ""
 }
 
+// A target stop consumes exactly one version. A renewed card may be
+// several versions ahead, but cannot itself be the first replacement.
+func (r *CSVRevision) reviewReplacement(raw json.RawMessage, current, link string, version int64) error {
+	first := r.TargetReplacementVersion
+	if !CanonicalUUID(current) || !orchestration.CSVChallengeLink(link, current) || first < 1 || version < first {
+		return ErrConflict
+	}
+	replacement := current
+	if version > first {
+		// Older practice reads omit renewal evidence. They can preserve a
+		// confirmed first card but must never infer it from a later one.
+		if raw == nil && CanonicalUUID(r.TargetReplacement) && current != r.TargetReplacement {
+			return nil
+		}
+		var origin struct {
+			RequestID, ReplacementChallengeID string
+			ReplacementVersion                int64
+		}
+		_, ok := closedFields(raw, "requestId", "replacementChallengeId", "replacementVersion")
+		if !ok || json.Unmarshal(raw, &origin) != nil || origin.RequestID != r.TargetRequest ||
+			origin.ReplacementVersion != first || !CanonicalUUID(origin.ReplacementChallengeID) || origin.ReplacementChallengeID == current {
+			return ErrConflict
+		}
+		replacement = origin.ReplacementChallengeID
+	} else if raw != nil {
+		return ErrConflict
+	}
+	if r.TargetReplacement != "" && r.TargetReplacement != replacement {
+		return ErrConflict
+	}
+	r.TargetReplacement = replacement
+	return nil
+}
+
 func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) error {
 	var reply struct {
 		AccessRevision, MeaningChange, MeaningRefresh, MeaningReview, MeaningTargets json.RawMessage
+		ReviewRenewal                                                                json.RawMessage
+		ChallengeID                                                                  string
 		SourceID, OnboardingVersionID, State                                         string
 		Version, LockVersion                                                         int64
 		ChallengeRenewable, ChallengeExpired, HumanReviewPending                     bool
@@ -2156,6 +2199,11 @@ func (r *CSVRevision) reviewProgress(p CSVPin, body []byte, justVerified bool) e
 	if reply.State == "IN_REVIEW" && r.Receipt != "" && reply.HumanReviewPending && reply.ChallengeStatus == "CREATED" && !reply.ChallengeExpired && time.Now().Before(reply.ExpiresAt) {
 		if !p.public() {
 			r.ReviewRows = csvReviewRows(body)
+		}
+		if r.TargetRequest != "" {
+			if err := r.reviewReplacement(reply.ReviewRenewal, reply.ChallengeID, reply.ReviewURL, reply.Version); err != nil {
+				return err
+			}
 		}
 		r.ReviewURL, r.ReviewEnd = reply.ReviewURL, reply.ExpiresAt
 	}

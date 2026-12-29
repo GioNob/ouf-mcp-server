@@ -113,7 +113,7 @@ func (w BatchWorker) runTableReviewEffect(ctx context.Context, id string, i orch
 	if !now.Before(cutoff) {
 		return finishTablePause(finish, &job, orchestration.DecideAttempt(orchestration.AttemptEvent{Operation: orchestration.Schedule, Clock: w.now}), now)
 	}
-	call, cancel := context.WithTimeout(WithBatchMandateGateway(ctx, w.Mandates), min(batchCallTime, cutoff.Sub(now)))
+	call, cancel := context.WithTimeout(WithBatchMandateGateway(ctx, w.Mandates), min(BatchLease-3*time.Second, cutoff.Sub(now)))
 	defer cancel()
 	if !prior.Sent {
 		job.Effect.Attempts++
@@ -614,7 +614,7 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		LookupOnly:        lookupOnly, CSVPublication: csvPublication, ServerCheck: csvGet, TableContext: tc, Identity: i, ManifestChecksum: sum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
 		Owner: cap.Owner, OperationClass: cap.OperationClass, GatewayBindingRef: cap.GatewayBindingRef, Arguments: raw, IdempotencyKey: key,
 		CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold,
-		BudgetProfile: budgetProfile, Timeout: min(batchCallTime, time.Duration(cost.HardMaxElapsedMs)*time.Millisecond),
+		BudgetProfile: budgetProfile, Timeout: cap.OwnerTimeout(),
 		Maximum:       orchestration.Cost{ToolCalls: 1, DistinctObjects: cost.HardMaxDistinctObjects, ResultBytes: cost.HardMaxResultBytes},
 		Resource:      orchestration.ResourceContext{ResourceType: "semantic.proposalcommand", TenantID: i.TenantID, Attributes: map[string]string{"module": "SEMANTIC"}},
 		CheckDecision: steadyDecision(start.Epoch),
@@ -630,7 +630,6 @@ func (w BatchWorker) executeTableReview(ctx context.Context, i orchestration.Ide
 		invocation.Resource = orchestration.ResourceContext{ResourceType: "semantic.validation", TenantID: i.TenantID}
 	}
 	if tool == TableAssess && len(tc) > 0 {
-		invocation.Timeout = AssessmentTimeout
 		return w.semanticAttempt(ctx, invocation, orchestration.Assess)
 	}
 	if tool == "semantic.discovery.adopt" {

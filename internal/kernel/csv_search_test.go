@@ -33,6 +33,7 @@ func TestCSVSearchReceipt(t *testing.T) {
 	args := nextstep.Object{"sourceId": "s-1", "practiceRef": uuid.NewString(), "canonicalType": "MOD", "limit": 1, "publicationRef": pub}
 	receipt := nextstep.Object{"publicationRef": pub, "lotId": "81d46c54-3483-5302-8db4-eb0a2c2e0346", "sequenceNo": 1, "visibleHash": "sha256:" + strings.Repeat("f", 64), "count": 2, "heldRows": 0, "state": "VISIBLE"}
 	status, calls := 200, 0
+	denialCode := "PRIVATE"
 	transient := false
 	gateway := worksheetBatchGateway(func(r orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 		raw, _ := json.Marshal(args)
@@ -50,7 +51,7 @@ func TestCSVSearchReceipt(t *testing.T) {
 			if transient {
 				status = 200
 			}
-			return orchestration.GatewayResponse{Status: failure, Body: []byte(`{"detail":"PRIVATE"}`), Problem: &orchestration.Problem{Status: failure, Code: "PRIVATE"}}, nil
+			return orchestration.GatewayResponse{Status: failure, Body: []byte(`{"detail":"PRIVATE"}`), Problem: &orchestration.Problem{Status: failure, Code: denialCode}}, nil
 		}
 		return batchDecisionOwnerReply(receipt)
 	})
@@ -77,6 +78,16 @@ func TestCSVSearchReceipt(t *testing.T) {
 	if msg := guidedBody(t, run(true)["userMessage"].(string)); msg != "I dati appena caricati sono consultabili. Con le tue autorizzazioni puoi leggere 2 elementi." {
 		t.Fatal(msg)
 	}
+	status, denialCode = 403, ""
+	if n := run(false); n["action"] != "POLL" {
+		t.Error("untyped 403 must wait", n)
+	}
+	status, denialCode = 403, "UDP_READ_NOT_AUTHORIZED"
+	if n := run(false); n["action"] != "BLOCKED" || !strings.Contains(n["userMessage"].(string), "permess") || n["reasonCode"] != denialCode || !orchestration.OwnerDenial(denialCode) || !analysis.RightsStop(denialCode) {
+		t.Error(n)
+	}
+	status, denialCode = 200, "PRIVATE"
+	run(true)
 	receipt["truncated"] = true
 	fields++
 	if msg := guidedBody(t, run(true)["userMessage"].(string)); !strings.Contains(msg, "almeno 2 elementi") {

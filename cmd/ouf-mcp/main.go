@@ -465,8 +465,9 @@ func runServer(ctx context.Context, logger *slog.Logger, databaseURL, addr strin
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	// Allow a pass to check the pin, read the practice, assess and propose.
-	const responseBudget = 3*analysis.PracticeTimeout + analysis.AssessmentTimeout + 15*time.Second
+	// Include preview, mandate checks and receipt reconciliation around
+	// the pin, practice read, assessment and proposal.
+	const responseBudget = 4*analysis.PracticeTimeout + analysis.AssessmentTimeout + analysis.BatchLease + 15*time.Second
 	srv := &http.Server{Addr: addr, Handler: barrier(mux, once(func() bool { return database.ready.Load() && authCache.Loaded() })), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: responseBudget, IdleTimeout: 30 * time.Second}
 	go func() {
 		<-ctx.Done()

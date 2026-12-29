@@ -645,7 +645,7 @@ func (c Coordinator) readOwnedProfilePage(ctx context.Context, i orchestration.I
 	if unit != nil && unit.UnitRef == "collection:0" {
 		budget = orchestration.ManagedSchemaBudgetProfile
 	}
-	r, err := c.Service.Call(ctx, orchestration.Invocation{BudgetProfile: budget, Identity: i, CapabilityID: preview.CapabilityID, Owner: preview.Owner, OperationClass: "READ", GatewayBindingRef: preview.GatewayBindingRef, ManifestChecksum: checksum, Arguments: raw, IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, Timeout: 10 * time.Second, RetryThreshold: orchestration.AdmissionRetryThreshold, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 1 << 20}})
+	r, err := c.Service.Call(ctx, orchestration.Invocation{BudgetProfile: budget, Identity: i, CapabilityID: preview.CapabilityID, Owner: preview.Owner, OperationClass: "READ", GatewayBindingRef: preview.GatewayBindingRef, ManifestChecksum: checksum, Arguments: raw, IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(), Window: orchestration.AdmissionWindow, Timeout: preview.OwnerTimeout(), RetryThreshold: orchestration.AdmissionRetryThreshold, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 1 << 20}})
 	if err != nil {
 		if manifest.CodelistEnabled() {
 			return nil, attemptFailure(ownerDecision(orchestration.ReadOwner, r.Observation, err, time.Now()), err)

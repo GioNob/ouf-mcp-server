@@ -219,7 +219,7 @@ func (w BatchWorker) callBatchDecision(ctx context.Context, i orchestration.Iden
 		Resource: orchestration.ResourceContext{ResourceType: "semantic.proposalcommand", ResourceID: resourceID, TenantID: i.TenantID,
 			Attributes: map[string]string{"module": "SEMANTIC"}},
 		Arguments: args, BatchEffectFence: fence, BatchRoute: job.Route(), IdempotencyKey: key, CorrelationID: uuid.NewString(),
-		Window: orchestration.AdmissionWindow, Timeout: min(batchCallTime, time.Duration(cost.HardMaxElapsedMs)*time.Millisecond),
+		Window: orchestration.AdmissionWindow, Timeout: cap.OwnerTimeout(),
 		RetryThreshold: orchestration.AdmissionRetryThreshold,
 		Maximum:        orchestration.Cost{ToolCalls: 1, DistinctObjects: cost.HardMaxDistinctObjects, ResultBytes: cost.HardMaxResultBytes},
 		CheckDecision:  steadyDecision(job.Epoch),

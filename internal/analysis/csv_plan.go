@@ -81,27 +81,29 @@ func (r CSVRevision) RevisionScope() string {
 }
 
 type CSVRevision struct {
-	MeaningTargets    *meaningTargets                `json:",omitempty"`
-	TargetOrigin      *CSVRevision                   `json:",omitempty"`
-	TargetWaitSince   time.Time                      `json:",omitzero"`
-	TargetIncident    bool                           `json:",omitempty"`
-	MeaningHint       string                         `json:",omitempty"`
-	TargetDispatches  int                            `json:",omitempty"`
-	TargetReplacement string                         `json:",omitempty"`
-	TargetHeld        bool                           `json:",omitempty"`
-	TargetStop        string                         `json:",omitempty"`
-	TargetFits        []csvCatalogFit                `json:",omitempty"`
-	RefreshedBy       string                         `json:",omitempty"`
-	Continuation      *orchestration.CSVContinuation `json:",omitempty"`
-	RowOutcome        *orchestration.RowDecision     `json:",omitempty"`
-	LoadOutcome       *orchestration.LoadDecision    `json:",omitempty"`
-	FailedRules       []orchestration.FailedRule     `json:",omitempty"`
-	VersionCounts     *CSVVersionCounts              `json:",omitempty"`
-	DuplicateLink     string                         `json:"-"`
-	MeaningOffers     *CSVMeaningOffers              `json:",omitempty"`
-	MeaningOffersHash string                         `json:",omitempty"`
-	Meaning           *csvMeaningHistory             `json:",omitempty"`
-	MeaningReview     *CSVMeaningProgress            `json:",omitempty"`
+	MeaningTargets           *meaningTargets                `json:",omitempty"`
+	TargetOrigin             *CSVRevision                   `json:",omitempty"`
+	TargetWaitSince          time.Time                      `json:",omitzero"`
+	TargetIncident           bool                           `json:",omitempty"`
+	MeaningHint              string                         `json:",omitempty"`
+	TargetDispatches         int                            `json:",omitempty"`
+	TargetRequest            string                         `json:",omitempty"`
+	TargetReplacementVersion int64                          `json:",omitempty"`
+	TargetReplacement        string                         `json:",omitempty"`
+	TargetHeld               bool                           `json:",omitempty"`
+	TargetStop               string                         `json:",omitempty"`
+	TargetFits               []csvCatalogFit                `json:",omitempty"`
+	RefreshedBy              string                         `json:",omitempty"`
+	Continuation             *orchestration.CSVContinuation `json:",omitempty"`
+	RowOutcome               *orchestration.RowDecision     `json:",omitempty"`
+	LoadOutcome              *orchestration.LoadDecision    `json:",omitempty"`
+	FailedRules              []orchestration.FailedRule     `json:",omitempty"`
+	VersionCounts            *CSVVersionCounts              `json:",omitempty"`
+	DuplicateLink            string                         `json:"-"`
+	MeaningOffers            *CSVMeaningOffers              `json:",omitempty"`
+	MeaningOffersHash        string                         `json:",omitempty"`
+	Meaning                  *csvMeaningHistory             `json:",omitempty"`
+	MeaningReview            *CSVMeaningProgress            `json:",omitempty"`
 	// One durable open incident for this revision, cleared on recovery.
 	VocabularyIncident time.Time `json:",omitzero"`
 	// Vocabularies that did not recognize the values of a column.
@@ -227,7 +229,8 @@ func (r CSVRevision) CanAdvance(next CSVRevision) bool {
 			return false
 		}
 		if reopened {
-			if next.Revision != r.Revision || next.TargetHeld || len(next.TargetFits) != 0 {
+			if next.TargetRequest != r.MeaningTargets.RequestID || next.TargetReplacementVersion != r.OwnerVersion+1 || next.TargetReplacement == "" ||
+				next.Revision != r.Revision || next.TargetHeld || len(next.TargetFits) != 0 {
 				return false
 			}
 		} else {

@@ -544,6 +544,9 @@ func (s *Store) ClaimAnalysisTask(ctx context.Context, scope analysis.Scope, id,
 	if t.FirstAttemptAt.IsZero() {
 		t.FirstAttemptAt = now
 	}
+	// Resumed tasks may have been planned with the previous, shorter
+	// Gateway deadline. Keep their attempt and identity, renew only the lease.
+	t.MaxTimeMS = max(t.MaxTimeMS, manifestpkg.StandardTimeout.Milliseconds())
 	t.LeaseUntil = now.Add(time.Duration(t.MaxTimeMS)*time.Millisecond + 15*time.Second)
 	t.Fence = uuid.NewString()
 	if e = saveAnalysisTask(ctx, tx, id, t); e != nil {

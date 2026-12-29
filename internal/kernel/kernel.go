@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,6 +52,7 @@ type relatedSearchInput struct {
 	TargetTypeCodes       []string `json:"targetTypeCodes"`
 	Limit                 int      `json:"limit"`
 	ApplicationSessionRef string   `json:"applicationSessionRef,omitempty"`
+	Continuation          string   `json:"continuation,omitempty"`
 }
 
 type operationalInput struct {
@@ -317,6 +319,15 @@ func registerHostOriginProbe(server *workflowServer, inputSchema json.RawMessage
 	})
 }
 
+func uploadKey(fileID string) string {
+	key := "upload:" + fileID
+	if len(key) <= 128 {
+		return key
+	}
+	// The digest namespace is disjoint from all literal upload:file_ keys.
+	return fmt.Sprintf("upload:sha256:%x", sha256.Sum256([]byte(fileID)))
+}
+
 func registerUploadTool(server *workflowServer, c manifest.Capability, service *orchestration.Service, fetcher *hostfiles.Fetcher) {
 	var schema jsonschema.Schema
 	if err := json.Unmarshal(c.InputSchema, &schema); err != nil {
@@ -348,11 +359,11 @@ func registerUploadTool(server *workflowServer, c manifest.Capability, service *
 			if identity.CorrelationID == "" {
 				identity.CorrelationID = uuid.NewString()
 			}
-			identity.IdempotencyKey = "upload:" + descriptor.FileID
+			identity.IdempotencyKey = uploadKey(descriptor.FileID)
 			result, err := service.Call(ctx, orchestration.Invocation{Identity: identity.Identity, CapabilityID: c.CapabilityID,
 				Owner: c.Owner, OperationClass: c.OperationClass, GatewayBindingRef: c.GatewayBindingRef,
 				ManifestChecksum: server.manifestChecksum, Arguments: args, IdempotencyKey: identity.IdempotencyKey,
-				CorrelationID: identity.CorrelationID, Window: orchestration.AdmissionWindow, Timeout: 30 * time.Second,
+				CorrelationID: identity.CorrelationID, Window: orchestration.AdmissionWindow, Timeout: c.OwnerTimeout(),
 				RetryThreshold: orchestration.AdmissionRetryThreshold, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 4096},
 				Upload: &orchestration.UploadStream{Reader: staged.File, Size: staged.Size, SHA256: staged.SHA256, FileID: descriptor.FileID}})
 			defer func() { attachObservation(out, result.Observation) }()
@@ -759,12 +770,9 @@ func invokeBound(ctx context.Context, c manifest.Capability, checksum string, ar
 		}
 		return errorResult(code, false), nil, nil
 	}
-	timeout := 3 * time.Second
-	if isAcquisitionRead(c.CapabilityID) || c.CapabilityID == doubtsCapability {
-		timeout = 12 * time.Second
-	}
-	if isSourcePreparationCapability(c.CapabilityID) || c.CapabilityID == "ouf.managed-source.preview" || c.CapabilityID == "ouf.managed-source.onboarding.create" {
-		timeout = 10 * time.Second
+	timeout := c.OwnerTimeout()
+	if c.Owner == "mcp" {
+		timeout = 3 * time.Second
 	}
 	internalRead, _ := ctx.Value(internalWaitReadKey{}).(bool)
 	machineRead, _ := ctx.Value(machineWaitReadKey{}).(bool)

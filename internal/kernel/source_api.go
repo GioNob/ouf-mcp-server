@@ -42,7 +42,6 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 	}
 	var cost struct {
 		HardMaxResultBytes, HardMaxDistinctObjects int64
-		HardMaxElapsedMs                           int
 	}
 	if json.Unmarshal(c.BaseCostEnvelope, &cost) != nil {
 		return errorResult("SOURCE_API_CONFIG_INVALID", false)
@@ -80,7 +79,7 @@ func callSourceAPI(ctx context.Context, c manifest.Capability, sum string, i req
 	}
 	in := orchestration.Invocation{Identity: i.Identity, ManifestChecksum: sum, CapabilityID: c.CapabilityID, Owner: c.Owner,
 		AuthorizationCapabilityID: c.RequiredAuthorization, OperationClass: c.OperationClass, GatewayBindingRef: c.GatewayBindingRef,
-		Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: time.Duration(cost.HardMaxElapsedMs) * time.Millisecond,
+		Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: c.OwnerTimeout(),
 		Arguments: body, CorrelationID: i.CorrelationID, IdempotencyKey: uuid.NewString(),
 		Maximum: orchestration.Cost{ToolCalls: 1, ResultBytes: cost.HardMaxResultBytes, DistinctObjects: cost.HardMaxDistinctObjects}}
 	if args["view"] == "UNIT" {

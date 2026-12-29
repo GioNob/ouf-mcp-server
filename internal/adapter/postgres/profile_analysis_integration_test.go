@@ -119,7 +119,7 @@ func TestProfileAnalysisWideDurablePlanAndNoReset(t *testing.T) {
 					t.Fatal(e)
 				}
 			}
-			if view.Budget.PlannedCalls != int64(n) || view.Budget.MaxUsefulCallTimeMS != int64(n)*3000 || view.CoveredColumns != n {
+			if view.Budget.PlannedCalls != int64(n) || view.Budget.MaxUsefulCallTimeMS != int64(n)*20000 || view.CoveredColumns != n {
 				t.Fatal(view.Budget, view.CoveredColumns)
 			}
 			again, e := s.PlanAnalysis(ctx, last)

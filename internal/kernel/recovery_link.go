@@ -119,7 +119,7 @@ func (s *workflowServer) bindTHSLinks(service *orchestration.Service) error {
 				CorrelationID:             identity.CorrelationID,
 				IdempotencyKey:            uuid.NewString(),
 				Window:                    orchestration.AdmissionWindow,
-				Timeout:                   3 * time.Second,
+				Timeout:                   c.OwnerTimeout(),
 				RetryThreshold:            orchestration.AdmissionRetryThreshold,
 				Maximum:                   orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: 8192},
 			})

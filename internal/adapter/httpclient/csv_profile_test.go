@@ -2,6 +2,7 @@ package httpclient
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
@@ -225,6 +226,37 @@ func TestBatchSafeFailureWire(t *testing.T) {
 		out, err := c.Execute(t.Context(), orchestration.GatewayRequest{Owner: "semantic", CapabilityID: "ouf.semantic.search.batch", OperationClass: "READ", Arguments: json.RawMessage(`{}`)}, time.Second)
 		if err != nil || out.Problem == nil || out.Problem.Code != tc.code || len(out.Body) != 0 {
 			t.Error(tc, err, out.Problem, len(out.Body))
+		}
+	}
+}
+
+func TestBatchMandateOwnerDeadlines(t *testing.T) {
+	for _, tc := range []struct {
+		operation        string
+		parent, expected time.Duration
+	}{
+		{analysis.BatchTool, time.Minute, 20 * time.Second},
+		{analysis.TableRowClasses, time.Minute, 20 * time.Second},
+		{"semantic.discovery.request", time.Minute, 20 * time.Second},
+		{"semantic.discovery.status", time.Minute, 20 * time.Second},
+		{"semantic.discovery.candidates", time.Minute, 20 * time.Second},
+		{analysis.TableAssess, time.Minute, 55 * time.Second},
+		{analysis.BatchTool, 7 * time.Second, 7 * time.Second},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), tc.parent)
+		client := sharedClient()
+		client.Transport = csvTransport(func(r *http.Request) (*http.Response, error) {
+			until, ok := r.Context().Deadline()
+			if left := time.Until(until); !ok || left > tc.expected || left < tc.expected-time.Second {
+				t.Errorf("%s: remaining %s want %s", tc.operation, left, tc.expected)
+			}
+			return &http.Response{StatusCode: 503, Header: http.Header{"Retry-After": {"2678400"}}, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+		})
+		c := BatchMandateClient{endpoint: "https://fixture.invalid/", client: client}
+		res, _, err := c.Dispatch(ctx, analysis.BatchMandateDispatch{Operation: tc.operation, Arguments: json.RawMessage(`{}`)}, 100)
+		cancel()
+		if err != nil || res.Status != 503 || res.RetryAfter != "2678400" {
+			t.Fatal(tc.operation, err, res)
 		}
 	}
 }

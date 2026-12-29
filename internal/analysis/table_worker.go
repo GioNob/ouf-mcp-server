@@ -90,8 +90,8 @@ func (w BatchWorker) tableWork(ctx context.Context, store TableWorkerStore, job 
 			end = minTime(end, col.State.OwnerEnd)
 		}
 	}
-	budget := batchCallTime
-	if job.Start.CSV != nil && job.Columns[0].State.Stage == TableAssess {
+	budget := BatchLease - 3*time.Second
+	if job.Columns[0].State.Stage == TableAssess {
 		budget = TableAssessmentLease - 3*time.Second
 	}
 	callCtx, stop := context.WithTimeout(ctx, min(budget, end.Sub(now), job.Lease.Sub(now)))

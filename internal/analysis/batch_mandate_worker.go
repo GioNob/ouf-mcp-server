@@ -225,7 +225,7 @@ func (w BatchWorker) dispatchMandate(ctx context.Context, job BatchWork, ordinal
 		p := &orchestration.Problem{Status: http.StatusForbidden, Code: "MANDATE_EXPIRED"}
 		return orchestration.Result{Observation: orchestration.OwnerObservation{At: now, Status: p.Status, Code: p.Code}, Problem: p}, "", nil, nil
 	}
-	callCtx, stop := context.WithTimeout(ctx, min(batchCallTime, time.Duration(cost.HardMaxElapsedMs)*time.Millisecond))
+	callCtx, stop := context.WithTimeout(ctx, min(cap.OwnerTimeout(), time.UnixMilli(job.Mandate.BoundView().ExpiresAtMs).Sub(now)))
 	response, binding, err := w.Mandates.Dispatch(callCtx, BatchMandateDispatch{
 		BatchMandateKey: job.Mandate.Key(), AnalysisID: job.AnalysisID, Operation: tool, Arguments: args, AttemptID: job.Fence, CorrelationID: uuid.NewString(),
 	}, limit)

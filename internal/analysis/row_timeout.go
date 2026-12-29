@@ -1,12 +1,16 @@
 package analysis
 
-import "time"
+import (
+	"time"
+
+	"github.com/GioNob/ouf-mcp-server/internal/manifest"
+)
 
 // Gateway tools/owner_timeouts.py plus five seconds for transport.
 // These are upper bounds. Neither a mandate nor a proof is renewed here.
 const (
-	PracticeTimeout      = (35 + 5) * time.Second
-	AssessmentTimeout    = (50 + 5) * time.Second
+	PracticeTimeout      = manifest.PracticeTimeout
+	AssessmentTimeout    = manifest.AssessmentTimeout
 	csvDispatchLease     = PracticeTimeout + time.Second
-	TableAssessmentLease = AssessmentTimeout + 10*time.Second
+	TableAssessmentLease = batchCallTime + AssessmentTimeout + 10*time.Second
 )

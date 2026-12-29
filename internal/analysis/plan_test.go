@@ -82,7 +82,7 @@ func TestPlanActualWorkForWideProfiles(t *testing.T) {
 				all = append(all, plan.Tasks...)
 			}
 			budget, covered, complete := Calculate(all)
-			if budget.PlannedCalls != int64(n) || budget.MaxUsefulCallTimeMS != int64(n)*3000 || covered != n || complete != 0 {
+			if budget.PlannedCalls != int64(n) || budget.MaxUsefulCallTimeMS != int64(n)*20000 || covered != n || complete != 0 {
 				t.Fatal(budget, covered, complete)
 			}
 		})

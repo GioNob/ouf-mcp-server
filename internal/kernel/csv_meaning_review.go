@@ -33,7 +33,9 @@ func projectMeaningReview(body nextstep.Object) bool {
 		delete(body, "reviewFeedback")
 	}
 	// Ordinals of a refused proposal. Only the message built here names them.
+	_, renewal := body["reviewRenewal"]
+	delete(body, "reviewRenewal")
 	_, refused := body["vocabularyRefusal"]
 	delete(body, "vocabularyRefusal")
-	return changed || refused
+	return changed || refused || renewal
 }

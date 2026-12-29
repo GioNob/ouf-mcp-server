@@ -367,7 +367,7 @@ func buildWork(p Plan, snapshot *manifest.Snapshot, work []Work) (Plan, error) {
 			MS      int64 `json:"hardMaxElapsedMs"`
 			Objects int64 `json:"hardMaxDistinctObjects"`
 		}
-		if json.Unmarshal(c.BaseCostEnvelope, &cap) != nil || cap.Calls != 1 || cap.Bytes < 1 || cap.Bytes > MaxResultBytes || cap.MS < 1 || cap.MS > 10000 || cap.Objects < 0 || cap.Objects > 100 {
+		if json.Unmarshal(c.BaseCostEnvelope, &cap) != nil || cap.Calls != 1 || cap.Bytes < 1 || cap.Bytes > MaxResultBytes || cap.MS < 1 || cap.MS != c.OwnerTimeout().Milliseconds() || cap.Objects < 0 || cap.Objects > 100 {
 			return Plan{}, ErrInvalid
 		}
 		id := Digest([]any{w.Tool, json.RawMessage(w.Arguments), w.Observation})

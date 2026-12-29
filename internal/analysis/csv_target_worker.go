@@ -329,9 +329,9 @@ func (c Coordinator) deliverTargetStop(ctx context.Context, i orchestration.Iden
 		return fail(err)
 	}
 	var state struct {
-		State, ChallengeID, ReviewURL string
-		Version, Revision             int64
-		MeaningTargets                json.RawMessage
+		State             string
+		Version, Revision int64
+		MeaningTargets    json.RawMessage
 	}
 	if !ValidEvidenceJSON(page.Body) || json.Unmarshal(page.Body, &state) != nil {
 		return fail(ErrProfile)
@@ -339,13 +339,8 @@ func (c Coordinator) deliverTargetStop(ctx context.Context, i orchestration.Iden
 	if state.State == "IN_REVIEW" && r.TargetDispatches > 0 && state.Version > r.OwnerVersion && state.Revision == t.OriginRevision && state.MeaningTargets == nil {
 		// A successful POST alone never supplies a public link. Adopt the
 		// replacement only through the usual scoped receipt and basis checks.
-		// The stop creates version N+1. A different live card requires
-		// a subsequent owner version, with the original receipt and basis.
-		if !CanonicalUUID(state.ChallengeID) || !orchestration.CSVChallengeLink(state.ReviewURL, state.ChallengeID) ||
-			r.TargetReplacement != "" && state.ChallengeID != r.TargetReplacement && state.Version-r.OwnerVersion < 2 {
-			return fail(ErrConflict)
-		}
 		next := r
+		next.TargetRequest, next.TargetReplacementVersion = t.RequestID, r.OwnerVersion+1
 		next.MeaningTargets = nil
 		next.TargetFits = nil
 		if err = next.review(pin, page.Body); err != nil {

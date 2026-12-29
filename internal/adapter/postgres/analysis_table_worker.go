@@ -142,7 +142,7 @@ func (s *Store) ClaimTableWork(ctx context.Context, checksum string, now time.Ti
 			col.CSVTextOnly = reading.TextOnly(item)
 		}
 		lease := analysis.BatchLease
-		if job.Start.CSV != nil && job.Columns[0].State.Stage == analysis.TableAssess {
+		if job.Columns[0].State.Stage == analysis.TableAssess {
 			lease = analysis.TableAssessmentLease
 		}
 		job.Fence, job.Lease = uuid.NewString(), now.Add(lease)

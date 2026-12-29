@@ -38,7 +38,7 @@ func TestCodelistV2Receipt336(t *testing.T) {
 // Onboarding RowModelApi:447, Semantic PublishedBatchApi:165 and
 // SemanticDiscoveryMcpApi:197, UDP CodelistDoubtsApi:63-67.
 func TestExchangeOwnerDenial(t *testing.T) {
-	for _, code := range []string{"ROW_DENIED", "ONB_REVIEW_AUTHORIZATION_DENIED", "SEM_READ_RECEIPT_OR_POLICY_DENIED", "SEM_DISCOVERY_RECEIPT_OR_POLICY_DENIED", "UDP_AUTHORIZATION_DENIED", "AUTHORIZATION_DENIED", "CURRENT_RIGHTS_DENIED", "OPERATION_DENIED", "GATEWAY_WORKLOAD_DENIED", "REVOCATION_DENIED", "MANDATE_REVOKED", "MANDATE_EXPIRED", "PRINCIPAL_INACTIVE"} {
+	for _, code := range []string{"ROW_DENIED", "ONB_REVIEW_AUTHORIZATION_DENIED", "SEM_READ_RECEIPT_OR_POLICY_DENIED", "SEM_DISCOVERY_RECEIPT_OR_POLICY_DENIED", "UDP_AUTHORIZATION_DENIED", "UDP_READ_NOT_AUTHORIZED", "AUTHORIZATION_DENIED", "CURRENT_RIGHTS_DENIED", "OPERATION_DENIED", "GATEWAY_WORKLOAD_DENIED", "REVOCATION_DENIED", "MANDATE_REVOKED", "MANDATE_EXPIRED", "PRINCIPAL_INACTIVE"} {
 		r := exchangeResponse(vocabularyAvailability(GatewayResponse{Status: 403, Problem: &Problem{Status: 403, Code: code}, RetryAfter: "20"}))
 		d := DecideAttempt(AttemptEvent{Operation: Propose, Result: Result{Problem: r.Problem, Observation: ObserveOwner(r, nil, time.Now())}})
 		if r.Status != 403 || r.Problem.Code != code || d.Action() != Stop || !d.Denied() {

@@ -161,7 +161,17 @@ func denseCatalog(t *testing.T, mode string) {
 	for advances < limit {
 		before := reads + len(checks)
 		advances++
-		changed, err := c.AdvanceCSVSearch(ctx, i, "sum", store.draft)
+		// Exercise a caller cutoff before the owner's own deadline. A
+		// separate stalled case lets the individual owner call expire.
+		pass := ctx
+		var cancel context.CancelFunc
+		if mode == "cut" {
+			pass, cancel = context.WithTimeout(ctx, 10*time.Second)
+		}
+		changed, err := c.AdvanceCSVSearch(pass, i, "sum", store.draft)
+		if cancel != nil {
+			cancel()
+		}
 		p := store.draft.RowClass.Pipeline
 		if mode == "restart" {
 			if err != analysis.ErrConflict || reads+len(checks)-before > 1 {

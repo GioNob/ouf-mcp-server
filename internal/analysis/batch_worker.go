@@ -28,9 +28,10 @@ const (
 	BatchValidate      = "VALIDATE"
 	BatchReviewAdd     = "REVIEW_ADD"
 	BatchReviewInspect = "REVIEW_INSPECT"
-	BatchLease         = 20 * time.Second
-	batchBudget        = 24 * time.Hour
-	batchCallTime      = 4 * time.Second
+	// Allow a mandate check, dispatch and immediate receipt read, then checkpoint.
+	BatchLease    = 3*batchCallTime + 10*time.Second
+	batchBudget   = 24 * time.Hour
+	batchCallTime = manifest.StandardTimeout
 )
 
 type BatchWork struct {
@@ -528,7 +529,7 @@ func (w BatchWorker) call(ctx context.Context, i orchestration.Identity, checksu
 		Identity: i, ManifestChecksum: checksum, CapabilityID: cap.CapabilityID, AuthorizationCapabilityID: cap.RequiredAuthorization,
 		Owner: cap.Owner, OperationClass: cap.OperationClass, GatewayBindingRef: cap.GatewayBindingRef,
 		Arguments: args, DiscoveryAdmissionKey: admissionKey, BatchRoute: job.Route(), IdempotencyKey: uuid.NewString(), CorrelationID: uuid.NewString(),
-		Window: orchestration.AdmissionWindow, Timeout: min(batchCallTime, time.Duration(cost.HardMaxElapsedMs)*time.Millisecond), RetryThreshold: orchestration.AdmissionRetryThreshold,
+		Window: orchestration.AdmissionWindow, Timeout: cap.OwnerTimeout(), RetryThreshold: orchestration.AdmissionRetryThreshold,
 		MaxRequestBytes: requestBytes, Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: objects, ResultBytes: resultBytes},
 		CheckDecision: steadyDecision(job.Epoch),
 	})

@@ -538,7 +538,7 @@ func (c Coordinator) Step(ctx context.Context, i orchestration.Identity, id, tas
 		AuthorizationCapabilityID: cap.RequiredAuthorization, GatewayBindingRef: cap.GatewayBindingRef,
 		MaxRequestBytes: maxRequest, CheckDecision: checkDecision, ManifestChecksum: checksum,
 		Arguments: task.Arguments, IdempotencyKey: dispatchKey, CorrelationID: uuid.NewString(),
-		Window: orchestration.AdmissionWindow, Timeout: time.Duration(task.MaxTimeMS) * time.Millisecond,
+		Window: orchestration.AdmissionWindow, Timeout: cap.OwnerTimeout(),
 		RetryThreshold: orchestration.AdmissionRetryThreshold,
 		Maximum:        orchestration.Cost{ToolCalls: 1, DistinctObjects: task.MaxObjects, ResultBytes: task.MaxBytes},
 	})

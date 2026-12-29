@@ -115,6 +115,8 @@ func (c *BatchMandateClient) Expire(ctx context.Context, key analysis.BatchManda
 }
 
 func (c *BatchMandateClient) command(ctx context.Context, action string, input any, op orchestration.AttemptOperation) (analysis.BatchMandateView, error) {
+	ctx, cancel := context.WithTimeout(ctx, manifest.StandardTimeout)
+	defer cancel()
 	response, _, err := c.post(ctx, action, input, 32768)
 	var view analysis.BatchMandateView
 	if err == nil && response.Problem != nil {
@@ -127,6 +129,14 @@ func (c *BatchMandateClient) command(ctx context.Context, action string, input a
 }
 
 func (c *BatchMandateClient) Dispatch(ctx context.Context, input analysis.BatchMandateDispatch, limit int64) (orchestration.GatewayResponse, string, error) {
+	// Resolve the binding before the optional private profile wraps the
+	// request. The discovery request tool uses its family capability.
+	id := "ouf." + input.Operation
+	if input.Operation == "semantic.discovery.request" {
+		id = "ouf.semantic.discovery"
+	}
+	ctx, cancel := context.WithTimeout(ctx, manifest.OwnerTimeout(id, false))
+	defer cancel()
 	if input.Operation == analysis.BatchTool {
 		proof, practice, _, err := analysis.TakeCSVProfile(ctx, input.Arguments, input.AnalysisID)
 		if err != nil {
@@ -153,12 +163,6 @@ func profileFailure(err error) orchestration.GatewayResponse {
 }
 
 func (c *BatchMandateClient) post(ctx context.Context, action string, input any, limit int64) (orchestration.GatewayResponse, string, error) {
-	timeout := 4 * time.Second
-	if d, ok := input.(analysis.BatchMandateDispatch); ok && d.Operation == analysis.TableAssess && len(d.TableContext) > 0 {
-		timeout = analysis.AssessmentTimeout
-	}
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	raw, err := json.Marshal(input)
 	if err != nil || len(raw) > 65536 {
 		return orchestration.GatewayResponse{}, "", analysis.ErrInvalid

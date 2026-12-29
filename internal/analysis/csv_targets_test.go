@@ -362,6 +362,9 @@ func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 	t.Setenv("MCP_TABLE_REVIEW_ORIGIN", "https://ths.invalid")
 	for name, reason := range map[string]string{
 		"renewed": "INCOMPATIBLE", "swapped": "INCOMPATIBLE", "denied": "INCOMPATIBLE",
+		"lost-renewed": "INCOMPATIBLE", "wrong-request": "INCOMPATIBLE",
+		"legacy-renewed": "INCOMPATIBLE", "wrong-current": "INCOMPATIBLE", "wrong-origin": "INCOMPATIBLE",
+		"wrong-replacement": "INCOMPATIBLE", "wrong-version": "INCOMPATIBLE",
 		"paused": "INCOMPATIBLE", "chat": "INCOMPATIBLE",
 		"incompatible": "INCOMPATIBLE", "catalog": "CATALOG_CHANGED", "verification": "VERIFICATION_FAILED", "lost": "INCOMPATIBLE", "revoked": "INCOMPATIBLE",
 	} {
@@ -410,6 +413,8 @@ func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 			send := bridge.execute
 			sent, reads := 0, 0
 			version := o.page["version"].(int)
+			lost := name == "lost" || name == "lost-renewed"
+			wrong := strings.HasPrefix(name, "wrong-")
 			bridge.execute = func(q orchestration.GatewayRequest) (orchestration.GatewayResponse, error) {
 				if q.CapabilityID == csvRead {
 					reads++
@@ -431,7 +436,7 @@ func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 					if sent == 1 && name == "denied" {
 						return semanticProblem(403, "ROW_DENIED"), nil
 					}
-					if sent == 1 && name != "lost" {
+					if sent == 1 && !lost {
 						return orchestration.GatewayResponse{Status: 503, RetryAfter: "120"}, nil
 					}
 					delete(o.page, "meaningTargets")
@@ -439,7 +444,7 @@ func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 					o.page["challengeId"] = replacement
 					o.page["reviewUrl"] = "https://ths.invalid/trusted-human/onboarding/?challenge=" + replacement
 					o.page["challengeStatus"], o.page["humanReviewPending"], o.page["expiresAt"] = "CREATED", true, time.Now().Add(time.Hour)
-					if name == "lost" {
+					if lost {
 						return orchestration.GatewayResponse{}, context.DeadlineExceeded
 					}
 					return liveResponse(csvObject{"state": "TARGET_STOPPED", "targetStop": reason, "owner": "HUMAN_THS", "requestId": key, "replacementChallengeId": replacement}), nil
@@ -468,14 +473,32 @@ func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 						t.Fatal("denial not reopened")
 					}
 					o.store.rev = &next
-				} else if sent == 1 && name != "lost" && time.Until(o.store.rev.Due) < 119*time.Second {
+				} else if sent == 1 && !lost && time.Until(o.store.rev.Due) < 119*time.Second {
 					t.Fatal("lost Retry-After", time.Until(o.store.rev.Due))
 				}
-				if o.store.rev.TargetReplacement != "" && o.store.rev.MeaningTargets != nil && !o.store.rev.TargetHeld && (name == "renewed" || name == "swapped") {
+				if (o.store.rev.TargetReplacement != "" || lost && sent == 1) && o.store.rev.MeaningTargets != nil && !o.store.rev.TargetHeld && (strings.HasSuffix(name, "renewed") || wrong || name == "swapped") {
 					id := uuid.NewString()
 					o.page["challengeId"], o.page["reviewUrl"] = id, "https://ths.invalid/trusted-human/onboarding/?challenge="+id
-					if name == "renewed" {
+					if name != "swapped" {
 						o.page["version"], o.page["lockVersion"] = version+2, version+2
+						proof := csvObject{"requestId": key, "replacementChallengeId": replacement, "replacementVersion": version + 1}
+						switch name {
+						case "wrong-request":
+							proof["requestId"] = uuid.NewString()
+						case "wrong-replacement":
+							proof["replacementChallengeId"] = uuid.NewString()
+						case "wrong-version":
+							proof["replacementVersion"] = version + 2
+						case "wrong-current":
+							proof["replacementChallengeId"] = id
+						case "wrong-origin":
+							proof["replacementVersion"] = version
+						case "lost-renewed":
+							o.page["version"], o.page["lockVersion"] = version+4, version+4
+						}
+						if name != "legacy-renewed" {
+							o.page["reviewRenewal"] = proof
+						}
 					}
 				}
 				if o.store.rev.TargetStop != "" && o.store.rev.MeaningTargets != nil {
@@ -504,23 +527,26 @@ func TestTargetStopDeliveryAfterRestart(t *testing.T) {
 				return
 			}
 			want := 2
-			if name == "swapped" {
+			if name == "swapped" || wrong {
 				if !got.TargetHeld || sent != 2 {
 					t.Fatal("unproven replacement accepted")
 				}
 				return
 			}
-			if name == "renewed" {
+			if strings.HasSuffix(name, "renewed") {
 				version++
+				if name == "lost-renewed" {
+					version += 2
+				}
 				page, e := o.step(nil)
 				if e != nil || got.TargetReplacement != replacement || page.ReviewURL != o.page["reviewUrl"] {
 					t.Fatal("renewal lost", got.State, got.TargetHeld)
 				}
 			}
-			if name == "lost" {
+			if lost {
 				want = 1
 			}
-			if sent != want || reads == 0 || got.TargetStop != reason || got.MeaningTargets != nil || got.State != "IN_REVIEW" || got.OwnerVersion != int64(version+1) {
+			if got.TargetReplacement != replacement || got.TargetRequest != key || sent != want || reads == 0 || got.TargetStop != reason || got.MeaningTargets != nil || got.State != "IN_REVIEW" || got.OwnerVersion != int64(version+1) {
 				t.Fatalf("posts %d reads %d state %s reason %s", sent, reads, got.State, got.TargetStop)
 			}
 		})

@@ -12,7 +12,7 @@ import (
 )
 
 func TestCSVPermissionStop(t *testing.T) {
-	for _, code := range []string{"ROW_DENIED", "AUTHORIZATION_DENIED", "SEM_READ_RECEIPT_OR_POLICY_DENIED", "UDP_AUTHORIZATION_DENIED"} {
+	for _, code := range []string{"ROW_DENIED", "AUTHORIZATION_DENIED", "SEM_READ_RECEIPT_OR_POLICY_DENIED", "UDP_AUTHORIZATION_DENIED", "UDP_READ_NOT_AUTHORIZED"} {
 		r := analysis.CSVRevision{State: "HELD", Reasons: []string{code}, Continuation: &orchestration.CSVContinuation{Next: orchestration.CSVDirective{Action: "POLL"}}}
 		_, n := (Engine{}).CSVNext("", analysis.CSVPin{}, r, time.Now().Add(time.Hour))
 		msg, _ := n["userMessage"].(string)

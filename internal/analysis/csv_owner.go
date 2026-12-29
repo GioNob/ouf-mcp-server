@@ -197,7 +197,7 @@ func (c Coordinator) csvRequest(ctx context.Context, i orchestration.Identity, c
 		CodelistExchange:          manifest.CodelistEnabled() && (op != 0 && op != orchestration.RowDestinations || id == csvOpen),
 		AuthorizationCapabilityID: authorization,
 		CSVProposalAttempt:        attempt, Resource: resource, Identity: i, CapabilityID: id, Owner: "onboarding", OperationClass: class, RowOperation: op, ServerCheck: op == orchestration.RowPin || op == orchestration.RowRead, GatewayBindingRef: binding, ManifestChecksum: checksum,
-		Arguments: raw, IdempotencyKey: key, CorrelationID: correlation, Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: PracticeTimeout,
+		Arguments: raw, IdempotencyKey: key, CorrelationID: correlation, Window: orchestration.AdmissionWindow, RetryThreshold: orchestration.AdmissionRetryThreshold, Timeout: manifest.OwnerTimeout(id, true),
 		Maximum: orchestration.Cost{ToolCalls: 1, DistinctObjects: 1, ResultBytes: maxBytes},
 		// The public preparation is dispatched only by BindFileReview's caller.
 		CheckDecision: steadyDecision(epoch), LookupOnly: lookup || id == csvOpen && c.savedOpening || id == csvReview && op == 0,

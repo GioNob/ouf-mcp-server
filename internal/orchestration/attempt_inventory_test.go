@@ -750,6 +750,7 @@ var reviewedConsumers = map[string]string{
 	"analysis.CSVRevision.modelBasis":        `CSVRevision`,
 	"analysis.CSVRevision.modelHash":         `CSVRevision`,
 	"analysis.CSVRevision.review":            `CSVRevision`,
+	"analysis.CSVRevision.reviewReplacement": `CSVRevision`,
 	"analysis.CSVRevision.reviewProgress":    `CSVRevision Due`,
 	"analysis.Coordinator.deliverCSV":        `Action*4 BatchMandateError CSVRevision*29 Code DecideAttempt*5 Decision Diagnosis*7 Due*6 Observation*10 OwnerObservation*5 Result State TableDraft TableErrorCode Uncertain*5 checkCSV checkDeadline*2 csvAttempt csvCall*2 ownerDecision verifyTableMapping`,
 	"analysis.CSVRevision.boundProposals":    `CSVRevision`,
