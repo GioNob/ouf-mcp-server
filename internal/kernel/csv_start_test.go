@@ -280,6 +280,12 @@ func TestCSVStartWithoutEnvironmentAndLostCreate(t *testing.T) {
 				scopes = append(scopes, "ouf.semantic.proposal.read")
 			}
 			identity := orchestration.Identity{Issuer: "issuer", Audience: "gateway", PrincipalID: "actor", TenantID: doc.Tenant, ServicePrincipalID: "client", ActorType: "HUMAN", AuthenticationContextRef: "1", Claims: &orchestration.IdentityClaims{ExternalRoleRefs: []string{}, Acr: "1"}, Delegation: "test", Scopes: scopes}
+			if scenario == "postgres" {
+				// CI runs this fixture twice against the same database. Isolate
+				// both the admission window and the batch used by KeyConfirmation.
+				// The same subject and command survive the restart below.
+				identity.PrincipalID = uuid.NewString()
+			}
 			store := &csvStore{batchSDKStore: &batchSDKStore{}}
 			class := analysis.PublishedMatch{SemanticID: doc.Plan.Roots["record"], SemanticVersion: "1.0.0", PublicationSetID: pin.Catalog.PublicationSetID, RevisionID: uuid.NewString()}
 			prop := class

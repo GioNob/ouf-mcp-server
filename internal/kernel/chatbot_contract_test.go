@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"encoding/json"
+	"fmt"
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
 	"github.com/GioNob/ouf-mcp-server/internal/codelistv2"
 	"github.com/GioNob/ouf-mcp-server/internal/fileprivacy"
@@ -48,10 +49,20 @@ func TestChatbotFilePages(t *testing.T) {
 				t.Fatal(err)
 			}
 			session := connectRevisionSession(t, "http://fixture.invalid", &http.Client{Transport: inProcessMCPTransport{governedTestHandler(handler, analysis.Scope{Service: "ouf-chatgpt", Principal: "user-a", Tenant: "tenant-a"}, "ouf.managed-source.preview ouf.managed-source.file.profile ouf.managed-source.file.upload")}})
-			for _, name := range []string{"csv-columns-0", "csv-columns-2", "csv-unit-0", "csv-unit-2", "csv-units", "xlsx-unit-0", "xlsx-units", "xlsx-confirmed-unit-0", "xlsx-confirmed-units", "geopackage-unit-0", "geopackage-unit-2", "geopackage-units", "assets", "xlsx-confirmed-columns-0", "profile-queued", "profile-failed", "profile-wait", "csv-job", "xlsx-job", "xlsx-confirmed-job", "access-job", "geopackage-job", "shapefile-job", "csv-profile", "xlsx-profile", "xlsx-confirmed-profile", "csv-header-pending", "geopackage-profile", "access-profile", "shapefile-profile", "error", "picker", "picker-wait", "picker-staged"} {
+			for _, name := range []string{"csv-columns-0", "csv-columns-2", "csv-unit-0", "csv-unit-2", "csv-units", "xlsx-unit-0", "xlsx-units", "xlsx-confirmed-unit-0", "xlsx-confirmed-units", "geopackage-unit-0", "geopackage-unit-2", "geopackage-units", "shapefile-unit-0", "shapefile-unit-2", "shapefile-units", "assets", "xlsx-confirmed-columns-0", "profile-queued", "profile-failed", "profile-wait", "csv-job", "xlsx-job", "xlsx-confirmed-job", "access-job", "geopackage-job", "shapefile-job", "csv-profile", "xlsx-profile", "xlsx-confirmed-profile", "csv-header-pending", "geopackage-profile", "access-profile", "shapefile-profile", "error", "picker", "picker-wait", "picker-staged"} {
 				t.Run(name, func(t *testing.T) {
 					current = chatbotJSON(t, name)
 					original := chatbotJSON(t, name)
+					link := ""
+					if wait, ok := current["next"].(nextstep.Object); ok && wait["deadline"] != nil {
+						// The examples carry a fixed deadline. The rail derives its own next step.
+						future := time.Now().UTC().Add(10 * time.Minute).Truncate(time.Second).Format(time.RFC3339)
+						wait["deadline"], current["waitUntil"], original["waitUntil"] = future, future, future
+						// The person reads one message, composed by the rail, with the link of the page.
+						link, _ = original["reviewUrl"].(string)
+						delete(original, "next")
+						delete(original, "userMessage")
+					}
 					want := analysis.Digest(original)
 					args := nextstep.Object{"profileId": current["profileId"]}
 					for _, field := range []string{"assetId", "offset", "view", "unitRef"} {
@@ -94,8 +105,11 @@ func TestChatbotFilePages(t *testing.T) {
 					checkFileWire(t, result)
 					got := ownerObject(result)
 					next, _ := got["next"].(nextstep.Object)
-					if next["action"] == nil || current["headerConfirmationRequired"] == true && next["reasonCode"] != "HEADER_CONFIRMATION_REQUIRED" {
+					if next["action"] == nil || current["headerConfirmationRequired"] == true && (!strings.HasSuffix(fmt.Sprint(next["reasonCode"]), "HEADER_CONFIRMATION_REQUIRED") || next["actor"] != "HUMAN_THS") {
 						t.Error("next", next)
+					}
+					if !strings.Contains(fmt.Sprint(next["userMessage"]), link) {
+						t.Error("link", next)
 					}
 					for key := range got {
 						if _, exists := original[key]; !exists {

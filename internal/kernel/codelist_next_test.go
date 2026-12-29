@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/GioNob/ouf-mcp-server/internal/analysis"
+	"github.com/GioNob/ouf-mcp-server/internal/fileprivacy"
 	"github.com/GioNob/ouf-mcp-server/internal/manifest"
 	"github.com/GioNob/ouf-mcp-server/internal/nextstep"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -187,10 +189,33 @@ func TestNextProjection255l(t *testing.T) {
 					if r.When["#incompleteColumn"] != "" {
 						policy = p
 					}
+					if r.Reason == nextstep.CSVHeaderWait {
+						// Only a fresh owner read can validate the THS link.
+						// Exercise the real policy before testing the cached page.
+						const base = "https://ouf.example/trusted-human/managed-files/"
+						body["actor"], body["workflowState"] = "HUMAN_THS", "PROFILE_AVAILABLE"
+						body["profileVersion"], body["waitUntil"] = json.Number("1"), time.Now().Add(time.Minute).Format(time.RFC3339)
+						body["reviewUrl"] = base + "?assetId=" + parityID + "&profileId=" + parityID
+						body = fileprivacy.ProfileRead(body, input, base)
+						policy = p
+						for _, enabled := range []string{"false", "true"} {
+							t.Setenv(manifest.CodelistSetting, enabled)
+							n := e.Evaluate(manifest.Capability{NextPolicy: name}, policy, input, body, false)
+							if n["action"] != r.Action || n["reasonCode"] != r.Reason {
+								t.Fatalf("unreached fresh header rule: %v", n)
+							}
+						}
+					}
 					checkProjection255(t, e, body, func(obs obj, wait bool) obj {
 						engine := e
 						engine.WaitRead = wait
 						n := engine.Evaluate(manifest.Capability{NextPolicy: name}, policy, input, obs, false)
+						if r.Reason == nextstep.CSVHeaderWait {
+							if obs["reviewUrl"] != nil || n["action"] != "BLOCKED" || n["reasonCode"] != "HEADER_CONFIRMATION_REQUIRED" {
+								t.Fatalf("cached header must require manual confirmation: %v", n)
+							}
+							return n
+						}
 						if r.When["#afterCursorColumn"] != "" {
 							if n["tool"] == "source.file.preview" && n["action"] == "CALL_TOOL" {
 								t.Fatal("retired value page", n)

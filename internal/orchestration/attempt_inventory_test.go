@@ -877,7 +877,7 @@ var reviewedConsumers = map[string]string{
 	"kernel.workflowServer.tableNext":         `BatchStatusNext*5 CSVKeyPropertyError Due*4 TableDraft tableNext`,
 	"kernel.workflowServer.tablePage":         `ReadTableDraft TableDraft*3`,
 	"kernel.tableBody":                        `Due TableDraft`,
-	"kernel.projectTableDraft":                `TableDraft*2`,
+	"kernel.projectTableDraft":                `TableDraft`,
 	"kernel.projectTableItem":                 `TableDraft`,
 	"kernel.compactTableHeader":               `TableDraft`,
 	"kernel.workflowServer.packTablePage":     `TableDraft*3`,
